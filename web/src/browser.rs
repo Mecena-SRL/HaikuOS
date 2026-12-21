@@ -9,8 +9,9 @@
 use crate::css::selector::MatchState;
 use crate::http::{Client, Connector, HttpError, Response};
 use crate::image::ImageCache;
-use crate::layout::{Page, TextMeasure};
+use crate::layout::{Item, Page, Paint, TextMeasure, View};
 use crate::url::Url;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -96,6 +97,8 @@ pub struct Tab {
     pub js: Option<crate::js::Interp>,
     /// Campo di testo con il fuoco (nodo del documento vivo).
     pub focus: Option<usize>,
+    /// Riquadri della pagina che scorrono da soli: nodo e scorrimento.
+    pub inner: Vec<(usize, f32, f32)>,
     /// File scelti per i campi `<input type=file>` della pagina viva: nodo, nome, contenuto.
     pub uploads: Vec<(usize, String, Vec<u8>)>,
     /// `sessionStorage` della scheda, per origine.
@@ -104,7 +107,7 @@ pub struct Tab {
 
 impl Tab {
     fn new() -> Self {
-        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None, uploads: Vec::new(), session: Vec::new() }
+        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None, inner: Vec::new(), uploads: Vec::new(), session: Vec::new() }
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -421,7 +424,7 @@ impl Browser {
         let mut any = false;
         for t in self.tabs.iter_mut().filter(|t| t.page.is_some()) {
             (t.page, t.js, t.focus, any) = (None, None, None, true);
-            t.entries.iter_mut().for_each(|e| e.images.entries.clear());
+            t.entries.iter_mut().for_each(|e| e.images = ImageCache::default());
         }
         any
     }
@@ -734,11 +737,15 @@ impl Browser {
             }
         }
         let inline: Vec<String> = doc.find_all("style").into_iter().map(|n| doc.text_content(n)).collect();
-        let faces = css.iter().chain(inline.iter()).flat_map(|c| crate::font::faces(c));
+        // Di una famiglia divisa in pezzi (`unicode-range`) serve quello che copre più testo.
+        let text = doc.text_content(0);
+        let covers = |f: &crate::font::Face| if f.range.is_empty() { text.len() } else { text.chars().filter(|c| f.range.iter().any(|r| (r.0..=r.1).contains(&(*c as u32)))).count() };
+        let mut faces: Vec<_> = css.iter().chain(inline.iter()).flat_map(|c| crate::font::faces(c)).map(|f| (covers(&f), f)).collect();
+        faces.sort_by_key(|f| core::cmp::Reverse(f.0));
         let mut tried = 0;
-        for f in faces {
+        for (_, f) in faces {
             let Ok(link) = resp.url.join(&f.url) else { continue };
-            if tried >= MAX_FONTS || images.fonts.iter().any(|w| w.family == f.family && w.bold == f.bold && w.italic == f.italic) {
+            if tried >= MAX_FONTS || images.fonts.iter().any(|w| w.family == f.family && w.weight == f.weight && w.italic == f.italic) {
                 continue;
             }
             if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
@@ -751,7 +758,7 @@ impl Browser {
             if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
                 let data = (200..300).contains(&r.status).then(|| crate::font::sfnt(&r.body, MAX_FONT_BYTES)).flatten();
                 if let Some(data) = data.filter(|d| d.len() <= MAX_FONT_BYTES && crate::font::has_glyf(d)) {
-                    images.fonts.push(crate::font::WebFont { family: f.family, bold: f.bold, italic: f.italic, data });
+                    images.fonts.push(crate::font::WebFont { family: f.family, weight: f.weight, italic: f.italic, data });
                 }
             }
         }
@@ -862,15 +869,18 @@ impl Browser {
         let (Some(page), Some(e)) = (tab.page.as_ref(), tab.current()) else { return };
         let Ok(base) = Url::parse(&e.url) else { return };
         let mut links: Vec<Url> = Vec::new();
-        for it in page.items.iter().chain(page.pins.iter().flat_map(|p| p.items.iter())) {
-            if let crate::layout::Item::Fill { paint: crate::layout::Paint::Image { src, .. }, .. } = it {
-                if e.images.get(src).is_none() {
-                    if let Ok(u) = Url::parse(src) {
-                        if !links.contains(&u) {
-                            links.push(u);
-                        }
-                    }
+        let mut want = |p: &Paint| {
+            if let Paint::Image { src, .. } = p {
+                if let Some(u) = Url::parse(src).ok().filter(|u| e.images.get(src).is_none() && !links.contains(u)) {
+                    links.push(u);
                 }
+            }
+        };
+        for it in &page.items {
+            match it {
+                Item::Fill { paint, .. } => want(paint),
+                Item::Layer { spec: Some(l) } => l.mask.iter().for_each(|m| want(&m.1)),
+                _ => {}
             }
         }
         if links.is_empty() {
@@ -1006,12 +1016,33 @@ impl Browser {
         self.tab().current().map_or(0.0, |e| e.scroll)
     }
 
+    /// Da dove si guarda la pagina della scheda attiva.
+    pub fn view(&self) -> View<'_> {
+        View { scroll: self.scroll(), inner: &self.tab().inner, height: self.viewport.1 }
+    }
+
     pub fn scroll_by(&mut self, dy: f32) {
         let max = Self::max_scroll_of(self.tab(), self.viewport.1);
         let tab = self.tab_mut();
         if let Some(e) = tab.entries.get_mut(tab.index) {
             e.scroll = (e.scroll + dy).clamp(0.0, max);
         }
+    }
+
+    /// Rotella sul punto `(x, y)` della finestra: muove il riquadro interno che può ancora scorrere
+    /// (vero) o la pagina.
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let v = self.view();
+        let Some(s) = self.tab().page.as_ref().and_then(|p| p.scroller_at(x, y + v.scroll, &v, dx, dy)) else {
+            self.scroll_by(dy);
+            return false;
+        };
+        let (at, max, n) = (v.of(s), s.max(), s.node);
+        let to = (if s.axes.0 { (at.0 + dx).clamp(0.0, max.0) } else { at.0 }, if s.axes.1 { (at.1 + dy).clamp(0.0, max.1) } else { at.1 });
+        let inner = &mut self.tab_mut().inner;
+        inner.retain(|i| i.0 != n);
+        inner.push((n, to.0, to.1));
+        true
     }
 
     pub fn page_down(&mut self) {
@@ -1024,8 +1055,8 @@ impl Browser {
 
     /// Clic nel contenuto (coordinate della finestra): segue un collegamento se c'è.
     pub fn click<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, x: f32, y: f32) -> bool {
-        let scroll = self.scroll();
-        let href = self.tab().page.as_ref().and_then(|p| p.link_at_scrolled(x, y + scroll, scroll)).map(|s| s.to_string());
+        let v = self.view();
+        let href = self.tab().page.as_ref().and_then(|p| p.link_in(x, y + v.scroll, &v)).map(String::from);
         if let Some(id) = href.as_deref().and_then(|h| h.strip_prefix("hk:")).and_then(|k| k.parse().ok()) {
             return self.activate(client, measure, id);
         }
@@ -1467,12 +1498,11 @@ mod tests {
 
 /// Stili calcolati del documento (per gli SVG in linea: colore e `fill`).
 fn svg_inks(doc: &crate::dom::Document, css: &[String], vp: (f32, f32)) -> crate::css::cascade::Styles {
-    use crate::css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};
-    let vp = Viewport { width: vp.0, height: vp.1 };
-    let mut sheets = alloc::vec![Stylesheet::parse(UA_CSS, Origin::UserAgent, vp)];
-    sheets.extend(css.iter().map(|c| Stylesheet::parse(c, Origin::Author, vp)));
-    sheets.extend(document_stylesheets(doc, vp));
-    compute_styles(doc, &sheets, &Default::default(), vp)
+    use crate::css::cascade::{document_stylesheets, Origin, StyleEngine, Stylesheet, Viewport, UA_CSS};
+    let mut sheets = alloc::vec![Rc::new(Stylesheet::parse(UA_CSS, Origin::UserAgent))];
+    sheets.extend(css.iter().map(|c| Rc::new(Stylesheet::parse(c, Origin::Author))));
+    sheets.extend(document_stylesheets(doc));
+    StyleEngine::new(sheets, Viewport { width: vp.0, height: vp.1 }).compute(doc, &Default::default())
 }
 
 /// `currentColor` diventa il colore del testo; un `fill` del foglio sostituisce quello dell'elemento

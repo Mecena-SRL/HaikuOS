@@ -189,7 +189,7 @@ impl<T: Copy + PartialEq> Lato<T> {
                                 p.fit_raw(x, ir.y + 7, c, &v.testo, fg, w, f, Weight::Regular);
                             }
                             None => {
-                                p.text_fit(x, ir.y + 6, th.fs, &v.testo, fg, w, Weight::Medium);
+                                p.text_fit(x, ir.y + 6, th.fs, &v.testo, fg, w, Weight::Regular);
                             }
                         }
                         let sub = if v.on { fg } else if v.rosso { th.red } else { th.text2 };

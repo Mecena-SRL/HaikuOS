@@ -146,6 +146,10 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo). Da fare: la riga propria (schede aperte 36/28, fissate su incavo sotto), trascinare giù per fissare, schede che scorrono.
 
+**Portare col puntatore** (`desk/src/desk/porta.rs`, bibbia §7). L'app dice cosa porta (`App::carried`: i file e il riquadro da cui vengono), lo disegna sollevato (`paint_carried`), dice in che cartella cadrebbe (`posa`) e lo riceve (`riceve`). Il sistema fa figura, gettone, numero, anello, cartellino, Ctrl, Esc, le soste di 0,8 s, lo scorrimento ai bordi e «Annulla». Oggi lo dichiara File; restano le schede di Appunti e Gestionale, che si portano ancora da sé, e il menu col tasto destro.
+
+**Passaggio e pressione** (`Painter::tocco`). Un controllo del sistema (`ui::button`, `icon_button`, `segmented`, `segmenti`, `riga`) chiede al pittore se il puntatore è sopra o premuto: 0, 1, 2. Il pittore segna anche dov'è il controllo (`caldi`), così la scrivania ridisegna il foglio quando il puntatore passa da uno all'altro e mostra la freccia anche dentro una pagina che si scrive. L'app non fa nulla: chi usa i mattoni ha già tutto. Nel foglio dietro gli strumenti ricevono un tema grigio (`paint_foglio`) e la scelta è un velo (`Painter::dietro`).
+
 ## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
 
 La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launchpad non ci sono più; Super, Super+Spazio, la lente in alto e le lettere scritte in Visualizzazione attività o sulla scrivania senza fogli davanti portano tutte lì. I risultati stanno in tre gruppi (App, File, Comandi e impostazioni), con le lettere trovate in grassetto (`ui::trovato`).

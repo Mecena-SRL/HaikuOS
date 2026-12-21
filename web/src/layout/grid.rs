@@ -1,478 +1,572 @@
-//! CSS Grid: tracce fisse, `fr`, `auto`, `minmax()`, `repeat()` (anche `auto-fill`/`auto-fit`),
-//! posizionamento per linee, span e aree con nome, collocazione automatica (per righe), `gap`.
-//! Non gestiti: `grid-auto-flow: column`, `dense`, righe con nome, `subgrid`, allineamento fine.
+//! CSS Grid 1: tracce (`fr`, `minmax()`, `fit-content()`, `repeat()`), linee e aree con nome,
+//! collocazione automatica per righe o per colonne (`dense`), allineamenti. Manca `subgrid`.
 
-use super::*;
+use super::flex::{share, spread, Unit};
+use super::flow::{len, mar, Cx, Frag, Layout, Oof, Out, Space, FREE};
+use crate::css::cascade::{Align, ComputedStyle, Justify, Size};
 use crate::css::grid::{Bound, GridLine, Track, TrackSpec};
+use crate::dom::NodeId;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
 
+/// Limite di linee ed estensioni: una pagina non può chiedere una griglia enorme.
+const MOST: usize = 1000;
+
+/// Elemento collocato: prima traccia ed estensione, per colonne e per righe.
+struct Cell {
+    u: Unit,
+    at: [usize; 2],
+    n: [usize; 2],
+}
+
+/// Traccia da misurare: `base` è la misura, `limit` fin dove può crescere.
 #[derive(Clone, Copy)]
 struct T {
-    tr: Track,
+    min: Bound,
+    max: Bound,
     base: f32,
     limit: f32,
-    size: f32,
-    /// Traccia `auto-fit` vuota: larghezza zero e niente gap.
-    collapsed: bool,
+    /// Traccia di `auto-fit` rimasta vuota: né misura né spazio attorno.
+    closed: bool,
 }
 
-struct GItem {
-    node: NodeId,
-    c: usize,
-    cspan: usize,
-    r: usize,
-    rspan: usize,
-    ml: f32,
-    mr: f32,
-    mt: f32,
-    mb: f32,
-    hpad: f32,
+impl T {
+    fn new(t: Track, avail: f32) -> T {
+        let fix = |b: Bound| match b {
+            Bound::Lp(l) if l.relative() && avail == FREE => Bound::Auto,
+            b => b,
+        };
+        let (min, max) = (fix(t.min), fix(t.max));
+        let base = if let Bound::Lp(l) = min { l.resolve(avail).max(0.0) } else { 0.0 };
+        T { min, max, base, limit: if let Bound::Lp(l) = max { l.resolve(avail).max(base) } else { f32::INFINITY }, closed: false }
+    }
+
+    fn fr(&self) -> Option<f32> {
+        if let Bound::Fr(f) = self.max { Some(f) } else { None }
+    }
 }
 
-fn expand(specs: &[TrackSpec], avail: Option<f32>, gap: f32) -> (Vec<Track>, Vec<bool>) {
-    let mut out = Vec::new();
-    let mut fit = Vec::new();
-    for sp in specs {
-        match sp {
-            TrackSpec::One(t) => {
-                out.push(*t);
-                fit.push(false);
-            }
-            TrackSpec::Repeat { n, fit: f, tracks } => {
-                let count = match (n, avail) {
-                    (Some(n), _) => *n as usize,
-                    (None, Some(a)) => {
-                        let size = |t: &Track| match (t.min, t.max) {
-                            (Bound::Lp(l), _) => l.resolve(a),
-                            (_, Bound::Lp(l)) => l.resolve(a),
-                            _ => 0.0,
-                        };
-                        let unit: f32 = tracks.iter().map(size).sum::<f32>() + gap * tracks.len() as f32;
-                        if unit <= 0.0 { 1 } else { (((a + gap) / unit) as usize).max(1) }
-                    }
-                    (None, None) => 1,
-                };
-                for _ in 0..count.min(1000) {
-                    for t in tracks {
-                        out.push(*t);
-                        fit.push(*f && n.is_none());
+/// Quanto chiede un elemento alle tracce che copre: minimo, contenuto stretto, contenuto largo.
+struct Need {
+    a: usize,
+    n: usize,
+    min: f32,
+    lo: f32,
+    hi: f32,
+    /// Minimo quando copre più tracce di cui una flessibile.
+    thin: f32,
+}
+
+/// Spazio in cui si misurano le tracce.
+#[derive(Clone, Copy)]
+enum Room {
+    Px(f32),
+    Min,
+    Max,
+}
+
+/// Tracce esplicite di un asse, con i nomi delle linee.
+#[derive(Default)]
+struct Axis {
+    tracks: Vec<Track>,
+    names: Vec<(usize, String)>,
+    fit: (usize, usize),
+}
+
+impl Axis {
+    fn new(specs: &[TrackSpec], avail: f32, gap: f32) -> Axis {
+        let size = |t: &TrackSpec| match t {
+            TrackSpec::One(Track { max: Bound::Lp(l), .. } | Track { min: Bound::Lp(l), .. }) => l.resolve(avail) + gap,
+            _ => 0.0,
+        };
+        // Spazio preso dalle tracce fuori da `repeat(auto-fill, …)`.
+        let rest: f32 = specs.iter().map(|s| match s {
+            TrackSpec::Repeat { n: Some(n), tracks, .. } => *n as f32 * tracks.iter().map(size).sum::<f32>(),
+            TrackSpec::Repeat { .. } => 0.0,
+            s => size(s),
+        }).sum();
+        let mut a = Axis::default();
+        for s in specs {
+            let one = core::slice::from_ref(s);
+            let (count, tracks) = match s {
+                TrackSpec::Repeat { n: Some(n), tracks, .. } => (*n as usize, &tracks[..]),
+                TrackSpec::Repeat { tracks, .. } => {
+                    let unit: f32 = tracks.iter().map(size).sum();
+                    (if avail == FREE || unit <= 0.0 { 1 } else { (((avail + gap - rest) / unit + 0.001) as usize).max(1) }, &tracks[..])
+                }
+                _ => (1, one),
+            };
+            let from = a.tracks.len();
+            for _ in 0..count {
+                if a.tracks.len() >= MOST {
+                    break;
+                }
+                for t in tracks {
+                    match t {
+                        TrackSpec::One(t) => a.tracks.push(*t),
+                        TrackSpec::Names(v) => a.names.extend(v.iter().map(|x| (a.tracks.len(), x.clone()))),
+                        TrackSpec::Repeat { .. } => {}
                     }
                 }
             }
+            if matches!(s, TrackSpec::Repeat { n: None, fit: true, .. }) {
+                a.fit = (from, a.tracks.len());
+            }
         }
+        a
     }
-    (out, fit)
+
+    /// Linea (da 0) di un lato di `grid-column` o `grid-row`; `area` dà gli estremi di un'area,
+    /// `count` sono le tracce esplicite.
+    fn line(&self, g: &GridLine, end: bool, count: usize, area: &dyn Fn(&str) -> Option<(usize, usize)>) -> Option<usize> {
+        let find = |ok: &dyn Fn(&str) -> bool| self.names.iter().find(|n| ok(&n.1)).map(|n| n.0);
+        let l = match g {
+            GridLine::Line(l) if *l > 0 => *l as usize - 1,
+            GridLine::Line(l) => (count as i32 + 1).saturating_add(*l).max(0) as usize,
+            GridLine::Name(nm) => {
+                let side = if end { "-end" } else { "-start" };
+                area(nm).map(|a| if end { a.1 } else { a.0 })
+                    .or_else(|| find(&|x| x.strip_suffix(side) == Some(nm)))
+                    .or_else(|| find(&|x| x == nm))
+                    .or_else(|| area(nm.strip_suffix("-start")?).map(|a| a.0))
+                    .or_else(|| area(nm.strip_suffix("-end")?).map(|a| a.1))
+                    // Un nome che non esiste vale per la prima linea implicita.
+                    .unwrap_or(count + 1)
+            }
+            GridLine::Nth(nm, k) => {
+                let v: Vec<usize> = self.names.iter().filter(|n| n.1 == *nm).map(|n| n.0).collect();
+                let i = if *k > 0 { Some(*k as usize - 1) } else { v.len().checked_sub(k.unsigned_abs() as usize) };
+                i.and_then(|i| v.get(i)).copied().unwrap_or(count + 1)
+            }
+            _ => return None,
+        };
+        Some(l.min(MOST))
+    }
 }
 
-/// Linea numerata → indice 0-based di partenza (le negative contano dalla fine esplicita).
-fn line_idx(l: i32, explicit: usize) -> usize {
-    if l > 0 { (l - 1) as usize } else { (explicit as i32 + 1 + l).max(0) as usize }
-}
-
-/// (inizio, estensione) su un asse; `None` = da collocare automaticamente.
-fn axis(a: &GridLine, b: &GridLine, explicit: usize) -> (Option<usize>, usize) {
+/// Inizio (`None` = automatico) ed estensione su un asse.
+fn range(a: Option<usize>, b: Option<usize>, ga: &GridLine, gb: &GridLine) -> (Option<usize>, usize) {
+    let span = |g: &GridLine| if let GridLine::Span(k) = g { (*k as usize).clamp(1, MOST) } else { 1 };
     match (a, b) {
-        (GridLine::Line(x), GridLine::Line(y)) => {
-            let (i, j) = (line_idx(*x, explicit), line_idx(*y, explicit));
-            (Some(i.min(j)), i.abs_diff(j).max(1))
-        }
-        (GridLine::Line(x), GridLine::Span(k)) => (Some(line_idx(*x, explicit)), *k as usize),
-        (GridLine::Line(x), _) => (Some(line_idx(*x, explicit)), 1),
-        (GridLine::Span(k), GridLine::Line(y)) => (Some(line_idx(*y, explicit).saturating_sub(*k as usize)), *k as usize),
-        (_, GridLine::Line(y)) => (Some(line_idx(*y, explicit).saturating_sub(1)), 1),
-        (GridLine::Span(k), _) | (_, GridLine::Span(k)) => (None, *k as usize),
-        _ => (None, 1),
+        (Some(a), Some(b)) => (Some(a.min(b)), a.abs_diff(b).max(1)),
+        (Some(a), None) => (Some(a), span(gb)),
+        (None, Some(b)) => (Some(b.saturating_sub(span(ga))), span(ga).min(b.max(1))),
+        (None, None) => (None, span(ga).max(span(gb))),
     }
+}
+
+/// Caselle occupate, per riga (o per colonna se si riempie in verticale).
+#[derive(Default)]
+struct Map(Vec<Vec<bool>>);
+
+impl Map {
+    fn free(&self, a: usize, b: usize, na: usize, nb: usize) -> bool {
+        (a..a + na).all(|i| self.0.get(i).map_or(true, |r| (b..b + nb).all(|j| !r.get(j).copied().unwrap_or(false))))
+    }
+
+    fn mark(&mut self, a: usize, b: usize, na: usize, nb: usize) {
+        if self.0.len() < a + na {
+            self.0.resize(a + na, Vec::new());
+        }
+        for r in &mut self.0[a..a + na] {
+            if r.len() < b + nb {
+                r.resize(b + nb, false);
+            }
+            r[b..b + nb].fill(true);
+        }
+    }
+}
+
+fn gaps(t: &[T], gap: f32) -> f32 {
+    gap * t.iter().filter(|x| !x.closed).count().saturating_sub(1) as f32
+}
+
+fn total(t: &[T], gap: f32) -> f32 {
+    t.iter().map(|x| x.base).sum::<f32>() + gaps(t, gap)
+}
+
+/// Allarga le basi delle tracce scelte finché un elemento di misura `need` ci sta (§11.5.1): prima
+/// fino ai loro limiti, poi oltre; `fr`: in proporzione ai fattori flessibili.
+fn extend(t: &mut [T], need: f32, gap: f32, fr: bool, pick: impl Fn(&T) -> bool) {
+    let mut extra = need - total(t, gap);
+    let idx: Vec<usize> = (0..t.len()).filter(|&i| pick(&t[i])).collect();
+    if extra <= 0.0 || idx.is_empty() {
+        return;
+    }
+    let sum: f32 = if fr { idx.iter().filter_map(|&i| t[i].fr()).sum() } else { 0.0 };
+    if sum > 0.0 {
+        for i in idx {
+            t[i].base += extra * t[i].fr().unwrap_or(0.0) / sum;
+        }
+    } else {
+        loop {
+            let open: Vec<usize> = idx.iter().copied().filter(|&i| t[i].base + 0.001 < t[i].limit).collect();
+            if open.is_empty() || extra <= 0.001 {
+                break;
+            }
+            let part = extra / open.len() as f32;
+            for i in open {
+                let d = part.min(t[i].limit - t[i].base);
+                t[i].base += d;
+                extra -= d;
+            }
+        }
+        if extra > 0.001 {
+            let soft: Vec<usize> = idx.iter().copied().filter(|&i| !matches!(t[i].max, Bound::Lp(_))).collect();
+            let all = if soft.is_empty() { idx } else { soft };
+            all.iter().for_each(|&i| t[i].base += extra / all.len() as f32);
+        }
+    }
+    t.iter_mut().for_each(|x| x.limit = x.limit.max(x.base));
+}
+
+/// Come `extend`, per i limiti di crescita.
+fn widen(t: &mut [T], need: f32, gap: f32, pick: impl Fn(&T) -> bool) {
+    let n = t.iter().filter(|x| pick(x)).count();
+    if n == 0 {
+        return;
+    }
+    let now = |x: &T| if x.limit.is_finite() { x.limit } else { x.base };
+    let part = (need - gaps(t, gap) - t.iter().map(now).sum::<f32>()).max(0.0) / n as f32;
+    for x in t.iter_mut().filter(|x| pick(x)) {
+        x.limit = now(x) + part;
+    }
+}
+
+/// Misura di `1fr` con cui le tracce riempiono `space` (§11.7.1).
+fn unit(t: &[T], space: f32) -> f32 {
+    let mut rigid = alloc::vec![false; t.len()];
+    loop {
+        let (mut left, mut sum) = (space, 0.0);
+        for (x, r) in t.iter().zip(&rigid) {
+            match x.fr() {
+                Some(f) if !r => sum += f,
+                _ => left -= x.base,
+            }
+        }
+        let u = (left / f32::max(sum, 1.0)).max(0.0);
+        let mut again = false;
+        for (x, r) in t.iter().zip(rigid.iter_mut()) {
+            if !*r && x.fr().is_some_and(|f| f * u < x.base - 0.001) {
+                (*r, again) = (true, true);
+            }
+        }
+        if !again {
+            return u;
+        }
+    }
+}
+
+/// Misura le tracce di un asse (§11.3-11.8). `stretch`: quelle `auto` si dividono lo spazio che resta.
+fn size(t: &mut [T], needs: &[Need], room: Room, gap: f32, stretch: bool) {
+    let mut order: Vec<&Need> = needs.iter().collect();
+    order.sort_by_key(|i| i.n);
+    for fr in [false, true] {
+        for i in &order {
+            let part = &mut t[i.a..i.a + i.n];
+            if part.iter().any(|x| x.fr().is_some()) != fr {
+                continue;
+            }
+            let on = |x: &T| (!fr || x.fr().is_some()) && !x.closed;
+            extend(part, if fr && i.n > 1 { i.thin } else { i.min }, gap, fr, |x| on(x) && !matches!(x.min, Bound::Lp(_)));
+            extend(part, i.lo, gap, fr, |x| on(x) && matches!(x.min, Bound::Min | Bound::Max));
+            extend(part, i.hi, gap, fr, |x| on(x) && matches!(x.min, Bound::Max));
+            if !fr {
+                widen(part, i.lo, gap, |x| !matches!(x.max, Bound::Lp(_)) && !x.closed);
+                widen(part, i.hi, gap, |x| matches!(x.max, Bound::Auto | Bound::Max | Bound::Fit(_)) && !x.closed);
+            }
+        }
+    }
+    for x in t.iter_mut() {
+        if x.limit.is_infinite() {
+            x.limit = x.base;
+        }
+        if let (Bound::Fit(l), Room::Px(w)) = (x.max, room) {
+            x.limit = x.limit.min(l.resolve(w)).max(x.base);
+        }
+    }
+    match room {
+        Room::Max => t.iter_mut().for_each(|x| x.base = x.limit),
+        Room::Px(w) => loop {
+            let free = w - total(t, gap);
+            let n = t.iter().filter(|x| x.base + 0.001 < x.limit).count();
+            if free <= 0.001 || n == 0 {
+                break;
+            }
+            for x in t.iter_mut() {
+                x.base += (free / n as f32).min(x.limit - x.base);
+            }
+        },
+        Room::Min => {}
+    }
+    if t.iter().any(|x| x.fr().is_some()) {
+        let u = match room {
+            Room::Min => 0.0,
+            Room::Px(w) => unit(t, w - gaps(t, gap)),
+            Room::Max => {
+                let own = t.iter().filter_map(|x| Some(x.base / x.fr()?.max(1.0))).fold(0.0, f32::max);
+                needs.iter().map(|i| &t[i.a..i.a + i.n]).zip(needs).filter(|(p, _)| p.iter().any(|x| x.fr().is_some())).map(|(p, i)| unit(p, i.hi - gaps(p, gap))).fold(own, f32::max)
+            }
+        };
+        t.iter_mut().for_each(|x| x.base = x.base.max(x.fr().unwrap_or(0.0) * u));
+    }
+    if let (Room::Px(w), true) = (room, stretch) {
+        let free = w - total(t, gap);
+        let auto = |x: &T| matches!(x.max, Bound::Auto) && !x.closed;
+        let n = t.iter().filter(|x| auto(x)).count();
+        if free > 0.0 && n > 0 {
+            t.iter_mut().filter(|x| auto(x)).for_each(|x| x.base += free / n as f32);
+        }
+    }
+}
+
+/// Inizio e fine di ogni traccia, con lo spazio che avanza distribuito secondo `j`.
+fn lay(t: &[T], gap: f32, from: f32, avail: f32, j: Justify) -> Vec<(f32, f32)> {
+    let live = t.iter().filter(|x| !x.closed).count();
+    let (at, more) = spread(j, avail - total(t, gap), live);
+    let mut x = from + at;
+    let mut out = Vec::with_capacity(t.len());
+    let mut any = false;
+    for k in t {
+        if any && !k.closed {
+            x += gap + more;
+        }
+        any |= !k.closed;
+        out.push((x, x + k.base));
+        x += k.base;
+    }
+    out
 }
 
 impl<'a> Layout<'a> {
-    pub(super) fn grid(&mut self, n: NodeId, s: &ComputedStyle, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
+    /// Colloca gli elementi (§8) e prepara le tracce per lo spazio `w` × `h`.
+    fn place(&mut self, n: NodeId, s: &ComputedStyle, w: f32, h: f32) -> (Vec<Cell>, Vec<NodeId>, [Vec<T>; 2]) {
         let g = &s.grid;
-        let (cgap, rgap) = (s.column_gap, s.row_gap);
-        let mut kids: Vec<NodeId> = self.item_children(n, x, y).into_iter().filter(|&k| self.doc.element(k).is_some() && self.style(k).is_some()).collect();
-        kids.sort_by_key(|&k| self.style(k).map_or(0, |ks| ks.order));
-
-        // Aree con nome → righe di inizio/fine (1-based).
-        let area = |name: &str| -> Option<(usize, usize, usize, usize)> {
-            let (mut r0, mut r1, mut c0, mut c1) = (usize::MAX, 0, usize::MAX, 0);
+        let ax = [Axis::new(&g.cols, w, s.column_gap.resolve(w.max(0.0))), Axis::new(&g.rows, h, s.row_gap.resolve(h.max(0.0)))];
+        let count = [ax[0].tracks.len().max(g.areas.first().map_or(0, |r| r.len())), ax[1].tracks.len().max(g.areas.len())];
+        let area = |nm: &str| {
+            let mut a: Option<[(usize, usize); 2]> = None;
             for (r, row) in g.areas.iter().enumerate() {
-                for (c, nm) in row.iter().enumerate() {
-                    if nm == name {
-                        (r0, r1, c0, c1) = (r0.min(r), r1.max(r + 1), c0.min(c), c1.max(c + 1));
-                    }
+                for c in (0..row.len()).filter(|&c| row[c] == nm) {
+                    let b = a.get_or_insert([(c, c + 1), (r, r + 1)]);
+                    *b = [(b[0].0.min(c), b[0].1.max(c + 1)), (b[1].0, r + 1)];
                 }
             }
-            (r1 > 0).then_some((r0 + 1, r1 + 1, c0 + 1, c1 + 1))
+            a
         };
-
-        let (mut cols_spec, col_fit) = expand(&g.cols, Some(w), cgap);
-        let (mut rows_spec, _) = expand(&g.rows, fixed_h, rgap);
-        if cols_spec.is_empty() && g.areas.first().map_or(false, |r| !r.is_empty()) {
-            cols_spec = alloc::vec![Track::AUTO; g.areas[0].len()];
-        }
-        if rows_spec.is_empty() && !g.areas.is_empty() {
-            rows_spec = alloc::vec![Track::AUTO; g.areas.len()];
-        }
-        let (ecols, erows) = (cols_spec.len(), rows_spec.len());
-
-        // Posizione richiesta di ogni elemento.
-        struct Want {
-            node: NodeId,
-            c: Option<usize>,
-            cspan: usize,
-            r: Option<usize>,
-            rspan: usize,
-        }
-        let mut wants = Vec::new();
-        for &k in &kids {
-            let ks = self.style(k).unwrap();
-            let mut gi = ks.grid_item.clone();
-            for (i, l) in gi.iter_mut().enumerate() {
-                if let GridLine::Name(nm) = l {
-                    *l = match area(nm) {
-                        Some((r0, r1, c0, c1)) => GridLine::Line([c0, c1, r0, r1][i] as i32),
-                        None => GridLine::Auto,
-                    };
-                }
-            }
-            let (c, cspan) = axis(&gi[0], &gi[1], ecols);
-            let (r, rspan) = axis(&gi[2], &gi[3], erows);
-            wants.push(Want { node: k, c, cspan, r, rspan });
-        }
-        let mut ncols = ecols.max(1);
-        for wt in &wants {
-            ncols = ncols.max(wt.c.unwrap_or(0) + wt.cspan);
-        }
-        // Occupazione e collocazione.
-        let mut occ: Vec<Vec<bool>> = Vec::new();
-        let free = |occ: &mut Vec<Vec<bool>>, r: usize, c: usize, rs: usize, cs: usize| -> bool {
-            while occ.len() < r + rs {
-                occ.push(alloc::vec![false; ncols.max(c + cs)]);
-            }
-            (r..r + rs).all(|rr| (c..c + cs).all(|cc| !occ[rr].get(cc).copied().unwrap_or(false)))
-        };
-        let mark = |occ: &mut Vec<Vec<bool>>, r: usize, c: usize, rs: usize, cs: usize| {
-            for rr in r..r + rs {
-                if occ[rr].len() < c + cs {
-                    occ[rr].resize(c + cs, false);
-                }
-                for cc in c..c + cs {
-                    occ[rr][cc] = true;
-                }
-            }
-        };
-        let mut placed: Vec<Option<(usize, usize)>> = alloc::vec![None; wants.len()];
-        for (i, wt) in wants.iter().enumerate() {
-            if let (Some(c), Some(r)) = (wt.c, wt.r) {
-                free(&mut occ, r, c, wt.rspan, wt.cspan);
-                mark(&mut occ, r, c, wt.rspan, wt.cspan);
-                placed[i] = Some((r, c));
+        let (units, abs) = self.units(n);
+        // `m`: asse lungo cui si riempie; `q`: quello che cresce.
+        let (m, q) = if g.flow_column { (1, 0) } else { (0, 1) };
+        let mut wide = count[m].max(1);
+        let want: Vec<[(Option<usize>, usize); 2]> = units.iter().map(|u| {
+            let gi = &self.unit_style(u).grid_item;
+            let p = [0, 1].map(|k| {
+                let find = |nm: &str| area(nm).map(|a| a[k]);
+                let (a, b) = (&gi[2 * k], &gi[2 * k + 1]);
+                range(ax[k].line(a, false, count[k], &find), ax[k].line(b, true, count[k], &find), a, b)
+            });
+            wide = wide.max(p[m].0.unwrap_or(0) + p[m].1);
+            p
+        }).collect();
+        let mut map = Map::default();
+        let mut at: Vec<Option<(usize, usize)>> = want.iter().map(|p| Some((p[q].0?, p[m].0?))).collect();
+        for (p, a) in want.iter().zip(&at) {
+            if let Some((a, b)) = *a {
+                map.mark(a, b, p[q].1, p[m].1);
             }
         }
-        let (mut cr, mut cc) = (0usize, 0usize);
-        for (i, wt) in wants.iter().enumerate() {
-            if placed[i].is_some() {
-                continue;
+        for (p, a) in want.iter().zip(at.iter_mut()).filter(|(p, a)| a.is_none() && p[q].0.is_some()) {
+            let (r, mut c) = (p[q].0.unwrap(), 0);
+            while !map.free(r, c, p[q].1, p[m].1) {
+                c += 1;
             }
-            let pos = if let Some(c) = wt.c {
-                let mut r = 0;
-                while !free(&mut occ, r, c, wt.rspan, wt.cspan) {
+            map.mark(r, c, p[q].1, p[m].1);
+            wide = wide.max(c + p[m].1);
+            *a = Some((r, c));
+        }
+        let (mut r, mut c) = (0, 0);
+        for (p, a) in want.iter().zip(at.iter_mut()).filter(|(_, a)| a.is_none()) {
+            if g.dense {
+                (r, c) = (0, 0);
+            }
+            if let Some(fixed) = p[m].0 {
+                r += (fixed < c) as usize;
+                c = fixed;
+                while !map.free(r, c, p[q].1, p[m].1) {
                     r += 1;
                 }
-                (r, c)
-            } else if let Some(r) = wt.r {
-                let mut c = 0;
-                while c + wt.cspan <= ncols && !free(&mut occ, r, c, wt.rspan, wt.cspan) {
-                    c += 1;
-                }
-                (r, c.min(ncols.saturating_sub(wt.cspan)))
             } else {
                 loop {
-                    if cc + wt.cspan > ncols {
-                        cc = 0;
-                        cr += 1;
+                    if c + p[m].1 > wide {
+                        (r, c) = (r + 1, 0);
                     }
-                    if free(&mut occ, cr, cc, wt.rspan, wt.cspan) {
+                    if map.free(r, c, p[q].1, p[m].1) {
                         break;
                     }
-                    cc += 1;
+                    c += 1;
                 }
-                let p = (cr, cc);
-                cc += wt.cspan;
-                p
-            };
-            mark(&mut occ, pos.0, pos.1, wt.rspan, wt.cspan);
-            placed[i] = Some(pos);
+            }
+            map.mark(r, c, p[q].1, p[m].1);
+            *a = Some((r, c));
         }
-        let mut items: Vec<GItem> = Vec::new();
-        for (wt, p) in wants.iter().zip(&placed) {
-            let (r, c) = p.unwrap();
-            let ks = self.style(wt.node).unwrap();
-            let (hl, hr) = self.hbox(ks, w);
-            items.push(GItem {
-                node: wt.node,
-                c,
-                cspan: wt.cspan,
-                r,
-                rspan: wt.rspan,
-                ml: self.margin(ks, 3, w),
-                mr: self.margin(ks, 1, w),
-                mt: self.margin(ks, 0, w),
-                mb: self.margin(ks, 2, w),
-                hpad: hl + hr,
-            });
-        }
-        let ncols = items.iter().map(|i| i.c + i.cspan).fold(ecols.max(1), usize::max);
-        let nrows = items.iter().map(|i| i.r + i.rspan).fold(erows, usize::max);
-        let auto = |list: &[Track], i: usize, explicit: &[Track]| -> Track {
-            if i < explicit.len() { explicit[i] } else if list.is_empty() { Track::AUTO } else { list[(i - explicit.len()) % list.len()] }
-        };
-        let mut cols: Vec<T> = (0..ncols)
-            .map(|i| T { tr: auto(&g.auto_cols, i, &cols_spec), base: 0.0, limit: 0.0, size: 0.0, collapsed: false })
-            .collect();
+        let cells: Vec<Cell> = units.into_iter().zip(want.iter().zip(at)).map(|(u, (p, a))| {
+            let (r, c) = a.unwrap_or((0, 0));
+            Cell { u, at: if m == 0 { [c, r] } else { [r, c] }, n: [p[0].1, p[1].1] }
+        }).collect();
+        let tracks = [0, 1].map(|k| {
+            let auto = if k == 0 { &g.auto_cols } else { &g.auto_rows };
+            let n = cells.iter().map(|c| c.at[k] + c.n[k]).fold(count[k], usize::max);
+            let mut t: Vec<T> = (0..n).map(|i| {
+                let t = ax[k].tracks.get(i).copied().unwrap_or_else(|| if auto.is_empty() { Track::AUTO } else { auto[(i - ax[k].tracks.len()) % auto.len()] });
+                T::new(t, [w, h][k])
+            }).collect();
+            for i in ax[k].fit.0..ax[k].fit.1 {
+                if !cells.iter().any(|c| c.at[k] <= i && i < c.at[k] + c.n[k]) {
+                    t[i] = T { min: Bound::Lp(crate::css::values::Lp::ZERO), max: Bound::Lp(crate::css::values::Lp::ZERO), base: 0.0, limit: 0.0, closed: true };
+                }
+            }
+            t
+        });
+        (cells, abs, tracks)
+    }
 
-        // --- colonne ---
-        let mut cont: Vec<(f32, f32)> = Vec::new(); // (min, max) larghezza del bordo di ogni elemento
-        for it in &items {
-            let ks = self.style(it.node).unwrap();
-            let rep = self.replaced_size(it.node, ks, w).map(|r| r.0);
-            let (cmin, cmax) = match (ks.width, rep) {
-                (Size::Lp(l), _) => {
-                    let v = l.resolve(w) + if ks.border_box { 0.0 } else { it.hpad };
-                    (v, v)
-                }
-                (_, Some(r)) => (r + it.hpad, r + it.hpad),
-                _ => {
-                    let (a, b) = self.content_widths(it.node);
-                    (a + it.hpad, b + it.hpad)
-                }
+    /// Larghezze chieste dagli elementi.
+    fn col_needs(&mut self, n: NodeId, cells: &[Cell]) -> Vec<Need> {
+        cells.iter().map(|c| {
+            let ks = self.unit_style(&c.u);
+            let (lo, hi) = self.unit_outer(n, &c.u);
+            let edge = [1, 3].iter().map(|&i| ks.border(i) + ks.padding[i].px + mar(ks.margin[i], 0.0)).sum::<f32>();
+            let fixed = matches!(ks.width, Size::Lp(l) if !l.relative());
+            let min = match (&c.u, ks.min_width) {
+                _ if fixed => lo,
+                (_, Size::Auto) => if ks.clips() { edge.min(lo) } else { lo },
+                (Unit::Node(k), _) => (self.width_limits(*k, ks, FREE, edge).0 + edge).min(lo),
+                _ => lo,
             };
-            cont.push((cmin + it.ml + it.mr, cmax + it.ml + it.mr));
-        }
-        let mut mins = alloc::vec![0.0f32; ncols];
-        let mut maxs = alloc::vec![0.0f32; ncols];
-        for (it, &(a, b)) in items.iter().zip(&cont) {
-            if it.cspan == 1 {
-                mins[it.c] = mins[it.c].max(a);
-                maxs[it.c] = maxs[it.c].max(b);
-            }
-        }
-        for (i, c) in cols.iter_mut().enumerate() {
-            c.base = match c.tr.min {
-                Bound::Lp(l) => l.resolve(w),
-                _ => mins[i],
-            };
-            c.limit = match c.tr.max {
-                Bound::Lp(l) => l.resolve(w).max(c.base),
-                Bound::Fr(_) => c.base,
-                Bound::Auto => maxs[i].max(c.base),
-            };
-            if matches!(c.tr.max, Bound::Auto) && matches!(c.tr.min, Bound::Lp(_)) {
-                c.limit = c.limit.max(c.base);
-            }
-        }
-        // Elementi che coprono più colonne: l'eccesso si divide tra le colonne automatiche.
-        for (it, &(a, b)) in items.iter().zip(&cont) {
-            if it.cspan > 1 {
-                let span = it.c..it.c + it.cspan;
-                let have: f32 = cols[span.clone()].iter().map(|c| c.base).sum::<f32>() + cgap * (it.cspan - 1) as f32;
-                let autos: Vec<usize> = span.clone().filter(|&i| matches!(cols[i].tr.min, Bound::Auto)).collect();
-                if a > have && !autos.is_empty() {
-                    let add = (a - have) / autos.len() as f32;
-                    for &i in &autos {
-                        cols[i].base += add;
-                        cols[i].limit = cols[i].limit.max(cols[i].base);
-                    }
-                }
-                let haveb: f32 = cols[span.clone()].iter().map(|c| c.limit).sum::<f32>() + cgap * (it.cspan - 1) as f32;
-                let autos: Vec<usize> = span.filter(|&i| matches!(cols[i].tr.max, Bound::Auto)).collect();
-                if b > haveb && !autos.is_empty() {
-                    let add = (b - haveb) / autos.len() as f32;
-                    for &i in &autos {
-                        cols[i].limit += add;
-                    }
-                }
-            }
-        }
-        // auto-fit: le tracce ripetute senza elementi si chiudono.
-        for (i, c) in cols.iter_mut().enumerate() {
-            if col_fit.get(i).copied().unwrap_or(false) && !items.iter().any(|it| it.c <= i && i < it.c + it.cspan) {
-                c.collapsed = true;
-                c.base = 0.0;
-                c.limit = 0.0;
-                c.tr.max = Bound::Auto;
-            }
-        }
-        let ngap = |cols: &[T]| -> f32 {
-            let live = cols.iter().filter(|c| !c.collapsed).count();
-            cgap * live.saturating_sub(1) as f32
-        };
-        for c in cols.iter_mut() {
-            c.size = c.base;
-        }
-        // Massimizza le tracce non flessibili.
-        for _ in 0..8 {
-            let free = w - ngap(&cols) - cols.iter().map(|c| c.size).sum::<f32>();
-            let grow: Vec<usize> = (0..ncols).filter(|&i| !matches!(cols[i].tr.max, Bound::Fr(_)) && cols[i].size < cols[i].limit - 0.01).collect();
-            if free <= 0.01 || grow.is_empty() {
-                break;
-            }
-            let share = free / grow.len() as f32;
-            for i in grow {
-                cols[i].size += share.min(cols[i].limit - cols[i].size);
-            }
-        }
-        // Tracce flessibili.
-        let frs: Vec<usize> = (0..ncols).filter(|&i| matches!(cols[i].tr.max, Bound::Fr(_))).collect();
-        if !frs.is_empty() {
-            let fixed_sum: f32 = (0..ncols).filter(|i| !frs.contains(i)).map(|i| cols[i].size).sum();
-            let mut left = (w - ngap(&cols) - fixed_sum).max(0.0);
-            let mut open = frs.clone();
-            let f_of = |t: &T| if let Bound::Fr(f) = t.tr.max { f } else { 0.0 };
-            let mut unit;
-            loop {
-                let sum_f: f32 = open.iter().map(|&i| f_of(&cols[i])).sum();
-                unit = left / sum_f.max(1.0);
-                let Some(pos) = open.iter().position(|&i| f_of(&cols[i]) * unit < cols[i].base) else { break };
-                let i = open.remove(pos);
-                cols[i].size = cols[i].base;
-                left -= cols[i].base;
-                if open.is_empty() {
-                    break;
-                }
-            }
-            for &i in &open {
-                cols[i].size = f_of(&cols[i]) * unit;
-            }
-        } else {
-            // Stira le tracce `auto` per riempire il contenitore.
-            let free = w - ngap(&cols) - cols.iter().map(|c| c.size).sum::<f32>();
-            let autos: Vec<usize> = (0..ncols).filter(|&i| matches!(cols[i].tr.max, Bound::Auto) && !cols[i].collapsed).collect();
-            if free > 0.01 && !autos.is_empty() {
-                for &i in &autos {
-                    cols[i].size += free / autos.len() as f32;
-                }
-            }
-        }
-        let mut col_x = Vec::with_capacity(ncols);
-        let mut cx = 0.0;
-        let mut first = true;
-        for c in &cols {
-            if !c.collapsed && !first {
-                cx += cgap;
-            }
-            col_x.push(cx);
-            cx += c.size;
-            if !c.collapsed {
-                first = false;
-            }
-        }
-        let span_w = |it: &GItem| -> f32 {
-            let last = it.c + it.cspan - 1;
-            col_x[last] + cols[last].size - col_x[it.c]
-        };
+            Need { a: c.at[0], n: c.n[0], min, lo, hi, thin: if fixed || ks.min_width != Size::Auto { min } else { edge.min(lo) } }
+        }).collect()
+    }
 
-        // --- righe ---
-        let mut rows: Vec<T> = (0..nrows)
-            .map(|i| T { tr: auto(&g.auto_rows, i, &rows_spec), base: 0.0, limit: 0.0, size: 0.0, collapsed: false })
-            .collect();
-        let mut hts: Vec<f32> = Vec::new(); // altezza con i margini
-        for it in &items {
-            let ks = self.style(it.node).unwrap();
-            let cell = span_w(it) - it.ml - it.mr;
-            let iw = match ks.width {
-                Size::Lp(l) => l.resolve(w) + if ks.border_box { 0.0 } else { it.hpad },
-                _ => cell,
+    pub fn grid_widths(&mut self, n: NodeId, s: &'a ComputedStyle) -> (f32, f32) {
+        let (cells, _, t) = self.place(n, s, FREE, FREE);
+        let needs = self.col_needs(n, &cells);
+        let gap = s.column_gap.px;
+        let one = |room: Room| {
+            let mut t = t[0].clone();
+            size(&mut t, &needs, room, gap, false);
+            total(&t, gap)
+        };
+        (one(Room::Min), one(Room::Max))
+    }
+
+    /// Vincoli di un elemento nella sua area.
+    fn cell_cx(&mut self, u: &Unit, ks: &'a ComputedStyle, s: &ComputedStyle, w: f32, h: f32) -> Cx {
+        let mut c = Cx::fit(w, h);
+        let nat = matches!(u, Unit::Node(k) if self.natural(*k, ks).is_some());
+        let own = ks.justify_self.unwrap_or(s.justify_items) == Align::Stretch;
+        if own && ks.width == Size::Auto && ks.margin[1] != Size::Auto && ks.margin[3] != Size::Auto && (!nat || ks.justify_self.is_some()) && !(ks.aspect.is_some() && ks.height != Size::Auto) {
+            let edge = [1, 3].iter().map(|&i| ks.border(i) + ks.padding[i].resolve(w)).sum::<f32>();
+            let (lo, hi) = match u {
+                Unit::Node(k) => self.width_limits(*k, ks, w, edge),
+                _ => (0.0, f32::MAX),
             };
-            let (_, _, h) = self.buffered(|t| t.block_box(it.node, 0.0, iw, 0.0, Opts { width: Some(iw), ..Opts::default() }, false));
-            hts.push(h + it.mt + it.mb);
+            c.w = (w - mar(ks.margin[1], w) - mar(ks.margin[3], w) - edge).max(0.0).min(hi).max(lo) + edge;
         }
-        let mut rmax = alloc::vec![0.0f32; nrows];
-        for (it, &h) in items.iter().zip(&hts) {
-            if it.rspan == 1 {
-                rmax[it.r] = rmax[it.r].max(h);
+        c
+    }
+
+    pub fn grid(&mut self, n: NodeId, s: &'a ComputedStyle, sp: &Space, out: &mut Out) {
+        out.hdep = true;
+        let (cells, abs, [mut cols, rows]) = self.place(n, s, sp.w, sp.h);
+        let (cg, rg) = (s.column_gap.resolve(sp.w), s.row_gap.resolve(sp.h.max(0.0)));
+        let needs = self.col_needs(n, &cells);
+        size(&mut cols, &needs, Room::Px(sp.w), cg, s.justify_content == Justify::Stretch);
+        let xs = lay(&cols, cg, sp.x, sp.w, s.justify_content);
+        let span = |v: &[(f32, f32)], c: &Cell, k: usize| (v[c.at[k]].0, v[c.at[k] + c.n[k] - 1].1);
+        // Righe: ogni elemento alla larghezza della sua area.
+        let mut frags: Vec<Rc<Frag>> = Vec::with_capacity(cells.len());
+        let mut up = alloc::vec![0.0f32; rows.len()];
+        for c in &cells {
+            let ks = self.unit_style(&c.u);
+            let (x0, x1) = span(&xs, c, 0);
+            let part = &rows[c.at[1]..c.at[1] + c.n[1]];
+            let known = part.iter().all(|t| matches!((t.min, t.max), (Bound::Lp(_), Bound::Lp(_))));
+            let cx = self.cell_cx(&c.u, ks, s, x1 - x0, if known { total(part, rg) } else { FREE });
+            let f = self.unit_frag(n, &c.u, cx);
+            if ks.align_self.unwrap_or(s.align_items) == Align::Baseline {
+                up[c.at[1]] = up[c.at[1]].max(mar(ks.margin[0], x1 - x0) + f.base.map_or(f.h, |b| b.0));
             }
+            frags.push(f);
         }
-        for (i, r) in rows.iter_mut().enumerate() {
-            r.size = match (r.tr.min, r.tr.max) {
-                (Bound::Lp(l), Bound::Lp(m)) => l.resolve(fixed_h.unwrap_or(0.0)).max(rmax[i].min(m.resolve(fixed_h.unwrap_or(0.0)))),
-                (Bound::Lp(l), _) => l.resolve(fixed_h.unwrap_or(0.0)).max(rmax[i]),
-                (_, Bound::Lp(m)) => rmax[i].min(m.resolve(fixed_h.unwrap_or(f32::MAX))),
-                _ => rmax[i],
+        // Quanto scende un elemento allineato sulla linea di base della sua riga.
+        let shim = |ks: &ComputedStyle, c: &Cell, f: &Frag, w: f32| {
+            if ks.align_self.unwrap_or(s.align_items) == Align::Baseline { up[c.at[1]] - mar(ks.margin[0], w) - f.base.map_or(f.h, |b| b.0) } else { 0.0 }
+        };
+        let needs: Vec<Need> = cells.iter().zip(&frags).map(|(c, f)| {
+            let ks = self.unit_style(&c.u);
+            let (x0, x1) = span(&xs, c, 0);
+            let w = x1 - x0;
+            let m = mar(ks.margin[0], w) + mar(ks.margin[2], w);
+            let edge = ks.padding[0].resolve(w) + ks.padding[2].resolve(w) + ks.border(0) + ks.border(2);
+            let h = f.h + m + shim(ks, c, f, w);
+            let auto = len(ks.height, FREE).is_none();
+            let min = match ks.min_height {
+                _ if !auto => h,
+                Size::Auto => if ks.clips() { edge + m } else { h },
+                _ => (self.height_limits(ks, FREE, edge).0 + edge + m).min(h),
             };
+            Need { a: c.at[1], n: c.n[1], min, lo: h, hi: h, thin: if auto && ks.min_height == Size::Auto { edge + m } else { min } }
+        }).collect();
+        let stretch = s.align_content == Justify::Stretch;
+        let mut t = rows.clone();
+        size(&mut t, &needs, if sp.h != FREE { Room::Px(sp.h) } else { Room::Max }, rg, stretch);
+        let mut high = total(&t, rg);
+        if sp.h == FREE && (high < sp.min_h || high > sp.max_h) {
+            // Limiti di altezza del contenitore: diventano lo spazio da dividere.
+            let h = high.min(sp.max_h).max(sp.min_h);
+            t = rows;
+            size(&mut t, &needs, Room::Px(h), rg, stretch);
+            high = total(&t, rg);
         }
-        for (it, &h) in items.iter().zip(&hts) {
-            if it.rspan > 1 {
-                let span = it.r..it.r + it.rspan;
-                let have: f32 = rows[span.clone()].iter().map(|r| r.size).sum::<f32>() + rgap * (it.rspan - 1) as f32;
-                if h > have {
-                    let autos: Vec<usize> = span.filter(|&i| !matches!(rows[i].tr.min, Bound::Lp(_))).collect();
-                    if !autos.is_empty() {
-                        for &i in &autos {
-                            rows[i].size += (h - have) / autos.len() as f32;
-                        }
-                    }
-                }
-            }
-        }
-        // Righe `fr` con altezza nota; altezza nota maggiore del contenuto: si stirano le `auto`.
-        if let Some(fh) = fixed_h {
-            let gaps = rgap * nrows.saturating_sub(1) as f32;
-            let frs: Vec<usize> = (0..nrows).filter(|&i| matches!(rows[i].tr.max, Bound::Fr(_))).collect();
-            let used: f32 = rows.iter().map(|r| r.size).sum::<f32>() + gaps;
-            if !frs.is_empty() {
-                let nonfr: f32 = (0..nrows).filter(|i| !frs.contains(i)).map(|i| rows[i].size).sum();
-                let left = (fh - gaps - nonfr).max(0.0);
-                let sum_f: f32 = frs.iter().map(|&i| if let Bound::Fr(f) = rows[i].tr.max { f } else { 0.0 }).sum();
-                for &i in &frs {
-                    if let Bound::Fr(f) = rows[i].tr.max {
-                        rows[i].size = rows[i].size.max(left * f / sum_f.max(1.0));
-                    }
-                }
-            } else if fh > used {
-                let autos: Vec<usize> = (0..nrows).filter(|&i| matches!(rows[i].tr.max, Bound::Auto)).collect();
-                for &i in &autos {
-                    rows[i].size += (fh - used) / autos.len() as f32;
-                }
-            }
-        }
-        let mut row_y = Vec::with_capacity(nrows);
-        let mut ry = 0.0;
-        for (i, r) in rows.iter().enumerate() {
-            if i > 0 {
-                ry += rgap;
-            }
-            row_y.push(ry);
-            ry += r.size;
-        }
-        // --- collocazione ---
-        for it in &items {
-            let ks = self.style(it.node).unwrap();
-            let cell_w = span_w(it);
-            let last = it.r + it.rspan - 1;
-            let cell_h = row_y[last] + rows[last].size - row_y[it.r];
-            let iw = match ks.width {
-                Size::Lp(l) => (l.resolve(w) + if ks.border_box { 0.0 } else { it.hpad }).min(cell_w - it.ml - it.mr),
-                _ => cell_w - it.ml - it.mr,
-            };
+        let room = if sp.h != FREE { sp.h } else { high.min(sp.max_h).max(sp.min_h) };
+        let ys = lay(&t, rg, sp.y, room, s.align_content);
+        let mut first = (usize::MAX, usize::MAX);
+        for (c, f0) in cells.iter().zip(frags) {
+            let ks = self.unit_style(&c.u);
+            let ((x0, x1), (y0, y1)) = (span(&xs, c, 0), span(&ys, c, 1));
+            let (w, h) = (x1 - x0, y1 - y0);
+            let m = ks.margin.map(|v| mar(v, w));
+            let auto = ks.margin.map(|v| v == Size::Auto);
             let align = ks.align_self.unwrap_or(s.align_items);
-            let auto_h = ks.height == Size::Auto;
-            let top = y + row_y[it.r] + it.mt;
-            let left = x + col_x[it.c] + it.ml;
-            match align {
-                Align::Stretch if auto_h => {
-                    self.block_box(it.node, left, iw, top, Opts { width: Some(iw), height: Some((cell_h - it.mt - it.mb).max(0.0)), shrink: false }, false);
-                }
-                a => {
-                    let (_, _, h) = self.buffered(|t| t.block_box(it.node, 0.0, iw, 0.0, Opts { width: Some(iw), ..Opts::default() }, false));
-                    let dy = match a {
-                        Align::End => cell_h - it.mt - it.mb - h,
-                        Align::Center => (cell_h - it.mt - it.mb - h) / 2.0,
-                        _ => 0.0,
-                    };
-                    self.block_box(it.node, left, iw, top + dy.max(0.0), Opts { width: Some(iw), ..Opts::default() }, false);
-                }
+            let nat = matches!(&c.u, Unit::Node(k) if self.natural(*k, ks).is_some());
+            let mut cx = self.cell_cx(&c.u, ks, s, w, h);
+            if align == Align::Stretch && ks.height == Size::Auto && !auto[0] && !auto[2] && ks.aspect.is_none() && (!nat || ks.align_self.is_some()) {
+                let edge = ks.padding[0].resolve(w) + ks.padding[2].resolve(w) + ks.border(0) + ks.border(2);
+                let (lo, hi) = self.height_limits(ks, h, edge);
+                cx.h = (h - m[0] - m[2] - edge).max(0.0).min(hi).max(lo) + edge;
             }
+            let f = self.unit_frag(n, &c.u, cx);
+            let off = |free: f32, a: bool, b: bool, k: f32| match (a, b) {
+                (true, true) => (free / 2.0).max(0.0),
+                (true, false) => free.max(0.0),
+                (false, true) => 0.0,
+                _ => free * k,
+            };
+            let x = x0 + m[3] + off(w - f.w - m[1] - m[3], auto[3], auto[1], share(ks.justify_self.unwrap_or(s.justify_items)));
+            let y = y0 + m[0] + shim(ks, c, &f0, w) + off(h - f.h - m[0] - m[2], auto[0], auto[2], share(align));
+            let (dx, dy) = self.nudge(ks, w, h);
+            if (c.at[1], c.at[0]) < first && f.base.is_some() {
+                first = (c.at[1], c.at[0]);
+                out.base = f.base.map(|b| (y + b.0, y + b.1));
+            }
+            out.put(x + dx, y + dy, f);
         }
-        fixed_h.unwrap_or(ry)
+        for k in abs {
+            let ks = self.style(k);
+            let (ax, ay) = (share(ks.justify_self.unwrap_or(s.justify_items)), share(ks.align_self.unwrap_or(s.align_items)));
+            out.oof.push(Oof { node: k, x: sp.x + ax * sp.w, y: sp.y + ay * room, ax, ay });
+        }
+        out.h = high;
     }
 }

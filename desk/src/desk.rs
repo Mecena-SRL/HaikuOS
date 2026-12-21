@@ -11,7 +11,7 @@ use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
 use crate::input::{Event, Key, Mods};
 use crate::player::{self, Tasto};
-use crate::paint::{Bitmap, Painter};
+use crate::paint::{Bitmap, Mano, Painter};
 use crate::raster::Seg;
 use crate::text::{Fonts, Weight};
 use crate::theme::Theme;
@@ -139,7 +139,7 @@ enum Drag {
     /// Pezzo del player di sistema che si trascina, con la sua zona.
     Player(Tasto, Rect),
     Mission { id: u32, x: i32, y: i32 },
-    Icon { id: Id, x: i32, y: i32 },
+    Icon { id: Id },
     /// App, cartella o scaffale dell'Indice aperto: clic, oppure trascinamento.
     Indice { che: indice::Preso, x: i32, y: i32, moving: bool },
     /// La pagina di app che si volta trascinando: da che x, a che punto era e da quando.
@@ -164,10 +164,13 @@ impl Win {
 }
 
 /// Un passo del diario della scrivania, con quel che serve per tornare indietro.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Passo {
-    Cestino(Id),
+    Cestino(Vec<Id>),
     Nuovo(Id),
+    Nuovi(Vec<Id>),
+    /// (file, cartella da rimettere).
+    Spostati(Vec<(Id, Id)>),
     Scelte(Config, bool),
 }
 
@@ -575,6 +578,11 @@ pub struct Desk {
     pub airplane: bool,
     pub brightness: i32,
     snap_preview: Option<Rect>,
+    /// Quello che si sta portando, e quello che torna al suo posto (da dove e da quando).
+    porta: Option<porta::Porta>,
+    torna: Option<(porta::Porta, (i32, i32), u32)>,
+    /// «3 file spostati · Annulla», per 8 s: vale per l'ultimo passo del diario.
+    avviso: Option<(String, u32)>,
     desk_sel: Option<Id>,
     wall: Option<(i32, i32, i32, Bitmap)>,
     /// Lo sfondo sfocato dell'Indice aperto: larghezza, altezza, chiave dello sfondo, carta.
@@ -589,6 +597,8 @@ pub struct Desk {
     cursor_drawn: Rect,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
+    /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
+    caldi: Vec<(u32, Rect)>,
     pub cursor: Cursor,
     reqs: Vec<Req>,
     /// Appunti di testo del sistema (`Ctx::clip`).
@@ -678,6 +688,8 @@ macro_rules! ctx {
 
 // Dopo `ctx!`, che usa.
 mod fogli;
+mod porta;
+pub use porta::spostati;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
 fn ease(t: i32, spring: bool) -> i32 {
@@ -818,6 +830,9 @@ impl Desk {
             airplane: false,
             brightness: 1000,
             snap_preview: None,
+            porta: None,
+            torna: None,
+            avviso: None,
             desk_sel: None,
             wall: None,
             vetro: None,
@@ -829,6 +844,7 @@ impl Desk {
             dirty: Rect::new(0, 0, 0, 0),
             cursor_drawn: Rect::default(),
             ptr_hide: false,
+            caldi: Vec::new(),
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
             clip: String::new(),
@@ -2185,16 +2201,28 @@ impl Desk {
             self.diario.remove(0);
         }
         self.diario.push((p, label));
+        self.avviso = None;
     }
 
     /// Ctrl+Z sulla scrivania: torna indietro di un passo del diario e lo dice con un biglietto.
     pub fn annulla_diario(&mut self) {
         let Some((p, l)) = self.diario.pop() else { return };
+        self.avviso = None;
         match p {
-            Passo::Cestino(f) if self.fs.exists(f) => self.fs.restore(f),
+            Passo::Cestino(v) => v.into_iter().filter(|&f| self.fs.exists(f)).collect::<Vec<_>>().into_iter().for_each(|f| self.fs.restore(f)),
+            Passo::Spostati(v) => v.into_iter().for_each(|(f, da)| {
+                if self.fs.exists(f) && self.fs.exists(da) {
+                    let _ = self.fs.move_to(f, da);
+                }
+            }),
             Passo::Nuovo(f) if self.fs.exists(f) => {
                 let _ = self.fs.trash_it(f);
             }
+            Passo::Nuovi(v) => v.into_iter().for_each(|f| {
+                if self.fs.exists(f) {
+                    let _ = self.fs.trash_it(f);
+                }
+            }),
             Passo::Scelte(c, q) => {
                 (self.cfg, self.focus_mode) = (c, q);
                 self.restyle();
@@ -2457,7 +2485,7 @@ impl Desk {
         draw_sym(p, &mut self.icons, Sym::Lock, Rect::new(r.cx() - 14, r.y + 16, 28, 28), th.accent);
         let [titolo, what, who] = self.admin_testi();
         let foot = if self.lock_msg.is_empty() { "Invio: conferma · Esc: annulla" } else { self.lock_msg };
-        for (t, dy, fs, c, w) in [(titolo.as_str(), 50, th.fs, th.text, Weight::Bold), (what.as_str(), 78, th.fs_small, th.text2, Weight::Regular), (who.as_str(), 108, th.fs_small, th.text, Weight::Medium), (foot, 190, th.fs_small, if self.lock_msg.is_empty() { th.text3 } else { th.seal }, Weight::Regular)] {
+        for (t, dy, fs, c, w) in [(titolo.as_str(), 50, th.fs, th.text, Weight::Bold), (what.as_str(), 78, th.fs_small, th.text2, Weight::Regular), (who.as_str(), 108, th.fs_small, th.text, Weight::Regular), (foot, 190, th.fs_small, if self.lock_msg.is_empty() { th.text3 } else { th.seal }, Weight::Regular)] {
             p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, crate::lang::tr(t), c, w);
         }
         let fr = Rect::new(r.x + 60, r.y + 140, r.w - 120, 34);
@@ -2644,6 +2672,12 @@ impl Desk {
             self.scene_ok = false;
             busy = true;
         }
+        if self.avviso.as_ref().is_some_and(|a| now.wrapping_sub(a.1) >= 8000) {
+            self.avviso = None;
+            self.scene_ok = false;
+            busy = true;
+        }
+        busy |= self.porta_tick();
         if self.aiuto.echo.as_ref().is_some_and(|e| now.wrapping_sub(e.2) >= 3000) {
             self.aiuto.echo = None;
             self.scene_ok = false;
@@ -3133,10 +3167,16 @@ impl Desk {
                 let only = |a: bool, b: bool| a && !b && [m.sup, m.alt, m.ctrl, m.shift].iter().filter(|&&x| x).count() == 1;
                 self.lone = if only(m.sup, self.mods.sup) { 1 } else if only(m.alt, self.mods.alt) { 2 } else { 0 };
                 self.mods = m;
+                if self.porta.is_some() {
+                    self.porta_passo();
+                }
             }
             Event::ModsUp(m) => {
                 let lone = core::mem::take(&mut self.lone);
                 self.mods = m;
+                if self.porta.is_some() {
+                    self.porta_passo();
+                }
                 if !matches!(self.overlay, Overlay::Lock | Overlay::Admin) {
                     if lone == 1 && !m.sup {
                         // Telefono a tasti: il tasto rosso va prima all'app (in chiamata è Termina).
@@ -3205,6 +3245,13 @@ impl Desk {
             }
         }
         self.ptr_hide &= (x, y) == (ox, oy);
+        // Da un controllo a un altro: il sistema ridisegna il foglio, l'app non se ne accorge.
+        let (prima, dopo) = (self.caldo(ox, oy), self.caldo(x, y));
+        if prima != dopo {
+            for (id, _) in [prima, dopo].into_iter().flatten() {
+                self.index(id).map(|i| self.damage(self.wins[i].frame));
+            }
+        }
         // Barra nascosta (come Mac e GNOME): esce col puntatore sul bordo, rientra quando lo lascia.
         if y <= 2 {
             self.bar_out = true;
@@ -3301,6 +3348,13 @@ impl Desk {
         self.cursor = self.cursor_at(x, y);
     }
 
+    /// Il controllo di un foglio in (x, y).
+    fn caldo(&self, x: i32, y: i32) -> Option<(u32, Rect)> {
+        let id = self.wins[self.win_at(x, y).filter(|_| self.overlay == Overlay::None)?].id;
+        let (x, y) = (x * self.scale >> 8, y * self.scale >> 8);
+        self.caldi.iter().rev().find(|c| c.0 == id && c.1.contains(x, y)).copied()
+    }
+
     /// Foglio con l'intestazione vera sotto il puntatore: la sua linguetta nell'Orizzonte si accende,
     /// una finta disegnata dentro un'app non accende niente (docs/carta-e-luce.md §5, fase 8).
     pub fn testa_sotto(&self) -> Option<u32> {
@@ -3329,7 +3383,8 @@ impl Desk {
             return Cursor::Cross;
         }
         if self.overlay != Overlay::None {
-            return Cursor::Arrow;
+            let scrive = self.campo_di_sistema().is_some_and(|c| { let v = c.vista.borrow(); v.r.contains(x, y) && !v.canc.contains(x, y) });
+            return if scrive { Cursor::Text } else { Cursor::Arrow };
         }
         if let Some(i) = self.win_at(x, y) {
             let f = self.wins[i].frame;
@@ -3341,6 +3396,10 @@ impl Desk {
                     5 | 10 => Cursor::ResizeD1,
                     _ => Cursor::ResizeD2,
                 };
+            }
+            // Sopra un controllo è sempre la freccia, anche dentro una pagina che si scrive.
+            if self.caldo(x, y).is_some() {
+                return Cursor::Arrow;
             }
             if let Some(c) = self.wins[i].campo_in(x, y) {
                 return if c.vista.borrow().canc.contains(x, y) { Cursor::Arrow } else { Cursor::Text };
@@ -3902,6 +3961,9 @@ impl Desk {
             }
             return;
         }
+        if self.avviso.is_some() && !self.pagina() && self.annulla_rect().contains(x, y) {
+            return self.annulla_diario();
+        }
         // «Foglio chiuso · Annulla»: un clic lo riapre com'era.
         if self.closed_rect().is_some_and(|r| r.contains(x, y)) {
             self.reopen_closed();
@@ -4064,7 +4126,7 @@ impl Desk {
                 if clicks >= 2 {
                     self.open_file(f);
                 } else {
-                    self.drag = Drag::Icon { id: f, x, y };
+                    self.drag = Drag::Icon { id: f };
                 }
             }
         }
@@ -4184,11 +4246,11 @@ impl Desk {
                 }
             }
             Drag::Dock { k, x: sx, y: sy, moving } => {
-                if !moving && ((x - sx).abs() > 6 || (y - sy).abs() > 6) {
+                if !moving && crate::stile::mosso(x - sx, y - sy) {
                     self.drag = Drag::Dock { k, x: sx, y: sy, moving: true };
                 }
             }
-            Drag::Indice { che, x: sx, y: sy, moving: false } if (x - sx).abs() > 4 || (y - sy).abs() > 4 => {
+            Drag::Indice { che, x: sx, y: sy, moving: false } if crate::stile::mosso(x - sx, y - sy) => {
                 self.drag = Drag::Indice { che, x: sx, y: sy, moving: true };
             }
             Drag::Pagina { x: sx, da, t0, moving } if moving || (x - sx).abs() > 8 => {
@@ -4197,6 +4259,7 @@ impl Desk {
             }
             _ => {}
         }
+        self.porta_passo();
         if let Some((i, old, snap)) = moving {
             if self.snap_preview != snap {
                 self.scene_ok = false;
@@ -4244,7 +4307,7 @@ impl Desk {
                 }
             }
             Drag::App { id } => {
-                self.lascia(x, y);
+                self.porta_lascia();
                 if let Some(i) = self.index(id) {
                     let mut cx = ctx!(self);
                     self.wins[i].app.up(&mut cx, x, y);
@@ -4291,62 +4354,19 @@ impl Desk {
                     }
                 }
             }
-            Drag::Icon { .. } => self.lascia(x, y),
+            Drag::Icon { .. } => self.porta_lascia(),
             _ => {}
         }
         self.drag = Drag::None;
     }
 
-    /// I file portati fuori dal loro posto col puntatore in (`x`, `y`): un'icona della scrivania
-    /// spostata di qualche punto, o i file che File trascina fuori dal suo foglio.
-    fn portati(&self, x: i32, y: i32) -> Vec<Id> {
-        let v = match self.drag {
-            Drag::Icon { id, x: sx, y: sy } if (x - sx).abs() + (y - sy).abs() > 8 => vec![id],
-            Drag::App { id } => self.index(id).filter(|&i| !self.wins[i].frame.contains(x, y)).map_or(Vec::new(), |i| self.wins[i].app.carried()),
-            _ => Vec::new(),
-        };
-        v.into_iter().filter(|&f| self.fs.exists(f)).collect()
-    }
-
-    /// Dove cadono: Cestino (`None`), tessera o linguetta dell'Orizzonte, o un foglio; mai File, che
-    /// i file li sposta e non li apre (docs/analisi-ui-ux.md F11).
-    fn bersaglio(&self, x: i32, y: i32) -> Option<(Rect, Option<AppKind>)> {
-        let (items, _) = self.dock_layout();
-        let b = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)) {
-            Some(&(DockItem::Trash, r)) => return Some((r, None)),
-            Some(&(DockItem::App(k) | DockItem::Gruppo(k), r)) => Some((r, k)),
-            Some(&(DockItem::Sheet(w), r)) => self.index(w).map(|i| (r, self.wins[i].app.kind())),
-            Some(_) => None,
-            None => self.win_at(x, y).map(|i| (self.wins[i].frame, self.wins[i].app.kind())),
-        };
-        b.filter(|b| b.1 != AppKind::Files).map(|(r, k)| (r, Some(k)))
-    }
-
     /// Nel Cestino (un'app così si disinstalla), o l'avviso del perché no.
-    fn butta(&mut self, f: Id) {
-        match self.fs.trash_it(f) {
-            Ok(()) => self.segna(Passo::Cestino(f), "Sposta nel Cestino"),
-            Err(e) => self.notify(AppKind::Files, &self.fs.display_name(f), e),
-        }
-    }
-
-    /// Rilascio dei file portati: l'app su cui cadono li apre, il Cestino li butta.
-    fn lascia(&mut self, x: i32, y: i32) {
-        let v = self.portati(x, y);
-        match self.bersaglio(x, y).filter(|_| !v.is_empty()) {
-            Some((_, None)) => {
-                for f in v {
-                    self.butta(f);
-                }
-                self.desk_sel = None;
-            }
-            Some((_, Some(k))) => {
-                let v: Vec<Id> = v.into_iter().filter(|&f| !self.fs.node(f).is_dir()).collect();
-                for f in v {
-                    self.open(k, Some(f));
-                }
-            }
-            None => {}
+    fn butta(&mut self, v: Vec<Id>) {
+        let v: Vec<Id> = v.into_iter().filter(|&f| self.fs.exists(f) && self.fs.trash_it(f).map_err(|e| self.notify(AppKind::Files, &self.fs.display_name(f), e)).is_ok()).collect();
+        if let Some(&f) = v.first() {
+            let t = if v.len() == 1 { format!("«{}» {}", self.fs.display_name(f), crate::lang::say("nel Cestino", "in the Trash")) } else { format!("{} {}", v.len(), crate::lang::say("elementi nel Cestino", "items in the Trash")) };
+            self.segna(Passo::Cestino(v), "Sposta nel Cestino");
+            self.avviso = Some((t, self.now));
         }
     }
 
@@ -4580,6 +4600,9 @@ impl Desk {
             } else {
                 self.query.key(k, m);
             }
+            return;
+        }
+        if k == Key::Esc && self.porta_rinuncia() {
             return;
         }
         let cmd = m.cmd();
@@ -4941,7 +4964,7 @@ impl Desk {
             return self.annulla_diario();
         } else if k == Key::Delete && self.overlay == Overlay::None {
             if let Some(f) = self.desk_sel.take() {
-                self.butta(f);
+                self.butta(vec![f]);
             }
         } else if matches!(k, Key::Char(c) if c > ' ') && !m.cmd() && !m.alt && self.overlay == Overlay::None && self.forma != Forma::Tastierino {
             // Senza finestre davanti le lettere cercano, come in Attività (bibbia §7).
@@ -5099,7 +5122,7 @@ impl Desk {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
         let fs = self.th.fs;
-        let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Medium) + 24;
+        let cw = p.text_w_ex(fs, &clock, crate::text::Face::Ui, Weight::Regular) + 24;
         let ic = bh * 55 / 100;
         let tel = self.pollice();
         let sw = ic * 3 + 40 + if self.focus_mode { ic + 6 } else { 0 } + if tel && self.battery.is_some() { 24 } else { 0 };
@@ -5110,7 +5133,7 @@ impl Desk {
             return (Rect::default(), Rect::new(6, 3, cw, bh - 6), st);
         }
         let name = self.space_name(self.space);
-        let aw = p.text_w_ex(fs, &name, crate::text::Face::Ui, Weight::Medium) + 26 + self.spaces as i32 * 9;
+        let aw = p.text_w_ex(fs, &name, crate::text::Face::Ui, Weight::Regular) + 26 + self.spaces as i32 * 9;
         (Rect::new(6, 3, aw, bh - 6), Rect::new((self.w - cw) / 2, 3, cw, bh - 6), st)
     }
 
@@ -5202,9 +5225,9 @@ impl Desk {
     fn status_rects(&self, p: &mut Painter) -> Vec<Rect> {
         let bh = self.th.bar_h;
         let clock = self.clock_text();
-        // L'ora è scritta in Medium; il pallino degli avvisi ha il suo posto dopo l'ora.
+        // Il pallino degli avvisi ha il suo posto dopo l'ora.
         let dot = !self.notifs.is_empty() && self.cfg.clock_center;
-        let cw = p.text_w_ex(self.th.fs, &clock, crate::text::Face::Ui, Weight::Medium) + 16 + if dot { 8 } else { 0 };
+        let cw = p.text_w_ex(self.th.fs, &clock, crate::text::Face::Ui, Weight::Regular) + 16 + if dot { 8 } else { 0 };
         if self.cfg.clock_center || self.cfg.status_pill {
             // Mix Mac + GNOME: orologio al centro, a destra la lente e un'unica pillola di stato.
             let ic = (bh * 55 / 100).max(8);
@@ -5312,7 +5335,7 @@ impl Desk {
         let b = row + 8;
         let mut w = 180.max(top.len() as i32 * (b + 4) + 8);
         for it in &self.menu_items {
-            w = w.max(p.text_w_ex(fs, &it.label, crate::text::Face::Ui, Weight::Bold) + p.text_w(fs - 1, it.key) + 76);
+            w = w.max(p.text_w_ex(fs, &it.label, crate::text::Face::Ui, Weight::Bold) + p.text_w(fs, it.key) + 76);
         }
         let w = w.min(self.w - 8);
         let (x0, y0) = self.menu_at;
@@ -5693,7 +5716,7 @@ impl Desk {
             }
             929 => {
                 if let Some(f) = self.desk_sel.take() {
-                    self.butta(f);
+                    self.butta(vec![f]);
                 }
             }
             970..=979 => {
@@ -6276,8 +6299,6 @@ impl Desk {
             Overlay::None if self.dock_foc > 0 => self.dock_layout().0.get(self.dock_foc - 1).map(|e| e.1),
             Overlay::Mission if self.ksel > 0 => self.mission_layout().get(self.ksel - 1).map(|e| e.1),
             Overlay::Notifications if self.ksel > 0 => self.notif_rows().get(self.ksel - 1).map(|e| e.1),
-            // Un file portato: il posto dove cadrebbe.
-            _ if !self.portati(self.mx, self.my).is_empty() => self.bersaglio(self.mx, self.my).map(|b| b.0),
             _ if !self.left => self.testa_sotto().and_then(|id| self.horizon_tab(id)),
             _ => None,
         };
@@ -6285,22 +6306,7 @@ impl Desk {
             // Tessere e pillole hanno l'anello tondo, righe e fogli gli angoli della carta.
             p.stroke(r.inset(-4), if r.h <= 48 { r.h / 2 + 4 } else if self.overlay == Overlay::Notifications { 18 } else { 12 }, 2, self.th.accent);
         }
-        // Cosa si porta: il segno del primo file accanto al puntatore, col numero se sono di più.
-        let v = self.portati(self.mx, self.my);
-        if let Some(&f) = v.first() {
-            let (th, ic) = (self.th, icona_di(&self.fs, f));
-            // Sotto e a destra del puntatore; in fondo allo schermo (sull'Orizzonte) sopra.
-            let y = if self.my + 52 > self.h { self.my - 48 } else { self.my + 12 };
-            let r = Rect::new((self.mx + 12).min(self.w - 40), y, 36, 36);
-            draw_app(p, &mut self.icons, ic, r);
-            if v.len() > 1 {
-                let t = format!("{}", v.len());
-                let w = p.text_w(th.fs_small, &t) + 10;
-                let b = Rect::new(r.r() - w / 2, r.y - 6, w.max(18), 18);
-                p.rrect(b, 9, th.accent);
-                p.text_center(b, th.fs_small, &t, th.on(th.accent), Weight::Bold);
-            }
-        }
+        self.paint_porta(p);
     }
 
     /// Il nome di una tessera dell'Orizzonte, per il lettore di schermo.
@@ -6351,12 +6357,14 @@ impl Desk {
         // Etichetta d'inchiostro come «Foglio chiuso»: si legge su tutto.
         let th = self.th;
         p.rrect(r, r.h / 2, th.text);
-        p.text_center(r, th.fs, crate::lang::tr("Esc o F11 per uscire dallo schermo intero"), th.window, Weight::Medium);
+        p.text_center(r, th.fs, crate::lang::tr("Esc o F11 per uscire dallo schermo intero"), th.window, Weight::Regular);
     }
 
     /// «Foglio chiuso · Annulla» in basso al centro, per 8 s.
     fn paint_closed(&mut self, p: &mut Painter) {
-        if let Some(r) = self.closed_rect() {
+        if let Some((t, _)) = self.avviso.as_ref().filter(|_| !self.pagina()) {
+            self.paint_annulla(p, self.annulla_rect(), t);
+        } else if let Some(r) = self.closed_rect() {
             self.paint_annulla(p, r, "Foglio chiuso");
         }
     }
@@ -6517,6 +6525,8 @@ impl Desk {
             }
             self.paint(&mut p);
             (self.mx, self.my) = at;
+            self.caldi.retain(|c| c.1.intersect(&clip).is_empty());
+            self.caldi.extend(p.caldi.drain(..).filter(|c| !c.1.intersect(&clip).is_empty()));
         }
         if let Some(g) = fonts.celle.as_mut() {
             g.settle(clip, buf, stride);
@@ -6549,10 +6559,6 @@ impl Desk {
             p.ox = ox;
         } else if self.overlay != Overlay::Mission && !vista {
             self.paint_windows(p, self.space);
-        }
-        if let Some(s) = self.snap_preview {
-            p.frost(s, self.win_rad(), rgba(0xFFFFFF, 60));
-            p.stroke(s, self.win_rad(), 1, rgba(0xFFFFFF, 160));
         }
         self.paint_join(p);
         if self.overlay == Overlay::Mission {
@@ -6643,9 +6649,9 @@ impl Desk {
             // ombra del testo per leggibilità sullo sfondo
             let tx = lr.x + (lr.w - tw) / 2;
             if !sel {
-                p.text_fit(tx + 1, lr.y + 2, th.fs_small, &n.name, rgba(0, 150), lr.w, Weight::Medium);
+                p.text_fit(tx + 1, lr.y + 2, th.fs_small, &n.name, rgba(0, 150), lr.w, Weight::Regular);
             }
-            p.text_fit(tx, lr.y + 1, th.fs_small, &n.name, rgb(0xFFFFFF), lr.w, Weight::Medium);
+            p.text_fit(tx, lr.y + 1, th.fs_small, &n.name, rgb(0xFFFFFF), lr.w, Weight::Regular);
         }
     }
 
@@ -6658,6 +6664,13 @@ impl Desk {
                 continue;
             }
             let focus = Some(i) == top && space == self.space;
+            // Il posto che prenderà il foglio portato sul bordo, sotto di lui.
+            if let (Some(s), Drag::Move { id, .. }) = (self.snap_preview, self.drag) {
+                if id == self.wins[i].id {
+                    p.rrect(s, self.win_rad(), fade(self.th.accent, 50));
+                    p.stroke(s, self.win_rad(), 2, self.th.accent);
+                }
+            }
             match anim {
                 None if self.ia_vista() => {
                     let prima = self.wins[i + 1..].iter().filter(|w| w.space == space && !w.min).count();
@@ -6700,7 +6713,19 @@ impl Desk {
         }
     }
 
+    /// Il foglio `i`, col puntatore solo se gli sta sopra: i controlli del sistema si accendono da soli.
     fn paint_window(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let (x, y) = (self.mx, self.my);
+        let mano = (self.overlay == Overlay::None && self.win_at(x, y) == Some(i)).then(|| {
+            let (_, gx, gy, _) = self.last_click;
+            ((p.dx(x), p.dy(y)), self.left.then(|| (p.dx(gx), p.dy(gy))))
+        });
+        p.strato = self.wins[i].id;
+        self.paint_foglio(p, i, focus, mano);
+        (p.strato, p.mano, p.dietro) = (0, None, false);
+    }
+
+    fn paint_foglio(&mut self, p: &mut Painter, i: usize, focus: bool, mano: Mano) {
         let th = self.th;
         let f = self.wins[i].frame;
         // Sul telefono a tocco la pagina va da bordo a bordo: niente angoli, alone né bordo.
@@ -6708,6 +6733,7 @@ impl Desk {
         if self.bare(i) {
             let old = p.clip_to(f);
             let mut cx = ctx!(self);
+            p.mano = mano;
             self.wins[i].app.draw(&mut cx, p, f, focus);
             return p.restore(old);
         }
@@ -6746,8 +6772,18 @@ impl Desk {
         let lights_w = self.chrome_w(&f);
         let cfg = self.cfg;
         let has_tool = self.wins[i].app.has_toolbar();
+        // Ciò che scorre sotto l'intestazione non sente il puntatore che sta sull'intestazione.
+        let dentro = content.contains(self.mx, self.my);
+        p.mano = mano.filter(|_| !dentro);
+        // Foglio dietro: strumenti grigi come il nome (bibbia, «Il foglio»).
+        let grigio = Theme { text: th.text3, text2: th.text3, ..th };
+        p.dietro = !focus;
         {
             let mut cx = ctx!(self);
+            let vero = cx.th;
+            if !focus {
+                cx.th = &grigio;
+            }
             // Barra del titolo (q001-q004).
             if seal {
                 // Intestazione (Carta e luce): la disegna il sistema (`paint_head`), la barra dei
@@ -6798,9 +6834,10 @@ impl Desk {
                 None => content,
             };
             let (oc, fa) = (p.clip_to(content), focus && !self.wins[i].cerca);
-            p.dietro = !focus;
+            p.mano = mano.filter(|_| dentro);
+            cx.th = vero;
             self.wins[i].app.draw(&mut cx, p, area, fa);
-            p.dietro = false;
+            p.mano = mano.filter(|_| !dentro);
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];
@@ -6810,6 +6847,9 @@ impl Desk {
             if let Some((_, _, b, _)) = self.wins[i].unica.filter(|u| u.0 && t > 640 && !self.wins[i].sopra) {
                 let (o, r) = (p.opacity, Rect::new(f.x + b.x, f.y + b.y, b.w, b.h));
                 p.opacity = ((t - 640) * 255 / 384) as u32;
+                if !focus {
+                    cx.th = &grigio;
+                }
                 if has_tool {
                     self.wins[i].app.toolbar(&mut cx, p, r);
                 } else {
@@ -7091,7 +7131,7 @@ impl Desk {
             let ic = (bh * 55 / 100).max(8);
             let c = st[0];
             let fc = self.pillola(p, c.inset_xy(-4, 0), self.overlay == Overlay::Notifications, to);
-            p.text_m(c.x + 8, y, th.fs, &clock, fc);
+            p.text(c.x + 8, y, th.fs, &clock, fc);
             // Pallino corallo: ci sono avvisi.
             if !self.notifs.is_empty() && self.cfg.clock_center {
                 p.circle(c.r() - 6, bh / 2, 3, th.red);
@@ -7126,7 +7166,7 @@ impl Desk {
             // I tavoli non si vedono nella barra (come il Mac): Super+Tab o Super+Ctrl+frecce.
             return;
         }
-        p.text_m(st[0].x + 8, y, th.fs, &clock, to.fg);
+        p.text(st[0].x + 8, y, th.fs, &clock, to.fg);
         let fg = ts.fg;
         let ic = (bh * 55 / 100).max(8);
         draw_sym(p, &mut self.icons, Sym::Control, st[1].centered(ic, ic), fg);
@@ -7273,7 +7313,7 @@ impl Desk {
             let on_a = self.overlay == Overlay::Mission || hot(&a, self);
             p.rrect(a, a.h / 2, if on_a { th.hover } else { 0 });
             let name = self.space_name(self.space);
-            let tw = p.text_m(a.x + 12, ty, th.fs, &name, fg);
+            let tw = p.text(a.x + 12, ty, th.fs, &name, fg);
             // Scrivanie come puntini, quella attiva allungata (GNOME 45).
             let mut x = a.x + 18 + tw;
             for s2 in 0..self.spaces {
@@ -7286,7 +7326,7 @@ impl Desk {
         let on_c = matches!(self.overlay, Overlay::Notifications) || hot(&c, self);
         p.rrect(c, c.h / 2, if on_c { th.hover } else { 0 });
         let clock = self.clock_text();
-        p.text_m(c.x + 12, ty, th.fs, &clock, fg);
+        p.text(c.x + 12, ty, th.fs, &clock, fg);
         if !self.notifs.is_empty() {
             p.circle(c.r() - 6, bh / 2, 3, fg);
         }
@@ -7433,7 +7473,7 @@ impl Desk {
                     let title = self.wins[i].app.title(&self.fs);
                     let fg = if self.wins[i].min { th.text3 } else { th.text };
                     let ty = r.y + (r.h - th.fs_small * 5 / 4) / 2;
-                    p.text_fit(r.x + 12 + ik, ty, th.fs_small, &title, fg, r.w - ik - 18, if on { Weight::Medium } else { Weight::Regular });
+                    p.text_fit(r.x + 12 + ik, ty, th.fs_small, &title, fg, r.w - ik - 18, if on { Weight::Bold } else { Weight::Regular });
                     continue;
                 }
                 DockItem::Launchpad => {
@@ -7680,8 +7720,8 @@ impl Desk {
             }
             p.text_ex(rr.x + 22, y, th.fs, &it.label, fg, crate::text::Face::Ui, if first == Some(i) { Weight::Bold } else { Weight::Regular });
             if !it.key.is_empty() {
-                let kw = p.text_w(th.fs - 1, it.key);
-                p.text(rr.r() - kw - 12, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
+                let kw = p.text_w(th.fs, it.key);
+                p.text(rr.r() - kw - 12, y, th.fs, it.key, if hot { fg } else if it.enabled { th.text3 } else { th.spento });
             }
             if it.id == APRI_CON && self.overlay == Overlay::Context {
                 draw_sym(p, &mut self.icons, Sym::Chevron, Rect::new(rr.r() - 20, rr.cy() - 4, 8, 8), if hot { fg } else { th.text3 });
@@ -7694,7 +7734,7 @@ impl Desk {
             let ty = if r.y >= fs + 16 { r.y - fs - 14 } else { r.b() + 4 };
             let tr = Rect::new((cx - w / 2).clamp(2, self.w - w - 2), ty, w, fs + 10);
             p.rrect(tr, tr.h / 2, th.text);
-            p.text_center(tr, fs, &t, th.window, Weight::Medium);
+            p.text_center(tr, fs, &t, th.window, Weight::Regular);
         }
     }
 
@@ -7851,7 +7891,7 @@ impl Desk {
         let w = (p.text_w(th.fs, &self.detto) * 11 / 10 + 40).min(self.w - 32);
         let r = Rect::new((self.w - w) / 2, self.h - self.horizon_h() - h - 12, w, h);
         p.rrect(r, 10, th.text);
-        p.text_fit(r.x + 16, r.y + (h - th.fs * 5 / 4) / 2, th.fs, &self.detto, th.window, w - 32, Weight::Medium);
+        p.text_fit(r.x + 16, r.y + (h - th.fs * 5 / 4) / 2, th.fs, &self.detto, th.window, w - 32, Weight::Regular);
     }
 
     fn paint_toasts(&mut self, p: &mut Painter) {
@@ -7882,7 +7922,7 @@ impl Desk {
         for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
             if i == self.switch_sel {
                 p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
-                p.text_center(Rect::new(r.x, c.b() + 2, r.w, th.fs + 8), th.fs, a.name(), th.text, Weight::Medium);
+                p.text_center(Rect::new(r.x, c.b() + 2, r.w, th.fs + 8), th.fs, a.name(), th.text, Weight::Regular);
             }
             draw_app(p, &mut self.icons, a.icon(), c.inset(c.w / 8));
         }
@@ -7921,7 +7961,7 @@ impl Desk {
             let title = self.wins[i].app.title(&self.fs);
             let ik = th.fs + 4;
             draw_app(p, &mut self.icons, kind.icon(), Rect::new(inner.x, inner.b() - ik, ik, ik));
-            p.text_fit(inner.x + ik + 6, inner.b() - ik + 1, th.fs_small, &title, th.text, inner.w - ik - 8, Weight::Medium);
+            p.text_fit(inner.x + ik + 6, inner.b() - ik + 1, th.fs_small, &title, th.text, inner.w - ik - 8, Weight::Regular);
         }
     }
 
@@ -7969,7 +8009,7 @@ impl Desk {
             match &self.space_edit {
                 Some((e, tf)) if *e == i => tf.draw(p, Rect::new(r.x - 10, r.b() + 2, r.w + 20, th.fs + 12), true, &th),
                 _ => {
-                    p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 6), th.fs_small, &label, rgb(0xFFFFFF), Weight::Medium);
+                    p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 6), th.fs_small, &label, rgb(0xFFFFFF), Weight::Regular);
                 }
             }
         }
@@ -7996,7 +8036,7 @@ impl Desk {
                 p.stroke(tr.inset(-3), th.radius, 3, th.accent);
             }
             let title = self.wins[i].app.title(&self.fs);
-            p.text_center(Rect::new(tr.x, tr.b() + 6, tr.w, th.fs + 6), th.fs_small, &title, rgb(0xFFFFFF), Weight::Medium);
+            p.text_center(Rect::new(tr.x, tr.b() + 6, tr.w, th.fs + 6), th.fs_small, &title, rgb(0xFFFFFF), Weight::Regular);
         }
     }
 
@@ -8398,7 +8438,7 @@ impl Desk {
             p.fill(Rect::new(foot.x + 10, foot.y, foot.w - 20, 1), th.sep);
             p.circle(foot.x + 26, foot.cy(), 13, th.sel_soft);
             draw_sym(p, &mut self.icons, Sym::User, Rect::new(foot.x + 18, foot.cy() - 8, 16, 16), th.text2);
-            p.text_m(foot.x + 48, foot.y + (44 - th.fs * 5 / 4) / 2, th.fs, "utente", th.text);
+            p.text(foot.x + 48, foot.y + (44 - th.fs * 5 / 4) / 2, th.fs, "utente", th.text);
             for (k, s) in [(1, Sym::Sliders), (0, Sym::Lock)] {
                 let br = Rect::new(foot.r() - 46 - k * 46, foot.y + 7, 30, 30);
                 if br.contains(self.mx, self.my) {
@@ -8566,6 +8606,12 @@ impl Desk {
     /// La riga degli strumenti salita nell'intestazione (barra unica), per le prove.
     pub fn riga_salita(&self, id: u32) -> Option<Rect> {
         self.index(id).and_then(|i| self.riga_alta(i)).map(|r| r.0)
+    }
+
+    /// Il primo controllo largo `w` punti nel foglio `id`, per le prove e le anteprime.
+    pub fn zona_calda(&self, id: u32, w: i32) -> Option<Rect> {
+        let l = |v: i32| v * 256 / self.scale;
+        self.caldi.iter().map(|c| (c.0, Rect::new(l(c.1.x), l(c.1.y), l(c.1.w), l(c.1.h)))).find(|c| c.0 == id && c.1.w == w).map(|c| c.1)
     }
 
     /// Zona dell'intestazione data all'app (`App::head_tool`), per le prove.
@@ -8740,7 +8786,7 @@ impl Desk {
         p.text_center(Rect::new(r.x + 40, r.y + 4, r.w - 220, 24), th.fs, &n.name, th.text, Weight::Bold);
         let br = Rect::new(r.r() - 170, r.y + 6, 160, 22);
         p.rrect(br, 6, th.sel_soft);
-        p.text_center(br, th.fs_small, "Apri con Anteprima", th.text, Weight::Medium);
+        p.text_center(br, th.fs_small, "Apri con Anteprima", th.text, Weight::Regular);
         let body = Rect::new(r.x + 14, r.y + 36, r.w - 28, r.h - 50);
         match &n.kind {
             Kind::Image { .. } | Kind::Video { .. } => {
@@ -8984,6 +9030,14 @@ impl Desk {
         Rect::new(self.w - w - 20, self.h - h - 20 - if matches!(self.cfg.dock, DockPos::Floating | DockPos::Bottom | DockPos::Horizon) { self.cfg.dock_size + 24 } else { 0 }, w, h)
     }
 
+    /// Numeri accanto al mirino dell'istantanea: un cartellino d'inchiostro, si legge su ogni sfondo.
+    fn misura(&self, p: &mut Painter, x: i32, y: i32, s: &str) {
+        let (fs, w) = (self.th.fs_small, p.text_w(self.th.fs_small, s) + 16);
+        let r = Rect::new(x.min(self.w - w - 4), y.min(self.h - fs - 12), w, fs + 8);
+        p.rrect(r, r.h / 2, self.th.text);
+        p.text_center(r, fs, s, self.th.window, Weight::Regular);
+    }
+
     fn paint_capture(&mut self, p: &mut Painter) {
         let th = self.th;
         let full = Rect::new(0, 0, self.w, self.h);
@@ -9005,14 +9059,14 @@ impl Desk {
                         p.fill(Rect::new(r.r(), r.y, self.w - r.r(), r.h), rgba(0, 90));
                         p.stroke(r, 0, 1, rgb(0xFFFFFF));
                         let s = format!("{} × {}", r.w * self.scale / 256, r.h * self.scale / 256);
-                        p.text(r.r() + 6, r.b() + 4, th.fs_small, &s, rgb(0xFFFFFF));
+                        self.misura(p, r.r() + 6, r.b() + 6, &s);
                     }
                     None => p.fill(full, rgba(0, 30)),
                 }
                 if !self.cap_bar {
                     // Le coordinate accanto al mirino (Mac).
                     let s = format!("{}  {}", self.mx * self.scale / 256, self.my * self.scale / 256);
-                    p.text(self.mx + 14, self.my + 10, th.fs_small, &s, rgb(0xFFFFFF));
+                    self.misura(p, self.mx + 14, self.my + 12, &s);
                 }
             }
             _ => p.fill(full, rgba(0, 30)),

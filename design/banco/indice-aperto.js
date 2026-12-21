@@ -130,7 +130,7 @@ function scena(ospite, { scaffali = FAMIGLIE, vetro = false, sfondo = '' } = {})
     // I fogli, il primo davanti, tornano ognuno nel suo nome: la foto sbiadisce nella carta, la carta si posa.
     fogli.forEach((f, i) => {
       const [, r, v] = FOGLI_VERI[i], sopra = 3 - su.pila.indexOf(i), e = E((t - sopra * A.passo) / A.foglio), q = mix(r, pillole[v], e);
-      stili(f, { ...rett(q, 20 - 2 * e), opacity: fra((1 - e) * 12), boxShadow: '0 0 0 1px color-mix(in srgb, var(--linea-forte) ' + 100 * fra(1.3 - 1.3 * e) + '%, transparent), 0 18px 40px -18px rgba(43,63,92,' + (sopra ? .35 : .5) * (1 - e) + ')' });
+      stili(f, { ...rett(q, 20 - 2 * e), opacity: fra((1 - e) * 12), boxShadow: '0 0 0 1px color-mix(in srgb, var(--linea) ' + 100 * fra(1.3 - 1.3 * e) + '%, transparent), 0 18px 40px -18px rgba(43,63,92,' + (sopra ? .35 : .5) * (1 - e) + ')' });
       stili(f.firstChild, { transform: 'scale(' + q[2] / r[2] + ')', opacity: 1 - fra((e - .62) / .33) });
     });
     // L'inchiostro: ogni riga compare quando la carta è arrivata al suo posto, le tessere crescono appena.

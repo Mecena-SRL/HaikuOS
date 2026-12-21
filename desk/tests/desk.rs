@@ -1138,16 +1138,16 @@ fn files_dolphin_split_undo_rename_drop() {
     assert!(["Nota 01.txt", "Nota 02.txt", "Nota 03.txt"].iter().all(|x| here(&d, t, x)));
     d.key(Key::Char('z'), ctrl);
     assert!(["a.txt", "b.txt", "c.txt"].iter().all(|x| here(&d, t, x)));
-    // Trascinare su una cartella apre il menu: «Copia qui» con Giù e Invio.
+    // Portato su una cartella con Ctrl si copia, senza domande.
     f!().go(pics);
     f!().set_view(View::Icons);
     render(&mut d);
     let viaggi = d.fs.lookup(pics, "Viaggi").unwrap();
     let bosco = d.fs.lookup(pics, "Bosco 12.jpg").unwrap();
     let (a, b) = (f!().cell(bosco).unwrap(), f!().cell(viaggi).unwrap());
+    d.event(Event::ModsDown(ctrl));
     d.drag_mouse(a.cx(), a.cy(), b.cx(), b.cy());
-    d.key(Key::Down, Mods::NONE);
-    d.key(Key::Enter, Mods::NONE);
+    d.event(Event::ModsUp(Mods::NONE));
     assert!(here(&d, viaggi, "Bosco 12.jpg") && here(&d, pics, "Bosco 12.jpg"));
     // Raggruppa per tipo: prima le cartelle, poi i tipi in ordine.
     f!().go(docs);
@@ -4900,4 +4900,102 @@ fn mirino_solo_dove_si_prende_una_zona() {
     d.key(Key::Esc, Mods::NONE);
     render(&mut d);
     assert_eq!(d.cursor, Cursor::Arrow);
+}
+
+#[test]
+fn portare_file_senza_domande() {
+    use haiku_desk::app::Cursor;
+    let mut d = desk(1280, 800);
+    let (scr, pics) = (d.fs.desktop, d.fs.pictures);
+    let (foto, viaggi) = (d.fs.lookup(scr, "Cartolina.jpg").unwrap(), d.fs.lookup(pics, "Viaggi").unwrap());
+    let id = d.open(AppKind::Files, Some(pics));
+    d.set_frame(id, haiku_desk::geom::Rect::new(300, 60, 800, 560));
+    d.settle();
+    render(&mut d);
+    let giu = Event::Button { left: true, right: false, middle: false };
+    let su = Event::Button { left: false, right: false, middle: false };
+    let prendi = |d: &mut Desk| {
+        d.now += 1000;
+        let r = d.desk_icon_rect(foto).unwrap();
+        d.pointer(r.cx(), r.cy());
+        d.event(giu);
+        d.pointer(r.cx() + 3, r.cy());
+        d.pointer(r.cx() + 40, r.cy());
+    };
+    let cella = |d: &Desk| d.wins.iter().find(|w| w.id == id).unwrap().app.posa(&d.fs, 900, 500).unwrap();
+    // Dalla scrivania dentro la cartella mostrata: si sposta e lo dice; «Annulla» in File la riporta.
+    prendi(&mut d);
+    d.pointer(900, 500);
+    render(&mut d);
+    assert_eq!((cella(&d).1, cella(&d).2), (pics, true));
+    d.event(su);
+    assert_eq!(d.fs.node(foto).parent, pics);
+    d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.fs.node(foto).parent, scr);
+    // Con Ctrl la freccia ha il più e si copia; lasciato Ctrl si sposta.
+    prendi(&mut d);
+    d.pointer(900, 500);
+    d.event(Event::ModsDown(Mods { ctrl: true, ..Mods::NONE }));
+    assert_eq!(d.cursor, Cursor::Copy);
+    d.event(Event::ModsUp(Mods::NONE));
+    assert_eq!(d.cursor, Cursor::Arrow);
+    // Esc: niente succede, nemmeno lasciando dopo.
+    d.key(Key::Esc, Mods::NONE);
+    d.event(su);
+    d.settle();
+    assert_eq!(d.fs.node(foto).parent, scr);
+    // Fermi 0,8 s su «Viaggi» si entra, e si lascia lì dentro.
+    prendi(&mut d);
+    let (vx, vy) = (0..60).flat_map(|k| (0..40).map(move |j| (520 + k * 10, 110 + j * 12))).find(|&(x, y)| d.wins.iter().find(|w| w.id == id).unwrap().app.posa(&d.fs, x, y).is_some_and(|p| p.1 == viaggi)).expect("la cartella Viaggi");
+    d.pointer(vx, vy);
+    d.tick(d.now + 100);
+    d.tick(d.now + 900);
+    render(&mut d);
+    assert_eq!(cella(&d).1, viaggi);
+    d.pointer(900, 500);
+    d.event(su);
+    assert_eq!(d.fs.node(foto).parent, viaggi);
+    // Da File alla scrivania, e «Annulla» del sistema.
+    render(&mut d);
+    let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+    d.drag_mouse(x, y, 200, 500);
+    assert_eq!(d.fs.node(foto).parent, scr);
+    let a = d.annulla_rect();
+    d.click(a.cx(), a.cy());
+    assert_eq!(d.fs.node(foto).parent, viaggi);
+}
+
+#[test]
+fn i_pulsanti_si_accendono_da_soli() {
+    // L'app disegna `ui::button` e basta: passaggio e pressione li mette il sistema.
+    let mut d = desk(1280, 800);
+    let (cestino, casa) = (d.fs.trash, d.fs.home);
+    let id = d.open(AppKind::Files, Some(casa));
+    d.set_frame(id, haiku_desk::geom::Rect::new(100, 60, 900, 560));
+    d.settle();
+    let a = d.app_of(id).unwrap();
+    unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files)).go(cestino) };
+    d.pointer(1200, 400);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut colore = |d: &mut Desk, x: i32, y: i32| {
+        d.frame(&mut buf, 1280);
+        buf[(y * 1280 + x) as usize] & 0xFF_FFFF
+    };
+    colore(&mut d, 0, 0);
+    let b = d.zona_calda(id, 128).expect("Svuota…");
+    let (x, y) = (b.x + 14, b.cy());
+    let riposo = colore(&mut d, x, y);
+    d.pointer(x + 30, y);
+    let sopra = colore(&mut d, x, y);
+    assert_ne!(riposo, sopra, "il passaggio si vede");
+    // Un altro foglio davanti copre il pulsante: sotto non si accende niente.
+    d.pointer(1200, 400);
+    assert_eq!(colore(&mut d, x, y), riposo, "andando via torna com'era");
+    let e = d.open(AppKind::Editor, None);
+    d.set_frame(e, haiku_desk::geom::Rect::new(b.x + 20, b.y - 100, 400, 300));
+    d.settle();
+    let ombra = colore(&mut d, x, y);
+    d.pointer(x + 30, y);
+    assert_eq!(colore(&mut d, x, y), ombra, "coperto non sente il puntatore");
 }

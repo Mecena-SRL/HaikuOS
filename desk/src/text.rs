@@ -15,6 +15,10 @@ static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime
 static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
 static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
 
+/// Gli stessi caratteri per le pagine web. Inter è più largo dei caratteri per cui i siti sono
+/// disegnati: qui le lettere stanno appena più vicine.
+pub static PAGES: haiku_browser::faces::Faces = haiku_browser::faces::Faces { sans: INTER, semi: INTER_SEMI, serif: TITLE, mono: MONO, extra: &[], track: -0.018 };
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,
@@ -36,7 +40,6 @@ pub enum Face {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weight {
     Regular,
-    Medium,
     Bold,
 }
 
@@ -170,7 +173,6 @@ impl Fonts {
         let embolden = match weight {
             _ if vero => 0.0,
             Weight::Regular => 0.0,
-            Weight::Medium => px as f32 / 40.0,
             Weight::Bold => px as f32 / 22.0,
         };
         (sc, embolden, ((f.advance(gid) as f32 * sc + embolden) * 64.0) as i32)

@@ -266,7 +266,7 @@ impl Desk {
         if chip > 0 {
             let r = Rect::new(x, f.y + (hh - b) / 2, chip - 6, b);
             p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
-            p.text_center(r, fs, &more, th.text2, Weight::Medium);
+            p.text_center(r, fs, &more, th.text2, Weight::Regular);
             hits.push((r, Head::More));
             x = r.r() + 6;
         }
@@ -333,16 +333,18 @@ impl Desk {
                         crate::app::Stato::Errore => (th.seal, 0),
                         _ => (th.accent, 1),
                     };
-                    let (cx, cy, rad) = (x + dw / 2, ty + ts * 5 / 8, (ts * 3 / 10).max(4));
-                    match forma {
-                        0 => p.circle(cx, cy, rad, c),
-                        2 => p.ring(cx, cy, rad, 2, c),
-                        _ => {
-                            p.ring(cx, cy, rad, 2, c);
-                            let old = p.clip_to(Rect::new(cx - rad, cy - rad, rad, 2 * rad));
-                            p.circle(cx, cy, rad, c);
-                            p.restore(old);
+                    // A metà fra le due parole e sul mezzo delle lettere minuscole; piccolo, in sedicesimi.
+                    let (cx, cy) = ((2 * x - 8 + dw + p.text_w(ts, "  ")) / 2 * 16, (ty + (ts * 3 + 2) / 4) * 16);
+                    let d = if forma == 0 && c != th.seal { ts * 5 } else { ts * 15 / 2 };
+                    p.seg(cx, cy, cx, cy, d, c);
+                    if forma != 0 {
+                        // Anello, o mezzo pieno: dentro torna il colore dell'intestazione.
+                        let old = p.clip_dev();
+                        if forma == 1 {
+                            p.clip_to(Rect::new(cx / 16, f.y, f.w, hh));
                         }
+                        p.seg(cx, cy, cx, cy, d - 44, th.toolbar);
+                        p.set_clip_dev(old);
                     }
                     p.text(x + dw, ty, ts, sub.trim_start_matches('·'), th.text3);
                 }
@@ -413,7 +415,7 @@ impl Desk {
             let r = Rect::new(if k == 0 { start - lb + 8 } else { tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
             let (s, label, key) = if k == 0 { (Sym::Lato, "Barra laterale", "F9") } else { (Sym::Ispettore, "Ispettore", "Ctrl Alt I") };
             p.rrect(r, r.h / 2, if on { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
-            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on { th.accent } else if focus { th.text } else { th.text3 });
+            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on && focus { th.accent } else if focus { th.text } else { th.text3 });
             let it = MenuItem::new(label, key, id).sym(s).on(on);
             if hot(&r) {
                 tip = Some((r, format!("{} · {}", it.label, crate::lang::tr(key))));
@@ -425,7 +427,7 @@ impl Desk {
             if let Some(r) = lens.filter(|_| !self.wins[i].sopra) {
                 let acc = self.wins[i].sopra || !q.text.is_empty();
                 p.rrect(r, r.h / 2, if acc { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
-                draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc { th.accent } else if focus { th.text } else { th.text3 });
+                draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc && focus { th.accent } else if focus { th.text } else { th.text3 });
                 if hot(&r) {
                     tip = Some((r, crate::lang::tr("Cerca").into()));
                 }
@@ -527,7 +529,7 @@ impl Desk {
                     tip = Some((r, title));
                 }
             } else {
-                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Medium);
+                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Regular);
             }
             hits.push((r, Head::Tab(self.wins[t].id)));
         }

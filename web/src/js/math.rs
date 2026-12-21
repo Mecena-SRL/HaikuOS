@@ -1,5 +1,5 @@
 //! Funzioni di `Math` scritte a mano (no_std: niente libm).
-use super::builtins::{floor, sqrt};
+pub use super::builtins::{floor, sqrt};
 use super::num_str;
 use super::*;
 
