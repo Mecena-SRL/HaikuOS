@@ -344,8 +344,11 @@ pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Op
         Err(e) => return Done { out: String::new(), err: format!("non parte: {e}"), code: if e == ENOENT { 127 } else { 126 }, missing: String::new(), ms: 0 },
     };
     s.max_pages = 1 << 18;
-    s.input.extend(input.bytes());
-    s.eof = tty.is_none();
+    if tty.is_some() {
+        s.type_in(input.as_bytes());
+    } else {
+        s.feed(input.into());
+    }
     while s.code.is_none() {
         if !s.step(&mut m, &mut w, 20_000_000) {
             std::thread::sleep(std::time::Duration::from_micros(500));
