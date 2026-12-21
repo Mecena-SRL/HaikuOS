@@ -3217,6 +3217,62 @@ fn barra_di_sistema_protetta() {
 }
 
 #[test]
+fn apri_con_e_app_predefinite() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let (txt, jpg) = (d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap(), d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap());
+    // Le app che sanno aprire il file, quella del sistema per prima.
+    assert_eq!(d.apps_per(txt), [AppKind::Editor, AppKind::Preview]);
+    assert_eq!(d.apps_per(jpg), [AppKind::Preview, AppKind::Photos]);
+    render(&mut d);
+    let pick = |d: &mut Desk, t: &str| {
+        let r = d.menu_view().into_iter().find(|m| m.1 == t).unwrap_or_else(|| panic!("{t}: {:?}", d.menu_view())).0;
+        d.click(r.cx(), r.cy());
+    };
+    // Tasto destro sull'icona: «Apri con…» porta le app, la predefinita spuntata; Foto una volta.
+    let r = d.desk_icon_rect(jpg).unwrap();
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Apri con…");
+    let v: Vec<String> = d.menu_view().into_iter().map(|m| m.1).collect();
+    assert_eq!(v[..2], ["Anteprima", "Foto"]);
+    pick(&mut d, "Foto");
+    d.settle();
+    assert_eq!(d.focus_text(), "Cartolina.jpg, Foto");
+    assert_eq!(d.app_per(jpg), AppKind::Preview, "una volta sola: la predefinita resta");
+    // «Scegli l'app predefinita…» › Foto: da qui le .jpg si aprono con Foto, anche dopo il riavvio.
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Apri con…");
+    pick(&mut d, "Scegli l'app predefinita…");
+    assert_eq!(d.menu_view()[0].1, "-", "in cima la domanda, spenta");
+    pick(&mut d, "Foto");
+    assert_eq!(d.app_per(jpg), AppKind::Photos);
+    let t = d.tables_text();
+    let mut d2 = desk(1280, 800);
+    d2.load_tables(&t);
+    assert_eq!(d2.predefinite, [("jpg".to_string(), AppKind::Photos)]);
+    // In File la stessa lista: Benvenuto.txt con Anteprima.
+    let id = d.open(AppKind::Files, Some(d.fs.desktop));
+    d.zoom(id);
+    d.settle();
+    render(&mut d);
+    let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+    let c = unsafe { &mut *f }.cell(txt).unwrap();
+    d.right(c.cx(), c.cy());
+    pick(&mut d, "Apri con…");
+    pick(&mut d, "Anteprima");
+    d.settle();
+    assert_eq!(d.active_app(), Some(AppKind::Preview));
+    // Impostazioni › App predefinite: la scelta si vede e si toglie.
+    d.open(AppKind::Settings, None);
+    d.menu_action(1000 + haiku_desk::apps::settings::pane_names().position(|n| n == "App predefinite").unwrap() as u16);
+    render(&mut d);
+    d.menu_action(700);
+    render(&mut d);
+    assert!(d.predefinite.is_empty());
+    assert_eq!(d.app_per(jpg), AppKind::Preview);
+}
+
+#[test]
 fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Documents, None);
@@ -3457,4 +3513,22 @@ fn la_barra_di_file_sale_nel_titolo_e_scende_se_stretta() {
     d.settle();
     render(&mut d);
     assert_eq!(d.zone_of(id), Some(Rect::default()));
+}
+
+#[test]
+fn hnet_abbinamento_nel_pannello_server() {
+    use haiku_desk::net::{set_hnet, Hnet};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static APPROVED: AtomicBool = AtomicBool::new(false);
+    fn pending() -> Option<(String, u32)> { Some(("Cantina".into(), 123456)) }
+    fn approve(c: u32) -> bool { APPROVED.store(c == 123456, Ordering::SeqCst); true }
+    fn reject() {}
+    fn peers() -> Vec<String> { vec!["Studio".into()] }
+    fn remove(_: &str) -> bool { true }
+    static H: Hnet = Hnet { pending, approve, reject, peers, remove };
+    set_hnet(&H);
+    let h = haiku_desk::net::hnet().unwrap();
+    assert_eq!((h.pending)().unwrap().1, 123456);
+    assert!((h.approve)(123456) && APPROVED.load(Ordering::SeqCst));
+    assert_eq!((h.peers)(), vec!["Studio".to_string()]);
 }

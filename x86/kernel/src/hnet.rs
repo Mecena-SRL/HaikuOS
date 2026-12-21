@@ -73,6 +73,27 @@ pub fn approve(code: u32) -> bool {
     kfs::write(PEERS, s.peers.encode().as_bytes())
 }
 
+/// Lascia perdere l'abbinamento in attesa.
+pub fn reject() {
+    if let Some(s) = st() {
+        s.pending = None;
+    }
+}
+
+/// I NAS abbinati (nomi).
+pub fn peers() -> Vec<String> {
+    st().map(|s| s.peers.list().iter().map(|p| p.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Toglie un NAS abbinato: da quel momento la sua chiave non entra più.
+pub fn remove(name: &str) -> bool {
+    let Some(s) = st() else { return false };
+    s.peers.remove(name) && kfs::write(PEERS, s.peers.encode().as_bytes())
+}
+
+/// Il collegamento con l'app Server (`haiku_desk::net::set_hnet`).
+pub static HOOKS: haiku_desk::net::Hnet = haiku_desk::net::Hnet { pending, approve, reject, peers, remove };
+
 /// Prova in QEMU: abbina subito una chiave nota.
 #[cfg(feature = "nas-test")]
 pub fn trust_test(name: &str, key: [u8; 32]) {
