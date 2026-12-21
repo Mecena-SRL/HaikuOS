@@ -5,7 +5,7 @@ use crate::prelude::*;
 use crate::app::Disk;
 use crate::draw::{button, centered, disk_icon, text_in};
 use crate::layout::Screen;
-use crate::install::{self, Mode};
+use crate::install::{self, Mode, Setup};
 use crate::ops::human;
 use haiku_gui::layout::Rect;
 use haiku_gui::palette::Tok;
@@ -22,6 +22,8 @@ pub enum Step {
     Layout,
     /// Istruzioni per il partizionamento manuale con Dischi.
     Manual,
+    /// Lingua e primo utente.
+    User,
     Confirm,
     /// Passo concluso dell'installazione (0..=4).
     Work(u8),
@@ -36,12 +38,17 @@ pub enum Act {
     Pick(usize),
     /// Riga di `MODES`.
     Layout(usize),
+    /// Riga di «Tu»: 0 lingua, 1 nome, 2 password, 3 ripetila.
+    Field(usize),
+    Char(char),
+    Erase,
+    Tab,
 }
 
 /// Cosa chiede la procedura al sistema.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cmd {
-    Install(usize, Mode),
+    Install(usize, Mode, Setup),
     Quit,
     Reboot,
 }
@@ -52,6 +59,11 @@ pub struct Wizard {
     pub sel: Option<usize>,
     /// Riga scelta di `MODES`.
     pub lay: Option<usize>,
+    pub user: Setup,
+    /// Ripetizione della password.
+    pub again: String,
+    /// Campo di testo attivo (1..=3).
+    pub field: usize,
 }
 
 /// Schemi di partizionamento; `None` = manuale (si prepara da soli con Dischi).
@@ -80,32 +92,65 @@ pub fn refuse(d: &Disk) -> Option<&'static str> {
 
 impl Wizard {
     pub fn new(disks: Vec<Disk>) -> Wizard {
-        Wizard { step: Step::Welcome, disks, sel: None, lay: None }
+        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1 }
     }
 
     pub fn handle(&mut self, a: Act) -> Option<Cmd> {
         use Step::*;
-        match (&self.step, a) {
+        match (self.step.clone(), a) {
             (Welcome, Act::Next) => self.step = Disk,
             (Welcome, Act::Back) => return Some(Cmd::Quit),
             (Disk, Act::Pick(i)) if i < self.disks.len() && refuse(&self.disks[i]).is_none() => self.sel = Some(i),
             (Disk, Act::Next) if self.sel.is_some() => self.step = Layout,
             (Disk, Act::Back) => self.step = Welcome,
             (Layout, Act::Layout(i)) if i < MODES.len() && self.sel.is_some_and(|d| mode_refuse(&self.disks[d], MODES[i].0).is_none()) => self.lay = Some(i),
-            (Layout, Act::Next) if self.lay.is_some() => self.step = if self.mode().is_some() { Confirm } else { Manual },
+            (Layout, Act::Next) if self.lay.is_some() => self.step = if self.mode().is_some() { User } else { Manual },
             (Layout, Act::Back) => self.step = Disk,
             (Manual, Act::Next) => return Some(Cmd::Quit),
             (Manual, Act::Back) => self.step = Layout,
+            (User, Act::Field(0)) => self.user.english = !self.user.english,
+            (User, Act::Field(i @ 1..=3)) => self.field = i,
+            (User, Act::Tab) => self.field = self.field % 3 + 1,
+            (User, Act::Char(c)) if !c.is_control() && self.text().len() < 64 => self.text().push(c),
+            (User, Act::Erase) => {
+                self.text().pop();
+            }
+            (User, Act::Next) if self.problem().is_none() => self.step = Confirm,
+            (User, Act::Back) => self.step = Layout,
             (Confirm, Act::Next) => {
                 self.step = Work(0);
-                return self.sel.zip(self.mode()).map(|(d, m)| Cmd::Install(d, m));
+                let user = Setup { name: self.user.name.trim().to_string(), ..core::mem::take(&mut self.user) };
+                self.again.clear();
+                return self.sel.zip(self.mode()).map(|(d, m)| Cmd::Install(d, m, user));
             }
-            (Confirm, Act::Back) => self.step = Layout,
+            (Confirm, Act::Back) => self.step = User,
             (Done, Act::Next) => return Some(Cmd::Reboot),
             (Done | Failed(_), Act::Back) | (Failed(_), Act::Next) => return Some(Cmd::Quit),
             _ => {}
         }
         None
+    }
+
+    fn text(&mut self) -> &mut String {
+        match self.field {
+            2 => &mut self.user.password,
+            3 => &mut self.again,
+            _ => &mut self.user.name,
+        }
+    }
+
+    /// Perché «Tu» non è completo.
+    pub fn problem(&self) -> Option<&'static str> {
+        let n = self.user.name.trim();
+        if n.is_empty() || !n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') || n.len() > 32 {
+            Some("Nome: lettere minuscole, cifre, - e _ (max 32)")
+        } else if self.user.password.chars().count() < 4 {
+            Some("La password ha almeno 4 caratteri")
+        } else if self.user.password != self.again {
+            Some("Le due password non coincidono")
+        } else {
+            None
+        }
     }
 
     /// Schema scelto (`None` = manuale o nessuno).
@@ -120,6 +165,7 @@ impl Wizard {
             Step::Disk => ("Indietro", if self.sel.is_some() { "Avanti" } else { "" }),
             Step::Layout => ("Indietro", if self.lay.is_some() { "Avanti" } else { "" }),
             Step::Manual => ("Indietro", "Chiudi"),
+            Step::User => ("Indietro", if self.problem().is_none() { "Avanti" } else { "" }),
             Step::Confirm => ("Indietro", if self.mode() == Some(Mode::Free) { "Installa" } else { "Cancella e installa" }),
             Step::Work(_) => ("", ""),
             Step::Done => ("Continua a provare", "Riavvia"),
@@ -139,8 +185,8 @@ struct Geo {
 fn geo(s: Screen) -> Geo {
     let font = (s.h / 40).clamp(12, 28);
     let w = (s.w - 2 * font).min(font * 40);
-    let h = (s.h - 2 * font).min(font * 26);
-    Geo { card: Rect::new((s.w - w) / 2, (s.h - h) / 2, w, h), pad: font * 3 / 2, big: font * 2, font, row: if s.h < 400 { font * 2 } else { font * 3 } }
+    let h = (s.h - 2 * font).min(font * 28);
+    Geo { card: Rect::new((s.w - w) / 2, (s.h - h) / 2, w, h), pad: font * 3 / 2, big: font * 2, font, row: if s.h < 400 { font * 3 / 2 } else { font * 5 / 2 } }
 }
 
 fn disk_rows(g: &Geo, n: usize) -> Vec<Rect> {
@@ -170,6 +216,9 @@ pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
     if w.step == Step::Disk {
         v.extend(disk_rows(&g, w.disks.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Pick(i))));
     }
+    if w.step == Step::User {
+        v.extend(disk_rows(&g, 4).into_iter().enumerate().map(|(i, r)| (r, Act::Field(i))));
+    }
     if w.step == Step::Layout {
         v.extend(disk_rows(&g, MODES.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Layout(i))));
     }
@@ -197,11 +246,12 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
         Step::Welcome => 0,
         Step::Disk => 1,
         Step::Layout | Step::Manual => 2,
-        Step::Confirm => 3,
-        _ => 4,
+        Step::User => 3,
+        Step::Confirm => 4,
+        _ => 5,
     };
-    let steps = ["Benvenuto", "Disco", "Schema", "Conferma", "Installazione"];
-    let sw = (g.card.w - 2 * g.pad) / 5;
+    let steps = ["Benvenuto", "Disco", "Schema", "Tu", "Conferma", "Fine"];
+    let sw = (g.card.w - 2 * g.pad) / 6;
     for (i, l) in steps.iter().enumerate() {
         let r = Rect::new(g.card.x + g.pad + i as i32 * sw, head.y + head.h + g.font / 2, sw - 6, g.font * 2);
         let on = i <= n;
@@ -239,6 +289,22 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
                 c.rect_rounded(r, g.font / 2, if on { Tok::T3 } else if no.is_some() { Tok::T1 } else { Tok::A(6) });
                 let ink = if on { Tok::T1 } else if no.is_some() { Tok::A(6) } else { Tok::T0 };
                 text_in(c, r, r.x + g.font, g.font, &format!("{t}{}", no.map(|n| format!("  ·  {n}")).unwrap_or_default()), ink);
+            }
+        }
+        Step::User => {
+            let (pw, again) = ("*".repeat(w.user.password.chars().count()), "*".repeat(w.again.chars().count()));
+            let rows = [
+                format!("Lingua: {}  (tocca per cambiare)", if w.user.english { "English" } else { "Italiano" }),
+                format!("Nome: {}", w.user.name),
+                format!("Password: {pw}"),
+                format!("Ripetila: {again}"),
+            ];
+            let hint = if w.user.name.is_empty() { "Chi usa questo computer? Sarà l'amministratore." } else { w.problem().unwrap_or("La chiave di recupero compare al primo accesso: conservala.") };
+            lines(c, &g, body, &[hint], if w.problem().is_some() && !w.user.name.is_empty() { Tok::A(11) } else { Tok::T0 });
+            for (i, (r, t)) in disk_rows(&g, 4).into_iter().zip(&rows).enumerate() {
+                let on = w.field == i && i > 0;
+                c.rect_rounded(r, g.font / 2, if on { Tok::T3 } else { Tok::A(6) });
+                text_in(c, r, r.x + g.font, g.font, &format!("{t}{}", if on { "_" } else { "" }), if on { Tok::T1 } else { Tok::T0 });
             }
         }
         Step::Manual => lines(c, &g, body, &[

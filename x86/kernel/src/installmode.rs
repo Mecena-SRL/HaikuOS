@@ -34,6 +34,9 @@ impl Installer {
         match ev {
             Input::Key { key, ch } => match (ch, key) {
                 (0x0D, _) => self.act(Act::Next),
+                (0x09, _) => self.act(Act::Tab),
+                (0x08 | 0x7F, _) => self.act(Act::Erase),
+                (c, _) if c >= 0x20 && self.w.step == Step::User => self.act(Act::Char(c as u8 as char)),
                 (0x1B, _) => self.act(Act::Back),
                 (_, Some(Key::Up | Key::Down)) if self.w.step == Step::Disk => {
                     // Prossimo disco utilizzabile, in giro.
@@ -73,7 +76,7 @@ impl Installer {
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
             Some(Cmd::Reboot) => crate::acpi::reboot(),
-            Some(Cmd::Install(i, mode)) => {
+            Some(Cmd::Install(i, mode, user)) => {
                 self.paint(f);
                 let tar = mem::inst_module().unwrap_or(&[]);
                 let dev = self.w.disks[i].dev.clone();
@@ -82,7 +85,7 @@ impl Installer {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &mut step);
+                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &user, &mut step);
                 console::puts(match &r {
                     Ok(()) => "[ok] installazione: fatto\n",
                     Err(_) => "[ERRORE] installazione non riuscita\n",
