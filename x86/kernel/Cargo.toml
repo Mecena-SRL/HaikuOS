@@ -93,6 +93,8 @@ ipv6-test = []
 tls-test = ["dns-test"]
 # Prova in QEMU: il Browser carica siti veri attraverso web-bridge.py (DNS di prova + ponte TCP sull'host).
 web-test = ["tls-test"]
+# Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
+dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 

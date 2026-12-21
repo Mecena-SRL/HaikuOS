@@ -163,6 +163,8 @@ pub fn connector() -> impl Connector {
 type Dns = (String, bool, Option<IpAddr>, i64);
 static mut DNS_CACHE: alloc::vec::Vec<Dns> = alloc::vec::Vec::new();
 const DNS_TTL_MS: i64 = 300_000;
+/// Un nome che non esiste si ricorda un minuto: un refuso o una pagina rotta non rifanno la domanda a ogni clic.
+const NEG_TTL_MS: i64 = 60_000;
 
 fn cache() -> &'static mut alloc::vec::Vec<Dns> {
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
@@ -226,11 +228,25 @@ pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
     if let Some(Some(IpAddr::V4(a))) = cache_get(host, false) {
         return Some((a.octets(), DnsPath::Known));
     }
-    let a = |(m, id): (alloc::vec::Vec<u8>, u16)| haiku_net::dnsmsg::answer_a(&m, id);
+    if let Some(None) = cache_get(host, false) {
+        return None; // nome inesistente, ricordato
+    }
+    let a = |(m, id): (alloc::vec::Vec<u8>, u16)| haiku_net::dnsmsg::answer_a_opt(&m, id);
+    // Un server che risponde «non esiste» chiude la ricerca: niente altri server, niente chiaro.
     let enc = DOT_SERVERS
         .iter()
         .find_map(|&(ip, name)| dot_query(ip, name, host, A).and_then(a).map(|r| (r, DnsPath::Tls)))
         .or_else(|| DOT_SERVERS.iter().find_map(|&(ip, name)| doh_query(ip, name, host, A).and_then(a).map(|r| (r, DnsPath::Https))));
+    let enc = match enc {
+        Some((Some(r), path)) => Some((r, path)),
+        Some((None, path)) => {
+            // SAFETY: come sopra.
+            unsafe { *core::ptr::addr_of_mut!(LAST_PATH) = path };
+            cache_put(host, false, None, NEG_TTL_MS);
+            return None;
+        }
+        None => None,
+    };
     let (ip, ttl_ms, path) = match enc {
         Some(((ip, ttl), path)) => (ip, (ttl.clamp(60, 3600) as i64) * 1000, path),
         None if DOT_STRICT => return None,
@@ -307,7 +323,7 @@ fn dns_tls(ip: [u8; 4], port: u16, name: &str) -> Option<Box<dyn Stream>> {
         Ok(h)
     })?
     .ok()?;
-    if port == 443 { crate::tlsio::wrap(name, n, h).ok() } else { crate::tlsio::wrap_dot(name, n, h).ok() }
+    if port == 443 { crate::tlsio::wrap_doh(name, n, h).ok() } else { crate::tlsio::wrap_dot(name, n, h).ok() }
 }
 
 /// Connessioni del DNS su HTTPS: sempre verso il server scelto, mai altrove (niente redirect).
@@ -446,4 +462,18 @@ pub fn ipv6_test() {
         }
     }
     puts("[ok] ipv6-test: fine\n");
+}
+
+/// Prova di qualità del DNS (test-dns-qualita.sh): tempi e comportamento su nomi diversi.
+pub fn dns_bench() {
+    for name in ["a.haiku.test", "a.haiku.test", "nx.haiku.test", "nx.haiku.test", "cn.haiku.test", "slow.haiku.test", "dead.haiku.test", "spoof.haiku.test"] {
+        let t = clock();
+        let r = resolve_info(name);
+        let ms = clock() - t;
+        puts(&format!("[dns-bench] {name} -> {:?} in {ms} ms\n", r.map(|x| (x.0, x.1))));
+    }
+    let t = clock();
+    let r6 = resolve6("a.haiku.test");
+    puts(&format!("[dns-bench] aaaa a.haiku.test -> {r6:?} in {} ms\n", clock() - t));
+    puts("[dns-bench] fine\n");
 }

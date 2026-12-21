@@ -76,6 +76,12 @@ pub fn answer_a(m: &[u8], id: u16) -> Option<([u8; 4], u32)> {
     answer::<4>(m, id, A)?
 }
 
+/// Come `answer_a`, ma distingue il nome che non esiste (o senza A): esterno `None` = risposta non valida
+/// (errore del server, id sbagliato), interno `None` = risposta valida senza indirizzo (da non ritentare altrove).
+pub fn answer_a_opt(m: &[u8], id: u16) -> Option<Option<([u8; 4], u32)>> {
+    answer::<4>(m, id, A)
+}
+
 /// Primo indirizzo AAAA e TTL. Esterno `None`: non è una risposta valida a `id`; interno `None`:
 /// il server ha risposto ma senza AAAA (nome inesistente o solo IPv4), da ricordare.
 pub fn answer_aaaa(m: &[u8], id: u16) -> Option<Option<([u8; 16], u32)>> {
@@ -146,6 +152,10 @@ mod tests {
         assert_eq!(answer_a(&r, 8), None);
         r[3] = 0x83; // NXDOMAIN
         assert_eq!(answer_a(&r, 7), None);
+        assert_eq!(answer_a_opt(&r, 7), Some(None), "NXDOMAIN è una risposta definitiva");
+        r[3] = 0x82; // SERVFAIL
+        assert_eq!(answer_a_opt(&r, 7), None, "un errore del server non lo è");
+        r[3] = 0x83;
         assert_eq!(answer_a(&r[..20], 7), None);
         assert_eq!(answer_aaaa(&r, 7), Some(None), "NXDOMAIN: risposta senza AAAA");
     }
