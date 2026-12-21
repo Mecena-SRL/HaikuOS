@@ -113,7 +113,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, seq: crate::user::iso_seq, surf: crate::user::iso_surface, big: crate::mem::big_heap });
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });

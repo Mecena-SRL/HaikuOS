@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
-use crate::sandbox::{content, draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES, KEY_FILE, MAX_FILE, MAX_SURF};
+use crate::sandbox::{content, draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES, KEY_FILE, KEY_SYS, MAX_FILE, MAX_SURF, PTR_LEFT, SYS_PTR};
 
 pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
@@ -260,13 +260,36 @@ pub struct FileBox {
     pub out: [u8; MAX_FILE as usize],
 }
 
-/// Tasti per app, 16 in coda ciascuna: se la coda è piena il tasto nuovo si perde.
+/// Tasti per app, 16 in coda ciascuna: se la coda è piena il tasto nuovo si perde. Il puntatore e l'area
+/// si fondono (`same_news`): un'app che disegna piano non perde il clic dietro a venti movimenti.
 pub struct KeyQueue([([u32; 16], u8, u8); MAX_APPS]);
+
+/// `k` prende il posto di `last` (l'ultimo in coda; `before` il penultimo): due posizioni del puntatore senza
+/// tasto, due misure dell'area, un trascinamento che ne segue un altro. La pressione resta: è lei che dice
+/// dove si è cominciato.
+fn same_news(last: u32, before: Option<u32>, k: u32) -> bool {
+    let bits = |k: u32| k & 0x7F00_0000;
+    let ptr = |k: u32| k & KEY_SYS != 0 && bits(k) & SYS_PTR != 0;
+    if last & KEY_SYS == 0 || k & KEY_SYS == 0 {
+        return false;
+    }
+    if ptr(last) && ptr(k) {
+        let down = last & PTR_LEFT != 0;
+        return down == (k & PTR_LEFT != 0) && (!down || before.is_some_and(|b| ptr(b) && b & PTR_LEFT != 0));
+    }
+    bits(last) == 0 && bits(k) == 0
+}
 
 impl KeyQueue {
     pub fn push(&mut self, app: u8, k: u32) -> bool {
         let Some((q, r, w)) = self.0.get_mut(app as usize) else { return false };
-        if w.wrapping_sub(*r) >= 16 {
+        let n = w.wrapping_sub(*r);
+        let back = |i: u8| q[w.wrapping_sub(i) as usize % 16];
+        if n > 0 && same_news(back(1), (n > 1).then(|| back(2)), k) {
+            q[w.wrapping_sub(1) as usize % 16] = k;
+            return true;
+        }
+        if n >= 16 {
             return false;
         }
         q[*w as usize % 16] = k;
@@ -714,6 +737,37 @@ mod tests {
         assert_eq!(m.front[APP as usize], Front::default());
         rec(&mut sp, bmp, 10, 8, 4);
         assert_eq!(send(&mut m, &mut sp, 16), Reply::Denied(Deny::NoPerm));
+    }
+
+    #[test]
+    fn il_puntatore_e_l_area_si_fondono_in_coda_ma_il_clic_non_si_perde() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        let ptr = |x: u32, y: u32, left: bool| KEY_SYS | SYS_PTR | if left { PTR_LEFT } else { 0 } | x << 12 | y;
+        let area = |w: u32, h: u32| KEY_SYS | w << 12 | h;
+        // Cento movimenti restano uno, l'ultimo; la pressione, il trascinamento e il rilascio sono messaggi a sé.
+        for i in 0..100 {
+            assert!(m.keys.push(APP, ptr(i, 7, false)));
+        }
+        assert!(m.keys.push(APP, ptr(99, 7, true)));
+        assert!(m.keys.push(APP, ptr(98, 7, true)));
+        assert!(m.keys.push(APP, ptr(97, 7, true)), "il trascinamento si fonde, la pressione resta");
+        assert!(m.keys.push(APP, ptr(97, 7, false)));
+        assert!(m.keys.push(APP, area(300, 200)));
+        assert!(m.keys.push(APP, area(310, 210)));
+        assert!(m.keys.push(APP, b'a' as u32));
+        assert!(m.keys.push(APP, b'b' as u32), "i tasti non si fondono");
+        let (mut got, mut n) = ([0u32; 16], 0);
+        while let Some(k) = m.keys.next(APP) {
+            got[n] = k;
+            n += 1;
+        }
+        let want = [ptr(99, 7, false), ptr(99, 7, true), ptr(97, 7, true), ptr(97, 7, false), area(310, 210), b'a' as u32, b'b' as u32];
+        assert_eq!(got[..n], want);
+        // Coda piena di tasti: un puntatore nuovo non ci entra, ma uno dopo un puntatore sì.
+        for i in 0..16 {
+            assert!(m.keys.push(APP, b'a' as u32 + i));
+        }
+        assert!(!m.keys.push(APP, ptr(1, 1, true)));
     }
 
     #[test]

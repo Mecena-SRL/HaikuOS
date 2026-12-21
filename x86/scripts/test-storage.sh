@@ -8,10 +8,10 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 B=build
-# IDE master: l'immagine di avvio allungata a 32 MB, area dopo i primi 16 MB (codice e dati).
-cp $B/haikuos.img $B/st-ide.img && truncate -s 32M $B/st-ide.img
-dd if=/dev/zero of=$B/st-ide.img bs=512 seek=30064 count=2 conv=notrunc status=none # profilo nuovo
-python3 scripts/blk-area.py $B/st-ide.img 32768
+# IDE master: l'immagine di avvio allungata a 36 MB, area dopo i primi 20 MB (codice e dati).
+cp $B/haikuos.img $B/st-ide.img && truncate -s 36M $B/st-ide.img
+dd if=/dev/zero of=$B/st-ide.img bs=512 seek=38256 count=2 conv=notrunc status=none # profilo nuovo
+python3 scripts/blk-area.py $B/st-ide.img 40960
 # AHCI porta 0 e NVMe: dischi di prova da 64 MB con dati casuali fuori dall'area.
 for d in ahci nvme; do
   head -c 64M /dev/urandom > $B/st-$d.img
@@ -21,8 +21,8 @@ done
 head -c 16M /dev/urandom > $B/st-user.img
 
 sums() { # impronta delle parti che le prove non devono toccare
-  # IDE: codice e file fino a LBA 30000; 30000.. e 30064.. sono salvataggi e profilo (storage.rs).
-  head -c $((30000*512)) $B/st-ide.img | sha256sum
+  # IDE: codice e file fino a LBA 38192; 38192.. e 38256.. sono salvataggi e profilo (storage.rs).
+  head -c $((38192*512)) $B/st-ide.img | sha256sum
   for d in ahci nvme; do head -c $((2048*512)) $B/st-$d.img | sha256sum; tail -c 512 $B/st-$d.img | sha256sum; done
   tail -c 512 $B/st-ide.img | sha256sum
   sha256sum < $B/st-user.img

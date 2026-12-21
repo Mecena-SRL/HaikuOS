@@ -537,6 +537,38 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Bitmap di un'app (0x00RRGGBB, `sw`×`sh` pixel, `stride` pixel per riga) nel rettangolo `r` del
+    /// dispositivo, senza alfa e ritagliata: uno a uno se le misure sono uguali (una finestra di Studio),
+    /// se no ingrandita o rimpicciolita al pixel più vicino. Con la finestra in dissolvenza si compone.
+    pub fn blit(&mut self, r: Rect, src: &[u32], sw: i32, sh: i32, stride: usize) {
+        if sw <= 0 || sh <= 0 || r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let cl = r.intersect(&self.clip);
+        let plain = self.opacity == 255 && !self.alpha_dst;
+        let step = ((sw as u64) << 16) / r.w as u64;
+        for y in cl.y..cl.b() {
+            let sy = if r.h == sh { y - r.y } else { ((y - r.y) as i64 * sh as i64 / r.h as i64) as i32 } as usize;
+            let Some(row) = src.get(sy * stride..sy * stride + sw as usize) else { continue };
+            let o = y as usize * self.stride;
+            if plain && r.w == sw {
+                let x0 = (cl.x - r.x) as usize;
+                for (d, s) in self.buf[o + cl.x as usize..o + cl.r() as usize].iter_mut().zip(&row[x0..]) {
+                    *d = *s | 0xFF00_0000;
+                }
+                continue;
+            }
+            for x in cl.x..cl.r() {
+                let c = row[((((x - r.x) as u64 * step) >> 16) as usize).min(sw as usize - 1)] | 0xFF00_0000;
+                if plain {
+                    self.buf[o + x as usize] = c;
+                } else {
+                    self.put(o + x as usize, c, 255);
+                }
+            }
+        }
+    }
+
     // ---- testo ----
     /// Dimensione del testo in pixel del dispositivo.
     fn tpx(&self, size: i32) -> i32 {

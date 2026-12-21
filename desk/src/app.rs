@@ -229,6 +229,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
         AppKind::Contacts
+    } else if matches!(k, Kind::Office(_) | Kind::Text(_)) && ext.eq_ignore_ascii_case("hgame") {
+        // Un gioco di Haiku Studio.
+        AppKind::Studio
     } else {
         app_for(k)
     }
@@ -489,6 +492,8 @@ pub struct Ctx<'a> {
     pub now_min: u32,
     /// Dimensione logica dello schermo.
     pub screen: (i32, i32),
+    /// Scala dello schermo in 1/256 (256 = un punto per pixel): per le app che disegnano a pixel veri.
+    pub scale: i32,
     /// L'utente della sessione ha una password.
     pub has_password: bool,
     /// Utente della sessione: nome, amministratore.

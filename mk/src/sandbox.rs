@@ -97,6 +97,10 @@ pub const KEY_ALT: u32 = 1 << 25;
 pub const KEY_SHIFT: u32 = 1 << 26;
 /// Messaggio della scrivania (misure dell'area e del carattere, rotella): formato in `desk/src/apps/iso.rs`.
 pub const KEY_SYS: u32 = 1 << 31;
+/// Con `KEY_SYS`: puntatore (e tasto sinistro, `PTR_LEFT`) in pixel dell'area per le app a bitmap (`Pixels`):
+/// `KEY_SYS | SYS_PTR | PTR_LEFT? | x << 12 | y`. Un messaggio dell'area non ha nessuno dei bit 24-30.
+pub const SYS_PTR: u32 = 1 << 27;
+pub const PTR_LEFT: u32 = 1 << 29;
 /// Tasti funzione: `KEY_F1 + n - 1`.
 pub const KEY_F1: u32 = KEY_UP + 16;
 

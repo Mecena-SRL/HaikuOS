@@ -220,6 +220,11 @@ impl Cmds<'_> {
     pub fn sep(&mut self) {
         self.put(&[3]);
     }
+    /// Schermo intero (record 11): la finestra va a tutto schermo, senza intestazione, finché
+    /// l'app non lo toglie (il gioco di Studio).
+    pub fn full(&mut self, on: bool) {
+        self.put(&[11, on as u8]);
+    }
     /// Titolo della finestra (record 8): per Anteprima il nome del file in vista.
     pub fn page(&mut self, s: &[u8]) {
         self.put(&[8, s.len() as u8]);

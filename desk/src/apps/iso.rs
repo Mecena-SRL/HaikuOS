@@ -21,22 +21,27 @@ pub struct Prog {
     pub kind: AppKind,
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
+    /// Vero: l'app disegna a pixel e consegna una bitmap (`Call::Pixels`, Studio): la finestra la mostra
+    /// sul posto e le manda l'area, il puntatore e i tasti.
+    pub pix: bool,
 }
-pub const PROGS: [Prog; 13] = [
-    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
-    Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
-    Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
-    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
-    Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
-    Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true },
-    Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
-    Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true },
-    Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
-    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
+pub const PROGS: [Prog; 14] = [
+    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false, pix: false },
+    Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true, pix: false },
+    Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true, pix: false },
+    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true, pix: false },
+    Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true, pix: false },
+    Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true, pix: false },
+    Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true, pix: false },
+    Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true, pix: false },
+    Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true, pix: false },
+    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true, pix: false },
     // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
-    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
-    Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true },
-    Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true },
+    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true, pix: false },
+    Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true, pix: false },
+    Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true, pix: false },
+    // Haiku Studio: l'editor di giochi disegna a pixel (solo col heap grande del kernel: `big`).
+    Prog { title: "Haiku Studio", w: 1040, h: 700, kind: AppKind::Studio, vec: true, pix: true },
 ];
 /// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
 pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
@@ -64,6 +69,9 @@ const KEY_SYS: u32 = 0x8000_0000;
 const SYS_FONT: u32 = 1 << 24;
 const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CELLS: u32 = 1 << 26;
+/// `KEY_SYS | SYS_PTR | sinistro << 29 | x << 12 | y`: puntatore in pixel dell'area (app a bitmap).
+const SYS_PTR: u32 = 1 << 27;
+const PTR_LEFT: u32 = 1 << 29;
 /// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
 pub const SYS_CERCA: u32 = 1 << 28;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
@@ -125,6 +133,14 @@ pub struct Hooks {
     /// Richiesta `File` sui file dati dall'utente (op, h, off, byte) e risposta della scrivania.
     pub req: fn(u8) -> Option<(u8, u16, u32, alloc::vec::Vec<u8>)>,
     pub answer: fn(u8, Option<&[u8]>),
+    /// Numero dell'ultima bitmap consegnata dal programma (`Call::Pixels`), se ne ha una.
+    pub seq: fn(u8) -> Option<u32>,
+    /// Ultima bitmap consegnata, letta sul posto: pixel, larghezza, altezza, pixel per riga e numero.
+    /// La chiusura non deve chiamare il kernel.
+    pub surf: fn(u8, &mut dyn FnMut(&[u32], u16, u16, usize, u32)) -> bool,
+    /// Vero se il kernel ha spazio per le app grandi (heap grande): Studio gira in finestra, se no a
+    /// schermo intero nel kernel.
+    pub big: fn() -> bool,
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -132,6 +148,11 @@ static mut HOOKS: Option<Hooks> = None;
 /// Vero se il kernel ha collegato le app isolate (sull'host no: restano le app interne).
 pub fn ready() -> bool {
     hooks().is_some()
+}
+
+/// Vero se Studio può girare come app isolata in una finestra.
+pub fn studio_ok() -> bool {
+    hooks().is_some_and(|h| (h.big)())
 }
 
 /// Permessi chiesti dal programma `prog`, 0 senza kernel.
@@ -169,12 +190,24 @@ pub struct Iso {
     told: usize,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
+    /// App a bitmap (`Prog::pix`): ultima consegna vista, area mandata, scala dello schermo.
+    pix: Pix,
+}
+
+/// Stato di un'app a bitmap: l'ultima bitmap consegnata che la scrivania ha visto, l'area mandata
+/// all'app (pixel veri), la scala dello schermo (1/256) e il puntatore che aspetta il suo turno
+/// (un solo messaggio per fotogramma; il clic e il rilascio partono subito).
+struct Pix {
+    seq: u32,
+    area: (i32, i32),
+    scale: i32,
+    ptr: Option<(i32, i32, bool)>,
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None, pix: Pix { seq: 0, area: (0, 0), scale: 256, ptr: None } }
     }
     /// Come `new`, col file scelto dall'utente (Apri con).
     pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
@@ -412,6 +445,21 @@ impl Iso {
             (h.key)(self.prog, k);
         }
     }
+    /// Punto (x, y) della scrivania in pixel dell'area dell'app a bitmap.
+    fn at_px(&self, x: i32, y: i32) -> (i32, i32) {
+        let (ox, oy, _) = self.at;
+        ((((x - ox) * self.pix.scale) >> 8).clamp(0, 4095), (((y - oy) * self.pix.scale) >> 8).clamp(0, 4095))
+    }
+    /// Manda all'app a bitmap il puntatore in (x, y) con o senza il tasto sinistro.
+    fn send_ptr(&self, (x, y): (i32, i32), left: bool) {
+        self.send(KEY_SYS | SYS_PTR | (left as u32 * PTR_LEFT) | (x as u32) << 12 | y as u32);
+    }
+    /// Manda l'ultimo puntatore che aspettava (prima di un clic o di un tasto, per l'ordine).
+    fn flush_ptr(&mut self) {
+        if let Some((x, y, left)) = self.pix.ptr.take() {
+            self.send_ptr((x, y), left);
+        }
+    }
 }
 
 impl Drop for Iso {
@@ -467,6 +515,24 @@ impl App for Iso {
             p.text(r.x + 12, r.y + 12, th.fs, crate::lang::tr("App isolata non disponibile"), th.text2);
             return;
         }
+        if self.info().pix {
+            // L'app disegna a pixel veri: le si dice la misura dell'area (non quella rimpicciolita
+            // dall'animazione di apertura) e la sua bitmap si copia sul posto, ingrandita se è più piccola.
+            self.at = (r.x, r.y, 1);
+            self.pix.scale = cx.scale.max(1);
+            let area = ((r.w * self.pix.scale >> 8).clamp(1, 4095), (r.h * self.pix.scale >> 8).clamp(1, 4095));
+            if self.d.sys && self.pix.area != area {
+                self.pix.area = area;
+                self.send(KEY_SYS | (area.0 as u32) << 12 | area.1 as u32);
+            }
+            p.fill(r, th.window);
+            let (dv, old) = (p.dev(r), p.clip_to(r));
+            if let Some(h) = hooks() {
+                (h.surf)(self.prog, &mut |px, sw, sh, stride, _| p.blit(dv, px, sw as i32, sh as i32, stride));
+            }
+            p.restore(old);
+            return;
+        }
         if self.info().vec {
             self.at = (r.x, r.y, 1);
             if let Some(h) = hooks().filter(|_| self.d.sys && self.sent != (r, th.fs)) {
@@ -510,9 +576,13 @@ impl App for Iso {
         true
     }
     fn typing(&self) -> bool {
-        self.info().kind == AppKind::Editor
+        self.info().kind == AppKind::Editor || self.info().pix
     }
-    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.info().pix && self.d.sys && self.ask == 0 {
+            let (px, py) = self.at_px(x, y);
+            self.pix.ptr = Some((px, py, false));
+        }
         if self.info().kind == AppKind::Editor { Cursor::Text } else { Cursor::Arrow }
     }
     fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
@@ -546,7 +616,10 @@ impl App for Iso {
     /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
     /// Ctrl+S (chiudi, esci, sigilla) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='4')) || matches!(k, Key::F(_)))
+        self.info().vec
+            && (m.ctrl && !m.sup && !m.alt && (!matches!(k, Key::Char('w' | 'q' | 's')) || self.info().pix && k == Key::Char('s'))
+                || m.alt && matches!(k, Key::Char('1'..='4'))
+                || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
         (!self.d.status.is_empty()).then_some(self.d.status.as_str())
@@ -561,11 +634,19 @@ impl App for Iso {
             return true;
         }
         let Some(c) = code(k, m) else { return false };
+        self.flush_ptr();
         self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT });
         true
     }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         let (ox, oy, _) = self.at;
+        if self.info().pix {
+            if self.d.sys && self.ask == 0 {
+                let (px, py) = self.at_px(x, y);
+                self.pix.ptr = Some((px, py, true));
+            }
+            return;
+        }
         if self.d.sys && self.ask == 0 {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
         }
@@ -582,6 +663,13 @@ impl App for Iso {
             }
             return;
         }
+        if self.info().pix {
+            if self.d.sys {
+                self.pix.ptr = None;
+                self.send_ptr(self.at_px(x, y), true);
+            }
+            return;
+        }
         let (ox, oy, k) = self.at;
         let (px, py) = ((x - ox) / k, (y - oy) / k);
         let p = self.info();
@@ -590,6 +678,16 @@ impl App for Iso {
             let shift = if m.shift && self.d.sys { KEY_SHIFT } else { 0 };
             self.send(KEY_CLICK | shift | (px as u32) << 12 | py as u32);
         }
+    }
+    fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if self.info().pix && self.d.sys && self.ask == 0 {
+            self.pix.ptr = None;
+            self.send_ptr(self.at_px(x, y), false);
+        }
+    }
+    /// Il gioco di Studio chiede lo schermo intero (record 11): la finestra senza intestazione.
+    fn bare(&self) -> bool {
+        self.d.full
     }
     fn background(&mut self, bg: bool) {
         self.bg = bg;
@@ -617,6 +715,7 @@ impl App for Iso {
                 }
             }
         }
+        self.flush_ptr();
         let old = self.px.clone();
         let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
         self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
@@ -642,9 +741,14 @@ impl App for Iso {
                 self.send(KEY_SYS | SYS_CERCA);
             }
             d.segui(self.d.fuoco(), cx.reqs);
+            if d.full != self.d.full {
+                cx.reqs.push(Req::Full(d.full));
+            }
             self.d = d;
         }
-        old != self.px
+        // App a bitmap: c'è un disegno nuovo se il numero dell'ultima consegna è cambiato.
+        let fresh = self.alive && hooks().and_then(|h| (h.seq)(self.prog)).is_some_and(|n| core::mem::replace(&mut self.pix.seq, n) != n);
+        old != self.px || fresh
     }
 }
 
@@ -958,6 +1062,8 @@ pub struct Decl {
     pub riga: Option<[i32; 5]>,
     /// Cerca del titolo (record 10, `App::cerca`): l'app le ha dato i tasti, testo, stato.
     pub cerca: Option<(bool, String, String)>,
+    /// Schermo intero e senza intestazione finché l'app lo chiede (record 11, il gioco di Studio).
+    pub full: bool,
 }
 
 impl Decl {
@@ -994,6 +1100,8 @@ impl Decl {
 /// - `9` riga degli strumenti in cima all'area (barra unica): x u16, larghezza u16 con tutte le voci,
 ///   y u8, altezza u8 delle voci, altezza u8 della riga col filo. Se ci sta intera, il sistema la
 ///   porta nell'intestazione (e manda `SYS_RIGA` a chi ha menu che ne scendono).
+/// - `11` schermo intero: acceso u8 (1 = la finestra va a tutto schermo, senza intestazione, finché
+///   l'app non lo toglie; il gioco di Studio).
 /// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (1 se l'app le ha dato i tasti, come
 ///   Ctrl+F), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
 ///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
@@ -1060,6 +1168,10 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 let Some(st) = c.get(at).and_then(|&n| c.get(at + 1..at + 1 + n as usize)) else { break };
                 d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
                 c = &c[at + 1 + st.len()..];
+            }
+            11 if c.len() >= 2 => {
+                d.full = c[1] != 0;
+                c = &c[2..];
             }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));

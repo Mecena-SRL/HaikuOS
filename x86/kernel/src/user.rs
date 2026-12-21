@@ -429,6 +429,7 @@ extern "C" fn user_call(msg: u64, reply: u64, nr: u64) -> u64 {
     if idt::cpu() == 0 && with_mono(|_| space(app).bytes(msg, 1, false).is_some_and(|b| b[0] == 2)) {
         // SAFETY: SLICE_LEFT è solo del core 0.
         unsafe { *addr_of_mut!(SLICE_LEFT) = 1 };
+        IDLED.store(true, Ordering::Relaxed);
     }
     if exited {
         close(app); // `Exit`: l'app intera
@@ -928,7 +929,7 @@ pub fn linux_selftest() -> bool {
 }
 
 /// App isolate della scrivania: ELF per programma, indice di `haiku_desk::apps::iso::PROGS`.
-const ISO_N: usize = 13;
+const ISO_N: usize = 14;
 static ISO_PROGS: [&[u8]; ISO_N] = [
     include_bytes!("../../../apps/bin/punto-x86_64.elf"),
     include_bytes!("../../../apps/bin/calc-x86_64.elf"),
@@ -943,7 +944,18 @@ static ISO_PROGS: [&[u8]; ISO_N] = [
     include_bytes!("../../../apps/bin/foto-x86_64.elf"),
     include_bytes!("../../../apps/bin/musica-x86_64.elf"),
     include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
+    include_bytes!("../../../apps/bin/studio-x86_64.elf"),
 ];
+/// Programmi che disegnano da soli una bitmap (`Call::Pixels`, `Prog::pix` della scrivania): fino a
+/// `BITMAP_SLICES` turni per fotogramma invece di uno, finché non dicono `Idle`.
+const ISO_BITMAP: [bool; ISO_N] = {
+    let mut b = [false; ISO_N];
+    b[ISO_N - 1] = true;
+    b
+};
+const BITMAP_SLICES: u32 = 3;
+/// L'app ha detto `Idle` nel turno appena finito (solo core 0).
+static IDLED: AtomicBool = AtomicBool::new(false);
 /// Ingresso e slot del programma aperto (0 = chiuso). Gli slot da 2 in su sono liberi dopo le prove
 /// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
 static mut ISO_ENTRY: [u64; ISO_N] = [0; ISO_N];
@@ -994,7 +1006,15 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     if !run {
         return true;
     }
-    if run_slice(app, 0, *entry) != PREEMPTED {
+    IDLED.store(false, Ordering::Relaxed);
+    let mut r = run_slice(app, 0, *entry);
+    for _ in 1..if ISO_BITMAP[prog as usize] { BITMAP_SLICES } else { 1 } {
+        if r != PREEMPTED || IDLED.load(Ordering::Relaxed) {
+            break;
+        }
+        r = run_slice(app, 0, *entry);
+    }
+    if r != PREEMPTED {
         *entry = 0;
         slots[prog as usize] = 0;
         return false;
