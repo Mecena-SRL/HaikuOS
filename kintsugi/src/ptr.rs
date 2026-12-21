@@ -118,6 +118,11 @@ impl BlockPtr {
     pub fn id(&self) -> u64 {
         self.dvas[0].id()
     }
+    /// Identità del blocco: indirizzo e nascita. L'indirizzo da solo non basta: quando un blocco
+    /// viene spostato il suo si riusa, e due blocchi vivi possono avere lo stesso `id`.
+    pub fn key(&self) -> (u64, u64) {
+        (self.id(), self.birth)
+    }
     /// Colonne di dati di una stripe (1 per un mirror).
     pub fn data_cols(&self) -> usize {
         if self.parity == 0 { 1 } else { (self.copies - self.parity) as usize }
