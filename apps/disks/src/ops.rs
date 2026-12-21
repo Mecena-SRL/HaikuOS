@@ -159,8 +159,9 @@ impl View {
                 }
                 v.used.ok_or(OpError::DataLoss)?
             }
+            Fs::Ntfs => v.used.ok_or(OpError::Unsupported("NTFS non leggibile (volume sporco o danneggiato): riducilo da Windows"))?,
             Fs::Unknown => return Err(OpError::DataLoss),
-            _ => return Err(OpError::Unsupported("questo file system non si ridimensiona da qui: solo Kintsugi")),
+            _ => return Err(OpError::Unsupported("questo file system non si ridimensiona da qui: solo Kintsugi e NTFS (riduzione)")),
         };
         let need = used + (used / 10).max(16 << 20);
         Ok(((need / SECTOR + ALIGN - 1) / ALIGN * ALIGN).max(MIN_SECTORS))
@@ -384,6 +385,8 @@ pub fn apply(d: &Dev, v: &View, ops: &[Op], seed: &[u8]) -> Result<View, (usize,
                     // Riduzione: prima il file system, poi la partizione.
                     if kintsugi {
                         resize_pool(d, &p, *sectors).map_err(fail)?;
+                    } else if cur.vols.get(guid).map(|x| x.fs == Fs::Ntfs).unwrap_or(false) {
+                        crate::ntfs::shrink(d, &p, *sectors).map_err(|e| fail(OpError::Fs(e)))?;
                     }
                     next.table.as_ref().unwrap().write(d).map_err(|_| fail(OpError::Io))?;
                 } else {

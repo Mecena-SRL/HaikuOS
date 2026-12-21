@@ -5,6 +5,7 @@ use crate::prelude::*;
 
 use crate::gpt::{Guid, Kind, ALIGN};
 use crate::ops::{self, Format, Op, View};
+use crate::probe::Fs;
 use crate::sector::{self, Dev};
 use crate::fat32;
 use crate::slots::{self, Env, SLOT};
@@ -84,6 +85,19 @@ pub fn gap(v: &View) -> Option<(u64, u64)> {
     (g.1 + 1 - g.0 >= MIN_FREE).then_some(g)
 }
 
+/// Quanto prendere a un NTFS (Windows) per fare posto: al massimo 64 GiB.
+const TAKE_MAX: u64 = 64 * 1024 * 2048;
+
+/// Se non c'è spazio libero: la partizione NTFS da ridurre (guid, nuova taglia, settori presi, nome).
+/// Sceglie quella da cui si può togliere di più (almeno `MIN_FREE`); l'NTFS non sposta file.
+pub fn shrink_plan(v: &View) -> Option<(Guid, u64, u64, String)> {
+    let t = v.table.as_ref()?;
+    t.parts.iter().filter(|p| v.vols.get(&p.guid).is_some_and(|x| x.fs == Fs::Ntfs) && !v.protected.contains(&p.guid)).filter_map(|p| {
+        let avail = p.sectors().checked_sub(v.min_sectors(p.guid).ok()?)? / ALIGN * ALIGN;
+        (avail >= MIN_FREE).then(|| (p, avail.min(TAKE_MAX)))
+    }).max_by_key(|&(_, take)| take).map(|(p, take)| (p.guid, p.sectors() - take, take, p.name.clone()))
+}
+
 /// Operazioni sul disco e partizione EFI: tabella nuova (o spazio libero), EFI all'inizio,
 /// Kintsugi sul resto, in mezzo (`Auto`) i due slot.
 pub fn plan(v: &View, seed: &[u8], mode: Mode) -> Result<(Vec<Op>, Guid), String> {
@@ -148,7 +162,12 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step:
     if bytes > (if mode != Mode::Single { SLOT } else { ESP - 32 * 2048 }) * 512 * 9 / 10 {
         return Err("il sistema non entra nello spazio previsto".into());
     }
-    let (v, _) = View::load(d, Default::default());
+    let (mut v, _) = View::load(d, Default::default());
+    if mode == Mode::Free && gap(&v).is_none() {
+        let (guid, sectors, ..) = shrink_plan(&v).ok_or("nessuno spazio libero abbastanza grande (servono 1,5 GB)")?;
+        ops::apply(d, &v, &[Op::Resize { guid, sectors }], seed).map_err(|(_, e)| e.text())?;
+        v = View::load(d, Default::default()).0;
+    }
     let (ops, efi) = plan(&v, seed, mode)?;
     step(1);
     let v = ops::apply(d, &v, &ops, seed).map_err(|(_, e)| e.text())?;

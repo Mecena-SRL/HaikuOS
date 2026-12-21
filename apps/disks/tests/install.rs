@@ -190,3 +190,26 @@ fn utente_e_lingua_nel_pool() {
     assert!(a.login("ivan", "segreta", 100).is_ok());
     assert!(a.login("ivan", "sbagliata", 200).is_err());
 }
+
+#[test]
+fn sceglie_il_windows_da_restringere() {
+    use haiku_disks::gpt::{Guid, Part};
+    use haiku_disks::ops::View;
+    use haiku_disks::probe::{Fs, Volume};
+    let gb = 2048 * 1024u64;
+    let sectors = 300 * gb;
+    let mut t = Table::new(sectors, Guid([9; 16]));
+    let (a, b) = (Guid([1; 16]), Guid([2; 16]));
+    t.parts.push(Part { kind: Kind::BasicData, guid: a, first: 2048, last: 100 * gb - 1, attrs: 0, name: "Windows".into() });
+    t.parts.push(Part { kind: Kind::BasicData, guid: b, first: 100 * gb, last: 299 * gb - 1, attrs: 0, name: "Dati".into() });
+    let mut v = View { sectors, table: Some(t), vols: Default::default(), protected: Default::default(), busy: false };
+    v.vols.insert(a, Volume { fs: Fs::Ntfs, label: "C".into(), used: Some(40 << 30), pool: None });
+    v.vols.insert(b, Volume { fs: Fs::Ntfs, label: "D".into(), used: Some(10 << 30), pool: None });
+    assert!(install::gap(&v).is_none());
+    let (g, new, take, name) = install::shrink_plan(&v).unwrap();
+    assert_eq!((g, name.as_str(), take), (b, "Dati", 64 * gb), "prende dal volume con più spazio, al massimo 64 GiB");
+    assert_eq!(new, 199 * gb - 64 * gb, "nuova taglia");
+    v.vols.get_mut(&b).unwrap().used = None;
+    v.vols.get_mut(&a).unwrap().used = Some(99 << 30);
+    assert!(install::shrink_plan(&v).is_none(), "NTFS non leggibile o pieno: niente");
+}

@@ -10,5 +10,6 @@ extern crate alloc;
 pub mod csum;
 pub mod dhcpd;
 pub mod eth;
+pub mod hostfw;
 pub mod nat;
 pub mod privacy;
