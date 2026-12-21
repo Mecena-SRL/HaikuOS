@@ -574,7 +574,12 @@ pub type Menu = (&'static str, Vec<MenuItem>);
 pub enum Cursor {
     Arrow,
     Text,
+    /// Solo sui collegamenti: la freccia col tondo di luce e la catena.
     Hand,
+    /// Mirino: istantanee, contagocce, la maniglia di Griglia.
+    Cross,
+    /// La freccia col più: portando con Ctrl si copia.
+    Copy,
     ResizeH,
     ResizeV,
     ResizeD1,
@@ -798,6 +803,10 @@ pub trait App {
     /// La casella prende i tasti (`su`) o li lascia: per le app a cuore, che lo dicono al cuore
     /// (`SYS_CERCA`) e intanto non mostrano il cursore nel documento.
     fn cerca_su(&mut self, _su: bool) {}
+    /// La casella resta aperta anche quando i tasti vanno altrove: si sta sostituendo.
+    fn cerca_ferma(&self) -> bool {
+        false
+    }
     /// Cartellino dei tasti a sola icona che l'app disegna da sé (Ivan 21/12/2026: «sempre icone senza
     /// testo»): il tasto sotto (x, y) e la sua parola col tasto («Dividi · F3»). Il sistema lo mostra
     /// come quello dei verbi, anche sulla riga salita nel titolo.

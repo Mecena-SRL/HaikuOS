@@ -268,7 +268,7 @@ Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito,
 
 **Due famiglie** (Ivan, 21/12/2026, «capsule ovunque»): i contenitori sono concentrici, ognuno con la curva di chi lo tiene meno la distanza dal suo bordo (foglio 20, isole e menu 14, riquadri 8); ciò che sta su una riga è una capsula. Non ci sono altri angoli per i controlli.
 
-**Livelli**: tre e basta. Il foglio davanti ha il suo alone, profondo (`alone-foglio`); quello dietro, i menu, i biglietti e i ritagli uno corto (`alone-menu`, `alone-tessera`). Il filo è lo stesso per tutti, leggero (`linea`): davanti niente cornici di luce (Ivan, 21/12/2026), si riconosce dall'alone, dai tre cerchi colorati e dal nome d'inchiostro, e l'anello di luce resta il segno del fuoco. Di giorno l'alone prende il colore dell'ora (blu notte, prugna all'alba, bruno al tramonto); di sera e di notte è nero, perché sul nero un alone colorato sembra una macchia. Ogni alone si disegna una volta sola.
+**Livelli**: tre e basta. Il foglio davanti ha il suo alone, profondo (`alone-foglio`); quello dietro, i menu, i biglietti e i ritagli uno corto (`alone-menu`, `alone-tessera`). Il filo è lo stesso per tutti, leggero (`linea`): davanti niente cornici di luce (Ivan, 21/12/2026), si riconosce dall'alone, dai tre cerchi colorati e dal nome d'inchiostro (dietro cerchi, nome e strumenti sono grigi, `inchiostro-3`), e l'anello di luce resta il segno del fuoco. Di giorno l'alone prende il colore dell'ora (blu notte, prugna all'alba, bruno al tramonto); di sera e di notte è nero, perché sul nero un alone colorato sembra una macchia. Ogni alone si disegna una volta sola.
 
 | Durata | Valore | Cosa |
 |---|---|---|

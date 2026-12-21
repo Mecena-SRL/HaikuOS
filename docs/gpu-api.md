@@ -10,7 +10,7 @@
 
 ## 2. La lingua
 
-- **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). `mark`/`release` rendono di nuovo liberi quelli temporanei di un calcolo.
+- **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). Non si risparmiano: li riusa l'ottimizzatore.
 - **Operazioni** (`hgpu/src/op.rs`): `Un(op, d, a)`, `Bin(op, d, a, b)`, `Tri(op, d, a, b, c)`. Il tipo sta nell'operazione: quelle con `F` sono in virgola mobile a 32 bit, quelle con `I` interi con segno, le altre interi senza segno o bit. Ci sono aritmetica, resti, confronti (`!0` vero, `0` falso), scelta (`sel`), minimi e massimi, bit, conversioni, arrotondamenti, radice, reciproco, 2^x, log₂, seno, coseno, mezzi float.
 - **Un solo significato.** Ogni operazione è scritta una volta in `eval`: la usano l'interprete e le prove dei traduttori. La matematica (`hgpu/src/math.rs`) è scritta sopra il tratto `Calc`: la stessa funzione fa il conto sulla CPU o scrive le operazioni in un programma, per le schede che non hanno l'istruzione. I bit sono gli stessi.
 - **Precisione.** Somma, differenza e prodotto in virgola mobile sono esatti (arrotondati al più vicino) ovunque. Divisione, radice, `fmad` e le funzioni possono cambiare negli ultimi bit da una scheda all'altra.
@@ -18,8 +18,10 @@
 - **Memoria**: 8 buffer (`load`/`store`) e la memoria del blocco (`gload`/`gstore`, `Program::group` parole, a zero all'inizio di ogni blocco). Indirizzi in byte allineati a 4. Atomiche: `atom` (somma, bit, minimi, massimi, scambio) e `cas`. `barrier` fa incontrare tutti i fili del blocco.
 - **Parametri** del lancio: 32 parole (128 byte, il minimo di Vulkan).
 - **Controllo**: `begin_loop`/`break_if`/`next_if`/`end_loop`, `begin_if`/`begin_else`/`end_if`, annidamento fino a 16.
-- **`Program::code`** controlla tutto e dà un `Code`, l'unica forma che interprete, traduttori e driver accettano: registri, buffer e parametri nei limiti, rami chiusi, nessuna barriera dentro una condizione, e **nessun registro letto prima di essere scritto** (su una scheda vera ci troverebbe i dati di un altro programma).
+- **`Program::code`** controlla tutto e dà un `Code`, l'unica forma che interprete, traduttori e driver accettano: registri, buffer e parametri nei limiti, rami chiusi, barriere solo dove tutto il blocco fa la stessa strada (anche dentro un ciclo, se la condizione è uguale per il blocco), e **nessun registro letto prima di essere scritto** (su una scheda vera ci troverebbe i dati di un altro programma).
 - Interi a 64 bit: coppie di registri, con aiuti pronti (`kernels::mul64`, `xorshr64`, `add64`).
+
+- Due buffer legati alla stessa memoria: attraverso l'uno non è detto che si veda ciò che si è scritto attraverso l'altro. I bit di un NaN cambiano da un processore all'altro.
 
 Esempio: `out[gid] = gid * 2`.
 
@@ -37,15 +39,21 @@ p.store(0, at, v);
 | Backend | Dove | Stato |
 |---|---|---|
 | CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
-| virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Mancano solo i mezzi float (virglrenderer non li ha). |
+| virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Non accetta minimi e massimi atomici con e senza segno sulla stessa memoria (virglrenderer le dà un tipo solo). |
 | NVIDIA Maxwell e Pascal | `hgpu/src/sm50.rs` | Interi, confronti, somma e prodotto in virgola mobile, buffer, cicli e condizioni. Il resto risponde `Unsupported`. |
 | Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
 Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
+**Ottimizzatore** (`hgpu/src/opt.rs`, `tune`): ogni traduttore gli dice che cosa sa fare la sua scheda (`Target`) e riceve un programma con gli stessi risultati, circa metà delle operazioni e pochi registri. Conta subito le costanti, toglie doppioni e rami mai presi, cambia le divisioni per una costante in prodotti, porta fuori dai cicli ciò che non cambia, scrive con le operazioni di base quelle che la scheda non ha. Lo sfondo della scrivania passa da 38 a 24 KB di TGSI.
+
+**Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
+
+**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche). 600 passano dall'ottimizzatore con gli stessi bit; 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
+
 ## 4. Primo uso: il calcolo di prova di fusion
 
-`kernels::splitmix_sum` è il lavoro di prova di fusion (splitmix64) scritto nella lingua: 76 operazioni, 66 registri, circa 3,9 KB di TGSI. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
+`kernels::splitmix_sum` è il lavoro di prova di fusion (splitmix64) scritto nella lingua: 76 operazioni. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
 
 - Sull'host, l'interprete dà le stesse somme di `haiku_fusion::unit_value` (test `splitmix_come_fusion`).
 - In QEMU con virgl, il driver traduce il programma all'avvio e la GPU dà la somma corretta (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
@@ -54,7 +62,7 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 Profilo della scrivania (host, 2560×1600, due finestre aperte): lo **sfondo dinamico** è il 78% delle istruzioni del disegno, le finestre il 16% (vetro smerigliato e ombre). Lo sfondo si rigenera ogni mezz'ora e a ogni cambio di risoluzione.
 
-`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 750 operazioni, 132 registri, circa 38 KB di TGSI. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `vgpu::wallpaper`, che usa la GPU se c'è il 3D virgl, altrimenti la CPU.
+`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `vgpu::wallpaper`, che usa la GPU se c'è il 3D virgl, altrimenti la CPU.
 
 - I pixel sono **uguali** a quelli della CPU: test sull'host (5 misure, giorno e notte) e prova all'avvio in QEMU (160×100, giorno e notte).
 - La GPU scrive direttamente nei pixel dello sfondo: una risorsa temporanea appoggiata su quella memoria, lanci da al massimo 65 535 blocchi, una copia indietro.

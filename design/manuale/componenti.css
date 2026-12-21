@@ -115,7 +115,7 @@
 .menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
 .menu .voce.passa { background: var(--accento); color: var(--su-accento); }
-.menu .voce.passa .tasto-menu, .menu .voce.passa::after { color: inherit; opacity: .8; }
+.menu .voce.passa .tasto-menu, .menu .voce.sotto.passa::after { color: inherit; opacity: .8; }
 .menu .voce.prima { font-weight: 600; }
 .menu .voce.spenta { color: var(--inchiostro-spento); }
 .menu .voce.sotto::after { content: '›'; margin-left: auto; color: var(--inchiostro-3); }
@@ -185,6 +185,8 @@
 .intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
 .intestazione .nome small::before { content: '  ·  '; white-space: pre; }
+/* Dietro si fanno grigi anche il nome e gli strumenti, come i tre cerchi */
+.comandi.dietro ~ .nome, .comandi.dietro ~ .pulsante, .comandi.dietro ~ .strumenti .pulsante:not(.spento) { color: var(--inchiostro-3); }
 .intestazione .linguette { margin-left: auto; }
 .intestazione .linguette .titolo { font-size: 13px; font-weight: 400; }
 .intestazione .linguette .attiva .titolo { font-weight: 600; }

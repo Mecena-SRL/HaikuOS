@@ -18,10 +18,12 @@ pub mod hal;
 pub mod kernels;
 pub mod math;
 pub mod op;
+pub mod opt;
 pub mod render;
 pub mod resize;
 pub mod rgba32;
 pub mod rgba32_hybrid;
+pub mod shape;
 pub mod sm50;
 pub mod soft;
 pub mod surface;
@@ -46,7 +48,8 @@ pub const GROUP: u32 = 8192;
 pub enum Error {
     /// Troppe operazioni, registri, buffer o parametri.
     TooBig,
-    /// Cicli o condizioni non chiusi, uscite fuori da un ciclo, barriera dentro una condizione.
+    /// Cicli o condizioni non chiusi, uscite fuori da un ciclo, barriera dove i fili di un blocco
+    /// possono non arrivare tutti.
     Unbalanced,
     /// Registro letto quando può non essere ancora stato scritto.
     Unset,
@@ -66,7 +69,6 @@ pub struct Program<const N: usize> {
     ops: [Op; N],
     len: usize,
     regs: u16,
-    top: u16,
     /// Fili per blocco.
     pub block: u32,
     /// Parole di memoria di gruppo.
@@ -94,16 +96,15 @@ macro_rules! named1 {
 
 impl<const N: usize> Program<N> {
     pub const fn new() -> Self {
-        Program { ops: [Op::Loop; N], len: 0, regs: 0, top: 0, block: 64, group: 0, bad: false }
+        Program { ops: [Op::Loop; N], len: 0, regs: 0, block: 64, group: 0, bad: false }
     }
 
     pub fn ops(&self) -> &[Op] {
         &self.ops[..self.len]
     }
 
-    /// Registri usati (il massimo, contando quelli riusati).
     pub fn regs(&self) -> usize {
-        self.top as usize
+        self.regs as usize
     }
 
     /// Il programma controllato, pronto per interprete, traduttori e driver.
@@ -111,20 +112,11 @@ impl<const N: usize> Program<N> {
         if self.bad {
             return Err(Error::TooBig);
         }
-        Code::new(self.ops(), self.top, self.block, self.group)
+        Code::new(self.ops(), self.regs, self.block, self.group)
     }
 
     pub fn check(&self) -> Result<(), Error> {
         self.code().map(|_| ())
-    }
-
-    /// Segno per riusare i registri: dopo `release(m)` quelli creati dopo `mark` tornano liberi.
-    /// Un valore che serve dopo va copiato con `set` in un registro creato prima del segno.
-    pub fn mark(&self) -> u16 {
-        self.regs
-    }
-    pub fn release(&mut self, m: u16) {
-        self.regs = m.min(self.regs);
     }
 
     fn push(&mut self, op: Op) {
@@ -137,14 +129,13 @@ impl<const N: usize> Program<N> {
         }
     }
 
-    /// Registro nuovo.
+    /// Registro nuovo: non si risparmiano, li riusa chi traduce (`opt`).
     pub fn reg(&mut self) -> R {
         if self.regs as usize >= REGS {
             self.bad = true;
             return R(0);
         }
         self.regs += 1;
-        self.top = self.top.max(self.regs);
         R(self.regs - 1)
     }
 
@@ -295,7 +286,7 @@ impl<'a> Code<'a> {
         }
         let mut set = alloc::vec![NONE; regs as usize];
         let mut open: Vec<Open> = Vec::new();
-        let (mut ids, mut loops) = (0u32, 0usize);
+        let (mut ids, mut loops, mut deep) = (0u32, 0usize, false);
         for op in ops {
             for r in op.src() {
                 let at = *set.get(r.0 as usize).ok_or(Error::TooBig)?;
@@ -311,7 +302,7 @@ impl<'a> Code<'a> {
             match *op {
                 Op::Param(_, i) if i as usize >= PARAMS => return Err(Error::TooBig),
                 Op::BreakIf(_) | Op::NextIf(_) if loops == 0 => return Err(Error::Unbalanced),
-                Op::Barrier if !open.is_empty() => return Err(Error::Unbalanced),
+                Op::Barrier => deep |= !open.is_empty(),
                 Op::Loop | Op::If(_) => {
                     if open.len() == DEPTH {
                         return Err(Error::TooBig);
@@ -350,7 +341,12 @@ impl<'a> Code<'a> {
         if !open.is_empty() {
             return Err(Error::Unbalanced);
         }
-        Ok(Code { ops, regs, block, group })
+        let code = Code { ops, regs, block, group };
+        // In un ramo la barriera va bene se il blocco intero sceglie la stessa strada.
+        if deep && ops.iter().zip(shape::of(code, None).path).any(|(o, s)| *o == Op::Barrier && s == shape::Same::No) {
+            return Err(Error::Unbalanced);
+        }
+        Ok(code)
     }
 
     pub fn ops(&self) -> &'a [Op] {
@@ -472,12 +468,36 @@ mod tests {
         p.set(v, c);
         p.end_loop();
         assert_eq!(p.check(), Err(Error::Unset));
-        // Una barriera in un ramo fermerebbe la scheda.
-        let mut p = Program::<16>::new();
-        let c = p.konst(1);
-        p.begin_if(c);
-        p.barrier();
-        p.end_if();
-        assert_eq!(p.check(), Err(Error::Unbalanced));
+    }
+
+    #[test]
+    fn barriere_nei_rami() {
+        // `kind`: 0 condizione uguale per tutti, 1 per il blocco, 2 diversa, 3 letta dalla memoria
+        // che il programma scrive, 4 come 0 ma in un ciclo da cui i fili escono in momenti diversi.
+        let build = |kind: u8| {
+            let mut p = Program::<32>::new();
+            let c = match kind {
+                0 | 4 => p.param(0),
+                1 => p.group(),
+                2 => p.lid(),
+                _ => {
+                    let z = p.konst(0);
+                    p.store(0, z, z);
+                    p.load(0, z)
+                }
+            };
+            let l = p.lid();
+            p.begin_loop();
+            if kind == 4 {
+                p.break_if(l);
+            }
+            p.begin_if(c);
+            p.barrier();
+            p.end_if();
+            p.break_if(c);
+            p.end_loop();
+            p.check()
+        };
+        assert_eq!([0, 1, 2, 3, 4].map(build), [Ok(()), Ok(()), Err(Error::Unbalanced), Err(Error::Unbalanced), Err(Error::Unbalanced)]);
     }
 }

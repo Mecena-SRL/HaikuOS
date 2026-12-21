@@ -4105,7 +4105,7 @@ fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
 #[test]
 fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
     // Ivan 21/12/2026: la ricerca è la casella del titolo per tutte; Testo e Carta (cuore di Testo,
-    // `SYS_CERCA` e record 10) tengono in fondo solo «Sostituisci con», File solo nome, dove e tipo.
+    // `SYS_CERCA` e record 10) tengono sotto il titolo solo «Sostituisci con», File solo nome, dove e tipo.
     use haiku_desk::apps::{documents::Documents, editor::Editor};
     use haiku_testo::Bar;
     let ctrl = Mods { ctrl: true, ..Mods::NONE };
@@ -4134,14 +4134,14 @@ fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
     d.key(Key::Char('x'), Mods::NONE);
     assert!(app::<Editor>(&mut d, id).t.text().contains('x'));
     d.key(Key::Char('z'), ctrl);
-    // Sostituisci: il testo nella casella, in fondo una riga sola; Tab passa a «Sostituisci con».
+    // Sostituisci: il testo nella casella, lì sotto una riga sola; Tab passa a «Sostituisci con».
     d.key(Key::Char('r'), ctrl);
     d.type_text("tre");
     d.key(Key::Tab, Mods::NONE);
     d.type_text("3");
     d.key(Key::Enter, ctrl);
     let t = &app::<Editor>(&mut d, id).t;
-    assert_eq!((t.text(), t.bar, t.bar_h()), ("uno due\nDue 3\ndue".into(), Bar::Replace, t.m.lh + 12));
+    assert_eq!((t.text(), t.bar, t.bar_h(), t.riga_h()), ("uno due\nDue 3\ndue".into(), Bar::Replace, 0, t.m.lh + 20));
     // Carta usa lo stesso cuore.
     let c = d.open(AppKind::Documents, None);
     d.settle();
@@ -4150,6 +4150,17 @@ fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
     d.type_text("una");
     assert_eq!(d.app_of(c).unwrap().cerca().unwrap().1, "1 di 2");
     assert_eq!(app::<Documents>(&mut d, c).c.t.lines[0], "Una prova, una sola");
+    // Finché si sostituisce la casella non torna lente, anche coi tasti all'altro campo.
+    let lente = |d: &mut Desk| {
+        render(d);
+        d.head_view(c).iter().any(|e| e.1 == "lente")
+    };
+    assert!(!lente(&mut d));
+    d.key(Key::Char('h'), ctrl);
+    d.type_text("due");
+    assert!(!lente(&mut d) && app::<Documents>(&mut d, c).c.t.fields[1] == "due");
+    d.key(Key::Esc, Mods::NONE);
+    assert!(lente(&mut d), "chiusa: torna lente");
     // File: la lente di sistema al posto della sua; aperta sopra gli strumenti saliti, li spegne.
     let fi = d.open(AppKind::Files, None);
     d.set_frame(fi, Rect::new(60, 60, 1100, 600));
@@ -4716,6 +4727,15 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!(testo(&mut d, id).scelto().as_deref(), Some("cane gattocane"));
     d.type_text("x");
     assert_eq!(testo(&mut d, id).text, "x");
+    // Ctrl+Z annulla nel campo, a passi, e l'app cerca di nuovo; Ctrl+Maiusc+Z ripete.
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d, id).text, "cane gattocane");
+    for _ in 0..3 {
+        d.key(Key::Char('z'), ctrl);
+    }
+    assert_eq!((testo(&mut d, id).text.as_str(), testo(&mut d, id).cur), ("cane", 4));
+    d.key(Key::Char('z'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(testo(&mut d, id).text, "cane ");
     // L'Indice: Esc toglie le lettere, a casella vuota chiude.
     d.show(Overlay::Launcher);
     d.type_text("cal");
@@ -4853,4 +4873,31 @@ fn lo_schermo_bloccato_ha_la_musica_e_si_entra_col_dito() {
     render(&mut d);
     d.click(r.cx(), r.cy());
     assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn scrivere_sulla_scrivania_cerca() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!((d.overlay, d.query.text.as_str()), (Overlay::Launcher, "f"));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    // Con un foglio davanti le lettere sono sue.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn mirino_solo_dove_si_prende_una_zona() {
+    use haiku_desk::app::Cursor;
+    let mut d = desk(1280, 800);
+    d.event(Event::Key(Key::Print, Mods::NONE));
+    d.pointer(300, 300);
+    assert_eq!(d.cursor, Cursor::Cross);
+    // La forma si rivede anche col puntatore fermo, quando cambia quello che c'è sotto.
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.cursor, Cursor::Arrow);
 }

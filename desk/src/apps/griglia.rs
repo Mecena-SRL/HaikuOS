@@ -963,7 +963,7 @@ impl App for Griglia {
         if self.bar.contains(x, y) {
             Cursor::Text
         } else if self.edit.is_none() && self.handle.contains(x, y) {
-            Cursor::Hand
+            Cursor::Cross
         } else {
             Cursor::Arrow
         }

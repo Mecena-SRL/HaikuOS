@@ -312,6 +312,17 @@ pub struct Vista {
     bordi: alloc::vec::Vec<i32>,
 }
 
+/// I passi da annullare di un campo: testo e cursore com'erano. Le lettere di una parola fanno un passo.
+#[derive(Default, Debug)]
+pub struct Storia {
+    prima: alloc::vec::Vec<(String, usize)>,
+    dopo: alloc::vec::Vec<(String, usize)>,
+    /// L'ultima modifica: 1 lettere, 2 cancellature; la prossima uguale si unisce.
+    fila: u8,
+    /// Il sistema sta riscrivendo un passo annullato.
+    ferma: bool,
+}
+
 /// Ctrl+Maiusc: con Backspace cancella tutto il campo, dovunque sia il cursore; lo manda la × di Cerca.
 pub const TUTTO: Mods = Mods { ctrl: true, shift: true, ..Mods::NONE };
 
@@ -324,6 +335,7 @@ pub struct TextField {
     /// Àncora della selezione: il testo scelto sta tra `anc` e `cur` (Maiusc+frecce, Maiusc+clic, doppio clic).
     pub anc: Option<usize>,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
+    storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
 }
 
 impl TextField {
@@ -331,9 +343,7 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        self.text = s.into();
-        self.cur = s.chars().count();
-        self.anc = None;
+        *self = TextField { vista: self.vista.clone(), ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
@@ -407,8 +417,50 @@ impl TextField {
         let i = i.min(v.len() - 1);
         (Some(v[..i].iter().rposition(|&c| c != w).map_or(0, |k| k + 1)), v[i..].iter().position(|&c| c != w).map_or(v.len(), |k| i + k))
     }
+    /// Annulla (o ripete): il testo e il cursore del passo, che lascia il posto a quello di adesso.
+    pub fn passo(&self, ripeti: bool) -> Option<(String, usize)> {
+        let s = &mut *self.storia.borrow_mut();
+        let (da, a) = if ripeti { (&mut s.dopo, &mut s.prima) } else { (&mut s.prima, &mut s.dopo) };
+        let p = da.pop()?;
+        a.push((self.text.clone(), self.cur));
+        s.fila = 0;
+        Some(p)
+    }
+    /// Mentre il sistema riscrive un passo annullato (`Desk::campo_annulla`) non se ne segnano altri.
+    pub fn ferma(&self, si: bool) {
+        self.storia.borrow_mut().ferma = si;
+    }
     /// Ritorna true se il tasto ha modificato il testo o il cursore.
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
+        if m.cmd() && matches!(k, Key::Char('z' | 'Z' | 'y')) {
+            let Some((t, c)) = self.passo(m.shift || k == Key::Char('y')) else { return false };
+            (self.text, self.cur, self.anc) = (t, c, None);
+            return true;
+        }
+        let (prima, scelta) = ((self.text.clone(), self.cur), self.scelta().is_some());
+        let r = self.tasto(k, m);
+        let s = &mut *self.storia.borrow_mut();
+        // Una password non lascia copie in giro.
+        if self.text == prima.0 || s.ferma || self.vista.borrow().segreto {
+            s.fila = 0;
+            return r;
+        }
+        let fila = match k {
+            Key::Char(c) if c != ' ' => 1,
+            Key::Backspace | Key::Delete if !m.cmd() && !m.alt => 2,
+            _ => 0,
+        };
+        if fila == 0 || fila != s.fila || scelta {
+            if s.prima.len() >= 100 {
+                s.prima.remove(0);
+            }
+            s.prima.push(prima);
+        }
+        s.dopo.clear();
+        s.fila = fila;
+        r
+    }
+    fn tasto(&mut self, k: Key, m: Mods) -> bool {
         let n = self.text.chars().count();
         self.anc = self.anc.filter(|&a| a != self.cur);
         // Spostamenti: con Maiusc allargano la scelta, senza la chiudono.
@@ -425,7 +477,10 @@ impl TextField {
                 self.cur += 1;
             }
             // Ctrl+Maiusc+Backspace: tutto (è anche quel che fa la × di Cerca).
-            Key::Backspace if m.ctrl && m.shift => self.set(""),
+            Key::Backspace if m.ctrl && m.shift => {
+                self.tutto();
+                self.taglia();
+            }
             Key::Backspace | Key::Delete if self.taglia() => {}
             // Alt+Backspace (Mac) o Ctrl+Backspace (PC): la parola prima; Super: tutto fino all'inizio.
             Key::Backspace if self.cur > 0 && (m.alt || m.ctrl) && !m.sup => {
@@ -566,6 +621,34 @@ mod campo_tests {
         t.set("uno due");
         t.key(Key::Left, Mods { ctrl: true, shift: true, ..Mods::NONE });
         assert_eq!(t.scelto().as_deref(), Some("due"));
+    }
+
+    #[test]
+    fn il_campo_annulla_a_parole() {
+        let (ctrl, su) = (Mods { ctrl: true, ..Mods::NONE }, Mods { ctrl: true, shift: true, ..Mods::NONE });
+        let mut t = TextField::new("casa");
+        let mut passi = |t: &mut TextField, k: Key, m: Mods| {
+            t.key(k, m);
+            t.text.clone()
+        };
+        for c in " bella mia".chars() {
+            t.key(Key::Char(c), Mods::NONE);
+        }
+        t.key(Key::Backspace, TUTTO);
+        assert_eq!(t.text, "");
+        let v: alloc::vec::Vec<String> = (0..5).map(|_| passi(&mut t, Key::Char('z'), ctrl)).collect();
+        assert_eq!(v, ["casa bella mia", "casa bella ", "casa bella", "casa ", "casa"]);
+        assert_eq!((passi(&mut t, Key::Char('Z'), su), t.cur), ("casa ".into(), 5));
+        assert_eq!(passi(&mut t, Key::Char('y'), ctrl), "casa bella");
+        // Scrivere dopo aver annullato: quel che c'era dopo non torna.
+        t.key(Key::Char('!'), Mods::NONE);
+        assert!(!t.key(Key::Char('y'), ctrl) && t.text == "casa bella!");
+        // Un testo messo dall'app ricomincia da capo; le password non si segnano.
+        t.set("nuovo");
+        assert!(!t.key(Key::Char('z'), ctrl));
+        t.vista.borrow_mut().segreto = true;
+        t.key(Key::Char('x'), Mods::NONE);
+        assert!(!t.key(Key::Char('z'), ctrl) && t.text == "nuovox");
     }
 }
 
