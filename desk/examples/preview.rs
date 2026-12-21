@@ -4,7 +4,7 @@
 mod png;
 use haiku_desk::app::AppKind;
 use haiku_desk::apps::files::{Files, View};
-use haiku_desk::input::{Key, Mods};
+use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::{Desk, Overlay, Time};
 use haiku_strumenti::Pagina;
 
@@ -869,6 +869,71 @@ fn main() {
         d.type_text("rete");
         shot(&mut d, &dir, "campi_impostazioni");
     }
+    if want("indice") {
+        // L'Indice aperto: pagina, cartellino, cartella, trascinamenti, ricerca, mentre sale, di sera.
+        for (ora, coda) in [(12, ""), (21, "_sera")] {
+            let mut d = new(ora);
+            let docs = d.fs.docs;
+            let oggi = d.fs.visto(docs).max(500_000);
+            for (n, fa) in [("Presentazione.odp", 9000), ("Bilancio 2026.ods", 1500), ("Lista della spesa.txt", 70), ("Leggimi.txt", 10)] {
+                if let Some(f) = d.fs.lookup(docs, n) {
+                    let _ = (oggi, fa);
+                    let ora = haiku_desk::fs::mins_of(d.time.day, d.time.month - 1, d.time.year, d.time.hour, d.time.min);
+                    d.fs.touch_recent(f, ora.saturating_sub(fa));
+                }
+            }
+            let id = d.open(AppKind::Files, Some(docs));
+            d.set_frame(id, haiku_desk::geom::Rect::new(160, 80, 900, 560));
+            d.open(AppKind::Terminal, None);
+            d.settle();
+            d.cfg.anim_ms = 260;
+            d.event(Event::ModsDown(Mods::CMD));
+            d.event(Event::ModsUp(Mods::NONE));
+            d.tick(d.now + 60);
+            snap(&mut d, &dir, &format!("indice_sale{coda}"));
+            d.settle();
+            shot(&mut d, &dir, &format!("indice{coda}"));
+            let c = d.app_rect(AppKind::Music).unwrap();
+            d.pointer(c.cx(), c.cy());
+            d.tick(d.now + 900);
+            shot(&mut d, &dir, &format!("indice_cartellino{coda}"));
+            let c = d.app_rect(AppKind::Documents).unwrap();
+            d.click(c.cx(), c.cy());
+            shot(&mut d, &dir, &format!("indice_cartella{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            d.type_text("cal");
+            shot(&mut d, &dir, &format!("indice_cerca{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            for (n, a, b, dx) in [("tra", AppKind::Camera, AppKind::Music, -44), ("sopra", AppKind::Mail, AppKind::Phone, 0)] {
+                let (a, b) = (d.app_rect(a).unwrap(), d.app_rect(b).unwrap());
+                d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+                d.event(Event::Button { left: true, right: false, middle: false });
+                d.event(Event::Motion(b.cx() + dx - a.cx(), b.y + 30 - a.cy()));
+                shot(&mut d, &dir, &format!("indice_{n}{coda}"));
+                d.event(Event::Button { left: false, right: false, middle: false });
+                shot(&mut d, &dir, &format!("indice_{n}_dopo{coda}"));
+                if n == "sopra" {
+                    d.key(Key::Enter, Mods::NONE);
+                }
+                d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+            }
+            let a = d.app_rect(AppKind::Mail).unwrap();
+            d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+            d.event(Event::Button { left: true, right: false, middle: false });
+            d.event(Event::Motion(64 - a.cx(), d.h - 30 - a.cy()));
+            shot(&mut d, &dir, &format!("indice_fissa{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            d.event(Event::Button { left: false, right: false, middle: false });
+            let a = d.app_rect(AppKind::Mail).unwrap();
+            d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+            d.event(Event::Button { left: false, right: true, middle: false });
+            d.event(Event::Button { left: false, right: false, middle: false });
+            shot(&mut d, &dir, &format!("indice_menu{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            d.show(Overlay::Launcher);
+            shot(&mut d, &dir, &format!("indice_piccolo{coda}"));
+        }
+    }
     if want("pallino") {
         // Il pallino del titolo racconta il documento (da salvare, poi salvato).
         let mut d = new(12);
@@ -1573,49 +1638,71 @@ fn main() {
         shot(&mut d, &dir, "password_conferma");
     }
     if want("installa") {
-        use haiku_desk::apps::installer::{set_test_root, Installer, Step};
-        use haiku_desk::app::App;
-        set_test_root(haiku_pkg::public_key(&[1; 32]));
-        let m = "id = \"org.esempio.note\"\nname = \"Note\"\nversion = \"1.2.0\"\narch = \"any\"\nentry = \"bin/note\"\ncaps = [\"input\", \"net\", \"fs-write\"]\n";
-        let chain = haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]));
-        let b = haiku_pkg::pack(m, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
+        use haiku_desk::apps::installer::{Installer, Step};
+        use haiku_desk::fs::Kind::Office;
+        use haiku_desk::{app::App, pacchetti};
+        pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+        [haiku_pkg::Origin::Linux, haiku_pkg::Origin::Windows, haiku_pkg::Origin::Android, haiku_pkg::Origin::Mac].map(pacchetti::set_strato);
+        let fai = |id: &str, nome: &str, ver: &str, extra: &str| {
+            let m = format!("id = \"org.esempio.{id}\"\nname = \"{nome}\"\nversion = \"{ver}\"\narch = \"any\"\nentry = \"bin/x\"\n{extra}\n");
+            haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap()
+        };
+        let chiede = "caps = [\"input\", \"net\", \"fs-write\"]";
         let mut d = new(10);
-        let f = d.fs.add(d.fs.downloads, "note.hpk", haiku_desk::fs::Kind::Office(b.clone()), b.len() as u64, 0);
-        let id = d.open(AppKind::Installer, Some(f));
-        d.settle();
+        let scarica = |d: &mut Desk, b: Vec<u8>, n: &str| {
+            let dl = d.fs.downloads;
+            let f = d.fs.add(dl, n, Office(b.clone()), b.len() as u64, 0);
+            (d.open(AppKind::Installer, Some(f)), f)
+        };
+        // I pulsanti si armano dopo una breve pausa.
+        let pronta = |d: &mut Desk| {
+            for _ in 0..60 {
+                let t = d.now + 50;
+                d.tick(t);
+            }
+            d.settle();
+        };
+        let (id, _) = scarica(&mut d, fai("sentieri", "Sentieri", "1.2.0", chiede), "sentieri.hpk");
+        pronta(&mut d);
         shot(&mut d, &dir, "installa");
         let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Installer) };
-        for (st, n) in [(Step::Perms, "installa_permessi"), (Step::Where, "installa_dove")] {
-            w.step = st;
-            w.allow = 0x20;
-            d.settle();
-            shot(&mut d, &dir, n);
-        }
-        w.step = Step::Check;
-        w.show_files = true;
-        d.settle();
-        shot(&mut d, &dir, "installa_file");
-        w.step = Step::Done;
-        d.settle();
+        w.allow = 0x20;
+        w.run(&mut d.fs, 0);
+        assert!(w.step == Step::Fatto);
+        pronta(&mut d);
         shot(&mut d, &dir, "installa_fatto");
-        // Aggiornamento: c'è già la 1.0.0 dello stesso sviluppatore.
-        let m0 = m.replace("1.2.0", "1.0.0");
-        let b0 = haiku_pkg::pack(&m0, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
-        let mut w0 = Installer::from_bytes(b0);
-        w0.run(&mut d.fs, 0);
         d.close(id);
-        d.settle();
-        let up = d.open(AppKind::Installer, Some(f));
-        d.settle();
+        // Un aggiornamento, un'app di Linux che non chiede niente e un pacchetto rovinato.
+        let (id, _) = scarica(&mut d, fai("sentieri", "Sentieri", "1.3.0", chiede), "sentieri-1.3.hpk");
+        pronta(&mut d);
         shot(&mut d, &dir, "installa_aggiorna");
-        d.close(up);
-        let mut bad = b;
-        let n = bad.len();
-        bad[n - 200] ^= 1;
-        let f2 = d.fs.add(d.fs.downloads, "rotto.hpk", haiku_desk::fs::Kind::Office(bad), 0, 0);
-        d.open(AppKind::Installer, Some(f2));
-        d.settle();
+        d.close(id);
+        let (id, _) = scarica(&mut d, fai("tratto", "Tratto", "4.0.1", "origin = \"linux\""), "tratto.hlw");
+        pronta(&mut d);
+        shot(&mut d, &dir, "installa_linux");
+        d.close(id);
+        let mut rotto = fai("rotto", "Rotto", "1.0.0", "");
+        let k = rotto.len() - 200;
+        rotto[k] ^= 1;
+        let (id, _) = scarica(&mut d, rotto, "rotto.hpk");
+        pronta(&mut d);
         shot(&mut d, &dir, "installa_rotto");
+        d.close(id);
+        // Applicazioni: un posto solo, col segno del sistema d'origine su quelle non nostre.
+        for (id, n, o) in [("tratto", "Tratto", "linux"), ("conti", "Conti", "windows"), ("bosco", "Bosco", "android"), ("scatto", "Scatto", "mac")] {
+            pacchetti::installa(&mut d.fs, &fai(id, n, "1.0.0", &format!("origin = \"{o}\"")), 0).unwrap();
+        }
+        let apps = d.fs.apps;
+        d.open(AppKind::Files, Some(apps));
+        pronta(&mut d);
+        shot(&mut d, &dir, "installa_applicazioni");
+        let via = d.fs.lookup(apps, "Conti.hwin").unwrap();
+        d.fs.trash_it(via).unwrap();
+        pronta(&mut d);
+        let cestino = d.fs.trash;
+        d.open(AppKind::Files, Some(cestino));
+        pronta(&mut d);
+        shot(&mut d, &dir, "installa_cestino");
     }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
@@ -2209,17 +2296,10 @@ fn main() {
         d.open(AppKind::Calculator, None);
         d.show(Overlay::Mission);
         shot(&mut d, &dir, "desk_mission");
-        d.type_text("fo");
-        shot(&mut d, &dir, "desk_attivita_ricerca");
-        d.query.set("");
         d.overlay = Overlay::None;
         d.show(Overlay::Launcher);
         shot(&mut d, &dir, "desk_menu_app");
         d.show(Overlay::None);
-        d.show(Overlay::Spotlight);
-        d.type_text("foto");
-        shot(&mut d, &dir, "desk_spotlight");
-        d.overlay = Overlay::None;
         d.show(Overlay::Control);
         shot(&mut d, &dir, "desk_controllo");
         d.overlay = Overlay::None;
@@ -2228,7 +2308,7 @@ fn main() {
         d.show(Overlay::Notifications);
         shot(&mut d, &dir, "desk_notifiche");
         d.overlay = Overlay::None;
-        d.show(Overlay::Launchpad);
+        d.show(Overlay::Indice);
         shot(&mut d, &dir, "desk_applicazioni");
         d.overlay = Overlay::None;
         d.key(Key::Tab, Mods { alt: true, ..Mods::NONE });
@@ -2236,6 +2316,49 @@ fn main() {
         d.overlay = Overlay::None;
         d.lock();
         shot(&mut d, &dir, "desk_blocco");
+    }
+    if want("giorno") {
+        // Il Foglio del giorno: avvisi per app, mese e programma; poi vuoto, il solo giorno.
+        let mut d = new(10);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        let g = d.adesso() / 86_400;
+        let ev = |k: AppKind, n: u32, h: u32, m: u32, s: &str| (k, (g + n) * 86_400 + h * 3600 + m * 60, String::from(s));
+        d.alarms = vec![
+            ev(AppKind::Calendar, 0, 23, 15, "Prova del coro: Sala grande"),
+            ev(AppKind::Calendar, 0, 23, 45, "Marta in piazza"),
+            ev(AppKind::Calendar, 3, 0, 0, "Vigilia"),
+            ev(AppKind::Calendar, 10, 21, 0, "Cenone: Dai nonni"),
+            ev(AppKind::Clock, 1, 7, 0, "Sveglia"),
+        ];
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "giorno_solo");
+        d.overlay = Overlay::None;
+        d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
+        d.notify(AppKind::Mail, "Biblioteca civica", "Il libro che hai prenotato è arrivato");
+        d.notify(AppKind::Calendar, "Prova del coro", "Sala grande");
+        d.notify(AppKind::Messages, "Luca", "Porto io le partiture");
+        d.notify(AppKind::Messages, "Marta", "Ci vediamo alle 18 in piazza?");
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "giorno_avvisi");
+        let r = d.giorno_rect("Avviso(0)").unwrap();
+        d.pointer(r.x + 40, r.y + 20);
+        shot(&mut d, &dir, "giorno_sotto");
+    }
+    if want("blocco") {
+        // Lo schermo bloccato: coi biglietti e la musica, poi senza niente.
+        let mut d = new(10);
+        d.lock();
+        shot(&mut d, &dir, "blocco_vuoto");
+        d.overlay = Overlay::None;
+        let brano = d.fs.lookup(d.fs.desktop, "Cartolina.jpg");
+        d.notify(AppKind::Calendar, "Prova del coro", "Sala grande");
+        d.notify(AppKind::Messages, "Marta", "Ci vediamo alle 18 in piazza?");
+        d.media.title = "Neve sul lago".into();
+        d.media.artist = "Lumen Trio".into();
+        (d.media.playing, d.media.track, d.media.dur) = (true, brano, 214_000);
+        d.lock();
+        shot(&mut d, &dir, "blocco_musica");
     }
     if want("verbi") {
         // Elenco dei verbi: Cerca trova i comandi per sinonimo, con tasto, menu e spiegazione.
@@ -2329,6 +2452,55 @@ fn main() {
         d.set_frame(id, Rect::new(60, 60, 1160, 600));
         shot(&mut d, &dir, "barra_unica_file");
     }
+    if want("apertura") {
+        // Per la prova dell'Indice aperto (design/banco/indice-aperto-prova.html): la scrivania senza barre né fogli e
+        // il suo sfondo sfocato da `frost`, anche con due foto affollate; poi i fogli di `isole_basso` uno alla volta
+        // al loro posto, spenti quelli che stanno dietro.
+        use haiku_desk::config::{Bar, DockHide, Wallpaper};
+        use haiku_desk::geom::Rect;
+        for (n, foto) in [("", ""), ("_fiori", "Prato fiorito 5.jpg"), ("_milano", "Milano di notte 2.jpg")] {
+            let mut d = new(12);
+            d.cfg.bar = Bar::TopAuto;
+            d.cfg.dock_hide = DockHide::Auto;
+            d.pointer(1400, 400);
+            if let Some(f) = d.fs.lookup(d.fs.pictures, foto) {
+                (d.sfondo, d.cfg.wallpaper) = (Some(f), Wallpaper::Photo);
+            }
+            shot(&mut d, &dir, &format!("apertura_vuota{n}"));
+            d.cfg.desktop_icons = false;
+            let (w, h) = (d.dw, d.dh);
+            let mut buf = vec![0u32; (w * h) as usize];
+            d.draw_scene(&mut buf, w as usize);
+            // Quattro volte: le luci della città e i petali non devono restare grandi come le parole.
+            for _ in 0..4 {
+                haiku_desk::paint::Painter::new(&mut buf, w, h, w as usize, w * 256 / 1280, None).frost(Rect::new(0, 0, 1280, h * 1280 / w), 0, 0);
+            }
+            png::write(&format!("{dir}/apertura_vetro{n}_{w}x{h}.png"), w as usize, h as usize, &buf);
+        }
+        for (n, k, r) in [
+            ("documenti", AppKind::Files, Rect::new(132, 77, 920, 560)),
+            ("immagini", AppKind::Files, Rect::new(156, 101, 920, 560)),
+            ("musica", AppKind::Music, Rect::new(214, 142, 900, 580)),
+            ("leggimi", AppKind::Editor, Rect::new(348, 200, 680, 480)),
+        ] {
+            let mut d = new(12);
+            let docs = d.fs.docs;
+            let cosa = match n {
+                "documenti" => Some(docs),
+                "immagini" => Some(d.fs.pictures),
+                "leggimi" => d.fs.lookup(docs, "Leggimi.txt"),
+                _ => None,
+            };
+            let id = d.open(k, cosa);
+            d.set_frame(id, r);
+            if n != "leggimi" {
+                let davanti = d.open(AppKind::Clock, None);
+                d.set_frame(davanti, Rect::new(1130, 730, 140, 60));
+            }
+            d.pointer(1400, 400);
+            shot(&mut d, &dir, &format!("apertura_{n}"));
+        }
+    }
     if want("isole_pieno") {
         // A tutto schermo le isole salgono sopra il foglio col puntatore sul bordo in basso.
         let mut d = new(12);
@@ -2345,7 +2517,7 @@ fn main() {
         let docs = d.fs.docs;
         for n in ["Presentazione.odp", "Bilancio 2026.ods", "Lista della spesa.txt", "Leggimi.txt"] {
             if let Some(f) = d.fs.lookup(docs, n) {
-                d.fs.touch_recent(f);
+                d.fs.touch_recent(f, 0);
             }
         }
         d.open(AppKind::Files, Some(docs));
@@ -2424,20 +2596,6 @@ fn main() {
         d.key(Key::Right, Mods::NONE);
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "desk_anteprima_rapida");
-        // Spotlight nei documenti, con anteprima.
-        let mut d = new(10);
-        d.show(Overlay::Spotlight);
-        d.type_text("monolite");
-        shot(&mut d, &dir, "desk_spotlight_contenuti");
-        // Launchpad con una cartella aperta.
-        let mut d = new(10);
-        d.show(Overlay::Launchpad);
-        let (a, b) = (d.lp_cell(1), d.lp_cell(2));
-        d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
-        shot(&mut d, &dir, "desk_launchpad_cartella_creata");
-        let c = d.lp_cell(1);
-        d.click(c.cx(), c.cy() - 10);
-        shot(&mut d, &dir, "desk_launchpad_cartella");
         // Barra Istantanea (Cmd+Maiusc+5).
         let mut d = new(10);
         d.open(AppKind::Photos, None);

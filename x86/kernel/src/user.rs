@@ -861,10 +861,55 @@ static ISO_PROGS: [&[u8]; ISO_N] = [
     include_bytes!("../../../apps/bin/musica-x86_64.elf"),
     include_bytes!("../../../apps/bin/anteprima-x86_64.elf"),
 ];
+/// App dei pacchetti aperte insieme: quante le finestre isolate (slot da 2 in su).
+const OSPITI_N: usize = MAX_APPS - 2;
+const ISO_TOT: usize = ISO_N + OSPITI_N;
 /// Ingresso e slot del programma aperto (0 = chiuso). Gli slot da 2 in su sono liberi dopo le prove
 /// d'avvio: ogni finestra ne prende uno all'apertura, così più app isolate girano insieme.
-static mut ISO_ENTRY: [u64; ISO_N] = [0; ISO_N];
-static mut ISO_SLOT: [u8; ISO_N] = [0; ISO_N];
+static mut ISO_ENTRY: [u64; ISO_TOT] = [0; ISO_TOT];
+static mut ISO_SLOT: [u8; ISO_TOT] = [0; ISO_TOT];
+
+/// App di un pacchetto `.hpk` (`haiku_desk::pacchetti`): programmi da `ISO_N` in su.
+struct Ospite {
+    elf: alloc::vec::Vec<u8>,
+    id: alloc::string::String,
+    m: AppManifest,
+    /// Aperta senza installarla: i suoi file stanno qui e spariscono con la finestra.
+    ram: Option<alloc::collections::BTreeMap<alloc::string::String, alloc::vec::Vec<u8>>>,
+}
+static mut OSPITI: [Option<Ospite>; OSPITI_N] = [const { None }; OSPITI_N];
+/// File nella cartella di un'app dei pacchetti: byte di ognuno e quanti (installata; in prova un ottavo).
+const OSPITE_FILE: (usize, usize) = (4 << 20, 64);
+
+/// L'app del pacchetto col numero `prog`. Solo dal core 0.
+fn ospite(prog: u8) -> Option<&'static mut Option<Ospite>> {
+    // SAFETY: solo il core 0 (ciclo della scrivania) usa `OSPITI`.
+    unsafe { (*addr_of_mut!(OSPITI)).get_mut((prog as usize).checked_sub(ISO_N)?) }
+}
+
+/// ELF e manifest del programma `prog`: del sistema, o di un pacchetto aperto.
+fn iso_prog(prog: u8) -> Option<(&'static [u8], AppManifest)> {
+    match ISO_PROGS.get(prog as usize) {
+        Some(&elf) => Some((elf, AppManifest { caps: haiku_caps::Caps::from_bits(iso_wants(prog)), ..TEST_APP })),
+        None => ospite(prog)?.as_ref().map(|o| (&o.elf[..], o.m)),
+    }
+}
+
+/// Prepara l'app di un pacchetto già verificato: parte al primo `iso_frame`, nella stessa sandbox
+/// delle app isolate del sistema e con al massimo le loro risorse.
+pub fn iso_load(p: &haiku_desk::apps::iso::Pacco) -> Result<u8, &'static str> {
+    if userland::layout(p.elf, haiku_elfload::EM_X86_64).is_none() {
+        return Err("Il programma non è fatto per questo sistema.");
+    }
+    let i = (0..OSPITI_N).find(|&i| ospite((ISO_N + i) as u8).is_some_and(|o| o.is_none())).ok_or("Troppe app aperte: chiudine una e riprova.")?;
+    let (n, q, t) = ((ISO_N + i) as u8, p.quota, TEST_APP.max);
+    // Il manifest può chiedere meno del massimo, mai di più.
+    let max = Res { cpu_threads: if q.threads == 0 { t.cpu_threads } else { q.threads.min(t.cpu_threads as u32) as _ }, ram_kb: if q.ram_kb == 0 { t.ram_kb } else { q.ram_kb.min(t.ram_kb) }, ..t };
+    let m = AppManifest { name: "pacchetto", caps: haiku_caps::Caps::from_bits(p.caps), max, ..TEST_APP };
+    *ospite(n).ok_or("Troppe app aperte: chiudine una e riprova.")? = Some(Ospite { elf: p.elf.into(), id: p.id.into(), m, ram: p.prova.then(Default::default) });
+    crate::console::puts(&alloc::format!("[hpk] {} pronta{}\n", p.id, if p.prova { ", senza installarla" } else { "" }));
+    Ok(n)
+}
 
 /// Slot dell'app isolata `prog` se aperta. Solo dal core 0.
 fn iso_slot(prog: u8) -> Option<u8> {
@@ -879,15 +924,14 @@ fn iso_slot(prog: u8) -> Option<u8> {
 /// quelli tolti mentre gira le vengono revocati al fotogramma dopo. `bg`: finestra ridotta; senza
 /// `BACKGROUND` l'app resta ferma finché non torna visibile, con il permesso gira col minimo.
 pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
-    let Some(&elf) = ISO_PROGS.get(prog as usize) else { return false };
+    let Some((elf, m)) = iso_prog(prog) else { return false };
     // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY` e `ISO_SLOT`.
     let (entry, slots) = unsafe { (&mut (*addr_of_mut!(ISO_ENTRY))[prog as usize], &mut *addr_of_mut!(ISO_SLOT)) };
     let allow = haiku_caps::Caps::from_bits(allow);
     if *entry == 0 {
         slots[prog as usize] = 0;
         let Some(app) = (2..MAX_APPS as u8).find(|a| !slots.contains(a)) else { return false };
-        let caps = haiku_caps::Caps::from_bits(iso_wants(prog)).restrict(allow);
-        let m = AppManifest { caps, ..TEST_APP };
+        let m = AppManifest { caps: m.caps.restrict(allow), ..m };
         // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
         let Some((code, data)) = userland::layout(elf, haiku_elfload::EM_X86_64) else { return false };
         if !load_at(app, &m, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(code + data + MAX_THREADS), (code, data)) {
@@ -927,7 +971,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
 
 type Req = Option<(u8, u16, u32, alloc::vec::Vec<u8>)>;
 /// Richieste `File` per la scrivania (file dati dall'utente), una per programma.
-static mut DESK_REQ: [Req; ISO_N] = [const { None }; ISO_N];
+static mut DESK_REQ: [Req; ISO_TOT] = [const { None }; ISO_TOT];
 
 /// Richiesta `File` del programma `prog` da servire nella scrivania.
 pub fn iso_req(prog: u8) -> Req {
@@ -943,7 +987,7 @@ pub fn iso_answer(prog: u8, r: Option<&[u8]>) {
 }
 
 /// Serve la richiesta `File` dell'app, fuori dalla trappola: solo la sua cartella
-/// `/Library/Application Support/<app>/` (gli `h` dei file scelti dall'utente non ci sono ancora).
+/// `/Library/Application Support/<app>/`, o la memoria per un'app aperta senza installarla.
 fn iso_file(prog: u8, app: u8) {
     let Some((op, h, off, d)) = with_mono(|m| m.file_req(app).map(|(o, h, f, d)| (o, h, f as usize, d.to_vec()))) else { return };
     if h != 0 || op >= 3 {
@@ -954,10 +998,35 @@ fn iso_file(prog: u8, app: u8) {
     }
     let n = *d.first().unwrap_or(&0) as usize;
     let name = d.get(1..1 + n).and_then(|b| core::str::from_utf8(b).ok()).filter(|s| !s.is_empty() && !s.starts_with('.') && !s.contains('/'));
-    let r = name.filter(|_| h == 0 && crate::kfs::ready()).and_then(|name| {
-        let dir = alloc::format!("/Library/Application Support/{}", haiku_desk::apps::iso::PROGS[prog as usize].title);
+    let mut o = ospite(prog).and_then(|o| o.as_mut());
+    let terza = o.is_some();
+    let app_dir = match &o {
+        Some(o) => o.id.clone(),
+        None => haiku_desk::apps::iso::PROGS.get(prog as usize).map_or("", |p| p.title).into(),
+    };
+    let ram = o.as_mut().and_then(|o| o.ram.as_mut());
+    let r = name.filter(|_| ram.is_some() || crate::kfs::ready()).and_then(|name| {
+        let dir = alloc::format!("/Library/Application Support/{app_dir}");
         let path = alloc::format!("{dir}/{name}");
-        let old = crate::kfs::read(&path).unwrap_or_default();
+        // Un'app dei pacchetti non riempie il disco (né la memoria, se è in prova).
+        let pieno = |quanti: usize, nuovo: bool, k: usize| terza && op == 2 && (off + d.len() > OSPITE_FILE.0 / k || nuovo && quanti >= OSPITE_FILE.1 / k);
+        if let Some(ram) = ram {
+            return match op {
+                1 => Some(ram.get(name).and_then(|v| v.get(off..)).unwrap_or(&[]).to_vec()),
+                2 if !pieno(ram.len(), !ram.contains_key(name), 8) && off <= ram.get(name).map_or(0, |v| v.len()) => {
+                    let v = ram.entry(name.into()).or_default();
+                    v.truncate(off);
+                    v.extend_from_slice(&d[1 + n..]);
+                    Some(alloc::vec::Vec::new())
+                }
+                _ => None,
+            };
+        }
+        let old = crate::kfs::read(&path);
+        if pieno(if terza && old.is_none() { crate::kfs::conta(&dir) } else { 0 }, old.is_none(), 1) {
+            return None;
+        }
+        let old = old.unwrap_or_default();
         match op {
             1 => Some(old.get(off.min(old.len())..).unwrap_or(&[]).to_vec()),
             2 if off <= old.len() => {
@@ -974,11 +1043,17 @@ fn iso_file(prog: u8, app: u8) {
 
 /// Permessi chiesti dal programma `prog` (nota `Haiku` nel suo ELF), 0 se non ne chiede.
 pub fn iso_wants(prog: u8) -> u32 {
+    if let Some(Some(o)) = ospite(prog) {
+        return o.m.caps.bits();
+    }
     ISO_PROGS.get(prog as usize).and_then(|&elf| haiku_elfload::parse64(elf, haiku_elfload::EM_X86_64).ok()?.caps_note()).unwrap_or(0)
 }
 
 /// Finestra chiusa: l'app si ferma, quote e slot tornano al sistema.
 pub fn iso_close(prog: u8) {
+    if let Some(o) = ospite(prog) {
+        *o = None;
+    }
     let Some(app) = iso_slot(prog) else { return };
     // SAFETY: solo il core 0 (ciclo della scrivania) usa `ISO_ENTRY` e `ISO_SLOT`.
     unsafe {

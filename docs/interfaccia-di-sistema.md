@@ -145,3 +145,29 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 **Fatto (primo giro).** Il menu del titolo (tasto destro) ha «Barra «verbo»» per ogni verbo dell'app (spuntato = visibile) e «Barra sotto: nessuna / una riga / due righe». `Desk::nascosti` (app, id) → righe `barra` dei tavoli; `Config::sotto` 0/1/2 (con due righe: sopra le informazioni, il percorso o il nome dell'app; sotto lo stato). Restano: foglio dedicato con trascinamento, righe di schede e schede fisse, record per le app isolate (con la tavola del thread della barra del titolo).
 
 **Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo). Da fare: la riga propria (schede aperte 36/28, fissate su incavo sotto), trascinare giù per fissare, schede che scorrono.
+
+## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
+
+La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launchpad non ci sono più; Super, Super+Spazio, la lente in alto e le lettere scritte in Visualizzazione attività portano tutte lì. I risultati stanno in tre gruppi (App, File, Comandi e impostazioni), con le lettere trovate in grassetto (`ui::trovato`).
+
+**Indice aperto** (`desk/src/desk/indice.rs`): sale in 200 ms, poi è una pagina opaca e la scrivania sotto non si disegna. Le app stanno su **scaffali** col nome; trascinando si riordinano, una sull'altra fa una cartella, sull'Orizzonte si fissa, in fondo nasce uno scaffale nuovo. Lo stesso si fa coi tasti («Sposta», frecce, Invio) e dal menu; tutto si annulla (Ctrl+Z o «Annulla»). L'ordine si salva coi tavoli, solo se diverso da quello di partenza: righe `scaffale Nome|File|Ufficio:Carta,Griglia` e `fisse …`. Un'app nuova del sistema va da sola nello scaffale della sua famiglia.
+
+Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` nel `.hpk`, perché le app installate non compaiono ancora nell'Indice. Scena di prova: `preview … indice`.
+
+**Cartellini**: `paint_tip` è d'inchiostro con le parole color carta, ovunque.
+
+## 15. Il player e i controlli a parole
+
+**Player** (`desk/src/player.rs`): uno solo. Chi suona scrive in `Media` (titolo, autore, posizione, durata, casuale, ripeti); il sistema disegna copertina, tasti, tempo e volume con `player::draw` in tre misure (`Barra`, `Riga`, `Corta`) e traduce i clic con `player::premi` in `Media::cmd` (1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti) e `Media::vai` (punto del brano). Oggi lo usano la Musica interna e le Regolazioni. Prossimo: la Musica isolata (`apps/musica`) dichiara il player e lascia disegnare il sistema.
+
+**Cursore**: `ui::slider_num` aggiunge al cursore il segno a sinistra (un clic: muto, o la luce al minimo) e il valore in numeri a destra; `ui::slider_zone` dà le stesse zone per i clic. **Selettore a parole**: `ui::segmenti` (posto proporzionato alle parole) e `ui::segmenti_in` (zone già decise). Usati in Impostazioni, Proprietà e nell'Indice piccolo.
+
+## 16. Il Foglio del giorno e lo schermo bloccato
+
+**Foglio del giorno** (`desk/src/desk/giorno.rs`; clic sull'ora o Super+N). A sinistra gli avvisi, uno per app («e un altro da Luca»), con la × al passaggio, Silenzio e «Cancella tutti»; a destra il giorno, il mese (‹ ›, o PagSu e PagGiù; un clic su un giorno ne mostra il programma, un clic sulla data torna a oggi), quel che c'è in programma e la prossima sveglia. Senza avvisi resta solo il giorno; in piedi (telefono) gli avvisi stanno sopra. `giorno_layout` e `giorno_pezzi` danno le misure al disegno, ai clic e alle frecce.
+
+**Il programma lo dichiarano le app**, con gli avvisi a tempo che già c'erano (record 7, `Req::Alarms`, «Titolo: resto»): Orologio le sveglie, Telefono i promemoria e ora il **Calendario** i prossimi 32 eventi (`Cal::in_arrivo`). Così il sistema li mostra anche a Calendario chiuso e avvisa quando un evento comincia. Un evento del Calendario alle 0:00 dura tutto il giorno: non suona e resta fino a sera. Limite: i giorni passati non hanno il puntino, perché l'app dichiara solo quel che deve venire.
+
+**Schermo bloccato** (`desk/src/desk/blocco.rs`): lo sfondo con un velo d'inchiostro e senza le finestre, data e ora in `Face::Ora` (Inter 200, solo cifre, 3 KB), gli ultimi due biglietti e il player (`Misura::Corta`) di carta, in fondo avatar e password in una capsula. Il tondo di luce entra come Invio, anche col dito; un clic sull'avatar passa all'utente dopo. Niente più vetro.
+
+Scene di prova: `preview … giorno` e `preview … blocco`.

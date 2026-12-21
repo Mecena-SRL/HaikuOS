@@ -730,6 +730,7 @@ dependencies = [
  "haiku-nicdrv",
  "haiku-nvgr",
  "haiku-office",
+ "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
  "haiku-router",

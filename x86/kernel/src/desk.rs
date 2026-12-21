@@ -114,7 +114,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, remove_disk: crate::kfs::remove_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
@@ -130,6 +130,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut last_tables = 0u64;
     accounts_load(&mut d);
     crate::nasd::load();
+    apps_load(&mut d);
     // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
     if let (Some(f), Some(_)) = (fo, crate::mem::inst_module()) {
         install(f, &mut dec);
@@ -300,7 +301,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
                     for id in (base..d.fs.len()).rev() {
-                        if d.fs.exists(id) {
+                        // Le app installate sono di tutti, non della persona.
+                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
                             d.fs.remove(id);
                         }
                     }
@@ -433,6 +435,39 @@ fn salt() -> [u8; 16] {
 
 fn read_text(path: &str) -> Option<String> {
     crate::kfs::read(path).and_then(|v| String::from_utf8(v).ok()).filter(|t| !t.is_empty())
+}
+
+/// App installate (`/Applications/<id>.hpk`): la scrivania ne tiene la descrizione, i byte restano su disco.
+fn apps_load(d: &mut Desk) {
+    haiku_desk::pacchetti::set_disco(crate::kfs::app_op, crate::kfs::app_read);
+    let mut n = [0; 2];
+    crate::kfs::apps_each(|id, b, cestino| n[cestino as usize] += d.carica_app(id, b, cestino) as u32);
+    console::puts("[hpk] app installate: ");
+    console::put_dec(n[0]);
+    console::puts(", nel Cestino: ");
+    console::put_dec(n[1]);
+    console::puts("\n");
+    #[cfg(feature = "hpk-test")]
+    hpk_test(d);
+}
+
+/// In Download due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
+#[cfg(feature = "hpk-test")]
+fn hpk_test(d: &mut Desk) {
+    use haiku_pkg::{pack, public_key, sign_dev_key, EXEC};
+    let (radice, dev) = ([1u8; 32], [2u8; 32]);
+    haiku_desk::pacchetti::set_test_root(public_key(&radice));
+    // Solo per vedere il segno sull'icona: dentro c'è un programma di HaikuOS.
+    haiku_desk::pacchetti::set_strato(haiku_pkg::Origin::Linux);
+    let chain = sign_dev_key(&radice, &public_key(&dev));
+    let elf = include_bytes!("../../../apps/bin/calendario-x86_64.elf");
+    for (id, name, ext, extra) in [("org.esempio.agenda", "Agenda", "hpk", "caps = [\"net\"]"), ("org.esempio.tratto", "Tratto", "hlw", "origin = \"linux\"")] {
+        let m = alloc::format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"bin/app\"\nwindow = \"760x560\"\n{extra}\n");
+        if let Ok(b) = pack(&m, &[("bin/app", elf, EXEC)], &dev, &chain) {
+            let (dl, n) = (d.fs.downloads, b.len() as u64);
+            d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
+        }
+    }
 }
 
 fn accounts_load(d: &mut Desk) {

@@ -185,6 +185,11 @@ colori.append({'name': 'velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inc
 colori.append({'name': 'velo-scelta', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.22' if n in SCURE else '.14') for n in LUCI}, 'usage': "Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco)."})
 colori.append({'name': 'selezione', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['accento-luce'], '.32' if n in SCURE else '.25') for n in LUCI}, 'usage': "Testo scelto, sotto le parole che restano d'inchiostro: campi, documenti, Terminale, pagine web. Senza fuoco diventa `velo-scelta`."})
 colori.append({'name': 'trovato', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['avviso'], '.43') for n in LUCI}, 'usage': "Ogni occorrenza trovata da Cerca; quella dove sei è `avviso` pieno con l'inchiostro sopra."})
+# Il vetro dell'Indice aperto: il velo basta anche sullo sfondo peggiore, tutto nero di giorno e tutto bianco di sera.
+VELO_VETRO = {n: 1 if n == 'contrasto' else .65 if n in SCURE else .55 for n in LUCI}
+colori.append({'name': 'velo-vetro', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['carta'], VELO_VETRO[n]) for n in LUCI}, 'usage': "Il velo di carta sullo sfondo sfocato, quando l'Indice aperto si apre dalle isole trasparenti; ci si scrive solo con `inchiostro`. Col contrasto alto è carta piena."})
+for n in LUCI:
+    prove.append((n, 'inchiostro', 'velo-vetro', cr(toni[n]['inchiostro'], mix((255, 255, 255) if n in SCURE else (0, 0, 0), toni[n]['carta'], VELO_VETRO[n])), 7.0 if n == 'contrasto' else 4.5, 'testo sul vetro, sullo sfondo peggiore'))
 colori.append({'name': 'velo-sotto', 'value': {n: 'rgba(%d,%d,%d,%s)' % ((0, 0, 0, '.6') if n in SCURE else (*toni[n]['inchiostro'], '.28')) for n in LUCI}, 'usage': "Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania."})
 
 F = lambda f, s, lh, w=400, **k: dict(name=f, fontSize='%dpx' % s, lineHeight='%dpx' % lh, fontWeight=w, **k)
@@ -266,6 +271,7 @@ tokens = {
    {'name': 'durata-passaggio', 'value': '80ms', 'usage': 'Velo al passaggio del puntatore.'},
    {'name': 'durata-posa', 'value': '120ms', 'usage': 'Il foglio si posa (apertura, chiusura, riduzione).'},
    {'name': 'durata-foglio', 'value': '200ms', 'usage': "Fogli che salgono: Indice, menu del telefono, biglietti; l'isola dell'app che si allunga; le Regolazioni che scendono."},
+   {'name': 'durata-pagina', 'value': '420ms', 'usage': "L'Indice aperto: le tre isole crescono e si saldano in una pagina; per chiudersi 300 ms."},
    {'name': 'durata-comandi', 'value': '150ms', 'usage': "I tre cerchi al passaggio: il colore si fa più profondo e il segno si muove, avanti e indietro."},
    {'name': 'durata-luce', 'value': '180s', 'usage': "Dissolvenza tra due luci dell'ora."},
    {'name': 'durata-eco', 'value': '3s', 'usage': "Eco del verbo nella riga in fondo."},
