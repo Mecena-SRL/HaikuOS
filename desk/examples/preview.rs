@@ -53,6 +53,25 @@ fn phone_of(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::phone::PhoneApp {
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::phone::PhoneApp) }
 }
 
+fn dischi_of(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
+    let a = d.app_of(id).unwrap();
+    unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::dischi::Dischi) }
+}
+
+/// Un fotogramma perso: i modelli delle app si aprono al primo disegno.
+fn warm(d: &mut Desk) {
+    d.settle();
+    let (w, h) = (d.dw as usize, d.dh as usize);
+    d.frame(&mut vec![0u32; w * h], w);
+}
+
+/// Clic sull'area `area` di Dischi (la trova nell'ultimo disegno).
+fn dclick(d: &mut Desk, id: u32, area: u16) {
+    let r = dischi_of(d, id).hit(area).expect("area di Dischi");
+    d.click(r.cx(), r.cy());
+    warm(d);
+}
+
 fn files_of(d: &mut Desk, id: u32) -> &mut Files {
     let a = d.app_of(id).unwrap();
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Files) }
@@ -1536,6 +1555,78 @@ fn main() {
                 t.st.pagina = pg;
             }
             shot(&mut d, &dir, n);
+        }
+    }
+    // Dischi: prima senza dischi (il sistema non li ha dati), poi quelli di prova: SSD, HDD, chiavetta, pool.
+    if want("dischi_vuoto") {
+        let mut d = new(10);
+        d.open(AppKind::Disks, None);
+        shot(&mut d, &dir, "dischi_vuoto");
+    }
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_pagina"].iter().any(|n| want(n)) {
+        use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
+        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        if want("dischi") {
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, ROW + 1);
+            shot(&mut d, &dir, "dischi");
+        }
+        if want("dischi_coda") || want("dischi_nuova") {
+            // La WD Red: una partizione nuova e l'eliminazione di quella che c'è, in coda.
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, DISK + 1);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Char('n'), ctrl);
+            type_in(&mut d, "Film");
+            if want("dischi_nuova") {
+                shot(&mut d, &dir, "dischi_nuova");
+                // Su: il fuoco passa a «Formato», destra lo cambia; ancora su, la taglia.
+                for k in [Key::Up, Key::Right, Key::Up, Key::Up] {
+                    d.key(k, Mods::NONE);
+                }
+                shot(&mut d, &dir, "dischi_nuova_su");
+            }
+            if want("dischi_coda") {
+                d.key(Key::Enter, Mods::NONE);
+                warm(&mut d);
+                dclick(&mut d, id, ROW);
+                dclick(&mut d, id, TOOL + 2);
+                d.pointer(d.w * 7 / 8, d.h / 2);
+                shot(&mut d, &dir, "dischi_coda");
+            }
+        }
+        if want("dischi_pool") || want("dischi_sblocca") {
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            if want("dischi_pool") {
+                shot(&mut d, &dir, "dischi_pool");
+            }
+            if want("dischi_sblocca") {
+                dclick(&mut d, id, VOLR + 3);
+                type_in(&mut d, "seg");
+                shot(&mut d, &dir, "dischi_sblocca");
+            }
+        }
+        if want("dischi_pagina") {
+            // Finestra stretta (PSP, telefono): l'elenco dei dispositivi, poi la pagina del disco.
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            shot(&mut d, &dir, "dischi_elenco");
+            dclick(&mut d, id, DISK);
+            shot(&mut d, &dir, "dischi_pagina");
+            // Con le frecce la riga scelta scorre in vista (la PSP mostra poche righe).
+            for _ in 0..3 {
+                d.key(Key::Down, Mods::NONE);
+            }
+            shot(&mut d, &dir, "dischi_giu");
         }
     }
     if want("dizionario") {

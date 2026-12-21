@@ -13,6 +13,8 @@ haiku-browser = { path = "../apps/browser" }
 web = { path = "../web" }
 haiku-setup = { path = "../setup" }
 haiku-server = { path = "../server" }
+# Dischi: partizioni e volumi (il modello; la vista è qui). ARM64 non ha dischi: senza la funzione non lo porta.
+haiku-disks = { path = "../apps/disks", optional = true }
 haiku-accounts = { path = "../accounts" }
 haiku-caps = { path = "../caps" }
 # Pacchetti nativi .hpk (Installa).
@@ -42,6 +44,10 @@ haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
 # Foto vere: decodifica ed EXIF (src/importa.rs).
 prisma = { path = "../prisma" }
+
+[features]
+default = ["disks"]
+disks = ["dep:haiku-disks"]
 
 [workspace]
 

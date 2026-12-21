@@ -12,7 +12,7 @@ haiku-elfload = { path = "../elfload" }
 haiku-caps = { path = "../caps" }
 haiku-sched = { path = "../sched" }
 haiku-memcore = { path = "../memcore" }
-haiku-desk = { path = "../desk", optional = true }
+haiku-desk = { path = "../desk", optional = true, default-features = false }
 
 [features]
 # La scrivania di HaikuOS al posto della prova del tocco (heap grande: servono 256 MB di RAM). Si comanda col tablet.

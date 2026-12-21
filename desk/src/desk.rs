@@ -342,7 +342,7 @@ fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
+    matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -581,7 +581,7 @@ pub struct Desk {
     cart: Vec<(String, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
-    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
+    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, l'installer), da prendere con `take_external`.
     external: Option<AppKind>,
     /// Forma in uso (docs/forme.md), dagli ingressi o dalle Impostazioni; mai `Auto`.
     pub forma: Forma,
@@ -1032,8 +1032,12 @@ impl Desk {
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary if apps::iso::ready() => Box::new(apps::iso::Iso::new(3)),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
-            // Lo studio non ha finestra: `open` lo passa al kernel.
-            AppKind::Studio | AppKind::Disks | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
+            #[cfg(feature = "disks")]
+            AppKind::Disks => Box::new(apps::dischi::Dischi::new()),
+            // Lo studio e l'installer non hanno finestra: `open` li passa al kernel (Dischi, senza la funzione, resta qui).
+            #[cfg(not(feature = "disks"))]
+            AppKind::Disks => Box::new(apps::about::About::new()),
+            AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
@@ -1082,7 +1086,8 @@ impl Desk {
             self.scene_ok = false;
             return 0;
         }
-        if matches!(k, AppKind::Studio | AppKind::Disks | AppKind::Setup) {
+        // Senza la funzione `disks` (ARM64) Dischi, come lo Studio e l'installer, lo prende il kernel.
+        if matches!(k, AppKind::Studio | AppKind::Setup) || (k == AppKind::Disks && !cfg!(feature = "disks")) {
             self.external = Some(k);
             return 0;
         }
