@@ -193,28 +193,87 @@ pub struct TextField {
     pub text: String,
     /// Indice del cursore in caratteri.
     pub cur: usize,
+    /// Àncora della selezione: il testo scelto sta tra `anc` e `cur` (Maiusc+frecce, Maiusc+clic, doppio clic).
+    pub anc: Option<usize>,
 }
 
 impl TextField {
     pub fn new(s: &str) -> TextField {
-        TextField { text: s.into(), cur: s.chars().count() }
+        TextField { text: s.into(), cur: s.chars().count(), anc: None }
     }
     pub fn set(&mut self, s: &str) {
         self.text = s.into();
         self.cur = s.chars().count();
+        self.anc = None;
     }
     fn byte(&self, i: usize) -> usize {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
     }
+    /// Il tratto scelto, in caratteri (vuoto = nessuno).
+    pub fn scelta(&self) -> Option<(usize, usize)> {
+        self.anc.filter(|&a| a != self.cur).map(|a| (a.min(self.cur), a.max(self.cur)))
+    }
+    /// Il testo scelto.
+    pub fn scelto(&self) -> Option<String> {
+        self.scelta().map(|(a, b)| self.text[self.byte(a)..self.byte(b)].into())
+    }
+    /// Toglie il tratto scelto; vero se c'era.
+    fn taglia(&mut self) -> bool {
+        let Some((a, b)) = self.scelta() else { return false };
+        let (ba, bb) = (self.byte(a), self.byte(b));
+        self.text.replace_range(ba..bb, "");
+        (self.cur, self.anc) = (a, None);
+        true
+    }
+    /// Inizio della parola prima di `i`, e fine di quella dopo.
+    fn parola(&self, i: usize, avanti: bool) -> usize {
+        let v: alloc::vec::Vec<char> = self.text.chars().collect();
+        let w = |c: char| c.is_alphanumeric() || c == '_';
+        let mut i = i.min(v.len());
+        if avanti {
+            while i < v.len() && !w(v[i]) { i += 1 }
+            while i < v.len() && w(v[i]) { i += 1 }
+        } else {
+            while i > 0 && !w(v[i - 1]) { i -= 1 }
+            while i > 0 && w(v[i - 1]) { i -= 1 }
+        }
+        i
+    }
+    /// Clic a `x` dentro `r`: mette il cursore; Maiusc allarga la scelta, il doppio clic prende la
+    /// parola, il triplo tutta la riga.
+    pub fn click(&mut self, p: &mut Painter, r: Rect, x: i32, shift: bool, clicks: u32, th: &Theme) {
+        let pad = (r.h / 3).max(6);
+        let mut i = 0;
+        for k in 0..=self.text.chars().count() {
+            let pre: String = self.text.chars().take(k).collect();
+            if r.x + pad + p.text_w(th.fs, &pre) <= x + 3 { i = k } else { break }
+        }
+        match clicks {
+            0 | 1 => {
+                if shift { self.anc.get_or_insert(self.cur); } else { self.anc = None }
+                self.cur = i;
+            }
+            2 => (self.anc, self.cur) = (Some(self.parola(i, false)), self.parola(i, true)),
+            _ => (self.anc, self.cur) = (Some(0), self.text.chars().count()),
+        }
+    }
     /// Ritorna true se il tasto ha modificato il testo o il cursore.
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
         let n = self.text.chars().count();
+        // Spostamenti: con Maiusc allargano la scelta, senza la chiudono.
+        let vai = |s: &mut TextField, to: usize| {
+            if m.shift { s.anc.get_or_insert(s.cur); } else { s.anc = None }
+            s.cur = to;
+        };
         match k {
+            Key::Char(c) if m.cmd() && matches!(c, 'a' | 'A') => (self.anc, self.cur) = (Some(0), n),
             Key::Char(c) if !m.cmd() => {
+                self.taglia();
                 let b = self.byte(self.cur);
                 self.text.insert(b, c);
                 self.cur += 1;
             }
+            Key::Backspace if self.taglia() => {}
             Key::Backspace if self.cur > 0 => {
                 if m.cmd() || m.alt {
                     let b = self.byte(self.cur);
@@ -226,14 +285,23 @@ impl TextField {
                     self.cur -= 1;
                 }
             }
+            Key::Delete if self.taglia() => {}
             Key::Delete if self.cur < n => {
                 let b = self.byte(self.cur);
                 self.text.remove(b);
             }
-            Key::Left => self.cur = self.cur.saturating_sub(1),
-            Key::Right => self.cur = (self.cur + 1).min(n),
-            Key::Home => self.cur = 0,
-            Key::End => self.cur = n,
+            Key::Left if m.cmd() || m.alt => { let t = self.parola(self.cur, false); vai(self, t) }
+            Key::Right if m.cmd() || m.alt => { let t = self.parola(self.cur, true); vai(self, t) }
+            Key::Left => {
+                let t = match self.scelta() { Some((a, _)) if !m.shift => a, _ => self.cur.saturating_sub(1) };
+                vai(self, t)
+            }
+            Key::Right => {
+                let t = match self.scelta() { Some((_, b)) if !m.shift => b, _ => (self.cur + 1).min(n) };
+                vai(self, t)
+            }
+            Key::Home => vai(self, 0),
+            Key::End => vai(self, n),
             _ => return false,
         }
         true
@@ -245,11 +313,16 @@ impl TextField {
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let old = p.clip_to(r.inset(2));
         let pad = (r.h / 3).max(6);
+        let x_of = |p: &mut Painter, k: usize| r.x + pad + p.text_w(th.fs, &self.text.chars().take(k).collect::<String>());
+        // La scelta: velo di luce (col fuoco più denso), sotto il testo.
+        if let Some((a, b)) = self.scelta() {
+            let (xa, xb) = (x_of(p, a), x_of(p, b));
+            p.fill(Rect::new(xa, r.y + 4, xb - xa, r.h - 8), fade(th.accent, if focus { 64 } else { 36 }));
+        }
         p.text(r.x + pad, ty, th.fs, &self.text, th.text);
         if focus {
-            let pre: String = self.text.chars().take(self.cur).collect();
-            let w = p.text_w(th.fs, &pre);
-            p.fill(Rect::new(r.x + pad + w, r.y + 4, 1, r.h - 8), th.accent);
+            let cx = x_of(p, self.cur);
+            p.fill(Rect::new(cx, r.y + 4, 1, r.h - 8), th.accent);
         }
         p.restore(old);
     }
@@ -299,4 +372,26 @@ pub fn focus<T: Copy>(kb: &mut Option<usize>, cells: &[(T, Rect)], k: Key, scrol
     *kb = Some(j);
     *scroll = (*scroll + if r.y < view.y { r.y - view.y - 48 } else { (r.b() + 48 - view.b()).max(0) }).clamp(0, (total - view.h).max(0));
     Some(None)
+}
+
+#[cfg(test)]
+mod campo_tests {
+    use super::*;
+    #[test]
+    fn il_campo_sceglie_e_sostituisce() {
+        let mut t = TextField::new("ciao mondo");
+        let sh = Mods { shift: true, ..Mods::NONE };
+        t.key(Key::Left, sh);
+        t.key(Key::Left, sh);
+        assert_eq!(t.scelto().as_deref(), Some("do"));
+        t.key(Key::Char('X'), Mods::NONE);
+        assert_eq!(t.text, "ciao monX");
+        t.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+        assert_eq!(t.scelto().as_deref(), Some("ciao monX"));
+        t.key(Key::Backspace, Mods::NONE);
+        assert_eq!(t.text, "");
+        t.set("uno due");
+        t.key(Key::Left, Mods { ctrl: true, shift: true, ..Mods::NONE });
+        assert_eq!(t.scelto().as_deref(), Some("due"));
+    }
 }
