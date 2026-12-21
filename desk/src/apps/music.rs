@@ -492,6 +492,7 @@ impl App for Music {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // Comandi dal Centro di controllo e dai file aperti, prima del disegno (anche a finestra ridotta).
         let cmd = core::mem::take(&mut cx.media.cmd);
+        let prima = (self.playing, self.idx);
         match cmd {
             1 => self.toggle(cx.fs),
             2 => self.next(cx.fs, 1),
@@ -511,6 +512,10 @@ impl App for Music {
         let dt = cx.now_ms.wrapping_sub(self.last_ms).min(500);
         self.last_ms = cx.now_ms;
         if !self.playing {
+            // Anche senza disegnarsi (ridotta, schermo bloccato) il player del sistema dice il vero.
+            if cmd != 0 {
+                self.sync(cx);
+            }
             return cmd != 0;
         }
         self.pos += dt;
@@ -524,6 +529,9 @@ impl App for Music {
             }
         }
         cx.media.pos = self.pos;
+        if cmd != 0 || prima != (self.playing, self.idx) {
+            self.sync(cx);
+        }
         true
     }
 

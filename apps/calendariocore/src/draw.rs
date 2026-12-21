@@ -510,7 +510,7 @@ impl Cal {
     }
 
     /// Dichiarazione: misure (record 6), il ☰ (Evento, Vista, Calendari), i verbi, Cerca del titolo
-    /// (record 10) e la riga in fondo.
+    /// (record 10), la riga in fondo e gli eventi in arrivo (record 7).
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
@@ -554,5 +554,10 @@ impl Cal {
         }
         o.push(4);
         put_str(o, &self.status());
+        for (t, s) in self.in_arrivo() {
+            o.push(7);
+            o.extend_from_slice(&t.to_le_bytes());
+            put_str(o, &s);
+        }
     }
 }
