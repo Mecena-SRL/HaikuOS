@@ -1,5 +1,6 @@
 //! Funzioni di `Math` scritte a mano (no_std: niente libm).
 use super::builtins::{floor, sqrt};
+use super::num_str;
 use super::*;
 
 const LN2: f64 = core::f64::consts::LN_2;
@@ -378,5 +379,153 @@ pub fn install(it: &mut Interp) {
     }
     for (k, v) in [("LN2", LN2), ("LN10", core::f64::consts::LN_10), ("LOG2E", core::f64::consts::LOG2_E), ("LOG10E", core::f64::consts::LOG10_E), ("SQRT2", core::f64::consts::SQRT_2), ("SQRT1_2", core::f64::consts::FRAC_1_SQRT_2)] {
         let _ = it.put(&m, k, Value::Num(v));
+    }
+}
+
+// ---- URI e formati numerici ----
+const URI_RESERVED: &str = ";/?:@&=+$,#";
+const URI_MARK: &str = "-_.!~*'()";
+
+fn uri_encode(it: &mut Interp, a: &[Value], keep: &str) -> Res {
+    let s = match a.first() {
+        Some(v) => it.to_str(v)?,
+        None => "undefined".into(),
+    };
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || URI_MARK.contains(c) || keep.contains(c) {
+            out.push(c);
+        } else {
+            let mut b = [0u8; 4];
+            for x in c.encode_utf8(&mut b).bytes() {
+                out.push_str(&format!("%{x:02X}"));
+            }
+        }
+    }
+    Ok(Value::Str(out.into()))
+}
+fn uri_decode(it: &mut Interp, a: &[Value], keep: &str) -> Res {
+    let s = match a.first() {
+        Some(v) => it.to_str(v)?,
+        None => "undefined".into(),
+    };
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'%' {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let h = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
+        let Some(x) = h else { return Err(it.err("URIError", "URI malformed")) };
+        if x < 0x80 && keep.contains(x as char) {
+            out.extend_from_slice(&b[i..i + 3]);
+        } else {
+            out.push(x);
+        }
+        i += 3;
+    }
+    match String::from_utf8(out) {
+        Ok(s) => Ok(Value::Str(s.into())),
+        Err(_) => Err(it.err("URIError", "URI malformed")),
+    }
+}
+fn encode_uri_component(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    uri_encode(it, a, "")
+}
+fn encode_uri(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    uri_encode(it, a, URI_RESERVED)
+}
+fn decode_uri_component(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    uri_decode(it, a, "")
+}
+fn decode_uri(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    uri_decode(it, a, URI_RESERVED)
+}
+
+/// Cifre significative di `x` con `p` cifre (arrotondate): (cifre, esponente decimale).
+fn sig_digits(x: f64, p: usize) -> (String, i32) {
+    let e = format!("{:.*e}", p - 1, x);
+    let (m, ex) = e.split_once('e').unwrap_or((&e, "0"));
+    (m.chars().filter(|c| *c != '.').collect(), ex.parse().unwrap_or(0))
+}
+fn num_this(it: &mut Interp, t: &Value) -> Result<f64, Value> {
+    match t {
+        Value::Num(n) => Ok(*n),
+        Value::Obj(o) => match o.borrow().props.iter().find(|p| &*p.0 == "__prim") {
+            Some((_, Value::Num(n))) => Ok(*n),
+            _ => Err(it.err("TypeError", "non è un numero")),
+        },
+        _ => Err(it.err("TypeError", "non è un numero")),
+    }
+}
+fn to_precision(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    let x = num_this(it, t)?;
+    if matches!(a.first(), None | Some(Value::Undef)) || !x.is_finite() {
+        return Ok(Value::Str(num_str(x).into()));
+    }
+    let p = it.to_numeric(&a[0])?;
+    let p = if p.is_nan() { 0.0 } else if p < 0.0 { -floor(-p) } else { floor(p) };
+    if !(1.0..=100.0).contains(&p) {
+        return Err(it.err("RangeError", "toPrecision() argument must be between 1 and 100"));
+    }
+    let p = p as usize;
+    if x == 0.0 {
+        return Ok(Value::Str(if p > 1 { format!("0.{}", "0".repeat(p - 1)) } else { "0".into() }.into()));
+    }
+    let (d, e) = sig_digits(x.abs(), p);
+    let sign = if x < 0.0 { "-" } else { "" };
+    let s = if e < -6 || e >= p as i32 {
+        let m = if p > 1 { format!("{}.{}", &d[..1], &d[1..]) } else { d };
+        format!("{sign}{m}e{}{}", if e < 0 { '-' } else { '+' }, e.abs())
+    } else if e >= 0 {
+        let ip = e as usize + 1;
+        if ip >= p { format!("{sign}{d}") } else { format!("{sign}{}.{}", &d[..ip], &d[ip..]) }
+    } else {
+        format!("{sign}0.{}{d}", "0".repeat((-e - 1) as usize))
+    };
+    Ok(Value::Str(s.into()))
+}
+fn to_exponential(it: &mut Interp, t: &Value, a: &[Value]) -> Res {
+    let x = num_this(it, t)?;
+    let f = match a.first() {
+        None | Some(Value::Undef) => None,
+        Some(v) => Some(it.to_numeric(v)?),
+    };
+    if !x.is_finite() {
+        return Ok(Value::Str(num_str(x).into()));
+    }
+    if let Some(f) = f {
+        if !(0.0..=100.0).contains(&f) {
+            return Err(it.err("RangeError", "toExponential() argument must be between 0 and 100"));
+        }
+    }
+    let sign = if x < 0.0 { "-" } else { "" };
+    let (d, e) = if x == 0.0 {
+        ("0".repeat(f.map_or(1, |f| f as usize + 1)), 0)
+    } else if let Some(f) = f {
+        sig_digits(x.abs(), f as usize + 1)
+    } else {
+        let s = format!("{:e}", x.abs());
+        let (m, ex) = s.split_once('e').unwrap_or((&s, "0"));
+        (m.chars().filter(|c| *c != '.').collect(), ex.parse().unwrap_or(0))
+    };
+    let m = if d.len() > 1 { format!("{}.{}", &d[..1], &d[1..]) } else { d };
+    Ok(Value::Str(format!("{sign}{m}e{}{}", if e < 0 { '-' } else { '+' }, e.abs()).into()))
+}
+
+pub fn install_uri(it: &mut Interp) {
+    for (n, f) in [("encodeURIComponent", encode_uri_component as Native), ("encodeURI", encode_uri), ("decodeURIComponent", decode_uri_component), ("decodeURI", decode_uri)] {
+        let fv = it.make_fn(f);
+        it.global.declare(n, fv, true);
+    }
+    if let Some(Value::Obj(np)) = it.global.get("Number").and_then(|n| it.get(&n, "prototype").ok()) {
+        let np = Value::Obj(np);
+        for (n, f) in [("toPrecision", to_precision as Native), ("toExponential", to_exponential)] {
+            let fv = it.make_fn(f);
+            let _ = it.put(&np, n, fv);
+        }
     }
 }

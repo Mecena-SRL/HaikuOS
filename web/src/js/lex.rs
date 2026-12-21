@@ -149,13 +149,13 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     let txt: String = c[s..i].iter().filter(|x| **x != '_').collect();
                     T::Num(txt.parse::<f64>().map_err(|_| alloc::format!("numero non valido: {txt}"))?)
                 }
-            } else if ch.is_alphabetic() || ch == '_' || ch == '$' || ch == '\\' || (ch == '#' && c.get(i + 1).is_some_and(|d| d.is_alphabetic() || matches!(*d, '_' | '$' | '\\'))) {
+            } else if ch.is_alphabetic() || matches!(ch, '_' | '$' | '\\' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}') || (ch == '#' && c.get(i + 1).is_some_and(|d| d.is_alphabetic() || matches!(*d, '_' | '$' | '\\'))) {
                 let mut name = String::new();
                 if ch == '#' {
                     name.push('#');
                     i += 1;
                 }
-                while i < c.len() && (c[i].is_alphanumeric() || matches!(c[i], '_' | '$' | '\u{200c}' | '\u{200d}' | '\\')) {
+                while i < c.len() && (c[i].is_alphanumeric() || matches!(c[i], '_' | '$' | '\u{200c}' | '\u{200d}' | '\\' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}' | '\u{b7}')) {
                     if c[i] == '\\' {
                         if c.get(i + 1) != Some(&'u') {
                             return Err("escape non valido".to_string());

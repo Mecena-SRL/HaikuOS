@@ -138,6 +138,12 @@ enum Flow {
     Return(Value),
 }
 
+/// Iteratore in corso (vedi `Interp::get_iter`).
+enum IterRec {
+    Snap(Vec<Value>, usize),
+    Proto(Value, Value),
+}
+
 /// Esito di un giro di ciclo.
 enum Ctl {
     Go,
@@ -204,8 +210,13 @@ fn gen_next(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     };
     let r = it.new_obj();
     let done = v.is_none();
+    let mut v = v;
     if !done {
         it.put(this, "__i", Value::Num(i as f64 + 1.0))?;
+    } else {
+        // finita: la prima volta `value` è il valore di `return`
+        v = Some(it.get(this, "__ret")?);
+        it.put(this, "__ret", Value::Undef)?;
     }
     it.put(&r, "value", v.unwrap_or(Value::Undef))?;
     it.put(&r, "done", Value::Bool(done))?;
@@ -355,6 +366,7 @@ impl Interp {
         extras::install(&mut it);
         date::install(&mut it);
         math::install(&mut it);
+        math::install_uri(&mut it);
         install_symbol(&mut it);
         props::install(&mut it);
         // oggetto globale: copia dei globali, `globalThis` e `this` di primo livello
@@ -447,7 +459,12 @@ impl Interp {
         if need {
             let p = self.new_obj();
             let _ = self.put(&p, "constructor", Value::Obj(o.clone()));
-            o.borrow_mut().props.push(("prototype".into(), p));
+            if let Value::Obj(po) = &p {
+                po.borrow_mut().set_attr("constructor", props::NE);
+            }
+            let mut b = o.borrow_mut();
+            b.props.push(("prototype".into(), p));
+            b.set_attr("prototype", props::NE | props::NC);
         }
     }
 
@@ -952,12 +969,14 @@ impl Interp {
                 self.depth -= 1;
                 if def.is_gen {
                     let items = self.gens.pop().unwrap_or_default();
-                    match r {
-                        Err(Value::Str(s)) if &*s == GEN_STOP => {}
+                    let ret = match r {
+                        Err(Value::Str(s)) if &*s == GEN_STOP => Value::Undef,
                         Err(e) => return Err(e),
-                        Ok(_) => {}
-                    }
-                    return Ok(self.gen_iter(items));
+                        Ok(v) => v,
+                    };
+                    let g = self.gen_iter(items);
+                    let _ = self.put(&g, "__ret", ret);
+                    return Ok(g);
                 }
                 if def.is_async {
                     let p = self.new_promise();
@@ -1127,6 +1146,12 @@ impl Interp {
             b.props.push(("%class".into(), info));
         }
         self.put(&proto, "constructor", f.clone())?;
+        if let Value::Obj(po) = &proto {
+            po.borrow_mut().set_attr("constructor", props::NE);
+        }
+        if let Value::Obj(fo) = &f {
+            fo.borrow_mut().set_attr("prototype", props::NE | props::NC | props::NW);
+        }
         if !c.name.is_empty() {
             cenv.declare(&c.name, f.clone(), false);
         }
@@ -1216,22 +1241,43 @@ impl Interp {
                 Ok(())
             }
             Pat::Arr(items, rest) => {
-                let vals = self.iterate(&v)?;
-                for (i, it) in items.iter().enumerate() {
-                    if let Some((p, d)) = it {
-                        let mut x = vals.get(i).cloned().unwrap_or(Value::Undef);
-                        if let (Value::Undef, Some(d)) = (&x, d) {
-                            x = self.eval(d, env)?;
-                            x = self.named_pat(p, d, x);
+                let mut rec = self.get_iter(&v)?;
+                let mut done = false;
+                let r = (|| -> Result<(), Value> {
+                    for it in items {
+                        let mut x = if done { None } else { self.iter_step(&mut rec).inspect_err(|_| done = true)? };
+                        done |= x.is_none();
+                        if let Some((p, d)) = it {
+                            if let (None | Some(Value::Undef), Some(d)) = (&x, d) {
+                                let dv = self.eval(d, env)?;
+                                x = Some(self.named_pat(p, d, dv));
+                            }
+                            self.bind(p, x.unwrap_or(Value::Undef), env, kind)?;
                         }
-                        self.bind(p, x, env, kind)?;
+                    }
+                    if let Some(r) = rest {
+                        let mut all = Vec::new();
+                        while !done {
+                            match self.iter_step(&mut rec).inspect_err(|_| done = true)? {
+                                Some(x) => all.push(x),
+                                None => done = true,
+                            }
+                        }
+                        let a = self.new_array(all);
+                        self.bind(r, a, env, kind)?;
+                    }
+                    Ok(())
+                })();
+                match r {
+                    Ok(()) if !done => self.iter_close(&rec),
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        if !done {
+                            let _ = self.iter_close(&rec);
+                        }
+                        Err(e)
                     }
                 }
-                if let Some(r) = rest {
-                    let a = self.new_array(vals.into_iter().skip(items.len()).collect());
-                    self.bind(r, a, env, kind)?;
-                }
-                Ok(())
             }
             Pat::Obj(items, rest) => {
                 if matches!(v, Value::Undef | Value::Null) {
@@ -1288,6 +1334,87 @@ impl Interp {
             },
             _ => Err(self.err("TypeError", "il valore non è iterabile")),
         }
+    }
+
+    /// Iteratore pigro: gli array e le stringhe sono letti come istantanea, il resto con il protocollo.
+    fn get_iter(&mut self, v: &Value) -> Result<IterRec, Value> {
+        match v {
+            Value::Str(_) => return Ok(IterRec::Snap(self.iterate(v)?, 0)),
+            Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_) | Kind::Coll(..)) => {
+                let f = self.get(v, "@@iterator")?;
+                if !matches!(&f, Value::Obj(fo) if matches!(fo.borrow().kind, Kind::Func(..))) {
+                    return Ok(IterRec::Snap(self.iterate(v)?, 0));
+                }
+            }
+            Value::Obj(_) => {}
+            _ => return Err(self.err("TypeError", "il valore non è iterabile")),
+        }
+        let f = self.get(v, "@@iterator")?;
+        if !Interp::is_callable(&f) {
+            return Err(self.err("TypeError", "il valore non è iterabile"));
+        }
+        let it = self.call(&f, v.clone(), Vec::new())?;
+        if !matches!(it, Value::Obj(_)) {
+            return Err(self.err("TypeError", "il risultato di @@iterator non è un oggetto"));
+        }
+        let next = self.get(&it, "next")?;
+        Ok(IterRec::Proto(it, next))
+    }
+
+    fn iter_step(&mut self, rec: &mut IterRec) -> Result<Option<Value>, Value> {
+        match rec {
+            IterRec::Snap(v, i) => {
+                *i += 1;
+                Ok(v.get(*i - 1).cloned())
+            }
+            IterRec::Proto(it, next) => {
+                if !Interp::is_callable(next) {
+                    return Err(self.err("TypeError", "next non è una funzione"));
+                }
+                let r = self.call(next, it.clone(), Vec::new())?;
+                if !matches!(r, Value::Obj(_)) {
+                    return Err(self.err("TypeError", "il risultato di next() non è un oggetto"));
+                }
+                let d = self.get(&r, "done")?;
+                if Interp::truthy(&d) {
+                    return Ok(None);
+                }
+                Ok(Some(self.get(&r, "value")?))
+            }
+        }
+    }
+
+    fn iter_close(&mut self, rec: &IterRec) -> Result<(), Value> {
+        if let IterRec::Proto(it, _) = rec {
+            let f = self.get(it, "return")?;
+            if Interp::is_callable(&f) {
+                let r = self.call(&f, it.clone(), Vec::new())?;
+                if !matches!(r, Value::Obj(_)) {
+                    return Err(self.err("TypeError", "il risultato di return() non è un oggetto"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Chiavi enumerabili proprie ed ereditate (for-in), senza doppioni.
+    fn enum_keys(&mut self, o: &ObjRef) -> Vec<Rc<str>> {
+        let mut out: Vec<Rc<str>> = Vec::new();
+        let mut seen: Vec<Rc<str>> = Vec::new();
+        let mut cur = Some(o.clone());
+        while let Some(c) = cur {
+            for k in props::all_keys(&c) {
+                if seen.contains(&k) || k.starts_with("@@") {
+                    continue;
+                }
+                seen.push(k.clone());
+                if c.borrow().attr(&k) & props::NE == 0 && !matches!(&c.borrow().kind, Kind::Array(_) if &*k == "length") && !(matches!(c.borrow().kind, Kind::Func(..) | Kind::Native(_)) && matches!(&*k, "name" | "length")) {
+                    out.push(k);
+                }
+            }
+            cur = c.borrow().proto.clone();
+        }
+        out
     }
 
     /// Oggetti con `[Symbol.iterator]()` o già iteratori (`next()`): al massimo 100 000 valori.
@@ -1431,24 +1558,36 @@ impl Interp {
             Stmt::ForEach(kind, pat, of, e, body) => {
                 let my = core::mem::take(&mut self.labels);
                 let coll = self.eval(e, env)?;
-                let items: Vec<Value> = if *of {
-                    self.iterate(&coll)?
+                let mut rec = if *of {
+                    self.get_iter(&coll)?
                 } else {
-                    match &coll {
-                        Value::Obj(o) => self.own_keys(o).into_iter().map(Value::Str).collect(),
+                    let keys: Vec<Value> = match &coll {
+                        Value::Obj(o) => self.enum_keys(o).into_iter().map(Value::Str).collect(),
                         Value::Str(s) => (0..s.chars().count()).map(|i| Value::Str(i.to_string().into())).collect(),
                         _ => Vec::new(),
-                    }
+                    };
+                    IterRec::Snap(keys, 0)
                 };
-                for it in items {
+                while let Some(it) = self.iter_step(&mut rec)? {
                     self.tick()?;
                     let ie = Env::new(Some(env.clone()), false);
-                    self.bind(pat, it, &ie, Some(kind))?;
-                    let f = self.exec(body, &ie)?;
+                    let f = match self.bind(pat, it, &ie, Some(kind)).and_then(|_| self.exec(body, &ie)) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            let _ = self.iter_close(&rec);
+                            return Err(e);
+                        }
+                    };
                     match Self::ctl(f, &my) {
                         Ctl::Go => {}
-                        Ctl::Stop => break,
-                        Ctl::Out(f) => return Ok(f),
+                        Ctl::Stop => {
+                            self.iter_close(&rec)?;
+                            break;
+                        }
+                        Ctl::Out(f) => {
+                            self.iter_close(&rec)?;
+                            return Ok(f);
+                        }
                     }
                 }
             }
