@@ -17,6 +17,11 @@ fn has(n: &str, w: &[&str]) -> bool {
     w.iter().any(|w| n.contains(w))
 }
 
+/// Una parola del nome comincia con una di queste: «Saldata» non è una data, «Data incasso» sì.
+fn word(n: &str, w: &[&str]) -> bool {
+    n.split(|c: char| !c.is_alphanumeric() && c != '.').any(|p| w.iter().any(|w| p.starts_with(w)))
+}
+
 /// Tabella che un nome indica: «Cliente» → «Clienti», «Progetto» → «Progetti», «Fattura» → «Fatture».
 pub fn tabella_di(b: &Base, nome: &str) -> Option<usize> {
     let n = nome.to_lowercase();
@@ -35,11 +40,11 @@ pub fn tipo(b: &Base, tabella: &str, nome: &str) -> (Kind, Option<Domanda>) {
     }
     let k = match () {
         _ if n == "numero" || n == "n." || n == "n" || n.starts_with("numero fattura") || n == "progressivo" => Kind::Serial,
-        _ if has(&n, &["data", "scadenz", "giorno", "nascita", "quando", "consegna", "inizio", "fine"]) => Kind::Date,
-        _ if has(&n, &["pagat", "fatto", "fatta", "letto", "attiv", "girat", "reso", "chius", "?"]) => Kind::Bool,
-        _ if has(&n, &["totale", "importo", "prezzo", "costo", "quantit", "q.tà", "ore", "valore", "sconto", "pagine", "età", "budget", "saldo", "voto", "durata", "imponibile"]) => Kind::Num,
-        _ if has(&n, &["note", "testo", "corpo", "messaggio", "descrizione lunga", "commento", "trama"]) => Kind::Long,
-        _ if has(&n, &["stato", "tipo", "categoria", "fase", "priorità", "genere", "reparto", "ruolo"]) => Kind::Choice(Vec::new()),
+        _ if word(&n, &["data", "scadenz", "giorno", "nascita", "quando", "consegna", "inizio", "fine"]) => Kind::Date,
+        _ if n.ends_with('?') || word(&n, &["pagat", "saldat", "fatto", "fatta", "letto", "letta", "attiv", "girat", "reso", "chius", "consegnat", "approvat"]) => Kind::Bool,
+        _ if word(&n, &["totale", "importo", "prezzo", "costo", "quantit", "q.tà", "ore", "valore", "sconto", "pagine", "età", "budget", "saldo", "voto", "durata", "imponibile"]) => Kind::Num,
+        _ if word(&n, &["note", "testo", "corpo", "messaggio", "descrizione lunga", "commento", "trama"]) => Kind::Long,
+        _ if word(&n, &["stato", "tipo", "categoria", "fase", "priorità", "genere", "reparto", "ruolo"]) => Kind::Choice(Vec::new()),
         _ => Kind::Text,
     };
     // Un nome di persona o cosa (Cliente, Fornitore, Autore) senza tabella: elenco o testo? Lo si chiede.
@@ -70,14 +75,9 @@ pub fn deduci(b: &mut Base, tabella: &str, campi: &[&str]) -> (Vec<String>, Vec<
             continue;
         }
         let (k, d) = tipo(b, &tname, c);
-        fatto.push(format!("aggiunto «{c}» ({}), da solo", nome_tipo(&k)));
+        fatto.push(format!("«{c}» è {}", nome_tipo(&k)));
         domande.extend(d);
-        // Il primo campo di una tabella nuova vuota prende il posto di «Nome».
-        if b.tables[t].rows.is_empty() && b.tables[t].fields.len() == 1 && b.tables[t].fields[0].name == "Nome" && fatto.len() <= 2 {
-            b.tables[t].fields[0] = crate::Field { name: c.into(), kind: k };
-        } else {
-            b.add_field(t, c, k);
-        }
+        b.add_field(t, c, k);
     }
     for (n, sub) in figlie {
         let f = match b.table(&n) {
@@ -110,6 +110,11 @@ pub fn deduci(b: &mut Base, tabella: &str, campi: &[&str]) -> (Vec<String>, Vec<
                 break;
             }
         }
+    }
+    // Una tabella nata qui non tiene il «Nome» di serie che nessuno ha scritto: il primo campo fa da nome.
+    let tb = &b.tables[t];
+    if tb.rows.is_empty() && tb.fields.len() > 1 && tb.fields[0].name == "Nome" && !campi.iter().any(|c| c.trim() == "Nome") {
+        b.remove_field(t, 0);
     }
     (fatto, domande)
 }

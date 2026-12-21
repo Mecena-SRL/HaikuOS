@@ -32,7 +32,9 @@ impl Gestionale {
         self.hits.clear();
         let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
-        if self.narrow() {
+        if self.officina {
+            self.paint_officina(o, w, h, fs);
+        } else if self.narrow() {
             if self.page && self.sel.is_some() {
                 self.card(o, [0, 0, w, h], fs, true);
             } else {
@@ -428,6 +430,9 @@ impl Gestionale {
             Ask::Model => ("Modelli pronti", "Tabelle già fatte, da cambiare come vuoi."),
             Ask::Build => ("Che cosa ti serve?", "Scrivi come vuoi: «un registro clienti con fatture e scadenze, avvisami»."),
             Ask::Confirm => ("Ho capito così", "Invio costruisce tutto, Esc lascia stare. Ctrl+Z annulla."),
+            Ask::NewScreen => ("Nome della schermata", "Per esempio Nuova fattura, Scheda cliente, Copione."),
+            Ask::Element(7) => ("Riga ripetuta", "Nome e colonne: Righe: Descrizione, Quantità, Prezzo."),
+            Ask::Element(_) => ("Come si chiama?", "Il nome dice il tipo: Scadenza è una data, Totale un numero, Pagata un sì o no."),
         };
         let (w, h) = (self.m.w, self.m.h);
         let cw = (w - 40).min(fs * 34);
@@ -504,6 +509,16 @@ impl Gestionale {
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
+        if self.officina {
+            menu(o, "Officina");
+            item(o, 30, 0, "", "Nuova schermata");
+            for (i, e) in officina::ELEMENTI.iter().enumerate() {
+                item(o, 40 + i as u16, self.screen.is_none() as u8, "", e);
+            }
+            o.push(3);
+            item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
+            return;
+        }
         let tb = &self.base.tables[self.t];
         let row = self.sel.is_none() as u8;
         menu(o, "Righe");

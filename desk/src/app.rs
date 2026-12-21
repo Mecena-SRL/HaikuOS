@@ -58,10 +58,12 @@ pub enum AppKind {
     Notes,
     /// Gestionale (docs/gestionale.md): archivio libero; in fondo, i numeri salvati non cambiano.
     Base,
+    /// Officina: si disegna il programma, il dietro si deduce (docs/costruttore.md §15).
+    Officina,
 }
 
-pub const ALL_APPS: [AppKind; 28] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base];
+pub const ALL_APPS: [AppKind; 29] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base, AppKind::Officina];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -96,6 +98,7 @@ impl AppKind {
             AppKind::Passwords => "Password",
             AppKind::Notes => "Appunti",
             AppKind::Base => "Gestionale",
+            AppKind::Officina => "Officina",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -130,6 +133,7 @@ impl AppKind {
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
             AppKind::Base => AppIcon::Base,
+            AppKind::Officina => AppIcon::Officina,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -160,6 +164,7 @@ impl AppKind {
             AppKind::Messages => "messaggi sms conversazioni",
             AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
             AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
+            AppKind::Officina => "officina costruttore editor programmi app crea schermate database gestionale filo",
             AppKind::Notes => "appunti note markdown md quaderno diario obsidian notion bear task collegamenti",
             AppKind::Passwords => "password chiavi portachiavi codici otp due fattori wifi passkey carte",
             AppKind::Documents => "carta documenti word pages docs testo titoli office",

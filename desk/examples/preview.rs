@@ -799,6 +799,34 @@ fn main() {
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
         }
     }
+    if want("officina") {
+        // Officina (docs/costruttore.md §15): si disegna «Nuova fattura», il dietro si deduce, una domanda, il Filo.
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Officina, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+        c.c.base = Default::default();
+        c.c.base.add_table("Note");
+        c.c.today = "2026-12-21".into();
+        let typed = |c: &mut haiku_desk::apps::gestionale::Gestionale, k: Option<u16>, s: &str| {
+            if let Some(k) = k {
+                c.c.menu(k);
+            }
+            for ch in s.chars() {
+                c.c.key(ch as u32);
+            }
+            c.c.key(13);
+        };
+        c.c.screen = None;
+        typed(c, Some(30), "Nuova fattura");
+        for (k, n) in [(0, "Cliente"), (2, "Data"), (0, "Scadenza"), (3, "Pagata"), (7, "Righe: Descrizione, Quantità, Prezzo"), (6, "Totale")] {
+            typed(c, Some(40 + k), n);
+        }
+        shot(&mut d, &dir, "officina");
+        c.c.menu(31);
+        shot(&mut d, &dir, "officina_risposta");
+    }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
         // e il Diario di oggi. Sul telefono: `HAIKU_TOUCH=1 preview 384 640 DIR appunti`.

@@ -135,3 +135,35 @@ fn chat_e_prova() {
     g.today = "2026-12-21".into();
     assert_eq!(g.rule_test(0), "«Avvisami» oggi scatterebbe 1 volta: N. 1 · Rossi Srl.");
 }
+
+/// Officina: schermata nuova, elementi posati per nome, il dietro si fa da sé, una domanda, il Filo.
+#[test]
+fn officina() {
+    let mut g = Gestionale::new(Base::default());
+    g.officina = true;
+    g.today = "2026-12-21".into();
+    let typed = |g: &mut Gestionale, s: &str| {
+        for c in s.chars() {
+            g.key(c as u32);
+        }
+        g.key(13);
+    };
+    g.click_hit(Hit::NewScreen);
+    typed(&mut g, "Nuova fattura");
+    for (k, n) in [(0, "Cliente"), (0, "Scadenza"), (3, "Saldata"), (7, "Righe: Descrizione, Quantità, Prezzo"), (6, "Totale")] {
+        g.click_hit(Hit::Element(k));
+        typed(&mut g, n);
+    }
+    let f = g.base.table("Fatture").unwrap();
+    let kind = |g: &Gestionale, n: &str| g.base.tables[f].fields[g.base.tables[f].field(n).unwrap()].kind.clone();
+    assert_eq!(kind(&g, "Scadenza"), Kind::Date);
+    assert_eq!(kind(&g, "Saldata"), Kind::Bool);
+    assert_eq!(kind(&g, "Totale"), Kind::Rollup("Righe.Importo".into()));
+    assert_eq!(g.domande.len(), 1);
+    g.click_hit(Hit::Answer(1));
+    assert_eq!(kind(&g, "Cliente"), Kind::Link("Clienti".into()));
+    assert!(g.base.filo.iter().any(|x| x.1.starts_with("deciso")) && g.base.filo.len() > 5);
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    assert_eq!(officina::tabella_della("Scheda cliente"), "Clienti");
+}

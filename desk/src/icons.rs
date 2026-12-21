@@ -40,6 +40,8 @@ pub enum AppIcon {
     Notes,
     /// Gestionale (tabella su glicine).
     Base,
+    /// Officina (squadra e matita su ambra).
+    Officina,
     // Tipi di file
     Folder,
     Doc,
@@ -376,6 +378,13 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 rr(&mut p, r, 18, 24, 64, 14, 6, rgba(GLICINE, 150));
                 for y in [50, 63] { ln(&mut p, r, 22, y, 78, y, 2, rgba(GLICINE, 150)); }
                 ln(&mut p, r, 42, 38, 42, 74, 2, rgba(GLICINE, 150));
+            }
+            AppIcon::Officina => {
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 18, 22, 46, 46, 6, white);
+                for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
+                ln(&mut p, r, 46, 80, 82, 44, 9, white);
+                ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
             }
             AppIcon::Contacts => {
                 let r = plate(&mut p, n, LAGO);

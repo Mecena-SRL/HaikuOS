@@ -199,3 +199,9 @@ prototipo a riga di comando, `.happ`) è superato da `archivio` e si toglierà.
 Fatto: `archivio::deduci` (`tipo`, `deduci`, `rispondi`, `plurale`) con prova sulla schermata «Nuova fattura»; righe
 `filo` nel file. Prossimi: la tela di Officina (posare elementi, rinominarli, il dietro che si aggiorna a destra),
 il pannello del Filo, la mappa.
+
+**Officina è un'app a sé** (Ivan 21/12, card «App a sé: Officina»; `AppKind::Officina`, stesso cuore del
+Gestionale con `officina = true`). A sinistra le schermate e gli elementi da posare (☰ Officina: Nuova schermata,
+Campo, Data, Numero, Sì/No, Elenco, Testo lungo, Riga ripetuta, Totale); al centro la schermata disegnata con i
+valori della prima riga; a destra DIETRO (tabelle dedotte, coi tipi), la domanda con due tasti e IL FILO, il più
+recente in cima. Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).

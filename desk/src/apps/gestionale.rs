@@ -33,6 +33,14 @@ impl Gestionale {
         g
     }
 
+    /// Officina: lo stesso archivio, l'altra faccia (si disegna, il dietro si deduce).
+    pub fn officina(fs: &Fs, file: Option<Id>) -> Gestionale {
+        let mut g = Gestionale::new(fs, file);
+        g.c.officina = true;
+        g.c.screen = (!g.c.base.screens.is_empty()).then_some(0);
+        g
+    }
+
     fn sync(&mut self) {
         self.c.declare(&mut self.buf);
         self.d = iso::decl(&self.buf);
@@ -175,10 +183,10 @@ fn pdf(title: &str, sheet: &[Vec<String>]) -> Option<Vec<u8>> {
 
 impl App for Gestionale {
     fn kind(&self) -> AppKind {
-        AppKind::Base
+        if self.c.officina { AppKind::Officina } else { AppKind::Base }
     }
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map_or_else(|| "Gestionale".into(), |f| String::from(fs.node(f).name.trim_end_matches(".hbase")))
+        self.file.filter(|&f| fs.exists(f)).map_or_else(|| if self.c.officina { "Officina".into() } else { "Gestionale".into() }, |f| String::from(fs.node(f).name.trim_end_matches(".hbase")))
     }
     fn size(&self) -> (i32, i32) {
         (1180, 720)
