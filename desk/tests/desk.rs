@@ -4122,6 +4122,14 @@ fn l_ispettore_stretto_si_apre_sopra_il_contenuto() {
     d.click(400, 300);
     render(&mut d);
     assert_eq!(info_close(f(&mut d)).w, 0, "un clic fuori lo chiude");
+    // Sopra ne sta uno alla volta: aprire la barra laterale chiude l'ispettore e viceversa.
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    d.key(Key::F(9), Mods::NONE);
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "F9 chiude l'ispettore");
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    render(&mut d);
+    assert!(info_close(f(&mut d)).w > 0 && haiku_desk::apps::files::side_rows(f(&mut d)).is_empty(), "l'ispettore chiude la barra laterale");
 }
 
 #[test]

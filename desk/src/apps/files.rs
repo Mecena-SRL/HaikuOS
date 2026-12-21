@@ -2338,6 +2338,7 @@ impl App for Files {
                 Key::F(9) => {
                     if self.stretto {
                         self.side_over = !self.side_over;
+                        self.info &= !self.side_over;
                     } else {
                         self.places = !self.places;
                     }
@@ -2403,6 +2404,7 @@ impl App for Files {
                 // L'ispettore come quello del Finder (Cmd+Opt+I): Alt+Invio è il foglio Proprietà.
                 Key::Char('i') if m.ctrl && m.alt => {
                     self.info = !self.info;
+                    self.side_over &= !self.info;
                     true
                 }
                 Key::Char('i') if m.ctrl && !m.sup => {
@@ -2674,7 +2676,10 @@ impl App for Files {
             139 => self.go(cx.fs.home),
             143 => self.hidden = !self.hidden,
             // Luoghi, anche dal tasto di sistema: sul foglio stretto si apre sopra il contenuto (F9).
-            144 if self.stretto => self.side_over = !self.side_over,
+            144 if self.stretto => {
+                self.side_over = !self.side_over;
+                self.info &= !self.side_over;
+            }
             144 => self.places = !self.places,
             159 => self.folders = !self.folders,
             158 => self.previews = !self.previews,
@@ -2720,7 +2725,10 @@ impl App for Files {
             }
             142 => self.edit_location(cx.fs),
             138 => self.toggle_split(),
-            125 => self.info = !self.info,
+            125 => {
+                self.info = !self.info;
+                self.side_over &= !self.info;
+            }
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
             130 => self.back(),
             131 => self.forward(),
