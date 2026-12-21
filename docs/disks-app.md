@@ -121,7 +121,9 @@ Prossimi passi:
 
    Schermate: `design/screens/disks/qemu_pool_*`. Ogni disco va al posto scritto nel suo superblocco (`kintsugi::part::slot`), qualunque sia l'ordine in cui il kernel lo trova.
 
-   Mancano: sostituzione di un disco guasto, disco di scorta, scrub programmato, SMART, cambio di protezione su un volume esistente. Per il Server: volumi con protezione, disco di scorta, scrub programmato, SMART.
+   Verifica programmata: il kernel rifà da solo verifica e TRIM ogni 7 giorni, dopo 2 minuti senza input (`kfs::housekeeping`, data in `/sistema/ultima-verifica`); il tiering SSD/HDD gira ogni minuto a sistema fermo.
+
+   Mancano: sostituzione di un disco guasto, disco di scorta, SMART, cambio di protezione su un volume esistente. Per il Server: volumi con protezione, disco di scorta, SMART.
 3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti

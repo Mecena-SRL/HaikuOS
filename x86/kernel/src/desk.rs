@@ -166,7 +166,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let (mut voce_provata, mut voce_coda) = (false, false);
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
+    // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
+    let mut last_in = 0u64;
     loop {
+        let now_in = timer::now_us();
+        crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
         crate::nic::poll_all();
         crate::nasd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
@@ -199,6 +203,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
             let Some((b, mouse)) = crate::input::byte() else { break };
+            last_in = timer::now_us();
             if mouse {
                 let mut out = [None; 3];
                 dec.mouse(b, &mut out);

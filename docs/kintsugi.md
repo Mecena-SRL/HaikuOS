@@ -257,7 +257,8 @@ Prossimi, ordinati per beneficio diviso costo:
    - tabella GPT con partizioni Kintsugi;
    - fatto: dall'app Dischi (vista Pool) si aggiungono e tolgono dischi al pool di sistema montato, a caldo, e si fa verifica più TRIM (`kfs::add_disk`, `kfs::remove_disk`, `kfs::check`); `part::slot` dà il posto di un disco nel pool dal suo superblocco. Provato in QEMU, anche col riavvio;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
-   - `maintain()` periodico in un microkernel di servizio.
+   - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
+   - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
 2. **Parallelismo nel kernel** (esecutore sui core secondari), AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset.
 3. **Restringere le stripe** riscrivendo i blocchi non condivisi, così che la rimozione di un disco da un RAID largo quanto il pool sia possibile (oggi è rifiutata se la ridondanza non si può mantenere).
 4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).

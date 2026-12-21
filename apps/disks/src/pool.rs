@@ -211,8 +211,45 @@ impl PoolInfo {
     }
 }
 
+/// Giorni tra due verifiche complete del pool di sistema.
+pub const SCRUB_DAYS: u32 = 7;
+
+/// Giorni dal 1970-01-01 (calendario gregoriano), dalla data dell'orologio.
+pub fn days(y: u32, m: u32, d: u32) -> u32 {
+    let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468).max(0) as u32
+}
+
+/// La verifica programmata è dovuta: mai fatta, fatta da `SCRUB_DAYS` giorni o più, oppure
+/// l'orologio è tornato indietro (meglio una verifica in più che una in meno).
+pub fn scrub_due(last: Option<u32>, today: u32) -> bool {
+    match last {
+        None => true,
+        Some(l) => today < l || today - l >= SCRUB_DAYS,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn giorni_e_verifica_programmata() {
+        use super::{days, scrub_due};
+        assert_eq!(days(1970, 1, 1), 0);
+        assert_eq!(days(2000, 3, 1), 11_017);
+        assert_eq!(days(2026, 12, 21) - days(2026, 12, 14), 7);
+        assert_eq!(days(2025, 1, 1) - days(2024, 12, 31), 1);
+        assert_eq!(days(2024, 3, 1) - days(2024, 2, 28), 2, "anno bisestile");
+        let t = days(2026, 12, 21);
+        assert!(scrub_due(None, t));
+        assert!(!scrub_due(Some(t - 6), t));
+        assert!(scrub_due(Some(t - 7), t));
+        assert!(scrub_due(Some(t + 3), t), "orologio indietro");
+    }
+
     use super::*;
     const TB: u64 = 1_000_000_000_000;
 

@@ -295,7 +295,6 @@ pub fn boot() {
     if !foreign.is_empty() {
         kprintln!(&format!("[avviso] Kintsugi: {} con dati sconosciuti, non li tocco", foreign));
     }
-    let member_names = names(|r| matches!(r, Role::Member(_)), &roles);
     let mut members = Vec::new();
     let mut member_places = Vec::new();
     let mut blanks = Vec::new();
@@ -305,17 +304,16 @@ pub fn boot() {
                 // `Pool::mount` mette ogni disco al posto scritto nel suo superblocco.
                 let slot = part::slot(&mut *d).unwrap_or(member_places.len());
                 members.push(Some(d));
-                member_places.push((place, slot));
+                member_places.push((place, slot, name));
             }
             Role::Blank(d) => blanks.push((name, place, d)),
             Role::Foreign => {}
         }
     }
-    let (res, where_, used) = if !members.is_empty() {
-        let n = members.len();
-        (Pool::mount(members, &seed()).map(|p| (p, false)), format!("{} ({} dispositivi)", member_names, n), member_places)
+    let (res, used) = if !members.is_empty() {
+        (Pool::mount(members, &seed()).map(|p| (p, false)), member_places)
     } else if let Some((name, place, d)) = blanks.into_iter().next() {
-        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), name, alloc::vec![(place, 0)])
+        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), alloc::vec![(place, 0, name)])
     } else {
         kprintln!("[avviso] Kintsugi: nessun pool e nessun disco vuoto: file system di sistema spento");
         return;
@@ -341,6 +339,10 @@ pub fn boot() {
         Ok((p, fs, fresh, boots, blocks)) => {
             let ms = (timer::now_us() - t0) / 1000;
             let (_, total) = p.space();
+            // Nel registro solo i dischi ancora nel pool: uno tolto conserva la vecchia etichetta.
+            let devs = p.devices();
+            let live: Vec<&str> = used.iter().filter(|u| devs.get(u.1).map_or(false, |d| !d.2)).map(|u| u.2.as_str()).collect();
+            let where_ = if live.len() > 1 { format!("{} ({} dispositivi)", live.join(", "), live.len()) } else { live.join(", ") };
             kprintln!(&format!(
                 "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
                 where_,
@@ -359,7 +361,7 @@ pub fn boot() {
             // tolto dal pool (resta la sua vecchia etichetta) torna libero.
             let devs = s.pool.as_ref().map(|p| p.devices()).unwrap_or_default();
             s.members = alloc::vec![None; devs.len()];
-            for &((i, g), slot) in &used {
+            for &((i, g), slot, _) in &used {
                 if devs.get(slot).map_or(true, |d| d.2) {
                     continue;
                 }
@@ -461,10 +463,16 @@ pub fn remove_disk(shown: usize) -> Result<(), String> {
 
 /// Verifica (scrub con riparazione dalle copie) e TRIM dello spazio libero del pool di sistema.
 pub fn check() -> Result<String, String> {
+    let fs = st().fs;
     let pool = st().pool.as_mut().ok_or("nessun pool di sistema")?;
     let r = pool.scrub().map_err(|e| format!("{:?}", e))?;
     let t = pool.trim().map_err(|e| format!("{:?}", e))?;
     let msg = format!("{} blocchi verificati, {} riparati, {} persi; TRIM di {} MB liberi", r.blocks, r.repaired, r.lost, (t * BS as u64) >> 20);
+    // Data della verifica: la prossima programmata è fra `SCRUB_DAYS` giorni.
+    if r.lost == 0 {
+        let (y, m, d, ..) = rtc::datetime();
+        let _ = pool.write_file(fs, SCRUB_FILE, &days(y, m, d).to_le_bytes()).and_then(|_| pool.sync());
+    }
     kprintln!(&format!("[ok] Kintsugi: verifica dal pool: {}", msg));
     Ok(msg)
 }
@@ -846,4 +854,58 @@ fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
     let k = haiku_accounts::recovery::format(&b);
     p.rekey_vault(fs, dir, 1, normalize(&k).unwrap_or_default().as_bytes())?;
     Ok(k)
+}
+
+// --------------------------------------------------------------------- manutenzione
+
+/// Tiering (dati freddi sull'HDD, caldi sull'SSD) al massimo una volta al minuto.
+const TIER_EVERY_US: u64 = 60_000_000;
+/// Inattività prima del tiering, e prima della verifica programmata.
+const TIER_IDLE_US: u64 = 10_000_000;
+const SCRUB_IDLE_US: u64 = 120_000_000;
+/// Blocchi da 4 KB spostati al massimo per giro di tiering (la scrivania resta reattiva).
+const TIER_BUDGET: u64 = 256;
+const SCRUB_FILE: &str = "/sistema/ultima-verifica";
+
+use haiku_disks::pool::{days, scrub_due};
+
+/// Ogni quanto ricontrollare se la verifica è dovuta, per un sistema che resta acceso per giorni.
+const SCRUB_RECHECK_US: u64 = 3_600_000_000;
+
+/// Manutenzione del pool di sistema, dal ciclo della scrivania. `idle_us`: tempo dall'ultimo input.
+/// Lavora solo a sistema fermo, a piccoli passi.
+pub fn housekeeping(now_us: u64, idle_us: u64) {
+    static mut NEXT_TIER: u64 = 0;
+    static mut NEXT_SCRUB: u64 = 0;
+    let Some(p) = st().pool.as_mut() else { return };
+    // SAFETY: kernel a thread singolo, usate solo da qui.
+    let (next_tier, next_scrub) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT_TIER), &mut *core::ptr::addr_of_mut!(NEXT_SCRUB)) };
+    if idle_us >= TIER_IDLE_US && now_us >= *next_tier {
+        *next_tier = now_us + TIER_EVERY_US;
+        match p.maintain(TIER_BUDGET) {
+            Ok(r) if r.demoted + r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD, {} sull'SSD", r.demoted, r.promoted)),
+            Ok(_) => {}
+            Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
+        }
+    }
+    if idle_us >= SCRUB_IDLE_US && now_us >= *next_scrub {
+        // Al primo riposo dopo l'avvio, poi una volta l'ora: la data scritta evita i doppioni.
+        *next_scrub = now_us + SCRUB_RECHECK_US;
+        let (y, m, d, ..) = rtc::datetime();
+        if !scrub_due(last_scrub(), days(y, m, d)) {
+            return;
+        }
+        let t0 = timer::now_us();
+        match check() {
+            Ok(msg) => kprintln!(&format!("[ok] Kintsugi: verifica programmata in {} ms: {}", (timer::now_us() - t0) / 1000, msg)),
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: verifica programmata non riuscita: {}", e)),
+        }
+    }
+}
+
+/// Giorno dell'ultima verifica completa del pool (giorni dal 1970).
+fn last_scrub() -> Option<u32> {
+    let s = st();
+    let fs = s.fs;
+    s.pool.as_mut()?.read_file(fs, SCRUB_FILE).ok().filter(|b| b.len() == 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
