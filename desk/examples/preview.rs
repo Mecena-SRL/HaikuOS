@@ -2460,7 +2460,23 @@ fn main() {
         d.cfg.nomi = true;
         d.cfg.isole = 2;
         shot(&mut d, &dir, "isole_basso_trasparenti");
-        d.cfg.isole = 0;
+        // Sopra due foto, una chiara e una scura; poi il velo a metà strada e col Contrasto alto.
+        for (n, foto) in [("prato", "Prato fiorito 5.jpg"), ("milano", "Milano di notte 2.jpg")] {
+            d.sfondo = d.fs.lookup(pics, foto);
+            d.cfg.wallpaper = haiku_desk::config::Wallpaper::Photo;
+            shot(&mut d, &dir, &format!("isole_basso_{n}"));
+        }
+        (d.cfg.isole, d.cfg.wallpaper) = (0, haiku_desk::config::Wallpaper::Dynamic);
+        shot(&mut d, &dir, "isole_basso_velo_0");
+        let r = d.horizon_tab(f).unwrap();
+        d.click(r.cx(), r.cy());
+        for k in 1..4 {
+            snap(&mut d, &dir, &format!("isole_basso_velo_{k}"));
+            d.tick(d.now + 60);
+        }
+        d.cfg.contrasto = true;
+        shot(&mut d, &dir, "isole_basso_contrasto");
+        d.cfg.contrasto = false;
         d.add_space();
         d.add_space();
         shot(&mut d, &dir, "isole_basso_tavoli");
@@ -2742,7 +2758,7 @@ fn main() {
         shot(&mut d, &dir, "desk_file_dolphin_stretta");
     }
     if want("kate") {
-        // Testo come Kate: numeri di riga, colori del codice, selezione, barra di ricerca in fondo.
+        // Testo come Kate: numeri di riga, colori del codice, selezione, Cerca nel titolo e Sostituisci lì sotto.
         let mut d = new(10);
         let pro = d.fs.lookup(d.fs.docs, "Progetti").unwrap();
         let main = d.fs.lookup(pro, "main.rs").unwrap();
@@ -2770,6 +2786,9 @@ fn main() {
         // Lo stesso Testo nel terminale: una lettera per cella.
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_testo");
+        d.key(Key::Char('r'), ctrl);
+        type_in(&mut d, "pulsante");
+        cells(&mut d, &dir, "terminale_testo_sostituisci");
         d.key(Key::Esc, Mods::NONE);
         cells(&mut d, &dir, "terminale_testo_cursore");
     }

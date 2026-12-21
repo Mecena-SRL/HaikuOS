@@ -1,0 +1,428 @@
+//! Programmi Linux nella scrivania: un programma avviato (`Run`) gira a piccoli turni, un fotogramma alla
+//! volta, dentro il layer `haiku-cushion`. Vede solo una radice sua (`Root`): poche cartelle finte in
+//! memoria, più le cartelle e i file che la persona ha nominato, montati al loro posto vero.
+//! Il kernel dà la macchina con `set_hooks`; senza, i programmi Linux non partono e lo dicono.
+use crate::fs::{Fs, Id, Kind};
+use crate::vt::Vt;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use haiku_cushion::files::{Files, Stat, Tree, What};
+use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
+
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// La CPU per i programmi; `None` se questo computer non può.
+    pub machine: fn() -> Option<&'static mut dyn Machine>,
+    /// Nanosecondi dall'accensione, e l'ora del 1970 in cui quel conto valeva zero.
+    pub mono: fn() -> u64,
+    pub real: fn() -> u64,
+    pub random: fn() -> u64,
+    /// Memoria libera: pagine per i programmi, byte per i loro file.
+    pub free: fn() -> (usize, usize),
+}
+
+static mut HOOKS: Option<Hooks> = None;
+
+/// Dal kernel, prima della scrivania (un solo thread).
+pub fn set_hooks(h: Hooks) {
+    // SAFETY: scritto una volta all'avvio, prima che la scrivania legga.
+    unsafe { HOOKS = Some(h) };
+}
+fn hooks() -> Option<Hooks> {
+    // SAFETY: vedi `set_hooks`.
+    unsafe { *core::ptr::addr_of!(HOOKS) }
+}
+
+/// I numeri dei file della scrivania, per il programma, partono da qui.
+const FS: u64 = 1 << 32;
+/// Un file della persona sta tutto in memoria.
+const FILE_MAX: usize = 32 << 20;
+/// Uscita verso un file o un altro comando.
+const OUT_MAX: usize = 16 << 20;
+/// Secondi fra il 1970 e il 1/1/2026, da cui la scrivania conta i minuti.
+const Y2026: u64 = 1_767_225_600;
+
+/// Quello che il programma vede.
+pub struct Root {
+    pub tree: Tree,
+    /// Cartella finta, nome lì dentro, cartella o file vero.
+    mounts: Vec<(u64, String, Id)>,
+    /// File cambiati e non ancora riportati nella scrivania, o cancellati ma ancora aperti.
+    open: BTreeMap<Id, Vec<u8>>,
+    /// Ora precisa e permesso di esecuzione, che la scrivania non tiene.
+    times: BTreeMap<Id, u64>,
+    exec: BTreeMap<Id, bool>,
+    dirty: BTreeSet<Id>,
+}
+
+impl Root {
+    /// Le cartelle che ogni programma si aspetta.
+    pub fn new(user: &str, home: &str) -> Root {
+        let mut tree = Tree::default();
+        for d in ["/tmp", "/etc", "/usr/bin", "/usr/lib", "/var/tmp", "/run", home] {
+            let _ = tree.dirs(d);
+        }
+        for d in ["bin", "sbin", "lib", "lib64"] {
+            let _ = tree.put(&format!("/{d}"), What::Link, format!("usr/{d}").into_bytes(), false);
+        }
+        for (p, t) in [
+            ("passwd", format!("root:x:0:0::/:/bin/sh\n{user}:x:1000:1000::{home}:/bin/sh\n")),
+            ("group", format!("root:x:0:\n{user}:x:1000:\n")),
+            ("hosts", "127.0.0.1 localhost\n".into()),
+            ("nsswitch.conf", "passwd: files\ngroup: files\nhosts: files dns\n".into()),
+            ("os-release", "NAME=\"HaikuOS\"\nID=haikuos\nID_LIKE=debian\nPRETTY_NAME=\"HaikuOS\"\n".into()),
+        ] {
+            let _ = tree.put(&format!("/etc/{p}"), What::File, t.into_bytes(), false);
+        }
+        Root { tree, mounts: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new() }
+    }
+
+    /// Mostra al programma `id`, al suo percorso vero. La radice intera no: vedrebbe tutto.
+    pub fn mount(&mut self, fs: &Fs, id: Id) {
+        if id == crate::fs::ROOT || self.mounts.iter().any(|m| fs.is_within(id, m.2)) {
+            return;
+        }
+        let path = fs.path(id);
+        let Some((dir, name)) = path.rsplit_once('/') else { return };
+        if let Ok(d) = self.tree.dirs(dir) {
+            self.mounts.retain(|m| !fs.is_within(m.2, id));
+            self.mounts.push((d, name.into(), id));
+        }
+    }
+
+    /// Riporta nella scrivania i file cambiati.
+    fn flush(&mut self, fs: &mut Fs) {
+        for i in core::mem::take(&mut self.dirty) {
+            if fs.exists(i) {
+                if let Some(b) = self.open.remove(&i) {
+                    let n = fs.node_mut(i);
+                    n.size = b.len() as u64;
+                    n.kind = match &n.kind {
+                        Kind::Rich(_) => String::from_utf8(b).map_or_else(|e| Kind::Office(e.into_bytes()), Kind::Rich),
+                        _ => crate::apps::sh::kind_for(&n.name, b),
+                    };
+                }
+            }
+        }
+    }
+}
+
+/// I byte di un file della scrivania, se li ha: foto, musica e app di sistema non sono file veri.
+fn body(fs: &Fs, i: Id) -> Option<&[u8]> {
+    match &fs.get(i)?.kind {
+        Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Some(t.as_bytes()),
+        Kind::Office(b) if !b.is_empty() || fs.node(i).size == 0 => Some(b),
+        _ => None,
+    }
+}
+
+/// `Root` e la scrivania insieme, per la durata di un turno.
+struct View<'a> {
+    r: &'a mut Root,
+    fs: &'a mut Fs,
+}
+
+impl View<'_> {
+    fn bytes(&self, i: Id) -> Option<&[u8]> {
+        self.r.open.get(&i).map(|v| &v[..]).or_else(|| body(self.fs, i))
+    }
+    fn mount(&self, id: u64) -> Option<&(u64, String, Id)> {
+        self.r.mounts.iter().find(|m| id == FS + m.2 as u64)
+    }
+    /// Un programma Linux cambia solo le cose della persona: mai le cartelle di sistema né le app.
+    fn may(&self, i: Id) -> bool {
+        let c = self.fs.chain(i);
+        c.iter().any(|&x| x == self.fs.home) || !c.get(1).is_some_and(|&t| ["System", "Library", "Applications", "Users"].contains(&self.fs.node(t).name.as_str()))
+    }
+    /// Il contenuto da cambiare di `i`.
+    fn edit(&mut self, i: Id) -> Result<&mut Vec<u8>, i64> {
+        if self.fs.exists(i) && !self.may(i) {
+            return Err(EACCES);
+        }
+        self.r.dirty.insert(i);
+        if !self.r.open.contains_key(&i) {
+            let b = body(self.fs, i).ok_or(EIO)?.to_vec();
+            self.r.open.insert(i, b);
+        }
+        self.r.open.get_mut(&i).ok_or(EIO)
+    }
+}
+
+impl Files for View<'_> {
+    fn root(&self) -> u64 {
+        0
+    }
+    fn parent(&self, id: u64) -> u64 {
+        match self.mount(id) {
+            Some(m) => m.0,
+            None if id >= FS => self.fs.get((id - FS) as Id).map_or(0, |n| FS + n.parent as u64),
+            None => self.r.tree.parent(id),
+        }
+    }
+    fn child(&self, dir: u64, name: &str) -> Option<u64> {
+        if dir >= FS {
+            let i = self.fs.lookup((dir - FS) as Id, name)?;
+            return (self.fs.node(i).is_dir() || self.bytes(i).is_some()).then_some(FS + i as u64);
+        }
+        self.r.mounts.iter().find(|m| m.0 == dir && m.1 == name && self.fs.exists(m.2)).map(|m| FS + m.2 as u64).or_else(|| self.r.tree.child(dir, name))
+    }
+    fn name(&self, id: u64) -> String {
+        if id < FS {
+            return self.r.tree.name(id);
+        }
+        self.fs.get((id - FS) as Id).map_or(String::new(), |n| n.name.clone())
+    }
+    fn stat(&self, id: u64) -> Option<Stat> {
+        if id < FS {
+            return self.r.tree.stat(id);
+        }
+        let i = (id - FS) as Id;
+        let b = self.bytes(i);
+        let (dir, min) = self.fs.get(i).map_or((false, 0), |n| (n.is_dir(), n.mtime));
+        if !dir && b.is_none() {
+            return None;
+        }
+        // Chi non ha mai detto niente: si esegue quello che è un programma o uno script.
+        let exec = dir || self.r.exec.get(&i).copied().unwrap_or_else(|| b.is_some_and(|b| b.starts_with(b"\x7fELF") || b.starts_with(b"#!")));
+        let mtime = self.r.times.get(&i).copied().unwrap_or((Y2026 + min as u64 * 60) * 1_000_000_000);
+        Some(Stat { what: if dir { What::Dir } else { What::File }, size: b.map_or(0, |b| b.len() as u64), mtime, exec })
+    }
+    fn list(&self, dir: u64) -> Vec<(String, u64)> {
+        if dir >= FS {
+            return self.fs.children((dir - FS) as Id).into_iter().filter(|&i| self.fs.node(i).is_dir() || self.bytes(i).is_some()).map(|i| (self.fs.node(i).name.clone(), FS + i as u64)).collect();
+        }
+        let mut v = self.r.tree.list(dir);
+        for m in self.r.mounts.iter().filter(|m| m.0 == dir) {
+            v.retain(|x| x.0 != m.1);
+            v.push((m.1.clone(), FS + m.2 as u64));
+        }
+        v
+    }
+    fn link(&self, id: u64) -> Option<String> {
+        if id < FS { self.r.tree.link(id) } else { None }
+    }
+    fn read(&self, id: u64, off: u64, buf: &mut [u8]) -> usize {
+        if id < FS {
+            return self.r.tree.read(id, off, buf);
+        }
+        let b = self.bytes((id - FS) as Id).unwrap_or(&[]);
+        let b = &b[(off as usize).min(b.len())..];
+        let n = buf.len().min(b.len());
+        buf[..n].copy_from_slice(&b[..n]);
+        n
+    }
+    fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
+        if id < FS {
+            return self.r.tree.write(id, off, data);
+        }
+        let e = (off as usize).checked_add(data.len()).filter(|&e| e <= FILE_MAX).ok_or(ENOSPC)?;
+        let v = self.edit((id - FS) as Id)?;
+        if v.len() < e {
+            v.try_reserve(e - v.len()).map_err(|_| ENOSPC)?;
+            v.resize(e, 0);
+        }
+        v[off as usize..e].copy_from_slice(data);
+        Ok(())
+    }
+    fn resize(&mut self, id: u64, len: u64) -> Result<(), i64> {
+        if id < FS {
+            return self.r.tree.resize(id, len);
+        }
+        if len as usize > FILE_MAX {
+            return Err(ENOSPC);
+        }
+        let v = self.edit((id - FS) as Id)?;
+        v.try_reserve((len as usize).saturating_sub(v.len())).map_err(|_| ENOSPC)?;
+        v.resize(len as usize, 0);
+        Ok(())
+    }
+    fn create(&mut self, dir: u64, name: &str, what: What) -> Result<u64, i64> {
+        if dir < FS {
+            return self.r.tree.create(dir, name, what);
+        }
+        let d = (dir - FS) as Id;
+        if self.fs.lookup(d, name).is_some() {
+            return Err(EEXIST);
+        }
+        if !self.may(d) {
+            return Err(EACCES);
+        }
+        let kind = match what {
+            What::Dir => Kind::Folder,
+            What::File => crate::apps::sh::kind_for(name, Vec::new()),
+            // La scrivania non ha collegamenti.
+            What::Link => return Err(EPERM),
+        };
+        let i = self.fs.add(d, name, kind, 0, 0);
+        self.r.exec.insert(i, false);
+        Ok(FS + i as u64)
+    }
+    fn remove(&mut self, id: u64) -> Result<(), i64> {
+        if id < FS {
+            return self.r.tree.remove(id);
+        }
+        let i = (id - FS) as Id;
+        if !self.may(i) || self.fs.bloccato(i).is_some() || self.mount(id).is_some_and(|_| self.fs.node(i).is_dir()) {
+            return Err(EACCES);
+        }
+        if !self.fs.children(i).is_empty() {
+            return Err(ENOTEMPTY);
+        }
+        // Chi l'ha aperto lo legge ancora, fino a `forget`.
+        if let Some(b) = self.bytes(i).map(<[u8]>::to_vec) {
+            self.r.open.insert(i, b);
+        }
+        self.fs.remove(i);
+        Ok(())
+    }
+    fn rename(&mut self, id: u64, dir: u64, name: &str) -> Result<(), i64> {
+        if id < FS && dir < FS {
+            return self.r.tree.rename(id, dir, name);
+        }
+        if id < FS || dir < FS {
+            return Err(EXDEV); // `mv` allora copia e cancella
+        }
+        let (i, d) = ((id - FS) as Id, (dir - FS) as Id);
+        if !self.may(i) || !self.may(d) || self.fs.bloccato(i).is_some() {
+            return Err(EACCES);
+        }
+        let n = self.fs.node_mut(i);
+        (n.parent, n.name) = (d, name.into());
+        Ok(())
+    }
+    fn set_exec(&mut self, id: u64, on: bool) {
+        if id < FS {
+            return self.r.tree.set_exec(id, on);
+        }
+        self.r.exec.insert((id - FS) as Id, on);
+    }
+    fn writable(&self, id: u64) -> bool {
+        id < FS || self.may((id - FS) as Id)
+    }
+    fn touch(&mut self, id: u64, ns: u64) {
+        if id < FS {
+            return self.r.tree.touch(id, ns);
+        }
+        let i = (id - FS) as Id;
+        self.r.times.insert(i, ns);
+        if self.fs.exists(i) {
+            self.fs.node_mut(i).mtime = ((ns / 1_000_000_000).saturating_sub(Y2026) / 60) as u32;
+        }
+    }
+    fn forget(&mut self, id: u64) {
+        if id < FS {
+            return self.r.tree.forget(id);
+        }
+        self.r.open.remove(&((id - FS) as Id));
+    }
+}
+
+/// Un programma in corso, con i suoi figli. Chiuderlo (`drop`) li ferma tutti.
+pub struct Run {
+    s: Session,
+    root: Root,
+    /// Lo schermo, se scrive nella finestra; altrimenti `out` ed `err` raccolgono quello che scrive.
+    pub vt: Option<Vt>,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    flushed: u64,
+}
+
+impl Run {
+    /// `path` e `cwd` sono percorsi come li vede il programma. `input`: quello che legge al posto della tastiera.
+    pub fn start(fs: &mut Fs, mut root: Root, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
+        let h = hooks().ok_or("i programmi Linux non partono su questo computer")?;
+        let m = (h.machine)().ok_or("i programmi Linux non partono su questo computer")?;
+        let (pages, heap) = (h.free)();
+        root.tree.max = heap / 2;
+        let bytes = |v: &str| v.as_bytes().to_vec();
+        let args = args.iter().map(|a| bytes(a)).collect();
+        let env = env.iter().map(|(k, v)| bytes(&format!("{k}={v}"))).collect();
+        let (mono, real) = (h.mono, (h.real)());
+        let mut files = View { r: &mut root, fs };
+        let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).unwrap_or(0);
+        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32 };
+        let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
+            ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
+            ENOEXEC => "non è un programma Linux per questo computer (x86-64)".into(),
+            ENOMEM => "memoria finita".into(),
+            EACCES => "non è un programma".into(),
+            e => format!("non parte (errore {e})"),
+        })?;
+        s.max_pages = pages / 4 * 3;
+        match input {
+            Some(b) => s.feed(b),
+            None if tty.is_none() => s.feed(Vec::new()),
+            None => {}
+        }
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0 })
+    }
+
+    /// Fa girare il programma per `ns`. Vero se ha scritto qualcosa o ha finito.
+    pub fn step(&mut self, fs: &mut Fs, ns: u64) -> bool {
+        let Some(h) = hooks() else { return false };
+        let Some(m) = (h.machine)() else { return false };
+        let (mono, real) = (h.mono, (h.real)());
+        let mut files = View { r: &mut self.root, fs };
+        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32 };
+        self.s.step(m, &mut w, ns);
+        let new = !self.s.out.is_empty() || !self.s.err.is_empty();
+        match &mut self.vt {
+            Some(v) => {
+                v.feed(&core::mem::take(&mut self.s.out));
+                let r = core::mem::take(&mut v.reply);
+                self.s.type_in(&r);
+            }
+            None => self.out.append(&mut self.s.out),
+        }
+        self.err.append(&mut self.s.err);
+        if self.out.len() + self.err.len() > OUT_MAX && self.s.code.is_none() {
+            self.err.extend(b"ha scritto troppo: fermato\n");
+            self.s.close(m);
+        }
+        let now = mono();
+        if self.s.code.is_some() || now.saturating_sub(self.flushed) > 500_000_000 {
+            self.flushed = now;
+            self.root.flush(fs);
+        }
+        new || self.s.code.is_some()
+    }
+
+    /// Lo fa girare finché finisce, al massimo per `ns`: lo stato d'uscita, se ce l'ha fatta.
+    pub fn finish(&mut self, fs: &mut Fs, ns: u64) -> Option<i32> {
+        let mono = hooks()?.mono;
+        let end = mono() + ns;
+        while self.code().is_none() && mono() < end {
+            self.step(fs, 50_000_000);
+        }
+        self.code()
+    }
+
+    /// Stato d'uscita, quando ha finito.
+    pub fn code(&self) -> Option<i32> {
+        self.s.code
+    }
+    pub fn type_in(&mut self, b: &[u8]) {
+        self.s.type_in(b);
+    }
+    pub fn resize(&mut self, cols: usize, rows: usize) {
+        if let Some(v) = self.vt.as_mut().filter(|v| (v.cols, v.rows) != (cols.max(2), rows.max(2))) {
+            v.resize(cols, rows);
+            self.s.resize(v.cols as u16, v.rows as u16);
+        }
+    }
+    /// Chiamate che il programma ha fatto e il layer non ha.
+    pub fn missing(&self) -> String {
+        self.s.missing()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        if let Some(m) = hooks().and_then(|h| (h.machine)()) {
+            self.s.close(m);
+        }
+    }
+}

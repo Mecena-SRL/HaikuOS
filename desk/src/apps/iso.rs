@@ -621,6 +621,9 @@ impl App for Iso {
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
     }
+    fn cerca_ferma(&self) -> bool {
+        self.d.ferma
+    }
     fn cerca_su(&mut self, su: bool) {
         self.send(KEY_SYS | SYS_CERCA | su as u32);
     }
@@ -897,6 +900,7 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
         23..=33 => crate::geom::rgb([0x000000, 0x0C0F14, 0x141921, 0x7D8796, 0x33C8F5, 0x04121A, 0xC03A20, 0x6FB4E8, 0xF1DFB2, 0x2F7AA8, 0xFFF8D8][i as usize - 23]),
         // Scritta su un fondo di colore d'accento: bianco di giorno, inchiostro sul ciano della sera.
         34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
+        35 => th.yellow,
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -941,6 +945,17 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
                 crate::ui::button(p, rc, crate::lang::tr(s), c[9] != 0, th);
                 c = &c[11 + c[10] as usize..];
+            }
+            (12, 12..) if c.len() > 11 + c[10] as usize && c.len() >= 12 + c[10] as usize + c[11 + c[10] as usize] as usize => {
+                // Campo di testo del sistema: st bit 0 col fuoco, bit 1 tutto scelto; poi il segnaposto.
+                let n = 11 + c[10] as usize;
+                let mut t = crate::ui::TextField::new(text(&c[11..n]));
+                if c[9] & 2 != 0 {
+                    t.tutto();
+                }
+                let e = n + 1 + c[n] as usize;
+                t.campo(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), crate::lang::tr(text(&c[n + 1..e])), false, c[9] & 1 != 0, th);
+                c = &c[e..];
             }
             (4, 7..) => {
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
@@ -1079,6 +1094,8 @@ pub struct Decl {
     pub riga: Option<[i32; 5]>,
     /// Cerca del titolo (record 10, `App::cerca`): l'app le ha dato i tasti, testo, stato.
     pub cerca: Option<(bool, String, String)>,
+    /// La casella di Cerca resta aperta anche senza i tasti (`App::cerca_ferma`).
+    pub ferma: bool,
     /// Player del sistema in fondo al foglio (record 12).
     pub player: bool,
 }
@@ -1117,8 +1134,8 @@ impl Decl {
 /// - `9` riga degli strumenti in cima all'area (barra unica): x u16, larghezza u16 con tutte le voci,
 ///   y u8, altezza u8 delle voci, altezza u8 della riga col filo. Se ci sta intera, il sistema la
 ///   porta nell'intestazione (e manda `SYS_RIGA` a chi ha menu che ne scendono).
-/// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (1 se l'app le ha dato i tasti, come
-///   Ctrl+F), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
+/// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (bit 0 se l'app le ha dato i tasti, come
+///   Ctrl+F; bit 1 se resta aperta anche senza), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
 ///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
 /// - `12` l'app suona: il sistema tiene in fondo la striscia del player, con quel che l'app dice con
 ///   `File` op 14; i tasti arrivano come `KEY_MENU | 0xFD00 | 1..=5` e il tempo come `SYS_VAI`.
@@ -1183,6 +1200,7 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 let Some(q) = c.get(2).and_then(|&n| c.get(3..3 + n as usize)) else { break };
                 let at = 3 + q.len();
                 let Some(st) = c.get(at).and_then(|&n| c.get(at + 1..at + 1 + n as usize)) else { break };
+                d.ferma = c[1] & 2 != 0;
                 d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
                 c = &c[at + 1 + st.len()..];
             }

@@ -24,7 +24,7 @@ Regole di lavoro che ne seguono:
 | Barra del titolo (3 cerchi), nome, fogli | `title`, `tile` | `desk.rs` |
 | Verbi in testa | `App::head` (record 5) | `app.rs` |
 | Tasti barra laterale / ispettore | `App::lati` | `app.rs` |
-| Ricerca nel titolo | `App::cerca` (record 10) | `app.rs`, `iso.rs` |
+| Ricerca nel titolo | `App::cerca`, `App::cerca_ferma` se resta aperta mentre si scrive altrove (record 10) | `app.rs`, `iso.rs` |
 | Barra unica (strumenti nel titolo) | `App::riga` (record 9) | `app.rs` |
 | ☰, menu contestuale, scorciatoie | `menus`, `context`, `claims` | `app.rs` |
 | Riga in fondo | `App::status` (record 4) | `app.rs` |
@@ -155,6 +155,8 @@ La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launc
 *Come si apre* (`desk/src/desk/apertura.rs`, Ivan 21/12/2026). Un tempo solo, `ia_ms` da 0 a 420, con gli stessi numeri di `APERTURA` in `design/banco/indice-aperto.js`: le tre isole crescono fino alla loro colonna e si saldano, i fogli (una foto ciascuno, `Painter::foto`) tornano nel loro nome in basso, righe e tessere compaiono dove la carta è già arrivata (`Apre::inchiostro`). `pagina()` dice se è aperta, `ia_vista()` se si vede ancora mentre si chiude; `ia_gira` riparte da dov'è, così a metà si torna indietro senza scatti. Un fotogramma costa meno di uno della scrivania con tre fogli.
 
 *Il vetro*. Con le isole trasparenti lo sfondo della pagina è quello della scrivania sfocato (`Painter::sfoca`, 9 passate) sotto il velo della carta, 55% di giorno e 65% di sera: `vetro_pronto` lo rifà solo quando cambiano sfondo o luce, aprendo si copia. Sul vetro si scrive solo d'inchiostro (`ia_tema`). Col contrasto alto resta la carta.
+
+*I colori delle isole* (`desk/src/desk/isole.rs`). `Tinta` dice con che cosa si scrive su un'isola: voci, contrario, velo di chi sta davanti, velo al passaggio. Di carta sono i colori del tema; trasparenti, `tinte` misura la luce media sotto ognuna delle sei isole e sceglie voci scure o chiare. Dietro il nome del foglio davanti c'è un velo solo (`velo_ora`): cambiando foglio scorre fino al nome nuovo in 200 ms e si ridisegna solo l'isola al centro.
 
 *Tante app*. La colonna delle app non scorre: `ia_el` mette gli scaffali interi, uno dopo l'altro, in più pagine, e i pallini dei tavoli diventano quelli delle pagine (`ia_pallini`). Si volta con la rotella (una per gesto), i pallini, trascinando, PagSu e PagGiù, le frecce oltre l'ultima riga; un'app tenuta 0,8 s sul bordo della colonna o su un pallino volta pagina.
 

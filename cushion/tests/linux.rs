@@ -121,3 +121,25 @@ fn senza_libc() {
         same(&[&format!("{}/../apps/bin/linux-{p}-x86_64.elf", env!("CARGO_MANIFEST_DIR"))], "");
     }
 }
+
+/// Col terminale: riga corretta, eco, a capo, Ctrl+C, Ctrl+D, e la shell interattiva coi suoi tasti.
+#[test]
+fn terminale() {
+    let t = |args: &[&str], input: &str| run(&mut Real::new(), "/tmp", args, input, Some((80, 24)), |_| {});
+    let r = t(&["cat"], "ciax\x7fo due\x17tre\r\x04");
+    assert_eq!((r.out.as_str(), r.code), ("ciax\x08 \x08o due\x08 \x08\x08 \x08\x08 \x08tre\r\nciao tre\r\n", 0));
+    let r = t(&["sleep", "20"], "boh\x03");
+    assert_eq!((r.out.as_str(), r.code), ("boh^C\r\n", 130));
+    let r = t(&["/bin/sh", "-c", "stty size; read x; echo [$x]; tty"], "ecco\n");
+    assert_eq!(r.out, "ecco\r\n24 80\r\n[ecco]\r\n/dev/tty\r\n");
+    // `readline`: tasti uno a uno, frecce, storia. Ogni riga dopo il suo invito, come farebbe una persona.
+    let mut keys = ["PS1='> '\r", "echo $((6*7))\r", "\x1b[A\x7f\x7f\x7f8))\r", "exit 5\r"].iter();
+    let mut seen = 0;
+    let r = run(&mut Real::new(), "/tmp", &["/bin/bash", "--norc", "--noprofile", "-i"], "", Some((80, 24)), |s| {
+        if s.out[seen..].ends_with(b"$ ") || s.out[seen..].ends_with(b"> ") {
+            seen = s.out.len();
+            s.type_in(keys.next().map_or(b"", |k| k.as_bytes()));
+        }
+    });
+    assert!(r.out.contains("\r42\r\n") && r.out.contains("\r48\r\n") && r.code == 5, "{:?}", r.out);
+}

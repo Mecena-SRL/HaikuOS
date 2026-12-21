@@ -51,7 +51,7 @@ USO = {
  'inchiostro-2': "Testo secondario (sottotitoli, metadati, voci spente da spiegare). Almeno 6:1 su tutte e tre le carte.",
  'inchiostro-3': "Note e suggerimenti (segnaposto, tasti nella riga in fondo, didascalie). Almeno 4,6:1 su tutte e tre le carte: è il tono più chiaro ammesso per il testo.",
  'inchiostro-spento': "Solo controlli spenti (esenti da WCAG 1.4.3): un verbo spento dice sempre perché nel cartellino.",
- 'linea': "Filetti di separazione decorativi tra righe e zone. Mai come unico bordo di un controllo.",
+ 'linea': "Il filo leggero: contorno di fogli, menu, domande e isole, filetti tra righe e zone. Mai come unico bordo di un controllo.",
  'linea-forte': "Bordo di campi, caselle, interruttori e pulsanti secondari: almeno 3:1 su `carta` e `carta-incavo` (WCAG 1.4.11).",
  'sigillo': "Corallo: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, app che non risponde, la × al passaggio). Forme e segni, mai testo. Almeno 3:1 sulle carte.",
  'sigillo-testo': "Parole d'attenzione ed errori sulla carta (almeno 4,6:1). Sempre con un segno accanto, mai solo colore.",
@@ -95,7 +95,7 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     t['inchiostro-2'] = cerca(carta, ink, G, 7.0 if alto else 6.0)
     t['inchiostro-3'] = cerca(carta, ink, G, 7.0 if alto else 4.6)
     t['inchiostro-spento'] = cerca(carta, ink, [carta], 3.0 if alto else 2.3)
-    t['linea'] = mix(carta, ink, .3 if alto else .13)
+    t['linea'] = mix(carta, ink, .55 if alto else .13)
     t['linea-forte'] = cerca(carta, ink, G[:2], 4.5 if alto else 3.0)
     verso = (255, 236, 228) if scuro else (60, 14, 8)
     t['sigillo'] = seal if min(cr(seal, g) for g in G[:2]) >= 3 else cerca(seal, verso, G[:2], 3.05)
@@ -263,10 +263,9 @@ tokens = {
    {'name': 'angolo-pillola', 'value': '999px', 'usage': 'Tutto ciò che sta su una riga (Ivan, 21/12/2026): pulsanti, campi a una riga, Cerca, segmenti (dentro una capsula concentrica), voci di menu e righe scelte, cartellini, etichette, interruttori, isole della barra in alto e in basso.'},
    {'name': 'angolo-tondo', 'value': '50%', 'usage': "I tre comandi del foglio, i tasti tondi dell'intestazione, Invia, avatar e punti."}]},
  'shadow': {'tokens': [
-   {'name': 'alone-foglio', 'value': {n: '0 24px 48px -24px rgba(0,0,0,.9)' if n in SCURE else '0 18px 40px -18px rgba(%d,%d,%d,.42)' % toni[n]['alone'] for n in LUCI}, 'usage': "Il foglio, la domanda e l'Indice: ombra presa dall'ora di giorno, nera di sera."},
-   {'name': 'alone-menu', 'value': {n: '0 12px 28px -10px rgba(0,0,0,.85)' if n in SCURE else '0 10px 24px -8px rgba(%d,%d,%d,.32)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Menu, cartellini, biglietti e Cerca.'},
-   {'name': 'alone-tessera', 'value': {n: '0 2px 6px -2px rgba(0,0,0,.6)' if n in SCURE else '0 2px 6px -2px rgba(%d,%d,%d,.3)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Tessere delle app e ritagli posati sul tavolo.'},
-   {'name': 'bagliore', 'value': {n: '0 0 0 2px #%02X%02X%02X' % toni[n]['accento-luce'] if n == 'contrasto' else ('0 0 0 1px #%02X%02X%02X, 0 0 16px rgba(%d,%d,%d,.45)' if n in SCURE else '0 0 0 1px rgba(%d,%d,%d,.55), 0 0 0 4px rgba(%d,%d,%d,.14)') % (toni[n]['accento-luce'] * 2) for n in LUCI}, 'usage': "Il foglio davanti: un filo color luce, che di sera si accende in un bagliore. Uno solo per schermo."}]},
+   {'name': 'alone-foglio', 'value': {n: '0 24px 48px -24px rgba(0,0,0,.9)' if n in SCURE else '0 18px 40px -18px rgba(%d,%d,%d,.42)' % toni[n]['alone'] for n in LUCI}, 'usage': "Il foglio davanti, la domanda e l'Indice: ombra presa dall'ora di giorno, nera di sera."},
+   {'name': 'alone-menu', 'value': {n: '0 12px 28px -10px rgba(0,0,0,.85)' if n in SCURE else '0 10px 24px -8px rgba(%d,%d,%d,.32)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Il foglio dietro, menu, cartellini, biglietti e Cerca.'},
+   {'name': 'alone-tessera', 'value': {n: '0 2px 6px -2px rgba(0,0,0,.6)' if n in SCURE else '0 2px 6px -2px rgba(%d,%d,%d,.3)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Tessere delle app e ritagli posati sul tavolo.'}]},
  'durata': {'note': "Il movimento è quasi fermo: niente rimbalzi; con «Riduci il movimento» tutto vale 0.", 'tokens': [
    {'name': 'durata-passaggio', 'value': '80ms', 'usage': 'Velo al passaggio del puntatore.'},
    {'name': 'durata-posa', 'value': '120ms', 'usage': 'Il foglio si posa (apertura, chiusura, riduzione).'},

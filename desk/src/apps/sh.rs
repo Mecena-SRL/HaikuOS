@@ -1,9 +1,10 @@
 //! Shell del Terminale: i comandi Linux di tutti i giorni in Rust, sui file della scrivania. Uguale su
-//! ogni macchina, senza processi. Virgolette, `$NOME`, `$(...)`, `$((...))`, `* ? [a-z]`, `~`, `|`, `>`, `>>`,
+//! ogni macchina, senza processi; `./programma` avvia un programma Linux (`linux.rs`). Virgolette, `$NOME`, `$(...)`, `$((...))`, `* ? [a-z]`, `~`, `|`, `>`, `>>`,
 //! `<`, `2>`, `2>&1`, `&&`, `||`, `;`. Un comando della catena parte quando il precedente ha finito.
 //! Un'opzione che non c'è dà errore, mai un risultato sbagliato in silenzio.
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind, Sort};
+use crate::linux::{Root, Run};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -129,6 +130,8 @@ struct Io {
     tty: bool,
     /// Comando in corso, davanti ai suoi errori.
     name: String,
+    /// La riga può fermarsi ad aspettare un programma Linux (non dentro `$(...)`, script e `xargs`).
+    fore: bool,
 }
 
 impl Io {
@@ -147,8 +150,31 @@ enum Tok {
     /// Parola com'è scritta, virgolette comprese: si espande solo quando il comando parte.
     W(String),
 }
+/// Fine di una catena di comandi.
+fn is_end(t: &Tok) -> bool {
+    matches!(t, Tok::Op("&&" | "||" | ";" | "&"))
+}
 /// Dal più lungo: il primo che combacia vince.
 const OPS: [&str; 12] = ["2>&1", "2>>", "2>", "&>", "&&", "||", ">>", ">", "<", "|", ";", "&"];
+
+/// Dove vanno uscita ed errori di uno stadio; `last`: è l'ultimo della catena.
+struct Red {
+    to: Option<(String, bool)>,
+    to_err: Option<(String, bool)>,
+    merge: bool,
+    last: bool,
+}
+
+/// Una riga ferma: aspetta che il programma Linux finisca, poi riprende da `stages` e `rest`.
+pub struct Wait {
+    pub run: Run,
+    io: Io,
+    red: Red,
+    tty: bool,
+    stages: Vec<Vec<Tok>>,
+    rest: Vec<Tok>,
+    end: &'static str,
+}
 
 /// Testo scritto e vero se è un errore.
 pub type Shown = Vec<(String, bool)>;
@@ -164,6 +190,11 @@ pub struct Sh {
     depth: u8,
     /// Chiesto da `clear`.
     pub wipe: bool,
+    /// Programma Linux in corso, e quello appena partito che `pipeline` deve ancora mettere lì.
+    pub wait: Option<Wait>,
+    started: Option<Run>,
+    /// Colonne e righe della vista.
+    pub size: (u16, u16),
 }
 
 /// Opzioni lette da `opts`: lettere, valori, resto.
@@ -450,7 +481,7 @@ pub fn bytes(fs: &Fs, f: Id) -> Option<Vec<u8>> {
     }
 }
 
-fn kind_for(name: &str, data: Vec<u8>) -> Kind {
+pub fn kind_for(name: &str, data: Vec<u8>) -> Kind {
     let ext = name.rsplit_once('.').map_or("", |x| x.1);
     match String::from_utf8(data) {
         Ok(t) if ["rs", "c", "h", "py", "sh", "js", "css", "html", "toml", "json"].contains(&ext) => Kind::Code(t),
@@ -486,55 +517,100 @@ fn lines(b: &[u8]) -> Vec<String> {
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
-        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false }
+        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, started: None, size: (80, 24) }
     }
 
-    /// Una riga scritta dalla persona.
+    /// Una riga scritta dalla persona. Se poi c'è `wait`, il resto arriva da `resume`.
     pub fn line(&mut self, cx: &mut Ctx, line: &str) -> Shown {
         let mut v = Vec::new();
-        self.list(cx, line, true, &mut v);
+        self.list(cx, line, true, true, &mut v);
         v
     }
 
-    /// `a | b && c ; d`: esegue e mette in `sink` quello che scrive.
-    fn list(&mut self, cx: &mut Ctx, line: &str, tty: bool, sink: &mut Shown) {
-        let toks = match lex(line) {
-            Ok(t) => t,
+    /// Il programma Linux ha finito: il resto della riga.
+    pub fn resume(&mut self, cx: &mut Ctx) -> Shown {
+        let mut v = Vec::new();
+        let Some(mut w) = self.wait.take() else { return v };
+        self.status = w.run.code().unwrap_or(1);
+        let out = core::mem::take(&mut w.run.out);
+        w.io.out.extend(out);
+        w.io.err.extend(lines(&w.run.err));
+        drop(w.run);
+        // Ctrl+C ferma tutta la riga, non solo il programma.
+        let stop = self.status == 130;
+        let r = self.finish(cx, w.io, w.red, &mut v).and_then(|input| if stop || w.stages.is_empty() { Ok(false) } else { self.pipeline(cx, w.stages, input, w.tty, true, &mut v) });
+        match r {
+            Ok(true) => {
+                if let Some(x) = &mut self.wait {
+                    (x.rest, x.end) = (w.rest, w.end);
+                }
+            }
+            Ok(false) if stop => {}
+            Ok(false) => {
+                let go = self.go(w.end);
+                self.toks(cx, &w.rest, go, w.tty, true, &mut v);
+            }
             Err(e) => {
                 self.status = 2;
-                return sink.push((e, true));
+                v.push((e, true));
             }
-        };
-        let mut go = true;
-        for (i, part) in toks.split_inclusive(|t| matches!(t, Tok::Op("&&" | "||" | ";" | "&"))).enumerate() {
-            let (cmd, end) = match part.last() {
-                Some(Tok::Op(o @ ("&&" | "||" | ";" | "&"))) => (&part[..part.len() - 1], *o),
-                _ => (part, ";"),
-            };
-            if cmd.is_empty() && (i > 0 || part.len() > 1 || end != ";") {
+        }
+        v
+    }
+
+    fn go(&self, end: &str) -> bool {
+        match end {
+            "&&" => self.status == 0,
+            "||" => self.status != 0,
+            _ => true,
+        }
+    }
+
+    /// `a | b && c ; d`: esegue e mette in `sink` quello che scrive.
+    fn list(&mut self, cx: &mut Ctx, line: &str, tty: bool, fore: bool, sink: &mut Shown) {
+        match lex(line) {
+            Ok(t) => self.toks(cx, &t, true, tty, fore, sink),
+            Err(e) => {
+                self.status = 2;
+                sink.push((e, true));
+            }
+        }
+    }
+
+    /// `go` falso: il primo comando si salta (`falso && a ; b`).
+    fn toks(&mut self, cx: &mut Ctx, mut toks: &[Tok], mut go: bool, tty: bool, fore: bool, sink: &mut Shown) {
+        while !toks.is_empty() {
+            let k = toks.iter().position(is_end).unwrap_or(toks.len());
+            let end = if let Some(Tok::Op(o)) = toks.get(k) { *o } else { ";" };
+            let (cmd, rest) = (&toks[..k], toks.get(k + 1..).unwrap_or(&[]));
+            if cmd.is_empty() {
                 self.status = 2;
                 return sink.push(("comando non completo".into(), true));
             }
             if go {
-                if let Err(e) = self.pipeline(cx, cmd, tty, sink) {
-                    self.status = 2;
-                    return sink.push((e, true));
+                let stages = cmd.split(|t| *t == Tok::Op("|")).map(<[Tok]>::to_vec).collect();
+                match self.pipeline(cx, stages, None, tty, fore, sink) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        if let Some(w) = &mut self.wait {
+                            (w.rest, w.end) = (rest.to_vec(), end);
+                        }
+                        return;
+                    }
+                    Err(e) => {
+                        self.status = 2;
+                        return sink.push((e, true));
+                    }
                 }
             }
-            go = match end {
-                "&&" => self.status == 0,
-                "||" => self.status != 0,
-                _ => true,
-            };
+            (go, toks) = (self.go(end), rest);
         }
     }
 
-    fn pipeline(&mut self, cx: &mut Ctx, toks: &[Tok], tty: bool, sink: &mut Shown) -> Result<(), String> {
-        let stages: Vec<&[Tok]> = toks.split(|t| *t == Tok::Op("|")).collect();
-        let mut input = None;
+    /// Una catena `a | b | c`. Vero se si è fermata ad aspettare un programma Linux (`wait`).
+    fn pipeline(&mut self, cx: &mut Ctx, stages: Vec<Vec<Tok>>, mut input: Option<Vec<u8>>, tty: bool, fore: bool, sink: &mut Shown) -> Result<bool, String> {
         for (k, st) in stages.iter().enumerate() {
-            let last = k + 1 == stages.len();
-            let (mut words, mut to, mut to_err, mut merge) = (Vec::new(), None, None, false);
+            let (mut words, mut red) = (Vec::new(), Red { to: None, to_err: None, merge: false, last: k + 1 == stages.len() });
             // Alias solo sulla prima parola, una volta.
             let head = st.iter().find_map(|t| if let Tok::W(w) = t { self.alias.get(w) } else { None }).filter(|_| matches!(st.first(), Some(Tok::W(w)) if self.alias.contains_key(w)));
             let st: Vec<Tok> = match head {
@@ -545,7 +621,7 @@ impl Sh {
             while let Some(t) = it.next() {
                 match t {
                     Tok::W(w) => words.push(w),
-                    Tok::Op("2>&1") => merge = true,
+                    Tok::Op("2>&1") => red.merge = true,
                     Tok::Op(op) => {
                         let Some(Tok::W(w)) = it.next() else { return Err(format!("{op}: manca il file")) };
                         let f = self.expand(cx, &w)?.join(" ");
@@ -554,39 +630,50 @@ impl Sh {
                                 let id = self.at(cx, &f)?;
                                 input = Some(bytes(cx.fs, id).ok_or(format!("{f}: non si legge come testo"))?);
                             }
-                            "2>" | "2>>" => to_err = Some((f, op == "2>>")),
+                            "2>" | "2>>" => red.to_err = Some((f, op == "2>>")),
                             _ => {
-                                merge |= op == "&>";
-                                to = Some((f, op == ">>"));
+                                red.merge |= op == "&>";
+                                red.to = Some((f, op == ">>"));
                             }
                         }
                     }
                 }
             }
-            let mut io = Io { input: input.take(), out: Vec::new(), err: Vec::new(), tty: tty && last && to.is_none(), name: String::new() };
+            let mut io = Io { input: input.take(), out: Vec::new(), err: Vec::new(), tty: tty && red.last && red.to.is_none(), name: String::new(), fore };
             self.command(cx, &words, &mut io)?;
-            if merge {
-                for e in core::mem::take(&mut io.err) {
-                    io.say(&e);
-                }
+            if let Some(run) = self.started.take() {
+                self.wait = Some(Wait { run, io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" });
+                return Ok(true);
             }
-            if let Some((f, add)) = to_err {
-                let e = io.err.drain(..).map(|e| e + "\n").collect::<String>();
-                self.save(cx, &f, e.into_bytes(), add)?;
-            }
-            if let Some((f, add)) = to {
-                self.save(cx, &f, core::mem::take(&mut io.out), add)?;
-            }
-            if last {
-                if !io.out.is_empty() {
-                    sink.push((text(&io.out), false));
-                }
-            } else {
-                input = Some(io.out);
-            }
-            sink.extend(io.err.into_iter().map(|e| (e, true)));
+            input = self.finish(cx, io, red, sink)?;
         }
-        Ok(())
+        Ok(false)
+    }
+
+    /// Fine di uno stadio: redirezioni, e quello che resta va nel prossimo o in `sink`.
+    fn finish(&mut self, cx: &mut Ctx, mut io: Io, red: Red, sink: &mut Shown) -> Result<Option<Vec<u8>>, String> {
+        if red.merge {
+            for e in core::mem::take(&mut io.err) {
+                io.say(&e);
+            }
+        }
+        if let Some((f, add)) = red.to_err {
+            let e = io.err.drain(..).map(|e| e + "\n").collect::<String>();
+            self.save(cx, &f, e.into_bytes(), add)?;
+        }
+        if let Some((f, add)) = red.to {
+            self.save(cx, &f, core::mem::take(&mut io.out), add)?;
+        }
+        let mut next = None;
+        if red.last {
+            if !io.out.is_empty() {
+                sink.push((text(&io.out), false));
+            }
+        } else {
+            next = Some(io.out);
+        }
+        sink.extend(io.err.into_iter().map(|e| (e, true)));
+        Ok(next)
     }
 
     /// Un comando: prima le assegnazioni `NOME=valore`, che senza comando restano.
@@ -615,11 +702,54 @@ impl Sh {
 
     fn simple(&mut self, cx: &mut Ctx, a: &[String], io: &mut Io) {
         let outer = core::mem::replace(&mut io.name, a[0].clone());
-        self.status = self.cmd(cx, &a[0], &a[1..], io).unwrap_or_else(|e| {
+        let fore = core::mem::take(&mut io.fore);
+        let r = match self.program(cx, &a[0]) {
+            Some(p) => self.launch(cx, p, a, io, fore),
+            None => self.cmd(cx, &a[0], &a[1..], io),
+        };
+        self.status = r.unwrap_or_else(|e| {
             io.fail(&e);
             1
         });
         io.name = outer;
+    }
+
+    /// `./programma`: il file, se è un programma Linux.
+    fn program(&self, cx: &Ctx, name: &str) -> Option<Id> {
+        let i = name.contains('/').then(|| cx.fs.resolve(self.cwd, name)).flatten()?;
+        matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF")).then_some(i)
+    }
+
+    /// Avvia un programma Linux. Con `fore` la riga lo aspetta senza fermare la scrivania; altrimenti
+    /// deve finire in fretta. Vede la cartella in cui si è e i file scritti nella riga, nient'altro.
+    fn launch(&mut self, cx: &mut Ctx, p: Id, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        let (home, user) = (cx.fs.path(cx.fs.home), cx.fs.node(cx.fs.home).name.clone());
+        let mut root = Root::new(&user, &home);
+        root.mount(cx.fs, self.cwd);
+        root.mount(cx.fs, p);
+        for x in &a[1..] {
+            if let Some(i) = cx.fs.resolve(self.cwd, x) {
+                root.mount(cx.fs, i);
+            }
+        }
+        let cwd = cx.fs.path(self.cwd);
+        let mut env: Vec<(String, String)> = [("HOME", &home[..]), ("USER", &user), ("PWD", &cwd), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into();
+        for (k, v) in self.vars.iter().filter(|v| is_name(v.0)) {
+            env.retain(|e| e.0 != *k);
+            env.push((k.clone(), v.clone()));
+        }
+        let tty = (io.tty && fore).then_some(self.size);
+        let path = cx.fs.path(p);
+        let mut run = Run::start(cx.fs, root, &path, a, &env, &cwd, tty, io.input.take())?;
+        if fore {
+            self.started = Some(run);
+            return Ok(0);
+        }
+        // Di più bloccherebbe lo schermo.
+        let c = run.finish(cx.fs, 2_000_000_000).ok_or("ci mette troppo: qui dentro un programma ha due secondi, da solo quanto vuole")?;
+        io.out.append(&mut run.out);
+        io.err.extend(lines(&run.err));
+        Ok(c)
     }
 
     /// Uscita di `line`, per `$(...)`.
@@ -629,7 +759,7 @@ impl Sh {
         }
         self.depth += 1;
         let mut v = Vec::new();
-        self.list(cx, line, false, &mut v);
+        self.list(cx, line, false, false, &mut v);
         self.depth -= 1;
         match v.iter().find(|x| x.1) {
             Some(e) => Err(e.0.clone()),
@@ -841,7 +971,7 @@ impl Sh {
                 self.status = 2;
                 break;
             }
-            self.list(cx, &l, false, &mut v);
+            self.list(cx, &l, false, false, &mut v);
         }
         self.depth -= 1;
         self.vars = keep;
@@ -917,7 +1047,7 @@ impl Sh {
             "sh" | "bash" if a.first().is_some_and(|x| x == "-c") => {
                 need(2)?;
                 let mut v = Vec::new();
-                self.list(cx, &a[1], false, &mut v);
+                self.list(cx, &a[1], false, false, &mut v);
                 for (s, e) in v {
                     if e { io.err.push(s) } else { io.out.extend(s.into_bytes()) }
                 }
@@ -1610,6 +1740,18 @@ impl Sh {
             "grep" | "egrep" | "fgrep" => return self.grep(cx, name, a, io),
             "sed" => self.sed(cx, a, io)?,
             "awk" => self.awk(cx, a, io)?,
+            _ if name.contains('/') => {
+                let Some(i) = cx.fs.resolve(self.cwd, name) else {
+                    io.fail("file o cartella inesistente");
+                    return Ok(127);
+                };
+                if bytes(cx.fs, i).is_some_and(|b| b.starts_with(b"#!") && lines(&b).first().is_some_and(|l| l.trim_end().ends_with("sh"))) {
+                    let a: Vec<String> = [&[name.to_string()], a].concat();
+                    return self.script(cx, &a, io);
+                }
+                io.fail("non è un programma");
+                return Ok(126);
+            }
             _ => {
                 let why = NO.iter().find(|n| n.0.split(' ').any(|c| c == name)).map_or("comando non trovato (help li elenca)", |n| n.1);
                 io.fail(why);

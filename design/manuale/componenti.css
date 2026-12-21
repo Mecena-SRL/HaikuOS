@@ -110,7 +110,7 @@
 .filetto { height: 1px; background: var(--linea); margin: 4px 0; border: 0; }
 
 /* Menu (tasto destro e ☰): lista di parole, fila di segni in cima solo per un oggetto */
-.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
+.menu { background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
   padding: 6px; min-width: 220px; display: inline-flex; flex-direction: column; }
 .menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
@@ -133,8 +133,9 @@
 .tasto.pad.lungo { border-radius: 11px; width: auto; padding: 0 8px; font-weight: 400; }
 
 /* Il foglio (finestra) */
-.foglio { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
-.foglio.davanti { box-shadow: var(--alone-foglio), var(--bagliore); }
+.foglio { box-shadow: var(--alone-menu); background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
+/* Davanti niente cornici di luce (Ivan 21/12/2026): solo l'alone più profondo, i cerchi colorati e il nome d'inchiostro */
+.foglio.davanti { box-shadow: var(--alone-foglio); }
 .intestazione { height: var(--misura-intestazione); display: flex; align-items: center; gap: 6px; padding: 0 12px 0 10px; position: relative;
   border-bottom: 1px solid var(--linea); background: var(--carta); }
 .tocco .intestazione { height: 52px; }
@@ -184,6 +185,8 @@
 .intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
 .intestazione .nome small::before { content: '  ·  '; white-space: pre; }
+/* Dietro si fanno grigi anche il nome e gli strumenti, come i tre cerchi */
+.comandi.dietro ~ .nome, .comandi.dietro ~ .pulsante, .comandi.dietro ~ .strumenti .pulsante:not(.spento) { color: var(--inchiostro-3); }
 .intestazione .linguette { margin-left: auto; }
 .intestazione .linguette .titolo { font-size: 13px; font-weight: 400; }
 .intestazione .linguette .attiva .titolo { font-weight: 600; }
@@ -200,13 +203,13 @@
 .laterale { background: var(--carta-incavo); border-right: 1px solid var(--linea); padding: 6px; display: flex; flex-direction: column; }
 
 /* Domanda (dialogo) */
-.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
+.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
 .domanda h3 { font-family: var(--font-titoli); font-weight: 600; font-size: 19px; line-height: 26px; margin: 0 0 8px; }
 .domanda p { margin: 0 0 18px; color: var(--inchiostro-2); }
 .domanda .verbi { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* Avvisi */
-.biglietto { width: 340px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu); padding: 12px; display: grid; grid-template-columns: 32px 1fr; gap: 4px 10px; }
+.biglietto { width: 340px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-menu); padding: 12px; display: grid; grid-template-columns: 32px 1fr; gap: 4px 10px; }
 .biglietto .chi { font-weight: 600; display: flex; justify-content: space-between; }
 .biglietto .chi span { font-weight: 400; color: var(--inchiostro-3); font-size: var(--fs-nota); }
 .biglietto .cosa { grid-column: 2; color: var(--inchiostro-2); }
@@ -370,7 +373,7 @@
 .orizzonte .tab svg.s { width: 16px; height: 16px; }
 .orizzonte .fine { margin-left: auto; display: flex; align-items: center; height: 100%; }
 .tessera-img { display: block; flex: none; }
-.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
+.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
 .indice .testa { padding: 12px 12px 0; }
 /* Le categorie sono i segmenti del sistema (Ivan 21/12/2026); la riga scelta è la capsula di luce dei menu. */
 .indice > .segmenti { display: flex; margin: 8px 12px 0; }
