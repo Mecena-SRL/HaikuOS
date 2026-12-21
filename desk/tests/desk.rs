@@ -3696,6 +3696,31 @@ fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
 }
 
 #[test]
+fn i_tasti_a_sola_icona_hanno_il_cartellino_e_i_gruppi_un_filo() {
+    // Ivan 21/12/2026: tasti degli strumenti sempre a sola icona, la parola al passaggio; dentro le
+    // capsule un filo separa i gruppi.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.set_frame(id, Rect::new(60, 60, 1100, 600));
+    d.settle();
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let c = (f.x..f.r()).find_map(|x| d.app_of(id).unwrap().cartellino(x, f.y + 20).filter(|c| c.1.starts_with("Dividi")));
+    let (r, s) = c.expect("Dividi a sola icona col cartellino");
+    assert_eq!((r.w, s.as_str()), (r.h, "Dividi la vista · F3"));
+    // Anteprima di una foto: Ruota, poi il filo, poi lo zoom.
+    let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    let id = d.open(AppKind::Preview, Some(img));
+    d.set_frame(id, Rect::new(60, 60, 1000, 600));
+    d.settle();
+    render(&mut d);
+    let h = d.head_view(id);
+    let at = |n: &str| h.iter().find(|e| e.1 == n).map(|e| e.0).unwrap();
+    let (ruota, meno, piu) = (at("Ruota a sinistra"), at("Zoom indietro"), at("Zoom avanti"));
+    assert!(meno.x - ruota.r() > 3 * (piu.x - meno.r()), "il filo allarga lo spazio tra i gruppi");
+}
+
+#[test]
 fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     // Ivan 21/12/2026, «isola staccata dai bordi»: accanto se il foglio è largo, sopra il contenuto con F9
     // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Ctrl+Alt+I; Alt+Invio è il foglio Proprietà) ha la sua ×.

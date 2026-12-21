@@ -270,3 +270,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-21 Cerca nel titolo: `App::cerca` (campo + stato) e `App::cerca_key`, `Req::Cerca`, `Win::cerca`/`sopra`, `Head::Cerca(lente)`, `Desk::paint_casella` (anche nella riga del telefono); Terminale, Anteprima (`pagine::Doc::cerca`) e Griglia senza barra di Cerca propria.
 - 21/12: JS conforme a test262 (runner web/examples/test262.rs, prelude.js; espressioni 43→72%, Object 22→87%, Array 27→68%).
 - 21/12: prove su siti veri (desk preview scena siti + curl_net, web/examples/pagina.rs), ritaglio overflow (Item::Clip), noscript nascosto con JS, spazi tipografici, UA Mozilla/5.0.
+- 2026-12-21 Tasti a sola icona: `App::cartellino` (cartellino dei tasti dell'app, `Desk::cartellino_at` anche sulla riga salita), fili tra i verbi (`MenuItem::sep`/`is_sep`, record 5 con parola vuota); File «Dividi» a sola icona, Anteprima foto Ruota | Zoom.

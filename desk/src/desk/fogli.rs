@@ -180,9 +180,20 @@ impl Desk {
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
-        let verbs: Vec<MenuItem> = if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head().into_iter().take(3).collect() };
-        let full: Vec<i32> = verbs.iter().map(|v| p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 }).collect();
-        let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() { b } else { w }).collect();
+        // Fino a tre verbi; i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
+        // gruppi (Ivan 21/12/2026).
+        let mut verbs: Vec<MenuItem> = Vec::new();
+        for v in if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() } {
+            if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == 3 {
+                continue;
+            }
+            verbs.push(v);
+        }
+        if verbs.last().is_some_and(|l| l.is_sep()) {
+            verbs.pop();
+        }
+        let full: Vec<i32> = verbs.iter().map(|v| if v.is_sep() { 9 } else { p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 } }).collect();
+        let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() && !v.is_sep() { b } else { w }).collect();
         let sum = |w: &[i32]| w.iter().map(|w| w + gap).sum::<i32>();
         // Linguette: il foglio davanti resta sempre tra le prime 6.
         let mut tabs = self.members(i);
@@ -334,7 +345,7 @@ impl Desk {
         };
         let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();
-        while k > 0 && sum(&w[..k]) > zone.w + gap {
+        while k > 0 && (sum(&w[..k]) > zone.w + gap || verbs[k - 1].is_sep()) {
             k -= 1;
         }
         let k = if casella.is_some_and(|c| c.x < zone.x + vt) { 0 } else { k };
@@ -381,6 +392,10 @@ impl Desk {
         for ((v, &vw), &fw) in verbs.iter().zip(w).zip(&full) {
             let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;
+            if v.is_sep() {
+                p.fill(Rect::new(r.x + r.w / 2, r.y + 5, 1, b - 10), mix(th.toolbar, th.text, 22));
+                continue;
+            }
             let c = if v.enabled && focus { th.text } else { th.text3 };
             // Verbo acceso: le viste dell'app (come il selettore di GNOME).
             if v.checked {
@@ -486,6 +501,7 @@ impl Desk {
         let (th, f) = (self.th, self.wins[i].frame);
         let (cy, ink, b) = (f.y + self.head_h() / 2, if focus { th.text } else { th.text3 }, 44);
         let mut verbs = self.wins[i].app.head();
+        verbs.retain(|v| !v.is_sep());
         let mut hits = Vec::new();
         let mut x = f.x + 16;
         if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {
