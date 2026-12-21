@@ -78,7 +78,7 @@ Il nostro modo: **frasi leggibili**, un file di testo, anteprima con dati veri, 
 
 1. ✓ `archivio`: righe `screen` e `rule` (fatto); poi `Piano` (differenza applicabile e annullabile).
 2. ✓ `archivio::piano`: `proponi` (frase → pezzi) e `applica` (fatto, parole chiave + verbi; si allarga con le frasi).
-3. App: linguetta Costruisci, proposta con ✓/×, «Costruisci tutto».
+3. ✓ (prima forma) App: ☰ › Tabelle › «Costruisci con una frase…» (Ctrl B): frase, proposta, Invio costruisce. La linguetta grafica con ✓/× per pezzo viene dopo.
 4. Cassetta, trascinamento, anteprima viva; tastiera e telefono.
 5. Schermate (cruscotto) e motore delle regole con «Prova».
 6. Permessi, diario, agente opzionale, rapporti a data.

@@ -396,6 +396,8 @@ impl Gestionale {
             Ask::ViewRules(_) => ("Regole della vista", "where: Pagato = false · sort: -Totale · group: Stato · as: board. Ctrl+Invio salva."),
             Ask::Find => ("Cerca nelle righe", "Invio cerca, Esc lascia stare."),
             Ask::Model => ("Modelli pronti", "Tabelle già fatte, da cambiare come vuoi."),
+            Ask::Build => ("Che cosa ti serve?", "Scrivi come vuoi: «un registro clienti con fatture e scadenze, avvisami»."),
+            Ask::Confirm => ("Ho capito così", "Invio costruisce tutto, Esc lascia stare. Ctrl+Z annulla."),
         };
         let (w, h) = (self.m.w, self.m.h);
         let cw = (w - 40).min(fs * 34);
@@ -404,6 +406,7 @@ impl Gestionale {
             Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (fs * 2 + 10) - fs * 5,
             Ask::Model => haiku_archivio::MODELLI.len() as i32 * (fs * 3 + 20) - fs * 5,
             Ask::LinkTable(_) => self.base.tables.len() as i32 * (fs * 2 + 6),
+            Ask::Confirm => self.plan.len() as i32 * (fs * 2 + 6) - fs * 3,
             Ask::ViewRules(_) => (lines.len() as i32 - 1) * (fs + 8),
             _ => 0,
         };
@@ -438,6 +441,14 @@ impl Gestionale {
                     label(o, ix + 12, yy + 6, iw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
                     self.hits.push(([ix, yy, iw, fs * 3 + 10], Hit::Model(k)));
                     yy += fs * 3 + 20;
+                }
+                return;
+            }
+            Ask::Confirm => {
+                for p in &self.plan {
+                    rect(o, [ix, yy, iw, fs * 2 + 2], 8, SOFT);
+                    user(o, ix + 12, yy + 4, iw - 24, fs, TEXT, 1, &p.titolo());
+                    yy += fs * 2 + 6;
                 }
                 return;
             }
@@ -482,6 +493,7 @@ impl Gestionale {
         item(o, 3, 0, "", "Nuova tabella");
         item(o, 8, 0, "", "Rinomina la tabella");
         item(o, 13, 0, "", "Nuova tabella da modello");
+        item(o, 17, 0, "Ctrl B", "Costruisci con una frase…");
         item(o, 14, 0, "", "Importa da Scaricati (CSV, Excel)");
         menu(o, "Viste");
         item(o, 200, (self.view.is_none() as u8) << 1, "", "Tutte le righe");
