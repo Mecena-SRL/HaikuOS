@@ -110,7 +110,7 @@ automatico. Avanzamento nella barra della riga, non in una finestra a parte.
 | Kernel: scaricamento, scrittura slot, conferma, diario, controllo giornaliero | `x86/kernel/src/update.rs` | **provato in QEMU** da server locale (`test-update-e2e.sh`: scarica, verifica, scrive B, riavvia, conferma); da GitHub **da verificare** |
 | Installer dentro HaikuOS col nuovo disco | `apps/disks/src/install.rs` | **provato in QEMU** (`test-installer.sh`) |
 | Interfaccia | `desk/src/apps/settings.rs` (id 110-115), `desk/src/updates.rs` | fatto, anteprima `preview … aggiornamenti` |
-| Pubblicazione: firma su GitHub (scelta di Ivan 21/12) | `.github/workflows/release.yml`, `x86/scripts/mkrelease.sh` | fatto; serve il secret `HAIKU_UPDATE_SEED` |
+| Pubblicazione: firma su GitHub (scelta di Ivan 21/12) | `.github/workflows/release.yml`, `x86/scripts/mkrelease.sh` | fatto; secret `HAIKU_UPDATE_SEED` messo da Ivan il 21/12 |
 
 Build: `HAIKU_BUILD` a compilazione (la CI usa 100 + numero dell'esecuzione); a mano vale 1.
 Chiave: il secret `HAIKU_UPDATE_SEED` è una frase lunga scelta da Ivan; il seme Ed25519 è il suo
