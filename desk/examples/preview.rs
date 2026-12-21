@@ -988,9 +988,24 @@ fn main() {
             d.settle();
             shot(&mut d, &dir, n);
         }
+        w.step = Step::Check;
+        w.show_files = true;
+        d.settle();
+        shot(&mut d, &dir, "installa_file");
         w.step = Step::Done;
         d.settle();
         shot(&mut d, &dir, "installa_fatto");
+        // Aggiornamento: c'è già la 1.0.0 dello stesso sviluppatore.
+        let m0 = m.replace("1.2.0", "1.0.0");
+        let b0 = haiku_pkg::pack(&m0, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
+        let mut w0 = Installer::from_bytes(b0);
+        w0.run(&mut d.fs, 0);
+        d.close(id);
+        d.settle();
+        let up = d.open(AppKind::Installer, Some(f));
+        d.settle();
+        shot(&mut d, &dir, "installa_aggiorna");
+        d.close(up);
         let mut bad = b;
         let n = bad.len();
         bad[n - 200] ^= 1;

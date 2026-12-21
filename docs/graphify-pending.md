@@ -242,3 +242,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Installa più bella e sicura: `desk/src/apps/installer.rs` (`ARM_MS`, `DELICATI`, `card`, `tick`/`go("sblocca")`, `Req::Unlock`).
 - voce/ terza versione: difoni da Kokoro-82M (voce if_sara, dati/voce.bin 1,26 MB, strumenti/fai_voce.py) ricuciti con TD-PSOLA in Rust; Voce::new/cerca/pezzo, unita, grano, parla
 - AC97 senza silenzio inventato: `Ac97::pump(avail, …)`, canale audio NEED con arg 1 = butta la coda, `MkAudio::pump(capo, …)`/`drain`; `Desk::voce_da_capo`, `voce_attiva` +0,2 s; prova `x86/scripts/test-voce.sh`.
+- Installa migliorata ancora: `Installer::inspect` (aggiornamento, sviluppatore conosciuto), `show_files`, `key` (Invio/Esc), scene `installa_file`/`installa_aggiorna`.
