@@ -4750,6 +4750,12 @@ fn lo_schermo_bloccato_ha_la_musica_e_si_entra_col_dito() {
     d.tick(d.now + 50);
     render(&mut d);
     assert!(!d.media.playing, "Pausa a schermo bloccato");
+    // In pausa il player resta: lo stesso tasto riprende.
+    let r = d.blocco_rect(Some(Tasto::Suona)).unwrap();
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(d.media.playing, "Riprendi a schermo bloccato");
     assert_eq!(d.overlay, Overlay::Lock);
     let r = d.blocco_rect(None).unwrap();
     d.click(r.cx(), r.cy());

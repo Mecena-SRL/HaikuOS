@@ -217,6 +217,11 @@ impl Cmds<'_> {
     pub fn sys(&mut self) {
         self.put(&[6]);
     }
+    /// L'app suona (record 12): il player in fondo lo disegna il sistema.
+    #[allow(dead_code)]
+    pub fn player(&mut self) {
+        self.put(&[12]);
+    }
     pub fn sep(&mut self) {
         self.put(&[3]);
     }

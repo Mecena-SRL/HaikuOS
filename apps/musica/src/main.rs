@@ -1,6 +1,7 @@
 //! Musica isolata (ring 3 / EL0): album, artisti, brani e filmati della raccolta Musica (permesso
 //! «Musica», `File` op 6). L'app tiene la coda e la posizione; copertine e fotogrammi li disegna
-//! il sistema per handle e il brano in corso lo dice al Centro di controllo (`File` op 14).
+//! il sistema per handle; il player in fondo è del sistema (record 12): l'app gli dice cosa suona
+//! (`File` op 14) e riceve i suoi tasti.
 #![no_std]
 #![no_main]
 
@@ -19,8 +20,9 @@ fn wh() -> u16 {
     unsafe { (*core::ptr::addr_of!(AREA)).1 }
 }
 const K_SYS: u32 = 0x8000_0000;
+/// `K_SYS | SYS_VAI | centesimi`: il punto del brano scelto sul player.
+const SYS_VAI: u32 = 1 << 29;
 const TOP: u16 = 52;
-const BAR: u16 = 72;
 const ROW: u16 = 40;
 const MAX: usize = 512;
 /// Viste: Album, Artisti, Brani, Video.
@@ -30,7 +32,7 @@ const M_NEXT: u32 = 21;
 const M_PREV: u32 = 22;
 const M_SHUF: u32 = 23;
 const M_REP: u32 = 24;
-// Comandi del Centro di controllo: `KEY_MENU | 0xFD00 | cmd` (1 play/pausa, 2 avanti, 3 indietro).
+// Tasti del player del sistema: `KEY_MENU | 0xFD00 | cmd` (1 play/pausa, 2 avanti, 3 indietro, 4 casuale, 5 ripeti).
 
 #[repr(C)]
 struct Out {
@@ -92,7 +94,7 @@ struct App {
     repeat: bool,
     /// Il sistema va avvisato del brano.
     tell: bool,
-    /// Un video aperto occupa tutta l'area sopra il player.
+    /// Un video aperto occupa tutta l'area dell'app.
     watching: bool,
 }
 
@@ -231,7 +233,7 @@ impl App {
     }
     /// Quante voci stanno in vista (righe o file di copertine).
     fn fit(&self) -> usize {
-        let h = wh() - TOP - BAR;
+        let h = wh() - TOP;
         if self.cards() {
             (h / (self.cell() + 48)).max(1) as usize * self.cols()
         } else {
@@ -273,7 +275,9 @@ impl App {
     /// Un tasto o un comando del sistema.
     fn key(&mut self, k: u32) {
         if k & K_SYS != 0 {
-            if k & 0x0F00_0000 == 0 {
+            if k & SYS_VAI != 0 {
+                (self.pos, self.tell) = ((k & 0xFF_FFFF) * 10, true);
+            } else if k & 0x0F00_0000 == 0 {
                 // SAFETY: un solo thread per app.
                 unsafe { *core::ptr::addr_of_mut!(AREA) = (((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16) };
             }
@@ -296,6 +300,8 @@ impl App {
             0x4000_FD01 => K_MENU | M_PLAY,
             0x4000_FD02 => K_MENU | M_NEXT,
             0x4000_FD03 => K_MENU | M_PREV,
+            0x4000_FD04 => K_MENU | M_SHUF,
+            0x4000_FD05 => K_MENU | M_REP,
             32 => K_MENU | M_PLAY,
             110 => K_MENU | M_NEXT,
             112 => K_MENU | M_PREV,
@@ -356,23 +362,6 @@ impl App {
             }
             return;
         }
-        if y >= wh() - BAR {
-            // Player: indietro, suona, avanti; la barra sposta la posizione.
-            let (cx, w) = (ww() / 2, ww().saturating_sub(48));
-            if y < wh() - BAR + 44 {
-                match (x as i32 - cx as i32) / 48 {
-                    -2 | -1 if x < cx - 24 => self.step(-1),
-                    0 if x >= cx - 24 && x < cx + 24 => self.toggle(),
-                    _ if x >= cx + 24 && x < cx + 72 => self.step(1),
-                    _ => {}
-                }
-            } else if let Some(t) = self.now() {
-                let f = (x.saturating_sub(24)).min(w) as u32;
-                self.pos = (t.secs as u32 * 1000) / w.max(1) as u32 * f;
-                self.tell = true;
-            }
-            return;
-        }
         if self.watching {
             return;
         }
@@ -408,7 +397,7 @@ fn paint(d: &mut Cmds, a: &App) {
     if let (Some(al), true) = (a.album, a.view == 0) {
         d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2 | 4, txt(al));
     }
-    let h = wh() - TOP - BAR;
+    let h = wh() - TOP;
     if a.denied {
         d.text(0, 200, ww(), 1, T_TEXT, true, b"Musica non vede la tua musica");
         d.text(0, 240, ww(), 0, T_TEXT2, false, "Concedi «Musica» in Impostazioni › Privacy e permessi.".as_bytes());
@@ -450,36 +439,11 @@ fn paint(d: &mut Cmds, a: &App) {
             d.text_st(ww() - 60, y + 11, 0, 12, T_TEXT2, 0, &b[..e]);
         }
     }
-    player(d, a);
-}
-
-/// Barra in fondo: copertina, titolo, comandi, posizione.
-fn player(d: &mut Cmds, a: &App) {
-    let y = wh() - BAR;
-    d.rect(0, y, ww(), 1, 0, T_SEP);
-    let Some(t) = a.now() else {
-        return d.text(0, y + 28, ww(), 0, T_TEXT2, false, "Scegli un brano".as_bytes());
-    };
-    d.image(14, y + 6, 40, 40, t.h, 4, false);
-    d.text_st(64, y + 8, ww() / 2 - 130, 0, T_TEXT, 1 | 4 | 8, txt(t.title));
-    d.text_st(64, y + 28, ww() / 2 - 130, 12, T_TEXT2, 4 | 8, txt(t.artist));
-    let cx = ww() / 2;
-    d.sym(cx - 72, y + 8, 28, 18, T_TEXT);
-    d.sym(cx - 14, y + 8, 28, if a.playing { 13 } else { 26 }, T_ACCENT);
-    d.sym(cx + 44, y + 8, 28, 23, T_TEXT);
-    let w = ww() - 48;
-    d.rect(24, y + 52, w, 4, 2, T_SEP);
-    let dur = (t.secs as u32 * 1000).max(1);
-    d.rect(24, y + 52, (w as u32 * a.pos.min(dur) / dur) as u16, 4, 2, T_ACCENT);
-    let mut b = [0u8; 8];
-    let e = mmss(&mut b, a.pos);
-    d.text(24, y + 58, 0, 12, T_TEXT3, false, &b[..e]);
-    let e = mmss(&mut b, dur);
-    d.text_st(ww() - 24 - 40, y + 58, 0, 12, T_TEXT3, 0, &b[..e]);
 }
 
 fn declare(d: &mut Cmds, a: &App) {
     d.sys();
+    d.player();
     d.menu(b"Vista");
     for (i, v) in VIEWS.iter().enumerate() {
         d.item(i as u16 + 1, if i == a.view { 2 } else { 0 }, b"", v.as_bytes());
@@ -519,7 +483,7 @@ extern "C" fn _start() -> ! {
         if a.tell {
             // Brano e stato al Centro di controllo (`File` op 14): h 0 = nessuno.
             a.tell = false;
-            let (h, p) = (a.now().map_or(0, |t| t.h), a.playing as u8);
+            let (h, p) = (a.now().map_or(0, |t| t.h), a.playing as u8 | (a.shuffle as u8) << 1 | (a.repeat as u8) << 2);
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             d.req16(14, h, b"", a.pos, &[p], &mut out.reply);
             d.file_wait(&mut out.reply);
@@ -543,15 +507,15 @@ extern "C" fn _start() -> ! {
                         (a.playing, a.pos, a.tell) = (false, 0, true);
                     }
                 }
-                // Si ridisegna ogni quarto di secondo (barra e barrette), il sistema lo sa ogni secondo.
-                dirty = a.pos / 250 != (a.pos - dt) / 250 || a.watching;
+                // Il tempo lo disegna il sistema (lo sa ogni secondo): qui solo il filmato.
+                dirty = a.watching;
                 if ms.wrapping_sub(a.told) >= 1000 {
                     a.tell = true;
                 }
             }
             continue;
         };
-        if k & CLICK != 0 {
+        if k & (K_SYS | CLICK) == CLICK {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);
