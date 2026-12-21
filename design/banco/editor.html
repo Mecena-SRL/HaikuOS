@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Scrivere nel sistema</title>
+<!-- Famiglia 4, l'editor (Ivan 21/12/2026: «… player, editor, cursore, tutto»): cursore, selezione, Cerca e Sostituisci
+     del sistema vero contro la regola. Foto da design/banco/fai.sh; si fotografa con
+     PAGINA=design/banco/editor.html node design/manuale/foto.js 2 -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
+<link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="audit.css">
+<style>
+  .t { font: 400 15px/24px var(--font-testo); color: var(--inchiostro); }
+  .t .car { display: inline-block; width: 2px; height: 20px; background: var(--accento); vertical-align: -4px; margin-left: 1px; }
+  .t .sel { background: var(--selezione); }
+  .t .sel.via { background: var(--velo-scelta); }
+  .t .tr { background: var(--trovato); }
+  .t .qui { background: var(--avviso); }
+  .mono { font: 400 13px/20px var(--font-codice); }
+  .blocco { display: inline-block; width: 8px; height: 16px; background: var(--accento); vertical-align: -3px; }
+  .blocco.via { background: transparent; box-shadow: inset 0 0 0 1px var(--inchiostro-3); }
+  .gett { padding: 0 6px; border-radius: 10px; background: var(--accento-velo); color: var(--accento-testo); }
+  .link { color: var(--accento-testo); text-decoration: underline; text-underline-offset: 3px; }
+  /* La scelta: due fogli finti con la stessa ricerca */
+  .scelta-due { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 8px; }
+  .fg { border-radius: 20px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea), 0 8px 22px rgba(13,27,46,.10); overflow: hidden; height: 300px; display: flex; flex-direction: column; }
+  .fg .testa { height: 40px; display: flex; align-items: center; gap: 5px; padding: 0 20px 0 10px; border-bottom: 1px solid var(--linea); }
+  .fg .testa i.c { width: 20px; height: 20px; border-radius: 50%; display: inline-block; }
+  .fg .cerca-t { margin: 0 auto; height: 30px; width: 230px; border-radius: 15px; background: var(--carta-viva); box-shadow: inset 0 0 0 2px var(--accento); display: flex; align-items: center; gap: 6px; padding: 0 12px; font-size: 13px; }
+  .fg .cerca-t .n { margin-left: auto; font-size: 11px; color: var(--inchiostro-3); }
+  .fg .nome { font-size: 13px; font-weight: 600; } .fg .nome span { font-weight: 400; color: var(--inchiostro-3); }
+  .fg .sost { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--carta-incavo); border-bottom: 1px solid var(--linea); font-size: 13px; color: var(--inchiostro-2); }
+  .fg .sost.giu { border-bottom: 0; border-top: 1px solid var(--linea); }
+  .fg .sost .campo { height: 28px; flex: 1; }
+  .fg .sost .pulsante { height: 28px; }
+  .fg .corpo { flex: 1; padding: 10px 16px; }
+  .fg .basso { height: 26px; display: flex; align-items: center; justify-content: flex-end; padding: 0 20px; font-size: 11px; color: var(--inchiostro-2); border-top: 1px solid var(--linea); }
+  .regole4 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 8px; }
+  .regole4 p { margin: 0; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .regole4 b { color: var(--inchiostro); }
+</style></head><body>
+<section class="tavola" id="editor">
+  <header class="tt"><span class="num">E</span><h2>Scrivere: come è oggi</h2><p>Cursore, selezione, Cerca e Sostituisci fotografati in Documenti, Testo, Terminale e Appunti contro la regola qui sotto, nuova: la bibbia finora non diceva come si scrive. Gli editor nati dai cuori (Testo, Documenti) sanno già scegliere il testo; il campo del sistema no. Le croci rosse diventano mattoni: un modo solo di scrivere, uguale in un campo e in un libro.</p></header>
+  <div class="audit">
+    <span class="h">Nel sistema vero</span><span class="h">Oggi</span><span class="h">La regola</span><span></span>
+
+    <div class="foto">
+      <div class="vera" style="--x:262;--y:198;--w:430;--h:72;--k:1"><div><img src="vere/giorno/desk_documenti_2560x1600.png"></div></div>
+      <div class="vera" style="--x:498;--y:128;--w:400;--h:50;--k:1"><div><img src="vere/giorno/appunti_2560x1600.png"></div></div>
+    </div>
+    <p><b>Cursore e selezione</b> (Documenti, Appunti): barra di luce di 2 punti alta quanto la riga, ferma; il testo scelto ha un velo di luce e resta d'inchiostro.</p>
+    <div class="hk"><span class="t">una parola in <span class="sel">grassetto</span><span class="car"></span>, una in corsivo</span><span class="t">senza fuoco: <span class="sel via">grassetto</span></span><span class="nota">Velo di luce sotto le parole; senza fuoco velo grigio. Il cursore non lampeggia: la carta è quieta (si può chiedere in Accessibilità).</span></div>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="vera" style="--x:520;--y:420;--w:280;--h:44;--k:1"><div><img src="vere/giorno/dischi_nuova_2560x1600.png"></div></div>
+    <p><b>Campo del sistema</b> (Cerca nel titolo, domande, Rinomina): non sceglie il testo. Niente Maiusc+frecce, doppio clic, Ctrl+A, copia, incolla, annulla.</p>
+    <div class="hk"><div class="campo attivo" style="width:240px"><span class="t" style="font-size:13px"><span class="sel">Dati</span>Film</span><span class="cursore-testo" style="margin-left:1px"></span></div><span class="nota">Ogni campo è un documento di una riga: stessi tasti, stessi gesti, stessa selezione.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto">
+      <div class="vera" style="--x:448;--y:106;--w:290;--h:36;--k:1"><div><img src="vere/giorno/desk_testo_kate_cerca_2560x1600.png"></div></div>
+      <div class="vera" style="--x:496;--y:36;--w:290;--h:36;--k:1"><div><img src="vere/giorno/desk_konsole_cerca_2560x1600.png"></div></div>
+    </div>
+    <p><b>Cerca</b> (Testo, Terminale): nel titolo, una sola, col conteggio a destra.</p>
+    <div class="hk"><div class="campo cerca attivo" style="width:280px"><i data-s="cerca"></i>verso<span class="cursore-testo" style="margin-left:1px"></span><span style="margin-left:auto" class="nota">1 di 2</span></div><span class="nota">Tavola 16. Il conteggio in nota: «1 di 2», «riga 1».</span></div>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="foto">
+      <div class="vera" style="--x:254;--y:146;--w:440;--h:62;--k:1"><div><img src="vere/giorno/desk_testo_kate_cerca_2560x1600.png"></div></div>
+      <div class="vera" style="--x:262;--y:226;--w:430;--h:122;--k:1"><div><img src="vere/giorno/desk_documenti_sostituisci_2560x1600.png"></div></div>
+    </div>
+    <p><b>Trovati</b> (Testo, Documenti): le altre occorrenze col velo d'ambra, ma quella dove sei è grigia, cioè si vede meno delle altre.</p>
+    <div class="hk"><span class="t">let <span class="qui">verso</span> = [5, 7, 5];</span><span class="t">for n in <span class="tr">verso</span>.iter()</span><span class="nota">Tutte col velo d'ambra; quella dove sei ambra piena. Invio va alla dopo, Esc torna al testo con quella scelta.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto">
+      <div class="vera" style="--x:134;--y:602;--w:300;--h:34;--k:1"><div><img src="vere/giorno/desk_documenti_sostituisci_2560x1600.png"></div></div>
+      <div class="vera" style="--x:836;--y:66;--w:210;--h:36;--k:1"><div><img src="vere/giorno/desk_documenti_sostituisci_2560x1600.png"></div></div>
+    </div>
+    <p><b>Sostituisci</b> (Documenti, Testo): la riga sta in fondo al foglio, lontana dalla Cerca; in Documenti, mentre scrivi il sostituto, la Cerca torna lente e non vedi più cosa cerchi.</p>
+    <div class="hk"><span class="nota">Sotto il titolo, dove File mette le sue scelte (è la scelta che ti chiedo qui sotto); finché sostituisci, la Cerca resta aperta.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:254;--y:146;--w:440;--h:124;--k:1"><div><img src="vere/giorno/desk_testo_kate_cerca_2560x1600.png"></div></div>
+    <p><b>Codice</b> (Testo): numeri di riga in inchiostro 3, quello della riga dove sei d'inchiostro; colonna incavata col filo; la riga dove sei col velo.</p>
+    <div class="hk"><span class="nota">Così. Cifre a larghezza fissa; i colori del codice sono i 16 del Terminale (§2.5).</span></div>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="vera" style="--x:646;--y:190;--w:290;--h:20;--k:1"><div><img src="vere/giorno/desk_konsole_2560x1600.png"></div></div>
+    <p><b>Terminale</b>: cursore a blocco d'inchiostro col fuoco, grigio senza.</p>
+    <div class="hk"><span class="mono">utente@haiku ~ % open Le<span class="blocco"></span></span><span class="mono">senza fuoco: open Le<span class="blocco via"></span></span><span class="nota">Il blocco resta (è la tradizione del Terminale), ma di luce come ogni cursore; senza fuoco solo il contorno.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto">
+      <div class="vera" style="--x:498;--y:262;--w:620;--h:50;--k:.7"><div><img src="vere/giorno/appunti_2560x1600.png"></div></div>
+      <div class="vera" style="--x:50;--y:150;--w:168;--h:32;--k:1"><div><img src="vere/giorno/appunti_2560x1600.png"></div></div>
+    </div>
+    <p><b>Appunti</b>: link di luce sottolineati e gettoni giusti; ma ha una Cerca sua nella barra laterale (Ctrl K) oltre alla lente.</p>
+    <div class="hk"><span class="t">Collega le idee: <span class="link">Progetto Alba</span>. Le <span class="gett">#idee</span> diventano etichette.</span><span class="nota">Link sottolineati dentro le frasi, gettoni a capsula; una Cerca sola, nel titolo.</span></div>
+    <span class="ko">✗</span>
+  </div>
+
+  <h3 class="sez" style="margin-top:56px">La regola: un modo solo di scrivere</h3>
+  <div class="regole4">
+    <p><b>Il cursore</b> è una barra di luce di 2 punti alta quanto la riga; nel Terminale un blocco di luce. Fermo: la carta è quieta. Senza fuoco il foglio non lo mostra (il Terminale lascia il contorno).</p>
+    <p><b>La selezione</b> è un velo di luce sotto le parole, che restano d'inchiostro; righe intere senza buchi, angoli dritti. Senza fuoco il velo è grigio. Uguale in un campo, in un documento, nel Terminale e nelle pagine web.</p>
+    <p><b>Gesti</b>: un clic mette il cursore, due la parola, tre la riga (il paragrafo nei documenti); con Maiusc il clic allunga la scelta; trascinare la scelta la sposta, con Ctrl la copia.</p>
+    <p><b>Tasti</b>: frecce, Ctrl+frecce a parole, Inizio e Fine, con Maiusc scelgono; Ctrl+A tutto; Ctrl+C, X, V; Ctrl+Z annulla, Maiusc+Ctrl+Z rifà; Super+V il vassoio. Uguali in ogni campo.</p>
+    <p><b>Cerca</b> sta nel titolo: tutte le occorrenze col velo d'ambra, quella dove sei ambra piena; Invio va alla dopo, Maiusc+Invio alla prima, Esc torna al testo con l'occorrenza scelta.</p>
+    <p><b>L'ortografia</b>, quando un'app la controllerà: un'ondina corallo sotto la parola, mai un fondo; il tasto destro propone le parole giuste.</p>
+  </div>
+
+  <h3 class="sez" style="margin-top:48px">La scelta che ti chiedo: dove va la riga Sostituisci</h3>
+  <div class="scelta-due">
+    <figure style="margin:0">
+      <h4 class="sez">Sotto il titolo, accanto alla Cerca</h4>
+      <div class="fg hk">
+        <div class="testa"><i class="c" style="background:var(--comando-chiudi)"></i><i class="c" style="background:var(--comando-riduci)"></i><i class="c" style="background:var(--comando-ingrandisci)"></i><div class="cerca-t"><i data-s="cerca"></i>verso<span class="n">1 di 2</span></div><span class="nome">main.rs <span>· Testo</span></span></div>
+        <div class="sost">Sostituisci con<div class="campo"><span class="vuoto">strofa</span></div><span class="pulsante">Sostituisci</span><span class="pulsante">Tutti</span></div>
+        <div class="corpo"><div class="t mono">fn main() {<br>&nbsp;&nbsp;let <span class="qui">verso</span> = [5, 7, 5];<br>&nbsp;&nbsp;for n in <span class="tr">verso</span>.iter() {<br>&nbsp;&nbsp;&nbsp;&nbsp;println!("{n}");<br>&nbsp;&nbsp;}<br>}</div></div>
+        <div class="basso">Riga 2, colonna 9 · Rust</div>
+      </div>
+      <p class="regola" style="margin-top:12px">Gli occhi restano dove hai scritto cosa cerchi; è lo stesso posto delle scelte di Cerca in File. La riga scende in 200 ms e sposta il testo.</p>
+    </figure>
+    <figure style="margin:0">
+      <h4 class="sez">In fondo al foglio, come oggi</h4>
+      <div class="fg hk">
+        <div class="testa"><i class="c" style="background:var(--comando-chiudi)"></i><i class="c" style="background:var(--comando-riduci)"></i><i class="c" style="background:var(--comando-ingrandisci)"></i><div class="cerca-t"><i data-s="cerca"></i>verso<span class="n">1 di 2</span></div><span class="nome">main.rs <span>· Testo</span></span></div>
+        <div class="corpo"><div class="t mono">fn main() {<br>&nbsp;&nbsp;let <span class="qui">verso</span> = [5, 7, 5];<br>&nbsp;&nbsp;for n in <span class="tr">verso</span>.iter() {<br>&nbsp;&nbsp;&nbsp;&nbsp;println!("{n}");<br>&nbsp;&nbsp;}<br>}</div></div>
+        <div class="sost giu">Sostituisci con<div class="campo"><span class="vuoto">strofa</span></div><span class="pulsante">Sostituisci</span><span class="pulsante">Tutti</span></div>
+        <div class="basso">Riga 2, colonna 9 · Rust</div>
+      </div>
+      <p class="regola" style="margin-top:12px">Come Kate e LibreOffice: non copre l'inizio del testo, ma sta lontana dalla Cerca e gli occhi vanno su e giù.</p>
+    </figure>
+  </div>
+</section>
+<script src="../manuale/icone.js"></script>
+<script>
+document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s" width="16" height="16"'));
+Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
+  e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
+</script>
+</body></html>

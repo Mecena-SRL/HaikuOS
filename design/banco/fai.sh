@@ -14,8 +14,8 @@ HAIKU_HOUR=12 $p 2560 1600 $v/giorno fascicolo 2>/dev/null
 # I menu (tasto destro, isola dell'app) per la tavola dei testi e la tavola 15.
 HAIKU_HOUR=12 $p 2560 1600 $v/giorno menu 2>/dev/null
 HAIKU_HOUR=12 $p 2560 1600 $v/giorno menu_isola 2>/dev/null
-# I controlli (tasti, campi, selettori) per la tavola dei controlli.
-for s in settings impostazioni_pagine proprieta dischi_nuova password installa calcolatrice; do HAIKU_HOUR=12 $p 2560 1600 $v/giorno $s 2>/dev/null; done
+# I controlli (tasti, campi, selettori) e la scrittura (cursore, selezione, Cerca) per le loro tavole.
+for s in settings impostazioni_pagine proprieta dischi_nuova password installa calcolatrice kate documenti appunti konsole; do HAIKU_HOUR=12 $p 2560 1600 $v/giorno $s 2>/dev/null; done
 HAIKU_HOUR=22 $p 2560 1600 $v/sera banco 2>/dev/null
 HAIKU_HOUR=12 HAIKU_TOUCH=1 HAIKU_SCALE=2 $p 768 1560 $v/telefono banco 2>/dev/null
 # Moviola c'è solo nella vecchia scrivania creativa (si legge soltanto, non si tocca).
@@ -27,3 +27,5 @@ PAGINA=design/banco/banco.html OUT="${1:-/tmp/banco}" node design/manuale/foto.j
 PAGINA=design/banco/testi.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
 # Tasti, campi e selettori del sistema vero contro le tavole 13 e 14 (famiglia 3, i controlli).
 PAGINA=design/banco/controlli.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
+# Cursore, selezione, Cerca e Sostituisci del sistema vero contro la regola (famiglia 4, scrivere).
+PAGINA=design/banco/editor.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2

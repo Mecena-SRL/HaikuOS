@@ -4,19 +4,8 @@
      selettori del sistema vero contro le tavole 13 e 14 della bibbia. Foto da design/banco/fai.sh; si fotografa con
      PAGINA=design/banco/controlli.html node design/manuale/foto.js 2 -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
-<link rel="stylesheet" href="../manuale/componenti.css">
+<link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="audit.css">
 <style>
-  .audit { display: grid; grid-template-columns: 440px 300px 1fr 24px; gap: 18px 28px; align-items: center; }
-  .audit .h { font: 700 11px/16px var(--font-testo); letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); }
-  .audit p { margin: 0; font-size: 14px; line-height: 20px; color: var(--inchiostro-2); }
-  .audit p b { color: var(--inchiostro); }
-  .audit hr { grid-column: 1 / -1; border: 0; border-top: 1px solid var(--linea); margin: 0; }
-  .audit .foto { display: flex; flex-direction: column; gap: 8px; }
-  .audit .hk { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-  .audit .hk .fila { display: flex; gap: 8px; align-items: center; }
-  .audit .hk .nota { font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
-  .ok, .ko { font: 700 18px/1 var(--font-testo); }
-  .ok { color: var(--bene-testo); } .ko { color: var(--sigillo-testo); }
   .tendina { justify-content: space-between; width: 240px; }
   .tendina svg.s { color: var(--inchiostro-3); }
   .op { background: var(--carta-incavo); border-color: transparent; }
@@ -124,10 +113,10 @@
     <span class="ko">✗</span>
   </div>
 
-  <h3 class="sez" style="margin-top:56px">La scelta che ti chiedo: interruttori, cursori, segmenti</h3>
+  <h3 class="sez" style="margin-top:56px">Interruttori, cursori, segmenti: piatti (scelta di Ivan, 21/12/2026)</h3>
   <div class="scelta-due">
     <div class="hk">
-      <h4 class="sez">Piatti, come la bibbia</h4>
+      <h4 class="sez">Piatti, come la bibbia: scelti</h4>
       <div class="scelta-riga"><span>Wi-Fi</span><span class="interruttore si"></span></div>
       <div class="scelta-riga"><span>Bluetooth</span><span class="interruttore"></span></div>
       <div class="scelta-riga"><i data-s="sole"></i><div class="cursore"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div>
@@ -135,7 +124,7 @@
       <p class="regola" style="margin-top:14px">La luce dice «scelto», come nella riga scelta e nel menu. Niente ombre sui controlli: le ombre restano ai tre livelli (foglio, menu, biglietto).</p>
     </div>
     <div class="hk">
-      <h4 class="sez">In rilievo, come oggi</h4>
+      <h4 class="sez">In rilievo, come prima: scartati</h4>
       <div class="scelta-riga"><span>Wi-Fi</span><span class="ril-int si"></span></div>
       <div class="scelta-riga"><span>Bluetooth</span><span class="ril-int"></span></div>
       <div class="scelta-riga"><i data-s="sole"></i><div class="ril-cur"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div>
