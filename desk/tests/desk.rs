@@ -782,8 +782,8 @@ fn preview_like_okular() {
     // Il PDF scritto dal sistema torna a pagine, coi titoli numerati.
     assert_eq!(doc(&mut d).pages, 3);
     assert!(doc(&mut d).lines.iter().any(|l| l.0 == "1. Benvenuto" && l.1 == 1));
-    // F7 pannello, Ctrl+B segnalibro; → pagina successiva.
-    d.key(Key::F(7), Mods::NONE);
+    // F9 pannello (la barra laterale), Ctrl+B segnalibro; → pagina successiva.
+    d.key(Key::F(9), Mods::NONE);
     d.key(Key::Char('b'), ctrl);
     assert_eq!((doc(&mut d).side, doc(&mut d).marks.clone()), (Some(0), vec![0]));
     d.key(Key::Right, Mods::NONE);

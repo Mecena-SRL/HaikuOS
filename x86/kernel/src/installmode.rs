@@ -52,6 +52,7 @@ impl Installer {
                     let i = self.w.lay.unwrap_or(0);
                     self.act(Act::Layout(if key == Some(Key::Up) { (i + n - 1) % n } else { (i + 1) % n }));
                 }
+                (_, Some(Key::Left | Key::Right)) if self.w.step == Step::Confirm => self.act(Act::Take(if key == Some(Key::Left) { -1 } else { 1 })),
                 _ => {}
             },
             Input::Mouse { dx, dy, left } => {
@@ -81,7 +82,7 @@ impl Installer {
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
             Some(Cmd::Reboot) => crate::acpi::reboot(),
-            Some(Cmd::Install(i, mode, user)) => {
+            Some(Cmd::Install(i, mode, user, take)) => {
                 self.paint(f);
                 let tar = mem::inst_module().unwrap_or(&[]);
                 let dev = self.w.disks[i].dev.clone();
@@ -90,7 +91,7 @@ impl Installer {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &user, &mut step);
+                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &user, take, &mut step);
                 console::puts(match &r {
                     Ok(()) => "[ok] installazione: fatto\n",
                     Err(_) => "[ERRORE] installazione non riuscita\n",

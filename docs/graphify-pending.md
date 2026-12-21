@@ -262,3 +262,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12 Foto: nel kernel si apre quella isolata (`make_app`: `Iso::with_file(10, file)`); il mese sopra la prima riga visibile.
 - 21/12 Musica isolata `apps/musica` (prog 11, `iso::MUSICA`): `File` op 14 (`cx.media`), comando 11 fotogramma (`kit::Cmds::frame`), library which 2 + Movies, prova `test-musica.sh`; Foto e Musica fuori dal titolo per file.
 - Anteprima isolata (prog 12, apps/anteprima, File op 15-16, App::is_iso): immagini fuori dal kernel, documenti ancora interni.
+- 2026-12-21 Isole anche in Impostazioni (`Settings::lato`, rotella), Server (`draw_side`, tessere tonde concentriche), Caratteri e Anteprima (F9 al posto di F7): tolto `App::sidebar` e la colonna di sistema in `Desk::paint_window`.

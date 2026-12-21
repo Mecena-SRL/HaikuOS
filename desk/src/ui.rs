@@ -113,12 +113,14 @@ pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
 
 /// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.
 pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color {
+    // Righe alte (due righe di testo): lo stesso angolo di una riga sola.
+    let k = r.h.min(th.row_h + 2) / 2;
     if sel {
-        p.rrect(r, r.h / 2, th.accent);
+        p.rrect(r, k, th.accent);
         return th.on(th.accent);
     }
     if hot {
-        p.rrect(r, r.h / 2, fade(th.accent, 28));
+        p.rrect(r, k, fade(th.accent, 28));
     }
     th.text
 }

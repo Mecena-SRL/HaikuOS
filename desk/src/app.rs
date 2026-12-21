@@ -553,10 +553,6 @@ pub trait App {
     fn min_size(&self) -> (i32, i32) {
         (320, 220)
     }
-    /// Larghezza della barra laterale a tutta altezza (0 = nessuna).
-    fn sidebar(&self) -> i32 {
-        0
-    }
     /// L'app disegna la propria barra degli strumenti nella barra del titolo.
     fn has_toolbar(&self) -> bool {
         false
