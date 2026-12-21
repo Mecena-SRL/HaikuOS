@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · Costruttore del Gestionale</title>
+<!-- Tavole di docs/costruttore.md. Fotografare: PAGINA=design/screens/costruttore/costruttore.html OUT=design/screens/costruttore node design/manuale/foto.js 1 -->
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-titoli);background:#d9d6d0}
+.tavola{padding:36px 44px 44px;width:1440px;background:var(--carta);color:var(--inchiostro)}
+h2{font:650 22px/28px var(--font-titoli);margin:0 0 4px;letter-spacing:-.01em}
+p.n{margin:0 0 22px;color:var(--inchiostro-2);font-size:14px;line-height:20px;max-width:1000px}
+.fila{display:flex;gap:28px;align-items:flex-start;justify-content:center}
+.fin{color:var(--inchiostro);background:var(--carta);border-radius:14px;box-shadow:var(--alone-foglio),0 0 0 1px var(--linea);overflow:hidden;font-size:13px;display:flex;flex-direction:column}
+.int{height:44px;display:flex;align-items:center;gap:10px;padding:0 16px;font-weight:650;background:var(--carta-incavo);flex:none}
+.int .x{margin-left:auto;width:22px;height:22px;border-radius:11px;display:grid;place-items:center;background:var(--sigillo);font-size:12px;color:#fff}
+.sw{display:flex;gap:2px;margin-left:22px;background:var(--velo);border-radius:9px;padding:2px;font-weight:500;font-size:12px}
+.sw span{padding:4px 12px;border-radius:7px;color:var(--inchiostro-2)}.sw .on{background:var(--carta-viva);color:var(--inchiostro);font-weight:650;box-shadow:0 0 0 1px var(--linea)}
+.corpo{display:flex;flex:1;min-height:0}
+.col{padding:16px 18px;display:flex;flex-direction:column;gap:10px}
+h5{margin:0;font-size:10.5px;letter-spacing:.08em;color:var(--accento-testo);font-weight:700}
+.dire{border-radius:16px;background:var(--carta-viva);box-shadow:0 0 0 2px var(--accento),var(--bagliore);padding:14px 16px;font:400 17px/26px var(--font-titoli)}
+.dire .cur{display:inline-block;width:2px;height:20px;background:var(--accento);vertical-align:-4px}
+.dire small{display:flex;gap:8px;margin-top:8px;font-size:12px;color:var(--inchiostro-3);align-items:center}
+.btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 14px;border-radius:15px;background:var(--accento);color:var(--su-accento);font-weight:650;font-size:13px}
+.btn.q{background:var(--velo);color:var(--inchiostro)}
+.blk{border-radius:12px;background:var(--carta-viva);box-shadow:0 0 0 1px var(--linea),0 1px 2px #0001;padding:10px 12px;display:flex;flex-direction:column;gap:7px;position:relative}
+.blk .t{display:flex;align-items:center;gap:8px;font-weight:650}
+.blk .t i{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-style:normal;font-size:11px;color:#fff;flex:none}
+.blk .t em{margin-left:auto;font-style:normal;font-weight:500;font-size:11px;color:var(--inchiostro-3)}
+.ok{width:18px;height:18px;border-radius:9px;background:var(--bene);color:#fff;display:grid;place-items:center;font-size:11px;margin-left:auto}
+.no{width:18px;height:18px;border-radius:9px;background:var(--sigillo);color:#fff;display:grid;place-items:center;font-size:11px}
+.chip{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 9px;border-radius:11px;font-size:12px;font-weight:600;background:var(--velo);white-space:nowrap}
+.chip.c{background:var(--accento-velo);color:var(--accento-testo)}
+.chip.m{background:color-mix(in srgb,var(--accento-mare) 14%,transparent);color:var(--accento-mare)}
+.chip.a{background:color-mix(in srgb,var(--accento-ambra) 16%,transparent);color:var(--accento-ambra)}
+.chip.v{background:color-mix(in srgb,var(--accento-viola) 14%,transparent);color:var(--accento-viola)}
+.chip.r{background:color-mix(in srgb,var(--accento-rosa) 14%,transparent);color:var(--accento-rosa)}
+.fr{font-size:13.5px;line-height:28px;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.fr b{font-weight:500;color:var(--inchiostro-2)}
+.bg{background:var(--accento);} .bm{background:var(--accento-mare)} .ba{background:var(--accento-ambra)} .bv{background:var(--accento-viola)} .br{background:var(--accento-rosa)}
+.cass{width:190px;background:var(--carta-incavo);padding:14px 12px;display:flex;flex-direction:column;gap:6px;flex:none}
+.cass .p{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:10px;background:var(--carta-viva);box-shadow:0 0 0 1px var(--linea);font-weight:600;font-size:12.5px}
+.cass .p i{width:20px;height:20px;border-radius:6px;display:grid;place-items:center;font-style:normal;font-size:11px;color:#fff}
+.cass small{color:var(--inchiostro-3);font-weight:400;display:block;font-size:11px}
+.tela{flex:1;background:var(--carta-viva);padding:16px 18px;display:flex;flex-direction:column;gap:10px;position:relative}
+.ghost{position:absolute;transform:rotate(-2deg);box-shadow:var(--alone-menu),0 0 0 2px var(--accento)}
+.slot{height:38px;border-radius:10px;box-shadow:inset 0 0 0 2px var(--accento);background:var(--accento-velo);display:flex;align-items:center;padding:0 12px;color:var(--accento-testo);font-weight:600;font-size:12px}
+.pre{width:500px;overflow:hidden;background:var(--carta-incavo);padding:14px 16px;display:flex;flex-direction:column;gap:10px;flex:none}
+table{border-collapse:collapse;width:100%;font-size:12.5px;background:var(--carta-viva);border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px var(--linea)}
+th{font-weight:600;color:var(--inchiostro-3);font-size:11px;text-align:left;padding:7px 10px;border-bottom:1px solid var(--linea)}
+td{padding:7px 10px;border-bottom:1px solid var(--linea)}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.k{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.k div{border-radius:12px;padding:10px 12px;background:var(--carta-viva);box-shadow:0 0 0 1px var(--linea)}
+.k big{display:block;font:200 28px/30px var(--font-titoli);letter-spacing:-.03em}.k small{color:var(--inchiostro-3);font-size:11px}
+.bar{height:10px;border-radius:5px;background:var(--accento);margin:3px 0}
+.riga{height:28px;flex:none;border-top:1px solid var(--linea);display:flex;gap:18px;align-items:center;padding:0 16px;font-size:11px;color:var(--inchiostro-3)}
+kbd{font:10px var(--font-titoli);border:1px solid var(--linea-forte);border-radius:4px;padding:0 4px;margin-right:4px}
+.tel{width:360px;height:700px;border-radius:30px}
+.cmp td,.cmp th{padding:8px 12px;font-size:12.5px}.cmp td:first-child{font-weight:650}
+</style>
+</head>
+<body>
+<script>
+const P=(c,l)=>`<span class="chip ${c}">${l}</span>`;
+const B=(k,ic,t,body,ok=1)=>`<div class="blk"><div class="t"><i class="${k}">${ic}</i>${t}${ok?'<span class="ok">✓</span>':''}</div>${body}</div>`;
+const lato=(on)=>``;
+const tab=(on)=>`<span class="sw"><span class="${on==0?'on':''}">▦ Dati</span><span class="${on==1?'on':''}">✦ Costruisci</span><span class="${on==2?'on':''}">▶ Prova</span></span>`;
+const fatt=`<table><tr><th>Numero</th><th>Cliente</th><th>Scad.</th><th class="n">Totale</th></tr>
+<tr><td>2026/41</td><td>Rossi Srl</td><td>28 dic</td><td class="n">1.464,00</td></tr>
+<tr><td>2026/38</td><td>Bianchi</td><td>12 dic</td><td class="n">610,00</td></tr>
+<tr><td>2026/44</td><td>Verdi &amp; C.</td><td>15 gen</td><td class="n">2.806,00</td><td></td></tr></table>`;
+const proposta=`<div class="fin" style="width:1300px;height:790px"><div class="int">Gestionale · Studio Mazzone${tab(1)}<span class="x">×</span></div>
+<div class="corpo"><div class="col" style="width:560px;border-right:1px solid var(--linea)">
+<h5>DI' COSA HAI BISOGNO</h5>
+<div class="dire">Un registro clienti con le fatture e le scadenze. Se una fattura sta per scadere, avvisami.<span class="cur"></span><small>Parla o scrivi come vuoi · <b style="color:var(--accento-testo)">🎙</b> detta · <b style="color:var(--accento-testo)">＋</b> un file di esempio (CSV, Excel)</small></div>
+<div style="display:flex;gap:8px"><span class="btn">✦ Proponi</span><span class="btn q">Parto da un modello ▾</span></div>
+<h5 style="margin-top:14px">HO CAPITO COSÌ</h5>
+<div class="fr" style="font-size:14px;line-height:24px;color:var(--inchiostro-2)">Hai <b style="color:var(--inchiostro)">clienti</b> che ricevono <b style="color:var(--inchiostro)">fatture</b>; ogni fattura ha una <b style="color:var(--inchiostro)">scadenza</b> e un <b style="color:var(--inchiostro)">totale con IVA</b>. Vuoi vedere cosa resta da incassare e ricevere un <b style="color:var(--inchiostro)">avviso</b> sette giorni prima.</div>
+<p style="margin:0;font-size:12px;color:var(--inchiostro-3);line-height:18px">Niente parte da sola: ogni pezzo a destra è una proposta. Togli con × quello che non vuoi, trascina per cambiare, o dillo a parole: «aggiungi il campo Note ai clienti».</p></div>
+<div class="col" style="flex:1;background:var(--carta-incavo)"><h5>LA PROPOSTA · 5 PEZZI</h5>
+${B('bg','▦','Tabella Clienti',`<div class="fr">${P('','Nome')}${P('','Email')}${P('','Telefono')}${P('','Partita IVA')}${P('c','＋ Città · scelta')}</div>`)}
+${B('bg','▦','Tabella Fatture',`<div class="fr">${P('','Numero')}${P('m','Cliente → Clienti')}${P('','Data')}${P('','Imponibile')}${P('v','IVA = Imponibile × 22%')}${P('v','Totale')}${P('','Scadenza')}${P('','Pagata ☐')}</div>`)}
+${B('bm','◫','Vista «Da incassare»',`<div class="fr"><b>Fatture dove</b>${P('','Pagata')}<b>è</b>${P('','no')}<b>ordinate per</b>${P('','Scadenza')}<b>e somma</b>${P('','Totale')}</div>`)}
+${B('ba','▤','Schermata «Cruscotto»',`<div class="fr"><b>Tre numeri:</b>${P('a','Da incassare')}${P('a','Scadute')}${P('a','Incassato nel mese')}<b>+ un grafico per cliente</b></div>`)}
+${B('br','⚡','Regola «Avvisami»',`<div class="fr"><b>Quando</b>${P('','una Fattura')}<b>scade fra</b>${P('','7 giorni')}<b>e non è pagata → avvisa</b>${P('','me')}</div>`)}
+<div style="display:flex;gap:8px;margin-top:auto;align-items:center"><span class="btn">Costruisci tutto</span><span class="btn q">Scegli i pezzi</span><small style="margin-left:auto;color:var(--inchiostro-3);font-size:11px">Si scrive in Documenti/Studio.hbase · annulla con Ctrl+Z</small></div></div></div>
+<div class="riga"><span><kbd>Invio</kbd>proponi</span><span><kbd>Tab</kbd>pezzo dopo</span><span><kbd>Canc</kbd>toglie il pezzo</span><span><kbd>Ctrl</kbd><kbd>Z</kbd>annulla</span></div></div>`;
+const ritocca=`<div class="fin" style="width:1300px;height:790px"><div class="int">Gestionale · Studio Mazzone${tab(1)}<span class="x">×</span></div>
+<div class="corpo"><div class="cass"><h5>CASSETTA</h5>
+<div class="p"><i class="bg">▦</i><span>Tabella<small>cose con campi</small></span></div>
+<div class="p"><i class="bg">＋</i><span>Campo<small>testo, numero, data…</small></span></div>
+<div class="p"><i class="bm">◫</i><span>Vista<small>filtra, ordina, somma</small></span></div>
+<div class="p"><i class="ba">▤</i><span>Schermata<small>cruscotto, scheda</small></span></div>
+<div class="p"><i class="br">⚡</i><span>Regola<small>quando… allora…</small></span></div>
+<div class="p"><i class="bv">⎙</i><span>Rapporto<small>PDF, CSV, mail</small></span></div>
+<small style="margin-top:auto;color:var(--inchiostro-3);font-size:11px;line-height:16px">Trascina sul foglio. Oppure scrivi in alto: «aggiungi».</small></div>
+<div class="tela"><div class="dire" style="font-size:14px;line-height:20px;padding:9px 14px;box-shadow:0 0 0 1px var(--linea-forte)">Aggiungi alle fatture un campo che dica quanti giorni di ritardo ha<span class="cur" style="height:15px;vertical-align:-3px"></span></div>
+<h5 style="margin-top:6px">SCHERMATA «CRUSCOTTO»</h5>
+<div class="blk" style="box-shadow:0 0 0 2px var(--accento)"><div class="t"><i class="ba">▤</i>Riga di numeri<em>⠿ trascina · × togli</em></div>
+<div class="fr"><b>Mostra la somma di</b>${P('c','Totale')}<b>delle fatture dove</b>${P('c','Pagata')}${P('c','è')}${P('c','no')}<b>chiamala</b>${P('c','Da incassare')}</div></div>
+<div class="slot">↓ lascia qui «Scadute»</div>
+<div class="blk"><div class="t"><i class="bm">◫</i>Grafico<em>⠿</em></div><div class="fr"><b>Una barra per</b>${P('','Cliente')}<b>lunga come la somma di</b>${P('','Totale')}</div></div>
+<div class="blk"><div class="t"><i class="bg">▦</i>Elenco fatture<em>⠿</em></div><div class="fr"><b>Vista</b>${P('','Da incassare')}<b>con i campi</b>${P('','Numero')}${P('','Cliente')}${P('','Scadenza')}${P('','Totale')}<b>un clic apre la scheda</b></div></div>
+<div class="blk ghost" style="left:300px;top:310px;width:300px"><div class="t"><i class="ba">▤</i>Scadute</div><div class="fr"><b>somma di</b>${P('','Totale')}<b>se</b>${P('','Scadenza')}<b>è prima di oggi</b></div></div></div>
+<div class="pre"><h5>COSÌ VIENE · ANTEPRIMA VIVA</h5>
+<div class="k"><div><small>Da incassare</small><big>4.880</big></div><div><small>Scadute</small><big style="color:var(--sigillo-testo)">610</big></div></div>
+<div class="blk"><small style="color:var(--inchiostro-3)">PER CLIENTE</small><div style="font-size:12px"><div>Verdi &amp; C. <div class="bar" style="width:100%"></div></div><div>Rossi Srl <div class="bar" style="width:52%"></div></div><div>Bianchi <div class="bar" style="width:22%"></div></div></div></div>
+${fatt}
+<small style="color:var(--inchiostro-3);font-size:11px">Sono i dati veri: cambiare un pezzo cambia subito l'anteprima. Nulla si salva finché non premi Fatto.</small></div></div>
+<div class="riga"><span><kbd>↑↓</kbd>scegli il pezzo</span><span><kbd>Spazio</kbd>solleva</span><span><kbd>↑↓</kbd>sposta</span><span><kbd>Invio</kbd>posa</span><span><kbd>Esc</kbd>annulla</span></div></div>`;
+const regole=`<div class="fin" style="width:700px;height:640px"><div class="int">Regole · Studio Mazzone<span class="x">×</span></div><div class="col" style="flex:1;background:var(--carta-incavo)">
+${B('br','⚡','Avvisami prima della scadenza',`<div class="fr"><b>Quando</b>${P('c','una Fattura')}<b>scade fra</b>${P('c','7 giorni')}<b>e</b>${P('c','Pagata è no')}</div><div class="fr"><b>allora</b>${P('c','avvisa me')}<b>con</b>${P('c','«Fattura {Numero} di {Cliente} scade il {Scadenza}»')}</div>`,0)}
+${B('br','⚡','Segna come scaduta',`<div class="fr"><b>Ogni giorno alle</b>${P('c','8:00')}<b>se</b>${P('c','Scadenza è prima di oggi')}<b>e</b>${P('c','Pagata è no')}</div><div class="fr"><b>allora cambia</b>${P('c','Stato')}<b>in</b>${P('c','Scaduta')}<b>e scrivi a</b>${P('c','Contabilità')}</div>`,0)}
+${B('br','⚡','Grazie dopo il pagamento',`<div class="fr"><b>Quando</b>${P('c','Pagata')}<b>diventa</b>${P('c','sì')}<b>allora prepara una mail a</b>${P('c','{Cliente}')}</div>`,0)}
+<div class="blk" style="background:var(--accento-velo);box-shadow:0 0 0 1px var(--accento)"><div class="t">▶ Prova prima di accendere</div><div style="font-size:12.5px;line-height:19px;color:var(--inchiostro-2)">Con i dati di oggi «Avvisami» scatterebbe <b>1 volta</b> (fattura 2026/41, Rossi Srl) e «Segna come scaduta» <b>1 volta</b> (2026/38, Bianchi). Nessuna mail parte senza un tuo ok.</div></div>
+<p style="margin:0;font-size:11.5px;color:var(--inchiostro-3);line-height:17px">Le regole sono frasi, non codice: un elenco chiuso di «quando» e di «allora». Girano solo con i permessi che dai tu (Contatti, Posta, Avvisi) e lasciano un diario: cosa, quando, su quale riga.</p></div></div>`;
+const tel=(t)=>`<div class="fin tel" data-theme="${t}"><div class="int" style="height:40px">${t=='notte'?'Cruscotto':'Studio Mazzone'}<span class="x">×</span></div><div class="col" style="flex:1;gap:9px;padding:12px 14px;overflow:hidden"><div class="k"><div><small>Da incassare</small><big>4.880</big></div><div><small>Scadute</small><big style="color:var(--sigillo-testo)">610</big></div></div>
+<h5>DA INCASSARE</h5>
+${[['2026/38 · Bianchi','scaduta','r','610,00'],['2026/41 · Rossi Srl','fra 7 giorni','a','1.464,00'],['2026/44 · Verdi &amp; C.','15 gen','','2.806,00']].map(r=>`<div class="blk" style="flex-direction:row;align-items:center"><div style="flex:1"><b>${r[0]}</b><div style="margin-top:3px">${P(r[2],r[1])}</div></div><b style="font-variant-numeric:tabular-nums">${r[3]}</b></div>`).join('')}
+<div style="margin-top:auto;display:flex;gap:8px"><span class="btn">＋ Fattura</span><span class="btn q">✦ Chiedi</span></div></div>
+<div class="riga" style="justify-content:space-around"><span>⌂ Cruscotto</span><span>▦ Dati</span><span>⚡ Regole</span></div></div>`;
+const tasti=`<div class="fin" style="width:240px;height:320px;border-radius:4px;font-size:11px"><div class="int" style="height:26px;font-size:11px;padding:0 8px">Cruscotto</div><div style="padding:8px;display:flex;flex-direction:column;gap:5px;flex:1"><div style="font:200 24px/24px var(--font-titoli)">4.880 <small style="font:11px var(--font-titoli);color:var(--inchiostro-3)">da incassare</small></div>
+<div class="blk" style="padding:5px 7px;box-shadow:0 0 0 2px var(--accento)"><b>▸ 2026/38 · Bianchi</b><small>scaduta · 610,00</small></div><div class="blk" style="padding:5px 7px"><b>2026/41 · Rossi Srl</b><small>fra 7 giorni</small></div><div class="blk" style="padding:5px 7px"><b>2026/44 · Verdi</b><small>15 gen</small></div></div>
+<div class="riga" style="height:22px;font-size:10px;padding:0 8px;justify-content:space-between"><span>◀▶ pezzi</span><span>● apri</span><span>↩ indietro</span></div></div>`;
+const tav=(id,t,h,n,c)=>document.write(`<section class="tavola" id="${id}" data-theme="${t}"><h2>${h}</h2><p class="n">${n}</p><div class="fila">${c}</div></section>`);
+tav('scrivi','giorno','1 · Scrivi cosa ti serve, il sistema propone','Dentro il Gestionale, accanto a Dati, una linguetta «Costruisci». Una frase (scritta o detta) diventa cinque pezzi: tabelle, vista, schermata, regola. Nessuno è già fatto: ogni pezzo ha il suo ✓ o ×, e si può chiedere altro a parole.',proposta);
+tav('ritocca','giorno','2 · Ritocca trascinando: la frase si legge, ogni parola si cambia','Ogni pezzo è una frase con pastiglie: toccare una pastiglia la cambia (campo, confronto, valore). Si trascina dalla Cassetta o fra i pezzi. A destra l\'anteprima con i dati veri. Da tastiera: Spazio solleva, frecce spostano, Invio posa.',ritocca);
+tav('regole','giorno','3 · Regole: «quando… allora…» con prova','Le automazioni sono frasi con un elenco chiuso di «quando» e di «allora». Prima di accendere una regola il sistema dice quante volte sarebbe scattata con i dati di oggi.',regole);
+tav('forme','giorno','4 · Dal telefono al tasto, di giorno e di sera','Lo stesso piano si usa su ogni forma. Sul telefono Cruscotto, Dati e Regole in fondo; sui tasti (240×320) frecce, ● apri, ↩ indietro, come nel resto del sistema. Costruire si fa meglio da tablet e scrivania, ma si ritocca ovunque.',`${tel('giorno')}${tel('notte')}${tasti}`);
+document.documentElement.dataset.pronto='1';
+</script>
+</body></html>
