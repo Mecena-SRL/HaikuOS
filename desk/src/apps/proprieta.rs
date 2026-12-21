@@ -177,18 +177,10 @@ impl App for Proprieta {
             format!("{} · {}", tr(n.type_name()), human_size(if n.is_dir() { cx.fs.size(f) } else { n.size }))
         };
         p.text_fit(tx, nr.b() + 4, th.fs_small, &sub, if self.errore.is_empty() { th.text2 } else { th.seal }, r.r() - pad - tx, Weight::Regular);
-        // Le schede, come il controllo segmentato del sistema ma a parole.
         let sw = (r.w - 2 * pad).min(260);
         let sr = Rect::new(r.x + (r.w - sw) / 2, ir.b() + if basso { 8 } else { 16 }, sw, th.row_h);
-        p.rrect(sr, 7, th.sel_soft);
-        for (i, t) in ["Generale", "Dettagli"].into_iter().enumerate() {
-            let c = ui::seg_rect(sr, 2, i);
-            if i == self.scheda {
-                p.shadow(c.inset(2), 5, 3, 1, rgba(0, 40));
-                p.rrect(c.inset(2), 5, th.control);
-            }
-            p.text_center(c, th.fs_small, t, th.text, if i == self.scheda { Weight::Medium } else { Weight::Regular });
-            self.hits.area(c, SCHEDA + i as u16);
+        for (i, z) in ui::segmenti(p, sr, &["Generale", "Dettagli"], self.scheda, cx.mouse, &th).into_iter().enumerate() {
+            self.hits.area(z, SCHEDA + i as u16);
         }
         let mut y = sr.b() + if basso { 4 } else { 12 };
         let (lx, vr) = (r.x + (r.w * 30 / 100).clamp(90, 130), r.r() - pad);

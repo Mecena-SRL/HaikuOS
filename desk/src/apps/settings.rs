@@ -618,17 +618,11 @@ impl Settings {
     }
 
     fn choice(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, opts: &[(&str, u16, bool)]) {
-        let th = *cx.th;
-        let seg = Rect::new(r.x, r.y + (r.h - 26) / 2, r.w, 26);
-        p.rrect(seg, 6, th.sel_soft);
-        for (i, &(label, id, on)) in opts.iter().enumerate() {
-            let sr = ui::seg_rect(seg, opts.len(), i);
-            if on {
-                p.rrect(sr.inset(2), 5, th.window);
-                p.stroke(sr.inset(2), 5, 1, th.sep);
-            }
-            p.text_center(sr, th.fs_small, label, th.text, if on { Weight::Medium } else { Weight::Regular });
-            self.hit(sr, id, on);
+        let q = Rect::new(r.x, r.y + (r.h - 28) / 2, r.w, 28);
+        let parole: Vec<&str> = opts.iter().map(|o| o.0).collect();
+        let sel = opts.iter().position(|o| o.2).unwrap_or(opts.len());
+        for (z, o) in ui::segmenti(p, q, &parole, sel, cx.mouse, cx.th).into_iter().zip(opts) {
+            self.hit(z, o.1, o.2);
         }
     }
 
@@ -638,9 +632,9 @@ impl Settings {
         self.hit(tr, id, on);
     }
 
-    fn slider(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, v: i32, id: u16) {
-        let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
-        ui::slider(p, sr, v, cx.th);
+    /// Cursore col valore in numeri a destra (bibbia, «Controlli»).
+    fn slider(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, v: i32, n: &str, id: u16) {
+        let sr = ui::slider_num(p, cx.icons, c, v, None, n, false, cx.th);
         self.sliders.push((sr, id, v, self.rows.len().saturating_sub(1)));
     }
 
@@ -735,8 +729,8 @@ impl Settings {
                 self.scelte_sfondo(p, cx, c, &cfg);
             }
             3 => {
-                let c = self.row(p, cx, r, "Testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
+                let c = self.row(p, cx, r, "Testo", "");
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
             }
             4 => {
                 let c = self.row(p, cx, r, "Movimento", "Aperture, chiusure e tavoli");
@@ -920,7 +914,7 @@ impl Settings {
                 let c = line!(g, 0, "Colore d'accento", "");
                 self.accents(p, c, &cfg);
                 let c = line!(g, 1, "Raggio degli angoli", "Fogli e pannelli");
-                self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, 100);
+                self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, &format!("{}", cfg.radius_u), 100);
                 let c = line!(g, 2, "Materiale sfocato", "Barra, menu e pannelli");
                 self.toggle_at(p, cx, c, cfg.blur, 20);
                 let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno");
@@ -947,13 +941,13 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
                 let c = line!(g, 2, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro");
                 self.toggle_at(p, cx, c, cfg.dock_start, 71);
-                let c = line!(g, 3, "Dimensione", &format!("{} {}", cfg.dock_size, tr("punti")));
-                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, 101);
+                let c = line!(g, 3, "Dimensione", "");
+                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
                 let g = group!(2);
                 let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore");
                 self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
-                let c = line!(g, 1, "Quanto ingrandire", &format!("{}%", cfg.magnify.max(100)));
-                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, 103);
+                let c = line!(g, 1, "Quanto ingrandire", "");
+                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
                 let g = group!(1);
                 let c = line!(g, 0, "Nascondi", "");
                 self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
@@ -1037,8 +1031,8 @@ impl Settings {
                 // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
                 let c = line!(g, 1, "Forma", cx.forma.nome());
                 self.forma(p, cx, c, &cfg);
-                let c = line!(g, 2, "Dimensione del testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
+                let c = line!(g, 2, "Dimensione del testo", "");
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
                 line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
                 let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti");
                 self.toggle_at(p, cx, c, cfg.barra, 84);

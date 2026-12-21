@@ -438,10 +438,16 @@ pub struct Media {
     /// Posizione e durata in ms.
     pub pos: u32,
     pub dur: u32,
-    /// Volume 0..=1000.
+    /// Volume 0..=1000 e quello di prima del muto (0 = non muto).
     pub volume: i32,
-    /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
+    pub muto: i32,
+    pub casuale: bool,
+    pub ripeti: bool,
+    /// Comando del player di sistema: 1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti,
+    /// 9 apri il brano.
     pub cmd: u8,
+    /// Punto del brano scelto sul cursore del tempo (ms).
+    pub vai: Option<u32>,
     /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
     pub sound: alloc::collections::VecDeque<i16>,
 }
