@@ -14,6 +14,7 @@ pub mod parse;
 pub mod promise;
 pub mod props;
 pub mod regex;
+pub mod storage;
 pub mod webauthn;
 
 use alloc::boxed::Box;
@@ -55,6 +56,8 @@ pub enum Kind {
     Regex(Rc<regex::Regex>),
     /// Map o Set (true): coppie chiave/valore in ordine di inserimento.
     Coll(Vec<(Value, Value)>, bool),
+    /// `localStorage` (false) o `sessionStorage` (true): le chiavi sono proprietà.
+    Storage(bool),
 }
 
 pub struct Obj {
@@ -75,7 +78,7 @@ impl Env {
     fn new(parent: Option<Rc<Env>>, func: bool) -> Rc<Env> {
         Rc::new(Env { vars: RefCell::new(Vec::new()), parent, func })
     }
-    fn declare(&self, name: &str, v: Value, mutable: bool) {
+    pub(crate) fn declare(&self, name: &str, v: Value, mutable: bool) {
         let mut vars = self.vars.borrow_mut();
         match vars.iter_mut().find(|x| &*x.0 == name) {
             Some(x) => {
@@ -180,6 +183,11 @@ pub struct Interp {
     pub origin: String,
     /// Richieste di `fetch` in attesa: le esegue il browser con la sua rete (`fetch::respond`).
     pub requests: Vec<fetch::Fetch>,
+    /// Memoria dell'origine della pagina (localStorage, Cache API, worker) e quella della scheda (sessionStorage).
+    pub store: Option<crate::storage::Shared>,
+    pub session: Option<crate::storage::Shared>,
+    /// `navigator.onLine`.
+    pub online: bool,
     /// Rete del browser per un `await` che aspetta un `fetch`: la mette `with_net` solo per la durata
     /// di una chiamata (il puntatore non esce da lì).
     pub net: Option<*mut (dyn FnMut(&mut Interp) + 'static)>,
@@ -368,6 +376,9 @@ impl Interp {
             now_ms: 0.0,
             origin: String::new(),
             requests: Vec::new(),
+            store: None,
+            session: None,
+            online: true,
             net: None,
             gens: Vec::new(),
             syms: 0,
@@ -485,6 +496,10 @@ impl Interp {
     pub fn get(&mut self, v: &Value, key: &str) -> Res {
         match v {
             Value::Obj(o) => {
+                let st = if let Kind::Storage(s) = o.borrow().kind { Some(s) } else { None };
+                if let Some(r) = st.and_then(|s| storage::prop_get(self, s, key)) {
+                    return Ok(r);
+                }
                 let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
                 if let Some(n) = host {
                     if let Some(r) = dom::host_get(self, n, key) {
@@ -617,6 +632,10 @@ impl Interp {
     pub fn put(&mut self, t: &Value, key: &str, val: Value) -> Result<(), Value> {
         match t {
             Value::Obj(o) => {
+                let st = if let Kind::Storage(s) = o.borrow().kind { Some(s) } else { None };
+                if let Some(r) = st.and_then(|s| storage::prop_put(self, s, key, &val)) {
+                    return r;
+                }
                 let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
                 if let Some(n) = host {
                     if let Some(r) = dom::host_put(self, n, key, &val) {
