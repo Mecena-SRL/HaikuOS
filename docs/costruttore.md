@@ -205,3 +205,20 @@ Gestionale con `officina = true`). A sinistra le schermate e gli elementi da pos
 Campo, Data, Numero, Sì/No, Elenco, Testo lungo, Riga ripetuta, Totale); al centro la schermata disegnata con i
 valori della prima riga; a destra DIETRO (tabelle dedotte, coi tipi), la domanda con due tasti e IL FILO, il più
 recente in cima. Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).
+
+Secondo giro: un clic sceglie un elemento della schermata (bordo blu), le frecce lo spostano, trascinarlo
+su un altro gli prende il posto, Canc lo toglie dal davanti (il dato resta nella tabella, il Filo lo annota). ☰
+«Annota nel Filo…» scrive una nota tua (in blu). Riaprendo, Officina torna alla schermata nominata per ultima nel
+Filo: dove eri rimasto.
+
+La mappa (terzo giro): «Mappa del programma» a sinistra (☰ id 34) mette al centro tutto il programma: sopra le
+schermate, in mezzo le tabelle, sotto le regole, e i fili fra loro (blu schermata→dati, grigio dati→regole, sottili
+i collegamenti fra tabelle). Tratteggiato quel che manca: una schermata che non mostra dati, una tabella che nessuna
+schermata mostra, una regola senza tabella. Un clic su una schermata la apre. `officina::tables_in` trova le tabelle
+di un pezzo dai nomi (o dai campi nominati). Tavole `app-officina-mappa*.png`.
+
+**Le regole scattano davvero** (`archivio::regole`): `avvisi` (regole a tempo con `notify me|testo`, `{Campo}` riempito
+dalla riga) arrivano come notifiche del sistema una volta al giorno all'apertura del Gestionale (non in Officina);
+`dopo` fa scattare `becomes` quando un campo cambia (azione `set Campo = valore`, scritta nella barra in basso e nel
+Filo); `nuova` per `T.new` (pronta per i messaggi che arriveranno da Trama; scrivere tu nella Chat non ti avvisa).
+Solo due azioni, mai codice. Nella Chat d'esempio l'avviso è `Messaggi.new and Letto = false`.

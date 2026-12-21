@@ -157,6 +157,26 @@ fn prova_delle_regole() {
     assert_eq!(prova(&b, &b.rules[1].1, "2026-12-21"), None);
     let b = Base::parse(PROGRAMMI[6].2);
     assert_eq!(prova(&b, &b.rules[0].1, "2027-01-15").map(|v| v.len()), Some(1));
+    // Scattano davvero: l'avviso col testo riempito, «Pagata» diventa vera e lo Stato cambia da sé.
+    let fmt = |v: &haiku_md::Val| match v {
+        haiku_md::Val::Bool(x) => String::from(if *x { "true" } else { "false" }),
+        haiku_md::Val::Num(n) => format!("{n}"),
+        haiku_md::Val::Text(t) => t.clone(),
+        haiku_md::Val::List(l) => l.join(", "),
+        haiku_md::Val::Date(d) => format!("{}", d % 100),
+    };
+    let mut b = Base::parse(PROGRAMMI[0].2);
+    assert_eq!(avvisi(&b, "2026-12-21", &fmt), vec![String::from("Fattura 1 di Rossi Srl scade il 28")]);
+    let (t, k) = (b.table("Fatture").unwrap(), 8);
+    b.set(t, 0, k, "sì").unwrap();
+    assert_eq!(dopo(&mut b, t, 0, k, "", &fmt), vec![String::from("regola «Pagata»: Stato = Pagata")]);
+    assert_eq!(b.tables[t].rows[0].cells[4], "Pagata");
+    assert!(dopo(&mut b, t, 0, k, "sì", &fmt).is_empty());
+    let mut c = Base::parse(PROGRAMMI[2].2);
+    let m = c.table("Messaggi").unwrap();
+    let r = c.add_row(m);
+    let got = nuova(&mut c, m, r, &fmt);
+    assert_eq!(got.len(), 1);
 }
 
 /// Officina: dalla schermata «Nuova fattura» il dietro si fa da sé.

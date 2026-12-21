@@ -229,3 +229,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-21 Isole sulla stessa riga: `isole_da` (contorni delle tre isole) → `paint_isole` e `Desk::isole` (prove); `Desk::pillola` (passaggio/aperto 3 punti dentro l'isola) ← sezioni, frecce, Cerca, ora, segni, Spegni; `status_rects` riga 2–28; `control_layout` 6 sotto l'isola
 - 2026-12-21 Angoli dei fogli: `sotto_angoli` (usa `grab`) prima della carta, `angoli` dopo il contenuto (`Painter::rr_cov` ora pub(crate)); tolti `round_corners`/`wall_under`; `Desk::presa_o` → presa in `paint_seal` e margini della riga in fondo (`aiuto.rs::paint_foot`); manuale `.presa`/`.riga-fondo`
 - 2026-12-21 Intestazione col poco spazio: `paint_head` (fogli.rs) dà al titolo di un foglio solo fino al 40%, il nome dell'app solo se il titolo ci sta intero (prova `col_poco_spazio_il_titolo_resta_e_va_via_il_nome_dell_app`)
+- 21/12 Messaggi: sfondo off di default, coda solo su bolle piene, when() data breve, riga scelta PICK.
+- Pacchetti passo 5: `pkg/src/install.rs` (`Store`, `DiskError`, `install`, `uninstall`, `InstallError`), `pkg/tests/install.rs`.

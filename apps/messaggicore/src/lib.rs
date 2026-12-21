@@ -219,7 +219,16 @@ pub fn when(now: u32, t: u32) -> String {
     match (now / 1440).saturating_sub(t / 1440) {
         0 => format!("{:02}:{:02}", t % 1440 / 60, t % 60),
         1 => "ieri".into(),
-        d => format!("{d} g"),
+        _ => {
+            // Data breve: i minuti contano dal 1/1/2000 (algoritmo dei giorni civili).
+            let z = (t / 1440) as i64 + 10957 + 719468;
+            let doe = z.rem_euclid(146097);
+            let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let (day, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+            format!("{day} {}", ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"][m as usize - 1])
+        }
     }
 }
 
@@ -239,7 +248,7 @@ impl Messaggi {
             chats: Vec::new(),
             folders: Vec::new(),
             style: Style::default(),
-            sfondo: true,
+            sfondo: false,
             sync_min: 10,
             ghost: false,
             devices: Vec::new(),
