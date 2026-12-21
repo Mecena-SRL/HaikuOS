@@ -4405,3 +4405,19 @@ fn il_lettore_dice_lo_stato_del_documento() {
     d.key(Key::Char('s'), Mods::CMD);
     assert!(d.focus_text().contains("salvato"), "poi salvato");
 }
+
+#[test]
+fn la_scheda_fissata_resta_e_si_ricorda() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.menu_action(31); // unisce il foglio davanti a quello dietro
+    d.menu_action(3020); // fissa
+    assert!(d.wins.iter().any(|w| w.fissa));
+    d.key(Key::Char('w'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.wins.len(), 2, "Ctrl+W non chiude la scheda fissata");
+    let t = d.tables_text();
+    d.load_tables(&t);
+    assert!(d.wins.iter().any(|w| w.fissa), "si ricorda tra un avvio e l'altro");
+}
