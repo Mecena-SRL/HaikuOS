@@ -103,7 +103,15 @@ ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `p
 | Schermo (X11, Wayland) | solo programmi da terminale |
 | ARM64 | la parte comune c'è, manca il `Machine` di quel kernel |
 
-Test: `cd cushion && cargo test --release` (usa i programmi del PC). Nel kernel: riga `[ok] programma Linux in ring 3` di
+**Dal Terminale:** `./programma` (anche in catena, con `>`, `<`, `&&`, `$(...)`). La finestra fa da xterm (`desk/src/vt.rs`:
+colori, `vi`, `less`), la riga di comando riprende quando il programma ha finito. Il programma vede **solo** la cartella in cui si
+è e i file scritti nella riga, al loro percorso vero (`desk/src/linux.rs`: `Root`); il resto è una radice finta in memoria.
+Chiudere la finestra ferma tutti i suoi processi. Dentro `$(...)`, script e `xargs` ha due secondi.
+
+**Memoria:** al massimo tre quarti delle pagine libere all'avvio; sotto 8 MB liberi il programma si ferma, non il sistema. I file
+creati in memoria hanno un tetto (metà del heap libero) e quelli cancellati lo ridanno subito.
+
+Test: `cd cushion && cargo test --release` (usa i programmi del PC); `cargo test --release --test linux` in `desk/`. Nel kernel: riga `[ok] programma Linux in ring 3` di
 `x86/scripts/test-qemu.sh` (`apps/linux/ciao.s`, `apps/linux/muro.s`: processi, copia alla scrittura, kernel fuori dalle tabelle).
 
 Memoria, file, thread e caricamento (`mem.rs`, `files.rs`) non sanno niente di Linux: servono uguali al layer Windows.
@@ -112,11 +120,12 @@ Memoria, file, thread e caricamento (`mem.rs`, `files.rs`) non sanno niente di L
 
 1. **Fatta:** traduttore e politica misurata.
 2. **Fatta (x86-64):** `Session`, spazio di indirizzi separato, pagine a 4 KB (`mem::FRAMES`: la RAM fra 288 MB e 1 GB).
-3. Programmi Linux dal Terminale, poi pacchetti `.hlw` ([package-format.md](package-format.md)) dai `.deb`.
-4. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
-5. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
-6. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.
-7. Windows nella VM: solo su richiesta di Ivan.
+3. **Fatta:** programmi Linux dal Terminale.
+4. Pacchetti `.hlw` ([package-format.md](package-format.md)) dai `.deb`.
+5. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
+6. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
+7. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.
+8. Windows nella VM: solo su richiesta di Ivan.
 
 ## 8. Da verificare
 

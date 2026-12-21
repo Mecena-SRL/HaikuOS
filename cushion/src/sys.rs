@@ -372,13 +372,13 @@ impl Session {
     }
 
     fn typed(&self) -> bool {
-        self.eof || if self.lines() { self.input.contains(&b'\n') } else { !self.input.is_empty() }
+        self.eof || if self.lines() { self.input.contains(&b'\n') || self.push && !self.input.is_empty() } else { !self.input.is_empty() }
     }
 
     /// Fino a `n` byte, da `off` se dato (senza spostare la posizione).
     fn read(&mut self, w: &mut World, o: &Rc<RefCell<Open>>, n: u64, off: Option<u64>) -> Result<Vec<u8>, Halt> {
         let mut o = o.borrow_mut();
-        let n = n.min(16 << 20) as usize;
+        let n = n.min(crate::CHUNK) as usize;
         let at = off.unwrap_or(o.pos);
         let wait = o.dry();
         if o.flags & 3 == 1 {
@@ -409,7 +409,9 @@ impl Session {
                 if self.input.is_empty() && self.tty.is_some() {
                     self.eof = false;
                 }
-                self.input.drain(..line.min(n)).collect()
+                let v: Vec<u8> = self.input.drain(..line.min(n)).collect();
+                self.push &= !self.input.is_empty();
+                v
             }
             Obj::Pipe(Some(End(p, _)), _) => {
                 let mut p = p.borrow_mut();
@@ -456,7 +458,12 @@ impl Session {
                 if v.len() > 1 << 20 {
                     return Err(wait);
                 }
-                v.extend(b);
+                // `OPOST` e `ONLCR`: sul terminale l'a capo torna anche a inizio riga.
+                if self.tty.is_some() && self.termios[4] & 5 == 5 {
+                    b.iter().for_each(|&c| if c == 10 { v.extend([13, 10]) } else { v.push(c) });
+                } else {
+                    v.extend(b);
+                }
             }
             Obj::Pipe(_, Some(End(p, _))) => {
                 let mut p = p.borrow_mut();
@@ -501,7 +508,7 @@ impl Session {
         let mut b = Vec::new();
         for &(a, n) in v {
             // Scritture enormi a pezzi: chi scrive riprova con quello che resta.
-            let k = n.min((16 << 20) - b.len() as u64);
+            let k = n.min(crate::CHUNK - b.len() as u64);
             b.extend(self.m(t)?.get(a, k)?);
             if k < n {
                 break;
@@ -588,6 +595,7 @@ impl Session {
                 (false, true) => return Err(Halt::E(EISDIR)),
                 _ => w.files.remove(o)?,
             }
+            self.orphans.push(o);
         }
         w.files.rename(id, d, &n)?;
         Ok(0)
@@ -601,7 +609,11 @@ impl Session {
         match (rmdir, w.files.stat(id).ok_or(ENOENT)?.what == What::Dir) {
             (true, false) => Err(Halt::E(ENOTDIR)),
             (false, true) => Err(Halt::E(EISDIR)),
-            _ => Ok(w.files.remove(id).map(|_| 0)?),
+            _ => {
+                w.files.remove(id)?;
+                self.orphans.push(id);
+                Ok(0)
+            }
         }
     }
 
@@ -1038,6 +1050,10 @@ impl Session {
                 let mut b = [0; 36];
                 self.m(t)?.read(a, &mut b)?;
                 self.termios = b;
+                // Fine della modalità a righe: quello già scritto si legge subito.
+                if !self.lines() {
+                    self.input.extend(self.line.drain(..));
+                }
                 return Ok(0);
             }
             0x5413 => pack(&[(rows as u64, 2), (cols as u64, 2), (0, 4)]),
