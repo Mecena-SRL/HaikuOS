@@ -557,7 +557,8 @@ impl<'a> Painter<'_, 'a> {
             let more = (w > pb.w + 0.5, h > pb.h + 0.5);
             let scroll = clip && (more.0 || more.1);
             if scroll {
-                self.page.scrollers.push(Scroller { node: n, rect: pb, content: (w.max(pb.w), h.max(pb.h)), axes: (more.0 && s.overflow[0] > 1, more.1 && s.overflow[1] > 1), place: 0 });
+                let hidden = self.l.i.styles.extra.get(&(n, 4)).is_some_and(|b| b.display == Display::None || len(b.width, 0.0) == Some(0.0) || len(b.height, 0.0) == Some(0.0));
+                self.page.scrollers.push(Scroller { node: n, bars: !s.bar_none && !hidden, rect: pb, content: (w.max(pb.w), h.max(pb.h)), axes: (more.0 && s.overflow[0] > 1, more.1 && s.overflow[1] > 1), place: 0 });
             }
             let id = self.page.scrollers.len() as u32;
             if clip {

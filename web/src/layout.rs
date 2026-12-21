@@ -412,6 +412,8 @@ pub struct Scroller {
     pub content: (f32, f32),
     /// Assi che si muovono col puntatore (orizzontale, verticale); `overflow: hidden` solo da script.
     pub axes: (bool, bool),
+    /// Con le barre (la pagina può nasconderle).
+    pub bars: bool,
     pub place: u32,
 }
 

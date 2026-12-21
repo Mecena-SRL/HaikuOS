@@ -1029,6 +1029,22 @@ impl Browser {
         }
     }
 
+    /// Rotella sul punto `(x, y)` della finestra: muove il riquadro interno che può ancora scorrere
+    /// (vero) o la pagina.
+    pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        let v = self.view();
+        let Some(s) = self.tab().page.as_ref().and_then(|p| p.scroller_at(x, y + v.scroll, &v, dx, dy)) else {
+            self.scroll_by(dy);
+            return false;
+        };
+        let (at, max, n) = (v.of(s), s.max(), s.node);
+        let to = (if s.axes.0 { (at.0 + dx).clamp(0.0, max.0) } else { at.0 }, if s.axes.1 { (at.1 + dy).clamp(0.0, max.1) } else { at.1 });
+        let inner = &mut self.tab_mut().inner;
+        inner.retain(|i| i.0 != n);
+        inner.push((n, to.0, to.1));
+        true
+    }
+
     pub fn page_down(&mut self) {
         self.scroll_by(self.viewport.1 * 0.9);
     }

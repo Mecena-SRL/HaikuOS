@@ -31,6 +31,12 @@ pub fn scale(c: u32, k: u32) -> u32 {
     (((rb + ((rb >> 8) & 0xff_00ff)) >> 8) & 0xff_00ff) | ((ag + ((ag >> 8) & 0xff_00ff)) & 0xff00_ff00)
 }
 
+/// Da `a` a `b`, con `k` in 256-esimi.
+pub fn lerp(a: u32, b: u32, k: u32) -> u32 {
+    let two = |a: u32, b: u32| (a & 0xff_00ff) * (256 - k) + (b & 0xff_00ff) * k;
+    two(a, b) >> 8 & 0xff_00ff | two(a >> 8, b >> 8) & 0xff00_ff00
+}
+
 /// `s` posato sopra `d`.
 pub fn over(d: u32, s: u32) -> u32 {
     match s >> 24 {
@@ -38,11 +44,6 @@ pub fn over(d: u32, s: u32) -> u32 {
         0 => d,
         a => s + scale(d, 255 - a),
     }
-}
-
-/// `a` verso `b` di `k` / 255.
-fn lerp(a: u32, b: u32, k: u32) -> u32 {
-    scale(a, 255 - k) + scale(b, k)
 }
 
 /// Copertura di un angolo arrotondato, pixel per pixel dal vertice esterno.
@@ -457,7 +458,7 @@ fn mitre(o: Rect, w: [i32; 4], side: &[Side; 4], x: i32, y: i32) -> u32 {
     match k {
         0 => c(vs),
         255 => c(hs),
-        _ => lerp(c(vs), c(hs), k),
+        _ => lerp(c(vs), c(hs), k + (k >> 7)),
     }
 }
 

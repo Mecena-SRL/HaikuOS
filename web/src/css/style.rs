@@ -544,6 +544,8 @@ pub struct ComputedStyle {
     pub object_fit: u8,
     pub object_pos: (Lp, Lp),
     /// `pointer-events: none` e `cursor` (0 auto, 1 mano, 2 testo, 3 freccia, 4 spostamento, 5 vietato).
+    /// `scrollbar-width: none`.
+    pub bar_none: bool,
     pub pointer_none: bool,
     pub cursor: u8,
     /// Contesto di impilamento proprio (`isolation`, `will-change`, `contain`…).
@@ -669,6 +671,7 @@ impl ComputedStyle {
             overflow: [0; 2],
             object_fit: 0,
             object_pos: (Lp::pct(50.0), Lp::pct(50.0)),
+            bar_none: false,
             pointer_none: false,
             cursor: 0,
             isolate: false,

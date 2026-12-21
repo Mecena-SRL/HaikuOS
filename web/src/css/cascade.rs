@@ -298,7 +298,7 @@ nobr { white-space: nowrap; }
 /// elementi dentro un `display: none`.
 pub struct Styles {
     pub styles: Vec<Option<Rc<ComputedStyle>>>,
-    /// `::marker` (2) e `::placeholder` (3), dove una regola li tocca.
+    /// `::marker` (2), `::placeholder` (3) e `::-webkit-scrollbar` (4), dove una regola li tocca.
     pub extra: BTreeMap<(NodeId, u8), Rc<ComputedStyle>>,
     /// Stile iniziale, per ciò che non ha un elemento suo.
     pub plain: ComputedStyle,
@@ -321,7 +321,7 @@ pub fn document_stylesheets(doc: &Document) -> Vec<Rc<Stylesheet>> {
     doc.find_all("style").into_iter().map(|n| Rc::new(Stylesheet::parse_media(&doc.text_content(n), Origin::Author, doc.element(n).and_then(|e| e.attr("media"))))).collect()
 }
 
-const PSEUDO: [&str; 4] = ["before", "after", "marker", "placeholder"];
+const PSEUDO: [&str; 5] = ["before", "after", "marker", "placeholder", "-webkit-scrollbar"];
 
 /// Selettore nell'indice: regola, posizione nella lista, specificità, antenati richiesti.
 #[derive(Clone, Copy)]
@@ -373,7 +373,7 @@ pub struct StyleEngine {
     normal: Index,
     pseudo: Index,
     /// Pseudo-elementi per cui esiste almeno una regola.
-    kinds: [bool; 4],
+    kinds: [bool; 5],
     init: Rc<ComputedStyle>,
     /// Proprietà registrate che non si ereditano, con il valore iniziale.
     fixed: Vec<(String, Option<Rc<Vec<Cv>>>)>,
@@ -398,7 +398,7 @@ impl StyleEngine {
         }
         init.custom = Rc::new(custom);
         let mut e = StyleEngine {
-            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 4],
+            sheets, vp, rules: Vec::new(), normal: Index::default(), pseudo: Index::default(), kinds: [false; 5],
             init: Rc::new(init), fixed, cache: BTreeMap::new(), cached: 0, containers: BTreeMap::new(),
         };
         e.index();
@@ -790,6 +790,12 @@ impl StyleEngine {
             st.styles[n] = Some(style);
         }
         self.cache = cache;
+        // `overflow` della radice (o, se lì è visibile, di `<body>`) vale per la finestra.
+        let root = doc.children(Document::ROOT).iter().copied().find(|&n| doc.element(n).is_some_and(|e| e.name == "html"));
+        let body = root.and_then(|r| doc.children(r).iter().copied().find(|&n| doc.element(n).is_some_and(|e| e.name == "body")));
+        if let Some(n) = root.into_iter().chain(body).find(|&n| st.get(n).is_some_and(|s| s.clips())) {
+            st.styles[n].as_mut().map(Rc::make_mut).unwrap().overflow = [0, 0];
+        }
         st
     }
 
@@ -799,7 +805,7 @@ impl StyleEngine {
     pub fn pseudos(&mut self, doc: &mut Document, state: &MatchState, st: &mut Styles) {
         let mut counters = Counters::default();
         let counting = st.styles.iter().flatten().any(|s| s.counters.iter().any(Option::is_some));
-        if !counting && self.kinds == [false; 4] {
+        if !counting && self.kinds == [false; 5] {
             return;
         }
         let root_font = doc.children(Document::ROOT).iter().find_map(|&c| st.get(c)).map_or(16.0, |s| s.font_size);
@@ -820,12 +826,13 @@ impl StyleEngine {
                     continue;
                 }
                 hits.clear();
-                for kind in (0..4).filter(|&k| self.kinds[k]) {
+                for kind in (0..PSEUDO.len()).filter(|&k| self.kinds[k]) {
                     let box_ = kind < 2;
                     let input = e.name == "input" && !matches!(e.attr("type"), Some("checkbox" | "radio"));
                     let skip = match kind {
                         2 => parent.display != Display::ListItem,
                         3 => !matches!(e.name.as_str(), "input" | "textarea"),
+                        4 => !parent.scrolls(),
                         _ => input || matches!(e.name.as_str(), "img" | "textarea" | "select" | "video" | "canvas" | "iframe" | "br" | "svg"),
                     };
                     if skip {

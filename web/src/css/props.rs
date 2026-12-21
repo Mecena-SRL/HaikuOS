@@ -212,6 +212,7 @@ props! {
     TransitionTiming "transition-timing-function" false {trans}
     Fill "fill" true {fill}
     PointerEvents "pointer-events" true {pointer_none}
+    ScrollbarWidth "scrollbar-width" false {bar_none}
     Cursor "cursor" true {cursor}
     Appearance "appearance" false {no_appearance}
     Isolation "isolation" false {isolate}
@@ -1432,6 +1433,7 @@ pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv],
         }
         Fill => s.fill = Some(if k == "none" { super::values::Color::TRANSPARENT } else { parse_color(v, s.color)? }),
         PointerEvents => s.pointer_none = k == "none",
+        ScrollbarWidth => s.bar_none = k == "none",
         Cursor => {
             s.cursor = match words(v.rsplit(|c| *c == Cv::Tok(Tok::Comma)).next()?).last().map_or("", |w| if is_word(w, &["pointer"]) { "pointer" } else if is_word(w, &["text", "vertical-text"]) { "text" } else if is_word(w, &["default", "context-menu"]) { "default" } else if is_word(w, &["move", "grab", "grabbing", "all-scroll"]) { "move" } else if is_word(w, &["not-allowed", "no-drop"]) { "no" } else { "" }) {
                 "pointer" => 1,

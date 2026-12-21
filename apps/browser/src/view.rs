@@ -3,7 +3,7 @@
 
 use crate::faces::Faces;
 use crate::rnd;
-use crate::sheet::{blur_px, ceil, meet, over, premul, resize, scale, Corner, Cut, Grad, Ink, Round, Shape, Sheet, Side, Soft, Tiled};
+use crate::sheet::{blur_px, ceil, lerp, meet, over, premul, resize, scale, Corner, Cut, Grad, Ink, Round, Shape, Sheet, Side, Soft, Tiled};
 use crate::surface::RgbSurface;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
@@ -169,7 +169,9 @@ impl<'p> Run<'p> {
                     } else {
                         self.group(sh, k, St { map: st.map.shift(-rnd(x * st.map.z), -rnd(y * st.map.z)), cut: Cut { r, ..st.cut } })
                     };
-                    self.thumbs(sh, &st, s, (x, y));
+                    if s.bars {
+                        self.thumbs(sh, &st, s, (x, y));
+                    }
                 }
                 Item::Layer { spec: Some(l) } => k = self.layer(sh, k, &st, l),
                 _ => self.item(sh, &st, it),
@@ -211,10 +213,12 @@ impl<'p> Run<'p> {
         }
         // Scala del disegno: la più grande dei due assi, così la rotazione non sgrana.
         let by = sqrt(m[0] * m[0] + m[1] * m[1]).max(sqrt(m[2] * m[2] + m[3] * m[3])).min(4.0);
+        // Una sfocatura larga si fa in piccolo e si ingrandisce: il dettaglio non c'è più.
+        let filter = l.filter.as_ref();
+        let by = by * filter.map_or(1.0, |f| (6.0 / (f.blur * z * by).max(6.0)).max(0.05));
         let m = m.map(|v| v / by);
         let map = Map { z: z * by, x: o.0 - l.origin.0 * z * by, y: o.1 - l.origin.1 * z * by };
         let straight = m.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-3);
-        let filter = l.filter.as_ref();
         if straight && filter.is_none() && op == 255 && l.mask.is_empty() {
             return self.group(sh, k, St { map, cut: st.cut });
         }
@@ -492,13 +496,32 @@ fn bbox(r: Rect, m: [f32; 4], o: (f32, f32)) -> Rect {
 fn turned(sh: &mut Sheet, cut: &Cut, px: &[u32], r: Rect, m: [f32; 4], inv: [f32; 4], o: (f32, f32), op: u32) {
     let d = meet(bbox(r, m, o), cut.r);
     let get = |x: i32, y: i32| if x < 0 || y < 0 || x >= r.w || y >= r.h { 0 } else { px[(y * r.w + x) as usize] };
-    let mix = |a: u32, b: u32, k: u32| scale(a, 255 - k) + scale(b, k);
     let fix = |v: f32| (v * 65536.0) as i64;
     let step = (fix(inv[0]), fix(inv[1]));
+    // Solo ingrandito: ogni riga d'arrivo legge da una riga sola, già mescolata in verticale.
+    let level = inv[1].abs() < 1e-6 && inv[2].abs() < 1e-6;
+    let mut line = alloc::vec![0u32; if level { r.w as usize + 2 } else { 0 }];
     for y in d.y..d.y + d.h {
         let (u, v) = (d.x as f32 + 0.5 - o.0, y as f32 + 0.5 - o.1);
         let sx = fix(o.0 + inv[0] * u + inv[2] * v - r.x as f32 - 0.5);
         let sy = fix(o.1 + inv[1] * u + inv[3] * v - r.y as f32 - 0.5);
+        if level {
+            let (iy, fy) = ((sy >> 16) as i32, (sy >> 8 & 255) as u32);
+            if iy < -1 || iy >= r.h {
+                continue;
+            }
+            for (x, l) in (-1..).zip(&mut line) {
+                *l = lerp(get(x, iy), get(x, iy + 1), fy);
+            }
+            sh.span(cut, y, d.x, d.x + d.w, |x| {
+                let u = sx + (x - d.x) as i64 * step.0;
+                match (u >> 16) as i32 + 1 {
+                    i if i < 0 || i > r.w => 0,
+                    i => scale(lerp(line[i as usize], line[i as usize + 1], (u >> 8 & 255) as u32), op),
+                }
+            });
+            continue;
+        }
         sh.span(cut, y, d.x, d.x + d.w, |x| {
             let n = (x - d.x) as i64;
             let (u, v) = (sx + n * step.0, sy + n * step.1);
@@ -507,7 +530,7 @@ fn turned(sh: &mut Sheet, cut: &Cut, px: &[u32], r: Rect, m: [f32; 4], inv: [f32
                 return 0;
             }
             let (fx, fy) = ((u >> 8 & 255) as u32, (v >> 8 & 255) as u32);
-            let p = mix(mix(get(ix, iy), get(ix + 1, iy), fx), mix(get(ix, iy + 1), get(ix + 1, iy + 1), fx), fy);
+            let p = lerp(lerp(get(ix, iy), get(ix + 1, iy), fx), lerp(get(ix, iy + 1), get(ix + 1, iy + 1), fx), fy);
             scale(p, op)
         });
     }
