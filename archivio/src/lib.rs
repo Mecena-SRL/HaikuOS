@@ -17,6 +17,7 @@
 extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
+pub mod piano;
 use haiku_md::vault::{Row, View};
 use haiku_md::Val;
 
