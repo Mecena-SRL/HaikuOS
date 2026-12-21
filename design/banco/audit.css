@@ -1,0 +1,12 @@
+/* Tavole «com'è oggi»: foto del sistema vero | oggi | la regola | ✓ o ✗ (controlli.html, editor.html). */
+.audit { display: grid; grid-template-columns: 440px 300px 1fr 24px; gap: 18px 28px; align-items: center; }
+.audit .h { font: 700 11px/16px var(--font-testo); letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); }
+.audit p { margin: 0; font-size: 14px; line-height: 20px; color: var(--inchiostro-2); }
+.audit p b { color: var(--inchiostro); }
+.audit hr { grid-column: 1 / -1; border: 0; border-top: 1px solid var(--linea); margin: 0; }
+.audit .foto { display: flex; flex-direction: column; gap: 8px; }
+.audit .hk { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.audit .hk .fila { display: flex; gap: 8px; align-items: center; }
+.audit .hk .nota { font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
+.ok, .ko { font: 700 18px/1 var(--font-testo); }
+.ok { color: var(--bene-testo); } .ko { color: var(--sigillo-testo); }
