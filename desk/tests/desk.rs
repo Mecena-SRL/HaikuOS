@@ -673,8 +673,9 @@ fn calendar_like_merkuro() {
     d.settle();
     d.frame(&mut buf, 1280);
     assert!(cal(&mut d).c.evs.iter().any(|e| e.title == "Concerto di Natale" && e.from == 21 * 60));
+    // Cerca non è un verbo: è la casella del titolo (`posta_e_contatti_cercano_nel_titolo`).
     let verbs: Vec<String> = cal(&mut d).head().iter().map(|v| v.label.clone()).collect();
-    assert_eq!(verbs, ["Nuovo", "Oggi", "Cerca"]);
+    assert_eq!(verbs, ["Nuovo", "Oggi"]);
     // Ctrl+N, titolo, Invio: l'evento nel giorno scelto; Alt+4 l'Agenda lo mostra.
     d.key(Key::Char('n'), ctrl);
     d.type_text("Dentista");
@@ -3994,6 +3995,36 @@ fn posta_e_contatti_cercano_nel_titolo() {
     d.key(Key::Enter, Mods::NONE);
     let r = &app::<Contacts>(&mut d, c).c;
     assert!(r.cerca && r.page && r.cur().unwrap().name == "Davide Conti" && !d.focus_text().starts_with("Cerca"));
+}
+
+#[test]
+fn calendario_e_password_cercano_nel_titolo() {
+    // Anche Calendario e Password cercano nella casella del titolo; Password non la mostra a
+    // cassaforte chiusa.
+    use haiku_desk::apps::{calendar::Calendar, passwords::Passwords};
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    fn app<T>(d: &mut Desk, id: u32) -> &'static mut T {
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Calendar, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("laboratorio");
+    let q = d.app_of(id).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("laboratorio", "1 trovato", "Cerca: laboratorio"));
+    assert_eq!(app::<Calendar>(&mut d, id).c.view, haiku_calendario::AGENDA);
+    d.key(Key::Enter, Mods::NONE);
+    assert!(!app::<Calendar>(&mut d, id).c.finding && !d.focus_text().starts_with("Cerca"));
+    let p = d.open(AppKind::Passwords, None);
+    d.settle();
+    render(&mut d);
+    d.type_text("zq");
+    let q = d.app_of(p).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("zq", "Nessun risultato", "Cerca: zq"));
+    d.key(Key::Char('l'), ctrl);
+    assert!(app::<Passwords>(&mut d, p).c.locked && d.app_of(p).unwrap().cerca().is_none());
 }
 
 #[test]

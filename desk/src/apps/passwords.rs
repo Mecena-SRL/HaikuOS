@@ -1,7 +1,8 @@
 //! Password (docs/password.md): il cuore `haiku_portachiavi` (`apps/passwordcore`) disegnato a
 //! comandi come Contatti. Le voci stanno nella cassaforte `password_dati` (cifrata, `HPW1`); un CSV
 //! o un testo con `otpauth://` dato con Apri con si importa; «Esporta» scrive Password.csv in
-//! Documenti. Gli appunti con una password si svuotano dopo 90 secondi.
+//! Documenti. Gli appunti con una password si svuotano dopo 90 secondi. Cerca sta nel titolo
+//! (`SYS_CERCA`, record 10), mai a cassaforte chiusa.
 use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -12,7 +13,7 @@ use crate::password_dati as dati;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_password::Drbg;
-use haiku_portachiavi::{Portachiavi, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_portachiavi::{Portachiavi, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
 
 /// Secondi dal 1970 per il calendario civile (l'orologio del sistema è in UTC).
 pub fn unix(t: crate::desk::Time) -> u64 {
@@ -47,6 +48,7 @@ impl Passwords {
     pub fn new(file: Option<Id>) -> Passwords {
         let seed = dati::random();
         let mut c = Portachiavi::new(&seed);
+        c.key(K_SYS | SYS_CERCA);
         let mut rng = Drbg::new(&seed);
         rng.mix(b"salva");
         match dati::items() {
@@ -211,15 +213,29 @@ impl App for Passwords {
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='8'))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        let f = self.d.fuoco();
+        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        self.d.segui(f, cx.reqs);
+        r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.d.segui(f, cx.reqs);
         }
     }
 }
