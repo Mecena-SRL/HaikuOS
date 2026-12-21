@@ -50,6 +50,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | giorno | `su-pigmento` | `pigmento-ardesia` | 5.51 | 3.0 | sì | segno sulla tessera |
 | giorno | `inchiostro` | `cielo-alto` | 5.18 | 4.5 | sì | ora grande sul cielo |
 | giorno | `inchiostro` | `cielo-basso` | 14.62 | 4.5 | sì | ora grande sul cielo |
+| giorno | `su-comando-chiudi` | `comando-chiudi` | 3.89 | 3.0 | sì | segno sul cerchio |
+| giorno | `su-comando-riduci` | `comando-riduci` | 11.00 | 3.0 | sì | segno sul cerchio |
+| giorno | `su-comando-ingrandisci` | `comando-ingrandisci` | 4.57 | 3.0 | sì | segno sul cerchio |
+| giorno | `su-comando-dietro` | `comando-dietro` | 3.30 | 3.0 | sì | segno sul cerchio dietro |
+| giorno | `comando-chiudi` | `carta` | 3.80 | 3.0 | sì | cerchio sulla carta |
+| giorno | `comando-ingrandisci` | `carta` | 4.47 | 3.0 | sì | cerchio sulla carta |
 | alba | `inchiostro` | `carta` | 16.70 | 4.5 | sì | testo |
 | alba | `inchiostro` | `carta-incavo` | 14.55 | 4.5 | sì | testo |
 | alba | `inchiostro` | `carta-viva` | 17.31 | 4.5 | sì | testo |
@@ -96,6 +102,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | alba | `su-pigmento` | `pigmento-ardesia` | 5.51 | 3.0 | sì | segno sulla tessera |
 | alba | `inchiostro` | `cielo-alto` | 6.15 | 4.5 | sì | ora grande sul cielo |
 | alba | `inchiostro` | `cielo-basso` | 10.94 | 4.5 | sì | ora grande sul cielo |
+| alba | `su-comando-chiudi` | `comando-chiudi` | 3.89 | 3.0 | sì | segno sul cerchio |
+| alba | `su-comando-riduci` | `comando-riduci` | 11.00 | 3.0 | sì | segno sul cerchio |
+| alba | `su-comando-ingrandisci` | `comando-ingrandisci` | 4.57 | 3.0 | sì | segno sul cerchio |
+| alba | `su-comando-dietro` | `comando-dietro` | 3.29 | 3.0 | sì | segno sul cerchio dietro |
+| alba | `comando-chiudi` | `carta` | 3.76 | 3.0 | sì | cerchio sulla carta |
+| alba | `comando-ingrandisci` | `carta` | 4.41 | 3.0 | sì | cerchio sulla carta |
 | tramonto | `inchiostro` | `carta` | 16.55 | 4.5 | sì | testo |
 | tramonto | `inchiostro` | `carta-incavo` | 14.43 | 4.5 | sì | testo |
 | tramonto | `inchiostro` | `carta-viva` | 17.31 | 4.5 | sì | testo |
@@ -142,6 +154,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | tramonto | `su-pigmento` | `pigmento-ardesia` | 5.51 | 3.0 | sì | segno sulla tessera |
 | tramonto | `inchiostro` | `cielo-alto` | 6.35 | 4.5 | sì | ora grande sul cielo |
 | tramonto | `inchiostro` | `cielo-basso` | 14.33 | 4.5 | sì | ora grande sul cielo |
+| tramonto | `su-comando-chiudi` | `comando-chiudi` | 3.89 | 3.0 | sì | segno sul cerchio |
+| tramonto | `su-comando-riduci` | `comando-riduci` | 11.00 | 3.0 | sì | segno sul cerchio |
+| tramonto | `su-comando-ingrandisci` | `comando-ingrandisci` | 4.57 | 3.0 | sì | segno sul cerchio |
+| tramonto | `su-comando-dietro` | `comando-dietro` | 3.30 | 3.0 | sì | segno sul cerchio dietro |
+| tramonto | `comando-chiudi` | `carta` | 3.72 | 3.0 | sì | cerchio sulla carta |
+| tramonto | `comando-ingrandisci` | `carta` | 4.37 | 3.0 | sì | cerchio sulla carta |
 | sera | `inchiostro` | `carta` | 16.12 | 4.5 | sì | testo |
 | sera | `inchiostro` | `carta-incavo` | 14.01 | 4.5 | sì | testo |
 | sera | `inchiostro` | `carta-viva` | 12.46 | 4.5 | sì | testo |
@@ -188,6 +206,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | sera | `su-pigmento` | `pigmento-ardesia` | 7.33 | 3.0 | sì | segno sulla tessera |
 | sera | `inchiostro` | `cielo-alto` | 14.96 | 4.5 | sì | ora grande sul cielo |
 | sera | `inchiostro` | `cielo-basso` | 17.30 | 4.5 | sì | ora grande sul cielo |
+| sera | `su-comando-chiudi` | `comando-chiudi` | 3.89 | 3.0 | sì | segno sul cerchio |
+| sera | `su-comando-riduci` | `comando-riduci` | 11.00 | 3.0 | sì | segno sul cerchio |
+| sera | `su-comando-ingrandisci` | `comando-ingrandisci` | 4.57 | 3.0 | sì | segno sul cerchio |
+| sera | `su-comando-dietro` | `comando-dietro` | 7.15 | 3.0 | sì | segno sul cerchio dietro |
+| sera | `comando-chiudi` | `carta` | 4.66 | 3.0 | sì | cerchio sulla carta |
+| sera | `comando-ingrandisci` | `carta` | 3.96 | 3.0 | sì | cerchio sulla carta |
 | notte | `inchiostro` | `carta` | 17.18 | 4.5 | sì | testo |
 | notte | `inchiostro` | `carta-incavo` | 15.18 | 4.5 | sì | testo |
 | notte | `inchiostro` | `carta-viva` | 13.66 | 4.5 | sì | testo |
@@ -234,6 +258,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | notte | `su-pigmento` | `pigmento-ardesia` | 7.33 | 3.0 | sì | segno sulla tessera |
 | notte | `inchiostro` | `cielo-alto` | 16.69 | 4.5 | sì | ora grande sul cielo |
 | notte | `inchiostro` | `cielo-basso` | 17.93 | 4.5 | sì | ora grande sul cielo |
+| notte | `su-comando-chiudi` | `comando-chiudi` | 3.89 | 3.0 | sì | segno sul cerchio |
+| notte | `su-comando-riduci` | `comando-riduci` | 11.00 | 3.0 | sì | segno sul cerchio |
+| notte | `su-comando-ingrandisci` | `comando-ingrandisci` | 4.57 | 3.0 | sì | segno sul cerchio |
+| notte | `su-comando-dietro` | `comando-dietro` | 7.43 | 3.0 | sì | segno sul cerchio dietro |
+| notte | `comando-chiudi` | `carta` | 4.96 | 3.0 | sì | cerchio sulla carta |
+| notte | `comando-ingrandisci` | `carta` | 4.23 | 3.0 | sì | cerchio sulla carta |
 | contrasto | `inchiostro` | `carta` | 21.00 | 7.0 | sì | testo |
 | contrasto | `inchiostro` | `carta-incavo` | 18.20 | 7.0 | sì | testo |
 | contrasto | `inchiostro` | `carta-viva` | 21.00 | 7.0 | sì | testo |
@@ -280,6 +310,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | contrasto | `su-pigmento` | `pigmento-ardesia` | 5.51 | 3.0 | sì | segno sulla tessera |
 | contrasto | `inchiostro` | `cielo-alto` | 6.28 | 4.5 | sì | ora grande sul cielo |
 | contrasto | `inchiostro` | `cielo-basso` | 17.74 | 4.5 | sì | ora grande sul cielo |
+| contrasto | `su-comando-chiudi` | `comando-chiudi` | 3.89 | 3.0 | sì | segno sul cerchio |
+| contrasto | `su-comando-riduci` | `comando-riduci` | 11.00 | 3.0 | sì | segno sul cerchio |
+| contrasto | `su-comando-ingrandisci` | `comando-ingrandisci` | 4.57 | 3.0 | sì | segno sul cerchio |
+| contrasto | `su-comando-dietro` | `comando-dietro` | 3.88 | 3.0 | sì | segno sul cerchio dietro |
+| contrasto | `comando-chiudi` | `carta` | 3.89 | 3.0 | sì | cerchio sulla carta |
+| contrasto | `comando-ingrandisci` | `carta` | 4.57 | 3.0 | sì | cerchio sulla carta |
 
 ## Terminale (ANSI 0-15)
 

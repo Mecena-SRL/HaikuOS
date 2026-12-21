@@ -130,13 +130,12 @@
 .tasto.pad.lungo { border-radius: 11px; width: auto; padding: 0 8px; font-weight: 400; }
 
 /* Il foglio (finestra) */
-.foglio { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.foglio { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
 .foglio.davanti { box-shadow: var(--alone-foglio), var(--bagliore); }
-.intestazione { height: var(--misura-intestazione); display: flex; align-items: center; gap: 6px; padding: 0 6px 0 14px; position: relative;
+.intestazione { height: var(--misura-intestazione); display: flex; align-items: center; gap: 6px; padding: 0 12px 0 10px; position: relative;
   border-bottom: 1px solid var(--linea); background: var(--carta); }
 .tocco .intestazione { height: 52px; }
 .tasti .intestazione { height: 20px; padding: 0 4px; }
-.intestazione .angolo { position: absolute; left: 0; top: 0; width: 14px; height: 14px; background: linear-gradient(135deg, var(--cielo-alto) 50%, var(--linea-forte) 50%, var(--linea-forte) calc(50% + 1px), var(--carta-incavo) calc(50% + 1px)); }
 .linguetta { display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 10px; margin-left: -4px; min-width: 0; }
 .linguetta .titolo { font-family: var(--font-titoli); font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tocco .linguetta .titolo { font-size: 20px; }
@@ -145,17 +144,48 @@
 .linguette { display: flex; align-items: stretch; height: 100%; }
 .linguette .linguetta { border-right: 1px solid var(--linea); color: var(--inchiostro-2); }
 .linguette .linguetta.attiva { color: var(--inchiostro); box-shadow: inset 0 -3px 0 var(--accento); }
-.zona-libera { display: flex; gap: 2px; margin: 0 auto; }
-.zona-libera .pulsante { height: 26px; padding: 0 8px; }
 .intestazione .destra { display: flex; gap: 2px; align-items: center; margin-left: auto; }
-.zona-libera + .destra { margin-left: 0; }
-.sigillo { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--carta-incavo); color: var(--inchiostro-2); font-size: 16px; line-height: 1; flex: none; }
-.sigillo::before { content: '×'; margin-top: -1px; }
-.sigillo.passa, .sigillo.bloccata { background: var(--distintivo); color: var(--su-distintivo); }
-.tasti .sigillo { width: 16px; height: 16px; font-size: 12px; }
 .barra-strumenti { display: flex; align-items: center; gap: 2px; padding: 4px 8px; background: var(--carta-incavo); border-bottom: 1px solid var(--linea); }
 .barra-strumenti .pulsante { height: 28px; }
 .barra-strumenti .sep { width: 1px; height: 18px; background: var(--linea); margin: 0 4px; }
+/* I tre comandi (Ivan 21/12/2026): cerchi pieni da 20 a passo 25, il primo concentrico all'angolo del foglio */
+.comandi { display: flex; gap: 5px; flex: none; }
+.comando { width: var(--misura-comando); height: var(--misura-comando); border-radius: 50%; position: relative; flex: none; background: var(--comando-chiudi); color: var(--su-comando-chiudi); }
+.comando::before, .comando::after { content: ''; position: absolute; left: 5px; top: 9px; width: 10px; height: 2px; border-radius: 1px; background: currentColor; }
+.comando.chiudi::before { transform: rotate(45deg); }
+.comando.chiudi::after { transform: rotate(-45deg); }
+.comando.riduci { background: var(--comando-riduci); color: var(--su-comando-riduci); }
+.comando.riduci::after { display: none; }
+.comando.ingrandisci { background: var(--comando-ingrandisci); color: var(--su-comando-ingrandisci); }
+.comando.ingrandisci::before, .comando.ingrandisci::after { width: 4px; height: 4px; border-radius: 0; background: none; border: 2px solid currentColor; }
+.comando.ingrandisci::before { left: 5px; top: 5px; border-right: 0; border-bottom: 0; }
+.comando.ingrandisci::after { left: auto; top: auto; right: 5px; bottom: 5px; border-left: 0; border-top: 0; }
+/* Al passaggio (durata-comandi): colore più profondo, la × si apre, la riga scende, gli angoli si allargano */
+.passa > .chiudi, .chiudi.passa { background: var(--comando-chiudi-passa); }
+.passa > .chiudi::before, .passa > .chiudi::after, .chiudi.passa::before, .chiudi.passa::after { left: 4px; width: 12px; }
+.passa > .riduci, .riduci.passa { background: var(--comando-riduci-passa); }
+.passa > .riduci::before, .riduci.passa::before { top: 12px; }
+.passa > .ingrandisci, .ingrandisci.passa { background: var(--comando-ingrandisci-passa); }
+.passa > .ingrandisci::before, .ingrandisci.passa::before { left: 4px; top: 4px; }
+.passa > .ingrandisci::after, .ingrandisci.passa::after { right: 4px; bottom: 4px; }
+.chiudi.premuto { background: var(--comando-chiudi-premuto); }
+.riduci.premuto { background: var(--comando-riduci-premuto); }
+.ingrandisci.premuto { background: var(--comando-ingrandisci-premuto); }
+.dietro .comando, .comando.dietro { background: var(--comando-dietro); color: var(--su-comando-dietro); }
+/* A tutto schermo gli angoli puntano verso dentro: si esce da tutto schermo */
+.pieno .ingrandisci::before, .ingrandisci.pieno::before { border: 2px solid currentColor; border-left: 0; border-top: 0; }
+.pieno .ingrandisci::after, .ingrandisci.pieno::after { border: 2px solid currentColor; border-right: 0; border-bottom: 0; }
+/* Al centro gli strumenti dell'app, solo segni in una capsula; a destra il nome «Documento · App» */
+.intestazione .strumenti { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 2px; border-radius: var(--angolo-pillola); background: var(--carta-incavo); }
+.intestazione .strumenti .pulsante { height: 26px; width: 32px; padding: 0; border-radius: var(--angolo-pillola); }
+.intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
+.intestazione .nome small::before { content: '  ·  '; white-space: pre; }
+.intestazione .linguette { margin-left: auto; }
+.intestazione .linguette .titolo { font-size: 13px; font-weight: 400; }
+.intestazione .linguette .attiva .titolo { font-weight: 600; }
+.intestazione .linguette .linguetta.attiva { box-shadow: none; background: var(--carta-viva); border-radius: var(--angolo-6) var(--angolo-6) 0 0; height: 32px; align-self: flex-end; }
+.presa { width: 12px; height: 12px; flex: none; margin-left: 4px; background: radial-gradient(circle, var(--inchiostro-3) 1px, transparent 1.4px) 0 0 / 4px 4px; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .riga-fondo { height: var(--misura-barra); display: flex; align-items: center; gap: 12px; padding: 0 10px; background: var(--carta-incavo);
   border-top: 1px solid var(--linea); font-size: var(--fs-nota); color: var(--inchiostro-2); }
 .riga-fondo .tasti-usati { display: flex; gap: 10px; align-items: center; color: var(--inchiostro-3); }
@@ -207,13 +237,55 @@
 .sale { position: absolute; left: 0; right: 0; bottom: 0; background: var(--carta); border-radius: var(--angolo-14) var(--angolo-14) 0 0; box-shadow: var(--alone-foglio); padding: 8px 8px 12px; }
 .sale::before { content: ''; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--linea-forte); margin: 0 auto 8px; }
 
-/* Pannello rapido */
-.rapidi { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.rapido { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 10px; border-radius: var(--angolo-6); border: 1px solid transparent; background: var(--carta-incavo); line-height: 1.2; font-weight: 600; }
-.rapido small { font-weight: 400; }
-.rapido small { display: block; font-size: var(--fs-nota); color: var(--inchiostro-2); }
-.rapido.si { background: var(--accento); color: var(--su-accento); border-color: var(--accento); }
-.rapido.si small { color: var(--su-accento); }
+
+/* Barra di sistema a isole (Ivan 20-21/12/2026): l'app a sinistra, l'ora al centro, lo stato a destra */
+.isole { height: var(--misura-barra); display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 13px; position: relative; }
+.isola { height: 26px; display: flex; align-items: center; gap: 2px; padding: 0 3px 0 12px; border-radius: var(--angolo-pillola); background: var(--carta); box-shadow: 0 0 0 1px var(--linea); white-space: nowrap; color: var(--inchiostro); }
+.isola > b { font-weight: 600; margin-right: 4px; }
+.isola .voce { padding: 4px 9px; border-radius: var(--angolo-pillola); }
+.isola .voce.passa { background: var(--velo); }
+.isola .voce.aperta { background: var(--inchiostro); color: var(--carta); }
+.isola .sep { width: 1px; height: 14px; background: var(--linea); margin: 0 4px 0 2px; }
+.isola .freccia { width: 24px; height: 22px; display: grid; place-items: center; border-radius: var(--angolo-pillola); color: var(--inchiostro-2); font-size: 15px; }
+.isola .freccia.passa { background: var(--velo); }
+.isola .comandi { margin: 0 12px 0 -6px; }
+.isole .ora { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.isole .ora.spinta { position: static; transform: none; margin-left: auto; }
+.isole .ora .punto { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--sigillo); margin-left: 8px; vertical-align: 2px; }
+.isole .stato { margin-left: auto; gap: 12px; padding: 0 10px; }
+.isole .ora.spinta ~ .stato, .isole .ambra ~ .stato { margin-left: 0; }
+.isole .stato svg.s { width: 16px; height: 16px; }
+.isola.inchiostro { background: var(--inchiostro); color: var(--carta); box-shadow: none; }
+.isola.ambra { margin-left: auto; height: 22px; padding: 0 8px; gap: 4px; background: var(--comando-riduci); color: var(--su-comando-riduci); box-shadow: none; }
+.isole .spegni { width: 30px; height: 26px; display: grid; place-items: center; }
+/* Unica: una striscia di carta; Trasparente: niente isole, tutte le sezioni sul cielo; Tutto schermo: il colore dell'app */
+.isole.unica { background: var(--carta); border-bottom: 1px solid var(--linea); }
+.isole.unica .isola, .isole.trasparente .isola, .isole.pieno .isola { background: none; box-shadow: none; }
+.isole.pieno { background: var(--carta-incavo); border-bottom: 1px solid var(--linea); }
+/* Le Regolazioni (pannello rapido) «Cinque, sette, cinque»: cerchi da 44, due cursori, la musica in evidenza */
+.regolazioni { width: 330px; padding: 12px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-34); box-shadow: var(--alone-menu); display: flex; flex-direction: column; gap: 12px; }
+.regolazioni .cerchi { display: flex; justify-content: space-between; }
+.regolazioni .cerchi > span { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--inchiostro) 12%, var(--carta)); color: var(--inchiostro); }
+.regolazioni .cerchi > .si { background: var(--accento); color: var(--su-accento); }
+.regolazioni .cerchi > .fuoco { box-shadow: 0 0 0 3px var(--carta), 0 0 0 5px var(--fuoco); }
+.regolazioni .cerchi svg.s, .regolazioni .tasti-musica svg.s { width: 20px; height: 20px; }
+.regolazioni .regola { position: relative; height: 30px; margin: 0 15px; }
+.regolazioni .regola::before { content: ''; position: absolute; left: -15px; right: -15px; top: 12px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--inchiostro) 12%, var(--carta)); }
+.regolazioni .regola .pieno { position: absolute; left: -15px; top: 12px; height: 6px; border-radius: 3px; background: var(--accento); }
+.regolazioni .regola .pomo { position: absolute; top: 0; width: 30px; height: 30px; margin-left: -15px; border-radius: 50%; display: grid; place-items: center; background: var(--accento); color: var(--su-accento); box-shadow: 0 0 0 3px var(--carta); }
+.regolazioni .regola .pomo svg.s { width: 16px; height: 16px; }
+.regolazioni .regola .numero { position: absolute; top: -26px; margin-left: -18px; width: 36px; text-align: center; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.regolazioni hr { border: 0; border-top: 1px solid var(--linea); margin: 0 6px; }
+.regolazioni .musica { display: grid; grid-template-columns: 48px 1fr auto; gap: 4px 10px; align-items: center; }
+.regolazioni .musica .copertina { width: 48px; height: 48px; border-radius: var(--angolo-10); background: linear-gradient(135deg, var(--pigmento-glicine), var(--sigillo)); }
+.regolazioni .musica b { display: block; font-size: 13px; }
+.regolazioni .musica small { display: block; font-size: 11px; color: var(--inchiostro-2); }
+.regolazioni .tasti-musica { display: flex; align-items: center; gap: 6px; }
+.regolazioni .tasti-musica > span { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--inchiostro) 12%, var(--carta)); }
+.regolazioni .tasti-musica > .si { width: 44px; height: 44px; background: var(--accento); color: var(--su-accento); }
+.regolazioni .tempo { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }
+.regolazioni .tempo i { flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--inchiostro) var(--fatto), color-mix(in srgb, var(--inchiostro) 15%, var(--carta)) var(--fatto)); }
+.regolazioni .batteria { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--inchiostro-2); padding: 0 6px; }
 
 /* Superfici del sistema */
 .barra-sistema { height: var(--misura-barra); display: flex; align-items: center; padding: 0 12px; background: var(--carta); border-bottom: 1px solid var(--linea); font-size: 12px; gap: 10px; }

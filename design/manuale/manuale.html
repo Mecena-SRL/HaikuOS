@@ -93,6 +93,15 @@
       <p class="didascalia">Il cielo sta dietro ai fogli; ci si scrivono solo l'ora grande e la data, d'inchiostro. L'ombra prende il colore dell'ora (<code>alone</code>), di sera è nera.</p>
     </div>
   </div>
+  <div style="margin-top:36px">
+    <h4 class="sez">I tre comandi del foglio · fissi a ogni ora</h4>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr) 1.2fr;gap:16px;align-items:start">
+      <div><div style="display:flex;height:64px;border-radius:var(--angolo-10);overflow:hidden"><div style="flex:1;background:#E8482B;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">riposo #E8482B</span></div><div style="flex:1;background:#CF3A20;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">passa #CF3A20</span></div><div style="flex:1;background:#B32F18;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">premuto #B32F18</span></div></div><b style="display:block;margin-top:6px">Corallo · chiudi</b><span class="nota">la × bianca</span></div>
+      <div><div style="display:flex;height:64px;border-radius:var(--angolo-10);overflow:hidden"><div style="flex:1;background:#FFC61A;color:#0D1B2E;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">riposo #FFC61A</span></div><div style="flex:1;background:#F7B400;color:#0D1B2E;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">passa #F7B400</span></div><div style="flex:1;background:#DE9A00;color:#0D1B2E;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">premuto #DE9A00</span></div></div><b style="display:block;margin-top:6px">Ambra · riduci</b><span class="nota">la riga d'inchiostro</span></div>
+      <div><div style="display:flex;height:64px;border-radius:var(--angolo-10);overflow:hidden"><div style="flex:1;background:#2E6CF6;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">riposo #2E6CF6</span></div><div style="flex:1;background:#1F58DE;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">passa #1F58DE</span></div><div style="flex:1;background:#1947BB;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">premuto #1947BB</span></div></div><b style="display:block;margin-top:6px">Luce · ingrandisci</b><span class="nota">due angoli bianchi</span></div>
+      <p class="didascalia" style="margin:0">Uguali di giorno e di sera, niente verde. Sui fogli dietro sono grigi (<code>comando-dietro</code>) col segno color carta. Il segno regge sempre 3:1 sul cerchio; l'ambra sulla carta chiara si riconosce dalla riga (10:1) e dal cartellino.</p>
+    </div>
+  </div>
 </section>
 
 <!-- 04 ─────────────────────────────────────────────── colore: luci -->
@@ -103,7 +112,7 @@
 
 <!-- 05 ─────────────────────────────────────────────── contrasto -->
 <section class="tavola" id="contrasto">
-  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, bordi, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 276 prove passano tutte. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
+  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, bordi, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 312 prove passano tutte. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
   <div class="g2" style="grid-template-columns:1.25fr 1fr">
     <div>
       <h4 class="sez">Prima (desk/src/theme.rs) e dopo, sulla carta del giorno</h4>
@@ -204,7 +213,7 @@
 
 <!-- 07 ─────────────────────────────────────────────── forme, aloni, movimento -->
 <section class="tavola" id="forme">
-  <header class="tt"><span class="num">07</span><h2>Angoli, aloni e movimento</h2><p>Angoli piccoli e decisi (6 i controlli, 10 i fogli, 14 i biglietti), un'ombra presa dall'ora di giorno e un bagliore color luce di sera, movimenti brevi che si posano senza rimbalzi.</p></header>
+  <header class="tt"><span class="num">07</span><h2>Angoli, aloni e movimento</h2><p>Angoli piccoli e decisi (6 i controlli, 10 i menu, 14 i biglietti, 20 i fogli, concentrici ai tre cerchi), un'ombra presa dall'ora di giorno e un bagliore color luce di sera, movimenti brevi che si posano senza rimbalzi.</p></header>
   <h4 class="sez">Gli angoli</h4>
   <div id="angoli" style="display:grid;grid-template-columns:repeat(9,1fr);gap:16px"></div>
   <h4 class="sez" style="margin-top:36px">Livelli e aloni: lo stesso tavolo a tre ore</h4>
@@ -513,17 +522,16 @@
 
 <!-- 16 ─────────────────────────────────────────────── il foglio -->
 <section class="tavola" id="foglio">
-  <header class="tt"><span class="num">16</span><h2>Componenti: il foglio</h2><p>La finestra è un foglio. L'intestazione la disegna il sistema, uguale per tutte le app: l'app dichiara solo titolo, verbi e stato.</p></header>
+  <header class="tt"><span class="num">16</span><h2>Componenti: il foglio</h2><p>La finestra è un foglio. L'intestazione la disegna il sistema, uguale per tutte le app: l'app dichiara solo titolo, strumenti e stato. Sulla scrivania i menu dell'app stanno nella sua isola in alto (tavola 18); su tablet, telefono e console il ☰ resta nel foglio.</p></header>
   <div style="display:grid;grid-template-columns:880px 1fr;gap:40px">
     <div style="position:relative;padding:14px 0 0 14px" id="anatomia">
       <div class="foglio davanti hk" style="width:860px;height:500px">
-        <div class="intestazione"><span class="angolo"></span>
-          <div class="linguetta"><i data-s="cartella"></i><span class="titolo">Documenti</span></div>
-          <div class="zona-libera"><span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="pulsante quieto"><i data-s="cerca"></i>Cerca</span></div>
-          <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div>
+        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span>
+          <span class="strumenti"><span class="pulsante quieto"><i data-s="indietro"></i></span><span class="pulsante quieto spento"><i data-s="avanti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span>
+          <span class="nome">Documenti<small>File</small></span>
         </div>
         <div class="barra-strumenti">
-          <span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="pulsante quieto segno-pulsante spento"><i data-s="avanti"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="su"></i></span><span class="sep"></span>
+          <span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="sep"></span>
           <span class="percorso">Casa <span class="nota">›</span> <b>Documenti</b></span>
           <span style="margin-left:auto" class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span>
         </div>
@@ -542,55 +550,54 @@
           </div>
           <div class="contenuto" id="contenuto-file"></div>
         </div>
-        <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="eco">Copia · Ctrl+C</span><span class="stato">14 elementi · 3 scelti</span></div>
+        <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="eco">Copia · Ctrl+C</span><span class="stato">14 elementi · 3 scelti</span><span class="presa"></span></div>
       </div>
       <span class="spillo" style="left:0;top:0">1</span>
-      <span class="spillo" style="left:96px;top:0">2</span>
-      <span class="spillo" style="left:450px;top:0">3</span>
-      <span class="spillo" style="left:812px;top:0">4</span>
-      <span class="spillo" style="left:850px;top:0">5</span>
-      <span class="spillo" style="left:0;top:60px">6</span>
-      <span class="spillo" style="left:0;top:160px">7</span>
-      <span class="spillo" style="left:860px;top:200px">8</span>
-      <span class="spillo" style="left:0;top:492px">9</span>
+      <span class="spillo" style="left:400px;top:0">2</span>
+      <span class="spillo" style="left:812px;top:0">3</span>
+      <span class="spillo" style="left:0;top:64px">4</span>
+      <span class="spillo" style="left:0;top:170px">5</span>
+      <span class="spillo" style="left:860px;top:200px">6</span>
+      <span class="spillo" style="left:0;top:500px">7</span>
+      <span class="spillo" style="left:860px;top:500px">8</span>
     </div>
     <ol class="legenda">
-      <li><b>Angolo piegato</b>: posa il foglio sull'Orizzonte.</li>
-      <li><b>Linguetta</b>: segno dell'app e titolo pieno. Si trascina per spostare il file; un clic apre il foglietto (nome, posto, sigilli).</li>
-      <li><b>Zona libera</b>: la dichiara l'app. Fino a tre verbi, oppure le schede, oppure Cerca.</li>
-      <li><b>☰</b>: tutti i comandi dell'app, i frequenti in cima.</li>
-      <li><b>Sigillo</b>: la × sempre visibile, corallo al passaggio; chiude e sigilla una versione; tenuto 0,4 s apre il menu del foglio.</li>
+      <li><b>Tre comandi</b>: chiudi (corallo, ×), riduci (ambra, una riga: gira ma non lo vedi), ingrandisci (luce, due angoli). Cerchi pieni da 20 a passo 25; il primo ha il centro a 20 punti dall'angolo e la curva del foglio ha raggio 20: cerchio e angolo sono concentrici. Colori fissi a ogni ora.</li>
+      <li><b>Strumenti</b> dell'app: al centro, solo segni in una capsula (Indietro, Avanti, Cerca…); la parola è nel cartellino.</li>
+      <li><b>Nome</b>: il documento in grassetto, poi l'app in grigio. Un clic apre il foglietto (nome, posto, sigilli), il doppio clic ingrandisce. La tessera dell'app c'è solo se scelta (Impostazioni › Fogli).</li>
       <li><b>Barra degli strumenti</b> dell'app: carta incavata, alta 36.</li>
       <li><b>Laterale</b>: luoghi e viste, 200 punti, carta incavata.</li>
       <li><b>Contenuto</b>: carta, margine 16.</li>
       <li><b>Riga in fondo</b>: tasti usati, eco del comando per 3 s, stato dell'app.</li>
+      <li><b>Presa</b>: i puntini in basso a destra (16 punti) ridimensionano il foglio.</li>
     </ol>
   </div>
   <div style="display:grid;grid-template-columns:1.1fr .9fr 1fr;gap:36px;margin-top:40px;align-items:start">
     <div>
       <h4 class="sez">Fascicolo: più fogli in una cornice</h4>
       <div class="foglio davanti hk" style="height:96px">
-        <div class="intestazione" style="padding-left:0"><span class="angolo"></span>
-          <div class="linguette" style="padding-left:12px">
-            <div class="linguetta attiva"><i data-s="terminale"></i><span class="titolo">casa</span></div>
-            <div class="linguetta"><i data-s="terminale"></i><span class="titolo">server</span></div>
-            <div class="linguetta"><i data-s="terminale"></i><span class="titolo">log</span></div>
+        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span>
+          <div class="linguette">
+            <div class="linguetta attiva"><span class="titolo">casa</span></div>
+            <div class="linguetta"><span class="titolo">server</span></div>
+            <div class="linguetta"><span class="titolo">log</span></div>
             <div class="linguetta"><span class="nota">+2</span></div>
           </div>
-          <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div>
         </div>
         <div class="mono" style="padding:10px 14px;font-size:12px;color:var(--inchiostro-2)">~ $ ls Documenti</div>
       </div>
-      <p class="didascalia">Al più sei linguette, poi «+N» con l'elenco. Ctrl+PagSu e PagGiù passano da una all'altra.</p>
+      <p class="didascalia">Le linguette compaiono solo se il fascicolo ha più fogli, al posto del nome: al più sei, poi «+N» con l'elenco. Ctrl+PagSu e PagGiù passano da una all'altra.</p>
     </div>
     <div>
-      <h4 class="sez">Il sigillo</h4>
-      <div class="hk" style="display:flex;gap:28px;align-items:center">
-        <div style="text-align:center"><span class="sigillo"></span><div class="nota">riposo</div></div>
-        <div style="text-align:center"><span class="sigillo passa"></span><div class="nota">passaggio</div></div>
-        <div style="text-align:center"><span class="sigillo bloccata"></span><div class="nota">non risponde</div></div>
+      <h4 class="sez">I tre comandi</h4>
+      <div class="hk" style="display:grid;grid-template-columns:auto 1fr;gap:10px 16px;align-items:center">
+        <span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">riposo</span>
+        <span class="comandi passa"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">passaggio, 150 ms: la × si apre, la riga scende, gli angoli si allargano</span>
+        <span class="comandi"><i class="comando chiudi premuto"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">premuto</span>
+        <span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">foglio dietro</span>
+        <span class="comandi pieno"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">a tutto schermo, nell'isola: gli angoli verso dentro</span>
       </div>
-      <p class="didascalia">Quando l'app non risponde il sigillo diventa pieno: un clic offre «Aspetta» o «Termina».</p>
+      <p class="didascalia">Corallo, ambra e luce, uguali di giorno e di sera; niente verde. I segni si disegnano con numeri interi.</p>
     </div>
     <div>
       <h4 class="sez">Domanda</h4>
@@ -649,9 +656,15 @@
 <!-- 18 ─────────────────────────────────────────────── superfici del sistema -->
 <section class="tavola" id="superfici">
   <header class="tt"><span class="num">18</span><h2>Superfici del sistema</h2><p>Quattro cose sono sempre del sistema: la barra in alto, l'Orizzonte in basso, l'Indice e Cerca. Nessuna app ci disegna dentro; le app ci mettono parole e segni.</p></header>
-  <h4 class="sez">Barra di sistema</h4>
-  <div class="barra-sistema hk" style="border:1px solid var(--linea);border-radius:var(--angolo-6)"><span style="display:flex;align-items:center;gap:8px"><i data-s="tavoli"></i>Lavoro</span><span class="centro">gio 17 dicembre · 17:16</span><span class="stato"><i data-s="wifi"></i><i data-s="volume"></i><span style="display:flex;gap:4px;align-items:center"><i data-s="batteria"></i>82%</span><i data-s="pannello-rapido"></i></span></div>
-  <p class="didascalia">A sinistra il tavolo, al centro l'ora, a destra lo stato e il pannello rapido. Il segno del sigillo compare qui solo se c'è qualcosa di insolito.</p>
+  <h4 class="sez">Barra di sistema: tre isole</h4>
+  <div class="hk" style="display:grid;gap:10px">
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">A riposo</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16<span class="punto"></span></span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Isola aperta</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole"><span class="isola"><b>Documenti</b><span class="sep"></span><span class="voce">Archivio</span><span class="voce aperta">Modifica</span><span class="voce">Formato</span><span class="voce">Inserisci</span><span class="voce">Visualizza</span><span class="voce">Finestra</span><span class="voce">Aiuto</span><span class="freccia">‹</span></span><span class="isola ora spinta">gio 17 dic  17:16</span><span class="isola ambra"><i data-s="fotocamera"></i></span><span class="isola stato"><i data-s="cerca"></i><span class="freccia">‹</span><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Unica</span><div style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole unica"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16</span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Trasparente</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole trasparente"><span class="isola"><b>Documenti</b><span class="voce">Archivio</span><span class="voce">Modifica</span><span class="voce">Formato</span><span class="voce">Inserisci</span><span class="voce">Visualizza</span><span class="voce">Finestra</span><span class="voce">Aiuto</span></span><span class="isola ora spinta">gio 17 dic  17:16</span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Tutto schermo</span><div style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole pieno"><span class="isola"><span class="comandi pieno"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16</span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+  </div>
+  <p class="didascalia">A sinistra l'isola dell'app: il nome e la freccia ›. Un clic la allunga con le sezioni dei menu in 200 ms: la freccia corre in fondo girandosi in ‹ e un clic la richiude; la sezione aperta è una pillola d'inchiostro. Al centro l'ora, col punto corallo se ci sono avvisi: apre il Foglio del giorno; quando l'isola lunga la toccherebbe, scivola accanto allo stato. A destra Cerca, i segni accesi (oltre due dietro ‹), rete, volume, batteria e Spegni; la capsula ambra mostra il segno di chi guarda o registra. I tavoli non stanno nella barra (Super+Tab). Impostazioni › Aspetto: isole, unica o trasparente (senza isole, tutte le sezioni in vista). A tutto schermo la barra esce col puntatore in alto, del colore dell'app, coi tre cerchi nell'isola. Solo sulla scrivania: le altre forme tengono il ☰ nel foglio.</p>
   <h4 class="sez" style="margin-top:24px">Orizzonte</h4>
   <div class="orizzonte hk" style="border:1px solid var(--linea);border-radius:var(--angolo-6)">
     <div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span><i data-t="file" data-z="28"></i><i data-t="testo" data-z="28"></i><i data-t="posta" data-z="28"></i></div>
@@ -702,23 +715,21 @@
 
 <!-- 19 ─────────────────────────────────────────────── pannello rapido, ritagli, piccole forme -->
 <section class="tavola" id="ritagli">
-  <header class="tt"><span class="num">19</span><h2>Pannello rapido, ritagli e comandi delle forme piccole</h2><p>I ritagli sono pezzi di un'app posati sul tavolo, in quattro taglie fisse. Il pannello rapido tiene le scelte di tutti i giorni. Tastierino e console hanno la loro riga di comandi, sempre in fondo.</p></header>
+  <header class="tt"><span class="num">19</span><h2>Regolazioni, ritagli e comandi delle forme piccole</h2><p>I ritagli sono pezzi di un'app posati sul tavolo, in quattro taglie fisse. Le Regolazioni tengono le scelte di tutti i giorni. Tastierino e console hanno la loro riga di comandi, sempre in fondo.</p></header>
   <div style="display:grid;grid-template-columns:360px 1fr;gap:48px;align-items:start">
     <div>
-      <h4 class="sez">Pannello rapido</h4>
-      <div class="ritaglio hk" style="gap:12px">
-        <div class="rapidi">
-          <span class="rapido si"><i data-s="wifi"></i><span>Wi-Fi<small>Casa</small></span></span>
-          <span class="rapido"><i data-s="bluetooth"></i><span>Bluetooth<small>Spento</small></span></span>
-          <span class="rapido si"><i data-s="silenzio"></i><span>Non disturbare<small>Fino alle 18</small></span></span>
-          <span class="rapido"><i data-s="luna"></i><span>Notte<small>Segue l'ora</small></span></span>
-          <span class="rapido"><i data-s="aereo"></i><span>Aereo</span></span>
-          <span class="rapido"><i data-s="cattura"></i><span>Cattura</span></span>
-        </div>
-        <div class="scelta-riga"><i data-s="sole"></i><div class="cursore"><b class="pieno" style="width:70%"></b><b class="pomo" style="left:70%"></b></div></div>
-        <div class="scelta-riga"><i data-s="volume"></i><div class="cursore"><b class="pieno" style="width:45%"></b><b class="pomo" style="left:45%"></b></div></div>
-        <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--linea);padding-top:10px"><span style="display:flex;gap:6px;align-items:center"><i data-s="batteria"></i>82% · 5 ore</span><span class="pulsante quieto segno-pulsante"><i data-s="impostazioni"></i></span></div>
+      <h4 class="sez">Regolazioni (pannello rapido)</h4>
+      <div class="regolazioni hk">
+        <div class="cerchi"><span class="si"><i data-s="wifi"></i></span><span class="si"><i data-s="bluetooth"></i></span><span><i data-s="aereo"></i></span><span class="si"><i data-s="silenzio"></i></span><span><i data-s="luna"></i></span></div>
+        <div class="regola" style="margin-top:4px"><b class="pieno" style="width:calc(72% + 15px)"></b><b class="pomo" style="left:72%"><i data-s="sole"></i></b></div>
+        <div class="regola" style="margin-top:6px"><b class="pieno" style="width:calc(45% + 15px)"></b><span class="numero" style="left:45%">45</span><b class="pomo" style="left:45%;width:34px;height:34px;margin:-2px 0 0 -17px"><i data-s="volume"></i></b></div>
+        <div class="cerchi"><span><i data-s="mostra"></i></span><span><i data-s="zoom-avanti"></i></span><span><i data-s="cattura"></i></span><span class="fuoco"><i data-s="blocca"></i></span><span><i data-s="impostazioni"></i></span></div>
+        <hr>
+        <div class="musica"><span class="copertina"></span><span><b>Haiku d'inverno</b><small>Lumen Trio</small></span><span class="tasti-musica"><span><i data-s="precedente"></i></span><span class="si"><i data-s="pausa"></i></span><span><i data-s="successivo"></i></span></span>
+          <span class="tempo" style="--fatto:48%">1:12<i></i>2:30</span></div>
+        <div class="batteria"><i data-s="batteria"></i>82% · ancora 5 ore</div>
       </div>
+      <p class="didascalia">«Cinque, sette, cinque», come i versi: cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera), i due cursori di luce e volume (trascinando mostrano il numero; un clic sul pomello del volume lo azzera), altri cinque cerchi (Contrasto, Lente, Registra, Blocca, Impostazioni). La musica compare solo se suona; in fondo la batteria. Foglio unico con angolo 34: 12 di margine più 22 dei cerchi. Frecce, Invio e Spazio da tastiera, col fuoco ad anello.</p>
     </div>
     <div>
       <h4 class="sez">Ritagli: piccolo, largo, grande, riga</h4>
@@ -769,23 +780,19 @@
 
 <!-- 20 ─────────────────────────────────────────────── scrivania -->
 <section class="tavola" id="scrivania">
-  <header class="tt"><span class="num">20</span><h2>Composizione: la scrivania</h2><p>1280×800, un giovedì alle 17:16: luce del tramonto. Un foglio dietro, uno davanti col filo color luce e l'ombra del tramonto, il menu del tasto destro aperto su un file, l'orologio posato sul tavolo.</p></header>
+  <header class="tt"><span class="num">20</span><h2>Composizione: la scrivania</h2><p>1280×800, un giovedì alle 17:16: luce del tramonto. In alto le tre isole. Un foglio dietro coi cerchi grigi, uno davanti col filo color luce e l'ombra del tramonto, il menu del tasto destro aperto su un file, l'orologio posato sul tavolo.</p></header>
   <div class="schermo" data-theme="tramonto" style="width:1280px;height:800px;margin:0 auto">
     <div class="cielo" style="position:absolute;inset:0"></div>
-    <div class="barra-sistema hk" style="position:absolute;left:0;right:0;top:0"><span style="display:flex;align-items:center;gap:8px"><i data-s="tavoli"></i>Lavoro</span><span class="centro">gio 17 dicembre · 17:16</span><span class="stato"><i data-s="wifi"></i><i data-s="volume"></i><span style="display:flex;gap:4px;align-items:center"><i data-s="batteria"></i>82%</span><i data-s="pannello-rapido"></i></span></div>
+    <div class="isole hk" style="position:absolute;left:0;right:0;top:0"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16<span class="punto"></span></span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div>
     <div class="ritaglio hk" style="position:absolute;right:28px;top:52px;width:160px;height:160px;justify-content:space-between"><span class="occhiello">Roma</span><span class="cifre" style="font-size:44px;line-height:44px">17:16</span><span class="nota">giovedì 17</span></div>
     <div class="foglio hk" style="position:absolute;left:48px;top:58px;width:560px;height:430px">
-      <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="testo"></i><span class="titolo">Lettera ad Anna</span></div><div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+      <div class="intestazione"><span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="annulla"></i></span><span class="pulsante quieto spento"><i data-s="ripeti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span><span class="nome">Lettera ad Anna<small>Testo</small></span></div>
       <div style="padding:22px 30px;font-size:14px;line-height:23px;flex:1">Cara Anna,<br><br>ti scrivo dal treno, che come sempre è in ritardo. Ho finito la relazione e te la mando stasera, così domani la leggiamo insieme prima della riunione.<br><br>Per sabato porto io il dolce: dimmi solo a che ora.</div>
       <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">Ctrl+S</span> Sigilla</span></span><span class="stato">Riga 5 · 61 parole</span></div>
     </div>
     <div class="foglio davanti hk" style="position:absolute;left:318px;top:156px;width:744px;height:510px">
-      <div class="intestazione"><span class="angolo"></span>
-        <div class="linguetta"><i data-s="cartella"></i><span class="titolo">Documenti</span></div>
-        <div class="zona-libera"><span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="pulsante quieto"><i data-s="cerca"></i>Cerca</span></div>
-        <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div>
-      </div>
-      <div class="barra-strumenti"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="pulsante quieto segno-pulsante spento"><i data-s="avanti"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="su"></i></span><span class="sep"></span><span class="percorso">Casa <span class="nota">›</span> <b>Documenti</b></span><span style="margin-left:auto" class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span></div>
+      <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="indietro"></i></span><span class="pulsante quieto spento"><i data-s="avanti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span><span class="nome">Documenti<small>File</small></span></div>
+      <div class="barra-strumenti"><span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="sep"></span><span class="percorso">Casa <span class="nota">›</span> <b>Documenti</b></span><span style="margin-left:auto" class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span></div>
       <div style="display:flex;flex:1;min-height:0">
         <div class="laterale" style="width:190px">
           <div class="gruppo">Luoghi</div>
@@ -794,7 +801,7 @@
         </div>
         <div class="contenuto" data-file="5"></div>
       </div>
-      <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="stato">14 elementi · 1 scelto</span></div>
+      <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="stato">14 elementi · 1 scelto</span><span class="presa"></span></div>
     </div>
     <div class="menu hk" style="position:absolute;left:968px;top:338px;width:250px">
       <div class="fila"><span class="pulsante quieto segno-pulsante"><i data-s="taglia"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="copia"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="incolla"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="rinomina"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="invia-a"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="cestino"></i></span></div>
@@ -876,7 +883,7 @@
       <div class="cielo" style="position:absolute;inset:0"></div>
       <div class="barra-sistema hk tocco sb"><span>21:40</span><span class="centro">gio 17 dicembre</span><span class="stato"><i data-s="wifi"></i><i data-s="batteria"></i>64%</span></div>
       <div class="foglio hk tocco" style="position:absolute;left:8px;top:36px;width:400px;bottom:56px">
-        <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="posta"></i><span class="titolo">Posta</span></div><div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="cerca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+        <div class="intestazione"><span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="cerca"></i></span></span><span class="nome">Posta</span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
         <div class="elenco" style="padding:4px">
           <div class="gruppo">Oggi</div>
           <div class="riga due scelta-morbida"><span class="avatar" style="background:var(--pigmento-lago)">LG</span><div class="testi">Luce e gas<small>Bollette di dicembre · 2 allegati</small></div><span class="dopo">17:02</span></div>
@@ -888,7 +895,7 @@
         </div>
       </div>
       <div class="foglio davanti hk tocco" style="position:absolute;left:416px;right:8px;top:36px;bottom:56px">
-        <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="posta"></i><span class="titolo">Bollette di dicembre</span></div><div class="zona-libera"><span class="pulsante quieto"><i data-s="rispondi"></i>Rispondi</span><span class="pulsante quieto"><i data-s="inoltra"></i>Inoltra</span><span class="pulsante quieto"><i data-s="archivio"></i>Archivia</span></div><div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="rispondi"></i></span><span class="pulsante quieto"><i data-s="inoltra"></i></span><span class="pulsante quieto"><i data-s="archivio"></i></span></span><span class="nome">Bollette<small>Posta</small></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
         <div style="padding:20px 24px;font-size:16px;line-height:25px">
           <div style="display:flex;gap:12px;align-items:center;margin-bottom:18px"><span class="avatar" style="background:var(--pigmento-lago);width:44px;height:44px">LG</span><div><b>Luce e gas</b><div class="nota">a te · oggi alle 17:02</div></div></div>
           Gentile cliente,<br>in allegato le bollette di dicembre. L'importo verrà addebitato il 28 dicembre sul conto che ci hai indicato.
@@ -900,7 +907,7 @@
     <div class="regole">
       <p><b>Due fogli al più</b>, affiancati e fermi. Si mettono vicini dal menu del foglio o con Super+← e →.</p>
       <p><b>Righe da 44</b>, intestazione da 52, segni da 24: le misure del dito, come il telefono.</p>
-      <p><b>Zona libera</b>: con lo spazio del tablet i verbi stanno di nuovo nell'intestazione, non nella barra dei verbi.</p>
+      <p><b>Intestazione</b>: con lo spazio del tablet gli strumenti stanno di nuovo nell'intestazione, al centro, e non nella barra dei verbi; a sinistra i tre cerchi, dopo il nome il ☰.</p>
       <p><b>Di notte</b> la carta è quasi nera e la luce è ciano: stessi nomi, valori della luce Notte.</p>
     </div>
   </div>
