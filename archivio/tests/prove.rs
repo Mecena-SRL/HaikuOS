@@ -76,6 +76,7 @@ fn schermate_e_regole() {
     b.add_table("Fatture");
     b.screens.push(("Cruscotto".into(), "tile Da incassare|sum(Totale)\tlist Da incassare".into()));
     b.rules.push(("Avvisami".into(), "when Scadenza within 7d\tnotify me".into()));
+    b.filo.push(("2026-12-21 23:40".into(), "fatto: aggiunto «Scadenza» (data)".into()));
     let c = Base::parse(&b.write());
     assert_eq!(c, b);
     assert_eq!(c.rules[0].1, "when Scadenza within 7d\tnotify me");
@@ -156,4 +157,31 @@ fn prova_delle_regole() {
     assert_eq!(prova(&b, &b.rules[1].1, "2026-12-21"), None);
     let b = Base::parse(PROGRAMMI[6].2);
     assert_eq!(prova(&b, &b.rules[0].1, "2027-01-15").map(|v| v.len()), Some(1));
+}
+
+/// Officina: dalla schermata «Nuova fattura» il dietro si fa da sé.
+#[test]
+fn deduce_il_dietro() {
+    use haiku_archivio::deduci::*;
+    let mut b = Base::default();
+    let (fatto, dom) = deduci(&mut b, "Fatture", &["Numero", "Cliente", "Data", "Scadenza", "Pagata", "Note", "Righe[Descrizione, Quantità, Prezzo]", "Totale"]);
+    let f = b.table("Fatture").unwrap();
+    let k = |b: &Base, n: &str| b.tables[f].fields[b.tables[f].field(n).unwrap()].kind.clone();
+    assert_eq!((k(&b, "Numero"), k(&b, "Data"), k(&b, "Pagata"), k(&b, "Note")), (Kind::Serial, Kind::Date, Kind::Bool, Kind::Long));
+    assert_eq!(k(&b, "Totale"), Kind::Rollup("Righe.Importo".into()));
+    let r = b.table("Righe").unwrap();
+    assert!(b.tables[r].fields.iter().any(|x| x.kind == Kind::Link("Fatture".into())));
+    assert_eq!(b.tables[r].fields[b.tables[r].field("Importo").unwrap()].kind, Kind::Formula("Quantità * Prezzo".into()));
+    // Una sola domanda: Cliente.
+    assert_eq!(dom.len(), 1);
+    assert!(fatto.iter().any(|x| x.contains("Scadenza")));
+    // «Da un elenco»: nasce Clienti e il campo ci si collega; la prossima schermata con «Cliente» non chiede più.
+    let row = b.add_row(f);
+    b.set(f, row, b.tables[f].field("Cliente").unwrap(), "Rossi Srl").unwrap();
+    rispondi(&mut b, &dom[0], 1).unwrap();
+    assert_eq!(k(&b, "Cliente"), Kind::Link("Clienti".into()));
+    assert_eq!(b.tables[b.table("Clienti").unwrap()].title(0), "Rossi Srl");
+    let (_, dom) = deduci(&mut b, "Solleciti", &["Cliente", "Data"]);
+    assert!(dom.is_empty());
+    assert_eq!(tipo(&b, "Solleciti", "Fattura").0, Kind::Link("Fatture".into()));
 }

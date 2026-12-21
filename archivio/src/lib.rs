@@ -19,6 +19,7 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 pub mod piano;
 pub mod regole;
+pub mod deduci;
 use haiku_md::vault::{Row, View};
 use haiku_md::Val;
 
@@ -114,6 +115,8 @@ pub struct Base {
     pub rules: Vec<(String, String)>,
     /// Moduli della libreria che il programma usa (docs/costruttore.md §10): nome e impostazioni.
     pub modules: Vec<(String, String)>,
+    /// Il Filo (docs/costruttore.md §15): quando e cosa (`fatto:`, `deciso:`, `da fare:`, `nota:`).
+    pub filo: Vec<(String, String)>,
 }
 
 fn esc(s: &str) -> String {
@@ -226,9 +229,9 @@ impl Base {
         let mut b = Base::default();
         for l in s.lines() {
             let (k, rest) = l.split_once(' ').unwrap_or((l, ""));
-            if k == "screen" || k == "rule" || k == "module" {
+            if matches!(k, "screen" | "rule" | "module" | "filo") {
                 let (n, src) = rest.split_once('\t').unwrap_or((rest, ""));
-                let v = match k { "screen" => &mut b.screens, "rule" => &mut b.rules, _ => &mut b.modules };
+                let v = match k { "screen" => &mut b.screens, "rule" => &mut b.rules, "filo" => &mut b.filo, _ => &mut b.modules };
                 v.push((unesc(n), unesc(src)));
                 continue;
             }
@@ -280,7 +283,7 @@ impl Base {
                 o.push('\n');
             }
         }
-        for (k, v) in [("module", &self.modules), ("screen", &self.screens), ("rule", &self.rules)] {
+        for (k, v) in [("module", &self.modules), ("screen", &self.screens), ("rule", &self.rules), ("filo", &self.filo)] {
             for (n, src) in v {
                 o.push_str(&format!("{k} {}\t{}\n", esc(n), esc(src)));
             }
