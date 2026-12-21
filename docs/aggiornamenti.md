@@ -119,4 +119,4 @@ sistemi già installati non accetterebbero più gli aggiornamenti (si reinstalla
 
 Note di prova: in QEMU con OVMF serve la macchina `pc` con disco IDE (l'AHCI di q35 non parte) ed
 e1000; il kernel guarda da sé il primo disco IDE, che Kintsugi non registra fuori dalla chiavetta.
-Il kernel era a 6 KB dal limite di 16 MB della mappa a pagine piccole (`paging::NPT`): ora 24 MB.
+Il kernel era a 6 KB dal limite di 16 MB della mappa a pagine piccole (`paging::NPT`): ora 32 MB.

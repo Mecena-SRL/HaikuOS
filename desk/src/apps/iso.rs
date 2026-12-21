@@ -22,9 +22,9 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 10] = [
+pub const PROGS: [Prog; 11] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
-    Prog { title: "Calcolatrice", w: 300, h: 400, kind: AppKind::Calculator, vec: true },
+    Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
     Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
     Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
@@ -33,6 +33,8 @@ pub const PROGS: [Prog; 10] = [
     Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true },
     Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
+    // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
+    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
@@ -111,7 +113,7 @@ pub struct Hooks {
     /// Finestra chiusa: l'app si chiude e le sue risorse tornano al sistema.
     pub close: fn(u8),
     /// Richiesta `File` sui file dati dall'utente (op, h, off, byte) e risposta della scrivania.
-    pub req: fn(u8) -> Option<(u8, u8, u32, alloc::vec::Vec<u8>)>,
+    pub req: fn(u8) -> Option<(u8, u16, u32, alloc::vec::Vec<u8>)>,
     pub answer: fn(u8, Option<&[u8]>),
 }
 
@@ -155,12 +157,14 @@ pub struct Iso {
     files: alloc::vec::Vec<Id>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
+    edited: Option<([i32; 9], crate::paint::Bitmap)>,
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0 }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
     }
     /// Come `new`, col file scelto dall'utente (Apri con).
     pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
@@ -168,8 +172,67 @@ impl Iso {
         i.files.extend(file);
         i
     }
+    /// Raccolta `which` (1 Immagini con i filmati, 2 Musica) dal file numero `from`, se l'utente
+    /// l'ha concessa (`Caps::PICTURES`, `MUSIC`). Ogni file diventa un `h` dell'app; un record:
+    /// h u16, tipo u8 (1 immagine, 2 video, 3 audio), w u16, h u16, secondi u16, minuti u32
+    /// (data), byte u32, segni u8 (bit 0 preferito), poi testi (n u8 + UTF-8): nome, cartella e,
+    /// per l'audio, titolo, artista, album. Si ferma prima dei 4096 byte: l'app chiede il resto.
+    fn library(&mut self, cx: &mut Ctx, which: u16, from: usize) -> Option<alloc::vec::Vec<u8>> {
+        let (bit, dir) = match which {
+            1 => (haiku_caps::Caps::PICTURES, cx.fs.pictures),
+            2 => (haiku_caps::Caps::MUSIC, cx.fs.music),
+            _ => return None,
+        };
+        if crate::perms::check(self.info().title, wants(self.prog)).0 & bit.bits() == 0 {
+            return None;
+        }
+        let ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        let mut out = alloc::vec::Vec::new();
+        for &id in ids.iter().skip(from) {
+            let n = cx.fs.node(id);
+            let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
+                Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
+                Kind::Video { secs, .. } => {
+                    let (w, h) = crate::app::aspect(cx.fs, id);
+                    (2, w as u32, h as u32, *secs, ["", "", ""])
+                }
+                Kind::Audio { title, artist, album, secs, .. } => (3, 0, 0, *secs, [title, artist, album]),
+                _ => continue,
+            };
+            let folder = cx.fs.node(n.parent).name.as_str();
+            let mut r = alloc::vec::Vec::new();
+            let h = match self.files.iter().position(|&f| f == id) {
+                Some(i) => i + 1,
+                None => {
+                    self.files.push(id);
+                    self.files.len()
+                }
+            };
+            self.told = self.told.max(h);
+            r.extend_from_slice(&(h as u16).to_le_bytes());
+            r.push(t);
+            for v in [w.min(65535) as u16, hh.min(65535) as u16, secs.min(65535) as u16] {
+                r.extend_from_slice(&v.to_le_bytes());
+            }
+            r.extend_from_slice(&n.mtime.to_le_bytes());
+            r.extend_from_slice(&(n.size.min(u32::MAX as u64) as u32).to_le_bytes());
+            r.push(n.fav as u8);
+            let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
+            for s in &texts[..if t == 3 { 5 } else { 2 }] {
+                let b = &s.as_bytes()[..s.len().min(120)];
+                r.push(b.len() as u8);
+                r.extend_from_slice(b);
+            }
+            if out.len() + r.len() > 4096 {
+                break;
+            }
+            out.extend_from_slice(&r);
+        }
+        Some(out)
+    }
+
     /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
-    fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u8, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
+    fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
         let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
         if op == 5 {
             // Nuovo file in Documenti, col nome libero più vicino a quello chiesto.
@@ -180,6 +243,17 @@ impl Iso {
             self.files.push(f);
             self.told = self.files.len();
             return Some(alloc::vec![self.files.len() as u8]);
+        }
+        if op == 6 {
+            return self.library(cx, h, off as usize);
+        }
+        if op == 7 {
+            // Password della persona (Nascoste di Foto): risposta 1 = aperto subito (nessuna
+            // password), 0 = chiesta; se è giusta arriva poi il tasto `KEY_MENU | 0xFFFF`.
+            if cx.has_password {
+                cx.reqs.push(crate::app::Req::Unlock(self.info().kind));
+            }
+            return Some(alloc::vec![!cx.has_password as u8]);
         }
         let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
         let off = off as usize;
@@ -241,8 +315,8 @@ impl App for Iso {
     }
     /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        // Calendario e Contatti importano il file dato: il nome resta quello dell'app.
-        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts)) {
+        // Calendario e Contatti importano il file dato, Foto vede una raccolta: il nome resta quello dell'app.
+        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos)) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -283,7 +357,14 @@ impl App for Iso {
             }
             let old = p.clip_to(r);
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
-            paint_icons(p, th, r, self.px.get(2..2 + n).unwrap_or(&[]), Some(&mut *cx.icons));
+            let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
+            let mut icons = core::mem::take(cx.icons);
+            paint_media(p, th, r, cmds, Some(&mut icons), &mut |p, h, rc, rad, fit, ed| {
+                if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
+                    draw_file(p, cx, id, rc, rad, fit, ed, cache);
+                }
+            });
+            *cx.icons = icons;
             p.restore(old);
             return;
         }
@@ -383,6 +464,12 @@ impl App for Iso {
     fn background(&mut self, bg: bool) {
         self.bg = bg;
     }
+    /// «sblocca»: la persona ha dato la password chiesta con `File` op 7.
+    fn go(&mut self, to: &str) {
+        if let Some(h) = hooks().filter(|_| to == "sblocca") {
+            (h.key)(self.prog, KEY_MENU | 0xFFFF);
+        }
+    }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if self.ask != 0 {
             return false;
@@ -427,6 +514,9 @@ impl App for Iso {
 ///
 /// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
 /// - `5` testo a capo: x, y, w, h (u16), grandezza u8, colore u8, n u16, testo (non tradotto).
+/// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
+///   file u16, raggio u8, modo u8 (bit 0 adatta, se no riempie ritagliando), 0. La disegna il
+///   sistema: l'app non riceve pixel.
 /// - `6` riga col cursore: x, y (u16), grandezza u8, colore u8, stile u8 (bit 0 spaziatura
 ///   fissa, bit 1 grassetto che non allarga le lettere), cursore u16 (carattere, 0xFFFF
 ///   nessuno), n u16, testo (non tradotto).
@@ -442,7 +532,47 @@ const SEGNI: [Sym; 30] = [
 ];
 
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
-pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>) {
+pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
+    paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {})
+}
+
+/// Immagine del file `h` per i comandi 9 e 10, disegnata dal sistema (l'app non vede i pixel):
+/// `fit` adatta tutta l'immagine nel rettangolo, se no lo riempie ritagliando i bordi. `ed` =
+/// ritocchi di Foto (quarti di giro, esposizione, contrasto, saturazione, calore, filtro), fatti qui.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: bool, ed: [i32; 6], cache: &mut Option<([i32; 9], crate::paint::Bitmap)>) {
+    if !fit && ed == [0; 6] {
+        return crate::apps::photos::crop(cx, p, id, r, rad);
+    }
+    let (mut aw, mut ah) = crate::app::aspect(cx.fs, id);
+    if ed[0] % 2 == 1 {
+        (aw, ah) = (ah, aw);
+    }
+    let (aw, ah) = (aw.max(1) as i64, ah.max(1) as i64);
+    let (w, h) = if aw * r.h as i64 > ah * r.w as i64 { (r.w, (r.w as i64 * ah / aw) as i32) } else { ((r.h as i64 * aw / ah) as i32, r.h) };
+    let d = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w.max(1), h.max(1));
+    let v = p.dev(d);
+    let key = [id as i32, v.w, v.h, ed[0], ed[1], ed[2], ed[3], ed[4], ed[5]];
+    if let Some(c) = cache.as_ref().filter(|c| c.0 == key && ed != [0; 6]) {
+        return p.image(&c.1.clone(), d, rad);
+    }
+    let (sw, sh) = if ed[0] % 2 == 1 { (v.h, v.w) } else { (v.w, v.h) };
+    let src = cx.thumbs.get(cx.fs, id, sw.max(1), sh.max(1)).clone();
+    let mut b = if ed[0] % 4 == 0 { src } else { crate::apps::photos::rotate(&src, ed[0] as u8) };
+    if ed[1..] != [0; 5] {
+        for px in b.px.iter_mut() {
+            *px = crate::apps::photos::adjust_ex(*px, ed[1], ed[2], ed[3], ed[4], ed[5] as u8);
+        }
+    }
+    if ed != [0; 6] {
+        *cache = Some((key, b.clone()));
+    }
+    p.image(&b, d, rad);
+}
+
+/// Come `paint_icons`; il comando 9 (immagine del file `h`) lo disegna `img(p, h, rettangolo,
+/// raggio, adatta)`.
+pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6])) {
     let col = |i: u8| match i {
         0 => th.window,
         1 => th.text,
@@ -470,6 +600,8 @@ pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
         22 => fade(crate::geom::rgb(if th.dark { 0x3DDC97 } else { 0x0F7768 }), 36),
         // Fotocamera (sempre scura): nero, scuro, casella, grigio, ciano, su ciano, REC, cielo, sabbia, mare, sole.
         23..=33 => crate::geom::rgb([0x000000, 0x0C0F14, 0x141921, 0x7D8796, 0x33C8F5, 0x04121A, 0xC03A20, 0x6FB4E8, 0xF1DFB2, 0x2F7AA8, 0xFFF8D8][i as usize - 23]),
+        // Scritta su un fondo di colore d'accento: bianco di giorno, inchiostro sul ciano della sera.
+        34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -527,6 +659,16 @@ pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                     p.fill(if flat { Rect::new(x, y, 1, 2) } else { Rect::new(x, y, 2, 1) }, col(c[9]));
                 }
                 c = &c[10..];
+            }
+            (9, 13..) => {
+                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [0; 6]);
+                c = &c[13..];
+            }
+            (10, 23..) => {
+                let s = |i: usize| i16::from_le_bytes([c[i], c[i + 1]]).clamp(-500, 500) as i32;
+                let ed = [c[13] as i32 & 3, s(15), s(17), s(19), s(21), c[14] as i32 & 3];
+                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, ed);
+                c = &c[23..];
             }
             (7, 8..) => {
                 if let (Some(ic), Some(&s)) = (icons.as_deref_mut(), SEGNI.get(c[6] as usize)) {

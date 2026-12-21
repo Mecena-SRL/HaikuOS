@@ -7,8 +7,11 @@ field Codice SDI	text
 field PEC	text
 field Indirizzo	text
 field Fatturato	rollup Fatture.Totale
-row 1	Rossi Srl	01234567890		M5UXCR1		Via Roma 1, Milano	
-row 2	Bianchi		BNCMRA80A01H501U	0000000		Via Po 3, Roma	
+field CAP	text
+field Comune	text
+field Provincia	text
+row 1	Rossi Srl	01234567890		M5UXCR1		Via Roma 1		20121	Milano	MI
+row 2	Bianchi		BNCMRA80A01H501U	0000000		Via Po 3		00100	Roma	RM
 table Fatture
 field Numero	serial
 field Cliente	link Clienti
@@ -33,11 +36,22 @@ field Prezzo	num
 field Importo	formula Quantità * Prezzo
 row 1	Progetto grafico	1	1	1200	
 row 2	Consulenza	2	5	100	
+table Azienda
+field Denominazione	text
+field Partita IVA	text
+field Codice fiscale	text
+field Regime fiscale	choice RF01|RF19
+field Indirizzo	text
+field CAP	text
+field Comune	text
+field Provincia	text
+field IBAN	text
+row 1	La mia azienda			RF01					
 module Documento numerato	Fatture.Numero per anno
 module IVA e ritenute	22%
 module Fattura elettronica	Fatture → XML SDI
 module Stampa	Fatture con Righe
-screen Cruscotto	tile Da incassare|sum(Totale) where Pagata = false\tchart Per cliente|Totale\tlist Da incassare
+screen Cruscotto	tile Da incassare|sum(Totale) where Pagata = false\ttile Incassato|sum(Totale) where Pagata = true\ttile Fatture|count Fatture\ttile Clienti|count Clienti\thalf trend Totale by Data\thalf stack Per stato|Totale\thalf chart Per cliente|Totale\thalf gauge Obiettivo dell'anno|sum(Totale) of 50000\ttable Da incassare
 screen Nuova fattura	form Fatture\tlist Righe of Fattura\tbutton Emetti|Stato = Emessa
 rule Avvisami	when Fatture.Scadenza within 7d and Pagata = false\tnotify me|Fattura {Numero} di {Cliente} scade il {Scadenza}
 rule Pagata	when Fatture.Pagata becomes true\tset Stato = Pagata

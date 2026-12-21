@@ -67,7 +67,7 @@ pub enum Call {
     /// nome (n u8, poi UTF-8) è all'inizio della pagina dati. `h` 0: cartella dell'app; gli altri
     /// sono file dati dall'utente (Apri con, tasto `KEY_OPEN | h`), serviti dalla scrivania. Nessun permesso: il kernel esegue e risponde col
     /// tasto `KEY_FILE | n` (`0xFFFF` = errore).
-    File { op: u8, h: u8, off: u32, len: u16 },
+    File { op: u8, h: u16, off: u32, len: u16 },
 }
 
 /// Tasti speciali in `Reply::Key`, oltre Unicode: su, giù, sinistra, destra.
@@ -214,7 +214,8 @@ impl Call {
                 b[1..3].copy_from_slice(&len.to_le_bytes());
             }
             Call::File { op, h, off, len } => {
-                b[..3].copy_from_slice(&[12, op, h]);
+                b[..3].copy_from_slice(&[12, op, h as u8]);
+                b[9] = (h >> 8) as u8;
                 b[3..7].copy_from_slice(&off.to_le_bytes());
                 b[7..9].copy_from_slice(&len.to_le_bytes());
             }
@@ -243,7 +244,7 @@ impl Call {
             (CALL_BYTES, 9) => Some(Call::Time),
             (CALL_BYTES, 10) => Some(Call::Paint { len: u16::from_le_bytes([b[1], b[2]]) }),
             (CALL_BYTES, 11) => Some(Call::Declare { len: u16::from_le_bytes([b[1], b[2]]) }),
-            (CALL_BYTES, 12) => Some(Call::File { op: b[1], h: b[2], off: u32::from_le_bytes([b[3], b[4], b[5], b[6]]), len: u16::from_le_bytes([b[7], b[8]]) }),
+            (CALL_BYTES, 12) => Some(Call::File { op: b[1], h: u16::from_le_bytes([b[2], b[9]]), off: u32::from_le_bytes([b[3], b[4], b[5], b[6]]), len: u16::from_le_bytes([b[7], b[8]]) }),
             _ => None,
         }
     }

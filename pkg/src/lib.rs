@@ -12,6 +12,8 @@
 extern crate alloc;
 
 pub mod manifest;
+#[cfg(feature = "alloc")]
+pub mod install;
 pub use manifest::Manifest;
 
 use ed25519_compact::{PublicKey, Signature};

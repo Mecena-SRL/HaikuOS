@@ -1074,7 +1074,7 @@ impl Settings {
                 let schede = crate::net::schede();
                 if schede.is_empty() {
                     let g = group!(1);
-                    line!(g, 0, "Nessuna rete collegata", "Il sistema non ha ottenuto un indirizzo");
+                    line!(g, 0, "Nessuna rete collegata", "Collega un cavo o scegli una rete Wi-Fi");
                 } else {
                     let g = group!(schede.len() as i32);
                     for (k, sc) in schede.iter().enumerate() {

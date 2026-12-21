@@ -7,6 +7,7 @@ const TERRA: u8 = 16;
 const SAND: u8 = 17;
 const PAPER: u8 = 18;
 const GREEN: u8 = 7;
+const PICK: u8 = 14;
 /// Colore di ogni persona: sempre lo stesso per lo stesso nome.
 const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
 
@@ -153,7 +154,7 @@ impl Messaggi {
             }
             let c = &self.chats[ci];
             if self.sel == Some(c.id) && (self.page || !self.narrow()) {
-                rect(o, [x + 6, yy + 1, w - 12, rh - 2], 6, SOFT);
+                rect(o, [x + 6, yy + 1, w - 12, rh - 2], 6, PICK);
             }
             let ar = lh;
             avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
@@ -311,7 +312,7 @@ impl Messaggi {
             let inner = if border.is_some() { 1 } else { 0 };
             if let Some(f) = fill.or(border.map(|_| WINDOW)) {
                 rect(o, [bx + inner, by + inner, bw - 2 * inner, bh - 2 * inner], rad.saturating_sub(inner as u8), f);
-                if st.tail && end && st.kind != Kind::Linee {
+                if st.tail && end && border.is_none() && st.kind != Kind::Linee {
                     let r = rad as i32;
                     let cx = if m.mine { bx + bw - r } else { bx };
                     rect(o, [cx + if m.mine { 0 } else { inner }, by + bh - r, r - inner, r - inner], 0, f);

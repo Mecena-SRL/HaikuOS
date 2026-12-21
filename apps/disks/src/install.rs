@@ -8,6 +8,7 @@ use crate::ops::{self, Format, Op, View};
 use crate::sector::{self, Dev};
 use crate::fat32;
 use crate::slots::{self, Env, SLOT};
+use haiku_accounts::Accounts;
 
 /// Build di questo sistema: `HAIKU_BUILD` a compilazione (la CI la imposta), se no 1.
 pub fn build() -> u32 {
@@ -34,46 +35,112 @@ pub fn untar(t: &[u8]) -> Vec<(&str, &[u8])> {
     v
 }
 
-/// Operazioni sul disco: tabella nuova, EFI all'inizio, Kintsugi sul resto.
-pub fn plan(v: &View, seed: &[u8]) -> Result<Vec<Op>, ops::OpError> {
+/// Lingua e primo utente scelti nell'installer. Senza nome non si scrive nulla: al primo avvio
+/// resta l'amministratore senza password da proteggere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Setup {
+    pub english: bool,
+    pub name: String,
+    pub password: String,
+}
+
+/// Scrive nel pool appena creato `/Library/Accounts` (Argon2id) e `/Library/Language`; la casa
+/// cifrata e la chiave di recupero nascono al primo accesso, come sempre.
+fn seed_pool(d: &Dev, p: &crate::gpt::Part, s: &Setup, seed: &[u8]) -> Result<(), String> {
+    use kintsugi::{BlockDevice, Pool};
+    let e = |e: kintsugi::Error| format!("pool: {e:?}");
+    let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
+    let mut pool = Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").map_err(e)?;
+    let fs = pool.find("root").ok_or("pool senza volume root")?;
+    pool.mkdir_all(fs, "/Library").map_err(e)?;
+    let mut acc = Accounts::new();
+    let salt = kintsugi::crypto::Rng::new(seed).bytes::<16>();
+    acc.add_user(&s.name, &s.password, &salt, true).map_err(|x| format!("utente: {x:?}"))?;
+    pool.write_file(fs, "/Library/Accounts", acc.encode().as_bytes()).map_err(e)?;
+    pool.write_file(fs, "/Library/Language", if s.english { b"en\n" } else { b"it\n" }).map_err(e)?;
+    pool.sync().map_err(e)
+}
+
+/// Come partizionare. `Auto`: disco intero con due copie del sistema (A/B, aggiornamenti con
+/// ritorno indietro). `Single`: disco intero, sistema nella EFI e nient'altro (niente A/B).
+/// `Free`: come `Auto` ma nel più grande spazio libero, accanto agli altri sistemi, che non
+/// vengono toccati.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Auto,
+    Single,
+    Free,
+}
+
+/// Spazio libero minimo per «accanto»: EFI, due slot e 1 GiB di dati.
+pub const MIN_FREE: u64 = ESP + 2 * SLOT + 1024 * 2048;
+
+/// Il più grande spazio libero del disco (primo, ultimo settore) se basta per installare.
+pub fn gap(v: &View) -> Option<(u64, u64)> {
+    let g = v.table.as_ref()?.free().into_iter().max_by_key(|&(a, b)| b - a)?;
+    (g.1 + 1 - g.0 >= MIN_FREE).then_some(g)
+}
+
+/// Operazioni sul disco e partizione EFI: tabella nuova (o spazio libero), EFI all'inizio,
+/// Kintsugi sul resto, in mezzo (`Auto`) i due slot.
+pub fn plan(v: &View, seed: &[u8], mode: Mode) -> Result<(Vec<Op>, Guid), String> {
     let mut rng = kintsugi::crypto::Rng::new(seed);
     let (disk_guid, efi, data) = (Guid::random(&mut rng), Guid::random(&mut rng), Guid::random(&mut rng));
-    let t = crate::gpt::Table::new(v.sectors, disk_guid);
-    let (first, last) = t.aligned_area();
-    let (a, b) = (Guid::random(&mut rng), Guid::random(&mut rng));
-    let sys = first + ESP;
-    let rest = (last + 1 - sys - 2 * SLOT) / ALIGN * ALIGN;
-    let ops = vec![
-        Op::NewTable { disk_guid },
-        Op::Create { guid: efi, first, sectors: ESP, kind: Kind::Efi, name: "EFI".into(), format: Format::Fat32 { label: "HAIKUOS".into() } },
-        Op::Create { guid: a, first: sys, sectors: SLOT, kind: Kind::BasicData, name: slots::label(b'a').into(), format: Format::Fat32 { label: slots::label(b'a').into() } },
-        Op::Create { guid: b, first: sys + SLOT, sectors: SLOT, kind: Kind::BasicData, name: slots::label(b'b').into(), format: Format::Fat32 { label: slots::label(b'b').into() } },
-        Op::Create { guid: data, first: sys + 2 * SLOT, sectors: rest, kind: Kind::Kintsugi, name: "HaikuOS".into(), format: Format::Kintsugi { compress: true, passphrase: None } },
-    ];
-    ops::simulate(v, &ops).map_err(|(_, e)| e)?;
-    Ok(ops)
+    let (first, last) = if mode == Mode::Free {
+        gap(v).ok_or("nessuno spazio libero abbastanza grande (servono 1,5 GB)")?
+    } else {
+        crate::gpt::Table::new(v.sectors, disk_guid).aligned_area()
+    };
+    let mut ops = if mode == Mode::Free { vec![] } else { vec![Op::NewTable { disk_guid }] };
+    ops.push(Op::Create { guid: efi, first, sectors: ESP, kind: Kind::Efi, name: "EFI".into(), format: Format::Fat32 { label: "HAIKUOS".into() } });
+    let mut sys = first + ESP;
+    if mode != Mode::Single {
+        for (i, s) in [b'a', b'b'].into_iter().enumerate() {
+            let l = slots::label(s);
+            ops.push(Op::Create { guid: Guid::random(&mut rng), first: sys + i as u64 * SLOT, sectors: SLOT, kind: Kind::BasicData, name: l.into(), format: Format::Fat32 { label: l.into() } });
+        }
+        sys += 2 * SLOT;
+    }
+    let rest = (last + 1 - sys) / ALIGN * ALIGN;
+    ops.push(Op::Create { guid: data, first: sys, sectors: rest, kind: Kind::Kintsugi, name: "HaikuOS".into(), format: Format::Kintsugi { compress: true, passphrase: None } });
+    ops::simulate(v, &ops).map_err(|(_, e)| e.text())?;
+    Ok((ops, efi))
 }
 
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento.
-pub fn install(d: &Dev, tar: &[u8], seed: &[u8], step: &mut dyn FnMut(u8)) -> Result<(), String> {
+pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step: &mut dyn FnMut(u8)) -> Result<(), String> {
     let files = untar(tar);
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
     }
+    let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
+    let bytes: u64 = files.iter().filter(|(n, _)| sys(n)).map(|(_, b)| b.len() as u64).sum();
+    // Il sistema deve entrare con un po' di margine nello slot (o nella EFI senza slot).
+    if bytes > (if mode != Mode::Single { SLOT } else { ESP - 32 * 2048 }) * 512 * 9 / 10 {
+        return Err("il sistema non entra nello spazio previsto".into());
+    }
     let (v, _) = View::load(d, Default::default());
-    let ops = plan(&v, seed).map_err(|e| e.text())?;
+    let (ops, efi) = plan(&v, seed, mode)?;
     step(1);
     let v = ops::apply(d, &v, &ops, seed).map_err(|(_, e)| e.text())?;
     step(2);
-    let esp = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Efi)).ok_or("partizione EFI assente")?;
-    let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
+    let esp = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.guid == efi)).ok_or("partizione EFI assente")?;
+    let auto = mode != Mode::Single;
     let env = Env { slot: b'a', ..Env::default() }.block();
-    let mut efi: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| !sys(n)).copied().collect();
-    efi.push((slots::ENV, &env));
-    fat32::write_files(d, esp, &efi).map_err(|e| format!("EFI: {e:?}"))?;
-    let a: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| sys(n)).copied().collect();
-    let id = u32::from_le_bytes([seed.first().copied().unwrap_or(0), seed.get(1).copied().unwrap_or(0), 0xA, 0xB]);
-    slots::stage(d, b'a', &a, build(), id)?;
+    let mut on_efi: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| !auto || !sys(n)).copied().collect();
+    if auto {
+        on_efi.push((slots::ENV, &env));
+    }
+    fat32::write_files(d, esp, &on_efi).map_err(|e| format!("EFI: {e:?}"))?;
+    if auto {
+        let a: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| sys(n)).copied().collect();
+        let id = u32::from_le_bytes([seed.first().copied().unwrap_or(0), seed.get(1).copied().unwrap_or(0), 0xA, 0xB]);
+        slots::stage(d, b'a', &a, build(), id)?;
+    }
+    if !user.name.is_empty() {
+        let data = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Kintsugi)).ok_or("partizione dati assente")?;
+        seed_pool(d, data, user, seed)?;
+    }
     step(3);
     sector::flush(d).map_err(|_| String::from("scrittura non confermata dal disco"))?;
     step(4);

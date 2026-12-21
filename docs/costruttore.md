@@ -205,3 +205,59 @@ Gestionale con `officina = true`). A sinistra le schermate e gli elementi da pos
 Campo, Data, Numero, Sì/No, Elenco, Testo lungo, Riga ripetuta, Totale); al centro la schermata disegnata con i
 valori della prima riga; a destra DIETRO (tabelle dedotte, coi tipi), la domanda con due tasti e IL FILO, il più
 recente in cima. Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).
+
+Secondo giro: un clic sceglie un elemento della schermata (bordo blu), le frecce lo spostano, trascinarlo
+su un altro gli prende il posto, Canc lo toglie dal davanti (il dato resta nella tabella, il Filo lo annota). ☰
+«Annota nel Filo…» scrive una nota tua (in blu). Riaprendo, Officina torna alla schermata nominata per ultima nel
+Filo: dove eri rimasto.
+
+La mappa (terzo giro): «Mappa del programma» a sinistra (☰ id 34) mette al centro tutto il programma: sopra le
+schermate, in mezzo le tabelle, sotto le regole, e i fili fra loro (blu schermata→dati, grigio dati→regole, sottili
+i collegamenti fra tabelle). Tratteggiato quel che manca: una schermata che non mostra dati, una tabella che nessuna
+schermata mostra, una regola senza tabella. Un clic su una schermata la apre. `officina::tables_in` trova le tabelle
+di un pezzo dai nomi (o dai campi nominati). Tavole `app-officina-mappa*.png`.
+
+**Le regole scattano davvero** (`archivio::regole`): `avvisi` (regole a tempo con `notify me|testo`, `{Campo}` riempito
+dalla riga) arrivano come notifiche del sistema una volta al giorno all'apertura del Gestionale (non in Officina);
+`dopo` fa scattare `becomes` quando un campo cambia (azione `set Campo = valore`, scritta nella barra in basso e nel
+Filo); `nuova` per `T.new` (pronta per i messaggi che arriveranno da Trama; scrivere tu nella Chat non ti avvisa).
+Solo due azioni, mai codice. Nella Chat d'esempio l'avviso è `Messaggi.new and Letto = false`.
+
+**Righe nella scheda e numerazione per anno**: la scheda di una riga mostra in cima le righe figlie di ogni tabella
+collegata (le Righe di una fattura, con l'importo) e «+ Nuova riga», che la crea già collegata e la apre da scrivere.
+`Base::add_row_oggi`: se la tabella ha un progressivo e una data, la data è oggi e il numero riparte ogni anno.
+
+**Fattura elettronica** (`archivio::sdi::fattura`): dalla fattura scelta, Esporta › «La fattura per lo SDI (XML)»
+scrive nei Documenti il file FatturaPA 1.2 (`FPR12`, nome `IT<partita IVA>_<numero>.xml`), validato con lo schema
+ufficiale v1.2.2. Legge i campi per nome: tabella **Azienda** (i tuoi dati, nuova nel programma Fatture), Clienti
+(ora con CAP, Comune, Provincia), Fatture e le righe collegate; IBAN → pagamento con bonifico. Un'aliquota sola per
+fattura (dall'IVA). L'avviso dice cosa manca. Niente firma né invio: il file si carica su «Fatture e Corrispettivi»
+o si dà all'intermediario. Prossimi: più aliquote e Natura (forfettari), note di credito (TD04), invio vero.
+
+**Come Movie Magic, come Word** (Ivan 21/12 03:22: «come movie magic, come word, come un database funzionante»):
+- Programma pronto **Produzione** (`programmi/produzione.hbase`, `PROGRAMMI[7]`): Scene con spoglio (personaggi,
+  oggetti, costumi, comparse) e Giorno di ripresa, Giorni (scene e pagine sommate), Personaggi con attore e paga,
+  Luoghi, Budget per conto. Si unisce alla Sceneggiatura se c'è già.
+- Elemento nuovo `strips Scene by Giorno di ripresa`: il piano di lavorazione a strisce, colorate come sul set
+  (interno giorno bianca, esterno giorno gialla, interno notte azzurra, esterno notte verde), la striscia scura di
+  fine giorno con le pagine in ottavi, in fondo le scene «da fissare». Un clic apre la scena.
+- Si scrive davvero in `editor` (Lettere: il documento scelto) e `script` (Copione: in fondo all'ultima scena):
+  Invio va a capo, un Annulla toglie tutto quel che hai scritto di fila. Le righe lunghe vanno a capo.
+- Prossimi: spostare le strisce fra i giorni trascinandole, ordine del giorno in PDF, stili nella pagina.
+
+**Interfacce e cruscotti** (Ivan 21/12 03:30: «potenzia drasticamente la creazione di interfacce, dashboard»):
+- Griglia a 12 colonne: `half`, `third`, `quarter`, `twothirds` davanti a un pezzo lo affiancano; le tessere
+  senza misura stanno in fila. Ogni pezzo da cruscotto ha il suo riquadro; la rotella scorre (`Gestionale::layout`).
+- Pezzi nuovi: `trend Campo by Data` (andamento per mese, ultimi 12), `stack Vista|Campo` (composizione a pezzi
+  con legenda e percentuali), `gauge Etichetta|sum(Campo) of N where …` (obiettivo), `table Vista` (tabella
+  compatta coi campi di `show:`), `text Titolo|nota`. Le tessere sanno `sum`, `avg`, `count Tabella`, `where`.
+- In Officina una schermata col nome da cruscotto («Cruscotto…», «Dashboard», «Riepilogo…») è un cruscotto: a
+  sinistra i PEZZI (Numero grande, Barre per gruppo, Andamento, Composizione, Obiettivo, Tabella, Classifica,
+  Titolo) e ognuno si scrive a parole: «Da incassare: Totale dove Pagata = false», «Totale per Cliente»,
+  «Incassato: Totale 10000». Officina trova campo, tabella, gruppo e obiettivo, crea le viste che servono, e i
+  pezzi si scelgono, spostano e tolgono come gli elementi di una scheda.
+- I cruscotti dei programmi Fatture e Produzione sono rifatti così. Tavole `app-cruscotto-*.png`.
+- Cruscotto vivo: un clic su una barra o su una voce della composizione filtra tutti i pezzi (la sua tabella e
+  quelle con un campo dello stesso nome); la pillola blu in alto dice il filtro, un clic la toglie.
+- Piano di lavorazione a mano: una striscia si prende e si lascia su un altro giorno (sulla striscia scura o su
+  una scena di quel giorno; su «Da fissare» si toglie il giorno); lasciata dov'era apre la scena. Il Filo annota.

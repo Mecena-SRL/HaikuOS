@@ -376,9 +376,23 @@ Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la 
 
 Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti: niente suono (la scrivania non ha ancora suoni di sistema), 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
 
-### Calcolatrice come KCalc (KDE)
+### Calcolatrice come GNOME Calcolatrice (con la tastiera di KCalc)
 
-Ivan (14/12/2026): «vai con A». Calcolatrice, app di lavoro, segue KCalc nelle cose che servono davvero, in poco codice (`apps/calc`, 217 righe prima, ora poco di più). Tastierino a 5 righe come sui telefoni: C, ⌫, %, ÷ in alto; 7 8 9 ×; 4 5 6 −; 1 2 3 +; ±, 0, virgola, =. Nuovo: **%** (con + o − è la percentuale del numero davanti, altrimenti diviso 100), **±**, **⌫** che toglie anche le cifre dopo la virgola, la **riga piccola** sopra il numero con l'operazione in sospeso («120 +»), il messaggio «Errore» al posto di «E»; i numeri scritti dopo ± restano negativi. Tastiera: cifre, + − * /, virgola, %, Invio, Esc o C, Backspace. Finestra 300×400 (era 430). Provato nel kernel x86 (QEMU 1280×800 e 480×272: sulla PSP la finestra resta più alta dello schermo, come prima). Non fatto: memoria, funzioni scientifiche, cronologia. Schermate: `design/screens/identity/calcolatrice-*.png`. Prossima: Dizionario.
+Ivan (21/12/2026): «prosegui». Il primo giro (#919, come KCalc) aveva solo il tastierino; ora c'è un cuore vero, `apps/calcolatricecore` (`haiku-calcolatrice`, 15 prove), per l'app isolata (`apps/calc`), per la scrivania (`desk/src/apps/calc.rs`, solo un involucro) e per Cerca. Un'app di lavoro: si scrive il conto intero, si vede il risultato mentre si scrive, niente da imparare.
+
+| | Prima | Ora (GNOME Calcolatrice, con la parte scientifica di KCalc) |
+|---|---|---|
+| Conto | Un'operazione per volta | Si scrive l'espressione («200+10%», «2^10», «5!», «√(16)», «2π», «7 mod 3»): precedenze, parentesi, moltiplicazione implicita, ² ³ ! %; sotto il conto il risultato in anteprima, Invio calcola; dopo «=» un operatore continua da `Ans` |
+| Numeri | Virgola fissa a 4 decimali | 12 cifre significative, virgola, punto delle migliaia (si toglie dal ☰), decimali fissi 0/2/4/6, notazione scientifica («1,5E20») per i molto grandi o piccoli, il «−» vero; errori in parole («Divisione per zero», «Valore fuori dal campo della funzione», «Numero troppo grande») |
+| Cronologia | No | Le ultime 40 operazioni sopra il conto, scorrono con PagSu/PagGiù; clic a sinistra riprende l'espressione, a destra inserisce il risultato; Su e Giù richiamano, Ctrl+L la svuota; resta alla persona (promemoria nella scrivania, file `calcolatrice` nell'app isolata) |
+| Memoria | No | MC MR M+ M− (tasti, ☰, Ctrl+R, Ctrl+M, Ctrl+Maiusc+M), «M» nella riga in fondo |
+| Scientifica | No | Ctrl+2 o ☰ Vista: sin cos tan ln log √ x² xʸ n! π e, Inv (asin acos atan, eˣ, 10ˣ, ∛, x³), Gradi/Radianti; accanto al tastierino con la finestra larga (≥ 440), sotto se stretta |
+| Conversioni | No | «5 km in mi», «20 °C in °F»: 32 unità (lunghezze, pesi, volumi, tempi, temperature, velocità, dati) |
+| Cerca | Solo conti semplici | Super+Spazio calcola le stesse espressioni e conversioni, non i numeri soli |
+| Annulla | No | Ctrl+Z, Ctrl+Maiusc+Z o Ctrl+Y (100 passi) e i verbi Annulla/Ripeti dell'intestazione |
+| Forme | Una finestra 300×400 | 360×500 sulla scrivania; il tastierino si stringe: 240×320 del telefono e 480×272 della PSP mostrano tutto, Base e Scientifica |
+
+Tastiera: cifre, + − * / : ^ ( ) ! %, virgola o punto, Invio o =, Esc cancella, Backspace toglie anche «sin(» intero, le frecce sinistra e destra, Inizio e Fine e il clic spostano il cursore nel conto, la rotella scorre la cronologia. Nuovo per tutte le app isolate: il colore di disegno 34 = testo sull'accento (bianco di giorno, scuro sul ciano della sera: il «=» bianco sul ciano non si leggeva). Limiti: niente copia e incolla (le app isolate non hanno ancora una chiamata per gli appunti), niente modi Programmatore e Finanza né valute, niente funzioni iperboliche, la finestra non chiede di ingrandirsi da sola. Con la Scientifica a finestra stretta la cronologia non ha posto (si vede in Base o con la finestra larga). Provata nel kernel x86 (QEMU 1280×800 e 480×272, due avvii: cronologia, memoria e scelte tornano dopo il riavvio; test-qemu 32, tavoli 3, impostazioni 1) e nell'anteprima. PSP simulata: la Calcolatrice si apre in 76 ms e si riapre in 55 ms (le altre app 63-90 ms); giro 1237/871 ms e riapertura 543 ms (il 15/12 erano 978/758 e 578: da allora sono arrivate funzioni e app). Kernel x86 10,85 MB: l'ELF della Calcolatrice passa da 15 a 136 KB (110 KB di codice: numeri in virgola mobile senza std e formattazione), ARM64 da 19 a 119 KB. Schermate: `design/screens/identity/calcolatrice-*.png`. Prossime: Strumenti, Server, Dischi, Informazioni, Caratteri.
 
 ### Dizionario come GNOME (Dizionario)
 
@@ -395,6 +409,15 @@ Seconda passata (Ivan, 20/12 sera): la linguetta di carta c'è solo se il fascic
 altrimenti glifo e titolo semplici; a destra in fila capsula dei verbi, ☰, – (riduci), □ (schermo
 intero) e sigillo; presa a puntini in basso a destra (16 punti) per ridimensionare. La finestra
 ingrandita resta com'è (Ivan non vuole il titolo nella barra di sistema).
+Angoli puliti (Ivan, 21/12/2026: «spuntoni agli angoli», «elementi in basso approssimativi»): il
+contenuto del foglio è rettangolare, quindi prima di disegnarlo si copia quel che c'è sotto i quattro
+angoli (`sotto_angoli`) e dopo lo si rimette fuori dalla curva (`angoli`, stessa copertura di
+`rrect`). Prima si rimetteva lo sfondo: sopra un altro foglio si vedeva un triangolo di cielo e
+mancava l'alone. La presa è di sei puntini tondi, il primo sulla diagonale a 6 dalla curva
+(`presa_o`); lo stato della riga in fondo finisce dopo la presa, i tasti cominciano a 20.
+Col poco spazio (telefono a tasti 240×320) il titolo diventava «…» e restava «· Appunti»: ora un
+foglio solo dà al titolo fino al 40% della larghezza, il nome dell'app compare solo se il titolo
+ci sta intero accanto, e gli strumenti tengono quelli che entrano nel resto (`paint_head`).
 Telefono e tasti: stessa grammatica (× corallo 44 pt, Indietro), nei passi successivi.
 
 Barra di sistema (Ivan, 20/12/2026 sera): trasparente (velo di carta sullo sfondo, come Mac e GNOME);

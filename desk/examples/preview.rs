@@ -357,7 +357,7 @@ fn main() {
         // `… 240 320` (tasti), `HAIKU_TOUCH=1 … 360 780`, `HAIKU_TOUCH=1 … 960 600`, `… 1280 800`.
         let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
         let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
-        let mut t = String::from("S\t0\t12\t1\t1\t5\t0\n");
+        let mut t = String::from("S\t0\t12\t1\t0\t0\t5\t0\n");
         let parts = [
             c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
             m(0, 3, "\u{5}luogo\u{5}Trattoria da Nino\u{5}via Roma 12, ore 20"),
@@ -766,7 +766,7 @@ fn main() {
     if want("costruttore") {
         // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
         use haiku_desk::app::App;
-        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200)] {
+        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200), (7, "un programma come movie magic", 200), (3, "lettere e relazioni come word", 200)] {
             let mut d = new(10);
             let id = d.open(AppKind::Base, None);
             d.settle();
@@ -792,11 +792,36 @@ fn main() {
                     c.c.key(ch as u32);
                 }
             }
+            if k == 3 {
+                for ch in " Cordiali saluti, Ivan".chars() {
+                    c.c.key(ch as u32);
+                }
+            }
             if k == 0 {
                 c.c.today = "2026-12-21".into();
                 c.c.msg = c.c.rule_test(0);
             }
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
+            if k == 0 {
+                c.c.filtro = Some((c.c.base.table("Fatture").unwrap(), "Cliente".into(), "Rossi Srl".into()));
+                shot(&mut d, &dir, "costruttore_0_filtro");
+                c.c.filtro = None;
+            }
+            if k == 7 {
+                c.c.drag = Some((0, 4));
+                shot(&mut d, &dir, "costruttore_7_trascina");
+                c.c.drag = None;
+                c.c.screen = Some(1);
+                shot(&mut d, &dir, "costruttore_7_budget");
+            }
+            if k == 0 {
+                // La regola scatta: «Pagata» spuntata, lo Stato diventa Pagata da sé.
+                c.c.screen = None;
+                c.c.open_table(c.c.base.table("Fatture").unwrap());
+                (c.c.sel, c.c.col) = (Some(0), c.c.base.tables[c.c.t].field("Pagata").unwrap());
+                c.c.key(13);
+                shot(&mut d, &dir, "costruttore_0_regola");
+            }
         }
     }
     if want("officina") {
@@ -826,6 +851,27 @@ fn main() {
         shot(&mut d, &dir, "officina");
         c.c.menu(31);
         shot(&mut d, &dir, "officina_risposta");
+        c.c.piece = Some(5);
+        c.c.move_piece(5, 4);
+        typed(c, Some(33), "da fare: numerazione per anno");
+        shot(&mut d, &dir, "officina_sposta");
+        c.c.menu(30);
+        for ch in "Cruscotto".chars() {
+            c.c.key(ch as u32);
+        }
+        c.c.key(13);
+        c.c.menu(34);
+        shot(&mut d, &dir, "officina_mappa");
+        c.c.base = haiku_archivio::Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+        shot(&mut d, &dir, "officina_mappa_fatture");
+        // Un cruscotto a parole: ogni pezzo è una frase, il resto si deduce.
+        c.c.map = false;
+        typed(c, Some(30), "Cruscotto vendite");
+        for (k, frase) in [(0, "Da incassare: Totale dove Pagata = false"), (0, "Fatture"), (4, "Obiettivo: Totale 5000"), (2, "Totale per mese"), (3, "Per stato: Totale per Stato"), (1, "Per cliente: Totale per Cliente"), (6, "Migliori clienti: Clienti per Fatturato")] {
+            typed(c, Some(40 + k), frase);
+        }
+        c.c.piece = Some(2);
+        shot(&mut d, &dir, "officina_cruscotto");
     }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
@@ -923,6 +969,36 @@ fn main() {
         c.c.key(13);
         shot(&mut d, &dir, "password_conferma");
     }
+    if want("installa") {
+        use haiku_desk::apps::installer::{set_test_root, Installer, Step};
+        use haiku_desk::app::App;
+        set_test_root(haiku_pkg::public_key(&[1; 32]));
+        let m = "id = \"org.esempio.note\"\nname = \"Note\"\nversion = \"1.2.0\"\narch = \"any\"\nentry = \"bin/note\"\ncaps = [\"input\", \"net\", \"fs-write\"]\n";
+        let chain = haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]));
+        let b = haiku_pkg::pack(m, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
+        let mut d = new(10);
+        let f = d.fs.add(d.fs.downloads, "note.hpk", haiku_desk::fs::Kind::Office(b.clone()), b.len() as u64, 0);
+        let id = d.open(AppKind::Installer, Some(f));
+        d.settle();
+        shot(&mut d, &dir, "installa");
+        let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Installer) };
+        for (st, n) in [(Step::Perms, "installa_permessi"), (Step::Where, "installa_dove")] {
+            w.step = st;
+            w.allow = 0x20;
+            d.settle();
+            shot(&mut d, &dir, n);
+        }
+        w.step = Step::Done;
+        d.settle();
+        shot(&mut d, &dir, "installa_fatto");
+        let mut bad = b;
+        let n = bad.len();
+        bad[n - 200] ^= 1;
+        let f2 = d.fs.add(d.fs.downloads, "rotto.hpk", haiku_desk::fs::Kind::Office(bad), 0, 0);
+        d.open(AppKind::Installer, Some(f2));
+        d.settle();
+        shot(&mut d, &dir, "installa_rotto");
+    }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
         use haiku_desk::apps::camera::{set_sorgente, Fotogramma, Sorgente};
@@ -1005,6 +1081,41 @@ fn main() {
         c.c.alarms.push(Alarm { at: h as u16 * 60 + 32, days: 0x7F, on: true, name: "Chiamare Anna".into(), snooze: 10, again: 0 });
         d.set_time(at(32, 0));
         shot(&mut d, &dir, "orologio_suona");
+    }
+    if want("calcolatrice") {
+        use haiku_desk::app::App;
+        // Base: la cronologia sopra, l'espressione con il risultato che compare mentre si scrive.
+        let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let id = d.open(AppKind::Calculator, None);
+        d.settle();
+        for e in ["12*8", "1200/16", "250+15%", "2^10", "sqrt(144)+3"] {
+            type_in(&mut d, e);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "(3,5+1,5)*12");
+        shot(&mut d, &dir, "calcolatrice");
+        // Scientifica: sopra i tasti del tastierino; gradi, funzioni e memoria.
+        d.key(Key::Char('2'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "sin(30)+2*sqrt(");
+        shot(&mut d, &dir, "calcolatrice_scientifica");
+        // Larga: le due tastiere una accanto all'altra e più cronologia.
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::calc::Calc) };
+        c.c.inv = true;
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 780, 560));
+        shot(&mut d, &dir, "calcolatrice_larga");
+        // Un errore e una conversione.
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::calc::Calc) };
+        c.c.inv = false;
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "5/0");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "calcolatrice_errore");
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "5 km in mi");
+        shot(&mut d, &dir, "calcolatrice_conversione");
     }
     for (n, k) in [("calendario", AppKind::Calendar), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
         if want(n) {
@@ -1280,6 +1391,17 @@ fn main() {
         let a = d.app_of(id).unwrap();
         unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings)).hl = true };
         shot(&mut d, &dir, "desk_impostazioni_modifiche");
+    }
+    if want("impostazioni_pagine") {
+        // Le pagine nate dopo: Avvisi, Rete, Permessi, Persone (si arriva dalla ricerca).
+        for (q, n) in [("avvisi", "avvisi"), ("rete", "rete"), ("permessi", "permessi"), ("persone", "persone")] {
+            let mut d = new(10);
+            d.open(AppKind::Settings, None);
+            d.key(Key::Esc, Mods::NONE);
+            type_in(&mut d, q);
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, &format!("desk_impostazioni_{n}"));
+        }
     }
     if want("aggiornamenti") {
         // Impostazioni › Sistema con un kernel finto: build 2 disponibile, poi pronta.

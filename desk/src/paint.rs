@@ -198,7 +198,7 @@ impl<'a> Painter<'a> {
 
     /// Copertura 0..=255 del pixel (x, y) per il rettangolo arrotondato `r` (dispositivo) di raggio `rad`.
     #[inline]
-    fn rr_cov(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
+    pub(crate) fn rr_cov(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
         if x < r.x || y < r.y || x >= r.r() || y >= r.b() {
             return 0;
         }

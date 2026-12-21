@@ -185,8 +185,11 @@
 .intestazione .linguette .titolo { font-size: 13px; font-weight: 400; }
 .intestazione .linguette .attiva .titolo { font-weight: 600; }
 .intestazione .linguette .linguetta.attiva { box-shadow: none; background: var(--carta-viva); border-radius: var(--angolo-6) var(--angolo-6) 0 0; height: 32px; align-self: flex-end; }
-.presa { width: 12px; height: 12px; flex: none; margin-left: 4px; background: radial-gradient(circle, var(--inchiostro-3) 1px, transparent 1.4px) 0 0 / 4px 4px; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
-.riga-fondo { height: var(--misura-barra); display: flex; align-items: center; gap: 12px; padding: 0 10px; background: var(--carta-incavo);
+/* Presa: sei puntini tondi da 2,2 a passo 4; il primo sulla diagonale, a 6 dalla curva (centro a 10 dai bordi). */
+.presa { width: 11px; height: 11px; flex: none; margin-left: 7px; align-self: flex-end; margin-bottom: 8.5px; background: color-mix(in srgb, var(--inchiostro) 16%, var(--carta));
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 11'%3E%3Cg%3E%3Ccircle cx='9.5' cy='1.5' r='1.1'/%3E%3Ccircle cx='5.5' cy='5.5' r='1.1'/%3E%3Ccircle cx='9.5' cy='5.5' r='1.1'/%3E%3Ccircle cx='1.5' cy='9.5' r='1.1'/%3E%3Ccircle cx='5.5' cy='9.5' r='1.1'/%3E%3Ccircle cx='9.5' cy='9.5' r='1.1'/%3E%3C/g%3E%3C/svg%3E"); }
+/* Agli angoli tondi del foglio: i tasti cominciano dove finisce la curva (20), lo stato finisce dopo la presa. */
+.riga-fondo { height: var(--misura-barra); display: flex; align-items: center; gap: 12px; padding: 0 8.5px 0 20px; background: var(--carta-incavo);
   border-top: 1px solid var(--linea); font-size: var(--fs-nota); color: var(--inchiostro-2); }
 .riga-fondo .tasti-usati { display: flex; gap: 10px; align-items: center; color: var(--inchiostro-3); }
 .riga-fondo .eco { margin: 0 auto; color: var(--inchiostro); }

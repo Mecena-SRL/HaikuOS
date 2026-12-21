@@ -157,6 +157,24 @@ impl Cmds<'_> {
             self.put(s);
         }
     }
+    /// Immagine del file `file` (handle avuto dal sistema) in `w`x`h`: la disegna il sistema;
+    /// `fit` = intera dentro, altrimenti riempie e taglia.
+    pub fn image(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, fit: bool) {
+        self.xy(9, x, y, w);
+        let (h, f) = (h.to_le_bytes(), file.to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, fit as u8]);
+    }
+    /// Come `image` coi ritocchi di Foto fatti dal sistema: `ed` = quarti di giro, esposizione,
+    /// contrasto, saturazione, calore (-500..=500), filtro (0-3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_ed(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, fit: bool, ed: [i16; 6]) {
+        self.xy(10, x, y, w);
+        let (h, f) = (h.to_le_bytes(), file.to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, fit as u8, ed[0] as u8, ed[5] as u8]);
+        for v in &ed[1..5] {
+            self.put(&v.to_le_bytes());
+        }
+    }
     pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[4, x[0], x[1], y[0], y[1], r, c]);
@@ -202,12 +220,17 @@ impl Cmds<'_> {
     /// Richiesta `File` qualunque: `op` 1 leggi, 2 scrivi, 3 nome, 5 crea in Documenti; `h` 0 =
     /// cartella dell'app, altrimenti un file dato dall'utente (`K_OPEN | h`).
     pub fn req(&mut self, op: u8, h: u8, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
+        self.req16(op, h as u16, name, off, data, reply);
+    }
+    /// Come `req` coi file delle raccolte (`h` fino a 65535).
+    pub fn req16(&mut self, op: u8, h: u16, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
         self.n = 0;
         self.put(&[name.len() as u8]);
         self.put(name);
         self.put(data);
         let (o, n) = (off.to_le_bytes(), (self.n as u16).to_le_bytes());
-        call(&[12, op, h, o[0], o[1], o[2], o[3], n[0], n[1], 0, 0, 0], reply);
+        let h = h.to_le_bytes();
+        call(&[12, op, h[0], o[0], o[1], o[2], o[3], n[0], n[1], h[1], 0, 0], reply);
         self.n = 0;
     }
     /// Riga col cursore dopo `caret` caratteri (`u16::MAX` = nessuno); `mono` spaziatura fissa.

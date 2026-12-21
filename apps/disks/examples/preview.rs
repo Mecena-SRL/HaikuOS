@@ -219,9 +219,11 @@ fn main() {
     use haiku_disks::wizard::{self, Act, Step, Wizard};
     let mut w = Wizard::new(std::mem::take(&mut app.disks));
     for (tag, s) in [("480x272", PSP), ("1920x1080", HD)] {
-        for (name, step) in [("welcome", Step::Welcome), ("disk", Step::Disk), ("confirm", Step::Confirm), ("work", Step::Work(2)), ("done", Step::Done)] {
+        for (name, step) in [("welcome", Step::Welcome), ("disk", Step::Disk), ("layout", Step::Layout), ("user", Step::User), ("confirm", Step::Confirm), ("work", Step::Work(2)), ("done", Step::Done)] {
             w.step = step;
             if name == "disk" { w.handle(Act::Pick(1)); }
+            if name == "layout" { w.handle(Act::Layout(0)); }
+            if name == "user" { w.user.name = "ivan".into(); w.user.password = "segreta".into(); }
             let mut img = Img { w: s.w, h: s.h, px: vec![0; (s.w * s.h) as usize] };
             wizard::draw(&mut img, &w, s);
             let mut f = std::fs::File::create(format!("{out}/install_{name}_{tag}.ppm")).unwrap();

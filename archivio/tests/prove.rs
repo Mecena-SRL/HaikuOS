@@ -157,6 +157,26 @@ fn prova_delle_regole() {
     assert_eq!(prova(&b, &b.rules[1].1, "2026-12-21"), None);
     let b = Base::parse(PROGRAMMI[6].2);
     assert_eq!(prova(&b, &b.rules[0].1, "2027-01-15").map(|v| v.len()), Some(1));
+    // Scattano davvero: l'avviso col testo riempito, «Pagata» diventa vera e lo Stato cambia da sé.
+    let fmt = |v: &haiku_md::Val| match v {
+        haiku_md::Val::Bool(x) => String::from(if *x { "true" } else { "false" }),
+        haiku_md::Val::Num(n) => format!("{n}"),
+        haiku_md::Val::Text(t) => t.clone(),
+        haiku_md::Val::List(l) => l.join(", "),
+        haiku_md::Val::Date(d) => format!("{}", d % 100),
+    };
+    let mut b = Base::parse(PROGRAMMI[0].2);
+    assert_eq!(avvisi(&b, "2026-12-21", &fmt), vec![String::from("Fattura 1 di Rossi Srl scade il 28")]);
+    let (t, k) = (b.table("Fatture").unwrap(), 8);
+    b.set(t, 0, k, "sì").unwrap();
+    assert_eq!(dopo(&mut b, t, 0, k, "", &fmt), vec![String::from("regola «Pagata»: Stato = Pagata")]);
+    assert_eq!(b.tables[t].rows[0].cells[4], "Pagata");
+    assert!(dopo(&mut b, t, 0, k, "sì", &fmt).is_empty());
+    let mut c = Base::parse(PROGRAMMI[2].2);
+    let m = c.table("Messaggi").unwrap();
+    let r = c.add_row(m);
+    let got = nuova(&mut c, m, r, &fmt);
+    assert_eq!(got.len(), 1);
 }
 
 /// Officina: dalla schermata «Nuova fattura» il dietro si fa da sé.
@@ -186,3 +206,35 @@ fn deduce_il_dietro() {
     assert_eq!(tipo(&b, "Solleciti", "Fattura").0, Kind::Link("Fatture".into()));
     assert_eq!((tipo(&b, "X", "Saldata").0, tipo(&b, "X", "Data incasso").0, tipo(&b, "X", "Ore lavorate").0), (Kind::Bool, Kind::Date, Kind::Num));
 }
+
+/// Fattura elettronica: l'XML FatturaPA dalla fattura 1, e la lista di quel che manca (i dati dell'azienda).
+#[test]
+fn fattura_elettronica() {
+    let mut b = Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+    let f = b.table("Fatture").unwrap();
+    let (nome, xml, mancano) = haiku_archivio::sdi::fattura(&b, f, 0);
+    assert!(mancano.iter().any(|m| m.contains("Partita IVA o codice fiscale della tua azienda")));
+    assert!(!mancano.iter().any(|m| m.contains("cliente")), "{mancano:?}");
+    assert_eq!(nome, "IT_00001.xml");
+    assert!(xml.contains("<CodiceDestinatario>M5UXCR1</CodiceDestinatario>") && xml.contains("<ImportoTotaleDocumento>1464.00</ImportoTotaleDocumento>"));
+    assert!(xml.contains("<PrezzoTotale>1200.00</PrezzoTotale><AliquotaIVA>22.00</AliquotaIVA>"));
+    let a = b.table("Azienda").unwrap();
+    for (k, v) in [(1, "09876543210"), (4, "Via Verdi 2"), (5, "10121"), (6, "Torino"), (7, "TO")] {
+        b.set(a, 0, k, v).unwrap();
+    }
+    let (nome, _, mancano) = haiku_archivio::sdi::fattura(&b, f, 0);
+    assert_eq!((nome.as_str(), mancano.len()), ("IT09876543210_00001.xml", 0), "{mancano:?}");
+    std::fs::write(std::env::temp_dir().join("fattura.xml"), haiku_archivio::sdi::fattura(&b, f, 0).1).unwrap();
+}
+
+#[test]
+fn come_movie_magic() {
+    use haiku_archivio::piano::*;
+    let v = proponi("voglio un programma come movie magic per il piano di lavorazione", &Base::default());
+    assert_eq!(v, vec![Pezzo::Programma(7)]);
+    let mut b = Base::default();
+    applica(&mut b, &v);
+    let g = b.table("Giorni").unwrap();
+    assert_eq!(b.value(g, 0, 3), Some(haiku_md::Val::Num(2.25)));
+}
+

@@ -66,7 +66,7 @@ impl Env {
 pub fn parts(d: &Dev) -> Option<[Part; 3]> {
     let (t, _) = Table::read(d).ok()?;
     let by = |n: &str| t.parts.iter().find(|p| p.name == n).cloned();
-    Some([t.parts.iter().find(|p| p.kind == crate::gpt::Kind::Efi)?.clone(), by(label(b'a'))?, by(label(b'b'))?])
+    Some([t.parts.iter().find(|p| p.kind == crate::gpt::Kind::Efi && p.name == "EFI")?.clone(), by(label(b'a'))?, by(label(b'b'))?])
 }
 
 pub fn read(d: &Dev) -> Option<Env> {

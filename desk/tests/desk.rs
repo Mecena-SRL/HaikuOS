@@ -1,6 +1,5 @@
 //! Test della scrivania configurata: configuratore, finestre, scrivanie, file, input, disegno.
 use haiku_desk::app::AppKind;
-use haiku_desk::apps::calc::{eval, fmt_num};
 use haiku_desk::config::{self, ButtonStyle, Config, DockPos, Switcher, TitleAlign};
 use haiku_desk::fs::{Fs, Kind};
 use haiku_desk::geom::Rect;
@@ -111,9 +110,9 @@ fn spotlight_finds_apps_files_and_math() {
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
     assert_eq!(d.active_app(), Some(AppKind::Preview), "una foto si apre in Anteprima");
-    assert_eq!(eval("2+3*4"), Some(14_000_000));
-    assert_eq!(fmt_num(eval("10/4").unwrap()), "2,5");
-    assert_eq!(eval("ciao"), None);
+    assert_eq!(haiku_calcolatrice::calcola("2+3*4").as_deref(), Some("14"));
+    assert_eq!(haiku_calcolatrice::calcola("10/4").as_deref(), Some("2,5"));
+    assert_eq!(haiku_calcolatrice::calcola("ciao"), None);
 }
 
 #[test]
@@ -1224,6 +1223,46 @@ fn orologio_come_gnome() {
 }
 
 #[test]
+fn calcolatrice_come_gnome() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::calc::Calc;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let id = d.open(AppKind::Calculator, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Calc) };
+    // Si scrive l'espressione e sotto compare il risultato; Invio lo porta in cronologia.
+    d.type_text("200+10%");
+    assert_eq!(c.c.preview().as_deref(), Some("220"));
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!((c.c.text(), c.c.hist.len()), ("220".into(), 1));
+    // Un'operazione continua il risultato; Ctrl+2 apre la tastiera scientifica, Ctrl+Z annulla.
+    d.type_text("/4");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(c.c.text(), "55");
+    d.key(Key::Char('2'), ctrl);
+    d.frame(&mut buf, 1280);
+    assert!(c.c.sci && c.status() == Some("Gradi"));
+    d.type_text("sin(30)*8");
+    assert_eq!(c.c.preview().as_deref(), Some("4"));
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(c.c.text(), "sin(30)×");
+    // Cronologia e scelte stanno nel promemoria della persona, per ricominciare dov'eri.
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    assert!(d.memo.contains("calc o 1 0 1 0") && d.memo.contains("calc h "), "{}", d.memo);
+    d.close(id);
+    d.settle();
+    let id = d.open(AppKind::Calculator, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Calc) };
+    assert!(c.c.sci && c.c.hist.len() == 2 && c.c.hist[1].expr == "Ans÷4");
+}
+
+#[test]
 fn contatti_come_gnome() {
     use haiku_desk::app::{app_for_file, App};
     use haiku_desk::apps::contacts::Contacts;
@@ -1259,6 +1298,33 @@ fn contatti_come_gnome() {
     let e = d.fs.lookup(d.fs.docs, "Contatti.vcf").unwrap();
     let Kind::Text(v) = &d.fs.node(e).kind else { panic!() };
     assert!(v.starts_with("BEGIN:VCARD") && v.contains("FN:Zoe Galli\r\n"));
+}
+
+#[test]
+fn gli_angoli_dei_fogli_mostrano_quel_che_c_e_sotto() {
+    // Ivan 21/12/2026, «spuntoni agli angoli»: fuori dalla curva del foglio davanti si vedeva lo
+    // sfondo anche sopra un altro foglio. Ora si vede il foglio sotto, con l'alone.
+    let (w, h) = (1280usize, 800usize);
+    let mut d = Desk::new(w as i32, h as i32, 256);
+    d.tick(1000);
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Editor, None);
+    d.settle();
+    let mut scena = |d: &mut Desk, fa: Rect, fb: Rect| {
+        d.set_frame(a, fa);
+        d.set_frame(b, fb);
+        let mut v = vec![0u32; w * h];
+        d.draw_scene(&mut v, w);
+        [v[300 * w + 400], v[300 * w + 899], v[599 * w + 400], v[599 * w + 899]]
+    };
+    let (fa, fb, via) = (Rect::new(100, 100, 900, 600), Rect::new(400, 300, 500, 300), Rect::new(2000, 300, 500, 300));
+    let con = scena(&mut d, fa, fb);
+    let sotto = scena(&mut d, fa, via);
+    let sfondo = scena(&mut d, via, via);
+    let dist = |p: u32, q: u32| (0..3).map(|k| ((p >> (8 * k)) & 255).abs_diff((q >> (8 * k)) & 255)).sum::<u32>();
+    for k in 0..4 {
+        assert!(dist(con[k], sotto[k]) < dist(con[k], sfondo[k]), "angolo {k}: {:06x} è lo sfondo ({:06x}), non il foglio sotto ({:06x})", con[k] & 0xFFFFFF, sfondo[k] & 0xFFFFFF, sotto[k] & 0xFFFFFF);
+    }
 }
 
 #[test]
@@ -2097,6 +2163,30 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     let e = d.open(AppKind::Editor, None);
     d.close(e);
     assert_eq!(d.fs.children(d.fs.docs).len(), n);
+}
+
+#[test]
+fn col_poco_spazio_il_titolo_resta_e_va_via_il_nome_dell_app() {
+    // Telefono a tasti 240×320: prima restava «… · Testo». Ora va via il nome dell'app e gli
+    // strumenti si stringono: il titolo del documento resta intero.
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::paint::Painter;
+    use haiku_desk::text::{Face, Fonts, Weight};
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Editor, None);
+    d.settle();
+    render(&mut d);
+    let g = d.head_view(id).iter().find(|h| h.1 == "glifo").unwrap().0;
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; 4]);
+    let tw = Painter::new(&mut px, 2, 2, 2, 256, Some(&mut fonts)).text_w_ex(d.th.fs * 110 / 100, "Senza titolo", Face::Ui, Weight::Bold);
+    assert!(g.w + 8 - 20 >= tw, "titolo stretto a {} su {tw}", g.w + 8 - 20);
+    // Nel posto del titolo niente grigio del nome dell'app.
+    let mut buf = vec![0u32; 240 * 320];
+    d.draw_scene(&mut buf, 240);
+    let grigio = (g.y..g.b()).flat_map(|y| (g.x..g.r()).map(move |x| (x, y))).filter(|&(x, y)| buf[(y * 240 + x) as usize] & 0xFFFFFF == d.th.text3 & 0xFFFFFF).count();
+    // (un pixel di bordo del titolo può cadere sul grigio; il nome ne dava una ventina)
+    assert!(grigio < 5, "accanto al titolo c'è ancora il nome dell'app ({grigio} pixel grigi)");
 }
 
 #[test]
