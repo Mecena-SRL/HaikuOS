@@ -218,7 +218,7 @@ fn draw(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, it: &Item,
                             stop_at(&g.stops, t)
                         })
                     }
-                    Paint::Image { src, size, wh, pos, repeat } => {
+                    Paint::Image { src, size, wh, pos, off, repeat } => {
                         let Some(img) = images.and_then(|c| c.get(src)) else { return };
                         let (iw, ih) = (img.width as f32 * zoom, img.height as f32 * zoom);
                         let (tw, th) = match size {
@@ -231,7 +231,7 @@ fn draw(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, it: &Item,
                             _ => (iw, ih),
                         };
                         let (tw, th) = (tw.max(1.0), th.max(1.0));
-                        let (ox, oy) = (b.0 + (b.2 - tw) * pos.0, b.1 + (b.3 - th) * pos.1);
+                        let (ox, oy) = (b.0 + (b.2 - tw) * pos.0 + off.0 * zoom, b.1 + (b.3 - th) * pos.1 + off.1 * zoom);
                         shade(s, b, 0.0, cov, |x, y| {
                             let (mut u, mut v) = (x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
                             if *repeat {

@@ -373,6 +373,8 @@ pub struct ComputedStyle {
     pub background_wh: (Lp, Lp),
     /// `background-position` come frazioni (0 = sinistra/alto, 1 = destra/basso).
     pub background_pos: (f32, f32),
+    /// Spostamento in px di `background-position` (sprite: `0 -261px`).
+    pub background_off: (f32, f32),
     pub background_repeat: bool,
     /// Prima ombra esterna di `box-shadow`.
     pub box_shadow: Option<Shadow>,
@@ -460,6 +462,7 @@ impl ComputedStyle {
             background_size: 0,
             background_wh: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
             background_pos: (0.0, 0.0),
+            background_off: (0.0, 0.0),
             background_repeat: true,
             box_shadow: None,
             anim: None,
@@ -1863,7 +1866,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
         }
         "background-repeat" => s.background_repeat = !k.starts_with("no-repeat"),
         "background-position" => {
-            let mut pos = (0.0, 0.0);
+            let (mut pos, mut off) = ((0.0, 0.0), (0.0, 0.0));
             let mut i = 0;
             for c in v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)) {
                 let f = match c {
@@ -1874,7 +1877,13 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                         _ => None,
                     },
                     Cv::Tok(Tok::Percentage(p)) => Some(p / 100.0),
-                    _ => None,
+                    c => {
+                        // Lunghezza: frazione 0 più lo spostamento in px.
+                        if let Some(l) = parse_lp(c, ctx).filter(|_| i < 2) {
+                            if i == 0 { off.0 = l.px } else { off.1 = l.px }
+                        }
+                        Some(0.0).filter(|_| parse_lp(c, ctx).is_some())
+                    }
                 };
                 if let Some(f) = f {
                     match (c, i) {
@@ -1888,7 +1897,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                     i += 1;
                 }
             }
-            s.background_pos = pos;
+            (s.background_pos, s.background_off) = (pos, off);
         }
         "animation" | "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-timing-function" | "animation-fill-mode" | "-webkit-animation" => {
             if k == "none" {
