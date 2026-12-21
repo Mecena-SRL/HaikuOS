@@ -1,0 +1,64 @@
+# haiku-base 1
+table Scene
+field Intestazione	text
+field Numero	serial
+field Luogo	link Luoghi
+field Momento	choice Giorno|Notte|Alba|Tramonto
+field Personaggi	link Personaggi
+field Testo	long
+field Pagine	num
+field Girata	bool
+field Giorno di ripresa	link Giorni
+field Oggetti	text
+field Costumi	text
+field Comparse	num
+view Spoglio	sort: Numero\nshow: Numero, Intestazione, Personaggi, Oggetti, Costumi, Comparse
+view Per luogo	group: Luogo\ncalc: sum(Pagine)
+row 1	INT. CUCINA - NOTTE	1	1	Notte	1,2	Marta versa il caffè.\n\nMARTA\n(piano)\nNon dormi mai?	1.5		1	Moka, due tazze	Vestaglia	0
+row 2	EST. TERRAZZA - ALBA	2	2	Alba	1	Marta guarda la città che si sveglia.	0.5		2	Tazza		0
+row 3	EST. MERCATO - GIORNO	3	3	Giorno	1,2	Luca compra le arance, Marta lo segue.	2.25		2	Cassette di frutta	Cappotti	20
+row 4	INT. CUCINA - GIORNO	4	1	Giorno	2	Luca sbuccia un'arancia.	0.75		1	Arance, coltello		0
+row 5	INT. STUDIO - NOTTE	5	4	Notte	1	Marta disegna fino a tardi.	1			Tavolo da disegno		0
+table Giorni
+field Nome	text
+field Data	date
+field Scene	rollup Scene.count
+field Pagine	rollup Scene.Pagine
+row 1	Giorno 1	2027-01-11		
+row 2	Giorno 2	2027-01-12		
+table Personaggi
+field Nome	text
+field Attore	text
+field Paga al giorno	num
+field Scene	rollup Scene.count
+row 1	MARTA	Giulia Neri	800	
+row 2	LUCA	Paolo Serra	600	
+table Luoghi
+field Nome	text
+field Indirizzo	text
+field Interno	bool
+field Scene	rollup Scene.count
+row 1	Cucina	Via dei Mille 4, Roma	sì	
+row 2	Terrazza	Via dei Mille 4, Roma		
+row 3	Mercato	Piazza Vittorio, Roma		
+row 4	Studio	Via Merulana 20, Roma	sì	
+table Budget
+field Voce	text
+field Conto	choice Sopra la linea|Cast|Troupe|Mezzi e luoghi|Post-produzione
+field Quantità	num
+field Costo	num
+field Totale	formula Quantità * Costo
+view Per conto	group: Conto\ncalc: sum(Totale)\nas: chart
+row 1	Regia	Sopra la linea	1	15000	
+row 2	Marta (Giulia Neri)	Cast	2	800	
+row 3	Luca (Paolo Serra)	Cast	2	600	
+row 4	Direttore della fotografia	Troupe	2	700	
+row 5	Furgone luci	Mezzi e luoghi	2	350	
+row 6	Montaggio	Post-produzione	10	300	
+module Spoglio	Scene: personaggi, oggetti, costumi, comparse
+module Piano di lavorazione	Scene per Giorno di ripresa, a strisce colorate
+module Ordine del giorno	Giorni con scene, cast e luoghi
+module Preventivo	Budget per conto
+screen Striscia	strips Scene by Giorno di ripresa
+screen Budget	tile Totale|sum(Totale)\tchart Per conto|Totale
+screen Copione	script Scene.Testo by Numero

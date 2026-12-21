@@ -766,7 +766,7 @@ fn main() {
     if want("costruttore") {
         // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
         use haiku_desk::app::App;
-        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200)] {
+        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200), (7, "un programma come movie magic", 200), (3, "lettere e relazioni come word", 200)] {
             let mut d = new(10);
             let id = d.open(AppKind::Base, None);
             d.settle();
@@ -789,6 +789,11 @@ fn main() {
                 }
                 c.c.key(13);
                 for ch in "Porto il vino".chars() {
+                    c.c.key(ch as u32);
+                }
+            }
+            if k == 3 {
+                for ch in " Cordiali saluti, Ivan".chars() {
                     c.c.key(ch as u32);
                 }
             }

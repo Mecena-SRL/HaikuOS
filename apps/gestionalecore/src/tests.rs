@@ -220,3 +220,34 @@ fn officina() {
     assert!(officina::tables_in(&b, &b.rules[0].1).contains(&f));
     assert!(!officina::tables_in(&b, &b.screens[0].1).is_empty());
 }
+
+/// Come Movie Magic e come Word: la striscia per giorni di ripresa, e si scrive davvero nella pagina e nel copione.
+#[test]
+fn produzione_e_pagina() {
+    use haiku_archivio::piano::PROGRAMMI;
+    let mut g = Gestionale::new(Base::parse(PROGRAMMI[7].2));
+    g.m.w = 1280;
+    g.m.h = 900;
+    g.screen = Some(0);
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    let s = g.base.table("Scene").unwrap();
+    assert_eq!(g.hits.iter().filter(|h| matches!(h.1, Hit::Go(t, _) if t == s)).count(), 5);
+    assert_eq!(g.base.tables[g.base.table("Giorni").unwrap()].rows.len(), 2);
+    // Copione: si scrive in fondo all'ultima scena; un Annulla toglie tutta la frase.
+    g.screen = Some(2);
+    for c in "\nMARTA\nBuongiorno.".chars() {
+        g.key(if c == '\n' { 13 } else { c as u32 });
+    }
+    assert!(g.base.tables[s].rows[4].cells[g.base.tables[s].field("Testo").unwrap()].ends_with("tardi.\nMARTA\nBuongiorno."));
+    g.menu(10);
+    assert!(g.base.tables[s].rows[4].cells[5].ends_with("tardi."));
+    // Lettere: la pagina del documento.
+    let mut g = Gestionale::new(Base::parse(PROGRAMMI[3].2));
+    g.screen = Some(0);
+    for c in " Cordiali saluti".chars() {
+        g.key(c as u32);
+    }
+    assert!(g.base.tables[0].rows[0].cells[5].ends_with("gennaio. Cordiali saluti"));
+    g.paint(&mut o);
+}

@@ -3,7 +3,7 @@
 use crate::{Base, Kind, MODELLI};
 
 /// Programmi pronti (docs/costruttore.md §11): nome, parole che li scelgono, file. Sono anche la prova del Costruttore.
-pub const PROGRAMMI: [(&str, &[&str], &str); 7] = [
+pub const PROGRAMMI: [(&str, &[&str], &str); 8] = [
     ("Fatture", &["fattur", "scadenz", "incass", "preventiv"], include_str!("../programmi/fatture.hbase")),
     ("Sceneggiatura", &["sceneggiatur", "copione", "scene", "film"], include_str!("../programmi/sceneggiatura.hbase")),
     ("Chat", &["chat", "messagg", "whatsapp", "conversazion"], include_str!("../programmi/chat.hbase")),
@@ -11,6 +11,7 @@ pub const PROGRAMMI: [(&str, &[&str], &str); 7] = [
     ("Clienti e trattative", &["crm", "trattativ", "contatti commerciali", "vendit"], include_str!("../programmi/clienti.hbase")),
     ("Prenotazioni", &["prenotazion", "appuntament", "agenda", "sala"], include_str!("../programmi/prenotazioni.hbase")),
     ("Biblioteca", &["libri", "biblioteca", "prestit", "collezion"], include_str!("../programmi/biblioteca.hbase")),
+    ("Produzione", &["produzion", "movie magic", "piano di lavorazione", "spoglio", "riprese", "budget del film"], include_str!("../programmi/produzione.hbase")),
 ];
 use alloc::{format, string::String, vec::Vec};
 

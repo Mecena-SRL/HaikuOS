@@ -432,7 +432,7 @@ impl Gestionale {
 }
 
 /// Testo a righe di `n` lettere, a parole intere.
-fn wrap(s: &str, n: usize) -> Vec<String> {
+pub(crate) fn wrap(s: &str, n: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in s.split(' ') {
         match out.last_mut() {
