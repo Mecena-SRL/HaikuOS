@@ -62,6 +62,8 @@ pub enum AppKind {
     Officina,
     /// Installa: wizard dei pacchetti `.hpk` (docs/package-format.md). Si apre da un file, fuori da `ALL_APPS`.
     Installer,
+    /// Installa HaikuOS: solo dalla chiavetta live; lo apre il kernel (`Desk::take_external`), fuori da `ALL_APPS`.
+    Setup,
 }
 
 pub const ALL_APPS: [AppKind; 29] =
@@ -102,6 +104,7 @@ impl AppKind {
             AppKind::Base => "Gestionale",
             AppKind::Officina => "Officina",
             AppKind::Installer => "Installa",
+            AppKind::Setup => "Installa HaikuOS",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -118,6 +121,7 @@ impl AppKind {
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
+            AppKind::Setup => AppIcon::Logo,
             AppKind::Fonts => AppIcon::Editor,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -177,6 +181,7 @@ impl AppKind {
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Installer => "installa pacchetto hpk app programmi",
+            AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }

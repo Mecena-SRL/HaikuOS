@@ -98,6 +98,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
     let mut d = Desk::new(w, h, scale);
+    if crate::mem::inst_module().is_some() {
+        d.set_live();
+    }
     if fo.is_none() {
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     }
@@ -233,6 +236,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
                 (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
+                moved = true;
+            }
+            (Some(haiku_desk::app::AppKind::Setup), Some(f)) => {
+                install(f, &mut dec);
+                d.invalidate();
                 moved = true;
             }
             (Some(haiku_desk::app::AppKind::Disks), Some(f)) => {

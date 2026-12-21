@@ -3061,3 +3061,13 @@ fn senza_nomi_una_tessera_per_app_e_anteprime_al_passaggio() {
     d.settle();
     assert!(!d.window_ids().contains(&b) && d.window_ids().contains(&a));
 }
+
+#[test]
+fn installa_haikuos_solo_dalla_chiavetta() {
+    let mut d = Desk::new(1280, 800, 256);
+    assert!(!d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
+    d.set_live();
+    assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
+    d.open(AppKind::Setup, None);
+    assert_eq!(d.take_external(), Some(AppKind::Setup), "lo apre il kernel, non una finestra");
+}
