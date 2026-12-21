@@ -193,6 +193,9 @@ pub fn boot() -> Boot {
     if up > 0 && cfg!(feature = "trama-test") {
         crate::trama_net::test();
     }
+    if up > 0 && cfg!(feature = "ipv6-test") {
+        crate::netio::ipv6_test();
+    }
     if up > 0 && cfg!(feature = "net-test") {
         if cfg!(feature = "dns-test") {
             // Server DNS di prova sull'host (10.0.2.2): il DNS di QEMU qui non esce in rete.

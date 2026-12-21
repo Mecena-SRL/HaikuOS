@@ -21,5 +21,29 @@ gzip/deflate/`br`) → motore `web/`. Con `web-test` ogni risposta scrive sulla 
 compressi->decompressi byte STATO URL` (`web::http::set_trace`). Il certificato di prova nasce all'avvio dello script:
 QEMU usa ora l'ora dell'host (`-rtc base=utc`), con una data fissa più vecchia il DoT di prova falliva («non ancora valido»).
 Chi avvolge un `Stream` (es. `update.rs`) deve inoltrare `alpn()`, se no parla HTTP/1.1 a un server che aspetta h2.
-Limiti noti: solo IPv4 (DNS tipo A), HTTP/2 una richiesta alla volta per connessione (niente multiplex), niente HTTP/3,
-JavaScript solo piccolo (interprete Rust senza JIT).
+Limiti noti: IPv6 solo con SLAAC e IPv4 accanto (sotto), HTTP/2 una richiesta alla volta per connessione (niente
+multiplex), niente HTTP/3, JavaScript solo piccolo (interprete Rust senza JIT).
+
+## IPv6
+
+- Interfaccia (`net/src/lib.rs`): ogni scheda Ethernet ha il link-local fe80::/64 e fa SLAAC con smoltcp
+  (`proto-ipv6-slaac`): sollecitazione del router, prefisso /64 dall'annuncio, identificativo EUI-64 del MAC
+  (stabile), rotta predefinita via il router. `Link::ipv6()` dà indirizzo e router; il DHCP tocca solo IPv4.
+  I tunnel (pacchetti IP nudi) restano solo IPv4.
+- DNS (`x86/kernel/src/netio.rs`, `net/src/dnsmsg.rs`): A come prima (DoT → DoH → chiaro). Solo se la rete in
+  uscita ha IPv6 si chiede anche l'AAAA, per la strada che ha appena funzionato per l'A. La cache tiene le due
+  famiglie e ricorda anche «nessun AAAA» (TTL, 5 minuti in chiaro). Senza IPv6 nulla cambia.
+- Connessione (`KConnector::connect`): Happy Eyeballs in piccolo (RFC 8305). IPv6 parte per primo; dopo 300 ms,
+  o appena fallisce, parte anche IPv4 sulla stessa porta locale; vince il primo connesso. Letterali `[2001:db8::1]`:
+  `web/src/url.rs` li legge, `web::http` toglie le parentesi prima del `Connector`.
+- Firewall del dispositivo (`router/src/hostfw.rs`): stesse regole per IPv6; ICMPv6 passa tranne la richiesta di eco.
+- Non fatto: RDNSS (DNS dagli annunci) e DHCPv6, quindi niente reti solo IPv6 (la rete in uscita richiede ancora un
+  gateway IPv4); indirizzi temporanei (RFC 8981) e DAD; i server DNS sono solo IPv4.
+
+Prova: `x86/scripts/test-ipv6.sh` (feature `ipv6-test`, si chiude da solo, ~25 s con il kernel già compilato).
+L'host di questa macchina non ha IPv6, quindi due avvii: (1) slirp di QEMU con IPv6: indirizzo SLAAC vero
+(`[ok] ipv6: slaac fec0::5054:ff:fe12:3456 via fe80::2`), le connessioni IPv6 verso l'host si perdono e
+`doppio.haiku.test` (A + AAAA) arriva per IPv4 in ~310 ms; (2) slirp solo IPv4 più `ipv6-test-net.py` sullo
+stesso hub di QEMU, che fa da router e host IPv6 (fec0::2): la pagina arriva per IPv6 da `http://[fec0::2]:8086/`
+e da `doppio.haiku.test` («ciao da fec0::… via ipv6»), per IPv4 da 10.0.2.2, e `rotto6.haiku.test` (AAAA
+irraggiungibile) ripiega su IPv4 in ~300 ms. Su una macchina con IPv6 basta il primo avvio con un server su `::`.

@@ -1,9 +1,12 @@
 //! Rete del kernel: client HTTP e HTTPS (`tlsio`) sopra i socket TCP di `haiku-net` (smoltcp),
 //! nomi risolti con il DNS cifrato (DNS su TLS) o, in ripiego, con quello della rete; download degli aggiornamenti (crate `haiku-updfetch`).
+//! IPv6: con un indirizzo SLAAC si chiede anche l'AAAA e si prova prima IPv6, poi IPv4 (Happy Eyeballs in piccolo).
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use haiku_net::{block, Handle, NetError};
+use core::net::{IpAddr, Ipv6Addr};
+use haiku_net::dnsmsg::{A, AAAA};
+use haiku_net::{block, Handle, NetError, TcpState};
 use haiku_updfetch::fetch;
 use web::http::{Client, Connector, HttpError, Stream};
 
@@ -73,31 +76,74 @@ pub fn desk_stato() -> alloc::vec::Vec<haiku_desk::net::Scheda> {
         .collect()
 }
 
-/// Apre connessioni TCP verso un nome o un IPv4. Porte del client a rotazione.
+/// Apre connessioni TCP verso un nome, un IPv4 o un IPv6 (senza parentesi). Porte del client a rotazione.
 struct KConnector {
     next_port: u16,
 }
 
+/// Vantaggio di IPv6 prima di provare anche IPv4 (RFC 8305 consiglia 250 ms).
+const HEAD_START_MS: i64 = 300;
+
 impl Connector for KConnector {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
-        let ip = resolve(host).ok_or_else(|| HttpError::Transport(format!("nome non risolto: {host}")))?;
+        let n = nic::uplink().ok_or_else(no_net)?;
+        let lit6 = host.parse::<Ipv6Addr>().ok().map(|a| a.octets());
+        let v4 = if lit6.is_some() { None } else { resolve(host) };
+        // AAAA solo se questa rete ha IPv6: senza, tutto come prima.
+        let has6 = nic::with(n, |i| i.link.ipv6().is_some()).unwrap_or(false);
+        let v6 = lit6.or_else(|| if has6 { resolve6(host) } else { None });
+        if v4.is_none() && v6.is_none() {
+            return Err(HttpError::Transport(format!("nome non risolto: {host}")));
+        }
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         let local = self.next_port;
-        let n = nic::uplink().ok_or_else(no_net)?;
-        let h = nic::with(n, |i| -> Result<Handle, NetError> {
-            let h = i.link.tcp_connect(ip, port, local)?;
-            if let Err(e) = block::established(&mut i.link, h, &clock, TIMEOUT_MS) {
-                i.link.tcp_remove(h);
-                return Err(e);
-            }
-            Ok(h)
-        })
-        .ok_or_else(no_net)?
-        .map_err(err)?;
+        let h = nic::with(n, |i| race(&mut i.link, v6, v4, port, local)).ok_or_else(no_net)?.map_err(err)?;
         if tls {
             return crate::tlsio::wrap(host, n, h);
         }
         Ok(Box::new(KStream(n, h)))
+    }
+}
+
+/// Due tentativi sulla stessa porta locale (i capi remoti sono diversi): IPv6 subito, IPv4 dopo
+/// `HEAD_START_MS` o appena IPv6 fallisce. Vince il primo connesso, l'altro si chiude.
+fn race(l: &mut haiku_net::Link<nic::PortNic>, v6: Option<[u8; 16]>, v4: Option<[u8; 4]>, port: u16, local: u16) -> Result<Handle, NetError> {
+    let t0 = clock();
+    let mut e = NetError::Closed;
+    let go = |l: &mut haiku_net::Link<nic::PortNic>, ip: Option<IpAddr>, e: &mut NetError| l.tcp_connect_ip(ip?, port, local).map_err(|x| *e = x).ok();
+    let mut c = [go(l, v6.map(IpAddr::from), &mut e), None];
+    let mut v4 = v4;
+    loop {
+        let now = clock();
+        if c[0].is_none() || now - t0 >= HEAD_START_MS {
+            if let Some(a) = v4.take() {
+                c[1] = go(l, Some(IpAddr::from(a)), &mut e);
+            }
+        }
+        if c == [None, None] && v4.is_none() {
+            return Err(e);
+        }
+        if now - t0 > TIMEOUT_MS {
+            c.iter().flatten().for_each(|&h| l.tcp_remove(h));
+            return Err(NetError::Timeout);
+        }
+        l.poll(clock());
+        for k in 0..2 {
+            let Some(h) = c[k] else { continue };
+            match l.tcp(h).state() {
+                TcpState::Established => {
+                    if let Some(o) = c[1 - k] {
+                        l.tcp_remove(o);
+                    }
+                    return Ok(h);
+                }
+                TcpState::Closed | TcpState::TimeWait => {
+                    l.tcp_remove(h);
+                    c[k] = None;
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -110,19 +156,45 @@ pub fn connector() -> impl Connector {
     KConnector { next_port: 50152 }
 }
 
-/// Nomi già risolti: (nome, IPv4, scadenza in ms). Con il DNS cifrato vale il TTL della
-/// risposta (tra 1 minuto e 1 ora); in chiaro smoltcp non lo espone: 5 minuti fissi.
-static mut DNS_CACHE: alloc::vec::Vec<(String, [u8; 4], i64)> = alloc::vec::Vec::new();
+/// Nomi già risolti, tutte e due le famiglie: (nome, AAAA?, indirizzo, scadenza in ms). Con il
+/// DNS cifrato vale il TTL della risposta (tra 1 minuto e 1 ora); in chiaro smoltcp non lo
+/// espone: 5 minuti fissi. Per AAAA si ricorda anche l'assenza (`None`): i siti solo IPv4 non
+/// costano una domanda a ogni connessione.
+type Dns = (String, bool, Option<IpAddr>, i64);
+static mut DNS_CACHE: alloc::vec::Vec<Dns> = alloc::vec::Vec::new();
 const DNS_TTL_MS: i64 = 300_000;
+
+fn cache() -> &'static mut alloc::vec::Vec<Dns> {
+    // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
+    let c = unsafe { &mut *core::ptr::addr_of_mut!(DNS_CACHE) };
+    let now = clock();
+    c.retain(|e| e.3 > now);
+    c
+}
+
+fn cache_get(host: &str, v6: bool) -> Option<Option<IpAddr>> {
+    cache().iter().find(|e| e.1 == v6 && e.0.eq_ignore_ascii_case(host)).map(|e| e.2)
+}
+
+fn cache_put(host: &str, v6: bool, ip: Option<IpAddr>, ttl_ms: i64) {
+    let c = cache();
+    if c.len() >= 64 {
+        c.remove(0);
+    }
+    c.push((String::from(host), v6, ip, clock() + ttl_ms));
+}
+
+/// Strada che ha funzionato per l'ultimo A: le domande AAAA la seguono senza ripetere l'escalation.
+static mut LAST_PATH: DnsPath = DnsPath::Tls;
 
 /// Server DNS cifrati: IPv4 e nome atteso nel certificato. Quad9 (fondazione svizzera, niente log
 /// degli indirizzi) per primo, poi Cloudflare. In prova: il server sull'host.
 /// Escalation (scelta di Ivan): 1) DNS su TLS, porta 853 (RFC 7858); 2) se la rete la blocca,
 /// DNS su HTTPS, porta 443 (RFC 8484); 3) solo se anche questo fallisce, il DNS della rete in
 /// chiaro, con un avviso. Nessun mascheramento del traffico.
-#[cfg(not(feature = "dns-test"))]
+#[cfg(not(any(feature = "dns-test", feature = "ipv6-test")))]
 const DOT_SERVERS: &[([u8; 4], &str)] = &[([9, 9, 9, 9], "dns.quad9.net"), ([1, 1, 1, 1], "cloudflare-dns.com")];
-#[cfg(feature = "dns-test")]
+#[cfg(any(feature = "dns-test", feature = "ipv6-test"))]
 const DOT_SERVERS: &[([u8; 4], &str)] = &[([10, 0, 2, 2], "dns.haiku.test")];
 /// Falso: se nessun server cifrato risponde si ripiega sul DNS della rete, con un avviso.
 const DOT_STRICT: bool = false;
@@ -151,17 +223,14 @@ pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
     if let Some(ip) = parse_ip(host) {
         return Some((ip, DnsPath::Known));
     }
-    // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
-    let cache = unsafe { &mut *core::ptr::addr_of_mut!(DNS_CACHE) };
-    let now = clock();
-    cache.retain(|e| e.2 > now);
-    if let Some(e) = cache.iter().find(|e| e.0.eq_ignore_ascii_case(host)) {
-        return Some((e.1, DnsPath::Known));
+    if let Some(Some(IpAddr::V4(a))) = cache_get(host, false) {
+        return Some((a.octets(), DnsPath::Known));
     }
+    let a = |(m, id): (alloc::vec::Vec<u8>, u16)| haiku_net::dnsmsg::answer_a(&m, id);
     let enc = DOT_SERVERS
         .iter()
-        .find_map(|&(ip, name)| dot_query(ip, name, host).map(|r| (r, DnsPath::Tls)))
-        .or_else(|| DOT_SERVERS.iter().find_map(|&(ip, name)| doh_query(ip, name, host).map(|r| (r, DnsPath::Https))));
+        .find_map(|&(ip, name)| dot_query(ip, name, host, A).and_then(a).map(|r| (r, DnsPath::Tls)))
+        .or_else(|| DOT_SERVERS.iter().find_map(|&(ip, name)| doh_query(ip, name, host, A).and_then(a).map(|r| (r, DnsPath::Https))));
     let (ip, ttl_ms, path) = match enc {
         Some(((ip, ttl), path)) => (ip, (ttl.clamp(60, 3600) as i64) * 1000, path),
         None if DOT_STRICT => return None,
@@ -178,11 +247,42 @@ pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
         // SAFETY: come sopra. Torna a funzionare: un nuovo ripiego verrà segnalato di nuovo.
         unsafe { *core::ptr::addr_of_mut!(PLAIN_WARNED) = false };
     }
-    if cache.len() >= 64 {
-        cache.remove(0);
-    }
-    cache.push((String::from(host), ip, now + ttl_ms));
+    // SAFETY: come sopra.
+    unsafe { *core::ptr::addr_of_mut!(LAST_PATH) = path };
+    cache_put(host, false, Some(IpAddr::from(ip)), ttl_ms);
     Some((ip, path))
+}
+
+/// Indirizzo IPv6 di un nome (o letterale senza parentesi), per la strada dell'ultimo A. `None`
+/// anche se il nome non ha AAAA (ricordato) o se il server non risponde (non ricordato).
+pub fn resolve6(host: &str) -> Option<[u8; 16]> {
+    if let Ok(a) = host.parse::<Ipv6Addr>() {
+        return Some(a.octets());
+    }
+    if parse_ip(host).is_some() {
+        return None;
+    }
+    if let Some(e) = cache_get(host, true) {
+        return e.and_then(|a| if let IpAddr::V6(a) = a { Some(a.octets()) } else { None });
+    }
+    let q = |(m, id): (alloc::vec::Vec<u8>, u16)| haiku_net::dnsmsg::answer_aaaa(&m, id);
+    // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
+    let r = match unsafe { LAST_PATH } {
+        DnsPath::Tls | DnsPath::Known => DOT_SERVERS.iter().find_map(|&(ip, name)| dot_query(ip, name, host, AAAA).and_then(q)),
+        DnsPath::Https => DOT_SERVERS.iter().find_map(|&(ip, name)| doh_query(ip, name, host, AAAA).and_then(q)),
+        DnsPath::Plain => {
+            let n = nic::uplink()?;
+            let r = nic::with(n, |i| block::resolve_as(&mut i.link, host, true, &clock, 5000))?;
+            // smoltcp non distingue "nessun AAAA" da "scaduto": si ricorda comunque, 5 minuti.
+            Some(match r {
+                Ok(IpAddr::V6(a)) => Some((a.octets(), (DNS_TTL_MS / 1000) as u32)),
+                _ => None,
+            })
+        }
+    }?;
+    let ttl = r.map_or(300, |x| x.1.clamp(60, 3600)) as i64 * 1000;
+    cache_put(host, true, r.map(|x| IpAddr::from(x.0)), ttl);
+    r.map(|x| x.0)
 }
 
 /// Porta locale per le connessioni del DNS cifrato: 39000..39999.
@@ -225,11 +325,12 @@ impl Connector for DohConnector {
     }
 }
 
-/// Una domanda A con DNS su HTTPS (POST, `application/dns-message`, identificativo 0 come
-/// chiede RFC 8484). Intestazioni minime: niente User-Agent che riveli il sistema.
-fn doh_query(ip: [u8; 4], name: &'static str, host: &str) -> Option<([u8; 4], u32)> {
+/// Una domanda di tipo `t` con DNS su HTTPS (POST, `application/dns-message`, identificativo 0
+/// come chiede RFC 8484). Intestazioni minime: niente User-Agent che riveli il sistema.
+/// Ritorna la risposta grezza e l'identificativo.
+fn doh_query(ip: [u8; 4], name: &'static str, host: &str, t: u16) -> Option<(alloc::vec::Vec<u8>, u16)> {
     let mut q = [0u8; 512];
-    let len = haiku_net::dnsmsg::query(0, host, &mut q)?;
+    let len = haiku_net::dnsmsg::query_as(0, host, t, &mut q)?;
     let url = web::url::Url::parse(&format!("https://{name}/dns-query")).ok()?;
     let mut req = web::http::Request::get(url);
     req.method = String::from("POST");
@@ -245,15 +346,15 @@ fn doh_query(ip: [u8; 4], name: &'static str, host: &str) -> Option<([u8; 4], u3
     if r.status != 200 {
         return None;
     }
-    haiku_net::dnsmsg::answer_a(&r.body, 0)
+    Some((r.body, 0))
 }
 
-/// Una domanda A al server DNS su TLS `ip` (certificato per `name`). `None` se non risponde,
-/// se il certificato non torna o se il nome non esiste.
-fn dot_query(ip: [u8; 4], name: &str, host: &str) -> Option<([u8; 4], u32)> {
+/// Una domanda di tipo `t` al server DNS su TLS `ip` (certificato per `name`): risposta grezza e
+/// identificativo. `None` se non risponde o se il certificato non torna.
+fn dot_query(ip: [u8; 4], name: &str, host: &str, t: u16) -> Option<(alloc::vec::Vec<u8>, u16)> {
     let id = crate::rng::u64() as u16;
     let mut q = [0u8; 514];
-    let len = haiku_net::dnsmsg::query(id, host, &mut q[2..])?;
+    let len = haiku_net::dnsmsg::query_as(id, host, t, &mut q[2..])?;
     q[..2].copy_from_slice(&(len as u16).to_be_bytes());
     let mut s = dns_tls(ip, haiku_net::dnsmsg::DOT_PORT, name)?;
     s.write_all(&q[..2 + len]).ok()?;
@@ -261,7 +362,7 @@ fn dot_query(ip: [u8; 4], name: &str, host: &str) -> Option<([u8; 4], u32)> {
     read_exact(&mut *s, &mut l)?;
     let mut r = alloc::vec![0u8; u16::from_be_bytes(l) as usize];
     read_exact(&mut *s, &mut r)?;
-    haiku_net::dnsmsg::answer_a(&r, id)
+    Some((r, id))
 }
 
 fn read_exact(s: &mut dyn Stream, mut buf: &mut [u8]) -> Option<()> {
@@ -316,4 +417,33 @@ pub fn tls_reject_test(url: &str) {
         Err(e) => puts(&format!("[avviso] tls: errore inatteso {e:?}\n")),
         Ok(_) => puts("[avviso] tls: certificato non fidato ACCETTATO\n"),
     }
+}
+
+/// Prova in QEMU (feature `ipv6-test`, scripts/test-ipv6.sh): indirizzo SLAAC, poi la pagina del
+/// server sull'host (`::`, porta 8086) per IPv6 (fec0::2) e per IPv4 (10.0.2.2), poi un nome con
+/// A e AAAA (vince IPv6) e uno con un AAAA irraggiungibile (ripiego su IPv4). Il server risponde
+/// con l'indirizzo che vede: `::1` se è arrivato per IPv6, `::ffff:127.0.0.1` per IPv4.
+pub fn ipv6_test() {
+    let end = clock() + 10_000;
+    let mut a = None;
+    while a.is_none() && clock() < end {
+        nic::poll_all();
+        a = nic::with_default(|i| i.link.ipv6()).flatten();
+    }
+    let Some((ip, gw)) = a else { return puts("[avviso] ipv6: nessun indirizzo SLAAC\n") };
+    puts(&format!("[ok] ipv6: slaac {} via {}\n", Ipv6Addr::from(ip), Ipv6Addr::from(gw)));
+    nic::with_default(|i| i.link.set_dns(&[[10, 0, 2, 2]]));
+    let mut c = client();
+    for u in ["http://[fec0::2]:8086/", "http://10.0.2.2:8086/", "http://doppio.haiku.test:8086/", "http://rotto6.haiku.test:8086/"] {
+        let t = clock();
+        let Ok(url) = web::url::Url::parse(u) else { continue };
+        match c.get(&url) {
+            Ok(r) => {
+                let b = String::from_utf8_lossy(&r.body);
+                puts(&format!("[ok] ipv6-test: {u} -> {} in {} ms: {}\n", r.status, clock() - t, b.trim()));
+            }
+            Err(e) => puts(&format!("[avviso] ipv6-test: {u} -> {e:?}\n")),
+        }
+    }
+    puts("[ok] ipv6-test: fine\n");
 }
