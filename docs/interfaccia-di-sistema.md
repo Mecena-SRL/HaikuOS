@@ -124,7 +124,7 @@ Se la ricerca è solo lente (poco spazio o barra unica) il clic la **allarga in 
 
 ## 11. Il pallino del titolo racconta il documento
 
-Fra il nome e l'app nel titolo (`Nome · App`) il punto è un **pallino con stato** (`App::stato`, `app::Stato`). Colore e forma insieme, perché rosso e verde non li distingue un uomo su dodici: **salvato** pieno e quieto (inchiostro 3), verde per un attimo (1,5 s) dopo il salvataggio; **da salvare** ambra e a metà; **errore** corallo e ad anello; **superato** (il file è cambiato altrove) luce e ad anello. Senza documento il punto resta il «·» grigio. Fatto per Testo, Carta, Griglia e Scena (`dirty`); le altre app lo ereditano dichiarando `stato()`. Errore e superato sono pronti nel sistema ma nessuna app li emette ancora. Scena di prova `pallino`.
+Fra il nome e l'app nel titolo (`Nome · App`) il punto è un pallino con stato (`App::stato`, `app::Stato`). Scelta di Ivan 21/12/2026: **quieto, si accende solo se serve**. Salvato: il punto di sempre, inchiostro 3; verde per un secondo dopo ogni salvataggio. Da salvare: **anello** ambra. Cambiato altrove (il file sul disco è più nuovo): **mezzo pieno**, in luce. Non si riesce a salvare: **pieno** corallo. Colore e forma insieme (rosso e verde si confondono). Solo dove c'è un documento. Fatto per Testo, Carta, Griglia e Scena (`dirty`); le altre app lo ereditano dichiarando `stato()`. Superato ed errore sono pronti ma nessuna app li emette ancora; manca il lettore di schermo che dice lo stato a parole. Scena `pallino`.
 
 ## 12. Curve
 
