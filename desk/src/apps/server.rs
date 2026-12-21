@@ -18,6 +18,7 @@ use crate::lang::{say, tr};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
+use crate::lato::{El, Lato, Segno, Voce};
 use crate::ui::{self, TextField};
 use crate::{net, sysinfo};
 use alloc::format;
@@ -78,6 +79,7 @@ pub struct Server {
     /// Finestra stretta: si vede l'elenco dei pannelli invece di un pannello.
     list: bool,
     wide: bool,
+    lato: Lato,
     sel: Option<Uid>,
     /// Il servizio di cui si vede la scheda (indice in `CATALOG`).
     svc: Option<usize>,
@@ -128,6 +130,7 @@ impl Server {
             pane: 0,
             list: true,
             wide: true,
+            lato: Lato::default(),
             sel: Some(actor),
             svc: None,
             focus: None,
@@ -575,31 +578,19 @@ impl Server {
     /// alla riga.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
-        let l = ui::isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let l = self.lato.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
         let oc = p.clip_to(l);
-        let mut y = l.y + 8;
-        self.who_am_i(cx, p, l.x + 10, y);
-        y += 50;
+        self.who_am_i(cx, p, l.x + 10, l.y + 8);
+        p.restore(oc);
+        let mut els = Vec::new();
         for i in 0..PANES {
             if i == 8 {
-                p.fill(Rect::new(l.x + 14, y, l.w - 28, 1), th.sep);
-                y += 8;
+                els.push(El::Filo);
             }
-            let ir = Rect::new(l.x + 6, y, l.w - 12, th.row_h + 2);
-            let on = self.pane == i;
-            let fg = ui::riga(p, ir, on, false, &th);
-            let k = th.row_h - 6;
-            let ib = Rect::new(ir.x + (ir.h - k) / 2, ir.y + (ir.h - k) / 2, k, k);
-            p.rrect(ib, k / 2, rgb(TILE[i]));
-            draw_sym(p, cx.icons, SYMS[i], ib.inset(k / 5), rgb(0xFFFFFF));
-            p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, NAMES[i], fg, ir.r() - ib.r() - 30, Weight::Regular);
-            if self.has_on(i) {
-                p.circle(ir.r() - 14, ir.cy(), 4, if on { fg } else { th.green });
-            }
-            self.hits.area(ir.intersect(&l), PANE + i as u16);
-            y += th.row_h + 4;
+            let v = Voce::new(PANE + i as u16, Segno::Tessera(SYMS[i], rgb(TILE[i])), NAMES[i], self.pane == i);
+            els.push(El::Voce(v.punto(self.has_on(i).then_some(th.green))));
         }
-        p.restore(oc);
+        self.lato.righe(cx, p, l.y + 58, &els);
     }
 
     /// Nel pannello c'è un servizio acceso.
@@ -1128,6 +1119,7 @@ impl App for Server {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
+        self.lato.togli();
         self.hits.clear();
         self.wide = r.w >= WIDE;
         if self.nets_t == 0 || cx.now_ms.wrapping_sub(self.nets_t) > 2000 {
@@ -1176,7 +1168,10 @@ impl App for Server {
         }
         self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100) || (self.pane == 0 && (self.wide || !self.list) && cx.now_ms % 60_000 < 40)
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.lato.wheel(x, y, d) {
+            return;
+        }
         self.scroll = (self.scroll - d * 24).clamp(0, (self.total - self.view.h).max(0));
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
@@ -1185,7 +1180,7 @@ impl App for Server {
         self.note.clear();
         self.said = None;
         self.kb = None;
-        let id = self.hits.at(x, y);
+        let id = self.hits.at(x, y).or(self.lato.hit(x, y));
         if !matches!(id, Some(30..=34)) {
             self.focus = None;
         }
