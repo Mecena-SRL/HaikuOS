@@ -226,3 +226,65 @@ fn keyframes_without_to_end_on_the_element_style() {
     let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
     assert_eq!(a.frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0.0, 0.0), (1.0, 0.8)]);
 }
+
+#[test]
+fn transforms_and_filters_make_a_layer() {
+    let p = page("<style>div { width: 100px; height: 40px; background: #f00; transform: translateX(10px) rotate(90deg) scale(2); transform-origin: left top; filter: grayscale(1) blur(2px) }</style><div></div>");
+    let l = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => Some(l.clone()), _ => None }).expect("livello");
+    let r = |v: f32| (v * 1000.0).round() / 1000.0;
+    assert_eq!(l.m.map(r), [0.0, 2.0, -2.0, 0.0]);
+    // Origine in alto a sinistra del box, spostata come il resto di 10 px.
+    assert_eq!(l.origin, (18.0, 8.0));
+    let f = l.filter.unwrap();
+    assert_eq!((f.gray, f.blur, f.bright), (1.0, 2.0, 1.0));
+    assert_eq!((l.bounds.x, l.bounds.w), (14.0, 108.0));
+}
+
+#[test]
+fn spinning_animation_rotates_in_the_layer() {
+    let p = page("<style>@keyframes g { to { transform: rotate(360deg) } } div { width: 20px; height: 20px; border: 3px solid #ddd; border-top-color: red; border-radius: 50%; animation: g 1s linear infinite }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.spin_at(250.0), Some((90.0, 1.0)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Layer { spec: Some(l) } if l.anim)));
+    // Lati di colore diverso con raggio: uno spicchio per lato.
+    assert_eq!(p.items.iter().filter(|i| matches!(i, Item::Ring { side, .. } if *side > 0)).count(), 4);
+}
+
+#[test]
+fn transitions_start_from_the_old_value() {
+    let css = |v: &str| format!("<style>div {{ height: 10px; background: #f00; transition: opacity 1s linear, transform 1s linear; {v} }}</style><div></div>");
+    let old = page(&css("opacity: 1"));
+    let mut new = page(&css("opacity: 0; transform: rotate(90deg)"));
+    new.carry_transitions(&old, 0.0);
+    let a = new.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.at(500.0).map(|v| v.0), Some(0.5));
+    // Mezza strada da 0° a 90°: -45° rispetto alla rotazione nuova.
+    assert_eq!(a.spin_at(500.0), Some((-45.0, 1.0)));
+    assert_eq!(a.at(1500.0).map(|v| v.0), Some(0.0));
+    // Solo il colore: nessuna transizione da disegnare.
+    let c = page("<style>div { height: 10px; transition: color .3s }</style><div></div>");
+    assert!(!c.items.iter().any(|i| matches!(i, Item::Anim { .. })));
+}
+
+#[test]
+fn flex_column_footer_after_content_and_at_bottom() {
+    // `flex: 1` (base 0) non schiaccia il contenuto: il piè di pagina viene dopo (hex.pm).
+    let tall = page("<style>body{margin:0}.w{min-height:100vh;display:flex;flex-direction:column}.m{flex:1}.m p{height:500px;margin:0}</style><div class=w><section class=m><p>alto</p></section><footer>PIEDE</footer></div>");
+    assert_eq!(text_pos(&tall, "PIEDE").1, 501.6); // riga di 19,2 px: testo 1,6 più in basso
+    // Contenuto corto: `min-height` fa crescere la sezione e il piede resta in fondo.
+    let short = page("<style>body{margin:0}.w{min-height:100vh;display:flex;flex-direction:column}.m{flex:1}footer{height:20px}</style><div class=w><section class=m>corto</section><footer>PIEDE</footer></div>");
+    assert_eq!(text_pos(&short, "PIEDE").1, 253.6);
+}
+
+#[test]
+fn background_position_in_px_for_sprites() {
+    let p = page("<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>");
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { off, .. }, .. } if *off == (0.0, -261.0))));
+}
+
+#[test]
+fn replaced_respects_max_width() {
+    let p = page("<img src=x.png alt='' style='width:100%;height:auto;max-width:100px'>");
+    let r: Vec<(f32, f32)> = p.items.iter().filter_map(|i| match i { Item::Image { rect, .. } => Some((rect.w, rect.h)), _ => None }).collect();
+    assert_eq!(r, [(100.0, 100.0)]);
+}

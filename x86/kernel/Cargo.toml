@@ -47,17 +47,21 @@ haiku-sshd = { path = "../../sshd" }
 haiku-hnet = { path = "../../haikunet" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
+haiku-cpu = { path = "../../cpu" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
 haiku-rtl8169 = { path = "../../rtl8169" }
 haiku-hda = { path = "../../hda" }
 haiku-ehci = { path = "../../ehci" }
 haiku-usb11 = { path = "../../usb11" }
+haiku-nicdrv = { path = "../../nicdrv" }
 haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
 haiku-uvc = { path = "../../uvc" }
+haiku-usb = { path = "../../usb" }
+haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 
 [features]
@@ -66,6 +70,10 @@ prisma = { path = "../../prisma" }
 ehci = []
 # UHCI e OHCI (USB 1.1) con tastiere e mouse sulle porte radice. Spento: vedi src/usb11.rs.
 usb11 = ["ehci"]
+# Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
+prova-kfs-par = []
+# Prova USB e seriali in QEMU: primi rapporti HID sulla seriale, una riga su COM2-4 via `Serial` (scripts/test-usb.sh).
+usb-test = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
 nas-test = []
 # Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.

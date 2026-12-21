@@ -450,6 +450,13 @@ name = "haiku-caps"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-cpu"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
+
+[[package]]
 name = "haiku-cushion"
 version = "0.1.0"
 dependencies = [
@@ -691,6 +698,10 @@ checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
 ]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
@@ -1042,6 +1053,9 @@ dependencies = [
 [[package]]
 name = "web"
 version = "0.1.0"
+dependencies = [
+ "prisma",
+]
 
 [[package]]
 name = "windows-sys"

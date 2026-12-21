@@ -175,6 +175,8 @@ pub fn boot() -> Boot {
     core::mem::forget(crate::ehci::init());
     // USB 1.1 (feature `usb11`), dopo l'EHCI che gli lascia le porte low/full speed.
     crate::usb11::init();
+    // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
+    crate::uart::boot();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
     crate::ar9271::init();
     crate::btusb::init();

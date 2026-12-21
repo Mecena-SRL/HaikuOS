@@ -26,3 +26,7 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER(S) OR AUTHOR(S) BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## CPU (21/12/2026)
+
+Per il microkernel CPU si sono letti Linux v7.4, i kernel di Valve, Android, openEuler/OpenHarmony (Huawei), Asahi e XNU di Apple, più le config dei kernel di Ubuntu 26.10, Alpine e Asahi: versioni, commit, SHA-256 e regola delle licenze (solo fatti, nessun codice GPL o APSL) in [cpu-linux.md](cpu-linux.md).

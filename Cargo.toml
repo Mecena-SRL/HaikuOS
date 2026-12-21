@@ -1,6 +1,6 @@
 [workspace]
-members = ["accounts", "appeditor", "mk", "hwdb", "caps", "kintsugi", "sysapps", "setup", "devtools", "engine", "editor", "games/rpg", "tls", "elfload", "web", "games/cards", "debpkg", "pkg", "cushion", "aml"]
-exclude = ["sim", "gba", "office", "voce"]
+members = ["accounts", "appeditor", "mk", "hwdb", "caps", "kintsugi", "sysapps", "setup", "devtools", "engine", "editor", "games/rpg", "tls", "elfload", "web", "games/cards", "debpkg", "pkg", "cushion", "aml", "cpu"]
+exclude = ["sim", "gba", "office", "voce", "prisma"]
 resolver = "2"
 
 [profile.release]

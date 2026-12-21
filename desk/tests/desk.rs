@@ -105,7 +105,7 @@ fn tiling_halves_the_work_area() {
 fn spotlight_finds_apps_files_and_math() {
     let mut d = desk(1280, 800);
     d.key(Key::Char(' '), Mods::CMD);
-    assert_eq!(d.overlay, Overlay::Spotlight);
+    assert_eq!(d.overlay, Overlay::Launcher);
     d.type_text("dolomiti");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
@@ -1827,7 +1827,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -4193,7 +4193,7 @@ fn menu_del_file_e_proprieta() {
     clic(&mut d, jpg, SCHEDA);
     // Il nome: un clic lo apre, Invio lo cambia.
     clic(&mut d, jpg, NOME);
-    d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE }); // sceglie tutto: scrivere lo sostituisce
     for c in "Mare.jpg".chars() {
         d.key(Key::Char(c), Mods::NONE);
     }
@@ -4404,4 +4404,46 @@ fn il_lettore_dice_lo_stato_del_documento() {
     d.office_store = Some(|_, _, _| true);
     d.key(Key::Char('s'), Mods::CMD);
     assert!(d.focus_text().contains("salvato"), "poi salvato");
+}
+
+#[test]
+fn la_scheda_fissata_resta_e_si_ricorda() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.menu_action(31); // unisce il foglio davanti a quello dietro
+    d.menu_action(3020); // fissa
+    assert!(d.wins.iter().any(|w| w.fissa));
+    d.key(Key::Char('w'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.wins.len(), 2, "Ctrl+W non chiude la scheda fissata");
+    let t = d.tables_text();
+    d.load_tables(&t);
+    assert!(d.wins.iter().any(|w| w.fissa), "si ricorda tra un avvio e l'altro");
+}
+
+#[test]
+fn appunti_cerca_nel_titolo() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Notes, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('k'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    d.key(Key::Char('q'), Mods::NONE);
+    render(&mut d);
+    assert!(d.focus_text().starts_with("Cerca: q"), "la casella del titolo ha i tasti: {}", d.focus_text());
+}
+
+#[test]
+fn musica_frecce_di_5_secondi_e_muto() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.settle();
+    render(&mut d);
+    let v = d.media.volume;
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(d.media.volume, 0, "M mette il muto");
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(d.media.volume, v.max(1), "M lo toglie");
 }

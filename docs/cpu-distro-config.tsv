@@ -1,0 +1,13 @@
+distribuzione	arch	NR_CPUS	SMP	NUMA	SCHED_SMT	SCHED_MC	SCHED_CLUSTER	SCHED_CLASS_EXT	HZ	PREEMPT_DYNAMIC	X86_64_VERSION	X86_PAE	MATOM	M686	CPU_SUP_INTEL	CPU_SUP_AMD	CPU_SUP_HYGON	CPU_SUP_CENTAUR	CPU_SUP_ZHAOXIN	X86_INTEL_PSTATE	X86_AMD_PSTATE	X86_ACPI_CPUFREQ	INTEL_IDLE	ARM64_4K_PAGES	ARM64_16K_PAGES	ARM64_64K_PAGES	ARCH_APPLE	ARCH_QCOM	ARCH_MEDIATEK	ARCH_HISI	ARCH_PHYTIUM	ARCH_ROCKCHIP	ARCH_SUNXI	ARCH_BCM2835	ARM_PSCI_CPUIDLE	ARM_SCMI_CPUFREQ	ARM_APPLE_SOC_CPUFREQ	ARM_QCOM_CPUFREQ_HW	ARM_MEDIATEK_CPUFREQ_HW	ARM_LPAE	VFP	NEON	THUMB2_KERNEL	errata ARM attivi
+Ubuntu 26.10 7.3.0-15-generic	amd64	8192	y	y	y	y	y	y	1000	y	-	-	-	-	y	y	y	y	y	y	y	y	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Ubuntu 26.10 7.3.0-15-generic	arm64	512	y	y	y	y	y	y	1000	y	-	-	-	-	-	-	-	-	-	-	-	-	-	y	-	-	y	y	y	y	-	y	y	-	y	m	m	m	m	-	-	-	-	35
+Ubuntu 26.10 7.3.0-15-generic	armhf	4	y	-	-	y	-	-	250	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	y	y	y	-	y	-	-	y	m	-	m	m	y	y	y	-	0
+Alpine edge linux-lts	aarch64	-	-	y	-	-	-	-	-	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	y	y	y	y	-	y	y	y	y	m	-	m	-	-	-	-	-	0
+Alpine edge linux-lts	armv7	32	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	y	-	-	-	-	y	y	-	-	-	-	-	-	-	-	-	0
+Alpine edge linux-lts	loongarch64	-	-	y	-	-	-	-	-	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Alpine edge linux-lts	ppc64le	2048	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Alpine edge linux-lts	riscv64	-	y	y	-	-	-	-	-	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Alpine edge linux-lts	s390x	256	-	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Alpine edge linux-lts	x86	-	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	m	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Alpine edge linux-lts	x86_64	256	y	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	m	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	-	0
+Asahi Linux (Apple Silicon)	arm64-apple	64	y	-	y	y	y	-	1000	y	-	-	-	-	-	-	-	-	-	-	-	-	-	-	y	-	y	-	-	-	-	-	-	-	y	-	y	-	-	-	-	-	-	8

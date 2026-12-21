@@ -1,4 +1,5 @@
-//! Interfacce di rete del kernel: un registro di schede (virtio-net, e1000, rtl8168), DHCP per ognuna,
+//! Interfacce di rete del kernel: un registro di schede (virtio-net, e1000, rtl8168, e i driver
+//! sans-io di `nicpci.rs`: RTL8139, PCnet, igb), DHCP per ognuna,
 //! interfaccia predefinita per il traffico in uscita. Base per multi-rete e router.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -8,6 +9,7 @@ use crate::corelock::{core_id, CoreLock};
 
 use haiku_net::{Link, MTU as FRAME_MAX};
 use haiku_router::eth::{Arp, ARP_LEN};
+use haiku_router::fuse::{Class, Fuse, Medium, Prefer};
 
 use crate::console::{put_dec, puts};
 use crate::{e1000, r8169, timer, usbnet, vnet};
@@ -165,18 +167,25 @@ impl haiku_net::Nic for PortNic {
         if !self.port.ip_only() {
             fw().out(frame, now_ms() as u64);
         }
+        fuse().bytes(self.idx, frame.len());
         self.port.tx(frame)
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
         loop {
             let n = self.port.rx(out, 0)?;
             FRAMES.fetch_add(1, Ordering::Relaxed);
+            fuse().bytes(self.idx, n);
             if self.port.ip_only() {
                 return Some(n);
             }
             if let Some(a) = Arp::parse(&out[..n]) {
                 if a.op == 2 && Some(a.sender_ip) == self.gw {
                     self.gw_seen_ms = now_ms();
+                    // Ritardo della sonda (almeno 1 ms: 0 vuol dire «non misurato»), medio.
+                    let rtt = (self.gw_seen_ms - self.probe_ms).clamp(1, 10_000) as u32;
+                    if let Some(l) = fuse().link_mut(self.idx) {
+                        l.rtt_ms = if l.rtt_ms == 0 { rtt } else { (l.rtt_ms * 3 + rtt) / 4 };
+                    }
                 }
             }
             if !crate::hotspot::filter(self.idx, &mut out[..n]) && fw().inbound(&out[..n], now_ms() as u64) {
@@ -210,6 +219,25 @@ pub struct Iface {
 
 static mut IFACES: Vec<Iface> = Vec::new();
 
+/// Fusione delle schede in una rete sola (`haiku_router::fuse`, docs/rete-fusione.md).
+static mut FUSE: Fuse = Fuse::new();
+
+fn fuse() -> &'static mut Fuse {
+    // SAFETY: come `ifaces`: si usa sotto il lock `NET` o dal ciclo principale.
+    unsafe { &mut *core::ptr::addr_of_mut!(FUSE) }
+}
+
+/// Tipo di scheda dal nome del driver.
+fn medium(name: &str) -> Medium {
+    match name {
+        "usb-net" => Medium::Usb,
+        "ar9271" | "wifi" => Medium::Wifi,
+        "vpn" | "hnet" => Medium::Tunnel,
+        "ppp" | "modem" => Medium::Cellular,
+        _ => Medium::Cable,
+    }
+}
+
 fn ifaces() -> &'static mut Vec<Iface> {
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
     unsafe { &mut *core::ptr::addr_of_mut!(IFACES) }
@@ -221,6 +249,7 @@ pub fn add_tunnel(port: Box<dyn Port>, ip: [u8; 4], prefix: u8) -> usize {
     let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
     link.set_static(haiku_net::Lease { ip, prefix, router: None, dns: None });
     ifaces().push(Iface { name: "vpn", link });
+    fuse().add(idx, Medium::Tunnel);
     idx
 }
 
@@ -242,6 +271,9 @@ pub fn init() -> usize {
     if let Some(r) = r8169::probe() {
         ports.push(Box::new(r));
     }
+    crate::nicpci::banner();
+    let rtl8168 = ports.iter().any(|p| p.name() == "rtl8168");
+    ports.extend(crate::nicpci::probe(rtl8168));
     if let Some(u) = usbnet::probe() {
         ports.push(Box::new(u));
     }
@@ -261,6 +293,7 @@ pub fn init() -> usize {
         let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
         link.start_dhcp();
         ifaces().push(Iface { name, link });
+        fuse().add(idx, medium(name));
     }
     let end = now_ms() + 5000;
     while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
@@ -293,6 +326,15 @@ pub fn init() -> usize {
             }
         }
     }
+    fuse_sync(now_ms());
+    let (n, cap) = fuse().total();
+    if n > 1 {
+        puts("[ok] rete unica: ");
+        put_dec(n as u32);
+        puts(" schede insieme, ");
+        put_dec((cap * 8 / 1_000_000) as u32);
+        puts(" Mbit/s stimati\n");
+    }
     up
 }
 
@@ -319,6 +361,73 @@ pub fn uplink() -> Option<usize> {
     ifs.iter()
         .position(|i| has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS)
         .or_else(|| ifs.iter().position(has_route))
+}
+
+/// Porta lo stato della fusione al registro: indirizzo, salute, tunnel accesi.
+fn fuse_sync(now: i64) {
+    for (k, i) in ifaces().iter().enumerate() {
+        let tunnel = i.link.nic.port.ip_only();
+        let healthy = tunnel || has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS;
+        if let Some(l) = fuse().link_mut(k) {
+            l.up = i.link.lease.is_some() && (tunnel || has_route(i));
+            l.healthy = healthy;
+        }
+    }
+    fuse().tick(now);
+}
+
+/// Scheda per una connessione nuova della classe `class`: la rete unica sceglie tra tutte le
+/// schede sane (capacità, ritardo, consumo). Se nessuna è sana, come `uplink`. I tunnel si
+/// usano solo se chiesti (`uplink_prefer`), perché portano a reti precise.
+pub fn uplink_for(class: Class) -> Option<usize> {
+    uplink_prefer(class, Prefer::Avoid(Medium::Tunnel))
+}
+
+pub fn uplink_prefer(class: Class, prefer: Prefer) -> Option<usize> {
+    let _g = NET.enter();
+    fuse_sync(now_ms());
+    let p = fuse().pick(class, prefer);
+    drop(_g);
+    match (p, prefer) {
+        (Some(n), _) => Some(n),
+        (None, Prefer::Only(_)) => None,
+        (None, _) => uplink(),
+    }
+}
+
+/// Un flusso si apre o si chiude sulla scheda `n` (per il conto dei flussi della fusione).
+pub fn flow_open(n: usize) {
+    let _g = NET.enter();
+    fuse().open(n);
+}
+pub fn flow_close(n: usize) {
+    let _g = NET.enter();
+    fuse().close(n);
+}
+
+/// Una scheda vista dalla fusione, per le Impostazioni.
+pub struct FuseInfo {
+    pub name: &'static str,
+    pub medium: Medium,
+    pub healthy: bool,
+    pub rtt_ms: u32,
+    pub rate_bps: u64,
+    pub cap_bps: u64,
+    pub flows: u32,
+}
+
+/// Stato della rete unica: una voce per scheda, nell'ordine del registro.
+pub fn fusion() -> Vec<FuseInfo> {
+    let _g = NET.enter();
+    fuse_sync(now_ms());
+    ifaces()
+        .iter()
+        .enumerate()
+        .filter_map(|(k, i)| {
+            let l = fuse().link(k)?;
+            Some(FuseInfo { name: i.name, medium: l.medium, healthy: l.up && l.healthy, rtt_ms: l.rtt_ms, rate_bps: l.rate_bps, cap_bps: fuse().capacity(k), flows: l.flows })
+        })
+        .collect()
 }
 
 /// Esegue `f` sulla scheda `n`.
@@ -478,6 +587,7 @@ fn poll_locked() -> bool {
         changed |= i.link.poll(now);
         probe(i, now);
     }
+    fuse_sync(now);
     crate::hotspot::flush(ifaces());
     changed
 }

@@ -1,0 +1,151 @@
+# Driver di rete da Linux: inventario e strategia
+
+> Stato: inventario fatto su Linux **v7.4** (tag ufficiale, `github.com/torvalds/linux`) e sui kernel derivati (Android, SteamOS, OpenHarmony, Asahi, sezione 8); primi tre driver nuovi provati in QEMU. Fusione di più schede: [rete-fusione.md](rete-fusione.md). Tutto ciò che non è provato su hardware vero è **da verificare**.
+> Legato a [rete-architettura.md](rete-architettura.md), [firmware-sandbox.md](firmware-sandbox.md), [microkernel-layers.md](microkernel-layers.md), [linux-sources.md](linux-sources.md), [modem-sim7600.md](modem-sim7600.md).
+
+## 1. Cosa abbiamo letto
+
+- Sorgenti: `drivers/net` (3.644 file C), `drivers/bus/mhi` (modem PCIe), `drivers/usb/class/cdc-acm.c`, `drivers/usb/serial/{option,qcserial,sierra}.c` (modem USB), `include/linux/pci_ids.h`, intestazioni USB. I driver di rete in Linux sono gli stessi per tutte le architetture: cambia solo quali compaiono (le schede dei SoC ARM/RISC-V stanno in `drivers/net/ethernet` con i loro `compatible` del device tree).
+- Lo script `tools/linux-net-catalog.py` estrae solo **fatti**: ID PCI e USB delle tabelle dei driver, classi USB, licenza SPDX, se il driver chiede un firmware. Niente codice. Rigenera `nicdrv/src/catalog_gen.rs` e `docs/rete-driver-linux.tsv` (una riga per famiglia):
+
+```bash
+LINUX_TAG="Linux v7.4, Android android17-6.18, SteamOS 7.3.9-valve2, OpenHarmony kernel_linux_5.10, Asahi 7.3" \
+  python3 -I tools/linux-net-catalog.py . linux=<albero> android=<albero> steamos=<albero> openharmony=<albero> asahi=<albero>
+```
+
+Scrive anche `docs/rete-kernel-derivati.tsv`: per ogni famiglia, cosa aggiunge ciascun kernel derivato rispetto a Linux.
+
+| Tipo | Famiglie | ID PCI | ID USB | Licenza permissiva | Firmware chiuso |
+|---|---|---|---|---|---|
+| Tipo | Famiglie | ID PCI | ID USB |
+|---|---|---|---|
+| Ethernet | 106 | 1.156 | 0 |
+| Wi-Fi (compresi i driver `staging` e quelli rimasti solo in OpenHarmony) | 44 | 335 | 1.334 |
+| Ethernet USB | 25 | 0 | 243 |
+| Modem cellulare (QMI, MBIM, MHI) | 8 | 41 | 51 |
+| Modem AT (CDC-ACM, option, qcserial, sierra) | 4 | 0 | 1.341 |
+| Bluetooth (btusb, btintel_pcie, hci_bcm4377, ath3k...) | 7 | 10 | 454 |
+| **Totale con i kernel derivati** | **194** | **1.542** | **3.423** |
+
+Solo Linux v7.4, prima dei derivati e del Bluetooth (licenze e firmware per tipo):
+
+| Tipo | Famiglie | ID PCI | ID USB | Licenza permissiva | Firmware chiuso |
+|---|---|---|---|---|---|
+| Ethernet | 104 | 1.144 | 0 | 13 | 23 |
+| Wi-Fi | 31 | 298 | 1.202 | 14 | 26 (2 aperti: ath9k_htc, carl9170) |
+| Ethernet USB | 25 | 0 | 242 | 1 | 2 |
+| Modem cellulare (QMI, MBIM, MHI) | 8 | 41 | 51 | 0 | 1 |
+| Modem AT (CDC-ACM, option, qcserial, sierra) | 4 | 0 | 1.341 | 0 | 0 |
+| **Totale** | **172** | **1.483** | **2.836** | | |
+
+Più 16 classi USB (CDC-ECM, NCM, MBIM, RNDIS, ACM...): un dispositivo che dichiara la classe funziona senza ID.
+
+## 2. La regola sulle licenze (importante)
+
+HaikuOS è MIT/Apache 2.0. Quasi tutto `drivers/net` è **solo GPL-2.0** (91 famiglie Ethernet su 104): quel codice **non si può copiare né tradurre riga per riga** in Rust nel nostro repo, sarebbe un'opera derivata GPL.
+
+| Licenza del driver Linux | Cosa facciamo | Esempi |
+|---|---|---|
+| ISC, BSD, MIT, doppia GPL/BSD | **Portiamo in Rust** citando la fonte (come già per ath9k, `linux-sources.md`) | iwlwifi, mt76, rtw88, rtw89, ath9k/10k/11k/12k, brcmfmac, amd-xgbe, enetc |
+| Solo GPL | **Riscriviamo dal datasheet** del produttore. Da Linux solo i fatti: ID, nomi e indirizzi dei registri, quale driver serve quale scheda | r8169, e1000e, igb, igc, stmmac, r8152, cdc_ether, qmi_wwan |
+| Driver binario chiuso (Broadcom `wl`, driver Windows NDIS, softmodem HSF/HCF) | **Non lo eseguiamo.** Un driver chiuso sulla nostra CPU avrebbe pieno accesso alla macchina; un traduttore NDIS è un secondo sistema operativo da mantenere. Per quei chip si usa il driver aperto (brcmfmac/b43) o si sceglie altro hardware | Broadcom BCM43xx con `wl`, modem "Winmodem" |
+| Firmware chiuso caricato dal driver | **Sì, nella corazza** (`firmware-sandbox.md`): impronta approvata, l'utente lo scarica dal produttore se non è ridistribuibile, DMA limitato dall'IOMMU | iwlwifi, rtw88/89, mt76, ath10k+, brcmfmac, r8169 (patch PHY opzionali) |
+
+I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datasheet di Realtek, AMD e Intel: GPL in Linux, ma nessuna riga presa da lì.
+
+## 3. Come gira un driver: microkernel nella corazza
+
+```
+ stack (smoltcp, NAT, VPN)          <- monolite
+        |  canale mk: TX/RX per concessione, nessuna copia (nic.rs, MkPort)
+ [driver sans-io]  rtl8139 | pcnet | igb ...  (nicdrv/)
+        |  solo Hw: registri, zona DMA, orologio
+ [corazza]  elenco chiuso di registri e valori (nicdrv/src/cage.rs)
+        |
+   scheda (+ IOMMU: vede solo la zona DMA del driver, iommu.rs)
+```
+
+- **`Hw`**: il driver non ha puntatori, solo `read/write` di registri e `dma_read/dma_write` dentro la sua zona. Lo stesso codice gira nel kernel e nei test sull'host contro modelli della scheda.
+- **Corazza** (`cage.rs`): per ogni registro un accesso ammesso: sola lettura, libero, solo certi valori (comandi), solo certi bit, indirizzo DMA dentro la zona. Fuori elenco: l'accesso non arriva alla scheda, si conta un guasto e la corazza si chiude (scheda muta, il registro scrive `[rete] corazza chiusa`). Esempi:
+  - RTL8139: vietato 9346CR (programmazione EEPROM) e CONFIG; RBSTART/TSAD solo dentro la zona.
+  - igb: vietati EECD/flash (non si può riscrivere il MAC o il firmware della scheda), vietato il reset della PHY; della PHY è ammesso un solo comando (riavvio dell'autonegoziazione).
+  - Limite: indirizzi scritti nei descrittori in memoria e registri indiretti (CSR del PCnet) la corazza non li vede. Lì serve l'IOMMU (feature `iommu`, `test-iommu.sh`): legarla a ogni scheda di rete è il prossimo passo, **da fare**.
+- **Catalogo** (`catalog.rs`): ogni scheda PCI di rete o modem senza driver viene riconosciuta all'avvio:
+
+```
+[rete] Ethernet 15ad:07b0: famiglia Linux vmxnet3/vmxnet3_drv, da fare: driver Linux solo GPL, si riscrive dal datasheet
+```
+
+## 4. Stato dei driver di HaikuOS
+
+| Driver | Schede | Dove | Prova |
+|---|---|---|---|
+| virtio-net | QEMU, KVM, cloud | `x86/kernel/src/vnet.rs` | QEMU (`test-virtio-net.sh`) |
+| e1000 | 82540EM, 82545EM, 82574L (VirtualBox, QEMU) | `x86/kernel/src/e1000.rs` | QEMU |
+| usb-net | CDC-ECM (chiavette, tethering) | `x86/kernel/src/usbnet.rs` | QEMU |
+| **rtl8139** | RTL8139/8139C/C+ e 20 cloni | `nicdrv/src/rtl8139.rs` | QEMU (`test-nic-compat.sh`), 7 test host |
+| **pcnet** | Am79C970A/Am79C973 (VirtualBox "PCnet-FAST III", QEMU) | `nicdrv/src/pcnet.rs` | QEMU, 6 test host; VirtualBox **da verificare** |
+| **igb** | 82576 (QEMU), I350, I210, I211 | `nicdrv/src/igb.rs` | QEMU 82576, 5 test host; I210/I211/I350 **da verificare** |
+| ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | serve la chiavetta vera |
+
+## 5. Priorità (dalla diffusione, non dal numero di ID)
+
+Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
+
+| # | Famiglia Linux | Perché | Licenza | Firmware | Come si prova |
+|---|---|---|---|---|---|
+| 1 | `ethernet/realtek/r8169` (RTL8111/8168/8125/8126); RTL8168g/gu/h **scritto** in `rtl8169/`, fuori dalla corazza e mai provato su scheda (docs/driver-sources.md) | la scheda madre più comune su PC desktop e portatili | GPL → datasheet | patch PHY opzionali | hardware vero |
+| 2 | `ethernet/intel/e1000e` (I217/I218/I219) | portatili e desktop Intel 2013-oggi | GPL → datasheet (Intel pubblica i datasheet) | no | QEMU 82574L già, I219 hardware |
+| 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE) | schede madri 2019-oggi | GPL → datasheet | no | hardware |
+| 4 | `usb/r8152` (RTL8152/8153/8156) | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
+| 5 | `usb/cdc_ncm`, `usb/rndis_host` | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
+| 6 | `wireless/intel/iwlwifi` | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
+| 7 | `wireless/mediatek/mt76` (MT7921/7922/7925) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
+| 8 | `wireless/realtek/rtw88`, `rtw89` | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
+| 9 | `ethernet/stmicro/stmmac` (DesignWare GMAC) | quasi tutti i SoC ARM e RISC-V (Allwinner, Rockchip, Amlogic, StarFive) | GPL → manuale Synopsys/SoC | no | QEMU no; schede |
+| 10 | `ethernet/broadcom/genet`, `ethernet/cadence/macb` | Raspberry Pi 4 e 5 (RP1) | GPL → datasheet Broadcom/RP1 | no | Raspberry Pi |
+| 11 | `wireless/broadcom/brcm80211` (brcmfmac) | Wi-Fi di Raspberry Pi, Mac Intel, molti ARM | **ISC** → si porta | chiuso (FullMAC), nella corazza | Raspberry Pi |
+| 12 | `wwan/mhi-pci`, `usb/qmi_wwan`, `usb/cdc_mbim` | modem 4G/5G M.2 dei portatili, chiavette | GPL → specifiche MBIM (pubblica) e QMI | firmware nel modem | hardware |
+| 13 | `modem/cdc-acm`, `modem/option` + PPP | modem telefonici USB e modem 3G/4G in modo AT | GPL → specifica CDC (pubblica); PPP già in `net/src/ppp.rs` | no | QEMU (seriale) per il dialer |
+| 14 | `vmxnet3`, `ethernet/dec/tulip`, `ethernet/intel/e100` | VMware, Hyper-V di prima generazione, PC vecchi | GPL → datasheet/specifica | no | QEMU |
+
+Modem telefonico classico (linea fissa): un modem "vero" (con UART, classe PCI 07/03 o USB CDC-ACM) si usa con comandi AT `ATDT` e poi PPP, che abbiamo già. I "Winmodem" (softmodem) fanno il lavoro del modem sulla CPU con driver chiusi: non supportati (vedi sezione 2).
+
+## 6. Prove
+
+```bash
+cargo test --manifest-path nicdrv/Cargo.toml    # driver contro modelli, corazza, catalogo (anche Bluetooth e kernel derivati)
+cargo test --manifest-path router/Cargo.toml --test fuse   # fusione delle schede
+x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet, igb, tre reti insieme, schede ignote
+x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete (schermata x86/build/rete-unica.png)
+```
+
+## 7. Da verificare
+
+- PCnet su VirtualBox vero (Am79C973), igb su I210/I211/I350 veri (avvio dopo il reset, PHY interna), RTL8139 su schede vere.
+- Collegare l'IOMMU (dominio per scheda) ai driver di rete.
+- Interrupt MSI per i driver sans-io: oggi polling (come e1000).
+- Licenze "GPL-2.0 (predefinita del kernel)" nel TSV: file senza SPDX, vale `COPYING` di Linux.
+
+## 8. Kernel derivati, Bluetooth, Mac
+
+Letti (solo fatti, come sopra):
+
+| Kernel | Da dove | Cosa aggiunge alla rete |
+|---|---|---|
+| Android `android17-6.18` | `aosp-mirror/kernel_common` (GKI) | Quasi niente: i Wi-Fi e i modem dei telefoni (Qualcomm, MediaTek, Samsung, Unisoc) sono moduli **fuori albero** del produttore, non nel kernel comune. |
+| SteamOS `7.3.9-valve2` | `evlaV/linux-integration` (copia pubblica di Valve) | ID USB in più per rtw89 (057c:8701, 2c4e:0124) e btusb (2c7c:0137): le schede di Steam Deck e dei suoi accessori. |
+| OpenHarmony `kernel_linux_5.10` | `openharmony/kernel_linux_5.10` | Driver vecchi tolti da Linux: orinoco, prism54, hostap, rtl8712 (staging). Utili per hardware vecchio, tutti GPL. |
+| Asahi (Apple Silicon) `7.3` | `AsahiLinux/linux`, ramo `asahi` | brcmfmac per i chip Broadcom dei Mac (file nuovi `interface_create`, `join_param`, `scan_param`, licenza **ISC**); le schede si trovano col device tree, non con ID PCI. |
+| Mac Intel con chip T2 | `t2linux/linux-t2-patches` | Patch brcmfmac per BCM4355/4364, Bluetooth di MacPro7,1, eventi HCI Broadcom. |
+| XNU e IONetworkingFamily | `apple-oss-distributions` | Solo l'infrastruttura (licenza APSL), **nessun driver hardware**: i driver Apple sono kext chiusi, non eseguibili qui. |
+
+Il catalogo segna con un bit (`Family.src`) in quali kernel compare ogni famiglia: le schede di SteamOS e OpenHarmony vengono riconosciute come quelle di Linux.
+
+Bluetooth:
+- `btusb` (USB, classe E0/01/01) copre quasi tutti i portatili: Intel, Realtek, MediaTek, Qualcomm, Broadcom caricano una **patch chiusa** nel controller. Piano: il nostro btusb carica la patch nella corazza (stessa regola del firmware Wi-Fi), il protocollo HCI è standard.
+- `btintel_pcie` (Intel recenti, PCIe): GPL, da riscrivere dalla documentazione.
+- `hci_bcm4377` (Bluetooth dei Mac Apple Silicon e T2): **GPL-2.0-only OR MIT**, portabile.
+- QEMU non emula controller Bluetooth: le prove vanno fatte su hardware vero (**da verificare**).
+
+Driver chiusi importanti (Broadcom `wl`, NDIS di Windows, softmodem): non si eseguono sulla nostra CPU nemmeno nella corazza, perché girerebbero col codice del kernel; si usano i driver aperti delle stesse schede (brcmfmac, b43) o si mostra la scheda in Impostazioni › Rete › Senza driver con la famiglia Linux.

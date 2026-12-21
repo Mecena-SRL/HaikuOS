@@ -2,7 +2,7 @@
 use super::*;
 use haiku_md::vault::{Layout, View};
 use haiku_md::{Block, Span, Val, BOLD, CELL, CODE, EMBED, IMAGE, ITALIC, LINK, MARK, MATH, STRIKE, TAG, WIKI};
-use haiku_testo::draw::{item, menu, nums, put_str, verb};
+use haiku_testo::draw::{cerca, item, menu, nums, put_str, verb};
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
 pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
@@ -352,7 +352,7 @@ impl Appunti {
         label(o, x + w - 40, y + 2, 28, (fs + 6) as u8, ACCENT, 2 | 4 | 1, "+");
         self.hits.push(([x + w - 44, y - 4, 40, fs * 2 + 4], Hit::NewNote));
         y += fs * 2 + 8;
-        if let Filter::Search(q) = &self.filter {
+        if let (Filter::Search(q), false) = (&self.filter, self.cerca) {
             let f = [x + 12, y, w - 24, fs * 2 + 4];
             rect(o, f, (fs + 2) as u8, FIELD);
             let shown = if q.is_empty() && !self.searching { "Scrivi per cercare" } else { q };
@@ -1093,7 +1093,12 @@ impl Appunti {
         }
         verb(o, 1, 0, 3, "Ctrl N", "Nuova nota");
         verb(o, 2, 0, 9, "Ctrl D", "Oggi");
-        verb(o, 3, 0, 2, "Ctrl K", "Cerca");
+        // La Cerca sta nel titolo (record 10, sempre dichiarato: è lui che fa annunciare `SYS_CERCA`).
+        let (q, n) = match &self.filter {
+            Filter::Search(q) => (q.clone(), if q.is_empty() { 0 } else { self.list().len() }),
+            _ => (String::new(), 0),
+        };
+        cerca(o, self.searching, &q, 0, n);
         o.push(4);
         put_str(o, &self.status());
     }

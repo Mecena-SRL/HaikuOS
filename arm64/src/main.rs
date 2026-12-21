@@ -32,6 +32,7 @@ mod phone_power;
 mod gic;
 mod mmu;
 mod smp;
+mod cpumk;
 mod timer;
 mod uart;
 mod user;
@@ -534,6 +535,7 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
         _ => puts("[ERRORE] CFI in EL0\n"),
     }
     puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    cpumk::init(cores);
     sched_bench(cores);
     use haiku_mk::chan::Chan;
     use mkdev::{dot_arg, DOT, FILL, POLL, TONE};

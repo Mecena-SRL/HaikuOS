@@ -273,6 +273,97 @@ fn main() {
         d.pointer(t.cx(), t.cy());
         snap(&mut d, &dir, "porta");
     }
+    if want("puntatore") {
+        // Famiglia 5 (design/banco/puntatore.html): le forme del puntatore sul testo, sui bordi, su un
+        // campo e su un collegamento; File che porta tre foto, il lazo, il rilascio; un foglio portato.
+        use haiku_desk::geom::Rect;
+        use haiku_desk::input::Event;
+        let (giu, su) = (Event::Button { left: true, right: false, middle: false }, Event::Button { left: false, right: false, middle: false });
+        let mut d = new(12);
+        let t = d.open(AppKind::Documents, None);
+        d.set_frame(t, Rect::new(120, 60, 720, 460));
+        type_in(&mut d, "Il puntatore dice cosa si può fare dove sta.");
+        let f = d.frame_of(t).unwrap();
+        for (n, x, y) in [("testo", f.x + 300, f.y + 150), ("bordo", f.r() - 1, f.y + 250), ("presa", f.r() - 6, f.b() - 6), ("testa", f.x + 200, f.y + 20)] {
+            d.pointer(x, y);
+            shot(&mut d, &dir, &format!("puntatore_{n}"));
+        }
+        // Un foglio portato sul bordo sinistro (Affianca) e sull'intestazione di un altro (fascicolo).
+        let e = d.open(AppKind::Editor, None);
+        d.set_frame(e, Rect::new(520, 300, 640, 360));
+        d.settle();
+        d.pointer(840, 320);
+        d.event(giu);
+        for x in (40..=840).rev().step_by(40) {
+            d.pointer(x, 330);
+        }
+        d.pointer(0, 330);
+        snap(&mut d, &dir, "puntatore_affianca");
+        d.pointer(400, 80);
+        snap(&mut d, &dir, "puntatore_fascicolo");
+        // Impostazioni: il campo di Cerca della barra laterale.
+        let mut d = new(12);
+        d.open(AppKind::Settings, None);
+        d.key(Key::Esc, Mods::NONE);
+        d.pointer(300, 148);
+        shot(&mut d, &dir, "puntatore_campo");
+        // Browser: un collegamento della pagina.
+        haiku_desk::apps::web::set_net(fake_net);
+        let mut d = new(12);
+        d.open(AppKind::Browser, None);
+        type_in(&mut d, "carta.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        d.pointer(240, 362);
+        shot(&mut d, &dir, "puntatore_link");
+        // File: tre foto prese e portate sulla cartella Viaggi, poi il rilascio e il lazo.
+        let mut d = new(12);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        for _ in 0..30 {
+            d.key(Key::Right, Mods::NONE);
+            if d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                break;
+            }
+        }
+        d.key(Key::Right, Mods { shift: true, ..Mods::NONE });
+        d.key(Key::Right, Mods { shift: true, ..Mods::NONE });
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+        d.pointer(x, y);
+        d.event(giu);
+        for k in 1..=18 {
+            d.pointer(x - k * 19, y + k / 3);
+        }
+        snap(&mut d, &dir, "puntatore_porta");
+        d.event(su);
+        snap(&mut d, &dir, "puntatore_rilascio");
+        d.key(Key::Esc, Mods::NONE);
+        d.pointer(x + 230, y + 410);
+        d.event(giu);
+        for k in 1..=8 {
+            d.pointer(x + 230 - k * 45, y + 410 - k * 30);
+        }
+        snap(&mut d, &dir, "puntatore_lazo");
+        d.event(su);
+        // Una tessera dell'Orizzonte portata più in là, e il mirino delle istantanee.
+        let mut d = new(12);
+        d.settle();
+        d.pointer(64, 772);
+        d.event(giu);
+        for x in (70..=150).step_by(10) {
+            d.pointer(x, 766);
+        }
+        snap(&mut d, &dir, "puntatore_orizzonte");
+        d.event(su);
+        d.start_capture(haiku_desk::desk::CapMode::Area, false);
+        d.pointer(640, 400);
+        shot(&mut d, &dir, "puntatore_istantanea");
+    }
     if want("cartellini") {
         // Timer di Orologio in corsa: i cartellini pendono dalla barra (docs/carta-e-luce.md §4).
         let mut d = new(12);
@@ -547,6 +638,36 @@ fn main() {
         d.key(Key::Down, Mods::NONE);
         d.invalidate();
         snap(&mut d, &dir, "regolazioni_5_tasti");
+    }
+    if want("player") {
+        // Famiglia 6 (design/banco/player.html): l'anteprima rapida di un video e di un brano (Spazio
+        // in File), Musica stretta con un video.
+        for (n, video) in [("video", true), ("brano", false)] {
+            let mut d = new(12);
+            let cartella = if video { d.fs.movies } else { d.fs.music };
+            let id = d.open(AppKind::Files, Some(cartella));
+            d.settle();
+            d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+            if video {
+                while !d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                    d.key(Key::Right, Mods::NONE);
+                }
+                d.key(Key::Char(' '), Mods::NONE);
+            } else {
+                // In Musica ci sono solo le cartelle degli album: il brano direttamente.
+                let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[0];
+                d.quick_look(Some(song));
+            }
+            d.tick(d.now + 3000);
+            shot(&mut d, &dir, &format!("player_anteprima_{n}"));
+        }
+        let mut d = new(12);
+        let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
+        let id = d.open(AppKind::Music, Some(vid));
+        d.set_frame(id, haiku_desk::geom::Rect::new(300, 80, 560, 600));
+        d.tick(d.now + 5000);
+        d.pointer(580, 300);
+        shot(&mut d, &dir, "player_stretto");
     }
     if want("stato") {
         // Isola dello stato: capsula ambra mentre si registra lo schermo, Silenzio, Spegni.
@@ -1713,7 +1834,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) });
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
             let mut d = new(10);
