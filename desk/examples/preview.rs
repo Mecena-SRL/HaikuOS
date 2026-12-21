@@ -826,6 +826,10 @@ fn main() {
         shot(&mut d, &dir, "officina");
         c.c.menu(31);
         shot(&mut d, &dir, "officina_risposta");
+        c.c.piece = Some(5);
+        c.c.move_piece(5, 4);
+        typed(c, Some(33), "da fare: numerazione per anno");
+        shot(&mut d, &dir, "officina_sposta");
     }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
