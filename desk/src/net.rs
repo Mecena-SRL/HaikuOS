@@ -87,3 +87,28 @@ pub fn collega(nome: &str, password: &str) -> Result<(), &'static str> {
     let f: CollegaFn = unsafe { core::mem::transmute::<*mut (), CollegaFn>(p) };
     f(nome, password)
 }
+
+/// HaikuNet (Server › Accesso remoto): abbinamento e NAS fidati, dal kernel (`x86/kernel/src/hnet.rs`).
+pub struct Hnet {
+    /// Il NAS che aspetta di essere abbinato: nome dichiarato e codice a 6 cifre.
+    pub pending: fn() -> Option<(String, u32)>,
+    /// Il codice coincide sui due schermi: abbina.
+    pub approve: fn(u32) -> bool,
+    /// Lascia perdere l'abbinamento in attesa.
+    pub reject: fn(),
+    /// I NAS abbinati.
+    pub peers: fn() -> Vec<String>,
+    /// Toglie un NAS abbinato.
+    pub remove: fn(&str) -> bool,
+}
+
+static HNET: AtomicPtr<Hnet> = AtomicPtr::new(null_mut());
+
+pub fn set_hnet(h: &'static Hnet) {
+    HNET.store(h as *const Hnet as *mut Hnet, Ordering::Relaxed);
+}
+
+pub fn hnet() -> Option<&'static Hnet> {
+    // SAFETY: il puntatore arriva solo da `set_hnet`, che vi mette un riferimento `'static`.
+    unsafe { HNET.load(Ordering::Relaxed).as_ref() }
+}

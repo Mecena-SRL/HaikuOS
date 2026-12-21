@@ -119,6 +119,14 @@ pub fn load() {
     let _ = reg.set_enabled(&acc, anna, "webdav", true);
     let _ = reg.set_enabled(&acc, anna, "sftp", true);
     let _ = reg.set_enabled(&acc, anna, "haikunet", true);
+    let _ = reg.set_enabled(&acc, anna, "firewall", true);
+    let _ = reg.set_enabled(&acc, anna, "vpn", true);
+    // Chiave del NAS fissa, così il client di prova (wg/examples/client.rs) conosce la pubblica.
+    let _ = kfs::write("/sistema/haikunet.key", &[5u8; 32]);
+    // Bruno ha password ma non può usare WebDAV e SFTP: prova di «chi può usare».
+    let _ = acc.add_user("bruno", "due", &[8; 16], false);
+    let _ = reg.set_only(&acc, anna, "webdav", alloc::vec![haiku_server::services::Who::User(anna)]);
+    let _ = reg.set_only(&acc, anna, "sftp", alloc::vec![haiku_server::services::Who::User(anna)]);
     // Un NAS già abbinato (chiave segreta [1; 32]); chi ha [3; 32] no.
     crate::hnet::trust_test("Prova", haiku_hnet::public_of(&[1u8; 32]));
     let text = alloc::format!("[condivisioni]\n{}[servizi]\n{}", shares.encode(), reg.encode());
@@ -146,6 +154,10 @@ fn close_all(n: &mut Nasd) {
 /// Un giro: da chiamare dopo `nic::poll_all()`.
 pub fn poll() {
     let Some(n) = st() else { return };
+    crate::hotspot::apply(n.reg.is_on("hotspot"), n.reg.is_on("dhcp"));
+    let open: Vec<(u8, u16)> = [(DAV, 6u8), (SFTP, 6), (HNET, 6), ("vpn", 17), ("dhcp", 17)].iter().filter(|(id, _)| n.reg.is_on(id)).map(|&(id, p)| (p, n.reg.port(id))).collect();
+    crate::vpns::poll(n.reg.is_on("vpn"), n.reg.port("vpn"));
+    nic::firewall(n.reg.is_on("firewall"), &open);
     let (dav, sftp, hnet) = (n.reg.is_on(DAV), n.reg.is_on(SFTP), n.reg.is_on(HNET));
     if !dav && !sftp && !hnet {
         if !n.listen.is_empty() || !n.conns.is_empty() {
@@ -221,7 +233,7 @@ pub fn poll() {
 
 /// Fa avanzare una connessione. Vero se è finita e va chiusa.
 fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
-    let Nasd { acc, shares, conns, .. } = n;
+    let Nasd { acc, shares, conns, reg, .. } = n;
     let conn = &mut conns[c];
     let (idx, h) = (conn.idx, conn.h);
     // Byte dal socket.
@@ -239,7 +251,7 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
             Proto::Net(hn) => hn.feed(&buf[..len]),
             Proto::Ssh { ssh, who } => {
                 let mut store = kfs::PoolStore;
-                let mut be = haiku_sshd::backend::GateBackend { acc, shares, store: &mut store, now: now as u32, who: *who };
+                let mut be = haiku_sshd::backend::GateBackend { acc, shares, store: &mut store, now: now as u32, who: *who, reg: Some(reg) };
                 ssh.feed(&buf[..len], &mut be);
                 *who = be.who;
             }
@@ -256,7 +268,7 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
                 match parser.next() {
                     Ok(Some(req)) => {
                         let mut store = kfs::PoolStore;
-                        let res = webdav::handle(acc, shares, &mut store, &req.request(), now as u32, true);
+                        let res = webdav::handle(acc, shares, &mut store, &req.request(), now as u32, true, Some(reg));
                         tls.send(&http::serialize(&res, req.method == "HEAD"));
                         tls.close();
                         *answered = true;

@@ -226,6 +226,25 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
     }
 }
 
+/// Le app che sanno aprire il file (Apri con): prima quella del sistema, poi Testo per ogni testo,
+/// Anteprima per testi e immagini, Foto per le immagini.
+pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
+    let mut v = alloc::vec![app_for_file(k, name)];
+    let text = matches!(k, Kind::Text(_) | Kind::Code(_));
+    let img = matches!(k, Kind::Image { .. });
+    for (a, si) in [(AppKind::Editor, text), (AppKind::Preview, text || img), (AppKind::Photos, img)] {
+        if si && !v.contains(&a) {
+            v.push(a);
+        }
+    }
+    v
+}
+
+/// Estensione del nome in minuscolo, senza il punto («» se non c'è): la chiave delle app predefinite.
+pub fn estensione(name: &str) -> String {
+    name.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
+}
+
 pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
     match k {
         Kind::Folder => AppIcon::Folder,
@@ -287,6 +306,11 @@ pub enum Req {
     /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
+    /// Il menu che l'app apre riguarda questo file: la sua voce «Apri con ›» (`desk::APRI_CON`)
+    /// mostra accanto le app che sanno aprirlo.
+    ApriCon(Id),
+    /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
+    Predefinita(String, Option<AppKind>),
 }
 
 /// Cache delle miniature (foto, fotogrammi video, copertine) per (file, larghezza, altezza).
@@ -428,6 +452,8 @@ pub struct Ctx<'a> {
     pub icons: &'a mut Icons,
     pub thumbs: &'a mut Thumbs,
     pub reqs: &'a mut Vec<Req>,
+    /// App predefinite scelte dalla persona: estensione e app (Impostazioni › App predefinite).
+    pub predefinite: &'a [(String, AppKind)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
     /// Avvisi nell'elenco.

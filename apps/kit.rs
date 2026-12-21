@@ -175,6 +175,11 @@ impl Cmds<'_> {
             self.put(&v.to_le_bytes());
         }
     }
+    /// Segno del sistema `seg` (tabella `iso::SEGNI`: 16 stella, 26 avvia, 28 cestino…) di lato `size`.
+    pub fn sym(&mut self, x: u16, y: u16, size: u8, seg: u8, c: u8) {
+        let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
+        self.put(&[7, x[0], x[1], y[0], y[1], size, seg, c]);
+    }
     pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[4, x[0], x[1], y[0], y[1], r, c]);
@@ -202,12 +207,12 @@ impl Cmds<'_> {
         self.put(&[label.len() as u8]);
         self.put(label);
     }
-    pub fn sep(&mut self) {
-        self.put(&[3]);
-    }
-    /// L'app vuole le misure della scrivania (`KEY_SYS`: area, carattere, rotella).
+    /// Chiede le misure dell'area (tasti `K_SYS | w << 12 | h` a ogni cambio).
     pub fn sys(&mut self) {
         self.put(&[6]);
+    }
+    pub fn sep(&mut self) {
+        self.put(&[3]);
     }
     pub fn status(&mut self, s: &[u8]) {
         self.put(&[4, s.len() as u8]);

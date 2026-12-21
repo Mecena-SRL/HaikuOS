@@ -92,6 +92,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
     if let Some(f) = fo {

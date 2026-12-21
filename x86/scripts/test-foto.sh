@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Foto isolata: chiede «Immagini», poi galleria per mese (build/foto-1.png) e visore (build/foto-2.png), ritocchi (build/foto-3.png), Nascoste (build/foto-4.png).
+# Foto isolata (per la prova collegare in desk.rs `AppKind::Photos if apps::iso::ready() => Iso::new(10)` prima di `AppKind::Photos => {`): chiede «Immagini», poi galleria per mese (build/foto-1.png) e visore (build/foto-2.png), ritocchi (build/foto-3.png), Nascoste (build/foto-4.png), Video (5), ricerca (6), preferito e Proprietà (7), Cestino (8), Ricordi (9), presentazione (10), Album (11, 12).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 rm -f build/foto-qmp.sock build/foto.log
@@ -24,7 +24,16 @@ keys("right"); [keys("down") for _ in range(4)]; time.sleep(1); shot(1)
 keys("ret"); time.sleep(2); shot(2)
 keys("e"); keys("right"); keys("right"); keys("down"); keys("down"); keys("down"); keys("down"); keys("right"); time.sleep(2); shot(3)
 keys("esc"); keys("h"); keys("esc"); keys("tab"); keys("tab"); keys("tab"); time.sleep(3); shot(4)
+keys("tab"); keys("tab"); time.sleep(2); shot(5)
+[keys(c) for c in "dolo"]; time.sleep(2); shot(6)
+keys("esc"); keys("esc"); keys("tab"); keys("tab"); keys("tab"); keys("tab"); keys("tab"); keys("tab"); keys("tab"); keys("tab"); keys("tab")
+keys("ret"); keys("f"); keys("i"); time.sleep(2); shot(7)
+keys("delete"); time.sleep(2); shot(8)
+keys("esc"); keys("esc"); [keys("tab") for _ in range(8)]; time.sleep(2); shot(9)
+keys("ret"); keys("p"); time.sleep(4); shot(10)
+keys("esc"); keys("esc"); keys("alt", "2"); time.sleep(2); shot(11)
+keys("ret"); time.sleep(2); shot(12)
 P
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
-for n in 0 1 2 3 4; do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/foto-$n.ppm build/foto-$n.png; done
+for n in $(seq 0 12); do python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/foto-$n.ppm build/foto-$n.png; done
 grep -E "PANIC|guasto" build/foto.log

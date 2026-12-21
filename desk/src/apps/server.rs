@@ -48,6 +48,10 @@ const PORT_SET: u16 = 41;
 const PORT_DEF: u16 = 42;
 const WARN: u16 = 43;
 const BACK: u16 = 44;
+const HN_OK: u16 = 45;
+const HN_NO: u16 = 46;
+const ONLY: u16 = 1200; // 1200..=1299: utente da aggiungere o togliere da «chi può usare»
+const HN_RM: u16 = 1100; // 1100..=1119: NAS abbinato da togliere
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..=999
 const PICK: u16 = 1000; // 1000..=1099: il servizio di cui si vede la scheda
@@ -305,6 +309,30 @@ impl Server {
         self.focus = None;
     }
 
+    /// Utenti, poi gruppi: chi si può scegliere in «chi può usare».
+    fn who_list(&self) -> Vec<(String, Who)> {
+        let u = self.acc.users().iter().map(|u| (u.name.clone(), Who::User(u.uid)));
+        let g = self.acc.groups().iter().map(|g| (format!("{} ({})", g.name, tr("gruppo")), Who::Group(g.gid)));
+        u.chain(g).collect()
+    }
+
+    /// Aggiunge o toglie un utente o gruppo da «chi può usare» il servizio della scheda (vuoto = tutti).
+    fn toggle_only(&mut self, k: usize) {
+        let Some(i) = self.svc else { return };
+        let Some(w) = self.who_list().get(k).map(|x| x.1) else { return };
+        let id = services::CATALOG[i].id;
+        let mut only = self.reg.only(id).to_vec();
+        match only.iter().position(|x| *x == w) {
+            Some(j) => {
+                only.remove(j);
+            }
+            None => only.push(w),
+        }
+        if self.reg.set_only(&self.acc, self.actor, id, only).is_err() {
+            self.note = "Serve un amministratore".into();
+        }
+    }
+
     /// Cambia la porta del servizio di cui si vede la scheda.
     pub fn set_port(&mut self) {
         let Some(s) = self.svc.and_then(|i| services::CATALOG.get(i)) else { return };
@@ -407,7 +435,26 @@ impl Server {
             s @ 100..=199 => self.toggle_service((s - SVC) as usize),
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
             s @ 1000..=1099 => self.pick_service((s - PICK) as usize),
+            o @ 1200..=1299 => self.toggle_only((o - ONLY) as usize),
             BACK => self.back(),
+            HN_OK => {
+                if let Some(n) = net::hnet() {
+                    let ok = (n.pending)().is_some_and(|(_, c)| (n.approve)(c));
+                    self.note = if ok { "NAS abbinato".into() } else { "Non riuscito".into() };
+                }
+            }
+            HN_NO => {
+                if let Some(n) = net::hnet() {
+                    (n.reject)();
+                }
+            }
+            r @ 1100..=1119 => {
+                if let Some(n) = net::hnet() {
+                    if let Some(name) = (n.peers)().get((r - HN_RM) as usize) {
+                        self.note = if (n.remove)(name) { "NAS tolto dall'elenco".into() } else { "Non riuscito".into() };
+                    }
+                }
+            }
             PORT_SET => self.set_port(),
             PORT_DEF => self.default_port(),
             WARN => {
@@ -439,9 +486,14 @@ impl Server {
     }
 }
 
-/// I servizi che il kernel segue davvero (`nasd`: accensione e porta). Gli altri «pronti» (firewall,
-/// DHCP, hotspot, VPN) hanno il codice, ma l'interruttore non li accende ancora: la scheda lo dice.
+/// I servizi che il kernel segue davvero (`nasd`: accensione e porta; hotspot e DHCP solo accensione).
+/// Tutti i «pronti» sono collegati.
 fn live(id: &str) -> bool {
+    matches!(id, "sftp" | "webdav" | "haikunet" | "hotspot" | "dhcp" | "firewall" | "vpn")
+}
+
+/// I servizi che dopo l'accesso controllano «chi può usare» (WebDAV e SFTP).
+fn enforced(id: &str) -> bool {
     matches!(id, "sftp" | "webdav")
 }
 
@@ -866,10 +918,21 @@ impl Server {
         let about = wrap(p, area.w - 28, th.fs_small, tr(s.about));
         let port = self.reg.port(s.id);
         let mut h = 14 + th.fs * 5 / 4 + 6 + lh * about.len() as i32 + 12;
+        let hn = if s.id == "haikunet" { net::hnet() } else { None };
+        let (pend, peers) = hn.map(|n| ((n.pending)(), (n.peers)())).unwrap_or((None, Vec::new()));
         if !s.ready || !live(s.id) {
             h += lh * 2 + 8;
         } else if s.port != 0 {
             h += th.fs_small + 8 + 34 + if two && port != s.port { 36 } else { 0 } + 8;
+        }
+        let vpn_msg = if s.id == "vpn" { wrap(p, area.w - 28, th.fs_small, tr("Entrano i dispositivi abbinati con il codice (NAS abbinati, nella scheda HaikuNet). Ognuno ha il suo indirizzo nel tunnel: 10.9.0.2, 10.9.0.3… nell'ordine dell'elenco. Il tunnel arriva solo ai servizi del NAS, non alla rete di casa.")) } else { Vec::new() };
+        h += if vpn_msg.is_empty() { 0 } else { lh * vpn_msg.len() as i32 + 8 };
+        let users = self.who_list();
+        if enforced(s.id) {
+            h += th.fs_small + 8 + lh + 6 + 30 * users.len() as i32 + 8;
+        }
+        if hn.is_some() && s.ready && live(s.id) {
+            h += th.fs_small + 8 + if pend.is_some() { lh * 3 + 42 } else { lh * 2 + 8 } + peers.len().min(8) as i32 * 32 + 8;
         }
         let g = Rect::new(area.x, y, area.w, h);
         ui::group(p, g, &th);
@@ -900,6 +963,56 @@ impl Server {
                 let lab = format!("{} ({})", tr("Predefinita"), s.port);
                 let (bx, by) = if two { (g.x + 14, yy + 38) } else { (fr.r() + 8 + 96 + 8, yy + 1) };
                 button(p, &th, &mut self.hits, Rect::new(bx, by, 140, 28), &lab, false, PORT_DEF);
+            }
+        }
+        for l in &vpn_msg {
+            p.text_raw(g.x + 14, yy, th.fs_small, l, th.text2, Face::Ui, Weight::Regular);
+            yy += lh;
+        }
+        if !vpn_msg.is_empty() {
+            yy += 8;
+        }
+        if enforced(s.id) {
+            p.text_m(g.x + 14, yy, th.fs_small, "CHI PUÒ USARLO", th.text2);
+            yy += th.fs_small + 8;
+            p.text_fit(g.x + 14, yy, th.fs_small, tr("Nessuno scelto: lo possono usare tutti."), th.text2, g.w - 28, Weight::Regular);
+            yy += lh + 6;
+            let only = self.reg.only(s.id).to_vec();
+            for (k, (un, w)) in users.iter().enumerate() {
+                let rr = Rect::new(g.x, yy, g.w, 30);
+                p.text_fit(rr.x + 14, rr.cy() - th.fs * 5 / 8, th.fs, un, th.text, rr.w - 80, Weight::Regular);
+                let tg = Rect::new(rr.r() - 52, rr.y + 2, 38, 26);
+                ui::toggle(p, tg, only.contains(w), &th);
+                self.hits.area(tg, ONLY + k as u16);
+                yy += 30;
+            }
+            yy += 8;
+        }
+        if let Some(n) = hn {
+            p.text_m(g.x + 14, yy, th.fs_small, "ABBINAMENTO", th.text2);
+            yy += th.fs_small + 8;
+            if let Some((name, code)) = pend {
+                let msg = format!("«{}» {} {:06}. {}", name, tr("chiede di abbinarsi. Codice:"), code, tr("Se è lo stesso sullo schermo dell'altro NAS, abbina."));
+                for l in wrap(p, g.w - 28, th.fs_small, &msg) {
+                    p.text_raw(g.x + 14, yy, th.fs_small, &l, th.text, Face::Ui, Weight::Medium);
+                    yy += lh;
+                }
+                yy += 6;
+                button(p, &th, &mut self.hits, Rect::new(g.x + 14, yy, 110, 30), tr("Abbina"), true, HN_OK);
+                button(p, &th, &mut self.hits, Rect::new(g.x + 14 + 118, yy, 110, 30), tr("Rifiuta"), false, HN_NO);
+                yy += 36;
+            } else {
+                let msg = wrap(p, g.w - 28, th.fs_small, tr("Quando un altro NAS HaikuOS si collega qui, compare con un codice da confrontare."));
+                for l in &msg {
+                    p.text_raw(g.x + 14, yy, th.fs_small, l, th.text2, Face::Ui, Weight::Regular);
+                    yy += lh;
+                }
+                yy += 8;
+            }
+            for (i, name) in peers.iter().take(8).enumerate() {
+                p.text_fit(g.x + 14, yy + 6, th.fs, name, th.text, g.w - 28 - 110, Weight::Regular);
+                button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - 100, yy, 100, 28), tr("Rimuovi"), false, HN_RM + i as u16);
+                yy += 32;
             }
         }
         g.b() + 12

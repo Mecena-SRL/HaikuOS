@@ -236,6 +236,50 @@ fn main() {
         d.pointer(f.x + f.w / 2, f.y + 12);
         shot(&mut d, &dir, "protetta_testa");
     }
+    if want("apricon") {
+        // Apri con ›: icona della scrivania, lista accanto con le app, «Usa sempre», File, Impostazioni.
+        let mut d = new(12);
+        d.settle();
+        let jpg = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+        let r = d.desk_icon_rect(jpg).unwrap();
+        let riga = |v: Vec<(haiku_desk::geom::Rect, String)>, t: &str| v.into_iter().find(|m| m.1.ends_with(t)).map(|m| m.0);
+        d.right(r.cx(), r.cy());
+        snap(&mut d, &dir, "apricon_icona");
+        if let Some(ac) = riga(d.menu_view(), "Apri con") {
+            d.pointer(ac.cx(), ac.cy());
+        }
+        if let Some(f) = riga(d.accanto_view(), "Foto") {
+            d.pointer(f.x + 60, f.cy());
+        }
+        snap(&mut d, &dir, "apricon_lista");
+        if let Some(s) = riga(d.accanto_view(), ".jpg") {
+            d.click(s.cx(), s.cy());
+        }
+        snap(&mut d, &dir, "apricon_sempre");
+        if let Some(f) = riga(d.accanto_view(), "Foto") {
+            d.click(f.x + 60, f.cy());
+        }
+        shot(&mut d, &dir, "apricon_foto");
+        let id = d.open(AppKind::Files, Some(d.fs.desktop));
+        d.settle();
+        let txt = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+        if let Some(c) = unsafe { &mut *f }.cell(txt) {
+            d.right(c.cx(), c.cy());
+            if let Some(ac) = riga(d.menu_view(), "Apri con") {
+                d.pointer(ac.cx(), ac.cy());
+            }
+            if let Some(a) = riga(d.accanto_view(), "Anteprima") {
+                d.pointer(a.x + 60, a.cy());
+            }
+        }
+        snap(&mut d, &dir, "apricon_file");
+        d.key(Key::Esc, Mods::default());
+        d.open(AppKind::Settings, None);
+        d.menu_action(1000 + haiku_desk::apps::settings::pane_names().position(|n| n == "App predefinite").unwrap() as u16);
+        shot(&mut d, &dir, "apricon_impostazioni");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
@@ -1256,6 +1300,25 @@ fn main() {
             d.key(Key::End, Mods::NONE);
             snap(&mut d, &dir, &format!("desk_{n}_fondo"));
         }
+    }
+    // HaikuNet: un NAS in attesa di abbinamento e uno già abbinato (kernel finto).
+    if want("server_haikunet") {
+        use haiku_desk::net::{set_hnet, Hnet};
+        fn pending() -> Option<(String, u32)> { Some(("Cantina".into(), 48_213)) }
+        fn approve(_: u32) -> bool { true }
+        fn reject() {}
+        fn peers() -> Vec<String> { vec!["Studio".into(), "Casa al mare".into()] }
+        fn remove(_: &str) -> bool { true }
+        static H: Hnet = Hnet { pending, approve, reject, peers, remove };
+        set_hnet(&H);
+        let mut d = new(10);
+        let id = d.open(AppKind::Server, None);
+        let a = d.app_of(id).unwrap();
+        let sv = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::server::Server) };
+        let adm = sv.actor;
+        let _ = sv.reg.set_enabled(&sv.acc, adm, "haikunet", true);
+        sv.pick("haikunet");
+        shot(&mut d, &dir, "desk_server_haikunet");
     }
     for (n, pane, acc) in [("server_panoramica", 0usize, false), ("server_rete", 3usize, false), ("server_utenti", 8, true), ("server_condivisioni", 1, false)] {
         if want(n) {

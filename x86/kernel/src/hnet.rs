@@ -58,6 +58,13 @@ pub fn my_key() -> Option<[u8; 32]> {
     st().map(|s| public_of(&s.secret))
 }
 
+/// Chiave segreta del NAS e chiavi dei dispositivi abbinati: il VPN le usa come chiavi WireGuard
+/// (stessa curva X25519), così un dispositivo abbinato con il codice può anche entrare nel tunnel.
+pub fn vpn_keys() -> Option<([u8; 32], Vec<[u8; 32]>)> {
+    let s = st()?;
+    Some((s.secret, s.peers.list().iter().map(|p| p.key).collect()))
+}
+
 /// L'abbinamento in attesa: nome dichiarato e codice da confrontare.
 pub fn pending() -> Option<(String, u32)> {
     st()?.pending.as_ref().map(|p| (p.name.clone(), p.code))
@@ -72,6 +79,27 @@ pub fn approve(code: u32) -> bool {
     }
     kfs::write(PEERS, s.peers.encode().as_bytes())
 }
+
+/// Lascia perdere l'abbinamento in attesa.
+pub fn reject() {
+    if let Some(s) = st() {
+        s.pending = None;
+    }
+}
+
+/// I NAS abbinati (nomi).
+pub fn peers() -> Vec<String> {
+    st().map(|s| s.peers.list().iter().map(|p| p.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Toglie un NAS abbinato: da quel momento la sua chiave non entra più.
+pub fn remove(name: &str) -> bool {
+    let Some(s) = st() else { return false };
+    s.peers.remove(name) && kfs::write(PEERS, s.peers.encode().as_bytes())
+}
+
+/// Il collegamento con l'app Server (`haiku_desk::net::set_hnet`).
+pub static HOOKS: haiku_desk::net::Hnet = haiku_desk::net::Hnet { pending, approve, reject, peers, remove };
 
 /// Prova in QEMU: abbina subito una chiave nota.
 #[cfg(feature = "nas-test")]
