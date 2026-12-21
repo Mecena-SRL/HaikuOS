@@ -63,17 +63,37 @@ pub fn toolbar(s: Screen) -> Rect {
     Rect::new(0, 0, s.w, metrics(s).tool_h)
 }
 
+/// Etichette brevi nella barra: schermo compatto, o quelle lunghe non ci stanno.
+pub fn short_labels(s: Screen) -> bool {
+    let m = metrics(s);
+    m.compact || tool_span(s, false) > s.w
+}
+
+/// Larghezza occupata dalla barra con etichette lunghe o brevi.
+fn tool_span(s: Screen, short: bool) -> i32 {
+    let m = metrics(s);
+    let gap = (m.pad / 2).max(3);
+    let start = if m.compact { gap } else { m.side_w + m.pad };
+    start + Tool::ALL.iter().map(|t| tool_w(&m, t, short) + gap).sum::<i32>() + gap
+}
+
+fn tool_w(m: &Metrics, t: &Tool, short: bool) -> i32 {
+    let chars = t.label(short).chars().count() as i32 + if *t == Tool::Apply { 4 } else { 0 };
+    chars * m.font * 11 / 20 + 2 * m.pad
+}
+
 /// Pulsanti della barra: azioni a sinistra, Annulla e Applica a destra.
 pub fn tools(s: Screen) -> Vec<(Rect, Tool)> {
     let m = metrics(s);
+    let short = short_labels(s);
     let h = m.tool_h - 2 * (m.pad / 2).max(3);
     let y = (m.tool_h - h) / 2;
     let gap = (m.pad / 2).max(3);
     let (left, right): (Vec<Tool>, Vec<Tool>) = Tool::ALL.iter().partition(|t| !matches!(t, Tool::Undo | Tool::Apply));
-    let width = |t: &Tool| {
-        let chars = t.label(m.compact).chars().count() as i32 + if *t == Tool::Apply { 4 } else { 0 };
-        chars * m.font * 11 / 20 + 2 * m.pad
-    };
+    // Se nemmeno le etichette brevi ci stanno, i pulsanti si stringono in proporzione.
+    let span = tool_span(s, short);
+    let width = |t: &Tool| if span > s.w { tool_w(&m, t, short) * s.w / span } else { tool_w(&m, t, short) };
+    let gap = if span > s.w { (gap * s.w / span).max(1) } else { gap };
     let mut out = Vec::new();
     let mut x = if m.compact { gap } else { m.side_w + m.pad };
     for t in left {
@@ -186,7 +206,7 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
     match &app.dialog {
         Dialog::New { .. } | Dialog::Format { .. } => 5,
         Dialog::Resize { .. } => 2,
-        Dialog::ConfirmInit => 2,
+        Dialog::ConfirmInit | Dialog::ConfirmAdd(..) | Dialog::ConfirmRemove(_) => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) => text_rows(l.len()),
         Dialog::None => 0,
@@ -257,16 +277,16 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
         }
         if metrics(s).compact {
             let (l, _, r) = strip(s);
-            let n = app.disks.len().max(1);
-            v.push((l, Action::SelectDisk((app.disk + n - 1) % n)));
-            v.push((r, Action::SelectDisk((app.disk + 1) % n)));
+            let n = app.views().max(1);
+            let cur = app.view_index();
+            v.push((l, Action::SelectDisk((cur + n - 1) % n)));
+            v.push((r, Action::SelectDisk((cur + 1) % n)));
         } else {
-            for (i, r) in disk_rows(s, app.disks.len()).into_iter().enumerate() {
+            for (i, r) in disk_rows(s, app.views()).into_iter().enumerate() {
                 v.push((r, Action::SelectDisk(i)));
             }
         }
-        let rows = app.rows();
-        for (i, r) in table_rows(s, rows.len()).into_iter().enumerate() {
+        for (i, r) in table_rows(s, app.row_count()).into_iter().enumerate() {
             v.push((r, Action::SelectRow(i)));
         }
         // La mappa: clic su un segmento = selezione della riga.
@@ -318,6 +338,20 @@ pub fn hit(app: &App, s: Screen, x: i32, y: i32) -> Option<Action> {
 
 /// Segmenti della mappa (uno per riga), larghi in proporzione con un minimo visibile.
 pub fn map_segments(app: &App, s: Screen) -> Vec<Rect> {
+    if app.pool_view {
+        // Un segmento per disco del pool, largo in proporzione alla sua taglia.
+        let Some(p) = &app.pool else { return Vec::new() };
+        let mp = map(s);
+        let total: u64 = p.devices.iter().filter(|d| !d.removed).map(|d| d.total).sum::<u64>().max(1);
+        let mut x = mp.x + 1;
+        let mut out = Vec::new();
+        for d in &p.devices {
+            let w = if d.removed { 0 } else { ((mp.w - 2) as u64 * d.total / total) as i32 };
+            out.push(Rect::new(x, mp.y + 1, w, mp.h - 2));
+            x += w;
+        }
+        return out;
+    }
     let Some(d) = app.cur() else { return Vec::new() };
     let pv = d.preview();
     let rows = crate::app::rows(&pv);

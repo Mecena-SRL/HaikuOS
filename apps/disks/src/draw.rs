@@ -121,8 +121,9 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         text_in(c, Rect::new(0, tb.y, m.side_w, tb.h), m.pad, m.big, "Dischi", Tok::T2);
     }
     let pending = app.cur().map(|d| d.ops.len()).unwrap_or(0);
+    let short = layout::short_labels(s);
     for (r, t) in layout::tools(s) {
-        let label = if t == Tool::Apply && pending > 0 { format!("{} ({})", t.label(m.compact), pending) } else { t.label(m.compact).to_string() };
+        let label = if t == Tool::Apply && pending > 0 { format!("{} ({})", t.label(short), pending) } else { t.label(short).to_string() };
         let (fill, fg) = match t {
             Tool::Apply if pending > 0 => (Tok::A(10), INK),
             Tool::Init => (BG, Tok::A(11)),
@@ -140,26 +141,53 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         if let Some(d) = app.cur() {
             let t = format!("{} · {} · {}", d.info.model, human(d.bytes()), d.info.bus.name());
             centered(c, mid, m.font, &t, BAR_INK);
+        } else if let (true, Some(p)) = (app.pool_view, &app.pool) {
+            let t = format!("Pool di sistema · {} · {} dischi", human(p.total), p.active());
+            centered(c, mid, m.font, &t, BAR_INK);
         }
     } else {
         let sb = layout::sidebar(s);
         c.fill(sb, BAR);
-        let rows = layout::disk_rows(s, app.disks.len());
+        let rows = layout::disk_rows(s, app.views());
         text(c, m.pad, sb.y + m.pad / 2, m.small, "DISPOSITIVI", sb.w, MUTED);
+        if let (Some(r), Some(p)) = (rows.get(app.disks.len()), &app.pool) {
+            // Il pool di sistema, come i "contenitori" di Utility Disco.
+            if app.pool_view {
+                c.rect_rounded(*r, 6, MUTED);
+            }
+            let ic = Rect::new(r.x + m.pad / 2, r.y + (r.h - m.big) / 2, m.big, m.big);
+            c.icon_vec(ic, &[(2, 2, 12, 3), (2, 6, 12, 3), (2, 10, 12, 3)], Tok::A(9));
+            let tx = ic.x + ic.w + m.pad / 2;
+            text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, "Pool di sistema", r.x + r.w - tx - 4, BAR_INK);
+            let sub = format!("{} · {} {} · Kintsugi", human(p.total), p.active(), if p.active() == 1 { "disco" } else { "dischi" });
+            text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, BAR_INK);
+        }
         for (i, (r, d)) in rows.iter().zip(&app.disks).enumerate() {
-            if i == app.disk {
+            if i == app.disk && !app.pool_view {
                 c.rect_rounded(*r, 6, MUTED);
             }
             let ic = Rect::new(r.x + m.pad / 2, r.y + (r.h - m.big) / 2, m.big, m.big);
             disk_icon(c, ic, d.rotational(), d.info.bus.external());
             let tx = ic.x + ic.w + m.pad / 2;
             text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, &d.info.model, r.x + r.w - tx - 4, BAR_INK);
-            let sub = format!("{} · {}{}", human(d.bytes()), d.info.bus.name(), if d.ops.is_empty() { String::new() } else { format!(" · {} in coda", d.ops.len()) });
+            let sub = format!(
+                "{} · {}{}{}",
+                human(d.bytes()),
+                d.info.bus.name(),
+                if d.info.boot { " · avvio" } else { "" },
+                if d.ops.is_empty() { String::new() } else { format!(" · {} in coda", d.ops.len()) }
+            );
             text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, BAR_INK);
         }
     }
+    if app.pool_view {
+        draw_pool(c, app, s);
+        status_and_dialog(c, app, s, None);
+        return;
+    }
     let Some(d) = app.cur() else {
         centered(c, layout::main_area(s), m.big, "Nessun disco", INK);
+        status_and_dialog(c, app, s, None);
         return;
     };
     let pv = d.preview();
@@ -168,6 +196,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         let h = layout::header(s);
         text(c, h.x, h.y + m.pad / 2, m.big, &d.info.model, h.w, INK);
         let table = match (&d.view.table, d.health) {
+            (_, _) if d.info.boot => "disco di avvio del sistema: in sola lettura".to_string(),
             (None, _) if d.view.busy => "in uso per intero dal pool di sistema".to_string(),
             (None, _) => "nessuna tabella delle partizioni".to_string(),
             (Some(_), Some(hh)) if hh.ok() => "GPT integra".to_string(),
@@ -183,7 +212,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
     c.fill(mp, BG);
     let rows = crate::app::rows(&pv);
     if rows.is_empty() {
-        let t = if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
+        let t = if d.info.boot { "Disco di avvio di HaikuOS" } else if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
         if pv.busy {
             c.fill(mp, Tok::A(9));
         }
@@ -306,13 +335,19 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             y += m.small + 6;
         }
     }
-    // Stato.
+    status_and_dialog(c, app, s, Some(&pv));
+}
+
+/// Barra di stato e, se aperta, la finestra di dialogo.
+fn status_and_dialog<C: Canvas>(c: &mut C, app: &App, s: Screen, pv: Option<&View>) {
+    let m = layout::metrics(s);
     let st = layout::status(s);
     c.fill(st, BAR);
     let (msg, err) = app.status.clone().unwrap_or_else(|| {
-        let r = app.selected().map(|r| row_info(&pv, &r));
+        let r = pv.and_then(|pv| app.selected().map(|r| row_info(pv, &r)));
         let t = match r {
             Some((n, f, b, _, _)) if m.compact => format!("{n} · {} · {}", f.map(|f| f.name()).unwrap_or("libero"), human(b)),
+            _ if app.pool_view => "Pool di sistema: «Elimina» toglie un disco, «Primo soccorso» verifica".to_string(),
             _ => "Seleziona un disco e una partizione".to_string(),
         };
         (t, false)
@@ -320,6 +355,101 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
     text_in(c, st, st.x + m.pad, m.small, &msg, if err { Tok::A(11) } else { BAR_INK });
     if app.dialog != Dialog::None {
         dialog(c, app, s);
+    }
+}
+
+/// Vista del pool di sistema: dischi che lo compongono, spazio, dataset.
+fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
+    let m = layout::metrics(s);
+    let Some(p) = &app.pool else {
+        centered(c, layout::main_area(s), m.big, "Nessun pool di sistema", INK);
+        return;
+    };
+    let used = p.total.saturating_sub(p.free);
+    if !m.compact {
+        let h = layout::header(s);
+        text(c, h.x, h.y + m.pad / 2, m.big, "Pool di sistema Kintsugi", h.w, INK);
+        let line = format!(
+            "{} · {} liberi · {} {} · dataset: {}",
+            human(p.total),
+            human(p.free),
+            p.active(),
+            if p.active() == 1 { "disco" } else { "dischi" },
+            p.datasets.join(", ")
+        );
+        text(c, h.x, h.y + m.pad / 2 + m.big + m.pad / 2, m.font, &line, h.w, INK);
+    }
+    let mp = layout::map(s);
+    c.fill(mp, BG);
+    for (i, (seg, d)) in layout::map_segments(app, s).into_iter().zip(&p.devices).enumerate() {
+        if seg.w <= 0 {
+            continue;
+        }
+        c.fill(seg, Tok::A(9));
+        let u = d.total.saturating_sub(d.free);
+        let w = (seg.w as u64 * u / d.total.max(1)) as i32;
+        c.fill(Rect::new(seg.x, seg.y + seg.h * 3 / 4, w.max(1), seg.h / 4), INK);
+        c.fill(Rect::new(seg.x + seg.w - 1, seg.y, 1, seg.h), INK);
+        if i == app.row {
+            frame(c, seg, Tok::T2, if m.compact { 2 } else { 4 });
+        }
+        if seg.w > m.font * 4 {
+            let size = if m.compact { m.small } else { m.font };
+            text(c, seg.x + 6, seg.y + 4, size, &d.name, seg.w - 10, INK);
+            if !m.compact {
+                text(c, seg.x + 6, seg.y + 8 + size, m.small, &human(d.total), seg.w - 10, INK);
+            }
+        }
+    }
+    let t = layout::table(s);
+    let cols = layout::columns(s);
+    let titles = ["Disco", "Classe", "Taglia", "Libero", "Stato"];
+    for (k, (_, x, w)) in cols.iter().enumerate() {
+        text(c, t.x + x, t.y + (m.cols_h - m.small) / 2, m.small, titles[k], *w, MUTED);
+    }
+    for (i, rr) in layout::table_rows(s, p.devices.len()).into_iter().enumerate() {
+        let d = &p.devices[i];
+        if i == app.row {
+            c.rect_rounded(rr, 4, SEL);
+        } else {
+            c.fill(Rect::new(rr.x, rr.y + rr.h - 1, rr.w, 1), MUTED);
+        }
+        let sw = (m.row_h / 2).max(8);
+        c.rect_rounded(Rect::new(rr.x + 6, rr.y + (rr.h - sw) / 2, sw, sw), 3, if d.removed { BG } else { Tok::A(9) });
+        let vals = [
+            d.name.clone(),
+            String::from(if d.fast { "SSD" } else { "HDD" }),
+            human(d.total),
+            if d.removed { "—".into() } else { human(d.free) },
+            String::from(if d.removed { "tolto" } else { "attivo" }),
+        ];
+        let fg = if i == app.row { SEL_INK } else { INK };
+        for (k, (_, x, w)) in cols.iter().enumerate() {
+            text_in(c, Rect::new(rr.x + x, rr.y, *w - 6, rr.h), rr.x + x, m.font, &vals[k], fg);
+        }
+    }
+    if !m.compact {
+        let dt = layout::details(s);
+        c.fill(Rect::new(dt.x, dt.y, dt.w, 2), MUTED);
+        let x = dt.x + m.pad;
+        let mut y = dt.y + m.pad / 2;
+        text(c, x, y, m.big, "Spazio del pool", dt.w - 2 * m.pad, INK);
+        y += m.big + m.pad / 2;
+        let bar = Rect::new(x, y, dt.w / 2 - 2 * m.pad, m.small);
+        c.rect_rounded(bar, 4, MUTED);
+        let w = (bar.w as u64 * used / p.total.max(1)) as i32;
+        c.rect_rounded(Rect::new(bar.x, bar.y, w.max(4), bar.h), 4, Tok::A(9));
+        y += m.small + m.pad / 2;
+        let lines = [
+            format!("Occupato {} su {} ({}%)", human(used), human(p.total), used * 100 / p.total.max(1)),
+            "Aggiungere spazio: in un disco, crea una partizione con formato «Nessuno» e usa «Aggiungi al pool».".to_string(),
+            "Togliere un disco: selezionalo qui e usa «Elimina»; i dati passano sugli altri dischi.".to_string(),
+            format!("Transazione {} · verifica e TRIM con «Primo soccorso»", p.txg),
+        ];
+        for l in lines {
+            text(c, x, y, m.small, &l, dt.w - 2 * m.pad, INK);
+            y += m.small + 6;
+        }
     }
 }
 
@@ -421,6 +551,18 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.body.y, m.font, "Il disco riceverà una tabella GPT vuota.", dl.body.w, INK);
             text(c, dl.body.x, dl.body.y + m.font + m.pad, m.font, "Tutte le partizioni andranno perse.", dl.body.w, Tok::A(11));
             ("Inizializzare il disco?", "Inizializza")
+        }
+        Dialog::ConfirmAdd(di, g) => {
+            let n = app.disks.get(*di).and_then(|d| d.view.part(*g)).map(|p| format!("{} ({})", if p.name.is_empty() { "partizione" } else { &p.name }, human(p.bytes()))).unwrap_or_default();
+            text(c, dl.body.x, dl.body.y, m.font, &format!("{n} entrerà nel pool di sistema."), dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, "Lo spazio è subito disponibile. Il disco diventa protetto.", dl.body.w, MUTED);
+            ("Aggiungere al pool?", "Aggiungi")
+        }
+        Dialog::ConfirmRemove(i) => {
+            let n = app.pool.as_ref().and_then(|p| p.devices.get(*i)).map(|d| d.name.clone()).unwrap_or_default();
+            text(c, dl.body.x, dl.body.y, m.font, &format!("{n} uscirà dal pool di sistema."), dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, "I suoi blocchi vengono prima spostati sugli altri dischi.", dl.body.w, MUTED);
+            ("Togliere il disco dal pool?", "Togli")
         }
         Dialog::Report(lines) => {
             let mut y = dl.body.y;

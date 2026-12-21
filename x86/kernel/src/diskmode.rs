@@ -34,12 +34,14 @@ impl Disks {
                     kfs::Bus::Ide => Bus::Ide,
                 };
                 let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
-                let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
+                let d = Disk::new(DiskInfo { model: e.model.clone(), bus, boot: e.boot }, e.dev.clone(), protected);
                 if e.busy { d.busy() } else { d }
             })
             .collect();
         let seed = timer::now_us().to_le_bytes();
-        Box::new(Disks { app: App::new(disks, &seed), mx: w / 2, my: h / 2, left: false, w, h, dirty: true })
+        let app = App::new(disks, &seed);
+        let app = if kfs::ready() { app.with_pool(Box::new(kfs::Host)) } else { app };
+        Box::new(Disks { app, mx: w / 2, my: h / 2, left: false, w, h, dirty: true })
     }
 
     /// Instrada un evento. Ritorna `true` se l'app va chiusa (F7, o Esc senza finestre aperte).
@@ -63,8 +65,8 @@ impl Disks {
                     Some(Key::Left) if dialog => self.app.handle(Action::Size(-1)),
                     Some(Key::Right) if dialog => self.app.handle(Action::Size(1)),
                     Some(Key::Select) => {
-                        let n = self.app.disks.len().max(1);
-                        self.app.handle(Action::SelectDisk((self.app.disk + 1) % n));
+                        let n = self.app.views().max(1);
+                        self.app.handle(Action::SelectDisk((self.app.view_index() + 1) % n));
                     }
                     _ => {}
                 }

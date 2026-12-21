@@ -149,9 +149,9 @@ fn main() {
     // Chiavetta USB vergine.
     let usb = sector::share(Box::new(Sparse { blocks: 64 * GB / 8, data: BTreeMap::new(), rot: false }));
     let disks = vec![
-        Disk::new(DiskInfo { model: "Samsung 990 PRO 1 TB".into(), bus: Bus::Nvme }, ssd, protected),
-        Disk::new(DiskInfo { model: "WD Red Plus 4 TB".into(), bus: Bus::Sata }, hdd, BTreeSet::new()),
-        Disk::new(DiskInfo { model: "Chiavetta USB 64 GB".into(), bus: Bus::Usb }, usb, BTreeSet::new()),
+        Disk::new(DiskInfo { model: "Samsung 990 PRO 1 TB".into(), bus: Bus::Nvme, boot: false }, ssd, protected),
+        Disk::new(DiskInfo { model: "WD Red Plus 4 TB".into(), bus: Bus::Sata, boot: false }, hdd, BTreeSet::new()),
+        Disk::new(DiskInfo { model: "Chiavetta USB 64 GB".into(), bus: Bus::Usb, boot: false }, usb, BTreeSet::new()),
     ];
     let mut app = App::new(disks, b"anteprima");
     for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {
