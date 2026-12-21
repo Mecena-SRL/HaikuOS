@@ -679,6 +679,10 @@ name = "haiku-gpu"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-gpudrv"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-gui"
 version = "0.1.0"
 dependencies = [
@@ -721,6 +725,7 @@ dependencies = [
  "haiku-engine",
  "haiku-fusion",
  "haiku-gpu",
+ "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
  "haiku-memcore",

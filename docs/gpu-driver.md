@@ -1,6 +1,6 @@
 # Driver delle GPU: il contratto
 
-> Ordine di Ivan (21/12/2026): riscrivere i driver di ogni famiglia di GPU, metterli nel sistema come microkernel e far lavorare insieme schede anche diverse, in modo sincrono e asincrono. Questo documento dice che cosa ogni driver offre al resto del sistema. Le famiglie, le fonti e le licenze stanno in `docs/gpu-famiglie.md`.
+> Ordine di Ivan (21/12/2026): riscrivere i driver di ogni famiglia di GPU, metterli nel sistema come microkernel e far lavorare insieme schede anche diverse, in modo sincrono e asincrono. Questo documento dice che cosa ogni driver offre al resto del sistema. Le famiglie, le fonti e le licenze stanno in [gpu-famiglie.md](gpu-famiglie.md).
 
 ## 1. Chi fa che cosa
 
@@ -10,6 +10,7 @@
 | Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
 | Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
 | Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia. |
+| Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
 | Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. |
 | Monolite | `fusion/` | Tiene la fila, le quote e divide il lavoro tra le schede. |
 

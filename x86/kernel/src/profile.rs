@@ -14,6 +14,7 @@
 use core::arch::asm;
 use core::cell::UnsafeCell;
 
+use haiku_gpudrv::catalog;
 use haiku_profile::hw::{cpuid, pci as pcid, Arch, Gpu, Hw};
 use haiku_profile::intent::{place, Intent};
 use haiku_profile::isa;
@@ -200,7 +201,7 @@ pub fn discover() -> Hw {
     }
     for g in hw.gpus() {
         puts("[profilo] gpu ");
-        puts(pcid::vendor_name(g.vendor));
+        puts(&gpu_name(g));
         puts(" ");
         put_hex16(g.vendor);
         puts(":");
@@ -270,7 +271,16 @@ fn gpu(d: pci::Dev) -> Gpu {
             ptr = ((h >> 8) & 0xFC) as u8;
         }
     }
-    Gpu { vendor: d.vendor, device, bar_bytes, link_gen, link_width }
+    let chip = if d.vendor == 0x10de { crate::nvgpu::boot0(d) } else { 0 };
+    Gpu { vendor: d.vendor, device, bar_bytes, link_gen, link_width, chip }
+}
+
+/// Nome per il log e per «Informazioni», dal catalogo di tutte le famiglie (docs/gpu-famiglie.md).
+fn gpu_name(g: &Gpu) -> alloc::string::String {
+    match catalog::nvidia(g.chip).filter(|_| g.vendor == 0x10de).or_else(|| catalog::pci(g.vendor, g.device)) {
+        Some(f) => alloc::format!("{f}"),
+        None => alloc::format!("{} {:04x}:{:04x}", pcid::vendor_name(g.vendor), g.vendor, g.device),
+    }
 }
 
 fn put_hex16(v: u16) {
@@ -303,7 +313,7 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
             d += &alloc::format!(" · cache {c} KB");
         }
         out.cpu_detail = d;
-        out.gpus = hw.gpus().map(|g| alloc::format!("{} {:04x}:{:04x}", pcid::vendor_name(g.vendor), g.vendor, g.device)).collect();
+        out.gpus = hw.gpus().map(gpu_name).collect();
     }
     out
 }
