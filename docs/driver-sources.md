@@ -21,7 +21,7 @@ Letti da `raw.githubusercontent.com/torvalds/linux/v6.8/…` (licenza = riga SPD
 Gli ID nella tabella sono stati controllati su quei file (es. `10ec:8168`, `8086:156f`, `8086:15f3`, `28de:1205` Steam Deck, `0cf3:9271`, `APP000B`, `apple,t8103-dart`).
 
 **Non letti** (percorso atteso, segnato `read: ""`):
-- **Android Common Kernel** e gli alberi dei SoC (msm-3.4 del Nexus 7): `android.googlesource.com` non è raggiungibile da questa sessione. Per l'hardware, Linux mainline ha già quasi tutto (il Nexus 7 2013 è `qcom-apq8064-asus-nexus7-flo`); da Android servirebbero binder e simili, che non sono hardware.
+- **Android**: dopo aver abilitato `android.googlesource.com` (21/12/2026) ho letto solo l'esistenza e l'intestazione (GPL-2.0) di `kernel/msm`, ramo `android-msm-flo-3.4-lollipop-mr1`, il kernel del Nexus 7 2013 (`drivers/tty/serial/msm_serial_hs.c`). Il resto del ramo (schermo MIPI, eMMC, tocco, Adreno) e `kernel/common` **non sono letti**. Linux mainline ha già il device tree `qcom-apq8064-asus-nexus7-flo`; da Android servono soprattutto i driver Qualcomm che nel mainline mancano.
 - **Kernel di Valve** (`gitlab.com/evlaV/linux-integration`): raggiungibile, ma i driver della piattaforma Deck (MFD, ventole, extcon) non sono nei percorsi provati nel tag `3.3.1` e non ci sono nel mainline v6.8. Dal mainline è letto solo `hid-steam.c`. **Da cercare** nel ramo giusto.
 - **t2linux**: `apple-bce-drv` e le patch del T2 (`linux-t2-patches` raggiungibile, repo del driver no via API). Il nostro `bce.rs` viene da FreeBSD `apple_bce`.
 - **Asahi** (`m1n1`, `docs`, driver AGX): raggiungibili su GitHub raw, non letti.
@@ -40,7 +40,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 |---|---|---|
 | CPU x86: p-state e microcodice | Linux `intel_pstate`, `amd-pstate`, `microcode/*` | da fare; oggi solo timer TSC |
 | CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
-| ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android msm-3.4 (non letto) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
+| ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android `kernel/msm` ramo flo (intestazione letta) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek e Intel I219/I225 da fare |
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |

@@ -81,7 +81,7 @@ pub const ENTRIES: &[Entry] = &[
         &[lx("drivers/iommu/apple-dart.c", L::Gpl2)],
         Planned, "", "senza DART i periferici Apple non fanno DMA"),
     e("serial-msm", Kind::Input, ARM32, &[Dt("qcom,msm-uartdm-v1.3")],
-        &[lx("drivers/tty/serial/msm_serial.c", L::Gpl2), unread(O::Android, L::Gpl2, "msm-3.4 (Nexus 7 2013, albero Qualcomm)")],
+        &[lx("drivers/tty/serial/msm_serial.c", L::Gpl2), Source { origin: O::Android, licence: L::Gpl2, reuse: Facts, path: "kernel/msm drivers/tty/serial/msm_serial_hs.c", read: "android-msm-flo-3.4-lollipop-mr1" }],
         Planned, "", "Arm32: Nexus 7 2013 (APQ8064 Krait), seriale per il primo avvio; manca Arch::Arm32 in haiku-mk"),
     // ---- Rete cablata ----
     e("net-e1000", Kind::Network, X86,
