@@ -1238,7 +1238,25 @@ fn main() {
             shot(&mut d, &dir, &format!("desk_{n}"));
         }
     }
-    for (n, pane, acc) in [("server_rete", 3usize, false), ("server_utenti", 8, true), ("server_condivisioni", 1, false)] {
+    // La scheda di un servizio: WebDAV con la porta, il VPN che l'interruttore non accende ancora.
+    for (n, svc) in [("server_servizio", "webdav"), ("server_vpn", "vpn")] {
+        if want(n) {
+            let mut d = new(10);
+            let id = d.open(AppKind::Server, None);
+            let a = d.app_of(id).unwrap();
+            let sv = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::server::Server) };
+            let adm = sv.actor;
+            for s in ["webdav", "vpn"] {
+                let _ = sv.reg.set_enabled(&sv.acc, adm, s, true);
+            }
+            sv.pick(svc);
+            shot(&mut d, &dir, &format!("desk_{n}"));
+            // Finestra stretta: anche in fondo alla pagina.
+            d.key(Key::End, Mods::NONE);
+            snap(&mut d, &dir, &format!("desk_{n}_fondo"));
+        }
+    }
+    for (n, pane, acc) in [("server_panoramica", 0usize, false), ("server_rete", 3usize, false), ("server_utenti", 8, true), ("server_condivisioni", 1, false)] {
         if want(n) {
             let mut d = new(10);
             let id = d.open(AppKind::Server, None);
@@ -1246,6 +1264,8 @@ fn main() {
             let sv = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::server::Server) };
             sv.show(pane, acc);
             shot(&mut d, &dir, &format!("desk_{n}"));
+            d.key(Key::End, Mods::NONE);
+            snap(&mut d, &dir, &format!("desk_{n}_fondo"));
         }
     }
     if want("desktop") {

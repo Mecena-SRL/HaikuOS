@@ -51,6 +51,7 @@ mod uvc;
 mod bce;
 mod xhci;
 mod nasd;
+mod hnet;
 mod tlsio;
 mod netio;
 mod paging;
