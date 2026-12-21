@@ -312,13 +312,14 @@ impl Desk {
                         self.wins[t].stato = (st, if salvato_ora { self.now } else { 0 });
                     }
                     let (t0, prima) = if prima != st { (self.wins[t].stato.1, st) } else { (t0, prima) };
-                    let fresco = st == crate::app::Stato::Salvato && prima == st && t0 != 0 && self.now.wrapping_sub(t0) < 1500;
+                    let fresco = st == crate::app::Stato::Salvato && prima == st && t0 != 0 && self.now.wrapping_sub(t0) < 1000;
+                    // Scelta di Ivan: quieto, si accende solo se serve. Forma: 0 pieno, 1 a metà, 2 anello.
                     let (c, forma) = match st {
                         crate::app::Stato::Salvato if fresco => (th.green, 0),
                         crate::app::Stato::Salvato => (th.text3, 0),
-                        crate::app::Stato::DaSalvare => (th.yellow, 1),
-                        crate::app::Stato::Errore => (th.seal, 2),
-                        _ => (th.accent, 2),
+                        crate::app::Stato::DaSalvare => (th.yellow, 2),
+                        crate::app::Stato::Errore => (th.seal, 0),
+                        _ => (th.accent, 1),
                     };
                     let (cx, cy, rad) = (x + dw / 2, ty + ts * 5 / 8, (ts * 3 / 10).max(4));
                     match forma {

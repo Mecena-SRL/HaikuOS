@@ -1064,7 +1064,7 @@ impl Files {
     fn draw_crumbs(&mut self, cx: &mut Ctx, p: &mut Painter, lr: Rect, pi: usize, active: bool) {
         let th = *cx.th;
         let dir = self.tab().panes[pi].dir;
-        p.rrect(lr, 6, if active { th.sel_soft } else { fade(th.sel_soft, 90) });
+        p.rrect(lr, lr.h / 2, if active { th.sel_soft } else { fade(th.sel_soft, 90) });
         let fg = if active { th.text } else { th.text2 };
         let ty = lr.y + (lr.h - th.fs * 5 / 4) / 2;
         let mut chain = if dir < VIRT && cx.fs.exists(dir) { cx.fs.chain(dir) } else { Vec::new() };
