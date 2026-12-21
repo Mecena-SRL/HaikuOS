@@ -247,6 +247,14 @@ impl Iso {
         if op == 6 {
             return self.library(cx, h, off as usize);
         }
+        if op == 7 {
+            // Password della persona (Nascoste di Foto): risposta 1 = aperto subito (nessuna
+            // password), 0 = chiesta; se è giusta arriva poi il tasto `KEY_MENU | 0xFFFF`.
+            if cx.has_password {
+                cx.reqs.push(crate::app::Req::Unlock(self.info().kind));
+            }
+            return Some(alloc::vec![!cx.has_password as u8]);
+        }
         let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
         let off = off as usize;
         let node = cx.fs.node(f);
@@ -455,6 +463,12 @@ impl App for Iso {
     }
     fn background(&mut self, bg: bool) {
         self.bg = bg;
+    }
+    /// «sblocca»: la persona ha dato la password chiesta con `File` op 7.
+    fn go(&mut self, to: &str) {
+        if let Some(h) = hooks().filter(|_| to == "sblocca") {
+            (h.key)(self.prog, KEY_MENU | 0xFFFF);
+        }
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if self.ask != 0 {

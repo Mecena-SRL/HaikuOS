@@ -19,14 +19,18 @@ const TOP: u16 = 52;
 const HEAD: u16 = 30;
 const MAX: usize = 1024;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
-const VIEWS: [&str; 3] = ["Libreria", "Preferiti", "Video"];
+const VIEWS: [&str; 4] = ["Libreria", "Preferiti", "Video", "Nascoste"];
+const HIDDEN: usize = 3;
 /// Ritocchi (come la Foto della scrivania): nome, passo, minimo, massimo.
 const EDITS: [(&str, i16, i16, i16); 6] = [("Ruota", 1, 0, 3), ("Esposizione", 50, -500, 500), ("Contrasto", 50, -500, 500), ("Saturazione", 50, -500, 500), ("Calore", 50, -500, 500), ("Filtro", 1, 0, 3)];
 const LOOKS: [&str; 4] = ["Originale", "B/N", "Seppia", "Vivido"];
 /// Voci del ☰ oltre le viste.
 const M_EDIT: u32 = 10;
 const M_RESET: u32 = 11;
-/// File dei ritocchi nella cartella dell'app: righe «nome TAB sei numeri (+500)».
+const M_HIDE: u32 = 12;
+/// Dal sistema: la persona ha dato la password (`File` op 7).
+const K_UNLOCKED: u32 = K_MENU | 0xFFFF;
+/// File dei ritocchi e delle nascoste nella cartella dell'app: righe «nome TAB sei numeri (+500), nascosta».
 const FILE: &[u8] = b"ritocchi";
 
 #[repr(C)]
@@ -51,8 +55,10 @@ struct Pic {
     name: (u16, u8),
     /// Ritocchi: quarti di giro, esposizione, contrasto, saturazione, calore, filtro.
     ed: [i16; 6],
+    /// Nascosta: solo in Nascoste, dopo la password della persona.
+    hid: bool,
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), ed: [0; 6] };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), ed: [0; 6], hid: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
 static mut NAMES: [u8; 32768] = [0; 32768];
 
@@ -69,9 +75,12 @@ struct App {
     /// Pannello dei ritocchi aperto nel visore e riga scelta.
     edit: bool,
     row: usize,
+    /// Nascoste aperte con la password in questa visita; `dirty` = da salvare.
+    unlocked: bool,
+    dirty: bool,
 }
 
-static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0 };
+static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -136,7 +145,7 @@ fn load(a: &mut App, out: &mut Out) {
             }
             from += 1;
             if t != 3 && a.n < MAX {
-                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm, ed: [0; 6] };
+                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm, ed: [0; 6], hid: false };
                 a.n += 1;
             }
         }
@@ -149,9 +158,12 @@ fn load(a: &mut App, out: &mut Out) {
 impl App {
     fn filter(&mut self) {
         self.shown = 0;
+        if self.view != HIDDEN {
+            self.unlocked = false;
+        }
         for i in 0..self.n {
             let p = &pics()[i];
-            if self.view == 0 || self.view == 1 && p.fav || self.view == 2 && p.video {
+            if if self.view == HIDDEN { p.hid } else { !p.hid && (self.view == 0 || self.view == 1 && p.fav || self.view == 2 && p.video) } {
                 // Inserimento dal più recente (al massimo 1024 foto).
                 let mut j = self.shown;
                 while j > 0 && pics()[self.list[j - 1] as usize].min < p.min {
@@ -202,6 +214,20 @@ impl App {
                 _ if k == K_MENU | M_EDIT => self.edit = false,
                 _ => {}
             }
+            return;
+        }
+        if k == K_UNLOCKED {
+            self.unlocked = true;
+            return;
+        }
+        if (k == 104 || k == K_MENU | M_HIDE) && self.open {
+            // Nasconde (o rimette in Libreria) e passa alla foto dopo.
+            let i = self.list[self.sel] as usize;
+            pics()[i].hid = !pics()[i].hid;
+            let sel = self.sel;
+            self.filter();
+            (self.sel, self.dirty) = (sel.min(self.shown.saturating_sub(1)), true);
+            self.open = self.shown > 0;
             return;
         }
         match k & !K_CTRL {
@@ -301,6 +327,11 @@ impl App {
 fn paint(d: &mut Cmds, a: &App) {
     for (i, v) in VIEWS.iter().enumerate() {
         d.button_h(12 + i as u16 * 112, 8, 104, 32, v.as_bytes(), i == a.view);
+    }
+    if a.view == HIDDEN && !a.unlocked {
+        d.text(0, 200, WW, 1, T_TEXT, true, b"Nascoste");
+        d.text(0, 240, WW, 0, T_TEXT2, false, "Scrivi la tua password per vederle.".as_bytes());
+        return;
     }
     if a.denied {
         d.text(0, 200, WW, 1, T_TEXT, true, b"Foto non vede le tue immagini");
@@ -409,8 +440,9 @@ fn load_edits(a: &App, out: &mut Out) {
             *e = v.next().map_or(500, |s| s.iter().fold(0i16, |a, &c| a * 10 + (c.wrapping_sub(b'0') as i16 % 10))) - 500;
         }
         (ed[0], ed[5]) = ((ed[0] + 500) & 3, (ed[5] + 500) & 3);
+        let hid = v.next() == Some(b"1");
         if let Some(p) = pics()[..a.n].iter_mut().find(|p| name(p) == nm) {
-            p.ed = ed;
+            (p.ed, p.hid) = (ed, hid);
         }
     }
 }
@@ -422,7 +454,7 @@ fn save_edits(a: &App, out: &mut Out) {
     // SAFETY: un solo thread per app.
     let buf = unsafe { &mut *core::ptr::addr_of_mut!(SAVE) };
     let mut i = 0;
-    for p in pics()[..a.n].iter().filter(|p| p.ed != [0; 6]) {
+    for p in pics()[..a.n].iter().filter(|p| p.ed != [0; 6] || p.hid) {
         let nm = name(p);
         if i + nm.len() + 32 > buf.len() {
             break;
@@ -433,8 +465,8 @@ fn save_edits(a: &App, out: &mut Out) {
             buf[i] = if k == 0 { b'\t' } else { b' ' };
             i = num(buf, i + 1, (e + 500) as u32, 1);
         }
-        buf[i] = b'\n';
-        i += 1;
+        buf[i..i + 3].copy_from_slice(if p.hid { b" 1\n" } else { b" 0\n" });
+        i += 3;
     }
     let mut d = Cmds { b: &mut out.cmds, n: 0 };
     d.file(true, FILE, 0, &buf[..i], &mut out.reply);
@@ -450,6 +482,7 @@ fn declare(d: &mut Cmds, a: &App) {
     let off = !a.open as u8;
     d.item(M_EDIT as u16, off | if a.edit { 2 } else { 0 }, b"E", b"Ritocca");
     d.item(M_RESET as u16, off, b"", b"Ripristina");
+    d.item(M_HIDE as u16, off, b"H", if a.view == HIDDEN { b"Mostra in Libreria" } else { b"Nascondi" });
     let mut b = [0u8; 24];
     let i = num(&mut b, 0, a.shown as u32, 1);
     b[i..i + 5].copy_from_slice(b" foto");
@@ -488,8 +521,15 @@ extern "C" fn _start() -> ! {
         } else {
             a.key(k);
         }
-        if was && !a.edit {
+        if was && !a.edit || a.dirty {
             save_edits(a, out);
+            a.dirty = false;
+        }
+        if a.view == HIDDEN && !a.unlocked && k != K_UNLOCKED && (k & CLICK != 0 || k & K_MENU != 0 || k == 9) {
+            // Appena entrati in Nascoste: il sistema chiede la password (o apre se non c'è).
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(7, 0, b"", 0, &[], &mut out.reply);
+            a.unlocked = d.file_wait(&mut out.reply).is_some_and(|n| n > 0 && out.cmds[0] == 1);
         }
         dirty = true;
     }
