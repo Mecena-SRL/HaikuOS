@@ -109,4 +109,6 @@ automatico. Avanzamento nella barra della riga, non in una finestra a parte.
 | Pubblicazione: firma su GitHub (scelta di Ivan 21/12) | `.github/workflows/release.yml`, `x86/scripts/mkrelease.sh` | fatto; serve il secret `HAIKU_UPDATE_SEED` |
 
 Build: `HAIKU_BUILD` a compilazione (la CI usa 100 + numero dell'esecuzione); a mano vale 1.
-Chiave pubblica nel workflow; il seme segreto solo nel secret di GitHub.
+Chiave: il secret `HAIKU_UPDATE_SEED` è una frase lunga scelta da Ivan; il seme Ed25519 è il suo
+SHA-256 e la chiave pubblica si ricava nella CI a ogni build. Cambiare la frase = chiave nuova: i
+sistemi già installati non accetterebbero più gli aggiornamenti (si reinstalla).
