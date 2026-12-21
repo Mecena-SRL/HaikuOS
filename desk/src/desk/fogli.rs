@@ -300,7 +300,39 @@ impl Desk {
             let ty = f.y + (hh - ts * 5 / 4) / 2;
             let w = p.title_fit(r.x + 10, ty, ts, &title, c, per);
             if t == i && !sub.is_empty() {
-                p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+                let st = self.wins[t].app.stato();
+                if st == crate::app::Stato::Nessuno {
+                    p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+                } else {
+                    // Il pallino racconta il documento: colore e forma (pieno, a metà, anello).
+                    let (x, dw) = (r.x + 18 + w, p.text_w(ts, "·"));
+                    let (prima, t0) = self.wins[t].stato;
+                    if prima != st {
+                        let salvato_ora = prima == crate::app::Stato::DaSalvare && st == crate::app::Stato::Salvato;
+                        self.wins[t].stato = (st, if salvato_ora { self.now } else { 0 });
+                    }
+                    let (t0, prima) = if prima != st { (self.wins[t].stato.1, st) } else { (t0, prima) };
+                    let fresco = st == crate::app::Stato::Salvato && prima == st && t0 != 0 && self.now.wrapping_sub(t0) < 1500;
+                    let (c, forma) = match st {
+                        crate::app::Stato::Salvato if fresco => (th.green, 0),
+                        crate::app::Stato::Salvato => (th.text3, 0),
+                        crate::app::Stato::DaSalvare => (th.yellow, 1),
+                        crate::app::Stato::Errore => (th.seal, 2),
+                        _ => (th.accent, 2),
+                    };
+                    let (cx, cy, rad) = (x + dw / 2, ty + ts * 5 / 8, (ts * 3 / 10).max(4));
+                    match forma {
+                        0 => p.circle(cx, cy, rad, c),
+                        2 => p.ring(cx, cy, rad, 2, c),
+                        _ => {
+                            p.ring(cx, cy, rad, 2, c);
+                            let old = p.clip_to(Rect::new(cx - rad, cy - rad, rad, 2 * rad));
+                            p.circle(cx, cy, rad, c);
+                            p.restore(old);
+                        }
+                    }
+                    p.text(x + dw, ty, ts, sub.trim_start_matches('·'), th.text3);
+                }
             }
             x = r.r();
         }

@@ -89,6 +89,9 @@ impl Editor {
 }
 
 impl App for Editor {
+    fn stato(&self) -> Stato {
+        Stato::da(self.file.is_some(), self.dirty)
+    }
     fn kind(&self) -> AppKind {
         AppKind::Editor
     }

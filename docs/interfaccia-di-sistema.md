@@ -121,3 +121,7 @@ Una scala sola, in `stile.rs`: **`corpo`** (`Theme::fs`) per tutto ciò che si l
 ## 10. Ricerca del titolo: la lente si allarga sul posto
 
 Se la ricerca è solo lente (poco spazio o barra unica) il clic la **allarga in casella nello stesso punto**, verso sinistra, e gli elementi accanto (verbi, strumenti) si spostano o si ritirano; un clic fuori o Esc la riportano lente. Se c'è spazio resta casella. Scena di prova: `preview … lente`.
+
+## 11. Il pallino del titolo racconta il documento
+
+Fra il nome e l'app nel titolo (`Nome · App`) il punto è un **pallino con stato** (`App::stato`, `app::Stato`). Colore e forma insieme, perché rosso e verde non li distingue un uomo su dodici: **salvato** pieno e quieto (inchiostro 3), verde per un attimo (1,5 s) dopo il salvataggio; **da salvare** ambra e a metà; **errore** corallo e ad anello; **superato** (il file è cambiato altrove) luce e ad anello. Senza documento il punto resta il «·» grigio. Fatto per Testo, Carta, Griglia e Scena (`dirty`); le altre app lo ereditano dichiarando `stato()`. Errore e superato sono pronti nel sistema ma nessuna app li emette ancora. Scena di prova `pallino`.

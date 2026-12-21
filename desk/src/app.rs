@@ -558,6 +558,32 @@ pub enum Cursor {
     ResizeD2,
 }
 
+/// Stato del documento, per il pallino fra il nome e l'app nel titolo: quieto e pieno (inchiostro 3)
+/// se è salvato, verde per un attimo dopo il salvataggio; ambra e a metà con modifiche non ancora
+/// scritte; corallo e ad anello se non si riesce a salvare; luce e ad anello se il file è cambiato
+/// altrove. La forma dice quel che il colore non dice a tutti. Senza documento: grigio.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stato {
+    Nessuno,
+    Salvato,
+    DaSalvare,
+    Errore,
+    Superato,
+}
+
+impl Stato {
+    /// Dal documento: modifiche in sospeso, o salvato se c'è un file.
+    pub fn da(file: bool, modificato: bool) -> Stato {
+        if modificato {
+            Stato::DaSalvare
+        } else if file {
+            Stato::Salvato
+        } else {
+            Stato::Nessuno
+        }
+    }
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -569,6 +595,10 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// Stato del documento per il pallino del titolo.
+    fn stato(&self) -> Stato {
+        Stato::Nessuno
+    }
     /// Dimensione iniziale preferita e minima (q018: ricavata dal contenuto).
     fn size(&self) -> (i32, i32);
     fn min_size(&self) -> (i32, i32) {

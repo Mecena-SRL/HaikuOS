@@ -726,6 +726,17 @@ fn main() {
         }
         shot(&mut d, &dir, "lente_aperta");
     }
+    if want("pallino") {
+        // Il pallino del titolo racconta il documento (da salvare, poi salvato).
+        let mut d = new(12);
+        let id = d.open(AppKind::Editor, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 560, 300));
+        d.settle();
+        d.type_text("ciao");
+        snap(&mut d, &dir, "pallino_da_salvare");
+        d.settle();
+        snap(&mut d, &dir, "pallino_dopo");
+    }
     if want("scena") {
         let mut d = new(10);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };

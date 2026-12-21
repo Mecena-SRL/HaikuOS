@@ -150,6 +150,9 @@ impl Documents {
 }
 
 impl App for Documents {
+    fn stato(&self) -> Stato {
+        Stato::da(self.file.is_some(), self.dirty)
+    }
     fn kind(&self) -> AppKind {
         AppKind::Documents
     }
