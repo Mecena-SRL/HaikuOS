@@ -8,7 +8,7 @@
   .p { display: grid; grid-template-columns: 900px 1fr; gap: 20px 36px; align-items: start; }
   .p + .p { margin-top: 28px; }
   .p .regola { margin: 0; }
-  .f { width: 900px; background: var(--carta); border-radius: 20px 20px 0 0; box-shadow: 0 0 0 1px var(--linea-forte); overflow: hidden; }
+  .f { width: 900px; background: var(--carta); border-radius: 20px 20px 0 0; box-shadow: 0 0 0 1px var(--linea); overflow: hidden; }
   .f.basso { border-radius: 0 0 20px 20px; }
   .t { height: 40px; display: flex; align-items: center; padding: 0 20px 0 10px; border-bottom: 1px solid var(--linea); position: relative; }
   .t .comandi { margin-right: 15px; }
@@ -16,7 +16,7 @@
   .o svg { width: 16px; height: 16px; }
   .cap { display: flex; gap: 2px; padding: 2px; border-radius: 15px; background: var(--carta-incavo); }
   .cap > span { height: 26px; min-width: 32px; padding: 0 9px; border-radius: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--inchiostro-2); white-space: nowrap; }
-  .cap > span.si { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea-forte); }
+  .cap > span.si { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea); }
   .cap svg { width: 16px; height: 16px; }
   .mezzo { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
   .nome { font-size: 13px; font-weight: 600; white-space: nowrap; margin-left: 15px; display: flex; align-items: center; gap: 7px; }
@@ -26,7 +26,7 @@
   .righe { display: flex; align-items: center; gap: 4px; padding: 0 20px; height: 36px; border-bottom: 1px solid var(--linea); }
   .righe.fisse { background: var(--carta-incavo); height: 32px; }
   .sch { height: 28px; max-width: 200px; padding: 0 14px; border-radius: 14px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--inchiostro-2); white-space: nowrap; }
-  .sch.si { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea-forte); }
+  .sch.si { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea); }
   .sch.passa { background: var(--velo); }
   .sch .x { width: 16px; height: 16px; border-radius: 8px; display: inline-grid; place-items: center; background: var(--velo-scelta); font-size: 11px; line-height: 1; margin-right: -8px; }
   .sch svg { width: 16px; height: 16px; }
@@ -38,8 +38,8 @@
   .cassetto { background: var(--carta-incavo); padding: 16px 20px 14px; border-bottom: 1px solid var(--linea); }
   .cassetto p { margin: 0 0 12px; font-size: 13px; color: var(--inchiostro-2); }
   .voci { display: flex; flex-wrap: wrap; gap: 8px; }
-  .voci span { height: 28px; padding: 0 12px; border-radius: 14px; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea-forte); }
-  .voci span.vuota { background: transparent; box-shadow: inset 0 0 0 1px var(--linea-forte); color: var(--inchiostro-3); border: 0; }
+  .voci span { height: 28px; padding: 0 12px; border-radius: 14px; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea); }
+  .voci span.vuota { background: transparent; box-shadow: inset 0 0 0 1px var(--linea); color: var(--inchiostro-3); border: 0; }
   .voci svg { width: 16px; height: 16px; }
   .giu { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 13px; color: var(--inchiostro-2); }
   .giu .pulsante { height: 28px; }
@@ -48,7 +48,7 @@
   .basso.mm .dentro { height: 250px; }
   .rf { height: 28px; display: flex; align-items: center; gap: 12px; padding: 0 8.5px 0 20px; border-top: 1px solid var(--linea); font-size: 11px; color: var(--inchiostro-2); }
   .rf .k { display: inline-flex; gap: 5px; align-items: center; color: var(--inchiostro-3); }
-  .rf .k b { font-weight: 400; font-size: 10px; padding: 0 4px; border: 1px solid var(--linea-forte); border-radius: 3px; line-height: 13px; color: var(--inchiostro-2); }
+  .rf .k b { font-weight: 400; font-size: 10px; padding: 0 4px; border: 1px solid var(--linea); border-radius: 3px; line-height: 13px; color: var(--inchiostro-2); }
   .rf .st { margin-left: auto; }
   .rf .presa { margin: 0 0 0 7px; align-self: center; }
   .rf.per { gap: 6px; }

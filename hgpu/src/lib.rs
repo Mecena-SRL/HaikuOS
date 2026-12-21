@@ -15,6 +15,7 @@ pub mod composite;
 pub mod conform;
 pub mod cpu;
 pub mod hal;
+pub mod host;
 pub mod kernels;
 pub mod math;
 pub mod op;

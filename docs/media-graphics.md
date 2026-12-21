@@ -167,8 +167,6 @@ codec di test. Non aggiunge FFmpeg come dipendenza di HaikuOS:
 
 ```sh
 bash media-gpu/scripts/test-reference.sh
-KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
-bash x86/scripts/test-virgl-resize.sh
 ```
 
 

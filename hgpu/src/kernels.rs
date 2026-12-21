@@ -83,10 +83,64 @@ pub fn splitmix_sum<const N: usize>(p: &mut Program<N>) {
     p.store(0, at, acc.1);
 }
 
+/// Per le schede senza un motore che riempie: `n` parole del buffer 0 da `at`, quattro per filo.
+/// Parametri: valore, `at`, `n`.
+pub fn fill<const N: usize>(p: &mut Program<N>) {
+    let (v, at, n) = (p.param(0), p.param(1), p.param(2));
+    let (g, one, two) = (p.gid(), p.konst(1), p.konst(2));
+    let mut i = p.shl(g, two);
+    for _ in 0..4 {
+        let go = p.lt(i, n);
+        p.begin_if(go);
+        let w = p.add(at, i);
+        let w = p.shl(w, two);
+        p.store(0, w, v);
+        p.end_if();
+        i = p.add(i, one);
+    }
+}
+
+/// Copia a righe dal buffer 0 al buffer 1, una parola per filo. Parametri, in parole: riga, tutte,
+/// poi passo e inizio da dove si legge, passo e inizio dove si scrive.
+pub fn copy_rect<const N: usize>(p: &mut Program<N>) {
+    let [line, all, sp, sat, dp, dat] = core::array::from_fn(|i| p.param(i as u8));
+    let (g, two) = (p.gid(), p.konst(2));
+    let go = p.lt(g, all);
+    p.begin_if(go);
+    let (y, x) = (p.div(g, line), p.rem(g, line));
+    let mut at = |pitch, start| {
+        let w = p.mad(y, pitch, x);
+        let w = p.add(w, start);
+        p.shl(w, two)
+    };
+    let (s, d) = (at(sp, sat), at(dp, dat));
+    let v = p.load(0, s);
+    p.store(1, d, v);
+    p.end_if();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{cpu, tgsi};
+
+    #[test]
+    fn riempire_e_copiare_a_righe() {
+        let (mut f, mut c) = (Program::<64>::new(), Program::<64>::new());
+        fill(&mut f);
+        copy_rect(&mut c);
+        let mut b = [1u32; 300];
+        cpu::run(&f, &[9, 3, 261], &mut [&mut b], 261u32.div_ceil(4)).unwrap();
+        assert!(b.iter().enumerate().all(|(i, &v)| v == if (3..264).contains(&i) { 9 } else { 1 }));
+        // Tre righe da 5 parole: passo 8 da 2, passo 10 da 1.
+        let mut a: [u32; 300] = core::array::from_fn(|i| i as u32);
+        let mut d = [0u32; 300];
+        cpu::run(&c, &[5, 15, 8, 2, 10, 1], &mut [&mut a, &mut d], 15).unwrap();
+        for (i, &v) in d.iter().enumerate() {
+            let (y, x) = (i.wrapping_sub(1) / 10, i.wrapping_sub(1) % 10);
+            assert_eq!(v, if y < 3 && x < 5 { (2 + 8 * y + x) as u32 } else { 0 });
+        }
+    }
 
     fn unit_value(seed: u64, u: u64) -> u64 {
         let mut z = seed ^ u.wrapping_mul(0x9e37_79b9_7f4a_7c15);
