@@ -1,0 +1,48 @@
+# Aggiornamenti (docs/aggiornamenti.md): ogni push su main → release «anteprima»;
+# ogni tag v* → release stabile (latest). Firma Ed25519 con il secret HAIKU_UPDATE_SEED.
+name: release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+concurrency: { group: release, cancel-in-progress: true }
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    if: ${{ github.repository == 'Mecena-SRL/HaikuOS' }}
+    env:
+      # Chiave pubblica (non segreta): il kernel accetta solo manifest firmati dal seme corrispondente.
+      HAIKU_RELEASE_PUBKEY: 8440ae14b9ae42100d0232be0b7ca4ef32488cbbf6574e5a866eb7e519bf7600
+    steps:
+      # Senza il secret HAIKU_UPDATE_SEED non si costruisce né si pubblica nulla.
+      - env: { S: '${{ secrets.HAIKU_UPDATE_SEED }}' }
+        run: |
+          [ -n "$S" ] && echo "SEED=si" >> "$GITHUB_ENV" || echo "::notice::manca il secret HAIKU_UPDATE_SEED"
+          # Build crescente, oltre la 1 di chi compila a mano.
+          echo "HAIKU_BUILD=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        if: env.SEED == 'si'
+      - if: env.SEED == 'si'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q nasm xorriso mtools grub-pc-bin grub-efi-amd64-bin grub-common sbsigntool fonts-dejavu-core python3-pil
+          rustup target add x86_64-unknown-none i686-unknown-linux-gnu
+      - if: env.SEED == 'si'
+        run: bash x86/scripts/mkiso.sh
+      - if: env.SEED == 'si'
+        run: bash x86/scripts/mkrelease.sh
+        env: { HAIKU_UPDATE_SEED: '${{ secrets.HAIKU_UPDATE_SEED }}' }
+      - name: Pubblica
+        if: env.SEED == 'si'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cd x86/build
+          F="release/manifest.txt release/slot.tar haikuos.iso"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            gh release create "$GITHUB_REF_NAME" $F --title "HaikuOS $GITHUB_REF_NAME (build $HAIKU_BUILD)" --notes "Stabile."
+          else
+            gh release delete anteprima --yes --cleanup-tag || true
+            gh release create anteprima $F --prerelease --target "$GITHUB_SHA" --title "Anteprima (build $HAIKU_BUILD)" --notes "Ultima build da main."
+          fi

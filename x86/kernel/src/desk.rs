@@ -92,6 +92,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
     let mut d = Desk::new(w, h, scale);
     if fo.is_none() {
@@ -147,9 +148,20 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
     let mut voce: Option<crate::ac97::MkAudio> = None;
     let mut voce_provata = false;
+    // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
+    let mut upd_t = 0u64;
     loop {
         crate::nic::poll_all();
         crate::nasd::poll();
+        if crate::timer::now_us() >= upd_t.max(60_000_000) {
+            if upd_t == 0 {
+                crate::update::confirm();
+            }
+            upd_t = crate::timer::now_us() + 86_400_000_000;
+            if let Some(b) = d.cfg.upd_auto.then(|| crate::update::auto(d.cfg.upd_anteprima)).flatten() {
+                d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento disponibile", &alloc::format!("Build {b}: Impostazioni › Sistema"));
+            }
+        }
         if d.voce_attiva() {
             if !voce_provata {
                 voce_provata = true;

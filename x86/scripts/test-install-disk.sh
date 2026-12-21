@@ -4,7 +4,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-IMG=build/disk-test.img; rm -f "$IMG" build/disk.log; truncate -s 512M "$IMG"
+IMG=build/disk-test.img; rm -f "$IMG" build/disk.log; truncate -s 1G "$IMG"
 L=$(sudo losetup -fP --show "$IMG")
 echo "$L" | sudo bash scripts/install-disk.sh "$L" --yes | tail -1
 sudo losetup -d "$L"

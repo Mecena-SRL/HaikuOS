@@ -35,3 +35,4 @@ pub mod ops;
 pub mod pool;
 pub mod probe;
 pub mod sector;
+pub mod slots;

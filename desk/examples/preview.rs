@@ -1281,6 +1281,22 @@ fn main() {
         unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings)).hl = true };
         shot(&mut d, &dir, "desk_impostazioni_modifiche");
     }
+    if want("aggiornamenti") {
+        // Impostazioni › Sistema con un kernel finto: build 2 disponibile, poi pronta.
+        use haiku_desk::updates::{set_hooks, Hooks};
+        static H: Hooks = Hooks { slots: || Some((b'a', Some(1))), check: |_| Ok(2), install: |_| Ok(2), rollback: || true, reboot: || {} };
+        set_hooks(&H);
+        let mut d = new(10);
+        let id = d.open(AppKind::Settings, None);
+        d.app_of(id).unwrap().goto("aggiornamenti");
+        let st = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings) };
+        st(&mut d).updates.check(false);
+        d.invalidate();
+        shot(&mut d, &dir, "desk_aggiornamenti_disponibile");
+        st(&mut d).updates.install(false);
+        d.invalidate();
+        shot(&mut d, &dir, "desk_aggiornamenti_pronto");
+    }
     if want("overlays") {
         let mut d = new(10);
         d.open(AppKind::Files, None);

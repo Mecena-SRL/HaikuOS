@@ -145,6 +145,7 @@ voci! {
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
     Keys left_hand "Mano";
     Display forma "Forma"; Display text_pct "Dimensione del testo"; Display barra "Barra dei fogli sul telefono";
+    Updates upd_auto "Aggiornamento automatico"; Updates upd_anteprima "Canale Anteprima";
 }
 
 /// Scorciatoie da tastiera: Super è del sistema, Ctrl e i tasti F sono dell'app (docs/carta-e-luce.md §4).
@@ -389,14 +390,22 @@ impl Settings {
 
     /// Applica un controllo (id) alla configurazione.
     fn apply(&mut self, cx: &mut Ctx, id: u16) {
-        // Aggiornamenti: nessuna sorgente GitHub è ancora collegata: il controllo risulta "non configurato".
+        // Aggiornamenti (docs/aggiornamenti.md): il lavoro lo fa il kernel, qui solo lo stato.
         match id {
             110 => {
-                self.updates.check(None);
+                self.updates.check(cx.cfg.upd_anteprima);
                 return;
             }
+            // Il lavoro parte in `tick`, dopo che «Scaricamento» è sullo schermo.
             111 => {
-                self.updates.install(None);
+                if matches!(self.updates.status, Status::Available(_)) {
+                    self.updates.status = Status::Working(false);
+                }
+                return;
+            }
+            113 => return self.updates.reboot(),
+            114 => {
+                self.updates.rollback();
                 return;
             }
             // Permessi delle app isolate: 200 + programma * 8 + bit.
@@ -405,10 +414,6 @@ impl Settings {
                 if let Some(p) = crate::apps::iso::PROGS.get(prog as usize) {
                     crate::perms::set(p.title, bit, crate::perms::get(p.title).1 & bit == 0);
                 }
-                return;
-            }
-            112 => {
-                self.updates.auto = !self.updates.auto;
                 return;
             }
             120 if !self.pw.text.is_empty() => {
@@ -485,6 +490,8 @@ impl Settings {
             82 => c.hot_corner = !c.hot_corner,
             83 => c.full_space = !c.full_space,
             84 => c.barra = !c.barra,
+            112 => c.upd_auto = !c.upd_auto,
+            115 => c.upd_anteprima = !c.upd_anteprima,
             85 => c.batt_pct = !c.batt_pct,
             86..=88 => c.isole = (id - 86) as u32,
             89 => c.bar = if c.bar == Bar::TopAuto { Bar::TopFixed } else { Bar::TopAuto },
@@ -995,23 +1002,37 @@ impl Settings {
                 let g = group!(1);
                 let c = line!(g, 0, "Lingua", "");
                 self.lingua(p, cx, c);
-                let g = group!(3);
+                // Isola degli aggiornamenti: versione, stato, un solo verbo per stato, ritorno indietro.
+                let slots = self.updates.slots();
+                let g = group!(4);
                 let c = line!(g, 0, "Versione attuale", "");
-                let s = format!("{} · build {}", updates::VERSION, updates::BUILD);
+                let copia = slots.map_or(String::new(), |(s, _)| format!(" · copia {}", (s as char).to_ascii_uppercase()));
+                let s = format!("{} · build {}{copia}", updates::VERSION, updates::build());
                 let sw = p.text_w(th.fs, &s);
                 p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
-                let st = updates::describe(self.updates.status);
+                let st = updates::describe(&self.updates.status);
                 line!(g, 1, "Stato", &st);
-                let c = line!(g, 2, "Verifica e installa", "");
-                let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
-                ui::button(p, ri, "Installa", matches!(self.updates.status, Status::Available(_)), &th);
-                let rc = Rect::new(ri.x - 104, c.cy() - 13, 96, 26);
-                ui::button(p, rc, "Controlla", false, &th);
-                self.hit(rc, 110, false);
-                self.hit(ri, 111, false);
-                let g = group!(1);
-                let c = line!(g, 0, "Aggiornamenti automatici", "Controllo in background");
-                self.toggle_at(p, cx, c, self.updates.auto, 112);
+                let c = line!(g, 2, "Cerca aggiornamenti", if cfg.upd_anteprima { "Canale Anteprima" } else { "Canale Stabile" });
+                let ri = Rect::new(c.r() - 140, c.cy() - 13, 140, 26);
+                let (verbo, id) = match self.updates.status {
+                    Status::Available(_) => ("Scarica e prepara", 111),
+                    Status::Ready(_) => ("Riavvia per applicare", 113),
+                    _ => ("Cerca", 110),
+                };
+                ui::button(p, ri, verbo, id != 110, &th);
+                self.hit(ri, id, false);
+                let prima = slots.and_then(|s| s.1);
+                let c = line!(g, 3, "Versione precedente", &prima.map_or(String::from("Nessuna nell'altra copia"), |b| format!("Build {b} nell'altra copia")));
+                if prima.is_some() {
+                    let rb = Rect::new(c.r() - 140, c.cy() - 13, 140, 26);
+                    ui::button(p, rb, "Torna indietro", false, &th);
+                    self.hit(rb, 114, false);
+                }
+                let g = group!(2);
+                let c = line!(g, 0, "Aggiornamento automatico", "Controlla ogni giorno e avvisa; non riavvia mai da solo");
+                self.toggle_at(p, cx, c, cfg.upd_auto, 112);
+                let c = line!(g, 1, "Canale Anteprima", "Versioni nuove prima, meno provate");
+                self.toggle_at(p, cx, c, cfg.upd_anteprima, 115);
             }
             Pane::Security => {
                 let g = group!(2);
@@ -1432,6 +1453,17 @@ impl App for Settings {
         let max = (self.content_h - self.view.h).max(0);
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        match self.updates.status {
+            Status::Working(false) => self.updates.status = Status::Working(true),
+            Status::Working(true) => {
+                self.updates.install(cx.cfg.upd_anteprima);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if cx.forma == Forma::Tastierino {
             return self.keys_tasti(cx, k);

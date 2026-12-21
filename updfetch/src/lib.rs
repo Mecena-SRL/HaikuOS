@@ -125,12 +125,7 @@ pub fn fetch<C: Connector>(
     key: &[u8; 32],
     current: u32,
 ) -> Result<(Manifest, Vec<u8>), FetchError> {
-    let m = get(client, manifest_url)?;
-    let text = core::str::from_utf8(&m).map_err(|_| FetchError::Manifest)?;
-    let man = parse_manifest(text).ok_or(FetchError::Manifest)?;
-    if !verify(&man, key) {
-        return Err(FetchError::Signature);
-    }
+    let man = manifest(client, manifest_url, key)?;
     if man.build <= current {
         return Err(FetchError::Rollback);
     }
@@ -142,6 +137,16 @@ pub fn fetch<C: Connector>(
         return Err(FetchError::Digest);
     }
     Ok((man, img))
+}
+
+/// Solo il manifest, con la firma già verificata (per «Cerca aggiornamenti»).
+pub fn manifest<C: Connector>(client: &mut Client<C>, url: &str, key: &[u8; 32]) -> Result<Manifest, FetchError> {
+    let m = get(client, url)?;
+    let man = parse_manifest(core::str::from_utf8(&m).map_err(|_| FetchError::Manifest)?).ok_or(FetchError::Manifest)?;
+    if !verify(&man, key) {
+        return Err(FetchError::Signature);
+    }
+    Ok(man)
 }
 
 fn get<C: Connector>(client: &mut Client<C>, url: &str) -> Result<Vec<u8>, FetchError> {

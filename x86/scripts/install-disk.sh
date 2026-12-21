@@ -13,19 +13,32 @@ ROOTDEV="$(findmnt -no SOURCE / | sed 's/[0-9]*$//;s/p[0-9]*$//')"
 [ -f "$ROOT/build/esp/EFI/BOOT/BOOTX64.EFI" ] || { echo "manca build/esp: esegui scripts/mkiso.sh"; exit 1; }
 echo "Piano per $DEV ($(lsblk -dno SIZE "$DEV")):"
 echo "  1. tabella GPT nuova (CANCELLA TUTTO)"
-echo "  2. partizione 1: EFI FAT32, 256 MiB, con GRUB e kernel HaikuOS"
+echo "  2. partizione 1: EFI FAT32, 256 MiB, con GRUB; 2-3: slot di sistema A e B, 128 MiB"
 echo "  3. avvio: EFI/BOOT/BOOTX64.EFI (UEFI, Secure Boot spento)"
 [ "${2:-}" = "--yes" ] || { echo "anteprima: aggiungi --yes per installare"; exit 0; }
 read -r -p "digita il nome del disco ($DEV) per confermare: " ok
 [ "$ok" = "$DEV" ] || { echo "annullato"; exit 1; }
 for p in $(lsblk -lno NAME "$DEV" | tail -n +2); do umount "/dev/$p" 2>/dev/null || true; done
 sgdisk --zap-all "$DEV" >/dev/null
-sgdisk -n1:1MiB:+256MiB -t1:EF00 -c1:HAIKUOS-EFI "$DEV" >/dev/null
-partx -u "$DEV"; sleep 1
-PART="${DEV}1"; [ -b "$PART" ] || PART="${DEV}p1"
-mkfs.fat -F32 -n HAIKUOS "$PART" >/dev/null
+# Come apps/disks/src/install.rs: EFI, poi slot di sistema A e B (docs/aggiornamenti.md).
+sgdisk -n1:1MiB:+256MiB -t1:EF00 -c1:HAIKUOS-EFI -n2:0:+128MiB -c2:HAIKU-A -n3:0:+128MiB -c3:HAIKU-B "$DEV" >/dev/null
+partx -u "$DEV" 2>/dev/null || true; partx -a "$DEV" 2>/dev/null || true; sleep 1
+P="$DEV"; [ -b "${DEV}1" ] || P="${DEV}p"
+mkfs.fat -F32 -n HAIKUOS "${P}1" >/dev/null
+mkfs.fat -F32 -s 1 -n HAIKU-A "${P}2" >/dev/null
+mkfs.fat -F32 -s 1 -n HAIKU-B "${P}3" >/dev/null
 # Niente mount: i file di build/esp (fatti da mkiso.sh, GRUB compreso) copiati con mtools.
+# EFI: EFI/ e boot/grub/ con grubenv; slot A: il resto di boot/ e build.txt.
 export MTOOLS_SKIP_CHECK=1
-mcopy -i "$PART" -s "$ROOT"/build/esp/* ::/ 2>/dev/null
+E="$ROOT/build/esp"; T=$(mktemp -d)
+grub-editenv "$T/grubenv" set haiku_slot=a haiku_try= haiku_boot=
+echo "${HAIKU_BUILD:-1}" > "$T/build.txt"
+mcopy -i "${P}1" -s "$E/EFI" ::/
+mmd -i "${P}1" ::/boot
+mcopy -i "${P}1" -s "$E/boot/grub" ::/boot/
+mcopy -i "${P}1" "$T/grubenv" ::/boot/grub/
+mmd -i "${P}2" ::/boot
+mcopy -i "${P}2" "$T/build.txt" $(find "$E/boot" -maxdepth 1 -type f) ::/boot/
+rm -rf "$T"
 sync
 echo "HaikuOS installato su $DEV. Avvia il PC da quel disco (UEFI)."

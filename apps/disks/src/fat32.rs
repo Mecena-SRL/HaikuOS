@@ -238,3 +238,62 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
     io(sector::write(d, p.first + 7, &fsi))?;
     io(sector::flush(d))
 }
+
+/// Trova un file (percorso con `/`, nomi 8.3) e ne dà (primo settore, byte). Solo file a
+/// cluster contigui, come quelli scritti da `write_files`: per riscriverli sul posto.
+pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
+    let rd = |lba| sector::read(d, lba, 1).ok();
+    let bs = rd(p.first)?;
+    let (spc, rsvd) = (bs[13] as u64, u16::from_le_bytes([bs[14], bs[15]]) as u64);
+    let fsz = u32::from_le_bytes(bs[36..40].try_into().ok()?) as u64;
+    let data = rsvd + bs[16] as u64 * fsz;
+    let at = |cl: u32| p.first + data + (cl as u64 - 2) * spc;
+    let next = |cl: u32| {
+        let s = rd(p.first + rsvd + cl as u64 * 4 / SECTOR)?;
+        let o = (cl as usize * 4) % 512;
+        Some(u32::from_le_bytes(s[o..o + 4].try_into().ok()?) & 0x0FFF_FFFF)
+    };
+    let mut cl = u32::from_le_bytes(bs[44..48].try_into().ok()?);
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    for (k, name) in parts.iter().enumerate() {
+        let (want, _) = short(name)?;
+        // Voci della cartella, cluster per cluster.
+        let mut hit = None;
+        let mut c = cl;
+        'dir: while (2..0x0FFF_FFF8).contains(&c) {
+            let buf = sector::read(d, at(c), spc).ok()?;
+            for e in buf.chunks(32) {
+                if e[0] == 0 {
+                    break 'dir;
+                }
+                if e[0] != 0xE5 && e[11] != 0x0F && e[..11] == want {
+                    hit = Some(e.to_vec());
+                    break 'dir;
+                }
+            }
+            c = next(c)?;
+        }
+        let e = hit?;
+        let first = (u16::from_le_bytes([e[20], e[21]]) as u32) << 16 | u16::from_le_bytes([e[26], e[27]]) as u32;
+        if k + 1 < parts.len() {
+            cl = first;
+            continue;
+        }
+        let size = u32::from_le_bytes(e[28..32].try_into().ok()?);
+        // Contiguo: ogni cluster punta al successivo.
+        let n = (size as u64).div_ceil(spc * SECTOR);
+        for i in 0..n.saturating_sub(1) as u32 {
+            (next(first + i)? == first + i + 1).then_some(())?;
+        }
+        return Some((at(first), size));
+    }
+    None
+}
+
+/// Legge per intero un file contiguo (vedi `find`).
+pub fn read_file(d: &Dev, p: &Part, path: &str) -> Option<Vec<u8>> {
+    let (lba, size) = find(d, p, path)?;
+    let mut v = sector::read(d, lba, (size as u64).div_ceil(SECTOR).max(1)).ok()?;
+    v.truncate(size as usize);
+    Some(v)
+}

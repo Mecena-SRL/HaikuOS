@@ -1,6 +1,6 @@
 //! Installazione: GPT + EFI FAT32 con i file dell'archivio + Kintsugi, letta con mtools.
 use haiku_disks::gpt::{Kind, Table};
-use haiku_disks::install;
+use haiku_disks::{install, slots};
 use haiku_disks::sector::{self, Dev};
 use kintsugi::MemDev;
 use std::process::Command;
@@ -22,7 +22,7 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn installa_su_disco_vuoto() {
-    let d: Dev = sector::share(Box::new(MemDev::new(600 * 256)));
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
     let files: [(&str, &[u8]); 5] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
@@ -37,7 +37,23 @@ fn installa_su_disco_vuoto() {
     assert_eq!(steps, [1, 2, 3, 4]);
     let (t, h) = Table::read(&d).unwrap();
     assert!(h.ok());
-    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::Kintsugi]);
+    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
+    // Stato d'avvio e slot.
+    assert_eq!(slots::read(&d), Some(slots::Env { slot: b'a', try_: None, boot: None }));
+    assert_eq!(slots::build(&d, b'a'), Some(install::build()));
+    assert_eq!(slots::build(&d, b'b'), None);
+    slots::stage(&d, b'b', &[("boot/kernel.bin", b"nuovo")], 2, 7).unwrap();
+    assert_eq!(slots::build(&d, b'b'), Some(2));
+    slots::arm(&d, b'b').unwrap();
+    assert_eq!(slots::read(&d).unwrap().try_, Some(b'b'));
+    // GRUB consuma il tentativo e segna lo slot avviato; il kernel conferma.
+    let mut e = slots::read(&d).unwrap();
+    e.try_ = None;
+    e.boot = Some(b'b');
+    slots::write(&d, &e).unwrap();
+    assert_eq!(slots::confirm(&d), Ok(true));
+    assert_eq!(slots::read(&d).unwrap().slot, b'b');
+    assert_eq!(slots::confirm(&d), Ok(false));
     if Command::new("mtype").arg("--version").output().is_err() {
         return; // senza mtools: solo la tabella
     }
@@ -48,7 +64,9 @@ fn installa_su_disco_vuoto() {
     std::fs::write(&path, &img).unwrap();
     let at = format!("{}@@{}", path.display(), t.parts[0].first * 512);
     let get = |f: &str| Command::new("mtype").env("MTOOLS_SKIP_CHECK", "1").args(["-i", &at, f]).output().unwrap();
-    assert_eq!(get("::/boot/kernel.bin").stdout, big);
+    assert_eq!(get("::/boot/grub/grubenv").stdout.len(), 1024);
+    let a = format!("{}@@{}", path.display(), t.parts[1].first * 512);
+    assert_eq!(Command::new("mtype").env("MTOOLS_SKIP_CHECK", "1").args(["-i", &a, "::/boot/kernel.bin"]).output().unwrap().stdout, big);
     assert_eq!(get("::/EFI/BOOT/BOOTX64.EFI").stdout, b"efi");
     assert_eq!(get("::/boot/grub/grub.cfg").stdout, b"menuentry");
     // Il volume deve passare il controllo di dosfstools (FAT, cartelle, FSInfo).
