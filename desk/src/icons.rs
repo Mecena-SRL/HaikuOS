@@ -42,6 +42,20 @@ pub enum AppIcon {
     Base,
     /// Officina (squadra e matita su ambra).
     Officina,
+    /// Carta (pagina con l'angolo piegato su ambra).
+    Documents,
+    /// Caratteri (Aa su ambra).
+    Fonts,
+    /// Strumenti (bussola su salvia).
+    Tools,
+    /// Dischi (unità su ardesia); il disco come oggetto è `Disk`.
+    Disks,
+    /// Server (due unità impilate su ardesia).
+    Server,
+    /// Installa (pacchetto su ardesia).
+    Package,
+    /// Punto, l'app isolata d'esempio (bersaglio su glicine).
+    Punto,
     // Tipi di file
     Folder,
     Doc,
@@ -425,6 +439,53 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Documents => {
+                let r = plate(&mut p, n, SABBIA);
+                shape(&mut p, r, &[Seg::M(31.0, 16.0), Seg::L(56.0, 16.0), Seg::L(75.0, 35.0), Seg::L(75.0, 79.0), Seg::L(70.0, 84.0), Seg::L(30.0, 84.0), Seg::L(25.0, 79.0), Seg::L(25.0, 22.0), Seg::Z], white);
+                shape(&mut p, r, &[Seg::M(56.0, 16.0), Seg::L(56.0, 35.0), Seg::L(75.0, 35.0), Seg::Z], rgba(SABBIA, 130));
+                for (y, w) in [(46, 32), (57, 32), (68, 20)] { rr(&mut p, r, 34, y, w, 5, 2, rgb(SABBIA)); }
+            }
+            AppIcon::Fonts => {
+                let r = plate(&mut p, n, SABBIA);
+                ln(&mut p, r, 18, 72, 33, 28, 8, white);
+                ln(&mut p, r, 33, 28, 48, 72, 8, white);
+                ln(&mut p, r, 23, 57, 43, 57, 7, white);
+                circ(&mut p, r, 66, 60, 15, white);
+                circ(&mut p, r, 66, 60, 7, rgb(SABBIA));
+                ln(&mut p, r, 78, 48, 78, 72, 7, white);
+            }
+            AppIcon::Tools => {
+                let r = plate(&mut p, n, SALVIA);
+                circ(&mut p, r, 50, 50, 32, white);
+                shape(&mut p, r, &[Seg::M(67.0, 33.0), Seg::L(57.0, 57.0), Seg::L(43.0, 43.0), Seg::Z], rgb(SALVIA));
+                shape(&mut p, r, &[Seg::M(33.0, 67.0), Seg::L(57.0, 57.0), Seg::L(43.0, 43.0), Seg::Z], rgba(SALVIA, 130));
+                circ(&mut p, r, 50, 50, 4, white);
+            }
+            AppIcon::Disks => {
+                let r = plate(&mut p, n, ARDESIA);
+                rr(&mut p, r, 16, 32, 68, 36, 9, white);
+                ln(&mut p, r, 28, 50, 48, 50, 6, rgb(ARDESIA));
+                circ(&mut p, r, 70, 50, 5, rgb(ARDESIA));
+            }
+            AppIcon::Server => {
+                let r = plate(&mut p, n, ARDESIA);
+                for y in [23, 53] {
+                    rr(&mut p, r, 19, y, 62, 24, 7, white);
+                    circ(&mut p, r, 32, y + 12, 5, rgb(ARDESIA));
+                    ln(&mut p, r, 48, y + 12, 68, y + 12, 5, rgba(ARDESIA, 130));
+                }
+            }
+            AppIcon::Package => {
+                let r = plate(&mut p, n, ARDESIA);
+                shape(&mut p, r, &[Seg::M(50.0, 16.0), Seg::L(80.0, 31.0), Seg::L(80.0, 69.0), Seg::L(50.0, 84.0), Seg::L(20.0, 69.0), Seg::L(20.0, 31.0), Seg::Z], white);
+                for (x0, y0, x1, y1) in [(22, 33, 50, 47), (50, 47, 78, 33), (50, 47, 50, 81)] { ln(&mut p, r, x0, y0, x1, y1, 5, rgb(ARDESIA)); }
+            }
+            AppIcon::Punto => {
+                let r = plate(&mut p, n, GLICINE);
+                circ(&mut p, r, 50, 50, 31, white);
+                circ(&mut p, r, 50, 50, 23, rgb(GLICINE));
+                circ(&mut p, r, 50, 50, 11, white);
             }
             AppIcon::Contacts => {
                 let r = plate(&mut p, n, LAGO);

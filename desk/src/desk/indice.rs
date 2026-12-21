@@ -329,8 +329,7 @@ impl Desk {
         let mut y = col.y - self.ia.scorre[2];
         metti(2, col, &mut y, 36, El::Titolo("Nuovo"));
         for (a, t) in NEW_SHEETS.into_iter().chain([(AppKind::Calendar, "Evento"), (AppKind::Contacts, "Contatto")]) {
-            let ic = match a { AppKind::Documents => AppIcon::Doc, AppKind::Griglia => AppIcon::Sheet, AppKind::Scena => AppIcon::Slides, AppKind::Editor => AppIcon::Text, _ => a.icon() };
-            metti(2, col, &mut y, riga, El::Riga(ic, t.into(), String::new(), SearchHit::App(a)));
+            metti(2, col, &mut y, riga, El::Riga(a.icon(), t.into(), String::new(), SearchHit::App(a)));
         }
         y += 14;
         metti(2, col, &mut y, 36, El::Titolo("Luoghi"));
