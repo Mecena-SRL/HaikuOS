@@ -26,6 +26,13 @@ impl Stream for Canned {
             ("vivo.test", "/") => (200, "text/html", "<title>Vivo</title><p id=n>0</p><button id=b>Più</button><form action=/cerca><input name=q id=q><input type=checkbox name=c value=si><input type=submit id=s value=Cerca></form><form method=post action=/invia><input name=u value=ivan><select name=l id=l><option>it<option value=en>English</select><button>Entra</button></form><p id=c>-</p><script>document.getElementById('l').addEventListener('change', () => { document.getElementById('c').textContent = 'cambiato' })</script><script>document.getElementById('b').addEventListener('click', () => { const n = document.getElementById('n'); n.textContent = String(+n.textContent + 1) })</script>".into()),
             ("vivo.test", p) if p.starts_with("/cerca?") => (200, "text/html", format!("<title>{}</title>", &p[7..])),
             ("vivo.test", "/f") => (200, "text/html", "<title>F</title><p id=o>-</p><button id=b>Manda</button><script>fetch('/dati').then(r => r.json()).then(d => { document.getElementById('o').textContent = 'n=' + d.n + (r0 ? '' : '') }); var r0 = 1; document.getElementById('b').onclick = async () => { const r = await fetch('/eco', { method: 'POST', body: 'ciao' }); document.getElementById('o').textContent = r.status + ' ' + await r.text() }</script>".into()),
+            ("vivo.test", "/x") => (200, "text/html", "<title>X</title><p id=o>-</p><script>var x = new XMLHttpRequest(); x.open('get', '/dati'); x.responseType = 'json'; x.onload = function () { document.getElementById('o').textContent = 'xhr ' + this.status + ' ' + x.response.n }; x.send()</script>".into()),
+            ("vivo.test", "/su") => (200, "text/html", "<title>Su</title><form method=post action=/carica enctype=multipart/form-data><input name=t value=ciao><input type=file name=f id=f><input type=submit id=s value=Manda></form>".into()),
+            ("vivo.test", "/carica") => {
+                let b = line.splitn(2, "\r\n\r\n").nth(1).unwrap_or("");
+                let ok = b.contains("name=\"t\"\r\n\r\nciao\r\n") && b.contains("filename=\"nota.txt\"") && b.contains("\r\n\r\nriga uno\r\n--");
+                (200, "text/html", format!("<title>multipart {ok}</title>"))
+            }
             ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
             ("vivo.test", "/eco") => (200, "text/plain", line.split("\r\n\r\n").nth(1).unwrap_or("").into()),
             ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
@@ -311,4 +318,33 @@ fn un_file_si_scarica_e_la_pagina_resta() {
     assert_eq!(b.tab().entries.len(), 1);
     let d = b.downloads.pop().unwrap();
     assert_eq!((d.name.as_str(), d.ctype.as_str(), d.body.as_slice()), ("manuale.pdf", "application/pdf", &b"%PDF-1.4"[..]));
+}
+
+#[test]
+fn xmlhttprequest_sopra_fetch() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://vivo.test/x");
+    b.pump(&mut c, &M);
+    assert!(b.tab().page.as_ref().unwrap().text().contains("xhr 200 7"), "{}", b.tab().page.as_ref().unwrap().text());
+}
+
+#[test]
+fn un_file_parte_col_modulo_multipart() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://vivo.test/su");
+    let id = |b: &Browser, name: &str| {
+        let src = &b.tab().current().unwrap().source;
+        let i = src.find(&format!("id=\"{name}\"")).unwrap();
+        let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
+        src[k..k + src[k..].find('"').unwrap()].parse::<usize>().unwrap()
+    };
+    let f = id(&b, "f");
+    assert!(b.is_file_input(f) && !b.is_file_input(id(&b, "s")));
+    b.attach(&M, f, "nota.txt", b"riga uno".to_vec());
+    assert!(b.tab().page.as_ref().unwrap().text().contains("nota.txt"));
+    let s = id(&b, "s");
+    b.activate(&mut c, &M, s);
+    assert_eq!(b.tab().current().unwrap().title, "multipart true");
 }

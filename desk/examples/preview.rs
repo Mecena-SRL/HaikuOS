@@ -82,6 +82,7 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     let body = match other.iter().find(|o| o.0 == host) {
         Some((_, t)) => format!("<meta name=theme-color content={}><title>{t}</title><nav style=\"position:sticky;top:0;background:#fffcf7;padding:8px 0;border-bottom:1px solid #dcd6cc\"><b>{t}</b> · <a href=/>Voce</a> · <a href=/>Discussione</a></nav><h1>{t}</h1>", if host.contains("rust") {"#F8E5C8"} else {"#2B59E8"}) + &"<p>Pagina di prova della rete finta: testo che riempie la pagina per poterla scorrere.</p>".repeat(40),
         None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
+        None if host == "carica.haikuos.org" => "<title>Manda un file</title><body style=\"margin:0;padding:12px 16px\"><form method=post enctype=multipart/form-data><input type=file name=f></form><h1>Manda un file</h1><p>Allega il documento da firmare.</p></body>".into(),
         None if host == "modulo.haikuos.org" => "<title>Iscrizione</title><body style=\"margin:0;padding:12px 16px\"><select name=lingua><option>Italiano<option>English<option selected>Français<option>Deutsch<option>Español</select><h1>Iscriviti al diario</h1><p>Scegli la lingua delle lettere.</p></body>".into(),
         None if host == "accesso.poste.it" || host == "p0ste.it" => login.into(),
         None => return Err(web::http::HttpError::Transport("rete finta".into())),
@@ -626,6 +627,16 @@ fn main() {
         let f = d.frame_of(id).unwrap_or_default();
         d.click(f.x + 40, f.y + 58);
         shot(&mut d, &dir, "browser_tendina");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "carica.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        d.click(f.x + 40, f.y + 58);
+        shot(&mut d, &dir, "browser_file");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`
