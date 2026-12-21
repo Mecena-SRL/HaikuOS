@@ -39,7 +39,7 @@ impl<'a> RgbSurface<'a> {
         (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
     }
 
-    fn mix(&mut self, x: i32, y: i32, a: u32, c: u32) {
+    pub fn mix(&mut self, x: i32, y: i32, a: u32, c: u32) {
         let i = (y * self.w + x) as usize;
         let d = self.buf[i];
         let ch = |s: u32| -> u32 {

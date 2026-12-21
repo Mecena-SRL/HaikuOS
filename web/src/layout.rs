@@ -13,7 +13,7 @@
 //! baseline tipografica vera, `overflow` con ritaglio, `z-index`.
 
 use crate::css::cascade::{
-    Align, ComputedStyle, Display, FlexDirection, Justify, ListStyle, Position, Size, Styles, TextAlign,
+    Align, ComputedStyle, Display, FlexDirection, Gradient, Justify, ListStyle, Position, Size, Styles, TextAlign,
     TextTransform, WhiteSpace,
 };
 use crate::css::values::{Color, Lp};
@@ -67,12 +67,34 @@ pub enum Item {
     Image { rect: Rect, src: Option<String>, alt: String },
     /// Ritaglio (`overflow` diverso da visible): `Some` apre, `None` chiude l'ultimo aperto.
     Clip { rect: Option<Rect> },
+    /// Riempimento con angoli arrotondati (`radius` px), sfumatura o immagine di sfondo.
+    Fill { rect: Rect, radius: f32, paint: Paint },
+    /// Bordo uniforme arrotondato largo `width`.
+    Ring { rect: Rect, radius: f32, width: f32, color: Color },
+    /// Ombra (`box-shadow`): rettangolo già spostato e allargato, sfocata di `blur` px.
+    Shadow { rect: Rect, radius: f32, blur: f32, color: Color },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Paint {
+    Color(Color),
+    Gradient(Gradient),
+    /// `background-image`: sorgente risolta, `size` come in `ComputedStyle::background_size`,
+    /// `wh` in px (-1 = auto), `pos` frazioni, `repeat`.
+    Image { src: String, size: u8, wh: (f32, f32), pos: (f32, f32), repeat: bool },
 }
 
 impl Item {
+    fn rect(&self) -> Option<Rect> {
+        match self {
+            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } => Some(*rect),
+            _ => None,
+        }
+    }
+
     fn translate(&mut self, dx: f32, dy: f32) {
         match self {
-            Item::Rect { rect, .. } | Item::Image { rect, .. } => {
+            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } | Item::Clip { rect: Some(rect) } => {
                 rect.x += dx;
                 rect.y += dy;
             }
@@ -80,21 +102,25 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
-            Item::Clip { rect } => {
-                if let Some(r) = rect {
-                    r.x += dx;
-                    r.y += dy;
-                }
-            }
+            Item::Clip { rect: None } => {}
+        }
+    }
+
+    /// `opacity`: moltiplica l'alfa di ogni colore.
+    fn fade(&mut self, f: f32) {
+        let m = |c: &mut Color| c.a = (c.a as f32 * f + 0.5) as u8;
+        match self {
+            Item::Rect { color, .. } | Item::Text { color, .. } | Item::Bullet { color, .. } | Item::Ring { color, .. } | Item::Shadow { color, .. } | Item::Fill { paint: Paint::Color(color), .. } => m(color),
+            Item::Fill { paint: Paint::Gradient(g), .. } => g.stops.iter_mut().for_each(|(_, c)| m(c)),
+            _ => {}
         }
     }
 
     fn right(&self) -> f32 {
         match self {
-            Item::Rect { rect, .. } | Item::Image { rect, .. } => rect.x + rect.w,
             Item::Text { x, w, .. } => x + w,
             Item::Bullet { x, size, .. } => x + size,
-            Item::Clip { .. } => 0.0,
+            _ => self.rect().map_or(0.0, |r| r.x + r.w),
         }
     }
 }
@@ -341,10 +367,10 @@ pub fn layout_document_with_images(
                     l.layout_abs(a, icb);
                 }
                 let bottom = l.items.iter().filter_map(|i| match i {
-                    Item::Rect { rect, .. } | Item::Image { rect, .. } => Some(rect.y + rect.h),
                     Item::Text { y, size, .. } => Some(y + size * 1.3),
                     Item::Bullet { y, size, .. } => Some(y + size),
-                    Item::Clip { .. } => None,
+                    Item::Shadow { .. } => None,
+                    _ => i.rect().map(|r| r.y + r.h),
                 }).fold(0.0f32, f32::max);
                 height = height.max(bottom);
             }
@@ -553,10 +579,7 @@ impl<'a> Layout<'a> {
         let rect = Rect { x: left, y, w: border_w, h: border_h };
         if !s.visibility_hidden {
             let mut deco = Vec::new();
-            if !s.background_color.is_transparent() {
-                deco.push(Item::Rect { rect, color: s.background_color });
-            }
-            border_items(s, rect, &mut deco);
+            self.backdrop(s, rect, &mut deco);
             if s.display == Display::ListItem && s.list_style != ListStyle::None {
                 self.marker(n, s, content_x, content_y, &mut deco);
             }
@@ -570,6 +593,13 @@ impl<'a> Layout<'a> {
                 self.items.push(Item::Clip { rect: None });
             } else {
                 self.items.extend(tail);
+            }
+            if s.opacity < 1.0 {
+                self.items[bg_index..].iter_mut().for_each(|i| i.fade(s.opacity));
+            }
+            let (tx, ty) = (s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
+            if tx != 0.0 || ty != 0.0 {
+                self.items[bg_index..].iter_mut().for_each(|i| i.translate(tx, ty));
             }
         }
         // `display: block` dentro un <a href>: tutta l'area è cliccabile.
@@ -646,8 +676,8 @@ impl<'a> Layout<'a> {
         match e.name.as_str() {
             "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
                 let (dw, dh) = match e.name.as_str() {
-                    "img" if e.attr("src").and_then(|src| self.images?.get(&self.resolve(src))).is_some() => {
-                        let img = self.images.unwrap().get(&self.resolve(e.attr("src").unwrap())).unwrap();
+                    "img" if crate::img_src(e).and_then(|src| self.images?.get(&self.resolve(src))).is_some() => {
+                        let img = self.images.unwrap().get(&self.resolve(crate::img_src(e).unwrap())).unwrap();
                         (img.width as f32, img.height as f32)
                     }
                     "img" => {
@@ -701,7 +731,7 @@ impl<'a> Layout<'a> {
                 "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
                     let h = fixed_h.unwrap_or(0.0);
                     if !s.visibility_hidden {
-                        let src = e.attr("src").map(|v| self.resolve(v));
+                        let src = crate::img_src(e).map(|v| self.resolve(v));
                         self.items.push(Item::Image {
                             rect: Rect { x, y, w, h },
                             src,
@@ -1012,6 +1042,35 @@ impl<'a> Layout<'a> {
             cur = self.doc.parent(c);
         }
         None
+    }
+
+    /// Ombra, sfondo (colore, sfumatura, immagine) e bordi del box `r`.
+    fn backdrop(&self, s: &ComputedStyle, r: Rect, out: &mut Vec<Item>) {
+        let rad = s.border_radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        if let Some(sh) = s.box_shadow.filter(|sh| sh.color.a > 0) {
+            let sp = sh.spread;
+            let rect = Rect { x: r.x + sh.dx - sp, y: r.y + sh.dy - sp, w: r.w + 2.0 * sp, h: r.h + 2.0 * sp };
+            out.push(Item::Shadow { rect, radius: (rad + sp).max(0.0), blur: sh.blur, color: sh.color });
+        }
+        if !s.background_color.is_transparent() {
+            out.push(if rad > 0.0 { Item::Fill { rect: r, radius: rad, paint: Paint::Color(s.background_color) } } else { Item::Rect { rect: r, color: s.background_color } });
+        }
+        if let Some(g) = &s.background_gradient {
+            out.push(Item::Fill { rect: r, radius: rad, paint: Paint::Gradient(g.clone()) });
+        } else if let Some(u) = &s.background_image {
+            let (w, h) = s.background_wh;
+            let h = if h.px < 0.0 && h.pct == 0.0 { -1.0 } else { h.resolve(r.h) };
+            let paint = Paint::Image { src: self.resolve(u), size: s.background_size, wh: (w.resolve(r.w), h), pos: s.background_pos, repeat: s.background_repeat };
+            out.push(Item::Fill { rect: r, radius: rad, paint });
+        }
+        let w = s.border(0);
+        if rad > 0.0 && w > 0.0 && (0..4).all(|i| s.border(i) == w && s.border_color[i] == s.border_color[0]) {
+            if !s.border_color[0].is_transparent() {
+                out.push(Item::Ring { rect: r, radius: rad, width: w, color: s.border_color[0] });
+            }
+        } else {
+            border_items(s, r, out);
+        }
     }
 
     fn resolve(&self, href: &str) -> String {
