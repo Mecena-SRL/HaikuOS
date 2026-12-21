@@ -62,7 +62,7 @@ const M_NEWU: u16 = 1620;
 const M_NEWS: u16 = 1621;
 const M_ADDR: u16 = 1622;
 /// Il sistema toglie la barra laterale sotto questa larghezza (`Desk::draw_window`).
-const WIDE: i32 = 520;
+const WIDE: i32 = crate::stile::LATO_MIN;
 const SAID: u32 = 2200;
 const COLORS: [u32; 6] = [0x3F5FA8, 0x30B0C7, 0xD9813B, 0x8A6BB8, 0x5E9B62, 0xC8553D];
 
