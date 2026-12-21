@@ -269,33 +269,59 @@ fn clamp_size(size: i32) -> i64 {
     size.clamp(1, MAX_SIZE) as i64
 }
 
+/// Font e glifo per `ch`: quello di `f`, o il font di sistema se `f` non lo ha.
+fn pick<'a>(f: &Font<'a>, ui: &Option<Font<'static>>, ch: char) -> (Font<'a>, u16) {
+    match f.glyph_id(ch as u32) {
+        0 => match ui {
+            Some(u) => (*u, u.glyph_id(ch as u32)),
+            None => (*f, 0),
+        },
+        g => (*f, g),
+    }
+}
+
 /// Avanzo totale di `s` in 1/256 px a `size` px per em (kerning escluso).
 fn run_width(f: &Font, size: i64, s: &str) -> i64 {
-    s.chars().map(|ch| f.advance(f.glyph_id(ch as u32)) as i64 * size * 256 / f.upem as i64).sum()
+    let ui = fonts::ui();
+    s.chars().map(|ch| {
+        let (f, g) = pick(f, &ui, ch);
+        f.advance(g) as i64 * size * 256 / f.upem as i64
+    }).sum()
 }
 
 /// Larghezza in px di `s` a `size` px per em, con il font di sistema.
 pub fn advance(size: i32, s: &str) -> i32 {
     match fonts::ui() {
-        Some(f) => ((run_width(&f, clamp_size(size), s) + 128) / 256) as i32,
+        Some(f) => advance_with(&f, size, s),
         None => 0,
     }
+}
+
+/// Larghezza in px di `s` con il font `f` (i caratteri che mancano vengono dal font di sistema).
+pub fn advance_with(f: &Font, size: i32, s: &str) -> i32 {
+    ((run_width(f, clamp_size(size), s) + 128) / 256) as i32
 }
 
 /// Disegna `s` con origine `(x, y)` (alto del riquadro dell'em) e `size` px per em. Ritorna la larghezza.
 pub fn draw_text<C: Canvas>(c: &mut C, x: i32, y: i32, size: i32, s: &str, t: Tok) -> i32 {
     let Some(f) = fonts::ui() else { return 0 };
+    draw_text_with(c, &f, x, y, size, s, t)
+}
+
+/// Come `draw_text`, con il font `f`.
+pub fn draw_text_with<C: Canvas>(c: &mut C, f: &Font, x: i32, y: i32, size: i32, s: &str, t: Tok) -> i32 {
+    let ui = fonts::ui();
     let size = clamp_size(size);
     let base = y as i64 * 256 + f.ascender as i64 * size * 256 / f.upem as i64;
     let mut pen = x as i64 * 256;
     for ch in s.chars() {
-        let gid = f.glyph_id(ch as u32);
-        if let Some(g) = f.glyph(gid) {
-            raster_edges(c, &glyph_edges(&g, f.upem, pen, base, size), t);
+        let (g, gid) = pick(f, &ui, ch);
+        if let Some(gl) = g.glyph(gid) {
+            raster_edges(c, &glyph_edges(&gl, g.upem, pen, base, size), t);
         }
-        pen += f.advance(gid) as i64 * size * 256 / f.upem as i64;
+        pen += g.advance(gid) as i64 * size * 256 / g.upem as i64;
     }
-    ((run_width(&f, size, s) + 128) / 256) as i32
+    ((run_width(f, size, s) + 128) / 256) as i32
 }
 
 /// Ruolo di un testo di sistema: sceglie il font di default (vedi `fonts/README.md`).
@@ -309,7 +335,7 @@ pub enum Role {
 /// Font di default per ruolo, percorso di riferimento nel repo. I byte sono incorporati in `fonts.rs`.
 pub const fn default_font(r: Role) -> &'static str {
     match r {
-        Role::Ui => "fonts/Inter/Inter-Variable.ttf",
+        Role::Ui => "fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf",
         Role::Mono => "fonts/JetBrainsMono/JetBrainsMono-Regular.ttf",
         Role::Reading => "fonts/NotoSerif/NotoSerif-Regular.ttf",
     }

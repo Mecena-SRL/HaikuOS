@@ -1,0 +1,11 @@
+[package]
+name = "haiku-virtio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Trasporto virtio 1.x (PCI moderno) e comandi virtio-gpu 2D. no_std, senza heap, senza registri."
+
+# Crate puro, come `profile/` e `fusion/`: workspace proprio, test sull'host con `cargo test`.
+[workspace]
+
+[dependencies]

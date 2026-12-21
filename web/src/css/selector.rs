@@ -6,7 +6,7 @@
 //! `:*-of-type`), `:not()`, `:is()`, `:where()`, `:link`/`:any-link`, e gli stati
 //! `:hover`/`:focus`/`:active`/`:visited`/`:checked`/`:disabled` (dallo stato dato al matcher).
 //! Pseudo-elementi (`::before`, `::after`, `::first-line`...): riconosciuti ma non generano
-//! contenuto, quindi la regola viene scartata. `:has()` non è supportato.
+//! contenuto, quindi la regola viene scartata. `:has()` supporta selettori relativi (`> a`, `+ p`, `~ p`, `a b`).
 
 use super::syntax::{tokenize, Cv, Tok};
 use crate::dom::{Document, Element, NodeData, NodeId};
@@ -47,6 +47,8 @@ pub enum Simple {
     Is(Vec<Selector>),
     /// Come `:is()` ma con specificità zero.
     Where(Vec<Selector>),
+    /// `:has()`: selettori relativi (combinatore iniziale, `Descendant` se omesso).
+    Has(Vec<(Combinator, Selector)>),
     Link,
     State(State),
     /// Pseudo-classe sconosciuta: non corrisponde mai.
@@ -107,6 +109,12 @@ fn add_spec(s: &mut Specificity, simple: &Simple) {
         Simple::Id(_) => s.0 += 1,
         Simple::Type(_) => s.2 += 1,
         Simple::Universal | Simple::Where(_) => {}
+        Simple::Has(l) => {
+            let m = l.iter().map(|(_, x)| x.specificity()).max().unwrap_or((0, 0, 0));
+            s.0 += m.0;
+            s.1 += m.1;
+            s.2 += m.2;
+        }
         Simple::Not(l) | Simple::Is(l) => {
             let m = max_spec(l);
             s.0 += m.0;
@@ -291,6 +299,26 @@ fn pseudo_func(f: &str, args: &[Cv]) -> Option<Simple> {
         "not" => Some(Simple::Not(parse_selector_list(args)?)),
         "is" | "matches" | "-webkit-any" => Some(Simple::Is(parse_selector_list(args).unwrap_or_default())),
         "where" => Some(Simple::Where(parse_selector_list(args).unwrap_or_default())),
+        "has" => {
+            let mut out = Vec::new();
+            for part in args.split(|c| *c == Cv::Tok(Tok::Comma)) {
+                let mut part = part;
+                while part.first() == Some(&Cv::Tok(Tok::Ws)) {
+                    part = &part[1..];
+                }
+                let comb = match part.first() {
+                    Some(Cv::Tok(Tok::Delim('>'))) => Combinator::Child,
+                    Some(Cv::Tok(Tok::Delim('+'))) => Combinator::NextSibling,
+                    Some(Cv::Tok(Tok::Delim('~'))) => Combinator::SubsequentSibling,
+                    _ => Combinator::Descendant,
+                };
+                if comb != Combinator::Descendant {
+                    part = &part[1..];
+                }
+                out.push((comb, parse_complex(part)?));
+            }
+            Some(Simple::Has(out))
+        }
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
             let (a, b) = parse_anb(args)?;
             Some(match f {
@@ -408,21 +436,85 @@ impl<'a> Matcher<'a> {
         if sel.pseudo_element.is_some() {
             return false;
         }
-        self.match_from(sel, 0, node)
+        self.match_from(sel, 0, node, None)
     }
 
-    fn match_from(&self, sel: &Selector, k: usize, node: NodeId) -> bool {
+    /// Come `matches`, ma per il pseudo-elemento `kind` (`before`/`after`) del selettore: il resto
+    /// del selettore deve corrispondere all'elemento `node`.
+    pub fn matches_pseudo(&self, sel: &Selector, node: NodeId, kind: &str) -> bool {
+        sel.pseudo_element.as_deref().map_or(false, |p| p.trim_start_matches(':').eq_ignore_ascii_case(kind))
+            && self.match_from(sel, 0, node, None)
+    }
+
+    /// Il soggetto `x` sta nella relazione `rc` con l'àncora di `:has()`?
+    fn related(&self, x: NodeId, (anchor, rc): (NodeId, Combinator)) -> bool {
+        match rc {
+            Combinator::Child => self.parent_el(x) == Some(anchor),
+            Combinator::Descendant => {
+                let mut cur = self.parent_el(x);
+                while let Some(p) = cur {
+                    if p == anchor {
+                        return true;
+                    }
+                    cur = self.parent_el(p);
+                }
+                false
+            }
+            Combinator::NextSibling => self.doc.prev_element_sibling(x) == Some(anchor),
+            Combinator::SubsequentSibling => {
+                let mut cur = self.doc.prev_element_sibling(x);
+                while let Some(s) = cur {
+                    if s == anchor {
+                        return true;
+                    }
+                    cur = self.doc.prev_element_sibling(s);
+                }
+                false
+            }
+        }
+    }
+
+    fn has(&self, rels: &[(Combinator, Selector)], node: NodeId) -> bool {
+        fn walk(m: &Matcher, n: NodeId, out: &mut Vec<NodeId>) {
+            for &k in m.doc.children(n) {
+                if m.doc.element(k).is_some() {
+                    out.push(k);
+                    walk(m, k, out);
+                }
+            }
+        }
+        rels.iter().any(|(rc, sel)| {
+            if sel.pseudo_element.is_some() {
+                return false;
+            }
+            let mut cands = Vec::new();
+            match rc {
+                Combinator::Descendant | Combinator::Child => walk(self, node, &mut cands),
+                _ => {
+                    let mut cur = self.doc.next_element_sibling(node);
+                    while let Some(sb) = cur {
+                        cands.push(sb);
+                        walk(self, sb, &mut cands);
+                        cur = self.doc.next_element_sibling(sb);
+                    }
+                }
+            }
+            cands.into_iter().any(|c| self.match_from(sel, 0, c, Some((node, *rc))))
+        })
+    }
+
+    fn match_from(&self, sel: &Selector, k: usize, node: NodeId, rel: Option<(NodeId, Combinator)>) -> bool {
         let (compound, comb) = &sel.parts[k];
         if !self.compound(compound, node) {
             return false;
         }
-        let Some(comb) = comb else { return true };
+        let Some(comb) = comb else { return rel.map_or(true, |r| self.related(node, r)) };
         match comb {
-            Combinator::Child => self.parent_el(node).map_or(false, |p| self.match_from(sel, k + 1, p)),
+            Combinator::Child => self.parent_el(node).map_or(false, |p| self.match_from(sel, k + 1, p, rel)),
             Combinator::Descendant => {
                 let mut cur = self.parent_el(node);
                 while let Some(p) = cur {
-                    if self.match_from(sel, k + 1, p) {
+                    if self.match_from(sel, k + 1, p, rel) {
                         return true;
                     }
                     cur = self.parent_el(p);
@@ -430,12 +522,12 @@ impl<'a> Matcher<'a> {
                 false
             }
             Combinator::NextSibling => {
-                self.doc.prev_element_sibling(node).map_or(false, |s| self.match_from(sel, k + 1, s))
+                self.doc.prev_element_sibling(node).map_or(false, |s| self.match_from(sel, k + 1, s, rel))
             }
             Combinator::SubsequentSibling => {
                 let mut cur = self.doc.prev_element_sibling(node);
                 while let Some(s) = cur {
-                    if self.match_from(sel, k + 1, s) {
+                    if self.match_from(sel, k + 1, s, rel) {
                         return true;
                     }
                     cur = self.doc.prev_element_sibling(s);
@@ -520,6 +612,7 @@ impl<'a> Matcher<'a> {
             }
             Simple::Not(list) => !list.iter().any(|x| self.matches(x, node)),
             Simple::Is(list) | Simple::Where(list) => list.iter().any(|x| self.matches(x, node)),
+            Simple::Has(rels) => self.has(rels, node),
             Simple::Link => matches!(e.name.as_str(), "a" | "area") && e.attr("href").is_some(),
             Simple::State(st) => match st {
                 State::Hover => self.state.hover.contains(&node),
@@ -591,6 +684,32 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn has_con_selettori_relativi() {
+        let doc = parse(
+            "<ul><li id=a><b>1</b></li><li id=b><i><b>2</b></i></li><li id=c>3</li></ul><p id=p><img>x</p><p id=q>y</p><h2 id=h>t</h2><p id=r>z</p>",
+        );
+        let st = MatchState::default();
+        let m = Matcher { doc: &doc, state: &st };
+        let ids = |s: &str| -> Vec<String> {
+            let sl = parse_selectors(s).unwrap();
+            doc.descendants(Document::ROOT)
+                .into_iter()
+                .filter(|&n| sl.iter().any(|x| m.matches(x, n)))
+                .filter_map(|n| doc.element(n).and_then(|e| e.id().map(|i| i.to_string())))
+                .collect()
+        };
+        assert_eq!(ids("li:has(b)"), ["a", "b"]);
+        assert_eq!(ids("li:has(> b)"), ["a"]);
+        assert_eq!(ids("li:has(i b)"), ["b"]);
+        assert_eq!(ids("p:has(> img)"), ["p"]);
+        assert_eq!(ids("h2:has(+ p)"), ["h"]);
+        assert_eq!(ids("p:has(~ h2)"), ["p", "q"]);
+        assert_eq!(ids("li:not(:has(b))"), ["c"]);
+        assert_eq!(ids("li:has(img, i)"), ["b"]);
+        assert_eq!(sel("li:has(.x)").specificity(), (0, 1, 1));
     }
 
     #[test]

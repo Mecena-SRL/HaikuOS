@@ -6,3 +6,6 @@ publish = false
 
 [dependencies]
 haiku-alloc-sim = { path = "../../sim" }
+
+# Crate a sé, come apps/phone: non fa parte del workspace principale.
+[workspace]

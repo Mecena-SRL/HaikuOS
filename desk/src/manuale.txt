@@ -1,0 +1,54 @@
+# Manuale di HaikuOS
+Edizione di dicembre 2026
+
+# 1. Benvenuto
+HaikuOS è un sistema piccolo, con confini chiari. Ogni app vive nella sua
+sandbox, parte con il minimo e chiede i permessi una volta sola. Il sistema
+disegna finestre, menu e avvisi; le app dicono soltanto che cosa offrono.
+
+# 2. La scrivania
+In basso c'è l'Orizzonte: una linguetta per ogni foglio aperto e, a sinistra,
+le app preferite. Il tasto Super apre l'Indice con app, luoghi e comandi:
+basta scrivere per cercare in tutto il sistema. Super+Tab mostra i Tavoli,
+cioè le scrivanie con un nome che tornano uguali dopo lo spegnimento.
+
+Ogni finestra è un foglio. In alto a sinistra c'è il suo glifo, al centro i
+verbi dell'app, a destra il menu e il sigillo che chiude il foglio. Il tasto
+destro apre sempre una lista di parole, con Apri in cima.
+
+# 3. I fogli
+Il lavoro si salva da solo, dopo un attimo di pausa. Ctrl+S mette un sigillo:
+una versione a cui tornare dal glifo del foglio. Trascinando un foglio
+sull'intestazione di un altro nasce un fascicolo, con le linguette in alto.
+---
+# 4. Le app
+File funziona come Dolphin: pannelli, schede, vista divisa, annulla e ripeti.
+Testo scrive come Kate, Carta impagina come Writer. Foto e Musica sono pensate
+per guardare e ascoltare, come in GNOME. Il Terminale ha schede, viste divise
+e la ricerca, come Konsole.
+
+Anteprima legge documenti e immagini, come Okular. A sinistra ci sono le
+miniature delle pagine, l'indice e i segnalibri; F7 li mostra o li nasconde.
+Ctrl+F cerca nel testo, Ctrl+B segna la pagina, Ctrl+Maiusc+P avvia la
+presentazione a schermo intero.
+
+# 5. Tasti principali
+Super: Indice. Super+Spazio: Cerca. Alt+Tab: cambia foglio.
+Ctrl+C e Ctrl+V: copia e incolla. Ctrl+Z: annulla.
+Stamp: cattura lo schermo. Maiusc+F1: che cos'è questo?
+Ctrl+Alt+Canc: la schermata del sistema, sempre raggiungibile.
+---
+# 6. Cinque forme
+Lo stesso sistema si adatta a scrivania, tablet, telefono, console e
+terminale. Sul telefono si vede un foglio alla volta e i verbi stanno in
+basso, vicino al pollice. Sulla console si usa il pad: A conferma, B torna
+indietro, Start apre il menu.
+
+# 7. Sicurezza e privacy
+Le app in sandbox non vedono i file degli altri. I permessi si possono
+togliere in ogni momento da Impostazioni, in Privacy e permessi. La casa di
+ogni persona è cifrata; la chiave di recupero si scrive una volta sola e si
+conserva al sicuro.
+
+# 8. Per saperne di più
+I documenti del progetto spiegano architettura, monolite e app. Buon lavoro!

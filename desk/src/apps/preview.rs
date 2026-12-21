@@ -1,5 +1,7 @@
-//! Anteprima: visualizzatore di immagini e documenti. Zoom (Cmd +/-, rotella), adatta alla
+//! Anteprima: visualizzatore di immagini e documenti. Zoom (Ctrl +/-, rotella), adatta alla
 //! finestra, scorrimento a trascinamento, rotazione, miniature laterali della stessa cartella.
+//! Niente barra propria: ruota e zoom stanno nella zona libera dell'intestazione, lo zoom e la
+//! posizione nella riga in fondo. I documenti si leggono a pagine come in Okular (`pagine.rs`).
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind};
 use crate::geom::*;
@@ -7,7 +9,6 @@ use crate::icons::{draw_app, draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
-use crate::ui;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,13 +21,17 @@ pub struct Preview {
     pan: (i32, i32),
     grab: Option<(i32, i32, i32, i32)>,
     strip: Vec<(Id, Rect)>,
-    tool: Vec<(Rect, u8)>,
     pub thumbs: bool,
+    /// Riga in fondo: zoom e posizione nella cartella.
+    stat: String,
+    /// Documento a pagine (PDF, Carta, Word, ODT, testo); None per le immagini.
+    pub doc: Option<super::pagine::Doc>,
 }
 
 impl Preview {
-    pub fn new(_fs: &Fs, file: Option<Id>) -> Preview {
-        Preview { file, zoom: 0, rot: 0, pan: (0, 0), grab: None, strip: Vec::new(), tool: Vec::new(), thumbs: true }
+    pub fn new(fs: &Fs, file: Option<Id>) -> Preview {
+        let doc = file.and_then(|f| super::pagine::Doc::load(fs, f));
+        Preview { file, zoom: 0, rot: 0, pan: (0, 0), grab: None, strip: Vec::new(), thumbs: true, stat: String::new(), doc }
     }
 
     fn siblings(&self, fs: &Fs) -> Vec<Id> {
@@ -58,57 +63,53 @@ impl App for Preview {
     fn size(&self) -> (i32, i32) {
         (860, 600)
     }
-    fn sidebar(&self) -> i32 {
-        0
+
+    fn typing(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.find.is_some())
     }
 
-    fn has_toolbar(&self) -> bool {
-        true
+    /// F9 è la barra laterale (il pannello di Okular), come in tutto il sistema.
+    fn claims(&self, k: Key, _m: Mods) -> bool {
+        self.doc.is_some() && k == Key::F(9)
     }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
-        self.tool.clear();
-        let t = self.title(cx.fs);
-        let b = (th.title_h * 6 / 10).max(14);
-        let y = r.y + (r.h - b) / 2;
-        let x = r.x + 8;
-        let br = Rect::new(x, y, b, b);
-        ui::icon_button(p, cx.icons, br, Sym::Columns, self.thumbs, &th);
-        self.tool.push((br, 5));
-        p.text_fit(x + b + 10, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &t, th.text, r.w / 3, Weight::Bold);
-        let mut rx = r.r() - 10;
-        for (s, id) in [(Sym::Share, 4u8), (Sym::Rotate, 3), (Sym::Plus, 1), (Sym::Minus, 2)] {
-            rx -= b + 4;
-            let br = Rect::new(rx, y, b, b);
-            ui::icon_button(p, cx.icons, br, s, false, &th);
-            self.tool.push((br, id));
+
+    /// Il pannello di Okular è la barra laterale: il suo tasto lo mette il sistema accanto ai cerchi.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None]
+    }
+    /// Nei documenti Cerca sta nella casella del titolo (Ctrl+F).
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.doc.as_ref().map(|d| d.cerca())
+    }
+    fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
+        if let Some(d) = &mut self.doc {
+            d.cerca_key(k, m);
         }
-        let z = if self.zoom == 0 { "Adatta".into() } else { format!("{}%", self.zoom) };
-        let zw = p.text_w(th.fs_small, &z);
-        p.text(rx - zw - 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, &z, th.text2);
     }
 
-    fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
-        let Some(&(_, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else { return false };
-        match id {
-            1 => self.zoom = if self.zoom == 0 { 150 } else { (self.zoom * 3 / 2).min(800) },
-            2 => self.zoom = if self.zoom <= 50 { 0 } else { self.zoom * 2 / 3 },
-            3 => self.rot = (self.rot + 3) % 4,
-            4 => {
-                if let Some(f) = self.file {
-                    cx.reqs.push(Req::OpenWith(AppKind::Files, cx.fs.node(f).parent));
-                }
-            }
-            5 => self.thumbs = !self.thumbs,
-            _ => {}
+    fn head(&self) -> Vec<MenuItem> {
+        if let Some(d) = &self.doc {
+            return d.head();
         }
-        true
+        // Ruotare e ingrandire sono due gruppi: un filo fra loro.
+        alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::sep(), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
+    }
+    fn status(&self) -> Option<&str> {
+        Some(self.doc.as_ref().map_or(&self.stat, |d| &d.stat))
     }
 
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.draw(cx, p, r, focus);
+        }
         let th = *cx.th;
         p.fill(r, if th.dark { rgb(0x1A1A1C) } else { rgb(0xE9E9EC) });
         let sib = self.siblings(cx.fs);
+        let z = if self.zoom == 0 { String::from(crate::lang::tr("Adatta")) } else { format!("{}%", self.zoom) };
+        self.stat = match self.file.and_then(|f| sib.iter().position(|&x| x == f)) {
+            Some(k) if sib.len() > 1 => format!("{} · {}/{}", z, k + 1, sib.len()),
+            _ => z,
+        };
         let (strip, main) = if self.thumbs && sib.len() > 1 && r.w > 400 { r.split_left(120) } else { (Rect::default(), r) };
         self.strip.clear();
         if !strip.is_empty() {
@@ -168,7 +169,7 @@ impl App for Preview {
                 let oc = p.clip_to(page.inset(24));
                 let face = if matches!(n.kind, Kind::Code(_)) { Face::Mono } else { Face::Ui };
                 for (i, l) in t.lines().enumerate() {
-                    p.text_ex(page.x + 28, page.y + 28 + i as i32 * (th.fs + 7), th.fs, l, rgb(0x1D1D1F), face, Weight::Regular);
+                    p.text_ex(page.x + 28, page.y + 28 + i as i32 * (th.fs + 7), th.fs, l, rgb(0x102139), face, Weight::Regular);
                 }
                 p.restore(oc);
             }
@@ -191,6 +192,9 @@ impl App for Preview {
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.down(x, y);
+        }
         if let Some(&(id, _)) = self.strip.iter().find(|(_, r)| r.contains(x, y)) {
             self.file = Some(id);
             self.zoom = 0;
@@ -207,6 +211,9 @@ impl App for Preview {
     }
 
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.drag(x, y);
+        }
         if let Some((sx, sy, px, py)) = self.grab {
             if self.zoom > 0 {
                 self.pan = (px + x - sx, py + y - sy);
@@ -215,6 +222,9 @@ impl App for Preview {
     }
 
     fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if let Some(d) = self.doc.as_mut() {
+            return d.up();
+        }
         if let Some((sx, sy, _, _)) = self.grab.take() {
             if (x - sx).abs() < 4 && (y - sy).abs() < 4 && self.zoom == 0 {
                 // Clic ai lati: foto precedente o successiva.
@@ -224,12 +234,18 @@ impl App for Preview {
         let _ = cx;
     }
 
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if let Some(doc) = self.doc.as_mut() {
+            return doc.wheel(x, y, d);
+        }
         let z = if self.zoom == 0 { 100 } else { self.zoom };
         self.zoom = (z + d * 10).clamp(25, 800);
     }
 
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if let Some(d) = self.doc.as_mut() {
+            return d.key(cx, k, m);
+        }
         match k {
             Key::Char('+') if m.cmd() => self.zoom = if self.zoom == 0 { 150 } else { (self.zoom * 3 / 2).min(800) },
             Key::Char('-') if m.cmd() => self.zoom = if self.zoom <= 50 { 0 } else { self.zoom * 2 / 3 },
@@ -247,19 +263,26 @@ impl App for Preview {
     }
 
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        if let Some(d) = &self.doc {
+            return d.menus();
+        }
         alloc::vec![(
             "Vista",
             alloc::vec![
-                MenuItem::new("Adatta alla finestra", "Cmd 0", 600),
-                MenuItem::new("Ingrandisci", "Cmd +", 601),
-                MenuItem::new("Riduci", "Cmd -", 602),
-                MenuItem::new("Ruota a sinistra", "Cmd R", 603),
+                MenuItem::new("Adatta alla finestra", "Ctrl 0", 600),
+                MenuItem::new("Zoom avanti", "Ctrl +", 601),
+                MenuItem::new("Zoom indietro", "Ctrl -", 602),
+                MenuItem::new("Ruota a sinistra", "Ctrl R", 603),
                 MenuItem::new("Miniature", "", 604).on(self.thumbs),
+                MenuItem::new("Mostra nella cartella", "", 605).enabled(self.file.is_some()),
             ]
         )]
     }
 
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if self.doc.as_mut().is_some_and(|d| d.menu(cx, id)) {
+            return;
+        }
         match id {
             600 => {
                 self.zoom = 0;
@@ -269,6 +292,11 @@ impl App for Preview {
             602 => self.zoom = if self.zoom <= 50 { 0 } else { self.zoom * 2 / 3 },
             603 => self.rot = (self.rot + 3) % 4,
             604 => self.thumbs = !self.thumbs,
+            605 => {
+                if let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) {
+                    cx.reqs.push(Req::OpenWith(AppKind::Files, cx.fs.node(f).parent));
+                }
+            }
             _ => {}
         }
     }

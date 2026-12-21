@@ -4,6 +4,9 @@
 //! Solo interi: nessun calcolo in virgola mobile.
 #![cfg_attr(not(test), no_std)]
 
+pub mod cores;
+pub mod governor;
+
 /// Identificatore di un task: indice dello slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Id(pub u8);

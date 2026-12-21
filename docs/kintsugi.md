@@ -70,6 +70,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Classi di disco, cache di scrittura veloce, mover in background | bcachefs (foreground/background/promote target) | SSD e HDD insieme in un solo pool |
 | Lettura preferita dalla copia veloce | md RAID "write-mostly" | Il mirror HDD + SSD va alla velocità dell'SSD |
 | Argon2id | RFC 9106, vincitore della Password Hashing Competition | Attacchi a dizionario costosi in memoria |
+| Cassaforte: chiave per file (madre + nonce), nomi cifrati, regola dei 'rename' tra chiavi diverse | fscrypt v2 (Linux), APFS (chiavi per file) | Cartelle e singoli file con passphrase propria, anche in un volume non cifrato |
 | BLAKE3 a 4 corsie SIMD, lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
 
 ### Cosa abbiamo scartato e perché
@@ -115,6 +116,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | voce di cartella | `(dir, 11, hash nome)` |
 | estensione | `(ino, 12, record)` |
 | attributo esteso | `(ino, 13, hash nome)` |
+| cassaforte | `(ino, 14, 0)`: cassaforte, nonce; la radice anche la chiave avvolta. `(0, 14, 0)`: il dataset ne ha |
 | contatore di riferimenti | `(0, 20, blocco)` |
 | deduplica | `(0, 21, impronta)` |
 
@@ -161,6 +163,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
 | TRIM automatico (dopo la quarantena) e manuale | Fatto | `trim_frees_blocks_on_ssd` |
 | Passphrase con Argon2id (parametri salvati per dataset) | Fatto | `encryption` |
+| Cassaforti: cartelle e file cifrati con passphrase propria, contenuti e nomi, chiave per file, backup cifrato | Fatto | `tests/vault.rs` |
 | Lavoro parallelo: trasformazione dei record al commit, verifica e decodifica in lettura | Fatto | `tests/model.rs` con 4 thread |
 | Crash durante RAID, tiering e resize su più dischi | Fatto | `crash_during_raid_tiering_and_resize` |
 | Avvio nel kernel x86-64 (ATA slave, QEMU) | Fatto | `x86/scripts/test-qemu.sh`: contatore di avvii persistente |
@@ -251,7 +254,7 @@ Prossimi, ordinati per beneficio diviso costo:
 1. **Integrazione nel sistema** (in corso):
    - fatto: Kintsugi è il file system di sistema del kernel x86-64 (`x86/kernel/src/kfs.rs`). Monta tutti i dischi registrati come un pool unico e lo crea solo su dischi vuoti: un disco con dati sconosciuti non viene mai formattato (provato in QEMU con un disco casuale, rimasto identico). Impostazioni in `/sistema/impostazioni`, documenti della scrivania in `/documenti` (importati da HAIKUFS1 al primo avvio);
    - fatto: dischi NVMe e AHCI (registro `blkdev`, #402) collegati tramite l'adattatore `BlkDisk` (`haiku_blk::Block` → `kintsugi::BlockDevice`, TRIM se dichiarato, classe SSD/HDD da IDENTIFY). Il pool di sistema si trova anche **dentro una partizione GPT** di tipo Kintsugi (`kintsugi::part`, lettore GPT `no_std` con CRC e copia di riserva). Regole all'avvio: si montano i pool trovati; se non ce ne sono, se ne crea uno su **un solo** dispositivo vuoto (partizione Kintsugi vuota o disco intero vuoto); dischi con dati sconosciuti non si toccano mai. Provato in QEMU con NVMe, AHCI con GPT creata da `sgdisk` (tabella intatta dopo) e disco SATA casuale (md5 invariato);
-   - fatto: l'app Dischi gestisce il pool di sistema montato (`kfs::Host`): aggiunta e rimozione di dischi a caldo, verifica e TRIM. Provato in QEMU: pool su NVMe allargato a una partizione SATA, rimontato da entrambi i dischi dopo il riavvio;
+   - tabella GPT con partizioni Kintsugi;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
    - `maintain()` periodico in un microkernel di servizio.
 2. **Parallelismo nel kernel** (esecutore sui core secondari), AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset.
@@ -274,11 +277,54 @@ Prossimi, ordinati per beneficio diviso costo:
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
 - **Prestazioni su hardware reale:** non misurate.
+- **Cassaforti:**
+  - si chiude con `seal` solo una cartella vuota (per una piena: crearne una e copiarci dentro) o un file;
+  - un file già scritto in chiaro e poi chiuso lascia i vecchi blocchi negli snapshot precedenti e sul disco finché non vengono riscritti (in un volume cifrato restano comunque cifrati);
+  - visibili senza chiave: taglie, date, permessi, numero dei file e lunghezza dei nomi (a passi di 32 byte); attributi estesi e nome del file chiuso da solo restano in chiaro (o cifrati dal volume);
+  - nessuna compressione dentro le cassaforti; spostare un file dentro o fuori è rifiutato (`Invalid`): si copia;
+  - `lock` non chiude le cassaforti annidate aperte; un rollback le richiude tutte.
 
-## 10. Come provarlo
+## 10. Livelli di cifratura e richieste del 09/12/2026
+
+Richiesta di Ivan: file system all'avanguardia per NAS, uso personale e professionale; partizioni e ridimensionamento senza formattare; sempre indicizzato; cifrato in tutto, per volume, per cartella e per file.
+
+| Richiesta | Stato | Come |
+|---|---|---|
+| Integrità, snapshot, RAID, auto-riparazione, backup (NAS) | Fatto | §3-§5 |
+| Dischi aggiunti, tolti, ridotti, ingranditi a caldo | Fatto | `add_device`, `remove_device`, `resize_device`, app Dischi |
+| Volumi senza taglia fissa | In parte | I dataset condividono il pool e crescono da soli. Mancano quota e riserva per volume |
+| Cifratura per volume | Fatto | passphrase per dataset, Argon2id |
+| Cifratura per cartella e per file | Fatto (questa PR) | cassaforti, `tests/vault.rs` |
+| Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole |
+| Sempre indicizzato | In parte | Ricerca per nome in O(log n) nelle cartelle. Manca l'indice di ricerca del contenuto |
+
+Gerarchia delle chiavi (ogni livello avvolge il successivo; cambiare passphrase non riscrive i dati):
+
+```
+passphrase/recupero ─▶ chiave del pool ─▶ chiave del volume ─▶ chiave della cassaforte ─▶ chiave del file (madre + nonce)
+     (da fare)             (da fare)        (fatto)               (fatto)                     (fatto)
+```
+
+Cassaforte (`seal`, `unlock`, `lock`):
+- il contenuto si cifra sopra la cifratura del volume (SIV con l'indice del record);
+- scrub, GC, tiering, deduplica e invio funzionano senza la chiave;
+- il backup inviato resta cifrato e si apre con la stessa passphrase.
+
+Prossimi passi:
+1. Quota e riserva per volume, con contabilità dello spazio per dataset.
+2. Indice di ricerca nell'albero del dataset, aggiornato nella stessa transazione, quindi mai disallineato:
+   - parole di nomi e testi → inode;
+   - nelle cassaforti, impronte con la chiave della cassaforte.
+3. Chiave di pool e albero meta cifrato, attivabili a scelta (anche dopo, senza formattare).
+4. Chiusura di cartelle già piene. **Fatto**: più posti per cassaforte (password, chiave di recupero) e cambio passphrase senza riscrivere i dati (`vault_slots`, `rekey_vault`, `tests/vault.rs`); usati per le case degli utenti (docs/users.md).
+
+Il Game Boy Advance resta sul file system minimo di `gba/src/fs.rs`. Kintsugi copre dal telefono al NAS.
+
+## 11. Come provarlo
 
 ```sh
-cargo test -p kintsugi                       # tutti i test (circa 90 s in debug)
+cargo test -p kintsugi                       # tutti i test (circa 2 minuti in debug)
+cargo test -p kintsugi --test vault          # cassaforti
 KINTSUGI_STORAGE_STEPS=15000 KINTSUGI_SEED=7 cargo test --release -p kintsugi --test storage random_ops
 KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience crash
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model

@@ -94,7 +94,7 @@ stage2:
     mov cx, 0x0112
     call vbe_try
 .vbe_done:
-    ; ---- mappa memoria BIOS (E820): conteggio a 0x0A00, voci da 0x0A10 (24 byte), max 16
+    ; ---- mappa memoria BIOS (E820): conteggio a 0x0A00, voci da 0x0A10 (24 byte), max 63
     xor ax, ax
     mov es, ax
     mov dword [0x0A00], 0
@@ -112,7 +112,7 @@ stage2:
     add di, 24
     test ebx, ebx
     jz .e820_done
-    cmp dword [0x0A00], 16
+    cmp dword [0x0A00], 63
     jb .e820
 .e820_done:
     xor ax, ax
@@ -174,6 +174,7 @@ dispi_try:
     mov ax, 0x41                ; ENABLE | LFB
     out dx, ax
     mov dword [0x0600], 0x56424531
+    mov dword [0x0624], 0
     mov dword [0x060C], 1280
     mov dword [0x0610], 800
     mov dword [0x0614], 5120
@@ -293,6 +294,7 @@ vbe_try:
     mov [0x0621], al
     mov byte [0x0622], 1
     mov dword [0x0600], 0x56424531
+    mov dword [0x0624], 0
 .fail:
     ret
 

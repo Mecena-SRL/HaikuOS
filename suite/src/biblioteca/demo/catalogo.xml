@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>demo:catalogo</id>
+  <title>Catalogo di prova</title>
+  <updated>2026-12-01T09:00:00Z</updated>
+  <author><name>HaikuOS</name></author>
+  <link rel="self" href="demo:catalogo.xml" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="demo:cerca?q={searchTerms}" type="application/atom+xml"/>
+  <entry>
+    <title>Novità</title><id>demo:novita</id><updated>2026-12-01T09:00:00Z</updated>
+    <content type="text">I capitoli usciti questa settimana.</content>
+    <link rel="subsection" href="demo:sezione/Novità" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>Manga</title><id>demo:manga</id><updated>2026-12-01T09:00:00Z</updated>
+    <content type="text">Si leggono da destra a sinistra.</content>
+    <link rel="subsection" href="demo:sezione/Manga" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>Fumetti</title><id>demo:fumetti</id><updated>2026-11-20T09:00:00Z</updated>
+    <content type="text">Avventure a colori, da sinistra a destra.</content>
+    <link rel="subsection" href="demo:sezione/Fumetti" type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>
+  </entry>
+  <entry>
+    <title>Gatto Nebbia — Capitolo 3</title><id>demo:nebbia-3</id><updated>2026-12-01T09:00:00Z</updated>
+    <author><name>Studio Haiku</name></author>
+    <summary>Il faro si accende da solo, e Nebbia deve scoprire chi c'è lassù.</summary>
+    <category term="Manga"/><category term="Novità"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="demo:copertina/Gatto Nebbia/Capitolo 3.cbz" type="image/jpeg"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="demo:fumetti/Gatto Nebbia/Capitolo 3.cbz" type="application/vnd.comicbook+zip"/>
+  </entry>
+  <entry>
+    <title>Gatto Nebbia — Capitolo 2</title><id>demo:nebbia-2</id><updated>2026-11-24T09:00:00Z</updated>
+    <author><name>Studio Haiku</name></author>
+    <summary>La mappa del nonno porta al porto vecchio.</summary>
+    <category term="Manga"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="demo:copertina/Gatto Nebbia/Capitolo 2.cbz" type="image/jpeg"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="demo:fumetti/Gatto Nebbia/Capitolo 2.cbz" type="application/vnd.comicbook+zip"/>
+  </entry>
+  <entry>
+    <title>Gatto Nebbia — Capitolo 1</title><id>demo:nebbia-1</id><updated>2026-11-17T09:00:00Z</updated>
+    <author><name>Studio Haiku</name></author>
+    <summary>Una gatta grigia, una città sul mare, una lettera senza mittente.</summary>
+    <category term="Manga"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="demo:copertina/Gatto Nebbia/Capitolo 1.cbz" type="image/jpeg"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="demo:fumetti/Gatto Nebbia/Capitolo 1.cbz" type="application/vnd.comicbook+zip"/>
+  </entry>
+  <entry>
+    <title>Pixel e il faro</title><id>demo:pixel</id><updated>2026-11-10T09:00:00Z</updated>
+    <author><name>Studio Haiku</name></author>
+    <summary>Un robottino curioso e un faro che ha perso la luce.</summary>
+    <category term="Fumetti"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="demo:copertina/Pixel e il faro.cbz" type="image/jpeg"/>
+    <link rel="http://opds-spec.org/acquisition/open-access" href="demo:fumetti/Pixel e il faro.cbz" type="application/vnd.comicbook+zip"/>
+  </entry>
+</feed>

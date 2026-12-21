@@ -66,6 +66,8 @@ pub struct Hw {
     pub perf_cores: u16,
     pub eff_cores: u16,
     pub simd: Simd,
+    /// Tutte le estensioni dichiarate (vedi `isa`).
+    pub isa: crate::isa::Features,
     pub l1d_kb: u32,
     pub l2_kb: u32,
     pub l3_kb: u32,
@@ -76,7 +78,7 @@ pub struct Hw {
 impl Hw {
     /// Macchina minima: un core veloce, niente cache note, niente GPU.
     pub const fn new(arch: Arch) -> Hw {
-        Hw { arch, perf_cores: 1, eff_cores: 0, simd: Simd(0), l1d_kb: 0, l2_kb: 0, l3_kb: 0, ram_mb: 0, gpus: [None; MAX_GPU] }
+        Hw { arch, perf_cores: 1, eff_cores: 0, simd: Simd(0), isa: crate::isa::Features(0), l1d_kb: 0, l2_kb: 0, l3_kb: 0, ram_mb: 0, gpus: [None; MAX_GPU] }
     }
 
     /// Profilo precalcolato del Game Boy Advance: hardware unico, niente da scoprire.
@@ -113,6 +115,8 @@ impl Hw {
         h.u32(self.perf_cores as u32);
         h.u32(self.eff_cores as u32);
         h.u32(self.simd.0 as u32);
+        h.u32(self.isa.0 as u32);
+        h.u32((self.isa.0 >> 32) as u32);
         h.u32(self.l1d_kb);
         h.u32(self.l2_kb);
         h.u32(self.l3_kb);

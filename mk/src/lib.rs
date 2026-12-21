@@ -6,6 +6,19 @@
 
 use core::ops::{Deref, DerefMut};
 
+pub mod bus;
+pub mod ledger;
+pub mod proto;
+pub mod chan;
+pub mod cpu_runtime;
+pub mod fdt;
+pub mod ring;
+pub mod sandbox;
+pub mod userland;
+pub mod selftest;
+pub mod supervisor;
+pub mod vtd;
+
 /// Capacità massima di una coda, se non specificata. Ogni coda occupa questo spazio fisso.
 pub const QUEUE_MAX: usize = 32;
 /// Microkernel attivabili insieme, e nomi in un piano.
@@ -34,6 +47,10 @@ pub enum Kind {
     Input,
     Power,
     Crypto,
+    /// Modem radio del telefono: attach e registrazione, dietro un modem filtrato.
+    Radio,
+    /// SIM / UICC: APDU ISO 7816 e file.
+    Sim,
 }
 
 /// Dichiarazione di un microkernel: cosa è, dove gira, quanto costa.

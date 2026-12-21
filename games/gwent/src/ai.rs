@@ -33,11 +33,10 @@ pub fn choose_at(g: &Game, who: usize, livello: u8) -> Act {
             Kind::Medic => g.side[who].grave.as_slice().iter().any(|&c| DEFS[c as usize].kind == Kind::Unit),
             _ => d.group != 0,
         };
-        if v > cur && pesca_utile {
-            v += bonus;
-        }
-        if v > best.0 {
-            best = (v, Act::Play(i));
+        // Pescare vale come un bonus fisso: la Spia è giocabile anche se costa qualche punto.
+        let valore = if pesca_utile { v + bonus } else { v };
+        if valore > best.0 {
+            best = (valore, Act::Play(i));
         }
     }
     best.1

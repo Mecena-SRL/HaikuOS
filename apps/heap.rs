@@ -1,0 +1,31 @@
+//! Heap per le app che usano `alloc` (crate condivisi con la scrivania, es. `haiku-phonecore`):
+//! regione fissa nelle pagine dati, `haiku_memcore::heap`. Si include con
+//! `#[path = "../../heap.rs"] mod heap;`. Un solo thread per app.
+use core::alloc::{GlobalAlloc, Layout};
+use haiku_memcore::heap::Heap;
+
+/// 128 KB; 1 MB con la funzione `heap-big` dell'app (Testo: file lunghi e la storia).
+#[allow(unexpected_cfgs)]
+const SIZE: usize = if cfg!(feature = "heap-big") { 1024 * 1024 } else { 128 * 1024 };
+static mut ARENA: [u8; SIZE] = [0; SIZE];
+static mut H: Heap = Heap::new();
+static mut READY: bool = false;
+
+struct A;
+
+unsafe impl GlobalAlloc for A {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let h = &mut *core::ptr::addr_of_mut!(H);
+        if !READY {
+            h.init(core::ptr::addr_of_mut!(ARENA) as usize, SIZE);
+            READY = true;
+        }
+        h.alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        (*core::ptr::addr_of_mut!(H)).dealloc(p as usize, l.size());
+    }
+}
+
+#[global_allocator]
+static ALLOC: A = A;

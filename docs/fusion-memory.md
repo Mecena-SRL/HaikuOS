@@ -63,6 +63,8 @@ Regole:
 
 Comando GPU nuovo: `Cmd::Blend` (fusione con trasparenza per il compositore), accanto a `Fill` e `Copy`.
 
+Le superfici del compositore (sfondo, finestre) hanno un gestore proprio, con gli stessi due livelli veloci: [vram.md](vram.md).
+
 ## 6. Da verificare
 
 - Costi reali di bus, compressione e SSD su x86-64 e ARM64.

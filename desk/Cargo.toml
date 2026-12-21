@@ -8,6 +8,46 @@ build = "build.rs"
 # barra, dock, spazi, app di sistema. no_std + alloc; testabile sull'host.
 [dependencies]
 haiku-gui = { path = "../gui", features = ["wide-font"] }
+haiku-gpu = { path = "../hgpu" }
+haiku-browser = { path = "../apps/browser" }
+web = { path = "../web" }
+haiku-setup = { path = "../setup" }
+haiku-server = { path = "../server" }
+# Dischi: partizioni e volumi (il modello; la vista è qui). ARM64 non ha dischi: senza la funzione non lo porta.
+haiku-disks = { path = "../apps/disks", optional = true }
+haiku-accounts = { path = "../accounts" }
+haiku-caps = { path = "../caps" }
+# Pacchetti nativi .hpk (Installa).
+haiku-pkg = { path = "../pkg", features = ["alloc"] }
+haiku-phonecore = { path = "../apps/phonecore" }
+haiku-strumenti = { path = "../apps/strumenti" }
+haiku-testo = { path = "../apps/testocore" }
+haiku-voce = { path = "../voce" }
+# Cuore di Appunti (docs/appunti.md) e Markdown (md/).
+haiku-appunti = { path = "../apps/appunticore" }
+haiku-gestionale = { path = "../apps/gestionalecore" }
+haiku-archivio = { path = "../archivio" }
+haiku-md = { path = "../md" }
+haiku-posta = { path = "../apps/postacore" }
+haiku-calendario = { path = "../apps/calendariocore" }
+haiku-calcolatrice = { path = "../apps/calcolatricecore" }
+haiku-contatti = { path = "../apps/contatticore" }
+haiku-messaggi = { path = "../apps/messaggicore" }
+# Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.
+haiku-telefono = { path = "../apps/telefonocore" }
+haiku-orologio = { path = "../apps/orologiocore" }
+haiku-portachiavi = { path = "../apps/passwordcore" }
+haiku-password = { path = "../password" }
+# Cuore della Fotocamera (docs/fotocamera.md).
+haiku-fotocamera = { path = "../apps/fotocameracore" }
+haiku-carta = { path = "../apps/cartacore" }
+haiku-office = { path = "../office" }
+# Foto vere: decodifica ed EXIF (src/importa.rs).
+prisma = { path = "../prisma" }
+
+[features]
+default = ["disks"]
+disks = ["dep:haiku-disks"]
 
 [workspace]
 

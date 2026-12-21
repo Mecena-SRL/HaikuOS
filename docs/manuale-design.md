@@ -1,0 +1,473 @@
+# Manuale di design · Carta e luce
+
+Il manuale dice com'è fatto ogni pezzo visibile di HaikuOS: colori, caratteri, spazi, angoli, movimento, icone, componenti e schermate, in tutte le forme (scrivania, telefono, tablet, tastierino, Game Boy, TV e console, terminale). Nasce per il telefono e vale anche per la scrivania, che lo adotta un passo alla volta (§11).
+
+**Seconda versione, 18 dicembre 2026: più decisa.** Chiara di giorno, Luce di sera: dall'alba al tramonto la carta è chiara e calda e la luce è cobalto; dalle 19 alle 6 la carta si fa quasi nera e la luce si accende di ciano. Forme, caratteri (Inter) e posti sono gli stessi a ogni ora.
+
+**Aggiornata il 21 dicembre 2026** con le scelte di Ivan sulla scrivania: i tre comandi del foglio (corallo, ambra, luce), l'intestazione con gli strumenti al centro e il nome a destra, la barra in alto a isole, le isole in basso e le Regolazioni «Cinque, sette, cinque» (§4, §5, §7).
+
+Le 29 tavole in `design/manuale/tavole/` sono la versione da guardare; questo testo è la versione da consultare. Quando i due non vanno d'accordo, vince la fonte da cui nascono entrambi:
+
+| File | Cosa tiene |
+|---|---|
+| `design/manuale/colori.py` | Genera i colori di ogni luce cercando il contrasto minimo, e la prova (`prova-contrasto.md`). |
+| `design/manuale/tokens.json`, `tokens.css` | Tutti i nomi: colori, caratteri, spazi, angoli, aloni, durate, misure. Generati: non si toccano a mano. |
+| `design/manuale/icone.js` | 165 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone. |
+| `design/icone/*.svg` | Gli stessi disegni in fogli di simboli SVG (`node design/manuale/esporta.js`). |
+| `design/manuale/componenti.css` | I componenti, scritti solo con i nomi. |
+| `design/manuale/manuale.html`, `tavole.js`, `tavole.css` | Le tavole; `node design/manuale/foto.js [scala]` le fotografa. |
+
+Lo stesso manuale si sfoglia anche come design system, con i componenti dal vivo in tutte le luci: [HaikuOS · Carta e luce](https://claude.ai/artifact/UL4toGMmxdQytoEtVFzBAR) (gettoni da `tokens.json`, componenti da `componenti.css` e `icone.js`).
+
+![Copertina](../design/manuale/tavole/00-copertina.png)
+
+## 1. Sette principi
+
+Valgono per ogni pixel, in ogni forma. Se due regole sembrano in conflitto, vince il principio più in alto.
+
+1. **Carta e luce.** Fogli su un tavolo, sotto la luce dell'ora: carta calda e cielo dall'alba al tramonto, la Luce scura e accesa di sera. Forme, nomi e posti non cambiano mai.
+2. **Familiare, un livello sopra.** Il gesto resta quello che conosci (tasto destro, Ctrl+Z, ×, Super); cambia quello che succede. Ogni gesto nuovo ha sempre anche quello classico.
+3. **L'app dichiara, il sistema disegna.** Ogni app dice verbi, avvisi e ritagli come dati; intestazione, menu, barre, avvisi e Cerca li disegna il sistema, uguali dappertutto.
+4. **Parole con pochi segni.** Nelle barre segno e parola, nei menu quasi solo parole. Un segno da solo ha sempre il suo nome nel cartellino.
+5. **Due colori parlano.** La luce (cobalto, ciano di sera) dice «scelto, qui c'è il fuoco». Il sigillo (corallo) dice «guarda qui»: allarme, app ferma. Mai solo colore: anche forma e parola. Fanno parte a sé i tre comandi del foglio, coi loro colori fissi (§7), e l'ambra della barra in alto, che dice «qualcosa guarda o registra».
+6. **Una grammatica, sei forme.** Conferma, Indietro, Menu, Cerca, Sistema: dal tastierino al terminale cambiano le misure, non i nomi né i posti.
+7. **Leggero.** Ogni disegno si calcola una volta e torna dalla cache. Niente trasparenze continue, niente ombre ricalcolate, numeri interi.
+
+## 2. Colore
+
+![Tavolozza](../design/manuale/tavole/02-colori.png)
+
+**Quattro nomi fanno l'identità**, ognuno con la voce del giorno e quella della sera: `carta` (#FFFCF7 · #12161D), `inchiostro` (#0D1B2E · #EEF2F6), la **luce** `accento` (cobalto #2B59E8 · ciano #33C8F5: scelta, fuoco, pulsante principale, occhielli) e il `sigillo` (corallo #C03A20 · #FF6A4D, solo l'attenzione). La `sabbia` (#EFCE8C) resta per evidenziatore e cartelle.
+**Cinque pigmenti** riempiono le tessere e dicono la famiglia di un'app: sabbia (scrivere e file), lago (parlare), salvia (tempo e strumenti), glicine (guardare e giocare), ardesia (sistema).
+**L'accento** di base è la luce; se ne possono scegliere altri cinque (mare, viola, ambra, rosa, inchiostro). Ognuno ha il suo testo sopra (`su-accento-*`) che regge 4,5:1; per le parole color luce c'è `accento-testo`.
+
+### 2.1 Le sei luci
+
+| Luce | Quando | Carattere |
+|---|---|---|
+| Alba | 6–9 | Carta viva: carta chiara, cielo dal lilla alla pesca |
+| Giorno | 9–16 | Carta viva: carta calda, cielo azzurro pieno, luce cobalto (la luce di riferimento) |
+| Tramonto | 16–19 | Carta viva: carta più calda, cielo dall'arancio alla crema |
+| Sera | 19–6 | Luce: carta quasi nera, inchiostro chiaro, luce ciano, un sole arancio basso nel cielo |
+| Notte | scelta | Luce più scura, cielo blu notte con un velo viola |
+| Contrasto alto | scelta | carta bianca, inchiostro nero, ogni testo almeno 7:1 |
+
+Ogni luce dà gli stessi nomi con valori suoi; tra due luci c'è una dissolvenza di tre minuti (`durata-luce`). Le app usano solo i nomi, mai un valore.
+
+![Le sei luci](../design/manuale/tavole/03-luci.png)
+
+### 2.2 Regole d'uso
+
+- **Il cielo sta solo dietro ai fogli.** Sul cielo si scrivono solo l'ora grande e la data dell'Inizio, in inchiostro (almeno 4,5:1 in ogni luce); ogni altro testo sta su carta, carta incavata o carta viva.
+- **Carta** per il contenuto, **carta incavata** per ciò che sta attorno (barra laterale, strumenti, riga in fondo, Orizzonte), **carta viva** per ciò che si scrive o si preme (campi, pulsanti).
+- **Tre inchiostri**: `inchiostro` per il testo, `inchiostro-2` per ciò che accompagna, `inchiostro-3` per metadati e date. `inchiostro-spento` (sotto soglia apposta) solo per ciò che non si può usare.
+- **Velo** (`velo`) al passaggio: un velo d'inchiostro, non un colore nuovo. **Scelta morbida** (`accento-velo`): un velo di luce con le parole in `accento-testo`. **Velo sotto** quando un foglio sale dal basso.
+- **Sigillo** solo come forma (allarme, distintivo che serve te); come testo si usa `sigillo-testo`. I tre comandi del foglio hanno colori propri, uguali a ogni ora: `comando-chiudi` (corallo #E8482B, × bianca), `comando-riduci` (ambra #FFC61A, riga d'inchiostro), `comando-ingrandisci` (luce #2E6CF6, angoli bianchi), con `-passa` e `-premuto` più profondi e `comando-dietro` grigio sui fogli dietro. L'ambra sulla carta chiara sta a 1,5:1: la riconoscono la riga d'inchiostro (10:1) e il cartellino. Stessa cosa per `avviso`/`avviso-testo` e `bene`/`bene-testo`.
+- **Fuoco** di luce (`fuoco` = `accento`): anello pieno di 2 punti; di sera con il `bagliore`. Ogni accento sceglibile regge almeno 3:1 su carta e carta incavata, quindi l'anello si vede sempre.
+
+### 2.3 La prova del contrasto
+
+Ogni coppia che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, segni, bordi e forme almeno 3:1, Contrasto alto 7:1. **312 prove, 0 fallite** (`prova-contrasto.md`, rigenerata da `colori.py`).
+
+Cinque colori del codice di oggi (`desk/src/theme.rs`) non passavano sulla carta del giorno e sono corretti:
+
+| Ruolo | Oggi | Rapporto | Nuovo | Rapporto |
+|---|---|---|---|---|
+| Note, date, metadati | `text3` #9CA2A9 | 2,53 | `inchiostro-3` #636A75 | 5,33 |
+| Sigillo come forma | `seal` #DE7B63 | 2,90 | `sigillo` #C03A20 | 5,31 |
+| Testo d'errore | `red` #C8553D | 4,28 | `sigillo-testo` #C03A20 | 5,31 |
+| Testo d'avviso | `yellow` #D9A441 | 2,21 | `avviso-testo` #88641F | 5,28 |
+| Testo «fatto» | `green` #5E9B62 | 3,26 | `bene-testo` #0F7768 | 5,32 |
+
+`bene` vira verso il blu: senza rosso e verde (deuteranopia) il sigillo diventa bruno e il bene grigio-azzurro, e i due si distinguono (§10).
+
+![Prova del contrasto](../design/manuale/tavole/04-contrasto.png)
+
+### 2.4 Tutti i nomi
+
+Valori di Giorno, Sera, Notte e Contrasto alto; Alba e Tramonto sono in `tokens.json`.
+
+| Nome | Giorno | Sera | Notte | Contrasto alto | Uso |
+|---|---|---|---|---|---|
+| `carta` | #FFFCF7 | #12161D | #0B0E13 | #FFFFFF | Fondo dei fogli (finestre), dei menu e dei biglietti: carta calda di giorno, quasi nero di sera. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`. |
+| `carta-incavo` | #F2ECE4 | #1F232A | #191C21 | #F2EEEB | Fondo incavato: barra laterale, barre, riga in fondo, fumetti ricevuti. Di giorno una carta più calda, di sera un tono sopra la carta. Regge gli stessi inchiostri. |
+| `carta-viva` | #FFFFFF | #282C33 | #22252A | #FFFFFF | Campi di testo e controlli (di giorno bianco pieno, di sera un tono sopra la carta). Sempre con il bordo `linea-forte`. |
+| `inchiostro` | #0D1B2E | #EEF2F6 | #EEF2F6 | #000000 | Testo principale, titoli, segni e tratti delle icone. Su `carta`, `carta-incavo`, `carta-viva`, e sul cielo solo per l'ora grande e la data. |
+| `inchiostro-2` | #505966 | #A6AAAF | #9FA2A7 | #4F4F4F | Testo secondario (sottotitoli, metadati, voci spente da spiegare). Almeno 6:1 su tutte e tre le carte. |
+| `inchiostro-3` | #636A75 | #91959A | #8A8D92 | #4F4F4F | Note e suggerimenti (segnaposto, tasti nella riga in fondo, didascalie). Almeno 4,6:1 su tutte e tre le carte: è il tono più chiaro ammesso per il testo. |
+| `inchiostro-spento` | #A6A9AD | #4E5258 | #4A4E52 | #949494 | Solo controlli spenti (esenti da WCAG 1.4.3): un verbo spento dice sempre perché nel cartellino. |
+| `linea` | #E0DFDD | #2F3339 | #292C31 | #B2B2B2 | Filetti di separazione decorativi tra righe e zone. Mai come unico bordo di un controllo. |
+| `linea-forte` | #848990 | #696D72 | #64676C | #6C6C6C | Bordo di campi, caselle, interruttori e pulsanti secondari: almeno 3:1 su `carta` e `carta-incavo` (WCAG 1.4.11). |
+| `sigillo` | #C03A20 | #FF6A4D | #FF6A4D | #A8260E | Corallo: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, app che non risponde, la × al passaggio). Forme e segni, mai testo. Almeno 3:1 sulle carte. |
+| `sigillo-testo` | #C03A20 | #FF6A4D | #FF6A4D | #99230D | Parole d'attenzione ed errori sulla carta (almeno 4,6:1). Sempre con un segno accanto, mai solo colore. |
+| `distintivo` | #C03A20 | #FF6A4D | #FF6A4D | #99230D | Fondo pieno del distintivo d'attenzione (cifra o punto); ci si scrive con `su-distintivo`. |
+| `su-distintivo` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Cifra sul `distintivo`. |
+| `sabbia` | #EFCE8C | #B8955A | #B8955A | #EFCE8C | Evidenziatore del testo, cartelle, terzo verso del logo. Ci si scrive con `su-sabbia`. |
+| `su-sabbia` | #102139 | #102139 | #102139 | #102139 | Testo sulla `sabbia`. |
+| `bene` | #0F7768 | #3DDC97 | #3DDC97 | #0F7869 | Forma di esito riuscito (spunta, barra piena di un'attività finita). Vira verso il blu: senza rosso e verde il sigillo diventa bruno e il bene grigio-azzurro; di sera è più chiaro del sigillo. |
+| `bene-testo` | #0F7768 | #3DDC97 | #3DDC97 | #0F5A4C | Parole di esito riuscito sulla carta, sempre con la spunta. |
+| `avviso` | #D9A441 | #F5B83D | #F5B83D | #D9A441 | Forma di avvertenza (triangolo, batteria bassa). Di giorno solo con un bordo o un segno d'inchiostro sopra. |
+| `avviso-testo` | #88641F | #F5B83D | #F5B83D | #674B12 | Parole d'avvertenza sulla carta, sempre col triangolo. |
+| `pigmento-sabbia` | #C97C14 | #F5B83D | #F5B83D | #C97C14 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «sabbia». Mai per testo o controlli. |
+| `pigmento-lago` | #2B6FD8 | #33C8F5 | #33C8F5 | #2B6FD8 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «lago». Mai per testo o controlli. |
+| `pigmento-salvia` | #208F5A | #3DDC97 | #3DDC97 | #208F5A | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «salvia». Mai per testo o controlli. |
+| `pigmento-glicine` | #7653D6 | #B68CFF | #B68CFF | #7653D6 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «glicine». Mai per testo o controlli. |
+| `pigmento-ardesia` | #5A6A80 | #93A0B2 | #93A0B2 | #5A6A80 | Fondo pieno delle tessere (icone delle app), piega e segno dei file: famiglia «ardesia». Mai per testo o controlli. |
+| `su-pigmento` | #FFFFFF | #0A0D12 | #0A0D12 | #FFFFFF | Segno sopra le tessere piene: bianco di giorno, quasi nero di sera. |
+| `accento-luce` | #2B59E8 | #33C8F5 | #33C8F5 | #254DCA | Accento sceglibile «luce», quello di base (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-luce` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-luce`. |
+| `accento-mare` | #0B7A80 | #2DD4BF | #2DD4BF | #096368 | Accento sceglibile «mare» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-mare` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-mare`. |
+| `accento-viola` | #6A45D0 | #B68CFF | #B68CFF | #623FBF | Accento sceglibile «viola» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-viola` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-viola`. |
+| `accento-ambra` | #A35F00 | #F5B83D | #F5B83D | #834C00 | Accento sceglibile «ambra» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-ambra` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-ambra`. |
+| `accento-rosa` | #C2336F | #FF7AB6 | #FF7AB6 | #A02A5C | Accento sceglibile «rosa» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-rosa` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-rosa`. |
+| `accento-inchiostro` | #0D1B2E | #EEF2F6 | #EEF2F6 | #0D1B2E | Accento sceglibile «inchiostro» (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta. |
+| `su-accento-inchiostro` | #FFFFFF | #12161D | #0B0E13 | #FFFFFF | Testo e segni sopra `accento-inchiostro`. |
+| `accento-testo` | #2852D4 | #33C8F5 | #33C8F5 | #2145B6 | Testo color luce: occhielli, orari, collegamenti, linguetta scelta. Almeno 5,5:1 sulle carte di giorno, 4,5:1 di sera. |
+| `accento-inverso` | #88A2F2 | #17586C | #17586C | #7A92DF | Il verbo color luce sul biglietto rovesciato («Annulla» sull'inchiostro). |
+| `cielo-alto` | #4F8FDB | #1D1A33 | #0D1120 | #4F8FDB | Cielo del tavolo in alto: segue l'ora (viola all'alba, blu di giorno, arancio al tramonto, quasi nero di sera). Ci si scrivono solo l'ora grande e la data, d'inchiostro. |
+| `cielo-basso` | #E6EDF0 | #0A0D12 | #05070A | #E6EDF0 | Cielo del tavolo in basso, verso le colline. |
+| `cielo-sole` | #FFF6DC | #FF8848 | #5B4BC4 | #FFF6DC | Bagliore del cielo in alto: il sole di giorno, l'ultima luce di sera, la luna di notte. Solo sfondo. |
+| `alone` | #2B3F5C | #000000 | #000000 | #000000 | Colore dell'alone sotto fogli, menu e biglietti: l'ombra presa dall'ora di giorno, nera di sera. |
+| `comando-chiudi` | #E8482B | #E8482B | #E8482B | #E8482B | Cerchio pieno da 20 dell'intestazione: chiude, con la × bianca. Uguale a ogni ora; al passaggio più profondo, sui fogli dietro grigio. |
+| `comando-chiudi-passa` | #CF3A20 | #CF3A20 | #CF3A20 | #CF3A20 | `comando-chiudi` al passaggio del puntatore (150 ms). |
+| `comando-chiudi-premuto` | #B32F18 | #B32F18 | #B32F18 | #B32F18 | `comando-chiudi` premuto. |
+| `su-comando-chiudi` | #FFFFFF | #FFFFFF | #FFFFFF | #FFFFFF | Segno sopra `comando-chiudi`. |
+| `comando-riduci` | #FFC61A | #FFC61A | #FFC61A | #FFC61A | Cerchio pieno da 20 dell'intestazione: riduce, con la riga d'inchiostro (giallo = gira ma non lo vedi); sulla carta chiara regge per la riga (10:1) e il cartellino. Uguale a ogni ora; al passaggio più profondo, sui fogli dietro grigio. |
+| `comando-riduci-passa` | #F7B400 | #F7B400 | #F7B400 | #F7B400 | `comando-riduci` al passaggio del puntatore (150 ms). |
+| `comando-riduci-premuto` | #DE9A00 | #DE9A00 | #DE9A00 | #DE9A00 | `comando-riduci` premuto. |
+| `su-comando-riduci` | #0D1B2E | #0D1B2E | #0D1B2E | #0D1B2E | Segno sopra `comando-riduci`. |
+| `comando-ingrandisci` | #2E6CF6 | #2E6CF6 | #2E6CF6 | #2E6CF6 | Cerchio pieno da 20 dell'intestazione: ingrandisce, con due angoli bianchi. Uguale a ogni ora; al passaggio più profondo, sui fogli dietro grigio. |
+| `comando-ingrandisci-passa` | #1F58DE | #1F58DE | #1F58DE | #1F58DE | `comando-ingrandisci` al passaggio del puntatore (150 ms). |
+| `comando-ingrandisci-premuto` | #1947BB | #1947BB | #1947BB | #1947BB | `comando-ingrandisci` premuto. |
+| `su-comando-ingrandisci` | #FFFFFF | #FFFFFF | #FFFFFF | #FFFFFF | Segno sopra `comando-ingrandisci`. |
+| `comando-dietro` | #898C90 | #9FA3A8 | #9DA1A5 | #83817F | I tre cerchi sui fogli dietro: grigi, col segno color carta (`su-comando-dietro`). |
+| `su-comando-dietro` | #FFFCF7 | #12161D | #0B0E13 | #FFFFFF | Segno sopra `comando-dietro`. |
+| `accento` | {accento-luce} | {accento-luce} | {accento-luce} | {accento-luce} | Accento di base, la luce: cobalto di giorno, ciano di sera. Cambia se la persona sceglie un altro accento. |
+| `su-accento` | {su-accento-luce} | {su-accento-luce} | {su-accento-luce} | {su-accento-luce} | Testo sopra `accento` (pulsante principale, selezione piena). |
+| `fuoco` | {accento} | {accento} | {accento} | {accento} | Anello del fuoco da tastiera e pad: 2 punti pieni color luce, staccato 2 punti dal controllo; almeno 3:1 su ogni carta. |
+| `accento-velo` | rgba(43,89,232,.12) | rgba(51,200,245,.16) | rgba(51,200,245,.16) | rgba(37,77,202,.12) | Fondo morbido della cosa scelta: luogo aperto, linguetta attiva, file scelto, scelta rapida spenta al passaggio. |
+| `velo` | rgba(13,27,46,.06) | rgba(238,242,246,.10) | rgba(238,242,246,.10) | rgba(0,0,0,.06) | Passaggio del puntatore su righe e pulsanti quieti. |
+| `velo-scelta` | rgba(13,27,46,.14) | rgba(238,242,246,.22) | rgba(238,242,246,.22) | rgba(0,0,0,.14) | Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco). |
+| `velo-sotto` | rgba(13,27,46,.28) | rgba(0,0,0,.6) | rgba(0,0,0,.6) | rgba(0,0,0,.28) | Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania. |
+
+### 2.5 Terminale e Game Boy
+
+Il terminale usa 16 colori ANSI ricavati dagli stessi nomi (0 inchiostro, 1 sigillo, 2 bene, 3 avviso, 4 luce per la scelta, 5 viola, 6 mare, 7 carta incavata, 8 inchiostro 3, 9–14 le stesse più leggibili, 15 carta), in versione giorno e notte. Il Game Boy Advance ha 15 bit per colore (BGR555): ogni colore ha il suo valore a 15 bit in `prova-contrasto.md`.
+
+## 3. Caratteri
+
+![Caratteri](../design/manuale/tavole/05-caratteri.png)
+
+| Voce | Carattere | Per |
+|---|---|---|
+| Titoli e testo | Inter | Tutta l'interfaccia, in tre pesi: 200 per l'ora e i numeri grandi, 400 il testo, 600 titoli, occhielli e la sola cosa forte di un gruppo. Mai tutto maiuscolo, tranne gli occhielli. |
+| Codice | JetBrains Mono | Terminale, percorsi, valori esatti. Legature spente. |
+| Lettura | Source Serif 4 | Solo dentro i documenti da leggere a lungo (Documenti, Anteprima, Dizionario), mai nell'interfaccia. |
+
+Inter è un solo file variabile (856 KB in `fonts/Inter/`): i pesi si scelgono, non si ricavano. Le cifre dell'ora e dei numeri grandi si usano a larghezza fissa (`tabular-nums`), così non ballano. Il corsivo non si usa. Grassetto: una sola cosa per gruppo («Apri» in cima al menu, il nome scelto). L'**occhiello** è l'etichetta in maiuscolo spaziato (+0,12 em) color luce, con una riga sotto: sta sopra gruppi, ritagli e barre laterali. Corpi minimi: scrivania 11, telefono 13, tastierino 11, TV 16.
+
+**Una scala sola** (Ivan, 21/12/2026: «una coerenza profonda di dimensione, grassetti, colori»; tavola `design/banco/testi.html`, fatta di foto del sistema vero). Nella cornice del foglio e nel sistema si usano solo **testo 13** e **nota 11**. Testo è tutto ciò che si legge: nome del foglio, casella di Cerca, nomi dei file e della barra laterale, voci dei menu, valori, percorso, ora, fogli nelle isole in basso; nota è ciò che accompagna: tasti, etichette sopra i valori, conteggi, cartellini, occhielli, riga in fondo. I titoli 15, 19 e 26 stanno solo dentro il contenuto, il 44 per l'ora e i numeri grandi. Pesi: 400 o 600, niente vie di mezzo; 600 per una cosa sola per gruppo, quella davanti (il nome del foglio, la cartella dove sei, «Apri», il foglio davanti in basso). Le app chiedono `stile::corpo` e `stile::nota`, mai un numero: cambiando la scala cambiano tutte. Colori del testo: inchiostro per ciò che si legge, inchiostro 2 per le frasi intorno (stato, eco, spiegazioni), inchiostro 3 per gli aiuti (segnaposto, l'app dopo il punto, tasti, etichette, conteggi), spento per ciò che ora non si può usare, luce per dove si va (occhielli, scelta, collegamenti). Un **collegamento** ha la misura del testo intorno; dentro una frase ha anche un filo sotto, così si vede senza colori. Nei menu e nei cartellini i tasti si scrivono senza + («Ctrl C»); nelle frasi col + (Ctrl+C).
+
+**Scrivania**
+
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `scr-display` | 44/44 | 200 -0,04em | Inter | Ora e numeri grandi: ritaglio dell'ora, Foglio del giorno, batteria. |
+| `scr-titolo-1` | 26/32 | 600 | Inter | Titolo di una pagina (pannello delle Impostazioni, primo avvio). |
+| `scr-titolo-2` | 19/26 | 600 | Inter | Titolo di sezione dentro un foglio. |
+| `scr-titolo-3` | 15/20 | 600 | Inter | Titolo di un gruppo dentro il contenuto, titoli dei biglietti. Il nome del foglio nell'intestazione è testo forte (13/600). |
+| `scr-testo` | 13/20 | 400 | Inter | Testo dell'interfaccia: voci, etichette, elenchi. |
+| `scr-testo-forte` | 13/20 | 600 | Inter | Una sola cosa per gruppo: «Apri» in cima al menu, il nome scelto. |
+| `scr-nota` | 11/16 | 400 | Inter | Metadati, tasti, didascalie, riga in fondo. |
+| `scr-occhiello` | 11/16 | 600 0,12em, maiuscolo | Inter | Occhiello sopra un gruppo, un ritaglio o una barra laterale: color luce, con la riga sotto (nelle isole senza riga). |
+| `scr-codice` | 13/20 | 400 | JetBrains Mono | Terminale, Testo per il codice, percorsi. |
+
+**Telefono e tablet**
+
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `tel-display` | 104/100 | 200 -0,04em | Inter | L'ora grande dell'Inizio, sul cielo. |
+| `tel-titolo-1` | 30/36 | 600 | Inter | Titolo grande dell'app in cima al foglio. |
+| `tel-titolo-2` | 20/26 | 600 | Inter | Titolo di sezione e dei ritagli. |
+| `tel-testo` | 16/22 | 400 | Inter | Testo delle righe, dei fumetti e dei pulsanti. |
+| `tel-nota` | 13/18 | 400 | Inter | Seconda riga, metadati. |
+| `tel-occhiello` | 11/16 | 600 0,12em, maiuscolo | Inter | Occhiello dei ritagli e dei gruppi. |
+
+**Tastierino**
+
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `tas-ora` | 48/48 | 300 -0,04em | Inter | Ora dello standby a 240×320 (300: più sottile non regge i pixel). |
+| `tas-titolo` | 15/18 | 600 | Inter | Titolo della schermata. |
+| `tas-testo` | 13/16 | 400 | Inter | Righe e tasti funzione. |
+| `tas-nota` | 11/14 | 400 | Inter | Seconda riga e barra di stato. |
+
+**TV e console**
+
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `tv-display` | 96/96 | 200 -0,04em | Inter | Ora e numeri a tre metri. |
+| `tv-titolo-1` | 36/44 | 600 | Inter | Titolo a tre metri (base 960×540). |
+| `tv-titolo-2` | 28/34 | 600 | Inter | Sezione. |
+| `tv-testo` | 20/28 | 400 | Inter | Voci col fuoco. |
+| `tv-nota` | 16/22 | 400 | Inter | Riga dei tasti del pad. |
+
+**Lettura**
+
+| Stile | Corpo / riga | Peso | Carattere | Uso |
+|---|---|---|---|---|
+| `let-testo` | 17/28 | 400 | Source Serif 4 | Solo dentro i documenti (Documenti, Anteprima, Dizionario): le grazie per leggere a lungo, mai nell'interfaccia. |
+
+**Come si scrive**: virgolette basse «…» (alte “…” dentro), apostrofo tipografico ’, puntini come un carattere (…), lineetta negli intervalli (9–16), due punti nelle ore (17:16), virgola decimale e punto delle migliaia (4,5 MB · 1.240 file), date come «17 dicembre 2026» o «17/12», tasti coi nomi italiani uniti dal + (Ctrl+Maiusc+T), maiuscola solo all'inizio («Salva come…»).
+
+## 4. Spazi, griglie e misure
+
+![Spazi e griglie](../design/manuale/tavole/06-spazi.png)
+
+Tutto si misura in multipli di 4 punti (con 2 per gli scarti minimi): `spazio-2`, `-4`, `-8` (l'unità), `-12` (dentro pulsanti e campi), `-16` (margine del foglio), `-24` (tablet, tra sezioni), `-32`, `-48` (TV), `-64`.
+
+| Altezze | Scrivania | Telefono, tablet | Tastierino | TV, console | Terminale |
+|---|---|---|---|---|---|
+| Riga di elenco e menu | 26 | 44 | 22 | 48 | 1 cella |
+| Intestazione del foglio | 40 | 52 | 20 | 48 | 1 cella |
+| Comandi del foglio | 20, passo 25 | 22 sul tablet, nessuno sul telefono | — | — | — |
+| Barra di sistema | 30 (isole 26) | 28 | 14 | — | 1 cella |
+| Orizzonte | 38 (isole 44) | 48 | 22 (tasti funzione) | 48 (riga del pad) | 1 cella |
+| Segno | 16 | 24 | 16 | 24–32 | 1 carattere |
+| Corpo del testo | 13 | 16 | 13 | 20 | 8×16 |
+| Bersaglio minimo | 24 | 44 | un tasto | il fuoco | una cella |
+
+Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito, anche quando il disegno è più piccolo: conta il margine invisibile.
+
+**Griglie**: scrivania 1280×800 a 12 colonne (margine 24, intervallo 16); tablet 8 colonne (24, 16); telefono 360×780 a 4 colonne (16, 12); tastierino 240×320 e Game Boy 240×160 a una colonna (6 e 4); TV 960×540 a 12 colonne dentro il 5% di margine sicuro; terminale 80×24 celle da 8×16. Le soglie tra le forme sono quelle di `docs/forme.md` (telefono < 600 punti, tablet 600–840, scrivania ≥ 840).
+
+## 5. Angoli, aloni e movimento
+
+![Angoli, aloni e movimento](../design/manuale/tavole/07-forme.png)
+
+| Angolo | Per |
+|---|---|
+| 0 | Terminale (celle) e linguette che toccano un bordo. |
+| 3 | Tasti disegnati, caselle da spuntare, celle scelte. |
+| 6 | L'angolo del fumetto verso chi parla. |
+| 8 | Riquadri dentro un'isola o nel contenuto (14 meno 6): file scelti nella griglia, anteprime, campi su più righe, righe a due righe scelte. |
+| **14** | Contenitori dentro o sopra il foglio (20 meno 6): isole della barra laterale e dell'ispettore, menu, domande, Indice, biglietti, ritagli, carte del telefono e fogli che salgono dal basso. |
+| 18 | Fumetti dei messaggi (l'angolo verso chi parla resta 6). |
+| **20** | Il foglio sulla scrivania e sul tablet: concentrico al primo dei tre comandi (centro a 20 dall'angolo, 10 punti di carta intorno). |
+| 34 | Le Regolazioni: 12 di margine più 22 dei cerchi da 44, concentrico. |
+| 26% | Tessera delle app. |
+| **capsula** | Tutto ciò che sta su una riga: pulsanti, campi a una riga, Cerca, segmenti (dentro, capsule concentriche), voci di menu e righe scelte, cartellini, etichette, interruttori, isole della barra in alto e in basso. La curva è metà dell'altezza, in ogni forma (anche tastierino e TV). |
+| tondo | I tre comandi del foglio, i tasti tondi dell'intestazione, Invia, avatar e punti. |
+
+**Due famiglie** (Ivan, 21/12/2026, «capsule ovunque»): i contenitori sono concentrici, ognuno con la curva di chi lo tiene meno la distanza dal suo bordo (foglio 20, isole e menu 14, riquadri 8); ciò che sta su una riga è una capsula. Non ci sono altri angoli per i controlli.
+
+**Livelli**: tre e basta. Il foglio dietro ha solo il filo (`linea`); quello davanti il filo forte e l'alone (`alone-foglio`); menu, biglietti e ritagli un alone corto (`alone-menu`, `alone-tessera`). Di giorno l'alone prende il colore dell'ora (blu notte, prugna all'alba, bruno al tramonto); di sera e di notte è nero, perché sul nero un alone colorato sembra una macchia. Il foglio davanti ha anche un filo di luce (`bagliore`). Ogni alone si disegna una volta sola.
+
+| Durata | Valore | Cosa |
+|---|---|---|
+| `durata-passaggio` | 80 ms | Velo al passaggio del puntatore. |
+| `durata-posa` | 120 ms | Il foglio si posa: apertura, chiusura, riduzione. |
+| `durata-comandi` | 150 ms | I tre comandi al passaggio: colore più profondo, il segno si muove, avanti e indietro. |
+| `durata-foglio` | 200 ms | Fogli che salgono: Indice, menu del telefono, biglietti; l'isola dell'app che si allunga; le Regolazioni che scendono. |
+| `durata-tenere` | 400 ms | Tenere premuto: sigillo, Conferma, tocco lungo. |
+| `durata-eco` | 3 s | Eco del verbo nella riga in fondo. |
+| `durata-biglietto` | 6 s | Un biglietto che non chiede niente passa nel Diario. |
+| `durata-annulla` | 8 s | Biglietto «Annulla» dopo una chiusura o il Cestino. |
+| `durata-luce` | 180 s | Dissolvenza tra due luci. |
+
+Cosa arriva rallenta alla fine, cosa va via accelera, la luce scorre lineare. Niente molle, rimbalzi o zoom. Si posa così: a 0 ms il foglio è 8 punti più in basso e trasparente, a 60 ms al 65% e 3 punti, a 120 ms al suo posto. Si muovono solo rettangoli già disegnati. **Riduci il movimento** porta tutte le durate a zero; la luce cambia lo stesso, a scatti di un minuto.
+
+## 6. Icone
+
+![Come si disegnano](../design/manuale/tavole/08-icone.png)
+
+Due famiglie. I **segni** sono tratti d'inchiostro di un colore, nelle barre, nei menu, nei cartellini. Le **tessere** sono le icone delle app. File e cartelle sono **fogli** e **cartelle**.
+
+### 6.1 Dieci regole del segno
+
+1. Griglia di 16 con un punto di margine: si disegna tra 1 e 15.
+2. Quattro sagome base: tondo di raggio 6, quadrato di 12, foglio in piedi 10×13, foglio sdraiato 13×10.
+3. Tratto 1 (un sedicesimo della misura), estremi e giunture tonde.
+4. Linee dritte sul mezzo punto (x,5): a 16 e a 32 punti restano nitide.
+5. Pieno solo per punti piccoli e per dire «acceso» (stella piena = preferito).
+6. Niente prospettiva, ombre, sfumature, lettere dentro il segno.
+7. Una tinta: il colore lo decide chi lo usa (inchiostro, accento, sigillo).
+8. Un concetto, un segno: uguale in barra, menu, cartellino e tastierino.
+9. I versi si specchiano nelle lingue da destra a sinistra (frecce, Indietro).
+10. Mai da solo: se manca la parola accanto, il nome sta nel cartellino.
+
+I segni solo nostri: `sigillo` (chiude e sigilla), `angolo` (posa il foglio), `orizzonte`, `indice`, `tavoli`, `foglio-del-giorno`, `cartellino`, `diario`, `sigilla`.
+
+### 6.2 I 165 segni
+
+Il nome è la chiave nel codice e la parola del cartellino (tavola 09).
+
+- **Muoversi** (16): `indietro`, `avanti`, `su`, `giu`, `freccia-sinistra`, `freccia-destra`, `freccia-su`, `freccia-giu`, `chiudi`, `menu`, `cerca`, `schermo-intero`, `esci-schermo-intero`, `angolo`, `sigillo`, `sigillo-chiudi`
+- **Verbi** (38): `apri`, `nuovo`, `aggiungi`, `togli`, `taglia`, `copia`, `incolla`, `rinomina`, `invia-a`, `cestino`, `info`, `annulla`, `ripeti`, `modifica`, `sigilla`, `stampa`, `aggiorna`, `ruota-sinistra`, `scarica`, `carica`, `allega`, `cattura`, `ordina`, `filtra`, `preferito`, `zoom-avanti`, `zoom-indietro`, `ritaglia`, `regola`, `mostra`, `nascondi`, `blocca`, `sblocca`, `collegamento`, `posizione`, `etichetta`, `nuova-cartella`, `penna`
+- **Vedere** (8): `vista-griglia`, `vista-elenco`, `vista-colonne`, `vista-dettagli`, `dividi`, `pannello`, `schede`, `presenta`
+- **Media** (16): `riproduci`, `pausa`, `ferma`, `precedente`, `successivo`, `casuale`, `ripeti-brani`, `volume`, `volume-basso`, `muto`, `microfono`, `microfono-spento`, `fotocamera`, `videocamera`, `registra`, `radio`
+- **Parlare** (11): `chiama`, `riaggancia`, `messaggio`, `posta`, `invia`, `rispondi`, `inoltra`, `persona`, `persone`, `aggiungi-persona`, `contatti`
+- **Tempo e luce** (9): `orologio`, `sveglia`, `cronometro`, `timer`, `calendario`, `sole`, `luna`, `alba`, `tramonto`
+- **Stato** (21): `batteria`, `batteria-scarica`, `batteria-carica`, `segnale`, `segnale-debole`, `wifi`, `wifi-assente`, `bluetooth`, `aereo`, `campana`, `silenzio`, `sincronizza`, `aggiornamento`, `scudo`, `chiave`, `spegni`, `fatto`, `riuscito`, `avviso`, `errore`, `che-cose`
+- **Sistema** (11): `indice`, `orizzonte`, `tavoli`, `finestra`, `pannello-rapido`, `foglio-del-giorno`, `cartellino`, `vassoio`, `diario`, `impostazioni`, `comandi`
+- **Luoghi e file** (26): `casa`, `scrivania`, `documenti`, `immagini`, `musica`, `filmati`, `cartella`, `file`, `testo`, `codice`, `archivio`, `pacchetto`, `griglia`, `scena`, `disco`, `chiavetta`, `rete`, `server`, `caratteri`, `dizionario`, `globo`, `bussola`, `calcolatrice`, `terminale`, `anteprima`, `dado`
+- **Dispositivi** (9): `schermo`, `tastiera`, `mouse`, `pad`, `croce`, `telefono`, `tablet`, `tastierino`, `cuffie`
+
+![Prove](../design/manuale/tavole/10-prove-icone.png)
+
+**Prove** (tavola 10): ogni segno a 12, 16, 20, 24, 32 e 48 punti; su carta, incavo, accento, sera, notte e contrasto alto; a un bit per punto, disegnato a bordi netti e acceso se coperto almeno a metà (Game Boy, inchiostro elettronico). Quattro segni non passavano e sono stati ridisegnati: `scrivania` (sembrava una A), `orizzonte` (macchia a 16), `schede` (uguale alla cartella), `fatto` (troppo leggero). A 12 punti `bussola` e `regola` lasciano il posto alla parola.
+
+### 6.3 Tessere
+
+Una tessera piena 40×40 su 48 (angolo 26%) nel pigmento della famiglia, col segno dell'app ingrandito una volta e mezza in bianco e una macchia più scura spostata di mezzo punto, come una stampa a due passaggi. Di sera i pigmenti si accendono, il segno diventa nero e la macchia più chiara. Sotto i 24 punti l'app si mostra col suo segno, senza tessera. Misure: 32 (tastierino), 48 (scrivania), 64 (telefono, TV).
+
+- **sabbia**: File, Testo, Documenti, Griglia, Scena, Dizionario, Caratteri
+- **lago**: Telefono, Messaggi, Posta, Contatti, Browser
+- **salvia**: Calendario, Orologio, Calcolatrice, Strumenti
+- **glicine**: Foto, Musica, Anteprima, Fotocamera, Studio, Giochi
+- **ardesia**: Impostazioni, Terminale, Dischi, Server, Installa, Cestino, Informazioni, Aiuto
+
+Un **gioco** può riempire la tessera con la sua illustrazione; forma, bordo e margine restano. Un'**app di altri sistemi** (Linux, Android, Windows) mette la sua icona al 70% su una tessera chiara, col segno del cuscinetto nell'angolo.
+
+![Tessere](../design/manuale/tavole/11-tessere.png)
+
+### 6.4 File e cartelle
+
+Ogni file è un foglio con l'angolo piegato: angolo e segno prendono il pigmento della famiglia, il segno dice il tipo; l'estensione non si scrive sull'icona. A 16 punti il file è solo il suo segno; da 64 in su immagini, PDF e documenti mostrano la prima pagina dentro lo stesso foglio. Le cartelle sono d'ambra, col segno del posto.
+
+| File | Pigmento | Segno |
+|---|---|---|
+| Documento (.hdoc, .docx, .odt) | sabbia | testo |
+| Testo (.txt, .md) | sabbia | testo |
+| Foglio di calcolo (.ods, .xlsx) | sabbia | griglia |
+| Presentazione (.odp, .pptx) | sabbia | scena |
+| Immagine | glicine | immagini |
+| Audio | glicine | musica |
+| Video | glicine | riproduci |
+| PDF | glicine | anteprima |
+| Contatto (.vcf) | lago | persona |
+| Evento (.ics) | salvia | calendario |
+| Codice | ardesia | codice |
+| Archivio (.zip, .tar) | ardesia | archivio |
+| Pacchetto (.hpk) | ardesia | pacchetto |
+| Sconosciuto | ardesia | che-cose |
+
+Cartelle: Cartella, Casa, Scrivania, Documenti, Scaricati, Immagini, Musica, Filmati, Giochi.
+
+![File e cartelle](../design/manuale/tavole/12-fogli.png)
+
+## 7. Componenti
+
+Ogni componente esiste in quattro misure con gli stessi nomi: scrivania (riga 26, pulsante 28, segno 16), tocco (44, 44, 24), tastierino (22, 22, 16, angolo 3), TV (48, 48, 24). Gli stati sono sempre cinque: riposo, passaggio (velo), premuto (velo più forte), fuoco (anello di luce di 2 punti staccato di 2, col bagliore di sera; 3 e 3 sulla TV), spento (inchiostro spento, filo leggero).
+
+**Azioni** (tavola 13). Il pulsante è una capsula: una parola su carta viva con un filo. *Principale*: al più uno per foglio, colore dell'accento. *Normale*. *Quieto*: senza filo, nelle barre. *Grave*: testo e filo del sigillo, per ciò che non si annulla; il fuoco parte da «Annulla». Il verbo dice cosa succede («Svuota il Cestino», non «OK»). Posto fisso: sulla scrivania «Annulla» a sinistra e il verbo a destra; sul telefono il verbo sta in basso; sul tastierino sul tasto OK; sulla console su A. Un segno senza parola ha il cartellino (nome e tasto) dopo mezzo secondo.
+
+**Campi e scelte** (tavola 14). Il campo a una riga è una capsula di carta viva col filo forte (su più righe un riquadro da 8); scrivendo il filo diventa di luce. Etichetta sopra, aiuto ed errore sotto con un segno. L'errore compare quando lasci il campo, dice cosa fare e non dà la colpa. Il testo d'esempio non sostituisce mai l'etichetta. Cerca è una pillola incavata con Esc a destra. L'interruttore vale subito (34×20); la casella vale quando confermi; la scelta tonda è una fra al più cinque; il cursore mostra il valore in numeri e va a passi del 5% (1% con Maiusc); i segmenti, una capsula con dentro capsule concentriche, scelgono una vista.
+
+**Elenchi e menu** (tavola 15, fatta di foto del sistema vero). Riga con segno, parola e a destra un dato in inchiostro 3. Scelta viva (accento pieno) quando il foglio è davanti, scelta morbida (velo di luce, parole color luce e una barra di 3 punti nella laterale) quando è dietro. I gruppi della laterale hanno l'occhiello. Menu del tasto destro: fila di segni in cima (Taglia, Copia, Incolla, Rinomina, Invia a, Cestino), poi solo parole; «Apri» in cima in grassetto, «Proprietà» in fondo, al più 12 voci, sottomenu con ›; le voci spente restano. Il ☰ mette in cima al più 4 frequenti e in fondo «Cerca un comando…». Col dito: righe da 44, lettere guida, iniziali sull'avatar. **Forma dei menu** (21/12/2026, per la coerenza chiesta da Ivan): ogni menu, del tasto destro, dell'isola dell'app, del ☰ o sottomenu, è carta del sistema con la curva delle isole (14) e 6 di margine; le righe sono quelle degli elenchi (32, col dito 44) e la voce sotto il puntatore sta in una capsula di luce piena con le parole bianche, come la riga scelta della barra laterale; il tasto a destra in inchiostro 3. I menu li disegna sempre il sistema: anche quelli che oggi un'app si fa da sé (le sottocartelle e il rilascio in File, il select del Browser) passano al menu di sistema.
+
+**Il foglio** (tavola 16, fatta di foto del sistema vero: File a mezzogiorno, rifatte da `design/banco/fai.sh`). Undici parti, sempre negli stessi posti, e l'intestazione alta 40 con la linea sotto. A sinistra i **tre comandi**: cerchi pieni da 20 a passo 25, chiudi (corallo, ×), riduci (ambra, una riga: gira ma non lo vedi), ingrandisci (luce, due angoli); il primo ha il centro a 20 punti dall'angolo e la curva del foglio ha raggio 20, così cerchio e angolo sono concentrici. Colori fissi a ogni ora; al passaggio, in 150 ms avanti e indietro, il colore si fa più profondo e il segno si muove (la × si apre, la riga scende, gli angoli si allargano); sui fogli dietro sono grigi. Al centro gli **strumenti** dell'app, solo segni in una capsula (Indietro, Avanti, Cerca…), con la parola nel cartellino, anche per i tasti che l'app disegna da sé; un filo sottile separa i gruppi. Se l'app ha barra laterale o ispettore, il sistema ne mette i **tasti**: tondi di 30 come la capsula, la barra laterale 15 dopo i cerchi (F9), l'ispettore 15 prima del nome (Ctrl+Alt+I); acceso = pillola di luce tenue. Se l'app cerca, al centro la **casella di Cerca** (capsula di 30, fino a 280, i verbi passano accanto ai cerchi); dove non ci sta, o se salgono gli strumenti, una lente tonda 15 prima dell'ispettore, che col clic apre la casella sopra la zona. È la sola ricerca dell'app: niente campi di Cerca propri né seconde lenti; sotto restano solo le scelte (Sostituisci con, Nome o Contenuto, tipo). A destra il **nome**, che finisce a 20 dal bordo, dove finisce la curva: il documento in grassetto e l'app in grigio («Senza titolo · Carta»), solo l'app se non c'è documento; il **punto** tra i due dice lo stato del documento e sta quieto finché va tutto bene (Ivan, 21/12/2026): inchiostro 3 se è tutto salvato, verde per un secondo dopo ogni salvataggio (poi torna grigio in 200 ms), anello ambra con modifiche non ancora scritte, mezzo pieno di luce se il file è cambiato altrove, pieno corallo se non si riesce a salvare; la forma cambia oltre al colore (rosso e verde si confondono) e il lettore di schermo lo dice a parole; col poco spazio (telefono a tasti) va via prima l'app, poi si stringono gli strumenti, il titolo per ultimo; un clic apre il foglietto (nome, posto, sigilli), il doppio clic ingrandisce; la tessera dell'app solo se scelta. **Barra unica**: se la barra degli strumenti dell'app ci sta intera nell'intestazione e il nome del documento resta intero, sale lì, al centro del foglio, con le voci alte 24 come i verbi; i verbi vanno accanto ai tre comandi, 15 punti dopo, e altri 15 punti dopo la capsula comincia la riga; se non ci sta resta sotto. Si muove in 200 ms: la riga scivola sotto l'intestazione col foglio, i verbi passano, gli strumenti compaiono nell'ultimo terzo; scendendo spariscono subito. Vale a finestra e a tutto schermo, su scrivania e tablet. Se gli strumenti non salgono stanno sotto, in una riga da 42 sulla carta con la linea sotto. Poi **barra laterale** a sinistra e **ispettore** a destra (isole di carta incavata staccate 6 dai bordi, angoli concentrici al foglio, colonne 220 e 280; occhielli sopra i gruppi, riga scelta a pillola piena di luce; l'ispettore con la sua × e l'etichetta sopra il valore; foglio stretto: F9 apre la barra sopra il contenuto), contenuto (carta, margine 16), riga in fondo (tasti usati, eco, stato) e la **presa** in basso a destra per ridimensionare: sei puntini tondi a triangolo, il primo sulla diagonale a 6 dalla curva dell'angolo (centro a 10 dai bordi), lo stato finisce 16 prima e i tasti della riga cominciano a 20, dove finisce la curva. Fuori dalla curva del foglio si vede quel che c'è davvero sotto (un altro foglio, l'alone), mai lo sfondo dipinto sopra. Sulla scrivania i menu stanno nell'isola dell'app in alto; su tablet, telefono e console il ☰ resta nel foglio, dopo il nome. Un fascicolo tiene più fogli in una cornice: le linguette compaiono solo se i fogli sono più d'uno, al posto del nome, al più sei, poi «+N». A tutto schermo i tre comandi entrano nell'isola dell'app e gli angoli dell'ultimo puntano verso dentro. La domanda si usa solo per ciò che non si annulla: titolo come domanda, poi la conseguenza, poi «Annulla» e il verbo grave. **Quando si stringe**: sotto i 560 punti la barra laterale lascia la colonna e il suo tasto la apre sopra il contenuto, con l'ombra (Esc o un clic la chiudono); l'ispettore sta a fianco finché al contenuto restano 320 punti, se no il suo tasto lo apre sopra il contenuto, da destra e con l'ombra, come la barra laterale (Ivan, 21/12/2026: una regola per i due lati, in ogni app; il tasto c'è sempre; sopra ne sta uno alla volta); gli strumenti salgono solo interi, se no scendono e Cerca torna casella; sul telefono il foglio è lo schermo (nome grande, Cerca e ☰ a destra, niente cerchi). **Comportamenti**: si sposta dall'intestazione, dove non ci sono tasti; al bordo sinistro o destro prende metà schermo, in un angolo un quarto, in alto tutto (Affianca); lasciato sull'intestazione di un altro foglio fa un fascicolo; Ctrl+W chiude e per 8 s «Foglio chiuso · Annulla» lo riapre; Super+↑ ingrandisce, Super+↓ riduce, Super+← e → mezzo schermo; F11 tutto schermo, Esc per uscire.
+
+**Avvisi e stato** (tavola 17). Biglietto: chi, cosa, al più due verbi; se chiede qualcosa resta, gli altri passano nel Diario dopo 6 s; l'allarme ha il filo del sigillo ed è il solo che suona. «Annulla» al posto delle domande, per 8 s (poi Ctrl+Z). Il cartellino pende dal bordo dello schermo finché dura la cosa insolita (microfono, fotocamera, schermo registrato, app ferma); sulla scrivania fotocamera e registrazione accendono anche la capsula ambra della barra in alto, col loro segno. Distintivo di luce = cose nuove, del sigillo = serve te, punto = è cambiato qualcosa. Etichette a pillola. Avatar con le iniziali su glicine. «Annulla» è un biglietto rovesciato (inchiostro pieno) col verbo in maiuscolo color luce. Attesa: se non si sa quanto manca, i tre versi del logo (5, 7, 5) si riempiono uno dopo l'altro; se si sa, la barra e il tempo in parole.
+
+**Superfici del sistema** (tavola 18). Quattro cose sono sempre del sistema: la barra in alto, l'Orizzonte in basso (sulla scrivania tre isole: Indice e preferiti, i fogli aperti, Scaricati e Cestino; nelle altre forme una linguetta di carta per ogni foglio), Indice (categorie in fila, voci in colonna; si apre con Super, col suo segno o tenendo B sul pad) e Cerca (scrivendo nell'Indice: app, file, comandi dei menu e voci delle Impostazioni, con le lettere trovate in grassetto e il primo risultato già scelto).
+
+**La barra in alto a isole** (tavola 18; solo sulla scrivania, le altre forme tengono la striscia e il ☰ nel foglio). Tre isole di carta sul cielo, tutte sulla stessa riga: alte 26 col filo, a 2 punti dal bordo in alto e a 6 dai lati. Dentro, ogni parte che si preme è una pillola alta 20, 3 punti dentro l'isola: velo al passaggio, inchiostro se apre qualcosa (una sezione, le Regolazioni, il Foglio del giorno). Menu e Regolazioni scendono 6 punti sotto l'isola, col bordo sul suo. A sinistra l'**isola dell'app**: il nome e la freccia ›; un clic la allunga con le sezioni dei menu (Archivio, Modifica, Vista…) in 200 ms, la freccia corre in fondo girandosi in ‹ e un clic la richiude (anche Esc o un clic fuori); la sezione aperta è una pillola d'inchiostro e passando sulle altre si cambia sezione; Alt da solo apre l'elenco completo. Al centro l'**ora**, col punto corallo se ci sono avvisi: apre il Foglio del giorno; quando l'isola lunga la toccherebbe, l'ora scivola accanto allo stato insieme all'isola. A destra l'**isola dello stato**: Cerca, i segni in più solo se accesi (Silenzio, Contrasto, Lente, Lettore; oltre due dietro una freccia ‹ che allunga l'isola verso sinistra), rete, volume, batteria (percentuale a scelta) e Spegni; con le Regolazioni aperte i segni stanno in una pillola d'inchiostro. Mentre la fotocamera o la registrazione sono accese, in testa all'isola dello stato compare la **capsula ambra** col loro segno, la prima pillola dell'isola; un clic su Registra la ferma. I tavoli non stanno nella barra, come sul Mac: Super+Tab o Attività. Impostazioni › Aspetto: **isole**, **unica** (una striscia di carta) o **trasparente** (niente isole, tutte le sezioni sempre in vista sul cielo); nascondi la barra. A tutto schermo la barra esce portando il puntatore in alto, del colore dell'intestazione dell'app, coi tre comandi nell'isola dell'app.
+
+**L'Orizzonte a isole** (tavola 18; solo sulla scrivania, le altre forme tengono la riga di linguette). Tre isole come in alto, alte 44 a 6 punti dal bordo in basso e dai lati, angolo 22: a sinistra l'Indice e le app fisse, al centro i fogli aperti, a destra Scaricati (la cartella d'ambra) e il Cestino. Dentro tutto è concentrico: pillole alte 36 a 4 punti dal bordo (angolo 18), tessere tonde da 28 a 4 punti dalla pillola (angolo 14). Ogni foglio è una pillola col nome intero (tessera, 8, nome, 14; al più 176 punti), quello davanti d'inchiostro col nome color carta; col poco spazio prima si accorciano i nomi, poi restano le tessere, poi escono i fogli più vecchi. Impostazioni › Dock › «Nomi dei fogli» spento: una tessera per app, sotto una linea (10) se ha un foglio, due o tre pallini (3, passo 6) se ne ha di più; davanti la linea è lunga 14 e d'inchiostro, ridotta è sbiadita; un clic sulla tessera davanti passa al foglio dopo. Dopo 400 ms sopra un foglio o un'app escono le **anteprime** come su Windows: carta con angolo 22, una voce 216×165 (angolo 14) per foglio con la miniatura vera 200×125; un clic apre il foglio, il cerchio corallo lo chiude. I **tavoli** sono pallini senza isola sopra l'isola al centro (6 punti, quello dove sei lungo 18), solo con due tavoli o più; un clic cambia tavolo e i fogli ingranditi si fermano sopra. Stili come in alto: isole, unica (una striscia di carta alta 56) o trasparente (niente carta, voci chiare o scure secondo lo sfondo sotto ogni isola, il foglio davanti in una pillola del colore delle voci, col nome nel colore opposto). A tutto schermo le isole escono portando il puntatore sul bordo in basso, sempre di carta con l'ombra, e rientrano quando sale.
+
+**Regolazioni, ritagli, comandi delle forme piccole** (tavola 19). Le **Regolazioni** (il pannello rapido, Super+A o un clic sull'isola dello stato) seguono i versi, «Cinque, sette, cinque»: cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera; pieni color luce se accesi), due cursori sottili per luce e volume col pomello pieno (trascinando mostra il numero; un clic sul pomello del volume lo azzera), altri cinque cerchi (Contrasto, Lente, Registra, Blocca, Impostazioni), la musica in evidenza solo se suona (copertina 48, ‹‹ ❚❚ ››, riga del tempo) e la batteria in fondo. Un foglio solo, angolo 34 (12 di margine più 22 dei cerchi), che scende di 10 punti in 200 ms; frecce, Invio e Spazio lo usano da tastiera, col fuoco ad anello. Niente riquadri come sul Mac. I ritagli sono pezzi di un'app posati sul tavolo in quattro taglie fisse: piccolo 160×160, largo 340×160, grande 340×340, riga 340×72; angolo 10 e alone corto. Il tastierino ha tre tasti funzione in fondo (sinistro ☰, centro OK = Conferma, destro Indietro); la console la riga del pad (A Conferma, B Indietro, Start ☰, Select Cerca, L e R passano da un foglio all'altro); sulla TV il fuoco è un anello di luce di 3 punti, mai un puntatore.
+
+![Il foglio](../design/manuale/tavole/16-foglio.png)
+
+## 8. Composizioni per forma
+
+| Forma | Tavola | Regole |
+|---|---|---|
+| Scrivania 1280×800 | 20 | Tre isole in alto; fogli liberi sul tavolo coi tre comandi; menu vicino all'oggetto; ritagli posati; luce dell'ora nel cielo e negli aloni. |
+| Telefono 360×780 | 21 | Un foglio alla volta; Inizio = l'ora grande sul cielo, poi il tavolo con ritagli, file posati e una fila di quattro tessere preferite, nessuna pagina di icone; intestazione 52 con titolo grande; i tre verbi scendono nella barra dei verbi (56) sopra l'Orizzonte; ☰ sale dal basso sopra un velo; Indietro = scorrere dal bordo sinistro. |
+| Tablet 1024×720 | 22 | Al più due fogli affiancati e fermi; misure del dito; gli strumenti tornano nell'intestazione, al centro, coi tre comandi a sinistra e il ☰ dopo il nome. Con tastiera e mouse diventa scrivania. |
+| Tastierino 240×320 e Game Boy 240×160 | 23 | Niente puntatore: frecce, OK, Indietro. Menu a icone (tre per riga) o a elenco; scrittura coi tocchi ripetuti; sul Game Boy segni a 12 e 16 e niente tessere. Sul tastierino «Rubrica» si chiama «Contatti», come dappertutto. |
+| TV e console 960×540 | 24 | Tutto in un foglio dentro il 5% di margine sicuro; testo 20, righe 48; fuoco di luce di 3 punti; a destra l'anteprima della voce col fuoco; riga del pad in fondo. |
+| Terminale 80×24 | 25 | La scrivania intera in caratteri: stessi fogli, menu e Orizzonte. Ctrl+Spazio fa da Super, F10 ☰, Maiusc+F10 menu dell'oggetto. Il colore non basta: la scelta ha anche ›, il sigillo è ×. Sulla seriale viaggiano solo le celle cambiate. |
+
+![Scrivania](../design/manuale/tavole/20-scrivania.png)
+![Telefono](../design/manuale/tavole/21-telefono.png)
+
+## 9. Scrittura
+
+Il sistema parla come una persona gentile e precisa: dà del tu, usa frasi brevi, dice cosa succede e cosa puoi fare. Non dà la colpa, non esulta, non usa sigle.
+
+| Caso | Così | Non così |
+|---|---|---|
+| Errore | «Non trovo la chiavetta. È ancora collegata?» [Riprova] | «Errore 0x80070015: dispositivo non pronto.» |
+| Vuoto | «Nessun messaggio. Quelli nuovi arrivano qui.» [Scrivi a qualcuno] | «Nessun elemento da visualizzare.» |
+| Fatto | «Sigillato alle 12:45.» | «Operazione completata con successo!» |
+| Permesso | «Registratore vuole usare il microfono.» [Solo ora] [Sempre] [No] | «Consentire all'applicazione l'accesso al dispositivo di input audio?» |
+| Attesa | «Copio 12 file in Chiavetta. Mancano 2 minuti.» | «Attendere prego…» |
+| Domanda | «Svuotare il Cestino? I 12 elementi spariranno per sempre.» [Annulla] [Svuota il Cestino] | «Sei sicuro?» [Sì] [No] |
+
+**Le nostre parole**: foglio (non finestra), tavolo (area di lavoro), Orizzonte (dock, barra delle applicazioni), Indice (Start, Launchpad), Cerca, ritaglio (widget), biglietto (notifica), Diario (centro notifiche), «si salva da sola» e «Sigilla una versione» (Salva), i tre comandi (chiudi, riduci, ingrandisci), ☰ letto «Menu», isole (la barra in alto), Regolazioni (pannello rapido), persona (utente), Casa (Home), Scaricati (Download), distintivo (badge), Contatti (anche sul tastierino).
+
+## 10. Accessibilità
+
+Non è una modalità a parte: è com'è fatto tutto il resto. Dieci impegni, ognuno con la sua prova.
+
+| Impegno | Cosa | Prova |
+|---|---|---|
+| Contrasto | Testo 4,5:1, segni e bordi 3:1, Contrasto alto 7:1. | 312 prove su 6 luci |
+| Bersagli | 24 punti col puntatore, 44 col dito, il fuoco sulla TV. | Misure per forma (§4) |
+| Tastiera dappertutto | Tab, frecce, Invio ed Esc arrivano ovunque; il fuoco si vede sempre. | Anello di 2 punti, 3:1 |
+| Mai solo colore | Ogni stato ha un segno e una parola. | Etichette, biglietti, terminale |
+| Testo più grande | Fino al 200%: crescono anche righe e bersagli, i fogli scorrono. | Nessuna parola tagliata |
+| Movimento ridotto | Tutte le durate a zero, niente che scorre da solo. | `durata-*` = 0 |
+| Lettore di schermo | Ogni segno ha il nome del suo cartellino; l'ordine di lettura è quello del fuoco. | Nomi in `icone.js` |
+| Mano sinistra | Tasti del mouse scambiati, pollice a sinistra sul telefono. | Impostazioni › Persone |
+| Suoni con parole | Ogni suono ha un biglietto o un cartellino. | Allarme: anche il filo |
+| Tempo per leggere | Ciò che chiede qualcosa non sparisce; «Annulla» resta 8 s, poi Ctrl+Z. | `durata-biglietto`, `durata-annulla` |
+
+La simulazione senza rosso e verde (Machado 2009, tavola 27) mostra che sigillo e avviso si somigliano: per questo ogni stato ha anche segno e parola, e `bene` vira verso il blu.
+
+## 11. Dal manuale al codice
+
+| `theme.rs` | Oggi | Nome nuovo | Giorno | Sera |
+|---|---|---|---|---|
+| `window` | #FFFDF8 | `carta` | #FFFCF7 | #12161D |
+| `text` | #102139 | `inchiostro` | #0D1B2E | #EEF2F6 |
+| `text2` | #646E7C | `inchiostro-2` | #505966 | #A6AAAF |
+| `text3` | #9CA2A9 | `inchiostro-3` | #636A75 | #91959A |
+| `sep` | #E5E5E3 | `linea` | #E0DFDD | #2F3339 |
+| `control`, `field` | #FFFFFF | `carta-viva` | #FFFFFF | #282C33 |
+| (bordo dei controlli) | — | `linea-forte` | #848990 | #696D72 |
+| `hover` | inchiostro 14/255 | `velo` | rgba(13,27,46,.06) | rgba(238,242,246,.10) |
+| `sel_soft` | inchiostro 20/255 | `accento-velo` | rgba(43,89,232,.12) | rgba(51,200,245,.16) |
+| `seal` | #DE7B63 | `sigillo` | #C03A20 | #FF6A4D |
+| `red` | #C8553D | `sigillo-testo` | #C03A20 | #FF6A4D |
+| `yellow` | #D9A441 | `avviso` | #D9A441 | #F5B83D |
+| `green` | #5E9B62 | `bene` | #0F7768 | #3DDC97 |
+| (accento) | inchiostro | `accento` | #2B59E8 | #33C8F5 |
+| `shadow` | alone 110/255 | `alone-foglio`, `alone-menu` | colore dell'ora | nero |
+| `glass`, `glass_border` | vetro | — | tolti | |
+
+I tre comandi non stanno in `Theme`: `CTL_COL` in `desk/src/desk.rs` tiene `comando-*` (riposo, passaggio, premuto, segno), `Desk::win_rad` l'angolo 20 e `Desk::ctl` il movimento di 150 ms. Le isole sono `Desk::paint_isole`, quelle in basso `Desk::paint_isole_basso` (misure in `horizon_isole`, tessere tonde `Icons::tonda`), le Regolazioni `Desk::paint_control`.
+
+Passi, uno per PR, ognuno provato nel kernel (QEMU) prima del merge:
+
+1. **Colori**: i valori nuovi in `Luce::tinte` e nei campi di `Theme`, generati da `tokens.json` (per ogni luce, Notte e Contrasto alto compresi). La Sera diventa scura come la Notte.
+2. **Segni**: `Sym` ridisegnati dalla griglia di 16 di `icone.js` (stessi nomi), con le quattro correzioni di §6.2.
+3. **Tessere**: `AppIcon` diventa la tessera piena del pigmento col segno bianco; file e cartelle come §6.4.
+4. **Nomi**: «Rubrica» del tastierino diventa «Contatti».
+5. **Caratteri**: Inter al posto di Source Serif 4 e Atkinson Hyperlegible, in tre pesi fissi (200, 400, 600) ridotti ai caratteri latini, perché il kernel legge meglio file piccoli e statici; Source Serif 4 resta per la lettura.
+
+**Lo strato di sistema** (docs/interfaccia-di-sistema.md; i valori standard stanno in `desk/src/stile.rs`: la barra laterale sta a fianco dai 560 punti di foglio, per tutte le app). Le parti ripetute si dichiarano, non si disegnano: l'app dà l'elenco e il sistema mette misure, tessere, scelta e scorrimento. Oggi per la **barra laterale** (`desk/src/lato.rs`): riga alta 32 (a due righe `corpo·5/2+14`), passo 2; segno nudo, oppure **tessera tonda piena** col segno bianco concentrica alla pillola; punto di stato a destra (in riga scelta prende l'inchiostro); occhielli e fili; riga fitta (alta 30, senza spazio) per gli elenchi lunghi; barra d'uso sotto il nome dei dischi. Cambiare una di queste misure in `lato.rs` le cambia in Impostazioni, Server, Dischi e in ogni app che migra.
+
+## 12. Come si cambia
+
+1. Colori: si cambia `colori.py`, si lancia `python3 design/manuale/colori.py` e la prova deve dire «fallite 0».
+2. Icone: si cambia `icone.js`, poi `node design/manuale/esporta.js`.
+3. Tavole: si cambia `manuale.html` (o `tavole.js`), poi `node design/manuale/foto.js 1` (la tavola 16 usa le foto del sistema vero: prima `design/banco/fai.sh`) e si guardano le tavole toccate. Si corregge finché non vanno bene; `foto.js 2` per le immagini da mostrare.
+4. Una regola nuova si scrive qui e nella tavola che la mostra, nello stesso PR.

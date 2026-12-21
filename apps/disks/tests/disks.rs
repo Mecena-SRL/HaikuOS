@@ -310,8 +310,8 @@ fn app_by_clicks_at_every_resolution() {
     for s in [PSP, LAPTOP, HD] {
         let d = mem(512);
         let mut app = app_with(vec![
-            (DiskInfo { model: "Samsung 990 PRO".into(), bus: Bus::Nvme, boot: false }, d.clone()),
-            (DiskInfo { model: "Chiavetta USB".into(), bus: Bus::Usb, boot: false }, mem(128)),
+            (DiskInfo { model: "Samsung 990 PRO".into(), bus: Bus::Nvme }, d.clone()),
+            (DiskInfo { model: "Chiavetta USB".into(), bus: Bus::Usb }, mem(128)),
         ]);
         // Disco vuoto: Inizializza, conferma, poi la coda ha un'operazione.
         click(&mut app, s, |_, s| tool_at(s, Tool::Init));
@@ -382,7 +382,7 @@ fn first_aid_from_the_app() {
     let mut h = sector::read(&d, 1, 1).unwrap();
     h[0] = b'X';
     sector::write(&d, 1, &h).unwrap();
-    let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata, boot: false }, d.clone())]);
+    let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, d.clone())]);
     assert!(!app.cur().unwrap().health.unwrap().ok());
     app.handle(Action::Tool(Tool::FirstAid));
     let Dialog::Report(lines) = &app.dialog else { panic!("{:?}", app.dialog) };
@@ -401,7 +401,7 @@ fn drawing_every_state_does_not_panic() {
     }
     let d = mem(512);
     sample(sector::sectors(&d)).write(&d).unwrap();
-    let mut app = app_with(vec![(DiskInfo { model: "Un nome di disco molto molto lungo per vedere il taglio".into(), bus: Bus::Sata, boot: false }, d), (DiskInfo { model: "Vuoto".into(), bus: Bus::Sd, boot: false }, mem(64))]);
+    let mut app = app_with(vec![(DiskInfo { model: "Un nome di disco molto molto lungo per vedere il taglio".into(), bus: Bus::Sata }, d), (DiskInfo { model: "Vuoto".into(), bus: Bus::Sd }, mem(64))]);
     for s in [PSP, LAPTOP, HD, Screen { w: 800, h: 600 }] {
         for k in 0..6 {
             app.handle(Action::Cancel);
@@ -435,182 +435,101 @@ fn human_sizes() {
     let _ = ALIGN;
 }
 
-/// Come `kfs` nel kernel: tiene montato il pool di sistema e lo espone a Dischi.
-struct TestHost {
-    pool: Pool,
-    /// Per ogni dispositivo del pool: GUID della partizione e nome.
-    members: Vec<(Guid, String)>,
-}
-
-impl haiku_disks::pool::PoolHost for TestHost {
-    fn status(&mut self) -> Option<haiku_disks::pool::PoolStatus> {
-        let (free, total) = self.pool.space();
-        let devices = self
-            .pool
-            .devices()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (f, t, removed))| haiku_disks::pool::PoolDev { name: self.members[i].1.clone(), total: t, free: f, removed, fast: true })
-            .collect();
-        let datasets = self.pool.datasets().into_iter().filter(|d| d.kind == kintsugi::DsKind::Fs).map(|d| d.name).collect();
-        Some(haiku_disks::pool::PoolStatus { devices, total, free, datasets, txg: self.pool.txg() })
-    }
-    fn add(&mut self, dev: Dev, part: &Part, name: String) -> Result<(), String> {
-        let s = haiku_disks::probe::part_dev(&dev, part).ok_or("non allineata")?;
-        self.pool.add_device(Box::new(s)).map_err(|e| format!("{e:?}"))?;
-        self.members.push((part.guid, name));
-        Ok(())
-    }
-    fn remove(&mut self, idx: usize) -> Result<(), String> {
-        self.pool.remove_device(idx).map(|_| ()).map_err(|e| format!("{e:?}"))
-    }
-    fn scrub(&mut self) -> Result<String, String> {
-        self.pool.scrub().map(|r| format!("{} blocchi, {} riparati", r.blocks, r.repaired)).map_err(|e| format!("{e:?}"))
-    }
-    fn trim(&mut self) -> Result<u64, String> {
-        self.pool.trim().map(|b| b * 4096).map_err(|e| format!("{e:?}"))
-    }
-    fn members(&self) -> Vec<Guid> {
-        let removed: Vec<bool> = self.pool.devices().into_iter().map(|d| d.2).collect();
-        self.members.iter().enumerate().filter(|(i, _)| !removed[*i]).map(|(_, m)| m.0).collect()
-    }
-}
-
 #[test]
-fn system_pool_grows_and_shrinks_from_the_app() {
-    // Disco A: pool di sistema in una partizione. Disco B: partizione vuota.
-    let a = mem(256);
-    let b = mem(256);
-    let sys = g("F0000000-0000-4000-8000-000000000001");
-    let free = g("F0000000-0000-4000-8000-000000000002");
-    let (va, _) = View::load(&a, BTreeSet::new());
-    ops::apply(&a, &va, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: sys, first: 2048, sectors: 120 * MB, kind: Kind::Kintsugi, name: "Sistema".into(), format: Format::Kintsugi { compress: false, passphrase: None } }], b"a").unwrap();
-    let (vb, _) = View::load(&b, BTreeSet::new());
-    ops::apply(&b, &vb, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: free, first: 2048, sectors: 150 * MB, kind: Kind::BasicData, name: "Espansione".into(), format: Format::Wipe }], b"b").unwrap();
-    let (va, _) = View::load(&a, BTreeSet::new());
-    let p = va.part(sys).unwrap().clone();
-    let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&a, &p).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
-    let fs = pool.find("root").unwrap();
-    for i in 0..10 {
-        pool.write_file(fs, &format!("/f{i}"), &pat(2_000_000, i)).unwrap();
-    }
-    pool.sync().unwrap();
-    let host = TestHost { pool, members: vec![(sys, "a·Sistema".into())] };
-    let mut prot = BTreeSet::new();
-    prot.insert(sys);
-    let mut app = App::new(
-        vec![
-            Disk::new(DiskInfo { model: "Disco A".into(), bus: Bus::Nvme, boot: false }, a.clone(), prot),
-            Disk::new(DiskInfo { model: "Disco B".into(), bus: Bus::Sata, boot: false }, b.clone(), BTreeSet::new()),
-        ],
-        b"p",
-    )
-    .with_pool(Box::new(host));
-    let before = app.pool.clone().unwrap();
-    assert_eq!(before.active(), 1);
-    // La partizione di sistema non si aggiunge (è già in uso); quella vuota di B sì.
-    app.handle(Action::SelectRow(0));
-    app.handle(Action::Tool(Tool::AddPool));
-    assert!(app.status.as_ref().unwrap().1, "deve rifiutare: {:?}", app.status);
-    app.handle(Action::SelectDisk(1));
-    app.handle(Action::SelectRow(0));
-    app.handle(Action::Tool(Tool::AddPool));
-    assert!(matches!(app.dialog, Dialog::ConfirmAdd(1, _)), "{:?} {:?}", app.dialog, app.status);
-    app.handle(Action::Ok);
-    let after = app.pool.clone().unwrap();
-    assert_eq!(after.active(), 2, "{:?}", app.status);
-    assert!(after.total > before.total + 100 * 1024 * 1024);
-    // La partizione di B è ora di tipo Kintsugi e protetta in Dischi.
-    let (tb, _) = Table::read(&b).unwrap();
-    assert_eq!(tb.parts[0].kind, Kind::Kintsugi);
-    assert!(app.disks[1].view.protected.contains(&free));
-    app.handle(Action::Tool(Tool::Format));
-    app.handle(Action::Ok);
-    assert!(app.status.as_ref().unwrap().1 || app.disks[1].ops.is_empty(), "formattare una partizione del pool deve essere rifiutato");
-    assert!(app.disks[1].ops.is_empty());
-    // Vista del pool dalla barra laterale (clic vero in HD), verifica e TRIM.
-    let r = layout::disk_rows(HD, app.views())[2];
-    let act = layout::hit(&app, HD, r.x + r.w / 2, r.y + r.h / 2).unwrap();
-    app.handle(act);
-    assert!(app.pool_view);
-    assert_eq!(app.row_count(), 2);
-    app.handle(Action::Tool(Tool::FirstAid));
-    let Dialog::Report(lines) = &app.dialog else { panic!("{:?}", app.dialog) };
-    assert!(lines.iter().any(|l| l.contains("blocchi")), "{lines:?}");
-    app.handle(Action::Ok);
-    // Togli il disco A: i dati passano su B.
-    app.handle(Action::SelectRow(0));
-    app.handle(Action::Tool(Tool::Delete));
-    assert!(matches!(app.dialog, Dialog::ConfirmRemove(0)), "{:?} {:?}", app.dialog, app.status);
-    app.handle(Action::Ok);
-    let fin = app.pool.clone().unwrap();
-    assert_eq!(fin.active(), 1, "{:?}", app.status);
-    // Non si può togliere l'ultimo disco.
-    app.handle(Action::SelectRow(1));
-    app.handle(Action::Tool(Tool::Delete));
-    assert!(app.status.as_ref().unwrap().1);
-    // Disegno della vista pool a tutte le risoluzioni.
-    struct Null;
-    impl haiku_gui::render::Canvas for Null {
-        fn fill(&mut self, _r: haiku_gui::layout::Rect, _t: haiku_gui::Tok) {}
-        fn text(&mut self, _x: i32, _y: i32, _s: &str, _t: haiku_gui::Tok) {}
-    }
+fn pool_view_new_volume_and_clicks() {
+    use haiku_disks::app::Mode;
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
+    let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed };
     for s in [PSP, LAPTOP, HD] {
-        haiku_disks::draw::draw(&mut Null, &app, s);
+        let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false }] };
+        // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
+        let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
+        click(&mut app, s, |_, _| center(r));
+        assert_eq!(app.mode, Mode::Pool);
+        let (r, _) = layout::pool_tools(s).into_iter().find(|(_, t)| *t == Tool::New).unwrap();
+        click(&mut app, s, |_, _| center(r));
+        assert!(matches!(app.dialog, Dialog::Vol { .. }));
+        // Nome vuoto e nome duplicato non passano.
+        app.handle(Action::Ok);
+        assert!(app.status.as_ref().unwrap().1 && app.pool.vols.len() == 1);
+        for c in "foto".chars() {
+            app.handle(Action::Key(c));
+        }
+        app.handle(Action::Ok);
+        assert!(app.status.as_ref().unwrap().1 && app.pool.vols.len() == 1, "nome duplicato");
+        // Parità 3 su 3 dischi non si può: Kintsugi vuole almeno 4 dischi per il ripiego sulle copie.
+        for _ in 0..4 {
+            app.handle(Action::Backspace);
+        }
+        for c in "Film".chars() {
+            app.handle(Action::Key(c));
+        }
+        for _ in 0..4 {
+            app.handle(Action::NextProtection);
+        }
+        app.handle(Action::Ok);
+        assert!(app.status.as_ref().unwrap().1 && app.pool.vols.len() == 1);
+        app.handle(Action::NextProtection); // torna a Nessuna
+        app.handle(Action::NextProtection); // Copia doppia
+        app.handle(Action::Ok);
+        assert_eq!(app.dialog, Dialog::None);
+        assert_eq!(app.pool.vols.len(), 2);
+        assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Film".into(), protection: Protection::Copies2, passphrase: None }]);
+        // Clic sulla riga del primo volume.
+        let rows = layout::pool_rows(s, 2);
+        click(&mut app, s, |_, _| center(rows[0]));
+        assert_eq!(app.vol, 0);
+        // Gli strumenti dei dischi non fanno nulla nella vista Pool.
+        app.handle(Action::Tool(Tool::Init));
+        assert_eq!(app.dialog, Dialog::None);
+        let (r, _) = layout::pool_tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
+        click(&mut app, s, |_, _| center(r));
+        assert_eq!(app.mode, Mode::Disks);
     }
-    // I file sono tutti leggibili dal solo disco B: rimonto il pool da B.
-    drop(app);
-    let (vb, _) = View::load(&b, BTreeSet::new());
-    let pb = vb.part(free).unwrap().clone();
-    let mut pool = Pool::mount(vec![None, Some(Box::new(haiku_disks::probe::part_dev(&b, &pb).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
-    for i in 0..10 {
-        assert_eq!(pool.read_file(fs, &format!("/f{i}")).unwrap(), pat(2_000_000, i));
-    }
-    let r = pool.verify().unwrap();
-    assert!(r.errors.is_empty() && r.free_but_used == 0, "{r:?}");
 }
 
 #[test]
-fn boot_disk_is_read_only() {
-    let d = mem(256);
-    sample_small(&d);
-    let before = image(&d);
-    let mut app = App::new(vec![Disk::new(DiskInfo { model: "Avvio".into(), bus: Bus::Ide, boot: true }, d.clone(), BTreeSet::new()).busy()], b"x");
-    for t in [Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::Init, Tool::AddPool] {
-        app.handle(Action::SelectRow(0));
-        app.handle(Action::Tool(t));
-        assert_eq!(app.dialog, Dialog::None, "{t:?} non deve aprire nulla");
-        assert!(app.status.as_ref().unwrap().1, "{t:?}: {:?}", app.status);
+fn new_encrypted_volume_needs_a_long_passphrase() {
+    use haiku_disks::app::Field;
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, Protection};
+    let dev = |n: &str| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed: false };
+    let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
+    app.pool = PoolInfo { devs: vec![dev("a"), dev("b")], vols: vec![] };
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::Tool(Tool::New));
+    for c in "Segreti".chars() {
+        app.handle(Action::Key(c));
     }
-    // Primo soccorso: solo controllo, nessuna scrittura (anche con la tabella danneggiata).
-    let mut h = sector::read(&d, 1, 1).unwrap();
-    h[0] = b'X';
-    sector::write(&d, 1, &h).unwrap();
-    let damaged = image(&d);
-    app.handle(Action::Tool(Tool::FirstAid));
-    assert!(matches!(app.dialog, Dialog::Report(_)));
-    assert_eq!(image(&d), damaged, "il primo soccorso non deve scrivere sul disco di avvio");
-    assert_ne!(before, damaged);
-}
-
-fn sample_small(d: &Dev) {
-    let mut t = Table::new(sector::sectors(d), Guid::ZERO);
-    t.parts.push(Part { kind: Kind::Efi, guid: g("A0000000-0000-4000-8000-0000000000AA"), first: 2048, last: 2048 + 32 * MB - 1, attrs: 0, name: "EFI".into() });
-    t.write(d).unwrap();
+    app.handle(Action::Focus(Field::Pass));
+    for c in "corta".chars() {
+        app.handle(Action::Key(c));
+    }
+    app.handle(Action::Ok);
+    assert!(matches!(app.dialog, Dialog::Vol { .. }), "passphrase troppo corta: il dialogo resta");
+    assert!(app.pool.vols.is_empty() && app.status.as_ref().unwrap().1);
+    for c in "-piu-lunga".chars() {
+        app.handle(Action::Key(c));
+    }
+    app.handle(Action::Ok);
+    assert_eq!(app.dialog, Dialog::None);
+    assert_eq!(app.pool_reqs, vec![PoolReq::NewVolume { name: "Segreti".into(), protection: Protection::Copies2, passphrase: Some("corta-piu-lunga".into()) }]);
 }
 
 #[test]
-fn toolbar_fits_every_screen() {
-    for (w, h) in [(480, 272), (640, 480), (800, 600), (960, 540), (1024, 768), (1280, 720), (1366, 768), (1920, 1080), (2560, 1440), (3840, 2160)] {
-        let s = Screen { w, h };
-        let mut t = layout::tools(s);
-        assert_eq!(t.len(), Tool::ALL.len());
-        t.sort_by_key(|x| x.0.x);
-        for (r, tool) in &t {
-            assert!(r.x >= 0 && r.x + r.w <= w && r.w > 0, "{w}x{h}: {tool:?} fuori dallo schermo {r:?}");
-        }
-        for p in t.windows(2) {
-            assert!(p[0].0.x + p[0].0.w <= p[1].0.x, "{w}x{h}: {:?} e {:?} si sovrappongono", p[0].1, p[1].1);
-        }
+fn locked_volume_asks_for_its_passphrase() {
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
+    let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
+    let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false };
+    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true }] };
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::SelectVol(0));
+    assert!(matches!(app.dialog, Dialog::Unlock { .. }));
+    for c in "parola-lunga".chars() {
+        app.handle(Action::Key(c));
     }
+    app.handle(Action::Ok);
+    assert_eq!(app.dialog, Dialog::None);
+    assert_eq!(app.pool_reqs, vec![PoolReq::Unlock { name: "Segreti".into(), passphrase: "parola-lunga".into() }]);
+    assert!(!app.pool.vols[0].locked);
 }

@@ -1,0 +1,24 @@
+[package]
+name = "telefono"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Telefono isolato col cuore `haiku-telefono` che usa anche la scrivania (chiamate, filtro,
+# registrazione, Protezione). Si compila con `apps/build.sh`.
+[dependencies]
+haiku-telefono = { path = "../telefonocore" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 1 MB di heap: cronologia lunga e trascrizioni (`apps/heap.rs`).
+default = ["heap-big"]
+heap-big = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

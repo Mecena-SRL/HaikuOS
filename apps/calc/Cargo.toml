@@ -1,0 +1,19 @@
+[package]
+name = "calc"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Calcolatrice isolata col cuore `haiku-calcolatrice` (come GNOME Calcolatrice) che usa anche la
+# scrivania: gira fuori dal kernel dietro la sandbox. Si compila con `apps/build.sh`.
+[dependencies]
+haiku-calcolatrice = { path = "../calcolatricecore" }
+haiku-memcore = { path = "../../memcore" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

@@ -1,0 +1,10 @@
+[package]
+name = "haiku-vram"
+version = "0.1.0"
+edition = "2021"
+description = "Gestore della memoria video di HaikuOS: superfici in VRAM/RAM, compattazione, sfratto (no_std, senza heap)"
+
+# Crate separato: no_std, nessuna dipendenza, testabile su host (come memcore/ e gui/).
+[dependencies]
+
+[workspace]

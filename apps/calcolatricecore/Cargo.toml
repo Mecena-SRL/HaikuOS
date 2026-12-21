@@ -1,0 +1,13 @@
+[package]
+name = "haiku-calcolatrice"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore della Calcolatrice (come GNOME Calcolatrice, con la tastiera scientifica di KCalc): espressione con cursore e anteprima, cronologia, memoria, funzioni, conversioni; disegno a comandi; no_std + alloc, usato da apps/calc, dalla scrivania e da Cerca"
+
+[dependencies]
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

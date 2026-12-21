@@ -1,0 +1,24 @@
+[package]
+name = "calendario"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Calendario isolato col cuore `haiku-calendario` (come Merkuro) che usa anche la scrivania.
+# Si compila con `apps/build.sh`.
+[dependencies]
+haiku-calendario = { path = "../calendariocore" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 1 MB di heap: calendari importati lunghi (`apps/heap.rs`).
+default = ["heap-big"]
+heap-big = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

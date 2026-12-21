@@ -15,9 +15,10 @@ HaikuOS è un sistema operativo modulare, leggero e sicuro.
 
 ## 1bis. Linguaggi
 
-- **Rust `no_std`** per kernel, agenti e servizi.
-- **Assembly** solo per l'avvio.
-- **C** come alternativa, se Rust risulta troppo grande per la Game Boy Advance. **Da verificare** con una misura reale.
+- **Rust** per il codice di HaikuOS, compresi kernel, servizi, driver, runtime e stack grafico. `no_std` sui profili e nei componenti che non possono dipendere dalla libreria standard. L'Assembly esistente resta confinato ai confini macchina dove è necessario, come avvio, trap e cambio di contesto.
+- **Prestazioni ed efficienza sono vincoli verificabili.** Per le macchine piccole si riduce il profilo e si misura ciò che entra in memoria, non si cambia linguaggio. Il firmware firmato di un dispositivo, quando esplicitamente ammesso, rimane separato dal codice del sistema.
+- **Percorso nativo diretto quando possibile.** Il [selettore CPU](cpu-runtime.md) distingue una variante nativa da una CPU ospite registrata. Entrambe usano lo stesso contratto di sandbox; il traduttore ospite non è ancora implementato.
+- **Un solo contratto grafico, backend distinti.** Vedi [API GPU](gpu-api.md) per compute e rasterizzazione di riferimento, e [Fusion](fusion-gpu.md) per pianificazione eterogenea. Un backend dichiara solo ciò che è supportato e verificato; le misure in VM non valgono come collaudo di GPU fisiche.
 
 ## 2. Gli strati
 
@@ -58,6 +59,7 @@ L'agente **propone** le quote; il monolite **approva** e le fa rispettare entro 
 
 ### 2.5 Microkernel per programma
 Ogni programma ha il suo microkernel minimo, che isola il programma dagli altri.
+È il "cuscinetto" del processo, con una personalità: nativa, Linux leggera o VM ([process-cushion.md](process-cushion.md)).
 
 ### 2.6 Programma
 Un programma che si comporta come un unikernel: contiene solo ciò che gli serve per girare.
@@ -120,6 +122,8 @@ Somma indicativa: 64 + 16 + 3 × 32 = 176 KB, quindi restano circa 112 KB per il
 4. **Primo uso:** documenti e giochi.
 5. **Limiti:** la sezione 6 è il punto di partenza; il Game Boy Advance è l'hardware primordiale.
 6. **Primo filtro messaggi:** allowlist di coppie mittente-destinatario, dimensione massima fissa, id mittente verificato dal monolite, nessun messaggio concede diritti da solo.
+7. **x86 a 32 bit (9/12/2026):** solo CPU con PAE e NX, circa dal 2004 (Core Duo, Atom, ultimi Pentium M e Pentium 4, Athlon 64). Stessa protezione W^X del 64 bit; niente Pentium III né Athlon XP.
+8. **Firmware chiuso (03/12/2026):** permesso anche per firmware proprietario (NVIDIA, Qualcomm, Broadcom), sempre confinato nella sandbox firmware. Dettagli in `docs/firmware-sandbox.md`.
 
 ## 9. Decisione: nucleo e piattaforme
 
@@ -158,7 +162,7 @@ Questi sono obiettivi, non funzionalità esistenti.
 
 Stato su x86-64 (ISO, verificato in QEMU):
 
-- **CPU:** il loader controlla CPUID (long mode e SSE2). Se mancano, stampa `CPU NON SUPPORTATA` su seriale COM1 e VGA, poi si ferma. Nessun avvio parziale.
+- **CPU:** il loader controlla CPUID: SSE2 sempre, poi long mode (kernel x86-64) oppure PAE e NX (kernel i686, `x86/kernel32`). Se mancano, stampa `CPU NON SUPPORTATA` su seriale COM1 e VGA, poi si ferma. Nessun avvio parziale.
 - **Schermo:** il framebuffer GRUB (Multiboot2, richiesta opzionale) supporta 15, 16, 24 e 32 bit. I canali (posizione e dimensione) arrivano dal firmware e la conversione è generica. Il percorso veloce è solo per 32 bit standard.
 - **Fallback:** framebuffer non valido o modo non RGB → resta il testo VGA. Nessun modo grafico non verificato.
 - **Verificato:** 800x600x24 e 1280x800x32 (QEMU). 16 bit e GPU reali: **da verificare**.
@@ -189,8 +193,8 @@ Regola: ogni architettura dichiara ciò che supporta. Ciò che manca si rifiuta 
 
 ## Caricatore di programmi: regola di sicurezza (v1)
 
-- `elfload` valida e copia un ELF32 i386, ma non esegue nulla da solo.
+- `elfload` valida e copia ELF32 i386 ed ELF64; le app ELF64 girano isolate (vedi [app-sandbox.md](app-sandbox.md)).
 - Il salto all'entry passa da `entry_checked` con `Isolation::Memory`. Oggi nessun chiamante lo usa: serve prima la gestione della memoria che isola il programma.
 - Hermes e le app non vengono eseguiti finché questa regola non cambia.
 - `memiso` (v1): struttura di tabella di pagine per un programma (pagine utente, niente sovrapposizioni, niente spazio kernel). Non è ancora attiva: il kernel dovrà caricarla in CR3 e provarla in QEMU prima di concedere `Isolation::Memory`.
-- Prova in QEMU (`kernel/src/paging.rs`): il kernel accende la paginazione con identità 0..4 MiB e una pagina utente a 0x00400000 che punta a uno slot. Una scrittura utente arriva allo slot. `tools/test-first-boot.py` verifica `paging: OK`. Isolation::Memory resta non concessa: nessun programma gira ancora nella pagina utente.
+- Isolamento della memoria: app in ring 3 / EL0 con spazio proprio (`x86/kernel/src/paging.rs`, `arm64/src/mmu.rs`, vedi [app-sandbox.md](app-sandbox.md)).

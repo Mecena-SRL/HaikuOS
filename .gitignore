@@ -5,3 +5,6 @@ x86/kernel/target/
 x86/build/
 tools/recompiler/out/
 target/
+arm64/build-*.log
+rpi/build-*.log
+rpi/kernel8.img

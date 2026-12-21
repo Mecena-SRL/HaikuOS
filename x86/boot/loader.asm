@@ -1,7 +1,14 @@
 ; Loader Multiboot2 per la ISO: GRUB carica questo ELF e il kernel come modulo.
 ; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
+; copia l'eventuale modulo firmware "nvfw" (solo ISO di prova nv-ce) a FW_DST con info a 0x630,
 ; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
+; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
+
+FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
+FW_MAX equ 0x00400000
+IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB (tra framebuffer e heap grande)
+IN_MAX equ 0x01800000
 
 section .text
 align 8
@@ -24,7 +31,7 @@ _start:
     cli
     mov esp, 0x90000
     push ebx                                       ; ebx = info Multiboot, la CPUID lo sovrascrive
-    ; Controllo CPU: CPUID presente, long mode (LM) e SSE2. Altrimenti messaggio e stop.
+    ; Controllo CPU: CPUID presente, SSE2; poi long mode, oppure PAE + NX (kernel i686).
     pushfd
     pop eax
     mov ecx, eax
@@ -41,14 +48,21 @@ _start:
     cpuid
     cmp eax, 0x80000001                            ; foglia estesa massima
     jb nocpu
-    mov eax, 0x80000001
-    cpuid
-    test edx, 1 << 29                              ; LM
-    jz nocpu
     mov eax, 1
     cpuid
     test edx, 1 << 26                              ; SSE2
     jz nocpu
+    mov esi, edx
+    mov eax, 0x80000001
+    cpuid
+    test edx, 1 << 29                              ; LM
+    jnz .cpu_ok
+    test edx, 1 << 20                              ; NX
+    jz nocpu
+    test esi, 1 << 6                               ; PAE
+    jz nocpu
+    mov byte [mode32], 1
+.cpu_ok:
     pop ebx
     mov esi, ebx                                   ; ebx = puntatore alle info Multiboot
     add esi, 8                                     ; salta total_size e reserved
@@ -56,6 +70,13 @@ _start:
     add edi, ebx                                   ; fine delle info
     xor ebp, ebp                                   ; ebp = 1 se trovato il modulo
     mov dword [0x600], 0                           ; niente grafica finché non trovata
+    mov dword [0x630], 0                           ; niente firmware finché non copiato
+    mov dword [0x640], 0                           ; niente RSDP finché non trovata
+    mov dword [0x680], 0                           ; niente archivio d'installazione
+    mov dword [fw_start], 0
+    mov dword [in_start], 0
+    mov dword [in_end], 0
+    mov dword [fw_end], 0
 .tag:
     cmp esi, edi
     jae .tags_done
@@ -64,8 +85,42 @@ _start:
     je .tags_done
     cmp eax, 6                                     ; mappa memoria: copiata a 0x0A00 in formato E820 (UEFI)
     je .mmap
-    cmp eax, 3                                     ; modulo: start @8, end @12
+    cmp eax, 3                                     ; modulo: start @8, end @12, nome @16
     jne .not_mod
+    cmp dword [esi + 16], 'kern'                   ; kernel i686: nome esatto "kernel32"
+    jne .fw_mod
+    cmp dword [esi + 20], 'el32'
+    jne .fw_mod
+    cmp byte [esi + 24], 0
+    jne .fw_mod
+    mov eax, [esi + 8]
+    mov [k32_start], eax
+    mov eax, [esi + 12]
+    mov [k32_end], eax
+    jmp .next
+.fw_mod:
+    cmp dword [esi + 16], 'inst'                   ; archivio d'installazione: nome esatto "inst"
+    jne .fw_mod2
+    cmp byte [esi + 20], 0
+    jne .next
+    mov eax, [esi + 8]
+    mov [in_start], eax
+    mov eax, [esi + 12]
+    mov [in_end], eax
+    jmp .next
+.fw_mod2:
+    cmp dword [esi + 16], 'nvfw'                   ; modulo firmware: nome esatto "nvfw"
+    jne .kmod
+    cmp byte [esi + 20], 0
+    jne .next
+    mov eax, [esi + 8]
+    mov [fw_start], eax
+    mov eax, [esi + 12]
+    mov [fw_end], eax
+    jmp .next
+.kmod:
+    cmp ebp, 1                                     ; il primo altro modulo è il kernel x86-64
+    je .next
     mov eax, [esi + 8]
     mov [mod_start], eax
     mov eax, [esi + 12]
@@ -73,10 +128,16 @@ _start:
     mov ebp, 1
     jmp .next
 .not_mod:
+    cmp eax, 14                                    ; RSDP ACPI 1.0 (14) o 2.0 (15) da UEFI: copiata a 0x648
+    je .rsdp
+    cmp eax, 15
+    je .rsdp
     cmp eax, 8                                     ; framebuffer: addr @8, pitch @16, w @20, h @24, bpp @28
     jne .next
     mov eax, [esi + 8]                             ; layout di fb.rs: base @8, w @12, h @16, pitch @20, bpp @24
     mov [0x608], eax
+    mov eax, [esi + 12]                            ; base sopra 4 GB (GPU con BAR a 64 bit): parte alta @0x24
+    mov [0x624], eax
     mov eax, [esi + 20]
     mov [0x60C], eax
     mov eax, [esi + 24]
@@ -93,6 +154,17 @@ _start:
     mov [0x620], ax
     mov dword [0x600], 0x56424531                 ; magic VBE (riconosciuto da fb.rs)
     jmp .next
+.rsdp:
+    push esi
+    push edi
+    add esi, 8
+    mov edi, 0x648
+    mov ecx, 36
+    rep movsb
+    mov dword [0x640], 'RSDP'
+    pop edi
+    pop esi
+    jmp .next
 ; tag 6: entry_size @8 (24), voci da @16 (base u64, len u64, tipo u32, riservato u32)
 .mmap:
     push edi
@@ -104,9 +176,9 @@ _start:
     xor edx, edx
     mov ecx, 24
     div ecx                                        ; eax = numero di voci
-    cmp eax, 16
+    cmp eax, 63                                    ; UEFI dà molte voci: 63 entrano fino a 0x1000
     jbe .mmap_n
-    mov eax, 16
+    mov eax, 63
 .mmap_n:
     mov [0x0A00], eax                              ; COUNT
     mov ecx, eax
@@ -124,29 +196,62 @@ _start:
     add esi, eax
     jmp .tag
 .tags_done:
+    cmp byte [mode32], 1
+    je boot32
     cmp ebp, 1
     jne halt
 
-    ; copia del kernel: da mod_start a 0x100000 (all'indietro se le aree si sovrappongono)
+    ; archivio d'installazione per primo, solo se la destinazione non tocca l'origine del
+    ; kernel né quella del firmware; info a 0x680: 'INST', indirizzo, byte
+    mov esi, [in_start]
+    mov ecx, [in_end]
+    sub ecx, esi
+    jbe .noin
+    cmp ecx, IN_MAX
+    ja .noin
+    lea eax, [ecx + IN_DST]
+    cmp eax, [mod_start]
+    jbe .in_fw
+    cmp dword [mod_end], IN_DST
+    ja .noin
+.in_fw:
+    cmp eax, [fw_start]
+    jbe .in_copy
+    cmp dword [fw_end], IN_DST
+    ja .noin
+.in_copy:
+    mov [0x688], ecx
+    mov edi, IN_DST
+    call memmove
+    mov dword [0x684], IN_DST
+    mov dword [0x680], 'INST'
+.noin:
+    ; firmware prima del kernel (la copia del kernel può coprirne l'origine), solo se la
+    ; destinazione non tocca l'origine del kernel; info a 0x630: 'NVFW', indirizzo, byte
+    mov esi, [fw_start]
+    mov ecx, [fw_end]
+    sub ecx, esi
+    jbe .nofw
+    cmp ecx, FW_MAX
+    ja .nofw
+    lea eax, [ecx + FW_DST]
+    cmp eax, [mod_start]
+    jbe .fw_copy
+    cmp dword [mod_end], FW_DST
+    ja .nofw
+.fw_copy:
+    mov [0x638], ecx
+    mov edi, FW_DST
+    call memmove
+    mov dword [0x634], FW_DST
+    mov dword [0x630], 'NVFW'
+.nofw:
+    ; copia del kernel: da mod_start a 0x100000
     mov esi, [mod_start]
     mov edi, 0x100000
     mov ecx, [mod_end]
     sub ecx, esi                                   ; ecx = dimensione
-    cmp edi, esi
-    jbe .fwd
-    lea eax, [esi + ecx]
-    cmp edi, eax
-    jae .fwd
-    lea esi, [esi + ecx - 1]
-    lea edi, [edi + ecx - 1]
-    std
-    rep movsb
-    cld
-    jmp .copied
-.fwd:
-    cld
-    rep movsb
-.copied:
+    call memmove
 
     ; tabelle di pagina: PML4 0x1000, PDPT 0x2000, PD 0x3000..0x6FFF.
     ; Identità su 0..4 GB con pagine da 2 MB (copre il framebuffer, es. QEMU/OVMF a 0x80000000).
@@ -189,9 +294,46 @@ reload:
     mov cr0, eax
     jmp 0x18:lm64
 
+; kernel i686: copia a 0x100000, GDT piatta, paging spento (lo accende il kernel con PAE e NX)
+boot32:
+    mov esi, [k32_start]
+    mov ecx, [k32_end]
+    sub ecx, esi
+    jbe halt
+    mov edi, 0x100000
+    call memmove
+    lgdt [gdt_desc]
+    jmp 0x08:.cs32
+.cs32:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov esp, 0x90000
+    mov eax, 0x100000
+    jmp eax
+
 halt:
     hlt
     jmp halt
+
+; copia ecx byte da esi a edi, all'indietro se le aree si sovrappongono
+memmove:
+    cmp edi, esi
+    jbe .fwd
+    lea eax, [esi + ecx]
+    cmp edi, eax
+    jae .fwd
+    lea esi, [esi + ecx - 1]
+    lea edi, [edi + ecx - 1]
+    std
+    rep movsb
+    cld
+    ret
+.fwd:
+    cld
+    rep movsb
+    ret
 
 nocpu:                                            ; messaggio su VGA testo e seriale COM1, poi stop
     mov edi, 0xB8000
@@ -224,7 +366,8 @@ lm64:
     jmp rax
 
 section .data
-nocpu_msg: db "HAIKUOS: CPU NON SUPPORTATA (serve x86-64 con SSE2)", 0
+nocpu_msg: db "HAIKUOS: CPU NON SUPPORTATA (serve SSE2 e x86-64, oppure PAE + NX)", 0
+mode32: db 0
 align 8
 gdt:
     dq 0
@@ -240,3 +383,9 @@ section .bss
 align 4
 mod_start: resd 1
 mod_end:   resd 1
+fw_start:  resd 1
+fw_end:    resd 1
+k32_start: resd 1
+k32_end:   resd 1
+in_start:  resd 1
+in_end:    resd 1

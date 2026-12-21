@@ -1,0 +1,1084 @@
+//! Finestra di un'app isolata: il suo codice gira fuori dal kernel (ring 3 / EL0) dietro la
+//! sandbox; qui arrivano solo i suoi pixel (fino a `W`x`H`, indici di colore) e partono i tasti.
+//! Il kernel collega l'app con `set_hooks`; senza ganci la finestra lo dice e basta.
+use crate::app::*;
+use crate::fs::{Fs, Id, Kind};
+use crate::geom::*;
+use crate::icons::{Icons, Sym};
+use crate::input::{Key, Mods};
+use crate::paint::Painter;
+use alloc::string::String;
+
+/// Finestra massima di un'app isolata (come `haiku_mk::userland::WIN_W`/`WIN_H`).
+pub const W: usize = 160;
+pub const H: usize = 240;
+
+/// Programmi isolati noti al kernel: titolo e parte della finestra che usano.
+pub struct Prog {
+    pub title: &'static str,
+    pub w: usize,
+    pub h: usize,
+    pub kind: AppKind,
+    /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
+    pub vec: bool,
+}
+pub const PROGS: [Prog; 13] = [
+    Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
+    Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
+    Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
+    Prog { title: "Dizionario", w: 360, h: 460, kind: AppKind::Dictionary, vec: true },
+    Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
+    Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true },
+    Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
+    Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true },
+    Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
+    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
+    // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
+    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
+    Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true },
+    Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true },
+];
+/// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
+pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
+    ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
+}
+/// Programma di Musica: riceve i comandi del Centro di controllo.
+const MUSICA: u8 = 11;
+/// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
+const KEY_CLICK: u32 = 0x2000_0000;
+/// Tasti speciali oltre Unicode, come `haiku_mk::sandbox::KEY_UP` e seguenti.
+const KEY_UP: u32 = 0x11_0000;
+/// Come `haiku_mk::sandbox::KEY_MENU`, `KEY_CTRL`, `KEY_ALT`, `KEY_F1`.
+const KEY_MENU: u32 = 0x4000_0000;
+const KEY_CTRL: u32 = 1 << 24;
+const KEY_ALT: u32 = 1 << 25;
+const KEY_F1: u32 = KEY_UP + 16;
+/// Come `haiku_mk::sandbox::KEY_OPEN`: file dato all'app.
+const KEY_OPEN: u32 = 0x0800_0000;
+/// Come `haiku_mk::userland::DECL_AT`: dichiarazione dell'app dopo i comandi di disegno.
+const DECL_AT: usize = 2 + 16384;
+/// Come `haiku_mk::sandbox::KEY_SHIFT`, `KEY_SYS`, `SYS_FONT`, `SYS_WHEEL`: solo alle app che
+/// chiedono le misure (record 6 della dichiarazione).
+const KEY_SHIFT: u32 = 1 << 26;
+const KEY_SYS: u32 = 0x8000_0000;
+const SYS_FONT: u32 = 1 << 24;
+const SYS_WHEEL: u32 = 1 << 25;
+const SYS_CELLS: u32 = 1 << 26;
+/// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
+pub const SYS_CERCA: u32 = 1 << 28;
+/// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
+/// e delle app interne.
+pub const APP_IDS: u16 = 4000;
+
+/// Codice di un tasto per le app a comandi (`haiku_mk::sandbox::KEY_*`): Maiusc solo dove conta
+/// (tasti non di testo, lettere con Ctrl o Alt); niente con Super.
+pub fn code(k: Key, m: Mods) -> Option<u32> {
+    if m.sup {
+        // Super è del sistema: quello che il sistema non usa non diventa una lettera nell'app.
+        return None;
+    }
+    let c = match k {
+        Key::Up => KEY_UP,
+        Key::Down => KEY_UP + 1,
+        Key::Left => KEY_UP + 2,
+        Key::Right => KEY_UP + 3,
+        Key::PgUp => KEY_UP + 4,
+        Key::PgDn => KEY_UP + 5,
+        Key::Char(c) => c as u32,
+        Key::Enter => 13,
+        Key::Backspace => 8,
+        Key::Tab => 9,
+        Key::Esc => 27,
+        Key::F(n) => KEY_F1 + n as u32 - 1,
+        Key::Home => KEY_UP + 6,
+        Key::End => KEY_UP + 7,
+        Key::Delete => KEY_UP + 8,
+        _ => return None,
+    };
+    let shift = m.shift && (!matches!(k, Key::Char(_)) || m.ctrl || m.alt);
+    Some(c | if m.ctrl { KEY_CTRL } else { 0 } | if m.alt { KEY_ALT } else { 0 } | if shift { KEY_SHIFT } else { 0 })
+}
+
+/// Misure per le app che le chiedono: area `r` in punti e carattere a spaziatura fissa
+/// (avanzamento in 1/64, altezza di riga, corpo; nel terminale una cella, `SYS_CELLS`).
+/// L'avanzamento si misura al corpo vero, non a quello del pittore (che durante l'apertura
+/// della finestra è rimpicciolito).
+pub fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
+    let f = p.fonts.as_mut();
+    let cells = if f.as_ref().is_some_and(|f| f.celle.is_some()) { SYS_CELLS } else { 0 };
+    let adv = f.map_or(8 * 64, |f| f.width(crate::text::Face::Mono, th.fs, crate::text::Weight::Regular, &"0".repeat(64))) as u32;
+    let lh = (th.fs * 3 / 2 + 1).min(th.row_h) as u32;
+    [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
+}
+
+#[derive(Clone, Copy)]
+pub struct Hooks {
+    /// Un turno all'app, poi copia i suoi pixel. Falso se l'app non c'è (più).
+    /// Il secondo argomento sono i permessi concessi dall'utente.
+    /// Poi: permessi concessi dall'utente, finestra ridotta (app in background).
+    pub frame: fn(u8, u32, bool, &mut [u8]) -> bool,
+    /// Permessi chiesti dal programma (manifest nel suo ELF).
+    pub wants: fn(u8) -> u32,
+    pub key: fn(u8, u32),
+    /// Finestra chiusa: l'app si chiude e le sue risorse tornano al sistema.
+    pub close: fn(u8),
+    /// Richiesta `File` sui file dati dall'utente (op, h, off, byte) e risposta della scrivania.
+    pub req: fn(u8) -> Option<(u8, u16, u32, alloc::vec::Vec<u8>)>,
+    pub answer: fn(u8, Option<&[u8]>),
+}
+
+static mut HOOKS: Option<Hooks> = None;
+
+/// Vero se il kernel ha collegato le app isolate (sull'host no: restano le app interne).
+pub fn ready() -> bool {
+    hooks().is_some()
+}
+
+/// Permessi chiesti dal programma `prog`, 0 senza kernel.
+pub fn wants(prog: u8) -> u32 {
+    hooks().map_or(0, |h| (h.wants)(prog))
+}
+
+/// Dal kernel, prima della scrivania (un solo thread).
+pub fn set_hooks(h: Hooks) {
+    // SAFETY: scritto una volta all'avvio, prima che la scrivania legga.
+    unsafe { HOOKS = Some(h) };
+}
+fn hooks() -> Option<Hooks> {
+    // SAFETY: vedi `set_hooks`.
+    unsafe { *core::ptr::addr_of!(HOOKS) }
+}
+
+pub struct Iso {
+    prog: u8,
+    px: alloc::vec::Vec<u8>,
+    alive: bool,
+    /// Ultimo disegno: angolo della finestra dell'app e grandezza di un suo pixel.
+    at: (i32, i32, i32),
+    /// Permessi da chiedere all'utente prima di avviare l'app; pulsanti Non consentire / Consenti.
+    ask: u32,
+    btn: [Rect; 2],
+    bg: bool,
+    /// Dichiarazione dell'app: ☰, riga in fondo, verbi della zona libera, misure.
+    d: Decl,
+    /// Misure mandate (area e corpo), per rimandarle solo quando cambiano.
+    sent: (Rect, i32),
+    /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
+    files: alloc::vec::Vec<Id>,
+    /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
+    told: usize,
+    /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
+    edited: Option<([i32; 9], crate::paint::Bitmap)>,
+}
+
+impl Iso {
+    pub fn new(prog: u8) -> Iso {
+        let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
+    }
+    /// Come `new`, col file scelto dall'utente (Apri con).
+    pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
+        let mut i = Iso::new(prog);
+        i.files.extend(file);
+        i
+    }
+    /// Raccolta `which` (1 Immagini con i filmati, 2 Musica) dal file numero `from`, se l'utente
+    /// l'ha concessa (`Caps::PICTURES`, `MUSIC`). Ogni file diventa un `h` dell'app; un record:
+    /// h u16, tipo u8 (1 immagine, 2 video, 3 audio), w u16, h u16, secondi u16, minuti u32
+    /// (data), byte u32, segni u8 (bit 0 preferito), raccolte u8 (bit k = `fotocat::CATS[k]`), poi testi (n u8 + UTF-8): nome, cartella e,
+    /// per l'audio, titolo, artista, album. Si ferma prima dei 4096 byte: l'app chiede il resto.
+    fn library(&mut self, cx: &mut Ctx, which: u16, from: usize) -> Option<alloc::vec::Vec<u8>> {
+        let (bit, dir) = match which {
+            1 => (haiku_caps::Caps::PICTURES, cx.fs.pictures),
+            2 => (haiku_caps::Caps::MUSIC, cx.fs.music),
+            _ => return None,
+        };
+        if crate::perms::check(self.info().title, wants(self.prog)).0 & bit.bits() == 0 {
+            return None;
+        }
+        let mut ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        if which == 2 {
+            // Musica comprende i filmati (Movies): si guardano nella stessa app.
+            ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+        }
+        let mut out = alloc::vec::Vec::new();
+        for &id in ids.iter().skip(from) {
+            let n = cx.fs.node(id);
+            let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
+                Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
+                Kind::Video { secs, .. } => {
+                    let (w, h) = crate::app::aspect(cx.fs, id);
+                    (2, w as u32, h as u32, *secs, ["", "", ""])
+                }
+                Kind::Audio { title, artist, album, secs, .. } => (3, 0, 0, *secs, [title, artist, album]),
+                _ => continue,
+            };
+            let folder = cx.fs.node(n.parent).name.as_str();
+            let mut r = alloc::vec::Vec::new();
+            let h = match self.files.iter().position(|&f| f == id) {
+                Some(i) => i + 1,
+                None => {
+                    self.files.push(id);
+                    self.files.len()
+                }
+            };
+            self.told = self.told.max(h);
+            r.extend_from_slice(&(h as u16).to_le_bytes());
+            r.push(t);
+            for v in [w.min(65535) as u16, hh.min(65535) as u16, secs.min(65535) as u16] {
+                r.extend_from_slice(&v.to_le_bytes());
+            }
+            r.extend_from_slice(&n.mtime.to_le_bytes());
+            r.extend_from_slice(&(n.size.min(u32::MAX as u64) as u32).to_le_bytes());
+            r.push(n.fav as u8);
+            // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
+            let cats = crate::apps::fotocat::CATS.iter().enumerate().filter(|c| crate::apps::fotocat::is_in(*c.1, cx.fs, id, cx.now_min)).fold(0u8, |m, c| m | 1 << c.0);
+            r.push(if t == 3 { 0 } else { cats });
+            let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
+            for s in &texts[..if t == 3 { 5 } else { 2 }] {
+                let b = cut(s, 120);
+                r.push(b.len() as u8);
+                r.extend_from_slice(b);
+            }
+            if out.len() + r.len() > 4096 {
+                break;
+            }
+            out.extend_from_slice(&r);
+        }
+        Some(out)
+    }
+
+    /// Serve una richiesta `File` sui file dati dall'utente; le altre le serve il kernel.
+    fn serve(&mut self, cx: &mut Ctx, (op, h, off, d): (u8, u16, u32, alloc::vec::Vec<u8>)) -> Option<alloc::vec::Vec<u8>> {
+        let name = d.get(1..1 + *d.first()? as usize).and_then(|b| core::str::from_utf8(b).ok());
+        if op == 5 {
+            // Nuovo file in Documenti, col nome libero più vicino a quello chiesto.
+            let name = name.filter(|n| !n.is_empty() && !n.contains('/') && !n.starts_with('.'))?;
+            let docs = cx.fs.docs;
+            let n = cx.fs.free_name(docs, name);
+            let f = cx.fs.add(docs, &n, Kind::Text(String::new()), 0, cx.now_min);
+            self.files.push(f);
+            self.told = self.files.len();
+            return Some(alloc::vec![self.files.len() as u8]);
+        }
+        if op == 6 {
+            return self.library(cx, h, off as usize);
+        }
+        if (10..=13).contains(&op) {
+            // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
+            // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let r = match op {
+                10 => {
+                    cx.fs.trash_it(f);
+                    (cx.fs.node(f).parent == cx.fs.trash) as u8
+                }
+                11 => {
+                    cx.fs.restore(f);
+                    1
+                }
+                12 => {
+                    let v = !cx.fs.node(f).fav;
+                    cx.fs.node_mut(f).fav = v;
+                    v as u8
+                }
+                _ => {
+                    let mut out = alloc::vec::Vec::new();
+                    for (l, v) in crate::apps::fotocat::details(cx.fs, f, cx.now_min) {
+                        for t in [l, v.as_str()] {
+                            let b = cut(t, 100);
+                            out.push(b.len() as u8);
+                            out.extend_from_slice(b);
+                        }
+                    }
+                    return Some(out);
+                }
+            };
+            return Some(alloc::vec![r]);
+        }
+        if op == 15 {
+            // Chiudi la finestra (Esc o Spazio in Anteprima).
+            cx.reqs.push(crate::app::Req::CloseMe);
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 16 {
+            // Anteprima: le immagini della cartella del file `h`, per nome (permesso «leggere i
+            // file»): h u16, nome (n u8 + UTF-8), dal numero `off`.
+            if crate::perms::check(self.info().title, wants(self.prog)).0 & haiku_caps::Caps::FS_READ.bits() == 0 {
+                return None;
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let dir = cx.fs.node(f).parent;
+            let ids = cx.fs.sorted(dir, crate::fs::Sort::Name, false);
+            let mut out = alloc::vec::Vec::new();
+            for &id in ids.iter().filter(|&&i| matches!(cx.fs.node(i).kind, Kind::Image { .. })).skip(off as usize) {
+                let nm = cut(&cx.fs.node(id).name, 100);
+                if out.len() + 7 + nm.len() > 4096 {
+                    break;
+                }
+                let k = match self.files.iter().position(|&x| x == id) {
+                    Some(k) => k + 1,
+                    None => {
+                        self.files.push(id);
+                        self.files.len()
+                    }
+                };
+                self.told = self.told.max(k);
+                let (w, hh) = crate::app::aspect(cx.fs, id);
+                for v in [k as u16, w.clamp(1, 65535) as u16, hh.clamp(1, 65535) as u16] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out.push(nm.len() as u8);
+                out.extend_from_slice(nm);
+            }
+            return Some(out);
+        }
+        if op == 14 {
+            // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
+            // in ms, primo byte dopo il nome = suona). Risposta: nulla.
+            let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            let playing = track.is_some() && d.get(1).copied() == Some(1);
+            let (title, artist) = track.map(|f| crate::apps::music::meta(cx.fs, f)).map(|m| (m.0, m.1)).unwrap_or_default();
+            let changed = cx.media.track != track || cx.media.playing != playing;
+            cx.media.track = track;
+            (cx.media.title, cx.media.artist, cx.media.playing, cx.media.pos) = (title, artist, playing, off);
+            cx.media.dur = track.map_or(0, |f| crate::apps::music::secs(cx.fs, f) * 1000);
+            if changed && playing {
+                cx.reqs.push(crate::app::Req::NowPlaying);
+            }
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 8 || op == 9 {
+            // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
+            // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
+            if op == 9 {
+                return Some((crate::importa::find_faces(cx.fs) as u16).to_le_bytes().to_vec());
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?)?;
+            let (name, data) = crate::importa::jpeg_of(cx.fs, f)?;
+            crate::messaggi_dati::share(name, data);
+            cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 7 {
+            // Password della persona (Nascoste di Foto): risposta 1 = aperto subito (nessuna
+            // password), 0 = chiesta; se è giusta arriva poi il tasto `KEY_MENU | 0xFFFF`.
+            if cx.has_password {
+                cx.reqs.push(crate::app::Req::Unlock(self.info().kind));
+            }
+            return Some(alloc::vec![!cx.has_password as u8]);
+        }
+        let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+        let off = off as usize;
+        let node = cx.fs.node(f);
+        let bytes: &[u8] = match &node.kind {
+            Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes(),
+            Kind::Office(v) => v,
+            _ => return None,
+        };
+        match op {
+            1 => Some(bytes.get(off.min(bytes.len())..)?.to_vec()),
+            3 => Some(node.name.as_bytes().to_vec()),
+            2 if off <= bytes.len() => {
+                let mut v = bytes[..off].to_vec();
+                v.extend_from_slice(&d[1 + d[0] as usize..]);
+                let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());
+                if docs && cx.office_store.is_some_and(|w| !w(&name, &v, true)) {
+                    cx.reqs.push(Req::Notify { app: self.info().kind, title: self.title(cx.fs), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+                }
+                let node = cx.fs.node_mut(f);
+                (node.size, node.mtime) = (v.len() as u64, cx.now_min);
+                node.kind = match &node.kind {
+                    Kind::Office(_) => Kind::Office(v),
+                    Kind::Code(_) => Kind::Code(String::from_utf8(v).ok()?),
+                    Kind::Rich(_) => Kind::Rich(String::from_utf8(v).ok()?),
+                    _ => Kind::Text(String::from_utf8(v).ok()?),
+                };
+                Some(alloc::vec::Vec::new())
+            }
+            _ => None,
+        }
+    }
+    /// Risposta dell'utente alla richiesta dei permessi.
+    fn answer(&mut self, allow: bool) {
+        crate::perms::set(self.info().title, self.ask, allow);
+        self.ask = 0;
+    }
+    fn info(&self) -> &'static Prog {
+        &PROGS[self.prog as usize]
+    }
+    fn send(&self, k: u32) {
+        if let Some(h) = hooks() {
+            (h.key)(self.prog, k);
+        }
+    }
+}
+
+impl Drop for Iso {
+    fn drop(&mut self) {
+        if let Some(h) = hooks() {
+            (h.close)(self.prog);
+        }
+    }
+}
+
+impl App for Iso {
+    fn kind(&self) -> AppKind {
+        self.info().kind
+    }
+    /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
+    fn title(&self, fs: &Fs) -> String {
+        if self.info().kind == AppKind::Preview {
+            if let Some(t) = self.d.pagina.clone().filter(|t| !t.is_empty()) {
+                return t;
+            }
+        }
+        // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
+        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+            Some(&f) => fs.node(f).name.clone(),
+            None => crate::lang::tr(self.info().title).into(),
+        }
+    }
+    fn size(&self) -> (i32, i32) {
+        let p = self.info();
+        if p.vec {
+            return (p.w as i32, p.h as i32);
+        }
+        let k = (384 / p.w).clamp(1, 6) as i32;
+        (p.w as i32 * k, p.h as i32 * k)
+    }
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+        let th = cx.th;
+        if self.ask != 0 {
+            let tr = crate::lang::tr;
+            let (x, mut y) = (r.x + 16, r.y + 16);
+            p.text(x, y, th.fs, &alloc::format!("{} {}", tr(self.info().title), tr("chiede di:")), th.text);
+            for n in crate::perms::names(self.ask) {
+                y += th.fs + 8;
+                p.text(x + 8, y, th.fs, &alloc::format!("• {n}"), th.text2);
+            }
+            let (bw, by) = ((r.w - 48) / 2, r.y + r.h - 52);
+            self.btn = [Rect::new(x, by, bw, 32), Rect::new(x + bw + 16, by, bw, 32)];
+            crate::ui::button(p, self.btn[0], tr("Non consentire"), false, th);
+            crate::ui::button(p, self.btn[1], tr("Consenti"), true, th);
+            return;
+        }
+        if !self.alive {
+            p.text(r.x + 12, r.y + 12, th.fs, crate::lang::tr("App isolata non disponibile"), th.text2);
+            return;
+        }
+        if self.info().vec {
+            self.at = (r.x, r.y, 1);
+            if let Some(h) = hooks().filter(|_| self.d.sys && self.sent != (r, th.fs)) {
+                self.sent = (r, th.fs);
+                metrics(p, th, r).into_iter().for_each(|k| (h.key)(self.prog, k));
+            }
+            let old = p.clip_to(r);
+            let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
+            let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
+            let mut icons = core::mem::take(cx.icons);
+            paint_media(p, th, r, cmds, Some(&mut icons), &mut |p, h, rc, rad, fit, ed| {
+                if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
+                    draw_file(p, cx, id, rc, rad, fit, ed, cache);
+                }
+            });
+            *cx.icons = icons;
+            p.restore(old);
+            return;
+        }
+        let pal = [th.window, th.text, th.sep, th.accent];
+        let (pw, ph) = (self.info().w as i32, self.info().h as i32);
+        let k = (r.w / pw).min(r.h / ph).max(1);
+        let (ox, oy) = (r.x + (r.w - k * pw) / 2, r.y + (r.h - k * ph) / 2);
+        self.at = (ox, oy, k);
+        for y in 0..ph {
+            for x in 0..pw {
+                let c = self.px[y as usize * W + x as usize];
+                p.fill(Rect::new(ox + x * k, oy + y * k, k, k), pal[c as usize & 3]);
+            }
+        }
+    }
+    fn is_iso(&self) -> bool {
+        true
+    }
+    fn give(&mut self, f: Id) -> bool {
+        if !self.files.contains(&f) {
+            self.files.push(f);
+        }
+        let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
+        self.told = self.told.min(h - 1);
+        true
+    }
+    fn typing(&self) -> bool {
+        self.info().kind == AppKind::Editor
+    }
+    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
+        if self.info().kind == AppKind::Editor { Cursor::Text } else { Cursor::Arrow }
+    }
+    fn menus(&self, _fs: &Fs) -> alloc::vec::Vec<Menu> {
+        self.d.menus.clone()
+    }
+    fn head(&self) -> alloc::vec::Vec<MenuItem> {
+        self.d.head.clone()
+    }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(KEY_SYS | SYS_CERCA | su as u32);
+    }
+    /// Il documento di Testo è il file dato dall'utente (o creato in Documenti): l'app lo salva
+    /// da sola, il sistema lo sigilla (Ctrl+S, chiusura).
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
+        self.files.first().copied().filter(|&f| self.info().kind == AppKind::Editor && cx.fs.exists(f))
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if let Some(id) = id.checked_sub(APP_IDS) {
+            self.send(KEY_MENU | id as u32);
+        }
+    }
+    /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
+    /// Ctrl+S (chiudi, esci, sigilla) restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='4')) || matches!(k, Key::F(_)))
+    }
+    fn status(&self) -> Option<&str> {
+        (!self.d.status.is_empty()).then_some(self.d.status.as_str())
+    }
+    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.ask != 0 {
+            match k {
+                Key::Enter => self.answer(true),
+                Key::Esc => self.answer(false),
+                _ => return false,
+            }
+            return true;
+        }
+        let Some(c) = code(k, m) else { return false };
+        self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT });
+        true
+    }
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        let (ox, oy, _) = self.at;
+        if self.d.sys && self.ask == 0 {
+            self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
+        }
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        if self.d.sys {
+            self.send(KEY_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+        }
+    }
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
+        if self.ask != 0 {
+            if let Some(i) = self.btn.iter().position(|b| b.contains(x, y)) {
+                self.answer(i == 1);
+            }
+            return;
+        }
+        let (ox, oy, k) = self.at;
+        let (px, py) = ((x - ox) / k, (y - oy) / k);
+        let p = self.info();
+        let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
+        if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
+            let shift = if m.shift && self.d.sys { KEY_SHIFT } else { 0 };
+            self.send(KEY_CLICK | shift | (px as u32) << 12 | py as u32);
+        }
+    }
+    fn background(&mut self, bg: bool) {
+        self.bg = bg;
+    }
+    /// «sblocca»: la persona ha dato la password chiesta con `File` op 7.
+    fn go(&mut self, to: &str) {
+        if let Some(h) = hooks().filter(|_| to == "sblocca") {
+            (h.key)(self.prog, KEY_MENU | 0xFFFF);
+        }
+    }
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if self.ask != 0 {
+            return false;
+        }
+        if self.prog == MUSICA {
+            // Centro di controllo: play/pausa, successivo, precedente e brano scelto da fuori.
+            let c = core::mem::take(&mut cx.media.cmd);
+            if let Some(h) = hooks().filter(|_| matches!(c, 1..=3 | 9)) {
+                if c == 9 {
+                    if let Some(t) = cx.media.track {
+                        self.give(t);
+                    }
+                } else {
+                    (h.key)(self.prog, KEY_MENU | 0xFD00 | c as u32);
+                }
+            }
+        }
+        let old = self.px.clone();
+        let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
+        self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
+        if let Some(h) = hooks().filter(|_| self.alive) {
+            while self.told < self.files.len() {
+                self.told += 1;
+                (h.key)(self.prog, KEY_OPEN | self.told as u32);
+            }
+            if let Some(r) = (h.req)(self.prog) {
+                let a = self.serve(cx, r);
+                (h.answer)(self.prog, a.as_deref());
+            }
+        }
+        if old[DECL_AT..] != self.px[DECL_AT..] && self.info().vec {
+            let n = u16::from_le_bytes([self.px[DECL_AT], self.px[DECL_AT + 1]]) as usize;
+            let d = decl(self.px.get(DECL_AT + 2..DECL_AT + 2 + n).unwrap_or(&[]));
+            if d.alarms != self.d.alarms {
+                cx.reqs.push(Req::Alarms(self.info().kind, d.alarms.clone()));
+            }
+            // Cerca del titolo: alla prima dichiarazione il sistema dice che la disegna lui; quando
+            // l'app le dà o le toglie i tasti (Ctrl+F, Invio) la accende o la spegne.
+            if d.cerca.is_some() && self.d.cerca.is_none() {
+                self.send(KEY_SYS | SYS_CERCA);
+            }
+            d.segui(self.d.fuoco(), cx.reqs);
+            self.d = d;
+        }
+        old != self.px
+    }
+}
+
+/// Disegna i comandi di un'app isolata (`Paint`, little-endian) o del cuore di Testo.
+/// I byte vengono dall'app: ogni lettura è controllata, un comando rotto ferma il disegno.
+/// - `1` rettangolo: x, y, w, h (u16), raggio u8, colore u8.
+/// - `2` testo: x, y, w (u16; w > 0 = centrato in w), grandezza u8 (0 normale, 1 titolo,
+///   altrimenti punti), colore u8, stile u8 (bit 0 grassetto, bit 1 a destra in w, bit 2 non
+///   tradotto, bit 3 tagliato a w coi puntini, bit 4 con le grazie), n u8, poi n byte UTF-8.
+/// - `3` pulsante della scrivania: x, y, w, h (u16), principale u8, n u8, etichetta UTF-8.
+///
+/// Colori del tema: 0 finestra, 1 testo, 2 testo secondario, 3 separatore, 4 controllo,
+/// 5 accento, 6 rosso, 7 verde, 8 campo, 9 bianco, 10 selezione, 11 barra laterale, 12 testo
+/// terziario, 13 evidenziatore (occorrenze), 14 testo scelto; fissi di Carta e luce 15
+/// inchiostro, 16 sigillo, 17 sabbia, 18 carta.
+///
+/// - `4` cerchio: centro x, y (u16), raggio u8, colore u8.
+/// - `5` testo a capo: x, y, w, h (u16), grandezza u8, colore u8, n u16, testo (non tradotto).
+/// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
+///   file u16, raggio u8, modo u8 (bit 0 adatta, se no riempie ritagliando), 0. La disegna il
+///   sistema: l'app non riceve pixel.
+/// - `6` riga col cursore: x, y (u16), grandezza u8, colore u8, stile u8 (bit 0 spaziatura
+///   fissa, bit 1 grassetto che non allarga le lettere), cursore u16 (carattere, 0xFFFF
+///   nessuno), n u16, testo (non tradotto).
+pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8]) {
+    paint_icons(p, th, r, c, None)
+}
+
+/// Barra unica: le voci `v` (`Decl::riga`) dei comandi `c` dell'area `a`, ridisegnate in `r`
+/// nell'intestazione, senza il fondo della riga.
+pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v: [i32; 5], c: &[u8]) {
+    let old = p.clip_to(r);
+    paint_cmds(p, &crate::theme::Theme { window: 0, ..*th }, Rect::new(r.x - v[0], r.y - v[1], a.w, a.h), c);
+    p.restore(old);
+}
+
+/// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
+const SEGNI: [Sym; 30] = [
+    Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
+    Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
+    Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
+];
+
+/// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
+pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
+    paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {})
+}
+
+/// Primi `n` byte di `t` senza spezzare una lettera.
+fn cut(t: &str, mut n: usize) -> &[u8] {
+    n = n.min(t.len());
+    while !t.is_char_boundary(n) {
+        n -= 1;
+    }
+    &t.as_bytes()[..n]
+}
+
+/// Immagine del file `h` per i comandi 9 e 10, disegnata dal sistema (l'app non vede i pixel):
+/// `fit` adatta tutta l'immagine nel rettangolo, se no lo riempie ritagliando i bordi. `ed` =
+/// ritocchi di Foto (quarti di giro, esposizione, contrasto, saturazione, calore, filtro), fatti qui.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: bool, ed: [i32; 6], cache: &mut Option<([i32; 9], crate::paint::Bitmap)>) {
+    if ed[0] < 0 {
+        // Fotogramma di un video: registrazioni dello schermo 5 al secondo, video generati 8.
+        let (rec, pos) = (matches!(cx.fs.node(id).kind, Kind::Video { cap, .. } if cap > 0), ed[1]);
+        let frame = if rec { pos / 200 * 16 } else { (pos / 125 % 64) * 16 };
+        let v = p.dev(r);
+        let b = cx.thumbs.frame(cx.fs, id, v.w.clamp(1, 720), v.h.clamp(1, 405), frame).clone();
+        return p.image(&b, r, rad);
+    }
+    if !fit && ed == [0; 6] {
+        return crate::apps::photos::crop(cx, p, id, r, rad);
+    }
+    let (mut aw, mut ah) = crate::app::aspect(cx.fs, id);
+    if ed[0] % 2 == 1 {
+        (aw, ah) = (ah, aw);
+    }
+    let (aw, ah) = (aw.max(1) as i64, ah.max(1) as i64);
+    let (w, h) = if aw * r.h as i64 > ah * r.w as i64 { (r.w, (r.w as i64 * ah / aw) as i32) } else { ((r.h as i64 * aw / ah) as i32, r.h) };
+    let d = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w.max(1), h.max(1));
+    let v = p.dev(d);
+    let key = [id as i32, v.w, v.h, ed[0], ed[1], ed[2], ed[3], ed[4], ed[5]];
+    if let Some(c) = cache.as_ref().filter(|c| c.0 == key && ed != [0; 6]) {
+        return p.image(&c.1.clone(), d, rad);
+    }
+    let (sw, sh) = if ed[0] % 2 == 1 { (v.h, v.w) } else { (v.w, v.h) };
+    let src = cx.thumbs.get(cx.fs, id, sw.max(1), sh.max(1)).clone();
+    let mut b = if ed[0] % 4 == 0 { src } else { crate::apps::photos::rotate(&src, ed[0] as u8) };
+    if ed[1..] != [0; 5] {
+        for px in b.px.iter_mut() {
+            *px = crate::apps::photos::adjust_ex(*px, ed[1], ed[2], ed[3], ed[4], ed[5] as u8);
+        }
+    }
+    if ed != [0; 6] {
+        *cache = Some((key, b.clone()));
+    }
+    p.image(&b, d, rad);
+}
+
+/// Come `paint_icons`; il comando 9 (immagine del file `h`) lo disegna `img(p, h, rettangolo,
+/// raggio, adatta)`.
+pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6])) {
+    let col = |i: u8| match i {
+        0 => th.window,
+        1 => th.text,
+        2 => th.text2,
+        3 => th.sep,
+        4 => th.control,
+        5 => th.accent,
+        6 => th.red,
+        7 => th.green,
+        8 => th.field,
+        10 => th.sel_soft,
+        11 => th.sidebar,
+        12 => th.text3,
+        13 => mix(th.window, th.yellow, 110),
+        14 => fade(th.accent, 64),
+        // Colori fissi di Carta e luce: inchiostro, sigillo, sabbia, carta (iniziali dei Contatti).
+        15 => 0xFF10_2139,
+        16 => 0xFFDE_7B63,
+        17 => 0xFFEF_CE8C,
+        18 => 0xFFF7_EFE7,
+        // Chiama e Termina del Telefono (`bene` e `distintivo` del manuale, 2ª edizione).
+        19 => crate::geom::rgb(if th.dark { 0x3DDC97 } else { 0x0F7768 }),
+        20 => crate::geom::rgb(if th.dark { 0xFF6A4D } else { 0xC03A20 }),
+        21 => fade(crate::geom::rgb(if th.dark { 0xFF6A4D } else { 0xC03A20 }), 40),
+        22 => fade(crate::geom::rgb(if th.dark { 0x3DDC97 } else { 0x0F7768 }), 36),
+        // Fotocamera (sempre scura): nero, scuro, casella, grigio, ciano, su ciano, REC, cielo, sabbia, mare, sole.
+        23..=33 => crate::geom::rgb([0x000000, 0x0C0F14, 0x141921, 0x7D8796, 0x33C8F5, 0x04121A, 0xC03A20, 0x6FB4E8, 0xF1DFB2, 0x2F7AA8, 0xFFF8D8][i as usize - 23]),
+        // Scritta su un fondo di colore d'accento: bianco di giorno, inchiostro sul ciano della sera.
+        34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
+        _ => crate::geom::rgb(0xFFFFFF),
+    };
+    let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    // Posizione di un'immagine: con segno (scorrere fuori dall'area, clip).
+    let i = |b: &[u8], i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    while let Some(&op) = c.first() {
+        match (op, c.len()) {
+            (1, 11..) => {
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                if c[9] == 0 { p.fill(rc, col(c[10])) } else { p.rrect(rc, c[9] as i32, col(c[10])) }
+                c = &c[11..];
+            }
+            (2, 11..) if c.len() >= 11 + c[10] as usize => {
+                use crate::text::{Face, Weight};
+                let (x, y, w, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 5), c[9]);
+                let size = match c[7] {
+                    0 => th.fs,
+                    1 => th.fs_title,
+                    s => s as i32,
+                };
+                let wt = if st & 1 != 0 { Weight::Bold } else { Weight::Regular };
+                let face = if st & 16 != 0 { Face::Title } else { Face::Ui };
+                let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
+                // Tradotto una volta sola (mai il testo dell'utente, bit 2), poi disegnato così com'è.
+                let s = if st & 4 != 0 { s } else { crate::lang::tr(s) };
+                let cl = col(c[8]);
+                if st & 2 != 0 {
+                    let tw = p.width_raw(size, s, face, wt);
+                    p.text_raw(x + w - tw, y, size, s, cl, face, wt);
+                } else if st & 8 != 0 {
+                    p.fit_raw(x, y, size, s, cl, w, face, wt);
+                } else if w > 0 {
+                    let tw = p.width_raw(size, s, face, wt).min(w);
+                    p.fit_raw(x + (w - tw) / 2, y, size, s, cl, w, face, wt);
+                } else {
+                    p.text_raw(x, y, size, s, cl, face, wt);
+                }
+                c = &c[11 + c[10] as usize..];
+            }
+            (3, 11..) if c.len() >= 11 + c[10] as usize => {
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                let s = core::str::from_utf8(&c[11..11 + c[10] as usize]).unwrap_or("?");
+                crate::ui::button(p, rc, crate::lang::tr(s), c[9] != 0, th);
+                c = &c[11 + c[10] as usize..];
+            }
+            (4, 7..) => {
+                p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
+                c = &c[7..];
+            }
+            (8, 10..) => {
+                // Segmento sottile: a passi di un punto sull'asse lungo, solo interi (niente float nel kernel).
+                let (x0, y0, x1, y1) = (r.x + u(c, 1), r.y + u(c, 3), r.x + u(c, 5), r.y + u(c, 7));
+                let n = (x1 - x0).abs().max((y1 - y0).abs()).clamp(1, 4000);
+                let flat = (x1 - x0).abs() >= (y1 - y0).abs();
+                for k in 0..=n {
+                    let (x, y) = (x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n);
+                    p.fill(if flat { Rect::new(x, y, 1, 2) } else { Rect::new(x, y, 2, 1) }, col(c[9]));
+                }
+                c = &c[10..];
+            }
+            (9, 13..) => {
+                img(p, u(c, 9) as u16, Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [0; 6]);
+                c = &c[13..];
+            }
+            (11, 15..) => {
+                // Fotogramma al tempo `u16` × 16 ms del video `file`: lo fa il sistema.
+                let t = (u(c, 13) as i32) << 4;
+                img(p, u(c, 9) as u16, Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [-1, t, 0, 0, 0, 0]);
+                c = &c[15..];
+            }
+            (10, 23..) => {
+                let s = |i: usize| i16::from_le_bytes([c[i], c[i + 1]]).clamp(-500, 500) as i32;
+                let ed = [c[13] as i32 & 3, s(15), s(17), s(19), s(21), c[14] as i32 & 3];
+                img(p, u(c, 9) as u16, Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, ed);
+                c = &c[23..];
+            }
+            (7, 8..) => {
+                if let (Some(ic), Some(&s)) = (icons.as_deref_mut(), SEGNI.get(c[6] as usize)) {
+                    crate::icons::draw_sym(p, ic, s, Rect::new(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, c[5] as i32), col(c[7]));
+                }
+                c = &c[8..];
+            }
+            (6, 12..) if c.len() >= 12 + u(c, 10) as usize => {
+                let n = u(c, 10) as usize;
+                let s = core::str::from_utf8(&c[12..12 + n]).unwrap_or("?");
+                let (x, y, caret, st) = (r.x + u(c, 1), r.y + u(c, 3), u(c, 8), c[7]);
+                use crate::text::{Face, Weight};
+                let face = if st & 1 != 0 { Face::Mono } else if st & 32 != 0 { Face::Title } else { Face::Ui };
+                let wt = if st & 4 != 0 { Weight::Bold } else { Weight::Regular };
+                let size = if c[5] == 0 { th.fs } else { c[5] as i32 };
+                // Testo dell'utente: mai tradotto. Corsivo inclinato, sottolineato sotto la base.
+                p.slant = if st & 8 != 0 { 200 } else { 0 };
+                let w = p.text_raw(x, y, size, s, col(c[6]), face, wt);
+                p.slant = 0;
+                if st & 2 != 0 {
+                    // Grassetto battuto due volte: le colonne del monospazio restano dritte.
+                    p.text_raw(x + 1, y, size, s, col(c[6]), face, Weight::Regular);
+                }
+                if let Some(f) = p.fonts.as_ref().filter(|f| st & 16 != 0 && f.celle.is_none()) {
+                    let base = y + size / 10 + f.ascent(face, size);
+                    p.fill(Rect::new(x, base + size / 12, w, (size / 14).max(1)), col(c[6]));
+                }
+                if caret != 0xFFFF {
+                    let pre: String = s.chars().take(caret as usize).collect();
+                    let w = p.text_w_ex(size, &pre, face, crate::text::Weight::Regular);
+                    p.fill(Rect::new(x + w, y, 2, size + 5), th.accent);
+                }
+                c = &c[12 + n..];
+            }
+            (5, 13..) if c.len() >= 13 + u(c, 11) as usize => {
+                let n = u(c, 11) as usize;
+                let s = core::str::from_utf8(&c[13..13 + n]).unwrap_or("?");
+                let size = if c[9] == 0 { th.fs } else { c[9] as i32 };
+                paragraph(p, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), size, s, col(c[10]));
+                c = &c[13 + n..];
+            }
+            _ => return,
+        }
+    }
+}
+
+/// Testo dell'app (non tradotto) a capo per parole dentro `r`; `\n` va a capo, le righe che
+/// cominciano con `>` (citazioni) sono più tenui. Le righe che escono da `r` non si disegnano.
+fn paragraph(p: &mut Painter, r: Rect, size: i32, s: &str, col: crate::geom::Color) {
+    let (lh, mut y) = (size * 3 / 2, r.y);
+    for par in s.split('\n') {
+        // Righe citate di un messaggio («> »): più tenui, come in KMail.
+        let col = if par.starts_with('>') { fade(col, 150) } else { col };
+        let mut line = String::new();
+        for w in par.split(' ') {
+            if !line.is_empty() && p.text_w(size, &line) + p.text_w(size, w) > r.w {
+                if y + lh > r.b() {
+                    return;
+                }
+                p.text(r.x, y, size, line.trim_end(), col);
+                (y, line) = (y + lh, String::new());
+            }
+            line.push_str(w);
+            line.push(' ');
+        }
+        if y + lh > r.b() {
+            return;
+        }
+        p.text(r.x, y, size, line.trim_end(), col);
+        y += lh;
+    }
+}
+
+/// Parole fisse delle dichiarazioni (titoli e tasti dei menu sono `&'static str`): ogni testo
+/// diverso si tiene una volta sola. Solo dal ciclo della scrivania.
+fn intern(t: &str) -> &'static str {
+    static mut SEEN: alloc::vec::Vec<&'static str> = alloc::vec::Vec::new();
+    // SAFETY: un solo thread (scrivania).
+    let seen = unsafe { &mut *core::ptr::addr_of_mut!(SEEN) };
+    if let Some(&s) = seen.iter().find(|&&s| s == t) {
+        return s;
+    }
+    let s: &'static str = alloc::boxed::Box::leak(t.into());
+    seen.push(s);
+    s
+}
+
+fn text(b: &[u8]) -> &str {
+    core::str::from_utf8(b).unwrap_or("?")
+}
+
+/// Dichiarazione letta: ☰, riga in fondo, verbi della zona libera, misure chieste.
+#[derive(Default)]
+pub struct Decl {
+    pub menus: alloc::vec::Vec<Menu>,
+    pub status: String,
+    pub head: alloc::vec::Vec<MenuItem>,
+    pub sys: bool,
+    /// Avvisi a tempo (record 7): secondi di qui dal 2000 e testo, per `Req::Alarms`.
+    pub alarms: alloc::vec::Vec<(u32, String)>,
+    /// Titolo della pagina sul telefono a tocco (record 8, `App::pagina`).
+    pub pagina: Option<String>,
+    /// Riga degli strumenti in cima (record 9, `App::riga`): x, y, larghezza, altezza delle voci,
+    /// altezza della riga.
+    pub riga: Option<[i32; 5]>,
+    /// Cerca del titolo (record 10, `App::cerca`): l'app le ha dato i tasti, testo, stato.
+    pub cerca: Option<(bool, String, String)>,
+}
+
+impl Decl {
+    /// Casella di Cerca del titolo per `App::cerca`.
+    pub fn casella(&self) -> Option<(crate::ui::TextField, String)> {
+        self.cerca.as_ref().map(|c| (crate::ui::TextField::new(&c.1), c.2.clone()))
+    }
+    /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
+    pub fn fuoco(&self) -> bool {
+        self.cerca.as_ref().is_some_and(|c| c.0)
+    }
+    /// Dopo un tasto o una voce: se l'app ha dato o tolto i tasti alla casella (il fuoco di
+    /// `prima` è cambiato), lo dice al sistema.
+    pub fn segui(&self, prima: bool, reqs: &mut alloc::vec::Vec<Req>) {
+        if self.fuoco() != prima {
+            reqs.push(Req::Cerca(!prima));
+        }
+    }
+}
+
+/// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
+/// - `1` menu: n u8, titolo UTF-8; le voci che seguono sono sue.
+/// - `2` voce: id u16, stato u8 (bit 0 spenta, bit 1 spuntata), n u8, tasto, n u8, parola.
+/// - `3` separatore.
+/// - `4` stato per la riga in fondo: n u8, testo.
+/// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca,
+///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio, 9 orologio, 10 spunta,
+///   11 matita), n u8, tasto, n u8, parola. Con la parola vuota è un filo tra due gruppi di verbi.
+/// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
+/// - `7` avviso a tempo: secondi locali dal 2000 (u32), n u8, testo («Titolo: corpo»). Lo tiene
+///   il sistema (`Req::Alarms`): avvisa anche ad app chiusa, senza permesso di fondo.
+/// - `8` titolo della pagina per la riga del titolo del telefono a tocco: n u8, testo (vuoto =
+///   nessun titolo); senza, il nome dell'app in grande.
+/// - `9` riga degli strumenti in cima all'area (barra unica): x u16, larghezza u16 con tutte le voci,
+///   y u8, altezza u8 delle voci, altezza u8 della riga col filo. Se ci sta intera, il sistema la
+///   porta nell'intestazione (e manda `SYS_RIGA` a chi ha menu che ne scendono).
+/// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (1 se l'app le ha dato i tasti, come
+///   Ctrl+F), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
+///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
+/// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
+pub fn decl(mut c: &[u8]) -> Decl {
+    use crate::icons::Sym;
+    let mut d = Decl::default();
+    while let Some(&op) = c.first() {
+        // Voce e verbo: id, stato, (segno), tasto, parola.
+        let at = 4 + (op == 5) as usize;
+        let item = |c: &[u8]| {
+            let kn = *c.get(at)? as usize;
+            let ln = *c.get(at + 1 + kn)? as usize;
+            let l = c.get(at + 2 + kn..at + 2 + kn + ln)?;
+            let id = u16::from_le_bytes([c[1], c[2]]).saturating_add(APP_IDS);
+            let mut it = MenuItem::new(text(l), intern(text(&c[at + 1..at + 1 + kn])), id);
+            it.enabled = c[3] & 1 == 0;
+            it.checked = c[3] & 2 != 0;
+            Some((it, at + 2 + kn + ln))
+        };
+        match op {
+            1 if c.len() >= 2 + c[1] as usize => {
+                d.menus.push((intern(crate::lang::tr(text(&c[2..2 + c[1] as usize]))), alloc::vec::Vec::new()));
+                c = &c[2 + c[1] as usize..];
+            }
+            2 | 5 => {
+                let Some((mut it, n)) = item(c) else { break };
+                if op == 5 {
+                    // 0-11 i verbi di sempre, 12 + k il segno k del comando 7 (`SEGNI`).
+                    let v = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Edit];
+                    it.sym = v.get(c[4] as usize).or(SEGNI.get((c[4] as usize).wrapping_sub(12))).copied();
+                    d.head.push(it);
+                } else if let Some(m) = d.menus.last_mut() {
+                    m.1.push(it);
+                }
+                c = &c[n..];
+            }
+            3 => {
+                if let Some(m) = d.menus.last_mut() {
+                    m.1.push(MenuItem::sep());
+                }
+                c = &c[1..];
+            }
+            4 | 8 if c.len() >= 2 + c[1] as usize => {
+                let t = text(&c[2..2 + c[1] as usize]).into();
+                match op {
+                    4 => d.status = t,
+                    _ => d.pagina = Some(t),
+                }
+                c = &c[2 + c[1] as usize..];
+            }
+            6 => {
+                d.sys = true;
+                c = &c[1..];
+            }
+            9 if c.len() >= 8 => {
+                let u = |k: usize| u16::from_le_bytes([c[k], c[k + 1]]) as i32;
+                d.riga = Some([u(1), c[5] as i32, u(3), c[6] as i32, c[7] as i32]);
+                c = &c[8..];
+            }
+            10 => {
+                let Some(q) = c.get(2).and_then(|&n| c.get(3..3 + n as usize)) else { break };
+                let at = 3 + q.len();
+                let Some(st) = c.get(at).and_then(|&n| c.get(at + 1..at + 1 + n as usize)) else { break };
+                d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
+                c = &c[at + 1 + st.len()..];
+            }
+            7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
+                d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));
+                c = &c[6 + c[5] as usize..];
+            }
+            _ => break,
+        }
+    }
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dichiarazione_letta() {
+        let d = super::decl(b"\x01\x03Vai\x02\x03\x00\x02\x06Ctrl+T\x04Oggi\x03\x04\x0c3 promemoria\x05\x01\x00\x01\x02\x06Ctrl F\x05Cerca\x06");
+        let m = &d.menus;
+        assert_eq!((m.len(), m[0].1.len(), m[0].1[0].id, m[0].1[0].checked), (1, 2, super::APP_IDS + 3, true));
+        assert_eq!((d.status.as_str(), d.sys, d.head.len()), ("3 promemoria", true, 1));
+        assert_eq!((d.head[0].enabled, d.head[0].sym, d.head[0].key), (false, Some(crate::icons::Sym::Search), "Ctrl F"));
+    }
+}

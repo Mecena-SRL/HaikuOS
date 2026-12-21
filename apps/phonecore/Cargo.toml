@@ -1,0 +1,9 @@
+[package]
+name = "haiku-phonecore"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Dati e logica di telefono, SMS e rubrica: no_std + alloc, usata da apps/phone e dalla scrivania"
+
+# Crate a sé, come apps/phone: non fa parte del workspace principale.
+[workspace]

@@ -3,6 +3,11 @@
 > Regole vincolanti per ogni schermata. Vale per GBA (240×160, 15 bit) e per Mac (sRGB).
 > Base: [desktop-concept.md](desktop-concept.md) (4 tinte) e [graphics.md](graphics.md) (compositor).
 > Ogni valore non misurato su hardware è segnato **da verificare**.
+> **Scrivania (`desk/`):** dal 12/12/2026 valgono le regole di [carta-e-luce.md](carta-e-luce.md). Questo documento resta il riferimento per il GBA.
+> **Scelte di Ivan del 14/12/2026** ([carta-e-luce.md](carta-e-luce.md) §4, da applicare nella fase 8): sul GBA barra
+> di sistema e titolo diventano una sola riga di 12 px (glifo e titolo, segni, ora); il titolo attivo è d'inchiostro
+> (T0) con testo chiaro (T1) e il terracotta (T2) resta per ciò che chiede attenzione; niente pulsanti a semaforo,
+> menu globale né ombre. Le sezioni 3.1, 6 (x86), 12 e 13 descrivono il vecchio `gui/`.
 
 ## 1. Principi
 

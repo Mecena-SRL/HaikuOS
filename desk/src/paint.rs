@@ -50,6 +50,19 @@ impl Bitmap {
         out
     }
 
+    /// Riempie `w`×`h` senza deformare: ritaglio al centro con quelle proporzioni, poi ridotto o ingrandito.
+    pub fn cover(&self, w: i32, h: i32) -> Bitmap {
+        let (w, h) = (w.max(1), h.max(1));
+        let (cw, ch) = if self.w as i64 * h as i64 > self.h as i64 * w as i64 { (self.h * w / h, self.h) } else { (self.w, self.w * h / w) };
+        let (x0, y0) = ((self.w - cw) / 2, (self.h - ch) / 2);
+        let mut c = Bitmap::new(cw.max(1), ch.max(1), 0);
+        for y in 0..c.h {
+            let s = ((y + y0) * self.w + x0) as usize;
+            c.px[(y * c.w) as usize..][..c.w as usize].copy_from_slice(&self.px[s..s + c.w as usize]);
+        }
+        c.downscale(w, h)
+    }
+
     /// Ricampionamento bilineare.
     pub fn resample(&self, w: i32, h: i32) -> Bitmap {
         let mut out = Bitmap::new(w, h, 0);
@@ -91,12 +104,14 @@ pub struct Painter<'a> {
     pub opacity: u32,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
+    /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
+    pub slant: i32,
     pub fonts: Option<&'a mut Fonts>,
 }
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, fonts }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, slant: 0, fonts }
     }
 
     // ---- trasformazione ----
@@ -196,7 +211,7 @@ impl<'a> Painter<'a> {
 
     /// Copertura 0..=255 del pixel (x, y) per il rettangolo arrotondato `r` (dispositivo) di raggio `rad`.
     #[inline]
-    fn rr_cov(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
+    pub(crate) fn rr_cov(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
         if x < r.x || y < r.y || x >= r.r() || y >= r.b() {
             return 0;
         }
@@ -282,6 +297,26 @@ impl<'a> Painter<'a> {
                     self.put(o + x as usize, c, a - b);
                 }
                 x += 1;
+            }
+        }
+    }
+
+    /// Angolo piegato in alto a sinistra di `d` (pixel del dispositivo), lato `a`, solo interi
+    /// (il kernel non ha la virgola mobile): sopra la diagonale tornano i pixel `under`
+    /// (riquadro e pixel salvati prima di disegnare il foglio), sotto c'è il lembo `flap`.
+    pub fn fold(&mut self, d: Rect, a: i32, under: Option<(Rect, &[u32])>, flap: Color, line: Color) {
+        let cl = Rect::new(d.x, d.y, a, a).intersect(&self.clip);
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            for x in cl.x..cl.r() {
+                let s = (x - d.x) + (y - d.y);
+                if s >= a {
+                    self.put(o + x as usize, flap, 255);
+                } else if s == a - 1 {
+                    self.put(o + x as usize, line, 255);
+                } else if let Some((r, px)) = under.filter(|u| u.0.contains(x, y)) {
+                    self.buf[o + x as usize] = px[((y - r.y) * r.w + (x - r.x)) as usize];
+                }
             }
         }
     }
@@ -435,6 +470,29 @@ impl<'a> Painter<'a> {
         self.line_dev(ax, ay, bx, by, (w16 as f32 / 16.0 * s).max(1.0), c);
     }
 
+    /// Segmento con estremi tondi, solo interi (il kernel non ha la virgola mobile, `line` sì):
+    /// estremi e spessore in 1/16 di punto logico; copertura dalla distanza col pixel in 16.
+    pub fn seg(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, w16: i32, c: Color) {
+        let s = self.s;
+        let (ax, ay) = (self.ox * 16 + x0 * s / 256, self.oy * 16 + y0 * s / 256);
+        let (dx, dy) = ((x1 - x0) * s / 256, (y1 - y0) * s / 256);
+        let r = (w16 * s / 256).max(16) / 2;
+        let (ll, e) = ((dx as i64 * dx as i64 + dy as i64 * dy as i64).max(1), (r + 8) as i64);
+        let b = Rect::new((ax.min(ax + dx) - r) >> 4, (ay.min(ay + dy) - r) >> 4, ((dx.abs() + 2 * r) >> 4) + 2, ((dy.abs() + 2 * r) >> 4) + 2).intersect(&self.clip);
+        for y in b.y..b.b() {
+            let o = y as usize * self.stride;
+            for x in b.x..b.r() {
+                let (px, py) = ((x * 16 + 8 - ax) as i64, (y * 16 + 8 - ay) as i64);
+                let t = (px * dx as i64 + py * dy as i64).clamp(0, ll);
+                let (qx, qy) = (px - dx as i64 * t / ll, py - dy as i64 * t / ll);
+                let q2 = qx * qx + qy * qy;
+                if q2 < e * e {
+                    self.put(o + x as usize, c, ((e - isqrt(q2 as u32) as i64).min(16) * 255 / 16) as u32);
+                }
+            }
+        }
+    }
+
     pub fn line_dev(&mut self, ax: f32, ay: f32, bx: f32, by: f32, w: f32, c: Color) {
         let (dx, dy) = (bx - ax, by - ay);
         let len = sqrtf(dx * dx + dy * dy).max(0.001);
@@ -496,13 +554,26 @@ impl<'a> Painter<'a> {
     }
 
     /// Testo con il bordo alto della riga in `y`. Ritorna la larghezza in punti logici.
+    /// Il testo dell'interfaccia (`Face::Ui`) passa da `lang::tr`: basta la voce nella tabella.
     pub fn text_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
+        let s = if matches!(face, Face::Ui | Face::Title) { crate::lang::tr(s) } else { s };
+        self.text_raw(x, y, size, s, c, face, wt)
+    }
+
+    /// Come `text_ex`, senza traduzione: testo scritto dall'utente.
+    pub fn text_raw(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
         let px = self.tpx(size);
         let x0 = self.dx(x);
         let y0 = self.dy(y) + (px / 10).max(0);
         let clip = self.clip;
         let mut pen = x0 * 64;
         let Some(fonts) = self.fonts.take() else { return 0 };
+        // Terminale: una lettera per cella, niente pixel (`celle.rs`).
+        if let Some(g) = fonts.celle.as_mut() {
+            let n = g.text(x0, self.dy(y) + px * 5 / 8, s, c, clip, self.buf, self.stride);
+            self.fonts = Some(fonts);
+            return self.logical(n * crate::celle::CW);
+        }
         for ch in s.chars() {
             if pen / 64 > clip.r() {
                 // Il resto non si vede: conta solo l'avanzo.
@@ -522,7 +593,13 @@ impl<'a> Painter<'a> {
                         let my = (yy - y0 - m.oy) as usize;
                         let o = yy as usize * self.stride;
                         for xx in r.x..r.r() {
-                            let a = m.a[my * m.w as usize + (xx - gx - m.ox) as usize] as u32;
+                            // Corsivo: la riga più alta si sposta a destra, quella di base resta ferma.
+                            let shift = (y0 + px - yy) * self.slant / 1000;
+                            let sx = xx - gx - m.ox - shift;
+                            if sx < 0 || sx >= m.w {
+                                continue;
+                            }
+                            let a = m.a[my * m.w as usize + sx as usize] as u32;
                             if a > 0 {
                                 let cov = if self.opacity < 255 { a * self.opacity / 255 } else { a };
                                 if self.alpha_dst {
@@ -544,11 +621,26 @@ impl<'a> Painter<'a> {
         self.logical((pen - x0 * 64 + 32) / 64)
     }
 
+    /// Terminale: `ch` nella cella al centro di `r` (logico) al posto di un segno disegnato.
+    /// Falso fuori dal terminale.
+    pub fn cell(&mut self, r: Rect, ch: char, c: Color) -> bool {
+        let d = self.dev(r);
+        let Some(g) = self.fonts.as_mut().and_then(|f| f.celle.as_mut()) else { return false };
+        let x = d.cx() - d.cx().rem_euclid(crate::celle::CW);
+        g.text(x, d.cy(), ch.encode_utf8(&mut [0; 4]), c, self.clip, self.buf, self.stride);
+        true
+    }
+
     /// Larghezza del testo in punti logici.
     pub fn text_w(&mut self, size: i32, s: &str) -> i32 {
         self.text_w_ex(size, s, Face::Ui, Weight::Regular)
     }
     pub fn text_w_ex(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
+        let s = if matches!(face, Face::Ui | Face::Title) { crate::lang::tr(s) } else { s };
+        self.width_raw(size, s, face, wt)
+    }
+    /// Come `text_w_ex`, senza traduzione: testo scritto dall'utente.
+    pub fn width_raw(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> i32 {
         let px = self.tpx(size);
         let w = match self.fonts.as_mut() {
             Some(f) => f.width(face, px, wt, s),
@@ -557,16 +649,49 @@ impl<'a> Painter<'a> {
         self.logical(w)
     }
 
+    /// Bordi delle lettere di `s` in punti logici dall'inizio (uno in più delle lettere), come li
+    /// mette `text_raw`: cursore, selezione e clic nel testo scritto dall'utente.
+    pub fn stops(&mut self, size: i32, s: &str, face: Face, wt: Weight) -> Vec<i32> {
+        let (px, sc) = (self.tpx(size), self.s.max(1));
+        let mut v = alloc::vec![0];
+        let mut pen = 0;
+        for ch in s.chars() {
+            pen += match self.fonts.as_mut() {
+                Some(f) if f.celle.is_some() => crate::celle::CW * 64,
+                Some(f) => f.glyph(face, ch, px, wt).map_or(0, |g| g.adv64),
+                None => 0,
+            };
+            v.push((pen + 32) / 64 * 256 / sc);
+        }
+        v
+    }
+
     /// Testo troncato con "…" se più largo di `maxw`.
     pub fn text_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, wt: Weight) -> i32 {
-        if self.text_w_ex(size, s, Face::Ui, wt) <= maxw {
-            return self.text_ex(x, y, size, s, c, Face::Ui, wt);
+        self.fit_ex(x, y, size, s, c, maxw, Face::Ui, wt)
+    }
+
+    /// Titolo (Carta e luce, 2ª ed.: Inter semigrassetto), troncato a `maxw`.
+    pub fn title_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32) -> i32 {
+        self.fit_ex(x, y, size, s, c, maxw, Face::Ui, Weight::Bold)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_ex(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, face: Face, wt: Weight) -> i32 {
+        self.fit_raw(x, y, size, crate::lang::tr(s), c, maxw, face, wt)
+    }
+
+    /// Come `fit_ex`, senza traduzione: testo scritto dall'utente.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_raw(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32, face: Face, wt: Weight) -> i32 {
+        if self.width_raw(size, s, face, wt) <= maxw {
+            return self.text_raw(x, y, size, s, c, face, wt);
         }
         let mut buf = alloc::string::String::new();
         for ch in s.chars() {
             buf.push(ch);
             buf.push('…');
-            if self.text_w_ex(size, &buf, Face::Ui, wt) > maxw {
+            if self.width_raw(size, &buf, face, wt) > maxw {
                 buf.pop();
                 buf.pop();
                 break;
@@ -574,13 +699,18 @@ impl<'a> Painter<'a> {
             buf.pop();
         }
         buf.push('…');
-        self.text_ex(x, y, size, &buf, c, Face::Ui, wt)
+        self.text_raw(x, y, size, &buf, c, face, wt)
     }
 
     /// Testo centrato orizzontalmente nel rettangolo `r` (verticalmente sulla riga).
     pub fn text_center(&mut self, r: Rect, size: i32, s: &str, c: Color, wt: Weight) {
-        let w = self.text_w_ex(size, s, Face::Ui, wt).min(r.w);
+        self.center_ex(r, size, s, c, Face::Ui, wt);
+    }
+
+    pub fn center_ex(&mut self, r: Rect, size: i32, s: &str, c: Color, face: Face, wt: Weight) {
+        let w = self.text_w_ex(size, s, face, wt).min(r.w);
         let y = r.y + (r.h - size * 5 / 4) / 2;
-        self.text_fit(r.x + (r.w - w) / 2, y, size, s, c, r.w, wt);
+        self.fit_ex(r.x + (r.w - w) / 2, y, size, s, c, r.w, face, wt);
     }
 }
+

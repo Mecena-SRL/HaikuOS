@@ -1,0 +1,28 @@
+#!/bin/sh
+# Compila le app fuori dal kernel per x86-64 e ARM64 in apps/bin/ (le includono i kernel).
+set -e
+cd "$(dirname "$0")"
+# PIE (ASLR) e CFI: x86-64 con `endbr64` (IBT), ARM64 con BTI e PAC sugli indirizzi di ritorno.
+# Le opzioni -Z servono il compilatore stabile con RUSTC_BOOTSTRAP (solo per le app).
+x86="-C relocation-model=pie -Zcf-protection=branch"
+arm="-C relocation-model=pie -Zbranch-protection=bti,pac-ret -Cunsafe-allow-abi-mismatch=branch-protection"
+for app in ciao punto calc orologio dizionario calendario contatti posta telefono strumenti-iso testo foto musica anteprima; do
+    for t in x86_64 aarch64; do
+        if [ "$t" = x86_64 ]; then f="$x86"; else f="$arm"; fi
+        # Con `alloc` su ARM64 la libreria già pronta non è PIC: si ricompila (`rustup component add rust-src`).
+        std=""
+        if [ "$t" = aarch64 ] && grep -q "extern crate alloc" "$app/src/main.rs"; then std="-Zbuild-std=core,alloc"; fi
+        (cd "$app" && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$f" cargo build -q --release --target "$t-unknown-none" $std)
+        cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
+    done
+done
+# App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
+(cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
+# App di prova per la superficie di pixel: solo x86-64.
+(cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
+# Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
+as linux/ciao.s -o linux/ciao.o
+ld -T linux/linux.ld --build-id=none -z noexecstack linux/ciao.o -o bin/linux-ciao-x86_64.elf
+rm linux/ciao.o

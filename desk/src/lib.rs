@@ -4,18 +4,37 @@
 extern crate alloc;
 
 pub mod art;
+pub mod art_gpu;
+pub mod celle;
+pub mod segni;
 pub mod config;
 pub mod geom;
 pub mod icons;
 pub mod input;
+pub mod keyboard;
+pub mod lang;
+pub mod net;
 pub mod paint;
+pub mod perms;
+pub mod messaggi_dati;
+pub mod password_dati;
+pub mod setup;
+pub mod sysinfo;
 pub mod raster;
+pub mod rcache;
 pub mod text;
+pub mod tastierino;
 pub mod theme;
 pub mod app;
+pub mod archivi;
 pub mod apps;
 pub mod desk;
 pub mod fs;
+pub mod importa;
+pub mod lato;
+pub mod stile;
 pub mod ui;
+pub mod updates;
+pub mod verbs;
 
 pub use desk::{Desk, Overlay, Time};

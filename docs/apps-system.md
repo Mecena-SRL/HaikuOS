@@ -27,7 +27,7 @@ Risorse: RAM = stima di memoria statica; FS = file system; Cifr. = crittografia 
 | 9 | Utility disco | Stato dello store, spazio usato | FS (sola lettura) | FS | Media | Costo del conteggio: da verificare |
 | 10 | Info di sistema | Versione, memoria, slot, avvii | Monolite (sola lettura) | monolite | Media | Dati già disponibili |
 | 11 | Promemoria e calendario | Voci con data e ora | RAM, FS, orologio | orologio (3) | Dopo 3 | Fuso orario: da decidere |
-| 12 | Dizionario | Parole e definizioni in sola lettura | FS (dati grandi) | FS | Bassa | Spazio: un dizionario non entra in 32 KB (da verificare) |
+| 12 | Dizionario | Parole italiano-inglese, offline, sola lettura | Dati nel binario (seme di poche centinaia di voci) | nessuna | **Collegata** (`desk/src/apps/dict.rs`) | Dizionario completo: fonte con licenza da scegliere; spazio: da verificare |
 | 13 | Schermata di blocco | Ora e blocco con PIN | RAM minima, orologio | orologio (3) | Aggiunta | Input del PIN con croce |
 | 14 | Cestino | File cancellati, recuperabili | FS (marcatura, non copia) | FS | Aggiunta | Costo sulla SRAM |
 | 15 | Ricerca nel file system | Cerca per nome | FS (lista) | FS | Aggiunta | Tempo di scansione: da verificare |

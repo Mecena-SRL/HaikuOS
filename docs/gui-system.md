@@ -42,7 +42,7 @@ Ogni finestra ha la sua superficie; lo schermo si ricompone con comandi `Fill`/`
 - Le parti coperte da una finestra opaca non generano comandi; angoli arrotondati di 4 punti (fuori dall'arco si vede ciò che sta sotto); si ricompone solo la zona danneggiata; copie contigue fuse in un comando.
 - `compose::run` esegue sulla CPU con la semantica della GPU simulata; `compose::scene` costruisce i livelli dalla `Shell`.
 - Misure su host (release, `desktop_vector -- W H out.ppm compose`, tre finestre): trascinamento di 12 punti a 480×272: 0,07 ms (683 comandi) contro 12,6 ms del ridisegno completo; a 1920×1080: 0,65 ms (2052 comandi) contro 182 ms. Anteprime `design/screens/compose_*.png`.
-- **Non ancora nel kernel**: a 3840×2160 sfondo e back buffer occupano già 64 MB e le superfici delle finestre circa 8 MB l'una; serve un allocatore di memoria video (la memoria unificata di `sim/src/fusion.rs`) prima di agganciarlo.
+- **Nel kernel x86** (`x86/kernel/src/comp.rs`): superfici gestite da [vram.md](vram.md) (`vram/`); piano di ogni fotogramma da `gui/src/damage.rs` (puntatore e trascinamento ricompongono senza ridisegnare, un tasto ridisegna solo la finestra attiva). In QEMU a 3840×2160 il trascinamento passa da 202 a 19 ms per fotogramma. Con poca memoria il kernel disegna diretto.
 
 Terminale: le righe vanno a capo alla larghezza della finestra (sull'ultimo spazio), la riga di comando scorre in orizzontale per tenere visibile il cursore. Nomi troppo lunghi nelle app: `..` finale (backend vettoriali).
 

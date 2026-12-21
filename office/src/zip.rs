@@ -33,41 +33,76 @@ enum Entry<'a> {
     Deflated(&'a [u8]),
 }
 
-/// Cerca la voce `name`. `None` se la voce manca o l'archivio è malformato.
-fn find_entry<'a>(zip: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
+/// Chiama `f` col nome di ogni voce, in ordine. `None` se l'archivio è malformato.
+pub fn list<'a>(zip: &'a [u8], mut f: impl FnMut(&'a [u8])) -> Option<()> {
+    voci(zip, |v| {
+        f(v.nome);
+        false
+    })
+}
+
+/// Una voce dell'indice in fondo all'archivio.
+pub struct Voce<'a> {
+    pub nome: &'a [u8],
+    /// 0 stored, 8 DEFLATE.
+    pub metodo: usize,
+    /// Dati come stanno nell'archivio (compressi se `metodo` è 8).
+    pub dati: &'a [u8],
+    /// Dimensione e CRC-32 dei dati veri.
+    pub size: usize,
+    pub crc: u32,
+    /// Data e ora MS-DOS (data << 16 | ora).
+    pub quando: u32,
+    /// Campo extra della directory centrale.
+    pub extra: &'a [u8],
+}
+
+/// Chiama `f` con ogni voce, in ordine, finché `f` dice sì. `None` se l'archivio è malformato.
+pub fn voci<'a>(zip: &'a [u8], mut f: impl FnMut(&Voce<'a>) -> bool) -> Option<()> {
     // Fine dell'archivio: record EOCD (firma 0x06054b50), cerco dal fondo.
     let eocd = (0..=zip.len().checked_sub(22)?).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])?;
-    let entries = u16_at(zip, eocd + 10)?;
     let mut p = u32_at(zip, eocd + 16)?;
-    for _ in 0..entries {
+    for _ in 0..u16_at(zip, eocd + 10)? {
         if zip.get(p..p + 4)? != [0x50, 0x4b, 0x01, 0x02] {
             return None;
         }
-        let method = u16_at(zip, p + 10)?;
-        let csize = u32_at(zip, p + 20)?;
-        let namelen = u16_at(zip, p + 28)?;
-        let extra = u16_at(zip, p + 30)?;
-        let comment = u16_at(zip, p + 32)?;
-        let local = u32_at(zip, p + 42)?;
-        let this = zip.get(p + 46..p + 46 + namelen)?;
-        if this == name {
-            // Intestazione locale (firma 0x04034b50): i campi di lunghezza sono quelli locali.
-            if zip.get(local..local + 4)? != [0x50, 0x4b, 0x03, 0x04] {
-                return None;
-            }
-            let lnamelen = u16_at(zip, local + 26)?;
-            let lextra = u16_at(zip, local + 28)?;
-            let start = local + 30 + lnamelen + lextra;
-            let data = zip.get(start..start + csize)?;
-            return match method {
-                0 => Some(Entry::Stored(data)),
-                8 => Some(Entry::Deflated(data)),
-                _ => None,
-            };
+        let (nl, xl, local) = (u16_at(zip, p + 28)?, u16_at(zip, p + 30)?, u32_at(zip, p + 42)?);
+        // Intestazione locale (firma 0x04034b50): i campi di lunghezza sono quelli locali.
+        if zip.get(local..local + 4)? != [0x50, 0x4b, 0x03, 0x04] {
+            return None;
         }
-        p += 46 + namelen + extra + comment;
+        let start = local + 30 + u16_at(zip, local + 26)? + u16_at(zip, local + 28)?;
+        let v = Voce {
+            nome: zip.get(p + 46..p + 46 + nl)?,
+            metodo: u16_at(zip, p + 10)?,
+            dati: zip.get(start..start + u32_at(zip, p + 20)?)?,
+            size: u32_at(zip, p + 24)?,
+            crc: u32_at(zip, p + 16)? as u32,
+            quando: (u16_at(zip, p + 14)? << 16 | u16_at(zip, p + 12)?) as u32,
+            extra: zip.get(p + 46 + nl..p + 46 + nl + xl)?,
+        };
+        if f(&v) {
+            break;
+        }
+        p += 46 + nl + xl + u16_at(zip, p + 32)?;
     }
-    None
+    Some(())
+}
+
+/// Cerca la voce `name`. `None` se la voce manca o l'archivio è malformato.
+fn find_entry<'a>(zip: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
+    let mut e = None;
+    voci(zip, |v| {
+        if v.nome == name {
+            e = Some((v.metodo, v.dati));
+        }
+        e.is_some()
+    })?;
+    match e? {
+        (0, d) => Some(Entry::Stored(d)),
+        (8, d) => Some(Entry::Deflated(d)),
+        _ => None,
+    }
 }
 
 /// CRC-32 (IEEE), usato nelle intestazioni dello ZIP scritto.
@@ -95,7 +130,7 @@ pub fn write(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Result<usize, Error>
 
 fn write_opt(entries: &[(&[u8], &[u8])], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
-    let mut central = [0u8; 2048];
+    let mut central = [0u8; 8192];
     let mut cn = 0;
     for &(name, data) in entries {
         let local = o;

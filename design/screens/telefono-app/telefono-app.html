@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="giorno">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · L'app Telefono in ogni forma</title>
+<!-- Anteprime dell'app Telefono, seconda versione (docs/telefono.md §7). Ogni <section class="tavola"> diventa NN-id.png con
+     PAGINA=design/screens/telefono-app/telefono-app.html OUT=design/screens/telefono-app node design/manuale/foto.js 1
+     Colori, misure e caratteri vengono dal manuale; qui ci sono solo i corpi dei dispositivi (hardware, colori a mano)
+     e i pezzi nuovi del Telefono: tastiera a tessere, lineetta dei gesti, filtro, registrazione, menu vocale. -->
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<link rel="stylesheet" href="../../manuale/componenti.css">
+<link rel="stylesheet" href="../../manuale/tavole.css">
+<style>
+.fila { display: flex; justify-content: center; align-items: flex-start; gap: 36px; }
+.col { display: flex; flex-direction: column; align-items: center; gap: 24px; }
+.col .didascalia { width: 404px; margin: 0; font-size: 13px; line-height: 19px; }
+
+/* Corpi dei dispositivi */
+.corpo-tasti { zoom: 1.35; width: 300px; padding: 22px 30px 24px; border-radius: 40px 40px 58px 58px; box-sizing: border-box;
+  background: linear-gradient(165deg, #2E384C, #151B27 72%); box-shadow: inset 0 1px 0 rgba(255,255,255,.16), inset 0 -2px 0 rgba(0,0,0,.45), 0 30px 50px -30px rgba(13,27,46,.6); }
+.corpo-tasti::before { content: ''; display: block; width: 46px; height: 5px; border-radius: 3px; margin: 0 auto 14px; background: #0A0E16; box-shadow: 0 1px 0 rgba(255,255,255,.08); }
+.corpo-tasti::after { content: ''; display: block; width: 5px; height: 5px; border-radius: 50%; margin: 14px auto 0; background: #0A0E16; }
+.vetro { position: relative; overflow: hidden; display: flex; flex-direction: column; background: var(--carta); }
+.corpo-tasti .vetro { width: 240px; height: 320px; border-radius: 3px; box-shadow: 0 0 0 4px #0A0E16; }
+.guida { display: grid; grid-template-columns: 1fr 94px 1fr; grid-template-rows: 24px 24px; gap: 8px 12px; align-items: center; margin-top: 18px; }
+.k { border-radius: 10px; background: linear-gradient(#3C475C, #232B3A); box-shadow: inset 0 1px 0 rgba(255,255,255,.13), 0 1px 1px rgba(0,0,0,.5);
+  display: flex; align-items: center; justify-content: center; color: #E8EDF5; }
+.guida .k { height: 22px; border-radius: 11px; }
+.guida .ft::after { content: ''; width: 18px; height: 2px; border-radius: 1px; background: #8D97AA; }
+.guida .sx { grid-area: 1 / 1; } .guida .dx { grid-area: 1 / 3; }
+.guida .verde { grid-area: 2 / 1; color: #3DDC97; } .guida .rosso { grid-area: 2 / 3; color: #FF6A4D; }
+.guida .croce { grid-area: 1 / 2 / 3 / 3; height: 58px; border-radius: 29px; }
+.guida .croce b { width: 30px; height: 30px; border-radius: 50%; background: radial-gradient(circle at 40% 32%, #56627B, #2A3345); box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 0 0 4px #1B2231; }
+.guida .croce.preme b { box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 0 0 2px #33C8F5, 0 0 12px rgba(51,200,245,.5); }
+.fisici { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px 10px; margin-top: 14px; }
+.fisici .k { height: 30px; gap: 5px; font-size: 15px; font-weight: 600; }
+.fisici em { font-style: normal; font-size: 8px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: #8D97AA; }
+.k.preme { background: linear-gradient(#5A6782, #3C475C); box-shadow: 0 0 0 2px #33C8F5, 0 0 12px rgba(51,200,245,.5); }
+.lastra { position: relative; padding: 62px 14px; border-radius: 44px; flex: none;
+  background: linear-gradient(150deg, #2C3446, #10151F 70%); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.12), 0 36px 60px -34px rgba(13,27,46,.6); }
+.lastra::before { content: ''; position: absolute; top: 29px; left: 50%; width: 58px; height: 5px; margin-left: -29px; border-radius: 3px; background: #0A0E16; }
+.lastra::after { content: ''; position: absolute; top: 26px; left: calc(50% + 48px); width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #4A5C80, #0A0E16 65%); }
+.lastra .vetro { width: 384px; height: 640px; border-radius: 2px; display: block; }
+.lastra.largo { padding: 24px 58px; border-radius: 40px; }
+.lastra.largo::before { display: none; }
+.lastra.largo::after { top: 50%; left: 24px; margin-top: -5px; }
+.lastra.largo .vetro { width: 960px; height: 600px; }
+
+/* Telefono a tasti */
+.caret { display: inline-block; width: 2px; height: .8em; margin-left: 3px; background: var(--accento); vertical-align: -.05em; }
+.tasti .numero-t { font-family: var(--font-titoli); font-weight: 300; font-size: 30px; line-height: 34px; letter-spacing: -.03em; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
+.tasti .linguette .linguetta { padding: 0 7px; margin: 0; font-size: 12px; }
+.tasti .linguette .linguetta.attiva { box-shadow: inset 0 -2px 0 var(--accento); font-weight: 600; }
+.tasti .consiglio { width: 100%; margin-top: auto; padding: 5px 7px; border-radius: var(--angolo-3); background: var(--carta-incavo); font-size: 11px; line-height: 14px; color: var(--inchiostro-2); text-align: left; }
+.tasti .consiglio b { color: var(--inchiostro); }
+
+/* Gesti: la lineetta in fondo al posto della barra */
+.schermo-t { position: absolute; left: 0; right: 0; top: 28px; bottom: 20px; display: flex; flex-direction: column; overflow: hidden; }
+.maniglia { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; display: grid; place-items: center; }
+.maniglia::after { content: ''; width: 112px; height: 4px; border-radius: 2px; background: var(--inchiostro); opacity: .85; }
+.testa-t { display: flex; align-items: center; gap: 2px; flex: none; height: 56px; padding: 0 6px 0 20px; }
+.testa-t h3 { margin: 0 auto 0 0; font-family: var(--font-titoli); font-size: 28px; line-height: 34px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; }
+.testa-t h3.piccolo { margin-left: 2px; font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
+.nome-g { font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -.01em; white-space: nowrap; }
+
+/* Chiamate */
+.preferiti { display: flex; justify-content: space-between; flex: none; padding: 0 18px 14px; }
+.preferiti > span { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 60px; font-size: 12px; line-height: 15px; color: var(--inchiostro-2); }
+.preferiti .avatar { width: 52px; height: 52px; font-size: 19px; }
+.filtri { display: flex; gap: 6px; flex: none; padding: 0 16px 4px; overflow: hidden; white-space: nowrap; }
+.filtri > span { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 13px; border-radius: var(--angolo-pillola); border: 1px solid var(--linea-forte); font-size: 14px; color: var(--inchiostro-2); }
+.filtri > .si { background: var(--accento); border-color: var(--accento); color: var(--su-accento); font-weight: 600; }
+.filtri b { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--distintivo); color: var(--su-distintivo); font-size: 11px; line-height: 1; }
+.filtri.scr { gap: 4px; padding: 0; }
+.filtri.scr > span { height: 24px; padding: 0 7px; gap: 4px; font-size: 11px; }
+.filtri.scr b { min-width: 15px; height: 15px; padding: 0 4px; font-size: 10px; }
+.tocco .riga .avatar { width: 40px; height: 40px; font-size: 15px; }
+.avatar.spam { background: color-mix(in srgb, var(--distintivo) 16%, var(--carta)); color: var(--sigillo-testo); }
+.riga small i[data-s] { margin-right: 4px; vertical-align: -2px; }
+.riga small .rossa { color: var(--distintivo); }
+.riga small b { color: var(--inchiostro); font-weight: 600; }
+.scelta-morbida small b, .scelta-viva small b { color: inherit; }
+.verso { color: var(--inchiostro-3); } .verso.esce { transform: rotate(-45deg); } .verso.entra { transform: rotate(135deg); }
+.verso.persa, .persa-n { color: var(--sigillo-testo); }
+.scelta-viva .verso, .scelta-viva .persa-n, .scelta-viva .rossa { color: inherit; }
+.galleggia { position: absolute; right: 16px; bottom: 14px; display: inline-flex; align-items: center; gap: 10px; height: 56px; padding: 0 22px 0 18px; border-radius: var(--angolo-18);
+  background: var(--accento); color: var(--su-accento); font-size: 16px; font-weight: 600; box-shadow: 0 12px 24px -10px var(--accento), var(--alone-tessera); }
+
+/* Tastiera a tessere: sale dal basso come un vassoio */
+.vassoio { position: relative; flex: none; margin-top: auto; padding: 22px 16px 26px; border-radius: var(--angolo-18) var(--angolo-18) 0 0; background: var(--carta-incavo);
+  box-shadow: 0 -1px 0 var(--linea), 0 -18px 30px -24px rgba(13,27,46,.35); }
+.vassoio::before { content: ''; position: absolute; top: 8px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--linea-forte); }
+.numero-g { font-family: var(--font-titoli); font-weight: 200; font-size: 40px; line-height: 48px; letter-spacing: -.03em; font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; margin-bottom: 8px; }
+.tasti-n { --h: 56px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tasti-n > span { height: var(--h); border-radius: var(--angolo-14); background: var(--carta-viva); box-shadow: var(--alone-tessera); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.tasti-n b { font-family: var(--font-titoli); font-size: 28px; line-height: 30px; font-weight: 400; color: var(--inchiostro); }
+.tasti-n small { font-size: 10px; line-height: 12px; height: 12px; font-weight: 700; letter-spacing: .16em; padding-left: .16em; color: var(--inchiostro-3); }
+.tasti-n .preme { background: var(--accento); box-shadow: 0 8px 18px -8px var(--accento); }
+.tasti-n .preme b, .tasti-n .preme small { color: var(--su-accento); }
+.tasti-n.piccoli { --h: 38px; gap: 6px; }
+.tasti-n.piccoli > span { border-radius: var(--angolo-10); }
+.tasti-n.piccoli b { font-size: 17px; line-height: 20px; }
+.tasti-n.piccoli small { font-size: 8px; line-height: 9px; height: 9px; }
+.giu-chiama { display: grid; grid-template-columns: 1fr 1.7fr 1fr; align-items: center; margin-top: 12px; }
+.giu-chiama > :first-child { justify-self: start; } .giu-chiama > :last-child { justify-self: end; }
+.pulsante-t { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 6px; font-size: 11px; line-height: 13px; color: var(--inchiostro-2); }
+.pillola-verde, .pillola-rossa { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 56px; padding: 0 24px; border-radius: var(--angolo-pillola); font-size: 17px; font-weight: 600; white-space: nowrap; }
+.pillola-verde { background: var(--bene); color: var(--carta); box-shadow: 0 12px 22px -12px var(--bene); }
+.pillola-rossa { background: var(--distintivo); color: var(--su-distintivo); box-shadow: 0 12px 22px -12px var(--distintivo); }
+.due-pillole { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.due-pillole > span { padding: 0 12px; gap: 8px; font-size: 15px; }
+
+/* In chiamata */
+.chiamata { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; min-height: 0; }
+.in-linea { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--bene-testo); }
+.in-linea::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--bene); }
+.rec { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 12px 0 10px; border-radius: var(--angolo-pillola); background: color-mix(in srgb, var(--distintivo) 16%, transparent);
+  color: var(--sigillo-testo); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--distintivo); box-shadow: 0 0 0 3px color-mix(in srgb, var(--distintivo) 30%, transparent); }
+.tasti .rec { height: 14px; padding: 0 5px 0 4px; gap: 3px; font-size: 9px; letter-spacing: .08em; }
+.tasti .rec::before { width: 5px; height: 5px; box-shadow: none; }
+.comandi { display: grid; grid-template-columns: repeat(3, 1fr); row-gap: 12px; width: 100%; }
+.comandi > span { display: flex; flex-direction: column; align-items: center; gap: 5px; font-size: 13px; line-height: 16px; color: var(--inchiostro-2); }
+.comandi .tondo { width: 52px; height: 52px; }
+.comandi .si { color: var(--accento-testo); font-weight: 600; }
+.comandi .si .tondo { background: var(--accento); color: var(--su-accento); }
+.comandi .rec-on { color: var(--sigillo-testo); font-weight: 600; }
+.comandi .rec-on .tondo { background: var(--distintivo); color: var(--su-distintivo); }
+.comandi.scr { row-gap: 10px; }
+.comandi.scr { grid-template-columns: repeat(3, auto); justify-content: space-between; }
+.comandi.scr > span { gap: 4px; font-size: 12px; line-height: 15px; white-space: nowrap; }
+.comandi.scr .tondo { width: 42px; height: 42px; }
+.tasti .comandi > span { font-size: 11px; line-height: 13px; gap: 3px; padding: 4px 0 3px; border-radius: var(--angolo-3); }
+.tasti .comandi.quattro { grid-template-columns: repeat(4, 1fr); }
+.tasti .comandi .tondo { width: 28px; height: 28px; }
+.tasti .comandi .fuoco-t { background: var(--accento); color: var(--su-accento); font-weight: 600; }
+.tasti .comandi .fuoco-t .tondo { background: var(--su-accento); color: var(--accento); }
+.dal-vivo { width: 100%; padding: 10px 14px 12px; border-radius: var(--angolo-14); background: color-mix(in srgb, var(--carta) 80%, transparent); border: 1px solid var(--linea); text-align: left; display: flex; flex-direction: column; gap: 4px; }
+.dal-vivo p { margin: 0; font-size: 14px; line-height: 19px; }
+.dal-vivo p b { font-weight: 600; color: var(--accento-testo); margin-right: 6px; }
+.occhiello.libero { border: 0; padding: 0; }
+
+/* Filtro, registrazione, protezione */
+.cartiglio { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: var(--angolo-pillola); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.cartiglio.spam { background: color-mix(in srgb, var(--distintivo) 16%, transparent); color: var(--sigillo-testo); }
+.chi { font-size: 10px; line-height: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--inchiostro-3); align-self: flex-end; margin: 4px 8px -2px; }
+.chi.sx { align-self: flex-start; }
+.bolla.t15 { font-size: 15px; line-height: 20px; padding: 8px 12px 8px; max-width: 86%; text-align: left; }
+.sta-parlando { align-self: flex-start; display: inline-flex; gap: 4px; padding: 12px 14px; border-radius: var(--angolo-18) var(--angolo-18) var(--angolo-18) var(--angolo-6); background: var(--carta-incavo); }
+.sta-parlando i { width: 7px; height: 7px; border-radius: 50%; background: var(--inchiostro-3); }
+.sta-parlando i:nth-child(2) { opacity: .6; } .sta-parlando i:nth-child(3) { opacity: .3; }
+.risposte { display: flex; gap: 8px; justify-content: center; }
+.risposte > span { display: inline-flex; align-items: center; height: 36px; padding: 0 16px; border-radius: var(--angolo-pillola); border: 1px solid var(--accento); color: var(--accento-testo); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.onda { display: flex; align-items: center; gap: 2px; height: 44px; }
+.onda > i { flex: 1; border-radius: 2px; background: var(--linea-forte); }
+.onda > i.su { background: var(--accento); }
+.punti { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.punti li { position: relative; padding-left: 16px; font-size: 14px; line-height: 19px; }
+.punti li::before { content: ''; position: absolute; left: 2px; top: 7px; width: 6px; height: 6px; border-radius: 2px; background: var(--accento); }
+.trascr { display: grid; grid-template-columns: 40px 1fr; gap: 8px 8px; padding: 0 20px; font-size: 14px; line-height: 19px; }
+.trascr .ora-t { font-size: 11px; line-height: 16px; color: var(--inchiostro-3); font-variant-numeric: tabular-nums; }
+.trascr b { display: block; font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: .06em; color: var(--accento-testo); }
+.eroe { display: flex; align-items: center; gap: 14px; flex: none; margin: 0 16px; padding: 14px 16px; border-radius: var(--angolo-14); background: color-mix(in srgb, var(--bene) 12%, var(--carta)); }
+.eroe b { display: block; font-size: 20px; line-height: 26px; font-weight: 600; }
+.eroe small { display: block; font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
+.scudo-tondo { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--bene); color: var(--carta); }
+.tocco .riga.due.imp { min-height: 56px; padding: 0 20px; gap: 12px; }
+.ivr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.ivr > span { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px 0 6px; border-radius: var(--angolo-10); border: 1px solid var(--linea-forte); background: var(--carta-viva); font-size: 13px; }
+.ivr > span b { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--carta-incavo); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ivr > .passa { border-color: var(--accento); background: var(--accento-velo); color: var(--accento-testo); font-weight: 600; }
+.ivr > .passa b { background: var(--accento); color: var(--su-accento); }
+.tocco .zona-libera .pulsante { height: 40px; padding: 0 12px; }
+.legenda { display: grid; grid-template-columns: repeat(3, auto); justify-content: center; gap: 10px; margin-top: 34px; }
+.legenda > span { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px 0 5px; border-radius: var(--angolo-pillola); background: var(--carta-incavo); font-size: 13px; color: var(--inchiostro-2); }
+.legenda b { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border-radius: 11px; background: #232B3A; color: #E8EDF5; font-size: 11px; font-weight: 600; }
+.legenda b.v { color: #3DDC97; } .legenda b.r { color: #FF6A4D; }
+</style>
+</head>
+<body>
+
+<!-- 01 ─────────────────────────────────────────────── telefono a tasti -->
+<section class="tavola" id="tasti">
+  <header class="tt"><span class="num">01</span><h2>Telefono a tasti</h2><p>240×320 con la tastiera vera, come il nuovo 3310; qui ingrandito di un terzo. Le funzioni del telefono grande ci sono anche qui, coi tasti: il filtro risponde agli sconosciuti, la registrazione si accende dalla chiamata. I tre tasti funzione in fondo dicono sempre cosa fanno. <b>Il verde chiama e risponde, il rosso chiude.</b></p></header>
+  <div class="fila">
+    <div class="col">
+      <div class="corpo-tasti" data-premuto="9">
+        <div class="vetro hk tasti" data-theme="giorno">
+          <div class="barra-tasti"><span>13:27</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+          <div class="intestazione"><div class="linguette"><div class="linguetta attiva">Componi</div><div class="linguetta">Chiamate</div><div class="linguetta">Contatti</div></div></div>
+          <div style="flex:1;display:flex;flex-direction:column;padding:0 4px">
+            <div class="numero-t" style="margin:34px 0 0;font-size:32px;line-height:38px">333 482 19<span class="caret"></span></div>
+            <div class="gruppo" style="padding:26px 4px 3px">Nei contatti</div>
+            <div class="riga due" style="background:var(--carta-incavo);gap:7px;padding:0 6px 0 5px"><span class="avatar" style="width:24px;height:24px;font-size:10px">GB</span><div class="testi">Giulia Bianchi<small>cellulare · <b>333 482 19</b>07</small></div><span class="dopo"><i data-s="giu" data-z="12"></i></span></div>
+            <div class="nota" style="padding:4px 5px 0">Ultima chiamata oggi alle 09:12</div>
+            <div class="nota" style="margin-top:auto;padding:0 0 7px;text-align:center">Tieni premuto 0 per il +</div>
+          </div>
+          <div class="tasti-funzione"><span>Opzioni</span><span class="ok">Chiama</span><span>Cancella</span></div>
+        </div>
+      </div>
+      <p class="didascalia"><b>Componi, di giorno.</b> Basta premere le cifre, anche dall'Inizio. Il numero cresce grande al centro e sotto compare chi ce l'ha nei contatti: la freccia giù lo sceglie, il verde o OK chiamano. Cancella toglie l'ultima cifra, tenuto le toglie tutte.</p>
+    </div>
+    <div class="col">
+      <div class="corpo-tasti" data-premuto="ok">
+        <div class="vetro hk tasti" data-theme="giorno">
+          <div class="barra-tasti"><span>13:05</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+          <div class="intestazione"><div class="linguetta"><span class="titolo">Chiamata in arrivo</span></div></div>
+          <div class="chiamata" style="padding:14px 6px 6px">
+            <span class="avatar spam" style="width:44px;height:44px"><i data-s="scudo" data-z="22"></i></span>
+            <b style="font-size:15px;line-height:18px;font-weight:600;margin-top:8px;color:var(--sigillo-testo)">Sospetto spam</b>
+            <span style="font-size:14px;line-height:19px;font-variant-numeric:tabular-nums">+39 02 9475 3310</span>
+            <span class="nota">Milano · telemarketing</span>
+            <span class="nota">segnalato da 214 persone</span>
+            <div class="consiglio"><b>OK</b> fa rispondere l'assistente: ti scrive chi è e perché chiama, prima che tu risponda.</div>
+          </div>
+          <div class="tasti-funzione"><span>Opzioni</span><span class="ok">Filtra</span><span>Silenzia</span></div>
+        </div>
+      </div>
+      <p class="didascalia"><b>Uno sconosciuto, filtrato.</b> Il telefono riconosce il sospetto spam dalle segnalazioni. OK passa la chiamata all'assistente, che risponde e ti scrive chi è; il verde risponde lo stesso, il rosso rifiuta, il tasto destro silenzia e basta.</p>
+    </div>
+    <div class="col">
+      <div class="corpo-tasti" data-premuto="rosso">
+        <div class="vetro hk tasti" data-theme="sera">
+          <div class="barra-tasti"><span>21:10</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+          <div class="intestazione"><div class="linguetta"><span class="titolo">In chiamata</span></div><span class="rec" style="margin-left:auto">REG</span></div>
+          <div class="chiamata" style="padding:12px 4px 5px">
+            <span class="avatar" style="width:44px;height:44px;font-size:17px">GB</span>
+            <b style="font-size:15px;line-height:18px;font-weight:600;margin-top:7px">Giulia Bianchi</b>
+            <span class="nota">cellulare · 333 482 1907</span>
+            <span class="numero-t" style="margin-top:6px">02:14</span>
+            <span class="in-linea" style="font-size:9px;line-height:12px;gap:4px">In linea</span>
+            <div class="comandi quattro" style="margin-top:auto;gap:0 2px">
+              <span><span class="tondo"><i data-s="microfono-spento"></i></span>Muto</span>
+              <span class="fuoco-t"><span class="tondo"><i data-s="volume"></i></span>Vivavoce</span>
+              <span class="rec-on"><span class="tondo"><i data-s="registra"></i></span>Registra</span>
+              <span><span class="tondo"><i data-s="tastierino"></i></span>Tastiera</span>
+            </div>
+          </div>
+          <div class="tasti-funzione"><span>Opzioni</span><span class="ok">Vivavoce</span><span>Indietro</span></div>
+        </div>
+      </div>
+      <p class="didascalia"><b>In chiamata, registrata.</b> «REG» in alto finché la registrazione va. Le frecce scelgono Muto, Vivavoce, Registra o Tastiera e OK li accende; il rosso chiude, Indietro torna all'Inizio e la chiamata resta in corso.</p>
+    </div>
+  </div>
+  <div class="legenda">
+    <span><b>Tasto sinistro</b>Opzioni, il ☰ del foglio</span>
+    <span><b>OK</b>il verbo in mezzo</span>
+    <span><b>Tasto destro</b>Cancella, Indietro, Silenzia</span>
+    <span><b class="v">Verde</b>Chiama e risponde; a vuoto, Chiamate</span>
+    <span><b class="r">Rosso</b>Termina e rifiuta; fuori chiamata, l'Indice</span>
+    <span><b>0 tenuto</b>il + per l'estero</span>
+  </div>
+</section>
+
+<!-- 02 ─────────────────────────────────────────────── telefono a tocco -->
+<section class="tavola" id="tocco">
+  <header class="tt"><span class="num">02</span><h2>Telefono a tocco</h2><p>384×640, la misura del Nexus 4. Niente barra in basso: resta solo la lineetta. Tirala su per l'Inizio, su e tieni per i fogli aperti, di lato per passare al foglio vicino; Indietro dal bordo sinistro o dalla freccia in alto. La tastiera sale dal basso a tessere grandi, con <b>Chiama verde al centro, sotto le cifre</b>.</p></header>
+  <div class="fila">
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:27</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t"><h3>Telefono</h3><span class="pulsante quieto segno-pulsante"><i data-s="scudo"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="campo cerca" style="flex:none;margin:0 16px 14px"><i data-s="cerca"></i><span class="vuoto">Cerca o componi</span></div>
+          <div class="preferiti">
+            <span><span class="avatar" style="background:var(--pigmento-salvia)">M</span>Mamma</span>
+            <span><span class="avatar">GB</span>Giulia</span>
+            <span><span class="avatar" style="background:var(--pigmento-sabbia)">MR</span>Marco</span>
+            <span><span class="avatar" style="background:var(--pigmento-lago)">SF</span>Studio</span>
+            <span><span class="avatar" style="background:var(--pigmento-ardesia)">LM</span>Luca</span>
+          </div>
+          <div class="filtri"><span class="si">Tutte</span><span>Perse <b>2</b></span><span>Segreteria</span><span>Registrate</span><span>Spam</span></div>
+          <div class="gruppo" style="padding:10px 20px 2px">Oggi</div>
+          <div class="elenco" style="padding:0 4px">
+            <div class="riga due" style="min-height:60px"><span class="avatar" style="background:var(--pigmento-lago)">SF</span><div class="testi">Studio Ferri<small><i class="verso esce" data-s="freccia-destra" data-z="13"></i>14 min · <i class="rossa" data-s="registra" data-z="13"></i>registrata</small></div><span class="dopo">13:10</span></div>
+            <div class="riga due" style="min-height:60px"><span class="avatar spam"><i data-s="scudo" data-z="20"></i></span><div class="testi">Sospetto spam<small><i data-s="scudo" data-z="13"></i>filtrata · «offerta luce e gas»</small></div><span class="dopo">13:05</span></div>
+            <div class="riga due" style="min-height:60px"><span class="avatar" style="background:var(--pigmento-lago)">SF</span><div class="testi"><span class="persa-n">Studio Ferri (2)</span><small><i class="verso entra persa" data-s="freccia-destra" data-z="13"></i>persa · lavoro</small></div><span class="dopo">12:58</span></div>
+            <div class="riga due" style="min-height:60px"><span class="avatar" style="background:var(--pigmento-salvia)">M</span><div class="testi">Mamma<small><i class="verso entra" data-s="freccia-destra" data-z="13"></i>8 min</small></div><span class="dopo">12:40</span></div>
+            <div class="riga due" style="min-height:60px"><span class="avatar" style="background:var(--pigmento-sabbia)">MR</span><div class="testi">Marco Rossi<small><i data-s="vassoio" data-z="13"></i>segreteria · «ti richiamo stasera»</small></div><span class="dopo">11:20</span></div>
+          </div>
+          <span class="galleggia"><i data-s="tastierino" data-z="22"></i>Tastiera</span>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Chiamate, di giorno.</b> Una pagina sola: i preferiti in alto, poi tutte le chiamate coi filtri Perse, Segreteria, Registrate e Spam. Ogni riga dice cosa è successo: registrata, filtrata, persa, un messaggio in segreteria. La tastiera è il pulsante sotto il pollice.</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:27</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+        <div class="hk tocco schermo-t" style="bottom:0">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><h3 class="piccolo">Tastiera</h3><span class="pulsante quieto segno-pulsante"><i data-s="aggiungi-persona"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="gruppo" style="padding:6px 20px 6px">Corrisponde</div>
+          <div class="elenco" style="padding:0 8px">
+            <div class="riga due scelta-morbida"><span class="avatar">GB</span><div class="testi">Giulia Bianchi<small>cellulare · <b>333 482 19</b>07</small></div><span class="dopo">oggi 09:12</span></div>
+          </div>
+          <div class="vassoio">
+            <div class="numero-g">333 482 19<span class="caret"></span></div>
+            <div class="tasti-n" data-num="9"></div>
+            <div class="giu-chiama"><span class="pulsante-t"><i data-s="telefono" data-z="22"></i>Personale</span><span class="pillola-verde"><i data-s="chiama" data-z="22"></i>Chiama</span><span class="pulsante quieto segno-pulsante"><i data-s="cancella" data-z="26"></i></span></div>
+          </div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Tastiera.</b> Sale dal basso a tessere grandi, e il tasto appena premuto si accende di luce. Le cifre trovano anche i nomi: 4-4-8 trova «Giulia». Chiama verde al centro, Cancella a destra, a sinistra la linea da usare se ne hai due.</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="sera">
+        <div class="cielo" style="position:absolute;inset:0"></div>
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>21:14</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>63%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="rec" style="margin:0 auto">Registrazione · 03:51</span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div class="chiamata" style="padding:0 20px 14px">
+            <span class="avatar" style="width:60px;height:60px;font-size:22px;background:var(--pigmento-salvia)">M</span>
+            <div class="nome-g" style="margin-top:8px">Mamma</div>
+            <div class="nota" style="font-size:14px;line-height:20px">cellulare · 347 112 5590</div>
+            <div class="cifre" style="font-size:34px;line-height:40px">04:32</div>
+            <div class="dal-vivo" style="margin-top:12px">
+              <span class="occhiello libero">Trascrizione dal vivo</span>
+              <p><b>Mamma</b>…allora domenica pranzo da noi, all'una.</p>
+              <p><b>Tu</b>Perfetto, porto io il dolce.</p>
+            </div>
+            <div class="comandi" style="margin-top:auto;row-gap:10px">
+              <span><span class="tondo"><i data-s="microfono-spento" data-z="24"></i></span>Muto</span>
+              <span><span class="tondo"><i data-s="tastierino" data-z="24"></i></span>Tastiera</span>
+              <span class="si"><span class="tondo"><i data-s="volume" data-z="24"></i></span>Vivavoce</span>
+              <span class="rec-on"><span class="tondo"><i data-s="registra" data-z="24"></i></span>Registra</span>
+              <span><span class="tondo"><i data-s="pausa" data-z="24"></i></span>Attesa</span>
+              <span><span class="tondo"><i data-s="aggiungi-persona" data-z="24"></i></span>Aggiungi</span>
+            </div>
+            <span class="pillola-rossa" style="margin-top:16px;width:208px"><i data-s="riaggancia" data-z="24"></i>Termina</span>
+          </div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>In chiamata, di sera.</b> Nome e durata grandi; con la registrazione accesa, sotto scorre la trascrizione dal vivo. Sei comandi tondi e Termina corallo in fondo, dove arriva il pollice. Tirando su la lineetta torni all'Inizio e la chiamata resta in corso.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 03 ─────────────────────────────────────────────── filtro, registrazione, protezione -->
+<section class="tavola" id="protezione">
+  <header class="tt"><span class="num">03</span><h2>Filtro, registrazione, protezione</h2><p>Tre funzioni da telefono avanzato, fatte tutte sul telefono stesso: voci e testi non vanno in rete. Il filtro risponde agli sconosciuti e ti scrive chi sono; la registrazione <b>avvisa l'altra persona</b> e diventa testo e riassunto; Protezione tiene insieme spam, numeri bloccati e Registro delle opposizioni.</p></header>
+  <div class="fila">
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:05</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>84%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="chiamata" style="padding:16px 16px 8px">
+            <span class="cartiglio spam"><i data-s="scudo" data-z="16"></i>Sospetto spam · 214 segnalazioni</span>
+            <div class="nome-g" style="margin-top:12px;font-variant-numeric:tabular-nums">+39 02 9475 3310</div>
+            <div class="nota" style="font-size:14px;line-height:20px">Milano · telemarketing</div>
+            <span class="in-linea" style="margin-top:12px">L'assistente risponde per te</span>
+            <div class="messaggi" style="flex:none;width:100%;padding:6px 0 0;justify-content:flex-start;gap:6px">
+              <span class="chi">Assistente</span>
+              <div class="bolla mia t15">Ciao, risponde l'assistente. Chi parla e perché chiama?</div>
+              <span class="chi sx">Chiamante</span>
+              <div class="bolla t15">Buongiorno, sono Elena. Chiamo per un'offerta sulla bolletta di luce e gas…</div>
+              <div class="sta-parlando"><i></i><i></i><i></i></div>
+            </div>
+            <div class="risposte" style="margin-top:auto"><span>Non mi interessa</span><span>Mi scriva</span></div>
+            <div class="due-pillole" style="width:100%;margin-top:14px">
+              <span class="pillola-rossa"><i data-s="vieta" data-z="20"></i>Rifiuta e blocca</span>
+              <span class="pillola-verde"><i data-s="chiama" data-z="20"></i>Rispondi</span>
+            </div>
+            <div class="nota" style="margin-top:10px">Ascolta e scrive sul telefono: nulla esce dal dispositivo.</div>
+          </div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Filtro chiamate.</b> Agli sconosciuti risponde l'assistente: chiede chi è e perché chiama, e tu leggi mentre parla. Puoi rispondere, rifiutare e bloccare, o toccare una risposta pronta che l'assistente legge ad alta voce.</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:40</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>81%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><h3 class="piccolo">Studio Ferri</h3><span class="pulsante quieto segno-pulsante"><i data-s="invia-a"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+          <div style="padding:0 20px 12px"><div style="font-size:16px;line-height:22px;font-weight:600">Oggi alle 13:10 · 14 min</div><div class="nota" style="font-size:13px;line-height:18px">lavoro · 02 8734 5521 · in uscita</div></div>
+          <div class="ritaglio" style="flex:none;margin:0 16px;gap:10px">
+            <div class="onda" data-onda="30"></div>
+            <div style="display:flex;align-items:center;gap:12px"><span class="tondo pieno" style="width:44px;height:44px"><i data-s="pausa" data-z="20"></i></span><span class="cifre" style="font-size:22px;line-height:26px;font-weight:400;letter-spacing:-.02em">04:12</span><span class="nota" style="font-size:13px">/ 14:03</span><span class="etichetta" style="margin-left:auto">1×</span></div>
+          </div>
+          <div class="ritaglio" style="flex:none;margin:12px 16px 0;gap:8px">
+            <span class="occhiello">In breve</span>
+            <ul class="punti"><li>Appuntamento martedì 22 alle 10:00, in studio</li><li>Portare buste paga e documenti del mutuo</li><li>Il preventivo arriva per posta entro venerdì</li></ul>
+            <div style="display:flex;gap:6px;margin-top:4px"><span class="pulsante" style="height:40px"><i data-s="calendario"></i>Al Calendario</span><span class="pulsante quieto" style="height:40px"><i data-s="sveglia"></i>Promemoria</span></div>
+          </div>
+          <div class="gruppo" style="padding:14px 20px 6px">Trascrizione</div>
+          <div class="trascr">
+            <span class="ora-t">00:12</span><span><b>Studio Ferri</b>Buongiorno, la richiamo per la pratica del mutuo.</span>
+            <span class="ora-t">00:31</span><span><b>Tu</b>Grazie! Quando possiamo vederci?</span>
+          </div>
+          <div class="nota" style="margin-top:auto;padding:0 20px 8px;display:flex;gap:6px;align-items:center"><i data-s="blocca" data-z="14"></i>Registrata con avviso · cifrata, resta su questo telefono</div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Una registrazione.</b> Si ascolta, si legge e si cerca come un documento. In breve raccoglie i punti importanti, e Al Calendario mette l'appuntamento senza riscriverlo. La trascrizione segue la voce mentre ascolti.</p>
+    </div>
+    <div class="col">
+      <div class="lastra"><div class="vetro" data-theme="giorno">
+        <div class="barra-sistema sul-cielo hk tocco sb"><span>13:42</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>81%</span></div>
+        <div class="hk tocco schermo-t">
+          <div class="testa-t" style="padding-left:4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><h3 class="piccolo">Protezione</h3></div>
+          <div class="eroe"><span class="scudo-tondo"><i data-s="scudo" data-z="24"></i></span><div><b>23 chiamate fermate</b><small>questo mese: 14 spam, 9 sconosciuti filtrati</small></div></div>
+          <div class="gruppo" style="padding:16px 20px 2px">Chiamate indesiderate</div>
+          <div class="elenco">
+            <div class="riga due imp"><div class="testi">Filtra gli sconosciuti<small>risponde l'assistente e ti scrive chi è</small></div><span class="interruttore si"></span></div>
+            <div class="riga due imp"><div class="testi">Blocca il sospetto spam<small>oltre 50 segnalazioni non squilla</small></div><span class="interruttore si"></span></div>
+            <div class="riga due imp"><div class="testi">Numeri bloccati</div><span class="dopo" style="font-size:14px">12<i data-s="avanti"></i></span></div>
+          </div>
+          <div class="gruppo" style="padding:12px 20px 2px">Registrazione</div>
+          <div class="elenco">
+            <div class="riga due imp"><div class="testi">Avvisa sempre l'altra persona<small>«La chiamata viene registrata»</small></div><span class="interruttore si"></span></div>
+            <div class="riga due imp"><div class="testi">Trascrizione e riassunto<small>sul telefono, senza rete</small></div><span class="interruttore si"></span></div>
+          </div>
+          <div class="gruppo" style="padding:12px 20px 2px">In Italia</div>
+          <div class="elenco">
+            <div class="riga due imp"><div class="testi">Registro delle opposizioni<small>per non ricevere telemarketing</small></div><span class="dopo"><i data-s="avanti"></i></span></div>
+          </div>
+        </div>
+        <div class="maniglia"></div>
+      </div></div>
+      <p class="didascalia"><b>Protezione.</b> In un posto solo: quante chiamate sono state fermate, il filtro, lo spam e i numeri bloccati. L'avviso all'altra persona è acceso di serie; trascrizione e riassunto si fanno sul telefono, anche senza rete.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 04 ─────────────────────────────────────────────── tablet -->
+<section class="tavola" id="tablet">
+  <header class="tt"><span class="num">04</span><h2>Tablet</h2><p>960×600, il Nexus 7 in orizzontale. Un foglio in due parti: a sinistra la colonna del telefono, con le chiamate e la tastiera che sale; a destra la persona scelta, con le ultime chiamate e il riassunto delle registrazioni. <b>Il verde resta sotto le cifre</b>; sul tablet l'Orizzonte resta, perché c'è spazio.</p></header>
+  <div style="display:flex;justify-content:center">
+    <div class="lastra largo"><div class="vetro" data-theme="giorno">
+      <div class="cielo" style="position:absolute;inset:0"></div>
+      <div class="barra-sistema sul-cielo hk tocco sb"><span>13:27</span><span class="centro">sab 19 dicembre</span><span class="stato"><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+      <div class="foglio davanti hk tocco" style="position:absolute;left:8px;right:8px;top:36px;bottom:56px">
+        <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="chiama"></i><span class="titolo">Telefono</span></div>
+          <div class="zona-libera"><span class="pulsante quieto"><i data-s="aggiungi-persona"></i>Nuovo contatto</span><span class="pulsante quieto"><i data-s="scudo"></i>Protezione</span></div>
+          <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="cerca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+        <div style="flex:1;display:flex;min-height:0">
+          <div style="width:368px;flex:none;position:relative;border-right:1px solid var(--linea);overflow:hidden">
+            <div class="gruppo" style="padding:12px 20px 6px">Corrisponde</div>
+            <div class="elenco" style="padding:0 8px">
+              <div class="riga due scelta-morbida"><span class="avatar">GB</span><div class="testi">Giulia Bianchi<small>cellulare · <b>333 482 19</b>07</small></div><span class="dopo">oggi 09:12</span></div>
+            </div>
+            <div class="vassoio" style="position:absolute;left:0;right:0;bottom:0;padding:18px 20px 12px">
+              <div class="numero-g" style="font-size:34px;line-height:40px;margin-bottom:4px">333 482 19<span class="caret"></span></div>
+              <div class="tasti-n" data-num="9" style="--h:44px"></div>
+              <div class="giu-chiama" style="margin-top:10px"><span class="pulsante-t"><i data-s="telefono" data-z="20"></i>Personale</span><span class="pillola-verde" style="height:52px"><i data-s="chiama" data-z="22"></i>Chiama</span><span class="pulsante quieto segno-pulsante"><i data-s="cancella" data-z="26"></i></span></div>
+            </div>
+          </div>
+          <div style="flex:1;min-width:0;padding:22px 24px;display:flex;flex-direction:column;gap:20px">
+            <div style="display:flex;align-items:center;gap:16px"><span class="avatar" style="width:64px;height:64px;font-size:24px">GB</span><div style="flex:1;min-width:0"><div class="nome-g">Giulia Bianchi</div><div class="nota" style="font-size:14px;line-height:20px">cellulare · 333 482 1907</div></div><span class="pulsante" style="height:40px"><i data-s="messaggio"></i>Messaggio</span><span class="pulsante" style="height:40px"><i data-s="videocamera"></i>Video</span></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
+              <div class="ritaglio" style="gap:0">
+                <span class="occhiello" style="margin-bottom:4px">Ultime chiamate</span>
+                <div class="riga due" style="min-height:52px;padding:0 2px"><i class="verso esce" data-s="freccia-destra"></i><div class="testi">Oggi<small>in uscita · 3 min</small></div><span class="dopo">09:12</span></div>
+                <div class="riga due" style="min-height:52px;padding:0 2px"><i class="verso entra" data-s="freccia-destra"></i><div class="testi">Mercoledì<small>21 min · <i class="rossa" data-s="registra" data-z="13"></i>registrata</small></div><span class="dopo">20:31</span></div>
+                <div class="riga due" style="min-height:52px;padding:0 2px"><i class="verso entra persa" data-s="freccia-destra"></i><div class="testi"><span class="persa-n">Lunedì</span><small>persa</small></div><span class="dopo">18:47</span></div>
+              </div>
+              <div class="ritaglio" style="gap:10px">
+                <span class="occhiello">Registrazione di mercoledì</span>
+                <div class="onda" data-onda="0" data-n="40" style="height:34px"></div>
+                <ul class="punti"><li>Cena da lei domenica alle 20</li><li>Porti tu il vino</li><li>Viene anche Marco</li></ul>
+                <span class="pulsante quieto" style="align-self:flex-start;height:40px;margin-left:-12px"><i data-s="riproduci"></i>Ascolta · 21 min</span>
+              </div>
+            </div>
+            <div class="ritaglio" style="flex-direction:row;align-items:center;gap:12px;padding:10px 10px 10px 16px">
+              <i data-s="messaggio" data-z="22" style="color:var(--accento-testo)"></i>
+              <div style="flex:1;min-width:0;line-height:1.35"><span class="nota" style="font-size:12px">Ultimo messaggio · oggi 13:18</span><div style="font-size:15px">«Domani a cena siamo in sei, ti torna?»</div></div>
+              <span class="pulsante quieto" style="height:40px">Rispondi</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="orizzonte hk tocco" style="position:absolute;left:0;right:0;bottom:0"><div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span></div><div class="tab attiva"><i data-s="chiama"></i>Telefono</div><div class="tab"><i data-s="messaggio"></i>Messaggi</div><div class="tab"><i data-s="immagini"></i>Foto</div></div>
+    </div></div>
+  </div>
+  <div class="g3" style="margin-top:30px">
+    <p class="didascalia" style="margin:0"><b>La colonna del telefono.</b> A sinistra la stessa pagina del telefono: le chiamate, e la tastiera a tessere che sale dal basso. Mentre scrivi, sopra compare chi corrisponde, e un tocco lo sceglie.</p>
+    <p class="didascalia" style="margin:0"><b>La persona a destra.</b> Chi hai scelto, con Messaggio e Video, le ultime chiamate, le registrazioni già riassunte e l'ultimo messaggio: prima di richiamare sai di cosa avevate parlato.</p>
+    <p class="didascalia" style="margin:0"><b>L'Orizzonte resta.</b> Sul tablet c'è spazio per la barra dei fogli; Nuovo contatto e Protezione stanno nella zona libera. Con tastiera e mouse lo stesso tablet diventa scrivania.</p>
+  </div>
+</section>
+
+<!-- 05 ─────────────────────────────────────────────── scrivania -->
+<section class="tavola" id="scrivania">
+  <header class="tt"><span class="num">05</span><h2>Scrivania</h2><p>1280×800 con tastiera e mouse, di sera. Il Telefono è un foglio come gli altri e chiama attraverso il tuo telefono, collegato col Bluetooth. Tre colonne: le viste, le chiamate, la chiamata in corso. Il menu vocale diventa pulsanti e <b>Aspetta per me</b> tiene la linea mentre lavori.</p></header>
+  <div class="schermo" data-theme="sera" style="width:1280px;height:800px;margin:0 auto">
+    <div class="cielo" style="position:absolute;inset:0"></div>
+    <div class="barra-sistema sul-cielo hk" style="position:absolute;left:0;right:0;top:0"><span style="display:flex;gap:6px;align-items:center;font-weight:500"><i data-s="tavoli"></i>Casa</span><span class="centro">sab 19 dicembre · 21:40</span><span class="stato"><i data-s="bluetooth"></i><i data-s="wifi"></i><i data-s="volume"></i><i data-s="batteria"></i>64%</span></div>
+    <div class="foglio davanti hk" style="position:absolute;left:120px;top:50px;width:1040px;height:660px">
+      <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="chiama"></i><span class="titolo">Telefono</span></div>
+        <div class="zona-libera"><span class="pulsante quieto"><i data-s="tastierino"></i>Tastiera</span><span class="pulsante quieto"><i data-s="aggiungi-persona"></i>Nuovo contatto</span></div>
+        <div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="cerca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span><span class="sigillo"></span></div></div>
+      <div style="flex:1;display:flex;min-height:0">
+        <div class="laterale" style="width:188px;flex:none">
+          <div class="riga scelta-morbida"><i data-s="orologio"></i>Chiamate</div>
+          <div class="riga"><i data-s="preferito"></i>Preferiti</div>
+          <div class="riga"><i data-s="contatti"></i>Contatti</div>
+          <div class="riga"><i data-s="vassoio"></i>Segreteria<span class="dopo"><span class="distintivo attenzione">1</span></span></div>
+          <div class="riga"><i data-s="registra"></i>Registrazioni</div>
+          <div class="riga"><i data-s="scudo"></i>Protezione<span class="dopo">23</span></div>
+          <div class="gruppo" style="margin-top:auto">Chiama con</div>
+          <div class="riga due"><i data-s="telefono"></i><div class="testi">Il tuo telefono<small>Bluetooth · collegato</small></div></div>
+        </div>
+        <div style="width:330px;flex:none;border-right:1px solid var(--linea);display:flex;flex-direction:column;padding:10px 8px 4px">
+          <div class="campo cerca" style="flex:none;margin:0 2px"><i data-s="cerca"></i><span class="vuoto">Cerca o componi</span><span class="tasto" style="margin-left:auto">Ctrl+F</span></div>
+          <div class="filtri scr" style="margin:10px 2px 0"><span class="si">Tutte</span><span>Perse <b>2</b></span><span>Segreteria</span><span>Registrate</span><span>Spam</span></div>
+          <div class="elenco">
+            <div class="gruppo">Oggi</div>
+            <div class="riga due scelta-viva"><span class="avatar" style="width:28px;height:28px;font-size:11px;background:var(--pigmento-ardesia)">AC</span><div class="testi">Assistenza clienti<small>in chiamata · 03:12</small></div><span class="dopo">21:37</span></div>
+            <div class="riga due"><span class="avatar" style="width:28px;height:28px;font-size:11px;background:var(--pigmento-salvia)">M</span><div class="testi">Mamma<small><i class="verso entra" data-s="freccia-destra" data-z="12"></i>11 min · <i class="rossa" data-s="registra" data-z="12"></i>registrata</small></div><span class="dopo">21:09</span></div>
+            <div class="riga due"><span class="avatar" style="width:28px;height:28px;font-size:11px;background:var(--pigmento-lago)">SF</span><div class="testi">Studio Ferri<small><i class="verso esce" data-s="freccia-destra" data-z="12"></i>14 min · <i class="rossa" data-s="registra" data-z="12"></i>registrata</small></div><span class="dopo">13:10</span></div>
+            <div class="riga due"><span class="avatar spam" style="width:28px;height:28px"><i data-s="scudo" data-z="14"></i></span><div class="testi">Sospetto spam<small><i data-s="scudo" data-z="12"></i>filtrata · «offerta luce e gas»</small></div><span class="dopo">13:05</span></div>
+            <div class="riga due"><span class="avatar" style="width:28px;height:28px;font-size:11px;background:var(--pigmento-lago)">SF</span><div class="testi"><span class="persa-n">Studio Ferri (2)</span><small><i class="verso entra persa" data-s="freccia-destra" data-z="12"></i>persa · lavoro</small></div><span class="dopo">12:58</span></div>
+            <div class="riga due"><span class="avatar" style="width:28px;height:28px;font-size:11px;background:var(--pigmento-sabbia)">MR</span><div class="testi">Marco Rossi<small><i data-s="vassoio" data-z="12"></i>segreteria · 0:24</small></div><span class="dopo">11:20</span></div>
+            <div class="riga due"><span class="avatar" style="width:28px;height:28px;font-size:11px">GB</span><div class="testi">Giulia Bianchi<small><i class="verso esce" data-s="freccia-destra" data-z="12"></i>3 min</small></div><span class="dopo">09:12</span></div>
+            <div class="gruppo">Ieri</div>
+            <div class="riga due"><span class="avatar" style="width:28px;height:28px;font-size:11px;background:var(--pigmento-ardesia)">LM</span><div class="testi">Luca Moretti<small><i class="verso entra" data-s="freccia-destra" data-z="12"></i>5 min</small></div><span class="dopo">18:40</span></div>
+          </div>
+        </div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;padding:22px 26px 18px">
+          <div style="display:flex;align-items:center;gap:14px">
+            <span class="avatar" style="width:56px;height:56px;font-size:20px;background:var(--pigmento-ardesia)">AC</span>
+            <div style="flex:1;min-width:0"><div style="font-size:22px;line-height:28px;font-weight:600;letter-spacing:-.01em">Assistenza clienti</div><div class="nota" style="font-size:13px;line-height:18px">800 905 117 · numero verde</div></div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end"><div class="cifre" style="font-size:34px;line-height:38px">03:12</div><span class="in-linea">In linea</span></div>
+          </div>
+          <div class="ritaglio" style="flex:none;margin-top:18px;gap:4px">
+            <span class="occhiello">Menu vocale</span>
+            <span class="nota" style="font-size:12px;line-height:18px;margin-top:4px">Ho capito le scelte: clicca, o premi il tasto.</span>
+            <div class="ivr"><span><b>1</b>Conto e carte</span><span><b>2</b>Mutui e prestiti</span><span><b>3</b>Assicurazioni</span><span class="passa"><b>9</b>Parla con una persona</span></div>
+          </div>
+          <div style="display:flex;gap:28px;margin-top:20px;align-items:center">
+            <div class="tasti-n piccoli" data-num="" style="width:200px;flex:none"></div>
+            <div class="comandi scr" style="flex:1">
+              <span><span class="tondo"><i data-s="microfono-spento" data-z="20"></i></span>Muto</span>
+              <span class="rec-on"><span class="tondo"><i data-s="registra" data-z="20"></i></span>Registra</span>
+              <span class="si"><span class="tondo"><i data-s="campana" data-z="20"></i></span>Aspetta per me</span>
+              <span><span class="tondo"><i data-s="pausa" data-z="20"></i></span>Attesa</span>
+              <span><span class="tondo"><i data-s="aggiungi-persona" data-z="20"></i></span>Aggiungi</span>
+              <span><span class="tondo"><i data-s="telefono" data-z="20"></i></span>Sul telefono</span>
+            </div>
+          </div>
+          <div style="margin-top:auto;display:flex;align-items:center;gap:20px">
+            <span class="nota" style="flex:1;font-size:12px;line-height:17px"><b style="color:var(--inchiostro-2)">Aspetta per me è acceso:</b> se ti mettono in attesa puoi chiudere il foglio e lavorare; il telefono suona appena risponde una persona.</span>
+            <span class="pillola-rossa" style="height:40px;padding:0 22px;gap:8px;font-size:14px"><i data-s="riaggancia" data-z="18"></i>Termina</span>
+          </div>
+        </div>
+      </div>
+      <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">0–9</span> Tastiera</span><span><span class="tasto">Ctrl+M</span> Muto</span><span><span class="tasto">Ctrl+R</span> Registra</span><span><span class="tasto">Ctrl+Invio</span> Termina</span></span><span class="stato">Il tuo telefono · Bluetooth</span></div>
+    </div>
+    <div class="orizzonte hk" style="position:absolute;left:0;right:0;bottom:0"><div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span><i data-t="file" data-z="28"></i><i data-t="telefono" data-z="28"></i><i data-t="messaggi" data-z="28"></i><i data-t="posta" data-z="28"></i></div><div class="tab attiva"><i data-s="chiama"></i>Telefono · 03:12</div><div class="tab"><i data-s="testo"></i>Note del mutuo</div><div class="tab posata"><i data-s="calendario"></i>Calendario</div><div class="fine"><i data-t="cestino" data-z="28"></i></div></div>
+  </div>
+  <div class="g3" style="margin-top:28px">
+    <p class="didascalia" style="margin:0"><b>Tre colonne.</b> A sinistra le viste e il telefono con cui chiami; al centro le chiamate coi filtri, la stessa pagina del telefono; a destra la chiamata in corso.</p>
+    <p class="didascalia" style="margin:0"><b>Il menu vocale diventa pulsanti.</b> L'app ascolta il «premi 1, premi 2» e lo scrive: clicchi la scelta invece di contare i tasti. La tastiera resta sotto, piccola, e le cifre si scrivono anche dalla tastiera del computer.</p>
+    <p class="didascalia" style="margin:0"><b>Aspetta per me.</b> Quando ti mettono in attesa, l'app tiene la linea in silenzio e ti chiama appena risponde una persona. Ctrl+R registra, Ctrl+Invio termina; la riga in fondo li ricorda.</p>
+  </div>
+</section>
+
+<script src="../../manuale/icone.js"></script>
+<script>
+// Costruisce tasti, onde e corpi, poi riempie le icone da icone.js; alla fine <html data-pronto="1"> per foto.js.
+(async function () {
+  const $$ = q => [...document.querySelectorAll(q)];
+  // Segni nuovi, da portare nel manuale: Cancella (⌫) e Vieta (blocca un numero), sulla griglia 16 come gli altri.
+  SEGNI.push(['cancella', 'Cancella', 'Verbi', '<path d="M5 3.5h8.5a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H5L1.5 8z"/><path d="m7.75 6.25 3.5 3.5m0-3.5-3.5 3.5"/>'],
+             ['vieta', 'Blocca il numero', 'Verbi', '<circle cx="8" cy="8" r="5.5"/><path d="m4.1 11.9 7.8-7.8"/>']);
+  const T = [['1', ''], ['2', 'abc'], ['3', 'def'], ['4', 'ghi'], ['5', 'jkl'], ['6', 'mno'], ['7', 'pqrs'], ['8', 'tuv'], ['9', 'wxyz'], ['*', ''], ['0', '+'], ['#', '']];
+  const p = (k, el) => (k === el.dataset.premuto ? ' preme' : '');
+  $$('[data-num]').forEach(el => el.innerHTML = T.map(([n, l]) => `<span class="${n === el.dataset.num ? 'preme' : ''}"><b>${n}</b><small>${l.toUpperCase()}</small></span>`).join(''));
+  $$('[data-onda]').forEach(el => {
+    const n = +el.dataset.n || 56, su = Math.round(n * el.dataset.onda / 100);
+    el.innerHTML = Array.from({ length: n }, (_, i) => `<i class="${i < su ? 'su' : ''}" style="height:${Math.round(18 + 78 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * .37)))}%"></i>`).join('');
+  });
+  $$('.corpo-tasti').forEach(el => el.insertAdjacentHTML('beforeend',
+    `<div class="guida"><span class="k ft sx"></span><span class="k croce${p('ok', el)}"><b></b></span><span class="k ft dx"></span>` +
+    `<span class="k verde${p('verde', el)}"><i data-s="chiama" data-z="13"></i></span><span class="k rosso${p('rosso', el)}"><i data-s="riaggancia" data-z="13"></i></span></div>` +
+    `<div class="fisici">${T.map(([n, l]) => `<span class="k${p(n, el)}">${n}<em>${l}</em></span>`).join('')}</div>`));
+  const S = (id, z = 16, forza) => SVG16(segno(id), ` class="s" width="${z}" height="${z}"` + (forza ? ` style="width:${z}px;height:${z}px"` : ''));
+  const dim = (svg, z) => svg.replace('<svg ', `<svg width="${z}" height="${z}" `);
+  const tema = el => (['sera', 'notte'].includes(el.dataset.l || el.closest('[data-theme]').dataset.theme) ? 'notte' : 'giorno');
+  $$('i[data-s]').forEach(i => i.innerHTML = S(i.dataset.s, +i.dataset.z || 16, !!i.dataset.z));
+  $$('i[data-t]').forEach(i => i.innerHTML = dim(tessera(TESSERE.find(t => t[0] === i.dataset.t), TINTE[tema(i)]), +i.dataset.z || 48));
+  await document.fonts.ready;
+  document.documentElement.dataset.pronto = '1';
+})().catch(e => { document.documentElement.dataset.pronto = 'errore: ' + e.message; console.error(e); });
+</script>
+</body>
+</html>

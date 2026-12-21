@@ -1,15 +1,32 @@
 //! Testo TrueType con antialiasing e cache dei glifi (per carattere, dimensione e peso).
-//! Font UI: Inter (condiviso con `haiku-gui`); font a spaziatura fissa: JetBrains Mono.
+//! Carta e luce, seconda edizione: testo Inter (latino, 400; Atkinson di `haiku-gui` se manca), titoli Source Serif 4,
+//! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
 use alloc::collections::BTreeMap;
 use haiku_gui::ttf::Font;
 
+static INTER: &[u8] = include_bytes!("../../fonts/Inter/Inter-Regular-Latin.ttf");
+static INTER_SEMI: &[u8] = include_bytes!("../../fonts/Inter/Inter-SemiBold-Latin.ttf");
+static TITLE: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
 static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
+static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
+static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
+static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,
+    /// Titoli con le grazie (Source Serif 4, OFL).
+    Title,
     Mono,
+    /// Macchina da scrivere (Courier Prime, OFL).
+    Typewriter,
+    /// Fumetto (Comic Neue, OFL).
+    Comic,
+    /// Corsivo a mano (Caveat, OFL).
+    Script,
+    /// Atkinson Hyperlegible (OFL), quello di `haiku-gui`: avvio e riserva dell'interfaccia.
+    Hyper,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,9 +43,18 @@ pub struct Glyph {
 }
 
 pub struct Fonts {
-    ui: Option<Font>,
-    mono: Option<Font>,
+    ui: Option<Font<'static>>,
+    /// Inter semigrassetto (600): il «grassetto» dell'interfaccia.
+    semi: Option<Font<'static>>,
+    title: Option<Font<'static>>,
+    mono: Option<Font<'static>>,
+    typewriter: Option<Font<'static>>,
+    comic: Option<Font<'static>>,
+    script: Option<Font<'static>>,
+    hyper: Option<Font<'static>>,
     cache: BTreeMap<u64, Glyph>,
+    /// Terminale: il testo va nelle celle, una lettera per cella (`celle.rs`).
+    pub celle: Option<crate::celle::Celle>,
 }
 
 impl Default for Fonts {
@@ -39,14 +65,40 @@ impl Default for Fonts {
 
 impl Fonts {
     pub fn new() -> Fonts {
-        Fonts { ui: haiku_gui::fonts_test::ui_font(), mono: Font::parse(MONO), cache: BTreeMap::new() }
+        Fonts {
+            ui: Font::parse(INTER).or_else(haiku_gui::fonts_test::ui_font),
+            semi: Font::parse(INTER_SEMI),
+            title: Font::parse(TITLE),
+            mono: Font::parse(MONO),
+            typewriter: Font::parse(TYPEWRITER),
+            comic: Font::parse(COMIC),
+            script: Font::parse(SCRIPT),
+            hyper: haiku_gui::fonts_test::ui_font(),
+            cache: BTreeMap::new(),
+            celle: None,
+        }
+    }
+
+    /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
+    pub const fn empty() -> Fonts {
+        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cache: BTreeMap::new(), celle: None }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
         match f {
             Face::Ui => self.ui.as_ref(),
+            Face::Title => self.title.as_ref().or(self.ui.as_ref()),
             Face::Mono => self.mono.as_ref().or(self.ui.as_ref()),
+            Face::Typewriter => self.typewriter.as_ref().or(self.ui.as_ref()),
+            Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
+            Face::Script => self.script.as_ref().or(self.ui.as_ref()),
+            Face::Hyper => self.hyper.as_ref().or(self.ui.as_ref()),
         }
+    }
+
+    /// Il carattere ha un disegno per `ch`? (Caratteri: che cosa contiene.)
+    pub fn covers(&self, face: Face, ch: char) -> bool {
+        self.font(face).is_some_and(|f| f.glyph_id(ch as u32) != 0)
     }
 
     /// Glifi in cache (per test e diagnostica).
@@ -71,7 +123,7 @@ impl Fonts {
 
     pub fn glyph(&mut self, face: Face, ch: char, px: i32, weight: Weight) -> Option<&Glyph> {
         let px = px.clamp(4, 400);
-        let key = ((ch as u64) << 24) | ((px as u64) << 4) | ((weight as u64) << 1) | (face as u64);
+        let key = ((ch as u64) << 24) | ((px as u64) << 6) | ((weight as u64) << 3) | (face as u64);
         if !self.cache.contains_key(&key) {
             let g = self.render(face, ch, px, weight)?;
             self.cache.insert(key, g);
@@ -79,25 +131,52 @@ impl Fonts {
         self.cache.get(&key)
     }
 
-    fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
-        let f = self.font(face)?;
-        let mut gid = f.glyph_id(ch as u32);
-        if gid == 0 {
-            // Sostituzioni comuni per caratteri non presenti.
-            gid = f.glyph_id(match ch {
-                '’' | '‘' => '\'' as u32,
-                '“' | '”' => '"' as u32,
-                _ => '?' as u32,
-            });
+    /// Carattere e glifo di `ch`. Frecce e simboli che il carattere non ha (tasti nei menu):
+    /// dal monospazio, se li ha; poi sostituzioni comuni.
+    fn pick(&self, face: Face, ch: char, weight: Weight) -> Option<(&Font, u16)> {
+        let f = match (face, weight) {
+            (Face::Ui, Weight::Bold) if self.semi.is_some() => self.semi.as_ref()?,
+            _ => self.font(face)?,
+        };
+        let c = ch as u32;
+        if f.glyph_id(c) != 0 {
+            return Some((f, f.glyph_id(c)));
         }
+        if let Some(m) = self.mono.as_ref().filter(|m| m.glyph_id(c) != 0) {
+            return Some((m, m.glyph_id(c)));
+        }
+        Some((f, f.glyph_id(match ch {
+            '’' | '‘' => '\'' as u32,
+            '“' | '”' => '"' as u32,
+            _ => '?' as u32,
+        })))
+    }
+
+    /// Il peso è quello vero del carattere (Inter 600): niente ingrossamento sintetico.
+    fn vero(&self, face: Face, weight: Weight) -> bool {
+        face == Face::Ui && weight == Weight::Bold && self.semi.is_some()
+    }
+
+    /// Scala, ingrossamento del grassetto e avanzo in 1/64 di pixel.
+    fn advance(f: &Font, gid: u16, px: i32, weight: Weight, vero: bool) -> (f32, f32, i32) {
         let sc = px as f32 / f.upem as f32;
-        let adv = f.advance(gid) as f32 * sc;
         let embolden = match weight {
+            _ if vero => 0.0,
             Weight::Regular => 0.0,
             Weight::Medium => px as f32 / 40.0,
             Weight::Bold => px as f32 / 22.0,
         };
-        let adv64 = ((adv + embolden) * 64.0) as i32;
+        (sc, embolden, ((f.advance(gid) as f32 * sc + embolden) * 64.0) as i32)
+    }
+
+    /// Avanzo di `ch` in 1/64 di pixel come `glyph`, senza disegnarlo.
+    pub fn adv64(&self, face: Face, ch: char, px: i32, weight: Weight) -> i32 {
+        self.pick(face, ch, weight).map_or(0, |(f, gid)| Self::advance(f, gid, px.clamp(4, 400), weight, self.vero(face, weight)).2)
+    }
+
+    fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
+        let (f, gid) = self.pick(face, ch, weight)?;
+        let (sc, embolden, adv64) = Self::advance(f, gid, px, weight, self.vero(face, weight));
         let Some(g) = f.glyph(gid) else {
             return Some(Glyph { mask: Mask::default(), adv64 });
         };
@@ -186,6 +265,9 @@ impl Fonts {
 
     /// Larghezza in pixel di `s` a `px`.
     pub fn width(&mut self, face: Face, px: i32, weight: Weight, s: &str) -> i32 {
+        if self.celle.is_some() {
+            return s.chars().count() as i32 * crate::celle::CW;
+        }
         let mut w = 0;
         for ch in s.chars() {
             if let Some(g) = self.glyph(face, ch, px, weight) {

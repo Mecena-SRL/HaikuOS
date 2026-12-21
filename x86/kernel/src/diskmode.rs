@@ -7,6 +7,7 @@ use crate::input::Input;
 use crate::{kfs, timer};
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
+use alloc::format;
 use alloc::vec::Vec;
 use haiku_disks::app::{Action, App, Bus, Disk, DiskInfo};
 use haiku_disks::gpt::Guid;
@@ -25,27 +26,40 @@ pub struct Disks {
 
 impl Disks {
     pub fn new(w: i32, h: i32) -> Box<Disks> {
-        let disks: Vec<Disk> = kfs::disks()
-            .iter()
-            .map(|e| {
-                let bus = match e.bus {
-                    kfs::Bus::Nvme => Bus::Nvme,
-                    kfs::Bus::Ahci => Bus::Sata,
-                    kfs::Bus::Ide => Bus::Ide,
-                };
-                let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
-                let d = Disk::new(DiskInfo { model: e.model.clone(), bus, boot: e.boot }, e.dev.clone(), protected);
-                if e.busy { d.busy() } else { d }
-            })
-            .collect();
+        let disks = disk_list();
         let seed = timer::now_us().to_le_bytes();
-        let app = App::new(disks, &seed);
-        let app = if kfs::ready() { app.with_pool(Box::new(kfs::Host)) } else { app };
+        let mut app = App::new(disks, &seed);
+        app.pool = kfs::pool_info().unwrap_or_default();
         Box::new(Disks { app, mx: w / 2, my: h / 2, left: false, w, h, dirty: true })
     }
 
     /// Instrada un evento. Ritorna `true` se l'app va chiusa (F7, o Esc senza finestre aperte).
     pub fn input(&mut self, ev: Input) -> bool {
+        let quit = self.input_inner(ev);
+        // Richieste per il pool vero: la schermata ha già controllato nome e protezione.
+        for r in core::mem::take(&mut self.app.pool_reqs) {
+            match r {
+                haiku_disks::pool::PoolReq::NewVolume { name, protection, passphrase } => {
+                    let (copies, parity) = protection.props();
+                    if !kfs::create_volume(&name, copies, parity, passphrase.as_deref()) {
+                        self.app.pool.vols.retain(|v| v.name != name);
+                        self.app.status = Some((format!("Non riesco a creare il volume «{name}»"), true));
+                    }
+                }
+                haiku_disks::pool::PoolReq::Unlock { name, passphrase } => {
+                    if !kfs::unlock_volume(&name, &passphrase) {
+                        if let Some(v) = self.app.pool.vols.iter_mut().find(|v| v.name == name) {
+                            v.locked = true;
+                        }
+                        self.app.status = Some(("Passphrase errata: il volume resta bloccato".into(), true));
+                    }
+                }
+            }
+        }
+        quit
+    }
+
+    fn input_inner(&mut self, ev: Input) -> bool {
         self.dirty = true;
         let dialog = self.app.dialog != haiku_disks::app::Dialog::None;
         match ev {
@@ -65,8 +79,8 @@ impl Disks {
                     Some(Key::Left) if dialog => self.app.handle(Action::Size(-1)),
                     Some(Key::Right) if dialog => self.app.handle(Action::Size(1)),
                     Some(Key::Select) => {
-                        let n = self.app.views().max(1);
-                        self.app.handle(Action::SelectDisk((self.app.view_index() + 1) % n));
+                        let n = self.app.disks.len().max(1);
+                        self.app.handle(Action::SelectDisk((self.app.disk + 1) % n));
                     }
                     _ => {}
                 }
@@ -98,4 +112,21 @@ impl Disks {
         f.flush();
         self.dirty = false;
     }
+}
+
+/// Dischi del sistema per le app (Dischi, Installa HaikuOS), con le partizioni del pool protette.
+pub fn disk_list() -> Vec<Disk> {
+    kfs::disks()
+        .iter()
+        .map(|e| {
+            let bus = match e.bus {
+                kfs::Bus::Nvme => Bus::Nvme,
+                kfs::Bus::Ahci => Bus::Sata,
+                kfs::Bus::Ide => Bus::Ide,
+            };
+            let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
+            let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
+            if e.busy { d.busy() } else { d }
+        })
+        .collect()
 }

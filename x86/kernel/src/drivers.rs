@@ -8,12 +8,14 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, blkdev, fb, input, mem, nvme, pci, timer};
+use crate::{ahci, ata, blkdev, fb, input, mem, nvgpu, nvme, pci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 7] = [
+pub const MANIFESTS: [Manifest; 9] = [
+    vgpu::MANIFEST,
+    nvgpu::MANIFEST,
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
     Manifest { name: "storage-nvme", kind: Kind::Storage, archs: X86, required: false, bytes: 16384, queue_depth: 32, deps: &[Kind::Memory] },
@@ -70,6 +72,10 @@ fn activate(name: &str, b: &mut Boot) -> bool {
             }
             b.fb.is_some()
         }
+        // Si attiva prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
+        "gpu-virtio" => vgpu::init(),
+        // Prova in lettura, poi (solo Pascal) motore di copia per il flush; lo schermo resta GOP/VBE.
+        "gpu-nvidia" => nvgpu::init(),
         "storage-ata" => {
             let mut mbr = [0u8; 512];
             b.disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
@@ -145,6 +151,86 @@ pub fn boot() -> Boot {
             puts(": fermo, il sistema continua senza\n");
         }
     }
+    // virtio-gpu, se partito, prende lo schermo (stessa misura di VBE, o la sua se VBE manca).
+    let vi = MANIFESTS.iter().position(|m| m.name == vgpu::MANIFEST.name).unwrap_or(0);
+    if b.status[vi] == Status::Ready {
+        b.fb = vgpu::bind(b.fb.take());
+        if !vgpu::active() {
+            b.status[vi] = Status::Stopped;
+            ready -= 1;
+        } else {
+            puts("[ok] gpu-virtio: schermo dietro il canale mk\n");
+        }
+    } else {
+        puts("[mk] gpu-virtio non attivo: schermo VBE\n");
+    }
+    // Tastiere e mouse USB: dopo la memoria, prima della rete USB (un controller ha un solo padrone).
+    let n = crate::usbhid::init();
+    if n > 0 {
+        puts("[ok] USB HID: ");
+        put_dec(n as u32);
+        puts(" tra tastiere e mouse\n");
+    }
+    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
+    crate::ar9271::init();
+    crate::btusb::init();
+    // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
+    crate::bce::init();
+    // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
+    let up = crate::nic::init();
+    if up > 0 && cfg!(feature = "hotspot") {
+        crate::hotspot::start();
+    }
+    if up > 0 && cfg!(feature = "uplink-test") {
+        crate::nic::uplink_test();
+    }
+    if up > 0 && cfg!(feature = "vpn-test") {
+        crate::vpn::test();
+    }
+    if up > 0 && cfg!(feature = "relay-test") {
+        crate::trama_net::serve_test();
+    }
+    if up > 0 && cfg!(feature = "trama-test") {
+        crate::trama_net::test();
+    }
+    if up > 0 && cfg!(feature = "ipv6-test") {
+        crate::netio::ipv6_test();
+    }
+    if up > 0 && cfg!(feature = "net-test") {
+        if cfg!(feature = "dns-test") {
+            // Server DNS di prova sull'host (10.0.2.2): il DNS di QEMU qui non esce in rete.
+            crate::nic::with_default(|i| i.link.set_dns(&[[10, 0, 2, 2]]));
+            if cfg!(feature = "web-test") {
+                // Il Browser della scrivania prova siti veri: nomi dal DNS di prova, byte dal ponte (web-bridge.py).
+                crate::nic::start_background();
+                return b;
+            }
+            if cfg!(feature = "dns-bench") {
+                crate::netio::dns_bench();
+                crate::nic::start_background();
+                return b;
+            }
+            if let Some((ip, path)) = crate::netio::resolve_info("aggiornamenti.haiku.test") {
+                crate::console::puts("[ok] dns: aggiornamenti.haiku.test -> ");
+                crate::nic::put_ip(ip);
+                crate::console::puts(match path {
+                    crate::netio::DnsPath::Tls => " (cifrato, tls)\n",
+                    crate::netio::DnsPath::Https => " (cifrato, https)\n",
+                    crate::netio::DnsPath::Plain => " (in chiaro)\n",
+                    crate::netio::DnsPath::Known => "\n",
+                });
+            }
+            if cfg!(feature = "tls-test") {
+                crate::netio::update_test("https://aggiornamenti.haiku.test:8443");
+                crate::netio::tls_reject_test("https://aggiornamenti.haiku.test:8444/manifest.txt");
+            } else {
+                crate::netio::update_test("http://aggiornamenti.haiku.test:8080");
+            }
+        } else {
+            crate::netio::update_test("http://10.0.2.2:8080");
+        }
+    }
+    crate::nic::start_background();
     puts("[ok] microkernel: ");
     put_dec(ready);
     puts(" attivi su ");

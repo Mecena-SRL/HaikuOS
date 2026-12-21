@@ -1,0 +1,180 @@
+//! MPEG-TS (anche M2TS a 192 byte), solo lettura: PAT, PMT, PES con PTS/DTS a 90 kHz.
+//! H.264/H.265 passano da Annex B a lunghezze di 4 byte con avcC/hvcC costruiti dai
+//! parametri in banda; l'AAC perde l'ADTS (un pacchetto per frame, AudioSpecificConfig
+//! ricavata). MP2/MP3, AC-3 e MPEG-2 video restano un pacchetto per PES.
+//! Non gestiti: sezioni PSI su più pacchetti, Opus/LATM/sottotitoli, CRC delle sezioni.
+use super::*;
+use alloc::vec;
+
+/// Misura dei pacchetti (188 o 192) e posizione del primo byte di sincronia.
+pub(crate) fn sync(b: &[u8]) -> Option<(usize, usize)> {
+    [(188, 0), (192, 4)].into_iter().find(|&(n, o)| (0..3).all(|k| b.get(o + k * n).is_none_or(|&x| x == 0x47)) && b.get(o + n) == Some(&0x47))
+}
+
+#[derive(Default)]
+struct Es {
+    t: Track,
+    buf: Vec<u8>,
+    pts: Option<i64>,
+    dts: Option<i64>,
+    rai: bool,
+    last: Option<i64>,
+    /// Parametri H.264/H.265 visti (VPS, SPS, PPS).
+    ps: [Vec<u8>; 3],
+}
+
+pub(crate) fn demux(b: &[u8]) -> Result<(Vec<Track>, Vec<Packet>, Meta)> {
+    let (n, o) = sync(b).ok_or(Error::Format)?;
+    let (mut pmts, mut es, mut out) = (Vec::new(), Vec::<Es>::new(), Vec::new());
+    for p in b[o..].chunks_exact(n).map(|c| &c[..188]) {
+        if p[0] != 0x47 {
+            continue;
+        }
+        let pid = (be(p, 1, 2) & 0x1FFF) as u16;
+        let pusi = p[1] & 0x40 != 0;
+        let afc = p[3] >> 4 & 3;
+        let mut at = 4;
+        let mut rai = false;
+        if afc & 2 != 0 {
+            rai = p[4] > 0 && p[5] & 0x40 != 0;
+            at += 1 + p[4] as usize;
+        }
+        if afc & 1 == 0 || at >= 188 {
+            continue;
+        }
+        let pay = &p[at..];
+        if pid == 0 && pusi {
+            let s = section(pay);
+            for e in s.chunks_exact(4) {
+                if be(e, 0, 2) != 0 {
+                    let pm = (be(e, 2, 2) & 0x1FFF) as u16;
+                    if !pmts.contains(&pm) {
+                        pmts.push(pm);
+                    }
+                }
+            }
+        } else if pmts.contains(&pid) && pusi {
+            pmt(section(pay), &mut es);
+        } else if let Some(e) = es.iter_mut().find(|e| e.t.id == pid as u32) {
+            if pusi {
+                flush(e, &mut out);
+                // intestazione PES
+                if pay.len() >= 9 && pay[..3] == [0, 0, 1] {
+                    let f = pay[7];
+                    let ts = |k: usize| ((be(pay, k, 1) as i64 >> 1) & 7) << 30 | (be(pay, k + 1, 2) as i64 >> 1) << 15 | be(pay, k + 3, 2) as i64 >> 1;
+                    e.pts = (f & 0x80 != 0).then(|| ts(9));
+                    e.dts = if f & 0x40 != 0 { Some(ts(14)) } else { e.pts };
+                    e.rai = rai;
+                    e.buf.extend(pay.get(9 + pay[8] as usize..).unwrap_or(&[]));
+                }
+            } else if e.pts.is_some() || !e.buf.is_empty() {
+                e.buf.extend(pay);
+                e.rai |= rai;
+            }
+        }
+    }
+    for e in &mut es {
+        flush(e, &mut out);
+    }
+    let tracks = es.into_iter().map(|e| e.t).filter(|t| t.codec != Codec::Unknown).collect::<Vec<_>>();
+    out.retain(|p| tracks.iter().any(|t| t.id == p.track));
+    Ok((tracks, out, Meta::default()))
+}
+
+/// Corpo di una sezione PSI dopo l'intestazione lunga (8 byte), senza CRC.
+fn section(pay: &[u8]) -> &[u8] {
+    let s = pay.get(1 + pay[0] as usize..).unwrap_or(&[]);
+    let len = (be(s, 1, 2) & 0xFFF) as usize;
+    s.get(8..(3 + len).saturating_sub(4).min(s.len())).unwrap_or(&[])
+}
+
+/// PMT: un flusso elementare per voce, con il codec dal tipo e dai descrittori.
+fn pmt(s: &[u8], es: &mut Vec<Es>) {
+    // PCR_PID, poi i descrittori del programma
+    let mut p = 4 + (be(s, 2, 2) & 0xFFF) as usize;
+    while p + 5 <= s.len() {
+        let (st, pid, il) = (s[p], (be(s, p + 1, 2) & 0x1FFF) as u32, (be(s, p + 3, 2) & 0xFFF) as usize);
+        let d = s.get(p + 5..(p + 5 + il).min(s.len())).unwrap_or(&[]);
+        p += 5 + il;
+        if es.iter().any(|e| e.t.id == pid) {
+            continue;
+        }
+        let (mut reg, mut lang, mut q) = ([0; 4], String::new(), 0);
+        while q + 2 <= d.len() {
+            let body = d.get(q + 2..(q + 2 + d[q + 1] as usize).min(d.len())).unwrap_or(&[]);
+            match d[q] {
+                0x05 => reg = tag4(body, 0),
+                0x0A => lang = text(body.get(..3).unwrap_or(&[])),
+                0x6A => reg = *b"AC-3",
+                _ => {}
+            }
+            q += 2 + d[q + 1] as usize;
+        }
+        use Codec::*;
+        let codec = match (st, &reg) {
+            (0x1B, _) => H264,
+            (0x24, _) => H265,
+            (0x01 | 0x02, _) => Mpeg2,
+            (0x0F, _) => Aac,
+            (0x03 | 0x04, _) => Mp3,
+            (0x81, _) | (0x06, b"AC-3") => Ac3,
+            (0x06, b"HEVC") => H265,
+            _ => Unknown,
+        };
+        let video = matches!(codec, H264 | H265 | Mpeg2);
+        es.push(Es { t: Track { id: pid, codec, video, timescale: 90000, lang, ..Default::default() }, ..Default::default() });
+    }
+}
+
+/// PES completo → pacchetti.
+fn flush(e: &mut Es, out: &mut Vec<Packet>) {
+    let d = core::mem::take(&mut e.buf);
+    let Some(pts) = e.pts.take() else { return };
+    if d.is_empty() {
+        return;
+    }
+    // 33 bit che si riavvolgono: il valore più vicino al precedente
+    let wrap = |v: i64, last: i64| v + ((last - v + (1 << 32)) >> 33 << 33);
+    let pts = wrap(pts, e.last.unwrap_or(pts));
+    let dts = wrap(e.dts.unwrap_or(pts), pts);
+    e.last = Some(dts);
+    let id = e.t.id;
+    let t = &mut e.t;
+    match t.codec {
+        Codec::Aac => {
+            let mut p = 0;
+            let mut k = 0;
+            while p + 7 <= d.len() && d[p] == 0xFF && d[p + 1] & 0xF0 == 0xF0 {
+                let len = (be(&d, p + 3, 3) as usize >> 5) & 0x1FFF;
+                let hl = if d[p + 1] & 1 == 0 { 9 } else { 7 };
+                if len < hl || p + len > d.len() {
+                    break;
+                }
+                if t.codec_private.is_empty() {
+                    let (obj, sfi, ch) = ((d[p + 2] >> 6) + 1, d[p + 2] >> 2 & 15, (d[p + 2] & 1) << 2 | d[p + 3] >> 6);
+                    const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+                    t.rate = *RATES.get(sfi as usize).unwrap_or(&0);
+                    t.channels = ch as u16;
+                    t.codec_private = vec![obj << 3 | sfi >> 1, (sfi & 1) << 7 | ch << 3];
+                }
+                let at = pts + (k * 1024 * 90000) / t.rate.max(1) as i64;
+                out.push(Packet { track: id, pts: at, dts: at, key: true, data: d[p + hl..p + len].to_vec() });
+                (p, k) = (p + len, k + 1);
+            }
+        }
+        Codec::H264 | Codec::H265 => {
+            let (data, key) = nal::from_annexb(t, &mut e.ps, &d);
+            out.push(Packet { track: id, pts, dts, key: key || e.rai, data });
+        }
+        c => {
+            if c == Codec::Mp3 && t.rate == 0 && d.len() > 3 && d[0] == 0xFF {
+                let v = d[1] >> 3 & 3;
+                t.codec = if d[1] >> 1 & 3 == 2 { Codec::Mp2 } else { Codec::Mp3 };
+                t.rate = [44100, 48000, 32000, 0][(d[2] >> 2 & 3) as usize] >> [2, 0, 1, 0][v as usize];
+                t.channels = if d[3] >> 6 == 3 { 1 } else { 2 };
+            }
+            let key = !t.video || e.rai || nal::split(&d).iter().any(|n| n[0] == 0xB3);
+            out.push(Packet { track: id, pts, dts, key, data: d });
+        }
+    }
+}

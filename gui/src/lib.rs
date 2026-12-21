@@ -8,6 +8,7 @@ pub mod display;
 pub mod gfx;
 pub mod apps;
 pub mod compose;
+pub mod damage;
 pub mod appmenu;
 pub mod console;
 pub mod files;
@@ -39,7 +40,7 @@ pub use shell::{Event, Icon, Shell};
 /// Solo test: accesso al font di sistema incorporato.
 #[doc(hidden)]
 pub mod fonts_test {
-    pub fn ui_font() -> Option<crate::ttf::Font> {
+    pub fn ui_font() -> Option<crate::ttf::Font<'static>> {
         crate::fonts::ui()
     }
 }

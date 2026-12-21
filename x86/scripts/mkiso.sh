@@ -1,17 +1,105 @@
 #!/usr/bin/env bash
 # Crea x86/build/haikuos.iso avviabile da VM (BIOS/UEFI via GRUB, Multiboot2).
-# Contenuto: loader Multiboot2 (x86/boot/loader.asm), kernel come modulo, grub.cfg.
-# Requisiti: nasm, binutils (ld), grub-mkrescue (grub-pc-bin, xorriso, mtools).
+# Contenuto: loader Multiboot2 (x86/boot/loader.asm), kernel x86-64 e i686 come moduli, grub.cfg
+# (con KERNEL_FEATURES=nv-ce anche il firmware NVIDIA come secondo modulo).
+# Requisiti: nasm, binutils (ld), grub-mkrescue (grub-pc-bin, xorriso, mtools), openssl, sbsigntool.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+# Senza grub-efi-amd64-bin la ISO parte solo da BIOS: UEFI (UTM, OVMF) non la vede.
+[ -d /usr/lib/grub/x86_64-efi ] || { echo "manca grub-efi-amd64-bin (UEFI)"; exit 1; }
+# Con grub-efi-ia32-bin grub-mkrescue aggiunge BOOTIA32.EFI: UEFI a 32 bit su CPU a 64 bit
+# (Mac Intel 2006-2008, tablet Bay Trail). Da verificare su hardware vero.
+[ -d /usr/lib/grub/i386-efi ] || echo "avviso: senza grub-efi-ia32-bin niente avvio da UEFI a 32 bit"
 bash scripts/build.sh                       # kernel -> build/kernel.bin
+bash scripts/build32.sh                     # kernel i686 -> build/kernel32.bin
 nasm -f elf32 boot/loader.asm -o build/loader.o
-ld -m elf_i386 -Ttext 0x200000 -e _start -o build/loader.elf build/loader.o
+ld -m elf_i386 -Ttext 0x1800000 -e _start -o build/loader.elf build/loader.o
 rm -rf build/iso build/haikuos.iso
 mkdir -p build/iso/boot/grub
-cp build/loader.elf build/kernel.bin build/iso/boot/
+cp build/loader.elf build/kernel.bin build/kernel32.bin build/iso/boot/
 cp scripts/grub.cfg build/iso/boot/grub/
-grub-mkrescue -o build/haikuos.iso build/iso
+# Tema del menu di avvio: immagini (mkbg.py) e caratteri DejaVu (fonts-dejavu-core), firmati sotto.
+F=/usr/share/fonts/truetype/dejavu
+rm -rf build/theme
+python3 scripts/mkbg.py build/theme && cp scripts/theme/theme.txt build/theme/
+grub-mkfont -s 18 -r 0x20-0x7e,0xa0-0xff -o build/theme/sans18.pf2 $F/DejaVuSans.ttf
+grub-mkfont -s 44 -r 0x20-0x7e -o build/theme/bold44.pf2 $F/DejaVuSans-Bold.ttf
+cp -r build/theme build/iso/boot/grub/
+# Avvio verificato: GRUB porta la chiave pubblica nel suo nucleo e rifiuta ogni file senza firma
+# valida (grub.cfg, loader, kernel, moduli). Moduli e font solo dentro il nucleo: sul disco non
+# c'è nulla da caricare senza firma. Chiave vera: GNUPGHOME + HAIKU_BOOT_KEY; altrimenti una di prova.
+# Con HAIKU_BOOT_SEED (la frase del secret HAIKU_UPDATE_SEED, in CI) la chiave si ricava dalla frase
+# (scripts/bootkey.py): è sempre la stessa, così i `.sig` degli aggiornamenti tornano con il GRUB già installato.
+if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
+    python3 scripts/bootkey.py pub - > build/boot.pub
+    signall() { find "$@" -type f ! -name '*.sig' -print0 | xargs -0 python3 scripts/bootkey.py sign -; }
+else
+if [ -z "${HAIKU_BOOT_KEY:-}" ]; then
+    export GNUPGHOME="$ROOT/build/gnupg" HAIKU_BOOT_KEY="HaikuOS boot test"
+    [ -d "$GNUPGHOME" ] || { mkdir -m700 -p "$GNUPGHOME"
+        gpg -q --batch --passphrase '' --quick-gen-key "$HAIKU_BOOT_KEY" rsa3072 sign never; }
+    echo "avviso: chiave di avvio di prova (build/gnupg)"
+fi
+gpg -q --batch --yes --export "$HAIKU_BOOT_KEY" > build/boot.pub
+signall() { find "$@" -type f ! -name '*.sig' -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;; }
+fi
+# Secure Boot: firma GRUB (EFI/BOOT/*.EFI dentro /efi.img, modificato sul posto nella ISO) con la
+# chiave del progetto. Chiave vera: HAIKU_SB_KEY + HAIKU_SB_CERT; altrimenti una di prova.
+# build/sb/db.cer è il certificato da registrare nel firmware (docs/secure-boot.md).
+if [ -z "${HAIKU_SB_KEY:-}" ]; then
+    HAIKU_SB_KEY=build/sb/db.key HAIKU_SB_CERT=build/sb/db.crt
+    [ -f "$HAIKU_SB_KEY" ] || { mkdir -p build/sb; openssl req -new -x509 -newkey rsa:2048 -nodes \
+        -subj "/CN=HaikuOS Secure Boot test/" -days 3650 -keyout "$HAIKU_SB_KEY" -out "$HAIKU_SB_CERT" 2>/dev/null; }
+    echo "avviso: chiave Secure Boot di prova (build/sb)"
+fi
+mkdir -p build/sb && openssl x509 -in "$HAIKU_SB_CERT" -outform der -out build/sb/db.cer
+# Archivio d'installazione (modulo GRUB "inst"): l'app «Installa HaikuOS» lo scrive nel disco
+# scelto; install-disk.sh copia la stessa cartella build/esp. Anche il disco installato è
+# verificato: GRUB con la chiave GPG nel nucleo e firmato Secure Boot, ogni file con il suo .sig
+# (come slot.tar degli aggiornamenti, docs/aggiornamenti.md §4).
+rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/boot/grub
+grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -o build/esp/EFI/BOOT/BOOTX64.EFI \
+    part_gpt fat normal search test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font chain reboot halt serial \
+    pgp gcry_rsa gcry_sha256 gcry_sha512
+sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
+cp build/loader.elf build/kernel.bin build/kernel32.bin build/esp/boot/
+cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
+signall build/esp/boot
+# Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
+# EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
+mkdir -p build/bios build/esp/BIOS
+printf '%s\n' 'search --no-floppy --label HAIKUOS --set=root' 'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/bios/early.cfg
+grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k build/boot.pub -p /boot/grub -o build/bios/core.img \
+    biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
+    chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
+python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
+    -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
+# Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
+# quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
+# (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.
+FEATURES="${KERNEL_FEATURES:-}"
+FW_DIRS=(ath9k_htc)
+if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
+    FW_DIRS+=(nvidia)
+    cp ../firmware/nvidia/LICENCE.nvidia build/iso/boot/
+fi
+tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
+    -cf build/iso/boot/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
+signall build/iso
+# Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
+grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
+    --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp font gfxmenu png chain reboot halt gcry_rsa gcry_sha256 gcry_sha512" \
+    -o build/haikuos.iso build/iso
 rm -rf build/iso
+efi="build/haikuos.iso@@$(( $(xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null \
+    | awk '/boot img :.*UEFI/{print $NF}') * 2048 ))"
+for f in $(mdir -b -i "$efi" ::/EFI/BOOT/); do
+    mcopy -n -i "$efi" "$f" build/sb/boot.efi
+    sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/sb/boot.efi build/sb/boot.efi >/dev/null
+    mcopy -o -i "$efi" build/sb/boot.efi "$f"
+done
+xorriso -indev build/haikuos.iso -report_el_torito plain 2>/dev/null | grep -q "UEFI" \
+    || { echo "ISO senza avvio UEFI"; exit 1; }
 echo "x86/build/haikuos.iso pronto"

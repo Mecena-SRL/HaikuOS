@@ -1,0 +1,8 @@
+[package]
+name = "haiku-aml"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Interprete AML (ACPI) piccolo e sans-io: batteria, EC, _STA"
+
+[dependencies]

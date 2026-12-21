@@ -5,11 +5,28 @@ name = "haiku-arm64"
 version = "0.1.0"
 edition = "2021"
 
+[dependencies]
+haiku-profile = { path = "../profile" }
+haiku-mk = { path = "../mk" }
+haiku-elfload = { path = "../elfload" }
+haiku-caps = { path = "../caps" }
+haiku-sched = { path = "../sched" }
+haiku-memcore = { path = "../memcore" }
+haiku-desk = { path = "../desk", optional = true, default-features = false }
+
 [features]
+# La scrivania di HaikuOS al posto della prova del tocco (heap grande: servono 256 MB di RAM). Si comanda col tablet.
+desk = ["dep:haiku-desk"]
 # Prova in QEMU: provoca un abort dati dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
+# Prova in QEMU: tempi di alimentazione brevi (schermo spento dopo 1 s, sospensione dopo 3 s).
+prova-alim = []
+# Profilo tablet: schermo 1280x800 e tempi di alimentazione del tablet (da verificare).
+tablet = []
 
 [profile.release]
 panic = "abort"
 opt-level = "s"
+lto = true
+codegen-units = 1
 debug = false

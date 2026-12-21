@@ -9,7 +9,29 @@ edition = "2021"
 haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
+haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
+haiku-cushion = { path = "../../cushion" }
+haiku-elfload = { path = "../../elfload" }
+haiku-caps = { path = "../../caps" }
+haiku-sched = { path = "../../sched" }
+haiku-virtio = { path = "../../virtio" }
+haiku-net = { path = "../../net" }
+haiku-router = { path = "../../router" }
+haiku-wg = { path = "../../wg" }
+# TLS 1.2/1.3 nel kernel: rustls con crittografia RustCrypto (tutto Rust, niente C né SSE),
+# radici Mozilla per verificare i certificati. getrandom prende casualità da rng.rs.
+rustls = { version = "0.23", default-features = false }
+rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "tls12"] }
+webpki-roots = "1"
+getrandom = { version = "0.2", default-features = false, features = ["custom"] }
+blake2 = { version = "0.10", default-features = false }
+haiku-updfetch = { path = "../../updfetch" }
+web = { path = "../../web" }
+haiku-messaggi = { path = "../../apps/messaggicore" }
+haiku-trama = { path = "../../trama" }
+haiku-fusion = { path = "../../fusion" }
+haiku-gpu = { path = "../../hgpu" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }
@@ -18,12 +40,61 @@ haiku-engine = { path = "../../engine" }
 haiku-ps2 = { path = "../../ps2" }
 haiku-desk = { path = "../../desk" }
 kintsugi = { path = "../../kintsugi" }
+haiku-server = { path = "../../server" }
+haiku-accounts = { path = "../../accounts" }
+haiku-servertls = { path = "../../servertls" }
+haiku-sshd = { path = "../../sshd" }
+haiku-hnet = { path = "../../haikunet" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
+haiku-wifi = { path = "../../wifi" }
+haiku-nvgr = { path = "../../nvgr" }
+haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
+haiku-aml = { path = "../../aml" }
+haiku-uvc = { path = "../../uvc" }
+prisma = { path = "../../prisma" }
 
 [features]
+# Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
+nas-test = []
+# Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.
+virgl-resize-test = []
+# GTX 1060 (Pascal): motore di copia senza firmware e flush dello schermo (immagine di prova).
+nv-ce = []
+# IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
+iommu = []
+# Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
+prova-wx = []
+# Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
+prova-spegni = []
+# Prova di sospensione S3: dorme, lo script la sveglia (system_wakeup), poi si spegne da sola.
+prova-s3 = []
+# Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
+net-test = []
+# Prova degli aggiornamenti: dopo la conferma scarica e scrive lo slot libero da HAIKU_UPDATE_BASE.
+update-test = []
+# Hotspot: condivide la prima scheda con indirizzo sulla prima senza (rete 192.168.77.0/24).
+hotspot = []
+# Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
+# Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
+vpn-test = []
+# Prova in QEMU: Trama, primo incontro e tunnel diretto nella finestra verso il peer sull'host (10.0.2.2:4650).
+trama-test = []
+relay-test = []
+# Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
+uplink-test = []
+# Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
+dns-test = ["net-test"]
+# Prova in QEMU: indirizzo SLAAC (fec0::/64 di QEMU), pagina dall'host per IPv6 e per IPv4, preferenza e ripiego (scripts/test-ipv6.sh).
+ipv6-test = []
+# Prova in QEMU: https verso openssl s_server sull'host, con una CA di prova in più.
+tls-test = ["dns-test"]
+# Prova in QEMU: il Browser carica siti veri attraverso web-bridge.py (DNS di prova + ponte TCP sull'host).
+web-test = ["tls-test"]
+# Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
+dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 

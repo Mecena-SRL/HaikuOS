@@ -13,6 +13,7 @@ fn page(html: &str) -> Page {
 fn text_pos(p: &Page, word: &str) -> (f32, f32) {
     p.items
         .iter()
+        .chain(p.pins.iter().flat_map(|p| &p.items))
         .find_map(|i| match i {
             Item::Text { text, x, y, .. } if text == word => Some((*x, *y)),
             _ => None,
@@ -23,6 +24,7 @@ fn text_pos(p: &Page, word: &str) -> (f32, f32) {
 fn rect_of(p: &Page, c: Color) -> Rect {
     p.items
         .iter()
+        .chain(p.pins.iter().flat_map(|p| &p.items))
         .find_map(|i| match i {
             Item::Rect { rect, color } if *color == c => Some(*rect),
             _ => None,
@@ -125,4 +127,102 @@ fn anchors_for_ids_and_named_links() {
     assert_eq!(p.anchor_y(""), Some(0.0));
     assert_eq!(p.anchor_y("top"), Some(0.0));
     assert_eq!(p.anchor_y("nessuno"), None);
+}
+
+#[test]
+fn modern_backgrounds_shadows_opacity_transform() {
+    use web::layout::Paint;
+    let p = page(
+        "<div style='width:100px;height:40px;background:#f00;border-radius:8px;border:2px solid #00f;box-shadow:0 4px 10px rgba(0,0,0,.5)'></div>\
+         <div style='height:20px;background:linear-gradient(to right,#f00,#00f)'></div>\
+         <div style='height:20px;background:url(a.png) center/cover no-repeat'></div>\
+         <div style='height:20px;background:#0f0;opacity:.5;transform:translate(10px,50%)'></div>",
+    );
+    let shadow = p.items.iter().find_map(|i| match i { Item::Shadow { rect, blur, .. } => Some((*rect, *blur)), _ => None }).expect("ombra");
+    assert_eq!((shadow.0.y, shadow.0.w, shadow.1), (8.0 + 4.0, 104.0, 10.0));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { radius, paint: Paint::Color(c), .. } if *radius == 8.0 && *c == RED)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Ring { width, color, .. } if *width == 2.0 && *color == BLUE)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Gradient(g), .. } if g.angle == 90.0 && g.stops.len() == 2)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Image { src, size: 1, pos: (0.5, 0.5), repeat: false, .. }, .. } if src == "a.png")));
+    let g = p.items.iter().find_map(|i| match i { Item::Rect { rect, color } if color.g == 255 && color.r == 0 => Some((*rect, color.a)), _ => None }).unwrap();
+    assert_eq!((g.0.x, g.1), (18.0, 128));
+    assert_eq!(g.0.y, 8.0 + 44.0 + 20.0 + 20.0 + 10.0);
+}
+
+#[test]
+fn img_prefers_lazy_and_srcset() {
+    let d = web::html::parse("<img id=a src='data:x' data-src='big.jpg'><img id=b src=s.jpg srcset='s.jpg 320w, m.jpg 640w, l.jpg 1280w'><img id=c src=c.jpg>");
+    let src: Vec<&str> = d.find_all("img").into_iter().filter_map(|n| web::img_src(d.element(n)?)).collect();
+    assert_eq!(src, ["big.jpg", "m.jpg", "c.jpg"]);
+}
+
+#[test]
+fn keyframe_animation_opacity_and_translate() {
+    let p = page(
+        "<style>@keyframes su { from { opacity: 0; transform: translateY(20px) } to { opacity: 1; transform: none } }\
+         .a { height: 10px; background: #f00; animation: su 1s linear 2 alternate }</style><div class=a></div>",
+    );
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).expect("animazione");
+    assert_eq!((a.dur, a.iter, a.alternate, a.ease, a.frames.len()), (1000.0, 2.0, true, false, 2));
+    assert_eq!(a.at(0.0), Some((0.0, 0.0, 20.0)));
+    assert_eq!(a.at(500.0), Some((0.5, 0.0, 10.0)));
+    assert_eq!(a.at(1250.0), Some((0.75, 0.0, 5.0)));
+    assert_eq!(a.at(2000.0), None);
+    assert_eq!(p.anim_end(), Some(2000.0));
+}
+
+#[test]
+fn closed_dialog_and_details_are_hidden() {
+    let p = page("<dialog><p>chiuso</p></dialog><dialog open><p>aperto</p></dialog><details><summary>titolo</summary><p>dentro</p></details>");
+    let words: Vec<&str> = p.items.iter().filter_map(|i| match i { Item::Text { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert_eq!(words, ["aperto", "titolo"]);
+}
+
+#[test]
+fn float_fits_block_child_with_padding_and_background() {
+    let p = page("<div style='float:left'><a style='display:block;padding:10px;background:#00f'>About Packagist.org</a></div><div style='float:left'>Dopo</div>");
+    assert_eq!(text_pos(&p, "Packagist.org").1, text_pos(&p, "About").1);
+    // 19 caratteri da 8 px + 20 di padding: il secondo float parte subito dopo.
+    assert_eq!(text_pos(&p, "Dopo").0, 8.0 + 152.0 + 20.0);
+    assert_eq!(rect_of(&p, BLUE).w, 172.0);
+}
+
+#[test]
+fn absolute_children_of_flex_and_grid_leave_the_flow() {
+    for d in ["flex", "grid"] {
+        let p = page(&format!("<div style='display:{d}'><span>A</span><div style='position:absolute;height:500px;width:10px;background:#f00'></div></div><p>dopo</p>"));
+        assert!((text_pos(&p, "dopo").1 - 44.8).abs() < 0.01, "{d}");
+        assert_eq!(rect_of(&p, RED).h, 500.0);
+    }
+}
+
+#[test]
+fn animation_fill_mode_holds_frames() {
+    let p = page("<style>@keyframes in { from { opacity: 0 } to { opacity: 1 } } div { height: 5px; background: #f00; opacity: 0; animation: in 1s 1s linear both }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!((a.at(0.0), a.at(1500.0), a.at(5000.0), a.base.0), (Some((0.0, 0.0, 0.0)), Some((0.5, 0.0, 0.0)), Some((1.0, 0.0, 0.0)), 0.0));
+    // Il colore resta intero: è il disegno ad applicare l'opacità.
+    assert!(p.items.iter().any(|i| matches!(i, Item::Rect { color, .. } if color.r == 255 && color.a == 255)));
+}
+
+#[test]
+fn absolute_background_paints_under_later_positioned_sibling() {
+    let p = page("<div style='position:relative'><div style='position:absolute;inset:0;background:#f00'></div><p style='position:relative'>sopra</p></div>");
+    let red = p.items.iter().position(|i| matches!(i, Item::Rect { color, .. } if *color == RED)).unwrap();
+    let txt = p.items.iter().position(|i| matches!(i, Item::Text { text, .. } if text == "sopra")).unwrap();
+    assert!(red < txt);
+}
+
+#[test]
+fn background_clip_text_colors_the_text() {
+    let p = page("<h1 style='background:linear-gradient(90deg,#f00,#00f,#0f0);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>Titolo</h1>");
+    assert!(p.items.iter().all(|i| !matches!(i, Item::Fill { .. })));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Text { color, .. } if *color == BLUE)));
+}
+
+#[test]
+fn keyframes_without_to_end_on_the_element_style() {
+    let p = page("<style>@keyframes in { from { opacity: 0 } } div { height: 5px; background: #f00; opacity: .8; animation: in 1s linear }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0.0, 0.0), (1.0, 0.8)]);
 }

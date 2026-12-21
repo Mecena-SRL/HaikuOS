@@ -1,5 +1,0 @@
-[package]
-name = "haiku-memiso"
-version = "0.1.0"
-edition = "2021"
-description = "Isolamento di memoria per programmi (i686, paginazione a 2 livelli): mappe utente per pagine, senza kernel"

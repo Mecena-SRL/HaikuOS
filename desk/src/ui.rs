@@ -1,7 +1,7 @@
 //! Controlli comuni, secondo le scelte del configuratore: pulsante primario solo testo in
 //! accento (q053), secondario grigio con bordo (q054), campo di ricerca con lente (q058),
 //! switch a capsula (q062), slider a pollice tondo (q063), riga selezionata in accento (q068),
-//! barra laterale tinta con icone (q074), scrollbar overlay sottile (q071).
+//! barra laterale e ispettore a isole (21/12/2026), scrollbar overlay sottile (q071).
 use crate::geom::*;
 use crate::icons::{draw_sym, Icons, Sym};
 use crate::input::{Key, Mods};
@@ -12,18 +12,18 @@ use alloc::string::String;
 
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
     if primary {
-        p.rrect(r, 6, th.accent);
+        p.rrect(r, r.h / 2, th.accent);
         p.text_center(r, th.fs, label, rgb(0xFFFFFF), Weight::Medium);
     } else {
-        p.rrect(r, 6, th.control);
-        p.stroke(r, 6, 1, th.sep);
+        p.rrect(r, r.h / 2, th.control);
+        p.stroke(r, r.h / 2, 1, th.sep);
         p.text_center(r, th.fs, label, th.text, Weight::Regular);
     }
 }
 
 pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: bool, th: &Theme) {
     if active {
-        p.rrect(r, 6, th.sel_soft);
+        p.rrect(r, r.h / 2, th.sel_soft);
     }
     let k = r.h * 55 / 100;
     draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
@@ -31,12 +31,12 @@ pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: boo
 
 /// Controllo segmentato a icone. Ritorna i rettangoli dei segmenti tramite `seg_rect`.
 pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: usize, th: &Theme) {
-    p.rrect(r, 7, th.sel_soft);
+    p.rrect(r, r.h / 2, th.sel_soft);
     for (i, s) in items.iter().enumerate() {
         let sr = seg_rect(r, items.len(), i);
         if i == sel {
-            p.shadow(sr.inset(2), 5, 3, 1, rgba(0, 40));
-            p.rrect(sr.inset(2), 5, if th.dark { rgb(0x5A5A5E) } else { rgb(0xFFFFFF) });
+            p.shadow(sr.inset(2), sr.inset(2).h / 2, 3, 1, rgba(0, 40));
+            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.control);
         }
         let k = r.h * 50 / 100;
         draw_sym(p, ic, *s, sr.centered(k, k), th.text);
@@ -49,13 +49,13 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
 }
 
 pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, text: &str, focus: bool, placeholder: &str, th: &Theme) {
-    p.rrect(r, 7, th.sel_soft);
+    p.rrect(r, r.h / 2, th.sel_soft);
     if focus {
-        p.stroke(r.inset(-2), 9, 2, fade(th.accent, 140));
+        p.stroke(r.inset(-2), r.h / 2 + 2, 2, fade(th.accent, 140));
     }
     let k = r.h * 50 / 100;
-    draw_sym(p, ic, Sym::Search, Rect::new(r.x + 6, r.y + (r.h - k) / 2, k, k), th.text2);
-    let tx = r.x + 10 + k;
+    draw_sym(p, ic, Sym::Search, Rect::new(r.x + r.h / 3, r.y + (r.h - k) / 2, k, k), th.text2);
+    let tx = r.x + r.h / 3 + 4 + k;
     let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
     if text.is_empty() {
         p.text_fit(tx, ty, th.fs, placeholder, th.text3, r.w - k - 16, Weight::Regular);
@@ -90,17 +90,60 @@ pub fn slider_value(r: Rect, x: i32) -> i32 {
     ((x - r.x) * 1000 / r.w.max(1)).clamp(0, 1000)
 }
 
-pub fn sidebar_header(p: &mut Painter, x: i32, y: i32, label: &str, th: &Theme) {
-    p.text_m(x, y, th.fs_small, label, th.text3);
+// ------------------------------------------------------------ barra laterale e ispettore
+
+/// Barra laterale (a sinistra, per spostarsi) e ispettore (a destra, su ciò che è scelto, sempre con
+/// la ×): isole di carta staccate `ISOLA` punti dai bordi del foglio, con gli angoli concentrici ai
+/// suoi (21/12/2026). Larghezze delle colonne: l'isola sta `ISOLA` punti dentro da ogni lato.
+pub use crate::stile::{ISOLA, ISPETTORE, LATO};
+
+/// Disegna l'isola nella colonna `col` e la restituisce.
+pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {
+    let r = col.inset(ISOLA);
+    p.rrect(r, th.radius, th.sidebar | 0xFF00_0000);
+    r
 }
 
-pub fn sidebar_item(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, label: &str, sel: bool, th: &Theme) {
-    if sel {
-        p.rrect(r, 6, th.sel_soft);
+/// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
+pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
+    p.text_fit(x, y, th.fs_small, &s.to_uppercase(), th.accent, w, Weight::Bold);
+}
+
+/// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.
+/// Il foglio che disegna sta dietro: la riga scelta è morbida (velo di luce, parole di luce), come il
+/// macOS che ingrigisce (bibbia). Lo posa il sistema attorno al disegno dell'app.
+pub static DIETRO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color {
+    // Righe alte (due righe di testo): lo stesso angolo di una riga sola.
+    let k = r.h.min(th.row_h + 2) / 2;
+    if sel && DIETRO.load(core::sync::atomic::Ordering::Relaxed) {
+        p.rrect(r, k, fade(th.accent, 28));
+        return th.accent;
     }
-    let k = th.fs + 2;
-    draw_sym(p, ic, s, Rect::new(r.x + 8, r.y + (r.h - k) / 2, k, k), th.accent);
-    p.text_fit(r.x + 14 + k, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, label, th.text, r.w - k - 20, Weight::Regular);
+    if sel {
+        p.rrect(r, k, th.accent);
+        return th.on(th.accent);
+    }
+    if hot {
+        p.rrect(r, k, fade(th.accent, 28));
+    }
+    th.text
+}
+
+/// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
+pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
+    let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
+    p.circle(x.cx(), x.cy(), 11, th.sel_soft);
+    draw_sym(p, ic, Sym::Close, x.inset(6), th.text2);
+    x
+}
+
+/// Campo dell'ispettore: etichetta piccola sopra il valore. Restituisce dove va il campo dopo.
+pub fn campo(p: &mut Painter, x: i32, y: i32, w: i32, label: &str, value: &str, th: &Theme) -> i32 {
+    p.text_fit(x, y, th.fs_small, label, th.text3, w, Weight::Regular);
+    p.text_fit(x, y + th.fs_small + 4, th.fs, value, th.text, w, Weight::Regular);
+    y + th.fs_small + th.fs + 16
 }
 
 /// Scrollbar overlay: `total` e `view` in punti, `off` lo scorrimento.
@@ -136,8 +179,9 @@ pub fn radio(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
 }
 
 /// Riquadro raggruppato (stile pannelli delle impostazioni).
+/// Gruppo di righe: un foglio appena più scuro della carta, angoli di 6 punti (Carta e luce).
 pub fn group(p: &mut Painter, r: Rect, th: &Theme) {
-    p.rrect(r, 10, if th.dark { rgb(0x2A2A2D) } else { rgb(0xF5F5F7) });
+    p.rrect(r, 6, th.sidebar | 0xFF00_0000);
 }
 
 /// Campo di testo con cursore. Gestisce i tasti di modifica comuni.
@@ -193,16 +237,63 @@ impl TextField {
     }
 
     pub fn draw(&self, p: &mut Painter, r: Rect, focus: bool, th: &Theme) {
-        p.rrect(r, 5, th.field);
-        p.stroke(r, 5, 1, if focus { th.accent } else { th.sep });
+        p.rrect(r, r.h / 2, th.field);
+        p.stroke(r, r.h / 2, 1, if focus { th.accent } else { th.sep });
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let old = p.clip_to(r.inset(2));
-        p.text(r.x + 6, ty, th.fs, &self.text, th.text);
+        let pad = (r.h / 3).max(6);
+        p.text(r.x + pad, ty, th.fs, &self.text, th.text);
         if focus {
             let pre: String = self.text.chars().take(self.cur).collect();
             let w = p.text_w(th.fs, &pre);
-            p.fill(Rect::new(r.x + 6 + w, r.y + 4, 1, r.h - 8), th.accent);
+            p.fill(Rect::new(r.x + pad + w, r.y + 4, 1, r.h - 8), th.accent);
         }
         p.restore(old);
     }
+}
+
+/// Avviso in basso con «Annulla» (i toast di GNOME), d'inchiostro sulla carta: ritorna il pulsante.
+pub fn toast(p: &mut Painter, main: Rect, t: &str, th: &Theme) -> Rect {
+    let w = (p.text_w(th.fs_small, t) + 130).min(main.w - 20);
+    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
+    p.rrect(tr, tr.h / 2, fade(th.text, 240));
+    p.text_fit(tr.x + 16, tr.y + (tr.h - th.fs_small * 5 / 4) / 2, th.fs_small, t, th.window, w - 124, Weight::Regular);
+    let ub = Rect::new(tr.r() - 100, tr.y + 4, 92, tr.h - 8);
+    p.rrect(ub, ub.h / 2, fade(th.window, 50));
+    // «Annulla» qui è Undo, non Cancel: stessa parola in italiano.
+    p.text_center(ub, th.fs_small, crate::lang::say("Annulla", "Undo"), th.window, Weight::Bold);
+    ub
+}
+
+/// Come `toast` ma senza «Annulla», per ciò che non si disfa («Dettagli copiati»).
+pub fn notice(p: &mut Painter, main: Rect, t: &str, th: &Theme) {
+    let w = (p.text_w(th.fs_small, t) + 40).min(main.w - 20);
+    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
+    p.rrect(tr, tr.h / 2, fade(th.text, 240));
+    p.text_center(tr, th.fs_small, t, th.window, Weight::Regular);
+}
+
+/// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza
+/// puntatore). La prima freccia lo mostra, le altre lo muovono: su e giù alla riga vicina, nella
+/// colonna più vicina. `None`: tasto non usato; `Some(Some(t))`: Invio su `t`.
+pub fn focus<T: Copy>(kb: &mut Option<usize>, cells: &[(T, Rect)], k: Key, scroll: &mut i32, view: Rect, total: i32) -> Option<Option<T>> {
+    let n = cells.len();
+    let Some(i) = kb.filter(|_| n > 0).map(|i| i.min(n - 1)) else {
+        *kb = (n > 0 && k != Key::Enter).then_some(0);
+        return kb.map(|_| None);
+    };
+    let c = |j: usize| cells[j].1;
+    let j = match k {
+        Key::Enter => return Some(Some(cells[i].0)),
+        Key::Left => i.saturating_sub(1),
+        Key::Right => (i + 1).min(n - 1),
+        _ => {
+            let y = if k == Key::Down { (i..n).map(|j| c(j).y).find(|&y| y > c(i).y) } else { (0..i).rev().map(|j| c(j).y).find(|&y| y < c(i).y) };
+            y.and_then(|y| (0..n).filter(|&j| c(j).y == y).min_by_key(|&j| (c(j).x - c(i).x).abs())).unwrap_or(i)
+        }
+    };
+    let r = c(j);
+    *kb = Some(j);
+    *scroll = (*scroll + if r.y < view.y { r.y - view.y - 48 } else { (r.b() + 48 - view.b()).max(0) }).clamp(0, (total - view.h).max(0));
+    Some(None)
 }

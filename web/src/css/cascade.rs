@@ -6,6 +6,7 @@
 //! proprietà personalizzate (`--x`) ereditate e sostituite con `var()` prima del parsing.
 //! `@media` valutato con tipo `screen`, larghezza/altezza della finestra e `prefers-color-scheme: light`.
 
+use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, GridLine, GridStyle};
 use super::selector::{parse_selector_list, MatchState, Matcher, Selector, Specificity};
 use super::syntax::{parse_declarations, parse_rule_list, parse_stylesheet, Cv, Declaration, Rule, Tok};
 use super::values::{parse_color, parse_lp, split_commas, unit_to_px, Color, Lp, UnitCtx};
@@ -130,6 +131,149 @@ pub enum TextTransform {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub radial: bool,
+    /// Gradi CSS (0 = verso l'alto, 180 = verso il basso).
+    pub angle: f32,
+    /// Fermate: posizione 0..1 e colore.
+    pub stops: Vec<(f32, Color)>,
+}
+
+/// `animation` con i fotogrammi di `@keyframes` già calcolati (solo opacità e spostamento:
+/// si animano nel disegno, senza rifare il layout, come fanno i compositori dei browser).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Anim {
+    pub name: String,
+    /// Millisecondi.
+    pub dur: f32,
+    pub delay: f32,
+    /// Ripetizioni (`f32::INFINITY` = infinite).
+    pub iter: f32,
+    pub alternate: bool,
+    /// `linear` (false) o curva morbida (`ease` e simili).
+    pub ease: bool,
+    /// `animation-fill-mode`: 1 forwards, 2 backwards, 3 both.
+    pub fill: u8,
+    pub frames: Vec<Frame>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub t: f32,
+    pub opacity: f32,
+    pub translate: (Lp, Lp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+/// `linear-gradient(...)`/`radial-gradient(...)` (anche `repeating-`, trattate come semplici).
+fn parse_gradient(f: &str, args: &[Cv], ctx: &UnitCtx, cur: Color) -> Option<Gradient> {
+    let radial = f.contains("radial");
+    let parts = super::values::split_commas(args);
+    let mut angle = 180.0;
+    let mut first = 0;
+    if let Some(p) = parts.first() {
+        let toks: Vec<&Cv> = p.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+        match toks.first() {
+            Some(Cv::Tok(Tok::Dimension(n, u))) => {
+                angle = match u.to_ascii_lowercase().as_str() {
+                    "deg" => *n,
+                    "turn" => n * 360.0,
+                    "rad" => n * 57.29578,
+                    "grad" => n * 0.9,
+                    _ => 180.0,
+                };
+                first = 1;
+            }
+            Some(Cv::Tok(Tok::Ident(i))) if i.eq_ignore_ascii_case("to") || radial && parse_color(p, cur).is_none() => {
+                let w: Vec<String> = toks.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(x)) => Some(x.to_ascii_lowercase()), _ => None }).collect();
+                let has = |k: &str| w.iter().any(|x| x == k);
+                angle = match (has("top"), has("bottom"), has("left"), has("right")) {
+                    (true, _, true, _) => 315.0,
+                    (true, _, _, true) => 45.0,
+                    (_, true, true, _) => 225.0,
+                    (_, true, _, true) => 135.0,
+                    (true, ..) => 0.0,
+                    (_, _, true, _) => 270.0,
+                    (_, _, _, true) => 90.0,
+                    _ => 180.0,
+                };
+                first = 1;
+            }
+            _ => {}
+        }
+    }
+    let mut stops: Vec<(Option<f32>, Color)> = Vec::new();
+    for p in &parts[first..] {
+        let toks: Vec<Cv> = p.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).cloned().collect();
+        let pos: Vec<f32> = toks.iter().filter_map(|c| match c {
+            Cv::Tok(Tok::Percentage(x)) => Some(x / 100.0),
+            c @ Cv::Tok(Tok::Dimension(..)) => parse_lp(c, ctx).map(|l| l.px / 400.0),
+            _ => None,
+        }).collect();
+        let col: Vec<Cv> = toks.into_iter().filter(|c| !matches!(c, Cv::Tok(Tok::Percentage(_) | Tok::Dimension(..)))).collect();
+        let Some(c) = parse_color(&col, cur) else { continue };
+        stops.push((pos.first().copied(), c));
+        if let Some(&p2) = pos.get(1) {
+            stops.push((Some(p2), c));
+        }
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    // Posizioni mancanti: prima 0, ultima 1, le altre in mezzo a parti uguali (CSS Images §3.4.3).
+    let n = stops.len();
+    stops[0].0.get_or_insert(0.0);
+    stops[n - 1].0.get_or_insert(1.0);
+    let mut i = 1;
+    while i < n {
+        if stops[i].0.is_none() {
+            let j = (i..n).find(|&j| stops[j].0.is_some()).unwrap_or(n - 1);
+            let (a, b) = (stops[i - 1].0.unwrap_or(0.0), stops[j].0.unwrap_or(1.0));
+            for k in i..j {
+                stops[k].0 = Some(a + (b - a) * (k - i + 1) as f32 / (j - i + 1) as f32);
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    let mut last = 0.0f32;
+    let stops = stops.into_iter().map(|(p, c)| {
+        last = p.unwrap_or(last).max(last);
+        (last, c)
+    }).collect();
+    Some(Gradient { radial, angle, stops })
+}
+
+/// Prima ombra non `inset` di `box-shadow`.
+fn parse_shadow(v: &[Cv], ctx: &UnitCtx, cur: Color) -> Option<Shadow> {
+    for part in super::values::split_commas(v) {
+        let toks: Vec<Cv> = part.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).cloned().collect();
+        if toks.iter().any(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("inset"))) {
+            continue;
+        }
+        let lens: Vec<f32> = toks.iter().filter_map(|c| match c {
+            Cv::Tok(Tok::Dimension(..)) | Cv::Tok(Tok::Number(..)) => parse_lp(c, ctx).map(|l| l.px),
+            _ => None,
+        }).collect();
+        let col: Vec<Cv> = toks.into_iter().filter(|c| !matches!(c, Cv::Tok(Tok::Dimension(..) | Tok::Number(..)))).collect();
+        if lens.len() < 2 {
+            continue;
+        }
+        let color = if col.is_empty() { Color { r: 0, g: 0, b: 0, a: 64 } } else { parse_color(&col, cur)? };
+        return Some(Shadow { dx: lens[0], dy: lens[1], blur: lens.get(2).copied().unwrap_or(0.0).max(0.0), spread: lens.get(3).copied().unwrap_or(0.0), color });
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
@@ -179,9 +323,35 @@ pub struct ComputedStyle {
     pub flex_basis: Size,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// `border-collapse: collapse` e `border-spacing` (ereditati).
+    pub border_collapse: bool,
+    pub table_spacing: f32,
+    /// `z-index` (None = auto). Vale per i box assoluti/fissi.
+    pub z_index: Option<i32>,
+    /// `display: grid` (il tipo di visualizzazione resta `Flex`: il layout sceglie con questo).
+    pub is_grid: bool,
+    pub grid: GridStyle,
+    /// Posizione dell'elemento nella griglia: colonna inizio/fine, riga inizio/fine.
+    pub grid_item: [GridLine; 4],
     pub order: i32,
     pub list_style: ListStyle,
     pub opacity: f32,
+    /// Sfumatura di sfondo (`linear-gradient`/`radial-gradient`), sopra il colore di fondo.
+    pub background_gradient: Option<Gradient>,
+    /// `background-size`: 0 auto, 1 cover, 2 contain, 3 misura (`background_wh`).
+    pub background_size: u8,
+    pub background_wh: (Lp, Lp),
+    /// `background-position` come frazioni (0 = sinistra/alto, 1 = destra/basso).
+    pub background_pos: (f32, f32),
+    pub background_repeat: bool,
+    /// Prima ombra esterna di `box-shadow`.
+    pub box_shadow: Option<Shadow>,
+    pub anim: Option<alloc::boxed::Box<Anim>>,
+    /// `background-clip: text`: lo sfondo colora il testo (lo si approssima con il suo colore).
+    pub bg_clip_text: bool,
+    /// `transform`: spostamento e scala (rotazioni e altro ignorati).
+    pub translate: (Lp, Lp),
+    pub scale: f32,
     pub top: Size,
     pub left: Size,
     pub right: Size,
@@ -239,9 +409,25 @@ impl ComputedStyle {
             flex_basis: Size::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            border_collapse: false,
+            table_spacing: 2.0,
+            z_index: None,
+            is_grid: false,
+            grid: GridStyle::default(),
+            grid_item: Default::default(),
             order: 0,
             list_style: ListStyle::Disc,
             opacity: 1.0,
+            background_gradient: None,
+            background_size: 0,
+            background_wh: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
+            background_pos: (0.0, 0.0),
+            background_repeat: true,
+            box_shadow: None,
+            anim: None,
+            bg_clip_text: false,
+            translate: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
+            scale: 1.0,
             top: Size::Auto,
             left: Size::Auto,
             right: Size::Auto,
@@ -255,6 +441,8 @@ impl ComputedStyle {
     pub fn inherit_from(p: &ComputedStyle) -> Self {
         let mut s = Self::initial();
         s.visibility_hidden = p.visibility_hidden;
+        s.border_collapse = p.border_collapse;
+        s.table_spacing = p.table_spacing;
         s.color = p.color;
         s.font_size = p.font_size;
         s.font_weight = p.font_weight;
@@ -419,11 +607,13 @@ pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     /// URL di `@import` da caricare (il caricamento spetta a chi chiama).
     pub imports: Vec<String>,
+    /// `@keyframes`: nome e fotogrammi (posizione 0..1, dichiarazioni).
+    pub keyframes: Vec<(String, Vec<(f32, Vec<Declaration>)>)>,
 }
 
 impl Stylesheet {
     pub fn parse(css: &str, origin: Origin, vp: Viewport) -> Self {
-        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new() };
+        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new(), keyframes: Vec::new() };
         s.add_rules(parse_stylesheet(css), vp, true);
         s
     }
@@ -456,6 +646,30 @@ impl Stylesheet {
                             self.add_rules(parse_rule_list(&b), vp, false);
                         }
                     }
+                    "keyframes" | "-webkit-keyframes" => {
+                        let name = prelude.iter().find_map(|c| match c {
+                            Cv::Tok(Tok::Ident(n) | Tok::Str(n)) => Some(n.clone()),
+                            _ => None,
+                        });
+                        if let (Some(name), Some(b)) = (name, block) {
+                            let mut frames = Vec::new();
+                            for r in parse_rule_list(&b) {
+                                let Rule::Style { prelude, decls } = r else { continue };
+                                for c in &prelude {
+                                    let t = match c {
+                                        Cv::Tok(Tok::Percentage(p)) => p / 100.0,
+                                        Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("from") => 0.0,
+                                        Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("to") => 1.0,
+                                        _ => continue,
+                                    };
+                                    frames.push((t, decls.clone()));
+                                }
+                            }
+                            frames.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+                            self.keyframes.retain(|k| k.0 != name);
+                            self.keyframes.push((name, frames));
+                        }
+                    }
                     "import" if top => {
                         let url = prelude.iter().find_map(|c| match c {
                             Cv::Tok(Tok::Str(s)) | Cv::Tok(Tok::Url(s)) => Some(s.clone()),
@@ -482,7 +696,8 @@ html, address, blockquote, body, center, dialog, div, figure, figcaption, footer
 legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup,
 nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
 head, script, style, title, meta, link, base, template, area, datalist, noembed, noframes, param, rp,
-[hidden], input[type=hidden] { display: none; }
+[hidden], input[type=hidden], dialog:not([open]) { display: none; }
+details:not([open]) > :not(summary) { display: none; }
 li { display: list-item; }
 table { display: table; border-spacing: 2px; }
 caption, thead, tbody, tfoot, colgroup { display: block; }
@@ -616,21 +831,37 @@ fn expand_shorthands(decls: Vec<Declaration>) -> Vec<Declaration> {
             "background" => {
                 let mut color = alloc::vec![Cv::Tok(Tok::Ident("transparent".into()))];
                 let mut image = alloc::vec![Cv::Tok(Tok::Ident("none".into()))];
+                // Resto: posizione [/ misura] e ripetizione.
+                let (mut pos, mut size, mut rep, mut slash) = (Vec::new(), Vec::new(), Vec::new(), false);
                 for part in &w {
                     if looks_like_color(part) {
                         color = part.clone();
                     } else if matches!(part.as_slice(), [Cv::Tok(Tok::Url(_))] | [Cv::Func(..)]) {
-                        if matches!(&part[0], Cv::Tok(Tok::Url(_))) || matches!(&part[0], Cv::Func(f, _) if f == "url") {
+                        if matches!(&part[0], Cv::Tok(Tok::Url(_))) || matches!(&part[0], Cv::Func(f, _) if f == "url" || f.ends_with("gradient")) {
                             image = part.clone();
+                        }
+                    } else {
+                        for c in part {
+                            match c {
+                                Cv::Tok(Tok::Delim('/')) => slash = true,
+                                Cv::Tok(Tok::Ident(x)) if x.contains("repeat") || x == "space" || x == "round" => rep.push(c.clone()),
+                                _ if slash => size.extend([c.clone(), Cv::Tok(Tok::Ws)]),
+                                _ => pos.extend([c.clone(), Cv::Tok(Tok::Ws)]),
+                            }
                         }
                     }
                 }
+                let or = |v: Vec<Cv>, def: &str| if v.is_empty() { alloc::vec![Cv::Tok(Tok::Ident(def.into()))] } else { v };
+                let (mut pos, mut size, mut rep) = (or(pos, "left"), or(size, "auto"), or(rep, "repeat"));
                 if global {
-                    color = d.value.clone();
-                    image = d.value.clone();
+                    (color, image) = (d.value.clone(), d.value.clone());
+                    (pos, size, rep) = (d.value.clone(), d.value.clone(), d.value.clone());
                 }
                 out.push(decl("background-color", color, imp));
                 out.push(decl("background-image", image, imp));
+                out.push(decl("background-position", pos, imp));
+                out.push(decl("background-size", size, imp));
+                out.push(decl("background-repeat", rep, imp));
             }
             "font" => {
                 // [style] [weight] size[/line-height] family
@@ -704,6 +935,30 @@ fn expand_shorthands(decls: Vec<Declaration>) -> Vec<Declaration> {
                     }
                 }
             }
+            "grid-column" | "grid-row" | "grid-area" => {
+                let parts: Vec<Vec<Cv>> = d.value.split(|c| *c == Cv::Tok(Tok::Delim('/'))).map(|p| p.to_vec()).collect();
+                let (a, b) = if name == "grid-row" { ("grid-row-start", "grid-row-end") } else { ("grid-column-start", "grid-column-end") };
+                let none = || alloc::vec![Cv::Tok(Tok::Ident("auto".into()))];
+                if name == "grid-area" {
+                    // riga inizio / colonna inizio / riga fine / colonna fine; un solo nome vale per tutti.
+                    let g = |i: usize| parts.get(i).cloned();
+                    let r0 = g(0).unwrap_or_else(none);
+                    let c0 = g(1).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { none() });
+                    let r1 = g(2).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { none() });
+                    let c1 = g(3).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { c0.clone() });
+                    for (n, v) in [("grid-row-start", r0), ("grid-column-start", c0), ("grid-row-end", r1), ("grid-column-end", c1)] {
+                        out.push(decl(n, v, imp));
+                    }
+                } else {
+                    let first = parts.first().cloned().unwrap_or_default();
+                    let second = parts.get(1).cloned().unwrap_or_else(|| {
+                        // "span 2" da solo = inizio automatico; un nome vale per i due lati.
+                        if matches!(parse_line(&first), Some(GridLine::Name(_))) { first.clone() } else { none() }
+                    });
+                    out.push(decl(a, first, imp));
+                    out.push(decl(b, second, imp));
+                }
+            }
             "gap" | "grid-gap" => {
                 if let Some(r) = w.first() {
                     out.push(decl("row-gap", r.clone(), imp));
@@ -773,9 +1028,62 @@ pub fn document_stylesheets(doc: &Document, vp: Viewport) -> Vec<Stylesheet> {
 }
 
 /// Calcola gli stili di tutti gli elementi. `sheets` comprende il foglio UA e quelli dell'autore.
+/// Regole indicizzate per la chiave del composto soggetto (il più a destra, `parts[0]`) (id, classe, tipo): per ogni elemento
+/// si provano solo quelle che possono combaciare, in ordine di foglio (come fanno i motori veri).
+struct RuleIndex<'a> {
+    rules: Vec<(Origin, &'a StyleRule)>,
+    by: alloc::collections::BTreeMap<(u8, String), Vec<usize>>,
+    any: Vec<usize>,
+}
+
+impl<'a> RuleIndex<'a> {
+    fn new(sheets: &'a [Stylesheet], pseudo: bool) -> Self {
+        use super::selector::Simple;
+        let mut ix = RuleIndex { rules: Vec::new(), by: Default::default(), any: Vec::new() };
+        for sheet in sheets {
+            for rule in &sheet.rules {
+                let i = ix.rules.len();
+                ix.rules.push((sheet.origin, rule));
+                for sel in rule.selectors.iter().filter(|s| s.pseudo_element.is_some() == pseudo || !pseudo) {
+                    let last = sel.parts.first().map(|p| p.0.as_slice()).unwrap_or(&[]);
+                    let key = last.iter().find_map(|x| match x { Simple::Id(v) => Some((0, v.clone())), _ => None })
+                        .or_else(|| last.iter().find_map(|x| match x { Simple::Class(v) => Some((1, v.clone())), _ => None }))
+                        .or_else(|| last.iter().find_map(|x| match x { Simple::Type(v) => Some((2, v.to_ascii_lowercase())), _ => None }));
+                    match key {
+                        Some(k) => ix.by.entry(k).or_default().push(i),
+                        None => ix.any.push(i),
+                    }
+                }
+            }
+        }
+        ix
+    }
+
+    /// Indici (in ordine) delle regole candidate per l'elemento.
+    fn candidates(&self, e: &crate::dom::Element) -> Vec<usize> {
+        let mut v = self.any.clone();
+        let mut add = |k: (u8, String)| {
+            if let Some(l) = self.by.get(&k) {
+                v.extend_from_slice(l);
+            }
+        };
+        if let Some(id) = e.attr("id") {
+            add((0, String::from(id)));
+        }
+        for c in e.attr("class").unwrap_or("").split_ascii_whitespace() {
+            add((1, String::from(c)));
+        }
+        add((2, e.name.to_ascii_lowercase()));
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
 pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport) -> Styles {
     let mut styles: Vec<Option<ComputedStyle>> = alloc::vec![None; doc.nodes.len()];
     let matcher = Matcher { doc, state };
+    let ix = RuleIndex::new(sheets, false);
     let root_style = ComputedStyle::initial();
     let mut root_font = 16.0;
     // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
@@ -784,21 +1092,18 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         let parent_style = doc.parent(n).and_then(|p| styles[p].as_ref()).unwrap_or(&root_style).clone();
         // Raccolta delle dichiarazioni con la loro priorità.
         let mut matched: Vec<((u8, Specificity, usize), &Declaration)> = Vec::new();
-        let mut order = 0usize;
-        for sheet in sheets {
-            for rule in &sheet.rules {
-                order += 1;
-                let best = rule.selectors.iter().filter(|s| matcher.matches(s, n)).map(|s| s.specificity()).max();
-                if let Some(spec) = best {
-                    for d in &rule.decls {
-                        let rank = match (sheet.origin, d.important) {
-                            (Origin::UserAgent, false) => 0,
-                            (Origin::Author, false) => 1,
-                            (Origin::Author, true) => 3,
-                            (Origin::UserAgent, true) => 5,
-                        };
-                        matched.push(((rank, spec, order), d));
-                    }
+        for i in ix.candidates(e) {
+            let (origin, rule) = ix.rules[i];
+            let best = rule.selectors.iter().filter(|s| matcher.matches(s, n)).map(|s| s.specificity()).max();
+            if let Some(spec) = best {
+                for d in &rule.decls {
+                    let rank = match (origin, d.important) {
+                        (Origin::UserAgent, false) => 0,
+                        (Origin::Author, false) => 1,
+                        (Origin::Author, true) => 3,
+                        (Origin::UserAgent, true) => 5,
+                    };
+                    matched.push(((rank, spec, i + 1), d));
                 }
             }
         }
@@ -812,8 +1117,128 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         for d in &presentational {
             matched.push(((1, (0, 0, 0), 0), d));
         }
+        let is_root = doc.parent(n) == Some(Document::ROOT);
+        let keep = if matched.iter().any(|(_, d)| d.name.contains("animation")) { matched.clone() } else { Vec::new() };
+        let mut style = cascade(matched, &parent_style, is_root, &mut root_font, vp);
+        if let Some(a) = style.anim.as_mut() {
+            // Ogni fotogramma: le regole dell'elemento più quelle del fotogramma, sopra a tutto.
+            let kf = sheets.iter().rev().find_map(|sh| sh.keyframes.iter().rev().find(|k| k.0 == a.name));
+            for (t, decls) in kf.map(|k| k.1.as_slice()).unwrap_or(&[]) {
+                let mut m = keep.clone();
+                m.extend(decls.iter().map(|d| ((6, (0, 0, 0), 0), d)));
+                let mut rf = root_font;
+                let f = cascade(m, &parent_style, false, &mut rf, vp);
+                a.frames.push(Frame { t: *t, opacity: f.opacity, translate: f.translate });
+            }
+        }
+        let own = Frame { t: 0.0, opacity: style.opacity, translate: style.translate };
+        if let Some(a) = style.anim.as_mut().filter(|a| !a.frames.is_empty()) {
+            // Senza `from` o `to` vale lo stile dell'elemento.
+            if a.frames[0].t > 0.0 {
+                a.frames.insert(0, own);
+            }
+            if a.frames[a.frames.len() - 1].t < 1.0 {
+                a.frames.push(Frame { t: 1.0, ..own });
+            }
+        }
+        if style.anim.as_ref().is_some_and(|a| a.frames.len() < 2 || a.dur <= 0.0) {
+            style.anim = None;
+        }
+        styles[n] = Some(style);
+    }
+    Styles { styles }
+}
+
+/// Valore di `content` come testo: stringhe, `attr(x)`; `none`/`normal`/altro = niente casella.
+fn content_text(v: &[Cv], e: &crate::dom::Element) -> Option<String> {
+    let mut out = String::new();
+    let mut any = false;
+    for c in v {
+        match c {
+            Cv::Tok(Tok::Str(t)) => {
+                out.push_str(t);
+                any = true;
+            }
+            Cv::Func(f, args) if f.eq_ignore_ascii_case("attr") => {
+                if let Some(Cv::Tok(Tok::Ident(n))) = args.iter().find(|a| !matches!(a, Cv::Tok(Tok::Ws))) {
+                    out.push_str(e.attr(n).unwrap_or(""));
+                    any = true;
+                }
+            }
+            Cv::Tok(Tok::Ws) => {}
+            _ => return None,
+        }
+    }
+    any.then_some(out)
+}
+
+/// Genera i pseudo-elementi `::before`/`::after` con `content`: ognuno diventa un `<span
+/// data-hk-pseudo>` con il suo testo, primo o ultimo figlio dell'elemento, con lo stile delle regole
+/// che lo riguardano. Va chiamata dopo `compute_styles` (i selettori non vedono i nodi generati).
+pub fn generate_pseudos(doc: &mut Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport, styles: &mut Styles) {
+    let root_font = doc.children(Document::ROOT).iter().find_map(|&c| styles.get(c)).map_or(16.0, |s| s.font_size);
+    let ix = RuleIndex::new(sheets, true);
+    if ix.by.is_empty() && ix.any.is_empty() {
+        return;
+    }
+    for n in doc.descendants(Document::ROOT) {
+        let Some(parent_style) = styles.get(n).cloned() else { continue };
+        let Some(el) = doc.element(n).cloned() else { continue };
+        for kind in ["before", "after"] {
+            let matcher = Matcher { doc, state };
+            let mut matched: Vec<((u8, Specificity, usize), Declaration)> = Vec::new();
+            for i in ix.candidates(&el) {
+                let (origin, rule) = ix.rules[i];
+                let best = rule.selectors.iter().filter(|s| matcher.matches_pseudo(s, n, kind)).map(|s| s.specificity()).max();
+                if let Some(spec) = best {
+                    for d in &rule.decls {
+                        let rank = match (origin, d.important) {
+                            (Origin::UserAgent, false) => 0,
+                            (Origin::Author, false) => 1,
+                            (Origin::Author, true) => 3,
+                            (Origin::UserAgent, true) => 5,
+                        };
+                        matched.push(((rank, spec, i + 1), d.clone()));
+                    }
+                }
+            }
+            if matched.is_empty() {
+                continue;
+            }
+            let refs: Vec<_> = matched.iter().map(|(k, d)| (*k, d)).collect();
+            let mut sorted = refs.clone();
+            sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let Some(text) = sorted.iter().rev().find(|(_, d)| d.name == "content").and_then(|(_, d)| content_text(&d.value, &el)) else {
+                continue;
+            };
+            let mut rf = root_font;
+            let style = cascade(refs, &parent_style, false, &mut rf, vp);
+            let node = doc.create(NodeData::Element(crate::dom::Element {
+                name: "span".into(),
+                ns: crate::dom::Namespace::Html,
+                attrs: alloc::vec![crate::html::tokenizer::Attribute { name: "data-hk-pseudo".into(), value: kind.into() }],
+                template_contents: None,
+            }));
+            if !text.is_empty() {
+                let t = doc.create(NodeData::Text(text));
+                doc.append(node, t);
+            }
+            match (kind, doc.children(n).first().copied()) {
+                ("before", Some(first)) => doc.insert_before(n, node, first),
+                _ => doc.append(n, node),
+            }
+            if styles.styles.len() < doc.nodes.len() {
+                styles.styles.resize(doc.nodes.len(), None);
+            }
+            styles.styles[node] = Some(style);
+        }
+    }
+}
+
+/// Dalle dichiarazioni che corrispondono (con priorità) allo stile calcolato.
+fn cascade(mut matched: Vec<((u8, Specificity, usize), &Declaration)>, parent_style: &ComputedStyle, is_root: bool, root_font: &mut f32, vp: Viewport) -> ComputedStyle {
         matched.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let mut style = ComputedStyle::inherit_from(&parent_style);
+        let mut style = ComputedStyle::inherit_from(parent_style);
         // Proprietà personalizzate prima di tutto (servono a var()).
         for (_, d) in &matched {
             if d.name.starts_with("--") {
@@ -835,22 +1260,28 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         }
         // font-size prima: le em delle altre proprietà dipendono da esso.
         winners.sort_by_key(|(k, _)| if k == "font-size" { 0 } else { 1 });
-        let is_root = doc.parent(n) == Some(Document::ROOT);
         for (name, value) in winners {
-            let ctx = UnitCtx { font_size: style.font_size, root_font_size: root_font, vw: vp.width, vh: vp.height };
-            apply(&mut style, &parent_style, &name, &value, &ctx);
+            let ctx = UnitCtx { font_size: style.font_size, root_font_size: *root_font, vw: vp.width, vh: vp.height };
+            apply(&mut style, parent_style, &name, &value, &ctx);
             if is_root && name == "font-size" {
-                root_font = style.font_size;
+                *root_font = style.font_size;
             }
         }
-        fixup(&mut style, &parent_style, is_root);
-        styles[n] = Some(style);
-    }
-    Styles { styles }
+        fixup(&mut style, parent_style, is_root);
+    style
 }
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
 fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
+    if s.bg_clip_text {
+        // Testo colorato dallo sfondo: un colore pieno, quello centrale della sfumatura.
+        let g = s.background_gradient.take().and_then(|g| g.stops.get(g.stops.len() / 2).map(|x| x.1));
+        let c = g.unwrap_or(s.background_color);
+        if s.color.a == 0 && c.a > 0 {
+            s.color = Color { a: 255, ..c };
+        }
+        (s.background_color, s.background_image) = (Color::TRANSPARENT, None);
+    }
     let blockify = is_root || s.float || matches!(s.position, Position::Absolute | Position::Fixed)
         || matches!(parent.display, Display::Flex | Display::InlineFlex);
     if blockify && s.display != Display::None {
@@ -890,6 +1321,11 @@ fn presentational_hints(e: &crate::dom::Element) -> Vec<Declaration> {
                     push(attr, v);
                 }
             }
+        }
+    }
+    if e.name == "table" {
+        if let Some(cs) = e.attr("cellspacing").map(str::trim).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+            push("border-spacing", &alloc::format!("{cs}px"));
         }
     }
     if let Some(a) = e.attr("align") {
@@ -992,6 +1428,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
     let k = kw.as_deref().unwrap_or("");
     match name {
         "display" => {
+            s.is_grid = matches!(k, "grid" | "inline-grid");
             s.display = match k {
                 "none" => Display::None,
                 "block" | "flow-root" => Display::Block,
@@ -1052,6 +1489,10 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
             }
         }
         "background-image" => {
+            s.background_gradient = v.iter().find_map(|c| match c {
+                Cv::Func(f, a) if f.ends_with("gradient") => parse_gradient(&f.to_ascii_lowercase(), a, ctx, s.color),
+                _ => None,
+            });
             s.background_image = v.iter().find_map(|c| match c {
                 Cv::Tok(Tok::Url(u)) => Some(u.clone()),
                 Cv::Func(f, a) if f == "url" => a.iter().find_map(|x| match x {
@@ -1321,6 +1762,156 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 } else {
                     s.column_gap = g;
                 }
+            }
+        }
+        "border-collapse" => s.border_collapse = k == "collapse",
+        "border-spacing" => {
+            if let Some(l) = words(v).first().and_then(|w| single(w)).and_then(|c| parse_lp(c, ctx)) {
+                s.table_spacing = l.px;
+            }
+        }
+        "background-size" => {
+            let t: Vec<&Cv> = v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+            s.background_size = match k {
+                "cover" => 1,
+                "contain" => 2,
+                _ => match (t.first().and_then(|c| parse_lp(c, ctx)), t.get(1).and_then(|c| parse_lp(c, ctx))) {
+                    (Some(w), h) => {
+                        s.background_wh = (w, h.unwrap_or(Lp { px: -1.0, pct: 0.0 }));
+                        3
+                    }
+                    _ => 0,
+                },
+            };
+        }
+        "background-repeat" => s.background_repeat = !k.starts_with("no-repeat"),
+        "background-position" => {
+            let mut pos = (0.0, 0.0);
+            let mut i = 0;
+            for c in v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)) {
+                let f = match c {
+                    Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                        "left" | "top" => Some(0.0),
+                        "center" => Some(0.5),
+                        "right" | "bottom" => Some(1.0),
+                        _ => None,
+                    },
+                    Cv::Tok(Tok::Percentage(p)) => Some(p / 100.0),
+                    _ => None,
+                };
+                if let Some(f) = f {
+                    match (c, i) {
+                        (Cv::Tok(Tok::Ident(x)), _) if x.eq_ignore_ascii_case("top") || x.eq_ignore_ascii_case("bottom") => pos.1 = f,
+                        (_, 0) => pos.0 = f,
+                        _ => pos.1 = f,
+                    }
+                    if i == 0 && f == 0.5 {
+                        pos.1 = 0.5;
+                    }
+                    i += 1;
+                }
+            }
+            s.background_pos = pos;
+        }
+        "animation" | "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-timing-function" | "animation-fill-mode" | "-webkit-animation" => {
+            if k == "none" {
+                s.anim = None;
+                return;
+            }
+            let a = s.anim.get_or_insert_with(|| alloc::boxed::Box::new(Anim { iter: 1.0, ease: true, ..Anim::default() }));
+            let mut times = 0;
+            // Solo la prima animazione dell'elenco.
+            for c in v.iter().take_while(|c| !matches!(c, Cv::Tok(Tok::Comma))) {
+                match c {
+                    Cv::Tok(Tok::Dimension(n, u)) => {
+                        let ms = if u.eq_ignore_ascii_case("s") { n * 1000.0 } else if u.eq_ignore_ascii_case("ms") { *n } else { continue };
+                        if name == "animation-delay" || times == 1 { a.delay = ms } else { a.dur = ms }
+                        times += 1;
+                    }
+                    Cv::Tok(Tok::Number(n, _)) => a.iter = *n,
+                    Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                        "infinite" => a.iter = f32::INFINITY,
+                        "alternate" | "alternate-reverse" => a.alternate = true,
+                        "linear" | "step-start" | "step-end" => a.ease = false,
+                        "forwards" => a.fill |= 1,
+                        "backwards" => a.fill |= 2,
+                        "both" => a.fill = 3,
+                        "ease" | "ease-in" | "ease-out" | "ease-in-out" | "normal" | "reverse" | "running" | "paused" | "initial" | "none" => {}
+                        _ => a.name = x.clone(),
+                    },
+                    Cv::Tok(Tok::Str(x)) => a.name = x.clone(),
+                    _ => {}
+                }
+            }
+        }
+        "background-clip" | "-webkit-background-clip" => s.bg_clip_text = k.contains("text"),
+        "-webkit-text-fill-color" => {
+            if let Some(c) = parse_color(v, s.color) {
+                s.color = c;
+            }
+        }
+        "box-shadow" => s.box_shadow = if k == "none" { None } else { parse_shadow(v, ctx, s.color) },
+        "transform" => {
+            (s.translate, s.scale) = ((Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }), 1.0);
+            for c in v {
+                let Cv::Func(f, a) = c else { continue };
+                let args: Vec<&Cv> = a.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Ws | Tok::Comma))).collect();
+                let lp = |i: usize| args.get(i).and_then(|c| parse_lp(c, ctx));
+                let num = |i: usize| match args.get(i) {
+                    Some(Cv::Tok(Tok::Number(n, _))) => Some(*n),
+                    Some(Cv::Tok(Tok::Percentage(p))) => Some(p / 100.0),
+                    _ => None,
+                };
+                match f.to_ascii_lowercase().as_str() {
+                    "translate" | "translate3d" => {
+                        s.translate.0 = lp(0).unwrap_or(s.translate.0);
+                        s.translate.1 = lp(1).unwrap_or(s.translate.1);
+                    }
+                    "translatex" => s.translate.0 = lp(0).unwrap_or(s.translate.0),
+                    "translatey" => s.translate.1 = lp(0).unwrap_or(s.translate.1),
+                    "scale" => s.scale = num(0).unwrap_or(1.0),
+                    _ => {}
+                }
+            }
+        }
+        "z-index" => {
+            s.z_index = if k == "auto" { None } else { number(v).map(|n| n as i32) };
+        }
+        "grid-template-columns" => {
+            if let Some(t) = parse_tracks(v, ctx) {
+                s.grid.cols = t;
+            }
+        }
+        "grid-template-rows" => {
+            if let Some(t) = parse_tracks(v, ctx) {
+                s.grid.rows = t;
+            }
+        }
+        "grid-template-areas" => {
+            if let Some(a) = parse_areas(v) {
+                s.grid.areas = a;
+            }
+        }
+        "grid-auto-columns" => {
+            if let Some(t) = parse_auto_tracks(v, ctx) {
+                s.grid.auto_cols = t;
+            }
+        }
+        "grid-auto-rows" => {
+            if let Some(t) = parse_auto_tracks(v, ctx) {
+                s.grid.auto_rows = t;
+            }
+        }
+        "grid-auto-flow" => s.grid.flow_column = words(v).iter().any(|w| is_keyword(w).as_deref() == Some("column")),
+        "grid-column-start" | "grid-column-end" | "grid-row-start" | "grid-row-end" => {
+            if let Some(l) = parse_line(v) {
+                let i = match name {
+                    "grid-column-start" => 0,
+                    "grid-column-end" => 1,
+                    "grid-row-start" => 2,
+                    _ => 3,
+                };
+                s.grid_item[i] = l;
             }
         }
         "order" => {

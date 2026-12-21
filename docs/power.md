@@ -1,0 +1,50 @@
+# Alimentazione (x86)
+
+Codice: `x86/kernel/src/acpi.rs` (tabelle, S5, S3) e `x86/kernel/src/battery.rs` (batteria, con l'interprete `aml/`).
+
+## Spegni e Riavvia (S5)
+
+`acpi::poweroff()` legge `_S5_` dal DSDT e scrive SLP_TYP|SLP_EN nei registri PM1. `acpi::reboot()` usa 0xCF9, poi la tastiera. Prova: `x86/scripts/test-poweroff.sh` (pc, q35, UEFI).
+
+## Sospensione in RAM (S3)
+
+`acpi::suspend()`:
+
+1. legge `_S3_` dal DSDT e la FACS (dal FADT);
+2. scrive nella FACS il vettore di risveglio 0x6000, cioè il trampolino dei core secondari (`smp.rs`), con CR0, CR3, CR4 ed EFER presi in quel momento (`smp::arm`);
+3. salva i registri e la pila (`s3_save`), svuota le cache (`wbinvd`) e dorme;
+4. al risveglio il firmware salta a 0x6000, il trampolino torna a 64 bit e vede `S3_RSP`: rientra in `suspend`;
+5. si rifanno GDT, TSS, IDT, PAT, XCR0, seriale, tempo (il TSC riparte da zero, `timer::resume`), APIC e core secondari (`smp::restart`).
+
+Prova: `x86/scripts/test-s3.sh`. QEMU pc e q35 con 2 core: dorme, lo script lo sveglia (`system_wakeup` via QMP), il secondo core lavora di nuovo.
+
+Limiti noti:
+
+- **Dispositivi**: dopo S3 ripartono solo CPU, seriale, APIC e core. Schermo, dischi, USB, rete e audio vanno reinizializzati dai loro driver. Per questo la scrivania non offre ancora "Sospendi".
+- **Rete su core dedicato** (`nic::start_core`): il core riparte ma il suo lavoro fisso no.
+- **q35 con SeaBIOS**: al risveglio PMBASE dell'ICH9 resta spento, quindi dopo S3 lo spegnimento ACPI non funziona. È un limite di SeaBIOS: su PC veri lo ripristina il firmware.
+- **UEFI (OVMF)**: S3 non provato.
+- **Hardware vero, da provare**: vettore di risveglio a 0x6000 accettato dal firmware; TSC dopo il risveglio; core secondari (INIT-SIPI); portatili con S0ix ("Modern Standby"), che non hanno `_S3_`: lì `suspend()` restituisce falso.
+
+## Batteria e alimentatore
+
+`aml/` (crate `haiku-aml`, sans-io, ~1000 righe) è un interprete AML piccolo: carica DSDT e SSDT ed esegue i metodi. `battery.rs` gli dà l'accesso all'hardware (memoria, porte, PCI bus 0, CMOS, EC) e:
+
+1. parte solo se le tabelle contengono `EISAID("PNP0C0A")`: desktop e VM non eseguono AML;
+2. prende le porte dell'EC dal suo `_CRS` (di solito 0x62/0x66), chiama `\_INI`, `\_SB._INI` e `_REG(EC, 1)`, così l'AML sa che l'EC risponde;
+3. `battery::status()` legge `_STA`, `_BIX` o `_BIF` (capacità piena) e `_BST` (stato, consumo, carica); `battery::ac()` legge `_PSR` di `ACPI0003`.
+
+All'avvio il kernel scrive `[ok] batteria: N%, in scarica|in carica` sulla seriale; la scrivania mostra la percentuale nella barra in alto (aggiornata ogni 30 s; senza batteria niente numero).
+
+Prove:
+
+- `cargo test -p haiku-aml`: batteria finta su campi EC (`aml/tests/data/bat.asl`), `_REG`, mutex, While, pacchetti modificati, `_PSR`.
+- Tabelle vere (`AML_CORPUS=cartella cargo test -p haiku-aml real_tables -- --nocapture`): MacBook Pro 16" 2019 (MacBookPro16,1), Dell G3 3500, Lenovo G50-80, Acer Aspire 5750 caricate senza blocchi saltati; `_STA`, `_BIF`, `_BST` eseguiti con un EC finto. Sul MacBook con l'EC finto `_BST` fallisce come in ACPICA (`acpiexec`): la lettura SMBus non finisce e il metodo usa un Local vuoto. Tabelle prese da linuxhw/ACPI (non nel repo).
+- `x86/scripts/test-battery.sh`: QEMU pc e q35 con una SSDT finta (`bat-ssdt.asl`, legge la CMOS con un IndexField): 50%, in scarica, alimentatore scollegato; senza SSDT nessuna riga.
+
+Limiti e cose da provare su hardware vero:
+
+- **EC vero**: protocollo 0x80/0x81 a polling, mai provato su un portatile. Niente ECDT, niente burst, niente eventi `_Qxx` (la percentuale si rilegge ogni 30 s).
+- **MacBook**: la batteria passa dal bus SMBus dell'EC (`SBRW`); va provata su MacBook Pro 2019 vero.
+- **Interprete**: niente `Load`/`LoadTable`, Notify ignorati, mutex sempre liberi (un solo core legge), PCI solo bus 0, memoria solo sotto 4 GB. `_INI` dei singoli dispositivi non chiamati.
+- **Batteria Smart (ACPI0002, `_SBS`)** e batterie multiple: si legge solo la prima per la barra.

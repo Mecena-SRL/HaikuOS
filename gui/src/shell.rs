@@ -924,6 +924,11 @@ impl Shell {
         dy[i] = OPEN_DY * (1000 - p) / 1000;
     }
 
+    /// Trascinamento in corso: app e se è un ridimensionamento (`None` se nessuno).
+    pub fn dragging(&self) -> Option<(u8, bool)> {
+        self.drag.map(|(app, _, _, resize)| (app, resize))
+    }
+
     /// Puntatore rilasciato.
     pub fn release(&mut self) {
         self.drag = None;

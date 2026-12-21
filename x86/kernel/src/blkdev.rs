@@ -50,10 +50,18 @@ impl Mmio {
     }
 }
 
-/// Un indirizzo fisico è usabile se cade nella mappa identità del kernel (stage2.asm).
+/// Un indirizzo fisico è usabile se cade nella mappa identità del kernel: 0..1 e 3..4 GB dello
+/// stage 2, tutti i primi 4 GB dopo `paging::harden`.
 pub fn mapped(phys: u64, len: u64) -> bool {
     let end = phys.saturating_add(len);
-    end <= 1 << 30 || (phys >= 3 << 30 && end <= 4 << 30)
+    end <= 1 << 30 || (end <= 4 << 30 && (phys >= 3 << 30 || crate::paging::low4g()))
+}
+
+/// Come `mapped`, ma una BAR a 64 bit tra 4 e 512 GB (firmware con "Above 4G decoding") si mappa
+/// a cache disattivata. Non oltre 512 GB: lì c'è la zona delle app, e i driver lavorano anche
+/// negli interrupt con le tabelle di un'app. Solo all'avvio, prima di `smp::start`.
+pub fn reach(phys: u64, len: u64) -> bool {
+    mapped(phys, len) || (phys.saturating_add(len) <= 1 << 39 && crate::paging::map_mmio(phys, len))
 }
 
 /// Pagine fisiche contigue azzerate per il DMA (2^order pagine). Indirizzo fisico = virtuale.
@@ -234,8 +242,103 @@ fn reg() -> &'static mut Reg {
 const KINDS: [Kind; 2] = [Kind::Nvme, Kind::Ahci];
 const KNOB_NAMES: [(&str, &str); 2] = [("nvme.coda", "nvme.blocco"), ("ahci.coda", "ahci.blocco")];
 
+// ---------------------------------------------------------------- canale mk
+
+/// Codici del canale disco.
+const RD: u8 = 1;
+const WR: u8 = 2;
+const FL: u8 = 3;
+const DISC: u8 = 4;
+const SET: u8 = 5;
+
+fn e2u(e: Error) -> u32 {
+    match e {
+        Error::Timeout => 1,
+        Error::OutOfRange => 2,
+        Error::Misaligned => 3,
+        Error::Full => 4,
+        Error::Controller => 5,
+        Error::BadTag => 6,
+        Error::Device(c) => 0x1_0000 | c as u32,
+    }
+}
+
+fn u2e(u: u32) -> Error {
+    match u {
+        1 => Error::Timeout,
+        2 => Error::OutOfRange,
+        3 => Error::Misaligned,
+        4 => Error::Full,
+        6 => Error::BadTag,
+        c if c >> 16 == 1 => Error::Device(c as u16),
+        _ => Error::Controller,
+    }
+}
+
+/// Il disco vero, lato driver: vede solo il buffer concesso per la chiamata in corso.
+struct BlkDev(Box<dyn Block>);
+
+impl haiku_mk::chan::Device for BlkDev {
+    fn call(&mut self, code: u8, arg: u64, buf: &mut [u8], _: usize) -> Result<usize, u32> {
+        let d = &mut self.0;
+        match code {
+            RD => d.read(arg, buf),
+            FL => d.flush(),
+            DISC => d.discard(arg, u64::from_le_bytes(buf[..8].try_into().unwrap())),
+            SET => {
+                d.set_tuning(Tuning { depth: arg as u8, req_bytes: (arg >> 8) as u32 });
+                Ok(())
+            }
+            _ => Err(Error::Controller),
+        }
+        .map(|_| 0)
+        .map_err(e2u)
+    }
+    fn call_ro(&mut self, code: u8, arg: u64, buf: &[u8]) -> Result<usize, u32> {
+        if code != WR {
+            return Err(e2u(Error::Controller));
+        }
+        self.0.write(arg, buf).map(|_| 0).map_err(e2u)
+    }
+}
+
+/// Disco dietro il canale mk: file system e prove parlano solo con messaggi e concessioni.
+struct MkBlock {
+    info: Info,
+    /// Copia della regolazione: `tuning(&self)` non può chiamare il canale.
+    tuned: Tuning,
+    ch: Box<haiku_mk::chan::Chan<BlkDev, 8, 2>>,
+}
+
+impl Block for MkBlock {
+    fn info(&self) -> &Info {
+        &self.info
+    }
+    fn tuning(&self) -> Tuning {
+        self.tuned
+    }
+    fn set_tuning(&mut self, t: Tuning) {
+        if self.ch.call(SET, t.depth as u64 | (t.req_bytes as u64) << 8, &[], &mut []).is_ok() {
+            self.tuned = t;
+        }
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
+        self.ch.call_rw(RD, lba, buf).map(|_| ()).map_err(u2e)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
+        self.ch.call_ro(WR, lba, buf).map(|_| ()).map_err(u2e)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.ch.call(FL, 0, &[], &mut []).map(|_| ()).map_err(u2e)
+    }
+    fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
+        self.ch.call(DISC, lba, &sectors.to_le_bytes(), &mut []).map(|_| ()).map_err(u2e)
+    }
+}
+
 /// Aggiunge un disco; il nome è famiglia + numero (nvme0, ahci1, ide0).
 pub fn register(dev: Box<dyn Block>) {
+    let dev: Box<dyn Block> = Box::new(MkBlock { info: *dev.info(), tuned: dev.tuning(), ch: Box::new(haiku_mk::chan::Chan::new(BlkDev(dev))) });
     let r = reg();
     let kind = dev.info().kind;
     let n = r.disks.iter().filter(|d| d.dev.info().kind == kind).count();
@@ -531,3 +634,37 @@ pub fn fail(what: &str, e: Error) {
     log(&format!("[errore] {}: {:?}", what, e));
 }
 
+
+/// Prova dell'IOMMU: il disco AHCI isolato non può scrivere in una pagina vietata.
+/// `None` = niente VT-d o niente AHCI.
+#[cfg(feature = "iommu")]
+pub fn iommu_selftest() -> Option<bool> {
+    if !crate::iommu::init() {
+        return None;
+    }
+    let mut bdf = None;
+    crate::pci::scan(|d| {
+        if d.class == 1 && d.sub == 6 && bdf.is_none() {
+            bdf = Some((d.dev, d.func));
+        }
+    });
+    let (dev, func) = bdf?;
+    let d = reg().disks.iter_mut().find(|d| d.dev.info().kind == Kind::Ahci)?;
+    let (mut bad, mut good) = (Dma::new(0)?, Dma::new(0)?);
+    bad.bytes().fill(0xAB);
+    while crate::iommu::take_fault().is_some() {}
+    if !crate::iommu::isolate(dev, func, bad.phys, 4096) {
+        return Some(false);
+    }
+    let _ = d.dev.read(0, &mut bad.bytes()[..512]);
+    let untouched = bad.bytes()[..512].iter().all(|b| *b == 0xAB);
+    let src = (dev as u16) << 3 | func as u16;
+    let fault = crate::iommu::take_fault();
+    let blocked = matches!(fault, Some((s, _, a, true)) if s == src && a == bad.phys);
+    let inside = d.dev.read(0, &mut good.bytes()[..512]).is_ok() && good.bytes()[510..512] == [0x55, 0xAA];
+    crate::iommu::isolate(dev, func, 0, 0);
+    if !(untouched && blocked && inside) {
+        log(&format!("[iommu] intatta {} guasto {:?} dentro {}", untouched, fault, inside));
+    }
+    Some(untouched && blocked && inside)
+}

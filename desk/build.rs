@@ -20,6 +20,22 @@ fn main() {
     out += &questions(&text);
     let dest = Path::new(&env::var("OUT_DIR").unwrap()).join("answers.rs");
     fs::write(dest, out).unwrap();
+    art_hash();
+}
+
+/// Impronta (FNV-1a) del codice che genera i disegni salvati nella cache su disco: se cambia,
+/// i file vecchi non valgono più (`rcache::ART_HASH`).
+fn art_hash() {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for f in ["src/art.rs", "src/geom.rs", "src/paint.rs"] {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(f);
+        println!("cargo:rerun-if-changed={}", p.display());
+        for b in fs::read(&p).expect("sorgente del disegno") {
+            h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    let dest = Path::new(&env::var("OUT_DIR").unwrap()).join("art_hash.rs");
+    fs::write(dest, format!("/// Impronta del codice di disegno (generata da build.rs).\npub const ART_HASH: u64 = {h:#x};\n")).unwrap();
 }
 
 /// Tabella (id, categoria, domanda, etichetta scelta) da questions.json, per il pannello

@@ -1,0 +1,4 @@
+# Codice indipendente dalla posizione (indirizzi relativi al PC), ma eseguibile a indirizzo
+# fisso (ET_EXEC, `--no-pie` in build.rs): il caricatore non riloca.
+[build]
+rustflags = ["-C", "relocation-model=pic"]

@@ -1,5 +1,0 @@
-[package]
-name = "haiku-shell"
-version = "0.1.0"
-edition = "2021"
-description = "Shell minima di HaikuOS: parsing e comandi, senza I/O (no_std, testabile sull'host)"

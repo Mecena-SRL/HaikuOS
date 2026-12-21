@@ -112,7 +112,7 @@ fn push_char(out: &mut [u8], o: &mut usize, cp: u32) -> Option<()> {
 }
 
 fn newline(out: &mut [u8], o: &mut usize) -> Option<()> {
-    if *o > 0 && out[*o - 1] != b'\n' {
+    if *o > 0 && !matches!(out[*o - 1], b'\n' | 0x0c) {
         push(out, o, b'\n')?;
     }
     Some(())
@@ -380,7 +380,8 @@ fn content(pdf: &[u8], c: &[u8], cbuf: &mut [u8], out: &mut [u8], o: &mut usize)
     Some(())
 }
 
-/// Testo del PDF. `scratch` tiene i flussi di contenuto, `cbuf` le CMap dei font.
+/// Testo del PDF, un flusso di contenuto per pagina separato da `\x0c`. `scratch` tiene i
+/// flussi di contenuto, `cbuf` le CMap dei font.
 pub fn read_text(pdf: &[u8], scratch: &mut [u8], cbuf: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let mut o = 0;
     let mut from = 0;
@@ -396,9 +397,118 @@ pub fn read_text(pdf: &[u8], scratch: &mut [u8], cbuf: &mut [u8], out: &mut [u8]
         if find(dict, b"/Length1", 0).is_some() || find(body, b"begincmap", 0).is_some() {
             continue;
         }
+        if o > 0 {
+            push(out, &mut o, 0x0c)?;
+        }
         content(pdf, body, cbuf, out, &mut o)?;
     }
     Some(o)
+}
+
+/// Uscita del PDF che si scrive: byte, posizione degli oggetti, spazio finito.
+struct Pdf<'a> {
+    b: &'a mut [u8],
+    o: usize,
+    at: [usize; 85],
+    ok: bool,
+}
+
+impl Pdf<'_> {
+    fn s(&mut self, t: &[u8]) {
+        match self.b.get_mut(self.o..self.o + t.len()) {
+            Some(d) => d.copy_from_slice(t),
+            None => self.ok = false,
+        }
+        self.o += t.len();
+    }
+    /// Numero di `w` cifre (0 = quante servono).
+    fn num(&mut self, v: usize, w: usize) {
+        let mut d = [b'0'; 20];
+        let (mut v, mut i) = (v, 20);
+        while i > 0 && (v > 0 || i == 20 || 20 - i < w) {
+            i -= 1;
+            d[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+        self.s(&d[i..]);
+    }
+    fn obj(&mut self, k: usize) {
+        self.at[k] = self.o;
+        self.num(k, 0);
+        self.s(b" 0 obj\n");
+    }
+}
+
+/// PDF semplice: una pagina A4 per ogni elemento di `pages` (righe divise da `\n`), Helvetica
+/// 11 punti in WinAnsi (lettere latine accentate, il resto diventa `?`); le righe che iniziano
+/// con `# ` sono titoli in grassetto. Al massimo 40 pagine. Ritorna i byte scritti in `out`.
+pub fn write_text(pages: &[&str], out: &mut [u8]) -> Option<usize> {
+    let n = pages.len();
+    if n == 0 || n > 40 {
+        return None;
+    }
+    let mut w = Pdf { b: out, o: 0, at: [0; 85], ok: true };
+    w.s(b"%PDF-1.4\n");
+    w.obj(1);
+    w.s(b"<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    w.obj(2);
+    w.s(b"<< /Type /Pages /Kids [");
+    for k in 0..n {
+        w.num(6 + 2 * k, 0);
+        w.s(b" 0 R ");
+    }
+    w.s(b"] /Count ");
+    w.num(n, 0);
+    w.s(b" >>\nendobj\n");
+    for (k, f) in [&b"Helvetica"[..], b"Helvetica-Bold"].iter().enumerate() {
+        w.obj(3 + k);
+        w.s(b"<< /Type /Font /Subtype /Type1 /Encoding /WinAnsiEncoding /BaseFont /");
+        w.s(f);
+        w.s(b" >>\nendobj\n");
+    }
+    for (k, pg) in pages.iter().enumerate() {
+        w.obj(5 + 2 * k);
+        w.s(b"<< /Length ");
+        let len_at = w.o;
+        w.s(b"000000 >>\nstream\n");
+        let s0 = w.o;
+        w.s(b"BT 15 TL 56 786 Td\n");
+        for l in pg.split('\n') {
+            let (f, t) = l.strip_prefix("# ").map_or((&b"/F1 11 Tf ("[..], l), |t| (&b"/F2 15 Tf ("[..], t));
+            w.s(f);
+            for c in if t.is_empty() { " " } else { t }.chars() {
+                if matches!(c, '(' | ')' | '\\') {
+                    w.s(b"\\");
+                }
+                w.s(&[if (c as u32) < 256 { c as u8 } else { b'?' }]);
+            }
+            w.s(b") Tj T*\n");
+        }
+        w.s(b"ET");
+        let len = w.o - s0;
+        let end = core::mem::replace(&mut w.o, len_at);
+        w.num(len, 6);
+        w.o = end;
+        w.s(b"\nendstream\nendobj\n");
+        w.obj(6 + 2 * k);
+        w.s(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ");
+        w.num(5 + 2 * k, 0);
+        w.s(b" 0 R >>\nendobj\n");
+    }
+    let (x, m) = (w.o, 5 + 2 * n);
+    w.s(b"xref\n0 ");
+    w.num(m, 0);
+    w.s(b"\n0000000000 65535 f \n");
+    for k in 1..m {
+        w.num(w.at[k], 10);
+        w.s(b" 00000 n \n");
+    }
+    w.s(b"trailer\n<< /Size ");
+    w.num(m, 0);
+    w.s(b" /Root 1 0 R >>\nstartxref\n");
+    w.num(x, 0);
+    w.s(b"\n%%EOF\n");
+    w.ok.then_some(w.o)
 }
 
 #[cfg(test)]
@@ -412,6 +522,17 @@ mod tests {
         let mut out = [0u8; 512];
         let n = read_text(include_bytes!("../tests/fixtures/simple.pdf"), &mut scratch, &mut cbuf, &mut out).unwrap();
         assert_eq!(&out[..n], "Haiku office PDF\nRiga  due\nCiao (mondo)\n".as_bytes());
+    }
+
+    #[test]
+    fn scrive_e_rilegge_le_pagine() {
+        let mut pdf = [0u8; 4096];
+        let n = write_text(&["# Titolo\nCiao (mondo) è qui\n\nfine", "Seconda pagina"], &mut pdf).unwrap();
+        assert!(pdf[..n].starts_with(b"%PDF-1.4") && pdf[..n].ends_with(b"%%EOF\n"));
+        let (mut scratch, mut cbuf, mut out) = ([0u8; 4096], [0u8; 512], [0u8; 512]);
+        let k = read_text(&pdf[..n], &mut scratch, &mut cbuf, &mut out).unwrap();
+        assert_eq!(core::str::from_utf8(&out[..k]).unwrap(), "Titolo\nCiao (mondo) è qui\n \nfine\n\x0cSeconda pagina\n");
+        assert!(write_text(&["troppo lungo"], &mut pdf[..100]).is_none());
     }
 
     #[test]

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="800" viewBox="0 0 1080 1800" font-family="Inter, 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif">
+<defs><linearGradient id="bgc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a3a5e"/><stop offset="1" stop-color="#1b1f2a"/></linearGradient></defs>
+<rect x="0" y="0" width="1080" height="1800" rx="0" fill="url(#bgc)"/>
+<text x="64" y="62" font-size="36" fill="#f2f4f8" text-anchor="start" font-weight="600">10:40</text>
+<rect x="790" y="52" width="10" height="10" rx="2" fill="#f2f4f8"/>
+<rect x="806" y="46" width="10" height="16" rx="2" fill="#f2f4f8"/>
+<rect x="822" y="40" width="10" height="22" rx="2" fill="#f2f4f8"/>
+<rect x="838" y="34" width="10" height="28" rx="2" fill="#f2f4f8"/>
+<g transform="translate(878.0,32.0) scale(1.5)" fill="#f2f4f8" stroke="#f2f4f8"><path d="M2 9a15 15 0 0120 0M5 12.5a10 10 0 0114 0M8.5 16a5 5 0 017 0" fill="none" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="19.5" r="1.6"/></g>
+<rect x="948" y="35" width="60" height="30" rx="9" fill="none" stroke="#f2f4f8" stroke-width="3"/>
+<rect x="955" y="42" width="46" height="16" rx="4" fill="#f2f4f8"/>
+<rect x="1012" y="44" width="5" height="12" rx="2" fill="#f2f4f8"/>
+<circle cx="540" cy="560" r="150" fill="#3a5a8c"/>
+<text x="540" y="614.0" font-size="105" fill="#f2f4f8" text-anchor="middle" font-weight="600">AB</text>
+<text x="540" y="840" font-size="72" fill="#f2f4f8" text-anchor="middle" font-weight="600">Anna Bianchi</text>
+<text x="540" y="904" font-size="36" fill="#aab3c5" text-anchor="middle" font-weight="400">Chiamata in arrivo · cellulare</text>
+<rect x="48" y="1260" width="984" height="150" rx="75" fill="#2e3545"/>
+<circle cx="123" cy="1335" r="66" fill="#3ddc84"/>
+<g transform="translate(95.0,1307.0) scale(2.3333333333333335)" fill="#0f1a14" stroke="#0f1a14"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1C10.61 21 3 13.39 3 4c0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></g>
+<circle cx="957" cy="1335" r="66" fill="#e5484d"/>
+<g transform="translate(957,1335) rotate(135) scale(1.8) translate(-12,-12)" fill="#f2f4f8" stroke="#f2f4f8"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1C10.61 21 3 13.39 3 4c0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></g>
+<text x="540" y="1226" font-size="36" fill="#aab3c5" text-anchor="middle" font-weight="400">Scorri per rispondere</text>
+<text x="123" y="1490" font-size="32" fill="#f2f4f8" text-anchor="middle" font-weight="600">Rispondi</text>
+<text x="957" y="1490" font-size="32" fill="#f2f4f8" text-anchor="middle" font-weight="600">Rifiuta</text>
+<rect x="48" y="1560" width="460" height="100" rx="50" fill="#2e3545"/>
+<text x="278" y="1623" font-size="34" fill="#f2f4f8" text-anchor="middle" font-weight="400">Messaggio</text>
+<rect x="572" y="1560" width="460" height="100" rx="50" fill="#2e3545"/>
+<text x="802" y="1623" font-size="34" fill="#f2f4f8" text-anchor="middle" font-weight="400">Promemoria</text>
+</svg>

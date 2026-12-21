@@ -4,49 +4,12 @@ use haiku_disks::app::{Action, App, Bus, Disk, DiskInfo, Tool};
 use haiku_disks::gpt::{Guid, Kind};
 use haiku_disks::layout::{Screen, HD, LAPTOP, PSP};
 use haiku_disks::ops::{self, Format, Op, View};
-use haiku_disks::sector;
 use haiku_gui::layout::Rect;
 use haiku_gui::palette::ACCENTS;
 use haiku_gui::render::Canvas;
 use haiku_gui::Tok;
-use kintsugi::dev::DevError;
-use kintsugi::{BlockDevice, BS};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
-
-/// Disco sparso: solo i blocchi scritti stanno in memoria (dischi da terabyte nelle anteprime).
-struct Sparse {
-    blocks: u64,
-    data: BTreeMap<u64, Vec<u8>>,
-    rot: bool,
-}
-
-impl BlockDevice for Sparse {
-    fn blocks(&self) -> u64 {
-        self.blocks
-    }
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
-        for (i, c) in buf.chunks_mut(BS).enumerate() {
-            match self.data.get(&(lba + i as u64)) {
-                Some(b) => c.copy_from_slice(b),
-                None => c.fill(0),
-            }
-        }
-        Ok(())
-    }
-    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
-        for (i, c) in buf.chunks(BS).enumerate() {
-            self.data.insert(lba + i as u64, c.to_vec());
-        }
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<(), DevError> {
-        Ok(())
-    }
-    fn rotational(&self) -> bool {
-        self.rot
-    }
-}
 
 const GB: u64 = 2048 * 1024;
 
@@ -119,75 +82,14 @@ fn save(app: &App, s: Screen, path: &str) {
     }
 }
 
-/// Pool di sistema finto per le anteprime (nel kernel è `kfs::Host`).
-struct FakeHost(Vec<Guid>);
-
-impl haiku_disks::pool::PoolHost for FakeHost {
-    fn status(&mut self) -> Option<haiku_disks::pool::PoolStatus> {
-        use haiku_disks::pool::{PoolDev, PoolStatus};
-        let gib = 1u64 << 30;
-        let devices = vec![
-            PoolDev { name: "Samsung 990 PRO 1 TB · Sistema HaikuOS".into(), total: 4 * gib, free: gib, removed: false, fast: true },
-            PoolDev { name: "WD Red Plus 4 TB · Archivio foto".into(), total: 32 * gib, free: 20 * gib, removed: false, fast: false },
-        ];
-        Some(PoolStatus { total: 36 * gib, free: 21 * gib, devices, datasets: vec!["root".into(), "foto".into()], txg: 4812 })
-    }
-    fn add(&mut self, _: sector::Dev, _: &haiku_disks::gpt::Part, _: String) -> Result<(), String> {
-        Err("anteprima".into())
-    }
-    fn remove(&mut self, _: usize) -> Result<(), String> {
-        Err("anteprima".into())
-    }
-    fn scrub(&mut self) -> Result<String, String> {
-        Ok("9 412 blocchi verificati, 0 riparati, 0 persi".into())
-    }
-    fn trim(&mut self) -> Result<u64, String> {
-        Ok(21 << 30)
-    }
-    fn members(&self) -> Vec<Guid> {
-        self.0.clone()
-    }
-}
-
 fn g(s: &str) -> Guid {
     Guid::parse(s).unwrap()
 }
 
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| ".".into());
-    // SSD di sistema: EFI, Kintsugi di sistema (protetto), dati Windows, spazio libero.
-    let ssd = sector::share(Box::new(Sparse { blocks: 1000 * GB / 8, data: BTreeMap::new(), rot: false }));
-    let (v, _) = View::load(&ssd, BTreeSet::new());
-    let sys = g("A1000000-0000-4000-8000-000000000002");
-    let plan = [
-        Op::NewTable { disk_guid: g("A1000000-0000-4000-8000-0000000000FF") },
-        Op::Create { guid: g("A1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 512 * 2048, kind: Kind::Efi, name: "EFI".into(), format: Format::Fat32 { label: "EFI".into() } },
-        Op::Create { guid: sys, first: 2048 + 512 * 2048, sectors: 2 * GB, kind: Kind::Kintsugi, name: "Sistema HaikuOS".into(), format: Format::Kintsugi { compress: true, passphrase: None } },
-        Op::Create { guid: g("A1000000-0000-4000-8000-000000000003"), first: 2048 + 512 * 2048 + 2 * GB, sectors: 300 * GB, kind: Kind::BasicData, name: "Windows".into(), format: Format::Wipe },
-    ];
-    ops::apply(&ssd, &v, &plan, b"anteprima").unwrap();
-    // Contenuto finto "NTFS" per mostrare il riconoscimento.
-    let mut ntfs = vec![0u8; 512];
-    ntfs[3..11].copy_from_slice(b"NTFS    ");
-    sector::write(&ssd, 2048 + 512 * 2048 + 2 * GB, &ntfs).unwrap();
-    let mut protected = BTreeSet::new();
-    protected.insert(sys);
-    // HDD da 4 TB con un pool Kintsugi grande.
-    let hdd = sector::share(Box::new(Sparse { blocks: 4000 * GB / 8, data: BTreeMap::new(), rot: true }));
-    let (v, _) = View::load(&hdd, BTreeSet::new());
-    ops::apply(&hdd, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: g("B1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 64 * GB, kind: Kind::Kintsugi, name: "Archivio foto".into(), format: Format::Kintsugi { compress: true, passphrase: None } }], b"hdd").unwrap();
-    // Disco di avvio (IDE), in sola lettura.
-    let boot = sector::share(Box::new(Sparse { blocks: 8 * 256, data: BTreeMap::new(), rot: false }));
-    // Chiavetta USB vergine.
-    let usb = sector::share(Box::new(Sparse { blocks: 64 * GB / 8, data: BTreeMap::new(), rot: false }));
-    let disks = vec![
-        Disk::new(DiskInfo { model: "Samsung 990 PRO 1 TB".into(), bus: Bus::Nvme, boot: false }, ssd, protected),
-        Disk::new(DiskInfo { model: "WD Red Plus 4 TB".into(), bus: Bus::Sata, boot: false }, hdd, BTreeSet::new()),
-        Disk::new(DiskInfo { model: "Chiavetta USB 64 GB".into(), bus: Bus::Usb, boot: false }, usb, BTreeSet::new()),
-        Disk::new(DiskInfo { model: "Disco di avvio".into(), bus: Bus::Ide, boot: true }, boot, BTreeSet::new()).busy(),
-    ];
-    let host = FakeHost(vec![sys, g("B1000000-0000-4000-8000-000000000001")]);
-    let mut app = App::new(disks, b"anteprima").with_pool(Box::new(host));
+    let disks = haiku_disks::demo::disks();
+    let mut app = App::new(disks, b"anteprima");
     for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {
         app.dialog = haiku_disks::app::Dialog::None;
         app.status = None;
@@ -220,13 +122,60 @@ fn main() {
         app.handle(Action::SelectDisk(2));
         app.status = None;
         save(&app, s, &format!("{out}/disks_usb_{tag}.ppm"));
-        app.handle(Action::SelectDisk(3));
+    }
+    // Vista Pool: quattro dischi da 4 TB, uno guasto, volumi con protezioni diverse.
+    app.dialog = haiku_disks::app::Dialog::None;
+    app.pool = haiku_disks::demo::pool();
+    for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {
         app.status = None;
-        save(&app, s, &format!("{out}/disks_boot_{tag}.ppm"));
-        app.handle(Action::SelectDisk(4));
-        app.handle(Action::SelectRow(1));
-        app.status = None;
-        save(&app, s, &format!("{out}/disks_pool_{tag}.ppm"));
-        app.handle(Action::SelectDisk(0));
+        app.handle(Action::Tool(Tool::Pool));
+        app.handle(Action::SelectVol(0));
+        save(&app, s, &format!("{out}/pool_{tag}.ppm"));
+        app.handle(Action::Tool(Tool::New));
+        for c in "Backup".chars() {
+            app.handle(Action::Key(c));
+        }
+        app.handle(Action::NextProtection);
+        app.handle(Action::NextProtection);
+        save(&app, s, &format!("{out}/pool_new_{tag}.ppm"));
+        app.handle(Action::Cancel);
+        app.handle(Action::Tool(Tool::Pool));
+    }
+    // «Installa HaikuOS»: stessi dischi (il primo è in uso dal sistema).
+    use haiku_disks::wizard::{self, Act, Step, Wizard};
+    let mut w = Wizard::new(std::mem::take(&mut app.disks));
+    for (tag, s) in [("480x272", PSP), ("1920x1080", HD)] {
+        for (name, step) in [("welcome", Step::Welcome), ("disk", Step::Disk), ("layout", Step::Layout), ("user", Step::User), ("confirm", Step::Confirm), ("work", Step::Work(2)), ("done", Step::Done)] {
+            w.step = step;
+            if name == "disk" { w.handle(Act::Pick(1)); }
+            if name == "layout" { w.handle(Act::Layout(0)); }
+            if name == "user" { w.user.name = "ivan".into(); w.user.password = "segreta".into(); }
+            let mut img = Img { w: s.w, h: s.h, px: vec![0; (s.w * s.h) as usize] };
+            wizard::draw(&mut img, &w, s);
+            let mut f = std::fs::File::create(format!("{out}/install_{name}_{tag}.ppm")).unwrap();
+            write!(f, "P6\n{} {}\n255\n", s.w, s.h).unwrap();
+            for p in &img.px { f.write_all(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]).unwrap(); }
+        }
+    }
+    // «Accanto» senza spazio libero: Windows da ridurre, con il cursore.
+    {
+        let pc = haiku_disks::demo::Sparse::dev(500 * GB * 512, false);
+        let (v, _) = View::load(&pc, BTreeSet::new());
+        let win = g("C1000000-0000-4000-8000-000000000001");
+        ops::apply(&pc, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: win, first: 2048, sectors: 499 * GB, kind: Kind::BasicData, name: "Windows".into(), format: Format::Wipe }], b"pc").unwrap();
+        let mut d = Disk::new(DiskInfo { model: "Disco del PC 500 GB".into(), bus: Bus::Nvme }, pc, BTreeSet::new());
+        d.view.vols.insert(win, haiku_disks::probe::Volume { fs: haiku_disks::probe::Fs::Ntfs, label: "C".into(), used: Some(120 << 30), pool: None });
+        let mut w = Wizard::new(vec![d]);
+        w.sel = Some(0);
+        w.lay = Some(2);
+        w.step = Step::Confirm;
+        w.handle(Act::Take(-1));
+        for (tag, s) in [("480x272", PSP), ("1920x1080", HD)] {
+            let mut img = Img { w: s.w, h: s.h, px: vec![0; (s.w * s.h) as usize] };
+            wizard::draw(&mut img, &w, s);
+            let mut f = std::fs::File::create(format!("{out}/install_accanto_{tag}.ppm")).unwrap();
+            write!(f, "P6\n{} {}\n255\n", s.w, s.h).unwrap();
+            for p in &img.px { f.write_all(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]).unwrap(); }
+        }
     }
 }

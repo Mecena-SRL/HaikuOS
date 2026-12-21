@@ -1,0 +1,25 @@
+# Tema del menu di avvio HaikuOS. Immagini (mkbg.py) e caratteri (grub-mkfont) generati da mkiso.sh.
+title-text: ""
+desktop-image: "bg.png"
+desktop-color: "#0e1422"
+terminal-font: "DejaVu Sans Regular 18"
+
++ label { top = 16% left = 0 width = 100% height = 60 align = "center"
+          text = "HaikuOS" font = "DejaVu Sans Bold 44" color = "#f2f5fa" }
++ label { top = 16%+64 left = 0 width = 100% height = 24 align = "center"
+          text = "Scegli il sistema da avviare" font = "DejaVu Sans Regular 18" color = "#8fa3ba" }
+
++ boot_menu {
+  left = 32% top = 34% width = 36% height = 42%
+  item_font = "DejaVu Sans Regular 18"
+  item_color = "#b6c3d3" selected_item_color = "#ffffff"
+  item_height = 40 item_padding = 16 item_spacing = 6
+  selected_item_pixmap_style = "sel_*.png"
+  scrollbar = false
+}
+
++ label { id = "__timeout__" top = 80% left = 0 width = 100% height = 24 align = "center"
+          text = "Avvio automatico tra %d s" font = "DejaVu Sans Regular 18" color = "#8fa3ba" }
++ label { top = 90% left = 0 width = 100% height = 24 align = "center"
+          text = "Frecce: scegli    Invio: avvia    e: modifica    c: riga di comando"
+          font = "DejaVu Sans Regular 18" color = "#5f7189" }

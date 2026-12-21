@@ -1,0 +1,155 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face{font-family:Serif;src:url(../../../fonts/SourceSerif4/SourceSerif4-Regular.ttf)}
+@font-face{font-family:Ui;src:url(../../../fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf)}
+:root{--paper:#FFFDF8;--paper2:#F4EEE3;--ink:#102139;--ink2:#56627A;--mute:#8790A0;--line:#E6DED0;--seal:#DE7B63;--sand:#EFCE8C;--sky1:#BFDDEE;--sky2:#EEF2EA}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#ECE6DA;font-family:Ui;color:var(--ink);-webkit-font-smoothing:antialiased}
+.board{display:flex;gap:56px;padding:56px 64px 48px;align-items:flex-end;justify-content:center;background:radial-gradient(1200px 600px at 30% 0%,#F7F1E6,#E7DFD1)}
+.col{display:flex;flex-direction:column;align-items:center;gap:18px}
+.cap{font-family:Serif;font-size:20px;color:var(--ink)} .cap small{display:block;font-family:Ui;font-size:13px;color:var(--ink2);text-align:center;margin-top:4px}
+.title{font-family:Serif;font-size:30px;padding:40px 64px 0;background:#F7F1E6} .title small{font-family:Ui;font-size:15px;color:var(--ink2);display:block;margin-top:6px}
+/* schermi */
+.scr{position:relative;overflow:hidden;background:var(--paper)}
+.sky{background:radial-gradient(140px 140px at 78% 22%,rgba(255,240,200,.85),rgba(255,240,200,0) 70%),linear-gradient(180deg,var(--sky1),var(--sky2))}
+.stat{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--ink);padding:0 10px;height:18px}
+.stat .r{display:flex;gap:5px;align-items:center}
+.sig{display:flex;gap:1.5px;align-items:flex-end;height:9px}.sig i{width:2.5px;background:var(--ink);border-radius:1px}
+.bat{width:19px;height:9px;border:1.3px solid var(--ink);border-radius:2.5px;position:relative;padding:1.2px}.bat:after{content:"";position:absolute;right:-3.5px;top:2.2px;width:2px;height:3.5px;background:var(--ink);border-radius:0 1px 1px 0}.bat b{display:block;height:100%;width:78%;background:var(--ink);border-radius:1px}
+.serif{font-family:Serif}
+.pill{display:flex;align-items:center;gap:8px;background:rgba(255,253,248,.92);border:1px solid var(--line);border-radius:999px;box-shadow:0 6px 18px -10px rgba(120,150,170,.6)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--seal);flex:none}
+.tile{position:relative;display:grid;place-items:center;background:var(--paper);border:1px solid var(--line);box-shadow:0 1px 0 rgba(16,33,57,.04),0 8px 18px -12px rgba(16,33,57,.35)}
+.tile svg{position:relative;z-index:1}
+.tile .acc{position:absolute;border-radius:50%;background:var(--sand);opacity:.9}
+.tile.sel{background:var(--ink);border-color:var(--ink);box-shadow:0 0 0 4px rgba(239,206,140,.45),0 0 0 9px rgba(239,206,140,.18),0 10px 24px -10px rgba(16,33,57,.6)}
+.tile.sel svg{stroke:var(--paper)} .tile.sel .acc{background:#B99A5E}
+.lbl{font-size:10.5px;color:var(--ink);text-align:center;white-space:nowrap}
+.soft{position:absolute;left:0;right:0;bottom:0;display:flex;justify-content:space-between;align-items:center;background:var(--paper);border-top:1px solid var(--line);padding:0 10px;font-size:13px}
+.seal{border-radius:50%;background:var(--ink);display:grid;place-items:center;color:var(--paper);font-family:Serif;position:relative;box-shadow:0 0 0 3px var(--paper),0 0 0 4px var(--line),0 8px 20px -6px rgba(16,33,57,.5)}
+.seal:before{content:"";position:absolute;inset:4px;border:1.2px solid rgba(255,253,248,.85);border-radius:50%}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 24px -16px rgba(60,90,120,.6)}
+.k{font-size:11px;color:var(--mute);letter-spacing:.02em}
+/* dispositivi */
+.fp{width:300px;padding:30px 30px 18px;border-radius:44px 44px 64px 64px;background:linear-gradient(160deg,#2A3345,#141A26);box-shadow:inset 0 1px 0 rgba(255,255,255,.15),0 30px 60px -30px rgba(0,0,0,.6)}
+.fp .glass{border-radius:6px;padding:0;overflow:hidden;box-shadow:0 0 0 3px #0B0F18}
+.pad{margin-top:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pad .k2{height:30px;border-radius:12px;background:linear-gradient(#3A4559,#252E3E);color:#DDE3EE;font-size:13px;display:flex;align-items:center;justify-content:center;gap:5px;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.pad .k2 em{font-style:normal;font-size:8px;color:#8D97AA;letter-spacing:.06em}
+.nav{margin-top:16px;display:grid;grid-template-columns:1fr 92px 1fr;align-items:center;gap:8px}
+.nav .sk{height:24px;border-radius:12px;background:linear-gradient(#3A4559,#252E3E);box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.dpad{width:92px;height:62px;border-radius:31px;background:linear-gradient(#3A4559,#252E3E);display:grid;place-items:center;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.dpad i{width:30px;height:30px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#4C5870,#283142);box-shadow:inset 0 1px 0 rgba(255,255,255,.2)}
+.call{display:flex;justify-content:space-between;margin-top:8px}.call i{width:64px;height:20px;border-radius:10px}
+.slab{padding:12px;border-radius:52px;background:linear-gradient(150deg,#2B3243,#111621);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.12),0 40px 70px -35px rgba(0,0,0,.7)}
+.slab .glass{border-radius:41px;overflow:hidden}
+.mid{padding:16px;border-radius:34px;background:linear-gradient(150deg,#2B3243,#111621);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.12),0 36px 60px -30px rgba(0,0,0,.65)}
+.mid .glass{border-radius:18px;overflow:hidden}
+.mid .keys{display:flex;justify-content:space-between;margin-top:12px;padding:0 6px}.mid .keys i{width:70px;height:16px;border-radius:8px;background:linear-gradient(#3A4559,#252E3E)}
+.duo{display:flex;gap:0;padding:14px;border-radius:28px;background:linear-gradient(150deg,#2B3243,#111621);box-shadow:0 40px 70px -35px rgba(0,0,0,.7)}
+.duo .glass{border-radius:14px;overflow:hidden}.hinge{width:26px;background:linear-gradient(90deg,#0E121B,#232A39 50%,#0E121B)}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<symbol id="msg" viewBox="0 0 24 24"><path d="M4 5.5h16a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 3.5V17H4A1.5 1.5 0 0 1 2.5 15.5V7A1.5 1.5 0 0 1 4 5.5z"/><path d="M7 10h10M7 13h6"/></symbol>
+<symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.8-4 3.8-6.2 7.5-6.2s6.7 2.2 7.5 6.2"/></symbol>
+<symbol id="phone" viewBox="0 0 24 24"><path d="M6.5 3.5h3l1.5 4.5-2 1.5a11 11 0 0 0 5.5 5.5l1.5-2 4.5 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5.5a2 2 0 0 1 2-2z"/></symbol>
+<symbol id="cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h2M12 13h2M16 13h.5M8 16.5h2M12 16.5h2"/></symbol>
+<symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+<symbol id="calc" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="2"/><rect x="8" y="5.5" width="8" height="3.5" rx=".6"/><path d="M8.5 12.5h.01M12 12.5h.01M15.5 12.5h.01M8.5 15.5h.01M12 15.5h.01M15.5 15.5h.01M8.5 18.5h.01M12 18.5h.01M15.5 18.5h.01" stroke-width="2.4"/></symbol>
+<symbol id="note" viewBox="0 0 24 24"><path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14.5 3.5V8H19M9 12h7M9 15h7M9 18h4"/></symbol>
+<symbol id="cam" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M3.5 17.5l5-5 4 4 3-3 5 4.5"/></symbol>
+<symbol id="music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+<symbol id="tools" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></symbol>
+<symbol id="dict" viewBox="0 0 24 24"><path d="M4 5.5c2.7-1.3 5.3-1.3 8 0v14c-2.7-1.3-5.3-1.3-8 0zM20 5.5c-2.7-1.3-5.3-1.3-8 0v14c2.7-1.3 5.3-1.3 8 0z"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3L5.5 5.5"/><circle cx="12" cy="12" r="6.3"/></symbol>
+<symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5S9.4 5.9 12 3.5z"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"/></symbol>
+<symbol id="mail" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/></symbol>
+<symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4"/></symbol>
+<symbol id="back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+</defs></svg>
+<div id="root"></div>
+<script>
+const I=(id,s,sel)=>`<svg width="${s}" height="${s}" fill="none" stroke="${sel?'#FFFDF8':'#102139'}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><use href="#${id}"/></svg>`;
+const T=(id,s,sel,r)=>`<div class="tile ${sel?'sel':''}" style="width:${s}px;height:${s}px;border-radius:${r||Math.round(s*.3)}px"><span class="acc" style="width:${s*.34}px;height:${s*.34}px;right:${s*.16}px;bottom:${s*.16}px"></span>${I(id,Math.round(s*.52),sel)}</div>`;
+const stat=(t='10:30')=>`<div class="stat"><span>${t}</span><span class="r"><span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:9px;opacity:.35"></i></span><span class="bat"><b></b></span></span></div>`;
+const seal=(s,dot)=>`<div class="seal" style="width:${s}px;height:${s}px;font-size:${s*.48}px">H${dot?`<span class="dot" style="position:absolute;right:-1px;top:-1px;width:${s*.25}px;height:${s*.25}px;box-shadow:0 0 0 2px #FFFDF8"></span>`:''}</div>`;
+const APPS=[['msg','Messaggi'],['person','Rubrica'],['phone','Telefono'],['cal','Calendario'],['clock','Orologio'],['calc','Calcolatrice'],['note','Testo'],['cam','Foto'],['music','Musica'],['tools','Strumenti'],['dict','Dizionario'],['gear','Impostazioni']];
+
+// ---------- PICCOLO 240x320 ----------
+const pHome=`<div class="scr sky" style="width:240px;height:320px">${stat()}
+<div class="serif" style="text-align:center;font-size:60px;line-height:1;margin-top:26px;letter-spacing:-1px">10:30</div>
+<div style="text-align:center;font-size:12.5px;color:var(--ink2);margin-top:6px">giovedì 17 dicembre</div>
+<div class="pill" style="margin:14px 12px 0;padding:7px 11px;font-size:11px"><span class="dot"></span><span><b style="font-weight:normal;color:var(--ink)">2 messaggi</b> <span style="color:var(--mute)">·</span> Anna alle 18:00</span></div>
+<div style="display:flex;justify-content:space-around;margin-top:16px;padding:0 6px">${[['msg','Messaggi',1],['phone','Telefono'],['person','Rubrica'],['cam','Foto']].map(a=>`<div class="col" style="gap:5px">${T(a[0],40,a[2])}<span class="lbl">${a[1]}</span></div>`).join('')}</div>
+<div class="soft" style="height:32px"><span>Menu</span>${seal(24)}<span>Rubrica</span></div></div>`;
+const pMenu=`<div class="scr" style="width:240px;height:320px">${stat()}
+<div style="display:flex;justify-content:space-between;align-items:baseline;padding:4px 12px 6px;border-bottom:1px solid var(--line);background:var(--paper2)"><span class="serif" style="font-size:16px">Menu</span><span class="k">4 / 13</span></div>
+<div style="display:grid;grid-template-columns:repeat(3,1fr);row-gap:9px;padding:12px 4px 0">${APPS.map((a,i)=>`<div class="col" style="gap:5px">${T(a[0],38,i==3)}<span class="lbl" style="${i==3?'font-weight:bold':''}">${a[1]}</span></div>`).join('')}</div>
+<div class="soft" style="height:32px"><span>Elenco</span><span style="font-size:11px;color:var(--mute)">Apri</span><span>Indietro</span></div></div>`;
+const featurephone=s=>`<div class="fp"><div class="glass">${s}</div>
+<div class="nav"><span class="sk"></span><span class="dpad"><i></i></span><span class="sk"></span></div>
+<div class="call"><i style="background:linear-gradient(#3F8F62,#2B6B47)"></i><i style="background:linear-gradient(#C1584A,#93392F)"></i></div>
+<div class="pad">${['1','2 abc','3 def','4 ghi','5 jkl','6 mno','7 pqrs','8 tuv','9 wxyz','✱','0 ␣','#'].map(k=>{const[a,b]=k.split(' ');return `<span class="k2">${a}${b?`<em>${b}</em>`:''}</span>`}).join('')}</div></div>`;
+
+// ---------- MEDIO 320x480 ----------
+const mHome=`<div class="scr sky" style="width:320px;height:480px">${stat()}
+<div style="padding:20px 18px 0"><div class="serif" style="font-size:58px;line-height:1;letter-spacing:-1px">10:30</div><div style="font-size:13.5px;color:var(--ink2);margin-top:6px">giovedì 17 dicembre</div></div>
+<div style="display:grid;grid-template-columns:1.7fr 1fr;gap:8px;padding:18px 14px 0">
+<div class="card" style="padding:12px 13px;grid-row:span 2;position:relative"><div class="k">OGGI</div><div class="serif" style="font-size:21px;margin-top:8px">Anna, 18:00</div><div style="font-size:12px;color:var(--ink2);margin-top:4px">Cena · Via Roma 12</div><div style="display:flex;gap:6px;margin-top:12px;font-size:11px;color:var(--ink2)">${I('sun',14)} 12° sereno</div><span class="dot" style="position:absolute;right:12px;top:12px"></span></div>
+<div class="card" style="padding:10px 11px"><div class="k">POSTA</div><div class="serif" style="font-size:15px;margin-top:4px">2 nuovi</div></div>
+<div class="card" style="padding:10px 11px"><div class="k">MUSICA</div><div class="serif" style="font-size:13.5px;margin-top:4px">Neve sul lago</div></div></div>
+<div class="card" style="margin:8px 14px 0;padding:10px 12px;display:flex;align-items:center;gap:10px">${I('cam',18)}<span style="font-size:12px">Foto di oggi</span><span style="margin-left:auto;display:flex;gap:4px">${['#C9D9C3','#E8C9A9','#B9CBDD','#D9C2D2'].map(c=>`<i style="width:30px;height:22px;border-radius:4px;background:${c}"></i>`).join('')}</span></div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:92px;background:var(--paper);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-around;padding:0 8px">${T('phone',44)}${T('msg',44)}<div class="col" style="gap:4px">${seal(52,1)}<span class="lbl" style="color:var(--mute)">Indice</span></div>${T('person',44)}${T('globe',44)}</div></div>`;
+const mMenu=`<div class="scr" style="width:320px;height:480px;background:linear-gradient(180deg,#E4EDF2,var(--paper) 30%)">${stat()}
+<div class="pill" style="margin:10px 14px 0;padding:9px 14px;font-size:13px;color:var(--mute);box-shadow:none">${I('search',16)} Cerca app, file e comandi</div>
+<div style="display:grid;grid-template-columns:repeat(4,1fr);row-gap:14px;padding:18px 6px 0">${[...APPS,['globe','Browser'],['mail','Posta'],['folder','File'],['note','Documenti']].map((a,i)=>`<div class="col" style="gap:6px">${T(a[0],44,i==0)}<span class="lbl" style="font-size:11px">${a[1]}</span></div>`).join('')}</div>
+<div style="display:flex;gap:7px;justify-content:center;margin-top:16px">${[1,0,0].map(o=>`<i style="width:${o?16:6}px;height:6px;border-radius:3px;background:${o?'#102139':'#D6CEBF'}"></i>`).join('')}</div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:70px;background:var(--paper);border-top:1px solid var(--line);display:grid;place-items:center">${seal(44)}</div></div>`;
+const midphone=s=>`<div class="mid"><div class="glass">${s}</div><div class="keys"><i></i><i></i></div></div>`;
+
+// ---------- TELEFONO 390x844 ----------
+const tHome=`<div class="scr sky" style="width:390px;height:844px">
+<div style="height:46px;display:flex;align-items:center;justify-content:space-between;padding:6px 30px 0;font-size:15px"><b style="font-weight:normal">10:30</b><span style="width:110px;height:30px;border-radius:15px;background:#0B0F18;position:absolute;left:140px;top:10px"></span><span class="r" style="display:flex;gap:6px;align-items:center"><span class="sig" style="height:12px"><i style="height:4px;width:3.5px"></i><i style="height:7px;width:3.5px"></i><i style="height:10px;width:3.5px"></i><i style="height:12px;width:3.5px;opacity:.35"></i></span><span class="bat" style="width:25px;height:12px"><b></b></span></span></div>
+<div style="padding:44px 26px 0"><div class="serif" style="font-size:52px;line-height:1.02">Giovedì</div><div class="serif" style="font-size:28px;color:var(--ink2);margin-top:4px">17 dicembre</div></div>
+<div class="card" style="margin:34px 20px 0;padding:18px 18px 16px;position:relative;border-radius:16px"><div class="k">OGGI</div><div class="serif" style="font-size:30px;margin-top:10px">Anna, 18:00</div><div style="font-size:15px;color:var(--ink2);margin-top:6px">Cena · Via Roma 12</div><div style="display:flex;gap:8px;align-items:center;margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;color:var(--ink2)">${I('sun',16)} 12° sereno · la sera arriva alle 17:12</div><span class="dot" style="position:absolute;right:18px;top:18px;width:9px;height:9px"></span></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 20px 0">
+<div class="card" style="padding:15px;border-radius:16px"><div class="k">MUSICA</div><div class="serif" style="font-size:19px;margin-top:8px">Neve sul lago</div><div style="font-size:13px;color:var(--ink2);margin-top:3px">Lumen Trio</div><div style="height:4px;border-radius:2px;background:var(--paper2);margin-top:14px"><i style="display:block;width:38%;height:100%;border-radius:2px;background:var(--ink)"></i></div></div>
+<div class="card" style="padding:15px;border-radius:16px"><div class="k">POSTA</div><div class="serif" style="font-size:19px;margin-top:8px">2 persone</div><div style="font-size:13px;color:var(--ink2);margin-top:3px">Marta, Luca</div><div style="display:flex;margin-top:12px">${['M','L'].map((c,i)=>`<i style="width:26px;height:26px;border-radius:50%;background:${i?'#C9D9C3':'#EFCE8C'};display:grid;place-items:center;font-style:normal;font-size:12px;margin-left:${i?-6:0}px;box-shadow:0 0 0 2px #FFFDF8">${c}</i>`).join('')}</div></div></div>
+<div class="card" style="margin:12px 20px 0;padding:14px 15px;border-radius:16px"><div class="k">FOTO DI OGGI</div><div style="display:flex;gap:8px;margin-top:10px">${['linear-gradient(#9DC0D8,#E9D8B5)','linear-gradient(#E8C9A9,#C98F6E)','linear-gradient(#B9D0C2,#6F9A82)','linear-gradient(#2B3F66,#C9A0B8)'].map(c=>`<i style="flex:1;height:58px;border-radius:8px;background:${c}"></i>`).join('')}</div></div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:132px;background:linear-gradient(180deg,rgba(255,253,248,.0),rgba(255,253,248,.96) 22%);display:flex;align-items:center;justify-content:space-around;padding:0 14px 26px">${T('phone',54,0,17)}${T('msg',54,0,17)}<div class="col" style="gap:6px;margin-top:20px">${seal(66,1)}<span class="lbl" style="color:var(--mute);font-size:11px">Indice</span></div>${T('person',54,0,17)}${T('globe',54,0,17)}</div>
+<i style="position:absolute;left:128px;bottom:8px;width:134px;height:5px;border-radius:3px;background:var(--ink)"></i></div>`;
+const LIST=[['A',[['cam','Anteprima','Immagini e PDF'],['dict','Aiuto','Guida e «Che cos\'è?»']]],['B',[['globe','Browser','Siti e pagine']]],['C',[['calc','Calcolatrice','Calcoli e conversioni'],['cal','Calendario','Mese, settimana, agenda'],['person','Contatti','Rubrica']]],['D',[['dict','Dizionario','Parole e traduzioni']]]];
+const tMenu=`<div class="scr" style="width:390px;height:844px;background:linear-gradient(180deg,#9EB9CF,#C9DAE4)">
+<div style="height:46px;display:flex;align-items:center;justify-content:space-between;padding:6px 30px 0;font-size:15px"><span>10:30</span><span style="width:110px;height:30px;border-radius:15px;background:#0B0F18;position:absolute;left:140px;top:10px"></span><span class="bat" style="width:25px;height:12px"><b></b></span></div>
+<div style="position:absolute;left:0;right:0;top:118px;bottom:0;background:var(--paper);border-radius:26px 26px 0 0;box-shadow:0 -10px 40px -10px rgba(16,33,57,.35)">
+<i style="display:block;width:40px;height:5px;border-radius:3px;background:var(--line);margin:10px auto 0"></i>
+<div style="display:flex;gap:22px;padding:16px 24px 0;font-size:15px;color:var(--mute)">${['Recenti','App','Luoghi','Comandi'].map(c=>`<span style="${c=='App'?'color:#102139;border-bottom:2px solid #102139;padding-bottom:6px':''}">${c}</span>`).join('')}</div>
+<div style="padding:4px 40px 0 24px">${LIST.map(([l,it])=>`<div class="serif" style="font-size:15px;color:var(--mute);margin:14px 0 6px">${l}</div>`+it.map(a=>`<div style="display:flex;align-items:center;gap:14px;padding:7px 8px;margin:0 -8px;border-radius:12px;${a[1]=='Calendario'?'background:#F1EADD':''}">${T(a[0],44,a[1]=='Calendario',14)}<div><div style="font-size:17px">${a[1]}</div><div style="font-size:12.5px;color:var(--ink2);margin-top:2px">${a[2]}</div></div></div>`).join('')).join('')}</div>
+<div style="position:absolute;right:10px;top:70px;display:flex;flex-direction:column;gap:3.6px;font-size:10px;text-align:center;color:var(--mute)">${'ABCDEFGHILMNOPRSTUVZ'.split('').map(c=>`<span style="${'ABCD'.includes(c)?'color:#102139':''}">${c}</span>`).join('')}</div>
+<div style="position:absolute;left:16px;right:16px;bottom:34px;display:flex;align-items:center;gap:12px"><div class="pill" style="flex:1;padding:13px 16px;font-size:15px;color:var(--mute);background:var(--paper2);box-shadow:none">${I('search',18)} Cerca app, file e comandi</div>${seal(50)}</div>
+<i style="position:absolute;left:128px;bottom:8px;width:134px;height:5px;border-radius:3px;background:var(--ink)"></i></div></div>`;
+const slab=s=>`<div class="slab"><div class="glass">${s}</div></div>`;
+
+// ---------- DOPPIO ----------
+const P=[['Anna Rossi','339 123 4567',1],['Bruno Esposito','347 220 1188'],['Chiara Bianchi','333 908 7712'],['Davide Conti','340 555 0192'],['Elena Greco','328 761 4420'],['Franco Neri','349 302 6671']];
+const dL=`<div class="scr" style="width:360px;height:520px">${stat()}<div style="padding:8px 18px 4px;display:flex;justify-content:space-between;align-items:baseline"><span class="serif" style="font-size:26px">Rubrica</span><span class="k">6 contatti</span></div>
+<div class="pill" style="margin:6px 16px 10px;padding:9px 13px;font-size:13px;color:var(--mute);background:var(--paper2);box-shadow:none">${I('search',15)} Cerca</div>
+${P.map(p=>`<div style="display:flex;align-items:center;gap:12px;padding:9px 18px;${p[2]?'background:#F1EADD;box-shadow:inset 3px 0 0 #DE7B63':''}"><i style="width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-family:Serif;font-size:17px;background:${p[2]?'#102139':'#F2E2BF'};color:${p[2]?'#FFFDF8':'#102139'}">${p[0][0]}</i><div><div style="font-size:15.5px">${p[0]}</div><div style="font-size:12.5px;color:var(--ink2);margin-top:1px">${p[1]}</div></div></div>`).join('')}</div>`;
+const dR=`<div class="scr" style="width:360px;height:520px">${stat()}<div style="text-align:center;padding-top:26px"><i style="width:92px;height:92px;border-radius:50%;display:inline-grid;place-items:center;font-style:normal;font-family:Serif;font-size:40px;background:var(--sand)">A</i><div class="serif" style="font-size:28px;margin-top:12px">Anna Rossi</div><div class="k" style="margin-top:4px">PREFERITA</div></div>
+<div style="display:flex;justify-content:center;gap:26px;margin-top:22px">${[['phone','Chiama',1],['msg','Scrivi'],['mail','Posta']].map(a=>`<div class="col" style="gap:6px">${T(a[0],50,a[2],16)}<span class="lbl" style="font-size:12px">${a[1]}</span></div>`).join('')}</div>
+<div style="margin:24px 18px 0;display:flex;flex-direction:column;gap:8px">${[['Cellulare','339 123 4567'],['Email','anna.rossi@example.org'],['Compleanno','3 marzo']].map(r=>`<div class="card" style="padding:10px 14px;box-shadow:none;background:var(--paper2)"><div class="k">${r[0].toUpperCase()}</div><div style="font-size:15px;margin-top:3px">${r[1]}</div></div>`).join('')}</div></div>`;
+
+document.getElementById('root').innerHTML=`
+<div id="piccolo"><div class="title">Piccolo · 240×320, tastierino<small>Standby attivo e menu a griglia 3×4: ora, riga viva, quattro scorciatoie; i tasti funzione con il sigillo come OK.</small></div><div class="board">
+<div class="col">${featurephone(pHome)}<div class="cap">Inizio<small>«2 messaggi · Anna alle 18:00»</small></div></div>
+<div class="col">${featurephone(pMenu)}<div class="cap">Menu<small>Icone o elenco, cifre 1-9</small></div></div></div></div>
+<div id="medio"><div class="title">Medio · 320×480, tocco e tasti<small>Ritagli a due colonne, dock e sigillo; menu a pagine con la ricerca in cima.</small></div><div class="board">
+<div class="col">${midphone(mHome)}<div class="cap">Inizio<small>Oggi, Posta, Musica, Foto</small></div></div>
+<div class="col">${midphone(mMenu)}<div class="cap">Menu<small>Griglia 4×4 a pagine</small></div></div></div></div>
+<div id="telefono"><div class="title">Telefono · 390×844<small>Data grande, Ritagli in pila, dock con il sigillo; l'Indice sale come un foglio con la ricerca sotto il pollice e il salto per lettera.</small></div><div class="board">
+<div class="col">${slab(tHome)}<div class="cap">Inizio<small>Ritagli di carta, luce dell'ora</small></div></div>
+<div class="col">${slab(tMenu)}<div class="cap">Indice<small>Categorie, A-Z, Cerca in basso</small></div></div></div></div>
+<div id="doppio"><div class="title">Doppio schermo · 2 × 360×520<small>Elenco a sinistra, scheda a destra attraverso la cerniera; stessa grammatica, stessi verbi.</small></div><div class="board" style="justify-content:center">
+<div class="col"><div class="duo"><div class="glass">${dL}</div><div class="hinge"></div><div class="glass">${dR}</div></div><div class="cap">Rubrica estesa<small>Chiama, Scrivi, Posta</small></div></div></div></div>`;
+</script></body></html>

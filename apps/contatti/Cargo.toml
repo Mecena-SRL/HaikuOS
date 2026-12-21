@@ -1,0 +1,24 @@
+[package]
+name = "contatti"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Contatti isolati col cuore `haiku-contatti` (come GNOME Contatti) che usa anche la scrivania,
+# sopra la rubrica del telefono (`haiku-phonecore`). Si compila con `apps/build.sh`.
+[dependencies]
+haiku-contatti = { path = "../contatticore" }
+haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 1 MB di heap: rubriche importate lunghe (`apps/heap.rs`).
+default = ["heap-big"]
+heap-big = []
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

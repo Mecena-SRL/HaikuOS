@@ -6,7 +6,8 @@
 //!
 //! - `gpt`: tabelle GUID, scrittura sicura (prima la copia di riserva), riparazione;
 //! - `probe`: riconoscimento dei file system (Kintsugi, FAT32, exFAT, NTFS, ext, APFS, HFS+);
-//! - `fat32`: formattazione FAT32 conforme per chiavette e schede SD;
+//! - `fat32`: formattazione FAT32 conforme per chiavette e schede SD, copia di file;
+//! - `install`, `wizard`: «Installa HaikuOS» (disco intero: EFI + Kintsugi) e le sue schermate;
 //! - `ops`: coda di operazioni, validazione e applicazione;
 //! - `app`, `layout`, `draw`: interfaccia vettoriale da 480×272 in su.
 
@@ -24,11 +25,17 @@ pub(crate) mod prelude {
 }
 
 pub mod app;
+pub mod demo;
 pub mod draw;
 pub mod fat32;
 pub mod gpt;
+pub mod install;
+pub mod wizard;
 pub mod layout;
+pub mod ext4;
+pub mod ntfs;
 pub mod ops;
 pub mod pool;
 pub mod probe;
 pub mod sector;
+pub mod slots;

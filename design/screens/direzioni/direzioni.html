@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Due strade: Luce e Carta viva</title>
+<script src="../../manuale/icone.js"></script>
+<style>
+@font-face { font-family: Inter; src: url(../../../fonts/Inter/Inter-Variable.ttf); font-weight: 100 900; }
+@font-face { font-family: 'Source Serif'; src: url(../../../fonts/SourceSerif4/SourceSerif4-Regular.ttf); }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #2A2E35; font-family: Inter, sans-serif; -webkit-font-smoothing: antialiased; font-feature-settings: 'tnum' 0, 'cv11' 1; }
+svg .p { fill: currentColor; stroke: none; } svg .pf { fill: currentColor; } svg .v { stroke-width: 2; }
+svg.i { display: block; flex: none; }
+
+/* ── Le due strade: solo gettoni ─────────────────────────────────────────── */
+[data-dir="a"] {
+  --wall: radial-gradient(420px 300px at 18% -6%, rgba(255,136,72,.40), transparent 64%),
+          radial-gradient(460px 320px at 96% -4%, rgba(146,98,255,.30), transparent 62%),
+          linear-gradient(180deg, #131823 0%, #0A0D12 72%);
+  --board: #0E1116; --board-t: #EEF2F6; --board-t2: #A7B1BD;
+  --s1: #12161D; --s2: #1B212A; --s3: #262E39; --card: rgba(20,25,33,.78);
+  --line: rgba(255,255,255,.08); --line2: rgba(255,255,255,.18);
+  --t1: #EEF2F6; --t2: #A7B1BD; --t3: #8893A0;
+  --acc: #33C8F5; --on-acc: #03151C; --acc-soft: rgba(51,200,245,.15); --acc-t: #5DD5F8;
+  --att: #FF6A4D; --ok: #3DDC97;
+  --toast: #262E39; --toast-t: #EEF2F6; --toast-acc: #5DD5F8;
+  --scr: #F5B83D; --par: #33C8F5; --tem: #3DDC97; --gua: #B68CFF; --sis: #93A0B2; --on-fam: #0A0D12; --pdf: #FF6A4D;
+  --f-disp: Inter; --w-disp: 200; --f-tit: Inter; --w-tit: 600; --ls-disp: -.045em;
+  --r-ctl: 6px; --r-card: 14px; --r-win: 10px; --r-tile: 26%; --r-bub: 18px;
+  --sh: 0 24px 48px -24px rgba(0,0,0,.9);
+  --hdr-tt: uppercase; --hdr-c: var(--acc-t); --hdr-ls: .12em; --hdr-fs: 11px; --hdr-fw: 700; --hdr-line: rgba(51,200,245,.5);
+  --bezel: #050608; --fuoco: 0 0 0 1px var(--acc), 0 0 16px rgba(51,200,245,.45);
+  --tonal: 16%;
+}
+[data-dir="b"] {
+  --wall: radial-gradient(150px 150px at 80% 24%, rgba(255,240,214,.95), rgba(255,240,214,0) 70%),
+          linear-gradient(180deg, #E9805A 0%, #F2A77F 36%, #F8D0AE 70%, #FCE6D2 100%);
+  --board: #F4EEE6; --board-t: #0D1B2E; --board-t2: #4A5567;
+  --s1: #FFFCF7; --s2: #F3EDE4; --s3: #E7DFD3; --card: rgba(255,252,247,.94);
+  --line: rgba(13,27,46,.10); --line2: rgba(13,27,46,.24);
+  --t1: #0D1B2E; --t2: #475266; --t3: #5E6878;
+  --acc: #2B59E8; --on-acc: #FFFFFF; --acc-soft: rgba(43,89,232,.12); --acc-t: #2148C9;
+  --att: #C03A20; --ok: #187A4E;
+  --toast: #0D1B2E; --toast-t: #FFFCF7; --toast-acc: #9DB8FF;
+  --scr: #C97C14; --par: #2B6FD8; --tem: #208F5A; --gua: #7653D6; --sis: #5A6A80; --on-fam: #FFFFFF; --pdf: #C03A20;
+  --f-disp: 'Source Serif'; --w-disp: 400; --f-tit: 'Source Serif'; --w-tit: 400; --ls-disp: -.02em;
+  --r-ctl: 10px; --r-card: 18px; --r-win: 12px; --r-tile: 30%; --r-bub: 20px;
+  --sh: 0 24px 48px -24px rgba(110,60,30,.5);
+  --hdr-tt: none; --hdr-c: var(--t3); --hdr-ls: 0; --hdr-fs: 13px; --hdr-fw: 600; --hdr-line: transparent;
+  --bezel: #1A1D24; --fuoco: 0 0 0 3px rgba(43,89,232,.28);
+  --tonal: 13%;
+}
+
+/* ── Tavola ───────────────────────────────────────────────────────────────── */
+.board { width: 1880px; padding: 52px 64px 56px; background: var(--board); color: var(--board-t); }
+.board h1 { font: 600 34px/40px Inter; letter-spacing: -.02em; }
+.board h1 b { color: var(--acc-t); font-weight: 600; }
+.board .lead { font: 400 16px/24px Inter; color: var(--board-t2); margin-top: 8px; max-width: 1180px; }
+.row { display: flex; gap: 40px; margin-top: 36px; align-items: flex-start; }
+.col { display: flex; flex-direction: column; gap: 14px; }
+.cap { font: 500 13px/18px Inter; color: var(--board-t2); }
+.cap b { color: var(--board-t); font-weight: 600; }
+
+/* ── Telefono ─────────────────────────────────────────────────────────────── */
+.ph { width: 380px; height: 800px; padding: 10px; border-radius: 52px; background: var(--bezel); box-shadow: 0 30px 60px -30px rgba(0,0,0,.6), inset 0 0 0 1px rgba(255,255,255,.08); }
+.scr { position: relative; width: 360px; height: 780px; border-radius: 42px; overflow: hidden; background: var(--wall); color: var(--t1); font-family: Inter; }
+.scr.foglio { background: var(--s1); }
+.stat { height: 34px; display: flex; align-items: center; justify-content: space-between; padding: 6px 26px 0; font: 600 14px Inter; }
+.stat .r { display: flex; gap: 6px; align-items: center; font-weight: 600; font-size: 13px; }
+.disp { font-family: var(--f-disp); font-weight: var(--w-disp); letter-spacing: var(--ls-disp); }
+.tit { font-family: var(--f-tit); font-weight: var(--w-tit); }
+.home .ora { font-size: 108px; line-height: 100px; padding: 30px 24px 0; font-variant-numeric: tabular-nums; }
+.home .data { font: 500 18px/24px Inter; padding: 10px 26px 0; }
+.home .meteo { display: flex; align-items: center; gap: 7px; font: 400 14px/20px Inter; color: var(--t2); padding: 4px 26px 0; }
+[data-dir="b"] .home .meteo { color: var(--t1); }
+.hdr { font: var(--hdr-fw) var(--hdr-fs)/16px Inter; text-transform: var(--hdr-tt); letter-spacing: var(--hdr-ls); color: var(--hdr-c);
+  padding-bottom: 7px; border-bottom: 1px solid var(--hdr-line); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r-card); }
+.agenda { margin: 26px 16px 0; padding: 14px 16px 6px; }
+.ev { display: flex; gap: 14px; align-items: baseline; padding: 10px 0; }
+.ev + .ev { border-top: 1px solid var(--line); }
+.ev .h { font: 600 15px/20px Inter; color: var(--acc-t); font-variant-numeric: tabular-nums; width: 44px; }
+.ev .w { font: 500 16px/20px Inter; } .ev .w small { display: block; font: 400 13px/18px Inter; color: var(--t2); margin-top: 2px; }
+.player { margin: 12px 16px 0; padding: 12px; display: flex; gap: 12px; align-items: center; }
+.cover { width: 52px; height: 52px; border-radius: calc(var(--r-card) - 6px); background: linear-gradient(135deg, #2D6FD6, #1A9C8F 55%, #F2B04A); flex: none; }
+.player .w { flex: 1; font: 600 15px/20px Inter; } .player .w small { display: block; font: 400 13px/18px Inter; color: var(--t2); }
+.barra { height: 3px; border-radius: 2px; background: var(--line2); margin-top: 8px; position: relative; overflow: hidden; }
+.barra i { position: absolute; inset: 0 60% 0 0; background: var(--acc); border-radius: 2px; }
+.play { width: 44px; height: 44px; border-radius: 50%; background: var(--acc); color: var(--on-acc); display: grid; place-items: center; flex: none; }
+.posati { display: flex; gap: 10px; margin: 16px 16px 0; }
+.posato { flex: 1; display: flex; align-items: center; gap: 10px; padding: 10px; }
+.posato span { font: 500 14px/18px Inter; }
+.corti { position: absolute; left: 16px; right: 16px; bottom: 90px; display: flex; justify-content: space-between; padding: 0 10px; }
+.corti span { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 64px; }
+.corti small { font: 500 12px/16px Inter; color: var(--t1); }
+.oriz { position: absolute; left: 0; right: 0; bottom: 0; height: 74px; padding: 8px 12px 22px; display: flex; gap: 6px; align-items: center;
+  background: var(--card); border-top: 1px solid var(--line); backdrop-filter: blur(8px); }
+.oriz .ind { width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--r-ctl); color: var(--t1); }
+.tab { height: 44px; display: flex; align-items: center; gap: 8px; padding: 0 14px; font: 500 14px Inter; color: var(--t2); position: relative; border-radius: var(--r-ctl); }
+.tab.on { color: var(--t1); background: var(--acc-soft); }
+.tab.on::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 2px; background: var(--acc); }
+.maniglia { position: absolute; left: 50%; bottom: 8px; width: 120px; height: 4px; margin-left: -60px; border-radius: 2px; background: var(--t1); opacity: .5; }
+
+/* tessere e file */
+.tile { display: grid; place-items: center; border-radius: var(--r-tile); color: var(--on-fam); flex: none; }
+.ftile { display: grid; place-items: center; border-radius: 10px; flex: none; color: var(--c); background: color-mix(in srgb, var(--c) var(--tonal), transparent); }
+
+/* conversazione */
+.testa { height: 60px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--line); }
+.ico { width: 44px; height: 44px; display: grid; place-items: center; border-radius: var(--r-ctl); color: var(--t1); flex: none; }
+.avatar { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font: 600 14px Inter; color: var(--on-fam); flex: none; }
+.testa .nome { flex: 1; } .testa .nome b { display: block; font: 600 17px/22px Inter; } .testa .nome small { font: 500 12px/16px Inter; color: var(--ok); }
+.msgs { position: absolute; left: 0; right: 0; top: 94px; bottom: 86px; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; padding: 0 14px 12px; }
+.giorno { align-self: center; font: 600 12px/16px Inter; letter-spacing: var(--hdr-ls); text-transform: var(--hdr-tt); color: var(--t3); margin-bottom: 6px; }
+.bub { max-width: 78%; padding: 10px 14px 8px; font: 400 16px/22px Inter; border-radius: var(--r-bub); }
+.bub small { display: block; font: 500 11px/14px Inter; color: var(--t3); margin-top: 3px; text-align: right; }
+.bub.in { align-self: flex-start; background: var(--s2); border-bottom-left-radius: 6px; }
+.bub.out { align-self: flex-end; background: var(--acc); color: var(--on-acc); border-bottom-right-radius: 6px; }
+.bub.out small { color: inherit; opacity: .72; }
+.scrivi { position: absolute; left: 0; right: 0; bottom: 0; height: 86px; padding: 10px 12px 24px; display: flex; gap: 8px; align-items: center; background: var(--s1); border-top: 1px solid var(--line); }
+.campo-m { flex: 1; height: 44px; border-radius: 22px; background: var(--s2); display: flex; align-items: center; padding: 0 16px; font: 400 16px Inter; color: var(--t3); }
+.tondo { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--s2); color: var(--t1); }
+.tondo.acc { background: var(--acc); color: var(--on-acc); }
+
+/* ── Scrivania ─────────────────────────────────────────────────────────────── */
+.desk { position: relative; width: 912px; height: 570px; border-radius: 14px; overflow: hidden; background: var(--wall); color: var(--t1); font-family: Inter; box-shadow: 0 30px 60px -34px rgba(0,0,0,.7); }
+.sys { height: 30px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; font: 500 12.5px Inter; background: var(--card); border-bottom: 1px solid var(--line); }
+.sys .r { display: flex; gap: 10px; align-items: center; }
+.win { position: absolute; left: 24px; top: 50px; width: 610px; height: 372px; background: var(--s1); border: 1px solid var(--line2); border-radius: var(--r-win); overflow: hidden; box-shadow: var(--sh), var(--fuoco); }
+.whead { height: 46px; display: flex; align-items: center; gap: 6px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); }
+.whead .t { font-size: 17px; margin: 0 14px 0 8px; }
+.qb { height: 32px; display: flex; align-items: center; gap: 7px; padding: 0 10px; border-radius: var(--r-ctl); font: 500 13px Inter; color: var(--t1); }
+.chiudi { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--s3); color: var(--t1); margin-left: 4px; }
+.wbar { height: 40px; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--line); font: 400 13px Inter; color: var(--t2); }
+.wbar b { color: var(--t1); font-weight: 600; }
+.seg { margin-left: auto; display: flex; border: 1px solid var(--line2); border-radius: var(--r-ctl); overflow: hidden; }
+.seg span { width: 34px; height: 26px; display: grid; place-items: center; color: var(--t2); }
+.seg span.on { background: var(--acc); color: var(--on-acc); }
+.wbody { display: flex; height: calc(100% - 86px - 26px); }
+.side { width: 170px; background: var(--s2); padding: 10px 8px; border-right: 1px solid var(--line); }
+.side .hdr { margin: 4px 8px 6px; }
+.voce { height: 30px; display: flex; align-items: center; gap: 10px; padding: 0 10px; font: 500 13px Inter; color: var(--t1); border-radius: var(--r-ctl); position: relative; }
+.voce svg { color: var(--t2); }
+.voce.on { background: var(--acc-soft); color: var(--acc-t); } .voce.on svg { color: var(--acc-t); }
+.voce.on::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--acc); }
+.grid { flex: 1; display: grid; grid-template-columns: repeat(4, 1fr); align-content: start; gap: 10px 6px; padding: 16px; }
+.fil { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 10px 4px 8px; border-radius: var(--r-ctl); font: 500 12.5px Inter; }
+.fil.sel { background: var(--acc-soft); box-shadow: inset 0 0 0 1.5px var(--acc); }
+.fil.sel span { color: var(--acc-t); font-weight: 600; }
+.wfoot { height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px solid var(--line); font: 400 11.5px Inter; color: var(--t2); background: var(--s2); }
+.k { font: 500 10.5px Inter; padding: 1px 5px; border: 1px solid var(--line2); border-radius: 4px; color: var(--t1); }
+.menu { position: absolute; left: 604px; top: 196px; width: 236px; background: var(--s2); border: 1px solid var(--line2); border-radius: var(--r-win); padding: 6px; box-shadow: var(--sh); }
+.mrow { display: flex; justify-content: space-between; padding: 2px 4px 6px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.mrow span { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--r-ctl); color: var(--t1); }
+.mi { height: 30px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-radius: var(--r-ctl); font: 400 13px Inter; }
+.mi em { font-style: normal; font: 400 11.5px Inter; color: var(--t3); }
+.mi.b { font-weight: 600; }
+.mi.on { background: var(--acc); color: var(--on-acc); } .mi.on em { color: inherit; opacity: .8; }
+.msep { height: 1px; background: var(--line); margin: 4px 6px; }
+.ritaglio { position: absolute; right: 24px; top: 50px; width: 200px; padding: 16px 18px; }
+.ritaglio .ora { font-size: 58px; line-height: 58px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.dock { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--card); border-top: 1px solid var(--line); }
+.dock .tab { height: 36px; font-size: 13px; }
+.dock .fissi { display: flex; gap: 6px; padding-right: 10px; margin-right: 4px; border-right: 1px solid var(--line); }
+
+/* avviso, annulla, pannello rapido */
+.altri { display: flex; gap: 16px; align-items: flex-start; width: 912px; color: var(--t1); }
+.altri .sx { width: 420px; display: flex; flex-direction: column; gap: 14px; }
+.pz { background: var(--s1); border: 1px solid var(--line2); border-radius: var(--r-card); box-shadow: var(--sh); }
+.avv { display: flex; gap: 12px; padding: 14px 16px; }
+.avv .w { flex: 1; } .avv .w b { font: 600 14px/20px Inter; } .avv .w em { float: right; font: 400 12px/20px Inter; font-style: normal; color: var(--t3); }
+.avv p { font: 400 14px/20px Inter; margin: 2px 0 10px; }
+.btn.s { height: 32px; padding: 0 12px; font-size: 13px; margin-right: 6px; }
+.toast { height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 16px; border-radius: calc(var(--r-ctl) + 4px); background: var(--toast); color: var(--toast-t); font: 400 14px Inter; box-shadow: var(--sh); }
+.toast b { margin-left: auto; color: var(--toast-acc); font: 700 13px Inter; text-transform: var(--hdr-tt); letter-spacing: var(--hdr-ls); padding: 0 6px; }
+.toast .k { color: inherit; border-color: currentColor; opacity: .7; }
+.rapido { flex: 1; padding: 14px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.qt { height: 48px; display: flex; align-items: center; gap: 9px; padding: 0 10px; border-radius: var(--r-ctl); background: var(--s2); font: 600 13px/16px Inter; }
+.qt small { display: block; font: 400 11.5px/14px Inter; color: var(--t2); }
+.qt.on { background: var(--acc); color: var(--on-acc); } .qt.on small { color: inherit; opacity: .8; }
+.lum { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 4px; margin-top: 4px; color: var(--t2); }
+.lum i { flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--acc) 65%, var(--line2) 65%); position: relative; }
+.lum i::after { content: ''; position: absolute; left: 65%; top: -8px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 0 3px var(--s1); }
+
+/* ── Gettoni ─────────────────────────────────────────────────────────────── */
+.spec { display: grid; grid-template-columns: 1.25fr .8fr 1.1fr; gap: 48px; margin-top: 40px; padding-top: 32px; border-top: 1px solid rgba(128,128,128,.25); }
+.spec h3 { font: 600 12px/16px Inter; letter-spacing: .1em; text-transform: uppercase; color: var(--board-t2); margin-bottom: 12px; }
+.sw { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.sw div { height: 64px; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; justify-content: flex-end; font: 600 12px/15px Inter; border: 1px solid rgba(128,128,128,.25); }
+.sw div small { font: 500 11px/14px 'JetBrains Mono', monospace; opacity: .8; }
+.fams { display: flex; gap: 8px; margin-top: 10px; }
+.type .r1 { font-size: 64px; line-height: 64px; }
+.type p { margin-top: 8px; font: 400 15px/22px Inter; color: var(--board-t2); }
+.type p b { color: var(--board-t); }
+.comp { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; color: var(--t1); }
+.surface { background: var(--s1); border-radius: 14px; padding: 16px; border: 1px solid var(--line); }
+.btn { height: 40px; display: inline-flex; align-items: center; gap: 8px; padding: 0 18px; border-radius: var(--r-ctl); font: 600 14px Inter; }
+.btn.p { background: var(--acc); color: var(--on-acc); }
+.btn.n { border: 1px solid var(--line2); color: var(--t1); }
+.fld { width: 220px; }
+.fld label { display: block; font: 500 12px/16px Inter; color: var(--acc-t); margin-bottom: 4px; }
+[data-dir="a"] .fld .in { height: 40px; display: flex; align-items: center; padding: 0 2px; border-bottom: 2px solid var(--acc); font: 400 15px Inter; color: var(--t1); }
+[data-dir="b"] .fld .in { height: 42px; display: flex; align-items: center; padding: 0 12px; border: 2px solid var(--acc); border-radius: var(--r-ctl); background: var(--s1); font: 400 15px Inter; color: var(--t1); }
+.cur { width: 1.5px; height: 20px; background: var(--acc); margin-left: 2px; }
+.tog { width: 46px; height: 28px; border-radius: 14px; background: var(--acc); position: relative; }
+.tog::after { content: ''; position: absolute; right: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--on-acc); }
+.chip { height: 30px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-radius: 15px; font: 500 13px Inter; border: 1px solid var(--line2); }
+.chip.att { color: var(--att); border-color: color-mix(in srgb, var(--att) 55%, transparent); }
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); }
+.tabs span { padding: 8px 14px 10px; font: 600 13px Inter; color: var(--t2); position: relative; }
+.tabs span.on { color: var(--acc-t); }
+.tabs span.on::after { content: ''; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 3px; border-radius: 2px; background: var(--acc); }
+</style></head>
+<body>
+<div id="tavole"></div>
+<script>
+const I = (id, z = 16, sw = 1.3) => `<svg class="i" viewBox="0 0 16 16" width="${z}" height="${z}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${segno(id)}</svg>`;
+const FAM = { sabbia: 'scr', lago: 'par', salvia: 'tem', glicine: 'gua', ardesia: 'sis' };
+const app = id => TESSERE.find(t => t[0] === id);
+const T = (id, z) => { const t = app(id); return `<span class="tile" style="width:${z}px;height:${z}px;background:var(--${FAM[t[3]]})">${I(t[2], Math.round(z * .5), 1.6)}</span>`; };
+const F = (glyph, c, z = 44) => `<span class="ftile" style="--c:var(--${c});width:${z}px;height:${z}px">${I(glyph, Math.round(z * .5), 1.5)}</span>`;
+const sig = `<span style="display:flex;gap:2px;align-items:flex-end;height:11px">${[4, 6, 8, 11].map(h => `<i style="width:3px;height:${h}px;background:currentColor;border-radius:1px"></i>`).join('')}</span>`;
+const stat = (t = '17:16') => `<div class="stat"><span>${t}</span><span class="r">${sig}${I('wifi', 16, 1.6)}${I('batteria', 18, 1.4)}82%</span></div>`;
+
+const home = () => `<div class="ph"><div class="scr home">${stat()}
+  <div class="ora disp">17:16</div>
+  <div class="data">Giovedì 17 dicembre</div>
+  <div class="meteo">${I('tramonto', 16, 1.4)}Tramonto alle 16:43 · 6°</div>
+  <div class="card agenda"><div class="hdr">Oggi</div>
+    <div class="ev"><span class="h">18:00</span><span class="w">Dentista<small>Via Roma 12</small></span></div>
+    <div class="ev"><span class="h">20:00</span><span class="w">Cena da Anna<small>Porta il dolce</small></span></div></div>
+  <div class="card player"><span class="cover"></span><span class="w">Canzone del mare<small>In ascolto · 1:24 di 3:40</small><div class="barra"><i></i></div></span><span class="play">${I('riproduci', 18, 1.4)}</span></div>
+  <div class="posati">
+    <div class="card posato">${F('testo', 'par', 36)}<span>Spesa</span></div>
+    <div class="card posato">${F('immagini', 'gua', 36)}<span>Mare</span></div></div>
+  <div class="corti">${[['telefono', 'Telefono'], ['messaggi', 'Messaggi'], ['fotocamera', 'Fotocamera'], ['browser', 'Browser']].map(([a, n]) => `<span>${T(a, 52)}<small>${n}</small></span>`).join('')}</div>
+  <div class="oriz"><span class="ind">${I('indice', 22, 1.5)}</span><span class="tab on">${I('messaggio', 18, 1.5)}Messaggi</span><span class="tab">${I('testo', 18, 1.5)}Spesa</span></div>
+</div></div>`;
+
+const chat = () => `<div class="ph"><div class="scr foglio">${stat()}
+  <div class="testa"><span class="ico">${I('indietro', 22, 1.6)}</span><span class="avatar" style="background:var(--gua)">AB</span>
+    <span class="nome"><b>Anna Bianchi</b><small>In linea</small></span><span class="ico">${I('chiama', 21, 1.5)}</span><span class="ico">${I('menu', 22, 1.5)}</span></div>
+  <div class="msgs"><span class="giorno">Oggi</span>
+    <div class="bub in">Sei libera sabato sera?<small>16:58</small></div>
+    <div class="bub out">Sì! Cena da me alle otto?<small>17:01</small></div>
+    <div class="bub in">Arrivo alle otto, porto io il dolce.<small>17:02</small></div>
+    <div class="bub out">Perfetto, ti aspetto.<small>17:03 · Letto</small></div></div>
+  <div class="scrivi"><span class="tondo">${I('aggiungi', 20, 1.6)}</span><span class="campo-m">Scrivi un messaggio</span><span class="tondo acc">${I('invia', 20, 1.6)}</span><span class="maniglia"></span></div>
+</div></div>`;
+
+const files = [['cartella', 'scr', 'Progetti'], ['cartella', 'scr', 'Ricette'], ['testo', 'par', 'Relazione'], ['immagini', 'gua', 'Mare', 1],
+  ['griglia', 'tem', 'Spese 2026'], ['anteprima', 'pdf', 'Lezione 4'], ['musica', 'gua', 'Canzone'], ['codice', 'sis', 'script.py']];
+const desk = () => `<div class="desk">
+  <div class="sys"><span class="r">${I('tavoli', 15, 1.4)}Lavoro</span><span>gio 17 dicembre · 17:16</span><span class="r">${I('wifi', 15, 1.5)}${I('volume', 15, 1.4)}${I('batteria', 17, 1.3)}82%${I('pannello-rapido', 15, 1.4)}</span></div>
+  <div class="win">
+    <div class="whead">${F('cartella', 'scr', 26)}<span class="t tit">Documenti</span>
+      <span class="qb">${I('nuova-cartella', 16, 1.4)}Nuova cartella</span><span class="qb">${I('ordina', 16, 1.4)}Ordina</span><span class="qb">${I('cerca', 16, 1.4)}Cerca</span>
+      <span style="flex:1"></span><span class="ico" style="width:34px;height:34px">${I('menu', 18, 1.5)}</span><span class="chiudi">${I('chiudi', 12, 1.8)}</span></div>
+    <div class="wbar"><span class="ico" style="width:30px;height:30px">${I('indietro', 16, 1.5)}</span><span class="ico" style="width:30px;height:30px;opacity:.4">${I('avanti', 16, 1.5)}</span>
+      <span style="margin-left:6px">Casa › <b>Documenti</b></span><span class="seg"><span class="on">${I('vista-griglia', 15, 1.4)}</span><span>${I('vista-elenco', 15, 1.4)}</span><span>${I('vista-colonne', 15, 1.4)}</span></span></div>
+    <div class="wbody"><div class="side"><div class="hdr">Luoghi</div>
+      <div class="voce">${I('casa', 16, 1.4)}Casa</div><div class="voce">${I('scrivania', 16, 1.4)}Scrivania</div><div class="voce on">${I('documenti', 16, 1.4)}Documenti</div>
+      <div class="voce">${I('scarica', 16, 1.4)}Scaricati</div><div class="voce">${I('immagini', 16, 1.4)}Immagini</div><div class="voce">${I('chiavetta', 16, 1.4)}Chiavetta</div></div>
+      <div class="grid">${files.map(f => `<div class="fil${f[3] ? ' sel' : ''}">${F(f[0], f[1], 46)}<span>${f[2]}</span></div>`).join('')}</div></div>
+    <div class="wfoot"><span class="k">F2</span>Rinomina<span class="k">Maiusc+F10</span>Menu<span style="margin-left:auto">8 elementi · 1 scelto</span></div>
+  </div>
+  <div class="menu"><div class="mrow">${['taglia', 'copia', 'incolla', 'rinomina', 'invia-a', 'cestino'].map(s => `<span>${I(s, 16, 1.4)}</span>`).join('')}</div>
+    <div class="mi b">Apri<em>Invio</em></div><div class="mi">Apri con<em>›</em></div><div class="msep"></div>
+    <div class="mi">Duplica<em>Ctrl+D</em></div><div class="mi on">Comprimi<em></em></div><div class="mi">Aggiungi ai preferiti<em></em></div><div class="msep"></div>
+    <div class="mi">Proprietà<em>Alt+Invio</em></div></div>
+  <div class="card ritaglio"><div class="hdr">Roma</div><div class="ora disp">17:16</div><div style="font:400 13px/18px Inter;color:var(--t2);margin-top:6px">Giovedì 17 · tramonto</div></div>
+  <div class="dock"><span class="fissi"><span class="ico" style="width:36px;height:36px">${I('indice', 18, 1.5)}</span>${['file', 'testo', 'posta', 'browser', 'musica'].map(a => T(a, 30)).join('')}</span>
+    <span class="tab on">${I('cartella', 16, 1.4)}Documenti</span><span class="tab">${I('testo', 16, 1.4)}Lettera ad Anna</span><span class="tab">${I('musica', 16, 1.4)}Musica</span>
+    <span style="flex:1"></span><span class="ico" style="width:36px;height:36px">${I('cestino', 18, 1.4)}</span></div>
+</div>`;
+
+const altri = () => `<div class="altri"><div class="sx">
+  <div class="pz avv">${T('messaggi', 40)}<div class="w"><b>Anna Bianchi</b><em>Messaggi · ora</em><p>Arrivo alle otto, porto io il dolce.</p>
+    <span class="btn p s">Rispondi</span><span class="btn n s">Segna come letto</span></div></div>
+  <div class="toast">${I('cestino', 18, 1.4)}«Relazione» è nel Cestino<b>Annulla</b><span class="k">Ctrl+Z</span></div></div>
+  <div class="pz rapido">${[['wifi', 'Wi-Fi', 'Casa', 1], ['bluetooth', 'Bluetooth', 'Spento'], ['aereo', 'Aereo', 'Spento'],
+    ['silenzio', 'Non disturbare', 'Spento'], ['luna', 'Luce della sera', 'Dalle 19', 1], ['posizione', 'Posizione', 'Accesa', 1]]
+    .map(([i, n, s, on]) => `<div class="qt${on ? ' on' : ''}">${I(i, 18, 1.5)}<span>${n}<small>${s}</small></span></div>`).join('')}
+    <div class="lum">${I('sole', 14, 1.4)}<i></i>${I('sole', 20, 1.4)}</div></div></div>`;
+
+const sw = (n, v, fg) => `<div style="background:${v};color:${fg}">${n}<small>${v}</small></div>`;
+const spec = d => `<div class="spec">
+  <div><h3>Colori</h3><div class="sw">${d.sw.map(s => sw(...s)).join('')}</div>
+    <div class="fams">${['file', 'messaggi', 'calendario', 'foto', 'impostazioni', 'posta', 'orologio', 'musica', 'terminale'].map(a => T(a, 44)).join('')}</div></div>
+  <div class="type"><h3>Caratteri</h3><div class="r1 disp">17:16</div><p><b>${d.ty[0]}</b> ${d.ty[1]}</p><p>${d.ty[2]}</p></div>
+  <div><h3>Pezzi</h3><div class="surface comp">
+    <span class="btn p">${I('invia', 16, 1.6)}Invia</span><span class="btn n">Annulla</span><span class="tog"></span>
+    <div class="fld"><label>Nome</label><div class="in">Relazione di dicembre<span class="cur"></span></div></div>
+    <span class="chip">${I('blocca', 14, 1.5)}Cifrato</span><span class="chip att">${I('errore', 14, 1.5)}Disco pieno</span>
+    <div class="tabs" style="width:100%"><span class="on">Tutto</span><span>Scrivere</span><span>Parlare</span><span>Tempo</span></div></div></div>
+</div>`;
+
+const D = {
+  a: { n: 'A · <b>Luce</b>', lead: 'Scura ed elettrica: Android 4 rifatto oggi. Fondo quasi nero, un solo colore di luce (ciano) per scelta, fuoco, avanzamento e intestazioni; il cielo dell\'ora resta come bagliore in alto. Inter dappertutto, ora e numeri sottili, righe di un punto, angoli piccoli.',
+    sw: [['Fondo', '#0A0D12', '#EEF2F6'], ['Foglio', '#12161D', '#EEF2F6'], ['Rilievo', '#1B212A', '#EEF2F6'], ['Testo', '#EEF2F6', '#0A0D12'], ['Luce', '#33C8F5', '#03151C'], ['Attenzione', '#FF6A4D', '#0A0D12'], ['Bene', '#3DDC97', '#0A0D12'], ['Testo 2', '#A7B1BD', '#0A0D12']],
+    ty: ['Inter,', 'da 100 a 900: ora sottile (200), titoli pieni (600), testo 400.', 'Intestazioni in maiuscolo spaziato e color luce, con la riga sotto: il segno più riconoscibile di Android 4.'] },
+  b: { n: 'B · <b>Carta viva</b>', lead: 'Chiara e calda, con lo stesso coraggio. Carta e cielo dell\'ora più decisi, un blu cobalto per scegliere, icone piene, titoli e ora con le grazie, angoli più morbidi. È Carta e luce senza timidezza.',
+    sw: [['Carta', '#FFFCF7', '#0D1B2E'], ['Rilievo', '#F3EDE4', '#0D1B2E'], ['Inchiostro', '#0D1B2E', '#FFFCF7'], ['Cobalto', '#2B59E8', '#FFFFFF'], ['Attenzione', '#C03A20', '#FFFFFF'], ['Bene', '#187A4E', '#FFFFFF'], ['Cielo alto', '#E9805A', '#0D1B2E'], ['Cielo basso', '#FCE6D2', '#0D1B2E']],
+    ty: ['Source Serif e Inter:', 'le grazie per ora e titoli, Inter per tutto il resto.', 'Intestazioni in minuscolo e grigio, senza riga: la gerarchia la fanno peso e spazio.'] },
+};
+const board = k => `<section class="board" id="dir-${k}" data-dir="${k}"><h1>${D[k].n}</h1><p class="lead">${D[k].lead}</p>
+  <div class="row"><div class="col">${home()}<span class="cap"><b>Inizio</b> · il tavolo del telefono</span></div>
+  <div class="col">${chat()}<span class="cap"><b>Messaggi</b> · una sola barra mentre scrivi</span></div>
+  <div class="col">${desk()}<span class="cap"><b>Scrivania</b> · File col menu del tasto destro, il ritaglio dell'ora, l'Orizzonte</span>
+    ${altri()}<span class="cap"><b>Avviso, Annulla e Pannello rapido</b> · uguali su telefono e scrivania</span></div></div>${spec(D[k])}</section>`;
+document.getElementById('tavole').innerHTML = board('a') + board('b');
+document.fonts.ready.then(() => { document.body.dataset.pronto = '1'; });
+</script>
+</body></html>

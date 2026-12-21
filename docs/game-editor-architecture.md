@@ -18,7 +18,7 @@
 | Audio | Sintetizzatore chiptune (`synth.rs`); nel kernel, driver AC97 | Nessun file audio: canzoni e effetti sono testo. |
 | Personaggi | 10 mascotte originali di HaikuOS (`mascots.rs`) | Un cast pronto per ogni genere. |
 | IA | Server MCP sull'host (`haiku-studio mcp`) | Comandi atomici e playtest automatico. |
-| Piattaforme | Host (CLI, screenshot PPM, WAV, MCP) e kernel x86 nativo (F6) | Lo stesso codice `no_std` per entrambi. |
+| Piattaforme | Host (CLI, screenshot PPM, WAV, MCP) e kernel x86 nativo (F6, un guscio sottile sopra `shell::Shell`) | Lo stesso codice `no_std` per entrambi. Piano per la finestra e l'app isolata: `docs/studio-isolato.md`. |
 
 ## 2. Moduli (`studio/src/`)
 
@@ -67,7 +67,8 @@ sounds.rs   pannello Suoni (lista e griglia tracker)
 assist.rs   pannello Crea: procedure guidate e "Scrivi in italiano"
 wizard.rs   le 18 procedure guidate
 nl.rs       programmazione in italiano: dalle frasi al .hgame, e dai comandi a frasi semplici
-ui.rs       disegno dell'editor
+ui.rs       disegno dell'editor: largo a tre colonne, stretto (sotto 64 unità) un pannello alla volta
+shell.rs    sessione di Studio senza host: editor, gioco, audio, passo di ridisegno e cursore; l'host dà tasti, puntatore, orologio e pixel (`Out::{None,Quit,Save}`)
 ```
 
 **Solo host**
@@ -194,6 +195,7 @@ Registrazione in Claude Code: `claude mcp add haiku-studio -- /percorso/studio/t
     - Ctrl+G o il pulsante "+ Crea" aprono le procedure guidate; Ctrl+L apre "Scrivi in italiano"; Ctrl+U o il pulsante Suoni aprono i Suoni.
     - Ctrl+S salva in `/documenti/NOME.hgame` su Kintsugi (senza disco: sulla seriale); Ctrl+Z e Ctrl+Y annullano e ripetono.
     - Nella scheda Mappa: B passa ai blocchi, L cambia livello, I mostra l'anteprima isometrica.
+    - **Schermi stretti** (PSP 480×272, telefono 390×844): un pannello alla volta (Elenco, Pagina, il terzo col nome della scheda) scelto dalla riga di tre pulsanti sopra la barra di stato o con Tab; «‹ ›» in alto cambiano scheda (nel kernel anche L e R delle console); F10 apre i Suoni. Toccare una riga dell'elenco porta alla pagina, tranne nella Mappa.
   - **In gioco:** frecce per muoversi; Invio = Ok; Backspace = Annulla; Esc = menu; F4 torna all'editor.
   - **Prove:** gli script `x86/scripts/shots-studio.py` (con `--audio OUT.wav`) e `run-qemu.sh` (`AUDIO_WAV=`, `AUDIO=`).
 - **Test:** `cd studio && cargo test`. Il giocatore automatico vince tutte le demo, con e senza incontri casuali.

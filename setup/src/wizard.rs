@@ -2,7 +2,7 @@
 //! tramite il trait `Console`, così è testabile sull'host.
 
 use crate::config::{self, Error, Language};
-use crate::password::{Hash, ITERATIONS, SALT_LEN};
+use crate::password::{Hash, COST, SALT_LEN};
 use crate::text::{wipe_bytes, Text};
 
 pub const LINE_MAX: usize = 256;
@@ -39,9 +39,9 @@ impl Setup {
     }
 }
 
-/// Esegue il primo avvio con i parametri di default (`ITERATIONS`).
+/// Esegue il primo avvio con i parametri di default (`COST`).
 pub fn run(c: &mut impl Console, salt: &[u8; SALT_LEN]) -> Setup {
-    run_with(c, salt, ITERATIONS)
+    run_with(c, salt, COST)
 }
 
 /// Come `run`, con numero di iterazioni scelto dal chiamante (utile nei test).
@@ -54,7 +54,12 @@ pub fn run_with(c: &mut impl Console, salt: &[u8; SALT_LEN], iterations: u32) ->
             Err(e) => error(c, e),
         }
     };
-    let timezone = ask(c, "Timezone (es. Europe/Rome): ", false, config::check_timezone);
+    let timezone = ask(
+        c,
+        "Timezone (es. Europe/Rome): ",
+        false,
+        config::check_timezone,
+    );
     let username = ask(c, "Admin username: ", false, config::check_username);
 
     let mut password = loop {
@@ -76,7 +81,13 @@ pub fn run_with(c: &mut impl Console, salt: &[u8; SALT_LEN], iterations: u32) ->
     let password_hash = Hash::new(password.as_bytes(), salt, iterations);
     password.wipe();
 
-    Setup { hostname, language, timezone, username, password_hash }
+    Setup {
+        hostname,
+        language,
+        timezone,
+        username,
+        password_hash,
+    }
 }
 
 /// Chiede finché la risposta non passa il controllo `check`.

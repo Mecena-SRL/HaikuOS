@@ -15,6 +15,8 @@ pub enum Error {
     TooLong,
     /// Posizione fuori dalla griglia del foglio.
     OutOfGrid,
+    /// Il formato di destinazione non conserva la struttura.
+    UnsupportedLayout,
     /// Nessuno spazio libero nel buffer.
     Full,
 }
@@ -26,6 +28,7 @@ impl core::fmt::Display for Error {
             Error::Corrupt => "File non valido",
             Error::InvalidChar => "Carattere non ammesso",
             Error::TooLong => "Testo troppo lungo",
+            Error::UnsupportedLayout => "Questo formato non conserva le interruzioni di sezione",
             Error::OutOfGrid => "Fuori dalla griglia",
             Error::Full => "Spazio esaurito",
         })

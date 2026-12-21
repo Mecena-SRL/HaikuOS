@@ -1,0 +1,16 @@
+[package]
+name = "haiku-wg"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "WireGuard sans-io (Noise IKpsk2, X25519, ChaCha20-Poly1305, BLAKE2s). no_std, senza heap."
+
+[dependencies]
+curve25519-dalek = { version = "4", default-features = false }
+chacha20poly1305 = { version = "0.10", default-features = false }
+blake2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+boringtun = { version = "0.7", default-features = false }
+
+[workspace]

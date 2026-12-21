@@ -16,7 +16,11 @@ pub const RTO_TICKS: u32 = 3;
 pub const RTO_MIN: u32 = 1;
 pub const RTO_MAX: u32 = 64;
 /// Dimensione massima di segmento in byte.
+/// Segmento più grande: 128 byte per il profilo GBA; 1460 con la feature `wide-mss` (kernel x86).
+#[cfg(not(feature = "wide-mss"))]
 pub const MSS: usize = 128;
+#[cfg(feature = "wide-mss")]
+pub const MSS: usize = 1460;
 /// Buffer di ricezione del simulatore host, in byte.
 pub const RCV_BUF: usize = 1024;
 /// Tentativi di SYN o SYN-ACK prima di chiudere.
@@ -77,7 +81,7 @@ pub struct Segment {
     sack: [(u32, u32); MAX_SACK],
     nsack: u8,
     payload: [u8; MSS],
-    plen: u8,
+    plen: u16,
 }
 
 impl Segment {
@@ -100,7 +104,7 @@ impl Segment {
     pub fn with_data(mut self, data: &[u8]) -> Self {
         let n = data.len().min(MSS);
         self.payload[..n].copy_from_slice(&data[..n]);
-        self.plen = n as u8;
+        self.plen = n as u16;
         self
     }
 
@@ -226,7 +230,7 @@ pub enum State {
 #[derive(Clone, Copy, Debug)]
 struct Meta {
     seq: u32,
-    len: u8,
+    len: u16,
     sent_at: u32,
     /// Ritrasmesso: non serve per misurare il RTT (regola di Karn).
     rexmit: bool,
@@ -238,7 +242,7 @@ struct Meta {
 #[derive(Clone, Copy)]
 struct Ooo {
     seq: u32,
-    len: u8,
+    len: u16,
     data: [u8; MSS],
 }
 
@@ -322,6 +326,11 @@ impl<const RX: usize> ConnN<RX> {
             rexmit_active: false,
             rexmit_next: 0,
         }
+    }
+
+    /// Porta del peer.
+    pub fn remote_port(&self) -> u16 {
+        self.remote
     }
 
     pub fn listen(port: u16) -> Self {
@@ -445,7 +454,7 @@ impl<const RX: usize> ConnN<RX> {
         if d > 0 {
             let dup = self.ooo[..self.nooo].iter().any(|e| e.seq == seq);
             if !dup && self.nooo < OOO_SLOTS {
-                let mut e = Ooo { seq, len: data.len() as u8, data: [0; MSS] };
+                let mut e = Ooo { seq, len: data.len() as u16, data: [0; MSS] };
                 e.data[..data.len()].copy_from_slice(data);
                 self.ooo[self.nooo] = e;
                 self.nooo += 1;
@@ -617,7 +626,7 @@ impl<const RX: usize> ConnN<RX> {
             if self.nmeta == 0 {
                 self.idle = 0;
             }
-            self.meta[self.nmeta] = Meta { seq: self.snd_nxt, len: n as u8, sent_at: self.now, rexmit: false, sacked: false };
+            self.meta[self.nmeta] = Meta { seq: self.snd_nxt, len: n as u16, sent_at: self.now, rexmit: false, sacked: false };
             self.nmeta += 1;
         }
         let s = self.seg(self.snd_nxt, FLAG_ACK).with_data(data);

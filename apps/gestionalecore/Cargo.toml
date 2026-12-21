@@ -1,0 +1,14 @@
+[package]
+name = "haiku-gestionale"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore del Gestionale (docs/gestionale.md): archivio libero con tabelle, griglia, scheda della riga e viste; disegno a comandi come haiku-testo; no_std + alloc, usato dalla scrivania"
+
+[dependencies]
+haiku-archivio = { path = "../../archivio" }
+haiku-md = { path = "../../md" }
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/appunticore: non fa parte del workspace principale.
+[workspace]

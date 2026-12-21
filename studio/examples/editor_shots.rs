@@ -79,6 +79,7 @@ fn main() {
     let v = ed.proj.maps.iter().position(|m| m.id == "villaggio").unwrap();
     ed.set_side(v);
     shot(&ed, &dir, "1_mondo", 1280, 800);
+    small(&mut ed, &dir, "1_mondo");
 
     // Mappa: qualche pennellata, poi un personaggio posato e aperto nel modulo.
     ed.set_tab(Tab::Mappa);
@@ -95,6 +96,7 @@ fn main() {
     ed.mx = ox + 4 * cs;
     ed.my = oy + 3 * cs;
     shot(&ed, &dir, "2_mappa", 1280, 800);
+    small(&mut ed, &dir, "2_mappa");
     // Stessa scheda con lo strumento Matita, a 800×480.
     ed.run(Op::Tool(0));
     ed.resize(800, 480);
@@ -170,12 +172,22 @@ fn main() {
     shot(&ed, &dir, "8_gioca", 1280, 800);
 }
 
-/// La stessa schermata a 800×480 (e a 3840×2160 con `SHOT_4K=1`).
+/// La stessa schermata a 800×480, sulla PSP (480×272) e sul telefono (390×844), e a 3840×2160 con
+/// `SHOT_4K=1`. Sugli schermi stretti si vede un pannello alla volta: una immagine per pannello.
 fn small(ed: &mut Editor, dir: &str, name: &str) {
-    let sizes: &[(i32, i32)] = if std::env::var("SHOT_4K").is_ok() { &[(800, 480), (3840, 2160)] } else { &[(800, 480)] };
+    let sizes: &[(i32, i32)] = if std::env::var("SHOT_4K").is_ok() { &[(800, 480), (480, 272), (390, 844), (3840, 2160)] } else { &[(800, 480), (480, 272), (390, 844)] };
+    let area = ed.area;
     for &(w, h) in sizes {
         ed.resize(w, h);
-        shot(ed, dir, &format!("{name}_{w}x{h}"), w, h);
+        if ui::layout(w, h, area).narrow {
+            for (an, a) in [("elenco", Area::Side), ("pagina", Area::Main), ("proprieta", Area::Insp)] {
+                ed.area = a;
+                shot(ed, dir, &format!("{name}_{an}_{w}x{h}"), w, h);
+            }
+            ed.area = area;
+        } else {
+            shot(ed, dir, &format!("{name}_{w}x{h}"), w, h);
+        }
     }
     ed.resize(1280, 800);
 }

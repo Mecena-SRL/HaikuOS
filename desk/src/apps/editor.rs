@@ -1,55 +1,57 @@
-//! Testo: editor di testo semplice con salvataggio sul file system della scrivania.
+//! Testo come Kate: lo stesso cuore dell'app isolata (`haiku_testo`, `apps/testocore`), che
+//! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
+//! Il lavoro si salva da solo (`App::autosave`); i file in Documenti vanno anche su disco
+//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10): resta solo Sostituisci.
+use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
+use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::text::{Face, Weight};
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
 
 pub struct Editor {
     pub file: Option<Id>,
-    pub lines: Vec<String>,
-    /// Riga e colonna (caratteri).
-    pub row: usize,
-    pub col: usize,
+    pub t: Testo,
     pub dirty: bool,
-    mono: bool,
-    scroll: i32,
-    area: Rect,
+    /// L'ultimo salvataggio su disco è fallito: pallino corallo finché non riesce.
+    pub errore: bool,
+    /// Codice (`Kind::Code`): lo era il file o lo dice il nome.
+    code: bool,
+    /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
+    at: (i32, i32),
+    sent: (Rect, i32),
+    buf: Vec<u8>,
+    d: iso::Decl,
 }
 
 impl Editor {
     pub fn new(fs: &Fs, file: Option<Id>) -> Editor {
-        let (text, mono) = match file.and_then(|f| fs.get(f)).map(|n| &n.kind) {
-            Some(Kind::Text(t)) => (t.clone(), false),
-            Some(Kind::Code(t)) => (t.clone(), true),
-            _ => (String::new(), false),
+        let node = file.and_then(|f| fs.get(f));
+        let (text, code) = match node.map(|n| &n.kind) {
+            Some(Kind::Text(t)) => (t.as_str(), false),
+            Some(Kind::Code(t)) => (t.as_str(), true),
+            _ => ("", false),
         };
-        let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
-        if lines.is_empty() {
-            lines.push(String::new());
-        }
-        Editor { file, lines, row: 0, col: 0, dirty: false, mono, scroll: 0, area: Rect::default() }
+        let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
+        t.key(K_SYS | SYS_CERCA);
+        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        e.sync();
+        e
     }
 
-    pub fn text(&self) -> String {
-        self.lines.join("\n")
-    }
-
-    fn byte(s: &str, c: usize) -> usize {
-        s.char_indices().nth(c).map_or(s.len(), |(b, _)| b)
-    }
-
-    fn len(&self, r: usize) -> usize {
-        self.lines[r].chars().count()
+    /// Dichiarazione del cuore (☰, verbi, riga in fondo), pronta prima del disegno.
+    fn sync(&mut self) {
+        self.t.declare(&mut self.buf);
+        self.d = iso::decl(&self.buf);
     }
 
     pub fn save(&mut self, cx: &mut Ctx) {
-        let text = self.text();
+        let text = self.t.text();
         let f = match self.file {
             Some(f) if cx.fs.exists(f) => f,
             _ => {
@@ -60,32 +62,44 @@ impl Editor {
                 f
             }
         };
+        let disk = cx.fs.node(f).parent == cx.fs.docs && cx.fs.node(f).name.ends_with(".txt");
+        self.errore = disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true));
+        if self.errore {
+            cx.reqs.push(Req::Notify { app: AppKind::Editor, title: "Testo".into(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
+        }
         let node = cx.fs.node_mut(f);
         node.size = text.len() as u64;
         node.mtime = cx.now_min;
-        node.kind = if self.mono { Kind::Code(text) } else { Kind::Text(text) };
+        node.kind = if self.code { Kind::Code(text) } else { Kind::Text(text) };
         self.dirty = false;
     }
 
-    fn insert(&mut self, c: char) {
-        let b = Self::byte(&self.lines[self.row], self.col);
-        self.lines[self.row].insert(b, c);
-        self.col += 1;
-        self.dirty = true;
+    /// Un messaggio al cuore: vero se lo usa.
+    fn send(&mut self, k: u32) -> bool {
+        let r = self.t.key(k);
+        self.dirty |= r == Some(true);
+        if r.is_some() {
+            self.sync();
+        }
+        r.is_some()
+    }
+
+    /// Clic (o trascinamento, che estende la selezione) nell'area.
+    fn click(&mut self, x: i32, y: i32, extend: bool) {
+        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
+        self.send(K_CLICK | if extend { K_SHIFT } else { 0 } | x << 12 | y);
     }
 }
 
 impl App for Editor {
+    fn stato(&self) -> Stato {
+        if self.errore { Stato::Errore } else { Stato::da(self.file.is_some(), self.dirty) }
+    }
     fn kind(&self) -> AppKind {
         AppKind::Editor
     }
     fn title(&self, fs: &Fs) -> String {
-        let n = self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into());
-        if self.dirty {
-            format!("{} — modificato", n)
-        } else {
-            n
-        }
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
     }
     fn size(&self) -> (i32, i32) {
         (680, 480)
@@ -93,146 +107,78 @@ impl App for Editor {
     fn typing(&self) -> bool {
         true
     }
-    fn has_toolbar(&self) -> bool {
-        true
-    }
-    fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let t = self.title(cx.fs);
-        p.text_center(r, cx.th.fs, &t, cx.th.text, Weight::Bold);
-    }
-    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        p.fill(r, th.window);
-        p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
-        self.area = r;
-        let face = if self.mono { Face::Mono } else { Face::Ui };
-        let lh = th.fs + 7;
-        let x0 = r.x + 20;
-        let rows = (r.h - 20) / lh;
-        if (self.row as i32) < self.scroll {
-            self.scroll = self.row as i32;
-        } else if self.row as i32 >= self.scroll + rows {
-            self.scroll = self.row as i32 - rows + 1;
+        if self.sent != (r, th.fs) {
+            self.sent = (r, th.fs);
+            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.t.key(k));
         }
-        for (i, l) in self.lines.iter().enumerate().skip(self.scroll as usize) {
-            let y = r.y + 12 + (i as i32 - self.scroll) * lh;
-            if y > r.b() {
-                break;
-            }
-            p.text_ex(x0, y, th.fs, l, th.text, face, Weight::Regular);
-            if i == self.row && focus && (cx.now_ms / 530) % 2 == 0 {
-                let pre: String = l.chars().take(self.col).collect();
-                let w = p.text_w_ex(th.fs, &pre, face, Weight::Regular);
-                p.fill(Rect::new(x0 + w, y, 2, lh - 2), th.accent);
-            }
-        }
-        let words: usize = self.lines.iter().map(|l| l.split_whitespace().count()).sum();
-        let st = format!("{} parole — riga {}, colonna {}", words, self.row + 1, self.col + 1);
-        let sw = p.text_w(th.fs_small, &st);
-        p.text(r.r() - sw - 12, r.b() - th.fs_small - 8, th.fs_small, &st, th.text3);
+        self.at = (r.x, r.y);
+        self.t.paint(&mut self.buf);
+        iso::paint_cmds(p, &th, r, &self.buf);
+    }
+    fn status(&self) -> Option<&str> {
+        Some(&self.d.status)
+    }
+    fn head(&self) -> Vec<MenuItem> {
+        self.d.head.clone()
     }
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text
     }
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        let lh = cx.th.fs + 7;
-        let row = ((y - self.area.y - 12) / lh + self.scroll).clamp(0, self.lines.len() as i32 - 1) as usize;
-        self.row = row;
-        // Colonna: avanza finché la larghezza supera x (approssimata dal numero di caratteri).
-        let l = &self.lines[row];
-        let avg = (cx.th.fs * 55 / 100).max(1);
-        self.col = (((x - self.area.x - 20) / avg).max(0) as usize).min(l.chars().count());
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+        self.click(x, y, m.shift);
+    }
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        self.click(x, y, true);
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.scroll = (self.scroll - d).clamp(0, self.lines.len() as i32);
+        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    }
+    /// Ctrl+lettera e tasti F prima del sistema (come Kate); Ctrl+N, W, Q e S restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's')) || matches!(k, Key::F(_))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if m.cmd() {
-            return match k {
-                Key::Char('s') => {
-                    self.save(cx);
-                    true
-                }
-                _ => false,
-            };
+        // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
+        self.t.clip_in(cx.clip);
+        let f = self.d.fuoco();
+        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        if self.t.clip != *cx.clip {
+            *cx.clip = self.t.clip.clone();
         }
-        match k {
-            Key::Char(c) => self.insert(c),
-            Key::Tab => {
-                for _ in 0..4 {
-                    self.insert(' ');
-                }
-            }
-            Key::Enter => {
-                let b = Self::byte(&self.lines[self.row], self.col);
-                let rest = self.lines[self.row].split_off(b);
-                self.lines.insert(self.row + 1, rest);
-                self.row += 1;
-                self.col = 0;
-                self.dirty = true;
-            }
-            Key::Backspace => {
-                if self.col > 0 {
-                    let b = Self::byte(&self.lines[self.row], self.col - 1);
-                    self.lines[self.row].remove(b);
-                    self.col -= 1;
-                } else if self.row > 0 {
-                    let l = self.lines.remove(self.row);
-                    self.row -= 1;
-                    self.col = self.len(self.row);
-                    self.lines[self.row].push_str(&l);
-                }
-                self.dirty = true;
-            }
-            Key::Delete => {
-                if self.col < self.len(self.row) {
-                    let b = Self::byte(&self.lines[self.row], self.col);
-                    self.lines[self.row].remove(b);
-                } else if self.row + 1 < self.lines.len() {
-                    let l = self.lines.remove(self.row + 1);
-                    self.lines[self.row].push_str(&l);
-                }
-                self.dirty = true;
-            }
-            Key::Left => {
-                if self.col > 0 {
-                    self.col -= 1;
-                } else if self.row > 0 {
-                    self.row -= 1;
-                    self.col = self.len(self.row);
-                }
-            }
-            Key::Right => {
-                if self.col < self.len(self.row) {
-                    self.col += 1;
-                } else if self.row + 1 < self.lines.len() {
-                    self.row += 1;
-                    self.col = 0;
-                }
-            }
-            Key::Up => {
-                self.row = self.row.saturating_sub(1);
-                self.col = self.col.min(self.len(self.row));
-            }
-            Key::Down => {
-                self.row = (self.row + 1).min(self.lines.len() - 1);
-                self.col = self.col.min(self.len(self.row));
-            }
-            Key::Home => self.col = 0,
-            Key::End => self.col = self.len(self.row),
-            _ => return false,
-        }
-        true
+        self.d.segui(f, cx.reqs);
+        r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
-        vec![("Archivio", vec![MenuItem::new("Nuovo", "Cmd N", 800), MenuItem::new("Salva", "Cmd S", 801)]), ("Formato", vec![MenuItem::new("Spaziatura fissa", "", 802).on(self.mono)])]
+        let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];
+        m.extend(self.d.menus.iter().cloned());
+        m
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        match id {
-            800 => cx.reqs.push(Req::Launch(AppKind::Editor)),
-            801 => self.save(cx),
-            802 => self.mono = !self.mono,
-            _ => {}
+        if id == 800 {
+            cx.reqs.push(Req::Launch(AppKind::Editor));
+        } else if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
+            self.t.clip_in(cx.clip);
+            self.send(K_MENU | id as u32);
+            *cx.clip = self.t.clip.clone();
+            self.d.segui(f, cx.reqs);
         }
+    }
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
+        if self.dirty {
+            self.save(cx);
+        }
+        self.file.filter(|&f| cx.fs.exists(f))
     }
 }

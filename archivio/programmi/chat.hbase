@@ -1,0 +1,29 @@
+# haiku-base 1
+table Contatti
+field Nome	text
+field Chiave Trama	text
+field Bloccato	bool
+row 1	Marta	trama:9f2c…	
+row 2	Luca	trama:41ab…	
+table Conversazioni
+field Nome	text
+field Persone	link Contatti
+field Messaggi	rollup Messaggi.count
+field In silenzio	bool
+row 1	Marta	1		
+row 2	Famiglia	1,2		
+table Messaggi
+field Testo	long
+field Conversazione	link Conversazioni
+field Da	link Contatti
+field Quando	date
+field Letto	bool
+field Allegato	text
+view Non letti	where: Letto = false\ngroup: Conversazione
+row 1	Hai visto le immagini?	1	1	2026-12-20	1	
+row 2	Arrivano domani	1		2026-12-20	1	
+row 3	Cena domenica?	2	2	2026-12-21		
+module Conversazione	Trama, cifrata da capo a capo
+module Allegati	Messaggi.Allegato
+screen Chat	list Conversazioni by Messaggi\tthread Messaggi of Conversazione\tinput Testo
+rule Avviso	when Messaggi.new and Letto = false\tnotify me|{Da}: {Testo}

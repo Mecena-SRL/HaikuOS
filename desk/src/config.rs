@@ -25,6 +25,8 @@ pub enum ButtonStyle {
     Flat,
     Boxed,
     Large,
+    /// Carta e luce: sigillo a destra, angolo piegato a sinistra, linguetta col titolo.
+    Seal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,6 +39,8 @@ pub enum DockPos {
     /// Pannello in basso a tutta larghezza, fluttuante (KDE Plasma 6).
     Panel,
     Right,
+    /// Orizzonte (Carta e luce): linguette dei fogli aperti del tavolo, preferiti a sinistra.
+    Horizon,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +51,69 @@ pub enum DockHide {
     Fullscreen,
     /// Si nasconde quando una finestra lo tocca (KDE «evita le finestre»).
     Dodge,
+}
+
+/// Forma della scrivania (docs/forme.md): cambia disposizione e misure, mai app, nomi o verbi.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Forma {
+    /// Dallo schermo e dagli ingressi (`Forma::scegli`).
+    Auto,
+    Scrivania,
+    Tablet,
+    Telefono,
+    /// Pad senza puntatore: TV e palmari.
+    Console,
+    /// Caratteri su un terminale (`celle.rs`): la scrivania intera, una cella 8×16 per lettera.
+    Terminale,
+    /// Telefono a tasti (Nokia 3310): schermo piccolo, tastierino, due tasti funzione, croce e OK.
+    Tastierino,
+}
+
+/// Ingressi presenti, detti dal kernel: decidono forma e misure.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Ingressi {
+    pub tocco: bool,
+    pub pad: bool,
+    pub puntatore: bool,
+    /// Terminale a caratteri: uscita ANSI e tasti del terminale al posto di schermo e tastiera.
+    pub celle: bool,
+    /// Tastierino del telefono: cifre, croce, OK, due tasti funzione, Chiama e Fine (`tastierino.rs`).
+    pub tasti: bool,
+}
+
+impl Default for Ingressi {
+    fn default() -> Self {
+        Ingressi { tocco: false, pad: false, puntatore: true, celle: false, tasti: false }
+    }
+}
+
+impl Forma {
+    /// Classi di finestra di Android: telefono sotto 600 punti, tablet fino a 840, poi scrivania;
+    /// il solo pad fa la console, il solo tocco al massimo il tablet, il terminale è sempre terminale.
+    pub fn scegli(w: i32, i: Ingressi) -> Forma {
+        if i.celle {
+            Forma::Terminale
+        } else if i.tasti && !i.puntatore && !i.tocco {
+            Forma::Tastierino
+        } else if i.pad && !i.puntatore && !i.tocco {
+            Forma::Console
+        } else if w < 600 {
+            Forma::Telefono
+        } else if w < 840 || i.tocco && !i.puntatore {
+            Forma::Tablet
+        } else {
+            Forma::Scrivania
+        }
+    }
+
+    /// Fogli fermi che riempiono l'area utile (sul tablet anche affiancati): niente cornici libere.
+    pub fn fissa(self) -> bool {
+        !matches!(self, Forma::Scrivania | Forma::Auto)
+    }
+
+    pub fn nome(self) -> &'static str {
+        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console", "Terminale", "Tastierino"][self as usize]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,6 +152,8 @@ pub enum Wallpaper {
     Single,
     Solid,
     Carousel,
+    /// Una foto della persona («Imposta come sfondo»): quale, la dice `Desk::sfondo`.
+    Photo,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -102,19 +171,20 @@ pub enum Shadow {
     Dynamic,
 }
 
-/// Otto accenti preimpostati (q084): blu, viola, rosa, rosso, arancio, giallo, verde, grafite.
+/// Otto accenti di Carta e luce (docs/carta-e-luce.md). Il primo, «Inchiostro», segue la luce dell'ora:
+/// il terracotta resta il colore dell'attenzione e si può scegliere come accento (l'ultimo).
 pub const ACCENTS: [(u32, &str); 8] = [
-    (0x0A84FF, "Blu"),
-    (0xA550D8, "Viola"),
-    (0xF74F9E, "Rosa"),
-    (0xFF453A, "Rosso"),
-    (0xFF9F0A, "Arancio"),
-    (0xFFD60A, "Giallo"),
-    (0x32D74B, "Verde"),
-    (0x8E8E93, "Grafite"),
+    (0x2B59E8, "Luce"),
+    (0x3F5FA8, "Indaco"),
+    (0x5E8C61, "Salvia"),
+    (0xC08A2E, "Ocra"),
+    (0x8A6BB8, "Lavanda"),
+    (0x2F8F8A, "Mare"),
+    (0xC25A7C, "Rosa antico"),
+    (0xDE7B63, "Sigillo"),
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Config {
     pub title: TitleAlign,
     /// Altezza della barra del titolo in unità `u`.
@@ -160,6 +230,8 @@ pub struct Config {
     pub status_pill: bool,
     /// Menu delle applicazioni a categorie (q037, KDE) invece della sola griglia.
     pub launcher_menu: bool,
+    /// Telefono a tasti: menu delle app a icone (griglia) o a elenco.
+    pub menu_icone: bool,
     /// Pulsante "Attività" in alto a sinistra: panoramica con il tasto Super (q043, GNOME).
     pub activities: bool,
     /// Il pulsante chiudi diventa rosso al passaggio (q007).
@@ -184,9 +256,47 @@ pub struct Config {
     pub full_space: bool,
     /// Risultati della ricerca con anteprima laterale (q045, macOS).
     pub search_preview: bool,
+    /// Forma scelta nelle Impostazioni (`Auto`: dallo schermo e dagli ingressi).
+    pub forma: Forma,
+    /// Mano sinistra: i tasti del mouse si scambiano (Comodità, docs/carta-e-luce.md §3).
+    pub left_hand: bool,
+    /// Telefono a tocco: la barra dei fogli (Orizzonte) al posto della lineetta dei gesti (docs/telefono.md §2).
+    pub barra: bool,
+    /// Percentuale della batteria accanto al suo segno nella barra di sistema (Ivan 20/12/2026).
+    pub batt_pct: bool,
+    /// Barra in alto: 0 isole, 1 una barra unica, 2 trasparente, senza isole e con tutte le voci
+    /// (Ivan 20 e 21/12/2026).
+    pub isole: u32,
+    /// La barra resta visibile anche con un foglio a tutto schermo. Spento (come Mac e GNOME): il
+    /// foglio prende tutto lo schermo e la barra ricompare col puntatore in alto, del colore dell'app.
+    pub barra_full: bool,
+    /// La tessera dell'app nell'isola in alto e nel titolo del foglio (Ivan 20/12/2026: di base no).
+    pub icone_titolo: bool,
+    /// Isola al centro in basso: un foglio per pillola col nome; spento, una tessera per app coi
+    /// pallini dei suoi fogli (Ivan 21/12/2026).
+    pub nomi: bool,
+    /// Righe sotto il foglio (come il Finder): 0 nessuna, 1 lo stato, 2 anche le informazioni.
+    pub sotto: u32,
+    /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
+    /// solo l'elenco sul dispositivo (docs/password.md §6).
+    pub pw_online: bool,
+    /// Contrasto alto (manuale §10: 7:1): testo secondario e bordi più scuri, barre di carta piena.
+    pub contrasto: bool,
+    /// Lettore di schermo (Super+Ctrl+Invio, come l'Assistente vocale): dice cosa ha il fuoco.
+    pub lettore: bool,
+    /// Aggiornamenti (docs/aggiornamenti.md): controllo automatico e canale Anteprima.
+    pub upd_auto: bool,
+    pub upd_anteprima: bool,
+    /// Silenzio a orario: 0 spento, 1 dalle 22 alle 7, 2 dalle 21 alle 8, 3 dalle 23 alle 6.
+    pub quiet: u32,
 }
 
 impl Config {
+    /// L'ora `h` cade nella fascia di silenzio scelta?
+    pub fn quiet_at(&self, h: u32) -> bool {
+        let (a, b) = match self.quiet { 1 => (22, 7), 2 => (21, 8), 3 => (23, 6), _ => return false };
+        h >= a || h < b
+    }
     /// Configurazione dal configuratore. Le domande assenti tengono il valore di riferimento.
     pub fn from_configurator() -> Config {
         let mut c = Config::reference();
@@ -235,7 +345,8 @@ impl Config {
         } else {
             Shadow::Diffuse
         };
-        c.blur = has("q015", "sfocatura");
+        // Carta e luce: niente vetro sfocato (docs/carta-e-luce.md).
+        c.blur = false;
         c.tiling = has("q025", "tiling");
         c.switcher = if has("q026", "alt-tab") {
             Switcher::AltTab
@@ -328,6 +439,19 @@ impl Config {
         c.notif_top = has("q039", "alto-centro");
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
         c.search_preview = has("q045", "anteprima");
+        // Ivan 20/12/2026: in alto a sinistra i menu dell'app davanti (nome, File, Visualizza…, come il
+        // Mac), al centro data e ora che aprono gli avvisi (GNOME), a destra i segni; i tavoli non si vedono.
+        c.global_menu = true;
+        c.buttons = ButtonStyle::Seal;
+        c.buttons_left = false;
+        // Orizzonte al posto del dock (14/12/2026): niente ingrandimento, rimbalzi o puntini.
+        c.dock = DockPos::Horizon;
+        c.magnify = 100;
+        c.dock_minimized = false;
+        // Indice al posto di Launchpad: categorie e voci, la stessa ricerca di Cerca.
+        c.launcher_menu = true;
+        // Tavoli con nome, uno per compito: non spariscono né si aggiungono da soli.
+        c.dynamic_spaces = false;
         c
     }
 
@@ -341,14 +465,14 @@ impl Config {
             hover_symbols: true,
             radius_u: 3,
             shadow: Shadow::Dynamic,
-            blur: true,
+            blur: false,
             tiling: true,
             switcher: Switcher::CmdTab,
             bar: Bar::TopFixed,
             clock: Clock::TimeDate,
-            dock: DockPos::Floating,
+            dock: DockPos::Horizon,
             dock_hide: DockHide::Fullscreen,
-            magnify: 150,
+            magnify: 100,
             launch: Launch::Bounce,
             desktop_icons: true,
             wallpaper: Wallpaper::Dynamic,
@@ -362,7 +486,8 @@ impl Config {
             global_menu: true,
             clock_center: true,
             status_pill: true,
-            launcher_menu: false,
+            launcher_menu: true,
+            menu_icone: true,
             activities: true,
             close_red: false,
             max_simple: false,
@@ -370,25 +495,44 @@ impl Config {
             task_line: false,
             dock_start: false,
             dock_trash: true,
-            dock_minimized: true,
+            dock_minimized: false,
             dynamic_spaces: true,
             hot_corner: true,
             full_space: true,
             search_preview: true,
+            forma: Forma::Auto,
+            left_hand: false,
+            barra: false,
+            batt_pct: true,
+            isole: 0,
+            barra_full: false,
+            icone_titolo: false,
+            nomi: true,
+            sotto: 1,
+            pw_online: false,
+            contrasto: false,
+            lettore: false,
+            upd_auto: true,
+            upd_anteprima: false,
+            quiet: 0,
         }
     }
 
     /// Disposizioni pronte: 0 = HaikuOS (il meglio dei tre), 1 = come macOS, 2 = come GNOME,
     /// 3 = come KDE Plasma. Cambiano solo le scelte di disposizione, non colori e accento.
     pub fn preset(&mut self, k: u8) {
-        let (mode, accent, text, spaces) = (self.mode, self.accent, self.text_pct, self.spaces);
+        let (mode, accent, text, spaces, forma) = (self.mode, self.accent, self.text_pct, self.spaces, self.forma);
         *self = Config::reference();
+        self.forma = forma;
         self.mode = mode;
         self.accent = accent;
         self.text_pct = text;
         self.spaces = spaces;
         match k {
             1 => {
+                self.dock = DockPos::Floating;
+                self.magnify = 150;
+                self.dock_minimized = true;
                 self.clock_center = false;
                 self.status_pill = false;
                 self.notif_top = false;
@@ -438,16 +582,106 @@ impl Config {
         }
     }
 
-    /// Modo scuro effettivo all'ora `hour` (automatico: scuro dalle 19 alle 7).
+    /// Modo scuro effettivo all'ora `hour` (automatico: la notte, dalle 19 alle 6).
     pub fn dark_at(&self, hour: u8) -> bool {
-        match self.mode {
-            Mode::Dark => true,
-            Mode::Light => false,
-            Mode::Auto => !(7..19).contains(&hour),
-        }
+        crate::theme::Luce::of(self.mode, hour).scura()
     }
 
     pub fn accent_rgb(&self) -> u32 {
         ACCENTS[self.accent % ACCENTS.len()].0
+    }
+}
+
+/// Scelta come numero, per salvarla nei tavoli della persona (`Config::text`).
+trait Num: Sized {
+    fn num(self) -> i32;
+    fn of(n: i32) -> Option<Self>;
+}
+impl Num for bool {
+    fn num(self) -> i32 {
+        self as i32
+    }
+    fn of(n: i32) -> Option<Self> {
+        Some(n != 0)
+    }
+}
+macro_rules! num {
+    ($($t:ident [$($v:ident)*])*) => {$(impl Num for $t {
+        /// Posto nell'elenco: si aggiunge solo in fondo, così i file vecchi restano giusti.
+        fn num(self) -> i32 {
+            match self { $($t::$v)|* => [$($t::$v),*].iter().position(|&v| v == self).unwrap_or(0) as i32 }
+        }
+        fn of(n: i32) -> Option<Self> { [$($t::$v),*].get(n as usize).copied() }
+    })*};
+    ($($t:ty)*) => {$(impl Num for $t {
+        fn num(self) -> i32 { self as i32 }
+        fn of(n: i32) -> Option<Self> { <$t>::try_from(n).ok() }
+    })*};
+}
+num!(i32 u32 usize);
+num! {
+    TitleAlign [Center Left Hidden Toolbar]
+    ButtonStyle [Lights Flat Boxed Large Seal]
+    DockPos [Bottom Left Floating Top Panel Right Horizon]
+    DockHide [Never Auto Fullscreen Dodge]
+    Forma [Auto Scrivania Tablet Telefono Console Terminale Tastierino]
+    Launch [Bounce Progress Dot]
+    Switcher [AltTab CmdTab Thumbnails]
+    Bar [TopFixed TopAuto BottomPanel]
+    Clock [TimeDate Time DayDateTime Seconds]
+    Wallpaper [Dynamic Single Solid Carousel Photo]
+    Mode [Auto Light Dark]
+    Shadow [Diffuse Thin Strong Dynamic]
+}
+
+macro_rules! campi {
+    ($($f:ident)*) => {
+        impl Config {
+            /// Scelte diverse da `d` (i predefiniti), una riga `scelta campo numero` ciascuna.
+            pub fn text(&self, d: &Config) -> alloc::string::String {
+                let Config { $($f: _),* } = self; // ogni campo è nell'elenco
+                let mut t = alloc::string::String::new();
+                $(if self.$f != d.$f {
+                    t += &alloc::format!("scelta {} {}\n", stringify!($f), self.$f.num());
+                })*
+                t
+            }
+            /// Riprende le righe `scelta` di `text`; righe e valori sconosciuti si saltano.
+            pub fn read(&mut self, text: &str) {
+                for l in text.lines() {
+                    let Some((k, v)) = l.strip_prefix("scelta ").and_then(|r| r.split_once(' ')) else { continue };
+                    let Ok(n) = v.trim().parse::<i32>() else { continue };
+                    match k {
+                        $(stringify!($f) => if let Some(x) = Num::of(n) { self.$f = x },)*
+                        _ => {}
+                    }
+                }
+                self.accent = self.accent.min(ACCENTS.len() - 1);
+                self.spaces = self.spaces.clamp(1, 9);
+                self.text_pct = self.text_pct.clamp(100, 200);
+                self.title_u = self.title_u.clamp(1, 6);
+                self.radius_u = self.radius_u.clamp(0, 6);
+                self.dock_size = self.dock_size.clamp(24, 96);
+                self.magnify = self.magnify.clamp(100, 200);
+                self.anim_ms = self.anim_ms.min(1000);
+                self.sotto = self.sotto.min(2);
+            }
+        }
+    };
+}
+campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
+    magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
+    status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima);
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+    #[test]
+    fn silenzio_di_notte_attraversa_la_mezzanotte() {
+        let mut c = Config::reference();
+        assert!(!c.quiet_at(3));
+        c.quiet = 1;
+        assert!(c.quiet_at(23) && c.quiet_at(3) && !c.quiet_at(7) && !c.quiet_at(12) && c.quiet_at(22));
     }
 }

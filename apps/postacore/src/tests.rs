@@ -1,0 +1,94 @@
+use super::*;
+
+fn ready() -> Posta {
+    let mut p = Posta::new();
+    p.key(K_SYS | 900 << 12 | 520);
+    p.key(K_SYS | SYS_FONT | 512 << 12 | 20 << 6 | 13);
+    p.paint(&mut Vec::new());
+    p
+}
+
+#[test]
+fn discussioni_dalla_piu_recente() {
+    let p = ready();
+    let rows = p.rows();
+    let subj: Vec<&str> = rows.iter().map(|r| p.msgs[r.0].subj.as_str()).collect();
+    assert_eq!(subj[..3], ["Riunione di lunedì", "Re: Riunione di lunedì", "Re: Riunione di lunedì"]);
+    assert_eq!(rows.iter().filter(|r| r.1).count(), 2);
+    assert_eq!(thread("Re: R: Fwd: prova"), "prova");
+    assert_eq!(when(stamp(2026, 12, 14, 8, 40), p.now, false), "08:40");
+    assert_eq!(when(stamp(2026, 12, 13, 8, 40), p.now, false), "13 dic");
+}
+
+#[test]
+fn rispondi_a_tutti_e_metti_in_uscita() {
+    let mut p = ready();
+    p.key(K_DOWN);
+    let i = p.open.unwrap();
+    assert_eq!(p.msgs[i].flags & READ, READ);
+    p.key('a' as u32);
+    let c = p.compose.as_ref().unwrap();
+    assert_eq!(c.f[0], "Giulia Rossi <giulia@esempio.it>, Marco Bianchi <marco@esempio.it>");
+    assert_eq!(c.f[1], "Re: Riunione di lunedì");
+    assert!(c.f[2].contains("> lunedì alle 10"));
+    p.key('o' as u32);
+    p.key('k' as u32);
+    assert_eq!(p.key(K_CTRL | 13), Some(true));
+    assert!(p.compose.is_none());
+    let sent = p.msgs.last().unwrap();
+    assert_eq!((sent.folder, sent.from.as_str()), (USCITA, ME));
+    assert!(sent.body.ends_with("\nok"));
+}
+
+#[test]
+fn bozze_cestino_e_cerca() {
+    let mut p = ready();
+    // Esc tiene nelle Bozze, Invio la riprende.
+    p.key(K_CTRL | 'n' as u32);
+    for c in "ciao".chars() {
+        p.key(c as u32);
+    }
+    assert_eq!(p.key(27), Some(true));
+    assert_eq!(p.msgs.last().unwrap().folder, BOZZE);
+    p.key(K_ALT | '3' as u32);
+    p.key(K_DOWN);
+    p.key(13);
+    assert_eq!(p.compose.as_ref().unwrap().f[0], "ciao");
+    p.key(27);
+    // Canc nel Cestino, Ctrl+Z lo riporta.
+    p.key(K_ALT | '1' as u32);
+    p.key(K_DOWN);
+    let i = p.open.unwrap();
+    p.key(K_DEL);
+    assert_eq!(p.msgs[i].folder, CESTINO);
+    p.key(K_CTRL | 'z' as u32);
+    assert_eq!((p.msgs[i].folder, p.open), (ARRIVO, Some(i)));
+    // Cerca veloce: solo quello che dice «biblioteca».
+    p.key(K_CTRL | 'f' as u32);
+    for c in "bibl".chars() {
+        p.key(c as u32);
+    }
+    assert_eq!(p.rows().len(), 1);
+    // Salvate e riprese uguali.
+    let mut q = Posta::new();
+    q.load(&p.save());
+    assert_eq!(q.msgs, p.msgs);
+}
+
+#[test]
+fn stretto_un_foglio_alla_volta() {
+    let mut p = ready();
+    p.key(K_SYS | 470 << 12 | 200);
+    p.paint(&mut Vec::new());
+    p.key(27);
+    assert_eq!(p.level, 0);
+    p.key(13);
+    p.key(13);
+    assert_eq!((p.level, p.open.is_some()), (1, true));
+    p.key(13);
+    assert_eq!(p.level, 2);
+    let mut o = Vec::new();
+    p.paint(&mut o);
+    p.declare(&mut o);
+    assert_eq!(o[0], 6);
+}

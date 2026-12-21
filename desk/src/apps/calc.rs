@@ -1,164 +1,46 @@
-//! Calcolatrice e valutatore di espressioni (usato anche da Spotlight).
-//! Numeri in virgola fissa a 6 decimali (i64): niente virgola mobile nel kernel.
+//! Calcolatrice come GNOME Calcolatrice, con la tastiera scientifica di KCalc: lo stesso cuore
+//! dell'app isolata (`haiku_calcolatrice`, `apps/calcolatricecore`) disegnato a comandi
+//! (`iso::paint_cmds`), con ☰, verbi e riga in fondo dichiarati (`iso::decl`). Cronologia,
+//! memoria e scelte stanno nel promemoria della persona (righe `calc`); nel kernel le salva l'app
+//! isolata. Anche Cerca usa il cuore (`haiku_calcolatrice::calcola`).
+use super::iso;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::text::Weight;
-use alloc::format;
 use alloc::string::String;
-
-const ONE: i64 = 1_000_000;
-
-/// Valuta un'espressione con + - * / ( ) e decimali (virgola o punto). None se non è un calcolo.
-pub fn eval(s: &str) -> Option<i64> {
-    let s: String = s.chars().filter(|c| !c.is_whitespace()).map(|c| match c {
-        ',' => '.',
-        'x' | '×' => '*',
-        ':' | '÷' => '/',
-        c => c,
-    }).collect();
-    if s.is_empty() || !s.chars().any(|c| "+-*/".contains(c)) || !s.chars().all(|c| c.is_ascii_digit() || "+-*/().".contains(c)) {
-        return None;
-    }
-    let b = s.as_bytes();
-    let mut i = 0;
-    let v = expr(b, &mut i)?;
-    if i == b.len() {
-        Some(v)
-    } else {
-        None
-    }
-}
-
-fn expr(b: &[u8], i: &mut usize) -> Option<i64> {
-    let mut v = term(b, i)?;
-    while *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') {
-        let op = b[*i];
-        *i += 1;
-        let r = term(b, i)?;
-        v = if op == b'+' { v.checked_add(r)? } else { v.checked_sub(r)? };
-    }
-    Some(v)
-}
-
-fn term(b: &[u8], i: &mut usize) -> Option<i64> {
-    let mut v = atom(b, i)?;
-    while *i < b.len() && (b[*i] == b'*' || b[*i] == b'/') {
-        let op = b[*i];
-        *i += 1;
-        let r = atom(b, i)?;
-        v = if op == b'*' {
-            (v as i128 * r as i128 / ONE as i128) as i64
-        } else {
-            if r == 0 {
-                return None;
-            }
-            (v as i128 * ONE as i128 / r as i128) as i64
-        };
-    }
-    Some(v)
-}
-
-fn atom(b: &[u8], i: &mut usize) -> Option<i64> {
-    if *i < b.len() && b[*i] == b'-' {
-        *i += 1;
-        return Some(-atom(b, i)?);
-    }
-    if *i < b.len() && b[*i] == b'(' {
-        *i += 1;
-        let v = expr(b, i)?;
-        if *i < b.len() && b[*i] == b')' {
-            *i += 1;
-        }
-        return Some(v);
-    }
-    let mut int: i64 = 0;
-    let mut frac: i64 = 0;
-    let mut scale = ONE;
-    let mut any = false;
-    let mut dot = false;
-    while *i < b.len() && (b[*i].is_ascii_digit() || b[*i] == b'.') {
-        if b[*i] == b'.' {
-            dot = true;
-        } else if dot {
-            if scale > 1 {
-                scale /= 10;
-                frac += (b[*i] - b'0') as i64 * scale;
-            }
-        } else {
-            int = int.checked_mul(10)?.checked_add((b[*i] - b'0') as i64)?;
-        }
-        any = true;
-        *i += 1;
-    }
-    if !any {
-        return None;
-    }
-    int.checked_mul(ONE)?.checked_add(frac)
-}
-
-/// Formatta con la virgola decimale italiana, senza zeri finali.
-pub fn fmt_num(v: i64) -> String {
-    let neg = v < 0;
-    let a = v.unsigned_abs();
-    let int = a / ONE as u64;
-    let mut frac = a % ONE as u64;
-    let mut s = String::new();
-    if neg {
-        s.push('-');
-    }
-    // Separatore delle migliaia.
-    let digits = format!("{}", int);
-    for (k, c) in digits.chars().enumerate() {
-        if k > 0 && (digits.len() - k) % 3 == 0 {
-            s.push('.');
-        }
-        s.push(c);
-    }
-    if frac > 0 {
-        let mut fs = format!("{:06}", frac);
-        while fs.ends_with('0') {
-            fs.pop();
-        }
-        frac = 0;
-        s.push(',');
-        s.push_str(&fs);
-    }
-    let _ = frac;
-    s
-}
+use alloc::vec::Vec;
+use haiku_calcolatrice::{Calcolatrice, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
 
 pub struct Calc {
-    pub expr: String,
-    pub result: Option<i64>,
-    keys: alloc::vec::Vec<(Rect, &'static str)>,
+    pub c: Calcolatrice,
+    loaded: bool,
+    /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
+    at: (i32, i32),
+    sent: (Rect, i32),
+    buf: Vec<u8>,
+    d: iso::Decl,
 }
-
-const KEYS: [&str; 20] = ["C", "(", ")", "/", "7", "8", "9", "*", "4", "5", "6", "-", "1", "2", "3", "+", "0", ",", "⌫", "="];
 
 impl Calc {
     pub fn new() -> Calc {
-        Calc { expr: String::new(), result: None, keys: alloc::vec::Vec::new() }
+        Calc { c: Calcolatrice::new(), loaded: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
     }
-    fn press(&mut self, k: &str) {
-        match k {
-            "C" => {
-                self.expr.clear();
-                self.result = None;
-            }
-            "⌫" => {
-                self.expr.pop();
-            }
-            "=" => {
-                self.result = eval(&self.expr).or_else(|| eval(&format!("{}+0", self.expr)));
-                if let Some(r) = self.result {
-                    self.expr = fmt_num(r).replace('.', "");
-                }
-            }
-            k => self.expr.push_str(k),
+
+    fn sync(&mut self) {
+        self.c.declare(&mut self.buf);
+        self.d = iso::decl(&self.buf);
+    }
+
+    /// Un messaggio al cuore: vero se lo usa; i dati cambiati si salvano al prossimo `tick`.
+    fn send(&mut self, k: u32) -> bool {
+        let r = self.c.key(k);
+        if let Some(d) = r {
+            self.c.dirty |= d;
+            self.sync();
         }
+        r.is_some()
     }
 }
 
@@ -176,53 +58,63 @@ impl App for Calc {
         "Calcolatrice".into()
     }
     fn size(&self) -> (i32, i32) {
-        (260, 380)
-    }
-    fn min_size(&self) -> (i32, i32) {
-        (220, 300)
+        (360, 500)
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
-        let th = cx.th;
-        let top = r.y - th.title_h;
-        p.fill(Rect::new(r.x, top, r.w, r.h + th.title_h), rgb(0x2A2A2D));
-        let disp = Rect::new(r.x + 12, r.y, r.w - 24, r.h / 4);
-        let shown = if self.expr.is_empty() { "0".into() } else { self.expr.replace('*', "×").replace('/', "÷") };
-        let size = (disp.h / 2).min(44);
-        let w = p.text_w(size, &shown);
-        p.text_fit(disp.r() - w.min(disp.w), disp.b() - size * 5 / 4, size, &shown, rgb(0xFFFFFF), disp.w, Weight::Regular);
-        let grid = Rect::new(r.x + 8, disp.b() + 8, r.w - 16, r.b() - disp.b() - 16);
-        let (cw, ch) = (grid.w / 4, grid.h / 5);
-        self.keys.clear();
-        for (i, k) in KEYS.iter().enumerate() {
-            let kr = Rect::new(grid.x + (i as i32 % 4) * cw, grid.y + (i as i32 / 4) * ch, cw, ch).inset(4);
-            let c = if i % 4 == 3 { rgb(0xFF9F0A) } else if i < 3 { rgb(0x5A5A5E) } else { rgb(0x3F3F42) };
-            p.rrect(kr, kr.h / 2, c);
-            let label = match *k {
-                "*" => "×",
-                "/" => "÷",
-                "-" => "−",
-                k => k,
-            };
-            p.text_center(kr, th.fs_title, label, rgb(0xFFFFFF), Weight::Medium);
-            self.keys.push((kr, k));
+        let th = *cx.th;
+        if self.sent != (r, th.fs) {
+            self.sent = (r, th.fs);
+            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
         }
+        self.at = (r.x, r.y);
+        self.c.paint(&mut self.buf);
+        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sync();
+    }
+    /// Il promemoria della persona, all'apertura e quando cambia qualcosa da salvare.
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if !core::mem::replace(&mut self.loaded, true) {
+            let s: String = cx.memo.lines().filter_map(|l| l.strip_prefix("calc ")).flat_map(|l| [l, "\n"]).collect();
+            self.c.load(&s);
+        }
+        if core::mem::take(&mut self.c.dirty) {
+            let mut m: String = cx.memo.lines().filter(|l| !l.starts_with("calc ")).flat_map(|l| [l, "\n"]).collect();
+            for l in self.c.save().lines() {
+                m += "calc ";
+                m += l;
+                m.push('\n');
+            }
+            *cx.memo = m;
+        }
+        false
+    }
+    fn status(&self) -> Option<&str> {
+        Some(&self.d.status)
+    }
+    fn head(&self) -> Vec<MenuItem> {
+        self.d.head.clone()
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        if let Some(&(_, k)) = self.keys.iter().find(|(r, _)| r.contains(x, y)) {
-            self.press(k);
-        }
+        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
+        self.send(K_CLICK | x << 12 | y);
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    }
+    /// Ctrl+lettera (Ctrl+Z annulla, Ctrl+1 e 2 le viste) prima del sistema; Ctrl+W, Q e S restano
+    /// al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if m.cmd() {
-            return false;
+        iso::code(k, m).is_some_and(|c| self.send(c))
+    }
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        self.d.menus.clone()
+    }
+    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            self.send(K_MENU | id as u32);
         }
-        match k {
-            Key::Char(c) if c.is_ascii_digit() || "+-*/(),.".contains(c) => self.expr.push(if c == '.' { ',' } else { c }),
-            Key::Char('=') | Key::Enter => self.press("="),
-            Key::Backspace => self.press("⌫"),
-            Key::Esc | Key::Char('c') => self.press("C"),
-            _ => return false,
-        }
-        true
     }
 }

@@ -1,0 +1,196 @@
+//! SFZ: strumenti a campioni descritti in testo. Intestazioni `<control>`, `<global>`,
+//! `<master>`, `<group>`, `<region>` con ereditarietà; opcode letti: `sample`, `key`,
+//! `lokey`/`hikey`, `pitch_keycenter`, `lovel`/`hivel`, `tune`, `transpose`, `volume`,
+//! `pan`, `loop_mode`, `loop_start`/`loop_end`, `ampeg_attack/decay/sustain/release`,
+//! `seq_length`/`seq_position` (round robin), `default_path`. Le note si scrivono anche
+//! per nome (`c4` = 60). I file audio li carica chi chiama (`load`): il percorso è
+//! relativo al file `.sfz`.
+use super::synth::{Adsr, Sample};
+use crate::{Error, Pcm, Result};
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+
+/// Nota da numero o nome (`c4`, `f#3`, `eb2`; Do4 = 60 come nell'SFZ).
+pub fn note(s: &str) -> Option<u8> {
+    if let Ok(n) = s.parse::<i32>() {
+        return Some(n.clamp(0, 127) as u8);
+    }
+    let b = s.to_ascii_lowercase();
+    let b = b.as_bytes();
+    let base = [9, 11, 0, 2, 4, 5, 7][(*b.first()? as char).to_digit(36)?.checked_sub(10)? as usize % 7];
+    let (acc, rest) = match b.get(1) {
+        Some(b'#') => (1, &s[2..]),
+        Some(b'b') if b.len() > 2 => (-1, &s[2..]),
+        _ => (0, &s[1..]),
+    };
+    let oct: i32 = rest.parse().ok()?;
+    Some((base + acc + (oct + 1) * 12).clamp(0, 127) as u8)
+}
+
+/// Coppie `opcode=valore` di una riga di testo (il valore di `sample` può avere spazi).
+fn opcodes(text: &str) -> Vec<(String, String)> {
+    let mut v = Vec::new();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+    while i < words.len() {
+        if let Some((k, val)) = words[i].split_once('=') {
+            let mut val = String::from(val);
+            // continua finché la parola dopo non è un altro opcode
+            while i + 1 < words.len() && !words[i + 1].contains('=') && !words[i + 1].starts_with('<') {
+                i += 1;
+                val.push(' ');
+                val.push_str(words[i]);
+            }
+            v.push((k.into(), val));
+        }
+        i += 1;
+    }
+    v
+}
+
+/// Legge un SFZ; `load(percorso)` restituisce l'audio di un campione.
+pub fn parse(text: &str, load: &mut dyn FnMut(&str) -> Option<Pcm>) -> Result<Vec<Sample>> {
+    // livelli: 0 control, 1 global, 2 master, 3 group, 4 region
+    let mut lv: [BTreeMap<String, String>; 5] = Default::default();
+    let mut cur = usize::MAX;
+    let mut regions: Vec<BTreeMap<String, String>> = Vec::new();
+    let flush = |lv: &[BTreeMap<String, String>; 5], cur: usize, out: &mut Vec<BTreeMap<String, String>>| {
+        if cur == 4 {
+            let mut m = BTreeMap::new();
+            for l in lv.iter().skip(1) {
+                m.extend(l.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+            out.push(m);
+        }
+    };
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or("");
+        let mut rest = line;
+        while !rest.trim().is_empty() {
+            let r = rest.trim_start();
+            if let Some(h) = r.strip_prefix('<') {
+                let (tag, after) = h.split_once('>').ok_or(Error::Corrupt)?;
+                flush(&lv, cur, &mut regions);
+                cur = match tag.trim() {
+                    "control" => 0,
+                    "global" => 1,
+                    "master" => 2,
+                    "group" => 3,
+                    "region" => 4,
+                    _ => usize::MAX,
+                };
+                if cur < 5 {
+                    lv.iter_mut().skip(cur).for_each(BTreeMap::clear);
+                }
+                rest = after;
+            } else {
+                let end = r.find('<').unwrap_or(r.len());
+                if cur < 5 {
+                    for (k, v) in opcodes(&r[..end]) {
+                        lv[cur].insert(k, v);
+                    }
+                }
+                rest = &r[end..];
+            }
+        }
+    }
+    flush(&lv, cur, &mut regions);
+    let dir = lv[0].get("default_path").map(|s| s.replace('\\', "/")).unwrap_or_default();
+    let mut cache: BTreeMap<String, Arc<Pcm>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for m in regions {
+        let Some(path) = m.get("sample") else { continue };
+        let path = alloc::format!("{dir}{}", path.replace('\\', "/"));
+        let pcm = match cache.get(&path) {
+            Some(p) => p.clone(),
+            None => {
+                let Some(p) = load(&path) else { continue };
+                let p = Arc::new(p);
+                cache.insert(path.clone(), p.clone());
+                p
+            }
+        };
+        let f = |k: &str, d: f32| m.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+        let n = |k: &str| m.get(k).and_then(|v| note(v));
+        let key = n("key");
+        let root = n("pitch_keycenter").or(key).unwrap_or(60);
+        let mut s = Sample::new(pcm.clone(), root);
+        (s.lo, s.hi) = (n("lokey").or(key).unwrap_or(0), n("hikey").or(key).unwrap_or(127));
+        (s.vlo, s.vhi) = (f("lovel", 0.0).clamp(0.0, 127.0) as u8, f("hivel", 127.0).clamp(0.0, 127.0) as u8);
+        s.tune = f("tune", 0.0) / 100.0 - f("transpose", 0.0);
+        s.gain = super::math::db(f("volume", 0.0).clamp(-144.0, 12.0));
+        s.pan = (f("pan", 0.0) / 100.0).clamp(-1.0, 1.0);
+        let len = f("seq_length", 1.0).clamp(1.0, 64.0) as u8;
+        if len > 1 {
+            s.seq = (f("seq_position", 1.0).clamp(1.0, len as f32) as u8, len);
+        }
+        let frames = (pcm.data.len() / pcm.channels.max(1) as usize) as u64;
+        let mode = m.get("loop_mode").or(m.get("loopmode")).map_or("no_loop", |s| s.as_str());
+        if mode == "loop_continuous" || mode == "loop_sustain" {
+            let (a, b) = (f("loop_start", f("loopstart", 0.0)) as u64, f("loop_end", f("loopend", frames as f32 - 1.0)) as u64 + 1);
+            if b > a + 1 && b <= frames {
+                s.looped = Some((a, b));
+            }
+        }
+        let one_shot = mode == "one_shot";
+        s.adsr = Adsr { a: f("ampeg_attack", 0.001).max(0.0005), d: f("ampeg_decay", 0.1).max(0.001), s: (f("ampeg_sustain", 100.0) / 100.0).clamp(0.0, 1.0), r: if one_shot { 30.0 } else { f("ampeg_release", 0.05).max(0.005) } };
+        out.push(s);
+    }
+    if out.is_empty() {
+        return Err(Error::Format);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::audio::synth::{sampler, Instrument};
+
+    fn dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sfz")
+    }
+
+    #[test]
+    fn note_names() {
+        assert_eq!((note("c4"), note("a4"), note("C#3"), note("eb2"), note("61"), note("x")), (Some(60), Some(69), Some(49), Some(39), Some(61), None));
+    }
+
+    #[test]
+    fn reads_groups_layers_round_robin_and_loops() {
+        let text = std::fs::read_to_string(dir().join("tiny.sfz")).unwrap();
+        let mut asked = Vec::new();
+        let z = parse(&text, &mut |p| {
+            asked.push(String::from(p));
+            crate::audio::decode(&std::fs::read(dir().join(p)).ok()?).ok()
+        })
+        .unwrap();
+        assert_eq!(asked, ["./low.wav", "./high.wav"], "ogni file si carica una volta");
+        assert_eq!(z.len(), 4);
+        assert_eq!((z[0].lo, z[0].hi, z[0].root, z[0].vhi, z[0].seq), (36, 59, 57, 64, (1, 2)));
+        assert_eq!((z[1].seq, z[1].tune), ((2, 2), -0.1));
+        assert_eq!((z[2].vlo, z[2].pan), (65, -0.5));
+        assert!((z[2].gain - 0.501).abs() < 0.01);
+        assert_eq!((z[3].lo, z[3].hi, z[3].root, z[3].looped), (60, 60, 69, Some((100, 1101))));
+        assert!((z[3].adsr.s - 0.5).abs() < 1e-6 && (z[0].adsr.r - 0.3).abs() < 1e-6);
+        // il giro alterna le due zone piano, il forte prende la terza
+        let mut s = sampler(22050.0, z, 4);
+        let mut hit = |v: u8| {
+            let (mut l, mut r) = (std::vec![0.0; 512], std::vec![0.0; 512]);
+            s.note_on(57, v);
+            s.render(&mut l, &mut r);
+            s.all_off();
+            let (mut a, mut b) = (std::vec![0.0; 512], std::vec![0.0; 512]);
+            for _ in 0..100 {
+                s.render(&mut a, &mut b);
+            }
+            (l, r)
+        };
+        let (a, _) = hit(40);
+        let (b, _) = hit(40);
+        let (_, loud_r) = hit(120);
+        assert!(a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-4), "round robin");
+        assert!(loud_r.iter().any(|x| x.abs() > 0.01));
+        assert!(parse("<region> sample=nope.wav", &mut |_| None).is_err());
+    }
+}

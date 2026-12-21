@@ -18,6 +18,8 @@ use alloc::vec::Vec;
 use kintsugi::dev::DevError;
 use kintsugi::part::{self, Slice};
 use kintsugi::{BlockDevice, DsId, Error, Pool, BS};
+use haiku_accounts::recovery::normalize;
+use haiku_desk::app::{Home, HomeOp};
 use core::cell::RefCell;
 use alloc::rc::Rc;
 
@@ -46,12 +48,9 @@ pub struct Entry {
     pub protected: Vec<[u8; 16]>,
     /// Il pool di sistema occupa il disco intero.
     pub busy: bool,
-    /// Disco di avvio (IDE master con l'immagine del sistema): solo lettura, mai nel pool.
-    pub boot: bool,
 }
 
 struct Pending {
-    boot: bool,
     name: &'static str,
     model: String,
     bus: Bus,
@@ -64,11 +63,11 @@ struct State {
     fresh: bool,
     pending: Vec<Pending>,
     disks: Vec<Entry>,
-    /// Per ogni dispositivo del pool (stesso indice): dove sta e nome leggibile.
-    members: Vec<(Place, String)>,
+    /// Casa aperta dell'utente della sessione (`/Users/<nome>`).
+    home: Option<String>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new() };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), home: None };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -77,7 +76,7 @@ fn st() -> &'static mut State {
 
 /// Registra un disco per il file system di sistema (da chiamare prima di [`boot`]).
 pub fn register(name: &'static str, model: String, bus: Bus, dev: Box<dyn BlockDevice>) {
-    st().pending.push(Pending { boot: false, name, model, bus, dev });
+    st().pending.push(Pending { name, model, bus, dev });
 }
 
 /// Dischi noti (per l'app Dischi): dispositivo condiviso, partizioni di sistema protette.
@@ -249,10 +248,11 @@ fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
 /// solo dispositivo vuoto (gli altri si aggiungono dall'app Dischi, scegliendo la ridondanza).
 /// Dischi o partizioni con dati sconosciuti non vengono mai scritti.
 pub fn boot() {
-    // Il disco di avvio compare in Dischi in sola lettura; non entra mai nel pool.
-    if let Some(d) = AtaDisk::probe(false) {
+    let live = crate::mem::live();
+    // Dalla chiavetta live anche il primo disco IDE è un disco qualunque (non quello di avvio).
+    if let Some(d) = AtaDisk::probe(false).filter(|_| live) {
         let model = d.model.clone();
-        st().pending.push(Pending { boot: true, name: "ide0", model, bus: Bus::Ide, dev: Box::new(d) });
+        register("ide0", model, Bus::Ide, Box::new(d));
     }
     if let Some(d) = AtaDisk::probe(true) {
         let model = d.model.clone();
@@ -269,15 +269,19 @@ pub fn boot() {
     let s = st();
     for p in core::mem::take(&mut s.pending) {
         let dev: part::Shared = Rc::new(RefCell::new(p.dev));
-        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot });
+        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: false });
     }
-    if s.disks.iter().all(|e| e.boot) {
+    if s.disks.is_empty() {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
+        return;
+    }
+    if live {
+        kprintln!(&format!("[ok] chiavetta live: {} dischi visti, nessuno montato né scritto", s.disks.len()));
         return;
     }
     let t0 = timer::now_us();
     let mut roles = Vec::new();
-    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot) {
+    for (i, e) in s.disks.iter().enumerate() {
         classify(i, e, &mut roles);
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
@@ -293,7 +297,7 @@ pub fn boot() {
         match r {
             Role::Member(d) => {
                 members.push(Some(d));
-                member_places.push((place, name));
+                member_places.push(place);
             }
             Role::Blank(d) => blanks.push((name, place, d)),
             Role::Foreign => {}
@@ -303,7 +307,7 @@ pub fn boot() {
         let n = members.len();
         (Pool::mount(members, &seed()).map(|p| (p, false)), format!("{} ({} dispositivi)", member_names, n), member_places)
     } else if let Some((name, place, d)) = blanks.into_iter().next() {
-        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), name.clone(), alloc::vec![(place, name)])
+        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), name, alloc::vec![place])
     } else {
         kprintln!("[avviso] Kintsugi: nessun pool e nessun disco vuoto: file system di sistema spento");
         return;
@@ -311,6 +315,8 @@ pub fn boot() {
     match res.and_then(|(mut p, fresh)| {
         let fs = p.find("root").ok_or(Error::NotFound)?;
         p.mkdir_all(fs, "/sistema")?;
+        p.mkdir_all(fs, "/Library")?;
+        p.mkdir_all(fs, "/Users")?;
         p.mkdir_all(fs, DOCS)?;
         let boots = match p.read_file(fs, "/sistema/avvii") {
             Ok(b) if b.len() == 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -342,16 +348,53 @@ pub fn boot() {
             s.fs = fs;
             s.fresh = fresh;
             // Le parti del disco usate dal sistema diventano protette nell'app Dischi.
-            for ((i, g), _) in &used {
+            for (i, g) in used {
                 match g {
-                    Some(g) => s.disks[*i].protected.push(*g),
-                    None => s.disks[*i].busy = true,
+                    Some(g) => s.disks[i].protected.push(g),
+                    None => s.disks[i].busy = true,
                 }
             }
-            s.members = used;
         }
         Err(e) => kprintln!(&format!("[errore] Kintsugi: {:?}", e)),
     }
+}
+
+/// Il pool di sistema per la vista Pool dell'app Dischi: dischi e volumi con la loro protezione.
+pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
+    use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
+    let p = st().pool.as_ref()?;
+    let devs = p.devices().iter().enumerate().map(|(i, (_, total, removed))| PoolDev { name: format!("Disco {}", i + 1), bytes: *total, failed: *removed }).collect();
+    let mut vols: Vec<PoolVol> = p
+        .datasets()
+        .iter()
+        .filter(|d| d.kind == kintsugi::DsKind::Fs)
+        .map(|d| {
+            let pr = match (d.props.parity, d.props.copies) {
+                (k @ 1..=3, _) => Protection::Parity(k),
+                (_, 2) => Protection::Copies2,
+                (_, c) if c >= 3 => Protection::Copies3,
+                _ => Protection::None,
+            };
+            let name = if d.name == "root" { String::from("Sistema") } else { d.name.clone() };
+            PoolVol { name, protection: pr, used: None, locked: p.is_locked(d.id) }
+        })
+        .collect();
+    vols.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(PoolInfo { devs, vols })
+}
+
+/// Crea un volume nel pool con la protezione scelta (copie e parità di Kintsugi).
+pub fn create_volume(name: &str, copies: u8, parity: u8, passphrase: Option<&str>) -> bool {
+    let Some(p) = st().pool.as_mut() else { return false };
+    let opts = kintsugi::FsOpts { props: kintsugi::Props { compress: true, dedup: false, copies, parity }, passphrase: passphrase.map(str::as_bytes), ..Default::default() };
+    p.create_fs(name, opts).and_then(|_| p.sync()).is_ok()
+}
+
+/// Apre un volume cifrato con la passphrase. Falso se è sbagliata o il volume non c'è.
+pub fn unlock_volume(name: &str, passphrase: &str) -> bool {
+    let Some(p) = st().pool.as_mut() else { return false };
+    let Some(ds) = p.find(name) else { return false };
+    p.load_key(ds, passphrase.as_bytes()).is_ok()
 }
 
 pub fn ready() -> bool {
@@ -373,6 +416,20 @@ pub fn write(path: &str, data: &[u8]) -> bool {
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
     p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
+}
+
+/// Toglie un file (la vecchia cassaforte di Password dopo il passaggio nella casa).
+pub fn unlink(path: &str) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    p.unlink(s.fs, path).and_then(|_| p.sync()).is_ok()
+}
+
+/// Come `write`, creando prima la cartella `dir` se manca.
+pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    p.mkdir_all(s.fs, dir).is_ok() && p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
 }
 
 /// Copia nel pool i documenti iniziali (dal disco di avvio HAIKUFS1).
@@ -407,6 +464,132 @@ pub fn documents() -> &'static [(&'static str, &'static str)] {
     Box::leak(out.into_boxed_slice())
 }
 
+/// Spazio della suite Office, separato dal ponte legacy a 8 KiB di /documenti.
+/// Il percorso /carta resta per mantenere accessibili i documenti esistenti.
+/// Un file per documento, non un'immagine dell'intero file manager.
+const CARTA: &str = "/carta";
+const CARTA_MAX: u64 = 256 * 1024;
+const CARTA_FILES: usize = 64;
+
+/// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
+fn carta_name(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('/').collect();
+    let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
+    parts.len() <= 4
+        && parts.iter().all(|p| ok(p))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+}
+
+/// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
+fn carta_dir() -> String {
+    st().home.as_ref().map_or_else(|| CARTA.into(), |h| format!("{}/Documents", h))
+}
+
+pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
+    if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
+    let (dir, name) = match name.rsplit_once('/') {
+        Some((a, b)) => (format!("{}/{}", carta_dir(), a), b),
+        None => (carta_dir(), name),
+    };
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    if p.mkdir_all(s.fs, &dir).is_err() { return false; }
+    let Ok(list) = p.readdir(s.fs, &dir) else { return false };
+    match list.iter().find(|e| e.name == name) {
+        Some(e) if !replace || e.ftype != kintsugi::FileType::File => return false,
+        None if list.len() >= CARTA_FILES => return false,
+        _ => {}
+    }
+    let path = format!("{}/{}", dir, name);
+    let Some(temp_name) = (0..CARTA_FILES)
+        .map(|n| format!(".carta-salvataggio-{}", n))
+        .find(|n| !list.iter().any(|e| e.name == *n))
+    else { return false };
+    let temp = format!("{}/{}", dir, temp_name);
+    // Non troncare il documento precedente: scrittura completa su un inode
+    // temporaneo, commit, poi sostituzione atomica del nome e commit.
+    if p.write_file(s.fs, &temp, data).and_then(|_| p.sync()).is_err() {
+        let _ = p.unlink(s.fs, &temp);
+        return false;
+    }
+    if p.rename(s.fs, &temp, &path).is_err() {
+        let _ = p.unlink(s.fs, &temp);
+        return false;
+    }
+    p.sync().is_ok()
+}
+
+/// Tavoli dell'utente della sessione (`~/Library/Tables`): nomi e fogli aperti, nella casa cifrata.
+pub fn tables_read() -> Option<Vec<u8>> {
+    let s = st();
+    let h = s.home.clone()?;
+    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/Tables", h)).ok()
+}
+
+pub fn tables_write(data: &[u8]) -> bool {
+    let s = st();
+    let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
+    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/Tables", h), data).and_then(|_| p.sync()).is_ok()
+}
+
+/// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.
+pub fn carta_files() -> Vec<(String, Vec<u8>)> {
+    let root = carta_dir();
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let (mut out, mut todo, mut bytes) = (Vec::new(), alloc::vec![String::new()], 0u64);
+    while let Some(rel) = todo.pop() {
+        let dir = if rel.is_empty() { root.clone() } else { format!("{}/{}", root, rel) };
+        let Ok(list) = p.readdir(s.fs, &dir) else { continue };
+        for e in list.into_iter().take(CARTA_FILES) {
+            let name = if rel.is_empty() { e.name.clone() } else { format!("{}/{}", rel, e.name) };
+            if e.ftype == kintsugi::FileType::Dir {
+                if !e.name.starts_with('.') && name.matches('/').count() < 3 { todo.push(name); }
+                continue;
+            }
+            if e.ftype != kintsugi::FileType::File || !carta_name(&name) || out.len() >= 512 { continue; }
+            let Ok(size) = p.stat(s.fs, e.ino).map(|f| f.size) else { continue };
+            if size > CARTA_MAX || bytes + size > 16 << 20 { continue; }
+            if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
+                bytes += size;
+                out.push((name, b));
+            }
+        }
+    }
+    out
+}
+
+/// Foto dell'utente: `Pictures` della sua casa cifrata (JPEG, PNG, WebP), fino a 64 file di 8 MB.
+pub fn photo_files() -> Vec<(String, Vec<u8>)> {
+    let s = st();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return Vec::new() };
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let Ok(list) = p.readdir(s.fs, &dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for e in list.into_iter().take(64) {
+        let n = e.name.to_ascii_lowercase();
+        if e.ftype != kintsugi::FileType::File || e.name.starts_with('.') || ![".jpg", ".jpeg", ".png", ".webp"].iter().any(|x| n.ends_with(x)) { continue; }
+        if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= 8 << 20) { continue; }
+        if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
+            out.push((e.name, b));
+        }
+    }
+    out
+}
+
+/// Scatti e video della Fotocamera in `Pictures` della casa (cifrata) della persona. Falso se non
+/// c'è una casa aperta o il nome non è semplice.
+pub fn photo_write(name: &str, data: &[u8]) -> bool {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return false;
+    }
+    let s = st();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return false };
+    let Some(p) = s.pool.as_mut() else { return false };
+    let ok = p.mkdir_all(s.fs, &dir).is_ok() && p.write_file(s.fs, &format!("{}/{}", dir, name), data).is_ok();
+    ok && p.sync().is_ok()
+}
+
 /// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):
 /// scrive i file nuovi o cambiati, rimuove quelli cancellati. Le sottocartelle non si salvano.
 pub fn save_docs<const N: usize>(v: &Vfs<N>) {
@@ -436,82 +619,145 @@ pub fn save_docs<const N: usize>(v: &Vfs<N>) {
     let _ = p.sync();
 }
 
-/// Il pool di sistema per l'app Dischi: stato, aggiunta e rimozione di dischi a caldo,
-/// verifica e TRIM. Dischi non monta mai il pool da sé: passa sempre da qui.
-pub struct Host;
+/// File del pool per i protocolli di rete (`haiku_server::vfs::Store`). I percorsi arrivano già
+/// puliti da `Gate`. `/volumi/NOME/...` è il volume NOME; tutto il resto è il volume di sistema.
+/// Un volume cifrato non sbloccato non si apre: le richieste ricevono «non trovato».
+pub struct PoolStore;
 
-impl haiku_disks::pool::PoolHost for Host {
-    fn status(&mut self) -> Option<haiku_disks::pool::PoolStatus> {
-        let s = st();
-        let p = s.pool.as_mut()?;
-        let (free, total) = p.space();
-        let devices = p
-            .devices()
-            .into_iter()
-            .enumerate()
-            .map(|(i, (f, t, removed))| haiku_disks::pool::PoolDev {
-                name: s.members.get(i).map(|m| m.1.clone()).unwrap_or_else(|| format!("disco {}", i + 1)),
-                total: t,
-                free: f,
-                removed,
-                fast: p.tier(i) != Some(kintsugi::Tier::Slow),
-            })
-            .collect();
-        let datasets = p.datasets().into_iter().filter(|d| d.kind == kintsugi::DsKind::Fs).map(|d| d.name).collect();
-        Some(haiku_disks::pool::PoolStatus { devices, total, free, datasets, txg: p.txg() })
+impl PoolStore {
+    /// Il volume `name` esiste nel pool.
+    pub fn volume(name: &str) -> Option<DsId> {
+        st().pool.as_ref()?.find(name)
     }
 
-    fn add(&mut self, dev: haiku_disks::sector::Dev, part: &haiku_disks::gpt::Part, name: String) -> Result<(), String> {
-        let s = st();
-        let idx = s.disks.iter().position(|e| Rc::ptr_eq(&e.dev, &dev)).ok_or("disco sconosciuto")?;
-        if s.disks[idx].boot || s.disks[idx].busy {
-            return Err("disco in uso dal sistema".into());
+    fn route(path: &str) -> Option<(DsId, String)> {
+        let p = st().pool.as_ref()?;
+        if let Some(rest) = path.strip_prefix("/volumi/") {
+            let (name, inner) = match rest.split_once('/') {
+                Some((n, i)) => (n, format!("/{i}")),
+                None => (rest, String::from("/")),
+            };
+            return Some((p.find(name)?, inner));
         }
-        let p = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-        let d = haiku_disks::probe::part_dev(&dev, part).ok_or("partizione non allineata a 4 KB")?;
-        p.add_device(Box::new(d)).map_err(|e| format!("{:?}", e))?;
-        p.sync().map_err(|e| format!("{:?}", e))?;
-        s.disks[idx].protected.push(part.guid.0);
-        s.members.push(((idx, Some(part.guid.0)), name.clone()));
-        kprintln!(&format!("[ok] Kintsugi: {} aggiunto al pool di sistema", name));
-        Ok(())
+        Some((st().fs, String::from(path)))
     }
+}
 
-    fn remove(&mut self, idx: usize) -> Result<(), String> {
-        let s = st();
-        let p = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-        p.remove_device(idx).map_err(|e| format!("{:?}", e))?;
-        p.sync().map_err(|e| format!("{:?}", e))?;
-        // La partizione liberata torna modificabile in Dischi.
-        if let Some(((di, g), name)) = s.members.get(idx).cloned() {
-            match g {
-                Some(g) => s.disks[di].protected.retain(|x| *x != g),
-                None => s.disks[di].busy = false,
+impl haiku_server::vfs::Store for PoolStore {
+    fn stat(&mut self, path: &str) -> Option<haiku_server::vfs::Entry> {
+        let (ds, path) = Self::route(path)?;
+        let p = st().pool.as_mut()?;
+        let ino = p.lookup(ds, &path).ok()?;
+        let s = p.stat(ds, ino).ok()?;
+        let name = path.rsplit('/').next().unwrap_or("");
+        Some(haiku_server::vfs::Entry { name: String::from(name), dir: s.ftype == kintsugi::FileType::Dir, size: s.size })
+    }
+    fn list(&mut self, path: &str) -> Option<Vec<haiku_server::vfs::Entry>> {
+        let (ds, path) = Self::route(path)?;
+        let p = st().pool.as_mut()?;
+        let es = p.readdir(ds, &path).ok()?;
+        let mut out = Vec::new();
+        for e in es {
+            let s = p.stat(ds, e.ino).ok()?;
+            out.push(haiku_server::vfs::Entry { name: e.name, dir: e.ftype == kintsugi::FileType::Dir, size: s.size });
+        }
+        Some(out)
+    }
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        let (ds, path) = Self::route(path)?;
+        st().pool.as_mut()?.read_file(ds, &path).ok()
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        let Some((ds, path)) = Self::route(path) else { return false };
+        let Some(p) = st().pool.as_mut() else { return false };
+        p.write_file(ds, &path, data).and_then(|_| p.sync()).is_ok()
+    }
+    fn mkdir(&mut self, path: &str) -> bool {
+        let Some((ds, path)) = Self::route(path) else { return false };
+        let Some(p) = st().pool.as_mut() else { return false };
+        p.mkdir(ds, &path).and_then(|_| p.sync()).is_ok()
+    }
+    fn remove(&mut self, path: &str) -> bool {
+        let Some((ds, path)) = Self::route(path) else { return false };
+        let Some(p) = st().pool.as_mut() else { return false };
+        let dir = p.lookup(ds, &path).ok().and_then(|i| p.stat(ds, i).ok()).map(|s| s.ftype == kintsugi::FileType::Dir);
+        let r = match dir {
+            Some(true) => p.rmdir(ds, &path),
+            Some(false) => p.unlink(ds, &path),
+            None => return false,
+        };
+        r.and_then(|_| p.sync()).is_ok()
+    }
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        let (Some((a, from)), Some((b, to))) = (Self::route(from), Self::route(to)) else { return false };
+        if a != b {
+            return false;
+        }
+        let Some(p) = st().pool.as_mut() else { return false };
+        p.rename(a, &from, &to).and_then(|_| p.sync()).is_ok()
+    }
+}
+
+/// Casa cifrata dell'utente, `/Users/<nome>`: cassaforte Kintsugi aperta dalla sua password, con
+/// un secondo posto per la chiave di recupero (docs/users.md). Senza disco si entra senza casa.
+pub fn home(name: &str, op: HomeOp) -> Home {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return Home::Opened };
+    let (fs, dir) = (s.fs, format!("/Users/{}", name));
+    let r = match op {
+        HomeOp::Open(pw) => match p.vault_slots(fs, &dir) {
+            Ok(_) => p.unlock(fs, &dir, pw.as_bytes()).map(|_| None),
+            Err(_) => home_create(p, fs, &dir, pw),
+        },
+        HomeOp::Reset { key, new } => p
+            .unlock(fs, &dir, key.as_bytes())
+            .or_else(|e| normalize(key).ok_or(e).and_then(|k| p.unlock(fs, &dir, k.as_bytes())))
+            .and_then(|_| p.rekey_vault(fs, &dir, 0, new.as_bytes()))
+            .map(|_| None),
+        HomeOp::Password(pw) => match p.vault_slots(fs, &dir) {
+            Ok(n) => p.rekey_vault(fs, &dir, 0, pw.as_bytes()).and_then(|_| if n < 2 && !pw.is_empty() { recovery(p, fs, &dir).map(Some) } else { Ok(None) }),
+            Err(_) => home_create(p, fs, &dir, pw),
+        },
+    };
+    let r = r.and_then(|k| p.sync().map(|_| k));
+    match r {
+        Ok(k) => {
+            kprintln!(&format!("[ok] casa di {} aperta{}", name, if k.is_some() { ", chiave di recupero nuova" } else { "" }));
+            // Un solo utente alla volta: la casa di prima si richiude.
+            if let Some(old) = s.home.replace(dir).filter(|o| *o != format!("/Users/{}", name)) {
+                let _ = p.lock(fs, &old);
             }
-            kprintln!(&format!("[ok] Kintsugi: {} tolto dal pool di sistema", name));
+            k.map_or(Home::Opened, Home::Recovery)
         }
-        Ok(())
+        Err(e) => {
+            kprintln!(&format!("[avviso] casa di {}: {:?}", name, e));
+            Home::Refused
+        }
     }
+}
 
-    fn scrub(&mut self) -> Result<String, String> {
-        let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
-        let r = p.scrub().map_err(|e| format!("{:?}", e))?;
-        Ok(format!("{} blocchi verificati, {} riparati, {} persi", r.blocks, r.repaired, r.lost))
+/// Crea la casa cifrata. Alla prima casa i documenti di prima (`/carta`) entrano nella casa.
+fn home_create(p: &mut Pool, fs: DsId, dir: &str, pw: &str) -> Result<Option<String>, Error> {
+    p.mkdir_all(fs, dir)?;
+    p.seal(fs, dir, pw.as_bytes(), None)?;
+    let docs = format!("{}/Documents", dir);
+    p.mkdir(fs, &docs)?;
+    for e in p.readdir(fs, CARTA).unwrap_or_default() {
+        let old = format!("{}/{}", CARTA, e.name);
+        if let Ok(b) = p.read_file(fs, &old) {
+            p.write_file(fs, &format!("{}/{}", docs, e.name), &b)?;
+            p.unlink(fs, &old)?;
+        }
     }
+    kprintln!(&format!("[ok] {} creata e cifrata", dir));
+    if pw.is_empty() { Ok(None) } else { recovery(p, fs, dir).map(Some) }
+}
 
-    fn trim(&mut self) -> Result<u64, String> {
-        let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
-        p.trim().map(|b| b * BS as u64).map_err(|e| format!("{:?}", e))
-    }
-
-    fn members(&self) -> Vec<haiku_disks::gpt::Guid> {
-        let s = st();
-        let removed: Vec<bool> = s.pool.as_ref().map(|p| p.devices().into_iter().map(|d| d.2).collect()).unwrap_or_default();
-        s.members
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !removed.get(*i).copied().unwrap_or(false))
-            .filter_map(|(_, ((_, g), _))| g.map(haiku_disks::gpt::Guid))
-            .collect()
-    }
+/// Chiave di recupero nuova nel posto 1 della casa (mai scritta in chiaro, né sulla seriale).
+fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
+    let mut b = [0u8; 15];
+    b.copy_from_slice(&crate::rng::bytes32()[..15]);
+    let k = haiku_accounts::recovery::format(&b);
+    p.rekey_vault(fs, dir, 1, normalize(&k).unwrap_or_default().as_bytes())?;
+    Ok(k)
 }

@@ -1,0 +1,57 @@
+# haiku-base 1
+table Clienti
+field Nome	text
+field Partita IVA	text
+field Codice fiscale	text
+field Codice SDI	text
+field PEC	text
+field Indirizzo	text
+field Fatturato	rollup Fatture.Totale
+field CAP	text
+field Comune	text
+field Provincia	text
+row 1	Rossi Srl	01234567890		M5UXCR1		Via Roma 1		20121	Milano	MI
+row 2	Bianchi		BNCMRA80A01H501U	0000000		Via Po 3		00100	Roma	RM
+table Fatture
+field Numero	serial
+field Cliente	link Clienti
+field Data	date
+field Scadenza	date
+field Stato	choice Bozza|Emessa|Inviata allo SDI|Pagata
+field Imponibile	rollup Righe.Importo
+field IVA	formula Imponibile * 0.22
+field Totale	formula Imponibile + IVA
+field Pagata	bool
+field Note	long
+view Da incassare	where: Pagata = false\nsort: Scadenza\ncalc: sum(Totale)
+view Per stato	group: Stato: Bozza, Emessa, Inviata allo SDI, Pagata\nas: board
+view Per cliente	group: Cliente\ncalc: sum(Totale)\nas: chart
+row 1	1	1	2026-12-01	2026-12-28	Inviata allo SDI					
+row 2	2	2	2026-11-12	2026-12-12	Emessa					
+table Righe
+field Descrizione	text
+field Fattura	link Fatture
+field Quantità	num
+field Prezzo	num
+field Importo	formula Quantità * Prezzo
+row 1	Progetto grafico	1	1	1200	
+row 2	Consulenza	2	5	100	
+table Azienda
+field Denominazione	text
+field Partita IVA	text
+field Codice fiscale	text
+field Regime fiscale	choice RF01|RF19
+field Indirizzo	text
+field CAP	text
+field Comune	text
+field Provincia	text
+field IBAN	text
+row 1	La mia azienda			RF01					
+module Documento numerato	Fatture.Numero per anno
+module IVA e ritenute	22%
+module Fattura elettronica	Fatture → XML SDI
+module Stampa	Fatture con Righe
+screen Cruscotto	tile Da incassare|sum(Totale) where Pagata = false\ttile Incassato|sum(Totale) where Pagata = true\ttile Fatture|count Fatture\ttile Clienti|count Clienti\thalf trend Totale by Data\thalf stack Per stato|Totale\thalf chart Per cliente|Totale\thalf gauge Obiettivo dell'anno|sum(Totale) of 50000\ttable Da incassare
+screen Nuova fattura	form Fatture\tlist Righe of Fattura\tbutton Emetti|Stato = Emessa
+rule Avvisami	when Fatture.Scadenza within 7d and Pagata = false\tnotify me|Fattura {Numero} di {Cliente} scade il {Scadenza}
+rule Pagata	when Fatture.Pagata becomes true\tset Stato = Pagata

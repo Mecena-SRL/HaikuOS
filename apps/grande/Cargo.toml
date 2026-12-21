@@ -1,0 +1,15 @@
+[package]
+name = "grande"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# App di prova per le app grandi: dati che attraversano più tabelle delle pagine (2 MB ciascuna).
+# Solo x86-64 (ARM64 tiene le app dentro una statica). Si compila con `apps/build.sh`.
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

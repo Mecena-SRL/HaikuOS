@@ -1,0 +1,807 @@
+//! Fogli (Carta e luce, fase 6, docs/carta-e-luce.md §5): il lavoro si salva da solo dopo una
+//! pausa, chiudere e Ctrl+S sigillano una versione, il glifo dell'intestazione apre il foglietto
+//! del documento (nome, posto, sigilli, permessi). L'intestazione la disegna il sistema: linguette
+//! (del foglio o del fascicolo) e al centro la zona libera con i verbi dell'app. Un fascicolo sono
+//! fogli uniti in una cornice: davanti uno, gli altri restano dietro, posati. L'app dice solo il suo
+//! documento (`App::autosave`) e i suoi verbi (`App::head`); il resto è del sistema.
+use super::*;
+use crate::text::Face;
+
+/// Pausa dopo l'ultimo tasto o clic in un foglio, prima di salvarlo.
+const PAUSE: u32 = 1500;
+/// Voci del foglietto: torna al sigillo k (0 = il più recente).
+pub(super) const UNSEAL: u16 = 45;
+/// Voci del fascicolo: porta davanti il foglio k (al massimo 16).
+pub(super) const STACK: u16 = 53;
+
+#[derive(Default)]
+pub(super) struct Fogli {
+    /// Foglio toccato per ultimo e quando: si salva dopo `PAUSE`.
+    due: Option<(u32, u32)>,
+    /// Ultimo numero di fascicolo dato.
+    pub(super) stacks: u32,
+    /// Foglio sotto il puntatore mentre se ne trascina un altro: al rilascio si uniscono.
+    pub(super) join: Option<u32>,
+}
+
+/// Parte dell'intestazione disegnata, per il clic e «Che cos'è?».
+#[derive(Clone)]
+pub(super) enum Head {
+    /// Glifo del foglio davanti: il foglietto del documento.
+    Glyph,
+    /// Linguetta di un altro foglio del fascicolo.
+    Tab(u32),
+    /// «+N»: l'elenco dei fogli del fascicolo.
+    More,
+    /// Verbo della zona libera.
+    Verb(MenuItem),
+    /// Casella di Cerca (`false`) o lente (`true`, apre e chiude la casella sopra la zona).
+    Cerca(bool),
+}
+
+impl Desk {
+    /// Un tasto o un clic è arrivato al foglio `id`: si salverà alla prossima pausa. Se intanto si
+    /// lavorava in un altro foglio, quello si salva subito.
+    pub(super) fn touched(&mut self, id: u32) {
+        if let Some((old, _)) = self.fogli.due.filter(|d| d.0 != id) {
+            self.autosave(old);
+        }
+        self.fogli.due = Some((id, self.now));
+    }
+
+    /// Dal `tick`: salva il foglio toccato, passata la pausa.
+    pub(super) fn save_due(&mut self) {
+        if let Some((id, _)) = self.fogli.due.filter(|d| self.now.wrapping_sub(d.1) >= PAUSE) {
+            self.fogli.due = None;
+            self.autosave(id);
+        }
+    }
+
+    /// Salva il lavoro del foglio e ne ricorda il documento (anche nei tavoli, per ritrovarlo
+    /// dopo lo spegnimento). `None`: il foglio non ha documenti.
+    pub(super) fn autosave(&mut self, id: u32) -> Option<Id> {
+        let i = self.index(id)?;
+        let f = {
+            let mut cx = ctx!(self);
+            self.wins[i].app.autosave(&mut cx)
+        };
+        if f.is_some() && self.wins[i].doc != f {
+            self.wins[i].file = f;
+            self.scene_ok = false;
+        }
+        self.wins[i].doc = f;
+        self.process_reqs();
+        f
+    }
+
+    /// Prima di spegnere, riavviare o bloccare: tutti i fogli salvati.
+    pub(super) fn save_all(&mut self) {
+        self.fogli.due = None;
+        for id in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+            self.autosave(id);
+        }
+    }
+
+    /// Ctrl+S: salva e sigilla il documento del foglio. False se il foglio non ha documenti.
+    pub(super) fn seal_win(&mut self, id: u32) -> bool {
+        let Some(f) = self.autosave(id) else { return false };
+        let new = self.fs.seal(f, self.now_min());
+        let at = self.fs.seals_of(f).first().map_or(0, |s| s.1);
+        let (.., h, m) = crate::fs::date_of(at);
+        let what = crate::lang::tr(if new { "Sigillato alle" } else { "Già sigillato alle" });
+        self.aiuto.echo = Some((id, format!("{} {:02}:{:02} · {}", what, h, m, crate::lang::tr("Ctrl S")), self.now));
+        self.scene_ok = false;
+        true
+    }
+
+    /// Chiudere sigilla: il lavoro è salvato e la versione resta tra i sigilli del documento.
+    pub(super) fn seal_on_close(&mut self, id: u32) {
+        if let Some(f) = self.autosave(id) {
+            self.fs.seal(f, self.now_min());
+        }
+    }
+
+    /// Glifo dell'app nell'intestazione: la maniglia del documento.
+    pub(super) fn glyph_rect(&self, f: &Rect) -> Rect {
+        let hh = self.th.head_h;
+        Rect::new(f.x + hh * 3 / 4, f.y + hh / 4, hh / 2, hh / 2)
+    }
+
+    /// Foglietto del foglio (clic sul glifo, «Informazioni»): nome e posto del documento, i sigilli
+    /// per tornare a una versione di prima, i permessi dell'app. Un menu come gli altri, a parole.
+    pub(super) fn sheet_card(&mut self, id: u32) {
+        let f = self.autosave(id);
+        let Some(i) = self.index(id) else { return };
+        let mut v = vec![MenuItem::new(&self.wins[i].app.title(&self.fs), "", 0).enabled(false)];
+        if let Some(f) = f {
+            let now = self.now_min();
+            let dir = self.fs.display_name(self.fs.node(f).parent);
+            v.push(MenuItem::new(&format!("{} {}", crate::lang::tr("In"), crate::lang::tr(&dir)), "", 27));
+            v.push(MenuItem::sep());
+            let s = self.fs.seals_of(f);
+            v.push(MenuItem::new(if s.is_empty() { "Nessun sigillo" } else { "Torna a un sigillo" }, "", 0).enabled(false));
+            for (k, &(_, at)) in s.iter().enumerate() {
+                v.push(MenuItem::new(&crate::fs::date_str(at, now), "", UNSEAL + k as u16));
+            }
+            v.push(MenuItem::new("Sigilla una versione", "Ctrl S", 44));
+        }
+        v.push(MenuItem::sep());
+        v.push(MenuItem::new("Permessi dell'app", "", 28));
+        let g = self.head_rect(i, |h| matches!(h, Head::Glyph)).unwrap_or_else(|| self.glyph_rect(&self.wins[i].frame));
+        self.open_context(v, g.x, g.b() + 6, Some(id));
+    }
+
+    /// Torna al sigillo `k` (dal più recente) del documento del foglio. Com'era prima resta
+    /// sigillato: si può sempre tornare indietro.
+    pub(super) fn unseal_win(&mut self, id: u32, k: usize) {
+        let Some(f) = self.autosave(id) else { return };
+        let Some(&(s, at)) = self.fs.seals_of(f).get(k) else { return };
+        self.fs.unseal(s, self.now_min());
+        let Some(i) = self.index(id) else { return };
+        let kind = self.wins[i].app.kind();
+        self.wins[i].app = Self::make_app(kind, Some(f), &self.fs);
+        let n = self.fs.node(f);
+        let ok = match (&n.kind, self.office_store, n.parent == self.fs.docs) {
+            (Kind::Text(t), Some(write), true) if n.name.ends_with(".txt") => write(&n.name, t.as_bytes(), true),
+            (Kind::Rich(t), Some(write), true) => write(&n.name, t.as_bytes(), true),
+            (Kind::Office(b), Some(write), true) if n.name.ends_with(".csv") => write(&n.name, b, true),
+            _ => true,
+        };
+        if !ok {
+            self.notify(kind, kind.name(), "Ripristinato solo in questa sessione: il disco non risponde.");
+        }
+        let (.., h, m) = crate::fs::date_of(at);
+        self.aiuto.echo = Some((id, format!("{} {:02}:{:02}", crate::lang::tr("Tornato al sigillo delle"), h, m), self.now));
+        self.scene_ok = false;
+    }
+
+    /// Intestazione del foglio `i`: le linguette (il foglio da solo, o i fogli del fascicolo: al
+    /// massimo 6, poi «+N») con glifo e titolo, poi al centro la zona libera con i verbi dell'app,
+    /// con parola e segno o, se non c'è posto, solo il segno. Ricorda dove ha disegnato ogni parte;
+    /// dà il cartellino del verbo sotto il puntatore, da disegnare sopra il contenuto.
+    pub(super) fn paint_head(&mut self, p: &mut Painter, i: usize, focus: bool) -> Option<(Rect, String)> {
+        if self.pollice() {
+            self.paint_riga(p, i, focus);
+            return None;
+        }
+        let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
+        if self.slim(i) {
+            // Striscia: solo il fondo; l'app ci scrive il sito (zona = striscia intera).
+            p.fill(Rect::new(f.x, f.y, f.w, SLIM), th.toolbar);
+            (self.wins[i].zone, self.wins[i].lead, self.wins[i].head) = (Rect::new(f.x, f.y, f.w, SLIM), Rect::default(), Vec::new());
+            return None;
+        }
+        let (hh, live) = (th.head_h, p.s >= 200);
+        let hot = |r: &Rect| live && r.contains(mx, my);
+        p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
+        // Comandi della finestra a sinistra, strumenti al centro, foglio (nome e tessera) a destra.
+        let end = self.menu_button(&f).map_or(f.r(), |m| m.x) - 8;
+        let start = self.head_x0(&f);
+        // Verbi: larghezza con la parola e con il solo segno.
+        let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
+        let ik = b * 6 / 10;
+        // Fino a tre verbi; i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
+        // gruppi (Ivan 21/12/2026).
+        let mut verbs: Vec<MenuItem> = Vec::new();
+        let kind = self.wins[i].app.kind();
+        for v in if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() } {
+            // Quelli che la persona ha tolto dalla barra («Personalizza la barra»).
+            if v.id != 0 && self.nascosti.contains(&(kind, v.id)) {
+                continue;
+            }
+            if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == 3 {
+                continue;
+            }
+            verbs.push(v);
+        }
+        if verbs.last().is_some_and(|l| l.is_sep()) {
+            verbs.pop();
+        }
+        let full: Vec<i32> = verbs.iter().map(|v| if v.is_sep() { 9 } else { p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 } }).collect();
+        let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() && !v.is_sep() { b } else { w }).collect();
+        let sum = |w: &[i32]| w.iter().map(|w| w + gap).sum::<i32>();
+        // Linguette: il foglio davanti resta sempre tra le prime 6.
+        let mut tabs = self.members(i);
+        if tabs.is_empty() {
+            tabs.push(i);
+        }
+        let n = tabs.len();
+        if n > 6 {
+            if !tabs[..6].contains(&i) {
+                tabs[5] = i;
+            }
+            tabs.truncate(6);
+        }
+        if self.wins[i].app.head_tool() {
+            return self.paint_pills(p, i, &tabs, end, focus);
+        }
+        // Il nome finisce dove finisce la curva dell'angolo, non dentro (Ivan 21/12/2026, «libero, a 20
+        // punti»).
+        let end = if self.menu_button(&f).is_some() { end } else { f.r() - self.win_rad() + 2 };
+        // Tasti di sistema: la barra laterale dopo i cerchi, l'ispettore prima del nome; tondi alti come
+        // la capsula dei verbi, poi 8 punti.
+        let lati = self.wins[i].app.lati();
+        let lw = |k: usize| if lati[k].is_some() { b + 14 } else { 0 };
+        let (lb, rb) = (lw(0), lw(1));
+        let start = start + lb;
+        // Ricerca (Ivan 21/12/2026): la casella al centro del titolo; la lente (30 punti, poi 15) se
+        // salgono gli strumenti o se la casella non ci sta. La barra unica fa i conti con la lente.
+        let cerca = self.wins[i].app.cerca();
+        let lente = if cerca.is_some() { b + 21 } else { 0 };
+        let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
+        let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
+        // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
+        let ico = self.cfg.icone_titolo;
+        let (ts, gk, pad) = (crate::stile::corpo(&th), if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
+        // Un foglio solo: prima il titolo, fino al 40% della larghezza (gli strumenti stanno nel resto,
+        // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
+        // così col poco spazio (telefono a tasti) non resta «… · Appunti».
+        let base = tabs.len() as i32 * (gk + pad) + chip;
+        let per = if tabs.len() == 1 { (end - rb - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - rb - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
+        let (name, title) = (self.wins[i].app.kind().name(), self.wins[i].app.title(&self.fs));
+        let sub = format!("·  {name}");
+        let (sw, tw0) = (p.text_w(ts, &sub) + 8, p.text_w_ex(ts, &title, Face::Ui, Weight::Bold));
+        // Barra unica (Ivan 21/12/2026): la riga degli strumenti dell'app (`App::riga`) sale qui se ci
+        // sta intera col titolo intero, e i verbi vanno accanto ai cerchi; il nome dell'app resta se ci
+        // sta anche lui.
+        let short = verbs.iter().any(|v| v.sym.is_some());
+        // La capsula dei verbi, poi 15 punti come dai cerchi alla capsula.
+        let vt = if verbs.is_empty() { 0 } else { sum(if short { &icon } else { &full }) + 23 };
+        let room = end - rb - start - base - tw0 - 8 - vt - lente;
+        let riga = if tabs.len() == 1 && self.unica_qui() { self.wins[i].app.riga(p, &th) } else { None };
+        let sale = riga.filter(|v| tw0 <= per && v[2] <= room);
+        let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
+        let fixed = base + sw;
+        let tws: Vec<i32> = tabs.iter().map(|&t| p.text_w_ex(ts, &self.wins[t].app.title(&self.fs), Face::Ui, Weight::Bold).min(per)).collect();
+        let mut hits = Vec::new();
+        let tabs_x = end + 8 - fixed - tws.iter().sum::<i32>();
+        let (mut x, mut paper) = (tabs_x, None);
+        if chip > 0 {
+            let r = Rect::new(x, f.y + (hh - b) / 2, chip - 6, b);
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
+            p.text_center(r, fs, &more, th.text2, Weight::Medium);
+            hits.push((r, Head::More));
+            x = r.r() + 6;
+        }
+        for (k, &t) in tabs.iter().enumerate() {
+            let title = self.wins[t].app.title(&self.fs);
+            let tw = tws[k];
+            let r = Rect::new(x, f.y, gk + pad + tw + if t == i { sw } else { 0 }, hh);
+            // Senza tessera il «glifo» è il titolo stesso: un clic apre il foglietto (posto, sigilli).
+            let g = if ico { Rect::new(r.r() - 12 - gk, f.y + (hh - gk) / 2, gk, gk) } else { r.inset_xy(4, 6) };
+            if t == i {
+                if focus && tabs.len() > 1 {
+                    // La linguetta di carta del foglio davanti, solo se il fascicolo ha più fogli.
+                    let ext = Rect::new(r.x, r.y, r.w, hh + th.radius + 2);
+                    p.rrect(ext, th.radius, th.window);
+                    p.stroke(ext, th.radius, 1, th.sep);
+                    p.fill(Rect::new(ext.x + 1, f.y + hh - 1, ext.w - 2, ext.h - hh + 1), th.window);
+                    paper = Some(r);
+                }
+                let gh = if ico { g.inset(-4) } else { g };
+                if hot(&gh) {
+                    p.rrect(gh, 6, th.hover);
+                }
+                hits.push((gh, Head::Glyph));
+            } else {
+                if hot(&r) {
+                    p.rrect(r.inset_xy(2, 4), 6, th.hover);
+                } else if k > 0 && tabs[k - 1] != i {
+                    p.fill(Rect::new(r.x, f.y + hh / 4, 1, hh / 2), th.sep);
+                }
+                hits.push((r, Head::Tab(self.wins[t].id)));
+            }
+            if ico {
+                match self.wins[t].app.tile() {
+                    Some((ch, bg, fg)) => {
+                        p.rrect(g, g.w / 4, bg);
+                        let cw = p.text_w_ex(g.h * 3 / 5, &ch, Face::Ui, Weight::Bold);
+                        p.text_ex(g.x + (g.w - cw) / 2, g.y + g.h / 8, g.h * 3 / 5, &ch, fg, Face::Ui, Weight::Bold);
+                    }
+                    None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
+                }
+            }
+            let c = if !focus { th.text3 } else if t == i { th.text } else { th.text2 };
+            let ty = f.y + (hh - ts * 5 / 4) / 2;
+            let w = p.title_fit(r.x + 10, ty, ts, &title, c, per);
+            if t == i && !sub.is_empty() {
+                let st = self.wins[t].app.stato();
+                if st == crate::app::Stato::Nessuno {
+                    p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+                } else {
+                    // Il pallino racconta il documento: colore e forma (pieno, a metà, anello).
+                    let (x, dw) = (r.x + 18 + w, p.text_w(ts, "·"));
+                    let (prima, t0) = self.wins[t].stato;
+                    if prima != st {
+                        let salvato_ora = prima == crate::app::Stato::DaSalvare && st == crate::app::Stato::Salvato;
+                        self.wins[t].stato = (st, if salvato_ora { self.now } else { 0 });
+                    }
+                    let (t0, prima) = if prima != st { (self.wins[t].stato.1, st) } else { (t0, prima) };
+                    let fresco = st == crate::app::Stato::Salvato && prima == st && t0 != 0 && self.now.wrapping_sub(t0) < 1000;
+                    // Scelta di Ivan: quieto, si accende solo se serve. Forma: 0 pieno, 1 a metà, 2 anello.
+                    let (c, forma) = match st {
+                        crate::app::Stato::Salvato if fresco => (th.green, 0),
+                        crate::app::Stato::Salvato => (th.text3, 0),
+                        crate::app::Stato::DaSalvare => (th.yellow, 2),
+                        crate::app::Stato::Errore => (th.seal, 0),
+                        _ => (th.accent, 1),
+                    };
+                    let (cx, cy, rad) = (x + dw / 2, ty + ts * 5 / 8, (ts * 3 / 10).max(4));
+                    match forma {
+                        0 => p.circle(cx, cy, rad, c),
+                        2 => p.ring(cx, cy, rad, 2, c),
+                        _ => {
+                            p.ring(cx, cy, rad, 2, c);
+                            let old = p.clip_to(Rect::new(cx - rad, cy - rad, rad, 2 * rad));
+                            p.circle(cx, cy, rad, c);
+                            p.restore(old);
+                        }
+                    }
+                    p.text(x + dw, ty, ts, sub.trim_start_matches('·'), th.text3);
+                }
+            }
+            x = r.r();
+        }
+        let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));
+        p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
+        p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
+        // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
+        let zone = Rect::new(start + 8, f.y, tabs_x - rb - start - 16, hh);
+        // La casella sta al centro tra i verbi (accanto ai cerchi) e il nome, larga fino a 280; sotto i
+        // 160 diventa lente, come quando salgono gli strumenti. Aperta dalla lente, sta sopra la zona.
+        let py = f.y + (hh - b) / 2 - 3;
+        let cw = (zone.r() - 4 - zone.x - vt).min(280);
+        let mut casella = cerca.as_ref().filter(|_| sale.is_none() && cw >= 160).map(|_| Rect::new((f.cx() - cw / 2).clamp(zone.x + vt, zone.r() - 4 - cw), py, cw, b + 6));
+        let lens = (cerca.is_some() && casella.is_none()).then(|| Rect::new(if rb > 0 { tabs_x - rb + 3 } else { tabs_x + 10 } - 15 - b - 6, py, b + 6, b + 6));
+        let zone = Rect::new(zone.x, zone.y, zone.w - lens.map_or(0, |_| lente), hh);
+        self.wins[i].sopra = lens.is_some() && self.wins[i].cerca;
+        // Ivan 21/12/2026: la lente si allarga sul posto in casella, verso sinistra, e spinge via gli
+        // elementi accanto; fuori dalla casella (o Esc) torna lente.
+        let mut zone = zone;
+        if let Some(l) = lens.filter(|_| self.wins[i].sopra) {
+            let w = (l.r() - zone.x - vt - 16).clamp(0, 280);
+            let c = Rect::new(l.r() - w, py, w, b + 6);
+            zone.w = zone.w.min(c.x - 8 - zone.x).max(0);
+            casella = Some(c);
+        }
+        // La riga salita sta al centro del foglio dopo i verbi; quella dell'app con la barra (File)
+        // prende tutto lo spazio, come il percorso nell'intestazione di Dolphin. Sale e scende in 200 ms.
+        let (tool, now, old, su) = (self.wins[i].app.has_toolbar(), self.now, self.wins[i].unica, sale.is_some());
+        let x = sale.map_or(0, |v| if tool { zone.x + vt } else { (f.cx() - v[2] / 2).min(zone.r() - v[2]).max(zone.x + vt) } - f.x);
+        // L'app lo sa prima di disegnare: lassù le voci si fanno alte come i verbi, i menu le seguono.
+        if riga.is_some() || old.is_some() {
+            self.wins[i].app.riga_su(su, sale.map_or(0, |v| x - v[0]));
+        }
+        let riga = if su { self.wins[i].app.riga(p, &th) } else { riga };
+        let band = riga.filter(|_| su).map(|v| Rect::new(x, (hh - v[3]) / 2, if tool { zone.r() - f.x - x } else { v[2] }, v[3]));
+        self.wins[i].unica = riga.map(|v| match old {
+            None => (su, now.wrapping_sub(200), band.unwrap_or_default(), v),
+            Some((s0, t0, b0, _)) => {
+                let t0 = if s0 != su { now.wrapping_sub(200 - now.wrapping_sub(t0).min(200)) } else { t0 };
+                (su, t0, band.unwrap_or(b0), v)
+            }
+        });
+        let e = self.su_e(i).0;
+        self.wins[i].zone = match self.wins[i].unica {
+            Some((true, _, b, _)) if tool && e == 1024 && !self.wins[i].sopra => Rect::new(f.x + b.x, f.y + b.y, b.w, b.h),
+            _ => Rect::default(),
+        };
+        let w = if short { &icon[..] } else { &full[..] };
+        let mut k = w.len();
+        while k > 0 && (sum(&w[..k]) > zone.w + gap || verbs[k - 1].is_sep()) {
+            k -= 1;
+        }
+        let k = if casella.is_some_and(|c| c.x < zone.x + vt) { 0 } else { k };
+        let w = &w[..k];
+        let total = sum(w) - gap;
+        // Al centro della barra del titolo (Ivan 20/12/2026, seconda volta); accanto ai cerchi se al
+        // centro c'è la casella di Cerca.
+        let mid = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
+        let e = if cerca.is_some() { 1024 } else { e };
+        let mut vx = mid + (zone.x + 6 - mid) * e / 1024;
+        let mut tip = None;
+        for (k, l) in lati.iter().enumerate() {
+            let Some((id, on)) = *l else { continue };
+            // 15 punti dai cerchi e dal nome, come la capsula dei verbi.
+            let r = Rect::new(if k == 0 { start - lb + 8 } else { tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
+            let (s, label, key) = if k == 0 { (Sym::Lato, "Barra laterale", "F9") } else { (Sym::Ispettore, "Ispettore", "Ctrl Alt I") };
+            p.rrect(r, r.h / 2, if on { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
+            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on { th.accent } else if focus { th.text } else { th.text3 });
+            let it = MenuItem::new(label, key, id).sym(s).on(on);
+            if hot(&r) {
+                tip = Some((r, format!("{} · {}", it.label, crate::lang::tr(key))));
+            }
+            hits.push((r, Head::Verb(it)));
+        }
+        if let Some((q, stato)) = &cerca {
+            let on = self.wins[i].cerca && focus;
+            if let Some(r) = lens.filter(|_| !self.wins[i].sopra) {
+                let acc = self.wins[i].sopra || !q.text.is_empty();
+                p.rrect(r, r.h / 2, if acc { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
+                draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc { th.accent } else if focus { th.text } else { th.text3 });
+                if hot(&r) {
+                    tip = Some((r, crate::lang::tr("Cerca").into()));
+                }
+                hits.push((r, Head::Cerca(true)));
+            }
+            if let Some(r) = casella {
+                self.paint_casella(p, r, q, stato, on, &th);
+                hits.push((r, Head::Cerca(false)));
+            }
+        }
+        if total > 0 {
+            p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
+        }
+        for ((v, &vw), &fw) in verbs.iter().zip(w).zip(&full) {
+            let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
+            vx += vw + gap;
+            if v.is_sep() {
+                p.fill(Rect::new(r.x + r.w / 2, r.y + 5, 1, b - 10), mix(th.toolbar, th.text, 22));
+                continue;
+            }
+            let c = if v.enabled && focus { th.text } else { th.text3 };
+            // Verbo acceso: le viste dell'app (come il selettore di GNOME).
+            if v.checked {
+                p.rrect(r, 6, th.sel_soft);
+            }
+            if v.enabled && hot(&r) {
+                p.rrect(r, 6, th.hover);
+                let key = crate::lang::tr(v.key);
+                tip = match (short && v.sym.is_some(), key.is_empty()) {
+                    (false, true) => None,
+                    (false, false) => Some(key.into()),
+                    (true, true) => Some(v.label.clone()),
+                    (true, false) => Some(format!("{} · {}", v.label, key)),
+                }
+                .map(|s| (r, s));
+            }
+            let mut tx = r.x + 8 + (r.w - fw).max(0) / 2;
+            if let Some(s) = v.sym {
+                let sx = if short { r.x + (r.w - ik) / 2 } else { tx };
+                draw_sym(p, &mut self.icons, s, Rect::new(sx, r.y + (b - ik) / 2, ik, ik), c);
+                tx += ik + 6;
+            }
+            if !short || v.sym.is_none() {
+                p.text(tx, r.y + (b - fs * 5 / 4) / 2, fs, &v.label, c);
+            }
+            if v.enabled {
+                hits.push((r, Head::Verb(v.clone())));
+            }
+        }
+        self.wins[i].head = hits;
+        tip
+    }
+
+    /// Come Safari: le schede sono pillole in fila; quella davanti è la zona dell'app (`App::head_tool`,
+    /// il Browser ci disegna l'indirizzo), le altre restano strette con il segno e il titolo.
+    fn paint_pills(&mut self, p: &mut Painter, i: usize, _tabs: &[usize], end: i32, focus: bool) -> Option<(Rect, String)> {
+        let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
+        let (hh, gap) = (th.head_h, 6);
+        let b = (hh - 12).clamp(26, 36);
+        let live = p.s >= 200;
+        let hot = |r: &Rect| live && r.contains(mx, my);
+        // Tutte le schede del fascicolo (niente «+N»): oltre 6, o se non c'è posto, solo la tessera.
+        let mut tabs = self.members(i);
+        if tabs.is_empty() {
+            tabs.push(i);
+        }
+        let lw = self.wins[i].app.lead_w();
+        let s0 = self.head_x0(&f);
+        self.wins[i].lead = if lw > 0 { Rect::new(s0 + 8, f.y + (hh - b) / 2, lw, b) } else { Rect::default() };
+        let x0 = s0 + 10 + if lw > 0 { lw + 4 } else { 0 };
+        let n = tabs.len() as i32;
+        let room = end - x0 - gap * (n - 1);
+        let tight = n > 6 || (room - 460) / (n - 1).max(1) < 90;
+        let wo = if n == 1 { 0 } else if tight { b + 8 } else { ((room - 460) / (n - 1)).min(180) };
+        // Una scheda sola: la barra al centro, non da bordo a bordo (come Safari).
+        let aw = if n == 1 { room.min(720) } else { room - wo * (n - 1) };
+        let mut x = if n == 1 { x0 + (room - aw) / 2 } else { x0 };
+        let (mut hits, mut tip) = (Vec::new(), None);
+        for &t in &tabs {
+            let w = if t == i { aw } else { wo };
+            let r = Rect::new(x, f.y + (hh - b) / 2, w, b);
+            x += w + gap;
+            if t == i {
+                self.wins[i].zone = r;
+                continue;
+            }
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 10) });
+            let k = b * 5 / 8;
+            let g = if tight { r.centered(k, k) } else { Rect::new(r.x + 8, r.y + (b - k) / 2, k, k) };
+            match self.wins[t].app.tile() {
+                Some((ch, bg, fg)) => {
+                    p.rrect(g, g.w / 4, bg);
+                    p.text_center(g, g.h * 3 / 5, &ch, fg, Weight::Bold);
+                }
+                None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
+            }
+            let title = self.wins[t].app.title(&self.fs);
+            if tight {
+                if hot(&r) {
+                    tip = Some((r, title));
+                }
+            } else {
+                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Medium);
+            }
+            hits.push((r, Head::Tab(self.wins[t].id)));
+        }
+        p.fill(Rect::new(f.x, f.y + hh - 1, f.w, 1), th.sep);
+        self.wins[i].head = hits;
+        tip
+    }
+
+    /// Tema dell'intestazione del foglio `i`: quello di sistema, o sopra il colore chiesto dall'app.
+    pub(super) fn head_theme(&self, i: usize) -> Theme {
+        self.wins[i].app.head_color().map_or(self.th, |c| self.th.over(c))
+    }
+
+    /// Telefono a tocco (docs/telefono.md §5.1): la pagina va da bordo a bordo, senza linguetta, glifo,
+    /// sigillo né righe. In cima la riga del titolo: ‹ se l'app dichiara il verbo Indietro (× se
+    /// Chiudi), il titolo grande dell'app o quello più piccolo della pagina (`App::pagina`, vuoto =
+    /// nessuno), a destra i verbi col solo segno, finché lasciano al titolo metà riga (senza segno:
+    /// pulsante pieno con la parola, come «Fatto»), e il ☰ per ultimo. Tutti i comandi sono nel ☰.
+    fn paint_riga(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let (th, f) = (self.th, self.wins[i].frame);
+        let (cy, ink, b) = (f.y + self.head_h() / 2, if focus { th.text } else { th.text3 }, 44);
+        let mut verbs = self.wins[i].app.head();
+        verbs.retain(|v| !v.is_sep());
+        let mut hits = Vec::new();
+        let mut x = f.x + 16;
+        if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {
+            let r = Rect::new(f.x + 4, cy - b / 2, b, b);
+            draw_sym(p, &mut self.icons, v.sym.unwrap_or(Sym::Back), r.inset(11), ink);
+            hits.push((r, Head::Verb(v)));
+            x = r.r() + 2;
+        }
+        let m = self.menu_button(&f).unwrap_or_default();
+        draw_sym(p, &mut self.icons, Sym::List, m.inset(11), ink);
+        // Ricerca: accesa, la casella prende la riga al posto di titolo e verbi; se no una lente.
+        let cerca = self.wins[i].app.cerca();
+        self.wins[i].sopra = cerca.is_some() && self.wins[i].cerca;
+        if let Some((q, stato)) = cerca.as_ref().filter(|_| self.wins[i].sopra) {
+            let r = Rect::new(x, cy - 18, m.x - 8 - x, 36);
+            self.paint_casella(p, r, q, stato, focus, &th);
+            hits.push((r, Head::Cerca(false)));
+            self.wins[i].head = hits;
+            return;
+        }
+        let mut e = m.x;
+        if let Some((q, _)) = &cerca {
+            let r = Rect::new(e - b, cy - b / 2, b, b);
+            draw_sym(p, &mut self.icons, Sym::Search, r.inset(11), if q.text.is_empty() { ink } else { th.accent });
+            hits.push((r, Head::Cerca(true)));
+            e = r.x;
+        }
+        let ws: Vec<i32> = verbs.iter().map(|v| if v.sym.is_some() { b } else { p.text_w_ex(th.fs, &v.label, Face::Ui, Weight::Bold) + 36 }).collect();
+        let mut n = ws.len().min(3);
+        while n > 0 && ws[..n].iter().sum::<i32>() > (f.w - b) / 2 - (m.x - e) {
+            n -= 1;
+        }
+        verbs.truncate(n);
+        for (v, w) in verbs.into_iter().zip(ws).rev() {
+            let c = if v.enabled { ink } else { th.text3 };
+            let r = match v.sym {
+                Some(s) => {
+                    let r = Rect::new(e - b, cy - b / 2, b, b);
+                    draw_sym(p, &mut self.icons, s, r.inset(11), c);
+                    r
+                }
+                None => {
+                    let r = Rect::new(e - w, cy - 18, w - 4, 36);
+                    p.rrect(r, 18, if v.enabled { th.accent } else { th.sep });
+                    p.text_center(r, th.fs, &v.label, th.window, Weight::Bold);
+                    r
+                }
+            };
+            e = r.x;
+            if v.enabled {
+                hits.push((r, Head::Verb(v)));
+            }
+        }
+        let (t, ts) = match self.wins[i].app.pagina() {
+            Some(t) => (t, th.fs * 6 / 5),
+            None => (self.wins[i].app.title(&self.fs), th.fs * 12 / 7),
+        };
+        p.text_fit(x, cy - ts * 5 / 8, ts, &t, ink, e - x - 8, Weight::Bold);
+        self.wins[i].head = hits;
+    }
+
+    /// Cartellino sotto un verbo della zona libera: nome e tasto.
+    pub(super) fn paint_tip(&self, p: &mut Painter, (r, s): (Rect, String)) {
+        let fs = self.th.fs_small;
+        let w = p.text_w(fs, &s) + 16;
+        // Sotto il verbo, o sopra se è in fondo allo schermo (telefono).
+        let y = if r.b() + fs + 18 > self.h { r.y - fs - 18 } else { r.b() + 6 };
+        let t = Rect::new(r.cx() - w / 2, y, w, fs + 12);
+        self.paper(p, t, 6);
+        p.text(t.x + 8, t.y + 6, fs, &s, self.th.text);
+    }
+
+    /// Casella di Cerca del titolo: capsula come quella dei verbi, lente, testo (o «Cerca»), cursore,
+    /// stato in fondo («2 di 7»); il testo lungo scorre perché il cursore resti in vista.
+    fn paint_casella(&mut self, p: &mut Painter, r: Rect, q: &crate::ui::TextField, stato: &str, on: bool, th: &Theme) {
+        // La lente al centro della curva di sinistra, lo stato finisce al centro di quella di destra.
+        let (fs, k, c) = (th.fs, (r.h - 6) * 6 / 10, r.h / 2);
+        p.rrect(r, c, mix(th.toolbar, th.text, 9));
+        if on {
+            p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
+        }
+        draw_sym(p, &mut self.icons, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
+        let (tx, ty) = (r.x + r.h, r.y + (r.h - fs * 5 / 4) / 2);
+        // Lo stato solo se lascia al testo almeno metà della casella.
+        let sw = if stato.is_empty() { 0 } else { p.text_w(th.fs_small, stato) + 10 };
+        let sw = if sw * 2 > r.r() - c - tx { 0 } else { sw };
+        let room = r.r() - c - sw - tx;
+        if q.text.is_empty() {
+            p.text_fit(tx, ty, fs, crate::lang::tr("Cerca"), th.text3, room, Weight::Regular);
+        } else {
+            let pre: String = q.text.chars().take(q.cur).collect();
+            let cx = p.text_w(fs, &pre);
+            let off = (cx - room + 2).max(0);
+            let old = p.clip_to(Rect::new(tx, r.y, room + 2, r.h));
+            p.text(tx - off, ty, fs, &q.text, th.text);
+            if on {
+                p.fill(Rect::new(tx - off + cx, r.y + 7, 1, r.h - 14), th.accent);
+            }
+            p.restore(old);
+        }
+        if sw > 0 {
+            p.text(r.r() - c - sw + 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, stato, th.text3);
+        }
+    }
+
+    /// Dove è stata disegnata la prima parte dell'intestazione del foglio `i` che risponde a `want`.
+    pub(super) fn head_rect(&self, i: usize, want: impl Fn(&Head) -> bool) -> Option<Rect> {
+        self.wins[i].head.iter().find(|h| want(&h.1)).map(|h| h.0)
+    }
+
+    /// Parte dell'intestazione del foglio `i` in (x, y).
+    pub(super) fn head_at(&self, i: usize, x: i32, y: i32) -> Option<Head> {
+        self.wins[i].head.iter().find(|h| h.0.contains(x, y)).map(|h| h.1.clone())
+    }
+
+    /// Per i test e le anteprime: parti dell'intestazione del foglio `id` (glifo, linguette col
+    /// titolo, «+N», verbi) e dove sono.
+    pub fn head_view(&self, id: u32) -> Vec<(Rect, String)> {
+        let Some(i) = self.index(id) else { return Vec::new() };
+        let name = |h: &Head| match h {
+            Head::Glyph => "glifo".into(),
+            Head::Tab(t) => self.index(*t).map(|k| self.wins[k].app.title(&self.fs)).unwrap_or_default(),
+            Head::More => "+N".into(),
+            Head::Verb(it) => it.label.clone(),
+            Head::Cerca(l) => if *l { "lente" } else { "Cerca" }.into(),
+        };
+        self.wins[i].head.iter().map(|(r, h)| (*r, name(h))).collect()
+    }
+
+    /// Clic su una parte dell'intestazione del foglio `id`.
+    pub(super) fn head_click(&mut self, id: u32, h: Head) {
+        match h {
+            Head::Glyph => self.sheet_card(id),
+            Head::Tab(t) => self.focus_id(t),
+            Head::More => {
+                let Some(i) = self.index(id) else { return };
+                let r = self.head_rect(i, |h| matches!(h, Head::More)).unwrap_or(self.wins[i].frame);
+                let v = self.stack_items(i);
+                self.open_context(v, r.x, r.b() + 6, Some(id));
+            }
+            Head::Verb(it) => {
+                self.menu_owner = Some(id);
+                self.run(it);
+            }
+            Head::Cerca(lente) => {
+                let Some(i) = self.index(id) else { return };
+                // La lente chiude la casella aperta come Esc; se no il clic le dà il fuoco.
+                let chiudi = lente && self.wins[i].sopra;
+                if chiudi {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
+                }
+                self.cerca_su(i, !chiudi);
+                self.process_reqs();
+            }
+        }
+    }
+
+    /// Fogli del fascicolo del foglio `i`, nell'ordine in cui sono nati; vuoto se è da solo.
+    pub(super) fn members(&self, i: usize) -> Vec<usize> {
+        let s = self.wins[i].stack;
+        let mut v: Vec<usize> = (0..self.wins.len()).filter(|&k| s != 0 && self.wins[k].stack == s).collect();
+        v.sort_by_key(|&k| self.wins[k].id);
+        if v.len() < 2 {
+            v.clear();
+        }
+        v
+    }
+
+    /// Voci del fascicolo (menu del foglio, «+N»): i suoi fogli, poi «Separa dal fascicolo».
+    pub(super) fn stack_items(&self, i: usize) -> Vec<MenuItem> {
+        let m = self.members(i);
+        if m.is_empty() {
+            return Vec::new();
+        }
+        let mut v: Vec<MenuItem> = m.iter().take(16).enumerate().map(|(k, &w)| MenuItem::new(&self.wins[w].app.title(&self.fs), "", STACK + k as u16).on(w == i)).collect();
+        v.push(MenuItem::new("Separa dal fascicolo", "", 29).sym(Sym::Split));
+        v
+    }
+
+    /// Il foglio `i` prende il posto (cornice, tavolo) del foglio `j` e si vede.
+    fn take_place(&mut self, i: usize, j: usize) {
+        let (f, full, saved, space, home) = { let w = &self.wins[j]; (w.frame, w.full, w.saved, w.space, w.home_space) };
+        let w = &mut self.wins[i];
+        (w.frame, w.full, w.saved, w.space, w.home_space, w.min) = (f, full, saved, space, home, false);
+    }
+
+    /// Fascicolo: il foglio `id` viene davanti al posto di quello che c'era, che resta dietro.
+    pub(super) fn to_front(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        let s = self.wins[i].stack;
+        if let Some(j) = self.wins.iter().rposition(|w| s != 0 && w.stack == s).filter(|&j| j > i) {
+            self.take_place(i, j);
+            self.wins[j].min = true;
+        }
+    }
+
+    /// Unisce il foglio `id` (trascinato) al fascicolo del foglio `to`, o ne fa uno: prende il suo
+    /// posto e resta davanti.
+    pub(super) fn stack_join(&mut self, id: u32, to: u32) {
+        self.unstack(id);
+        let (Some(i), Some(t)) = (self.index(id), self.index(to)) else { return };
+        if self.wins[t].stack == 0 {
+            self.fogli.stacks += 1;
+            self.wins[t].stack = self.fogli.stacks;
+        }
+        self.wins[i].stack = self.wins[t].stack;
+        self.take_place(i, t);
+        self.wins[t].min = true;
+        self.scene_ok = false;
+    }
+
+    /// Il foglio `id` esce dal fascicolo (chiuso, terminato o separato): se si vedeva, il prossimo
+    /// prende il suo posto; un fascicolo rimasto con un foglio solo si scioglie.
+    pub(super) fn unstack(&mut self, id: u32) {
+        let Some(i) = self.index(id) else { return };
+        let s = core::mem::take(&mut self.wins[i].stack);
+        let rest: Vec<usize> = (0..self.wins.len()).filter(|&k| s != 0 && self.wins[k].stack == s).collect();
+        if let Some(&k) = rest.last().filter(|&&k| k < i && !self.wins[i].min) {
+            self.take_place(k, i);
+        }
+        if let [k] = rest[..] {
+            self.wins[k].stack = 0;
+        }
+    }
+
+    /// Il foglio che si vede subito dietro al foglio `i`, sullo stesso tavolo (per unirli da tastiera).
+    pub(super) fn under(&self, i: usize) -> Option<usize> {
+        let sp = self.wins[i].space;
+        self.wins[..i].iter().rposition(|w| w.space == sp && !w.min)
+    }
+
+    /// «Separa dal fascicolo»: il foglio torna da solo, un poco più in basso, davanti.
+    pub(super) fn separate(&mut self, id: u32) {
+        self.unstack(id);
+        let d = self.th.head_h;
+        if let Some(i) = self.index(id) {
+            self.wins[i].frame.x += d;
+            self.wins[i].frame.y += d;
+        }
+        self.focus_id(id);
+    }
+
+    /// Mentre si trascina il foglio `id`: il foglio con l'intestazione in (x, y), a cui unirsi.
+    pub(super) fn join_target(&self, id: u32, x: i32, y: i32) -> Option<u32> {
+        if !self.seal() {
+            return None;
+        }
+        let w = self.wins.iter().rev().find(|w| w.id != id && w.space == self.space && !w.min && w.frame.contains(x, y))?;
+        (y < w.frame.y + self.th.head_h).then_some(w.id)
+    }
+
+    /// Il foglio a cui si unirà quello trascinato: bordo e intestazione d'accento.
+    pub(super) fn paint_join(&self, p: &mut Painter) {
+        let Some(r) = self.fogli.join.and_then(|t| self.index(t)).map(|k| self.wins[k].frame) else { return };
+        let th = self.th;
+        p.rrect(Rect::new(r.x, r.y, r.w, th.head_h), self.win_rad(), fade(th.accent, 60));
+        p.stroke(r.inset(-2), self.win_rad() + 2, 2, th.accent);
+    }
+}

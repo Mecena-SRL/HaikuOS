@@ -65,18 +65,8 @@ impl Ps2 {
 
     /// Legge un byte se c'è; ritorna l'evento completo, se c'è.
     pub fn poll(&mut self) -> Option<Input> {
-        let ev = unsafe {
-            let st = inb(STATUS);
-            if st & 1 == 0 {
-                return None;
-            }
-            let b = inb(DATA);
-            if st & 0x20 != 0 {
-                self.dec.mouse(b)
-            } else {
-                self.dec.key(b)
-            }
-        }?;
+        let (b, mouse) = byte()?;
+        let ev = if mouse { self.dec.mouse(b) } else { self.dec.key(b) }?;
         Some(match ev {
             Ev::Nav(Nav::F3) => Input::Game,
             Ev::Nav(Nav::F5) => Input::Cards,
@@ -105,6 +95,16 @@ impl Ps2 {
             Ev::Mouse { dx, dy, left } => Input::Mouse { dx, dy, left },
         })
     }
+}
+
+/// Prossimo byte d'ingresso `(byte, mouse)`: porta PS/2, poi tastiere e mouse USB (`usbhid`).
+/// Senza controller PS/2 (Mac, PC recenti) lo stato vale 0xFF: non è un byte.
+pub fn byte() -> Option<(u8, bool)> {
+    let st = unsafe { inb(STATUS) };
+    if st != 0xFF && st & 1 != 0 {
+        return Some((unsafe { inb(DATA) }, st & 0x20 != 0));
+    }
+    crate::usbhid::byte()
 }
 
 /// Evento per i giochi: clic del mouse (coordinate logiche) ed Esc.

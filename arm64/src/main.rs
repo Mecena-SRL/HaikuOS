@@ -2,16 +2,39 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 static TICKS: AtomicU32 = AtomicU32::new(0);
+/// Periodo del tick in ms (100; più corto durante la prova di prelazione).
+pub static TICK_MS: AtomicU64 = AtomicU64::new(100);
 
+// Sorgenti condivisi con il simulatore: alcune parti non servono al kernel.
+#[allow(dead_code)]
+#[path = "../../sim/src/multitouch.rs"]
+mod multitouch;
+mod mkdev;
+mod heap;
+#[allow(dead_code)]
+#[path = "../../sim/src/virtio_input.rs"]
+mod virtio_input;
+mod vinput;
+mod fb;
+#[cfg(feature = "desk")]
+mod deskmode;
+mod vsound;
+#[allow(dead_code)]
+#[path = "../../sim/src/phone_power.rs"]
+mod phone_power;
 mod gic;
 mod mmu;
+mod smp;
 mod timer;
 mod uart;
+mod user;
 
 
 // Tabella dei vettori EL1 (2 KB, voci da 128 byte). Solo IRQ da SP_EL1 (voce 0x280) è usata.
@@ -27,6 +50,10 @@ global_asm!(
     ".balign 0x80", "b irq_entry",  // 0x280 IRQ SPx
     ".balign 0x80", "b .",          // 0x300 FIQ SPx
     ".balign 0x80", "b exc_serror", // 0x380 SError SPx
+    ".balign 0x80", "b el0_sync",   // 0x400 sincrono da EL0 (app, user.rs)
+    ".balign 0x80", "b el0_irq",    // 0x480 IRQ da EL0: prelazione (user.rs)
+    ".balign 0x80", "b .",          // 0x500 FIQ da EL0
+    ".balign 0x80", "b el0_sync",   // 0x580 SError da EL0: guasto dell'app
     // Eccezioni sincrone e SError: salva x0..x30, chiama Rust (che può riprendere), eret.
     ".macro EXC_ENTRY name, kind",
     "\\name:",
@@ -80,13 +107,24 @@ extern "C" {
     static vectors: u8;
 }
 
+/// Indice del core (MPIDR Aff0 su QEMU virt).
+pub fn core_id() -> u64 {
+    let m: u64;
+    // SAFETY: lettura di un registro di sistema.
+    unsafe { asm!("mrs {}, mpidr_el1", out(reg) m, options(nomem, nostack)) };
+    m & 0xff
+}
+
+/// Gestisce un IRQ e ne restituisce il numero.
 #[no_mangle]
-extern "C" fn irq_handler() {
+pub extern "C" fn irq_handler() -> u32 {
     let iar = gic::ack();
     let id = iar & 0x3FF;
     if id == timer::IRQ {
-        TICKS.fetch_add(1, Ordering::Relaxed);
-        timer::arm_tick(100);
+        if core_id() == 0 {
+            TICKS.fetch_add(1, Ordering::Relaxed); // orologio del sistema: solo il core 0
+        }
+        timer::arm_tick(TICK_MS.load(Ordering::Relaxed));
     }
     if id == uart::IRQ {
         uart::read_all(|c| {
@@ -97,6 +135,7 @@ extern "C" fn irq_handler() {
         uart::clear_irq();
     }
     gic::eoi(iar);
+    id
 }
 
 /// Installa la tabella dei vettori. Presto, prima di MMU e interrupt.
@@ -191,11 +230,13 @@ const UART_DR: *mut u32 = 0x0900_0000 as *mut u32;
 const UART_FR: *const u32 = 0x0900_0018 as *const u32;
 const FR_TXFF: u32 = 1 << 5;
 
-// Ingresso: stack, azzeramento BSS, poi kmain(). Anche fuori da EL1, kmain decide.
+// Ingresso: da EL2 scende a EL1, poi stack, azzeramento BSS, kmain(EL di ingresso).
 global_asm!(
     ".section .text.boot, \"ax\"",
     ".global _start",
     "_start:",
+    "mrs x19, CurrentEL",
+    "bl el2_to_el1",
     "adrp x0, __stack_top",
     "add x0, x0, :lo12:__stack_top",
     "mov sp, x0",
@@ -209,10 +250,40 @@ global_asm!(
     "str xzr, [x1], #8",
     "b 1b",
     "2:",
+    "lsr x0, x19, #2",
     "bl kmain",
     "3:",
     "wfe",
     "b 3b",
+    // el2_to_el1: da EL2 (firmware, U-Boot, m1n1, QEMU con virtualization=on) torna a x30 in EL1
+    // a 64 bit senza trappole verso EL2, come rpi/src/main.rs; da EL1 torna e basta. Usa solo x9.
+    ".text",
+    ".global el2_to_el1",
+    "el2_to_el1:",
+    "mrs x9, CurrentEL",
+    "cmp x9, #8",
+    "b.ne 1f",
+    "mov x9, #(1 << 31)", // HCR_EL2.RW (E2H resta se fisso, come sui Mac Apple)
+    "msr hcr_el2, x9",
+    "isb",
+    "mrs x9, hcr_el2",
+    "tbnz x9, #34, 2f",
+    "mov x9, #0x33ff", // CPTR_EL2 senza E2H: FP/SIMD a EL1 e EL0 senza trappole
+    "b 3f",
+    "2:",
+    "mov x9, #(3 << 20)", // con E2H ha il formato di CPACR: FPEN
+    "3:",
+    "msr cptr_el2, x9",
+    "msr cntvoff_el2, xzr",
+    "mov x9, #0x0800",
+    "movk x9, #0x30d0, lsl #16", // SCTLR_EL1: MMU e cache spente, little endian
+    "msr sctlr_el1, x9",
+    "mov x9, #0x3c5", // EL1h, DAIF mascherati
+    "msr spsr_el2, x9",
+    "msr elr_el2, x30",
+    "eret",
+    "1:",
+    "ret",
 );
 
 fn putc(c: u8) {
@@ -231,6 +302,32 @@ fn puts(s: &str) {
     }
 }
 
+/// Monolite → scheduler → core, come su x86-64 (x86/kernel/src/main.rs `sched_bench`).
+fn sched_bench(cores: u32) {
+    use haiku_mk::ledger::{Ledger, Quota, Res};
+    use haiku_sched::{cores::{mix_work, pick}, governor::split};
+    const N: usize = 16_000_000;
+    let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
+    let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
+    let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
+    let mask = pick(&split(cores as usize).1, cores as usize, grant);
+    let ms = |t: u64| t * 1000 / timer::freq();
+    let t0 = timer::count();
+    let one = mix_work(N);
+    let t1 = timer::count();
+    let many = smp::run(mask, mix_work, N);
+    let t2 = timer::count();
+    puts(if one == many { "[ok] scheduler: " } else { "[ERRORE] scheduler: " });
+    put_dec(mask.count_ones() as u64);
+    puts(" core pesanti (quota ");
+    put_dec(grant as u64);
+    puts("), ");
+    put_dec(ms(t2 - t1));
+    puts(" ms contro ");
+    put_dec(ms(t1 - t0));
+    puts(" ms su 1 core\n");
+}
+
 fn put_dec(mut n: u64) {
     let mut buf = [0u8; 20];
     let mut i = buf.len();
@@ -247,15 +344,100 @@ fn put_dec(mut n: u64) {
     }
 }
 
+/// RAM dal device tree. QEMU virt mette il blob all'inizio della RAM per i kernel ELF;
+/// senza blob valido resta il minimo sicuro di 128 MB.
+/// Chiave PAC (IA) per le app, uguale su ogni core. Dal contatore del timer: manca un generatore vero.
+static CFI_KEY: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+
+pub(crate) fn cfi_key() -> [u64; 2] {
+    if CFI_KEY[0].load(Ordering::Relaxed) == 0 {
+        let a = mmu::aslr_base(1) << 20;
+        CFI_KEY[0].store(a.rotate_left(17) ^ 0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
+        CFI_KEY[1].store(mmu::aslr_base(1).rotate_left(41) ^ a, Ordering::Relaxed);
+    }
+    [CFI_KEY[0].load(Ordering::Relaxed), CFI_KEY[1].load(Ordering::Relaxed)]
+}
+
+/// Core attivi e RAM, per «Informazioni» (`haiku_desk::sysinfo`).
+static CORES: AtomicU32 = AtomicU32::new(1);
+static RAM_KB: AtomicU32 = AtomicU32::new(0);
+
+/// La macchina per «Informazioni»: il nome del core dal registro MIDR.
+#[cfg(feature = "desk")]
+pub(crate) fn sysinfo() -> haiku_desk::sysinfo::Hw {
+    use haiku_profile::isa;
+    let midr: u64;
+    // SAFETY: lettura di un registro ID, senza effetti.
+    unsafe { asm!("mrs {}, MIDR_EL1", out(reg) midr) };
+    let (vendor, part) = isa::arm64_name(isa::arm64_midr(midr));
+    let cpu = if part == "sconosciuto" { alloc::string::String::from("ARM64") } else { alloc::format!("{vendor} {part}") };
+    haiku_desk::sysinfo::Hw { cpu, cores: CORES.load(Ordering::Relaxed) as u16, ram_mb: RAM_KB.load(Ordering::Relaxed) >> 10, arch: "ARM64", ..Default::default() }
+}
+
+fn dtb_ram_kb() -> u32 {
+    const DTB: usize = 0x4000_0000;
+    // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
+    let head = unsafe { core::slice::from_raw_parts(DTB as *const u8, 40) };
+    let kb = haiku_mk::fdt::total_size(head)
+        .filter(|n| *n <= 1 << 20)
+        .and_then(|n| haiku_mk::fdt::ram_bytes(unsafe { core::slice::from_raw_parts(DTB as *const u8, n) }))
+        .map(|b| (b >> 10) as u32);
+    match kb {
+        Some(k) => {
+            puts("[ok] RAM dal device tree: ");
+            put_dec(k as u64 >> 10);
+            puts(" MB\n");
+            k
+        }
+        None => {
+            puts("[avviso] device tree assente: RAM 128 MB\n");
+            128 * 1024
+        }
+    }
+}
+
 fn halt() -> ! {
     loop {
         unsafe { asm!("wfe") }
     }
 }
 
+/// Vocabolario delle istruzioni (docs/machine-profile.md): registri ID del core, decodificati dal
+/// crate puro `haiku-profile`. Solo lettura: nessuna estensione viene abilitata qui.
+fn isa_report() {
+    use haiku_profile::isa;
+    let (midr, isar0, pfr0): (u64, u64, u64);
+    unsafe {
+        asm!("mrs {}, MIDR_EL1", out(reg) midr);
+        asm!("mrs {}, ID_AA64ISAR0_EL1", out(reg) isar0);
+        asm!("mrs {}, ID_AA64PFR0_EL1", out(reg) pfr0);
+    }
+    let core = isa::arm64_midr(midr);
+    let (vendor, part) = isa::arm64_name(core);
+    puts("[profilo] core ");
+    puts(vendor);
+    puts(" ");
+    puts(part);
+    puts(" r");
+    put_dec(core.variant as u64);
+    puts("p");
+    put_dec(core.revision as u64);
+    puts(", isa:");
+    for n in isa::arm64(isar0, pfr0).names() {
+        puts(" ");
+        puts(n);
+    }
+    puts("\n");
+}
+
 #[no_mangle]
-pub extern "C" fn kmain() -> ! {
+pub extern "C" fn kmain(boot_el: u64) -> ! {
     puts("HaikuOS 0.1 - kernel ARM64\n");
+    if boot_el == 2 {
+        // Nessun hypervisor sopra: PSCI risponde al firmware con `smc`.
+        smp::PSCI_SMC.store(true, Ordering::Relaxed);
+        puts("[ok] avvio da EL2: sceso a EL1\n");
+    }
     let el: u64;
     unsafe { asm!("mrs {}, CurrentEL", out(reg) el) };
     // CurrentEL bit [3:2]: 1 = EL1. Altrimenti stop (nessun avvio parziale).
@@ -264,6 +446,8 @@ pub extern "C" fn kmain() -> ! {
         halt();
     }
     vectors_init();
+    // SIMD/FP abilitati (CPACR_EL1.FPEN = 0b11): il compilatore può usarli per le copie.
+    unsafe { asm!("msr cpacr_el1, {}", "isb", in(reg) 3u64 << 20) };
     unsafe { asm!("brk #0") };
     if BRKS.load(Ordering::Relaxed) == 1 {
         puts("[ok] vettori di eccezione: BRK gestito e ripreso\n");
@@ -282,6 +466,7 @@ pub extern "C" fn kmain() -> ! {
     } else {
         puts("[errore] MMU non attiva\n");
     }
+    isa_report();
     #[cfg(feature = "prova-eccezione")]
     unsafe {
         // Prova voluta: indirizzo fuori dai 39 bit mappati, deve dare un abort dati leggibile.
@@ -295,6 +480,129 @@ pub extern "C" fn kmain() -> ! {
         unsafe { asm!("wfi") }
     }
     puts("[ok] timer con interrupt: 3 tick da 100 ms\n");
+    puts(if haiku_mk::selftest::run().ok() { "[ok] canale mk: code condivise, guasti, watchdog\n" } else { "[ERRORE] canale mk\n" });
+    heap::init();
+    let cfi = mmu::cfi_init(cfi_key());
+    let cores = smp::start();
+    puts("[ok] core attivi: ");
+    putc(b'0' + cores as u8);
+    puts("\n");
+    // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
+    let ram_kb = dtb_ram_kb();
+    CORES.store(cores as u32, Ordering::Relaxed);
+    RAM_KB.store(ram_kb, Ordering::Relaxed);
+    let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb, vram_kb: 0 };
+    puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
+    puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
+    let (ok, n, mask) = user::selftest(total);
+    if ok {
+        puts("[ok] app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati\n");
+        puts("[ok] app a piu' thread in EL0: ");
+        put_dec(n as u64);
+        puts(" thread concessi dal monolite su ");
+        put_dec(mask.count_ones() as u64);
+        puts(" core, spazio di memoria proprio\n");
+    } else {
+        puts("[ERRORE] app in EL0\n");
+    }
+    TICK_MS.store(5, Ordering::Relaxed);
+    match user::preempt_selftest() {
+        Some(n) => {
+            puts("[ok] prelazione in EL0: 2 app infinite a turni sul core 0, ");
+            put_dec(n as u64);
+            puts(" turni dal timer\n");
+        }
+        None => puts("[ERRORE] prelazione in EL0\n"),
+    }
+    TICK_MS.store(100, Ordering::Relaxed);
+    puts(if user::guard_selftest() {
+        "[ok] app sicure in EL0: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n"
+    } else {
+        "[ERRORE] sicurezza app in EL0\n"
+    });
+    puts(if user::elf_selftest() {
+        "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, finestra disegnata, calcolo, uscita\n"
+    } else {
+        "[ERRORE] app da file ELF\n"
+    });
+    match user::cfi_selftest(cfi.0, cfi.1) {
+        (None, None) => puts("[ok] CFI: la CPU non ha BTI ne' PAC, le istruzioni restano NOP\n"),
+        (b, p) if b != Some(false) && p != Some(false) => {
+            puts(if b.is_some() { "[ok] CFI: BTI ferma i salti indiretti fuori posto\n" } else { "" });
+            puts(if p.is_some() { "[ok] CFI: PAC firma gli indirizzi di ritorno\n" } else { "" });
+        }
+        _ => puts("[ERRORE] CFI in EL0\n"),
+    }
+    puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    sched_bench(cores);
+    use haiku_mk::chan::Chan;
+    use mkdev::{dot_arg, DOT, FILL, POLL, TONE};
+    let schermo = fb::init();
+    let mut scr = Chan::<mkdev::Screen, 8, 1>::new(mkdev::Screen);
+    let mut draw = |code, arg| {
+        if schermo {
+            let _ = scr.call(code, arg, &[], &mut []);
+        }
+    };
+    if schermo {
+        draw(FILL, 0x0020_2020);
+        puts("[ok] ramfb: schermo attivo\n");
+    } else {
+        puts("[info] nessun ramfb\n");
+    }
+    let _ = Chan::<mkdev::Sound, 8, 1>::new(mkdev::Sound).call(TONE, 0, &[], &mut []);
+    puts("[ok] schermo, suono e tocco dietro il canale mk\n");
+    // Alimentazione: schermo spento e sospensione dopo inattività. Con `prova-alim` i tempi sono brevi.
+    let (off_ms, susp_ms) = if cfg!(feature = "prova-alim") {
+        (1000, 2000)
+    } else if cfg!(feature = "tablet") {
+        (phone_power::TABLET_SCREEN_OFF_MS, phone_power::TABLET_SUSPEND_MS)
+    } else {
+        (phone_power::SCREEN_OFF_MS, phone_power::SUSPEND_MS)
+    };
+    let now = || TICKS.load(Ordering::Relaxed) as u64 * 100;
+    let mut pw = phone_power::PhonePower::with_timeouts(now(), off_ms, susp_ms);
+    const SFONDO: u32 = 0x0020_2020;
+    match vinput::init(fb::W as u32, fb::H as u32) {
+        #[cfg(feature = "desk")]
+        Some(tablet) if schermo => {
+            puts("[ok] scrivania ARM64: avvio\n");
+            deskmode::run(tablet)
+        }
+        Some(tablet) => {
+            puts("[ok] virtio-input: tablet trovato\n");
+            let mut touch = Chan::<mkdev::Touch, 8, 1>::new(mkdev::Touch(tablet));
+            let mut ev = [0u8; 16 * mkdev::C_BYTES];
+            loop {
+                let t = now();
+                let n = touch.call_rw(POLL, 0, &mut ev).unwrap_or(0);
+                for c in ev[..n].chunks_exact(mkdev::C_BYTES).filter_map(|b| mkdev::contact(b, t)) {
+                    if let multitouch::Contact::Down { x, y, .. } | multitouch::Contact::Move { x, y, .. } = c {
+                        if pw.state() != phone_power::PowerState::Awake {
+                            puts("[alim] sveglio: tocco\n");
+                            draw(FILL, SFONDO as u64);
+                        }
+                        pw.wake(t, phone_power::Wake::Touch);
+                        draw(DOT, dot_arg(x, y, 0x00FF_FFFF));
+                    }
+                }
+                let prima = pw.state();
+                let dopo = pw.tick(now());
+                if dopo != prima {
+                    match dopo {
+                        phone_power::PowerState::ScreenOff => {
+                            puts("[alim] schermo spento\n");
+                            draw(FILL, 0);
+                        }
+                        phone_power::PowerState::Suspended => puts("[alim] sospeso\n"),
+                        phone_power::PowerState::Awake => {}
+                    }
+                }
+                unsafe { asm!("wfi") }
+            }
+        }
+        None => puts("[info] nessun tablet virtio-input\n"),
+    }
     loop {
         unsafe { asm!("wfi") }
     }

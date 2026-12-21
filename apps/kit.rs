@@ -1,0 +1,318 @@
+//! Parte comune delle app isolate 160x240: chiamata al monolite, rettangoli, cifre 3x5.
+//! Si include con `#[path = "../../kit.rs"] mod kit;`.
+#![allow(dead_code)]
+use core::arch::asm;
+
+pub const W: usize = 160;
+pub const H: usize = 240;
+pub const WANT: [u8; 12] = [1, 1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0];
+pub const IDLE: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const DRAW: [u8; 12] = [4, 0, 0, 0, 0, W as u8, 0, H as u8, 0, 0, 0, 0];
+pub const INPUT: [u8; 12] = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+pub const TIME: [u8; 12] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+/// Clic nella finestra: `CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
+pub const CLICK: u32 = 0x2000_0000;
+/// Colori della scrivania: 0 sfondo, 1 testo, 2 tasto, 3 accento.
+pub const BG: u8 = 0;
+pub const FG: u8 = 1;
+pub const KEY: u8 = 2;
+pub const ACC: u8 = 3;
+
+pub type Px = [u8; W * H];
+
+pub fn call(msg: &[u8; 12], reply: &mut [u8; 16]) {
+    let (m, r) = (msg.as_ptr(), reply.as_mut_ptr());
+    // SAFETY: unica porta verso il monolite; il kernel controlla i puntatori.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!("int 0x80", inlateout("rax") 0u64 => _, in("rdi") m, in("rsi") r, options(nostack))
+    };
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        asm!("svc #0", inlateout("x0") m => _, in("x1") r, in("x8") 0u64, options(nostack))
+    };
+}
+
+/// u32 little-endian a partire dal byte `i` della risposta.
+pub fn u32_at(r: &[u8; 16], i: usize) -> u32 {
+    u32::from_le_bytes([r[i], r[i + 1], r[i + 2], r[i + 3]])
+}
+
+pub fn rect(px: &mut Px, x: usize, y: usize, w: usize, h: usize, c: u8) {
+    for row in px[y * W..(y + h) * W].chunks_mut(W) {
+        row[x..x + w].fill(c);
+    }
+}
+
+/// Font 3x5: 15 bit per carattere, riga per riga dall'alto, bit più alto = in alto a sinistra.
+const GLYPHS: &[u8; 20] = b"0123456789.+-*/=CE:,";
+const FONT: [u16; 20] = [
+    0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7292, 0x7BEF, 0x7BCF,
+    0x0002, 0x05D0, 0x01C0, 0x0AA8, 0x12A4, 0x0E38, 0x7927, 0x79E7, 0x0410, 0x0014,
+];
+
+/// Carattere `ch` a grandezza `k` (3k x 5k) con l'angolo in (x, y).
+pub fn glyph(px: &mut Px, ch: u8, x: usize, y: usize, k: usize, c: u8) {
+    let Some(i) = GLYPHS.iter().position(|&g| g == ch) else { return };
+    for b in 0..15 {
+        if FONT[i] >> (14 - b) & 1 != 0 {
+            rect(px, x + b % 3 * k, y + b / 3 * k, k, k, c);
+        }
+    }
+}
+
+/// Testo centrato in orizzontale (passo 4k per carattere).
+pub fn text_center(px: &mut Px, s: &[u8], y: usize, k: usize, c: u8) {
+    let w = s.len() * 4 * k - k;
+    for (i, &ch) in s.iter().enumerate() {
+        glyph(px, ch, (W - w) / 2 + i * 4 * k, y, k, c);
+    }
+}
+
+/// Colori del tema per i comandi di disegno (`docs/app-sandbox.md`).
+pub const T_WINDOW: u8 = 0;
+pub const T_TEXT: u8 = 1;
+pub const T_TEXT2: u8 = 2;
+pub const T_SEP: u8 = 3;
+pub const T_CONTROL: u8 = 4;
+pub const T_ACCENT: u8 = 5;
+pub const T_RED: u8 = 6;
+pub const T_FIELD: u8 = 8;
+pub const T_WHITE: u8 = 9;
+pub const T_SEL: u8 = 10;
+pub const T_SIDEBAR: u8 = 11;
+pub const T_TEXT3: u8 = 12;
+/// Tasti speciali (`haiku_mk::sandbox::KEY_*`).
+pub const K_UP: u32 = 0x11_0000;
+pub const K_DOWN: u32 = K_UP + 1;
+pub const K_LEFT: u32 = K_UP + 2;
+pub const K_RIGHT: u32 = K_UP + 3;
+pub const K_PGUP: u32 = K_UP + 4;
+pub const K_PGDN: u32 = K_UP + 5;
+/// Voce del ☰ scelta (`| id`) e modificatori sui tasti, come `haiku_mk::sandbox`.
+pub const K_MENU: u32 = 0x4000_0000;
+pub const K_CTRL: u32 = 1 << 24;
+/// Risposta di un file pronta: `K_FILE | n`, `0xFFFF` errore.
+pub const K_FILE: u32 = 0x1000_0000;
+/// L'utente ha dato un file all'app (Apri con): `K_OPEN | h`.
+pub const K_OPEN: u32 = 0x0800_0000;
+pub const K_HOME: u32 = K_UP + 6;
+pub const K_END: u32 = K_UP + 7;
+pub const K_DEL: u32 = K_UP + 8;
+
+/// Comandi di disegno scritti all'inizio della pagina dati, poi mandati con `Paint`.
+pub struct Cmds<'a> {
+    pub b: &'a mut [u8],
+    pub n: usize,
+}
+
+impl Cmds<'_> {
+    fn put(&mut self, v: &[u8]) {
+        if self.n + v.len() <= self.b.len() {
+            self.b[self.n..self.n + v.len()].copy_from_slice(v);
+            self.n += v.len();
+        }
+    }
+    fn xy(&mut self, op: u8, x: u16, y: u16, w: u16) {
+        let (x, y, w) = (x.to_le_bytes(), y.to_le_bytes(), w.to_le_bytes());
+        self.put(&[op, x[0], x[1], y[0], y[1], w[0], w[1]]);
+    }
+    pub fn rect(&mut self, x: u16, y: u16, w: u16, h: u16, rad: u8, c: u8) {
+        self.xy(1, x, y, w);
+        let h = h.to_le_bytes();
+        self.put(&[h[0], h[1], rad, c]);
+    }
+    /// Testo: `w` > 0 lo centra in `w`; `size` 0 normale, 1 titolo, altrimenti punti.
+    pub fn text(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, bold: bool, s: &[u8]) {
+        self.text_st(x, y, w, size, c, bold as u8, s);
+    }
+    /// Come `text` con lo stile intero: bit 0 grassetto, bit 1 allineato a destra in `w`, bit 2
+    /// non tradurre (contenuto dell'utente).
+    pub fn text_st(&mut self, x: u16, y: u16, w: u16, size: u8, c: u8, st: u8, s: &[u8]) {
+        if self.n + 11 + s.len() <= self.b.len() {
+            self.xy(2, x, y, w);
+            self.put(&[size, c, st, s.len() as u8]);
+            self.put(s);
+        }
+    }
+    /// Pulsante della scrivania alto 32 con l'etichetta al centro.
+    pub fn button(&mut self, x: u16, y: u16, w: u16, label: &[u8], main: bool) {
+        self.button_h(x, y, w, 32, label, main);
+    }
+    pub fn button_h(&mut self, x: u16, y: u16, w: u16, h: u16, label: &[u8], main: bool) {
+        if self.n + 11 + label.len() <= self.b.len() {
+            self.xy(3, x, y, w);
+            let h = h.to_le_bytes();
+            self.put(&[h[0], h[1], main as u8, label.len() as u8]);
+            self.put(label);
+        }
+    }
+    /// Testo lungo a capo per parole in `w`x`h` (lo va a capo la scrivania, coi suoi font);
+    /// `size` 0 normale. Non tradotto: è contenuto dell'utente.
+    pub fn para(&mut self, x: u16, y: u16, w: u16, h: u16, size: u8, c: u8, s: &[u8]) {
+        if self.n + 13 + s.len() <= self.b.len() {
+            self.xy(5, x, y, w);
+            let (h, n) = (h.to_le_bytes(), (s.len() as u16).to_le_bytes());
+            self.put(&[h[0], h[1], size, c, n[0], n[1]]);
+            self.put(s);
+        }
+    }
+    /// Immagine del file `file` (handle avuto dal sistema) in `w`x`h`: la disegna il sistema;
+    /// `fit` = intera dentro, altrimenti riempie e taglia.
+    pub fn image(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, fit: bool) {
+        self.xy(9, x, y, w);
+        let (h, f) = (h.to_le_bytes(), file.to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, fit as u8]);
+    }
+    /// Come `image` coi ritocchi di Foto fatti dal sistema: `ed` = quarti di giro, esposizione,
+    /// contrasto, saturazione, calore (-500..=500), filtro (0-3).
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_ed(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, fit: bool, ed: [i16; 6]) {
+        self.xy(10, x, y, w);
+        let (h, f) = (h.to_le_bytes(), file.to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, fit as u8, ed[0] as u8, ed[5] as u8]);
+        for v in &ed[1..5] {
+            self.put(&v.to_le_bytes());
+        }
+    }
+    /// Fotogramma del video `file` al tempo `ms` (lo disegna il sistema, come `image`).
+    pub fn frame(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, ms: u32) {
+        self.xy(11, x, y, w);
+        let (h, f, t) = (h.to_le_bytes(), file.to_le_bytes(), ((ms >> 4).min(65535) as u16).to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, 1, t[0], t[1]]);
+    }
+    /// Segno del sistema `seg` (tabella `iso::SEGNI`: 16 stella, 26 avvia, 28 cestino…) di lato `size`.
+    pub fn sym(&mut self, x: u16, y: u16, size: u8, seg: u8, c: u8) {
+        let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
+        self.put(&[7, x[0], x[1], y[0], y[1], size, seg, c]);
+    }
+    pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
+        let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
+        self.put(&[4, x[0], x[1], y[0], y[1], r, c]);
+    }
+    /// Manda i comandi scritti: la scrivania li disegna al prossimo fotogramma.
+    pub fn send(&mut self, reply: &mut [u8; 16]) {
+        self.flush(10, reply);
+    }
+    fn flush(&mut self, op: u8, reply: &mut [u8; 16]) {
+        let n = (self.n as u16).to_le_bytes();
+        call(&[op, n[0], n[1], 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
+        self.n = 0;
+    }
+    /// Dichiarazione (`Declare`): menu del ☰, voci, separatori e stato della riga in fondo.
+    /// Il sistema li disegna; la voce scelta torna come tasto `K_MENU | id`.
+    pub fn menu(&mut self, title: &[u8]) {
+        self.put(&[1, title.len() as u8]);
+        self.put(title);
+    }
+    /// Voce: `st` bit 0 spenta, bit 1 spuntata; `key` è la scorciatoia mostrata (es. "Ctrl+T").
+    pub fn item(&mut self, id: u16, st: u8, key: &[u8], label: &[u8]) {
+        let i = id.to_le_bytes();
+        self.put(&[2, i[0], i[1], st, key.len() as u8]);
+        self.put(key);
+        self.put(&[label.len() as u8]);
+        self.put(label);
+    }
+    /// Chiede le misure dell'area (tasti `K_SYS | w << 12 | h` a ogni cambio).
+    pub fn sys(&mut self) {
+        self.put(&[6]);
+    }
+    pub fn sep(&mut self) {
+        self.put(&[3]);
+    }
+    /// Titolo della finestra (record 8): per Anteprima il nome del file in vista.
+    pub fn page(&mut self, s: &[u8]) {
+        self.put(&[8, s.len() as u8]);
+        self.put(s);
+    }
+    pub fn status(&mut self, s: &[u8]) {
+        self.put(&[4, s.len() as u8]);
+        self.put(s);
+    }
+    pub fn declare(&mut self, reply: &mut [u8; 16]) {
+        self.flush(11, reply);
+    }
+    /// File `name` nella cartella dell'app: `write` scrive `data` da `off` (0 = da capo),
+    /// altrimenti legge da `off`. La risposta arriva come tasto `K_FILE`.
+    pub fn file(&mut self, write: bool, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
+        self.req(1 + write as u8, 0, name, off, data, reply);
+    }
+    /// Richiesta `File` qualunque: `op` 1 leggi, 2 scrivi, 3 nome, 5 crea in Documenti; `h` 0 =
+    /// cartella dell'app, altrimenti un file dato dall'utente (`K_OPEN | h`).
+    pub fn req(&mut self, op: u8, h: u8, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
+        self.req16(op, h as u16, name, off, data, reply);
+    }
+    /// Come `req` coi file delle raccolte (`h` fino a 65535).
+    pub fn req16(&mut self, op: u8, h: u16, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
+        self.n = 0;
+        self.put(&[name.len() as u8]);
+        self.put(name);
+        self.put(data);
+        let (o, n) = (off.to_le_bytes(), (self.n as u16).to_le_bytes());
+        let h = h.to_le_bytes();
+        call(&[12, op, h[0], o[0], o[1], o[2], o[3], n[0], n[1], h[1], 0, 0], reply);
+        self.n = 0;
+    }
+    /// Riga col cursore dopo `caret` caratteri (`u16::MAX` = nessuno); `mono` spaziatura fissa.
+    pub fn caret_line(&mut self, x: u16, y: u16, c: u8, mono: bool, caret: u16, s: &[u8]) {
+        if self.n + 12 + s.len() <= self.b.len() {
+            let (x, y, k, n) = (x.to_le_bytes(), y.to_le_bytes(), caret.to_le_bytes(), (s.len() as u16).to_le_bytes());
+            self.put(&[6, x[0], x[1], y[0], y[1], 0, c, mono as u8, k[0], k[1], n[0], n[1]]);
+            self.put(s);
+        }
+    }
+    /// Aspetta la risposta del file: byte letti all'inizio di `b`, `None` se il file non c'è o
+    /// il disco non risponde. I tasti arrivati nel frattempo li restituisce poi `next_key`.
+    pub fn file_wait(&mut self, reply: &mut [u8; 16]) -> Option<usize> {
+        loop {
+            call(&INPUT, reply);
+            let k = u32_at(reply, 1);
+            if reply[0] != 0x85 {
+                call(&IDLE, reply);
+            } else if k & 0xF000_0000 != K_FILE {
+                // SAFETY: un solo thread per app.
+                let (q, n) = unsafe { &mut *core::ptr::addr_of_mut!(HELD) };
+                if (*n as usize) < q.len() {
+                    q[*n as usize] = k;
+                    *n += 1;
+                }
+            } else {
+                if k & 0xFFFF == 0xFFFF {
+                    return None;
+                }
+                call(&[12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], reply);
+                return Some(u16::from_le_bytes([reply[1], reply[2]]) as usize);
+            }
+        }
+    }
+}
+
+/// Tasti arrivati durante `file_wait`, in ordine.
+static mut HELD: ([u32; 32], u8) = ([0; 32], 0);
+
+/// Prossimo tasto (prima quelli tenuti da `file_wait`), `None` se non ce ne sono.
+pub fn next_key(reply: &mut [u8; 16]) -> Option<u32> {
+    // SAFETY: un solo thread per app.
+    let (q, n) = unsafe { &mut *core::ptr::addr_of_mut!(HELD) };
+    if *n > 0 {
+        let k = q[0];
+        q.copy_within(1.., 0);
+        *n -= 1;
+        return Some(k);
+    }
+    call(&INPUT, reply);
+    (reply[0] == 0x85).then(|| u32_at(reply, 1))
+}
+
+/// `n` in decimale con almeno `d` cifre, scritto in `b` da `i`; restituisce la fine.
+pub fn num(b: &mut [u8], mut i: usize, n: u32, d: u32) -> usize {
+    let mut p = 1;
+    while p * 10 <= n || p < 10u32.pow(d - 1) {
+        p *= 10;
+    }
+    while p > 0 {
+        b[i] = b'0' + (n / p % 10) as u8;
+        (i, p) = (i + 1, p / 10);
+    }
+    i
+}

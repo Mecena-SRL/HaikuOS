@@ -1,0 +1,9 @@
+[package]
+name = "haiku-accounts"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Utenti, gruppi e permessi dei file di HaikuOS, uno solo per tutto il sistema (no_std + alloc)"
+
+[dependencies]
+haiku-setup = { path = "../setup" }

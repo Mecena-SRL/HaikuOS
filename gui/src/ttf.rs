@@ -43,8 +43,8 @@ pub struct Glyph {
 }
 
 #[derive(Clone, Copy)]
-pub struct Font {
-    d: &'static [u8],
+pub struct Font<'a> {
+    d: &'a [u8],
     pub upem: i32,
     /// Ascendente in unità del font (hhea): distanza della linea di base dal bordo alto.
     pub ascender: i32,
@@ -56,8 +56,8 @@ pub struct Font {
     long_loca: bool,
 }
 
-impl Font {
-    pub fn parse(d: &'static [u8]) -> Option<Font> {
+impl<'a> Font<'a> {
+    pub fn parse(d: &'a [u8]) -> Option<Font<'a>> {
         let head = table(d, b"head")?;
         if u32_at(d, head + 12)? != 0x5F0F_3CF5 {
             return None;

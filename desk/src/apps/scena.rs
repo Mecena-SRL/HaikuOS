@@ -1,0 +1,1258 @@
+//! Scena come LibreOffice Impress: a sinistra le diapositive in miniatura, al centro la diapositiva
+//! che si scrive sul posto (la prima è la copertina col titolo al centro, le altre titolo e punti),
+//! Ordine diapositive, presentazione a tutto schermo (F5, Maiusc+F5), Annulla e salvataggio
+//! continuo in `.pptx` nei Documenti; Esporta come PDF.
+use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req, Stato};
+use crate::apps::office_files;
+use crate::fs::{Fs, Id, Kind};
+use crate::geom::Rect;
+use crate::icons::Sym;
+use crate::input::{Key, Mods};
+use crate::lang::say;
+use crate::paint::Painter;
+use crate::text::{Face, Weight};
+use crate::ui;
+use alloc::{format, string::String, vec, vec::Vec};
+use haiku_office::slides::{read_pptx_slides, write_pptx_slides, MAX_SLIDES};
+
+/// Testo di una diapositiva, titolo compreso.
+const SLIDE_BYTES: usize = 4096;
+/// Colori della diapositiva, fissi come la carta stampata e uguali nel `.pptx` (Carta e luce).
+const PAPER: u32 = 0xFFF7EFE7;
+const INK: u32 = 0xFF102139;
+const SEAL: u32 = 0xFFDE7B63;
+const SAND: u32 = 0xFFF0DDB4;
+const MUTED: u32 = 0xFF8F9299;
+// Voci dei menu: fuori dai numeri del sistema (1-52, 900-999).
+const NEW: u16 = 1300;
+const DUP: u16 = 1301;
+const DEL: u16 = 1302;
+const UP: u16 = 1303;
+const DOWN: u16 = 1304;
+const FIRST: u16 = 1305;
+const LAST: u16 = 1306;
+const PLAY: u16 = 1307;
+const HERE: u16 = 1308;
+const NORMAL: u16 = 1309;
+const SORTER: u16 = 1310;
+const UNDO: u16 = 1311;
+const REDO: u16 = 1312;
+const CUT: u16 = 1313;
+const COPY: u16 = 1314;
+const PASTE: u16 = 1315;
+const ALL: u16 = 1316;
+const PDF: u16 = 1317;
+const SHEET: u16 = 1318;
+
+fn import_error() -> &'static str {
+    say(
+        "PPTX illeggibile, non supportato o oltre i limiti (40 diapositive, 4 KB di testo ciascuna).",
+        "PPTX unreadable, unsupported or over the limits (40 slides, 4 KB of text each).",
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Title,
+    Body,
+}
+
+#[derive(Clone, Default, PartialEq)]
+struct Slide {
+    title: String,
+    body: String,
+}
+
+impl Slide {
+    fn text(&self, f: Field) -> &str {
+        if f == Field::Title { &self.title } else { &self.body }
+    }
+    /// Come va negli appunti e nel `.pptx`: il titolo, poi i punti.
+    fn joined(&self) -> String {
+        if self.body.is_empty() { self.title.clone() } else { format!("{}\n{}", self.title, self.body) }
+    }
+    fn from(t: &str) -> Slide {
+        let (a, b) = t.split_once('\n').unwrap_or((t, ""));
+        Slide { title: a.into(), body: b.into() }
+    }
+}
+
+fn unpack(pptx: &[u8]) -> Option<Vec<Slide>> {
+    let mut scratch = vec![0; 256 * 1024];
+    let mut text = vec![0; SLIDE_BYTES * MAX_SLIDES];
+    let mut ends = [0; MAX_SLIDES];
+    let n = read_pptx_slides(pptx, &mut scratch, &mut text, &mut ends).ok()?;
+    let mut start = 0;
+    let mut v = Vec::with_capacity(n);
+    for &end in &ends[..n] {
+        let s = core::str::from_utf8(text.get(start..end)?).ok()?;
+        if s.len() > SLIDE_BYTES {
+            return None;
+        }
+        v.push(Slide::from(s));
+        start = end;
+    }
+    Some(v)
+}
+
+fn package(slides: &[Slide]) -> Option<Vec<u8>> {
+    let texts: Vec<String> = slides.iter().map(Slide::joined).collect();
+    if texts.iter().any(|t| t.len() > SLIDE_BYTES) {
+        return None;
+    }
+    let refs: Vec<&[u8]> = texts.iter().map(|s| s.as_bytes()).collect();
+    // Stesso limite dell'archivio della scrivania.
+    let (mut xml, mut out) = (vec![0; 256 * 1024], vec![0; 256 * 1024]);
+    let n = write_pptx_slides(&refs, &mut xml, &mut out).ok()?;
+    out.truncate(n);
+    Some(out)
+}
+
+/// Una riga della diapositiva disegnata: pezzo `a..b` del campo, dove sta e i bordi delle lettere
+/// (cursore, selezione, clic e frecce).
+struct Line {
+    f: Field,
+    a: usize,
+    b: usize,
+    x: i32,
+    y: i32,
+    size: i32,
+    bullet: bool,
+    stops: Vec<i32>,
+}
+
+/// Presentazione in corso: schermo nero o bianco (B, W), numero da raggiungere con Invio, fine.
+#[derive(Default)]
+struct Show {
+    screen: u8,
+    jump: usize,
+    end: bool,
+}
+
+/// Diapositiva 16:9 più grande che entra in `r` con il margine `m`.
+fn fit(r: Rect, m: i32) -> Rect {
+    let (aw, ah) = ((r.w - 2 * m).max(16), (r.h - 2 * m).max(9));
+    let (w, h) = if aw * 9 <= ah * 16 { (aw, aw * 9 / 16) } else { (ah * 16 / 9, ah) };
+    Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)
+}
+
+/// Riquadri del titolo e del testo nella diapositiva `r`, come nel `.pptx`.
+fn boxes(r: Rect, cover: bool) -> [Rect; 2] {
+    let pc = |a: i32, b: i32| Rect::new(r.x + r.w / 20, r.y + r.h * a / 100, r.w - r.w / 10, r.h * (b - a) / 100);
+    if cover { [pc(27, 54), pc(58, 88)] } else { [pc(6, 24), pc(29, 94)] }
+}
+
+/// Grandezze di titolo e testo: i punti del `.pptx` (40 e 24, copertina 48 e 26) su 960.
+fn sizes(w: i32, cover: bool) -> (i32, i32) {
+    if cover { (w / 20, w * 26 / 960) } else { (w / 24, w / 40) }
+}
+
+/// Filo color sigillo: sotto il titolo, sulla copertina tra titolo e sottotitolo.
+fn rule(r: Rect, cover: bool) -> Rect {
+    let (w, t) = (r.w / 10, (r.h / 180).max(1));
+    if cover { Rect::new(r.x + r.w * 45 / 100, r.y + r.h * 55 / 100, w, t) } else { Rect::new(r.x + r.w / 20, r.y + r.h * 26 / 100, w, t) }
+}
+
+fn face(f: Field) -> Face {
+    if f == Field::Title { Face::Title } else { Face::Ui }
+}
+
+/// Va a capo per parole nel riquadro `bx`: una `Line` per riga; ritorna dove finisce il testo.
+#[allow(clippy::too_many_arguments)]
+fn wrap(p: &mut Painter, t: &str, f: Field, bx: Rect, size: i32, center: bool, bullets: bool, out: &mut Vec<Line>) -> i32 {
+    let ind = if bullets { size * 6 / 5 } else { 0 };
+    let maxw = (bx.w - ind).max(size);
+    let (mut y, mut pa) = (bx.y, 0);
+    for para in t.split('\n') {
+        let st = p.stops(size, para, face(f), Weight::Regular);
+        let idx: Vec<usize> = para.char_indices().map(|(i, _)| i).chain(Some(para.len())).collect();
+        let (n, bytes) = (idx.len() - 1, para.as_bytes());
+        let mut i = 0;
+        loop {
+            // Fino all'ultima parola che entra; una parola troppo lunga si spezza.
+            let (mut j, mut brk) = (i, None);
+            while j < n && st[j + 1] - st[i] <= maxw {
+                if bytes[idx[j]] == b' ' {
+                    brk = Some(j);
+                }
+                j += 1;
+            }
+            if j < n && bytes[idx[j]] == b' ' {
+                brk = Some(j);
+            }
+            let (end, next) = match brk.filter(|&k| k > i) {
+                _ if j >= n => (n, n),
+                Some(k) => (k, k + 1),
+                None => (j.max(i + 1), j.max(i + 1)),
+            };
+            let x = if center { bx.x + (bx.w - st[end] + st[i]) / 2 } else { bx.x + ind };
+            let stops = st[i..=end].iter().map(|s| s - st[i]).collect();
+            out.push(Line { f, a: pa + idx[i], b: pa + idx[end], x, y, size, bullet: bullets && i == 0 && n > 0, stops });
+            y += size * 5 / 4;
+            if next >= n {
+                break;
+            }
+            i = next;
+        }
+        y += size / 4;
+        pa += para.len() + 1;
+    }
+    y
+}
+
+/// Righe della diapositiva `s` in `r`: il testo che non entra si stringe, come in Impress.
+fn lay(p: &mut Painter, s: &Slide, r: Rect, cover: bool) -> Vec<Line> {
+    let [tb, bb] = boxes(r, cover);
+    let (ts, mut bs) = sizes(r.w, cover);
+    let mut out = Vec::new();
+    // Il titolo poggia sul fondo del suo riquadro, sopra il filo (anchor="b" nel `.pptx`).
+    let dy = (tb.b() + ts / 4 - ts / 5 - wrap(p, &s.title, Field::Title, tb, ts, cover, false, &mut out)).max(0);
+    out.iter_mut().for_each(|l| l.y += dy);
+    let n = out.len();
+    while wrap(p, &s.body, Field::Body, bb, bs, cover, !cover, &mut out) > bb.b() && bs > r.w / 90 {
+        out.truncate(n);
+        bs = bs * 9 / 10;
+    }
+    out
+}
+
+/// x del posto `c` sulla riga `l` del testo `t`.
+fn x_at(l: &Line, t: &str, c: usize) -> i32 {
+    let k = t.get(l.a..c.clamp(l.a, l.b)).map_or(0, |s| s.chars().count());
+    l.x + l.stops.get(k).or(l.stops.last()).copied().unwrap_or(0)
+}
+
+/// La diapositiva come in presentazione; `sel`: pezzo scelto del campo in modifica, sotto il testo.
+fn paint_slide(p: &mut Painter, s: &Slide, r: Rect, cover: bool, lines: &[Line], sel: Option<(Field, usize, usize)>) {
+    let old = p.clip_to(r);
+    p.fill(r, PAPER);
+    p.fill(rule(r, cover), SEAL);
+    for l in lines {
+        let t = s.text(l.f);
+        if let Some((_, a, b)) = sel.filter(|q| q.0 == l.f && q.1 <= l.b && q.2 > l.a) {
+            let x0 = x_at(l, t, a.max(l.a));
+            let x1 = if b > l.b { x_at(l, t, l.b) + l.size / 3 } else { x_at(l, t, b) };
+            p.fill(Rect::new(x0, l.y, x1 - x0, l.size * 5 / 4), SAND);
+        }
+        if l.bullet {
+            p.text_raw(l.x - l.size, l.y, l.size, "•", SEAL, Face::Ui, Weight::Regular);
+        }
+        p.text_raw(l.x, l.y, l.size, t.get(l.a..l.b).unwrap_or(""), INK, face(l.f), Weight::Regular);
+    }
+    p.restore(old);
+}
+
+/// Miniatura: il titolo se si legge, i punti in righe grigie.
+fn paint_thumb(p: &mut Painter, s: &Slide, r: Rect, cover: bool) {
+    let old = p.clip_to(r);
+    p.fill(r, PAPER);
+    p.fill(rule(r, cover), SEAL);
+    let [tb, bb] = boxes(r, cover);
+    let (ts, bs) = sizes(r.w, cover);
+    let w = if ts >= 7 { p.width_raw(ts, &s.title, Face::Title, Weight::Regular) } else { s.title.chars().count() as i32 * ts / 2 }.min(tb.w);
+    let x = if cover { tb.cx() - w / 2 } else { tb.x };
+    if ts >= 7 {
+        p.fit_raw(x, tb.b() - ts * 29 / 20, ts, &s.title, INK, tb.w, Face::Title, Weight::Regular);
+    } else {
+        p.fill(Rect::new(x, tb.b() - ts * 6 / 5, w, (ts / 2).max(1)), INK);
+    }
+    let (lh, d) = ((bs * 3 / 2).max(3), (bs * 2 / 3).max(1));
+    for (i, l) in s.body.split('\n').enumerate().filter(|(_, l)| !l.is_empty()) {
+        let y = bb.y + i as i32 * lh;
+        if y + lh > r.b() {
+            break;
+        }
+        let w = (l.chars().count() as i32 * bs / 2).clamp(2, bb.w - bs * 2);
+        p.fill(Rect::new(if cover { bb.cx() - w / 2 } else { bb.x + bs * 2 }, y, w, d), MUTED);
+        if !cover {
+            p.fill(Rect::new(bb.x + bs / 2, y, d, d), SEAL);
+        }
+    }
+    p.restore(old);
+}
+
+pub struct Scena {
+    /// Documento della finestra (aperto o salvato).
+    file: Option<Id>,
+    /// Il `.pptx` è come lo scrive Scena: si salva al suo posto; gli altri restano com'erano.
+    own: bool,
+    slides: Vec<Slide>,
+    cur: usize,
+    /// Campo in modifica; `None`: il fuoco è sulle diapositive (pannello o Ordine).
+    edit: Option<Field>,
+    caret: usize,
+    anchor: Option<usize>,
+    selecting: bool,
+    /// Miniatura trascinata: da, verso.
+    moving: Option<(usize, usize)>,
+    sorter: bool,
+    show: Option<Show>,
+    pub dirty: bool,
+    read_failed: bool,
+    notified: bool,
+    note: String,
+    stat: String,
+    undo: Vec<(Vec<Slide>, usize)>,
+    redo: Vec<(Vec<Slide>, usize)>,
+    /// Le battute di fila sono un passo solo di Annulla.
+    typing: bool,
+    copied: Option<Slide>,
+    toast: Option<(String, u32)>,
+    toast_r: Rect,
+    // Geometria dell'ultimo disegno.
+    thumbs: Vec<(Rect, usize)>,
+    top: usize,
+    cols: usize,
+    slide_r: Rect,
+    boxes: [Rect; 2],
+    lines: Vec<Line>,
+}
+
+impl Scena {
+    pub fn new(fs: &Fs, file: Option<Id>) -> Self {
+        let data = file.and_then(|f| fs.get(f)).and_then(|n| match &n.kind {
+            Kind::Office(d) if n.name.to_ascii_lowercase().ends_with(".pptx") => Some(d.as_slice()),
+            _ => None,
+        });
+        let read = data.and_then(unpack);
+        let own = matches!((data, &read), (Some(d), Some(s)) if package(s).as_deref() == Some(d));
+        let read_failed = file.is_some() && read.is_none();
+        let note = if file.is_some() && !read_failed && !own {
+            say("Aperto il testo: la grafica dell'originale qui non c'è, l'originale resta com'era.", "Text opened: the original's graphics aren't here; the original stays as it was.").into()
+        } else {
+            String::new()
+        };
+        Self {
+            file,
+            own,
+            slides: read.unwrap_or_else(|| vec![Slide::default()]),
+            cur: 0,
+            edit: file.is_none().then_some(Field::Title),
+            caret: 0,
+            anchor: None,
+            selecting: false,
+            moving: None,
+            sorter: false,
+            show: None,
+            dirty: false,
+            read_failed,
+            notified: false,
+            note,
+            stat: String::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
+            copied: None,
+            toast: None,
+            toast_r: Rect::default(),
+            thumbs: Vec::new(),
+            top: 0,
+            cols: 1,
+            slide_r: Rect::default(),
+            boxes: [Rect::default(); 2],
+            lines: Vec::new(),
+        }
+    }
+
+    fn text(&self, f: Field) -> &str {
+        self.slides[self.cur].text(f)
+    }
+
+    fn text_mut(&mut self, f: Field) -> &mut String {
+        let s = &mut self.slides[self.cur];
+        if f == Field::Title { &mut s.title } else { &mut s.body }
+    }
+
+    /// Selezione nel campo in modifica (inizio, fine).
+    fn sel(&self) -> Option<(usize, usize)> {
+        let a = self.anchor.filter(|&a| a != self.caret)?;
+        Some((a.min(self.caret), a.max(self.caret)))
+    }
+
+    /// Cursore e selezione dentro il testo (le righe disegnate possono essere di un tasto prima).
+    fn fix(&mut self) {
+        let Some(f) = self.edit else { return };
+        let t = self.text(f);
+        let ok = |c: usize| (0..=c.min(t.len())).rev().find(|&c| t.is_char_boundary(c)).unwrap_or(0);
+        let (c, a) = (ok(self.caret), self.anchor.map(ok));
+        (self.caret, self.anchor) = (c, a);
+    }
+
+    /// Fotografia per Annulla prima di cambiare le diapositive (le battute di fila fanno un passo).
+    fn snap(&mut self, typing: bool) {
+        if !(typing && self.typing) {
+            self.undo.push((self.slides.clone(), self.cur));
+            if self.undo.len() > 50 {
+                self.undo.remove(0);
+            }
+            self.redo.clear();
+        }
+        self.typing = typing;
+        self.dirty = true;
+    }
+
+    fn undo_redo(&mut self, back: bool) {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let Some((s, c)) = from.pop() else { return };
+        to.push((core::mem::replace(&mut self.slides, s), self.cur));
+        self.go(c);
+        self.dirty = true;
+        self.toast = None;
+    }
+
+    /// Va alla diapositiva `n`, col fuoco sulle diapositive.
+    fn go(&mut self, n: usize) {
+        self.cur = n.min(self.slides.len() - 1);
+        self.edit = None;
+        self.anchor = None;
+        self.typing = false;
+    }
+
+    fn begin(&mut self, f: Field, c: Option<usize>) {
+        self.edit = Some(f);
+        self.caret = c.unwrap_or(self.text(f).len());
+        self.anchor = None;
+        self.typing = false;
+    }
+
+    /// Sposta il cursore; con Maiusc allarga la selezione.
+    fn to(&mut self, c: usize, extend: bool) {
+        if extend {
+            self.anchor.get_or_insert(self.caret);
+        } else {
+            self.anchor = None;
+        }
+        self.caret = c;
+        self.typing = false;
+    }
+
+    /// Scrive nel campo in modifica al posto della selezione; il titolo resta di una riga.
+    fn put(&mut self, s: &str, typing: bool) {
+        let Some(f) = self.edit else { return };
+        let s = if f == Field::Title { s.split('\n').next().unwrap_or("") } else { s };
+        let (a, b) = self.sel().unwrap_or((self.caret, self.caret));
+        let sl = &self.slides[self.cur];
+        if sl.title.len() + sl.body.len() + s.len() + 1 > SLIDE_BYTES + (b - a) {
+            self.note = say("La diapositiva è piena: al massimo 4 KB di testo.", "The slide is full: 4 KB of text at most.").into();
+            return;
+        }
+        self.snap(typing);
+        self.text_mut(f).replace_range(a..b, s);
+        self.caret = a + s.len();
+        self.anchor = None;
+    }
+
+    fn erase(&mut self, back: bool) {
+        let Some(f) = self.edit else { return };
+        if self.sel().is_none() {
+            let (t, c) = (self.text(f), self.caret);
+            let o = if back { t[..c].chars().next_back().map_or(c, |ch| c - ch.len_utf8()) } else { t[c..].chars().next().map_or(c, |ch| c + ch.len_utf8()) };
+            if o == c {
+                return;
+            }
+            self.anchor = Some(o);
+        }
+        self.put("", true);
+    }
+
+    /// Doppio clic: la parola sotto il cursore.
+    fn word(&mut self) {
+        let Some(f) = self.edit else { return };
+        let (t, c) = (self.text(f), self.caret);
+        let is = |ch: char| ch.is_alphanumeric() || ch == '\'' || ch == '’';
+        let a = t[..c].char_indices().rev().take_while(|&(_, ch)| is(ch)).last().map_or(c, |(i, _)| i);
+        let b = t[c..].char_indices().find(|&(_, ch)| !is(ch)).map_or(t.len(), |(i, _)| c + i);
+        (self.anchor, self.caret) = (Some(a), b);
+    }
+
+    /// Riga disegnata del posto `c` del campo: l'ultima che comincia prima.
+    fn line_of(&self, f: Field, c: usize) -> Option<usize> {
+        self.lines.iter().enumerate().filter(|(_, l)| l.f == f && l.a <= c).map(|(i, _)| i).next_back()
+    }
+
+    /// Riga del campo `f` più vicina a `y`.
+    fn near(&self, f: Field, y: i32) -> Option<&Line> {
+        self.lines.iter().filter(|l| l.f == f).min_by_key(|l| if y < l.y { l.y - y } else { (y - l.y - l.size * 5 / 4).max(0) })
+    }
+
+    /// Posto nel testo più vicino a `x` sulla riga `l`.
+    fn pos(&self, l: &Line, x: i32) -> usize {
+        let t = self.text(l.f).get(l.a..l.b).unwrap_or("");
+        let k = (0..l.stops.len()).min_by_key(|&k| (l.x + l.stops[k] - x).abs()).unwrap_or(0);
+        l.a + t.char_indices().nth(k).map_or(t.len(), |(i, _)| i)
+    }
+
+    /// Campo e posto sotto (x, y) nella diapositiva grande.
+    fn hit(&self, x: i32, y: i32) -> Option<(Field, usize)> {
+        if !self.slide_r.contains(x, y) {
+            return None;
+        }
+        let f = [Field::Title, Field::Body].into_iter().zip(self.boxes).find(|(_, b)| b.inset(-8).contains(x, y)).map(|(f, _)| f);
+        let f = f.or_else(|| self.lines.iter().find(|l| y >= l.y && y < l.y + l.size * 5 / 4).map(|l| l.f))?;
+        Some((f, self.pos(self.near(f, y)?, x)))
+    }
+
+    fn vertical(&mut self, down: bool, extend: bool) {
+        let Some(f) = self.edit else { return };
+        let Some(i) = self.line_of(f, self.caret) else { return };
+        let x = x_at(&self.lines[i], self.text(f), self.caret);
+        let j = if down { i + 1 } else { i.wrapping_sub(1) };
+        match self.lines.get(j) {
+            Some(l) if l.f == f => {
+                let c = self.pos(l, x);
+                self.to(c, extend);
+            }
+            // Dal titolo in giù si entra nel testo, dal testo in su nel titolo.
+            Some(l) if !extend => {
+                let (g, c) = (l.f, self.pos(l, x));
+                self.begin(g, Some(c));
+            }
+            _ => {
+                let c = if down { self.text(f).len() } else { 0 };
+                self.to(c, extend);
+            }
+        }
+    }
+
+    fn line_end(&mut self, end: bool, extend: bool) {
+        let Some(f) = self.edit else { return };
+        if let Some(i) = self.line_of(f, self.caret) {
+            let c = if end { self.lines[i].b } else { self.lines[i].a };
+            self.to(c, extend);
+        }
+    }
+
+    fn insert(&mut self, s: Slide) -> bool {
+        if self.slides.len() >= MAX_SLIDES {
+            self.note = say("Al massimo 40 diapositive.", "40 slides at most.").into();
+            return false;
+        }
+        self.snap(false);
+        self.slides.insert(self.cur + 1, s);
+        self.go(self.cur + 1);
+        true
+    }
+
+    fn remove(&mut self, now: u32) {
+        if self.slides.len() == 1 {
+            self.note = say("Resta almeno una diapositiva.", "At least one slide stays.").into();
+            return;
+        }
+        self.snap(false);
+        self.slides.remove(self.cur);
+        self.go(self.cur);
+        self.toast = Some((say("Diapositiva eliminata", "Slide deleted").into(), now));
+    }
+
+    /// Sposta la diapositiva al posto `to`.
+    fn shift(&mut self, to: usize) {
+        let to = to.min(self.slides.len() - 1);
+        if to != self.cur {
+            self.snap(false);
+            let s = self.slides.remove(self.cur);
+            self.slides.insert(to, s);
+        }
+        self.go(to);
+    }
+
+    /// Copia il testo scelto o, col fuoco sulle diapositive, la diapositiva.
+    fn copy(&mut self, cx: &mut Ctx) -> bool {
+        match self.edit {
+            Some(f) => {
+                let Some((a, b)) = self.sel() else { return false };
+                *cx.clip = self.text(f)[a..b].into();
+            }
+            None => {
+                let s = self.slides[self.cur].clone();
+                *cx.clip = s.joined();
+                self.copied = Some(s);
+            }
+        }
+        true
+    }
+
+    fn cut(&mut self, cx: &mut Ctx) {
+        if self.copy(cx) {
+            match self.edit {
+                Some(_) => self.put("", false),
+                None => self.remove(cx.now_ms),
+            }
+        }
+    }
+
+    /// Incolla il testo; col fuoco sulle diapositive una diapositiva dopo questa (dagli appunti di
+    /// un'altra app: la prima riga è il titolo).
+    fn paste(&mut self, cx: &mut Ctx) {
+        let t = cx.clip.clone();
+        if self.edit.is_some() {
+            self.put(&t, false);
+        } else if !t.is_empty() {
+            let s = self.copied.clone().filter(|s| s.joined() == t).unwrap_or_else(|| Slide::from(&t));
+            self.insert(s);
+        }
+    }
+
+    fn play(&mut self, cx: &mut Ctx, from: usize) {
+        self.go(from);
+        self.show = Some(Show::default());
+        cx.reqs.push(Req::Full(true));
+    }
+
+    fn stop(&mut self, cx: &mut Ctx) {
+        self.show = None;
+        cx.reqs.push(Req::Full(false));
+    }
+
+    /// Avanti o indietro in presentazione; dopo l'ultima lo schermo nero della fine.
+    fn step(&mut self, cx: &mut Ctx, fwd: bool) {
+        let n = self.slides.len();
+        let Some(sh) = self.show.as_mut() else { return };
+        sh.screen = 0;
+        match (fwd, sh.end) {
+            (true, true) => self.stop(cx),
+            (true, false) if self.cur + 1 < n => self.cur += 1,
+            (true, false) => sh.end = true,
+            (false, true) => sh.end = false,
+            (false, false) => self.cur = self.cur.saturating_sub(1),
+        }
+    }
+
+    /// Tasti della presentazione, come in Impress.
+    fn show_key(&mut self, cx: &mut Ctx, k: Key) -> bool {
+        let last = self.slides.len() - 1;
+        let Some(sh) = self.show.as_mut() else { return false };
+        let jump = core::mem::take(&mut sh.jump);
+        match k {
+            Key::Char(c @ '0'..='9') => sh.jump = (jump * 10 + (c as usize - '0' as usize)).min(999),
+            Key::Enter if jump > 0 => (self.cur, sh.end, sh.screen) = ((jump - 1).min(last), false, 0),
+            Key::Home => (self.cur, sh.end, sh.screen) = (0, false, 0),
+            Key::End => (self.cur, sh.end, sh.screen) = (last, false, 0),
+            Key::Char('b' | 'B' | '.') => sh.screen = if sh.screen == 1 { 0 } else { 1 },
+            Key::Char('w' | 'W' | ',') => sh.screen = if sh.screen == 2 { 0 } else { 2 },
+            Key::Esc | Key::Char('-') => self.stop(cx),
+            Key::Right | Key::Down | Key::PgDn | Key::Enter | Key::Char(' ' | 'n' | 'N') => self.step(cx, true),
+            Key::Left | Key::Up | Key::PgUp | Key::Backspace | Key::Char('p' | 'P') => self.step(cx, false),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Tasti in Ordine diapositive: frecce nella griglia, Invio apre, Canc elimina.
+    fn sorter_key(&mut self, cx: &mut Ctx, k: Key) -> bool {
+        let (c, cols, n) = (self.cur, self.cols.max(1), self.slides.len());
+        let to = match k {
+            Key::Left => c.saturating_sub(1),
+            Key::Right => c + 1,
+            Key::Up | Key::PgUp => c.saturating_sub(cols),
+            Key::Down | Key::PgDn if c + cols < n => c + cols,
+            Key::Down | Key::PgDn => c,
+            Key::Home => 0,
+            Key::End => n - 1,
+            Key::Enter => {
+                self.sorter = false;
+                return true;
+            }
+            Key::Delete | Key::Backspace => {
+                self.remove(cx.now_ms);
+                return true;
+            }
+            _ => return false,
+        };
+        self.go(to);
+        true
+    }
+
+    /// Col fuoco sulle diapositive: frecce, Invio ne aggiunge una (Impress), F2 o Tab scrive.
+    fn pane_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        match k {
+            Key::Up | Key::Left | Key::PgUp => self.go(self.cur.saturating_sub(1)),
+            Key::Down | Key::Right | Key::PgDn => self.go(self.cur + 1),
+            Key::Home => self.go(0),
+            Key::End => self.go(usize::MAX),
+            Key::Enter => self.menu(cx, NEW),
+            Key::F(2) | Key::Tab => self.begin(Field::Title, None),
+            Key::Delete | Key::Backspace => self.remove(cx.now_ms),
+            Key::Char(c) if !c.is_control() && !m.ctrl && !m.alt => {
+                self.begin(Field::Title, None);
+                self.put(c.encode_utf8(&mut [0; 4]), true);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn edit_key(&mut self, f: Field, k: Key, m: Mods) -> bool {
+        let sh = m.shift;
+        match k {
+            Key::Esc => (self.edit, self.anchor, self.typing) = (None, None, false),
+            Key::Tab => self.begin(if f == Field::Title { Field::Body } else { Field::Title }, None),
+            Key::Enter if f == Field::Title => self.begin(Field::Body, None),
+            Key::Enter => self.put("\n", true),
+            Key::Backspace => self.erase(true),
+            Key::Delete => self.erase(false),
+            Key::Left | Key::Right => {
+                let (t, c) = (self.text(f), self.caret);
+                let to = match self.sel() {
+                    Some((a, b)) if !sh => if k == Key::Left { a } else { b },
+                    _ if k == Key::Left => t[..c].chars().next_back().map_or(c, |ch| c - ch.len_utf8()),
+                    _ => t[c..].chars().next().map_or(c, |ch| c + ch.len_utf8()),
+                };
+                self.to(to, sh);
+            }
+            Key::Up | Key::Down => self.vertical(k == Key::Down, sh),
+            Key::Home | Key::End if m.ctrl => {
+                let c = if k == Key::End { self.text(f).len() } else { 0 };
+                self.to(c, sh);
+            }
+            Key::Home | Key::End => self.line_end(k == Key::End, sh),
+            Key::PgUp => self.go(self.cur.saturating_sub(1)),
+            Key::PgDn => self.go(self.cur + 1),
+            Key::Char(c) if !c.is_control() && !m.ctrl && !m.alt => self.put(c.encode_utf8(&mut [0; 4]), true),
+            _ => return false,
+        }
+        true
+    }
+
+    fn save(&mut self, cx: &mut Ctx) {
+        let Some(data) = package(&self.slides) else {
+            self.note = say("Salvataggio non riuscito: troppo testo.", "Save failed: too much text.").into();
+            return;
+        };
+        let docs = cx.fs.docs;
+        let own = self.file.filter(|&f| self.own && cx.fs.exists(f) && cx.fs.node(f).parent == docs);
+        let name = match own {
+            Some(f) => cx.fs.node(f).name.clone(),
+            None => {
+                let n = self.file.filter(|&f| cx.fs.exists(f)).map_or("Senza titolo", |f| cx.fs.node(f).name.as_str());
+                cx.fs.free_name(docs, &format!("{}.pptx", n.rsplit_once('.').map_or(n, |(s, _)| s)))
+            }
+        };
+        if cx.office_store.is_some_and(|w| !w(&name, &data, own.is_some())) {
+            office_files::notify(cx, AppKind::Scena, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            return;
+        }
+        let f = own.unwrap_or_else(|| {
+            if self.file.is_some() {
+                self.note = format!("{} {name}: {}", say("Salvata nei Documenti come", "Saved in Documents as"), say("l'originale resta com'era.", "the original stays as it was."));
+            }
+            cx.fs.add(docs, &name, Kind::Office(Vec::new()), 0, cx.now_min)
+        });
+        let n = cx.fs.node_mut(f);
+        (n.size, n.mtime, n.kind) = (data.len() as u64, cx.now_min, Kind::Office(data));
+        (self.file, self.own, self.dirty) = (Some(f), true, false);
+    }
+
+    /// PDF con una pagina per diapositiva: il titolo in grassetto, poi i punti.
+    fn export(&mut self, cx: &mut Ctx) {
+        let pages: Vec<String> = self.slides.iter().enumerate().map(|(i, s)| {
+            let lines = s.body.split('\n').map(|l| if i == 0 || l.is_empty() { format!("\n{l}") } else { format!("\n• {l}") });
+            format!("# {}", s.title) + &lines.collect::<String>()
+        }).collect();
+        let refs: Vec<&str> = pages.iter().map(String::as_str).collect();
+        let mut out = vec![0; 256 * 1024];
+        let Some(n) = haiku_office::pdf::write_text(&refs, &mut out) else {
+            self.note = say("Esportazione non riuscita.", "Export failed.").into();
+            return;
+        };
+        out.truncate(n);
+        if let Some(id) = office_files::save_copy(cx, AppKind::Scena, self.file, out, "pdf") {
+            self.note = format!("{} {}", say("Esportata nei Documenti:", "Exported to Documents:"), cx.fs.node(id).name);
+        }
+    }
+
+    fn draw_normal(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        let th = cx.th;
+        let n = self.slides.len();
+        // Pannello delle diapositive; sullo schermo stretto un foglio alla volta: solo la diapositiva.
+        let pw = if r.w < 600 { 0 } else { (r.w / 6).clamp(150, 230) };
+        if pw > 0 {
+            p.fill(Rect::new(r.x, r.y, pw, r.h), th.sidebar);
+            p.fill(Rect::new(r.x + pw - 1, r.y, 1, r.h), th.sep);
+            let tw = pw - 44;
+            let step = tw * 9 / 16 + 14;
+            let vis = ((r.h - 12) / step).max(1) as usize;
+            self.top = self.top.min(self.cur).max((self.cur + 1).saturating_sub(vis)).min(n.saturating_sub(vis));
+            for i in self.top..(self.top + vis).min(n) {
+                let tr = Rect::new(r.x + 30, r.y + 12 + (i - self.top) as i32 * step, tw, tw * 9 / 16);
+                self.thumb(cx, p, tr, i);
+                p.text_raw(r.x + 8, tr.y, th.fs_small, &format!("{}", i + 1), if i == self.cur { th.text } else { th.text2 }, Face::Ui, Weight::Regular);
+            }
+            if let Some((from, to)) = self.moving.filter(|m| m.0 != m.1) {
+                if let Some(&(tr, _)) = self.thumbs.iter().find(|t| t.1 == to) {
+                    p.fill(Rect::new(tr.x, if to < from { tr.y - 8 } else { tr.b() + 5 }, tr.w, 3), th.accent);
+                }
+            }
+        }
+        let area = Rect::new(r.x + pw, r.y, r.w - pw, r.h);
+        p.fill(area, th.toolbar);
+        let s = fit(area, if pw > 0 { 28 } else { 10 });
+        let cover = self.cur == 0;
+        self.lines = lay(p, &self.slides[self.cur], s, cover);
+        (self.slide_r, self.boxes) = (s, boxes(s, cover));
+        let edit = self.edit.filter(|_| focus);
+        let sel = edit.zip(self.sel()).map(|(f, (a, b))| (f, a, b));
+        paint_slide(p, &self.slides[self.cur], s, cover, &self.lines, sel);
+        p.stroke(s, 0, 1, th.sep);
+        // Segnaposto come in Impress; il campo in modifica ha il suo riquadro.
+        let (ts, bs) = sizes(s.w, cover);
+        for (k, f) in [Field::Title, Field::Body].into_iter().enumerate() {
+            let b = self.boxes[k];
+            if self.edit == Some(f) {
+                p.stroke(b.inset(-4), 0, 1, if focus { th.accent } else { th.sep });
+            } else if self.text(f).is_empty() {
+                p.stroke(b, 0, 1, MUTED);
+                let (t, size) = if f == Field::Title { (say("Fai clic per aggiungere un titolo", "Click to add Title"), ts) } else { (say("Fai clic per aggiungere il testo", "Click to add Text"), bs) };
+                let w = p.width_raw(size, t, Face::Ui, Weight::Regular).min(b.w);
+                let y = if f == Field::Title { b.b() - size * 29 / 20 } else { b.cy() - size * 5 / 8 };
+                p.fit_raw(b.cx() - w / 2, y, size, t, MUTED, b.w, Face::Ui, Weight::Regular);
+            }
+        }
+        if let Some(i) = edit.and_then(|f| self.line_of(f, self.caret)) {
+            let l = &self.lines[i];
+            let x = x_at(l, self.text(l.f), self.caret);
+            p.fill(Rect::new(x, l.y, (l.size / 16).max(1), l.size * 5 / 4), INK);
+        }
+    }
+
+    /// Miniatura `i` con la cornice (spessa e d'accento per quella scelta).
+    fn thumb(&mut self, cx: &Ctx, p: &mut Painter, tr: Rect, i: usize) {
+        paint_thumb(p, &self.slides[i], tr, i == 0);
+        let on = i == self.cur;
+        p.stroke(if on { tr.inset(-3) } else { tr }, 0, if on { 2 } else { 1 }, if on { cx.th.accent } else { cx.th.sep });
+        self.thumbs.push((tr, i));
+    }
+
+    fn draw_sorter(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let th = cx.th;
+        p.fill(r, th.toolbar);
+        let n = self.slides.len();
+        let cols = ((r.w - 24) / 230).clamp(1, 8) as usize;
+        // Su uno schermo basso (PSP) la diapositiva sta intera in altezza; la griglia al centro.
+        let tw = ((r.w - 24) / cols as i32 - 24).min((r.h - 56).max(32) * 16 / 9);
+        let (step, x0) = (tw * 9 / 16 + 40, r.x + (r.w - cols as i32 * (tw + 24) + 24) / 2);
+        let rows = ((r.h - 16) / step).max(1) as usize;
+        let row = self.cur / cols;
+        self.top = self.top.min(row).max((row + 1).saturating_sub(rows));
+        self.cols = cols;
+        for i in self.top * cols..n.min((self.top + rows) * cols) {
+            let (c, rw) = ((i % cols) as i32, (i / cols - self.top) as i32);
+            let tr = Rect::new(x0 + c * (tw + 24), r.y + 16 + rw * step, tw, tw * 9 / 16);
+            self.thumb(cx, p, tr, i);
+            let num = format!("{}", i + 1);
+            let w = p.width_raw(th.fs_small, &num, Face::Ui, Weight::Regular);
+            p.text_raw(tr.cx() - w / 2, tr.b() + 8, th.fs_small, &num, th.text2, Face::Ui, Weight::Regular);
+        }
+        if let Some((from, to)) = self.moving.filter(|m| m.0 != m.1) {
+            if let Some(&(tr, _)) = self.thumbs.iter().find(|t| t.1 == to) {
+                p.fill(Rect::new(if to < from { tr.x - 14 } else { tr.r() + 11 }, tr.y, 3, tr.h), th.accent);
+            }
+        }
+    }
+}
+
+impl App for Scena {
+    fn stato(&self) -> Stato {
+        Stato::da(self.file.is_some(), self.dirty)
+    }
+    fn kind(&self) -> AppKind {
+        AppKind::Scena
+    }
+
+    fn title(&self, fs: &Fs) -> String {
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+    }
+
+    fn size(&self) -> (i32, i32) {
+        (960, 600)
+    }
+
+    fn min_size(&self) -> (i32, i32) {
+        (320, 220)
+    }
+
+    fn typing(&self) -> bool {
+        !self.read_failed
+    }
+
+    fn bare(&self) -> bool {
+        self.show.is_some()
+    }
+
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        let th = cx.th;
+        self.thumbs.clear();
+        self.fix();
+        if let Some(sh) = &self.show {
+            p.fill(r, if sh.screen == 2 { 0xFFFFFFFF } else { 0xFF000000 });
+            if sh.end && sh.screen == 0 {
+                let t = say("Fine della presentazione. Fai clic per uscire.", "End of presentation. Click to exit.");
+                let size = (r.w / 60).max(th.fs);
+                let w = p.width_raw(size, t, Face::Ui, Weight::Regular);
+                p.text_raw(r.cx() - w / 2, r.cy() - size / 2, size, t, 0xFF9A9A9A, Face::Ui, Weight::Regular);
+            } else if sh.screen == 0 {
+                let (s, cover) = (fit(r, 0), self.cur == 0);
+                let lines = lay(p, &self.slides[self.cur], s, cover);
+                paint_slide(p, &self.slides[self.cur], s, cover, &lines, None);
+            }
+            return;
+        }
+        if self.read_failed {
+            p.fill(r, th.window);
+            p.text_fit(r.x + 16, r.y + 20, th.fs, "Impossibile aprire questa presentazione.", th.text, r.w - 32, Weight::Bold);
+            p.text_fit(r.x + 16, r.y + 44, th.fs, import_error(), th.text2, r.w - 32, Weight::Regular);
+            self.stat = import_error().into();
+            return;
+        }
+        if self.sorter {
+            self.draw_sorter(cx, p, r);
+        } else {
+            self.draw_normal(cx, p, r, focus);
+        }
+        let layout = if self.cur == 0 { say("Diapositiva titolo", "Title Slide") } else { say("Titolo, contenuto", "Title, Content") };
+        self.stat = if self.note.is_empty() {
+            format!("{} {} {} {} · {layout}", say("Diapositiva", "Slide"), self.cur + 1, say("di", "of"), self.slides.len())
+        } else {
+            self.note.clone()
+        };
+        self.toast_r = Rect::default();
+        if let Some((t, _)) = &self.toast {
+            self.toast_r = ui::toast(p, r, t, th);
+        }
+    }
+
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+        if self.read_failed {
+            return;
+        }
+        if self.show.is_some() {
+            return self.step(cx, true);
+        }
+        self.note.clear();
+        if self.toast_r.contains(x, y) {
+            return self.undo_redo(true);
+        }
+        if let Some(&(_, i)) = self.thumbs.iter().find(|(r, _)| r.contains(x, y)) {
+            self.go(i);
+            if self.sorter && clicks >= 2 {
+                self.sorter = false;
+            } else {
+                self.moving = Some((i, i));
+            }
+            return;
+        }
+        if self.sorter {
+            return;
+        }
+        self.fix();
+        match self.hit(x, y) {
+            Some((f, c)) if self.edit == Some(f) => self.to(c, m.shift),
+            Some((f, c)) => self.begin(f, Some(c)),
+            None => (self.edit, self.anchor) = (None, None),
+        }
+        if self.edit.is_some() {
+            self.selecting = true;
+            if clicks >= 2 {
+                self.word();
+            }
+        }
+    }
+
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        if let Some((from, _)) = self.moving {
+            let to = self.thumbs.iter().min_by_key(|(r, _)| (r.cx() - x).abs() + (r.cy() - y).abs()).map_or(from, |&(_, i)| i);
+            self.moving = Some((from, to));
+        } else if let (true, Some(f)) = (self.selecting, self.edit) {
+            if let Some(c) = self.near(f, y).map(|l| self.pos(l, x)) {
+                self.to(c, true);
+            }
+        }
+    }
+
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        self.selecting = false;
+        if let Some((from, to)) = self.moving.take() {
+            if from != to {
+                self.cur = from;
+                self.shift(to);
+            }
+        }
+    }
+
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.show.is_none() && !self.sorter && self.boxes.iter().any(|b| b.inset(-8).contains(x, y)) {
+            Cursor::Text
+        } else {
+            Cursor::Arrow
+        }
+    }
+
+    fn wheel(&mut self, cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+        if self.show.is_some() {
+            self.step(cx, d < 0);
+        } else if d != 0 && self.edit.is_none() {
+            self.go(if d < 0 { self.cur + 1 } else { self.cur.saturating_sub(1) });
+        }
+    }
+
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.read_failed {
+            return false;
+        }
+        if self.show.is_some() {
+            return self.show_key(cx, k);
+        }
+        self.note.clear();
+        self.fix();
+        if k == Key::F(5) {
+            self.menu(cx, if m.shift { HERE } else { PLAY });
+            return true;
+        }
+        if m.ctrl && !m.alt {
+            let free = self.edit.is_none() && m.shift;
+            let id = match k {
+                Key::Char('z' | 'Z') if m.shift => REDO,
+                Key::Char('z' | 'Z') => UNDO,
+                Key::Char('y' | 'Y') => REDO,
+                Key::Char('m' | 'M') | Key::Enter => NEW,
+                Key::Char('c' | 'C') => COPY,
+                Key::Char('x' | 'X') => CUT,
+                Key::Char('v' | 'V') => PASTE,
+                Key::Char('a' | 'A') => ALL,
+                // Ctrl+Maiusc+frecce spostano la diapositiva (nel testo scelgono, come sempre).
+                Key::Up if free => UP,
+                Key::Down if free => DOWN,
+                Key::Home if free => FIRST,
+                Key::End if free => LAST,
+                _ => 0,
+            };
+            if id != 0 {
+                self.menu(cx, id);
+                return true;
+            }
+        }
+        if self.sorter {
+            return self.sorter_key(cx, k);
+        }
+        match self.edit {
+            Some(f) => self.edit_key(f, k, m),
+            None => self.pane_key(cx, k, m),
+        }
+    }
+
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        if self.show.is_some() {
+            return !m.sup;
+        }
+        m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's' | ' ') | Key::Tab | Key::PgUp | Key::PgDn) || matches!(k, Key::F(2 | 5))
+    }
+
+    fn status(&self) -> Option<&str> {
+        self.show.is_none().then_some(self.stat.as_str())
+    }
+
+    fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
+        if self.dirty && !self.read_failed {
+            self.save(cx);
+        }
+        self.file.filter(|&f| cx.fs.exists(f))
+    }
+
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if self.read_failed && !self.notified {
+            self.notified = true;
+            cx.reqs.push(Req::Notify { app: AppKind::Scena, title: say("Presentazione non aperta", "Presentation not opened").into(), body: import_error().into() });
+        }
+        if self.toast.as_ref().is_some_and(|t| cx.now_ms.wrapping_sub(t.1) >= 8000) {
+            self.toast = None;
+            return true;
+        }
+        false
+    }
+
+    fn head(&self) -> Vec<MenuItem> {
+        if self.read_failed || self.show.is_some() {
+            return Vec::new();
+        }
+        vec![
+            MenuItem::new("Nuova", "Ctrl M", NEW).sym(Sym::Plus).enabled(self.slides.len() < MAX_SLIDES),
+            MenuItem::new("Presenta", "F5", PLAY).sym(Sym::Slideshow),
+            MenuItem::new("Ordine", "", SORTER).sym(Sym::Grid).on(self.sorter),
+        ]
+    }
+
+    fn anchor(&self) -> Option<(i32, i32)> {
+        if let Some(i) = self.edit.and_then(|f| self.line_of(f, self.caret)) {
+            let l = &self.lines[i];
+            return Some((x_at(l, self.text(l.f), self.caret), l.y + l.size));
+        }
+        let r = self.thumbs.iter().find(|t| t.1 == self.cur).map_or(self.slide_r, |t| t.0);
+        Some((r.x + 8, r.b() - 4))
+    }
+
+    fn context(&mut self, cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
+        if self.read_failed {
+            return None;
+        }
+        if self.show.is_some() {
+            // Clic destro torna indietro, come in Impress.
+            self.step(cx, false);
+            return None;
+        }
+        let more = self.slides.len() < MAX_SLIDES;
+        if let Some(&(_, i)) = self.thumbs.iter().find(|(r, _)| r.contains(x, y)) {
+            self.go(i);
+            return Some(vec![
+                MenuItem::new("Nuova diapositiva", "Ctrl M", NEW).enabled(more),
+                MenuItem::new("Duplica la diapositiva", "", DUP).enabled(more),
+                MenuItem::new("Elimina la diapositiva", "Canc", DEL).enabled(self.slides.len() > 1),
+                MenuItem::sep(),
+                MenuItem::new("Taglia", "Ctrl X", CUT).sym(Sym::Cut),
+                MenuItem::new("Copia", "Ctrl C", COPY).sym(Sym::Copy),
+                MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste),
+                MenuItem::sep(),
+                MenuItem::new("Presenta da qui", "Maiusc F5", HERE),
+            ]);
+        }
+        let (f, c) = self.hit(x, y)?;
+        if !(self.edit == Some(f) && self.sel().is_some_and(|(a, b)| a <= c && c <= b)) {
+            self.begin(f, Some(c));
+        }
+        let some = self.sel().is_some();
+        Some(vec![
+            MenuItem::new("Taglia", "Ctrl X", CUT).sym(Sym::Cut).enabled(some),
+            MenuItem::new("Copia", "Ctrl C", COPY).sym(Sym::Copy).enabled(some),
+            MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste),
+            MenuItem::new("Seleziona tutto", "Ctrl A", ALL),
+            MenuItem::sep(),
+            MenuItem::new("Nuova diapositiva", "Ctrl M", NEW).enabled(more),
+        ])
+    }
+
+    fn menus(&self, _fs: &Fs) -> Vec<Menu> {
+        let ok = !self.read_failed;
+        let (n, c, edit) = (self.slides.len(), self.cur, self.edit.is_some());
+        let text = ok && (!edit || self.sel().is_some());
+        vec![
+            (
+                "Archivio",
+                vec![MenuItem::new("Nuova presentazione", "Ctrl N", SHEET).sym(Sym::Plus), MenuItem::new("Esporta come PDF", "", PDF).enabled(ok)],
+            ),
+            (
+                "Modifica",
+                vec![
+                    MenuItem::new(say("Annulla", "Undo"), "Ctrl Z", UNDO).sym(Sym::Undo).enabled(!self.undo.is_empty()),
+                    MenuItem::new(say("Ripeti", "Redo"), "Ctrl Y", REDO).sym(Sym::Redo).enabled(!self.redo.is_empty()),
+                    MenuItem::sep(),
+                    MenuItem::new("Taglia", "Ctrl X", CUT).sym(Sym::Cut).enabled(text),
+                    MenuItem::new("Copia", "Ctrl C", COPY).sym(Sym::Copy).enabled(text),
+                    MenuItem::new("Incolla", "Ctrl V", PASTE).sym(Sym::Paste).enabled(ok),
+                    MenuItem::new("Seleziona tutto", "Ctrl A", ALL).enabled(edit),
+                ],
+            ),
+            (
+                "Diapositiva",
+                vec![
+                    MenuItem::new("Nuova diapositiva", "Ctrl M", NEW).sym(Sym::Plus).enabled(ok && n < MAX_SLIDES),
+                    MenuItem::new("Duplica la diapositiva", "", DUP).enabled(ok && n < MAX_SLIDES),
+                    MenuItem::new("Elimina la diapositiva", "Canc", DEL).sym(Sym::Trash).enabled(ok && n > 1),
+                    MenuItem::sep(),
+                    MenuItem::new("Sposta su", "Ctrl Maiusc ↑", UP).enabled(ok && c > 0),
+                    MenuItem::new("Sposta giù", "Ctrl Maiusc ↓", DOWN).enabled(ok && c + 1 < n),
+                ],
+            ),
+            ("Vista", vec![MenuItem::new("Normale", "", NORMAL).on(!self.sorter), MenuItem::new("Ordine diapositive", "", SORTER).sym(Sym::Grid).on(self.sorter)]),
+            (
+                "Presentazione",
+                vec![
+                    MenuItem::new("Presenta dall'inizio", "F5", PLAY).sym(Sym::Slideshow).enabled(ok),
+                    MenuItem::new("Presenta da qui", "Maiusc F5", HERE).enabled(ok),
+                ],
+            ),
+        ]
+    }
+
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if self.read_failed && id != SHEET {
+            return;
+        }
+        self.fix();
+        match id {
+            NEW => {
+                if self.insert(Slide::default()) {
+                    self.begin(Field::Title, None);
+                }
+            }
+            DUP => {
+                let s = self.slides[self.cur].clone();
+                self.insert(s);
+            }
+            DEL => self.remove(cx.now_ms),
+            UP => self.shift(self.cur.saturating_sub(1)),
+            DOWN => self.shift(self.cur + 1),
+            FIRST => self.shift(0),
+            LAST => self.shift(usize::MAX),
+            PLAY => self.play(cx, 0),
+            HERE => self.play(cx, self.cur),
+            NORMAL => self.sorter = false,
+            SORTER => (self.sorter, self.edit, self.anchor) = (!self.sorter, None, None),
+            UNDO => self.undo_redo(true),
+            REDO => self.undo_redo(false),
+            COPY => {
+                self.copy(cx);
+            }
+            CUT => self.cut(cx),
+            PASTE => self.paste(cx),
+            ALL => {
+                if let Some(f) = self.edit {
+                    (self.anchor, self.caret) = (Some(0), self.text(f).len());
+                }
+            }
+            PDF => self.export(cx),
+            SHEET => cx.reqs.push(Req::Launch(AppKind::Scena)),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn testo_unicode_diapositive_vuote_e_separatori_tornano_uguali() {
+        let slides = vec![
+            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into() },
+            Slide::default(),
+            Slide { title: " fine ".into(), body: " Corpo  ".into() },
+        ];
+        let bytes = package(&slides).unwrap();
+        assert!(unpack(&bytes).unwrap() == slides);
+        assert!(unpack(&bytes[..100]).is_none());
+        // Come lo scrive Scena: si salva al suo posto.
+        let mut fs = Fs::new();
+        let f = fs.add(fs.docs, "Prova.pptx", Kind::Office(bytes), 0, 0);
+        assert!(Scena::new(&fs, Some(f)).own);
+    }
+
+    #[test]
+    fn elimina_annulla_e_sposta() {
+        let mut s = Scena::new(&Fs::new(), None);
+        s.remove(0);
+        assert_eq!(s.slides.len(), 1, "resta almeno una diapositiva");
+        s.edit = Some(Field::Title);
+        s.put("Uno", true);
+        s.insert(Slide::from("Due\npunto"));
+        s.insert(Slide::from("Tre"));
+        s.shift(0);
+        let titles = |s: &Scena| s.slides.iter().map(|x| x.title.clone()).collect::<Vec<_>>();
+        assert_eq!(titles(&s), ["Tre", "Uno", "Due"]);
+        s.remove(0);
+        assert_eq!(titles(&s), ["Uno", "Due"]);
+        s.undo_redo(true);
+        s.undo_redo(true);
+        assert_eq!(titles(&s), ["Uno", "Due", "Tre"]);
+        s.undo_redo(false);
+        assert_eq!(titles(&s), ["Tre", "Uno", "Due"]);
+        assert!(s.dirty);
+    }
+}

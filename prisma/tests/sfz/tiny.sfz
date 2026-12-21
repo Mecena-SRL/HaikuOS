@@ -1,0 +1,9 @@
+// SFZ minuscolo: strati di intensità e giro
+<control> default_path=./
+<global> ampeg_release=0.3 loop_mode=no_loop
+<group> lokey=c2 hikey=b3 pitch_keycenter=a3
+<region> sample=low.wav hivel=64 seq_length=2 seq_position=1
+<region> sample=low.wav hivel=64 seq_length=2 seq_position=2 tune=-10
+<region> sample=high.wav lovel=65 volume=-6 pan=-50
+<group> key=c4 pitch_keycenter=a4 loop_mode=loop_continuous loop_start=100 loop_end=1100
+<region> sample=high.wav ampeg_attack=0.02 ampeg_sustain=50

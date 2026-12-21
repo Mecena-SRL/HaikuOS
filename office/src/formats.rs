@@ -7,7 +7,7 @@ use crate::zip;
 
 /// Testo v1: UTF-8 valido, senza byte di controllo XML (sono ammessi solo TAB e LF).
 /// CR è rifiutato: XML lo normalizza a LF e il testo non farebbe il giro intero.
-fn check(text: &[u8]) -> Result<(), Error> {
+pub(crate) fn check(text: &[u8]) -> Result<(), Error> {
     core::str::from_utf8(text).map_err(|_| Error::InvalidChar)?;
     if text.iter().any(|&b| b < 0x20 && b != b'\t' && b != b'\n') {
         return Err(Error::InvalidChar);

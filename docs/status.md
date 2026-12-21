@@ -1,5 +1,7 @@
 # Stato del progetto
 
+> Analisi aggiornata delle carenze rispetto a macOS, Windows e Ubuntu: [gap-analysis.md](gap-analysis.md) (2 dicembre 2026).
+
 > Fotografia di `main` (PR #262). Tutto ciò che non è stato provato su hardware è **da verificare**. Dettagli nei documenti linkati: questa pagina non li ripete.
 
 ## Funziona (verificato in simulatore o test host)
@@ -19,7 +21,7 @@
 - **Scacchi (`games/chess`):** regole complete con perft verificato, motore a 8 livelli, SAN/PGN/FEN, orologio, interfaccia vettoriale. Test sull'host; aperto dalla scrivania x86 e provato in QEMU (vedi [chess.md](chess.md)).
 
 - **File system Kintsugi:** copy-on-write con albero di Merkle (BLAKE3), snapshot, cloni, reflink, deduplica, compressione, cifratura, mirror e RAID Reed-Solomon (parità 1-3) auto-riparanti su dischi di taglie diverse, tiering SSD/HDD, TRIM, rimozione e ridimensionamento dei dischi a caldo, Argon2id, lavoro parallelo, invio incrementale; test di crash e a modello sull'host, avvio nel kernel x86-64 in QEMU (vedi [kintsugi.md](kintsugi.md)).
-- **App Dischi (`apps/disks`):** partizioni GPT, formattazione (Kintsugi, Kintsugi cifrato, FAT32), ridimensionamento a caldo di Kintsugi, primo soccorso, operazioni in coda con anteprima; GPT verificata con sgdisk e parted, FAT32 con fsck.fat; schermate da 480×272 a 1920×1080; nel kernel con F7 sui dischi veri, pool di sistema protetto e allargabile a più dischi a caldo, disco di avvio in sola lettura (vedi [disks-app.md](disks-app.md)).
+- **App Dischi (`apps/disks`):** partizioni GPT, formattazione (Kintsugi, Kintsugi cifrato, FAT32), ridimensionamento a caldo di Kintsugi, primo soccorso, operazioni in coda con anteprima; GPT verificata con sgdisk e parted, FAT32 con fsck.fat; schermate da 480×272 a 1920×1080; nel kernel con F7 sui dischi veri, pool di sistema protetto (vedi [disks-app.md](disks-app.md)).
 - **Motore web, logica:** URL WHATWG, HTTP/1.1 con HTTPS verificato, HTML5 completo, CSS (selettori, cascata). Nessun layout visibile ancora; JavaScript fuori scope (vedi [browser-roadmap.md](browser-roadmap.md)).
 
 ## Solo mockup o piano
@@ -28,6 +30,7 @@
 - Compatibilità hardware per classe: piano, senza driver nuovi ([hardware-compatibility.md](hardware-compatibility.md)).
 - Desktop options e bibbia grafica: decisioni, non implementazione ([desktop-options.md](desktop-options.md), [graphic-bible.md](graphic-bible.md)).
 - Ricompilatore C→Rust: design e prototipo ([recompiler.md](recompiler.md)).
+- Layer di compatibilità (.deb/.rpm, ELF Linux, PE, Mach-O): proposta e fase 1 `.deb` ([compat-layer.md](compat-layer.md)).
 - Office, file system e risorse: piani e prototipi ([office-suite.md](office-suite.md), [filesystem-roadmap.md](filesystem-roadmap.md), [resource-microkernels.md](resource-microkernels.md)).
 - Kart: non presente nel repo.
 
@@ -40,7 +43,7 @@
 
 ## Prossimi tre passi
 
-1. **x86-64 in modalità lunga:** il kernel è ancora a 32 bit ([x86-boot.md](x86-boot.md)).
+1. **Tastiera e mouse USB:** sui PC con solo USB (MacBook, molti desktop in UEFI) oggi manca l'input; il kernel è x86-64 da tempo.
 2. **Salvataggio su disco:** collegare la configurazione e lo store al file system reale.
 3. **Desktop collegato:** file manager, terminale e impostazioni fatti; restano browser, editor e lettore sul file system della scrivania e il salvataggio dei file.
 

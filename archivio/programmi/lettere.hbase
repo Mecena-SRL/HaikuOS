@@ -1,0 +1,19 @@
+# haiku-base 1
+table Documenti
+field Titolo	text
+field Tipo	choice Lettera|Relazione|Verbale|Preventivo
+field Destinatario	link Destinatari
+field Data	date
+field Stato	choice Bozza|Da firmare|Inviato
+field Testo	long
+view Per stato	group: Stato: Bozza, Da firmare, Inviato\nas: board
+row 1	Preventivo Alba	Preventivo	1	2026-12-20	Bozza	# Preventivo Alba\n\nGentile Rossi Srl, di seguito la proposta per il rilascio di gennaio.
+table Destinatari
+field Nome	text
+field Indirizzo	text
+field Email	text
+row 1	Rossi Srl	Via Roma 1, Milano	
+module Testo ricco	Documenti.Testo, stili e intestazioni
+module Stampa	carta intestata, A4
+module Firma	Da firmare → Inviato
+screen Scrivi	editor Documenti.Testo\tside Destinatario, Data, Stato

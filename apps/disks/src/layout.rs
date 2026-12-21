@@ -2,7 +2,7 @@
 //! elenca le zone attive con la loro azione; `draw` usa gli stessi rettangoli.
 use crate::prelude::*;
 
-use crate::app::{Action, App, Dialog, Field, Tool};
+use crate::app::{Action, App, Dialog, Field, Mode, Tool};
 use haiku_gui::layout::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,37 +63,17 @@ pub fn toolbar(s: Screen) -> Rect {
     Rect::new(0, 0, s.w, metrics(s).tool_h)
 }
 
-/// Etichette brevi nella barra: schermo compatto, o quelle lunghe non ci stanno.
-pub fn short_labels(s: Screen) -> bool {
-    let m = metrics(s);
-    m.compact || tool_span(s, false) > s.w
-}
-
-/// Larghezza occupata dalla barra con etichette lunghe o brevi.
-fn tool_span(s: Screen, short: bool) -> i32 {
-    let m = metrics(s);
-    let gap = (m.pad / 2).max(3);
-    let start = if m.compact { gap } else { m.side_w + m.pad };
-    start + Tool::ALL.iter().map(|t| tool_w(&m, t, short) + gap).sum::<i32>() + gap
-}
-
-fn tool_w(m: &Metrics, t: &Tool, short: bool) -> i32 {
-    let chars = t.label(short).chars().count() as i32 + if *t == Tool::Apply { 4 } else { 0 };
-    chars * m.font * 11 / 20 + 2 * m.pad
-}
-
 /// Pulsanti della barra: azioni a sinistra, Annulla e Applica a destra.
 pub fn tools(s: Screen) -> Vec<(Rect, Tool)> {
     let m = metrics(s);
-    let short = short_labels(s);
     let h = m.tool_h - 2 * (m.pad / 2).max(3);
     let y = (m.tool_h - h) / 2;
     let gap = (m.pad / 2).max(3);
     let (left, right): (Vec<Tool>, Vec<Tool>) = Tool::ALL.iter().partition(|t| !matches!(t, Tool::Undo | Tool::Apply));
-    // Se nemmeno le etichette brevi ci stanno, i pulsanti si stringono in proporzione.
-    let span = tool_span(s, short);
-    let width = |t: &Tool| if span > s.w { tool_w(&m, t, short) * s.w / span } else { tool_w(&m, t, short) };
-    let gap = if span > s.w { (gap * s.w / span).max(1) } else { gap };
+    let width = |t: &Tool| {
+        let chars = t.label(m.compact).chars().count() as i32 + if *t == Tool::Apply { 4 } else { 0 };
+        chars * m.font * 11 / 20 + 2 * m.pad
+    };
     let mut out = Vec::new();
     let mut x = if m.compact { gap } else { m.side_w + m.pad };
     for t in left {
@@ -206,7 +186,9 @@ pub fn dialog_rows(app: &App, s: Screen) -> i32 {
     match &app.dialog {
         Dialog::New { .. } | Dialog::Format { .. } => 5,
         Dialog::Resize { .. } => 2,
-        Dialog::ConfirmInit | Dialog::ConfirmAdd(..) | Dialog::ConfirmRemove(_) => 2,
+        Dialog::Vol { .. } => 5,
+        Dialog::Unlock { .. } => 2,
+        Dialog::ConfirmInit => 2,
         Dialog::ConfirmApply => text_rows(app.cur().map(|d| d.ops.len()).unwrap_or(0) + 2),
         Dialog::Report(l) => text_rows(l.len()),
         Dialog::None => 0,
@@ -271,22 +253,31 @@ fn inside(r: Rect, x: i32, y: i32) -> bool {
 /// Zone attive nello stato attuale, in ordine di disegno: vince l'ultima che contiene il punto.
 pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
     let mut v: Vec<(Rect, Action)> = Vec::new();
+    if app.dialog == Dialog::None && app.mode == Mode::Pool {
+        for (r, t) in pool_tools(s) {
+            v.push((r, Action::Tool(t)));
+        }
+        for (i, r) in pool_rows(s, app.pool.vols.len()).into_iter().enumerate() {
+            v.push((r, Action::SelectVol(i)));
+        }
+        return v;
+    }
     if app.dialog == Dialog::None {
         for (r, t) in tools(s) {
             v.push((r, Action::Tool(t)));
         }
         if metrics(s).compact {
             let (l, _, r) = strip(s);
-            let n = app.views().max(1);
-            let cur = app.view_index();
-            v.push((l, Action::SelectDisk((cur + n - 1) % n)));
-            v.push((r, Action::SelectDisk((cur + 1) % n)));
+            let n = app.disks.len().max(1);
+            v.push((l, Action::SelectDisk((app.disk + n - 1) % n)));
+            v.push((r, Action::SelectDisk((app.disk + 1) % n)));
         } else {
-            for (i, r) in disk_rows(s, app.views()).into_iter().enumerate() {
+            for (i, r) in disk_rows(s, app.disks.len()).into_iter().enumerate() {
                 v.push((r, Action::SelectDisk(i)));
             }
         }
-        for (i, r) in table_rows(s, app.row_count()).into_iter().enumerate() {
+        let rows = app.rows();
+        for (i, r) in table_rows(s, rows.len()).into_iter().enumerate() {
             v.push((r, Action::SelectRow(i)));
         }
         // La mappa: clic su un segmento = selezione della riga.
@@ -310,6 +301,11 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
                 v.push((dl.pass, Action::Focus(Field::Pass)));
             }
         }
+        Dialog::Vol { .. } => {
+            v.push((dl.kind, Action::NextProtection));
+            v.push((Rect::new(dl.kind.x, dl.size_bar.y, dl.kind.w, dl.kind.h), Action::Focus(Field::Name)));
+            v.push((dl.format, Action::Focus(Field::Pass)));
+        }
         Dialog::Resize { .. } => {
             v.push((dl.minus, Action::Size(-1)));
             v.push((dl.plus, Action::Size(1)));
@@ -322,6 +318,60 @@ pub fn regions(app: &App, s: Screen) -> Vec<(Rect, Action)> {
     }
     v.push((dl.ok, Action::Ok));
     v
+}
+
+/// Pulsanti della barra nella vista Pool: torna ai dischi, nuovo volume.
+pub fn pool_tools(s: Screen) -> Vec<(Rect, Tool)> {
+    let m = metrics(s);
+    let h = m.tool_h - 2 * (m.pad / 2).max(3);
+    let y = (m.tool_h - h) / 2;
+    let gap = (m.pad / 2).max(3);
+    let mut x = if m.compact { gap } else { m.side_w + m.pad };
+    let mut out = Vec::new();
+    for (t, label) in [(Tool::Pool, "Dischi"), (Tool::New, if m.compact { "+" } else { "+ Volume" })] {
+        let w = label.chars().count() as i32 * m.font * 11 / 20 + 2 * m.pad;
+        out.push((Rect::new(x, y, w, h), t));
+        x += w + gap;
+    }
+    out
+}
+
+/// Intestazione del pool: nome, salute, capacità.
+pub fn pool_head(s: Screen) -> Rect {
+    let a = main_area(s);
+    let m = metrics(s);
+    Rect::new(a.x + m.pad, a.y, a.w - 2 * m.pad, if m.compact { m.font * 2 + m.pad } else { m.head_h })
+}
+
+/// Zona dei volumi (titoli delle colonne e righe).
+pub fn pool_table(s: Screen) -> Rect {
+    let a = main_area(s);
+    let h = pool_head(s);
+    let m = metrics(s);
+    let top = h.y + h.h + m.pad / 2;
+    let bottom = if m.compact { a.y + a.h } else { a.y + a.h - m.detail_h };
+    Rect::new(a.x + m.pad, top, a.w - 2 * m.pad, (bottom - top).max(0))
+}
+
+pub fn pool_rows(s: Screen, n: usize) -> Vec<Rect> {
+    let t = pool_table(s);
+    let m = metrics(s);
+    let max = ((t.h - m.cols_h) / m.row_h).max(0) as usize;
+    (0..n.min(max)).map(|i| Rect::new(t.x, t.y + m.cols_h + i as i32 * m.row_h, t.w, m.row_h)).collect()
+}
+
+/// Colonne dei volumi: (titolo, x, larghezza) relative alla tabella.
+pub fn pool_columns(s: Screen) -> Vec<(&'static str, i32, i32)> {
+    let t = pool_table(s);
+    let w = t.w;
+    vec![("Volume", 0, w * 34 / 100), ("Protezione", w * 34 / 100, w * 26 / 100), ("Utile", w * 60 / 100, w * 20 / 100), ("Usato", w * 80 / 100, w * 20 / 100)]
+}
+
+/// Dettagli del volume scelto.
+pub fn pool_details(s: Screen) -> Rect {
+    let a = main_area(s);
+    let m = metrics(s);
+    Rect::new(a.x, a.y + a.h - m.detail_h, a.w, m.detail_h)
 }
 
 /// Azione per un clic in (x, y).
@@ -338,20 +388,6 @@ pub fn hit(app: &App, s: Screen, x: i32, y: i32) -> Option<Action> {
 
 /// Segmenti della mappa (uno per riga), larghi in proporzione con un minimo visibile.
 pub fn map_segments(app: &App, s: Screen) -> Vec<Rect> {
-    if app.pool_view {
-        // Un segmento per disco del pool, largo in proporzione alla sua taglia.
-        let Some(p) = &app.pool else { return Vec::new() };
-        let mp = map(s);
-        let total: u64 = p.devices.iter().filter(|d| !d.removed).map(|d| d.total).sum::<u64>().max(1);
-        let mut x = mp.x + 1;
-        let mut out = Vec::new();
-        for d in &p.devices {
-            let w = if d.removed { 0 } else { ((mp.w - 2) as u64 * d.total / total) as i32 };
-            out.push(Rect::new(x, mp.y + 1, w, mp.h - 2));
-            x += w;
-        }
-        return out;
-    }
     let Some(d) = app.cur() else { return Vec::new() };
     let pv = d.preview();
     let rows = crate::app::rows(&pv);

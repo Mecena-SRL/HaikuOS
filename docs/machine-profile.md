@@ -105,21 +105,31 @@ Motivo: rischio di danneggiare l'hardware, perdere la garanzia o violare licenze
 - Ogni variante si misura 3 volte (si tiene la migliore); oltre 8 volte la base è scartata. Budget di calibrazione: 250 ms di CPU per manopola.
 - Gettoni di esplorazione: il 2% di un secondo, rinnovati ogni 600 quadri. Il profilo si salva su disco (LBA 8064, dopo i salvataggi) dopo la calibrazione e quando l'adattamento cambia scelta.
 
-**Verifica in QEMU:** `x86/scripts/test-profile.sh` fa tre avvii: disco nuovo → calibra e salva; stesso hardware → carica e salta la calibrazione; RAM diversa → ricalibra. `test-qemu.sh` controlla anche le righe `[profilo]`. Esempio (QEMU, TCG):
+**v2 (vocabolario delle istruzioni, vedi [hardware-vocabulary.md](hardware-vocabulary.md)):**
+
+- Modulo `isa` nel crate (32 test in totale): estensioni x86-64, livelli v1..v4, firma della CPU, estensioni e core ARM64.
+- Il kernel x86-64 abilita SSE e, se possibile, AVX. Le manopole hanno 5 varianti: in più SSE2 e AVX (copia con scritture non temporali). Una variante non eseguibile è segnata non disponibile e non si misura (`Tuner::unavailable`).
+- **Autotest:** prima di misurare, ogni variante copia e riempie tratti di lunghezza 0..=40 e 1003 con 8 allineamenti diversi; se sbaglia o scrive fuori dal tratto, si scarta.
+- La calibrazione di `blit` misura una striscia di 64 righe: così tutte le varianti entrano nel budget anche sotto emulazione.
+- Lo stato vettoriale non si salva tra un task e l'altro: oggi c'è un solo flusso di esecuzione. Con il multitasking servirà XSAVE per task.
+- Il kernel ARM64 legge MIDR, ID_AA64ISAR0 e ID_AA64PFR0 e stampa core ed estensioni.
+
+**Verifica in QEMU:** `x86/scripts/test-profile.sh` fa quattro avvii: disco nuovo → autotest, calibra e salva; stesso hardware → carica e salta la calibrazione; RAM diversa → ricalibra; CPU moderna (`-cpu max`) → livello v3, AVX abilitato, 5 varianti. `arm64/scripts/test-qemu.sh` controlla la riga del core ARM64. `test-qemu.sh` controlla anche le righe `[profilo]`. Esempio (QEMU, TCG):
 
 ```text
 [profilo] cpu AuthenticAMD, 1 core logici, simd sse2, L1d 0 KB L2 0 KB L3 0 KB, RAM 127 MB
 [profilo] gpu QEMU/Bochs 1234:1111, BAR 64 MB, PCI (non PCIe) (BAR = finestra per la CPU, non VRAM reale)
-[profilo] calibrazione blit: 2 varianti provate, scelta 0 (copy), scartate 0
-[profilo] calibrazione fill: 3 varianti provate, scelta 2 (rep stosq), scartate 0
+[profilo] isa x86-64-v1 (famiglia 15 modello 107 rev 1): sse2 sse3 cx16 lahf
+[ok] SSE abilitato, AVX assente o non abilitabile
+[profilo] autotest blit: 4 su 4 varianti corrette
+[profilo] calibrazione blit: 4 varianti provate, scelta 3 (sse2 nt), scartate 0
+[profilo] calibrazione fill: 4 varianti provate, scelta 3 (sse2), scartate 0
 ```
 
 Limiti noti della v1:
 
 - La CPU di QEMU non espone le cache: risultano 0 KB. Su hardware reale **da verificare**.
-- Sotto emulazione la copia dello schermo è lenta: il budget ferma `blit` dopo 2 varianti. È il comportamento voluto (§3, regola 3).
 - Un solo core (niente SMP): su CPU ibride si conosce solo il tipo del core di avvio. L'intento è calcolato ma non ancora usato da uno scheduler multicore.
-- Nessuna variante SIMD (SSE/AVX): il kernel non abilita ancora lo stato SSE.
 - ARM64 e GBA: solo il crate puro (`Hw::gba()`); nessuna integrazione nel kernel.
 
 ## 8. Da verificare
