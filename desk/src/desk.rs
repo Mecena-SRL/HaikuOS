@@ -182,10 +182,51 @@ pub fn weekday(y: u32, m: u32, d: u32) -> usize {
 /// programma fuori dal kernel ha una sola finestra.
 /// Altezza della striscia dell'intestazione ritirata.
 const SLIM: i32 = 26;
-/// Lato della presa per ridimensionare, nell'angolo in basso a destra del foglio.
 /// Comandi della finestra nell'isola dell'app (chiudi, riduci, esci da tutto schermo): voci della barra.
 const CTL: usize = 990;
+/// Lato della presa per ridimensionare, nell'angolo in basso a destra del foglio.
 const GRIP: i32 = 16;
+/// I tre cerchi della finestra: colore, al passaggio, premuto, segno. Sempre gli stessi, di giorno
+/// e di sera (Ivan 21/12/2026); niente verde (semaforo del Mac, daltonici).
+const CTL_COL: [[u32; 4]; 3] = [[0xE8482B, 0xCF3A20, 0xB32F18, 0xFFFFFF], [0xFFC61A, 0xF7B400, 0xDE9A00, 0x0D1B2E], [0x2E6CF6, 0x1F58DE, 0x1947BB, 0xFFFFFF]];
+
+/// Colore del cerchio `k` e del suo segno: pieno se `vivo` (foglio davanti o puntatore sopra), più
+/// profondo col passaggio `t` 0..=255, scuro se premuto (`giu`); grigio sui fogli dietro.
+fn ctl_col(th: &Theme, k: usize, vivo: bool, t: i32, giu: bool) -> (Color, Color) {
+    let [a, h, g, s] = CTL_COL[k];
+    match (vivo, giu) {
+        (false, _) => (mix(th.toolbar, th.text, if th.dark { 62 } else { 46 }), if th.dark { mix(th.toolbar, th.text, 150) } else { th.toolbar }),
+        (_, true) => (rgb(g), rgb(s)),
+        _ => (mix(rgb(a), rgb(h), t as u32), rgb(s)),
+    }
+}
+
+/// Segno del cerchio `k` (largo `d`, al centro `cx`, `cy`): × che si apre, riga che scende verso la
+/// riga delle app, due angoli che si allargano (`dentro`: si stringono, per uscire da tutto
+/// schermo). Misure in 1/100 del cerchio diviso in 16, dal centro; `t` 0..=255 è il passaggio.
+fn ctl_sign(p: &mut Painter, k: usize, cx: i32, cy: i32, d: i32, t: i32, dentro: bool, c: Color) {
+    let m = |v: i32| v * d / 100;
+    let mut l = |x0: i32, y0: i32, x1: i32, y1: i32| p.seg(cx * 16 + m(x0), cy * 16 + m(y0), cx * 16 + m(x1), cy * 16 + m(y1), d * 13 / 10, c);
+    match k {
+        0 => {
+            let a = 260 + 42 * t / 255;
+            l(-a, -a, a, a);
+            l(a, -a, -a, a);
+        }
+        1 => {
+            let (y, w) = (330 * t / 255, 280 + 30 * t / 255);
+            l(-w, y, w, y);
+        }
+        _ => {
+            let (v, g) = if dentro { (-170 + 50 * t / 255, -230) } else { (-320 - 110 * t / 255, 270) };
+            for s in [1, -1] {
+                let (a, b) = (s * v, s * (v + g));
+                l(a, b, a, a);
+                l(a, a, b, a);
+            }
+        }
+    }
+}
 
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
@@ -248,6 +289,9 @@ pub struct Desk {
     pub overlay: Overlay,
     overlay_t0: u32,
     pub now: u32,
+    /// Comando della finestra sotto il puntatore e quello appena lasciato: (foglio, 1..=3, inizio),
+    /// per il movimento dei tre cerchi (150 ms).
+    ctl: [(u32, usize, u32); 2],
     pub time: Time,
     pub mx: i32,
     pub my: i32,
@@ -475,6 +519,7 @@ impl Desk {
             overlay: Overlay::None,
             overlay_t0: 0,
             now: 0,
+            ctl: [(0, 0, 0); 2],
             time,
             mx: w / 2,
             my: h / 2,
@@ -1917,6 +1962,16 @@ impl Desk {
         if self.overlay == Overlay::QuickLook && self.ql.map_or(false, |f| matches!(self.fs.get(f).map(|n| &n.kind), Some(Kind::Video { .. }))) {
             busy = true;
         }
+        // I tre cerchi si muovono per 150 ms al passaggio: solo il foglio (o la barra) che li ha.
+        for (id, k, t0) in self.ctl {
+            if k > 0 && now.wrapping_sub(t0) <= 170 {
+                match self.index(id) {
+                    Some(i) if self.full_isola() == Some(i) => hit.push(Rect::new(0, 0, self.w, self.bar_cover())),
+                    Some(i) => hit.push(self.wins[i].frame),
+                    None => {}
+                }
+            }
+        }
         if busy || any {
             self.scene_ok = false;
         }
@@ -2353,7 +2408,27 @@ impl Desk {
                 }
             }
         }
+        // Comando della finestra sotto il puntatore: il suo cerchio si muove (e quello lasciato torna).
+        let on = self.ctl_at(x, y);
+        if on != (self.ctl[0].0, self.ctl[0].1) {
+            self.ctl = [(on.0, on.1, self.now), (self.ctl[0].0, self.ctl[0].1, self.now)];
+        }
         self.cursor = self.cursor_at(x, y);
+    }
+
+    /// Comando della finestra in (x, y): (foglio, 1..=3), anche nell'isola a tutto schermo.
+    fn ctl_at(&mut self, x: i32, y: i32) -> (u32, usize) {
+        if !self.seal() || self.overlay != Overlay::None {
+            return (0, 0);
+        }
+        if let Some(i) = self.full_isola().filter(|_| self.bar_visible() && y < self.bar_cover()) {
+            let id = self.wins[i].id;
+            return self.bar_hit(x).filter(|k| (CTL..CTL + 3).contains(k)).map_or((0, 0), |k| (id, k - CTL + 1));
+        }
+        self.win_at(x, y).and_then(|i| {
+            let l = self.lights(&self.wins[i].frame);
+            (0..3).find(|&k| l[k].contains(x, y)).map(|k| (self.wins[i].id, k + 1))
+        }).unwrap_or((0, 0))
     }
 
     fn cursor_at(&mut self, x: i32, y: i32) -> Cursor {
@@ -2428,6 +2503,21 @@ impl Desk {
         if self.seal() && !self.pollice() { (self.lights(f)[2].r() + 4).max(f.x) } else { f.x }
     }
 
+    /// Passaggio del puntatore sul comando `k` del foglio `id`: 0..=255 in 150 ms, e indietro.
+    fn ctl_t(&self, id: u32, k: usize) -> i32 {
+        let e = |t: u32| (self.now.wrapping_sub(t).min(150) * 255 / 150) as i32;
+        match self.ctl {
+            [(a, ka, t0), _] if (a, ka) == (id, k + 1) => e(t0),
+            [_, (b, kb, t1)] if (b, kb) == (id, k + 1) => 255 - e(t1),
+            _ => 0,
+        }
+    }
+
+    /// Raggio degli angoli del foglio: coi tre cerchi è concentrico al primo (20 di base).
+    pub(crate) fn win_rad(&self) -> i32 {
+        if self.seal() && !self.pollice() { (self.th.radius + 6).min(self.th.head_h / 2) } else { self.th.radius }
+    }
+
     fn seal(&self) -> bool {
         self.cfg.buttons == ButtonStyle::Seal || self.pollice()
     }
@@ -2477,11 +2567,12 @@ impl Desk {
             return [Rect::new(-9999, -9999, 0, 0); 3];
         }
         if self.seal() {
-            // A sinistra, in una capsula: sigillo corallo, – e □ (Ivan 20/12/2026, «come sul Mac ma
-            // nostri»); prese alte quanto l'intestazione. Si ingrandisce anche col doppio clic sul titolo.
+            // A sinistra tre cerchi pieni (Ivan 21/12/2026, «Corallo, ambra, luce»): larghi metà
+            // dell'intestazione, il primo concentrico all'angolo del foglio; prese alte quanto
+            // l'intestazione. Si ingrandisce anche col doppio clic sul titolo.
             let h = self.th.head_h;
-            let w = h * 8 / 10;
-            let x = f.x + 8;
+            let w = h * 5 / 8;
+            let x = f.x + h / 2 - w / 2;
             return [Rect::new(x, f.y, w, h), Rect::new(x + w, f.y, w, h), Rect::new(x + 2 * w, f.y, w, h)];
         }
         let cy = f.y + self.th.title_h / 2;
@@ -3703,9 +3794,11 @@ impl Desk {
         let mut v = Vec::new();
         let mut x = 8;
         if self.full_isola().is_some() {
+            // Gli stessi tre cerchi della finestra, con lo stesso passo.
+            let w = (self.th.head_h / 2).min(bh - 6) * 5 / 4;
             for k in 0..3 {
-                v.push((Rect::new(x, 2, bh - 6, bh - 4), CTL + k));
-                x += bh - 6;
+                v.push((Rect::new(x, 2, w, bh - 4), CTL + k));
+                x += w;
             }
             x += 4;
         }
@@ -5190,8 +5283,8 @@ impl Desk {
             self.paint_windows(p, self.space);
         }
         if let Some(s) = self.snap_preview {
-            p.frost(s, self.th.radius, rgba(0xFFFFFF, 60));
-            p.stroke(s, self.th.radius, 1, rgba(0xFFFFFF, 160));
+            p.frost(s, self.win_rad(), rgba(0xFFFFFF, 60));
+            p.stroke(s, self.win_rad(), 1, rgba(0xFFFFFF, 160));
         }
         self.paint_join(p);
         if self.overlay == Overlay::Mission {
@@ -5340,7 +5433,7 @@ impl Desk {
             return p.restore(old);
         }
         // q013: angoli arrotondati solo se fluttuante.
-        let rad = if full { 0 } else { th.radius };
+        let rad = if full { 0 } else { self.win_rad() };
         let old_clip = p.clip_dev();
         if !full {
             let (blur, dy, a) = match self.cfg.shadow {
@@ -5518,28 +5611,16 @@ impl Desk {
     /// Sigillo, ☰ e angolo piegato dell'intestazione (Carta e luce). Il sigillo è pieno d'inchiostro
     /// sul foglio attivo e solo un contorno sugli altri; la × compare al passaggio.
     fn paint_seal(&mut self, p: &mut Painter, i: usize, focus: bool) {
-        let (th, f) = (self.head_theme(i), self.wins[i].frame);
-        let hh = th.head_h;
+        let (th, f, id) = (self.head_theme(i), self.wins[i].frame, self.wins[i].id);
         let l = self.lights(&f);
         let hover = |r: Rect, s: &Desk| r.contains(s.mx, s.my);
         let live = p.s >= 200;
-        // Capsula leggera che tiene insieme i tre comandi della finestra.
-        let cap = Rect::new(l[0].x, f.y + hh * 18 / 100, l[2].r() - l[0].x, hh - hh * 36 / 100);
-        p.rrect(cap, cap.h / 2, mix(th.toolbar, th.text, 9));
-        let (sx, sy, r) = (l[0].cx(), f.y + hh / 2, hh * 26 / 100);
-        // Sigillo corallo con la × bianca, sempre visibile: più vivo al passaggio, spento sui fogli dietro.
-        let hot = live && hover(l[0], self);
-        let c = if focus || hot { th.red } else { mix(th.toolbar, th.red, 60) };
-        p.circle(sx, sy, r, c);
-        let xr = r * 9 / 10;
-        draw_sym(p, &mut self.icons, Sym::Close, Rect::new(sx - xr / 2, sy - xr / 2, xr, xr), rgb(0xFFFFFF));
-        let k = hh * 32 / 100;
-        for (b, s) in [(l[1], Sym::Minus), (l[2], Sym::Fullscreen)] {
-            let o = b.centered(r * 2 + 2, r * 2 + 2);
-            if live && hover(b, self) {
-                p.circle(o.cx(), o.cy(), r + 1, th.hover);
-            }
-            draw_sym(p, &mut self.icons, s, o.centered(k, k), if focus { th.text } else { th.text3 });
+        for k in 0..3 {
+            let t = if live { self.ctl_t(id, k) } else { 0 };
+            let (c, s) = ctl_col(&th, k, focus || t > 0 || live && hover(l[k], self), t, k == 0 && matches!(self.drag, Drag::Seal { id: w, .. } if w == id));
+            let (cx, cy, d) = (l[k].cx(), f.y + th.head_h / 2, th.head_h / 2);
+            p.circle(cx, cy, d / 2, c);
+            ctl_sign(p, k, cx, cy, d, t, false, s);
         }
         if !self.wins[i].full {
             // Presa: tre file di puntini nell'angolo in basso a destra.
@@ -5648,6 +5729,16 @@ impl Desk {
         isola(p, all.inset_xy(-2, 0));
         let menus = self.app_menus();
         for &(r, k) in &items {
+            if let Some(i) = full.filter(|_| k >= CTL) {
+                // Comandi del foglio a tutto schermo: i tre cerchi, il primo concentrico all'isola;
+                // l'ultimo con gli angoli verso dentro, esce da tutto schermo (Ivan 21/12/2026).
+                let (k, d) = (k - CTL, (th.head_h / 2).min(bh - 6));
+                let t = self.ctl_t(self.wins[i].id, k);
+                let (c, s) = ctl_col(&th, k, true, t, false);
+                p.circle(r.x + r.h / 2 - 2, r.cy(), d / 2, c);
+                ctl_sign(p, k, r.x + r.h / 2 - 2, r.cy(), d, t, k == 2, s);
+                continue;
+            }
             let on = self.overlay == Overlay::Menu(k);
             if on {
                 p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.text);
@@ -5655,22 +5746,6 @@ impl Desk {
                 p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.hover);
             }
             let ty = (bh - th.fs * 5 / 4) / 2;
-            if k >= CTL {
-                // Comandi del foglio a tutto schermo: sigillo corallo, –, esci da tutto schermo.
-                let rad = bh * 30 / 100;
-                if k == CTL {
-                    p.circle(r.cx(), r.cy(), rad, th.red);
-                    let xr = rad * 9 / 10;
-                    draw_sym(p, &mut self.icons, Sym::Close, r.centered(xr, xr), rgb(0xFFFFFF));
-                } else {
-                    if hot(&r, self) {
-                        p.circle(r.cx(), r.cy(), rad + 1, th.hover);
-                    }
-                    let g = bh * 32 / 100;
-                    draw_sym(p, &mut self.icons, if k == CTL + 1 { Sym::Minus } else { Sym::Fullscreen }, r.centered(g, g), fg);
-                }
-                continue;
-            }
             if k > 1 {
                 p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), if on { th.window } else { fg });
                 continue;
@@ -7823,7 +7898,7 @@ impl Desk {
                 p.fill(full, rgba(0, 40));
                 if let Some(i) = self.win_at(self.mx, self.my) {
                     let f = self.wins[i].frame;
-                    p.rrect(f, th.radius, rgba(0x4C9AFF, 90));
+                    p.rrect(f, self.win_rad(), rgba(0x4C9AFF, 90));
                 }
             }
             CapMode::Area | CapMode::RecArea => {

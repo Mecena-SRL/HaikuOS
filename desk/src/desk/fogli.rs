@@ -588,7 +588,7 @@ impl Desk {
     pub(super) fn paint_join(&self, p: &mut Painter) {
         let Some(r) = self.fogli.join.and_then(|t| self.index(t)).map(|k| self.wins[k].frame) else { return };
         let th = self.th;
-        p.rrect(Rect::new(r.x, r.y, r.w, th.head_h), th.radius, fade(th.accent, 60));
-        p.stroke(r.inset(-2), th.radius + 2, 2, th.accent);
+        p.rrect(Rect::new(r.x, r.y, r.w, th.head_h), self.win_rad(), fade(th.accent, 60));
+        p.stroke(r.inset(-2), self.win_rad() + 2, 2, th.accent);
     }
 }

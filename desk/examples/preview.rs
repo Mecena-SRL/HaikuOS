@@ -173,6 +173,25 @@ fn main() {
         d.settle();
         snap(&mut d, &dir, "stato");
     }
+    if want("cerchi") {
+        // I tre cerchi della finestra: a riposo, poi col puntatore su ognuno (cerchi_1..3).
+        let mut d = new(12);
+        let b = d.open(AppKind::Files, None);
+        let a = d.open(AppKind::Documents, None);
+        d.settle();
+        d.set_frame(b, haiku_desk::geom::Rect::new(60, 60, 520, 300));
+        d.set_frame(a, haiku_desk::geom::Rect::new(300, 200, 760, 480));
+        d.settle();
+        snap(&mut d, &dir, "cerchi_0");
+        let hh = d.th.head_h;
+        for k in 1..=3 {
+            // Il puntatore nella presa, sotto il cerchio, perché il segno si veda.
+            d.pointer(300 + hh / 2 + (k - 1) * hh * 5 / 8 + 6, 200 + hh - 6);
+            d.tick(d.now + 200);
+            d.invalidate();
+            snap(&mut d, &dir, &format!("cerchi_{k}"));
+        }
+    }
     if want("pieno") {
         // Foglio a tutto schermo: i comandi della finestra stanno nell'isola dell'app.
         let mut d = new(12);

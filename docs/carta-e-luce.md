@@ -436,3 +436,16 @@ intera, del colore dell'intestazione dell'app, coprendola; i comandi del foglio 
 nell'intestazione. Il titolo dice il documento in grassetto e, dopo un punto, l'app in grigio («Senza titolo ·
 Carta»); se l'app non ha un documento, solo il suo nome. Un clic sul titolo apre il foglietto (posto e
 sigilli), come il titolo delle finestre del Mac. Impostazioni › Fogli › «Icona dell'app» la rimette.
+
+**Corallo, ambra, luce** (Ivan 21/12/2026, dopo le prove «Pieno, mezzo, vuoto», quadrati e isola): i comandi
+del foglio sono tre cerchi pieni da 20 punti, a 5 punti l'uno dall'altro, senza capsula. Il primo ha il
+centro a 20 punti dall'angolo e l'angolo del foglio ha raggio 20: cerchio e curva sono concentrici, 10 punti
+di carta tutt'intorno (`Desk::win_rad`; il cursore «Raggio degli angoli» lo cambia). Colori fissi, di giorno e
+di sera (`CTL_COL`): corallo `#E8482B` con la × bianca chiude, ambra `#FFC61A` con una riga scura al centro
+riduce (giallo = gira ma non lo vedi), luce `#2E6CF6` con due angoli bianchi ingrandisce; niente verde.
+Al passaggio, in 150 ms avanti e indietro (`Desk::ctl`), il colore si fa più profondo e il segno si muove: la
+× si apre, la riga scende verso la riga delle app, gli angoli si allargano. Premuto più scuro; sui fogli
+dietro grigi col segno color carta. A tutto schermo gli stessi cerchi stanno nell'isola dell'app e gli angoli
+puntano verso dentro (escono da tutto schermo). I segni sono disegnati solo con numeri interi
+(`Painter::seg`), il kernel non ha la virgola mobile. Prove: `design/screens/identity/cerchi*.png`
+(anteprima `cerchi`).
