@@ -948,7 +948,7 @@ pub struct Decl {
 /// - `4` stato per la riga in fondo: n u8, testo.
 /// - `5` verbo della zona libera: id u16, stato u8, segno u8 (0 annulla, 1 ripeti, 2 cerca,
 ///   3 più, 4 indietro, 5 cestino, 6 stella, 7 avanti, 8 foglio, 9 orologio, 10 spunta,
-///   11 matita), n u8, tasto, n u8, parola.
+///   11 matita), n u8, tasto, n u8, parola. Con la parola vuota è un filo tra due gruppi di verbi.
 /// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
 /// - `7` avviso a tempo: secondi locali dal 2000 (u32), n u8, testo («Titolo: corpo»). Lo tiene
 ///   il sistema (`Req::Alarms`): avvisa anche ad app chiusa, senza permesso di fondo.

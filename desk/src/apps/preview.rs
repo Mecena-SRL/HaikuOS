@@ -91,7 +91,8 @@ impl App for Preview {
         if let Some(d) = &self.doc {
             return d.head();
         }
-        alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
+        // Ruotare e ingrandire sono due gruppi: un filo fra loro.
+        alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::sep(), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
     }
     fn status(&self) -> Option<&str> {
         Some(self.doc.as_ref().map_or(&self.stat, |d| &d.stat))
