@@ -39,3 +39,15 @@ pub fn riga_fitta(th: &Theme) -> i32 {
 /// (`Theme::radius`) e `MARGINE_MENU` di margine; righe `riga`; la voce sotto il puntatore è una
 /// capsula di luce piena con le parole bianche.
 pub const MARGINE_MENU: i32 = 6;
+
+/// Scala dei testi (una per tutto il sistema): `corpo` è tutto ciò che si legge come contenuto o nome
+/// (nome della finestra, testo della ricerca, nomi dei file, righe della barra laterale e dell'albero,
+/// voci dei menu); `nota` è ciò che accompagna (occhielli, stati, seconde righe, tasti). Titoli di pagina
+/// (`Theme::fs_title`) solo dentro il contenuto. Il nome è in grassetto, la parola dell'app e le note
+/// in inchiostro 2 o 3.
+pub fn corpo(th: &Theme) -> i32 {
+    th.fs
+}
+pub fn nota(th: &Theme) -> i32 {
+    th.fs_small
+}

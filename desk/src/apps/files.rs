@@ -1051,7 +1051,7 @@ impl Files {
                 self.tree_r.push((tr, d));
             }
             self.draw_icon(cx, p, d, Rect::new(x + 15, ir.y + 3, k, k));
-            p.text_fit(x + k + 20, ir.y + (row - th.fs_small * 5 / 4) / 2, th.fs_small, &Self::dir_name(cx.fs, d), fg, ir.r() - x - k - 28, Weight::Regular);
+            p.text_fit(x + k + 20, ir.y + (row - th.fs * 5 / 4) / 2, th.fs, &Self::dir_name(cx.fs, d), fg, ir.r() - x - k - 28, Weight::Regular);
             self.side.push((ir, d));
             y += row;
             if open {
@@ -1066,19 +1066,19 @@ impl Files {
         let dir = self.tab().panes[pi].dir;
         p.rrect(lr, 6, if active { th.sel_soft } else { fade(th.sel_soft, 90) });
         let fg = if active { th.text } else { th.text2 };
-        let ty = lr.y + (lr.h - th.fs_small * 5 / 4) / 2;
+        let ty = lr.y + (lr.h - th.fs * 5 / 4) / 2;
         let mut chain = if dir < VIRT && cx.fs.exists(dir) { cx.fs.chain(dir) } else { Vec::new() };
         if let Some(k) = chain.iter().position(|&c| c == cx.fs.home) {
             chain.drain(..k);
         }
         if chain.is_empty() {
             let t = if self.searching && !self.search.text.is_empty() { format!("Ricerca: {}", self.search.text) } else { Self::dir_name(cx.fs, dir) };
-            p.text_fit(lr.x + 10, ty, th.fs_small, &t, fg, lr.w - 20, Weight::Medium);
+            p.text_fit(lr.x + 10, ty, th.fs, &t, fg, lr.w - 20, Weight::Medium);
             return;
         }
         // Le ultime briciole che stanno nel campo.
         let names: Vec<String> = chain.iter().map(|&c| Self::dir_name(cx.fs, c)).collect();
-        let ws: Vec<i32> = names.iter().map(|n| p.text_w(th.fs_small, n) + 20).collect();
+        let ws: Vec<i32> = names.iter().map(|n| p.text_w(th.fs, n) + 20).collect();
         let mut first = 0;
         while ws[first..].iter().sum::<i32>() + 24 > lr.w && first + 1 < ws.len() {
             first += 1;
@@ -1090,7 +1090,7 @@ impl Files {
         }
         for (k, &c) in chain.iter().enumerate().skip(first) {
             let last = c == dir;
-            let w = p.text_fit(x, ty, th.fs_small, &names[k], fg, lr.r() - x - 8, if last { Weight::Bold } else { Weight::Regular });
+            let w = p.text_fit(x, ty, th.fs, &names[k], fg, lr.r() - x - 8, if last { Weight::Bold } else { Weight::Regular });
             self.crumbs.push((Rect::new(x - 4, lr.y, w + 7, lr.h), c, false, pi));
             x += w + 3;
             if x + 14 > lr.r() {
@@ -1206,8 +1206,8 @@ impl Files {
                         }
                     }
                     let name = cx.fs.label(id);
-                    let tw = p.text_w(th.fs_small, name).min(lr.w - 4);
-                    p.text_fit(lr.x + (lr.w - tw) / 2, lr.y + 2, th.fs_small, name, th.text, lr.w - 4, Weight::Regular);
+                    let tw = p.text_w(th.fs, name).min(lr.w - 4);
+                    p.text_fit(lr.x + (lr.w - tw) / 2, lr.y + 2, th.fs, name, th.text, lr.w - 4, Weight::Regular);
                 }
                 content_h = y + if col > 0 { ch } else { 0 } + 10 + scroll - area.y;
             }

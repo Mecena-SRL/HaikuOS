@@ -227,7 +227,7 @@ impl Desk {
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
         // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
         let ico = self.cfg.icone_titolo;
-        let (ts, gk, pad) = (th.fs * 110 / 100, if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
+        let (ts, gk, pad) = (crate::stile::corpo(&th), if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
         // Un foglio solo: prima il titolo, fino al 40% della larghezza (gli strumenti stanno nel resto,
         // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
         // così col poco spazio (telefono a tasti) non resta «… · Appunti».

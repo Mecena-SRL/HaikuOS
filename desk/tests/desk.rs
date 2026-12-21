@@ -2620,7 +2620,7 @@ fn col_poco_spazio_il_titolo_resta_e_va_via_il_nome_dell_app() {
     render(&mut d);
     let g = d.head_view(id).iter().find(|h| h.1 == "glifo").unwrap().0;
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; 4]);
-    let tw = Painter::new(&mut px, 2, 2, 2, 256, Some(&mut fonts)).text_w_ex(d.th.fs * 110 / 100, "Senza titolo", Face::Ui, Weight::Bold);
+    let tw = Painter::new(&mut px, 2, 2, 2, 256, Some(&mut fonts)).text_w_ex(haiku_desk::stile::corpo(&d.th), "Senza titolo", Face::Ui, Weight::Bold);
     assert!(g.w + 8 - 20 >= tw, "titolo stretto a {} su {tw}", g.w + 8 - 20);
     // Nel posto del titolo niente grigio del nome dell'app.
     let mut buf = vec![0u32; 240 * 320];
