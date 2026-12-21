@@ -227,13 +227,12 @@ impl App for Documents {
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
         self.c.t.clip_in(cx.clip);
+        let f = self.d.fuoco();
         let r = iso::code(k, m).is_some_and(|c| self.send(c));
         if self.c.t.clip != *cx.clip {
             *cx.clip = self.c.t.clip.clone();
         }
-        if self.d.fuoco() {
-            cx.reqs.push(Req::Cerca);
-        }
+        self.d.segui(f, cx.reqs);
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
@@ -263,12 +262,11 @@ impl App for Documents {
             808 | 809 => self.export(cx, id == 809),
             _ => {
                 if let Some(id) = id.checked_sub(iso::APP_IDS) {
+                    let f = self.d.fuoco();
                     self.c.t.clip_in(cx.clip);
                     self.send(K_MENU | id as u32);
                     *cx.clip = self.c.t.clip.clone();
-                    if self.d.fuoco() {
-                        cx.reqs.push(Req::Cerca);
-                    }
+                    self.d.segui(f, cx.reqs);
                 }
             }
         }

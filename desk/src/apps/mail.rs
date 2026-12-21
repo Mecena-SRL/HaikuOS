@@ -1,6 +1,7 @@
 //! Posta come KMail: lo stesso cuore dell'app isolata (`haiku_posta`, `apps/postacore`), che
 //! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
-//! Qui le cartelle vivono con la finestra; nel kernel le salva l'app isolata.
+//! Qui le cartelle vivono con la finestra; nel kernel le salva l'app isolata. Cerca sta nel
+//! titolo (`SYS_CERCA`, record 10).
 use super::iso;
 use crate::app::*;
 use crate::fs::Fs;
@@ -9,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_posta::{stamp, Posta, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_posta::{stamp, Posta, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
 
 pub struct Mail {
     pub p: Posta,
@@ -29,6 +30,7 @@ impl Default for Mail {
 impl Mail {
     pub fn new() -> Mail {
         let mut m = Mail { p: Posta::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        m.p.key(K_SYS | SYS_CERCA);
         m.sync();
         m
     }
@@ -98,15 +100,29 @@ impl App for Mail {
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || matches!(k, Key::F(_))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        let f = self.d.fuoco();
+        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        self.d.segui(f, cx.reqs);
+        r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.d.segui(f, cx.reqs);
         }
     }
 }

@@ -2498,7 +2498,7 @@ impl App for Files {
             Key::Char('t') if cmd => self.new_tab(),
             Key::Char('f') if cmd => {
                 self.searching = true;
-                cx.reqs.push(Req::Cerca);
+                cx.reqs.push(Req::Cerca(true));
             }
             Key::Char(c @ '1'..='4') if cmd => self.set_view(VIEWS[c as usize - '1' as usize]),
             Key::Char('+') if cmd => self.icon = (self.icon + 16).min(128),
@@ -2638,7 +2638,7 @@ impl App for Files {
             160 => self.pane_mut().sel = self.items(cx.fs).into_iter().filter(|i| !sel.contains(i)).collect(),
             114 => {
                 self.searching = true;
-                cx.reqs.push(Req::Cerca);
+                cx.reqs.push(Req::Cerca(true));
             }
             115 => self.undo(cx),
             150 => self.redo(cx),

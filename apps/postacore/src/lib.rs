@@ -1,6 +1,7 @@
 //! Cuore di Posta come KMail (KDE): cartelle locali coi messaggi da leggere, elenco a discussioni
 //! con colonne, il messaggio sotto con intestazione e citazioni, risposta, risposta a tutti e
-//! inoltro, Bozze che si salvano da sole, Cestino con Ctrl+Z, Cerca veloce sopra l'elenco.
+//! inoltro, Bozze che si salvano da sole, Cestino con Ctrl+Z, Cerca veloce sopra l'elenco
+//! (o nella casella del titolo, se il sistema la disegna: `SYS_CERCA`).
 //! Sugli schermi stretti un foglio alla volta (cartelle, elenco, messaggio) con Indietro.
 //! Disegno a comandi come `haiku-testo`; no_std + alloc, usato da `apps/posta` (isolata) e dalla
 //! scrivania (`desk/src/apps/mail.rs`). Nessun account ancora: i messaggi restano «In uscita».
@@ -14,7 +15,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
 pub const FOLDERS: [&str; 4] = ["Arrivo", "In uscita", "Bozze", "Cestino"];
@@ -71,6 +72,8 @@ pub struct Posta {
     /// Cerca veloce: parola, e se ha il fuoco.
     pub find: Option<String>,
     pub finding: bool,
+    /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'elenco.
+    pub cerca: bool,
     pub compose: Option<Compose>,
     pub m: Metrics,
     /// Adesso (`stamp`): l'ora per i messaggi di oggi e per quelli nuovi.
@@ -138,7 +141,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, level: 1, find: None, finding: false, compose: None, m: Metrics::default(), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, undo: None, note: "", dirty: false, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, level: 1, find: None, finding: false, cerca: false, compose: None, m: Metrics::default(), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, undo: None, note: "", dirty: false, hits: Vec::new() }
     }
 
     /// Cartelle salvate (`save`): campi separati da 0x1F, messaggi da 0x1E.
@@ -378,7 +381,16 @@ impl Posta {
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
             let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                self.cerca = true;
+                if k & 1 != 0 {
+                    self.start_find();
+                } else {
+                    self.finding = false;
+                    self.find = self.find.take().filter(|f| !f.is_empty());
+                }
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
             } else if k & SYS_FONT != 0 {
                 (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
@@ -420,7 +432,13 @@ impl Posta {
             let f = self.find.get_or_insert_with(String::new);
             match (b, ch) {
                 (27, _) => (self.find, self.finding) = (None, false),
-                (13, _) => self.finding = false,
+                (13, _) => {
+                    // Ai risultati: il primo si apre.
+                    self.finding = false;
+                    if self.open.is_none() {
+                        self.step(1);
+                    }
+                }
                 (8, _) => _ = f.pop(),
                 (_, Some(x)) => f.push(x),
                 _ => return false,

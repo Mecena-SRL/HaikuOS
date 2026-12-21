@@ -326,8 +326,8 @@ pub enum Req {
     MenuDi(Id),
     /// Il foglio «Proprietà» del file o della cartella (Alt+Invio).
     Proprieta(Id),
-    /// Il fuoco nella casella di Cerca del titolo (`App::cerca`).
-    Cerca,
+    /// La casella di Cerca del titolo (`App::cerca`) prende i tasti (`true`) o li lascia.
+    Cerca(bool),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
