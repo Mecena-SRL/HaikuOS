@@ -522,72 +522,61 @@
 
 <!-- 16 ─────────────────────────────────────────────── il foglio -->
 <section class="tavola" id="foglio">
-  <header class="tt"><span class="num">16</span><h2>Componenti: il foglio</h2><p>La finestra è un foglio. L'intestazione la disegna il sistema, uguale per tutte le app: l'app dichiara solo titolo, strumenti e stato. Sulla scrivania i menu dell'app stanno nella sua isola in alto (tavola 18); su tablet, telefono e console il ☰ resta nel foglio.</p></header>
-  <div style="display:grid;grid-template-columns:880px 1fr;gap:40px">
-    <div style="position:relative;padding:14px 0 0 14px" id="anatomia">
-      <div class="foglio davanti hk" style="width:860px;height:500px">
-        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span>
-          <span class="strumenti"><span class="pulsante quieto"><i data-s="indietro"></i></span><span class="pulsante quieto spento"><i data-s="avanti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span>
-          <span class="nome">Documenti<small>File</small></span>
-        </div>
-        <div class="barra-strumenti">
-          <span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="sep"></span>
-          <span class="percorso">Casa <span class="nota">›</span> <b>Documenti</b></span>
-          <span style="margin-left:auto" class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span>
-        </div>
-        <div style="display:flex;flex:1;min-height:0">
-          <div class="laterale" style="width:200px">
-            <div class="gruppo">Luoghi</div>
-            <div class="riga"><i data-s="casa"></i>Casa</div>
-            <div class="riga"><i data-s="scrivania"></i>Scrivania</div>
-            <div class="riga scelta-morbida"><i data-s="documenti"></i>Documenti</div>
-            <div class="riga"><i data-s="scarica"></i>Scaricati</div>
-            <div class="riga"><i data-s="immagini"></i>Immagini</div>
-            <div class="riga"><i data-s="musica"></i>Musica</div>
-            <div class="gruppo">Dispositivi</div>
-            <div class="riga"><i data-s="chiavetta"></i>Chiavetta<span class="dopo">16 GB</span></div>
-            <div class="riga"><i data-s="cestino"></i>Cestino</div>
-          </div>
-          <div class="contenuto" id="contenuto-file"></div>
-        </div>
-        <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="eco">Copia · Ctrl+C</span><span class="stato">14 elementi · 3 scelti</span><span class="presa"></span></div>
-      </div>
-      <span class="spillo" style="left:0;top:0">1</span>
-      <span class="spillo" style="left:400px;top:0">2</span>
-      <span class="spillo" style="left:812px;top:0">3</span>
-      <span class="spillo" style="left:0;top:64px">4</span>
-      <span class="spillo" style="left:0;top:170px">5</span>
-      <span class="spillo" style="left:860px;top:200px">6</span>
-      <span class="spillo" style="left:0;top:500px">7</span>
-      <span class="spillo" style="left:860px;top:500px">8</span>
-    </div>
-    <ol class="legenda">
-      <li><b>Tre comandi</b>: chiudi (corallo, ×), riduci (ambra, una riga: gira ma non lo vedi), ingrandisci (luce, due angoli). Cerchi pieni da 20 a passo 25; il primo ha il centro a 20 punti dall'angolo e la curva del foglio ha raggio 20: cerchio e angolo sono concentrici. Colori fissi a ogni ora.</li>
-      <li><b>Strumenti</b> dell'app: al centro, solo segni in una capsula (Indietro, Avanti, Cerca…); la parola è nel cartellino.</li>
-      <li><b>Nome</b>: il documento in grassetto, poi l'app in grigio. Un clic apre il foglietto (nome, posto, sigilli), il doppio clic ingrandisce. La tessera dell'app c'è solo se scelta (Impostazioni › Fogli).</li>
-      <li><b>Barra degli strumenti</b> dell'app: carta incavata, alta 36.</li>
-      <li><b>Laterale</b>: luoghi e viste, 200 punti, carta incavata.</li>
-      <li><b>Contenuto</b>: carta, margine 16.</li>
-      <li><b>Riga in fondo</b>: tasti usati, eco del comando per 3 s, stato dell'app.</li>
-      <li><b>Presa</b>: sei puntini tondi in basso a destra, dentro la curva dell'angolo (il primo a 6 da lei), ridimensionano il foglio; lo stato finisce prima dei puntini.</li>
-    </ol>
+  <header class="tt"><span class="num">16</span><h2>Componenti: il foglio</h2><p>La finestra è un foglio, e il foglio lo disegna il sistema, uguale per ogni app: l'app dichiara titolo, verbi, strumenti, barra laterale, ispettore e stato, e prende il resto così com'è. Intestazione alta 40 con la linea sotto. Le foto vengono dal sistema vero (File a mezzogiorno, <code>design/banco/fai.sh</code>): quando cambia una regola, la tavola si rifà. Sulla scrivania i menu dell'app stanno nella sua isola in alto (tavola 18); su tablet, telefono e console il ☰ resta nel foglio.</p></header>
+  <div class="vera" style="--x:48;--y:30;--w:1224;--h:700;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_1200_2560x1600.png"></div>
+    <span class="spillo" style="--px:105;--py:39">1</span><span class="spillo" style="--px:170;--py:39">2</span><span class="spillo" style="--px:303;--py:39">3</span>
+    <span class="spillo" style="--px:1060;--py:39">4</span><span class="spillo" style="--px:1105;--py:39">5</span><span class="spillo" style="--px:1188;--py:39">6</span>
+    <span class="spillo" style="--px:60;--py:140">7</span><span class="spillo" style="--px:630;--py:620">8</span><span class="spillo" style="--px:1260;--py:140">9</span>
+    <span class="spillo" style="--px:60;--py:708">10</span><span class="spillo" style="--px:1272;--py:726">11</span>
   </div>
-  <div style="display:grid;grid-template-columns:1.1fr .9fr 1fr;gap:36px;margin-top:40px;align-items:start">
+  <ol class="legenda tre" style="margin-top:28px">
+    <li><b>Tre comandi</b>: chiudi, riduci, ingrandisci. Cerchi pieni da 20 a passo 25; il primo ha il centro a 20 dall'angolo, concentrico con la curva del foglio (raggio 20). Colori fissi a ogni ora, 150 ms al passaggio.</li>
+    <li><b>Tasto della barra laterale</b> (F9): tondo da 30, a 15 dai cerchi; acceso in luce.</li>
+    <li><b>Strumenti dell'app</b>: solo segni, il nome nel cartellino. Salgono nell'intestazione se ci stanno interi col nome intero (barra unica, 200 ms); se no stanno sotto, in una riga da 42 sulla carta.</li>
+    <li><b>Cerca</b> (Ctrl+F): casella al centro, da 160 a 280. Con gli strumenti saliti, o sotto i 160, è una lente a 15 dall'ispettore.</li>
+    <li><b>Tasto dell'ispettore</b> (Ctrl+Alt+I): tondo da 30, a 15 dal nome.</li>
+    <li><b>Nome</b>: il documento in grassetto, l'app in grigio; finisce a 20 dal bordo. Un clic apre il foglietto (nome, posto, sigilli), il doppio clic ingrandisce.</li>
+    <li><b>Barra laterale</b>: isola nella colonna di 220, a 6 dai bordi e dall'intestazione, angoli 14. Occhielli maiuscoli in luce, righe da 32, la scelta in una capsula di luce.</li>
+    <li><b>Contenuto</b>: carta, margine 16.</li>
+    <li><b>Ispettore</b>: isola nella colonna di 280, con la × in alto; campi con l'etichetta piccola e grigia sopra il valore.</li>
+    <li><b>Riga in fondo</b>, alta 30: tasti usati a sinistra, eco del comando al centro per 3 s, stato dell'app a destra.</li>
+    <li><b>Presa</b>: sei puntini tondi nella curva dell'angolo; presa e bordi ridimensionano il foglio.</li>
+  </ol>
+  <h4 class="sez" style="margin-top:40px">Quando il foglio si stringe</h4>
+  <div class="vere">
+    <figure><div class="vera" style="--x:54;--y:42;--w:912;--h:687;--k:.40"><div><img src="../banco/vere/giorno/foglio_900_2560x1600.png"></div></div><p class="didascalia"><b>900</b> · Tutto a fianco; gli strumenti restano su.</p></figure>
+    <figure><div class="vera" style="--x:54;--y:42;--w:712;--h:687;--k:.40"><div><img src="../banco/vere/giorno/foglio_700_2560x1600.png"></div></div><p class="didascalia"><b>700</b> · L'ispettore non ci sta (al contenuto resterebbero meno di 320 punti) e si chiude. Gli strumenti non ci stanno interi nel titolo: scendono sotto e Cerca torna casella.</p></figure>
+    <figure><div class="vera" style="--x:54;--y:42;--w:512;--h:687;--k:.40"><div><img src="../banco/vere/giorno/foglio_500_2560x1600.png"></div></div><p class="didascalia"><b>500</b> · Sotto i 560 la barra laterale lascia la colonna; il tasto resta.</p></figure>
+    <figure><div class="vera" style="--x:54;--y:42;--w:512;--h:687;--k:.40"><div><img src="../banco/vere/giorno/foglio_500_f9_2560x1600.png"></div></div><p class="didascalia"><b>F9</b> · La barra laterale si apre sopra il contenuto, con l'ombra; Esc o un clic la chiudono.</p></figure>
+    <figure><div class="vera" style="--x:0;--y:0;--w:384;--h:780;--W:384;--k:.352"><div><img src="../banco/vere/telefono/banco_file_768x1560.png"></div></div><p class="didascalia"><b>Telefono</b> · Il foglio è lo schermo: nome grande, Cerca e ☰ a destra, niente cerchi (lo chiude il gesto della lineetta).</p></figure>
+  </div>
+  <h4 class="sez" style="margin-top:40px">Stati</h4>
+  <div class="stati-vere">
+    <p class="didascalia"><b>Cerca aperta</b> · Ctrl+F o la lente: la casella si apre sopra gli strumenti saliti e conta i risultati; Esc la chiude.</p>
+    <div class="vera" style="--x:48;--y:44;--w:1224;--h:48;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_cerca_2560x1600.png"></div></div>
+    <p class="didascalia"><b>Dietro</b> · Cerchi e nome in grigio; strumenti e tasti restano come sono.</p>
+    <div class="vera" style="--x:48;--y:44;--w:1224;--h:48;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_dietro_2560x1600.png"></div></div>
+    <p class="didascalia"><b>Fascicolo</b> · Un foglio lasciato sull'intestazione di un altro: al posto del nome le linguette, al più sei e poi «+N»; Ctrl+PagSu e PagGiù passano dall'una all'altra.</p>
+    <div class="vera" style="--x:100;--y:46;--w:866;--h:48;--k:1.0632"><div><img src="../banco/vere/giorno/desk_fascicolo_2560x1600.png"></div></div>
+    <p class="didascalia"><b>Tutto schermo</b> (F11, Esc per uscire) · L'intestazione sta in cima allo schermo; col puntatore in alto ricompare la barra, del colore dell'app, coi tre cerchi nell'isola dell'app (l'ultimo con gli angoli verso dentro).</p>
+    <div class="vera" style="--x:0;--y:0;--w:1280;--h:44;--k:1.025"><div><img src="../banco/vere/giorno/foglio_pieno_2560x1600.png"></div></div>
+    <div class="vera" style="--x:0;--y:0;--w:1280;--h:44;--k:1.025"><div><img src="../banco/vere/giorno/foglio_pieno_su_2560x1600.png"></div></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:36px;margin-top:40px;align-items:start">
     <div>
-      <h4 class="sez">Fascicolo: più fogli in una cornice</h4>
-      <div class="foglio davanti hk" style="height:96px">
-        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span>
-          <div class="linguette">
-            <div class="linguetta attiva"><span class="titolo">casa</span></div>
-            <div class="linguetta"><span class="titolo">server</span></div>
-            <div class="linguetta"><span class="titolo">log</span></div>
-            <div class="linguetta"><span class="nota">+2</span></div>
-          </div>
-        </div>
-        <div class="mono" style="padding:10px 14px;font-size:12px;color:var(--inchiostro-2)">~ $ ls Documenti</div>
-      </div>
-      <p class="didascalia">Le linguette compaiono solo se il fascicolo ha più fogli, al posto del nome: al più sei, poi «+N» con l'elenco. Ctrl+PagSu e PagGiù passano da una all'altra.</p>
+      <h4 class="sez">Col puntatore</h4>
+      <p class="didascalia" style="font-size:13px;line-height:20px">Si sposta dall'intestazione, dove non ci sono tasti. Portato al bordo sinistro o destro prende metà schermo, in un angolo un quarto, in alto tutto (Affianca, acceso di serie). Lasciato sull'intestazione di un altro foglio fa un fascicolo. Doppio clic sul nome: ingrandisce. Bordi e presa ridimensionano.</p>
     </div>
+    <div>
+      <h4 class="sez">Coi tasti</h4>
+      <p class="didascalia" style="font-size:13px;line-height:20px">Ctrl+W chiude, e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Ctrl+Q chiude l'app. Super+↑ ingrandisce, Super+↓ riduce, Super+← e → mezzo schermo. F11 tutto schermo. F9 barra laterale, Ctrl+Alt+I ispettore, Ctrl+F Cerca, Alt+Invio Proprietà, Maiusc+F10 il menu del tasto destro.</p>
+    </div>
+    <div>
+      <h4 class="sez">Soglie e tempi</h4>
+      <p class="didascalia" style="font-size:13px;line-height:20px">Barra laterale a fianco da 560 punti. Ispettore a fianco se al contenuto restano 320 punti. Casella di Cerca da 160 a 280, sotto è lente. Cerchi 150 ms; la riga che sale o scende 200 ms, gli strumenti compaiono nell'ultimo terzo. Eco del comando 3 s.</p>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:36px;margin-top:40px;align-items:start">
     <div>
       <h4 class="sez">I tre comandi</h4>
       <div class="hk" style="display:grid;grid-template-columns:auto 1fr;gap:10px 16px;align-items:center">
@@ -601,7 +590,7 @@
     </div>
     <div>
       <h4 class="sez">Domanda</h4>
-      <div class="domanda hk" style="width:100%">
+      <div class="domanda hk" style="width:100%;box-sizing:border-box">
         <h3>Svuotare il Cestino?</h3>
         <p>I 12 elementi spariranno per sempre. Questo non si può annullare.</p>
         <div class="verbi"><span class="pulsante fuoco">Annulla</span><span class="pulsante grave">Svuota il Cestino</span></div>
