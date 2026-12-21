@@ -11,6 +11,7 @@
 //!
 //! Tutti i decoder restituiscono [`Frame`]; `to_image` lo porta in ARGB.
 
+pub mod h264;
 pub mod hkv;
 pub mod vp8;
 mod vp8tab;
@@ -117,6 +118,8 @@ pub enum Decoder {
     Hkv(alloc::boxed::Box<HkvDecoder>),
     Still,
     I420(u32, u32),
+    /// Decoder del registro di sistema ([`crate::codec`]): H.264 e quelli che verranno.
+    Ext(alloc::boxed::Box<dyn crate::codec::VideoDecoder>),
 }
 
 impl Decoder {
@@ -130,7 +133,7 @@ impl Decoder {
                 image::check_dims(t.w, t.h)?;
                 Decoder::I420(t.w, t.h)
             }
-            _ => return Err(Error::Unsupported),
+            _ => Decoder::Ext(crate::codec::video_decoder(t)?),
         })
     }
 
@@ -139,6 +142,7 @@ impl Decoder {
         Ok(match self {
             Decoder::Vp8(d) => Some(d.decode(p)?).filter(|f| f.shown).cloned(),
             Decoder::Hkv(d) => Some(d.decode(p)?.clone()),
+            Decoder::Ext(d) => d.decode(p)?,
             Decoder::Still => Some(Frame::from_image(&image::decode(p)?, Colors { matrix: Matrix::Bt601, full: true })),
             &mut Decoder::I420(w, h) => {
                 let (n, c) = (w as usize * h as usize, w.div_ceil(2) as usize * h.div_ceil(2) as usize);
@@ -154,6 +158,7 @@ impl Decoder {
         match self {
             Decoder::Vp8(d) => _ = d.decode(p),
             Decoder::Hkv(d) => _ = d.decode(p),
+            Decoder::Ext(d) => d.skip(p),
             _ => {}
         }
     }
@@ -171,35 +176,65 @@ impl Decoder {
 /// Un file video come sequenza di immagini nel tempo: la prima traccia video che sappiamo
 /// decodificare. `frame(ms)` decodifica in avanti dal punto giusto (dal fotogramma chiave
 /// precedente se si salta indietro o lontano), così la riproduzione costa un pacchetto
-/// per fotogramma.
+/// per fotogramma. Con i B-frame i pacchetti si decodificano nell'ordine del file e si
+/// mostrano in ordine di tempo: i fotogrammi già decodificati ma non ancora mostrati restano
+/// in una piccola memoria.
 pub struct Movie {
     pub w: u32,
     pub h: u32,
     /// Durata in millisecondi.
     pub ms: u64,
     pub track: Track,
+    /// Pacchetti in ordine di visualizzazione (per tempo).
     packets: Vec<Packet>,
-    /// Indici dei fotogrammi chiave (il primo pacchetto conta come chiave).
+    /// Per ogni indice di visualizzazione, la posizione del pacchetto nell'ordine di decodifica.
+    dpos: Vec<usize>,
+    /// Per ogni posizione di decodifica, l'indice di visualizzazione.
+    by_dpos: Vec<usize>,
+    /// Ordine di decodifica e di visualizzazione coincidono: si può saltare la memoria.
+    in_order: bool,
+    /// Indici dei fotogrammi chiave in ordine di visualizzazione (il primo conta come chiave).
     keys: Vec<usize>,
     dec: Decoder,
-    /// Prossimo pacchetto da decodificare e ultima immagine uscita.
+    /// Prossima posizione di decodifica e ultima immagine uscita.
     next: usize,
     img: Option<Image>,
+    img_at: Option<usize>,
+    /// Fotogrammi decodificati per posizione di decodifica (solo con riordino).
+    held: alloc::collections::BTreeMap<usize, Frame>,
 }
+
+/// Fotogrammi decodificati tenuti in memoria quando i B-frame cambiano l'ordine.
+const HELD: usize = 10;
 
 impl Movie {
     pub fn open(b: &[u8]) -> Result<Movie> {
         let d = container::demux(b)?;
         let (track, dec) = d.tracks.into_iter().filter(|t| t.video).find_map(|t| Decoder::new(&t).ok().map(|d| (t, d))).ok_or(Error::Unsupported)?;
-        let mut packets: Vec<Packet> = d.packets.into_iter().filter(|p| p.track == track.id).collect();
-        packets.sort_by_key(|p| p.pts);
-        if packets.is_empty() {
+        let mut file: Vec<Packet> = d.packets.into_iter().filter(|p| p.track == track.id).collect();
+        if file.is_empty() {
             return Err(Error::Eof);
         }
+        // ordine di decodifica: quello del file, ma per dts se i dts sono coerenti
+        if file.windows(2).any(|w| w[1].dts < w[0].dts) {
+            file.sort_by_key(|p| p.dts);
+        }
+        let mut disp: Vec<usize> = (0..file.len()).collect();
+        disp.sort_by_key(|&i| file[i].pts);
+        let mut dpos = alloc::vec![0; file.len()];
+        for (di, &fi) in disp.iter().enumerate() {
+            dpos[di] = fi;
+        }
+        let mut by_dpos = alloc::vec![0; file.len()];
+        for (di, &fi) in dpos.iter().enumerate() {
+            by_dpos[fi] = di;
+        }
+        let in_order = dpos.iter().enumerate().all(|(i, &p)| i == p);
+        let packets: Vec<Packet> = disp.iter().map(|&i| file[i].clone()).collect();
         let last = packets.iter().map(|p| p.pts).max().unwrap_or(0);
         let ms = track.duration_ms.max(Movie::at(&track, last));
         let keys = (0..packets.len()).filter(|&i| i == 0 || packets[i].key).collect();
-        Ok(Movie { w: track.w, h: track.h, ms, track, packets, keys, dec, next: 0, img: None })
+        Ok(Movie { w: track.w, h: track.h, ms, track, packets, dpos, by_dpos, in_order, keys, dec, next: 0, img: None, img_at: None, held: Default::default() })
     }
 
     fn at(t: &Track, pts: i64) -> u64 {
@@ -237,22 +272,57 @@ impl Movie {
     /// Immagine da mostrare all'istante `ms`; `None` se nessun fotogramma si decodifica.
     /// I pacchetti intermedi si decodificano senza convertirli in ARGB.
     pub fn frame(&mut self, ms: u64) -> Option<&Image> {
-        let t = &self.track;
-        let want = self.packets.partition_point(|p| Movie::at(t, p.pts) <= ms).saturating_sub(1);
+        let want = self.index_at(ms);
         let key = self.keys[self.keys.partition_point(|&k| k <= want).saturating_sub(1)];
-        if want + 1 < self.next || key >= self.next {
-            self.next = key;
-        }
-        while self.next <= want && self.next < self.packets.len() {
-            let d = &self.packets[self.next].data;
-            if self.next == want {
-                if let Ok(Some(i)) = self.dec.image(d) {
-                    self.img = Some(i);
+        if self.in_order {
+            if want + 1 < self.next || key >= self.next {
+                self.next = key;
+                if let Decoder::Ext(d) = &mut self.dec {
+                    d.reset();
                 }
-            } else {
-                self.dec.skip(d);
             }
-            self.next += 1;
+            while self.next <= want && self.next < self.packets.len() {
+                let d = &self.packets[self.next].data;
+                if self.next == want {
+                    if let Ok(Some(i)) = self.dec.image(d) {
+                        self.img = Some(i);
+                    }
+                } else {
+                    self.dec.skip(d);
+                }
+                self.next += 1;
+            }
+            return self.img.as_ref();
+        }
+        // con riordino: si decodifica in ordine di file e si tengono i fotogrammi
+        if self.img_at == Some(want) {
+            return self.img.as_ref();
+        }
+        let target = self.dpos[want];
+        let start = self.dpos[key];
+        if !self.held.contains_key(&target) {
+            if target < self.next || start > self.next {
+                self.next = start;
+                self.held.clear();
+                if let Decoder::Ext(d) = &mut self.dec {
+                    d.reset();
+                }
+            }
+            while self.next <= target && self.next < self.packets.len() {
+                let d = &self.packets[self.by_dpos[self.next]].data;
+                if let Ok(Some(f)) = self.dec.frame(d) {
+                    self.held.insert(self.next, f);
+                    while self.held.len() > HELD {
+                        let first = *self.held.keys().next().unwrap();
+                        self.held.remove(&first);
+                    }
+                }
+                self.next += 1;
+            }
+        }
+        if let Some(f) = self.held.get(&target) {
+            self.img = Some(f.to_image());
+            self.img_at = Some(want);
         }
         self.img.as_ref()
     }

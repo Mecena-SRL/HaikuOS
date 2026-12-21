@@ -27,7 +27,7 @@ La finestra non ha barra del titolo: l'immagine riempie tutto. Muovendo il mouse
    che si può salvare e riprendere.
 3. **Esporta** (Cmd E, o il tasto di condivisione):
    - **Originale**: copia i pacchetti senza ricodificare. Niente perdita, è istantaneo, e funziona
-     **anche con H.264, H.265, AV1, AAC, Opus**, che Proiettore non sa guardare. Il taglio parte
+     **anche con H.265, AV1, Opus**, che Proiettore non sa ancora guardare. Il taglio parte
      dal fotogramma chiave precedente.
    - **1080p, 720p, 480p**: ricodifica in HKV dentro MKV, audio FLAC.
    - **FLAC, WAV**: solo audio.
@@ -44,8 +44,8 @@ desktop e si apre in Proiettore.
 
 | | Si guarda | Solo copia/taglio/unione |
 |---|---|---|
-| Video | VP8, HKV, MJPEG, PNG, I420 grezzo | H.264, H.265, AV1 e ogni altro |
-| Audio | MP3, MP2, Vorbis, FLAC, PCM | AAC, Opus e ogni altro |
+| Video | **H.264** (Baseline/Main/High, 8 bit 4:2:0, CAVLC e CABAC, B-frame), VP8, HKV, MJPEG, PNG, I420 grezzo | H.265, AV1, VP9 e ogni altro |
+| Audio | **AAC-LC** (fino a 5.1), MP3, MP2, Vorbis, FLAC, PCM | Opus, AC-3 e ogni altro |
 | Contenitori | MKV/WebM, MP4, AVI, Ogg, TS, IVF, Y4M | — |
 
 ## Strumenti MCP
@@ -55,8 +55,13 @@ desktop e si apre in Proiettore.
 
 ## Cosa manca
 
-- **Decodificare H.264, H.265, AV1, AAC, Opus**: oggi si ispezionano e si tagliano senza perdite, ma non
-  si vedono né si sentono. È la differenza più grande rispetto a VLC.
+- **Decodificare H.265, AV1, VP9, Opus**: si ispezionano e si tagliano senza perdite, ma non si vedono né si
+  sentono. È la differenza più grande rispetto a VLC. H.264 e AAC-LC invece si guardano e si ascoltano.
+- **H.264 interlacciato (PAFF/MBAFF), 10 bit, 4:2:2/4:4:4, FMO**, e **AAC con SBR/PS** (HE-AAC: si sente il
+  nucleo a bassa frequenza di campionamento): non coperti.
+
+I codec non stanno in Proiettore: sono nel **registro dei codec di sistema** (`prisma::codec`). Un decoder
+nuovo si aggiunge lì e Proiettore, Musica, Moviola e le altre app lo usano subito, senza aggiornamenti.
 - **Microfono e fotocamera**: il registratore li accetta, ma la scrivania non li collega ancora.
 - Riproduzione all'indietro, schermo intero, registrazione di una sola finestra con audio di sistema.
 - Gira nella scrivania di anteprima (`creative-desk/`), non ancora nell'immagine avviabile `desk/`.

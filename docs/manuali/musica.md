@@ -190,12 +190,13 @@ agente fa tutto quello che fa la finestra.
 
 ## Cosa manca
 
-- **Audio Opus e AAC**: prisma non li decodifica ancora. I file `.m4a` non entrano nella
-  libreria: la pagina **Brani** dice quanti ne ha trovati. I video con audio Opus o AAC si
-  vedono ma restano muti, e avanzano con l'orologio.
+- **Audio Opus**: prisma non lo decodifica ancora. L'**AAC** (file `.m4a`, anche dentro i video) invece
+  suona: sono i decoder di sistema (`prisma::codec`) a farlo, quindi Musica ne trae vantaggio da sola.
+  Un `.m4a` con un altro codec (ALAC) non entra nella libreria: la pagina **Brani** dice quanti ne ha trovati.
+  I video con audio Opus si vedono ma restano muti, e avanzano con l'orologio.
 - **Testi nei tag**: si leggono i file `.lrc`, non ancora i testi dentro i tag (USLT).
 - **Radio e podcast**: non ci sono, e non c'è un segnaposto finto.
-- **Video H.264**: non si decodifica, quindi gli MP4 con H.264 mostrano solo l'anteprima.
+- **Video H.265/AV1**: non si decodificano, quindi gli MP4 con questi codec mostrano solo l'anteprima.
 - **Copertine**: si leggono dai tag (ID3, FLAC, Vorbis) ma non si possono ancora cambiare
   dalla finestra.
 - Il suono vero nel kernel (AC'97) segue Diapason ed è **da verificare** in QEMU.

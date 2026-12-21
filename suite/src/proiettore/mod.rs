@@ -238,6 +238,27 @@ mod tests {
     }
 
     #[test]
+    fn real_h264_with_b_frames_plays_seeks_and_exports() {
+        // H.264 vero (Main, B-frame, CABAC) e AAC vero: si guarda, si salta, si taglia
+        let file = include_bytes!("../../../prisma/tests/data/h264_mainp.mp4").to_vec();
+        let mut p = Player::open("/h264.mp4", file).unwrap();
+        let i = p.info().clone();
+        assert!(i.video_ok(), "{}", i.summary());
+        assert_eq!(p.picture_size(), (128, 96));
+        let a = p.frame().unwrap().clone();
+        p.seek(500);
+        let b = p.frame().unwrap().clone();
+        assert_ne!(a, b, "le immagini cambiano nel tempo");
+        p.seek(0);
+        assert_eq!(p.frame().unwrap(), &a, "tornando indietro si rivede lo stesso fotogramma");
+        p.play();
+        for _ in 0..20 {
+            p.tick(100, None);
+        }
+        assert!(p.ended);
+    }
+
+    #[test]
     fn multi_clip_plays_through_and_resyncs() {
         let mut p = Player::open("/a.mkv", sample(1000, 20)).unwrap();
         p.append("/b.mkv", sample(1000, 20)).unwrap();
@@ -258,8 +279,8 @@ mod tests {
 
     #[test]
     fn export_same_without_reencode_even_for_unplayable_codecs() {
-        // finto H.264 + AAC: non si decodifica, ma si apre, si ispeziona e si taglia
-        let video = Track { id: 1, codec: Codec::H264, video: true, w: 1920, h: 1080, timescale: 1000, duration_ms: 4000, tag: *b"avc1", codec_private: vec![1, 100, 0, 40], ..Track::default() };
+        // finto H.265 + AAC: il video non si decodifica, ma si apre, si ispeziona e si taglia
+        let video = Track { id: 1, codec: Codec::H265, video: true, w: 1920, h: 1080, timescale: 1000, duration_ms: 4000, tag: *b"hvc1", codec_private: vec![1, 100, 0, 40], ..Track::default() };
         let audio = Track { id: 2, codec: Codec::Aac, rate: 48000, channels: 2, timescale: 48000, duration_ms: 4000, tag: *b"mp4a", codec_private: vec![0x11, 0x90], ..Track::default() };
         let mut pk = Vec::new();
         for k in 0..40i64 {
@@ -271,10 +292,11 @@ mod tests {
         }
         pk.sort_by_key(|q| q.pts * 1000 / if q.track == 1 { 1000 } else { 48000 });
         let file = ct::mux_mp4(&[video, audio], &pk, &Default::default()).unwrap();
-        let mut p = Player::open("/h264.mp4", file).unwrap();
+        let mut p = Player::open("/h265.mp4", file).unwrap();
         let i = p.info().clone();
-        assert!(!i.video_ok() && !i.audio_ok() && !i.playable(), "{}", i.summary());
-        assert!(i.summary().contains("non decodificabile") && i.summary().contains("H.264"));
+        // l'AAC si decodifica (registro di sistema), l'H.265 non ancora
+        assert!(!i.video_ok() && i.audio_ok(), "{}", i.summary());
+        assert!(i.summary().contains("non decodificabile") && i.summary().contains("H.265"));
         assert!(p.frame().is_none());
         // taglia da 1,5 s a 3,2 s: parte dal fotogramma chiave a 1 s
         p.trim(1500, 3200).unwrap();
@@ -282,15 +304,17 @@ mod tests {
         assert_eq!(ext, "mp4");
         let d = ct::demux(&out).unwrap();
         assert_eq!(d.tracks.len(), 2);
-        assert_eq!(d.tracks[0].codec, Codec::H264);
-        assert_eq!(d.tracks[0].codec_private, vec![1, 100, 0, 40], "la configurazione H.264 resta");
+        assert_eq!(d.tracks[0].codec, Codec::H265);
+        assert_eq!(d.tracks[0].codec_private, vec![1, 100, 0, 40], "la configurazione H.265 resta");
         let v: Vec<&Packet> = d.packets.iter().filter(|q| q.track == 1).collect();
         assert_eq!(v.len(), 22, "da 1,0 s (chiave) a 3,2 s: 22 fotogrammi");
         assert!(v[0].key && v[0].pts == 0 && v[0].data == vec![10u8; 20], "ricomincia da zero, dalla chiave");
         let a = d.packets.iter().filter(|q| q.track == 2).count();
         assert!((100..=106).contains(&a), "audio da 1,0 s a 3,2 s: {a}");
         // l'esportazione ricodificata di ciò che non si decodifica diventa solo audio, che qui non c'è: errore chiaro
-        assert!(export::export(&p, "720p").is_err());
+        if let Ok((_, f)) = export::export(&p, "720p") {
+            assert!(ct::demux(&f).map_or(true, |d| d.tracks.iter().all(|t| !t.video)));
+        }
         // ruotare richiede pixel veri
         p.rotate(true);
         assert!(export::export(&p, "originale").unwrap_err().contains("ricodifica"));

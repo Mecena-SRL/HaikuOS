@@ -45,8 +45,12 @@ amplificatori, misura del volume (LUFS) e strumenti virtuali per Diapason.
 | MPEG-TS | sì | no |
 
 Le immagini dei filmati si decodificano se sono **VP8**, **Motion-JPEG**, **PNG**, **I420**
-grezzo o **HKV**, il codec di HaikuOS. H.264, H.265, VP9 e AV1 si riconoscono ma non si
-decodificano ancora; nemmeno l'audio Opus.
+grezzo, **H.264** o **HKV**, il codec di HaikuOS. H.265, VP9 e AV1 si riconoscono ma non si
+decodificano ancora; nemmeno l'audio Opus. L'audio **AAC-LC** si decodifica.
+
+I decoder stanno nel **registro dei codec di sistema** (`prisma::codec`): `video::Movie` e
+`audio::Stream` scelgono da lì, quindi ogni app che apre un filmato ottiene i nuovi codec senza
+modifiche. Il registro dice anche, per ogni codec, cosa copre (`codec::DECODERS`).
 
 ## Il comando `prisma`
 
@@ -80,5 +84,5 @@ immagini per copertine e illustrazioni.
 ## Cosa manca
 
 - WebP con perdita (lettura) e scrittura di WebP, MP3 e Ogg Vorbis.
-- Decodifica di H.264, H.265, VP9, AV1 e Opus.
+- Decodifica di H.265, VP9, AV1 e Opus; H.264 interlacciato e oltre 8 bit; AAC con SBR/PS.
 - Il comando gira solo sull'host (Linux, macOS, Windows), non ancora dentro HaikuOS.

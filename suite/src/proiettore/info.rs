@@ -14,41 +14,18 @@ pub enum Support {
     Remux,
 }
 
-/// Nome leggibile del codec.
+/// Nome leggibile del codec (dal registro di sistema).
 pub fn codec_name(k: Codec) -> &'static str {
-    match k {
-        Codec::H264 => "H.264",
-        Codec::H265 => "H.265 (HEVC)",
-        Codec::Vp8 => "VP8",
-        Codec::Vp9 => "VP9",
-        Codec::Av1 => "AV1",
-        Codec::Mpeg4 => "MPEG-4 Part 2",
-        Codec::Mpeg2 => "MPEG-2",
-        Codec::Mjpeg => "Motion-JPEG",
-        Codec::Png => "PNG",
-        Codec::Hkv => "HKV",
-        Codec::Raw => "Grezzo",
-        Codec::Theora => "Theora",
-        Codec::Aac => "AAC",
-        Codec::Mp3 => "MP3",
-        Codec::Mp2 => "MP2",
-        Codec::Vorbis => "Vorbis",
-        Codec::Opus => "Opus",
-        Codec::Flac => "FLAC",
-        Codec::Ac3 => "AC-3",
-        Codec::Pcm | Codec::PcmBe => "PCM",
-        Codec::PcmF32 => "PCM float",
-        Codec::Unknown => "sconosciuto",
-    }
+    prisma::codec::name(k)
 }
 
-/// Un codec che sappiamo decodificare. Per il video `Raw` conta solo se è I420 (`tag`).
+/// Un codec che sappiamo decodificare, secondo il registro di sistema di prisma
+/// (`prisma::codec`): aggiungere un decoder lì lo rende suonabile qui, senza altro.
+/// Per il video `Raw` conta solo se è I420 (`tag`).
 pub fn support(t: &c::Track) -> Support {
     let play = match t.codec {
-        Codec::Vp8 | Codec::Hkv | Codec::Mjpeg | Codec::Png => true,
         Codec::Raw => &t.tag == b"I420",
-        Codec::Mp3 | Codec::Mp2 | Codec::Vorbis | Codec::Flac | Codec::Pcm | Codec::PcmBe | Codec::PcmF32 => true,
-        _ => false,
+        k => prisma::codec::can_decode(k),
     };
     if play { Support::Play } else { Support::Remux }
 }

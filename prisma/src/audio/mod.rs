@@ -4,6 +4,8 @@
 //! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
 //! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
 //! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
+pub mod aac;
+mod aac_tab;
 pub mod aiff;
 pub mod dsp;
 pub mod flac;
@@ -139,6 +141,18 @@ enum Src<B: AsRef<[u8]>> {
     Vorbis(Box<vorbis::VorbisDecoder<B>>),
     /// PCM già decodificato e prossimo fotogramma.
     Pcm(Vec<i16>, usize),
+    /// Pacchetti di una traccia, decodificati uno alla volta dal decoder del registro.
+    Packets(Box<PacketSrc>),
+}
+
+/// Una traccia audio a pacchetti (AAC…) letta un pacchetto alla volta.
+pub struct PacketSrc {
+    dec: Box<dyn crate::codec::AudioDecoder>,
+    pk: Vec<crate::container::Packet>,
+    next: usize,
+    buf: Vec<i16>,
+    /// Fotogrammi da scartare all'inizio del prossimo pacchetto decodificato (dopo un salto).
+    drop: usize,
 }
 
 impl<B: AsRef<[u8]>> Stream<B> {
@@ -150,6 +164,26 @@ impl<B: AsRef<[u8]>> Stream<B> {
             _ => return Ok(Stream::pcm(decode(b.as_ref())?)),
         };
         Ok(Stream { rate: m.rate, channels: m.channels, frames: m.frames, src })
+    }
+
+    /// Traccia di un contenitore con un decoder a pacchetti del registro (`codec`), come AAC.
+    /// `packets` sono i pacchetti della traccia in ordine.
+    pub fn from_track(t: &crate::container::Track, packets: Vec<crate::container::Packet>) -> Result<Stream<B>> {
+        let dec = crate::codec::audio_decoder(t)?;
+        let (rate, channels) = (dec.rate(), dec.channels());
+        let frames = if t.duration_ms > 0 { t.duration_ms * rate as u64 / 1000 } else { (packets.len() * dec.frame_len()) as u64 };
+        let src = Src::Packets(Box::new(PacketSrc { dec, pk: packets, next: 0, buf: Vec::new(), drop: 0 }));
+        Ok(Stream { rate, channels, frames, src })
+    }
+
+    /// La prima traccia audio di un filmato (MP4, MKV, AVI, TS…) con un decoder a pacchetti
+    /// del registro (AAC…); gli altri codec li legge `open` o il chiamante.
+    pub fn from_container(file: &[u8]) -> Result<Stream<B>> {
+        let d = crate::container::demux(file)?;
+        let t = d.tracks.iter().find(|t| !t.video && matches!(crate::codec::find(t.codec).map(|e| e.make), Some(crate::codec::Make::Audio(_)))).ok_or(Error::Unsupported)?;
+        let mut pk: Vec<crate::container::Packet> = d.packets.iter().filter(|p| p.track == t.id).cloned().collect();
+        pk.sort_by_key(|p| p.dts);
+        Stream::from_track(t, pk)
     }
 
     /// Flusso da PCM già in memoria.
@@ -169,6 +203,7 @@ impl<B: AsRef<[u8]>> Stream<B> {
                 *i += 4096;
                 (a < b).then(|| &d[a..b])
             }
+            Src::Packets(s) => s.next_frame(ch),
         }
     }
 
@@ -178,7 +213,39 @@ impl<B: AsRef<[u8]>> Stream<B> {
             Src::Mp3(d) => d.seek(t),
             Src::Vorbis(d) => d.seek(t),
             Src::Pcm(d, i) => *i = t.min((d.len() / self.channels.max(1) as usize) as u64) as usize,
+            Src::Packets(s) => s.seek(t, self.channels.max(1) as usize),
         }
+    }
+}
+
+impl PacketSrc {
+    fn next_frame(&mut self, ch: usize) -> Option<&[i16]> {
+        loop {
+            let p = self.pk.get(self.next)?;
+            self.next += 1;
+            self.buf.clear();
+            // un pacchetto rotto si salta: l'audio prosegue
+            if self.dec.decode(&p.data, &mut self.buf).is_err() || self.buf.is_empty() {
+                continue;
+            }
+            let d = self.drop.min(self.buf.len() / ch) * ch;
+            self.drop -= d / ch;
+            if d < self.buf.len() {
+                self.buf.drain(..d);
+                return Some(&self.buf);
+            }
+        }
+    }
+
+    /// Riparte dal fotogramma `t`, con un pacchetto d'innesco per la sovrapposizione.
+    fn seek(&mut self, t: u64, _ch: usize) {
+        let n = self.dec.frame_len().max(1) as u64;
+        let at = (t / n) as usize;
+        let start = at.saturating_sub(1).min(self.pk.len());
+        self.dec.reset();
+        self.next = start;
+        self.drop = (t - start as u64 * n) as usize;
+        // il pacchetto d'innesco si decodifica e si scarta: `drop` lo conta già
     }
 }
 
