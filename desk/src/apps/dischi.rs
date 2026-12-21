@@ -40,6 +40,10 @@ pub struct Host {
     pub unlock: fn(&str, &str) -> bool,
     /// Aggiunge al pool la partizione (disco, GUID) a caldo.
     pub add_disk: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
+    /// Mette la partizione (disco, GUID) al posto del disco `n` che manca: il rapporto.
+    pub replace_disk: fn(usize, usize, haiku_disks::gpt::Guid) -> Result<String, String>,
+    /// Cambia la protezione di un volume: nome, copie, parità.
+    pub protect: fn(&str, u8, u8) -> Result<(), String>,
     /// Toglie dal pool il disco `n` (i dati passano sugli altri).
     pub remove_disk: fn(usize) -> Result<(), String>,
     /// Verifica e TRIM del pool: il rapporto.
@@ -71,6 +75,8 @@ pub const VOLR: u16 = 600; // 600..=663
 /// Dischi del pool (vista Pool) e «Aggiungi un disco».
 pub const DEVR: u16 = 680; // 680..=743
 pub const ADDD: u16 = 172;
+/// Cambia la protezione del volume scelto.
+pub const PROT: u16 = 173;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -310,6 +316,23 @@ impl Dischi {
                         Err(e) => (format!("{}: {e}", say("Non aggiunto al pool", "Not added to the pool")), true),
                     });
                 }
+                PoolReq::ReplaceDisk { n, disk, guid } => {
+                    let r = (h.replace_disk)(n, disk, guid);
+                    m.reload((h.disks)(), (h.pool)());
+                    m.status = Some(match r {
+                        Ok(r) => (format!("{}: {r}", say("Disco sostituito", "Disk replaced")), false),
+                        Err(e) => (format!("{}: {e}", say("Disco non sostituito", "Disk not replaced")), true),
+                    });
+                }
+                PoolReq::Protect { name, protection } => {
+                    let (copies, parity) = protection.props();
+                    let r = (h.protect)(&name, copies, parity);
+                    m.reload((h.disks)(), (h.pool)());
+                    m.status = Some(match r {
+                        Ok(()) => (format!("«{name}»: {}", nm(&protection.name())), false),
+                        Err(e) => (format!("{}: {e}", say("Protezione non cambiata", "Protection not changed")), true),
+                    });
+                }
                 PoolReq::RemoveDisk(n) => {
                     let r = (h.remove_disk)(n);
                     m.reload((h.disks)(), (h.pool)());
@@ -392,6 +415,7 @@ impl Dischi {
             VOLR..=663 => self.send(Action::SelectVol((id - VOLR) as usize)),
             DEVR..=743 => self.send(Action::SelectDev((id - DEVR) as usize)),
             ADDD => self.send(Action::AddDisk),
+            PROT => self.send(Action::Protect),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -819,7 +843,7 @@ impl Dischi {
         };
         dot(p, area.x + 4, y + th.fs / 2 + 2, hc);
         let s = pool_state(hl);
-        let cnt = if pl.devs.len() == 1 { format!("1 {}", say("disco", "disk")) } else { format!("{} {} {}", pl.working(), say("dischi su", "disks of"), pl.devs.len()) };
+        let cnt = if pl.devs.len() == 1 { format!("1 {}", say("disco", "disk")) } else { format!("{} {} {}", pl.working(), if pl.working() == 1 { say("disco su", "disk of") } else { say("dischi su", "disks of") }, pl.devs.len()) };
         let line = format!("{} · {} · {} {}", say(s.0, s.1), cnt, human(pl.raw()), say("grezzi", "raw"));
         p.text_fit(area.x + 14, y, th.fs, &line, th.text2, area.w - 14, Weight::Regular);
         y += th.fs * 2 + 8;
@@ -832,8 +856,9 @@ impl Dischi {
             y,
             &[
                 (say("Nuovo volume", "New volume"), true, false, TOOL + 1),
-                (say("Aggiungi un disco", "Add a disk"), !m.pool_candidates().is_empty(), false, ADDD),
+                (if m.replacing().is_some() { say("Sostituisci il disco", "Replace the disk") } else { say("Aggiungi un disco", "Add a disk") }, !m.pool_candidates().is_empty(), false, ADDD),
                 (say("Togli dal pool", "Remove from pool"), two, true, TOOL + 2),
+                (say("Protezione", "Protection"), pl.failed() == 0 && pl.vols.get(m.vol).is_some(), false, PROT),
                 (say("Verifica", "Check"), true, false, TOOL + 5),
             ],
         );
@@ -851,7 +876,7 @@ impl Dischi {
             p.rrect(t, 7, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }));
             draw_sym(p, cx.icons, Sym::Disk, t.inset(4), rgb(0xFFFFFF));
             raw(p, t.r() + 10, ty(rr, th.fs), th.fs, &d.name, if on { fg } else if d.failed { th.red } else { th.text }, rr.w * 6 / 10, Weight::Regular);
-            let st = format!("{} · {}", human(d.bytes), say(if d.failed { "fuori dal pool" } else { "sano" }, if d.failed { "out of the pool" } else { "healthy" }));
+            let st = format!("{} · {}", human(d.bytes), say(if d.failed { "manca" } else { "sano" }, if d.failed { "missing" } else { "healthy" }));
             let w = p.text_w(th.fs_small, &st);
             p.text(rr.r() - 12 - w, ty(rr, th.fs_small), th.fs_small, &st, if on { fg } else if d.failed { th.red } else { th.text2 });
             self.hits.area(rr, DEVR + i as u16);
@@ -963,7 +988,24 @@ impl Dischi {
                 ("Applicare le modifiche?".into(), alloc::vec![Ln::List(l), Ln::Note(say("Dopo non si torna indietro.", "There is no going back.").into(), true)], "Applica")
             }
             Dialog::ConfirmInit => ("Inizializzare il disco?".into(), alloc::vec![Ln::Note(say("Crea una tabella GPT vuota: le partizioni di adesso spariscono dal disco.", "Creates an empty GPT table: the current partitions disappear from the disk.").into(), true)], "Inizializza"),
-            Dialog::AddDisk { choices, pick } => (
+            Dialog::Protect { name, prot } => (
+                format!("{} «{name}»", say("Protezione di", "Protection of")),
+                alloc::vec![
+                    Ln::Pick("Protezione", nm(&Protection::ALL[*prot].name()), D_PROT),
+                    Ln::Note(Protection::ALL[*prot].explain(m.pool.working()), Protection::ALL[*prot].tolerates() == 0),
+                    Ln::Note(say("Vale per tutto il volume, file già scritti compresi. Può volerci un po'.", "It covers the whole volume, existing files included. It may take a while.").into(), false),
+                ],
+                "Cambia",
+            ),
+            Dialog::AddDisk { choices, pick, replace: Some(n) } => (
+                format!("{} «{}»", say("Sostituisci", "Replace"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
+                alloc::vec![
+                    Ln::Pick("Partizione", choices.get(*pick).map(|c| c.2.clone()).unwrap_or_default(), D_FMT),
+                    Ln::Note(say("I dati protetti si ricostruiscono dagli altri dischi. Ciò che stava solo sul disco mancante è perso: se puoi, prima ricollega quello.", "Protected data is rebuilt from the other disks. Whatever was only on the missing disk is lost: if you can, reconnect that one first.").into(), true),
+                ],
+                "Sostituisci",
+            ),
+            Dialog::AddDisk { choices, pick, .. } => (
                 say("Aggiungi un disco al pool", "Add a disk to the pool").into(),
                 alloc::vec![
                     Ln::Pick("Partizione", choices.get(*pick).map(|c| c.2.clone()).unwrap_or_default(), D_FMT),
