@@ -307,7 +307,7 @@ fn dns_tls(ip: [u8; 4], port: u16, name: &str) -> Option<Box<dyn Stream>> {
         Ok(h)
     })?
     .ok()?;
-    crate::tlsio::wrap(name, n, h).ok()
+    if port == 443 { crate::tlsio::wrap(name, n, h).ok() } else { crate::tlsio::wrap_dot(name, n, h).ok() }
 }
 
 /// Connessioni del DNS su HTTPS: sempre verso il server scelto, mai altrove (niente redirect).

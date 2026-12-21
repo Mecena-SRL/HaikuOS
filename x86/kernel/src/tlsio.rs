@@ -32,11 +32,13 @@ impl TimeProvider for RtcTime {
 }
 
 static mut CONFIG: Option<Arc<ClientConfig>> = None;
+static mut CONFIG_DOT: Option<Arc<ClientConfig>> = None;
 
 /// Configurazione unica: radici Mozilla (più la CA di prova con `tls-test`), ALPN h2 e http/1.1.
-fn config() -> Result<Arc<ClientConfig>, HttpError> {
+/// `web = false` (DNS su TLS): ALPN «dot» (RFC 7858), mai h2 verso un resolver.
+fn config(web: bool) -> Result<Arc<ClientConfig>, HttpError> {
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
-    let slot = unsafe { &mut *core::ptr::addr_of_mut!(CONFIG) };
+    let slot = unsafe { &mut *if web { core::ptr::addr_of_mut!(CONFIG) } else { core::ptr::addr_of_mut!(CONFIG_DOT) } };
     if let Some(c) = slot {
         return Ok(c.clone());
     }
@@ -52,7 +54,7 @@ fn config() -> Result<Arc<ClientConfig>, HttpError> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     // ALPN: HTTP/2 se il sito lo offre (web::h2), altrimenti HTTP/1.1.
-    c.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    c.alpn_protocols = if web { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"dot".to_vec()] };
     let c = Arc::new(c);
     *slot = Some(c.clone());
     Ok(c)
@@ -120,9 +122,9 @@ pub struct TlsStream {
 
 impl TlsStream {
     /// Handshake sopra un socket TCP già connesso sulla scheda `idx`.
-    pub fn open(host: &str, idx: usize, h: Handle) -> Result<TlsStream, HttpError> {
+    pub fn open(host: &str, idx: usize, h: Handle, web: bool) -> Result<TlsStream, HttpError> {
         let conn = match ServerName::try_from(String::from(host)) {
-            Ok(name) => config().and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
+            Ok(name) => config(web).and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
             Err(_) => Err(HttpError::Certificate(String::from("nome host non valido"))),
         };
         let conn = match conn {
@@ -241,7 +243,12 @@ impl Drop for TlsStream {
 
 /// Per `netio`: avvolge un socket TCP aperto in una connessione TLS verificata.
 pub fn wrap(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
-    Ok(Box::new(TlsStream::open(host, idx, h)?))
+    Ok(Box::new(TlsStream::open(host, idx, h, true)?))
+}
+
+/// Come `wrap`, per il DNS su TLS (porta 853).
+pub fn wrap_dot(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
+    Ok(Box::new(TlsStream::open(host, idx, h, false)?))
 }
 
 /// Identità TLS del NAS: il seme resta nel pool (creato al primo uso), il certificato è
