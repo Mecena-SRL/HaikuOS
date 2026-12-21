@@ -3006,3 +3006,58 @@ fn le_isole_stanno_sulla_stessa_riga() {
     d.settle();
     riga(&mut d, "isola dell'app aperta");
 }
+
+#[test]
+fn le_isole_in_basso_sono_concentriche_e_allineate() {
+    // Ivan 21/12/2026: tre isole tonde come in alto, tutto concentrico (isola 44, pillola 36, tessera 28).
+    let mut d = desk(1280, 800);
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Editor, None);
+    while d.spaces < 2 {
+        d.add_space();
+    }
+    d.settle();
+    render(&mut d);
+    let (isole, tavoli, _) = d.isole_basso();
+    assert!(isole.iter().all(|r| r.y == 750 && r.h == 44) && isole[0].r() < isole[1].x && isole[1].r() < isole[2].x, "{isole:?}");
+    assert!((isole[1].cx() - 640).abs() <= 1, "al centro: {:?}", isole[1]);
+    for id in [a, b] {
+        let t = d.horizon_tab(id).unwrap();
+        assert!(t.y == 754 && t.h == 36 && t.w > 36 && t.x >= isole[1].x + 4 && t.r() <= isole[1].r() - 4, "{t:?} in {:?}", isole[1]);
+    }
+    // I pallini dei tavoli stanno sopra l'isola al centro, senza isola, e solo con due tavoli o più.
+    assert!(tavoli.len() == d.spaces && tavoli.iter().all(|p| p.y == 738 && p.h == 6), "{tavoli:?}");
+    assert_eq!(d.work().b(), 800 - 68);
+    d.spaces = 1;
+    assert!(d.isole_basso().1.is_empty());
+    assert_eq!(d.work().b(), 800 - 56);
+}
+
+#[test]
+fn senza_nomi_una_tessera_per_app_e_anteprime_al_passaggio() {
+    // Ivan 21/12/2026: senza nomi una tessera per app; al passaggio le anteprime dei fogli come
+    // Windows, dopo 400 ms: un clic apre quel foglio, il cerchio rosso lo chiude.
+    let mut d = desk(1280, 800);
+    d.cfg.nomi = false;
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Files, None);
+    let c = d.open(AppKind::Editor, None);
+    d.settle();
+    let (fa, fc) = (d.horizon_tab(a).unwrap(), d.horizon_tab(c).unwrap());
+    assert!(d.horizon_tab(b) == Some(fa) && fa.w == 36 && fc.w == 36 && fa != fc, "{fa:?} {fc:?}");
+    let top = |d: &Desk| d.top_index().map(|i| d.window_ids()[i]).unwrap();
+    let carta = |d: &mut Desk| {
+        d.pointer(fa.cx(), fa.cy());
+        assert!(d.isole_basso().2.is_none(), "prima dei 400 ms niente anteprime");
+        d.tick(d.now + 450);
+        d.isole_basso().2.expect("anteprime dopo 400 ms").1
+    };
+    let v = carta(&mut d);
+    assert_eq!(v.iter().map(|e| e.0).collect::<Vec<_>>(), [a, b]);
+    d.click(v[0].1.cx(), v[0].1.cy());
+    assert_eq!(top(&d), a);
+    let v = carta(&mut d);
+    d.click(v[1].1.r() - 18, v[1].1.y + 16);
+    d.settle();
+    assert!(!d.window_ids().contains(&b) && d.window_ids().contains(&a));
+}
