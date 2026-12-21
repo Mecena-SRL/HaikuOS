@@ -4588,3 +4588,42 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
 }
+
+/// Il player di sistema è uno: dalle Regolazioni si ferma Musica, si sposta il brano, si mescola; il
+/// segno del volume è muto e poi com'era.
+#[test]
+fn il_player_di_sistema_comanda_chi_suona() {
+    use haiku_desk::player::Tasto;
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    assert!(d.media.playing && d.media.track.is_some());
+    d.key(Key::Char('a'), Mods { sup: true, ..Mods::NONE });
+    let qui = |d: &Desk, t: Tasto| d.player_rect(t).unwrap();
+    let r = qui(&d, Tasto::Suona);
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(!d.media.playing, "Pausa dalle Regolazioni");
+    let r = qui(&d, Tasto::Tempo);
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    let meta = d.media.dur / 2;
+    assert!(d.media.pos.abs_diff(meta) < d.media.dur / 50, "il brano va a metà: {} di {}", d.media.pos, d.media.dur);
+    let r = qui(&d, Tasto::Casuale);
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(d.media.casuale);
+    // Coi tasti: Invio sul volume è muto, e poi com'era.
+    let v = d.media.volume;
+    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+        d.key(k, Mods::NONE);
+    }
+    assert_eq!(d.media.volume, 0);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.media.volume, v);
+}

@@ -13,7 +13,7 @@ use alloc::string::String;
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
     if primary {
         p.rrect(r, r.h / 2, th.accent);
-        p.text_center(r, th.fs, label, rgb(0xFFFFFF), Weight::Bold);
+        p.text_center(r, th.fs, label, th.on(th.accent), Weight::Bold);
     } else {
         p.rrect(r, r.h / 2, th.control);
         p.stroke(r, r.h / 2, 1, th.sep);
@@ -47,6 +47,38 @@ pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: u
 pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
     let w = r.w / n.max(1) as i32;
     Rect::new(r.x + w * i as i32, r.y, w, r.h)
+}
+
+/// Il selettore a parole: capsula di carta col filo, la scelta è una capsula di luce. Ogni parola ha il
+/// posto che le serve e il resto si divide in parti uguali. Torna le zone.
+pub fn segmenti(p: &mut Painter, r: Rect, parole: &[&str], sel: usize, m: (i32, i32), th: &Theme) -> alloc::vec::Vec<Rect> {
+    let n = parole.len().max(1) as i32;
+    let l: alloc::vec::Vec<i32> = parole.iter().map(|t| p.text_w_ex(th.fs_small, t, Face::Ui, Weight::Medium)).collect();
+    let aria = r.w - l.iter().sum::<i32>();
+    let (mut x, mut v) = (r.x, alloc::vec::Vec::with_capacity(l.len()));
+    for (i, w) in l.into_iter().enumerate() {
+        let b = if i as i32 == n - 1 { r.r() } else { x + w + aria / n };
+        v.push(Rect::new(x, r.y, b - x, r.h));
+        x = b;
+    }
+    segmenti_in(p, &v, parole, sel, th.fs_small, m, th);
+    v
+}
+
+/// Il selettore a parole su zone già decise, una accanto all'altra.
+pub fn segmenti_in(p: &mut Painter, zone: &[Rect], parole: &[&str], sel: usize, fs: i32, m: (i32, i32), th: &Theme) {
+    let Some(r) = zone.iter().copied().reduce(|a, b| a.union(&b)) else { return };
+    p.rrect(r, r.h / 2, th.control);
+    p.stroke(r, r.h / 2, 1, th.sep);
+    for (i, (z, t)) in zone.iter().zip(parole).enumerate() {
+        let q = z.inset(2);
+        if i == sel {
+            p.rrect(q, q.h / 2, th.accent);
+        } else if q.contains(m.0, m.1) {
+            p.rrect(q, q.h / 2, th.hover);
+        }
+        p.text_center(q, fs, t, if i == sel { th.on(th.accent) } else { th.text }, if i == sel { Weight::Medium } else { Weight::Regular });
+    }
 }
 
 /// Il colore dell'incavo: caselle, cartelle di app, fondi in cui sta qualcosa.
@@ -117,8 +149,13 @@ pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
     p.circle(kx + 6, r.y + 10, 6, if on { th.on(th.accent) } else { th.text3 });
 }
 
-/// Slider: `v` 0..=1000.
+/// Il cursore del sistema: `v` 0..=1000.
 pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
+    slider_foc(p, r, v, false, th);
+}
+
+/// Il cursore, con l'anello del fuoco attorno al pomo se è scelto coi tasti.
+pub fn slider_foc(p: &mut Painter, r: Rect, v: i32, fuoco: bool, th: &Theme) {
     let cy = r.cy();
     let tr = Rect::new(r.x, cy - 2, r.w, 4);
     // Piatto: traccia incavata col filo, parte piena di luce, pomo di luce con l'anello di carta.
@@ -126,8 +163,44 @@ pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     p.stroke(tr, 2, 1, th.sep);
     let x = r.x + r.w * v.clamp(0, 1000) / 1000;
     p.rrect(Rect::new(r.x, cy - 2, x - r.x, 4), 2, th.accent);
+    if fuoco {
+        p.circle(x, cy, 13, th.accent);
+    }
     p.circle(x, cy, 11, th.window);
     p.circle(x, cy, 8, th.accent);
+}
+
+/// Un cursore coi suoi pezzi: il segno a sinistra, largo `segno` (0 = senza), la traccia, e 44 punti
+/// a destra per il valore in numeri. Torna segno e traccia.
+pub fn slider_zone(r: Rect, segno: i32) -> (Rect, Rect) {
+    let x = r.x + segno + 8;
+    (Rect::new(r.x, r.cy() - 14, segno, 28), Rect::new(x, r.y, r.r() - 48 - x, r.h))
+}
+
+/// Il cursore con le sue parole (bibbia, «Controlli»): il segno (un clic: muto, o la luce al minimo),
+/// la traccia e il valore `n` in numeri a destra. Torna la traccia.
+#[allow(clippy::too_many_arguments)]
+pub fn slider_num(p: &mut Painter, ic: &mut Icons, r: Rect, v: i32, segno: Option<(Sym, bool)>, n: &str, fuoco: bool, th: &Theme) -> Rect {
+    let (s, t) = slider_zone(r, if segno.is_some() { 28 } else { 0 });
+    if let Some((sy, caldo)) = segno {
+        if caldo {
+            p.circle(s.cx(), s.cy(), 14, th.hover);
+        }
+        draw_sym(p, ic, sy, s.centered(18, 18), th.text);
+    }
+    slider_foc(p, t, v, fuoco, th);
+    let w = p.text_w(th.fs_small, n);
+    p.text(r.r() - w, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, n, th.text2);
+    t
+}
+
+/// Il segno del volume: muto, basso, alto.
+pub fn segno_volume(v: i32) -> Sym {
+    match v {
+        ..=0 => Sym::Mute,
+        1..=499 => Sym::VolumeLow,
+        _ => Sym::Volume,
+    }
 }
 
 pub fn slider_value(r: Rect, x: i32) -> i32 {

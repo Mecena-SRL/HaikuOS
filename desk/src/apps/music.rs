@@ -6,10 +6,11 @@
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
-use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
+use crate::icons::{draw_app, AppIcon, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::say;
 use crate::paint::Painter;
+use crate::player::{self, Misura, Tasto};
 use crate::text::Weight;
 use crate::ui;
 use alloc::format;
@@ -33,8 +34,6 @@ pub struct Music {
     pub pos: u32,
     pub shuffle: bool,
     pub repeat: bool,
-    /// Volume di prima del muto (0 = non muto).
-    muto: i32,
     last_ms: u32,
     scroll: i32,
     /// Album aperto nella sua scheda.
@@ -42,10 +41,12 @@ pub struct Music {
     /// Brani (o copertine: il primo brano dell'album) in ordine di lettura e il fuoco della tastiera.
     rows: Vec<(Id, Rect)>,
     kb: Option<usize>,
-    ctrl: Vec<(Rect, u16)>,
-    seek: Rect,
-    vol: Rect,
-    dragging: u8,
+    /// «Riproduci» della scheda dell'album.
+    tutto: Rect,
+    /// Le zone del player di sistema, e quella che si trascina.
+    ctrl: Vec<(Rect, Tasto)>,
+    preso: Option<(Rect, Tasto)>,
+    cart: Option<(Rect, String)>,
     view: Rect,
     content_h: i32,
 }
@@ -99,16 +100,15 @@ impl Music {
             pos: 0,
             shuffle: false,
             repeat: false,
-            muto: 0,
             last_ms: 0,
             scroll: 0,
             album: None,
             rows: Vec::new(),
             kb: None,
             ctrl: Vec::new(),
-            seek: Rect::default(),
-            vol: Rect::default(),
-            dragging: 0,
+            tutto: Rect::default(),
+            preso: None,
+            cart: None,
             view: Rect::default(),
             content_h: 0,
         };
@@ -188,6 +188,7 @@ impl Music {
         m.playing = self.playing;
         m.pos = self.pos;
         m.dur = cur.map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
+        (m.casuale, m.ripeti) = (self.shuffle, self.repeat);
         if changed && self.playing {
             cx.reqs.push(Req::NowPlaying);
         }
@@ -263,7 +264,7 @@ impl Music {
             p.text(tx, iy, th.fs_small, &format!("{} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60), th.text3);
             let pb = if low { Rect::new(body.r() - 136, y + 2, 120, 30) } else { Rect::new(tx, cover.b() - 30, 120.min(tw), 30) };
             ui::button(p, pb, "Riproduci", true, &th);
-            self.ctrl.push((pb, 507));
+            self.tutto = pb;
             y = cover.b().max(iy + th.fs_small * 5 / 4) + 20;
         } else if self.section != Section::Artists {
             for (label, pct) in [("Titolo", 0), ("Artista", 45), ("Album", 70), ("Durata", 90)] {
@@ -380,11 +381,12 @@ impl App for Music {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        let (bar, body) = r.split_bottom(76.min(r.h / 3));
+        let misura = Misura::di(r.w, r.h, cx.forma == crate::config::Forma::Telefono);
+        let (bar, body) = r.split_bottom(misura.alta().min(r.h / 3));
         self.view = body;
         let old = p.clip_to(body);
         self.rows.clear();
-        self.ctrl.clear();
+        self.tutto = Rect::default();
         let cur = self.current();
         let list = self.list(cx.fs);
         let y = body.y + 12 - self.scroll;
@@ -402,69 +404,37 @@ impl App for Music {
         }
         ui::scrollbar(p, body.inset(2), self.content_h, body.h, self.scroll, &th);
         p.restore(old);
-        // Barra di riproduzione.
+        // Il player del sistema, in fondo.
+        self.sync(cx);
         p.fill(bar, th.toolbar);
         p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-        // Stretto (PSP, telefono): niente casuale e ripeti (restano nel ☰), avanzamento a filo sopra.
-        let (k, narrow) = (bar.h - 20, bar.w < 640);
-        let ar = Rect::new(bar.x + 12, bar.y + 10, k, k);
-        let (cxm, bs, cy) = (bar.x + bar.w / 2, 18, if narrow { bar.cy() } else { bar.y + 22 });
-        let tw = if narrow { cxm - 70 - ar.r() - 12 } else { bar.w / 4 };
-        if let Some(c) = cur {
-            art(cx, p, c, ar, 6);
-            let (t, a, _) = meta(cx.fs, c);
-            p.text_fit(ar.r() + 12, ar.y + 4, th.fs, &t, th.text, tw, Weight::Bold);
-            p.text_fit(ar.r() + 12, ar.y + 8 + th.fs, th.fs_small, &a, th.text2, tw, Weight::Regular);
-        } else {
-            draw_app(p, cx.icons, AppIcon::Music, ar);
-            p.text_fit(ar.r() + 12, ar.cy() - th.fs / 2, th.fs, "Nessun brano", th.text2, tw, Weight::Regular);
-        }
-        for (s, dx, id, on) in [
-            (Sym::Shuffle, -100, 503u16, self.shuffle),
-            (Sym::Prev, -50, 502, false),
-            (if self.playing { Sym::Pause } else { Sym::Play }, 0, 500, false),
-            (Sym::Next, 50, 501, false),
-            (Sym::Repeat, 100, 504, self.repeat),
-        ] {
-            let sz = match id {
-                500 => bs + 6,
-                503 | 504 if narrow => continue,
-                503 | 504 => bs - 4,
-                _ => bs,
-            };
-            let br = Rect::new(cxm + dx - sz / 2, cy - sz / 2, sz, sz);
-            draw_sym(p, cx.icons, s, br, if on { th.accent } else { th.text });
-            self.ctrl.push((br.inset(-6), id));
-        }
-        let dur = cur.map(|c| secs(cx.fs, c) * 1000).unwrap_or(0).max(1);
-        let sk = if narrow { Rect::new(bar.x, bar.y - 5, bar.w, 12) } else { Rect::new(cxm - (bar.w / 5).min(220), bar.b() - 26, 2 * (bar.w / 5).min(220), 14) };
-        if !narrow {
-            p.text(sk.x - 48, sk.y - 1, th.fs_small, &mmss(self.pos), th.text2);
-            p.text(sk.r() + 10, sk.y - 1, th.fs_small, &mmss(dur), th.text2);
-        }
-        p.rrect(Rect::new(sk.x, sk.cy() - 2, sk.w, 4), 2, th.sel_soft);
-        p.rrect(Rect::new(sk.x, sk.cy() - 2, (sk.w as i64 * self.pos as i64 / dur as i64) as i32, 4), 2, th.text2);
-        self.seek = sk;
-        let vr = Rect::new(bar.r() - 130, bar.cy() - 10, 100, 20);
-        self.vol = Rect::default();
-        if vr.x - 30 > sk.r() + 50 {
-            draw_sym(p, cx.icons, Sym::Volume, Rect::new(vr.x - 24, vr.cy() - 8, 16, 16), th.text2);
-            ui::slider(p, vr, cx.media.volume, &th);
-            self.vol = vr;
-        }
-        self.sync(cx);
+        let m = (cx.mouse.0, cx.mouse.1);
+        let q = bar.inset_xy(12, if misura == Misura::Barra { 8 } else { (bar.h - 66).max(0) / 2 });
+        let (fs, thumbs) = (&*cx.fs, &mut *cx.thumbs);
+        self.ctrl = player::draw(p, cx.icons, misura, q, cx.media, &mut |p, ic, a| match cur {
+            Some(c) => {
+                let d = p.dev(a);
+                p.image(thumbs.get(fs, c, d.w, d.h), a, 8);
+            }
+            None => draw_app(p, ic, AppIcon::Music, a),
+        }, m, None, &th);
+        self.cart = self.ctrl.iter().find(|(q, t)| *t != Tasto::Brano && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(cx.media)));
+    }
+
+    fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        self.cart.clone().filter(|c| c.0.contains(x, y))
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
         self.kb = None;
-        if let Some(&(_, id)) = self.ctrl.iter().find(|(r, _)| r.contains(x, y)) {
-            return self.menu(cx, id);
-        }
-        for (k, r) in [(1, self.seek), (2, self.vol)] {
-            if r.inset(-4).contains(x, y) {
-                self.dragging = k;
-                return self.drag(cx, x, y);
+        if let Some(&(q, t)) = self.ctrl.iter().rev().find(|(r, _)| r.contains(x, y)) {
+            if player::premi(cx.media, t, q, x) {
+                self.preso = Some((q, t));
             }
+            return;
+        }
+        if self.tutto.contains(x, y) {
+            return self.menu(cx, 507);
         }
         if let Some(&(id, _)) = self.rows.iter().find(|(_, r)| r.contains(x, y)) {
             self.pick(cx.fs, id);
@@ -472,18 +442,13 @@ impl App for Music {
     }
 
     fn drag(&mut self, cx: &mut Ctx, x: i32, _y: i32) {
-        match self.dragging {
-            1 => {
-                let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
-                self.pos = (ui::slider_value(self.seek, x) as u32 * dur / 1000).min(dur);
-            }
-            2 => cx.media.volume = ui::slider_value(self.vol, x),
-            _ => {}
+        if let Some((q, t)) = self.preso {
+            player::premi(cx.media, t, q, x);
         }
     }
 
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
-        self.dragging = 0;
+        self.preso = None;
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
@@ -507,7 +472,7 @@ impl App for Music {
                 return true;
             }
             Key::Char('m') | Key::Char('M') if !m.cmd() => {
-                (cx.media.volume, self.muto) = if self.muto > 0 { (self.muto, 0) } else { (0, cx.media.volume.max(1)) };
+                cx.media.muta();
                 return true;
             }
             Key::Char(c @ '1'..='4') if m.alt => 510 + (c as u16 - '1' as u16),
@@ -530,13 +495,18 @@ impl App for Music {
         match cmd {
             1 => self.toggle(cx.fs),
             2 => self.next(cx.fs, 1),
-            3 => self.next(cx.fs, -1),
+            3 => self.menu(cx, 502),
+            4 => self.shuffle = !self.shuffle,
+            5 => self.repeat = !self.repeat,
             9 => {
                 if let Some(t) = cx.media.track {
                     self.play_file(cx.fs, t);
                 }
             }
             _ => {}
+        }
+        if let Some(v) = cx.media.vai.take() {
+            self.pos = v;
         }
         let dt = cx.now_ms.wrapping_sub(self.last_ms).min(500);
         self.last_ms = cx.now_ms;
