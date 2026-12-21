@@ -14,4 +14,13 @@ fn main() {
     let t = Instant::now();
     let (_, p) = web::render_html(&html, None, &css, (1200.0, 800.0), &ApproxMeasure, &MatchState::default());
     eprintln!("cascata+layout: {} ms, {} disegni, alta {}", t.elapsed().as_millis(), p.items.len(), p.height);
+    pins(&p);
+}
+
+#[allow(dead_code)]
+fn pins(p: &web::layout::Page) {
+    for pin in &p.pins {
+        let t: Vec<String> = pin.items.iter().filter_map(|i| match i { web::layout::Item::Text { text, .. } => Some(text.clone()), web::layout::Item::Image { alt, .. } => Some(format!("[img {alt}]")), _ => None }).take(6).collect();
+        eprintln!("pin fixed={} top={} h={} items={} {:?}", pin.fixed, pin.top, pin.h, pin.items.len(), t);
+    }
 }

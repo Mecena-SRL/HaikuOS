@@ -816,9 +816,62 @@ pub fn document_stylesheets(doc: &Document, vp: Viewport) -> Vec<Stylesheet> {
 }
 
 /// Calcola gli stili di tutti gli elementi. `sheets` comprende il foglio UA e quelli dell'autore.
+/// Regole indicizzate per la chiave del composto soggetto (il più a destra, `parts[0]`) (id, classe, tipo): per ogni elemento
+/// si provano solo quelle che possono combaciare, in ordine di foglio (come fanno i motori veri).
+struct RuleIndex<'a> {
+    rules: Vec<(Origin, &'a StyleRule)>,
+    by: alloc::collections::BTreeMap<(u8, String), Vec<usize>>,
+    any: Vec<usize>,
+}
+
+impl<'a> RuleIndex<'a> {
+    fn new(sheets: &'a [Stylesheet], pseudo: bool) -> Self {
+        use super::selector::Simple;
+        let mut ix = RuleIndex { rules: Vec::new(), by: Default::default(), any: Vec::new() };
+        for sheet in sheets {
+            for rule in &sheet.rules {
+                let i = ix.rules.len();
+                ix.rules.push((sheet.origin, rule));
+                for sel in rule.selectors.iter().filter(|s| s.pseudo_element.is_some() == pseudo || !pseudo) {
+                    let last = sel.parts.first().map(|p| p.0.as_slice()).unwrap_or(&[]);
+                    let key = last.iter().find_map(|x| match x { Simple::Id(v) => Some((0, v.clone())), _ => None })
+                        .or_else(|| last.iter().find_map(|x| match x { Simple::Class(v) => Some((1, v.clone())), _ => None }))
+                        .or_else(|| last.iter().find_map(|x| match x { Simple::Type(v) => Some((2, v.to_ascii_lowercase())), _ => None }));
+                    match key {
+                        Some(k) => ix.by.entry(k).or_default().push(i),
+                        None => ix.any.push(i),
+                    }
+                }
+            }
+        }
+        ix
+    }
+
+    /// Indici (in ordine) delle regole candidate per l'elemento.
+    fn candidates(&self, e: &crate::dom::Element) -> Vec<usize> {
+        let mut v = self.any.clone();
+        let mut add = |k: (u8, String)| {
+            if let Some(l) = self.by.get(&k) {
+                v.extend_from_slice(l);
+            }
+        };
+        if let Some(id) = e.attr("id") {
+            add((0, String::from(id)));
+        }
+        for c in e.attr("class").unwrap_or("").split_ascii_whitespace() {
+            add((1, String::from(c)));
+        }
+        add((2, e.name.to_ascii_lowercase()));
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
 pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport) -> Styles {
     let mut styles: Vec<Option<ComputedStyle>> = alloc::vec![None; doc.nodes.len()];
     let matcher = Matcher { doc, state };
+    let ix = RuleIndex::new(sheets, false);
     let root_style = ComputedStyle::initial();
     let mut root_font = 16.0;
     // Visita in ordine di documento: il genitore è sempre calcolato prima dei figli.
@@ -827,21 +880,18 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         let parent_style = doc.parent(n).and_then(|p| styles[p].as_ref()).unwrap_or(&root_style).clone();
         // Raccolta delle dichiarazioni con la loro priorità.
         let mut matched: Vec<((u8, Specificity, usize), &Declaration)> = Vec::new();
-        let mut order = 0usize;
-        for sheet in sheets {
-            for rule in &sheet.rules {
-                order += 1;
-                let best = rule.selectors.iter().filter(|s| matcher.matches(s, n)).map(|s| s.specificity()).max();
-                if let Some(spec) = best {
-                    for d in &rule.decls {
-                        let rank = match (sheet.origin, d.important) {
-                            (Origin::UserAgent, false) => 0,
-                            (Origin::Author, false) => 1,
-                            (Origin::Author, true) => 3,
-                            (Origin::UserAgent, true) => 5,
-                        };
-                        matched.push(((rank, spec, order), d));
-                    }
+        for i in ix.candidates(e) {
+            let (origin, rule) = ix.rules[i];
+            let best = rule.selectors.iter().filter(|s| matcher.matches(s, n)).map(|s| s.specificity()).max();
+            if let Some(spec) = best {
+                for d in &rule.decls {
+                    let rank = match (origin, d.important) {
+                        (Origin::UserAgent, false) => 0,
+                        (Origin::Author, false) => 1,
+                        (Origin::Author, true) => 3,
+                        (Origin::UserAgent, true) => 5,
+                    };
+                    matched.push(((rank, spec, i + 1), d));
                 }
             }
         }
@@ -890,27 +940,28 @@ fn content_text(v: &[Cv], e: &crate::dom::Element) -> Option<String> {
 /// che lo riguardano. Va chiamata dopo `compute_styles` (i selettori non vedono i nodi generati).
 pub fn generate_pseudos(doc: &mut Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport, styles: &mut Styles) {
     let root_font = doc.children(Document::ROOT).iter().find_map(|&c| styles.get(c)).map_or(16.0, |s| s.font_size);
+    let ix = RuleIndex::new(sheets, true);
+    if ix.by.is_empty() && ix.any.is_empty() {
+        return;
+    }
     for n in doc.descendants(Document::ROOT) {
         let Some(parent_style) = styles.get(n).cloned() else { continue };
         let Some(el) = doc.element(n).cloned() else { continue };
         for kind in ["before", "after"] {
             let matcher = Matcher { doc, state };
             let mut matched: Vec<((u8, Specificity, usize), Declaration)> = Vec::new();
-            let mut order = 0usize;
-            for sheet in sheets {
-                for rule in &sheet.rules {
-                    order += 1;
-                    let best = rule.selectors.iter().filter(|s| matcher.matches_pseudo(s, n, kind)).map(|s| s.specificity()).max();
-                    if let Some(spec) = best {
-                        for d in &rule.decls {
-                            let rank = match (sheet.origin, d.important) {
-                                (Origin::UserAgent, false) => 0,
-                                (Origin::Author, false) => 1,
-                                (Origin::Author, true) => 3,
-                                (Origin::UserAgent, true) => 5,
-                            };
-                            matched.push(((rank, spec, order), d.clone()));
-                        }
+            for i in ix.candidates(&el) {
+                let (origin, rule) = ix.rules[i];
+                let best = rule.selectors.iter().filter(|s| matcher.matches_pseudo(s, n, kind)).map(|s| s.specificity()).max();
+                if let Some(spec) = best {
+                    for d in &rule.decls {
+                        let rank = match (origin, d.important) {
+                            (Origin::UserAgent, false) => 0,
+                            (Origin::Author, false) => 1,
+                            (Origin::Author, true) => 3,
+                            (Origin::UserAgent, true) => 5,
+                        };
+                        matched.push(((rank, spec, i + 1), d.clone()));
                     }
                 }
             }
