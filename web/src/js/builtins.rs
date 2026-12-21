@@ -53,6 +53,9 @@ pub fn pow(x: f64, y: f64) -> f64 {
     if y == 0.5 {
         return sqrt(x);
     }
+    if y != floor(y) || y.abs() >= 2147483648.0 || x.is_nan() || x.is_infinite() || x == 0.0 {
+        return super::math::pow(x, y);
+    }
     if y == floor(y) && y.abs() < 2147483648.0 {
         let mut e = y.abs() as u32;
         let (mut b, mut r) = (x, 1.0);
@@ -814,6 +817,9 @@ fn is_nan(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn is_finite(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(Value::Bool(num_arg(it, args, 0).is_finite()))
 }
+fn num_is_safe_integer(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    Ok(Value::Bool(matches!(a(args, 0), Value::Num(n) if n.is_finite() && n == floor(n) && n.abs() <= 9007199254740991.0)))
+}
 fn num_is_integer(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(Value::Bool(matches!(a(args, 0), Value::Num(n) if n.is_finite() && n == floor(n))))
 }
@@ -1189,7 +1195,7 @@ pub fn install(it: &mut Interp) {
 
     let n = ctor(it, "Number", num_ctor, &num_p);
     def(it, &n, "isInteger", num_is_integer);
-    def(it, &n, "isSafeInteger", num_is_integer);
+    def(it, &n, "isSafeInteger", num_is_safe_integer);
     def(it, &n, "isNaN", num_is_nan);
     def(it, &n, "isFinite", num_is_finite_strict);
     def(it, &n, "parseFloat", parse_float);

@@ -1,4 +1,4 @@
-//! RegExp (con i metodi di String che le usano), Map, Set e Date.
+//! RegExp (con i metodi di String che le usano), Map e Set.
 use super::regex::Regex;
 use super::{builtins, Interp, Kind, Native, Obj, Res, Value};
 use alloc::format;
@@ -401,135 +401,6 @@ fn coll_for_each(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     Ok(Value::Undef)
 }
 
-// ---- Date (UTC, senza fusi orari) ----
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
-    let z = z + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + (m <= 2) as i64, m, d)
-}
-fn time_of(it: &mut Interp, this: &Value) -> Result<f64, Value> {
-    let t = it.get(this, "__t")?;
-    Ok(it.to_num(&t))
-}
-fn parse_iso(s: &str) -> f64 {
-    let s = s.trim();
-    let (date, time) = match s.split_once(['T', ' ']) {
-        Some((d, t)) => (d, t),
-        None => (s, ""),
-    };
-    let mut dp = date.split('-');
-    let (Some(y), m, d) = (dp.next().and_then(|x| x.parse::<i64>().ok()), dp.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(1), dp.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(1)) else { return f64::NAN };
-    let time = time.trim_end_matches('Z');
-    let mut tp = time.split(':');
-    let h = tp.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
-    let mi = tp.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
-    let sec: f64 = tp.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
-    ((days_from_civil(y, m, d) * 86400 + h * 3600 + mi * 60) as f64 + sec) * 1000.0
-}
-fn date_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
-    let t = match args.len() {
-        0 => it.now_ms,
-        1 => match &args[0] {
-            Value::Str(s) => parse_iso(s),
-            v => it.to_num(v),
-        },
-        _ => {
-            let n: Vec<f64> = (0..7).map(|i| if i < args.len() { it.to_num(&args[i]) } else if i == 2 { 1.0 } else { 0.0 }).collect();
-            let (y, mo) = (n[0] as i64 + (n[1] as i64).div_euclid(12), (n[1] as i64).rem_euclid(12));
-            (days_from_civil(y, mo + 1, 1) as f64 + n[2] - 1.0) * 86400000.0 + n[3] * 3600000.0 + n[4] * 60000.0 + n[5] * 1000.0 + n[6]
-        }
-    };
-    if let Value::Obj(o) = this {
-        if matches!(o.borrow().kind, Kind::Plain) {
-            it.put(this, "__t", Value::Num(t))?;
-            return Ok(this.clone());
-        }
-    }
-    // chiamata senza `new`: stringa dell'istante attuale
-    Ok(Value::Str(iso(it.now_ms).into()))
-}
-fn iso(t: f64) -> String {
-    if !t.is_finite() {
-        return "Invalid Date".into();
-    }
-    let ms = t as i64;
-    let (days, rem) = (ms.div_euclid(86400000), ms.rem_euclid(86400000));
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", rem / 3600000, rem / 60000 % 60, rem / 1000 % 60, rem % 1000)
-}
-fn date_now(it: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Num(it.now_ms))
-}
-fn date_parse(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    let s = s_arg(it, args, 0)?;
-    Ok(Value::Num(parse_iso(&s)))
-}
-fn d_time(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Num(time_of(it, this)?))
-}
-fn d_iso(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = time_of(it, this)?;
-    if !t.is_finite() {
-        return Err(it.err("RangeError", "Invalid time value"));
-    }
-    Ok(Value::Str(iso(t).into()))
-}
-fn d_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let t = time_of(it, this)?;
-    Ok(Value::Str(iso(t).into()))
-}
-fn field(it: &mut Interp, this: &Value, f: u8) -> Res {
-    let t = time_of(it, this)?;
-    if !t.is_finite() {
-        return Ok(Value::Num(f64::NAN));
-    }
-    let ms = t as i64;
-    let (days, rem) = (ms.div_euclid(86400000), ms.rem_euclid(86400000));
-    let (y, m, d) = civil_from_days(days);
-    Ok(Value::Num(match f {
-        0 => y,
-        1 => m - 1,
-        2 => d,
-        3 => rem / 3600000,
-        4 => rem / 60000 % 60,
-        5 => rem / 1000 % 60,
-        6 => rem % 1000,
-        _ => (days + 4).rem_euclid(7),
-    } as f64))
-}
-macro_rules! dfield {
-    ($n:ident, $f:expr) => {
-        fn $n(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-            field(it, this, $f)
-        }
-    };
-}
-dfield!(d_year, 0);
-dfield!(d_month, 1);
-dfield!(d_date, 2);
-dfield!(d_hours, 3);
-dfield!(d_minutes, 4);
-dfield!(d_seconds, 5);
-dfield!(d_millis, 6);
-dfield!(d_day, 7);
-fn d_offset(_: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Num(0.0))
-}
-
 pub fn install(it: &mut Interp) {
     let ctor = |it: &mut Interp, name: &str, f: Native, proto: &Value| -> Value {
         let c = it.make_fn(f);
@@ -561,18 +432,6 @@ pub fn install(it: &mut Interp) {
             def(it, &p, k, f);
         }
         def(it, &p, if is_set { "add" } else { "set" }, coll_set);
-    }
-    let dp = it.new_obj();
-    let d = ctor(it, "Date", date_ctor, &dp);
-    def(it, &d, "now", date_now);
-    def(it, &d, "parse", date_parse);
-    for (k, f) in [
-        ("getTime", d_time as Native), ("valueOf", d_time), ("toISOString", d_iso), ("toJSON", d_iso), ("toString", d_to_string), ("getFullYear", d_year), ("getMonth", d_month),
-        ("getDate", d_date), ("getHours", d_hours), ("getMinutes", d_minutes), ("getSeconds", d_seconds), ("getMilliseconds", d_millis), ("getDay", d_day), ("getUTCFullYear", d_year),
-        ("getUTCMonth", d_month), ("getUTCDate", d_date), ("getUTCHours", d_hours), ("getUTCMinutes", d_minutes), ("getUTCSeconds", d_seconds), ("getUTCDay", d_day),
-        ("getTimezoneOffset", d_offset),
-    ] {
-        def(it, &dp, k, f);
     }
     let _ = ToString::to_string(&0);
 }

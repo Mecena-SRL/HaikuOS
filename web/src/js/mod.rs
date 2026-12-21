@@ -4,10 +4,12 @@
 //! generatori, async/Promise, espressioni regolari, Date, Map/Set.
 //! Ogni esecuzione ha un tetto di passi e di profondità: uno script ostile non blocca il browser.
 pub mod builtins;
+pub mod date;
 pub mod dom;
 pub mod extras;
 pub mod fetch;
 pub mod lex;
+pub mod math;
 pub mod parse;
 pub mod promise;
 pub mod props;
@@ -269,7 +271,23 @@ pub fn num_str(n: f64) -> String {
     } else if n == 0.0 {
         "0".into()
     } else {
-        format!("{n}")
+        // cifre più corte che tornano indietro (`{:e}`), poi la forma di Number::toString
+        let e = format!("{:e}", n.abs());
+        let (m, x) = e.split_once('e').unwrap_or((&e, "0"));
+        let digits: String = m.chars().filter(|c| *c != '.').collect();
+        let k = digits.len() as i32;
+        let np = x.parse::<i32>().unwrap_or(0) + 1;
+        let body = if k <= np && np <= 21 {
+            format!("{digits}{}", "0".repeat((np - k) as usize))
+        } else if 0 < np && np <= 21 {
+            format!("{}.{}", &digits[..np as usize], &digits[np as usize..])
+        } else if -6 < np && np <= 0 {
+            format!("0.{}{digits}", "0".repeat((-np) as usize))
+        } else {
+            let sign = if np - 1 < 0 { '-' } else { '+' };
+            if k == 1 { format!("{digits}e{sign}{}", (np - 1).abs()) } else { format!("{}.{}e{sign}{}", &digits[..1], &digits[1..], (np - 1).abs()) }
+        };
+        if n < 0.0 { format!("-{body}") } else { body }
     }
 }
 
@@ -335,20 +353,44 @@ impl Interp {
         builtins::install(&mut it);
         promise::install(&mut it);
         extras::install(&mut it);
+        date::install(&mut it);
+        math::install(&mut it);
         install_symbol(&mut it);
         props::install(&mut it);
         // oggetto globale: copia dei globali, `globalThis` e `this` di primo livello
         let g = it.new_obj();
-        let names: Vec<Rc<str>> = it.global.vars.borrow().iter().map(|x| x.0.clone()).collect();
-        for n in names {
-            if let Some(v) = it.global.get(&n) {
-                let _ = it.put(&g, &n, v);
-            }
-        }
         let _ = it.put(&g, "globalThis", g.clone());
         it.global.declare("globalThis", g.clone(), true);
         it.global.declare("this", g, true);
+        it.sync_global_obj();
+        it.run_prelude();
+        it.sync_global_obj();
         it
+    }
+
+    /// Copia nell'oggetto globale i globali che ancora non vi compaiono.
+    fn sync_global_obj(&mut self) {
+        let Some(Value::Obj(g)) = self.global.get("globalThis") else { return };
+        let vars: Vec<(Rc<str>, Value)> = self.global.vars.borrow().iter().filter(|x| &*x.0 != "this").map(|x| (x.0.clone(), x.1.clone())).collect();
+        for (n, v) in vars {
+            if !g.borrow().props.iter().any(|p| p.0 == n) {
+                g.borrow_mut().props.push((n.clone(), v));
+                g.borrow_mut().set_attr(&n, props::NE);
+            }
+        }
+    }
+
+    /// Funzioni di libreria scritte in JS (`prelude.js`): coda lunga di metodi e globali.
+    fn run_prelude(&mut self) {
+        if let Ok(p) = parse::parse_program(include_str!("prelude.js")) {
+            let g = self.global.clone();
+            self.max_steps = 5_000_000;
+            for s in &p {
+                let _ = self.exec(s, &g);
+            }
+            self.steps = 0;
+            self.log.clear();
+        }
     }
 
     /// Variabile globale non dichiarata: cerca tra le proprietà dell'oggetto globale.
