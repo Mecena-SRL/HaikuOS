@@ -599,7 +599,7 @@ pub struct Desk {
     ptr_hide: bool,
     ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
-    caldi: Vec<(u32, Rect)>,
+    caldi: Vec<(u32, Rect, bool)>,
     pub cursor: Cursor,
     reqs: Vec<Req>,
     /// Appunti di testo del sistema (`Ctx::clip`).
@@ -3256,7 +3256,7 @@ impl Desk {
         // Da un controllo a un altro: il sistema ridisegna il foglio, l'app non se ne accorge.
         let (prima, dopo) = (self.caldo(ox, oy), self.caldo(x, y));
         if prima != dopo {
-            for (id, _) in [prima, dopo].into_iter().flatten() {
+            for (id, ..) in [prima, dopo].into_iter().flatten() {
                 self.index(id).map(|i| self.damage(self.wins[i].frame));
             }
         }
@@ -3357,7 +3357,7 @@ impl Desk {
     }
 
     /// Il controllo di un foglio in (x, y).
-    fn caldo(&self, x: i32, y: i32) -> Option<(u32, Rect)> {
+    fn caldo(&self, x: i32, y: i32) -> Option<(u32, Rect, bool)> {
         let id = self.wins[self.win_at(x, y).filter(|_| self.overlay == Overlay::None)?].id;
         let (x, y) = (x * self.scale >> 8, y * self.scale >> 8);
         self.caldi.iter().rev().find(|c| c.0 == id && c.1.contains(x, y)).copied()
@@ -3405,9 +3405,9 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
-            // Sopra un controllo è sempre la freccia, anche dentro una pagina che si scrive.
-            if self.caldo(x, y).is_some() {
-                return Cursor::Arrow;
+            // Sopra un controllo è sempre la freccia, anche dentro una pagina che si scrive; sopra un campo la I.
+            if let Some((.., scrive)) = self.caldo(x, y) {
+                return if scrive { Cursor::Text } else { Cursor::Arrow };
             }
             if let Some(c) = self.wins[i].campo_in(x, y) {
                 return if c.vista.borrow().canc.contains(x, y) { Cursor::Arrow } else { Cursor::Text };

@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -75,17 +75,6 @@ impl Rubrica {
         y + (h - self.m.fs * 5 / 4) / 2
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        match (t.is_empty() && !on, on) {
-            (true, _) => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint),
-            (_, true) => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, &format!("{t}|")),
-            _ => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, t),
-        }
-    }
-
     /// Cerca in cima, poi i preferiti e le lettere, ogni persona con le sue iniziali; scorre
     /// per mostrare la scelta.
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
@@ -94,7 +83,7 @@ impl Rubrica {
             y + 10
         } else {
             let fr = [x + 10, y + 10, w - 20, lh + 8];
-            self.field(o, fr, &self.find, "Cerca contatti", self.finding);
+            campo(o, fr, self.finding, false, &self.find, "Cerca contatti");
             self.hits.push((fr, Hit::Find));
             fr[1] + fr[3] + 8
         };
@@ -326,11 +315,11 @@ impl Rubrica {
             }
             let fr = [cx + lw, ry, cw - lw, fh];
             self.hits.push((fr, Hit::Field(k)));
-            self.field(o, fr, t, HINTS[*kind as usize], at == k);
+            campo(o, fr, at == k, false, t, HINTS[*kind as usize]);
         }
         if foot > 0 {
             let (by, bw) = (y + h - fh - 16, fs * 6);
-            for (bx, l, main, hit) in [(cx + cw - bw, "Fatto", true, Hit::Done), (cx + cw - 2 * bw - 8, "Annulla", false, Hit::Cancel)] {
+            for (bx, l, main, hit) in [(cx + cw - bw, "Salva", true, Hit::Done), (cx + cw - 2 * bw - 8, "Annulla", false, Hit::Cancel)] {
                 button(o, [bx, by, bw, fh], main, l);
                 self.hits.push(([bx, by, bw, fh], hit));
             }
@@ -424,7 +413,7 @@ impl Rubrica {
         menu(o, "Contatto");
         if let Some(ed) = &self.ed {
             let (new, fav) = ((ed.id == 0) as u8, ed.fav);
-            item(o, 30, 0, "Invio", "Fatto");
+            item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             item(o, 5, 0, "Ctrl D", if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" });
             o.push(3);
@@ -432,11 +421,11 @@ impl Rubrica {
             if self.narrow() {
                 // Riga del titolo del sistema (docs/telefono.md §5.1): ‹ Indietro, «Fatto» senza segno.
                 verb(o, 31, 0, 4, "Esc", "Indietro");
-                verb(o, 30, 0, 255, "Invio", "Fatto");
+                verb(o, 30, 0, 255, "Invio", "Salva");
                 o.push(8);
                 put_str(o, if new == 1 { "Nuovo contatto" } else { "Modifica" });
             } else {
-                verb(o, 30, 0, 10, "Invio", "Fatto");
+                verb(o, 30, 0, 10, "Invio", "Salva");
                 verb(o, 3, new, 5, "Ctrl Canc", "Elimina");
             }
         } else {

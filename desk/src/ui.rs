@@ -10,18 +10,58 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 
-/// Passaggio e pressione li sa il sistema (`Painter::tocco`): l'app dice solo che c'è un pulsante.
+/// Quanto pesa un pulsante (bibbia, «Azioni»): il principale al più uno per foglio; il grave per ciò
+/// che non si annulla; il quieto senza filo; lo spento non si può premere adesso.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Peso {
+    Normale,
+    Principale,
+    Grave,
+    Quieto,
+    Spento,
+    /// I tasti di un tastierino: le cifre, più grandi, e le operazioni, incavate.
+    Cifra,
+    Incavato,
+}
+
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
-    let t = p.tocco(r);
-    if primary {
-        let c = [th.accent, mix(th.accent, th.window, 36), mix(th.accent, rgb(0), 46)][t as usize];
-        p.rrect(r, r.h / 2, c);
-        p.text_center(r, th.fs, label, th.on(th.accent), Weight::Bold);
-    } else {
-        p.rrect(r, r.h / 2, mix(th.control, th.text, [0, 18, 36][t as usize]));
-        p.stroke(r, r.h / 2, 1, th.sep);
-        p.text_center(r, th.fs, label, th.text, Weight::Regular);
+    tasto(p, r, label, if primary { Peso::Principale } else { Peso::Normale }, false, th);
+}
+
+/// Passaggio e pressione li sa il sistema (`Painter::tocco`): l'app dice solo che c'è un pulsante.
+/// `fuoco`: scelto coi tasti, l'anello di luce staccato di 2.
+pub fn tasto(p: &mut Painter, r: Rect, label: &str, peso: Peso, fuoco: bool, th: &Theme) {
+    let t = if peso == Peso::Spento { 0 } else { p.tocco(r) as usize };
+    let k = r.h / 2;
+    let (fondo, filo, ink) = match peso {
+        Peso::Normale | Peso::Cifra => (mix(th.control, th.text, [0, 18, 36][t]), th.sep, th.text),
+        Peso::Incavato => (mix(incavo(th), th.text, [0, 18, 36][t]), 0, th.text),
+        Peso::Principale => ([th.accent, mix(th.accent, th.window, 36), mix(th.accent, rgb(0), 46)][t], 0, th.on(th.accent)),
+        Peso::Grave => (mix(th.control, th.red, [0, 18, 36][t]), th.red, th.red),
+        Peso::Quieto => ([0, th.hover, th.sel_soft][t], 0, th.text),
+        Peso::Spento => (0, th.sep, th.spento),
+    };
+    p.rrect(r, k, fondo);
+    p.stroke(r, k, 1, filo);
+    if fuoco {
+        p.stroke(r.inset(-4), k + 4, 2, th.accent);
     }
+    p.text_center(r, if peso == Peso::Cifra { th.fs * 5 / 4 } else { th.fs }, label, ink, if peso == Peso::Principale { Weight::Bold } else { Weight::Regular });
+}
+
+/// Il velo sul foglio mentre c'è una domanda.
+pub fn velo(th: &Theme) -> Color {
+    rgba(0, if th.dark { 120 } else { 70 })
+}
+
+/// La tendina: un campo col segno ⌄ (bibbia, tavola 14).
+pub fn tendina(p: &mut Painter, ic: &mut Icons, r: Rect, valore: &str, fuoco: bool, th: &Theme) {
+    let t = p.tocco(r) as usize;
+    p.rrect(r, r.h / 2, mix(th.control, th.text, [0, 18, 36][t]));
+    p.stroke(r, r.h / 2, if fuoco { 2 } else { 1 }, if fuoco { th.accent } else { th.sep });
+    let pad = (r.h / 3).max(6);
+    p.fit_raw(r.x + pad, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, valore, th.text, r.w - pad - 32, Face::Ui, Weight::Regular);
+    draw_sym(p, ic, Sym::ChevronDown, Rect::new(r.r() - 26, r.cy() - 8, 16, 16), th.text2);
 }
 
 pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: bool, th: &Theme) {
@@ -347,6 +387,8 @@ pub struct TextField {
     pub cur: usize,
     /// Àncora della selezione: il testo scelto sta tra `anc` e `cur` (Maiusc+frecce, Maiusc+clic, doppio clic).
     pub anc: Option<usize>,
+    /// Lettere a passo fisso: una password che si legge (l, I, 1).
+    pub fisso: bool,
     pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
     storia: alloc::rc::Rc<core::cell::RefCell<Storia>>,
 }
@@ -356,7 +398,7 @@ impl TextField {
         TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
-        *self = TextField { vista: self.vista.clone(), ..TextField::new(s) };
+        *self = TextField { vista: self.vista.clone(), fisso: self.fisso, ..TextField::new(s) };
     }
     /// Sceglie tutto (Ctrl+A).
     pub fn tutto(&mut self) {
@@ -537,6 +579,7 @@ impl TextField {
     }
     /// Il campo dei moduli: capsula di carta col filo (di luce col fuoco), segnaposto, puntini se segreto.
     pub fn campo(&self, p: &mut Painter, r: Rect, hint: &str, segreto: bool, focus: bool, th: &Theme) {
+        p.scrivibile(r);
         p.rrect(r, r.h / 2, th.field);
         p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
         let pad = (r.h / 3).max(6);
@@ -548,7 +591,8 @@ impl TextField {
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let punti;
         let t = if segreto { punti = "•".repeat(self.text.chars().count()); &punti } else { &self.text };
-        let bordi = p.stops(th.fs, t, Face::Ui, Weight::Regular);
+        let face = if self.fisso { Face::Mono } else { Face::Ui };
+        let bordi = p.stops(th.fs, t, face, Weight::Regular);
         let di = |k: usize| bordi[k.min(bordi.len() - 1)];
         let x0 = x - (di(self.cur) - w + 2).max(0);
         if t.is_empty() {
@@ -560,7 +604,7 @@ impl TextField {
         if let Some((a, b)) = self.scelta() {
             p.fill(Rect::new(x0 + di(a), r.cy() - sh / 2, di(b) - di(a), sh), fade(th.accent, if focus { 64 } else { 36 }));
         }
-        p.text_raw(x0, ty, th.fs, t, th.text, Face::Ui, Weight::Regular);
+        p.text_raw(x0, ty, th.fs, t, th.text, face, Weight::Regular);
         if focus {
             p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }

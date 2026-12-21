@@ -16,6 +16,8 @@ pub const TEXT3: u8 = 12;
 /// Evidenziatore delle occorrenze e selezione del testo.
 pub const MARK: u8 = 13;
 pub const PICK: u8 = 14;
+/// Il velo su tutto il foglio mentre c'è una domanda.
+pub const VELO: u8 = 36;
 /// L'occorrenza dove sei (`avviso` pieno), con l'inchiostro sopra.
 pub const QUI: u8 = 35;
 pub const INCHIOSTRO: u8 = 15;
@@ -48,10 +50,18 @@ pub fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, st: u8, s: 
 }
 
 pub fn button(o: &mut Vec<u8>, r: [i32; 4], main: bool, s: &str) {
+    tasto(o, r, main as u8, s);
+}
+
+/// Pulsanti col loro peso (`ui::Peso`): 0 normale, 1 principale, poi questi.
+pub const GRAVE: u8 = 2;
+pub const CIFRA: u8 = 5;
+pub const INCAVATO: u8 = 6;
+pub fn tasto(o: &mut Vec<u8>, r: [i32; 4], peso: u8, s: &str) {
     if o.len() + 11 + s.len() <= MAX_PAINT {
         o.push(3);
         nums(o, &r);
-        o.extend_from_slice(&[main as u8, s.len() as u8]);
+        o.extend_from_slice(&[peso, s.len() as u8]);
         o.extend_from_slice(s.as_bytes());
     }
 }
@@ -72,10 +82,15 @@ pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, 
 
 /// Campo di testo del sistema: `scelto` = tutto scelto, il primo tasto lo sostituisce; vuoto dice `cosa`.
 pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, cosa: &str) {
+    campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);
+}
+
+/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password).
+pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     if o.len() + 12 + s.len() + cosa.len() <= MAX_PAINT {
         o.push(12);
         nums(o, &r);
-        o.push(fuoco as u8 | (scelto as u8) << 1);
+        o.push(st);
         put_str(o, s);
         put_str(o, cosa);
     }

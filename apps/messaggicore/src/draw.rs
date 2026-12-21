@@ -1,6 +1,6 @@
 //! Disegno a comandi e dichiarazione: l'app dice cosa, la scrivania disegna con i suoi caratteri.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const INK: u8 = 15;
 const TERRA: u8 = 16;
@@ -74,17 +74,6 @@ impl Messaggi {
         y + (h - self.m.fs * 5 / 4) / 2
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        if t.is_empty() && !on {
-            label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint);
-        } else {
-            fit(o, r[0] + 10, y, r[2] - 20, 0, TEXT, false, &if on { format!("{t}|") } else { t.into() });
-        }
-    }
-
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
@@ -108,7 +97,7 @@ impl Messaggi {
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
         let fr = [x + 10, y + 10, w - 20, lh + 8];
-        self.field(o, fr, &self.find, "Cerca o scrivi a…", self.finding);
+        campo(o, fr, self.finding, false, &self.find, "Cerca o scrivi a…");
         self.hits.push((fr, Hit::Find));
         let mut y0 = fr[1] + fr[3] + 8;
         if !self.folders.is_empty() {
@@ -243,7 +232,7 @@ impl Messaggi {
         let by = y + h - ch;
         let bw = 6 * self.m.adv64 / 64 + 24;
         rect(o, [x, by, w, ch], 0, WINDOW);
-        self.field(o, [x + 10, by + 4, w - bw - 28, ch - 8], &self.compose, "Scrivi un messaggio", !self.finding);
+        campo(o, [x + 10, by + 4, w - bw - 28, ch - 8], !self.finding, false, &self.compose, "Scrivi un messaggio");
         let sb = [x + w - bw - 10, by + 4, bw, ch - 8];
         button(o, sb, true, "Invia");
         hits.push((sb, Hit::Send));
