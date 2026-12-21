@@ -31,6 +31,8 @@
   /* Una ricerca sola: le porte che portano all'Indice. */
   .porte { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; } .porte .nota { font-size: 12px; }
   .freccia-a { font-size: 22px; color: var(--inchiostro-3); }
+  /* Il foglio davanti nell'isola al centro. */
+  #davanti { gap: 6px; } #davanti .cielo { width: 356px; border-radius: 10px; overflow: hidden; } #davanti .isole-basso { height: 56px; } i[data-tt] { display: block; }
   .regole4 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 18px; }
   .regole4 p { margin: 0; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .regole4 b { color: var(--inchiostro); }
 </style></head><body>
@@ -121,11 +123,12 @@
     <span class="ok">✓</span>
     <hr>
 
-    <div class="foto"><div class="vera" style="--x:0;--y:748;--w:440;--h:52;--k:1"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div>
-      <div class="vera" style="--x:840;--y:748;--w:440;--h:52;--k:1"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div></div>
-    <p><b>Orizzonte</b>: tre isole; l'Indice e le app fisse, i fogli aperti col nome (quello davanti d'inchiostro), Scaricati e Cestino.</p>
-    <p class="regola">Come la tavola 18.</p>
-    <span class="ok">✓</span>
+    <div class="foto"><div style="display:flex;gap:8px"><div class="vera" style="--x:0;--y:748;--w:200;--h:52;--k:1"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div>
+      <div class="vera" style="--x:1188;--y:748;--w:92;--h:52;--k:1"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div></div>
+      <div class="vera" style="--x:354;--y:748;--w:572;--h:52;--k:.769"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div></div>
+    <p><b>Orizzonte</b>: tre isole; l'Indice e le app fisse, i fogli aperti col nome, Scaricati e Cestino. Quello davanti è una pillola piena, scura o chiara, che pesa più di tutto il resto (Ivan: «farei in un modo più discreto ed elegante»).</p>
+    <div class="hk" id="davanti"><span class="nota">Un velo di luce e il nome in grassetto, dello stesso colore degli altri; cambiando foglio il velo scorre dietro il nome nuovo. Lo stesso velo, tondo, dietro l'icona dell'Indice aperto.</span></div>
+    <span class="ko">✗</span>
     <hr>
 
     <div class="foto"><div class="vera" style="--x:1000;--y:0;--w:280;--h:80;--k:1.4"><div><img src="vere/giorno/cartellini_2560x1600.png"></div></div></div>
@@ -144,6 +147,10 @@
 </section>
 <script src="../manuale/icone.js"></script>
 <script>
+// Di giorno, di sera e trasparente.
+document.getElementById('davanti').insertAdjacentHTML('afterbegin', [['', ''], ['sera', ''], ['sera', ' trasparente']].map(([ora, stile]) => '<div class="cielo" data-theme="' + ora + '"><div class="isole-basso' + stile + '"><span class="isola-b centro">' +
+  [['file', 'Documenti'], ['testo', 'Leggimi.txt', ' davanti'], ['musica', 'Musica']].map(([t, n, c = '']) => '<span class="v n' + c + '"><i data-tt="' + t + '"></i><span>' + n + '</span></span>').join('') + '</span></div></div>').join(''));
+document.querySelectorAll('i[data-tt]').forEach(i => i.innerHTML = tonda(TESSERE.find(t => t[0] === i.dataset.tt), i.closest('[data-theme=sera]') ? TINTE.notte : TINTE.giorno));
 document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s"'));
 document.querySelectorAll('[data-t]').forEach(b => b.innerHTML = tessera(TESSERE.find(t => t[0] === b.dataset.t), TINTE.giorno));
 Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },

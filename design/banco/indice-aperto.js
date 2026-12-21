@@ -42,8 +42,10 @@ const barraAlta = '<div class="isole"><span class="isola"><b>Indice</b><span cla
   '<span class="isola stato"><span class="segno">' + S('cerca') + '</span><span class="segni">' + S('wifi') + S('volume') + S('batteria') + '</span><span class="spegni">' + S('spegni') + '</span></span></div>';
 const fisse = (a, b = []) => '<span class="isola-b"><span class="v davanti">' + TT('logo') + '</span>' + a.concat(b).map(i => '<span class="v">' + TT(i) + '</span>').join('') + '</span>';
 const FISSE = ['file', 'browser', 'testo', 'musica'];
-// Il foglio dov'eri tiene il nome in grassetto: è lì che si torna chiudendo, e l'isola non cambia larghezza.
-const barraBassa = (sopra = '') => '<div class="isole-basso">' + fisse(FISSE) + sopra + '<span class="isola-b centro">' + [['file', 'Documenti'], ['file', 'Immagini'], ['terminale', 'utente', ' ridotto'], ['musica', 'Musica'], ['testo', 'Leggimi.txt', ' eri']].map(([t, n, c = '']) => '<span class="v n' + c + '"' + (c === ' eri' ? ' style="font-weight:600"' : '') + '>' + TT(t) + '<span>' + n + '</span></span>').join('') + '</span>' +
+// Ogni nome tiene il posto del suo grassetto: cambiando foglio l'isola non si muove. Sulla pagina il foglio dov'eri perde il
+// velo e resta in grassetto: è lì che si torna chiudendo.
+const VOCI = [['file', 'Documenti'], ['file', 'Immagini'], ['terminale', 'utente', ' ridotto'], ['musica', 'Musica'], ['testo', 'Leggimi.txt', ' davanti']];
+const barraBassa = (sopra = '') => '<div class="isole-basso">' + fisse(FISSE) + sopra + '<span class="isola-b centro">' + VOCI.map(([t, n, c = '']) => '<span class="v n' + c + '">' + TT(t) + '<span data-nome="' + n + '">' + n + '</span></span>').join('') + '</span>' +
   '<span class="isola-b destra"><span class="v">' + TT('scaricati') + '</span><span class="v">' + TT('cestino') + '</span></span></div>';
 const scaffale = passa => ([n, v]) => gruppo(n) + '<div class="celle">' + v.map(i => cella(i, i === 'fotocamera' ? '<span class="nuova"></span>' : i === passa ? '<span class="cartellino-aiuto">Brani e album</span>' : '', '', i === passa ? 'passa' : '')).join('') + '</div>';
 const colonne = (pagine, passa) => '<div class="col sx"><div class="ct">Recenti</div>' + RECENTI.map(([g, r]) => gruppo(g) + r.map(riga2).join('')).join('') + '</div>' +
@@ -84,22 +86,26 @@ const riempi = (radice = document) => {
 const APERTURA = { durata: 420, parte: [70, 40, 90], larga: 170, alta: 280, salda: 270, saldata: 130, foglio: 220, passo: 22, inchiostro: 170 };
 const fra = u => Math.max(0, Math.min(1, u)), E = u => 1 - (1 - fra(u)) ** 3, quando = y => 1 - Math.cbrt(1 - fra(y));
 const mix = (a, b, e) => a.map((v, i) => v + (b[i] - v) * e);
-const FOGLI_VERI = [['documenti', [132, 77, 920, 560], 0], ['immagini', [156, 101, 920, 560], 1], ['musica', [214, 142, 900, 580], 3], ['leggimi', [348, 200, 680, 480], 4]];
+// I fogli dal fondo in su: foto, posto, voce in basso, app e sezioni in alto.
+const FOGLI_VERI = [['documenti', [132, 77, 920, 560], 0, 'File File Modifica Vista Vai'], ['immagini', [156, 101, 920, 560], 1, 'File File Modifica Vista Vai'],
+  ['musica', [214, 142, 900, 580], 3, 'Musica Vai Controlli'], ['leggimi', [348, 200, 680, 480], 4, 'Testo Archivio Modifica Cerca Visualizza Strumenti']];
+const FOTO = (sera, n) => 'vere/' + (sera ? 'sera' : 'giorno') + '/apertura_' + n + '_2560x1600.png';
 const CELLE = [[0, 0, 289, 800], [289, 0, 702, 800], [991, 0, 289, 800]];
-const SEZIONI = ['Archivio', 'Modifica', 'Cerca', 'Visualizza', 'Strumenti', 'Finestra', 'Aiuto'];
 
 /// La scrivania vera e la pagina sopra; di sera se `ospite` ha `data-theme="sera"`; `sfondo` è una delle foto di `preview … apertura`.
 function scena(ospite, { scaffali = FAMIGLIE, vetro = false, sfondo = '' } = {}) {
   const A = APERTURA, sera = ospite.dataset.theme === 'sera', pagine = inPagine(scaffali), DIV = (c, st = '') => '<div class="' + c + '" style="' + st + '"></div>';
-  const foto = n => 'url(vere/' + (sera ? 'sera' : 'giorno') + '/apertura_' + n + '_2560x1600.png)', velo = 'linear-gradient(var(--velo-vetro), var(--velo-vetro)), ';
-  ospite.innerHTML = '<div class="pag hk viva' + (vetro ? ' vetro' : '') + '">' + DIV('sfondo', 'background-image:' + foto('vuota' + sfondo)) + CELLE.map(() => DIV('carta', vetro ? 'background-image:' + velo + foto('vetro' + sfondo) : '')).join('') +
+  const foto = n => 'url(' + FOTO(sera, n) + ')', velato = 'linear-gradient(var(--velo-vetro), var(--velo-vetro)), ';
+  ospite.innerHTML = '<div class="pag hk viva' + (vetro ? ' vetro ' + sfondo : '') + '">' + DIV('sfondo', 'background-image:' + foto('vuota' + sfondo)) + CELLE.map(() => DIV('carta', vetro ? 'background-image:' + velato + foto('vetro' + sfondo) : '')).join('') +
     '<div class="inchiostro-app">' + casella('').replace(/<span class="vuoto">.*<\/span>/, '<input placeholder="Cerca app, file e comandi" aria-label="Cerca" autocomplete="off" spellcheck="false">') + colonne(pagine) + '<div class="trovati"></div></div>' +
-    FOGLI_VERI.map(([n, [x, y, w, h]]) => '<div class="foglio-vero"><b style="width:' + w + 'px;height:' + h + 'px;background-image:' + foto(n) + ';background-position:-' + x + 'px -' + y + 'px"></b></div>').join('') +
-    barraAlta.replace('12:30', sera ? '22:00' : '12:30').replace('<span class="isola">', '<span class="isola di-prima"><b>Testo</b>' + (vetro ? SEZIONI.map(v => '<span class="voce">' + v + '</span>').join('') : '<span class="freccia">›</span>') + '</span><span class="isola">') + barraBassa(pallini(3, 'di-prima') + (pagine.length > 1 ? pallini(pagine.length, 'pagine') : '')) + '</div>';
+    FOGLI_VERI.map(([n, [x, y, w, h]]) => '<div class="foglio-vero"><b style="width:' + w + 'px;height:' + h + 'px;background-image:' + foto(n) + ';background-position:-' + x + 'px -' + y + 'px"><i style="background-image:' + foto(n + '_davanti') + '"></i></b></div>').join('') +
+    barraAlta.replace('12:30', sera ? '22:00' : '12:30').replace('<span class="isola">', '<span class="isola di-prima"></span><span class="isola">') + barraBassa(pallini(3, 'di-prima') + (pagine.length > 1 ? pallini(pagine.length, 'pagine') : '')) + '</div>';
   riempi(ospite);
-  const pag = ospite.firstChild, $ = q => pag.querySelector(q), $$ = q => [...pag.querySelectorAll(q)], o = pag.getBoundingClientRect(), k = o.width / 1280;
+  const pag = ospite.firstChild, $ = q => pag.querySelector(q), $$ = q => [...pag.querySelectorAll(q)], voci = [...$('.centro').children];
+  $('.centro').insertAdjacentHTML('afterbegin', '<i class="scorre"></i>');
+  const o = pag.getBoundingClientRect(), k = o.width / 1280;
   const posto = e => { const r = e.getBoundingClientRect(); return [(r.left - o.left) / k, (r.top - o.top) / k, r.width / k, r.height / k]; };
-  const carte = $$('.carta'), fogli = $$('.foglio-vero'), isole = $$('.isola-b').map(posto), fogliette = $$('.una-pagina'), pillole = $$('.isola-b.centro > .v').map(posto), tondo = $('.isola-b .davanti'), eri = $('.eri'), campo = $('.campo'), alte = $$('.isole > .isola');
+  const carte = $$('.carta'), fogli = $$('.foglio-vero'), isole = $$('.isola-b').map(posto), fogliette = $$('.una-pagina'), pillole = voci.map(posto), tondo = $('.isola-b .davanti'), velo = $('.scorre'), campo = $('.campo'), alte = $$('.isole > .isola');
   // Quando la carta che cresce ha coperto la riga (x, y, w).
   const coperta = (x, y, w = 0) => { const i = CELLE.findIndex(c => x < c[0] + c[2]), [ix, iy, iw] = isole[i], [X, Y, W] = CELLE[i]; return A.parte[i] + Math.max(A.alta * quando((iy - y) / (iy - Y)), A.larga * quando(Math.max(x < ix ? (ix - x) / (ix - X) : 0, x + w > ix + iw ? (x + w - ix - iw) / (X + W - ix - iw) : 0))); };
   const inchiostro = $$('.gruppo, .ct, .riga, .t').filter(e => !e.closest('.trovati')).map(e => {
@@ -108,7 +114,7 @@ function scena(ospite, { scaffali = FAMIGLIE, vetro = false, sfondo = '' } = {})
   });
   const daCerca = coperta(624, 44, 32) + 10, daPallini = coperta(640, 738), daAlte = [48, 48, 640, 1198].map(x => coperta(x, 28));
   const stili = (e, s) => Object.assign(e.style, s), rett = ([x, y, w, h], r) => ({ left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px', borderRadius: r + 'px' });
-  const su = { pagine, pag, durata: () => A.durata, t: 0, qui: 0 };
+  const su = { pagine, pag, fogli, voci, durata: () => A.durata, t: 0, qui: 0, pila: [0, 1, 2, 3] };
 
   /// Tutto com'è a `t` ms dall'inizio dell'apertura.
   su.muovi = t => {
@@ -123,8 +129,8 @@ function scena(ospite, { scaffali = FAMIGLIE, vetro = false, sfondo = '' } = {})
     pag.style.setProperty('--luce', luce * m / 6); pag.style.setProperty('--saldate', 1 - m / 6); pag.style.setProperty('--posato', luce);
     // I fogli, il primo davanti, tornano ognuno nel suo nome: la foto sbiadisce nella carta, la carta si posa.
     fogli.forEach((f, i) => {
-      const [, r, v] = FOGLI_VERI[i], e = E((t - (3 - i) * A.passo) / A.foglio), q = mix(r, pillole[v], e);
-      stili(f, { ...rett(q, 20 - 2 * e), opacity: fra((1 - e) * 12), boxShadow: '0 0 0 1px color-mix(in srgb, var(--linea-forte) ' + 100 * fra(1.3 - 1.3 * e) + '%, transparent), 0 18px 40px -18px rgba(43,63,92,' + .5 * (1 - e) + ')' });
+      const [, r, v] = FOGLI_VERI[i], sopra = 3 - su.pila.indexOf(i), e = E((t - sopra * A.passo) / A.foglio), q = mix(r, pillole[v], e);
+      stili(f, { ...rett(q, 20 - 2 * e), opacity: fra((1 - e) * 12), boxShadow: '0 0 0 1px color-mix(in srgb, var(--linea-forte) ' + 100 * fra(1.3 - 1.3 * e) + '%, transparent), 0 18px 40px -18px rgba(43,63,92,' + (sopra ? .35 : .5) * (1 - e) + ')' });
       stili(f.firstChild, { transform: 'scale(' + q[2] / r[2] + ')', opacity: 1 - fra((e - .62) / .33) });
     });
     // L'inchiostro: ogni riga compare quando la carta è arrivata al suo posto, le tessere crescono appena.
@@ -136,13 +142,22 @@ function scena(ospite, { scaffali = FAMIGLIE, vetro = false, sfondo = '' } = {})
     const c = t - daCerca;
     stili(campo, { width: 32 + 448 * E(c / 190) + 'px', opacity: fra(c / 50), padding: '0 ' + (7 + 5 * E(c / 190)) + 'px' });
     campo.lastChild.style.opacity = fra((c - 80) / 90);
-    // Le barre: il tondo dell'Indice si accende subito, il foglio dov'eri si spegne, i fili delle isole vanno via.
+    // Le barre: il velo dietro l'Indice si accende subito, quello del foglio dov'eri si spegne, i fili delle isole vanno via.
     const spenta = fra((t - 150) / 80), d = fra((t - daPallini) / 70);
-    tondo.style.background = 'color-mix(in srgb, var(--inchiostro) ' + 100 * luce + '%, transparent)';
-    stili(eri, { background: 'color-mix(in srgb, var(--inchiostro) ' + 100 * (1 - spenta) + '%, transparent)', color: 'color-mix(in srgb, var(--inchiostro) ' + 100 * spenta + '%, var(--carta))' });
-    alte.forEach((a, i) => { const q = fra((t - daAlte[i]) / 70); a.style.setProperty('--filo', vetro ? 0 : 1 - q); if (i < 2) a.style.opacity = fra(i ? 2 * q - 1 : 1 - 2 * q); });
+    tondo.style.background = 'color-mix(in srgb, var(--velo-davanti) ' + 100 * luce + '%, transparent)'; velo.style.opacity = 1 - spenta;
+    alte.forEach((a, i) => { const q = fra((t - daAlte[i]) / 70); a.style.setProperty('--filo', vetro ? 0 : 1 - q); a.style.setProperty('--posato', q); if (i < 2) a.style.opacity = fra(i ? 2 * q - 1 : 1 - 2 * q); });
     $('.tavoli.di-prima').style.opacity = 1 - d; if ($('.pagine')) $('.pagine').style.opacity = d;
     pag.classList.toggle('su', t > A.durata / 2);
+  };
+
+  /// Porta davanti il foglio `i`: sopra gli altri, coi colori accesi e il nome forte; il velo scorre fin dietro il suo nome.
+  su.davanti = i => {
+    const [, , v, a] = FOGLI_VERI[i], [app, ...sezioni] = a.split(' '), [x, , w] = pillole[v];
+    su.pila = su.pila.filter(j => j !== i).concat(i); $('.isole').before(fogli[i]);
+    fogli.forEach((f, j) => f.classList.toggle('davanti', j === i)); voci.forEach((e, j) => e.classList.toggle('davanti', j === v));
+    stili(velo, { left: x - isole[1][0] + 'px', width: w + 'px' });
+    $('.di-prima').innerHTML = '<b>' + app + '</b>' + (vetro ? sezioni.concat('Finestra', 'Aiuto').map(s => '<span class="voce">' + s + '</span>').join('') : '<span class="freccia">›</span>');
+    su.muovi(su.t);
   };
 
   /// La pagina `x` (anche a metà tra due): ogni tessera si spegne vicino al bordo della colonna.
@@ -153,6 +168,6 @@ function scena(ospite, { scaffali = FAMIGLIE, vetro = false, sfondo = '' } = {})
     $$('.pagine i').forEach((p, i) => { const q = fra(1 - Math.abs(i - x)); stili(p, { width: 6 + 12 * q + 'px', background: 'color-mix(in srgb, var(--inchiostro) ' + (55 + 45 * q) + '%, transparent)' }); });
     su.muovi(su.t);
   };
-  su.volta(0);
+  su.volta(0); su.davanti(3);
   return su;
 }
