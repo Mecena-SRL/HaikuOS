@@ -2317,6 +2317,49 @@ fn main() {
         d.lock();
         shot(&mut d, &dir, "desk_blocco");
     }
+    if want("giorno") {
+        // Il Foglio del giorno: avvisi per app, mese e programma; poi vuoto, il solo giorno.
+        let mut d = new(10);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        let g = d.adesso() / 86_400;
+        let ev = |k: AppKind, n: u32, h: u32, m: u32, s: &str| (k, (g + n) * 86_400 + h * 3600 + m * 60, String::from(s));
+        d.alarms = vec![
+            ev(AppKind::Calendar, 0, 23, 15, "Prova del coro: Sala grande"),
+            ev(AppKind::Calendar, 0, 23, 45, "Marta in piazza"),
+            ev(AppKind::Calendar, 3, 0, 0, "Vigilia"),
+            ev(AppKind::Calendar, 10, 21, 0, "Cenone: Dai nonni"),
+            ev(AppKind::Clock, 1, 7, 0, "Sveglia"),
+        ];
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "giorno_solo");
+        d.overlay = Overlay::None;
+        d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
+        d.notify(AppKind::Mail, "Biblioteca civica", "Il libro che hai prenotato è arrivato");
+        d.notify(AppKind::Calendar, "Prova del coro", "Sala grande");
+        d.notify(AppKind::Messages, "Luca", "Porto io le partiture");
+        d.notify(AppKind::Messages, "Marta", "Ci vediamo alle 18 in piazza?");
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "giorno_avvisi");
+        let r = d.giorno_rect("Avviso(0)").unwrap();
+        d.pointer(r.x + 40, r.y + 20);
+        shot(&mut d, &dir, "giorno_sotto");
+    }
+    if want("blocco") {
+        // Lo schermo bloccato: coi biglietti e la musica, poi senza niente.
+        let mut d = new(10);
+        d.lock();
+        shot(&mut d, &dir, "blocco_vuoto");
+        d.overlay = Overlay::None;
+        let brano = d.fs.lookup(d.fs.desktop, "Cartolina.jpg");
+        d.notify(AppKind::Calendar, "Prova del coro", "Sala grande");
+        d.notify(AppKind::Messages, "Marta", "Ci vediamo alle 18 in piazza?");
+        d.media.title = "Neve sul lago".into();
+        d.media.artist = "Lumen Trio".into();
+        (d.media.playing, d.media.track, d.media.dur) = (true, brano, 214_000);
+        d.lock();
+        shot(&mut d, &dir, "blocco_musica");
+    }
     if want("verbi") {
         // Elenco dei verbi: Cerca trova i comandi per sinonimo, con tasto, menu e spiegazione.
         let mut d = new(10);

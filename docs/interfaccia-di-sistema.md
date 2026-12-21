@@ -161,3 +161,13 @@ Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` n
 **Player** (`desk/src/player.rs`): uno solo. Chi suona scrive in `Media` (titolo, autore, posizione, durata, casuale, ripeti); il sistema disegna copertina, tasti, tempo e volume con `player::draw` in tre misure (`Barra`, `Riga`, `Corta`) e traduce i clic con `player::premi` in `Media::cmd` (1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti) e `Media::vai` (punto del brano). Oggi lo usano la Musica interna e le Regolazioni. Prossimo: la Musica isolata (`apps/musica`) dichiara il player e lascia disegnare il sistema.
 
 **Cursore**: `ui::slider_num` aggiunge al cursore il segno a sinistra (un clic: muto, o la luce al minimo) e il valore in numeri a destra; `ui::slider_zone` dà le stesse zone per i clic. **Selettore a parole**: `ui::segmenti` (posto proporzionato alle parole) e `ui::segmenti_in` (zone già decise). Usati in Impostazioni, Proprietà e nell'Indice piccolo.
+
+## 16. Il Foglio del giorno e lo schermo bloccato
+
+**Foglio del giorno** (`desk/src/desk/giorno.rs`; clic sull'ora o Super+N). A sinistra gli avvisi, uno per app («e un altro da Luca»), con la × al passaggio, Silenzio e «Cancella tutti»; a destra il giorno, il mese (‹ ›, o PagSu e PagGiù; un clic su un giorno ne mostra il programma, un clic sulla data torna a oggi), quel che c'è in programma e la prossima sveglia. Senza avvisi resta solo il giorno; in piedi (telefono) gli avvisi stanno sopra. `giorno_layout` e `giorno_pezzi` danno le misure al disegno, ai clic e alle frecce.
+
+**Il programma lo dichiarano le app**, con gli avvisi a tempo che già c'erano (record 7, `Req::Alarms`, «Titolo: resto»): Orologio le sveglie, Telefono i promemoria e ora il **Calendario** i prossimi 32 eventi (`Cal::in_arrivo`). Così il sistema li mostra anche a Calendario chiuso e avvisa quando un evento comincia. Un evento del Calendario alle 0:00 dura tutto il giorno: non suona e resta fino a sera. Limite: i giorni passati non hanno il puntino, perché l'app dichiara solo quel che deve venire.
+
+**Schermo bloccato** (`desk/src/desk/blocco.rs`): lo sfondo con un velo d'inchiostro e senza le finestre, data e ora in `Face::Ora` (Inter 200, solo cifre, 3 KB), gli ultimi due biglietti e il player (`Misura::Corta`) di carta, in fondo avatar e password in una capsula. Il tondo di luce entra come Invio, anche col dito; un clic sull'avatar passa all'utente dopo. Niente più vetro.
+
+Scene di prova: `preview … giorno` e `preview … blocco`.
