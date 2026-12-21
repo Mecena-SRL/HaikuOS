@@ -85,6 +85,12 @@ fn regex_allowed(prev: Option<&T>) -> bool {
 pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
     let c: Vec<char> = src.chars().collect();
     let mut i = 0;
+    // riga `#!` iniziale (hashbang)
+    if c.starts_with(&['#', '!']) {
+        while i < c.len() && c[i] != '\n' {
+            i += 1;
+        }
+    }
     let mut nl = false;
     let mut out = Vec::new();
     while i < c.len() {

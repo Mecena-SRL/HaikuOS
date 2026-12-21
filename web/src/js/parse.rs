@@ -690,7 +690,7 @@ impl Parser {
         if let T::P(op) = self.peek() {
             let op = *op;
             if matches!(op, "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>=" | "&=" | "|=" | "^=" | "&&=" | "||=" | "??=") {
-                if !matches!(lhs, Expr::Id(_) | Expr::Member(..)) {
+                if !matches!(lhs, Expr::Id(_) | Expr::Member(..)) && !(op == "=" && matches!(lhs, Expr::Array(_) | Expr::Object(_))) {
                     return Err("destinazione di assegnamento non valida".to_string());
                 }
                 self.p += 1;

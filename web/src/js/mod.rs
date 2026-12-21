@@ -993,6 +993,7 @@ impl Interp {
             if matches!(v, Value::Undef) {
                 if let Some(d) = default {
                     v = self.eval(d, &env)?;
+                    v = self.named_pat(pat, d, v);
                 }
             }
             self.bind(pat, v, &env, None)?;
@@ -1044,13 +1045,42 @@ impl Interp {
             if let (MKind::Field(init), false) = (&m.kind, m.is_static) {
                 let key = self.member_key(&m.key, &fenv)?;
                 let v = match init {
-                    Some(e) => self.eval(e, &fenv)?,
+                    Some(e) => {
+                        let v = self.eval(e, &fenv)?;
+                        self.named(e, v, &key)
+                    }
                     None => Value::Undef,
                 };
                 self.put(this, &key, v)?;
             }
         }
         Ok(())
+    }
+
+    /// Funzione o classe anonima assegnata a un nome: ne prende il nome (`var f = function(){}`).
+    fn named(&mut self, e: &Expr, v: Value, name: &str) -> Value {
+        let anon = match e {
+            Expr::Func(d) => d.name.is_empty(),
+            Expr::Class(c) => c.name.is_empty(),
+            _ => false,
+        };
+        if anon {
+            if let Value::Obj(o) = &v {
+                let mut b = o.borrow_mut();
+                if !b.props.iter().any(|p| &*p.0 == "name") {
+                    b.props.push(("name".into(), Value::Str(name.into())));
+                    b.set_attr("name", props::NW | props::NE);
+                }
+            }
+        }
+        v
+    }
+
+    fn named_pat(&mut self, p: &Pat, e: &Expr, v: Value) -> Value {
+        match p {
+            Pat::Id(n) => self.named(e, v, n),
+            _ => v,
+        }
     }
 
     fn member_key(&mut self, k: &Key, env: &Rc<Env>) -> Result<Rc<str>, Value> {
@@ -1192,6 +1222,7 @@ impl Interp {
                         let mut x = vals.get(i).cloned().unwrap_or(Value::Undef);
                         if let (Value::Undef, Some(d)) = (&x, d) {
                             x = self.eval(d, env)?;
+                            x = self.named_pat(p, d, x);
                         }
                         self.bind(p, x, env, kind)?;
                     }
@@ -1218,6 +1249,7 @@ impl Interp {
                     let mut x = self.get(&v, &key)?;
                     if let (Value::Undef, Some(d)) = (&x, d) {
                         x = self.eval(d, env)?;
+                        x = self.named_pat(p, d, x);
                     }
                     used.push(key);
                     self.bind(p, x, env, kind)?;
@@ -1445,9 +1477,10 @@ impl Interp {
                         }
                         None => Value::Undef,
                     };
-                    if let (Pat::Id(n), Some(Expr::Func(_))) = (p, init) {
-                        let _ = n;
-                    }
+                    let v = match (p, init) {
+                        (Pat::Id(n), Some(e)) => self.named(e, v, n),
+                        _ => v,
+                    };
                     self.bind(p, v, env, Some(kind))?;
                 }
             }
@@ -1715,6 +1748,7 @@ impl Interp {
                                 }
                             };
                             let v = self.eval(x, env)?;
+                            let v = self.named(x, v, &key);
                             self.put(&o, &key, v)?;
                         }
                         Prop::Get(k, d) | Prop::Set(k, d) => {
@@ -1833,7 +1867,11 @@ impl Interp {
             }
             Expr::Assign(op, t, rhs) => {
                 let v = if *op == "=" {
-                    self.eval(rhs, env)?
+                    let v = self.eval(rhs, env)?;
+                    match &**t {
+                        Expr::Id(n) => self.named(rhs, v, n),
+                        _ => v,
+                    }
                 } else {
                     let cur = self.eval(t, env)?;
                     match *op {
