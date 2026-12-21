@@ -12,6 +12,7 @@
 //! Tutti i decoder restituiscono [`Frame`]; `to_image` lo porta in ARGB.
 
 pub mod h264;
+pub mod h265;
 pub mod hkv;
 pub mod vp8;
 mod vp8tab;

@@ -32,11 +32,11 @@ validati per il suo motore video dedicato quando esisterà quel backend.
 |---|---|---|
 | Immagini | PNG/APNG, GIF, JPEG, BMP, QOI, TGA, PNM, ICO e profili WebP supportati | PNG/APNG, GIF, JPEG, BMP, QOI, TGA, PNM, ICO; non WebP |
 | Audio | WAV, AIFF, FLAC, MPEG audio, Ogg Vorbis / Ogg FLAC, AAC-LC | WAV, AIFF, FLAC; non encoder MP3/Opus/Vorbis |
-| Video | H.264 (Baseline/Main/High 8 bit 4:2:0 progressivo), VP8, Motion JPEG/PNG, I420 a 8 bit, HKV | HKV; non H.264, HEVC, VP9, AV1 o ProRes |
+| Video | H.264 (Baseline/Main/High 8 bit 4:2:0 progressivo), H.265 (Main 8 bit 4:2:0), VP8, Motion JPEG/PNG, I420 a 8 bit, HKV | HKV; non H.264, HEVC, VP9, AV1 o ProRes |
 | Contenitori | Ogg, AVI, MP4/MOV, Matroska/WebM, IVF, Y4M, MPEG-TS nei profili implementati | Remux supportato per più formati, con limiti per codec/contenitore. Remux non è transcodifica. |
 
-Un file MP4 con H.265/AV1 può essere riconosciuto o rimultiplexato senza che
-Prisma sappia decodificarne i fotogrammi o ricodificarlo. H.264 (progressivo, 8 bit 4:2:0) e AAC-LC si decodificano,
+Un file MP4 con AV1 può essere riconosciuto o rimultiplexato senza che
+Prisma sappia decodificarne i fotogrammi o ricodificarlo. H.264 (progressivo, 8 bit 4:2:0), H.265 (Main 8 bit 4:2:0) e AAC-LC si decodificano,
 confrontati bit per bit con ffmpeg; non si ricodificano. L'export HKV di
 questa integrazione usa un contenitore con firma HKV1, non dichiara di
 produrre un MP4 interoperabile. L'export specifico delle app creative in #564

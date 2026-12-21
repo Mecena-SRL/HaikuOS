@@ -9,8 +9,8 @@ mod deblock;
 mod dsp;
 mod entropy;
 mod mb;
-mod syntax;
-mod tab;
+pub(crate) mod syntax;
+pub(crate) mod tab;
 
 use self::mb::{Cur, Pic, Slice, SliceInfo};
 use self::syntax::{unescape, Pps, SliceHeader, SliceType, Sps};

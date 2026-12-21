@@ -218,6 +218,6 @@ mod tests {
         assert_eq!(current(&s).unwrap().ms(), 400);
         assert!(call(&mut s, presets, "{}").unwrap().contains("originale"));
         let c = call(&mut s, codecs_tool, "{}").unwrap();
-        assert!(c.contains("video\tH.265\tsolo taglio") && c.contains("video\tH.264\tsi guarda") && c.contains("video\tVP8\tsi guarda") && c.contains("audio\tMP3\tsi guarda"), "{c}");
+        assert!(c.contains("video\tAV1\tsolo taglio") && c.contains("video\tH.265\tsi guarda") && c.contains("video\tH.264\tsi guarda") && c.contains("video\tVP8\tsi guarda") && c.contains("audio\tMP3\tsi guarda"), "{c}");
     }
 }
