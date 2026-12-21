@@ -677,6 +677,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-hda"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-hnet"
 version = "0.1.0"
 dependencies = [
@@ -707,6 +711,7 @@ dependencies = [
  "haiku-fusion",
  "haiku-gpu",
  "haiku-gui",
+ "haiku-hda",
  "haiku-hnet",
  "haiku-memcore",
  "haiku-messaggi",

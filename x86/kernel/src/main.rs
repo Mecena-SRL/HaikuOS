@@ -39,6 +39,7 @@ mod ar9271;
 mod btusb;
 mod vnet;
 mod e1000;
+mod hda;
 mod r8169;
 mod corelock;
 mod nic;

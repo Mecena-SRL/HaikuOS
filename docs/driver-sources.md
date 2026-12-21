@@ -32,7 +32,7 @@ Gli ID nella tabella sono stati controllati su quei file (es. `10ec:8168`, `8086
 
 `haiku-hwdb` è una tabella senza I/O: per un dispositivo PCI, USB, nodo device tree, ID ACPI o produttore CPU dà i microkernel candidati, dal più specifico al più generico (`lookup`), con fonti, licenza, firmware e stato. Un test controlla che ogni voce "fatta" o "scritta" abbia davvero il suo file nel repo.
 
-Oggi, su 48 voci: **11 fatte**, **6 scritte** (mai provate su hardware o QEMU adatto), **31 da fare** (`counts()`).
+Oggi, su 48 voci: **11 fatte**, **7 scritte** (mai provate su hardware o QEMU adatto), **30 da fare** (`counts()`).
 
 Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
@@ -44,7 +44,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225 da fare |
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
-| Audio | Linux HDA e CS8409; specifica Intel HDA | solo AC97; HDA da fare |
+| Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA scritto (solo uscita analogica) |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; gli altri da fare |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
@@ -72,7 +72,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 ## Come procedere (proposta, in ordine)
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
-2. **Intel HDA** (audio) e **hub/EHCI** USB: sono i buchi più grandi dei PC.
+2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); resta **hub/EHCI** USB.
 3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
@@ -92,3 +92,11 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 - **Chip gestiti**: XID 0x4c0 (RTL8168g), 0x509 (8168gu), 0x541 (8168h). Con un altro XID il kernel scrive `[r8169] XID 0x…: revisione non gestita` e non tocca la scheda oltre alla lettura. Le revisioni 8168b-f/ep, 8101 e la 2.5G 8125 hanno altre sequenze: da fare.
 - **Non fatto rispetto a Linux**: regolazioni del PHY per revisione e firmware del PHY (`rtl_nic` in linux-firmware, da mettere nella sandbox), ASPM spento, niente interrupt, niente offload né VLAN, MTU 1500.
 - **Prova**: il modello software del crate controlla l'ordine e i valori scritti (tra cui `Cfg9346` aperto per i registri di configurazione, `TxConfig`/`RxConfig` dopo l'abilitazione di Tx e Rx), ma **non è la scheda**: QEMU non emula la RTL8168 e qui non c'è la macchina. **Da verificare** sul desktop: la riga `[ok] rtl8168: MAC …`, il link e il DHCP; se il link non sale è probabile che serva la regolazione del PHY. Il boot in QEMU non è stato rieseguito (qemu non installato in questa sessione).
+
+## Intel HDA (21/12/2026)
+
+Crate `hda/` (sans-io, 10 test con un modello software di controller e codec) e strato `x86/kernel/src/hda.rs`. Registri e verbi letti da Linux v6.8 (`hda_register.h`, `hda_verbs.h`, `hdac_controller.c`) e riscritti: nessuna riga copiata.
+
+Fatto: reset del controller, CORB/RIRB a 256 voci in polling, scoperta dei widget (AFG, pin, mixer, selettori, DAC), ricerca dei percorsi dai pin d'uscita analogici fisici ai DAC, amplificatori a 0 dB, EAPD, un flusso 48 kHz/16 bit stereo con anello di 48 pagine, `pump` con le stesse regole dell'AC'97 (silenzio dopo un underrun, mai audio vecchio ripetuto). `ac97::probe()` prova AC'97 e poi HDA; desk e studio non cambiano.
+
+Non fatto: rilevamento cuffie (altoparlanti e cuffie suonano insieme), patch per codec (Realtek, CS8409 dei MacBook T2), HDMI/SPDIF, ingresso, interrupt, il bit NO_SNOOP del PCI 0x78. Provato **solo** contro il modello software; QEMU qui non è installato. Su scheda vera **da verificare**.

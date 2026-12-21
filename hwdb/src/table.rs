@@ -131,7 +131,7 @@ pub const ENTRIES: &[Entry] = &[
     e("audio-hda", Kind::Audio, X86, &[PciClass(0x04, 0x03, 0xFF)],
         &[lx("sound/pci/hda/hda_intel.c", L::Gpl2), spec("Intel High Definition Audio 1.0a"),
           lx("sound/pci/hda/patch_cs8409.c", L::Gpl2)],
-        Planned, "", "quasi tutti i PC dal 2004; il codec CS8409 serve ai MacBook T2"),
+        Written, "x86/kernel/src/hda.rs", "solo uscita analogica 48 kHz/16 bit, niente rilevamento cuffie né patch per codec; CS8409 (MacBook T2) da fare"),
     // ---- USB ----
     e("usb-xhci", Kind::Input, BOTH, &[PciClass(0x0C, 0x03, 0x30)],
         &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "senza hub"),

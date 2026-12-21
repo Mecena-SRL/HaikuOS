@@ -65,7 +65,7 @@ pub struct Ac97 {
 }
 
 /// Cerca e prepara la scheda. `None` se non c'è (o non risponde): nessun errore.
-pub fn probe() -> Option<Ac97> {
+fn probe_ac97() -> Option<Ac97> {
     let mut found = None;
     pci::scan(|d| {
         let id = pci::read(d.bus, d.dev, d.func, 0) >> 16;
@@ -114,6 +114,26 @@ pub fn probe() -> Option<Ac97> {
     }
     console::puts("[ok] audio AC97 48 kHz stereo\n");
     Some(Ac97 { nabm, wr: 0, lens: [0; BUFS], started: false, last: timer::now_us(), worst: 0 })
+}
+
+/// La scheda audio trovata: AC'97 (ICH, QEMU) o Intel HDA (PC veri).
+pub enum Card {
+    Ac97(Ac97),
+    Hda(crate::hda::HdaCard),
+}
+
+/// Prima l'AC'97, poi l'HDA. `None` se non c'è niente (lo studio resta muto).
+pub fn probe() -> Option<Card> {
+    probe_ac97().map(Card::Ac97).or_else(|| crate::hda::probe().map(Card::Hda))
+}
+
+impl Card {
+    pub fn pump(&mut self, avail: u32, fill: impl FnMut(&mut [i16])) {
+        match self {
+            Card::Ac97(c) => c.pump(avail, fill),
+            Card::Hda(c) => c.pump(avail, fill),
+        }
+    }
 }
 
 impl Ac97 {
@@ -174,7 +194,7 @@ const FIFO: usize = 16384;
 
 /// La scheda vera, lato driver: riceve solo campioni dal canale.
 struct AudioDev {
-    card: Ac97,
+    card: Card,
     fifo: [i16; FIFO],
     head: usize,
     len: usize,
@@ -218,8 +238,8 @@ pub struct MkAudio {
 }
 
 impl MkAudio {
-    pub fn new(card: Ac97) -> MkAudio {
-        console::puts("[ok] audio AC97: dietro il canale mk\n");
+    pub fn new(card: Card) -> MkAudio {
+        console::puts("[ok] audio: dietro il canale mk\n");
         MkAudio { ch: Box::new(haiku_mk::chan::Chan::new(AudioDev { card, fifo: [0; FIFO], head: 0, len: 0 })), pcm: Vec::new() }
     }
 

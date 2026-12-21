@@ -50,6 +50,7 @@ haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
 haiku-rtl8169 = { path = "../../rtl8169" }
+haiku-hda = { path = "../../hda" }
 haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
