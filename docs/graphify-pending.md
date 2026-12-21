@@ -256,4 +256,5 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12 Foto isolata: Cestino/rimetti/preferito/Proprietà (`File` op 10-13 in `Iso::serve`, `iso::cut`), `kit::Cmds::sym` (comando 7).
 - 21/12 Foto isolata: presentazione (`Time`), Ricordi (`App::memo`, `grid0`), area dal sistema (`kit::Cmds::sys`, `AREA`), Apri con (`K_OPEN`).
 - 21/12 Foto isolata: Album (`App::albums`, `cards`), tasti della Foto interna, `zoom` delle miniature, `tab_w`.
+- Apri con › a lato: `desk::APRI_CON` (928, anche nel menu di File, che manda `Req::ApriCon` dal suo `context`), `Accanto` (app, «Usa sempre», punto per il triangolo), `entra_accanto`/`segui_accanto`/`accanto_layout`/`accanto_scelta`/`accanto_voce`/`paint_accanto`, `menu_passo`, `tessera_accanto`; tolte `apri_con_lista` e le voci 912-919, 926, 953-959; prova `apri_con_e_app_predefinite` (diagonale, tastiera), scena `apricon`.
 - 21/12 Foto: nel kernel si apre quella isolata (`make_app`: `Iso::with_file(10, file)`); il mese sopra la prima riga visibile.

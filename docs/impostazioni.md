@@ -91,7 +91,7 @@ Apertura: Cerca e 11 caselle; dentro un pannello il fianco come KDE. Rispetto al
 | Sistema | Lingua, versione, aggiornamenti |
 | Rete | Schede con indirizzo, router e DNS, in sola lettura (`desk/src/net.rs`, dato dal kernel; prova `x86/scripts/test-rete.sh`) |
 | Dischi e archivio | File e spazio della casa, versioni sigillate, riga che apre l'app Dischi (prova `x86/scripts/test-dischi.sh`) |
-| App predefinite | Le app scelte per un tipo di file con «Apri con…» › «Scegli l'app predefinita…» (righe `apri` dei tavoli, per persona); «Usa quella del sistema» toglie la scelta |
+| App predefinite | Le app scelte per un tipo di file con «Apri con ›» e «Usa sempre per i file .jpg» (righe `apri` dei tavoli, per persona); «Usa quella del sistema» toglie la scelta |
 | Avanzate | Tutte le 104 scelte del configuratore |
 
 Primo avvio (la prima volta che si aprono le Impostazioni): cinque passi con la scelta vera (Lingua, Luce,
