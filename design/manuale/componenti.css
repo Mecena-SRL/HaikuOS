@@ -226,8 +226,8 @@
 .biglietto .verbi { grid-column: 2; display: flex; gap: 6px; margin-top: 6px; }
 .biglietto.allarme { border: 2px solid var(--sigillo); }
 .biglietto.allarme .chi { color: var(--sigillo-testo); }
-.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-pillola); padding: 0 6px 0 16px; height: 36px; box-shadow: var(--alone-menu); }
-.annulla-toast b { font-weight: 600; padding: 6px 12px; border-radius: var(--angolo-pillola); color: var(--accento-inverso); text-transform: uppercase; letter-spacing: .08em; font-size: .92em; }
+.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-pillola); padding: 0 4px 0 16px; height: 36px; box-shadow: var(--alone-menu); }
+.annulla-toast b { font-weight: 600; padding: 0 14px; line-height: 28px; border-radius: var(--angolo-pillola); background: color-mix(in srgb, var(--carta) 20%, transparent); }
 .cartellino { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 8px; border: 1px solid var(--linea); border-top: 0;
   border-radius: 0 0 var(--r) var(--r); background: var(--carta); font-size: var(--fs-nota); }
 .distintivo { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 600;
