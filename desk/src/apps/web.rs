@@ -1701,6 +1701,8 @@ impl App for Web {
                 redraw = true;
             }
         }
+        // Le transizioni del prossimo layout partono da com'è disegnata ora la pagina.
+        self.b.clock = self.anim.2;
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
             let t = *self.bg.1.get_or_insert(cx.now_ms);

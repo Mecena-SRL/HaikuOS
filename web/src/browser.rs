@@ -227,6 +227,8 @@ pub struct Browser {
     /// Modello di URL di ricerca con `%s` (nessuno di default).
     pub search_template: Option<String>,
     pub state: MatchState,
+    /// Ms dall'ultimo layout, come li ha disegnati la finestra: da qui partono le transizioni.
+    pub clock: f32,
     /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
     pub blocker: Option<crate::adblock::Blocker>,
     /// Esegue gli script delle pagine (JavaScript in Rust, con tetti di passi e profondità).
@@ -287,6 +289,7 @@ impl Browser {
             viewport,
             search_template: None,
             state: MatchState::default(),
+            clock: 0.0,
             blocker: Some(crate::adblock::Blocker::with_defaults()),
             scripts: true,
             private_cookies: None,
@@ -834,7 +837,10 @@ impl Browser {
             Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
             None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).chain(self.scripts.then_some(NOSCRIPT_CSS)).collect()),
         };
-        let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        let (_, mut page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        if let Some(old) = tab.page.as_ref().filter(|_| tab.address == e.url) {
+            page.carry_transitions(old, self.clock);
+        }
         tab.address = e.url.clone();
         tab.page = Some(page);
         let max = Self::max_scroll_of(tab, vp.1);

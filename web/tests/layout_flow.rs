@@ -249,3 +249,19 @@ fn spinning_animation_rotates_in_the_layer() {
     // Lati di colore diverso con raggio: uno spicchio per lato.
     assert_eq!(p.items.iter().filter(|i| matches!(i, Item::Ring { side, .. } if *side > 0)).count(), 4);
 }
+
+#[test]
+fn transitions_start_from_the_old_value() {
+    let css = |v: &str| format!("<style>div {{ height: 10px; background: #f00; transition: opacity 1s linear, transform 1s linear; {v} }}</style><div></div>");
+    let old = page(&css("opacity: 1"));
+    let mut new = page(&css("opacity: 0; transform: rotate(90deg)"));
+    new.carry_transitions(&old, 0.0);
+    let a = new.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.at(500.0).map(|v| v.0), Some(0.5));
+    // Mezza strada da 0° a 90°: -45° rispetto alla rotazione nuova.
+    assert_eq!(a.spin_at(500.0), Some((-45.0, 1.0)));
+    assert_eq!(a.at(1500.0).map(|v| v.0), Some(0.0));
+    // Solo il colore: nessuna transizione da disegnare.
+    let c = page("<style>div { height: 10px; transition: color .3s }</style><div></div>");
+    assert!(!c.items.iter().any(|i| matches!(i, Item::Anim { .. })));
+}

@@ -76,8 +76,8 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                 let src = clip_inter(b, GRect::new(0, 0, s.w, s.h));
                 let o = (area.x as f32 + l.origin.0 * zoom, area.y as f32 + (l.origin.1 + d - scroll) * zoom);
                 let det = m[0] * m[3] - m[1] * m[2];
-                // Troppi livelli annidati (costo 2^n) o matrice degenere: disegno diretto.
-                let plain = layers.len() >= 3 || det.abs() < 1e-4 || src.w <= 0 || src.h <= 0;
+                // Troppi livelli annidati (costo 2^n), matrice degenere o identità senza filtri: disegno diretto.
+                let plain = layers.len() >= 3 || det.abs() < 1e-4 || src.w <= 0 || src.h <= 0 || (l.filter.is_none() && m.iter().zip([1.0, 0.0, 0.0, 1.0]).all(|(a, b)| (a - b).abs() < 1e-4));
                 let dst = clip_inter(s.clip, bbox(b, m, o));
                 let end = close_of(&all, k);
                 if !plain && (dst.w <= 0 || dst.h <= 0) {
