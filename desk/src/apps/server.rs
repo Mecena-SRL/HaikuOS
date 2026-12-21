@@ -48,6 +48,9 @@ const PORT_SET: u16 = 41;
 const PORT_DEF: u16 = 42;
 const WARN: u16 = 43;
 const BACK: u16 = 44;
+const HN_OK: u16 = 45;
+const HN_NO: u16 = 46;
+const HN_RM: u16 = 1100; // 1100..=1119: NAS abbinato da togliere
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..=999
 const PICK: u16 = 1000; // 1000..=1099: il servizio di cui si vede la scheda
@@ -408,6 +411,24 @@ impl Server {
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
             s @ 1000..=1099 => self.pick_service((s - PICK) as usize),
             BACK => self.back(),
+            HN_OK => {
+                if let Some(n) = net::hnet() {
+                    let ok = (n.pending)().is_some_and(|(_, c)| (n.approve)(c));
+                    self.note = if ok { "NAS abbinato".into() } else { "Non riuscito".into() };
+                }
+            }
+            HN_NO => {
+                if let Some(n) = net::hnet() {
+                    (n.reject)();
+                }
+            }
+            r @ 1100..=1119 => {
+                if let Some(n) = net::hnet() {
+                    if let Some(name) = (n.peers)().get((r - HN_RM) as usize) {
+                        self.note = if (n.remove)(name) { "NAS tolto dall'elenco".into() } else { "Non riuscito".into() };
+                    }
+                }
+            }
             PORT_SET => self.set_port(),
             PORT_DEF => self.default_port(),
             WARN => {
@@ -442,7 +463,7 @@ impl Server {
 /// I servizi che il kernel segue davvero (`nasd`: accensione e porta). Gli altri «pronti» (firewall,
 /// DHCP, hotspot, VPN) hanno il codice, ma l'interruttore non li accende ancora: la scheda lo dice.
 fn live(id: &str) -> bool {
-    matches!(id, "sftp" | "webdav")
+    matches!(id, "sftp" | "webdav" | "haikunet")
 }
 
 fn button(p: &mut Painter, th: &Theme, h: &mut Hits, r: Rect, label: &str, primary: bool, id: u16) {
@@ -866,10 +887,15 @@ impl Server {
         let about = wrap(p, area.w - 28, th.fs_small, tr(s.about));
         let port = self.reg.port(s.id);
         let mut h = 14 + th.fs * 5 / 4 + 6 + lh * about.len() as i32 + 12;
+        let hn = if s.id == "haikunet" { net::hnet() } else { None };
+        let (pend, peers) = hn.map(|n| ((n.pending)(), (n.peers)())).unwrap_or((None, Vec::new()));
         if !s.ready || !live(s.id) {
             h += lh * 2 + 8;
         } else if s.port != 0 {
             h += th.fs_small + 8 + 34 + if two && port != s.port { 36 } else { 0 } + 8;
+        }
+        if hn.is_some() && s.ready && live(s.id) {
+            h += th.fs_small + 8 + if pend.is_some() { lh * 3 + 42 } else { lh * 2 + 8 } + peers.len().min(8) as i32 * 32 + 8;
         }
         let g = Rect::new(area.x, y, area.w, h);
         ui::group(p, g, &th);
@@ -905,6 +931,33 @@ impl Server {
                 }
             }
             yy += 34 + 8;
+        }
+        if let Some(n) = hn {
+            p.text_m(g.x + 14, yy, th.fs_small, "ABBINAMENTO", th.text2);
+            yy += th.fs_small + 8;
+            if let Some((name, code)) = pend {
+                let msg = format!("«{}» {} {:06}. {}", name, tr("chiede di abbinarsi. Codice:"), code, tr("Se è lo stesso sullo schermo dell'altro NAS, abbina."));
+                for l in wrap(p, g.w - 28, th.fs_small, &msg) {
+                    p.text_raw(g.x + 14, yy, th.fs_small, &l, th.text, Face::Ui, Weight::Medium);
+                    yy += lh;
+                }
+                yy += 6;
+                button(p, &th, &mut self.hits, Rect::new(g.x + 14, yy, 110, 30), tr("Abbina"), true, HN_OK);
+                button(p, &th, &mut self.hits, Rect::new(g.x + 14 + 118, yy, 110, 30), tr("Rifiuta"), false, HN_NO);
+                yy += 36;
+            } else {
+                let msg = wrap(p, g.w - 28, th.fs_small, tr("Quando un altro NAS HaikuOS si collega qui, compare con un codice da confrontare."));
+                for l in &msg {
+                    p.text_raw(g.x + 14, yy, th.fs_small, l, th.text2, Face::Ui, Weight::Regular);
+                    yy += lh;
+                }
+                yy += 8;
+            }
+            for (i, name) in peers.iter().take(8).enumerate() {
+                p.text_fit(g.x + 14, yy + 6, th.fs, name, th.text, g.w - 28 - 110, Weight::Regular);
+                button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - 100, yy, 100, 28), tr("Rimuovi"), false, HN_RM + i as u16);
+                yy += 32;
+            }
         }
         g.b() + 12
     }

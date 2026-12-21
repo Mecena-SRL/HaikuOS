@@ -1256,6 +1256,25 @@ fn main() {
             snap(&mut d, &dir, &format!("desk_{n}_fondo"));
         }
     }
+    // HaikuNet: un NAS in attesa di abbinamento e uno già abbinato (kernel finto).
+    if want("server_haikunet") {
+        use haiku_desk::net::{set_hnet, Hnet};
+        fn pending() -> Option<(String, u32)> { Some(("Cantina".into(), 48_213)) }
+        fn approve(_: u32) -> bool { true }
+        fn reject() {}
+        fn peers() -> Vec<String> { vec!["Studio".into(), "Casa al mare".into()] }
+        fn remove(_: &str) -> bool { true }
+        static H: Hnet = Hnet { pending, approve, reject, peers, remove };
+        set_hnet(&H);
+        let mut d = new(10);
+        let id = d.open(AppKind::Server, None);
+        let a = d.app_of(id).unwrap();
+        let sv = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::server::Server) };
+        let adm = sv.actor;
+        let _ = sv.reg.set_enabled(&sv.acc, adm, "haikunet", true);
+        sv.pick("haikunet");
+        shot(&mut d, &dir, "desk_server_haikunet");
+    }
     for (n, pane, acc) in [("server_panoramica", 0usize, false), ("server_rete", 3usize, false), ("server_utenti", 8, true), ("server_condivisioni", 1, false)] {
         if want(n) {
             let mut d = new(10);
