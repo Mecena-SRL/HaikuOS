@@ -17,6 +17,9 @@ use alloc::vec::Vec;
 pub const MAX_HISTORY: usize = 500;
 /// Immagini scaricate al massimo per pagina.
 pub const MAX_IMAGES: usize = 64;
+/// Caratteri web per pagina e dimensione massima di ciascuno.
+pub const MAX_FONTS: usize = 6;
+pub const MAX_FONT_BYTES: usize = 2 << 20;
 /// Riga di scorrimento (freccia o rotella), in px CSS.
 pub const SCROLL_LINE: f32 = 40.0;
 
@@ -678,7 +681,7 @@ impl Browser {
             if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
                 if (200..300).contains(&r.status) && r.body.len() <= MAX_CSS_BYTES && css_total + r.body.len() <= MAX_CSS_TOTAL {
                     css_total += r.body.len();
-                    let text = decode_text(&r.body, r.charset().as_deref());
+                    let text = rebase_urls(&decode_text(&r.body, r.charset().as_deref()), &r.url);
                     css.push(match &media {
                         Some(m) => alloc::format!("@media {m} {{\n{text}\n}}"),
                         None => text,
@@ -688,6 +691,28 @@ impl Browser {
         }
         // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
         let mut images = ImageCache::default();
+        let inline: Vec<String> = doc.find_all("style").into_iter().map(|n| doc.text_content(n)).collect();
+        let faces = css.iter().chain(inline.iter()).flat_map(|c| crate::font::faces(c));
+        let mut tried = 0;
+        for f in faces {
+            let Ok(link) = resp.url.join(&f.url) else { continue };
+            if tried >= MAX_FONTS || images.fonts.iter().any(|w| w.family == f.family && w.bold == f.bold && w.italic == f.italic) {
+                continue;
+            }
+            if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
+                continue;
+            }
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Font), crate::adblock::Verdict::Block(_))) {
+                continue;
+            }
+            tried += 1;
+            if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
+                let data = (200..300).contains(&r.status).then(|| crate::font::sfnt(&r.body, MAX_FONT_BYTES)).flatten();
+                if let Some(data) = data.filter(|d| d.len() <= MAX_FONT_BYTES && crate::font::has_glyf(d)) {
+                    images.fonts.push(crate::font::WebFont { family: f.family, bold: f.bold, italic: f.italic, data });
+                }
+            }
+        }
         self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images);
         Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
@@ -1152,6 +1177,29 @@ impl Browser {
 }
 
 /// `GET` che passa prima dal service worker dell'origine (se c'è), poi dalla rete.
+/// Rende assoluti gli `url()` di un foglio esterno: nel documento varrebbero rispetto alla pagina.
+fn rebase_urls(css: &str, base: &Url) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(i) = rest.find("url(") {
+        out.push_str(&rest[..i + 4]);
+        rest = &rest[i + 4..];
+        let Some(end) = rest.find(')') else { break };
+        let raw = rest[..end].trim().trim_matches(|c| c == '"' || c == '\'');
+        match base.join(raw) {
+            Ok(u) if !raw.starts_with("data:") && !raw.starts_with('#') => {
+                out.push('"');
+                out.push_str(&u.to_string().replace('"', "%22"));
+                out.push('"');
+            }
+            _ => out.push_str(&rest[..end]),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn get_sw<C: Connector>(client: &mut Client<C>, sw: Option<&crate::storage::Shared>, url: &Url) -> Result<Response, HttpError> {
     match sw.and_then(|s| crate::sw::respond(client, s, url, "GET")) {
         Some(r) => Ok(r),

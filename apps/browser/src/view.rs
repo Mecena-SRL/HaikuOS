@@ -83,7 +83,7 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                 let y1 = ty(rect.y + rect.h).max(y0 + 1);
                 s.fill(GRect::new(x0, y0, x1 - x0, y1 - y0), Tok::T0);
             }
-            Item::Text { x, y, w, text, color, size, bold, underline, strike, mono, .. } => {
+            Item::Text { x, y, w, text, color, size, bold, underline, strike, mono, font, .. } => {
                 if *y > bottom || *y + size * 1.3 < top {
                     continue;
                 }
@@ -99,10 +99,17 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                         s.vtext(cx, sy, px, ch.encode_utf8(&mut buf), Tok::T0);
                     }
                 } else {
-                    s.vtext(sx, sy, px, text, Tok::T0);
-                    if *bold {
-                        // Grassetto sintetico: seconda passata spostata di un pixel.
-                        s.vtext(sx + 1, sy, px, text, Tok::T0);
+                    let web = images.and_then(|c| c.fonts.get((*font as usize).wrapping_sub(1))).and_then(|f| haiku_gui::ttf::Font::parse(&f.data));
+                    // Grassetto sintetico: seconda passata spostata di un pixel.
+                    for dx in [0, 1].into_iter().take(1 + *bold as usize) {
+                        match &web {
+                            Some(f) => {
+                                haiku_gui::vfont::draw_text_with(s, f, sx + dx, sy, px, text, Tok::T0);
+                            }
+                            None => {
+                                s.vtext(sx + dx, sy, px, text, Tok::T0);
+                            }
+                        }
                     }
                 }
                 let line = crate::rnd((size / 14.0) * zoom).max(1);

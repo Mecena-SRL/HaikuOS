@@ -61,6 +61,8 @@ pub enum Item {
         mono: bool,
         underline: bool,
         strike: bool,
+        /// Carattere web (indice da 1 in `ImageCache::fonts`), 0 = di sistema.
+        font: u8,
     },
     Bullet { x: f32, y: f32, size: f32, kind: BulletKind, color: Color },
     /// Immagine non decodificata: rettangolo, sorgente risolta e testo alternativo.
@@ -268,6 +270,10 @@ impl Page {
 /// Misura del testo: la fornisce il backend grafico (font vettoriale); [`ApproxMeasure`] per i test.
 pub trait TextMeasure {
     fn width(&self, text: &str, size: f32, bold: bool, mono: bool) -> f32;
+    /// Larghezza con un carattere web (byte sfnt); di base come il carattere di sistema.
+    fn width_in(&self, _font: &[u8], text: &str, size: f32, bold: bool) -> f32 {
+        self.width(text, size, bold, false)
+    }
 }
 
 /// Larghezza media: 0,5 em per carattere (0,6 monospazio), +5% in grassetto.
@@ -311,6 +317,8 @@ struct TextStyle {
     link: Option<String>,
     hidden: bool,
     letter_spacing: f32,
+    /// Carattere web (indice da 1 in `ImageCache::fonts`), 0 = di sistema.
+    font: u8,
 }
 
 enum AtomKind {
@@ -828,6 +836,7 @@ impl<'a> Layout<'a> {
                             mono: s.monospace,
                             underline: false,
                             strike: false,
+                            font: 0,
                         });
                     }
                     return fixed_h.unwrap_or(s.line_height_px());
@@ -847,7 +856,7 @@ impl<'a> Layout<'a> {
                         let ax = x + tw + s.font_size * 0.4;
                         self.items.push(Item::Text {
                             x, y, w: tw, text: label, color: s.color, size: s.font_size, bold: false,
-                            italic: false, mono: s.monospace, underline: false, strike: false,
+                            italic: false, mono: s.monospace, underline: false, strike: false, font: 0,
                         });
                         let rows = k.max(2.0) as i32;
                         for i in 0..rows {
@@ -1156,6 +1165,22 @@ impl<'a> Layout<'a> {
             link: inherited.link.clone(),
             hidden: s.visibility_hidden,
             letter_spacing: s.letter_spacing,
+            font: self.font_of(s),
+        }
+    }
+
+    fn font_of(&self, s: &ComputedStyle) -> u8 {
+        match self.images {
+            Some(c) if !c.fonts.is_empty() && !s.monospace => crate::font::choose(&c.fonts, &s.font_family, s.bold(), s.italic),
+            _ => 0,
+        }
+    }
+
+    /// Larghezza di un testo con lo stile `ts` (carattere web se c'è).
+    fn text_w(&self, t: &str, ts: &TextStyle) -> f32 {
+        match self.images.and_then(|c| c.fonts.get((ts.font as usize).wrapping_sub(1))) {
+            Some(f) => self.measure.width_in(&f.data, t, ts.size, ts.bold),
+            None => self.measure.width(t, ts.size, ts.bold, ts.mono),
         }
     }
 
@@ -1175,6 +1200,7 @@ impl<'a> Layout<'a> {
             link: self.link_of(container),
             hidden: cs.visibility_hidden,
             letter_spacing: cs.letter_spacing,
+            font: self.font_of(cs),
         };
         let mut atoms: Vec<Atom> = Vec::new();
         for &k in nodes {
@@ -1276,11 +1302,11 @@ impl<'a> Layout<'a> {
             }
             TextTransform::None => text.to_string(),
         };
-        let space_w = self.measure.width(" ", ts.size, ts.bold, ts.mono) + ts.letter_spacing;
+        let space_w = self.text_w(" ", &ts) + ts.letter_spacing;
         let mut word = String::new();
         let push_word = |word: &mut String, out: &mut Vec<Atom>| {
             if !word.is_empty() {
-                let w = self.measure.width(word, ts.size, ts.bold, ts.mono) + ts.letter_spacing * word.chars().count() as f32;
+                let w = self.text_w(word, &ts) + ts.letter_spacing * word.chars().count() as f32;
                 out.push(Atom { kind: AtomKind::Word(core::mem::take(word)), w, ts: ts.clone() });
             }
         };
@@ -1445,6 +1471,7 @@ impl<'a> Layout<'a> {
                             mono: a.ts.mono,
                             underline: a.ts.underline,
                             strike: a.ts.strike,
+                            font: a.ts.font,
                         });
                     }
                 }
@@ -1532,6 +1559,7 @@ impl<'a> Layout<'a> {
             mono: s.monospace,
             underline: false,
             strike: false,
+            font: 0,
         });
     }
 
