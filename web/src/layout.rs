@@ -696,6 +696,7 @@ impl<'a> Layout<'a> {
                     let label = match e.attr("type").map(|t| t.to_ascii_lowercase()).as_deref() {
                         Some("submit") => e.attr("value").unwrap_or("Invia").to_string(),
                         Some("reset") => e.attr("value").unwrap_or("Reset").to_string(),
+                        Some("file") => e.attr("value").unwrap_or("Scegli un file…").to_string(),
                         Some("checkbox" | "radio") => {
                             if e.attr("checked").is_some() { "x".to_string() } else { String::new() }
                         }

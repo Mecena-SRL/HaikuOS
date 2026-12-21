@@ -7,7 +7,7 @@
 //! Il motore è `web` (lo disegna `haiku-browser`); la rete arriva dal kernel con `set_net` e
 //! ferma la scrivania: prima si disegna l'attesa, poi si carica.
 use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
-use crate::fs::{date_str, Fs};
+use crate::fs::{date_str, Fs, Id, Kind};
 use crate::geom::{fade, Color, Rect};
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
@@ -289,6 +289,8 @@ pub struct Web {
     got: Vec<Row>,
     /// Menu a tendina aperto: select, opzioni, riga evidenziata, rettangolo.
     pick: Option<(usize, Vec<String>, usize, Rect)>,
+    /// Con un campo per file: i file offerti (Download e Documenti, i più recenti prima).
+    pick_files: Vec<Id>,
     stat: String,
     keys: Keys,
 }
@@ -353,6 +355,7 @@ impl Web {
             visits: Vec::new(),
             got: Vec::new(),
             pick: None,
+            pick_files: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
         };
@@ -534,7 +537,7 @@ impl Web {
             let dir = cx.fs.downloads;
             let name = cx.fs.free_name(dir, &d.name);
             let text = d.ctype.starts_with("text/").then(|| String::from_utf8(d.body.clone()).ok()).flatten();
-            let kind = text.map_or_else(|| crate::fs::Kind::Office(d.body.clone()), crate::fs::Kind::Text);
+            let kind = text.map_or_else(|| Kind::Office(d.body.clone()), Kind::Text);
             cx.fs.add(dir, &name, kind, d.body.len() as u64, cx.now_min);
             let mut v = rows(cx.memo, 'v');
             v.push(Row { min: cx.now_min, n: d.body.len().min(u32::MAX as usize) as u32, url: d.url.replace(' ', "%20"), title: clean(&name) });
@@ -713,13 +716,45 @@ impl Web {
     }
 
     /// Sceglie la riga `k` del menu a tendina aperto e lo chiude.
-    fn pick_done(&mut self, k: Option<usize>) {
-        if let (Some((id, ..)), Some(k)) = (self.pick.take(), k) {
-            self.live(|w| {
+    fn pick_done(&mut self, cx: &mut Ctx, k: Option<usize>) {
+        let files = core::mem::take(&mut self.pick_files);
+        let (Some((id, ..)), Some(k)) = (self.pick.take(), k) else { return };
+        match files.get(k).filter(|&&f| cx.fs.exists(f)) {
+            Some(&f) => {
+                let n = cx.fs.node(f);
+                let data = match &n.kind {
+                    Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
+                    Kind::Office(b) => b.clone(),
+                    _ => Vec::new(),
+                };
+                let name = n.name.clone();
+                self.live(|w| {
+                    w.b.attach(&VfontMeasure, id, &name, data);
+                    true
+                });
+            }
+            None if files.is_empty() => self.live(|w| {
                 w.b.choose(&VfontMeasure, id, k);
                 true
-            });
+            }),
+            None => {}
         }
+    }
+
+    /// Apre il menu del campo `hk:id`: le opzioni di un select o i file da mandare.
+    fn open_pick(&mut self, cx: &Ctx, id: usize, at: Rect) -> bool {
+        if let Some((opts, sel)) = self.b.options(id) {
+            self.pick = Some((id, opts, sel, at));
+        } else if self.b.is_file_input(id) {
+            let mut files: Vec<Id> = [cx.fs.downloads, cx.fs.docs].iter().flat_map(|&d| cx.fs.children(d)).filter(|&f| cx.fs.node(f).kind != Kind::Folder).collect();
+            files.sort_by_key(|&f| core::cmp::Reverse(cx.fs.node(f).mtime));
+            files.truncate(12);
+            let names = files.iter().map(|&f| cx.fs.node(f).name.clone()).collect();
+            (self.pick, self.pick_files) = (Some((id, names, 0, at)), files);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
@@ -1219,9 +1254,9 @@ impl Web {
                 Key::Down => *hi = (*hi + 1) % n,
                 Key::Enter => {
                     let k = Some(*hi);
-                    self.pick_done(k);
+                    self.pick_done(cx, k);
                 }
-                Key::Esc => self.pick = None,
+                Key::Esc => self.pick_done(cx, None),
                 _ => {}
             }
             return true;
@@ -1241,9 +1276,9 @@ impl Web {
         if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
             let Some(u) = self.nums.get(c as usize - '1' as usize).cloned() else { return true };
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
-                match self.b.options(id) {
-                    Some((opts, sel)) => self.pick = Some((id, opts, sel, self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0)))),
-                    None => self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id)),
+                let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
+                if !self.open_pick(cx, id, at) {
+                    self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
                 }
             } else {
                 self.ask(&u);
@@ -1490,7 +1525,7 @@ impl App for Web {
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         if let Some((_, opts, _, r)) = &self.pick {
             let k = r.contains(x, y).then(|| ((y - r.y - 4) / cx.th.row_h).clamp(0, opts.len() as i32 - 1) as usize);
-            return self.pick_done(k);
+            return self.pick_done(cx, k);
         }
         if self.shield.open {
             let hit = self.shield.rows.iter().position(|r| r.contains(x, y));
@@ -1565,9 +1600,8 @@ impl App for Web {
         if let Some(u) = self.link_at(x, y) {
             // Elemento vivo della pagina (pulsante, campo, ascoltatore): lo gestisce il motore.
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
-                if let Some((opts, sel)) = self.b.options(id) {
-                    let at = self.link_rect(&u).unwrap_or(Rect::new(x, y, 0, 0));
-                    self.pick = Some((id, opts, sel, at));
+                let at = self.link_rect(&u).unwrap_or(Rect::new(x, y, 0, 0));
+                if self.open_pick(cx, id, at) {
                     return;
                 }
                 return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));

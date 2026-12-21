@@ -103,10 +103,21 @@ pub fn respond(it: &mut Interp, f: &Fetch, res: Option<(u16, String, Vec<(String
     it.settle(&f.promise, false, r);
 }
 
+/// `XMLHttpRequest` asincrono scritto sopra `fetch` (le richieste sincrone non esistono qui).
+const XHR: &str = "function XMLHttpRequest(){this.readyState=0;this.status=0;this.responseText='';this.responseType='';this._h={}}
+(function(){var P=XMLHttpRequest.prototype;P.open=function(m,u){this._m=String(m).toUpperCase();this._u=u;this.readyState=1};
+P.setRequestHeader=function(k,v){this._h[k]=v};P.getResponseHeader=function(k){return this._r?this._r.headers.get(k):null};
+P.addEventListener=function(t,f){this['on'+t]=f};P.abort=function(){this._x=1};
+P.send=function(b){var x=this;fetch(x._u,{method:x._m,body:b==null?undefined:b,headers:x._h}).then(function(r){x._r=r;x.status=r.status;return r.text()}).then(function(t){if(x._x)return;x.responseText=t;x.response=x.responseType=='json'?JSON.parse(t):t;x.readyState=4;if(x.onreadystatechange)x.onreadystatechange();if(x.onload)x.onload()},function(e){x.readyState=4;if(x.onerror)x.onerror(e)})}})();";
+
 pub fn install(it: &mut Interp) {
     let f = it.make_fn(m_fetch);
     it.global.declare("fetch", f.clone(), true);
     if let Some(w) = it.global.get("window") {
         let _ = it.put(&w, "fetch", f);
+    }
+    let _ = it.eval_source(XHR);
+    if let (Some(w), Some(x)) = (it.global.get("window"), it.global.get("XMLHttpRequest")) {
+        let _ = it.put(&w, "XMLHttpRequest", x);
     }
 }
