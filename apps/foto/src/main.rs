@@ -20,6 +20,14 @@ const HEAD: u16 = 30;
 const MAX: usize = 1024;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 const VIEWS: [&str; 3] = ["Libreria", "Preferiti", "Video"];
+/// Ritocchi (come la Foto della scrivania): nome, passo, minimo, massimo.
+const EDITS: [(&str, i16, i16, i16); 6] = [("Ruota", 1, 0, 3), ("Esposizione", 50, -500, 500), ("Contrasto", 50, -500, 500), ("Saturazione", 50, -500, 500), ("Calore", 50, -500, 500), ("Filtro", 1, 0, 3)];
+const LOOKS: [&str; 4] = ["Originale", "B/N", "Seppia", "Vivido"];
+/// Voci del ☰ oltre le viste.
+const M_EDIT: u32 = 10;
+const M_RESET: u32 = 11;
+/// File dei ritocchi nella cartella dell'app: righe «nome TAB sei numeri (+500)».
+const FILE: &[u8] = b"ritocchi";
 
 #[repr(C)]
 struct Out {
@@ -41,8 +49,10 @@ struct Pic {
     secs: u16,
     min: u32,
     name: (u16, u8),
+    /// Ritocchi: quarti di giro, esposizione, contrasto, saturazione, calore, filtro.
+    ed: [i16; 6],
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0) };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), ed: [0; 6] };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
 static mut NAMES: [u8; 32768] = [0; 32768];
 
@@ -56,7 +66,12 @@ struct App {
     top: usize,
     open: bool,
     denied: bool,
+    /// Pannello dei ritocchi aperto nel visore e riga scelta.
+    edit: bool,
+    row: usize,
 }
+
+static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -121,7 +136,7 @@ fn load(a: &mut App, out: &mut Out) {
             }
             from += 1;
             if t != 3 && a.n < MAX {
-                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm };
+                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm, ed: [0; 6] };
                 a.n += 1;
             }
         }
@@ -172,7 +187,27 @@ impl App {
     }
     fn key(&mut self, k: u32) {
         let last = self.shown.saturating_sub(1);
+        if self.edit && self.open {
+            let i = self.list[self.sel] as usize;
+            let (_, step, lo, hi) = EDITS[self.row];
+            let v = &mut pics()[i].ed[self.row];
+            match k {
+                K_UP => self.row = self.row.saturating_sub(1),
+                K_DOWN => self.row = (self.row + 1).min(EDITS.len() - 1),
+                K_LEFT => *v = if self.row == 0 { (*v + 3) % 4 } else { (*v - step).max(lo) },
+                K_RIGHT => *v = if self.row == 0 { (*v + 1) % 4 } else { (*v + step).min(hi) },
+                8 | K_DEL => *v = 0,
+                _ if k == K_MENU | M_RESET => pics()[i].ed = [0; 6],
+                27 | 13 | 101 => self.edit = false,
+                _ if k == K_MENU | M_EDIT => self.edit = false,
+                _ => {}
+            }
+            return;
+        }
         match k & !K_CTRL {
+            101 if self.open => (self.edit, self.row) = (true, 1),
+            _ if k == K_MENU | M_EDIT && self.open => (self.edit, self.row) = (true, 1),
+            _ if k == K_MENU | M_RESET && self.open => pics()[self.list[self.sel] as usize].ed = [0; 6],
             13 if self.shown > 0 => self.open = true,
             27 | 8 => self.open = false,
             9 => {
@@ -232,7 +267,12 @@ impl App {
             return;
         }
         if self.open {
-            self.open = false;
+            // Col pannello dei ritocchi un clic sulla foto lo chiude; senza, chiude il visore.
+            if !self.edit {
+                self.open = false;
+            } else if x < WW - 280 {
+                self.edit = false;
+            }
             return;
         }
         let (mut yy, mut row, top) = (TOP, 0, self.top);
@@ -273,8 +313,12 @@ fn paint(d: &mut Cmds, a: &App) {
     }
     if a.open {
         let p = a.pic(a.sel);
+        let side = if a.edit { 280 } else { 0 };
         d.rect(0, TOP, WW, WH - TOP, 0, T_TEXT);
-        d.image(8, TOP + 8, WW - 16, WH - TOP - 52, p.h, 0, true);
+        d.image_ed(8, TOP + 8, WW - 16 - side, WH - TOP - 52, p.h, 0, true, p.ed);
+        if a.edit {
+            edits(d, a, p);
+        }
         let mut b = [0u8; 160];
         let n = name(p).len().min(100);
         b[..n].copy_from_slice(&name(p)[..n]);
@@ -326,11 +370,86 @@ fn paint(d: &mut Cmds, a: &App) {
     });
 }
 
+/// Pannello dei ritocchi a destra del visore: frecce su e giù per la riga, sinistra e destra per il valore.
+fn edits(d: &mut Cmds, a: &App, p: &Pic) {
+    let x = WW - 272;
+    d.rect(x - 8, TOP, 280, WH - TOP, 0, T_WINDOW);
+    d.text(x, TOP + 12, 0, 18, T_TEXT, true, b"Ritocchi");
+    for (i, &(name, _, lo, hi)) in EDITS.iter().enumerate() {
+        let y = TOP + 52 + i as u16 * 64;
+        if i == a.row {
+            d.rect(x - 4, y - 6, 264, 58, 8, T_SEL);
+        }
+        d.text(x, y, 0, 0, T_TEXT, i == a.row, name.as_bytes());
+        let v = p.ed[i];
+        if i == 0 || i == 5 {
+            let mut b = [0u8; 12];
+            let e = num(&mut b, 0, v as u32 * 90, 1);
+            b[e..e + 2].copy_from_slice("°".as_bytes());
+            let s: &[u8] = if i == 5 { LOOKS[v as usize & 3].as_bytes() } else { &b[..e + 2] };
+            d.text_st(x, y, 248, 0, T_TEXT2, 2, s);
+        } else {
+            d.rect(x, y + 30, 248, 4, 2, T_SEP);
+            let k = ((v - lo) as u32 * 240 / (hi - lo) as u32) as u16;
+            d.rect(x + k, y + 24, 8, 16, 4, T_ACCENT);
+        }
+    }
+    d.text(x, WH - 30, 0, 12, T_TEXT2, false, "↑↓ scegli · ←→ cambia · ⌫ azzera · Esc fatto".as_bytes());
+}
+
+/// Ritocchi salvati: per nome di file.
+fn load_edits(a: &App, out: &mut Out) {
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.file(false, FILE, 0, &[], &mut out.reply);
+    let Some(n) = d.file_wait(&mut out.reply) else { return };
+    for l in out.cmds[..n].split(|&b| b == b'\n') {
+        let Some(t) = l.iter().position(|&b| b == b'\t') else { continue };
+        let (nm, mut v, mut ed) = (&l[..t], l[t + 1..].split(|&b| b == b' '), [0i16; 6]);
+        for e in ed.iter_mut() {
+            *e = v.next().map_or(500, |s| s.iter().fold(0i16, |a, &c| a * 10 + (c.wrapping_sub(b'0') as i16 % 10))) - 500;
+        }
+        (ed[0], ed[5]) = ((ed[0] + 500) & 3, (ed[5] + 500) & 3);
+        if let Some(p) = pics()[..a.n].iter_mut().find(|p| name(p) == nm) {
+            p.ed = ed;
+        }
+    }
+}
+
+/// Righe da scrivere: fuori dallo stack (una pagina sola).
+static mut SAVE: [u8; 4096] = [0; 4096];
+
+fn save_edits(a: &App, out: &mut Out) {
+    // SAFETY: un solo thread per app.
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(SAVE) };
+    let mut i = 0;
+    for p in pics()[..a.n].iter().filter(|p| p.ed != [0; 6]) {
+        let nm = name(p);
+        if i + nm.len() + 32 > buf.len() {
+            break;
+        }
+        buf[i..i + nm.len()].copy_from_slice(nm);
+        i += nm.len();
+        for (k, &e) in p.ed.iter().enumerate() {
+            buf[i] = if k == 0 { b'\t' } else { b' ' };
+            i = num(buf, i + 1, (e + 500) as u32, 1);
+        }
+        buf[i] = b'\n';
+        i += 1;
+    }
+    let mut d = Cmds { b: &mut out.cmds, n: 0 };
+    d.file(true, FILE, 0, &buf[..i], &mut out.reply);
+    d.file_wait(&mut out.reply);
+}
+
 fn declare(d: &mut Cmds, a: &App) {
     d.menu(b"Vista");
     for (i, v) in VIEWS.iter().enumerate() {
         d.item(i as u16 + 1, if i == a.view { 2 } else { 0 }, b"", v.as_bytes());
     }
+    d.sep();
+    let off = !a.open as u8;
+    d.item(M_EDIT as u16, off | if a.edit { 2 } else { 0 }, b"E", b"Ritocca");
+    d.item(M_RESET as u16, off, b"", b"Ripristina");
     let mut b = [0u8; 24];
     let i = num(&mut b, 0, a.shown as u32, 1);
     b[i..i + 5].copy_from_slice(b" foto");
@@ -343,17 +462,19 @@ extern "C" fn _start() -> ! {
     // SAFETY: un solo thread; `OUT` è nella pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
-    let mut a = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false };
-    load(&mut a, out);
+    // SAFETY: un solo thread; lo stato sta nei dati, lo stack è di una pagina.
+    let a = unsafe { &mut *core::ptr::addr_of_mut!(APP) };
+    load(a, out);
+    load_edits(a, out);
     a.filter();
     let mut dirty = true;
     loop {
         if dirty {
             a.scroll();
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
-            declare(&mut d, &a);
+            declare(&mut d, a);
             d.declare(&mut out.reply);
-            paint(&mut d, &a);
+            paint(&mut d, a);
             d.send(&mut out.reply);
         }
         let Some(k) = next_key(&mut out.reply) else {
@@ -361,10 +482,14 @@ extern "C" fn _start() -> ! {
             dirty = false;
             continue;
         };
+        let was = a.edit;
         if k & CLICK != 0 {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);
+        }
+        if was && !a.edit {
+            save_edits(a, out);
         }
         dirty = true;
     }

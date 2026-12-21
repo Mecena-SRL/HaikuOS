@@ -157,12 +157,14 @@ pub struct Iso {
     files: alloc::vec::Vec<Id>,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
+    /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
+    edited: Option<([i32; 9], crate::paint::Bitmap)>,
 }
 
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0 }
+        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
     }
     /// Come `new`, col file scelto dall'utente (Apri con).
     pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
@@ -347,11 +349,11 @@ impl App for Iso {
             }
             let old = p.clip_to(r);
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
-            let (cmds, files) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files);
+            let (cmds, files, cache) = (self.px.get(2..2 + n).unwrap_or(&[]), &self.files, &mut self.edited);
             let mut icons = core::mem::take(cx.icons);
-            paint_media(p, th, r, cmds, Some(&mut icons), &mut |p, h, rc, rad, fit| {
+            paint_media(p, th, r, cmds, Some(&mut icons), &mut |p, h, rc, rad, fit, ed| {
                 if let Some(&id) = files.get((h as usize).wrapping_sub(1)).filter(|&&id| cx.fs.exists(id)) {
-                    draw_file(p, cx, id, rc, rad, fit);
+                    draw_file(p, cx, id, rc, rad, fit, ed, cache);
                 }
             });
             *cx.icons = icons;
@@ -517,27 +519,46 @@ const SEGNI: [Sym; 30] = [
 
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
 pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
-    paint_media(p, th, r, c, icons, &mut |_, _, _, _, _| {})
+    paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {})
 }
 
-/// Immagine del file `h` per il comando 9, disegnata dal sistema (l'app non vede i pixel):
-/// `fit` adatta tutta l'immagine nel rettangolo, se no lo riempie ritagliando i bordi.
-pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: bool) {
-    if !fit {
+/// Immagine del file `h` per i comandi 9 e 10, disegnata dal sistema (l'app non vede i pixel):
+/// `fit` adatta tutta l'immagine nel rettangolo, se no lo riempie ritagliando i bordi. `ed` =
+/// ritocchi di Foto (quarti di giro, esposizione, contrasto, saturazione, calore, filtro), fatti qui.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: bool, ed: [i32; 6], cache: &mut Option<([i32; 9], crate::paint::Bitmap)>) {
+    if !fit && ed == [0; 6] {
         return crate::apps::photos::crop(cx, p, id, r, rad);
     }
-    let (aw, ah) = crate::app::aspect(cx.fs, id);
+    let (mut aw, mut ah) = crate::app::aspect(cx.fs, id);
+    if ed[0] % 2 == 1 {
+        (aw, ah) = (ah, aw);
+    }
     let (aw, ah) = (aw.max(1) as i64, ah.max(1) as i64);
     let (w, h) = if aw * r.h as i64 > ah * r.w as i64 { (r.w, (r.w as i64 * ah / aw) as i32) } else { ((r.h as i64 * aw / ah) as i32, r.h) };
     let d = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w.max(1), h.max(1));
     let v = p.dev(d);
-    let b = cx.thumbs.get(cx.fs, id, v.w.max(1), v.h.max(1)).clone();
+    let key = [id as i32, v.w, v.h, ed[0], ed[1], ed[2], ed[3], ed[4], ed[5]];
+    if let Some(c) = cache.as_ref().filter(|c| c.0 == key && ed != [0; 6]) {
+        return p.image(&c.1.clone(), d, rad);
+    }
+    let (sw, sh) = if ed[0] % 2 == 1 { (v.h, v.w) } else { (v.w, v.h) };
+    let src = cx.thumbs.get(cx.fs, id, sw.max(1), sh.max(1)).clone();
+    let mut b = if ed[0] % 4 == 0 { src } else { crate::apps::photos::rotate(&src, ed[0] as u8) };
+    if ed[1..] != [0; 5] {
+        for px in b.px.iter_mut() {
+            *px = crate::apps::photos::adjust_ex(*px, ed[1], ed[2], ed[3], ed[4], ed[5] as u8);
+        }
+    }
+    if ed != [0; 6] {
+        *cache = Some((key, b.clone()));
+    }
     p.image(&b, d, rad);
 }
 
 /// Come `paint_icons`; il comando 9 (immagine del file `h`) lo disegna `img(p, h, rettangolo,
 /// raggio, adatta)`.
-pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool)) {
+pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>, img: &mut dyn FnMut(&mut Painter, u16, Rect, i32, bool, [i32; 6])) {
     let col = |i: u8| match i {
         0 => th.window,
         1 => th.text,
@@ -624,8 +645,14 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 c = &c[10..];
             }
             (9, 13..) => {
-                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0);
+                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [0; 6]);
                 c = &c[13..];
+            }
+            (10, 23..) => {
+                let s = |i: usize| i16::from_le_bytes([c[i], c[i + 1]]).clamp(-500, 500) as i32;
+                let ed = [c[13] as i32 & 3, s(15), s(17), s(19), s(21), c[14] as i32 & 3];
+                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, ed);
+                c = &c[23..];
             }
             (7, 8..) => {
                 if let (Some(ic), Some(&s)) = (icons.as_deref_mut(), SEGNI.get(c[6] as usize)) {
