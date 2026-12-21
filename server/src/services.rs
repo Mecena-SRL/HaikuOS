@@ -58,7 +58,7 @@ pub const CATALOG: [Service; 20] = [
     s("hotspot", "Hotspot", Cat::Rete, 0, true, "Condivide la connessione"),
     s("snapshot", "Snapshot e specchio", Cat::Backup, 0, false, "Copie istantanee e disco doppio"),
     s("backup", "Backup in rete", Cat::Backup, 0, false, "Copie programmate verso un altro server"),
-    s("haikunet", "HaikuNet", Cat::Remoto, 7777, false, "Collegamento privato tra server HaikuOS"),
+    s("haikunet", "HaikuNet", Cat::Remoto, 7777, true, "Sperimentale: collegamento privato tra server HaikuOS (abbinamento con codice, ping e ricezione di flussi; non invia ancora)"),
     s("vpn", "Server VPN", Cat::Remoto, 51820, true, "Accesso da fuori casa (WireGuard)"),
     s("panel", "Pannello web", Cat::Remoto, 8443, false, "Gestire il server dal browser"),
     s("media", "Media server", Cat::Media, 8200, false, "Musica, film e foto sulla TV (DLNA)"),

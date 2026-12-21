@@ -676,6 +676,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-hnet"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
+ "subtle",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "haiku-kernel"
 version = "0.1.0"
 dependencies = [
@@ -695,6 +706,7 @@ dependencies = [
  "haiku-fusion",
  "haiku-gpu",
  "haiku-gui",
+ "haiku-hnet",
  "haiku-memcore",
  "haiku-messaggi",
  "haiku-mk",

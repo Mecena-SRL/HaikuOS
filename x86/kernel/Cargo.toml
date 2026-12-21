@@ -44,6 +44,7 @@ haiku-server = { path = "../../server" }
 haiku-accounts = { path = "../../accounts" }
 haiku-servertls = { path = "../../servertls" }
 haiku-sshd = { path = "../../sshd" }
+haiku-hnet = { path = "../../haikunet" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
 haiku-blk = { path = "../../blk" }
