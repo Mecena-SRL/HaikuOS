@@ -175,7 +175,7 @@ impl Iso {
     /// Raccolta `which` (1 Immagini con i filmati, 2 Musica) dal file numero `from`, se l'utente
     /// l'ha concessa (`Caps::PICTURES`, `MUSIC`). Ogni file diventa un `h` dell'app; un record:
     /// h u16, tipo u8 (1 immagine, 2 video, 3 audio), w u16, h u16, secondi u16, minuti u32
-    /// (data), byte u32, segni u8 (bit 0 preferito), poi testi (n u8 + UTF-8): nome, cartella e,
+    /// (data), byte u32, segni u8 (bit 0 preferito), raccolte u8 (bit k = `fotocat::CATS[k]`), poi testi (n u8 + UTF-8): nome, cartella e,
     /// per l'audio, titolo, artista, album. Si ferma prima dei 4096 byte: l'app chiede il resto.
     fn library(&mut self, cx: &mut Ctx, which: u16, from: usize) -> Option<alloc::vec::Vec<u8>> {
         let (bit, dir) = match which {
@@ -217,6 +217,9 @@ impl Iso {
             r.extend_from_slice(&n.mtime.to_le_bytes());
             r.extend_from_slice(&(n.size.min(u32::MAX as u64) as u32).to_le_bytes());
             r.push(n.fav as u8);
+            // Raccolte automatiche di Foto (`fotocat::CATS`, bit k = raccolta k): le decide il sistema.
+            let cats = crate::apps::fotocat::CATS.iter().enumerate().filter(|c| crate::apps::fotocat::is_in(*c.1, cx.fs, id, cx.now_min)).fold(0u8, |m, c| m | 1 << c.0);
+            r.push(if t == 3 { 0 } else { cats });
             let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
             for s in &texts[..if t == 3 { 5 } else { 2 }] {
                 let b = &s.as_bytes()[..s.len().min(120)];
@@ -246,6 +249,18 @@ impl Iso {
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if op == 8 || op == 9 {
+            // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
+            // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
+            if op == 9 {
+                return Some((crate::importa::find_faces(cx.fs) as u16).to_le_bytes().to_vec());
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?)?;
+            let (name, data) = crate::importa::jpeg_of(cx.fs, f)?;
+            crate::messaggi_dati::share(name, data);
+            cx.reqs.push(crate::app::Req::Launch(AppKind::Messages));
+            return Some(alloc::vec::Vec::new());
         }
         if op == 7 {
             // Password della persona (Nascoste di Foto): risposta 1 = aperto subito (nessuna
