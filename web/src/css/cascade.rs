@@ -156,6 +156,19 @@ pub struct Anim {
     /// `animation-fill-mode`: 1 forwards, 2 backwards, 3 both.
     pub fill: u8,
     pub frames: Vec<Frame>,
+    /// Transizione (`transition`), non `@keyframes`: il browser mette nel primo fotogramma
+    /// il valore che l'elemento aveva prima del nuovo layout.
+    pub trans: bool,
+}
+
+/// `transition` su opacità e trasformazioni: durata e ritardo in ms, curva morbida.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Trans {
+    pub dur: f32,
+    pub delay: f32,
+    pub ease: bool,
+    /// Almeno una proprietà animabile nel disegno (`all`, `opacity`, `transform`…).
+    pub moves: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -374,6 +387,7 @@ pub struct ComputedStyle {
     pub rot: f32,
     pub sc: f32,
     pub filter: Option<Filter>,
+    pub trans: Option<Trans>,
     pub top: Size,
     pub left: Size,
     pub right: Size,
@@ -454,6 +468,7 @@ impl ComputedStyle {
             rot: 0.0,
             sc: 1.0,
             filter: None,
+            trans: None,
             top: Size::Auto,
             left: Size::Auto,
             right: Size::Auto,
@@ -1169,6 +1184,11 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         }
         if style.anim.as_ref().is_some_and(|a| a.frames.len() < 2 || a.dur <= 0.0) {
             style.anim = None;
+        }
+        if let Some(t) = style.trans.filter(|t| t.dur > 0.0 && t.moves && style.anim.is_none()) {
+            // Fotogrammi fermi: il browser cambia il primo se il valore è cambiato.
+            let frames = alloc::vec![own, Frame { t: 1.0, ..own }];
+            style.anim = Some(alloc::boxed::Box::new(Anim { dur: t.dur, delay: t.delay, iter: 1.0, ease: t.ease, fill: 3, frames, trans: true, ..Anim::default() }));
         }
         styles[n] = Some(style);
     }
@@ -1895,6 +1915,42 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                     Cv::Tok(Tok::Str(x)) => a.name = x.clone(),
                     _ => {}
                 }
+            }
+        }
+        "transition" | "transition-property" | "transition-duration" | "transition-delay" | "transition-timing-function" | "-webkit-transition" => {
+            let t = s.trans.get_or_insert(Trans { ease: true, moves: true, ..Trans::default() });
+            // Proprietà che il disegno sa animare; le altre (colori, misure) cambiano subito.
+            let moves = |p: &str| matches!(p, "all" | "opacity" | "transform" | "translate" | "rotate" | "scale" | "filter");
+            let (mut dur, mut delay, mut any) = (0.0f32, 0.0f32, false);
+            for part in split_commas(v) {
+                let (mut times, mut prop) = (0, None);
+                for c in part {
+                    match c {
+                        Cv::Tok(Tok::Dimension(n, u)) => {
+                            let ms = if u.eq_ignore_ascii_case("s") { n * 1000.0 } else if u.eq_ignore_ascii_case("ms") { *n } else { continue };
+                            if name == "transition-delay" || times == 1 { delay = delay.max(ms) } else { dur = dur.max(ms) }
+                            times += 1;
+                        }
+                        Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                            "linear" | "step-start" | "step-end" => t.ease = false,
+                            p if name != "transition-timing-function" && !p.starts_with("ease") => prop = Some(moves(p)),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                // Senza proprietà vale `all`.
+                any |= prop.unwrap_or(true);
+            }
+            match name {
+                "transition-property" => t.moves = any,
+                "transition-duration" => t.dur = dur,
+                "transition-delay" => t.delay = delay,
+                "transition-timing-function" => {}
+                _ => (t.dur, t.delay, t.moves) = (dur, delay, any),
+            }
+            if k == "none" {
+                s.trans = None;
             }
         }
         "background-clip" | "-webkit-background-clip" => s.bg_clip_text = k.contains("text"),

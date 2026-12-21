@@ -96,8 +96,12 @@ pub struct AnimSpec {
     pub frames: Vec<(f32, f32, f32, f32)>,
     /// Opacità e spostamento del box fuori dall'animazione (il layout non li applica).
     pub base: (f32, f32, f32),
-    /// Rotazione (gradi) e scala per fotogramma, vuoto se l'animazione non gira né scala.
+    /// Rotazione (gradi) e scala per fotogramma, vuoto se l'animazione non gira né scala;
+    /// relative a `turn`, rotazione e scala proprie dell'elemento.
     pub spin: Vec<(f32, f32)>,
+    pub turn: (f32, f32),
+    /// Elemento di una transizione (`usize::MAX` per `@keyframes`).
+    pub node: NodeId,
 }
 
 /// Gruppo disegnato a parte e poi trasformato (`transform` non solo spostamento, `filter`).
@@ -245,6 +249,36 @@ pub struct Page {
 }
 
 impl Page {
+    /// Transizioni CSS: dove un elemento ha cambiato opacità o trasformazione rispetto a `old`
+    /// (com'era disegnato al tempo `now`), la sua transizione parte dal valore vecchio.
+    pub fn carry_transitions(&mut self, old: &Page, now: f32) {
+        let specs = |p: &Page| p.items.iter().chain(p.pins.iter().flat_map(|p| p.items.iter())).filter_map(|i| match i {
+            Item::Anim { spec: Some(a) } if a.node != usize::MAX => Some(a.clone()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let was: Vec<(NodeId, [f32; 5])> = specs(old).into_iter().map(|a| {
+            let (o, x, y) = a.at(now).unwrap_or(a.base);
+            let (r, k) = a.spin_at(now).unwrap_or((0.0, 1.0));
+            (a.node, [o, x, y, a.turn.0 + r, a.turn.1 * k])
+        }).collect();
+        if was.is_empty() {
+            return;
+        }
+        let items = self.items.iter_mut().chain(self.pins.iter_mut().flat_map(|p| p.items.iter_mut()));
+        for i in items {
+            let Item::Anim { spec: Some(a) } = i else { continue };
+            let Some((_, v)) = was.iter().find(|w| w.0 == a.node) else { continue };
+            let now = [a.base.0, a.base.1, a.base.2, a.turn.0, a.turn.1];
+            if v.iter().zip(now).all(|(p, q)| (p - q).abs() < 0.01) {
+                continue;
+            }
+            a.frames[0] = (0.0, v[0], v[1], v[2]);
+            if let Some(f) = a.spin.first_mut() {
+                *f = (v[3] - a.turn.0, v[4] / a.turn.1.max(0.001));
+            }
+        }
+    }
+
     /// Ms dopo il caricamento in cui finiscono le animazioni (`None` se non ce ne sono).
     pub fn anim_end(&self) -> Option<f32> {
         self.items.iter().chain(self.pins.iter().flat_map(|p| p.items.iter())).filter_map(|i| match i {
@@ -715,7 +749,7 @@ impl<'a> Layout<'a> {
             } else {
                 self.items.extend(tail);
             }
-            let spins = s.anim.as_ref().map_or(false, |a| a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0));
+            let spins = s.anim.as_ref().map_or(false, |a| a.trans || a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0));
             if (s.xform != [1.0, 0.0, 0.0, 1.0] || s.filter.is_some() || spins) && bg_index < self.items.len() {
                 // Disegno del gruppo: unione dei rettangoli, più il margine della sfocatura.
                 let (mut x0, mut y0, mut x1, mut y1) = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
@@ -738,7 +772,8 @@ impl<'a> Layout<'a> {
                 let base = (s.opacity, s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
                 // La matrice statica resta nel livello: i fotogrammi la sostituiscono.
                 let spin = if spins { a.frames.iter().map(|f| (f.rot - s.rot, f.sc / s.sc.max(0.001))).collect() } else { Vec::new() };
-                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill, frames, base, spin };
+                let node = if a.trans { n } else { usize::MAX };
+                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill, frames, base, spin, turn: (s.rot, s.sc), node };
                 self.items.insert(bg_index, Item::Anim { spec: Some(alloc::boxed::Box::new(spec)) });
                 self.items.push(Item::Anim { spec: None });
             }
