@@ -205,6 +205,10 @@ impl Cmds<'_> {
     pub fn sep(&mut self) {
         self.put(&[3]);
     }
+    /// L'app vuole le misure della scrivania (`KEY_SYS`: area, carattere, rotella).
+    pub fn sys(&mut self) {
+        self.put(&[6]);
+    }
     pub fn status(&mut self, s: &[u8]) {
         self.put(&[4, s.len() as u8]);
         self.put(s);

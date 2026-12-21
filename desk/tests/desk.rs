@@ -1819,6 +1819,63 @@ fn server_larga_conferma_prima_di_eliminare() {
     assert!(s.acc.by_name("mamma").is_none() && s.acc.by_name("ospite").is_some(), "la seconda elimina: {}", s.note);
 }
 
+/// Strumenti: senza sensori lo dice e offre i dati di prova (un clic); con questi, frecce e Ctrl+numero
+/// cambiano strumento e il menu Vai li elenca; «Fine esempio» li toglie.
+#[test]
+fn strumenti_senza_sensori_poi_dati_di_prova() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::tools::Tools;
+    use haiku_strumenti::{Al, Col, Pagina, Pen, Rect, Size};
+    #[derive(Default)]
+    struct Tasti(Vec<(Rect, String)>);
+    impl Pen for Tasti {
+        fn rect(&mut self, _: Rect, _: i32, _: Col) {}
+        fn text(&mut self, _: Rect, _: Al, _: Size, _: Col, _: &str) {}
+        fn circle(&mut self, _: i32, _: i32, _: i32, _: Col) {}
+        fn button(&mut self, r: Rect, l: &str, _: bool) {
+            self.0.push((r, l.into()));
+        }
+    }
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let id = d.open(AppKind::Tools, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let tools = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Tools) };
+    let tocca = |d: &mut Desk, buf: &mut Vec<u32>, nome: &str| {
+        let t = tools(d);
+        let mut r = Tasti::default();
+        t.st.vista(&mut r, t.m);
+        let b = r.0.iter().find(|b| b.1 == nome).unwrap_or_else(|| panic!("{nome}: {:?}", r.0)).0;
+        let (x, y) = (t.o.0 + b.x + b.w / 2, t.o.1 + b.y + b.h / 2);
+        d.click(x, y);
+        d.frame(buf, 1280);
+    };
+    assert_eq!(tools(&mut d).st.pagine().1, 0, "nessun sensore: niente strumenti");
+    let voci = |d: &mut Desk| tools(d).menus(&d.fs)[0].1.iter().map(|m| m.label.clone()).collect::<Vec<_>>();
+    assert_eq!(voci(&mut d), ["Mostra un esempio"]);
+    tocca(&mut d, &mut buf, "Mostra un esempio");
+    assert!(tools(&mut d).st.esempio, "il clic sul pulsante accende i dati di prova");
+    assert_eq!(voci(&mut d), ["Posizione", "Radio", "Bussola", "Dati mobili", "", "Fine esempio"]);
+    let mut press = |d: &mut Desk, k: Key, m: Mods| {
+        d.key(k, m);
+        d.frame(&mut buf, 1280);
+    };
+    press(&mut d, Key::Right, Mods::NONE);
+    assert_eq!(tools(&mut d).st.pagina, Pagina::Radio);
+    press(&mut d, Key::Char('3'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(tools(&mut d).st.pagina, Pagina::Bussola);
+    press(&mut d, Key::Tab, Mods { shift: true, ..Mods::NONE });
+    assert_eq!(tools(&mut d).st.pagina, Pagina::Radio);
+    press(&mut d, Key::Left, Mods::NONE);
+    press(&mut d, Key::Left, Mods::NONE);
+    assert_eq!(tools(&mut d).st.pagina, Pagina::Rete, "da Posizione, Indietro arriva all'ultimo");
+    tocca(&mut d, &mut buf, "Radio");
+    assert_eq!(tools(&mut d).st.pagina, Pagina::Radio, "il clic su una linguetta");
+    tocca(&mut d, &mut buf, "Fine esempio");
+    assert!(!tools(&mut d).st.esempio && tools(&mut d).st.pagine().1 == 0);
+}
+
 /// La scheda di un servizio: la porta si cambia (1-65535, mai una già usata da un altro servizio).
 #[test]
 fn server_porta() {
