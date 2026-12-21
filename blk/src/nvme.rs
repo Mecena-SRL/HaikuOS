@@ -16,6 +16,11 @@ pub const REG_ACQ: usize = 0x30;
 pub const ADM_CREATE_SQ: u8 = 0x01;
 pub const ADM_CREATE_CQ: u8 = 0x05;
 pub const ADM_IDENTIFY: u8 = 0x06;
+pub const ADM_GET_LOG: u8 = 0x02;
+/// Pagina di log "SMART / Health Information" (512 byte).
+pub const LOG_SMART: u8 = 0x02;
+/// Namespace "tutti": la salute del controller intero.
+pub const NSID_ALL: u32 = 0xFFFF_FFFF;
 /// Comandi I/O (NVM).
 pub const IO_FLUSH: u8 = 0x00;
 pub const IO_WRITE: u8 = 0x01;
@@ -85,6 +90,13 @@ fn sqe(op: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64) -> Sqe {
 pub fn identify(cid: u16, cns: u8, nsid: u32, buf: u64) -> Sqe {
     let mut c = sqe(ADM_IDENTIFY, cid, nsid, buf, 0);
     c[10] = cns as u32;
+    c
+}
+
+/// Get Log Page: `bytes` (multiplo di 4, al massimo una pagina) della pagina `lid` in `buf`.
+pub fn get_log(cid: u16, lid: u8, nsid: u32, bytes: u32, buf: u64) -> Sqe {
+    let mut c = sqe(ADM_GET_LOG, cid, nsid, buf, 0);
+    c[10] = lid as u32 | ((bytes / 4).saturating_sub(1) & 0xFFFF) << 16;
     c
 }
 
@@ -276,6 +288,8 @@ mod tests {
         assert_eq!((r[8], r[9]), (0, 0x5000));
         assert_eq!(rw(true, 0, 1, 0, 1, 0, 0)[0] & 0xFF, 0x01);
         assert_eq!(flush(3, 1)[0], 0x0003_0000);
+        let g = get_log(5, LOG_SMART, NSID_ALL, 512, 0x7000);
+        assert_eq!((g[0], g[1], g[6], g[10]), (0x0005_0002, 0xFFFF_FFFF, 0x7000, 127 << 16 | 2));
         let d = dsm(4, 1, 3, 0x6000);
         assert_eq!((d[0], d[1], d[6], d[10], d[11]), (0x0004_0009, 1, 0x6000, 2, 4));
     }
