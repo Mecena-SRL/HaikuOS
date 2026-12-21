@@ -151,6 +151,11 @@ fn chat_e_prova() {
     assert_eq!((g.t, g.edit.as_deref()), (ct, Some("")));
     let r = g.sel.unwrap();
     assert_eq!(g.base.tables[ct].rows[r].cells[1], "1");
+    // La fattura per lo SDI: la scrivania la scrive nei Documenti.
+    g.open_table(g.base.table("Fatture").unwrap());
+    g.sel = Some(0);
+    g.menu(18);
+    assert_eq!(g.export, Some(2));
     // Numerazione per anno: la prima fattura del 2027 è la 1, il giorno è oggi.
     let f = g.base.table("Fatture").unwrap();
     let n = g.base.add_row_oggi(f, "2027-01-02");

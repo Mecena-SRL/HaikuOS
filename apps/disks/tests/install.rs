@@ -33,7 +33,7 @@ fn installa_su_disco_vuoto() {
     ];
     assert_eq!(install::untar(&tar(&files)).len(), 5);
     let mut steps = Vec::new();
-    install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &mut |s| steps.push(s)).unwrap();
+    install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
     let (t, h) = Table::read(&d).unwrap();
     assert!(h.ok());
@@ -102,8 +102,27 @@ fn procedura_guidata() {
     w.handle(Act::Back);
     w.handle(Act::Layout(0));
     w.handle(Act::Next);
+    assert_eq!(w.step, Step::User);
+    w.handle(Act::Next);
+    assert_eq!(w.step, Step::User, "senza nome e password non si va avanti");
+    for c in "ivan".chars() {
+        w.handle(Act::Char(c));
+    }
+    w.handle(Act::Tab);
+    for c in "segreta".chars() {
+        w.handle(Act::Char(c));
+    }
+    w.handle(Act::Tab);
+    for c in "segret".chars() {
+        w.handle(Act::Char(c));
+    }
+    assert!(w.problem().is_some(), "password diverse");
+    w.handle(Act::Char('a'));
+    w.handle(Act::Field(0));
+    w.handle(Act::Next);
     assert_eq!(w.step, Step::Confirm);
-    assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto)));
+    let user = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
+    assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto, user)));
     w.step = Step::Done;
     assert_eq!(w.handle(Act::Next), Some(Cmd::Reboot));
 }
@@ -122,17 +141,35 @@ fn partizione_unica_e_accanto() {
     let g = Guid([7; 16]);
     let ops = [Op::NewTable { disk_guid: g }, Op::Create { guid: Guid([9; 16]), first: 2048, sectors: 2 << 20, kind: Kind::BasicData, name: "Altro".into(), format: Format::Wipe }];
     ops::apply(&d, &v, &ops, b"x").unwrap();
-    install::install(&d, &files(), b"seme", install::Mode::Free, &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Free, &Default::default(), &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::Kintsugi]);
     assert_eq!((t.parts[0].first, t.parts[0].name.as_str()), (2048, "Altro"));
     assert_eq!(slots::read(&d), None, "senza slot niente grubenv");
     // Poi cancella tutto con la partizione unica: due partizioni, nessuno slot.
-    install::install(&d, &files(), b"seme", install::Mode::Single, &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Single, &Default::default(), &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::Kintsugi]);
     // E reinstalla in automatico sopra il vecchio schema.
-    install::install(&d, &files(), b"seme", install::Mode::Auto, &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Auto, &Default::default(), &mut |_| {}).unwrap();
     assert_eq!(Table::read(&d).unwrap().0.parts.len(), 4);
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
+}
+
+#[test]
+fn utente_e_lingua_nel_pool() {
+    use kintsugi::{BlockDevice, Pool};
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
+    install::install(&d, &files(), b"seme", install::Mode::Single, &u, &mut |_| {}).unwrap();
+    let (t, _) = Table::read(&d).unwrap();
+    let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
+    let pd = haiku_disks::probe::part_dev(&d, p).unwrap();
+    let mut pool = Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"x").unwrap();
+    let fs = pool.find("root").unwrap();
+    assert_eq!(pool.read_file(fs, "/Library/Language").unwrap(), b"en\n");
+    let mut a = haiku_accounts::Accounts::decode(&String::from_utf8(pool.read_file(fs, "/Library/Accounts").unwrap()).unwrap()).unwrap();
+    assert!(a.needs_login() && a.by_name("admin").is_none());
+    assert!(a.login("ivan", "segreta", 100).is_ok());
+    assert!(a.login("ivan", "sbagliata", 200).is_err());
 }

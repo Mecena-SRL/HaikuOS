@@ -20,6 +20,7 @@ use alloc::{format, string::String, vec::Vec};
 pub mod piano;
 pub mod regole;
 pub mod deduci;
+pub mod sdi;
 use haiku_md::vault::{Row, View};
 use haiku_md::Val;
 

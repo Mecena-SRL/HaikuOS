@@ -7,6 +7,7 @@ description = "Dischi: gestione di dischi, partizioni GPT, volumi e pool Kintsug
 
 [dependencies]
 kintsugi = { path = "../../kintsugi" }
+haiku-accounts = { path = "../../accounts" }
 haiku-gui = { path = "../../gui" }
 
 [dev-dependencies]
