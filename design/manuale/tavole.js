@@ -249,6 +249,8 @@
   });
   $$('i[data-f]').forEach(i => i.innerHTML = dim(foglio(FOGLI.find(f => f[0] === i.dataset.f), TINTE[tema(i)]), +i.dataset.z || 48));
   $$('i[data-k]').forEach(i => i.innerHTML = dim(cartella(CARTELLE.find(k => k[0] === i.dataset.k), TINTE[tema(i)]), +i.dataset.z || 48));
+  // Foto del sistema vero (tavola 16): le rifà design/banco/fai.sh.
+  for (const im of document.images) await im.decode().catch(() => { throw new Error('manca ' + im.getAttribute('src') + ': prima design/banco/fai.sh'); });
   await document.fonts.ready;
   document.documentElement.dataset.pronto = '1';
 })().catch(e => { document.documentElement.dataset.pronto = 'errore: ' + e.message; console.error(e); });

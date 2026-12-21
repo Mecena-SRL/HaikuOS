@@ -218,6 +218,9 @@ pub struct Files {
     /// Foglio stretto (niente barra laterale accanto) e barra laterale aperta sopra il contenuto.
     stretto: bool,
     side_over: bool,
+    /// L'ispettore è aperto ma non ci sta a fianco: si vede sopra il contenuto.
+    info_sopra: bool,
+    info_rect: Rect,
     /// Barra unica: gli strumenti sono saliti nel titolo (il percorso arriva a 15 punti dalla lente).
     su: bool,
     popup: Option<Popup>,
@@ -300,6 +303,8 @@ impl Files {
             stretto: false,
             su: false,
             side_over: false,
+            info_sopra: false,
+            info_rect: Rect::default(),
             popup: None,
             drop: None,
             hot: None,
@@ -1582,7 +1587,7 @@ impl App for Files {
     /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
     fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [Some((144, if self.stretto { self.side_over } else { self.places })), (!self.stretto).then_some((125, self.info))]
+        [Some((144, if self.stretto { self.side_over } else { self.places })), Some((125, self.info))]
     }
     /// Cerca nel titolo (Ivan 21/12/2026): sotto gli strumenti restano nome o contenuto, dove e tipo.
     fn cerca(&self) -> Option<(TextField, String)> {
@@ -1816,7 +1821,10 @@ impl App for Files {
             }
             p.fill(Rect::new(tr.x, tr.y, tr.w, 1), th.sep);
         }
-        let (info_r, main) = if self.info && main.w >= ui::ISPETTORE + crate::stile::CONTENUTO_MIN { main.split_right(ui::ISPETTORE) } else { (Rect::default(), main) };
+        // Ispettore (regola di sistema): a fianco se ci sta, se no sopra il contenuto da destra (più sotto).
+        let a_fianco = main.w >= ui::ISPETTORE + crate::stile::CONTENUTO_MIN;
+        self.info_sopra = self.info && !a_fianco;
+        let (info_r, main) = if self.info && a_fianco { main.split_right(ui::ISPETTORE) } else { (Rect::default(), main) };
         let np = self.tab().panes.len();
         let active = self.tab().active;
         for i in 0..np {
@@ -1858,6 +1866,23 @@ impl App for Files {
             p.shadow(col.inset(ui::ISOLA), th.radius, 12, 3, th.shadow);
             let sr = ui::isola(p, col, &th);
             self.draw_sidebar(cx, p, sr);
+        }
+        // Foglio stretto: l'ispettore si apre sopra il contenuto, da destra, con un velo e l'ombra.
+        self.info_x = if self.info_sopra { Rect::default() } else { self.info_x };
+        self.info_rect = Rect::default();
+        if self.info_sopra {
+            p.fill(Rect::new(r.x, r.y + 1, r.w, r.h - 1), rgba(0, 40));
+            let w = ui::ISPETTORE.min(r.w * 4 / 5);
+            let col = Rect::new(r.r() - w, r.y + 1, w, r.h - 1);
+            p.shadow(col.inset(ui::ISOLA), th.radius, 12, 3, th.shadow);
+            let ir = ui::isola(p, col, &th);
+            let d = self.pane().dir;
+            match self.pane().sel.last().copied().filter(|&s| cx.fs.exists(s)).or(Some(d).filter(|&d| d < VIRT && cx.fs.exists(d))) {
+                Some(s) => self.draw_info(cx, p, ir.inset(16), s),
+                None => p.text_center(ir, th.fs_small, "Nessuna selezione", th.text3, Weight::Regular),
+            }
+            self.info_x = ui::chiudi(p, cx.icons, ir, &th);
+            self.info_rect = col;
         }
         // Avviso con «Annulla» dopo il Cestino, d'inchiostro sulla carta.
         self.toast_r = Rect::default();
@@ -1927,7 +1952,7 @@ impl App for Files {
             self.undo(cx);
             return;
         }
-        if self.info_x.contains(x, y) {
+        if self.info_x.contains(x, y) || (self.info_sopra && !self.info_rect.contains(x, y)) {
             self.info = false;
             return;
         }
@@ -2201,6 +2226,10 @@ impl App for Files {
             self.side_over = false;
             return true;
         }
+        if self.info_sopra && k == Key::Esc {
+            self.info = false;
+            return true;
+        }
         // Menu interno: frecce, Invio, Esc.
         if let Some(pp) = self.popup.as_mut() {
             match k {
@@ -2309,6 +2338,7 @@ impl App for Files {
                 Key::F(9) => {
                     if self.stretto {
                         self.side_over = !self.side_over;
+                        self.info &= !self.side_over;
                     } else {
                         self.places = !self.places;
                     }
@@ -2374,6 +2404,7 @@ impl App for Files {
                 // L'ispettore come quello del Finder (Cmd+Opt+I): Alt+Invio è il foglio Proprietà.
                 Key::Char('i') if m.ctrl && m.alt => {
                     self.info = !self.info;
+                    self.side_over &= !self.info;
                     true
                 }
                 Key::Char('i') if m.ctrl && !m.sup => {
@@ -2645,7 +2676,10 @@ impl App for Files {
             139 => self.go(cx.fs.home),
             143 => self.hidden = !self.hidden,
             // Luoghi, anche dal tasto di sistema: sul foglio stretto si apre sopra il contenuto (F9).
-            144 if self.stretto => self.side_over = !self.side_over,
+            144 if self.stretto => {
+                self.side_over = !self.side_over;
+                self.info &= !self.side_over;
+            }
             144 => self.places = !self.places,
             159 => self.folders = !self.folders,
             158 => self.previews = !self.previews,
@@ -2691,7 +2725,10 @@ impl App for Files {
             }
             142 => self.edit_location(cx.fs),
             138 => self.toggle_split(),
-            125 => self.info = !self.info,
+            125 => {
+                self.info = !self.info;
+                self.side_over &= !self.info;
+            }
             126..=129 => self.sort = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind][(id - 126) as usize],
             130 => self.back(),
             131 => self.forward(),
