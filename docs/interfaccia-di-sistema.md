@@ -77,7 +77,9 @@ Il mattone ha anche i **comportamenti dell'app** (Ivan: le app possono personali
 
 Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto), File (Luoghi, con rotella) e Caratteri. Tolte ~120 righe di disegno a mano.
 
-### 4.2 Ispettore dichiarato — *prossimo*
+### 4.2 Ispettore dichiarato — *regola fatta, dichiarazione prossima*
+
+**Regola (Ivan 21/12/2026, scelta «sopra il contenuto»)**: lo stesso comportamento della barra laterale. Se l'ispettore non ci sta a fianco (foglio sotto `ISPETTORE + CONTENUTO_MIN`), il suo tasto lo apre sopra il contenuto, da destra, con velo e ombra; Esc o un clic fuori lo chiudono; il tasto c'è sempre. Fatta in File (`info_sopra`, prova `l_ispettore_stretto_si_apre_sopra_il_contenuto`); le altre app la erediteranno con la dichiarazione.
 
 Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il sistema mette la × (`ui::chiudi`), l'etichetta piccola sopra il valore, il margine, lo scorrimento, e sulle forme strette lo porta sopra il contenuto. Primi: File (Proprietà), Foto, Anteprima.
 
