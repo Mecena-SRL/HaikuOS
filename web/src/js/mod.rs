@@ -131,7 +131,16 @@ enum Flow {
     Normal,
     Break,
     Continue,
+    BreakL(String),
+    ContinueL(String),
     Return(Value),
+}
+
+/// Esito di un giro di ciclo.
+enum Ctl {
+    Go,
+    Stop,
+    Out(Flow),
 }
 
 pub struct Interp {
@@ -169,6 +178,10 @@ pub struct Interp {
     /// chiamata (al massimo `GEN_MAX` valori), poi si legge con `next()`: niente coroutine.
     gens: Vec<Vec<Value>>,
     syms: u32,
+    /// Etichette in attesa del prossimo ciclo (`a: for …`).
+    labels: Vec<String>,
+    /// `new.target` in attesa di essere preso dalla funzione appena chiamata da `new`.
+    nt: Option<Value>,
 }
 
 const GEN_MAX: usize = 10_000;
@@ -218,7 +231,20 @@ fn sym_ctor(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 }
 
 /// `Symbol` con `Symbol.iterator` e `Symbol.asyncIterator` (chiavi fisse).
+fn eval_global(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    match a.first() {
+        Some(Value::Str(s)) => {
+            let g = it.global.clone();
+            it.eval_in(s, &g)
+        }
+        Some(v) => Ok(v.clone()),
+        None => Ok(Value::Undef),
+    }
+}
+
 pub(crate) fn install_symbol(it: &mut Interp) {
+    let ev = it.make_fn(eval_global);
+    it.global.declare("eval", ev, true);
     let s = it.make_fn(sym_ctor);
     let _ = it.put(&s, "iterator", Interp::str("@@iterator"));
     let _ = it.put(&s, "asyncIterator", Interp::str("@@asyncIterator"));
@@ -303,6 +329,8 @@ impl Interp {
             net: None,
             gens: Vec::new(),
             syms: 0,
+            labels: Vec::new(),
+            nt: None,
         };
         builtins::install(&mut it);
         promise::install(&mut it);
@@ -841,6 +869,9 @@ impl Interp {
         let env = Env::new(Some(cenv.clone()), true);
         if !def.arrow {
             env.declare("this", this, true);
+            if let Some(nt) = self.nt.take() {
+                env.declare("%nt", nt, true);
+            }
             let a = self.new_array(args.clone());
             env.declare("arguments", a, true);
             if def.bind_self {
@@ -968,14 +999,17 @@ impl Interp {
                 MKind::Method(d) => {
                     let mv = self.closure(d, &cenv);
                     self.put(&target, &key, mv)?;
+                    to.borrow_mut().set_attr(&key, props::NE);
                 }
                 MKind::Get(d) => {
                     let g = self.closure(d, &cenv);
                     self.define_accessor(to, &key, Some(g), None);
+                    to.borrow_mut().set_attr(&key, props::NE);
                 }
                 MKind::Set(d) => {
                     let sv = self.closure(d, &cenv);
                     self.define_accessor(to, &key, None, Some(sv));
+                    to.borrow_mut().set_attr(&key, props::NE);
                 }
                 MKind::Field(init) if m.is_static => {
                     let fenv = Env::new(Some(cenv.clone()), true);
@@ -987,6 +1021,11 @@ impl Interp {
                     self.put(&f, &key, v)?;
                 }
                 MKind::Field(_) => {}
+                MKind::Static(body) => {
+                    let fenv = Env::new(Some(cenv.clone()), true);
+                    fenv.declare("this", f.clone(), true);
+                    self.block(body, &fenv)?;
+                }
             }
         }
         Ok(f)
@@ -1005,7 +1044,10 @@ impl Interp {
         if let (Value::Obj(ob), Value::Obj(p)) = (&o, &proto) {
             ob.borrow_mut().proto = Some(p.clone());
         }
-        let r = self.call(f, o.clone(), args)?;
+        self.nt = Some(f.clone());
+        let r = self.call(f, o.clone(), args);
+        self.nt = None;
+        let r = r?;
         Ok(if matches!(r, Value::Obj(_)) { r } else { o })
     }
 
@@ -1025,6 +1067,7 @@ impl Interp {
 
     fn bind(&mut self, pat: &Pat, v: Value, env: &Rc<Env>, kind: Option<&str>) -> Result<(), Value> {
         match pat {
+            Pat::Expr(e) => self.assign_to(e, v, env),
             Pat::Id(n) => {
                 match kind {
                     Some("var") => env.func_scope().declare(n, v, true),
@@ -1174,6 +1217,99 @@ impl Interp {
         Ok(Flow::Normal)
     }
 
+    #[inline(never)]
+    fn exec_loop(&mut self, s: &Stmt, env: &Rc<Env>) -> Result<Flow, Value> {
+        match s {
+            Stmt::While(c, b) => {
+                let my = core::mem::take(&mut self.labels);
+                loop {
+                    self.tick()?;
+                    let cv = self.eval(c, env)?;
+                    if !Interp::truthy(&cv) {
+                        break;
+                    }
+                    let f = self.exec(b, env)?;
+                    match Self::ctl(f, &my) {
+                        Ctl::Go => {}
+                        Ctl::Stop => break,
+                        Ctl::Out(f) => return Ok(f),
+                    }
+                }
+            }
+            Stmt::DoWhile(b, c) => {
+                let my = core::mem::take(&mut self.labels);
+                loop {
+                    self.tick()?;
+                    let f = self.exec(b, env)?;
+                    match Self::ctl(f, &my) {
+                        Ctl::Go => {}
+                        Ctl::Stop => break,
+                        Ctl::Out(f) => return Ok(f),
+                    }
+                    let cv = self.eval(c, env)?;
+                    if !Interp::truthy(&cv) {
+                        break;
+                    }
+                }
+            }
+            Stmt::For(init, test, upd, body) => {
+                let my = core::mem::take(&mut self.labels);
+                let mut cur = Env::new(Some(env.clone()), false);
+                if let Some(i) = init {
+                    self.exec(i, &cur)?;
+                }
+                loop {
+                    self.tick()?;
+                    if let Some(t) = test {
+                        let tv = self.eval(t, &cur)?;
+                        if !Interp::truthy(&tv) {
+                            break;
+                        }
+                    }
+                    let f = self.exec(body, &cur)?;
+                    match Self::ctl(f, &my) {
+                        Ctl::Go => {}
+                        Ctl::Stop => break,
+                        Ctl::Out(f) => return Ok(f),
+                    }
+                    // una copia nuova a ogni giro: le chiusure vedono il valore di quel giro
+                    let next = Env::new(Some(env.clone()), false);
+                    *next.vars.borrow_mut() = cur.vars.borrow().clone();
+                    cur = next;
+                    if let Some(u) = upd {
+                        self.eval(u, &cur)?;
+                    }
+                }
+            }
+            Stmt::ForEach(kind, pat, of, e, body) => {
+                let my = core::mem::take(&mut self.labels);
+                let coll = self.eval(e, env)?;
+                let items: Vec<Value> = if *of {
+                    self.iterate(&coll)?
+                } else {
+                    match &coll {
+                        Value::Obj(o) => self.own_keys(o).into_iter().map(Value::Str).collect(),
+                        Value::Str(s) => (0..s.chars().count()).map(|i| Value::Str(i.to_string().into())).collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                for it in items {
+                    self.tick()?;
+                    let ie = Env::new(Some(env.clone()), false);
+                    self.bind(pat, it, &ie, Some(kind))?;
+                    let f = self.exec(body, &ie)?;
+                    match Self::ctl(f, &my) {
+                        Ctl::Go => {}
+                        Ctl::Stop => break,
+                        Ctl::Out(f) => return Ok(f),
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(Flow::Normal)
+    }
+
     fn exec(&mut self, s: &Stmt, env: &Rc<Env>) -> Result<Flow, Value> {
         self.tick()?;
         match s {
@@ -1221,82 +1357,19 @@ impl Interp {
                 };
                 return Ok(Flow::Return(v));
             }
-            Stmt::Break => return Ok(Flow::Break),
-            Stmt::Continue => return Ok(Flow::Continue),
+            Stmt::Break(l) => return Ok(l.as_ref().map_or(Flow::Break, |l| Flow::BreakL(l.clone()))),
+            Stmt::Continue(l) => return Ok(l.as_ref().map_or(Flow::Continue, |l| Flow::ContinueL(l.clone()))),
+            Stmt::Labeled(l, b) => {
+                if matches!(**b, Stmt::For(..) | Stmt::ForEach(..) | Stmt::While(..) | Stmt::DoWhile(..) | Stmt::Labeled(..)) {
+                    self.labels.push(l.clone());
+                }
+                return Ok(match self.exec(b, env)? {
+                    Flow::BreakL(x) if x == *l => Flow::Normal,
+                    f => f,
+                });
+            }
             Stmt::Throw(e) => return Err(self.eval(e, env)?),
-            Stmt::While(c, b) => loop {
-                self.tick()?;
-                let cv = self.eval(c, env)?;
-                if !Interp::truthy(&cv) {
-                    break;
-                }
-                match self.exec(b, env)? {
-                    Flow::Break => break,
-                    Flow::Return(v) => return Ok(Flow::Return(v)),
-                    _ => {}
-                }
-            },
-            Stmt::DoWhile(b, c) => loop {
-                self.tick()?;
-                match self.exec(b, env)? {
-                    Flow::Break => break,
-                    Flow::Return(v) => return Ok(Flow::Return(v)),
-                    _ => {}
-                }
-                let cv = self.eval(c, env)?;
-                if !Interp::truthy(&cv) {
-                    break;
-                }
-            },
-            Stmt::For(init, test, upd, body) => {
-                let mut cur = Env::new(Some(env.clone()), false);
-                if let Some(i) = init {
-                    self.exec(i, &cur)?;
-                }
-                loop {
-                    self.tick()?;
-                    if let Some(t) = test {
-                        let tv = self.eval(t, &cur)?;
-                        if !Interp::truthy(&tv) {
-                            break;
-                        }
-                    }
-                    match self.exec(body, &cur)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
-                        _ => {}
-                    }
-                    // una copia nuova a ogni giro: le chiusure vedono il valore di quel giro
-                    let next = Env::new(Some(env.clone()), false);
-                    *next.vars.borrow_mut() = cur.vars.borrow().clone();
-                    cur = next;
-                    if let Some(u) = upd {
-                        self.eval(u, &cur)?;
-                    }
-                }
-            }
-            Stmt::ForEach(kind, pat, of, e, body) => {
-                let coll = self.eval(e, env)?;
-                let items: Vec<Value> = if *of {
-                    self.iterate(&coll)?
-                } else {
-                    match &coll {
-                        Value::Obj(o) => self.own_keys(o).into_iter().map(Value::Str).collect(),
-                        Value::Str(s) => (0..s.chars().count()).map(|i| Value::Str(i.to_string().into())).collect(),
-                        _ => Vec::new(),
-                    }
-                };
-                for it in items {
-                    self.tick()?;
-                    let ie = Env::new(Some(env.clone()), false);
-                    self.bind(pat, it, &ie, Some(kind))?;
-                    match self.exec(body, &ie)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
-                        _ => {}
-                    }
-                }
-            }
+            Stmt::While(..) | Stmt::DoWhile(..) | Stmt::For(..) | Stmt::ForEach(..) => return self.exec_loop(s, env),
             Stmt::Switch(d, cases) => {
                 let dv = self.eval(d, env)?;
                 let se = Env::new(Some(env.clone()), false);
@@ -1370,6 +1443,7 @@ impl Interp {
                 _ => format!("{}[…]", Interp::describe(o)),
             },
             Expr::This => "this".into(),
+            Expr::NewTarget => "new.target".into(),
             _ => "espressione".into(),
         }
     }
@@ -1392,7 +1466,91 @@ impl Interp {
                 let kv = self.eval(k, env)?;
                 self.set_val(&ov, &kv, v)
             }
-            _ => Err(self.err("SyntaxError", "destinazione non valida")),
+            Expr::Assign("=", t, d) => {
+                let v = if matches!(v, Value::Undef) { self.eval(d, env)? } else { v };
+                self.assign_to(t, v, env)
+            }
+            Expr::Array(items) => self.assign_array(items, v, env),
+            Expr::Object(props) => self.assign_object(props, v, env),
+            _ => Err(self.err("SyntaxError", "destinazione di assegnamento non valida")),
+        }
+    }
+
+    #[inline(never)]
+    fn assign_array(&mut self, items: &[Expr], v: Value, env: &Rc<Env>) -> Result<(), Value> {
+        let vals = self.iterate(&v)?;
+        for (i, it) in items.iter().enumerate() {
+            match it {
+                Expr::Id(n) if n == "undefined" => {}
+                Expr::Spread(t) => {
+                    let a = self.new_array(vals.iter().skip(i).cloned().collect());
+                    self.assign_to(t, a, env)?;
+                }
+                t => self.assign_to(t, vals.get(i).cloned().unwrap_or(Value::Undef), env)?,
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn assign_object(&mut self, props: &[Prop], v: Value, env: &Rc<Env>) -> Result<(), Value> {
+        if matches!(v, Value::Undef | Value::Null) {
+            return Err(self.err("TypeError", "impossibile destrutturare undefined o null"));
+        }
+        let mut used: Vec<Rc<str>> = Vec::new();
+        for p in props {
+            match p {
+                Prop::Kv(k, t) => {
+                    let key = self.member_key(k, env)?;
+                    let x = self.get(&v, &key)?;
+                    used.push(key);
+                    self.assign_to(t, x, env)?;
+                }
+                Prop::Spread(t) => {
+                    let o = self.new_obj();
+                    if let Value::Obj(src) = &v {
+                        for k in self.own_keys(src) {
+                            if !used.contains(&k) {
+                                let x = self.get(&v, &k)?;
+                                self.put(&o, &k, x)?;
+                            }
+                        }
+                    }
+                    self.assign_to(t, o, env)?;
+                }
+                _ => return Err(self.err("SyntaxError", "destinazione non valida")),
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn eval_tagged(&mut self, callee: &Expr, strs: &(Vec<String>, Vec<String>), exprs: &[Expr], env: &Rc<Env>) -> Res {
+        let (fv, this) = match callee {
+            Expr::Member(o, k, _) => {
+                let ov = self.eval(o, env)?;
+                let kv = self.eval(k, env)?;
+                (self.get_val(&ov, &kv)?, ov)
+            }
+            c => (self.eval(c, env)?, Value::Undef),
+        };
+        let cooked = self.new_array(strs.0.iter().map(|x| Interp::str(x)).collect());
+        let raw = self.new_array(strs.1.iter().map(|x| Interp::str(x)).collect());
+        self.put(&cooked, "raw", raw)?;
+        let mut args = alloc::vec![cooked];
+        for x in exprs {
+            args.push(self.eval(x, env)?);
+        }
+        self.call(&fv, this, args)
+    }
+
+    fn ctl(f: Flow, my: &[String]) -> Ctl {
+        match f {
+            Flow::Normal | Flow::Continue => Ctl::Go,
+            Flow::Break => Ctl::Stop,
+            Flow::ContinueL(l) if my.contains(&l) => Ctl::Go,
+            Flow::BreakL(l) if my.contains(&l) => Ctl::Stop,
+            f => Ctl::Out(f),
         }
     }
 
@@ -1408,12 +1566,14 @@ impl Interp {
             Expr::Bool(b) => Value::Bool(*b),
             Expr::Null => Value::Null,
             Expr::This => env.get("this").unwrap_or(Value::Undef),
+            Expr::NewTarget => env.get("%nt").unwrap_or(Value::Undef),
             Expr::Id(n) => match env.get(n) {
                 Some(v) => v,
                 None if n == "undefined" => Value::Undef,
                 None if self.global_prop(n).is_some() => self.global_prop(n).unwrap_or(Value::Undef),
                 None => return Err(self.err("ReferenceError", &format!("{n} is not defined"))),
             },
+            Expr::Tagged(callee, strs, exprs) => self.eval_tagged(callee, strs, exprs, env)?,
             Expr::Tpl(parts, exprs) => {
                 let mut s = parts[0].clone();
                 for (i, x) in exprs.iter().enumerate() {
@@ -1448,6 +1608,16 @@ impl Interp {
                             let is_get = matches!(p, Prop::Get(..));
                             if let Value::Obj(oo) = &o {
                                 self.define_accessor(oo, &key, if is_get { Some(fv.clone()) } else { None }, if is_get { None } else { Some(fv) });
+                            }
+                        }
+                        Prop::Proto(x) => {
+                            let pv = self.eval(x, env)?;
+                            if let Value::Obj(oo) = &o {
+                                match pv {
+                                    Value::Obj(p) => oo.borrow_mut().proto = Some(p),
+                                    Value::Null => oo.borrow_mut().proto = None,
+                                    _ => {}
+                                }
                             }
                         }
                         Prop::Spread(x) => {
@@ -1631,6 +1801,13 @@ impl Interp {
                     return Err(self.err("TypeError", &format!("{} is not a function", Interp::describe(callee))));
                 }
                 let a = self.eval_args(args, env)?;
+                if matches!(&**callee, Expr::Id(n) if n == "eval") && matches!(&f, Value::Obj(o) if matches!(o.borrow().kind, Kind::Native(_))) {
+                    return match a.first() {
+                        Some(Value::Str(src)) => self.eval_in(src, env),
+                        Some(v) => Ok(v.clone()),
+                        None => Ok(Value::Undef),
+                    };
+                }
                 self.call(&f, this, a)?
             }
             Expr::New(c, args) => {
@@ -1643,6 +1820,26 @@ impl Interp {
             }
             Expr::Spread(_) => return Err(self.err("SyntaxError", "spread fuori posto")),
         })
+    }
+
+    /// `eval`: esegue il testo nell'ambiente dato e dà il valore dell'ultima espressione.
+    fn eval_in(&mut self, src: &str, env: &Rc<Env>) -> Res {
+        let prog = match parse::parse_program(src) {
+            Ok(p) => p,
+            Err(e) => return Err(self.err("SyntaxError", &e)),
+        };
+        let saved = core::mem::replace(&mut self.last, Value::Undef);
+        let e = Env::new(Some(env.clone()), false);
+        self.hoist(&prog, &e);
+        let mut res = Ok(());
+        for s in &prog {
+            if let Err(x) = self.exec(s, &e) {
+                res = Err(x);
+                break;
+            }
+        }
+        let last = core::mem::replace(&mut self.last, saved);
+        res.map(|_| last)
     }
 
     // ---- uso dall'esterno ----

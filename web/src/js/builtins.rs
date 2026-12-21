@@ -209,15 +209,44 @@ fn items(it: &mut Interp, this: &Value) -> Result<Vec<Value>, Value> {
             return Ok(v.clone());
         }
     }
-    Err(it.err("TypeError", "serve un array"))
+    // array-like generico: `length` e indici
+    let n = match this {
+        Value::Undef | Value::Null => return Err(it.err("TypeError", "Cannot convert undefined or null to object")),
+        Value::Obj(_) | Value::Str(_) => {
+            let l = it.get(this, "length")?;
+            let l = it.to_num(&l);
+            if l.is_nan() || l <= 0.0 { 0.0 } else { l.min(9007199254740991.0) }
+        }
+        _ => 0.0,
+    };
+    if n > 10_000_000.0 {
+        return Err(it.err("RangeError", "indice troppo grande"));
+    }
+    let mut v = Vec::with_capacity(n as usize);
+    for i in 0..n as usize {
+        v.push(it.get(this, &i.to_string())?);
+    }
+    Ok(v)
 }
 fn with_arr<R>(it: &mut Interp, this: &Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, Value> {
     if let Value::Obj(o) = this {
         if let Kind::Array(v) = &mut o.borrow_mut().kind {
             return Ok(f(v));
         }
+        let mut v = items(it, this)?;
+        let old = v.len();
+        let r = f(&mut v);
+        for (i, x) in v.iter().enumerate() {
+            it.put(this, &i.to_string(), x.clone())?;
+        }
+        for i in v.len()..old {
+            o.borrow_mut().props.retain(|p| *p.0 != *i.to_string());
+        }
+        it.put(this, "length", Value::Num(v.len() as f64))?;
+        return Ok(r);
     }
-    Err(it.err("TypeError", "serve un array"))
+    items(it, this)?;
+    Err(it.err("TypeError", "serve un oggetto"))
 }
 fn array_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     if let [Value::Num(n)] = args {
@@ -350,14 +379,28 @@ fn arr_fill(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     with_arr(it, this, |v| v.iter_mut().for_each(|y| *y = x.clone()))?;
     Ok(this.clone())
 }
-fn arr_flat(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let mut out = Vec::new();
-    for x in items(it, this)? {
-        match items(it, &x) {
-            Ok(m) => out.extend(m),
-            Err(_) => out.push(x),
+fn flat_into(it: &mut Interp, src: Vec<Value>, depth: f64, out: &mut Vec<Value>) -> Result<(), Value> {
+    for x in src {
+        if depth >= 1.0 && matches!(&x, Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_))) {
+            let inner = items(it, &x)?;
+            flat_into(it, inner, depth - 1.0, out)?;
+        } else {
+            out.push(x);
         }
     }
+    Ok(())
+}
+fn arr_flat(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let d = match args.first() {
+        None | Some(Value::Undef) => 1.0,
+        Some(v) => {
+            let n = it.to_num(v);
+            if n.is_nan() { 0.0 } else { n }
+        }
+    };
+    let src = items(it, this)?;
+    let mut out = Vec::new();
+    flat_into(it, src, d, &mut out)?;
     Ok(it.new_array(out))
 }
 /// Chiama `f(elemento, indice, array)`.

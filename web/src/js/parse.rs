@@ -10,6 +10,8 @@ pub enum Pat {
     Id(String),
     Arr(Vec<Option<(Pat, Option<Expr>)>>, Option<Box<Pat>>),
     Obj(Vec<(Key, Pat, Option<Expr>)>, Option<Box<Pat>>),
+    /// bersaglio di assegnamento (`for (a.b of …)`)
+    Expr(Expr),
 }
 
 #[derive(Debug)]
@@ -22,6 +24,8 @@ pub enum Key {
 pub enum Prop {
     Kv(Key, Expr),
     Spread(Expr),
+    /// `__proto__: x`
+    Proto(Expr),
     Get(Key, Rc<Func>),
     Set(Key, Rc<Func>),
 }
@@ -32,6 +36,8 @@ pub enum MKind {
     Get(Rc<Func>),
     Set(Rc<Func>),
     Field(Option<Expr>),
+    /// `static { … }`
+    Static(Vec<Stmt>),
 }
 
 #[derive(Debug)]
@@ -71,8 +77,11 @@ pub enum Expr {
     Bool(bool),
     Null,
     Tpl(Vec<String>, Vec<Expr>),
+    /// modello etichettato: funzione, parti (cotte, grezze), espressioni
+    Tagged(Box<Expr>, Rc<(Vec<String>, Vec<String>)>, Vec<Expr>),
     Id(String),
     This,
+    NewTarget,
     Array(Vec<Expr>),
     Object(Vec<Prop>),
     Func(Rc<Func>),
@@ -98,6 +107,7 @@ pub enum Expr {
 pub enum Stmt {
     Var(&'static str, Vec<(Pat, Option<Expr>)>),
     Expr(Expr),
+    Labeled(String, Box<Stmt>),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     /// `of` (true) o `in` (false)
@@ -105,8 +115,8 @@ pub enum Stmt {
     While(Expr, Box<Stmt>),
     DoWhile(Box<Stmt>, Expr),
     Return(Option<Expr>),
-    Break,
-    Continue,
+    Break(Option<String>),
+    Continue(Option<String>),
     Block(Vec<Stmt>),
     Throw(Expr),
     Try(Vec<Stmt>, Option<(Option<Pat>, Vec<Stmt>)>, Option<Vec<Stmt>>),
@@ -328,8 +338,15 @@ impl Parser {
             }
             "break" | "continue" => {
                 self.p += 1;
+                let label = match self.peek().clone() {
+                    T::Id(l) if !self.toks[self.p].nl && !RESERVED.contains(&l.as_str()) => {
+                        self.p += 1;
+                        Some(l)
+                    }
+                    _ => None,
+                };
                 self.semi()?;
-                Ok(if kw == "break" { Stmt::Break } else { Stmt::Continue })
+                Ok(if kw == "break" { Stmt::Break(label) } else { Stmt::Continue(label) })
             }
             "throw" => {
                 self.p += 1;
@@ -387,6 +404,10 @@ impl Parser {
                 let name = self.ident()?;
                 Ok(Stmt::ClassDecl(name.clone(), self.class_rest(name)?))
             }
+            l if !l.is_empty() && matches!(self.peek_at(1), T::P(":")) && !RESERVED.contains(&l) => {
+                self.p += 2;
+                Ok(Stmt::Labeled(kw.clone(), Box::new(self.stmt()?)))
+            }
             _ => {
                 let e = self.expr()?;
                 self.semi()?;
@@ -415,6 +436,17 @@ impl Parser {
             self.p = save;
             Some(Box::new(self.var_decl(true)?))
         } else {
+            let save = self.p;
+            if let Ok(lhs) = self.call() {
+                if self.is_id("of") || self.is_id("in") {
+                    let of = self.is_id("of");
+                    self.p += 1;
+                    let e = if of { self.assign()? } else { self.expr()? };
+                    self.expect(")")?;
+                    return Ok(Stmt::ForEach("", Pat::Expr(lhs), of, e, Box::new(self.stmt()?)));
+                }
+            }
+            self.p = save;
             Some(Box::new(Stmt::Expr(self.expr()?)))
         };
         self.expect(";")?;
@@ -534,12 +566,19 @@ impl Parser {
                 self.p += 1;
                 true
             };
+            if is_static && self.is("{") {
+                let body = self.block()?;
+                members.push(Member { key: Key::Name(String::new()), kind: MKind::Static(body), is_static });
+                continue;
+            }
             if modifier(self, "async") {
                 self.p += 1;
                 self.pending_async = true;
             }
             let (mut get, mut set) = (false, false);
-            if modifier(self, "get") {
+            if self.eat("*") {
+                self.pending_gen = true;
+            } else if modifier(self, "get") {
                 self.p += 1;
                 get = true;
             } else if modifier(self, "set") {
@@ -549,7 +588,7 @@ impl Parser {
             let key = self.prop_key()?;
             let kname = if let Key::Name(n) = &key { n.clone() } else { String::new() };
             if self.is("(") {
-                let f = self.func_rest(kname.clone(), false)?;
+                let f = self.func_rest(if kname == "constructor" && !is_static { name.clone() } else { kname.clone() }, false)?;
                 if kname == "constructor" && !is_static && !get && !set {
                     ctor = Some(f);
                 } else {
@@ -735,7 +774,10 @@ impl Parser {
     }
 
     fn call(&mut self) -> R<Expr> {
-        let mut e = if self.eat_id("new") {
+        let mut e = if self.is_id("new") && matches!(self.peek_at(1), T::P(".")) {
+            self.p += 3;
+            Expr::NewTarget
+        } else if self.eat_id("new") {
             let mut c = self.primary()?;
             loop {
                 if self.eat(".") {
@@ -775,11 +817,23 @@ impl Parser {
                 e = Expr::Member(Box::new(e), Box::new(k), false);
             } else if self.eat("(") {
                 e = Expr::Call(Box::new(e), self.args()?, false);
+            } else if let T::Tpl(parts, srcs, raws) = self.peek().clone() {
+                self.p += 1;
+                e = Expr::Tagged(Box::new(e), Rc::new((parts, raws)), Self::tpl_exprs(srcs)?);
             } else {
                 break;
             }
         }
         Ok(e)
+    }
+
+    fn tpl_exprs(srcs: Vec<String>) -> R<Vec<Expr>> {
+        let mut es = Vec::new();
+        for s in srcs {
+            let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false };
+            es.push(p.expr()?);
+        }
+        Ok(es)
     }
 
     fn prop_name(&mut self) -> R<String> {
@@ -794,12 +848,8 @@ impl Parser {
             T::Num(n) => Ok(Expr::Num(n)),
             T::Str(s) => Ok(Expr::Str(s)),
             T::Re(p, f) => Ok(Expr::Regex(p, f)),
-            T::Tpl(parts, srcs) => {
-                let mut es = Vec::new();
-                for s in srcs {
-                    let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false };
-                    es.push(p.expr()?);
-                }
+            T::Tpl(parts, srcs, _) => {
+                let es = Self::tpl_exprs(srcs)?;
                 Ok(Expr::Tpl(parts, es))
             }
             T::Id(i) => match i.as_str() {
@@ -880,18 +930,28 @@ impl Parser {
                         let f = self.func_rest(String::new(), false)?;
                         v.push(if is_get { Prop::Get(key, f) } else { Prop::Set(key, f) });
                     } else {
-                        if self.is_id("async") && matches!(self.peek_at(1), T::Id(_) | T::Str(_)) && matches!(self.peek_at(2), T::P("(")) {
+                        if self.is_id("async") && !matches!(self.peek_at(1), T::P(",") | T::P(":") | T::P("(") | T::P("}") | T::P("=")) && !self.toks[self.p + 1].nl {
                             self.p += 1;
                             self.pending_async = true;
                         }
+                        if self.eat("*") {
+                            self.pending_gen = true;
+                        }
                         let key = self.prop_key()?;
                         if self.eat(":") {
-                            v.push(Prop::Kv(key, self.assign()?));
+                            let val = self.assign()?;
+                            v.push(match &key {
+                                Key::Name(n) if n == "__proto__" => Prop::Proto(val),
+                                _ => Prop::Kv(key, val),
+                            });
                         } else if self.is("(") {
                             let name = if let Key::Name(n) = &key { n.clone() } else { String::new() };
                             v.push(Prop::Kv(key, Expr::Func(self.func_rest(name, false)?)));
                         } else if let Key::Name(n) = &key {
-                            v.push(Prop::Kv(Key::Name(n.clone()), Expr::Id(n.clone())));
+                            let id = Expr::Id(n.clone());
+                            // `{a = 1}`: valore predefinito (solo in destrutturazione)
+                            let val = if self.eat("=") { Expr::Assign("=", Box::new(id), Box::new(self.assign()?)) } else { id };
+                            v.push(Prop::Kv(Key::Name(n.clone()), val));
                         } else {
                             return Err("proprietà non valida".to_string());
                         }
