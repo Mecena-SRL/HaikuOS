@@ -12,7 +12,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
-use crate::ui::{self, TextField};
+use crate::ui::TextField;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -423,8 +423,30 @@ impl App for Terminal {
         vec![
             MenuItem::new("Nuova scheda", "Ctrl Maiusc T", 702).sym(Sym::Plus),
             MenuItem::new("Dividi", "Ctrl (", 704).sym(Sym::Split).on(self.views.len() > 1),
-            MenuItem::new("Cerca", "Ctrl Maiusc F", 708).sym(Sym::Search).on(self.find.is_some()),
         ]
+    }
+    /// Cerca nella casella del titolo (Ctrl+Maiusc+F come Konsole): mentre scrivi trova la riga più
+    /// recente, Invio va più su, Maiusc+Invio più giù.
+    fn cerca(&self) -> Option<(TextField, String)> {
+        let (f, hit) = self.find.clone().unwrap_or_default();
+        let stato = match hit {
+            Some(i) => format!("{} {}", crate::lang::say("riga", "line"), i + 1),
+            None if f.text.is_empty() => String::new(),
+            None => crate::lang::say("Nessun risultato", "No results").into(),
+        };
+        Some((f, stato))
+    }
+    fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
+        let f = self.find.get_or_insert_with(Default::default);
+        match k {
+            Key::Esc => self.find = None,
+            Key::Enter => self.find_step(!m.shift),
+            _ if f.0.key(k, m) => {
+                f.1 = None;
+                self.find_step(true);
+            }
+            _ => {}
+        }
     }
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
@@ -432,27 +454,14 @@ impl App for Terminal {
         p.fill(r, th.window);
         let size = (th.fs + self.zoom).max(8);
         self.cell = (p.text_w_ex(size, &"M".repeat(64), Face::Mono, Weight::Regular).max(64), size + 5);
-        // Barra di Cerca in fondo, come Konsole.
-        let (bar, body) = if self.find.is_some() { r.split_bottom(th.row_h + 12) } else { (Rect::default(), r) };
+        let body = r;
         for k in 0..self.views.len() {
             let vr = self.view_rect(body, k);
             if k > 0 {
                 p.fill(if self.side { Rect::new(vr.x, vr.y, 1, vr.h) } else { Rect::new(vr.x, vr.y, vr.w, 1) }, th.sep);
             }
-            let live = focus && k == self.at && self.find.is_none();
+            let live = focus && k == self.at;
             self.draw_view(cx, p, k, vr, live);
-        }
-        if let Some((f, hit)) = &self.find {
-            p.fill(bar, th.toolbar);
-            p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-            let fr = Rect::new(bar.x + 10, bar.y + 6, (bar.w / 2).min(320), bar.h - 12);
-            ui::search_field(p, cx.icons, fr, &f.text, focus, "Cerca", &th);
-            let t = match hit {
-                Some(i) => format!("{} {}", crate::lang::say("riga", "line"), i + 1),
-                None if f.text.is_empty() => String::new(),
-                None => crate::lang::say("Invio cerca più su, Maiusc+Invio più giù", "Enter searches up, Shift+Enter down").into(),
-            };
-            p.text_fit(fr.r() + 12, bar.y + (bar.h - th.fs_small * 5 / 4) / 2, th.fs_small, &t, th.text2, bar.r() - fr.r() - 24, Weight::Regular);
         }
     }
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
@@ -584,7 +593,7 @@ impl App for Terminal {
                 (self.at, self.sel) = (0, None);
             }
             707 => self.at = (self.at + 1) % self.views.len(),
-            708 => self.find = if self.find.is_some() { None } else { Some((TextField::default(), None)) },
+            708 => cx.reqs.push(Req::Cerca),
             709 | 719 => self.find_step(id == 709),
             710 => {
                 if let Some(t) = self.chosen(fs) {
@@ -610,19 +619,8 @@ impl App for Terminal {
 }
 
 impl Terminal {
-    /// Tasti della shell e della barra di Cerca.
+    /// Tasti della shell.
     fn type_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if let Some((f, hit)) = &mut self.find {
-            match k {
-                Key::Esc => self.find = None,
-                Key::Enter => self.find_step(!m.shift),
-                _ => {
-                    *hit = None;
-                    return f.key(k, m);
-                }
-            }
-            return true;
-        }
         let v = &mut self.views[self.at];
         match k {
             Key::Enter => {

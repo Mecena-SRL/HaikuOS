@@ -77,6 +77,15 @@ impl App for Preview {
     fn lati(&self) -> [Option<(u16, bool)>; 2] {
         [self.doc.as_ref().map(|d| (624, d.side.is_some())), None]
     }
+    /// Nei documenti Cerca sta nella casella del titolo (Ctrl+F).
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.doc.as_ref().map(|d| d.cerca())
+    }
+    fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
+        if let Some(d) = &mut self.doc {
+            d.cerca_key(k, m);
+        }
+    }
 
     fn head(&self) -> Vec<MenuItem> {
         if let Some(d) = &self.doc {

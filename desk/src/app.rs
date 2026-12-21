@@ -323,6 +323,8 @@ pub enum Req {
     MenuDi(Id),
     /// Il foglio «Proprietà» del file o della cartella (Alt+Invio).
     Proprieta(Id),
+    /// Il fuoco nella casella di Cerca del titolo (`App::cerca`).
+    Cerca,
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -707,6 +709,15 @@ pub trait App {
     fn lati(&self) -> [Option<(u16, bool)>; 2] {
         [None, None]
     }
+    /// Ricerca nell'intestazione (Ivan 21/12/2026): `Some((campo, stato))` se l'app cerca; lo stato è
+    /// corto («2 di 7») e sta in fondo alla casella. La casella è al centro del titolo; se non c'è posto,
+    /// o se salgono gli strumenti, è una lente che col clic si apre sopra di loro. Il fuoco lo dà il
+    /// clic o `Req::Cerca` (il tasto e la voce dell'app); i tasti arrivano a `cerca_key`, Esc la spegne.
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        None
+    }
+    /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
+    fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}
     /// Telefono a tocco, riga del titolo: il titolo della pagina se non è la prima (più piccolo,
     /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
     fn pagina(&self) -> Option<String> {
