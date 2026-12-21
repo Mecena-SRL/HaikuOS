@@ -76,6 +76,7 @@ fn schermate_e_regole() {
     b.add_table("Fatture");
     b.screens.push(("Cruscotto".into(), "tile Da incassare|sum(Totale)\tlist Da incassare".into()));
     b.rules.push(("Avvisami".into(), "when Scadenza within 7d\tnotify me".into()));
+    b.filo.push(("2026-12-21 23:40".into(), "fatto: aggiunto «Scadenza» (data)".into()));
     let c = Base::parse(&b.write());
     assert_eq!(c, b);
     assert_eq!(c.rules[0].1, "when Scadenza within 7d\tnotify me");
@@ -86,14 +87,102 @@ fn piano_da_frase() {
     use haiku_archivio::piano::*;
     let mut b = Base::default();
     let v = proponi("Un registro clienti con le fatture e le scadenze. Se una fattura sta per scadere, avvisami.", &b);
-    assert_eq!(v.len(), 3);
-    assert_eq!(v[0], Pezzo::Modello(0));
+    assert_eq!(v, vec![Pezzo::Programma(0)]);
     applica(&mut b, &v);
-    assert!(b.table("Fatture").is_some() && b.screens.len() == 1 && b.rules.len() == 1);
+    assert!(b.table("Fatture").is_some() && b.screens.len() == 2 && b.rules.len() == 2);
     // Le tabelle che ci sono già non si riproponi; un campo nuovo sì.
     let v = proponi("Aggiungi alle fatture un campo Note", &b);
     assert_eq!(v, vec![Pezzo::Campo { tabella: "Fatture".into(), nome: "Note".into(), kind: Kind::Text }]);
     applica(&mut b, &v);
     assert!(b.tables[b.table("Fatture").unwrap()].field("Note").is_some());
     assert!(proponi("boh", &b).is_empty());
+}
+
+/// Ogni programma pronto si legge, si riscrive uguale, e i suoi conti tornano.
+#[test]
+fn programmi_pronti() {
+    use haiku_archivio::piano::*;
+    for (n, _, src) in PROGRAMMI {
+        let b = Base::parse(src);
+        assert!(!b.tables.is_empty() && !b.modules.is_empty(), "{n}");
+        assert_eq!(Base::parse(&b.write()), b, "{n}");
+        for (ti, t) in b.tables.iter().enumerate() {
+            for r in &t.rows {
+                assert_eq!(r.cells.len(), t.fields.len(), "{n}: {}", t.name);
+            }
+            for f in &t.fields {
+                if let Kind::Link(o) = &f.kind {
+                    assert!(b.table(o).is_some(), "{n}: {} → {o}", t.name);
+                }
+            }
+            for (vn, src) in &t.views {
+                let _ = b.view(ti, src);
+                assert!(!vn.is_empty());
+            }
+        }
+    }
+    // Fatture: imponibile dalle righe, IVA e totale per formula, numero progressivo.
+    let mut b = Base::parse(PROGRAMMI[0].2);
+    let f = b.table("Fatture").unwrap();
+    let tot = b.tables[f].field("Totale").unwrap();
+    assert_eq!(b.value(f, 0, tot), Some(Val::Num(1464.0)));
+    let r = b.add_row(f);
+    assert_eq!(b.tables[f].rows[r].cells[0], "3");
+    // Sceneggiatura: quante scene ha ogni personaggio.
+    let b = Base::parse(PROGRAMMI[1].2);
+    let p = b.table("Personaggi").unwrap();
+    assert_eq!(b.value(p, 0, 2), Some(Val::Num(2.0)));
+    // Un programma su un archivio che ha già Clienti: la tabella si unisce, non si duplica.
+    let mut b = Base::default();
+    let c = b.add_table("Clienti");
+    b.add_field(c, "Città", Kind::Text);
+    let v = proponi("fatture e scadenze", &b);
+    applica(&mut b, &v);
+    assert!(b.table("Clienti 2").is_none() && b.tables[c].field("Partita IVA").is_some() && b.tables[c].field("Città").is_some());
+    assert!(b.tables[b.table("Fatture").unwrap()].rows.is_empty());
+    for (frase, i) in [("voglio scrivere una sceneggiatura", 1), ("una chat come whatsapp", 2), ("gestire le prenotazioni della sala", 5)] {
+        assert_eq!(proponi(frase, &Base::default()), vec![Pezzo::Programma(i)], "{frase}");
+    }
+}
+
+#[test]
+fn prova_delle_regole() {
+    use haiku_archivio::{piano::PROGRAMMI, regole::*};
+    assert_eq!(giorni(20270101) - giorni(20261231), 1);
+    assert_eq!(giorni(20240301) - giorni(20240228), 2);
+    let b = Base::parse(PROGRAMMI[0].2);
+    // Fattura 1 scade il 28/12, non pagata: a una settimana scatta, il giorno dopo la scadenza no.
+    assert_eq!(prova(&b, &b.rules[0].1, "2026-12-21"), Some(vec![(1, 0)]));
+    assert_eq!(prova(&b, &b.rules[0].1, "2026-12-29"), Some(vec![]));
+    assert_eq!(prova(&b, &b.rules[1].1, "2026-12-21"), None);
+    let b = Base::parse(PROGRAMMI[6].2);
+    assert_eq!(prova(&b, &b.rules[0].1, "2027-01-15").map(|v| v.len()), Some(1));
+}
+
+/// Officina: dalla schermata «Nuova fattura» il dietro si fa da sé.
+#[test]
+fn deduce_il_dietro() {
+    use haiku_archivio::deduci::*;
+    let mut b = Base::default();
+    let (fatto, dom) = deduci(&mut b, "Fatture", &["Numero", "Cliente", "Data", "Scadenza", "Pagata", "Note", "Righe[Descrizione, Quantità, Prezzo]", "Totale"]);
+    let f = b.table("Fatture").unwrap();
+    let k = |b: &Base, n: &str| b.tables[f].fields[b.tables[f].field(n).unwrap()].kind.clone();
+    assert_eq!((k(&b, "Numero"), k(&b, "Data"), k(&b, "Pagata"), k(&b, "Note")), (Kind::Serial, Kind::Date, Kind::Bool, Kind::Long));
+    assert_eq!(k(&b, "Totale"), Kind::Rollup("Righe.Importo".into()));
+    let r = b.table("Righe").unwrap();
+    assert!(b.tables[r].fields.iter().any(|x| x.kind == Kind::Link("Fatture".into())));
+    assert_eq!(b.tables[r].fields[b.tables[r].field("Importo").unwrap()].kind, Kind::Formula("Quantità * Prezzo".into()));
+    // Una sola domanda: Cliente.
+    assert_eq!(dom.len(), 1);
+    assert!(fatto.iter().any(|x| x.contains("Scadenza")));
+    // «Da un elenco»: nasce Clienti e il campo ci si collega; la prossima schermata con «Cliente» non chiede più.
+    let row = b.add_row(f);
+    b.set(f, row, b.tables[f].field("Cliente").unwrap(), "Rossi Srl").unwrap();
+    rispondi(&mut b, &dom[0], 1).unwrap();
+    assert_eq!(k(&b, "Cliente"), Kind::Link("Clienti".into()));
+    assert_eq!(b.tables[b.table("Clienti").unwrap()].title(0), "Rossi Srl");
+    let (_, dom) = deduci(&mut b, "Solleciti", &["Cliente", "Data"]);
+    assert!(dom.is_empty());
+    assert_eq!(tipo(&b, "Solleciti", "Fattura").0, Kind::Link("Fatture".into()));
+    assert_eq!((tipo(&b, "X", "Saldata").0, tipo(&b, "X", "Data incasso").0, tipo(&b, "X", "Ore lavorate").0), (Kind::Bool, Kind::Date, Kind::Num));
 }

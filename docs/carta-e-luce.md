@@ -376,6 +376,14 @@ Un solo cuore `apps/contatticore` (`haiku-contatti`) per l'app isolata e per la 
 
 Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la scrivania (qui i dati stanno nel promemoria della persona, righe `oro`). Le ore grandi hanno una casella fissa per cifra, così il tempo che corre non balla. Nuovo per tutte le app isolate: il record 7 della dichiarazione, un avviso a tempo (secondi e testo); la scrivania lo tiene (`Req::Alarms`, righe `avviso` nei tavoli) e lo mostra all'ora giusta anche ad app chiusa, senza permesso di fondo: l'app dichiara, il sistema fa. Corretto per tutti: un toast ridisegna lo schermo intero per un secondo (con fotogrammi lenti ne restava un pezzo mentre scivolava). Limiti: niente suono (la scrivania non ha ancora suoni di sistema), 40 città fisse e niente mappa, l'ora di sistema è quella di Roma, il sistema conosce le sveglie dei prossimi 8 giorni (aprire Orologio le rinnova). PSP simulata: giro 978/758 e 578 ms, uguali. Kernel 8,00 MB (+192 KB, app isolata e scrivania). Schermate: `design/screens/identity/orologio*.png`. Prossima: Calcolatrice.
 
+### Calcolatrice come KCalc (KDE)
+
+Ivan (14/12/2026): «vai con A». Calcolatrice, app di lavoro, segue KCalc nelle cose che servono davvero, in poco codice (`apps/calc`, 217 righe prima, ora poco di più). Tastierino a 5 righe come sui telefoni: C, ⌫, %, ÷ in alto; 7 8 9 ×; 4 5 6 −; 1 2 3 +; ±, 0, virgola, =. Nuovo: **%** (con + o − è la percentuale del numero davanti, altrimenti diviso 100), **±**, **⌫** che toglie anche le cifre dopo la virgola, la **riga piccola** sopra il numero con l'operazione in sospeso («120 +»), il messaggio «Errore» al posto di «E»; i numeri scritti dopo ± restano negativi. Tastiera: cifre, + − * /, virgola, %, Invio, Esc o C, Backspace. Finestra 300×400 (era 430). Provato nel kernel x86 (QEMU 1280×800 e 480×272: sulla PSP la finestra resta più alta dello schermo, come prima). Non fatto: memoria, funzioni scientifiche, cronologia. Schermate: `design/screens/identity/calcolatrice-*.png`. Prossima: Dizionario.
+
+### Dizionario come GNOME (Dizionario)
+
+Dizionario (da guardare e consultare) segue GNOME: un pulsante largo in alto con la direzione («Italiano → Inglese») che si preme per invertirla (Tab fa lo stesso), il campo sotto e le voci in grande con la traduzione sotto. Nuovo: **il clic su una voce cerca la sua traduzione** nell'altra direzione (acqua → water → di nuovo acqua), «Scrivi una parola» al posto del testo di aiuto con i tasti, finestra con più respiro. Stessi dati (`desk/src/apps/dict.txt`, 362 voci), ricerca per inizio parola in italiano e per parte in inglese, al massimo 5 voci. Provato nel kernel x86 in QEMU (ricerca, clic su una voce, clic sul pulsante). Non fatto: cronologia, preferiti, pronuncia. Schermata: `design/screens/identity/dizionario-gnome.png`.
+
 ## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
 
 Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
@@ -451,6 +459,8 @@ puntano verso dentro (escono da tutto schermo). I segni sono disegnati solo con 
 (anteprima `cerchi`).
 
 **Isola dello stato, Regolazioni e freccia dell'isola** (Ivan 21/12/2026). Isola dello stato: i segni in più
+
+**Isole sulla stessa riga** (Ivan 21/12/2026: «non perfettamente allineate in alto»). Cerca era alta quanto la barra e faceva sporgere l'isola dello stato di 2 punti sopra e sotto: ora ogni parte delle isole sta sulla riga 2–28 (`isole_da`, prova `le_isole_stanno_sulla_stessa_riga`). Passaggio e aperto sono una sola pillola (`Desk::pillola`): alta 20, 3 punti dentro l'isola, velo o inchiostro, per sezioni, frecce, Cerca, ora, segni e Spegni; la capsula ambra è la prima pillola dell'isola dello stato. Le Regolazioni scendono 6 punti sotto l'isola come i menu, col bordo destro sul suo.
 (Silenzio, Contrasto, Lente, Lettore) compaiono solo se accesi; oltre due stanno dietro una freccia ‹ e l'isola
 si allunga verso sinistra al clic (Esc o clic fuori la richiude). Con il pannello aperto l'isola diventa una
 pillola d'inchiostro. La capsula ambra mostra il segno di chi guarda o registra (fotocamera, registrazione), non

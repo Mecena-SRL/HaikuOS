@@ -233,3 +233,18 @@ pub fn pack(manifest: &str, files: &[(&str, &[u8], u32)], dev_seed: &[u8; 32], c
     o.extend_from_slice(chain);
     Ok(o)
 }
+
+/// Chiave radice dei pacchetti fissata a compilazione (`HAIKU_PKG_ROOTKEY`, 64 cifre esadecimali).
+/// Senza variabile: `None`, e il sistema non installa nessun `.hpk`.
+pub fn root_key() -> Option<[u8; 32]> {
+    let s = option_env!("HAIKU_PKG_ROOTKEY")?.trim().as_bytes();
+    let mut k = [0u8; 32];
+    if s.len() != 64 {
+        return None;
+    }
+    let nib = |c: u8| (c as char).to_digit(16);
+    for (i, o) in k.iter_mut().enumerate() {
+        *o = (nib(s[2 * i])? << 4 | nib(s[2 * i + 1])?) as u8;
+    }
+    Some(k)
+}

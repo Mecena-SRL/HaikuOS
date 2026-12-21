@@ -18,6 +18,8 @@ extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
 pub mod piano;
+pub mod regole;
+pub mod deduci;
 use haiku_md::vault::{Row, View};
 use haiku_md::Val;
 
@@ -33,6 +35,12 @@ pub enum Kind {
     Link(String),
     /// Espressione sugli altri campi (`Prezzo * Quantità`): non ha celle.
     Formula(String),
+    /// Testo lungo (Markdown): corpo di una lettera, di una scena, di un messaggio.
+    Long,
+    /// Numero progressivo: la riga nuova prende il più alto + 1 (fatture, scene).
+    Serial,
+    /// Dalle righe di un'altra tabella che indicano questa: `Righe.Importo` (somma) o `Scene.count`.
+    Rollup(String),
 }
 
 impl Kind {
@@ -45,6 +53,9 @@ impl Kind {
             Kind::Choice(v) => format!("choice {}", v.join("|")),
             Kind::Link(t) => format!("link {t}"),
             Kind::Formula(x) => format!("formula {x}"),
+            Kind::Long => "long".into(),
+            Kind::Serial => "serial".into(),
+            Kind::Rollup(x) => format!("rollup {x}"),
         }
     }
     fn read(s: &str) -> Kind {
@@ -56,6 +67,9 @@ impl Kind {
             "choice" => Kind::Choice(rest.split('|').filter(|x| !x.is_empty()).map(String::from).collect()),
             "link" => Kind::Link(rest.into()),
             "formula" => Kind::Formula(rest.into()),
+            "long" => Kind::Long,
+            "serial" => Kind::Serial,
+            "rollup" => Kind::Rollup(rest.into()),
             _ => Kind::Text,
         }
     }
@@ -99,6 +113,10 @@ pub struct Base {
     pub screens: Vec<(String, String)>,
     /// Regole «quando… allora…»: nome e sorgente.
     pub rules: Vec<(String, String)>,
+    /// Moduli della libreria che il programma usa (docs/costruttore.md §10): nome e impostazioni.
+    pub modules: Vec<(String, String)>,
+    /// Il Filo (docs/costruttore.md §15): quando e cosa (`fatto:`, `deciso:`, `da fare:`, `nota:`).
+    pub filo: Vec<(String, String)>,
 }
 
 fn esc(s: &str) -> String {
@@ -211,9 +229,9 @@ impl Base {
         let mut b = Base::default();
         for l in s.lines() {
             let (k, rest) = l.split_once(' ').unwrap_or((l, ""));
-            if k == "screen" || k == "rule" {
+            if matches!(k, "screen" | "rule" | "module" | "filo") {
                 let (n, src) = rest.split_once('\t').unwrap_or((rest, ""));
-                let v = if k == "screen" { &mut b.screens } else { &mut b.rules };
+                let v = match k { "screen" => &mut b.screens, "rule" => &mut b.rules, "filo" => &mut b.filo, _ => &mut b.modules };
                 v.push((unesc(n), unesc(src)));
                 continue;
             }
@@ -265,7 +283,7 @@ impl Base {
                 o.push('\n');
             }
         }
-        for (k, v) in [("screen", &self.screens), ("rule", &self.rules)] {
+        for (k, v) in [("module", &self.modules), ("screen", &self.screens), ("rule", &self.rules), ("filo", &self.filo)] {
             for (n, src) in v {
                 o.push_str(&format!("{k} {}\t{}\n", esc(n), esc(src)));
             }
@@ -338,7 +356,11 @@ impl Base {
     /// Nuova riga vuota: il suo indice.
     pub fn add_row(&mut self, t: usize) -> usize {
         let tb = &mut self.tables[t];
-        tb.rows.push(Rec { id: tb.next, cells: alloc::vec![String::new(); tb.fields.len()] });
+        let mut cells = alloc::vec![String::new(); tb.fields.len()];
+        for (f, c) in cells.iter_mut().enumerate().filter(|(f, _)| tb.fields[*f].kind == Kind::Serial) {
+            *c = format!("{}", tb.rows.iter().filter_map(|r| r.cells[f].parse::<u32>().ok()).max().unwrap_or(0) + 1);
+        }
+        tb.rows.push(Rec { id: tb.next, cells });
         tb.next += 1;
         tb.rows.len() - 1
     }
@@ -363,10 +385,10 @@ impl Base {
     pub fn set(&mut self, t: usize, r: usize, f: usize, text: &str) -> Result<(), Bad> {
         let text = text.trim();
         let v = match self.tables[t].fields[f].kind.clone() {
-            Kind::Formula(_) => return Err(Bad::Formula),
+            Kind::Formula(_) | Kind::Rollup(_) => return Err(Bad::Formula),
             _ if text.is_empty() => String::new(),
-            Kind::Text => text.into(),
-            Kind::Num => {
+            Kind::Text | Kind::Long => text.into(),
+            Kind::Num | Kind::Serial => {
                 let n = number(text).ok_or(Bad::NotNumber)?;
                 if n == (n as i64) as f64 { format!("{}", n as i64) } else { format!("{n}") }
             }
@@ -441,6 +463,21 @@ impl Base {
         v
     }
 
+    /// Somma (o conta) sulle righe di un'altra tabella che indicano questa: `Righe.Importo`, `Scene.count`.
+    pub fn rollup(&self, t: usize, r: usize, src: &str) -> Option<Val> {
+        let (tn, fname) = src.split_once('.')?;
+        let o = self.table(tn)?;
+        let name = &self.tables[t].name;
+        let k = self.tables[o].fields.iter().position(|f| matches!(&f.kind, Kind::Link(n) if n == name))?;
+        let id = self.tables[t].rows[r].id;
+        let rows = (0..self.tables[o].rows.len()).filter(|&i| self.tables[o].rows[i].cells[k].split(',').any(|x| x.parse() == Ok(id)));
+        if fname == "count" {
+            return Some(Val::Num(rows.count() as f64));
+        }
+        let f = self.tables[o].field(fname)?;
+        Some(Val::Num(rows.filter_map(|i| match self.value(o, i, f)? { Val::Num(n) => Some(n), _ => None }).sum()))
+    }
+
     /// Chi indica questa riga: (tabella, riga) delle righe che la collegano.
     pub fn links_to(&self, t: usize, r: usize) -> Vec<(usize, usize)> {
         let (name, id) = (&self.tables[t].name, self.tables[t].rows[r].id);
@@ -471,6 +508,9 @@ impl Row for Cell<'_> {
             "name" | "nome" => 0,
             _ => tb.field(k)?,
         };
+        if let Kind::Rollup(src) = &tb.fields[f].kind {
+            return self.base.rollup(self.t, self.r, src);
+        }
         let c = tb.rows[self.r].cells.get(f)?;
         if c.is_empty() {
             return match tb.fields[f].kind {
@@ -479,7 +519,7 @@ impl Row for Cell<'_> {
             };
         }
         Some(match &tb.fields[f].kind {
-            Kind::Num => Val::Num(c.parse().ok()?),
+            Kind::Num | Kind::Serial => Val::Num(c.parse().ok()?),
             Kind::Date => Val::Date(haiku_md::props::date(c)?),
             Kind::Bool => Val::Bool(true),
             Kind::Link(o) => {

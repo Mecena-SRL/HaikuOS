@@ -193,6 +193,13 @@ const GRIP: i32 = 16;
 /// e di sera (Ivan 21/12/2026); niente verde (semaforo del Mac, daltonici).
 const CTL_COL: [[u32; 4]; 3] = [[0xE8482B, 0xCF3A20, 0xB32F18, 0xFFFFFF], [0xFFC61A, 0xF7B400, 0xDE9A00, 0x0D1B2E], [0x2E6CF6, 0x1F58DE, 0x1947BB, 0xFFFFFF]];
 
+/// Le tre isole della barra (app, ora, stato) dalle loro parti: tutte sulla stessa riga, come le parti.
+fn isole_da(items: &[(Rect, usize)], fr: Option<Rect>, st: &[Rect]) -> [Rect; 3] {
+    let all = items.iter().filter(|i| i.1 != FRECCIA).fold(items[0].0, |u, (r, _)| u.union(r));
+    let all = fr.map_or(all, |f| Rect::new(all.x, all.y, f.r() - all.x, all.h));
+    [all.inset_xy(-2, 0), st[0].inset_xy(-6, 0), st[1..].iter().fold(st[1], |u, r| u.union(r)).inset_xy(-2, 0)]
+}
+
 /// Colore del cerchio `k` e del suo segno: pieno se `vivo` (foglio davanti o puntatore sopra), più
 /// profondo col passaggio `t` 0..=255, scuro se premuto (`giu`); grigio sui fogli dietro.
 fn ctl_col(th: &Theme, k: usize, vivo: bool, t: i32, giu: bool) -> (Color, Color) {
@@ -882,6 +889,7 @@ impl Desk {
             AppKind::Passwords => Box::new(apps::passwords::Passwords::new(file)),
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
+            AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
         }
     }
@@ -1014,6 +1022,14 @@ impl Desk {
     /// La freccia dell'isola dell'app (› o ‹), per le prove.
     pub fn freccia_isola(&mut self) -> Rect {
         self.measure(|d, p| d.bar_items(p)).into_iter().find(|e| e.1 == FRECCIA).map_or(Rect::default(), |e| e.0)
+    }
+
+    /// Le tre isole (app, ora, stato) come sono disegnate ora, per le prove.
+    pub fn isole(&mut self) -> [Rect; 3] {
+        self.measure(|d, p| {
+            let items = d.bar_items_ex(p, d.isola_e() > 0);
+            isole_da(&items, d.freccia_ora(p), &d.status_rects(p))
+        })
     }
 
     /// Isola dello stato: la pillola dei segni e la freccia (vuota se non serve), per le prove.
@@ -3834,6 +3850,20 @@ impl Desk {
         if aperta { e } else { 1024 - e }
     }
 
+    /// Passaggio e aperto, uguali in ogni isola (Ivan 21/12/2026, «coerenza»): una pillola 3 punti
+    /// dentro l'isola, velo al passaggio, inchiostro se apre qualcosa. Torna il colore del segno.
+    fn pillola(&self, p: &mut Painter, r: Rect, aperta: bool, th: &Theme, fg: u32) -> u32 {
+        let q = r.inset_xy(1, 3);
+        if aperta {
+            p.rrect(q, q.h / 2, th.text);
+            return th.window;
+        }
+        if r.contains(self.mx, self.my) && self.my < th.bar_h {
+            p.rrect(q, q.h / 2, th.hover);
+        }
+        fg
+    }
+
     /// Dove sta adesso la freccia dell'isola dell'app: a metà strada durante il passaggio.
     fn freccia_ora(&self, p: &mut Painter) -> Option<Rect> {
         let it = self.bar_items_ex(p, true);
@@ -4009,7 +4039,9 @@ impl Desk {
             // I tavoli non stanno nella barra (Ivan 21/12/2026, come il Mac): Super+Tab o Attività.
             let mut clock_r = if self.cfg.clock_center { Rect::new((self.w - cw) / 2, 2, cw, bh - 4) } else { Rect::new(chev.x - cw - 4, 2, cw, bh - 4) };
             let right = if self.cfg.clock_center { chev.x } else { clock_r.x };
-            let search = Rect::new(right - bh - 2, 0, bh, bh);
+            // Tutte le parti dell'isola sulla stessa riga delle altre isole (Ivan 21/12/2026: «non
+            // perfettamente allineate in alto»: Cerca era alta quanto la barra e alzava l'isola).
+            let search = Rect::new(right - bh - 2, 2, bh, bh - 4);
             // L'isola dell'app aperta spinge l'ora accanto allo stato: l'ora scivola insieme all'isola.
             let it = self.bar_items_ex(p, true);
             let fin = it.iter().map(|(r, _)| r.r()).max().unwrap_or(0);
@@ -4023,9 +4055,9 @@ impl Desk {
                 let e = if chiusa + 20 > clock_r.x { 1024 } else { self.isola_e() };
                 clock_r.x += ((search.x.min(chev.x) - aw - cw - 16).max(fin + 20) - clock_r.x) * e / 1024;
             }
-            let ctl = if self.cfg.status_pill { pill } else { Rect::new(search.x - bh - 2, 0, bh, bh) };
+            let ctl = if self.cfg.status_pill { pill } else { Rect::new(search.x - bh - 2, 2, bh, bh - 4) };
             let left = search.x.min(ctl.x);
-            let amber = Rect::new(left - aw - (aw > 0) as i32 * 2, 4, aw, bh - 8);
+            let amber = Rect::new(left - aw - (aw > 0) as i32 * 2, 2, aw, bh - 4);
             return vec![clock_r, ctl, search, power, amber, chev];
         }
         let mut x = self.w - 8 - cw;
@@ -4661,7 +4693,7 @@ impl Desk {
     fn lp_folder_name(a: AppKind, b: AppKind) -> String {
         let cat = |k: AppKind| match k {
             AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
-            AppKind::Editor | AppKind::Notes | AppKind::Base | AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Calculator => "Produttività",
+            AppKind::Editor | AppKind::Notes | AppKind::Base | AppKind::Officina | AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Calculator => "Produttività",
             _ => "Utility",
         };
         if cat(a) == cat(b) { cat(a).into() } else { "Cartella".into() }
@@ -5031,8 +5063,9 @@ impl Desk {
     /// Un foglio solo con l'angolo concentrico (12 di margine + 22 dei cerchi). Torna il foglio e i
     /// bersagli: 1-5 e 6-8, 20, 21 cerchi, 10-11 cursori, 12 brano, 13-15 indietro, play, avanti.
     fn control_layout(&self) -> (Rect, Vec<(Rect, u8)>) {
-        let w = 330.min(self.w - 16);
-        let (x, y0) = (self.w - w - 8 + 12, self.th.bar_h + 6 + 12);
+        // Appeso 6 punti sotto l'isola dello stato, col bordo destro sul suo (come i menu dell'isola dell'app).
+        let w = 330.min(self.w - 12);
+        let (x, y0) = (self.w - w - 6 + 12, self.th.bar_h + 4 + 12);
         let iw = w - 24;
         let mut v = Vec::new();
         for (row, ks) in [(0, [1u8, 2, 3, 4, 5]), (154, [6, 7, 8, 21, 20])] {
@@ -5838,15 +5871,13 @@ impl Desk {
                 p.stroke(r, r.h / 2, 1, th.sep);
             }
         };
-        let hot = |r: &Rect, me: &Desk| r.contains(me.mx, me.my) && me.my < bh;
         let e = self.isola_e();
         let items = self.bar_items_ex(p, e > 0);
         let fr = self.freccia_ora(p);
         let fx = fr.map_or(0, |f| f.x);
         let open = e > 0;
-        let all = items.iter().filter(|i| i.1 != FRECCIA).fold(items[0].0, |u, (r, _)| u.union(r));
-        let all = if let Some(f) = fr { Rect::new(all.x, all.y, fx + f.w - all.x, all.h) } else { all };
-        isola(p, all.inset_xy(-2, 0));
+        let [ia, io, is] = isole_da(&items, fr, &st);
+        isola(p, ia);
         let menus = self.app_menus();
         let clip = if fr.is_some() { p.clip_to(Rect::new(0, 0, fx, bh)) } else { p.clip_dev() };
         for &(r, k) in &items {
@@ -5863,15 +5894,10 @@ impl Desk {
                 ctl_sign(p, k, r.x + r.h / 2 - 2, r.cy(), d, t, k == 2, s);
                 continue;
             }
-            let on = self.overlay == Overlay::Menu(k);
-            if on {
-                p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.text);
-            } else if hot(&r, self) {
-                p.rrect(r.inset_xy(2, 3), (r.h - 6) / 2, th.hover);
-            }
+            let col = self.pillola(p, r, self.overlay == Overlay::Menu(k), &th, fg);
             let ty = (bh - th.fs * 5 / 4) / 2;
             if k > 1 {
-                p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), if on { th.window } else { fg });
+                p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), col);
                 continue;
             }
             // La tessera dell'app solo se chiesta (Impostazioni › Finestre); di base solo il nome.
@@ -5887,39 +5913,34 @@ impl Desk {
         }
         p.restore(clip);
         if let Some(f) = fr {
-            if hot(&f, self) {
-                p.rrect(f.inset_xy(1, 1), f.h / 2 - 1, th.hover);
-            }
+            self.pillola(p, f, false, &th, fg);
             // La freccia si gira come una pagina: la punta passa da destra a sinistra.
             let (cx, cy, s) = (f.cx() * 16, f.cy() * 16, 40 - 80 * e / 1024);
             p.seg(cx - s, cy - 64, cx + s, cy, 26, th.text2);
             p.seg(cx + s, cy, cx - s, cy + 64, 26, th.text2);
         }
-        isola(p, st[0].inset_xy(-6, 0));
-        isola(p, st[2].union(&st[1]).union(&st[3]).union(&st[4]).union(&st[5]).inset_xy(-2, 0));
+        isola(p, io);
+        isola(p, is);
         // Capsula ambra piena, giorno e sera: il segno di chi guarda o registra, come il cerchio ambra
         // dei comandi del foglio.
         let ai = bh / 2 - 1;
         for (k, sy) in self.acceso().into_iter().enumerate() {
             if k == 0 {
-                p.rrect(st[4], st[4].h / 2, rgb(CTL_COL[1][0]));
+                let q = st[4].inset_xy(1, 3);
+                p.rrect(q, q.h / 2, rgb(CTL_COL[1][0]));
             }
             draw_sym(p, &mut self.icons, sy, Rect::new(st[4].x + 7 + k as i32 * (ai + 4), st[4].cy() - ai / 2, ai, ai), rgb(CTL_COL[1][3]));
         }
         // La freccia: ‹ raccoglie i segni accesi in più, › li riporta dietro.
         let f = st[5];
         if f.w > 0 {
-            if hot(&f, self) {
-                p.rrect(f.inset_xy(1, 1), f.h / 2 - 1, th.hover);
-            }
+            self.pillola(p, f, false, &th, fg);
             let c = bh / 2 - 2;
             draw_sym(p, &mut self.icons, if self.stato_lungo { Sym::Chevron } else { Sym::Back }, f.centered(c, c), th.text2);
         }
         if st[3].w > 0 {
             let ic = (bh * 55 / 100).max(8);
-            if hot(&st[3], self) {
-                p.rrect(st[3].inset_xy(2, 1), (st[3].h - 2) / 2, th.hover);
-            }
+            self.pillola(p, st[3], false, &th, fg);
             draw_sym(p, &mut self.icons, Sym::Power, st[3].centered(ic, ic), fg);
         }
         let clock = self.clock_text();
@@ -5927,22 +5948,18 @@ impl Desk {
         if self.cfg.clock_center || self.cfg.status_pill {
             let ic = (bh * 55 / 100).max(8);
             let c = st[0];
-            let on_c = self.overlay == Overlay::Notifications || hot(&c, self);
-            if on_c {
-                p.rrect(c.inset_xy(-6, 0), c.h / 2, th.hover);
-            }
-            p.text_m(c.x + 8, y, th.fs, &clock, fg);
+            let fc = self.pillola(p, c.inset_xy(-4, 0), self.overlay == Overlay::Notifications, &th, fg);
+            p.text_m(c.x + 8, y, th.fs, &clock, fc);
             // Pallino corallo: ci sono avvisi.
             if !self.notifs.is_empty() && self.cfg.clock_center {
                 p.circle(c.r() - 6, bh / 2, 3, th.red);
             }
-            draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
+            let fs = self.pillola(p, st[2], self.overlay == Overlay::Spotlight, &th, fg);
+            draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fs);
             let pr = st[1];
             if self.cfg.status_pill {
                 // Con le Regolazioni aperte la pillola è d'inchiostro, come la sezione aperta dell'isola dell'app.
-                let open = self.overlay == Overlay::Control;
-                p.rrect(pr, pr.h / 2, if open { th.text } else if hot(&pr, self) { th.hover } else { rgba(0, 0) });
-                let fg = if open { th.window } else { fg };
+                let fg = self.pillola(p, pr, self.overlay == Overlay::Control, &th, fg);
                 let mut x = pr.x + 10;
                 let (ex, freccia) = self.segni_accesi();
                 let sep = freccia && !ex.is_empty();
@@ -7372,6 +7389,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Passwords => "Siti, codici e Wi-Fi",
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
+        AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }

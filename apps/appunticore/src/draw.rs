@@ -502,7 +502,9 @@ impl Appunti {
             }
             next = e + 1;
             if self.raw || (a..=e).contains(&cr) {
-                y = self.raw_rows(o, a..e + 1, x, y, colw, body - 2);
+                // La riga col cursore tiene la misura del titolo: il «# » compare, la pagina non salta.
+                let sz = if let BK::H(l) = &b.kind { [fs * 2 + 8, fs + 9, fs + 5, fs + 3, fs + 2, fs + 1][*l as usize - 1] } else { body - 2 };
+                y = self.raw_rows(o, a..e + 1, x, y, colw, sz);
                 in_call = false;
                 continue;
             }

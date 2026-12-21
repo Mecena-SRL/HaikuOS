@@ -5,7 +5,7 @@ use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as 
 const SEAL: u8 = 20;
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
-fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
+pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
     if r[1] < 0 {
         r[3] += r[1];
         r[1] = 0;
@@ -14,7 +14,7 @@ fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
+pub(crate) fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
     if y >= 0 && !s.is_empty() {
         // Testo dell'utente: non tradotto (bit 2) e tagliato coi puntini (bit 3).
         lab(o, x, y, w, fs as u8, c, st | 8, s);
@@ -22,7 +22,7 @@ fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &st
 }
 
 #[allow(clippy::too_many_arguments)]
-fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
+pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
     label(o, x, y, w, fs, c, st | 4 | 8, s);
 }
 
@@ -32,7 +32,9 @@ impl Gestionale {
         self.hits.clear();
         let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
-        if self.narrow() {
+        if self.officina {
+            self.paint_officina(o, w, h, fs);
+        } else if self.narrow() {
             if self.page && self.sel.is_some() {
                 self.card(o, [0, 0, w, h], fs, true);
             } else {
@@ -65,7 +67,7 @@ impl Gestionale {
         label(o, x + 6, y, w, fs - 2, ACCENT, 1, "TABELLE");
         y += fs * 2;
         for (i, tb) in self.base.tables.iter().enumerate() {
-            let on = i == self.t;
+            let on = i == self.t && self.screen.is_none();
             if on && self.view.is_none() {
                 rect(o, [x, y, w, rh], 8, PICK);
             }
@@ -90,6 +92,29 @@ impl Gestionale {
         y += 6;
         label(o, x + 10, y + (rh - fs * 5 / 4) / 2, w, fs, ACCENT, 0, "+ Nuova tabella");
         self.hits.push(([x, y, w, rh], Hit::NewTable));
+        if !self.base.screens.is_empty() {
+            y += rh + 10;
+            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "SCHERMATE");
+            y += fs * 2;
+            for k in 0..self.base.screens.len() {
+                if self.screen == Some(k) {
+                    rect(o, [x, y, w, rh], 8, PICK);
+                }
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, (self.screen == Some(k)) as u8, &self.base.screens[k].0);
+                self.hits.push(([x, y, w, rh], Hit::Screen(k)));
+                y += rh;
+            }
+        }
+        if !self.base.rules.is_empty() {
+            y += 10;
+            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "REGOLE");
+            y += fs * 2;
+            for k in 0..self.base.rules.len() {
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, 0, &format!("⚡ {}", self.base.rules[k].0));
+                self.hits.push(([x, y, w, rh], Hit::Rule(k)));
+                y += rh;
+            }
+        }
     }
 
     /// Titolo della tabella e della vista.
@@ -101,6 +126,9 @@ impl Gestionale {
     }
 
     fn main(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        if let Some(k) = self.screen.filter(|&k| k < self.base.screens.len()) {
+            return self.screen_view(o, r, fs, k);
+        }
         let x0 = r[0] + 24;
         let aw = r[2] - 48;
         self.title(o, x0, 16, aw, fs);
@@ -129,7 +157,7 @@ impl Gestionale {
         let mut x = x0;
         for (k, &f) in cols.iter().enumerate() {
             let fd = &tb.fields[f];
-            let num = matches!(fd.kind, Kind::Num | Kind::Formula(_));
+            let num = matches!(fd.kind, Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_));
             let kind = match fd.kind {
                 Kind::Text => "",
                 Kind::Num => "123",
@@ -138,6 +166,9 @@ impl Gestionale {
                 Kind::Choice(_) => "scelta",
                 Kind::Link(_) => "→",
                 Kind::Formula(_) => "=",
+                Kind::Rollup(_) => "Σ",
+                Kind::Serial => "N.",
+                Kind::Long => "¶",
             };
             let st = (self.col == f) as u8;
             let hint = !kind.is_empty() && !num && ws[k] >= fs * 9;
@@ -181,7 +212,7 @@ impl Gestionale {
         user(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, ws[0] - 20, fs - 1, TEXT2, 0, &format!("Totali · {n} {}", if n == 1 { "riga" } else { "righe" }));
         let mut x = x0;
         for (k, &f) in cols.iter().enumerate() {
-            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Formula(_)) {
+            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Formula(_) | Kind::Rollup(_)) {
                 let s: f64 = rows.iter().filter_map(|&ri| match self.base.value(self.t, ri, f) {
                     Some(Val::Num(v)) => Some(v),
                     _ => None,
@@ -191,7 +222,7 @@ impl Gestionale {
             x += ws[k];
         }
         if rows.is_empty() {
-            label(o, x0 + 10, top + rh * 2 + 10, gw, fs, TEXT3, 0, if self.find.is_empty() { "Nessuna riga: Ctrl+N ne aggiunge una" } else { "Nessuna riga con queste parole" });
+            label(o, x0 + 10, top + rh * 3 + 20, gw, fs, TEXT3, 0, if self.find.is_empty() { "Nessuna riga: Ctrl+N ne aggiunge una" } else { "Nessuna riga con queste parole" });
         }
     }
 
@@ -223,8 +254,9 @@ impl Gestionale {
                 rect(o, [r[0] + 8, ty - 2, tw, fs * 5 / 4 + 4], 8, PICK);
                 user(o, r[0] + 16, ty, tw - 14, fs - 1, ACCENT, 1, &s);
             }
-            (Kind::Num | Kind::Formula(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
+            (Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
             (Kind::Link(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, ACCENT, 0, &show(&v)),
+            (Kind::Long, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT2, 0, show(&v).lines().next().unwrap_or("")),
             (_, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, (f == 0) as u8, &show(&v)),
             _ => {}
         }
@@ -398,6 +430,9 @@ impl Gestionale {
             Ask::Model => ("Modelli pronti", "Tabelle già fatte, da cambiare come vuoi."),
             Ask::Build => ("Che cosa ti serve?", "Scrivi come vuoi: «un registro clienti con fatture e scadenze, avvisami»."),
             Ask::Confirm => ("Ho capito così", "Invio costruisce tutto, Esc lascia stare. Ctrl+Z annulla."),
+            Ask::NewScreen => ("Nome della schermata", "Per esempio Nuova fattura, Scheda cliente, Copione."),
+            Ask::Element(7) => ("Riga ripetuta", "Nome e colonne: Righe: Descrizione, Quantità, Prezzo."),
+            Ask::Element(_) => ("Come si chiama?", "Il nome dice il tipo: Scadenza è una data, Totale un numero, Pagata un sì o no."),
         };
         let (w, h) = (self.m.w, self.m.h);
         let cw = (w - 40).min(fs * 34);
@@ -474,6 +509,16 @@ impl Gestionale {
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
+        if self.officina {
+            menu(o, "Officina");
+            item(o, 30, 0, "", "Nuova schermata");
+            for (i, e) in officina::ELEMENTI.iter().enumerate() {
+                item(o, 40 + i as u16, self.screen.is_none() as u8, "", e);
+            }
+            o.push(3);
+            item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
+            return;
+        }
         let tb = &self.base.tables[self.t];
         let row = self.sel.is_none() as u8;
         menu(o, "Righe");

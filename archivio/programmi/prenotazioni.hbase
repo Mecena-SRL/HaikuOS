@@ -1,0 +1,22 @@
+# haiku-base 1
+table Prenotazioni
+field Cliente	link Clienti
+field Risorsa	link Risorse
+field Giorno	date
+field Ora	text
+field Durata (min)	num
+field Stato	choice Richiesta|Confermata|Annullata
+view Calendario	where: Stato != Annullata\nas: calendar
+row 1	1	1	2026-12-22	10:30	60	Confermata
+table Clienti
+field Nome	text
+field Telefono	text
+field Prenotazioni	rollup Prenotazioni.count
+row 1	Anna Verdi	333 1234567	
+table Risorse
+field Nome	text
+field Tipo	choice Sala|Persona|Tavolo
+row 1	Sala grande	Sala
+module Agenda	Prenotazioni.Giorno + Ora + Durata, niente sovrapposizioni
+screen Oggi	calendar Calendario\tbutton Nuova prenotazione
+rule Promemoria	when Prenotazioni.Giorno within 1d and Stato = Confermata\tsend {Cliente}|Ti aspettiamo domani alle {Ora}

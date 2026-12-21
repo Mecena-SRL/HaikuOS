@@ -90,11 +90,13 @@ pub struct Tab {
     pub js: Option<crate::js::Interp>,
     /// Campo di testo con il fuoco (nodo del documento vivo).
     pub focus: Option<usize>,
+    /// File scelti per i campi `<input type=file>` della pagina viva: nodo, nome, contenuto.
+    pub uploads: Vec<(usize, String, Vec<u8>)>,
 }
 
 impl Tab {
     fn new() -> Self {
-        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None }
+        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None, uploads: Vec::new() }
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -224,6 +226,38 @@ pub struct Browser {
     pub console: Vec<String>,
     /// Interprete dell'ultima pagina scaricata, che `push_entry` dà alla scheda.
     pending_js: Option<crate::js::Interp>,
+    /// File arrivati invece di una pagina (`Content-Disposition: attachment` o tipo non testuale):
+    /// la scheda resta dov'era, chi usa il Browser li salva e li toglie.
+    pub downloads: Vec<Download>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub url: String,
+    pub name: String,
+    pub ctype: String,
+    pub body: Vec<u8>,
+}
+
+/// Nome del file: `filename=` di `Content-Disposition`, poi l'ultimo pezzo del percorso.
+fn download_name(resp: &Response) -> String {
+    let cd = resp.headers.get("content-disposition").unwrap_or("");
+    let from_cd = cd.split(';').find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.trim().eq_ignore_ascii_case("filename").then(|| v.trim().trim_matches('"').to_string())
+    });
+    let path = resp.url.path();
+    let last = path.rsplit('/').next().unwrap_or("");
+    let name = from_cd.unwrap_or_else(|| last.to_string());
+    // Niente percorsi né caratteri di controllo nel nome.
+    let name: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    if name.is_empty() || name.starts_with('.') { String::from("scaricato") } else { name }
+}
+
+fn is_download(resp: &Response) -> bool {
+    let ct = resp.content_type().unwrap_or("text/html").to_ascii_lowercase();
+    let attach = resp.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
+    (200..300).contains(&resp.status) && (attach || !(ct.starts_with("text/") || ct.starts_with("application/xhtml")))
 }
 
 impl Browser {
@@ -241,6 +275,7 @@ impl Browser {
             private_cookies: None,
             console: Vec::new(),
             pending_js: None,
+            downloads: Vec::new(),
         }
     }
 
@@ -390,6 +425,15 @@ impl Browser {
             None
         };
         let entry = match client.send(req) {
+            Ok(resp) if is_download(&resp) => {
+                let ctype = String::from(resp.content_type().unwrap_or(""));
+                self.downloads.push(Download { url: resp.url.to_string(), name: download_name(&resp), ctype, body: resp.body });
+                if let Some((cookies, cache)) = saved {
+                    self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
+                    client.cache = cache;
+                }
+                return;
+            }
             Ok(resp) => self.entry_from_response(client, resp),
             Err(HttpError::Certificate(why)) => Entry {
                 url: url.to_string(),
@@ -697,6 +741,48 @@ impl Browser {
 
     /// Clic su un elemento vivo `id`: fuoco ai campi, spunta alle caselle, evento `click` agli
     /// script, poi (se nessuno l'ha impedito) invio del modulo o il collegamento.
+    /// Opzioni di un `<select>` della pagina viva e quella scelta; `None` se `id` non è un select.
+    pub fn options(&self, id: usize) -> Option<(Vec<String>, usize)> {
+        let it = self.tab().js.as_ref()?;
+        (it.doc.element(id)?.name == "select").then_some(())?;
+        let opts = it.doc.find_all_in(id, "option");
+        let sel = opts.iter().position(|&o| it.doc.element(o).is_some_and(|x| x.attr("selected").is_some())).unwrap_or(0);
+        Some((opts.iter().map(|&o| String::from(it.doc.text_content(o).trim())).collect(), sel))
+    }
+
+    /// `id` è un campo per mandare un file (`<input type=file>`).
+    pub fn is_file_input(&self, id: usize) -> bool {
+        self.tab().js.as_ref().and_then(|it| it.doc.element(id)).is_some_and(|e| e.name == "input" && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("file")))
+    }
+
+    /// Mette il file `name` nel campo `id`: il nome si vede nel campo e il contenuto parte col modulo.
+    pub fn attach(&mut self, measure: &dyn TextMeasure, id: usize, name: &str, data: Vec<u8>) {
+        let Some(mut it) = self.tab_mut().js.take() else { return };
+        set_attr(&mut it.doc, id, "value", Some(name));
+        for ev in ["input", "change"] {
+            crate::js::dom::dispatch(&mut it, id, ev, None);
+        }
+        let tab = self.tab_mut();
+        tab.uploads.retain(|u| u.0 != id);
+        tab.uploads.push((id, String::from(name), data));
+        tab.js = Some(it);
+        self.refresh_live(measure);
+    }
+
+    /// Sceglie l'opzione `k` del `<select>` `id` e manda `input` e `change` agli script.
+    pub fn choose(&mut self, measure: &dyn TextMeasure, id: usize, k: usize) {
+        let Some(mut it) = self.tab_mut().js.take() else { return };
+        for (i, o) in it.doc.find_all_in(id, "option").into_iter().enumerate() {
+            set_attr(&mut it.doc, o, "selected", (i == k).then_some(""));
+        }
+        for ev in ["input", "change"] {
+            crate::js::dom::dispatch(&mut it, id, ev, None);
+        }
+        let _ = it.run_micro();
+        self.tab_mut().js = Some(it);
+        self.refresh_live(measure);
+    }
+
     pub fn activate<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, id: usize) -> bool {
         let Some(mut it) = self.tab_mut().js.take() else { return false };
         let Some(e) = it.doc.element(id) else {
@@ -704,7 +790,7 @@ impl Browser {
             return false;
         };
         let (name, ty) = (e.name.clone(), e.attr("type").unwrap_or("").to_ascii_lowercase());
-        let field = name == "textarea" || (name == "input" && !matches!(ty.as_str(), "submit" | "button" | "reset" | "checkbox" | "radio" | "image" | "hidden"));
+        let field = name == "textarea" || (name == "input" && !matches!(ty.as_str(), "submit" | "button" | "reset" | "checkbox" | "radio" | "image" | "hidden" | "file"));
         self.tab_mut().focus = field.then_some(id);
         if name == "input" && (ty == "checkbox" || ty == "radio") {
             let on = ty == "radio" || e.attr("checked").is_none();
@@ -752,7 +838,7 @@ impl Browser {
         if !crate::js::dom::dispatch(it, form, "submit", None) {
             return None;
         }
-        let mut pairs = Vec::new();
+        let mut fields: Vec<(String, String, Option<Vec<u8>>)> = Vec::new();
         for n in it.doc.descendants(form) {
             let Some(e) = it.doc.element(n) else { continue };
             let (Some(k), false) = (e.attr("name"), e.attr("disabled").is_some()) else { continue };
@@ -773,17 +859,35 @@ impl Browser {
             if e.name == "button" && n != from {
                 continue;
             }
-            pairs.push(alloc::format!("{}={}", form_enc(k), form_enc(&v)));
+            let file = (ty == "file").then(|| self.tab().uploads.iter().find(|u| u.0 == n).map(|u| u.2.clone()).unwrap_or_default());
+            fields.push((String::from(k), v, file));
         }
-        let body = pairs.join("&");
+        let body = fields.iter().map(|(k, v, _)| alloc::format!("{}={}", form_enc(k), form_enc(v))).collect::<Vec<_>>().join("&");
         let fe = it.doc.element(form)?;
+        let multi = fe.attr("enctype").is_some_and(|t| t.eq_ignore_ascii_case("multipart/form-data"));
         let base = self.tab().current().and_then(|e| Url::parse(&e.url).ok());
         let mut url = Url::parse_with_base(fe.attr("action").unwrap_or(""), base.as_ref()).ok()?;
         if fe.attr("method").is_some_and(|m| m.eq_ignore_ascii_case("post")) {
             let mut r = crate::http::Request::get(url);
             r.method = String::from("POST");
-            r.headers.set("Content-Type", "application/x-www-form-urlencoded");
-            r.body = body.into_bytes();
+            if multi {
+                // multipart/form-data: un pezzo per campo, i file col loro nome e i loro byte.
+                const B: &str = "----HaikuOSconfine7d1f";
+                for (k, v, file) in &fields {
+                    let disp = match file {
+                        Some(_) => alloc::format!("form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream", k.replace('"', "%22"), v.replace('"', "%22")),
+                        None => alloc::format!("form-data; name=\"{}\"", k.replace('"', "%22")),
+                    };
+                    r.body.extend(alloc::format!("--{B}\r\nContent-Disposition: {disp}\r\n\r\n").bytes());
+                    r.body.extend_from_slice(file.as_deref().unwrap_or(v.as_bytes()));
+                    r.body.extend(b"\r\n");
+                }
+                r.body.extend(alloc::format!("--{B}--\r\n").bytes());
+                r.headers.set("Content-Type", &alloc::format!("multipart/form-data; boundary={B}"));
+            } else {
+                r.headers.set("Content-Type", "application/x-www-form-urlencoded");
+                r.body = body.into_bytes();
+            }
             Some(r)
         } else {
             url.set_query(Some(&body));

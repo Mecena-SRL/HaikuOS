@@ -7,7 +7,7 @@
 //! Il motore è `web` (lo disegna `haiku-browser`); la rete arriva dal kernel con `set_net` e
 //! ferma la scrivania: prima si disegna l'attesa, poi si carica.
 use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
-use crate::fs::{date_str, Fs};
+use crate::fs::{date_str, Fs, Id, Kind};
 use crate::geom::{fade, Color, Rect};
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
@@ -93,6 +93,7 @@ const MARK: u16 = 1410;
 const SHOW_MARKS: u16 = 1411;
 const SHOW_HIST: u16 = 1412;
 const SIDE: u16 = 1426;
+const GOT: u16 = 1427;
 const CLEAR: u16 = 1413;
 const LINK: u16 = 1414;
 const LINK_TAB: u16 = 1415;
@@ -245,7 +246,7 @@ pub struct Web {
     /// Telefono a tasti: barra senza ‹ › né stella, numeri 1-9 sui collegamenti visibili (`nums`).
     tasti: bool,
     nums: Vec<String>,
-    side_r: [Rect; 3],
+    side_r: [Rect; 4],
     client: Client<Net>,
     bar: Bar,
     find: Option<Find>,
@@ -284,6 +285,12 @@ pub struct Web {
     seen: String,
     marks: Vec<Row>,
     visits: Vec<Row>,
+    /// Scaricati (righe 'v' del promemoria: `n` = byte, titolo = nome nella cartella Download).
+    got: Vec<Row>,
+    /// Menu a tendina aperto: select, opzioni, riga evidenziata, rettangolo.
+    pick: Option<(usize, Vec<String>, usize, Rect)>,
+    /// Con un campo per file: i file offerti (Download e Documenti, i più recenti prima).
+    pick_files: Vec<Id>,
     stat: String,
     keys: Keys,
 }
@@ -320,7 +327,7 @@ impl Web {
             slim: false,
             tasti: false,
             nums: Vec::new(),
-            side_r: [Rect::default(); 3],
+            side_r: [Rect::default(); 4],
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
@@ -346,6 +353,9 @@ impl Web {
             seen: String::new(),
             marks: Vec::new(),
             visits: Vec::new(),
+            got: Vec::new(),
+            pick: None,
+            pick_files: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
         };
@@ -515,8 +525,30 @@ impl Web {
             return false;
         }
         self.seen.clone_from(cx.memo);
-        (self.marks, self.visits) = (rows(cx.memo, '*'), rows(cx.memo, '~'));
+        (self.marks, self.visits, self.got) = (rows(cx.memo, '*'), rows(cx.memo, '~'), rows(cx.memo, 'v'));
         true
+    }
+
+    /// File arrivati dal motore: nella cartella Download, nella lista Scaricati e in una notifica;
+    /// il pannello laterale si apre su Scaricati.
+    fn save_downloads(&mut self, cx: &mut Ctx) -> bool {
+        let got = core::mem::take(&mut self.b.downloads);
+        for d in &got {
+            let dir = cx.fs.downloads;
+            let name = cx.fs.free_name(dir, &d.name);
+            let text = d.ctype.starts_with("text/").then(|| String::from_utf8(d.body.clone()).ok()).flatten();
+            let kind = text.map_or_else(|| Kind::Office(d.body.clone()), Kind::Text);
+            cx.fs.add(dir, &name, kind, d.body.len() as u64, cx.now_min);
+            let mut v = rows(cx.memo, 'v');
+            v.push(Row { min: cx.now_min, n: d.body.len().min(u32::MAX as usize) as u32, url: d.url.replace(' ', "%20"), title: clean(&name) });
+            if v.len() > 50 {
+                v.remove(0);
+            }
+            put(cx.memo, 'v', &v);
+            cx.reqs.push(Req::Notify { app: AppKind::Browser, title: say("Scaricato", "Downloaded").into(), body: name });
+            (self.side, self.top) = (Some('v'), 0);
+        }
+        !got.is_empty()
     }
 
     fn marked(&self) -> bool {
@@ -650,6 +682,79 @@ impl Web {
             self.keys.clip = Some((s, cx.now_ms));
         }
         self.keys.done = Some((i, cx.now_ms));
+    }
+
+    /// Menu a tendina di un `<select>`: sotto il campo, una riga per opzione, quella scelta evidenziata.
+    fn draw_pick(&mut self, p: &mut Painter, th: &Theme) {
+        let Some((_, opts, hi, at)) = &mut self.pick else { return };
+        let rh = th.row_h;
+        let w = opts.iter().map(|o| p.text_w(th.fs, o)).max().unwrap_or(0).clamp(at.w.max(120), 360) + 40;
+        let pr = self.page_r;
+        let h = (opts.len() as i32 * rh + 8).min(pr.h - 16);
+        let y = if at.b() + h + 4 <= pr.b() { at.b() + 4 } else { (at.y - h - 4).max(pr.y + 8) };
+        let r = Rect::new(at.x.min(pr.r() - w - 8).max(pr.x + 8), y, w, h);
+        p.shadow(r, 10, 18, 6, fade(th.text, 60));
+        p.rrect(r, 10, th.window);
+        p.stroke(r, 10, 1, th.sep);
+        let old = p.clip_to(r);
+        for (i, o) in opts.iter().enumerate() {
+            let rr = Rect::new(r.x + 4, r.y + 4 + i as i32 * rh, r.w - 8, rh);
+            if i == *hi {
+                p.rrect(rr, 6, th.sel_soft);
+            }
+            p.fit_raw(rr.x + 28, rr.y + (rh - th.fs * 5 / 4) / 2, th.fs, o, th.text, rr.w - 36, Face::Ui, Weight::Regular);
+        }
+        p.restore(old);
+        *at = r;
+    }
+
+    /// Rettangolo sullo schermo della zona cliccabile `href` della pagina (scorrimento compreso).
+    fn link_rect(&self, href: &str) -> Option<Rect> {
+        let (z, scroll, r) = (self.zoom_f(), self.b.scroll(), self.page_r);
+        let l = self.b.tab().page.as_ref()?.links.iter().find(|l| l.href == href)?.rect;
+        Some(Rect::new(r.x + rnd(l.x * z), r.y + rnd((l.y - scroll) * z), rnd(l.w * z), rnd(l.h * z)))
+    }
+
+    /// Sceglie la riga `k` del menu a tendina aperto e lo chiude.
+    fn pick_done(&mut self, cx: &mut Ctx, k: Option<usize>) {
+        let files = core::mem::take(&mut self.pick_files);
+        let (Some((id, ..)), Some(k)) = (self.pick.take(), k) else { return };
+        match files.get(k).filter(|&&f| cx.fs.exists(f)) {
+            Some(&f) => {
+                let n = cx.fs.node(f);
+                let data = match &n.kind {
+                    Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
+                    Kind::Office(b) => b.clone(),
+                    _ => Vec::new(),
+                };
+                let name = n.name.clone();
+                self.live(|w| {
+                    w.b.attach(&VfontMeasure, id, &name, data);
+                    true
+                });
+            }
+            None if files.is_empty() => self.live(|w| {
+                w.b.choose(&VfontMeasure, id, k);
+                true
+            }),
+            None => {}
+        }
+    }
+
+    /// Apre il menu del campo `hk:id`: le opzioni di un select o i file da mandare.
+    fn open_pick(&mut self, cx: &Ctx, id: usize, at: Rect) -> bool {
+        if let Some((opts, sel)) = self.b.options(id) {
+            self.pick = Some((id, opts, sel, at));
+        } else if self.b.is_file_input(id) {
+            let mut files: Vec<Id> = [cx.fs.downloads, cx.fs.docs].iter().flat_map(|&d| cx.fs.children(d)).filter(|&f| cx.fs.node(f).kind != Kind::Folder).collect();
+            files.sort_by_key(|&f| core::cmp::Reverse(cx.fs.node(f).mtime));
+            files.truncate(12);
+            let names = files.iter().map(|&f| cx.fs.node(f).name.clone()).collect();
+            (self.pick, self.pick_files) = (Some((id, names, 0, at)), files);
+        } else {
+            return false;
+        }
+        true
     }
 
     fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
@@ -947,16 +1052,20 @@ impl Web {
         self.side_r[0] = r;
         let seg = Rect::new(r.x + 12, r.y + 12, r.w - 24, 34);
         p.rrect(seg, 10, fade(th.text, 18));
-        for (k, (t, l)) in [('*', "Segnalibri"), ('~', "Cronologia")].into_iter().enumerate() {
-            let c = Rect::new(seg.x + 3 + k as i32 * (seg.w - 6) / 2, seg.y + 3, (seg.w - 6) / 2, seg.h - 6);
+        for (k, (t, l)) in [('*', "Segnalibri"), ('~', "Cronologia"), ('v', "Scaricati")].into_iter().enumerate() {
+            let c = Rect::new(seg.x + 3 + k as i32 * (seg.w - 6) / 3, seg.y + 3, (seg.w - 6) / 3, seg.h - 6);
             if t == tag {
                 p.rrect(c, 8, th.window);
             }
             p.text_center(c, th.fs_small, tr(l), if t == tag { th.text } else { th.text2 }, Weight::Bold);
             self.side_r[k + 1] = c;
         }
-        let all = if tag == '~' { &self.visits } else { &self.marks };
+        let all = match tag { '~' => &self.visits, 'v' => &self.got, _ => &self.marks };
         let rows: Vec<Row> = all.iter().rev().cloned().collect();
+        if rows.is_empty() {
+            let none = match tag { '~' => "Nessuna pagina visitata", 'v' => "Nessun file scaricato", _ => "Nessun segnalibro" };
+            p.text_center(Rect::new(r.x, seg.b() + 10, r.w, 52), th.fs_small, tr(none), th.text3, Weight::Regular);
+        }
         let (top, rh) = (seg.b() + 10, 52);
         (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top), rows.len() as i32 * rh);
         let old = p.clip_to(self.view_r);
@@ -967,13 +1076,21 @@ impl Web {
             }
             let (ch, bg, fg) = site_tile(host(&row.url));
             let tile = Rect::new(rr.x + 8, rr.y + 10, rh - 20, rh - 20);
-            p.rrect(tile, 8, bg);
-            p.text_center(tile, tile.h / 2, &ch, fg, Weight::Bold);
+            if tag == 'v' {
+                // Un file, non un sito: tessera dell'accento col segno di Download.
+                p.rrect(tile, 8, th.accent);
+                draw_sym(p, cx.icons, Sym::Download, tile.inset(8), 0xFFFF_FFFF);
+            } else {
+                p.rrect(tile, 8, bg);
+                p.text_center(tile, tile.h / 2, &ch, fg, Weight::Bold);
+            }
             let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
             let mw = rr.r() - tx - 8;
             p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
-            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, host(&row.url), th.text3, mw, Face::Ui, Weight::Regular);
-            self.cells.push((rr, row.url));
+            let sub = if tag == 'v' { format!("{} · {}", crate::fs::human_size(row.n as u64), host(&row.url)) } else { String::from(host(&row.url)) };
+            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, &sub, th.text3, mw, Face::Ui, Weight::Regular);
+            // Un file scaricato si apre dalla cartella Download, non dalla rete.
+            self.cells.push((rr, if tag == 'v' { format!("file:{}", row.title) } else { row.url }));
         }
         p.restore(old);
     }
@@ -1130,6 +1247,20 @@ impl Web {
 
     /// Tasti: prima quelli di GNOME Web, poi la barra, Trova, la pagina o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if let Some((_, opts, hi, _)) = &mut self.pick {
+            let n = opts.len().max(1);
+            match k {
+                Key::Up => *hi = (*hi + n - 1) % n,
+                Key::Down => *hi = (*hi + 1) % n,
+                Key::Enter => {
+                    let k = Some(*hi);
+                    self.pick_done(cx, k);
+                }
+                Key::Esc => self.pick_done(cx, None),
+                _ => {}
+            }
+            return true;
+        }
         if let Some(id) = shortcut(k, m) {
             self.menu(cx, id);
             return true;
@@ -1145,7 +1276,10 @@ impl Web {
         if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
             let Some(u) = self.nums.get(c as usize - '1' as usize).cloned() else { return true };
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
-                self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
+                if !self.open_pick(cx, id, at) {
+                    self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                }
             } else {
                 self.ask(&u);
             }
@@ -1347,7 +1481,7 @@ impl App for Web {
         }
         body = self.draw_keys(p, body, th, cx.now_ms);
         self.cells.clear();
-        self.side_r = [Rect::default(); 3];
+        self.side_r = [Rect::default(); 4];
         if let Some(t) = self.side.filter(|_| self.view() == View::Page && body.w >= 640) {
             let pw = (body.w / 3).clamp(260, 340);
             self.draw_side(cx, p, Rect::new(body.x, body.y, pw, body.h), t);
@@ -1381,6 +1515,7 @@ impl App for Web {
             self.toast_r = ui::toast(p, body, t.0, th);
         }
         self.draw_shield(cx, p, th);
+        self.draw_pick(p, th);
         if let Some(pd) = self.pending.as_mut().filter(|pd| pd.1 == 1) {
             pd.1 = 2;
         }
@@ -1388,6 +1523,10 @@ impl App for Web {
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+        if let Some((_, opts, _, r)) = &self.pick {
+            let k = r.contains(x, y).then(|| ((y - r.y - 4) / cx.th.row_h).clamp(0, opts.len() as i32 - 1) as usize);
+            return self.pick_done(cx, k);
+        }
         if self.shield.open {
             let hit = self.shield.rows.iter().position(|r| r.contains(x, y));
             if let (true, Some(i)) = (self.shield.r.contains(x, y), hit) {
@@ -1406,7 +1545,7 @@ impl App for Web {
             return;
         }
         if let Some(k) = self.side_r[1..].iter().position(|c| c.contains(x, y)) {
-            (self.side, self.top) = (Some(['*', '~'][k]), 0);
+            (self.side, self.top) = (Some(['*', '~', 'v'][k]), 0);
             return;
         }
         if self.toast.is_some() && self.toast_r.contains(x, y) {
@@ -1450,11 +1589,21 @@ impl App for Web {
         }
         self.bar.on = false;
         if let Some(u) = self.cells.iter().find(|c| c.0.contains(x, y) && self.view_r.contains(x, y)).map(|c| c.1.clone()) {
+            if let Some(name) = u.strip_prefix("file:") {
+                if let Some(f) = cx.fs.lookup(cx.fs.downloads, name) {
+                    cx.reqs.push(Req::Open(f));
+                }
+                return;
+            }
             return open(self, cx, u);
         }
         if let Some(u) = self.link_at(x, y) {
             // Elemento vivo della pagina (pulsante, campo, ascoltatore): lo gestisce il motore.
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
+                let at = self.link_rect(&u).unwrap_or(Rect::new(x, y, 0, 0));
+                if self.open_pick(cx, id, at) {
+                    return;
+                }
                 return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
             }
             self.b.tabs[self.b.active].focus = None;
@@ -1499,7 +1648,7 @@ impl App for Web {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
-        let mut redraw = self.sync(cx);
+        let mut redraw = self.save_downloads(cx) | self.sync(cx);
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
             let t = *self.bg.1.get_or_insert(cx.now_ms);
@@ -1545,7 +1694,7 @@ impl App for Web {
     }
 
     fn typing(&self) -> bool {
-        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some()
+        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some() || self.pick.is_some()
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -1656,6 +1805,7 @@ impl App for Web {
         let mut side = MenuItem::new("Pannello laterale", "Ctrl B", SIDE).sym(Sym::Columns);
         side.checked = self.side.is_some();
         hist.push(side);
+        hist.push(MenuItem::new("Scaricati", "", GOT).sym(Sym::Download));
         hist.push(MenuItem::new("Cancella la cronologia", "", CLEAR).sym(Sym::Trash).enabled(!self.visits.is_empty()));
         // In fondo i segnalibri e le pagine recenti, come in Falkon.
         for (v, rows, id) in [(&mut marks, &self.marks, MARK0), (&mut hist, &self.visits, RECENT0)] {
@@ -1735,6 +1885,7 @@ impl App for Web {
             SHOW_MARKS => self.go(MARKS),
             SHOW_HIST => self.go(HIST),
             SIDE => self.side = if self.side.is_some() { None } else { Some('*') },
+            GOT => (self.side, self.top) = (Some('v'), 0),
             CLEAR => self.drop_rows(cx, '~', None),
             LINK => {
                 let u = core::mem::take(&mut self.target);

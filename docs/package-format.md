@@ -1,6 +1,6 @@
 # Formato pacchetto nativo HaikuOS (`.hpk`)
 
-Stato: proposta (15/12/2026); passi 1-2 fatti (20/12/2026, crate `pkg/`). Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
+Stato: proposta (15/12/2026); passi 1-3 fatti (crate `pkg/`, comando `hdev hpk`), passo 4 in parte (21/12/2026). Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
 
 ## 1. Idea in breve
 
@@ -48,17 +48,18 @@ icon = "icona.svg"
 Ogni `caps` non in `FREE` (schermo, tastiera) si chiede all'utente nel wizard e si salva in
 `/Library/Permissions`, come già fa `desk/src/perms.rs`.
 
-## 4. Strumento di creazione (`hpk`)
+## 4. Strumento di creazione (`hdev hpk`)
 
-Un programma host (std, come `devtools/`) con quattro comandi:
+Dentro `hdev` (host, `devtools/`), i semi segreti sempre da stdin:
 
-- `hpk build <cartella> --key dev.key -o app.hpk`: legge il manifest, calcola SHA-256, firma.
-- `hpk verify app.hpk`: controlla firma, catena e digest; stampa id, versione, permessi.
-- `hpk info app.hpk`: stampa il manifest.
-- `hpk sign-root --key root.key dev.pub`: firma una chiave di sviluppatore (solo per Ivan / il progetto).
+- `hdev hpk build <cartella> <out.hpk> <catena> [target-cargo]`: legge `haiku-package.toml`, mette nel
+  pacchetto tutti i file della cartella (tranne nascosti, `target`, `src`, `Cargo.*`, `build.rs`), firma.
+  Con `target-cargo` prima compila (`cargo build --release --target …`) e il binario diventa `entry`.
+- `hdev hpk info <file.hpk> [radice]`: manifest e file; con la chiave radice verifica anche tutto.
+- `hdev hpk sign-root <chiave-sviluppatore>`: la radice firma uno sviluppatore; esce la catena da usare in `build`.
+- `hdev pubkey`: chiave pubblica di un seme (c'era già).
 
-Dai sorgenti: per le app Rust `hpk build` chiama prima `cargo build --release --target <arch>`
-dentro la cartella (o accetta un ELF già compilato). Niente compilazione di codice C nel primo passo.
+Esempio: `echo $SEME_DEV | hdev hpk build note/ note.hpk dev.catena x86_64-unknown-none`.
 
 ## 5. Installazione: il wizard
 
@@ -95,7 +96,7 @@ Disinstallazione: stessa app, elenco «Installate», cancella la cartella e i pe
 | Parte | Dove | Note |
 |---|---|---|
 | Lettore/verifica `no_std` | `pkg/` (`haiku-pkg`, **fatto**) | Condiviso da kernel e installer; `pack` con la feature `alloc` |
-| Strumento `hpk` | `devtools/hpk/` | std, solo sull'host |
+| Strumento `hdev hpk` | `devtools/src/hpk.rs` (**fatto**) | std, solo sull'host |
 | Wizard | `apps/installer/` | Come `apps/disks`, `no_std` + `alloc` |
 | Permessi | `desk/src/perms.rs` | Già esistente |
 
@@ -105,8 +106,8 @@ Su GBA (288 KB) niente wizard: le app sono cartucce, non servono `.hpk`.
 
 1. **Fatto:** crate `pkg/` con lettore/verifica `.hpk` (`no_std`), test: magic, percorso invalido, firma errata, digest errato. Nessun I/O.
 2. **Fatto:** parser del manifest TOML minimo (`pkg/src/manifest.rs`: solo chiavi sopra; campi ignoti o ripetuti = errore). 6 prove in `pkg/tests/hpk.rs`; compila `no_std` per x86-64 e aarch64.
-3. Strumento `devtools/hpk` con `build`, `verify`, `info`; test su pacchetto creato e riletto.
-4. Catena di firma: chiave radice a compilazione, `hpk sign-root`, controllo della catena in `pkg/`.
+3. **Fatto:** `hdev hpk` (`devtools/src/hpk.rs`) con `build` (anche con cargo), `info`, `sign-root`; prova su pacchetto creato e riletto, e a mano con l'ELF vero di `apps/ciao`.
+4. **In parte:** catena di firma. Fatti `sign-root`, controllo della catena in `pkg/` e `pkg::root_key()` (`HAIKU_PKG_ROOTKEY` a compilazione). Manca: generare la chiave radice vera e tenerla nei secret GitHub, come la chiave degli aggiornamenti.
 5. Installazione transazionale in `~/Applications` (cartella temporanea → rinomina), con rollback. Test con disco finto.
 6. Wizard `apps/installer/` a cinque schermate (verifica, permessi, dove, installa, fine), più «Apri» senza installare.
 7. Permessi: collegare l'interruttore allo stesso store di `perms.rs`; test che un permesso spento blocchi la chiamata.

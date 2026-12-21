@@ -74,9 +74,16 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     // Altri siti noti: una pagina di prova col loro nome, per vedere più schede.
     let other = [("it.wikipedia.org", "Game Boy Advance - Wikipedia"), ("www.rust-lang.org", "Rust Programming Language"), ("www.openstreetmap.org", "OpenStreetMap")];
     let login = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
+    if host == "scarica.haikuos.org" {
+        let body = "immagine di prova di HaikuOS 0.5\n".repeat(64);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"haiku-0.5.iso\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        return Ok(Box::new(Reply((head + &body).into_bytes(), 0)));
+    }
     let body = match other.iter().find(|o| o.0 == host) {
         Some((_, t)) => format!("<meta name=theme-color content={}><title>{t}</title><nav style=\"position:sticky;top:0;background:#fffcf7;padding:8px 0;border-bottom:1px solid #dcd6cc\"><b>{t}</b> · <a href=/>Voce</a> · <a href=/>Discussione</a></nav><h1>{t}</h1>", if host.contains("rust") {"#F8E5C8"} else {"#2B59E8"}) + &"<p>Pagina di prova della rete finta: testo che riempie la pagina per poterla scorrere.</p>".repeat(40),
         None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
+        None if host == "carica.haikuos.org" => "<title>Manda un file</title><body style=\"margin:0;padding:12px 16px\"><form method=post enctype=multipart/form-data><input type=file name=f></form><h1>Manda un file</h1><p>Allega il documento da firmare.</p></body>".into(),
+        None if host == "modulo.haikuos.org" => "<title>Iscrizione</title><body style=\"margin:0;padding:12px 16px\"><select name=lingua><option>Italiano<option>English<option selected>Français<option>Deutsch<option>Español</select><h1>Iscriviti al diario</h1><p>Scegli la lingua delle lettere.</p></body>".into(),
         None if host == "accesso.poste.it" || host == "p0ste.it" => login.into(),
         None => return Err(web::http::HttpError::Transport("rete finta".into())),
     };
@@ -599,6 +606,37 @@ fn main() {
         let _ = f;
         d.event(haiku_desk::input::Event::Wheel(-2));
         shot(&mut d, &dir, "browser_striscia");
+        // Un file al posto della pagina: va in Download e il pannello si apre su Scaricati.
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "scarica.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        shot(&mut d, &dir, "browser_scaricati");
+        // Menu a tendina di un modulo: un clic sul select apre le opzioni sotto il campo.
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "modulo.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        let f = d.frame_of(id).unwrap_or_default();
+        d.click(f.x + 40, f.y + 58);
+        shot(&mut d, &dir, "browser_tendina");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "carica.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        d.click(f.x + 40, f.y + 58);
+        shot(&mut d, &dir, "browser_file");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`
@@ -724,6 +762,70 @@ fn main() {
             c.c.key(if ch == '\n' { 13 } else { ch as u32 });
         }
         shot(&mut d, &dir, "gestionale_campo");
+    }
+    if want("costruttore") {
+        // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
+        use haiku_desk::app::App;
+        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200)] {
+            let mut d = new(10);
+            let id = d.open(AppKind::Base, None);
+            d.settle();
+            let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+            c.c.base = Default::default();
+            c.c.base.add_table("Note");
+            c.c.menu(17);
+            for ch in frase.chars() {
+                c.c.key(ch as u32);
+            }
+            c.c.key(13);
+            shot(&mut d, &dir, &format!("costruttore_{k}_proposta"));
+            c.c.key(13);
+            c.c.menu(vista);
+            shot(&mut d, &dir, &format!("costruttore_{k}"));
+            c.c.screen = Some(0);
+            if k == 2 {
+                for ch in "Ci vediamo alle 8".chars() {
+                    c.c.key(ch as u32);
+                }
+                c.c.key(13);
+                for ch in "Porto il vino".chars() {
+                    c.c.key(ch as u32);
+                }
+            }
+            if k == 0 {
+                c.c.today = "2026-12-21".into();
+                c.c.msg = c.c.rule_test(0);
+            }
+            shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
+        }
+    }
+    if want("officina") {
+        // Officina (docs/costruttore.md §15): si disegna «Nuova fattura», il dietro si deduce, una domanda, il Filo.
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Officina, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+        c.c.base = Default::default();
+        c.c.base.add_table("Note");
+        c.c.today = "2026-12-21".into();
+        let typed = |c: &mut haiku_desk::apps::gestionale::Gestionale, k: Option<u16>, s: &str| {
+            if let Some(k) = k {
+                c.c.menu(k);
+            }
+            for ch in s.chars() {
+                c.c.key(ch as u32);
+            }
+            c.c.key(13);
+        };
+        c.c.screen = None;
+        typed(c, Some(30), "Nuova fattura");
+        for (k, n) in [(0, "Cliente"), (2, "Data"), (0, "Scadenza"), (3, "Pagata"), (7, "Righe: Descrizione, Quantità, Prezzo"), (6, "Totale")] {
+            typed(c, Some(40 + k), n);
+        }
+        shot(&mut d, &dir, "officina");
+        c.c.menu(31);
+        shot(&mut d, &dir, "officina_risposta");
     }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)

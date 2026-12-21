@@ -143,3 +143,65 @@ contrasto alto. La grammatica (frecce, Conferma, Indietro) la ricava il sistema.
 6. Disegno delle schermate (foglio, Proprietà, anteprima nelle forme).
 7. Moduli, a uno a uno: Documento numerato + IVA + Fattura elettronica; Sceneggiatura; Conversazione; Testo ricco.
 8. Regole con «Prova», Pianificazione, Permessi per campo, storico.
+
+## 14. Programmi pronti, e cosa ho imparato usandoli
+
+Ivan, 21/12/2026: «deve poter fare tutto, crea già tu dei template così ti rendi conto di cosa è utile
+utilizzandolo». Sette programmi in `archivio/programmi/*.hbase` (`haiku_archivio::piano::PROGRAMMI`), ognuno con
+tabelle, viste, moduli, schermate e regole, e righe d'esempio: **Fatture** (come Fatture in Cloud), **Sceneggiatura**
+(come Final Draft), **Chat** (come WhatsApp), **Lettere e documenti** (come Word), **Clienti e trattative** (CRM),
+**Prenotazioni**, **Biblioteca**. Una frase li sceglie («voglio scrivere una sceneggiatura»); se l'archivio ha già
+una tabella con lo stesso nome (Clienti) si unisce aggiungendo i campi che mancano, senza doppioni.
+Anteprima: `HAIKU_HOUR=12 desk/target/release/examples/preview 1280 800 DIR costruttore`.
+
+Cosa mancava, e ora c'è (#913):
+- **Numero progressivo** (`serial`): fatture e scene si numerano da sole. Non si somma nei totali.
+- **Testo lungo** (`long`): corpo della lettera, testo della scena, messaggio. In griglia si vede la prima riga.
+- **Somma dai collegati** (`rollup Righe.Importo`, `rollup Scene.count`): l'imponibile della fattura dalle sue
+  righe, quante scene ha un personaggio, quante prenotazioni un cliente.
+- Unione con le tabelle che ci sono già; moduli dichiarati nel file (`module`).
+
+Cosa manca ancora (in ordine di quanto serve, è il prossimo lavoro):
+1. ✓ **Schermate disegnate** (`apps/gestionalecore/src/screen.rs`): nel Gestionale, sotto le tabelle, la sezione
+   SCHERMATE. Elementi: tessera (`tile`, somma con filtro), grafico (`chart`), elenco (`list`, un tocco apre la
+   riga), filo di messaggi (`thread`), copione impaginato (`script`: intestazioni, nomi al centro, indicazioni),
+   pagina (`editor`, `#` titoli), pulsante, casella. Nella chat si scrive davvero: la casella sotto il filo, Invio aggiunge il messaggio (#918).
+2. **Righe dentro la scheda** (le righe di una fattura sotto la fattura, i messaggi sotto la conversazione).
+3. **Date relative** nelle viste e nelle regole (`oggi`, `fra 7 giorni`), e il campo **ora**.
+4. **Numerazione per anno** (2026/41) e il modulo **Fattura elettronica** (XML SDI).
+5. ✓ **Prova delle regole** (`archivio::regole::prova`, date `within Nd`, `is today`, `older than Nd` + condizione): nel Gestionale la sezione REGOLE, un tocco dice «oggi scatterebbe N volte: …». Manca ancora l'esecuzione vera (avvisi, cambi di campo) e Trama per la Chat.
+6. Nel menu dei tipi di campo: testo lungo, numero progressivo, somma dai collegati.
+
+## 15. Officina: l'editor totale (proposta, 21/12/2026)
+
+Ivan: «un editor totale, che ti fa lavorare al frontend e lavora quasi in automatico lui al backend chiedendoti poche
+cose, che ti aiuta a non perdere il filo, annota, con un sistema visivo estremamente dinamico». Tavole 9-11.
+
+**L'inversione.** Non si progettano prima le tabelle: si disegna la schermata, coi dati veri, e il dietro nasce da
+solo (`archivio::deduci`, no_std, senza IA):
+- il **nome** dice il tipo: Data, Scadenza → data; Totale, Prezzo, Ore → numero; Pagata, Fatto → sì/no; Note,
+  Messaggio → testo lungo; Stato, Categoria → scelta; Numero → progressivo;
+- un nome che è una tabella (Cliente → Clienti, Fattura → Fatture) diventa un **collegamento**;
+- una **riga ripetuta** (`Righe[Descrizione, Quantità, Prezzo]`) diventa una tabella collegata, con
+  `Importo = Quantità * Prezzo`, e il Totale sopra diventa la somma delle righe;
+- **una domanda** solo quando non si può sapere: «Cliente lo scegli da un elenco o lo scrivi?». La risposta
+  trasforma i valori già scritti in righe dell'elenco; la volta dopo non si chiede più.
+
+**Il Filo** (`filo` nel `.hbase`): diario che si scrive da solo (cosa ha fatto il sistema, cosa hai deciso), da fare,
+note attaccate ai pezzi come foglietti, e in cima «dove eri rimasto» con un tasto per tornarci.
+
+**La mappa viva**: tutto il programma su una tela che si avvicina e allontana (programma › schermata › elemento):
+sopra le schermate e i passaggi, sotto dati e regole, e le linee fra loro; tratteggiato quel che manca.
+
+Nome: **Officina** (proposta), l'editor; il Gestionale resta il posto dove si usano i dati. `appeditor/` (vecchio
+prototipo a riga di comando, `.happ`) è superato da `archivio` e si toglierà.
+
+Fatto: `archivio::deduci` (`tipo`, `deduci`, `rispondi`, `plurale`) con prova sulla schermata «Nuova fattura»; righe
+`filo` nel file. Prossimi: la tela di Officina (posare elementi, rinominarli, il dietro che si aggiorna a destra),
+il pannello del Filo, la mappa.
+
+**Officina è un'app a sé** (Ivan 21/12, card «App a sé: Officina»; `AppKind::Officina`, stesso cuore del
+Gestionale con `officina = true`). A sinistra le schermate e gli elementi da posare (☰ Officina: Nuova schermata,
+Campo, Data, Numero, Sì/No, Elenco, Testo lungo, Riga ripetuta, Totale); al centro la schermata disegnata con i
+valori della prima riga; a destra DIETRO (tabelle dedotte, coi tipi), la domanda con due tasti e IL FILO, il più
+recente in cima. Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).

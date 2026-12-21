@@ -105,3 +105,65 @@ fn costruisci() {
     g.key(13);
     assert!(g.base.table("Fatture").is_some() && g.ask.is_none() && g.can_undo());
 }
+
+#[test]
+fn schermate_dei_programmi() {
+    for (_, _, src) in haiku_archivio::piano::PROGRAMMI {
+        let mut g = Gestionale::new(Base::parse(src));
+        for k in 0..g.base.screens.len() {
+            g.screen = Some(k);
+            let mut o = Vec::new();
+            g.paint(&mut o);
+            assert!(!o.is_empty());
+        }
+    }
+}
+
+#[test]
+fn chat_e_prova() {
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[2].2));
+    g.today = "2026-12-21".into();
+    g.screen = Some(0);
+    for c in "Ci vediamo alle 8".chars() {
+        g.key(c as u32);
+    }
+    g.key(13);
+    let m = g.base.table("Messaggi").unwrap();
+    let r = g.base.tables[m].rows.last().unwrap();
+    assert_eq!((r.cells[0].as_str(), r.cells[1].as_str(), r.cells[3].as_str()), ("Ci vediamo alle 8", "1", "2026-12-21"));
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
+    g.today = "2026-12-21".into();
+    assert_eq!(g.rule_test(0), "«Avvisami» oggi scatterebbe 1 volta: N. 1 · Rossi Srl.");
+}
+
+/// Officina: schermata nuova, elementi posati per nome, il dietro si fa da sé, una domanda, il Filo.
+#[test]
+fn officina() {
+    let mut g = Gestionale::new(Base::default());
+    g.officina = true;
+    g.today = "2026-12-21".into();
+    let typed = |g: &mut Gestionale, s: &str| {
+        for c in s.chars() {
+            g.key(c as u32);
+        }
+        g.key(13);
+    };
+    g.click_hit(Hit::NewScreen);
+    typed(&mut g, "Nuova fattura");
+    for (k, n) in [(0, "Cliente"), (0, "Scadenza"), (3, "Saldata"), (7, "Righe: Descrizione, Quantità, Prezzo"), (6, "Totale")] {
+        g.click_hit(Hit::Element(k));
+        typed(&mut g, n);
+    }
+    let f = g.base.table("Fatture").unwrap();
+    let kind = |g: &Gestionale, n: &str| g.base.tables[f].fields[g.base.tables[f].field(n).unwrap()].kind.clone();
+    assert_eq!(kind(&g, "Scadenza"), Kind::Date);
+    assert_eq!(kind(&g, "Saldata"), Kind::Bool);
+    assert_eq!(kind(&g, "Totale"), Kind::Rollup("Righe.Importo".into()));
+    assert_eq!(g.domande.len(), 1);
+    g.click_hit(Hit::Answer(1));
+    assert_eq!(kind(&g, "Cliente"), Kind::Link("Clienti".into()));
+    assert!(g.base.filo.iter().any(|x| x.1.starts_with("deciso")) && g.base.filo.len() > 5);
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    assert_eq!(officina::tabella_della("Scheda cliente"), "Clienti");
+}

@@ -238,30 +238,35 @@
 .sale::before { content: ''; display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--linea-forte); margin: 0 auto 8px; }
 
 
-/* Barra di sistema a isole (Ivan 20-21/12/2026): l'app a sinistra, l'ora al centro, lo stato a destra */
-.isole { height: var(--misura-barra); display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 13px; position: relative; }
-.isola { height: 26px; display: flex; align-items: center; gap: 2px; padding: 0 3px 0 12px; border-radius: var(--angolo-pillola); background: var(--carta); box-shadow: 0 0 0 1px var(--linea); white-space: nowrap; color: var(--inchiostro); }
-.isola > b { font-weight: 600; margin-right: 4px; }
-.isola .voce { padding: 4px 9px; border-radius: var(--angolo-pillola); }
-.isola .voce.passa { background: var(--velo); }
-.isola .voce.aperta { background: var(--inchiostro); color: var(--carta); }
-.isola .sep { width: 1px; height: 14px; background: var(--linea); margin: 0 4px 0 2px; }
-.isola .freccia { width: 24px; height: 22px; display: grid; place-items: center; border-radius: var(--angolo-pillola); color: var(--inchiostro-2); font-size: 15px; }
-.isola .freccia.passa { background: var(--velo); }
-.isola .comandi { margin: 0 12px 0 -6px; }
+/* Barra di sistema a isole (Ivan 20-21/12/2026): l'app a sinistra, l'ora al centro, lo stato a destra.
+   Tre isole alte 26 sulla stessa riga, filo compreso. Dentro, ogni parte che si preme è una pillola alta 20,
+   3 punti dentro l'isola: velo al passaggio, inchiostro se apre qualcosa (sezione, Regolazioni, Foglio del giorno). */
+.isole { height: var(--misura-barra); display: flex; align-items: center; gap: 6px; padding: 0 6px; font-size: 13px; position: relative; }
+.isola { height: 26px; display: flex; align-items: center; gap: 2px; padding: 0 3px; border-radius: var(--angolo-pillola); background: var(--carta); box-shadow: inset 0 0 0 1px var(--linea); white-space: nowrap; color: var(--inchiostro); }
+.isola > b, .isola .voce, .isola .freccia, .isola .segno, .isola .segni, .isola .spegni, .isola .ambra { height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--angolo-pillola); }
+.isola > b { font-weight: 600; padding: 0 7px 0 11px; }
+.isola .voce { padding: 0 9px; }
+.isola .passa { background: var(--velo); }
+.isola .aperta { background: var(--inchiostro); color: var(--carta); }
+.isola .sep { width: 1px; height: 13px; background: var(--linea); margin: 0 2px 0 1px; }
+.isola .freccia { width: 22px; color: var(--inchiostro-2); font-size: 15px; }
+.isola .comandi { margin-right: 7px; }
 .isole .ora { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .isole .ora.spinta { position: static; transform: none; margin-left: auto; }
-.isole .ora .punto { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--sigillo); margin-left: 8px; vertical-align: 2px; }
-.isole .stato { margin-left: auto; gap: 12px; padding: 0 10px; }
-.isole .ora.spinta ~ .stato, .isole .ambra ~ .stato { margin-left: 0; }
+.isole .ora .punto { width: 6px; height: 6px; border-radius: 50%; background: var(--sigillo); margin: 0 -5px 0 7px; }
+.isola.stato { margin-left: auto; }
+.isole .ora.spinta ~ .stato { margin-left: 0; }
+.isola .segno, .isola .spegni { width: 28px; }
+.isola .segno, .isola .ambra { margin-right: 2px; }
+.isola .segni { gap: 6px; padding: 0 9px; }
+.isola .segni > span + i { margin-left: -3px; }
+.isola .ambra { padding: 0 6px; gap: 4px; background: var(--comando-riduci); color: var(--su-comando-riduci); }
 .isole .stato svg.s { width: 16px; height: 16px; }
-.isola.inchiostro { background: var(--inchiostro); color: var(--carta); box-shadow: none; }
-.isola.ambra { margin-left: auto; height: 22px; padding: 0 8px; gap: 4px; background: var(--comando-riduci); color: var(--su-comando-riduci); box-shadow: none; }
-.isole .spegni { width: 30px; height: 26px; display: grid; place-items: center; }
+.isole .ambra svg.s { width: 14px; height: 14px; }
 /* Unica: una striscia di carta; Trasparente: niente isole, tutte le sezioni sul cielo; Tutto schermo: il colore dell'app */
-.isole.unica { background: var(--carta); border-bottom: 1px solid var(--linea); }
+.isole.unica { background: var(--carta); box-shadow: inset 0 -1px var(--linea); }
 .isole.unica .isola, .isole.trasparente .isola, .isole.pieno .isola { background: none; box-shadow: none; }
-.isole.pieno { background: var(--carta-incavo); border-bottom: 1px solid var(--linea); }
+.isole.pieno { background: var(--carta-incavo); box-shadow: inset 0 -1px var(--linea); }
 /* Le Regolazioni (pannello rapido) «Cinque, sette, cinque»: cerchi da 44, due cursori, la musica in evidenza */
 .regolazioni { width: 330px; padding: 12px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-34); box-shadow: var(--alone-menu); display: flex; flex-direction: column; gap: 12px; }
 .regolazioni .cerchi { display: flex; justify-content: space-between; }

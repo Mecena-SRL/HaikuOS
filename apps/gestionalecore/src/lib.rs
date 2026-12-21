@@ -7,6 +7,8 @@
 extern crate alloc;
 
 mod draw;
+mod screen;
+pub mod officina;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +44,9 @@ pub enum Ask {
     /// Costruttore: la frase (docs/costruttore.md), poi la proposta da confermare.
     Build,
     Confirm,
+    /// Officina: nome della schermata nuova, nome dell'elemento (`ELEMENTI`).
+    NewScreen,
+    Element(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +66,11 @@ pub(crate) enum Hit {
     Back,
     Close,
     Model(usize),
+    Screen(usize),
+    Rule(usize),
+    NewScreen,
+    Element(usize),
+    Answer(usize),
 }
 
 pub struct Gestionale {
@@ -73,6 +83,16 @@ pub struct Gestionale {
     pub t: usize,
     /// Vista salvata della tabella, o tutte le righe.
     pub view: Option<usize>,
+    /// Schermata del Costruttore aperta al posto della tabella.
+    pub screen: Option<usize>,
+    /// Quel che si scrive nella casella di una schermata (un messaggio nuovo).
+    pub draft: String,
+    /// Oggi, `AAAA-MM-GG` (lo mette la scrivania): per la Prova delle regole e la data dei messaggi.
+    pub today: String,
+    /// Officina al posto del Gestionale (stesso file, altra faccia).
+    pub officina: bool,
+    /// Domande di Officina in attesa (la prima si mostra).
+    pub domande: Vec<haiku_archivio::deduci::Domanda>,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -134,7 +154,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -227,7 +247,7 @@ impl Gestionale {
 
     pub fn open_table(&mut self, t: usize) {
         if t < self.base.tables.len() {
-            (self.t, self.view, self.sel, self.col, self.edit, self.scroll, self.page) = (t, None, None, 0, None, 0, false);
+            (self.t, self.view, self.sel, self.col, self.edit, self.scroll, self.page, self.screen) = (t, None, None, 0, None, 0, false, None);
         }
     }
 
@@ -269,7 +289,7 @@ impl Gestionale {
     fn start_edit(&mut self) {
         let Some(r) = self.sel else { return };
         match self.base.tables[self.t].fields[self.col].kind {
-            Kind::Formula(_) => self.msg = "Questo campo si calcola da solo.".into(),
+            Kind::Formula(_) | Kind::Rollup(_) => self.msg = "Questo campo si calcola da solo.".into(),
             Kind::Bool => {
                 self.snap();
                 let now = self.base.tables[self.t].rows[r].cells[self.col].is_empty();
@@ -325,6 +345,8 @@ impl Gestionale {
             }
             Ask::FieldName => self.ask = Some((Ask::FieldKind(s), String::new())),
             Ask::FieldKind(_) | Ask::Model => {}
+            Ask::NewScreen => self.new_screen(&s),
+            Ask::Element(k) => self.add_element(k, &s),
             Ask::Build => {
                 self.plan = haiku_archivio::piano::proponi(&s, &self.base);
                 if self.plan.is_empty() {
@@ -433,6 +455,9 @@ impl Gestionale {
             self.ask = Some((a, s));
             return true;
         }
+        if !ctrl && self.write_screen(b, ch) {
+            return true;
+        }
         if ctrl {
             match ch.map(|c| c.to_ascii_lowercase()) {
                 Some('n') => self.new_row(),
@@ -478,14 +503,14 @@ impl Gestionale {
             27 if !self.find.is_empty() => self.find.clear(),
             27 => self.sel = None,
             K_DEL | 8 if self.sel.is_some() => {
-                if !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_)) {
+                if !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Rollup(_)) {
                     self.edit = Some(String::new());
                     self.commit();
                 }
             }
             _ => match ch {
                 // Una lettera sulla cella scelta la riscrive da capo.
-                Some(c) if self.sel.is_some() && !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Bool) => {
+                Some(c) if self.sel.is_some() && !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Rollup(_) | Kind::Bool) => {
                     self.edit = Some(String::from(c));
                 }
                 _ => return false,
@@ -534,6 +559,9 @@ impl Gestionale {
             13 => self.ask = Some((Ask::Model, String::new())),
             14 => self.want_import = true,
             17 => self.ask = Some((Ask::Build, String::new())),
+            30 => self.ask = Some((Ask::NewScreen, String::new())),
+            31 | 32 => self.answer_q(0, (id == 31) as usize),
+            40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
             100..=199 => self.open_table(id as usize - 100),
             200 => self.view = None,
@@ -550,12 +578,18 @@ impl Gestionale {
         self.click_hit(h)
     }
 
-    fn click_hit(&mut self, h: Hit) -> bool {
+    pub(crate) fn click_hit(&mut self, h: Hit) -> bool {
         if self.edit.is_some() && !matches!(h, Hit::Cell(..)) && !self.commit() {
             return true;
         }
         match h {
             Hit::Table(t) => self.open_table(t),
+            Hit::Screen(k) => (self.screen, self.sel) = (Some(k), None),
+            Hit::Rule(k) => self.msg = self.rule_test(k),
+            Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
+            Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),
+            Hit::Element(_) => self.ask = Some((Ask::NewScreen, String::new())),
+            Hit::Answer(c) => self.answer_q(0, c),
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),
@@ -603,6 +637,63 @@ impl Gestionale {
     }
 
     /// Riga in fondo: tabella, righe, avviso.
+    /// Nome di una riga a parole: chi si chiama col numero (fatture) dice anche a chi è collegata.
+    pub(crate) fn row_name(&self, t: usize, r: usize) -> String {
+        let tb = &self.base.tables[t];
+        let name = String::from(tb.title(r));
+        match tb.fields.iter().position(|f| matches!(f.kind, Kind::Link(_))) {
+            Some(l) if tb.fields[0].kind == Kind::Serial => format!("N. {name} · {}", self.base.value(t, r, l).map(|v| show(&v)).unwrap_or_default()),
+            _ => name,
+        }
+    }
+
+    /// La Prova di una regola, a parole: su quali righe scatterebbe oggi.
+    pub fn rule_test(&self, k: usize) -> String {
+        let (n, src) = &self.base.rules[k];
+        match haiku_archivio::regole::prova(&self.base, src, &self.today) {
+            None => format!("«{n}» scatta quando succede: non si prova sui dati di oggi."),
+            Some(v) if v.is_empty() => format!("«{n}» oggi non scatterebbe."),
+            Some(v) => {
+                let names: Vec<String> = v.iter().take(4).map(|&(t, r)| self.row_name(t, r)).collect();
+                format!("«{n}» oggi scatterebbe {} {}: {}.", v.len(), if v.len() == 1 { "volta" } else { "volte" }, names.join(", "))
+            }
+        }
+    }
+
+    /// Scrittura in una schermata con `thread Tabella of Collegamento` e `input`: Invio aggiunge il messaggio
+    /// alla prima conversazione, come mio (senza «Da») e con la data di oggi.
+    fn write_screen(&mut self, b: u32, ch: Option<char>) -> bool {
+        let Some(src) = self.screen.and_then(|k| self.base.screens.get(k)).map(|s| s.1.clone()) else { return false };
+        let Some(th) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("thread ")) else { return false };
+        if !src.contains("input ") {
+            return false;
+        }
+        match (b, ch) {
+            (8, _) => _ = self.draft.pop(),
+            (13, _) if !self.draft.trim().is_empty() => {
+                let (tn, of) = th.split_once(" of ").unwrap_or((th, ""));
+                let Some(t) = self.base.table(tn) else { return false };
+                self.snap();
+                let tb = &self.base.tables[t];
+                let text = tb.fields.iter().position(|f| f.kind == Kind::Long).unwrap_or(0);
+                let (link, when) = (tb.field(of.trim()), tb.fields.iter().position(|f| f.kind == Kind::Date));
+                let first = link.and_then(|f| tb.rows.first().map(|r| r.cells[f].clone()));
+                let r = self.base.add_row(t);
+                let cells = &mut self.base.tables[t].rows[r].cells;
+                cells[text] = core::mem::take(&mut self.draft).trim().into();
+                if let (Some(f), Some(v)) = (link, first) {
+                    cells[f] = v;
+                }
+                if let Some(f) = when {
+                    cells[f] = self.today.clone();
+                }
+            }
+            (_, Some(c)) => self.draft.push(c),
+            _ => return false,
+        }
+        true
+    }
+
     pub fn status(&self) -> String {
         if !self.msg.is_empty() {
             return self.msg.clone();
