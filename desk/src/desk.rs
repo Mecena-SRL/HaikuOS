@@ -4251,7 +4251,8 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
-        self.ptr_hide = true;
+        // La freccia sparisce mentre si scrive e torna al primo movimento (presentazione: con ogni tasto).
+        self.ptr_hide = self.bare_top() || matches!(k, Key::Char(_)) && !self.mods.cmd() && !self.mods.alt && !m.cmd() && !m.alt;
         // Telefono a tasti, schermata di inizio: il tasto destro è «Rubrica».
         if self.forma == Forma::Tastierino && k == Key::Esc && self.overlay == Overlay::None && self.top_index().is_none() {
             self.open(AppKind::Contacts, None);
@@ -8519,7 +8520,7 @@ impl Desk {
     /// Disegna il puntatore in pixel del dispositivo. Ritorna il rettangolo toccato.
     pub fn draw_pointer(&mut self, buf: &mut [u32], stride: usize) -> Rect {
         // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
-        if !self.ingressi.puntatore || self.ptr_hide && self.bare_top() {
+        if !self.ingressi.puntatore || self.ptr_hide {
             return Rect::default();
         }
         let s = self.scale;
@@ -8568,6 +8569,12 @@ impl Desk {
                     _ => (0.707, -0.707),
                 };
                 let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
+                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+            }
+            Cursor::Hand => {
+                let pts = [(-1.5, 0.0), (1.5, 0.0), (1.5, 9.0), (4.5, 9.0), (4.5, 10.5), (7.5, 10.5), (7.5, 12.0), (10.5, 12.5), (10.5, 19.0), (8.0, 22.0), (-2.0, 22.0), (-5.5, 15.0), (-5.5, 12.5), (-3.5, 12.5), (-1.5, 15.0)];
+                let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
+                draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
                 draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
             }
             _ => {
