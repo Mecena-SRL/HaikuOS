@@ -48,7 +48,6 @@ const CLEAR: u16 = 1514;
 /// Aree: 0-6 le famiglie, poi le frecce della finestra stretta e i pulsanti di misura.
 const PREV: u16 = 20;
 const NEXT: u16 = 21;
-const LIST_W: i32 = 210;
 const ROW_H: i32 = 52;
 const BAR_H: i32 = 44;
 const SAID: u32 = 2200;
@@ -146,25 +145,23 @@ impl App for FontsView {
         self.view = r.h;
         self.wide = r.w >= 520;
         let det = if self.wide {
-            let (l, d) = r.split_left(LIST_W);
+            let (l, d) = r.split_left(ui::LATO);
+            // Elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
+            let l = ui::isola(p, l, &th);
             self.list = l;
-            // Elenco: ogni nome col suo disegno, sotto a che serve.
-            p.fill(l, th.sidebar);
             let total = ROW_H * FAMS.len() as i32 + 16;
             if self.reveal {
-                let (a, b) = (8 + self.sel as i32 * ROW_H, 8 + (self.sel as i32 + 1) * ROW_H);
+                let (a, b) = (6 + self.sel as i32 * ROW_H, 6 + (self.sel as i32 + 1) * ROW_H);
                 self.lscroll = self.lscroll.clamp(b - l.h, a);
                 self.reveal = false;
             }
             self.lscroll = self.lscroll.clamp(0, (total - l.h).max(0));
             let old = p.clip_to(l);
             for (i, f) in FAMS.iter().enumerate() {
-                let row = Rect::new(l.x + 6, l.y + 8 + i as i32 * ROW_H - self.lscroll, l.w - 12, ROW_H - 4);
-                if i == self.sel {
-                    p.rrect(row, 8, th.sel_soft);
-                }
-                p.fit_raw(row.x + 12, row.y + 7, th.fs + 3, f.name, th.text, row.w - 20, f.face, Weight::Regular);
-                p.text_fit(row.x + 12, row.y + 9 + th.fs + 5, th.fs_small, f.role, th.text2, row.w - 20, Weight::Regular);
+                let row = Rect::new(l.x + 6, l.y + 6 + i as i32 * ROW_H - self.lscroll, l.w - 12, ROW_H - 4);
+                let fg = ui::riga(p, row, i == self.sel, false, &th);
+                p.fit_raw(row.x + 12, row.y + 7, th.fs + 3, f.name, fg, row.w - 20, f.face, Weight::Regular);
+                p.text_fit(row.x + 12, row.y + 9 + th.fs + 5, th.fs_small, f.role, if i == self.sel { fg } else { th.text2 }, row.w - 20, Weight::Regular);
                 if row.b() > l.y && row.y < l.b() {
                     self.hits.area(row, i as u16);
                 }
