@@ -246,14 +246,36 @@ pub struct Settings {
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
 const BASE: [&str; 5] = ["Menu", "Luce", "Sfondo", "Testo", "Lingua"];
 
+/// Le scelte dello sfondo; «Immagine» c'è quando la persona ne ha scelta una («Imposta come sfondo» del
+/// menu del file, come Windows), e si torna alle altre con un clic.
+fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
+    let w = cfg.wallpaper;
+    let mut v = alloc::vec![("Dinamico", 37, w == Wallpaper::Dynamic), ("Tramonto", 38, w == Wallpaper::Single), ("Tinta", 39, w == Wallpaper::Solid)];
+    if w == Wallpaper::Photo {
+        v.push(("Immagine", 35, true));
+    }
+    v
+}
+
 impl Settings {
+    /// Le scelte dello sfondo nella zona `c`; con «Immagine» la zona si allarga verso l'etichetta.
+    fn scelte_sfondo(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, cfg: &Config) {
+        let v = sfondi(cfg);
+        let k = 80 * (v.len() as i32 - 3);
+        self.choice(p, cx, Rect::new(c.x - k, c.y, c.w + k, c.h), &v);
+    }
+
     /// Valore a parole e id della scelta dopo/prima di quella di adesso (`dir` ±1).
     fn base(cfg: &Config, riga: usize, dir: i32) -> (&'static str, u16) {
         let giro = |v: &[(&'static str, u16)], i: usize| v[(i as i32 + dir).rem_euclid(v.len() as i32) as usize];
         match riga {
             0 => giro(&[("Icone", 170), ("Elenco", 171)], !cfg.menu_icone as usize),
             1 => giro(&[("Segue l'ora", 3), ("Chiara", 1), ("Scura", 2)], match cfg.mode { Mode::Auto => 0, Mode::Light => 1, _ => 2 }),
-            2 => giro(&[("Dinamico", 37), ("Tramonto", 38), ("Tinta", 39)], match cfg.wallpaper { Wallpaper::Dynamic => 0, Wallpaper::Single => 1, _ => 2 }),
+            2 => {
+                let v = sfondi(cfg);
+                let i = v.iter().position(|c| c.2).unwrap_or(0);
+                giro(&v.into_iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), i)
+            }
             3 => {
                 let t = if dir > 0 { (cfg.text_pct + 25).min(200) } else { (cfg.text_pct - 25).max(100) };
                 (["100%", "125%", "150%", "175%", "200%"][((t - 100) / 25) as usize], 200 + t as u16)
@@ -700,7 +722,7 @@ impl Settings {
             }
             2 => {
                 let c = self.row(p, cx, r, "Sfondo", "");
-                self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+                self.scelte_sfondo(p, cx, c, &cfg);
             }
             3 => {
                 let c = self.row(p, cx, r, "Testo", &format!("{}%", cfg.text_pct));
@@ -902,7 +924,7 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.barra_full, 90);
                 let g = group!(2);
                 let c = line!(g, 0, "Sfondo", "");
-                self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+                self.scelte_sfondo(p, cx, c, &cfg);
                 let c = line!(g, 1, "Icone sulla scrivania", "");
                 self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
             }

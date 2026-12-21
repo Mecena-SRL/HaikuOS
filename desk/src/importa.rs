@@ -99,8 +99,17 @@ pub fn import_photo(fs: &mut Fs, dir: Id, name: &str, data: &[u8], mtime: u32) -
 /// La foto `id` come file JPEG da mandare (lato lungo al più 1024 px): nome e byte. Anche le foto generate
 /// di esempio si possono mandare (si disegnano a quella misura).
 pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
-    let n = fs.node(id);
-    let Kind::Image { scene, seed, w, h, cap } = n.kind else { return None };
+    let bytes = file_of(fs, id, image::Format::Jpeg)?;
+    let mut name = fs.node(id).name.clone();
+    if !(name.ends_with(".jpg") || name.ends_with(".jpeg")) {
+        name = name.rsplit_once('.').map_or(name.clone(), |(a, _)| a.into()) + ".jpg";
+    }
+    Some((name, bytes))
+}
+
+/// La foto `id` come file nel formato `f` (lato lungo al più 1024 px): per mandarla e per gli archivi.
+pub fn file_of(fs: &Fs, id: Id, f: image::Format) -> Option<alloc::vec::Vec<u8>> {
+    let Kind::Image { scene, seed, w, h, cap } = fs.node(id).kind else { return None };
     let mut b = if cap > 0 {
         fs.captures.get(cap as usize - 1)?.clone()
     } else {
@@ -112,13 +121,7 @@ pub fn jpeg_of(fs: &Fs, id: Id) -> Option<(String, alloc::vec::Vec<u8>)> {
         let k = 1024_000 / b.w.max(b.h);
         b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
     }
-    let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px };
-    let bytes = image::encode(&img, image::Format::Jpeg, 75).ok()?;
-    let mut name = n.name.clone();
-    if !(name.ends_with(".jpg") || name.ends_with(".jpeg")) {
-        name = name.rsplit_once('.').map_or(name.clone(), |(a, _)| a.into()) + ".jpg";
-    }
-    Some((name, bytes))
+    image::encode(&prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px }, f, 75).ok()
 }
 
 /// Cerca i volti nelle foto vere non ancora esaminate (sul dispositivo, `prisma::face`). Torna quante foto ha

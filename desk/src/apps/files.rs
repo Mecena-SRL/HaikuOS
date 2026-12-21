@@ -588,11 +588,27 @@ impl Files {
         if !cx.fs.exists(id) {
             return;
         }
+        // Un archivio si apre estraendolo qui (GNOME File); se ne esce un altro archivio, resta scelto.
+        let zip = crate::archivi::zip(cx.fs, id);
+        let Some(id) = (if zip { self.estrai(cx, id) } else { Some(id) }) else { return };
         if cx.fs.node(id).is_dir() {
             self.go(id);
-        } else {
+        } else if !zip || !crate::archivi::zip(cx.fs, id) {
             cx.reqs.push(Req::Open(id));
         }
+    }
+
+    /// Estrae l'archivio `z` qui e sceglie quel che n'esce (Ctrl+Z lo toglie); se non si legge lo dice.
+    fn estrai(&mut self, cx: &mut Ctx, z: Id) -> Option<Id> {
+        let n = crate::archivi::estrai(cx.fs, z, cx.now_min);
+        match n {
+            Some(n) => {
+                self.record(Op::Made(vec![n]));
+                self.select_only(n);
+            }
+            None => cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Archivio illeggibile".into(), body: cx.fs.node(z).name.clone() }),
+        }
+        n
     }
 
     fn select_only(&mut self, id: Id) {
@@ -2686,6 +2702,17 @@ impl App for Files {
                 }
                 self.record(Op::Made(sel));
             }
+            211 => {
+                if let Some(n) = crate::archivi::comprimi(cx.fs, &sel, self.now) {
+                    self.record(Op::Made(vec![n]));
+                    self.select_only(n);
+                }
+            }
+            212 => {
+                if let Some(s) = first {
+                    self.estrai(cx, s);
+                }
+            }
             // «Invia a…» (destra nella rosa): l'altra vista e i luoghi di casa.
             210 => {
                 let here = self.pane().dir;
@@ -2735,7 +2762,7 @@ impl App for Files {
                 // Verbi del sistema al loro posto (docs/carta-e-luce.md §4): «Apri» in cima; Taglia,
                 // Copia, Rinomina, Invia a e Cestino nella fila di segni (come Windows 11); «Proprietà»
                 // in fondo; al massimo 12 voci.
-                // «Apri con ›», «Copia percorso», «Sigilla una versione» e «Proprietà» sono del
+                // «Apri con ›», «Imposta come sfondo», «Copia percorso» e «Proprietà» sono del
                 // sistema (come sulla scrivania): l'app gli dice di quale file è il menu.
                 cx.reqs.push(Req::MenuDi(id));
                 let mut v = vec![MenuItem::new("Apri", "Invio", 201).sym(Sym::Folder)];
@@ -2756,19 +2783,17 @@ impl App for Files {
                     v.push(MenuItem::new("Invia a…", "", 210).sym(Sym::Share));
                     v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
                 }
-                // Al massimo 12 voci: i file hanno Duplica e Sigilla, le cartelle Luoghi e terminale.
-                if !dir && !in_trash {
-                    v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus));
+                // Al massimo 12 voci: Duplica qui resta a Ctrl+D e nel menu Modifica, il terminale a F4,
+                // «Sigilla ora» nelle Proprietà. Comprimi vale per tutti i file scelti.
+                if !in_trash {
+                    if matches!(cx.fs.node(id).kind, Kind::Image { .. }) {
+                        v.push(MenuItem::new("Imposta come sfondo", "", crate::desk::SFONDO).sym(Sym::Desktop));
+                    }
+                    v.push(if crate::archivi::zip(cx.fs, id) { MenuItem::new("Estrai qui", "", 212) } else { MenuItem::new("Comprimi", "", 211) }.sym(Sym::Archivio));
                 }
                 v.push(MenuItem::new("Copia percorso", "", crate::desk::COPIA_PERCORSO).sym(Sym::Copy));
-                if !dir && !in_trash {
-                    v.push(MenuItem::new("Sigilla una versione", "", crate::desk::SIGILLA).sym(Sym::Lock));
-                }
                 if dir && !self.place_list(cx.fs).iter().any(|p| p.1 == id) {
                     v.push(MenuItem::new("Aggiungi ai Luoghi", "", 155).sym(Sym::Plus));
-                }
-                if dir {
-                    v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
                 }
                 v.push(MenuItem::sep());
                 v.push(MenuItem::new("Proprietà", "Alt Invio", crate::desk::PROPRIETA).sym(Sym::Info));

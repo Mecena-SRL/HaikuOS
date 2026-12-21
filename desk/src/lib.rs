@@ -26,6 +26,7 @@ pub mod text;
 pub mod tastierino;
 pub mod theme;
 pub mod app;
+pub mod archivi;
 pub mod apps;
 pub mod desk;
 pub mod fs;
