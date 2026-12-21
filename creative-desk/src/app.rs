@@ -477,6 +477,15 @@ pub trait App {
     fn has_toolbar(&self) -> bool {
         false
     }
+    /// Il contenuto riempie tutta la finestra (come il lettore di QuickTime): la barra del
+    /// titolo non occupa spazio, compare sopra l'immagine solo quando `chrome_visible`.
+    fn immersive(&self) -> bool {
+        false
+    }
+    /// Solo con `immersive`: la barra del titolo e i semafori sono visibili adesso.
+    fn chrome_visible(&self) -> bool {
+        true
+    }
     /// Colore della barra del titolo, se l'app la vuole diversa dalla finestra
     /// (presentazione nera, In riproduzione tinta).
     fn bar(&self) -> Option<Color> {

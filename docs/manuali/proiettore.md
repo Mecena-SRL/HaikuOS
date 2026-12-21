@@ -7,6 +7,8 @@ si apre qui; la musica resta in Musica.
 
 ## Guardare
 
+La finestra non ha barra del titolo: l'immagine riempie tutto. Muovendo il mouse compaiono, sospesi sull'immagine, i semafori con il nome del file in alto e i comandi in basso; mentre il filmato gioca e il mouse sta fermo spariscono insieme (restano visibili in pausa e durante il taglio).
+
 - **Spazio**: gioca e ferma. **← / →**: salta di 5 secondi. **Maiusc ← / →** oppure **, / .**:
   un fotogramma alla volta (esatto). **↑ / ↓**: volume. **M**: muto. **J / K / L**: indietro
   10 s, ferma, avanti 10 s. **Inizio / Fine**: primo e ultimo fotogramma.

@@ -1245,7 +1245,7 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
-            if y > f.y + self.th.title_h {
+            if y > f.y + self.th.title_h || self.wins[i].app.immersive() {
                 return self.wins[i].app.hover(x, y);
             }
         }
@@ -1315,6 +1315,12 @@ impl Desk {
         let d = l[0].w;
         let edge = l.iter().map(|r| r.x).min().unwrap();
         Some(if self.cfg.buttons_left { Rect::new(l.iter().map(|r| r.r()).max().unwrap() + 8, l[0].y, d, d) } else { Rect::new(edge - d - 12, l[0].y, d, d) })
+    }
+
+    /// La barra del titolo è presente: sempre, tranne nelle finestre a tutto contenuto
+    /// quando l'app l'ha nascosta.
+    fn chrome_on(&self, i: usize) -> bool {
+        !self.wins[i].app.immersive() || self.wins[i].app.chrome_visible()
     }
 
     /// Larghezza occupata dai pulsanti (e dal ☰) sul lato della barra del titolo.
@@ -1524,7 +1530,7 @@ impl Desk {
                 return;
             }
             let th = self.th.title_h;
-            if y < f.y + th {
+            if y < f.y + th && self.chrome_on(i) {
                 let l = self.lights(&f);
                 if l[0].inset(-2).contains(x, y) {
                     self.close(id);
@@ -1817,7 +1823,7 @@ impl Desk {
             }
             let i = self.wins.len() - 1;
             let id = self.wins[i].id;
-            if y < self.wins[i].frame.y + self.th.title_h {
+            if y < self.wins[i].frame.y + self.th.title_h && self.chrome_on(i) {
                 let v = self.window_menu(i);
                 self.open_context(v, x, y, Some(id));
                 return;
@@ -3509,10 +3515,12 @@ impl Desk {
         }
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
         let tbh = th.title_h;
-        let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh);
+        let imm = self.wins[i].app.immersive();
+        let content = if imm { f } else { Rect::new(f.x, f.y + tbh, f.w, f.h - tbh) };
         let lights_w = self.chrome_w(&f);
         let cfg = self.cfg;
         let has_tool = self.wins[i].app.has_toolbar();
+        let chrome = self.chrome_on(i);
         {
             let old = p.clip_to(f);
             let mut cx = ctx!(self);
@@ -3523,12 +3531,24 @@ impl Desk {
             let oc = p.clip_to(content);
             self.wins[i].app.draw(&mut cx, p, content, focus);
             p.restore(oc);
-            if let Some(c) = self.wins[i].app.bar() {
+            if imm {
+                if chrome {
+                    // Barra sospesa sull'immagine: vetro scuro, titolo bianco, nessuna linea.
+                    let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
+                    p.frost(Rect::new(f.x, f.y, f.w, tbh + rad * 2), rad, rgba(0x1C1C1E, 170));
+                    p.restore(ob);
+                    let t = self.wins[i].app.title(cx.fs);
+                    let tw = p.text_w_ex(th.fs, &t, crate::text::Face::Ui, Weight::Bold);
+                    let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + 12, f.r() - lights_w) };
+                    let x = (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0));
+                    p.text_b(x, f.y + (tbh - th.fs * 5 / 4) / 2, th.fs, &t, rgba(0xFFFFFF, if focus { 235 } else { 140 }));
+                }
+            } else if let Some(c) = self.wins[i].app.bar() {
                 let ob = p.clip_to(Rect::new(f.x, f.y, f.w, tbh));
                 p.rrect(f, rad, c);
                 p.restore(ob);
             }
-            match cfg.title {
+            match if imm { TitleAlign::Hidden } else { cfg.title } {
                 TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
                     let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
                     self.wins[i].app.toolbar(&mut cx, p, tr);
@@ -3543,7 +3563,7 @@ impl Desk {
                 }
                 TitleAlign::Hidden => {}
             }
-            if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
+            if !imm && (!(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center) {
                 p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
             }
             if self.wins[i].app.modal() {
@@ -3562,6 +3582,9 @@ impl Desk {
             p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
         }
         // Pulsanti della finestra (q005-q007, q019, q020).
+        if !self.chrome_on(i) {
+            return;
+        }
         let l = self.lights(&f);
         if matches!(self.cfg.buttons, ButtonStyle::Flat | ButtonStyle::Boxed) {
             let syms = [Sym::Close, Sym::Minus, Sym::Fullscreen];

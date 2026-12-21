@@ -433,6 +433,14 @@ impl App for Proiettore {
         Some(v)
     }
 
+    fn immersive(&self) -> bool {
+        true
+    }
+
+    fn chrome_visible(&self) -> bool {
+        self.hud_visible()
+    }
+
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
         if self.mouse != (x, y) {
             self.mouse = (x, y);
