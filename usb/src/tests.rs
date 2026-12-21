@@ -426,6 +426,10 @@ fn vendor_grezzo_audio_riconosciuto_hub_e_uas() {
     let c = desc::parse_config(&config(1, &[&iface(0, 0, 1, 9, 0, 0), &ep(0x81, 3, 1, 12)])).unwrap();
     let no_hub: Vec<AtomId> = ALL.iter().copied().filter(|a| *a != AtomId::Hub).collect();
     assert_eq!(compose(&d, &c, &no_hub).units().next().unwrap().status, Status::NotAvailable(AtomId::Hub));
+    assert_eq!(compose(&d, &c, ALL).units().next().unwrap().status, Status::Ready);
+    // Hub SuperSpeed: descritto, non attivato.
+    let ss = desc::Device { usb: 0x0300, ..d };
+    assert!(matches!(compose(&ss, &c, ALL).units().next().unwrap().status, Status::Unsupported(_)));
     // ACM con protocollo vendor 0xFF (RNDIS): non è una seriale.
     let c = desc::parse_config(&config(1, &[&iface(0, 0, 0, 2, 2, 0xFF)])).unwrap();
     assert!(matches!(compose(&d, &c, ALL).units().next().unwrap().status, Status::Unsupported(_)));

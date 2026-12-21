@@ -236,7 +236,7 @@ fn all_alt_eps(c: &mut Cand, cfg: &Config, first: u8, count: u8) {
 }
 
 /// Il piano del dispositivo. `available` = atomi che la piattaforma sa eseguire.
-pub fn compose(_dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
+pub fn compose(dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
     let mut plan = Plan { units: [None; MAX_UNITS], n: 0, skipped: 0 };
     let mut used = [false; 256];
     for i in cfg.primary() {
@@ -305,6 +305,11 @@ pub fn compose(_dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
                     used[d as usize] = true;
                 }
                 push(&mut plan, unit(i, 1, Function::Other(0x02), &Cand::new(), Status::Unsupported("CDC: sottoclasse senza atomo")));
+                continue;
+            }
+            // Un hub SuperSpeed parla un altro dialetto (descrittore 0x2A, stato di porta diverso).
+            0x09 if dev.usb >= 0x0300 => {
+                push(&mut plan, unit(i, 1, Function::Hub, &Cand::new(), Status::Unsupported("hub SuperSpeed: atomo assente")));
                 continue;
             }
             0x09 => {

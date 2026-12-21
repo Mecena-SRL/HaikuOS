@@ -21,26 +21,11 @@ EOF
 # Area di prova marcata: la prova dei dischi scriverebbe lì, ma il disco USB è in sola lettura.
 python3 scripts/blk-area.py build/usb-disk.img 1024 512 >/dev/null
 
-timeout 120 qemu-system-x86_64 -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot \
-  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
-  -device qemu-xhci,id=xhci,p2=8,p3=8 \
-  -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
-  -drive file=build/usb-disk.img,format=raw,if=none,id=udisk -device usb-storage,bus=xhci.0,drive=udisk \
-  -chardev null,id=ftdi -device usb-serial,bus=xhci.0,chardev=ftdi,always-plugged=on \
-  -audiodev none,id=snd -device usb-audio,bus=xhci.0,audiodev=snd \
-  -serial file:build/usb.log -serial file:build/usb-com2.log -serial file:build/usb-com3.log \
-  -qmp unix:build/qmp-usb.sock,server,nowait &
-QEMU_PID=$!
-
-for _ in $(seq 1 180); do
-  grep -qF -e "[ok] framebuffer VBE con desktop" -e "Sistema fermo" -e "[PANIC]" build/usb.log 2>/dev/null && break
-  sleep 0.5
-done
-sleep 2
 # Un tasto e un movimento del mouse, arrivano ai dispositivi USB (gli ultimi gestori attivi).
-python3 - <<'EOF'
-import json, socket, time
-s = socket.socket(socket.AF_UNIX); s.connect("build/qmp-usb.sock")
+send_input() { # $1 = socket QMP
+python3 - "$1" <<'EOF'
+import json, socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
 f = s.makefile("rw")
 f.readline()
 def cmd(c):
@@ -63,6 +48,28 @@ cmd({"execute": "input-send-event", "arguments": {"events": [
     {"type": "btn", "data": {"down": True, "button": "left"}}]}})
 time.sleep(0.5)
 EOF
+}
+wait_boot() { # $1 = log: fino alla scrivania o al panico
+  for _ in $(seq 1 180); do
+    grep -qF -e "[ok] framebuffer VBE con desktop" -e "Sistema fermo" -e "[PANIC]" "$1" 2>/dev/null && return
+    sleep 0.5
+  done
+}
+
+timeout 120 qemu-system-x86_64 -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot \
+  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
+  -device qemu-xhci,id=xhci,p2=8,p3=8 \
+  -device usb-kbd,bus=xhci.0,id=ukbd -device usb-mouse,bus=xhci.0,id=umouse \
+  -drive file=build/usb-disk.img,format=raw,if=none,id=udisk -device usb-storage,bus=xhci.0,drive=udisk \
+  -chardev null,id=ftdi -device usb-serial,bus=xhci.0,chardev=ftdi,always-plugged=on \
+  -audiodev none,id=snd -device usb-audio,bus=xhci.0,audiodev=snd \
+  -serial file:build/usb.log -serial file:build/usb-com2.log -serial file:build/usb-com3.log \
+  -qmp unix:build/qmp-usb.sock,server,nowait &
+QEMU_PID=$!
+
+wait_boot build/usb.log
+sleep 2
+send_input build/qmp-usb.sock
 kill "$QEMU_PID" 2>/dev/null
 wait "$QEMU_PID" 2>/dev/null
 
@@ -102,22 +109,45 @@ check $L "[ok] USB HID: 2 tra tastiere e mouse"
 check $L "[usb-hid] tastiera: rapporto 00 00 04"
 check $L "[usb-hid] mouse: rapporto"
 if grep -aqF "[PANIC]" $L; then echo "FALLITO panico"; fail=1; fi
-# Disco e rete USB sullo stesso controller: il disco lo lascia alla rete (un solo padrone).
+# Due avvii insieme, sulla stessa immagine senza modificarla (-snapshot).
+# 1) Disco e rete USB sullo stesso controller: il disco lo lascia alla rete (un solo padrone).
+# 2) Hub in fila: tastiera e disco sul primo, mouse sul secondo.
 N=build/usb-disk-net.log
-rm -f $N
-timeout 120 qemu-system-x86_64 -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot -nic none \
-  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -device qemu-xhci,id=xhci \
-  -drive file=build/usb-disk.img,format=raw,if=none,id=udisk -device usb-storage,bus=xhci.0,drive=udisk \
+H=build/usb-hub.log
+rm -f $N $H build/qmp-hub.sock
+vm() { # opzioni di QEMU
+  timeout 120 qemu-system-x86_64 -snapshot -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot -nic none \
+    -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
+    -drive file=build/usb-disk.img,format=raw,if=none,id=udisk "$@"
+}
+vm -device qemu-xhci,id=xhci -device usb-storage,bus=xhci.0,drive=udisk \
   -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0 -serial file:$N &
-QEMU_PID=$!
-for _ in $(seq 1 180); do
-  grep -qF -e "[ok] framebuffer VBE con desktop" -e "[PANIC]" $N 2>/dev/null && break
-  sleep 0.5
-done
-kill "$QEMU_PID" 2>/dev/null
-wait "$QEMU_PID" 2>/dev/null
+NET_PID=$!
+vm -device qemu-xhci,id=xhci,p2=4,p3=4 -device usb-hub,bus=xhci.0,port=1 \
+  -device usb-kbd,bus=xhci.0,port=1.1 -device usb-storage,bus=xhci.0,port=1.2,drive=udisk \
+  -device usb-hub,bus=xhci.0,port=1.3 -device usb-mouse,bus=xhci.0,port=1.3.4 \
+  -serial file:$H -qmp unix:build/qmp-hub.sock,server,nowait &
+HUB_PID=$!
+wait_boot $H
+sleep 2
+send_input build/qmp-hub.sock
+wait_boot $N
+kill "$NET_PID" "$HUB_PID" 2>/dev/null
+wait "$NET_PID" "$HUB_PID" 2>/dev/null
 check $N "[usb] disco USB spento: il controller serve ad altri dispositivi"
 check $N "(usb-net)"
+echo "--- hub ---"
+grep -aE "^\[(usb|usb-hid)\]|usb0|USB HID|PANIC|cap porte" $H
+check $H "[usb] piano if 0 hub: pronto - controllo interrupt-in hub"
+check $H "[usb-reg] cap porte 8"
+check $H ".1: 0627:0001 \"QEMU USB Keyboard\""
+check $H ".3.4: 0627:0001 \"QEMU USB Mouse\""
+check $H "[usb] disco USB: settore 0 letto, firma 0x55AA presente, etichetta HAIKUUSB"
+check $H "[usb] prova: 256 settori letti in 2 comandi, contenuto ok"
+check $H "[ok] USB HID: 2 tra tastiere e mouse"
+check $H "[usb-hid] tastiera: rapporto 00 00 04"
+check $H "[usb-hid] mouse: rapporto 00 0a fb"
+if grep -aqF "[PANIC]" $N $H; then echo "FALLITO panico"; fail=1; fi
 # Immagine normale per gli altri test.
 bash scripts/build.sh >/dev/null 2>&1
 exit $fail

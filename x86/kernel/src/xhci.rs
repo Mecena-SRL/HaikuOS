@@ -132,6 +132,19 @@ impl Dev {
     }
 }
 
+/// Dove sta un dispositivo: le prime tre parole del contesto di slot, senza le voci.
+#[derive(Clone, Copy)]
+pub struct Place {
+    /// Porta del controller da cui passa.
+    pub root: u8,
+    /// Porte degli hub attraversati, 4 bit per livello (0 = sulla porta del controller).
+    pub route: u32,
+    /// 1 full, 2 low, 3 high, 4 e oltre SuperSpeed.
+    pub speed: u8,
+    /// Hub high speed (slot, porta) che traduce per un dispositivo full o low speed.
+    pub tt: Option<(u8, u8)>,
+}
+
 /// Basi dei controller già presi (0 = libero).
 static CLAIMED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
@@ -249,7 +262,7 @@ impl Hc {
         if !wait_until(500_000, || u.opr(0) & 1 << 1 == 0 && u.opr(4) & 1 << 11 == 0) {
             return None;
         }
-        u.opw(0x38, (hcs1 & 0xFF).min(8));
+        u.opw(0x38, (hcs1 & 0xFF).min(64)); // slot: con gli hub 8 non bastano
         // Pagine di appoggio chieste dal controller (scratchpad).
         let n_scratch = ((hcs2 >> 27) & 0x1F | ((hcs2 >> 21) & 0x1F) << 5) as usize;
         if n_scratch > 0 {
@@ -408,7 +421,13 @@ impl Hc {
         if sc & 2 == 0 {
             return None;
         }
-        let speed = (sc >> 10) & 0xF;
+        self.address_at(Place { root: p as u8, route: 0, speed: (sc >> 10 & 0xF) as u8, tt: None })
+    }
+
+    /// Slot e indirizzo del dispositivo in `at`, appena uscito dal reset di porta (del controller o
+    /// di un hub), e pacchetto massimo di EP0.
+    pub fn address_at(&mut self, at: Place) -> Option<Dev> {
+        let speed = at.speed as u32;
         let e = self.command(0, TRB_ENABLE_SLOT << 10)?;
         let mem = Dma::new(2)?;
         let mut d = Dev { slot: e.slot(), ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
@@ -418,9 +437,10 @@ impl Hc {
             4.. => 512,
             _ => 64,
         };
+        let tt = at.tt.map_or(0, |(slot, port)| slot as u32 | (port as u32) << 8);
         self.clear_in_ctx();
         self.in_ctx(0, [0, 0b11, 0, 0, 0, 0, 0, 0]);
-        self.in_ctx(1, [speed << 20 | 1 << 27, (p as u32) << 16, 0, 0, 0, 0, 0, 0]);
+        self.in_ctx(1, [at.route | speed << 20 | 1 << 27, (at.root as u32) << 16, tt, 0, 0, 0, 0, 0]);
         let deq = d.at(EP0_RING) as u64 | 1;
         self.in_ctx(2, [0, 3 << 1 | 4 << 3 | mps0 << 16, deq as u32, (deq >> 32) as u32, 8, 0, 0, 0]);
         if self.command(self.at(IN_CTX) as u64, TRB_ADDRESS << 10 | (d.slot as u32) << 24).is_none() {
@@ -447,6 +467,29 @@ impl Hc {
             }
         }
         Some(d)
+    }
+
+    /// Le prime tre parole del contesto di slot scritto dal controller.
+    fn slot_ctx(&self, d: &Dev) -> [u32; 3] {
+        // SAFETY: contesto d'uscita del dispositivo, memoria DMA in vita con `d`.
+        [0, 4, 8].map(|o| unsafe { read_volatile((d.at(0) + o) as *const u32) })
+    }
+
+    /// Dove sta `d`.
+    pub fn place(&self, d: &Dev) -> Place {
+        let [a, b, c] = self.slot_ctx(d);
+        let tt = (c & 0xFF != 0).then_some((c as u8, (c >> 8) as u8));
+        Place { root: (b >> 16) as u8, route: a & 0xF_FFFF, speed: (a >> 20 & 0xF) as u8, tt }
+    }
+
+    /// Dichiara al controller che `d` è un hub: numero di porte e `ttt`, il tempo di ripensamento
+    /// del suo traduttore (solo hub high speed). Senza, non instrada verso i dispositivi a valle.
+    pub fn set_hub(&mut self, d: &Dev, ports: u8, ttt: u8) -> bool {
+        let [a, b, c] = self.slot_ctx(d);
+        self.clear_in_ctx();
+        self.in_ctx(0, [0, 1, 0, 0, 0, 0, 0, 0]);
+        self.in_ctx(1, [a | 1 << 26, b & 0x00FF_FFFF | (ports as u32) << 24, c & !(3 << 16) | (ttt as u32 & 3) << 16, 0, 0, 0, 0, 0]);
+        self.command(self.at(IN_CTX) as u64, TRB_CONFIGURE << 10 | (d.slot as u32) << 24).is_some()
     }
 
     /// Endpoint `dci` fermo dopo uno stallo: Reset Endpoint, poi riparte da dove `ring` accoda.
@@ -484,10 +527,9 @@ impl Hc {
         let dr = drop.iter().fold(0u32, |m, &e| m | 1 << dci(e));
         self.in_ctx(0, [dr, a, 0, 0, 0, 0, 0, 0]);
         // Slot: copia dal contesto di uscita, con le voci che servono.
-        let slot0 = unsafe { read_volatile(d.at(0) as *const u32) };
-        let slot1 = unsafe { read_volatile((d.at(0) + 4) as *const u32) };
+        let [slot0, slot1, slot2] = self.slot_ctx(d);
         let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(slot0 >> 27);
-        self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, 0, 0, 0, 0, 0, 0]);
+        self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, slot2, 0, 0, 0, 0, 0]);
         for &(addr, kind, w, interval, ring) in add {
             let (mps, burst) = (w & 0x7FF, w >> 11 & 3);
             let iso = kind & 3 == 1;

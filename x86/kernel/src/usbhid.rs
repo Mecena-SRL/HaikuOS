@@ -1,10 +1,12 @@
 //! Tastiere e mouse USB (classe HID, protocollo boot) sui controller xHCI (`xhci.rs`): servono
 //! sui PC e sui Mac senza PS/2. I rapporti diventano byte PS/2 (set 1 e pacchetti mouse), così
-//! la decodifica resta una sola (`input::byte`). Polling dal core 0. Niente hub: solo dispositivi
-//! sulle porte del controller. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
+//! la decodifica resta una sola (`input::byte`). Polling dal core 0. Dispositivi
+//! sulle porte del controller o dietro hub USB 2, cercati solo all'avvio. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
 //! Sugli stessi controller tiene le webcam (`uvc.rs`): un controller ha un solo padrone.
 use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
@@ -24,6 +26,8 @@ struct Host {
     cams: Vec<crate::uvc::Cam>,
     /// Dischi USB accesi (`usbatom::Msc`), nel registro dei dischi come `usbN`.
     disks: Vec<crate::usbatom::Msc>,
+    /// Hub accesi: la loro memoria e il loro slot servono ai dispositivi a valle.
+    _hubs: Vec<Dev>,
 }
 
 struct State {
@@ -144,13 +148,15 @@ enum Found {
     Hid(Dev, Vec<Ep>),
     Cam(crate::uvc::Cam),
     Disk(crate::usbatom::Msc),
+    /// Hub acceso e numero di porte: i dispositivi a valle si cercano dopo.
+    Hub(Dev, u8),
     /// Dispositivo presente ma non preso da qui (rete, Bluetooth, vendor...): già spento.
     Other,
 }
 
-/// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse) o una webcam.
-fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
-    let mut d = hc.address(p)?;
+/// Configura un dispositivo con indirizzo: tastiera e/o mouse boot, webcam, disco, hub.
+/// `at` è il suo posto per il log.
+fn attach(hc: &mut Hc, mut d: Dev, at: &str) -> Option<Found> {
     let Some(n) = hc.config_desc(&mut d, 0) else {
         hc.disable(d);
         return None;
@@ -158,7 +164,7 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
     let c = hc.ctrl_buf(n).to_vec();
     // Scoperta in sola lettura e piano di atomi (`usbatom.rs`, docs/atomic-protocols.md): tastiera e
     // mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva `usbatom`.
-    let plan = crate::usbatom::plan(hc, &mut d, p);
+    let plan = crate::usbatom::plan(hc, &mut d, at);
     let ifs = match &plan {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
         _ => Vec::new(),
@@ -166,6 +172,8 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
     if let Some((f, pl)) = &plan {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
+        } else if crate::usbatom::has_hub(pl) {
+            return crate::usbatom::open_hub(hc, d, f, pl).map(|(d, n)| Found::Hub(d, n));
         } else if !crate::usbatom::has_video(pl) {
             return Some(crate::usbatom::activate(hc, d, f, pl).map_or(Found::Other, Found::Disk));
         }
@@ -203,23 +211,64 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
     Some(Found::Hid(d, eps))
 }
 
+/// I dispositivi presi su un controller.
+#[derive(Default)]
+struct Got {
+    devs: Vec<(Dev, Vec<Ep>)>,
+    cams: Vec<crate::uvc::Cam>,
+    disks: Vec<crate::usbatom::Msc>,
+    hubs: Vec<Dev>,
+    /// Hub da esplorare: dispositivo, porte, posto.
+    todo: VecDeque<(Dev, u8, String)>,
+    /// Sulle porte del controller c'è un dispositivo per altri (rete, Bluetooth). Dietro un hub
+    /// non conta: i loro driver guardano solo le porte del controller.
+    other: bool,
+}
+
+impl Got {
+    fn put(&mut self, f: Option<Found>, at: String, root: bool) {
+        match f {
+            Some(Found::Hid(d, eps)) => self.devs.push((d, eps)),
+            Some(Found::Cam(c)) => self.cams.push(c),
+            Some(Found::Disk(m)) => self.disks.push(m),
+            Some(Found::Hub(d, n)) => self.todo.push_back((d, n, at)),
+            Some(Found::Other) => self.other |= root,
+            None => {}
+        }
+    }
+}
+
+/// Tutti i dispositivi di un controller: le sue porte, poi gli hub, un livello alla volta.
+fn explore(hc: &mut Hc) -> Got {
+    let mut g = Got::default();
+    for p in 1..=hc.ports {
+        if let Some(d) = hc.address(p) {
+            let at = format!("{}", p);
+            let f = attach(hc, d, &at);
+            g.put(f, at, true);
+        }
+    }
+    while let Some((mut h, ports, hub_at)) = g.todo.pop_front() {
+        for p in 1..=ports {
+            let at = format!("{}.{}", hub_at, p);
+            if let Some(d) = crate::usbatom::hub_child(hc, &mut h, p, &at) {
+                let f = attach(hc, d, &at);
+                g.put(f, at, false);
+            }
+        }
+        g.hubs.push(h);
+    }
+    g
+}
+
 /// Cerca tastiere e mouse USB su tutti i controller liberi. Numero di interfacce trovate.
 pub fn init() -> usize {
     let mut hosts = Vec::new();
     let mut n = 0;
     Hc::each(|base| {
         let Some(mut hc) = Hc::init(base) else { return false };
-        let (mut devs, mut cams, mut disks) = (Vec::new(), Vec::new(), Vec::new());
-        let mut other = false;
-        for p in 1..=hc.ports {
-            match attach(&mut hc, p) {
-                Some(Found::Hid(d, eps)) => devs.push((d, eps)),
-                Some(Found::Cam(c)) => cams.push(c),
-                Some(Found::Disk(m)) => disks.push(m),
-                Some(Found::Other) => other = true,
-                None => {}
-            }
-        }
+        let g = explore(&mut hc);
+        let Got { devs, cams, disks, hubs, other, .. } = g;
         n += devs.iter().map(|d| d.1.len()).sum::<usize>();
         // Un controller ha un solo padrone: per un disco non lo si toglie a rete e Bluetooth USB,
         // che partono dopo. Con tastiere, mouse o webcam resta qui comunque.
@@ -229,7 +278,9 @@ pub fn init() -> usize {
             return false;
         }
         if !devs.is_empty() || !cams.is_empty() || !disks.is_empty() {
-            hosts.push(Host { hc, devs, cams, disks });
+            hosts.push(Host { hc, devs, cams, disks, _hubs: hubs });
+        } else {
+            drop(hc); // fermo prima di liberare la memoria degli hub
         }
         false
     });

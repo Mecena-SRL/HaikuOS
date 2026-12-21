@@ -4,7 +4,7 @@
 //! tastiera e mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva
 //! `activate`. Il disco USB resta acceso (`Msc`, tenuto dall'host in `usbhid.rs`) e entra nel
 //! registro dei dischi come `usb0` (`UsbBlock`), **in sola lettura** e mai al file system di
-//! sistema. Niente hub: solo dispositivi sulle porte del controller.
+//! sistema. Gli hub USB 2 li apre `open_hub`; `usbhid.rs` cerca poi i dispositivi a valle.
 use alloc::boxed::Box;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,7 @@ use haiku_usb::compose::{self, Plan, Unit};
 use haiku_usb::discover::{self, Found};
 use haiku_usb::pipe::{Pipes, XferError};
 use haiku_usb::setup::Setup;
-use haiku_usb::{msc, registry};
+use haiku_usb::{hub, msc, registry};
 
 use haiku_blk::{Block, Error as BlkError, Info, Kind, Text, Tuning};
 
@@ -22,7 +22,7 @@ use crate::blkdev::Dma;
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Atomi che questo kernel sa eseguire. Mancano (e quindi restano spenti, fail closed):
-/// hid-report (report protocol), cdc-acm e hub (codice nel crate, mai provato qui), audio,
+/// hid-report (report protocol) e cdc-acm (codice nel crate, mai provato qui), audio,
 /// trasporti in uscita interrupt/isocrono.
 pub const AVAILABLE: &[AtomId] = &[
     AtomId::Control,
@@ -36,6 +36,7 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::HidBootMouse,
     AtomId::MscBot,
     AtomId::Scsi,
+    AtomId::Hub,
     AtomId::Video,
     AtomId::Raw,
 ];
@@ -138,8 +139,9 @@ impl Pipes for Port<'_> {
     }
 }
 
-/// Scoperta (sola lettura) e piano di un dispositivo appena indirizzato sulla porta `port`.
-pub fn plan(hc: &mut Hc, d: &mut Dev, port: usize) -> Option<(Box<Found>, Plan)> {
+/// Scoperta (sola lettura) e piano di un dispositivo appena indirizzato. `port` è il suo posto per
+/// il log: la porta del controller, poi quelle degli hub (es. "5.2").
+pub fn plan(hc: &mut Hc, d: &mut Dev, port: &str) -> Option<(Box<Found>, Plan)> {
     let buf = (d.at(DEV_BUF) as u64, BULK_BUF);
     let mut p = Port { hc, d, eps: None, buf };
     let f = match discover::discover(&mut p) {
@@ -179,6 +181,66 @@ pub fn has_boot_hid(plan: &Plan) -> bool {
 /// Il piano ha una funzione video (la configura `uvc.rs`, con il suo parser).
 pub fn has_video(plan: &Plan) -> bool {
     plan.units().any(|u| u.class_atom() == Some(AtomId::Video))
+}
+
+/// Il piano ha un hub completo.
+pub fn has_hub(plan: &Plan) -> bool {
+    plan.ready().any(|u| u.class_atom() == Some(AtomId::Hub))
+}
+
+fn wait_ms(ms: u32) {
+    crate::blkdev::wait_until(ms as u64 * 1000, || false);
+}
+
+/// Configura l'hub, accende le porte e lo dichiara al controller. Porte da guardare. L'endpoint
+/// delle notifiche non si apre: i dispositivi si cercano solo all'avvio, come sulle porte del
+/// controller.
+pub fn open_hub(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<(Dev, u8)> {
+    let mut run = || {
+        if !hc.configure(&mut d, f.config().ok()?.value, &[]) {
+            return None;
+        }
+        let high = hc.place(&d).speed == hub::HIGH;
+        let desc = hub::open(&mut Port { hc: &mut *hc, d: &mut d, eps: None, buf: (0, 0) }, &mut wait_ms).ok()?;
+        let ttt = if high { (desc.characteristics >> 5 & 3) as u8 } else { 0 };
+        hc.set_hub(&d, desc.ports, ttt).then_some(desc)
+    };
+    let Some(h) = run() else {
+        let _ = writeln!(Out, "[usb] hub: apertura fallita, resta spento");
+        record(f, plan, &[]);
+        hc.disable(d);
+        return None;
+    };
+    let mut text = [0u8; 96];
+    let mut w = Cur { b: &mut text, n: 0 };
+    let _ = write!(w, "porte {}", h.ports);
+    let n = w.n;
+    record(f, plan, &[core::str::from_utf8(&text[..n]).unwrap_or("")]);
+    Some((d, h.ports.min(hub::MAX_PORTS)))
+}
+
+/// Dispositivo sulla porta `port` dell'hub `h`: reset, posizione, indirizzo. `None` = porta vuota,
+/// o dispositivo che non risponde (con una riga nel log). `label` è il suo posto.
+pub fn hub_child(hc: &mut Hc, h: &mut Dev, port: u8, label: &str) -> Option<Dev> {
+    let r = hub::reset_port(&mut Port { hc: &mut *hc, d: &mut *h, eps: None, buf: (0, 0) }, port, &mut wait_ms);
+    let speed = match r {
+        Ok(s) => s?,
+        Err(e) => {
+            let _ = writeln!(Out, "[usb] porta {}: reset fallito ({:?})", label, e);
+            return None;
+        }
+    };
+    let up = hc.place(h);
+    let Some(route) = hub::child_route(up.route, hub::tier(up.route), port) else {
+        let _ = writeln!(Out, "[usb] porta {}: troppi hub in fila, dispositivo spento", label);
+        return None;
+    };
+    let tt = hub::child_tt(h.slot, up.speed, up.tt, port, speed);
+    let d = hc.address_at(crate::xhci::Place { root: up.root, route, speed, tt });
+    if d.is_none() {
+        let _ = writeln!(Out, "[usb] porta {}: il dispositivo non prende l'indirizzo", label);
+    }
+    d
 }
 
 static HEADER: AtomicBool = AtomicBool::new(false);
@@ -319,7 +381,7 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
         return None;
     }
     // 16 pagine dal buddy: 64 KB allineati a 64 KB, un TRB non attraversa il confine.
-    let Some(mut buf) = Dma::new(4) else {
+    let Some(buf) = Dma::new(4) else {
         let _ = writeln!(Out, "[usb] mass storage: memoria DMA insufficiente");
         return None;
     };

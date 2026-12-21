@@ -62,7 +62,7 @@ Gli atomi di classe parlano solo con il trait `Pipes` (`usb/src/pipe.rs`): contr
 - HID: tastiere e mouse (boot, e report con il report descriptor, crate `hid`).
 - Mass storage: SCSI su Bulk-Only.
 - CDC-ACM: adattatori seriali "standard", molte schede di sviluppo.
-- Hub USB 2 (descrittore, stato delle porte).
+- Hub USB 2, anche in fila (descrittore, accensione e reset delle porte). Gli hub SuperSpeed si riconoscono ma restano spenti.
 - Audio e video: si riconoscono e si descrivono. Il video lo attiva `uvc.rs`; l'audio non si attiva.
 
 **Non si riconosce da solo:**
@@ -126,18 +126,20 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 - `xhci.rs` e `usbhid.rs` esistevano già (controller, indirizzo, tastiera e mouse boot, webcam). Non sono stati riscritti.
 - `usbatom.rs` (nuovo): i tubi xHCI di un dispositivo (`Port`, implementa `Pipes`), scoperta e piano per ogni dispositivo, attivazione di mass storage e grezzo, registro.
 - Il disco USB resta acceso ed entra nel registro dei dischi come `usb0` (`UsbBlock`, interfaccia `haiku_blk::Block`), con letture da 64 KB per comando. La scrittura torna `Error::ReadOnly`. Non va mai a Kintsugi, che formatta i dischi vuoti, e non entra nell'impronta del profilo macchina.
+- Hub: `usbatom::open_hub` accende le porte e dichiara l'hub al controller. `usbhid::explore` cerca i dispositivi porta per porta, un livello alla volta (al massimo 5). Il log dà il posto: `porta 5.3.4` è la porta 5 del controller, poi la 3 del primo hub, poi la 4 del secondo.
+- Route string e traduttore di transazioni (TT, per i dispositivi full e low speed sotto un hub high speed) li calcola il crate (`usb/src/hub.rs`).
 - `usbhid::attach` chiama il piano. Tastiera e mouse boot partono **solo** se il piano li dà completi. Mass storage e grezzo li attiva `usbatom`. Video resta a `uvc.rs`.
 - `xhci.rs`: aggiunti solo `Ring::enqueue` e `Hc::reset_endpoint` (ripresa dopo uno stallo bulk).
 - `uart.rs` (nuovo): scoperta di COM1-4. COM1 è la console: la prova avviene con il lucchetto della console. Con la feature `usb-test` scrive una riga di prova su COM2-4. Senza la feature non scrive mai su porte sconosciute.
 - `main.rs`: due righe `mod`. `drivers.rs`: una riga (`uart::boot()`). `console.rs`: `exclusive`.
 
-Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, grezzo.
+Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, hub, video, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, hub, audio, interrupt-out, isocrono-out. Il codice di hid-report, cdc-acm e hub è nel crate, provato solo sull'host.
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, audio, interrupt-out, isocrono-out. Il codice di hid-report e cdc-acm è nel crate, provato solo sull'host.
 
 ## 9. Prova
 
-- Crate: `cargo test` in `usb/` (18 test, con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention" e stallo, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
+- Crate: `cargo test` in `usb/` (20 test, con un hub e un dispositivo finti: descrittori, disco Bulk-Only con "unit attention" e stallo, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
 - Architetture: `tools/check-archs.sh usb serial hid xhci` compila per x86-64, i686, aarch64 e thumbv7em. Tutti OK.
 - QEMU: `x86/scripts/test-usb.sh`. Dispositivi: qemu-xhci, usb-kbd, usb-mouse, usb-storage (immagine da 1 MB), usb-serial (FTDI), usb-audio; seriali: COM1-3 collegate, COM4 no.
 
@@ -162,7 +164,10 @@ Righe attese, tutte viste in QEMU 8.2.2:
 
 Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed): anche il percorso BOS è stato eseguito.
 
-Lo stesso script avvia una seconda volta con disco e rete USB sullo stesso controller: il disco si spegne e la rete ottiene l'indirizzo DHCP.
+Lo stesso script fa altri due avvii:
+
+- disco e rete USB sullo stesso controller: il disco si spegne e la rete ottiene l'indirizzo DHCP;
+- due hub in fila, con tastiera e disco sul primo e mouse sul secondo: i rapporti arrivano, il disco si legge per 128 KB.
 
 `test-virtio-net.sh` resta verde: la rete USB (RNDIS) risulta "CDC senza atomo", si spegne e il controller resta a `usbnet`.
 
@@ -174,15 +179,18 @@ Lo stesso script avvia una seconda volta con disco e rete USB sullo stesso contr
 - Disco USB e rete (o altro dispositivo non preso da `usbhid`) sullo stesso controller, senza tastiera né webcam: il disco si spegne e il controller va all'altro. Con tastiera USB, invece, la rete su quel controller resta esclusa: limite che c'era già.
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
 - `Hc::wait` ora mette da parte i trasferimenti degli altri dispositivi (al massimo 256) e `event` li consegna dopo. Prima li scartava, e un tasto premuto in quel momento poteva fermare la tastiera. Il caso (tasto premuto durante una lettura) non è stato provato: **da verificare**.
-- Niente hub: solo dispositivi sulle porte del controller.
-- CDC-ACM e hub: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
+- Hub provati solo in QEMU, che ha un hub **full speed**. Gli hub veri sono quasi tutti high speed: lì una tastiera passa dal TT, e quel percorso è provato solo nel calcolo. **Da verificare.** Manca anche la pulizia del buffer del TT dopo un errore (`CLEAR_TT_BUFFER`).
+- Hub SuperSpeed: spenti. Un hub USB 3 ha anche una metà USB 2, che serve tastiere e mouse; una chiavetta USB 3 lì dietro non si vede.
+- Nessun collegamento a caldo: hub e porte si guardano solo all'avvio.
+- Rete, Bluetooth e Wi-Fi USB dietro un hub non si trovano: i loro driver guardano solo le porte del controller.
+- CDC-ACM: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ne ha uno).
 - Registro: solo sulla seriale; su disco non ancora.
 - FIFO del 16750: riconosciuta solo nel simulatore (QEMU emula un 16550A).
 
 ## 11. Prossimi passi
 
 1. Un uso vero di `usb0`: lettura dei file (FAT32, exFAT), poi scrittura dietro un'attivazione esplicita.
-2. Atomo hub nel kernel (route string, reset di porta a valle).
+2. Hub: collegamento a caldo (endpoint delle notifiche) e hub SuperSpeed.
 3. `hid-report` nel kernel: tastiere e mouse senza protocollo boot.
 4. Registro su disco, accanto al profilo macchina.
 5. Prove su un PC vero (xHCI Intel o AMD), con chiavetta, tastiera e una UART su scheda madre.
