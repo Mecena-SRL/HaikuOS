@@ -2896,3 +2896,23 @@ fn isola_dello_stato_con_la_freccia() {
     render(&mut d);
     assert_eq!(d.isola_stato().0.w, base.w, "Esc la richiude");
 }
+
+#[test]
+fn le_isole_stanno_sulla_stessa_riga() {
+    // Ivan 21/12/2026: «le isole non sono perfettamente allineate in alto» (Cerca alzava l'isola dello stato).
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Documents, None);
+    let riga = |d: &mut Desk, quando: &str| {
+        render(d);
+        let v = d.isole();
+        assert!(v.iter().all(|r| r.y == v[0].y && r.h == v[0].h && r.w > 0), "{quando}: {v:?}");
+    };
+    riga(&mut d, "a riposo");
+    (d.focus_mode, d.cfg.contrasto, d.lente) = (true, true, 8);
+    d.rec = Some(haiku_desk::desk::Recording { area: Rect::new(0, 0, 10, 10), frames: Vec::new(), last: 0, t0: 0 });
+    riga(&mut d, "segni accesi, freccia e capsula ambra");
+    let f = d.freccia_isola();
+    d.click(f.cx(), f.cy());
+    d.settle();
+    riga(&mut d, "isola dell'app aperta");
+}

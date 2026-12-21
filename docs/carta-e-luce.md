@@ -459,6 +459,8 @@ puntano verso dentro (escono da tutto schermo). I segni sono disegnati solo con 
 (anteprima `cerchi`).
 
 **Isola dello stato, Regolazioni e freccia dell'isola** (Ivan 21/12/2026). Isola dello stato: i segni in più
+
+**Isole sulla stessa riga** (Ivan 21/12/2026: «non perfettamente allineate in alto»). Cerca era alta quanto la barra e faceva sporgere l'isola dello stato di 2 punti sopra e sotto: ora ogni parte delle isole sta sulla riga 2–28 (`isole_da`, prova `le_isole_stanno_sulla_stessa_riga`). Passaggio e aperto sono una sola pillola (`Desk::pillola`): alta 20, 3 punti dentro l'isola, velo o inchiostro, per sezioni, frecce, Cerca, ora, segni e Spegni; la capsula ambra è la prima pillola dell'isola dello stato. Le Regolazioni scendono 6 punti sotto l'isola come i menu, col bordo destro sul suo.
 (Silenzio, Contrasto, Lente, Lettore) compaiono solo se accesi; oltre due stanno dietro una freccia ‹ e l'isola
 si allunga verso sinistra al clic (Esc o clic fuori la richiude). Con il pannello aperto l'isola diventa una
 pillola d'inchiostro. La capsula ambra mostra il segno di chi guarda o registra (fotocamera, registrazione), non
