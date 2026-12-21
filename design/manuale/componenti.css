@@ -343,8 +343,11 @@
 .player .comandi svg.s { width: 18px; height: 18px; } .player .comandi > .si svg.s { width: 20px; height: 20px; }
 .player .tempo { display: flex; align-items: center; gap: 8px; font-size: var(--fs-nota); color: var(--inchiostro-3); font-variant-numeric: tabular-nums; }
 .player .tempo .capo { flex: none; display: grid; place-items: center; color: var(--inchiostro-3); } .player .tempo .capo.acceso { color: var(--accento); }
-.player.barra { flex-direction: row; align-items: center; gap: 16px; height: 56px; padding: 0 12px; border-top: 1px solid var(--linea); }
-.player.barra > .fila:first-child { width: 220px; } .player.barra .tempo { flex: 1; }
+/* Barra: copertina e titolo a sinistra, i tasti al centro col tempo sotto, il volume a destra. */
+.player.barra { display: grid; grid-template-columns: 1fr minmax(0, 440px) 1fr; align-items: center; gap: 0 16px; padding: 8px 12px; border-top: 1px solid var(--linea); }
+.player.barra .centro { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.player.barra .centro .tempo { align-self: stretch; }
+.player.barra .volume { justify-self: end; display: flex; align-items: center; gap: 8px; width: 150px; color: var(--inchiostro-2); }
 .player.video { padding: 26px 10px 10px; background: linear-gradient(transparent, color-mix(in srgb, var(--carta) 80%, transparent)); }
 .valore { min-width: 34px; text-align: right; font-size: var(--fs-nota); color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }
 
