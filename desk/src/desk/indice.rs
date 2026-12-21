@@ -628,7 +628,7 @@ impl Desk {
             _ => self.fs.children(self.fs.apps).into_iter().find(|&f| matches!(self.fs.node(f).kind, Kind::App(i) if AppKind::from_index(i) == a)),
         };
         if let Some(f) = f {
-            self.butta(f);
+            self.butta(vec![f]);
         }
     }
 
@@ -1075,7 +1075,7 @@ impl Desk {
     // ------------------------------------------------------------ disegno
 
     /// Il posto della barretta d'inchiostro «fatto · Annulla», in basso al centro.
-    pub(super) fn annulla_rect(&self) -> Rect {
+    pub fn annulla_rect(&self) -> Rect {
         let wk = self.work();
         let (w, h) = (self.th.fs * 20, self.th.row_h + 6);
         Rect::new(wk.x + (wk.w - w) / 2, wk.b() - h - 10, w, h)
@@ -1284,11 +1284,7 @@ impl Desk {
             Preso::Voce(q) => {
                 let app = match self.voce(q) { Some(Voce::App(a)) => Some(a), _ => None };
                 if let Some(a) = app.filter(|_| matches!(dove, Some(Dove::Fissa(_) | Dove::Cestino))) {
-                    let w = p.text_w(th.fs, a.name()) + 54;
-                    let r = Rect::new((x - 18).min(self.w - w - 8), y - 44, w, 36);
-                    self.paper(p, r, 18);
-                    draw_tonda(p, &mut self.icons, a.icon(), Rect::new(r.x + 4, r.y + 4, 28, 28));
-                    p.text(r.x + 40, r.y + (36 - th.fs * 5 / 4) / 2, th.fs, a.name(), th.text);
+                    self.paint_gettone(p, x - 18, y - 44, a.name(), Err(a.icon()));
                 } else {
                     let r = Rect::new(x - 34, y - 18, CELLA.0, CELLA.1);
                     self.paper(p, r, 14);

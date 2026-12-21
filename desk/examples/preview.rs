@@ -346,6 +346,12 @@ fn main() {
             d.pointer(x - k * 19, y + k / 3);
         }
         snap(&mut d, &dir, "puntatore_porta");
+        // Fuori dal foglio diventa il gettone; con Ctrl la freccia ha il più.
+        d.pointer(60, 420);
+        d.event(Event::ModsDown(Mods { ctrl: true, ..Mods::NONE }));
+        snap(&mut d, &dir, "puntatore_gettone");
+        d.event(Event::ModsUp(Mods::NONE));
+        d.pointer(x - 342, y + 6);
         d.event(su);
         snap(&mut d, &dir, "puntatore_rilascio");
         d.key(Key::Esc, Mods::NONE);
