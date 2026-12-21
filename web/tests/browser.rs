@@ -38,6 +38,7 @@ impl Stream for Canned {
             ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
             ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
             ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(600 * 1024))),
+            ("icona.test", "/") => (200, "text/html", "<title>I</title><p><svg width=20 height=10 viewBox='0 0 2 1'><rect width=2 height=1 fill='#00f'/></svg></p>".into()),
             ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
             ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
@@ -357,4 +358,14 @@ fn un_file_parte_col_modulo_multipart() {
     let s = id(&b, "s");
     b.activate(&mut c, &M, s);
     assert_eq!(b.tab().current().unwrap().title, "multipart true");
+}
+
+#[test]
+fn svg_in_linea_disegnato_come_immagine() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "icona.test");
+    let page = b.tab().page.as_ref().unwrap();
+    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.starts_with("svg:") => Some(*rect), _ => None }).expect("icona");
+    assert_eq!((r.w, r.h), (20.0, 10.0));
 }
