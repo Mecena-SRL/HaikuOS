@@ -122,7 +122,7 @@ mod tests {
         let mut p = Program::<128>::new();
         splitmix_sum(&mut p);
         let mut out = [0u8; 8192];
-        let n = tgsi::emit(&p, &mut out).unwrap();
+        let n = tgsi::emit(p.code().unwrap(), &mut out).unwrap();
         let t = core::str::from_utf8(&out[..n]).unwrap();
         assert!(t.starts_with("COMP\n") && t.ends_with("END\n"));
         assert!(t.contains("STORE BUFFER[0].x") && t.contains("BGNLOOP") && t.contains("UMUL_HI"));

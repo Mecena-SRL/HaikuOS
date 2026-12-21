@@ -19,8 +19,8 @@ struct Area {
 struct Prog {
     at: u64,
     len: usize,
-    block: u32,
-    regs: u16,
+    /// Il resto del programma: le operazioni stanno nella zona nostra.
+    shape: Code<'static>,
 }
 
 const QUEUES: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
@@ -111,7 +111,7 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
             }
             Cmd::Dispatch { pipe, params, bufs, first, threads } => {
                 let p = self.pipes.get(pipe.0)?;
-                if first % p.block != 0 || bufs.len() > BUFS || params.len() > PARAMS {
+                if first % p.shape.block() != 0 || bufs.len() > BUFS || params.len() > PARAMS {
                     return Err(Error::Range);
                 }
                 let mut b: [&[AtomicU32]; BUFS] = [&[]; BUFS];
@@ -119,7 +119,7 @@ impl<'a, const M: usize, const P: usize> Soft<'a, M, P> {
                     *b = self.words(*s)?;
                 }
                 if go {
-                    let code = Code { ops: &self.ops[p.at as usize..][..p.len], block: p.block, regs: p.regs };
+                    let code = p.shape.with(&self.ops[p.at as usize..][..p.len]);
                     cpu::range(code, params, &b, first, threads).map_err(Error::Program)?;
                 }
             }
@@ -175,7 +175,7 @@ impl<const M: usize, const P: usize> Gpu for Soft<'_, M, P> {
     fn pipeline(&mut self, code: Code<'_>) -> Result<Pipe, Error> {
         let at = self.code.alloc(code.ops.len() as u64, 1).ok_or(Error::NoSpace)?;
         self.ops[at as usize..][..code.ops.len()].copy_from_slice(code.ops);
-        self.pipes.add(Prog { at, len: code.ops.len(), block: code.block, regs: code.regs }).map(Pipe)
+        self.pipes.add(Prog { at, len: code.ops.len(), shape: code.with(&[]) }).map(Pipe)
     }
 
     fn drop_pipeline(&mut self, p: Pipe) -> Result<(), Error> {
