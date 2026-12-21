@@ -328,8 +328,10 @@ fn song_key(ed: &mut Editor, e: &Entry, k: EdKey) {
 /// Zona del pannello: tutto il corpo sotto le schede (lista a sinistra, griglia a destra).
 pub fn area(l: &Layout) -> (Rect, Rect, Rect) {
     let body = Rect::new(0, l.side.y, l.w, l.side.h);
-    let list = Rect::new(0, body.y, l.side.w, body.h);
-    let main = Rect::new(l.side.w, body.y, l.w - l.side.w, body.h);
+    // Stretto, `side` è tutto il corpo: la lista prende una parte sola.
+    let sw = if l.narrow { (l.u * 16).min(l.w * 2 / 5) } else { l.side.w };
+    let list = Rect::new(0, body.y, sw, body.h);
+    let main = Rect::new(sw, body.y, l.w - sw, body.h);
     (body, list, main)
 }
 

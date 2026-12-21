@@ -106,7 +106,14 @@ impl Studio {
         }
         let k = match ev {
             Input::Cards => Some(EdKey::F(5)),
+            // L e R (console) scorrono le schede come i pulsanti «‹ ›» degli schermi stretti.
+            Input::Key { key: Some(k @ (GKey::L | GKey::R)), .. } => {
+                self.ed.step_tab(if k == GKey::L { -1 } else { 1 });
+                return false;
+            }
             Input::Key { key: Some(k), .. } => match k {
+                GKey::Select => Some(EdKey::Tab),
+                GKey::Menu => Some(EdKey::F(10)),
                 GKey::Up => Some(EdKey::Up),
                 GKey::Down => Some(EdKey::Down),
                 GKey::Left => Some(EdKey::Left),

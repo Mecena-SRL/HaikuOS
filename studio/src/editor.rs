@@ -1037,7 +1037,7 @@ impl Editor {
     }
 
     pub fn layout(&self) -> Layout {
-        ui::layout(self.w, self.h)
+        ui::layout(self.w, self.h, self.area)
     }
 
     fn say(&mut self, s: impl Into<String>) {
@@ -1926,6 +1926,11 @@ impl Editor {
 
     // -------------------------------------------------------------- azioni
 
+    /// Passa alla scheda dopo (`d` = 1) o prima (`d` = -1), a giro: i tasti L e R delle console.
+    pub fn step_tab(&mut self, d: i32) {
+        self.set_tab(TABS[(self.tab as i32 + d).rem_euclid(TABS.len() as i32) as usize].0);
+    }
+
     pub fn set_tab(&mut self, t: Tab) {
         self.commit();
         self.status.clear();
@@ -2350,12 +2355,17 @@ impl Editor {
     }
 
     fn cycle_area(&mut self, d: i32) {
-        if self.area == Area::Main && matches!(self.tab, Tab::Storia | Tab::Eventi) && !self.commit() {
-            return;
-        }
         const A: [Area; 3] = [Area::Side, Area::Main, Area::Insp];
         let i = A.iter().position(|a| *a == self.area).unwrap_or(0) as i32;
-        self.area = A[(i + d).rem_euclid(3) as usize];
+        self.go_area(A[(i + d).rem_euclid(3) as usize]);
+    }
+
+    /// Porta il fuoco al pannello `a` (sugli schermi stretti è anche quello che si vede).
+    fn go_area(&mut self, a: Area) {
+        if self.area == Area::Main && a != Area::Main && matches!(self.tab, Tab::Storia | Tab::Eventi) && !self.commit() {
+            return;
+        }
+        self.area = a;
         if self.area == Area::Insp && !self.form().get(self.field).map(|f| f.active()).unwrap_or(false) {
             self.first_field();
         }
@@ -2606,6 +2616,7 @@ impl Editor {
         match hit {
             Hit::Nop => {}
             Hit::Tab(i) => self.set_tab(TABS[i % 8].0),
+            Hit::Pane(a) => self.go_area(a),
             Hit::Op(op) => {
                 if let Op::Tpl(i) | Op::Pre(i) | Op::Preset(i) = op {
                     self.chip = if i == 255 { self.chips().len() - 1 } else { i as usize };
@@ -2618,6 +2629,10 @@ impl Editor {
             Hit::Row(v) => {
                 self.area = Area::Side;
                 self.set_side(v);
+                // Schermo stretto: scelta la voce, si passa alla pagina (sulla mappa i tile restano lì).
+                if self.layout().narrow && self.tab != Tab::Mappa {
+                    self.area = Area::Main;
+                }
             }
             Hit::Field(i) => {
                 self.area = Area::Insp;
