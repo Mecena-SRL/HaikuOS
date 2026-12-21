@@ -57,6 +57,8 @@
   --su-comando-ingrandisci: #FFFFFF;
   --comando-dietro: #898C90;
   --su-comando-dietro: #FFFCF7;
+  --puntatore: #0D1B2E;
+  --puntatore-filo: #FFFFFF;
   --accento: var(--accento-luce);
   --su-accento: var(--su-accento-luce);
   --fuoco: var(--accento);
@@ -129,6 +131,8 @@
   --su-comando-ingrandisci: #FFFFFF;
   --comando-dietro: #898B90;
   --su-comando-dietro: #FFFAF6;
+  --puntatore: #0D1B2E;
+  --puntatore-filo: #FFFFFF;
   --accento: var(--accento-luce);
   --su-accento: var(--su-accento-luce);
   --fuoco: var(--accento);
@@ -201,6 +205,8 @@
   --su-comando-ingrandisci: #FFFFFF;
   --comando-dietro: #898A8E;
   --su-comando-dietro: #FFF9F2;
+  --puntatore: #0D1B2E;
+  --puntatore-filo: #FFFFFF;
   --accento: var(--accento-luce);
   --su-accento: var(--su-accento-luce);
   --fuoco: var(--accento);
@@ -273,6 +279,8 @@
   --su-comando-ingrandisci: #FFFFFF;
   --comando-dietro: #9FA3A8;
   --su-comando-dietro: #12161D;
+  --puntatore: #0D1B2E;
+  --puntatore-filo: #FFFFFF;
   --accento: var(--accento-luce);
   --su-accento: var(--su-accento-luce);
   --fuoco: var(--accento);
@@ -345,6 +353,8 @@
   --su-comando-ingrandisci: #FFFFFF;
   --comando-dietro: #9DA1A5;
   --su-comando-dietro: #0B0E13;
+  --puntatore: #0D1B2E;
+  --puntatore-filo: #FFFFFF;
   --accento: var(--accento-luce);
   --su-accento: var(--su-accento-luce);
   --fuoco: var(--accento);
@@ -417,6 +427,8 @@
   --su-comando-ingrandisci: #FFFFFF;
   --comando-dietro: #83817F;
   --su-comando-dietro: #FFFFFF;
+  --puntatore: #0D1B2E;
+  --puntatore-filo: #FFFFFF;
   --accento: var(--accento-luce);
   --su-accento: var(--su-accento-luce);
   --fuoco: var(--accento);
