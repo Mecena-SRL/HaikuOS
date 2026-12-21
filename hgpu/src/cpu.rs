@@ -11,12 +11,16 @@ pub const BUDGET: u32 = 1 << 24;
 
 /// Esegue `threads` fili (arrotondati per eccesso al blocco) con i parametri e i buffer dati.
 pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32]], threads: u32) -> Result<(), Error> {
+    run_code(p.code()?, params, bufs, threads)
+}
+
+pub fn run_code(p: Code<'_>, params: &[u32], bufs: &mut [&mut [u32]], threads: u32) -> Result<(), Error> {
     let mut b: [&[AtomicU32]; BUFS] = [&[]; BUFS];
     for (b, s) in b.iter_mut().zip(bufs) {
         // SAFETY: `AtomicU32` ha la forma di `u32` e il prestito resta esclusivo per tutta la chiamata.
         *b = unsafe { &*(&mut **s as *mut [u32] as *const [AtomicU32]) };
     }
-    range(p.code()?, params, &b, 0, threads)
+    range(p, params, &b, 0, threads)
 }
 
 /// Esegue i fili `first .. first + threads`, arrotondati per eccesso al blocco (`first` ne è

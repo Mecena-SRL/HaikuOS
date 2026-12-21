@@ -184,6 +184,7 @@ impl Build<'_> {
     }
 
     fn block(&mut self, depth: usize, steps: usize) {
+        let wild = self.taste.wild;
         for _ in 0..steps {
             if self.p.ops().len() > OPS - 200 {
                 return;
@@ -231,7 +232,15 @@ impl Build<'_> {
                     continue;
                 }
                 3 if depth == 0 && self.taste.group => {
-                    // Ogni filo scrive il suo posto, la barriera, poi legge un posto qualunque.
+                    // Ogni filo scrive il suo posto, la barriera, poi legge un posto qualunque; a
+                    // volte più giri, tutti insieme.
+                    let zero = self.p.konst(0);
+                    let i = self.p.reg();
+                    self.p.set(i, zero);
+                    let times = self.rng.below(4) as u32;
+                    if times > 0 {
+                        self.p.begin_loop();
+                    }
                     let (l, v, at) = (self.p.lid(), self.i(), self.i());
                     let two = self.p.konst(2);
                     let own = self.p.shl(l, two);
@@ -240,13 +249,22 @@ impl Build<'_> {
                     let at = self.small(at, self.p.block - 1);
                     let at = self.p.shl(at, two);
                     let r = self.p.gload(at);
-                    self.add_i(r);
+                    self.p.set(self.vars[0], r);
                     self.p.barrier();
+                    if times > 0 {
+                        let (one, n) = (self.p.konst(1), self.p.konst(times));
+                        let next = self.p.add(i, one);
+                        self.p.set(i, next);
+                        let stop = self.p.ge(i, n);
+                        self.p.break_if(stop);
+                        self.p.end_loop();
+                    }
                     continue;
                 }
                 4 if self.taste.group => {
-                    // Solo operazioni che non dipendono dall'ordine, ognuna nella sua parola.
-                    let k = self.rng.below(ALL);
+                    // Solo operazioni che non dipendono dall'ordine, ognuna nella sua parola; con e
+                    // senza segno insieme non vanno su virgl.
+                    let k = self.rng.below(if wild { ALL } else { ALL - 2 });
                     let o = [AtomOp::Add, AtomOp::And, AtomOp::Or, AtomOp::Xor, AtomOp::Min, AtomOp::Max, AtomOp::IMin, AtomOp::IMax][k];
                     let (at, v) = (self.p.konst(4 * k as u32), self.i());
                     self.p.atom(o, Mem::Buf(2), at, v);
@@ -298,6 +316,9 @@ pub fn caso(seed: u64, taste: Taste) -> Caso {
         p.set(r, from);
         r
     });
+    // Le variabili si leggono anche a metà strada, non solo alla fine.
+    ints.extend(&vars[..4]);
+    floats.extend(&vars[4..]);
     let steps = 10 + rng.below(50);
     let mut b = Build { p, rng: &mut rng, taste, ints, floats, vars, loops: 0 };
     b.block(0, steps);
