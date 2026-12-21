@@ -21,6 +21,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `arm64/` | OS, ARM64 | mk, sched, caps | kernel `no_std` su QEMU virt: da EL2 o EL1, seriale PL011, timer virtuale (PPI 27), MMU identità con W^X, PSCI `hvc`/`smc` |
 | `gui/` | host | - | desktop e window manager |
 | `studio/` | OS, `no_std` + alloc (CLI e MCP solo host) | `engine/`, `gui/` | `haiku-studio`: editor di giochi nativo (modello e formato `.hgame`, motore, disegno vettoriale, editor a otto schede); `ui::layout` ha due forme: largo (tre colonne) e stretto (sotto 64 unità: un pannello alla volta, riga dei pannelli, «‹ scheda ›»); la sessione è `shell::Shell` (editor, gioco, audio, ridisegno; l'host dà tasti, puntatore, orologio, pixel); la ospita `x86/kernel/src/studiomode.rs` a schermo intero (F6), un guscio sottile |
+| `unimem/` | `no_std` lib, senza heap | `chacha20poly1305` | memoria unificata: RAM, RAM compressa, VRAM, SSD; la usa `x86/kernel` (`unimem.rs`) per le app in ring 3 (`docs/fusion-memory.md` §7) |
 | `memcore/` | host, no_std | - | buddy su bitmap, pool a slot fissi, W^X (kernel-study righe 12-14), test inline |
 | `office/src/ods.rs` | host, no_std | formats | ODS in sola lettura, test inline |
 | `sim/` (formati) | - | - | rimossi: duplicavano `office/` |

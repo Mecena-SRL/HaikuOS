@@ -69,12 +69,15 @@ pub struct Space<'a> {
     pub pages: &'a mut [Page],
     pub code: usize,
     pub data: usize,
+    /// Le pagine sono già a zero (memoria unificata appena data): il caricamento non le riscrive,
+    /// così quelle mai usate non occupano RAM.
+    pub zeroed: bool,
 }
 
 impl<'a> Space<'a> {
     /// Spazio con le misure di sempre (`CODE_PAGES`, `DATA_PAGES`): app di prova e ELF piccoli.
     pub fn new(base: u64, pages: &'a mut [Page]) -> Space<'a> {
-        Space { base, pages, code: CODE_PAGES, data: DATA_PAGES }
+        Space { base, pages, code: CODE_PAGES, data: DATA_PAGES, zeroed: false }
     }
 
     /// Zona di una pagina: codice, dati o lo stack di un thread. Un accesso non attraversa zone.
@@ -109,7 +112,9 @@ impl<'a> Space<'a> {
     pub fn load(&mut self, prog: &[u8], fill: &[u8]) {
         let code = self.code;
         for (k, p) in self.pages.iter_mut().enumerate() {
-            p.0 = [0; PAGE];
+            if !self.zeroed {
+                p.0 = [0; PAGE];
+            }
             if k < code {
                 for (i, b) in p.0.iter_mut().enumerate() {
                     *b = fill[i % fill.len()];
@@ -149,7 +154,9 @@ impl<'a> Space<'a> {
             let dst = &mut all[off..end];
             let n = seg.file.len();
             dst[..n].copy_from_slice(seg.file);
-            dst[n..].fill(0);
+            if !self.zeroed || z == 0 {
+                dst[n..].fill(0);
+            }
         }
         img.relocs(|at, add| {
             let v = slide.checked_add(add).ok_or(haiku_elfload::Error::OutOfRange)?;
@@ -196,6 +203,11 @@ impl Life {
 
     pub fn dying(&self, app: u8) -> bool {
         self.0[app as usize].load(Ordering::Acquire) & DYING != 0
+    }
+
+    /// App chiusa e a zero thread vivi: la sua memoria si può restituire.
+    pub fn gone(&self, app: u8) -> bool {
+        self.0[app as usize].load(Ordering::Acquire) == DYING
     }
 
     /// Prepara lo slot per una nuova app. Falso se un thread della vecchia è ancora vivo.

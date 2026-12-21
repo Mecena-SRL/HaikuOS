@@ -64,6 +64,7 @@ mod smp;
 mod cpumk;
 mod elastic;
 mod user;
+mod unimem;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -135,7 +136,7 @@ pub extern "C" fn kmain() -> ! {
     match paging::harden() {
         Ok(nx) => {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
-            if let Some((b, n)) = fb::span() {
+            if let Some((b, n)) = fb::map_span() {
                 kprintln!(if paging::map_fb(b, n) { "[ok] schermo: mappato in write-combining" } else { "[avviso] schermo fuori mappa" });
             }
         }
@@ -190,6 +191,16 @@ pub extern "C" fn kmain() -> ! {
     console::puts("\n");
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    // Memoria unificata (docs/fusion-memory.md): prima delle app, che la usano.
+    if unimem::init() {
+        console::puts(match unimem::selftest(cores) {
+            Some(true) => "[ok] memoria unificata: 3 MB in 768 KB di RAM con tutti i core, ogni byte al suo posto\n",
+            Some(false) => "[ok] memoria unificata: 3 MB in RAM, niente VRAM libera ne' disco di scambio dove mandarne\n",
+            None => "[ERRORE] memoria unificata\n",
+        });
+    } else {
+        kprintln!("[avviso] memoria unificata spenta: le app stanno nel heap");
+    }
     nic::start_core(cores);
     // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
     let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
@@ -252,6 +263,17 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] app grande\n"
     });
+    if unimem::stats().is_some() {
+        match user::strettezza_selftest() {
+            Some(0) => console::puts("[avviso] app con poca RAM: niente VRAM libera ne' disco di scambio, prova saltata\n"),
+            Some(n) => {
+                console::puts("[ok] app con un quarto della RAM che le serve: ");
+                console::put_dec(n as u32);
+                console::puts(" pagine tornate da fuori, risultato giusto\n");
+            }
+            None => console::puts("[ERRORE] app con poca RAM\n"),
+        }
+    }
     console::puts(if user::pixel_selftest() {
         "[ok] superficie di pixel in ring 3: due bitmap, l'ultima finita letta sul posto, consegne sbagliate rifiutate\n"
     } else {
@@ -344,6 +366,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
     let storage_ok = {
@@ -477,6 +500,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                unimem::idle();
                 if shell.fs_dirty {
                     shell.fs_dirty = false;
                     kfs::save_docs(&shell.fs);

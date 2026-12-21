@@ -235,6 +235,17 @@ pub fn wake_one(core: u32) {
     }
 }
 
+/// Manda un NMI al core logico `core` (memoria unificata: svuotare il TLB). A interrupt spenti.
+pub fn nmi(core: usize) {
+    // SAFETY: APIC attivo se ci sono core secondari; scrittura ICR come in `icr`.
+    unsafe {
+        let r = |off: u64| (APIC + off) as *mut u32;
+        while r(0x300).read_volatile() & (1 << 12) != 0 {}
+        r(0x310).write_volatile(apic_id(core) << 24);
+        r(0x300).write_volatile(1 << 14 | 4 << 8);
+    }
+}
+
 fn icr(apic: u64, lo: u32) {
     let r = |off: u64| (apic + off) as *mut u32;
     // SAFETY: base APIC mappata (apic::init l'ha verificata).

@@ -22,6 +22,25 @@ pub fn usable() -> u64 {
     usable
 }
 
+/// Ogni pezzo di RAM utilizzabile della mappa BIOS: (inizio, byte).
+pub fn each_ram(mut f: impl FnMut(u64, u64)) {
+    // SAFETY: mappa lasciata dal loader, in identità.
+    unsafe {
+        let n = core::ptr::read_volatile(COUNT as *const u32) as usize;
+        for e in (0..n.min(MAX_ENTRIES)).map(|i| ENTRIES + i * 24) {
+            if core::ptr::read_volatile((e + 16) as *const u32) == 1 {
+                f(core::ptr::read_volatile(e as *const u64), core::ptr::read_volatile((e + 8) as *const u64));
+            }
+        }
+    }
+}
+
+/// Prima RAM che nessuna parte fissa del kernel usa: sopra l'heap grande. Tutta alla memoria
+/// unificata (`unimem.rs`).
+pub fn high_start() -> usize {
+    BIG_HEAP + BIG_HEAP_SIZE
+}
+
 /// Allocatore di pagine fisiche: 64K pagine (256 MB), blocchi fino a 2^16 pagine.
 type Phys = haiku_memcore::Buddy<1024, 17>;
 static mut PHYS: Phys = Phys::new();

@@ -737,6 +737,7 @@ dependencies = [
  "haiku-sshd",
  "haiku-studio",
  "haiku-trama",
+ "haiku-unimem",
  "haiku-updfetch",
  "haiku-usb",
  "haiku-uvc",
@@ -947,6 +948,13 @@ dependencies = [
  "haiku-wg",
  "kem",
  "ml-kem",
+]
+
+[[package]]
+name = "haiku-unimem"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
 ]
 
 [[package]]

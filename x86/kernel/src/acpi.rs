@@ -135,6 +135,10 @@ pub fn suspend() -> bool {
     if facs == 0 || rd(facs, 4) != b"FACS" || sx(u32at(f + 40), b"_S3_").is_none() {
         return false;
     }
+    if !crate::unimem::sleep() {
+        crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");
+        return false;
+    }
     crate::smp::arm();
     let osxsave = unsafe {
         let cr4: u64;
@@ -158,6 +162,7 @@ pub fn suspend() -> bool {
     let t = crate::timer::cycles();
     if unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::unimem::wake();
         return false;
     }
     if osxsave {
@@ -169,6 +174,7 @@ pub fn suspend() -> bool {
     crate::timer::resume(t);
     crate::apic::init();
     crate::smp::restart();
+    crate::unimem::wake();
     true
 }
 

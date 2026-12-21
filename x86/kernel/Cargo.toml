@@ -10,6 +10,7 @@ haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
+haiku-unimem = { path = "../../unimem" }
 haiku-mk = { path = "../../mk" }
 haiku-cushion = { path = "../../cushion" }
 haiku-elfload = { path = "../../elfload" }
