@@ -686,6 +686,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "prisma"
+version = "0.1.0"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1035,6 +1039,9 @@ dependencies = [
 [[package]]
 name = "web"
 version = "0.1.0"
+dependencies = [
+ "prisma",
+]
 
 [[package]]
 name = "windows-sys"

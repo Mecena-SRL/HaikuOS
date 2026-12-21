@@ -49,6 +49,8 @@ pub const K_DEDUP: u8 = 21;
 const M_POOL: u8 = 1;
 const M_DS: u8 = 2;
 const M_REMAP: u8 = 3;
+/// Rimodellamento di un blocco: (nascita | REMAP_OBJ, M_RESHAPE, DVA) -> puntatore completo.
+const M_RESHAPE: u8 = 4;
 /// Le voci di rilocazione stanno in un oggetto a parte: (nascita | REMAP_OBJ, M_REMAP, DVA).
 const REMAP_OBJ: u64 = 1 << 63;
 /// Record fino a questa taglia sono "caldi": sempre sul livello veloce (file piccoli).
@@ -555,6 +557,10 @@ impl Pool {
             let gc_gen = r.u64()?;
             // Prima la tabella di rilocazione: le radici dei dataset possono essere state spostate.
             for (k, v) in meta.range(&mut io, Key::new(REMAP_OBJ, 0, 0), Key::MAX)? {
+                if k.kind == M_RESHAPE {
+                    io.reshape.insert((k.off, k.obj & !REMAP_OBJ), dec_raw_ptr(&v)?);
+                    continue;
+                }
                 if k.kind != M_REMAP {
                     continue;
                 }
@@ -804,6 +810,18 @@ impl Pool {
                     let mut w = W::new();
                     w.u8(VAL_RAW).u8(d.dev).u64(d.addr);
                     self.meta.insert(&mut self.io, k, w.0)?;
+                }
+                None => {
+                    self.meta.remove(&mut self.io, &k)?;
+                }
+            }
+        }
+        for id in core::mem::take(&mut self.io.reshape_dirty) {
+            let k = Key::new(REMAP_OBJ | id.1, M_RESHAPE, id.0);
+            match self.io.reshape.get(&id) {
+                Some(q) => {
+                    let v = raw_ptr(q);
+                    self.meta.insert(&mut self.io, k, v)?;
                 }
                 None => {
                     self.meta.remove(&mut self.io, &k)?;
@@ -1935,16 +1953,16 @@ impl Pool {
         roots.extend(self.infos.values().filter_map(|i| i.root));
         for r in roots {
             let remap = self.io.remap.clone();
-            let loc = |d: Dva, b: u64| remap.get(&(d.id(), b)).copied().unwrap_or(d);
+            let reshape = self.io.reshape.clone();
             let mut f = |p: &BlockPtr| {
-                let d0 = loc(p.dvas[0], p.birth);
+                let e = crate::io::effective(&remap, &reshape, p);
+                let d0 = e.dvas[0];
                 if marks.get(d0.dev as usize).map(|m| m.get(d0.addr)).unwrap_or(false) {
                     return false;
                 }
-                for d in p.dvas() {
-                    let l = loc(*d, p.birth);
+                for l in e.dvas() {
                     if let Some(m) = marks.get_mut(l.dev as usize) {
-                        m.set_range(l.addr, p.dva_blocks(), true);
+                        m.set_range(l.addr, e.dva_blocks(), true);
                     }
                 }
                 true
@@ -1994,11 +2012,11 @@ impl Pool {
                 for (k, v) in t.range(io, Key::new(0, kind, 0), Key::new(0, kind, u64::MAX))? {
                     let marked = |l: Dva| marks.get(l.dev as usize).map(|m| m.get(l.addr)).unwrap_or(false);
                     let alive = if kind == K_DEDUP {
-                        dec_raw_ptr(&v).map(|p| marked(io.loc(p.dvas[0], p.birth))).unwrap_or(false)
+                        dec_raw_ptr(&v).map(|p| marked(io.eff(&p).dvas[0])).unwrap_or(false)
                     } else {
                         // Contatore: non conosce la nascita; vivo se lo è l'indirizzo o una sua rilocazione.
                         let d = Dva::from_id(k.off);
-                        marked(d) || io.remap.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, l)| marked(*l))
+                        marked(d) || io.remap.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, l)| marked(*l)) || io.reshape.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, q)| marked(q.dvas[0]))
                     };
                     if !alive {
                         t.remove(io, &k)?;
@@ -2226,14 +2244,16 @@ impl Pool {
         Ok(out)
     }
 
-    /// Sposta i DVA scelti da `pick` (che dice anche la classe di destinazione). I blocchi
+    /// Sposta i DVA scelti da `pick` (che riceve il puntatore effettivo, con gli indirizzi fisici,
+    /// e dice anche la classe di destinazione). I blocchi
     /// condivisi con snapshot immutabili si spostano senza riscrivere gli alberi: la tabella di
     /// rilocazione traduce il vecchio indirizzo nel nuovo.
     fn relocate(&mut self, pick: &dyn Fn(&Io, &BlockPtr, usize) -> Option<Option<Tier>>, exclude: usize, budget: u64) -> Result<u64, Error> {
         self.sync()?;
         let mut moved = 0u64;
         for p in self.all_ptrs()? {
-            let want: Vec<(usize, Option<Tier>)> = (0..p.copies as usize).filter_map(|i| pick(&self.io, &p, i).map(|t| (i, t))).collect();
+            let e = self.io.eff(&p);
+            let want: Vec<(usize, Option<Tier>)> = (0..e.copies as usize).filter_map(|i| pick(&self.io, &e, i).map(|t| (i, t))).collect();
             if want.is_empty() {
                 continue;
             }
@@ -2244,10 +2264,14 @@ impl Pool {
                     if t.is_some() {
                         continue; // classe piena: il tiering riproverà
                     }
-                    return Err(Error::NoSpace);
+                    // Nessun disco libero per la colonna (stripe larga quanto il pool): il
+                    // blocco si riscrive più stretto, con la stessa tolleranza ai guasti.
+                    self.io.reshape_block(&p)?;
+                    moved += self.io.eff(&p).dva_blocks();
+                    break;
                 };
                 self.io.move_dva(&p, i, &cols[i], to)?;
-                moved += p.dva_blocks();
+                moved += e.dva_blocks();
             }
             if moved >= budget {
                 break;
@@ -2272,7 +2296,7 @@ impl Pool {
             self.meta.rewrite_all(&mut self.io)?;
             self.sync()?;
             let d = idx as u8;
-            self.relocate(&|io, p, i| if io.loc(p.dvas[i], p.birth).dev == d { Some(None) } else { None }, idx, u64::MAX)?;
+            self.relocate(&|_, e, i| if e.dvas[i].dev == d { Some(None) } else { None }, idx, u64::MAX)?;
             // Niente di raggiungibile deve restare sul disco (a parte la sua space map).
             let marks = self.mark()?;
             let sm: BTreeSet<u64> = self.io.spacemap_blocks(idx).into_iter().collect();
@@ -2311,9 +2335,9 @@ impl Pool {
                 self.meta.rewrite_all(&mut self.io)?;
                 self.sync()?;
                 let d = idx as u8;
-                self.relocate(&|io, p, i| {
-                    let l = io.loc(p.dvas[i], p.birth);
-                    if l.dev == d && l.addr + p.dva_blocks() > end { Some(None) } else { None }
+                self.relocate(&|_, e, i| {
+                    let l = e.dvas[i];
+                    if l.dev == d && l.addr + e.dva_blocks() > end { Some(None) } else { None }
                 }, usize::MAX, u64::MAX)?;
                 Ok(())
             })();
@@ -2351,12 +2375,12 @@ impl Pool {
         self.sync()?;
         let heat = core::mem::take(&mut self.io.heat);
         let ptrs = self.all_ptrs()?;
-        let fast = |io: &Io, d: Dva, b: u64| io.devs.get(io.loc(d, b).dev as usize).map(|s| s.tier == Tier::Fast).unwrap_or(false);
+        let fast = |io: &Io, d: &Dva| io.devs.get(d.dev as usize).map(|s| s.tier == Tier::Fast).unwrap_or(false);
         // Discesa: blocchi dati con una copia sul veloce e nessuna sul lento.
         if self.io.fast_used_pct() > crate::io::FAST_LOW {
             let mut cold: Vec<(u32, u64, BlockPtr)> = ptrs
                 .iter()
-                .filter(|p| p.kind == KIND_DATA && p.dvas().iter().all(|d| fast(&self.io, *d, p.birth)))
+                .filter(|p| p.kind == KIND_DATA && self.io.eff(p).dvas().iter().all(|d| fast(&self.io, d)))
                 .map(|p| (heat.get(&p.id()).copied().unwrap_or(0), p.birth, *p))
                 .filter(|(h, _, _)| *h < PROMOTE_HITS)
                 .collect();
@@ -2370,21 +2394,25 @@ impl Pool {
                     break;
                 }
                 let cols = self.io.read_columns(&p)?;
-                for i in 0..p.copies as usize {
+                for i in 0..cols.len() {
                     let Some(to) = self.io.pick_target(&p, i, Some(Tier::Slow), usize::MAX) else { continue };
                     // Mai due copie sullo stesso disco: la ridondanza non deve scendere.
-                    if p.dvas().iter().enumerate().any(|(j, d)| j != i && self.io.loc(*d, p.birth).dev as usize == to) {
+                    let e = self.io.eff(&p);
+                    if e.dvas().iter().enumerate().any(|(j, d)| j != i && d.dev as usize == to) {
                         continue;
                     }
                     self.io.move_dva(&p, i, &cols[i], to)?;
-                    rep.demoted += p.dva_blocks();
+                    rep.demoted += e.dva_blocks();
                 }
             }
         }
         // Salita: blocchi caldi interamente sul lento (mirror), se il veloce ha posto.
         let mut hot: Vec<(u32, BlockPtr)> = ptrs
             .iter()
-            .filter(|p| p.kind == KIND_DATA && p.parity == 0 && !p.dvas().iter().any(|d| fast(&self.io, *d, p.birth)))
+            .filter(|p| {
+                let e = self.io.eff(p);
+                p.kind == KIND_DATA && e.parity == 0 && !e.dvas().iter().any(|d| fast(&self.io, d))
+            })
             .filter_map(|p| heat.get(&p.id()).map(|h| (*h, *p)))
             .filter(|(h, _)| *h >= PROMOTE_HITS)
             .collect();
@@ -2396,11 +2424,16 @@ impl Pool {
             let cols = self.io.read_columns(&p)?;
             if let Some(to) = self.io.pick_target(&p, 0, Some(Tier::Fast), usize::MAX) {
                 self.io.move_dva(&p, 0, &cols[0], to)?;
-                rep.promoted += p.dva_blocks();
+                rep.promoted += self.io.eff(&p).dva_blocks();
             }
         }
         self.sync()?;
         Ok(rep)
+    }
+
+    #[doc(hidden)]
+    pub fn debug_reshaped(&self) -> usize {
+        self.io.reshape.len()
     }
 
     #[doc(hidden)]
