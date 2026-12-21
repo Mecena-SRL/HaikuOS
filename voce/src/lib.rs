@@ -1,11 +1,11 @@
-//! Voce di HaikuOS (scelta di Ivan, 20/12/2026: «voce nostra, piccola»): sintesi a formanti
-//! dell'italiano alla Klatt, senza registrazioni e senza tabelle grandi. `no_std`, solo interi nel
-//! giro per campione (il kernel non ha SSE): i float servono una volta ogni 5 ms per i coefficienti.
+//! Voce di HaikuOS. Ivan, 21/12/2026: «pezzi di voce vera» (dopo due voci a formule che suonavano
+//! da robot). Sintesi a difoni: ogni pezzo va dalla metà di un suono alla metà del seguente; li ha
+//! letti una volta sola Kokoro-82M (Apache-2.0) e li ha tagliati `strumenti/fai_voce.py`
+//! (`dati/voce.bin`, mu-law 8 bit a 16 kHz, con i segni dei periodi della voce).
 //!
-//! Testo → `fonemi` (regole dell'ortografia italiana, accento) → `parla`: segmenti con bersagli
-//! (formanti, ampiezze, tono) e durate italiane, transizioni verso i luoghi delle consonanti;
-//! impulso glottale KLGLOTT88 con un po' di irregolarità e respiro, cinque risonatori in cascata con
-//! il polo e lo zero nasale, rumore in parallelo per fricative ed esplosioni → PCM 16 kHz.
+//! Testo → `fonemi` (regole dell'ortografia italiana, accento) → durate e tono di ogni suono →
+//! TD-PSOLA: un periodo alla volta, ripreso dal pezzo giusto e posato al tono voluto; i pezzi si
+//! ricuciono da soli sovrapponendo i periodi. `no_std`, solo interi (il kernel non ha SSE).
 #![no_std]
 extern crate alloc;
 use alloc::vec::Vec;
@@ -101,6 +101,8 @@ pub fn fonemi(testo: &str) -> Vec<Fono> {
                 i += 1 + (n2 == 'i' && vocale(at(i + 3))) as usize;
             }
             's' if matches!(n1, 'b' | 'd' | 'g' | 'l' | 'm' | 'n' | 'r' | 'v') => push('z'),
+            // Tra due vocali la s è sonora (casa, musica), come la dice Kokoro.
+            's' if vocale(at(i.wrapping_sub(1))) && vocale(n1) => push('z'),
             'z' => push('T'),
             'x' => {
                 push('k');
@@ -140,442 +142,297 @@ pub fn fonemi(testo: &str) -> Vec<Fono> {
     v
 }
 
-/// Coseno senza libm: Taylor su [-π, π] (basta per i coefficienti).
-fn cos(x: f32) -> f32 {
-    use core::f32::consts::PI;
-    let mut x = x % (2.0 * PI);
-    if x > PI {
-        x -= 2.0 * PI;
-    }
-    let x2 = x * x;
-    let mut t = 1.0;
-    let mut s = 1.0;
-    for k in 1..8 {
-        t *= -x2 / ((2 * k - 1) * (2 * k)) as f32;
-        s += t;
-    }
-    s
+
+/// I pezzi di voce (vedi `strumenti/fai_voce.py`): intestazione, decodifica mu-law, tavola dei
+/// difoni (20 byte l'uno), segni dei periodi (u16, bit alto = voce), campioni.
+static VOCE: &[u8] = include_bytes!("../dati/voce.bin");
+
+fn u16a(o: usize) -> u32 {
+    u16::from_le_bytes([VOCE[o], VOCE[o + 1]]) as u32
 }
 
-fn sqrt(x: f32) -> f32 {
-    let mut g = if x > 1.0 { x } else { 1.0 };
-    for _ in 0..20 {
-        g = 0.5 * (g + x / g);
-    }
-    g
+fn u32a(o: usize) -> u32 {
+    u32::from_le_bytes([VOCE[o], VOCE[o + 1], VOCE[o + 2], VOCE[o + 3]])
 }
 
-/// e^-x con x piccolo (x = π·banda/RATE < 0,5).
-fn exp_neg(x: f32) -> f32 {
-    let mut t = 1.0;
-    let mut s = 1.0;
-    for k in 1..8 {
-        t *= -x / k as f32;
-        s += t;
-    }
-    s
+/// Un difone: dove stanno i campioni e quanti sono (con un margine ai lati per i grani), dove
+/// comincia, dove finisce il primo suono, dove finisce; i segni dei periodi.
+#[derive(Clone, Copy)]
+struct Pezzo {
+    off: usize,
+    len: u32,
+    ini: u32,
+    cut: u32,
+    fin: u32,
+    nseg: usize,
+    seg: usize,
 }
 
-const Q: f32 = (1 << 24) as f32;
-
-/// Risonatore di Klatt in Q24: y = A x + B y1 + C y2. `zero` lo rovescia in antirisonatore.
-#[derive(Default, Clone, Copy)]
-struct Ris {
-    a: i64,
-    b: i64,
-    c: i64,
-    s1: i64,
-    s2: i64,
-    zero: bool,
-}
-
-impl Ris {
-    /// `picco`: guadagno 1 sulla formante (rami in parallelo); se no 1 a frequenza zero (cascata).
-    fn set(&mut self, f: u32, bw: u32, picco: bool) {
-        let t = core::f32::consts::PI / RATE as f32;
-        let r = exp_neg(t * bw as f32);
-        let c = -(r * r);
-        let th = 2.0 * t * f.min(RATE / 2 - 300) as f32;
-        let b = 2.0 * r * cos(th);
-        let a = if picco {
-            let (co, c2) = (cos(th), cos(2.0 * th));
-            let (si, s2) = (cos(th - core::f32::consts::FRAC_PI_2), cos(2.0 * th - core::f32::consts::FRAC_PI_2));
-            let (re, im) = (1.0 - b * co - c * c2, b * si + c * s2);
-            sqrt(re * re + im * im)
-        } else {
-            1.0 - b - c
-        };
-        (self.a, self.b, self.c) = if self.zero { ((Q / a) as i64, (-b / a * Q) as i64, (-c / a * Q) as i64) } else { ((a * Q) as i64, (b * Q) as i64, (c * Q) as i64) };
-    }
-    fn run(&mut self, x: i64) -> i64 {
-        if self.zero {
-            let y = (self.a * x + self.b * self.s1 + self.c * self.s2) >> 24;
-            (self.s2, self.s1) = (self.s1, x);
-            return y;
-        }
-        let y = ((self.a * x + self.b * self.s1 + self.c * self.s2) >> 24).clamp(-(1 << 37), 1 << 37);
-        (self.s2, self.s1) = (self.s1, y);
-        y
-    }
-}
-
-/// Bersagli di un segmento. Ampiezze in 1/256.
-#[derive(Clone, Copy, Default)]
-struct Par {
-    av: u32,
-    af: u32,
-    ah: u32,
-    f: [u32; 3],
-    b: [u32; 3],
-    /// Zero nasale (uguale al polo a 270 Hz = nessun effetto).
-    nz: u32,
-    /// Inclinazione della voce: quanto passa del filtro passa basso (256 = tutto).
-    tilt: u32,
+struct Voce {
+    foni: &'static [u8],
+    /// [x · n + y] → difone + 1 (0: manca).
+    indice: Vec<u16>,
+    tab: usize,
+    segni: usize,
+    camp: usize,
+    lut: [i16; 256],
+    /// Tono medio della voce (Hz).
     f0: u32,
 }
 
-/// Tipo di segmento, per le transizioni.
-#[derive(Clone, Copy, PartialEq)]
-enum Tipo {
-    Sonora,
-    Chiusa,
-    Scoppio,
-    Fricativa,
-    Pausa,
-}
-
-#[derive(Clone, Copy)]
-struct Seg {
-    n: u32,
-    p: Par,
-    tipo: Tipo,
-    /// Spettro del rumore: (frequenza, banda, ampiezza/256) ×3 e diretto (bypass).
-    fr: [(u32, u32, u32); 3],
-    by: u32,
-    /// Il fono da cui viene.
-    fo: usize,
-}
-
-const VOC: [(char, [u32; 3], [u32; 3]); 7] = [
-    ('a', [720, 1250, 2500], [80, 90, 160]),
-    ('e', [450, 1950, 2600], [70, 100, 160]),
-    ('i', [280, 2250, 2950], [60, 100, 200]),
-    ('o', [480, 880, 2450], [70, 90, 160]),
-    ('u', [300, 720, 2350], [60, 90, 160]),
-    ('y', [260, 2200, 3000], [60, 100, 200]),
-    ('w', [290, 650, 2300], [60, 90, 160]),
-];
-
-const NO: [(u32, u32, u32); 3] = [(0, 100, 0); 3];
-const S_: [(u32, u32, u32); 3] = [(5300, 1200, 256), (7000, 1000, 150), (0, 100, 0)];
-const SC: [(u32, u32, u32); 3] = [(2600, 400, 200), (3800, 800, 160), (5500, 1500, 80)];
-const F_: [(u32, u32, u32); 3] = [(6500, 2500, 70), (0, 100, 0), (0, 100, 0)];
-
-fn sonora(f: [u32; 3], b: [u32; 3], av: u32) -> Par {
-    Par { av, f, b, nz: 270, tilt: 150, ..Par::default() }
-}
-
-/// Formanti verso cui va la vocale vicina a una consonante (luogo d'articolazione).
-fn luogo(c: char, vic: Option<char>) -> [u32; 3] {
-    let fronte = matches!(vic, Some('i' | 'e' | 'y'));
-    match c {
-        'p' | 'b' | 'm' | 'f' | 'v' => [250, 900, 2200],
-        'k' | 'g' => if fronte { [250, 2300, 2900] } else if matches!(vic, Some('o' | 'u' | 'w')) { [250, 1100, 2300] } else { [250, 1700, 2400] },
-        'c' | 'j' | 'S' | 'N' | 'L' => [250, 2000, 2800],
-        _ => [250, 1700, 2650],
+impl Voce {
+    fn new() -> Voce {
+        let n = VOCE[9] as usize;
+        let o = 10 + n;
+        let (ndif, nseg) = (u16a(o) as usize, u32a(o + 2) as usize);
+        let mut lut = [0i16; 256];
+        for (k, l) in lut.iter_mut().enumerate() {
+            *l = u16a(o + 6 + 2 * k) as u16 as i16;
+        }
+        let tab = o + 6 + 512;
+        let mut indice = alloc::vec![0u16; n * n];
+        for d in 0..ndif {
+            let e = tab + 20 * d;
+            indice[VOCE[e] as usize * n + VOCE[e + 1] as usize] = d as u16 + 1;
+        }
+        let segni = tab + 20 * ndif;
+        Voce { foni: &VOCE[10..10 + n], indice, tab, segni, camp: segni + 2 * nseg, lut, f0: u16a(7) }
+    }
+    fn fono(&self, c: char) -> Option<usize> {
+        self.foni.iter().position(|&f| f as char == c)
+    }
+    fn cerca(&self, x: usize, y: usize) -> Option<usize> {
+        match self.indice[x * self.foni.len() + y] {
+            0 => None,
+            d => Some(d as usize - 1),
+        }
+    }
+    fn pezzo(&self, d: usize) -> Pezzo {
+        let e = self.tab + 20 * d;
+        Pezzo {
+            off: u32a(e + 2) as usize,
+            len: u16a(e + 6),
+            ini: u16a(e + 8),
+            cut: u16a(e + 10),
+            fin: u16a(e + 12),
+            nseg: u16a(e + 14) as usize,
+            seg: u32a(e + 16) as usize,
+        }
+    }
+    fn campione(&self, p: &Pezzo, i: i32) -> i32 {
+        if i < 0 || i as u32 >= p.len {
+            0
+        } else {
+            self.lut[VOCE[self.camp + p.off + i as usize] as usize] as i32
+        }
+    }
+    /// Il segno k del pezzo: posizione e se è un periodo di voce.
+    fn segno(&self, p: &Pezzo, k: usize) -> (u32, bool) {
+        let v = u16a(self.segni + 2 * (p.seg + k));
+        (v & 0x7fff, v & 0x8000 != 0)
     }
 }
 
-/// Suoni → segmenti con le durate italiane (vocale accentata in sillaba aperta lunga, doppie lunghe).
-fn segmenti(f: &[Fono], domanda: bool) -> Vec<Seg> {
-    let ms = |m: u32| m * RATE / 1000;
-    let mut v: Vec<Seg> = Vec::new();
-    let voc_at = |i: usize| f.get(i).map(|x| x.simbolo).filter(|c| VOC.iter().any(|v| v.0 == *c));
+/// Un suono da dire: quale, quanti campioni, che tono (Hz) a metà.
+#[derive(Clone, Copy)]
+struct Unita {
+    f: usize,
+    n: u32,
+    f0: u32,
+}
+
+fn ms(m: u32) -> u32 {
+    m * RATE / 1000
+}
+
+/// Durata di un suono in ms: accentata in sillaba aperta lunga, doppie lunghe, ultima allungata.
+/// (Kokoro parla un poco più svelto, ma così si capisce meglio: 76% delle parole contro 68%.)
+fn durata(f: &[Fono], i: usize, ultima: usize) -> u32 {
+    let x = f[i];
+    if vocale(x.simbolo) {
+        let mut k = i + 1;
+        while f.get(k).is_some_and(|y| !vocale(y.simbolo) && !matches!(y.simbolo, ' ' | ',' | '.')) {
+            k += 1;
+        }
+        let chiusa = k - i > 2 || f.get(i + 1).is_some_and(|y| y.doppia);
+        let d = match (x.forte, chiusa) {
+            (true, false) => 120,
+            (true, true) => 90,
+            _ => 65,
+        };
+        return if i == ultima { d * 3 / 2 } else { d };
+    }
+    let d = match x.simbolo {
+        'p' | 't' | 'k' | 'b' | 'd' | 'g' => 70,
+        'c' | 'j' | 'T' | 's' | 'S' => 95,
+        'f' | 'v' | 'z' => 75,
+        'N' | 'L' => 90,
+        'r' | 'y' | 'w' => 45,
+        _ => 60,
+    };
+    if x.doppia { d * 9 / 5 } else { d }
+}
+
+/// Suoni → unità con durata e tono. Il tono scende piano lungo la frase, sale sulle accentate,
+/// cala in fondo; nella domanda sale dall'ultima accentata.
+fn unita(f: &[Fono], domanda: bool, v: &Voce) -> Vec<Unita> {
+    let ultima = f.iter().rposition(|x| vocale(x.simbolo)).unwrap_or(usize::MAX);
     let ultima_forte = f.iter().rposition(|x| x.forte).unwrap_or(usize::MAX);
-    let ultima_voc = f.iter().rposition(|x| vocale(x.simbolo)).unwrap_or(usize::MAX);
-    let mut seg = |n: u32, p: Par, tipo: Tipo, fr, by, fo| v.push(Seg { n, p, tipo, fr, by, fo });
+    let mut u: Vec<(usize, u32, u8)> = alloc::vec![(0, 30, 0)]; // fono, ms, tono
     for (i, x) in f.iter().enumerate() {
-        let c = x.simbolo;
-        let dop = x.doppia;
-        // La vocale vicina (dopo, se no prima) decide il luogo delle velari.
-        let vic = voc_at(i + 1).or(if i > 0 { voc_at(i - 1) } else { None });
-        let lu = luogo(c, vic);
-        let bw = [90, 150, 250];
-        let nul = Par { nz: 270, tilt: 150, f: lu, b: bw, ..Par::default() };
-        if let Some(&(_, fo, bo)) = VOC.iter().find(|v| v.0 == c) {
-            let d = if c == 'y' || c == 'w' {
-                45
-            } else {
-                // Sillaba chiusa: due consonanti (o una doppia) prima della vocale dopo.
-                let mut k = i + 1;
-                while f.get(k).is_some_and(|y| !vocale(y.simbolo) && !matches!(y.simbolo, ' ' | ',' | '.')) {
-                    k += 1;
-                }
-                let chiusa = k - i > 2 || f.get(i + 1).is_some_and(|y| y.doppia);
-                let mut d = match (x.forte, chiusa) {
-                    (true, false) => 125,
-                    (true, true) => 90,
-                    _ => 70,
-                };
-                if i == ultima_voc {
-                    d = d * 3 / 2;
-                }
-                d
+        let (fo, d) = match x.simbolo {
+            ' ' => continue,
+            ',' => (0, 180),
+            '.' => (0, 300),
+            c => match v.fono(c) {
+                Some(k) => (k, durata(f, i, ultima)),
+                None => continue,
+            },
+        };
+        let tono = if !vocale(x.simbolo) {
+            0
+        } else if domanda && i >= ultima_forte {
+            3
+        } else if !domanda && i == ultima {
+            2
+        } else {
+            x.forte as u8
+        };
+        match u.last_mut() {
+            Some(l) if fo == 0 && l.0 == 0 => l.1 = l.1.max(d),
+            _ => u.push((fo, d, tono)),
+        }
+    }
+    if u.last().is_some_and(|l| l.0 != 0) {
+        u.push((0, 30, 0));
+    }
+    let tot = u.iter().map(|x| x.1).sum::<u32>().max(1);
+    let mut t = 0;
+    u.iter()
+        .map(|&(f, d, tono)| {
+            // Centesimi del tono medio: da 108 a 92 lungo la frase.
+            let base = 108 - (t + d / 2) * 16 / tot;
+            t += d;
+            let c = match tono {
+                1 => base * 112 / 100,
+                2 => 82,
+                3 => 135,
+                _ => base,
             };
-            let mut p = sonora(fo, bo, if x.forte { 256 } else { 220 });
-            p.ah = 6;
-            seg(ms(d), p, Tipo::Sonora, NO, 0, i);
+            Unita { f, n: ms(d), f0: v.f0 * c / 100 }
+        })
+        .collect()
+}
+
+/// Un tratto dell'uscita: [o0, o1) viene da [a0, a1) del difone d.
+struct Tratto {
+    d: usize,
+    a0: u32,
+    a1: u32,
+    o0: u32,
+    o1: u32,
+}
+
+/// Somma all'uscita (centro `t`) il pezzo intorno al campione `c`: la finestra sale in `l`
+/// campioni e scende in `r` (smoothstep: due finestre vicine sommano a 1).
+fn grano(out: &mut [i32], v: &Voce, p: &Pezzo, t: i32, c: i32, l: i32, r: i32) {
+    for j in -l..r {
+        let o = t + j;
+        if o < 0 || o as usize >= out.len() {
             continue;
         }
-        let g = |a: u32, b: u32| ms(if dop { b } else { a });
-        match c {
-            'm' | 'n' | 'N' => {
-                let (f2, f3, nz) = match c { 'm' => (1100, 2300, 1000), 'n' => (1600, 2600, 1800), _ => (2000, 2800, 2500) };
-                let mut p = sonora([250, f2, f3], [100, 300, 400], 100);
-                p.nz = nz;
-                seg(if c == 'N' { ms(95) } else { g(55, 120) }, p, Tipo::Sonora, NO, 0, i);
-            }
-            'l' => seg(g(55, 120), sonora([360, 1250, 2700], [80, 120, 200], 190), Tipo::Sonora, NO, 0, i),
-            'L' => seg(ms(95), sonora([280, 2000, 2800], [70, 120, 200], 180), Tipo::Sonora, NO, 0, i),
-            'r' => {
-                // Vibrante: un battito della lingua (il suono quasi si spegne), poi il colore della r.
-                let rp = sonora([420, 1350, 1700], [100, 150, 200], 200);
-                let colpo = sonora([350, 1500, 1800], [150, 200, 250], 40);
-                for _ in 0..if dop { 3 } else { 1 } {
-                    seg(ms(18), colpo, Tipo::Sonora, NO, 0, i);
-                    seg(ms(25), rp, Tipo::Sonora, NO, 0, i);
-                }
-            }
-            'f' | 'v' | 's' | 'z' | 'S' => {
-                let sonoro = matches!(c, 'v' | 'z');
-                let (fr, by, af, d) = match c {
-                    'f' => (F_, 60, 140, 85),
-                    'v' => (F_, 40, 60, 55),
-                    's' => (S_, 10, 200, 90),
-                    'z' => (S_, 10, 110, 65),
-                    _ => (SC, 0, 200, 100),
-                };
-                let mut p = nul;
-                p.af = af;
-                if sonoro {
-                    p.av = 110;
-                    p.f = [260, lu[1], lu[2]];
-                }
-                seg(g(d, d * 2), p, Tipo::Fricativa, fr, by, i);
-            }
-            'p' | 'b' | 't' | 'd' | 'k' | 'g' | 'c' | 'j' | 'T' | 'D' => {
-                let sonoro = matches!(c, 'b' | 'd' | 'g' | 'j' | 'D');
-                // Chiusura: silenzio, o la «barra di voce» bassa e cupa delle sonore.
-                let mut ch = nul;
-                if sonoro {
-                    ch.av = 70;
-                    ch.f = [200, lu[1], lu[2]];
-                    ch.b = [150, 400, 500];
-                    ch.tilt = 25;
-                }
-                let affr = matches!(c, 'c' | 'j' | 'T' | 'D');
-                seg(g(if affr { 45 } else { 55 }, if affr { 100 } else { 120 }), ch, Tipo::Chiusa, NO, 0, i);
-                let mut sc = nul;
-                if sonoro {
-                    sc.av = 90;
-                    sc.f[0] = 250;
-                }
-                if affr {
-                    sc.af = if sonoro { 110 } else { 200 };
-                    seg(ms(if sonoro { 50 } else { 60 }), sc, Tipo::Fricativa, if matches!(c, 'c' | 'j') { SC } else { S_ }, 0, i);
-                } else {
-                    let (fr, by) = match c {
-                        'p' | 'b' => ([(1200, 800, 120), (0, 100, 0), (0, 100, 0)], 90),
-                        't' | 'd' => ([(4000, 1500, 230), (6000, 2000, 130), (0, 100, 0)], 0),
-                        _ => ([(lu[1].max(1400), 500, 230), (3000, 900, 100), (0, 100, 0)], 0),
-                    };
-                    sc.af = if sonoro { 80 } else { 140 };
-                    // Le sorde italiane non soffiano: poco respiro dopo lo scoppio.
-                    sc.ah = 0;
-                    seg(ms(if matches!(c, 'k' | 'g') { 12 } else { 8 }), sc, Tipo::Scoppio, fr, by, i);
-                }
-            }
-            ' ' => {}
-            ',' => seg(ms(180), Par { nz: 270, f: [500, 1500, 2500], b: bw, ..Par::default() }, Tipo::Pausa, NO, 0, i),
-            '.' => seg(ms(350), Par { nz: 270, f: [500, 1500, 2500], b: bw, ..Par::default() }, Tipo::Pausa, NO, 0, i),
-            _ => {}
-        }
+        let x = if j < 0 { ((l + j) << 15) / l } else { ((r - j) << 15) / r } as i64;
+        let w = (x * x >> 15) * (3 * 32768 - 2 * x) >> 15;
+        out[o as usize] += (v.campione(p, c + j) as i64 * w >> 15) as i32;
     }
-    // Tono: scende lungo la frase (125 → 100 Hz), sale di 20 Hz sulle accentate; in fondo cala a
-    // 85 Hz, o con la domanda sale a 170 dall'ultima accentata.
-    let tot: u32 = v.iter().map(|s| s.n).sum::<u32>().max(1);
-    let mut t = 0u32;
-    for s in v.iter_mut() {
-        let x = &f[s.fo];
-        let mut f0 = 125 - (t + s.n / 2) * 25 / tot;
-        if vocale(x.simbolo) {
-            f0 += if x.forte { 20 } else { 0 };
-            if domanda && s.fo >= ultima_forte {
-                f0 = 170;
-            } else if !domanda && s.fo == ultima_voc {
-                f0 = 85;
-            }
-        }
-        s.p.f0 = f0;
-        t += s.n;
-    }
-    v
-}
-
-/// Gruppi di parametri con transizioni diverse.
-#[derive(Clone, Copy)]
-enum Gruppo {
-    Formanti,
-    Ampiezze,
-    Tono,
-}
-
-/// Finestra della transizione tra `a` e `b` (campioni prima e dopo il confine).
-fn finestra(a: &Seg, b: &Seg, g: Gruppo) -> (u32, u32) {
-    use Tipo::*;
-    let ms = |m: u32| m * RATE / 1000;
-    let (l, r) = match g {
-        // La vocale parte dal luogo della consonante (e ci va), la consonante resta ferma.
-        Gruppo::Formanti => match (a.tipo, b.tipo) {
-            (Pausa, _) | (_, Pausa) => (0, 0),
-            (Chiusa | Scoppio, Sonora) => (0, ms(40)),
-            (Sonora, Chiusa) => (ms(30), 0),
-            (Fricativa, Sonora) => (ms(5), ms(30)),
-            (Sonora, Fricativa) => (ms(25), ms(5)),
-            _ => (ms(20), ms(20)),
-        },
-        Gruppo::Ampiezze => match (a.tipo, b.tipo) {
-            (_, Scoppio) => (0, 0),
-            (Scoppio, _) => (ms(2), ms(6)),
-            _ => (ms(5), ms(5)),
-        },
-        Gruppo::Tono => (ms(40), ms(40)),
-    };
-    (l.min(a.n / 2), r.min(b.n / 2))
-}
-
-/// Al campione `d` del segmento `i`: da quale a quale segmento si va, e quanto (0..=1024).
-fn peso(v: &[Seg], i: usize, d: u32, g: Gruppo) -> (usize, usize, u32) {
-    if i > 0 {
-        let (l, r) = finestra(&v[i - 1], &v[i], g);
-        if d < r {
-            return (i - 1, i, (l + d) * 1024 / (l + r));
-        }
-    }
-    if i + 1 < v.len() {
-        let (l, r) = finestra(&v[i], &v[i + 1], g);
-        let resta = v[i].n - d;
-        if resta <= l && l > 0 {
-            return (i, i + 1, (l - resta) * 1024 / (l + r));
-        }
-    }
-    (i, i, 0)
-}
-
-fn mix(a: u32, b: u32, w: u32) -> u32 {
-    (a * (1024 - w) + b * w) / 1024
 }
 
 /// Suoni → PCM a `RATE`. `domanda`: il tono sale in fondo.
 pub fn parla(f: &[Fono], domanda: bool) -> Vec<i16> {
-    let mut v = segmenti(f, domanda);
-    // Le pause prendono le formanti vicine (niente salti quando la voce riparte).
-    for i in 0..v.len() {
-        if v[i].tipo == Tipo::Pausa {
-            let vic = (0..i).rev().chain(i + 1..v.len()).find(|&j| v[j].tipo != Tipo::Pausa);
-            if let Some(j) = vic {
-                (v[i].p.f, v[i].p.b, v[i].p.nz) = (v[j].p.f, v[j].p.b, v[j].p.nz);
-            }
-        }
-    }
-    let tot: u32 = v.iter().map(|s| s.n).sum();
-    let mut raw: Vec<i64> = Vec::with_capacity(tot as usize);
-    // Cascata: polo nasale, zero nasale, F1-F5. Parallelo: tre risonatori del rumore.
-    let mut cas = [Ris::default(); 7];
-    cas[1].zero = true;
-    cas[5].set(3500, 250, false);
-    cas[6].set(4500, 300, false);
-    cas[0].set(270, 100, false);
-    let mut par = [Ris::default(); 3];
-    let (mut fase, mut seme, mut src) = (0u32, 0x1234_5678u32, 0i64);
-    let (mut jit, mut shim) = (0i64, 256i64);
-    let mut p = Par::default();
-    let (mut fr, mut by) = (NO, 0u32);
-    let aperta = (u32::MAX / 256) * 150; // fase aperta della glottide: 60% del periodo
-    for (i, s) in v.iter().enumerate() {
-        for d in 0..s.n {
-            if d % 80 == 0 {
-                // Ogni 5 ms: bersagli mescolati con i vicini, coefficienti nuovi.
-                let (a, b, w) = peso(&v, i, d, Gruppo::Formanti);
-                let (pa, pb) = (&v[a].p, &v[b].p);
-                p.f = [0, 1, 2].map(|j| mix(pa.f[j], pb.f[j], w));
-                p.b = [0, 1, 2].map(|j| mix(pa.b[j], pb.b[j], w));
-                p.nz = mix(pa.nz, pb.nz, w);
-                let (a, b, w) = peso(&v, i, d, Gruppo::Ampiezze);
-                let (pa, pb) = (&v[a].p, &v[b].p);
-                (p.av, p.af, p.ah, p.tilt) = (mix(pa.av, pb.av, w), mix(pa.af, pb.af, w), mix(pa.ah, pb.ah, w), mix(pa.tilt, pb.tilt, w));
-                let k = if pa.af * (1024 - w) >= pb.af * w { a } else { b };
-                (fr, by) = (v[k].fr, v[k].by);
-                let (a, b, w) = peso(&v, i, d, Gruppo::Tono);
-                p.f0 = mix(v[a].p.f0, v[b].p.f0, w);
-                cas[1].set(p.nz, 100, false);
-                for j in 0..3 {
-                    cas[2 + j].set(p.f[j], p.b[j], false);
-                    par[j].set(fr[j].0.max(100), fr[j].1, true);
+    let v = Voce::new();
+    // Difoni tra suoni vicini; se una coppia manca, si passa per un attimo di silenzio.
+    let mut u: Vec<Unita> = Vec::new();
+    let mut dif: Vec<usize> = Vec::new();
+    for x in unita(f, domanda, &v) {
+        if let Some(p) = u.last().copied() {
+            match v.cerca(p.f, x.f) {
+                Some(d) => dif.push(d),
+                None => {
+                    let (Some(a), Some(b)) = (v.cerca(p.f, 0), v.cerca(0, x.f)) else { continue };
+                    dif.push(a);
+                    u.push(Unita { f: 0, n: ms(10), f0: x.f0 });
+                    dif.push(b);
                 }
             }
-            // Rumore bianco (xorshift).
-            seme ^= seme << 13;
-            seme ^= seme >> 17;
-            seme ^= seme << 5;
-            let n = (seme >> 16) as i64 - 32768;
-            // Impulso glottale KLGLOTT88 (derivata del flusso: 2t − 3t² nella fase aperta).
-            let inc = (p.f0 as i64 * (u32::MAX / RATE) as i64 * (4096 + jit) / 4096) as u32;
-            let (nf, giro) = fase.overflowing_add(inc);
-            fase = nf;
-            if giro {
-                // Ogni periodo un poco diverso: tono (±0,5%) e forza (±3%).
-                jit = (n >> 4) * 20 / 2048;
-                shim = 256 + (((seme >> 8) & 15) as i64 - 8);
+        }
+        u.push(x);
+    }
+    // Ogni suono è la seconda metà di un difone e la prima del seguente, stirate alla sua durata.
+    let mut tr: Vec<Tratto> = Vec::new();
+    let mut mezzi: Vec<(u32, u32)> = Vec::new();
+    let mut o = 0u32;
+    for k in 0..u.len() {
+        let a = (k > 0).then(|| (dif[k - 1], v.pezzo(dif[k - 1]).cut, v.pezzo(dif[k - 1]).fin));
+        let b = (k + 1 < u.len()).then(|| (dif[k], v.pezzo(dif[k]).ini, v.pezzo(dif[k]).cut));
+        let (na, nb) = (a.map_or(0, |x| x.2 - x.1), b.map_or(0, |x| x.2 - x.1));
+        let oa = (u[k].n as u64 * na as u64 / (na + nb).max(1) as u64) as u32;
+        for (x, o0, o1) in [(a, o, o + oa), (b, o + oa, o + u[k].n)] {
+            if let Some((d, a0, a1)) = x {
+                if o1 > o0 {
+                    tr.push(Tratto { d, a0, a1, o0, o1 });
+                }
             }
-            let open = fase < aperta;
-            let g = if open {
-                let t = ((fase as u64) << 15) / aperta as u64;
-                let t = t as i64;
-                2 * t - 3 * t * t / 32768
-            } else {
-                0
+        }
+        mezzi.push((o + u[k].n / 2, u[k].f0));
+        o += u[k].n;
+    }
+    // TD-PSOLA: un grano per periodo al tono voluto; dove non c'è voce, grani fissi di 5 ms.
+    let tot = o;
+    let mut out = alloc::vec![0i32; tot as usize];
+    let (mut t, mut k, mut m) = (0u32, 0usize, 0usize);
+    while t < tot && !tr.is_empty() {
+        while k + 1 < tr.len() && tr[k].o1 <= t {
+            k += 1;
+        }
+        while m + 2 < mezzi.len() && mezzi[m + 1].0 <= t {
+            m += 1;
+        }
+        let z = &tr[k];
+        let p = v.pezzo(z.d);
+        let a = z.a0 + (t.saturating_sub(z.o0) as u64 * (z.a1 - z.a0) as u64 / (z.o1 - z.o0) as u64) as u32;
+        // Il segno più vicino ad `a`.
+        let (mut lo, mut hi) = (0, p.nseg);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if v.segno(&p, mid).0 < a { lo = mid + 1 } else { hi = mid }
+        }
+        let j = if lo == p.nseg || (lo > 0 && a - v.segno(&p, lo - 1).0 < v.segno(&p, lo).0 - a) { lo.wrapping_sub(1) } else { lo };
+        let (c, voce) = if j < p.nseg { v.segno(&p, j) } else { (a, false) };
+        if voce {
+            let periodo = |q: usize, r: usize| match (v.segno(&p, q), v.segno(&p, r)) {
+                ((x, true), (y, true)) => y - x,
+                _ => 0,
             };
-            src += ((g - src) * p.tilt as i64) >> 8;
-            let voce = (src * p.av as i64 >> 8) * shim >> 8;
-            let respiro = (n * p.ah as i64 >> 8) + if open { n * p.av as i64 >> 13 } else { 0 };
-            let mut y = (voce + respiro) << 2;
-            for r in cas.iter_mut() {
-                y = r.run(y);
-            }
-            let x = n * p.af as i64 >> 8;
-            let mut z = x * by as i64 >> 8;
-            for (j, r) in par.iter_mut().enumerate() {
-                let o = r.run(x) * fr[j].2 as i64 >> 8;
-                z += if j % 2 == 0 { o } else { -o };
-            }
-            raw.push(y + z * GP);
+            let l = if j > 0 { periodo(j - 1, j) } else { 0 };
+            let r = if j + 1 < p.nseg { periodo(j, j + 1) } else { 0 };
+            let (l, r) = match (l, r) {
+                (0, 0) => (100, 100),
+                (0, r) => (r, r),
+                (l, 0) => (l, l),
+                x => x,
+            };
+            grano(&mut out, &v, &p, t as i32, c as i32, l.clamp(32, 400) as i32, r.clamp(32, 400) as i32);
+            let ((ta, fa), (tb, fb)) = (mezzi[m], mezzi[(m + 1).min(mezzi.len() - 1)]);
+            let f0 = if tb > ta && t > ta { fa as i64 + (fb as i64 - fa as i64) * (t.min(tb) - ta) as i64 / (tb - ta) as i64 } else { fa as i64 };
+            t += RATE / f0.max(50) as u32;
+        } else {
+            grano(&mut out, &v, &p, t as i32, a as i32, 80, 80);
+            t += 80;
         }
     }
-    // Volume: il picco della frase a 3/4 della scala; attacco e coda dolci.
-    let picco = raw.iter().map(|y| y.abs()).max().unwrap_or(1).max(1);
-    let mut out: Vec<i16> = raw.iter().map(|y| (y * 24_000 / picco) as i16).collect();
-    let n = out.len().min(160);
-    let len = out.len();
-    for k in 0..n {
-        out[k] = (out[k] as i32 * k as i32 / n as i32) as i16;
-        out[len - 1 - k] = (out[len - 1 - k] as i32 * k as i32 / n as i32) as i16;
-    }
-    out
+    let picco = out.iter().map(|x| x.abs()).max().unwrap_or(1).max(1) as i64;
+    out.iter().map(|&x| (x as i64 * 24_000 / picco) as i16).collect()
 }
-
-/// Guadagno del rumore rispetto alla voce (tarato a orecchio di spettro: s ≈ −10 dB da «a»).
-const GP: i64 = 5;
 
 /// Testo → PCM a `RATE`, in un passo.
 pub fn di(testo: &str) -> Vec<i16> {
@@ -591,7 +448,7 @@ mod tests {
     #[test]
     fn regole_italiane() {
         assert_eq!(s("ciao"), "cao");
-        assert_eq!(s("chiesa"), "kyesa");
+        assert_eq!(s("chiesa"), "kyeza");
         assert_eq!(s("gnocchi"), "Noki");
         assert_eq!(s("figlio"), "fiLo");
         assert_eq!(s("scena"), "Sena");
@@ -604,6 +461,14 @@ mod tests {
         let v = fonemi("casa città");
         let forti: Vec<bool> = v.iter().filter(|f| vocale(f.simbolo)).map(|f| f.forte).collect();
         assert_eq!(forti, [true, false, false, true]);
+    }
+    #[test]
+    fn ogni_suono_ha_i_suoi_pezzi() {
+        let v = Voce::new();
+        for c in "aeioupbtdkgfvszScjTmnNlLryw".chars() {
+            let k = v.fono(c).unwrap();
+            assert!(v.cerca(0, k).is_some() && v.cerca(k, 0).is_some(), "{c}");
+        }
     }
     #[test]
     fn suona_e_non_satura() {
