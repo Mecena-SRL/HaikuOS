@@ -8,6 +8,7 @@ use crate::ops::{self, Format, Op, View};
 use crate::sector::{self, Dev};
 use crate::fat32;
 use crate::slots::{self, Env, SLOT};
+use haiku_accounts::Accounts;
 
 /// Build di questo sistema: `HAIKU_BUILD` a compilazione (la CI la imposta), se no 1.
 pub fn build() -> u32 {
@@ -32,6 +33,32 @@ pub fn untar(t: &[u8]) -> Vec<(&str, &[u8])> {
         o += 512 + size.div_ceil(512) * 512;
     }
     v
+}
+
+/// Lingua e primo utente scelti nell'installer. Senza nome non si scrive nulla: al primo avvio
+/// resta l'amministratore senza password da proteggere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Setup {
+    pub english: bool,
+    pub name: String,
+    pub password: String,
+}
+
+/// Scrive nel pool appena creato `/Library/Accounts` (Argon2id) e `/Library/Language`; la casa
+/// cifrata e la chiave di recupero nascono al primo accesso, come sempre.
+fn seed_pool(d: &Dev, p: &crate::gpt::Part, s: &Setup, seed: &[u8]) -> Result<(), String> {
+    use kintsugi::{BlockDevice, Pool};
+    let e = |e: kintsugi::Error| format!("pool: {e:?}");
+    let pd = crate::probe::part_dev(d, p).ok_or("pool non raggiungibile")?;
+    let mut pool = Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").map_err(e)?;
+    let fs = pool.find("root").ok_or("pool senza volume root")?;
+    pool.mkdir_all(fs, "/Library").map_err(e)?;
+    let mut acc = Accounts::new();
+    let salt = kintsugi::crypto::Rng::new(seed).bytes::<16>();
+    acc.add_user(&s.name, &s.password, &salt, true).map_err(|x| format!("utente: {x:?}"))?;
+    pool.write_file(fs, "/Library/Accounts", acc.encode().as_bytes()).map_err(e)?;
+    pool.write_file(fs, "/Library/Language", if s.english { b"en\n" } else { b"it\n" }).map_err(e)?;
+    pool.sync().map_err(e)
 }
 
 /// Come partizionare. `Auto`: disco intero con due copie del sistema (A/B, aggiornamenti con
@@ -80,7 +107,7 @@ pub fn plan(v: &View, seed: &[u8], mode: Mode) -> Result<(Vec<Op>, Guid), String
 }
 
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento.
-pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, step: &mut dyn FnMut(u8)) -> Result<(), String> {
+pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step: &mut dyn FnMut(u8)) -> Result<(), String> {
     let files = untar(tar);
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
@@ -108,6 +135,10 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, step: &mut dyn FnMu
         let a: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| sys(n)).copied().collect();
         let id = u32::from_le_bytes([seed.first().copied().unwrap_or(0), seed.get(1).copied().unwrap_or(0), 0xA, 0xB]);
         slots::stage(d, b'a', &a, build(), id)?;
+    }
+    if !user.name.is_empty() {
+        let data = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::Kintsugi)).ok_or("partizione dati assente")?;
+        seed_pool(d, data, user, seed)?;
     }
     step(3);
     sector::flush(d).map_err(|_| String::from("scrittura non confermata dal disco"))?;
