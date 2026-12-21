@@ -1,34 +1,43 @@
 //! Backend CPU: interprete della lingua. È il riferimento per gli altri backend e il ripiego
 //! quando non c'è una GPU. Un filo alla volta, budget di operazioni per filo.
 
-use crate::{Error, Op, Program, DEPTH, REGS};
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+use crate::{Code, Error, Op, Program, BUFS, DEPTH, REGS};
 
 /// Operazioni massime per filo: un ciclo senza uscita non blocca il sistema.
 pub const BUDGET: u32 = 1 << 24;
 
 /// Esegue `threads` fili (arrotondati per eccesso al blocco) con i parametri e i buffer dati.
 pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32]], threads: u32) -> Result<(), Error> {
-    p.check()?;
-    let ops = p.ops();
-    // Salti: per ogni inizio la fine corrispondente e viceversa.
-    let mut jump = [0usize; N];
-    let mut stack = [0usize; DEPTH];
-    let mut d = 0;
-    for (i, op) in ops.iter().enumerate() {
-        match op {
-            Op::Loop | Op::If(_) => {
-                stack[d] = i;
-                d += 1;
-            }
-            Op::EndLoop | Op::EndIf => {
-                d -= 1;
-                jump[stack[d]] = i;
-                jump[i] = stack[d];
-            }
-            _ => {}
-        }
+    let mut b: [&[AtomicU32]; BUFS] = [&[]; BUFS];
+    for (b, s) in b.iter_mut().zip(bufs) {
+        // SAFETY: `AtomicU32` ha la forma di `u32` e il prestito resta esclusivo per tutta la chiamata.
+        *b = unsafe { &*(&mut **s as *mut [u32] as *const [AtomicU32]) };
     }
-    let total = threads.div_ceil(p.block) * p.block;
+    range(p.code()?, params, &b, 0, threads)
+}
+
+/// Esegue i fili `first .. first + threads`, arrotondati per eccesso al blocco. I buffer sono
+/// atomici: più core possono fare tratti diversi dello stesso lancio.
+pub fn range(p: Code<'_>, params: &[u32], bufs: &[&[AtomicU32]], first: u32, threads: u32) -> Result<(), Error> {
+    let ops = p.ops;
+    // Fine del ciclo o della condizione aperta in `i`.
+    let end = |i: usize| {
+        let mut d = 0;
+        for (k, op) in ops.iter().enumerate().skip(i) {
+            match op {
+                Op::Loop | Op::If(_) => d += 1,
+                Op::EndLoop | Op::EndIf => d -= 1,
+                _ => {}
+            }
+            if d == 0 {
+                return k;
+            }
+        }
+        ops.len()
+    };
+    let total = threads.checked_next_multiple_of(p.block).ok_or(Error::TooBig)?;
     for gid in 0..total {
         let mut r = [0u32; REGS];
         let mut loops = [0usize; DEPTH]; // inizio dei cicli aperti
@@ -40,7 +49,7 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
             let v = match ops[pc] {
                 Op::Const(_, v) => v,
                 Op::Param(_, i) => params.get(i as usize).copied().unwrap_or(0),
-                Op::Gid(_) => gid,
+                Op::Gid(_) => first.wrapping_add(gid),
                 Op::Mov(_, a) => g(a),
                 Op::Add(_, a, b) => g(a).wrapping_add(g(b)),
                 Op::FAdd(_, a, b) => (f32::from_bits(g(a)) + f32::from_bits(g(b))).to_bits(),
@@ -62,9 +71,9 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
                 Op::IGe(_, a, b) => if g(a) as i32 >= g(b) as i32 { !0 } else { 0 },
                 Op::IMin(_, a, b) => (g(a) as i32).min(g(b) as i32) as u32,
                 Op::IMax(_, a, b) => (g(a) as i32).max(g(b) as i32) as u32,
-                Op::Load(_, b, a) => *word(bufs, b, g(a))?,
+                Op::Load(_, b, a) => word(bufs, b, g(a))?.load(Relaxed),
                 Op::Store(b, a, v) => {
-                    *word(bufs, b, g(a))? = g(v);
+                    word(bufs, b, g(a))?.store(g(v), Relaxed);
                     pc += 1;
                     continue;
                 }
@@ -81,14 +90,14 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
                 Op::BreakIf(c) => {
                     if g(c) != 0 {
                         nl -= 1;
-                        pc = jump[loops[nl]] + 1;
+                        pc = end(loops[nl]) + 1;
                     } else {
                         pc += 1;
                     }
                     continue;
                 }
                 Op::If(c) => {
-                    pc = if g(c) != 0 { pc + 1 } else { jump[pc] + 1 };
+                    pc = if g(c) != 0 { pc } else { end(pc) } + 1;
                     continue;
                 }
                 Op::EndIf => {
@@ -109,11 +118,11 @@ pub fn run<const N: usize>(p: &Program<N>, params: &[u32], bufs: &mut [&mut [u32
     Ok(())
 }
 
-fn word<'a>(bufs: &'a mut [&mut [u32]], b: u8, addr: u32) -> Result<&'a mut u32, Error> {
+fn word<'a>(bufs: &[&'a [AtomicU32]], b: u8, addr: u32) -> Result<&'a AtomicU32, Error> {
     if !addr.is_multiple_of(4) {
         return Err(Error::OutOfBounds);
     }
-    bufs.get_mut(b as usize).and_then(|s| s.get_mut(addr as usize / 4)).ok_or(Error::OutOfBounds)
+    bufs.get(b as usize).and_then(|s| s.get(addr as usize / 4)).ok_or(Error::OutOfBounds)
 }
 
 #[cfg(test)]

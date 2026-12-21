@@ -11,12 +11,15 @@
 
 pub mod commands;
 pub mod composite;
+pub mod conform;
 pub mod cpu;
+pub mod hal;
 pub mod kernels;
 pub mod render;
 pub mod rgba32;
 pub mod rgba32_hybrid;
 pub mod sm50;
+pub mod soft;
 pub mod resize;
 pub mod surface;
 pub mod tgsi;
@@ -91,6 +94,28 @@ pub enum Error {
     Budget,
     /// Testo tradotto più lungo del buffer di uscita.
     Space,
+}
+
+/// Vista di un programma già controllato, senza la capienza nel tipo: ciò che ricevono i driver.
+#[derive(Clone, Copy, Debug)]
+pub struct Code<'a> {
+    pub(crate) ops: &'a [Op],
+    pub(crate) block: u32,
+    pub(crate) regs: u16,
+}
+
+impl<'a> Code<'a> {
+    pub fn ops(&self) -> &'a [Op] {
+        self.ops
+    }
+    /// Fili per blocco.
+    pub fn block(&self) -> u32 {
+        self.block
+    }
+    /// Registri usati.
+    pub fn regs(&self) -> u16 {
+        self.regs
+    }
 }
 
 /// Programma con al massimo `N` operazioni.
@@ -254,6 +279,12 @@ impl<const N: usize> Program<N> {
     }
     pub fn end_if(&mut self) {
         self.push(Op::EndIf)
+    }
+
+    /// Il programma controllato, da dare a un driver.
+    pub fn code(&self) -> Result<Code<'_>, Error> {
+        self.check()?;
+        Ok(Code { ops: self.ops(), block: self.block.max(1), regs: self.top as u16 })
     }
 
     /// Controlla dimensioni e annidamento. Va chiamato prima di eseguire o tradurre.

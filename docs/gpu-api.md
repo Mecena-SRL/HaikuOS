@@ -66,7 +66,7 @@ Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verifica
 
 ## 6. Prossimi passi (**da verificare**)
 
-- Risorse dell'API: dispositivi, buffer, code con fence, sopra virtio-gpu e la CPU.
+- Risorse dell'API (dispositivi, memoria, code, linee del tempo): contratto in `docs/gpu-driver.md`, da portare su virtio-gpu.
 - Il resto del disegno della scrivania: vetro smerigliato e ombre delle finestre (il 16% che resta), poi riempimenti, copie e fusioni.
 - Calcolo generale: ordinamenti, compressione, ricerca.
 - Tipi nuovi nella lingua quando servono: virgola mobile a 32 bit, vettori.
