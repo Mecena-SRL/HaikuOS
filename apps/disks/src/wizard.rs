@@ -101,7 +101,11 @@ impl Wizard {
             (Welcome, Act::Next) => self.step = Disk,
             (Welcome, Act::Back) => return Some(Cmd::Quit),
             (Disk, Act::Pick(i)) if i < self.disks.len() && refuse(&self.disks[i]).is_none() => self.sel = Some(i),
-            (Disk, Act::Next) if self.sel.is_some() => self.step = Layout,
+            (Disk, Act::Next) if self.sel.is_some() => {
+                // Il consigliato è già scelto.
+                self.lay.get_or_insert(0);
+                self.step = Layout
+            }
             (Disk, Act::Back) => self.step = Welcome,
             (Layout, Act::Layout(i)) if i < MODES.len() && self.sel.is_some_and(|d| mode_refuse(&self.disks[d], MODES[i].0).is_none()) => self.lay = Some(i),
             (Layout, Act::Next) if self.lay.is_some() => self.step = if self.mode().is_some() { User } else { Manual },
