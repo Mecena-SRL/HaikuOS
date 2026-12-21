@@ -10,6 +10,9 @@ b[data-t], b[data-tt], b[data-f], b[data-k] { display: block; flex: none; } b[da
 .pag .isole { top: 0; background: none; box-shadow: none; } .pag .isole-basso { bottom: 0; }
 .pag .isola, .pag .isola-b { background: none; box-shadow: none; }
 .isola-b .v.ridotto > b[data-tt] { opacity: .45; }
+.pag { --velo-davanti: var(--accento-velo); } .pag .centro .davanti { background: none; } .isola-b [data-nome]::after { content: attr(data-nome); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+/* Il velo dietro il foglio davanti è uno solo e scorre da un nome all'altro. */
+.scorre { position: absolute; top: 4px; height: 36px; border-radius: 18px; background: var(--velo-davanti); transition: var(--durata-foglio) cubic-bezier(.215, .61, .355, 1); transition-property: left, width; }
 .pag .isola > .riduci { width: 20px; margin-right: 3px; color: var(--inchiostro-2); }
 .pag .campo.cerca { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: 480px; --alto: 32px; height: 32px; }
 .col { position: absolute; top: 96px; width: 248px; } .col.sx { left: 36px; } .col.dx { right: 36px; width: 200px; } .col.app { left: 304px; width: 672px; }
@@ -42,18 +45,20 @@ b[data-t], b[data-tt], b[data-f], b[data-k] { display: block; flex: none; } b[da
 
 /* L'apertura (indice-aperto.js, `scena`): la scrivania e i fogli veri, le tre isole che crescono, l'inchiostro. */
 .viva > div { position: absolute; } .viva .sfondo, .viva .inchiostro-app { inset: 0; } .viva .sfondo, .viva .foglio-vero b { background-size: 1280px 800px; }
-.viva .inchiostro-app { z-index: 2; } .viva .foglio-vero { z-index: 3; overflow: hidden; background: var(--carta); } .viva .foglio-vero b { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.viva .inchiostro-app { z-index: 2; } .viva .foglio-vero { z-index: 3; overflow: hidden; background: var(--carta); } .viva .foglio-vero b { position: absolute; left: 0; top: 0; transform-origin: 0 0; } .foglio-vero i { position: absolute; inset: 0; background-size: inherit; background-position: inherit; opacity: 0; } .foglio-vero.davanti i { opacity: 1; }
 .viva { --filo-luce: var(--accento); } .viva .carta { background: var(--carta); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--linea) calc(100% * (1 - var(--posato)) * (1 - var(--saldate))), transparent), 0 0 0 1px color-mix(in srgb, var(--filo-luce) calc(50% * var(--luce)), transparent), 0 0 0 4px color-mix(in srgb, var(--filo-luce) calc(13% * var(--luce)), transparent), 0 16px 40px -16px rgba(43,63,92,calc(.45 * var(--luce))); }
 .viva .isole > .di-prima { position: absolute; left: 6px; }
 .viva .isola { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--linea) calc(var(--filo, 0) * 100%), transparent); background: color-mix(in srgb, var(--carta) calc(var(--filo, 0) * 100%), transparent); }
-.viva .tavoli.di-prima i { background: #FFFCF7; }
+.viva .tavoli.di-prima i { background: var(--voci, #FFFCF7); }
 .campo input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: none; font: inherit; color: inherit; caret-color: var(--accento); } .campo input::placeholder { color: var(--inchiostro-3); opacity: 1; } .hk .campo input:focus-visible { outline: 0; }
 
 /* Isole trasparenti: la pagina è un vetro, lo sfondo sfocato con `velo-vetro` (carta del tema, 55% di giorno e 65% di sera: anche
    sullo sfondo peggiore il testo resta sopra 4,5:1). I testi hanno il colore pieno, niente grigi né luce; di carta restano
-   la casella di Cerca e la cartella aperta. A riposo le voci in basso sono chiare o scure secondo lo sfondo. */
-.vetro { --filo-luce: #FFFCF7; --ink: var(--inchiostro); --ink-carta: var(--carta); }
+   la casella di Cerca e la cartella aperta. A riposo le voci, in alto e in basso, sono chiare o scure secondo lo sfondo, e il
+   velo dietro quella davanti è chiaro. */
+.vetro { --filo-luce: #FFFCF7; --ink: var(--inchiostro); --voci: #FFFCF7; --voci-su: var(--inchiostro); } .vetro._fiori { --voci: #0D1B2E; --voci-su: #0D1B2E; } .vetro._milano { --voci-su: #FFFCF7; }
+.vetro .isole > .isola { --inchiostro: color-mix(in srgb, var(--ink) calc(100% * var(--posato)), var(--voci-su)); }
 .vetro .carta { background-color: transparent; background-size: auto, 1280px 800px; }
 .vetro .inchiostro-app { --accento-testo: var(--inchiostro); --inchiostro-2: var(--inchiostro); --inchiostro-3: var(--inchiostro); --velo: color-mix(in srgb, var(--inchiostro) 12%, transparent); } .vetro .cart-app { background: color-mix(in srgb, var(--carta) 55%, transparent); box-shadow: none; } [data-theme=sera] .vetro .cart-app { background: color-mix(in srgb, var(--inchiostro) 14%, transparent); }
 .vetro .campo.cerca { background: var(--carta); --inchiostro-3: color-mix(in srgb, var(--inchiostro) 64%, var(--carta)); } .vetro .campo.cerca:not(.attivo) { border-color: var(--linea); }
-.vetro .isole-basso { --inchiostro: color-mix(in srgb, var(--ink) calc(100% * var(--posato)), #FFFCF7); --inchiostro-3: color-mix(in srgb, var(--inchiostro) calc(62% + 38% * var(--posato)), transparent); --carta: color-mix(in srgb, var(--ink-carta) calc(100% * var(--posato)), #0D1B2E); }
+.vetro .isole-basso { --inchiostro: color-mix(in srgb, var(--ink) calc(100% * var(--posato)), var(--voci)); --inchiostro-3: color-mix(in srgb, var(--inchiostro) calc(62% + 38% * var(--posato)), transparent); --velo-passa: color-mix(in srgb, var(--inchiostro) 10%, transparent); --velo-davanti: color-mix(in srgb, color-mix(in srgb, var(--ink) calc(100% * var(--posato)), #FFFCF7) calc(20% - 8% * var(--posato)), transparent); }

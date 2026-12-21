@@ -2455,7 +2455,7 @@ fn main() {
     if want("apertura") {
         // Per la prova dell'Indice aperto (design/banco/indice-aperto-prova.html): la scrivania senza barre né fogli e
         // il suo sfondo sfocato da `frost`, anche con due foto affollate; poi i fogli di `isole_basso` uno alla volta
-        // al loro posto, spenti quelli che stanno dietro.
+        // al loro posto, da dietro (spenti) e davanti.
         use haiku_desk::config::{Bar, DockHide, Wallpaper};
         use haiku_desk::geom::Rect;
         for (n, foto) in [("", ""), ("_fiori", "Prato fiorito 5.jpg"), ("_milano", "Milano di notte 2.jpg")] {
@@ -2493,11 +2493,13 @@ fn main() {
             };
             let id = d.open(k, cosa);
             d.set_frame(id, r);
-            if n != "leggimi" {
-                let davanti = d.open(AppKind::Clock, None);
-                d.set_frame(davanti, Rect::new(1130, 730, 140, 60));
-            }
             d.pointer(1400, 400);
+            // Due volte: gli strumenti di File salgono nel titolo solo dopo il primo giro.
+            for _ in 0..2 {
+                shot(&mut d, &dir, &format!("apertura_{n}_davanti"));
+            }
+            let altro = d.open(AppKind::Clock, None);
+            d.set_frame(altro, Rect::new(1130, 730, 140, 60));
             shot(&mut d, &dir, &format!("apertura_{n}"));
         }
     }
