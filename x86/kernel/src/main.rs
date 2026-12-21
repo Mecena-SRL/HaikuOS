@@ -189,6 +189,8 @@ pub extern "C" fn kmain() -> ! {
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
     nic::start_core(cores);
+    // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
+    cpumk::init(cores);
     // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
     let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
@@ -261,16 +263,21 @@ pub extern "C" fn kmain() -> ! {
         "[ERRORE] programma Linux nel cuscinetto\n"
     });
     if cores >= 3 {
-        // Due core del dominio pesante: quelli di sistema possono avere lavori fissi (rete).
-        let heavy = haiku_sched::governor::split(cores as usize).1.mask & !1;
-        let a = heavy.trailing_zeros() as usize;
-        let b = (heavy & !(1 << a)).trailing_zeros() as usize;
-        match user::migrate_selftest(a, b) {
-            Some((a, b)) => {
-                console::puts("[ok] prelazione tra core: app fermata sul core 1 dopo ");
+        // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).
+        let two = cpumk::app_cores(1, 2, cores as usize);
+        let (a, b) = (two.cpu[0].unwrap_or(1) as usize, two.cpu[1].unwrap_or(2) as usize);
+        let moved = user::migrate_selftest(a, b);
+        cpumk::release(1);
+        match moved {
+            Some((na, nb)) => {
+                console::puts("[ok] prelazione tra core: app fermata sul core ");
                 console::put_dec(a as u32);
-                console::puts(" passi, ripresa sul core 2 per altri ");
+                console::puts(" dopo ");
+                console::put_dec(na as u32);
+                console::puts(" passi, ripresa sul core ");
                 console::put_dec(b as u32);
+                console::puts(" per altri ");
+                console::put_dec(nb as u32);
                 console::puts("\n");
             }
             None => console::puts("[ERRORE] prelazione tra core\n"),
@@ -313,7 +320,6 @@ pub extern "C" fn kmain() -> ! {
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
     smp::sync_simd(cores);
-    cpumk::init(cores);
     if cores >= 2 {
         console::puts(match user::guard_selftest() {
             Some(true) => "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n",
@@ -738,20 +744,22 @@ fn content_only(shell: &haiku_gui::Shell, before: u64, dmg: &mut haiku_gui::dama
 }
 
 /// Monolite → scheduler → core: un'app pesante chiede 4 thread, il registro ne concede quanti ne
-/// entrano, lo scheduler li prende dal dominio pesante e divide il lavoro. Misura contro 1 core.
+/// entrano, la federazione (`cpumk`) sceglie i core e si divide il lavoro. Misura contro 1 core.
 fn sched_bench(cores: u32) {
     use haiku_mk::ledger::{Ledger, Quota, Res};
-    use haiku_sched::{cores::{mix_work, pick}, governor::split};
+    use haiku_sched::cores::mix_work;
     const N: usize = 16_000_000;
     let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
     let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
     let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
-    let mask = pick(&split(cores as usize).1, cores as usize, grant);
+    let mask = cpumk::app_cores(1, grant, cores as usize).mask();
     let t0 = timer::now_us();
     let one = mix_work(N);
     let t1 = timer::now_us();
     let many = smp::run(mask, mix_work, N);
     let t2 = timer::now_us();
+    cpumk::report(1);
+    cpumk::release(1);
     console::puts(if one == many { "[ok] scheduler: " } else { "[ERRORE] scheduler: " });
     console::put_dec(mask.count_ones());
     console::puts(" core pesanti (quota ");
