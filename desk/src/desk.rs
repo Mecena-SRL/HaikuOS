@@ -8846,7 +8846,7 @@ impl Desk {
         let r = r0.offset(0, dy);
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 6);
+        self.panel(p, r, 14);
         let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
         ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca app, file e comandi", &th);
         let searching = !self.query.text.trim().is_empty();
@@ -8855,32 +8855,36 @@ impl Desk {
                 let tr = tr.offset(0, dy);
                 let (label, sym) = INDICE[i];
                 let on = i == self.launcher_cat;
+                // I segmenti del sistema: la scelta è una capsula di luce con segno e parola bianchi.
+                let ink = th.on(th.accent);
                 if on {
-                    p.rrect(tr, 6, th.sel_soft);
-                    p.fill(Rect::new(tr.x + 10, tr.b() - 2, tr.w - 20, 2), th.accent);
+                    p.rrect(tr, 14, th.accent);
                 } else if tr.contains(self.mx, self.my) {
-                    p.rrect(tr, 6, th.hover);
+                    p.rrect(tr, 14, th.hover);
                 }
-                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { th.accent } else { th.text2 });
+                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { ink } else { th.text2 });
                 let wt = if on { Weight::Medium } else { Weight::Regular };
                 let lw = p.text_w_ex(th.fs_small, label, crate::text::Face::Ui, wt).min(tr.w - 4);
-                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { th.text } else { th.text2 }, tr.w - 4, wt);
+                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { ink } else { th.text2 }, tr.w - 4, wt);
             }
         }
         let items = self.indice_items();
         for (i, rr) in self.indice_rows() {
             let rr = rr.offset(0, dy);
             let (icon, title, sub, _) = &items[i];
-            if i == self.search_sel {
-                p.rrect(rr, 6, th.sel_soft);
+            // La riga scelta, anche cercando: capsula di luce dei menu con le parole bianche.
+            let sel = i == self.search_sel;
+            if sel {
+                p.rrect(rr, rr.h / 2, th.accent);
             } else if rr.contains(self.mx, self.my) {
-                p.rrect(rr, 6, th.hover);
+                p.rrect(rr, rr.h / 2, th.hover);
             }
+            let (c1, c2) = if sel { (th.on(th.accent), th.on(th.accent)) } else { (th.text, th.text2) };
             let k = rr.h - 10;
             let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
             draw_app(p, &mut self.icons, *icon, ir);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, c1, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, c2, rr.r() - ir.r() - 16, Weight::Regular);
         }
         if items.is_empty() {
             let msg = if searching { "Nessun risultato" } else { "Nessun foglio recente" };
