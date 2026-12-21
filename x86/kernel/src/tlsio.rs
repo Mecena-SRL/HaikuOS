@@ -33,7 +33,7 @@ impl TimeProvider for RtcTime {
 
 static mut CONFIG: Option<Arc<ClientConfig>> = None;
 
-/// Configurazione unica: radici Mozilla (più la CA di prova con `tls-test`).
+/// Configurazione unica: radici Mozilla (più la CA di prova con `tls-test`), ALPN h2 e http/1.1.
 fn config() -> Result<Arc<ClientConfig>, HttpError> {
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(CONFIG) };
@@ -46,11 +46,13 @@ fn config() -> Result<Arc<ClientConfig>, HttpError> {
     roots
         .add(rustls::pki_types::CertificateDer::from(&include_bytes!("../../build/tlstest/ca.der")[..]))
         .map_err(|e| HttpError::Certificate(format!("{e:?}")))?;
-    let c = ClientConfig::builder_with_details(Arc::new(rustls_rustcrypto::provider()), Arc::new(RtcTime))
+    let mut c = ClientConfig::builder_with_details(Arc::new(rustls_rustcrypto::provider()), Arc::new(RtcTime))
         .with_safe_default_protocol_versions()
         .map_err(|e| HttpError::Transport(format!("{e:?}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
+    // ALPN: HTTP/2 se il sito lo offre (web::h2), altrimenti HTTP/1.1.
+    c.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let c = Arc::new(c);
     *slot = Some(c.clone());
     Ok(c)
@@ -224,6 +226,9 @@ impl Stream for TlsStream {
             *b = v;
         }
         Ok(n)
+    }
+    fn alpn(&self) -> Option<&[u8]> {
+        self.conn.alpn_protocol()
     }
 }
 

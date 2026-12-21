@@ -20,7 +20,7 @@ br=$!; sleep 1
 log=build/web-$name.log; rm -f "$log" build/web-qmp.sock
 timeout 300 qemu-system-x86_64 -snapshot -drive file=build/web.img,format=raw,if=ide,index=0,media=disk -m 512M -display none \
   -no-reboot -serial file:"$log" -qmp unix:build/web-qmp.sock,server,nowait -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
-  -rtc base=2026-12-21T12:00:00 -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 &
+  -rtc base=utc -netdev user,id=n0 -device virtio-net-pci,netdev=n0 >/dev/null 2>&1 &
 pid=$!
 for _ in $(seq 1 600); do grep -qF -e "[desk] scrivania pronta" -e "[PANIC]" "$log" 2>/dev/null && break; sleep 0.5; done
 python3 - "$url" "$wait" "$name" <<'P'
@@ -44,4 +44,4 @@ cmd("screendump", {"filename": f"build/web-{name}.ppm", "device": "vgpu"})
 P
 kill $pid $br 2>/dev/null; wait $pid 2>/dev/null
 python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" build/web-$name.ppm build/web-$name.png
-grep -aE "avviso|PANIC|dns" "$log" | head; cat build/web-bridge.log
+grep -aE "avviso|PANIC|dns" "$log" | head; grep -a "^web:" "$log" | head -5; cat build/web-bridge.log

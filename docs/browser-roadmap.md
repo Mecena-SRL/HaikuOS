@@ -56,7 +56,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - Solo `Aes128GcmSha256` nel test TLS: servono altre suite e la ripresa di sessione.
 
 ### 3. Rete
-- HTTP/2 e HTTP/3 (QUIC), cache HTTP, richieste condizionali, `zstd` (`br` fatto 21/12, `web/src/brotli.rs`), proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
+- HTTP/2 fatto 21/12 (`web/src/h2.rs`: ALPN, HPACK, controllo di flusso; prova in QEMU su nodejs.org e DuckDuckGo con `br`); resta il multiplex di più richieste per connessione e la priorità. HTTP/3 (QUIC), cache HTTP, richieste condizionali, `zstd` (`br` fatto 21/12, `web/src/brotli.rs`), proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
 - Codifiche diverse da UTF-8 (sniffing di `<meta charset>`, windows-1252, legacy CJK).
 - IDNA completo (tabella UTS #46 e NFC): oggi solo minuscole + Punycode.
 
