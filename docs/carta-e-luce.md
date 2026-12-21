@@ -449,3 +449,19 @@ dietro grigi col segno color carta. A tutto schermo gli stessi cerchi stanno nel
 puntano verso dentro (escono da tutto schermo). I segni sono disegnati solo con numeri interi
 (`Painter::seg`), il kernel non ha la virgola mobile. Prove: `design/screens/identity/cerchi*.png`
 (anteprima `cerchi`).
+
+**Isola dello stato, Regolazioni e freccia dell'isola** (Ivan 21/12/2026). Isola dello stato: i segni in più
+(Silenzio, Contrasto, Lente, Lettore) compaiono solo se accesi; oltre due stanno dietro una freccia ‹ e l'isola
+si allunga verso sinistra al clic (Esc o clic fuori la richiude). Con il pannello aperto l'isola diventa una
+pillola d'inchiostro. La capsula ambra mostra il segno di chi guarda o registra (fotocamera, registrazione), non
+la parola. **Regolazioni** («Cinque, sette, cinque», non i riquadri del Mac): un foglio unico con angolo 34
+(12 di margine + 22, concentrico), cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera), due
+cursori sottili col pomello pieno (luce e volume; trascinando mostra il numero, un clic sul pomello del volume
+lo azzera), la musica in evidenza se suona (copertina 48, ‹‹ ❚❚ ››, riga del tempo), altri cinque cerchi
+(Contrasto, Lente, Registra, Blocca, Impostazioni) e la batteria in fondo. Frecce, Invio e Spazio lo usano da
+tastiera; il foglio scende di 10 punti in 220 ms. I puntini dei tavoli accanto all'ora sono tolti: i tavoli non
+stanno nella barra, come sul Mac. **Freccia dell'isola**: l'isola dell'app finisce sempre con una freccia; al
+clic le sezioni escono in 200 ms, la freccia corre in fondo girandosi da › a ‹ e l'ora scivola a destra insieme
+all'isola; un clic sulla ‹ fa tutto all'indietro. Vale anche a tutto schermo, dopo i tre cerchi. **Trasparente**
+(Impostazioni › Aspetto) ora vuol dire senza isole: tutte le sezioni sempre in vista sul cielo. Prove:
+`design/screens/identity/barra-*.png` (anteprime `regolazioni`, `menu_isola`, `isola_freccia`).

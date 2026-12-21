@@ -142,6 +142,14 @@ pub enum Sym {
     CallIn,
     CallOut,
     Mail,
+    // Barra di sistema e Regolazioni (Ivan 21/12/2026).
+    Camera,
+    BellOff,
+    Zoom,
+    Mute,
+    VolumeLow,
+    Gear,
+    Capture,
 }
 
 pub struct Icons {
@@ -200,7 +208,7 @@ pub fn draw_app(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -630,6 +638,13 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Shield => "scudo",
         Sym::Rec => "registra",
         Sym::Mail => "posta",
+        Sym::Camera => "fotocamera",
+        Sym::BellOff => "silenzio",
+        Sym::Zoom => "zoom-avanti",
+        Sym::Mute => "muto",
+        Sym::VolumeLow => "volume-basso",
+        Sym::Gear => "impostazioni",
+        Sym::Capture => "cattura",
         Sym::Bubble => "messaggio",
         _ => return None,
     })

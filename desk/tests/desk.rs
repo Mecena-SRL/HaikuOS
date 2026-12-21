@@ -2813,6 +2813,7 @@ fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     render(&mut d);
     let v = d.isola_view();
     assert!(v.len() > 2 && v.iter().any(|s| s.1 == "Modifica"), "si allunga con le sezioni");
+    assert!(d.freccia_isola().x >= v.iter().map(|s| s.0.r()).max().unwrap(), "la freccia corre in fondo");
     let m = v.iter().find(|s| s.1 == "Modifica").unwrap().0;
     d.click(m.cx(), m.cy());
     assert!(matches!(d.overlay, Overlay::Menu(_)), "la sezione scende");
@@ -2820,6 +2821,12 @@ fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     d.key(Key::Esc, Mods::NONE);
     render(&mut d);
     assert_eq!(d.isola_view().len(), 1, "Esc la richiude");
+    for aperta in [true, false] {
+        let f = d.freccia_isola();
+        d.click(f.cx(), f.cy());
+        render(&mut d);
+        assert_eq!(d.isola_view().len() > 1, aperta, "la freccia apre e richiude");
+    }
 }
 
 #[test]
@@ -2868,15 +2875,24 @@ fn comandi_a_sinistra_e_a_tutto_schermo_nell_isola() {
 }
 
 #[test]
-fn puntini_dei_tavoli_accanto_all_ora() {
+fn isola_dello_stato_con_la_freccia() {
     let mut d = desk(1280, 800);
-    d.spaces = 1;
     render(&mut d);
-    assert_eq!(d.puntini_tavoli().w, 0, "un tavolo solo: niente puntini");
-    d.spaces = 3;
+    let (base, f) = d.isola_stato();
+    assert_eq!(f.w, 0, "niente acceso: niente freccia");
+    d.focus_mode = true;
+    d.cfg.contrasto = true;
     render(&mut d);
-    let r = d.puntini_tavoli();
-    assert!(r.w > 0 && (r.x - 640).abs() < 160, "accanto all'ora, al centro");
-    d.click(r.cx(), r.cy());
-    assert_eq!(d.overlay, Overlay::Mission);
+    let (due, f) = d.isola_stato();
+    assert!(f.w == 0 && due.w > base.w, "due segni accesi stanno in vista");
+    d.lente = 8;
+    render(&mut d);
+    let (tre, f) = d.isola_stato();
+    assert!(f.w > 0 && tre.w == base.w, "dal terzo, tutti dietro la freccia");
+    d.click(f.cx(), f.cy());
+    render(&mut d);
+    assert!(d.isola_stato().0.w > due.w, "la freccia allunga l'isola");
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.isola_stato().0.w, base.w, "Esc la richiude");
 }

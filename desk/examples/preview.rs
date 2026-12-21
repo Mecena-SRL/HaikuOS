@@ -160,6 +160,99 @@ fn main() {
         }
         snap(&mut d, &dir, "isola");
     }
+    if want("menu_isola") {
+        // I menu dell'isola dell'app aperti uno per uno; poi la barra trasparente con tutte le voci.
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        let a = d.isola_view()[0].0;
+        d.click(a.cx(), a.cy());
+        d.settle();
+        // Il primo con un clic, gli altri passandoci sopra (come sul Mac: il menu segue il puntatore).
+        for (k, (r, _)) in d.isola_view().into_iter().enumerate().skip(1).take(4) {
+            if k == 1 {
+                d.click(r.cx(), r.cy());
+            } else {
+                d.pointer(r.cx(), r.cy());
+            }
+            d.settle();
+            snap(&mut d, &dir, &format!("menu_isola_{k}"));
+        }
+        d.key(Key::Esc, Mods::NONE);
+        d.cfg.isole = 2;
+        d.settle();
+        d.invalidate();
+        snap(&mut d, &dir, "barra_trasparente");
+        let m = d.isola_view()[2].0;
+        d.click(m.cx(), m.cy());
+        d.settle();
+        snap(&mut d, &dir, "barra_trasparente_menu");
+    }
+    if want("isola_freccia") {
+        // La freccia dell'isola dell'app (Ivan 21/12/2026): le sezioni escono in 200 ms e la freccia
+        // corre in fondo girandosi; un clic su ‹ le richiude. Poi lo stesso a tutto schermo.
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        let mut film = |d: &mut Desk, nome: &str| {
+            let f = d.freccia_isola();
+            d.click(f.cx(), f.cy());
+            let t0 = d.now;
+            for i in 0..12 {
+                d.tick(t0 + i * 20);
+                d.invalidate();
+                snap(d, &dir, &format!("{nome}_{i:02}"));
+            }
+        };
+        film(&mut d, "freccia_apre");
+        film(&mut d, "freccia_chiude");
+        d.toggle_full(id);
+        d.settle();
+        d.pointer(640, 1);
+        d.settle();
+        film(&mut d, "freccia_pieno");
+        let m = d.isola_view()[2].0;
+        d.click(m.cx(), m.cy());
+        d.settle();
+        snap(&mut d, &dir, "freccia_pieno_menu");
+    }
+    if want("regolazioni") {
+        // Isola dello stato e Regolazioni (Ivan 21/12/2026): un segno acceso, tre dietro la freccia,
+        // l'isola allungata, la capsula ambra con le icone, il foglio «cinque, sette, cinque».
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.battery = Some(87);
+        d.focus_mode = true;
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_1_segno");
+        d.cfg.contrasto = true;
+        d.cfg.lettore = true;
+        d.rec = Some(haiku_desk::desk::Recording { area: haiku_desk::geom::Rect::new(0, 0, 10, 10), frames: Vec::new(), last: 0, t0: 0 });
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_2_freccia");
+        let f = d.isola_stato().1;
+        d.click(f.cx(), f.cy());
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_3_lunga");
+        d.key(Key::Esc, Mods::NONE);
+        (d.cfg.contrasto, d.cfg.lettore, d.rec) = (false, false, None);
+        let song = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[0];
+        if let haiku_desk::fs::Kind::Audio { title, artist, secs, .. } = d.fs.node(song).kind.clone() {
+            (d.media.title, d.media.artist, d.media.dur) = (title, artist, secs * 1000);
+        }
+        (d.media.track, d.media.pos, d.media.playing, d.media.volume) = (Some(song), 72_000, true, 560);
+        d.brightness = 1000; // il velo della luce bassa scurirebbe la prova
+        let p = d.isola_stato().0;
+        d.click(p.cx(), p.cy());
+        d.tick(d.now + 400);
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_4_foglio");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_5_tasti");
+    }
     if want("stato") {
         // Isola dello stato: capsula ambra mentre si registra lo schermo, Silenzio, Spegni.
         let mut d = new(12);
