@@ -28,6 +28,7 @@ haiku-archivio = { path = "../archivio" }
 haiku-md = { path = "../md" }
 haiku-posta = { path = "../apps/postacore" }
 haiku-calendario = { path = "../apps/calendariocore" }
+haiku-calcolatrice = { path = "../apps/calcolatricecore" }
 haiku-contatti = { path = "../apps/contatticore" }
 haiku-messaggi = { path = "../apps/messaggicore" }
 # Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.

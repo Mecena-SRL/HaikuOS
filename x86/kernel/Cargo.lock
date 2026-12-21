@@ -547,6 +547,13 @@ name = "haiku-bt"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-calcolatrice"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
@@ -587,6 +594,7 @@ dependencies = [
  "haiku-appunti",
  "haiku-archivio",
  "haiku-browser",
+ "haiku-calcolatrice",
  "haiku-calendario",
  "haiku-caps",
  "haiku-carta",
