@@ -21,12 +21,16 @@ fn wh() -> u16 {
 }
 /// Miniature più piccole sotto i 640 punti (telefono, PSP).
 fn cell() -> u16 {
-    if ww() < 640 { 104 } else { 160 }
+    // SAFETY: un solo thread per app.
+    let z = unsafe { (*core::ptr::addr_of!(APP)).zoom };
+    if z > 0 { z } else if ww() < 640 { 104 } else { 160 }
 }
 fn cols() -> usize {
     ((ww().saturating_sub(24)) / (cell() + GAP)).max(1) as usize
 }
 const K_SYS: u32 = 0x8000_0000;
+const F5: u32 = K_UP + 20;
+const F9: u32 = K_UP + 24;
 const GAP: u16 = 8;
 const TOP: u16 = 52;
 /// Altezza della striscia dei Ricordi in cima alla Libreria.
@@ -35,9 +39,11 @@ const HEAD: u16 = 30;
 const MAX: usize = 1024;
 const MONTHS: [&str; 12] = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 /// Viste: le prime tre, poi le Raccolte automatiche decise dal sistema (`fotocat::CATS`, stesso ordine).
-const VIEWS: [&str; 11] = ["Libreria", "Preferiti", "Nascoste", "Schermate", "Video", "Panorami", "Verticali", "Quadrate", "Recenti", "Luoghi", "Persone"];
-const HIDDEN: usize = 2;
-const CATS0: usize = 3;
+const VIEWS: [&str; 12] = ["Libreria", "Album", "Preferiti", "Nascoste", "Schermate", "Video", "Panorami", "Verticali", "Quadrate", "Recenti", "Luoghi", "Persone"];
+const ALBUMS: usize = 1;
+const FAVS: usize = 2;
+const HIDDEN: usize = 3;
+const CATS0: usize = 4;
 /// Ritocchi (come la Foto della scrivania): nome, passo, minimo, massimo.
 const EDITS: [(&str, i16, i16, i16); 6] = [("Ruota", 1, 0, 3), ("Esposizione", 50, -500, 500), ("Contrasto", 50, -500, 500), ("Saturazione", 50, -500, 500), ("Calore", 50, -500, 500), ("Filtro", 1, 0, 3)];
 const LOOKS: [&str; 4] = ["Originale", "B/N", "Seppia", "Vivido"];
@@ -77,6 +83,8 @@ struct Pic {
     secs: u16,
     min: u32,
     name: (u16, u8),
+    /// Cartella (l'album), nello stesso deposito dei nomi.
+    dir: (u16, u8),
     /// Ritocchi: quarti di giro, esposizione, contrasto, saturazione, calore, filtro.
     ed: [i16; 6],
     /// Nascosta: solo in Nascoste, dopo la password della persona.
@@ -86,7 +94,7 @@ struct Pic {
     /// Nel Cestino (Ctrl+Z la rimette).
     gone: bool,
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), dir: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
 static mut NAMES: [u8; 32768] = [0; 32768];
 static mut INFO: [u8; 4096] = [0; 4096];
@@ -126,9 +134,16 @@ struct App {
     nmemo: usize,
     /// Presentazione: ms dell'ultimo cambio (0 = ferma).
     slide: u32,
+    /// Album aperto (indice della foto che ne dà il nome; `usize::MAX` = elenco degli album)
+    /// e, nell'elenco, gli album: copertina (indice in `list`) e quante foto.
+    alb: usize,
+    albs: [(u16, u16); 48],
+    nalb: usize,
+    /// Lato delle miniature scelto con Ctrl+più/meno (0 = secondo lo schermo).
+    zoom: u16,
 }
 
-static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 32], qn: 0, send: false, faces: false, ask: None, trashed: [0; 16], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0 };
+static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 32], qn: 0, send: false, faces: false, ask: None, trashed: [0; 16], nt: 0, info: 0, note: [0; 96], nn: 0, mon: 0, memo: [(0, 0); 3], nmemo: 0, slide: 0, alb: usize::MAX, albs: [(0, 0); 48], nalb: 0, zoom: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -142,6 +157,9 @@ fn names() -> &'static mut [u8; 32768] {
 fn mkey(p: &Pic) -> u32 {
     let (m, y, _) = month(p.min);
     y * 12 + m as u32 + 1
+}
+fn dir(p: &Pic) -> &'static [u8] {
+    &names()[p.dir.0 as usize..p.dir.0 as usize + p.dir.1 as usize]
 }
 fn name(p: &Pic) -> &'static [u8] {
     &names()[p.name.0 as usize..p.name.0 as usize + p.name.1 as usize]
@@ -186,19 +204,19 @@ fn load(a: &mut App, out: &mut Out) {
             let (t, secs, min, fav) = (b[i + 2], u16_at(i + 7), u32::from_le_bytes([b[i + 9], b[i + 10], b[i + 11], b[i + 12]]), b[i + 17] & 1 != 0);
             let (h, cats) = (u16_at(i), b[i + 18]);
             i += 19;
-            let mut nm = (0u16, 0u8);
+            let mut nm = [(0u16, 0u8); 2];
             for k in 0..if t == 3 { 5 } else { 2 } {
                 let n = *b.get(i).unwrap_or(&0) as usize;
-                if k == 0 && pool + n <= names().len() && i + 1 + n <= len {
+                if k < 2 && pool + n <= names().len() && i + 1 + n <= len {
                     names()[pool..pool + n].copy_from_slice(&b[i + 1..i + 1 + n]);
-                    nm = (pool as u16, n as u8);
+                    nm[k] = (pool as u16, n as u8);
                     pool += n;
                 }
                 i += 1 + n;
             }
             from += 1;
             if t != 3 && a.n < MAX {
-                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm, ed: [0; 6], hid: false, cats, gone: false };
+                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm[0], dir: nm[1], ed: [0; 6], hid: false, cats, gone: false };
                 a.n += 1;
             }
         }
@@ -211,6 +229,9 @@ fn load(a: &mut App, out: &mut Out) {
 impl App {
     fn filter(&mut self) {
         self.shown = 0;
+        if self.view != ALBUMS {
+            self.alb = usize::MAX;
+        }
         if self.view != HIDDEN {
             self.unlocked = false;
         }
@@ -218,7 +239,8 @@ impl App {
             let p = &pics()[i];
             let inview = match self.view {
                 0 => true,
-                1 => p.fav,
+                FAVS => p.fav,
+                ALBUMS => self.alb == usize::MAX || dir(p) == dir(&pics()[self.alb]),
                 v => v >= CATS0 && p.cats & 1 << (v - CATS0) != 0,
             };
             if !p.gone && if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) && (self.mon == 0 || mkey(p) == self.mon) } {
@@ -233,6 +255,9 @@ impl App {
             }
         }
         (self.sel, self.top) = (0, 0);
+        if self.cards() {
+            self.albums();
+        }
         // Ricordi: i tre mesi con più foto (almeno due), solo nella Libreria intera.
         self.nmemo = 0;
         if self.view == 0 && self.qn == 0 && self.mon == 0 {
@@ -250,6 +275,25 @@ impl App {
                     }
                 }
                 k += n;
+            }
+        }
+    }
+    /// Elenco degli album: si vede quando la vista è Album e non se ne è aperto uno.
+    fn cards(&self) -> bool {
+        self.view == ALBUMS && self.alb == usize::MAX && self.qn == 0
+    }
+    /// Gli album dalle foto della vista (dal più recente): una carta per cartella.
+    fn albums(&mut self) {
+        self.nalb = 0;
+        for k in 0..self.shown {
+            let d = dir(self.pic(k));
+            match self.albs[..self.nalb].iter().position(|a| dir(self.pic(a.0 as usize)) == d) {
+                Some(j) => self.albs[j].1 += 1,
+                None if self.nalb < self.albs.len() => {
+                    self.albs[self.nalb] = (k as u16, 1);
+                    self.nalb += 1;
+                }
+                None => {}
             }
         }
     }
@@ -289,12 +333,32 @@ impl App {
         }
     }
     fn key(&mut self, k: u32) {
-        let last = self.shown.saturating_sub(1);
+        let last = if self.cards() { self.nalb } else { self.shown }.saturating_sub(1);
         if k & K_SYS != 0 {
             if k & 0x0F00_0000 == 0 {
                 // SAFETY: un solo thread per app.
                 unsafe { *core::ptr::addr_of_mut!(AREA) = (((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16) };
             }
+            return;
+        }
+        // Tasti come la Foto della scrivania: Alt+1-3 viste, «.» preferito, F9 Proprietà,
+        // F5 presentazione, Ctrl+R ruota, Ctrl+più/meno miniature.
+        let k = match k {
+            0x0200_0031..=0x0200_0033 => K_MENU | (k & 0xF),
+            46 if self.open => 102,
+            F9 => 105,
+            F5 => K_MENU | M_SLIDE,
+            _ => k,
+        };
+        if k == K_CTRL | 114 && self.open {
+            let i = self.list[self.sel] as usize;
+            pics()[i].ed[0] = (pics()[i].ed[0] + 1) % 4;
+            self.dirty = true;
+            return;
+        }
+        if (k == K_CTRL | 43 || k == K_CTRL | 45) && !self.open {
+            let c = cell() as i32 + if k & 0xFF == 43 { 30 } else { -30 };
+            self.zoom = c.clamp(80, 240) as u16;
             return;
         }
         if self.edit && self.open {
@@ -349,8 +413,8 @@ impl App {
             (self.open, self.slide, self.edit, self.info) = (true, 1, false, 0);
             return;
         }
-        if k == 27 && !self.open && self.qn == 0 && self.mon > 0 {
-            self.mon = 0;
+        if k == 27 && !self.open && self.qn == 0 && (self.mon > 0 || self.view == ALBUMS && self.alb != usize::MAX) {
+            (self.mon, self.alb) = (0, usize::MAX);
             return self.filter();
         }
         if matches!(k, K_LEFT | K_RIGHT | 27) {
@@ -401,6 +465,10 @@ impl App {
             101 if self.open => (self.edit, self.row) = (true, 1),
             _ if k == K_MENU | M_EDIT && self.open => (self.edit, self.row) = (true, 1),
             _ if k == K_MENU | M_RESET && self.open => pics()[self.list[self.sel] as usize].ed = [0; 6],
+            13 if self.cards() && self.sel < self.nalb => {
+                self.alb = self.list[self.albs[self.sel].0 as usize] as usize;
+                self.filter();
+            }
             13 if self.shown > 0 => self.open = true,
             27 | 8 => self.open = false,
             9 => {
@@ -452,7 +520,7 @@ impl App {
     }
     fn click(&mut self, x: u16, y: u16) {
         if y < TOP {
-            if let Some(v) = (x >= 12).then(|| (x - 12) as usize / 112).filter(|&v| v <= CATS0) {
+            if let Some(v) = (x >= 12).then(|| ((x - 12) / tab_w()) as usize).filter(|&v| v <= CATS0) {
                 // Il quarto pulsante passa alla raccolta dopo.
                 self.view = if v < CATS0 { v } else if self.view < CATS0 || self.view + 1 == VIEWS.len() { CATS0 } else { self.view + 1 };
                 self.open = false;
@@ -475,6 +543,18 @@ impl App {
             if k < self.nmemo {
                 let i = (self.memo[k].0 & 0xFFFF) as usize;
                 self.mon = mkey(self.pic(i));
+                self.filter();
+            }
+            return;
+        }
+        if self.cards() {
+            let (c, n) = (cell() + GAP, cols());
+            let fit = ((wh() - TOP) / (c + 24)).max(1) as usize;
+            let first = (self.sel / n + 1).saturating_sub(fit) * n;
+            let k = first + ((y - TOP) / (c + 24)) as usize * n + (x.saturating_sub(16) / c) as usize;
+            if k < self.nalb {
+                self.sel = k;
+                self.alb = self.list[self.albs[k].0 as usize] as usize;
                 self.filter();
             }
             return;
@@ -502,6 +582,35 @@ impl App {
     }
 }
 
+const ESC: &[u8] = " · Esc".as_bytes();
+
+/// Passo dei pulsanti delle viste: 112 punti, meno sugli schermi stretti.
+fn tab_w() -> u16 {
+    ((ww().saturating_sub(24)) / (CATS0 as u16 + 1)).min(112)
+}
+
+/// Album come carte: copertina, nome della cartella e numero di foto.
+fn cards(d: &mut Cmds, a: &App) {
+    let (c, n) = (cell() + GAP, cols());
+    let fit = ((wh() - TOP) / (c + 24)).max(1) as usize;
+    let first = (a.sel / n + 1).saturating_sub(fit) * n;
+    for k in first..a.nalb {
+        let (x, y) = (16 + (k % n) as u16 * c, TOP + ((k - first) / n) as u16 * (c + 24));
+        if y + c > wh() {
+            break;
+        }
+        let p = a.pic(a.albs[k].0 as usize);
+        if k == a.sel {
+            d.rect(x - 4, y - 4, cell() + 8, cell() + 8, 12, T_ACCENT);
+        }
+        d.image(x, y, cell(), cell(), p.h, 8, false);
+        d.text_st(x, y + cell() + 4, cell(), 0, T_TEXT, 1 | 8, dir(p));
+        let mut b = [0u8; 8];
+        let e = num(&mut b, 0, a.albs[k].1 as u32, 1);
+        d.text_st(x, y + cell() + 4, cell(), 12, T_TEXT2, 2, &b[..e]);
+    }
+}
+
 /// «Novembre 2026» in `b`; restituisce la fine.
 fn month_name(b: &mut [u8], min: u32) -> usize {
     let (m, y, _) = month(min);
@@ -511,11 +620,12 @@ fn month_name(b: &mut [u8], min: u32) -> usize {
 }
 
 fn paint(d: &mut Cmds, a: &App) {
+    let tw = tab_w();
     for (i, v) in VIEWS[..CATS0].iter().enumerate() {
-        d.button_h(12 + i as u16 * 112, 8, 104, 32, v.as_bytes(), i == a.view);
+        d.button_h(12 + i as u16 * tw, 8, tw - 8, 32, v.as_bytes(), i == a.view);
     }
     let c = if a.view >= CATS0 { VIEWS[a.view] } else { "Raccolte" };
-    d.button_h(12 + CATS0 as u16 * 112, 8, 104, 32, c.as_bytes(), a.view >= CATS0);
+    d.button_h(12 + CATS0 as u16 * tw, 8, tw - 8, 32, c.as_bytes(), a.view >= CATS0);
     if a.qn > 0 {
         let mut b = [0u8; 48];
         b[..7].copy_from_slice(b"Cerca: ");
@@ -568,6 +678,9 @@ fn paint(d: &mut Cmds, a: &App) {
         d.text_st(0, wh() - 36, ww() - 16, 0, T_WINDOW, 2, &b[..i]);
         return;
     }
+    if a.cards() {
+        return cards(d, a);
+    }
     if a.grid0() > TOP {
         d.text(16, TOP + 4, 0, 18, T_TEXT, true, b"Ricordi");
         for k in 0..a.nmemo {
@@ -579,11 +692,19 @@ fn paint(d: &mut Cmds, a: &App) {
             d.text(x + 10, TOP + 117, 0, 0, T_WINDOW, true, &b[..e]);
         }
     }
+    if a.view == ALBUMS && a.alb != usize::MAX && a.qn == 0 {
+        let mut b = [0u8; 72];
+        let n = dir(&pics()[a.alb]).len().min(60);
+        b[..n].copy_from_slice(&dir(&pics()[a.alb])[..n]);
+        let e = n + ESC.len();
+        b[n..e].copy_from_slice(ESC);
+        d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2 | 4, &b[..e]);
+    }
     if a.mon > 0 && a.qn == 0 {
         let mut b = [0u8; 32];
         let e = month_name(&mut b, a.pic(0).min);
-        b[e..e + 6].copy_from_slice(" · Esc".as_bytes());
-        d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2, &b[..e + 6]);
+        b[e..e + ESC.len()].copy_from_slice(ESC);
+        d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2, &b[..e + ESC.len()]);
     }
     let (mut y, mut row) = (a.grid0(), 0);
     a.rows(|k, n, head| {
