@@ -487,9 +487,9 @@ impl Server {
 }
 
 /// I servizi che il kernel segue davvero (`nasd`: accensione e porta; hotspot e DHCP solo accensione).
-/// Il VPN non ha ancora un ruolo da server: la scheda lo dice.
+/// Tutti i «pronti» sono collegati.
 fn live(id: &str) -> bool {
-    matches!(id, "sftp" | "webdav" | "haikunet" | "hotspot" | "dhcp" | "firewall")
+    matches!(id, "sftp" | "webdav" | "haikunet" | "hotspot" | "dhcp" | "firewall" | "vpn")
 }
 
 /// I servizi che dopo l'accesso controllano «chi può usare» (WebDAV e SFTP).
@@ -925,6 +925,8 @@ impl Server {
         } else if s.port != 0 {
             h += th.fs_small + 8 + 34 + if two && port != s.port { 36 } else { 0 } + 8;
         }
+        let vpn_msg = if s.id == "vpn" { wrap(p, area.w - 28, th.fs_small, tr("Entrano i dispositivi abbinati con il codice (NAS abbinati, nella scheda HaikuNet). Ognuno ha il suo indirizzo nel tunnel: 10.9.0.2, 10.9.0.3… nell'ordine dell'elenco. Il tunnel arriva solo ai servizi del NAS, non alla rete di casa.")) } else { Vec::new() };
+        h += if vpn_msg.is_empty() { 0 } else { lh * vpn_msg.len() as i32 + 8 };
         let users = self.who_list();
         if enforced(s.id) {
             h += th.fs_small + 8 + lh + 6 + 30 * users.len() as i32 + 8;
@@ -966,6 +968,13 @@ impl Server {
                 }
             }
             yy += 34 + 8;
+        }
+        for l in &vpn_msg {
+            p.text_raw(g.x + 14, yy, th.fs_small, l, th.text2, Face::Ui, Weight::Regular);
+            yy += lh;
+        }
+        if !vpn_msg.is_empty() {
+            yy += 8;
         }
         if enforced(s.id) {
             p.text_m(g.x + 14, yy, th.fs_small, "CHI PUÒ USARLO", th.text2);
