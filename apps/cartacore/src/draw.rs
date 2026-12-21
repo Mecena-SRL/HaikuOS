@@ -278,6 +278,7 @@ impl Carta {
         item(o, 11, 0, "Ctrl H", "Sostituisci…");
         item(o, 12, 0, "F3", "Trova successivo");
         item(o, 13, 0, "Maiusc F3", "Trova precedente");
+        item(o, 15, (self.t.case as u8) << 1, "", "Distingui maiuscole");
         menu(o, "Formato");
         for (i, s) in STYLES.iter().enumerate() {
             item(o, 40 + i as u16, on(tag & HEAD == i as u8), &format!("Ctrl {i}"), s);
@@ -309,7 +310,10 @@ impl Carta {
         item(o, 75, on(self.zoom.is_none()), "", "Larghezza pagina");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Y", "Ripeti");
-        verb(o, 10, 0, 2, "Ctrl F", "Cerca");
+        if !self.t.cerca {
+            verb(o, 10, 0, 2, "Ctrl F", "Cerca");
+        }
+        self.t.declare_cerca(o);
         if !self.t.m.cells {
             // Stile, B I U, quattro allineamenti, due elenchi, Struttura: come `paint_tools`.
             let (h, fs) = (self.tb_h(), self.t.m.fs);

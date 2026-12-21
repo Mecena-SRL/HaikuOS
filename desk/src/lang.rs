@@ -383,6 +383,7 @@ const EN: &[(&str, &str)] = &[
     ("Dischi può cancellare dati e partizioni.", "Disks can erase data and partitions."),
     ("Disco intero", "Whole disk"),
     ("Dispositivi", "Devices"),
+    ("Distingui maiuscole", "Match case"),
     ("Diverse dai predefiniti", "Different from the defaults"),
     ("Dividi", "Split"),
     ("Dividi a sinistra e destra", "Split left and right"),

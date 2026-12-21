@@ -721,6 +721,9 @@ pub trait App {
     }
     /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
     fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}
+    /// La casella prende i tasti (`su`) o li lascia: per le app a cuore, che lo dicono al cuore
+    /// (`SYS_CERCA`) e intanto non mostrano il cursore nel documento.
+    fn cerca_su(&mut self, _su: bool) {}
     /// Cartellino dei tasti a sola icona che l'app disegna da sé (Ivan 21/12/2026: «sempre icone senza
     /// testo»): il tasto sotto (x, y) e la sua parola col tasto («Dividi · F3»). Il sistema lo mostra
     /// come quello dei verbi, anche sulla riga salita nel titolo.

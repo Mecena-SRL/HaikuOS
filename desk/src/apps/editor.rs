@@ -1,7 +1,7 @@
 //! Testo come Kate: lo stesso cuore dell'app isolata (`haiku_testo`, `apps/testocore`), che
 //! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
 //! Il lavoro si salva da solo (`App::autosave`); i file in Documenti vanno anche su disco
-//! (`Ctx::office_store`).
+//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10): resta solo Sostituisci.
 use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_WHEEL};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -35,7 +35,8 @@ impl Editor {
             Some(Kind::Code(t)) => (t.as_str(), true),
             _ => ("", false),
         };
-        let t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
+        let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
+        t.key(K_SYS | SYS_CERCA);
         let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
         e
@@ -139,7 +140,19 @@ impl App for Editor {
         if self.t.clip != *cx.clip {
             *cx.clip = self.t.clip.clone();
         }
+        if self.d.fuoco() {
+            cx.reqs.push(Req::Cerca);
+        }
         r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];
@@ -153,6 +166,9 @@ impl App for Editor {
             self.t.clip_in(cx.clip);
             self.send(K_MENU | id as u32);
             *cx.clip = self.t.clip.clone();
+            if self.d.fuoco() {
+                cx.reqs.push(Req::Cerca);
+            }
         }
     }
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
