@@ -1,7 +1,7 @@
 //! La scrivania: barra dei menu globale (q027), dock fluttuante con ingrandimento (q032, q034),
 //! finestre con semafori a sinistra (q005, q006), tiling ai bordi (q025), scrivanie virtuali e
-//! Mission Control, Spotlight (Cmd+Spazio, q043), Cmd+Tab (q026), Centro di controllo (q042),
-//! centro notifiche da destra (q039), Launchpad (q037), schermata di blocco (q101).
+//! Mission Control, Cmd+Tab (q026), Centro di controllo (q042),
+//! centro notifiche da destra (q039), Indice (q037, `desk/indice.rs`), schermata di blocco (q101).
 use crate::app::*;
 use crate::apps;
 use crate::celle::{Celle, CH, CW};
@@ -23,6 +23,8 @@ use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
 
 mod aiuto;
+mod indice;
+pub use indice::{Scaffale, Voce};
 mod menu_tasti;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,8 +81,8 @@ pub struct Win {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Overlay {
     None,
-    Launchpad,
-    Spotlight,
+    /// L'Indice aperto a tutto schermo (`desk/indice.rs`).
+    Indice,
     Control,
     Notifications,
     Mission,
@@ -88,7 +90,7 @@ pub enum Overlay {
     Menu(usize),
     Context,
     Lock,
-    /// Menu delle applicazioni a categorie (KDE Kickoff).
+    /// L'Indice piccolo: categorie e voci in un pannello.
     Launcher,
     /// Istantanea o registrazione: selezione, finestra o barra (Cmd+Maiusc+4/5).
     Capture,
@@ -130,8 +132,8 @@ enum Drag {
     Slider(u8, bool),
     Mission { id: u32, x: i32, y: i32 },
     Icon { id: Id, x: i32, y: i32 },
-    /// Elemento del Launchpad trascinato: (cartella aperta, indice).
-    Lp { folder: Option<usize>, i: usize, x: i32, y: i32, moving: bool },
+    /// App, cartella o scaffale dell'Indice aperto: clic, oppure trascinamento.
+    Indice { che: indice::Preso, x: i32, y: i32, moving: bool },
     /// Icona del dock: clic, oppure trascinamento per riordinare o togliere.
     Dock { k: AppKind, x: i32, y: i32, moving: bool },
     /// Gesto del telefono a tocco dalla lineetta (`su`) o dal bordo sinistro; `fermo` = ultimo movimento.
@@ -224,6 +226,8 @@ pub const APRI_CON: u16 = 928;
 /// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
 pub const BARRA_VERBO: u16 = 3000;
 pub const BARRA_SOTTO: u16 = 3010;
+/// Le app fisse dell'Orizzonte, finché la persona non le cambia.
+const FISSE: [AppKind; 4] = [AppKind::Files, AppKind::Browser, AppKind::Documents, AppKind::Music];
 /// Fissa o libera la scheda del foglio (menu del titolo, solo nei fascicoli).
 pub const FISSA: u16 = 3020;
 const FISSA_BIT: i32 = 1 << 29;
@@ -449,12 +453,13 @@ pub struct Desk {
     mru: Vec<u32>,
     switch_sel: usize,
     launcher_cat: usize,
-    /// Griglia delle app con cartelle (Launchpad).
-    /// Avviato dalla chiavetta live: nel lanciatore compare «Installa HaikuOS».
+    /// Avviato dalla chiavetta live: nell'Indice compare «Installa HaikuOS».
     pub live: bool,
-    pub lp: Vec<LpItem>,
-    pub lp_open: Option<usize>,
-    lp_rename: Option<ui::TextField>,
+    /// Le app dell'Indice, scaffale per scaffale, nell'ordine della persona.
+    pub scaffali: Vec<Scaffale>,
+    ia: indice::Aperto,
+    /// Dove finisce la parola «Indice» nella barra (dopo c'è il segno che lo rimpicciolisce).
+    nomi_indice: i32,
     pub cap_mode: CapMode,
     pub cap_bar: bool,
     pub cap_sel: Option<Rect>,
@@ -471,7 +476,7 @@ pub struct Desk {
     toasts: Vec<(Notif, u32)>,
     /// Ultimo foglio chiuso, da riaprire per 8 s («Foglio chiuso · Annulla»).
     closed: Option<(Win, u32)>,
-    menu_items: Vec<MenuItem>,
+    pub menu_items: Vec<MenuItem>,
     menu_at: (i32, i32),
     /// Lista più alta dello schermo (PSP, terminale): quanto è scorsa, in punti.
     menu_top: i32,
@@ -713,16 +718,16 @@ impl Desk {
             expose: None,
             last_click: (0, 0, 0, 0),
             drag: Drag::None,
-            pinned: vec![AppKind::Files, AppKind::Browser, AppKind::Documents, AppKind::Music],
+            pinned: FISSE.into(),
             bounce: Vec::new(),
             mru: Vec::new(),
             switch_sel: 0,
             launcher_cat: 0,
             external: None,
             live: false,
-            lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).map(LpItem::App).collect(),
-            lp_open: None,
-            lp_rename: None,
+            scaffali: indice::famiglie(),
+            ia: indice::Aperto::default(),
+            nomi_indice: 40,
             cap_mode: CapMode::Area,
             cap_bar: false,
             cap_sel: None,
@@ -917,6 +922,9 @@ impl Desk {
     }
 
     pub fn bar_visible(&self) -> bool {
+        if self.pagina() {
+            return true;
+        }
         // Password e permessi si chiedono dalla barra: anche sopra lo schermo intero prima ricompare lei.
         if self.overlay == Overlay::Admin {
             return true;
@@ -940,13 +948,16 @@ impl Desk {
     }
 
     fn dock_visible(&self) -> bool {
+        if self.pagina() {
+            return true;
+        }
         if self.overlay == Overlay::Lock || self.bare_top() || self.lineetta() {
             return false;
         }
         match self.cfg.dock_hide {
             DockHide::Never => true,
             DockHide::Fullscreen => !self.fullscreen_active() || self.near_dock_edge(),
-            DockHide::Auto => self.near_dock_edge() || matches!(self.overlay, Overlay::Launchpad),
+            DockHide::Auto => self.near_dock_edge(),
             // KDE: si nasconde se una finestra della scrivania lo tocca.
             DockHide::Dodge => {
                 if self.near_dock_edge() {
@@ -1125,7 +1136,8 @@ impl Desk {
         // Le Proprietà guardano il file, non lo aprono: niente recenti, e non sono il suo foglio.
         let prop = k == AppKind::Proprieta;
         if let Some(f) = file.filter(|_| !prop) {
-            self.fs.touch_recent(f);
+            let ora = self.now_min();
+            self.fs.touch_recent(f, ora);
         }
         // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
         if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file) {
@@ -1782,7 +1794,8 @@ impl Desk {
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
-        t + &barra + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
+        let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|a| format!(" {a:?}")).collect::<String>()) };
+        t + &barra + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1802,6 +1815,8 @@ impl Desk {
         self.predefinite.clear();
         self.nascosti.clear();
         self.sotto_app.clear();
+        self.ia_leggi(text);
+        self.pinned = FISSE.into();
         let sfondo = self.sfondo.take();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
@@ -1819,6 +1834,9 @@ impl Desk {
                 if let Some(i) = i.parse::<usize>().ok().filter(|&i| i < self.spaces) {
                     self.rename_space(i, n);
                 }
+            } else if let Some(r) = l.strip_prefix("fisse") {
+                let v = self.ia_app();
+                self.pinned = r.split(' ').filter_map(|n| v.iter().copied().find(|a| format!("{a:?}") == n)).collect();
             } else if let Some(r) = l.strip_prefix("usato ") {
                 self.load_used(Some(r));
             } else if let Some(r) = l.strip_prefix("memo ") {
@@ -2010,9 +2028,9 @@ impl Desk {
                 }
                 t
             }
-            Overlay::Launcher | Overlay::Spotlight => {
-                let v = if self.overlay == Overlay::Launcher { self.indice_items() } else { self.search_results() };
-                v.get(self.search_sel).map_or_else(|| tr("Indice").into(), |h| format!("{}. {}", h.1, h.2))
+            Overlay::Indice => self.ia_parla(),
+            Overlay::Launcher => {
+                self.indice_items().get(self.search_sel).map_or_else(|| tr("Indice").into(), |h| format!("{}. {}", h.1, h.2))
             }
             Overlay::Switcher => self.switch_apps().get(self.switch_sel).map_or(String::new(), |a| a.name().into()),
             Overlay::Lock => tr("Schermata di blocco. Invio per entrare").into(),
@@ -2144,7 +2162,7 @@ impl Desk {
 
     /// Indice (tasto Super da solo, voce del menu di sistema): apre o chiude l'elenco delle app.
     fn indice(&mut self) {
-        self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad });
+        self.show_overlay(if self.cfg.launcher_menu || !self.indice_ci_sta() { Overlay::Launcher } else { Overlay::Indice });
     }
 
     fn show_overlay(&mut self, o: Overlay) {
@@ -2158,9 +2176,10 @@ impl Desk {
         if self.overlay == Overlay::Notifications {
             self.held = 0; // visti: l'appuntamento non ha più niente da dire
         }
-        if matches!(self.overlay, Overlay::Spotlight | Overlay::Launchpad | Overlay::Launcher | Overlay::Mission) {
+        if matches!(self.overlay, Overlay::Indice | Overlay::Launcher | Overlay::Mission) {
             self.query.set("");
             self.search_sel = 0;
+            self.ia_apri();
         }
         if self.overlay == Overlay::Launcher && self.forma == Forma::Tastierino {
             (self.tm_dentro, self.search_sel) = (false, 0);
@@ -2537,6 +2556,7 @@ impl Desk {
             self.scene_ok = false;
             busy = true;
         }
+        busy |= self.pagina() && self.ia_tick();
         if let Some((d, t0, false)) = self.anteprima {
             if now.wrapping_sub(t0) >= 400 {
                 self.anteprima = Some((d, t0, true));
@@ -2584,7 +2604,7 @@ impl Desk {
         self.toasts.retain(|t| now.wrapping_sub(t.1) < 9000);
         // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
         busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 8600);
-        if matches!(self.overlay, Overlay::Launcher | Overlay::Launchpad | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
+        if matches!(self.overlay, Overlay::Launcher | Overlay::Indice | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
         // Le sezioni dell'isola dell'app che escono o rientrano: si ridisegna solo la barra.
@@ -2601,6 +2621,9 @@ impl Desk {
                     if w.min || w.space != space { any = true } else { hit.push(w.frame) }
                 }
             }
+        }
+        if self.pagina_piena() {
+            (any, hit) = (false, Vec::new()); // sotto la pagina i fogli non si vedono
         }
         any |= !hit.is_empty() && self.overlay != Overlay::None;
         self.ring_alarms();
@@ -3134,7 +3157,9 @@ impl Desk {
         let over_lights = self.wins.iter().any(|w| w.space == self.space && !w.min && Rect::new(w.frame.x, w.frame.y, w.frame.w, hh).inset(-4).contains(x, y) || Rect::new(w.frame.x, w.frame.y, w.frame.w, hh).inset(-4).contains(ox, oy));
         // Solo la zona toccata si ridisegna (dock, barra, titolo): il resto della scena resta.
         // Schermata di blocco: il puntatore non cambia nulla, si ridisegna solo il cursore.
-        if self.overlay != Overlay::None && self.overlay != Overlay::Lock {
+        if self.overlay == Overlay::Indice {
+            self.scene_ok &= !self.ia_passa((ox, oy), x, y);
+        } else if self.overlay != Overlay::None && self.overlay != Overlay::Lock {
             self.scene_ok = false;
         } else if self.overlay == Overlay::None {
             if near_dock {
@@ -3235,8 +3260,8 @@ impl Desk {
     /// Il campo di testo del sistema aperto adesso (Indice, Applicazioni, nome di un tavolo).
     fn campo_di_sistema(&mut self) -> Option<&mut ui::TextField> {
         match self.overlay {
-            Overlay::Launchpad if self.lp_open.is_some() => self.lp_rename.as_mut(),
-            Overlay::Launchpad => Some(&mut self.query),
+            Overlay::Indice if self.ia.nome.is_some() => self.ia.nome.as_mut().map(|n| &mut n.1),
+            Overlay::Indice => Some(&mut self.query),
             Overlay::Launcher if self.forma != Forma::Tastierino => Some(&mut self.query),
             Overlay::Mission => self.space_edit.as_mut().map(|e| &mut e.1),
             _ => None,
@@ -3348,7 +3373,7 @@ impl Desk {
     /// Foglio davanti a tutto schermo con la barra delle isole: i suoi comandi stanno nell'isola
     /// dell'app (come iPadOS), non nell'intestazione.
     fn full_isola(&self) -> Option<usize> {
-        self.top_index().filter(|&i| self.menu_alto() && self.wins[i].full && !self.bare(i))
+        self.top_index().filter(|&i| self.menu_alto() && self.wins[i].full && !self.bare(i) && !self.pagina())
     }
 
     /// Dove comincia l'intestazione dopo i comandi della finestra (a sinistra col sigillo).
@@ -3536,7 +3561,7 @@ impl Desk {
     /// Dove scrive la persona: serve al telefono a tasti per far funzionare le cifre come lettere.
     pub fn scrive(&self) -> bool {
         match self.overlay {
-            Overlay::Launcher | Overlay::Spotlight | Overlay::Lock | Overlay::Admin => true,
+            Overlay::Indice | Overlay::Launcher | Overlay::Lock | Overlay::Admin => true,
             Overlay::None => self.top_index().is_some_and(|i| self.wins[i].cerca || self.wins[i].app.typing()),
             _ => false,
         }
@@ -3673,7 +3698,7 @@ impl Desk {
                     if it.id == APRI_CON && self.overlay == Overlay::Context {
                         return self.entra_accanto(false);
                     }
-                    self.overlay = Overlay::None;
+                    self.chiudi_menu();
                     self.isola = false;
                     self.run(it);
                     return;
@@ -3688,26 +3713,13 @@ impl Desk {
                         return;
                     }
                 }
-                self.overlay = Overlay::None;
-                if !self.menu_rect().contains(x, y) {
-                    // il clic prosegue sotto
-                } else {
+                self.chiudi_menu();
+                // Fuori dal menu il clic prosegue sotto, ma non sulla pagina dell'Indice.
+                if self.menu_rect().contains(x, y) || self.overlay == Overlay::Indice {
                     return;
                 }
             }
-            Overlay::Spotlight => {
-                if let Some(i) = self.search_hit(x, y) {
-                    self.search_sel = i;
-                    self.search_open();
-                } else if !self.search_rect().contains(x, y) {
-                    self.overlay = Overlay::None;
-                }
-                return;
-            }
-            Overlay::Launchpad => {
-                self.launchpad_press(x, y);
-                return;
-            }
+            Overlay::Indice => return self.ia_press(x, y),
             Overlay::Capture => {
                 self.capture_press(x, y);
                 return;
@@ -4053,10 +4065,8 @@ impl Desk {
                     self.drag = Drag::Dock { k, x: sx, y: sy, moving: true };
                 }
             }
-            Drag::Lp { folder, i, x: sx, y: sy, moving } => {
-                if !moving && ((x - sx).abs() > 6 || (y - sy).abs() > 6) {
-                    self.drag = Drag::Lp { folder, i, x: sx, y: sy, moving: true };
-                }
+            Drag::Indice { che, x: sx, y: sy, moving: false } if (x - sx).abs() > 4 || (y - sy).abs() > 4 => {
+                self.drag = Drag::Indice { che, x: sx, y: sy, moving: true };
             }
             _ => {}
         }
@@ -4126,9 +4136,9 @@ impl Desk {
                     }
                 }
             }
-            Drag::Lp { folder, i, moving, .. } => {
+            Drag::Indice { che, moving, .. } => {
                 self.drag = Drag::None;
-                self.launchpad_release(folder, i, moving, x, y);
+                self.ia_release(che, moving, x, y);
             }
             Drag::Dock { k, moving, .. } => {
                 if !moving {
@@ -4234,6 +4244,9 @@ impl Desk {
                 return Some((v, r.x, r.y - 8, None, true));
             }
         }
+        if self.overlay == Overlay::Indice {
+            return Some((self.ia_voci(x, y), x, y, None, false));
+        }
         if let Some(mut i) = self.win_at(x, y) {
             // Alzata va in fondo all'elenco; quella davanti può avere dopo di sé fogli posati.
             if Some(i) != self.top_index() {
@@ -4280,14 +4293,22 @@ impl Desk {
     /// finestra, seleziona il file); `up` la mette sopra il punto (Orizzonte).
     fn right_click(&mut self, x: i32, y: i32) {
         self.scene_ok = false;
-        if !matches!(self.overlay, Overlay::None | Overlay::Context) {
+        if self.overlay == Overlay::Context {
+            self.chiudi_menu();
+        }
+        if !matches!(self.overlay, Overlay::None | Overlay::Indice) {
             return;
         }
+        let pagina = self.overlay == Overlay::Indice;
         self.del_menu = None;
         if let Some((v, ax, ay, owner, up)) = self.context_at(x, y) {
+            if v.is_empty() {
+                return;
+            }
             self.open_context(v, ax, ay, owner);
             self.menu_row = true;
             self.show_list(ax, ay, up);
+            self.ia.menu = pagina;
         }
     }
 
@@ -4321,6 +4342,10 @@ impl Desk {
     /// Tasto Menu (e Maiusc+F10): la lista dell'oggetto scelto nel foglio davanti; senza oggetto,
     /// o con Alt+Spazio, quella del foglio.
     fn key_context(&mut self, window: bool) {
+        if self.overlay == Overlay::Indice {
+            let (x, y) = self.ia_ancora();
+            return self.right_click(x, y);
+        }
         // Senza fogli: il menu dell'icona scelta con le frecce, se c'è, se no quello della scrivania.
         let Some(i) = self.top_index() else {
             let (x, y) = self.desk_sel.and_then(|f| self.desk_icon_rect(f)).map_or((self.w / 2, self.h / 2), |r| (r.cx(), r.cy()));
@@ -4338,6 +4363,9 @@ impl Desk {
 
     fn wheel(&mut self, d: i32) {
         self.scene_ok = false;
+        if self.overlay == Overlay::Indice {
+            return self.ia_wheel(d);
+        }
         if self.overlay == Overlay::Launcher {
             let n = self.indice_items().len() as i32;
             self.search_sel = (self.search_sel as i32 - d).clamp(0, (n - 1).max(0)) as usize;
@@ -4443,10 +4471,10 @@ impl Desk {
         // Tasto Menu e Maiusc+F10: la lista dell'oggetto scelto; Alt+Spazio: quella del foglio.
         let alt_space = k == Key::Char(' ') && m.alt && !m.ctrl && !m.sup;
         if k == Key::Menu || (k == Key::F(10) && m.shift && !m.ctrl && !m.alt) || alt_space {
-            if self.overlay == Overlay::None {
+            if matches!(self.overlay, Overlay::None | Overlay::Indice) {
                 self.key_context(alt_space);
             } else if self.overlay == Overlay::Context {
-                self.overlay = Overlay::None;
+                self.chiudi_menu();
             }
             return;
         }
@@ -4588,7 +4616,7 @@ impl Desk {
             }
         }
         match self.overlay {
-            Overlay::Spotlight => return self.search_key(k, m),
+            Overlay::Indice => return self.ia_key(k, m),
             Overlay::Launcher if self.forma == Forma::Tastierino => {
                 self.menu_tasti_key(k);
                 return;
@@ -4623,31 +4651,6 @@ impl Desk {
                 }
                 return;
             }
-            Overlay::Launchpad => {
-                if let Some(tf) = self.lp_rename.as_mut() {
-                    match k {
-                        Key::Enter => self.lp_commit_rename(),
-                        Key::Esc => self.lp_rename = None,
-                        _ => {
-                            tf.key(k, m);
-                        }
-                    }
-                    return;
-                }
-                if k == Key::Esc && self.lp_open.is_some() {
-                    self.lp_close_folder();
-                } else if k == Key::Esc {
-                    self.overlay = Overlay::None;
-                } else if k == Key::Enter {
-                    if let Some(&a) = self.launchpad_apps().first() {
-                        self.overlay = Overlay::None;
-                        self.open(a, None);
-                    }
-                } else {
-                    self.query.key(k, m);
-                }
-                return;
-            }
             Overlay::Mission if self.space_edit.is_some() => {
                 match k {
                     Key::Enter => {
@@ -4669,37 +4672,10 @@ impl Desk {
                 self.space_edit = Some((self.space, ui::TextField::new(self.space_names.get(self.space).map_or("", |n| n))));
                 return;
             }
-            Overlay::Mission if self.cfg.activities => {
-                match k {
-                    Key::Esc => {
-                        if self.query.text.is_empty() {
-                            self.overlay = Overlay::None;
-                        } else {
-                            self.query.set("");
-                        }
-                    }
-                    Key::Enter if !self.query.text.is_empty() => self.search_open(),
-                    Key::Down if !self.query.text.is_empty() => self.search_sel += 1,
-                    Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
-                    // Senza ricerca le frecce scelgono un foglio, Invio lo porta davanti.
-                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => return self.frecce_key(k),
-                    // Le lettere battute in Attività passano all'Indice: la ricerca è una sola.
-                    Key::Char(_) if !m.cmd() => {
-                        self.show_overlay(Overlay::Launcher);
-                        self.query.key(k, m);
-                        self.search_sel = 0;
-                        return;
-                    }
-                    _ => {
-                        if self.query.key(k, m) {
-                            self.search_sel = 0;
-                        }
-                    }
-                }
-                let n = self.search_results().len();
-                if n > 0 {
-                    self.search_sel = self.search_sel.min(n - 1);
-                }
+            Overlay::Mission if self.cfg.activities && matches!(k, Key::Char(_)) && !m.cmd() => {
+                // Le lettere battute in Attività passano all'Indice: la ricerca è una sola.
+                self.show_overlay(Overlay::Launcher);
+                self.query.key(k, m);
                 return;
             }
             Overlay::Switcher => {
@@ -4717,7 +4693,7 @@ impl Desk {
             Overlay::None => {}
             _ => {
                 if k == Key::Esc {
-                    self.overlay = Overlay::None;
+                    self.chiudi_menu();
                     return;
                 }
                 if matches!(self.overlay, Overlay::Menu(_) | Overlay::Context) {
@@ -5082,7 +5058,7 @@ impl Desk {
         let dot = !self.notifs.is_empty() && self.cfg.clock_center;
         let cw = p.text_w_ex(self.th.fs, &clock, crate::text::Face::Ui, Weight::Medium) + 16 + if dot { 8 } else { 0 };
         if self.cfg.clock_center || self.cfg.status_pill {
-            // Mix Mac + GNOME: orologio al centro, a destra Spotlight e un'unica pillola di stato.
+            // Mix Mac + GNOME: orologio al centro, a destra la lente e un'unica pillola di stato.
             let ic = (bh * 55 / 100).max(8);
             let bw = if self.battery.is_some() && self.cfg.batt_pct { p.text_w(self.th.fs_small, "100%") } else { 0 };
             let (ex, freccia) = self.segni_accesi();
@@ -5282,7 +5258,7 @@ impl Desk {
                     if it.id == APRI_CON && self.overlay == Overlay::Context {
                         return self.entra_accanto(true);
                     }
-                    self.overlay = Overlay::None;
+                    self.chiudi_menu();
                     self.run(it);
                 }
                 return;
@@ -5322,6 +5298,15 @@ impl Desk {
 
     pub fn menu_action(&mut self, id: u16) {
         self.scene_ok = false;
+        if self.overlay == Overlay::Indice {
+            if self.ia_comando(id) {
+                return;
+            }
+            // «Fissa» e «Togli» dell'Orizzonte non chiudono la pagina.
+            if !matches!(id, 904 | 905) {
+                self.overlay = Overlay::None;
+            }
+        }
         let top = self.top_index().map(|i| self.wins[i].id);
         // Voci della finestra: quella del menu (linguetta, titolo) o quella davanti.
         let tgt = self.menu_owner.or(top);
@@ -5645,22 +5630,9 @@ impl Desk {
         }
     }
 
-    // ---------------------------------------------------------------- Spotlight
+    // ---------------------------------------------------------------- Cerca
 
-    fn search_rect(&self) -> Rect {
-        if self.overlay == Overlay::Mission && self.cfg.activities {
-            let w = (self.w * 4 / 10).clamp(240, 440);
-            return Rect::new((self.w - w) / 2, self.th.bar_h + 14, w, 34);
-        }
-        let w = (self.w * 6 / 10).clamp(280, 640);
-        if !self.menu_alto() {
-            // Cerca in alto al centro (q044, KRunner/GNOME).
-            return Rect::new((self.w - w) / 2, self.th.bar_h + 40.min(self.h / 10), w, 52);
-        }
-        Rect::new((self.w - w) / 2, self.h / 3 - 30, w, 52)
-    }
-
-    /// Risultati: (icona, titolo, sottotitolo, azione).
+    /// Risultati a gruppi (`SearchHit::gruppo`): icona, titolo, nota, azione.
     fn search_results(&self) -> Vec<(AppIcon, String, String, SearchHit)> {
         let q = crate::fs::lower(self.query.text.trim());
         let mut v = Vec::new();
@@ -5672,7 +5644,7 @@ impl Desk {
         }
         for &a in ALL_APPS.iter().chain([AppKind::About, AppKind::Fonts].iter()) {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
-                v.push((a.icon(), a.name().into(), "Applicazione".into(), SearchHit::App(a)));
+                v.push((a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a)));
             }
         }
         if q.len() > 2 {
@@ -5691,13 +5663,15 @@ impl Desk {
             let parent = self.fs.display_name(n.parent);
             v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("{} — {}", n.type_name(), parent), SearchHit::File(f)));
         }
-        // Dentro i documenti: righe di testo e metadati (Spotlight).
+        // Dentro i documenti: righe di testo e metadati.
         for (f, snip) in self.fs.search_content(&q, 8) {
             let n = self.fs.node(f);
             v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("«{}»", snip), SearchHit::File(f)));
         }
-        v.truncate(10);
-        v
+        // I file prima dei comandi solo se uno comincia proprio così; al più quattro cose per gruppo.
+        let file = v.iter().any(|h| matches!(h.3, SearchHit::File(_)) && crate::fs::lower(&h.1).starts_with(&q));
+        let ordine = if file { ["App", "File", "Comandi e impostazioni"] } else { ["App", "Comandi e impostazioni", "File"] };
+        ordine.into_iter().flat_map(|g| v.iter().filter(move |h| h.3.gruppo() == g).take(4)).cloned().collect()
     }
 
     /// Comandi dell'app attiva e del sistema per nome o sinonimo (elenco dei verbi): sottotitolo «tasto · menu».
@@ -5728,46 +5702,6 @@ impl Desk {
         v
     }
 
-    fn search_rows(&self) -> Vec<Rect> {
-        let mut r = self.search_rect();
-        if self.overlay == Overlay::Mission && self.cfg.activities {
-            let w = (self.w * 6 / 10).clamp(280, 600);
-            r = Rect::new((self.w - w) / 2, r.y + 20, w, r.h);
-        }
-        let n = self.search_results().len() as i32;
-        let row = 36;
-        let w = if self.cfg.search_preview && self.overlay == Overlay::Spotlight { (r.w - 16) * 55 / 100 } else { r.w - 16 };
-        (0..n).map(|i| Rect::new(r.x + 8, r.b() + 8 + i * row, w, row)).collect()
-    }
-
-    fn search_hit(&self, x: i32, y: i32) -> Option<usize> {
-        self.search_rows().iter().position(|r| r.contains(x, y))
-    }
-
-    fn search_key(&mut self, k: Key, m: Mods) {
-        match k {
-            Key::Esc => self.overlay = Overlay::None,
-            Key::Down => self.search_sel += 1,
-            Key::Up => self.search_sel = self.search_sel.saturating_sub(1),
-            Key::Enter => self.search_open(),
-            _ => {
-                if self.query.key(k, m) {
-                    self.search_sel = 0;
-                }
-            }
-        }
-        let n = self.search_results().len();
-        if n > 0 {
-            self.search_sel = self.search_sel.min(n - 1);
-        }
-    }
-
-    fn search_open(&mut self) {
-        if let Some(&(_, _, _, hit)) = self.search_results().get(self.search_sel) {
-            self.hit_open(hit);
-        }
-    }
-
     /// Apre una voce di Cerca o dell'Indice.
     fn hit_open(&mut self, hit: SearchHit) {
         self.overlay = Overlay::None;
@@ -5793,221 +5727,6 @@ impl Desk {
                 self.menu_owner = Some(self.open(AppKind::Settings, None));
                 self.menu_action(1000 + i);
                 self.menu_owner = None;
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- Launchpad
-
-    /// Avviato dalla chiavetta live: aggiunge «Installa HaikuOS» al lanciatore.
-    pub fn set_live(&mut self) {
-        self.live = true;
-        self.lp.push(LpItem::App(AppKind::Setup));
-    }
-
-    fn launchpad_apps(&self) -> Vec<AppKind> {
-        let q = crate::fs::lower(&self.query.text);
-        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).chain(self.live.then_some(AppKind::Setup)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
-    }
-
-    fn lp_grid(&self, n: usize, area: Rect, cols: i32) -> Vec<Rect> {
-        let cell_w = (area.w / cols).min(150);
-        let cell_h = cell_w * 9 / 10;
-        let gx = area.x + (area.w - cell_w * cols) / 2;
-        (0..n as i32).map(|i| Rect::new(gx + (i % cols) * cell_w, area.y + (i / cols) * cell_h, cell_w, cell_h)).collect()
-    }
-
-    /// Celle della griglia: senza ricerca gli elementi (app e cartelle), con ricerca le app trovate.
-    fn launchpad_cells(&self) -> Vec<(usize, Rect)> {
-        let cols = if self.w < 600 { 4 } else { 6 };
-        let area = Rect::new(self.w / 10, self.th.bar_h + 90.min(self.h / 5), self.w * 8 / 10, self.h);
-        let n = if self.query.text.is_empty() { self.lp.len() } else { self.launchpad_apps().len() };
-        self.lp_grid(n, area, cols).into_iter().enumerate().collect()
-    }
-
-    fn lp_new_folder_btn(&self) -> Rect {
-        let sr = Rect::new(self.w / 2 - 120, self.th.bar_h + 30.min(self.h / 12), 240, 28);
-        Rect::new(sr.r() + 10, sr.y, 28, 28)
-    }
-
-    fn lp_folder_rect(&self) -> Rect {
-        let w = (self.w * 6 / 10).clamp(260, 640);
-        let h = (self.h / 2).clamp(180, 420);
-        Rect::new((self.w - w) / 2, (self.h - h) / 2, w, h)
-    }
-
-    fn lp_folder_cells(&self, fi: usize) -> Vec<(usize, Rect)> {
-        let n = match self.lp.get(fi) {
-            Some(LpItem::Folder { apps, .. }) => apps.len(),
-            _ => 0,
-        };
-        let r = self.lp_folder_rect();
-        let area = Rect::new(r.x + 10, r.y + 56, r.w - 20, r.h - 66);
-        self.lp_grid(n, area, if self.w < 600 { 3 } else { 4 }).into_iter().enumerate().collect()
-    }
-
-    fn lp_title_rect(&self) -> Rect {
-        let r = self.lp_folder_rect();
-        Rect::new(r.x + r.w / 4, r.y + 12, r.w / 2, 32)
-    }
-
-    /// Nome proposto per una nuova cartella, dalla categoria delle due app.
-    fn lp_folder_name(a: AppKind, b: AppKind) -> String {
-        let cat = |k: AppKind| match k {
-            AppKind::Photos | AppKind::Music | AppKind::Preview => "Multimedia",
-            AppKind::Editor | AppKind::Notes | AppKind::Base | AppKind::Officina | AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Calculator => "Produttività",
-            _ => "Utility",
-        };
-        if cat(a) == cat(b) { cat(a).into() } else { "Cartella".into() }
-    }
-
-    fn lp_commit_rename(&mut self) {
-        if let (Some(tf), Some(fi)) = (self.lp_rename.take(), self.lp_open) {
-            if let Some(LpItem::Folder { name, .. }) = self.lp.get_mut(fi) {
-                let t = tf.text.trim();
-                if !t.is_empty() {
-                    *name = t.into();
-                }
-            }
-        }
-    }
-
-    /// Chiude la cartella aperta; una cartella vuota sparisce, con una sola app si scioglie.
-    fn lp_close_folder(&mut self) {
-        self.lp_commit_rename();
-        if let Some(fi) = self.lp_open.take() {
-            if let Some(LpItem::Folder { apps, .. }) = self.lp.get(fi) {
-                match apps.len() {
-                    0 => {
-                        self.lp.remove(fi);
-                    }
-                    1 => {
-                        let a = apps[0];
-                        self.lp[fi] = LpItem::App(a);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    fn launchpad_press(&mut self, x: i32, y: i32) {
-        if let Some(fi) = self.lp_open {
-            if self.lp_title_rect().contains(x, y) {
-                if let Some(LpItem::Folder { name, .. }) = self.lp.get(fi) {
-                    self.lp_rename = Some(ui::TextField::new(name));
-                }
-                return;
-            }
-            self.lp_commit_rename();
-            if let Some((i, _)) = self.lp_folder_cells(fi).into_iter().find(|(_, r)| r.contains(x, y)) {
-                self.drag = Drag::Lp { folder: Some(fi), i, x, y, moving: false };
-            } else if !self.lp_folder_rect().contains(x, y) {
-                self.lp_close_folder();
-            }
-            return;
-        }
-        if self.lp_new_folder_btn().contains(x, y) {
-            self.lp.push(LpItem::Folder { name: "Nuova cartella".into(), apps: Vec::new() });
-            self.lp_open = Some(self.lp.len() - 1);
-            self.lp_rename = Some(ui::TextField::new("Nuova cartella"));
-            return;
-        }
-        if let Some((i, _)) = self.launchpad_cells().into_iter().find(|(_, r)| r.contains(x, y)) {
-            if self.query.text.is_empty() {
-                self.drag = Drag::Lp { folder: None, i, x, y, moving: false };
-            } else if let Some(&a) = self.launchpad_apps().get(i) {
-                self.overlay = Overlay::None;
-                self.open(a, None);
-            }
-        } else if y > 60 {
-            self.overlay = Overlay::None;
-        }
-    }
-
-    fn launchpad_release(&mut self, folder: Option<usize>, i: usize, moving: bool, x: i32, y: i32) {
-        match folder {
-            Some(fi) => {
-                let fr = self.lp_folder_rect();
-                let to = self.lp_folder_cells(fi).into_iter().find(|(_, r)| r.contains(x, y)).map(|c| c.0);
-                let Some(LpItem::Folder { apps, .. }) = self.lp.get_mut(fi) else { return };
-                if i >= apps.len() {
-                    return;
-                }
-                if !moving {
-                    let a = apps[i];
-                    self.lp_close_folder();
-                    self.overlay = Overlay::None;
-                    self.open(a, None);
-                } else if !fr.contains(x, y) {
-                    // Trascinata fuori dalla cartella: torna nella griglia.
-                    let a = apps.remove(i);
-                    self.lp.push(LpItem::App(a));
-                    self.lp_close_folder();
-                } else {
-                    // Riordino dentro la cartella.
-                    if let Some(to) = to {
-                        let a = apps.remove(i);
-                        apps.insert(to.min(apps.len()), a);
-                    }
-                }
-            }
-            None => {
-                if i >= self.lp.len() {
-                    return;
-                }
-                if !moving {
-                    match self.lp[i].clone() {
-                        LpItem::App(a) => {
-                            self.overlay = Overlay::None;
-                            self.open(a, None);
-                        }
-                        LpItem::Folder { .. } => self.lp_open = Some(i),
-                    }
-                    return;
-                }
-                let target = self.launchpad_cells().into_iter().find(|(_, r)| r.inset(r.w / 6).contains(x, y)).map(|c| c.0);
-                match (target, self.lp[i].clone()) {
-                    (Some(t), LpItem::App(src)) if t != i => {
-                        // App su app: nuova cartella; app su cartella: dentro.
-                        match self.lp[t].clone() {
-                            LpItem::App(dst) => {
-                                self.lp[t] = LpItem::Folder { name: Self::lp_folder_name(dst, src), apps: vec![dst, src] };
-                            }
-                            LpItem::Folder { name, mut apps } => {
-                                apps.push(src);
-                                self.lp[t] = LpItem::Folder { name, apps };
-                            }
-                        }
-                        self.lp.remove(i);
-                    }
-                    (t, it) => {
-                        // Riordino: prima della cella sotto il puntatore, o in fondo.
-                        let near = self.launchpad_cells().into_iter().find(|(_, r)| r.contains(x, y)).map(|c| c.0);
-                        let to = near.or(t).unwrap_or(self.lp.len() - 1);
-                        if to != i {
-                            self.lp.remove(i);
-                            self.lp.insert(to.min(self.lp.len()), it);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn paint_lp_icon(&mut self, p: &mut Painter, item: &LpItem, ir: Rect) {
-        match item {
-            LpItem::App(a) => draw_app(p, &mut self.icons, a.icon(), ir),
-            LpItem::Folder { apps, .. } => {
-                let pr = ir.inset(ir.w * 8 / 100);
-                p.rrect(pr, pr.w * 23 / 100, rgba(0xFFFFFF, 70));
-                p.stroke(pr, pr.w * 23 / 100, 1, rgba(0xFFFFFF, 90));
-                let m = pr.w / 9;
-                let k = (pr.w - 4 * m) / 3;
-                for (j, a) in apps.iter().take(9).enumerate() {
-                    let (cx, cy) = (j as i32 % 3, j as i32 / 3);
-                    draw_app(p, &mut self.icons, a.icon(), Rect::new(pr.x + m + cx * (k + m), pr.y + m + cy * (k + m), k, k));
-                }
             }
         }
     }
@@ -6100,7 +5819,7 @@ impl Desk {
         let th = tw * self.h / self.w;
         let total = n * tw + (n - 1) * 16;
         let x0 = (self.w - total) / 2;
-        let top = if self.cfg.activities { self.th.bar_h + 62 } else { self.th.bar_h / 2 + 10 };
+        let top = if self.cfg.activities { self.th.bar_h + 18 } else { self.th.bar_h / 2 + 10 };
         let (tw2, th2) = if self.cfg.activities { (tw * 3 / 4, th * 3 / 4) } else { (tw, th) };
         let total2 = n * tw2 + (n - 1) * 16;
         let x2 = (self.w - total2) / 2;
@@ -6147,15 +5866,6 @@ impl Desk {
     }
 
     fn mission_press(&mut self, x: i32, y: i32) {
-        if self.cfg.activities && !self.query.text.is_empty() {
-            if let Some(i) = self.search_hit(x, y) {
-                self.search_sel = i;
-                self.search_open();
-            } else if !self.search_rect().contains(x, y) {
-                self.query.set("");
-            }
-            return;
-        }
         if self.cfg.activities && self.dock_layout().1.contains(x, y) && matches!(self.cfg.dock, DockPos::Panel | DockPos::Horizon) {
             // Il pannello resta usabile nelle Attività.
             self.overlay = Overlay::None;
@@ -6489,10 +6199,7 @@ impl Desk {
 
     /// «Foglio chiuso · Annulla», finché l'ultimo foglio chiuso si può riaprire.
     pub fn closed_rect(&self) -> Option<Rect> {
-        self.closed.as_ref()?;
-        let wk = self.work();
-        let (w, h) = (self.th.fs * 20, self.th.row_h + 6);
-        Some(Rect::new(wk.x + (wk.w - w) / 2, wk.b() - h - 10, w, h))
+        self.closed.as_ref().filter(|_| !self.pagina()).map(|_| self.annulla_rect())
     }
 
     /// Riapre l'ultimo foglio chiuso com'era: contenuto e posto, sul tavolo di adesso.
@@ -6529,15 +6236,9 @@ impl Desk {
 
     /// «Foglio chiuso · Annulla» in basso al centro, per 8 s.
     fn paint_closed(&mut self, p: &mut Painter) {
-        let Some(r) = self.closed_rect() else { return };
-        // Etichetta d'inchiostro con le parole della carta: si legge su tutto, senza alone.
-        let th = self.th;
-        p.rrect(r, r.h / 2, th.text);
-        let y = r.y + (r.h - th.fs * 5 / 4) / 2;
-        p.text(r.x + r.h / 2, y, th.fs, "Foglio chiuso", fade(th.window, 200));
-        let a = crate::lang::tr("Annulla");
-        let aw = p.text_w_ex(th.fs, a, crate::text::Face::Ui, Weight::Bold);
-        p.text_b(r.r() - r.h / 2 - aw, y, th.fs, a, th.window);
+        if let Some(r) = self.closed_rect() {
+            self.paint_annulla(p, r, "Foglio chiuso");
+        }
     }
 
     fn toast_rect(&self) -> Option<Rect> {
@@ -6707,12 +6408,14 @@ impl Desk {
             self.paint_lock(p);
             return;
         }
-        if self.cfg.desktop_icons {
+        let piena = self.pagina_piena();
+        if self.cfg.desktop_icons && !piena {
             self.paint_desk_icons(p);
         }
         // Finestre, con l'eventuale scorrimento tra scrivanie.
         let ox = p.ox;
-        if let Some((from, t0)) = self.space_anim {
+        if piena {
+        } else if let Some((from, t0)) = self.space_anim {
             let t = ease((self.now.wrapping_sub(t0) * 1024 / self.cfg.anim_ms.max(1)) as i32, false);
             let dir = if self.space > from { 1 } else { -1 };
             let shift = p.d(self.w) * (1024 - t) / 1024 * dir;
@@ -6732,9 +6435,10 @@ impl Desk {
         if self.overlay == Overlay::Mission {
             self.paint_mission(p);
         }
-        if self.overlay == Overlay::Launchpad {
-            self.paint_launchpad(p);
-        } else if self.dock_visible() {
+        if self.pagina() {
+            self.paint_indice(p);
+        }
+        if self.dock_visible() {
             self.paint_dock(p);
         } else if self.lineetta() && self.overlay != Overlay::Lock {
             // La lineetta: sul foglio davanti la striscia è del suo colore, sull'Inizio resta lo sfondo.
@@ -6747,6 +6451,7 @@ impl Desk {
         if self.bar_visible() {
             self.paint_bar(p);
         }
+        self.paint_preso(p);
         self.paint_closed(p);
         self.paint_cartellini(p);
         self.paint_full_hint(p);
@@ -6754,7 +6459,6 @@ impl Desk {
         self.paint_lettore(p);
         match self.overlay {
             Overlay::Menu(_) | Overlay::Context => self.paint_menu(p),
-            Overlay::Spotlight => self.paint_spotlight(p),
             Overlay::Control => self.paint_control(p),
             Overlay::Notifications => self.paint_notifications(p),
             Overlay::Switcher => self.paint_switcher(p),
@@ -7151,7 +6855,8 @@ impl Desk {
         let fg = th.text;
         let st = self.status_rects(p);
         // Tre aspetti a scelta (Impostazioni › Aspetto): isole, una barra unica, isole trasparenti.
-        let stile = if full.is_some() { 1 } else { self.cfg.isole };
+        let pagina = self.pagina_piena();
+        let stile = if full.is_some() { 1 } else if pagina { 2 } else { self.cfg.isole };
         if stile == 1 && full.is_none() {
             p.fill(Rect::new(0, 0, self.w, bh), fade(th.window, 240));
             p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
@@ -7166,13 +6871,14 @@ impl Desk {
         };
         let e = self.isola_e();
         let items = self.bar_items_ex(p, e > 0);
-        let fr = self.freccia_ora(p);
+        let fr = self.freccia_ora(p).filter(|_| !pagina);
         let fx = fr.map_or(0, |f| f.x);
         let open = e > 0;
         let [ia, io, is] = isole_da(&items, fr, &st);
         isola(p, ia);
         let menus = self.app_menus();
-        let clip = if fr.is_some() { p.clip_to(Rect::new(0, 0, fx, bh)) } else { p.clip_dev() };
+        // Con la pagina dell'Indice al posto dell'app c'è «Indice».
+        let clip = if fr.is_some() || pagina { p.clip_to(Rect::new(0, 0, fx, bh)) } else { p.clip_dev() };
         for &(r, k) in &items {
             if k == FRECCIA {
                 continue;
@@ -7205,6 +6911,9 @@ impl Desk {
             }
         }
         p.restore(clip);
+        if pagina {
+            self.paint_testa_indice(p);
+        }
         if let Some(f) = fr {
             self.pillola(p, f, false, &th, fg);
             // La freccia si gira come una pagina: la punta passa da destra a sinistra.
@@ -7247,7 +6956,7 @@ impl Desk {
             if !self.notifs.is_empty() && self.cfg.clock_center {
                 p.circle(c.r() - 6, bh / 2, 3, th.red);
             }
-            let fs = self.pillola(p, st[2], self.overlay == Overlay::Spotlight, &th, fg);
+            let fs = self.pillola(p, st[2], false, &th, fg);
             draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fs);
             let pr = st[1];
             if self.cfg.status_pill {
@@ -7629,8 +7338,10 @@ impl Desk {
         let th = self.th;
         self.nomi_w = self.wins.iter().map(|w| (w.id, p.text_w_ex(th.fs, &w.app.title(&self.fs), crate::text::Face::Ui, Weight::Medium))).collect();
         let (items, isole) = self.horizon_isole();
-        let sopra = self.fullscreen_active();
-        let stile = if sopra { 0 } else { self.cfg.isole };
+        // Sulla pagina dell'Indice niente isole: la carta sotto è già quella.
+        let pagina = self.pagina();
+        let sopra = self.fullscreen_active() && !pagina;
+        let stile = if sopra { 0 } else if pagina { 3 } else { self.cfg.isole };
         if stile == 1 {
             p.fill(Rect::new(0, self.h - 56, self.w, 56), fade(th.window, 240));
             p.fill(Rect::new(0, self.h - 56, self.w, 1), th.sep);
@@ -7654,8 +7365,8 @@ impl Desk {
         for &(it, r) in &items {
             let (fg, inv) = tinte[isole.iter().position(|q| q.contains(r.cx(), r.cy())).unwrap_or(1)];
             let muto = if stile == 2 { fade(fg, 150) } else { th.text3 };
-            let hot = self.overlay == Overlay::None && r.contains(self.mx, self.my);
-            let davanti = matches!(it, DockItem::Sheet(id) if top == Some(id) && r.w > 36) || it == DockItem::Launchpad && self.overlay == Overlay::Launcher;
+            let hot = matches!(self.overlay, Overlay::None | Overlay::Indice) && matches!(self.drag, Drag::None) && r.contains(self.mx, self.my);
+            let davanti = matches!(it, DockItem::Sheet(id) if top == Some(id) && r.w > 36 && !pagina) || it == DockItem::Launchpad && (pagina || self.overlay == Overlay::Launcher);
             if davanti {
                 p.rrect(r, 18, fg);
             } else if hot || self.anteprima.is_some_and(|a| a.0 == it && a.2) {
@@ -7716,10 +7427,7 @@ impl Desk {
             }
         }
         if let Some((r, label)) = tip {
-            let tw = p.text_w(th.fs_small, label);
-            let lr = Rect::new((r.cx() - tw / 2 - 9).clamp(6, self.w - tw - 24), r.y - 10 - 28, tw + 18, 22);
-            self.paper(p, lr, 11);
-            p.text(lr.x + 9, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text);
+            self.paint_tip(p, (r, crate::lang::tr(label).into()));
         }
         if let Some((c, v)) = self.anteprime() {
             self.paint_anteprime(p, c, &v);
@@ -7880,122 +7588,6 @@ impl Desk {
                     let t = self.sempre_testo();
                     p.text(tx, y, th.fs, &t, fg);
                 }
-            }
-        }
-    }
-
-    fn paint_spotlight(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let r = self.search_rect();
-        let res = self.search_results();
-        let total = if res.is_empty() { r } else { Rect::new(r.x, r.y, r.w, r.h + 16 + (res.len() as i32 * 36).max(if self.cfg.search_preview { 220 } else { 0 })) };
-        self.panel(p, total, 14);
-        let k = 22;
-        draw_sym(p, &mut self.icons, Sym::Search, Rect::new(r.x + 18, r.y + (r.h - k) / 2, k, k), th.text2);
-        let fs = th.fs * 3 / 2;
-        let ty = r.y + (r.h - fs * 5 / 4) / 2;
-        if self.query.text.is_empty() {
-            p.text(r.x + 52, ty, fs, "Cerca app, file e comandi", th.text3);
-            p.fill(Rect::new(r.x + 51, r.y + 14, 2, r.h - 28), th.accent);
-        } else {
-            let w = p.text(r.x + 52, ty, fs, &self.query.text, th.text);
-            p.fill(Rect::new(r.x + 53 + w, r.y + 14, 2, r.h - 28), th.accent);
-        }
-        if !res.is_empty() {
-            p.fill(Rect::new(r.x, r.b(), r.w, 1), th.sep);
-        }
-        let rows = self.search_rows();
-        for (i, (ic, t, sub, _)) in res.iter().enumerate() {
-            let rr = rows[i];
-            let sel = i == self.search_sel;
-            if sel {
-                p.rrect(rr, 7, th.accent);
-            }
-            draw_app(p, &mut self.icons, *ic, Rect::new(rr.x + 6, rr.y + 4, 28, 28));
-            let fg = if sel { rgb(0xFFFFFF) } else { th.text };
-            let tw = p.text_fit(rr.x + 42, rr.y + (36 - th.fs * 5 / 4) / 2, th.fs, t, fg, rr.w / 2, Weight::Medium);
-            p.text_fit(rr.x + 54 + tw, rr.y + (36 - th.fs_small * 5 / 4) / 2 + 1, th.fs_small, sub, if sel { rgba(0xFFFFFF, 200) } else { th.text3 }, rr.w - tw - 70, Weight::Regular);
-        }
-        // Anteprima laterale del risultato scelto (q045).
-        if self.cfg.search_preview && !res.is_empty() && !rows.is_empty() {
-            let pv = Rect::new(rows[0].r() + 8, rows[0].y, total.r() - rows[0].r() - 16, total.b() - rows[0].y - 8);
-            p.fill(Rect::new(pv.x - 5, pv.y, 1, pv.h), th.sep);
-            if let Some((ic, t, sub, hit)) = res.get(self.search_sel.min(res.len() - 1)).cloned() {
-                self.paint_preview(p, pv, ic, &t, &sub, hit);
-            }
-        }
-    }
-
-    /// Anteprima di un risultato: foto, copertina, testo con la riga trovata, icona.
-    fn paint_preview(&mut self, p: &mut Painter, r: Rect, ic: AppIcon, title: &str, sub: &str, hit: SearchHit) {
-        let th = self.th;
-        let big = Rect::new(r.x + 10, r.y + 8, r.w - 20, (r.h * 55 / 100).max(40));
-        match hit {
-            SearchHit::File(f) if self.fs.exists(f) => {
-                let n = self.fs.node(f).clone();
-                match &n.kind {
-                    Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. } => {
-                        let (aw, ah) = if matches!(n.kind, Kind::Audio { .. }) { (1, 1) } else { aspect(&self.fs, f) };
-                        let k = (big.w * 1024 / aw.max(1)).min(big.h * 1024 / ah.max(1));
-                        let ir = big.centered(aw * k / 1024, ah * k / 1024);
-                        let d = p.dev(ir);
-                        let b = self.thumbs.get(&self.fs, f, d.w.max(1), d.h.max(1)).clone();
-                        p.image(&b, ir, 6);
-                    }
-                    Kind::Text(t) | Kind::Code(t) => {
-                        p.rrect(big, 6, th.field);
-                        let q = crate::fs::lower(self.query.text.trim());
-                        let oc = p.clip_to(big.inset(8));
-                        let mono = matches!(n.kind, Kind::Code(_));
-                        for (i, l) in t.lines().take(14).enumerate() {
-                            let y = big.y + 8 + i as i32 * (th.fs_small + 4);
-                            let found = !q.is_empty() && crate::fs::lower(l).contains(&q);
-                            if found {
-                                p.fill(Rect::new(big.x + 4, y - 1, big.w - 8, th.fs_small + 4), fade(th.accent, 60));
-                            }
-                            let face = if mono { crate::text::Face::Mono } else { crate::text::Face::Ui };
-                            p.text_ex(big.x + 10, y, th.fs_small, l, th.text, face, Weight::Regular);
-                        }
-                        p.restore(oc);
-                    }
-                    _ => draw_app(p, &mut self.icons, ic, big.centered(big.h.min(96), big.h.min(96))),
-                }
-                let y = big.b() + 10;
-                p.text_fit(r.x + 10, y, th.fs, title, th.text, r.w - 20, Weight::Bold);
-                let info = format!("{} — {}", n.type_name(), crate::fs::human_size(n.size));
-                p.text_fit(r.x + 10, y + th.fs + 6, th.fs_small, &info, th.text2, r.w - 20, Weight::Regular);
-                let path = self.fs.path(n.parent);
-                p.text_fit(r.x + 10, y + th.fs * 2 + 10, th.fs_small, &path, th.text3, r.w - 20, Weight::Regular);
-            }
-            SearchHit::Calc => {
-                p.text_center(Rect::new(r.x, r.y + r.h / 3, r.w, th.fs * 3), th.fs * 2, title, th.text, Weight::Bold);
-            }
-            // Comando: cosa fa (elenco dei verbi), tasto e menu.
-            SearchHit::Cmd(_, verb) => {
-                let k = (r.h / 4).clamp(24, 64);
-                draw_app(p, &mut self.icons, ic, Rect::new(r.x + 10, r.y + 10, k, k));
-                let mut y = r.y + 20 + k;
-                p.text_fit(r.x + 10, y, th.fs, title, th.text, r.w - 20, Weight::Bold);
-                y += th.fs + 10;
-                let mut line = String::new();
-                for w in crate::verbs::of(verb).0.split(' ') {
-                    let next = if line.is_empty() { w.to_string() } else { format!("{} {}", line, w) };
-                    if !line.is_empty() && p.text_w(th.fs_small, &next) > r.w - 20 {
-                        p.text(r.x + 10, y, th.fs_small, &line, th.text2);
-                        y += th.fs_small + 6;
-                        line = w.to_string();
-                    } else {
-                        line = next;
-                    }
-                }
-                p.text(r.x + 10, y, th.fs_small, &line, th.text2);
-                p.text_fit(r.x + 10, y + th.fs_small + 12, th.fs_small, sub, th.text3, r.w - 20, Weight::Regular);
-            }
-            _ => {
-                let k = big.h.min(96);
-                draw_app(p, &mut self.icons, ic, big.centered(k, k));
-                p.text_center(Rect::new(r.x, big.b() + 6, r.w, th.fs + 8), th.fs, title, th.text, Weight::Bold);
-                p.text_center(Rect::new(r.x, big.b() + 8 + th.fs + 6, r.w, th.fs + 8), th.fs_small, sub, th.text2, Weight::Regular);
             }
         }
     }
@@ -8383,123 +7975,10 @@ impl Desk {
         }
     }
 
-    fn paint_launchpad(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 300).min(1024) as i32, false);
-        let full = Rect::new(0, 0, self.w, self.h);
-        p.frost(full, 0, rgba(if th.dark { 0x101014 } else { 0x2A2F3A }, 90));
-        let sr = Rect::new(self.w / 2 - 120, th.bar_h + 30.min(self.h / 12), 240, 28);
-        ui::search_field(p, &mut self.icons, sr, &self.query, self.lp_open.is_none(), "Cerca", "", (self.mx, self.my), &th);
-        let nb = self.lp_new_folder_btn();
-        p.circle(nb.cx(), nb.cy(), nb.w / 2, rgba(0xFFFFFF, if nb.contains(self.mx, self.my) { 90 } else { 50 }));
-        draw_sym(p, &mut self.icons, Sym::Folder, nb.inset(7), rgb(0xFFFFFF));
-        let old = p.opacity;
-        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        let dragging = match self.drag {
-            Drag::Lp { folder: None, i, moving: true, .. } => Some(i),
-            _ => None,
-        };
-        let searching = !self.query.text.is_empty();
-        let apps = self.launchpad_apps();
-        for (i, r) in self.launchpad_cells() {
-            let item = if searching { LpItem::App(apps[i]) } else { self.lp[i].clone() };
-            if dragging == Some(i) {
-                continue;
-            }
-            let k = r.w * 58 / 100 * (900 + t * 100 / 1024) / 1000;
-            let ir = Rect::new(r.x + (r.w - k) / 2, r.y + 6, k, k);
-            // Destinazione del trascinamento: si illumina.
-            if dragging.is_some() && r.inset(r.w / 6).contains(self.mx, self.my) {
-                p.rrect(ir.inset(-6), k / 4, rgba(0xFFFFFF, 60));
-            }
-            self.paint_lp_icon(p, &item, ir);
-            let label = match &item {
-                LpItem::App(a) => a.name().to_string(),
-                LpItem::Folder { name, .. } => name.clone(),
-            };
-            p.text_center(Rect::new(r.x, ir.b() + 4, r.w, th.fs + 8), th.fs, &label, rgb(0xFFFFFF), Weight::Medium);
-        }
-        if let Some(i) = dragging {
-            if let Some(item) = self.lp.get(i).cloned() {
-                let k = 64;
-                self.paint_lp_icon(p, &item, Rect::new(self.mx - k / 2, self.my - k / 2, k, k));
-            }
-        }
-        p.opacity = old;
-        // Cartella aperta.
-        if let Some(fi) = self.lp_open {
-            if let Some(LpItem::Folder { name, apps }) = self.lp.get(fi).cloned() {
-                let r = self.lp_folder_rect();
-                p.fill(full, rgba(0, 60));
-                p.frost(r, 24, rgba(0xFFFFFF, 50));
-                let tr = self.lp_title_rect();
-                match &self.lp_rename {
-                    Some(tf) => tf.draw(p, tr, true, &th),
-                    None => p.text_center(tr, th.fs_title * 3 / 2, &name, rgb(0xFFFFFF), Weight::Bold),
-                }
-                let moving = match self.drag {
-                    Drag::Lp { folder: Some(_), i, moving: true, .. } => Some(i),
-                    _ => None,
-                };
-                for (i, cr) in self.lp_folder_cells(fi) {
-                    if moving == Some(i) {
-                        continue;
-                    }
-                    let k = cr.w * 58 / 100;
-                    let ir = Rect::new(cr.x + (cr.w - k) / 2, cr.y + 6, k, k);
-                    draw_app(p, &mut self.icons, apps[i].icon(), ir);
-                    p.text_center(Rect::new(cr.x, ir.b() + 4, cr.w, th.fs + 8), th.fs, apps[i].name(), rgb(0xFFFFFF), Weight::Medium);
-                }
-                if apps.is_empty() {
-                    p.text_center(r, th.fs, "Trascina qui le app", rgba(0xFFFFFF, 200), Weight::Medium);
-                }
-                if let Some(i) = moving {
-                    draw_app(p, &mut self.icons, apps[i].icon(), Rect::new(self.mx - 32, self.my - 32, 64, 64));
-                }
-            }
-        }
-    }
-
     fn paint_mission(&mut self, p: &mut Painter) {
         let th = self.th;
         let full = Rect::new(0, 0, self.w, self.h);
         p.frost(full, 0, rgba(0x1A1D26, 120));
-        if self.cfg.activities {
-            let sr = self.search_rect();
-            let q = self.query.text.clone();
-            p.rrect(sr, sr.h / 2, rgba(0xFFFFFF, 40));
-            let k = sr.h / 2;
-            draw_sym(p, &mut self.icons, Sym::Search, Rect::new(sr.x + 14, sr.y + (sr.h - k) / 2, k, k), rgba(0xFFFFFF, 200));
-            let ty = sr.y + (sr.h - th.fs * 5 / 4) / 2;
-            if q.is_empty() {
-                p.text(sr.x + 22 + k, ty, th.fs, "Scrivi per cercare", rgba(0xFFFFFF, 160));
-            } else {
-                let w = p.text(sr.x + 22 + k, ty, th.fs, &q, rgb(0xFFFFFF));
-                p.fill(Rect::new(sr.x + 23 + k + w, sr.y + 8, 2, sr.h - 16), rgb(0xFFFFFF));
-                // Risultati raggruppati (q045), al posto delle finestre.
-                let res = self.search_results();
-                let rows = self.search_rows();
-                if !res.is_empty() {
-                    let total = Rect::new(rows[0].x - 8, rows[0].y - 8, rows[0].w + 16, rows.len() as i32 * 36 + 16);
-                    self.panel(p, total, 14);
-                }
-                for (i, (ic, t, sub, _)) in res.iter().enumerate() {
-                    let rr = rows[i];
-                    let sel = i == self.search_sel;
-                    if sel {
-                        p.rrect(rr, 7, th.accent);
-                    }
-                    draw_app(p, &mut self.icons, *ic, Rect::new(rr.x + 6, rr.y + 4, 28, 28));
-                    let fg = if sel { rgb(0xFFFFFF) } else { th.text };
-                    let tw = p.text_fit(rr.x + 42, rr.y + (36 - th.fs * 5 / 4) / 2, th.fs, t, fg, rr.w / 2, Weight::Medium);
-                    p.text_fit(rr.x + 54 + tw, rr.y + (36 - th.fs_small * 5 / 4) / 2 + 1, th.fs_small, sub, if sel { rgba(0xFFFFFF, 200) } else { th.text3 }, rr.w - tw - 70, Weight::Regular);
-                }
-                if res.is_empty() {
-                    p.text_center(Rect::new(0, sr.b() + 40, self.w, th.fs + 10), th.fs_title, "Nessun risultato", rgba(0xFFFFFF, 200), Weight::Medium);
-                }
-                return;
-            }
-        }
         // Scrivanie in alto.
         let sp = self.mission_spaces();
         let wall_ok = self.wall.is_some();
@@ -8833,12 +8312,11 @@ impl Desk {
 /// Generatore dello sfondo: (larghezza, altezza, ora in sedicesimi, pixel).
 pub type WallGen = fn(i32, i32, i32, &mut [u32]);
 
-/// Categorie del menu delle applicazioni.
-/// Categorie dell'Indice (Carta e luce, fase 3): in fila come l'XMB, le voci in colonna.
 /// Segni della fila in cima al menu di un oggetto, per posto (`verbs::dir` 1-6).
 const ROW: [Sym; 6] = [Sym::Cut, Sym::Copy, Sym::Paste, Sym::Rename, Sym::Share, Sym::Trash];
 
-const INDICE: [(&str, Sym); 6] = [("Recenti", Sym::Clock), ("Nuovo", Sym::Plus), ("App", Sym::Grid), ("Luoghi", Sym::Folder), ("Comandi", Sym::Keyboard), ("Impostazioni", Sym::Sliders)];
+/// Categorie dell'Indice piccolo.
+const INDICE: [&str; 6] = ["Recenti", "Nuovo", "App", "Luoghi", "Comandi", "Impostazioni"];
 
 /// «Nuovo foglio» parte dal tipo di documento, non dall'app.
 const NEW_SHEETS: [(AppKind, &str); 4] = [(AppKind::Documents, "Documento"), (AppKind::Griglia, "Foglio di calcolo"), (AppKind::Scena, "Presentazione"), (AppKind::Editor, "Testo semplice")];
@@ -8902,11 +8380,7 @@ impl Desk {
         match self.launcher_cat {
             0 => fs.recents.iter().rev().filter_map(|&f| fs.get(f).filter(|n| !n.is_dir()).map(|n| (file_icon(&n.kind, &n.name), fs.display_name(f), format!("{} — {}", n.type_name(), fs.display_name(n.parent)), SearchHit::File(f)))).collect(),
             1 => NEW_SHEETS.iter().map(|&(a, t)| (a.icon(), t.into(), a.name().into(), SearchHit::App(a))).collect(),
-            2 => {
-                let mut v: Vec<AppKind> = ALL_APPS.iter().copied().chain([AppKind::About]).collect();
-                v.sort_by_key(|a| a.name());
-                v.into_iter().map(|a| (a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a))).collect()
-            }
+            2 => self.ia_app().into_iter().map(|a| (a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a))).collect(),
             3 => [fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash].into_iter().map(|d| (if d == fs.trash { AppIcon::Trash } else { AppIcon::Folder }, fs.display_name(d), fs.path(d), SearchHit::Place(d))).collect(),
             4 => self.search_commands(""),
             _ => apps::settings::pane_names().enumerate().map(|(i, n)| (AppIcon::Settings, n.into(), "Impostazioni".into(), SearchHit::Pane(i as u16))).collect(),
@@ -8916,7 +8390,7 @@ impl Desk {
     fn indice_tabs(&self) -> Vec<Rect> {
         let r = self.launcher_rect();
         let tw = (r.w - 16) / INDICE.len() as i32;
-        (0..INDICE.len() as i32).map(|i| Rect::new(r.x + 8 + i * tw, r.y + 48, tw - 2, 40)).collect()
+        (0..INDICE.len() as i32).map(|i| Rect::new(r.x + 8 + i * tw, r.y + 50, tw, 32)).collect()
     }
 
     /// Voci in vista con il loro rettangolo: la scelta resta sempre visibile.
@@ -8924,14 +8398,24 @@ impl Desk {
         let r = self.launcher_rect();
         // Nel terminale due celle: titolo e descrizione.
         let row = if self.ingressi.celle { 2 * CH } else { (self.th.row_h + 14).min(46) };
-        let top = r.y + if self.query.text.trim().is_empty() { 96 } else { 48 };
+        let top = r.y + if self.query.text.trim().is_empty() { 90 } else { 50 };
         let vis = ((r.b() - if self.h < 400 { 6 } else { 46 } - top) / row).max(1) as usize;
         let n = self.indice_items().len();
         let first = (self.search_sel + 1).saturating_sub(vis).min(n.saturating_sub(vis));
         (first..n.min(first + vis)).map(|i| (i, Rect::new(r.x + 8, top + (i - first) as i32 * row, r.w - 16, row - 2))).collect()
     }
 
+    /// Accanto a Cerca, il segno che apre l'Indice a tutto schermo.
+    fn indice_grande(&self) -> Option<Rect> {
+        let r = self.launcher_rect();
+        self.indice_ci_sta().then(|| Rect::new(r.r() - 40, r.y + 10, 32, 32))
+    }
+
     fn launcher_click(&mut self, x: i32, y: i32) {
+        if self.indice_grande().is_some_and(|r| r.contains(x, y)) {
+            self.cfg.launcher_menu = false;
+            return self.show_overlay(Overlay::Indice);
+        }
         if self.query.text.is_empty() {
             if let Some(i) = self.indice_tabs().iter().position(|r| r.contains(x, y)) {
                 self.launcher_cat = i;
@@ -8967,26 +8451,26 @@ impl Desk {
         let r = r0.offset(0, dy);
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 14);
-        let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
+        self.paper(p, r, 14);
+        let q = crate::fs::lower(self.query.text.trim());
+        let grande = self.indice_grande().map(|g| g.offset(0, dy));
+        let sr = Rect::new(r.x + 8, r.y + 10, r.w - 16 - if grande.is_some() { 38 } else { 0 }, 32);
         let x = ui::search_field(p, &mut self.icons, sr, &self.query, true, "Cerca app, file e comandi", "", (self.mx, self.my), &th);
         let searching = !self.query.text.trim().is_empty();
         if !searching {
-            for (i, tr) in self.indice_tabs().into_iter().enumerate() {
-                let tr = tr.offset(0, dy);
-                let (label, sym) = INDICE[i];
-                let on = i == self.launcher_cat;
-                // I segmenti del sistema: la scelta è una capsula di luce con segno e parola bianchi.
-                let ink = th.on(th.accent);
+            // Le categorie sono il selettore di sistema: capsula di carta, la scelta è di luce.
+            let tabs = self.indice_tabs();
+            let tutta = tabs.iter().fold(tabs[0], |u, r| u.union(r)).offset(0, dy);
+            p.rrect(tutta, 16, th.control);
+            p.stroke(tutta, 16, 1, th.sep);
+            for (i, tr) in tabs.into_iter().enumerate() {
+                let (tr, on) = (tr.offset(0, dy).inset(2), i == self.launcher_cat);
                 if on {
                     p.rrect(tr, 14, th.accent);
                 } else if tr.contains(self.mx, self.my) {
                     p.rrect(tr, 14, th.hover);
                 }
-                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { ink } else { th.text2 });
-                let wt = if on { Weight::Medium } else { Weight::Regular };
-                let lw = p.text_w_ex(th.fs_small, label, crate::text::Face::Ui, wt).min(tr.w - 4);
-                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { ink } else { th.text2 }, tr.w - 4, wt);
+                p.text_center(tr, if tr.w < 80 { th.fs_small } else { th.fs }, INDICE[i], if on { th.on(th.accent) } else { th.text }, if on { Weight::Medium } else { Weight::Regular });
             }
         }
         let items = self.indice_items();
@@ -9004,7 +8488,7 @@ impl Desk {
             let k = rr.h - 10;
             let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
             draw_app(p, &mut self.icons, *icon, ir);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, c1, rr.r() - ir.r() - 16, Weight::Medium);
+            ui::trovato(p, ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, &q, c1, rr.r() - ir.r() - 16);
             p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, c2, rr.r() - ir.r() - 16, Weight::Regular);
         }
         if items.is_empty() {
@@ -9026,18 +8510,21 @@ impl Desk {
                 draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
             }
         }
+        if let Some(g) = grande {
+            let qui = g.contains(self.mx, self.my);
+            if qui {
+                p.circle(g.cx(), g.cy(), 16, th.hover);
+            }
+            draw_sym(p, &mut self.icons, Sym::Fullscreen, g.centered(16, 16), th.text2);
+            if qui {
+                self.paint_tip(p, (g, crate::lang::tr("Indice aperto").into()));
+            }
+        }
         if let Some(x) = x.filter(|x| x.contains(self.mx, self.my)) {
             self.paint_tip(p, (x, fogli::cancella()));
         }
         p.opacity = old;
     }
-}
-
-/// Elemento del Launchpad: un'app o una cartella di app.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LpItem {
-    App(AppKind),
-    Folder { name: String, apps: Vec<AppKind> },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -9051,6 +8538,16 @@ enum SearchHit {
     Place(Id),
     /// Pannello delle Impostazioni (indice).
     Pane(u16),
+}
+
+impl SearchHit {
+    fn gruppo(self) -> &'static str {
+        match self {
+            SearchHit::App(_) | SearchHit::Calc => "App",
+            SearchHit::File(_) | SearchHit::Place(_) => "File",
+            SearchHit::Cmd(..) | SearchHit::Pane(_) => "Comandi e impostazioni",
+        }
+    }
 }
 
 /// Rettangolo con le proporzioni di `f` centrato sull'icona `icon` (partenza dello zoom).
@@ -9092,11 +8589,6 @@ impl Desk {
         }
         self.release(x1, y1);
         self.now += 500;
-    }
-
-    /// Per i test: centro della cella del Launchpad `i` e rettangolo della cartella aperta.
-    pub fn lp_cell(&self, i: usize) -> Rect {
-        self.launchpad_cells()[i].1
     }
 
     /// Per i test: icona di un'app nel dock.

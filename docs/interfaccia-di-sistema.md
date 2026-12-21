@@ -145,3 +145,13 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 **Fatto (primo giro).** Il menu del titolo (tasto destro) ha «Barra «verbo»» per ogni verbo dell'app (spuntato = visibile) e «Barra sotto: nessuna / una riga / due righe». `Desk::nascosti` (app, id) → righe `barra` dei tavoli; `Config::sotto` 0/1/2 (con due righe: sopra le informazioni, il percorso o il nome dell'app; sotto lo stato). Restano: foglio dedicato con trascinamento, righe di schede e schede fisse, record per le app isolate (con la tavola del thread della barra del titolo).
 
 **Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo). Da fare: la riga propria (schede aperte 36/28, fissate su incavo sotto), trascinare giù per fissare, schede che scorrono.
+
+## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
+
+La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launchpad non ci sono più; Super, Super+Spazio, la lente in alto e le lettere scritte in Visualizzazione attività portano tutte lì. I risultati stanno in tre gruppi (App, File, Comandi e impostazioni), con le lettere trovate in grassetto (`ui::trovato`).
+
+**Indice aperto** (`desk/src/desk/indice.rs`): sale in 200 ms, poi è una pagina opaca e la scrivania sotto non si disegna. Le app stanno su **scaffali** col nome; trascinando si riordinano, una sull'altra fa una cartella, sull'Orizzonte si fissa, in fondo nasce uno scaffale nuovo. Lo stesso si fa coi tasti («Sposta», frecce, Invio) e dal menu; tutto si annulla (Ctrl+Z o «Annulla»). L'ordine si salva coi tavoli, solo se diverso da quello di partenza: righe `scaffale Nome|File|Ufficio:Carta,Griglia` e `fisse …`. Un'app nuova del sistema va da sola nello scaffale della sua famiglia.
+
+Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` nel `.hpk`, perché le app installate non compaiono ancora nell'Indice. Scena di prova: `preview … indice`.
+
+**Cartellini**: `paint_tip` è d'inchiostro con le parole color carta, ovunque.

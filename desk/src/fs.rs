@@ -127,6 +127,8 @@ pub struct Fs {
     pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
+    /// Quando si è aperto un file (minuti dal 1/1/2026).
+    visti: BTreeMap<Id, u32>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
     pub gen: u32,
     /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 8 per file.
@@ -218,7 +220,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new() }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new() }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -614,6 +616,7 @@ impl Fs {
         }
         self.nodes[id] = None;
         self.recents.retain(|&r| r != id);
+        self.visti.remove(&id);
         self.seals.retain(|s| s.0 != id);
         self.gen += 1;
     }
@@ -705,7 +708,13 @@ impl Fs {
         Some(f)
     }
 
-    pub fn touch_recent(&mut self, id: Id) {
+    /// Quando si è aperto `id`, o se non si sa quando è cambiato.
+    pub fn visto(&self, id: Id) -> u32 {
+        self.visti.get(&id).copied().unwrap_or_else(|| self.get(id).map_or(0, |n| n.mtime))
+    }
+
+    pub fn touch_recent(&mut self, id: Id, ora: u32) {
+        self.visti.insert(id, ora);
         self.recents.retain(|&r| r != id);
         self.recents.push(id);
         if self.recents.len() > 20 {

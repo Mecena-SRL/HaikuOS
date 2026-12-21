@@ -26,7 +26,6 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
     assert_eq!(c.magnify, 100, "niente ingrandimento");
     assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "Ivan 20/12/2026: menu dell'app in alto come il Mac, ora al centro come GNOME");
-    assert!(c.search_preview, "Spotlight con anteprima (q045)");
     assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
     let mut k = c;
     k.preset(3);
@@ -181,7 +180,7 @@ fn renders_every_overlay_at_every_size() {
         d.open(AppKind::Files, None);
         d.open(AppKind::Photos, None);
         let mut buf = vec![0u32; (w * h) as usize];
-        for o in [Overlay::None, Overlay::Mission, Overlay::Spotlight, Overlay::Control, Overlay::Notifications, Overlay::Launchpad, Overlay::Switcher, Overlay::Lock] {
+        for o in [Overlay::None, Overlay::Mission, Overlay::Control, Overlay::Notifications, Overlay::Indice, Overlay::Launcher, Overlay::Switcher, Overlay::Lock] {
             d.show(o);
             d.settle();
             let r = d.frame(&mut buf, w as usize);
@@ -202,7 +201,7 @@ fn super_alone_opens_the_index_and_typing_searches() {
     let mut d = desk(1280, 800);
     d.event(Event::ModsDown(Mods::CMD));
     d.event(Event::ModsUp(Mods::NONE));
-    assert!(matches!(d.overlay, Overlay::Launchpad | Overlay::Launcher), "Super da solo: Indice");
+    assert_eq!(d.overlay, Overlay::Indice, "Super da solo: Indice");
     d.type_text("terminale");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
@@ -211,7 +210,7 @@ fn super_alone_opens_the_index_and_typing_searches() {
     d.event(Event::ModsDown(Mods::CMD));
     d.event(Event::Key(Key::Char('m'), Mods::CMD));
     d.event(Event::ModsUp(Mods::NONE));
-    assert!(!matches!(d.overlay, Overlay::Launchpad | Overlay::Launcher));
+    assert!(!matches!(d.overlay, Overlay::Indice | Overlay::Launcher));
 }
 
 #[test]
@@ -314,15 +313,86 @@ fn spotlight_searches_inside_documents() {
     assert_eq!(d.active_app(), Some(AppKind::Notes), "«monolite» è solo dentro note.md, che si apre con Appunti");
 }
 
+/// Uno scaffale come «Nome: App App [Cartella: App App]».
+fn scaffali(d: &Desk) -> Vec<String> {
+    use haiku_desk::desk::Voce;
+    let voce = |v: &Voce| match v { Voce::App(a) => format!("{a:?}"), Voce::Cartella(n, w) => format!("[{n}: {w:?}]") };
+    d.scaffali.iter().map(|s| format!("{}: {}", s.nome, s.voci.iter().map(voce).collect::<Vec<_>>().join(" "))).collect()
+}
+
 #[test]
-fn launchpad_folders_by_dragging_one_app_onto_another() {
+fn le_app_dell_indice_stanno_dove_le_mette_la_persona() {
     let mut d = desk(1280, 800);
-    d.show(Overlay::Launchpad);
-    let n = d.lp.len();
-    let (a, b) = (d.lp_cell(1), d.lp_cell(2));
-    d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
-    assert_eq!(d.lp.len(), n - 1);
-    assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::Folder { apps, .. } if apps.len() == 2)));
+    let prima = scaffali(&d);
+    let tutte = |d: &Desk| d.scaffali.iter().flat_map(|s| &s.voci).map(|v| match v { haiku_desk::desk::Voce::App(_) => 1, haiku_desk::desk::Voce::Cartella(_, w) => w.len() }).sum::<usize>();
+    let n = tutte(&d);
+    d.show(Overlay::Indice);
+    d.settle();
+    // Tra due app: passa lì. Annulla la riporta.
+    let (a, b) = (d.app_rect(AppKind::Camera).unwrap(), d.app_rect(AppKind::Mail).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.x + 6, b.cy());
+    assert!(scaffali(&d)[1].starts_with("Parlare: Camera Mail"), "{:?}", scaffali(&d));
+    d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(scaffali(&d), prima);
+    // Sopra un'altra: una cartella col nome da scrivere.
+    let (a, b) = (d.app_rect(AppKind::Mail).unwrap(), d.app_rect(AppKind::Phone).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.cx(), b.y + 30);
+    d.type_text("Le mie");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(scaffali(&d)[1].contains("Messages [Le mie: [Phone, Mail]] Browser"), "{:?}", scaffali(&d));
+    // La cartella è aperta: un'app portata fuori la scioglie.
+    let a = d.app_rect(AppKind::Mail).unwrap();
+    d.drag_mouse(a.cx(), a.cy(), 640, d.h - 80);
+    d.key(Key::Esc, Mods::NONE);
+    let v = scaffali(&d);
+    assert_eq!(v.last().unwrap(), "Nuovo scaffale: Mail");
+    assert!(v[1].starts_with("Parlare: Messages Phone Browser"), "{v:?}");
+    assert_eq!(tutte(&d), n, "nessuna app si perde");
+    // Sull'Orizzonte: fissa in basso, e resta nell'Indice.
+    let a = d.app_rect(AppKind::Clock).unwrap();
+    d.drag_mouse(a.cx(), a.cy(), 50, d.h - 28);
+    assert!(d.pinned.contains(&AppKind::Clock) && d.app_rect(AppKind::Clock).is_some());
+    // Tutto resta salvato con i tavoli, e torna alla persona che entra.
+    let (t, giu) = (d.tables_text(), d.pinned.clone());
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!((scaffali(&e), &e.pinned), (v, &giu));
+    e.load_tables("");
+    assert_eq!(scaffali(&e), prima, "un'altra persona parte dalle famiglie");
+}
+
+#[test]
+fn l_indice_aperto_dalla_tastiera() {
+    let mut d = desk(1280, 800);
+    d.show(Overlay::Indice);
+    d.settle();
+    let k = |d: &mut Desk, v: &[Key]| v.iter().for_each(|&k| d.key(k, Mods::NONE));
+    // La prima freccia sceglie la prima app; giù va allo scaffale sotto; Invio apre.
+    k(&mut d, &[Key::Down, Key::Down, Key::Enter]);
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Mail)));
+    // Menu › Sposta, frecce, Esc torna com'era, Invio lo tiene.
+    let prima = scaffali(&d);
+    for (fine, resta) in [(Key::Esc, false), (Key::Enter, true)] {
+        d.show(Overlay::Indice);
+        k(&mut d, &[Key::Down, Key::Down]);
+        d.key(Key::F(10), Mods { shift: true, ..Mods::NONE });
+        assert_eq!(d.overlay, Overlay::Context);
+        let it = d.menu_items.iter().find(|m| m.label == "Sposta").unwrap().id;
+        d.key(Key::Esc, Mods::NONE);
+        assert_eq!(d.overlay, Overlay::Indice, "chiuso il menu resta la pagina");
+        d.menu_action(it);
+        k(&mut d, &[Key::Right, Key::Up, fine]);
+        assert_eq!(scaffali(&d) != prima, resta);
+        d.show(Overlay::None);
+    }
+    assert!(scaffali(&d)[0].starts_with("Scrivere e file: Files Mail"), "{:?}", scaffali(&d));
+    // Il segno in alto torna al piccolo, e la scelta resta.
+    d.show(Overlay::Indice);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    let x = (16..120).find(|&x| { d.show(Overlay::None); d.show(Overlay::Indice); d.click(x, 14); d.overlay == Overlay::Launcher });
+    assert!(x.is_some() && d.cfg.launcher_menu);
 }
 
 #[test]
@@ -2296,6 +2366,7 @@ fn server_and_disks_need_admin_confirmation() {
 #[test]
 fn indice_categories_arrows_and_one_search() {
     let mut d = desk(1280, 800);
+    d.cfg.launcher_menu = true;
     let indice = |d: &mut Desk| {
         d.event(Event::ModsDown(Mods::CMD));
         d.event(Event::ModsUp(Mods::NONE));
@@ -3736,9 +3807,9 @@ fn senza_nomi_una_tessera_per_app_e_anteprime_al_passaggio() {
 #[test]
 fn installa_haikuos_solo_dalla_chiavetta() {
     let mut d = Desk::new(1280, 800, 256);
-    assert!(!d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
+    assert!(d.app_rect(AppKind::Setup).is_none());
     d.set_live();
-    assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
+    assert!(d.app_rect(AppKind::Setup).is_some());
     d.open(AppKind::Setup, None);
     assert_eq!(d.take_external(), Some(AppKind::Setup), "lo apre il kernel, non una finestra");
 }
