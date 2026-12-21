@@ -237,6 +237,11 @@ impl Federation {
             } else {
                 cost += after * 5;
             }
+            // Core fisici già tutti presi: qui un lavoro pesante finirebbe su un fratello SMT, meglio
+            // un core intero su un altro processore.
+            if t.work == Work::Heavy && p.load.tasks >= p.hello.physical {
+                cost += 300;
+            }
             c[k] = (cost, i as u8);
             k += 1;
         }

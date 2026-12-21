@@ -48,9 +48,13 @@ pub struct Entry {
     pub protected: Vec<[u8; 16]>,
     /// Il pool di sistema occupa il disco intero.
     pub busy: bool,
+    /// Disco di avvio (IDE master fuori dalla chiavetta live): Dischi lo mostra in sola lettura,
+    /// il pool non lo usa mai.
+    pub boot: bool,
 }
 
 struct Pending {
+    boot: bool,
     name: &'static str,
     model: String,
     bus: Bus,
@@ -63,11 +67,13 @@ struct State {
     fresh: bool,
     pending: Vec<Pending>,
     disks: Vec<Entry>,
+    /// Per ogni dispositivo del pool (stesso indice di `Pool::devices`): disco e partizione.
+    members: Vec<Option<Place>>,
     /// Casa aperta dell'utente della sessione (`/Users/<nome>`).
     home: Option<String>,
 }
 
-static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), home: None };
+static mut STATE: State = State { pool: None, fs: 0, fresh: false, pending: Vec::new(), disks: Vec::new(), members: Vec::new(), home: None };
 
 fn st() -> &'static mut State {
     // SAFETY: kernel a thread singolo, nessuna interruzione usa questo stato.
@@ -76,7 +82,7 @@ fn st() -> &'static mut State {
 
 /// Registra un disco per il file system di sistema (da chiamare prima di [`boot`]).
 pub fn register(name: &'static str, model: String, bus: Bus, dev: Box<dyn BlockDevice>) {
-    st().pending.push(Pending { name, model, bus, dev });
+    st().pending.push(Pending { boot: false, name, model, bus, dev });
 }
 
 /// Dischi noti (per l'app Dischi): dispositivo condiviso, partizioni di sistema protette.
@@ -250,9 +256,9 @@ fn classify(idx: usize, e: &Entry, out: &mut Vec<(String, Place, Role)>) {
 pub fn boot() {
     let live = crate::mem::live();
     // Dalla chiavetta live anche il primo disco IDE è un disco qualunque (non quello di avvio).
-    if let Some(d) = AtaDisk::probe(false).filter(|_| live) {
+    if let Some(d) = AtaDisk::probe(false) {
         let model = d.model.clone();
-        register("ide0", model, Bus::Ide, Box::new(d));
+        st().pending.push(Pending { boot: !live, name: "ide0", model, bus: Bus::Ide, dev: Box::new(d) });
     }
     if let Some(d) = AtaDisk::probe(true) {
         let model = d.model.clone();
@@ -269,9 +275,9 @@ pub fn boot() {
     let s = st();
     for p in core::mem::take(&mut s.pending) {
         let dev: part::Shared = Rc::new(RefCell::new(p.dev));
-        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: false });
+        s.disks.push(Entry { name: String::from(p.name), model: p.model, bus: p.bus, dev, protected: Vec::new(), busy: p.boot, boot: p.boot });
     }
-    if s.disks.is_empty() {
+    if s.disks.iter().all(|e| e.boot) {
         kprintln!("[avviso] Kintsugi: nessun disco dati");
         return;
     }
@@ -281,7 +287,7 @@ pub fn boot() {
     }
     let t0 = timer::now_us();
     let mut roles = Vec::new();
-    for (i, e) in s.disks.iter().enumerate() {
+    for (i, e) in s.disks.iter().enumerate().filter(|(_, e)| !e.boot) {
         classify(i, e, &mut roles);
     }
     let names = |want: fn(&Role) -> bool, roles: &[(String, Place, Role)]| roles.iter().filter(|r| want(&r.2)).map(|r| r.0.clone()).collect::<Vec<_>>().join(", ");
@@ -289,30 +295,34 @@ pub fn boot() {
     if !foreign.is_empty() {
         kprintln!(&format!("[avviso] Kintsugi: {} con dati sconosciuti, non li tocco", foreign));
     }
-    let member_names = names(|r| matches!(r, Role::Member(_)), &roles);
     let mut members = Vec::new();
     let mut member_places = Vec::new();
     let mut blanks = Vec::new();
     for (name, place, r) in roles {
         match r {
-            Role::Member(d) => {
+            Role::Member(mut d) => {
+                // `Pool::mount` mette ogni disco al posto scritto nel suo superblocco.
+                let slot = part::slot(&mut *d).unwrap_or(member_places.len());
                 members.push(Some(d));
-                member_places.push(place);
+                member_places.push((place, slot, name));
             }
             Role::Blank(d) => blanks.push((name, place, d)),
             Role::Foreign => {}
         }
     }
-    let (res, where_, used) = if !members.is_empty() {
-        let n = members.len();
-        (Pool::mount(members, &seed()).map(|p| (p, false)), format!("{} ({} dispositivi)", member_names, n), member_places)
+    let (res, used) = if !members.is_empty() {
+        (Pool::mount(members, &seed()).map(|p| (p, false)), member_places)
     } else if let Some((name, place, d)) = blanks.into_iter().next() {
-        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), name, alloc::vec![place])
+        (Pool::format(alloc::vec![d], &seed()).map(|p| (p, true)), alloc::vec![(place, 0, name)])
     } else {
         kprintln!("[avviso] Kintsugi: nessun pool e nessun disco vuoto: file system di sistema spento");
         return;
     };
     match res.and_then(|(mut p, fresh)| {
+        if !p.damaged().is_empty() {
+            let names: Vec<String> = p.datasets().into_iter().filter(|i| p.damaged().contains(&i.id)).map(|i| i.name).collect();
+            kprintln!(&format!("[errore] Kintsugi: mancano dischi, volumi illeggibili: {}", names.join(", ")));
+        }
         let fs = p.find("root").ok_or(Error::NotFound)?;
         p.mkdir_all(fs, "/sistema")?;
         p.mkdir_all(fs, "/Library")?;
@@ -325,14 +335,25 @@ pub fn boot() {
         p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
         p.sync()?;
         let rep = p.scrub()?;
+        // Il volume di sistema si legge: con blocchi persi altrove si parte lo stesso, se no non si
+        // potrebbe nemmeno sostituire il disco da Dischi. I file rotti danno errore, mai dati falsi.
         if rep.lost > 0 {
-            return Err(Error::Corrupt);
+            kprintln!(&format!("[errore] Kintsugi: {} blocchi persi, i file toccati non si leggono", rep.lost));
+        }
+        let gone = p.missing();
+        if !gone.is_empty() {
+            let l: Vec<String> = gone.iter().map(|i| format!("{}", i + 1)).collect();
+            kprintln!(&format!("[avviso] Kintsugi: manca il disco {} del pool: sostituiscilo dall'app Dischi", l.join(", ")));
         }
         Ok((p, fs, fresh, boots, rep.blocks))
     }) {
-        Ok((p, fs, fresh, boots, blocks)) => {
+        Ok((mut p, fs, fresh, boots, blocks)) => {
             let ms = (timer::now_us() - t0) / 1000;
             let (_, total) = p.space();
+            // Nel registro solo i dischi ancora nel pool: uno tolto conserva la vecchia etichetta.
+            let devs = p.devices();
+            let live: Vec<&str> = used.iter().filter(|u| devs.get(u.1).map_or(false, |d| !d.2)).map(|u| u.2.as_str()).collect();
+            let where_ = if live.len() > 1 { format!("{} ({} dispositivi)", live.join(", "), live.len()) } else { live.join(", ") };
             kprintln!(&format!(
                 "[ok] Kintsugi: pool di sistema su {} ({} MB) {}, avvio n. {} (txg {}, {} blocchi verificati, {} ms)",
                 where_,
@@ -343,12 +364,24 @@ pub fn boot() {
                 blocks,
                 ms
             ));
+            #[cfg(feature = "prova-kfs-par")]
+            par_bench(&mut p, fs);
+            if crate::smp::online(1) {
+                p.set_executor(Box::new(crate::smp::FsExec));
+            }
             let s = st();
             s.pool = Some(p);
             s.fs = fs;
             s.fresh = fresh;
-            // Le parti del disco usate dal sistema diventano protette nell'app Dischi.
-            for (i, g) in used {
+            // Le parti del disco usate dal sistema diventano protette nell'app Dischi; un disco
+            // tolto dal pool (resta la sua vecchia etichetta) torna libero.
+            let devs = s.pool.as_ref().map(|p| p.devices()).unwrap_or_default();
+            s.members = alloc::vec![None; devs.len()];
+            for &((i, g), slot, _) in &used {
+                if devs.get(slot).map_or(true, |d| d.2) {
+                    continue;
+                }
+                s.members[slot] = Some((i, g));
                 match g {
                     Some(g) => s.disks[i].protected.push(g),
                     None => s.disks[i].busy = true,
@@ -359,11 +392,54 @@ pub fn boot() {
     }
 }
 
+/// Stessi dati (16 volte 256 KB: l'heap all'avvio è piccolo) scritti e riletti con un core e
+/// con tutti quelli liberi: compressione, impronte, verifica.
+#[cfg(feature = "prova-kfs-par")]
+fn par_bench(p: &mut Pool, fs: DsId) {
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    // Metà comprimibile, metà no: lavoro vero per lz e BLAKE3.
+    let mut data: Vec<u8> = Vec::with_capacity(256 << 10);
+    for i in 0..256usize << 10 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        data.push(if (i >> 16) & 1 == 0 { (i % 97) as u8 } else { x as u8 });
+    }
+    let mut once = |p: &mut Pool| -> (u64, u64, bool) {
+        let (mut w, mut r, mut ok) = (0, 0, true);
+        for n in 0..16u8 {
+            // Contenuto diverso a ogni giro: la deduplica non deve saltare il lavoro.
+            for b in data.iter_mut().step_by(4096) {
+                *b = b.wrapping_add(n + 1);
+            }
+            let t = timer::now_us();
+            ok &= p.write_file(fs, "/sistema/prova", &data).and_then(|_| p.sync()).is_ok();
+            w += timer::now_us() - t;
+            let t = timer::now_us();
+            ok &= p.read_file(fs, "/sistema/prova").map_or(false, |b| b == data);
+            r += timer::now_us() - t;
+        }
+        ok &= p.unlink(fs, "/sistema/prova").and_then(|_| p.sync()).is_ok();
+        (w / 1000, r / 1000, ok)
+    };
+    let one = once(p);
+    p.set_executor(Box::new(crate::smp::FsExec));
+    let all = once(p);
+    let cores = 1 + (1..32).filter(|&c| crate::smp::online(c)).count();
+    kprintln!(&format!(
+        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms; {} core: scrittura {} ms, lettura {} ms",
+        if one.2 && all.2 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, cores, all.0, all.1
+    ));
+}
+
 /// Il pool di sistema per la vista Pool dell'app Dischi: dischi e volumi con la loro protezione.
 pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
     let p = st().pool.as_ref()?;
-    let devs = p.devices().iter().enumerate().map(|(i, (_, total, removed))| PoolDev { name: format!("Disco {}", i + 1), bytes: *total, failed: *removed }).collect();
+    // I dispositivi tolti apposta da Dischi non sono guasti: non si elencano (vedi `active`).
+    let names = member_names();
+    let missing = p.missing();
+    let devs = active(p).into_iter().map(|i| PoolDev { name: names.get(i).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Disco {}", i + 1)), bytes: p.devices()[i].1, failed: missing.contains(&i) }).collect();
     let mut vols: Vec<PoolVol> = p
         .datasets()
         .iter()
@@ -381,6 +457,133 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
         .collect();
     vols.sort_by(|a, b| a.name.cmp(&b.name));
     Some(PoolInfo { devs, vols })
+}
+
+/// Indici in `Pool::devices` dei dispositivi ancora nel pool, nell'ordine mostrato da Dischi.
+fn active(p: &Pool) -> Vec<usize> {
+    p.devices().iter().enumerate().filter(|(_, d)| !d.2).map(|(i, _)| i).collect()
+}
+
+/// Nomi leggibili dei dispositivi del pool: modello del disco e partizione.
+fn member_names() -> Vec<String> {
+    let s = st();
+    s.members
+        .iter()
+        .map(|m| {
+            let Some((i, g)) = *m else { return String::new() };
+            let e = &s.disks[i];
+            let part = g.and_then(|g| part::read_gpt(&mut **e.dev.borrow_mut())?.iter().position(|p| p.guid == g)).map(|k| format!("{}p{}", e.name, k + 1));
+            format!("{} · {}", e.model, part.unwrap_or_else(|| e.name.clone()))
+        })
+        .collect()
+}
+
+/// Aggiunge al pool di sistema, a caldo, la partizione `guid` del disco `disk` (indice in [`disks`]).
+/// Dischi ha già controllato che sia vuota e cambiato il suo tipo in Kintsugi.
+pub fn add_disk(disk: usize, guid: haiku_disks::gpt::Guid) -> Result<(), String> {
+    let slice = empty_part(disk, guid)?;
+    let s = st();
+    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    let idx = pool.add_device(Box::new(slice)).map_err(why)?;
+    joined(idx, disk, guid.0);
+    kprintln!(&format!("[ok] Kintsugi: partizione di {} ({}) aggiunta al pool di sistema", s.disks[disk].name, s.disks[disk].model));
+    // Le copie nate insieme su un disco solo si separano: ora proteggono davvero.
+    if let Err(e) = pool.respread() {
+        kprintln!(&format!("[avviso] Kintsugi: copie non ridistribuite sul disco nuovo ({:?})", e));
+    }
+    Ok(())
+}
+
+/// La partizione `guid` del disco `disk`, se il pool la può prendere.
+fn empty_part(disk: usize, guid: haiku_disks::gpt::Guid) -> Result<Slice, String> {
+    let e = st().disks.get(disk).ok_or("disco sconosciuto")?;
+    if e.boot || e.busy || e.protected.contains(&guid.0) {
+        return Err("disco in uso dal sistema".into());
+    }
+    let p = part::read_gpt(&mut **e.dev.borrow_mut()).and_then(|v| v.into_iter().find(|p| p.guid == guid.0)).ok_or("partizione non trovata")?;
+    Slice::new(e.dev.clone(), &p).ok_or_else(|| "partizione non allineata a 4 KB".into())
+}
+
+/// Annota che il posto `idx` del pool è la partizione `guid` del disco `disk`, ora protetta.
+fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
+    let s = st();
+    s.disks[disk].protected.push(guid);
+    if s.members.len() <= idx {
+        s.members.resize(idx + 1, None);
+    }
+    s.members[idx] = Some((disk, Some(guid)));
+}
+
+fn why(e: Error) -> String {
+    match e {
+        Error::NoSpace => "lo spazio non basta".into(),
+        Error::Corrupt => "alcuni dati non si leggono più".into(),
+        e => format!("{:?}", e),
+    }
+}
+
+/// Mette la partizione `guid` del disco `disk` al posto del disco `shown` del pool, che manca, e
+/// ricostruisce i dati protetti dagli altri dischi.
+pub fn replace_disk(shown: usize, disk: usize, guid: haiku_disks::gpt::Guid) -> Result<String, String> {
+    let slice = empty_part(disk, guid)?;
+    let s = st();
+    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
+    if !pool.missing().contains(&n) {
+        return Err("questo disco c'è ancora: aggiungi il nuovo e poi togli questo".into());
+    }
+    let r = pool.replace_device(n, Box::new(slice));
+    if !pool.missing().contains(&n) {
+        joined(n, disk, guid.0);
+    }
+    let r = r.map_err(why)?;
+    let msg = format!("{} blocchi ricostruiti, {} persi", r.repaired, r.lost);
+    kprintln!(&format!("[ok] Kintsugi: disco {} del pool sostituito con {} ({}): {}", n + 1, s.disks[disk].name, s.disks[disk].model, msg));
+    Ok(msg)
+}
+
+/// Cambia la protezione di un volume, dati già scritti compresi.
+pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let ds = p.find(if name == "Sistema" { "root" } else { name }).ok_or("volume non trovato")?;
+    // Le copie dei volumi con parità non contano: Kintsugi usa solo la parità.
+    let n = p.set_protection(ds, if parity > 0 { 1 } else { copies }, parity).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: protezione cambiata ({} copie, parità {}), {} blocchi convertiti", name, copies, parity, n));
+    Ok(())
+}
+
+/// Toglie dal pool il dispositivo `n`: i suoi blocchi passano prima sugli altri. La partizione
+/// torna libera in Dischi.
+pub fn remove_disk(shown: usize) -> Result<(), String> {
+    let s = st();
+    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
+    pool.remove_device(n).map_err(why)?;
+    pool.sync().map_err(why)?;
+    if let Some(&Some((i, g))) = s.members.get(n) {
+        match g {
+            Some(g) => s.disks[i].protected.retain(|x| *x != g),
+            None => s.disks[i].busy = false,
+        }
+        kprintln!(&format!("[ok] Kintsugi: dispositivo {} ({}) tolto dal pool di sistema", n + 1, s.disks[i].name));
+    }
+    Ok(())
+}
+
+/// Verifica (scrub con riparazione dalle copie) e TRIM dello spazio libero del pool di sistema.
+pub fn check() -> Result<String, String> {
+    let fs = st().fs;
+    let pool = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let r = pool.scrub().map_err(|e| format!("{:?}", e))?;
+    let t = pool.trim().map_err(|e| format!("{:?}", e))?;
+    let msg = format!("{} blocchi verificati, {} riparati, {} persi; TRIM di {} MB liberi", r.blocks, r.repaired, r.lost, (t * BS as u64) >> 20);
+    // Data della verifica: la prossima programmata è fra `SCRUB_DAYS` giorni.
+    if r.lost == 0 {
+        let (y, m, d, ..) = rtc::datetime();
+        let _ = pool.write_file(fs, SCRUB_FILE, &days(y, m, d).to_le_bytes()).and_then(|_| pool.sync());
+    }
+    kprintln!(&format!("[ok] Kintsugi: verifica dal pool: {}", msg));
+    Ok(msg)
 }
 
 /// Crea un volume nel pool con la protezione scelta (copie e parità di Kintsugi).
@@ -760,4 +963,58 @@ fn recovery(p: &mut Pool, fs: DsId, dir: &str) -> Result<String, Error> {
     let k = haiku_accounts::recovery::format(&b);
     p.rekey_vault(fs, dir, 1, normalize(&k).unwrap_or_default().as_bytes())?;
     Ok(k)
+}
+
+// --------------------------------------------------------------------- manutenzione
+
+/// Tiering (dati freddi sull'HDD, caldi sull'SSD) al massimo una volta al minuto.
+const TIER_EVERY_US: u64 = 60_000_000;
+/// Inattività prima del tiering, e prima della verifica programmata.
+const TIER_IDLE_US: u64 = 10_000_000;
+const SCRUB_IDLE_US: u64 = 120_000_000;
+/// Blocchi da 4 KB spostati al massimo per giro di tiering (la scrivania resta reattiva).
+const TIER_BUDGET: u64 = 256;
+const SCRUB_FILE: &str = "/sistema/ultima-verifica";
+
+use haiku_disks::pool::{days, scrub_due};
+
+/// Ogni quanto ricontrollare se la verifica è dovuta, per un sistema che resta acceso per giorni.
+const SCRUB_RECHECK_US: u64 = 3_600_000_000;
+
+/// Manutenzione del pool di sistema, dal ciclo della scrivania. `idle_us`: tempo dall'ultimo input.
+/// Lavora solo a sistema fermo, a piccoli passi.
+pub fn housekeeping(now_us: u64, idle_us: u64) {
+    static mut NEXT_TIER: u64 = 0;
+    static mut NEXT_SCRUB: u64 = 0;
+    let Some(p) = st().pool.as_mut() else { return };
+    // SAFETY: kernel a thread singolo, usate solo da qui.
+    let (next_tier, next_scrub) = unsafe { (&mut *core::ptr::addr_of_mut!(NEXT_TIER), &mut *core::ptr::addr_of_mut!(NEXT_SCRUB)) };
+    if idle_us >= TIER_IDLE_US && now_us >= *next_tier {
+        *next_tier = now_us + TIER_EVERY_US;
+        match p.maintain(TIER_BUDGET) {
+            Ok(r) if r.demoted + r.promoted > 0 => kprintln!(&format!("[ok] Kintsugi: tiering, {} blocchi sull'HDD, {} sull'SSD", r.demoted, r.promoted)),
+            Ok(_) => {}
+            Err(e) => kprintln!(&format!("[avviso] Kintsugi: tiering non riuscito ({:?})", e)),
+        }
+    }
+    if idle_us >= SCRUB_IDLE_US && now_us >= *next_scrub {
+        // Al primo riposo dopo l'avvio, poi una volta l'ora: la data scritta evita i doppioni.
+        *next_scrub = now_us + SCRUB_RECHECK_US;
+        let (y, m, d, ..) = rtc::datetime();
+        if !scrub_due(last_scrub(), days(y, m, d)) {
+            return;
+        }
+        let t0 = timer::now_us();
+        match check() {
+            Ok(msg) => kprintln!(&format!("[ok] Kintsugi: verifica programmata in {} ms: {}", (timer::now_us() - t0) / 1000, msg)),
+            Err(e) => kprintln!(&format!("[errore] Kintsugi: verifica programmata non riuscita: {}", e)),
+        }
+    }
+}
+
+/// Giorno dell'ultima verifica completa del pool (giorni dal 1970).
+fn last_scrub() -> Option<u32> {
+    let s = st();
+    let fs = s.fs;
+    s.pool.as_mut()?.read_file(fs, SCRUB_FILE).ok().filter(|b| b.len() == 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }

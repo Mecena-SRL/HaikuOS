@@ -278,6 +278,14 @@ impl Block for Nvme {
         }
         Ok(())
     }
+
+    /// Salute dal log SMART (Get Log Page 02h, tutto il controller). Solo lettura.
+    fn health(&mut self) -> Result<Option<haiku_blk::health::Health>, Error> {
+        let mut page = Dma::new(0).ok_or(Error::Controller)?;
+        self.admin(nvme::get_log(0, nvme::LOG_SMART, nvme::NSID_ALL, 512, page.phys))?;
+        let log: &[u8; 512] = page.bytes()[..512].try_into().map_err(|_| Error::Controller)?;
+        Ok(Some(haiku_blk::health::nvme_log(log)))
+    }
 }
 
 impl Nvme {

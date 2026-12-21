@@ -86,6 +86,7 @@ Tre fonti, in ordine di affidabilità:
   - prima di misurare, un autotest scarta le varianti che sbagliano;
   - le varianti SSE2 e AVX di copia e riempimento si attivano solo se disponibili.
 - **Kernel ARM64:** legge MIDR, ID_AA64ISAR0 e ID_AA64PFR0 e stampa core ed estensioni.
+- **USB e seriali a protocolli atomici** ([atomic-protocols.md](atomic-protocols.md)): crate `usb/` (scoperta in sola lettura, catalogo di atomi, compositore fail closed, HID, mass storage, CDC-ACM, hub, registro) e `serial/` (interfaccia `Serial`, UART 16550). Nel kernel x86-64 provati solo in QEMU.
 - **Verificato in QEMU:**
   - CPU vecchia (qemu64): v1, AVX assente, 4 varianti per manopola;
   - CPU moderna (`-cpu max`): v3, AVX abilitato, 5 varianti;

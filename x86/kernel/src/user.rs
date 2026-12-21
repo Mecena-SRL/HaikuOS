@@ -694,19 +694,19 @@ fn worker_job(t: usize) -> usize {
 /// `online` = core attivi. Restituisce (thread, core usati), se i risultati tornano.
 fn parallel(online: usize) -> Option<(usize, u32)> {
     use crate::smp::POOL;
-    use haiku_sched::{cores::pick, governor::split};
     // SAFETY: simboli dell'app definiti sopra.
     let code = unsafe { (&app_par, &app_par_end) };
     if !load(PAR, &PAR_APP, code) || run_thread(PAR, 0, USER_BASE) != EXITED {
         return None;
     }
     let n = (with_mono(|m| m.grant(PAR))?.cpu_threads as usize).clamp(1, MAX_THREADS);
-    let mask = pick(&split(online).1, online, n);
+    // Quanti thread lo decide il monolite, su quali core la federazione dei microkernel CPU.
+    let given = crate::cpumk::app_cores(PAR, n, online);
+    let mask = given.mask();
     let cores: [usize; MAX_THREADS] = {
         let mut c = [0usize; MAX_THREADS];
-        let mut it = (0..32).filter(|b| mask & (1 << b) != 0);
-        for x in c.iter_mut().take(n) {
-            *x = it.next().unwrap_or(0); // senza core liberi: core 0
+        for (x, g) in c.iter_mut().zip(given.cpu).take(n) {
+            *x = g.unwrap_or(0) as usize; // senza core liberi: core 0
         }
         c
     };
@@ -731,6 +731,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
     let mut sp = space(PAR);
     ok &= (0..n as u64).all(|t| userland::data_u64(&mut sp, userland::WORK_OFF + 8 * t) == userland::work(t));
     close(PAR); // fine dell'app: quote restituite
+    crate::cpumk::release(PAR);
     (ok && with_mono(|m| m.idle())).then_some((n, mask))
 }
 

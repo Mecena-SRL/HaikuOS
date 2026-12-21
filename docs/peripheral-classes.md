@@ -1,0 +1,90 @@
+# Classi di periferiche
+
+> Stato: crate puri scritti e provati sull'host con dati costruiti a mano. **Nessuna periferica vera è stata provata.** Tutto ciò che è segnato **da verificare** è un'ipotesi non misurata.
+> Legato a [hardware-vocabulary.md](hardware-vocabulary.md) (§2.2: standard di classe) e [machine-profile.md](machine-profile.md).
+
+## 1. Idea
+
+Una periferica funziona senza driver proprietario se parla uno standard pubblico. Il sistema conosce lo standard e compone i pezzi. Ogni famiglia ha un crate `no_std` che fa due cose sole:
+
+1. **decodifica** ciò che il dispositivo dichiara (descrittori, capacità, risposte);
+2. **genera** ciò che gli si manda (richieste, messaggi, flussi).
+
+I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa il chiamante. Così lo stesso codice gira su x86 a 32 e 64 bit e su ARM a 32 e 64 bit.
+
+## 2. Regola di scoperta
+
+**La scoperta delle capacità usa solo richieste standard e di sola lettura.** Mai comandi vendor sconosciuti, mai scritture per "vedere cosa succede".
+
+- Consentito: GET_DESCRIPTOR, GET_DEVICE_ID (stampanti), GET_CUR/GET_MIN/GET_MAX/GET_DEF (UVC), RANGE (UAC2), GetDeviceInfo e GetStorageIDs (PTP), Get-Printer-Attributes (IPP), `~HS` e `~HI` (ZPL).
+- Non è scoperta, ed è fatto solo su richiesta esplicita: Print-Job, SET_CUR di Probe/Commit, imposta frequenza, OpenSession, SET_REPORT del modo del touchpad, AUTH di ADB.
+- Un dispositivo che non risponde a una richiesta standard viene lasciato com'è.
+
+## 3. Tabella
+
+| Famiglia | Standard | Cosa funziona senza driver | Cosa richiede documentazione del produttore |
+|---|---|---|---|
+| Stampa | IPP Everywhere (PWG 5100.14), PWG Raster (PWG 5102.4), URF, IPP-over-USB (classe 7, protocollo 4) | Stampanti moderne con IPP Everywhere o AirPrint: capacità, scelta di risoluzione e colore, raster compresso | Stampanti "host-based" (GDI, raster proprietario); PCL e PostScript oltre al riconoscimento; livelli di inchiostro e manutenzione |
+| Etichette | ZPL II, EPL | Riconoscimento dal Device ID; stato `~HS`, identificazione `~HI`, etichetta di solo testo | Font, grafica, codici a barre, calibrazione: manuale di programmazione del produttore. **Da verificare** con stampanti vere |
+| Webcam | UVC 1.1 e 1.5 | YUY2 e MJPEG, scelta di formato e frame, Probe/Commit, controlli standard | Unità di estensione (XU) vendor, flussi H.264, camere a infrarossi |
+| Fotocamere e telefoni | PTP (ISO 15740), MTP | DeviceInfo, elenco memorie e oggetti, info oggetto | Scatto remoto e live view (quasi tutti vendor), estensioni MTP; limiti dei telefoni **da verificare** |
+| Audio USB | UAC 1.0 e 2.0 | Terminali, flussi PCM, frequenze (descrittori in UAC1, RANGE in UAC2) | UAC3, DSD, feedback degli endpoint asincroni, mixer e feature unit complesse (non lette) |
+| Touch | HID pagina 0x0D | Touchscreen e touchpad HID: dita, id, X, Y, palmo, modo ibrido | Touch su I2C-HID (serve ACPI), penne Wacom e simili con report vendor |
+| Android | ADB (classe 0xFF, sottoclasse 0x42, protocollo 1) | Connessione, flussi, shell | Chiave RSA (§5) e consenso dell'utente sul telefono; protocollo `sync:` per i file (non scritto) |
+| Link cable Game Boy | Nessuno: seriale sincrona a 8 bit | Scambio di byte con un adattatore che parla HLINK | Un adattatore con firmware dedicato: non esiste uno standard **da verificare** |
+
+## 4. Crate
+
+| Crate | Cosa c'è | Prove |
+|---|---|---|
+| `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 22 |
+| `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB | 5 |
+| `uac/` | `Device::parse` (UAC1 e 2), terminali, clock, flussi, RANGE, impostazione frequenza | 4 |
+| `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su | 8 |
+| `adb/` | messaggi e checksum, `Host` (CNXN, AUTH, flussi), chiave pubblica, interfaccia USB | 10 |
+| `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
+| `uvc/` | **già su main** (PR #795, usato dall'app fotocamera). Non toccato qui | — |
+
+Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. Dicono che il codice fa ciò che intendevamo. Non dicono che le periferiche vere si comportino così.
+
+## 5. Limiti e punti da verificare
+
+- **Stampa.** Le posizioni dei campi dell'intestazione PWG (1796 byte) vengono dalla struttura `cups_page_header2_t` e dalla PWG 5102.4: non provate su una stampante. URF non ha una specifica pubblica ufficiale: l'intestazione di 32 byte e le parole chiave (`W8`, `SRGB24`, `RS300-600`) sono da codice noto. Il PackBits è provato solo contro il nostro decodificatore. IPP-over-USB: due interfacce (richieste e stati) e l'URI `ipp://localhost/ipp/print` sono convenzioni, da verificare.
+- **PTP.** Il terzo parametro di GetObjectHandles ("radice") vale 0xFFFFFFFF per lo standard, ma alcuni telefoni MTP vogliono 0. Non letti: proprietà MTP, eventi, thumbnail.
+- **UAC.** Lette solo le parti essenziali. Un flusso asincrono vero ha un endpoint di feedback: non gestito. In UAC2 le frequenze si chiedono al clock, e la richiesta RANGE è generata ma mai provata.
+- **Touch.** `haiku-hid` tiene solo il primo usage di un campo: il caso "Usage X, Usage Y, Count 2" è gestito in `touch`, altri casi no. `haiku-hid` non distingue Output da Feature, quindi il campo "modo del dispositivo" non si trova dai descrittori. Niente dimensioni fisiche: le coordinate si normalizzano su 0..=65535.
+- **ADB.** La firma del token (RSASSA-PKCS1-v1_5 con prefisso SHA-1 sul token già "digerito") e il formato della chiave pubblica (524 byte, `n0inv` e `rr` calcolati dal chiamante) sono scritti dalla documentazione AOSP, non provati. La crittografia non è nel crate: `Signer` è un'interfaccia. Nel repo alcuni crate (per esempio `servertls`) hanno già una dipendenza `rsa`: collegarla è lavoro da fare e da provare.
+- **Game Boy.** Il cavo ha un clock di 8192 Hz (un byte ogni 976 µs): un PC su USB non può rispondere in tempo. La parte in tempo reale deve stare nel firmware dell'adattatore. HLINK è una nostra proposta: non abbiamo verificato un protocollo comune tra gli adattatori aperti esistenti. Il comportamento a vuoto (il master legge 0xFF) è da Pan Docs, non misurato.
+- **Compilazione ARM a 32 bit.** `tools/check-archs.sh` usa `thumbv7em-none-eabi` (Cortex-M). Non copre ARMv7-A con istruzioni a 32 bit: **da verificare** se serve un quinto bersaglio.
+
+## 6. Aggancio al crate `usb/`
+
+I crate `print`, `uac`, `ptp` e `adb` usano `haiku-usb` ([atomic-protocols.md](atomic-protocols.md)):
+
+- i descrittori si scorrono con `desc::iter`. Un descrittore rotto o troncato fa rifiutare tutto: niente liste a metà;
+- le richieste di controllo sono `setup::Setup`, non più byte sciolti;
+- la regola del §2 è codice: `Setup::discovery_safe` ammette anche le letture di stampanti (GET_DEVICE_ID, GET_PORT_STATUS), audio (CUR e RANGE in lettura, GET_* di UAC1), video (GET_*) e immagini (stato del dispositivo). Le stesse richieste in scrittura sono rifiutate, con test.
+
+Il catalogo ha quattro atomi nuovi:
+
+| Atomo | Terna classe/sottoclasse/protocollo | Richiede |
+|---|---|---|
+| `stampante` | 07/01/01, 07/01/02 | controllo, bulk OUT |
+| `ipp-usb` | 07/01/04 | controllo, bulk IN, bulk OUT |
+| `ptp` | 06/01/01 | controllo, bulk IN, bulk OUT |
+| `adb` | FF/42/01 | controllo, bulk IN, bulk OUT |
+
+Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi non li esegue**: questi dispositivi si comportano come prima. Visto in QEMU con `usb-mtp`: "immagini", pronto, atomo `grezzo`, 0 richieste rifiutate.
+
+Limiti:
+
+- Il compositore guarda solo l'impostazione alternativa 0. IPP-over-USB sta spesso in un'altra: `print::usb::printer_ifaces` le legge tutte, il piano no.
+- `touch/` e `gblink/` non hanno descrittori USB da leggere e non dipendono da `haiku-usb`. In `touch`, `device_mode_set_report` restituisce ancora byte sciolti.
+- `uvc/` ha un suo parser e non è stato toccato.
+
+## 7. Come provare
+
+```
+for c in usb print ptp uac touch adb gblink; do (cd $c && cargo test); done
+tools/check-archs.sh usb print ptp uac touch adb gblink
+```

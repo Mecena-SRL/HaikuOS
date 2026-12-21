@@ -169,3 +169,9 @@ impl BlockDevice for Slice {
 pub fn has_pool(d: &mut dyn BlockDevice) -> bool {
     !crate::io::Io::scan_sbs(d).is_empty()
 }
+
+/// Posto del dispositivo nel suo pool (indice in `Pool::devices`), dal suo superblocco più recente.
+/// `Pool::mount` mette ogni disco a questo posto, qualunque sia l'ordine in cui lo riceve.
+pub fn slot(d: &mut dyn BlockDevice) -> Option<usize> {
+    crate::io::Io::scan_sbs(d).into_iter().max_by_key(|(sb, _)| sb.txg).map(|(_, me)| me)
+}
