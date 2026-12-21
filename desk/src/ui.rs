@@ -1,7 +1,7 @@
 //! Controlli comuni, secondo le scelte del configuratore: pulsante primario solo testo in
 //! accento (q053), secondario grigio con bordo (q054), campo di ricerca con lente (q058),
 //! switch a capsula (q062), slider a pollice tondo (q063), riga selezionata in accento (q068),
-//! barra laterale tinta con icone (q074), scrollbar overlay sottile (q071).
+//! barra laterale e ispettore a isole (21/12/2026), scrollbar overlay sottile (q071).
 use crate::geom::*;
 use crate::icons::{draw_sym, Icons, Sym};
 use crate::input::{Key, Mods};
@@ -90,17 +90,52 @@ pub fn slider_value(r: Rect, x: i32) -> i32 {
     ((x - r.x) * 1000 / r.w.max(1)).clamp(0, 1000)
 }
 
-pub fn sidebar_header(p: &mut Painter, x: i32, y: i32, label: &str, th: &Theme) {
-    p.text_m(x, y, th.fs_small, label, th.text2);
+// ------------------------------------------------------------ barra laterale e ispettore
+
+/// Barra laterale (a sinistra, per spostarsi) e ispettore (a destra, su ciò che è scelto, sempre con
+/// la ×): isole di carta staccate `ISOLA` punti dai bordi del foglio, con gli angoli concentrici ai
+/// suoi (21/12/2026). Larghezze delle colonne: l'isola sta `ISOLA` punti dentro da ogni lato.
+pub const ISOLA: i32 = 6;
+pub const LATO: i32 = 220;
+pub const ISPETTORE: i32 = 280;
+
+/// Disegna l'isola nella colonna `col` e la restituisce.
+pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {
+    let r = col.inset(ISOLA);
+    p.rrect(r, th.radius, th.sidebar | 0xFF00_0000);
+    r
 }
 
-pub fn sidebar_item(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, label: &str, sel: bool, th: &Theme) {
+/// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
+pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
+    p.text_fit(x, y, th.fs_small, &s.to_uppercase(), th.accent, w, Weight::Bold);
+}
+
+/// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.
+pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color {
     if sel {
-        p.rrect(r, 6, th.sel_soft);
+        p.rrect(r, r.h / 2, th.accent);
+        return th.on(th.accent);
     }
-    let k = th.fs + 2;
-    draw_sym(p, ic, s, Rect::new(r.x + 8, r.y + (r.h - k) / 2, k, k), th.accent);
-    p.text_fit(r.x + 14 + k, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, label, th.text, r.w - k - 20, Weight::Regular);
+    if hot {
+        p.rrect(r, r.h / 2, fade(th.accent, 28));
+    }
+    th.text
+}
+
+/// × dell'ispettore, in alto a destra dell'isola `r`: restituisce dove cliccarla.
+pub fn chiudi(p: &mut Painter, ic: &mut Icons, r: Rect, th: &Theme) -> Rect {
+    let x = Rect::new(r.r() - 32, r.y + 10, 22, 22);
+    p.circle(x.cx(), x.cy(), 11, th.sel_soft);
+    draw_sym(p, ic, Sym::Close, x.inset(6), th.text2);
+    x
+}
+
+/// Campo dell'ispettore: etichetta piccola sopra il valore. Restituisce dove va il campo dopo.
+pub fn campo(p: &mut Painter, x: i32, y: i32, w: i32, label: &str, value: &str, th: &Theme) -> i32 {
+    p.text_fit(x, y, th.fs_small, label, th.text3, w, Weight::Regular);
+    p.text_fit(x, y + th.fs_small + 4, th.fs, value, th.text, w, Weight::Regular);
+    y + th.fs_small + th.fs + 16
 }
 
 /// Scrollbar overlay: `total` e `view` in punti, `off` lo scorrimento.
