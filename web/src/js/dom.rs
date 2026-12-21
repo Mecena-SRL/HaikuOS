@@ -12,6 +12,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 const STYLE: usize = 1 << 62;
+/// Bit dell'oggetto `dataset` di un nodo.
+pub(crate) const DATASET: usize = 1 << 61;
 /// Identificatore di `window` fra i bersagli degli eventi.
 pub const WINDOW: usize = usize::MAX;
 
@@ -93,6 +95,24 @@ pub fn serialize(doc: &Document, id: NodeId, out: &mut String) {
     }
 }
 
+/// Copia profonda di `id` dentro lo stesso documento (senza clonare tutto il documento).
+fn copy_within(doc: &mut Document, id: NodeId) -> NodeId {
+    let mut data = doc.nodes[id].data.clone();
+    let tpl = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
+    let n = doc.create(data);
+    if let Some(t) = tpl {
+        let c = copy_within(doc, t);
+        if let Some(e) = doc.element_mut(n) {
+            e.template_contents = Some(c);
+        }
+    }
+    for c in doc.children(id).to_vec() {
+        let k = copy_within(doc, c);
+        doc.append(n, k);
+    }
+    n
+}
+
 fn copy_into(src: &Document, id: NodeId, dst: &mut Document) -> NodeId {
     let n = dst.create(src.nodes[id].data.clone());
     for &c in src.children(id) {
@@ -159,22 +179,92 @@ const BOOL_ATTRS: &[&str] = &["checked", "disabled", "hidden", "selected", "read
 
 // ---- involucri ----
 pub fn wrap(it: &mut Interp, id: NodeId) -> Value {
-    if let Some((_, o)) = it.wrappers.iter().find(|(n, _)| *n == id) {
+    if let Some(o) = it.wrappers.get(&id) {
         return Value::Obj(o.clone());
     }
     let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: it.dom_proto.clone(), kind: Kind::Host(id) }));
-    it.wrappers.push((id, o.clone()));
+    it.wrappers.insert(id, o.clone());
     Value::Obj(o)
 }
 
 fn host_style(it: &mut Interp, id: NodeId) -> Value {
-    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(it.protos.object.clone()), kind: Kind::Host(id | STYLE) }));
+    let proto = it.style_proto.clone().unwrap_or_else(|| it.protos.object.clone());
+    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(proto), kind: Kind::Host(id | STYLE) }));
     Value::Obj(o)
+}
+
+fn host_dataset(it: &mut Interp, id: NodeId) -> Value {
+    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(it.protos.object.clone()), kind: Kind::Host(id | DATASET) }));
+    Value::Obj(o)
+}
+
+/// Chiavi di `dataset` (per `Object.keys`, `for…in`).
+pub(crate) fn dataset_keys(doc: &Document, id: NodeId) -> Vec<String> {
+    let Some(e) = doc.element(id) else { return Vec::new() };
+    e.attrs.iter().filter_map(|a| a.name.strip_prefix("data-")).map(|k| {
+        let mut o = String::new();
+        let mut up = false;
+        for c in k.chars() {
+            if c == '-' {
+                up = true;
+            } else if up {
+                o.push(c.to_ascii_uppercase());
+                up = false;
+            } else {
+                o.push(c);
+            }
+        }
+        o
+    }).collect()
+}
+
+fn st_id(it: &mut Interp, this: &Value) -> Result<NodeId, Value> {
+    if let Value::Obj(o) = this {
+        if let Kind::Host(n) = o.borrow().kind {
+            if n & STYLE != 0 && n != WINDOW {
+                return Ok(n & !STYLE);
+            }
+        }
+    }
+    Err(it.err("TypeError", "Illegal invocation"))
+}
+fn st_set(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let id = st_id(it, this)?;
+    let (k, v) = (s_arg(it, args, 0)?, match a(args, 1) { Value::Null | Value::Undef => String::new(), v => it.to_str(&v)? });
+    let mut ds = attr(&it.doc, id, "style").map(|s| decls(&s)).unwrap_or_default();
+    ds.retain(|(x, _)| *x != k);
+    if !v.is_empty() {
+        ds.push((k, v));
+    }
+    let s: Vec<String> = ds.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    set_attr(&mut it.doc, id, "style", &s.join("; "));
+    Ok(Value::Undef)
+}
+fn st_get(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let id = st_id(it, this)?;
+    let k = s_arg(it, args, 0)?;
+    let v = attr(&it.doc, id, "style").map(|s| decls(&s)).and_then(|d| d.into_iter().find(|(x, _)| *x == k)).map(|(_, v)| v);
+    Ok(Value::Str(v.unwrap_or_default().into()))
+}
+fn st_remove(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let old = st_get(it, this, args)?;
+    st_set(it, this, &[a(args, 0), Value::Undef])?;
+    Ok(old)
+}
+fn st_item(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let id = st_id(it, this)?;
+    let i = it.to_num(&a(args, 0)) as usize;
+    let v = attr(&it.doc, id, "style").map(|s| decls(&s)).and_then(|d| d.into_iter().nth(i)).map(|(k, _)| k);
+    Ok(Value::Str(v.unwrap_or_default().into()))
 }
 
 fn wraps(it: &mut Interp, ids: Vec<NodeId>) -> Value {
     let v: Vec<Value> = ids.into_iter().map(|i| wrap(it, i)).collect();
-    it.new_array(v)
+    let r = it.new_array(v);
+    if let (Value::Obj(o), Some(p)) = (&r, &it.nodelist_proto) {
+        o.borrow_mut().proto = Some(p.clone());
+    }
+    r
 }
 
 fn opt_wrap(it: &mut Interp, id: Option<NodeId>) -> Value {
@@ -213,9 +303,23 @@ fn matches_sel(it: &Interp, id: NodeId, sels: &[Selector]) -> bool {
 }
 
 pub fn host_get(it: &mut Interp, n: usize, key: &str) -> Option<Res> {
-    if n & STYLE != 0 {
+    if n & DATASET != 0 && n != WINDOW {
+        let id = n & !DATASET;
+        let v = attr(&it.doc, id, &format!("data-{}", kebab(key)));
+        return v.map(|v| Ok(Value::Str(v.into())));
+    }
+    if n & STYLE != 0 && n != WINDOW {
         let id = n & !STYLE;
-        let want = kebab(key);
+        if matches!(key, "setProperty" | "getPropertyValue" | "removeProperty" | "item") || key.starts_with("@@") || key.starts_with("__") {
+            return None;
+        }
+        if key == "cssText" {
+            return Some(Ok(Value::Str(attr(&it.doc, id, "style").unwrap_or_default().into())));
+        }
+        if key == "length" {
+            return Some(Ok(Value::Num(attr(&it.doc, id, "style").map(|s| decls(&s).len()).unwrap_or(0) as f64)));
+        }
+        let want = if key.starts_with("--") { key.to_string() } else { kebab(key) };
         let v = attr(&it.doc, id, "style").map(|s| decls(&s)).and_then(|d| d.into_iter().find(|(k, _)| *k == want)).map(|(_, v)| v);
         return Some(Ok(Value::Str(v.unwrap_or_default().into())));
     }
@@ -294,13 +398,55 @@ pub fn host_get(it: &mut Interp, n: usize, key: &str) -> Option<Res> {
         "classList" => {
             let o = it.new_obj();
             let _ = it.put(&o, "__n", Value::Num(id as f64));
-            for (k, f) in [("add", cl_add as Native), ("remove", cl_remove), ("toggle", cl_toggle), ("contains", cl_contains)] {
+            for (k, f) in [("add", cl_add as Native), ("remove", cl_remove), ("toggle", cl_toggle), ("contains", cl_contains), ("replace", cl_replace), ("item", cl_item)] {
                 let fv = it.make_fn(f);
                 let _ = it.put(&o, k, fv);
+            }
+            let l = cl_list(it, id);
+            let _ = it.put(&o, "length", Value::Num(l.len() as f64));
+            let _ = it.put(&o, "value", Value::Str(l.join(" ").into()));
+            for (i, c) in l.iter().enumerate() {
+                let _ = it.put(&o, &i.to_string(), Value::Str(c.as_str().into()));
+            }
+            if let Value::Obj(ob) = &o {
+                for k in ["__n", "add", "remove", "toggle", "contains", "replace", "item", "length", "value"] {
+                    ob.borrow_mut().set_attr(k, super::props::NE);
+                }
+            }
+            if let Some(p) = it.global_prop("%clproto") {
+                if let (Value::Obj(ob), Value::Obj(p)) = (&o, p) {
+                    ob.borrow_mut().proto = Some(p);
+                }
             }
             return Some(Ok(o));
         }
         "style" if d.element(id).is_some() => return Some(Ok(host_style(it, id))),
+        "dataset" if d.element(id).is_some() => return Some(Ok(host_dataset(it, id))),
+        "content" if d.element(id).is_some_and(|e| e.template_contents.is_some()) => {
+            let c = d.element(id).and_then(|e| e.template_contents);
+            return Some(Ok(opt_wrap(it, c)));
+        }
+        "attributes" if d.element(id).is_some() => {
+            let at: Vec<(String, String)> = d.element(id).map(|e| e.attrs.iter().map(|a| (a.name.clone(), a.value.clone())).collect()).unwrap_or_default();
+            let mut v = Vec::new();
+            for (k, x) in at {
+                let o = it.new_obj();
+                let _ = it.put(&o, "name", Value::Str(k.as_str().into()));
+                let _ = it.put(&o, "localName", Value::Str(k.as_str().into()));
+                let _ = it.put(&o, "value", Value::Str(x.as_str().into()));
+                v.push(o);
+            }
+            return Some(Ok(it.new_array(v)));
+        }
+        "localName" if d.element(id).is_some() => Value::Str(d.element(id).map(|e| e.name.clone()).unwrap_or_default().into()),
+        "childElementCount" => Value::Num(elements_of(d, d.children(id)).len() as f64),
+        "isConnected" => {
+            let mut c = id;
+            while let Some(p) = d.parent(c) {
+                c = p;
+            }
+            Value::Bool(c == Document::ROOT)
+        }
         "body" | "documentElement" | "head" if matches!(node.data, NodeData::Document) => {
             let name = if key == "documentElement" { "html" } else { key };
             let f = d.find(name);
@@ -327,13 +473,26 @@ pub fn host_get(it: &mut Interp, n: usize, key: &str) -> Option<Res> {
 }
 
 pub fn host_put(it: &mut Interp, n: usize, key: &str, val: &Value) -> Option<Result<(), Value>> {
-    if n & STYLE != 0 {
+    if n & DATASET != 0 && n != WINDOW {
+        let id = n & !DATASET;
+        let v = match it.to_str(val) {
+            Ok(v) => v,
+            Err(e) => return Some(Err(e)),
+        };
+        set_attr(&mut it.doc, id, &format!("data-{}", kebab(key)), &v);
+        return Some(Ok(()));
+    }
+    if n & STYLE != 0 && n != WINDOW {
         let id = n & !STYLE;
         let v = match it.to_str(val) {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),
         };
-        let want = kebab(key);
+        if key == "cssText" {
+            set_attr(&mut it.doc, id, "style", &v);
+            return Some(Ok(()));
+        }
+        let want = if key.starts_with("--") { key.to_string() } else { kebab(key) };
         let mut ds = attr(&it.doc, id, "style").map(|s| decls(&s)).unwrap_or_default();
         ds.retain(|(k, _)| *k != want);
         if !v.is_empty() {
@@ -381,6 +540,8 @@ pub fn host_put(it: &mut Interp, n: usize, key: &str, val: &Value) -> Option<Res
                 Err(e) => return Some(Err(e)),
             };
             set_inner_html(&mut it.doc, id, &t);
+            let sc = it.doc.find_all_in(id, "script");
+            it.started.extend(sc);
             Some(Ok(()))
         }
         "title" if matches!(it.doc.nodes[id].data, NodeData::Document) => None,
@@ -455,9 +616,59 @@ fn m_append_child(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     if it.doc.descendants(c).contains(&p) {
         return Err(it.err("TypeError", "HierarchyRequestError: un nodo non può contenere se stesso"));
     }
-    it.doc.append(p, c);
+    let kids = if matches!(it.doc.nodes[c].data, NodeData::DocumentFragment) { it.doc.children(c).to_vec() } else { alloc::vec![c] };
+    if matches!(it.doc.nodes[c].data, NodeData::DocumentFragment) {
+        it.doc.reparent_children(c, p);
+    } else {
+        it.doc.append(p, c);
+    }
+    inserted(it, &kids);
     Ok(a(args, 0))
 }
+/// Nodi appena messi nel documento: gli `<script>` che contengono partono (una volta sola).
+fn inserted(it: &mut Interp, nodes: &[NodeId]) {
+    for &n in nodes {
+        if it.doc.element(n).is_none() || !connected(&it.doc, n) {
+            continue;
+        }
+        let scripts: Vec<NodeId> = it.doc.find_all_in(n, "script").into_iter().filter(|s| !it.started.contains(s)).collect();
+        for sc in scripts {
+            it.started.insert(sc);
+            if let Some(h) = it.global_prop("__scriptAdded") {
+                let el = wrap(it, sc);
+                if let Err(e) = it.call(&h, Value::Undef, alloc::vec![el]) {
+                    let m = it.to_str(&e).unwrap_or_default();
+                    it.log.push(format!("Uncaught {m}"));
+                }
+            }
+        }
+    }
+}
+
+fn connected(doc: &Document, mut n: NodeId) -> bool {
+    while let Some(p) = doc.parent(n) {
+        n = p;
+    }
+    n == Document::ROOT
+}
+
+/// `__exec(codice, elemento, indirizzo)`: esegue uno script aggiunto dalla pagina nell'ambito globale.
+fn n_exec(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let code = s_arg(it, args, 0)?;
+    let at = match a(args, 2) {
+        Value::Str(s) => s.to_string(),
+        _ => "script dinamico".into(),
+    };
+    let g = Value::Obj(it.gobj.clone().ok_or(Value::Undef)?);
+    let old = it.get(&g, "__cs")?;
+    it.put(&g, "__cs", a(args, 1))?;
+    if let Err(e) = it.run_script(&code) {
+        it.log.push(format!("Uncaught {e} ({at})"));
+    }
+    it.put(&g, "__cs", old)?;
+    Ok(Value::Undef)
+}
+
 fn m_remove_child(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let (p, c) = (nid(it, this)?, arg_node(it, &a(args, 0))?);
     if it.doc.parent(c) != Some(p) {
@@ -468,13 +679,21 @@ fn m_remove_child(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
 }
 fn m_insert_before(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let (p, c) = (nid(it, this)?, arg_node(it, &a(args, 0))?);
+    let kids = if matches!(it.doc.nodes[c].data, NodeData::DocumentFragment) { it.doc.children(c).to_vec() } else { alloc::vec![c] };
     match a(args, 1) {
-        Value::Null | Value::Undef => it.doc.append(p, c),
+        Value::Null | Value::Undef => {
+            for &k in &kids {
+                it.doc.append(p, k);
+            }
+        }
         b => {
             let b = arg_node(it, &b)?;
-            it.doc.insert_before(p, c, b);
+            for &k in &kids {
+                it.doc.insert_before(p, k, b);
+            }
         }
     }
+    inserted(it, &kids);
     Ok(a(args, 0))
 }
 fn m_remove(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
@@ -539,17 +758,109 @@ fn m_create_text(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn m_clone(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = nid(it, this)?;
     let deep = Interp::truthy(&a(args, 0));
-    let src = it.doc.clone();
     let n = if deep {
-        copy_into(&src, id, &mut it.doc)
+        copy_within(&mut it.doc, id)
     } else {
-        it.doc.create(src.nodes[id].data.clone())
+        let d = it.doc.nodes[id].data.clone();
+        it.doc.create(d)
     };
     Ok(wrap(it, n))
 }
 fn m_contains(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let (id, o) = (nid(it, this)?, arg_node(it, &a(args, 0))?);
     Ok(Value::Bool(it.doc.descendants(id).contains(&o)))
+}
+fn m_create_fragment(it: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
+    let id = it.doc.create(NodeData::DocumentFragment);
+    Ok(wrap(it, id))
+}
+fn m_create_comment(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let t = s_arg(it, args, 0)?;
+    let id = it.doc.create(NodeData::Comment(t));
+    Ok(wrap(it, id))
+}
+fn m_attr_names(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    let id = nid(it, this)?;
+    let v: Vec<Value> = it.doc.element(id).map(|e| e.attrs.iter().map(|a| Value::Str(a.name.as_str().into())).collect()).unwrap_or_default();
+    Ok(it.new_array(v))
+}
+/// `insertAdjacentHTML(pos, html)`: analizza il frammento e lo mette nel posto chiesto.
+fn m_adjacent_html(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let id = nid(it, this)?;
+    let (pos, html) = (s_arg(it, args, 0)?.to_ascii_lowercase(), s_arg(it, args, 1)?);
+    let tmp = it.doc.create(NodeData::DocumentFragment);
+    set_inner_html(&mut it.doc, tmp, &html);
+    let sc = it.doc.find_all_in(tmp, "script");
+    it.started.extend(sc);
+    let kids = it.doc.children(tmp).to_vec();
+    match pos.as_str() {
+        "beforebegin" | "afterend" => {
+            let Some(p) = it.doc.parent(id) else { return Ok(Value::Undef) };
+            let before = if pos == "beforebegin" { Some(id) } else { sibling(&it.doc, id, 1, false) };
+            for k in kids {
+                match before {
+                    Some(b) => it.doc.insert_before(p, k, b),
+                    None => it.doc.append(p, k),
+                }
+            }
+        }
+        "afterbegin" => {
+            let first = it.doc.children(id).first().copied();
+            for k in kids {
+                match first {
+                    Some(b) => it.doc.insert_before(id, k, b),
+                    None => it.doc.append(id, k),
+                }
+            }
+        }
+        _ => {
+            for k in kids {
+                it.doc.append(id, k);
+            }
+        }
+    }
+    Ok(Value::Undef)
+}
+/// `__url(input, base)`: parti di un URL WHATWG (href, protocol, username, password, hostname,
+/// port, pathname, search, hash, origin) o `null` se non è valido.
+fn n_url(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let input = s_arg(it, args, 0)?;
+    let base = match a(args, 1) {
+        Value::Undef | Value::Null => None,
+        b => {
+            let b = it.to_str(&b)?;
+            match crate::url::Url::parse(&b) {
+                Ok(u) => Some(u),
+                Err(_) => return Ok(Value::Null),
+            }
+        }
+    };
+    let Ok(u) = crate::url::Url::parse_with_base(&input, base.as_ref()) else { return Ok(Value::Null) };
+    let port = u.port().map(|p| p.to_string()).unwrap_or_default();
+    let q = u.query().filter(|q| !q.is_empty()).map(|q| format!("?{q}")).unwrap_or_default();
+    let h = u.fragment().filter(|q| !q.is_empty()).map(|q| format!("#{q}")).unwrap_or_default();
+    let origin = if u.is_special() && u.scheme() != "file" { u.origin() } else { "null".to_string() };
+    let parts = [u.as_string(), format!("{}:", u.scheme()), u.username().to_string(), u.password().to_string(), u.host_str(), port, u.path(), q, h, origin];
+    let v: Vec<Value> = parts.iter().map(|p| Value::Str(p.as_str().into())).collect();
+    Ok(it.new_array(v))
+}
+fn n_href(it: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
+    let u = if !it.url.is_empty() { it.url.clone() } else if !it.origin.is_empty() { format!("{}/", it.origin) } else { "about:blank".to_string() };
+    Ok(Value::Str(u.into()))
+}
+/// `__mq(query)`: la media query vale per la finestra della pagina?
+fn n_mq(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let q = s_arg(it, args, 0)?;
+    let rules = crate::css::syntax::parse_stylesheet(&format!("@media {q} {{}}"));
+    let vp = crate::css::cascade::Viewport { width: it.viewport.0, height: it.viewport.1 };
+    Ok(Value::Bool(match rules.first() {
+        Some(crate::css::syntax::Rule::At { prelude, .. }) => crate::css::cascade::media_matches(prelude, vp),
+        _ => false,
+    }))
+}
+fn n_vp(it: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
+    let v = alloc::vec![Value::Num(it.viewport.0 as f64), Value::Num(it.viewport.1 as f64)];
+    Ok(it.new_array(v))
 }
 fn m_noop(_: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
     Ok(Value::Undef)
@@ -582,6 +893,22 @@ fn cl_remove(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     }
     cl_store(it, id, l);
     Ok(Value::Undef)
+}
+fn cl_replace(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let id = nid(it, this)?;
+    let (x, y) = (s_arg(it, args, 0)?, s_arg(it, args, 1)?);
+    let mut l = cl_list(it, id);
+    let Some(i) = l.iter().position(|c| *c == x) else { return Ok(Value::Bool(false)) };
+    l[i] = y;
+    let mut seen = Vec::new();
+    l.retain(|c| if seen.contains(c) { false } else { seen.push(c.clone()); true });
+    cl_store(it, id, l);
+    Ok(Value::Bool(true))
+}
+fn cl_item(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let id = nid(it, this)?;
+    let i = it.to_num(&a(args, 0)) as usize;
+    Ok(cl_list(it, id).get(i).map_or(Value::Null, |c| Value::Str(c.as_str().into())))
 }
 fn cl_contains(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = nid(it, this)?;
@@ -650,11 +977,15 @@ fn m_click(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
 /// Manda un evento: cattura nulla, bersaglio, poi risale i genitori fino a `window`.
 /// Restituisce `false` se un ascoltatore ha chiamato `preventDefault`.
 pub fn dispatch(it: &mut Interp, target: usize, ty: &str, ev: Option<Value>) -> bool {
+    let bubbles = match &ev {
+        Some(e) => !matches!(it.get(e, "bubbles"), Ok(Value::Bool(false))),
+        None => true,
+    };
     let ev = ev.unwrap_or_else(|| it.new_obj());
-    let tv = if target == WINDOW { Value::Undef } else { wrap(it, target) };
+    let tv = if target == WINDOW { it.global.get("window").unwrap_or(Value::Undef) } else { wrap(it, target) };
     let _ = it.put(&ev, "type", Interp::str(ty));
     let _ = it.put(&ev, "target", tv);
-    let _ = it.put(&ev, "bubbles", Value::Bool(true));
+    let _ = it.put(&ev, "bubbles", Value::Bool(bubbles));
     let _ = it.put(&ev, "defaultPrevented", Value::Bool(false));
     for (k, f) in [("preventDefault", ev_prevent as Native), ("stopPropagation", ev_stop), ("stopImmediatePropagation", ev_stop)] {
         let fv = it.make_fn(f);
@@ -667,6 +998,9 @@ pub fn dispatch(it: &mut Interp, target: usize, ty: &str, ev: Option<Value>) -> 
         cur = it.doc.parent(c);
     }
     path.push(WINDOW);
+    if !bubbles {
+        path.truncate(1);
+    }
     for node in path {
         let fs: Vec<Value> = it.listeners.iter().filter(|l| l.node == node && l.ty == ty).map(|l| l.f.clone()).collect();
         let cv = if node == WINDOW { it.global.get("window").unwrap_or(Value::Undef) } else { wrap(it, node) };
@@ -689,28 +1023,35 @@ pub fn install(it: &mut Interp) {
     let proto = it.new_obj();
     let Value::Obj(po) = &proto else { return };
     it.dom_proto = Some(po.clone());
-    let methods: [(&str, Native); 27] = [
+    let methods: [(&str, Native); 30] = [
         ("getAttribute", m_get_attr), ("setAttribute", m_set_attr), ("removeAttribute", m_remove_attr), ("hasAttribute", m_has_attr),
         ("appendChild", m_append_child), ("removeChild", m_remove_child), ("insertBefore", m_insert_before), ("remove", m_remove),
         ("querySelector", m_query), ("querySelectorAll", m_query_all), ("getElementById", m_by_id), ("getElementsByTagName", m_by_tag),
         ("getElementsByClassName", m_by_class), ("matches", m_matches), ("closest", m_closest), ("createElement", m_create_element),
         ("createTextNode", m_create_text), ("cloneNode", m_clone), ("contains", m_contains), ("addEventListener", m_add_listener),
         ("removeEventListener", m_remove_listener), ("dispatchEvent", m_dispatch), ("click", m_click), ("focus", m_noop), ("blur", m_noop),
-        ("append", m_append_child), ("scrollIntoView", m_noop),
+        ("scrollIntoView", m_noop), ("createDocumentFragment", m_create_fragment), ("createComment", m_create_comment),
+        ("getAttributeNames", m_attr_names), ("insertAdjacentHTML", m_adjacent_html),
     ];
     for (k, f) in methods {
         let fv = it.make_fn(f);
         let _ = it.put(&proto, k, fv);
     }
+    let sp = it.new_obj();
+    for (k, f) in [("setProperty", st_set as Native), ("getPropertyValue", st_get), ("removeProperty", st_remove), ("item", st_item)] {
+        let fv = it.make_fn(f);
+        let _ = it.put(&sp, k, fv);
+    }
+    if let Value::Obj(o) = &sp {
+        it.style_proto = Some(o.clone());
+    }
     let doc = wrap(it, Document::ROOT);
     it.global.declare("document", doc.clone(), true);
-    let w = it.new_obj();
+    // `window` è l'oggetto globale stesso.
+    let w = it.global.get("globalThis").unwrap_or_else(|| it.new_obj());
     let _ = it.put(&w, "__window", Value::Bool(true));
-    let _ = it.put(&w, "document", doc);
-    for k in ["setTimeout", "clearTimeout", "console", "JSON", "Math", "parseInt", "parseFloat", "isNaN", "Object", "Array", "String", "Number"] {
-        if let Some(v) = it.global.get(k) {
-            let _ = it.put(&w, k, v);
-        }
+    if let Value::Obj(o) = &w {
+        o.borrow_mut().set_attr("__window", super::props::NE);
     }
     for (k, f) in [("addEventListener", m_add_listener as Native), ("removeEventListener", m_remove_listener), ("dispatchEvent", m_dispatch)] {
         let fv = it.make_fn(f);
@@ -718,8 +1059,31 @@ pub fn install(it: &mut Interp) {
     }
     let _ = it.put(&w, "window", w.clone());
     it.global.declare("window", w.clone(), true);
-    it.global.declare("globalThis", w.clone(), true);
     it.global.declare("self", w, true);
+    if it.global.get("navigator").is_none() {
+        let nav = it.new_obj();
+        it.global.declare("navigator", nav, true);
+    }
+    for (k, f) in [("__url", n_url as Native), ("__href", n_href), ("__mq", n_mq), ("__vp", n_vp), ("__exec", n_exec)] {
+        let fv = it.make_fn(f);
+        it.global.declare(k, fv, true);
+    }
+    if let Ok(p) = super::parse::parse_program(include_str!("dom_prelude.js")) {
+        let g = it.global.clone();
+        let (steps, max) = (it.steps, it.max_steps);
+        it.max_steps = u64::MAX;
+        for s in &p {
+            if let Err(e) = it.exec_top(s, &g) {
+                let m = it.to_str(&e).unwrap_or_default();
+                it.log.push(format!("dom_prelude: {m}"));
+            }
+        }
+        it.steps = steps;
+        it.max_steps = max;
+    }
+    if let Some(Value::Obj(p)) = it.global_prop("%nlproto") {
+        it.nodelist_proto = Some(p);
+    }
 }
 
 /// Esegue gli `<script>` della pagina in ordine, poi `DOMContentLoaded`, `load` e i timer.
@@ -747,18 +1111,34 @@ pub fn run_scripts_at(doc: Document, origin: &str, fetch: &mut dyn FnMut(&str) -
     it
 }
 
+fn src_load(it: &Interp, s: NodeId) -> bool {
+    it.doc.element(s).is_some_and(|e| e.attr("src").is_some()) && it.listeners.iter().any(|l| l.node == s && l.ty == "load")
+}
+
 /// Esegue gli script del documento di `it` (pagina preparata con `live`), poi `DOMContentLoaded`,
 /// `load` e i timer.
 pub fn run_in(it: &mut Interp, fetch: &mut dyn FnMut(&str) -> Option<String>) {
-    let scripts: Vec<NodeId> = it.doc.find_all("script");
+    let all: Vec<NodeId> = it.doc.find_all("script");
+    // prima quelli normali (e `async`), poi i `defer` con `src`, come a fine analisi
+    let deferred = |it: &Interp, s: NodeId| it.doc.element(s).is_some_and(|e| e.attr("defer").is_some() && e.attr("src").is_some() && e.attr("async").is_none());
+    let mut scripts: Vec<NodeId> = all.iter().copied().filter(|&s| !deferred(it, s)).collect();
+    scripts.extend(all.iter().copied().filter(|&s| deferred(it, s)));
     for s in scripts {
+        if !it.started.insert(s) || !connected(&it.doc, s) {
+            continue;
+        }
         let (src, ty) = match it.doc.element(s) {
+            // `nomodule`: i browser con i moduli lo saltano (sono polyfill per i vecchi)
+            Some(e) if e.attr("nomodule").is_some() => continue,
             Some(e) => (e.attr("src").map(|x| x.to_string()), e.attr("type").unwrap_or("").to_ascii_lowercase()),
             None => continue,
         };
         if !(ty.is_empty() || ty == "text/javascript" || ty == "application/javascript") {
             continue;
         }
+        let cur = wrap(it, s);
+        let _ = it.put(&Value::Obj(it.gobj.clone().unwrap()), "__cs", cur);
+        let at = src.clone().unwrap_or_else(|| format!("script #{s}"));
         let code = match src {
             Some(u) => match fetch(&u) {
                 Some(c) => c,
@@ -767,8 +1147,16 @@ pub fn run_in(it: &mut Interp, fetch: &mut dyn FnMut(&str) -> Option<String>) {
             None => it.doc.text_content(s),
         };
         if let Err(e) = it.eval_source(&code) {
-            it.log.push(format!("Uncaught {e}"));
+            it.log.push(format!("Uncaught {e} ({at})"));
         }
+        if src_load(it, s) {
+            let ev = it.new_obj();
+            let _ = it.put(&ev, "bubbles", Value::Bool(false));
+            dispatch(it, s, "load", Some(ev));
+        }
+    }
+    if let Some(g) = it.gobj.clone() {
+        let _ = it.put(&Value::Obj(g), "__cs", Value::Null);
     }
     dispatch(it, Document::ROOT, "DOMContentLoaded", None);
     dispatch(it, WINDOW, "load", None);

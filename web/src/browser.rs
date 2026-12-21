@@ -634,8 +634,15 @@ impl Browser {
                 (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
             };
             // Script esterni scaricati prima: durante l'esecuzione la rete serve ai `fetch`.
-            let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n)?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
+            // Solo quelli che girano davvero: niente `nomodule` né tipi diversi da JavaScript classico.
+            let runs = |e: &crate::dom::Element| e.attr("nomodule").is_none() && matches!(e.attr("type").map(|t| t.trim().to_ascii_lowercase()).as_deref(), None | Some("" | "text/javascript" | "application/javascript"));
+            let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n).filter(|e| runs(e))?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
             let mut it = crate::js::dom::live(doc, &origin);
+            it.url = resp.url.to_string();
+            it.viewport = self.viewport;
+            if client.now > 0 {
+                it.now_ms = client.now as f64 * 1000.0;
+            }
             if let Some(store) = self.store_of(&origin) {
                 let session = self.session_of(&origin);
                 crate::js::storage::attach(&mut it, store, session);

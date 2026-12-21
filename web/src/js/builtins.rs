@@ -1087,14 +1087,15 @@ fn set_timeout(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
         return Err(it.err("TypeError", "setTimeout richiede una funzione"));
     }
     let d = num_arg(it, args, 1);
-    it.timers.push((if d.is_nan() { 0.0 } else { d }, f, args.iter().skip(2).cloned().collect()));
-    Ok(Value::Num(it.timers.len() as f64))
+    let d = if d.is_nan() || d < 0.0 { 0.0 } else { d.min(1e12) };
+    it.next_timer += 1;
+    let id = it.next_timer;
+    it.timers.push((it.vclock + d, id, f, args.iter().skip(2).cloned().collect()));
+    Ok(Value::Num(id as f64))
 }
 fn clear_timeout(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let id = num_arg(it, args, 0);
-    if id >= 1.0 && (id as usize) <= it.timers.len() {
-        it.timers.remove(id as usize - 1);
-    }
+    it.timers.retain(|t| t.1 as f64 != id);
     Ok(Value::Undef)
 }
 macro_rules! errctor {
