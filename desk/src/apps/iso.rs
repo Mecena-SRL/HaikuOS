@@ -22,7 +22,7 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 12] = [
+pub const PROGS: [Prog; 13] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
@@ -36,7 +36,12 @@ pub const PROGS: [Prog; 12] = [
     // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
     Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
     Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true },
+    Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true },
 ];
+/// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
+pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
+    ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
+}
 /// Programma di Musica: riceve i comandi del Centro di controllo.
 const MUSICA: u8 = 11;
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
@@ -289,6 +294,43 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if op == 15 {
+            // Chiudi la finestra (Esc o Spazio in Anteprima).
+            cx.reqs.push(crate::app::Req::CloseMe);
+            return Some(alloc::vec::Vec::new());
+        }
+        if op == 16 {
+            // Anteprima: le immagini della cartella del file `h`, per nome (permesso «leggere i
+            // file»): h u16, nome (n u8 + UTF-8), dal numero `off`.
+            if crate::perms::check(self.info().title, wants(self.prog)).0 & haiku_caps::Caps::FS_READ.bits() == 0 {
+                return None;
+            }
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let dir = cx.fs.node(f).parent;
+            let ids = cx.fs.sorted(dir, crate::fs::Sort::Name, false);
+            let mut out = alloc::vec::Vec::new();
+            for &id in ids.iter().filter(|&&i| matches!(cx.fs.node(i).kind, Kind::Image { .. })).skip(off as usize) {
+                let nm = cut(&cx.fs.node(id).name, 100);
+                if out.len() + 7 + nm.len() > 4096 {
+                    break;
+                }
+                let k = match self.files.iter().position(|&x| x == id) {
+                    Some(k) => k + 1,
+                    None => {
+                        self.files.push(id);
+                        self.files.len()
+                    }
+                };
+                self.told = self.told.max(k);
+                let (w, hh) = crate::app::aspect(cx.fs, id);
+                for v in [k as u16, w.clamp(1, 65535) as u16, hh.clamp(1, 65535) as u16] {
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                out.push(nm.len() as u8);
+                out.extend_from_slice(nm);
+            }
+            return Some(out);
+        }
         if op == 14 {
             // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
             // in ms, primo byte dopo il nome = suona). Risposta: nulla.
@@ -384,6 +426,11 @@ impl App for Iso {
     }
     /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
+        if self.info().kind == AppKind::Preview {
+            if let Some(t) = self.d.pagina.clone().filter(|t| !t.is_empty()) {
+                return t;
+            }
+        }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
         match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
             Some(&f) => fs.node(f).name.clone(),
@@ -448,6 +495,9 @@ impl App for Iso {
                 p.fill(Rect::new(ox + x * k, oy + y * k, k, k), pal[c as usize & 3]);
             }
         }
+    }
+    fn is_iso(&self) -> bool {
+        true
     }
     fn give(&mut self, f: Id) -> bool {
         if !self.files.contains(&f) {
@@ -712,6 +762,8 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
+    // Posizione di un'immagine: con segno (scorrere fuori dall'area, clip).
+    let i = |b: &[u8], i: usize| i16::from_le_bytes([b[i], b[i + 1]]) as i32;
     while let Some(&op) = c.first() {
         match (op, c.len()) {
             (1, 11..) => {
@@ -768,19 +820,19 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 c = &c[10..];
             }
             (9, 13..) => {
-                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [0; 6]);
+                img(p, u(c, 9) as u16, Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [0; 6]);
                 c = &c[13..];
             }
             (11, 15..) => {
                 // Fotogramma al tempo `u16` × 16 ms del video `file`: lo fa il sistema.
                 let t = (u(c, 13) as i32) << 4;
-                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [-1, t, 0, 0, 0, 0]);
+                img(p, u(c, 9) as u16, Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [-1, t, 0, 0, 0, 0]);
                 c = &c[15..];
             }
             (10, 23..) => {
                 let s = |i: usize| i16::from_le_bytes([c[i], c[i + 1]]).clamp(-500, 500) as i32;
                 let ed = [c[13] as i32 & 3, s(15), s(17), s(19), s(21), c[14] as i32 & 3];
-                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, ed);
+                img(p, u(c, 9) as u16, Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, ed);
                 c = &c[23..];
             }
             (7, 8..) => {

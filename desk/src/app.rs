@@ -651,6 +651,10 @@ pub trait App {
     fn give(&mut self, _f: Id) -> bool {
         false
     }
+    /// Vero per le app che girano isolate (fuori dal kernel).
+    fn is_iso(&self) -> bool {
+        false
+    }
     /// Tasti che l'app vuole prima delle scorciatoie del sistema, come in KDE e GNOME (tasti F,
     /// Ctrl+lettera): Super resta al sistema.
     fn claims(&self, _k: Key, _m: Mods) -> bool {
