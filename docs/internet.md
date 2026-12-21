@@ -47,3 +47,15 @@ L'host di questa macchina non ha IPv6, quindi due avvii: (1) slirp di QEMU con I
 stesso hub di QEMU, che fa da router e host IPv6 (fec0::2): la pagina arriva per IPv6 da `http://[fec0::2]:8086/`
 e da `doppio.haiku.test` («ciao da fec0::… via ipv6»), per IPv4 da 10.0.2.2, e `rotto6.haiku.test` (AAAA
 irraggiungibile) ripiega su IPv4 in ~300 ms. Su una macchina con IPv6 basta il primo avvio con un server su `::`.
+
+## DNS: misure (21/12/2026, `x86/scripts/test-dns-qualita.sh`, QEMU con crittografia in software)
+| Caso | Prima | Ora |
+|---|---|---|
+| Nome nuovo (TLS 853 compreso l'handshake) | 96 ms | 96 ms |
+| Stesso nome di nuovo (cache, TTL del server 1 min–1 h) | 1 ms | 1 ms |
+| CNAME seguito | ok | ok |
+| Nome inesistente | provava l'altro server, DoH e DNS in chiaro (perdita del nome + falso avviso) | 53 ms, una sola domanda, ricordato 60 s |
+| Server lento (2 s) | atteso, ok | ok |
+| Server che accetta ma tace | 20 s | 9 s (4 s cifrato + 5 s ripiego in chiaro) |
+| Risposta con identificativo falso | scartata (ripiego, 5 s) | uguale |
+Resta: una connessione TLS nuova per ogni domanda (niente riuso), solo record A e AAAA, nessun DNSSEC.

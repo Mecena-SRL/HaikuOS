@@ -205,6 +205,11 @@ pub fn boot() -> Boot {
                 crate::nic::start_background();
                 return b;
             }
+            if cfg!(feature = "dns-bench") {
+                crate::netio::dns_bench();
+                crate::nic::start_background();
+                return b;
+            }
             if let Some((ip, path)) = crate::netio::resolve_info("aggiornamenti.haiku.test") {
                 crate::console::puts("[ok] dns: aggiornamenti.haiku.test -> ");
                 crate::nic::put_ip(ip);

@@ -21,6 +21,8 @@ use web::http::{HttpError, Stream};
 use crate::{nic, rtc};
 
 const TIMEOUT_MS: i64 = 15_000;
+/// Attesa per ogni passo di una domanda DNS cifrata: un resolver sano risponde in decine di ms.
+const DNS_WAIT_MS: i64 = 4_000;
 
 #[derive(Debug)]
 struct RtcTime;
@@ -77,13 +79,15 @@ struct Io {
     h: Handle,
     out: Vec<u8>,
     used: usize,
+    /// Attesa massima per ogni lettura/scrittura.
+    wait: i64,
 }
 
 impl Io {
     fn flush(&mut self) -> Result<(), HttpError> {
         let (n, h) = (self.idx, self.h);
         let data = &self.out[..self.used];
-        nic::with(n, |i| block::write_all(&mut i.link, h, data, &clock, TIMEOUT_MS))
+        nic::with(n, |i| block::write_all(&mut i.link, h, data, &clock, self.wait))
             .ok_or_else(|| HttpError::Transport(String::from("rete non attiva")))?
             .map_err(|e| HttpError::Transport(format!("{e:?}")))?;
         self.used = 0;
@@ -95,9 +99,9 @@ impl Io {
         if *used == inc.len() {
             inc.resize(inc.len() * 2, 0);
         }
-        let (n, h) = (self.idx, self.h);
+        let (n, h, wait) = (self.idx, self.h, self.wait);
         let buf = &mut inc[*used..];
-        let got = nic::with(n, |i| block::read(&mut i.link, h, buf, &clock, TIMEOUT_MS))
+        let got = nic::with(n, |i| block::read(&mut i.link, h, buf, &clock, wait))
             .ok_or_else(|| HttpError::Transport(String::from("rete non attiva")))?
             .map_err(|e| HttpError::Transport(format!("{e:?}")))?;
         *used += got;
@@ -122,7 +126,7 @@ pub struct TlsStream {
 
 impl TlsStream {
     /// Handshake sopra un socket TCP già connesso sulla scheda `idx`.
-    pub fn open(host: &str, idx: usize, h: Handle, web: bool) -> Result<TlsStream, HttpError> {
+    pub fn open(host: &str, idx: usize, h: Handle, web: bool, wait: i64) -> Result<TlsStream, HttpError> {
         let conn = match ServerName::try_from(String::from(host)) {
             Ok(name) => config(web).and_then(|c| UnbufferedClientConnection::new(c, name).map_err(tls_err)),
             Err(_) => Err(HttpError::Certificate(String::from("nome host non valido"))),
@@ -135,7 +139,7 @@ impl TlsStream {
             }
         };
         // Da qui in poi il socket lo chiude `Drop`, anche se l'handshake fallisce.
-        let mut s = TlsStream { conn, io: Io { idx, h, out: vec![0; 4096], used: 0 }, inc: vec![0; 16 * 1024 + 256], inc_used: 0, plain: VecDeque::new(), closed: false };
+        let mut s = TlsStream { conn, io: Io { idx, h, out: vec![0; 4096], used: 0, wait }, inc: vec![0; 16 * 1024 + 256], inc_used: 0, plain: VecDeque::new(), closed: false };
         s.run(None, false)?;
         Ok(s)
     }
@@ -243,12 +247,17 @@ impl Drop for TlsStream {
 
 /// Per `netio`: avvolge un socket TCP aperto in una connessione TLS verificata.
 pub fn wrap(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
-    Ok(Box::new(TlsStream::open(host, idx, h, true)?))
+    Ok(Box::new(TlsStream::open(host, idx, h, true, TIMEOUT_MS)?))
+}
+
+/// Come `wrap` per il DNS su HTTPS: un server che tace si lascia dopo `DNS_WAIT_MS`, non dopo 15 s.
+pub fn wrap_doh(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
+    Ok(Box::new(TlsStream::open(host, idx, h, true, DNS_WAIT_MS)?))
 }
 
 /// Come `wrap`, per il DNS su TLS (porta 853).
 pub fn wrap_dot(host: &str, idx: usize, h: Handle) -> Result<Box<dyn Stream>, HttpError> {
-    Ok(Box::new(TlsStream::open(host, idx, h, false)?))
+    Ok(Box::new(TlsStream::open(host, idx, h, false, DNS_WAIT_MS)?))
 }
 
 /// Identità TLS del NAS: il seme resta nel pool (creato al primo uso), il certificato è
