@@ -1,6 +1,7 @@
 //! Memoria di un processo Linux: zone (`mmap`, `brk`, stack) e pagine vere solo dove servono. Le pagine
 //! dei file si dividono fra i processi e si copiano alla prima scrittura, come dopo una `fork`.
 use crate::{EACCES, EFAULT, EINVAL, ENOMEM};
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -19,12 +20,15 @@ pub const MAX_PAGES: usize = 65536;
 
 #[derive(Clone)]
 #[repr(C, align(4096))]
-pub struct Page(pub [u8; PAGE as usize]);
+pub struct Frame(pub [u8; PAGE as usize]);
+
+/// Pagina vera: 4 KB allineati, senza niente attorno, così il sistema può prenderli da una riserva apposta.
+#[derive(Clone)]
+pub struct Page(pub Box<Frame>);
 
 impl Page {
-    /// Pagina di zeri, o `None` se la memoria del sistema è finita.
     pub fn zero() -> Rc<Page> {
-        Rc::new(Page([0; PAGE as usize]))
+        Rc::new(Page(Box::new(Frame([0; PAGE as usize]))))
     }
 }
 
@@ -208,7 +212,7 @@ impl Mem {
         while !out.is_empty() {
             let o = (a % PAGE) as usize;
             let n = out.len().min(PAGE as usize - o);
-            out[..n].copy_from_slice(&self.page(a, R)?.0[o..o + n]);
+            out[..n].copy_from_slice(&self.page(a, R)?.0 .0[o..o + n]);
             (a, out) = (a.checked_add(n as u64).ok_or(EFAULT)?, &mut out[n..]);
         }
         Ok(())
@@ -219,7 +223,7 @@ impl Mem {
             let o = (a % PAGE) as usize;
             let n = b.len().min(PAGE as usize - o);
             // `page` con W dà una pagina con un solo padrone.
-            Rc::get_mut(self.page(a, W)?).ok_or(EFAULT)?.0[o..o + n].copy_from_slice(&b[..n]);
+            Rc::get_mut(self.page(a, W)?).ok_or(EFAULT)?.0 .0[o..o + n].copy_from_slice(&b[..n]);
             (a, b) = (a.checked_add(n as u64).ok_or(EFAULT)?, &b[n..]);
         }
         Ok(())
@@ -261,7 +265,7 @@ impl Mem {
         let mut at = a;
         while v.len() < max {
             let o = (at % PAGE) as usize;
-            let p = &self.page(at, R)?.0[o..];
+            let p = &self.page(at, R)?.0 .0[o..];
             if let Some(n) = p.iter().position(|&c| c == 0) {
                 v.extend(&p[..n]);
                 return Ok(v);

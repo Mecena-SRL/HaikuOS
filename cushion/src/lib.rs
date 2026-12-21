@@ -45,7 +45,7 @@ pub const RSP: usize = 18;
 const R11: usize = 4;
 
 /// Stato della FPU come lo scrive `xsave` (x87, SSE, AVX).
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 #[repr(C, align(64))]
 pub struct Fpu(pub [u8; 832]);
 
@@ -399,7 +399,10 @@ impl Session {
         if !blocked && self.procs.get(&pid).is_some_and(|p| p.actions.get(&sig).is_some_and(|a| a[0] > 1)) {
             return self.deliver(t, sig, 1, at);
         }
-        self.say(pid, &format!("fermato dal segnale {sig} (istruzione {rip:#x}, indirizzo {at:#x})"));
+// Se c'è un padre, lo saprà da `wait`.
+        if pid == self.root {
+            self.say(pid, &format!("fermato dal segnale {sig} (istruzione {rip:#x}, indirizzo {at:#x})"));
+        }
         self.kill(pid, sig as i32);
         true
     }
@@ -504,7 +507,7 @@ impl Session {
                 None => {
                     let mut p = Page::zero();
                     if let Some(p) = Rc::get_mut(&mut p) {
-                        w.files.read(file, o, &mut p.0);
+                        w.files.read(file, o, &mut p.0 .0);
                     }
                     cache.insert((file, o / PAGE), p.clone());
                     p
@@ -547,7 +550,7 @@ impl Session {
         }
         let segs: Vec<[u64; 6]> = ph.chunks(56).map(|p| [le(p, 0, 4), le(p, 4, 4), le(p, 8, 8), le(p, 16, 8), le(p, 32, 8), le(p, 40, 8)]).collect();
         let load = || segs.iter().filter(|s| s[0] == 1 && s[5] > 0);
-        let end = load().try_fold(0, |a: u64, s| Some(a.max(mem::up(s[3].checked_add(s[5])?)?))).filter(|&e| e > 0 && e < 1 << 32).ok_or(ENOEXEC)?;
+        let end = load().try_fold(0, |a: u64, s| Some(a.max(mem::up(s[3].checked_add(s[5])?)?))).filter(|&e| e > 0).ok_or(ENOEXEC)?;
         let base = if h[16] == 2 { 0 } else { mem.free(end, near)? };
         let mut head = 0;
         for &[_, fl, off, va, fs, ms] in load() {

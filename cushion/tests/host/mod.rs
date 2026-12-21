@@ -20,10 +20,9 @@ static ALLOC: Pages = Pages;
 
 unsafe impl GlobalAlloc for Pages {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        if l.align() != 4096 || l.size() > 8192 {
+        if l.align() != 4096 {
             return System.alloc(l);
         }
-        // Rc<Page>: contatori e pagina, 8 KB.
         let mut p = POOL.lock().unwrap();
         if p.1 == 0 {
             p.0 = libc::memfd_create(c"pagine".as_ptr(), 0);
@@ -35,12 +34,12 @@ unsafe impl GlobalAlloc for Pages {
             p.3 = *(a as *const usize);
             return a as *mut u8;
         }
-        p.2 += 8192;
+        p.2 += 4096;
         assert!(p.2 <= POOL_LEN);
-        (p.1 + p.2 - 8192) as *mut u8
+        (p.1 + p.2 - 4096) as *mut u8
     }
     unsafe fn dealloc(&self, a: *mut u8, l: Layout) {
-        if l.align() != 4096 || l.size() > 8192 {
+        if l.align() != 4096 {
             return System.dealloc(a, l);
         }
         let mut p = POOL.lock().unwrap();
@@ -141,7 +140,7 @@ impl Machine for Host {
                 s.pages.insert(va, prot);
                 let (fd, base) = { let l = POOL.lock().unwrap(); (l.0, l.1) };
                 let hw = (prot & R) | prot & W | prot & X;
-                unsafe { inject(s.pid, 9, [va, 4096, hw as u64, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, fd as u64, (p as *const Page as usize - base) as u64]) }
+                unsafe { inject(s.pid, 9, [va, 4096, hw as u64, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, fd as u64, (&*p.0 as *const _ as usize - base) as u64]) }
             }
             None => {
                 s.pages.remove(&va);

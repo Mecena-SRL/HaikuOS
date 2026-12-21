@@ -113,3 +113,11 @@ fn prova() {
     let r = run(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", None, |_| {});
     println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
+
+/// I programmi che il kernel prova all'avvio (`x86/kernel/src/linux.rs`).
+#[test]
+fn senza_libc() {
+    for p in ["ciao", "muro"] {
+        same(&[&format!("{}/../apps/bin/linux-{p}-x86_64.elf", env!("CARGO_MANIFEST_DIR"))], "");
+    }
+}
