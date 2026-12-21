@@ -2430,6 +2430,55 @@ fn main() {
         d.set_frame(id, Rect::new(60, 60, 1160, 600));
         shot(&mut d, &dir, "barra_unica_file");
     }
+    if want("apertura") {
+        // Per la prova dell'Indice aperto (design/banco/indice-aperto-prova.html): la scrivania senza barre né fogli e
+        // il suo sfondo sfocato da `frost`, anche con due foto affollate; poi i fogli di `isole_basso` uno alla volta
+        // al loro posto, spenti quelli che stanno dietro.
+        use haiku_desk::config::{Bar, DockHide, Wallpaper};
+        use haiku_desk::geom::Rect;
+        for (n, foto) in [("", ""), ("_fiori", "Prato fiorito 5.jpg"), ("_milano", "Milano di notte 2.jpg")] {
+            let mut d = new(12);
+            d.cfg.bar = Bar::TopAuto;
+            d.cfg.dock_hide = DockHide::Auto;
+            d.pointer(1400, 400);
+            if let Some(f) = d.fs.lookup(d.fs.pictures, foto) {
+                (d.sfondo, d.cfg.wallpaper) = (Some(f), Wallpaper::Photo);
+            }
+            shot(&mut d, &dir, &format!("apertura_vuota{n}"));
+            d.cfg.desktop_icons = false;
+            let (w, h) = (d.dw, d.dh);
+            let mut buf = vec![0u32; (w * h) as usize];
+            d.draw_scene(&mut buf, w as usize);
+            // Quattro volte: le luci della città e i petali non devono restare grandi come le parole.
+            for _ in 0..4 {
+                haiku_desk::paint::Painter::new(&mut buf, w, h, w as usize, w * 256 / 1280, None).frost(Rect::new(0, 0, 1280, h * 1280 / w), 0, 0);
+            }
+            png::write(&format!("{dir}/apertura_vetro{n}_{w}x{h}.png"), w as usize, h as usize, &buf);
+        }
+        for (n, k, r) in [
+            ("documenti", AppKind::Files, Rect::new(132, 77, 920, 560)),
+            ("immagini", AppKind::Files, Rect::new(156, 101, 920, 560)),
+            ("musica", AppKind::Music, Rect::new(214, 142, 900, 580)),
+            ("leggimi", AppKind::Editor, Rect::new(348, 200, 680, 480)),
+        ] {
+            let mut d = new(12);
+            let docs = d.fs.docs;
+            let cosa = match n {
+                "documenti" => Some(docs),
+                "immagini" => Some(d.fs.pictures),
+                "leggimi" => d.fs.lookup(docs, "Leggimi.txt"),
+                _ => None,
+            };
+            let id = d.open(k, cosa);
+            d.set_frame(id, r);
+            if n != "leggimi" {
+                let davanti = d.open(AppKind::Clock, None);
+                d.set_frame(davanti, Rect::new(1130, 730, 140, 60));
+            }
+            d.pointer(1400, 400);
+            shot(&mut d, &dir, &format!("apertura_{n}"));
+        }
+    }
     if want("isole_pieno") {
         // A tutto schermo le isole salgono sopra il foglio col puntatore sul bordo in basso.
         let mut d = new(12);
