@@ -216,3 +216,9 @@ schermate, in mezzo le tabelle, sotto le regole, e i fili fra loro (blu schermat
 i collegamenti fra tabelle). Tratteggiato quel che manca: una schermata che non mostra dati, una tabella che nessuna
 schermata mostra, una regola senza tabella. Un clic su una schermata la apre. `officina::tables_in` trova le tabelle
 di un pezzo dai nomi (o dai campi nominati). Tavole `app-officina-mappa*.png`.
+
+**Le regole scattano davvero** (`archivio::regole`): `avvisi` (regole a tempo con `notify me|testo`, `{Campo}` riempito
+dalla riga) arrivano come notifiche del sistema una volta al giorno all'apertura del Gestionale (non in Officina);
+`dopo` fa scattare `becomes` quando un campo cambia (azione `set Campo = valore`, scritta nella barra in basso e nel
+Filo); `nuova` per `T.new` (pronta per i messaggi che arriveranno da Trama; scrivere tu nella Chat non ti avvisa).
+Solo due azioni, mai codice. Nella Chat d'esempio l'avviso è `Messaggi.new and Letto = false`.

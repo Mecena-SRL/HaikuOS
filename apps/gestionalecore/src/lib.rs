@@ -279,10 +279,12 @@ impl Gestionale {
         let before = self.base.clone();
         match self.base.set(self.t, r, self.col, &text) {
             Ok(()) => {
+                let prima = before.tables[self.t].rows[r].cells[self.col].clone();
                 self.undo.push(before);
                 self.changed = true;
                 self.edit = None;
                 self.msg.clear();
+                self.fire(r, self.col, &prima);
                 true
             }
             Err(e) => {
@@ -296,14 +298,31 @@ impl Gestionale {
         }
     }
 
+    /// Il campo `f` della riga `r` è cambiato: le regole `becomes` scattano, il Filo lo annota, l'avviso lo dice.
+    fn fire(&mut self, r: usize, f: usize, prima: &str) {
+        let done = haiku_archivio::regole::dopo(&mut self.base, self.t, r, f, prima, &show);
+        if !done.is_empty() {
+            self.msg = done.join(" · ");
+            for d in done {
+                self.note(d);
+            }
+        }
+    }
+
+    /// Avvisi delle regole a tempo per oggi (la scrivania li mostra una volta al giorno).
+    pub fn avvisi(&self) -> Vec<String> {
+        haiku_archivio::regole::avvisi(&self.base, &self.today, &show)
+    }
+
     fn start_edit(&mut self) {
         let Some(r) = self.sel else { return };
         match self.base.tables[self.t].fields[self.col].kind {
             Kind::Formula(_) | Kind::Rollup(_) => self.msg = "Questo campo si calcola da solo.".into(),
             Kind::Bool => {
                 self.snap();
-                let now = self.base.tables[self.t].rows[r].cells[self.col].is_empty();
-                let _ = self.base.set(self.t, r, self.col, if now { "sì" } else { "" });
+                let prima = self.base.tables[self.t].rows[r].cells[self.col].clone();
+                let _ = self.base.set(self.t, r, self.col, if prima.is_empty() { "sì" } else { "" });
+                self.fire(r, self.col, &prima);
             }
             _ => self.edit = Some(self.edit_text(r, self.col)),
         }

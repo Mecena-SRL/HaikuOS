@@ -797,6 +797,14 @@ fn main() {
                 c.c.msg = c.c.rule_test(0);
             }
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
+            if k == 0 {
+                // La regola scatta: «Pagata» spuntata, lo Stato diventa Pagata da sé.
+                c.c.screen = None;
+                c.c.open_table(c.c.base.table("Fatture").unwrap());
+                (c.c.sel, c.c.col) = (Some(0), c.c.base.tables[c.c.t].field("Pagata").unwrap());
+                c.c.key(13);
+                shot(&mut d, &dir, "costruttore_0_regola");
+            }
         }
     }
     if want("officina") {
