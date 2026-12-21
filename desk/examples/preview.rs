@@ -201,6 +201,15 @@ fn main() {
         d.pointer(t.cx(), t.cy());
         snap(&mut d, &dir, "porta");
     }
+    if want("cartellini") {
+        // Timer di Orologio in corsa: i cartellini pendono dalla barra (docs/carta-e-luce.md §4).
+        let mut d = new(12);
+        let now = d.adesso();
+        d.alarms.push((AppKind::Clock, now + 42, "Timer finito: Tè".into()));
+        d.alarms.push((AppKind::Clock, now + 8 * 60, "Timer finito: Pasta".into()));
+        d.open(AppKind::Documents, None);
+        shot(&mut d, &dir, "cartellini");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
