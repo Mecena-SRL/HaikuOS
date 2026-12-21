@@ -11,6 +11,8 @@ haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
 haiku-mk = { path = "../../mk" }
+haiku-pcie = { path = "../../pcie" }
+haiku-discovery = { path = "../../discovery" }
 haiku-cushion = { path = "../../cushion" }
 haiku-elfload = { path = "../../elfload" }
 haiku-caps = { path = "../../caps" }
@@ -73,6 +75,8 @@ virgl-resize-test = []
 nv-ce = []
 # IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
 iommu = []
+# Prova in QEMU: aspetta un dispositivo `edu` a caldo e prova il blocco del DMA (scripts/test-pcie.sh).
+pcie-test = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.

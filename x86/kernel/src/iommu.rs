@@ -89,7 +89,11 @@ fn invalidate(u: &Unit) -> bool {
 }
 
 /// Accende la traduzione con il dominio di base. `false` = nessuna IOMMU (o non utilizzabile).
+/// Una seconda chiamata non rifà nulla.
 pub fn init() -> bool {
+    if unit().is_some() {
+        return true;
+    }
     let Some(dmar) = crate::acpi::table(b"DMAR") else { return false };
     // DRHD (tipo 0) dopo l'intestazione di 48 byte: indirizzo dei registri a +8.
     let base = unsafe { core::ptr::read_unaligned((dmar + 48 + 8) as *const u64) } as usize;
@@ -188,4 +192,128 @@ pub fn take_fault() -> Option<(u16, u8, u64, bool)> {
         }
     }
     None
+}
+
+// ---------------------------------------------------------------- dispositivi esterni (PCIe hotplug)
+
+const ADDR: u64 = 0x000F_FFFF_FFFF_F000;
+/// Tabella di contesto vuota: un bus che punta qui non fa DMA (contesto assente = guasto).
+static mut DENY: u64 = 0;
+static mut NEXT_DID: u16 = 0x10;
+
+/// Vero se la traduzione è attiva e copre ciò che sta sotto il bridge `dev.func` del bus 0.
+/// `init` accende solo la prima unità della DMAR: sui PC con più unità (portatili) una porta può
+/// stare sotto un'altra, spenta. Allora si risponde falso e i dispositivi inseriti lì restano bloccati.
+pub fn covers(dev: u8, func: u8) -> bool {
+    use haiku_discovery::acpi::{table, unit_below};
+    let Some(t) = crate::acpi::table(b"DMAR") else { return false };
+    let base = table(crate::acpi::bytes(t), b"DMAR").ok().and_then(|t| unit_below(t, dev, func));
+    unit().is_some_and(|u| base == Some(u.base as u64))
+}
+
+/// I bus `[first, last]` (dietro una porta hotplug) non fanno DMA finché il monolite non concede
+/// una finestra: la loro voce radice punta a una tabella di contesto vuota.
+pub fn deny_buses(first: u8, last: u8) -> bool {
+    let Some(u) = unit() else { return false };
+    let mut p = Phys;
+    // SAFETY: un solo core tocca le tabelle dell'IOMMU (avvio e ciclo principale).
+    let deny = unsafe {
+        if DENY == 0 {
+            let Some(d) = p.alloc() else { return false };
+            flush(d);
+            DENY = d;
+        }
+        DENY
+    };
+    for bus in first as usize..=last as usize {
+        p.table(u.root)[2 * bus..2 * bus + 2].copy_from_slice(&vtd::root_entry(deny));
+    }
+    flush(u.root);
+    invalidate(u)
+}
+
+/// Tabelle di secondo livello del dominio di base (condivise: non si toccano mai qui).
+fn base_slpt(u: &Unit, p: &mut Phys) -> u64 {
+    p.table(u.ctx)[0] & ADDR
+}
+
+/// Concede al dispositivo `rid` (bus << 8 | dev << 3 | fn) la finestra `[phys, phys + len)`, in
+/// identità (indirizzo del dispositivo = fisico). Solo per bus negati con `deny_buses`.
+pub fn grant(rid: u16, phys: u64, len: u64, write: bool) -> bool {
+    let Some(u) = unit() else { return false };
+    let mut p = Phys;
+    let (bus, f) = ((rid >> 8) as usize, (rid & 0xFF) as usize);
+    let mut ctx = p.table(u.root)[2 * bus] & ADDR;
+    // SAFETY: un solo core.
+    let deny = unsafe { DENY };
+    if ctx == u.ctx || ctx == 0 {
+        return false; // bus interno o non gestito: niente finestre qui
+    }
+    if ctx == deny {
+        let Some(n) = p.alloc() else { return false };
+        ctx = n;
+        flush(ctx);
+        p.table(u.root)[2 * bus..2 * bus + 2].copy_from_slice(&vtd::root_entry(ctx));
+        flush(u.root);
+    }
+    let e = p.table(ctx)[2 * f];
+    let slpt = if e & 1 == 0 {
+        let Some(t) = p.alloc() else { return false };
+        // SAFETY: un solo core.
+        let did = unsafe {
+            NEXT_DID = NEXT_DID.wrapping_add(1).max(0x10);
+            NEXT_DID
+        };
+        p.table(ctx)[2 * f..2 * f + 2].copy_from_slice(&vtd::context_entry(t, u.levels, did));
+        t
+    } else {
+        e & ADDR
+    };
+    if slpt == base_slpt(u, &mut p) {
+        return false;
+    }
+    let perm = if write { R | W } else { R };
+    if vtd::map(&mut p, slpt, u.levels, phys, phys + len, perm, false).is_none() {
+        return false;
+    }
+    flush_tree(&mut p, slpt, u.levels);
+    flush(ctx);
+    invalidate(u)
+}
+
+/// Revoca tutte le finestre di `rid`: voce di contesto tolta, IOTLB invalidata, tabelle liberate.
+/// Vero se c'era qualcosa da togliere.
+pub fn revoke(rid: u16) -> bool {
+    let Some(u) = unit() else { return false };
+    let mut p = Phys;
+    let (bus, f) = ((rid >> 8) as usize, (rid & 0xFF) as usize);
+    let ctx = p.table(u.root)[2 * bus] & ADDR;
+    // SAFETY: un solo core.
+    if ctx == u.ctx || ctx == 0 || ctx == unsafe { DENY } {
+        return false;
+    }
+    let e = p.table(ctx)[2 * f];
+    if e & 1 == 0 {
+        return false;
+    }
+    let slpt = e & ADDR;
+    p.table(ctx)[2 * f..2 * f + 2].copy_from_slice(&[0, 0]);
+    flush(ctx);
+    let ok = invalidate(u);
+    // Dopo l'invalidazione nessuna cache dell'IOMMU punta più alle tabelle: si liberano.
+    free_tree(&mut p, slpt, u.levels);
+    ok
+}
+
+fn free_tree(p: &mut Phys, t: u64, lvl: u8) {
+    if lvl > 1 {
+        for i in 0..512 {
+            let e = p.table(t)[i];
+            if e & 3 != 0 && e & (1 << 7) == 0 {
+                free_tree(p, e & ADDR, lvl - 1);
+            }
+        }
+    }
+    *p.table(t) = [0; 512];
+    mem::free_pages(t, 0);
 }
