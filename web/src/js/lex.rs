@@ -7,7 +7,7 @@ pub enum T {
     Num(f64),
     Str(String),
     /// Template: pezzi di testo e sorgenti delle espressioni `${…}`.
-    Tpl(Vec<String>, Vec<String>),
+    Tpl(Vec<String>, Vec<String>, Vec<String>),
     Id(String),
     /// Letterale di espressione regolare: modello e opzioni.
     Re(String, String),
@@ -54,6 +54,15 @@ fn escape(c: &[char], i: &mut usize, out: &mut String) -> Result<(), String> {
             } else {
                 hex(c, i, 4)?
             };
+            let mut v = v;
+            if (0xD800..0xDC00).contains(&v) && c.get(*i) == Some(&'\\') && c.get(*i + 1) == Some(&'u') {
+                let save = *i;
+                *i += 2;
+                match hex(c, i, 4) {
+                    Ok(lo) if (0xDC00..0xE000).contains(&lo) => v = 0x10000 + ((v - 0xD800) << 10) + (lo - 0xDC00),
+                    _ => *i = save,
+                }
+            }
             out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
         }
         '\n' => {}
@@ -76,6 +85,12 @@ fn regex_allowed(prev: Option<&T>) -> bool {
 pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
     let c: Vec<char> = src.chars().collect();
     let mut i = 0;
+    // riga `#!` iniziale (hashbang)
+    if c.starts_with(&['#', '!']) {
+        while i < c.len() && c[i] != '\n' {
+            i += 1;
+        }
+    }
     let mut nl = false;
     let mut out = Vec::new();
     while i < c.len() {
@@ -110,8 +125,14 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     i += c[i..].iter().take_while(|x| x.is_digit(radix) || **x == '_').count();
                     T::Num(u64::from_str_radix(&d, radix).map_err(|_| "numero non valido".to_string())? as f64)
                 } else {
-                    while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' || c[i] == '_') {
+                    while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
                         i += 1;
+                    }
+                    if c.get(i) == Some(&'.') {
+                        i += 1;
+                        while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
+                            i += 1;
+                        }
                     }
                     if matches!(c.get(i), Some('e' | 'E')) {
                         let mut j = i + 1;
@@ -128,13 +149,25 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     let txt: String = c[s..i].iter().filter(|x| **x != '_').collect();
                     T::Num(txt.parse::<f64>().map_err(|_| alloc::format!("numero non valido: {txt}"))?)
                 }
-            } else if ch.is_alphabetic() || ch == '_' || ch == '$' || (ch == '#' && c.get(i + 1).is_some_and(|d| d.is_alphabetic() || *d == '_')) {
-                let s = i;
-                i += (ch == '#') as usize;
-                while i < c.len() && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '$') {
+            } else if ch.is_alphabetic() || matches!(ch, '_' | '$' | '\\' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}') || (ch == '#' && c.get(i + 1).is_some_and(|d| d.is_alphabetic() || matches!(*d, '_' | '$' | '\\'))) {
+                let mut name = String::new();
+                if ch == '#' {
+                    name.push('#');
                     i += 1;
                 }
-                T::Id(c[s..i].iter().collect())
+                while i < c.len() && (c[i].is_alphanumeric() || matches!(c[i], '_' | '$' | '\u{200c}' | '\u{200d}' | '\\' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}' | '\u{b7}')) {
+                    if c[i] == '\\' {
+                        if c.get(i + 1) != Some(&'u') {
+                            return Err("escape non valido".to_string());
+                        }
+                        i += 1;
+                        escape(&c, &mut i, &mut name)?;
+                    } else {
+                        name.push(c[i]);
+                        i += 1;
+                    }
+                }
+                T::Id(name)
             } else if ch == '"' || ch == '\'' {
                 i += 1;
                 let mut s = String::new();
@@ -154,6 +187,7 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
             } else if ch == '`' {
                 i += 1;
                 let (mut parts, mut exprs, mut cur) = (Vec::new(), Vec::new(), String::new());
+                let (mut raws, mut raw) = (Vec::new(), String::new());
                 loop {
                     let x = *c.get(i).ok_or("template non chiuso")?;
                     i += 1;
@@ -161,7 +195,9 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                         break;
                     }
                     if x == '\\' {
+                        let st = i - 1;
                         escape(&c, &mut i, &mut cur)?;
+                        raw.extend(c[st..i].iter());
                     } else if x == '$' && c.get(i) == Some(&'{') {
                         i += 1;
                         let s = i;
@@ -176,12 +212,15 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                         }
                         exprs.push(c[s..i - 1].iter().collect());
                         parts.push(core::mem::take(&mut cur));
+                        raws.push(core::mem::take(&mut raw));
                     } else {
                         cur.push(x);
+                        raw.push(x);
                     }
                 }
                 parts.push(cur);
-                T::Tpl(parts, exprs)
+                raws.push(raw);
+                T::Tpl(parts, exprs, raws)
             } else if ch == '/' && regex_allowed(out.last().map(|t: &Tok| &t.t)) {
                 i += 1;
                 let s = i;
