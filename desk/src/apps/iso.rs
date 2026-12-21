@@ -14,6 +14,7 @@ pub const W: usize = 160;
 pub const H: usize = 240;
 
 /// Programmi isolati noti al kernel: titolo e parte della finestra che usano.
+#[derive(Clone, Copy)]
 pub struct Prog {
     pub title: &'static str,
     pub w: usize,
@@ -111,8 +112,22 @@ pub fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
     [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
 }
 
+/// Programma di un pacchetto `.hpk` da far partire nella sandbox (firma già controllata).
+pub struct Pacco<'a> {
+    pub elf: &'a [u8],
+    /// Nome della sua cartella dei dati.
+    pub id: &'a str,
+    /// Permessi e risorse del manifest: i primi li concede l'utente, le seconde il monolite.
+    pub caps: u32,
+    pub quota: haiku_pkg::manifest::Quota,
+    /// Aperta senza installarla: i suoi dati restano in memoria e spariscono alla chiusura.
+    pub prova: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct Hooks {
+    /// Prepara un pacchetto: numero del programma per gli altri ganci, `None` se non c'è posto.
+    pub load: fn(&Pacco) -> Option<u8>,
     /// Un turno all'app, poi copia i suoi pixel. Falso se l'app non c'è (più).
     /// Il secondo argomento sono i permessi concessi dall'utente.
     /// Poi: permessi concessi dall'utente, finestra ridotta (app in background).
@@ -149,8 +164,21 @@ fn hooks() -> Option<Hooks> {
     unsafe { *core::ptr::addr_of!(HOOKS) }
 }
 
+/// App di un pacchetto: titolo e finestra dal manifest, permessi sotto la sua chiave.
+struct Ospite {
+    n: u8,
+    info: Prog,
+    chiave: String,
+    wants: u32,
+    /// Perché non parte, se non parte.
+    err: &'static str,
+    /// È partita: se poi si ferma da sola, la finestra si chiude.
+    viva: bool,
+}
+
 pub struct Iso {
     prog: u8,
+    ospite: Option<Ospite>,
     px: alloc::vec::Vec<u8>,
     alive: bool,
     /// Ultimo disegno: angolo della finestra dell'app e grandezza di un suo pixel.
@@ -174,7 +202,46 @@ pub struct Iso {
 impl Iso {
     pub fn new(prog: u8) -> Iso {
         let ask = crate::perms::check(PROGS[prog as usize].title, wants(prog)).1;
-        Iso { prog, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
+        Iso::con(prog, ask, None)
+    }
+    fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
+    }
+    /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
+    /// toccato dopo l'installazione non parte.
+    pub fn pacchetto(n: u8, fs: &Fs) -> Iso {
+        use crate::pacchetti as pk;
+        let mut info = Prog { title: pk::nome(n), w: 680, h: 480, kind: AppKind::Pkg(n), vec: true };
+        let (chiave, prova) = (pk::chiave(n), pk::in_prova(n));
+        let byte = pk::file_di(fs, n).and_then(|f| match &fs.node(f).kind {
+            Kind::Office(b) => Some(&b[..]),
+            _ => None,
+        });
+        let r = byte.ok_or("L'app non c'è più.").and_then(pk::apri).and_then(|(a, elf)| {
+            if let Some((w, h)) = a.window {
+                (info.w, info.h) = (w as usize, h as usize);
+            }
+            if a.origin != haiku_pkg::Origin::Haiku {
+                return Err("Questo sistema non sa ancora far partire le app di altri sistemi.");
+            }
+            let quota = haiku_pkg::Package::parse(byte.unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
+            let h = hooks().ok_or("App isolata non disponibile")?;
+            let prog = (h.load)(&Pacco { elf, id: &a.id, caps: a.caps, quota, prova }).ok_or("Troppe app aperte: chiudine una e riprova.")?;
+            Ok((prog, a.caps))
+        });
+        let (prog, wants, err) = match r {
+            Ok((p, c)) => (p, c, ""),
+            Err(e) => (u8::MAX, 0, e),
+        };
+        let ask = crate::perms::check(&chiave, wants).1;
+        Iso::con(prog, ask, Some(Ospite { n, info, chiave, wants, err, viva: false }))
+    }
+    /// Permessi concessi e da chiedere dell'app.
+    fn permessi(&self) -> (u32, u32) {
+        match &self.ospite {
+            Some(o) => crate::perms::check(&o.chiave, o.wants),
+            None => crate::perms::check(self.info().title, wants(self.prog)),
+        }
     }
     /// Come `new`, col file scelto dall'utente (Apri con).
     pub fn with_file(prog: u8, file: Option<Id>) -> Iso {
@@ -193,7 +260,7 @@ impl Iso {
             2 => (haiku_caps::Caps::MUSIC, cx.fs.music),
             _ => return None,
         };
-        if crate::perms::check(self.info().title, wants(self.prog)).0 & bit.bits() == 0 {
+        if self.permessi().0 & bit.bits() == 0 {
             return None;
         }
         let mut ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
@@ -269,10 +336,7 @@ impl Iso {
             // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.
             let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
             let r = match op {
-                10 => {
-                    cx.fs.trash_it(f);
-                    (cx.fs.node(f).parent == cx.fs.trash) as u8
-                }
+                10 => cx.fs.trash_it(f).is_ok() as u8,
                 11 => {
                     cx.fs.restore(f);
                     1
@@ -304,7 +368,7 @@ impl Iso {
         if op == 16 {
             // Anteprima: le immagini della cartella del file `h`, per nome (permesso «leggere i
             // file»): h u16, nome (n u8 + UTF-8), dal numero `off`.
-            if crate::perms::check(self.info().title, wants(self.prog)).0 & haiku_caps::Caps::FS_READ.bits() == 0 {
+            if self.permessi().0 & haiku_caps::Caps::FS_READ.bits() == 0 {
                 return None;
             }
             let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
@@ -401,11 +465,11 @@ impl Iso {
     }
     /// Risposta dell'utente alla richiesta dei permessi.
     fn answer(&mut self, allow: bool) {
-        crate::perms::set(self.info().title, self.ask, allow);
+        crate::perms::set(self.ospite.as_ref().map_or(self.info().title, |o| &o.chiave), self.ask, allow);
         self.ask = 0;
     }
-    fn info(&self) -> &'static Prog {
-        &PROGS[self.prog as usize]
+    fn info(&self) -> Prog {
+        self.ospite.as_ref().map_or_else(|| PROGS[self.prog as usize], |o| o.info)
     }
     fn send(&self, k: u32) {
         if let Some(h) = hooks() {
@@ -416,6 +480,10 @@ impl Iso {
 
 impl Drop for Iso {
     fn drop(&mut self) {
+        // Aperta senza installarla: le scelte sui permessi valevano solo questa volta.
+        if let Some(o) = self.ospite.as_ref().filter(|o| crate::pacchetti::in_prova(o.n)) {
+            crate::perms::forget(&o.chiave);
+        }
         if let Some(h) = hooks() {
             (h.close)(self.prog);
         }
@@ -464,7 +532,8 @@ impl App for Iso {
             return;
         }
         if !self.alive {
-            p.text(r.x + 12, r.y + 12, th.fs, crate::lang::tr("App isolata non disponibile"), th.text2);
+            let t = crate::lang::tr(self.ospite.as_ref().map(|o| o.err).filter(|e| !e.is_empty()).unwrap_or("App isolata non disponibile"));
+            p.text_fit(r.x + 12, r.y + 12, th.fs, t, th.text2, r.w - 24, crate::text::Weight::Regular);
             return;
         }
         if self.info().vec {
@@ -618,8 +687,20 @@ impl App for Iso {
             }
         }
         let old = self.px.clone();
-        let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
+        let allow = self.permessi().0;
+        if self.ospite.as_ref().is_some_and(|o| !o.err.is_empty()) {
+            return false;
+        }
         self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
+        if let Some(o) = &mut self.ospite {
+            // Un'app installata che finisce chiude la sua finestra: non riparte da capo.
+            if o.viva && !self.alive {
+                o.err = "L'app si è fermata.";
+                cx.reqs.push(Req::CloseMe);
+                return true;
+            }
+            o.viva = self.alive;
+        }
         if let Some(h) = hooks().filter(|_| self.alive) {
             while self.told < self.files.len() {
                 self.told += 1;

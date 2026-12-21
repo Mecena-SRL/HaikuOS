@@ -212,7 +212,11 @@ impl Shell {
             "rm" => {
                 for a in args.iter().filter(|a| !a.starts_with('-')) {
                     match fs.resolve(self.cwd, a) {
-                        Some(i) => fs.trash_it(i),
+                        Some(i) => {
+                            if let Err(e) = fs.trash_it(i) {
+                                self.out(&format!("rm: {}: {}", a, crate::lang::tr(e)), ERR);
+                            }
+                        }
                         None => self.out(&format!("rm: {}: inesistente", a), ERR),
                     }
                 }

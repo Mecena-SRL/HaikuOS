@@ -103,3 +103,21 @@ fn manifest_errors() {
     }
     assert_eq!(Manifest::parse(&ok.replace("\"x\"", "\"../x\"")).err(), Some(Error::UnsafePath));
 }
+
+#[test]
+fn origine_finestra_e_nome() {
+    let m = |extra: &str| format!("id = \"a.b\"\nname = \"N\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"x\"\n{extra}\n");
+    let t = m("");
+    let d = Manifest::parse(&t).unwrap();
+    assert_eq!((d.origin, d.window), (Origin::Haiku, None));
+    let t = m("origin = \"linux\"\nwindow = \"640x480\"\ncaps = [\"pictures\", \"music\"]");
+    let d = Manifest::parse(&t).unwrap();
+    assert_eq!((d.origin, d.window, d.caps), (Origin::Linux, Some((640, 480)), Caps::PICTURES.union(Caps::MUSIC)));
+    for x in ["origin = \"amiga\"", "window = \"640\"", "window = \"10x10\"", "window = \"9999x480\"", "origin = \"linux\"\norigin = \"mac\""] {
+        assert_eq!(Manifest::parse(&m(x)).err(), Some(Error::Manifest), "{x}");
+    }
+    // Il nome diventa un nome di file.
+    for n in ["a/b", ".nascosta", " spazi ", "a\\b", "riga\u{7}"] {
+        assert_eq!(Manifest::parse(&m("").replace("\"N\"", &format!("\"{n}\""))).err(), Some(Error::Manifest), "{n:?}");
+    }
+}

@@ -3,7 +3,9 @@
 use crate::geom::*;
 use crate::paint::{Bitmap, Painter};
 use crate::raster::{Mask, Seg};
+use crate::text::Weight;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum AppIcon {
@@ -42,6 +44,10 @@ pub enum AppIcon {
     Base,
     /// Officina (squadra e matita su ambra).
     Officina,
+    /// Pacchetto da installare (scatola su sabbia).
+    Pacco,
+    /// App installata (`pacchetti`): la sua icona, o la tessera con l'iniziale.
+    Pkg(u8),
     // Tipi di file
     Folder,
     Doc,
@@ -217,6 +223,11 @@ impl Icons {
         }
     }
 
+    /// Un'app installata è cambiata: le sue tessere si rifanno.
+    pub fn scorda(&mut self) {
+        self.apps.retain(|k, _| !matches!(k.0, AppIcon::Pkg(_)));
+    }
+
     pub fn sym(&mut self, s: Sym, px: i32) -> &Mask {
         let px = px.clamp(6, 256);
         self.syms.entry((s, px)).or_insert_with(|| render_sym(s, px))
@@ -237,12 +248,79 @@ pub fn draw_app(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
     let d = p.dev(r);
     let bmp = icons.app(ic, d.w.max(d.h));
     p.image(bmp, r, 0);
+    iniziale(p, ic, icons.dark, r);
+}
+
+/// Pigmento della tessera di un'app senza icona, sempre lo stesso per lo stesso nome.
+fn pigmento(nome: &str, dark: bool) -> u32 {
+    let h = nome.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    (if dark { [0xF5B83D, 0x33C8F5, 0x3DDC97, 0xB68CFF, 0xFF8A70] } else { [0xC97C14, 0x2B6FD8, 0x208F5A, 0x7653D6, 0xC8553D] })[(h % 5) as usize]
+}
+
+/// L'iniziale sulla tessera di un'app installata senza icona (le tessere si disegnano senza caratteri).
+fn iniziale(p: &mut Painter, ic: AppIcon, dark: bool, r: Rect) {
+    let AppIcon::Pkg(n) = ic else { return };
+    if crate::pacchetti::icona_di(n).is_some() {
+        return;
+    }
+    let t: String = crate::pacchetti::nome(n).chars().take(1).flat_map(char::to_uppercase).collect();
+    p.text_center(Rect::new(r.x, r.y - r.h / 40, r.w, r.h), r.h * 48 / 100, &t, rgb(if dark { 0x0A0D12 } else { 0xFFFFFF }), Weight::Bold);
+}
+
+/// Segno del sistema d'origine, in basso a destra sulla tessera: un bollo di carta col simbolo.
+/// Disegni nostri, non i marchi: pinguino, finestra, robot, tasto comando.
+fn origine(p: &mut Painter, n: i32, o: haiku_pkg::Origin) {
+    use haiku_pkg::Origin::*;
+    if o == Haiku || n < 20 {
+        return;
+    }
+    let k = (n * 44 / 100).max(12);
+    let r = Rect::new(n - k, n - k, k, k);
+    p.shadow(r.inset(k / 12), k / 2, (n / 40).max(1), n / 80, rgba(0, 70));
+    circ(p, r, 50, 50, 48, rgb(0xFFFFFF));
+    match o {
+        Linux => {
+            let nero = rgb(0x20242B);
+            shape(p, r, &[Seg::M(50.0, 14.0), Seg::C(66.0, 14.0, 68.0, 28.0, 68.0, 40.0), Seg::C(70.0, 52.0, 78.0, 60.0, 74.0, 76.0), Seg::L(26.0, 76.0), Seg::C(22.0, 60.0, 30.0, 52.0, 32.0, 40.0), Seg::C(32.0, 28.0, 34.0, 14.0, 50.0, 14.0), Seg::Z], nero);
+            shape(p, r, &[Seg::M(50.0, 42.0), Seg::C(62.0, 44.0, 66.0, 58.0, 62.0, 74.0), Seg::L(38.0, 74.0), Seg::C(34.0, 58.0, 38.0, 44.0, 50.0, 42.0), Seg::Z], rgb(0xFFFFFF));
+            circ(p, r, 44, 29, 4, rgb(0xFFFFFF));
+            circ(p, r, 56, 29, 4, rgb(0xFFFFFF));
+            let giallo = rgb(0xF2A31B);
+            shape(p, r, &[Seg::M(41.0, 36.0), Seg::L(59.0, 36.0), Seg::L(50.0, 45.0), Seg::Z], giallo);
+            rr(p, r, 25, 72, 21, 10, 5, giallo);
+            rr(p, r, 54, 72, 21, 10, 5, giallo);
+        }
+        Windows => {
+            for (x, y) in [(25, 25), (52, 25), (25, 52), (52, 52)] {
+                rr(p, r, x, y, 23, 23, 2, rgb(0x1F6FD0));
+            }
+        }
+        Android => {
+            let v = rgb(0x2E9E5B);
+            shape(p, r, &[Seg::M(20.0, 66.0), Seg::C(20.0, 26.0, 80.0, 26.0, 80.0, 66.0), Seg::Z], v);
+            ln(p, r, 32, 24, 39, 38, 5, v);
+            ln(p, r, 68, 24, 61, 38, 5, v);
+            circ(p, r, 38, 53, 4, rgb(0xFFFFFF));
+            circ(p, r, 62, 53, 4, rgb(0xFFFFFF));
+        }
+        _ => {
+            let c = rgb(0x4A5262);
+            let q = |v: i32| v * r.w / 100;
+            for (x, y) in [(33, 33), (67, 33), (33, 67), (67, 67)] {
+                p.stroke(Rect::new(r.x + q(x - 10), r.y + q(y - 10), q(20), q(20)), q(10), q(7).max(1), c);
+            }
+            for (a, b, d, e) in [(43, 28, 43, 72), (57, 28, 57, 72), (28, 43, 72, 43), (28, 57, 72, 57)] {
+                ln(p, r, a, b, d, e, 7, c);
+            }
+        }
+    }
 }
 
 /// Tessera tonda nel riquadro quadrato `r`, pixel per pixel.
 pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
     let d = p.dev(r);
     p.image(icons.tonda(ic, d.w), r, r.w / 2);
+    iniziale(p, ic, icons.dark, r);
 }
 
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
@@ -423,6 +501,28 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Pacco => {
+                let r = plate(&mut p, n, SABBIA);
+                rr(&mut p, r, 20, 36, 60, 44, 5, white);
+                rr(&mut p, r, 16, 26, 68, 16, 4, white);
+                ln(&mut p, r, 18, 43, 82, 43, 2, rgba(SABBIA, 170));
+                rr(&mut p, r, 44, 26, 12, 24, 2, rgb(SABBIA));
+            }
+            AppIcon::Pkg(k) => {
+                match crate::pacchetti::icona_di(k) {
+                    // L'icona del pacchetto prende la forma delle altre tessere.
+                    Some(b) => {
+                        let m = n * 8 / 100;
+                        let r = Rect::new(m, m, n - 2 * m, n - 2 * m);
+                        p.shadow(r, r.w * 26 / 100, (n / 28).max(1), n / 56, rgba(0, 55));
+                        p.image(&b, r, r.w * 26 / 100);
+                    }
+                    None => {
+                        plate(&mut p, n, pigmento(crate::pacchetti::nome(k), dark));
+                    }
+                }
+                origine(&mut p, n, crate::pacchetti::origine(k));
             }
             AppIcon::Contacts => {
                 let r = plate(&mut p, n, LAGO);

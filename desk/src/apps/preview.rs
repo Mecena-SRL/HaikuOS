@@ -5,7 +5,7 @@
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind};
 use crate::geom::*;
-use crate::icons::{draw_app, draw_sym, Sym};
+use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
@@ -175,7 +175,7 @@ impl App for Preview {
             }
             _ => {
                 let k = 128.min(main.h / 2);
-                draw_app(p, cx.icons, file_icon(&n.kind, &n.name), Rect::new(main.cx() - k / 2, main.cy() - k, k, k));
+                draw_app(p, cx.icons, self.file.map_or(AppIcon::Doc, |f| icona_di(cx.fs, f)), Rect::new(main.cx() - k / 2, main.cy() - k, k, k));
                 p.text_center(Rect::new(main.x, main.cy() + 10, main.w, th.fs + 8), th.fs_title, &n.name, th.text, Weight::Bold);
                 let s = format!("{} — {}", n.type_name(), human_size(n.size));
                 p.text_center(Rect::new(main.x, main.cy() + 36, main.w, th.fs + 8), th.fs, &s, th.text2, Weight::Regular);

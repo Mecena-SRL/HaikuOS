@@ -66,6 +66,8 @@ pub enum AppKind {
     Setup,
     /// Proprietà di un file in una finestra a parte (`apps::proprieta`), fuori da `ALL_APPS`.
     Proprieta,
+    /// App installata (`pacchetti`), col suo numero: vale solo per questa accensione, non si salva.
+    Pkg(u8),
 }
 
 pub const ALL_APPS: [AppKind; 29] =
@@ -108,6 +110,8 @@ impl AppKind {
             AppKind::Installer => "Installa",
             AppKind::Setup => "Installa HaikuOS",
             AppKind::Proprieta => "Proprietà",
+            // Il nome lo dà il pacchetto: non si traduce.
+            AppKind::Pkg(n) => return crate::pacchetti::nome(n),
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -145,7 +149,8 @@ impl AppKind {
             AppKind::Notes => AppIcon::Notes,
             AppKind::Base => AppIcon::Base,
             AppKind::Officina => AppIcon::Officina,
-            AppKind::Installer => AppIcon::Archive,
+            AppKind::Installer => AppIcon::Pacco,
+            AppKind::Pkg(n) => AppIcon::Pkg(n),
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -187,6 +192,7 @@ impl AppKind {
             AppKind::Installer => "installa pacchetto hpk app programmi",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
+            AppKind::Pkg(_) => "",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
@@ -260,6 +266,12 @@ pub fn estensione(name: &str) -> String {
     name.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }
 
+/// Icona del file `f`: un'app installata ha la sua.
+pub fn icona_di(fs: &Fs, f: Id) -> AppIcon {
+    let n = fs.node(f);
+    crate::pacchetti::di(fs, f).map_or_else(|| file_icon(&n.kind, &n.name), AppIcon::Pkg)
+}
+
 pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
     match k {
         Kind::Folder => AppIcon::Folder,
@@ -273,7 +285,8 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Office(_) => match app_for_file(k, name) {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
-            AppKind::Installer | AppKind::Files => AppIcon::Archive,
+            AppKind::Installer => AppIcon::Pacco,
+            AppKind::Files => AppIcon::Archive,
             _ => AppIcon::Doc,
         },
         Kind::Rich(_) => AppIcon::Doc,

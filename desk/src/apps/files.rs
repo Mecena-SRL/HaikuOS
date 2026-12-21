@@ -640,7 +640,7 @@ impl Files {
             return;
         }
         if let Some(&id) = sel.first() {
-            if fs.exists(id) && fs.glyph(id).is_none() {
+            if fs.exists(id) && fs.bloccato(id).is_none() && crate::pacchetti::di(fs, id).is_none() {
                 let name = fs.node(id).name.clone();
                 let mut tf = TextField::new(&name);
                 // Cursore prima dell'estensione.
@@ -694,10 +694,7 @@ impl Files {
             return;
         }
         let sel = core::mem::take(&mut self.pane_mut().sel);
-        let moved: Vec<Id> = sel.into_iter().filter(|&id| {
-            cx.fs.trash_it(id);
-            cx.fs.node(id).parent == cx.fs.trash
-        }).collect();
+        let moved: Vec<Id> = sel.into_iter().filter(|&id| cx.fs.trash_it(id).map_err(|e| self.err = Some((e.into(), cx.now_ms))).is_ok()).collect();
         if !moved.is_empty() {
             let t = if moved.len() == 1 { format!("«{}» nel Cestino", cx.fs.label(moved[0])) } else { format!("{} elementi nel Cestino", moved.len()) };
             self.toast = Some((t, cx.now_ms));
@@ -722,7 +719,9 @@ impl Files {
                 (Op::Made(v.clone()), v)
             }
             Op::Made(v) => {
-                v.iter().for_each(|&i| fs.trash_it(i));
+                v.iter().for_each(|&i| {
+                    let _ = fs.trash_it(i);
+                });
                 (Op::Trash(v), Vec::new())
             }
             Op::Rename(v) => {
@@ -1369,7 +1368,7 @@ impl Files {
                 draw_sym(p, cx.icons, Sym::Music, r.inset(r.w * 35 / 100), rgba(0xFFFFFF, 220));
             }
             _ => {
-                draw_app(p, cx.icons, file_icon(&n.kind, &n.name), r);
+                draw_app(p, cx.icons, icona_di(cx.fs, id), r);
                 // Cartella di sistema: simbolo inciso sul davanti (più grande sulle icone piccole).
                 if let Some(g) = cx.fs.glyph(id).filter(|_| r.w >= 16) {
                     let k = if r.w < 32 { r.w / 2 } else { r.w * 7 / 20 };

@@ -12,9 +12,7 @@
 extern crate alloc;
 
 pub mod manifest;
-#[cfg(feature = "alloc")]
-pub mod install;
-pub use manifest::Manifest;
+pub use manifest::{Manifest, Origin};
 
 use ed25519_compact::{PublicKey, Signature};
 use sha2::{Digest, Sha256};

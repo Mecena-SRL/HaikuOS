@@ -154,7 +154,7 @@ impl App for Proprieta {
             let b = cx.thumbs.get(cx.fs, f, d.w, d.h).clone();
             p.image(&b, ir, 8);
         } else {
-            draw_app(p, cx.icons, file_icon(&n.kind, &n.name), ir);
+            draw_app(p, cx.icons, icona_di(cx.fs, f), ir);
         }
         let tx = ir.r() + 14;
         let nr = Rect::new(tx - 6, ir.y, r.r() - pad - tx + 6, th.fs_title + 14);
