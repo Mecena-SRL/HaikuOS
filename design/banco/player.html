@@ -54,10 +54,14 @@
   .tavolo .dietro i { display: block; height: 14px; margin: 12px 14px 0; border-radius: 3px; background: var(--carta-incavo); }
   .ante { position: absolute; overflow: hidden; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-foglio); color: var(--inchiostro); }
   .ante .testa { display: flex; align-items: center; height: 40px; padding: 0 14px 0 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
-  .ante .testa i { display: grid; place-items: center; width: 30px; height: 30px; margin-left: 15px; border-radius: 15px; }
+  /* × e Apri con al passo dei tre comandi del foglio: 20 punti, 25 tra i centri (Ivan: «allineali e avvicinali»). */
+  .ante .testa i { display: grid; place-items: center; width: 20px; height: 20px; margin-left: 5px; border-radius: 10px; }
   .ante .testa i svg { width: 16px; height: 16px; }
   .ante .testa b { margin-left: auto; font-weight: 600; }
   .ante .vid { border-radius: 0; }
+  /* Per un video la testa è un velo sfumato sopra l'immagine (Ivan 21/12/2026: «invece del pieno un gradiente»). */
+  .ante .testa.sopra { position: absolute; left: 0; right: 0; top: 0; height: 64px; align-items: flex-start; padding-top: 10px; background: linear-gradient(rgba(5, 8, 12, .62), transparent); color: #FFFFFF; }
+  .ante .testa.sopra b { line-height: 20px; }
   .ante.brano { color: #FFFFFF; background: #7A4A44; }
   .ante.brano::before { content: ''; position: absolute; inset: -40px; background: radial-gradient(50% 50% at 35% 35%, #FFB0A0, transparent), linear-gradient(135deg, #FF8C7A, #FFB36B); filter: blur(28px); }
   .ante.brano::after { content: ''; position: absolute; inset: 0; background: rgba(13, 27, 46, .35); }
@@ -134,9 +138,9 @@
     <div class="vera" style="--x:243;--y:135;--w:793;--h:560;--k:.55"><div><img src="vere/giorno/player_anteprima_video_2560x1600.png"></div></div>
     <p><b>Anteprima rapida</b> (Spazio in File) di un video: gira da solo senza tasti né tempo, sotto resta una fascia vuota; «Apri con Anteprima» in un rettangolo.</p>
     <div class="hk"><div class="tavolo" style="height:290px"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
-      <div class="ante" data-theme="sera" style="left:30px;top:16px;width:380px"><div class="testa"><span class="chiudi"></span><i data-s="apri-con"></i><b>Aurora boreale.mp4</b></div>
-        <div class="vid" style="height:214px"><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div></div></div>
-      <span class="nota">Un foglio come gli altri (Ivan): nella testa, a sinistra il cerchio corallo per chiudere e il segno <b>Apri con</b> (nuovo: un foglio con la freccia che esce; il cartellino dice «Apri con Musica»), a destra il nome del file come in ogni foglio. Il foglio di un video sta al buio, coi tasti sul velo. Suona subito; Spazio chiude e ferma.</span></div>
+      <div class="ante" data-theme="sera" style="left:30px;top:16px;width:380px">
+        <div class="vid" style="height:240px"><div class="testa sopra"><span class="chiudi"></span><i data-s="apri-con"></i><b>Aurora boreale.mp4</b></div><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div></div></div>
+      <span class="nota">Un foglio come gli altri (Ivan): a sinistra il cerchio corallo per chiudere e accanto, al passo dei tre comandi (25 punti tra i centri), il segno <b>Apri con</b> (nuovo: un riquadro con la freccia che esce; il cartellino dice «Apri con Musica»), a destra il nome del file come in ogni foglio. Il video riempie il foglio: la testa è un velo sfumato in alto, come quello dei tasti in fondo, e va e viene con loro; il cerchio corallo resta sempre. Suona subito; Spazio chiude e ferma.</span></div>
     <span class="ko">✗</span>
     <hr>
 
@@ -155,9 +159,9 @@
       <div class="vera" style="--x:285;--y:345;--w:360;--h:50;--k:1.2"><div><img src="vere/moviola/moviola_pro_montaggio_2560x1600.png"></div></div></div>
     <p><b>Moviola</b> (la vecchia scrivania creativa): in Semplice «0:00 / 0:36» e due segni sotto il visore; in Pro al buio, il tempo in cifre, cinque segni e I, O in tasti quadrati; la testina è una riga bianca.</p>
     <div class="hk"><div class="visore" data-theme="sera"><div class="img"></div>
-      <div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="precedente"></i><i data-s="passo-indietro"></i><i class="va" data-s="pausa"></i><i data-s="passo-avanti"></i><i data-s="successivo"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata-c"></i><i data-s="uscita-c"></i></span><span style="margin-left:6px">00:00:04:00</span></div>
+      <div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="precedente"></i><i data-s="passo-indietro"></i><i class="va" data-s="pausa"></i><i data-s="passo-avanti"></i><i data-s="successivo"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata"></i><i data-s="uscita"></i></span><span style="margin-left:6px">00:00:04:00</span></div>
       <div class="righello"><span class="tacche"></span><span class="scelto" style="left:46px;width:184px"></span><span class="testina" style="left:146px"></span></div></div>
-      <span class="nota">Uno strumento, non un player: la carta della sera a ogni ora e una riga sola da 32 sotto l'immagine, piatta e in ordine. A sinistra il tempo in ore:minuti:secondi:fotogrammi (cifre mono); al centro inizio, un fotogramma indietro, Riproduci, un fotogramma avanti, fine, segni uguali senza fondo, Riproduci di luce solo mentre va; a destra Entrata, Uscita e la durata scelta. Il passo uno è un fotogramma con la punta (le frecce ‹ › sono Indietro e Avanti dei fogli e qui ingannano); Entrata e Uscita sono segni, non lettere: qui la proposta C, le tre in fondo. Sotto, il righello: la parte scelta velata di luce, la testina di luce col pallino. J K L e I O da tastiera.</span></div>
+      <span class="nota">Uno strumento, non un player: la carta della sera a ogni ora e una riga sola da 32 sotto l'immagine, piatta e in ordine. A sinistra il tempo in ore:minuti:secondi:fotogrammi (cifre mono); al centro inizio, un fotogramma indietro, Riproduci, un fotogramma avanti, fine, segni uguali senza fondo, Riproduci di luce solo mentre va; a destra Entrata, Uscita e la durata scelta. Il passo uno è un fotogramma con la punta (le frecce ‹ › sono Indietro e Avanti dei fogli e qui ingannano); Entrata e Uscita sono la parentesi forata scelta da Ivan, in fondo alla tavola. Sotto, il righello: la parte scelta velata di luce, la testina di luce col pallino. J K L e I O da tastiera.</span></div>
     <span class="ko">✗</span>
   </div>
 
@@ -200,41 +204,33 @@
       <p class="regola" style="margin-top:12px">Come le Regolazioni oggi: tondi grigi accanto al tondo di luce. Più facili da colpire col dito, ma più pesanti nella barra.</p></figure>
   </div>
 
-  <h3 class="sez" style="margin-top:48px">Entrata e Uscita nel visore Pro: tre proposte</h3>
+  <h3 class="sez" style="margin-top:48px">Entrata e Uscita nel visore Pro: scelti da Ivan il 21/12/2026</h3>
   <div class="scelte">
-    <figure style="margin:0"><h4 class="sez">A · La pellicola che sfuma (idea di Ivan)</h4>
+    <figure style="margin:0;opacity:.45"><h4 class="sez">A · La pellicola che sfuma: scartato</h4>
       <div class="visore stretto" data-theme="sera"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata-a"></i><i data-s="uscita-a"></i></span></div>
         <div class="righello"><span class="tacche"></span><span class="scelto" style="left:40px;width:150px"></span><span class="testina" style="left:120px"></span></div></div>
       <div class="grandi"><i data-s="entrata-a"></i><i data-s="uscita-a"></i></div>
       <p class="regola" style="margin-top:12px">Il taglio a sinistra, un fotogramma, poi il fotogramma dopo che si perde; l'Uscita al contrario. La più cinematografica, ma a 16 punti la sfumatura si legge appena.</p></figure>
-    <figure style="margin:0"><h4 class="sez">B · Le parentesi dei montatori</h4>
+    <figure style="margin:0;opacity:.45"><h4 class="sez">B · Le parentesi dei montatori: scartato</h4>
       <div class="visore stretto" data-theme="sera"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata-b"></i><i data-s="uscita-b"></i></span></div>
         <div class="righello"><span class="tacche"></span><span class="scelto" style="left:40px;width:150px"></span><span class="testina" style="left:120px"></span></div></div>
       <div class="grandi"><i data-s="entrata-b"></i><i data-s="uscita-b"></i></div>
       <p class="regola" style="margin-top:12px">[ e ], come le parentesi di Premiere e DaVinci: chi monta le riconosce subito. Da sole però sembrano due caratteri del testo.</p></figure>
-    <figure style="margin:0"><h4 class="sez">C · La parentesi forata (consigliata)</h4>
-      <div class="visore stretto" data-theme="sera"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata-c"></i><i data-s="uscita-c"></i></span></div>
+    <figure style="margin:0"><h4 class="sez">C · La parentesi forata: scelto, rifatto da Ivan</h4>
+      <div class="visore stretto" data-theme="sera" style="box-shadow:0 0 0 2px var(--carta),0 0 0 4px var(--accento)"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata"></i><i data-s="uscita"></i></span></div>
         <div class="righello"><span class="tacche"></span><span class="scelto" style="left:40px;width:150px"></span><span class="testina" style="left:120px"></span></div></div>
-      <div class="grandi"><i data-s="entrata-c"></i><i data-s="uscita-c"></i></div>
-      <p class="regola" style="margin-top:12px">La parentesi dei montatori diventa il bordo tagliato della pellicola, con tre perforazioni dentro: si riconosce come B, resta nostra e tiene anche a 16 punti.</p></figure>
+      <div class="grandi"><i data-s="entrata"></i><i data-s="uscita"></i></div>
+      <p class="regola" style="margin-top:12px">«[:::» (Ivan): la parentesi dei montatori con tre perforazioni in fila su ogni stanghetta. Insieme, Entrata e Uscita incorniciano la parte scelta come i bordi della pellicola; si riconoscono come B e restano nostre.</p></figure>
   </div>
 </section>
 <script src="../manuale/icone.js"></script>
 <script>
-// Segni nuovi proposti (Ivan 21/12/2026); a scelta fatta passano in design/manuale/icone.js.
+// Le due proposte scartate per Entrata e Uscita (Ivan 21/12/2026); i segni scelti stanno in icone.js.
 const NUOVI = {
-  'apri-con': '<path d="M7 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9"/><path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/>',
-  'passo-indietro': '<path class="pf" d="M6 5.2v5.6a.4.4 0 0 1-.65.3L1.9 8.3a.4.4 0 0 1 0-.6l3.45-2.8a.4.4 0 0 1 .65.3z"/><rect x="8" y="3" width="5.5" height="10" rx="1"/>',
-  'passo-avanti': '<path class="pf" d="M10 5.2v5.6a.4.4 0 0 0 .65.3l3.45-2.8a.4.4 0 0 0 0-.6L10.65 4.9a.4.4 0 0 0-.65.3z"/><rect x="2.5" y="3" width="5.5" height="10" rx="1"/>',
-  // A · la pellicola che sfuma (idea di Ivan): il taglio, un fotogramma, poi il fotogramma dopo che si perde.
   'entrata-a': '<path d="M3.5 2.5v11"/><rect x="5.5" y="4.5" width="3.5" height="7" rx=".5"/><path d="M11 4.5h1.5M11 11.5h1.5"/><circle class="p" cx="14.3" cy="4.5" r=".55"/><circle class="p" cx="14.3" cy="11.5" r=".55"/>',
   'uscita-a': '<path d="M12.5 2.5v11"/><rect x="7" y="4.5" width="3.5" height="7" rx=".5"/><path d="M5 4.5H3.5M5 11.5H3.5"/><circle class="p" cx="1.7" cy="4.5" r=".55"/><circle class="p" cx="1.7" cy="11.5" r=".55"/>',
-  // B · le parentesi dei montatori.
   'entrata-b': '<path d="M8 2.5H5.5v11H8"/>',
   'uscita-b': '<path d="M8 2.5h2.5v11H8"/>',
-  // C · la parentesi forata: il bordo tagliato della pellicola con le sue perforazioni.
-  'entrata-c': '<path d="M7 2.5H4.5v11H7"/><rect class="p" x="8.5" y="3.9" width="1.7" height="1.7" rx=".4"/><rect class="p" x="8.5" y="7.15" width="1.7" height="1.7" rx=".4"/><rect class="p" x="8.5" y="10.4" width="1.7" height="1.7" rx=".4"/>',
-  'uscita-c': '<path d="M9 2.5h2.5v11H9"/><rect class="p" x="5.8" y="3.9" width="1.7" height="1.7" rx=".4"/><rect class="p" x="5.8" y="7.15" width="1.7" height="1.7" rx=".4"/><rect class="p" x="5.8" y="10.4" width="1.7" height="1.7" rx=".4"/>',
 };
 document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(NUOVI[i.dataset.s] || segno(i.dataset.s), ' class="s"'));
 Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
