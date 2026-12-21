@@ -226,3 +226,10 @@ Solo due azioni, mai codice. Nella Chat d'esempio l'avviso è `Messaggi.new and 
 **Righe nella scheda e numerazione per anno**: la scheda di una riga mostra in cima le righe figlie di ogni tabella
 collegata (le Righe di una fattura, con l'importo) e «+ Nuova riga», che la crea già collegata e la apre da scrivere.
 `Base::add_row_oggi`: se la tabella ha un progressivo e una data, la data è oggi e il numero riparte ogni anno.
+
+**Fattura elettronica** (`archivio::sdi::fattura`): dalla fattura scelta, Esporta › «La fattura per lo SDI (XML)»
+scrive nei Documenti il file FatturaPA 1.2 (`FPR12`, nome `IT<partita IVA>_<numero>.xml`), validato con lo schema
+ufficiale v1.2.2. Legge i campi per nome: tabella **Azienda** (i tuoi dati, nuova nel programma Fatture), Clienti
+(ora con CAP, Comune, Provincia), Fatture e le righe collegate; IBAN → pagamento con bonifico. Un'aliquota sola per
+fattura (dall'IVA). L'avviso dice cosa manca. Niente firma né invio: il file si carica su «Fatture e Corrispettivi»
+o si dà all'intermediario. Prossimi: più aliquote e Natura (forfettari), note di credito (TD04), invio vero.

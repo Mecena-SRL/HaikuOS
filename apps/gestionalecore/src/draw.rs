@@ -566,6 +566,9 @@ impl Gestionale {
         menu(o, "Esporta");
         item(o, 15, 0, "", "La vista in PDF");
         item(o, 16, 0, "", "La vista in CSV");
+        if self.base.tables[self.t].name == "Fatture" {
+            item(o, 18, self.sel.is_none() as u8, "", "La fattura per lo SDI (XML)");
+        }
         verb(o, 1, 0, 3, "Ctrl N", "Nuova riga");
         verb(o, 12, 0, 2, "Ctrl F", "Cerca");
         verb(o, 10, !self.can_undo() as u8, 0, "Ctrl Z", "Annulla");

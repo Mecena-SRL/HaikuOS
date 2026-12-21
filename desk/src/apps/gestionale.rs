@@ -74,6 +74,20 @@ impl Gestionale {
             let body = if k == 0 { String::from("Niente da importare in Scaricati (.csv o .xlsx).") } else { alloc::format!("Importate {k} tabelle da Scaricati.") };
             super::office_files::notify(cx, AppKind::Base, &body);
         }
+        if let (Some(2), Some(r)) = (self.c.export, self.c.sel) {
+            // Fattura elettronica (FatturaPA) nei Documenti, col nome che vuole lo SDI; l'avviso dice cosa manca.
+            self.c.export = None;
+            let (name, xml, mancano) = haiku_archivio::sdi::fattura(&self.c.base, self.c.t, r);
+            let name = cx.fs.free_name(cx.fs.docs, &name);
+            if cx.office_store.is_some_and(|w| !w(&name, xml.as_bytes(), false)) {
+                super::office_files::notify(cx, AppKind::Base, "Fattura non salvata: il disco non risponde.");
+            } else {
+                let size = xml.len() as u64;
+                cx.fs.add(cx.fs.docs, &name, Kind::Text(xml), size, cx.now_min);
+                let body = if mancano.is_empty() { alloc::format!("Pronta nei Documenti: {name}") } else { alloc::format!("{name} nei Documenti, ma mancano: {}", mancano.join(", ")) };
+                super::office_files::notify(cx, AppKind::Base, &body);
+            }
+        }
         if let Some(k) = self.c.export.take() {
             let sheet = self.c.sheet();
             let data = if k == 0 { pdf(&self.c.base.tables[self.c.t].name, &sheet) } else { Some(csv(&sheet).into_bytes()) };

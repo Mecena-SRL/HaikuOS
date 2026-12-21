@@ -117,7 +117,7 @@ pub struct Gestionale {
     pub page: bool,
     /// Ultimo avviso (numero sbagliato…).
     pub msg: String,
-    /// Per la scrivania: importa da Scaricati; esporta la vista (0 PDF, 1 CSV).
+    /// Per la scrivania: importa da Scaricati; esporta la vista (0 PDF, 1 CSV) o la fattura scelta (2 XML SDI).
     pub want_import: bool,
     pub export: Option<u8>,
     undo: Vec<Base>,
@@ -600,6 +600,7 @@ impl Gestionale {
             33 => self.ask = Some((Ask::Note, String::new())),
             40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
+            18 if self.sel.is_some() => self.export = Some(2),
             100..=199 => self.open_table(id as usize - 100),
             200 => self.view = None,
             201..=299 if (id as usize - 201) < self.base.tables[t].views.len() => self.view = Some(id as usize - 201),
