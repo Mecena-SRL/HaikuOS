@@ -607,6 +607,11 @@ pub trait App {
     fn typing(&self) -> bool {
         false
     }
+    /// I file che l'app sta trascinando (File): portati fuori dal foglio li prende il sistema, che li
+    /// apre con l'app su cui cadono o li butta nel Cestino (docs/analisi-ui-ux.md F11).
+    fn carried(&self) -> Vec<Id> {
+        Vec::new()
+    }
     /// Un file da aprire nella finestra già aperta (app a finestra unica). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
         false

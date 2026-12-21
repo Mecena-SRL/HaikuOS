@@ -2977,6 +2977,40 @@ fn frecce_ovunque() {
 }
 
 #[test]
+fn file_portato_fuori_da_file_si_apre_con_l_app() {
+    let mut d = desk(1280, 800);
+    let pics = d.fs.pictures;
+    let a = d.open(AppKind::Preview, None);
+    let id = d.open(AppKind::Files, Some(pics));
+    d.settle();
+    render(&mut d);
+    let sel = (0..30)
+        .find_map(|_| {
+            d.key(Key::Right, Mods::NONE);
+            d.app_of(id).unwrap().selected().filter(|&s| !d.fs.node(s).is_dir())
+        })
+        .expect("un file");
+    let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+    let drag = |d: &mut Desk, tx: i32, ty: i32| {
+        d.pointer(x, y);
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.pointer(x + 12, y + 4);
+        d.pointer(tx, ty);
+        render(d);
+        d.event(Event::Button { left: false, right: false, middle: false });
+        d.settle();
+    };
+    // Lasciato dentro File non si apre niente (lì un file si sposta).
+    let n = d.window_ids().len();
+    drag(&mut d, x + 30, y + 10);
+    assert_eq!(d.window_ids().len(), n);
+    // Sulla linguetta di Anteprima: Anteprima lo apre.
+    let t = d.horizon_tab(a).expect("linguetta di Anteprima");
+    drag(&mut d, t.cx(), t.cy());
+    assert_eq!(d.focus_text(), format!("{}, Anteprima", d.fs.display_name(sel)));
+}
+
+#[test]
 fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Documents, None);
