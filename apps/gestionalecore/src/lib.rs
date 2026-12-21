@@ -75,6 +75,8 @@ pub(crate) enum Hit {
     Answer(usize),
     /// Officina: un elemento posato sulla schermata (si sceglie, si trascina).
     Piece(usize),
+    /// Officina: apre o chiude la mappa del programma.
+    Map,
 }
 
 pub struct Gestionale {
@@ -99,6 +101,8 @@ pub struct Gestionale {
     pub domande: Vec<haiku_archivio::deduci::Domanda>,
     /// Officina: elemento scelto sulla schermata (frecce lo spostano, Canc lo toglie).
     pub piece: Option<usize>,
+    /// Officina: la mappa di tutto il programma al posto della schermata.
+    pub map: bool,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -160,7 +164,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -571,6 +575,7 @@ impl Gestionale {
             17 => self.ask = Some((Ask::Build, String::new())),
             30 => self.ask = Some((Ask::NewScreen, String::new())),
             31 | 32 => self.answer_q(0, (id == 31) as usize),
+            34 => self.map = !self.map,
             33 => self.ask = Some((Ask::Note, String::new())),
             40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
@@ -595,13 +600,14 @@ impl Gestionale {
         }
         match h {
             Hit::Table(t) => self.open_table(t),
-            Hit::Screen(k) => (self.screen, self.sel, self.piece) = (Some(k), None, None),
+            Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map) = (Some(k), None, None, false),
             Hit::Rule(k) => self.msg = self.rule_test(k),
             Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),
             Hit::Element(_) => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Answer(c) => self.answer_q(0, c),
             Hit::Piece(i) => self.piece = Some(i),
+            Hit::Map => self.map = !self.map,
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),
