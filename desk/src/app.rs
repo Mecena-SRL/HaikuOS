@@ -60,6 +60,8 @@ pub enum AppKind {
     Base,
     /// Officina: si disegna il programma, il dietro si deduce (docs/costruttore.md §15).
     Officina,
+    /// Installa: wizard dei pacchetti `.hpk` (docs/package-format.md). Si apre da un file, fuori da `ALL_APPS`.
+    Installer,
 }
 
 pub const ALL_APPS: [AppKind; 29] =
@@ -99,6 +101,7 @@ impl AppKind {
             AppKind::Notes => "Appunti",
             AppKind::Base => "Gestionale",
             AppKind::Officina => "Officina",
+            AppKind::Installer => "Installa",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -134,6 +137,7 @@ impl AppKind {
             AppKind::Notes => AppIcon::Notes,
             AppKind::Base => AppIcon::Base,
             AppKind::Officina => AppIcon::Officina,
+            AppKind::Installer => AppIcon::Archive,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -172,6 +176,7 @@ impl AppKind {
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
+            AppKind::Installer => "installa pacchetto hpk app programmi",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
@@ -199,6 +204,8 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
+    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("hpk") {
+        AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
     } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
@@ -227,6 +234,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Office(_) => match app_for_file(k, name) {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
+            AppKind::Installer => AppIcon::Archive,
             _ => AppIcon::Doc,
         },
         Kind::Rich(_) => AppIcon::Doc,

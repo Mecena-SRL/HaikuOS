@@ -944,6 +944,36 @@ fn main() {
         c.c.key(13);
         shot(&mut d, &dir, "password_conferma");
     }
+    if want("installa") {
+        use haiku_desk::apps::installer::{set_test_root, Installer, Step};
+        use haiku_desk::app::App;
+        set_test_root(haiku_pkg::public_key(&[1; 32]));
+        let m = "id = \"org.esempio.note\"\nname = \"Note\"\nversion = \"1.2.0\"\narch = \"any\"\nentry = \"bin/note\"\ncaps = [\"input\", \"net\", \"fs-write\"]\n";
+        let chain = haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]));
+        let b = haiku_pkg::pack(m, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
+        let mut d = new(10);
+        let f = d.fs.add(d.fs.downloads, "note.hpk", haiku_desk::fs::Kind::Office(b.clone()), b.len() as u64, 0);
+        let id = d.open(AppKind::Installer, Some(f));
+        d.settle();
+        shot(&mut d, &dir, "installa");
+        let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Installer) };
+        for (st, n) in [(Step::Perms, "installa_permessi"), (Step::Where, "installa_dove")] {
+            w.step = st;
+            w.allow = 0x20;
+            d.settle();
+            shot(&mut d, &dir, n);
+        }
+        w.step = Step::Done;
+        d.settle();
+        shot(&mut d, &dir, "installa_fatto");
+        let mut bad = b;
+        let n = bad.len();
+        bad[n - 200] ^= 1;
+        let f2 = d.fs.add(d.fs.downloads, "rotto.hpk", haiku_desk::fs::Kind::Office(bad), 0, 0);
+        d.open(AppKind::Installer, Some(f2));
+        d.settle();
+        shot(&mut d, &dir, "installa_rotto");
+    }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
         use haiku_desk::apps::camera::{set_sorgente, Fotogramma, Sorgente};
