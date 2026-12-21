@@ -803,6 +803,18 @@ fn main() {
             }
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
             if k == 0 {
+                c.c.filtro = Some((c.c.base.table("Fatture").unwrap(), "Cliente".into(), "Rossi Srl".into()));
+                shot(&mut d, &dir, "costruttore_0_filtro");
+                c.c.filtro = None;
+            }
+            if k == 7 {
+                c.c.drag = Some((0, 4));
+                shot(&mut d, &dir, "costruttore_7_trascina");
+                c.c.drag = None;
+                c.c.screen = Some(1);
+                shot(&mut d, &dir, "costruttore_7_budget");
+            }
+            if k == 0 {
                 // La regola scatta: «Pagata» spuntata, lo Stato diventa Pagata da sé.
                 c.c.screen = None;
                 c.c.open_table(c.c.base.table("Fatture").unwrap());
@@ -852,6 +864,14 @@ fn main() {
         shot(&mut d, &dir, "officina_mappa");
         c.c.base = haiku_archivio::Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
         shot(&mut d, &dir, "officina_mappa_fatture");
+        // Un cruscotto a parole: ogni pezzo è una frase, il resto si deduce.
+        c.c.map = false;
+        typed(c, Some(30), "Cruscotto vendite");
+        for (k, frase) in [(0, "Da incassare: Totale dove Pagata = false"), (0, "Fatture"), (4, "Obiettivo: Totale 5000"), (2, "Totale per mese"), (3, "Per stato: Totale per Stato"), (1, "Per cliente: Totale per Cliente"), (6, "Migliori clienti: Clienti per Fatturato")] {
+            typed(c, Some(40 + k), frase);
+        }
+        c.c.piece = Some(2);
+        shot(&mut d, &dir, "officina_cruscotto");
     }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)

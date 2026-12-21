@@ -232,7 +232,7 @@ fn produzione_e_pagina() {
     let mut o = Vec::new();
     g.paint(&mut o);
     let s = g.base.table("Scene").unwrap();
-    assert_eq!(g.hits.iter().filter(|h| matches!(h.1, Hit::Go(t, _) if t == s)).count(), 5);
+    assert_eq!(g.hits.iter().filter(|h| matches!(h.1, Hit::Strip(t, _) if t == s)).count(), 5);
     assert_eq!(g.base.tables[g.base.table("Giorni").unwrap()].rows.len(), 2);
     // Copione: si scrive in fondo all'ultima scena; un Annulla toglie tutta la frase.
     g.screen = Some(2);
@@ -250,4 +250,77 @@ fn produzione_e_pagina() {
     }
     assert!(g.base.tables[0].rows[0].cells[5].ends_with("gennaio. Cordiali saluti"));
     g.paint(&mut o);
+}
+
+/// Cruscotti: pezzi affiancati, numeri, andamento, composizione, obiettivo; in Officina si fanno a parole.
+#[test]
+fn cruscotti() {
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
+    assert_eq!(g.calc("sum(Totale) where Pagata = false"), 2074.0);
+    assert_eq!(g.calc("count Fatture"), 2.0);
+    g.officina = true;
+    (g.m.w, g.m.h) = (1280, 2000);
+    g.new_screen("Cruscotto vendite");
+    assert!(g.dash());
+    for (k, f) in [(0, "Da incassare: Totale dove Pagata = false"), (4, "Obiettivo: Totale 5000"), (2, "Totale per mese"), (1, "Per cliente: Totale per Cliente"), (3, "Per stato: Totale per Stato"), (6, "Migliori: Clienti per Fatturato"), (5, "Fatture"), (7, "Come va")] {
+        g.add_element(k, f);
+    }
+    let src = g.base.screens.last().unwrap().1.clone();
+    assert_eq!(src.split('\t').count(), 8, "{src}");
+    assert!(src.contains("tile Da incassare|sum(Totale) where Pagata = false") && src.contains("half gauge Obiettivo|sum(Totale) of 5000"));
+    assert!(src.contains("half trend Totale by Data") && src.contains("half chart Per cliente|Totale") && src.contains("table Fatture"));
+    let f = g.base.table("Fatture").unwrap();
+    assert!(g.base.tables[f].views.iter().any(|v| v.0 == "Per cliente" && v.1.starts_with("group: Cliente")));
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    assert_eq!(g.hits.iter().filter(|h| matches!(h.1, Hit::Piece(_))).count(), 8);
+    // Si spostano come gli elementi di una scheda.
+    g.piece = Some(7);
+    g.key(haiku_testo::K_UP);
+    assert!(g.base.screens.last().unwrap().1.split('\t').nth(6).unwrap().starts_with("text"));
+    g.add_element(0, "niente di niente");
+    assert!(g.base.filo.last().unwrap().1.starts_with("non trovo"));
+}
+
+/// Cruscotto vivo: un clic su un gruppo filtra tutti i pezzi; le strisce si trascinano da un giorno all'altro.
+#[test]
+fn filtri_e_strisce() {
+    use haiku_archivio::piano::PROGRAMMI;
+    let mut g = Gestionale::new(Base::parse(PROGRAMMI[0].2));
+    (g.m.w, g.m.h) = (1280, 2000);
+    g.screen = Some(0);
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    let f = g.base.table("Fatture").unwrap();
+    let hit = g.hits.iter().find(|h| h.1 == Hit::Filter(f, "Cliente".into(), "Rossi Srl".into())).cloned().unwrap();
+    g.click_hit(hit.1.clone());
+    assert_eq!(g.calc("sum(Totale)"), 1464.0);
+    g.paint(&mut o);
+    assert!(g.hits.iter().any(|h| h.1 == Hit::Unfilter));
+    g.click_hit(Hit::Unfilter);
+    assert_eq!(g.calc("sum(Totale)"), 2074.0);
+    // Striscia della scena 5 (da fissare) lasciata sul giorno 1; poi la 4 sulla striscia della 2 (giorno 2).
+    let mut g = Gestionale::new(Base::parse(PROGRAMMI[7].2));
+    (g.m.w, g.m.h) = (1280, 2000);
+    g.screen = Some(0);
+    g.paint(&mut o);
+    let at = |g: &Gestionale, h: Hit| g.hits.iter().find(|x| x.1 == h).map(|x| (x.0[0] + 4, x.0[1] + 4)).unwrap();
+    let s = g.base.table("Scene").unwrap();
+    let k = g.base.tables[s].field("Giorno di ripresa").unwrap();
+    g.click_hit(Hit::Strip(s, 4));
+    let (x, y) = at(&g, Hit::Day(1));
+    assert!(g.drop_at(x, y));
+    assert_eq!(g.base.tables[s].rows[4].cells[k], "1");
+    g.paint(&mut o);
+    g.click_hit(Hit::Strip(s, 3));
+    let (x, y) = at(&g, Hit::Strip(s, 1));
+    assert!(g.drop_at(x, y));
+    assert_eq!(g.base.tables[s].rows[3].cells[k], "2");
+    assert!(g.base.filo.last().unwrap().1.starts_with("spostata «INT. CUCINA - GIORNO» in Giorno 2"));
+    // Lasciata dov'era: si apre la scena.
+    g.paint(&mut o);
+    g.click_hit(Hit::Strip(s, 0));
+    let (x, y) = at(&g, Hit::Strip(s, 0));
+    g.drop_at(x, y);
+    assert_eq!((g.t, g.sel), (s, Some(0)));
 }

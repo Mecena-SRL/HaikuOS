@@ -51,7 +51,7 @@ module Documento numerato	Fatture.Numero per anno
 module IVA e ritenute	22%
 module Fattura elettronica	Fatture → XML SDI
 module Stampa	Fatture con Righe
-screen Cruscotto	tile Da incassare|sum(Totale) where Pagata = false\tchart Per cliente|Totale\tlist Da incassare
+screen Cruscotto	tile Da incassare|sum(Totale) where Pagata = false\ttile Incassato|sum(Totale) where Pagata = true\ttile Fatture|count Fatture\ttile Clienti|count Clienti\thalf trend Totale by Data\thalf stack Per stato|Totale\thalf chart Per cliente|Totale\thalf gauge Obiettivo dell'anno|sum(Totale) of 50000\ttable Da incassare
 screen Nuova fattura	form Fatture\tlist Righe of Fattura\tbutton Emetti|Stato = Emessa
 rule Avvisami	when Fatture.Scadenza within 7d and Pagata = false\tnotify me|Fattura {Numero} di {Cliente} scade il {Scadenza}
 rule Pagata	when Fatture.Pagata becomes true\tset Stato = Pagata

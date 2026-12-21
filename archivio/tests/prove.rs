@@ -237,3 +237,4 @@ fn come_movie_magic() {
     let g = b.table("Giorni").unwrap();
     assert_eq!(b.value(g, 0, 3), Some(haiku_md::Val::Num(2.25)));
 }
+
