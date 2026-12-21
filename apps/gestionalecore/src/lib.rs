@@ -39,6 +39,9 @@ pub enum Ask {
     Find,
     /// Modello pronto da aggiungere (`haiku_archivio::MODELLI`).
     Model,
+    /// Costruttore: la frase (docs/costruttore.md), poi la proposta da confermare.
+    Build,
+    Confirm,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +89,8 @@ pub struct Gestionale {
     pub want_import: bool,
     pub export: Option<u8>,
     undo: Vec<Base>,
+    /// Pezzi proposti dal Costruttore, in attesa del sì.
+    pub plan: Vec<haiku_archivio::piano::Pezzo>,
     pub(crate) scroll: i32,
     pub(crate) hits: Vec<([i32; 4], Hit)>,
 }
@@ -129,7 +134,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -297,7 +302,7 @@ impl Gestionale {
     /// Fine di una domanda: fa quel che chiedeva.
     fn answer(&mut self, a: Ask, s: String) {
         let s = String::from(s.trim());
-        if s.is_empty() && !matches!(a, Ask::Find | Ask::ViewRules(_)) {
+        if s.is_empty() && !matches!(a, Ask::Find | Ask::ViewRules(_) | Ask::Confirm) {
             return;
         }
         let t = self.t;
@@ -320,6 +325,20 @@ impl Gestionale {
             }
             Ask::FieldName => self.ask = Some((Ask::FieldKind(s), String::new())),
             Ask::FieldKind(_) | Ask::Model => {}
+            Ask::Build => {
+                self.plan = haiku_archivio::piano::proponi(&s, &self.base);
+                if self.plan.is_empty() {
+                    self.msg = "Non ho capito: prova «un registro clienti con fatture e scadenze».".into();
+                } else {
+                    self.ask = Some((Ask::Confirm, String::new()));
+                }
+            }
+            Ask::Confirm => {
+                self.snap();
+                let n = self.base.tables.len();
+                haiku_archivio::piano::applica(&mut self.base, &core::mem::take(&mut self.plan));
+                self.open_table(n.min(self.base.tables.len() - 1));
+            }
             Ask::LinkTable(n) => self.add_field(&n, Kind::Link(s)),
             Ask::Formula(n) => self.add_field(&n, Kind::Formula(s)),
             Ask::RenameField(f) => {
@@ -419,6 +438,7 @@ impl Gestionale {
                 Some('n') => self.new_row(),
                 Some('z') => return self.menu(10),
                 Some('f') => self.ask = Some((Ask::Find, self.find.clone())),
+                Some('b') => self.ask = Some((Ask::Build, String::new())),
                 _ => return false,
             }
             return true;
@@ -513,6 +533,7 @@ impl Gestionale {
             12 => self.ask = Some((Ask::Find, self.find.clone())),
             13 => self.ask = Some((Ask::Model, String::new())),
             14 => self.want_import = true,
+            17 => self.ask = Some((Ask::Build, String::new())),
             15 | 16 => self.export = Some(id as u8 - 15),
             100..=199 => self.open_table(id as usize - 100),
             200 => self.view = None,

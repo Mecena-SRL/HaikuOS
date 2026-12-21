@@ -92,3 +92,16 @@ fn modelli_grafico_ed_esporta() {
     g.menu(15);
     assert_eq!(g.export, Some(0));
 }
+
+#[test]
+fn costruisci() {
+    let mut g = Gestionale::new(Base::default());
+    g.menu(17);
+    for c in "registro clienti con fatture e scadenze".chars() {
+        g.key(c as u32);
+    }
+    g.key(13);
+    assert_eq!(g.ask.as_ref().map(|a| &a.0), Some(&Ask::Confirm));
+    g.key(13);
+    assert!(g.base.table("Fatture").is_some() && g.ask.is_none() && g.can_undo());
+}
