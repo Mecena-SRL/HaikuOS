@@ -24,14 +24,16 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn installa_su_disco_vuoto() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-    let files: [(&str, &[u8]); 5] = [
+    let files: [(&str, &[u8]); 7] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
         ("boot/kernel.bin", &big),
+        ("boot/kernel.bin.sig", b"firma"),
+        ("boot/kernel32.bin.sig", b"firma32"),
         ("boot/grub/grub.cfg", b"menuentry"),
         ("boot/grub/theme/bg.png", b"png"),
         ("boot/grub/theme/theme.txt", b""),
     ];
-    assert_eq!(install::untar(&tar(&files)).len(), 5);
+    assert_eq!(install::untar(&tar(&files)).len(), 7);
     let mut steps = Vec::new();
     install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
