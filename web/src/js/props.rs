@@ -40,6 +40,10 @@ pub fn virt(b: &Obj, key: &str) -> Option<Value> {
     match (&b.kind, key) {
         (Kind::Func(f, _), "name") => Some(Value::Str(f.name.as_str().into())),
         (Kind::Func(f, _), "length") => Some(Value::Num(f.params.iter().take_while(|p| p.1.is_none()).count() as f64)),
+        (Kind::Plain, "length") => match b.props.iter().find(|p| &*p.0 == "__prim") {
+            Some((_, Value::Str(s))) => Some(Value::Num(s.chars().count() as f64)),
+            _ => None,
+        },
         (Kind::Native(_), "name") => Some(Value::Str("".into())),
         (Kind::Native(_), "length") => Some(Value::Num(0.0)),
         (Kind::Bound(..), "length") => Some(Value::Num(0.0)),

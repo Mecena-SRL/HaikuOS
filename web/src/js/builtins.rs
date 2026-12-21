@@ -89,10 +89,21 @@ fn sin(x: f64) -> f64 {
 
 // ---- Object / Function ----
 fn object_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(match a(args, 0) {
-        v @ Value::Obj(_) => v,
-        _ => it.new_obj(),
-    })
+    let v = a(args, 0);
+    let proto = match &v {
+        Value::Obj(_) => return Ok(v),
+        Value::Str(_) => it.protos.string.clone(),
+        Value::Num(_) => it.protos.number.clone(),
+        Value::Bool(_) => it.protos.boolean.clone(),
+        _ => return Ok(it.new_obj()),
+    };
+    let o = it.new_obj();
+    if let Value::Obj(ob) = &o {
+        let mut b = ob.borrow_mut();
+        b.proto = Some(proto);
+        b.props.push(("__prim".into(), v));
+    }
+    Ok(o)
 }
 fn obj_keys(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let v = a(args, 0);
@@ -189,8 +200,65 @@ fn has_own(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
 fn obj_has_own(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     has_own(it, &a(args, 0), &args[args.len().min(1)..])
 }
-fn obj_to_string(_: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
-    Ok(Interp::str("[object Object]"))
+fn obj_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    let tag = match this {
+        Value::Undef => "Undefined".to_string(),
+        Value::Null => "Null".to_string(),
+        Value::Bool(_) => "Boolean".to_string(),
+        Value::Num(_) => "Number".to_string(),
+        Value::Str(_) => "String".to_string(),
+        Value::Obj(o) => {
+            let t = it.get(this, "@@toStringTag")?;
+            let ep = it.global.get("Error").and_then(|e| it.get(&e, "prototype").ok());
+            let is_err = match (&ep, &o.borrow().proto) {
+                (Some(Value::Obj(ep)), Some(p)) => {
+                    let mut c = Some(p.clone());
+                    let mut f = false;
+                    while let Some(x) = c {
+                        if Rc::ptr_eq(&x, ep) {
+                            f = true;
+                            break;
+                        }
+                        c = x.borrow().proto.clone();
+                    }
+                    f
+                }
+                _ => false,
+            };
+            if let Value::Str(s) = t {
+                s.to_string()
+            } else {
+                match &o.borrow().kind {
+                    Kind::Array(_) => "Array",
+                    Kind::Func(..) | Kind::Native(_) | Kind::Bound(..) => "Function",
+                    Kind::Regex(_) => "RegExp",
+                    _ if o.borrow().props.iter().any(|p| &*p.0 == "__t") => "Date",
+                    _ if is_err => "Error",
+                    _ => "Object",
+                }
+                .to_string()
+            }
+        }
+    };
+    Ok(Value::Str(format!("[object {tag}]").into()))
+}
+fn fn_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    if !Interp::is_callable(this) {
+        return Err(it.err("TypeError", "Function.prototype.toString requires that 'this' be a Function"));
+    }
+    let n = it.get(this, "name")?;
+    let n = if let Value::Str(s) = n { s.to_string() } else { String::new() };
+    Ok(Value::Str(format!("function {n}() {{ [native code] }}").into()))
+}
+fn error_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    if !matches!(this, Value::Obj(_)) {
+        return Err(it.err("TypeError", "Error.prototype.toString called on non-object"));
+    }
+    let n = it.get(this, "name")?;
+    let n = if matches!(n, Value::Undef) { "Error".to_string() } else { it.to_str(&n)? };
+    let m = it.get(this, "message")?;
+    let m = if matches!(m, Value::Undef) { String::new() } else { it.to_str(&m)? };
+    Ok(Value::Str(if n.is_empty() { m } else if m.is_empty() { n } else { format!("{n}: {m}") }.into()))
 }
 fn fn_call(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     it.call(this, a(args, 0), args.iter().skip(1).cloned().collect())
@@ -571,8 +639,45 @@ fn chars(s: &str) -> Vec<char> {
 fn sub(c: &[char], s: usize, e: usize) -> Value {
     Value::Str(c[s.min(c.len())..e.min(c.len()).max(s.min(c.len()))].iter().collect::<String>().into())
 }
-fn str_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Str(if args.is_empty() { String::new() } else { str_arg(it, args, 0)? }.into()))
+/// `this` è l'oggetto appena creato da `new` con quel prototipo? Allora diventa il wrapper di `prim`.
+fn wrap(it: &mut Interp, this: &Value, proto: &super::ObjRef, prim: Value) -> Res {
+    if let Value::Obj(o) = this {
+        let fresh = matches!(o.borrow().kind, Kind::Plain) && o.borrow().props.is_empty() && o.borrow().proto.as_ref().is_some_and(|p| Rc::ptr_eq(p, proto));
+        if fresh {
+            o.borrow_mut().props.push(("__prim".into(), prim));
+            return Ok(this.clone());
+        }
+    }
+    let _ = it;
+    Ok(prim)
+}
+/// Valore primitivo di `this` (primitivo o wrapper) del tipo voluto: 0 numero, 1 stringa, 2 booleano.
+fn this_prim(it: &mut Interp, this: &Value, ty: u8) -> Res {
+    let ok = |v: &Value| matches!((v, ty), (Value::Num(_), 0) | (Value::Str(_), 1) | (Value::Bool(_), 2));
+    if ok(this) {
+        return Ok(this.clone());
+    }
+    if let Value::Obj(o) = this {
+        let p = o.borrow().props.iter().find(|p| &*p.0 == "__prim").map(|p| p.1.clone());
+        if let Some(p) = p.filter(|p| ok(p)) {
+            return Ok(p);
+        }
+    }
+    Err(it.err("TypeError", "metodo chiamato su un oggetto del tipo sbagliato"))
+}
+fn str_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let s = Value::Str(if args.is_empty() { String::new() } else { str_arg(it, args, 0)? }.into());
+    let p = it.protos.string.clone();
+    wrap(it, this, &p, s)
+}
+fn str_value_of(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    this_prim(it, this, 1)
+}
+fn num_value_of(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    this_prim(it, this, 0)
+}
+fn bool_value_of(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    this_prim(it, this, 2)
 }
 fn str_char_at(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let c = chars(&ts(it, this)?);
@@ -754,16 +859,16 @@ fn str_locale_cmp(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
         core::cmp::Ordering::Greater => 1.0,
     }))
 }
-fn str_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Str(ts(it, this)?.into()))
-}
 
 // ---- Number / globali ----
-fn num_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Num(if args.is_empty() { 0.0 } else { num_arg(it, args, 0) }))
+fn num_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let n = if args.is_empty() { 0.0 } else { it.to_numeric(&args[0])? };
+    let p = it.protos.number.clone();
+    wrap(it, this, &p, Value::Num(n))
 }
-fn bool_ctor(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Bool(Interp::truthy(&a(args, 0))))
+fn bool_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let p = it.protos.boolean.clone();
+    wrap(it, this, &p, Value::Bool(Interp::truthy(&a(args, 0))))
 }
 fn parse_float(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let s = str_arg(it, args, 0)?;
@@ -827,7 +932,10 @@ fn num_is_nan(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(Value::Bool(matches!(a(args, 0), Value::Num(n) if n.is_nan())))
 }
 fn num_to_string(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
-    let n = it.to_num(this);
+    let n = match this_prim(it, this, 0)? {
+        Value::Num(n) => n,
+        _ => 0.0,
+    };
     let radix = if matches!(a(args, 0), Value::Undef) { 10 } else { num_arg(it, args, 0) as u32 };
     if radix == 10 || !(2..=36).contains(&radix) || !n.is_finite() || n != floor(n) {
         return Ok(Value::Str(num_str(n).into()));
@@ -854,7 +962,8 @@ fn num_to_fixed(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     Ok(Value::Str(format!("{n:.d$}").into()))
 }
 fn bool_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Str(it.to_str(this)?.into()))
+    let b = this_prim(it, this, 2)?;
+    Ok(Value::Str(it.to_str(&b)?.into()))
 }
 
 // ---- Math ----
@@ -934,11 +1043,23 @@ macro_rules! errctor {
     ($f:ident, $n:expr) => {
         fn $f(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
             let m = if matches!(a(args, 0), Value::Undef) { String::new() } else { str_arg(it, args, 0)? };
-            Ok(it.err($n, &m))
+            let e = it.err($n, &m);
+            if let Value::Obj(opts) = a(args, 1) {
+                if super::props::has_own_prop(&opts, "cause") {
+                    let c = it.get(&a(args, 1), "cause")?;
+                    if let Value::Obj(eo) = &e {
+                        eo.borrow_mut().props.push(("cause".into(), c));
+                        eo.borrow_mut().set_attr("cause", super::props::NE);
+                    }
+                }
+            }
+            Ok(e)
         }
     };
 }
 errctor!(error_ctor, "Error");
+errctor!(eval_error, "EvalError");
+errctor!(uri_error, "URIError");
 errctor!(type_error, "TypeError");
 errctor!(range_error, "RangeError");
 errctor!(reference_error, "ReferenceError");
@@ -1165,6 +1286,7 @@ pub fn install(it: &mut Interp) {
     def(it, &obj_p, "toString", obj_to_string);
 
     ctor(it, "Function", object_ctor, &fn_p);
+    def(it, &fn_p, "toString", fn_to_string);
     def(it, &fn_p, "call", fn_call);
     def(it, &fn_p, "apply", fn_apply);
     def(it, &fn_p, "bind", fn_bind);
@@ -1188,7 +1310,7 @@ pub fn install(it: &mut Interp) {
         ("charAt", str_char_at as Native), ("charCodeAt", str_char_code), ("codePointAt", str_char_code), ("indexOf", str_index_of), ("lastIndexOf", str_last_index_of), ("includes", str_includes),
         ("startsWith", str_starts), ("endsWith", str_ends), ("slice", str_slice), ("substring", str_substring), ("substr", str_substr), ("toUpperCase", str_upper), ("toLowerCase", str_lower),
         ("trim", str_trim), ("trimStart", str_trim_start), ("trimEnd", str_trim_end), ("repeat", str_repeat), ("padStart", str_pad_start), ("padEnd", str_pad_end), ("concat", str_concat),
-        ("split", str_split), ("replace", str_replace), ("replaceAll", str_replace_all), ("localeCompare", str_locale_cmp), ("toString", str_to_string), ("valueOf", str_to_string), ("at", str_char_at),
+        ("split", str_split), ("replace", str_replace), ("replaceAll", str_replace_all), ("localeCompare", str_locale_cmp), ("toString", str_value_of), ("valueOf", str_value_of), ("at", str_char_at),
     ] {
         def(it, &str_p, n, f);
     }
@@ -1205,9 +1327,11 @@ pub fn install(it: &mut Interp) {
     }
     def(it, &num_p, "toString", num_to_string);
     def(it, &num_p, "toFixed", num_to_fixed);
-    def(it, &num_p, "valueOf", num_to_string);
+    def(it, &num_p, "valueOf", num_value_of);
     ctor(it, "Boolean", bool_ctor, &bool_p);
     def(it, &bool_p, "toString", bool_to_string);
+    def(it, &bool_p, "valueOf", bool_value_of);
+    def(it, &str_p, "valueOf", str_value_of);
 
     let m = it.new_obj();
     for (k, f) in [("floor", m_floor as Native), ("ceil", m_ceil), ("round", m_round), ("trunc", m_trunc), ("abs", m_abs), ("sqrt", m_sqrt), ("sin", m_sin), ("cos", m_cos), ("sign", m_sign), ("min", m_min), ("max", m_max), ("pow", m_pow), ("random", m_random)] {
@@ -1241,7 +1365,7 @@ pub fn install(it: &mut Interp) {
     if let Value::Obj(e) = &ep {
         e.borrow_mut().proto = Some(it.protos.object.clone());
     }
-    for (name, f) in [("Error", error_ctor as Native), ("TypeError", type_error), ("RangeError", range_error), ("ReferenceError", reference_error), ("SyntaxError", syntax_error)] {
+    for (name, f) in [("Error", error_ctor as Native), ("TypeError", type_error), ("RangeError", range_error), ("ReferenceError", reference_error), ("SyntaxError", syntax_error), ("EvalError", eval_error), ("URIError", uri_error)] {
         let p = if name == "Error" {
             ep.clone()
         } else {
@@ -1253,6 +1377,9 @@ pub fn install(it: &mut Interp) {
         };
         let _ = it.put(&p, "name", Interp::str(name));
         let _ = it.put(&p, "message", Interp::str(""));
+        if name == "Error" {
+            def(it, &p, "toString", error_to_string);
+        }
         ctor(it, name, f, &p);
     }
     let _ = Rc::new(0);

@@ -423,8 +423,18 @@ impl Interp {
         if let (Value::Obj(o), Some(Value::Obj(p))) = (&e, proto) {
             o.borrow_mut().proto = Some(p);
         }
-        let _ = self.put(&e, "name", Interp::str(kind));
-        let _ = self.put(&e, "message", Interp::str(msg));
+        if !matches!(&e, Value::Obj(o) if o.borrow().proto.as_ref().is_some_and(|p| p.borrow().props.iter().any(|x| &*x.0 == "name"))) {
+            let _ = self.put(&e, "name", Interp::str(kind));
+        }
+        if let Value::Obj(o) = &e {
+            let mut b = o.borrow_mut();
+            if !msg.is_empty() {
+                b.props.push(("message".into(), Interp::str(msg)));
+                b.set_attr("message", props::NE);
+            }
+            b.props.push(("stack".into(), Interp::str(&format!("{kind}: {msg}\n    at <anonymous>"))));
+            b.set_attr("stack", props::NE);
+        }
         e
     }
 
@@ -674,11 +684,46 @@ impl Interp {
             Value::Bool(b) => *b as u8 as f64,
             Value::Num(n) => *n,
             Value::Str(s) => str_num(s),
-            Value::Obj(_) => match self.to_str(v) {
-                Ok(s) => str_num(&s),
-                Err(_) => f64::NAN,
-            },
+            Value::Obj(_) => self.to_numeric(v).unwrap_or(f64::NAN),
         }
+    }
+
+    /// `ToNumber` che propaga le eccezioni di `valueOf`/`toString`.
+    pub fn to_numeric(&mut self, v: &Value) -> Result<f64, Value> {
+        match v {
+            Value::Obj(_) => {
+                let p = self.to_primitive(v, "number")?;
+                Ok(self.to_num(&p))
+            }
+            _ => Ok(self.to_num(v)),
+        }
+    }
+
+    /// `ToPrimitive`: `[Symbol.toPrimitive]`, poi `valueOf`/`toString` nell'ordine dell'indizio.
+    pub fn to_primitive(&mut self, v: &Value, hint: &str) -> Res {
+        if !matches!(v, Value::Obj(_)) {
+            return Ok(v.clone());
+        }
+        let ex = self.get(v, "@@toPrimitive")?;
+        if !matches!(ex, Value::Undef | Value::Null) {
+            if !Interp::is_callable(&ex) {
+                return Err(self.err("TypeError", "@@toPrimitive non è una funzione"));
+            }
+            let r = self.call(&ex, v.clone(), alloc::vec![Interp::str(hint)])?;
+            return if matches!(r, Value::Obj(_)) { Err(self.err("TypeError", "Cannot convert object to primitive value")) } else { Ok(r) };
+        }
+        let hint = if hint == "default" && matches!(v, Value::Obj(o) if o.borrow().props.iter().any(|p| &*p.0 == "__t")) { "string" } else { hint };
+        let order = if hint == "string" { ["toString", "valueOf"] } else { ["valueOf", "toString"] };
+        for m in order {
+            let f = self.get(v, m)?;
+            if Interp::is_callable(&f) {
+                let r = self.call(&f, v.clone(), Vec::new())?;
+                if !matches!(r, Value::Obj(_)) {
+                    return Ok(r);
+                }
+            }
+        }
+        Err(self.err("TypeError", "Cannot convert object to primitive value"))
     }
 
     pub fn to_str(&mut self, v: &Value) -> Result<String, Value> {
@@ -702,24 +747,8 @@ impl Interp {
                     }
                     return Ok(out);
                 }
-                let f = self.get(v, "toString")?;
-                if let Value::Obj(fo) = &f {
-                    if matches!(fo.borrow().kind, Kind::Func(..) | Kind::Bound(..)) {
-                        let r = self.call(&f, v.clone(), Vec::new())?;
-                        if !matches!(r, Value::Obj(_)) {
-                            return self.to_str(&r);
-                        }
-                    }
-                }
-                if matches!(o.borrow().kind, Kind::Func(..) | Kind::Native(_) | Kind::Bound(..)) {
-                    return Ok("function () { [code] }".into());
-                }
-                let name = self.get(v, "name")?;
-                let msg = self.get(v, "message")?;
-                if let (Value::Str(n), Value::Str(m)) = (&name, &msg) {
-                    return Ok(format!("{n}: {m}"));
-                }
-                "[object Object]".into()
+                let p = self.to_primitive(v, "string")?;
+                self.to_str(&p)?
             }
         })
     }
@@ -752,8 +781,8 @@ impl Interp {
             (Value::Undef | Value::Null, Value::Undef | Value::Null) => true,
             (Value::Undef | Value::Null, _) | (_, Value::Undef | Value::Null) => false,
             (Value::Obj(_), Value::Obj(_)) => Interp::strict_eq(a, b),
-            (Value::Obj(_), _) => match self.to_str(a) {
-                Ok(s) => self.loose_eq(&Value::Str(s.into()), b),
+            (Value::Obj(_), _) => match self.to_primitive(a, "default") {
+                Ok(p) => self.loose_eq(&p, b),
                 Err(_) => false,
             },
             (_, Value::Obj(_)) => self.loose_eq(b, a),
@@ -780,7 +809,8 @@ impl Interp {
         }
         Ok(match op {
             "+" => {
-                if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) || matches!(a, Value::Obj(_)) || matches!(b, Value::Obj(_)) {
+                let (a, b) = (self.to_primitive(&a, "default")?, self.to_primitive(&b, "default")?);
+                if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) {
                     let mut s = self.to_str(&a)?;
                     s.push_str(&self.to_str(&b)?);
                     Value::Str(s.into())
@@ -789,7 +819,7 @@ impl Interp {
                 }
             }
             "-" | "*" | "/" | "%" | "**" => {
-                let (x, y) = (self.to_num(&a), self.to_num(&b));
+                let (x, y) = (self.to_numeric(&a)?, self.to_numeric(&b)?);
                 Value::Num(match op {
                     "-" => x - y,
                     "*" => x * y,
@@ -811,6 +841,15 @@ impl Interp {
                         _ => x >= y,
                     }));
                 }
+                let (a, b) = (self.to_primitive(&a, "number")?, self.to_primitive(&b, "number")?);
+                if let (Value::Str(x), Value::Str(y)) = (&a, &b) {
+                    return Ok(Value::Bool(match op {
+                        "<" => x < y,
+                        ">" => x > y,
+                        "<=" => x <= y,
+                        _ => x >= y,
+                    }));
+                }
                 let (x, y) = (self.to_num(&a), self.to_num(&b));
                 Value::Bool(match op {
                     "<" => x < y,
@@ -820,7 +859,7 @@ impl Interp {
                 })
             }
             "&" | "|" | "^" | "<<" | ">>" | ">>>" => {
-                let (x, y) = (to_i32(self.to_num(&a)), to_i32(self.to_num(&b)));
+                let (x, y) = (to_i32(self.to_numeric(&a)?), to_i32(self.to_numeric(&b)?));
                 Value::Num(match op {
                     "&" => (x & y) as f64,
                     "|" => (x | y) as f64,
@@ -831,6 +870,17 @@ impl Interp {
                 })
             }
             "instanceof" => {
+                if !matches!(b, Value::Obj(_)) {
+                    return Err(self.err("TypeError", "Right-hand side of 'instanceof' is not callable"));
+                }
+                let hi = self.get(&b, "@@hasInstance")?;
+                if Interp::is_callable(&hi) {
+                    let r = self.call(&hi, b.clone(), alloc::vec![a])?;
+                    return Ok(Value::Bool(Interp::truthy(&r)));
+                }
+                if !Interp::is_callable(&b) {
+                    return Err(self.err("TypeError", "Right-hand side of 'instanceof' is not callable"));
+                }
                 let proto = self.get(&b, "prototype")?;
                 let mut cur = match &a {
                     Value::Obj(o) => o.borrow().proto.clone(),
@@ -856,7 +906,7 @@ impl Interp {
                 };
                 let mut found = false;
                 while let Some(c) = cur {
-                    if self.own_keys(&c).iter().any(|k| *k == key) {
+                    if props::has_own_prop(&c, &key) {
                         found = true;
                         break;
                     }
@@ -1830,9 +1880,14 @@ impl Interp {
                 let r = self.call(&parent, this.clone(), a)?;
                 if let (Value::Obj(ro), Value::Obj(to)) = (&r, &this) {
                     if !Rc::ptr_eq(ro, to) {
-                        let src: Vec<(Rc<str>, Value)> = ro.borrow().props.clone();
-                        for (k, v) in src {
-                            to.borrow_mut().props.push((k, v));
+                        // l'oggetto del costruttore nativo (Error, Array, Map…) passa a `this`: proprietà, attributi e tipo
+                        let (src, at) = (ro.borrow().props.clone(), ro.borrow().attrs.clone());
+                        let kind = core::mem::replace(&mut ro.borrow_mut().kind, Kind::Plain);
+                        let mut tb = to.borrow_mut();
+                        tb.props.extend(src);
+                        tb.attrs.extend(at);
+                        if !matches!(kind, Kind::Plain) {
+                            tb.kind = kind;
                         }
                     }
                 }
