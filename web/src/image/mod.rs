@@ -4,10 +4,19 @@ pub mod gif;
 pub mod jpeg;
 pub mod png;
 pub mod svg;
-mod vp8tab;
 pub mod webp;
 
 use alloc::vec::Vec;
+
+/// Errori di decodifica comuni (WebP, VP8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageError {
+    Signature,
+    Truncated,
+    Corrupt,
+    Unsupported,
+    TooLarge,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
