@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, riga, verb, ACCENT, FIELD, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -49,6 +49,13 @@ fn switch(o: &mut Vec<u8>, x: i32, y: i32, on: bool) {
 impl Orologio {
     fn short(&self) -> bool {
         self.m.h < 320
+    }
+
+    /// Margine e altezza delle viste in alto; salite nell'intestazione, alte come i verbi accanto
+    /// (la riga resta alta uguale).
+    fn tab_hw(&self) -> (i32, i32) {
+        let (pad, bh) = if self.short() { (4, self.m.lh + 6) } else { (8, self.m.lh + 12) };
+        if self.su { (pad + (bh - self.m.lh - 4) / 2, self.m.lh + 4) } else { (pad, bh) }
     }
 
     fn small(&self) -> u8 {
@@ -128,7 +135,7 @@ impl Orologio {
 
     /// Le quattro viste in alto, come in GNOME Orologi: la scelta su fondo tenue.
     fn tabs(&mut self, o: &mut Vec<u8>) -> i32 {
-        let (pad, bh) = if self.short() { (4, self.m.lh + 6) } else { (8, self.m.lh + 12) };
+        let (pad, bh) = self.tab_hw();
         let vw = (self.m.fs * 7).min((self.m.w - 16) / 4);
         let x0 = (self.m.w - 4 * vw) / 2;
         for (v, l) in VIEWS.iter().enumerate() {
@@ -518,6 +525,11 @@ impl Orologio {
                     }
                 }
             }
+        }
+        if self.ring.is_none() {
+            // Le quattro viste (`tabs`): nell'intestazione se ci stanno, come in GNOME Orologi.
+            let ((pad, bh), w) = (self.tab_hw(), self.m.fs * 28);
+            riga(o, (self.m.w - w) / 2, pad, w, bh, 2 * pad + bh + 1);
         }
         o.push(4);
         put_str(o, &self.status());

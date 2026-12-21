@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use haiku_carta::{rich, slot_char, Carta, SLOTS};
 use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt};
 use haiku_office::zip;
-use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_WHEEL};
+use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_RIGA, SYS_WHEEL};
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
@@ -54,6 +54,8 @@ pub struct Documents {
     sent: (Rect, i32),
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
+    su: u32,
 }
 
 impl Documents {
@@ -63,7 +65,7 @@ impl Documents {
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
             _ => Carta::from_hdoc(""),
         };
-        let mut d = Documents { file, c, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut d = Documents { file, c, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
         d.sync();
         d
     }
@@ -180,6 +182,22 @@ impl App for Documents {
         p.restore(old);
         if fresh {
             self.sync();
+        }
+    }
+    fn riga(&self, _p: &mut Painter, _th: &crate::theme::Theme) -> Option<[i32; 5]> {
+        self.d.riga
+    }
+    fn draw_riga(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        if let Some(v) = self.d.riga {
+            self.c.paint(&mut self.buf);
+            iso::paint_riga(p, cx.th, r, self.sent.0, v, &self.buf);
+        }
+    }
+    fn riga_su(&mut self, su: bool, dx: i32) {
+        let k = (su as u32) << 12 | dx.clamp(0, 0xFFF) as u32;
+        if k != self.su {
+            self.su = k;
+            self.send(K_SYS | SYS_RIGA | k);
         }
     }
     fn status(&self) -> Option<&str> {

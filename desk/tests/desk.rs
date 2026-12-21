@@ -3190,3 +3190,65 @@ fn installa_haikuos_solo_dalla_chiavetta() {
     d.open(AppKind::Setup, None);
     assert_eq!(d.take_external(), Some(AppKind::Setup), "lo apre il kernel, non una finestra");
 }
+
+#[test]
+fn la_riga_degli_strumenti_sale_nel_titolo_se_ci_sta_intera() {
+    // Ivan 21/12/2026, barra unica: la riga di Carta sale nell'intestazione se ci sta intera col nome
+    // del documento, e i verbi vanno accanto ai cerchi; stretta resta sotto; sale in 200 ms.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Documents, None);
+    d.settle();
+    d.set_frame(id, Rect::new(60, 60, 1160, 560));
+    render(&mut d);
+    let r = d.riga_salita(id).expect("la riga sale");
+    let h = d.head_view(id);
+    let at = |h: &[(Rect, String)], s: &str| h.iter().find(|v| v.1 == s).unwrap().0;
+    let (glifo, cerca) = (at(&h, "glifo"), at(&h, "Cerca"));
+    assert!(r.y == 68 && r.h == 24 && r.r() < glifo.x && cerca.r() + 12 <= r.x, "{r:?} {h:?}");
+    assert!(cerca.x < 240, "i verbi accanto ai cerchi: {cerca:?}");
+    d.set_frame(id, Rect::new(60, 60, 640, 560));
+    render(&mut d);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.riga_salita(id), None);
+    assert!(at(&d.head_view(id), "Cerca").x > 330, "di nuovo al centro: {:?}", d.head_view(id));
+    d.set_frame(id, Rect::new(60, 60, 1160, 560));
+    render(&mut d);
+    let t = d.now;
+    d.tick(t + 100);
+    render(&mut d);
+    assert_eq!(d.riga_salita(id), None, "a metà strada");
+    d.tick(t + 250);
+    render(&mut d);
+    assert_eq!(d.riga_salita(id), Some(r));
+}
+
+#[test]
+fn le_viste_dell_orologio_salite_si_cliccano_nel_titolo() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Clock, None);
+    d.settle();
+    render(&mut d);
+    let r = d.riga_salita(id).expect("le viste salgono");
+    assert!(d.head_view(id).iter().any(|v| v.1 == "Aggiungi città"));
+    // Seconda vista su quattro: Sveglie, col suo verbo.
+    d.click(r.x + r.w * 3 / 8, r.cy());
+    render(&mut d);
+    assert!(d.head_view(id).iter().any(|v| v.1 == "Nuova"), "{:?}", d.head_view(id));
+}
+
+#[test]
+fn la_barra_di_file_sale_nel_titolo_e_scende_se_stretta() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    d.set_frame(id, Rect::new(60, 60, 1160, 600));
+    render(&mut d);
+    let z = d.zone_of(id).unwrap();
+    assert!(z.y > 60 && z.b() < 100 && z.w > 600 && d.riga_salita(id) == Some(z), "{z:?}");
+    d.set_frame(id, Rect::new(60, 60, 560, 600));
+    render(&mut d);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.zone_of(id), Some(Rect::default()));
+}

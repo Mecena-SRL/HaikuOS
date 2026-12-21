@@ -38,11 +38,15 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// Misure dalla scrivania (solo a chi le chiede, record 6 della dichiarazione):
 /// `K_SYS | w << 12 | h` area in punti; `K_SYS | SYS_FONT | adv64 << 12 | lh << 6 | fs` carattere
 /// a spaziatura fissa (`| SYS_CELLS` nel terminale: il cursore è una cella);
-/// `K_SYS | SYS_WHEEL | d` rotella (`d` con segno, 8 bit, su = positivo).
+/// `K_SYS | SYS_WHEEL | d` rotella (`d` con segno, 8 bit, su = positivo);
+/// `K_SYS | SYS_RIGA | su << 12 | dx` la riga degli strumenti (record 9) è salita nell'intestazione
+/// (`su` 1) o è al suo posto, con le voci `dx` punti più a destra: i menu che ne scendono le seguono,
+/// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale).
 pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
 pub const SYS_CELLS: u32 = 1 << 26;
+pub const SYS_RIGA: u32 = 1 << 27;
 
 /// Riga e colonna, in caratteri.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]

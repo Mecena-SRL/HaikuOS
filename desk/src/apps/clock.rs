@@ -11,7 +11,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_orologio::{days, Orologio, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_orologio::{days, Orologio, K_CLICK, K_MENU, K_SYS, SYS_RIGA, SYS_WHEEL};
 
 pub struct Clock {
     pub c: Orologio,
@@ -23,11 +23,13 @@ pub struct Clock {
     sent: (Rect, i32),
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
+    su: u32,
 }
 
 impl Clock {
     pub fn new() -> Clock {
-        Clock { c: Orologio::new(), loaded: false, told: None, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
+        Clock { c: Orologio::new(), loaded: false, told: None, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 }
     }
 
     fn sync(&mut self) {
@@ -69,6 +71,22 @@ impl App for Clock {
         self.c.paint(&mut self.buf);
         iso::paint_cmds(p, &th, r, &self.buf);
         self.sync();
+    }
+    fn riga(&self, _p: &mut Painter, _th: &crate::theme::Theme) -> Option<[i32; 5]> {
+        self.d.riga
+    }
+    fn draw_riga(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        if let Some(v) = self.d.riga {
+            self.c.paint(&mut self.buf);
+            iso::paint_riga(p, cx.th, r, self.sent.0, v, &self.buf);
+        }
+    }
+    fn riga_su(&mut self, su: bool, dx: i32) {
+        let k = (su as u32) << 12 | dx.clamp(0, 0xFFF) as u32;
+        if k != self.su {
+            self.su = k;
+            self.send(K_SYS | SYS_RIGA | k);
+        }
     }
     /// L'ora (sveglie e timer suonano anche qui), il promemoria e gli avvisi per il sistema.
     fn tick(&mut self, cx: &mut Ctx) -> bool {

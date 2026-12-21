@@ -63,6 +63,9 @@ pub struct Win {
     /// Zona libera dell'intestazione data all'app (`App::head_tool`).
     zone: Rect,
     lead: Rect,
+    /// Barra unica: la riga degli strumenti va su (o giù), da quando (ms), il suo posto
+    /// nell'intestazione rispetto alla cornice, le voci (`App::riga`).
+    unica: Option<(bool, u32, Rect, [i32; 5])>,
     anim: Option<WinAnim>,
 }
 
@@ -1059,7 +1062,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -2159,6 +2162,12 @@ impl Desk {
                 }
             }
         }
+        // Barra unica: la riga che sale o scende ridisegna solo il suo foglio.
+        for w in self.wins.iter().filter(|w| !w.min && w.space == self.space) {
+            if w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220) {
+                hit.push(w.frame);
+            }
+        }
         if busy || any {
             self.scene_ok = false;
         }
@@ -2820,7 +2829,39 @@ impl Desk {
         if self.slim(i) {
             return SLIM;
         }
-        self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h } else { 0 }
+        self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h * (1024 - self.su_e(i).0) / 1024 } else { 0 }
+    }
+
+    /// Barra unica: quanto la riga degli strumenti è salita nell'intestazione (0..=1024, 200 ms come
+    /// la data nella barra di sistema) e il tempo verso su, senza l'ease. Scendere è la salita
+    /// all'indietro.
+    fn su_e(&self, i: usize) -> (i32, i32) {
+        self.unica(i).map_or((0, 0), |(su, t0, ..)| {
+            let t = self.now.wrapping_sub(t0).min(200) as i32 * 1024 / 200;
+            let t = if su { t } else { 1024 - t };
+            (ease(t, false), t)
+        })
+    }
+
+    /// La barra unica del foglio `i`, dove vale.
+    fn unica(&self, i: usize) -> Option<(bool, u32, Rect, [i32; 5])> {
+        self.wins[i].unica.filter(|_| self.unica_qui() && self.seal() && !self.slim(i))
+    }
+
+    /// La barra unica è delle finestre col puntatore: scrivania e tablet (il telefono ha la sua riga
+    /// del titolo, terminale e tasti la loro griglia).
+    fn unica_qui(&self) -> bool {
+        matches!(self.forma, Forma::Scrivania | Forma::Tablet)
+    }
+
+    /// La riga salita del foglio `i` (solo tutta su) e lo scarto verso il suo posto nell'area
+    /// dell'app, per darle il clic.
+    fn riga_alta(&self, i: usize) -> Option<(Rect, (i32, i32))> {
+        let (f, hh) = (self.wins[i].frame, self.head_h());
+        self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024).map(|(_, _, b, v)| {
+            let r = Rect::new(f.x + b.x, f.y + b.y, b.w, b.h);
+            (r, (f.x + v[0] - r.x, f.y + hh - v[4] + v[1] - r.y))
+        })
     }
 
     /// Foglio a schermo intero senza intestazione né riga in fondo (`App::bare`).
@@ -3205,6 +3246,15 @@ impl Desk {
                 }
                 if self.menu_button(&f).is_some_and(|m| head && m.inset(-2).contains(x, y)) {
                     return self.hamburger(id);
+                }
+                // Barra unica: la riga salita riceve il clic come al suo posto (File passa da `zone`).
+                if let Some((_, d)) = self.riga_alta(i).filter(|(r, _)| head && r.contains(x, y) && !self.wins[i].app.has_toolbar()) {
+                    {
+                        let mut cx = ctx!(self);
+                        self.wins[i].app.down(&mut cx, x + d.0, y + d.1, clicks, mods);
+                    }
+                    self.process_reqs();
+                    return self.touched(id);
                 }
                 // Glifo (il foglietto del documento), linguette del fascicolo, verbi della zona libera.
                 if let Some(h) = self.head_at(i, x, y).filter(|_| head && self.seal()) {
@@ -6029,6 +6079,10 @@ impl Desk {
         // Quel che c'è sotto gli angoli (altri fogli, l'alone): il contenuto è rettangolare, poi torna.
         let sotto = sotto_angoli(p, f, rad);
         p.rrect(f, rad, th.window);
+        // L'intestazione per prima: decide se la riga degli strumenti sale (barra unica).
+        let old = p.clip_to(f);
+        let tip = if seal { self.paint_head(p, i, focus) } else { None };
+        let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let tbh = self.top_h(i);
         let sy = if seal { tbh } else { 0 };
@@ -6051,8 +6105,6 @@ impl Desk {
         let cfg = self.cfg;
         let has_tool = self.wins[i].app.has_toolbar();
         {
-            let old = p.clip_to(f);
-            let tip = if seal { self.paint_head(p, i, focus) } else { None };
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             if seal {
@@ -6065,9 +6117,12 @@ impl Desk {
                     if l.w > 0 {
                         self.wins[i].app.toolbar_lead(&mut cx, p, l);
                     }
-                } else if has_tool {
-                    let row = Rect::new(f.x, f.y + hh, f.w, tbh - hh);
+                } else if has_tool && e < 1024 {
+                    // Barra unica: salendo scivola sotto l'intestazione, col contenuto.
+                    let row = Rect::new(f.x, f.y + tbh - th.title_h, f.w, th.title_h);
+                    let oc = p.clip_to(Rect::new(f.x, f.y + hh, f.w, tbh - hh));
                     self.wins[i].app.toolbar(&mut cx, p, row);
+                    p.restore(oc);
                     p.fill(Rect::new(f.x, row.b() - 1, f.w, 1), th.sep);
                 }
             } else {
@@ -6093,9 +6148,31 @@ impl Desk {
                     p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
                 }
             }
+            // Barra unica: l'app a comandi disegna più in alto e la sua riga scivola sotto
+            // l'intestazione; lassù le voci compaiono nell'ultimo terzo, quando i verbi sono passati.
+            // Scendendo (non ci stanno più) spariscono subito, per non coprire titolo e verbi.
+            let area = match self.wins[i].unica.filter(|_| e > 0 && !has_tool) {
+                Some((.., v)) => Rect::new(content.x, content.y - v[4] * e / 1024, content.w, content.h + v[4] * e / 1024),
+                None => content,
+            };
             let oc = p.clip_to(content);
-            self.wins[i].app.draw(&mut cx, p, content, focus);
+            self.wins[i].app.draw(&mut cx, p, area, focus);
             p.restore(oc);
+            // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
+            let w = &mut self.wins[i];
+            if let (Some(u), Some(v)) = (w.unica.as_mut(), w.app.riga(p, &th)) {
+                u.3 = v;
+            }
+            if let Some((_, _, b, _)) = self.wins[i].unica.filter(|u| u.0 && t > 640) {
+                let (o, r) = (p.opacity, Rect::new(f.x + b.x, f.y + b.y, b.w, b.h));
+                p.opacity = ((t - 640) * 255 / 384) as u32;
+                if has_tool {
+                    self.wins[i].app.toolbar(&mut cx, p, r);
+                } else {
+                    self.wins[i].app.draw_riga(&mut cx, p, r);
+                }
+                p.opacity = o;
+            }
             self.paint_foot(p, i);
             if let Some(t) = tip {
                 self.paint_tip(p, t);
@@ -8184,6 +8261,11 @@ impl Desk {
 
     pub fn frame_of(&self, id: u32) -> Option<Rect> {
         self.index(id).map(|i| self.wins[i].frame)
+    }
+
+    /// La riga degli strumenti salita nell'intestazione (barra unica), per le prove.
+    pub fn riga_salita(&self, id: u32) -> Option<Rect> {
+        self.index(id).and_then(|i| self.riga_alta(i)).map(|r| r.0)
     }
 
     /// Zona dell'intestazione data all'app (`App::head_tool`), per le prove.

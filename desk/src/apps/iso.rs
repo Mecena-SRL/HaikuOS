@@ -524,6 +524,14 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8]) 
     paint_icons(p, th, r, c, None)
 }
 
+/// Barra unica: le voci `v` (`Decl::riga`) dei comandi `c` dell'area `a`, ridisegnate in `r`
+/// nell'intestazione, senza il fondo della riga.
+pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v: [i32; 5], c: &[u8]) {
+    let old = p.clip_to(r);
+    paint_cmds(p, &crate::theme::Theme { window: 0, ..*th }, Rect::new(r.x - v[0], r.y - v[1], a.w, a.h), c);
+    p.restore(old);
+}
+
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
 const SEGNI: [Sym; 30] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
@@ -771,6 +779,9 @@ pub struct Decl {
     pub alarms: alloc::vec::Vec<(u32, String)>,
     /// Titolo della pagina sul telefono a tocco (record 8, `App::pagina`).
     pub pagina: Option<String>,
+    /// Riga degli strumenti in cima (record 9, `App::riga`): x, y, larghezza, altezza delle voci,
+    /// altezza della riga.
+    pub riga: Option<[i32; 5]>,
 }
 
 /// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
@@ -786,6 +797,9 @@ pub struct Decl {
 ///   il sistema (`Req::Alarms`): avvisa anche ad app chiusa, senza permesso di fondo.
 /// - `8` titolo della pagina per la riga del titolo del telefono a tocco: n u8, testo (vuoto =
 ///   nessun titolo); senza, il nome dell'app in grande.
+/// - `9` riga degli strumenti in cima all'area (barra unica): x u16, larghezza u16 con tutte le voci,
+///   y u8, altezza u8 delle voci, altezza u8 della riga col filo. Se ci sta intera, il sistema la
+///   porta nell'intestazione (e manda `SYS_RIGA` a chi ha menu che ne scendono).
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -837,6 +851,11 @@ pub fn decl(mut c: &[u8]) -> Decl {
             6 => {
                 d.sys = true;
                 c = &c[1..];
+            }
+            9 if c.len() >= 8 => {
+                let u = |k: usize| u16::from_le_bytes([c[k], c[k + 1]]) as i32;
+                d.riga = Some([u(1), c[5] as i32, u(3), c[6] as i32, c[7] as i32]);
+                c = &c[8..];
             }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));
