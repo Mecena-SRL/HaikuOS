@@ -60,5 +60,5 @@ module Piano di lavorazione	Scene per Giorno di ripresa, a strisce colorate
 module Ordine del giorno	Giorni con scene, cast e luoghi
 module Preventivo	Budget per conto
 screen Striscia	strips Scene by Giorno di ripresa
-screen Budget	tile Totale|sum(Totale)\tchart Per conto|Totale
+screen Budget	tile Budget|sum(Totale)\ttile Scene|count Scene\ttile Pagine|sum(Pagine)\ttile Giorni|count Giorni\thalf stack Per conto|Totale\thalf chart Per luogo|Pagine\ttable Spoglio
 screen Copione	script Scene.Testo by Numero

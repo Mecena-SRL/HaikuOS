@@ -625,7 +625,7 @@ impl Gestionale {
         }
         match h {
             Hit::Table(t) => self.open_table(t),
-            Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map) = (Some(k), None, None, false),
+            Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map, self.scroll) = (Some(k), None, None, false, 0),
             Hit::Rule(k) => self.msg = self.rule_test(k),
             Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),

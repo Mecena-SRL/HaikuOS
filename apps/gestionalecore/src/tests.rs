@@ -251,3 +251,33 @@ fn produzione_e_pagina() {
     assert!(g.base.tables[0].rows[0].cells[5].ends_with("gennaio. Cordiali saluti"));
     g.paint(&mut o);
 }
+
+/// Cruscotti: pezzi affiancati, numeri, andamento, composizione, obiettivo; in Officina si fanno a parole.
+#[test]
+fn cruscotti() {
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
+    assert_eq!(g.calc("sum(Totale) where Pagata = false"), 2074.0);
+    assert_eq!(g.calc("count Fatture"), 2.0);
+    g.officina = true;
+    (g.m.w, g.m.h) = (1280, 2000);
+    g.new_screen("Cruscotto vendite");
+    assert!(g.dash());
+    for (k, f) in [(0, "Da incassare: Totale dove Pagata = false"), (4, "Obiettivo: Totale 5000"), (2, "Totale per mese"), (1, "Per cliente: Totale per Cliente"), (3, "Per stato: Totale per Stato"), (6, "Migliori: Clienti per Fatturato"), (5, "Fatture"), (7, "Come va")] {
+        g.add_element(k, f);
+    }
+    let src = g.base.screens.last().unwrap().1.clone();
+    assert_eq!(src.split('\t').count(), 8, "{src}");
+    assert!(src.contains("tile Da incassare|sum(Totale) where Pagata = false") && src.contains("half gauge Obiettivo|sum(Totale) of 5000"));
+    assert!(src.contains("half trend Totale by Data") && src.contains("half chart Per cliente|Totale") && src.contains("table Fatture"));
+    let f = g.base.table("Fatture").unwrap();
+    assert!(g.base.tables[f].views.iter().any(|v| v.0 == "Per cliente" && v.1.starts_with("group: Cliente")));
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    assert_eq!(g.hits.iter().filter(|h| matches!(h.1, Hit::Piece(_))).count(), 8);
+    // Si spostano come gli elementi di una scheda.
+    g.piece = Some(7);
+    g.key(haiku_testo::K_UP);
+    assert!(g.base.screens.last().unwrap().1.split('\t').nth(6).unwrap().starts_with("text"));
+    g.add_element(0, "niente di niente");
+    assert!(g.base.filo.last().unwrap().1.starts_with("non trovo"));
+}

@@ -443,6 +443,7 @@ impl Gestionale {
             Ask::Confirm => ("Ho capito così", "Invio costruisce tutto, Esc lascia stare. Ctrl+Z annulla."),
             Ask::Note => ("Una nota nel Filo", "Quel che vuoi ricordare: da fare, un dubbio, un'idea."),
             Ask::NewScreen => ("Nome della schermata", "Per esempio Nuova fattura, Scheda cliente, Copione."),
+            Ask::Element(k) if self.dash() => (officina::PEZZI[*k], officina::ESEMPI[*k]),
             Ask::Element(7) => ("Riga ripetuta", "Nome e colonne: Righe: Descrizione, Quantità, Prezzo."),
             Ask::Element(_) => ("Come si chiama?", "Il nome dice il tipo: Scadenza è una data, Totale un numero, Pagata un sì o no."),
         };
@@ -526,7 +527,7 @@ impl Gestionale {
             item(o, 30, 0, "", "Nuova schermata");
             item(o, 33, 0, "", "Annota nel Filo…");
             item(o, 34, 0, "", if self.map { "Torna alla schermata" } else { "Mappa del programma" });
-            for (i, e) in officina::ELEMENTI.iter().enumerate() {
+            for (i, e) in (if self.dash() { officina::PEZZI } else { officina::ELEMENTI }).iter().enumerate() {
                 item(o, 40 + i as u16, self.screen.is_none() as u8, "", e);
             }
             o.push(3);

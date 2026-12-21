@@ -9,6 +9,16 @@ use haiku_testo::draw::{ACCENT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WI
 
 /// Elementi della Cassetta e il tipo che impongono quando il nome non dice niente.
 pub const ELEMENTI: [&str; 8] = ["Casella", "Numero", "Data", "Sì o no", "Scelta", "Testo lungo", "Totale", "Riga ripetuta"];
+/// Pezzi di un cruscotto (schermata senza `form`): si scrivono a parole, il resto si deduce (`add_widget`).
+pub const PEZZI: [&str; 8] = ["Numero grande", "Barre per gruppo", "Andamento per mese", "Composizione", "Obiettivo", "Tabella", "Classifica", "Titolo"];
+/// Esempi sotto la domanda, per pezzo.
+pub const ESEMPI: [&str; 8] = ["Da incassare: Totale dove Pagata = false", "Totale per Cliente", "Totale per mese", "Totale per Stato", "Incassato: Totale 10000 dove Pagata = true", "Fatture", "Clienti per Fatturato", "Come va il mese"];
+
+/// Il nome dice cruscotto: «Cruscotto», «Dashboard», «Riepilogo vendite»…
+pub fn is_dash(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["cruscott", "dashboard", "riepilog", "pannell", "statistic", "andament", "panoramic"].iter().any(|k| n.contains(k))
+}
 
 /// Campi di `form T: a, b, Righe[c, d]` (le virgole dentro le quadre non dividono).
 pub fn form_of(src: &str) -> Option<(String, Vec<String>)> {
@@ -42,14 +52,91 @@ pub fn tabella_della(schermata: &str) -> String {
 
 impl Gestionale {
     /// Campi della schermata aperta (con la tabella), per spostarli.
+    /// Per un cruscotto la «tabella» è vuota e i pezzi sono gli elementi della riga `screen`.
     fn pieces(&self) -> Option<(usize, String, Vec<String>)> {
         let s = self.screen.filter(|&s| s < self.base.screens.len())?;
-        form_of(&self.base.screens[s].1).map(|(t, f)| (s, t, f))
+        let src = &self.base.screens[s].1;
+        form_of(src).map(|(t, f)| (s, t, f)).or_else(|| Some((s, String::new(), src.split(['\t', '\n']).filter(|e| !e.trim().is_empty()).map(String::from).collect())))
     }
 
     fn set_pieces(&mut self, s: usize, t: &str, f: &[String]) {
-        self.base.screens[s].1 = format!("form {t}: {}", f.join(", "));
+        self.base.screens[s].1 = if t.is_empty() { f.join("\t") } else { format!("form {t}: {}", f.join(", ")) };
         self.changed = true;
+    }
+
+    /// La schermata aperta è un cruscotto (niente `form`).
+    pub(crate) fn dash(&self) -> bool {
+        self.screen.and_then(|k| self.base.screens.get(k)).is_some_and(|s| !s.1.contains("form "))
+    }
+
+    /// Un pezzo di cruscotto dalle parole: il campo nominato (il nome più lungo che compare), «per X» = gruppo,
+    /// un numero = obiettivo, «dove …» = condizione (`Campo = valore`), «Etichetta: …» = titolo del pezzo.
+    pub(crate) fn add_widget(&mut self, k: usize, phrase: &str) {
+        let Some(s) = self.screen.filter(|&s| s < self.base.screens.len()) else { return };
+        let (lab, body) = phrase.split_once(':').map_or((phrase.trim(), phrase.trim()), |(a, b)| (a.trim(), b.trim()));
+        let (body, cond) = body.split_once(" dove ").map_or((body, ""), |(a, b)| (a, b.trim()));
+        let low = body.to_lowercase();
+        let (head, group) = low.split_once(" per ").map_or((low.as_str(), ""), |(a, b)| (a, b.trim()));
+        // Campo (il nome più lungo nominato) e la sua tabella; se nessun campo, una tabella nominata.
+        let mut best: Option<(usize, usize)> = None;
+        for (t, tb) in self.base.tables.iter().enumerate() {
+            for (f, fd) in tb.fields.iter().enumerate() {
+                let n = fd.name.to_lowercase();
+                if head.contains(&n) && best.is_none_or(|(bt, bf)| self.base.tables[bt].fields[bf].name.len() < n.len()) {
+                    best = Some((t, f));
+                }
+            }
+        }
+        let table = self.base.tables.iter().position(|tb| head.contains(&tb.name.to_lowercase()));
+        let t = best.map(|b| b.0).or(table);
+        let field = best.map(|(t, f)| self.base.tables[t].fields[f].name.clone());
+        let gf = t.and_then(|t| self.base.tables[t].fields.iter().find(|f| !group.is_empty() && group.starts_with(&f.name.to_lowercase())).map(|f| f.name.clone()));
+        let goal = body.split_whitespace().find_map(|w| w.replace('.', "").parse::<f64>().ok());
+        let w = if cond.is_empty() { String::new() } else { format!(" where {cond}") };
+        let sum = field.as_ref().map_or_else(|| format!("count {}", t.map_or("", |t| self.base.tables[t].name.as_str())), |f| format!("sum({f})"));
+        let el = match (k, t) {
+            (7, _) => format!("text {phrase}"),
+            (_, None) => {
+                self.note(format!("non trovo un campo o una tabella in «{phrase}»"));
+                return;
+            }
+            (0, _) => format!("tile {lab}|{sum}{w}"),
+            (4, _) => format!("half gauge {lab}|{sum} of {}{w}", goal.unwrap_or(0.0)),
+            (2, Some(t)) => match self.base.tables[t].fields.iter().find(|f| f.kind == Kind::Date) {
+                Some(d) => format!("half trend {} by {}", field.clone().unwrap_or_else(|| self.base.tables[t].name.clone()), d.name),
+                None => {
+                    self.note(format!("«{}» non ha una data per l'andamento", self.base.tables[t].name));
+                    return;
+                }
+            },
+            (5, Some(t)) => format!("table {}", self.base.tables[t].name),
+            (1 | 3 | 6, Some(t)) => {
+                // Una vista nuova col nome del pezzo: gruppo e somma, o la classifica per il campo.
+                let f = field.clone().unwrap_or_default();
+                let src = match (k, &gf) {
+                    (6, _) => format!("sort: -{f}{}", if cond.is_empty() { String::new() } else { format!("\nwhere: {cond}") }),
+                    (_, Some(g)) => format!("group: {g}\ncalc: sum({f}){}", if cond.is_empty() { String::new() } else { format!("\nwhere: {cond}") }),
+                    _ => {
+                        self.note(format!("per le barre scrivi «… per Campo»: «{phrase}»"));
+                        return;
+                    }
+                };
+                let tb = &mut self.base.tables[t];
+                if let Some(v) = tb.views.iter_mut().find(|v| v.0 == lab) {
+                    v.1 = src;
+                } else {
+                    tb.views.push((String::from(lab), src));
+                }
+                format!("half {} {lab}|{f}", ["", "chart", "", "stack", "", "", "list"][k])
+            }
+            _ => return,
+        };
+        self.snap();
+        let (_, _, mut els) = self.pieces().unwrap_or_default();
+        els.push(el.clone());
+        self.set_pieces(s, "", &els);
+        let name = self.base.screens[s].0.clone();
+        self.note(format!("posato «{lab}» in «{name}»: {}", el.split(' ').find(|w| !matches!(*w, "half" | "third" | "quarter")).unwrap_or("")));
     }
 
     /// Sposta l'elemento `i` al posto `j` (trascinamento o frecce): cambia solo il davanti.
@@ -113,13 +200,16 @@ impl Gestionale {
     pub(crate) fn new_screen(&mut self, name: &str) {
         self.snap();
         let t = tabella_della(name);
-        self.base.screens.push((name.into(), format!("form {t}:")));
+        self.base.screens.push((name.into(), if is_dash(name) { String::new() } else { format!("form {t}:") }));
         self.screen = Some(self.base.screens.len() - 1);
         self.note(format!("fatto: nuova schermata «{name}»"));
     }
 
     /// Posa un elemento (`k` in `ELEMENTI`) col nome scritto, poi deduce il dietro.
     pub(crate) fn add_element(&mut self, k: usize, name: &str) {
+        if self.dash() {
+            return self.add_widget(k, name);
+        }
         let Some(s) = self.screen.filter(|&s| s < self.base.screens.len()) else { return };
         let Some((t, mut fields)) = form_of(&self.base.screens[s].1) else { return };
         self.snap();
@@ -192,9 +282,10 @@ impl Gestionale {
         label(o, x + 10, y + (rh - fs * 5 / 4) / 2, iw, fs, ACCENT, self.map as u8, "Mappa del programma");
         self.hits.push(([x, y, iw, rh], Hit::Map));
         y += rh + 14;
-        label(o, x + 6, y, iw, fs - 2, ACCENT, 1, "ELEMENTI");
+        let dash = self.dash();
+        label(o, x + 6, y, iw, fs - 2, ACCENT, 1, if dash { "PEZZI DEL CRUSCOTTO" } else { "ELEMENTI" });
         y += fs * 2;
-        for (i, e) in ELEMENTI.iter().enumerate() {
+        for (i, e) in (if dash { PEZZI } else { ELEMENTI }).iter().enumerate() {
             rect(o, [x, y, iw, rh - 4], 8, WINDOW);
             label(o, x + 10, y + (rh - 4 - fs * 5 / 4) / 2, iw - 20, fs - 1, TEXT, 0, e);
             self.hits.push(([x, y, iw, rh - 4], Hit::Element(i)));
@@ -207,6 +298,13 @@ impl Gestionale {
         match form {
             _ if self.map => self.paint_map(o, [cx + 24, 24, cw - 48, h - 48], fs),
             Some((name, Some((t, fields)))) => self.paint_form(o, [cx + 30, 30, cw - 60, h - 60], fs, &name, &t, &fields),
+            Some(_) => {
+                let k = self.screen.unwrap_or(0);
+                self.screen_view(o, [cx, 0, cw, h], fs, k);
+                if self.base.screens[k].1.is_empty() {
+                    label(o, cx + 24, h / 2, cw - 48, fs, TEXT3, 0, "Cruscotto vuoto: posa i pezzi a sinistra e scrivi cosa vuoi vedere.");
+                }
+            }
             _ => label(o, cx + 30, h / 2, cw - 60, fs, TEXT3, 0, "Nuova schermata a sinistra, poi posa gli elementi: il dietro si fa da sé."),
         }
         // Destra: il dietro, la domanda, il Filo.
