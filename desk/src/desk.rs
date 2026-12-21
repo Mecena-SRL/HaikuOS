@@ -597,6 +597,7 @@ pub struct Desk {
     cursor_drawn: Rect,
     /// Freccia nascosta dall'ultimo tasto finché il mouse non si muove (solo davanti a un'app spoglia).
     ptr_hide: bool,
+    ptr_mosso: u32,
     /// Controlli disegnati nei fogli, in pixel: il passaggio del puntatore li ridisegna (`Painter::tocco`).
     caldi: Vec<(u32, Rect)>,
     pub cursor: Cursor,
@@ -845,6 +846,7 @@ impl Desk {
             dirty: Rect::new(0, 0, 0, 0),
             cursor_drawn: Rect::default(),
             ptr_hide: false,
+            ptr_mosso: 0,
             caldi: Vec::new(),
             cursor: Cursor::Arrow,
             reqs: Vec::new(),
@@ -2679,6 +2681,10 @@ impl Desk {
             busy = true;
         }
         busy |= self.porta_tick();
+        // Un video o una presentazione a schermo intero: il puntatore fermo se ne va, come i tasti.
+        if !self.ptr_hide && now.wrapping_sub(self.ptr_mosso) >= 2200 && (self.ql_pieno() || self.overlay == Overlay::None && self.bare_top()) {
+            (self.ptr_hide, busy) = (true, true);
+        }
         if self.aiuto.echo.as_ref().is_some_and(|e| now.wrapping_sub(e.2) >= 3000) {
             self.aiuto.echo = None;
             self.scene_ok = false;
@@ -3243,7 +3249,9 @@ impl Desk {
                 self.damage(r.inset(-8));
             }
         }
-        self.ptr_hide &= (x, y) == (ox, oy);
+        if (x, y) != (ox, oy) {
+            (self.ptr_hide, self.ptr_mosso) = (false, self.now);
+        }
         // Da un controllo a un altro: il sistema ridisegna il foglio, l'app non se ne accorge.
         let (prima, dopo) = (self.caldo(ox, oy), self.caldo(x, y));
         if prima != dopo {
@@ -6722,7 +6730,12 @@ impl Desk {
             ((p.dx(x), p.dy(y)), self.left.then(|| (p.dx(gx), p.dy(gy))))
         });
         p.strato = self.wins[i].id;
+        let th = self.th;
+        if self.wins[i].app.buio() {
+            self.th = self.sera();
+        }
         self.paint_foglio(p, i, focus, mano);
+        self.th = th;
         (p.strato, p.mano, p.dietro) = (0, None, false);
     }
 
@@ -6932,8 +6945,8 @@ impl Desk {
             p.circle(cx, cy, d / 2, c);
             ctl_sign(p, k, cx, cy, d, t, false, s);
         }
-        if !self.wins[i].full {
-            // Presa: sei puntini tondi a triangolo, il primo a 6 dalla curva dell'angolo.
+        if !self.wins[i].full && !self.wins[i].app.buio() {
+            // Presa (sopra un video no: lì ci sono i tasti): sei puntini tondi a triangolo, il primo a 6 dalla curva dell'angolo.
             let (o, c) = (self.presa_o(), mix(th.window, th.text, 40));
             for a in 0..3 {
                 for b in 0..3 - a {

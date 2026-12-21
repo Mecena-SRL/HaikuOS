@@ -76,6 +76,7 @@ impl Bitmap {
 
     /// Campione bilineare in coordinate 24.8.
     pub fn sample(&self, fx: i32, fy: i32) -> u32 {
+        let (fx, fy) = (fx.max(0), fy.max(0)); // Prima del centro del primo pixel c'è solo lui.
         let x0 = (fx >> 8).clamp(0, self.w - 1);
         let y0 = (fy >> 8).clamp(0, self.h - 1);
         let x1 = (x0 + 1).min(self.w - 1);

@@ -10,7 +10,7 @@ use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::say;
 use crate::paint::Painter;
-use crate::player::Striscia;
+use crate::player::{sul_buio, Misura, Striscia, Tasto, Velo};
 use crate::text::Weight;
 use crate::ui;
 use alloc::format;
@@ -45,6 +45,10 @@ pub struct Music {
     tutto: Rect,
     /// Il player di sistema in fondo.
     player: Striscia,
+    /// Si sta guardando un video: riempie il foglio, al buio, coi tasti sopra.
+    guarda: bool,
+    pieno: bool,
+    velo: Velo,
     view: Rect,
     content_h: i32,
 }
@@ -109,6 +113,9 @@ impl Music {
             rows: Vec::new(),
             kb: None,
             player: Striscia::default(),
+            guarda: false,
+            pieno: false,
+            velo: Velo::default(),
             tutto: Rect::default(),
             view: Rect::default(),
             content_h: 0,
@@ -156,6 +163,13 @@ impl Music {
             None => (self.queue, self.idx) = (vec![f], 0),
         }
         (self.pos, self.playing) = (0, true);
+        self.guardando(fs);
+    }
+
+    /// Nella vista Video quel che suona si guarda.
+    fn guardando(&mut self, fs: &Fs) {
+        self.guarda = self.playing && self.section == Section::Videos && self.current().is_some_and(|c| matches!(fs.node(c).kind, Kind::Video { .. }));
+        self.velo.mostra(self.last_ms);
     }
 
     /// Un clic (o Invio): apre l'album, o suona il brano.
@@ -176,6 +190,7 @@ impl Music {
         let step = if self.shuffle && d > 0 { 1 + (fs.gen as i32 * 7 + self.idx as i32 * 13) % (n.max(2) - 1) } else { d };
         self.idx = ((self.idx as i32 + step).rem_euclid(n)) as usize;
         self.pos = 0;
+        self.velo.mostra(self.last_ms);
     }
 
     fn sync(&self, cx: &mut Ctx) {
@@ -204,6 +219,10 @@ impl Music {
             return;
         }
         self.playing = !self.playing;
+        if self.playing {
+            self.guardando(fs);
+        }
+        self.velo.mostra(self.last_ms);
     }
 
     /// Le viste di GNOME Musica: nell'intestazione (le prime tre) e nel menu Vai.
@@ -324,36 +343,18 @@ impl Music {
         y
     }
 
-    /// Video che suona: fotogramma grande e, sotto, gli altri video.
-    fn draw_video(&mut self, cx: &mut Ctx, p: &mut Painter, body: Rect, list: &[Id], c: Id) {
-        let th = *cx.th;
-        let area = body.inset(16);
-        // Sotto, titolo e altri video solo se c'è posto (sulla PSP il video prende tutto).
-        let below = if area.h > 240 { 60 } else { 0 };
-        let k = (area.w * 1024 / 16).min((area.h - below) * 1024 / 9);
-        let vr = Rect::new(area.x + (area.w - 16 * k / 1024) / 2, area.y, 16 * k / 1024, 9 * k / 1024);
-        p.rrect(vr.inset(-1), 8, rgb(0));
+    /// Il video riempie il foglio, coi tasti del player sopra.
+    fn draw_video(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let Some(c) = self.current() else { return };
+        self.pieno = r.h >= cx.screen.1;
+        p.fill(r, if self.pieno { rgb(0) } else { cx.th.window });
+        let k = (r.w * 1024 / 16).min(r.h * 1024 / 9);
+        let vr = r.centered(16 * k / 1024, 9 * k / 1024);
         let d = p.dev(vr);
-        let frame = fotogramma(&cx.fs.node(c).kind, self.pos);
-        let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
-        p.image(&b, vr, 8);
-        if below == 0 {
-            return;
-        }
-        p.title_fit(vr.x, vr.b() + 10, th.fs_title, &meta(cx.fs, c).0, th.text, vr.w);
-        let mut x = vr.x;
-        for &id in list {
-            let tr = Rect::new(x, vr.b() + 40, 96, 54);
-            if tr.b() > body.b() {
-                break;
-            }
-            art(cx, p, id, tr, 5);
-            if id == c {
-                p.stroke(tr.inset(-2), 6, 2, th.accent);
-            }
-            self.rows.push((id, tr));
-            x += 104;
-        }
+        let b = cx.thumbs.frame(cx.fs, c, d.w.min(960), d.h.min(540), fotogramma(&cx.fs.node(c).kind, self.pos)).clone();
+        p.image(&b, vr, 0);
+        self.sync(cx);
+        self.velo.draw(p, cx.icons, Misura::Sopra(0), (r, 0), cx.media, &mut |_, _, _| {}, cx.mouse, cx.now_ms, &sul_buio(cx.th));
     }
 }
 
@@ -363,7 +364,7 @@ impl App for Music {
     }
     fn title(&self, fs: &Fs) -> String {
         match (self.current(), &self.album) {
-            (Some(c), _) if self.playing => meta(fs, c).0,
+            (Some(c), _) if self.playing || self.guarda => meta(fs, c).0,
             (_, Some(a)) => a.clone(),
             _ => "Musica".into(),
         }
@@ -372,30 +373,32 @@ impl App for Music {
         (900, 580)
     }
     fn head(&self) -> Vec<MenuItem> {
-        if self.album.is_some() {
+        if self.album.is_some() || self.guarda {
             return vec![MenuItem::new("Indietro", "Esc", 540).sym(Sym::Back)];
         }
         self.views()
     }
 
+    fn buio(&self) -> bool {
+        self.guarda
+    }
+    fn bare(&self) -> bool {
+        self.guarda
+    }
+
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
+        if self.guarda {
+            return self.draw_video(cx, p, r);
+        }
         let th = *cx.th;
         let (bar, body) = Striscia::dividi(cx, r);
         self.view = body;
         let old = p.clip_to(body);
         self.rows.clear();
         self.tutto = Rect::default();
-        let cur = self.current();
         let list = self.list(cx.fs);
         let y = body.y + 12 - self.scroll;
-        let end = match cur.filter(|&c| self.section == Section::Videos && matches!(cx.fs.node(c).kind, Kind::Video { .. })) {
-            Some(c) => {
-                self.draw_video(cx, p, body, &list, c);
-                body.b()
-            }
-            None if self.section == Section::Albums && self.album.is_none() => self.draw_albums(cx, p, body, &list, y),
-            None => self.draw_rows(cx, p, body, &list, y),
-        };
+        let end = if self.section == Section::Albums && self.album.is_none() { self.draw_albums(cx, p, body, &list, y) } else { self.draw_rows(cx, p, body, &list, y) };
         self.content_h = end + self.scroll - body.y + 12;
         if list.is_empty() {
             p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Regular);
@@ -408,11 +411,22 @@ impl App for Music {
     }
 
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
-        self.player.cartellino(x, y)
+        if self.guarda { self.velo.cartellino(x, y) } else { self.player.cartellino(x, y) }
     }
 
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, _m: Mods) {
         self.kb = None;
+        if self.guarda {
+            // Un clic sul video lo ferma o lo fa andare, due lo mettono a schermo intero.
+            let t = self.velo.down(cx.media, x, y);
+            if t.is_none() {
+                cx.media.cmd = 1;
+            }
+            if t == Some(Tasto::Pieno) || t.is_none() && clicks == 2 {
+                self.menu(cx, 508);
+            }
+            return;
+        }
         if self.player.down(cx.media, x, y) {
             return;
         }
@@ -425,10 +439,12 @@ impl App for Music {
     }
 
     fn drag(&mut self, cx: &mut Ctx, x: i32, _y: i32) {
+        self.velo.drag(cx.media, x);
         self.player.drag(cx.media, x);
     }
 
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        self.velo.up();
         self.player.up();
     }
 
@@ -437,18 +453,24 @@ impl App for Music {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
 
-    /// Spazio suona o ferma, Ctrl+frecce brano e volume, Alt+1..4 le viste, Esc chiude l'album.
+    /// Spazio suona o ferma, Ctrl+frecce brano e volume, Alt+1..4 le viste, Esc chiude l'album o il
+    /// video; guardando un video ↑ ↓ sono il volume e F lo schermo intero.
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let ctrl = m.ctrl && !m.sup;
+        self.velo.mostra(cx.now_ms);
         let id = match k {
             Key::Char(' ') => 500,
             Key::Right if ctrl => 501,
             Key::Left if ctrl => 502,
             Key::Up if ctrl => 505,
             Key::Down if ctrl => 506,
-            Key::Esc | Key::Backspace if self.album.is_some() => 540,
+            Key::Esc if self.guarda && self.pieno => 508,
+            Key::Char('f') | Key::Char('F') if self.guarda && !m.cmd() => 508,
+            Key::Up if self.guarda => 505,
+            Key::Down if self.guarda => 506,
+            Key::Esc | Key::Backspace if self.album.is_some() || self.guarda => 540,
             // Senza una cella scelta, le frecce vanno avanti e indietro di 5 s (bibbia §7, Player).
-            Key::Left | Key::Right if self.playing && self.kb.is_none() && !m.alt => {
+            Key::Left | Key::Right if (self.playing && self.kb.is_none() || self.guarda) && !m.alt => {
                 self.pos = if k == Key::Left { self.pos.saturating_sub(5000) } else { self.pos + 5000 };
                 return true;
             }
@@ -497,7 +519,7 @@ impl App for Music {
             if cmd != 0 {
                 self.sync(cx);
             }
-            return cmd != 0;
+            return cmd != 0 || self.guarda && self.velo.muove(false, cx.now_ms);
         }
         self.pos += dt;
         let dur = self.current().map(|c| secs(cx.fs, c) * 1000).unwrap_or(0);
@@ -531,6 +553,7 @@ impl App for Music {
                     MenuItem::sep(),
                     MenuItem::new("Alza volume", "Ctrl ↑", 505),
                     MenuItem::new("Abbassa volume", "Ctrl ↓", 506),
+                    MenuItem::new("Schermo intero", "F", 508).enabled(self.guarda),
                 ],
             ),
         ]
@@ -552,10 +575,19 @@ impl App for Music {
                     self.play(cx.fs, f);
                 }
             }
+            508 => {
+                self.pieno = !self.pieno;
+                cx.reqs.push(Req::Full(self.pieno));
+            }
             510..=513 => {
                 self.section = [Section::Albums, Section::Artists, Section::Songs, Section::Videos][(id - 510) as usize];
                 (self.album, self.scroll) = (None, 0);
                 self.kb = self.kb.map(|_| 0);
+                self.guardando(cx.fs);
+            }
+            540 if self.guarda => {
+                (self.guarda, self.playing) = (false, false);
+                self.sync(cx);
             }
             540 => {
                 (self.album, self.scroll) = (None, 0);

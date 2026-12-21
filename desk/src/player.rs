@@ -29,8 +29,8 @@ pub enum Misura {
     Scheda,
 }
 
-/// Altezza della `Scheda` senza la copertina: testa 40, poi tempo, titolo e tasti.
-pub const ALTA_SCHEDA: i32 = 201;
+/// La `Scheda` attorno alla copertina: quanto è più larga e più alta (testa 40, tempo, titolo e tasti).
+pub const SCHEDA: (i32, i32) = (56, 188);
 
 impl Misura {
     /// La misura per un foglio largo `w` in una finestra alta `h`.
@@ -141,11 +141,12 @@ pub fn zone(k: Misura, r: Rect, m: &Media, th: &Theme) -> Vec<(Rect, Tasto)> {
             }
         }
         Misura::Scheda => {
-            let q = Rect::new(r.x + 10, r.y + 40, r.w - 20, r.w - 20);
+            let c = r.w - SCHEDA.0;
+            let q = Rect::new(r.x + SCHEDA.0 / 2, r.y + 40, c, c);
             v.push((q, Tasto::Brano));
             v.push((Rect::new(q.x, q.b() + 9, q.w, 22), Tasto::Tempo));
             for (dx, d, t) in [(-48, 28, Tasto::Prec), (0, 36, Tasto::Suona), (48, 28, Tasto::Succ)] {
-                v.push((Rect::new(r.cx() + dx - d / 2, r.b() - 34 - d / 2, d, d), t));
+                v.push((Rect::new(r.cx() + dx - d / 2, r.b() - 46 - d / 2, d, d), t));
             }
         }
         Misura::Corta { filo } => {
@@ -171,9 +172,13 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
             Tasto::Brano if k == Misura::Scheda => {
                 p.shadow(q, 10, 20, 4, rgba(0, 90));
                 cop(p, ic, q);
-                let riga = |cy: i32, fs: i32| Rect::new(q.x, q.b() + cy - fs * 5 / 8, q.w, fs * 5 / 4);
-                p.text_center(riga(69, th.fs + 2), th.fs + 2, &s.title, th.text, Weight::Bold);
-                p.text_center(riga(89, th.fs), th.fs, &s.artist, th.text2, Weight::Regular);
+                // Il titolo sta fra i due tempi, subito sotto la linea; l'autore sotto.
+                let mut riga = |cy: i32, fs: i32, t: &str, c: Color, k: Weight, max: i32| {
+                    let w = p.text_w_ex(fs, t, crate::text::Face::Ui, k).min(max);
+                    p.text_fit(q.cx() - w / 2, q.b() + cy - fs * 5 / 8, fs, t, c, max, k);
+                };
+                riga(43, th.fs + 2, &s.title, th.text, Weight::Bold, q.w - 88);
+                riga(63, th.fs, &s.artist, th.text2, Weight::Regular, q.w);
                 continue;
             }
             Tasto::Brano => {
@@ -196,12 +201,17 @@ pub fn draw(p: &mut Painter, ic: &mut Icons, k: Misura, r: Rect, s: &Media, cop:
                 let (y, fs) = (q.y + (q.h - th.fs_small * 5 / 4) / 2, th.fs_small);
                 match k {
                     // Accanto a Riproduci, una cosa sola.
-                    Misura::Sopra(_) => _ = p.text(q.x + 44, r.b() - 28 - th.fs * 5 / 8, th.fs, &format!("{a} / {b}"), th.text),
+                    Misura::Sopra(_) => {
+                        let (x, y) = (q.x + 44, r.b() - 28 - th.fs * 5 / 8);
+                        let x = x + p.text(x, y, th.fs, &format!("{a} / {b}"), th.text) + 10;
+                        // Il volume aperto (da 152 a 42 dal bordo) vuole il suo posto.
+                        p.text_fit(x, y, th.fs, &s.title, th.text, (r.r() - 206 - x).max(0), Weight::Regular);
+                    }
                     // Sotto, ai due capi.
                     Misura::Scheda => {
                         let w = p.text_w(fs, &b);
-                        p.text(q.x, y + 20, fs, &a, th.text2);
-                        p.text(q.r() - w, y + 20, fs, &b, th.text2);
+                        p.text(q.x, y + 23, fs, &a, th.text2);
+                        p.text(q.r() - w, y + 23, fs, &b, th.text2);
                     }
                     _ => {
                         let w = p.text_w(fs, &a);
@@ -278,6 +288,7 @@ pub struct Velo {
     preso: Option<(Rect, Tasto)>,
     m: (i32, i32),
     mosso: u32,
+    cart: Option<(Rect, String)>,
     /// Il volume aperto, e da quando.
     vol: (bool, u32),
 }
@@ -296,14 +307,18 @@ impl Velo {
         let t = now.wrapping_sub(self.mosso) as i32;
         if !suona || self.preso.is_some() || t < 2000 { 255 } else { 255 - (t - 2000).min(200) * 255 / 200 }
     }
-    /// Disegna i pezzi della misura `k` in `r`; con `Sopra` anche il velo sfumato in fondo.
+    /// Disegna i pezzi della misura `k` in `r`; con `Sopra` anche il velo sfumato in fondo (`th`: `sul_buio`).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&mut self, p: &mut Painter, ic: &mut Icons, k: Misura, (r, rad): (Rect, i32), s: &Media, cop: &mut dyn FnMut(&mut Painter, &mut Icons, Rect), m: (i32, i32), now: u32, th: &Theme) {
         if m != self.m {
-            (self.m, self.mosso) = (m, now);
+            self.m = m;
+            if r.contains(m.0, m.1) {
+                self.mosso = now;
+            }
         }
         let Misura::Sopra(_) = k else {
             self.zone = draw(p, ic, k, r, s, cop, m, None, th);
+            self.cart = cart(&self.zone, s, m);
             return;
         };
         let luce = self.luce(s.playing, now);
@@ -322,6 +337,7 @@ impl Velo {
         } else {
             self.zone.clear();
         }
+        self.cart = cart(&self.zone, s, m);
         p.opacity = old;
     }
     /// Il pezzo premuto in (x, y), coi comandi già dati a `m`.
@@ -339,9 +355,20 @@ impl Velo {
     pub fn up(&mut self) {
         self.preso = None;
     }
-    pub fn cartellino(&self, m: &Media, x: i32, y: i32) -> Option<(Rect, String)> {
-        self.zone.iter().find(|(q, t)| !matches!(t, Tasto::Brano | Tasto::Volume) && q.contains(x, y)).map(|&(q, t)| (q, t.nome(m)))
+    pub fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        self.cart.clone().filter(|c| c.0.contains(x, y))
     }
+}
+
+/// Il cartellino del pezzo sotto il puntatore; copertina e titolo si leggono da sé, il volume ha il numero.
+fn cart(zone: &[(Rect, Tasto)], s: &Media, m: (i32, i32)) -> Option<(Rect, String)> {
+    zone.iter().find(|(q, t)| !matches!(t, Tasto::Brano | Tasto::Volume) && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(s)))
+}
+
+/// I colori per scrivere sopra un'immagine scura: bianco, e la luce del tema.
+pub fn sul_buio(th: &Theme) -> Theme {
+    let b = rgb(0xFFFFFF);
+    Theme { text: b, text2: fade(b, 200), text3: fade(b, 170), window: b, field: fade(b, 60), sep: fade(b, 0), hover: fade(b, 40), ..*th }
 }
 
 impl Media {
@@ -376,7 +403,7 @@ impl Striscia {
         let q = bar.inset_xy(12, if misura == Misura::Barra { 8 } else { (bar.h - ALTA_RIGA).max(0) / 2 });
         let (fs, thumbs, t) = (&*cx.fs, &mut *cx.thumbs, cx.media.track);
         self.zone = draw(p, cx.icons, misura, q, cx.media, &mut |p, ic, a| crate::desk::copertina(p, ic, fs, thumbs, t, a), m, None, &th);
-        self.cart = self.zone.iter().find(|(q, t)| *t != Tasto::Brano && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(cx.media)));
+        self.cart = cart(&self.zone, cx.media, m);
     }
     /// Clic: vero se era nel player.
     pub fn down(&mut self, m: &mut Media, x: i32, y: i32) -> bool {
