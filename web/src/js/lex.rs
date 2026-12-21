@@ -119,8 +119,14 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     i += c[i..].iter().take_while(|x| x.is_digit(radix) || **x == '_').count();
                     T::Num(u64::from_str_radix(&d, radix).map_err(|_| "numero non valido".to_string())? as f64)
                 } else {
-                    while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' || c[i] == '_') {
+                    while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
                         i += 1;
+                    }
+                    if c.get(i) == Some(&'.') {
+                        i += 1;
+                        while i < c.len() && (c[i].is_ascii_digit() || c[i] == '_') {
+                            i += 1;
+                        }
                     }
                     if matches!(c.get(i), Some('e' | 'E')) {
                         let mut j = i + 1;

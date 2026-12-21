@@ -337,7 +337,14 @@ fn settled_err(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     Ok(Value::Undef)
 }
 fn aggregate(it: &mut Interp, args: &[Value], ok: Native, err: Option<Native>) -> Res {
-    let items = it.iterate(&a(args, 0))?;
+    let items = match it.iterate(&a(args, 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            let p = it.new_promise();
+            it.settle(&p, true, e);
+            return Ok(Value::Obj(p));
+        }
+    };
     let p = it.new_promise();
     let vals = it.new_array(alloc::vec![Value::Undef; items.len()]);
     let st = it.new_obj();
@@ -368,7 +375,14 @@ fn s_all_settled(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     aggregate(it, args, settled_ok, Some(settled_err))
 }
 fn s_race(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    let items = it.iterate(&a(args, 0))?;
+    let items = match it.iterate(&a(args, 0)) {
+        Ok(v) => v,
+        Err(e) => {
+            let p = it.new_promise();
+            it.settle(&p, true, e);
+            return Ok(Value::Obj(p));
+        }
+    };
     let p = it.new_promise();
     let (res, rej) = it.resolvers(&p);
     for x in items {

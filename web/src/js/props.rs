@@ -558,6 +558,24 @@ fn value_of(_: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     Ok(this.clone())
 }
 
+const LENS: &[(&str, u8)] = &[
+    ("push", 1), ("concat", 1), ("includes", 1), ("indexOf", 1), ("lastIndexOf", 1), ("join", 1), ("forEach", 1), ("map", 1), ("filter", 1), ("find", 1), ("findIndex", 1), ("some", 1),
+    ("every", 1), ("reduce", 1), ("reduceRight", 1), ("sort", 1), ("at", 1), ("fill", 1), ("isArray", 1), ("from", 1), ("splice", 2), ("slice", 2), ("unshift", 1), ("charAt", 1),
+    ("charCodeAt", 1), ("codePointAt", 1), ("padStart", 1), ("padEnd", 1), ("repeat", 1), ("startsWith", 1), ("endsWith", 1), ("split", 2), ("replace", 2), ("replaceAll", 2), ("match", 1),
+    ("matchAll", 1), ("search", 1), ("substring", 2), ("substr", 2), ("localeCompare", 1), ("keys", 1), ("values", 1), ("entries", 1), ("assign", 2), ("create", 2), ("defineProperty", 3),
+    ("defineProperties", 2), ("getOwnPropertyDescriptor", 2), ("getOwnPropertyDescriptors", 1), ("getOwnPropertyNames", 1), ("getOwnPropertySymbols", 1), ("getPrototypeOf", 1),
+    ("setPrototypeOf", 2), ("freeze", 1), ("seal", 1), ("preventExtensions", 1), ("isExtensible", 1), ("isFrozen", 1), ("isSealed", 1), ("is", 2), ("fromEntries", 1), ("hasOwn", 2),
+    ("hasOwnProperty", 1), ("isPrototypeOf", 1), ("propertyIsEnumerable", 1), ("call", 1), ("apply", 2), ("bind", 1), ("parseInt", 2), ("parseFloat", 1), ("isNaN", 1), ("isFinite", 1),
+    ("isInteger", 1), ("isSafeInteger", 1), ("toFixed", 1), ("floor", 1), ("ceil", 1), ("round", 1), ("trunc", 1), ("abs", 1), ("sqrt", 1), ("sin", 1), ("cos", 1), ("tan", 1), ("sign", 1),
+    ("cbrt", 1), ("fround", 1), ("clz32", 1), ("exp", 1), ("log", 1), ("log2", 1), ("log10", 1), ("log1p", 1), ("expm1", 1), ("asin", 1), ("acos", 1), ("atan", 1), ("sinh", 1), ("cosh", 1),
+    ("tanh", 1), ("asinh", 1), ("acosh", 1), ("atanh", 1), ("atan2", 2), ("pow", 2), ("imul", 2), ("hypot", 2), ("max", 2), ("min", 2), ("setFullYear", 3), ("setMonth", 2),
+    ("setDate", 1), ("setHours", 4), ("setMinutes", 3), ("setSeconds", 2), ("setMilliseconds", 1), ("setTime", 1), ("setUTCFullYear", 3), ("setUTCMonth", 2), ("setUTCDate", 1),
+    ("setUTCHours", 4), ("setUTCMinutes", 3), ("setUTCSeconds", 2), ("setUTCMilliseconds", 1), ("parse", 2), ("UTC", 7), ("Date", 7), ("Number", 1), ("String", 1), ("Boolean", 1),
+    ("Object", 1), ("Array", 1), ("Function", 1), ("Promise", 1), ("Error", 1), ("TypeError", 1), ("RangeError", 1), ("ReferenceError", 1), ("SyntaxError", 1), ("EvalError", 1),
+    ("URIError", 1), ("RegExp", 2), ("all", 1), ("allSettled", 1), ("race", 1), ("resolve", 1), ("reject", 1), ("then", 2), ("catch", 1), ("finally", 1), ("stringify", 3),
+    ("set", 2), ("get", 1), ("has", 1), ("delete", 1), ("add", 1), ("fromCharCode", 1), ("exec", 1), ("test", 1), ("flat", 0), ("toPrecision", 1), ("toExponential", 1),
+];
+
 /// Registra i metodi (non enumerabili) e rende non enumerabili i built-in già definiti.
 pub fn install(it: &mut Interp) {
     let o = it.global.get("Object").unwrap_or(Value::Undef);
@@ -587,12 +605,49 @@ pub fn install(it: &mut Interp) {
             }
         }
     }
-    for t in targets {
+    for t in &targets {
         let mut b = t.borrow_mut();
         let ks: Vec<Rc<str>> = b.props.iter().map(|p| p.0.clone()).collect();
         for k in ks {
             let at = b.attr(&k);
             b.set_attr(&k, at | NE);
+        }
+    }
+    // nome e lunghezza dei metodi nativi
+    for t in &targets {
+        let fs: Vec<(Rc<str>, ObjRef)> = t.borrow().props.iter().filter_map(|(k, v)| match v {
+            Value::Obj(f) if matches!(f.borrow().kind, Kind::Native(_)) && !k.starts_with('%') && !k.starts_with("__") => Some((k.clone(), f.clone())),
+            _ => None,
+        }).collect();
+        for (k, f) in fs {
+            let mut b = f.borrow_mut();
+            if b.props.iter().any(|p| &*p.0 == "name") {
+                continue;
+            }
+            let n = LENS.iter().find(|(n, _)| *n == &*k).map_or(0, |x| x.1);
+            let nm: Rc<str> = if let Some(g) = k.strip_prefix("@@") { format!("[Symbol.{g}]").into() } else { k.clone() };
+            b.props.push(("name".into(), Value::Str(nm)));
+            b.set_attr("name", NW | NE);
+            if n > 0 {
+                b.props.push(("length".into(), Value::Num(n as f64)));
+                b.set_attr("length", NW | NE);
+            }
+        }
+    }
+    // i costruttori prendono il nome del globale
+    let names: Vec<Rc<str>> = it.global.vars.borrow().iter().map(|x| x.0.clone()).collect();
+    for n in names {
+        if let Some(Value::Obj(c)) = it.global.get(&n) {
+            let mut b = c.borrow_mut();
+            if matches!(b.kind, Kind::Native(_)) && !b.props.iter().any(|p| &*p.0 == "name") && b.props.iter().any(|p| &*p.0 == "prototype") {
+                b.props.push(("name".into(), Value::Str(n.clone())));
+                b.set_attr("name", NW | NE);
+                let l = LENS.iter().find(|(k, _)| **k == *n).map_or(0, |x| x.1);
+                if l > 0 {
+                    b.props.push(("length".into(), Value::Num(l as f64)));
+                    b.set_attr("length", NW | NE);
+                }
+            }
         }
     }
 }
