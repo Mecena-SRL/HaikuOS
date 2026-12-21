@@ -2131,8 +2131,7 @@ impl Desk {
 
     /// Indice (tasto Super da solo, voce del menu di sistema): apre o chiude l'elenco delle app.
     fn indice(&mut self) {
-        // Un Indice solo (bibbia §7): niente più schermo intero a icone.
-        self.show_overlay(Overlay::Launcher);
+        self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad });
     }
 
     fn show_overlay(&mut self, o: Overlay) {
@@ -8213,12 +8212,10 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 12, cells[0].y - 12, cells.last().unwrap().r() - cells[0].x + 24, cells[0].h + 24 + th.fs + 8);
-        self.panel(p, r, 14);
+        self.panel(p, r, 18);
         for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
             if i == self.switch_sel {
-                // Anello del fuoco (bibbia): 2 di carta dentro, 2 di luce fuori, concentrici.
-                p.stroke(c.inset(2), 12, 2, th.window);
-                p.stroke(*c, 14, 2, th.accent);
+                p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
                 p.text_center(Rect::new(r.x, c.b() + 2, r.w, th.fs + 8), th.fs, a.name(), th.text, Weight::Medium);
             }
             draw_app(p, &mut self.icons, a.icon(), c.inset(c.w / 8));
@@ -8233,12 +8230,12 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 14, cells[0].y - 14, cells.last().unwrap().r() - cells[0].x + 28, cells[0].h + 28);
-        self.panel(p, r, 14);
+        self.panel(p, r, 18);
         for (k, (id, c)) in ids.iter().zip(cells.iter()).enumerate() {
             let Some(i) = self.index(*id) else { continue };
             if k == self.switch_sel {
-                p.stroke(c.inset(2), 12, 2, th.window);
-                p.stroke(*c, 14, 2, th.accent);
+                p.rrect(c.inset(2), 12, fade(th.accent, 70));
+                p.stroke(c.inset(2), 12, 2, th.accent);
             }
             let inner = c.inset(12);
             let tr_h = inner.h - th.fs - 10;
