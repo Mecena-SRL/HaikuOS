@@ -3,9 +3,12 @@
 //! e i token di colore. Tipi semplici, così le usano sia il kernel del Pi sia i test sull'host.
 #![no_std]
 
-use haiku_gui::layout::Rect;
+pub use haiku_gui::layout::Rect;
 use haiku_gui::palette::Tok;
 use haiku_gui::render::Canvas;
+
+mod vista;
+pub use vista::{Al, Col, Misure, Pen, Size};
 
 const TRACCIA: usize = 64;
 const STAZIONI: usize = 16;
@@ -124,6 +127,11 @@ pub enum Azione {
 
 pub struct Strumenti {
     pub pagina: Pagina,
+    /// C'è un ricevitore GPS (anche senza fix): serve alla vista della scrivania, che mostra solo
+    /// gli strumenti che ci sono. Il telefono a schermo grezzo (`disegna`) non lo guarda.
+    pub gps_presente: bool,
+    /// Dati di prova (`esempio`), mostrati finché non li si toglie con `fine_esempio`.
+    pub esempio: bool,
     traccia: [(i32, i32); TRACCIA],
     n_traccia: usize,
     pub ultimo: Option<Punto>,
@@ -154,6 +162,8 @@ impl Strumenti {
     pub const fn new() -> Self {
         Strumenti {
             pagina: Pagina::Posizione,
+            gps_presente: false,
+            esempio: false,
             traccia: [(0, 0); TRACCIA],
             n_traccia: 0,
             ultimo: None,
@@ -249,9 +259,9 @@ impl Strumenti {
             return;
         };
         let mut b = Buf::new();
-        b.gradi(p.lat_e7, 'N', 'S');
+        b.gradi(p.lat_e7, 'N', 'S', "");
         b.s("  ");
-        b.gradi(p.lon_e7, 'E', 'W');
+        b.gradi(p.lon_e7, 'E', 'W', "");
         c.text(16, 16 + RIGA * 2, b.str(), Tok::T1);
         let mut b = Buf::new();
         if let Some(q) = p.quota_cm {
@@ -482,7 +492,7 @@ impl Buf {
             self.n(*v as i64);
         }
     }
-    fn gradi(&mut self, e7: i32, pos: char, neg: char) {
+    fn gradi(&mut self, e7: i32, pos: char, neg: char, grado: &str) {
         let a = e7.unsigned_abs() as i64;
         self.n(a / 10_000_000);
         self.s(".");
@@ -490,6 +500,7 @@ impl Buf {
         for p in [10_000, 1_000, 100, 10, 1] {
             self.n(f / p % 10);
         }
+        self.s(grado);
         self.s(" ");
         let mut t = [0u8; 4];
         self.s((if e7 < 0 { neg } else { pos }).encode_utf8(&mut t));

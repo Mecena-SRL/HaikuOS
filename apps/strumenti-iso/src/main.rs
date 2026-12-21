@@ -1,24 +1,23 @@
-//! Strumenti isolati (ring 3 / EL0), come `desk/src/apps/tools.rs`: posizione, radio, bussola e
-//! rete con stato e calcoli del telefono (`haiku-strumenti`). Senza sensori restano i messaggi di
-//! attesa: i driver li collegheranno con chiamate apposite. Disegno con `Paint`, ☰ con `Declare`.
+//! Strumenti isolati (ring 3 / EL0), come `desk/src/apps/tools.rs`: la vista è quella del cuore
+//! (`haiku-strumenti`, `Strumenti::vista`), disegnata qui coi comandi della scrivania, che dà le
+//! misure dell'area (record 6). Mostra solo gli strumenti che la macchina ha; senza nessuno lo
+//! dice e offre dei dati di prova. I driver li collegheranno con chiamate apposite.
+//! Il ☰ «Vai» con `Declare`.
 #![no_std]
 #![no_main]
-extern crate alloc;
 
-#[path = "../../heap.rs"]
-mod heap;
 #[path = "../../kit.rs"]
 mod kit;
-use alloc::format;
-use alloc::string::String;
-use haiku_strumenti::{rotta, sen_cos, Banda, Fase, Pagina, Strumenti};
+use haiku_strumenti::{Al, Col, Misure, Pen, Rect, Size, Strumenti};
 use kit::*;
 
-/// Finestra 460 punti di larghezza (`iso::PROGS`), contenuto alto `HH`.
-const WW: u16 = 460;
-const HH: u16 = 400;
-const PAGES: [Pagina; 4] = [Pagina::Posizione, Pagina::Radio, Pagina::Bussola, Pagina::Rete];
-const NAMES: [&[u8]; 4] = [b"Posizione", b"Radio", b"Bussola", b"Rete"];
+/// Misure dalla scrivania (record 6): `K_SYS | w << 12 | h` area; `K_SYS | SYS_FONT | .. | fs` carattere.
+const K_SYS: u32 = 0x8000_0000;
+const SYS_FONT: u32 = 1 << 24;
+const SYS_WHEEL: u32 = 1 << 25;
+const K_SHIFT: u32 = 1 << 26;
+/// Voci del ☰: 1-4 gli strumenti che ci sono, 5 i dati di prova.
+const PROVA: u16 = 5;
 
 #[repr(C)]
 struct Out {
@@ -31,105 +30,65 @@ static CAPS: [u32; 6] = [6, 4, 1, u32::from_le_bytes(*b"Haik"), u32::from_le_byt
 #[link_section = ".bss.app"]
 static mut OUT: Out = Out { cmds: [0; 4096], reply: [0; 16] };
 
-fn gradi(e7: i32, pos: char, neg: char) -> String {
-    let a = e7.unsigned_abs();
-    format!("{}.{:05}° {}", a / 10_000_000, a % 10_000_000 / 100, if e7 < 0 { neg } else { pos })
+/// La `Pen` della vista sui comandi: l'area parte in (0, 0) del contenuto, il testo in punti.
+struct Cm<'a, 'b> {
+    d: &'a mut Cmds<'b>,
+    m: Misure,
 }
 
-fn t(d: &mut Cmds, x: u16, y: u16, title: bool, c: u8, s: &str) {
-    d.text_st(x, y, 0, title as u8, c, 4, s.as_bytes());
+fn u(v: i32) -> u16 {
+    v.clamp(0, 0xFFFF) as u16
 }
 
-fn paint(d: &mut Cmds, st: &Strumenti) {
-    let bw = (WW - 24) / 4;
-    for (i, n) in NAMES.iter().enumerate() {
-        d.button_h(12 + i as u16 * bw, 10, bw - 6, 28, n, i == st.pagina as usize);
+fn colore(c: Col) -> u8 {
+    match c {
+        Col::Text => T_TEXT,
+        Col::Text2 => T_TEXT2,
+        Col::Text3 => T_TEXT3,
+        Col::Group => T_SIDEBAR,
+        Col::Accent => T_ACCENT,
+        Col::Red => T_RED,
+        Col::Green => 7,
+        Col::Window => T_WINDOW,
+        Col::Sep => T_SEP,
     }
-    let (x, mut y, line) = (16u16, 56u16, 26u16);
-    match st.pagina {
-        Pagina::Posizione => match st.ultimo {
-            None => d.text(x, y, 0, 0, T_TEXT2, false, b"In attesa dei satelliti..."),
-            Some(f) => {
-                t(d, x, y, true, T_TEXT, &gradi(f.lat_e7, 'N', 'S'));
-                t(d, x, y + line + 8, true, T_TEXT, &gradi(f.lon_e7, 'E', 'W'));
-                y += 2 * line + 24;
-                for s in [f.quota_cm.map(|q| format!("Quota {} m", q / 100)), f.velocita_cms.map(|v| format!("Velocità {} km/h", (v * 36 + 500) / 1000)), f.sats.map(|s| format!("Satelliti {s}"))].into_iter().flatten() {
-                    t(d, x, y, false, T_TEXT2, &s);
-                    y += line;
-                }
-                // Mappa: traccia scalata (nord in alto), stessa scala sui due assi.
-                let (aw, ah) = (WW - 32, HH.saturating_sub(y + 16));
-                d.rect(x, y + 4, aw, ah, 6, T_FIELD);
-                let tr = st.traccia();
-                let (mut l0, mut l1, mut o0, mut o1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-                for &(la, lo) in tr {
-                    (l0, l1, o0, o1) = (l0.min(la), l1.max(la), o0.min(lo), o1.max(lo));
-                }
-                let span = ((l1 as i64 - l0 as i64).max(o1 as i64 - o0 as i64)).max(1);
-                let side = (aw.min(ah) as i64 - 24).max(1);
-                let (cx, cy) = ((x + aw / 2) as i64, (y + 4 + ah / 2) as i64);
-                for (k, &(la, lo)) in tr.iter().enumerate() {
-                    let px = cx + (lo as i64 - (o0 as i64 + o1 as i64) / 2) * side / span;
-                    let py = cy - (la as i64 - (l0 as i64 + l1 as i64) / 2) * side / span;
-                    let last = k + 1 == tr.len();
-                    d.circle(px as u16, py as u16, if last { 6 } else { 2 }, if last { T_RED } else { T_TEXT3 });
-                }
-            }
-        },
-        Pagina::Radio if !st.radio_presente => d.text(x, y, 0, 0, T_TEXT2, false, b"Radio non collegata"),
-        Pagina::Radio => {
-            let f = st.freq as i32;
-            let s = if matches!(st.banda, Banda::Fm) { format!("{}.{} MHz", f / 100, f % 100 / 10) } else { format!("{f} kHz") };
-            t(d, x, y, true, T_TEXT, &s);
-            if st.nome_ok {
-                t(d, x, y + line + 8, false, T_TEXT2, core::str::from_utf8(&st.nome).unwrap_or(""));
-            }
-            y += 2 * line + 16;
-            for c in st.lista().iter().take(8) {
-                t(d, x, y, false, T_TEXT2, &format!("{}  ({})", c.freq, c.rssi));
-                y += line;
-            }
-        }
-        Pagina::Bussola => match st.mag {
-            None => d.text(x, y, 0, 0, T_TEXT2, false, b"Sensore non collegato"),
-            Some(m) => {
-                let g = rotta(m);
-                t(d, x, y, true, T_TEXT, &format!("{g}°"));
-                let rad = ((HH - y - 60) / 2).min(WW / 2 - 20);
-                let (cx, cy) = (WW / 2, y + 40 + (HH - y - 60) / 2);
-                d.circle(cx, cy, rad.min(255) as u8, T_TEXT3);
-                d.circle(cx, cy, (rad.min(255) - 2) as u8, T_WINDOW);
-                // L'ago punta al nord: punti lungo -rotta rispetto all'alto.
-                let (s, co) = sen_cos((360 - g as i32) % 360);
-                for k in 1..=8 {
-                    let r = rad as i32 * k / 8;
-                    d.circle((cx as i32 + r * s / 1000) as u16, (cy as i32 - r * co / 1000) as u16, 3, T_RED);
-                }
-                t(d, x + 90, y + 6, false, T_TEXT2, &format!("Inclinazione {} {} mg", st.acc[0], st.acc[1]));
-                let gi = st.giro;
-                t(d, x + 90, y + 6 + line, false, T_TEXT2, &format!("Giroscopio {} {} {} gradi/s", gi[0] / 1000, gi[1] / 1000, gi[2] / 1000));
-            }
-        },
-        Pagina::Rete => {
-            let n = &st.rete;
-            let on = n.fase == Fase::Attiva;
-            d.text(x, y, 0, 1, if on { 7 } else { T_TEXT }, false, [&b"Spenta"[..], b"Connessione...", b"Attiva"][n.fase as usize]);
-            t(d, x, y + line + 8, false, T_TEXT2, &format!("APN {}", n.apn()));
-            for (k, (l, a)) in [("IP", n.ip), ("DNS", n.dns)].into_iter().enumerate() {
-                if let Some([a, b, c, e]) = a {
-                    t(d, x, y + (k as u16 + 2) * line + 8, false, T_TEXT2, &format!("{l} {a}.{b}.{c}.{e}"));
-                }
-            }
-        }
+}
+
+impl Pen for Cm<'_, '_> {
+    fn rect(&mut self, r: Rect, rad: i32, c: Col) {
+        self.d.rect(u(r.x), u(r.y), u(r.w), u(r.h), rad.clamp(0, 255) as u8, colore(c));
+    }
+    fn text(&mut self, r: Rect, al: Al, size: Size, c: Col, s: &str) {
+        // Stile: bit 0 grassetto (i titoli), bit 1 a destra, bit 3 accorciato; il centro è w > 0.
+        let st = match al {
+            Al::Left => 8,
+            Al::Center => 0,
+            Al::Right => 2,
+        } | (size == Size::Title) as u8;
+        self.d.text_st(u(r.x), u(r.y), u(r.w), self.m.corpo(size).clamp(2, 255) as u8, colore(c), st, s.as_bytes());
+    }
+    fn circle(&mut self, x: i32, y: i32, rad: i32, c: Col) {
+        self.d.circle(u(x), u(y), rad.clamp(0, 255) as u8, colore(c));
+    }
+    fn button(&mut self, r: Rect, label: &str, main: bool) {
+        self.d.button_h(u(r.x), u(r.y), u(r.w), u(r.h), label.as_bytes(), main);
     }
 }
 
 fn declare(d: &mut Cmds, st: &Strumenti, reply: &mut [u8; 16]) {
+    let (pag, n) = st.pagine();
     d.menu(b"Vai");
-    for (i, n) in NAMES.iter().enumerate() {
-        let k = [b'C', b't', b'r', b'l', b'+', b'1' + i as u8];
-        d.item(i as u16 + 1, (i == st.pagina as usize) as u8 * 2, &k, n);
+    for (i, p) in pag[..n].iter().enumerate() {
+        d.item(i as u16 + 1, (*p == st.pagina) as u8 * 2, &[b'C', b't', b'r', b'l', b' ', b'1' + i as u8], p.nome().as_bytes());
     }
+    // I dati di prova solo dove non c'è niente di vero: toglierebbero quello che c'è.
+    if st.esempio || n == 0 {
+        if n > 0 {
+            d.sep();
+        }
+        d.item(PROVA, 0, b"", if st.esempio { b"Fine esempio" } else { b"Mostra un esempio" });
+    }
+    d.sys();
     d.declare(reply);
 }
 
@@ -140,11 +99,12 @@ extern "C" fn _start() -> ! {
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
     let mut st = Strumenti::new();
+    let mut m = Misure::new(460, 440, 13);
     let mut dirty = true;
     loop {
         if dirty {
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
-            paint(&mut d, &st);
+            st.vista(&mut Cm { d: &mut d, m }, m);
             d.send(&mut out.reply);
             declare(&mut d, &st, &mut out.reply);
         }
@@ -153,22 +113,36 @@ extern "C" fn _start() -> ! {
             dirty = false;
             continue;
         };
-        let page = if k & CLICK != 0 && k & K_MENU == 0 {
-            let (x, y) = ((k >> 12 & 0xFFF) as u16, (k & 0xFFF) as u16);
-            (10..38).contains(&y).then(|| (x.saturating_sub(12) / ((WW - 24) / 4)) as usize)
-        } else {
-            match k {
-                _ if k & K_MENU != 0 => Some((k & 0xFFFF) as usize - 1),
-                _ if k & K_CTRL != 0 => (k & 0xFF).checked_sub('1' as u32).map(|i| i as usize),
-                9 | K_RIGHT => Some((st.pagina as usize + 1) % 4),
-                K_LEFT => Some((st.pagina as usize + 3) % 4),
-                _ => None,
-            }
-        };
-        if let Some(&p) = page.and_then(|i| PAGES.get(i)) {
-            st.pagina = p;
-        }
         dirty = true;
+        if k & K_SYS != 0 {
+            let f = |s: u32, n: u32| (k >> s & n) as i32;
+            if k & SYS_WHEEL != 0 {
+                dirty = false;
+            } else if k & SYS_FONT != 0 {
+                m = Misure::new(m.w, m.h, f(0, 63).max(8));
+            } else {
+                (m.w, m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+            }
+        } else if k & K_MENU != 0 {
+            match (k & 0xFFFF) as u16 {
+                PROVA if st.esempio => st.fine_esempio(),
+                PROVA => st.esempio(),
+                i => {
+                    st.vai(i as usize - 1);
+                }
+            }
+        } else if k & CLICK != 0 {
+            dirty = st.tocco_vista(m, (k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+        } else if k & K_CTRL != 0 {
+            dirty = (k & 0xFF).checked_sub('1' as u32).is_some_and(|i| st.vai(i as usize));
+        } else {
+            dirty = match k & !K_SHIFT {
+                K_RIGHT => st.vicina(1),
+                K_LEFT => st.vicina(-1),
+                9 => st.vicina(if k & K_SHIFT != 0 { -1 } else { 1 }),
+                _ => false,
+            };
+        }
     }
 }
 

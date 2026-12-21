@@ -6,6 +6,7 @@ use haiku_desk::app::AppKind;
 use haiku_desk::apps::files::{Files, View};
 use haiku_desk::input::{Key, Mods};
 use haiku_desk::{Desk, Overlay, Time};
+use haiku_strumenti::Pagina;
 
 fn shot(d: &mut Desk, dir: &str, name: &str) {
     d.settle();
@@ -1355,6 +1356,20 @@ fn main() {
         }
         d.pointer(d.w * 7 / 8, d.h / 2);
         shot(&mut d, &dir, if corsivo { "caratteri_corsivo" } else { "caratteri" });
+    }
+    // Strumenti: lo stato vuoto (nessun sensore), poi i dati di prova pagina per pagina.
+    for (n, pg) in [("strumenti", None), ("strumenti_posizione", Some(Pagina::Posizione)), ("strumenti_radio", Some(Pagina::Radio)), ("strumenti_bussola", Some(Pagina::Bussola)), ("strumenti_rete", Some(Pagina::Rete))] {
+        if want(n) {
+            let mut d = new(10);
+            let id = d.open(AppKind::Tools, None);
+            if let Some(pg) = pg {
+                let a = d.app_of(id).unwrap();
+                let t = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::tools::Tools) };
+                t.st.esempio();
+                t.st.pagina = pg;
+            }
+            shot(&mut d, &dir, n);
+        }
     }
     if want("dizionario") {
         let mut d = new(10);

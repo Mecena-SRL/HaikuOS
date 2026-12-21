@@ -5,11 +5,10 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Strumenti isolati (posizione, radio, bussola, rete): stato e calcoli di `haiku-strumenti`.
+# Strumenti isolati (posizione, radio, bussola, dati mobili): stato, calcoli e vista di `haiku-strumenti`.
 # Si compila con `apps/build.sh`.
 [dependencies]
 haiku-strumenti = { path = "../strumenti" }
-haiku-memcore = { path = "../../memcore" }
 
 [workspace]
 

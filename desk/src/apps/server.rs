@@ -965,11 +965,7 @@ impl Server {
                 let lab = format!("{} ({})", tr("Predefinita"), s.port);
                 let (bx, by) = if two { (g.x + 14, yy + 38) } else { (fr.r() + 8 + 96 + 8, yy + 1) };
                 button(p, &th, &mut self.hits, Rect::new(bx, by, 140, 28), &lab, false, PORT_DEF);
-                if two {
-                    yy += 36;
-                }
             }
-            yy += 34 + 8;
         }
         for l in &vpn_msg {
             p.text_raw(g.x + 14, yy, th.fs_small, l, th.text2, Face::Ui, Weight::Regular);
