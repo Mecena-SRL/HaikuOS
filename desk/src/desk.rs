@@ -7100,9 +7100,15 @@ impl Desk {
         p.opacity = old;
     }
 
-    /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora).
+    /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
+    /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        self.parla_pos / 3 < self.parla.len()
+        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+    }
+
+    /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
+    pub fn voce_da_capo(&self) -> bool {
+        self.parla_pos == 0
     }
 
     /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
