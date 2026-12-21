@@ -3225,31 +3225,61 @@ fn apri_con_e_app_predefinite() {
     assert_eq!(d.apps_per(txt), [AppKind::Editor, AppKind::Preview]);
     assert_eq!(d.apps_per(jpg), [AppKind::Preview, AppKind::Photos]);
     render(&mut d);
-    let pick = |d: &mut Desk, t: &str| {
-        let r = d.menu_view().into_iter().find(|m| m.1 == t).unwrap_or_else(|| panic!("{t}: {:?}", d.menu_view())).0;
-        d.click(r.cx(), r.cy());
-    };
-    // Tasto destro sull'icona: «Apri con…» porta le app, la predefinita spuntata; Foto una volta.
+    let row = |v: Vec<(Rect, String)>, t: &str| v.iter().find(|m| m.1 == t).unwrap_or_else(|| panic!("{t}: {v:?}")).0;
+    let names = |d: &mut Desk| d.accanto_view().into_iter().map(|m| m.1).collect::<Vec<_>>();
+    // Tasto destro sull'icona, puntatore su «Apri con ›»: accanto le app, la predefinita in cima,
+    // e «Usa sempre» spento.
     let r = d.desk_icon_rect(jpg).unwrap();
     d.right(r.cx(), r.cy());
-    pick(&mut d, "Apri con…");
-    let v: Vec<String> = d.menu_view().into_iter().map(|m| m.1).collect();
-    assert_eq!(v[..2], ["Anteprima", "Foto"]);
-    pick(&mut d, "Foto");
+    let ac = row(d.menu_view(), "Apri con");
+    d.pointer(ac.cx(), ac.cy());
+    assert_eq!(names(&mut d), ["Anteprima", "Foto", "Usa sempre per i file .jpg"]);
+    // Verso Foto in diagonale la lista resta, anche passando sulla voce sotto; giù dritti si chiude.
+    let foto = row(d.accanto_view(), "Foto");
+    d.pointer((ac.cx() + foto.x + 16) / 2, (ac.cy() + foto.cy()) / 2);
+    assert!(!d.accanto_view().is_empty(), "il triangolo la tiene aperta");
+    d.pointer(foto.x + 16, foto.cy());
+    assert_eq!(d.focus_text(), "Foto");
+    d.pointer(ac.cx(), ac.cy());
+    d.pointer(ac.cx(), ac.cy() + ac.h);
+    assert!(d.accanto_view().is_empty(), "su un'altra voce si chiude");
+    // Foto una volta: la predefinita resta.
+    d.pointer(ac.cx(), ac.cy());
+    d.click(foto.x + 16, foto.cy());
     d.settle();
     assert_eq!(d.focus_text(), "Cartolina.jpg, Foto");
     assert_eq!(d.app_per(jpg), AppKind::Preview, "una volta sola: la predefinita resta");
-    // «Scegli l'app predefinita…» › Foto: da qui le .jpg si aprono con Foto, anche dopo il riavvio.
+    // «Usa sempre» (la lista resta aperta) e Foto: da qui le .jpg si aprono con Foto, anche dopo il riavvio.
     d.right(r.cx(), r.cy());
-    pick(&mut d, "Apri con…");
-    pick(&mut d, "Scegli l'app predefinita…");
-    assert_eq!(d.menu_view()[0].1, "-", "in cima la domanda, spenta");
-    pick(&mut d, "Foto");
+    d.click(ac.cx(), ac.cy());
+    let sempre = row(d.accanto_view(), "Usa sempre per i file .jpg");
+    d.click(sempre.cx(), sempre.cy());
+    assert_eq!(names(&mut d)[2], "✓ Usa sempre per i file .jpg");
+    assert_eq!(d.focus_text(), "Usa sempre per i file .jpg. acceso");
+    d.click(foto.x + 16, foto.cy());
     assert_eq!(d.app_per(jpg), AppKind::Photos);
     let t = d.tables_text();
     let mut d2 = desk(1280, 800);
     d2.load_tables(&t);
     assert_eq!(d2.predefinite, [("jpg".to_string(), AppKind::Photos)]);
+    // Con la tastiera (scrivania vuota): Menu, giù fino a «Apri con», → entra nella lista, giù, Invio.
+    let mut d2 = desk(1280, 800);
+    d2.predefinite = vec![("jpg".into(), AppKind::Photos)];
+    render(&mut d2);
+    let r2 = d2.desk_icon_rect(jpg).unwrap();
+    d2.right(r2.cx(), r2.cy());
+    d2.key(Key::Esc, Mods::NONE);
+    d2.pointer(640, 700);
+    d2.key(Key::Menu, Mods::NONE);
+    for k in [Key::Down, Key::Down, Key::Right] {
+        d2.key(k, Mods::NONE);
+    }
+    assert_eq!(d2.focus_text(), "Foto. predefinita", "la scelta della persona è in cima");
+    d2.key(Key::Down, Mods::NONE);
+    assert_eq!(d2.focus_text(), "Anteprima");
+    d2.key(Key::Enter, Mods::NONE);
+    d2.settle();
+    assert_eq!(d2.focus_text(), "Cartolina.jpg, Anteprima");
     // In File la stessa lista: Benvenuto.txt con Anteprima.
     let id = d.open(AppKind::Files, Some(d.fs.desktop));
     d.zoom(id);
@@ -3258,18 +3288,21 @@ fn apri_con_e_app_predefinite() {
     let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
     let c = unsafe { &mut *f }.cell(txt).unwrap();
     d.right(c.cx(), c.cy());
-    pick(&mut d, "Apri con…");
-    pick(&mut d, "Anteprima");
+    let ac = row(d.menu_view(), "Apri con");
+    d.pointer(ac.cx(), ac.cy());
+    assert_eq!(names(&mut d), ["Testo", "Anteprima", "Usa sempre per i file .txt"]);
+    let a = row(d.accanto_view(), "Anteprima");
+    d.click(a.cx(), a.cy());
     d.settle();
     assert_eq!(d.active_app(), Some(AppKind::Preview));
     // Impostazioni › App predefinite: la scelta si vede e si toglie.
-    d.open(AppKind::Settings, None);
-    d.menu_action(1000 + haiku_desk::apps::settings::pane_names().position(|n| n == "App predefinite").unwrap() as u16);
-    render(&mut d);
-    d.menu_action(700);
-    render(&mut d);
-    assert!(d.predefinite.is_empty());
-    assert_eq!(d.app_per(jpg), AppKind::Preview);
+    d2.open(AppKind::Settings, None);
+    d2.menu_action(1000 + haiku_desk::apps::settings::pane_names().position(|n| n == "App predefinite").unwrap() as u16);
+    render(&mut d2);
+    d2.menu_action(700);
+    render(&mut d2);
+    assert!(d2.predefinite.is_empty());
+    assert_eq!(d2.app_per(jpg), AppKind::Preview);
 }
 
 #[test]

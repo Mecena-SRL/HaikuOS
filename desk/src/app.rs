@@ -306,7 +306,8 @@ pub enum Req {
     /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
-    /// «Apri con…» sul file: il sistema mostra le app che sanno aprirlo.
+    /// Il menu che l'app apre riguarda questo file: la sua voce «Apri con ›» (`desk::APRI_CON`)
+    /// mostra accanto le app che sanno aprirlo.
     ApriCon(Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),

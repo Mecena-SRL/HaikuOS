@@ -2632,12 +2632,6 @@ impl App for Files {
                 }
                 self.record(Op::Made(sel));
             }
-            // «Apri con…»: la lista delle app la mostra il sistema (come sulla scrivania).
-            209 => {
-                if let Some(s) = first {
-                    cx.reqs.push(Req::ApriCon(s));
-                }
-            }
             // «Invia a…» (destra nella rosa): l'altra vista e i luoghi di casa.
             210 => {
                 let here = self.pane().dir;
@@ -2692,7 +2686,9 @@ impl App for Files {
                     v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs));
                     v.push(MenuItem::new("Apri in una nuova finestra", "", 154).sym(Sym::Window));
                 } else {
-                    v.push(MenuItem::new("Apri con…", "", 209).sym(Sym::Grid));
+                    // «Apri con ›»: la lista accanto la mostra il sistema, l'app gli dice per quale file.
+                    cx.reqs.push(Req::ApriCon(id));
+                    v.push(MenuItem::new("Apri con", "", crate::desk::APRI_CON).sym(Sym::Grid));
                     v.push(MenuItem::new("Anteprima rapida", "Spazio", 202).sym(Sym::Eye));
                 }
                 v.push(MenuItem::sep());

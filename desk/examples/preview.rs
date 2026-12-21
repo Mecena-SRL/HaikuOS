@@ -236,23 +236,28 @@ fn main() {
         shot(&mut d, &dir, "protetta_testa");
     }
     if want("apricon") {
-        // Apri con e app predefinite: icona della scrivania, lista, scelta per sempre, Impostazioni.
+        // Apri con ›: icona della scrivania, lista accanto con le app, «Usa sempre», File, Impostazioni.
         let mut d = new(12);
         d.settle();
         let jpg = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
         let r = d.desk_icon_rect(jpg).unwrap();
-        let pick = |d: &mut Desk, t: &str| {
-            if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == t) {
-                d.click(m.0.cx(), m.0.cy());
-            }
-        };
+        let riga = |v: Vec<(haiku_desk::geom::Rect, String)>, t: &str| v.into_iter().find(|m| m.1.ends_with(t)).map(|m| m.0);
         d.right(r.cx(), r.cy());
         snap(&mut d, &dir, "apricon_icona");
-        pick(&mut d, "Apri con…");
+        if let Some(ac) = riga(d.menu_view(), "Apri con") {
+            d.pointer(ac.cx(), ac.cy());
+        }
+        if let Some(f) = riga(d.accanto_view(), "Foto") {
+            d.pointer(f.x + 60, f.cy());
+        }
         snap(&mut d, &dir, "apricon_lista");
-        pick(&mut d, "Scegli l'app predefinita…");
+        if let Some(s) = riga(d.accanto_view(), ".jpg") {
+            d.click(s.cx(), s.cy());
+        }
         snap(&mut d, &dir, "apricon_sempre");
-        pick(&mut d, "Foto");
+        if let Some(f) = riga(d.accanto_view(), "Foto") {
+            d.click(f.x + 60, f.cy());
+        }
         shot(&mut d, &dir, "apricon_foto");
         let id = d.open(AppKind::Files, Some(d.fs.desktop));
         d.settle();
@@ -261,7 +266,12 @@ fn main() {
         let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
         if let Some(c) = unsafe { &mut *f }.cell(txt) {
             d.right(c.cx(), c.cy());
-            pick(&mut d, "Apri con…");
+            if let Some(ac) = riga(d.menu_view(), "Apri con") {
+                d.pointer(ac.cx(), ac.cy());
+            }
+            if let Some(a) = riga(d.accanto_view(), "Anteprima") {
+                d.pointer(a.x + 60, a.cy());
+            }
         }
         snap(&mut d, &dir, "apricon_file");
         d.key(Key::Esc, Mods::default());

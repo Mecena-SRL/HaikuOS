@@ -1194,12 +1194,12 @@ impl Settings {
                 p.text_fit(area.x, y, th.fs_small, "Un permesso tolto vale subito; senza background l'app ridotta si ferma.", th.text2, area.w, Weight::Regular);
                 y += th.fs + 12;
             }
-            // Le scelte fatte con «Apri con…» › «Scegli l'app predefinita…»: si vedono e si tolgono qui.
+            // Le scelte fatte con «Apri con ›» e «Usa sempre»: si vedono e si tolgono qui.
             Pane::Apps => {
                 let v = cx.predefinite.to_vec();
                 let g = group!(v.len().max(1) as i32);
                 if v.is_empty() {
-                    line!(g, 0, "Ogni file si apre con l'app del sistema", "Si cambia col tasto destro sul file: Apri con…, Scegli l'app predefinita");
+                    line!(g, 0, "Ogni file si apre con l'app del sistema", "Si cambia col tasto destro sul file: Apri con › Usa sempre");
                 }
                 let say = crate::lang::say;
                 for (k, (e, a)) in v.iter().enumerate() {
