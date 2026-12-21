@@ -5,6 +5,7 @@ use crate::prelude::*;
 use crate::app::Disk;
 use crate::draw::{button, centered, disk_icon, text_in};
 use crate::layout::Screen;
+use crate::install::{self, Mode};
 use crate::ops::human;
 use haiku_gui::layout::Rect;
 use haiku_gui::palette::Tok;
@@ -17,6 +18,10 @@ pub const MIN_BYTES: u64 = 2 << 30;
 pub enum Step {
     Welcome,
     Disk,
+    /// Come partizionare (`MODES`).
+    Layout,
+    /// Istruzioni per il partizionamento manuale con Dischi.
+    Manual,
     Confirm,
     /// Passo concluso dell'installazione (0..=4).
     Work(u8),
@@ -29,12 +34,14 @@ pub enum Act {
     Next,
     Back,
     Pick(usize),
+    /// Riga di `MODES`.
+    Layout(usize),
 }
 
 /// Cosa chiede la procedura al sistema.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cmd {
-    Install(usize),
+    Install(usize, Mode),
     Quit,
     Reboot,
 }
@@ -43,6 +50,21 @@ pub struct Wizard {
     pub step: Step,
     pub disks: Vec<Disk>,
     pub sel: Option<usize>,
+    /// Riga scelta di `MODES`.
+    pub lay: Option<usize>,
+}
+
+/// Schemi di partizionamento; `None` = manuale (si prepara da soli con Dischi).
+pub const MODES: [(Option<Mode>, &str); 4] = [
+    (Some(Mode::Auto), "Automatico (consigliato): sistema in due copie, i tuoi dati a parte"),
+    (Some(Mode::Single), "Partizione unica: più semplice, senza ritorno indietro negli aggiornamenti"),
+    (Some(Mode::Free), "Accanto ad altri sistemi: usa solo lo spazio libero"),
+    (None, "Manuale: prepari tu le partizioni con Dischi"),
+];
+
+/// Perché uno schema non si può usare sul disco scelto.
+pub fn mode_refuse(d: &Disk, m: Option<Mode>) -> Option<&'static str> {
+    (m == Some(Mode::Free) && install::gap(&d.view).is_none()).then_some("nessuno spazio libero (1,25 GB)")
 }
 
 /// Perché un disco non si può usare (in uso dal sistema, troppo piccolo).
@@ -58,7 +80,7 @@ pub fn refuse(d: &Disk) -> Option<&'static str> {
 
 impl Wizard {
     pub fn new(disks: Vec<Disk>) -> Wizard {
-        Wizard { step: Step::Welcome, disks, sel: None }
+        Wizard { step: Step::Welcome, disks, sel: None, lay: None }
     }
 
     pub fn handle(&mut self, a: Act) -> Option<Cmd> {
@@ -67,13 +89,18 @@ impl Wizard {
             (Welcome, Act::Next) => self.step = Disk,
             (Welcome, Act::Back) => return Some(Cmd::Quit),
             (Disk, Act::Pick(i)) if i < self.disks.len() && refuse(&self.disks[i]).is_none() => self.sel = Some(i),
-            (Disk, Act::Next) if self.sel.is_some() => self.step = Confirm,
+            (Disk, Act::Next) if self.sel.is_some() => self.step = Layout,
             (Disk, Act::Back) => self.step = Welcome,
+            (Layout, Act::Layout(i)) if i < MODES.len() && self.sel.is_some_and(|d| mode_refuse(&self.disks[d], MODES[i].0).is_none()) => self.lay = Some(i),
+            (Layout, Act::Next) if self.lay.is_some() => self.step = if self.mode().is_some() { Confirm } else { Manual },
+            (Layout, Act::Back) => self.step = Disk,
+            (Manual, Act::Next) => return Some(Cmd::Quit),
+            (Manual, Act::Back) => self.step = Layout,
             (Confirm, Act::Next) => {
                 self.step = Work(0);
-                return self.sel.map(Cmd::Install);
+                return self.sel.zip(self.mode()).map(|(d, m)| Cmd::Install(d, m));
             }
-            (Confirm, Act::Back) => self.step = Disk,
+            (Confirm, Act::Back) => self.step = Layout,
             (Done, Act::Next) => return Some(Cmd::Reboot),
             (Done | Failed(_), Act::Back) | (Failed(_), Act::Next) => return Some(Cmd::Quit),
             _ => {}
@@ -81,12 +108,19 @@ impl Wizard {
         None
     }
 
+    /// Schema scelto (`None` = manuale o nessuno).
+    pub fn mode(&self) -> Option<Mode> {
+        self.lay.and_then(|i| MODES[i].0)
+    }
+
     /// Etichette dei pulsanti (indietro, avanti); vuota = pulsante assente.
     fn labels(&self) -> (&'static str, &'static str) {
         match self.step {
             Step::Welcome => ("Prova HaikuOS", "Installa"),
             Step::Disk => ("Indietro", if self.sel.is_some() { "Avanti" } else { "" }),
-            Step::Confirm => ("Indietro", "Cancella e installa"),
+            Step::Layout => ("Indietro", if self.lay.is_some() { "Avanti" } else { "" }),
+            Step::Manual => ("Indietro", "Chiudi"),
+            Step::Confirm => ("Indietro", if self.mode() == Some(Mode::Free) { "Installa" } else { "Cancella e installa" }),
             Step::Work(_) => ("", ""),
             Step::Done => ("Continua a provare", "Riavvia"),
             Step::Failed(_) => ("", "Chiudi"),
@@ -136,6 +170,9 @@ pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
     if w.step == Step::Disk {
         v.extend(disk_rows(&g, w.disks.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Pick(i))));
     }
+    if w.step == Step::Layout {
+        v.extend(disk_rows(&g, MODES.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Layout(i))));
+    }
     v
 }
 
@@ -159,11 +196,12 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
     let n = match w.step {
         Step::Welcome => 0,
         Step::Disk => 1,
-        Step::Confirm => 2,
-        _ => 3,
+        Step::Layout | Step::Manual => 2,
+        Step::Confirm => 3,
+        _ => 4,
     };
-    let steps = ["Benvenuto", "Disco", "Conferma", "Installazione"];
-    let sw = (g.card.w - 2 * g.pad) / 4;
+    let steps = ["Benvenuto", "Disco", "Schema", "Conferma", "Installazione"];
+    let sw = (g.card.w - 2 * g.pad) / 5;
     for (i, l) in steps.iter().enumerate() {
         let r = Rect::new(g.card.x + g.pad + i as i32 * sw, head.y + head.h + g.font / 2, sw - 6, g.font * 2);
         let on = i <= n;
@@ -192,16 +230,35 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
                 lines(c, &g, body + g.font * 2, &["Nessun disco trovato (SATA, NVMe o IDE)."], Tok::A(11));
             }
         }
+        Step::Layout => {
+            lines(c, &g, body, &["Come vuoi partizionare il disco?"], Tok::T0);
+            let d = &w.disks[w.sel.unwrap_or(0)];
+            for (i, (r, (m, t))) in disk_rows(&g, MODES.len()).into_iter().zip(MODES).enumerate() {
+                let no = mode_refuse(d, m);
+                let on = w.lay == Some(i);
+                c.rect_rounded(r, g.font / 2, if on { Tok::T3 } else if no.is_some() { Tok::T1 } else { Tok::A(6) });
+                let ink = if on { Tok::T1 } else if no.is_some() { Tok::A(6) } else { Tok::T0 };
+                text_in(c, r, r.x + g.font, g.font, &format!("{t}{}", no.map(|n| format!("  ·  {n}")).unwrap_or_default()), ink);
+            }
+        }
+        Step::Manual => lines(c, &g, body, &[
+            "Prepara le partizioni con Dischi (F7): riduci o elimina quelle che non servono.",
+            "Poi riapri questa procedura (F8) e scegli «Accanto ad altri sistemi».",
+            "Le partizioni già presenti non vengono toccate.",
+        ], Tok::T0),
         Step::Confirm => {
             let d = &w.disks[w.sel.unwrap_or(0)];
+            let m = w.mode();
             let what = format!("Disco: {} ({})", d.info.model, human(d.bytes()));
+            let free = m == Some(Mode::Free);
             lines(c, &g, body, &[
                 &what,
-                "1. Nuova tabella delle partizioni GPT",
+                if free { "1. Le partizioni esistenti restano dove sono" } else { "1. Nuova tabella delle partizioni GPT" },
                 "2. Partizione di avvio EFI da 256 MB con il menu di HaikuOS",
-                "3. Il resto del disco per HaikuOS e i tuoi file (Kintsugi)",
+                if m == Some(Mode::Auto) { "3. Due copie del sistema (A e B), poi i tuoi file (Kintsugi)" } else { "3. Sistema nella EFI e il resto per i tuoi file (Kintsugi)" },
             ], Tok::T0);
-            lines(c, &g, body + g.font * 7, &["Tutti i dati attuali di questo disco verranno cancellati."], Tok::A(11));
+            let warn = if free { "Verrà usato solo lo spazio libero del disco." } else { "Tutti i dati attuali di questo disco verranno cancellati." };
+            lines(c, &g, body + g.font * 7, &[warn], if free { Tok::T0 } else { Tok::A(11) });
         }
         Step::Work(k) => {
             let msg = ["Preparo il disco…", "Creo le partizioni…", "Copio i file di avvio…", "Verifico la scrittura…", "Fatto"];
@@ -226,7 +283,7 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
         button(c, back, lb, g.font, Tok::A(6), Tok::T0);
     }
     if !ln.is_empty() {
-        let fill = if w.step == Step::Confirm { Tok::A(11) } else { Tok::T3 };
+        let fill = if w.step == Step::Confirm && w.mode() != Some(Mode::Free) { Tok::A(11) } else { Tok::T3 };
         button(c, next, ln, g.font, fill, Tok::T1);
     }
 }
