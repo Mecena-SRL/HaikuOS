@@ -63,6 +63,9 @@ pub struct Win {
     /// Zona libera dell'intestazione data all'app (`App::head_tool`).
     zone: Rect,
     lead: Rect,
+    /// Barra unica: la riga degli strumenti va su (o giù), da quando (ms), il suo posto
+    /// nell'intestazione rispetto alla cornice, le voci (`App::riga`).
+    unica: Option<(bool, u32, Rect, [i32; 5])>,
     anim: Option<WinAnim>,
 }
 
@@ -534,6 +537,8 @@ pub struct Desk {
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
     /// `avviso` dei tavoli.
     pub alarms: Vec<(AppKind, u32, String)>,
+    /// Cartellini disegnati l'ultima volta (nome, tempo che manca): cambiano, si ridisegnano.
+    cart: Vec<(String, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
     /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
@@ -732,6 +737,7 @@ impl Desk {
             lente: 4,
             memo: String::new(),
             alarms: Vec::new(),
+            cart: Vec::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
@@ -745,6 +751,7 @@ impl Desk {
         if hour_changed {
             self.restyle();
         }
+        self.rinfresca_cartellini();
         if min_changed {
             self.scene_ok = false;
         } else if matches!(self.cfg.clock, Clock::Seconds) {
@@ -1059,7 +1066,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file, doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -1503,8 +1510,7 @@ impl Desk {
     /// disturbare» e se uguali a quello di prima (sveglia rimandata). Quelli di più di dieci minuti
     /// fa (a sistema spento) si lasciano.
     fn ring_alarms(&mut self) {
-        let t = self.time;
-        let now = (haiku_orologio::days(t.year as i32, t.month, t.day).max(0) as u32 * 86_400) + t.hour * 3600 + t.min * 60 + t.sec;
+        let now = self.adesso();
         if !self.alarms.iter().any(|a| a.1 <= now) {
             return;
         }
@@ -1517,6 +1523,62 @@ impl Desk {
             self.notifs.insert(0, n);
             self.notifs.truncate(30);
             self.scene_ok = false;
+        }
+    }
+
+    /// Secondi di qui dal 2000, come Orologio e gli avvisi a tempo.
+    pub fn adesso(&self) -> u32 {
+        let t = self.time;
+        haiku_orologio::days(t.year as i32, t.month, t.day).max(0) as u32 * 86_400 + t.hour * 3600 + t.min * 60 + t.sec
+    }
+
+    /// Cartellini (docs/carta-e-luce.md §4): solo ciò che la persona ha avviato e che finisce entro
+    /// 8 ore, per ora i timer di Orologio. Nome e tempo che manca («5 min»; nell'ultimo minuto
+    /// «0:42», l'unico che cambia ogni secondo); in cima quello che finisce prima, al massimo 3.
+    pub fn cartellini(&self) -> Vec<(String, String)> {
+        let now = self.adesso();
+        let mut v: Vec<(u32, &str)> = self.alarms.iter().filter(|a| a.0 == AppKind::Clock && a.1 > now && a.1 - now <= 8 * 3600).filter_map(|a| Some((a.1, a.2.strip_prefix("Timer finito: ")?))).collect();
+        v.sort();
+        v.into_iter()
+            .take(3)
+            .map(|(t, n)| {
+                let (s, m) = (t - now, (t - now).div_ceil(60));
+                let left = if s < 60 { format!("0:{s:02}") } else if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) };
+                (n.into(), left)
+            })
+            .collect()
+    }
+
+    /// Dove pendono `n` cartellini: dalla barra, a destra sotto lo stato (sotto «Fotocamera accesa»).
+    pub fn cartellini_rects(&self, n: usize) -> Vec<Rect> {
+        let th = &self.th;
+        let (w, h) = (th.fs * 11, th.fs_small * 3 / 2 + 6);
+        let y = if self.bar_visible() { th.bar_h } else { 0 } + 4 + if crate::apps::camera::accesa() { h + 4 } else { 0 };
+        (0..n as i32).map(|i| Rect::new(self.w - w - 6, y + i * (h + 4), w, h)).collect()
+    }
+
+    /// Il tempo che manca è cambiato: si ridisegnano solo i cartellini.
+    fn rinfresca_cartellini(&mut self) {
+        let c = self.cartellini();
+        if c != self.cart {
+            for r in self.cartellini_rects(c.len().max(self.cart.len())) {
+                self.damage(r.inset(-2));
+            }
+            self.cart = c;
+        }
+    }
+
+    fn paint_cartellini(&mut self, p: &mut Painter) {
+        let (v, th) = (self.cartellini(), self.th);
+        let fs = th.fs_small;
+        for (r, (n, left)) in self.cartellini_rects(v.len()).into_iter().zip(&v) {
+            p.rrect(r, r.h / 2, th.window);
+            p.stroke(r, r.h / 2, 1, th.sep);
+            draw_sym(p, &mut self.icons, Sym::Clock, Rect::new(r.x + 8, r.y + (r.h - fs) / 2, fs, fs), th.accent);
+            let ty = r.y + (r.h - fs * 5 / 4) / 2;
+            let lw = p.text_w_ex(fs, left, crate::text::Face::Ui, Weight::Bold);
+            p.text_b(r.r() - 10 - lw, ty, fs, left, th.text);
+            p.text_fit(r.x + 14 + fs, ty, fs, n, th.text2, r.w - lw - fs - 30, Weight::Regular);
         }
     }
 
@@ -1990,6 +2052,7 @@ impl Desk {
                 Req::Alarms(app, v) => {
                     self.alarms.retain(|a| a.0 != app);
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
+                    self.rinfresca_cartellini();
                 }
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
@@ -2157,6 +2220,12 @@ impl Desk {
                     Some(i) => hit.push(self.wins[i].frame),
                     None => {}
                 }
+            }
+        }
+        // Barra unica: la riga che sale o scende ridisegna solo il suo foglio.
+        for w in self.wins.iter().filter(|w| !w.min && w.space == self.space) {
+            if w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220) {
+                hit.push(w.frame);
             }
         }
         if busy || any {
@@ -2820,7 +2889,39 @@ impl Desk {
         if self.slim(i) {
             return SLIM;
         }
-        self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h } else { 0 }
+        self.head_h() + if self.wins[i].app.has_toolbar() && !self.wins[i].app.head_tool() { self.th.title_h * (1024 - self.su_e(i).0) / 1024 } else { 0 }
+    }
+
+    /// Barra unica: quanto la riga degli strumenti è salita nell'intestazione (0..=1024, 200 ms come
+    /// la data nella barra di sistema) e il tempo verso su, senza l'ease. Scendere è la salita
+    /// all'indietro.
+    fn su_e(&self, i: usize) -> (i32, i32) {
+        self.unica(i).map_or((0, 0), |(su, t0, ..)| {
+            let t = self.now.wrapping_sub(t0).min(200) as i32 * 1024 / 200;
+            let t = if su { t } else { 1024 - t };
+            (ease(t, false), t)
+        })
+    }
+
+    /// La barra unica del foglio `i`, dove vale.
+    fn unica(&self, i: usize) -> Option<(bool, u32, Rect, [i32; 5])> {
+        self.wins[i].unica.filter(|_| self.unica_qui() && self.seal() && !self.slim(i))
+    }
+
+    /// La barra unica è delle finestre col puntatore: scrivania e tablet (il telefono ha la sua riga
+    /// del titolo, terminale e tasti la loro griglia).
+    fn unica_qui(&self) -> bool {
+        matches!(self.forma, Forma::Scrivania | Forma::Tablet)
+    }
+
+    /// La riga salita del foglio `i` (solo tutta su) e lo scarto verso il suo posto nell'area
+    /// dell'app, per darle il clic.
+    fn riga_alta(&self, i: usize) -> Option<(Rect, (i32, i32))> {
+        let (f, hh) = (self.wins[i].frame, self.head_h());
+        self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024).map(|(_, _, b, v)| {
+            let r = Rect::new(f.x + b.x, f.y + b.y, b.w, b.h);
+            (r, (f.x + v[0] - r.x, f.y + hh - v[4] + v[1] - r.y))
+        })
     }
 
     /// Foglio a schermo intero senza intestazione né riga in fondo (`App::bare`).
@@ -3100,6 +3201,14 @@ impl Desk {
             }
             Overlay::None => {}
         }
+        // Un cartellino apre la sua app dove serve: Orologio sui timer.
+        if self.cartellini_rects(self.cartellini().len()).iter().any(|r| r.contains(x, y)) {
+            let id = self.open(AppKind::Clock, None);
+            if let Some(i) = self.index(id) {
+                self.wins[i].app.go("timer");
+            }
+            return;
+        }
         // «Foglio chiuso · Annulla»: un clic lo riapre com'era.
         if self.closed_rect().is_some_and(|r| r.contains(x, y)) {
             self.reopen_closed();
@@ -3205,6 +3314,15 @@ impl Desk {
                 }
                 if self.menu_button(&f).is_some_and(|m| head && m.inset(-2).contains(x, y)) {
                     return self.hamburger(id);
+                }
+                // Barra unica: la riga salita riceve il clic come al suo posto (File passa da `zone`).
+                if let Some((_, d)) = self.riga_alta(i).filter(|(r, _)| head && r.contains(x, y) && !self.wins[i].app.has_toolbar()) {
+                    {
+                        let mut cx = ctx!(self);
+                        self.wins[i].app.down(&mut cx, x + d.0, y + d.1, clicks, mods);
+                    }
+                    self.process_reqs();
+                    return self.touched(id);
                 }
                 // Glifo (il foglietto del documento), linguette del fascicolo, verbi della zona libera.
                 if let Some(h) = self.head_at(i, x, y).filter(|_| head && self.seal()) {
@@ -3418,6 +3536,7 @@ impl Desk {
                 }
             }
             Drag::App { id } => {
+                self.lascia(x, y);
                 if let Some(i) = self.index(id) {
                     let mut cx = ctx!(self);
                     self.wins[i].app.up(&mut cx, x, y);
@@ -3458,29 +3577,56 @@ impl Desk {
                     }
                 }
             }
-            Drag::Icon { id, .. } => {
-                // Sul Cestino lo butta; su una tessera, una linguetta o un foglio lo apre con quell'app
-                // (docs/analisi-ui-ux.md F11). File resta fuori: lì un file si sposta, non si apre.
-                let (items, _) = self.dock_layout();
-                let to = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)).map(|t| t.0) {
-                    Some(DockItem::Trash) => {
-                        self.fs.trash_it(id);
-                        self.segna(Passo::Cestino(id), "Sposta nel Cestino");
-                        self.desk_sel = None;
-                        None
-                    }
-                    Some(DockItem::App(k)) => Some(k),
-                    Some(DockItem::Sheet(w)) => self.index(w).map(|i| self.wins[i].app.kind()),
-                    Some(_) => None,
-                    None => self.win_at(x, y).map(|i| self.wins[i].app.kind()),
-                };
-                if let Some(k) = to.filter(|k| *k != AppKind::Files) {
-                    self.open(k, Some(id));
-                }
-            }
+            Drag::Icon { .. } => self.lascia(x, y),
             _ => {}
         }
         self.drag = Drag::None;
+    }
+
+    /// I file portati fuori dal loro posto col puntatore in (`x`, `y`): un'icona della scrivania
+    /// spostata di qualche punto, o i file che File trascina fuori dal suo foglio.
+    fn portati(&self, x: i32, y: i32) -> Vec<Id> {
+        let v = match self.drag {
+            Drag::Icon { id, x: sx, y: sy } if (x - sx).abs() + (y - sy).abs() > 8 => vec![id],
+            Drag::App { id } => self.index(id).filter(|&i| !self.wins[i].frame.contains(x, y)).map_or(Vec::new(), |i| self.wins[i].app.carried()),
+            _ => Vec::new(),
+        };
+        v.into_iter().filter(|&f| self.fs.exists(f)).collect()
+    }
+
+    /// Dove cadono: Cestino (`None`), tessera o linguetta dell'Orizzonte, o un foglio; mai File, che
+    /// i file li sposta e non li apre (docs/analisi-ui-ux.md F11).
+    fn bersaglio(&self, x: i32, y: i32) -> Option<(Rect, Option<AppKind>)> {
+        let (items, _) = self.dock_layout();
+        let b = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)) {
+            Some(&(DockItem::Trash, r)) => return Some((r, None)),
+            Some(&(DockItem::App(k) | DockItem::Gruppo(k), r)) => Some((r, k)),
+            Some(&(DockItem::Sheet(w), r)) => self.index(w).map(|i| (r, self.wins[i].app.kind())),
+            Some(_) => None,
+            None => self.win_at(x, y).map(|i| (self.wins[i].frame, self.wins[i].app.kind())),
+        };
+        b.filter(|b| b.1 != AppKind::Files).map(|(r, k)| (r, Some(k)))
+    }
+
+    /// Rilascio dei file portati: l'app su cui cadono li apre, il Cestino li butta.
+    fn lascia(&mut self, x: i32, y: i32) {
+        let v = self.portati(x, y);
+        match self.bersaglio(x, y).filter(|_| !v.is_empty()) {
+            Some((_, None)) => {
+                for f in v {
+                    self.fs.trash_it(f);
+                    self.segna(Passo::Cestino(f), "Sposta nel Cestino");
+                }
+                self.desk_sel = None;
+            }
+            Some((_, Some(k))) => {
+                let v: Vec<Id> = v.into_iter().filter(|&f| !self.fs.node(f).is_dir()).collect();
+                for f in v {
+                    self.open(k, Some(f));
+                }
+            }
+            None => {}
+        }
     }
 
     fn context_at(&mut self, x: i32, y: i32) -> Option<(Vec<MenuItem>, i32, i32, Option<u32>, bool)> {
@@ -5587,10 +5733,29 @@ impl Desk {
             Overlay::None if self.dock_foc > 0 => self.dock_layout().0.get(self.dock_foc - 1).map(|e| e.1),
             Overlay::Mission if self.ksel > 0 => self.mission_layout().get(self.ksel - 1).map(|e| e.1),
             Overlay::Notifications if self.ksel > 0 => self.notif_rows().get(self.ksel - 1).map(|e| e.1),
+            // Un file portato: il posto dove cadrebbe.
+            _ if !self.portati(self.mx, self.my).is_empty() => self.bersaglio(self.mx, self.my).map(|b| b.0),
             _ => None,
         };
         if let Some(r) = r {
             p.stroke(r.inset(-4), 12, 2, self.th.accent);
+        }
+        // Cosa si porta: il segno del primo file accanto al puntatore, col numero se sono di più.
+        let v = self.portati(self.mx, self.my);
+        if let Some(&f) = v.first() {
+            let (th, n) = (self.th, self.fs.node(f));
+            let ic = file_icon(&n.kind, &n.name);
+            // Sotto e a destra del puntatore; in fondo allo schermo (sull'Orizzonte) sopra.
+            let y = if self.my + 52 > self.h { self.my - 48 } else { self.my + 12 };
+            let r = Rect::new((self.mx + 12).min(self.w - 40), y, 36, 36);
+            draw_app(p, &mut self.icons, ic, r);
+            if v.len() > 1 {
+                let t = format!("{}", v.len());
+                let w = p.text_w(th.fs_small, &t) + 10;
+                let b = Rect::new(r.r() - w / 2, r.y - 6, w.max(18), 18);
+                p.rrect(b, 9, th.accent);
+                p.text_center(b, th.fs_small, &t, th.on(th.accent), Weight::Bold);
+            }
         }
     }
 
@@ -5834,6 +5999,7 @@ impl Desk {
             self.paint_bar(p);
         }
         self.paint_closed(p);
+        self.paint_cartellini(p);
         self.paint_toasts(p);
         self.paint_lettore(p);
         match self.overlay {
@@ -5982,6 +6148,10 @@ impl Desk {
         // Quel che c'è sotto gli angoli (altri fogli, l'alone): il contenuto è rettangolare, poi torna.
         let sotto = sotto_angoli(p, f, rad);
         p.rrect(f, rad, th.window);
+        // L'intestazione per prima: decide se la riga degli strumenti sale (barra unica).
+        let old = p.clip_to(f);
+        let tip = if seal { self.paint_head(p, i, focus) } else { None };
+        let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let tbh = self.top_h(i);
         let sy = if seal { tbh } else { 0 };
@@ -6004,8 +6174,6 @@ impl Desk {
         let cfg = self.cfg;
         let has_tool = self.wins[i].app.has_toolbar();
         {
-            let old = p.clip_to(f);
-            let tip = if seal { self.paint_head(p, i, focus) } else { None };
             let mut cx = ctx!(self);
             // Barra del titolo (q001-q004).
             if seal {
@@ -6018,9 +6186,12 @@ impl Desk {
                     if l.w > 0 {
                         self.wins[i].app.toolbar_lead(&mut cx, p, l);
                     }
-                } else if has_tool {
-                    let row = Rect::new(f.x, f.y + hh, f.w, tbh - hh);
+                } else if has_tool && e < 1024 {
+                    // Barra unica: salendo scivola sotto l'intestazione, col contenuto.
+                    let row = Rect::new(f.x, f.y + tbh - th.title_h, f.w, th.title_h);
+                    let oc = p.clip_to(Rect::new(f.x, f.y + hh, f.w, tbh - hh));
                     self.wins[i].app.toolbar(&mut cx, p, row);
+                    p.restore(oc);
                     p.fill(Rect::new(f.x, row.b() - 1, f.w, 1), th.sep);
                 }
             } else {
@@ -6046,9 +6217,31 @@ impl Desk {
                     p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
                 }
             }
+            // Barra unica: l'app a comandi disegna più in alto e la sua riga scivola sotto
+            // l'intestazione; lassù le voci compaiono nell'ultimo terzo, quando i verbi sono passati.
+            // Scendendo (non ci stanno più) spariscono subito, per non coprire titolo e verbi.
+            let area = match self.wins[i].unica.filter(|_| e > 0 && !has_tool) {
+                Some((.., v)) => Rect::new(content.x, content.y - v[4] * e / 1024, content.w, content.h + v[4] * e / 1024),
+                None => content,
+            };
             let oc = p.clip_to(content);
-            self.wins[i].app.draw(&mut cx, p, content, focus);
+            self.wins[i].app.draw(&mut cx, p, area, focus);
             p.restore(oc);
+            // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
+            let w = &mut self.wins[i];
+            if let (Some(u), Some(v)) = (w.unica.as_mut(), w.app.riga(p, &th)) {
+                u.3 = v;
+            }
+            if let Some((_, _, b, _)) = self.wins[i].unica.filter(|u| u.0 && t > 640) {
+                let (o, r) = (p.opacity, Rect::new(f.x + b.x, f.y + b.y, b.w, b.h));
+                p.opacity = ((t - 640) * 255 / 384) as u32;
+                if has_tool {
+                    self.wins[i].app.toolbar(&mut cx, p, r);
+                } else {
+                    self.wins[i].app.draw_riga(&mut cx, p, r);
+                }
+                p.opacity = o;
+            }
             self.paint_foot(p, i);
             if let Some(t) = tip {
                 self.paint_tip(p, t);
@@ -8137,6 +8330,11 @@ impl Desk {
 
     pub fn frame_of(&self, id: u32) -> Option<Rect> {
         self.index(id).map(|i| self.wins[i].frame)
+    }
+
+    /// La riga degli strumenti salita nell'intestazione (barra unica), per le prove.
+    pub fn riga_salita(&self, id: u32) -> Option<Rect> {
+        self.index(id).and_then(|i| self.riga_alta(i)).map(|r| r.0)
     }
 
     /// Zona dell'intestazione data all'app (`App::head_tool`), per le prove.

@@ -1527,6 +1527,13 @@ fn list_cols(r: Rect) -> [(&'static str, Sort, Rect); 4] {
 }
 
 impl App for Files {
+    fn carried(&self) -> Vec<Id> {
+        match self.drag {
+            FDrag::Item { moving: true, .. } => self.pane().sel.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     fn kind(&self) -> AppKind {
         AppKind::Files
     }
@@ -1629,6 +1636,14 @@ impl App for Files {
             }
             self.tool.push((lr, 30 + pi as u8));
         }
+    }
+
+    fn riga(&self, p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
+        // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
+        // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
+        let b = (th.title_h * 6 / 10).max(14);
+        let sw = p.text_w(th.fs_small, if self.split() { "Chiudi" } else { "Dividi" }) + b + 8;
+        Some([0, 0, 6 * b + sw + 354, th.title_h.min(th.head_h - 8), th.title_h])
     }
 
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {

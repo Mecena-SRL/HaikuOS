@@ -3030,6 +3030,58 @@ fn frecce_ovunque() {
 }
 
 #[test]
+fn file_portato_fuori_da_file_si_apre_con_l_app() {
+    let mut d = desk(1280, 800);
+    let pics = d.fs.pictures;
+    let a = d.open(AppKind::Preview, None);
+    let id = d.open(AppKind::Files, Some(pics));
+    d.settle();
+    render(&mut d);
+    let sel = (0..30)
+        .find_map(|_| {
+            d.key(Key::Right, Mods::NONE);
+            d.app_of(id).unwrap().selected().filter(|&s| !d.fs.node(s).is_dir())
+        })
+        .expect("un file");
+    let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+    let drag = |d: &mut Desk, tx: i32, ty: i32| {
+        d.pointer(x, y);
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.pointer(x + 12, y + 4);
+        d.pointer(tx, ty);
+        render(d);
+        d.event(Event::Button { left: false, right: false, middle: false });
+        d.settle();
+    };
+    // Lasciato dentro File non si apre niente (lì un file si sposta).
+    let n = d.window_ids().len();
+    drag(&mut d, x + 30, y + 10);
+    assert_eq!(d.window_ids().len(), n);
+    // Sulla linguetta di Anteprima: Anteprima lo apre.
+    let t = d.horizon_tab(a).expect("linguetta di Anteprima");
+    drag(&mut d, t.cx(), t.cy());
+    assert_eq!(d.focus_text(), format!("{}, Anteprima", d.fs.display_name(sel)));
+}
+
+#[test]
+fn cartellini_dei_timer() {
+    let mut d = desk(1280, 800);
+    let now = d.adesso();
+    d.alarms.push((AppKind::Clock, now + 300, "Timer finito: Pasta".into()));
+    d.alarms.push((AppKind::Clock, now + 42, "Timer finito: Tè".into()));
+    // Oltre 8 ore e le sveglie non pendono dalla barra.
+    d.alarms.push((AppKind::Clock, now + 9 * 3600, "Timer finito: Pane".into()));
+    d.alarms.push((AppKind::Clock, now + 600, "Sveglia: Lavoro".into()));
+    assert_eq!(d.cartellini(), [("Tè".to_string(), "0:42".to_string()), ("Pasta".into(), "5 min".into())]);
+    // Un clic apre Orologio.
+    render(&mut d);
+    let r = d.cartellini_rects(2)[1];
+    d.click(r.cx(), r.cy());
+    d.settle();
+    assert_eq!(d.active_app(), Some(AppKind::Clock));
+}
+
+#[test]
 fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Documents, None);
@@ -3208,4 +3260,66 @@ fn installa_haikuos_solo_dalla_chiavetta() {
     assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
     d.open(AppKind::Setup, None);
     assert_eq!(d.take_external(), Some(AppKind::Setup), "lo apre il kernel, non una finestra");
+}
+
+#[test]
+fn la_riga_degli_strumenti_sale_nel_titolo_se_ci_sta_intera() {
+    // Ivan 21/12/2026, barra unica: la riga di Carta sale nell'intestazione se ci sta intera col nome
+    // del documento, e i verbi vanno accanto ai cerchi; stretta resta sotto; sale in 200 ms.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Documents, None);
+    d.settle();
+    d.set_frame(id, Rect::new(60, 60, 1160, 560));
+    render(&mut d);
+    let r = d.riga_salita(id).expect("la riga sale");
+    let h = d.head_view(id);
+    let at = |h: &[(Rect, String)], s: &str| h.iter().find(|v| v.1 == s).unwrap().0;
+    let (glifo, cerca) = (at(&h, "glifo"), at(&h, "Cerca"));
+    assert!(r.y == 68 && r.h == 24 && r.r() < glifo.x && cerca.r() + 12 <= r.x, "{r:?} {h:?}");
+    assert!(cerca.x < 240, "i verbi accanto ai cerchi: {cerca:?}");
+    d.set_frame(id, Rect::new(60, 60, 640, 560));
+    render(&mut d);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.riga_salita(id), None);
+    assert!(at(&d.head_view(id), "Cerca").x > 330, "di nuovo al centro: {:?}", d.head_view(id));
+    d.set_frame(id, Rect::new(60, 60, 1160, 560));
+    render(&mut d);
+    let t = d.now;
+    d.tick(t + 100);
+    render(&mut d);
+    assert_eq!(d.riga_salita(id), None, "a metà strada");
+    d.tick(t + 250);
+    render(&mut d);
+    assert_eq!(d.riga_salita(id), Some(r));
+}
+
+#[test]
+fn le_viste_dell_orologio_salite_si_cliccano_nel_titolo() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Clock, None);
+    d.settle();
+    render(&mut d);
+    let r = d.riga_salita(id).expect("le viste salgono");
+    assert!(d.head_view(id).iter().any(|v| v.1 == "Aggiungi città"));
+    // Seconda vista su quattro: Sveglie, col suo verbo.
+    d.click(r.x + r.w * 3 / 8, r.cy());
+    render(&mut d);
+    assert!(d.head_view(id).iter().any(|v| v.1 == "Nuova"), "{:?}", d.head_view(id));
+}
+
+#[test]
+fn la_barra_di_file_sale_nel_titolo_e_scende_se_stretta() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    d.set_frame(id, Rect::new(60, 60, 1160, 600));
+    render(&mut d);
+    let z = d.zone_of(id).unwrap();
+    assert!(z.y > 60 && z.b() < 100 && z.w > 600 && d.riga_salita(id) == Some(z), "{z:?}");
+    d.set_frame(id, Rect::new(60, 60, 560, 600));
+    render(&mut d);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.zone_of(id), Some(Rect::default()));
 }

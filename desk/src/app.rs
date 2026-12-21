@@ -560,6 +560,19 @@ pub trait App {
         0
     }
     fn toolbar_lead(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// Barra unica (Ivan 21/12/2026): la riga degli strumenti, `[x, y, w, h, rh]`: le voci in `x, y,
+    /// w, h` (larghe `w` con tutte), la riga alta `rh`. Con `has_toolbar` è la barra di `toolbar`;
+    /// per le app a comandi la riga in cima al contenuto. Se ci sta intera nell'intestazione col
+    /// titolo intero, il sistema la porta lì. `None`: resta sempre sotto.
+    fn riga(&self, _p: &mut Painter, _th: &Theme) -> Option<[i32; 5]> {
+        None
+    }
+    /// Le voci della riga ridisegnate in `r` (app a comandi; con `has_toolbar` il sistema chiama
+    /// `toolbar`).
+    fn draw_riga(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// La riga è salita nell'intestazione (`su`) o è al suo posto; salita, le voci stanno `dx` punti
+    /// più a destra: i menu che ne scendono le seguono.
+    fn riga_su(&mut self, _su: bool, _dx: i32) {}
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
     fn toolbar(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Clic nella barra degli strumenti: true se consumato (altrimenti trascina la finestra).
@@ -606,6 +619,11 @@ pub trait App {
     /// telefono a tasti le cifre diventano lettere a tocchi ripetuti, `tastierino.rs`).
     fn typing(&self) -> bool {
         false
+    }
+    /// I file che l'app sta trascinando (File): portati fuori dal foglio li prende il sistema, che li
+    /// apre con l'app su cui cadono o li butta nel Cestino (docs/analisi-ui-ux.md F11).
+    fn carried(&self) -> Vec<Id> {
+        Vec::new()
     }
     /// Un file da aprire nella finestra già aperta (app a finestra unica). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {

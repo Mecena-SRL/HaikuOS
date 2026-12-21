@@ -43,12 +43,12 @@ Confronto con le scorciatoie che una persona si aspetta da Windows, KDE e GNOME:
 | F8 | Lente | Win+più/meno, GNOME Zoom | no | Super+più/meno |
 | F9 | Contrasto alto | Win, GNOME, KDE | no (§10 del manuale lo promette, 7:1) | Pannello rapido e Super+Alt+C, resta nelle scelte della persona |
 | F10 | Movimento ridotto | tutti | solo da Avanzate | resta nelle Impostazioni |
-| F11 | Trascina un file su un'app | tutti | solo sul Cestino | su una tessera, una linguetta o un foglio: apre con quell'app |
+| F11 | Trascina un file su un'app | tutti | solo sul Cestino | su una tessera, una linguetta o un foglio: apre con quell'app; anche i file portati fuori da File (`App::carried`), col segno del file accanto al puntatore e un filo di luce su dove cade; sul Cestino ci vanno (`design/screens/analisi/porta-su-app.png`) |
 | F16 | Frecce ovunque | Win+T, frecce sulla scrivania e in Visualizzazione attività; GNOME e KDE uguali | frecce solo nei menu, nell'Indice e nel Pannello rapido | anche icone della scrivania, Orizzonte (Super+T: ←→, Invio apre, Esc torna), Tavoli (Super+Tab: frecce tra i fogli, Invio) e Avvisi (↑↓, Invio apre l'app, Canc toglie; anche il clic su una carta apre); filo di luce sulla scelta e il lettore la dice (`design/screens/analisi/frecce.png`) |
 | F15 | Appunti condivisi | ovvio ovunque | Testo e Documenti avevano appunti propri: copiare lì e incollare nel Terminale non andava | un appunto solo per tutte le app |
 | F12 | Diario annullabile della scrivania | (nessuno) | Annulla solo dentro File | Ctrl+Z senza fogli davanti, o «Annulla «…»» nel menu della scrivania: Cestino (anche Canc), nuova cartella, contrasto, Luce di sera, Silenzio |
 | F13 | Lettore di schermo | Assistente vocale, Orca | no | Super+Ctrl+Invio: dice cosa ha il fuoco (voce di menu con spiegazione e tasto, scelta dell'Indice, foglio davanti) come sottotitolo e a voce: `voce/` (haiku-voce: pezzi di voce vera letti da Kokoro-82M, ricuciti in Rust con TD-PSOLA, no_std, interi, 1,2 MB; un riconoscitore vocale capisce l'81% delle parole e il 96% delle lettere, eSpeak 63% e 88%, Kokoro intero 90% e 97%) suona sull'AC97: la scheda mette in coda solo voce vera, la fine della frase esce subito e una frase nuova butta la coda di quella di prima (`x86/scripts/test-voce.sh`) |
-| F14 | Foglio del giorno, ritagli, cartellini | widget | dati finti («12° sereno») | Foglio del giorno in Avvisi (Super+N): prossima sveglia, cosa suona, avvisi in attesa; cartellini più avanti |
+| F14 | Foglio del giorno, ritagli, cartellini | widget | dati finti («12° sereno») | Foglio del giorno in Avvisi (Super+N): prossima sveglia, cosa suona, avvisi in attesa; cartellini dei timer di Orologio appesi alla barra a destra (al massimo 3, entro 8 ore, «5 min» e nell'ultimo minuto i secondi, ridisegnati solo loro; un clic apre Orologio sui timer, `design/screens/analisi/cartellini.png`) |
 
 ## 4. Priorità
 

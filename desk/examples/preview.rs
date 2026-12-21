@@ -179,6 +179,37 @@ fn main() {
         d.key(Key::Right, n);
         snap(&mut d, &dir, "frecce_tavoli");
     }
+    if want("porta") {
+        // Un file portato fuori da File sulla linguetta di Anteprima: il filo di luce dice dove cade.
+        let mut d = new(12);
+        let pics = d.fs.pictures;
+        let a = d.open(AppKind::Preview, None);
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        snap(&mut d, &dir, "porta");
+        for _ in 0..30 {
+            d.key(Key::Right, Mods::NONE);
+            if d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                break;
+            }
+        }
+        let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+        let t = d.horizon_tab(a).unwrap();
+        d.pointer(x, y);
+        d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
+        d.pointer(x + 12, y + 4);
+        d.pointer(t.cx(), t.cy());
+        snap(&mut d, &dir, "porta");
+    }
+    if want("cartellini") {
+        // Timer di Orologio in corsa: i cartellini pendono dalla barra (docs/carta-e-luce.md §4).
+        let mut d = new(12);
+        let now = d.adesso();
+        d.alarms.push((AppKind::Clock, now + 42, "Timer finito: Tè".into()));
+        d.alarms.push((AppKind::Clock, now + 8 * 60, "Timer finito: Pasta".into()));
+        d.open(AppKind::Documents, None);
+        shot(&mut d, &dir, "cartellini");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
@@ -1575,6 +1606,38 @@ fn main() {
         d.add_space();
         d.add_space();
         shot(&mut d, &dir, "isole_basso_tavoli");
+    }
+    if want("barra_unica") {
+        // Barra unica (Ivan 21/12/2026): la riga degli strumenti sale nel titolo se ci sta intera col
+        // nome del documento; i verbi vanno accanto ai cerchi. Larga, stretta, a metà salita (100 ms),
+        // a tutto schermo; poi Orologio (le viste) e File (la barra di Dolphin).
+        use haiku_desk::geom::Rect;
+        let (larga, stretta) = (Rect::new(60, 60, 1160, 560), Rect::new(60, 60, 640, 560));
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        d.set_frame(id, larga);
+        shot(&mut d, &dir, "barra_unica");
+        d.set_frame(id, stretta);
+        snap(&mut d, &dir, "barra_unica_giu");
+        shot(&mut d, &dir, "barra_unica_stretta");
+        d.set_frame(id, larga);
+        snap(&mut d, &dir, "barra_unica_0");
+        for ms in [50, 100, 150] {
+            let t = d.now + 50;
+            d.tick(t);
+            d.set_frame(id, larga);
+            snap(&mut d, &dir, &format!("barra_unica_{ms}"));
+        }
+        d.toggle_full(id);
+        shot(&mut d, &dir, "barra_unica_pieno");
+        let mut d = new(12);
+        let id = d.open(AppKind::Clock, None);
+        d.set_frame(id, Rect::new(330, 90, 620, 560));
+        shot(&mut d, &dir, "barra_unica_orologio");
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        d.set_frame(id, Rect::new(60, 60, 1160, 600));
+        shot(&mut d, &dir, "barra_unica_file");
     }
     if want("isole_pieno") {
         // A tutto schermo le isole salgono sopra il foglio col puntatore sul bordo in basso.
