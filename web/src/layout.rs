@@ -73,6 +73,51 @@ pub enum Item {
     Ring { rect: Rect, radius: f32, width: f32, color: Color },
     /// Ombra (`box-shadow`): rettangolo già spostato e allargato, sfocata di `blur` px.
     Shadow { rect: Rect, radius: f32, blur: f32, color: Color },
+    /// Animazione CSS: `Some` apre il gruppo animato, `None` lo chiude (come `Clip`).
+    Anim { spec: Option<alloc::boxed::Box<AnimSpec>> },
+}
+
+/// Animazione di opacità e spostamento, calcolata nel disegno senza rifare il layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimSpec {
+    pub dur: f32,
+    pub delay: f32,
+    pub iter: f32,
+    pub alternate: bool,
+    pub ease: bool,
+    /// Fotogrammi: posizione 0..1, opacità, spostamento in px.
+    pub frames: Vec<(f32, f32, f32, f32)>,
+    /// Opacità e spostamento già applicati dal layout: il disegno applica solo la differenza.
+    pub base: (f32, f32, f32),
+}
+
+impl AnimSpec {
+    /// Ms dopo l'inizio in cui l'animazione finisce (`INFINITY` se non finisce).
+    pub fn end(&self) -> f32 {
+        self.delay + self.dur * self.iter
+    }
+
+    /// Fattore di opacità e spostamento da aggiungere al tempo `t` ms; `None` fuori dall'animazione.
+    pub fn at(&self, t: f32) -> Option<(f32, f32, f32)> {
+        let n = (t - self.delay) / self.dur;
+        if n < 0.0 || n >= self.iter {
+            return None;
+        }
+        let mut p = n - (n as u64) as f32;
+        if self.alternate && (n as u64) % 2 == 1 {
+            p = 1.0 - p;
+        }
+        let f = &self.frames;
+        let i = f.iter().position(|x| x.0 >= p).unwrap_or(f.len() - 1);
+        let (a, b) = (f[i.saturating_sub(1)], f[i]);
+        let mut k = if b.0 > a.0 { ((p - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
+        if self.ease {
+            k = k * k * (3.0 - 2.0 * k);
+        }
+        let l = |x: f32, y: f32| x + (y - x) * k;
+        let (o, x, y) = self.base;
+        Some((l(a.1, b.1) / o.max(0.001), l(a.2, b.2) - x, l(a.3, b.3) - y))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +137,7 @@ impl Item {
         }
     }
 
-    fn translate(&mut self, dx: f32, dy: f32) {
+    pub fn translate(&mut self, dx: f32, dy: f32) {
         match self {
             Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } | Item::Clip { rect: Some(rect) } => {
                 rect.x += dx;
@@ -102,12 +147,12 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
-            Item::Clip { rect: None } => {}
+            Item::Clip { rect: None } | Item::Anim { .. } => {}
         }
     }
 
     /// `opacity`: moltiplica l'alfa di ogni colore.
-    fn fade(&mut self, f: f32) {
+    pub fn fade(&mut self, f: f32) {
         let m = |c: &mut Color| c.a = (c.a as f32 * f + 0.5) as u8;
         match self {
             Item::Rect { color, .. } | Item::Text { color, .. } | Item::Bullet { color, .. } | Item::Ring { color, .. } | Item::Shadow { color, .. } | Item::Fill { paint: Paint::Color(color), .. } => m(color),
@@ -144,6 +189,16 @@ pub struct Page {
     /// Box `position: fixed` e `sticky`, tolti dal flusso dei disegni: si spostano con lo
     /// scorrimento (`Pin::dy`) e si disegnano sopra il resto.
     pub pins: Vec<Pin>,
+}
+
+impl Page {
+    /// Ms dopo il caricamento in cui finiscono le animazioni (`None` se non ce ne sono).
+    pub fn anim_end(&self) -> Option<f32> {
+        self.items.iter().chain(self.pins.iter().flat_map(|p| p.items.iter())).filter_map(|i| match i {
+            Item::Anim { spec: Some(a) } => Some(a.end()),
+            _ => None,
+        }).reduce(f32::max)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -369,7 +424,7 @@ pub fn layout_document_with_images(
                 let bottom = l.items.iter().filter_map(|i| match i {
                     Item::Text { y, size, .. } => Some(y + size * 1.3),
                     Item::Bullet { y, size, .. } => Some(y + size),
-                    Item::Shadow { .. } => None,
+                    Item::Shadow { .. } | Item::Anim { .. } => None,
                     _ => i.rect().map(|r| r.y + r.h),
                 }).fold(0.0f32, f32::max);
                 height = height.max(bottom);
@@ -593,6 +648,13 @@ impl<'a> Layout<'a> {
                 self.items.push(Item::Clip { rect: None });
             } else {
                 self.items.extend(tail);
+            }
+            if let Some(a) = &s.anim {
+                let frames = a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(border_w), f.translate.1.resolve(border_h))).collect();
+                let base = (s.opacity, s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
+                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, frames, base };
+                self.items.insert(bg_index, Item::Anim { spec: Some(alloc::boxed::Box::new(spec)) });
+                self.items.push(Item::Anim { spec: None });
             }
             if s.opacity < 1.0 {
                 self.items[bg_index..].iter_mut().for_each(|i| i.fade(s.opacity));

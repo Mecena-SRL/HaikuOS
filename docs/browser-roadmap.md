@@ -69,14 +69,14 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **Grid fatta** (`web/src/layout/grid.rs`, `web/src/css/grid.rs`): tracce fisse, `fr`, `auto`, `minmax`, `repeat` con `auto-fill`/`auto-fit`, linee, `span`, aree con nome, collocazione automatica per righe, `gap`. Mancano `grid-auto-flow: column`, `dense`, righe con nome, `subgrid`, `justify-items`.
 - **z-index** (box assoluti con z esplicito: negativi sotto, positivi sopra) e **tabelle** (`rowspan`, `colspan` che pesa sulle colonne, `border-spacing`/`cellspacing`, `border-collapse` semplice) fatti.
 - `position: fixed/sticky` fatti (`Page::pins`, `Pin::dy`: tolti dal flusso, spostati con lo scorrimento, disegnati sopra). Layout mancanti: `vertical-align` nelle celle, `table-layout: fixed`, multicolonna, `writing-mode`, testo bidirezionale.
-- Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
+- Fatti (21/12): `border-radius`, `box-shadow`, gradienti lineari/radiali, `background-image` (size/position/repeat), `opacity`, `transform: translate`, `@keyframes` + `animation` su opacità e spostamento (nel disegno, senza rifare il layout, 20 fotogrammi/s). Mancano: `transition` (serve il confronto tra vecchio e nuovo stile per elemento), rotate/scale/matrici, filtri, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
 
 ### 6. Immagini
 - **PNG fatto** (`web::image::png`: tutti i tipi di colore e profondità, tRNS, Adam7, CRC; vettori in `web/testdata/png` da `tools/gen-png-tests.py`). Le immagini vengono scaricate (max 64 per pagina, contenuto misto bloccato), usate per le dimensioni intrinseche e disegnate con alfa.
 - **JPEG sequenziale** (`web::image::jpeg`: baseline/esteso Huffman, grigio e YCbCr, 4:4:4/4:2:2/4:2:0 con interpolazione, riavvii) e **GIF** (`web::image::gif`: LZW, interlacciata, trasparenza, primo fotogramma) fatti, provati contro una libreria di riferimento (`web/tests/image_formats.rs`, `web/testdata/img`).
 - **JPEG progressivo** (scansioni DC/AC con raffinamento, riavvii, file troncati) e **SVG statico** (`web::image::svg`: forme, `path` completo, fill/stroke, opacità, transform, viewBox, `style`; niente gradienti, testo, `use`) fatti.
-- WebP fatto (`image/webp.rs`: VP8L, VP8 a fotogramma chiave, ALPH; animazioni rifiutate). Mancano SVG avanzato (gradienti, testo, `use`, CSS), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), `background-image`, caricamento progressivo.
+- WebP fatto (`image/webp.rs`: VP8L, VP8 a fotogramma chiave, ALPH; animazioni rifiutate). Mancano SVG avanzato (gradienti, testo, `use`, CSS), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), caricamento progressivo. `srcset` e `data-src` fatti.
 
 ### 7. JavaScript — **fuori scope per ora**
 Nessun motore JS. Molti siti moderni senza JS mostrano poco o nulla. Un motore JS conforme (con JIT,

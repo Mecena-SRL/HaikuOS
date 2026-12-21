@@ -19,8 +19,9 @@ fn set_ink(s: &mut RgbSurface, c: Color) {
     s.alpha = c.a;
 }
 
-/// Disegna `page` in `area` (px dello schermo) a partire da `scroll` (px CSS) con fattore `zoom`.
-pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: GRect, scroll: f32, zoom: f32) {
+/// Disegna `page` in `area` (px dello schermo) a partire da `scroll` (px CSS) con fattore `zoom`,
+/// con le animazioni CSS al tempo `t` (ms dal caricamento).
+pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, area: GRect, scroll: f32, zoom: f32, t: f32) {
     let saved_clip = s.clip;
     s.clip = area;
     let tx = |x: f32| area.x + crate::rnd(x * zoom);
@@ -34,7 +35,30 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
         p.items.iter().map(move |i| (i, d))
     });
     let mut clips: alloc::vec::Vec<GRect> = alloc::vec::Vec::new();
+    // Animazioni aperte: fattore di opacità e spostamento cumulati.
+    let mut anims: alloc::vec::Vec<(f32, f32, f32)> = alloc::vec::Vec::new();
     for (it, d) in page.items.iter().map(|i| (i, 0.0)).chain(pinned) {
+        let owned;
+        let it = match (it, anims.last()) {
+            (Item::Anim { spec: Some(a) }, top) => {
+                let (o0, x0, y0) = top.copied().unwrap_or((1.0, 0.0, 0.0));
+                let (o, x, y) = a.at(t).unwrap_or((1.0, 0.0, 0.0));
+                anims.push((o0 * o, x0 + x, y0 + y));
+                continue;
+            }
+            (Item::Anim { spec: None }, _) => {
+                anims.pop();
+                continue;
+            }
+            (_, Some(&(o, x, y))) if o != 1.0 || x != 0.0 || y != 0.0 => {
+                let mut c = it.clone();
+                c.translate(x, y);
+                c.fade(o);
+                owned = c;
+                &owned
+            }
+            _ => it,
+        };
         let (top, bottom) = (scroll - d, scroll - d + area.h as f32 / zoom);
         let ty = |y: f32| area.y + crate::rnd((y + d - scroll) * zoom);
         match it {
@@ -111,6 +135,7 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                     }
                 }
             }
+            Item::Anim { .. } => {}
             Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } if rect.y > bottom + 64.0 || rect.y + rect.h < top - 64.0 => {}
             Item::Fill { rect, radius, paint } => {
                 let b = (tx(rect.x) as f32, ty(rect.y) as f32, rect.w * zoom, rect.h * zoom);
