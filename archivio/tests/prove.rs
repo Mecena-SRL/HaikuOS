@@ -80,3 +80,20 @@ fn schermate_e_regole() {
     assert_eq!(c, b);
     assert_eq!(c.rules[0].1, "when Scadenza within 7d\tnotify me");
 }
+
+#[test]
+fn piano_da_frase() {
+    use haiku_archivio::piano::*;
+    let mut b = Base::default();
+    let v = proponi("Un registro clienti con le fatture e le scadenze. Se una fattura sta per scadere, avvisami.", &b);
+    assert_eq!(v.len(), 3);
+    assert_eq!(v[0], Pezzo::Modello(0));
+    applica(&mut b, &v);
+    assert!(b.table("Fatture").is_some() && b.screens.len() == 1 && b.rules.len() == 1);
+    // Le tabelle che ci sono già non si riproponi; un campo nuovo sì.
+    let v = proponi("Aggiungi alle fatture un campo Note", &b);
+    assert_eq!(v, vec![Pezzo::Campo { tabella: "Fatture".into(), nome: "Note".into(), kind: Kind::Text }]);
+    applica(&mut b, &v);
+    assert!(b.tables[b.table("Fatture").unwrap()].field("Note").is_some());
+    assert!(proponi("boh", &b).is_empty());
+}

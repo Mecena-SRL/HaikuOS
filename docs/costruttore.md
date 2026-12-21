@@ -77,7 +77,7 @@ Il nostro modo: **frasi leggibili**, un file di testo, anteprima con dati veri, 
 ## 8. Piano a PR piccole
 
 1. ✓ `archivio`: righe `screen` e `rule` (fatto); poi `Piano` (differenza applicabile e annullabile).
-2. `archivio::piano`: analizzatore di frasi italiane + modelli di frase.
+2. ✓ `archivio::piano`: `proponi` (frase → pezzi) e `applica` (fatto, parole chiave + verbi; si allarga con le frasi).
 3. App: linguetta Costruisci, proposta con ✓/×, «Costruisci tutto».
 4. Cassetta, trascinamento, anteprima viva; tastiera e telefono.
 5. Schermate (cruscotto) e motore delle regole con «Prova».
