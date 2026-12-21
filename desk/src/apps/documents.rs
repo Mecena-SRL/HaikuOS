@@ -49,6 +49,8 @@ pub struct Documents {
     pub file: Option<Id>,
     pub c: Carta,
     pub dirty: bool,
+    /// L'ultimo salvataggio è fallito: pallino corallo finché non riesce.
+    pub errore: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
     sent: (Rect, i32),
@@ -67,7 +69,7 @@ impl Documents {
         };
         // Cerca sta nel titolo (record 10): in fondo resta solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
         d.sync();
         d
     }
@@ -98,8 +100,10 @@ impl Documents {
         };
         if cx.office_store.is_some_and(|write| !write(&name, text.as_bytes(), own.is_some())) {
             Self::fail(cx, "Salvataggio su disco non riuscito. Le modifiche restano nella finestra.");
+            self.errore = true;
             return;
         }
+        self.errore = false;
         let f = own.unwrap_or_else(|| {
             let docs = cx.fs.docs;
             let f = cx.fs.add(docs, &name, Kind::Rich(String::new()), 0, cx.now_min);
@@ -151,7 +155,7 @@ impl Documents {
 
 impl App for Documents {
     fn stato(&self) -> Stato {
-        Stato::da(self.file.is_some(), self.dirty)
+        if self.errore { Stato::Errore } else { Stato::da(self.file.is_some(), self.dirty) }
     }
     fn kind(&self) -> AppKind {
         AppKind::Documents

@@ -2023,7 +2023,10 @@ impl Desk {
             },
             _ => match self.top_index() {
                 Some(i) if self.wins[i].cerca => format!("{}: {}", tr("Cerca"), self.wins[i].app.cerca().map(|c| c.0.text).unwrap_or_default()),
-                Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
+                Some(i) => match self.wins[i].app.stato().parole() {
+                    "" => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
+                    s => format!("{}, {}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name(), tr(s)),
+                },
                 None => match self.desk_sel.filter(|&f| self.fs.exists(f)) {
                     Some(f) => format!("{}, {}", self.fs.display_name(f), self.fs.node(f).type_name()),
                     None => format!("{}. {}", tr("Scrivania"), self.space_name(self.space)),
