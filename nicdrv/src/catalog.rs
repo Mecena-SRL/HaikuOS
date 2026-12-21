@@ -1,7 +1,8 @@
 //! Catalogo delle schede di rete e dei modem: per ogni ID PCI o USB che Linux conosce, la famiglia
 //! di driver di Linux che lo serve, la licenza di quel driver, se serve un firmware chiuso e se
 //! HaikuOS ha già un driver per quella famiglia. Serve a riconoscere ogni scheda all'avvio e a
-//! dire all'utente cosa manca, invece di tacere. Le tabelle (`catalog_gen.rs`) le genera
+//! dire all'utente cosa manca, invece di tacere. Oltre a Linux ufficiale, gli ID dei kernel
+//! derivati (Android, SteamOS, OpenHarmony, Asahi per Apple Silicon). Le tabelle (`catalog_gen.rs`) le genera
 //! `tools/linux-net-catalog.py` dai sorgenti di Linux: solo ID e nomi, nessun codice.
 
 use crate::catalog_gen::{FAMILIES, PCI, USB, USB_CLASS};
@@ -16,7 +17,16 @@ pub enum Kind {
     Wwan,
     /// Modem a comandi AT su porta seriale (telefonico, 2G/3G/4G con PPP).
     Modem,
+    /// Controller Bluetooth (HCI su USB, UART, SDIO o PCIe).
+    Bluetooth,
 }
+
+/// Kernel in cui compare la famiglia (`Family::src`, bit).
+pub const SRC_LINUX: u8 = 1;
+pub const SRC_ANDROID: u8 = 2;
+pub const SRC_STEAMOS: u8 = 4;
+pub const SRC_OPENHARMONY: u8 = 8;
+pub const SRC_ASAHI: u8 = 16;
 
 /// Licenza del driver di Linux: dice come possiamo usarlo per il nostro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +58,8 @@ pub struct Family {
     pub fw: Fw,
     /// Driver di HaikuOS per questa famiglia, se c'è (può servire solo una parte degli ID).
     pub ours: Option<&'static str>,
+    /// Kernel che la contengono (bit `SRC_*`): Linux ufficiale e derivati.
+    pub src: u8,
 }
 
 fn find(t: &[(u16, u16, u16)], a: u16, b: u16) -> Option<&'static Family> {
@@ -112,6 +124,7 @@ impl Kind {
             Kind::UsbEthernet => "Ethernet USB",
             Kind::Wwan => "modem cellulare",
             Kind::Modem => "modem",
+            Kind::Bluetooth => "Bluetooth",
         }
     }
 }

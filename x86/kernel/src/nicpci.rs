@@ -3,6 +3,8 @@
 //! sua zona DMA. Le schede di rete che nessun driver prende vengono riconosciute col catalogo
 //! (ID da Linux) e il registro dice quale famiglia serve e cosa manca. docs/rete-driver-linux.md.
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
@@ -240,11 +242,25 @@ pub fn probe() -> Vec<Box<dyn Port>> {
     ports
 }
 
+/// Schede trovate senza driver, per Impostazioni › Rete.
+static mut SENZA: Vec<String> = Vec::new();
+
+pub fn senza_driver() -> Vec<String> {
+    // SAFETY: scritto solo all'avvio (`probe`), poi solo letto.
+    unsafe { (*core::ptr::addr_of!(SENZA)).clone() }
+}
+
 /// Scheda senza driver: famiglia Linux, licenza, firmware e cosa serve.
 fn tell(v: u16, id: u16, class: u8, sub: u8) {
     let fam = catalog::pci(v, id);
     let kind = fam.map(|f| f.kind).or_else(|| catalog::pci_class(class, sub));
     let Some(kind) = kind else { return };
+    let t = match fam {
+        Some(f) => format!("{} {v:04x}:{id:04x} · {} · {}", kind.name(), f.linux, catalog::advice(f)),
+        None => format!("{} {v:04x}:{id:04x} · sconosciuta al catalogo", kind.name()),
+    };
+    // SAFETY: come sopra.
+    unsafe { (*core::ptr::addr_of_mut!(SENZA)).push(t) };
     puts("[rete] ");
     puts(kind.name());
     puts(" ");
@@ -268,5 +284,5 @@ pub fn banner() {
     put_dec(p as u32);
     puts(" ID PCI, ");
     put_dec(u as u32);
-    puts(" ID USB (Linux v7.4)\n");
+    puts(" ID USB (Linux v7.4 e kernel derivati)\n");
 }

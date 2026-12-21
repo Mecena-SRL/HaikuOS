@@ -32,6 +32,89 @@ pub fn schede() -> Vec<Scheda> {
     f()
 }
 
+/// Una scheda vista dalla rete unica (fusione nel kernel, docs/rete-fusione.md).
+pub struct Via {
+    pub nome: String,
+    /// «cavo», «Wi-Fi», «USB», «cellulare», «tunnel».
+    pub tipo: &'static str,
+    /// Riceve connessioni nuove (indirizzo e gateway che risponde).
+    pub sana: bool,
+    /// Ritardo verso il gateway (ms), 0 = non ancora misurato.
+    pub ritardo_ms: u32,
+    /// Byte/s ora e capacità stimata.
+    pub velocita: u64,
+    pub capacita: u64,
+    /// Connessioni aperte su questa scheda.
+    pub flussi: u32,
+}
+
+pub type FusioneFn = fn() -> Vec<Via>;
+pub type SenzaDriverFn = fn() -> Vec<String>;
+
+static FUSIONE: AtomicPtr<()> = AtomicPtr::new(null_mut());
+static SENZA: AtomicPtr<()> = AtomicPtr::new(null_mut());
+
+/// Collega lo stato della rete unica e l'elenco delle schede senza driver del kernel.
+pub fn set_fusione(f: FusioneFn, senza: SenzaDriverFn) {
+    FUSIONE.store(f as *mut (), Ordering::Relaxed);
+    SENZA.store(senza as *mut (), Ordering::Relaxed);
+}
+
+/// Schede della rete unica (vuoto senza kernel).
+pub fn fusione() -> Vec<Via> {
+    let p = FUSIONE.load(Ordering::Relaxed);
+    if p.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `p` arriva solo da `set_fusione`, che vi scrive un `FusioneFn`.
+    let f: FusioneFn = unsafe { core::mem::transmute::<*mut (), FusioneFn>(p) };
+    f()
+}
+
+/// Schede di rete trovate senza driver, con la famiglia e cosa manca.
+pub fn senza_driver() -> Vec<String> {
+    let p = SENZA.load(Ordering::Relaxed);
+    if p.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `p` arriva solo da `set_fusione`, che vi scrive un `SenzaDriverFn`.
+    let f: SenzaDriverFn = unsafe { core::mem::transmute::<*mut (), SenzaDriverFn>(p) };
+    f()
+}
+
+/// Velocità leggibile da byte/s: «12,5 Mbit/s» sotto i 100, poi intera.
+pub fn mbit(bps: u64) -> String {
+    let k = bps * 8 / 100_000;
+    if k >= 1000 {
+        alloc::format!("{} Mbit/s", k / 10)
+    } else {
+        alloc::format!("{},{} Mbit/s", k / 10, k % 10)
+    }
+}
+
+/// Riepilogo della rete unica: «3 schede · 200,0 Mbit/s stimati», `None` se meno di due sane.
+pub fn riepilogo(vie: &[Via]) -> Option<String> {
+    let sane: Vec<&Via> = vie.iter().filter(|v| v.sana).collect();
+    if sane.len() < 2 {
+        return None;
+    }
+    let cap: u64 = sane.iter().map(|v| v.capacita).sum();
+    let flussi: u32 = vie.iter().map(|v| v.flussi).sum();
+    Some(alloc::format!("{} schede insieme · {} · {} connessioni", sane.len(), mbit(cap), flussi))
+}
+
+/// Riga di una scheda: «igb · cavo · 3 ms · 1,2 di 100 Mbit/s · 2 conn.» (o «ferma»).
+pub fn descrivi(v: &Via) -> String {
+    if !v.sana {
+        return alloc::format!("{} · {} · ferma", v.nome, v.tipo);
+    }
+    let rit = if v.ritardo_ms > 0 { alloc::format!(" · {} ms", v.ritardo_ms) } else { String::new() };
+    let cap = mbit(v.capacita);
+    let ora = mbit(v.velocita);
+    let ora = ora.trim_end_matches(" Mbit/s");
+    alloc::format!("{} · {}{} · {} di {} · {} conn.", v.nome, v.tipo, rit, ora, cap, v.flussi)
+}
+
 /// «a.b.c.d».
 pub fn ip(a: [u8; 4]) -> String {
     alloc::format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3])

@@ -9,6 +9,7 @@ use web::http::{Client, Connector, HttpError, Stream};
 
 use crate::console::{put_dec, puts};
 use crate::nic;
+use haiku_router::fuse::Class;
 
 const TIMEOUT_MS: i64 = 15_000;
 
@@ -43,6 +44,7 @@ impl Drop for KStream {
     fn drop(&mut self) {
         let (n, h) = (self.0, self.1);
         nic::with(n, |i| i.link.tcp_remove(h));
+        nic::flow_close(n);
     }
 }
 
@@ -57,7 +59,30 @@ pub fn desk_connect(host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>,
         DESK_PORT = if DESK_PORT >= 48999 { 40000 } else { DESK_PORT + 1 };
         DESK_PORT
     };
-    KConnector { next_port: p - 1 }.connect(host, port, tls)
+    KConnector { next_port: p - 1, class: Class::Normal }.connect(host, port, tls)
+}
+
+/// Rete unica per Impostazioni › Rete (`haiku_desk::net::set_fusione`).
+pub fn desk_fusione() -> alloc::vec::Vec<haiku_desk::net::Via> {
+    use haiku_router::fuse::Medium;
+    crate::nic::fusion()
+        .into_iter()
+        .map(|f| haiku_desk::net::Via {
+            nome: f.name.into(),
+            tipo: match f.medium {
+                Medium::Cable => "cavo",
+                Medium::Wifi => "Wi-Fi",
+                Medium::Usb => "USB",
+                Medium::Cellular => "cellulare",
+                Medium::Tunnel => "tunnel",
+            },
+            sana: f.healthy,
+            ritardo_ms: f.rtt_ms,
+            velocita: f.rate_bps,
+            capacita: f.cap_bps,
+            flussi: f.flows,
+        })
+        .collect()
 }
 
 /// Schede con un indirizzo, per Impostazioni › Rete (`haiku_desk::net::set_stato`).
@@ -76,6 +101,8 @@ pub fn desk_stato() -> alloc::vec::Vec<haiku_desk::net::Scheda> {
 /// Apre connessioni TCP verso un nome o un IPv4. Porte del client a rotazione.
 struct KConnector {
     next_port: u16,
+    /// Classe delle connessioni: decide su quale scheda della rete unica escono.
+    class: Class,
 }
 
 impl Connector for KConnector {
@@ -83,7 +110,7 @@ impl Connector for KConnector {
         let ip = resolve(host).ok_or_else(|| HttpError::Transport(format!("nome non risolto: {host}")))?;
         self.next_port = if self.next_port >= 65000 { 49152 } else { self.next_port + 1 };
         let local = self.next_port;
-        let n = nic::uplink().ok_or_else(no_net)?;
+        let n = nic::uplink_for(self.class).ok_or_else(no_net)?;
         let h = nic::with(n, |i| -> Result<Handle, NetError> {
             let h = i.link.tcp_connect(ip, port, local)?;
             if let Err(e) = block::established(&mut i.link, h, &clock, TIMEOUT_MS) {
@@ -95,8 +122,11 @@ impl Connector for KConnector {
         .ok_or_else(no_net)?
         .map_err(err)?;
         if tls {
-            return crate::tlsio::wrap(host, n, h);
+            let t = crate::tlsio::wrap(host, n, h)?;
+            nic::flow_open(n);
+            return Ok(t);
         }
+        nic::flow_open(n);
         Ok(Box::new(KStream(n, h)))
     }
 }
@@ -107,7 +137,7 @@ pub fn client() -> Client<impl Connector> {
 }
 
 pub fn connector() -> impl Connector {
-    KConnector { next_port: 50152 }
+    KConnector { next_port: 50152, class: Class::Bulk }
 }
 
 /// Nomi già risolti: (nome, IPv4, scadenza in ms). Con il DNS cifrato vale il TTL della
@@ -170,7 +200,7 @@ pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
             if !unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(PLAIN_WARNED), true) } {
                 puts("[avviso] dns: i server cifrati non rispondono su questa rete, nomi risolti in chiaro\n");
             }
-            let n = nic::uplink()?;
+            let n = nic::uplink_for(Class::Interactive)?;
             (nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?, DNS_TTL_MS, DnsPath::Plain)
         }
     };
@@ -197,7 +227,7 @@ fn dns_port() -> u16 {
 /// TCP verso `ip:port` con attesa breve, poi TLS verificato per `name`.
 fn dns_tls(ip: [u8; 4], port: u16, name: &str) -> Option<Box<dyn Stream>> {
     let local = dns_port();
-    let n = nic::uplink()?;
+    let n = nic::uplink_for(Class::Interactive)?;
     let h = nic::with(n, |i| -> Result<Handle, NetError> {
         let h = i.link.tcp_connect(ip, port, local)?;
         if let Err(e) = block::established(&mut i.link, h, &clock, DOT_CONNECT_MS) {
@@ -207,7 +237,9 @@ fn dns_tls(ip: [u8; 4], port: u16, name: &str) -> Option<Box<dyn Stream>> {
         Ok(h)
     })?
     .ok()?;
-    crate::tlsio::wrap(name, n, h).ok()
+    let t = crate::tlsio::wrap(name, n, h).ok()?;
+    nic::flow_open(n);
+    Some(t)
 }
 
 /// Connessioni del DNS su HTTPS: sempre verso il server scelto, mai altrove (niente redirect).
@@ -292,7 +324,7 @@ pub fn update_test(base: &str) {
         puts("[avviso] aggiornamento: nessuna chiave di rilascio, aggiornamenti disattivati\n");
         return;
     };
-    let mut client = Client::new(KConnector { next_port: 49152 });
+    let mut client = Client::new(KConnector { next_port: 49152, class: Class::Bulk });
     let m = format!("{base}/manifest.txt");
     let i = format!("{base}/haiku.img");
     match fetch(&mut client, &m, &i, &key, 0) {
@@ -309,7 +341,7 @@ pub fn update_test(base: &str) {
 
 /// Prova: un server con certificato di una CA non fidata deve essere rifiutato.
 pub fn tls_reject_test(url: &str) {
-    let mut client = Client::new(KConnector { next_port: 60000 });
+    let mut client = Client::new(KConnector { next_port: 60000, class: Class::Normal });
     let Ok(u) = web::url::Url::parse(url) else { return };
     match client.get(&u) {
         Err(HttpError::Certificate(_)) => puts("[ok] tls: certificato non fidato rifiutato\n"),

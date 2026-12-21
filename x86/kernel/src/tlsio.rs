@@ -231,6 +231,7 @@ impl Drop for TlsStream {
     fn drop(&mut self) {
         let (n, h) = (self.io.idx, self.io.h);
         nic::with(n, |i| i.link.tcp_remove(h));
+        nic::flow_close(n);
     }
 }
 

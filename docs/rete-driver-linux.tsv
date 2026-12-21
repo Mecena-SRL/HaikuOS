@@ -1,173 +1,195 @@
-famiglia	tipo	licenza	firmware	id_pci	id_usb	classi_usb	righe	haikuos
-core/virtio_net	Ethernet	GPL-2.0	None	2	0	0	0	virtio-net
-ethernet/3com/3c59x	Ethernet	GPL-2.0 (predefinita del kernel)	None	39	0	0	3357	
-ethernet/3com/typhoon	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	8	0	0	3233	
-ethernet/8390/ne2k	Ethernet	GPL-1.0+	None	11	0	0	723	
-ethernet/adaptec/starfire	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	1	0	0	2066	
-ethernet/agere/et131x	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	5533	
-ethernet/alibaba/eea	Ethernet	GPL-2.0-or-later	None	1	0	0	4640	
-ethernet/amazon/ena	Ethernet	GPL-2.0 OR Linux-OpenIB	None	5	0	0	14455	
-ethernet/amd/pcnet32	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	3046	pcnet
-ethernet/amd/xgbe	Ethernet	(GPL-2.0-or-later OR BSD-3-Clause)	None	3	0	0	20255	
-ethernet/atheros/alx	Ethernet	BSD/ISC (testo nel file)	None	7	0	0	5098	
-ethernet/atheros/atl1c	Ethernet	GPL-2.0-or-later	None	6	0	0	5733	
-ethernet/atheros/atl1e	Ethernet	GPL-2.0-or-later	None	2	0	0	5013	
-ethernet/atheros/atlx	Ethernet	GPL-2.0-or-later	None	2	0	0	8741	
-ethernet/broadcom/b44	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	3012	
-ethernet/broadcom/bnge	Ethernet	GPL-2.0	None	1	0	0	13726	
-ethernet/broadcom/bnx2	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	9	0	0	16365	
-ethernet/broadcom/bnx2x	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	24	0	0	84533	
-ethernet/broadcom/bnxt	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	73	0	0	39190	
-ethernet/broadcom/tg3	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	98	0	0	21968	
-ethernet/brocade/bna	Ethernet	GPL-2.0-only	Closed	2	0	0	22324	
-ethernet/cadence/macb	Ethernet	GPL-2.0-only	None	1	0	0	8920	
-ethernet/cavium/common	Ethernet	GPL-2.0	None	1	0	0	417	
-ethernet/cavium/liquidio	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	4	0	0	27186	
-ethernet/cavium/thunder	Ethernet	GPL-2.0-only	None	6	0	0	10753	
-ethernet/cisco/enic	Ethernet	GPL-2.0-only	None	4	0	0	12601	
-ethernet/dec/tulip	Ethernet	GPL-2.0 (predefinita del kernel)	None	50	0	0	13106	
-ethernet/dlink/sundance	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	1990	
-ethernet/ec_bhf	Ethernet	GPL-2.0-only	None	1	0	0	594	
-ethernet/emulex/benet	Ethernet	GPL-2.0-only	Closed	8	0	0	16770	
-ethernet/fealnx	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	1953	
-ethernet/freescale/enetc	Ethernet	(GPL-2.0+ OR BSD-3-Clause)	None	8	0	0	18190	
-ethernet/fungible/funeth	Ethernet	(GPL-2.0-only OR BSD-3-Clause)	None	2	0	0	5761	
-ethernet/google/gve	Ethernet	(GPL-2.0 OR MIT)	None	1	0	0	14776	
-ethernet/hisilicon/hibmcge	Ethernet	GPL-2.0+	None	1	0	0	4173	
-ethernet/hisilicon/hns3	Ethernet	GPL-2.0+	None	10	0	0	47649	
-ethernet/huawei/hinic	Ethernet	GPL-2.0-only	None	5	0	0	22502	
-ethernet/huawei/hinic3	Ethernet	GPL-2.0	None	2	0	0	14533	
-ethernet/intel/e1000	Ethernet	GPL-2.0	None	37	0	0	17099	e1000
-ethernet/intel/e1000e	Ethernet	GPL-2.0	None	113	0	0	30471	e1000
-ethernet/intel/fm10k	Ethernet	GPL-2.0	None	4	0	0	16191	
-ethernet/intel/i40e	Ethernet	GPL-2.0	Closed	26	0	0	58592	
-ethernet/intel/iavf	Ethernet	GPL-2.0	None	4	0	0	19154	
-ethernet/intel/ice	Ethernet	GPL-2.0	Closed	49	0	0	127965	
-ethernet/intel/idpf	Ethernet	GPL-2.0-only	None	2	0	0	22410	
-ethernet/intel/igb	Ethernet	GPL-2.0	None	35	0	0	29167	igb
-ethernet/intel/igbvf	Ethernet	GPL-2.0	None	2	0	0	4970	
-ethernet/intel/igc	Ethernet	GPL-2.0	None	16	0	0	18797	
-ethernet/intel/ixd	Ethernet	GPL-2.0-only	None	1	0	0	1067	
-ethernet/intel/ixgbe	Ethernet	GPL-2.0	None	52	0	0	55773	
-ethernet/intel/ixgbevf	Ethernet	GPL-2.0	None	10	0	0	9636	
-ethernet/jme	Ethernet	GPL-2.0-only	None	2	0	0	4570	
-ethernet/marvell/octeon_ep	Ethernet	GPL-2.0	None	7	0	0	9006	
-ethernet/marvell/octeon_ep_vf	Ethernet	GPL-2.0	None	7	0	0	5326	
-ethernet/marvell/octeontx2	Ethernet	GPL-2.0	Closed	12	0	0	94623	
-ethernet/marvell/prestera	Ethernet	BSD-3-Clause OR GPL-2.0	Closed	8	0	0	15630	
-ethernet/marvell/skge	Ethernet	GPL-2.0-only	None	10	0	0	6769	
-ethernet/marvell/sky2	Ethernet	GPL-2.0-only	None	43	0	0	7588	
-ethernet/mellanox/mlx5	Ethernet	GPL-2.0 OR Linux-OpenIB	Closed	31	0	0	197723	
-ethernet/mellanox/mlxsw	Ethernet	BSD-3-Clause OR GPL-2.0	Closed	4	0	0	88744	
-ethernet/meta/mpnic	Ethernet	GPL-2.0	None	1	0	0	3417	
-ethernet/microchip/lan743x	Ethernet	GPL-2.0+	None	4	0	0	8682	
-ethernet/myricom/myri10ge	Ethernet	BSD/ISC (testo nel file)	Closed	2	0	0	4565	
-ethernet/natsemi/natsemi	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	3383	
-ethernet/natsemi/ns83820	Ethernet	GPL-2.0-or-later	None	1	0	0	2265	
-ethernet/nebula-matrix/nbl	Ethernet	GPL-2.0	None	16	0	0	493	
-ethernet/netronome/nfp	Ethernet	(GPL-2.0-only OR BSD-2-Clause)	Closed	6	0	0	55924	
-ethernet/nvidia/forcedeth	Ethernet	GPL-2.0-or-later	None	40	0	0	6491	
-ethernet/pasemi/pasemi	Ethernet	GPL-2.0-only	None	2	0	0	2167	
-ethernet/qlogic/netxen	Ethernet	GPL-2.0-or-later	Closed	8	0	0	12996	
-ethernet/qlogic/qede	Ethernet	(GPL-2.0-only OR BSD-3-Clause)	None	9	0	0	11118	
-ethernet/qlogic/qla3xxx	Ethernet	GPL-2.0-or-later	None	2	0	0	5112	
-ethernet/qlogic/qlcnic	Ethernet	GPL-2.0-only	Closed	7	0	0	32891	
-ethernet/rdc/r6040	Ethernet	GPL-2.0-or-later	None	1	0	0	1215	
-ethernet/realtek/8139cp	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	2121	rtl8139
-ethernet/realtek/8139too	Ethernet	GPL-2.0 (predefinita del kernel)	None	21	0	0	2642	rtl8139
-ethernet/realtek/r8169	Ethernet	GPL-2.0-only	Closed	22	0	0	9112	
-ethernet/realtek/rtase	Ethernet	GPL-2.0 OR BSD-3-Clause	None	1	0	0	2980	
-ethernet/rocker/rocker	Ethernet	GPL-2.0-or-later	None	1	0	0	6863	
-ethernet/sfc/ef100	Ethernet	GPL-2.0-only	None	2	0	0	4880	
-ethernet/sfc/efx	Ethernet	GPL-2.0-only	None	12	0	0	6126	
-ethernet/sfc/falcon	Ethernet	GPL-2.0-only	None	2	0	0	22606	
-ethernet/sfc/siena	Ethernet	GPL-2.0-only	None	2	0	0	46866	
-ethernet/silan/sc92031	Ethernet	GPL-2.0-only	None	3	0	0	1576	
-ethernet/sis/sis190	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	1948	
-ethernet/sis/sis900	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	2888	
-ethernet/smsc/epic100	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	1561	
-ethernet/stmicro/stmmac	Ethernet	GPL-2.0-only	None	1	0	0	45942	
-ethernet/sun/cassini	Ethernet	GPL-2.0+	Closed	2	0	0	8112	
-ethernet/sun/niu	Ethernet	GPL-2.0	None	1	0	0	13574	
-ethernet/sun/sungem	Ethernet	GPL-2.0	None	8	0	0	4058	
-ethernet/sun/sunhme	Ethernet	GPL-2.0	None	1	0	0	3411	
-ethernet/synopsys/dwc	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	7613	
-ethernet/tehuti/tehuti	Ethernet	GPL-2.0-or-later	Closed	3	0	0	3017	
-ethernet/tehuti/tn40	Ethernet	GPL-2.0+	Closed	2	0	0	2665	
-ethernet/ti/tlan	Ethernet	GPL-2.0 (predefinita del kernel)	None	13	0	0	3808	
-ethernet/toshiba/tc35815	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	2160	
-ethernet/via/via	Ethernet	GPL-2.0-or-later	None	5	0	0	7921	
-ethernet/wangxun/ngbe	Ethernet	GPL-2.0	None	12	0	0	1584	
-ethernet/wangxun/ngbevf	Ethernet	GPL-2.0	None	12	0	0	295	
-ethernet/wangxun/txgbe	Ethernet	GPL-2.0	None	8	0	0	4556	
-ethernet/wangxun/txgbevf	Ethernet	GPL-2.0	None	8	0	0	357	
-ethernet/zte/dinghai	Ethernet	GPL-2.0-only	None	2	0	0	580	
-modem/cdc-acm	Modem	GPL-2.0+	None	0	84	7	2220	
-modem/option	Modem	GPL-2.0	None	0	1130	0	2763	
-modem/qcserial	Modem	GPL-2.0	None	0	62	0	490	
-modem/sierra	Modem	GPL-2.0	None	0	65	0	1071	
-usb/asix_devices	UsbEthernet	GPL-2.0-or-later	None	0	39	0	1634	
-usb/ax88179_178a	UsbEthernet	GPL-2.0-or-later	None	0	13	0	1951	
-usb/catc	UsbEthernet	GPL-2.0-or-later	None	0	3	0	1008	
-usb/cdc_eem	UsbEthernet	GPL-2.0-or-later	None	0	0	1	366	
-usb/cdc_ether	UsbEthernet	GPL-2.0-or-later	None	0	18	2	1000	usb-net
-usb/cdc_mbim	Wwan	GPL-2.0-only	None	0	6	2	705	
-usb/cdc_ncm	UsbEthernet	BSD/ISC (testo nel file)	None	0	11	1	2158	
-usb/cdc_subset	UsbEthernet	GPL-2.0-or-later	None	0	14	0	357	
-usb/ch9200	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	1	0	439	
-usb/dm9601	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	14	0	632	
-usb/gl620a	UsbEthernet	GPL-2.0-or-later	None	0	2	0	227	
-usb/hso	Wwan	GPL-2.0-only	None	0	33	0	3270	
-usb/int51x1	UsbEthernet	GPL-2.0-or-later	None	0	1	0	156	
-usb/kalmia	Wwan	GPL-2.0-or-later	None	0	2	0	373	
-usb/kaweth	UsbEthernet	GPL-2.0-or-later	Closed	0	35	0	1126	
-usb/lan78xx	UsbEthernet	GPL-2.0+	None	0	4	0	6315	
-usb/lg-vl600	Wwan	GPL-2.0-or-later	None	0	1	0	335	
-usb/mcs7830	UsbEthernet	GPL-2.0-or-later	None	0	4	0	630	
-usb/net1080	UsbEthernet	GPL-2.0-or-later	None	0	2	0	522	
-usb/plusb	UsbEthernet	GPL-2.0-or-later	None	0	6	0	153	
-usb/qmi_wwan	Wwan	GPL-2.0-only	None	0	9	0	1628	
-usb/r8152	UsbEthernet	GPL-2.0-only	Closed	0	34	0	10501	
-usb/r8153_ecm	UsbEthernet	GPL-2.0-or-later	None	0	3	0	180	
-usb/rndis_host	UsbEthernet	GPL-2.0-or-later	None	0	3	3	732	
-usb/rtl8150	UsbEthernet	GPL-2.0-only	None	0	6	0	996	
-usb/smsc75xx	UsbEthernet	GPL-2.0-or-later	None	0	2	0	2756	
-usb/smsc95xx	UsbEthernet	GPL-2.0-or-later	None	0	20	0	2548	
-usb/sr9700	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	2	0	646	
-usb/sr9800	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	1	0	1054	
-usb/zaurus	UsbEthernet	GPL-2.0-or-later	None	0	4	0	406	
-vmxnet3/vmxnet3_drv	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	4626	
-wireless/admtek/adm8211	Wifi	GPL-2.0-only	None	5	0	0	2601	
-wireless/ath/ath10k	Wifi	ISC	Closed	9	1	0	85412	
-wireless/ath/ath11k	Wifi	BSD-3-Clause-Clear	Closed	3	0	0	82972	
-wireless/ath/ath12k	Wifi	BSD-3-Clause-Clear	Closed	3	0	0	99495	
-wireless/ath/ath5k	Wifi	BSD/ISC (testo nel file)	None	21	0	0	26912	
-wireless/ath/ath6kl	Wifi	BSD/ISC (testo nel file)	Closed	0	3	0	30772	
-wireless/ath/ath9k	Wifi	BSD/ISC (testo nel file)	Open	17	27	0	88011	ar9271
-wireless/ath/carl9170	Wifi	BSD/ISC (testo nel file)	Open	0	28	0	13713	
-wireless/ath/wil6210	Wifi	ISC	Closed	3	0	0	28781	
-wireless/atmel/at76c50x	Wifi	GPL-2.0-or-later	Closed	0	54	0	3058	
-wireless/broadcom/brcm80211	Wifi	ISC	Closed	0	9	0	116429	
-wireless/intel/ipw2x00	Wifi	GPL-2.0-only	Closed	6	0	0	29962	
-wireless/intel/iwlegacy	Wifi	GPL-2.0-only	Closed	4	0	0	36958	
-wireless/intel/iwlwifi	Wifi	GPL-2.0 OR BSD-3-Clause	Closed	94	0	0	187949	
-wireless/intersil/p54	Wifi	GPL-2.0-only	Closed	5	65	0	8423	
-wireless/marvell/libertas	Wifi	GPL-2.0	Closed	0	2	0	13818	
-wireless/marvell/libertas_tf	Wifi	GPL-2.0-or-later	Closed	0	2	0	3173	
-wireless/marvell/mwifiex	Wifi	GPL-2.0-only	Closed	0	8	0	46708	
-wireless/marvell/mwl8k	Wifi	GPL-2.0 (predefinita del kernel)	Closed	10	0	0	6449	
-wireless/mediatek/mt76	Wifi	BSD-3-Clause-Clear	Closed	34	52	0	125096	
-wireless/mediatek/mt7601u	Wifi	GPL-2.0-only	Closed	0	17	0	7791	
-wireless/morsemicro/mm81x	Wifi	GPL-2.0-only	Closed	0	1	0	14073	
-wireless/purelifi/plfxlc	Wifi	GPL-2.0-only	Closed	0	3	0	2512	
-wireless/ralink/rt2x00	Wifi	GPL-2.0-or-later	Closed	38	439	0	46830	
-wireless/realtek/rtl818x	Wifi	GPL-2.0-only	None	10	21	0	7878	
-wireless/realtek/rtl8xxxu	Wifi	GPL-2.0-only	Closed	0	121	0	24416	
-wireless/realtek/rtlwifi	Wifi	GPL-2.0	Closed	17	91	0	172951	
-wireless/realtek/rtw88	Wifi	GPL-2.0 OR BSD-3-Clause	Closed	7	133	0	166685	
-wireless/realtek/rtw89	Wifi	GPL-2.0 OR BSD-3-Clause	Closed	12	65	0	315288	
-wireless/rsi/rsi	Wifi	BSD/ISC (testo nel file)	Closed	0	2	0	12163	
-wireless/zydas/zd1211rw	Wifi	GPL-2.0-or-later	Closed	0	58	0	8729	
-wwan/iosm	Wwan	GPL-2.0-only	None	2	0	0	11967	
-wwan/mhi-pci	Wwan	GPL-2.0	Closed	36	0	0	11476	
-wwan/t7xx	Wwan	GPL-2.0-only	None	3	0	0	12066	
+famiglia	tipo	licenza	firmware	id_pci	id_usb	classi_usb	righe	haikuos	kernel
+bluetooth/ath3k	Bluetooth	GPL-2.0-or-later	Closed	0	62	0	537		linux,android,steamos,openharmony,asahi
+bluetooth/bcm203x	Bluetooth	GPL-2.0-or-later	Closed	0	1	0	266		linux,android,steamos,openharmony,asahi
+bluetooth/bfusb	Bluetooth	GPL-2.0-or-later	Closed	0	1	0	755		linux,android,steamos,openharmony,asahi
+bluetooth/bpa10x	Bluetooth	GPL-2.0-or-later	None	0	1	0	451		linux,android,steamos,openharmony,asahi
+bluetooth/btintel_pcie	Bluetooth	GPL-2.0-or-later	None	6	0	0	5275		linux,steamos,asahi
+bluetooth/btusb	Bluetooth	GPL-2.0-or-later	Closed	0	389	1	9786	btusb	linux,android,steamos,openharmony,asahi
+bluetooth/hci_bcm4377	Bluetooth	GPL-2.0-only OR MIT	Closed	4	0	0	2562		linux,android,steamos,asahi
+core/virtio_net	Ethernet	GPL-2.0	None	2	0	0	0	virtio-net	
+ethernet/3com/3c59x	Ethernet	GPL-2.0 (predefinita del kernel)	None	39	0	0	3357		linux,android,steamos,openharmony,asahi
+ethernet/3com/typhoon	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	8	0	0	3233		linux,steamos,asahi
+ethernet/8390/ne2k	Ethernet	GPL-1.0+	None	11	0	0	723		linux,android,steamos,openharmony,asahi
+ethernet/adaptec/starfire	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	1	0	0	2066		linux,android,steamos,openharmony,asahi
+ethernet/agere/et131x	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	5533		linux,android,steamos,openharmony,asahi
+ethernet/alibaba/eea	Ethernet	GPL-2.0-or-later	None	1	0	0	4640		linux,steamos,asahi
+ethernet/amazon/ena	Ethernet	GPL-2.0 OR Linux-OpenIB	None	5	0	0	14455		linux,android,steamos,openharmony,asahi
+ethernet/amd/pcnet32	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	3046	pcnet	linux,android,steamos,openharmony,asahi
+ethernet/amd/xgbe	Ethernet	(GPL-2.0-or-later OR BSD-3-Clause)	None	3	0	0	20255		linux,android,steamos,openharmony,asahi
+ethernet/atheros/alx	Ethernet	BSD/ISC (testo nel file)	None	7	0	0	5098		linux,android,steamos,openharmony,asahi
+ethernet/atheros/atl1c	Ethernet	GPL-2.0-or-later	None	6	0	0	5733		linux,android,steamos,openharmony,asahi
+ethernet/atheros/atl1e	Ethernet	GPL-2.0-or-later	None	2	0	0	5013		linux,android,steamos,openharmony,asahi
+ethernet/atheros/atlx	Ethernet	GPL-2.0-or-later	None	2	0	0	8741		linux,android,steamos,openharmony,asahi
+ethernet/broadcom/b44	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	3012		linux,android,steamos,openharmony,asahi
+ethernet/broadcom/bnge	Ethernet	GPL-2.0	None	1	0	0	13726		linux,android,steamos,asahi
+ethernet/broadcom/bnx2	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	9	0	0	16365		linux,android,steamos,openharmony,asahi
+ethernet/broadcom/bnx2x	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	24	0	0	84533		linux,android,steamos,openharmony,asahi
+ethernet/broadcom/bnxt	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	73	0	0	39190		linux,android,steamos,openharmony,asahi
+ethernet/broadcom/tg3	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	98	0	0	21968		linux,android,steamos,openharmony,asahi
+ethernet/brocade/bna	Ethernet	GPL-2.0-only	Closed	2	0	0	22324		linux,android,steamos,openharmony,asahi
+ethernet/cadence/macb	Ethernet	GPL-2.0-only	None	1	0	0	8920		linux,android,steamos,openharmony,asahi
+ethernet/cavium/common	Ethernet	GPL-2.0	None	1	0	0	417		linux,android,steamos,openharmony,asahi
+ethernet/cavium/liquidio	Ethernet	GPL-2.0 (predefinita del kernel)	Closed	4	0	0	27186		linux,steamos,asahi
+ethernet/cavium/thunder	Ethernet	GPL-2.0-only	None	6	0	0	10753		linux,android,steamos,openharmony,asahi
+ethernet/cisco/enic	Ethernet	GPL-2.0-only	None	4	0	0	12601		linux,android,steamos,openharmony,asahi
+ethernet/dec/tulip	Ethernet	GPL-2.0 (predefinita del kernel)	None	51	0	0	13106		linux,android,steamos,openharmony,asahi
+ethernet/dlink/sundance	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	1990		linux,android,steamos,openharmony,asahi
+ethernet/ec_bhf	Ethernet	GPL-2.0-only	None	1	0	0	594		linux,android,steamos,openharmony,asahi
+ethernet/emulex/benet	Ethernet	GPL-2.0-only	Closed	8	0	0	16770		linux,android,steamos,openharmony,asahi
+ethernet/fealnx	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	1953		linux,android,steamos,openharmony,asahi
+ethernet/freescale/enetc	Ethernet	(GPL-2.0+ OR BSD-3-Clause)	None	8	0	0	18190		linux,android,steamos,openharmony,asahi
+ethernet/fungible/funeth	Ethernet	(GPL-2.0-only OR BSD-3-Clause)	None	2	0	0	5761		linux,android,steamos,asahi
+ethernet/google/gve	Ethernet	(GPL-2.0 OR MIT)	None	1	0	0	14776		linux,android,steamos,openharmony,asahi
+ethernet/hisilicon/hibmcge	Ethernet	GPL-2.0+	None	1	0	0	4173		linux,android,steamos,asahi
+ethernet/hisilicon/hns3	Ethernet	GPL-2.0+	None	10	0	0	47649		linux,android,steamos,openharmony,asahi
+ethernet/huawei/hinic	Ethernet	GPL-2.0-only	None	5	0	0	22502		linux,android,steamos,openharmony,asahi
+ethernet/huawei/hinic3	Ethernet	GPL-2.0	None	2	0	0	14533		linux,android,steamos,asahi
+ethernet/intel/e1000	Ethernet	GPL-2.0	None	37	0	0	17099	e1000	linux,android,steamos,openharmony,asahi
+ethernet/intel/e1000e	Ethernet	GPL-2.0	None	115	0	0	30471	e1000	linux,android,steamos,openharmony,asahi
+ethernet/intel/fm10k	Ethernet	GPL-2.0	None	4	0	0	16191		linux,android,steamos,openharmony,asahi
+ethernet/intel/i40e	Ethernet	GPL-2.0	Closed	26	0	0	58592		linux,android,steamos,openharmony,asahi
+ethernet/intel/iavf	Ethernet	GPL-2.0	None	4	0	0	19154		linux,android,steamos,openharmony,asahi
+ethernet/intel/ice	Ethernet	GPL-2.0	Closed	49	0	0	127965		linux,android,steamos,openharmony,asahi
+ethernet/intel/idpf	Ethernet	GPL-2.0-only	None	2	0	0	22410		linux,android,steamos,asahi
+ethernet/intel/igb	Ethernet	GPL-2.0	None	35	0	0	29167	igb	linux,android,steamos,openharmony,asahi
+ethernet/intel/igbvf	Ethernet	GPL-2.0	None	2	0	0	4970		linux,android,steamos,openharmony,asahi
+ethernet/intel/igc	Ethernet	GPL-2.0	None	16	0	0	18797		linux,android,steamos,openharmony,asahi
+ethernet/intel/ixd	Ethernet	GPL-2.0-only	None	1	0	0	1067		linux,steamos,asahi
+ethernet/intel/ixgbe	Ethernet	GPL-2.0	None	52	0	0	55773		linux,android,steamos,openharmony,asahi
+ethernet/intel/ixgbevf	Ethernet	GPL-2.0	None	10	0	0	9636		linux,android,steamos,openharmony,asahi
+ethernet/jme	Ethernet	GPL-2.0-only	None	2	0	0	4570		linux,android,steamos,openharmony,asahi
+ethernet/marvell/octeon_ep	Ethernet	GPL-2.0	None	7	0	0	9006		linux,android,steamos,asahi
+ethernet/marvell/octeon_ep_vf	Ethernet	GPL-2.0	None	7	0	0	5326		linux,android,steamos,asahi
+ethernet/marvell/octeontx2	Ethernet	GPL-2.0	Closed	12	0	0	94623		linux,android,steamos,openharmony,asahi
+ethernet/marvell/prestera	Ethernet	BSD-3-Clause OR GPL-2.0	Closed	8	0	0	15630		linux,android,steamos,openharmony,asahi
+ethernet/marvell/skge	Ethernet	GPL-2.0-only	None	11	0	0	6769		linux,android,steamos,openharmony,asahi
+ethernet/marvell/sky2	Ethernet	GPL-2.0-only	None	43	0	0	7588		linux,android,steamos,openharmony,asahi
+ethernet/mellanox/mlx5	Ethernet	GPL-2.0 OR Linux-OpenIB	Closed	31	0	0	197723		linux,android,steamos,openharmony,asahi
+ethernet/mellanox/mlxsw	Ethernet	BSD-3-Clause OR GPL-2.0	Closed	7	0	0	88744		linux,android,steamos,openharmony,asahi
+ethernet/meta/mpnic	Ethernet	GPL-2.0	None	1	0	0	3417		linux
+ethernet/microchip/lan743x	Ethernet	GPL-2.0+	None	4	0	0	8682		linux,android,steamos,openharmony,asahi
+ethernet/myricom/myri10ge	Ethernet	BSD/ISC (testo nel file)	Closed	2	0	0	4565		linux,android,steamos,openharmony,asahi
+ethernet/natsemi/natsemi	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	3383		linux,steamos,asahi
+ethernet/natsemi/ns83820	Ethernet	GPL-2.0-or-later	None	1	0	0	2265		linux,android,steamos,openharmony,asahi
+ethernet/nebula-matrix/nbl	Ethernet	GPL-2.0	None	16	0	0	493		linux
+ethernet/netronome/nfp	Ethernet	(GPL-2.0-only OR BSD-2-Clause)	Closed	6	0	0	55924		linux,steamos,asahi
+ethernet/nvidia/forcedeth	Ethernet	GPL-2.0-or-later	None	40	0	0	6491		linux,android,steamos,openharmony,asahi
+ethernet/packetengines/hamachi	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	1967		android,openharmony
+ethernet/packetengines/yellowfin	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	1438		android,openharmony
+ethernet/pasemi/pasemi	Ethernet	GPL-2.0-only	None	2	0	0	2167		linux,android,steamos,openharmony,asahi
+ethernet/qlogic/netxen	Ethernet	GPL-2.0-or-later	Closed	8	0	0	12996		linux,android,steamos,openharmony,asahi
+ethernet/qlogic/qede	Ethernet	(GPL-2.0-only OR BSD-3-Clause)	None	9	0	0	11118		linux,android,steamos,openharmony,asahi
+ethernet/qlogic/qla3xxx	Ethernet	GPL-2.0-or-later	None	2	0	0	5112		linux,android,steamos,openharmony,asahi
+ethernet/qlogic/qlcnic	Ethernet	GPL-2.0-only	Closed	7	0	0	32891		linux,android,steamos,openharmony,asahi
+ethernet/rdc/r6040	Ethernet	GPL-2.0-or-later	None	1	0	0	1215		linux,android,steamos,openharmony,asahi
+ethernet/realtek/8139cp	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	2121	rtl8139	linux,android,steamos,openharmony,asahi
+ethernet/realtek/8139too	Ethernet	GPL-2.0 (predefinita del kernel)	None	21	0	0	2642	rtl8139	linux,android,steamos,openharmony,asahi
+ethernet/realtek/r8169	Ethernet	GPL-2.0-only	Closed	22	0	0	9112		linux,android,steamos,openharmony,asahi
+ethernet/realtek/rtase	Ethernet	GPL-2.0 OR BSD-3-Clause	None	1	0	0	2980		linux,android,steamos,asahi
+ethernet/rocker/rocker	Ethernet	GPL-2.0-or-later	None	1	0	0	6863		linux,android,steamos,openharmony,asahi
+ethernet/sfc/ef100	Ethernet	GPL-2.0-only	None	2	0	0	4880		linux,android,steamos,openharmony,asahi
+ethernet/sfc/efx	Ethernet	GPL-2.0-only	None	14	0	0	6126		linux,android,steamos,openharmony,asahi
+ethernet/sfc/falcon	Ethernet	GPL-2.0-only	None	2	0	0	22606		linux,android,steamos,openharmony,asahi
+ethernet/sfc/siena	Ethernet	GPL-2.0-only	None	2	0	0	46866		linux,android,steamos,asahi
+ethernet/silan/sc92031	Ethernet	GPL-2.0-only	None	3	0	0	1576		linux,android,steamos,openharmony,asahi
+ethernet/sis/sis190	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	1948		linux,android,steamos,openharmony,asahi
+ethernet/sis/sis900	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	2888		linux,steamos,asahi
+ethernet/smsc/epic100	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	1561		linux,android,steamos,openharmony,asahi
+ethernet/stmicro/stmmac	Ethernet	GPL-2.0-only	None	1	0	0	45942		linux,steamos,asahi
+ethernet/sun/cassini	Ethernet	GPL-2.0+	Closed	2	0	0	8112		linux,steamos,asahi
+ethernet/sun/niu	Ethernet	GPL-2.0	None	1	0	0	13574		linux,android,steamos,openharmony,asahi
+ethernet/sun/sungem	Ethernet	GPL-2.0	None	8	0	0	4058		linux,steamos,asahi
+ethernet/sun/sunhme	Ethernet	GPL-2.0	None	1	0	0	3411		linux,android,steamos,openharmony,asahi
+ethernet/synopsys/dwc	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	7613		linux,android,steamos,openharmony,asahi
+ethernet/tehuti/tehuti	Ethernet	GPL-2.0-or-later	Closed	3	0	0	3017		linux,android,steamos,openharmony,asahi
+ethernet/tehuti/tn40	Ethernet	GPL-2.0+	Closed	2	0	0	2665		linux,android,steamos,asahi
+ethernet/ti/tlan	Ethernet	GPL-2.0 (predefinita del kernel)	None	13	0	0	3808		linux,steamos,asahi
+ethernet/toshiba/tc35815	Ethernet	GPL-2.0 (predefinita del kernel)	None	3	0	0	2160		linux,android,steamos,openharmony,asahi
+ethernet/via/via	Ethernet	GPL-2.0-or-later	None	5	0	0	7921		linux,android,steamos,openharmony,asahi
+ethernet/wangxun/ngbe	Ethernet	GPL-2.0	None	12	0	0	1584		linux,android,steamos,asahi
+ethernet/wangxun/ngbevf	Ethernet	GPL-2.0	None	12	0	0	295		linux,android,steamos,asahi
+ethernet/wangxun/txgbe	Ethernet	GPL-2.0	None	8	0	0	4556		linux,android,steamos,asahi
+ethernet/wangxun/txgbevf	Ethernet	GPL-2.0	None	8	0	0	357		linux,android,steamos,asahi
+ethernet/zte/dinghai	Ethernet	GPL-2.0-only	None	2	0	0	580		linux,steamos,asahi
+modem/cdc-acm	Modem	GPL-2.0+	None	0	84	7	2220		linux,android,steamos,openharmony,asahi
+modem/option	Modem	GPL-2.0	None	0	1130	0	2763		linux,android,steamos,openharmony,asahi
+modem/qcserial	Modem	GPL-2.0	None	0	62	0	490		linux,android,steamos,openharmony,asahi
+modem/sierra	Modem	GPL-2.0	None	0	65	0	1071		linux,android,steamos,openharmony,asahi
+staging/rtl8188eu	Wifi	GPL-2.0	Closed	0	15	0	49029		openharmony
+staging/rtl8192e	Wifi	GPL-2.0	Closed	3	0	0	30070		openharmony
+staging/rtl8192u	Wifi	GPL-2.0	Closed	0	8	0	30122		openharmony
+staging/rtl8712	Wifi	GPL-2.0	Closed	0	78	0	28072		openharmony
+staging/vt6655	Wifi	GPL-2.0+	None	1	0	0	11391		openharmony
+staging/vt6656	Wifi	GPL-2.0+	Closed	0	1	0	6413		openharmony
+usb/asix_devices	UsbEthernet	GPL-2.0-or-later	None	0	39	0	1634		linux,android,steamos,openharmony,asahi
+usb/ax88179_178a	UsbEthernet	GPL-2.0-or-later	None	0	13	0	1951		linux,android,steamos,openharmony,asahi
+usb/catc	UsbEthernet	GPL-2.0-or-later	None	0	3	0	1008		linux,android,steamos,openharmony,asahi
+usb/cdc_eem	UsbEthernet	GPL-2.0-or-later	None	0	0	1	366		linux,android,steamos,openharmony,asahi
+usb/cdc_ether	UsbEthernet	GPL-2.0-or-later	None	0	18	2	1000	usb-net	linux,android,steamos,openharmony,asahi
+usb/cdc_mbim	Wwan	GPL-2.0-only	None	0	6	2	705		linux,android,steamos,openharmony,asahi
+usb/cdc_ncm	UsbEthernet	BSD/ISC (testo nel file)	None	0	11	1	2158		linux,android,steamos,openharmony,asahi
+usb/cdc_subset	UsbEthernet	GPL-2.0-or-later	None	0	14	0	357		linux,android,steamos,openharmony,asahi
+usb/ch9200	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	1	0	439		linux,android,steamos,openharmony,asahi
+usb/dm9601	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	15	0	632		linux,android,steamos,openharmony,asahi
+usb/gl620a	UsbEthernet	GPL-2.0-or-later	None	0	2	0	227		linux,android,steamos,openharmony,asahi
+usb/hso	Wwan	GPL-2.0-only	None	0	33	0	3270		linux,android,steamos,openharmony,asahi
+usb/int51x1	UsbEthernet	GPL-2.0-or-later	None	0	1	0	156		linux,android,steamos,openharmony,asahi
+usb/kalmia	Wwan	GPL-2.0-or-later	None	0	2	0	373		linux,android,steamos,openharmony,asahi
+usb/kaweth	UsbEthernet	GPL-2.0-or-later	Closed	0	35	0	1126		linux,android,steamos,openharmony,asahi
+usb/lan78xx	UsbEthernet	GPL-2.0+	None	0	4	0	6315		linux,android,steamos,openharmony,asahi
+usb/lg-vl600	Wwan	GPL-2.0-or-later	None	0	1	0	335		linux,android,steamos,openharmony,asahi
+usb/mcs7830	UsbEthernet	GPL-2.0-or-later	None	0	4	0	630		linux,android,steamos,openharmony,asahi
+usb/net1080	UsbEthernet	GPL-2.0-or-later	None	0	2	0	522		linux,android,steamos,openharmony,asahi
+usb/plusb	UsbEthernet	GPL-2.0-or-later	None	0	6	0	153		linux,android,steamos,openharmony,asahi
+usb/qmi_wwan	Wwan	GPL-2.0-only	None	0	9	0	1628		linux,android,steamos,openharmony,asahi
+usb/r8152	UsbEthernet	GPL-2.0-only	Closed	0	34	0	10501		linux,android,steamos,asahi
+usb/r8153_ecm	UsbEthernet	GPL-2.0-or-later	None	0	3	0	180		linux,android,steamos,asahi
+usb/rndis_host	UsbEthernet	GPL-2.0-or-later	None	0	3	3	732		linux,android,steamos,openharmony,asahi
+usb/rtl8150	UsbEthernet	GPL-2.0-only	None	0	6	0	996		linux,android,steamos,openharmony,asahi
+usb/smsc75xx	UsbEthernet	GPL-2.0-or-later	None	0	2	0	2756		linux,android,steamos,openharmony,asahi
+usb/smsc95xx	UsbEthernet	GPL-2.0-or-later	None	0	20	0	2548		linux,android,steamos,openharmony,asahi
+usb/sr9700	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	2	0	646		linux,android,steamos,openharmony,asahi
+usb/sr9800	UsbEthernet	GPL-2.0 (predefinita del kernel)	None	0	1	0	1054		linux,android,steamos,openharmony,asahi
+usb/zaurus	UsbEthernet	GPL-2.0-or-later	None	0	4	0	406		linux,android,steamos,openharmony,asahi
+vmxnet3/vmxnet3_drv	Ethernet	GPL-2.0 (predefinita del kernel)	None	1	0	0	4626		linux,android,steamos,openharmony,asahi
+wireless/admtek/adm8211	Wifi	GPL-2.0-only	None	5	0	0	2601		linux,android,steamos,openharmony,asahi
+wireless/ath/ath10k	Wifi	ISC	Closed	9	1	0	85412		linux,android,steamos,openharmony,asahi
+wireless/ath/ath11k	Wifi	BSD-3-Clause-Clear	Closed	3	0	0	82972		linux,android,steamos,openharmony,asahi
+wireless/ath/ath12k	Wifi	BSD-3-Clause-Clear	Closed	3	0	0	99495		linux,android,steamos,asahi
+wireless/ath/ath5k	Wifi	BSD/ISC (testo nel file)	None	21	0	0	26912		linux,android,steamos,openharmony,asahi
+wireless/ath/ath6kl	Wifi	BSD/ISC (testo nel file)	Closed	0	3	0	30772		linux,android,steamos,openharmony,asahi
+wireless/ath/ath9k	Wifi	BSD/ISC (testo nel file)	Open	17	28	0	88011	ar9271	linux,android,steamos,openharmony,asahi
+wireless/ath/carl9170	Wifi	BSD/ISC (testo nel file)	Open	0	28	0	13713		linux,android,steamos,openharmony,asahi
+wireless/ath/wil6210	Wifi	ISC	Closed	3	0	0	28781		linux,android,steamos,openharmony,asahi
+wireless/atmel/at76c50x	Wifi	GPL-2.0-or-later	Closed	0	54	0	3058		linux,android,steamos,openharmony,asahi
+wireless/atmel/atmel	Wifi	GPL-2.0 (predefinita del kernel)	Closed	1	0	0	4914		openharmony
+wireless/broadcom/brcm80211	Wifi	ISC	Closed	0	9	0	116429		linux,android,steamos,openharmony,asahi
+wireless/cisco/airo	Wifi	GPL-2.0 (predefinita del kernel)	None	6	0	0	8515		openharmony
+wireless/intel/ipw2x00	Wifi	GPL-2.0-only	Closed	6	0	0	29962		linux,android,steamos,openharmony,asahi
+wireless/intel/iwlegacy	Wifi	GPL-2.0-only	Closed	4	0	0	36958		linux,android,steamos,openharmony,asahi
+wireless/intel/iwlwifi	Wifi	GPL-2.0 OR BSD-3-Clause	Closed	97	0	0	187949		linux,android,steamos,openharmony,asahi
+wireless/intersil/hostap	Wifi	GPL-2.0	None	3	0	0	18988		openharmony
+wireless/intersil/orinoco	Wifi	GPL-2.0 (predefinita del kernel)	Closed	16	20	0	12598		openharmony
+wireless/intersil/p54	Wifi	GPL-2.0-only	Closed	5	65	0	8423		linux,android,steamos,openharmony,asahi
+wireless/intersil/prism54	Wifi	GPL-2.0-only	Closed	4	0	0	7441		openharmony
+wireless/marvell/libertas	Wifi	GPL-2.0	Closed	0	2	0	13818		linux,android,steamos,openharmony,asahi
+wireless/marvell/libertas_tf	Wifi	GPL-2.0-or-later	Closed	0	2	0	3173		linux,android,steamos,openharmony,asahi
+wireless/marvell/mwifiex	Wifi	GPL-2.0-only	Closed	0	8	0	46708		linux,android,steamos,openharmony,asahi
+wireless/marvell/mwl8k	Wifi	GPL-2.0 (predefinita del kernel)	Closed	10	0	0	6449		linux,android,steamos,openharmony,asahi
+wireless/mediatek/mt76	Wifi	BSD-3-Clause-Clear	Closed	34	52	0	125096		linux,android,steamos,openharmony,asahi
+wireless/mediatek/mt7601u	Wifi	GPL-2.0-only	Closed	0	17	0	7791		linux,android,steamos,openharmony,asahi
+wireless/morsemicro/mm81x	Wifi	GPL-2.0-only	Closed	0	1	0	14073		linux,steamos,asahi
+wireless/purelifi/plfxlc	Wifi	GPL-2.0-only	Closed	0	3	0	2512		linux,android,steamos,asahi
+wireless/ralink/rt2x00	Wifi	GPL-2.0-or-later	Closed	38	439	0	46830		linux,android,steamos,openharmony,asahi
+wireless/realtek/rtl818x	Wifi	GPL-2.0-only	None	10	21	0	7878		linux,android,steamos,openharmony,asahi
+wireless/realtek/rtl8xxxu	Wifi	GPL-2.0-only	Closed	0	121	0	24416		linux,android,steamos,openharmony,asahi
+wireless/realtek/rtlwifi	Wifi	GPL-2.0	Closed	17	92	0	172951		linux,android,steamos,openharmony,asahi
+wireless/realtek/rtw88	Wifi	GPL-2.0 OR BSD-3-Clause	Closed	7	133	0	166685		linux,android,steamos,openharmony,asahi
+wireless/realtek/rtw89	Wifi	GPL-2.0 OR BSD-3-Clause	Closed	12	67	0	315288		linux,android,steamos,asahi
+wireless/rndis_wlan	Wifi	GPL-2.0-or-later	None	0	0	1	3759		openharmony
+wireless/rsi/rsi	Wifi	BSD/ISC (testo nel file)	Closed	0	2	0	12163		linux,android,steamos,openharmony,asahi
+wireless/zydas/zd1201	Wifi	GPL-2.0-only	Closed	0	6	0	2049		openharmony
+wireless/zydas/zd1211rw	Wifi	GPL-2.0-or-later	Closed	0	58	0	8729		linux,android,steamos,openharmony,asahi
+wwan/iosm	Wwan	GPL-2.0-only	None	2	0	0	11967		linux,android,steamos,asahi
+wwan/mhi-pci	Wwan	GPL-2.0	Closed	36	0	0	11476		linux,android,steamos,openharmony,asahi
+wwan/t7xx	Wwan	GPL-2.0-only	None	3	0	0	12066		linux,android,steamos,asahi

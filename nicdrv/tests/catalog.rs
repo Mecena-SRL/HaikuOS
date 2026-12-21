@@ -69,3 +69,20 @@ fn sconosciute_e_classi_pci() {
     let r = catalog::pci(0x10EC, 0x8168).unwrap();
     assert!(catalog::advice(r).contains("firmware") || catalog::advice(r).contains("datasheet"));
 }
+
+#[test]
+fn bluetooth_e_kernel_derivati() {
+    use haiku_nicdrv::catalog::{SRC_ANDROID, SRC_ASAHI, SRC_LINUX, SRC_OPENHARMONY, SRC_STEAMOS};
+    // Intel AX200 Bluetooth (USB 8087:0029): btusb, patch del produttore chiusa.
+    let b = catalog::usb(0x8087, 0x0029).unwrap();
+    assert_eq!((b.linux, b.kind, b.ours), ("bluetooth/btusb", Kind::Bluetooth, Some("btusb")));
+    // Bluetooth dei Mac T2 e Apple Silicon (BCM4377, PCIe).
+    let a = catalog::pci(0x14E4, 0x5FA0).unwrap();
+    assert_eq!((a.linux, a.kind), ("bluetooth/hci_bcm4377", Kind::Bluetooth));
+    assert_eq!(b.src & (SRC_LINUX | SRC_ANDROID | SRC_STEAMOS | SRC_ASAHI), SRC_LINUX | SRC_ANDROID | SRC_STEAMOS | SRC_ASAHI);
+    // ID che c'è solo in SteamOS (rtw89 USB).
+    assert_eq!(catalog::usb(0x057C, 0x8701).unwrap().linux, "wireless/realtek/rtw89");
+    // Driver tolto da Linux ma ancora in OpenHarmony 5.10 (orinoco).
+    let o = catalog::families().iter().find(|f| f.linux == "wireless/intersil/orinoco").unwrap();
+    assert_eq!(o.src, SRC_OPENHARMONY);
+}

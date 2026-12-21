@@ -1123,6 +1123,24 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Scheda", &format!("{} · {sub}", sc.nome));
                     }
                 }
+                // Rete unica: le schede lavorano insieme, il traffico lo divide il kernel.
+                let vie = crate::net::fusione();
+                if !vie.is_empty() {
+                    let g = group!(vie.len() as i32 + 1);
+                    let rie = crate::net::riepilogo(&vie).unwrap_or_else(|| String::from("Una scheda attiva: le altre subentrano se cade"));
+                    line!(g, 0, "Rete unica", &rie);
+                    for (k, v) in vie.iter().enumerate() {
+                        self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), "Via", &crate::net::descrivi(v));
+                    }
+                }
+                let senza = crate::net::senza_driver();
+                if !senza.is_empty() {
+                    let n = senza.len().min(6) as i32;
+                    let g = group!(n);
+                    for (k, t) in senza.iter().take(n as usize).enumerate() {
+                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Senza driver", t);
+                    }
+                }
                 if crate::net::ha_wifi() {
                     let reti = core::mem::take(&mut self.reti);
                     let esito = self.esito.clone();

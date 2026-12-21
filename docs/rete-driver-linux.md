@@ -1,6 +1,6 @@
 # Driver di rete da Linux: inventario e strategia
 
-> Stato: inventario fatto su Linux **v7.4** (tag ufficiale, `github.com/torvalds/linux`); primi tre driver nuovi provati in QEMU. Tutto ciò che non è provato su hardware vero è **da verificare**.
+> Stato: inventario fatto su Linux **v7.4** (tag ufficiale, `github.com/torvalds/linux`) e sui kernel derivati (Android, SteamOS, OpenHarmony, Asahi, sezione 8); primi tre driver nuovi provati in QEMU. Fusione di più schede: [rete-fusione.md](rete-fusione.md). Tutto ciò che non è provato su hardware vero è **da verificare**.
 > Legato a [rete-architettura.md](rete-architettura.md), [firmware-sandbox.md](firmware-sandbox.md), [microkernel-layers.md](microkernel-layers.md), [linux-sources.md](linux-sources.md), [modem-sim7600.md](modem-sim7600.md).
 
 ## 1. Cosa abbiamo letto
@@ -9,8 +9,25 @@
 - Lo script `tools/linux-net-catalog.py` estrae solo **fatti**: ID PCI e USB delle tabelle dei driver, classi USB, licenza SPDX, se il driver chiede un firmware. Niente codice. Rigenera `nicdrv/src/catalog_gen.rs` e `docs/rete-driver-linux.tsv` (una riga per famiglia):
 
 ```bash
-LINUX_TAG=v7.4 python3 tools/linux-net-catalog.py <albero-linux> .
+LINUX_TAG="Linux v7.4, Android android17-6.18, SteamOS 7.3.9-valve2, OpenHarmony kernel_linux_5.10, Asahi 7.3" \
+  python3 -I tools/linux-net-catalog.py . linux=<albero> android=<albero> steamos=<albero> openharmony=<albero> asahi=<albero>
 ```
+
+Scrive anche `docs/rete-kernel-derivati.tsv`: per ogni famiglia, cosa aggiunge ciascun kernel derivato rispetto a Linux.
+
+| Tipo | Famiglie | ID PCI | ID USB | Licenza permissiva | Firmware chiuso |
+|---|---|---|---|---|---|
+| Tipo | Famiglie | ID PCI | ID USB |
+|---|---|---|---|
+| Ethernet | 106 | 1.156 | 0 |
+| Wi-Fi (compresi i driver `staging` e quelli rimasti solo in OpenHarmony) | 44 | 335 | 1.334 |
+| Ethernet USB | 25 | 0 | 243 |
+| Modem cellulare (QMI, MBIM, MHI) | 8 | 41 | 51 |
+| Modem AT (CDC-ACM, option, qcserial, sierra) | 4 | 0 | 1.341 |
+| Bluetooth (btusb, btintel_pcie, hci_bcm4377, ath3k...) | 7 | 10 | 454 |
+| **Totale con i kernel derivati** | **194** | **1.542** | **3.423** |
+
+Solo Linux v7.4, prima dei derivati e del Bluetooth (licenze e firmware per tipo):
 
 | Tipo | Famiglie | ID PCI | ID USB | Licenza permissiva | Firmware chiuso |
 |---|---|---|---|---|---|
@@ -21,7 +38,7 @@ LINUX_TAG=v7.4 python3 tools/linux-net-catalog.py <albero-linux> .
 | Modem AT (CDC-ACM, option, qcserial, sierra) | 4 | 0 | 1.341 | 0 | 0 |
 | **Totale** | **172** | **1.483** | **2.836** | | |
 
-Più 15 classi USB (CDC-ECM, NCM, MBIM, RNDIS, ACM...): un dispositivo che dichiara la classe funziona senza ID.
+Più 16 classi USB (CDC-ECM, NCM, MBIM, RNDIS, ACM...): un dispositivo che dichiara la classe funziona senza ID.
 
 ## 2. La regola sulle licenze (importante)
 
@@ -97,8 +114,10 @@ Modem telefonico classico (linea fissa): un modem "vero" (con UART, classe PCI 0
 ## 6. Prove
 
 ```bash
-cargo test --manifest-path nicdrv/Cargo.toml    # 23 test: driver contro modelli, corazza, catalogo
+cargo test --manifest-path nicdrv/Cargo.toml    # driver contro modelli, corazza, catalogo (anche Bluetooth e kernel derivati)
+cargo test --manifest-path router/Cargo.toml --test fuse   # fusione delle schede
 x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet, igb, tre reti insieme, schede ignote
+x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete (schermata x86/build/rete-unica.png)
 ```
 
 ## 7. Da verificare
@@ -107,3 +126,26 @@ x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet,
 - Collegare l'IOMMU (dominio per scheda) ai driver di rete.
 - Interrupt MSI per i driver sans-io: oggi polling (come e1000).
 - Licenze "GPL-2.0 (predefinita del kernel)" nel TSV: file senza SPDX, vale `COPYING` di Linux.
+
+## 8. Kernel derivati, Bluetooth, Mac
+
+Letti (solo fatti, come sopra):
+
+| Kernel | Da dove | Cosa aggiunge alla rete |
+|---|---|---|
+| Android `android17-6.18` | `aosp-mirror/kernel_common` (GKI) | Quasi niente: i Wi-Fi e i modem dei telefoni (Qualcomm, MediaTek, Samsung, Unisoc) sono moduli **fuori albero** del produttore, non nel kernel comune. |
+| SteamOS `7.3.9-valve2` | `evlaV/linux-integration` (copia pubblica di Valve) | ID USB in più per rtw89 (057c:8701, 2c4e:0124) e btusb (2c7c:0137): le schede di Steam Deck e dei suoi accessori. |
+| OpenHarmony `kernel_linux_5.10` | `openharmony/kernel_linux_5.10` | Driver vecchi tolti da Linux: orinoco, prism54, hostap, rtl8712 (staging). Utili per hardware vecchio, tutti GPL. |
+| Asahi (Apple Silicon) `7.3` | `AsahiLinux/linux`, ramo `asahi` | brcmfmac per i chip Broadcom dei Mac (file nuovi `interface_create`, `join_param`, `scan_param`, licenza **ISC**); le schede si trovano col device tree, non con ID PCI. |
+| Mac Intel con chip T2 | `t2linux/linux-t2-patches` | Patch brcmfmac per BCM4355/4364, Bluetooth di MacPro7,1, eventi HCI Broadcom. |
+| XNU e IONetworkingFamily | `apple-oss-distributions` | Solo l'infrastruttura (licenza APSL), **nessun driver hardware**: i driver Apple sono kext chiusi, non eseguibili qui. |
+
+Il catalogo segna con un bit (`Family.src`) in quali kernel compare ogni famiglia: le schede di SteamOS e OpenHarmony vengono riconosciute come quelle di Linux.
+
+Bluetooth:
+- `btusb` (USB, classe E0/01/01) copre quasi tutti i portatili: Intel, Realtek, MediaTek, Qualcomm, Broadcom caricano una **patch chiusa** nel controller. Piano: il nostro btusb carica la patch nella corazza (stessa regola del firmware Wi-Fi), il protocollo HCI è standard.
+- `btintel_pcie` (Intel recenti, PCIe): GPL, da riscrivere dalla documentazione.
+- `hci_bcm4377` (Bluetooth dei Mac Apple Silicon e T2): **GPL-2.0-only OR MIT**, portabile.
+- QEMU non emula controller Bluetooth: le prove vanno fatte su hardware vero (**da verificare**).
+
+Driver chiusi importanti (Broadcom `wl`, NDIS di Windows, softmodem): non si eseguono sulla nostra CPU nemmeno nella corazza, perché girerebbero col codice del kernel; si usano i driver aperti delle stesse schede (brcmfmac, b43) o si mostra la scheda in Impostazioni › Rete › Senza driver con la famiglia Linux.
