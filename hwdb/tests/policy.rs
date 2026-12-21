@@ -100,10 +100,10 @@ fn intel_82574l_goes_to_e1000() {
 }
 
 #[test]
-fn realtek_8168_is_planned_not_silent() {
+fn realtek_8168_has_a_driver_not_yet_proven() {
     let n = names(&pci(0x10EC, 0x8168, 0x02, 0x00, 0));
     assert_eq!(n, ["net-r8169"]);
-    assert_eq!(by_driver("net-r8169").unwrap().state, State::Planned);
+    assert_eq!(by_driver("net-r8169").unwrap().state, State::Written);
 }
 
 #[test]

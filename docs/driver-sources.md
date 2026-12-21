@@ -32,7 +32,7 @@ Gli ID nella tabella sono stati controllati su quei file (es. `10ec:8168`, `8086
 
 `haiku-hwdb` è una tabella senza I/O: per un dispositivo PCI, USB, nodo device tree, ID ACPI o produttore CPU dà i microkernel candidati, dal più specifico al più generico (`lookup`), con fonti, licenza, firmware e stato. Un test controlla che ogni voce "fatta" o "scritta" abbia davvero il suo file nel repo.
 
-Oggi, su 48 voci: **11 fatte**, **5 scritte** (mai provate su hardware o QEMU adatto), **32 da fare** (`counts()`).
+Oggi, su 48 voci: **11 fatte**, **6 scritte** (mai provate su hardware o QEMU adatto), **31 da fare** (`counts()`).
 
 Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
@@ -41,7 +41,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | CPU x86: p-state e microcodice | Linux `intel_pstate`, `amd-pstate`, `microcode/*` | da fare; oggi solo timer TSC |
 | CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
 | ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android `kernel/msm` ramo flo (intestazione letta) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
-| Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek e Intel I219/I225 da fare |
+| Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225 da fare |
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | solo AC97; HDA da fare |
@@ -71,7 +71,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
 ## Come procedere (proposta, in ordine)
 
-1. **Realtek RTL8111/8168** per il desktop di Ivan (oggi senza rete, `hardware-compatibility.md` §7): ha tutta la fonte letta e non chiede firmware.
+1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
 2. **Intel HDA** (audio) e **hub/EHCI** USB: sono i buchi più grandi dei PC.
 3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
@@ -84,3 +84,11 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 - Percorsi non letti (Android, Valve, T2, Asahi, XNU): vedi sopra.
 - Licenza dei blob di microcodice e Wi-Fi in linux-firmware, uno per uno, prima di metterli nel repo.
 - Gli ID PCI che non ho potuto confermare sono stati lasciati fuori (es. Van Gogh del Deck non è in `amdgpu_drv.c` v6.8).
+
+## Realtek RTL8168 (21/12/2026)
+
+- **Crate `rtl8169/`** (`haiku-rtl8169`, senza I/O, 16 test): reset, lettura del MAC, accesso indiretto a PHY, ERI, CSI, EPHY e OCP del MAC, tabelle di avvio delle famiglie 8168g_1, g_2 e h_1, anelli di descrittori (RX 64, TX 32, buffer da 2 KB), invio con riempimento a 60 byte, ricezione che scarta errori e frammenti. Fonte: `r8169_main.c` di Linux v6.8 (GPL-2.0-only: solo fatti, codice nostro).
+- **Kernel**: `x86/kernel/src/r8169.rs` (BAR, DMA, MMIO) e riga `rtl8168` nel registro delle schede (`nic.rs`, DHCP come le altre). Il kernel x86-64 compila (`cargo build --release`, target `x86_64-unknown-none`).
+- **Chip gestiti**: XID 0x4c0 (RTL8168g), 0x509 (8168gu), 0x541 (8168h). Con un altro XID il kernel scrive `[r8169] XID 0x…: revisione non gestita` e non tocca la scheda oltre alla lettura. Le revisioni 8168b-f/ep, 8101 e la 2.5G 8125 hanno altre sequenze: da fare.
+- **Non fatto rispetto a Linux**: regolazioni del PHY per revisione e firmware del PHY (`rtl_nic` in linux-firmware, da mettere nella sandbox), ASPM spento, niente interrupt, niente offload né VLAN, MTU 1500.
+- **Prova**: il modello software del crate controlla l'ordine e i valori scritti (tra cui `Cfg9346` aperto per i registri di configurazione, `TxConfig`/`RxConfig` dopo l'abilitazione di Tx e Rx), ma **non è la scheda**: QEMU non emula la RTL8168 e qui non c'è la macchina. **Da verificare** sul desktop: la riga `[ok] rtl8168: MAC …`, il link e il DHCP; se il link non sale è probabile che serva la regolazione del PHY. Il boot in QEMU non è stato rieseguito (qemu non installato in questa sessione).

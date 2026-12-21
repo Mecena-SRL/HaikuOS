@@ -717,6 +717,7 @@ dependencies = [
  "haiku-profile",
  "haiku-ps2",
  "haiku-router",
+ "haiku-rtl8169",
  "haiku-sched",
  "haiku-server",
  "haiku-servertls",
@@ -840,6 +841,10 @@ version = "0.1.0"
 dependencies = [
  "blake2",
 ]
+
+[[package]]
+name = "haiku-rtl8169"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-sched"
