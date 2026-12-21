@@ -217,3 +217,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Barra stretta: `gbar`/`paint_gbar`/`clock_text` sotto 480 punti come il telefono.
 - voce/ haiku-voce: sintesi vocale italiana a formanti (fonemi, parla, di) → desk::voce_pcm → AC97 nel kernel x86 (lettore di schermo F13)
 - voce/ seconda versione: motore alla Klatt (KLGLOTT88, cascata nasale+F1-F5, rumore in parallelo, segmenti e transizioni), desk::voce_pcm interpolato
+- 2026-12-21 Corallo, ambra, luce: `CTL_COL`, `ctl_col`, `ctl_sign` → `Desk::paint_seal` e voci `CTL` di `paint_isole`; `Desk::ctl` ← `pointer` (`ctl_at`), `ctl_t` → `tick`; `Desk::win_rad` → `paint_window`, `paint_join`; `Painter::seg` (segmento a interi).

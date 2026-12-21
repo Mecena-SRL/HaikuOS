@@ -2177,7 +2177,9 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
         d.settle();
         d.set_frame(c, Rect::new(780, 420 + k * 8, 400, 300));
         render(&mut d);
-        d.drag_mouse(890, 420 + k * 8 + hh / 2, 530, 120 + hh / 2);
+        // Per l'intestazione libera, poco prima dei verbi del Terminale.
+        let v = d.head_view(c)[1].0;
+        d.drag_mouse(v.x - 6, v.cy(), 530, 120 + hh / 2);
     }
     render(&mut d);
     let top = *d.window_ids().last().unwrap();
