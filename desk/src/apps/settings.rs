@@ -37,11 +37,12 @@ pub enum Pane {
     Network,
     Messages,
     Disks,
+    Apps,
     Configurator,
 }
 
 /// Categorie: segno, nome e cosa c'è dentro (sotto il nome nelle caselle grandi).
-const PANES: [(Pane, Sym, &str, &str); 15] = [
+const PANES: [(Pane, Sym, &str, &str); 16] = [
     (Pane::Quick, Sym::Star, "Scelte rapide", "Atmosfera, luce, testo, mano"),
     (Pane::Appearance, Sym::Brush, "Aspetto", "Luce, accento, angoli, sfondo"),
     (Pane::Spaces, Sym::Spaces, "Tavoli", "Quanti, dinamici, angolo attivo"),
@@ -56,11 +57,12 @@ const PANES: [(Pane, Sym, &str, &str); 15] = [
     (Pane::Network, Sym::Wifi, "Rete", "Schede, indirizzo e router"),
     (Pane::Messages, Sym::Mail, "Messaggi", "Finestre di incontro e relay"),
     (Pane::Disks, Sym::Disk, "Dischi e archivio", "Spazio e versioni sigillate"),
+    (Pane::Apps, Sym::Grid, "App predefinite", "Quale app apre ogni tipo di file"),
     (Pane::Configurator, Sym::Sliders, "Avanzate", "Tutte le scelte del configuratore"),
 ];
 
 /// Parole che fanno trovare un pannello in Cerca, nell'ordine di `PANES` (sinonimi di carta).
-pub const PANE_WORDS: [&str; 15] = [
+pub const PANE_WORDS: [&str; 16] = [
     "rapide atmosfera atmosfere luce accento sfondo movimento mano forma lingua",
     "aspetto sfondo tema scuro colori luce accento angoli",
     "tavoli scrivanie spazi angolo",
@@ -75,6 +77,7 @@ pub const PANE_WORDS: [&str; 15] = [
     "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
+    "app predefinite apri con associazioni file tipo estensione programma",
     "avanzate configuratore",
 ];
 
@@ -381,6 +384,11 @@ impl Settings {
             FOUND.. => {
                 if let Some(&(p, l)) = self.found.get((id - FOUND) as usize) {
                     self.open(p, l);
+                }
+            }
+            700..=799 => {
+                if let Some((e, _)) = cx.predefinite.get((id - 700) as usize) {
+                    cx.reqs.push(Req::Predefinita(e.clone(), None));
                 }
             }
             _ => self.apply(cx, id),
@@ -1185,6 +1193,23 @@ impl Settings {
                 }
                 p.text_fit(area.x, y, th.fs_small, "Un permesso tolto vale subito; senza background l'app ridotta si ferma.", th.text2, area.w, Weight::Regular);
                 y += th.fs + 12;
+            }
+            // Le scelte fatte con «Apri con…» › «Scegli l'app predefinita…»: si vedono e si tolgono qui.
+            Pane::Apps => {
+                let v = cx.predefinite.to_vec();
+                let g = group!(v.len().max(1) as i32);
+                if v.is_empty() {
+                    line!(g, 0, "Ogni file si apre con l'app del sistema", "Si cambia col tasto destro sul file: Apri con…, Scegli l'app predefinita");
+                }
+                let say = crate::lang::say;
+                for (k, (e, a)) in v.iter().enumerate() {
+                    let r = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                    self.rows.push(r);
+                    let (cw, t) = (206.min(r.w / 2), if e.is_empty() { say("File senza estensione", "Files without an extension").into() } else { say("File .%", ".% files").replace('%', e) });
+                    p.text_fit(r.x + 14, r.y + 6, th.fs, &t, th.text, r.w - cw - 28, Weight::Regular);
+                    p.text_fit(r.x + 14, r.y + 10 + th.fs, th.fs_small, &say("Si aprono con %", "Open with %").replace('%', crate::lang::tr(a.name())), th.text2, r.w - cw - 28, Weight::Regular);
+                    self.choice(p, cx, Rect::new(r.r() - cw - 14, r.y, cw, r.h), &[("Usa quella del sistema", 700 + k as u16, false)]);
+                }
             }
             Pane::Configurator => {
                 p.text_fit(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2, area.w, Weight::Regular);

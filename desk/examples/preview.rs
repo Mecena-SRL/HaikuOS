@@ -235,6 +235,40 @@ fn main() {
         d.pointer(f.x + f.w / 2, f.y + 12);
         shot(&mut d, &dir, "protetta_testa");
     }
+    if want("apricon") {
+        // Apri con e app predefinite: icona della scrivania, lista, scelta per sempre, Impostazioni.
+        let mut d = new(12);
+        d.settle();
+        let jpg = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+        let r = d.desk_icon_rect(jpg).unwrap();
+        let pick = |d: &mut Desk, t: &str| {
+            if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == t) {
+                d.click(m.0.cx(), m.0.cy());
+            }
+        };
+        d.right(r.cx(), r.cy());
+        snap(&mut d, &dir, "apricon_icona");
+        pick(&mut d, "Apri con…");
+        snap(&mut d, &dir, "apricon_lista");
+        pick(&mut d, "Scegli l'app predefinita…");
+        snap(&mut d, &dir, "apricon_sempre");
+        pick(&mut d, "Foto");
+        shot(&mut d, &dir, "apricon_foto");
+        let id = d.open(AppKind::Files, Some(d.fs.desktop));
+        d.settle();
+        let txt = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+        if let Some(c) = unsafe { &mut *f }.cell(txt) {
+            d.right(c.cx(), c.cy());
+            pick(&mut d, "Apri con…");
+        }
+        snap(&mut d, &dir, "apricon_file");
+        d.key(Key::Esc, Mods::default());
+        d.open(AppKind::Settings, None);
+        d.menu_action(1000 + haiku_desk::apps::settings::pane_names().position(|n| n == "App predefinite").unwrap() as u16);
+        shot(&mut d, &dir, "apricon_impostazioni");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
