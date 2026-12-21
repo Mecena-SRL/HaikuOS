@@ -1,7 +1,7 @@
 //! Rete di HaikuOS: smoltcp (0BSD, no_std) avvolto in una API nostra.
 //! Un [`Link`] per scheda: DHCP, indirizzi, rotte, socket TCP. Sans-io: il tempo arriva dal
 //! chiamante (millisecondi), i frame dal trait [`Nic`]. Lo stesso codice gira nel kernel e
-//! nei test sull'host.
+//! nei test sull'host. IPv6: indirizzo link-local e SLAAC (RFC 4862) sulle schede Ethernet.
 #![no_std]
 
 extern crate alloc;
@@ -12,7 +12,9 @@ use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::socket::{dhcpv4, dns, icmp, tcp, udp};
 use smoltcp::wire::DnsQueryType;
 use smoltcp::time::Instant;
-use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr};
+use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr};
+
+pub use core::net::IpAddr;
 
 pub mod dnsmsg;
 
@@ -141,7 +143,16 @@ impl<N: Nic> Link<N> {
         let hw = if nic.ip_only() { HardwareAddress::Ip } else { HardwareAddress::Ethernet(EthernetAddress(nic.mac())) };
         let mut cfg = Config::new(hw);
         cfg.random_seed = seed;
-        let iface = Interface::new(cfg, &mut Dev { nic: &mut nic, rx: [0; MTU] }, Instant::from_millis(now_ms));
+        // SLAAC: sollecita il router, prende il prefisso dall'annuncio e la rotta predefinita.
+        // L'identificativo è l'EUI-64 del MAC: stabile. Serve prima il link-local (fe80::/64).
+        let ll = Ipv6Cidr::from_link_prefix(&Ipv6Cidr::new(Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 64), hw);
+        cfg.slaac = ll.is_some();
+        let mut iface = Interface::new(cfg, &mut Dev { nic: &mut nic, rx: [0; MTU] }, Instant::from_millis(now_ms));
+        if let Some(ll) = ll {
+            iface.update_ip_addrs(|a| {
+                let _ = a.push(IpCidr::Ipv6(ll));
+            });
+        }
         Link { nic, iface, sockets: SocketSet::new(vec![]), dhcp: None, dns: None, lease: None }
     }
 
@@ -156,8 +167,9 @@ impl<N: Nic> Link<N> {
     }
 
     fn apply(&mut self, l: Option<Lease>) {
+        // Solo IPv4: gli indirizzi IPv6 (link-local, SLAAC) restano.
         self.iface.update_ip_addrs(|a| {
-            a.clear();
+            a.retain(|c| !matches!(c, IpCidr::Ipv4(_)));
             if let Some(l) = l {
                 let _ = a.push(IpCidr::Ipv4(Ipv4Cidr::new(v4(l.ip), l.prefix)));
             }
@@ -172,6 +184,22 @@ impl<N: Nic> Link<N> {
         }
     }
 
+    /// Indirizzo IPv6 utile per uscire (non link-local) e router, se c'è anche la rotta predefinita.
+    pub fn ipv6(&mut self) -> Option<([u8; 16], [u8; 16])> {
+        let a = self.iface.ip_addrs().iter().find_map(|c| match c {
+            IpCidr::Ipv6(c) if !c.address().is_unicast_link_local() && !c.address().is_loopback() => Some(c.address().octets()),
+            _ => None,
+        })?;
+        let mut gw = None;
+        self.iface.routes_mut().update(|r| {
+            gw = r.iter().find_map(|r| match (r.cidr, r.via_router) {
+                (IpCidr::Ipv6(c), IpAddress::Ipv6(v)) if c.prefix_len() == 0 => Some(v.octets()),
+                _ => None,
+            })
+        });
+        Some((a, gw?))
+    }
+
     /// Server DNS da usare (di solito quello del DHCP).
     pub fn set_dns(&mut self, servers: &[[u8; 4]]) {
         let list: alloc::vec::Vec<IpAddress> = servers.iter().map(|s| IpAddress::Ipv4(v4(*s))).collect();
@@ -183,26 +211,32 @@ impl<N: Nic> Link<N> {
 
     /// Avvia la risoluzione di un nome (record A).
     pub fn resolve_start(&mut self, name: &str) -> Result<QueryHandle, NetError> {
-        let h = self.dns.ok_or(NetError::Invalid)?;
-        let cx = self.iface.context();
-        self.sockets.get_mut::<dns::Socket>(h).start_query(cx, name, DnsQueryType::A).map_err(|_| NetError::Invalid)
+        self.resolve_start_as(name, false)
     }
 
-    /// Risultato della risoluzione: `None` finché è in corso.
+    /// Come `resolve_start`; `v6`: record AAAA.
+    pub fn resolve_start_as(&mut self, name: &str, v6: bool) -> Result<QueryHandle, NetError> {
+        let h = self.dns.ok_or(NetError::Invalid)?;
+        let cx = self.iface.context();
+        let t = if v6 { DnsQueryType::Aaaa } else { DnsQueryType::A };
+        self.sockets.get_mut::<dns::Socket>(h).start_query(cx, name, t).map_err(|_| NetError::Invalid)
+    }
+
+    /// Risultato della risoluzione (IPv4): `None` finché è in corso.
     pub fn resolve_poll(&mut self, q: QueryHandle) -> Option<Result<[u8; 4], NetError>> {
+        self.resolve_poll_ip(q).map(|r| match r? {
+            IpAddr::V4(v) => Ok(v.octets()),
+            IpAddr::V6(_) => Err(NetError::Closed),
+        })
+    }
+
+    /// Risultato della risoluzione, qualunque famiglia.
+    pub fn resolve_poll_ip(&mut self, q: QueryHandle) -> Option<Result<IpAddr, NetError>> {
         let h = self.dns?;
         match self.sockets.get_mut::<dns::Socket>(h).get_query_result(q) {
             Err(dns::GetQueryResultError::Pending) => None,
             Err(dns::GetQueryResultError::Failed) => Some(Err(NetError::Closed)),
-            Ok(list) => Some(
-                list.iter()
-                    .find_map(|a| match a {
-                        IpAddress::Ipv4(v) => Some(v.octets()),
-                        #[allow(unreachable_patterns)]
-                        _ => None,
-                    })
-                    .ok_or(NetError::Closed),
-            ),
+            Ok(list) => Some(list.first().map(|a| IpAddr::from(*a)).ok_or(NetError::Closed)),
         }
     }
 
@@ -230,10 +264,15 @@ impl<N: Nic> Link<N> {
 
     /// Apre una connessione TCP verso `ip:port` dalla porta locale `local`.
     pub fn tcp_connect(&mut self, ip: [u8; 4], port: u16, local: u16) -> Result<SocketHandle, NetError> {
+        self.tcp_connect_ip(IpAddr::from(ip), port, local)
+    }
+
+    /// Come `tcp_connect`, IPv4 o IPv6.
+    pub fn tcp_connect_ip(&mut self, ip: IpAddr, port: u16, local: u16) -> Result<SocketHandle, NetError> {
         let s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; TCP_BUF]), tcp::SocketBuffer::new(vec![0; TCP_BUF]));
         let h = self.sockets.add(s);
         let cx = self.iface.context();
-        let r = self.sockets.get_mut::<tcp::Socket>(h).connect(cx, (IpAddress::Ipv4(v4(ip)), port), local);
+        let r = self.sockets.get_mut::<tcp::Socket>(h).connect(cx, (IpAddress::from(ip), port), local);
         if r.is_err() {
             self.sockets.remove(h);
             return Err(NetError::Invalid);
@@ -329,11 +368,19 @@ pub mod block {
 
     /// Risolve un nome in un IPv4 (bloccante).
     pub fn resolve<N: Nic>(l: &mut Link<N>, name: &str, clock: &dyn Fn() -> i64, timeout_ms: i64) -> Result<[u8; 4], NetError> {
-        let q = l.resolve_start(name)?;
+        match resolve_as(l, name, false, clock, timeout_ms)? {
+            IpAddr::V4(a) => Ok(a.octets()),
+            IpAddr::V6(_) => Err(NetError::Closed),
+        }
+    }
+
+    /// Come `resolve`; `v6`: record AAAA.
+    pub fn resolve_as<N: Nic>(l: &mut Link<N>, name: &str, v6: bool, clock: &dyn Fn() -> i64, timeout_ms: i64) -> Result<IpAddr, NetError> {
+        let q = l.resolve_start_as(name, v6)?;
         let end = clock() + timeout_ms;
         loop {
             l.poll(clock());
-            if let Some(r) = l.resolve_poll(q) {
+            if let Some(r) = l.resolve_poll_ip(q) {
                 return r;
             }
             if clock() > end {
@@ -478,8 +525,8 @@ mod tests {
         }
     }
 
-    /// Risposta DNS minima a una domanda A: stesso id e domanda, un record.
-    fn dns_answer(q: &[u8], ip: [u8; 4]) -> Vec<u8> {
+    /// Risposta DNS minima a una domanda A o AAAA: stesso id e domanda, un record.
+    fn dns_answer(q: &[u8], ip: &[u8]) -> Vec<u8> {
         let mut end = 12;
         while q[end] != 0 {
             end += 1 + q[end] as usize;
@@ -488,8 +535,9 @@ mod tests {
         let mut r = q[..end].to_vec();
         r[2..4].copy_from_slice(&[0x81, 0x80]);
         r[6..8].copy_from_slice(&[0, 1]);
-        r.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
-        r.extend_from_slice(&ip);
+        let t = if ip.len() == 16 { 28 } else { 1 };
+        r.extend_from_slice(&[0xc0, 12, 0, t, 0, 1, 0, 0, 0, 60, 0, ip.len() as u8]);
+        r.extend_from_slice(ip);
         r
     }
 
@@ -506,7 +554,7 @@ mod tests {
             b.poll(t);
             if let Some((n, ip, port)) = b.udp_recv(srv, &mut buf) {
                 assert!(buf[12..n].windows(14).any(|w| w == b"\x0daggiornamenti"));
-                b.udp_send(srv, ip, port, &dns_answer(&buf[..n], [93, 184, 216, 34])).unwrap();
+                b.udp_send(srv, ip, port, &dns_answer(&buf[..n], &[93, 184, 216, 34])).unwrap();
             }
             if let Some(r) = a.resolve_poll(q) {
                 res = Some(r);
@@ -514,6 +562,103 @@ mod tests {
             }
         }
         assert_eq!(res, Some(Ok([93, 184, 216, 34])));
+    }
+
+    #[test]
+    fn dns_aaaa() {
+        let (mut a, mut b) = pair();
+        a.set_dns(&[[10, 0, 0, 2]]);
+        let srv = b.udp_bind(53).unwrap();
+        let q = a.resolve_start_as("v6.haiku.test", true).unwrap();
+        let ip6 = [0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42];
+        let mut buf = [0u8; 512];
+        let mut res = None;
+        for t in (0..3000).step_by(10) {
+            a.poll(t);
+            b.poll(t);
+            if let Some((n, ip, port)) = b.udp_recv(srv, &mut buf) {
+                assert_eq!(&buf[n - 4..n], &[0, 28, 0, 1], "domanda AAAA");
+                b.udp_send(srv, ip, port, &dns_answer(&buf[..n], &ip6)).unwrap();
+            }
+            if let Some(r) = a.resolve_poll_ip(q) {
+                res = Some(r);
+                break;
+            }
+        }
+        assert_eq!(res, Some(Ok(IpAddr::from(ip6))));
+    }
+
+    /// Annuncio del router fe80::1 (RFC 4861) con il prefisso 2001:db8:1::/64 per SLAAC.
+    fn router_advert() -> Vec<u8> {
+        let src = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let dst = [0xff, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let mut icmp = vec![134, 0, 0, 0, 64, 0, 0x07, 0x08, 0, 0, 0, 0, 0, 0, 0, 0];
+        icmp.extend_from_slice(&[3, 4, 64, 0xc0, 0, 1, 0x51, 0x80, 0, 0, 0x38, 0x40, 0, 0, 0, 0]);
+        icmp.extend_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut sum = 58u32 + icmp.len() as u32;
+        for w in src.chunks(2).chain(dst.chunks(2)).chain(icmp.chunks(2)) {
+            sum += u16::from_be_bytes([w[0], w[1]]) as u32;
+        }
+        while sum >> 16 != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        icmp[2..4].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+        let mut f = vec![0x33, 0x33, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0xfe, 0x86, 0xdd];
+        f.extend_from_slice(&[0x60, 0, 0, 0, 0, icmp.len() as u8, 58, 255]);
+        f.extend_from_slice(&src);
+        f.extend_from_slice(&dst);
+        f.extend_from_slice(&icmp);
+        f
+    }
+
+    #[test]
+    fn slaac_indirizzo_rotta_e_tcp_su_ipv6() {
+        let (mut a, mut b) = pair();
+        assert_eq!(a.ipv6(), None, "solo link-local prima dell'annuncio");
+        a.poll(0);
+        // Sollecitazione del router (ICMPv6 133) verso ff02::2.
+        let rs = a.nic.out.borrow().iter().any(|f| f[12..14] == [0x86, 0xdd] && f[20] == 58 && f[54] == 133 && f[38..40] == [0xff, 2]);
+        assert!(rs, "router solicitation");
+        a.nic.inp.borrow_mut().push_back(router_advert());
+        b.nic.inp.borrow_mut().push_back(router_advert());
+        for t in 1..50 {
+            a.poll(t);
+            b.poll(t);
+        }
+        let pfx = [0x20, 1, 0xd, 0xb8, 0, 1, 0, 0];
+        let gw = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let eui = |m: u8| [pfx[0], pfx[1], pfx[2], pfx[3], pfx[4], pfx[5], pfx[6], pfx[7], 0, 0, 0, 0xff, 0xfe, 0, 0, m];
+        assert_eq!(a.ipv6(), Some((eui(1), gw)), "prefisso + EUI-64 del MAC, rotta via il router");
+        assert_eq!(b.ipv6().map(|x| x.0), Some(eui(2)));
+        // Un rinnovo DHCP tocca solo IPv4.
+        a.set_static(Lease { ip: [10, 0, 0, 1], prefix: 24, router: Some([10, 0, 0, 254]), dns: None });
+        assert_eq!(a.ipv6(), Some((eui(1), gw)));
+        let srv = b.tcp_listen(80).unwrap();
+        let cli = a.tcp_connect_ip(IpAddr::from(eui(2)), 80, 49152).unwrap();
+        let mut got = Vec::new();
+        for t in 50..3000 {
+            a.poll(t);
+            b.poll(t);
+            if a.tcp(cli).may_send() && got.is_empty() {
+                a.tcp(cli).send_slice(b"ciao v6").unwrap();
+            }
+            if b.tcp(srv).can_recv() {
+                let mut buf = [0u8; 64];
+                let n = b.tcp(srv).recv_slice(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                assert_eq!(b.tcp(srv).remote_endpoint().map(|e| IpAddr::from(e.addr)), Some(IpAddr::from(eui(1))));
+                break;
+            }
+        }
+        assert_eq!(got, b"ciao v6");
+    }
+
+    #[test]
+    fn tunnel_senza_ipv6() {
+        let (mut a, _) = pair_of(true);
+        a.poll(0);
+        assert!(a.nic.out.borrow().is_empty(), "niente sollecitazioni su un tunnel");
+        assert_eq!(a.ipv6(), None);
     }
 
     #[test]

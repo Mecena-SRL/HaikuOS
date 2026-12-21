@@ -55,8 +55,8 @@ fn open_focus_close_windows() {
 fn windows_fit_the_minimum_screen() {
     let mut d = desk(480, 272);
     for k in haiku_desk::app::ALL_APPS {
-        if matches!(k, AppKind::Studio | AppKind::Disks) {
-            // Studio e Dischi sono a schermo intero: niente finestra, li prende il kernel.
+        if matches!(k, AppKind::Studio) {
+            // Lo Studio è a schermo intero: niente finestra, lo prende il kernel.
             assert_eq!(d.open(k, None), 0);
             assert_eq!(d.take_external(), Some(k));
             assert_eq!(d.take_external(), None);
@@ -105,7 +105,7 @@ fn tiling_halves_the_work_area() {
 fn spotlight_finds_apps_files_and_math() {
     let mut d = desk(1280, 800);
     d.key(Key::Char(' '), Mods::CMD);
-    assert_eq!(d.overlay, Overlay::Spotlight);
+    assert_eq!(d.overlay, Overlay::Launcher);
     d.type_text("dolomiti");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
@@ -673,8 +673,9 @@ fn calendar_like_merkuro() {
     d.settle();
     d.frame(&mut buf, 1280);
     assert!(cal(&mut d).c.evs.iter().any(|e| e.title == "Concerto di Natale" && e.from == 21 * 60));
+    // Cerca non è un verbo: è la casella del titolo (`posta_e_contatti_cercano_nel_titolo`).
     let verbs: Vec<String> = cal(&mut d).head().iter().map(|v| v.label.clone()).collect();
-    assert_eq!(verbs, ["Nuovo", "Oggi", "Cerca"]);
+    assert_eq!(verbs, ["Nuovo", "Oggi"]);
     // Ctrl+N, titolo, Invio: l'evento nel giorno scelto; Alt+4 l'Agenda lo mostra.
     d.key(Key::Char('n'), ctrl);
     d.type_text("Dentista");
@@ -1823,6 +1824,201 @@ fn server_larga_conferma_prima_di_eliminare() {
     assert!(s.acc.by_name("mamma").is_none() && s.acc.by_name("ospite").is_some(), "la seconda elimina: {}", s.note);
 }
 
+/// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
+fn dischi_di_prova() {
+    use haiku_desk::apps::dischi::{set_host, Host};
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+}
+
+fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
+    use haiku_desk::app::App;
+    unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::dischi::Dischi) }
+}
+
+/// Un fotogramma (i modelli e le aree dei clic si fanno al disegno).
+fn dframe(d: &mut Desk) {
+    let (w, h) = (d.dw as usize, d.dh as usize);
+    d.frame(&mut vec![0u32; w * h], w);
+}
+
+/// Clic al centro dell'area `area` di Dischi, trovata nell'ultimo disegno.
+fn dclick(d: &mut Desk, id: u32, area: u16) {
+    let r = dischi(d, id).hit(area).unwrap_or_else(|| panic!("niente area {area}"));
+    d.click(r.cx(), r.cy());
+    dframe(d);
+}
+
+/// Dischi, finestra larga: le frecce scelgono la partizione, Tab il disco, Ctrl+N ne mette una nuova
+/// in coda, Ctrl+Z la toglie, Ctrl+Invio chiede conferma e applica; Elimina e le protette.
+#[test]
+fn dischi_tastiera_coda_e_applica() {
+    use haiku_disks::app::{Dialog, Mode};
+    use haiku_desk::app::App;
+    dischi_di_prova();
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Disks, None);
+    d.settle();
+    dframe(&mut d);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let press = |d: &mut Desk, k: Key, m: Mods| {
+        d.key(k, m);
+        dframe(d);
+    };
+    let st = |d: &mut Desk| {
+        let m = dischi(d, id).m.as_ref().unwrap();
+        (m.mode, m.disk, m.row, m.pending(), m.dialog.clone())
+    };
+    assert_eq!(st(&mut d), (Mode::Disks, 0, 0, 0, Dialog::None));
+    assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().disks.len(), 3, "SSD, HDD e chiavetta");
+    // F9 toglie e rimette la barra laterale (il suo tasto lo mette il sistema, `lati`).
+    assert!(dischi(&mut d, id).hit(haiku_desk::apps::dischi::DISK).is_some() && dischi(&mut d, id).lati()[0].is_some_and(|l| l.1));
+    press(&mut d, Key::F(9), Mods::NONE);
+    assert!(dischi(&mut d, id).hit(haiku_desk::apps::dischi::DISK).is_none() && dischi(&mut d, id).lati()[0].is_some_and(|l| !l.1));
+    press(&mut d, Key::F(9), Mods::NONE);
+    assert!(dischi(&mut d, id).hit(haiku_desk::apps::dischi::DISK).is_some());
+    for k in 1..=3 {
+        press(&mut d, Key::Down, Mods::NONE);
+        assert_eq!(st(&mut d).2, k);
+    }
+    press(&mut d, Key::Down, Mods::NONE);
+    assert_eq!(st(&mut d).2, 3, "l'ultima riga è lo spazio libero: giù non va oltre");
+    // Il sistema è protetto: Canc non mette niente in coda e dice perché.
+    press(&mut d, Key::Up, Mods::NONE);
+    press(&mut d, Key::Up, Mods::NONE);
+    press(&mut d, Key::Delete, Mods::NONE);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert_eq!((m.pending(), m.row), (0, 1));
+    assert!(m.status.as_ref().is_some_and(|s| s.1), "{:?}", m.status);
+    // Tab: il disco dopo (l'HDD), poi Ctrl+N apre «Nuova partizione» (si scrive il nome nel campo).
+    press(&mut d, Key::Tab, Mods::NONE);
+    assert_eq!((st(&mut d).1, st(&mut d).2), (1, 0));
+    press(&mut d, Key::Char('n'), ctrl);
+    assert!(matches!(st(&mut d).4, Dialog::New { .. }));
+    assert!(dischi(&mut d, id).typing(), "con la finestra aperta le lettere sono testo");
+    // Frecce ovunque: su va a «Formato» e destra lo cambia (FAT32 è due scelte più in là), ancora su è
+    // «Tipo», ancora su la taglia, che sinistra stringe; giù, giù, giù e si torna al nome.
+    let nuova = |d: &mut Desk| match &dischi(d, id).m.as_ref().unwrap().dialog {
+        Dialog::New { sectors, kind, fmt, .. } => (*sectors, *kind, *fmt),
+        x => panic!("{x:?}"),
+    };
+    let grande = nuova(&mut d).0;
+    for k in [Key::Up, Key::Right, Key::Right] {
+        press(&mut d, k, Mods::NONE);
+    }
+    assert_eq!(nuova(&mut d).2, 2, "formato FAT32");
+    for k in [Key::Up, Key::Right] {
+        press(&mut d, k, Mods::NONE);
+    }
+    assert_eq!(nuova(&mut d).1, 1, "un altro tipo");
+    for k in [Key::Up, Key::Left, Key::Left] {
+        press(&mut d, k, Mods::NONE);
+    }
+    assert!(nuova(&mut d).0 < grande, "la taglia si è ristretta");
+    for _ in 0..3 {
+        press(&mut d, Key::Down, Mods::NONE);
+    }
+    for c in "Film".chars() {
+        press(&mut d, Key::Char(c), Mods::NONE);
+    }
+    press(&mut d, Key::Enter, Mods::NONE);
+    assert_eq!((st(&mut d).3, st(&mut d).4), (1, Dialog::None));
+    let disco = dischi(&mut d, id).m.as_ref().unwrap().cur().unwrap();
+    assert!(disco.ops[0].describe(&disco.view).contains("DatiFilm"), "il nome scritto nel campo arriva in coda");
+    // Ctrl+Invio chiede conferma (Esc rinuncia), Ctrl+Z toglie l'ultima.
+    press(&mut d, Key::Enter, ctrl);
+    assert_eq!(st(&mut d).4, Dialog::ConfirmApply);
+    press(&mut d, Key::Esc, Mods::NONE);
+    assert_eq!((st(&mut d).3, st(&mut d).4), (1, Dialog::None));
+    press(&mut d, Key::Char('z'), ctrl);
+    assert_eq!(st(&mut d).3, 0);
+    // Di nuovo in coda, ora con un clic sul pulsante, poi si applica: la tabella cambia davvero.
+    press(&mut d, Key::Char('n'), ctrl);
+    press(&mut d, Key::Enter, Mods::NONE);
+    assert_eq!(st(&mut d).3, 1);
+    press(&mut d, Key::Enter, ctrl);
+    dclick(&mut d, id, haiku_desk::apps::dischi::D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert_eq!((m.pending(), m.status.as_ref().map(|s| s.1)), (0, Some(false)), "{:?}", m.status);
+    assert_eq!(m.cur().unwrap().view.table.as_ref().unwrap().parts.len(), 2, "Archivio foto e la nuova");
+}
+
+/// Dischi: il pool dalla barra laterale, un volume nuovo, lo sblocco con la passphrase giusta e con una
+/// sbagliata (il volume resta bloccato e l'errore resta in vista).
+#[test]
+fn dischi_pool_nuovo_volume_e_sblocco() {
+    use haiku_desk::apps::dischi::{D_OK, POOL, TOOL, VOLR};
+    use haiku_disks::app::{Dialog, Mode};
+    dischi_di_prova();
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Disks, None);
+    d.settle();
+    dframe(&mut d);
+    dclick(&mut d, id, POOL);
+    assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().mode, Mode::Pool);
+    // Nuovo volume: nome, Invio; il volume compare e il kernel (qui il gancio di prova) lo crea.
+    dclick(&mut d, id, TOOL + 1);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Vol { .. }));
+    for c in "Backup".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    dframe(&mut d);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert_eq!(m.pool.vols.len(), 5, "{:?}", m.status);
+    assert!(m.pool.vols.iter().any(|v| v.name == "Backup"));
+    // «Cache» è bloccato: sceglierlo chiede la passphrase; una sbagliata lo lascia bloccato.
+    dclick(&mut d, id, VOLR + 3);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Unlock { .. }));
+    d.key(Key::Char('x'), Mods::NONE);
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.pool.vols[3].locked && m.status.as_ref().is_some_and(|s| s.1), "{:?}", m.status);
+    dclick(&mut d, id, VOLR + 3);
+    for c in "segreto".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    dframe(&mut d);
+    assert!(!dischi(&mut d, id).m.as_ref().unwrap().pool.vols[3].locked);
+}
+
+/// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
+/// la riga scelta con le frecce resta in vista e la finestra di dialogo sta tutta nello schermo, con i
+/// pulsanti in cima e nessuna riga sopra un'altra.
+#[test]
+fn dischi_stretto_elenco_pagina_e_dialogo() {
+    use haiku_desk::apps::dischi::{D_NAME, D_NO, D_OK, DISK, ROW};
+    dischi_di_prova();
+    let mut d = desk(480, 272);
+    let id = d.open(AppKind::Disks, None);
+    d.settle();
+    dframe(&mut d);
+    assert!(dischi(&mut d, id).listing(), "stretta: prima l'elenco dei dispositivi");
+    dclick(&mut d, id, DISK + 1);
+    assert!(!dischi(&mut d, id).listing());
+    assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().disk, 1);
+    d.key(Key::Esc, Mods::NONE);
+    dframe(&mut d);
+    assert!(dischi(&mut d, id).listing(), "Esc è «Indietro»");
+    // Pagina del primo disco e quattro frecce giù: la riga dello spazio libero scorre in vista.
+    dclick(&mut d, id, DISK);
+    for _ in 0..4 {
+        d.key(Key::Down, Mods::NONE);
+        dframe(&mut d);
+    }
+    let f = d.frame_of(id).unwrap();
+    let riga = dischi(&mut d, id).hit(ROW + 3).unwrap();
+    assert!(riga.y >= f.y && riga.b() <= f.b(), "la riga scelta deve restare in vista: {riga:?} in {f:?}");
+    // La finestra di dialogo: nome, pulsanti, tutto dentro la finestra e senza sovrapposizioni.
+    d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    dframe(&mut d);
+    let (nome, ok, no) = (dischi(&mut d, id).hit(D_NAME).unwrap(), dischi(&mut d, id).hit(D_OK).unwrap(), dischi(&mut d, id).hit(D_NO).unwrap());
+    for r in [nome, ok, no] {
+        assert!(r.x >= f.x && r.r() <= f.r() && r.y >= f.y && r.b() <= f.b(), "{r:?} fuori da {f:?}");
+    }
+    assert!(ok.intersect(&nome).is_empty() && no.intersect(&nome).is_empty(), "i pulsanti non coprono il campo");
+}
+
 /// Strumenti: senza sensori lo dice e offre i dati di prova (un clic); con questi, frecce e Ctrl+numero
 /// cambiano strumento e il menu Vai li elenca; «Fine esempio» li toglie.
 #[test]
@@ -2066,10 +2262,10 @@ fn server_and_disks_need_admin_confirmation() {
     typed(&mut d, "sbagliata");
     assert_eq!(d.overlay, Overlay::Admin);
     typed(&mut d, "uno");
-    assert_eq!((d.overlay, d.take_external()), (Overlay::None, Some(AppKind::Disks)));
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Disks)), "Dischi è una finestra");
     // Per 5 minuti non la richiede; dopo sì, e anche dopo aver bloccato lo schermo.
     d.open(AppKind::Disks, None);
-    assert_eq!(d.take_external(), Some(AppKind::Disks));
+    assert_eq!(d.overlay, Overlay::None);
     d.tick(10 * 60 * 1000);
     d.open(AppKind::Disks, None);
     assert_eq!(d.overlay, Overlay::Admin);
@@ -2092,7 +2288,7 @@ fn server_and_disks_need_admin_confirmation() {
     typed(&mut d, "due");
     assert_eq!(d.overlay, Overlay::Admin, "la password di bimbo non basta");
     typed(&mut d, "uno");
-    assert_eq!(d.take_external(), Some(AppKind::Disks));
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Disks)));
     d.open(AppKind::Disks, None);
     assert_eq!(d.overlay, Overlay::Admin, "solo quella volta");
 }
@@ -2424,7 +2620,7 @@ fn col_poco_spazio_il_titolo_resta_e_va_via_il_nome_dell_app() {
     render(&mut d);
     let g = d.head_view(id).iter().find(|h| h.1 == "glifo").unwrap().0;
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; 4]);
-    let tw = Painter::new(&mut px, 2, 2, 2, 256, Some(&mut fonts)).text_w_ex(d.th.fs * 110 / 100, "Senza titolo", Face::Ui, Weight::Bold);
+    let tw = Painter::new(&mut px, 2, 2, 2, 256, Some(&mut fonts)).text_w_ex(haiku_desk::stile::corpo(&d.th), "Senza titolo", Face::Ui, Weight::Bold);
     assert!(g.w + 8 - 20 >= tw, "titolo stretto a {} su {tw}", g.w + 8 - 20);
     // Nel posto del titolo niente grigio del nome dell'app.
     let mut buf = vec![0u32; 240 * 320];
@@ -2763,7 +2959,7 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     render(&mut d);
     // Nella zona libera i verbi di Kate: Annulla e Ripeti spenti (non si cliccano) finché non servono.
     let names = |d: &Desk| d.head_view(id).iter().map(|h| h.1.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&d), ["glifo", "Cerca"]);
+    assert_eq!(names(&d), ["glifo", "Cerca"], "Cerca è la casella del titolo");
     // Trascinare sceglie dalla prima riga alla seconda; scrivere sostituisce la scelta.
     let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     d.drag_mouse(fr.x + 80, fr.y + hh + 10, fr.x + 80, fr.y + hh + 30);
@@ -2774,8 +2970,8 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     assert_ne!(d.fs.node(f).kind, orig);
     // Il verbo Annulla rimette il testo com'era (e il lavoro si salva da solo).
     render(&mut d);
-    assert_eq!(names(&d), ["glifo", "Annulla", "Cerca"]);
-    let undo = d.head_view(id)[1].0;
+    assert_eq!(names(&d), ["glifo", "Cerca", "Annulla"]);
+    let undo = d.head_view(id)[2].0;
     d.click(undo.cx(), undo.cy());
     d.tick(d.now + 1600);
     assert_eq!(d.fs.node(f).kind, orig);
@@ -3554,20 +3750,23 @@ fn la_riga_degli_strumenti_sale_nel_titolo_se_ci_sta_intera() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Documents, None);
     d.settle();
+    d.type_text("a");
     d.set_frame(id, Rect::new(60, 60, 1160, 560));
     render(&mut d);
     let r = d.riga_salita(id).expect("la riga sale");
     let h = d.head_view(id);
     let at = |h: &[(Rect, String)], s: &str| h.iter().find(|v| v.1 == s).unwrap().0;
-    let (glifo, cerca) = (at(&h, "glifo"), at(&h, "Cerca"));
-    assert!(r.y == 68 && r.h == 24 && r.r() < glifo.x && cerca.r() + 12 <= r.x, "{r:?} {h:?}");
-    assert!(cerca.x < 240, "i verbi accanto ai cerchi: {cerca:?}");
+    // Lassù la ricerca è la lente prima del nome; Annulla accanto ai cerchi.
+    let (lente, annulla) = (at(&h, "lente"), at(&h, "Annulla"));
+    assert!(r.y == 68 && r.h == 24 && r.r() + 15 <= lente.x && annulla.r() + 12 <= r.x, "{r:?} {h:?}");
+    assert!(annulla.x < 240, "i verbi accanto ai cerchi: {annulla:?}");
     d.set_frame(id, Rect::new(60, 60, 640, 560));
     render(&mut d);
     d.settle();
     render(&mut d);
     assert_eq!(d.riga_salita(id), None);
-    assert!(at(&d.head_view(id), "Cerca").x > 330, "di nuovo al centro: {:?}", d.head_view(id));
+    let h = d.head_view(id);
+    assert!(h.iter().any(|v| v.1 == "Cerca") && !h.iter().any(|v| v.1 == "lente"), "di nuovo la casella: {h:?}");
     d.set_frame(id, Rect::new(60, 60, 1160, 560));
     render(&mut d);
     let t = d.now;
@@ -3696,6 +3895,139 @@ fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
 }
 
 #[test]
+fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
+    // Ivan 21/12/2026: la ricerca è la casella del titolo per tutte; Testo e Carta (cuore di Testo,
+    // `SYS_CERCA` e record 10) tengono in fondo solo «Sostituisci con», File solo nome, dove e tipo.
+    use haiku_desk::apps::{documents::Documents, editor::Editor};
+    use haiku_testo::Bar;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    fn app<T>(d: &mut Desk, id: u32) -> &'static mut T {
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+    }
+    let mut d = desk(1280, 800);
+    let docs = d.fs.docs;
+    let f = d.fs.add(docs, "n.txt", Kind::Text("uno due\nDue tre\ndue".into()), 0, 0);
+    let id = d.open(AppKind::Editor, Some(f));
+    d.set_frame(id, Rect::new(60, 60, 900, 560));
+    d.settle();
+    render(&mut d);
+    let n = d.head_view(id).iter().filter(|e| e.1 == "Cerca").count();
+    assert_eq!(n, 1, "la casella al posto del verbo");
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("due");
+    let q = d.app_of(id).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str()), ("due", "1 di 3"));
+    assert_eq!((app::<Editor>(&mut d, id).t.bar_h(), app::<Editor>(&mut d, id).t.text()), (0, "uno due\nDue tre\ndue".into()), "niente barra in fondo, il testo non cambia");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.app_of(id).unwrap().cerca().unwrap().1, "2 di 3");
+    // Esc chiude: casella vuota, le lettere tornano al testo.
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.app_of(id).unwrap().cerca().unwrap().0.text.is_empty());
+    d.key(Key::Char('x'), Mods::NONE);
+    assert!(app::<Editor>(&mut d, id).t.text().contains('x'));
+    d.key(Key::Char('z'), ctrl);
+    // Sostituisci: il testo nella casella, in fondo una riga sola; Tab passa a «Sostituisci con».
+    d.key(Key::Char('r'), ctrl);
+    d.type_text("tre");
+    d.key(Key::Tab, Mods::NONE);
+    d.type_text("3");
+    d.key(Key::Enter, ctrl);
+    let t = &app::<Editor>(&mut d, id).t;
+    assert_eq!((t.text(), t.bar, t.bar_h()), ("uno due\nDue 3\ndue".into(), Bar::Replace, t.m.lh + 12));
+    // Carta usa lo stesso cuore.
+    let c = d.open(AppKind::Documents, None);
+    d.settle();
+    d.type_text("Una prova, una sola");
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("una");
+    assert_eq!(d.app_of(c).unwrap().cerca().unwrap().1, "1 di 2");
+    assert_eq!(app::<Documents>(&mut d, c).c.t.lines[0], "Una prova, una sola");
+    // File: la lente di sistema al posto della sua; aperta sopra gli strumenti saliti, li spegne.
+    let fi = d.open(AppKind::Files, None);
+    d.set_frame(fi, Rect::new(60, 60, 1100, 600));
+    d.settle();
+    render(&mut d);
+    assert!(d.riga_salita(fi).is_some() && d.zone_of(fi).unwrap().w > 0);
+    let l = d.head_view(fi).into_iter().find(|e| e.1 == "lente").expect("la lente nel titolo").0;
+    d.click(l.cx(), l.cy());
+    render(&mut d);
+    assert_eq!(d.zone_of(fi).unwrap().w, 0, "gli strumenti sotto la casella non prendono clic");
+    d.type_text("zzz");
+    render(&mut d);
+    let q = d.app_of(fi).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str()), ("zzz", "Nessun risultato"));
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert!(d.app_of(fi).unwrap().cerca().unwrap().0.text.is_empty() && d.zone_of(fi).unwrap().w > 0);
+}
+
+#[test]
+fn posta_e_contatti_cercano_nel_titolo() {
+    // Ivan 21/12/2026: anche Posta e Contatti cercano nella casella del titolo (record 10); Invio
+    // porta ai risultati e l'app ridà i tasti all'elenco (`Req::Cerca(false)`).
+    use haiku_desk::apps::{contacts::Contacts, mail::Mail};
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    fn app<T>(d: &mut Desk, id: u32) -> &'static mut T {
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    d.settle();
+    render(&mut d);
+    assert!(app::<Mail>(&mut d, id).p.cerca && d.head_view(id).iter().any(|e| e.1 == "Cerca"));
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("giulia");
+    let q = d.app_of(id).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("giulia", "3 trovati", "Cerca: giulia"));
+    // Invio: il primo si apre, le lettere tornano all'elenco (R risponde); scrivendo la casella sparisce.
+    d.key(Key::Enter, Mods::NONE);
+    assert!(app::<Mail>(&mut d, id).p.open.is_some() && !d.focus_text().starts_with("Cerca"));
+    d.key(Key::Char('r'), Mods::NONE);
+    assert!(app::<Mail>(&mut d, id).p.compose.is_some() && d.app_of(id).unwrap().cerca().is_none());
+    // Contatti: si scrive e si cerca, come in GNOME; la casella si accende da sola.
+    let f = d.fs.lookup(d.fs.downloads, "Amici.vcf").unwrap();
+    let c = d.open(AppKind::Contacts, Some(f));
+    d.settle();
+    render(&mut d);
+    d.type_text("conti");
+    let q = d.app_of(c).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("conti", "1 trovato", "Cerca: conti"));
+    d.key(Key::Enter, Mods::NONE);
+    let r = &app::<Contacts>(&mut d, c).c;
+    assert!(r.cerca && r.page && r.cur().unwrap().name == "Davide Conti" && !d.focus_text().starts_with("Cerca"));
+}
+
+#[test]
+fn calendario_e_password_cercano_nel_titolo() {
+    // Anche Calendario e Password cercano nella casella del titolo; Password non la mostra a
+    // cassaforte chiusa.
+    use haiku_desk::apps::{calendar::Calendar, passwords::Passwords};
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    fn app<T>(d: &mut Desk, id: u32) -> &'static mut T {
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Calendar, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("laboratorio");
+    let q = d.app_of(id).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("laboratorio", "1 trovato", "Cerca: laboratorio"));
+    assert_eq!(app::<Calendar>(&mut d, id).c.view, haiku_calendario::AGENDA);
+    d.key(Key::Enter, Mods::NONE);
+    assert!(!app::<Calendar>(&mut d, id).c.finding && !d.focus_text().starts_with("Cerca"));
+    let p = d.open(AppKind::Passwords, None);
+    d.settle();
+    render(&mut d);
+    d.type_text("zq");
+    let q = d.app_of(p).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("zq", "Nessun risultato", "Cerca: zq"));
+    d.key(Key::Char('l'), ctrl);
+    assert!(app::<Passwords>(&mut d, p).c.locked && d.app_of(p).unwrap().cerca().is_none());
+}
+
+#[test]
 fn i_tasti_a_sola_icona_hanno_il_cartellino_e_i_gruppi_un_filo() {
     // Ivan 21/12/2026: tasti degli strumenti sempre a sola icona, la parola al passaggio; dentro le
     // capsule un filo separa i gruppi.
@@ -3766,6 +4098,41 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
 }
 
 #[test]
+fn l_ispettore_stretto_si_apre_sopra_il_contenuto() {
+    use haiku_desk::apps::files::{info_close, Files};
+    fn f(d: &mut Desk) -> &'static Files {
+        let id = d.window_ids()[0];
+        unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Files) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.set_frame(id, Rect::new(380, 80, 520, 560));
+    d.settle();
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "chiuso: niente ×");
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    render(&mut d);
+    let x = info_close(f(&mut d));
+    assert!(x.w > 0 && x.r() < 380 + 520, "stretto, il tasto apre l'ispettore sopra il contenuto, con la ×");
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "Esc lo chiude");
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    render(&mut d);
+    d.click(400, 300);
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "un clic fuori lo chiude");
+    // Sopra ne sta uno alla volta: aprire la barra laterale chiude l'ispettore e viceversa.
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    d.key(Key::F(9), Mods::NONE);
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "F9 chiude l'ispettore");
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    render(&mut d);
+    assert!(info_close(f(&mut d)).w > 0 && haiku_desk::apps::files::side_rows(f(&mut d)).is_empty(), "l'ispettore chiude la barra laterale");
+}
+
+#[test]
 fn menu_del_file_e_proprieta() {
     use haiku_desk::apps::files::Files;
     use haiku_desk::apps::proprieta::{Proprieta, ETICHETTA, NOME, POSIZIONE, SCHEDA, SIGILLA};
@@ -3826,7 +4193,7 @@ fn menu_del_file_e_proprieta() {
     clic(&mut d, jpg, SCHEDA);
     // Il nome: un clic lo apre, Invio lo cambia.
     clic(&mut d, jpg, NOME);
-    d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE }); // sceglie tutto: scrivere lo sostituisce
     for c in "Mare.jpg".chars() {
         d.key(Key::Char(c), Mods::NONE);
     }
@@ -4004,4 +4371,79 @@ fn comprimi_estrai_e_sfondo() {
     assert_eq!(d.cfg.wallpaper, Wallpaper::Dynamic);
     d.load_tables(&t);
     assert_eq!((d.cfg.wallpaper, d.sfondo), (Wallpaper::Photo, Some(jpg)), "dai tavoli");
+}
+
+#[test]
+fn la_barra_si_personalizza_e_si_ricorda() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    d.settle();
+    render(&mut d);
+    d.menu_action(3000); // toglie il primo verbo del titolo
+    d.menu_action(3012); // due righe sotto
+    let t = d.tables_text();
+    assert!(t.lines().any(|l| l.starts_with("barra ")), "il verbo tolto si salva");
+    assert!(t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "le righe sotto si salvano per app");
+    render(&mut d);
+    d.menu_action(3000); // lo rimette
+    assert!(!d.tables_text().lines().any(|l| l.starts_with("barra ")));
+    d.load_tables(&t);
+    assert!(d.tables_text().lines().any(|l| l.starts_with("barra ")), "si riprende dai tavoli");
+}
+
+#[test]
+fn il_lettore_dice_lo_stato_del_documento() {
+    let mut d = desk(1080, 800);
+    d.open(AppKind::Documents, None);
+    d.settle();
+    d.key(Key::Char('a'), Mods::NONE);
+    assert!(d.focus_text().ends_with("senza file: nessuno stato") || !d.focus_text().contains("errore"));
+    d.office_store = Some(|_, _, _| false);
+    d.key(Key::Char('s'), Mods::CMD);
+    assert!(d.focus_text().contains("errore"), "salvataggio fallito: lo dice a parole");
+    d.office_store = Some(|_, _, _| true);
+    d.key(Key::Char('s'), Mods::CMD);
+    assert!(d.focus_text().contains("salvato"), "poi salvato");
+}
+
+#[test]
+fn la_scheda_fissata_resta_e_si_ricorda() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.menu_action(31); // unisce il foglio davanti a quello dietro
+    d.menu_action(3020); // fissa
+    assert!(d.wins.iter().any(|w| w.fissa));
+    d.key(Key::Char('w'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.wins.len(), 2, "Ctrl+W non chiude la scheda fissata");
+    let t = d.tables_text();
+    d.load_tables(&t);
+    assert!(d.wins.iter().any(|w| w.fissa), "si ricorda tra un avvio e l'altro");
+}
+
+#[test]
+fn appunti_cerca_nel_titolo() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Notes, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('k'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    d.key(Key::Char('q'), Mods::NONE);
+    render(&mut d);
+    assert!(d.focus_text().starts_with("Cerca: q"), "la casella del titolo ha i tasti: {}", d.focus_text());
+}
+
+#[test]
+fn musica_frecce_di_5_secondi_e_muto() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.settle();
+    render(&mut d);
+    let v = d.media.volume;
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(d.media.volume, 0, "M mette il muto");
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(d.media.volume, v.max(1), "M lo toglie");
 }

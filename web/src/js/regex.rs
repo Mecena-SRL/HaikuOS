@@ -35,6 +35,32 @@ enum Node {
 
 pub type Caps = Vec<Option<(usize, usize)>>;
 
+/// Un carattere che ogni corrispondenza contiene per forza.
+fn required_char(n: &Node) -> Option<char> {
+    match n {
+        Node::Char(c) => Some(*c),
+        Node::Seq(v) => v.iter().find_map(required_char),
+        Node::Group(inner, _) => required_char(inner),
+        Node::Repeat(inner, min, _, _) if *min >= 1 => required_char(inner),
+        _ => None,
+    }
+}
+
+/// I nodi a un carattere con cui ogni corrispondenza deve cominciare (false se non si sa).
+fn first_nodes<'a>(n: &'a Node, out: &mut Vec<&'a Node>) -> bool {
+    match n {
+        Node::Char(_) | Node::Any | Node::Class(..) => {
+            out.push(n);
+            true
+        }
+        Node::Seq(v) => v.first().is_some_and(|f| first_nodes(f, out)),
+        Node::Group(inner, _) => first_nodes(inner, out),
+        Node::Repeat(inner, min, _, _) if *min >= 1 => first_nodes(inner, out),
+        Node::Alt(v) => !v.is_empty() && v.iter().all(|a| first_nodes(a, out)),
+        _ => false,
+    }
+}
+
 #[derive(Debug)]
 pub struct Regex {
     root: Node,
@@ -260,16 +286,27 @@ impl P<'_> {
             'v' => '\u{b}',
             '0' => '\0',
             'u' if self.peek() == Some('{') => {
-                let end = self.c[self.i..].iter().position(|&x| x == '}').ok_or("\\u{ non chiuso")?;
+                // senza flag `u` un `\u{` sbagliato è una `u` letterale (Annex B)
+                let Some(end) = self.c[self.i..].iter().position(|&x| x == '}') else { return Ok('u') };
                 let s: String = self.c[self.i + 1..self.i + end].iter().collect();
-                self.i += end + 1;
-                char::from_u32(u32::from_str_radix(&s, 16).map_err(|_| "escape non valido".to_string())?).unwrap_or('\u{fffd}')
+                match u32::from_str_radix(&s, 16) {
+                    Ok(v) => {
+                        self.i += end + 1;
+                        char::from_u32(v).unwrap_or('\u{fffd}')
+                    }
+                    Err(_) => 'u',
+                }
             }
             'x' | 'u' => {
                 let n = if e == 'x' { 2 } else { 4 };
-                let s: String = self.c.get(self.i..self.i + n).ok_or("escape incompleto")?.iter().collect();
-                self.i += n;
-                char::from_u32(u32::from_str_radix(&s, 16).map_err(|_| "escape non valido".to_string())?).unwrap_or('\u{fffd}')
+                let s: Option<String> = self.c.get(self.i..self.i + n).map(|x| x.iter().collect());
+                match s.as_deref().map(|s| (s.len(), u32::from_str_radix(s, 16))) {
+                    Some((l, Ok(v))) if l == n && !s.as_deref().unwrap_or("").starts_with('+') => {
+                        self.i += n;
+                        char::from_u32(v).unwrap_or('\u{fffd}')
+                    }
+                    _ => e,
+                }
             }
             c => c,
         })
@@ -346,7 +383,7 @@ fn lower(c: char) -> char {
 
 impl Regex {
     pub fn new(source: &str, flags: &str) -> Result<Regex, String> {
-        if let Some(f) = flags.chars().find(|c| !"gimsuyd".contains(*c)) {
+        if let Some(f) = flags.chars().find(|c| !"gimsuydv".contains(*c)) {
             return Err(alloc::format!("opzione non valida: {f}"));
         }
         let chars: Vec<char> = source.chars().collect();
@@ -507,8 +544,21 @@ impl Regex {
     pub fn exec(&self, s: &[char], start: usize) -> Option<Caps> {
         let mut steps = 0u32;
         let last = if self.sticky { start } else { s.len() };
+        // un carattere che deve comparire: se manca nel testo non c'è niente da cercare
+        if let Some(c) = required_char(&self.root) {
+            if !(self.icase && c.is_alphabetic()) && !s[start.min(s.len())..].contains(&c) {
+                return None;
+            }
+        }
+        // primo carattere obbligato: si saltano le posizioni dove non può cominciare
+        let mut first = Vec::new();
+        let pre = !self.sticky && first_nodes(&self.root, &mut first);
+        let mut caps: Caps = alloc::vec![None; self.ncaps + 1];
         for st in start..=last.min(s.len()) {
-            let mut caps: Caps = alloc::vec![None; self.ncaps + 1];
+            if pre && (st >= s.len() || !first.iter().any(|n| self.one(n, s, st) == Some(true))) {
+                continue;
+            }
+            caps.iter_mut().for_each(|c| *c = None);
             if self.m(&self.root, s, st, &mut caps, &mut steps, &mut |j, caps, _| {
                 caps[0] = Some((st, j));
                 true

@@ -11,7 +11,7 @@ use crate::text::{Face, Weight};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_WHEEL};
+use haiku_appunti::{slot_char, Appunti as Core, K_CLICK, K_MENU, K_SHIFT, K_SYS, SLOTS, SYS_CERCA, SYS_WHEEL};
 
 pub struct Appunti {
     pub c: Core,
@@ -302,6 +302,7 @@ impl Appunti {
         let files = v.iter().map(|x| Some(x.2)).collect();
         let c = Core::new(v.into_iter().map(|x| (x.0, x.1)).collect(), "");
         let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
+        a.c.key(K_SYS | SYS_CERCA); // la Cerca sta nel titolo
         a.sync();
         a
     }
@@ -543,16 +544,29 @@ impl App for Appunti {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        let f = self.d.fuoco();
         let used = iso::code(k, m).is_some_and(|c| self.send(c));
+        self.d.segui(f, cx.reqs);
         self.save(cx);
         used
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.d.segui(f, cx.reqs);
             self.save(cx);
         }
     }

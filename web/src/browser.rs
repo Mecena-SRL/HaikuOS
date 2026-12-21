@@ -17,6 +17,12 @@ use alloc::vec::Vec;
 pub const MAX_HISTORY: usize = 500;
 /// Immagini scaricate al massimo per pagina.
 pub const MAX_IMAGES: usize = 64;
+/// Caratteri web per pagina e dimensione massima di ciascuno.
+pub const MAX_FONTS: usize = 6;
+pub const MAX_FONT_BYTES: usize = 2 << 20;
+/// Video per pagina e byte per video (WebM VP8, scaricato intero).
+pub const MAX_VIDEOS: usize = 4;
+pub const MAX_VIDEO_BYTES: usize = 24 << 20;
 /// Riga di scorrimento (freccia o rotella), in px CSS.
 pub const SCROLL_LINE: f32 = 40.0;
 
@@ -224,6 +230,10 @@ pub struct Browser {
     /// Modello di URL di ricerca con `%s` (nessuno di default).
     pub search_template: Option<String>,
     pub state: MatchState,
+    /// Video delle pagine aperte: URL della pagina e lettore.
+    pub videos: Vec<(String, crate::video::Player)>,
+    /// Ms dall'ultimo layout, come li ha disegnati la finestra: da qui partono le transizioni.
+    pub clock: f32,
     /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
     pub blocker: Option<crate::adblock::Blocker>,
     /// Esegue gli script delle pagine (JavaScript in Rust, con tetti di passi e profondità).
@@ -284,6 +294,8 @@ impl Browser {
             viewport,
             search_template: None,
             state: MatchState::default(),
+            videos: Vec::new(),
+            clock: 0.0,
             blocker: Some(crate::adblock::Blocker::with_defaults()),
             scripts: true,
             private_cookies: None,
@@ -564,11 +576,15 @@ impl Browser {
                 }
             }
         };
+        let web = entry.security != Security::Internal && entry.security != Security::CertificateError;
+        self.push_entry(entry, measure);
+        if web {
+            self.fetch_backgrounds(client, measure);
+        }
         if let Some((cookies, cache)) = saved {
             self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
             client.cache = cache;
         }
-        self.push_entry(entry, measure);
         self.scroll_to_fragment();
     }
 
@@ -627,8 +643,15 @@ impl Browser {
                 (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
             };
             // Script esterni scaricati prima: durante l'esecuzione la rete serve ai `fetch`.
-            let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n)?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
+            // Solo quelli che girano davvero: niente `nomodule` né tipi diversi da JavaScript classico.
+            let runs = |e: &crate::dom::Element| e.attr("nomodule").is_none() && matches!(e.attr("type").map(|t| t.trim().to_ascii_lowercase()).as_deref(), None | Some("" | "text/javascript" | "application/javascript"));
+            let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n).filter(|e| runs(e))?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
             let mut it = crate::js::dom::live(doc, &origin);
+            it.url = resp.url.to_string();
+            it.viewport = self.viewport;
+            if client.now > 0 {
+                it.now_ms = client.now as f64 * 1000.0;
+            }
             if let Some(store) = self.store_of(&origin) {
                 let session = self.session_of(&origin);
                 crate::js::storage::attach(&mut it, store, session);
@@ -674,7 +697,7 @@ impl Browser {
             if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
                 if (200..300).contains(&r.status) && r.body.len() <= MAX_CSS_BYTES && css_total + r.body.len() <= MAX_CSS_TOTAL {
                     css_total += r.body.len();
-                    let text = decode_text(&r.body, r.charset().as_deref());
+                    let text = rebase_urls(&decode_text(&r.body, r.charset().as_deref()), &r.url);
                     css.push(match &media {
                         Some(m) => alloc::format!("@media {m} {{\n{text}\n}}"),
                         None => text,
@@ -684,22 +707,181 @@ impl Browser {
         }
         // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
         let mut images = ImageCache::default();
-        for link in crate::image_links(&doc, &resp.url).into_iter().take(MAX_IMAGES) {
+        // SVG in linea (icone, loghi): si disegnano come immagini, al massimo 64 da 64 KB.
+        let mut svgs = 0;
+        let all = doc.find_all_in(crate::dom::Document::ROOT, "svg");
+        // Colore del testo e `fill` dal foglio di stile: si calcolano solo se servono.
+        let inks = (!all.is_empty()).then(|| svg_inks(&doc, &css, self.viewport));
+        for n in all {
+            if svgs >= MAX_IMAGES {
+                continue;
+            }
+            let mut src = String::new();
+            crate::js::dom::serialize(&doc, n, &mut src);
+            if let Some(i) = &inks {
+                if let Some(s) = i.get(n) {
+                    // `fill` ereditato non batte l'attributo dell'elemento; dichiarato sì.
+                    let up = doc.parent(n).and_then(|p| i.get(p)).and_then(|p| p.fill);
+                    let own = doc.element(n).and_then(|e| e.attr("fill")).is_some();
+                    src = ink_svg(&src, s.color, s.fill.filter(|f| !own || Some(*f) != up));
+                }
+            }
+            if src.len() <= 64 << 10 {
+                svgs += 1;
+                if let Ok(img) = crate::image::svg::decode(src.as_bytes()) {
+                    images.insert(alloc::format!("svg:{n}"), img);
+                }
+            }
+        }
+        let inline: Vec<String> = doc.find_all("style").into_iter().map(|n| doc.text_content(n)).collect();
+        let faces = css.iter().chain(inline.iter()).flat_map(|c| crate::font::faces(c));
+        let mut tried = 0;
+        for f in faces {
+            let Ok(link) = resp.url.join(&f.url) else { continue };
+            if tried >= MAX_FONTS || images.fonts.iter().any(|w| w.family == f.family && w.bold == f.bold && w.italic == f.italic) {
+                continue;
+            }
             if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
                 continue;
             }
-            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Font), crate::adblock::Verdict::Block(_))) {
                 continue;
             }
+            tried += 1;
             if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
-                if (200..300).contains(&r.status) {
-                    if let Some(img) = crate::image::decode(&r.body) {
-                        images.insert(link.to_string(), img);
+                let data = (200..300).contains(&r.status).then(|| crate::font::sfnt(&r.body, MAX_FONT_BYTES)).flatten();
+                if let Some(data) = data.filter(|d| d.len() <= MAX_FONT_BYTES && crate::font::has_glyf(d)) {
+                    images.fonts.push(crate::font::WebFont { family: f.family, bold: f.bold, italic: f.italic, data });
+                }
+            }
+        }
+        self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images);
+        self.fetch_videos(client, sw.as_ref(), security, &page_host, &doc, &resp.url, &mut images);
+        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
+    }
+
+    /// Scarica e decodifica `links` in `images`: niente http in pagine https, blocco come
+    /// immagine, al massimo `MAX_IMAGES` per pagina.
+    fn fetch_images<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, links: Vec<Url>, images: &mut ImageCache) {
+        for link in links.into_iter().take(MAX_IMAGES) {
+            if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
+                continue;
+            }
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
+                continue;
+            }
+            if let Ok(r) = get_sw(client, sw, &link) {
+                if let Some(img) = (200..300).contains(&r.status).then(|| crate::image::decode(&r.body)).flatten() {
+                    images.insert(link.to_string(), img);
+                }
+            }
+        }
+    }
+
+    /// Video della pagina: la locandina (`poster`) o il primo fotogramma diventano l'immagine
+    /// con chiave l'URL del video; i lettori restano in `videos` per la riproduzione.
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_videos<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, doc: &crate::dom::Document, base: &Url, images: &mut ImageCache) {
+        self.videos.retain(|v| v.0 != base.to_string());
+        for n in doc.find_all("video").into_iter().take(MAX_VIDEOS) {
+            let Some(e) = doc.element(n) else { continue };
+            let Some(link) = crate::video_src(doc, n).and_then(|s| base.join(s.trim()).ok()) else { continue };
+            let ok = |l: &Url| (security != Security::Secure || l.scheme() == "https") && matches!(l.scheme(), "http" | "https");
+            if !ok(&link) || self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, page_host, crate::adblock::Kind::Media), crate::adblock::Verdict::Block(_))) {
+                continue;
+            }
+            let poster = e.attr("poster").and_then(|p| base.join(p.trim()).ok()).filter(ok);
+            let poster = poster.and_then(|p| get_sw(client, sw, &p).ok()).filter(|r| (200..300).contains(&r.status)).and_then(|r| crate::image::decode(&r.body));
+            let Ok(r) = get_sw(client, sw, &link) else { continue };
+            if !(200..300).contains(&r.status) || r.body.len() > MAX_VIDEO_BYTES {
+                if let Some(p) = poster {
+                    images.insert(link.to_string(), p);
+                }
+                continue;
+            }
+            match crate::video::Player::open(link.to_string(), r.body) {
+                Some((mut p, first)) => {
+                    // L'avvio automatico è sempre muto, come nei browser: il suono parte col clic.
+                    p.playing = e.attr("autoplay").is_some();
+                    p.sound = false;
+                    if e.attr("muted").is_some() {
+                        p.audio = None;
+                    }
+                    p.looped = e.attr("loop").is_some();
+                    images.insert(link.to_string(), poster.filter(|_| !p.playing).unwrap_or(first));
+                    self.videos.push((base.to_string(), p));
+                }
+                None => {
+                    if let Some(p) = poster {
+                        images.insert(link.to_string(), p);
                     }
                 }
             }
         }
-        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
+    }
+
+    /// Fa avanzare di `dt` ms i video della pagina davanti; `true` se c'è un fotogramma nuovo.
+    pub fn play(&mut self, dt: u32) -> bool {
+        let Some(url) = self.tab().current().map(|e| e.url.clone()) else { return false };
+        let mut changed = false;
+        let tab = &mut self.tabs[self.active];
+        let e = &mut tab.entries[tab.index];
+        for (_, p) in self.videos.iter_mut().filter(|v| v.0 == url) {
+            if let Some(img) = p.advance(dt) {
+                e.images.replace(&p.src, img);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Avvia o ferma il video `src` della pagina davanti.
+    pub fn toggle_video(&mut self, src: &str) -> bool {
+        let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
+        let Some(p) = self.videos.iter_mut().find(|v| v.0 == url && v.1.src == src) else { return false };
+        p.1.playing = !p.1.playing;
+        p.1.sound |= p.1.playing;
+        if !p.1.playing {
+            p.1.audio.as_mut().map(|a| a.out.clear());
+        }
+        true
+    }
+
+    /// Campioni L,R a 48 kHz dei video che suonano nella pagina davanti, aggiunti a `out` (il
+    /// primo video con suono; gli altri restano muti).
+    pub fn sound(&mut self, out: &mut alloc::collections::VecDeque<i16>) {
+        let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
+        if let Some(a) = self.videos.iter_mut().filter(|v| v.0 == url && v.1.playing && v.1.sound).find_map(|v| v.1.audio.as_mut()) {
+            out.extend(a.out.drain(..));
+        }
+    }
+
+    /// Immagini di sfondo CSS: si conoscono solo dopo il layout; scaricate, si rifà il layout.
+    fn fetch_backgrounds<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) {
+        let tab = self.tab();
+        let (Some(page), Some(e)) = (tab.page.as_ref(), tab.current()) else { return };
+        let Ok(base) = Url::parse(&e.url) else { return };
+        let mut links: Vec<Url> = Vec::new();
+        for it in page.items.iter().chain(page.pins.iter().flat_map(|p| p.items.iter())) {
+            if let crate::layout::Item::Fill { paint: crate::layout::Paint::Image { src, .. }, .. } = it {
+                if e.images.get(src).is_none() {
+                    if let Ok(u) = Url::parse(src) {
+                        if !links.contains(&u) {
+                            links.push(u);
+                        }
+                    }
+                }
+            }
+        }
+        if links.is_empty() {
+            return;
+        }
+        let (security, mut images) = (e.security, e.images.clone());
+        let sw = self.sw_of(&base.origin());
+        self.fetch_images(client, sw.as_ref(), security, &base.host_str(), links, &mut images);
+        let t = self.tab_mut();
+        t.entries[t.index].images = images;
+        self.relayout(measure);
     }
 
     fn show_internal(&mut self, url: &str, html: &str, measure: &dyn TextMeasure) {
@@ -751,7 +933,10 @@ impl Browser {
             Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
             None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).chain(self.scripts.then_some(NOSCRIPT_CSS)).collect()),
         };
-        let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        let (_, mut page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        if let Some(old) = tab.page.as_ref().filter(|_| tab.address == e.url) {
+            page.carry_transitions(old, self.clock);
+        }
         tab.address = e.url.clone();
         tab.page = Some(page);
         let max = Self::max_scroll_of(tab, vp.1);
@@ -843,6 +1028,9 @@ impl Browser {
         let href = self.tab().page.as_ref().and_then(|p| p.link_at_scrolled(x, y + scroll, scroll)).map(|s| s.to_string());
         if let Some(id) = href.as_deref().and_then(|h| h.strip_prefix("hk:")).and_then(|k| k.parse().ok()) {
             return self.activate(client, measure, id);
+        }
+        if let Some(v) = href.as_deref().and_then(|h| h.strip_prefix("video:")) {
+            return self.toggle_video(&String::from(v));
         }
         self.tab_mut().focus = None;
         match href.and_then(|h| Url::parse(&h).ok()) {
@@ -1116,6 +1304,29 @@ impl Browser {
 }
 
 /// `GET` che passa prima dal service worker dell'origine (se c'è), poi dalla rete.
+/// Rende assoluti gli `url()` di un foglio esterno: nel documento varrebbero rispetto alla pagina.
+fn rebase_urls(css: &str, base: &Url) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(i) = rest.find("url(") {
+        out.push_str(&rest[..i + 4]);
+        rest = &rest[i + 4..];
+        let Some(end) = rest.find(')') else { break };
+        let raw = rest[..end].trim().trim_matches(|c| c == '"' || c == '\'');
+        match base.join(raw) {
+            Ok(u) if !raw.starts_with("data:") && !raw.starts_with('#') => {
+                out.push('"');
+                out.push_str(&u.to_string().replace('"', "%22"));
+                out.push('"');
+            }
+            _ => out.push_str(&rest[..end]),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn get_sw<C: Connector>(client: &mut Client<C>, sw: Option<&crate::storage::Shared>, url: &Url) -> Result<Response, HttpError> {
     match sw.and_then(|s| crate::sw::respond(client, s, url, "GET")) {
         Some(r) => Ok(r),
@@ -1252,4 +1463,33 @@ mod tests {
         assert_eq!(sniff_meta_charset(b"<meta charset=\"ISO-8859-1\">").as_deref(), Some("iso-8859-1"));
         assert_eq!(sniff_meta_charset(b"<meta http-equiv=Content-Type content='text/html; charset=windows-1252'>").as_deref(), Some("windows-1252"));
     }
+}
+
+/// Stili calcolati del documento (per gli SVG in linea: colore e `fill`).
+fn svg_inks(doc: &crate::dom::Document, css: &[String], vp: (f32, f32)) -> crate::css::cascade::Styles {
+    use crate::css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};
+    let vp = Viewport { width: vp.0, height: vp.1 };
+    let mut sheets = alloc::vec![Stylesheet::parse(UA_CSS, Origin::UserAgent, vp)];
+    sheets.extend(css.iter().map(|c| Stylesheet::parse(c, Origin::Author, vp)));
+    sheets.extend(document_stylesheets(doc, vp));
+    compute_styles(doc, &sheets, &Default::default(), vp)
+}
+
+/// `currentColor` diventa il colore del testo; un `fill` del foglio sostituisce quello dell'elemento
+/// radice (nei browser il CSS vince sugli attributi di presentazione).
+fn ink_svg(src: &str, color: crate::css::values::Color, fill: Option<crate::css::values::Color>) -> String {
+    let hex = |c: crate::css::values::Color| alloc::format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+    let mut out = src.replace("currentColor", &hex(color)).replace("currentcolor", &hex(color));
+    if let Some(f) = fill {
+        let end = out.find('>').unwrap_or(0);
+        let mut head = String::from(&out[..end]);
+        if let Some(i) = head.find(" fill=\"") {
+            let j = head[i + 7..].find('"').map_or(head.len(), |j| i + 8 + j);
+            head.replace_range(i..j, "");
+        }
+        let v = if f.a == 0 { String::from("none") } else { hex(f) };
+        head.push_str(&alloc::format!(" fill=\"{v}\""));
+        out.replace_range(..end, &head);
+    }
+    out
 }

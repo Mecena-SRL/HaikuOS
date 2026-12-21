@@ -43,15 +43,15 @@ pub struct Glyph {
 }
 
 pub struct Fonts {
-    ui: Option<Font>,
+    ui: Option<Font<'static>>,
     /// Inter semigrassetto (600): il «grassetto» dell'interfaccia.
-    semi: Option<Font>,
-    title: Option<Font>,
-    mono: Option<Font>,
-    typewriter: Option<Font>,
-    comic: Option<Font>,
-    script: Option<Font>,
-    hyper: Option<Font>,
+    semi: Option<Font<'static>>,
+    title: Option<Font<'static>>,
+    mono: Option<Font<'static>>,
+    typewriter: Option<Font<'static>>,
+    comic: Option<Font<'static>>,
+    script: Option<Font<'static>>,
+    hyper: Option<Font<'static>>,
     cache: BTreeMap<u64, Glyph>,
     /// Terminale: il testo va nelle celle, una lettera per cella (`celle.rs`).
     pub celle: Option<crate::celle::Celle>,

@@ -64,6 +64,8 @@ const KEY_SYS: u32 = 0x8000_0000;
 const SYS_FONT: u32 = 1 << 24;
 const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CELLS: u32 = 1 << 26;
+/// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
+pub const SYS_CERCA: u32 = 1 << 28;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
 /// e delle app interne.
 pub const APP_IDS: u16 = 4000;
@@ -522,6 +524,15 @@ impl App for Iso {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(KEY_SYS | SYS_CERCA | su as u32);
+    }
     /// Il documento di Testo è il file dato dall'utente (o creato in Documenti): l'app lo salva
     /// da sola, il sistema lo sigilla (Ctrl+S, chiusura).
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
@@ -625,6 +636,12 @@ impl App for Iso {
             if d.alarms != self.d.alarms {
                 cx.reqs.push(Req::Alarms(self.info().kind, d.alarms.clone()));
             }
+            // Cerca del titolo: alla prima dichiarazione il sistema dice che la disegna lui; quando
+            // l'app le dà o le toglie i tasti (Ctrl+F, Invio) la accende o la spegne.
+            if d.cerca.is_some() && self.d.cerca.is_none() {
+                self.send(KEY_SYS | SYS_CERCA);
+            }
+            d.segui(self.d.fuoco(), cx.reqs);
             self.d = d;
         }
         old != self.px
@@ -939,6 +956,26 @@ pub struct Decl {
     /// Riga degli strumenti in cima (record 9, `App::riga`): x, y, larghezza, altezza delle voci,
     /// altezza della riga.
     pub riga: Option<[i32; 5]>,
+    /// Cerca del titolo (record 10, `App::cerca`): l'app le ha dato i tasti, testo, stato.
+    pub cerca: Option<(bool, String, String)>,
+}
+
+impl Decl {
+    /// Casella di Cerca del titolo per `App::cerca`.
+    pub fn casella(&self) -> Option<(crate::ui::TextField, String)> {
+        self.cerca.as_ref().map(|c| (crate::ui::TextField::new(&c.1), c.2.clone()))
+    }
+    /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
+    pub fn fuoco(&self) -> bool {
+        self.cerca.as_ref().is_some_and(|c| c.0)
+    }
+    /// Dopo un tasto o una voce: se l'app ha dato o tolto i tasti alla casella (il fuoco di
+    /// `prima` è cambiato), lo dice al sistema.
+    pub fn segui(&self, prima: bool, reqs: &mut alloc::vec::Vec<Req>) {
+        if self.fuoco() != prima {
+            reqs.push(Req::Cerca(!prima));
+        }
+    }
 }
 
 /// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
@@ -957,6 +994,9 @@ pub struct Decl {
 /// - `9` riga degli strumenti in cima all'area (barra unica): x u16, larghezza u16 con tutte le voci,
 ///   y u8, altezza u8 delle voci, altezza u8 della riga col filo. Se ci sta intera, il sistema la
 ///   porta nell'intestazione (e manda `SYS_RIGA` a chi ha menu che ne scendono).
+/// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (1 se l'app le ha dato i tasti, come
+///   Ctrl+F), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
+///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -1013,6 +1053,13 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 let u = |k: usize| u16::from_le_bytes([c[k], c[k + 1]]) as i32;
                 d.riga = Some([u(1), c[5] as i32, u(3), c[6] as i32, c[7] as i32]);
                 c = &c[8..];
+            }
+            10 => {
+                let Some(q) = c.get(2).and_then(|&n| c.get(3..3 + n as usize)) else { break };
+                let at = 3 + q.len();
+                let Some(st) = c.get(at).and_then(|&n| c.get(at + 1..at + 1 + n as usize)) else { break };
+                d.cerca = Some((c[1] & 1 != 0, text(q).into(), text(st).into()));
+                c = &c[at + 1 + st.len()..];
             }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));

@@ -2,7 +2,7 @@
 //! che si scrive sul posto (la prima è la copertina col titolo al centro, le altre titolo e punti),
 //! Ordine diapositive, presentazione a tutto schermo (F5, Maiusc+F5), Annulla e salvataggio
 //! continuo in `.pptx` nei Documenti; Esporta come PDF.
-use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
+use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::Rect;
@@ -851,6 +851,9 @@ impl Scena {
 }
 
 impl App for Scena {
+    fn stato(&self) -> Stato {
+        Stato::da(self.file.is_some(), self.dirty)
+    }
     fn kind(&self) -> AppKind {
         AppKind::Scena
     }

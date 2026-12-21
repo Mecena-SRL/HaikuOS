@@ -28,6 +28,8 @@ pub mod tools;
 pub mod phone;
 pub mod messages;
 pub mod server;
+#[cfg(feature = "disks")]
+pub mod dischi;
 pub mod griglia;
 pub mod scena;
 pub mod iso;

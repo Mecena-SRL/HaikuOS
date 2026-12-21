@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -98,12 +98,17 @@ impl Posta {
         let (x, w, sm) = (r[0], r[2], self.small() as i32);
         let fr = [x + 8, r[1] + 8, w - 16, self.m.lh + 8];
         let find = self.find.clone().unwrap_or_default();
-        self.field(o, fr, &find, "Cerca nei messaggi", self.finding);
-        self.hits.push((fr, Hit::Find));
+        // Le colonne in riga con «Cartelle locali».
+        let mut y = if self.cerca {
+            r[1] + 12
+        } else {
+            self.field(o, fr, &find, "Cerca nei messaggi", self.finding);
+            self.hits.push((fr, Hit::Find));
+            fr[1] + fr[3] + 8
+        };
         // Colonne come KMail: Oggetto, chi, Data.
         let (cw, dw) = ((w / 4).clamp(80, 180), self.m.fs * 5);
         let (xs, xf, xd) = (x + 24, x + w - dw - cw - 16, x + w - dw - 12);
-        let mut y = fr[1] + fr[3] + 8;
         let out = matches!(self.folder, USCITA | BOZZE);
         label(o, xs, y, 0, sm as u8, TEXT3, 0, "Oggetto");
         label(o, xf, y, 0, sm as u8, TEXT3, 0, if out { "Destinatario" } else { "Mittente" });
@@ -224,7 +229,8 @@ impl Posta {
         self.reader(o, [r[0], lh + 1, r[2], h - lh - 1]);
     }
 
-    /// Dichiarazione: misure (record 6), il ☰ (Messaggio, Cartella), i verbi e la riga in fondo.
+    /// Dichiarazione: misure (record 6), il ☰ (Messaggio, Cartella), i verbi, Cerca del titolo
+    /// (record 10, con l'elenco a schermo) e la riga in fondo.
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
@@ -258,6 +264,10 @@ impl Posta {
             verb(o, 1, 0, 3, "Ctrl N", "Scrivi");
             verb(o, 2, none, 4, "R", "Rispondi");
             verb(o, 7, none, 5, "Canc", "Cestino");
+            if !self.narrow() || self.level == 1 {
+                let q = self.find.as_deref().unwrap_or("");
+                cerca(o, self.finding, q, 0, if q.is_empty() { 0 } else { self.rows().len() });
+            }
         }
         o.push(4);
         put_str(o, &self.status());

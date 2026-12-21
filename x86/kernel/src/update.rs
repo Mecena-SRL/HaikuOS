@@ -144,6 +144,9 @@ impl Stream for Count {
         }
         Ok(n)
     }
+    fn alpn(&self) -> Option<&[u8]> {
+        self.0.alpn()
+    }
 }
 
 impl<C: Connector> Connector for Counted<C> {

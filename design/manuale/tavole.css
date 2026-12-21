@@ -94,6 +94,18 @@ ol.legenda { list-style: none; counter-reset: n; padding: 0; margin: 0; }
 ol.legenda li { counter-increment: n; position: relative; padding-left: 34px; font-size: 14px; line-height: 20px; margin-bottom: 14px; color: var(--inchiostro-2); }
 ol.legenda li b { color: var(--inchiostro); }
 ol.legenda li::before { content: counter(n); position: absolute; left: 0; top: -1px; width: 22px; height: 22px; border-radius: 50%; background: var(--distintivo); color: var(--su-distintivo); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+ol.legenda.tre { columns: 3; column-gap: 36px; }
+ol.legenda.tre li { break-inside: avoid; }
+ol.legenda.tre li::before { top: 0; }
+/* Foto del sistema vero (design/banco/fai.sh): ritaglio --x --y --w --h in punti, scala --k, --W punti di larghezza dell'immagine. */
+.vera { position: relative; width: calc(var(--w) * var(--k) * 1px); height: calc(var(--h) * var(--k) * 1px); }
+.vera > div { position: absolute; inset: 0; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px var(--linea); }
+.vera img { position: absolute; width: calc(var(--W, 1280) * var(--k) * 1px); left: calc(var(--x) * var(--k) * -1px); top: calc(var(--y) * var(--k) * -1px); }
+.vera .spillo { left: calc((var(--px) - var(--x)) * var(--k) * 1px - 11px); top: calc((var(--py) - var(--y)) * var(--k) * 1px - 11px); }
+.vere { display: flex; gap: 24px; align-items: flex-start; }
+.vere figure { margin: 0; width: min-content; }
+.stati-vere { display: flex; flex-direction: column; gap: 8px; }
+.stati-vere .didascalia { margin-top: 10px; }
 .percorso { font-size: 13px; padding: 0 6px; display: flex; gap: 6px; align-items: center; }
 .contenuto { flex: 1; padding: 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; align-content: start; }
 .voce-file { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 2px 6px; border-radius: var(--angolo-6); font-size: 12px; line-height: 15px; text-align: center; }

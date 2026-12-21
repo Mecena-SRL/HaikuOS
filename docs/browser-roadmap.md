@@ -56,7 +56,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - Solo `Aes128GcmSha256` nel test TLS: servono altre suite e la ripresa di sessione.
 
 ### 3. Rete
-- HTTP/2 e HTTP/3 (QUIC), cache HTTP, richieste condizionali, `br`/`zstd`, proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
+- HTTP/2 fatto 21/12 (`web/src/h2.rs`: ALPN, HPACK, controllo di flusso; prova in QEMU su nodejs.org e DuckDuckGo con `br`); resta il multiplex di più richieste per connessione e la priorità. HTTP/3 (QUIC), cache HTTP, richieste condizionali, `zstd` (`br` fatto 21/12, `web/src/brotli.rs`), proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
 - Codifiche diverse da UTF-8 (sniffing di `<meta charset>`, windows-1252, legacy CJK).
 - IDNA completo (tabella UTS #46 e NFC): oggi solo minuscole + Punycode.
 
@@ -69,14 +69,14 @@ serve accesso di rete a quei repository o una copia nel repo.
 - **Grid fatta** (`web/src/layout/grid.rs`, `web/src/css/grid.rs`): tracce fisse, `fr`, `auto`, `minmax`, `repeat` con `auto-fill`/`auto-fit`, linee, `span`, aree con nome, collocazione automatica per righe, `gap`. Mancano `grid-auto-flow: column`, `dense`, righe con nome, `subgrid`, `justify-items`.
 - **z-index** (box assoluti con z esplicito: negativi sotto, positivi sopra) e **tabelle** (`rowspan`, `colspan` che pesa sulle colonne, `border-spacing`/`cellspacing`, `border-collapse` semplice) fatti.
 - `position: fixed/sticky` fatti (`Page::pins`, `Pin::dy`: tolti dal flusso, spostati con lo scorrimento, disegnati sopra). Layout mancanti: `vertical-align` nelle celle, `table-layout: fixed`, multicolonna, `writing-mode`, testo bidirezionale.
-- Trasformazioni, transizioni, animazioni, filtri, ombre, gradienti, `z-index` e contesti di impilamento completi.
+- Fatti (21/12): `border-radius`, `box-shadow`, gradienti lineari/radiali, `background-image` (size/position/repeat), `opacity`, `transform: translate`, `@keyframes` + `animation` su opacità e spostamento (nel disegno, senza rifare il layout, 20 fotogrammi/s). Mancano: `transition` (serve il confronto tra vecchio e nuovo stile per elemento), rotate/scale/matrici, filtri, `z-index` e contesti di impilamento completi.
 - Shaping del testo (HarfBuzz o equivalente), font di sistema con metriche reali, sillabazione, emoji.
 
 ### 6. Immagini
 - **PNG fatto** (`web::image::png`: tutti i tipi di colore e profondità, tRNS, Adam7, CRC; vettori in `web/testdata/png` da `tools/gen-png-tests.py`). Le immagini vengono scaricate (max 64 per pagina, contenuto misto bloccato), usate per le dimensioni intrinseche e disegnate con alfa.
 - **JPEG sequenziale** (`web::image::jpeg`: baseline/esteso Huffman, grigio e YCbCr, 4:4:4/4:2:2/4:2:0 con interpolazione, riavvii) e **GIF** (`web::image::gif`: LZW, interlacciata, trasparenza, primo fotogramma) fatti, provati contro una libreria di riferimento (`web/tests/image_formats.rs`, `web/testdata/img`).
 - **JPEG progressivo** (scansioni DC/AC con raffinamento, riavvii, file troncati) e **SVG statico** (`web::image::svg`: forme, `path` completo, fill/stroke, opacità, transform, viewBox, `style`; niente gradienti, testo, `use`) fatti.
-- WebP fatto (`image/webp.rs`: VP8L, VP8 a fotogramma chiave, ALPH; animazioni rifiutate). Mancano SVG avanzato (gradienti, testo, `use`, CSS), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), `background-image`, caricamento progressivo.
+- WebP fatto (`image/webp.rs`: VP8L, VP8 a fotogramma chiave, ALPH; animazioni rifiutate). Mancano SVG avanzato (gradienti, testo, `use`, CSS), gamma e profili colore, scalatura con filtro (oggi al pixel più vicino), caricamento progressivo. `srcset` e `data-src` fatti.
 
 ### 7. JavaScript — **fuori scope per ora**
 Nessun motore JS. Molti siti moderni senza JS mostrano poco o nulla. Un motore JS conforme (con JIT,
@@ -93,6 +93,6 @@ lavora già con "scripting disattivato" (`<noscript>` viene mostrato).
 
 - Schede che dormono: posate o ridotte da 10 minuti liberano pagina, JS e immagini (`Browser::nap`), tornando davanti si ricaricano.
 - Forma a tasti: numeri 1-9 sui primi link visibili.
-- **`@font-face` rimandato**: il disegno della pagina usa un solo carattere vettoriale (più il monospazio); i web font chiedono un rasterizzatore TrueType nel disegno della pagina e una cache di glifi. Il valore per chi legge è basso rispetto al codice: le pagine restano in Inter.
+- **`@font-face` fatto (21/12)**: `web/src/font.rs` legge le regole, sceglie la prima sorgente TrueType/WOFF/WOFF2 (WOFF 1 con `inflate`, WOFF2 con `brotli` e ricostruzione di glyf/loca/hmtx), al massimo 6 caratteri da 2 MB per pagina; misura e disegno con `haiku_gui::vfont::{advance_with, draw_text_with}` (i caratteri che mancano vengono dal carattere di sistema). Google Fonts manda TTF al nostro UA. Mancano contorni CFF e collezioni.
 - **VPN per scheda e processo per sito rimandati al lavoro di sistema**: la presa c'è (`Connector::connect_via`, `Tab::route`), il tunnel `haiku-wg` esiste (Trama). Manca la rete TCP del kernel sotto il Browser e un modello di processi isolati con quote (filone app isolate): senza, non si può provare né l'uno né l'altro.
 - 21/12: Scaricati (file in Download, pannello), menu a tendina dei `<select>`, `XMLHttpRequest` asincrono scritto in JS sopra `fetch` (niente richieste sincrone), `<input type=file>` con scelta dai file di Download e Documenti e invio `multipart/form-data`. La scrittura sul telefono a tasti usa i tocchi ripetuti del sistema (niente T9 predittivo).

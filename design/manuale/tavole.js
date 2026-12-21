@@ -80,6 +80,7 @@
   }
 
   for (const t of TOKENS.radius.tokens) {
+    if (t.name === 'angolo-10') continue; // vecchio: solo per le tavole delle app di prima
     const r = t.value === '999px' ? '36px' : t.value, w = t.value.endsWith('%') ? '72px' : '100%';
     add('#angoli', `<div class="angolo-c"><div class="forma" style="border-radius:${r};width:${w}"></div><b style="font-size:13px">${{ '26%': 'tessera · 26%', '999px': 'pillola', '50%': 'tondo' }[t.value] || parseInt(t.value) + ' punti'}</b><span class="nota" style="font-size:12px;line-height:16px">${t.usage}</span></div>`);
   }
@@ -249,6 +250,8 @@
   });
   $$('i[data-f]').forEach(i => i.innerHTML = dim(foglio(FOGLI.find(f => f[0] === i.dataset.f), TINTE[tema(i)]), +i.dataset.z || 48));
   $$('i[data-k]').forEach(i => i.innerHTML = dim(cartella(CARTELLE.find(k => k[0] === i.dataset.k), TINTE[tema(i)]), +i.dataset.z || 48));
+  // Foto del sistema vero (tavola 16): le rifà design/banco/fai.sh.
+  for (const im of document.images) await im.decode().catch(() => { throw new Error('manca ' + im.getAttribute('src') + ': prima design/banco/fai.sh'); });
   await document.fonts.ready;
   document.documentElement.dataset.pronto = '1';
 })().catch(e => { document.documentElement.dataset.pronto = 'errore: ' + e.message; console.error(e); });

@@ -40,7 +40,7 @@ pub use shell::{Event, Icon, Shell};
 /// Solo test: accesso al font di sistema incorporato.
 #[doc(hidden)]
 pub mod fonts_test {
-    pub fn ui_font() -> Option<crate::ttf::Font> {
+    pub fn ui_font() -> Option<crate::ttf::Font<'static>> {
         crate::fonts::ui()
     }
 }

@@ -4,49 +4,12 @@ use haiku_disks::app::{Action, App, Bus, Disk, DiskInfo, Tool};
 use haiku_disks::gpt::{Guid, Kind};
 use haiku_disks::layout::{Screen, HD, LAPTOP, PSP};
 use haiku_disks::ops::{self, Format, Op, View};
-use haiku_disks::sector;
 use haiku_gui::layout::Rect;
 use haiku_gui::palette::ACCENTS;
 use haiku_gui::render::Canvas;
 use haiku_gui::Tok;
-use kintsugi::dev::DevError;
-use kintsugi::{BlockDevice, BS};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
-
-/// Disco sparso: solo i blocchi scritti stanno in memoria (dischi da terabyte nelle anteprime).
-struct Sparse {
-    blocks: u64,
-    data: BTreeMap<u64, Vec<u8>>,
-    rot: bool,
-}
-
-impl BlockDevice for Sparse {
-    fn blocks(&self) -> u64 {
-        self.blocks
-    }
-    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), DevError> {
-        for (i, c) in buf.chunks_mut(BS).enumerate() {
-            match self.data.get(&(lba + i as u64)) {
-                Some(b) => c.copy_from_slice(b),
-                None => c.fill(0),
-            }
-        }
-        Ok(())
-    }
-    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), DevError> {
-        for (i, c) in buf.chunks(BS).enumerate() {
-            self.data.insert(lba + i as u64, c.to_vec());
-        }
-        Ok(())
-    }
-    fn flush(&mut self) -> Result<(), DevError> {
-        Ok(())
-    }
-    fn rotational(&self) -> bool {
-        self.rot
-    }
-}
 
 const GB: u64 = 2048 * 1024;
 
@@ -125,34 +88,7 @@ fn g(s: &str) -> Guid {
 
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| ".".into());
-    // SSD di sistema: EFI, Kintsugi di sistema (protetto), dati Windows, spazio libero.
-    let ssd = sector::share(Box::new(Sparse { blocks: 1000 * GB / 8, data: BTreeMap::new(), rot: false }));
-    let (v, _) = View::load(&ssd, BTreeSet::new());
-    let sys = g("A1000000-0000-4000-8000-000000000002");
-    let plan = [
-        Op::NewTable { disk_guid: g("A1000000-0000-4000-8000-0000000000FF") },
-        Op::Create { guid: g("A1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 512 * 2048, kind: Kind::Efi, name: "EFI".into(), format: Format::Fat32 { label: "EFI".into() } },
-        Op::Create { guid: sys, first: 2048 + 512 * 2048, sectors: 2 * GB, kind: Kind::Kintsugi, name: "Sistema HaikuOS".into(), format: Format::Kintsugi { compress: true, passphrase: None } },
-        Op::Create { guid: g("A1000000-0000-4000-8000-000000000003"), first: 2048 + 512 * 2048 + 2 * GB, sectors: 300 * GB, kind: Kind::BasicData, name: "Windows".into(), format: Format::Wipe },
-    ];
-    ops::apply(&ssd, &v, &plan, b"anteprima").unwrap();
-    // Contenuto finto "NTFS" per mostrare il riconoscimento.
-    let mut ntfs = vec![0u8; 512];
-    ntfs[3..11].copy_from_slice(b"NTFS    ");
-    sector::write(&ssd, 2048 + 512 * 2048 + 2 * GB, &ntfs).unwrap();
-    let mut protected = BTreeSet::new();
-    protected.insert(sys);
-    // HDD da 4 TB con un pool Kintsugi grande.
-    let hdd = sector::share(Box::new(Sparse { blocks: 4000 * GB / 8, data: BTreeMap::new(), rot: true }));
-    let (v, _) = View::load(&hdd, BTreeSet::new());
-    ops::apply(&hdd, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: g("B1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 64 * GB, kind: Kind::Kintsugi, name: "Archivio foto".into(), format: Format::Kintsugi { compress: true, passphrase: None } }], b"hdd").unwrap();
-    // Chiavetta USB vergine.
-    let usb = sector::share(Box::new(Sparse { blocks: 64 * GB / 8, data: BTreeMap::new(), rot: false }));
-    let disks = vec![
-        Disk::new(DiskInfo { model: "Samsung 990 PRO 1 TB".into(), bus: Bus::Nvme }, ssd, protected),
-        Disk::new(DiskInfo { model: "WD Red Plus 4 TB".into(), bus: Bus::Sata }, hdd, BTreeSet::new()),
-        Disk::new(DiskInfo { model: "Chiavetta USB 64 GB".into(), bus: Bus::Usb }, usb, BTreeSet::new()),
-    ];
+    let disks = haiku_disks::demo::disks();
     let mut app = App::new(disks, b"anteprima");
     for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {
         app.dialog = haiku_disks::app::Dialog::None;
@@ -188,18 +124,8 @@ fn main() {
         save(&app, s, &format!("{out}/disks_usb_{tag}.ppm"));
     }
     // Vista Pool: quattro dischi da 4 TB, uno guasto, volumi con protezioni diverse.
-    use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
-    let tb = 1_000_000_000_000u64;
     app.dialog = haiku_disks::app::Dialog::None;
-    app.pool = PoolInfo {
-        devs: ["WD Red 4 TB (1)", "WD Red 4 TB (2)", "WD Red 4 TB (3)", "WD Red 4 TB (4)"].iter().enumerate().map(|(i, n)| PoolDev { name: n.to_string(), bytes: 4 * tb, failed: i == 3 }).collect(),
-        vols: vec![
-            PoolVol { name: "Foto di famiglia".into(), protection: Protection::Parity(2), used: Some(640_000_000_000), locked: false },
-            PoolVol { name: "Documenti".into(), protection: Protection::Copies3, used: Some(28_000_000_000), locked: false },
-            PoolVol { name: "Film".into(), protection: Protection::Parity(1), used: Some(1_900_000_000_000), locked: false },
-            PoolVol { name: "Cache".into(), protection: Protection::None, used: Some(12_000_000_000), locked: false },
-        ],
-    };
+    app.pool = haiku_disks::demo::pool();
     for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {
         app.status = None;
         app.handle(Action::Tool(Tool::Pool));
@@ -233,7 +159,7 @@ fn main() {
     }
     // «Accanto» senza spazio libero: Windows da ridurre, con il cursore.
     {
-        let pc = sector::share(Box::new(Sparse { blocks: 500 * GB / 8, data: BTreeMap::new(), rot: false }));
+        let pc = haiku_disks::demo::Sparse::dev(500 * GB * 512, false);
         let (v, _) = View::load(&pc, BTreeSet::new());
         let win = g("C1000000-0000-4000-8000-000000000001");
         ops::apply(&pc, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: win, first: 2048, sectors: 499 * GB, kind: Kind::BasicData, name: "Windows".into(), format: Format::Wipe }], b"pc").unwrap();

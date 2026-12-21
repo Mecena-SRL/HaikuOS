@@ -275,6 +275,8 @@ pub struct Config {
     /// Isola al centro in basso: un foglio per pillola col nome; spento, una tessera per app coi
     /// pallini dei suoi fogli (Ivan 21/12/2026).
     pub nomi: bool,
+    /// Righe sotto il foglio (come il Finder): 0 nessuna, 1 lo stato, 2 anche le informazioni.
+    pub sotto: u32,
     /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
     /// solo l'elenco sul dispositivo (docs/password.md §6).
     pub pw_online: bool,
@@ -506,6 +508,7 @@ impl Config {
             barra_full: false,
             icone_titolo: false,
             nomi: true,
+            sotto: 1,
             pw_online: false,
             contrasto: false,
             lettore: false,
@@ -661,6 +664,7 @@ macro_rules! campi {
                 self.dock_size = self.dock_size.clamp(24, 96);
                 self.magnify = self.magnify.clamp(100, 200);
                 self.anim_ms = self.anim_ms.min(1000);
+                self.sotto = self.sotto.min(2);
             }
         }
     };
@@ -668,7 +672,7 @@ macro_rules! campi {
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
     status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct isole barra_full icone_titolo nomi quiet pw_online contrasto lettore upd_auto upd_anteprima);
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct isole barra_full icone_titolo nomi sotto quiet pw_online contrasto lettore upd_auto upd_anteprima);
 
 #[cfg(test)]
 mod quiet_tests {

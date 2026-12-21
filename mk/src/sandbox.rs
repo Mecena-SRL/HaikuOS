@@ -61,6 +61,11 @@ pub enum Call {
     /// Dichiarazione dell'app (voci del ☰, stato per la riga in fondo), `len` byte dall'inizio
     /// della pagina dati: solo dati, li disegna il sistema. Richiede `DISPLAY`.
     Declare { len: u16 },
+    /// Bitmap finita dell'app (per chi disegna a pixel, come Studio): `len` byte dall'inizio della pagina
+    /// dati, il record `ptr u64` (indirizzo nell'app), `stride u32` (pixel per riga), `sw u16`, `sh u16`,
+    /// pixel `0x00RRGGBB`. L'app ne tiene due e dice quale è finita: la scrivania la legge sul posto, il
+    /// kernel non copia. Richiede `DISPLAY`. Formato in `docs/app-sandbox.md`.
+    Pixels { len: u16 },
     /// File dell'app. `op` 0: prende la risposta (copiata all'inizio della pagina dati,
     /// `Reply::Data`); 1 legge da `off` (al massimo `MAX_FILE` byte); 2 scrive da `off` (0 = da capo) i byte dopo il
     /// nome; 3 nome del file `h`; 5 crea in Documenti il file col nome dato (risposta: il suo `h`). Il
@@ -103,6 +108,10 @@ pub const MAX_DRAW: u16 = 4096;
 pub const MAX_PAINT: u16 = 16384;
 pub const MAX_DECL: u16 = 4096;
 pub const MAX_FILE: u16 = 4096;
+/// Record di `Pixels`: da `PIXELS_REC` (16) a `MAX_PIXELS` byte; lato al massimo `MAX_SURF`, 4 Mpixel.
+pub const PIXELS_REC: u16 = 16;
+pub const MAX_PIXELS: u16 = 64;
+pub const MAX_SURF: u32 = 4096;
 
 /// Risposte monolite → app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +222,10 @@ impl Call {
                 b[0] = 11;
                 b[1..3].copy_from_slice(&len.to_le_bytes());
             }
+            Call::Pixels { len } => {
+                b[0] = 18;
+                b[1..3].copy_from_slice(&len.to_le_bytes());
+            }
             Call::File { op, h, off, len } => {
                 b[..3].copy_from_slice(&[12, op, h as u8]);
                 b[9] = (h >> 8) as u8;
@@ -244,6 +257,7 @@ impl Call {
             (CALL_BYTES, 9) => Some(Call::Time),
             (CALL_BYTES, 10) => Some(Call::Paint { len: u16::from_le_bytes([b[1], b[2]]) }),
             (CALL_BYTES, 11) => Some(Call::Declare { len: u16::from_le_bytes([b[1], b[2]]) }),
+            (CALL_BYTES, 18) => Some(Call::Pixels { len: u16::from_le_bytes([b[1], b[2]]) }),
             (CALL_BYTES, 12) => Some(Call::File { op: b[1], h: u16::from_le_bytes([b[2], b[9]]), off: u32::from_le_bytes([b[3], b[4], b[5], b[6]]), len: u16::from_le_bytes([b[7], b[8]]) }),
             _ => None,
         }
@@ -388,7 +402,7 @@ pub fn input_with<K: Keys, const N: usize>(sb: &Sandboxes<N>, keys: &mut K, app:
 }
 
 /// Chiamate di contenuto: prima il permesso, poi i limiti fissi. Non tocca il registro.
-fn content(caps: Caps, c: Call) -> Reply {
+pub(crate) fn content(caps: Caps, c: Call) -> Reply {
     let (need, ok) = match c {
         Call::Draw { w, h, .. } => (Caps::DISPLAY, (1..=MAX_DRAW).contains(&w) && (1..=MAX_DRAW).contains(&h)),
         Call::Read { len, .. } => (Caps::FS_READ, (1..=MAX_READ).contains(&len)),
@@ -397,6 +411,7 @@ fn content(caps: Caps, c: Call) -> Reply {
         Call::Input => (Caps::INPUT, true),
         Call::Paint { len } => (Caps::DISPLAY, (1..=MAX_PAINT).contains(&len)),
         Call::Declare { len } => (Caps::DISPLAY, (1..=MAX_DECL).contains(&len)),
+        Call::Pixels { len } => (Caps::DISPLAY, (PIXELS_REC..=MAX_PIXELS).contains(&len)),
         _ => return Reply::Denied(Deny::BadCall),
     };
     if !caps.has(need) {
@@ -474,7 +489,7 @@ impl<const N: usize> Sandboxes<N> {
                 self.slots[app as usize] = None;
                 return Reply::Granted(Res::default());
             }
-            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } | Call::File { .. } => {
+            Call::Draw { .. } | Call::Read { .. } | Call::Send { .. } | Call::Play { .. } | Call::Input | Call::Time | Call::Paint { .. } | Call::Declare { .. } | Call::Pixels { .. } | Call::File { .. } => {
                 return content(s.caps, call);
             }
         };

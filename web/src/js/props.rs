@@ -453,7 +453,8 @@ fn gops(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 fn lock(o: &ObjRef, bits: u8, data_only_w: bool) {
     let mut b = o.borrow_mut();
     for k in all_keys_b(&b) {
-        let acc = matches!(b.props.iter().find(|p| p.0 == k), Some((_, Value::Obj(x))) if matches!(x.borrow().kind, Kind::Accessor(..)));
+        // `try_borrow`: il valore può essere l'oggetto stesso (`o.self = o`), già preso in scrittura.
+        let acc = matches!(b.props.iter().find(|p| p.0 == k), Some((_, Value::Obj(x))) if x.try_borrow().is_ok_and(|x| matches!(x.kind, Kind::Accessor(..))));
         let at = b.attr(&k) | NC | if data_only_w && !acc { bits } else { 0 };
         b.set_attr(&k, at);
     }

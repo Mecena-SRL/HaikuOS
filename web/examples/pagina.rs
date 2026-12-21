@@ -15,6 +15,15 @@ fn main() {
     let (_, p) = web::render_html(&html, None, &css, (1200.0, 800.0), &ApproxMeasure, &MatchState::default());
     eprintln!("cascata+layout: {} ms, {} disegni, alta {}", t.elapsed().as_millis(), p.items.len(), p.height);
     pins(&p);
+    if std::env::var("DUMP").is_ok() {
+        for i in &p.items {
+            match i {
+                web::layout::Item::Text { text, x, y, color, .. } => eprintln!("{x:7.1} {y:7.1} {text} {color:?}"),
+                other if std::env::var("DUMP").as_deref() == Ok("2") => eprintln!("{:.600}", format!("{other:?}")),
+                _ => {}
+            }
+        }
+    }
 }
 
 #[allow(dead_code)]

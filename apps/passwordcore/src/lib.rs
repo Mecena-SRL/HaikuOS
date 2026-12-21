@@ -15,7 +15,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 pub use haiku_password::vault::{Field, Item, Kind};
 use haiku_password::{check, csv, gen, totp::Totp, Drbg};
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Minuti senza tasti prima di chiudersi.
 pub const LOCK_S: u64 = 5 * 60;
@@ -147,6 +147,8 @@ pub struct Portachiavi {
     pub view: Vec<usize>,
     pub find: String,
     pub finding: bool,
+    /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra la lista.
+    pub cerca: bool,
     pub ed: Option<Edit>,
     pub ask: Option<Ask>,
     /// Password della voce scelta mostrata (fino al cambio di voce).
@@ -183,6 +185,7 @@ impl Portachiavi {
             view: Vec::new(),
             find: String::new(),
             finding: false,
+            cerca: false,
             ed: None,
             ask: None,
             shown: false,
@@ -225,8 +228,9 @@ impl Portachiavi {
     }
 
     pub fn lock(&mut self) {
-        (self.locked, self.shown, self.ask, self.ed) = (true, false, None, None);
+        (self.locked, self.shown, self.ask, self.ed, self.finding) = (true, false, None, None, false);
         self.find.clear();
+        self.refresh();
     }
 
     fn live(&self) -> impl Iterator<Item = (usize, &Item)> {
@@ -548,7 +552,10 @@ impl Portachiavi {
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
             let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                (self.cerca, self.finding) = (true, k & 1 != 0);
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
             } else if k & SYS_FONT != 0 {
                 (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
@@ -591,6 +598,8 @@ impl Portachiavi {
         if self.ed.is_some() {
             return self.edit_key(b, ch, ctrl, shift);
         }
+        // Invio porta ai risultati: la ricerca lascia i tasti alla lista.
+        self.finding &= b != 13;
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
             (_, Some(c @ '1'..='8')) if alt => self.set_drawer(DRAWERS[c as usize - '1' as usize].0),
             (_, Some('n')) if ctrl => self.new_item(),

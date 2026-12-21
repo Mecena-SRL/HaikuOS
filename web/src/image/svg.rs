@@ -35,7 +35,7 @@ fn ceil(x: f32) -> f32 {
     let t = x as i64 as f32;
     if t < x { t + 1.0 } else { t }
 }
-fn sqrt(x: f32) -> f32 {
+pub fn sqrt(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
     }
@@ -46,7 +46,7 @@ fn sqrt(x: f32) -> f32 {
     g
 }
 const PI: f32 = 3.141_592_7;
-fn sin(mut a: f32) -> f32 {
+pub fn sin(mut a: f32) -> f32 {
     while a > PI {
         a -= 2.0 * PI;
     }
@@ -60,7 +60,7 @@ fn sin(mut a: f32) -> f32 {
     }
     s
 }
-fn cos(a: f32) -> f32 {
+pub fn cos(a: f32) -> f32 {
     sin(a + PI / 2.0)
 }
 fn atan(x: f32) -> f32 {

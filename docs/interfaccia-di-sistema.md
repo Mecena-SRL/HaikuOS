@@ -1,0 +1,147 @@
+# L'interfaccia come parte del sistema
+
+Ivan, 21/12/2026: *«l'interfaccia e l'aspetto grafico devono aggiornarsi da soli in tutte le app di sistema, senza riscriverle: fissiamo mattoni e comportamenti, il sistema reagisce a queste regole»*.
+
+**Idea in una riga.** L'app dice *cosa* c'è (una barra laterale con queste righe, un ispettore con questi campi, un pulsante «Salva»); il sistema decide *come* si vede e come si comporta (misure, colori di Carta e luce, scelta, scorrimento, tasti, forma, accessibilità). Cambi la regola una volta e cambiano tutte le app che dichiarano.
+
+## 0. Principio (Ivan, 21/12/2026 13:11)
+
+Non si riscrive app per app a ogni modifica grafica. Si **fissa l'identità e il comportamento standard nel sistema**; le app di sistema lo ereditano da sole. Elementi scritti apposta per una singola app vengono dopo.
+
+Regole di lavoro che ne seguono:
+1. **Valori standard nel sistema** (`Theme`, `lato.rs`, `ui.rs`, `desk.rs`): misure, stili, barre, ispettore, ricerca, menu, tasti, fili. Cambiarli lì cambia tutte le app, senza toccarle.
+2. **Migrazione una tantum e minima**: un'app passa alla libreria una volta (dichiara dati) e non si ritocca più per i cambi grafici. Le barre laterali di 5 app sono già passate; non si aggiungono altri passaggi per app finché i mattoni di base non sono tutti fissati.
+3. **Dove il sistema può farlo da sé non si chiede nulla all'app**: la cornice (titolo, cerchi, isole, ricerca, barra unica, riga in fondo) è già di sistema e vale per ogni app, anche isolata, con i soli record di `Declare`.
+4. **Le app isolate ereditano via protocollo**: i mattoni nuovi (barra laterale, ispettore) arrivano come record di `Declare` (§4.5), non con codice per app.
+5. **Ordine**: prima i mattoni standard (ispettore, elenco a riquadro, barra strumenti, record per le isolate), poi una sola passata di migrazione.
+
+**Valori standard: `desk/src/stile.rs`** (fatto). Un punto solo per isola (6), colonne (220, 280), soglia della barra a fianco (560, la stessa per tutte: prima 520, 560 e 600 sparsi nelle app), contenuto minimo accanto all'ispettore (320), margini, spazio tra righe, altezze di riga (una, due, fitta). `ui::ISOLA/LATO/ISPETTORE` ora ne sono alias; `lato.rs` e le app di sistema (Impostazioni, Server, Dischi, File, Caratteri) li leggono da lì. Le app isolate ereditano per ora la cornice; barra laterale e ispettore arriveranno come record di `Declare` (§4.5) con questi stessi valori.
+
+## 1. Cosa è già del sistema (da non rifare)
+
+| Parte | Come la dichiara l'app | Dove |
+|---|---|---|
+| Barra del titolo (3 cerchi), nome, fogli | `title`, `tile` | `desk.rs` |
+| Verbi in testa | `App::head` (record 5) | `app.rs` |
+| Tasti barra laterale / ispettore | `App::lati` | `app.rs` |
+| Ricerca nel titolo | `App::cerca` (record 10) | `app.rs`, `iso.rs` |
+| Barra unica (strumenti nel titolo) | `App::riga` (record 9) | `app.rs` |
+| ☰, menu contestuale, scorciatoie | `menus`, `context`, `claims` | `app.rs` |
+| Riga in fondo | `App::status` (record 4) | `app.rs` |
+| Avvisi, Orizzonte, isole, Indice | `Req::Notify`, ecc. | `desk.rs` |
+
+Le app a cuore (`apps/*core`) dichiarano già tutto questo con `Declare`.
+
+## 2. Censimento: dove le app disegnano ancora da sé (21/12/2026)
+
+Contato sul codice (`desk/src/apps/*.rs`).
+
+| Cosa | Chi la disegna a mano | Stato |
+|---|---|---|
+| **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per Impostazioni, Server, Dischi, File (Luoghi) e Caratteri (§4.1); restano Anteprima (miniature) e l'albero Cartelle di File |
+| **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
+| **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
+| **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
+| **Campi di testo** | Server (`field`), File, Griglia, Impostazioni | `ui::TextField` comune, il fondo e il filo no |
+| **Interruttori** | Impostazioni, Server, Installer, Browser | `ui::toggle` comune: bene |
+| **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | `ui::group` comune; le righe dentro (`pill`, `sep`) ognuna le sue |
+| **Schede (tab)** | File, Browser, Terminale | `Req::Tab` + linguette del sistema; il contenuto è dell'app |
+| **Avvisi nell'app** | 8 app | `ui::toast`/`notice` comuni: bene |
+| **Scrollbar** | 9 app | `ui::scrollbar` comune: bene |
+
+Lettura: i *pezzi piccoli* (pulsante, interruttore, scrollbar, avviso) sono già comuni. Quello che le app ripetono e che si scosta è la **composizione**: barra laterale, ispettore, riga di elenco con segno/testo/stato, gruppo con filo. Lì conviene lo strato dichiarativo.
+
+## 3. Le tre regole dello strato
+
+1. **L'app dichiara dati, non pixel.** Righe, gruppi, campi, verbi: strutture (`Vec<El>`), mai coordinate.
+2. **Il sistema tiene lo stato di vista**: scorrimento, larghezza, scelta, zone di clic, fuoco. L'app riceve solo «è stato scelto *id*» (lo stesso `u16` dei menu: `menu(id)`).
+3. **La forma la decide il sistema**: la stessa dichiarazione fa un'isola sulla scrivania, un elenco a tutta pagina sul telefono, righe da 44 al tocco, una colonna di testo nel terminale. Le soglie (520 punti per la barra a fianco, 220 e 280 le colonne) sono costanti del sistema, non dell'app.
+
+## 4. I mattoni
+
+### 4.1 Barra laterale dichiarata — **fatta** (`desk/src/lato.rs`)
+
+```rust
+let l = self.lato.isola(p, col, &th);                 // isola del sistema
+let els = [El::Occhiello("Dispositivi".into()),
+           El::Voce(Voce::new(id, Segno::Tessera(Sym::Disk, rgb), "Samsung", on).sotto("1 TB".into(), false)),
+           El::Filo,
+           El::Voce(Voce::new(id2, Segno::Sym(Sym::Back), "Tutte", false).punto(Some(th.green)))];
+self.lato.righe(cx, p, l.y + 12, &els);                // righe, scelta, scorrimento
+// down:  self.lato.hit(x, y) → id        wheel: self.lato.wheel(x, y, d)
+```
+
+Il sistema decide: isola a 6 dai bordi con angoli concentrici; riga alta `row_h + 2` (a due righe: `fs·5/2 + 14`), passo 2; scelta a pillola d'accento; **segno** nudo o **tessera tonda piena** col segno bianco (concentrica alla pillola); **punto di stato** a destra (in riga scelta prende l'inchiostro, così non sparisce sull'accento); occhielli e fili; rotella e zone di clic.
+
+Il mattone ha anche i **comportamenti dell'app** (Ivan: le app possono personalizzare, ma sopra la libreria): `righe_con` prende un predicato «caldo» (passaggio o trascinamento, i Luoghi di File), un gancio che disegna i `Segno::Altro` (icone vere dei file, etichette colorate), `fino(b)` per lasciare posto a un altro pannello (Cartelle), `Voce::barra` (spazio usato), `fitta` (elenchi lunghi), `carattere` (nome nel suo carattere), `mostra` (porta in vista una riga con le frecce) e id generico (`Lato<Id>` per File).
+
+Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto), File (Luoghi, con rotella) e Caratteri. Tolte ~120 righe di disegno a mano.
+
+### 4.2 Ispettore dichiarato — *regola fatta, dichiarazione prossima*
+
+**Regola (Ivan 21/12/2026, scelta «sopra il contenuto»)**: lo stesso comportamento della barra laterale. Se l'ispettore non ci sta a fianco (foglio sotto `ISPETTORE + CONTENUTO_MIN`), il suo tasto lo apre sopra il contenuto, da destra, con velo e ombra; Esc o un clic fuori lo chiudono; il tasto c'è sempre. Fatta in File (`info_sopra`, prova `l_ispettore_stretto_si_apre_sopra_il_contenuto`); le altre app la erediteranno con la dichiarazione.
+
+Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il sistema mette la × (`ui::chiudi`), l'etichetta piccola sopra il valore, il margine, lo scorrimento, e sulle forme strette lo porta sopra il contenuto. Primi: File (Proprietà), Foto, Anteprima.
+
+### 4.3 Elenco a riquadro — *poi*
+
+`Gruppo { righe: [Riga] }` per le liste dentro il contenuto (Server, Dischi pagine, Impostazioni): riga con segno, testo, valore a destra, filo, freccia. Toglie `pill`/`sep`/`row` locali.
+
+### 4.4 Barra degli strumenti — *poi*
+
+`Strumenti { voci: [(segno, parola, tasto, id)] }` al posto del disegno di File e Browser: il sistema mette capsula, cartellino, e la sale nel titolo da sé (la barra unica oggi chiede all'app le misure della riga).
+
+### 4.5 Per le app isolate
+
+Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) con gli stessi `El`, anche le app fuori dal kernel avranno lo stesso strato senza disegnare pixel (oggi dichiarano solo ☰, verbi, riga e ricerca).
+
+## 5. Come si migra un'app
+
+1. Sostituisci il disegno della barra con `Lato::isola` + `righe` (§4.1); il clic con `hit`.
+2. Ricorda `togli()` se la barra può sparire (finestra stretta, F9), così non restano zone di clic.
+3. Confronta prima e dopo con `desk/examples/preview` (stessa scena, `HAIKU_HOUR=12`) e prova i test (`cargo test --release`). Per vedere l'effetto di un mattone su più app insieme c'è il **banco di prova** (Ivan 21/12/2026): `design/banco/fai.sh` rifà File, Carta, Officina, Musica e Moviola (dalla vecchia scrivania creativa) di giorno, di sera, strette e sul telefono, in una tavola (scena `banco` di `preview`).
+4. Se una regola dell'app contraddice quella del sistema, vince il sistema; se la regola nuova è meglio, si cambia `lato.rs` e si aggiorna il manuale (§7).
+
+## 6. Ordine delle app (rivisto: vedi §0, nessuna riscrittura per app a ogni cambio)
+
+Banco di prova (Ivan): File, Anteprima, Carta, Testo, Terminale, Griglia. Poi le altre con le barre a mano. Prima i mattoni 4.1-4.2 su Impostazioni, Server, Dischi (fatto) e File, Caratteri, Anteprima; poi 4.3 su Server e Dischi; poi 4.4 su File e Browser.
+
+## 7. Coordinamento
+
+I thread «Ridisegnare barra del titolo e chiusura» e «Rivedere le app una per una» toccano `desk.rs` e le stesse app: il nuovo codice sta in un file a parte (`lato.rs`) e nelle app cambia solo la funzione che disegna la barra, per non litigare.
+
+## 8. Menu (Ivan 21/12/2026: coerenza profonda di misure e curve)
+
+Ogni menu (tasto destro, isola dell'app, ☰, «Apri con», popup delle sottocartelle di File) è carta con la **curva delle isole** (`Theme::radius`), `MARGINE_MENU` (6) di margine, righe `stile::riga`, la voce sotto il puntatore in una **capsula** di luce piena con parole bianche, il tasto a destra in inchiostro 3. Fatto in `paint_menu`, `paint_accanto` e nel popup di File. Resta: popup del Browser (select) e i menu di File per rilascio/path sul menu di sistema vero (oggi un disegno a parte con le stesse misure).
+
+## 9. Testi (Ivan 21/12/2026: «coerenza profonda di dimensione, grassetti, colori»)
+
+Una scala sola, in `stile.rs`: **`corpo`** (`Theme::fs`) per tutto ciò che si legge come contenuto o nome: nome della finestra, testo della ricerca, nomi dei file (griglia e albero), righe della barra laterale, briciole del percorso, voci dei menu; **`nota`** (`fs_small`) per ciò che accompagna: occhielli, stati, seconde righe, tasti. I titoli di pagina (`fs_title`) solo dentro il contenuto. Il nome è in grassetto; la parola dell'app e le note in inchiostro 2 o 3. Prima il nome della finestra era il 110% del corpo e i nomi dei file e le briciole erano `nota`. Nuove app e nuovi pezzi usano `stile::corpo/nota`, mai un numero.
+
+## 10. Ricerca del titolo: la lente si allarga sul posto
+
+Se la ricerca è solo lente (poco spazio o barra unica) il clic la **allarga in casella nello stesso punto**, verso sinistra, e gli elementi accanto (verbi, strumenti) si spostano o si ritirano; un clic fuori o Esc la riportano lente. Se c'è spazio resta casella. Scena di prova: `preview … lente`.
+
+## 11. Il pallino del titolo racconta il documento
+
+Fra il nome e l'app nel titolo (`Nome · App`) il punto è un pallino con stato (`App::stato`, `app::Stato`). Scelta di Ivan 21/12/2026: **quieto, si accende solo se serve**. Salvato: il punto di sempre, inchiostro 3; verde per un secondo dopo ogni salvataggio. Da salvare: **anello** ambra. Cambiato altrove (il file sul disco è più nuovo): **mezzo pieno**, in luce. Non si riesce a salvare: **pieno** corallo. Colore e forma insieme (rosso e verde si confondono). Solo dove c'è un documento. Fatto per Testo, Carta, Griglia e Scena (`dirty`); le altre app lo ereditano dichiarando `stato()`. Superato ed errore sono pronti ma nessuna app li emette ancora; manca il lettore di schermo che dice lo stato a parole. Scena `pallino`.
+
+## 12. Curve
+
+Tutto ciò che sta su una riga (`ui::button`, `icon_button`, `segmented`, `search_field`, `TextField`) è una **capsula** (angolo = metà altezza, margine interno `h/3`); i contenitori sono concentrici: foglio 20, isole e menu 14, riquadri nelle isole 8 (`stile::CURVA_RIQUADRO`). Restano da portare i controlli disegnati a mano nelle app (`button` di Server e Dischi, i campi del percorso di File).
+
+## 13. Barra del titolo e barra sotto personalizzabili (primo giro fatto: verbi e righe sotto)
+
+Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la finestra personalizzabili in cosa mostrare e come, con elementi contestuali; una o due righe di schede nel titolo, anche schede fisse; sotto la finestra nessuna barra, una o due con più informazioni (il Finder).
+
+**Idea.** L'app non disegna: dichiara. Il sistema tiene le preferenze per persona e per app.
+- **Titolo**: `App::elementi() -> Vec<Elemento>` (voci che l'app offre: verbi, viste, ricerca, ispettore, percorso, scheda…). La persona sceglie quali mostrare e in che ordine (menu «Personalizza la barra…», trascinando, come il Finder); il sistema le salva (`Config`) e adatta alla forma. Default = quello di oggi.
+- **Righe di schede**: `Fogli` (già `Req::Tab`) ottiene fino a 2 righe sotto il titolo; **schede fisse** (a sinistra, solo segno) separate da un filo dalle altre; le schede possono stare nel titolo (come oggi) o in una riga propria.
+- **Barra sotto**: `App::stato_barra() -> Vec<Info>` (conteggi, percorso, dimensione, zoom…); la persona sceglie 0, 1 o 2 righe e quali informazioni; la riga in fondo di oggi è il caso «1 riga, stato».
+- **Chi**: il sistema disegna e ricorda; le app dichiarano solo gli elementi. Prima in File e Testo (banco di prova), poi le altre ereditano.
+
+**Passi.** 1) modello dati (`Elemento`, `Info`, preferenze in `Config`); 2) «Personalizza la barra» (foglio con elementi disponibili e trascinamento); 3) righe di schede e schede fisse; 4) barra sotto a 0/1/2 righe; 5) record di protocollo per le app isolate. Tocca `desk/fogli.rs`: da fare con il thread della barra del titolo.
+
+**Fatto (primo giro).** Il menu del titolo (tasto destro) ha «Barra «verbo»» per ogni verbo dell'app (spuntato = visibile) e «Barra sotto: nessuna / una riga / due righe». `Desk::nascosti` (app, id) → righe `barra` dei tavoli; `Config::sotto` 0/1/2 (con due righe: sopra le informazioni, il percorso o il nome dell'app; sotto lo stato). Restano: foglio dedicato con trascinamento, righe di schede e schede fisse, record per le app isolate (con la tavola del thread della barra del titolo).
+
+**Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo). Da fare: la riga propria (schede aperte 36/28, fissate su incavo sotto), trascinare giù per fissare, schede che scorrono.
