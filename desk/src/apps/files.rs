@@ -15,6 +15,7 @@ use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::Weight;
 use crate::theme::Theme;
+use crate::lato::{El, Lato, Segno, Voce};
 use crate::ui::{self, TextField};
 use alloc::format;
 use alloc::string::String;
@@ -177,6 +178,7 @@ pub struct Files {
     mouse: (i32, i32),
     // Rettangoli per i clic (ultimo disegno).
     side: Vec<(Rect, Id)>,
+    lato: Lato<Id>,
     tree_r: Vec<(Rect, Id)>,
     tree_open: Vec<Id>,
     tool: Vec<(Rect, u8)>,
@@ -266,6 +268,7 @@ impl Files {
             drop_target: None,
             mouse: (0, 0),
             side: Vec::new(),
+            lato: Lato::default(),
             tree_r: Vec::new(),
             tree_open: Vec::new(),
             tool: Vec::new(),
@@ -994,34 +997,24 @@ impl Files {
         self.side.clear();
         self.tree_r.clear();
         let row = th.row_h;
-        let k = row - 8;
         let cur = self.pane().dir;
         let bottom = if self.folders { r.y + r.h * 11 / 20 } else { r.b() };
-        let mut y = r.y + 6;
+        let mut els: Vec<El<Id>> = Vec::new();
         for (head, id) in self.place_list(cx.fs) {
-            let h = if id == ROOT { row + 6 } else { row };
-            if y + h + head.map_or(0, |_| th.fs_small + 14) > bottom {
-                break;
-            }
             if let Some(h) = head {
-                y += 6;
-                ui::occhiello(p, r.x + 14, y, r.w - 28, h, &th);
-                y += th.fs_small + 8;
+                els.push(El::Aria(6));
+                els.push(El::Occhiello(h.into()));
             }
-            let ir = Rect::new(r.x + 6, y, r.w - 12, h);
-            let fg = ui::riga(p, ir, cur == id, self.hot == Some((SIDE, id)) || self.drop_target == Some(id), &th);
-            self.place_icon(cx, p, id, Rect::new(ir.x + 8, ir.y + 4, k, k));
-            let label = Self::dir_name(cx.fs, id);
-            p.text_fit(ir.x + k + 16, ir.y + (row - th.fs * 5 / 4) / 2, th.fs, &label, fg, ir.w - k - 26, Weight::Regular);
-            // Dispositivo: spazio usato sotto il nome (Dolphin).
-            if id == ROOT {
-                let b = Rect::new(ir.x + k + 16, ir.y + row - 2, ir.w - k - 32, 3);
-                p.rrect(b, 1, fade(fg, 50));
-                p.rrect(Rect::new(b.x, b.y, b.w * USED / 100, 3), 1, if cur == id { fg } else { th.accent });
-            }
-            self.side.push((ir, id));
-            y += h;
+            let v = Voce::new(id, Segno::Altro, &Self::dir_name(cx.fs, id), cur == id).fitta();
+            els.push(El::Voce(if id == ROOT { v.barra(USED) } else { v }));
         }
+        let mut lato = core::mem::take(&mut self.lato);
+        lato.sul(r);
+        lato.fino(bottom);
+        let (hot, drop) = (self.hot, self.drop_target);
+        lato.righe_con(cx, p, r.y + 6, &els, &|&id| hot == Some((SIDE, id)) || drop == Some(id), &mut |cx, p, id, ir| self.place_icon(cx, p, id, ir));
+        self.side.extend(lato.aree().iter().map(|&(a, id)| (a, id)));
+        self.lato = lato;
         if self.folders {
             self.draw_tree(cx, p, Rect::new(r.x, bottom, r.w, r.b() - bottom));
         }
@@ -1751,6 +1744,7 @@ impl App for Files {
             self.draw_sidebar(cx, p, sr);
         } else {
             self.side.clear();
+            self.lato.togli();
             self.tree_r.clear();
         }
         let mut body = Rect::new(r.x + sb, r.y + 1, r.w - sb, r.h - 1);
@@ -2165,6 +2159,9 @@ impl App for Files {
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.lato.wheel(x, y, d) {
+            return;
+        }
         if let Some(pi) = self.pane_at(x, y) {
             let pn = &mut self.tabs[self.cur].panes[pi];
             let max = (pn.content_h - pn.rect.h).max(0);
