@@ -41,6 +41,10 @@ static mut AUPD: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 /// da una pagina a caso della prima tabella (ASLR): dunque `PTS` copre `MAX_SPACE + 511` pagine.
 pub const PTS: usize = (haiku_mk::userland::MAX_SPACE + 511).div_ceil(512);
 static mut AUPT: [[Table; PTS]; MAX_APPS] = [const { [EMPTY; PTS] }; MAX_APPS];
+/// Codice scritto dal kernel (`code`): PDPT, PD e una tabella da 2 MB. Voce 509 della PML4.
+static mut CODE: [Table; 3] = [EMPTY; 3];
+static mut CODE_USED: usize = 0;
+const CODE_BASE: u64 = 0xFFFF_FE80_0000_0000;
 static mut ACTIVE_NX: Option<u64> = None;
 const U: u64 = 4;
 /// Inizio della zona delle app.
@@ -97,6 +101,10 @@ pub fn harden() -> Result<bool, &'static str> {
         pdpt.0[0] = pd0 as *const Table as u64 | P | W;
         pdpt.0[3] = pd3 as *const Table as u64 | P | W;
         pml4.0[0] = pdpt as *const Table as u64 | P | W;
+        let code = &mut *addr_of_mut!(CODE);
+        pml4.0[509] = &code[0] as *const Table as u64 | P | W;
+        code[0].0[0] = &code[1] as *const Table as u64 | P | W;
+        code[1].0[0] = &code[2] as *const Table as u64 | P | W;
         if has_nx {
             // EFER.NXE (bit 11), prima di usare tabelle con il bit 63.
             let (lo, hi): (u32, u32);
@@ -190,6 +198,27 @@ pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
         (*addr_of_mut!(PML4)).0[510] = e;
         asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
         Some(e)
+    }
+}
+
+/// Copia istruzioni scritte dal kernel (`simd`) in pagine che si possono eseguire e non scrivere, e
+/// dà il loro indirizzo. Restano per sempre: al massimo 2 MB. Solo dal core di avvio, dopo `harden`.
+pub fn code(bytes: &[u8]) -> Option<*const u8> {
+    if !low4g() {
+        return None;
+    }
+    // SAFETY: tabelle solo di questa funzione; voci prima vuote, quindi nessun core le ha in cache.
+    unsafe {
+        let (pt, used) = (&mut (*addr_of_mut!(CODE))[2].0, &mut *addr_of_mut!(CODE_USED));
+        let at = *used;
+        let free = pt.get_mut(at..at + bytes.len().div_ceil(4096))?;
+        for (e, part) in free.iter_mut().zip(bytes.chunks(4096)) {
+            let page = crate::mem::alloc_pages(0)?;
+            core::ptr::copy_nonoverlapping(part.as_ptr(), page as *mut u8, part.len());
+            *e = page | P;
+            *used += 1;
+        }
+        Some((CODE_BASE + at as u64 * 4096) as *const u8)
     }
 }
 

@@ -649,19 +649,19 @@ impl Settings {
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, (bg, sheet, acc): (u32, u32, u32), night: bool, on: bool, label: &str, id: u16) {
         let th = *cx.th;
-        p.rrect(r, 6, rgb(bg));
+        p.rrect(r, 8, rgb(bg));
         if night {
             let oc = p.clip_to(Rect::new(r.x + r.w / 2, r.y, r.w - r.w / 2, r.h));
-            p.rrect(r, 6, rgb(0x0B1426));
+            p.rrect(r, 8, rgb(0x0B1426));
             p.restore(oc);
         }
         let s = Rect::new(r.x + r.w / 6, r.y + r.h / 5, r.w * 2 / 3, r.h * 3 / 5);
         p.rrect(s, 4, rgb(sheet));
         p.rrect(Rect::new(s.x, s.y, s.w, (s.h / 6).max(4)), 3, rgb(acc));
         if on {
-            p.stroke(r.inset(-3), 8, 2, th.accent);
+            p.stroke(r.inset(-3), 11, 2, th.accent);
         }
-        p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 8), th.fs_small, label, th.text, if on { Weight::Medium } else { Weight::Regular });
+        p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 8), th.fs_small, label, th.text, if on { Weight::Bold } else { Weight::Regular });
         self.hit(r, id, on);
     }
 
@@ -839,10 +839,10 @@ impl Settings {
                 if small {
                     let k = th.row_h - 6;
                     tile(p, cx, Rect::new(tr.x + 12, tr.y + (tr.h - k) / 2, k, k));
-                    p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Medium);
+                    p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Regular);
                 } else {
                     tile(p, cx, Rect::new(tr.x + 14, tr.y + 14, 32, 32));
-                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Medium);
+                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Regular);
                     p.text_fit(tr.x + 14, tr.y + 58 + th.fs, th.fs_small, sub, ink2, tr.w - 28, Weight::Regular);
                 }
                 if self.hl && self.busy.contains(&pn) {
@@ -1269,7 +1269,7 @@ impl Settings {
                     }
                     if y > area.y - 40 && y < area.b() + 20 {
                         p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
-                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Medium);
+                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Regular);
                     }
                     y += th.fs_small + 8;
                 }

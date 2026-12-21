@@ -11,10 +11,10 @@ use alloc::{boxed::Box, format, vec};
 use haiku_desk::{art, art_gpu};
 use haiku_gpu::hal::{Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span, Work};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::{conform, surface::Rect, Program};
+use haiku_gpu::{conform, cpu, surface::Rect, Program};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, timer};
+use crate::{blkdev, fb, mem, simd, timer};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -299,6 +299,28 @@ pub fn bench(f: &fb::Fb) {
     }
 }
 
+/// Lo stesso programma eseguito dai core con le istruzioni vettoriali, se la prima volta dà gli
+/// stessi pixel di `art` e in meno tempo (in un emulatore può volerci di più). Falso = non fatto.
+fn wall_simd(w: i32, h: i32, hour16: i32, px: &mut [u32]) -> bool {
+    let run = |p: &simd::Prog, w: i32, h: i32, px: &mut [u32]| p.run(&art_gpu::params(w, h, hour16), &[cpu::atoms(px)], (w * h) as u32).is_ok();
+    static mut PROG: Option<Option<simd::Prog>> = None;
+    // SAFETY: lo sfondo si calcola solo dal ciclo principale, sul core di avvio.
+    let p = unsafe { &mut *core::ptr::addr_of_mut!(PROG) }.get_or_insert_with(|| {
+        let mut prog = Box::new(Program::<{ art_gpu::OPS }>::new());
+        art_gpu::program(&mut prog);
+        let p = simd::Prog::new(prog.code().ok()?)?;
+        let mut px = vec![0; 96 * 60];
+        let t0 = timer::now_us();
+        let done = run(&p, 96, 60, &mut px);
+        let t1 = timer::now_us();
+        let same = done && px == art::wallpaper(96, 60, hour16).px;
+        let (new, old) = (t1 - t0, timer::now_us() - t1);
+        kprintln!(&format!("[simd] sfondo 96x60 {}: {new} us, senza {old}", if same { "uguale" } else { "DIVERSO" }));
+        (same && new < old).then_some(p)
+    });
+    p.as_ref().is_some_and(|p| run(p, w, h, px))
+}
+
 /// Generatore dello sfondo per la scrivania (`haiku_desk::desk::WallGen`): la GPU se sa farlo,
 /// altrimenti la CPU. Scrive nel log chi l'ha fatto e in quanto tempo.
 pub fn wallpaper(w: i32, h: i32, hour16: i32, px: &mut [u32]) {
@@ -311,8 +333,13 @@ pub fn wallpaper(w: i32, h: i32, hour16: i32, px: &mut [u32]) {
         }
         r.is_ok()
     });
-    if !on_gpu {
+    let who = if on_gpu {
+        "GPU"
+    } else if wall_simd(w, h, hour16, px) {
+        "CPU (SIMD)"
+    } else {
         px.copy_from_slice(&art::wallpaper(w, h, hour16).px);
-    }
-    kprintln!(&format!("[desk] sfondo {w}x{h} calcolato dalla {} in {} us", if on_gpu { "GPU" } else { "CPU" }, timer::now_us() - t0));
+        "CPU"
+    };
+    kprintln!(&format!("[desk] sfondo {w}x{h} calcolato dalla {who} in {} us", timer::now_us() - t0));
 }

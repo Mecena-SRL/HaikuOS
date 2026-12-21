@@ -9,7 +9,8 @@
 //! 3. `assign` riusa i registri appena si liberano.
 
 use crate::math::{self, Calc};
-use crate::{BinOp as B, Code, Error, Mem, Op, TriOp as T, UnOp as U, BUFS, R};
+use crate::shape::{self, Same, Shape};
+use crate::{BinOp as B, Code, Error, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, R};
 use alloc::collections::BTreeMap;
 use alloc::{vec, vec::Vec};
 
@@ -37,21 +38,30 @@ pub struct Target {
     pub native: fn(&Op) -> bool,
     /// Le costanti si scrivono dentro le istruzioni: non occupano registri.
     pub imm: bool,
+    /// I fili non vanno a blocchi: blocco e posto nel blocco si ricavano dal numero del filo.
+    pub flat: bool,
 }
 
 pub fn tune(p: Code<'_>, t: Target) -> Result<CodeBuf, Error> {
-    let mut ops = rewrite(p.ops(), t)?;
+    let mut ops = simplify(p, t)?;
+    let a = assign(&ops, t.imm);
+    ops.iter_mut().for_each(|o| o.map(|r| R(a.real[r.0 as usize])));
+    Ok(CodeBuf { ops, regs: a.regs, temps: a.temps, block: p.block(), group: p.group() })
+}
+
+/// Il programma semplificato, con registri nuovi non ancora riusati.
+pub(crate) fn simplify(p: Code<'_>, t: Target) -> Result<Vec<Op>, Error> {
+    let mut ops = rewrite(p.ops(), p.block(), t)?;
     sweep(&mut ops);
     hoist(&mut ops);
-    ops = rewrite(&ops, t)?;
+    ops = rewrite(&ops, p.block(), t)?;
     sweep(&mut ops);
     merge_moves(&mut ops);
-    let (regs, temps) = assign(&mut ops, t.imm);
-    Ok(CodeBuf { ops, regs, temps, block: p.block(), group: p.group() })
+    Ok(ops)
 }
 
 /// Quante volte è scritto ogni registro (fino a 2).
-fn writes(ops: &[Op]) -> Vec<u8> {
+pub(crate) fn writes(ops: &[Op]) -> Vec<u8> {
     let mut n = vec![0u8; count(ops)];
     for d in ops.iter().filter_map(|o| o.dst()) {
         n[d.0 as usize] = (n[d.0 as usize] + 1).min(2);
@@ -65,7 +75,7 @@ fn count(ops: &[Op]) -> usize {
 }
 
 /// Stesso valore ogni volta, senza toccare niente.
-fn pure(o: &Op) -> bool {
+pub(crate) fn pure(o: &Op) -> bool {
     matches!(o, Op::Const(..) | Op::Param(..) | Op::Sys(..) | Op::Un(..) | Op::Bin(..) | Op::Tri(..))
 }
 
@@ -73,9 +83,12 @@ type Key = (u32, u32, u32);
 
 struct Pass {
     t: Target,
+    block: u32,
     ops: Vec<Op>,
     /// Come è nato ogni registro che non cambia; `None` per le variabili.
     defs: Vec<Option<Op>>,
+    /// Che cosa si sa del valore di ogni registro.
+    shape: Vec<Shape>,
     /// Valori già calcolati, e quelli da dimenticare quando il ramo si chiude.
     seen: BTreeMap<Key, R>,
     undo: Vec<Key>,
@@ -109,12 +122,32 @@ impl Pass {
             return r;
         }
         self.ops.push(op);
-        self.defs.push(Some(op));
+        self.born(Some(op));
         if still {
             self.seen.insert(k, r);
             self.undo.push(k);
         }
         r
+    }
+
+    /// Registro nuovo: il risultato di `op`, o una variabile.
+    fn born(&mut self, op: Option<Op>) {
+        let s = op.map_or(Shape::any(Same::No), |o| shape::value(&o, self.block, |r| self.shape[r.0 as usize]));
+        self.shape.push(s);
+        self.defs.push(op);
+    }
+
+    /// Un valore che la scheda dà al filo, o il conto che lo ricava dal numero del filo.
+    fn sys(&mut self, s: Sys) -> R {
+        if !self.t.flat || s == Sys::Gid {
+            return self.put(|d| Op::Sys(d, s));
+        }
+        let g = self.put(|d| Op::Sys(d, Sys::Gid));
+        self.bk(if s == Sys::Lid { B::Rem } else { B::Div }, g, self.block)
+    }
+
+    fn top(&self, r: R) -> u32 {
+        self.shape[r.0 as usize].top
     }
 
     fn def(&self, r: R) -> Option<Op> {
@@ -217,6 +250,11 @@ impl Pass {
             U::FCos => math::cos(self, a),
             U::FToH => math::to_half(self, a),
             U::HToF => math::from_half(self, a),
+            U::FNeg => self.bk(B::Xor, a, math::SIGN),
+            U::FAbs => self.bk(B::And, a, !math::SIGN),
+            U::UToF if self.top(a) < math::SIGN => self.un(U::IToF, a),
+            U::UToF => math::utof(self, a),
+            U::FToU => math::ftou(self, a),
             U::Ones => math::ones(self, a),
             U::Msb => math::msb(self, a),
             U::Lsb => math::lsb(self, a),
@@ -321,10 +359,10 @@ impl Calc for Pass {
                     if let Some((x, j)) = self.with_k(a, o) {
                         return self.bk(o, x, o.eval(j, k));
                     }
-                    if let (And, Some((_, s))) = (o, self.with_k(a, Shr)) {
-                        if !(!0 >> (s & 31)) | k == !0 {
-                            return a; // la maschera non toglie niente
-                        }
+                    let s = self.shape[a.0 as usize];
+                    let could = !0u32 >> s.top.leading_zeros().min(31) & !0 << s.zeros.min(31);
+                    if o == And && could & !k == 0 {
+                        return self.un(U::Mov, a); // la maschera non toglie niente
                     }
                 }
                 Shl | Shr | Sar if k > 31 => return self.bk(o, a, k & 31),
@@ -351,6 +389,12 @@ impl Calc for Pass {
         match o {
             Rem => self.rem(Div, a, b),
             IRem => self.rem(IDiv, a, b),
+            IDiv => math::idiv(self, a, b),
+            IMulHi => math::imul_hi(self, a, b),
+            Min | Max | IMin | IMax => {
+                let less = self.bin(if matches!(o, Min | Max) { Lt } else { ILt }, a, b);
+                if matches!(o, Min | IMin) { self.sel(less, a, b) } else { self.sel(less, b, a) }
+            }
             _ => self.put(|d| Op::Bin(o, d, a, b)),
         }
     }
@@ -377,11 +421,11 @@ impl Calc for Pass {
     }
 }
 
-fn rewrite(src: &[Op], t: Target) -> Result<Vec<Op>, Error> {
+fn rewrite(src: &[Op], block: u32, t: Target) -> Result<Vec<Op>, Error> {
     let writes = writes(src);
     let regs = writes.len();
     let fixed = core::array::from_fn(|b| !src.iter().any(|o| o.mem() == Some(Mem::Buf(b as u8)) && !matches!(o, Op::Load(..))));
-    let mut p = Pass { t, ops: Vec::new(), defs: Vec::new(), seen: BTreeMap::new(), undo: Vec::new(), fixed };
+    let mut p = Pass { t, block, shape: Vec::new(), ops: Vec::new(), defs: Vec::new(), seen: BTreeMap::new(), undo: Vec::new(), fixed };
     let mut map = vec![R(0); regs];
     let mut born = vec![false; regs];
     // Rami aperti: quanti valori dimenticare alla chiusura, o `None` se la condizione è nota e il
@@ -408,7 +452,7 @@ fn rewrite(src: &[Op], t: Target) -> Result<Vec<Op>, Error> {
         let r = match *op {
             Op::Const(_, v) => p.k(v),
             Op::Param(_, i) => p.put(|d| Op::Param(d, i)),
-            Op::Sys(_, s) => p.put(|d| Op::Sys(d, s)),
+            Op::Sys(_, s) => p.sys(s),
             Op::Un(o, _, a) => p.un(o, m(a)),
             Op::Bin(o, _, a, b) => p.bin(o, m(a), m(b)),
             Op::Tri(o, _, a, b, c) => p.tri(o, m(a), m(b), m(c)),
@@ -422,7 +466,7 @@ fn rewrite(src: &[Op], t: Target) -> Result<Vec<Op>, Error> {
                     o => o,
                 };
                 p.ops.push(op);
-                p.defs.push(Some(op));
+                p.born(Some(op));
                 d
             }
             Op::Store(k, a, v) => {
@@ -483,7 +527,7 @@ fn rewrite(src: &[Op], t: Target) -> Result<Vec<Op>, Error> {
         if !born[d] {
             born[d] = true;
             map[d] = R(p.defs.len() as u16);
-            p.defs.push(None);
+            p.born(None);
         }
         if map[d] != r {
             p.ops.push(Op::Un(U::Mov, map[d], r));
@@ -592,9 +636,16 @@ fn merge_moves(ops: &mut Vec<Op>) {
     ops.retain(|o| !matches!(o, Op::Un(U::Mov, a, b) if a == b));
 }
 
+/// Registro vero di ogni registro, quanti sono, e quanti senza le costanti.
+pub(crate) struct Assigned {
+    pub real: Vec<u16>,
+    pub regs: u16,
+    pub temps: u16,
+}
+
 /// Registri veri: ognuno torna libero dopo l'ultima lettura. Un valore nato prima di un ciclo e
-/// letto dentro serve fino alla fine del ciclo. Dà (registri, registri senza le costanti).
-fn assign(ops: &mut [Op], imm: bool) -> (u16, u16) {
+/// letto dentro serve fino alla fine del ciclo.
+pub(crate) fn assign(ops: &[Op], imm: bool) -> Assigned {
     let writes = writes(ops);
     let n = writes.len();
     let mut from = vec![usize::MAX; n];
@@ -646,8 +697,5 @@ fn assign(ops: &mut [Op], imm: bool) -> (u16, u16) {
         real[r] = regs;
         regs += 1;
     }
-    for op in ops {
-        op.map(|r| R(real[r.0 as usize]));
-    }
-    (regs, top)
+    Assigned { real, regs, temps: top }
 }

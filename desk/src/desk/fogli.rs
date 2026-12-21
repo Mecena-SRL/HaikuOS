@@ -266,7 +266,7 @@ impl Desk {
         if chip > 0 {
             let r = Rect::new(x, f.y + (hh - b) / 2, chip - 6, b);
             p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
-            p.text_center(r, fs, &more, th.text2, Weight::Medium);
+            p.text_center(r, fs, &more, th.text2, Weight::Regular);
             hits.push((r, Head::More));
             x = r.r() + 6;
         }
@@ -415,7 +415,7 @@ impl Desk {
             let r = Rect::new(if k == 0 { start - lb + 8 } else { tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
             let (s, label, key) = if k == 0 { (Sym::Lato, "Barra laterale", "F9") } else { (Sym::Ispettore, "Ispettore", "Ctrl Alt I") };
             p.rrect(r, r.h / 2, if on { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
-            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on { th.accent } else if focus { th.text } else { th.text3 });
+            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on && focus { th.accent } else if focus { th.text } else { th.text3 });
             let it = MenuItem::new(label, key, id).sym(s).on(on);
             if hot(&r) {
                 tip = Some((r, format!("{} · {}", it.label, crate::lang::tr(key))));
@@ -427,7 +427,7 @@ impl Desk {
             if let Some(r) = lens.filter(|_| !self.wins[i].sopra) {
                 let acc = self.wins[i].sopra || !q.text.is_empty();
                 p.rrect(r, r.h / 2, if acc { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
-                draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc { th.accent } else if focus { th.text } else { th.text3 });
+                draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc && focus { th.accent } else if focus { th.text } else { th.text3 });
                 if hot(&r) {
                     tip = Some((r, crate::lang::tr("Cerca").into()));
                 }
@@ -529,7 +529,7 @@ impl Desk {
                     tip = Some((r, title));
                 }
             } else {
-                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Medium);
+                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Regular);
             }
             hits.push((r, Head::Tab(self.wins[t].id)));
         }

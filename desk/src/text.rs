@@ -40,7 +40,6 @@ pub enum Face {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weight {
     Regular,
-    Medium,
     Bold,
 }
 
@@ -174,7 +173,6 @@ impl Fonts {
         let embolden = match weight {
             _ if vero => 0.0,
             Weight::Regular => 0.0,
-            Weight::Medium => px as f32 / 40.0,
             Weight::Bold => px as f32 / 22.0,
         };
         (sc, embolden, ((f.advance(gid) as f32 * sc + embolden) * 64.0) as i32)

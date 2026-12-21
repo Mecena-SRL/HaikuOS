@@ -63,7 +63,7 @@ Misurato in QEMU (TCG; l'host fa girare la GPU con Mesa llvmpipe su 4 core), TSC
 | Flush di un riquadro 64×64 | 1,6 ms | 1,0–1,2 ms |
 | Sfondo 2560×1600 (CPU emulata: 1,4 s) | 0,10 s | 0,08–0,10 s |
 
-Lo sfondo della scrivania calcolato dalla GPU è identico, pixel per pixel, a quello della CPU: [gpu-api.md](gpu-api.md) §5. **Da verificare** con una GPU vera: llvmpipe è una GPU emulata sulla CPU dell'host.
+Lo sfondo della scrivania calcolato dalla GPU è identico, pixel per pixel, a quello della CPU: [gpu-api.md](gpu-api.md) §6. **Da verificare** con una GPU vera: llvmpipe è una GPU emulata sulla CPU dell'host.
 
 Senza 3D (`virtio-gpu-pci`) la scheda non calcola: mostra solo immagini.
 

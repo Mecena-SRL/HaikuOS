@@ -856,6 +856,22 @@ impl Appunti {
         self.vault.add(&p, &self.notes[i].1);
     }
 
+    /// Prima i collegamenti e i task, poi le righe sotto.
+    fn sotto(&self, x: i32, y: i32) -> Option<&([i32; 4], Hit)> {
+        let inside = |r: &[i32; 4]| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3];
+        let v = || self.hits.iter().rev().filter(|(r, h)| inside(r) && !matches!(h, Hit::Column(..)));
+        v().find(|(_, h)| !matches!(h, Hit::Row(..))).or_else(|| v().next())
+    }
+
+    /// Cosa fa un clic lì, per la forma del puntatore: scrive (1), segue un collegamento (2), altro (0).
+    pub fn puntatore(&self, x: i32, y: i32) -> u8 {
+        self.sotto(x, y).map_or(0, |(_, h)| match h {
+            Hit::Row(..) => 1,
+            Hit::Link(_) | Hit::Attach(_) => 2,
+            _ => 0,
+        })
+    }
+
     fn click(&mut self, x: i32, y: i32, extend: bool, release: bool) -> bool {
         if let Some(r) = self.board_click(x, y, extend, release) {
             return r;
@@ -883,9 +899,7 @@ impl Appunti {
         if release {
             return false;
         }
-        // Prima i collegamenti e i task, poi le righe sotto.
-        let hit = self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Row(..) | Hit::Column(..))).or_else(|| self.hits.iter().rev().find(|(r, h)| inside(r) && !matches!(h, Hit::Column(..))));
-        let Some((rc, h)) = hit.cloned() else { return false };
+        let Some((rc, h)) = self.sotto(x, y).cloned() else { return false };
         self.searching = false;
         if let Hit::Slash(k) = h {
             self.slash_put(k);

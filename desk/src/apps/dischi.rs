@@ -466,7 +466,7 @@ impl Dischi {
         draw_sym(p, cx.icons, row.3, t.inset(k / 5), rgb(0xFFFFFF));
         let x = t.r() + 10;
         let w = r.r() - x - if pill { 8 } else { 28 };
-        raw(p, x, r.y + 6, th.fs, &row.0, fg, w, Weight::Medium);
+        raw(p, x, r.y + 6, th.fs, &row.0, fg, w, Weight::Regular);
         let sub = if sel && pill { fg } else if row.4 { th.red } else { th.text2 };
         raw(p, x, r.y + 8 + th.fs * 5 / 4, th.fs_small, &row.1, sub, w, Weight::Regular);
         if !pill {
@@ -585,7 +585,7 @@ impl Dischi {
         if !self.wide {
             let b = Rect::new(area.x - 4, y, 120, th.row_h);
             draw_sym(p, cx.icons, Sym::Back, Rect::new(b.x, b.y + (b.h - 16) / 2, 16, 16), th.accent);
-            p.text_m(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
+            p.text(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
             self.hits.area(b, BACK);
             y += th.row_h + 8;
         }
@@ -659,7 +659,7 @@ impl Dischi {
                 p.stroke(seg.inset(-1), 7, 2, th.accent);
             }
             if seg.w > th.fs * 4 {
-                raw(p, seg.x + 8, seg.y + 6, th.fs_small, &inf.name, ink, seg.w - 14, Weight::Medium);
+                raw(p, seg.x + 8, seg.y + 6, th.fs_small, &inf.name, ink, seg.w - 14, Weight::Regular);
                 raw(p, seg.x + 8, seg.y + 8 + th.fs_small * 5 / 4, th.fs_small, &human(inf.bytes), ink, seg.w - 14, Weight::Regular);
             }
             self.hits.area(seg, ROW + i as u16);
@@ -697,12 +697,12 @@ impl Dischi {
                 let used = inf.used.map(human).unwrap_or_else(|| "—".into());
                 let fsn = inf.fs.as_ref().map(|f| nm(f.name())).unwrap_or_else(|| "—".into());
                 if narrow {
-                    raw(p, x, rr.y + 5, th.fs, &inf.name, fg, rr.r() - x - 8, Weight::Medium);
+                    raw(p, x, rr.y + 5, th.fs, &inf.name, fg, rr.r() - x - 8, Weight::Regular);
                     let l = format!("{} · {} · {}", fsn, human(inf.bytes), used);
                     raw(p, x, rr.y + 7 + th.fs * 5 / 4, th.fs_small, &l, sub, rr.r() - x - 8, Weight::Regular);
                 } else {
                     let tx = ty(rr, th.fs);
-                    raw(p, x, tx, th.fs, &inf.name, fg, cw - 40, Weight::Medium);
+                    raw(p, x, tx, th.fs, &inf.name, fg, cw - 40, Weight::Regular);
                     if changed(r) {
                         let w = p.text_w(th.fs, &inf.name).min(cw - 52);
                         dot(p, x + w + 10, rr.cy(), if on { fg } else { th.accent });
@@ -824,7 +824,7 @@ impl Dischi {
         if !self.wide {
             let b = Rect::new(area.x - 4, y, 120, th.row_h);
             draw_sym(p, cx.icons, Sym::Back, Rect::new(b.x, b.y + (b.h - 16) / 2, 16, 16), th.accent);
-            p.text_m(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
+            p.text(b.x + 22, ty(b, th.fs), th.fs, say("Dischi", "Disks"), th.accent);
             self.hits.area(b, BACK);
             y += th.row_h + 8;
         }
@@ -898,7 +898,7 @@ impl Dischi {
             let warn = v.protection.tolerates() == 0;
             let tx = ty(rr, th.fs);
             let sw = (rr.w * 34 / 100).max(60);
-            raw(p, rr.x + 12, tx, th.fs, &v.name, fg, sw - 16, Weight::Medium);
+            raw(p, rr.x + 12, tx, th.fs, &v.name, fg, sw - 16, Weight::Regular);
             let pc = if on { fg } else if warn { th.red } else { th.text2 };
             if rr.w >= 400 {
                 raw(p, rr.x + 12 + sw, tx, th.fs, &nm(&v.protection.name()), pc, rr.w * 28 / 100, Weight::Regular);
@@ -1126,7 +1126,7 @@ impl Dischi {
                     p.text(sr.x + 18, y, th.fs, say("Dimensione", "Size"), th.text);
                     let v = human(cur * SECTOR);
                     let vw = p.text_w(th.fs, &v);
-                    p.text_m(sr.r() - 18 - vw, y, th.fs, &v, th.text);
+                    p.text(sr.r() - 18 - vw, y, th.fs, &v, th.text);
                     let s = Rect::new(sr.x + 18, y + th.fs * 3 / 2, inner, 20);
                     ui::slider(p, s, (cur * 1000 / (*max).max(1)) as i32, &th);
                     if f {

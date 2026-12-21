@@ -18,7 +18,7 @@ pub const CONSTS: usize = PARAMS + 4;
 pub const FIRST: usize = PARAMS;
 
 /// Ciò che virglrenderer non ha o che GLSL non definisce (il resto coi negativi).
-const TARGET: Target = Target { native: |o| !matches!(o, Op::Un(UnOp::FToH | UnOp::HToF, ..) | Op::Bin(BinOp::IRem, ..)), imm: true };
+const TARGET: Target = Target { native: |o| !matches!(o, Op::Un(UnOp::FToH | UnOp::HToF, ..) | Op::Bin(BinOp::IRem, ..)), imm: true, flat: false };
 
 /// Registro d'appoggio: diventa `TEMP[0]`.
 const TMP: R = R(!0);
