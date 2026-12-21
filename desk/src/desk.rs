@@ -914,6 +914,7 @@ impl Desk {
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
+            AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
         }
     }
 
@@ -7390,6 +7391,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
+        AppKind::Installer => "Installa le app dai pacchetti .hpk",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }
