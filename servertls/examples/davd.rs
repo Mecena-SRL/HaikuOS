@@ -106,7 +106,7 @@ fn main() {
                 parser.push(&s.take_plain());
                 match parser.next() {
                     Ok(Some(req)) => {
-                        let res = webdav::handle(&mut acc, &shares, &mut store, &req.request(), 1_000_000, true);
+                        let res = webdav::handle(&mut acc, &shares, &mut store, &req.request(), 1_000_000, true, None);
                         s.send(&http::serialize(&res, req.method == "HEAD"));
                         s.close();
                         answered = true;

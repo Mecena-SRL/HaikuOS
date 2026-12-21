@@ -1,4 +1,11 @@
 import paramiko, io, sys
+if len(sys.argv) > 1:  # utente senza permesso: deve essere rifiutato
+    try:
+        paramiko.Transport(("127.0.0.1", 2222)).connect(username=sys.argv[1], password="due")
+        print("ACCETTATO")
+    except paramiko.AuthenticationException:
+        print("RIFIUTATO")
+    sys.exit(0)
 t = paramiko.Transport(("127.0.0.1", 2222))
 t.connect(username="anna", password="uno")
 s = paramiko.SFTPClient.from_transport(t)

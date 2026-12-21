@@ -26,6 +26,9 @@ struct Hotspot {
     gateway_mac: Option<[u8; 6]>,
     nat: Nat,
     dhcp: Dhcpd,
+    /// Interruttori del Server: hotspot (inoltra e traduce) e DHCP (assegna indirizzi).
+    on: bool,
+    dhcp_on: bool,
     /// Dispositivi della rete locale: IP e MAC, imparati dai loro frame.
     hosts: Vec<([u8; 4], [u8; 6])>,
     known_nets: Known,
@@ -63,6 +66,8 @@ pub fn start() -> bool {
         gateway,
         gateway_mac: None,
         nat: Nat::new(w.ip, LAN_IP, 24, crate::rng::u64()),
+        on: true,
+        dhcp_on: true,
         dhcp: Dhcpd::new(LAN_IP, w.dns.unwrap_or(gateway)),
         hosts: Vec::new(),
         known_nets: Known::default(),
@@ -80,9 +85,34 @@ pub fn start() -> bool {
     true
 }
 
+/// Segue gli interruttori del Server (da `nasd::poll`): accende l'hotspot una volta per accensione, lo ferma allo spegnimento.
+pub fn apply(hotspot: bool, dhcp: bool) {
+    if cfg!(feature = "hotspot") {
+        return; // prova a due schede: resta com'è
+    }
+    // SAFETY: vedi `state`.
+    static mut TRIED: bool = false;
+    let tried = unsafe { &mut *core::ptr::addr_of_mut!(TRIED) };
+    match (hotspot, state()) {
+        (true, None) if !*tried => {
+            *tried = true;
+            start();
+        }
+        (true, Some(h)) => h.on = true,
+        (false, Some(h)) => h.on = false,
+        _ => {}
+    }
+    if !hotspot {
+        *tried = false;
+    }
+    if let Some(h) = state() {
+        h.dhcp_on = dhcp;
+    }
+}
+
 /// Esamina un frame ricevuto dalla scheda `idx`. `true` se l'hotspot lo prende (non va a smoltcp).
 pub fn filter(idx: usize, f: &mut [u8]) -> bool {
-    let Some(h) = state() else { return false };
+    let Some(h) = state().filter(|h| h.on) else { return false };
     if idx == h.lan {
         h.from_lan(f)
     } else if idx == h.wan {
@@ -139,6 +169,9 @@ impl Hotspot {
         let ihl = ((ip[0] & 15) as usize) * 4;
         // DHCP verso il server dell'hotspot.
         if ip[9] == 17 && ip.len() >= ihl + 8 && u16::from_be_bytes([ip[ihl + 2], ip[ihl + 3]]) == dhcpd::SERVER_PORT {
+            if !self.dhcp_on {
+                return true;
+            }
             let mut out = alloc::vec![0u8; 600];
             if let Some(r) = self.dhcp.handle(&ip[ihl + 8..], now_ms(), &mut out[eth::HDR + 28..]) {
                 let n = eth::udp_frame(&mut out, eth::BROADCAST, self.lan_mac, (LAN_IP, dhcpd::SERVER_PORT), ([255; 4], dhcpd::CLIENT_PORT), r.len);
