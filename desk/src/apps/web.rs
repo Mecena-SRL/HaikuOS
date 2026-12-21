@@ -1713,6 +1713,10 @@ impl App for Web {
             self.vid.1 = self.vid.1.wrapping_add(1);
             redraw = true;
         }
+        // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
+        if !self.bg.0 && cx.media.sound.len() < 96_000 {
+            self.b.sound(&mut cx.media.sound);
+        }
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
             let t = *self.bg.1.get_or_insert(cx.now_ms);
