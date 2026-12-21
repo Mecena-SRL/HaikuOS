@@ -23,6 +23,10 @@ pub trait Port {
     fn route_irq(&mut self, _apic: u32, _vec: u8) -> bool {
         false
     }
+    /// Pacchetti IP nudi, senza Ethernet (tunnel).
+    fn ip_only(&self) -> bool {
+        false
+    }
 }
 
 impl Port for vnet::Net {
@@ -139,14 +143,22 @@ impl haiku_net::Nic for PortNic {
     fn mac(&self) -> [u8; 6] {
         self.port.mac()
     }
+    fn ip_only(&self) -> bool {
+        self.port.ip_only()
+    }
     fn tx(&mut self, frame: &[u8]) -> bool {
-        fw().out(frame, now_ms() as u64);
+        if !self.port.ip_only() {
+            fw().out(frame, now_ms() as u64);
+        }
         self.port.tx(frame)
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
         loop {
             let n = self.port.rx(out, 0)?;
             FRAMES.fetch_add(1, Ordering::Relaxed);
+            if self.port.ip_only() {
+                return Some(n);
+            }
             if let Some(a) = Arp::parse(&out[..n]) {
                 if a.op == 2 && Some(a.sender_ip) == self.gw {
                     self.gw_seen_ms = now_ms();
@@ -186,6 +198,15 @@ static mut IFACES: Vec<Iface> = Vec::new();
 fn ifaces() -> &'static mut Vec<Iface> {
     // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
     unsafe { &mut *core::ptr::addr_of_mut!(IFACES) }
+}
+
+/// Aggiunge una scheda di tunnel (pacchetti IP nudi) con indirizzo fisso. Resta nel registro.
+pub fn add_tunnel(port: Box<dyn Port>, ip: [u8; 4], prefix: u8) -> usize {
+    let idx = ifaces().len();
+    let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
+    link.set_static(haiku_net::Lease { ip, prefix, router: None, dns: None });
+    ifaces().push(Iface { name: "vpn", link });
+    idx
 }
 
 /// Millisecondi dall'avvio: il tempo di smoltcp.

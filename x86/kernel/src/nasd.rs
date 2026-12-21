@@ -120,6 +120,9 @@ pub fn load() {
     let _ = reg.set_enabled(&acc, anna, "sftp", true);
     let _ = reg.set_enabled(&acc, anna, "haikunet", true);
     let _ = reg.set_enabled(&acc, anna, "firewall", true);
+    let _ = reg.set_enabled(&acc, anna, "vpn", true);
+    // Chiave del NAS fissa, così il client di prova (wg/examples/client.rs) conosce la pubblica.
+    let _ = kfs::write("/sistema/haikunet.key", &[5u8; 32]);
     // Bruno ha password ma non può usare WebDAV e SFTP: prova di «chi può usare».
     let _ = acc.add_user("bruno", "due", &[8; 16], false);
     let _ = reg.set_only(&acc, anna, "webdav", alloc::vec![haiku_server::services::Who::User(anna)]);
@@ -153,6 +156,7 @@ pub fn poll() {
     let Some(n) = st() else { return };
     crate::hotspot::apply(n.reg.is_on("hotspot"), n.reg.is_on("dhcp"));
     let open: Vec<(u8, u16)> = [(DAV, 6u8), (SFTP, 6), (HNET, 6), ("vpn", 17), ("dhcp", 17)].iter().filter(|(id, _)| n.reg.is_on(id)).map(|&(id, p)| (p, n.reg.port(id))).collect();
+    crate::vpns::poll(n.reg.is_on("vpn"), n.reg.port("vpn"));
     nic::firewall(n.reg.is_on("firewall"), &open);
     let (dav, sftp, hnet) = (n.reg.is_on(DAV), n.reg.is_on(SFTP), n.reg.is_on(HNET));
     if !dav && !sftp && !hnet {
