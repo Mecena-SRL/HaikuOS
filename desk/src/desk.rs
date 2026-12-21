@@ -1154,6 +1154,7 @@ impl Desk {
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
+            AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi) => Box::new(apps::terminal::Terminal::app(fs, n, file.into_iter().collect())),
             AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
         }
     }
@@ -1655,8 +1656,8 @@ impl Desk {
     }
 
     /// All'avvio, dal kernel: un'app trovata su disco (nome del file, byte, nel Cestino).
-    pub fn carica_app(&mut self, id: &str, b: &[u8], cestino: bool) -> bool {
-        let ok = crate::pacchetti::carica(&mut self.fs, id, b, cestino);
+    pub fn carica_app(&mut self, id: &str, len: u64, cestino: bool) -> bool {
+        let ok = crate::pacchetti::carica(&mut self.fs, id, len, cestino);
         if ok && !cestino {
             self.ia_completa();
         }
@@ -2395,7 +2396,7 @@ impl Desk {
     /// `Req::Unlock` vuole la password di chi è entrato; per installare un'app, se non è un
     /// amministratore, quella di un amministratore.
     fn unlock_mia(&self) -> bool {
-        self.unlock_for.is_some_and(|k| k != AppKind::Installer || self.acc.user(self.uid).is_some_and(|u| u.admin))
+        self.unlock_for.is_some_and(|k| !matches!(k, AppKind::Installer | AppKind::Terminal) || self.acc.user(self.uid).is_some_and(|u| u.admin))
     }
 
     /// Password giusta: chi l'aveva chiesta va avanti.
@@ -2465,7 +2466,7 @@ impl Desk {
     /// Titolo, perché e di chi è la password: per il riquadro e per il lettore di schermo.
     fn admin_testi(&self) -> [String; 3] {
         let admins = self.admins();
-        let (mine, inst) = (self.unlock_mia(), self.unlock_for == Some(AppKind::Installer));
+        let (mine, inst) = (self.unlock_mia(), matches!(self.unlock_for, Some(AppKind::Installer | AppKind::Terminal)));
         let uid = if mine { Some(self.uid) } else { admins.get(self.admin_sel).copied() };
         let name = uid.and_then(|u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
         let what = if inst { "Un'app nuova entra in Applicazioni, per tutti." } else if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };

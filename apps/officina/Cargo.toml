@@ -1,0 +1,24 @@
+[package]
+name = "officina"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Fa un'app .hlw da un pacchetto Debian con tutte le sue dipendenze. Programma Linux: gira nel layer di HaikuOS, isolato."
+
+[dependencies]
+haiku-debpkg = { path = "../../debpkg" }
+haiku-pkg = { path = "../../pkg", features = ["alloc"] }
+lzma-rust2 = { version = "0.15", default-features = false, features = ["std", "xz"] }
+ruzstd = "0.8"
+miniz_oxide = "0.8"
+rsa = { version = "0.9", default-features = false }
+sha2 = { version = "0.10", features = ["oid"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

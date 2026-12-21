@@ -121,3 +121,27 @@ fn origine_finestra_e_nome() {
         assert_eq!(Manifest::parse(&m("").replace("\"N\"", &format!("\"{n}\""))).err(), Some(Error::Manifest), "{n:?}");
     }
 }
+
+/// Versione 2: il capo si legge da solo, i file grandi cominciano a 64 KB tondi, la firma copre il capo.
+#[test]
+fn capo() {
+    use haiku_pkg::{capo::*, tail, LINK, TAIL};
+    let m = "id = \"linux.a\"\nname = \"A\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"usr/bin/a\"\norigin = \"linux\"\ncommands = \"a, b/c,../d\"\n";
+    let v = |p: &str, size, flags| Voce { path: p.into(), at: 0, size, sha256: [7; 32], flags };
+    let mut f = [v("usr/bin/a", 10, EXEC), v("usr/lib/l", 70000, 0), v("usr/lib/m", 3, LINK), v("usr/lib/n", 65536, 0)];
+    let (b, end) = Capo::build(m, &mut f).unwrap();
+    assert_eq!((capo_len(&b).unwrap(), f[0].at, f[1].at, f[2].at, f[3].at, end), (Ok(b.len()), b.len() as u64, 65536, 135536, 196608, 262144));
+    let len = end + TAIL as u64;
+    let c = Capo::parse(&b, len).unwrap();
+    assert_eq!((&c.manifest[..], &c.files[..]), (m, &f[..]));
+    let t = tail(&b, &DEV, &sign_dev_key(&ROOT, &public_key(&DEV)));
+    let d = c.verify(&b, &t, &public_key(&ROOT)).unwrap();
+    assert_eq!((d.origin, d.commands().collect::<Vec<_>>()), (Origin::Linux, vec!["a", "b/c"]));
+    assert_eq!(c.verify(&b, &t, &public_key(&DEV)).err(), Some(Error::Chain));
+    let mut x = b.clone();
+    *x.last_mut().unwrap() ^= 1; // un file che diventa programma
+    assert_eq!(Capo::parse(&x, len).unwrap().verify(&x, &t, &public_key(&ROOT)).err(), Some(Error::Signature));
+    // Troncato in ogni punto, o con un file oltre la fine: rifiutato, mai un guasto.
+    assert!((0..b.len()).all(|n| Capo::parse(&b[..n], len).is_err()) && Capo::parse(&b, len - 1).is_err());
+    assert!(Package::parse(&[&b[..], &t].concat()).is_err() && capo_len(&good()).is_none());
+}

@@ -1,11 +1,12 @@
 //! Terminale come Konsole (KDE): i comandi stanno in `sh.rs`; qui cronologia con le frecce e
 //! completamento con Tab. Un programma Linux in corso (`Sh::wait`) disegna nella vista al posto del prompt e
-//! riceve i tasti. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
+//! riceve i tasti; un'app Linux installata è una finestra di queste, col suo programma dentro. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
 //! e PagGiù), vista divisa (Ctrl+( e Ctrl+)), scelta col mouse e appunti del sistema (Ctrl+Maiusc+C
 //! e V), Cerca (Ctrl+Maiusc+F, F3), testo più grande (Ctrl + e −), Maiusc+PagSu e PagGiù per
 //! scorrere. Colori del tema: carta di giorno, inchiostro di notte.
 use crate::app::*;
 use super::sh::{Sh, Shown};
+use crate::officina::{Officina, Stato};
 use crate::fs::{Fs, Id};
 use crate::geom::*;
 use crate::icons::Sym;
@@ -79,6 +80,8 @@ pub struct Terminal {
     pub find: Option<(TextField, Option<usize>)>,
     /// Pannello di File (F4): niente schede né finestre nuove.
     panel: bool,
+    /// Finestra di un'app Linux installata: numero, file da aprire, e se è già partita.
+    app: Option<(u8, Vec<Id>, bool)>,
 }
 
 impl Shell {
@@ -108,6 +111,7 @@ impl Shell {
     /// Righe dopo `lines`: quelle del programma in corso, o il prompt.
     fn tail(&self) -> usize {
         match (self.vt(), &self.sh.wait) {
+            _ if self.sh.officina.is_some() => 1,
             (Some(v), _) => if v.alone() { v.rows } else { v.used },
             // Scrive in un file: la vista aspetta e basta.
             (None, Some(_)) => 0,
@@ -128,17 +132,60 @@ impl Shell {
         }
     }
 
+    /// Un turno all'officina che prepara un'app. Vero se è cambiato qualcosa.
+    fn prepara(&mut self, cx: &mut Ctx) -> bool {
+        let Some(o) = &mut self.sh.officina else { return false };
+        let chiedeva = o.stato == Stato::Chiede;
+        let new = o.step(cx.fs, 10_000_000, cx.now_min);
+        let tr = crate::lang::tr;
+        match o.stato.clone() {
+            Stato::Chiede if !chiedeva => {
+                let (a, b) = o.b.scheda.as_ref().map_or_else(Default::default, |s| (s.to_string(), s.cosa.clone()));
+                self.out(&a, OK);
+                self.out(&b, DIM);
+            }
+            Stato::Fatta(n) => {
+                let a = crate::pacchetti::app(n);
+                let cmd: Vec<String> = a.iter().flat_map(|a| a.commands.iter().take(4).cloned()).collect();
+                self.out(&format!("{} {}. {} {}", crate::pacchetti::nome(n), tr("è in Applicazioni"), tr("Qui si avvia con:"), cmd.join(", ")), OK);
+                if let Err(e) = self.sh.prossima(cx) {
+                    self.out(&e, ERR);
+                }
+            }
+            Stato::Errore(e) => {
+                self.out(tr(&e), ERR);
+                self.smetti();
+            }
+            _ => {}
+        }
+        new
+    }
+
+    /// Lascia perdere l'installazione in corso e quelle in fila.
+    fn smetti(&mut self) {
+        (self.sh.officina, self.sh.in_fila) = (None, Vec::new());
+    }
+
     /// Un turno al programma in corso. Vero se è cambiato qualcosa.
     fn step(&mut self, cx: &mut Ctx) -> bool {
+        if self.sh.officina.is_some() {
+            return self.prepara(cx);
+        }
         let Some(w) = &mut self.sh.wait else { return false };
         // Più di mezzo fotogramma: compilare va svelto e la scrivania risponde ancora.
         let new = w.run.step(cx.fs, 10_000_000);
+        w.pieno |= w.run.vt.as_ref().is_some_and(|v| v.alone());
         let mut v = w.run.vt.as_mut().map(|v| core::mem::take(&mut v.gone)).unwrap_or_default();
         let done = w.run.code().is_some();
         if done {
             v.extend(w.run.vt.take().map(vt::Vt::end).unwrap_or_default());
         }
+        let ask = (w.run.asks_net() && !core::mem::replace(&mut w.told, true)).then(|| w.run.domanda());
         v.into_iter().for_each(|(t, r)| self.push((t, TEXT, r)));
+        if let Some(d) = ask {
+            self.out(&d, OK);
+            self.out(crate::lang::tr("Si cambia quando vuoi in Impostazioni, Permessi."), DIM);
+        }
         if done {
             let v = self.sh.resume(cx);
             self.show(v, false);
@@ -157,6 +204,10 @@ impl Shell {
     fn line(&self, fs: &Fs, i: usize) -> String {
         match self.lines.get(i) {
             Some(l) => l.0.clone(),
+            None if self.sh.officina.is_some() => self.sh.officina.as_ref().map_or(String::new(), |o| match o.stato {
+                Stato::Chiede => crate::lang::tr("La installo? s = sì, n = no").into(),
+                _ => format!("{} · {}%", o.b.testo, o.b.percento),
+            }),
             None if self.sh.wait.is_some() => self.vt().map_or(String::new(), |v| v.row(i - self.lines.len()).0),
             None => format!("{} {}", self.prompt(fs), self.input.text),
         }
@@ -194,7 +245,16 @@ impl Terminal {
     pub fn new(fs: &Fs) -> Terminal {
         let mut s = Shell::new(fs.home);
         s.out("HaikuOS — terminale. Scrivi 'help' per i comandi.", DIM);
-        Terminal { views: vec![s], at: 0, side: true, zoom: 0, cell: (512, 16), sel: None, dragging: false, find: None, panel: false }
+        Terminal { views: vec![s], at: 0, side: true, zoom: 0, cell: (512, 16), sel: None, dragging: false, find: None, panel: false, app: None }
+    }
+
+    /// La finestra dell'app Linux installata `n`, coi file `dati`.
+    pub fn app(fs: &Fs, n: u8, dati: Vec<Id>) -> Terminal {
+        let mut t = Terminal::new(fs);
+        t.views[0].lines.clear();
+        t.views[0].sh.size = (0, 0);
+        t.app = Some((n, dati, false));
+        t
     }
 
     /// Il pannello di File (F4), come quello di Dolphin, aperto nella cartella `dir`.
@@ -277,11 +337,14 @@ impl Terminal {
         let hit = self.find.as_ref().and_then(|f| f.1).filter(|_| k == self.at);
         let sel = self.sel.filter(|s| s.0 == k).map(|(_, a, b)| (a.min(b), a.max(b)));
         let v = &mut self.views[k];
-        v.sh.size = (cols as u16, rows as u16);
-        if let Some(w) = &mut v.sh.wait {
-            w.run.resize(cols, rows);
+        // Mentre la finestra si apre o si riduce è disegnata in piccolo: quella misura non conta.
+        if p.s >= 200 {
+            v.sh.size = (cols as u16, rows as u16);
+            if let Some(w) = &mut v.sh.wait {
+                w.run.resize(cols, rows);
+            }
         }
-        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some());
+        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some() || v.sh.officina.is_some());
         let mut vr = Vec::new();
         for i in if v.vt().is_some_and(|v| v.alone()) { old } else { 0 }..old + v.tail() {
             let n = v.lines.get(i).map_or(if busy { 1 } else { pl + v.input.text.chars().count() + 1 }, |l| l.0.chars().count());
@@ -330,7 +393,7 @@ impl Terminal {
             }
             let cur = match v.vt() {
                 Some(t) if i == old + t.y && t.cursor => t.x,
-                None if i == old => pl + v.input.cur,
+                None if i == old && !busy => pl + v.input.cur,
                 _ => continue,
             };
             // Blocco fermo (niente lampeggio): di luce col fuoco, senza solo il contorno (bibbia §7).
@@ -348,9 +411,18 @@ impl Terminal {
 
 impl App for Terminal {
     fn kind(&self) -> AppKind {
-        AppKind::Terminal
+        self.app.as_ref().map_or(AppKind::Terminal, |a| AppKind::Pkg(a.0))
+    }
+    /// Password giusta: l'app si installa.
+    fn go(&mut self, to: &str) {
+        if let Some(o) = self.views[self.at].sh.officina.as_mut().filter(|_| to == "sblocca") {
+            o.vai();
+        }
     }
     fn title(&self, fs: &Fs) -> String {
+        if self.app.is_some() {
+            return self.kind().name().into();
+        }
         // La cartella: «· Terminale» lo aggiunge il sistema accanto (prima si ripeteva).
         fs.display_name(self.views[self.at].sh.cwd)
     }
@@ -450,6 +522,16 @@ impl App for Terminal {
         v.scroll = (v.scroll + d).max(0);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        // L'app parte quando si sa quanto è grande la finestra, e la chiude quando finisce se era tutta sua.
+        if let Some((n, dati, false)) = self.app.clone().filter(|_| self.views[0].sh.size.0 > 0) {
+            self.app = Some((n, Vec::new(), true));
+            if let Err(e) = self.views[0].sh.app(cx, n, &dati) {
+                self.views[0].out(&e, ERR);
+            }
+        }
+        if self.app.is_some() && self.views.len() == 1 && self.views[0].sh.wait.as_ref().is_some_and(|w| w.pieno && w.run.code() == Some(0)) {
+            cx.reqs.push(Req::CloseMe);
+        }
         self.views.iter_mut().fold(false, |new, v| v.step(cx) | new)
     }
     /// Tasti di Konsole: con Ctrl+Maiusc i comandi del terminale (Ctrl da solo resta alla shell).
@@ -570,10 +652,44 @@ impl App for Terminal {
 }
 
 impl Terminal {
+    /// Tasti mentre l'officina lavora: sì, no, lascia perdere. Installare vuole la password di un
+    /// amministratore, come nella finestra Installa.
+    fn risposta(v: &mut Shell, cx: &mut Ctx, panel: bool, k: Key, m: Mods) -> bool {
+        let chiede = v.sh.officina.as_ref().is_some_and(|o| o.stato == Stato::Chiede);
+        match k {
+            Key::Char('s' | 'y') if chiede && !m.ctrl => {
+                if !cx.has_password && cx.user.1 {
+                    v.sh.officina.iter_mut().for_each(Officina::vai);
+                } else if panel {
+                    v.out(crate::lang::tr("Da qui non si può: apri il Terminale."), ERR);
+                } else {
+                    cx.reqs.push(Req::Unlock(AppKind::Terminal));
+                }
+            }
+            Key::Char('n') if chiede && !m.ctrl => {
+                v.smetti();
+                v.out(crate::lang::tr("Non è cambiato niente."), DIM);
+            }
+            Key::Char('c') if m.ctrl => {
+                v.smetti();
+                v.out("^C", TEXT);
+            }
+            _ => return !m.cmd(),
+        }
+        true
+    }
+
     /// Tasti della shell.
     fn type_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let v = &mut self.views[self.at];
+        if v.sh.officina.is_some() && !m.shift {
+            return Self::risposta(v, cx, self.panel, k, m);
+        }
         if let Some(w) = v.sh.wait.as_mut().filter(|_| !(m.shift && matches!(k, Key::PgUp | Key::PgDn))) {
+            if let (true, Key::Char(c @ ('s' | 'y' | 'n')), false) = (w.run.asks_net(), k, m.ctrl) {
+                w.run.allow_net(c != 'n');
+                return true;
+            }
             // Senza schermo (scrive in un file) serve solo Ctrl+C.
             let b = match &w.run.vt {
                 Some(t) => t.key(k, m),

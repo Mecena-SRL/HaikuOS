@@ -132,6 +132,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
         real: linux_real,
         random: crate::rng::u64,
         free: || (crate::mem::frames_free(), crate::mem::heap_free()),
+        net: crate::linuxnet::new,
+        officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
     });
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
     haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, remove_disk: crate::kfs::remove_disk, check: crate::kfs::check });
@@ -457,9 +459,11 @@ fn read_text(path: &str) -> Option<String> {
 
 /// App installate (`/Applications/<id>.hpk`): la scrivania ne tiene la descrizione, i byte restano su disco.
 fn apps_load(d: &mut Desk) {
-    haiku_desk::pacchetti::set_disco(crate::kfs::app_op, crate::kfs::app_read);
+    haiku_desk::pacchetti::set_disco(haiku_desk::pacchetti::Disco { fai: crate::kfs::app_op, leggi: crate::kfs::app_read, casa: crate::kfs::app_home, seme: crate::kfs::app_seed });
     let mut n = [0; 2];
-    crate::kfs::apps_each(|id, b, cestino| n[cestino as usize] += d.carica_app(id, b, cestino) as u32);
+    for (id, len, cestino) in crate::kfs::apps() {
+        n[cestino as usize] += d.carica_app(&id, len, cestino) as u32;
+    }
     console::puts("[hpk] app installate: ");
     console::put_dec(n[0]);
     console::puts(", nel Cestino: ");
