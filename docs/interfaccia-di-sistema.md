@@ -1,0 +1,94 @@
+# L'interfaccia come parte del sistema
+
+Ivan, 21/12/2026: *«l'interfaccia e l'aspetto grafico devono aggiornarsi da soli in tutte le app di sistema, senza riscriverle: fissiamo mattoni e comportamenti, il sistema reagisce a queste regole»*.
+
+**Idea in una riga.** L'app dice *cosa* c'è (una barra laterale con queste righe, un ispettore con questi campi, un pulsante «Salva»); il sistema decide *come* si vede e come si comporta (misure, colori di Carta e luce, scelta, scorrimento, tasti, forma, accessibilità). Cambi la regola una volta e cambiano tutte le app che dichiarano.
+
+## 1. Cosa è già del sistema (da non rifare)
+
+| Parte | Come la dichiara l'app | Dove |
+|---|---|---|
+| Barra del titolo (3 cerchi), nome, fogli | `title`, `tile` | `desk.rs` |
+| Verbi in testa | `App::head` (record 5) | `app.rs` |
+| Tasti barra laterale / ispettore | `App::lati` | `app.rs` |
+| Ricerca nel titolo | `App::cerca` (record 10) | `app.rs`, `iso.rs` |
+| Barra unica (strumenti nel titolo) | `App::riga` (record 9) | `app.rs` |
+| ☰, menu contestuale, scorciatoie | `menus`, `context`, `claims` | `app.rs` |
+| Riga in fondo | `App::status` (record 4) | `app.rs` |
+| Avvisi, Orizzonte, isole, Indice | `Req::Notify`, ecc. | `desk.rs` |
+
+Le app a cuore (`apps/*core`) dichiarano già tutto questo con `Declare`.
+
+## 2. Censimento: dove le app disegnano ancora da sé (21/12/2026)
+
+Contato sul codice (`desk/src/apps/*.rs`).
+
+| Cosa | Chi la disegna a mano | Stato |
+|---|---|---|
+| **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per i primi tre (§4.1); File, Caratteri, Anteprima restano |
+| **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
+| **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
+| **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
+| **Campi di testo** | Server (`field`), File, Griglia, Impostazioni | `ui::TextField` comune, il fondo e il filo no |
+| **Interruttori** | Impostazioni, Server, Installer, Browser | `ui::toggle` comune: bene |
+| **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | `ui::group` comune; le righe dentro (`pill`, `sep`) ognuna le sue |
+| **Schede (tab)** | File, Browser, Terminale | `Req::Tab` + linguette del sistema; il contenuto è dell'app |
+| **Avvisi nell'app** | 8 app | `ui::toast`/`notice` comuni: bene |
+| **Scrollbar** | 9 app | `ui::scrollbar` comune: bene |
+
+Lettura: i *pezzi piccoli* (pulsante, interruttore, scrollbar, avviso) sono già comuni. Quello che le app ripetono e che si scosta è la **composizione**: barra laterale, ispettore, riga di elenco con segno/testo/stato, gruppo con filo. Lì conviene lo strato dichiarativo.
+
+## 3. Le tre regole dello strato
+
+1. **L'app dichiara dati, non pixel.** Righe, gruppi, campi, verbi: strutture (`Vec<El>`), mai coordinate.
+2. **Il sistema tiene lo stato di vista**: scorrimento, larghezza, scelta, zone di clic, fuoco. L'app riceve solo «è stato scelto *id*» (lo stesso `u16` dei menu: `menu(id)`).
+3. **La forma la decide il sistema**: la stessa dichiarazione fa un'isola sulla scrivania, un elenco a tutta pagina sul telefono, righe da 44 al tocco, una colonna di testo nel terminale. Le soglie (520 punti per la barra a fianco, 220 e 280 le colonne) sono costanti del sistema, non dell'app.
+
+## 4. I mattoni
+
+### 4.1 Barra laterale dichiarata — **fatta** (`desk/src/lato.rs`)
+
+```rust
+let l = self.lato.isola(p, col, &th);                 // isola del sistema
+let els = [El::Occhiello("Dispositivi".into()),
+           El::Voce(Voce::new(id, Segno::Tessera(Sym::Disk, rgb), "Samsung", on).sotto("1 TB".into(), false)),
+           El::Filo,
+           El::Voce(Voce::new(id2, Segno::Sym(Sym::Back), "Tutte", false).punto(Some(th.green)))];
+self.lato.righe(cx, p, l.y + 12, &els);                // righe, scelta, scorrimento
+// down:  self.lato.hit(x, y) → id        wheel: self.lato.wheel(x, y, d)
+```
+
+Il sistema decide: isola a 6 dai bordi con angoli concentrici; riga alta `row_h + 2` (a due righe: `fs·5/2 + 14`), passo 2; scelta a pillola d'accento; **segno** nudo o **tessera tonda piena** col segno bianco (concentrica alla pillola); **punto di stato** a destra (in riga scelta prende l'inchiostro, così non sparisce sull'accento); occhielli e fili; rotella e zone di clic.
+
+Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto). Tolte ~60 righe di disegno a mano.
+
+### 4.2 Ispettore dichiarato — *prossimo*
+
+Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il sistema mette la × (`ui::chiudi`), l'etichetta piccola sopra il valore, il margine, lo scorrimento, e sulle forme strette lo porta sopra il contenuto. Primi: File (Proprietà), Foto, Anteprima.
+
+### 4.3 Elenco a riquadro — *poi*
+
+`Gruppo { righe: [Riga] }` per le liste dentro il contenuto (Server, Dischi pagine, Impostazioni): riga con segno, testo, valore a destra, filo, freccia. Toglie `pill`/`sep`/`row` locali.
+
+### 4.4 Barra degli strumenti — *poi*
+
+`Strumenti { voci: [(segno, parola, tasto, id)] }` al posto del disegno di File e Browser: il sistema mette capsula, cartellino, e la sale nel titolo da sé (la barra unica oggi chiede all'app le misure della riga).
+
+### 4.5 Per le app isolate
+
+Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) con gli stessi `El`, anche le app fuori dal kernel avranno lo stesso strato senza disegnare pixel (oggi dichiarano solo ☰, verbi, riga e ricerca).
+
+## 5. Come si migra un'app
+
+1. Sostituisci il disegno della barra con `Lato::isola` + `righe` (§4.1); il clic con `hit`.
+2. Ricorda `togli()` se la barra può sparire (finestra stretta, F9), così non restano zone di clic.
+3. Confronta prima e dopo con `desk/examples/preview` (stessa scena, `HAIKU_HOUR=12`) e prova i test (`cargo test --release`).
+4. Se una regola dell'app contraddice quella del sistema, vince il sistema; se la regola nuova è meglio, si cambia `lato.rs` e si aggiorna il manuale (§7).
+
+## 6. Ordine delle app
+
+Banco di prova (Ivan): File, Anteprima, Carta, Testo, Terminale, Griglia. Poi le altre con le barre a mano. Prima i mattoni 4.1-4.2 su Impostazioni, Server, Dischi (fatto) e File, Caratteri, Anteprima; poi 4.3 su Server e Dischi; poi 4.4 su File e Browser.
+
+## 7. Coordinamento
+
+I thread «Ridisegnare barra del titolo e chiusura» e «Rivedere le app una per una» toccano `desk.rs` e le stesse app: il nuovo codice sta in un file a parte (`lato.rs`) e nelle app cambia solo la funzione che disegna la barra, per non litigare.

@@ -31,6 +31,7 @@ pub mod apps;
 pub mod desk;
 pub mod fs;
 pub mod importa;
+pub mod lato;
 pub mod ui;
 pub mod updates;
 pub mod verbs;
