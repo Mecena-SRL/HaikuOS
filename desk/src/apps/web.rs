@@ -868,7 +868,7 @@ impl Web {
         for (k, v) in self.nav().into_iter().take(2).enumerate() {
             let c = Rect::new(r.x + k as i32 * b, r.y + (r.h - b) / 2, b, b);
             self.bar.nav[k] = if v.enabled { c } else { Rect::default() };
-            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { fade(th.text3, 110) });
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { th.spento });
         }
     }
 
@@ -1620,7 +1620,7 @@ impl App for Web {
         }
         if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) {
             Cursor::Text
-        } else if self.hover.is_some() || self.bar.star.contains(x, y) || self.cells.iter().any(|c| c.0.contains(x, y)) {
+        } else if self.hover.is_some() {
             Cursor::Hand
         } else {
             Cursor::Arrow

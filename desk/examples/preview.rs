@@ -2474,9 +2474,9 @@ fn main() {
             snap(&mut d, &dir, &format!("isole_basso_velo_{k}"));
             d.tick(d.now + 60);
         }
-        d.cfg.contrasto = true;
+        d.menu_action(934);
         shot(&mut d, &dir, "isole_basso_contrasto");
-        d.cfg.contrasto = false;
+        d.menu_action(934);
         d.add_space();
         d.add_space();
         shot(&mut d, &dir, "isole_basso_tavoli");

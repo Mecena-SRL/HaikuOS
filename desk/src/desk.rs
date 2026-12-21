@@ -3325,6 +3325,9 @@ impl Desk {
     }
 
     fn cursor_at(&mut self, x: i32, y: i32) -> Cursor {
+        if self.overlay == Overlay::Capture && matches!(self.cap_mode, CapMode::Area | CapMode::RecArea) && !(self.cap_bar && self.capture_bar_rect().contains(x, y)) {
+            return Cursor::Cross;
+        }
         if self.overlay != Overlay::None {
             return Cursor::Arrow;
         }
@@ -3391,13 +3394,43 @@ impl Desk {
         true
     }
 
-    /// Copia, Taglia e Incolla nel campo che ha il cursore (casella del titolo o `App::campi`).
-    /// Incollare e tagliare sono tasti per l'app, che così si aggiorna come se si scrivesse.
-    fn campo_appunti(&mut self, i: usize, c: char) -> bool {
+    /// Il campo che ha il cursore nel foglio `i`: la casella del titolo o uno di `App::campi`.
+    fn campo_acceso(&mut self, i: usize) -> Option<&mut ui::TextField> {
+        let w = &mut self.wins[i];
+        if w.cerca { w.app.cerca_mut() } else { w.app.campi().into_iter().find(|c| c.vista.borrow().fuoco) }
+    }
+
+    /// Tasti al campo acceso passando dall'app, che così si aggiorna come se si scrivesse.
+    fn campo_tasti(&mut self, i: usize, tasti: impl IntoIterator<Item = (Key, Mods)>) {
         let titolo = self.wins[i].cerca;
-        let app = &mut self.wins[i].app;
-        let f = if titolo { app.cerca_mut() } else { app.campi().into_iter().find(|c| c.vista.borrow().fuoco) };
-        let Some((testo, segreto)) = f.map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
+        let mut cx = ctx!(self);
+        for (k, m) in tasti {
+            if titolo {
+                self.wins[i].app.cerca_key(&mut cx, k, m);
+            } else {
+                self.wins[i].app.key(&mut cx, k, m);
+            }
+        }
+        self.process_reqs();
+    }
+
+    /// Ctrl+Z e Ctrl+Maiusc+Z (o Ctrl+Y) nel campo acceso: il passo prima si riscrive. Se il campo non
+    /// ha passi il tasto va all'app, che annulla l'ultima cosa fatta.
+    fn campo_annulla(&mut self, i: usize, ripeti: bool) -> bool {
+        let Some(f) = self.campo_acceso(i) else { return false };
+        let Some((t, cur)) = f.passo(ripeti) else { return false };
+        f.ferma(true);
+        self.campo_tasti(i, [(Key::Backspace, ui::TUTTO)].into_iter().chain(t.chars().map(|c| (Key::Char(c), Mods::NONE))));
+        if let Some(f) = self.campo_acceso(i) {
+            f.ferma(false);
+            f.cur = cur.min(f.text.chars().count());
+        }
+        true
+    }
+
+    /// Copia, Taglia e Incolla nel campo che ha il cursore.
+    fn campo_appunti(&mut self, i: usize, c: char) -> bool {
+        let Some((testo, segreto)) = self.campo_acceso(i).map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
         let tasti: Vec<Key> = match c {
             'v' => self.clip.lines().next().unwrap_or("").trim().chars().take(500).map(Key::Char).collect(),
             _ => {
@@ -3406,15 +3439,7 @@ impl Desk {
                 if c == 'x' { vec![Key::Backspace] } else { Vec::new() }
             }
         };
-        let mut cx = ctx!(self);
-        for k in tasti {
-            if titolo {
-                self.wins[i].app.cerca_key(&mut cx, k, Mods::NONE);
-            } else {
-                self.wins[i].app.key(&mut cx, k, Mods::NONE);
-            }
-        }
-        self.process_reqs();
+        self.campo_tasti(i, tasti.into_iter().map(|k| (k, Mods::NONE)));
         true
     }
 
@@ -4604,7 +4629,12 @@ impl Desk {
         }
         if let (Some(i), Key::Char(c), Overlay::None) = (self.top_index(), k, self.overlay) {
             let c = c.to_ascii_lowercase();
-            if m.cmd() && !m.shift && !m.alt && matches!(c, 'c' | 'x' | 'v') && self.campo_appunti(i, c) {
+            let nel_campo = match c {
+                'c' | 'x' | 'v' if m.cmd() && !m.shift && !m.alt => self.campo_appunti(i, c),
+                'z' | 'y' if m.ctrl && !m.sup && !m.alt => self.campo_annulla(i, m.shift || c == 'y'),
+                _ => false,
+            };
+            if nel_campo {
                 return self.touched(self.wins[i].id);
             }
         }
@@ -4913,6 +4943,10 @@ impl Desk {
             if let Some(f) = self.desk_sel.take() {
                 self.butta(f);
             }
+        } else if matches!(k, Key::Char(c) if c > ' ') && !m.cmd() && !m.alt && self.overlay == Overlay::None && self.forma != Forma::Tastierino {
+            // Senza finestre davanti le lettere cercano, come in Attività (bibbia §7).
+            self.show_overlay(Overlay::Launcher);
+            self.query.key(k, m);
         }
         if k == Key::Esc {
             self.overlay = Overlay::None;
@@ -6793,7 +6827,7 @@ impl Desk {
         }
         angoli(p, f, rad, &sotto);
         if !full {
-            p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
+            p.stroke(f, rad, 1, th.sep);
         }
         // Pulsanti della finestra (q005-q007, q019, q020); sul telefono tutto nella riga del titolo.
         if seal {
@@ -7625,7 +7659,7 @@ impl Desk {
             // tenue (piena solo col puntatore sopra).
             let (aperta, qui) = (self.accanto.is_some() && self.overlay == Overlay::Context, rr.contains(self.mx, self.my));
             let hot = it.enabled && qui && (!aperta || it.id == APRI_CON);
-            let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
+            let fg = if !it.enabled { th.spento } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
                 p.rrect(rr, rr.h / 2, th.accent);
@@ -8022,8 +8056,16 @@ impl Desk {
                 let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
-            Cursor::Hand => {
-                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca.
+            Cursor::Cross => {
+                // Quattro bracci e il centro vuoto: si vede il punto che si prende.
+                for (c, s2) in [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                    let pts: Vec<(f32, f32)> = [(3.0f32, -1.0f32), (10.0, -1.0), (10.0, 1.0), (3.0, 1.0)].iter().map(|&(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
+                    draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                }
+            }
+            Cursor::Hand | Cursor::Copy => {
+                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca; per la
+                // copia, nello stesso tondo, il più.
                 let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
                 draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
@@ -8031,8 +8073,14 @@ impl Desk {
                 let (cx, cy) = pt(15.0, 19.0);
                 p.circle(cx as i32, cy as i32, (7.2 * k) as i32, rgb(0xFFFFFF));
                 p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
-                // La catena: due maglie inclinate, bianche.
                 let m = |a: f32, b: f32| (15.0 + a, 19.0 + b);
+                if self.cursor == Cursor::Copy {
+                    for (w, h) in [(3.2f32, 0.7f32), (0.7, 3.2)] {
+                        draw(&mut p, &[m(-w, -h), m(w, -h), m(w, h), m(-w, h)], rgb(0xFFFFFF), rgba(0, 0));
+                    }
+                    return self.ptr_zona(x, y, k);
+                }
+                // La catena: due maglie inclinate, bianche.
                 for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
                     let pts: Vec<(f32, f32)> = [(-1.5f32, -0.9f32), (1.5, -0.9), (1.5, 0.9), (-1.5, 0.9)].iter().map(|&(a, b)| m(c + (a - b) * 0.707, d - (a + b) * 0.707)).collect();
                     draw(&mut p, &pts, rgb(0xFFFFFF), rgb(0xFFFFFF));
@@ -8045,7 +8093,12 @@ impl Desk {
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
-        let r = (24.0 * k) as i32 + 4;
+        self.ptr_zona(x, y, k)
+    }
+
+    /// La zona che il puntatore può aver toccato, attorno a (x, y) in pixel del dispositivo.
+    fn ptr_zona(&self, x: i32, y: i32, k: f32) -> Rect {
+        let r = (28.0 * k) as i32 + 4;
         Rect::new(x - r, y - r, 2 * r + 4, 2 * r + 4).intersect(&Rect::new(0, 0, self.dw, self.dh))
     }
 
@@ -8092,6 +8145,7 @@ impl Desk {
         }
         let dw = self.dw as usize;
         let damage;
+        let ridisegnata = !self.scene_ok || !self.dirty.is_empty();
         if self.scene_ok && !self.dirty.is_empty() {
             let d = core::mem::replace(&mut self.dirty, Rect::new(0, 0, 0, 0));
             let mut scene = core::mem::take(&mut self.scene);
@@ -8131,6 +8185,10 @@ impl Desk {
         }
         self.capture_from_scene();
         let damage = if self.lente > 4 { self.magnify(out, stride) } else { damage };
+        // La scena può essere cambiata sotto il puntatore fermo (pagina arrivata, rotella).
+        if ridisegnata && !self.left && self.ingressi.puntatore {
+            self.cursor = self.cursor_at(self.mx, self.my);
+        }
         let pr = self.draw_pointer(out, stride);
         self.cursor_drawn = pr;
         damage.union(&pr)
@@ -8952,11 +9010,9 @@ impl Desk {
                     None => p.fill(full, rgba(0, 30)),
                 }
                 if !self.cap_bar {
-                    // Mirino con le coordinate (Mac).
-                    p.fill(Rect::new(self.mx - 10, self.my, 21, 1), rgb(0xFFFFFF));
-                    p.fill(Rect::new(self.mx, self.my - 10, 1, 21), rgb(0xFFFFFF));
+                    // Le coordinate accanto al mirino (Mac).
                     let s = format!("{}  {}", self.mx * self.scale / 256, self.my * self.scale / 256);
-                    p.text(self.mx + 8, self.my + 8, th.fs_small, &s, rgb(0xFFFFFF));
+                    p.text(self.mx + 14, self.my + 10, th.fs_small, &s, rgb(0xFFFFFF));
                 }
             }
             _ => p.fill(full, rgba(0, 30)),

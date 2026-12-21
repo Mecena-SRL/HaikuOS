@@ -4727,6 +4727,15 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!(testo(&mut d, id).scelto().as_deref(), Some("cane gattocane"));
     d.type_text("x");
     assert_eq!(testo(&mut d, id).text, "x");
+    // Ctrl+Z annulla nel campo, a passi, e l'app cerca di nuovo; Ctrl+Maiusc+Z ripete.
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d, id).text, "cane gattocane");
+    for _ in 0..3 {
+        d.key(Key::Char('z'), ctrl);
+    }
+    assert_eq!((testo(&mut d, id).text.as_str(), testo(&mut d, id).cur), ("cane", 4));
+    d.key(Key::Char('z'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(testo(&mut d, id).text, "cane ");
     // L'Indice: Esc toglie le lettere, a casella vuota chiude.
     d.show(Overlay::Launcher);
     d.type_text("cal");
@@ -4864,4 +4873,31 @@ fn lo_schermo_bloccato_ha_la_musica_e_si_entra_col_dito() {
     render(&mut d);
     d.click(r.cx(), r.cy());
     assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn scrivere_sulla_scrivania_cerca() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!((d.overlay, d.query.text.as_str()), (Overlay::Launcher, "f"));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    // Con un foglio davanti le lettere sono sue.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn mirino_solo_dove_si_prende_una_zona() {
+    use haiku_desk::app::Cursor;
+    let mut d = desk(1280, 800);
+    d.event(Event::Key(Key::Print, Mods::NONE));
+    d.pointer(300, 300);
+    assert_eq!(d.cursor, Cursor::Cross);
+    // La forma si rivede anche col puntatore fermo, quando cambia quello che c'è sotto.
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.cursor, Cursor::Arrow);
 }
