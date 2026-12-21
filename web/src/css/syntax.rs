@@ -426,195 +426,151 @@ pub struct Declaration {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rule {
-    /// Regola qualificata: preludio (selettori) e dichiarazioni.
-    Style { prelude: Vec<Cv>, decls: Vec<Declaration> },
+    /// Regola qualificata: preludio (selettori), dichiarazioni e regole annidate (CSS Nesting).
+    Style { prelude: Vec<Cv>, decls: Vec<Declaration>, rules: Vec<Rule> },
     /// At-rule: nome in minuscolo, preludio e blocco grezzo opzionale.
     At { name: String, prelude: Vec<Cv>, block: Option<Vec<Cv>> },
 }
 
-struct Parser {
-    t: Vec<Tok>,
-    p: usize,
+/// Annidamento massimo di blocchi e funzioni: oltre, il contenuto si scarta.
+const MAX_DEPTH: u32 = 64;
+
+/// Token → valori componenti (blocchi e funzioni raggruppati).
+fn components(t: &mut impl Iterator<Item = Tok>, end: Option<Tok>, depth: u32) -> Vec<Cv> {
+    let mut v = Vec::new();
+    while let Some(tok) = t.next() {
+        if Some(&tok) == end.as_ref() {
+            break;
+        }
+        let (open, name) = match tok {
+            Tok::LBrace => ('{', None),
+            Tok::LBracket => ('[', None),
+            Tok::LParen => ('(', None),
+            Tok::Function(n) => ('(', Some(n.to_ascii_lowercase())),
+            other => {
+                v.push(Cv::Tok(other));
+                continue;
+            }
+        };
+        let close = match open { '{' => Tok::RBrace, '[' => Tok::RBracket, _ => Tok::RParen };
+        let inner = if depth < MAX_DEPTH { components(t, Some(close), depth + 1) } else { Vec::new() };
+        v.push(match name {
+            Some(n) => Cv::Func(n, inner),
+            None => Cv::Block(open, inner),
+        });
+    }
+    v
 }
 
-impl Parser {
-    fn peek(&self) -> Option<&Tok> {
-        self.t.get(self.p)
-    }
-
-    fn next(&mut self) -> Option<Tok> {
-        let t = self.t.get(self.p).cloned();
-        if t.is_some() {
-            self.p += 1;
-        }
-        t
-    }
-
-    fn component(&mut self) -> Option<Cv> {
-        let t = self.next()?;
-        Some(match t {
-            Tok::LBrace => Cv::Block('{', self.block_contents(Tok::RBrace)),
-            Tok::LBracket => Cv::Block('[', self.block_contents(Tok::RBracket)),
-            Tok::LParen => Cv::Block('(', self.block_contents(Tok::RParen)),
-            Tok::Function(name) => Cv::Func(name.to_ascii_lowercase(), self.block_contents(Tok::RParen)),
-            other => Cv::Tok(other),
-        })
-    }
-
-    fn block_contents(&mut self, end: Tok) -> Vec<Cv> {
-        let mut v = Vec::new();
-        loop {
-            match self.peek() {
-                None => return v,
-                Some(t) if *t == end => {
-                    self.p += 1;
-                    return v;
-                }
-                _ => v.push(self.component().unwrap()),
-            }
-        }
-    }
-
-    fn rules(&mut self, top: bool) -> Vec<Rule> {
-        let mut out = Vec::new();
-        loop {
-            match self.peek() {
-                None => return out,
-                Some(Tok::Ws) => self.p += 1,
-                Some(Tok::Cdo | Tok::Cdc) if top => self.p += 1,
-                Some(Tok::AtKeyword(_)) => {
-                    let Some(Tok::AtKeyword(name)) = self.next() else { unreachable!() };
-                    let mut prelude = Vec::new();
-                    let block = loop {
-                        match self.peek() {
-                            None => break None,
-                            Some(Tok::Semicolon) => {
-                                self.p += 1;
-                                break None;
-                            }
-                            Some(Tok::LBrace) => {
-                                self.p += 1;
-                                break Some(self.block_contents(Tok::RBrace));
-                            }
-                            _ => prelude.push(self.component().unwrap()),
-                        }
-                    };
-                    out.push(Rule::At { name: name.to_ascii_lowercase(), prelude, block });
-                }
-                _ => {
-                    let mut prelude = Vec::new();
-                    loop {
-                        match self.peek() {
-                            None => return out, // regola senza blocco: scartata
-                            Some(Tok::LBrace) => {
-                                self.p += 1;
-                                let body = self.block_contents(Tok::RBrace);
-                                out.push(Rule::Style { prelude, decls: parse_declarations_cv(&body) });
-                                break;
-                            }
-                            _ => prelude.push(self.component().unwrap()),
-                        }
-                    }
-                }
-            }
-        }
-    }
+/// Testo CSS → valori componenti.
+pub fn parse_values(input: &str) -> Vec<Cv> {
+    components(&mut tokenize(input).into_iter(), None, 0)
 }
 
 /// Foglio di stile completo.
 pub fn parse_stylesheet(input: &str) -> Vec<Rule> {
-    Parser { t: tokenize(input), p: 0 }.rules(true)
+    parse_rule_list(parse_values(input))
 }
 
-/// Regole contenute nel blocco di una at-rule (es. `@media`).
-pub fn parse_rule_list(block: &[Cv]) -> Vec<Rule> {
-    // Si ritokenizza il blocco già analizzato: più semplice che un secondo parser sui Cv.
-    let mut toks = Vec::new();
-    flatten(block, &mut toks);
-    Parser { t: toks, p: 0 }.rules(false)
+/// Preludio fino al blocco (o al `;`) di una at-rule.
+fn at_rule(name: String, it: &mut impl Iterator<Item = Cv>) -> Rule {
+    let mut prelude = Vec::new();
+    let mut block = None;
+    for c in it.by_ref() {
+        match c {
+            Cv::Tok(Tok::Semicolon) => break,
+            Cv::Block('{', b) => {
+                block = Some(b);
+                break;
+            }
+            c => prelude.push(c),
+        }
+    }
+    Rule::At { name: name.to_ascii_lowercase(), prelude, block }
 }
 
-fn flatten(cvs: &[Cv], out: &mut Vec<Tok>) {
-    for cv in cvs {
-        match cv {
-            Cv::Tok(t) => out.push(t.clone()),
-            Cv::Func(n, inner) => {
-                out.push(Tok::Function(n.clone()));
-                flatten(inner, out);
-                out.push(Tok::RParen);
+/// Regole contenute in un foglio o nel blocco di una at-rule (es. `@media`).
+pub fn parse_rule_list(cvs: Vec<Cv>) -> Vec<Rule> {
+    let mut out = Vec::new();
+    let mut it = cvs.into_iter();
+    let mut prelude = Vec::new();
+    while let Some(c) = it.next() {
+        match c {
+            Cv::Tok(Tok::Ws | Tok::Cdo | Tok::Cdc) if prelude.is_empty() => {}
+            Cv::Tok(Tok::AtKeyword(name)) if prelude.is_empty() => out.push(at_rule(name, &mut it)),
+            Cv::Block('{', body) => {
+                let (decls, rules) = parse_block(body);
+                out.push(Rule::Style { prelude: core::mem::take(&mut prelude), decls, rules });
             }
-            Cv::Block(c, inner) => {
-                let (o, e) = match c {
-                    '{' => (Tok::LBrace, Tok::RBrace),
-                    '[' => (Tok::LBracket, Tok::RBracket),
-                    _ => (Tok::LParen, Tok::RParen),
-                };
-                out.push(o);
-                flatten(inner, out);
-                out.push(e);
+            c => prelude.push(c),
+        }
+    }
+    out
+}
+
+/// Contenuto di un blocco di stile: dichiarazioni e regole annidate.
+pub fn parse_block(cvs: Vec<Cv>) -> (Vec<Declaration>, Vec<Rule>) {
+    let (mut decls, mut rules) = (Vec::new(), Vec::new());
+    let mut it = cvs.into_iter();
+    let mut part: Vec<Cv> = Vec::new();
+    loop {
+        match it.next() {
+            None => {
+                decls.extend(declaration(part));
+                return (decls, rules);
             }
+            Some(Cv::Tok(Tok::Semicolon)) => decls.extend(declaration(core::mem::take(&mut part))),
+            Some(Cv::Tok(Tok::Ws)) if part.is_empty() => {}
+            Some(Cv::Tok(Tok::AtKeyword(name))) if part.is_empty() => rules.push(at_rule(name, &mut it)),
+            // Un blocco fuori da una proprietà personalizzata apre una regola annidata.
+            Some(Cv::Block('{', body)) if !matches!(part.first(), Some(Cv::Tok(Tok::Ident(n))) if n.starts_with("--")) => {
+                let (d, r) = parse_block(body);
+                rules.push(Rule::Style { prelude: core::mem::take(&mut part), decls: d, rules: r });
+            }
+            Some(c) => part.push(c),
         }
     }
 }
 
 /// Dichiarazioni di un attributo `style="..."`.
 pub fn parse_declarations(input: &str) -> Vec<Declaration> {
-    let mut p = Parser { t: tokenize(input), p: 0 };
-    let mut cvs = Vec::new();
-    while let Some(c) = p.component() {
-        cvs.push(c);
-    }
-    parse_declarations_cv(&cvs)
+    parse_values(input).split(|c| *c == Cv::Tok(Tok::Semicolon)).filter_map(|p| declaration(p.to_vec())).collect()
 }
 
-fn parse_declarations_cv(body: &[Cv]) -> Vec<Declaration> {
-    let mut out = Vec::new();
-    for part in body.split(|c| *c == Cv::Tok(Tok::Semicolon)) {
-        let mut it = part.iter().skip_while(|c| **c == Cv::Tok(Tok::Ws));
-        let Some(Cv::Tok(Tok::Ident(name))) = it.next() else { continue };
-        let rest: Vec<&Cv> = it.skip_while(|c| **c == Cv::Tok(Tok::Ws)).collect();
-        if rest.first() != Some(&&Cv::Tok(Tok::Colon)) {
-            continue;
-        }
-        let mut value: Vec<Cv> = rest[1..].iter().map(|c| (*c).clone()).collect();
-        trim_ws(&mut value);
-        let mut important = false;
-        // `! important` alla fine.
-        let n = value.len();
-        if n >= 2 {
-            if let (Cv::Tok(Tok::Delim('!')), Cv::Tok(Tok::Ident(i))) = (&value[n - 2], &value[n - 1]) {
-                if i.eq_ignore_ascii_case("important") {
-                    important = true;
-                    value.truncate(n - 2);
-                }
-            } else if n >= 3 {
-                if let (Cv::Tok(Tok::Delim('!')), Cv::Tok(Tok::Ws), Cv::Tok(Tok::Ident(i))) =
-                    (&value[n - 3], &value[n - 2], &value[n - 1])
-                {
-                    if i.eq_ignore_ascii_case("important") {
-                        important = true;
-                        value.truncate(n - 3);
-                    }
-                }
-            }
+fn declaration(mut part: Vec<Cv>) -> Option<Declaration> {
+    trim_ws(&mut part);
+    let mut it = part.into_iter();
+    let Some(Cv::Tok(Tok::Ident(name))) = it.next() else { return None };
+    let mut it = it.skip_while(|c| *c == Cv::Tok(Tok::Ws));
+    if it.next() != Some(Cv::Tok(Tok::Colon)) {
+        return None;
+    }
+    let mut value: Vec<Cv> = it.collect();
+    trim_ws(&mut value);
+    // `! important` alla fine.
+    let mut important = false;
+    if matches!(value.last(), Some(Cv::Tok(Tok::Ident(i))) if i.eq_ignore_ascii_case("important")) {
+        let bang = value.iter().rposition(|c| *c == Cv::Tok(Tok::Delim('!')));
+        if let Some(b) = bang.filter(|&b| value[b + 1..value.len() - 1].iter().all(|c| *c == Cv::Tok(Tok::Ws))) {
+            important = true;
+            value.truncate(b);
             trim_ws(&mut value);
         }
-        if value.is_empty() {
-            continue;
-        }
-        let name = if name.starts_with("--") { name.clone() } else { name.to_ascii_lowercase() };
-        out.push(Declaration { name, value, important });
     }
-    out
+    let custom = name.starts_with("--");
+    if value.is_empty() && !custom {
+        return None;
+    }
+    let name = if custom { name } else { name.to_ascii_lowercase() };
+    Some(Declaration { name, value, important })
 }
 
 fn trim_ws(v: &mut Vec<Cv>) {
     while v.last() == Some(&Cv::Tok(Tok::Ws)) {
         v.pop();
     }
-    while v.first() == Some(&Cv::Tok(Tok::Ws)) {
-        v.remove(0);
-    }
+    let n = v.iter().take_while(|c| **c == Cv::Tok(Tok::Ws)).count();
+    v.drain(..n);
 }
 
 #[cfg(test)]
@@ -674,11 +630,23 @@ mod tests {
         match &r[2] {
             Rule::At { name, block: Some(b), .. } => {
                 assert_eq!(name, "media");
-                let inner = parse_rule_list(b);
+                let inner = parse_rule_list(b.clone());
                 assert_eq!(inner.len(), 1);
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn nested_rules() {
+        let r = parse_stylesheet(".a { color: red; &:hover { color: blue } a:hover, b { x: y; } @media print { color: green } --v: { a: b }; top: 0 }");
+        let Rule::Style { decls, rules, .. } = &r[0] else { panic!() };
+        assert_eq!(decls.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), vec!["color", "--v", "top"]);
+        assert_eq!(rules.len(), 3);
+        assert!(matches!(&rules[1], Rule::Style { decls, .. } if decls.len() == 1 && decls[0].name == "x"));
+        assert!(matches!(&rules[2], Rule::At { name, .. } if name == "media"));
+        // Annidamento smisurato: niente crollo della pila.
+        parse_stylesheet(&alloc::format!("a {{ b: {} }}", "(".repeat(100_000)));
     }
 
     #[test]

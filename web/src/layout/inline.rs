@@ -1,0 +1,934 @@
+//! Contesto in linea: il testo diventa pezzi misurati una volta sola (`Run`), le righe si riempiono
+//! dai pezzi, ogni riga allinea i suoi contenuti sulla linea di base (CSS 2.1 §10.8, CSS Text 3).
+
+use super::flow::{bullet, collapses, inline_level, is_abs, mar, Cx, Deco, Frag, Kind, Layout, Out, Oof, Space, TextFrag};
+use super::{Face, Rect};
+use crate::css::cascade::{ComputedStyle, Display, LineHeight, ListStyle, Position, TextAlign, TextTransform, VAlign, WhiteSpace};
+use crate::dom::{NodeData, NodeId, QuirksMode};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Carattere già usato: metriche e avanzamenti (in em), chiesti una volta per lettera.
+pub(super) struct FaceInfo {
+    face: Face,
+    asc: f32,
+    desc: f32,
+    gap: f32,
+    ascii: [f32; 128],
+    other: BTreeMap<char, f32>,
+}
+
+/// Stile di un pezzo di testo, con le misure in px.
+#[derive(Clone, Copy)]
+pub(super) struct Ink<'a> {
+    node: NodeId,
+    s: &'a ComputedStyle,
+    face: usize,
+    asc: f32,
+    desc: f32,
+    /// Sopra e sotto la linea di base, interlinea compresa.
+    above: f32,
+    below: f32,
+    deco: Deco,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tk {
+    /// Pezzo indivisibile di `buf`.
+    Word(u32, u32),
+    /// Spazio; `true` se collassa a inizio e fine riga.
+    Space(u32, u32, bool),
+    Open(NodeId),
+    Close,
+    Atom(NodeId),
+    /// A capo: `clear` di `<br>`.
+    Br((bool, bool)),
+    Float(NodeId),
+    Abs(NodeId),
+    /// Blocco dentro un elemento in linea.
+    Block(NodeId),
+    /// Segno dell'elenco (`list-style-position: inside`).
+    Mark,
+}
+
+#[derive(Clone, Copy)]
+struct Tok {
+    k: Tk,
+    w: f32,
+    ink: u32,
+    /// Dopo questo pezzo si può andare a capo.
+    brk: bool,
+}
+
+/// Sequenza in linea pronta da spezzare in righe. `buf` comincia con i puntini di sospensione.
+pub(super) struct Run<'a> {
+    buf: String,
+    toks: Vec<Tok>,
+    inks: Vec<Ink<'a>>,
+    /// L'ultimo pezzo è uno spazio che collassa (o l'inizio).
+    space: bool,
+}
+
+const DOTS: u32 = 3;
+
+/// Pezzo messo su una riga.
+struct Piece {
+    t: usize,
+    a: u32,
+    b: u32,
+    w: f32,
+    f: Option<Rc<Frag>>,
+    /// Puntini di sospensione, al posto di ciò che non entra.
+    dots: bool,
+}
+
+/// Riga da emettere.
+struct Line {
+    x: f32,
+    y: f32,
+    w: f32,
+    indent: f32,
+    /// Finisce con un a capo o con il testo: non si giustifica.
+    last: bool,
+    content: bool,
+    /// Tagliare con i puntini se non entra; o comunque (`line-clamp`).
+    dots: bool,
+    clamp: bool,
+}
+
+/// Elemento in linea aperto mentre si emette una riga.
+struct Level {
+    ink: u32,
+    x: f32,
+    y: f32,
+    first: bool,
+    out: Out,
+}
+
+/// Intero più vicino, per misure non negative.
+fn round(v: f32) -> f32 {
+    (v + 0.5) as i32 as f32
+}
+
+fn cjk(c: char) -> bool {
+    matches!(c as u32, 0x2e80..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff00..=0xff60 | 0x20000..=0x3ffff)
+}
+
+/// Si può andare a capo fra `p` e `c`? `inner`: prima di `p` c'è altro testo nella parola.
+fn breaks(p: char, c: char, inner: bool) -> bool {
+    match p {
+        '-' | '\u{2010}' => inner && c.is_alphanumeric(),
+        '\u{2013}' | '\u{2014}' => inner && c.is_alphanumeric(),
+        _ if cjk(p) || cjk(c) => !"、。，．：；？！）」』】〕〉》’”ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ%:;,.!?)]}".contains(c) && !"（「『【〔〈《‘“([{".contains(p),
+        _ => false,
+    }
+}
+
+/// Caratteri che non occupano spazio e non si disegnano.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200c}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}') || (c < ' ' && c != '\t')
+}
+
+impl<'a> Layout<'a> {
+    // --- Misura del testo --------------------------------------------------------------------------
+
+    fn face(&mut self, s: &ComputedStyle) -> usize {
+        let fonts = self.i.images.map_or(&[][..], |c| &c.fonts);
+        let web = if fonts.is_empty() { 0 } else { crate::font::choose(fonts, &s.font_family, s.font_weight as u16, s.italic) };
+        let face = Face { web, kind: if s.monospace { 2 } else { s.serif as u8 }, weight: (s.font_weight / 100).clamp(1, 9) as u8, italic: s.italic };
+        if let Some(i) = self.faces.iter().position(|f| f.face == face) {
+            return i;
+        }
+        let (asc, desc, gap) = self.i.measure.metrics(face, self.web_font(face));
+        self.faces.push(FaceInfo { face, asc, desc, gap, ascii: [f32::NAN; 128], other: BTreeMap::new() });
+        self.faces.len() - 1
+    }
+
+    fn web_font(&self, f: Face) -> Option<&'a [u8]> {
+        self.i.images?.fonts.get((f.web as usize).wrapping_sub(1)).map(|f| f.data.as_slice())
+    }
+
+    fn advance(&mut self, face: usize, c: char) -> f32 {
+        let i = c as usize;
+        let known = if i < 128 { Some(self.faces[face].ascii[i]).filter(|v| !v.is_nan()) } else { self.faces[face].other.get(&c).copied() };
+        if let Some(v) = known {
+            return v;
+        }
+        let f = self.faces[face].face;
+        // I segni che si combinano stanno sopra la lettera precedente.
+        let v = if matches!(c as u32, 0x300..=0x36f | 0x20d0..=0x20ff) { 0.0 } else { self.i.measure.advance(c, f, self.web_font(f)) };
+        if i < 128 {
+            self.faces[face].ascii[i] = v;
+        } else {
+            self.faces[face].other.insert(c, v);
+        }
+        v
+    }
+
+    fn text_w(&mut self, face: usize, s: &ComputedStyle, text: &str) -> f32 {
+        let (mut em, mut n, mut sp) = (0.0, 0, 0);
+        for c in text.chars() {
+            em += self.advance(face, c);
+            n += 1;
+            sp += (c == ' ' || c == '\u{a0}') as i32;
+        }
+        em * s.font_size + s.letter_spacing * n as f32 + s.word_spacing * sp as f32
+    }
+
+    /// Larghezza di un testo su una riga con lo stile `s`.
+    pub fn measure_in(&mut self, text: &str, s: &ComputedStyle) -> f32 {
+        let f = self.face(s);
+        self.text_w(f, s, text)
+    }
+
+    /// Ascendente e discendente in px, interi: così le righe cadono sui pixel, come negli altri
+    /// browser.
+    pub fn metrics(&mut self, s: &ComputedStyle) -> (f32, f32) {
+        let f = self.face(s);
+        (round(self.faces[f].asc * s.font_size), round(self.faces[f].desc * s.font_size))
+    }
+
+    /// Altezza di una riga: quella chiesta o, con `normal`, quella del carattere.
+    pub fn line_h(&mut self, s: &ComputedStyle) -> f32 {
+        if s.line_height != LineHeight::Normal {
+            return s.line_height_px();
+        }
+        let (a, d) = self.metrics(s);
+        let f = self.face(s);
+        a + d + round(self.faces[f].gap * s.font_size)
+    }
+
+    /// Testo su una riga come frammento a sé (segni degli elenchi, controlli).
+    pub fn text_frag(&mut self, n: NodeId, s: &'a ComputedStyle, text: String) -> Frag {
+        let ink = self.ink(n, s, Deco::default());
+        let w = self.text_w(ink.face, s, &text);
+        let mut f = self.word_frag(&ink, text, w, 0.0);
+        if let Kind::Text(t) = &mut f.kind {
+            t.mark = true;
+        }
+        f
+    }
+
+    fn word_frag(&self, ink: &Ink<'a>, text: String, w: f32, space: f32) -> Frag {
+        let h = ink.asc + ink.desc;
+        let t = TextFrag { text, face: self.faces[ink.face].face, base: ink.asc, deco: ink.deco, space, mark: false };
+        Frag { node: ink.node, kind: Kind::Text(Box::new(t)), w, h, pad: [0.0; 4], kids: Vec::new(), base: Some((ink.asc, ink.asc)), over: (w, h), clip: false, oof: Vec::new(), hdep: false }
+    }
+
+    fn ink(&mut self, node: NodeId, s: &'a ComputedStyle, up: Deco) -> Ink<'a> {
+        let face = self.face(s);
+        let (asc, desc) = self.metrics(s);
+        // Lo spazio sopra è intero: la linea di base non cade a metà di un pixel.
+        let lh = self.line_h(s);
+        let above = asc + super::floor((lh - asc - desc) / 2.0);
+        let own = s.underline || s.line_through;
+        let deco = Deco { under: up.under || s.underline, strike: up.strike || s.line_through, color: if own { Some(s.deco_color.unwrap_or(s.color)) } else { up.color } };
+        Ink { node, s, face, asc, desc, above, below: lh - above, deco }
+    }
+
+    /// Decorazioni che arrivano a `n` dagli antenati nello stesso flusso.
+    fn deco(&self, mut n: NodeId) -> Deco {
+        let mut d = Deco::default();
+        while let Some(s) = self.i.styles.get(n) {
+            if s.underline || s.line_through {
+                d.under |= s.underline;
+                d.strike |= s.line_through;
+                d.color.get_or_insert(s.deco_color.unwrap_or(s.color));
+            }
+            if s.float || is_abs(s) || matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineTable) {
+                break;
+            }
+            let Some(p) = self.i.doc.parent(n) else { break };
+            n = p;
+        }
+        d
+    }
+
+    // --- Pezzi -------------------------------------------------------------------------------------
+
+    fn run(&mut self, n: NodeId, s: &'a ComputedStyle, nodes: &[NodeId]) -> Rc<Run<'a>> {
+        if let Some(r) = self.runs.get(&nodes[0]) {
+            return r.clone();
+        }
+        let up = self.deco(n);
+        let ink = self.ink(n, s, up);
+        let mut r = Run { buf: String::from("…"), toks: Vec::new(), inks: alloc::vec![ink], space: true };
+        if s.display == Display::ListItem && s.list_inside && s.list_style != ListStyle::None && self.kids(n).iter().find(|&&k| !self.is_text(k) || !self.i.doc.text_content(k).trim().is_empty()).map_or(false, |k| nodes.contains(k)) {
+            match self.mark(n, s) {
+                Ok(_) => r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.85, ink: 0, brk: false }),
+                Err(t) => {
+                    self.words(&mut r, &t, 0);
+                    r.toks.push(Tok { k: Tk::Mark, w: s.font_size * 0.3, ink: 0, brk: false });
+                }
+            }
+        }
+        for &k in nodes {
+            self.collect(&mut r, k, 0);
+        }
+        let r = Rc::new(r);
+        self.runs.insert(nodes[0], r.clone());
+        r
+    }
+
+    fn collect(&mut self, r: &mut Run<'a>, n: NodeId, up: u32) {
+        let doc = self.i.doc;
+        let e = match &doc.node(n).data {
+            NodeData::Text(t) => return self.words(r, t, up),
+            NodeData::Element(e) => e,
+            _ => return,
+        };
+        let s = self.style(n);
+        let wrap = !matches!(r.inks[up as usize].s.white_space, WhiteSpace::Pre | WhiteSpace::Nowrap);
+        let mut push = |k: Tk, w: f32, ink: u32, brk: bool| r.toks.push(Tok { k, w, ink, brk });
+        if is_abs(s) {
+            push(Tk::Abs(n), 0.0, up, false);
+        } else if s.float {
+            push(Tk::Float(n), 0.0, up, false);
+        } else if e.name == "br" {
+            push(Tk::Br(s.clear), 0.0, up, false);
+            r.space = true;
+        } else if e.name == "wbr" {
+            let at = r.buf.len() as u32;
+            push(Tk::Word(at, at), 0.0, up, true);
+        } else if !inline_level(s) {
+            push(Tk::Block(n), 0.0, up, false);
+            r.space = true;
+        } else if s.display != Display::Inline || self.natural(n, s).is_some() {
+            // Si può andare a capo prima e dopo un box atomico.
+            if wrap {
+                if let Some(t) = r.toks.iter_mut().rev().find(|t| !matches!(t.k, Tk::Open(_))) {
+                    t.brk = true;
+                }
+            }
+            r.toks.push(Tok { k: Tk::Atom(n), w: 0.0, ink: up, brk: wrap });
+            r.space = false;
+        } else {
+            let edge = |i: usize| mar(s.margin[i], 0.0) + s.padding[i].resolve(0.0) + s.border(i);
+            let ink = self.ink(n, s, r.inks[up as usize].deco);
+            r.inks.push(ink);
+            let i = r.inks.len() as u32 - 1;
+            r.toks.push(Tok { k: Tk::Open(n), w: edge(3), ink: i, brk: false });
+            for &k in self.kids(n).iter() {
+                self.collect(r, k, i);
+            }
+            r.toks.push(Tok { k: Tk::Close, w: edge(1), ink: i, brk: false });
+        }
+    }
+
+    /// Spezza un testo in parole e spazi, con maiuscole, tabulazioni e punti di a capo.
+    fn words(&mut self, r: &mut Run<'a>, text: &str, ink: u32) {
+        let Ink { s, face, .. } = r.inks[ink as usize];
+        let ws = s.white_space;
+        let (coll, wrap) = (collapses(ws), !matches!(ws, WhiteSpace::Pre | WhiteSpace::Nowrap));
+        let lines = matches!(ws, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine);
+        let space_w = self.advance(face, ' ') * s.font_size + s.letter_spacing + s.word_spacing;
+        let (mut a, mut col, mut cap, mut prev) = (r.buf.len(), 0usize, true, ' ');
+        for c in text.chars() {
+            if c == '\n' && lines {
+                self.word(r, &mut a, ink, false);
+                r.toks.push(Tok { k: Tk::Br((false, false)), w: 0.0, ink, brk: false });
+                (r.space, col, cap, prev) = (coll, 0, true, ' ');
+                continue;
+            }
+            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
+                (cap, prev) = (true, ' ');
+                if !coll && c == '\r' {
+                    continue;
+                }
+                let n = if c == '\t' && !coll { 8 - col % 8 } else { 1 };
+                col += n;
+                if ws == WhiteSpace::Pre {
+                    (0..n).for_each(|_| r.buf.push(' '));
+                    continue;
+                }
+                self.word(r, &mut a, ink, false);
+                if !coll || !r.space {
+                    (0..n).for_each(|_| r.buf.push(' '));
+                    r.toks.push(Tok { k: Tk::Space(a as u32, r.buf.len() as u32, coll), w: space_w * n as f32, ink, brk: wrap });
+                    a = r.buf.len();
+                }
+                r.space = coll;
+                continue;
+            }
+            if c == '\u{200b}' {
+                self.word(r, &mut a, ink, wrap);
+                continue;
+            }
+            if invisible(c) {
+                continue;
+            }
+            if wrap && a < r.buf.len() && breaks(prev, c, r.buf.len() - a > prev.len_utf8()) {
+                self.word(r, &mut a, ink, true);
+            }
+            match s.text_transform {
+                TextTransform::Uppercase => r.buf.extend(c.to_uppercase()),
+                TextTransform::Lowercase => r.buf.extend(c.to_lowercase()),
+                TextTransform::Capitalize if cap && c.is_alphanumeric() => r.buf.extend(c.to_uppercase()),
+                _ => r.buf.push(c),
+            }
+            cap &= !c.is_alphanumeric();
+            (prev, r.space) = (c, false);
+            col += 1;
+        }
+        self.word(r, &mut a, ink, false);
+    }
+
+    /// Chiude la parola che comincia in `a`.
+    fn word(&mut self, r: &mut Run<'a>, a: &mut usize, ink: u32, brk: bool) {
+        let b = r.buf.len();
+        if *a < b {
+            let Ink { s, face, .. } = r.inks[ink as usize];
+            let w = self.text_w(face, s, &r.buf[*a..b]);
+            r.toks.push(Tok { k: Tk::Word(*a as u32, b as u32), w, ink, brk });
+            *a = b;
+        } else if brk {
+            if let Some(t) = r.toks.last_mut() {
+                t.brk = true;
+            }
+        }
+    }
+
+    /// Larghezza minima (pezzo più lungo) e massima (senza a capo) di una sequenza.
+    pub fn run_widths(&mut self, n: NodeId, s: &'a ComputedStyle, nodes: &[NodeId], first: bool) -> (f32, f32) {
+        let r = self.run(n, s, nodes);
+        let indent = if first { s.text_indent.resolve(0.0) } else { 0.0 };
+        let (mut min, mut max) = (0.0f32, 0.0f32);
+        // Riga e pezzo correnti; spazi in coda, che non contano se la riga finisce lì.
+        let (mut line, mut piece, mut tail, mut side) = (indent, indent, 0.0f32, 0.0f32);
+        for t in &r.toks {
+            let st = r.inks[t.ink as usize].s;
+            match t.k {
+                Tk::Space(_, _, c) => {
+                    line += t.w;
+                    tail = if c { tail + t.w } else { 0.0 };
+                    if t.brk {
+                        min = min.max(piece);
+                        piece = 0.0;
+                    } else {
+                        piece += t.w;
+                    }
+                    continue;
+                }
+                Tk::Br(_) => {
+                    (min, max) = (min.max(piece), max.max(line - tail + side));
+                    (line, piece, tail, side) = (0.0, 0.0, 0.0, 0.0);
+                    continue;
+                }
+                Tk::Block(k) => {
+                    let (a, b) = self.outer_widths(k);
+                    (min, max) = (min.max(piece).max(a), max.max(line - tail + side).max(b));
+                    (line, piece, tail, side) = (0.0, 0.0, 0.0, 0.0);
+                    continue;
+                }
+                Tk::Float(k) => {
+                    let (a, b) = self.outer_widths(k);
+                    min = min.max(a);
+                    side += b;
+                    continue;
+                }
+                Tk::Abs(_) => continue,
+                Tk::Atom(k) => {
+                    let (a, b) = self.outer_widths(k);
+                    line += b;
+                    piece += a;
+                }
+                Tk::Word(a, b) if st.break_all || st.overflow_wrap == 2 => {
+                    line += t.w;
+                    let n = r.buf[a as usize..b as usize].chars().count().max(1) as f32;
+                    min = min.max(t.w / n * 1.5);
+                }
+                _ => {
+                    line += t.w;
+                    piece += t.w;
+                }
+            }
+            if t.w != 0.0 || matches!(t.k, Tk::Atom(_)) {
+                tail = 0.0;
+            }
+            if t.brk {
+                min = min.max(piece);
+                piece = 0.0;
+            }
+        }
+        (min.max(piece), max.max(line - tail + side))
+    }
+
+    // --- Righe -------------------------------------------------------------------------------------
+
+    /// Impagina una sequenza in linea in `sp` (da `sp.y` in giù); altezza, o `None` se non ci sono
+    /// righe. `lines` conta le righe del blocco per `line-clamp`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn inline(&mut self, n: NodeId, s: &'a ComputedStyle, nodes: &[NodeId], sp: &Space, first: bool, lines: &mut u32, out: &mut Out) -> Option<f32> {
+        let r = self.run(n, s, nodes);
+        let (x, w, lh) = (sp.x, sp.w, r.inks[0].above + r.inks[0].below);
+        let toks = &r.toks;
+        let (mut y, mut i, mut off) = (sp.y, 0usize, 0u32);
+        let mut open: Vec<u32> = Vec::new();
+        let (mut got, mut start) = (false, true);
+        // Float già posizionati (indice del pezzo dopo l'ultimo) e margine dell'ultimo blocco.
+        let mut done = 0usize;
+        let mut below = 0.0f32;
+        while i < toks.len() {
+            if let Tk::Block(k) = toks[i].k {
+                let ks = self.style(k);
+                let (mt, mb) = (mar(ks.margin[0], w), mar(ks.margin[2], w));
+                y += if mt >= 0.0 && below >= 0.0 { mt.max(below) } else { mt + below };
+                let f = self.child(k, x, y, w, sp.h);
+                let bx = x + self.block_x(s, ks, w, f.w);
+                let (dx, dy) = self.nudge(ks, w, sp.h);
+                out.line(f.base, y + dy);
+                let h = f.h;
+                out.put(bx + dx, y + dy, f);
+                y += h;
+                (below, got, start) = (mb, true, false);
+                i += 1;
+                continue;
+            }
+            let indent = if first && start { s.text_indent.resolve(w) } else { 0.0 };
+            let (mut lx, mut lw) = self.line_space(x, w, y + below, lh);
+            let mut line: Vec<Piece> = Vec::new();
+            let mut abs: Vec<(usize, NodeId)> = Vec::new();
+            let mut late: Vec<NodeId> = Vec::new();
+            let (mut used, mut content, mut last, mut clear) = (indent, false, false, (false, false));
+            // Ultimo punto di a capo: pezzi sulla riga, pezzo da cui riprendere, larghezza.
+            let mut cut: Option<(usize, usize)> = None;
+            let mut j = i;
+            loop {
+                let Some(&t) = toks.get(j) else {
+                    last = true;
+                    break;
+                };
+                match t.k {
+                    Tk::Br(c) => {
+                        (j, off, last, content, clear) = (j + 1, 0, true, true, c);
+                        break;
+                    }
+                    Tk::Block(_) => {
+                        last = true;
+                        break;
+                    }
+                    Tk::Float(k) => {
+                        if j >= done {
+                            done = j + 1;
+                            if late.is_empty() && (!content || used + self.float_width(k, w, sp.h) <= lw + 0.01) {
+                                self.float(k, x, w, y + below, sp.h, out);
+                                (lx, lw) = self.line_space(x, w, y + below, lh);
+                            } else {
+                                late.push(k);
+                            }
+                        }
+                        j += 1;
+                        continue;
+                    }
+                    Tk::Abs(k) => {
+                        abs.push((line.len(), k));
+                        j += 1;
+                        continue;
+                    }
+                    Tk::Space(_, _, true) if !content => {
+                        (j, off) = (j + 1, 0);
+                        continue;
+                    }
+                    _ => {}
+                }
+                let ink = r.inks[t.ink as usize];
+                let mut p = Piece { t: j, a: 0, b: 0, w: t.w, f: None, dots: false };
+                match t.k {
+                    Tk::Word(a, b) => {
+                        (p.a, p.b) = (a + off, b);
+                        if off > 0 {
+                            p.w = self.text_w(ink.face, ink.s, &r.buf[p.a as usize..b as usize]);
+                        }
+                    }
+                    Tk::Space(a, b, _) => (p.a, p.b) = (a, b),
+                    Tk::Atom(k) => {
+                        let ks = self.style(k);
+                        let f = self.layout(k, Cx::fit(w, sp.h));
+                        p.w = f.w + mar(ks.margin[1], w) + mar(ks.margin[3], w);
+                        p.f = Some(f);
+                        if matches!(ks.height, crate::css::cascade::Size::Lp(l) if l.relative()) {
+                            out.hdep = true;
+                        }
+                    }
+                    _ => {}
+                }
+                if used + p.w > lw + 0.02 && p.w > 0.0 && !matches!(t.k, Tk::Space(..)) {
+                    let word = matches!(t.k, Tk::Word(..)) && !matches!(ink.s.white_space, WhiteSpace::Pre | WhiteSpace::Nowrap);
+                    if let Some((np, nt)) = cut.filter(|_| !(word && ink.s.break_all)) {
+                        line.truncate(np);
+                        abs.retain(|a| a.0 <= np);
+                        (j, off) = (nt, 0);
+                        // I bordi finali restano con il testo che chiudono.
+                        while let Some(t) = toks.get(j).filter(|t| t.k == Tk::Close) {
+                            line.push(Piece { t: j, a: 0, b: 0, w: t.w, f: None, dots: false });
+                            j += 1;
+                        }
+                        break;
+                    }
+                    if !content && lw < w {
+                        // Troppo stretto accanto a un float: si scende.
+                        if let Some(b) = self.line_below(x, w, y + below, lh).filter(|b| *b > y + below) {
+                            y = b - below;
+                            (lx, lw) = self.line_space(x, w, y + below, lh);
+                            continue;
+                        }
+                    }
+                    if word && (ink.s.overflow_wrap > 0 || ink.s.break_all) {
+                        let (mut end, mut acc) = (p.a, 0.0);
+                        for (k, c) in r.buf[p.a as usize..p.b as usize].char_indices() {
+                            let cw = self.advance(ink.face, c) * ink.s.font_size + ink.s.letter_spacing;
+                            if used + acc + cw > lw + 0.02 && (content || end > p.a) {
+                                break;
+                            }
+                            acc += cw;
+                            end = p.a + (k + c.len_utf8()) as u32;
+                        }
+                        if end < p.b {
+                            if end > p.a {
+                                off += end - p.a;
+                                (p.b, p.w) = (end, acc);
+                                line.push(p);
+                                content = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+                used += p.w;
+                content |= !matches!(t.k, Tk::Open(_) | Tk::Close) && !(matches!(t.k, Tk::Word(a, b) if a == b)) || p.w != 0.0;
+                line.push(p);
+                (j, off) = (j + 1, 0);
+                if t.brk {
+                    cut = Some((line.len(), j));
+                }
+            }
+            if content {
+                y += below;
+                below = 0.0;
+            }
+            let more = |r: &Run, j: usize| r.toks[j.min(r.toks.len())..].iter().any(|t| matches!(t.k, Tk::Word(..) | Tk::Atom(_) | Tk::Block(_)));
+            let clamp = content && s.line_clamp > 0 && *lines + 1 >= s.line_clamp;
+            let l = Line { x: lx, y, w: lw, indent, last, content, dots: s.ellipsis && s.clips(), clamp: clamp && more(&r, j) };
+            let h = self.emit(s, &r, line, &abs, l, sp, &mut open, out);
+            if content {
+                (got, start) = (true, false);
+                *lines += 1;
+            }
+            y += h;
+            for k in late {
+                self.float(k, x, w, y, sp.h, out);
+            }
+            if clear != (false, false) {
+                y = y.max(self.clear_here(clear));
+            }
+            i = j;
+            if clamp {
+                break;
+            }
+        }
+        got.then_some(y + below - sp.y)
+    }
+
+    /// Impagina un blocco figlio a quota `y` del blocco corrente.
+    fn child(&mut self, k: NodeId, x: f32, y: f32, w: f32, h: f32) -> Rc<Frag> {
+        self.at(x, y, |l| l.layout(k, Cx::fill(w, h)))
+    }
+
+    /// Emette una riga; ne restituisce l'altezza (0 se non ha contenuto).
+    #[allow(clippy::too_many_arguments)]
+    fn emit(&mut self, s: &'a ComputedStyle, r: &Run<'a>, mut line: Vec<Piece>, abs: &[(usize, NodeId)], l: Line, sp: &Space, open: &mut Vec<u32>, out: &mut Out) -> f32 {
+        let toks = &r.toks;
+        // Gli spazi in fondo non occupano posto.
+        for p in line.iter_mut().rev() {
+            match toks[p.t].k {
+                Tk::Space(_, _, c) if c || !l.last => (p.w, p.b) = (0.0, p.a),
+                Tk::Open(_) | Tk::Close => {}
+                _ => break,
+            }
+        }
+        let mut used = l.indent + line.iter().map(|p| p.w).sum::<f32>();
+        if l.clamp || (l.dots && used > l.w + 0.5) {
+            self.cut_line(r, &mut line, l.w - l.indent);
+            used = l.indent + line.iter().map(|p| p.w).sum::<f32>();
+        }
+        let free = (l.w - used).max(0.0);
+        let spaces = line.iter().filter(|p| p.b > p.a && matches!(toks[p.t].k, Tk::Space(..))).count();
+        let (dx, extra) = match s.text_align {
+            TextAlign::Right => (free, 0.0),
+            TextAlign::Center => (free / 2.0, 0.0),
+            TextAlign::Justify if !l.last && spaces > 0 => (0.0, free / spaces as f32),
+            _ => (0.0, 0.0),
+        };
+        // Primo giro: quanto sta sopra e sotto la linea di base.
+        let quirk = self.i.doc.quirks != QuirksMode::NoQuirks;
+        let words = line.iter().any(|p| matches!(toks[p.t].k, Tk::Word(..) | Tk::Space(..)));
+        let strut = l.content && (!quirk || words || line.is_empty());
+        let (mut up, mut down) = if strut { (r.inks[0].above, r.inks[0].below) } else { (0.0f32, 0.0f32) };
+        let mut stack: Vec<(u32, f32)> = alloc::vec![(0, 0.0)];
+        for &k in open.iter() {
+            let (pi, ps) = *stack.last().unwrap();
+            let ink = r.inks[k as usize];
+            let sh = raise(&r.inks[pi as usize], ps, ink.s.vertical_align, ink.above, ink.below, ink.above + ink.below);
+            if strut {
+                (up, down) = (up.max(ink.above + sh), down.max(ink.below - sh));
+            }
+            stack.push((k, sh));
+        }
+        let opened: Vec<(u32, f32)> = stack.clone();
+        let mut shift: Vec<f32> = Vec::with_capacity(line.len());
+        let mut edges: Vec<(usize, bool, f32, f32)> = Vec::new();
+        for (pi, p) in line.iter().enumerate() {
+            let t = toks[p.t];
+            let (ci, cs) = *stack.last().unwrap();
+            let mut sh = cs;
+            match t.k {
+                Tk::Open(_) => {
+                    let ink = r.inks[t.ink as usize];
+                    sh = raise(&r.inks[ci as usize], cs, ink.s.vertical_align, ink.above, ink.below, ink.above + ink.below);
+                    if strut {
+                        (up, down) = (up.max(ink.above + sh), down.max(ink.below - sh));
+                    }
+                    stack.push((t.ink, sh));
+                }
+                Tk::Close if stack.len() > 1 => {
+                    stack.pop();
+                }
+                Tk::Atom(k) if p.f.is_some() => {
+                    let (a, b) = self.atom_metrics(k, p.f.as_ref().unwrap(), sp.w);
+                    let ks = self.style(k);
+                    let lh = self.line_h(ks);
+                    match ks.vertical_align {
+                        VAlign::Top | VAlign::Bottom => edges.push((pi, ks.vertical_align == VAlign::Top, a, b)),
+                        va => {
+                            sh = raise(&r.inks[ci as usize], cs, va, a, b, lh);
+                            (up, down) = (up.max(a + sh), down.max(b - sh));
+                        }
+                    }
+                }
+                Tk::Word(..) if quirk => {
+                    let ink = r.inks[t.ink as usize];
+                    (up, down) = (up.max(ink.above + sh), down.max(ink.below - sh));
+                }
+                _ => {}
+            }
+            shift.push(sh);
+        }
+        for &(_, top, a, b) in &edges {
+            if a + b > up + down {
+                if top { down = a + b - up } else { up = a + b - down }
+            }
+        }
+        for (pi, top, a, b) in edges {
+            shift[pi] = if top { up - a } else { b - down };
+        }
+        // Secondo giro: frammenti, con gli elementi in linea annidati.
+        let bl = l.y + up;
+        let mut cx = l.x + l.indent + dx;
+        let mut lv: Vec<Level> = Vec::new();
+        for &(k, sh) in &opened[1..] {
+            lv.push(self.level(r, k, sh, cx, bl, sp.w, false));
+        }
+        // Testo in attesa: stile, inizio, fine, ascissa, larghezza, spostamento.
+        let mut txt: Option<(u32, u32, u32, f32, f32, f32)> = None;
+        for (pi, p) in line.iter().enumerate() {
+            for a in abs.iter().filter(|a| a.0 == pi) {
+                self.flush(r, &mut txt, extra, bl, &mut lv, out);
+                self.wait(a.1, cx, &l, sp, &mut lv, out);
+            }
+            let t = toks[p.t];
+            let kind = if p.dots { Tk::Word(0, DOTS) } else { t.k };
+            match kind {
+                Tk::Word(..) | Tk::Space(..) => {
+                    let w = p.w + if matches!(kind, Tk::Space(..)) && p.b > p.a { extra } else { 0.0 };
+                    if p.b > p.a {
+                        match &mut txt {
+                            Some(t0) if t0.0 == t.ink && t0.2 == p.a && t0.5 == shift[pi] => (t0.2, t0.4) = (p.b, t0.4 + w),
+                            _ => {
+                                self.flush(r, &mut txt, extra, bl, &mut lv, out);
+                                txt = Some((t.ink, p.a, p.b, cx, w, shift[pi]));
+                            }
+                        }
+                    }
+                    cx += w;
+                }
+                Tk::Open(_) => {
+                    self.flush(r, &mut txt, extra, bl, &mut lv, out);
+                    let ks = r.inks[t.ink as usize].s;
+                    lv.push(self.level(r, t.ink, shift[pi], cx + mar(ks.margin[3], 0.0), bl, sp.w, true));
+                    cx += p.w;
+                }
+                Tk::Close => {
+                    self.flush(r, &mut txt, extra, bl, &mut lv, out);
+                    cx += p.w;
+                    if let Some(v) = lv.pop() {
+                        let mr = mar(r.inks[v.ink as usize].s.margin[1], 0.0);
+                        self.close(r, v, cx - mr, true, sp, &mut lv, out);
+                    }
+                }
+                Tk::Atom(k) => {
+                    self.flush(r, &mut txt, extra, bl, &mut lv, out);
+                    if let Some(f) = &p.f {
+                        let ks = self.style(k);
+                        let (a, _) = self.atom_metrics(k, f, sp.w);
+                        let (nx, ny) = self.nudge(ks, sp.w, sp.h);
+                        put(&mut lv, out, cx + mar(ks.margin[3], sp.w) + nx, bl - shift[pi] - a + mar(ks.margin[0], sp.w) + ny, f.clone());
+                    }
+                    cx += p.w;
+                }
+                Tk::Mark => {
+                    if let Ok(kind) = self.mark(r.inks[0].node, s) {
+                        let b = s.font_size * if matches!(kind, super::BulletKind::Right | super::BulletKind::Down) { 0.5 } else { 0.35 };
+                        put(&mut lv, out, cx, bl - 0.3 * s.font_size - b / 2.0, Rc::new(bullet(r.inks[0].node, kind, b, s.color)));
+                    }
+                    cx += p.w;
+                }
+                _ => {}
+            }
+        }
+        self.flush(r, &mut txt, extra, bl, &mut lv, out);
+        for a in abs.iter().filter(|a| a.0 >= line.len()) {
+            self.wait(a.1, cx, &l, sp, &mut lv, out);
+        }
+        *open = lv.iter().map(|v| v.ink).collect();
+        while let Some(v) = lv.pop() {
+            self.close(r, v, cx, false, sp, &mut lv, out);
+        }
+        if !l.content {
+            return 0.0;
+        }
+        out.line(Some((bl, bl)), 0.0);
+        up + down
+    }
+
+    /// Accorcia la riga a `w` mettendo i puntini.
+    fn cut_line(&mut self, r: &Run<'a>, line: &mut Vec<Piece>, w: f32) {
+        let mut acc = 0.0;
+        let mut at = line.len();
+        let mut ink = 0;
+        for (i, p) in line.iter().enumerate() {
+            let t = r.toks[p.t];
+            let ew = self.text_w(r.inks[t.ink as usize].face, r.inks[t.ink as usize].s, "…");
+            if matches!(t.k, Tk::Word(..) | Tk::Atom(_)) && acc + p.w + ew > w {
+                (at, ink) = (i, t.ink);
+                break;
+            }
+            acc += p.w;
+        }
+        let whole = at == line.len();
+        if whole {
+            // Tutto entra: i puntini vanno in coda all'ultima parola.
+            let Some(i) = line.iter().rposition(|p| matches!(r.toks[p.t].k, Tk::Word(..))) else { return };
+            (at, ink) = (i + 1, r.toks[line[i].t].ink);
+        }
+        let k = r.inks[ink as usize];
+        let ew = self.text_w(k.face, k.s, "…");
+        let t = if whole { line[at - 1].t } else { line[at].t };
+        if !whole {
+            if let Tk::Word(..) = r.toks[line[at].t].k {
+                let p = &mut line[at];
+                let (mut end, mut pw) = (p.a, 0.0);
+                for (i, c) in r.buf[p.a as usize..p.b as usize].char_indices() {
+                    let cw = self.advance(k.face, c) * k.s.font_size + k.s.letter_spacing;
+                    if acc + pw + cw + ew > w {
+                        break;
+                    }
+                    pw += cw;
+                    end = p.a + (i + c.len_utf8()) as u32;
+                }
+                (p.b, p.w) = (end, pw);
+                at += 1;
+            }
+        }
+        let dots = Piece { t, a: 0, b: DOTS, w: ew, f: None, dots: true };
+        // Dopo i puntini restano solo le chiusure degli elementi.
+        let rest: Vec<Piece> = line.drain(at..).filter(|p| matches!(r.toks[p.t].k, Tk::Open(_) | Tk::Close)).collect();
+        line.push(dots);
+        line.extend(rest);
+    }
+
+    /// Sopra e sotto la linea di base di un box atomico, margini compresi.
+    fn atom_metrics(&self, k: NodeId, f: &Frag, w: f32) -> (f32, f32) {
+        let s = self.style(k);
+        let (mt, mb) = (mar(s.margin[0], w), mar(s.margin[2], w));
+        let b = match s.display {
+            Display::InlineBlock if s.clips() && !matches!(self.name(k), "button" | "input" | "select" | "textarea") => None,
+            Display::InlineBlock => f.base.map(|b| b.1),
+            _ => f.base.map(|b| b.0),
+        };
+        match b {
+            Some(b) => (mt + b, f.h - b + mb),
+            None => (mt + f.h + mb, 0.0),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn level(&self, r: &Run<'a>, ink: u32, sh: f32, x: f32, bl: f32, w: f32, first: bool) -> Level {
+        let k = r.inks[ink as usize];
+        Level { ink, x, y: bl - sh - k.asc - k.s.padding[0].resolve(w) - k.s.border(0), first, out: Out::default() }
+    }
+
+    /// Chiude un elemento in linea: il suo pezzo su questa riga finisce a `right`.
+    #[allow(clippy::too_many_arguments)]
+    fn close(&mut self, r: &Run<'a>, v: Level, right: f32, last: bool, sp: &Space, lv: &mut Vec<Level>, out: &mut Out) {
+        let k = r.inks[v.ink as usize];
+        let s = k.s;
+        let pad = [0, 1, 2, 3].map(|i| s.padding[i].resolve(sp.w));
+        let top = pad[0] + s.border(0);
+        let (w, h) = ((right - v.x).max(0.0), k.asc + k.desc + top + pad[2] + s.border(2));
+        let mut o = v.out;
+        if s.position != Position::Static {
+            let oof = core::mem::take(&mut o.oof);
+            let cb = Rect::new(s.border(3), s.border(0), w - s.border(1) - s.border(3), h - s.border(0) - s.border(2));
+            self.absolutes(oof, cb, false, &mut o);
+        }
+        let f = Frag { node: k.node, kind: Kind::Inline(v.first, last), w, h, pad, kids: o.kids, base: Some((top + k.asc, top + k.asc)), over: o.over, clip: false, oof: o.oof, hdep: false };
+        let (nx, ny) = self.nudge(s, sp.w, sp.h);
+        put(lv, out, v.x + nx, v.y + ny, Rc::new(f));
+    }
+
+    fn flush(&mut self, r: &Run<'a>, txt: &mut Option<(u32, u32, u32, f32, f32, f32)>, extra: f32, bl: f32, lv: &mut Vec<Level>, out: &mut Out) {
+        if let Some((ink, a, b, x, w, sh)) = txt.take() {
+            let k = r.inks[ink as usize];
+            let f = self.word_frag(&k, String::from(&r.buf[a as usize..b as usize]), w, extra);
+            put(lv, out, x, bl - sh - k.asc, Rc::new(f));
+        }
+    }
+
+    /// Box assoluto incontrato nella riga: ricorda dove sarebbe stato.
+    fn wait(&self, k: NodeId, cx: f32, l: &Line, sp: &Space, lv: &mut [Level], out: &mut Out) {
+        let inline = self.style(k).was_inline;
+        let (x, y) = if inline { (cx, l.y) } else { (sp.x, l.y) };
+        let (ox, oy, o) = match lv.last_mut() {
+            Some(v) => (v.x, v.y, &mut v.out),
+            None => (0.0, 0.0, out),
+        };
+        o.oof.push(Oof { node: k, x: x - ox, y: y - oy, ax: 0.0, ay: 0.0 });
+    }
+}
+
+/// Mette un frammento nell'elemento in linea aperto, o nel blocco.
+fn put(lv: &mut [Level], out: &mut Out, x: f32, y: f32, f: Rc<Frag>) {
+    match lv.last_mut() {
+        Some(v) => v.out.put(x - v.x, y - v.y, f),
+        None => out.put(x, y, f),
+    }
+}
+
+/// Quanto sale la linea di base di un box rispetto a quella della riga (`vertical-align`).
+fn raise(p: &Ink, ps: f32, va: VAlign, above: f32, below: f32, lh: f32) -> f32 {
+    let fs = p.s.font_size;
+    ps + match va {
+        VAlign::Baseline => 0.0,
+        VAlign::Sub => -0.2 * fs,
+        VAlign::Super => 0.34 * fs,
+        VAlign::Middle => 0.25 * fs - (above - below) / 2.0,
+        VAlign::TextTop => p.asc - above,
+        VAlign::TextBottom => below - p.desc,
+        VAlign::Top => p.above - above,
+        VAlign::Bottom => below - p.below,
+        VAlign::Len(l) => l.resolve(lh),
+    }
+}

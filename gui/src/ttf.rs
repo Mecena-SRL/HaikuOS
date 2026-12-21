@@ -1,5 +1,5 @@
-//! Lettore TrueType minimo. no_std, senza allocazione: cmap formato 4, hmtx, loca/glyf (glifi semplici).
-//! Glifi composti, cmap diversi da format 4 e tabelle mancanti danno `None`.
+//! Lettore TrueType minimo. no_std, senza allocazione: cmap formati 4 e 12, hmtx, loca/glyf.
+//! Altri formati di cmap e tabelle mancanti danno `None`.
 
 pub const MAX_PTS: usize = 256;
 pub const MAX_CONTOURS: usize = 24;
@@ -48,11 +48,17 @@ pub struct Font<'a> {
     pub upem: i32,
     /// Ascendente in unità del font (hhea): distanza della linea di base dal bordo alto.
     pub ascender: i32,
+    /// Discendente (hhea), negativo sotto la linea di base.
+    pub descender: i32,
+    /// Spazio in più fra due righe (hhea).
+    pub line_gap: i32,
     loca: usize,
     glyf: usize,
     hmtx: usize,
     n_hmetrics: usize,
     cmap: usize,
+    /// La cmap è nel formato 12 (oltre U+FFFF).
+    wide: bool,
     long_loca: bool,
 }
 
@@ -68,23 +74,28 @@ impl<'a> Font<'a> {
         for i in 0..u16_at(d, cm + 2)? as usize {
             let r = cm + 4 + 8 * i;
             let (pid, eid) = (u16_at(d, r)?, u16_at(d, r + 2)?);
-            if (pid == 3 && eid == 1) || pid == 0 {
+            if (pid == 3 && (eid == 1 || eid == 10)) || pid == 0 {
                 let off = cm + u32_at(d, r + 4)? as usize;
-                if u16_at(d, off)? == 4 {
-                    cmap = Some(off);
-                    break;
+                match u16_at(d, off)? {
+                    4 if cmap.is_none() => cmap = Some((off, false)),
+                    12 => cmap = Some((off, true)),
+                    _ => {}
                 }
             }
         }
+        let (cmap, wide) = cmap?;
         Some(Font {
             d,
             upem: u16_at(d, head + 18)? as i32,
             ascender: i16_at(d, hhea + 4)? as i32,
+            descender: i16_at(d, hhea + 6)? as i32,
+            line_gap: i16_at(d, hhea + 8)? as i32,
             loca: table(d, b"loca")?,
             glyf: table(d, b"glyf")?,
             hmtx: table(d, b"hmtx")?,
             n_hmetrics: u16_at(d, hhea + 34)? as usize,
-            cmap: cmap?,
+            cmap,
+            wide,
             long_loca: i16_at(d, head + 50)? != 0,
         })
     }
@@ -96,6 +107,21 @@ impl<'a> Font<'a> {
 
     fn lookup(&self, c: u32) -> Option<u16> {
         let (d, s) = (self.d, self.cmap);
+        if self.wide {
+            // Gruppi (primo, ultimo, glifo del primo) in ordine: ricerca binaria.
+            let (mut lo, mut hi) = (0, u32_at(d, s + 12)? as usize);
+            while lo < hi {
+                let m = (lo + hi) / 2;
+                let g = s + 16 + 12 * m;
+                let (a, b) = (u32_at(d, g)?, u32_at(d, g + 4)?);
+                match (c < a, c > b) {
+                    (true, _) => hi = m,
+                    (_, true) => lo = m + 1,
+                    _ => return u16::try_from(u32_at(d, g + 8)? + c - a).ok(),
+                }
+            }
+            return Some(0);
+        }
         let c = u16::try_from(c).ok()?;
         let seg2 = u16_at(d, s + 6)? as usize;
         let ends = s + 14;

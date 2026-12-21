@@ -1,0 +1,1496 @@
+//! Proprietà CSS: tabella (nome, ereditarietà, campi dello stile), alias, shorthand e lettura dei valori.
+//!
+//! Una dichiarazione si legge una volta sola, quando si carica il foglio: nomi ignoti e valori non
+//! validi si scartano lì (così vale quella precedente, come vuole la specifica), gli shorthand si
+//! aprono in longhand. Solo i valori con `var()` aspettano la cascata.
+
+use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, GridLine};
+use super::style::*;
+use super::syntax::{Cv, Declaration, Tok};
+use super::values::{keyword, parse_color, parse_lp, parse_num, single, split_commas, Color, Lp, UnitCtx};
+use crate::image::svg::{cos, sin};
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+macro_rules! props {
+    ($($id:ident $name:literal $inh:literal {$($f:ident $([$i:literal])? $(. $t:tt)?),*})*) => {
+        /// Identificatore di proprietà, nell'ordine in cui i valori si applicano.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[repr(u8)]
+        pub enum P {
+            $($id,)*
+            /// Proprietà personalizzata (`--x`).
+            Custom,
+            /// Shorthand con `var()`, aperto dopo la sostituzione.
+            Short,
+            All,
+        }
+
+        impl P {
+            /// Longhand, nell'ordine di applicazione.
+            pub const LONG: &'static [P] = &[$(P::$id),*];
+
+            pub fn by_name(n: &str) -> Option<P> {
+                Some(match n {
+                    $($name => P::$id,)*
+                    _ => return None,
+                })
+            }
+
+            pub fn inherited(self) -> bool {
+                match self {
+                    $(P::$id => $inh,)*
+                    _ => true,
+                }
+            }
+
+            /// Copia in `s` il valore che la proprietà ha in `p`.
+            pub fn copy(self, s: &mut ComputedStyle, p: &ComputedStyle) {
+                match self {
+                    $(P::$id => { $(s.$f $([$i])? $(. $t)? = p.$f $([$i])? $(. $t)?.clone();)* })*
+                    _ => {}
+                }
+            }
+        }
+
+        impl ComputedStyle {
+            /// Stile di partenza di un figlio: le proprietà ereditate passano, le altre tornano iniziali.
+            pub fn inherit_from(init: &ComputedStyle, p: &ComputedStyle) -> Self {
+                let mut s = init.clone();
+                $(if $inh { $(s.$f $([$i])? $(. $t)? = p.$f $([$i])? $(. $t)?.clone();)* })*
+                s.custom = p.custom.clone();
+                s
+            }
+        }
+    };
+}
+
+props! {
+    // Prima quelle da cui dipendono le altre (em, currentcolor).
+    FontSize "font-size" true {font_size, size_kw, mono13}
+    Color "color" true {color}
+    TextFill "text-fill-color" true {color}
+    FontFamily "font-family" true {font_family, monospace, serif}
+    FontWeight "font-weight" true {font_weight}
+    FontStyle "font-style" true {italic}
+    LineHeight "line-height" true {line_height}
+    Display "display" false {display, is_grid, flow_root}
+    Position "position" false {position}
+    Float "float" false {float, float_right}
+    Clear "clear" false {clear}
+    Visibility "visibility" true {visibility_hidden}
+    BackgroundColor "background-color" false {background_color}
+    BackgroundImage "background-image" false {bg.image}
+    BackgroundSize "background-size" false {bg.size}
+    BackgroundPosition "background-position" false {bg.pos}
+    BackgroundPositionX "background-position-x" false {bg.pos}
+    BackgroundPositionY "background-position-y" false {bg.pos}
+    BackgroundRepeat "background-repeat" false {bg.repeat}
+    BackgroundClip "background-clip" false {bg_clip}
+    MaskImage "mask-image" false {mask.image}
+    MaskSize "mask-size" false {mask.size}
+    MaskPosition "mask-position" false {mask.pos}
+    MaskRepeat "mask-repeat" false {mask.repeat}
+    MaskClip "mask-clip" false {mask.clip}
+    MaskComposite "mask-composite" false {mask.op}
+    TextAlign "text-align" true {text_align, align_blocks}
+    VerticalAlign "vertical-align" false {vertical_align}
+    TextDecorationLine "text-decoration-line" false {underline, line_through}
+    TextDecorationColor "text-decoration-color" false {deco_color}
+    TextShadow "text-shadow" true {text_shadow}
+    WhiteSpace "white-space" true {white_space}
+    TextWrap "text-wrap" true {white_space}
+    TextTransform "text-transform" true {text_transform}
+    TextIndent "text-indent" true {text_indent}
+    LetterSpacing "letter-spacing" true {letter_spacing}
+    WordSpacing "word-spacing" true {word_spacing}
+    OverflowWrap "overflow-wrap" true {overflow_wrap}
+    WordBreak "word-break" true {break_all}
+    TextOverflow "text-overflow" false {ellipsis}
+    LineClamp "line-clamp" false {line_clamp}
+    MarginTop "margin-top" false {margin[0]}
+    MarginRight "margin-right" false {margin[1]}
+    MarginBottom "margin-bottom" false {margin[2]}
+    MarginLeft "margin-left" false {margin[3]}
+    PaddingTop "padding-top" false {padding[0]}
+    PaddingRight "padding-right" false {padding[1]}
+    PaddingBottom "padding-bottom" false {padding[2]}
+    PaddingLeft "padding-left" false {padding[3]}
+    BorderTopWidth "border-top-width" false {border_width[0]}
+    BorderRightWidth "border-right-width" false {border_width[1]}
+    BorderBottomWidth "border-bottom-width" false {border_width[2]}
+    BorderLeftWidth "border-left-width" false {border_width[3]}
+    BorderTopStyle "border-top-style" false {border_style[0]}
+    BorderRightStyle "border-right-style" false {border_style[1]}
+    BorderBottomStyle "border-bottom-style" false {border_style[2]}
+    BorderLeftStyle "border-left-style" false {border_style[3]}
+    BorderTopColor "border-top-color" false {border_color[0]}
+    BorderRightColor "border-right-color" false {border_color[1]}
+    BorderBottomColor "border-bottom-color" false {border_color[2]}
+    BorderLeftColor "border-left-color" false {border_color[3]}
+    RadiusTl "border-top-left-radius" false {radius[0]}
+    RadiusTr "border-top-right-radius" false {radius[1]}
+    RadiusBr "border-bottom-right-radius" false {radius[2]}
+    RadiusBl "border-bottom-left-radius" false {radius[3]}
+    OutlineWidth "outline-width" false {outline.0}
+    OutlineStyle "outline-style" false {outline_style}
+    OutlineOffset "outline-offset" false {outline.1}
+    OutlineColor "outline-color" false {outline.2}
+    Width "width" false {width}
+    Height "height" false {height}
+    MinWidth "min-width" false {min_width}
+    MaxWidth "max-width" false {max_width}
+    MinHeight "min-height" false {min_height}
+    MaxHeight "max-height" false {max_height}
+    AspectRatio "aspect-ratio" false {aspect}
+    BoxSizing "box-sizing" false {border_box}
+    FlexDirection "flex-direction" false {flex_direction}
+    FlexWrap "flex-wrap" false {flex_wrap, wrap_reverse}
+    JustifyContent "justify-content" false {justify_content}
+    AlignContent "align-content" false {align_content}
+    JustifyItems "justify-items" false {justify_items}
+    AlignItems "align-items" false {align_items}
+    JustifySelf "justify-self" false {justify_self}
+    AlignSelf "align-self" false {align_self}
+    FlexGrow "flex-grow" false {flex_grow}
+    FlexShrink "flex-shrink" false {flex_shrink}
+    FlexBasis "flex-basis" false {flex_basis}
+    RowGap "row-gap" false {row_gap}
+    ColumnGap "column-gap" false {column_gap}
+    Order "order" false {order}
+    GridTemplateColumns "grid-template-columns" false {grid}
+    GridTemplateRows "grid-template-rows" false {grid}
+    GridTemplateAreas "grid-template-areas" false {grid}
+    GridAutoColumns "grid-auto-columns" false {grid}
+    GridAutoRows "grid-auto-rows" false {grid}
+    GridAutoFlow "grid-auto-flow" false {grid}
+    GridColumnStart "grid-column-start" false {grid_item[0]}
+    GridColumnEnd "grid-column-end" false {grid_item[1]}
+    GridRowStart "grid-row-start" false {grid_item[2]}
+    GridRowEnd "grid-row-end" false {grid_item[3]}
+    ColumnCount "column-count" false {columns.0}
+    ColumnWidth "column-width" false {columns.1}
+    BorderCollapse "border-collapse" true {border_collapse}
+    BorderSpacing "border-spacing" true {table_spacing}
+    TableLayout "table-layout" false {table_fixed}
+    CaptionSide "caption-side" true {caption_bottom}
+    ListStyleType "list-style-type" true {list_style}
+    ListStylePosition "list-style-position" true {list_inside}
+    Top "top" false {top}
+    Right "right" false {right}
+    Bottom "bottom" false {bottom}
+    Left "left" false {left}
+    ZIndex "z-index" false {z_index}
+    OverflowX "overflow-x" false {overflow[0]}
+    OverflowY "overflow-y" false {overflow[1]}
+    Opacity "opacity" false {opacity}
+    // Prima le tre proprietà singole, poi `transform` (nell'ordine in cui si compongono).
+    Translate "translate" false {translate}
+    Rotate "rotate" false {xform, rot}
+    Scale "scale" false {xform, sc}
+    Transform "transform" false {translate, xform, rot, sc}
+    TransformOrigin "transform-origin" false {origin}
+    BackfaceVisibility "backface-visibility" false {backface}
+    Filter "filter" false {filter}
+    BoxShadow "box-shadow" false {shadows}
+    ObjectFit "object-fit" false {object_fit}
+    ObjectPosition "object-position" false {object_pos}
+    Animation "animation" false {anim}
+    AnimationName "animation-name" false {anim}
+    AnimationDuration "animation-duration" false {anim}
+    AnimationDelay "animation-delay" false {anim}
+    AnimationCount "animation-iteration-count" false {anim}
+    AnimationDirection "animation-direction" false {anim}
+    AnimationTiming "animation-timing-function" false {anim}
+    AnimationFill "animation-fill-mode" false {anim}
+    Transition "transition" false {trans}
+    TransitionProperty "transition-property" false {trans}
+    TransitionDuration "transition-duration" false {trans}
+    TransitionDelay "transition-delay" false {trans}
+    TransitionTiming "transition-timing-function" false {trans}
+    Fill "fill" true {fill}
+    PointerEvents "pointer-events" true {pointer_none}
+    Cursor "cursor" true {cursor}
+    Appearance "appearance" false {no_appearance}
+    Isolation "isolation" false {isolate}
+    WillChange "will-change" false {isolate}
+    MixBlend "mix-blend-mode" false {isolate}
+    Contain "contain" false {isolate, flow_root}
+    ContainerType "container-type" false {container}
+    ContainerName "container-name" false {container_name}
+    Clip "clip" false {clip_all}
+    ClipPath "clip-path" false {clip_all}
+    Content "content" false {content}
+    CounterReset "counter-reset" false {counters[0]}
+    CounterIncrement "counter-increment" false {counters[1]}
+    CounterSet "counter-set" false {counters[2]}
+}
+
+/// Dichiarazione pronta per la cascata.
+#[derive(Debug, Clone)]
+pub struct Decl {
+    pub id: P,
+    pub imp: bool,
+    /// Contiene `var()` o `env()`.
+    pub var: bool,
+    /// Nome della proprietà personalizzata, o dello shorthand con `var()`.
+    pub name: String,
+    pub value: Rc<Vec<Cv>>,
+}
+
+/// Contesto fittizio per controllare la validità di un valore.
+const PROBE: UnitCtx = UnitCtx { font_size: 16.0, root_font_size: 16.0, vw: 1000.0, vh: 1000.0 };
+
+/// Dichiarazioni del foglio → longhand validi.
+pub fn compile(decls: Vec<Declaration>) -> Vec<Decl> {
+    let init = ComputedStyle::initial();
+    let mut probe = init.clone();
+    let mut out = Vec::with_capacity(decls.len());
+    for d in decls {
+        compile_one(d, &init, &mut probe, &mut out);
+    }
+    out
+}
+
+/// `@supports (nome: valore)`: la sappiamo leggere?
+pub fn supported(d: Declaration) -> bool {
+    let init = ComputedStyle::initial();
+    let mut out = Vec::new();
+    compile_one(d, &init, &mut init.clone(), &mut out);
+    !out.is_empty()
+}
+
+fn compile_one(d: Declaration, init: &ComputedStyle, probe: &mut ComputedStyle, out: &mut Vec<Decl>) {
+    let imp = d.important;
+    if d.name.starts_with("--") {
+        let var = has_var(&d.value);
+        return out.push(Decl { id: P::Custom, imp, var, name: d.name, value: Rc::new(d.value) });
+    }
+    let name = canonical(&d.name);
+    let long = |id: P, var: bool, value: Vec<Cv>| Decl { id, imp, var, name: String::new(), value: Rc::new(value) };
+    if name == "all" {
+        return if global(&d.value) { out.push(long(P::All, false, d.value)) };
+    }
+    if let Some(id) = P::by_name(&name) {
+        if has_var(&d.value) {
+            out.push(long(id, true, d.value));
+        } else if global(&d.value) || apply(probe, init, id, &d.value, &PROBE).is_some() {
+            out.push(long(id, false, d.value));
+        }
+    } else if !longhands(&name).is_empty() {
+        if has_var(&d.value) {
+            out.push(Decl { id: P::Short, imp, var: true, name, value: Rc::new(d.value) });
+        } else if let Some(l) = expand(&name, &d.value) {
+            if l.iter().all(|(id, v)| global(v) || apply(probe, init, *id, v, &PROBE).is_some()) {
+                out.extend(l.into_iter().map(|(id, v)| long(id, false, v)));
+            }
+        }
+    }
+}
+
+fn has_var(v: &[Cv]) -> bool {
+    v.iter().any(|c| match c {
+        Cv::Func(f, a) => matches!(f.as_str(), "var" | "env") || has_var(a),
+        Cv::Block(_, a) => has_var(a),
+        _ => false,
+    })
+}
+
+/// `inherit`, `initial`, `unset`, `revert`, `revert-layer`.
+pub fn global(v: &[Cv]) -> bool {
+    matches!(keyword(v, &mut [0; 40]), "inherit" | "initial" | "unset" | "revert" | "revert-layer")
+}
+
+/// Nome senza prefissi né alias, con i lati logici tradotti (testo da sinistra a destra).
+fn canonical(name: &str) -> String {
+    let n = name.strip_prefix("-webkit-").unwrap_or(name);
+    let n = match n {
+        "word-wrap" => "overflow-wrap",
+        "grid-gap" => "gap",
+        "grid-row-gap" => "row-gap",
+        "grid-column-gap" => "column-gap",
+        "text-wrap-mode" => "text-wrap",
+        "white-space-collapse" => "white-space",
+        "inline-size" => "width",
+        "block-size" => "height",
+        "min-inline-size" => "min-width",
+        "max-inline-size" => "max-width",
+        "min-block-size" => "min-height",
+        "max-block-size" => "max-height",
+        "overflow-inline" => "overflow-x",
+        "overflow-block" => "overflow-y",
+        "border-start-start-radius" => "border-top-left-radius",
+        "border-start-end-radius" => "border-top-right-radius",
+        "border-end-end-radius" => "border-bottom-right-radius",
+        "border-end-start-radius" => "border-bottom-left-radius",
+        n => n,
+    };
+    if !(n.contains("-inline-") || n.contains("-block-")) {
+        return n.to_string();
+    }
+    let n = n.replace("inline-start", "left").replace("inline-end", "right").replace("block-start", "top").replace("block-end", "bottom");
+    n.strip_prefix("inset-").filter(|r| !r.contains('-')).map(String::from).unwrap_or(n)
+}
+
+// --- Shorthand ------------------------------------------------------------------------------------
+
+/// Longhand di uno shorthand (vuoto = non è uno shorthand che conosciamo).
+fn longhands(n: &str) -> &'static [P] {
+    use P::*;
+    match n {
+        "margin" => &[MarginTop, MarginRight, MarginBottom, MarginLeft],
+        "padding" => &[PaddingTop, PaddingRight, PaddingBottom, PaddingLeft],
+        "inset" => &[Top, Right, Bottom, Left],
+        "border-width" => &[BorderTopWidth, BorderRightWidth, BorderBottomWidth, BorderLeftWidth],
+        "border-style" => &[BorderTopStyle, BorderRightStyle, BorderBottomStyle, BorderLeftStyle],
+        "border-color" => &[BorderTopColor, BorderRightColor, BorderBottomColor, BorderLeftColor],
+        "border-radius" => &[RadiusTl, RadiusTr, RadiusBr, RadiusBl],
+        "border-top" => &[BorderTopWidth, BorderTopStyle, BorderTopColor],
+        "border-right" => &[BorderRightWidth, BorderRightStyle, BorderRightColor],
+        "border-bottom" => &[BorderBottomWidth, BorderBottomStyle, BorderBottomColor],
+        "border-left" => &[BorderLeftWidth, BorderLeftStyle, BorderLeftColor],
+        "border-inline" => &[BorderLeftWidth, BorderLeftStyle, BorderLeftColor, BorderRightWidth, BorderRightStyle, BorderRightColor],
+        "border-block" => &[BorderTopWidth, BorderTopStyle, BorderTopColor, BorderBottomWidth, BorderBottomStyle, BorderBottomColor],
+        "border" => &[
+            BorderTopWidth, BorderTopStyle, BorderTopColor, BorderRightWidth, BorderRightStyle, BorderRightColor,
+            BorderBottomWidth, BorderBottomStyle, BorderBottomColor, BorderLeftWidth, BorderLeftStyle, BorderLeftColor,
+        ],
+        "outline" => &[OutlineWidth, OutlineStyle, OutlineColor],
+        "margin-inline" => &[MarginLeft, MarginRight],
+        "margin-block" => &[MarginTop, MarginBottom],
+        "padding-inline" => &[PaddingLeft, PaddingRight],
+        "padding-block" => &[PaddingTop, PaddingBottom],
+        "inset-inline" => &[Left, Right],
+        "inset-block" => &[Top, Bottom],
+        "border-inline-width" => &[BorderLeftWidth, BorderRightWidth],
+        "border-inline-style" => &[BorderLeftStyle, BorderRightStyle],
+        "border-inline-color" => &[BorderLeftColor, BorderRightColor],
+        "border-block-width" => &[BorderTopWidth, BorderBottomWidth],
+        "border-block-style" => &[BorderTopStyle, BorderBottomStyle],
+        "border-block-color" => &[BorderTopColor, BorderBottomColor],
+        "gap" => &[RowGap, ColumnGap],
+        "overflow" => &[OverflowX, OverflowY],
+        "place-items" => &[AlignItems, JustifyItems],
+        "place-content" => &[AlignContent, JustifyContent],
+        "place-self" => &[AlignSelf, JustifySelf],
+        "background" => &[BackgroundColor, BackgroundImage, BackgroundPosition, BackgroundSize, BackgroundRepeat, BackgroundClip],
+        "font" => &[FontStyle, FontWeight, FontSize, LineHeight, FontFamily],
+        "flex" => &[FlexGrow, FlexShrink, FlexBasis],
+        "flex-flow" => &[FlexDirection, FlexWrap],
+        "grid-column" => &[GridColumnStart, GridColumnEnd],
+        "grid-row" => &[GridRowStart, GridRowEnd],
+        "grid-area" => &[GridRowStart, GridColumnStart, GridRowEnd, GridColumnEnd],
+        "grid-template" => &[GridTemplateRows, GridTemplateColumns, GridTemplateAreas],
+        "grid" => &[GridTemplateRows, GridTemplateColumns, GridTemplateAreas, GridAutoRows, GridAutoColumns, GridAutoFlow],
+        "text-decoration" => &[TextDecorationLine, TextDecorationColor],
+        "list-style" => &[ListStyleType, ListStylePosition],
+        "columns" => &[ColumnWidth, ColumnCount],
+        "mask" => &[MaskImage, MaskPosition, MaskSize, MaskRepeat, MaskClip, MaskComposite],
+        "container" => &[ContainerName, ContainerType],
+        _ => &[],
+    }
+}
+
+/// Valore diviso agli spazi.
+fn words(v: &[Cv]) -> Vec<&[Cv]> {
+    v.split(|c| *c == Cv::Tok(Tok::Ws)).filter(|w| !w.is_empty()).collect()
+}
+
+fn id(k: &str) -> Vec<Cv> {
+    alloc::vec![Cv::Tok(Tok::Ident(k.into()))]
+}
+
+fn num(n: f32) -> Vec<Cv> {
+    alloc::vec![Cv::Tok(Tok::Number(n, true))]
+}
+
+fn is_word(v: &[Cv], list: &[&str]) -> bool {
+    let mut b = [0; 40];
+    let k = keyword(v, &mut b);
+    !k.is_empty() && list.contains(&k)
+}
+
+/// Unione degli strati di una maschera: a coppie, nome attuale e nomi di WebKit.
+const COMPOSITE: &[&str] = &["add", "subtract", "intersect", "exclude", "source-over", "source-out", "source-in", "xor"];
+const LINE_STYLES: &[&str] = &["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset", "auto", "-hk-control"];
+
+/// Uno, due, tre o quattro valori per i quattro lati (o angoli).
+fn four(w: &[&[Cv]]) -> Option<Vec<Vec<Cv>>> {
+    let i = match w.len() {
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        4 => [0, 1, 2, 3],
+        _ => return None,
+    };
+    Some(i.iter().map(|&i| w[i].to_vec()).collect())
+}
+
+/// Apre uno shorthand (senza `var()`): coppie longhand e valore; `None` = non valido.
+pub(super) fn expand(name: &str, v: &[Cv]) -> Option<Vec<(P, Vec<Cv>)>> {
+    let ids = longhands(name);
+    if global(v) {
+        return Some(ids.iter().map(|&p| (p, v.to_vec())).collect());
+    }
+    let w = words(v);
+    let is_color = |v: &[Cv]| parse_color(v, Color::BLACK).is_some();
+    let vals: Vec<Vec<Cv>> = match name {
+        "margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color" => four(&w)?,
+        "border-radius" => {
+            // Raggi orizzontali / verticali.
+            let mut p = v.split(|c| *c == Cv::Tok(Tok::Delim('/')));
+            let mut out = four(&words(p.next()?))?;
+            if let Some(v) = p.next() {
+                for (h, mut v) in out.iter_mut().zip(four(&words(v))?) {
+                    h.push(Cv::Tok(Tok::Ws));
+                    h.append(&mut v);
+                }
+            }
+            out
+        }
+        "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "outline" => {
+            let mut t = [id("medium"), id("none"), id("currentcolor")];
+            for p in &w {
+                let i = if is_word(p, LINE_STYLES) { 1 } else if is_color(p) { 2 } else { 0 };
+                t[i] = p.to_vec();
+            }
+            (0..ids.len()).map(|i| t[i % 3].clone()).collect()
+        }
+        "background" | "mask" => {
+            let (mut color, mut out) = (id("transparent"), <[Vec<Cv>; 6]>::default());
+            for layer in split_commas(v) {
+                // immagine, posizione, misura, ripetizione, ritaglio, unione
+                let mut l: [Vec<Cv>; 6] = Default::default();
+                let mut slash = false;
+                for c in layer.iter().filter(|c| **c != Cv::Tok(Tok::Ws)) {
+                    let one = core::slice::from_ref(c);
+                    let i = if is_color(one) {
+                        color = one.to_vec();
+                        continue;
+                    } else if matches!(c, Cv::Tok(Tok::Url(_))) || matches!(c, Cv::Func(f, _) if f == "url" || f.ends_with("gradient") || f.ends_with("image-set")) || is_word(one, &["none"]) {
+                        0
+                    } else if *c == Cv::Tok(Tok::Delim('/')) {
+                        slash = true;
+                        continue;
+                    } else if is_word(one, &["scroll", "fixed", "local", "alpha", "luminance", "match-source"]) {
+                        continue;
+                    } else if is_word(one, COMPOSITE) {
+                        5
+                    } else if is_word(one, &["border-box", "padding-box", "content-box", "text"]) {
+                        l[4].clear();
+                        4
+                    } else if is_word(one, &["repeat", "repeat-x", "repeat-y", "no-repeat", "space", "round"]) {
+                        3
+                    } else if slash && l[2].len() < 4 && (is_word(one, &["cover", "contain", "auto"]) || !matches!(c, Cv::Tok(Tok::Ident(_)))) {
+                        2
+                    } else {
+                        1
+                    };
+                    l[i].extend([c.clone(), Cv::Tok(Tok::Ws)]);
+                }
+                for (i, def) in ["none", "", "auto", "repeat", "border-box", "add"].iter().enumerate() {
+                    if !out[i].is_empty() {
+                        out[i].push(Cv::Tok(Tok::Comma));
+                    }
+                    if l[i].is_empty() {
+                        l[i] = if i == 1 { alloc::vec![Cv::Tok(Tok::Percentage(0.0)), Cv::Tok(Tok::Ws), Cv::Tok(Tok::Percentage(0.0))] } else { id(def) };
+                    }
+                    out[i].append(&mut l[i]);
+                }
+            }
+            let [image, pos, size, rep, clip, op] = out;
+            if name == "mask" { alloc::vec![image, pos, size, rep, clip, op] } else { alloc::vec![color, image, pos, size, rep, clip] }
+        }
+        "font" => {
+            // [style] [weight] size[/line-height] family; le parole di sistema valgono il carattere di sistema.
+            let sizes = ["xx-small", "x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large", "smaller", "larger"];
+            if is_word(v, &["caption", "icon", "menu", "message-box", "small-caption", "status-bar"]) {
+                return expand(name, &super::syntax::parse_values("13.333px sans-serif"));
+            }
+            let mut t = [id("normal"), id("normal"), Vec::new(), id("normal"), Vec::new()];
+            let is_size = |c: &Cv| matches!(c, Cv::Tok(Tok::Dimension(..) | Tok::Percentage(_)) | Cv::Func(..)) || is_word(core::slice::from_ref(c), &sizes);
+            let at = v.iter().position(is_size)?;
+            for p in words(&v[..at]) {
+                if is_word(p, &["italic", "oblique"]) {
+                    t[0] = p.to_vec();
+                } else if is_word(p, &["bold", "bolder", "lighter"]) || matches!(p, [Cv::Tok(Tok::Number(..))]) {
+                    t[1] = p.to_vec();
+                }
+            }
+            // `12px/1.5`, `12px / 1.5`.
+            let rest = &v[at..];
+            t[2] = alloc::vec![rest[0].clone()];
+            let mut i = 1;
+            let skip = |i: &mut usize| while rest.get(*i) == Some(&Cv::Tok(Tok::Ws)) { *i += 1 };
+            skip(&mut i);
+            if rest.get(i) == Some(&Cv::Tok(Tok::Delim('/'))) {
+                i += 1;
+                skip(&mut i);
+                t[3] = alloc::vec![rest.get(i)?.clone()];
+                i += 1;
+                skip(&mut i);
+            }
+            t[4] = rest[i.min(rest.len())..].to_vec();
+            if t[4].is_empty() {
+                return None;
+            }
+            t.into()
+        }
+        "flex" => match keyword(v, &mut [0; 40]) {
+            "none" => alloc::vec![num(0.0), num(0.0), id("auto")],
+            "auto" => alloc::vec![num(1.0), num(1.0), id("auto")],
+            _ => {
+                let is_num = |x: &[Cv]| x.len() == 1 && parse_num(&x[0], &PROBE).is_some();
+                let nums: Vec<&&[Cv]> = w.iter().filter(|x| is_num(x)).collect();
+                let basis = w.iter().find(|x| !is_num(x)).or(nums.get(2).copied());
+                let g = |i: usize| nums.get(i).map_or(num(1.0), |x| x.to_vec());
+                alloc::vec![g(0), g(1), basis.map_or(alloc::vec![Cv::Tok(Tok::Percentage(0.0))], |b| b.to_vec())]
+            }
+        },
+        "flex-flow" => {
+            let mut t = [id("row"), id("nowrap")];
+            for p in &w {
+                t[is_word(p, &["wrap", "nowrap", "wrap-reverse"]) as usize] = p.to_vec();
+            }
+            t.into()
+        }
+        "grid-column" | "grid-row" | "grid-area" => {
+            let parts: Vec<&[Cv]> = v.split(|c| *c == Cv::Tok(Tok::Delim('/'))).collect();
+            // Il lato che manca: lo stesso nome, altrimenti automatico.
+            let named = |p: &[Cv]| if matches!(parse_line(p), Some(GridLine::Name(_))) { p.to_vec() } else { id("auto") };
+            let mut t: Vec<Vec<Cv>> = parts.iter().map(|p| p.to_vec()).collect();
+            while t.len() < ids.len() {
+                t.push(named(&t[t.len().saturating_sub(2)]));
+            }
+            t
+        }
+        "grid-template" | "grid" => {
+            let flow = |p: &[Cv]| p.iter().any(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i == "auto-flow"));
+            let mut half = v.split(|c| *c == Cv::Tok(Tok::Delim('/')));
+            let (a, b) = (half.next()?, half.next().unwrap_or(&[]));
+            let rest = |p: &[Cv]| -> Vec<Cv> { p.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Ident(i)) if i == "auto-flow" || i == "dense")).cloned().collect() };
+            let or = |v: Vec<Cv>, d: &str| if v.iter().all(|c| *c == Cv::Tok(Tok::Ws)) { id(d) } else { v };
+            let mut t = [id("none"), id("none"), id("none"), id("auto"), id("auto"), id("row")];
+            let dense = |mut f: Vec<Cv>, p: &[Cv]| {
+                if p.iter().any(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i == "dense")) {
+                    f.extend([Cv::Tok(Tok::Ws), Cv::Tok(Tok::Ident("dense".into()))]);
+                }
+                f
+            };
+            if flow(a) {
+                (t[3], t[1], t[5]) = (or(rest(a), "auto"), or(b.to_vec(), "none"), dense(id("row"), a));
+            } else if flow(b) {
+                (t[0], t[4], t[5]) = (or(a.to_vec(), "none"), or(rest(b), "auto"), dense(id("column"), b));
+            } else if a.iter().any(|c| matches!(c, Cv::Tok(Tok::Str(_)))) {
+                // Righe con le aree: `"a b" 40px "c d" 1fr / colonne`.
+                let (mut areas, mut rows, mut open) = (Vec::new(), Vec::new(), false);
+                for c in a.iter().filter(|c| **c != Cv::Tok(Tok::Ws)) {
+                    match c {
+                        Cv::Tok(Tok::Str(_)) => {
+                            if open {
+                                rows.extend(id("auto"));
+                            }
+                            areas.push(c.clone());
+                            open = true;
+                        }
+                        Cv::Block('[', _) => {}
+                        c => {
+                            rows.push(c.clone());
+                            open = false;
+                        }
+                    }
+                }
+                if open {
+                    rows.extend(id("auto"));
+                }
+                (t[0], t[1], t[2]) = (rows, or(b.to_vec(), "none"), areas);
+            } else {
+                (t[0], t[1]) = (or(a.to_vec(), "none"), or(b.to_vec(), "none"));
+            }
+            t[..ids.len()].to_vec()
+        }
+        "text-decoration" => {
+            let mut line: Vec<Cv> = Vec::new();
+            let mut color = id("currentcolor");
+            for p in &w {
+                if is_word(p, &["none", "underline", "overline", "line-through", "blink"]) {
+                    line.extend(p.iter().cloned().chain([Cv::Tok(Tok::Ws)]));
+                } else if is_color(p) {
+                    color = p.to_vec();
+                }
+            }
+            alloc::vec![if line.is_empty() { id("none") } else { line }, color]
+        }
+        "list-style" => {
+            let mut t = [id("disc"), id("outside")];
+            for p in &w {
+                if is_word(p, &["inside", "outside"]) {
+                    t[1] = p.to_vec();
+                } else if matches!(p, [Cv::Tok(Tok::Ident(_) | Tok::Str(_))]) {
+                    t[0] = p.to_vec();
+                }
+            }
+            t.into()
+        }
+        "columns" => {
+            let mut t = [id("auto"), id("auto")];
+            for p in &w {
+                t[matches!(p, [Cv::Tok(Tok::Number(..))]) as usize] = p.to_vec();
+            }
+            t.into()
+        }
+        "container" => {
+            let mut p = v.split(|c| *c == Cv::Tok(Tok::Delim('/')));
+            alloc::vec![p.next()?.to_vec(), p.next().map_or(id("normal"), |t| t.to_vec())]
+        }
+        // Coppie: un valore vale per entrambi.
+        _ => match w.as_slice() {
+            [a] => alloc::vec![a.to_vec(), a.to_vec()],
+            [a, b] => alloc::vec![a.to_vec(), b.to_vec()],
+            _ => return None,
+        },
+    };
+    Some(ids.iter().copied().zip(vals).collect())
+}
+
+// --- Lettura dei valori -----------------------------------------------------------------------------
+
+/// Angolo in gradi (`deg`, `turn`, `rad`, `grad`; 0 senza unità).
+pub(super) fn angle(c: &Cv) -> Option<f32> {
+    match c {
+        Cv::Tok(Tok::Dimension(n, u)) => Some(match u.to_ascii_lowercase().as_str() {
+            "deg" => *n,
+            "turn" => n * 360.0,
+            "rad" => n * 57.29578,
+            "grad" => n * 0.9,
+            _ => return None,
+        }),
+        Cv::Tok(Tok::Number(n, _)) if *n == 0.0 => Some(0.0),
+        // `calc(45deg * -1)`: angoli in radianti dentro `calc()`.
+        Cv::Func(..) => parse_num(c, &PROBE).map(|r| r * 57.29578),
+        _ => None,
+    }
+}
+
+/// Matrice 2×2 di rotazione di `d` gradi.
+pub fn rotation(d: f32) -> [f32; 4] {
+    let (s, c) = (sin(d.to_radians()), cos(d.to_radians()));
+    [c, s, -s, c]
+}
+
+/// Prodotto di matrici 2×2 per colonne (`m` poi `f`).
+pub fn mul(m: [f32; 4], f: [f32; 4]) -> [f32; 4] {
+    [m[0] * f[0] + m[2] * f[1], m[1] * f[0] + m[3] * f[1], m[0] * f[2] + m[2] * f[3], m[1] * f[2] + m[3] * f[3]]
+}
+
+/// Indirizzo di `url(…)`, `"…"` o del primo candidato di `image-set()`.
+fn url_of(c: &Cv) -> Option<String> {
+    match c {
+        Cv::Tok(Tok::Url(u) | Tok::Str(u)) => Some(u.clone()),
+        Cv::Func(f, a) if f == "url" || f.ends_with("image-set") => a.iter().find_map(url_of),
+        _ => None,
+    }
+}
+
+fn layers<T>(v: &[Cv], f: impl Fn(&[Cv]) -> Option<T>) -> Option<Vec<T>> {
+    split_commas(v).into_iter().map(f).collect()
+}
+
+/// Famiglia di caratteri conosciuta: 0 senza grazie, 1 con grazie, 2 a larghezza fissa.
+fn family_kind(f: &str) -> Option<u8> {
+    let l = f.to_ascii_lowercase();
+    let has = |k: &[&str]| k.iter().any(|x| l.contains(x));
+    if has(&["mono", "courier", "consolas", "menlo", "monaco", " code"]) {
+        Some(2)
+    } else if l == "serif" || l == "ui-serif" || has(&["times", "georgia", "garamond", "palatino", "cambria", "merriweather", "playfair", "baskerville", "libertin", "bodoni", " serif", "didot", "lora", "charter", "constantia"]) {
+        Some(1)
+    } else if has(&["sans", "arial", "helvetica", "verdana", "tahoma", "trebuchet", "segoe", "roboto", "system-ui", "inter", "ubuntu", "cantarell", "lucida grande", "blinkmacsystemfont", "-apple-system", "ui-rounded", "fantasy", "cursive"]) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Applica un valore (già senza `var()` né parole globali). `None` = non valido: lo stile non cambia.
+pub(super) fn apply(s: &mut ComputedStyle, p: &ComputedStyle, prop: P, v: &[Cv], ctx: &UnitCtx) -> Option<()> {
+    use P::*;
+    let mut buf = [0; 40];
+    let k = keyword(v, &mut buf);
+    let lp = || parse_lp(single(v)?, ctx);
+    let len = || lp().filter(|l| !l.relative()).map(|l| l.px);
+    let nr = || parse_num(single(v)?, ctx);
+    // Numero o percentuale come frazione.
+    let frac = |c: &Cv| match c {
+        Cv::Tok(Tok::Percentage(p)) => Some(p / 100.0),
+        c => parse_num(c, ctx).or_else(|| parse_lp(c, ctx).filter(|l| l.px == 0.0).map(|l| l.pct / 100.0)),
+    };
+    let toks = || v.iter().filter(|c| **c != Cv::Tok(Tok::Ws));
+    let has = |w: &str| v.iter().any(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case(w)));
+    let side = |base: P| prop as usize - base as usize;
+    // Misura non negativa, con le parole di contenuto.
+    let size = || {
+        Some(match k {
+            "auto" | "none" => Size::Auto,
+            "min-content" | "-webkit-min-content" => Size::Min,
+            "max-content" | "-webkit-max-content" | "intrinsic" => Size::Max,
+            "fit-content" | "-webkit-fit-content" => Size::Fit,
+            "stretch" | "-webkit-fill-available" => Size::Fill,
+            _ => match single(v)? {
+                Cv::Func(f, _) if f == "fit-content" => Size::Fit,
+                c => Size::Lp(parse_lp(c, ctx).filter(|l| !matches!(c, Cv::Tok(_)) || (l.px >= 0.0 && l.pct >= 0.0))?),
+            },
+        })
+    };
+    match prop {
+        FontSize => {
+            let pf = p.font_size;
+            let abs = match k {
+                "xx-small" => Some(9.0),
+                "x-small" => Some(10.0),
+                "small" => Some(13.0),
+                "medium" => Some(16.0),
+                "large" => Some(18.0),
+                "x-large" => Some(24.0),
+                "xx-large" => Some(32.0),
+                "xxx-large" => Some(48.0),
+                _ => None,
+            };
+            let rel = match k {
+                "smaller" => Some(pf / 1.2),
+                "larger" => Some(pf * 1.2),
+                _ => None,
+            };
+            if let Some(a) = abs {
+                (s.font_size, s.size_kw, s.mono13) = (a, true, false);
+            } else {
+                // em e % sono relativi al font del genitore.
+                let c = single(v)?;
+                let new = match rel {
+                    Some(r) => r,
+                    None => parse_lp(c, &UnitCtx { font_size: pf, ..*ctx })?.resolve(pf),
+                };
+                if new < 0.0 {
+                    return None;
+                }
+                s.font_size = new;
+                s.size_kw = p.size_kw && (rel.is_some() || matches!(c, Cv::Tok(Tok::Percentage(_))) || matches!(c, Cv::Tok(Tok::Dimension(_, u)) if u.eq_ignore_ascii_case("em")));
+            }
+        }
+        Color => s.color = parse_color(v, p.color)?,
+        TextFill => s.color = parse_color(v, s.color)?,
+        FontFamily => {
+            let mut fams = Vec::new();
+            for f in split_commas(v) {
+                let mut name = String::new();
+                for c in f {
+                    match c {
+                        Cv::Tok(Tok::Ident(i) | Tok::Str(i)) => {
+                            if !name.is_empty() {
+                                name.push(' ');
+                            }
+                            name.push_str(i);
+                        }
+                        Cv::Tok(Tok::Ws) => {}
+                        _ => return None,
+                    }
+                }
+                if !name.is_empty() {
+                    fams.push(name);
+                }
+            }
+            if fams.is_empty() {
+                return None;
+            }
+            let kind = fams.iter().find_map(|f| family_kind(f)).unwrap_or(0);
+            (s.monospace, s.serif) = (kind == 2, kind == 1);
+            // Il solo `monospace` riduce la misura predefinita da 16 a 13 px, come tutti i browser.
+            let only = fams.len() == 1 && fams[0].eq_ignore_ascii_case("monospace");
+            if s.size_kw && only != s.mono13 {
+                s.font_size *= if only { 13.0 / 16.0 } else { 16.0 / 13.0 };
+                s.mono13 = only;
+            }
+            s.font_family = Rc::new(fams);
+        }
+        FontWeight => {
+            s.font_weight = match k {
+                "normal" => 400,
+                "bold" => 700,
+                "bolder" => if p.font_weight < 350 { 400 } else if p.font_weight < 550 { 700 } else { 900 },
+                "lighter" => if p.font_weight < 550 { 100 } else if p.font_weight < 750 { 400 } else { 700 },
+                _ => nr().filter(|n| (1.0..=1000.0).contains(n))? as u16,
+            }
+        }
+        FontStyle => s.italic = match toks().next()? { Cv::Tok(Tok::Ident(i)) => match i.to_ascii_lowercase().as_str() { "normal" => false, "italic" | "oblique" => true, _ => return None }, _ => return None },
+        LineHeight => {
+            s.line_height = if k == "normal" {
+                super::style::LineHeight::Normal
+            } else if let Some(n) = nr() {
+                super::style::LineHeight::Number(n.max(0.0))
+            } else {
+                // Le percentuali si riferiscono al font dell'elemento.
+                super::style::LineHeight::Px(lp()?.resolve(s.font_size).max(0.0))
+            }
+        }
+        Display => {
+            use super::style::Display as D;
+            // Sintassi a due valori: `block flex`, `inline flow-root`.
+            let two = words(v).len() == 2;
+            let (inline, inner) = (two && has("inline"), ["flex", "grid", "flow-root", "table", "flow", "list-item"].into_iter().find(|w| two && has(w)));
+            let k = match inner {
+                Some("flex") => if inline { "inline-flex" } else { "flex" },
+                Some("grid") => if inline { "inline-grid" } else { "grid" },
+                Some("table") => if inline { "inline-table" } else { "table" },
+                Some("flow-root") => if inline { "inline-block" } else { "flow-root" },
+                Some("list-item") => "list-item",
+                Some(_) => if inline { "inline" } else { "block" },
+                None => k,
+            };
+            let d = match k {
+                "none" => D::None,
+                "block" | "flow-root" | "-webkit-inline-box" => D::Block,
+                "inline" | "ruby" | "ruby-text" => D::Inline,
+                "inline-block" => D::InlineBlock,
+                "list-item" => D::ListItem,
+                "flex" | "grid" | "-webkit-flex" | "-webkit-box" => D::Flex,
+                "inline-flex" | "inline-grid" | "-webkit-inline-flex" => D::InlineFlex,
+                "table" => D::Table,
+                "inline-table" => D::InlineTable,
+                "table-row" => D::TableRow,
+                "table-cell" => D::TableCell,
+                "table-row-group" => D::TableGroup,
+                "table-header-group" => D::TableHead,
+                "table-footer-group" => D::TableFoot,
+                "table-column" | "table-column-group" => D::TableCol,
+                "table-caption" => D::Caption,
+                "contents" => D::Contents,
+                _ => return None,
+            };
+            (s.display, s.is_grid, s.flow_root) = (d, k.ends_with("grid"), k == "flow-root");
+        }
+        Position => {
+            use super::style::Position as Q;
+            s.position = match k {
+                "static" => Q::Static,
+                "relative" => Q::Relative,
+                "absolute" => Q::Absolute,
+                "fixed" => Q::Fixed,
+                "sticky" | "-webkit-sticky" => Q::Sticky,
+                _ => return None,
+            }
+        }
+        Float => {
+            (s.float, s.float_right) = match k {
+                "none" => (false, false),
+                "left" | "inline-start" => (true, false),
+                "right" | "inline-end" => (true, true),
+                _ => return None,
+            }
+        }
+        Clear => {
+            s.clear = match k {
+                "none" => (false, false),
+                "left" | "inline-start" => (true, false),
+                "right" | "inline-end" => (false, true),
+                "both" => (true, true),
+                _ => return None,
+            }
+        }
+        Visibility => s.visibility_hidden = match k { "visible" => false, "hidden" | "collapse" => true, _ => return None },
+        BackgroundColor => s.background_color = parse_color(v, s.color)?,
+        BackgroundImage | MaskImage => {
+            let cur = s.color;
+            let mut image = layers(v, |l| {
+                Some(match single(l)? {
+                    Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("none") => BgImage::None,
+                    Cv::Func(f, a) if f.ends_with("gradient") => {
+                        BgImage::Grad(parse_gradient(f, a, ctx, cur).filter(|_| !f.starts_with("-moz") && !f.starts_with("-o-") && !f.starts_with("-ms-"))?)
+                    }
+                    c => BgImage::Url(url_of(c)?),
+                })
+            })?;
+            if image.iter().all(|i| *i == BgImage::None) {
+                image.clear();
+            }
+            if prop == MaskImage { s.mask.image = image } else { s.bg.image = image }
+        }
+        BackgroundSize | MaskSize => {
+            let size = layers(v, |l| {
+                let t: Vec<&Cv> = l.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+                let one = |c: &Cv| match c {
+                    Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("auto") => Some(None),
+                    c => parse_lp(c, ctx).map(Some),
+                };
+                match t.as_slice() {
+                    [Cv::Tok(Tok::Ident(i))] if i.eq_ignore_ascii_case("cover") => Some(BgSize::Fit(true)),
+                    [Cv::Tok(Tok::Ident(i))] if i.eq_ignore_ascii_case("contain") => Some(BgSize::Fit(false)),
+                    [a] => Some(BgSize::Wh(one(a)?, None)),
+                    [a, b] => Some(BgSize::Wh(one(a)?, one(b)?)),
+                    _ => None,
+                }
+            })?;
+            if prop == MaskSize { s.mask.size = size } else { s.bg.size = size }
+        }
+        BackgroundPosition | MaskPosition | ObjectPosition => {
+            let pos = layers(v, |l| {
+                let t: Vec<&Cv> = l.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+                let ok = |c: &Cv| is_word(core::slice::from_ref(c), &["left", "right", "top", "bottom", "center"]) || parse_lp(c, ctx).is_some();
+                (!t.is_empty() && t.len() <= 4 && t.iter().all(|c| ok(c))).then(|| parse_pos(&t, ctx))
+            })?;
+            match prop {
+                ObjectPosition => s.object_pos = pos[0],
+                MaskPosition => s.mask.pos = pos,
+                _ => s.bg.pos = pos,
+            }
+        }
+        BackgroundPositionX | BackgroundPositionY => {
+            let x = prop == BackgroundPositionX;
+            let l = match k {
+                "left" | "top" => Lp::ZERO,
+                "center" => Lp::pct(50.0),
+                "right" | "bottom" => Lp::pct(100.0),
+                _ => parse_lp(single(split_commas(v)[0])?, ctx)?,
+            };
+            if s.bg.pos.is_empty() {
+                s.bg.pos.push((Lp::ZERO, Lp::ZERO));
+            }
+            s.bg.pos.iter_mut().for_each(|q| if x { q.0 = l } else { q.1 = l });
+        }
+        BackgroundRepeat | MaskRepeat => {
+            let repeat = layers(v, |l| {
+                let one = |w: &[Cv]| match keyword(w, &mut [0; 40]) {
+                    "repeat" | "space" | "round" => Some((true, true)),
+                    "no-repeat" => Some((false, false)),
+                    "repeat-x" => Some((true, false)),
+                    "repeat-y" => Some((false, true)),
+                    _ => None,
+                };
+                match words(l).as_slice() {
+                    [a] => one(a),
+                    [a, b] => Some((one(a)?.0, one(b)?.1)),
+                    _ => None,
+                }
+            })?;
+            if prop == MaskRepeat { s.mask.repeat = repeat } else { s.bg.repeat = repeat }
+        }
+        MaskClip => {
+            s.mask.clip = layers(v, |l| Some(match keyword(l, &mut [0; 40]) {
+                "padding-box" => 1,
+                "content-box" => 2,
+                _ => 0,
+            }))?
+        }
+        MaskComposite => s.mask.op = layers(v, |l| COMPOSITE.iter().position(|c| is_word(l, &[c])).map(|i| i as u8 % 4))?,
+        BackgroundClip => {
+            s.bg_clip = match keyword(split_commas(v)[0], &mut [0; 40]) {
+                "border-box" => 0,
+                "padding-box" => 1,
+                "content-box" => 2,
+                "text" => 3,
+                _ => return None,
+            }
+        }
+        TextAlign => {
+            use super::style::TextAlign as T;
+            (s.text_align, s.align_blocks) = match k {
+                "left" | "start" | "match-parent" | "-webkit-left" => (T::Left, 0),
+                "right" | "end" => (T::Right, 0),
+                "-webkit-right" => (T::Right, 2),
+                "center" => (T::Center, 0),
+                "-webkit-center" => (T::Center, 1),
+                "justify" => (T::Justify, 0),
+                _ => return None,
+            }
+        }
+        VerticalAlign => {
+            s.vertical_align = match k {
+                "baseline" => VAlign::Baseline,
+                "sub" => VAlign::Sub,
+                "super" => VAlign::Super,
+                "middle" | "-webkit-baseline-middle" => VAlign::Middle,
+                "text-top" => VAlign::TextTop,
+                "text-bottom" => VAlign::TextBottom,
+                "top" => VAlign::Top,
+                "bottom" => VAlign::Bottom,
+                _ => VAlign::Len(lp()?),
+            }
+        }
+        TextDecorationLine => {
+            if !toks().all(|c| matches!(c, Cv::Tok(Tok::Ident(_)))) {
+                return None;
+            }
+            (s.underline, s.line_through) = (has("underline"), has("line-through"));
+        }
+        TextDecorationColor => s.deco_color = if k == "currentcolor" { None } else { Some(parse_color(v, s.color)?) },
+        TextShadow => s.text_shadow = if k == "none" { None } else { parse_shadows(v, ctx, s.color)?.first().copied() },
+        WhiteSpace => {
+            use super::style::WhiteSpace as W;
+            s.white_space = match k {
+                "normal" | "collapse" => W::Normal,
+                "pre" => W::Pre,
+                "nowrap" => W::Nowrap,
+                "pre-wrap" | "break-spaces" | "preserve" => W::PreWrap,
+                "pre-line" | "preserve-breaks" => W::PreLine,
+                _ => return None,
+            }
+        }
+        TextWrap => {
+            use super::style::WhiteSpace as W;
+            s.white_space = match (k, s.white_space) {
+                ("nowrap", W::PreWrap) => W::Pre,
+                ("nowrap", W::Normal) => W::Nowrap,
+                ("wrap" | "balance" | "pretty" | "stable" | "auto", W::Nowrap) => W::Normal,
+                ("nowrap" | "wrap" | "balance" | "pretty" | "stable" | "auto", w) => w,
+                _ => return None,
+            }
+        }
+        TextTransform => {
+            use super::style::TextTransform as T;
+            s.text_transform = match k {
+                "none" => T::None,
+                "uppercase" => T::Uppercase,
+                "lowercase" => T::Lowercase,
+                "capitalize" => T::Capitalize,
+                _ => return None,
+            }
+        }
+        TextIndent => s.text_indent = parse_lp(toks().next()?, ctx)?,
+        LetterSpacing => s.letter_spacing = if k == "normal" { 0.0 } else { lp()?.resolve(s.font_size) },
+        WordSpacing => s.word_spacing = if k == "normal" { 0.0 } else { lp()?.resolve(s.font_size) },
+        OverflowWrap => s.overflow_wrap = match k { "normal" => 0, "break-word" => 1, "anywhere" => 2, _ => return None },
+        WordBreak => match k {
+            "normal" | "keep-all" | "auto-phrase" => s.break_all = false,
+            "break-all" => s.break_all = true,
+            "break-word" => s.overflow_wrap = 2,
+            _ => return None,
+        },
+        TextOverflow => s.ellipsis = match words(v).last().map(|w| keyword(w, &mut [0; 40]) == "clip") { Some(clip) => !clip, None => return None },
+        LineClamp => s.line_clamp = if matches!(k, "none" | "auto") { 0 } else { nr().filter(|n| *n >= 1.0)? as u32 },
+        MarginTop | MarginRight | MarginBottom | MarginLeft => s.margin[side(MarginTop)] = if k == "auto" { Size::Auto } else { Size::Lp(lp()?) },
+        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft => {
+            s.padding[side(PaddingTop)] = lp().filter(|l| l.px >= 0.0 && l.pct >= 0.0 || matches!(single(v), Some(Cv::Func(..))))?;
+        }
+        BorderTopWidth | BorderRightWidth | BorderBottomWidth | BorderLeftWidth | OutlineWidth => {
+            let w = match k {
+                "thin" => 1.0,
+                "medium" => 3.0,
+                "thick" => 5.0,
+                _ => len().filter(|w| *w >= 0.0)?,
+            };
+            // Bordi sottili ma non nulli: almeno un pixel; gli altri interi (come fanno i browser).
+            let w = if w > 0.0 && w < 1.0 { 1.0 } else { w as u32 as f32 };
+            if prop == OutlineWidth { s.outline.0 = w } else { s.border_width[side(BorderTopWidth)] = w }
+        }
+        BorderTopStyle | BorderRightStyle | BorderBottomStyle | BorderLeftStyle | OutlineStyle => {
+            let b = match k {
+                "none" | "hidden" => BorderStyle::None,
+                "solid" | "auto" => BorderStyle::Solid,
+                "dashed" => BorderStyle::Dashed,
+                "dotted" => BorderStyle::Dotted,
+                "double" => BorderStyle::Double,
+                "groove" => BorderStyle::Groove,
+                "ridge" => BorderStyle::Ridge,
+                "inset" => BorderStyle::Inset,
+                "outset" => BorderStyle::Outset,
+                "-hk-control" => BorderStyle::Control,
+                _ => return None,
+            };
+            if prop == OutlineStyle { s.outline_style = b } else { s.border_style[side(BorderTopStyle)] = b }
+        }
+        BorderTopColor | BorderRightColor | BorderBottomColor | BorderLeftColor => s.border_color[side(BorderTopColor)] = parse_color(v, s.color)?,
+        RadiusTl | RadiusTr | RadiusBr | RadiusBl => {
+            let one = |c: &Cv| parse_lp(c, ctx).filter(|l| l.px >= 0.0 && l.pct >= 0.0);
+            let mut t = toks();
+            let x = one(t.next()?)?;
+            s.radius[side(RadiusTl)] = (x, t.next().map_or(Some(x), one)?);
+        }
+        OutlineOffset => s.outline.1 = len()?,
+        OutlineColor => s.outline.2 = if matches!(k, "invert" | "auto") { s.color } else { parse_color(v, s.color)? },
+        Width => s.width = size()?,
+        Height => s.height = size()?,
+        MinWidth => s.min_width = size()?,
+        MaxWidth => s.max_width = size()?,
+        MinHeight => s.min_height = size()?,
+        MaxHeight => s.max_height = size()?,
+        AspectRatio => {
+            let n: Vec<f32> = toks().filter_map(|c| parse_num(c, ctx)).collect();
+            s.aspect = match n.as_slice() {
+                [] if k == "auto" => None,
+                [a] if *a > 0.0 => Some(*a),
+                [a, b] if *a > 0.0 && *b > 0.0 => Some(a / b),
+                [_, _] => None,
+                _ => return None,
+            }
+        }
+        BoxSizing => s.border_box = match k { "border-box" => true, "content-box" => false, _ => return None },
+        FlexDirection => {
+            use super::style::FlexDirection as F;
+            s.flex_direction = match k {
+                "row" => F::Row,
+                "row-reverse" => F::RowReverse,
+                "column" => F::Column,
+                "column-reverse" => F::ColumnReverse,
+                _ => return None,
+            }
+        }
+        FlexWrap => (s.flex_wrap, s.wrap_reverse) = match k { "nowrap" => (false, false), "wrap" => (true, false), "wrap-reverse" => (true, true), _ => return None },
+        JustifyContent | AlignContent => {
+            let last = words(v).last().copied()?;
+            let j = match keyword(last, &mut [0; 40]) {
+                "normal" | "stretch" => Justify::Stretch,
+                "flex-start" | "start" | "left" | "baseline" => Justify::Start,
+                "flex-end" | "end" | "right" => Justify::End,
+                "center" => Justify::Center,
+                "space-between" => Justify::SpaceBetween,
+                "space-around" => Justify::SpaceAround,
+                "space-evenly" => Justify::SpaceEvenly,
+                _ => return None,
+            };
+            if prop == JustifyContent { s.justify_content = j } else { s.align_content = j }
+        }
+        AlignItems | AlignSelf | JustifyItems | JustifySelf => {
+            let last = words(v).last().copied()?;
+            let a = match keyword(last, &mut [0; 40]) {
+                "stretch" | "normal" | "legacy" => Some(Align::Stretch),
+                "flex-start" | "start" | "self-start" | "left" => Some(Align::Start),
+                "flex-end" | "end" | "self-end" | "right" => Some(Align::End),
+                "center" | "anchor-center" => Some(Align::Center),
+                "baseline" => Some(Align::Baseline),
+                "auto" if matches!(prop, AlignSelf | JustifySelf) => None,
+                _ => return None,
+            };
+            match prop {
+                AlignItems => s.align_items = a?,
+                JustifyItems => s.justify_items = a?,
+                AlignSelf => s.align_self = a,
+                _ => s.justify_self = a,
+            }
+        }
+        FlexGrow => s.flex_grow = nr().filter(|n| *n >= 0.0)?,
+        FlexShrink => s.flex_shrink = nr().filter(|n| *n >= 0.0)?,
+        FlexBasis => s.flex_basis = if k == "content" { Size::Max } else { size()? },
+        RowGap | ColumnGap => {
+            let g = if k == "normal" { Lp::ZERO } else { lp()? };
+            if prop == RowGap { s.row_gap = g } else { s.column_gap = g }
+        }
+        Order => s.order = nr()? as i32,
+        GridTemplateColumns => Rc::make_mut(&mut s.grid).cols = parse_tracks(v, ctx)?,
+        GridTemplateRows => Rc::make_mut(&mut s.grid).rows = parse_tracks(v, ctx)?,
+        GridTemplateAreas => Rc::make_mut(&mut s.grid).areas = parse_areas(v)?,
+        GridAutoColumns => Rc::make_mut(&mut s.grid).auto_cols = parse_auto_tracks(v, ctx)?,
+        GridAutoRows => Rc::make_mut(&mut s.grid).auto_rows = parse_auto_tracks(v, ctx)?,
+        GridAutoFlow => {
+            let g = Rc::make_mut(&mut s.grid);
+            (g.flow_column, g.dense) = (has("column"), has("dense"));
+        }
+        GridColumnStart | GridColumnEnd | GridRowStart | GridRowEnd => s.grid_item[side(GridColumnStart)] = parse_line(v)?,
+        ColumnCount => s.columns.0 = if k == "auto" { 0 } else { nr().filter(|n| *n >= 1.0)? as u32 },
+        ColumnWidth => s.columns.1 = if k == "auto" { 0.0 } else { len()?.max(1.0) },
+        BorderCollapse => s.border_collapse = match k { "collapse" => true, "separate" => false, _ => return None },
+        BorderSpacing => {
+            let mut t = toks().map(|c| parse_lp(c, ctx).map(|l| l.px.max(0.0)));
+            let h = t.next()??;
+            s.table_spacing = (h, t.next().unwrap_or(Some(h))?);
+        }
+        TableLayout => s.table_fixed = match k { "fixed" => true, "auto" => false, _ => return None },
+        CaptionSide => s.caption_bottom = match k { "bottom" | "block-end" => true, "top" | "block-start" => false, _ => return None },
+        ListStyleType => {
+            s.list_style = match k {
+                "none" => ListStyle::None,
+                "disc" => ListStyle::Disc,
+                "circle" => ListStyle::Circle,
+                "square" => ListStyle::Square,
+                "lower-alpha" | "lower-latin" => ListStyle::LowerAlpha,
+                "upper-alpha" | "upper-latin" => ListStyle::UpperAlpha,
+                "lower-roman" => ListStyle::LowerRoman,
+                "upper-roman" => ListStyle::UpperRoman,
+                "disclosure-closed" => ListStyle::Disclosure(false),
+                "disclosure-open" => ListStyle::Disclosure(true),
+                "" => match single(v)? {
+                    Cv::Tok(Tok::Str(t)) => t.chars().find(|c| !c.is_whitespace()).map_or(ListStyle::None, ListStyle::Mark),
+                    _ => return None,
+                },
+                // `decimal`, contatori con nome e altre numerazioni.
+                _ => ListStyle::Decimal,
+            }
+        }
+        ListStylePosition => s.list_inside = match k { "inside" => true, "outside" => false, _ => return None },
+        Top | Right | Bottom | Left => {
+            let z = if k == "auto" { Size::Auto } else { Size::Lp(lp()?) };
+            match prop { Top => s.top = z, Right => s.right = z, Bottom => s.bottom = z, _ => s.left = z }
+        }
+        ZIndex => s.z_index = if k == "auto" { None } else { Some(nr()? as i32) },
+        OverflowX | OverflowY => {
+            s.overflow[side(OverflowX)] = match k {
+                "visible" => 0,
+                "hidden" | "clip" => 1,
+                "auto" | "overlay" => 2,
+                "scroll" => 3,
+                _ => return None,
+            }
+        }
+        Opacity => s.opacity = frac(single(v)?)?.clamp(0.0, 1.0),
+        Translate => {
+            if k != "none" {
+                let mut t = toks().map(|c| parse_lp(c, ctx));
+                s.translate = (t.next()??, t.next().unwrap_or(Some(Lp::ZERO))?);
+                s.isolate = true;
+            }
+        }
+        Rotate => {
+            if k != "none" {
+                let a = toks().filter_map(angle).last()?;
+                s.rot += a;
+                s.xform = mul(s.xform, rotation(a));
+                s.isolate = true;
+            }
+        }
+        Scale => {
+            if k != "none" {
+                let n: Vec<f32> = toks().map(frac).collect::<Option<_>>()?;
+                let (x, y) = (*n.first()?, *n.get(1).unwrap_or(&n[0]));
+                if x == y {
+                    s.sc *= x;
+                }
+                s.xform = mul(s.xform, [x, 0.0, 0.0, y]);
+                s.isolate = true;
+            }
+        }
+        Transform => {
+            if k == "none" {
+                return Some(());
+            }
+            s.isolate = true;
+            for c in toks() {
+                let Cv::Func(f, a) = c else { return None };
+                let args: Vec<&Cv> = a.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Ws | Tok::Comma))).collect();
+                let l = |i: usize| args.get(i).and_then(|c| parse_lp(c, ctx));
+                let n = |i: usize| args.get(i).and_then(|c| frac(c));
+                let ang = |i: usize| args.get(i).and_then(|c| angle(c)).unwrap_or(0.0);
+                let mut shift = |x: Lp, y: Lp| {
+                    // Lo spostamento passa per la parte lineare già composta (percentuali solo se dritta).
+                    let m = s.xform;
+                    let mix = |a: f32, u: Lp, b: f32, w: Lp| Lp::new(a * u.px + b * w.px, if b == 0.0 { a * u.pct } else if a == 0.0 { b * w.pct } else { 0.0 });
+                    let (dx, dy) = if m == [1.0, 0.0, 0.0, 1.0] { (x, y) } else { (mix(m[0], x, m[2], y), mix(m[3], y, m[1], x)) };
+                    let add = |a: Lp, b: Lp| if a == Lp::ZERO { b } else { Lp::new(a.px + b.px, a.pct + b.pct) };
+                    s.translate = (add(s.translate.0, dx), add(s.translate.1, dy));
+                };
+                let m = match f.as_str() {
+                    "translate" | "translate3d" => {
+                        shift(l(0)?, l(1).unwrap_or(Lp::ZERO));
+                        continue;
+                    }
+                    "translatex" => {
+                        shift(l(0)?, Lp::ZERO);
+                        continue;
+                    }
+                    "translatey" => {
+                        shift(Lp::ZERO, l(0)?);
+                        continue;
+                    }
+                    "translatez" | "perspective" | "scalez" => continue,
+                    "rotate" | "rotatez" | "rotate3d" => {
+                        let a = ang(args.len().saturating_sub(1));
+                        s.rot += a;
+                        rotation(a)
+                    }
+                    // Rotazioni nello spazio viste di fronte: il lato si accorcia, oltre i 90° si vede il retro.
+                    "rotatex" | "rotatey" => {
+                        let c = cos(ang(0).to_radians());
+                        s.backface.1 ^= c < 0.0;
+                        if f == "rotatex" { [1.0, 0.0, 0.0, c] } else { [c, 0.0, 0.0, 1.0] }
+                    }
+                    "scale" | "scale3d" => {
+                        let x = n(0)?;
+                        let y = n(1).unwrap_or(x);
+                        if x == y {
+                            s.sc *= x;
+                        }
+                        [x, 0.0, 0.0, y]
+                    }
+                    "scalex" => [n(0)?, 0.0, 0.0, 1.0],
+                    "scaley" => [1.0, 0.0, 0.0, n(0)?],
+                    "skew" | "skewx" | "skewy" => {
+                        let t = |d: f32| sin(d.to_radians()) / cos(d.to_radians());
+                        let (x, y) = if f == "skewy" { (0.0, ang(0)) } else { (ang(0), if f == "skew" { ang(1) } else { 0.0 }) };
+                        [1.0, t(y), t(x), 1.0]
+                    }
+                    "matrix" | "matrix3d" => {
+                        let m: Vec<f32> = (0..args.len()).map(n).collect::<Option<_>>()?;
+                        let ix = if f == "matrix" { [0, 1, 2, 3, 4, 5] } else { [0, 1, 4, 5, 12, 13] };
+                        if m.len() <= ix[5] {
+                            return None;
+                        }
+                        shift(Lp::px(m[ix[4]]), Lp::px(m[ix[5]]));
+                        [m[ix[0]], m[ix[1]], m[ix[2]], m[ix[3]]]
+                    }
+                    _ => return None,
+                };
+                s.xform = mul(s.xform, m);
+            }
+        }
+        TransformOrigin => s.origin = parse_pos(&toks().take(2).collect::<Vec<_>>(), ctx),
+        BackfaceVisibility => s.backface.0 = match k { "hidden" => true, "visible" => false, _ => return None },
+        Filter => {
+            let id = super::style::Filter { blur: 0.0, gray: 0.0, sepia: 0.0, invert: 0.0, bright: 1.0, contrast: 1.0, saturate: 1.0 };
+            let mut f = id;
+            for c in toks().filter(|_| k != "none") {
+                let Cv::Func(name, a) = c else { return None };
+                let x = a.iter().find_map(|c| frac(c).or_else(|| parse_lp(c, ctx).map(|l| l.px)));
+                match name.as_str() {
+                    "blur" => f.blur = x.unwrap_or(0.0).max(0.0),
+                    "grayscale" => f.gray = x.unwrap_or(1.0).clamp(0.0, 1.0),
+                    "sepia" => f.sepia = x.unwrap_or(1.0).clamp(0.0, 1.0),
+                    "invert" => f.invert = x.unwrap_or(1.0).clamp(0.0, 1.0),
+                    "brightness" => f.bright = x.unwrap_or(1.0).max(0.0),
+                    "contrast" => f.contrast = x.unwrap_or(1.0).max(0.0),
+                    "saturate" => f.saturate = x.unwrap_or(1.0).max(0.0),
+                    "opacity" => s.opacity *= x.unwrap_or(1.0).clamp(0.0, 1.0),
+                    "drop-shadow" | "hue-rotate" | "url" => {}
+                    _ => return None,
+                }
+            }
+            s.filter = (f != id).then_some(f);
+            s.isolate |= k != "none";
+        }
+        BoxShadow => s.shadows = if k == "none" { Vec::new() } else { parse_shadows(v, ctx, s.color)? },
+        ObjectFit => s.object_fit = match k { "fill" => 0, "contain" => 1, "cover" => 2, "none" => 3, "scale-down" => 4, _ => return None },
+        Animation | AnimationName | AnimationDuration | AnimationDelay | AnimationCount | AnimationDirection | AnimationTiming | AnimationFill => {
+            if k == "none" && matches!(prop, Animation | AnimationName) {
+                s.anim = None;
+                return Some(());
+            }
+            let new = || Box::new(Anim { iter: 1.0, ease: true, ..Anim::default() });
+            if prop == Animation {
+                s.anim = Some(new());
+            }
+            let a = s.anim.get_or_insert_with(new);
+            let mut times = 0;
+            // Solo la prima animazione dell'elenco.
+            for c in v.iter().take_while(|c| !matches!(c, Cv::Tok(Tok::Comma))) {
+                match c {
+                    Cv::Tok(Tok::Dimension(..)) => {
+                        let ms = millis(c)?;
+                        if prop == AnimationDelay || times == 1 { a.delay = ms } else { a.dur = ms }
+                        times += 1;
+                    }
+                    Cv::Tok(Tok::Number(n, _)) => a.iter = *n,
+                    Cv::Tok(Tok::Ident(x)) if prop == AnimationName => a.name = x.clone(),
+                    Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                        "infinite" => a.iter = f32::INFINITY,
+                        "alternate" | "alternate-reverse" => a.alternate = true,
+                        "linear" | "step-start" | "step-end" => a.ease = false,
+                        "forwards" => a.fill |= 1,
+                        "backwards" => a.fill |= 2,
+                        "both" => a.fill = 3,
+                        "ease" | "ease-in" | "ease-out" | "ease-in-out" | "normal" | "reverse" | "running" | "paused" | "none" | "auto" => {}
+                        _ => a.name = x.clone(),
+                    },
+                    Cv::Tok(Tok::Str(x)) => a.name = x.clone(),
+                    _ => {}
+                }
+            }
+        }
+        Transition | TransitionProperty | TransitionDuration | TransitionDelay | TransitionTiming => {
+            if k == "none" {
+                s.trans = None;
+                return Some(());
+            }
+            let new = Trans { ease: true, moves: true, ..Trans::default() };
+            let t = if prop == Transition { s.trans.insert(new) } else { s.trans.get_or_insert(new) };
+            // Proprietà che il disegno sa animare; le altre (colori, misure) cambiano subito.
+            let moves = |p: &str| matches!(p, "all" | "opacity" | "transform" | "translate" | "rotate" | "scale" | "filter");
+            let (mut dur, mut delay, mut any) = (0.0f32, 0.0f32, false);
+            for part in split_commas(v) {
+                let (mut times, mut moving) = (0, None);
+                for c in part {
+                    match c {
+                        Cv::Tok(Tok::Dimension(..)) => {
+                            let ms = millis(c)?;
+                            if prop == TransitionDelay || times == 1 { delay = delay.max(ms) } else { dur = dur.max(ms) }
+                            times += 1;
+                        }
+                        Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                            "linear" | "step-start" | "step-end" => t.ease = false,
+                            p if prop != TransitionTiming && !p.starts_with("ease") => moving = Some(moves(p)),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                // Senza proprietà vale `all`.
+                any |= moving.unwrap_or(true);
+            }
+            match prop {
+                TransitionProperty => t.moves = any,
+                TransitionDuration => t.dur = dur,
+                TransitionDelay => t.delay = delay,
+                TransitionTiming => {}
+                _ => (t.dur, t.delay, t.moves) = (dur, delay, any),
+            }
+        }
+        Fill => s.fill = Some(if k == "none" { super::values::Color::TRANSPARENT } else { parse_color(v, s.color)? }),
+        PointerEvents => s.pointer_none = k == "none",
+        Cursor => {
+            s.cursor = match words(v.rsplit(|c| *c == Cv::Tok(Tok::Comma)).next()?).last().map_or("", |w| if is_word(w, &["pointer"]) { "pointer" } else if is_word(w, &["text", "vertical-text"]) { "text" } else if is_word(w, &["default", "context-menu"]) { "default" } else if is_word(w, &["move", "grab", "grabbing", "all-scroll"]) { "move" } else if is_word(w, &["not-allowed", "no-drop"]) { "no" } else { "" }) {
+                "pointer" => 1,
+                "text" => 2,
+                "default" => 3,
+                "move" => 4,
+                "no" => 5,
+                _ => 0,
+            }
+        }
+        Appearance => s.no_appearance = k == "none",
+        Isolation => s.isolate |= k == "isolate",
+        WillChange => s.isolate |= ["transform", "opacity", "filter", "scale", "rotate", "translate"].iter().any(|w| has(w)),
+        MixBlend => s.isolate |= k != "normal",
+        Contain => {
+            let strong = has("strict") || has("content");
+            s.isolate |= strong || has("paint") || has("layout");
+            s.flow_root |= strong || has("paint") || has("layout");
+        }
+        ContainerType => {
+            s.container = match k { "normal" => 0, "inline-size" => 1, "size" => 2, _ => return None };
+            s.flow_root |= s.container > 0;
+        }
+        ContainerName => s.container_name = toks().filter_map(|c| match c { Cv::Tok(Tok::Ident(n)) if n != "none" => Some(n.clone()), _ => None }).collect(),
+        Clip => {
+            // `rect(0 0 0 0)`, `rect(1px,1px,1px,1px)`: niente da vedere.
+            s.clip_all = matches!(single(v)?, Cv::Func(f, a) if f == "rect" && {
+                let n: Vec<f32> = a.iter().filter_map(|c| parse_lp(c, ctx)).map(|l| l.px).collect();
+                n.len() == 4 && (n[2] <= n[0] || n[1] <= n[3])
+            });
+        }
+        ClipPath => {
+            s.clip_all |= matches!(toks().next()?, Cv::Func(f, a) if f == "inset" && {
+                let n: Vec<Lp> = a.iter().filter_map(|c| parse_lp(c, ctx)).collect();
+                n.first().is_some_and(|l| l.pct >= 50.0) && n.len() <= 2
+            });
+        }
+        Content => s.content = if matches!(k, "none" | "normal") { None } else { Some(Rc::new(v.to_vec())) },
+        CounterReset | CounterIncrement | CounterSet => {
+            let i = side(CounterReset);
+            let mut l: Vec<(String, i32)> = Vec::new();
+            for c in toks().filter(|_| k != "none") {
+                match c {
+                    Cv::Tok(Tok::Ident(n)) => l.push((n.clone(), (i == 1) as i32)),
+                    c => l.last_mut()?.1 = parse_num(c, ctx)? as i32,
+                }
+            }
+            s.counters[i] = (!l.is_empty()).then(|| Rc::new(l));
+        }
+        Custom | Short | All => return None,
+    }
+    Some(())
+}
+
+/// Durata in millisecondi.
+fn millis(c: &Cv) -> Option<f32> {
+    match c {
+        Cv::Tok(Tok::Dimension(n, u)) if u.eq_ignore_ascii_case("s") => Some(n * 1000.0),
+        Cv::Tok(Tok::Dimension(n, u)) if u.eq_ignore_ascii_case("ms") => Some(*n),
+        _ => None,
+    }
+}

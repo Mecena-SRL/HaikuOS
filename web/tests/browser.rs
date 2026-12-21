@@ -382,7 +382,7 @@ fn svg_prende_colore_e_fill_dal_foglio() {
     let mut c = Client::new(Site);
     go(&mut b, &mut c, "tinta.test");
     let e = b.tab().current().unwrap();
-    let px: Vec<u32> = e.images.entries.iter().filter(|(k, _)| k.starts_with("svg:")).map(|(_, i)| i.get(1, 1) & 0xff_ffff).collect();
+    let px: Vec<u32> = e.images.iter().filter(|(k, _)| k.starts_with("svg:")).map(|(_, i)| i.get(1, 1) & 0xff_ffff).collect();
     assert_eq!(px, [0xff0000, 0x0000ff]);
 }
 
