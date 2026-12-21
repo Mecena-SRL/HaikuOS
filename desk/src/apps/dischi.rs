@@ -38,6 +38,12 @@ pub struct Host {
     /// Nome, copie, parità, passphrase.
     pub new_volume: fn(&str, u8, u8, Option<&str>) -> bool,
     pub unlock: fn(&str, &str) -> bool,
+    /// Aggiunge al pool la partizione (disco, GUID) a caldo.
+    pub add_disk: fn(usize, haiku_disks::gpt::Guid) -> Result<(), String>,
+    /// Toglie dal pool il disco `n` (i dati passano sugli altri).
+    pub remove_disk: fn(usize) -> Result<(), String>,
+    /// Verifica e TRIM del pool: il rapporto.
+    pub check: fn() -> Result<String, String>,
 }
 
 static HOST: AtomicPtr<Host> = AtomicPtr::new(core::ptr::null_mut());
@@ -62,6 +68,9 @@ pub const BACK: u16 = 171;
 pub const ROW: u16 = 200; // 200..=455
 pub const TOOL: u16 = 500; // 500..=508
 pub const VOLR: u16 = 600; // 600..=663
+/// Dischi del pool (vista Pool) e «Aggiungi un disco».
+pub const DEVR: u16 = 680; // 680..=743
+pub const ADDD: u16 = 172;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -269,6 +278,8 @@ impl Dischi {
     fn send(&mut self, a: Action) {
         let (Some(m), Some(h)) = (self.m.as_mut(), host()) else { return };
         let before = core::mem::discriminant(&m.dialog);
+        // Un avviso già mostrato non torna con l'azione dopo (spostava i pulsanti sotto il puntatore).
+        let (shown, old) = (self.said.is_some(), m.status.clone());
         m.handle(a);
         if before != core::mem::discriminant(&m.dialog) {
             // Altra finestra: il fuoco va al primo campo di testo (o alla prima riga).
@@ -291,7 +302,32 @@ impl Dischi {
                         m.status = Some(("Passphrase errata: il volume resta bloccato".into(), true));
                     }
                 }
+                PoolReq::AddDisk { disk, guid } => {
+                    let r = (h.add_disk)(disk, guid);
+                    m.reload((h.disks)(), (h.pool)());
+                    m.status = Some(match r {
+                        Ok(()) => (format!("{} {} {}", say("Disco aggiunto al pool: ora", "Disk added to the pool: now"), m.pool.working(), say("dischi", "disks")), false),
+                        Err(e) => (format!("{}: {e}", say("Non aggiunto al pool", "Not added to the pool")), true),
+                    });
+                }
+                PoolReq::RemoveDisk(n) => {
+                    let r = (h.remove_disk)(n);
+                    m.reload((h.disks)(), (h.pool)());
+                    m.status = Some(match r {
+                        Ok(()) => (format!("{} {} {}", say("Disco tolto dal pool: ora", "Disk removed from the pool: now"), m.pool.working(), say("dischi", "disks")), false),
+                        Err(e) => (format!("{}: {e}", say("Non tolto dal pool", "Not removed from the pool")), true),
+                    });
+                }
+                PoolReq::Check => {
+                    m.dialog = Dialog::Report(alloc::vec![match (h.check)() {
+                        Ok(r) => format!("{}: {r}", say("Pool Kintsugi", "Kintsugi pool")),
+                        Err(e) => format!("{}: {e}", say("Verifica non riuscita", "Check failed")),
+                    }]);
+                }
             }
+        }
+        if shown && m.status == old && old.as_ref().is_some_and(|s| !s.1) {
+            m.status = None;
         }
         self.said = None;
     }
@@ -354,6 +390,8 @@ impl Dischi {
             ROW..=455 => self.send(Action::SelectRow((id - ROW) as usize)),
             TOOL..=508 => self.send(Action::Tool(Tool::ALL[(id - TOOL) as usize])),
             VOLR..=663 => self.send(Action::SelectVol((id - VOLR) as usize)),
+            DEVR..=743 => self.send(Action::SelectDev((id - DEVR) as usize)),
+            ADDD => self.send(Action::AddDisk),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -384,7 +422,7 @@ impl Dischi {
             .iter()
             .map(|d| {
                 let tile = if d.info.bus.external() { 0xD9813B } else if d.rotational() { 0x7A7F8C } else if d.info.bus == haiku_disks::app::Bus::Virtual { 0x8A6BB8 } else { 0x3F5FA8 };
-                let q = if d.ops.is_empty() { String::new() } else { format!(" · {} {}", d.ops.len(), say("in coda", "queued")) };
+                let q = if d.boot { format!(" · {}", say("avvio, sola lettura", "boot, read-only")) } else if d.ops.is_empty() { String::new() } else { format!(" · {} {}", d.ops.len(), say("in coda", "queued")) };
                 (d.info.model.clone(), format!("{} · {}{}", human(d.bytes()), nm(d.info.bus.name()), q), tile, Sym::Disk, d.health.is_some_and(|h| !h.ok()))
             })
             .collect();
@@ -536,6 +574,7 @@ impl Dischi {
         raw(p, area.x, y, th.fs_title * 115 / 100, &d.info.model, th.text, area.w, Weight::Bold);
         y += th.fs_title * 115 / 100 * 3 / 2;
         let table = match (&d.view.table, d.health) {
+            (_, _) if d.boot => say("disco di avvio del sistema: in sola lettura", "system boot disk: read-only"),
             (None, _) if d.view.busy => say("in uso per intero dal pool di sistema", "used whole by the system pool"),
             (None, _) => say("nessuna tabella delle partizioni", "no partition table"),
             (Some(_), Some(h)) if h.ok() => say("GPT integra", "GPT intact"),
@@ -554,7 +593,7 @@ impl Dischi {
             Some(Row::Part(g)) => Some(g),
             _ => None,
         };
-        let loose = part.is_some_and(|g| !pv.is_protected(g));
+        let loose = !d.boot && part.is_some_and(|g| !pv.is_protected(g));
         let t = |t: Tool| TOOL + Tool::ALL.iter().position(|&x| x == t).unwrap() as u16;
         y = self.buttons(
             p,
@@ -562,11 +601,11 @@ impl Dischi {
             area,
             y,
             &[
-                (say("Nuova partizione", "New partition"), pv.table.is_some(), false, t(Tool::New)),
+                (say("Nuova partizione", "New partition"), !d.boot && pv.table.is_some(), false, t(Tool::New)),
                 (say("Elimina", "Delete"), loose, true, t(Tool::Delete)),
-                (say("Ridimensiona", "Resize"), part.is_some(), false, t(Tool::Resize)),
+                (say("Ridimensiona", "Resize"), loose, false, t(Tool::Resize)),
                 (say("Formatta", "Format"), loose, false, t(Tool::Format)),
-                (say("Primo soccorso", "First aid"), !d.view.busy, false, t(Tool::FirstAid)),
+                (say("Primo soccorso", "First aid"), d.boot || !d.view.busy, false, t(Tool::FirstAid)),
                 (say("Inizializza", "Initialize"), !d.view.busy, true, t(Tool::Init)),
             ],
         );
@@ -575,7 +614,7 @@ impl Dischi {
         let map = Rect::new(area.x, y, area.w, mh);
         p.rrect(map, 8, th.sidebar | 0xFF00_0000);
         if rows.is_empty() {
-            let t = if pv.busy { say("Pool di sistema Kintsugi (disco intero)", "Kintsugi system pool (whole disk)") } else if pv.table.is_none() { say("Disco non inizializzato", "Disk not initialized") } else { say("Vuoto", "Empty") };
+            let t = if d.boot { say("Disco di avvio di HaikuOS", "HaikuOS boot disk") } else if pv.busy { say("Pool di sistema Kintsugi (disco intero)", "Kintsugi system pool (whole disk)") } else if pv.table.is_none() { say("Disco non inizializzato", "Disk not initialized") } else { say("Vuoto", "Empty") };
             if pv.busy {
                 p.rrect(map.inset(2), 7, rgb(0xD4A72C));
             }
@@ -785,8 +824,20 @@ impl Dischi {
         p.text_fit(area.x + 14, y, th.fs, &line, th.text2, area.w - 14, Weight::Regular);
         y += th.fs * 2 + 8;
         y = self.banner(cx, p, area, y, m);
-        y = self.buttons(p, &th, area, y, &[(say("Nuovo volume", "New volume"), true, false, TOOL + 1)]);
-        // Dischi del pool.
+        let two = pl.working() >= 2 && pl.devs.get(m.dev).is_some_and(|d| !d.failed);
+        y = self.buttons(
+            p,
+            &th,
+            area,
+            y,
+            &[
+                (say("Nuovo volume", "New volume"), true, false, TOOL + 1),
+                (say("Aggiungi un disco", "Add a disk"), !m.pool_candidates().is_empty(), false, ADDD),
+                (say("Togli dal pool", "Remove from pool"), two, true, TOOL + 2),
+                (say("Verifica", "Check"), true, false, TOOL + 5),
+            ],
+        );
+        // Dischi del pool: si sceglie quello da togliere.
         ui::occhiello(p, area.x + 4, y, area.w, say("Dischi del pool", "Pool disks"), &th);
         y += th.fs_small * 2;
         let rh = th.row_h + 10;
@@ -794,13 +845,16 @@ impl Dischi {
         ui::group(p, g, &th);
         for (i, d) in pl.devs.iter().enumerate() {
             let rr = Rect::new(g.x + 4, g.y + 4 + i as i32 * rh, g.w - 8, rh);
+            let on = i == m.dev && pl.devs.len() > 1;
+            let fg = ui::riga(p, rr, on, false, &th);
             let t = Rect::new(rr.x + 8, rr.cy() - 11, 22, 22);
             p.rrect(t, 7, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }));
             draw_sym(p, cx.icons, Sym::Disk, t.inset(4), rgb(0xFFFFFF));
-            raw(p, t.r() + 10, ty(rr, th.fs), th.fs, &d.name, if d.failed { th.red } else { th.text }, rr.w / 2, Weight::Regular);
-            let st = format!("{} · {}", human(d.bytes), say(if d.failed { "guasto" } else { "sano" }, if d.failed { "failed" } else { "healthy" }));
+            raw(p, t.r() + 10, ty(rr, th.fs), th.fs, &d.name, if on { fg } else if d.failed { th.red } else { th.text }, rr.w * 6 / 10, Weight::Regular);
+            let st = format!("{} · {}", human(d.bytes), say(if d.failed { "fuori dal pool" } else { "sano" }, if d.failed { "out of the pool" } else { "healthy" }));
             let w = p.text_w(th.fs_small, &st);
-            p.text(rr.r() - 12 - w, ty(rr, th.fs_small), th.fs_small, &st, if d.failed { th.red } else { th.text2 });
+            p.text(rr.r() - 12 - w, ty(rr, th.fs_small), th.fs_small, &st, if on { fg } else if d.failed { th.red } else { th.text2 });
+            self.hits.area(rr, DEVR + i as u16);
         }
         y = g.b() + 14;
         // Volumi.
@@ -909,6 +963,19 @@ impl Dischi {
                 ("Applicare le modifiche?".into(), alloc::vec![Ln::List(l), Ln::Note(say("Dopo non si torna indietro.", "There is no going back.").into(), true)], "Applica")
             }
             Dialog::ConfirmInit => ("Inizializzare il disco?".into(), alloc::vec![Ln::Note(say("Crea una tabella GPT vuota: le partizioni di adesso spariscono dal disco.", "Creates an empty GPT table: the current partitions disappear from the disk.").into(), true)], "Inizializza"),
+            Dialog::AddDisk { choices, pick } => (
+                say("Aggiungi un disco al pool", "Add a disk to the pool").into(),
+                alloc::vec![
+                    Ln::Pick("Partizione", choices.get(*pick).map(|c| c.2.clone()).unwrap_or_default(), D_FMT),
+                    Ln::Note(say("Entra nel pool a caldo: lo spazio cresce subito. Diventa di tipo Kintsugi e resta protetta finché è nel pool.", "It joins the pool live: space grows at once. It becomes a Kintsugi partition, protected while in the pool.").into(), false),
+                ],
+                "Aggiungi",
+            ),
+            Dialog::RemoveDev(n) => (
+                format!("{} «{}»", say("Togli dal pool", "Remove from pool"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
+                alloc::vec![Ln::Note(say("I suoi dati passano prima sugli altri dischi del pool; poi la partizione torna libera.", "Its data moves to the other pool disks first; then the partition is free again.").into(), false)],
+                "Togli",
+            ),
             Dialog::Report(l) => ("Primo soccorso".into(), alloc::vec![Ln::List(l.clone())], ""),
             Dialog::None => (String::new(), Vec::new(), ""),
         }
@@ -1220,7 +1287,7 @@ impl App for Dischi {
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let pool = self.m.as_ref().is_some_and(|m| m.mode == Mode::Pool);
-        let it = |t: Tool, label: &str, key: &'static str, s: Sym| MenuItem::new(label, key, M_TOOL + Tool::ALL.iter().position(|&x| x == t).unwrap() as u16).sym(s).enabled(!pool || t == Tool::New || t == Tool::Pool);
+        let it = |t: Tool, label: &str, key: &'static str, s: Sym| MenuItem::new(label, key, M_TOOL + Tool::ALL.iter().position(|&x| x == t).unwrap() as u16).sym(s).enabled(!pool || matches!(t, Tool::New | Tool::Pool | Tool::Delete | Tool::FirstAid));
         let v = alloc::vec![
             it(Tool::New, say("Nuova partizione…", "New partition…"), "Ctrl N", Sym::Plus),
             it(Tool::Delete, say("Elimina", "Delete"), "Canc", Sym::Trash),

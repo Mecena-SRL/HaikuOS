@@ -3,6 +3,7 @@
 //! Kintsugi sceglie la ridondanza per volume (`Props { copies, parity }`): un disco rotto
 //! non perde nulla se il volume ha abbastanza protezione.
 use crate::prelude::*;
+use crate::gpt::Guid;
 
 /// Protezione di un volume, dalla più leggera alla più forte.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,6 +157,13 @@ pub struct PoolVol {
 pub enum PoolReq {
     NewVolume { name: String, protection: Protection, passphrase: Option<String> },
     Unlock { name: String, passphrase: String },
+    /// Aggiunge al pool, a caldo, la partizione vuota `guid` del disco `disk` (indice nella lista dei
+    /// dischi dell'app, la stessa di chi la ospita). Il tipo GPT è già Kintsugi.
+    AddDisk { disk: usize, guid: Guid },
+    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
+    RemoveDisk(usize),
+    /// Verifica (scrub) e TRIM del pool: chi ospita l'app risponde col rapporto.
+    Check,
 }
 
 /// Il pool come lo vede la schermata: dischi e volumi.
