@@ -558,10 +558,10 @@ pub enum Cursor {
     ResizeD2,
 }
 
-/// Stato del documento, per il pallino fra il nome e l'app nel titolo: quieto e pieno (inchiostro 3)
-/// se è salvato, verde per un attimo dopo il salvataggio; ambra e a metà con modifiche non ancora
-/// scritte; corallo e ad anello se non si riesce a salvare; luce e ad anello se il file è cambiato
-/// altrove. La forma dice quel che il colore non dice a tutti. Senza documento: grigio.
+/// Stato del documento, per il pallino fra il nome e l'app nel titolo (scelta di Ivan: quieto, si
+/// accende solo se serve): salvato = punto in inchiostro 3, verde per un secondo dopo ogni salvataggio;
+/// da salvare = anello ambra; superato (file cambiato altrove) = mezzo pieno, in luce; errore = pieno
+/// corallo. La forma dice quel che il colore non dice a tutti. Senza documento: niente stato.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stato {
     Nessuno,
