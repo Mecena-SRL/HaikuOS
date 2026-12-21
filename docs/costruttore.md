@@ -222,3 +222,7 @@ dalla riga) arrivano come notifiche del sistema una volta al giorno all'apertura
 `dopo` fa scattare `becomes` quando un campo cambia (azione `set Campo = valore`, scritta nella barra in basso e nel
 Filo); `nuova` per `T.new` (pronta per i messaggi che arriveranno da Trama; scrivere tu nella Chat non ti avvisa).
 Solo due azioni, mai codice. Nella Chat d'esempio l'avviso è `Messaggi.new and Letto = false`.
+
+**Righe nella scheda e numerazione per anno**: la scheda di una riga mostra in cima le righe figlie di ogni tabella
+collegata (le Righe di una fattura, con l'importo) e «+ Nuova riga», che la crea già collegata e la apre da scrivere.
+`Base::add_row_oggi`: se la tabella ha un progressivo e una data, la data è oggi e il numero riparte ogni anno.
