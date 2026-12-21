@@ -75,7 +75,8 @@ pub fn image_links(doc: &dom::Document, base: &url::Url) -> alloc::vec::Vec<url:
 }
 
 /// URL dei fogli `<link rel=stylesheet>` del documento, risolti rispetto a `base`.
-pub fn stylesheet_links(doc: &dom::Document, base: &url::Url) -> alloc::vec::Vec<url::Url> {
+/// Fogli collegati con il loro attributo `media` (se c'è e non è `all`).
+pub fn stylesheet_links(doc: &dom::Document, base: &url::Url) -> alloc::vec::Vec<(url::Url, Option<alloc::string::String>)> {
     doc.find_all("link")
         .into_iter()
         .filter_map(|n| {
@@ -84,7 +85,8 @@ pub fn stylesheet_links(doc: &dom::Document, base: &url::Url) -> alloc::vec::Vec
             if !rel.split_ascii_whitespace().any(|r| r.eq_ignore_ascii_case("stylesheet")) {
                 return None;
             }
-            base.join(e.attr("href")?).ok()
+            let media = e.attr("media").map(str::trim).filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("all")).map(alloc::string::String::from);
+            Some((base.join(e.attr("href")?).ok()?, media))
         })
         .collect()
 }
