@@ -321,6 +321,7 @@ pub struct Pool {
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
     /// ridondanza): il resto del pool funziona, loro rispondono `Corrupt`.
     damaged: Vec<DsId>,
+    behind: bool,
 }
 
 fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
@@ -493,6 +494,7 @@ impl Pool {
             mounted_txg: 0,
             exec: Box::new(crate::par::Serial),
             damaged: Vec::new(),
+            behind: false,
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -531,6 +533,7 @@ impl Pool {
         // dataset danneggiati da parte che tornare indietro e perdere le scritture degli altri.
         let last = &found.iter().find(|f| f.1.guid == guid && f.1.txg == newest).unwrap().1;
         let missing = last.devs.iter().enumerate().any(|(me, d)| !d.removed && !ident.iter().any(|id| *id == Some((me, d.guid))));
+        let behind = (0..devs.len()).any(|i| ident[i].is_some() && found.iter().filter(|f| f.0 == i && f.1.guid == guid).map(|f| f.1.txg).max() < Some(newest));
         let mut tries: Vec<(u64, bool)> = txgs.iter().rev().map(|&t| (t, true)).collect();
         tries.insert(if missing { 1 } else { tries.len() }, (newest, false));
         for (txg, strict) in tries {
@@ -565,6 +568,7 @@ impl Pool {
             match Self::open(io, sb.meta, seed, &rebuild, strict) {
                 Ok(mut p) => {
                     p.mounted_txg = txg;
+                    p.behind = behind;
                     if txg != newest {
                         p.io.forget_newer(txg);
                     }
@@ -635,7 +639,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, behind: false };
         if !rebuild.is_empty() {
             if let Err(e) = p.rebuild_spacemaps(rebuild) {
                 return Err((e, p.io));
@@ -2069,7 +2073,7 @@ impl Pool {
         let marks = self.mark()?;
         let mut freed = 0u64;
         for d in 0..self.io.ndevs() {
-            if self.io.devs[d].dev.is_none() || self.io.devs[d].removed {
+            if !self.io.devs[d].alive() {
                 continue;
             }
             for a in self.io.used_blocks(d) {
@@ -2154,7 +2158,7 @@ impl Pool {
         // Le space map hanno una copia sola ma sono derivabili: se rotte si ricostruiscono.
         let mut broken = Vec::new();
         for d in 0..self.io.ndevs() {
-            if self.io.devs[d].dev.is_none() {
+            if !self.io.devs[d].alive() {
                 continue;
             }
             let top = self.io.devs[d].top;
@@ -2178,7 +2182,7 @@ impl Pool {
         let mut rep = VerifyReport::default();
         let inflight = self.io.in_flight_frees();
         for d in 0..self.io.ndevs() {
-            if self.io.devs[d].dev.is_none() || self.io.devs[d].removed {
+            if !self.io.devs[d].alive() {
                 continue;
             }
             let s = &self.io.devs[d];
@@ -2274,6 +2278,7 @@ impl Pool {
         self.mark_from(!self.damaged.is_empty())?;
         self.io.devs[idx].tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
         self.io.devs[idx].dev = Some(dev);
+        self.io.devs[idx].failed = false;
         self.io.devs[idx].guid = self.rng.bytes();
         self.io.mark_all_spacemap_dirty(idx);
         self.rebuild_spacemaps(&[idx])?;
@@ -2304,7 +2309,7 @@ impl Pool {
         props.copies = copies.clamp(1, MAX_COPIES as u8);
         props.parity = parity.min(MAX_PARITY as u8);
         let tolerate = if props.parity > 0 { props.parity as usize } else { props.copies as usize - 1 };
-        let disks = self.io.devs.iter().filter(|d| d.dev.is_some() && !d.removed).count();
+        let disks = self.io.devs.iter().filter(|d| d.alive()).count();
         if disks <= tolerate {
             return Err(Error::NoSpace);
         }
@@ -2385,7 +2390,13 @@ impl Pool {
 
     /// Dischi del pool che mancano (guasti o scollegati, non tolti apposta).
     pub fn missing(&self) -> Vec<usize> {
-        self.io.devs.iter().enumerate().filter(|(_, s)| s.dev.is_none() && !s.removed).map(|(i, _)| i).collect()
+        self.io.devs.iter().enumerate().filter(|(_, s)| !s.alive() && !s.removed).map(|(i, _)| i).collect()
+    }
+
+    /// Al montaggio almeno un disco era rimasto indietro (tornato dopo un guasto o uno scollegamento):
+    /// servono `scrub` per i blocchi vecchi e `respread` per le copie fatte senza di lui.
+    pub fn behind(&self) -> bool {
+        self.behind
     }
 
     /// Aggiunge un disco al pool (qualsiasi taglia): lo spazio è subito disponibile.
@@ -2491,10 +2502,10 @@ impl Pool {
     /// colonne delle stripe, mantenendo i dischi distinti). Ritorna il disco liberato.
     pub fn remove_device(&mut self, idx: usize) -> Result<Box<dyn BlockDevice>, Error> {
         let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
-        if s.removed || s.dev.is_none() {
+        if !s.alive() {
             return Err(Error::Invalid);
         }
-        if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.dev.is_some() && !d.removed).count() == 0 {
+        if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.alive()).count() == 0 {
             return Err(Error::Busy);
         }
         self.io.devs[idx].noalloc = true;
@@ -2526,7 +2537,7 @@ impl Pool {
     /// Riducendo, i blocchi oltre la nuova fine vengono spostati prima. A caldo.
     pub fn resize_device(&mut self, idx: usize, new_blocks: u64) -> Result<(), Error> {
         let s = self.io.devs.get(idx).ok_or(Error::NotFound)?;
-        if s.removed || s.dev.is_none() || new_blocks < 4 * LABEL + 64 {
+        if !s.alive() || new_blocks < 4 * LABEL + 64 {
             return Err(Error::Invalid);
         }
         if new_blocks > s.dev.as_ref().unwrap().blocks() {
@@ -2593,7 +2604,7 @@ impl Pool {
             cold.sort_by_key(|(h, b, _)| (*h, *b));
             // Quanto spostare per scendere a FAST_LOW (lo spazio liberato resta in quarantena per
             // qualche transazione, quindi non si può guardare l'occupazione mentre si sposta).
-            let (used, total) = self.io.devs.iter().filter(|s| s.dev.is_some() && !s.removed && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
+            let (used, total) = self.io.devs.iter().filter(|s| s.alive() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
             let need = used.saturating_sub(total * crate::io::FAST_LOW / 100).min(budget);
             for (_, _, p) in cold {
                 if rep.demoted >= need {
