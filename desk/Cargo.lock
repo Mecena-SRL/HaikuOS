@@ -387,6 +387,7 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
@@ -408,6 +409,15 @@ dependencies = [
  "haiku-voce",
  "prisma",
  "web",
+]
+
+[[package]]
+name = "haiku-disks"
+version = "0.1.0"
+dependencies = [
+ "haiku-accounts",
+ "haiku-gui",
+ "kintsugi",
 ]
 
 [[package]]

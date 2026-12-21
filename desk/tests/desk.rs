@@ -55,8 +55,8 @@ fn open_focus_close_windows() {
 fn windows_fit_the_minimum_screen() {
     let mut d = desk(480, 272);
     for k in haiku_desk::app::ALL_APPS {
-        if matches!(k, AppKind::Studio | AppKind::Disks) {
-            // Studio e Dischi sono a schermo intero: niente finestra, li prende il kernel.
+        if matches!(k, AppKind::Studio) {
+            // Lo Studio è a schermo intero: niente finestra, lo prende il kernel.
             assert_eq!(d.open(k, None), 0);
             assert_eq!(d.take_external(), Some(k));
             assert_eq!(d.take_external(), None);
@@ -1819,6 +1819,195 @@ fn server_larga_conferma_prima_di_eliminare() {
     assert!(s.acc.by_name("mamma").is_none() && s.acc.by_name("ospite").is_some(), "la seconda elimina: {}", s.note);
 }
 
+/// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
+fn dischi_di_prova() {
+    use haiku_desk::apps::dischi::{set_host, Host};
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+}
+
+fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
+    use haiku_desk::app::App;
+    unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::dischi::Dischi) }
+}
+
+/// Un fotogramma (i modelli e le aree dei clic si fanno al disegno).
+fn dframe(d: &mut Desk) {
+    let (w, h) = (d.dw as usize, d.dh as usize);
+    d.frame(&mut vec![0u32; w * h], w);
+}
+
+/// Clic al centro dell'area `area` di Dischi, trovata nell'ultimo disegno.
+fn dclick(d: &mut Desk, id: u32, area: u16) {
+    let r = dischi(d, id).hit(area).unwrap_or_else(|| panic!("niente area {area}"));
+    d.click(r.cx(), r.cy());
+    dframe(d);
+}
+
+/// Dischi, finestra larga: le frecce scelgono la partizione, Tab il disco, Ctrl+N ne mette una nuova
+/// in coda, Ctrl+Z la toglie, Ctrl+Invio chiede conferma e applica; Elimina e le protette.
+#[test]
+fn dischi_tastiera_coda_e_applica() {
+    use haiku_disks::app::{Dialog, Mode};
+    use haiku_desk::app::App;
+    dischi_di_prova();
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Disks, None);
+    d.settle();
+    dframe(&mut d);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let press = |d: &mut Desk, k: Key, m: Mods| {
+        d.key(k, m);
+        dframe(d);
+    };
+    let st = |d: &mut Desk| {
+        let m = dischi(d, id).m.as_ref().unwrap();
+        (m.mode, m.disk, m.row, m.pending(), m.dialog.clone())
+    };
+    assert_eq!(st(&mut d), (Mode::Disks, 0, 0, 0, Dialog::None));
+    assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().disks.len(), 3, "SSD, HDD e chiavetta");
+    for k in 1..=3 {
+        press(&mut d, Key::Down, Mods::NONE);
+        assert_eq!(st(&mut d).2, k);
+    }
+    press(&mut d, Key::Down, Mods::NONE);
+    assert_eq!(st(&mut d).2, 3, "l'ultima riga è lo spazio libero: giù non va oltre");
+    // Il sistema è protetto: Canc non mette niente in coda e dice perché.
+    press(&mut d, Key::Up, Mods::NONE);
+    press(&mut d, Key::Up, Mods::NONE);
+    press(&mut d, Key::Delete, Mods::NONE);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert_eq!((m.pending(), m.row), (0, 1));
+    assert!(m.status.as_ref().is_some_and(|s| s.1), "{:?}", m.status);
+    // Tab: il disco dopo (l'HDD), poi Ctrl+N apre «Nuova partizione» (si scrive il nome nel campo).
+    press(&mut d, Key::Tab, Mods::NONE);
+    assert_eq!((st(&mut d).1, st(&mut d).2), (1, 0));
+    press(&mut d, Key::Char('n'), ctrl);
+    assert!(matches!(st(&mut d).4, Dialog::New { .. }));
+    assert!(dischi(&mut d, id).typing(), "con la finestra aperta le lettere sono testo");
+    // Frecce ovunque: su va a «Formato» e destra lo cambia (FAT32 è due scelte più in là), ancora su è
+    // «Tipo», ancora su la taglia, che sinistra stringe; giù, giù, giù e si torna al nome.
+    let nuova = |d: &mut Desk| match &dischi(d, id).m.as_ref().unwrap().dialog {
+        Dialog::New { sectors, kind, fmt, .. } => (*sectors, *kind, *fmt),
+        x => panic!("{x:?}"),
+    };
+    let grande = nuova(&mut d).0;
+    for k in [Key::Up, Key::Right, Key::Right] {
+        press(&mut d, k, Mods::NONE);
+    }
+    assert_eq!(nuova(&mut d).2, 2, "formato FAT32");
+    for k in [Key::Up, Key::Right] {
+        press(&mut d, k, Mods::NONE);
+    }
+    assert_eq!(nuova(&mut d).1, 1, "un altro tipo");
+    for k in [Key::Up, Key::Left, Key::Left] {
+        press(&mut d, k, Mods::NONE);
+    }
+    assert!(nuova(&mut d).0 < grande, "la taglia si è ristretta");
+    for _ in 0..3 {
+        press(&mut d, Key::Down, Mods::NONE);
+    }
+    for c in "Film".chars() {
+        press(&mut d, Key::Char(c), Mods::NONE);
+    }
+    press(&mut d, Key::Enter, Mods::NONE);
+    assert_eq!((st(&mut d).3, st(&mut d).4), (1, Dialog::None));
+    let disco = dischi(&mut d, id).m.as_ref().unwrap().cur().unwrap();
+    assert!(disco.ops[0].describe(&disco.view).contains("DatiFilm"), "il nome scritto nel campo arriva in coda");
+    // Ctrl+Invio chiede conferma (Esc rinuncia), Ctrl+Z toglie l'ultima.
+    press(&mut d, Key::Enter, ctrl);
+    assert_eq!(st(&mut d).4, Dialog::ConfirmApply);
+    press(&mut d, Key::Esc, Mods::NONE);
+    assert_eq!((st(&mut d).3, st(&mut d).4), (1, Dialog::None));
+    press(&mut d, Key::Char('z'), ctrl);
+    assert_eq!(st(&mut d).3, 0);
+    // Di nuovo in coda, ora con un clic sul pulsante, poi si applica: la tabella cambia davvero.
+    press(&mut d, Key::Char('n'), ctrl);
+    press(&mut d, Key::Enter, Mods::NONE);
+    assert_eq!(st(&mut d).3, 1);
+    press(&mut d, Key::Enter, ctrl);
+    dclick(&mut d, id, haiku_desk::apps::dischi::D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert_eq!((m.pending(), m.status.as_ref().map(|s| s.1)), (0, Some(false)), "{:?}", m.status);
+    assert_eq!(m.cur().unwrap().view.table.as_ref().unwrap().parts.len(), 2, "Archivio foto e la nuova");
+}
+
+/// Dischi: il pool dalla barra laterale, un volume nuovo, lo sblocco con la passphrase giusta e con una
+/// sbagliata (il volume resta bloccato e l'errore resta in vista).
+#[test]
+fn dischi_pool_nuovo_volume_e_sblocco() {
+    use haiku_desk::apps::dischi::{D_OK, POOL, TOOL, VOLR};
+    use haiku_disks::app::{Dialog, Mode};
+    dischi_di_prova();
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Disks, None);
+    d.settle();
+    dframe(&mut d);
+    dclick(&mut d, id, POOL);
+    assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().mode, Mode::Pool);
+    // Nuovo volume: nome, Invio; il volume compare e il kernel (qui il gancio di prova) lo crea.
+    dclick(&mut d, id, TOOL + 1);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Vol { .. }));
+    for c in "Backup".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    dframe(&mut d);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert_eq!(m.pool.vols.len(), 5, "{:?}", m.status);
+    assert!(m.pool.vols.iter().any(|v| v.name == "Backup"));
+    // «Cache» è bloccato: sceglierlo chiede la passphrase; una sbagliata lo lascia bloccato.
+    dclick(&mut d, id, VOLR + 3);
+    assert!(matches!(dischi(&mut d, id).m.as_ref().unwrap().dialog, Dialog::Unlock { .. }));
+    d.key(Key::Char('x'), Mods::NONE);
+    dclick(&mut d, id, D_OK);
+    let m = dischi(&mut d, id).m.as_ref().unwrap();
+    assert!(m.pool.vols[3].locked && m.status.as_ref().is_some_and(|s| s.1), "{:?}", m.status);
+    dclick(&mut d, id, VOLR + 3);
+    for c in "segreto".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    dframe(&mut d);
+    assert!(!dischi(&mut d, id).m.as_ref().unwrap().pool.vols[3].locked);
+}
+
+/// Dischi sulla PSP (480×272): prima l'elenco dei dispositivi, poi la pagina del disco con «Indietro» (Esc);
+/// la riga scelta con le frecce resta in vista e la finestra di dialogo sta tutta nello schermo, con i
+/// pulsanti in cima e nessuna riga sopra un'altra.
+#[test]
+fn dischi_stretto_elenco_pagina_e_dialogo() {
+    use haiku_desk::apps::dischi::{D_NAME, D_NO, D_OK, DISK, ROW};
+    dischi_di_prova();
+    let mut d = desk(480, 272);
+    let id = d.open(AppKind::Disks, None);
+    d.settle();
+    dframe(&mut d);
+    assert!(dischi(&mut d, id).listing(), "stretta: prima l'elenco dei dispositivi");
+    dclick(&mut d, id, DISK + 1);
+    assert!(!dischi(&mut d, id).listing());
+    assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().disk, 1);
+    d.key(Key::Esc, Mods::NONE);
+    dframe(&mut d);
+    assert!(dischi(&mut d, id).listing(), "Esc è «Indietro»");
+    // Pagina del primo disco e quattro frecce giù: la riga dello spazio libero scorre in vista.
+    dclick(&mut d, id, DISK);
+    for _ in 0..4 {
+        d.key(Key::Down, Mods::NONE);
+        dframe(&mut d);
+    }
+    let f = d.frame_of(id).unwrap();
+    let riga = dischi(&mut d, id).hit(ROW + 3).unwrap();
+    assert!(riga.y >= f.y && riga.b() <= f.b(), "la riga scelta deve restare in vista: {riga:?} in {f:?}");
+    // La finestra di dialogo: nome, pulsanti, tutto dentro la finestra e senza sovrapposizioni.
+    d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    dframe(&mut d);
+    let (nome, ok, no) = (dischi(&mut d, id).hit(D_NAME).unwrap(), dischi(&mut d, id).hit(D_OK).unwrap(), dischi(&mut d, id).hit(D_NO).unwrap());
+    for r in [nome, ok, no] {
+        assert!(r.x >= f.x && r.r() <= f.r() && r.y >= f.y && r.b() <= f.b(), "{r:?} fuori da {f:?}");
+    }
+    assert!(ok.intersect(&nome).is_empty() && no.intersect(&nome).is_empty(), "i pulsanti non coprono il campo");
+}
+
 /// Strumenti: senza sensori lo dice e offre i dati di prova (un clic); con questi, frecce e Ctrl+numero
 /// cambiano strumento e il menu Vai li elenca; «Fine esempio» li toglie.
 #[test]
@@ -2062,10 +2251,10 @@ fn server_and_disks_need_admin_confirmation() {
     typed(&mut d, "sbagliata");
     assert_eq!(d.overlay, Overlay::Admin);
     typed(&mut d, "uno");
-    assert_eq!((d.overlay, d.take_external()), (Overlay::None, Some(AppKind::Disks)));
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Disks)), "Dischi è una finestra");
     // Per 5 minuti non la richiede; dopo sì, e anche dopo aver bloccato lo schermo.
     d.open(AppKind::Disks, None);
-    assert_eq!(d.take_external(), Some(AppKind::Disks));
+    assert_eq!(d.overlay, Overlay::None);
     d.tick(10 * 60 * 1000);
     d.open(AppKind::Disks, None);
     assert_eq!(d.overlay, Overlay::Admin);
@@ -2088,7 +2277,7 @@ fn server_and_disks_need_admin_confirmation() {
     typed(&mut d, "due");
     assert_eq!(d.overlay, Overlay::Admin, "la password di bimbo non basta");
     typed(&mut d, "uno");
-    assert_eq!(d.take_external(), Some(AppKind::Disks));
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Disks)));
     d.open(AppKind::Disks, None);
     assert_eq!(d.overlay, Overlay::Admin, "solo quella volta");
 }
