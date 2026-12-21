@@ -293,6 +293,9 @@ pub struct Web {
     pick_files: Vec<Id>,
     stat: String,
     keys: Keys,
+    /// Dati dei siti (localStorage, cache, worker): letti all'avvio da `~/Library/Web/dati-siti.txt`,
+    /// riscritti quando cambiano (ultimo controllo, testo salvato). Le schede private non vi entrano.
+    store: (Option<u32>, String),
 }
 
 /// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di
@@ -358,6 +361,7 @@ impl Web {
             pick_files: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
+            store: (None, String::new()),
         };
         w.go(HOME);
         // Nuova scheda: si scrive subito l'indirizzo, come in GNOME Web.
@@ -527,6 +531,39 @@ impl Web {
         self.seen.clone_from(cx.memo);
         (self.marks, self.visits, self.got) = (rows(cx.memo, '*'), rows(cx.memo, '~'), rows(cx.memo, 'v'));
         true
+    }
+
+    /// Dati dei siti: li legge la prima volta, poi ogni 5 secondi li riscrive se sono cambiati.
+    fn sync_store(&mut self, cx: &mut Ctx) {
+        const FILE: &str = "dati-siti.txt";
+        let dir = cx.fs.lookup(cx.fs.home, "Library").filter(|&d| cx.fs.node(d).is_dir()).and_then(|l| cx.fs.lookup(l, "Web"));
+        let file = dir.and_then(|d| cx.fs.lookup(d, FILE));
+        match self.store.0 {
+            None => {
+                if let Some(Kind::Text(t)) = file.map(|f| &cx.fs.node(f).kind) {
+                    self.b.import_storage(t);
+                }
+                self.store = (Some(cx.now_ms), self.b.export_storage());
+            }
+            Some(t) if cx.now_ms.wrapping_sub(t) >= 5000 => {
+                let now = self.b.export_storage();
+                if now != self.store.1 {
+                    let d = dir.unwrap_or_else(|| cx.fs.mkdirs(cx.fs.home, "Library/Web", cx.now_min));
+                    let size = now.len() as u64;
+                    match file {
+                        Some(f) => {
+                            let n = cx.fs.node_mut(f);
+                            (n.kind, n.size, n.mtime) = (Kind::Text(now.clone()), size, cx.now_min);
+                        }
+                        None => {
+                            cx.fs.add(d, FILE, Kind::Text(now.clone()), size, cx.now_min);
+                        }
+                    }
+                }
+                self.store = (Some(cx.now_ms), now);
+            }
+            _ => {}
+        }
     }
 
     /// File arrivati dal motore: nella cartella Download, nella lista Scaricati e in una notifica;
@@ -1646,6 +1683,7 @@ impl App for Web {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        self.sync_store(cx);
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
@@ -1867,6 +1905,8 @@ impl App for Web {
                 if let Some(c) = self.client.cookies.as_mut() {
                     *c = web::net::CookieJar::new();
                 }
+                // anche memoria locale, cache e service worker dei siti
+                self.b.storage.clear("*");
             }
             BLOCK => {
                 self.b.blocker = if self.b.blocker.is_some() { None } else { Some(web::adblock::Blocker::with_defaults()) };
