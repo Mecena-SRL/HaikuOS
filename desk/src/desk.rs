@@ -3063,6 +3063,12 @@ impl Desk {
             if in_bar {
                 self.damage(Rect::new(0, 0, self.w, self.th.bar_h + 4));
             }
+            // Cartellini dei tasti dell'app: il foglio si ridisegna quando cambia il tasto sotto.
+            if self.cartellino_at(ox, oy).map(|c| c.0) != self.cartellino_at(x, y).map(|c| c.0) {
+                if let Some(i) = self.win_at(x, y).or(self.win_at(ox, oy)) {
+                    self.damage(self.wins[i].frame);
+                }
+            }
             if over_lights {
                 let space = self.space;
                 let hit: Vec<Rect> = self.wins.iter().filter(|w| w.space == space && !w.min).map(|w| w.frame).collect();
@@ -3164,6 +3170,14 @@ impl Desk {
             e |= 8;
         }
         e
+    }
+
+    /// Cartellino dell'app sotto il puntatore (`App::cartellino`); sulla riga salita il punto va al
+    /// posto vero della riga e il tasto torna lassù.
+    fn cartellino_at(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        let i = self.win_at(x, y)?;
+        let d = self.riga_alta(i).filter(|(r, _)| r.contains(x, y) && !self.wins[i].app.has_toolbar()).map_or((0, 0), |(_, d)| d);
+        self.wins[i].app.cartellino(x + d.0, y + d.1).map(|(r, s)| (Rect::new(r.x - d.0, r.y - d.1, r.w, r.h), s))
     }
 
     fn win_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -6707,6 +6721,8 @@ impl Desk {
                 p.opacity = o;
             }
             self.paint_foot(p, i);
+            // Cartellino dei tasti a sola icona dell'app, come quello dei verbi.
+            let tip = tip.or_else(|| self.cartellino_at(self.mx, self.my).filter(|_| p.s >= 200 && self.overlay == Overlay::None && self.win_at(self.mx, self.my) == Some(i)));
             if let Some(t) = tip {
                 self.paint_tip(p, t);
             }

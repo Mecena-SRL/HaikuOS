@@ -1622,15 +1622,10 @@ impl App for Files {
             }
             x = seg.r() + 8;
         }
-        let label = if self.split() { "Chiudi" } else { "Dividi" };
-        let sw = p.text_w(th.fs_small, label) + b + 8;
-        if rx - x > sw + 240 {
-            let br = Rect::new(x, y, sw, b);
-            if self.split() {
-                p.rrect(br, 6, th.sel_soft);
-            }
-            draw_sym(p, cx.icons, Sym::Split, Rect::new(br.x + 5, y + b / 5, b * 3 / 5, b * 3 / 5), th.text2);
-            p.text(br.x + b, y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text);
+        // Dividi a sola icona, come gli altri tasti (Ivan 21/12/2026): la parola nel cartellino.
+        if rx - x > b + 240 {
+            let br = Rect::new(x, y, b, b);
+            ui::icon_button(p, cx.icons, br, Sym::Split, self.split(), &th);
             self.tool.push((br, 12));
             x = br.r() + 8;
         }
@@ -1653,12 +1648,27 @@ impl App for Files {
         }
     }
 
-    fn riga(&self, p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
+    fn riga(&self, _p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
         // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
         // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
         let b = (th.title_h * 6 / 10).max(14);
-        let sw = p.text_w(th.fs_small, if self.split() { "Chiudi" } else { "Dividi" }) + b + 8;
-        Some([0, 0, 6 * b + sw + 354, th.title_h.min(th.head_h - 8), th.title_h])
+        Some([0, 0, 7 * b + 354, th.title_h.min(th.head_h - 8), th.title_h])
+    }
+
+    /// I tasti della barra sono a sola icona: nome e tasto nel cartellino.
+    fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        let &(r, id) = self.tool.iter().find(|(r, _)| r.contains(x, y))?;
+        let (l, k) = match id {
+            1 => ("Indietro", "Alt ←"),
+            2 => ("Avanti", "Alt →"),
+            10 => ("Cerca", "Ctrl F"),
+            12 => ("Dividi la vista", "F3"),
+            20 => ("Icone", "Ctrl 1"),
+            21 => ("Compatta", "Ctrl 2"),
+            22 => ("Dettagli", "Ctrl 3"),
+            _ => return None,
+        };
+        Some((r, format!("{} · {}", crate::lang::tr(l), crate::lang::tr(k))))
     }
 
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {

@@ -718,6 +718,12 @@ pub trait App {
     }
     /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
     fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}
+    /// Cartellino dei tasti a sola icona che l'app disegna da sé (Ivan 21/12/2026: «sempre icone senza
+    /// testo»): il tasto sotto (x, y) e la sua parola col tasto («Dividi · F3»). Il sistema lo mostra
+    /// come quello dei verbi, anche sulla riga salita nel titolo.
+    fn cartellino(&self, _x: i32, _y: i32) -> Option<(Rect, String)> {
+        None
+    }
     /// Telefono a tocco, riga del titolo: il titolo della pagina se non è la prima (più piccolo,
     /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
     fn pagina(&self) -> Option<String> {
