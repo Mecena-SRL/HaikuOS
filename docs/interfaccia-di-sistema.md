@@ -97,7 +97,7 @@ Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) 
 
 1. Sostituisci il disegno della barra con `Lato::isola` + `righe` (§4.1); il clic con `hit`.
 2. Ricorda `togli()` se la barra può sparire (finestra stretta, F9), così non restano zone di clic.
-3. Confronta prima e dopo con `desk/examples/preview` (stessa scena, `HAIKU_HOUR=12`) e prova i test (`cargo test --release`).
+3. Confronta prima e dopo con `desk/examples/preview` (stessa scena, `HAIKU_HOUR=12`) e prova i test (`cargo test --release`). Per vedere l'effetto di un mattone su più app insieme c'è il **banco di prova** (Ivan 21/12/2026): `design/banco/fai.sh` rifà File, Carta, Officina, Musica e Moviola (dalla vecchia scrivania creativa) di giorno, di sera, strette e sul telefono, in una tavola (scena `banco` di `preview`).
 4. Se una regola dell'app contraddice quella del sistema, vince il sistema; se la regola nuova è meglio, si cambia `lato.rs` e si aggiorna il manuale (§7).
 
 ## 6. Ordine delle app (rivisto: vedi §0, nessuna riscrittura per app a ogni cambio)
