@@ -287,6 +287,8 @@ pub struct Web {
     visits: Vec<Row>,
     /// Scaricati (righe 'v' del promemoria: `n` = byte, titolo = nome nella cartella Download).
     got: Vec<Row>,
+    /// Menu a tendina aperto: select, opzioni, riga evidenziata, rettangolo.
+    pick: Option<(usize, Vec<String>, usize, Rect)>,
     stat: String,
     keys: Keys,
 }
@@ -350,6 +352,7 @@ impl Web {
             marks: Vec::new(),
             visits: Vec::new(),
             got: Vec::new(),
+            pick: None,
             stat: String::new(),
             keys: Keys::default(),
         };
@@ -676,6 +679,47 @@ impl Web {
             self.keys.clip = Some((s, cx.now_ms));
         }
         self.keys.done = Some((i, cx.now_ms));
+    }
+
+    /// Menu a tendina di un `<select>`: sotto il campo, una riga per opzione, quella scelta evidenziata.
+    fn draw_pick(&mut self, p: &mut Painter, th: &Theme) {
+        let Some((_, opts, hi, at)) = &mut self.pick else { return };
+        let rh = th.row_h;
+        let w = opts.iter().map(|o| p.text_w(th.fs, o)).max().unwrap_or(0).clamp(at.w.max(120), 360) + 40;
+        let pr = self.page_r;
+        let h = (opts.len() as i32 * rh + 8).min(pr.h - 16);
+        let y = if at.b() + h + 4 <= pr.b() { at.b() + 4 } else { (at.y - h - 4).max(pr.y + 8) };
+        let r = Rect::new(at.x.min(pr.r() - w - 8).max(pr.x + 8), y, w, h);
+        p.shadow(r, 10, 18, 6, fade(th.text, 60));
+        p.rrect(r, 10, th.window);
+        p.stroke(r, 10, 1, th.sep);
+        let old = p.clip_to(r);
+        for (i, o) in opts.iter().enumerate() {
+            let rr = Rect::new(r.x + 4, r.y + 4 + i as i32 * rh, r.w - 8, rh);
+            if i == *hi {
+                p.rrect(rr, 6, th.sel_soft);
+            }
+            p.fit_raw(rr.x + 28, rr.y + (rh - th.fs * 5 / 4) / 2, th.fs, o, th.text, rr.w - 36, Face::Ui, Weight::Regular);
+        }
+        p.restore(old);
+        *at = r;
+    }
+
+    /// Rettangolo sullo schermo della zona cliccabile `href` della pagina (scorrimento compreso).
+    fn link_rect(&self, href: &str) -> Option<Rect> {
+        let (z, scroll, r) = (self.zoom_f(), self.b.scroll(), self.page_r);
+        let l = self.b.tab().page.as_ref()?.links.iter().find(|l| l.href == href)?.rect;
+        Some(Rect::new(r.x + rnd(l.x * z), r.y + rnd((l.y - scroll) * z), rnd(l.w * z), rnd(l.h * z)))
+    }
+
+    /// Sceglie la riga `k` del menu a tendina aperto e lo chiude.
+    fn pick_done(&mut self, k: Option<usize>) {
+        if let (Some((id, ..)), Some(k)) = (self.pick.take(), k) {
+            self.live(|w| {
+                w.b.choose(&VfontMeasure, id, k);
+                true
+            });
+        }
     }
 
     fn draw_shield(&mut self, cx: &mut Ctx, p: &mut Painter, th: &Theme) {
@@ -1168,6 +1212,20 @@ impl Web {
 
     /// Tasti: prima quelli di GNOME Web, poi la barra, Trova, la pagina o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if let Some((_, opts, hi, _)) = &mut self.pick {
+            let n = opts.len().max(1);
+            match k {
+                Key::Up => *hi = (*hi + n - 1) % n,
+                Key::Down => *hi = (*hi + 1) % n,
+                Key::Enter => {
+                    let k = Some(*hi);
+                    self.pick_done(k);
+                }
+                Key::Esc => self.pick = None,
+                _ => {}
+            }
+            return true;
+        }
         if let Some(id) = shortcut(k, m) {
             self.menu(cx, id);
             return true;
@@ -1183,7 +1241,10 @@ impl Web {
         if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
             let Some(u) = self.nums.get(c as usize - '1' as usize).cloned() else { return true };
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
-                self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                match self.b.options(id) {
+                    Some((opts, sel)) => self.pick = Some((id, opts, sel, self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0)))),
+                    None => self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id)),
+                }
             } else {
                 self.ask(&u);
             }
@@ -1419,6 +1480,7 @@ impl App for Web {
             self.toast_r = ui::toast(p, body, t.0, th);
         }
         self.draw_shield(cx, p, th);
+        self.draw_pick(p, th);
         if let Some(pd) = self.pending.as_mut().filter(|pd| pd.1 == 1) {
             pd.1 = 2;
         }
@@ -1426,6 +1488,10 @@ impl App for Web {
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+        if let Some((_, opts, _, r)) = &self.pick {
+            let k = r.contains(x, y).then(|| ((y - r.y - 4) / cx.th.row_h).clamp(0, opts.len() as i32 - 1) as usize);
+            return self.pick_done(k);
+        }
         if self.shield.open {
             let hit = self.shield.rows.iter().position(|r| r.contains(x, y));
             if let (true, Some(i)) = (self.shield.r.contains(x, y), hit) {
@@ -1499,6 +1565,11 @@ impl App for Web {
         if let Some(u) = self.link_at(x, y) {
             // Elemento vivo della pagina (pulsante, campo, ascoltatore): lo gestisce il motore.
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
+                if let Some((opts, sel)) = self.b.options(id) {
+                    let at = self.link_rect(&u).unwrap_or(Rect::new(x, y, 0, 0));
+                    self.pick = Some((id, opts, sel, at));
+                    return;
+                }
                 return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
             }
             self.b.tabs[self.b.active].focus = None;
@@ -1589,7 +1660,7 @@ impl App for Web {
     }
 
     fn typing(&self) -> bool {
-        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some()
+        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some() || self.pick.is_some()
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {

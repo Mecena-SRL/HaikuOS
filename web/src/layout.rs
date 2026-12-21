@@ -728,13 +728,21 @@ impl<'a> Layout<'a> {
                     }).collect();
                     let sel = opts.iter().copied().find(|&o| self.doc.element(o).unwrap().attr("selected").is_some()).or(opts.first().copied());
                     let label = sel.map(|o| self.doc.text_content(o)).unwrap_or_default();
-                    let label = label.trim().to_string() + " ▾";
+                    let label = String::from(label.trim());
                     if !s.visibility_hidden {
+                        // Dopo il testo una freccia in giù fatta di righe (il carattere non ha ▾).
                         let tw = self.measure.width(&label, s.font_size, false, s.monospace);
+                        let (k, ty) = (s.font_size * 0.3, y + (s.line_height_px() - s.font_size * 0.3) / 2.0);
+                        let ax = x + tw + s.font_size * 0.4;
                         self.items.push(Item::Text {
                             x, y, w: tw, text: label, color: s.color, size: s.font_size, bold: false,
                             italic: false, mono: s.monospace, underline: false, strike: false,
                         });
+                        let rows = k.max(2.0) as i32;
+                        for i in 0..rows {
+                            let f = i as f32 / rows as f32;
+                            self.items.push(Item::Rect { rect: Rect { x: ax + k * f, y: ty + i as f32, w: (2.0 * k * (1.0 - f)).max(1.0), h: 1.0 }, color: s.color });
+                        }
                     }
                     return s.line_height_px();
                 }

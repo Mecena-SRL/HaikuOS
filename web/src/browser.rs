@@ -739,6 +739,29 @@ impl Browser {
 
     /// Clic su un elemento vivo `id`: fuoco ai campi, spunta alle caselle, evento `click` agli
     /// script, poi (se nessuno l'ha impedito) invio del modulo o il collegamento.
+    /// Opzioni di un `<select>` della pagina viva e quella scelta; `None` se `id` non è un select.
+    pub fn options(&self, id: usize) -> Option<(Vec<String>, usize)> {
+        let it = self.tab().js.as_ref()?;
+        (it.doc.element(id)?.name == "select").then_some(())?;
+        let opts = it.doc.find_all_in(id, "option");
+        let sel = opts.iter().position(|&o| it.doc.element(o).is_some_and(|x| x.attr("selected").is_some())).unwrap_or(0);
+        Some((opts.iter().map(|&o| String::from(it.doc.text_content(o).trim())).collect(), sel))
+    }
+
+    /// Sceglie l'opzione `k` del `<select>` `id` e manda `input` e `change` agli script.
+    pub fn choose(&mut self, measure: &dyn TextMeasure, id: usize, k: usize) {
+        let Some(mut it) = self.tab_mut().js.take() else { return };
+        for (i, o) in it.doc.find_all_in(id, "option").into_iter().enumerate() {
+            set_attr(&mut it.doc, o, "selected", (i == k).then_some(""));
+        }
+        for ev in ["input", "change"] {
+            crate::js::dom::dispatch(&mut it, id, ev, None);
+        }
+        let _ = it.run_micro();
+        self.tab_mut().js = Some(it);
+        self.refresh_live(measure);
+    }
+
     pub fn activate<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, id: usize) -> bool {
         let Some(mut it) = self.tab_mut().js.take() else { return false };
         let Some(e) = it.doc.element(id) else {

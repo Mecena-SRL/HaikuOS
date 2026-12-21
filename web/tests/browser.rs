@@ -23,7 +23,7 @@ impl Stream for Canned {
             ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
             ("sicuro.test", "/ancore") => (200, "text/html", format!("<title>Ancore</title><p><a href=#fine>vai</a></p>{}<h2 id=fine>Fine</h2>{}", "<p>riga</p>".repeat(40), "<p>x</p>".repeat(20))),
             ("script.test", "/") => (200, "text/html", "<title>S</title><p id=p>x</p><script src=/a.js></script><script src=https://ads.doubleclick.net/t.js></script><script>console.log('ciao'); document.title; document.getElementById('p').textContent = 'JS'</script>".into()),
-            ("vivo.test", "/") => (200, "text/html", "<title>Vivo</title><p id=n>0</p><button id=b>Più</button><form action=/cerca><input name=q id=q><input type=checkbox name=c value=si><input type=submit id=s value=Cerca></form><form method=post action=/invia><input name=u value=ivan><button>Entra</button></form><script>document.getElementById('b').addEventListener('click', () => { const n = document.getElementById('n'); n.textContent = String(+n.textContent + 1) })</script>".into()),
+            ("vivo.test", "/") => (200, "text/html", "<title>Vivo</title><p id=n>0</p><button id=b>Più</button><form action=/cerca><input name=q id=q><input type=checkbox name=c value=si><input type=submit id=s value=Cerca></form><form method=post action=/invia><input name=u value=ivan><select name=l id=l><option>it<option value=en>English</select><button>Entra</button></form><p id=c>-</p><script>document.getElementById('l').addEventListener('change', () => { document.getElementById('c').textContent = 'cambiato' })</script><script>document.getElementById('b').addEventListener('click', () => { const n = document.getElementById('n'); n.textContent = String(+n.textContent + 1) })</script>".into()),
             ("vivo.test", p) if p.starts_with("/cerca?") => (200, "text/html", format!("<title>{}</title>", &p[7..])),
             ("vivo.test", "/f") => (200, "text/html", "<title>F</title><p id=o>-</p><button id=b>Manda</button><script>fetch('/dati').then(r => r.json()).then(d => { document.getElementById('o').textContent = 'n=' + d.n + (r0 ? '' : '') }); var r0 = 1; document.getElementById('b').onclick = async () => { const r = await fetch('/eco', { method: 'POST', body: 'ciao' }); document.getElementById('o').textContent = r.status + ' ' + await r.text() }</script>".into()),
             ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
@@ -262,9 +262,18 @@ fn pagina_viva_clic_campi_e_moduli() {
     // Modulo POST: corpo urlencoded.
     b.back(&M);
     go(&mut b, &mut c, "https://vivo.test");
+    // Menu a tendina: opzioni, scelta, evento change e valore nel modulo.
+    let src = b.tab().current().unwrap().source.clone();
+    let i = src.find("id=\"l\"").unwrap();
+    let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
+    let n: usize = src[k..k + src[k..].find('"').unwrap()].parse().unwrap();
+    assert_eq!(b.options(n), Some((vec!["it".to_string(), "English".to_string()], 0)));
+    b.choose(&M, n, 1);
+    assert_eq!(b.options(n).unwrap().1, 1);
+    assert!(b.tab().page.as_ref().unwrap().text().contains("cambiato"));
     let l = b.tab().page.as_ref().unwrap().links.iter().filter(|l| l.href.starts_with("hk:")).last().unwrap().clone();
     b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
-    assert_eq!(b.tab().current().unwrap().title, "POST u=ivan");
+    assert_eq!(b.tab().current().unwrap().title, "POST u=ivan&l=en");
 }
 
 #[test]
