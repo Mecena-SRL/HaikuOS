@@ -22,7 +22,7 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 11] = [
+pub const PROGS: [Prog; 12] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
@@ -35,7 +35,10 @@ pub const PROGS: [Prog; 11] = [
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
     // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
     Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
+    Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true },
 ];
+/// Programma di Musica: riceve i comandi del Centro di controllo.
+const MUSICA: u8 = 11;
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
 /// Tasti speciali oltre Unicode, come `haiku_mk::sandbox::KEY_UP` e seguenti.
@@ -186,7 +189,11 @@ impl Iso {
         if crate::perms::check(self.info().title, wants(self.prog)).0 & bit.bits() == 0 {
             return None;
         }
-        let ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        let mut ids = cx.fs.all_of(dir, |k| matches!(k, Kind::Image { .. } | Kind::Video { .. } | Kind::Audio { .. }));
+        if which == 2 {
+            // Musica comprende i filmati (Movies): si guardano nella stessa app.
+            ids.extend(cx.fs.all_of(cx.fs.movies, |k| matches!(k, Kind::Video { .. })));
+        }
         let mut out = alloc::vec::Vec::new();
         for &id in ids.iter().skip(from) {
             let n = cx.fs.node(id);
@@ -282,6 +289,21 @@ impl Iso {
             };
             return Some(alloc::vec![r]);
         }
+        if op == 14 {
+            // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
+            // in ms, primo byte dopo il nome = suona). Risposta: nulla.
+            let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
+            let playing = track.is_some() && d.get(1).copied() == Some(1);
+            let (title, artist) = track.map(|f| crate::apps::music::meta(cx.fs, f)).map(|m| (m.0, m.1)).unwrap_or_default();
+            let changed = cx.media.track != track || cx.media.playing != playing;
+            cx.media.track = track;
+            (cx.media.title, cx.media.artist, cx.media.playing, cx.media.pos) = (title, artist, playing, off);
+            cx.media.dur = track.map_or(0, |f| crate::apps::music::secs(cx.fs, f) * 1000);
+            if changed && playing {
+                cx.reqs.push(crate::app::Req::NowPlaying);
+            }
+            return Some(alloc::vec::Vec::new());
+        }
         if op == 8 || op == 9 {
             // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
             // 9: cerca i volti sul dispositivo (raccolta Persone), risposta = foto esaminate.
@@ -362,8 +384,8 @@ impl App for Iso {
     }
     /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        // Calendario e Contatti importano il file dato, Foto vede una raccolta: il nome resta quello dell'app.
-        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos)) {
+        // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
+        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -521,6 +543,19 @@ impl App for Iso {
         if self.ask != 0 {
             return false;
         }
+        if self.prog == MUSICA {
+            // Centro di controllo: play/pausa, successivo, precedente e brano scelto da fuori.
+            let c = core::mem::take(&mut cx.media.cmd);
+            if let Some(h) = hooks().filter(|_| matches!(c, 1..=3 | 9)) {
+                if c == 9 {
+                    if let Some(t) = cx.media.track {
+                        self.give(t);
+                    }
+                } else {
+                    (h.key)(self.prog, KEY_MENU | 0xFD00 | c as u32);
+                }
+            }
+        }
         let old = self.px.clone();
         let allow = crate::perms::check(self.info().title, wants(self.prog)).0;
         self.alive = hooks().is_some_and(|h| (h.frame)(self.prog, allow, self.bg, &mut self.px));
@@ -605,6 +640,14 @@ fn cut(t: &str, mut n: usize) -> &[u8] {
 /// ritocchi di Foto (quarti di giro, esposizione, contrasto, saturazione, calore, filtro), fatti qui.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: bool, ed: [i32; 6], cache: &mut Option<([i32; 9], crate::paint::Bitmap)>) {
+    if ed[0] < 0 {
+        // Fotogramma di un video: registrazioni dello schermo 5 al secondo, video generati 8.
+        let (rec, pos) = (matches!(cx.fs.node(id).kind, Kind::Video { cap, .. } if cap > 0), ed[1]);
+        let frame = if rec { pos / 200 * 16 } else { (pos / 125 % 64) * 16 };
+        let v = p.dev(r);
+        let b = cx.thumbs.frame(cx.fs, id, v.w.clamp(1, 720), v.h.clamp(1, 405), frame).clone();
+        return p.image(&b, r, rad);
+    }
     if !fit && ed == [0; 6] {
         return crate::apps::photos::crop(cx, p, id, r, rad);
     }
@@ -727,6 +770,12 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
             (9, 13..) => {
                 img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [0; 6]);
                 c = &c[13..];
+            }
+            (11, 15..) => {
+                // Fotogramma al tempo `u16` × 16 ms del video `file`: lo fa il sistema.
+                let t = (u(c, 13) as i32) << 4;
+                img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0, [-1, t, 0, 0, 0, 0]);
+                c = &c[15..];
             }
             (10, 23..) => {
                 let s = |i: usize| i16::from_le_bytes([c[i], c[i + 1]]).clamp(-500, 500) as i32;
