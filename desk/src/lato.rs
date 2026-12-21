@@ -6,6 +6,7 @@ use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
 use crate::paint::Painter;
 use crate::text::Weight;
+use crate::stile::{self as st, FILO, MARGINE_RIGA, MARGINE_TESTO, SEGNO_MARGINE, SPAZIO_RIGHE};
 use crate::ui;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -118,12 +119,12 @@ impl<T: Copy + PartialEq> Lato<T> {
     pub fn righe_con(&mut self, cx: &mut Ctx, p: &mut Painter, y0: i32, els: &[El<T>], caldo: &dyn Fn(&T) -> bool, altro: &mut dyn FnMut(&mut Ctx, &mut Painter, T, Rect)) -> i32 {
         let (th, l) = (*cx.th, self.col);
         let vista = Rect::new(l.x, l.y, l.w, self.fondo - l.y);
-        let (h1, h2) = (th.row_h + 2, th.fs * 5 / 2 + 14);
-        let alto = |v: &Voce<T>| if !v.sotto.is_empty() { h2 + v.carattere.map_or(0, |c| (c.1 - th.fs) * 5 / 4) } else if v.fitta { th.row_h + if v.barra.is_some() { 6 } else { 0 } } else { h1 + if v.barra.is_some() { 4 } else { 0 } };
-        let passo = |v: &Voce<T>| alto(v) + if v.fitta { 0 } else { 2 };
+        let (h1, h2) = (st::riga(&th), st::riga_doppia(&th));
+        let alto = |v: &Voce<T>| if !v.sotto.is_empty() { h2 + v.carattere.map_or(0, |c| (c.1 - th.fs) * 5 / 4) } else if v.fitta { st::riga_fitta(&th) + if v.barra.is_some() { 6 } else { 0 } } else { h1 + if v.barra.is_some() { 4 } else { 0 } };
+        let passo = |v: &Voce<T>| alto(v) + if v.fitta { 0 } else { SPAZIO_RIGHE };
         let tot: i32 = els.iter().map(|e| match e {
             El::Occhiello(_) => th.fs_small * 2,
-            El::Filo => 8,
+            El::Filo => FILO,
             El::Aria(a) => *a,
             El::Voce(v) => passo(v),
         }).sum::<i32>() + (y0 - l.y) + 6;
@@ -137,7 +138,7 @@ impl<T: Copy + PartialEq> Lato<T> {
                     }
                     El::Voce(v) => y += passo(v),
                     El::Occhiello(_) => y += th.fs_small * 2,
-                    El::Filo => y += 8,
+                    El::Filo => y += FILO,
                     El::Aria(a) => y += *a,
                 }
             }
@@ -148,19 +149,19 @@ impl<T: Copy + PartialEq> Lato<T> {
         for e in els {
             match e {
                 El::Occhiello(s) => {
-                    ui::occhiello(p, l.x + 14, y, l.w - 28, s, &th);
+                    ui::occhiello(p, l.x + MARGINE_TESTO, y, l.w - 2 * MARGINE_TESTO, s, &th);
                     y += th.fs_small * 2;
                 }
                 El::Filo => {
-                    p.fill(Rect::new(l.x + 14, y, l.w - 28, 1), th.sep);
-                    y += 8;
+                    p.fill(Rect::new(l.x + MARGINE_TESTO, y, l.w - 2 * MARGINE_TESTO, 1), th.sep);
+                    y += FILO;
                 }
                 El::Aria(a) => y += a,
                 El::Voce(v) => {
                     let two = !v.sotto.is_empty();
-                    let ir = Rect::new(l.x + 6, y, l.w - 12, alto(v));
+                    let ir = Rect::new(l.x + MARGINE_RIGA, y, l.w - 2 * MARGINE_RIGA, alto(v));
                     let fg = ui::riga(p, ir, v.on, caldo(&v.id), &th);
-                    let mut x = ir.x + 8;
+                    let mut x = ir.x + SEGNO_MARGINE;
                     match v.segno {
                         Segno::No => {}
                         Segno::Sym(s) => {
@@ -194,7 +195,7 @@ impl<T: Copy + PartialEq> Lato<T> {
                         let sub = if v.on { fg } else if v.rosso { th.red } else { th.text2 };
                         p.text_fit(x, ir.y + 8 + v.carattere.map_or(th.fs, |c| c.1) * 5 / 4, th.fs_small, &v.sotto, sub, w, Weight::Regular);
                     } else {
-                        p.text_fit(x, ir.y + ((if v.fitta { th.row_h } else { th.row_h + 2 }) - th.fs * 5 / 4) / 2, th.fs, &v.testo, fg, w, Weight::Regular);
+                        p.text_fit(x, ir.y + ((if v.fitta { st::riga_fitta(&th) } else { st::riga(&th) }) - th.fs * 5 / 4) / 2, th.fs, &v.testo, fg, w, Weight::Regular);
                     }
                     if let Some(c) = v.barra {
                         let b = Rect::new(x, ir.b() - 6, ir.r() - x - 10, 3);

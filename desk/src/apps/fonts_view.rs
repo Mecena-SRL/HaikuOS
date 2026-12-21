@@ -144,7 +144,7 @@ impl App for FontsView {
         let th = *cx.th;
         self.hits.clear();
         self.view = r.h;
-        self.wide = r.w >= 520;
+        self.wide = crate::stile::lato_a_fianco(r.w);
         let det = if self.wide {
             let (l, d) = r.split_left(ui::LATO);
             // Elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.

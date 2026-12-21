@@ -19,7 +19,6 @@ fn main() {
         for i in &p.items {
             match i {
                 web::layout::Item::Text { text, x, y, color, .. } => eprintln!("{x:7.1} {y:7.1} {text} {color:?}"),
-                web::layout::Item::Text { .. } => {}
                 other if std::env::var("DUMP").as_deref() == Ok("2") => eprintln!("{:.600}", format!("{other:?}")),
                 _ => {}
             }

@@ -1736,7 +1736,7 @@ impl App for Files {
         self.info_id = None;
         // Dolphin: la barra va da bordo a bordo; sotto, la barra laterale di sistema (isola).
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
-        self.stretto = r.w < 600;
+        self.stretto = !crate::stile::lato_a_fianco(r.w);
         self.side_over &= self.stretto;
         let sb = if self.stretto || !(self.places || self.folders) { 0 } else { ui::LATO };
         if sb > 0 {
@@ -1816,7 +1816,7 @@ impl App for Files {
             }
             p.fill(Rect::new(tr.x, tr.y, tr.w, 1), th.sep);
         }
-        let (info_r, main) = if self.info && main.w >= ui::ISPETTORE + 320 { main.split_right(ui::ISPETTORE) } else { (Rect::default(), main) };
+        let (info_r, main) = if self.info && main.w >= ui::ISPETTORE + crate::stile::CONTENUTO_MIN { main.split_right(ui::ISPETTORE) } else { (Rect::default(), main) };
         let np = self.tab().panes.len();
         let active = self.tab().active;
         for i in 0..np {

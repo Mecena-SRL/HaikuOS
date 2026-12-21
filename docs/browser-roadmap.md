@@ -56,7 +56,7 @@ serve accesso di rete a quei repository o una copia nel repo.
 - Solo `Aes128GcmSha256` nel test TLS: servono altre suite e la ripresa di sessione.
 
 ### 3. Rete
-- HTTP/2 e HTTP/3 (QUIC), cache HTTP, richieste condizionali, `br`/`zstd`, proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
+- HTTP/2 e HTTP/3 (QUIC), cache HTTP, richieste condizionali, `zstd` (`br` fatto 21/12, `web/src/brotli.rs`), proxy, autenticazione, pipelining, download in streaming verso il disco, gestione dei tempi di attesa.
 - Codifiche diverse da UTF-8 (sniffing di `<meta charset>`, windows-1252, legacy CJK).
 - IDNA completo (tabella UTS #46 e NFC): oggi solo minuscole + Punycode.
 
@@ -93,6 +93,6 @@ lavora già con "scripting disattivato" (`<noscript>` viene mostrato).
 
 - Schede che dormono: posate o ridotte da 10 minuti liberano pagina, JS e immagini (`Browser::nap`), tornando davanti si ricaricano.
 - Forma a tasti: numeri 1-9 sui primi link visibili.
-- **`@font-face` fatto (21/12)**: `web/src/font.rs` legge le regole, sceglie la prima sorgente TrueType/WOFF 1 (WOFF 1 → sfnt con `inflate`), al massimo 6 caratteri da 2 MB per pagina; misura e disegno con `haiku_gui::vfont::{advance_with, draw_text_with}` (i caratteri che mancano vengono dal carattere di sistema). Google Fonts manda TTF al nostro UA. Mancano WOFF2 (serve Brotli) e contorni CFF.
+- **`@font-face` fatto (21/12)**: `web/src/font.rs` legge le regole, sceglie la prima sorgente TrueType/WOFF/WOFF2 (WOFF 1 con `inflate`, WOFF2 con `brotli` e ricostruzione di glyf/loca/hmtx), al massimo 6 caratteri da 2 MB per pagina; misura e disegno con `haiku_gui::vfont::{advance_with, draw_text_with}` (i caratteri che mancano vengono dal carattere di sistema). Google Fonts manda TTF al nostro UA. Mancano contorni CFF e collezioni.
 - **VPN per scheda e processo per sito rimandati al lavoro di sistema**: la presa c'è (`Connector::connect_via`, `Tab::route`), il tunnel `haiku-wg` esiste (Trama). Manca la rete TCP del kernel sotto il Browser e un modello di processi isolati con quote (filone app isolate): senza, non si può provare né l'uno né l'altro.
 - 21/12: Scaricati (file in Download, pannello), menu a tendina dei `<select>`, `XMLHttpRequest` asincrono scritto in JS sopra `fetch` (niente richieste sincrone), `<input type=file>` con scelta dai file di Download e Documenti e invio `multipart/form-data`. La scrittura sul telefono a tasti usa i tocchi ripetuti del sistema (niente T9 predittivo).

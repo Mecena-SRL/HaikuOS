@@ -95,9 +95,7 @@ pub fn slider_value(r: Rect, x: i32) -> i32 {
 /// Barra laterale (a sinistra, per spostarsi) e ispettore (a destra, su ciò che è scelto, sempre con
 /// la ×): isole di carta staccate `ISOLA` punti dai bordi del foglio, con gli angoli concentrici ai
 /// suoi (21/12/2026). Larghezze delle colonne: l'isola sta `ISOLA` punti dentro da ogni lato.
-pub const ISOLA: i32 = 6;
-pub const LATO: i32 = 220;
-pub const ISPETTORE: i32 = 280;
+pub use crate::stile::{ISOLA, ISPETTORE, LATO};
 
 /// Disegna l'isola nella colonna `col` e la restituisce.
 pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {

@@ -3,13 +3,13 @@
 //! - Richieste: serializzazione con `Host`, `Accept-Encoding`, `Connection: keep-alive`.
 //! - Risposte: parser incrementale (byte per byte va bene), `Content-Length`, `chunked` con
 //!   trailer, corpo fino a chiusura, risposte senza corpo (HEAD, 1xx, 204, 304), salto delle 1xx.
-//! - Decodifica `gzip`/`deflate` tramite [`crate::inflate`].
+//! - Decodifica `gzip`/`deflate` tramite [`crate::inflate`], `br` tramite [`crate::brotli`].
 //! - Keep-alive: una connessione riusabile per origine; si riprova una volta se il server l'ha chiusa.
 //! - Redirect 301/302/303/307/308 fino a [`MAX_REDIRECTS`], con metodo cambiato in GET dove previsto.
 //! - Sicurezza: ogni risposta dice se tutta la catena era cifrata (`secure`) e se c'è stato un
 //!   declassamento https→http (`downgraded`). La verifica dei certificati spetta al connettore TLS.
 //!
-//! Mancano: cookie, cache, HTTP/2 e 3, pipelining, proxy, autenticazione, `br`/`zstd`.
+//! Mancano: cookie, cache, HTTP/2 e 3, pipelining, proxy, autenticazione, `zstd`.
 
 use crate::inflate;
 use crate::url::Url;
@@ -41,6 +41,8 @@ pub enum HttpError {
     TooManyRedirects,
     BadRedirect,
     Decode(inflate::InflateError),
+    /// Corpo `br` non valido.
+    Brotli(&'static str),
     UnsupportedEncoding(String),
 }
 
@@ -109,7 +111,7 @@ impl Request {
             h.set("Accept-Language", "it-IT,it;q=0.9,en;q=0.8");
         }
         if h.get("accept-encoding").is_none() {
-            h.set("Accept-Encoding", "gzip, deflate");
+            h.set("Accept-Encoding", "gzip, deflate, br");
         }
         if h.get("connection").is_none() {
             h.set("Connection", "keep-alive");
@@ -440,6 +442,7 @@ pub fn decode_body(headers: &Headers, body: Vec<u8>) -> Result<Vec<u8>, HttpErro
                 Ok(d) => d,
                 Err(_) => inflate::inflate_raw(&data, MAX_BODY_BYTES).map_err(HttpError::Decode)?.0,
             },
+            "br" => crate::brotli::decompress(&data, MAX_BODY_BYTES).map_err(HttpError::Brotli)?,
             other => return Err(HttpError::UnsupportedEncoding(other.to_string())),
         };
     }
@@ -820,7 +823,7 @@ mod tests {
         r.headers.set("X-Test", "1");
         let s = String::from_utf8(r.serialize()).unwrap();
         assert!(s.starts_with("GET /a%20b?q=1 HTTP/1.1\r\nHost: example.com:8080\r\n"), "{s}");
-        assert!(s.contains("Accept-Encoding: gzip, deflate\r\n"));
+        assert!(s.contains("Accept-Encoding: gzip, deflate, br\r\n"));
         assert!(s.contains("X-Test: 1\r\n"));
         assert!(s.ends_with("\r\n\r\n"));
     }
@@ -978,7 +981,19 @@ mod tests {
         assert!(!r.secure);
         let w2 = world(&[("a.test:80", &[b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 1\r\n\r\nx"])]);
         let e = Client::new(Fake(w2)).get(&Url::parse("http://a.test/").unwrap()).unwrap_err();
-        assert_eq!(e, HttpError::UnsupportedEncoding("br".into()));
+        assert!(matches!(e, HttpError::Brotli(_)), "{e:?}");
+        let br: &[u8] = &[
+            0x1b, 0x18, 0x00, 0xf8, 0x8d, 0x94, 0x6e, 0xde, 0xb4, 0x1a, 0x4b, 0x6b, 0x05, 0x90, 0xb0, 0x37, 0xa5,
+            0xc8, 0x3a, 0x51, 0xc0, 0x6c, 0x01,
+        ];
+        let mut resp = format!("HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {}\r\n\r\n", br.len()).into_bytes();
+        resp.extend_from_slice(br);
+        let w3 = world(&[("a.test:80", &[&resp])]);
+        let r = Client::new(Fake(w3)).get(&Url::parse("http://a.test/").unwrap()).unwrap();
+        assert_eq!(r.body, b"ciao ciao ciao ciao ciao\n");
+        let w4 = world(&[("a.test:80", &[b"HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 1\r\n\r\nx"])]);
+        let e = Client::new(Fake(w4)).get(&Url::parse("http://a.test/").unwrap()).unwrap_err();
+        assert_eq!(e, HttpError::UnsupportedEncoding("zstd".into()));
     }
 
     #[test]
