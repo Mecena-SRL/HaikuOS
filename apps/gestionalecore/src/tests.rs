@@ -184,4 +184,11 @@ fn officina() {
     g.screen = None;
     g.resume();
     assert_eq!(g.screen, Some(0));
+    g.menu(34);
+    g.paint(&mut o);
+    assert!(g.map && g.hits.iter().any(|h| matches!(h.1, Hit::Map)));
+    let b = Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+    let f = b.table("Fatture").unwrap();
+    assert!(officina::tables_in(&b, &b.rules[0].1).contains(&f));
+    assert!(!officina::tables_in(&b, &b.screens[0].1).is_empty());
 }

@@ -830,6 +830,15 @@ fn main() {
         c.c.move_piece(5, 4);
         typed(c, Some(33), "da fare: numerazione per anno");
         shot(&mut d, &dir, "officina_sposta");
+        c.c.menu(30);
+        for ch in "Cruscotto".chars() {
+            c.c.key(ch as u32);
+        }
+        c.c.key(13);
+        c.c.menu(34);
+        shot(&mut d, &dir, "officina_mappa");
+        c.c.base = haiku_archivio::Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+        shot(&mut d, &dir, "officina_mappa_fatture");
     }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)

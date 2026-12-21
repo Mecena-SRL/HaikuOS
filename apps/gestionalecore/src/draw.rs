@@ -514,6 +514,7 @@ impl Gestionale {
             menu(o, "Officina");
             item(o, 30, 0, "", "Nuova schermata");
             item(o, 33, 0, "", "Annota nel Filo…");
+            item(o, 34, 0, "", if self.map { "Torna alla schermata" } else { "Mappa del programma" });
             for (i, e) in officina::ELEMENTI.iter().enumerate() {
                 item(o, 40 + i as u16, self.screen.is_none() as u8, "", e);
             }

@@ -210,3 +210,9 @@ Secondo giro: un clic sceglie un elemento della schermata (bordo blu), le frecce
 su un altro gli prende il posto, Canc lo toglie dal davanti (il dato resta nella tabella, il Filo lo annota). ☰
 «Annota nel Filo…» scrive una nota tua (in blu). Riaprendo, Officina torna alla schermata nominata per ultima nel
 Filo: dove eri rimasto.
+
+La mappa (terzo giro): «Mappa del programma» a sinistra (☰ id 34) mette al centro tutto il programma: sopra le
+schermate, in mezzo le tabelle, sotto le regole, e i fili fra loro (blu schermata→dati, grigio dati→regole, sottili
+i collegamenti fra tabelle). Tratteggiato quel che manca: una schermata che non mostra dati, una tabella che nessuna
+schermata mostra, una regola senza tabella. Un clic su una schermata la apre. `officina::tables_in` trova le tabelle
+di un pezzo dai nomi (o dai campi nominati). Tavole `app-officina-mappa*.png`.
