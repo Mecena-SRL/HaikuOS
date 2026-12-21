@@ -76,6 +76,10 @@ pub fn reload(accounts: &str, server: &str) {
         return;
     };
     if let Some(n) = st() {
+        // Una porta cambiata vale subito: si chiudono gli ascolti sulla vecchia, `poll` li riapre sulla nuova.
+        if [DAV, SFTP].iter().any(|&id| n.reg.port(id) != reg.port(id)) {
+            close_all(n);
+        }
         n.acc = acc;
         n.shares = shares;
         n.reg = reg;
