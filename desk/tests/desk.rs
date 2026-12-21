@@ -297,9 +297,9 @@ fn space_bar_quick_look_follows_the_selection() {
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.overlay, Overlay::QuickLook);
-    let first = d.ql;
+    let first = d.ql_file();
     d.key(Key::Right, Mods::NONE);
-    assert!(d.ql.is_some() && d.ql != first, "le frecce cambiano il file in anteprima");
+    assert!(d.ql_file().is_some() && d.ql_file() != first, "le frecce cambiano il file in anteprima");
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
 }
@@ -4998,4 +4998,31 @@ fn i_pulsanti_si_accendono_da_soli() {
     let ombra = colore(&mut d, x, y);
     d.pointer(x + 30, y);
     assert_eq!(colore(&mut d, x, y), ombra, "coperto non sente il puntatore");
+}
+
+#[test]
+fn l_anteprima_rapida_suona_e_si_ferma_chiudendo() {
+    let mut d = desk(1280, 800);
+    let brani = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }));
+    d.quick_look(Some(brani[0]));
+    d.tick(d.now + 400);
+    render(&mut d);
+    assert!(d.ql_media().playing && d.ql_media().pos == 400, "un brano parte da solo");
+    // Il tondo in fondo mette in pausa, il segno accanto passa al brano dopo della cartella.
+    let r = d.ql_rect();
+    d.click(r.cx(), r.b() - 34);
+    d.tick(d.now + 100);
+    assert!(!d.ql_media().playing);
+    d.click(r.cx() + 48, r.b() - 34);
+    d.tick(d.now + 100);
+    assert!(d.ql_media().playing && d.ql_media().track != Some(brani[0]));
+    d.key(Key::Char(' '), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    assert!(!d.ql_media().playing, "chiudendo si ferma");
+    // Il cerchio corallo chiude, il segno accanto apre con l'app giusta.
+    d.quick_look(Some(brani[0]));
+    let r = d.ql_rect();
+    d.click(r.x + 45, r.y + 20);
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Music));
 }

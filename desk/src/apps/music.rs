@@ -67,6 +67,11 @@ pub fn meta(fs: &Fs, id: Id) -> (String, String, String) {
     }
 }
 
+/// Il fotogramma del video a `pos` ms: 5 al secondo le registrazioni dello schermo, 8 i video generati.
+pub(crate) fn fotogramma(k: &Kind, pos: u32) -> i32 {
+    if matches!(k, Kind::Video { cap, .. } if *cap > 0) { (pos / 200) as i32 * 16 } else { ((pos / 125) % 64) as i32 * 16 }
+}
+
 fn mmss(ms: u32) -> String {
     let s = ms / 1000;
     format!("{}:{:02}", s / 60, s % 60)
@@ -329,9 +334,7 @@ impl Music {
         let vr = Rect::new(area.x + (area.w - 16 * k / 1024) / 2, area.y, 16 * k / 1024, 9 * k / 1024);
         p.rrect(vr.inset(-1), 8, rgb(0));
         let d = p.dev(vr);
-        // Registrazioni dello schermo: 5 fotogrammi al secondo; video generati: 8.
-        let rec = matches!(cx.fs.node(c).kind, Kind::Video { cap, .. } if cap > 0);
-        let frame = if rec { (self.pos / 200) as i32 * 16 } else { ((self.pos / 125) % 64) as i32 * 16 };
+        let frame = fotogramma(&cx.fs.node(c).kind, self.pos);
         let b = cx.thumbs.frame(cx.fs, c, d.w.min(720), d.h.min(405), frame).clone();
         p.image(&b, vr, 8);
         if below == 0 {
