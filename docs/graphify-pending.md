@@ -232,3 +232,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12 Messaggi: sfondo off di default, coda solo su bolle piene, when() data breve, riga scelta PICK.
 - Pacchetti passo 5: `pkg/src/install.rs` (`Store`, `DiskError`, `install`, `uninstall`, `InstallError`), `pkg/tests/install.rs`.
 - 21/12 App isolate: comando 9 immagine per handle (`iso::paint_media`, `draw_file`), File op 6 raccolta (`Iso::library`), handle u16 (`kit::req16`), permessi `Caps::PICTURES`/`MUSIC`; kernel x86 con tabelle a 4 KB fino a 32 MB (`paging::NPT` 16).
+- 21/12 Foto isolata `apps/foto` (prog 10, `iso::PROGS`, `user::ISO_PROGS`; `kit::Cmds::image`; mk `File` op 6 accettata in `userland`), prova `x86/scripts/test-foto.sh`; la Foto interna resta finché non c'è parità (Ivan).

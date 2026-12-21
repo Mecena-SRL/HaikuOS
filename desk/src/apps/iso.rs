@@ -22,7 +22,7 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 10] = [
+pub const PROGS: [Prog; 11] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 300, h: 400, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
@@ -33,6 +33,8 @@ pub const PROGS: [Prog; 10] = [
     Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true },
     Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
+    // Foto isolata: prende il posto della Foto interna quando la eguaglia (scelta di Ivan, 21/12/2026).
+    Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
 ];
 /// Clic nella finestra dell'app: `KEY_CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 const KEY_CLICK: u32 = 0x2000_0000;
@@ -188,7 +190,10 @@ impl Iso {
             let n = cx.fs.node(id);
             let (t, w, hh, secs, extra): (u8, u32, u32, u32, [&str; 3]) = match &n.kind {
                 Kind::Image { w, h, .. } => (1, *w, *h, 0, ["", "", ""]),
-                Kind::Video { secs, .. } => (2, crate::app::aspect(cx.fs, id).0 as u32, crate::app::aspect(cx.fs, id).1 as u32, *secs, ["", "", ""]),
+                Kind::Video { secs, .. } => {
+                    let (w, h) = crate::app::aspect(cx.fs, id);
+                    (2, w as u32, h as u32, *secs, ["", "", ""])
+                }
                 Kind::Audio { title, artist, album, secs, .. } => (3, 0, 0, *secs, [title, artist, album]),
                 _ => continue,
             };
@@ -300,8 +305,8 @@ impl App for Iso {
     }
     /// Il nome del file dato; il Calendario invece lo importa e resta «Calendario».
     fn title(&self, fs: &Fs) -> String {
-        // Calendario e Contatti importano il file dato: il nome resta quello dell'app.
-        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts)) {
+        // Calendario e Contatti importano il file dato, Foto vede una raccolta: il nome resta quello dell'app.
+        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos)) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -518,15 +523,16 @@ pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8],
 /// Immagine del file `h` per il comando 9, disegnata dal sistema (l'app non vede i pixel):
 /// `fit` adatta tutta l'immagine nel rettangolo, se no lo riempie ritagliando i bordi.
 pub fn draw_file(p: &mut Painter, cx: &mut Ctx, id: Id, r: Rect, rad: i32, fit: bool) {
+    if !fit {
+        return crate::apps::photos::crop(cx, p, id, r, rad);
+    }
     let (aw, ah) = crate::app::aspect(cx.fs, id);
     let (aw, ah) = (aw.max(1) as i64, ah.max(1) as i64);
-    let wide = aw * r.h as i64 > ah * r.w as i64;
-    let (w, h) = if wide == fit { (r.w, (r.w as i64 * ah / aw) as i32) } else { ((r.h as i64 * aw / ah) as i32, r.h) };
+    let (w, h) = if aw * r.h as i64 > ah * r.w as i64 { (r.w, (r.w as i64 * ah / aw) as i32) } else { ((r.h as i64 * aw / ah) as i32, r.h) };
     let d = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w.max(1), h.max(1));
-    let b = cx.thumbs.get(cx.fs, id, d.w, d.h).clone();
-    let old = p.clip_to(r);
+    let v = p.dev(d);
+    let b = cx.thumbs.get(cx.fs, id, v.w.max(1), v.h.max(1)).clone();
     p.image(&b, d, rad);
-    p.restore(old);
 }
 
 /// Come `paint_icons`; il comando 9 (immagine del file `h`) lo disegna `img(p, h, rettangolo,
@@ -617,9 +623,9 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 }
                 c = &c[10..];
             }
-            (9, 14..) => {
+            (9, 13..) => {
                 img(p, u(c, 9) as u16, Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7)), c[11] as i32, c[12] & 1 != 0);
-                c = &c[14..];
+                c = &c[13..];
             }
             (7, 8..) => {
                 if let (Some(ic), Some(&s)) = (icons.as_deref_mut(), SEGNI.get(c[6] as usize)) {

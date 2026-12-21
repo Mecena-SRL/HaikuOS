@@ -157,6 +157,13 @@ impl Cmds<'_> {
             self.put(s);
         }
     }
+    /// Immagine del file `file` (handle avuto dal sistema) in `w`x`h`: la disegna il sistema;
+    /// `fit` = intera dentro, altrimenti riempie e taglia.
+    pub fn image(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, fit: bool) {
+        self.xy(9, x, y, w);
+        let (h, f) = (h.to_le_bytes(), file.to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, fit as u8]);
+    }
     pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[4, x[0], x[1], y[0], y[1], r, c]);

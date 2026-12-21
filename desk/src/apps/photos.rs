@@ -130,7 +130,7 @@ fn month_key(fs: &Fs, id: Id) -> u32 {
 
 /// Ritaglio al centro della foto, della misura esatta della cella, con gli angoli tondi: miniature,
 /// copertine e Ricordi.
-fn crop(cx: &mut Ctx, p: &mut Painter, id: Id, cell: Rect, rad: i32) {
+pub(crate) fn crop(cx: &mut Ctx, p: &mut Painter, id: Id, cell: Rect, rad: i32) {
     let (aw, ah) = aspect(cx.fs, id);
     let d = p.dev(cell);
     let (bw, bh) = if aw * d.h > ah * d.w { ((d.h * aw / ah).max(d.w), d.h) } else { (d.w, (d.w * ah / aw).max(d.h)) };
