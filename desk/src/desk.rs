@@ -995,6 +995,7 @@ impl Desk {
                 }
                 a
             }
+            AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),

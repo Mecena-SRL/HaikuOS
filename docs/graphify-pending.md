@@ -258,3 +258,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12 Foto isolata: Album (`App::albums`, `cards`), tasti della Foto interna, `zoom` delle miniature, `tab_w`.
 - Apri con › a lato: `desk::APRI_CON` (928, anche nel menu di File, che manda `Req::ApriCon` dal suo `context`), `Accanto` (app, «Usa sempre», punto per il triangolo), `entra_accanto`/`segui_accanto`/`accanto_layout`/`accanto_scelta`/`accanto_voce`/`paint_accanto`, `menu_passo`, `tessera_accanto`; tolte `apri_con_lista` e le voci 912-919, 926, 953-959; prova `apri_con_e_app_predefinite` (diagonale, tastiera), scena `apricon`.
 - 21/12 Foto: nel kernel si apre quella isolata (`make_app`: `Iso::with_file(10, file)`); il mese sopra la prima riga visibile.
+- 21/12 Musica isolata `apps/musica` (prog 11, `iso::MUSICA`): `File` op 14 (`cx.media`), comando 11 fotogramma (`kit::Cmds::frame`), library which 2 + Movies, prova `test-musica.sh`; Foto e Musica fuori dal titolo per file.
