@@ -176,7 +176,12 @@ fn obj_define(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn has_own(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let k = a(args, 0);
     let k = it.key_of(&k)?;
-    Ok(Value::Bool(matches!(this, Value::Obj(o) if it.own_keys(o).iter().any(|x| *x == k))))
+    Ok(Value::Bool(match this {
+        Value::Obj(o) => super::props::has_own_prop(o, &k),
+        Value::Str(s) => &*k == "length" || k.parse::<usize>().is_ok_and(|i| i < s.chars().count()),
+        Value::Undef | Value::Null => return Err(it.err("TypeError", "Cannot convert undefined or null to object")),
+        _ => false,
+    }))
 }
 fn obj_has_own(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     has_own(it, &a(args, 0), &args[args.len().min(1)..])

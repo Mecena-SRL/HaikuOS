@@ -67,6 +67,8 @@ pub struct Func {
     pub rest: Option<Pat>,
     pub body: Vec<Stmt>,
     pub arrow: bool,
+    /// Il corpo nomina `arguments` (o `eval`): solo allora serve costruirlo.
+    pub uses_args: bool,
 }
 
 #[derive(Debug)]
@@ -546,10 +548,12 @@ impl Parser {
     fn func_rest(&mut self, name: String, _expr: bool) -> R<Rc<Func>> {
         let is_async = core::mem::take(&mut self.pending_async);
         let is_gen = core::mem::take(&mut self.pending_gen);
+        let start = self.p;
         let (params, rest) = self.params()?;
         let body = self.block()?;
         let bind_self = _expr && !name.is_empty();
-        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false }))
+        let uses_args = self.toks[start..self.p].iter().any(|t| matches!(&t.t, T::Id(n) if n == "arguments" || n == "eval"));
+        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false, uses_args }))
     }
 
     fn class_rest(&mut self, name: String) -> R<Rc<ClassDef>> {
@@ -606,7 +610,7 @@ impl Parser {
 
     fn arrow_body(&mut self, params: Vec<(Pat, Option<Expr>)>, rest: Option<Pat>, is_async: bool) -> R<Expr> {
         let body = if self.is("{") { self.block()? } else { alloc::vec![Stmt::Return(Some(self.assign()?))] };
-        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body, arrow: true })))
+        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body, arrow: true, uses_args: false })))
     }
 
     fn paren_is_arrow(&self) -> bool {

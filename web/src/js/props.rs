@@ -107,6 +107,10 @@ fn as_slot(v: Value) -> Slot {
     Slot::Data(v)
 }
 
+pub fn has_own_prop(o: &ObjRef, k: &str) -> bool {
+    own_slot(o, k).is_some()
+}
+
 fn has_prop(o: &Value, k: &str) -> bool {
     let Value::Obj(o) = o else { return false };
     let mut cur = o.clone();

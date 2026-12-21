@@ -86,7 +86,7 @@ impl Env {
     fn get(&self, name: &str) -> Option<Value> {
         let mut e = self;
         loop {
-            if let Some(x) = e.vars.borrow().iter().find(|x| &*x.0 == name) {
+            if let Some(x) = e.vars.borrow().iter().rev().find(|x| &*x.0 == name) {
                 return Some(x.1.clone());
             }
             e = e.parent.as_deref()?;
@@ -96,7 +96,7 @@ impl Env {
     fn set(&self, name: &str, v: &Value) -> Option<bool> {
         let mut e = self;
         loop {
-            if let Some(x) = e.vars.borrow_mut().iter_mut().find(|x| &*x.0 == name) {
+            if let Some(x) = e.vars.borrow_mut().iter_mut().rev().find(|x| &*x.0 == name) {
                 if !x.2 {
                     return Some(false);
                 }
@@ -721,6 +721,21 @@ impl Interp {
     }
 
     fn binop(&mut self, op: &str, a: Value, b: Value) -> Res {
+        if let (Value::Num(x), Value::Num(y)) = (&a, &b) {
+            let (x, y) = (*x, *y);
+            match op {
+                "+" => return Ok(Value::Num(x + y)),
+                "-" => return Ok(Value::Num(x - y)),
+                "*" => return Ok(Value::Num(x * y)),
+                "<" => return Ok(Value::Bool(x < y)),
+                ">" => return Ok(Value::Bool(x > y)),
+                "<=" => return Ok(Value::Bool(x <= y)),
+                ">=" => return Ok(Value::Bool(x >= y)),
+                "===" | "==" => return Ok(Value::Bool(x == y)),
+                "!==" | "!=" => return Ok(Value::Bool(x != y)),
+                _ => {}
+            }
+        }
         Ok(match op {
             "+" => {
                 if matches!(a, Value::Str(_)) || matches!(b, Value::Str(_)) || matches!(a, Value::Obj(_)) || matches!(b, Value::Obj(_)) {
@@ -872,8 +887,10 @@ impl Interp {
             if let Some(nt) = self.nt.take() {
                 env.declare("%nt", nt, true);
             }
-            let a = self.new_array(args.clone());
-            env.declare("arguments", a, true);
+            if def.uses_args {
+                let a = self.new_array(args.clone());
+                env.declare("arguments", a, true);
+            }
             if def.bind_self {
                 env.declare(&def.name, f.clone(), true);
             }
@@ -974,7 +991,7 @@ impl Interp {
         }
         let def = c.ctor.clone().unwrap_or_else(|| {
             let body = if parent.is_some() { alloc::vec![Stmt::Expr(Expr::Call(Box::new(Expr::Id("super".into())), alloc::vec![Expr::Spread(Box::new(Expr::Id("args".into())))], false))] } else { Vec::new() };
-            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false })
+            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false, uses_args: false })
         });
         let fproto = match &parent {
             Some(Value::Obj(po)) => po.clone(),
@@ -1206,8 +1223,12 @@ impl Interp {
     }
 
     fn block(&mut self, stmts: &[Stmt], env: &Rc<Env>) -> Result<Flow, Value> {
-        let e = Env::new(Some(env.clone()), false);
-        self.hoist(stmts, &e);
+        // senza dichiarazioni lessicali il blocco non ha bisogno di un ambiente suo
+        let scoped = stmts.iter().any(|s| matches!(s, Stmt::Var("let" | "const", _) | Stmt::Decl(..) | Stmt::ClassDecl(..)));
+        let e = if scoped { Env::new(Some(env.clone()), false) } else { env.clone() };
+        if scoped {
+            self.hoist(stmts, &e);
+        }
         for s in stmts {
             match self.exec(s, &e)? {
                 Flow::Normal => {}
@@ -1272,10 +1293,12 @@ impl Interp {
                         Ctl::Stop => break,
                         Ctl::Out(f) => return Ok(f),
                     }
-                    // una copia nuova a ogni giro: le chiusure vedono il valore di quel giro
-                    let next = Env::new(Some(env.clone()), false);
-                    *next.vars.borrow_mut() = cur.vars.borrow().clone();
-                    cur = next;
+                    // una copia nuova a ogni giro se una chiusura ha catturato l'ambiente: vede il valore di quel giro
+                    if Rc::strong_count(&cur) > 1 {
+                        let next = Env::new(Some(env.clone()), false);
+                        *next.vars.borrow_mut() = cur.vars.borrow().clone();
+                        cur = next;
+                    }
                     if let Some(u) = upd {
                         self.eval(u, &cur)?;
                     }
