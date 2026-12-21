@@ -55,6 +55,12 @@ impl App for Clock {
     fn title(&self, _fs: &Fs) -> String {
         "Orologio".into()
     }
+    /// Dal cartellino di un timer: si apre sui timer.
+    fn go(&mut self, to: &str) {
+        if to == "timer" {
+            self.c.view = 3;
+        }
+    }
     fn size(&self) -> (i32, i32) {
         (620, 560)
     }

@@ -537,6 +537,8 @@ pub struct Desk {
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
     /// `avviso` dei tavoli.
     pub alarms: Vec<(AppKind, u32, String)>,
+    /// Cartellini disegnati l'ultima volta (nome, tempo che manca): cambiano, si ridisegnano.
+    cart: Vec<(String, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
     /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
@@ -735,6 +737,7 @@ impl Desk {
             lente: 4,
             memo: String::new(),
             alarms: Vec::new(),
+            cart: Vec::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
             ingressi: Ingressi::default(),
@@ -748,6 +751,7 @@ impl Desk {
         if hour_changed {
             self.restyle();
         }
+        self.rinfresca_cartellini();
         if min_changed {
             self.scene_ok = false;
         } else if matches!(self.cfg.clock, Clock::Seconds) {
@@ -1506,8 +1510,7 @@ impl Desk {
     /// disturbare» e se uguali a quello di prima (sveglia rimandata). Quelli di più di dieci minuti
     /// fa (a sistema spento) si lasciano.
     fn ring_alarms(&mut self) {
-        let t = self.time;
-        let now = (haiku_orologio::days(t.year as i32, t.month, t.day).max(0) as u32 * 86_400) + t.hour * 3600 + t.min * 60 + t.sec;
+        let now = self.adesso();
         if !self.alarms.iter().any(|a| a.1 <= now) {
             return;
         }
@@ -1520,6 +1523,62 @@ impl Desk {
             self.notifs.insert(0, n);
             self.notifs.truncate(30);
             self.scene_ok = false;
+        }
+    }
+
+    /// Secondi di qui dal 2000, come Orologio e gli avvisi a tempo.
+    pub fn adesso(&self) -> u32 {
+        let t = self.time;
+        haiku_orologio::days(t.year as i32, t.month, t.day).max(0) as u32 * 86_400 + t.hour * 3600 + t.min * 60 + t.sec
+    }
+
+    /// Cartellini (docs/carta-e-luce.md §4): solo ciò che la persona ha avviato e che finisce entro
+    /// 8 ore, per ora i timer di Orologio. Nome e tempo che manca («5 min»; nell'ultimo minuto
+    /// «0:42», l'unico che cambia ogni secondo); in cima quello che finisce prima, al massimo 3.
+    pub fn cartellini(&self) -> Vec<(String, String)> {
+        let now = self.adesso();
+        let mut v: Vec<(u32, &str)> = self.alarms.iter().filter(|a| a.0 == AppKind::Clock && a.1 > now && a.1 - now <= 8 * 3600).filter_map(|a| Some((a.1, a.2.strip_prefix("Timer finito: ")?))).collect();
+        v.sort();
+        v.into_iter()
+            .take(3)
+            .map(|(t, n)| {
+                let (s, m) = (t - now, (t - now).div_ceil(60));
+                let left = if s < 60 { format!("0:{s:02}") } else if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) };
+                (n.into(), left)
+            })
+            .collect()
+    }
+
+    /// Dove pendono `n` cartellini: dalla barra, a destra sotto lo stato (sotto «Fotocamera accesa»).
+    pub fn cartellini_rects(&self, n: usize) -> Vec<Rect> {
+        let th = &self.th;
+        let (w, h) = (th.fs * 11, th.fs_small * 3 / 2 + 6);
+        let y = if self.bar_visible() { th.bar_h } else { 0 } + 4 + if crate::apps::camera::accesa() { h + 4 } else { 0 };
+        (0..n as i32).map(|i| Rect::new(self.w - w - 6, y + i * (h + 4), w, h)).collect()
+    }
+
+    /// Il tempo che manca è cambiato: si ridisegnano solo i cartellini.
+    fn rinfresca_cartellini(&mut self) {
+        let c = self.cartellini();
+        if c != self.cart {
+            for r in self.cartellini_rects(c.len().max(self.cart.len())) {
+                self.damage(r.inset(-2));
+            }
+            self.cart = c;
+        }
+    }
+
+    fn paint_cartellini(&mut self, p: &mut Painter) {
+        let (v, th) = (self.cartellini(), self.th);
+        let fs = th.fs_small;
+        for (r, (n, left)) in self.cartellini_rects(v.len()).into_iter().zip(&v) {
+            p.rrect(r, r.h / 2, th.window);
+            p.stroke(r, r.h / 2, 1, th.sep);
+            draw_sym(p, &mut self.icons, Sym::Clock, Rect::new(r.x + 8, r.y + (r.h - fs) / 2, fs, fs), th.accent);
+            let ty = r.y + (r.h - fs * 5 / 4) / 2;
+            let lw = p.text_w_ex(fs, left, crate::text::Face::Ui, Weight::Bold);
+            p.text_b(r.r() - 10 - lw, ty, fs, left, th.text);
+            p.text_fit(r.x + 14 + fs, ty, fs, n, th.text2, r.w - lw - fs - 30, Weight::Regular);
         }
     }
 
@@ -1993,6 +2052,7 @@ impl Desk {
                 Req::Alarms(app, v) => {
                     self.alarms.retain(|a| a.0 != app);
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
+                    self.rinfresca_cartellini();
                 }
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
@@ -3140,6 +3200,14 @@ impl Desk {
                 }
             }
             Overlay::None => {}
+        }
+        // Un cartellino apre la sua app dove serve: Orologio sui timer.
+        if self.cartellini_rects(self.cartellini().len()).iter().any(|r| r.contains(x, y)) {
+            let id = self.open(AppKind::Clock, None);
+            if let Some(i) = self.index(id) {
+                self.wins[i].app.go("timer");
+            }
+            return;
         }
         // «Foglio chiuso · Annulla»: un clic lo riapre com'era.
         if self.closed_rect().is_some_and(|r| r.contains(x, y)) {
@@ -5931,6 +5999,7 @@ impl Desk {
             self.paint_bar(p);
         }
         self.paint_closed(p);
+        self.paint_cartellini(p);
         self.paint_toasts(p);
         self.paint_lettore(p);
         match self.overlay {

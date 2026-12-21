@@ -3011,6 +3011,24 @@ fn file_portato_fuori_da_file_si_apre_con_l_app() {
 }
 
 #[test]
+fn cartellini_dei_timer() {
+    let mut d = desk(1280, 800);
+    let now = d.adesso();
+    d.alarms.push((AppKind::Clock, now + 300, "Timer finito: Pasta".into()));
+    d.alarms.push((AppKind::Clock, now + 42, "Timer finito: Tè".into()));
+    // Oltre 8 ore e le sveglie non pendono dalla barra.
+    d.alarms.push((AppKind::Clock, now + 9 * 3600, "Timer finito: Pane".into()));
+    d.alarms.push((AppKind::Clock, now + 600, "Sveglia: Lavoro".into()));
+    assert_eq!(d.cartellini(), [("Tè".to_string(), "0:42".to_string()), ("Pasta".into(), "5 min".into())]);
+    // Un clic apre Orologio.
+    render(&mut d);
+    let r = d.cartellini_rects(2)[1];
+    d.click(r.cx(), r.cy());
+    d.settle();
+    assert_eq!(d.active_app(), Some(AppKind::Clock));
+}
+
+#[test]
 fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Documents, None);
