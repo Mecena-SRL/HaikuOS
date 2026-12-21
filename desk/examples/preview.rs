@@ -357,7 +357,7 @@ fn main() {
         // `… 240 320` (tasti), `HAIKU_TOUCH=1 … 360 780`, `HAIKU_TOUCH=1 … 960 600`, `… 1280 800`.
         let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
         let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
-        let mut t = String::from("S\t0\t12\t1\t1\t5\t0\n");
+        let mut t = String::from("S\t0\t12\t1\t0\t0\t5\t0\n");
         let parts = [
             c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
             m(0, 3, "\u{5}luogo\u{5}Trattoria da Nino\u{5}via Roma 12, ore 20"),
@@ -797,6 +797,14 @@ fn main() {
                 c.c.msg = c.c.rule_test(0);
             }
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
+            if k == 0 {
+                // La regola scatta: «Pagata» spuntata, lo Stato diventa Pagata da sé.
+                c.c.screen = None;
+                c.c.open_table(c.c.base.table("Fatture").unwrap());
+                (c.c.sel, c.c.col) = (Some(0), c.c.base.tables[c.c.t].field("Pagata").unwrap());
+                c.c.key(13);
+                shot(&mut d, &dir, "costruttore_0_regola");
+            }
         }
     }
     if want("officina") {
@@ -826,6 +834,19 @@ fn main() {
         shot(&mut d, &dir, "officina");
         c.c.menu(31);
         shot(&mut d, &dir, "officina_risposta");
+        c.c.piece = Some(5);
+        c.c.move_piece(5, 4);
+        typed(c, Some(33), "da fare: numerazione per anno");
+        shot(&mut d, &dir, "officina_sposta");
+        c.c.menu(30);
+        for ch in "Cruscotto".chars() {
+            c.c.key(ch as u32);
+        }
+        c.c.key(13);
+        c.c.menu(34);
+        shot(&mut d, &dir, "officina_mappa");
+        c.c.base = haiku_archivio::Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+        shot(&mut d, &dir, "officina_mappa_fatture");
     }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
@@ -1280,6 +1301,17 @@ fn main() {
         let a = d.app_of(id).unwrap();
         unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings)).hl = true };
         shot(&mut d, &dir, "desk_impostazioni_modifiche");
+    }
+    if want("impostazioni_pagine") {
+        // Le pagine nate dopo: Avvisi, Rete, Permessi, Persone (si arriva dalla ricerca).
+        for (q, n) in [("avvisi", "avvisi"), ("rete", "rete"), ("permessi", "permessi"), ("persone", "persone")] {
+            let mut d = new(10);
+            d.open(AppKind::Settings, None);
+            d.key(Key::Esc, Mods::NONE);
+            type_in(&mut d, q);
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, &format!("desk_impostazioni_{n}"));
+        }
     }
     if want("aggiornamenti") {
         // Impostazioni › Sistema con un kernel finto: build 2 disponibile, poi pronta.

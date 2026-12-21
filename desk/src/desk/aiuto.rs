@@ -176,20 +176,23 @@ impl Desk {
             p.text(r.r() - 6 - dw, ty, fs + 1, dt, th.text);
             return;
         }
+        // Agli angoli tondi: a sinistra dove finisce la curva, a destra dopo i puntini della presa.
+        let tondo = !self.wins[i].full && self.seal();
+        let (ml, mr) = if tondo { (self.win_rad().max(10), self.presa_o() + 16) } else { (10, 10) };
         let st = self.wins[i].app.status().unwrap_or("");
-        let sw = p.text_w(fs, st).min(r.w / 2 - 10);
-        p.text_fit(r.r() - sw - 10, ty, fs, st, th.text2, sw, Weight::Regular);
-        let mut stop = r.r() - sw - 24;
+        let sw = p.text_w(fs, st).min(r.w / 2 - mr);
+        p.text_fit(r.r() - sw - mr, ty, fs, st, th.text2, sw, Weight::Regular);
+        let mut stop = r.r() - sw - mr - 14;
         if let Some(e) = echo {
             stop = stop.min(pill(p, r.cx(), r.cy(), e) - 12);
         }
-        let mut x = r.x + 10;
+        let mut x = r.x + ml;
         for (k, l) in self.legend(i) {
             let (kw, lw) = (p.text_w(fs, k) + 10, p.text_w(fs, l));
             if x + kw + 6 + lw > stop {
                 break;
             }
-            let kr = Rect::new(x, r.y + 3, kw, r.h - 6);
+            let kr = Rect::new(x, r.y + 5, kw, r.h - 10);
             p.rrect(kr, 4, mix(th.toolbar, th.text, 24));
             p.text_center(kr, fs, k, th.text2, Weight::Medium);
             p.text(kr.r() + 6, ty, fs, l, th.text3);

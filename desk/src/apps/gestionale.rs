@@ -37,7 +37,7 @@ impl Gestionale {
     pub fn officina(fs: &Fs, file: Option<Id>) -> Gestionale {
         let mut g = Gestionale::new(fs, file);
         g.c.officina = true;
-        g.c.screen = (!g.c.base.screens.is_empty()).then_some(0);
+        g.c.resume();
         g
     }
 
@@ -88,7 +88,14 @@ impl Gestionale {
         }
         if self.c.today.is_empty() || cx.now_min % 1440 == 0 {
             let (d, m, y, _, _) = crate::fs::date_of(cx.now_min);
-            self.c.today = alloc::format!("{y}-{:02}-{d:02}", m + 1);
+            let today = alloc::format!("{y}-{:02}-{d:02}", m + 1);
+            if today != self.c.today {
+                // Regole a tempo (docs/costruttore.md §6): una volta al giorno, all'apertura.
+                self.c.today = today;
+                for a in if self.c.officina { Vec::new() } else { self.c.avvisi() } {
+                    super::office_files::notify(cx, self.kind(), &a);
+                }
+            }
         }
         if !core::mem::take(&mut self.c.changed) {
             return;
@@ -217,6 +224,12 @@ impl App for Gestionale {
         let k = self.pos(x, y);
         self.send(K_CLICK | k);
         self.save(cx);
+    }
+    fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if self.c.drop_at(x - self.at.0, y - self.at.1) {
+            self.sync();
+            self.save(cx);
+        }
     }
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
         self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);

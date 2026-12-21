@@ -211,13 +211,14 @@ fn sfondo_si_spegne_e_si_salva() {
     let mut a = app(800, 500);
     a.receive(Chan::Sms, "1", "Anna", "ciao");
     a.go("1");
-    let con = paint(&mut a).len();
+    assert!(!a.sfondo, "di default lo sfondo è spento");
+    let senza = paint(&mut a).len();
     a.menu(51);
-    assert!(!a.sfondo);
-    assert!(paint(&mut a).len() < con);
+    assert!(a.sfondo);
+    assert!(paint(&mut a).len() > senza);
     let mut b = app(800, 500);
     b.load(&a.save());
-    assert!(!b.sfondo);
+    assert!(b.sfondo);
 }
 
 #[test]
@@ -795,4 +796,12 @@ fn carte_e_adesivi_dal_menu() {
     assert_eq!(super::card(&t), Some(("adesivo", "Bravo", "")));
     assert!(m.compose.is_empty());
     assert!(!paint(&mut m).is_empty());
+}
+
+#[test]
+fn data_breve_oltre_un_giorno() {
+    // 1/1/2000 = giorno 0; 12 gennaio 2000 = giorno 11; 25 dicembre 2026.
+    assert_eq!(super::when(20 * 1440, 11 * 1440), "12 gen");
+    assert_eq!(super::when(5000 * 1440, 4 * 1440 + 90), "5 gen");
+    assert_eq!(super::when(1440 + 5, 1440), "00:00");
 }

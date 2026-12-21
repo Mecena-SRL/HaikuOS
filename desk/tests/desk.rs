@@ -1262,6 +1262,33 @@ fn contatti_come_gnome() {
 }
 
 #[test]
+fn gli_angoli_dei_fogli_mostrano_quel_che_c_e_sotto() {
+    // Ivan 21/12/2026, «spuntoni agli angoli»: fuori dalla curva del foglio davanti si vedeva lo
+    // sfondo anche sopra un altro foglio. Ora si vede il foglio sotto, con l'alone.
+    let (w, h) = (1280usize, 800usize);
+    let mut d = Desk::new(w as i32, h as i32, 256);
+    d.tick(1000);
+    let a = d.open(AppKind::Files, None);
+    let b = d.open(AppKind::Editor, None);
+    d.settle();
+    let mut scena = |d: &mut Desk, fa: Rect, fb: Rect| {
+        d.set_frame(a, fa);
+        d.set_frame(b, fb);
+        let mut v = vec![0u32; w * h];
+        d.draw_scene(&mut v, w);
+        [v[300 * w + 400], v[300 * w + 899], v[599 * w + 400], v[599 * w + 899]]
+    };
+    let (fa, fb, via) = (Rect::new(100, 100, 900, 600), Rect::new(400, 300, 500, 300), Rect::new(2000, 300, 500, 300));
+    let con = scena(&mut d, fa, fb);
+    let sotto = scena(&mut d, fa, via);
+    let sfondo = scena(&mut d, via, via);
+    let dist = |p: u32, q: u32| (0..3).map(|k| ((p >> (8 * k)) & 255).abs_diff((q >> (8 * k)) & 255)).sum::<u32>();
+    for k in 0..4 {
+        assert!(dist(con[k], sotto[k]) < dist(con[k], sfondo[k]), "angolo {k}: {:06x} è lo sfondo ({:06x}), non il foglio sotto ({:06x})", con[k] & 0xFFFFFF, sfondo[k] & 0xFFFFFF, sotto[k] & 0xFFFFFF);
+    }
+}
+
+#[test]
 fn partial_redraw_matches_full_redraw() {
     // Spostare una finestra e i secondi dell'orologio ridisegnano solo una zona: il risultato
     // deve essere identico a un ridisegno completo (fuori dal puntatore).
@@ -2097,6 +2124,30 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     let e = d.open(AppKind::Editor, None);
     d.close(e);
     assert_eq!(d.fs.children(d.fs.docs).len(), n);
+}
+
+#[test]
+fn col_poco_spazio_il_titolo_resta_e_va_via_il_nome_dell_app() {
+    // Telefono a tasti 240×320: prima restava «… · Testo». Ora va via il nome dell'app e gli
+    // strumenti si stringono: il titolo del documento resta intero.
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::paint::Painter;
+    use haiku_desk::text::{Face, Fonts, Weight};
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Editor, None);
+    d.settle();
+    render(&mut d);
+    let g = d.head_view(id).iter().find(|h| h.1 == "glifo").unwrap().0;
+    let (mut fonts, mut px) = (Fonts::new(), vec![0u32; 4]);
+    let tw = Painter::new(&mut px, 2, 2, 2, 256, Some(&mut fonts)).text_w_ex(d.th.fs * 110 / 100, "Senza titolo", Face::Ui, Weight::Bold);
+    assert!(g.w + 8 - 20 >= tw, "titolo stretto a {} su {tw}", g.w + 8 - 20);
+    // Nel posto del titolo niente grigio del nome dell'app.
+    let mut buf = vec![0u32; 240 * 320];
+    d.draw_scene(&mut buf, 240);
+    let grigio = (g.y..g.b()).flat_map(|y| (g.x..g.r()).map(move |x| (x, y))).filter(|&(x, y)| buf[(y * 240 + x) as usize] & 0xFFFFFF == d.th.text3 & 0xFFFFFF).count();
+    // (un pixel di bordo del titolo può cadere sul grigio; il nome ne dava una ventina)
+    assert!(grigio < 5, "accanto al titolo c'è ancora il nome dell'app ({grigio} pixel grigi)");
 }
 
 #[test]
