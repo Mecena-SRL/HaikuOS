@@ -141,11 +141,11 @@ impl Desk {
         Rect::new((self.w - w) / 2, su + (self.h - su - h) / 2, w, h)
     }
 
-    /// Il cerchio che chiude e «Apri con», staccati come i cerchi e gli strumenti di ogni foglio.
+    /// Il cerchio che chiude e «Apri con»: fra il cerchio e il tondo del segno la stessa aria che c'è dal bordo (10).
     fn ql_testa(&self) -> [Rect; 2] {
         let (r, d) = (self.ql_rect(), self.th.head_h / 2);
         let (cx, cy) = (r.x + self.th.head_h / 2, r.y + self.th.head_h / 2);
-        [cx, cx + self.th.head_h].map(|x| Rect::new(x - d / 2 - 2, cy - d / 2 - 2, d + 4, d + 4))
+        [cx, cx + self.th.head_h * 4 / 5].map(|x| Rect::new(x - d / 2 - 2, cy - d / 2 - 2, d + 4, d + 4))
     }
 
     fn ql_apri(&mut self) {
@@ -307,10 +307,11 @@ impl Desk {
             p.circle(apri.cx(), apri.cy(), apri.w / 2, th.hover);
         }
         draw_sym(p, &mut self.icons, Sym::OpenWith, apri.centered(16, 16), th.text);
-        let max = r.r() - 10 - apri.r() - 10;
+        let fine = r.r() - hh / 2; // Dove finisce la curva, come il nome in ogni finestra.
+        let max = fine - apri.r() - 10;
         let nome = self.fs.label(f);
         let w = p.text_w_ex(th.fs, nome, crate::text::Face::Ui, Weight::Bold).min(max);
-        p.fit_raw(r.r() - 10 - w, r.y + (hh - th.fs * 5 / 4) / 2, th.fs, nome, th.text, max, crate::text::Face::Ui, Weight::Bold);
+        p.fit_raw(fine - w, r.y + (hh - th.fs * 5 / 4) / 2, th.fs, nome, th.text, max, crate::text::Face::Ui, Weight::Bold);
         (p.s, p.ox, p.oy, p.opacity) = old;
         let tip = if su(&chiudi) {
             Some((chiudi, format!("{} · {}", crate::lang::tr("Chiudi"), crate::lang::tr("Spazio"))))
