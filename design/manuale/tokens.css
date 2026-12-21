@@ -473,14 +473,14 @@
 .scr-testo { font-family: var(--font-testo); font-size: 13px; line-height: 20px; font-weight: 400; }
 .scr-testo-forte { font-family: var(--font-testo); font-size: 13px; line-height: 20px; font-weight: 600; }
 .scr-nota { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 400; }
-.scr-occhiello { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.scr-occhiello { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
 .scr-codice { font-family: var(--font-codice); font-size: 13px; line-height: 20px; font-weight: 400; }
 .tel-display { font-family: var(--font-titoli); font-size: 104px; line-height: 100px; font-weight: 200; letter-spacing: -0.04em; }
 .tel-titolo-1 { font-family: var(--font-titoli); font-size: 30px; line-height: 36px; font-weight: 600; }
 .tel-titolo-2 { font-family: var(--font-titoli); font-size: 20px; line-height: 26px; font-weight: 600; }
 .tel-testo { font-family: var(--font-testo); font-size: 16px; line-height: 22px; font-weight: 400; }
 .tel-nota { font-family: var(--font-testo); font-size: 13px; line-height: 18px; font-weight: 400; }
-.tel-occhiello { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+.tel-occhiello { font-family: var(--font-testo); font-size: 11px; line-height: 16px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
 .tas-ora { font-family: var(--font-titoli); font-size: 48px; line-height: 48px; font-weight: 300; letter-spacing: -0.04em; }
 .tas-titolo { font-family: var(--font-titoli); font-size: 15px; line-height: 18px; font-weight: 600; }
 .tas-testo { font-family: var(--font-testo); font-size: 13px; line-height: 16px; font-weight: 400; }

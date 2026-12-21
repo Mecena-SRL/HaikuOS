@@ -11,6 +11,9 @@ HAIKU_HOUR=12 $p 2560 1600 $v/giorno banco 2>/dev/null
 # Il foglio e il fascicolo: la tavola 16 del manuale (design/manuale/manuale.html) usa queste foto.
 HAIKU_HOUR=12 $p 2560 1600 $v/giorno foglio 2>/dev/null
 HAIKU_HOUR=12 $p 2560 1600 $v/giorno fascicolo 2>/dev/null
+# I menu (tasto destro, isola dell'app) per la tavola dei testi e la tavola 15.
+HAIKU_HOUR=12 $p 2560 1600 $v/giorno menu 2>/dev/null
+HAIKU_HOUR=12 $p 2560 1600 $v/giorno menu_isola 2>/dev/null
 HAIKU_HOUR=22 $p 2560 1600 $v/sera banco 2>/dev/null
 HAIKU_HOUR=12 HAIKU_TOUCH=1 HAIKU_SCALE=2 $p 768 1560 $v/telefono banco 2>/dev/null
 # Moviola c'è solo nella vecchia scrivania creativa (si legge soltanto, non si tocca).
@@ -18,3 +21,5 @@ mkdir -p $v/moviola
 (cd creative-desk && cargo build --release --example preview -q 2>/dev/null)
 creative-desk/target/release/examples/preview 2560 1600 $v/moviola moviola 2>/dev/null
 PAGINA=design/banco/banco.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
+# I testi del sistema vero contro la regola (Ivan 21/12/2026: coerenza di misure, pesi, colori, curve).
+PAGINA=design/banco/testi.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
