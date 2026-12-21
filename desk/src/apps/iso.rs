@@ -67,6 +67,9 @@ const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CELLS: u32 = 1 << 26;
 /// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
 pub const SYS_CERCA: u32 = 1 << 28;
+/// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
+/// Il bit è anche quello di `KEY_CLICK`: l'app guarda prima `KEY_SYS`.
+const SYS_VAI: u32 = 1 << 29;
 /// Voci dichiarate dalle app: `APP_IDS + id`, fuori dai numeri delle voci del sistema (1-999)
 /// e delle app interne.
 pub const APP_IDS: u16 = 4000;
@@ -202,6 +205,8 @@ pub struct Iso {
     told: usize,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
     edited: Option<([i32; 9], crate::paint::Bitmap)>,
+    /// Il player di sistema sotto l'app che lo dichiara (record 12).
+    player: crate::player::Striscia,
 }
 
 impl Iso {
@@ -210,7 +215,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: (Rect::default(), 0), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default() }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -402,9 +407,11 @@ impl Iso {
         }
         if op == 14 {
             // Musica: brano in corso per il Centro di controllo (`h` 0 = nessuno, `off` = posizione
-            // in ms, primo byte dopo il nome = suona). Risposta: nulla.
+            // in ms, primo byte dopo il nome: bit 0 suona, 1 casuale, 2 ripeti). Risposta: nulla.
             let track = (h as usize).checked_sub(1).and_then(|i| self.files.get(i)).copied().filter(|&f| cx.fs.exists(f));
-            let playing = track.is_some() && d.get(1).copied() == Some(1);
+            let stato = d.get(1).copied().unwrap_or(0);
+            let playing = track.is_some() && stato & 1 != 0;
+            (cx.media.casuale, cx.media.ripeti) = (stato & 2 != 0, stato & 4 != 0);
             let (title, artist) = track.map(|f| crate::apps::music::meta(cx.fs, f)).map(|m| (m.0, m.1)).unwrap_or_default();
             let changed = cx.media.track != track || cx.media.playing != playing;
             cx.media.track = track;
@@ -543,6 +550,15 @@ impl App for Iso {
             return;
         }
         if self.info().vec {
+            // Il player lo tiene il sistema, in fondo: all'app resta quel che c'è sopra.
+            let foglio = r;
+            let r = if self.d.player {
+                let (bar, su) = crate::player::Striscia::dividi(cx, r);
+                self.player.draw(cx, p, foglio, bar);
+                su
+            } else {
+                r
+            };
             self.at = (r.x, r.y, 1);
             if let Some(h) = hooks().filter(|_| self.d.sys && self.sent != (r, th.fs)) {
                 self.sent = (r, th.fs);
@@ -639,7 +655,16 @@ impl App for Iso {
         self.send(c & if self.d.sys { !0 } else { !KEY_SHIFT });
         true
     }
-    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+    fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        self.player.cartellino(x, y)
+    }
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
+        self.player.up();
+    }
+    fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
+        if self.player.drag(cx.media, x) {
+            return;
+        }
         let (ox, oy, _) = self.at;
         if self.d.sys && self.ask == 0 {
             self.send(KEY_CLICK | KEY_SHIFT | ((x - ox).clamp(0, 0xFFF) as u32) << 12 | (y - oy).clamp(0, 0xFFF) as u32);
@@ -650,11 +675,14 @@ impl App for Iso {
             self.send(KEY_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
         }
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
         if self.ask != 0 {
             if let Some(i) = self.btn.iter().position(|b| b.contains(x, y)) {
                 self.answer(i == 1);
             }
+            return;
+        }
+        if self.player.down(cx.media, x, y) {
             return;
         }
         let (ox, oy, k) = self.at;
@@ -679,10 +707,16 @@ impl App for Iso {
         if self.ask != 0 {
             return false;
         }
-        if self.prog == MUSICA {
-            // Centro di controllo: play/pausa, successivo, precedente e brano scelto da fuori.
+        let suona = |m: &crate::app::Media| (m.track, m.playing, m.casuale, m.ripeti, m.pos / 1000);
+        let prima = suona(cx.media);
+        if self.prog == MUSICA || self.d.player {
+            // Player del sistema: play/pausa, successivo, precedente, casuale, ripeti, punto del brano
+            // e brano scelto da fuori.
+            if let Some(ms) = cx.media.vai.take() {
+                self.send(KEY_SYS | SYS_VAI | (ms / 10).min(0xFF_FFFF));
+            }
             let c = core::mem::take(&mut cx.media.cmd);
-            if let Some(h) = hooks().filter(|_| matches!(c, 1..=3 | 9)) {
+            if let Some(h) = hooks().filter(|_| matches!(c, 1..=5 | 9)) {
                 if c == 9 {
                     if let Some(t) = cx.media.track {
                         self.give(t);
@@ -731,7 +765,7 @@ impl App for Iso {
             d.segui(self.d.fuoco(), cx.reqs);
             self.d = d;
         }
-        old != self.px
+        old != self.px || self.d.player && prima != suona(cx.media)
     }
 }
 
@@ -1045,6 +1079,8 @@ pub struct Decl {
     pub riga: Option<[i32; 5]>,
     /// Cerca del titolo (record 10, `App::cerca`): l'app le ha dato i tasti, testo, stato.
     pub cerca: Option<(bool, String, String)>,
+    /// Player del sistema in fondo al foglio (record 12).
+    pub player: bool,
 }
 
 impl Decl {
@@ -1084,6 +1120,8 @@ impl Decl {
 /// - `10` Cerca del titolo, solo dopo `SYS_CERCA`: fuoco u8 (1 se l'app le ha dato i tasti, come
 ///   Ctrl+F), n u8, testo cercato, n u8, stato («2 di 7»). La casella la disegna il sistema; i tasti
 ///   arrivano all'app come gli altri, fra `SYS_CERCA | 1` e `SYS_CERCA`.
+/// - `12` l'app suona: il sistema tiene in fondo la striscia del player, con quel che l'app dice con
+///   `File` op 14; i tasti arrivano come `KEY_MENU | 0xFD00 | 1..=5` e il tempo come `SYS_VAI`.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -1132,8 +1170,8 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 }
                 c = &c[2 + c[1] as usize..];
             }
-            6 => {
-                d.sys = true;
+            6 | 12 => {
+                if op == 6 { d.sys = true } else { d.player = true }
                 c = &c[1..];
             }
             9 if c.len() >= 8 => {

@@ -2,7 +2,7 @@
 //! nelle Regolazioni e sullo schermo bloccato. L'app dice cosa suona (`Media`), il sistema disegna
 //! tasti, tempo e volume. Riproduci è l'unico tasto col fondo, il tondo di luce; gli altri sono segni
 //! d'inchiostro; il tempo e il volume sono il cursore del sistema.
-use crate::app::Media;
+use crate::app::{Ctx, Media};
 use crate::geom::*;
 use crate::icons::{draw_sym, Icons, Sym};
 use crate::lang::tr;
@@ -217,5 +217,52 @@ impl Media {
     /// Muto, o il volume di prima.
     pub fn muta(&mut self) {
         (self.muto, self.volume) = if self.volume > 0 { (self.volume, 0) } else { (0, if self.muto > 0 { self.muto } else { 300 }) };
+    }
+}
+
+/// Il player in fondo al foglio dell'app che suona: la striscia, i suoi clic e i cartellini. Lo usano la
+/// Musica della scrivania e le app isolate che lo dichiarano (record 12).
+#[derive(Default)]
+pub struct Striscia {
+    zone: Vec<(Rect, Tasto)>,
+    preso: Option<(Rect, Tasto)>,
+    cart: Option<(Rect, String)>,
+}
+
+impl Striscia {
+    /// Divide il foglio `r`: la striscia in fondo e quel che resta all'app.
+    pub fn dividi(cx: &Ctx, r: Rect) -> (Rect, Rect) {
+        r.split_bottom(Self::misura(cx, r).alta().min(r.h / 3))
+    }
+    fn misura(cx: &Ctx, r: Rect) -> Misura {
+        Misura::di(r.w, r.h, cx.forma == crate::config::Forma::Telefono)
+    }
+    /// Disegna in `bar` il player del foglio `r`, con quel che dice `cx.media`.
+    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, bar: Rect) {
+        let (th, misura, m) = (*cx.th, Self::misura(cx, r), cx.mouse);
+        p.fill(bar, th.toolbar);
+        p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+        let q = bar.inset_xy(12, if misura == Misura::Barra { 8 } else { (bar.h - ALTA_RIGA).max(0) / 2 });
+        let (fs, thumbs, t) = (&*cx.fs, &mut *cx.thumbs, cx.media.track);
+        self.zone = draw(p, cx.icons, misura, q, cx.media, &mut |p, ic, a| crate::desk::copertina(p, ic, fs, thumbs, t, a), m, None, &th);
+        self.cart = self.zone.iter().find(|(q, t)| *t != Tasto::Brano && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(cx.media)));
+    }
+    /// Clic: vero se era nel player.
+    pub fn down(&mut self, m: &mut Media, x: i32, y: i32) -> bool {
+        let Some(&(q, t)) = self.zone.iter().rev().find(|(r, _)| r.contains(x, y)) else { return false };
+        if premi(m, t, q, x) {
+            self.preso = Some((q, t));
+        }
+        true
+    }
+    /// Trascinando il tempo o il volume: vero se il player ha il dito.
+    pub fn drag(&mut self, m: &mut Media, x: i32) -> bool {
+        self.preso.map(|(q, t)| premi(m, t, q, x)).is_some()
+    }
+    pub fn up(&mut self) {
+        self.preso = None;
+    }
+    pub fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        self.cart.clone().filter(|c| c.0.contains(x, y))
     }
 }

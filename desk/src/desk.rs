@@ -237,7 +237,7 @@ const TASTI_PLAYER: [Tasto; 7] = [Tasto::Brano, Tasto::Prec, Tasto::Suona, Tasto
 const LUCE_MIN: i32 = 150;
 
 /// La copertina di chi suona (o la tessera di Musica), per il player di sistema.
-fn copertina(p: &mut Painter, ic: &mut Icons, fs: &Fs, thumbs: &mut Thumbs, t: Option<Id>, r: Rect) {
+pub(crate) fn copertina(p: &mut Painter, ic: &mut Icons, fs: &Fs, thumbs: &mut Thumbs, t: Option<Id>, r: Rect) {
     match t.filter(|&t| fs.exists(t)) {
         Some(t) => {
             let d = p.dev(r);
@@ -615,6 +615,8 @@ pub struct Desk {
     pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
+    /// Suonava quando lo schermo si è bloccato: il player resta anche in pausa.
+    suonava: bool,
     /// Foglio del giorno: mesi avanti o indietro da questo, giorno scelto (dal 2000).
     foglio_mese: i32,
     foglio_giorno: Option<i32>,
@@ -840,6 +842,7 @@ impl Desk {
             burst: Vec::new(),
             lente: 4,
             memo: String::new(),
+            suonava: false,
             foglio_mese: 0,
             foglio_giorno: None,
             alarms: Vec::new(),
@@ -2272,6 +2275,7 @@ impl Desk {
     pub fn lock(&mut self) {
         self.save_all();
         self.overlay = Overlay::Lock;
+        self.suonava = self.media.playing;
         self.reset_pw = None;
         // Bloccare lo schermo chiude anche la conferma dell'amministratore.
         self.admin_until = None;

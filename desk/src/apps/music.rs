@@ -6,11 +6,11 @@
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
-use crate::icons::{draw_app, AppIcon, Sym};
+use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::say;
 use crate::paint::Painter;
-use crate::player::{self, Misura, Tasto};
+use crate::player::Striscia;
 use crate::text::Weight;
 use crate::ui;
 use alloc::format;
@@ -43,10 +43,8 @@ pub struct Music {
     kb: Option<usize>,
     /// «Riproduci» della scheda dell'album.
     tutto: Rect,
-    /// Le zone del player di sistema, e quella che si trascina.
-    ctrl: Vec<(Rect, Tasto)>,
-    preso: Option<(Rect, Tasto)>,
-    cart: Option<(Rect, String)>,
+    /// Il player di sistema in fondo.
+    player: Striscia,
     view: Rect,
     content_h: i32,
 }
@@ -105,10 +103,8 @@ impl Music {
             album: None,
             rows: Vec::new(),
             kb: None,
-            ctrl: Vec::new(),
+            player: Striscia::default(),
             tutto: Rect::default(),
-            preso: None,
-            cart: None,
             view: Rect::default(),
             content_h: 0,
         };
@@ -381,8 +377,7 @@ impl App for Music {
 
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        let misura = Misura::di(r.w, r.h, cx.forma == crate::config::Forma::Telefono);
-        let (bar, body) = r.split_bottom(misura.alta().min(r.h / 3));
+        let (bar, body) = Striscia::dividi(cx, r);
         self.view = body;
         let old = p.clip_to(body);
         self.rows.clear();
@@ -406,31 +401,16 @@ impl App for Music {
         p.restore(old);
         // Il player del sistema, in fondo.
         self.sync(cx);
-        p.fill(bar, th.toolbar);
-        p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-        let m = (cx.mouse.0, cx.mouse.1);
-        let q = bar.inset_xy(12, if misura == Misura::Barra { 8 } else { (bar.h - 66).max(0) / 2 });
-        let (fs, thumbs) = (&*cx.fs, &mut *cx.thumbs);
-        self.ctrl = player::draw(p, cx.icons, misura, q, cx.media, &mut |p, ic, a| match cur {
-            Some(c) => {
-                let d = p.dev(a);
-                p.image(thumbs.get(fs, c, d.w, d.h), a, 8);
-            }
-            None => draw_app(p, ic, AppIcon::Music, a),
-        }, m, None, &th);
-        self.cart = self.ctrl.iter().find(|(q, t)| *t != Tasto::Brano && q.contains(m.0, m.1)).map(|&(q, t)| (q, t.nome(cx.media)));
+        self.player.draw(cx, p, r, bar);
     }
 
     fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
-        self.cart.clone().filter(|c| c.0.contains(x, y))
+        self.player.cartellino(x, y)
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
         self.kb = None;
-        if let Some(&(q, t)) = self.ctrl.iter().rev().find(|(r, _)| r.contains(x, y)) {
-            if player::premi(cx.media, t, q, x) {
-                self.preso = Some((q, t));
-            }
+        if self.player.down(cx.media, x, y) {
             return;
         }
         if self.tutto.contains(x, y) {
@@ -442,13 +422,11 @@ impl App for Music {
     }
 
     fn drag(&mut self, cx: &mut Ctx, x: i32, _y: i32) {
-        if let Some((q, t)) = self.preso {
-            player::premi(cx.media, t, q, x);
-        }
+        self.player.drag(cx.media, x);
     }
 
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
-        self.preso = None;
+        self.player.up();
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
