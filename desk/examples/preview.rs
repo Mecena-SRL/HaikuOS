@@ -1281,6 +1281,17 @@ fn main() {
         unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::settings::Settings)).hl = true };
         shot(&mut d, &dir, "desk_impostazioni_modifiche");
     }
+    if want("impostazioni_pagine") {
+        // Le pagine nate dopo: Avvisi, Rete, Permessi, Persone (si arriva dalla ricerca).
+        for (q, n) in [("avvisi", "avvisi"), ("rete", "rete"), ("permessi", "permessi"), ("persone", "persone")] {
+            let mut d = new(10);
+            d.open(AppKind::Settings, None);
+            d.key(Key::Esc, Mods::NONE);
+            type_in(&mut d, q);
+            d.key(Key::Enter, Mods::NONE);
+            shot(&mut d, &dir, &format!("desk_impostazioni_{n}"));
+        }
+    }
     if want("aggiornamenti") {
         // Impostazioni › Sistema con un kernel finto: build 2 disponibile, poi pronta.
         use haiku_desk::updates::{set_hooks, Hooks};
