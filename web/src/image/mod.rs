@@ -73,4 +73,12 @@ impl ImageCache {
             self.entries.push((url, img));
         }
     }
+
+    /// Mette `img` al posto di quella con la stessa chiave (fotogrammi dei video).
+    pub fn replace(&mut self, url: &str, img: Image) {
+        match self.entries.iter_mut().find(|(u, _)| u == url) {
+            Some(e) => e.1 = img,
+            None => self.entries.push((url.into(), img)),
+        }
+    }
 }
