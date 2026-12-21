@@ -18,7 +18,7 @@
 | Audio | Sintetizzatore chiptune (`synth.rs`); nel kernel, driver AC97 | Nessun file audio: canzoni e effetti sono testo. |
 | Personaggi | 10 mascotte originali di HaikuOS (`mascots.rs`) | Un cast pronto per ogni genere. |
 | IA | Server MCP sull'host (`haiku-studio mcp`) | Comandi atomici e playtest automatico. |
-| Piattaforme | Host (CLI, screenshot PPM, WAV, MCP) e kernel x86 nativo (F6) | Lo stesso codice `no_std` per entrambi. |
+| Piattaforme | Host (CLI, screenshot PPM, WAV, MCP) e kernel x86 nativo (F6, un guscio sottile sopra `shell::Shell`) | Lo stesso codice `no_std` per entrambi. Piano per la finestra e l'app isolata: `docs/studio-isolato.md`. |
 
 ## 2. Moduli (`studio/src/`)
 
@@ -68,6 +68,7 @@ assist.rs   pannello Crea: procedure guidate e "Scrivi in italiano"
 wizard.rs   le 18 procedure guidate
 nl.rs       programmazione in italiano: dalle frasi al .hgame, e dai comandi a frasi semplici
 ui.rs       disegno dell'editor: largo a tre colonne, stretto (sotto 64 unità) un pannello alla volta
+shell.rs    sessione di Studio senza host: editor, gioco, audio, passo di ridisegno e cursore; l'host dà tasti, puntatore, orologio e pixel (`Out::{None,Quit,Save}`)
 ```
 
 **Solo host**
