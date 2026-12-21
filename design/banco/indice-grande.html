@@ -1,140 +1,242 @@
 <!doctype html>
-<html lang="it"><head><meta charset="utf-8"><title>Indice grande: tre proposte</title>
-<!-- Proposta (Ivan 21/12/2026, sulla tavola del sistema: «vuoi proporre un launcher delle app differente? meno Mac?»).
-     L'Indice grande disegnato sopra la foto vera della scrivania (design/banco/fai.sh); si fotografa con
-     PAGINA=design/banco/indice-grande.html node design/manuale/foto.js 2 -->
+<html lang="it"><head><meta charset="utf-8"><title>Indice grande: una strada nuova</title>
+<!-- Ivan 21/12/2026, sulle tre proposte di prima: «indicami una nuova strada, prendi i migliori OS in circolazione e capiamo
+     come potremmo fare meglio». Prima gli otto launcher di oggi in schema (niente schermate d'altri), poi la nostra strada,
+     disegnata in tre modi sopra la scrivania vera (design/banco/fai.sh). PAGINA=design/banco/indice-grande.html node design/manuale/foto.js 2 -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
 <link rel="stylesheet" href="../manuale/componenti.css">
 <style>
-  .p { display: grid; grid-template-columns: 960px 1fr; gap: 14px 36px; align-items: start; }
-  .p + .p { margin-top: 44px; }
-  .p h3.sez { grid-column: 1 / -1; margin: 0; } .p h3 small { font-size: 15px; font-weight: 400; color: var(--inchiostro-2); margin-left: 8px; }
-  .txt p { margin: 0 0 12px; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .txt b { color: var(--inchiostro); }
-  .txt .pro::before { content: '+ '; color: var(--bene-testo); font-weight: 700; } .txt .con::before { content: '− '; color: var(--sigillo-testo); font-weight: 700; }
+  h3.sez { margin: 48px 0 18px; } h3.sez small { font-size: 15px; font-weight: 400; color: var(--inchiostro-2); margin-left: 8px; }
+  .txt p, .alt p, .pri p, .dove p, .oggi p { margin: 0 0 10px; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); }
+  .txt b, .alt b, .pri b, .dove b, .oggi b { color: var(--inchiostro); }
+  .pro::before { content: '+ '; color: var(--bene-testo); font-weight: 600; } .con::before { content: '− '; color: var(--sigillo-testo); font-weight: 600; }
   .consigliata { display: inline-block; margin-left: 10px; padding: 2px 10px; border-radius: 10px; background: var(--accento); color: var(--su-accento); font-size: 11px; font-weight: 600; vertical-align: 3px; }
   i[data-s] { display: inline-grid; place-items: center; font-style: normal; } i[data-s] svg { width: 16px; height: 16px; }
-  b[data-t] { display: block; flex: none; } b[data-t] svg { display: block; }
-  /* La scrivania vera a 1280×800, rimpicciolita a 960×600: l'Indice grande copre il tavolo fra le due barre. */
+  b[data-t], b[data-f], b[data-k] { display: block; flex: none; } b[data-t] svg, b[data-f] svg, b[data-k] svg { display: block; }
+  .oggi { display: grid; grid-template-columns: 480px 1fr; gap: 36px; align-items: center; }
+  .oggi img { width: 480px; border-radius: 8px; box-shadow: 0 0 0 1px var(--linea); display: block; }
+  /* Gli altri: uno schema per launcher, d'inchiostro su incavo. */
+  .alt { display: grid; grid-template-columns: repeat(4, 1fr); gap: 32px 28px; }
+  .alt h4 { margin: 0; font: 600 15px/20px var(--font-titoli); color: var(--inchiostro); } .alt .q { font-size: 11px; line-height: 16px; color: var(--inchiostro-3); }
+  .alt .wf { background: var(--carta-incavo); border-radius: 14px; height: 150px; display: grid; place-items: center; margin: 10px 0 12px; }
+  .alt .wf svg { width: 250px; height: 150px; display: block; }
+  .wl { fill: none; stroke: var(--inchiostro-3); stroke-width: 1.2; } .wq { fill: var(--inchiostro-3); opacity: .38; }
+  .wt { fill: var(--inchiostro-3); opacity: .6; } .wa { fill: var(--accento); } .wv { fill: var(--accento-velo); }
+  .dove { display: grid; grid-template-columns: 300px 1fr 1fr; gap: 0 36px; align-items: start; }
+  .scheletro { display: flex; flex-direction: column; gap: 6px; background: var(--carta-incavo); border-radius: 14px; padding: 12px; }
+  .scheletro span { display: flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); font-size: 13px; color: var(--inchiostro); }
+  .scheletro span:first-child { border-radius: 16px; } .scheletro span:last-child { height: 88px; align-items: flex-start; padding-top: 8px; }
+  .pri { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 36px; }
+  /* La scrivania vera a 1280×800, rimpicciolita: l'Indice grande copre il tavolo fra le due barre. */
+  .p { display: grid; grid-template-columns: 960px 1fr; gap: 0 36px; align-items: start; }
   .scr { width: 1280px; height: 800px; position: relative; zoom: .75; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px var(--linea); }
+  .scr.piccola { zoom: .5; border-radius: 14px; }
   .scr > img { position: absolute; inset: 0; width: 1280px; height: 800px; }
   .ig { position: absolute; left: 6px; top: 34px; width: 1268px; height: 710px; background: var(--carta); border-radius: 20px;
     box-shadow: var(--alone-foglio), 0 0 0 1px var(--linea-forte); display: flex; flex-direction: column; overflow: hidden; }
-  .ig .su { height: 64px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 17px 0 20px; }
-  .ig .su .campo { width: 420px; --alto: 32px; } .ig .su .segmenti { margin-left: auto; }
-  .ig .o { width: 30px; height: 30px; border-radius: 15px; display: grid; place-items: center; background: var(--carta-incavo); color: var(--inchiostro); flex: none; }
-  .ig .giu { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 20px; border-top: 1px solid var(--linea); font-size: 13px; }
+  .ig .su { height: 64px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 17px 0 24px; }
+  .ig .su .campo { width: 420px; --alto: 32px; }
+  .ig .o { width: 30px; height: 30px; border-radius: 15px; display: grid; place-items: center; background: var(--carta-incavo); color: var(--inchiostro); flex: none; margin-left: auto; }
+  .ig .giu { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 24px; border-top: 1px solid var(--linea); font-size: 13px; margin-top: auto; }
   .tondo { width: 30px; height: 30px; border-radius: 15px; display: grid; place-items: center; background: var(--pigmento-glicine); color: var(--su-pigmento); }
-  /* A, a capitoli: cinque colonne, una per famiglia, come l'indice di un libro. */
-  .cap { flex: 1; display: grid; grid-template-columns: repeat(5, 1fr); gap: 0 20px; padding: 4px 24px 0; align-content: start; }
-  .cap .gruppo { padding: 10px 8px 8px; margin-bottom: 6px; box-shadow: inset 0 -1px var(--linea); }
-  .cap .r { display: flex; align-items: center; gap: 12px; height: 60px; padding: 0 8px; border-radius: 14px; }
-  .cap .r.passa { background: var(--velo); }
-  .cap .r b[data-t] svg { width: 48px; height: 48px; margin: -4px; }
-  .cap .r span { display: flex; flex-direction: column; font-size: 13px; line-height: 17px; color: var(--inchiostro); min-width: 0; }
-  .cap .r small { font-size: 11px; line-height: 15px; color: var(--inchiostro-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* B, tessere per famiglia: gruppi di tessere grandi col nome sotto, l'occhiello sopra ogni gruppo. */
-  .tes { flex: 1; display: flex; flex-wrap: wrap; gap: 10px 40px; padding: 2px 30px 0; align-content: flex-start; }
-  .tes .gruppo { padding: 8px 6px 6px; }
-  .tes .celle { display: flex; }
-  .tes .t { width: 96px; height: 104px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 10px; border-radius: 14px; font-size: 13px; color: var(--inchiostro); }
-  .tes .t.passa { background: var(--velo); }
-  .tes .t b[data-t] svg { width: 67.2px; height: 67.2px; margin: -5.6px; }
-  /* C, solo l'Indice: la scheda App, a famiglie. */
-  .indice .corpo .riga b[data-t] svg { width: 28.8px; height: 28.8px; margin: -2.4px; }
-  .indice .segmenti { margin: 8px 12px 0; } .indice .segmenti > span { font-size: 12px; padding: 0 8px; }
-  .indice .corpo { height: 372px; overflow: hidden; }
-  .oggi { display: grid; grid-template-columns: 480px 1fr; gap: 36px; align-items: center; margin-bottom: 40px; }
-  .oggi p { margin: 0; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .oggi b { color: var(--inchiostro); }
-  .oggi img { width: 480px; border-radius: 8px; box-shadow: 0 0 0 1px var(--linea); display: block; }
-  .comune { margin-top: 44px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; }
-  .comune p { margin: 0; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .comune b { color: var(--inchiostro); }
+  .ct { font: 600 15px/20px var(--font-titoli); color: var(--inchiostro); height: 36px; display: flex; align-items: center; padding: 0 12px; }
+  .ig .gruppo { padding-top: 6px; }
+  .ig .riga.due b[data-f] svg { width: 36px; height: 36px; margin: -2px -4px; }
+  .ig .riga b[data-f] svg, .ig .riga b[data-k] svg { width: 28px; height: 28px; margin: -2px; }
+  /* A, l'Indice aperto: i segmenti affiancati. */
+  .ap { flex: 1; min-height: 0; display: grid; grid-template-columns: 296px 1fr 248px; gap: 0 28px; padding: 0 24px; }
+  .ap .celle { display: flex; padding: 0 2px; }
+  .ap .t { position: relative; width: 87px; height: 76px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; border-radius: 14px; font-size: 13px; color: var(--inchiostro); }
+  .ap .t.passa, .sf .t.passa { background: var(--velo); }
+  .ap .t b[data-t] svg { width: 48px; height: 48px; margin: -4px; }
+  .nuova { position: absolute; top: 6px; right: 18px; width: 8px; height: 8px; border-radius: 4px; background: var(--accento); box-shadow: 0 0 0 2px var(--carta); }
+  .ap .t .cartellino-aiuto { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); white-space: nowrap; z-index: 2; }
+  /* B, scaffali di colore: solo le app, una riga tinta per famiglia. */
+  .sf { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 0 20px 12px; }
+  .sf .sh { flex: 1; display: flex; align-items: center; padding: 0 12px 0 20px; border-radius: 14px; }
+  .sf .sh .n { width: 190px; flex: none; font: 600 15px/20px var(--font-titoli); color: var(--inchiostro); }
+  .sf .t { width: 104px; height: 100px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 10px; border-radius: 14px; font-size: 13px; color: var(--inchiostro); }
+  .sf .t b[data-t] svg { width: 67.2px; height: 67.2px; margin: -5.6px; }
+  /* C, prima i fogli: la pagina è il lavoro, le app in una striscia. */
+  .pf { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 256px; gap: 0 28px; padding: 0 24px; }
+  .pf .nuovi { display: flex; align-items: center; gap: 8px; height: 44px; }
+  .pf .nuovi .pulsante b[data-f] svg { width: 24px; height: 24px; margin: -2px -4px -2px -6px; }
+  .pf .carte { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; padding: 0 2px; }
+  .pf .carta { height: 172px; border-radius: 8px; box-shadow: 0 0 0 1px var(--linea); display: flex; flex-direction: column; overflow: hidden; }
+  .pf .carta .pag { flex: 1; background: var(--carta-incavo); padding: 16px 18px; display: flex; flex-direction: column; gap: 7px; }
+  .pf .carta .pag i { display: block; height: 5px; border-radius: 3px; background: var(--linea-forte); }
+  .pf .carta .sotto { height: 52px; display: flex; align-items: center; gap: 8px; padding: 0 10px; }
+  .pf .carta .sotto b[data-f] svg { width: 30px; height: 30px; margin: -2px -4px; }
+  .pf .carta .sotto span { display: flex; flex-direction: column; font-size: 13px; line-height: 17px; min-width: 0; }
+  .pf .carta .sotto small { font-size: 11px; line-height: 15px; color: var(--inchiostro-2); }
+  .pf .striscia .gruppo { padding: 8px 4px 4px; }
+  .pf .striscia .celle { display: flex; flex-wrap: wrap; gap: 0; }
+  .pf .striscia b[data-t] svg { width: 38.4px; height: 38.4px; margin: -3.2px; }
+  .pf .striscia b[data-t] { padding: 2px; }
+  .bc { display: grid; grid-template-columns: 640px 640px; gap: 0 32px; }
+  .bc .txt { margin-top: 16px; }
+  .fonti { margin-top: 40px; font-size: 11px; line-height: 16px; color: var(--inchiostro-3); }
 </style></head><body>
 <section class="tavola" id="indice-grande">
-  <header class="tt"><span class="num">S2</span><h2>Indice grande: tre proposte</h2><p>Ivan, sulla tavola del sistema: «vuoi proporre un launcher delle app differente? meno Mac?». Oggi l'Indice a tutto schermo mette le app in una griglia sopra lo sfondo sfocato, a pagine, come il Launchpad. Qui tre strade di carta: l'Indice grande è lo stesso Indice, con la sua Cerca e i suoi segmenti, solo più spazio. Disegnate sopra la scrivania vera a mezzogiorno.</p></header>
+  <header class="tt"><span class="num">S2</span><h2>Indice grande: una strada nuova</h2><p>Ivan, sulle tre proposte di prima: «indicami una nuova strada, prendi i migliori OS in circolazione e capiamo come potremmo fare meglio». Qui gli otto modi di aprire le app più usati oggi, a dicembre 2026, in schema; cosa hanno in comune e dove sbagliano; la nostra strada, disegnata in tre modi sopra la scrivania vera a mezzogiorno.</p></header>
 
   <div class="oggi"><img src="vere/giorno/desk_applicazioni_2560x1600.png">
-    <p><b>Oggi</b>: una griglia di tessere sopra lo sfondo sfocato, a pagine, le barre nascoste. È il Launchpad del Mac: lo sfondo sfocato si ricalcola a ogni apertura (contro il principio 7) e le app non hanno un ordine che si impara.</p></div>
+    <p><b>Da noi, oggi</b>: l'Indice a tutto schermo è una griglia di tessere sopra lo sfondo sfocato, a pagine, con le barre nascoste. È il Launchpad del Mac, che intanto il Mac stesso ha tolto: lo sfondo sfocato si ricalcola a ogni apertura (contro il principio 7, «Leggero») e le app non hanno un ordine che si impara.</p></div>
 
+  <h3 class="sez">Gli altri, oggi <small>schemi, non schermate</small></h3>
+  <div class="alt" id="altri"></div>
+
+  <h3 class="sez">Cosa fanno tutti, e dove sbagliano</h3>
+  <div class="dove">
+    <div><div class="scheletro"><span>Cerca</span><span>Preferite o suggerite</span><span>Tutte le app, a gruppi o dalla A alla Z</span></div>
+      <p style="margin-top:12px">Lo scheletro è lo stesso dappertutto: in alto si scrive, sotto le preferite o le suggerite, poi tutte le app. Cambiano i gruppi e quanto puoi decidere tu.</p></div>
+    <div>
+      <p><b>Gruppi indovinati</b> (Mac, Windows, iPhone): le categorie le deduce il sistema, l'app non è dove la cerchi e resta sempre un «Altro».</p>
+      <p><b>Niente scelte tue</b> (Mac 26): né cartelle né ordine; nei forum di Apple c'è chi chiede di riavere il Launchpad.</p>
+      <p><b>Cose non tue</b> (Windows): fra le Consigliate, app del negozio.</p>
+    </div>
+    <div>
+      <p><b>Pagine</b> (GNOME, Android, il nostro di oggi): quello che non sta nella prima si cerca sfogliando.</p>
+      <p><b>Solo app</b>: riprendere un foglio o cominciarne uno nuovo sta altrove (in File, nelle app, nelle azioni di Spotlight); solo ChromeOS e Windows mettono i file recenti accanto alle app.</p>
+      <p><b>Due o tre strumenti per la stessa cosa</b> (COSMIC, KDE).</p>
+    </div>
+  </div>
+
+  <h3 class="sez">La nostra strada</h3>
+  <div class="pri">
+    <p><b>Famiglie disegnate, non indovinate.</b> Il colore della tessera è la famiglia: cinque, coi nomi di quello che fai. Un'app nuova la dichiara nel suo pacchetto (un campo nuovo del .hpk), così non esiste un «Altro».</p>
+    <p><b>Niente si sposta da solo.</b> Dentro la famiglia, ordine alfabetico. Un'app installata entra al suo posto con un punto di luce per tre giorni; niente suggerite che rimescolano.</p>
+    <p><b>Solo cose tue.</b> Nei Recenti solo i tuoi fogli, e si spengono; mai pubblicità né app consigliate dal negozio.</p>
+    <p><b>Una pagina.</b> Niente pagine da sfogliare né cartelle da aprire: tutto a vista a 1280 × 800; se le app non ci stanno, scorre solo la loro colonna.</p>
+    <p><b>Lo stesso Indice.</b> Stessa Cerca (scrivendo, il corpo diventa l'elenco dei risultati, come nel piccolo), stessi tasti; Super apre la misura scelta, il tondo in alto a destra passa all'altra allargando il foglio sul posto in 200 ms.</p>
+    <p><b>Di carta.</b> Un foglio del sistema fra la barra in alto e le isole in basso, a 6 punti dai bordi, curva 20; niente sfocato, niente che si ricalcola.</p>
+  </div>
+
+  <h3 class="sez">A · L'Indice aperto <small>i segmenti uno accanto all'altro, come le colonne di un giornale</small><span class="consigliata">consigliata</span></h3>
   <div class="p">
-    <h3 class="sez">A · A capitoli <small>come l'indice di un libro</small></h3>
     <div class="scr"><img src="vere/giorno/desk_indice_2560x1600.png">
       <div class="ig hk">
-        <div class="su"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca app, file e comandi</span></div>
-          <span class="segmenti"><span><i data-s="orologio"></i>Recenti</span><span><i data-s="aggiungi"></i>Nuovo</span><span class="si"><i data-s="vista-griglia"></i>App</span><span><i data-s="cartella"></i>Luoghi</span></span>
-          <span class="o"><i data-s="esci-schermo-intero"></i></span></div>
-        <div class="cap" id="capitoli"></div>
+        <div class="su"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca app, file e comandi</span></div><span class="o"><i data-s="esci-schermo-intero"></i></span></div>
+        <div class="ap"><div class="elenco" id="a-recenti"></div><div id="a-app"></div><div class="elenco" id="a-destra"></div></div>
         <div class="giu"><span class="tondo"><i data-s="persona"></i></span>utente<span style="margin-left:auto"></span><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></div>
       </div></div>
     <div class="txt">
-      <p>Cinque colonne, una per famiglia (le stesse dei colori delle tessere): scrivere e file, parlare, tempo e strumenti, guardare e giocare, sistema. Ogni app è una riga con la tessera, il nome e due parole su cosa fa.</p>
-      <p class="pro">Il più nostro: l'Indice diventa davvero un indice. Si legge come una pagina, si impara dove sta ogni cosa, le frecce scorrono le righe.</p>
-      <p class="pro">Dice anche a cosa serve un'app che non conosci.</p>
-      <p class="con">Tessere più piccole: si riconosce leggendo più che guardando.</p>
+      <p>L'Indice piccolo mostra una scheda alla volta: Recenti, Nuovo, App, Luoghi. Quello grande le apre insieme: a sinistra i tuoi fogli, al centro le app su cinque scaffali, uno per famiglia, a destra Nuovo e Luoghi. Comandi e Impostazioni si trovano scrivendo.</p>
+      <p class="pro">Riprendere un foglio, cominciarne uno e aprire un'app dallo stesso posto, senza cambiare scheda: nessuno degli altri mette insieme tutte e tre.</p>
+      <p class="pro">È lo stesso Indice: chi conosce il piccolo sa già usare il grande. Frecce dentro la colonna, Tab alla colonna dopo, Invio apre.</p>
+      <p class="pro">Passando su un'app, il cartellino dice a cosa serve.</p>
+      <p class="con">Più cose a vista: chi vuole solo le app vede anche i fogli (i Recenti si spengono, e la colonna delle app si allarga).</p>
     </div>
   </div>
 
-  <div class="p">
-    <h3 class="sez">B · Tessere per famiglia <small>gruppi sul tavolo</small><span class="consigliata">consigliata</span></h3>
-    <div class="scr"><img src="vere/giorno/desk_indice_2560x1600.png">
-      <div class="ig hk">
-        <div class="su"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca app, file e comandi</span></div>
-          <span class="segmenti"><span><i data-s="orologio"></i>Recenti</span><span><i data-s="aggiungi"></i>Nuovo</span><span class="si"><i data-s="vista-griglia"></i>App</span><span><i data-s="cartella"></i>Luoghi</span></span>
-          <span class="o"><i data-s="esci-schermo-intero"></i></span></div>
-        <div class="tes" id="tessere"></div>
-        <div class="giu"><span class="tondo"><i data-s="persona"></i></span>utente<span style="margin-left:auto"></span><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></div>
+  <div class="bc" style="margin-top:44px">
+    <div><h3 class="sez" style="margin-top:0">B · Scaffali di colore <small>solo le app</small></h3>
+      <div class="scr piccola"><img src="vere/giorno/desk_indice_2560x1600.png">
+        <div class="ig hk">
+          <div class="su"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca app, file e comandi</span></div><span class="o"><i data-s="esci-schermo-intero"></i></span></div>
+          <div class="sf" id="b-scaffali"></div>
+          <div class="giu"><span class="tondo"><i data-s="persona"></i></span>utente<span style="margin-left:auto"></span><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></div>
+        </div></div>
+      <div class="txt">
+        <p>Cinque righe tinte appena col colore della famiglia, tessere grandi col nome; Recenti, Nuovo e Luoghi restano nell'Indice piccolo.</p>
+        <p class="pro">Il più calmo e il più facile da imparare: il colore dice la famiglia prima del nome.</p>
+        <p class="con">Il grande serve solo ad aprire app: per riprendere un foglio si torna al piccolo o a File.</p>
       </div></div>
-    <div class="txt">
-      <p>Le tessere grandi col nome sotto, raggruppate per famiglia sotto il loro occhiello: le famiglie si vedono anche dal colore, che è lo stesso dentro ogni gruppo. Tutto in una pagina, niente pagine da sfogliare.</p>
-      <p class="pro">Si riconosce a colpo d'occhio, come un launcher; con lo schermo pieno di app i gruppi tengono l'ordine.</p>
-      <p class="pro">Di carta, con le barre in vista: un foglio del sistema, non un velo sopra tutto.</p>
-      <p class="con">È ancora una griglia di icone, anche se in gruppi: meno originale di A.</p>
-    </div>
-  </div>
-
-  <div class="p">
-    <h3 class="sez">C · Solo l'Indice <small>niente vista grande</small></h3>
-    <div class="hk" style="display:flex;gap:24px;align-items:flex-start">
-      <div class="indice" style="width:340px">
-        <div class="testa"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca app, file e comandi</span></div></div>
-        <span class="segmenti"><span><i data-s="orologio"></i>Recenti</span><span><i data-s="aggiungi"></i>Nuovo</span><span class="si"><i data-s="vista-griglia"></i>App</span><span><i data-s="cartella"></i>Luoghi</span></span>
-        <div class="corpo elenco" id="lista"></div>
-        <div class="piede"><span class="tondo"><i data-s="persona"></i></span>utente<span style="margin-left:auto;display:flex;gap:2px"><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></span></div>
+    <div><h3 class="sez" style="margin-top:0">C · Prima i fogli <small>la pagina è il tuo lavoro</small></h3>
+      <div class="scr piccola"><img src="vere/giorno/desk_indice_2560x1600.png">
+        <div class="ig hk">
+          <div class="su"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca app, file e comandi</span></div><span class="o"><i data-s="esci-schermo-intero"></i></span></div>
+          <div class="pf"><div id="c-fogli"></div><div class="striscia" id="c-app"></div></div>
+          <div class="giu"><span class="tondo"><i data-s="persona"></i></span>utente<span style="margin-left:auto"></span><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></div>
+        </div></div>
+      <div class="txt">
+        <p>In alto i Nuovo, sotto i fogli di oggi e di ieri come carte; le app in una striscia a destra, piccole, a famiglie.</p>
+        <p class="pro">Il più «carta»: si torna al lavoro, non all'app. Nessuno degli altri lo fa così.</p>
+        <p class="con">Le app diventano piccole e senza nome; al primo avvio, senza fogli, la pagina è vuota.</p>
       </div></div>
-    <div class="txt">
-      <p>Un Indice solo, quello piccolo sopra l'isola in basso a sinistra: le app stanno nella scheda App, a famiglie, e si scorrono.</p>
-      <p class="pro">Il più semplice: una cosa sola da imparare e da tenere.</p>
-      <p class="con">Per vedere tutte le app bisogna scorrere; chi le vuole tutte in vista non ha scelta.</p>
-    </div>
   </div>
 
-  <h3 class="sez" style="margin-top:48px">Per A e B</h3>
-  <div class="comune">
-    <p><b>Lo stesso Indice, più grande.</b> Super apre l'Indice nella misura scelta (Impostazioni › Indice: piccolo o grande, la domanda del primo avvio resta); il tondo in alto a destra passa dall'uno all'altro, allargando il foglio sul posto in 200 ms, come la lente di Cerca. Cerca, segmenti, frecce, Invio ed Esc sono quelli dell'Indice piccolo: scrivendo, il corpo diventa l'elenco dei risultati.</p>
-    <p><b>Di carta.</b> Un foglio del sistema fra la barra in alto e le isole in basso, a 6 punti dai bordi, curva 20 e l'alone del foglio davanti; niente sfondo sfocato né pagine. Le famiglie sono quelle delle tessere; dentro ogni famiglia, ordine alfabetico; le app installate dopo vanno nella loro famiglia.</p>
-  </div>
+  <p class="fonti">Fonti, dicembre 2026: MacRumors (le app nel nuovo Spotlight di macOS 26) e i forum di Apple; Windows Central (lo Start di Windows 11, novembre 2025); KDE (Plasma 6.7); System76 (COSMIC in Pop!_OS 24.04); Chrome Unboxed (il launcher di ChromeOS); Microsoft Learn (la Palette dei comandi di PowerToys). Gli schemi sono disegnati da noi.</p>
 </section>
 <script src="../manuale/icone.js"></script>
 <script>
+// Schemi: [tipo, ...]; b riquadro, q pieno, t riga di testo, a luce, v velo di luce, c tondo, ca tondo di luce, l filo.
+const G = (x, y, cols, rows, w, h, gx, gy, k = 'q', r = 3) => { const o = []; for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) o.push([k, x + i * gx, y + j * gy, w, h, r]); return o; };
+const quattro = (x, y, s, g) => G(x, y, 2, 2, s, s, s + g, s + g, 'q', s / 4);
+const disegna = a => '<svg viewBox="0 0 200 120">' + a.map(([k, ...v]) => {
+  if (k === 'c' || k === 'ca') return '<circle cx="' + v[0] + '" cy="' + v[1] + '" r="' + v[2] + '" class="' + (k === 'c' ? 'wq' : 'wa') + '"/>';
+  if (k === 'l') return '<path d="M' + v[0] + ' ' + v[1] + 'L' + v[2] + ' ' + v[3] + '" class="wl"/>';
+  if (k === 't') return '<rect x="' + v[0] + '" y="' + v[1] + '" width="' + v[2] + '" height="3" rx="1.5" class="wt"/>';
+  const [x, y, w, h, r = 3] = v; return '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + r + '" class="' + { b: 'wl', q: 'wq', a: 'wa', v: 'wv' }[k] + '"/>';
+}).join('') + '</svg>';
+const ALTRI = [
+  ['macOS 26 Tahoe', 'le app dentro Spotlight', [['b', 40, 8, 120, 14, 7], ['c', 49, 15, 2.5],
+    ...G(22, 32, 4, 2, 34, 34, 42, 42, 'b', 8), ...[0, 1, 2, 3].flatMap(i => [0, 1].flatMap(j => quattro(26 + i * 42, 36 + j * 42, 12, 2)))],
+    'Il Launchpad non c\'è più: le app stanno in Spotlight (⌘ Spazio, poi ⌘1), a categorie fatte dal sistema con le Suggerite in cima, a tessere o in elenco.',
+    'Si scrive e si apre; accanto alle app, azioni e appunti copiati.', 'Categorie automatiche, niente cartelle né ordine tuo: molte proteste nei forum di Apple.'],
+  ['Windows 11', 'lo Start di novembre 2025', [['b', 40, 4, 120, 112, 8], ['b', 48, 10, 104, 10, 5], ...G(50, 26, 8, 2, 9, 9, 12.5, 12, 'q', 2),
+    ['t', 50, 56, 36], ['t', 50, 63, 24], ['t', 102, 56, 36], ['t', 102, 63, 24], ...G(50, 76, 3, 1, 30, 30, 35, 0, 'b', 6), ...[0, 1, 2].flatMap(i => quattro(54 + i * 35, 80, 10, 2))],
+    'Una pagina che scorre: Aggiunte, Consigliate e Tutte le app, per categoria, a griglia o in elenco.',
+    'Tutto in una pagina: le app a gruppi senza un\'altra schermata.', 'Fra le Consigliate anche app del negozio; una categoria vuole almeno tre app, le altre finiscono in «Altro»; la misura non si cambia.'],
+  ['GNOME 49', 'la Panoramica', [...G(34, 14, 6, 3, 16, 16, 23, 25, 'q', 4), ['ca', 92, 90, 2.5], ['c', 100, 90, 2.5], ['c', 108, 90, 2.5],
+    ['b', 56, 100, 88, 14, 7], ...G(64, 103, 4, 1, 8, 8, 20, 0, 'q', 2)],
+    'Super apre la Panoramica; la griglia delle app è a pagine, le cartelle si fanno trascinando un\'app sull\'altra; in basso le preferite.',
+    'Si scrive subito e trova app, file, impostazioni e conti.', 'A pagine: quello che non sta nella prima si cerca sfogliando.'],
+  ['KDE Plasma 6', 'Kickoff e KRunner', [['b', 30, 6, 140, 108, 8], ['b', 36, 12, 128, 10, 5], ['v', 37, 28, 38, 9, 4.5], ...G(40, 31, 1, 6, 30, 3, 0, 11, 't'),
+    ['l', 80, 28, 80, 96], ...G(86, 30, 1, 6, 7, 7, 0, 11, 'q', 2), ...G(97, 32, 1, 6, 46, 3, 0, 11, 't'), ['l', 30, 100, 170, 100], ['c', 40, 107, 3], ['c', 150, 107, 3], ['c', 160, 107, 3]],
+    'Kickoff: preferite, categorie a lato (Ufficio, Grafica, Internet, Sistema, Utilità…), KRunner per conti, unità e comandi; a scelta anche a tutto schermo.',
+    'Si decide tutto; dalla 6.7 le preferite si mettono trascinando.', 'Categorie da tecnici e tre o quattro launcher fra cui scegliere.'],
+  ['ChromeOS', 'il launcher a bolla', [['b', 10, 6, 112, 108, 12], ['b', 18, 13, 96, 10, 5], ...G(18, 30, 3, 1, 29, 20, 33, 0, 'b', 4),
+    ...G(22, 37, 3, 1, 18, 3, 33, 0, 't'), ...G(22, 43, 3, 1, 12, 3, 33, 0, 't'), ...[0, 1, 2, 3, 4].map(i => ['c', 26 + i * 20, 62, 5]), ...G(21, 76, 5, 2, 10, 10, 20, 16, 'q', 3)],
+    'Una bolla col campo, i file su cui stavi lavorando, le app recenti e la griglia, che si ordina per nome o per colore.',
+    'Riprendere il lavoro è la prima cosa che vedi.', 'Il colore mette in ordine ma non dice cosa fa un\'app; le cartelle si fanno a mano.'],
+  ['COSMIC', 'Pop!_OS 24.04, dicembre 2025', [['b', 12, 8, 80, 14, 7], ['v', 14, 27, 76, 9, 4.5], ['t', 20, 30, 50], ['t', 20, 40, 40], ['t', 20, 50, 46],
+    ['b', 100, 46, 92, 68, 10], ...G(108, 54, 5, 2, 10, 10, 16, 16, 'q', 3), ['a', 106, 96, 22, 8, 4], ['b', 131, 96, 22, 8, 4], ['b', 156, 96, 22, 8, 4]],
+    'Due strumenti: il Launcher, dove si scrive, e l\'App Library, una griglia coi gruppi fatti da te, che si riordinano trascinando.',
+    'Gruppi e ordine tuoi.', 'Due posti per la stessa cosa.'],
+  ['iPhone e Android', 'App Library e cassetto delle app', [['b', 34, 6, 48, 108, 9], ['b', 39, 13, 38, 7, 3.5], ...G(39, 26, 2, 3, 17, 17, 21, 24, 'b', 4),
+    ...[0, 1].flatMap(i => [0, 1, 2].flatMap(j => quattro(42 + i * 21, 29 + j * 24, 5, 1))),
+    ['b', 118, 6, 48, 108, 9], ['b', 123, 13, 38, 7, 3.5], ...[0, 1, 2, 3].map(i => ['c', 128 + i * 9, 28, 3]), ...G(124, 38, 4, 5, 6, 6, 8, 12, 'q', 1.5), ...G(160, 40, 1, 8, 2, 4, 0, 8, 'q', 1)],
+    'iPhone: cartelle automatiche per categoria, con Suggerimenti e Aggiunte di recente. Android: le previste in cima, poi tutte dalla A alla Z con le lettere a lato.',
+    'Le lettere per saltare sono velocissime.', 'Le cartelle automatiche mettono le app dove non le cerchi.'],
+  ['Raycast e PowerToys', 'la Palette dei comandi', [['b', 30, 14, 140, 92, 10], ['t', 40, 23, 70], ['l', 30, 34, 170, 34], ['v', 34, 38, 132, 11, 5.5],
+    ...G(40, 41, 1, 5, 6, 6, 0, 13, 'q', 1.5), ...G(52, 43, 1, 5, 58, 3, 0, 13, 't'), ...G(148, 43, 1, 5, 14, 3, 0, 13, 't')],
+    'Una riga dove si scrive: app, file, comandi, conti, estensioni; sul Mac Raycast, su Windows la Palette dei comandi di PowerToys.',
+    'Il più veloce con la tastiera: fa cose, non apre solo app.', 'A chi non sa cosa cercare non mostra niente.'],
+];
+document.getElementById('altri').innerHTML = ALTRI.map(([n, q, w, p, pro, con]) => '<div><h4>' + n + '</h4><div class="q">' + q + '</div><div class="wf">' + disegna(w) + '</div>' +
+  '<p>' + p + '</p><p class="pro">' + pro + '</p><p class="con">' + con + '</p></div>').join('');
+
 const FAM = [['sabbia', 'Scrivere e file'], ['lago', 'Parlare'], ['salvia', 'Tempo e strumenti'], ['glicine', 'Guardare e giocare'], ['ardesia', 'Sistema']];
-const COSA = { file: 'Cartelle e file', testo: 'Note e testi semplici', documenti: 'Lettere, relazioni, libri', griglia: 'Conti e tabelle', scena: 'Presentazioni',
-  dizionario: 'Parole e sinonimi', caratteri: 'I caratteri del sistema', telefono: 'Chiamate', messaggi: 'Chat sicure', posta: 'Email', contatti: 'Persone e numeri',
-  browser: 'Pagine web', calendario: 'Giorni e appuntamenti', orologio: 'Sveglie e timer', calcolatrice: 'Conti al volo', strumenti: 'Sensori e posizione',
-  foto: 'Le tue immagini', musica: 'Brani e album', anteprima: 'PDF e immagini', fotocamera: 'Foto e video', studio: 'Crea giochi', giochi: 'Per giocare',
-  impostazioni: 'Il sistema a modo tuo', terminale: 'Righe di comando', dischi: 'Dischi e chiavette', server: 'Condividi in casa', installa: 'App nuove',
-  informazioni: 'Questo computer', aiuto: 'Come si fa' };
 const APP = TESSERE.filter(t => t[0] !== 'cestino');
 const per = f => APP.filter(t => t[3] === f).sort((a, b) => a[1].localeCompare(b[1], 'it'));
-const T = id => '<b data-t="' + id + '"></b>';
-document.getElementById('capitoli').innerHTML = FAM.map(([f, n]) => '<div><div class="gruppo">' + n + '</div>' +
-  per(f).map(t => '<div class="r' + (t[0] === 'musica' ? ' passa' : '') + '">' + T(t[0]) + '<span>' + t[1] + '<small>' + COSA[t[0]] + '</small></span></div>').join('') + '</div>').join('');
-// B: le famiglie una dopo l'altra, vanno a capo dove non ci stanno.
-const gruppo = (f, n) => '<div><div class="gruppo">' + n + '</div><div class="celle">' +
-  per(f).map(t => '<div class="t' + (t[0] === 'musica' ? ' passa' : '') + '">' + T(t[0]) + t[1] + '</div>').join('') + '</div></div>';
-document.getElementById('tessere').innerHTML = FAM.map(f => gruppo(...f)).join('');
-document.getElementById('lista').innerHTML = FAM.slice(0, 3).map(([f, n]) => '<div class="gruppo">' + n + '</div>' +
-  per(f).map(t => '<div class="riga">' + T(t[0]) + t[1] + '</div>').join('')).join('');
+const T = id => '<b data-t="' + id + '"></b>', F = id => '<b data-f="' + id + '"></b>', K = id => '<b data-k="' + id + '"></b>';
+const riga2 = ([f, n, d]) => '<div class="riga due">' + F(f) + '<span class="testi">' + n + '<small>' + d + '</small></span></div>';
+const RECENTI = [['Oggi', [['documento', 'Lettera al condominio', 'Documenti · 10 min fa'], ['foglio-calcolo', 'Conti di dicembre', 'Griglia · un\'ora fa'], ['testo-semplice', 'Lista dei regali', 'Testo · alle 9:40']]],
+  ['Ieri', [['pdf', 'Preventivo cucina', 'Anteprima · ieri'], ['presentazione', 'Vacanze in Puglia', 'Scena · ieri'], ['immagine', 'Albero di Natale', 'Foto · ieri']]],
+  ['Questa settimana', [['audio', 'Canto di Natale', 'Musica · lunedì'], ['evento', 'Cena di Natale', 'Calendario · lunedì']]]];
+document.getElementById('a-recenti').innerHTML = '<div class="ct">Recenti</div>' + RECENTI.map(([g, r]) => '<div class="gruppo">' + g + '</div>' + r.map(riga2).join('')).join('');
+const cella = t => '<div class="t' + (t[0] === 'musica' ? ' passa' : '') + '">' + T(t[0]) + t[1] + (t[0] === 'fotocamera' ? '<span class="nuova"></span>' : '') +
+  (t[0] === 'musica' ? '<span class="cartellino-aiuto">Brani e album</span>' : '') + '</div>';
+document.getElementById('a-app').innerHTML = '<div class="ct">App</div>' + FAM.map(([f, n]) => '<div class="gruppo">' + n + '</div><div class="celle">' + per(f).map(cella).join('') + '</div>').join('');
+const NUOVO = [['testo-semplice', 'Testo'], ['documento', 'Documento'], ['foglio-calcolo', 'Foglio di calcolo'], ['presentazione', 'Presentazione'], ['evento', 'Evento'], ['contatto', 'Contatto']];
+const LUOGHI = [['casa', 'Casa'], ['documenti', 'Documenti'], ['scaricati', 'Scaricati'], ['immagini', 'Immagini'], ['musica', 'Musica']];
+document.getElementById('a-destra').innerHTML = '<div class="ct">Nuovo</div>' + NUOVO.map(([f, n]) => '<div class="riga">' + F(f) + n + '</div>').join('') +
+  '<div class="ct" style="margin-top:14px">Luoghi</div>' + LUOGHI.map(([k, n]) => '<div class="riga">' + K(k) + n + '</div>').join('');
+// B: una riga per famiglia, tinta appena col suo pigmento.
+document.getElementById('b-scaffali').innerHTML = FAM.map(([f, n]) => '<div class="sh" style="background:color-mix(in srgb, var(--pigmento-' + f + ') 9%, var(--carta))"><span class="n">' + n + '</span>' +
+  per(f).map(t => '<div class="t' + (t[0] === 'musica' ? ' passa' : '') + '">' + T(t[0]) + t[1] + '</div>').join('') + '</div>').join('');
+// C: i Nuovo in capsule, i fogli come carte (le righe grigie stanno per il testo), le app piccole a destra.
+const linee = n => [...Array(n)].map((_, i) => '<i style="width:' + [92, 78, 86, 60, 70, 40][i % 6] + '%"></i>').join('');
+const carta = ([f, n, d], i) => '<div class="carta"><div class="pag">' + linee(3 + (i % 3)) + '</div><div class="sotto">' + F(f) + '<span>' + n + '<small>' + d + '</small></span></div></div>';
+document.getElementById('c-fogli').innerHTML = '<div class="nuovi"><span class="ct" style="padding-left:2px">Nuovo</span>' + NUOVO.slice(0, 5).map(([f, n]) => '<span class="pulsante">' + F(f) + n + '</span>').join('') + '</div>' +
+  [['Oggi', RECENTI[0][1].concat([RECENTI[1][1][0]])], ['Ieri', RECENTI[1][1].slice(1).concat(RECENTI[2][1])]].map(([g, r]) => '<div class="gruppo">' + g + '</div><div class="carte">' + r.map(carta).join('') + '</div>').join('');
+document.getElementById('c-app').innerHTML = '<div class="ct" style="padding-left:4px">App</div>' + FAM.map(([f, n]) => '<div class="gruppo">' + n + '</div><div class="celle">' + per(f).map(t => T(t[0])).join('') + '</div>').join('');
+
 document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s"'));
 document.querySelectorAll('b[data-t]').forEach(b => b.innerHTML = tessera(TESSERE.find(t => t[0] === b.dataset.t), TINTE.giorno));
+document.querySelectorAll('b[data-f]').forEach(b => b.innerHTML = foglio(FOGLI.find(t => t[0] === b.dataset.f), TINTE.giorno));
+document.querySelectorAll('b[data-k]').forEach(b => b.innerHTML = cartella(CARTELLE.find(t => t[0] === b.dataset.k), TINTE.giorno));
 Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
   e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
 </script>
