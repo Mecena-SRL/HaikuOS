@@ -262,7 +262,8 @@ pub struct Config {
     pub barra: bool,
     /// Percentuale della batteria accanto al suo segno nella barra di sistema (Ivan 20/12/2026).
     pub batt_pct: bool,
-    /// Barra in alto: 0 isole, 1 una barra unica, 2 isole trasparenti (Ivan 20/12/2026).
+    /// Barra in alto: 0 isole, 1 una barra unica, 2 trasparente, senza isole e con tutte le voci
+    /// (Ivan 20 e 21/12/2026).
     pub isole: u32,
     /// La barra resta visibile anche con un foglio a tutto schermo. Spento (come Mac e GNOME): il
     /// foglio prende tutto lo schermo e la barra ricompare col puntatore in alto, del colore dell'app.
