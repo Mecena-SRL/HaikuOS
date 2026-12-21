@@ -19,6 +19,9 @@ done
 # App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
 (cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
+# App di prova per la superficie di pixel: solo x86-64.
+(cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
 as linux/ciao.s -o linux/ciao.o
 ld -T linux/linux.ld --build-id=none -z noexecstack linux/ciao.o -o bin/linux-ciao-x86_64.elf
