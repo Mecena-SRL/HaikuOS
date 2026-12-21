@@ -186,6 +186,14 @@
 .intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
 .intestazione .nome small::before { content: '  ·  '; white-space: pre; }
+/* Il punto tra documento e app dice lo stato (Ivan, 21-22/12/2026): 4 da quieto, 6 gli altri; a metà fra i due nomi, sul mezzo delle minuscole */
+.nome .stato { display: inline-block; width: 4px; height: 4px; margin: 0 8px; border-radius: 50%; vertical-align: middle; background: var(--inchiostro-3); }
+.nome .stato ~ small::before { content: none; }
+.nome .stato.salvato { background: var(--bene); }
+.nome .stato.da-salvare, .nome .stato.altrove, .nome .stato.errore { width: 6px; height: 6px; margin: 0 7px; background: none; }
+.nome .stato.da-salvare { box-shadow: inset 0 0 0 1.4px var(--avviso); }
+.nome .stato.altrove { box-shadow: inset 0 0 0 1.4px var(--accento); background: linear-gradient(90deg, var(--accento) 50%, transparent 50%); }
+.nome .stato.errore { background: var(--sigillo); }
 /* Dietro si fanno grigi anche il nome e gli strumenti, come i tre cerchi, e la scelta è un velo di luce */
 .comandi.dietro ~ .nome, .comandi.dietro ~ .pulsante, .comandi.dietro ~ .strumenti .pulsante:not(.spento), .comandi.dietro ~ .segmenti > span { color: var(--inchiostro-3); }
 .comandi.dietro ~ .segmenti > .si { background: var(--accento-velo); color: var(--accento-testo); }
