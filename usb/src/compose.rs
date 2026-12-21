@@ -163,12 +163,17 @@ impl Cand {
             return Status::Unsupported("troppi endpoint per il piano");
         }
         let steps = &self.steps[..self.n];
-        if let Some(s) = steps.iter().find(|s| !available.contains(&s.atom)) {
-            return Status::NotAvailable(s.atom);
+        // Solo riconosciuto: non si attiva nulla, quindi conta che sia completo, non che la
+        // piattaforma sappia eseguirne i trasporti.
+        let recognize = steps.iter().any(|s| atom::get(s.atom).recognize_only);
+        if !recognize {
+            if let Some(s) = steps.iter().find(|s| !available.contains(&s.atom)) {
+                return Status::NotAvailable(s.atom);
+            }
         }
         match verify(steps) {
             Err(c) => Status::Missing(c),
-            Ok(()) if steps.iter().any(|s| atom::get(s.atom).recognize_only) => Status::RecognizedOnly,
+            Ok(()) if recognize => Status::RecognizedOnly,
             Ok(()) => Status::Ready,
         }
     }
@@ -274,7 +279,7 @@ pub fn compose(_dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
                     continue;
                 }
             }
-            0x02 if i.sub == 0x02 => {
+            0x02 if i.sub == 0x02 && i.proto != 0xFF => {
                 let mut c = Cand::new();
                 c.ep(i.find(Transfer::Interrupt, true));
                 let data = match i.cdc_union {
@@ -294,7 +299,8 @@ pub fn compose(_dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
                 tries[0] = Some((c, Function::Serial));
             }
             0x02 => {
-                // Altre sottoclassi CDC (rete ECM/NCM, modem...): niente atomo qui.
+                // Altre sottoclassi CDC (rete ECM/NCM...) e ACM con protocollo vendor (RNDIS):
+                // niente atomo qui.
                 if let Some((_, d)) = i.cdc_union {
                     used[d as usize] = true;
                 }

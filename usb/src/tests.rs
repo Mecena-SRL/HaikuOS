@@ -419,10 +419,16 @@ fn vendor_grezzo_audio_riconosciuto_hub_e_uas() {
     let u = *p.units().next().unwrap();
     assert_eq!((u.function, u.status, u.count), (Function::Audio, Status::RecognizedOnly, 2));
     assert_eq!(u.ep(AtomId::IsoOut).map(|e| e.transfer()), Some(Transfer::Isochronous));
+    // Anche se la piattaforma non sa fare l'isocrono in uscita: resta riconosciuto.
+    let few = [AtomId::Control, AtomId::Raw];
+    assert_eq!(compose(&d, &c, &few).units().next().unwrap().status, Status::RecognizedOnly);
     // Hub senza l'atomo hub nella piattaforma: spento.
     let c = desc::parse_config(&config(1, &[&iface(0, 0, 1, 9, 0, 0), &ep(0x81, 3, 1, 12)])).unwrap();
     let no_hub: Vec<AtomId> = ALL.iter().copied().filter(|a| *a != AtomId::Hub).collect();
     assert_eq!(compose(&d, &c, &no_hub).units().next().unwrap().status, Status::NotAvailable(AtomId::Hub));
+    // ACM con protocollo vendor 0xFF (RNDIS): non è una seriale.
+    let c = desc::parse_config(&config(1, &[&iface(0, 0, 0, 2, 2, 0xFF)])).unwrap();
+    assert!(matches!(compose(&d, &c, ALL).units().next().unwrap().status, Status::Unsupported(_)));
     // Mass storage UAS: variante senza atomo.
     let c = desc::parse_config(&config(1, &[&iface(0, 0, 0, 8, 6, 0x62)])).unwrap();
     assert!(matches!(compose(&d, &c, ALL).units().next().unwrap().status, Status::Unsupported(_)));

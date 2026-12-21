@@ -35,6 +35,8 @@ const TRB_DISABLE_SLOT: u32 = 10;
 const TRB_ADDRESS: u32 = 11;
 const TRB_CONFIGURE: u32 = 12;
 const TRB_EVALUATE: u32 = 13;
+const TRB_RESET_EP: u32 = 14;
+const TRB_SET_DEQUEUE: u32 = 16;
 pub const EVT_TRANSFER: u32 = 32;
 const EVT_COMMAND: u32 = 33;
 
@@ -85,6 +87,12 @@ impl Ring {
 
     pub fn base(&self) -> usize {
         self.base
+    }
+
+    /// Prossimo TRB da scrivere con il bit di ciclo: il punto da cui riparte il controller dopo
+    /// uno stallo (Set TR Dequeue Pointer).
+    pub fn enqueue(&self) -> u64 {
+        (self.base + self.next * 16) as u64 | self.cycle as u64
     }
 }
 
@@ -421,6 +429,12 @@ impl Hc {
             }
         }
         Some(d)
+    }
+
+    /// Endpoint `dci` fermo dopo uno stallo: Reset Endpoint, poi riparte da dove `ring` accoda.
+    pub fn reset_endpoint(&mut self, d: &Dev, dci: u32, ring: &Ring) -> bool {
+        let c = (d.slot as u32) << 24 | dci << 16;
+        self.command(0, TRB_RESET_EP << 10 | c).is_some() && self.command(ring.enqueue(), TRB_SET_DEQUEUE << 10 | c).is_some()
     }
 
     /// Libera lo slot del dispositivo (non lo si usa): il controller non scrive più nella sua memoria.
