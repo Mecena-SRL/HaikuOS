@@ -206,3 +206,23 @@ fn deduce_il_dietro() {
     assert_eq!(tipo(&b, "Solleciti", "Fattura").0, Kind::Link("Fatture".into()));
     assert_eq!((tipo(&b, "X", "Saldata").0, tipo(&b, "X", "Data incasso").0, tipo(&b, "X", "Ore lavorate").0), (Kind::Bool, Kind::Date, Kind::Num));
 }
+
+/// Fattura elettronica: l'XML FatturaPA dalla fattura 1, e la lista di quel che manca (i dati dell'azienda).
+#[test]
+fn fattura_elettronica() {
+    let mut b = Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+    let f = b.table("Fatture").unwrap();
+    let (nome, xml, mancano) = haiku_archivio::sdi::fattura(&b, f, 0);
+    assert!(mancano.iter().any(|m| m.contains("Partita IVA o codice fiscale della tua azienda")));
+    assert!(!mancano.iter().any(|m| m.contains("cliente")), "{mancano:?}");
+    assert_eq!(nome, "IT_00001.xml");
+    assert!(xml.contains("<CodiceDestinatario>M5UXCR1</CodiceDestinatario>") && xml.contains("<ImportoTotaleDocumento>1464.00</ImportoTotaleDocumento>"));
+    assert!(xml.contains("<PrezzoTotale>1200.00</PrezzoTotale><AliquotaIVA>22.00</AliquotaIVA>"));
+    let a = b.table("Azienda").unwrap();
+    for (k, v) in [(1, "09876543210"), (4, "Via Verdi 2"), (5, "10121"), (6, "Torino"), (7, "TO")] {
+        b.set(a, 0, k, v).unwrap();
+    }
+    let (nome, _, mancano) = haiku_archivio::sdi::fattura(&b, f, 0);
+    assert_eq!((nome.as_str(), mancano.len()), ("IT09876543210_00001.xml", 0), "{mancano:?}");
+    std::fs::write(std::env::temp_dir().join("fattura.xml"), haiku_archivio::sdi::fattura(&b, f, 0).1).unwrap();
+}
