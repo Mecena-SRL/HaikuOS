@@ -19,6 +19,7 @@ pub mod perms;
 pub mod messaggi_dati;
 pub mod password_dati;
 pub mod setup;
+pub mod sysinfo;
 pub mod raster;
 pub mod rcache;
 pub mod text;

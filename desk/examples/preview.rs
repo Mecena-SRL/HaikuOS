@@ -1097,6 +1097,24 @@ fn main() {
         d.set_time(at(32, 0));
         shot(&mut d, &dir, "orologio_suona");
     }
+    if want("informazioni") {
+        // Una macchina di prova: nel kernel vero la descrive il kernel (`sysinfo::set`).
+        fn macchina() -> haiku_desk::sysinfo::Hw {
+            haiku_desk::sysinfo::Hw {
+                cpu: haiku_desk::sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 @ 2.80GHz"),
+                cpu_detail: "x86-64-v3 · AVX2 · cache 12 MB".into(),
+                cores: 8,
+                ram_mb: 15900,
+                gpus: vec!["Intel 8086:9a49".into()],
+                arch: "x86-64",
+            }
+        }
+        haiku_desk::sysinfo::set(macchina);
+        let mut d = new(10);
+        d.open(AppKind::About, None);
+        d.settle();
+        shot(&mut d, &dir, "informazioni");
+    }
     if want("calcolatrice") {
         use haiku_desk::app::App;
         // Base: la cronologia sopra, l'espressione con il risultato che compare mentre si scrive.

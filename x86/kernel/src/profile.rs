@@ -45,6 +45,9 @@ struct State {
     /// SSE e AVX abilitati da `enable_simd`.
     sse: bool,
     avx: bool,
+    /// Il profilo scoperto e il nome che il processore dichiara (CPUID 0x80000002..4), per «Informazioni».
+    hw: Option<Hw>,
+    brand: [u8; 48],
 }
 
 struct Global(UnsafeCell<State>);
@@ -61,6 +64,8 @@ static S: Global = Global(UnsafeCell::new(State {
     saved: [0; 2],
     sse: false,
     avx: false,
+    hw: None,
+    brand: [0; 48],
 }));
 
 fn st() -> &'static mut State {
@@ -119,6 +124,14 @@ pub fn discover() -> Hw {
     let (a1, b1, c1, d1) = cpuid(1, 0);
     let (_, b7, _, d7) = if max >= 7 { cpuid(7, 0) } else { (0, 0, 0, 0) };
     let (ext_max, ..) = cpuid(0x8000_0000, 0);
+    if ext_max >= 0x8000_0004 {
+        for (i, leaf) in (0x8000_0002u32..=0x8000_0004).enumerate() {
+            let r = cpuid(leaf, 0);
+            for (j, v) in [r.0, r.1, r.2, r.3].into_iter().enumerate() {
+                st().brand[i * 16 + j * 4..][..4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
     let ext1_ecx = if ext_max >= 0x8000_0001 { cpuid(0x8000_0001, 0).2 } else { 0 };
     hw.simd = cpuid::simd(c1, d1, b7);
     hw.isa = isa::x86(isa::X86Regs { l1_ecx: c1, l1_edx: d1, l7_ebx: b7, l7_edx: d7, ext1_ecx });
@@ -268,10 +281,38 @@ fn put_hex16(v: u16) {
     puts(core::str::from_utf8(&b).unwrap_or("?"));
 }
 
+/// La macchina per «Informazioni» (`haiku_desk::sysinfo::set`).
+pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
+    let s = st();
+    let n = s.brand.iter().position(|&c| c == 0).unwrap_or(s.brand.len());
+    let cpu = haiku_desk::sysinfo::tidy(core::str::from_utf8(&s.brand[..n]).unwrap_or(""));
+    let mut out = haiku_desk::sysinfo::Hw { arch: "x86-64", cpu, ..Default::default() };
+    if let Some(hw) = s.hw {
+        out.cores = hw.cores();
+        out.ram_mb = hw.ram_mb;
+        // Poche parole, non l'elenco: il livello x86-64, la vettoriale migliore e la cache più grande.
+        let mut d = alloc::string::String::from(isa::x86_level(hw.isa).name());
+        if let Some(v) = hw.simd.names().last() {
+            d += " · ";
+            d.extend(v.chars().map(|c| c.to_ascii_uppercase()));
+        }
+        let c = hw.l3_kb.max(hw.l2_kb);
+        if c >= 1024 {
+            d += &alloc::format!(" · cache {} MB", c / 1024);
+        } else if c > 0 {
+            d += &alloc::format!(" · cache {c} KB");
+        }
+        out.cpu_detail = d;
+        out.gpus = hw.gpus().map(|g| alloc::format!("{} {:04x}:{:04x}", pcid::vendor_name(g.vendor), g.vendor, g.device)).collect();
+    }
+    out
+}
+
 /// Avvio: scoperta, poi profilo salvato se l'hardware è lo stesso, altrimenti calibrazione.
 pub fn init(f: Option<&fb::Fb>, cpu_mhz: u32) {
     let hw = discover();
     let s = st();
+    s.hw = Some(hw);
     // Dischi con manopole (NVMe, AHCI): identità nell'impronta, manopole prima del caricamento.
     s.fp = blkdev::fingerprint(hw.fingerprint());
     s.grant = cpu_mhz as u64 * 1_000_000 / 50;

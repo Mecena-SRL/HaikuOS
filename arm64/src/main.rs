@@ -358,6 +358,22 @@ pub(crate) fn cfi_key() -> [u64; 2] {
     [CFI_KEY[0].load(Ordering::Relaxed), CFI_KEY[1].load(Ordering::Relaxed)]
 }
 
+/// Core attivi e RAM, per «Informazioni» (`haiku_desk::sysinfo`).
+static CORES: AtomicU32 = AtomicU32::new(1);
+static RAM_KB: AtomicU32 = AtomicU32::new(0);
+
+/// La macchina per «Informazioni»: il nome del core dal registro MIDR.
+#[cfg(feature = "desk")]
+pub(crate) fn sysinfo() -> haiku_desk::sysinfo::Hw {
+    use haiku_profile::isa;
+    let midr: u64;
+    // SAFETY: lettura di un registro ID, senza effetti.
+    unsafe { asm!("mrs {}, MIDR_EL1", out(reg) midr) };
+    let (vendor, part) = isa::arm64_name(isa::arm64_midr(midr));
+    let cpu = if part == "sconosciuto" { alloc::string::String::from("ARM64") } else { alloc::format!("{vendor} {part}") };
+    haiku_desk::sysinfo::Hw { cpu, cores: CORES.load(Ordering::Relaxed) as u16, ram_mb: RAM_KB.load(Ordering::Relaxed) >> 10, arch: "ARM64", ..Default::default() }
+}
+
 fn dtb_ram_kb() -> u32 {
     const DTB: usize = 0x4000_0000;
     // SAFETY: inizio della RAM, mappato; si legge solo, con la lunghezza dichiarata dall'intestazione.
@@ -473,6 +489,8 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     puts("\n");
     // Monolite: quote per app. RAM fissa come in test-qemu.sh (-m 128M): la lettura dal DTB è da fare.
     let ram_kb = dtb_ram_kb();
+    CORES.store(cores as u32, Ordering::Relaxed);
+    RAM_KB.store(ram_kb, Ordering::Relaxed);
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb, vram_kb: 0 };
     puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
