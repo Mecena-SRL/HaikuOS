@@ -179,6 +179,28 @@ fn main() {
         d.key(Key::Right, n);
         snap(&mut d, &dir, "frecce_tavoli");
     }
+    if want("porta") {
+        // Un file portato fuori da File sulla linguetta di Anteprima: il filo di luce dice dove cade.
+        let mut d = new(12);
+        let pics = d.fs.pictures;
+        let a = d.open(AppKind::Preview, None);
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        snap(&mut d, &dir, "porta");
+        for _ in 0..30 {
+            d.key(Key::Right, Mods::NONE);
+            if d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                break;
+            }
+        }
+        let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+        let t = d.horizon_tab(a).unwrap();
+        d.pointer(x, y);
+        d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
+        d.pointer(x + 12, y + 4);
+        d.pointer(t.cx(), t.cy());
+        snap(&mut d, &dir, "porta");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);

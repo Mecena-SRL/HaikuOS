@@ -1527,6 +1527,13 @@ fn list_cols(r: Rect) -> [(&'static str, Sort, Rect); 4] {
 }
 
 impl App for Files {
+    fn carried(&self) -> Vec<Id> {
+        match self.drag {
+            FDrag::Item { moving: true, .. } => self.pane().sel.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     fn kind(&self) -> AppKind {
         AppKind::Files
     }

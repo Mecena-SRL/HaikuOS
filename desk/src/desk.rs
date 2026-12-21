@@ -3468,6 +3468,7 @@ impl Desk {
                 }
             }
             Drag::App { id } => {
+                self.lascia(x, y);
                 if let Some(i) = self.index(id) {
                     let mut cx = ctx!(self);
                     self.wins[i].app.up(&mut cx, x, y);
@@ -3508,29 +3509,56 @@ impl Desk {
                     }
                 }
             }
-            Drag::Icon { id, .. } => {
-                // Sul Cestino lo butta; su una tessera, una linguetta o un foglio lo apre con quell'app
-                // (docs/analisi-ui-ux.md F11). File resta fuori: lì un file si sposta, non si apre.
-                let (items, _) = self.dock_layout();
-                let to = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)).map(|t| t.0) {
-                    Some(DockItem::Trash) => {
-                        self.fs.trash_it(id);
-                        self.segna(Passo::Cestino(id), "Sposta nel Cestino");
-                        self.desk_sel = None;
-                        None
-                    }
-                    Some(DockItem::App(k)) => Some(k),
-                    Some(DockItem::Sheet(w)) => self.index(w).map(|i| self.wins[i].app.kind()),
-                    Some(_) => None,
-                    None => self.win_at(x, y).map(|i| self.wins[i].app.kind()),
-                };
-                if let Some(k) = to.filter(|k| *k != AppKind::Files) {
-                    self.open(k, Some(id));
-                }
-            }
+            Drag::Icon { .. } => self.lascia(x, y),
             _ => {}
         }
         self.drag = Drag::None;
+    }
+
+    /// I file portati fuori dal loro posto col puntatore in (`x`, `y`): un'icona della scrivania
+    /// spostata di qualche punto, o i file che File trascina fuori dal suo foglio.
+    fn portati(&self, x: i32, y: i32) -> Vec<Id> {
+        let v = match self.drag {
+            Drag::Icon { id, x: sx, y: sy } if (x - sx).abs() + (y - sy).abs() > 8 => vec![id],
+            Drag::App { id } => self.index(id).filter(|&i| !self.wins[i].frame.contains(x, y)).map_or(Vec::new(), |i| self.wins[i].app.carried()),
+            _ => Vec::new(),
+        };
+        v.into_iter().filter(|&f| self.fs.exists(f)).collect()
+    }
+
+    /// Dove cadono: Cestino (`None`), tessera o linguetta dell'Orizzonte, o un foglio; mai File, che
+    /// i file li sposta e non li apre (docs/analisi-ui-ux.md F11).
+    fn bersaglio(&self, x: i32, y: i32) -> Option<(Rect, Option<AppKind>)> {
+        let (items, _) = self.dock_layout();
+        let b = match items.iter().find(|(_, r)| r.inset(-6).contains(x, y)) {
+            Some(&(DockItem::Trash, r)) => return Some((r, None)),
+            Some(&(DockItem::App(k) | DockItem::Gruppo(k), r)) => Some((r, k)),
+            Some(&(DockItem::Sheet(w), r)) => self.index(w).map(|i| (r, self.wins[i].app.kind())),
+            Some(_) => None,
+            None => self.win_at(x, y).map(|i| (self.wins[i].frame, self.wins[i].app.kind())),
+        };
+        b.filter(|b| b.1 != AppKind::Files).map(|(r, k)| (r, Some(k)))
+    }
+
+    /// Rilascio dei file portati: l'app su cui cadono li apre, il Cestino li butta.
+    fn lascia(&mut self, x: i32, y: i32) {
+        let v = self.portati(x, y);
+        match self.bersaglio(x, y).filter(|_| !v.is_empty()) {
+            Some((_, None)) => {
+                for f in v {
+                    self.fs.trash_it(f);
+                    self.segna(Passo::Cestino(f), "Sposta nel Cestino");
+                }
+                self.desk_sel = None;
+            }
+            Some((_, Some(k))) => {
+                let v: Vec<Id> = v.into_iter().filter(|&f| !self.fs.node(f).is_dir()).collect();
+                for f in v {
+                    self.open(k, Some(f));
+                }
+            }
+            None => {}
+        }
     }
 
     fn context_at(&mut self, x: i32, y: i32) -> Option<(Vec<MenuItem>, i32, i32, Option<u32>, bool)> {
@@ -5637,10 +5665,29 @@ impl Desk {
             Overlay::None if self.dock_foc > 0 => self.dock_layout().0.get(self.dock_foc - 1).map(|e| e.1),
             Overlay::Mission if self.ksel > 0 => self.mission_layout().get(self.ksel - 1).map(|e| e.1),
             Overlay::Notifications if self.ksel > 0 => self.notif_rows().get(self.ksel - 1).map(|e| e.1),
+            // Un file portato: il posto dove cadrebbe.
+            _ if !self.portati(self.mx, self.my).is_empty() => self.bersaglio(self.mx, self.my).map(|b| b.0),
             _ => None,
         };
         if let Some(r) = r {
             p.stroke(r.inset(-4), 12, 2, self.th.accent);
+        }
+        // Cosa si porta: il segno del primo file accanto al puntatore, col numero se sono di più.
+        let v = self.portati(self.mx, self.my);
+        if let Some(&f) = v.first() {
+            let (th, n) = (self.th, self.fs.node(f));
+            let ic = file_icon(&n.kind, &n.name);
+            // Sotto e a destra del puntatore; in fondo allo schermo (sull'Orizzonte) sopra.
+            let y = if self.my + 52 > self.h { self.my - 48 } else { self.my + 12 };
+            let r = Rect::new((self.mx + 12).min(self.w - 40), y, 36, 36);
+            draw_app(p, &mut self.icons, ic, r);
+            if v.len() > 1 {
+                let t = format!("{}", v.len());
+                let w = p.text_w(th.fs_small, &t) + 10;
+                let b = Rect::new(r.r() - w / 2, r.y - 6, w.max(18), 18);
+                p.rrect(b, 9, th.accent);
+                p.text_center(b, th.fs_small, &t, th.on(th.accent), Weight::Bold);
+            }
         }
     }
 
