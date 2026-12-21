@@ -59,6 +59,9 @@
 .campo .cursore-testo { width: 1.5px; height: 1.2em; background: var(--accento); margin-left: -5px; }
 .cerca { border-radius: var(--angolo-pillola); border-color: transparent; background: var(--carta-incavo); padding: 0 12px; }
 .cerca.attivo { background: var(--carta-viva); padding: 0 11px; }
+/* La × di Cancella (Ivan, 21/12/2026): con del testo, in fondo alla casella di Cerca, tondo di 20 concentrico alla capsula. */
+.campo .cancella { width: 20px; height: 20px; flex: none; margin: 0 calc(var(--alto) / 2 - 23px) 0 auto; border-radius: 50%; display: grid; place-items: center; color: var(--inchiostro-3); }
+.campo .cancella.passa { background: var(--velo); color: var(--inchiostro); }
 .etichetta-campo { font-size: var(--fs-nota); color: var(--inchiostro-2); margin-bottom: 4px; display: block; }
 .aiuto-campo { font-size: var(--fs-nota); color: var(--inchiostro-3); margin-top: 4px; display: flex; gap: 4px; align-items: center; }
 .aiuto-campo.errato { color: var(--sigillo-testo); }
