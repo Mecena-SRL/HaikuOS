@@ -410,7 +410,8 @@ impl App for Terminal {
         AppKind::Terminal
     }
     fn title(&self, fs: &Fs) -> String {
-        format!("{} — {}", fs.display_name(self.views[self.at].cwd), crate::lang::tr("Terminale"))
+        // La cartella: «· Terminale» lo aggiunge il sistema accanto (prima si ripeteva).
+        fs.display_name(self.views[self.at].cwd)
     }
     fn size(&self) -> (i32, i32) {
         (720, 440)

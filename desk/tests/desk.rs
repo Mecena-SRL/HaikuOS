@@ -3624,6 +3624,35 @@ fn hnet_abbinamento_nel_pannello_server() {
 }
 
 #[test]
+fn l_intestazione_ha_i_tasti_della_barra_laterale_e_dell_ispettore() {
+    // Ivan 21/12/2026: il tasto della barra laterale dopo i cerchi, quello dell'ispettore prima del
+    // nome; il nome finisce dove finisce la curva dell'angolo («libero, a 20 punti»).
+    use haiku_desk::apps::files::{info_close, side_rows, Files};
+    fn f(d: &mut Desk) -> &'static Files {
+        let id = d.window_ids()[0];
+        unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Files) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    let fr = Rect::new(60, 60, 1100, 600);
+    d.set_frame(id, fr);
+    d.settle();
+    render(&mut d);
+    let h = d.head_view(id);
+    let at = |n: &str| h.iter().find(|e| e.1 == n).map(|e| e.0).unwrap();
+    let (lato, isp, nome) = (at("Barra laterale"), at("Ispettore"), at("glifo"));
+    assert!(lato.x >= fr.x + 80 && lato.r() < isp.x && isp.r() <= nome.x, "cerchi, barra laterale, …, ispettore, nome");
+    assert!(nome.r() <= fr.r() - 14, "il nome resta fuori dalla curva dell'angolo");
+    assert!(!side_rows(f(&mut d)).is_empty());
+    d.click(lato.cx(), lato.cy());
+    render(&mut d);
+    assert!(side_rows(f(&mut d)).is_empty(), "il tasto chiude la barra laterale");
+    d.click(isp.cx(), isp.cy());
+    render(&mut d);
+    assert!(info_close(f(&mut d)).w > 0, "il tasto apre l'ispettore");
+}
+
+#[test]
 fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     // Ivan 21/12/2026, «isola staccata dai bordi»: accanto se il foglio è largo, sopra il contenuto con F9
     // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Ctrl+Alt+I; Alt+Invio è il foglio Proprietà) ha la sua ×.
