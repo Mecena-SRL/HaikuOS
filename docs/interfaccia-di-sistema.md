@@ -156,6 +156,8 @@ La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launc
 
 *Il vetro*. Con le isole trasparenti lo sfondo della pagina è quello della scrivania sfocato (`Painter::sfoca`, 9 passate) sotto il velo della carta, 55% di giorno e 65% di sera: `vetro_pronto` lo rifà solo quando cambiano sfondo o luce, aprendo si copia. Sul vetro si scrive solo d'inchiostro (`ia_tema`). Col contrasto alto resta la carta.
 
+*I colori delle isole* (`desk/src/desk/isole.rs`). `Tinta` dice con che cosa si scrive su un'isola: voci, contrario, velo di chi sta davanti, velo al passaggio. Di carta sono i colori del tema; trasparenti, `tinte` misura la luce media sotto ognuna delle sei isole e sceglie voci scure o chiare. Dietro il nome del foglio davanti c'è un velo solo (`velo_ora`): cambiando foglio scorre fino al nome nuovo in 200 ms e si ridisegna solo l'isola al centro.
+
 *Tante app*. La colonna delle app non scorre: `ia_el` mette gli scaffali interi, uno dopo l'altro, in più pagine, e i pallini dei tavoli diventano quelli delle pagine (`ia_pallini`). Si volta con la rotella (una per gesto), i pallini, trascinando, PagSu e PagGiù, le frecce oltre l'ultima riga; un'app tenuta 0,8 s sul bordo della colonna o su un pallino volta pagina.
 
 Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` nel `.hpk`, perché le app installate non compaiono ancora nell'Indice. Scena di prova: `preview … indice`.

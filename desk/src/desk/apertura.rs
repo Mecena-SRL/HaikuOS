@@ -46,8 +46,6 @@ pub(super) struct Moto {
     visto: i32,
     /// I fogli fotografati per il viaggio.
     foto: Vec<(u32, Bitmap)>,
-    /// I colori delle voci in basso senza la pagina, isola per isola: segni e, sotto, la pillola davanti.
-    pub(super) tinte: [(Color, Color); 3],
 }
 
 /// L'apertura a un istante, con le isole da cui parte e le colonne dove arriva.
