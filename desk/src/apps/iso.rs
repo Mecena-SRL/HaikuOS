@@ -637,13 +637,11 @@ impl App for Iso {
                 cx.reqs.push(Req::Alarms(self.info().kind, d.alarms.clone()));
             }
             // Cerca del titolo: alla prima dichiarazione il sistema dice che la disegna lui; quando
-            // l'app le dà i tasti (Ctrl+F) la accende.
+            // l'app le dà o le toglie i tasti (Ctrl+F, Invio) la accende o la spegne.
             if d.cerca.is_some() && self.d.cerca.is_none() {
                 self.send(KEY_SYS | SYS_CERCA);
             }
-            if d.fuoco() && !self.d.fuoco() {
-                cx.reqs.push(Req::Cerca);
-            }
+            d.segui(self.d.fuoco(), cx.reqs);
             self.d = d;
         }
         old != self.px
@@ -970,6 +968,13 @@ impl Decl {
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)
+    }
+    /// Dopo un tasto o una voce: se l'app ha dato o tolto i tasti alla casella (il fuoco di
+    /// `prima` è cambiato), lo dice al sistema.
+    pub fn segui(&self, prima: bool, reqs: &mut alloc::vec::Vec<Req>) {
+        if self.fuoco() != prima {
+            reqs.push(Req::Cerca(!prima));
+        }
     }
 }
 

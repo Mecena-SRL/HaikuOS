@@ -1162,7 +1162,7 @@ impl App for Griglia {
             EDIT => self.begin(true),
             SUM => self.autosum(),
             ASC | DESC => self.sort(id == DESC),
-            FIND => cx.reqs.push(Req::Cerca),
+            FIND => cx.reqs.push(Req::Cerca(true)),
             NEXT | PREV => self.find_step(id == PREV),
             _ => {}
         }
