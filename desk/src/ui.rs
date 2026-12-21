@@ -241,7 +241,20 @@ impl TextField {
     }
     /// Clic a `x` dentro `r`: mette il cursore; Maiusc allarga la scelta, il doppio clic prende la
     /// parola, il triplo tutta la riga.
-    pub fn click(&mut self, p: &mut Painter, r: Rect, x: i32, shift: bool, clicks: u32, th: &Theme) {
+    /// Il tondo × che cancella tutto, a destra dentro il campo: c'è solo se c'è testo.
+    pub fn cancella(&self, r: Rect) -> Option<Rect> {
+        (!self.text.is_empty()).then(|| {
+            let k = (r.h - 10).clamp(12, 20);
+            Rect::new(r.r() - k - (r.h - k) / 2, r.y + (r.h - k) / 2, k, k)
+        })
+    }
+    /// Vero se il clic ha toccato la ×: il testo è stato cancellato tutto.
+    pub fn click(&mut self, p: &mut Painter, r: Rect, x: i32, shift: bool, clicks: u32, th: &Theme) -> bool {
+        if let Some(c) = self.cancella(r).filter(|c| x >= c.x - 2) {
+            let _ = c;
+            self.set("");
+            return true;
+        }
         let pad = (r.h / 3).max(6);
         let mut i = 0;
         for k in 0..=self.text.chars().count() {
@@ -256,6 +269,7 @@ impl TextField {
             2 => (self.anc, self.cur) = (Some(self.parola(i, false)), self.parola(i, true)),
             _ => (self.anc, self.cur) = (Some(0), self.text.chars().count()),
         }
+        false
     }
     /// Ritorna true se il tasto ha modificato il testo o il cursore.
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
@@ -274,6 +288,17 @@ impl TextField {
                 self.cur += 1;
             }
             Key::Backspace if self.taglia() => {}
+            // Alt+Backspace (Mac) o Ctrl+Backspace (PC): la parola prima; Super: tutto fino all'inizio.
+            Key::Backspace if self.cur > 0 && (m.alt || m.ctrl) && !m.sup => {
+                let (a, b) = (self.parola(self.cur, false), self.cur);
+                (self.anc, self.cur) = (Some(a), b);
+                self.taglia();
+            }
+            Key::Delete if self.cur < n && (m.alt || m.ctrl) && !m.sup => {
+                let (a, b) = (self.cur, self.parola(self.cur, true));
+                (self.anc, self.cur) = (Some(b), a);
+                self.taglia();
+            }
             Key::Backspace if self.cur > 0 => {
                 if m.cmd() || m.alt {
                     let b = self.byte(self.cur);
@@ -320,6 +345,10 @@ impl TextField {
             p.fill(Rect::new(xa, r.y + 4, xb - xa, r.h - 8), fade(th.accent, if focus { 64 } else { 36 }));
         }
         p.text(r.x + pad, ty, th.fs, &self.text, th.text);
+        if let Some(c) = self.cancella(r) {
+            p.circle(c.cx(), c.cy(), c.w / 2, th.sel_soft);
+            draw_sym_plain(p, c, th);
+        }
         if focus {
             let cx = x_of(p, self.cur);
             p.fill(Rect::new(cx, r.y + 4, 1, r.h - 8), th.accent);
@@ -393,5 +422,32 @@ mod campo_tests {
         t.set("uno due");
         t.key(Key::Left, Mods { ctrl: true, shift: true, ..Mods::NONE });
         assert_eq!(t.scelto().as_deref(), Some("due"));
+    }
+}
+
+/// La × del tondo di cancellazione: due tratti, senza passare dalle icone (il campo non le ha).
+fn draw_sym_plain(p: &mut Painter, c: Rect, th: &Theme) {
+    let k = c.w / 4;
+    for d in -k..=k {
+        p.fill(Rect::new(c.cx() + d, c.cy() + d, 1, 1), th.text2);
+        p.fill(Rect::new(c.cx() + d, c.cy() - d, 1, 1), th.text2);
+    }
+}
+
+#[cfg(test)]
+mod campo_parole_tests {
+    use super::*;
+    #[test]
+    fn alt_cancella_la_parola() {
+        let alt = Mods { alt: true, ..Mods::NONE };
+        let mut t = TextField::new("uno due tre");
+        t.key(Key::Backspace, alt);
+        assert_eq!(t.text, "uno due ");
+        t.key(Key::Left, alt);
+        t.key(Key::Delete, alt);
+        assert_eq!(t.text, "uno  ");
+        assert!(t.cancella(Rect::new(0, 0, 100, 30)).is_some());
+        t.set("");
+        assert!(t.cancella(Rect::new(0, 0, 100, 30)).is_none());
     }
 }
