@@ -44,7 +44,7 @@ desktop e si apre in Proiettore.
 
 | | Si guarda | Solo copia/taglio/unione |
 |---|---|---|
-| Video | **H.264** (Baseline/Main/High, 8 bit 4:2:0, CAVLC e CABAC, B-frame), **H.265/HEVC** (Main 8 bit 4:2:0), VP8, HKV, MJPEG, PNG, I420 grezzo | AV1, VP9 e ogni altro |
+| Video | **H.264** (Baseline/Main/High, 8 bit 4:2:0, CAVLC e CABAC, B-frame), **H.265/HEVC** (Main 8 bit 4:2:0), **VP9** (profilo 0, 8 bit 4:2:0), VP8, HKV, MJPEG, PNG, I420 grezzo | AV1 e ogni altro |
 | Audio | **AAC-LC** (fino a 5.1), **Opus** (mono/stereo), MP3, MP2, Vorbis, FLAC, PCM | AC-3 e ogni altro |
 | Contenitori | MKV/WebM, MP4, AVI, Ogg, TS, IVF, Y4M | — |
 
@@ -55,9 +55,9 @@ desktop e si apre in Proiettore.
 
 ## Cosa manca
 
-- **Decodificare AV1, VP9**: si ispezionano e si tagliano senza perdite, ma non si vedono né si
-  sentono. È la differenza più grande rispetto a VLC. H.264, H.265, AAC-LC e Opus invece si guardano e si ascoltano.
-- **H.265 a 10 bit (Main 10, HDR), 4:2:2/4:4:4 e le estensioni RExt/SCC**: si riconoscono e si tagliano, non si guardano.
+- **Decodificare AV1**: si ispeziona e si taglia senza perdite, ma non si vede. È la differenza più
+  grande rispetto a VLC. H.264, H.265, VP9, AAC-LC e Opus invece si guardano e si ascoltano.
+- **H.265 e VP9 a 10 bit (HDR), 4:2:2/4:4:4 e le estensioni RExt/SCC di H.265**: si riconoscono e si tagliano, non si guardano.
 - **H.264 interlacciato (PAFF/MBAFF), 10 bit, 4:2:2/4:4:4, FMO**, e **AAC con SBR/PS** (HE-AAC: si sente il
   nucleo a bassa frequenza di campionamento): non coperti.
 

@@ -78,7 +78,11 @@ fn fixtures() {
         .filter(|p| !matches!(p.extension().and_then(|e| e.to_str()), Some("rgba" | "rgb" | "py" | "s16")))
         .collect();
     files.sort();
-    assert!(files.len() >= 70, "fixture mancanti: {}", files.len());
+    // sviluppo: ROBUST=vp9_ prova solo i file che cominciano così
+    if let Ok(pre) = std::env::var("ROBUST") {
+        files.retain(|p| p.file_name().unwrap().to_string_lossy().starts_with(&pre));
+    }
+    assert!(std::env::var("ROBUST").is_ok() || files.len() >= 70, "fixture mancanti: {}", files.len());
     let mut s = 0x2545_F491u32;
     let mut rnd = |n: usize| {
         s ^= s << 13;

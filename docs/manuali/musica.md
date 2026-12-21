@@ -195,7 +195,7 @@ agente fa tutto quello che fa la finestra.
   Un `.m4a` con un altro codec (ALAC) non entra nella libreria: la pagina **Brani** dice quanti ne ha trovati.
 - **Testi nei tag**: si leggono i file `.lrc`, non ancora i testi dentro i tag (USLT).
 - **Radio e podcast**: non ci sono, e non c'è un segnaposto finto.
-- **Video AV1/VP9**: non si decodificano, quindi gli MP4 con questi codec mostrano solo l'anteprima. H.264 e H.265 (8 bit) si guardano.
+- **Video AV1**: non si decodifica, quindi gli MP4 con questo codec mostrano solo l'anteprima. H.264, H.265 e VP9 (8 bit) si guardano.
 - **Copertine**: si leggono dai tag (ID3, FLAC, Vorbis) ma non si possono ancora cambiare
   dalla finestra.
 - Il suono vero nel kernel (AC'97) segue Diapason ed è **da verificare** in QEMU.

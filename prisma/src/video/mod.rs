@@ -1,6 +1,7 @@
 //! Video: codec e fotogrammi YUV 4:2:0.
 //!
 //! - `Vp8Decoder` ([`vp8`]): VP8 completo (RFC 6386), identico bit per bit a libvpx.
+//! - [`vp9`]: VP9 profilo 0 (8 bit 4:2:0).
 //! - [`ivf`]: contenitore IVF (VP8 grezzo, come lo scrivono vpxenc e ffmpeg).
 //! - [`mjpeg`]: Motion-JPEG, ogni fotogramma è un JPEG (anche senza tabelle DHT).
 //! - [`animation`]: GIF, APNG e WebP animati come sequenza di fotogrammi.
@@ -16,6 +17,7 @@ pub mod h265;
 pub mod hkv;
 pub mod vp8;
 mod vp8tab;
+pub mod vp9;
 pub mod yuv;
 
 pub use hkv::{HkvDecoder, HkvEncoder};
@@ -203,6 +205,8 @@ pub struct Movie {
     img_at: Option<usize>,
     /// Fotogrammi decodificati per posizione di decodifica (solo con riordino).
     held: alloc::collections::BTreeMap<usize, Frame>,
+    /// Misura a cui riportare i fotogrammi, per i flussi che la cambiano.
+    size: Option<(u32, u32)>,
 }
 
 /// Fotogrammi decodificati tenuti in memoria quando i B-frame cambiano l'ordine.
@@ -235,7 +239,9 @@ impl Movie {
         let last = packets.iter().map(|p| p.pts).max().unwrap_or(0);
         let ms = track.duration_ms.max(Movie::at(&track, last));
         let keys = (0..packets.len()).filter(|&i| i == 0 || packets[i].key).collect();
-        Ok(Movie { w: track.w, h: track.h, ms, track, packets, dpos, by_dpos, in_order, keys, dec, next: 0, img: None, img_at: None, held: Default::default() })
+        // dal flusso, non dal contenitore: in un file rovinato quella può essere qualunque cosa
+        let size = if track.codec == Codec::Vp9 { vp9::key_size(&file[0].data) } else { None };
+        Ok(Movie { size, w: track.w, h: track.h, ms, track, packets, dpos, by_dpos, in_order, keys, dec, next: 0, img: None, img_at: None, held: Default::default() })
     }
 
     fn at(t: &Track, pts: i64) -> u64 {
@@ -286,7 +292,7 @@ impl Movie {
                 let d = &self.packets[self.next].data;
                 if self.next == want {
                     if let Ok(Some(i)) = self.dec.image(d) {
-                        self.img = Some(i);
+                        self.img = Some(fit(self.size, i));
                     }
                 } else {
                     self.dec.skip(d);
@@ -322,10 +328,18 @@ impl Movie {
             }
         }
         if let Some(f) = self.held.get(&target) {
-            self.img = Some(f.to_image());
+            self.img = Some(fit(self.size, f.to_image()));
             self.img_at = Some(want);
         }
         self.img.as_ref()
+    }
+}
+
+/// VP9 può cambiare misura a metà flusso: chi guarda riceve sempre quella iniziale.
+fn fit(size: Option<(u32, u32)>, i: Image) -> Image {
+    match size {
+        Some((w, h)) if (i.w, i.h) != (w, h) => image::ops::resize(&i, w, h, image::ops::Filter::Bilinear),
+        _ => i,
     }
 }
 
