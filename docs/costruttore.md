@@ -233,3 +233,14 @@ ufficiale v1.2.2. Legge i campi per nome: tabella **Azienda** (i tuoi dati, nuov
 (ora con CAP, Comune, Provincia), Fatture e le righe collegate; IBAN → pagamento con bonifico. Un'aliquota sola per
 fattura (dall'IVA). L'avviso dice cosa manca. Niente firma né invio: il file si carica su «Fatture e Corrispettivi»
 o si dà all'intermediario. Prossimi: più aliquote e Natura (forfettari), note di credito (TD04), invio vero.
+
+**Come Movie Magic, come Word** (Ivan 21/12 03:22: «come movie magic, come word, come un database funzionante»):
+- Programma pronto **Produzione** (`programmi/produzione.hbase`, `PROGRAMMI[7]`): Scene con spoglio (personaggi,
+  oggetti, costumi, comparse) e Giorno di ripresa, Giorni (scene e pagine sommate), Personaggi con attore e paga,
+  Luoghi, Budget per conto. Si unisce alla Sceneggiatura se c'è già.
+- Elemento nuovo `strips Scene by Giorno di ripresa`: il piano di lavorazione a strisce, colorate come sul set
+  (interno giorno bianca, esterno giorno gialla, interno notte azzurra, esterno notte verde), la striscia scura di
+  fine giorno con le pagine in ottavi, in fondo le scene «da fissare». Un clic apre la scena.
+- Si scrive davvero in `editor` (Lettere: il documento scelto) e `script` (Copione: in fondo all'ultima scena):
+  Invio va a capo, un Annulla toglie tutto quel che hai scritto di fila. Le righe lunghe vanno a capo.
+- Prossimi: spostare le strisce fra i giorni trascinandole, ordine del giorno in PDF, stili nella pagina.

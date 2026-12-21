@@ -226,3 +226,14 @@ fn fattura_elettronica() {
     assert_eq!((nome.as_str(), mancano.len()), ("IT09876543210_00001.xml", 0), "{mancano:?}");
     std::fs::write(std::env::temp_dir().join("fattura.xml"), haiku_archivio::sdi::fattura(&b, f, 0).1).unwrap();
 }
+
+#[test]
+fn come_movie_magic() {
+    use haiku_archivio::piano::*;
+    let v = proponi("voglio un programma come movie magic per il piano di lavorazione", &Base::default());
+    assert_eq!(v, vec![Pezzo::Programma(7)]);
+    let mut b = Base::default();
+    applica(&mut b, &v);
+    let g = b.table("Giorni").unwrap();
+    assert_eq!(b.value(g, 0, 3), Some(haiku_md::Val::Num(2.25)));
+}
