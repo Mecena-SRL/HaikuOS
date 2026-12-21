@@ -1,0 +1,17 @@
+#!/bin/sh
+# Banco di prova: File, Carta, Officina e Musica di giorno, di sera, strette e sul telefono, in una tavola.
+# Uso: design/banco/fai.sh [cartella della tavola]. Da rifare dopo ogni scelta sui mattoni dell'interfaccia.
+set -e
+cd "$(dirname "$0")/../.."
+v=design/banco/vere
+mkdir -p $v/giorno $v/sera $v/telefono "${1:-/tmp/banco}"
+(cd desk && cargo build --release --example preview -q 2>/dev/null)
+p=desk/target/release/examples/preview
+HAIKU_HOUR=12 $p 2560 1600 $v/giorno banco 2>/dev/null
+HAIKU_HOUR=22 $p 2560 1600 $v/sera banco 2>/dev/null
+HAIKU_HOUR=12 HAIKU_TOUCH=1 HAIKU_SCALE=2 $p 768 1560 $v/telefono banco 2>/dev/null
+# Moviola c'è solo nella vecchia scrivania creativa (si legge soltanto, non si tocca).
+mkdir -p $v/moviola
+(cd creative-desk && cargo build --release --example preview -q 2>/dev/null)
+creative-desk/target/release/examples/preview 2560 1600 $v/moviola moviola 2>/dev/null
+PAGINA=design/banco/banco.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
