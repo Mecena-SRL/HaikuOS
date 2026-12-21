@@ -139,7 +139,6 @@ const EN: &[(&str, &str)] = &[
     ("Apre un foglio vuoto, che si salva da solo in Documenti", "Opens an empty sheet that saves itself in Documents"),
     ("Apri", "Open"),
     ("Apri con", "Open with"),
-    ("Apri con Anteprima", "Open with Preview"),
     ("Apri il collegamento", "Open link"),
     ("Apri il terminale qui", "Open terminal here"),
     ("Apri in una nuova finestra", "Open in New Window"),

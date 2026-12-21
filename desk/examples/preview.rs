@@ -672,6 +672,28 @@ fn main() {
             }
             d.tick(d.now + 3000);
             shot(&mut d, &dir, &format!("player_anteprima_{n}"));
+            if video {
+                // Il volume si allarga sul posto passandoci sopra; poi i tasti se ne vanno.
+                let r = d.ql_rect();
+                d.pointer(r.r() - 56, r.b() - 28);
+                for _ in 0..2 {
+                    snap(&mut d, &dir, "player_anteprima_volume");
+                    d.tick(d.now + 300);
+                }
+                snap(&mut d, &dir, "player_anteprima_volume");
+                d.pointer(r.cx(), r.cy());
+                snap(&mut d, &dir, "player_anteprima_senza");
+                d.tick(d.now + 2500);
+                snap(&mut d, &dir, "player_anteprima_senza");
+            }
+        }
+        // Le altre cose: una foto, un testo, una cartella.
+        for n in ["Cartolina.jpg", "Benvenuto.txt", ""] {
+            let mut d = new(12);
+            let f = d.fs.lookup(d.fs.desktop, n).unwrap_or(d.fs.pictures);
+            d.quick_look(Some(f));
+            d.tick(d.now + 500);
+            snap(&mut d, &dir, &format!("anteprima_{}", n.split('.').next().unwrap().to_lowercase()));
         }
         let mut d = new(12);
         let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
