@@ -19,7 +19,23 @@ impl Gestionale {
 
     /// Righe (in ordine) di una vista o di una tabella intera.
     fn rows_of(&self, t: usize, src: &str) -> Vec<(String, Vec<usize>)> {
-        self.base.view(t, src).1
+        self.base.view(t, &self.filtered(t, src)).1
+    }
+
+    /// La vista col filtro del cruscotto, se riguarda questa tabella (`where: … and Campo = valore`).
+    fn filtered(&self, t: usize, src: &str) -> String {
+        // Vale per la sua tabella e per quelle che hanno un campo con lo stesso nome.
+        let Some((_, f, v)) = self.filtro.as_ref().filter(|x| x.0 == t || self.base.tables[t].field(&x.1).is_some()) else { return String::from(src) };
+        let c = format!("{f} = {v}");
+        match src.lines().position(|l| l.starts_with("where:")) {
+            Some(i) => src.lines().enumerate().map(|(k, l)| if k != i { String::from(l) } else if l.trim() == "where:" { format!("where: {c}") } else { format!("{l} and {c}") }).collect::<Vec<_>>().join("\n"),
+            None => format!("{src}\nwhere: {c}"),
+        }
+    }
+
+    /// Il campo del gruppo di una vista (`group: Campo` o `group: Campo: a, b`).
+    fn group_of(src: &str) -> Option<String> {
+        src.lines().find_map(|l| l.strip_prefix("group:")).map(|g| String::from(g.split(':').next().unwrap_or(g).trim()))
     }
 
     pub(crate) fn screen_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, k: usize) {
@@ -28,6 +44,13 @@ impl Gestionale {
         let sy = 16 - self.scroll;
         user(o, x0, sy, aw, fs + 8, TEXT, 1, &name);
         label(o, x0, sy + fs * 2 + 10, aw, fs - 1, TEXT3, 0, "Schermata");
+        if let Some((_, f, v)) = self.filtro.clone() {
+            let s = format!("{f}: {v}   ×");
+            let cw = s.chars().count() as i32 * fs * 3 / 5 + 28;
+            rect(o, [x0 + aw - cw, sy + 4, cw, fs * 2 + 4], 14, ACCENT);
+            user(o, x0 + aw - cw + 14, sy + 4 + (fs * 2 + 4 - fs * 5 / 4) / 2, cw - 20, fs, WINDOW, 1, &s);
+            self.hits.push(([x0 + aw - cw, sy + 4, cw, fs * 2 + 4], Hit::Unfilter));
+        }
         // La rotella scorre i cruscotti lunghi (i pezzi sopra il bordo si tagliano).
         let y0 = 16 + fs * 4 + 14 - self.scroll;
         let els: Vec<String> = src.split('\n').flat_map(|l| l.split('\t')).map(|e| String::from(e.trim())).filter(|e| !e.is_empty()).collect();
@@ -149,7 +172,8 @@ impl Gestionale {
         let Some(t) = t else { return y + fs * 2 };
         let d = self.base.tables[t].field(by).unwrap_or(0);
         let mut months: Vec<(u32, f64)> = Vec::new();
-        for ri in 0..self.base.tables[t].rows.len() {
+        let keep: Vec<usize> = self.rows_of(t, "").into_iter().flat_map(|g| g.1).collect();
+        for ri in keep {
             let Some(Val::Date(v)) = self.base.value(t, ri, d) else { continue };
             let m = v / 100;
             let n = if self.base.tables[t].field(what).is_some() { self.num(t, &[ri], what) } else { 1.0 };
@@ -167,8 +191,9 @@ impl Gestionale {
         rect(o, [x, top + ch, w, 1], 0, SEP);
         for (i, (m, v)) in months.iter().enumerate() {
             let bh = ((ch as f64) * v / max) as i32;
-            let bx = x + i as i32 * cw + cw / 5;
-            rect(o, [bx, top + ch - bh, cw * 3 / 5, bh.max(2)], 4, if i + 1 == months.len() { ACCENT } else { PICK });
+            let bw = (cw * 3 / 5).min(fs * 5);
+            let bx = x + i as i32 * cw + (cw - bw) / 2;
+            rect(o, [bx, top + ch - bh, bw, bh.max(2)], 4, if i + 1 == months.len() { ACCENT } else { PICK });
             label(o, bx, top + ch - bh - fs * 3 / 2, cw, fs - 3, TEXT2, 4, &numero(*v));
             label(o, bx, top + ch + 6, cw, fs - 2, TEXT3, 0, MESI[((m % 100) as usize).clamp(1, 12) - 1]);
         }
@@ -190,7 +215,11 @@ impl Gestionale {
             bx += bw;
         }
         let mut yy = by + fs * 3;
+        let gf = Self::group_of(&src);
         for (i, (g, v)) in vals.iter().enumerate().take(6) {
+            if let Some(f) = &gf {
+                self.hits.push(([x, yy - 2, w, fs * 3 / 2 + 4], Hit::Filter(t, f.clone(), g.clone())));
+            }
             rect(o, [x, yy + 3, fs - 2, fs - 2], 3, COL[i % 6]);
             user(o, x + fs + 4, yy, w / 2, fs - 1, TEXT, 0, if g.is_empty() { "—" } else { g });
             label(o, x, yy, w, fs - 1, TEXT2, 2 | 4, &format!("{} · {}%", numero(*v), (v * 100.0 / tot + 0.5) as i64));
@@ -220,7 +249,7 @@ impl Gestionale {
     fn el_table(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, rest: &str) -> i32 {
         user(o, x, y, w, fs - 2, ACCENT, 1, &rest.to_uppercase());
         let Some((t, src)) = self.find_view(rest.trim()).or(self.base.table(rest.trim()).map(|t| (t, String::new()))) else { return y + fs * 2 };
-        let (v, groups) = self.base.view(t, &src);
+        let (v, groups) = self.base.view(t, &self.filtered(t, &src));
         let tb = &self.base.tables[t];
         let cols: Vec<usize> = if v.show.is_empty() { (0..tb.fields.len().min(4)).collect() } else { v.show.iter().filter_map(|n| tb.field(n)).collect() };
         let cw = w / cols.len().max(1) as i32;
@@ -278,12 +307,9 @@ impl Gestionale {
         };
         let sh = fs * 2 + 4;
         let mut yy = y;
-        let mut groups: Vec<(String, Vec<usize>)> = days.iter().map(|(id, n)| (n.clone(), (0..tb.rows.len()).filter(|&r| tb.rows[r].cells[day].split(',').any(|x| x.parse() == Ok(*id))).collect())).collect();
-        groups.push((String::from("Da fissare"), (0..tb.rows.len()).filter(|&r| tb.rows[r].cells[day].is_empty()).collect()));
-        for (g, rows) in groups {
-            if rows.is_empty() && g == "Da fissare" {
-                continue;
-            }
+        let mut groups: Vec<(String, u32, Vec<usize>)> = days.iter().map(|(id, n)| (n.clone(), *id, (0..tb.rows.len()).filter(|&r| tb.rows[r].cells[day].split(',').any(|x| x.parse() == Ok(*id))).collect())).collect();
+        groups.push((String::from("Da fissare"), 0, (0..tb.rows.len()).filter(|&r| tb.rows[r].cells[day].is_empty()).collect()));
+        for (g, id, rows) in groups {
             let mut tot = 0.0;
             for ri in rows {
                 if yy > bottom - sh * 2 {
@@ -298,7 +324,8 @@ impl Gestionale {
                     (false, true) => PICK,
                     (true, true) => 22,
                 };
-                rect(o, [x - 1, yy - 1, w + 2, sh + 2], 4, SEP);
+                let held = self.drag == Some((t, ri));
+                rect(o, [x - 2, yy - 2, w + 4, sh + 4], 5, if held { ACCENT } else { SEP });
                 rect(o, [x, yy, w, sh], 3, c);
                 let ty = yy + (sh - fs * 5 / 4) / 2;
                 let n = num.map_or(String::new(), |k| tb.rows[ri].cells[k].clone());
@@ -315,13 +342,14 @@ impl Gestionale {
                 if let Some(p) = p {
                     label(o, x, ty, w - 12, fs - 1, TEXT2, 2 | 4, &eighths(p));
                 }
-                self.hits.push(([x, yy, w, sh], Hit::Go(t, ri)));
+                self.hits.push(([x, yy, w, sh], Hit::Strip(t, ri)));
                 yy += sh + 2;
             }
             // Fine del giorno: la striscia scura.
             rect(o, [x, yy, w, sh], 3, 15);
             let txt = if g == "Da fissare" { g.clone() } else { format!("Fine di {} · {} pagine", g.to_lowercase(), eighths(tot)) };
             user(o, x + 12, yy + (sh - fs * 5 / 4) / 2, w - 24, fs, 18, 1, &txt);
+            self.hits.push(([x, yy, w, sh], Hit::Day(id)));
             yy += sh + 10;
         }
         yy
@@ -340,7 +368,11 @@ impl Gestionale {
         if bars {
             let vals: Vec<(String, f64)> = groups.iter().map(|g| (g.0.clone(), self.num(t, &g.1, field))).collect();
             let max = vals.iter().map(|v| v.1).fold(1.0, f64::max);
+            let gf = Self::group_of(&src);
             for (g, v) in vals.iter().take(8) {
+                if let Some(f) = &gf {
+                    self.hits.push(([x, yy - 2, w, fs * 2], Hit::Filter(t, f.clone(), g.clone())));
+                }
                 user(o, x, yy, w / 4, fs - 1, TEXT, 0, g);
                 rect(o, [x + w / 4, yy + 2, ((w * 3 / 5) as f64 * v / max) as i32 + 4, fs], 5, ACCENT);
                 label(o, x, yy, w, fs - 1, TEXT2, 2 | 4, &numero(*v));

@@ -802,7 +802,15 @@ fn main() {
                 c.c.msg = c.c.rule_test(0);
             }
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
+            if k == 0 {
+                c.c.filtro = Some((c.c.base.table("Fatture").unwrap(), "Cliente".into(), "Rossi Srl".into()));
+                shot(&mut d, &dir, "costruttore_0_filtro");
+                c.c.filtro = None;
+            }
             if k == 7 {
+                c.c.drag = Some((0, 4));
+                shot(&mut d, &dir, "costruttore_7_trascina");
+                c.c.drag = None;
                 c.c.screen = Some(1);
                 shot(&mut d, &dir, "costruttore_7_budget");
             }

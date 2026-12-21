@@ -257,3 +257,7 @@ o si dà all'intermediario. Prossimi: più aliquote e Natura (forfettari), note 
   «Incassato: Totale 10000». Officina trova campo, tabella, gruppo e obiettivo, crea le viste che servono, e i
   pezzi si scelgono, spostano e tolgono come gli elementi di una scheda.
 - I cruscotti dei programmi Fatture e Produzione sono rifatti così. Tavole `app-cruscotto-*.png`.
+- Cruscotto vivo: un clic su una barra o su una voce della composizione filtra tutti i pezzi (la sua tabella e
+  quelle con un campo dello stesso nome); la pillola blu in alto dice il filtro, un clic la toglie.
+- Piano di lavorazione a mano: una striscia si prende e si lascia su un altro giorno (sulla striscia scura o su
+  una scena di quel giorno; su «Da fissare» si toglie il giorno); lasciata dov'era apre la scena. Il Filo annota.
