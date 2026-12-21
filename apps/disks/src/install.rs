@@ -15,6 +15,9 @@ pub fn build() -> u32 {
     option_env!("HAIKU_BUILD").and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
+/// Partizione «BIOS boot»: 8 MiB (il minimo di `ops`) all'inizio del disco (LBA 2048), dove va il nucleo di GRUB per BIOS.
+pub const BIOS: u64 = 8 * 2048;
+
 /// Partizione EFI: 256 MiB (FAT32 vuole almeno 65525 cluster).
 pub const ESP: u64 = 256 * 2048;
 
@@ -92,6 +95,13 @@ pub fn plan(v: &View, seed: &[u8], mode: Mode) -> Result<(Vec<Op>, Guid), String
         crate::gpt::Table::new(v.sectors, disk_guid).aligned_area()
     };
     let mut ops = if mode == Mode::Free { vec![] } else { vec![Op::NewTable { disk_guid }] };
+    // Disco intero: prima la partizione per l'avvio BIOS, poi la EFI (avvio UEFI).
+    let first = if mode == Mode::Free {
+        first
+    } else {
+        ops.push(Op::Create { guid: Guid::random(&mut rng), first, sectors: BIOS, kind: Kind::BiosBoot, name: "BIOS".into(), format: Format::Wipe });
+        first + BIOS
+    };
     ops.push(Op::Create { guid: efi, first, sectors: ESP, kind: Kind::Efi, name: "EFI".into(), format: Format::Fat32 { label: "HAIKUOS".into() } });
     let mut sys = first + ESP;
     if mode != Mode::Single {
@@ -105,6 +115,25 @@ pub fn plan(v: &View, seed: &[u8], mode: Mode) -> Result<(Vec<Op>, Guid), String
     ops.push(Op::Create { guid: data, first: sys, sectors: rest, kind: Kind::Kintsugi, name: "HaikuOS".into(), format: Format::Kintsugi { compress: true, passphrase: None } });
     ops::simulate(v, &ops).map_err(|(_, e)| e.text())?;
     Ok((ops, efi))
+}
+
+/// Avvio BIOS: codice di avvio nel MBR (senza toccare la tabella) e nucleo di GRUB nella partizione
+/// «BIOS boot». I due blocchi (`BIOS/mbr.bin`, `BIOS/core.bin`) li prepara `mkiso.sh` con
+/// `grub-bios-setup` e puntano al settore 2048: senza partizione BIOS (spazio libero) non si fa nulla.
+fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
+    let get = |n: &str| files.iter().find(|(f, _)| *f == n).map(|(_, b)| *b);
+    let (Some(mbr), Some(core)) = (get("BIOS/mbr.bin"), get("BIOS/core.bin")) else { return Ok(()) };
+    let Some(p) = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.kind == Kind::BiosBoot)) else { return Ok(()) };
+    if p.first != 2048 || core.len() as u64 > p.bytes() || mbr.len() != 440 {
+        return Err("avvio BIOS: blocchi non adatti alla partizione".into());
+    }
+    let io = |_| String::from("avvio BIOS: scrittura non riuscita");
+    let mut s = sector::read(d, 0, 1).map_err(io)?;
+    s[..440].copy_from_slice(mbr);
+    sector::write(d, 0, &s).map_err(io)?;
+    let mut c = core.to_vec();
+    c.resize(c.len().div_ceil(512) * 512, 0);
+    sector::write(d, p.first, &c).map_err(io)
 }
 
 /// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento.
@@ -127,11 +156,12 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step:
     let esp = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.guid == efi)).ok_or("partizione EFI assente")?;
     let auto = mode != Mode::Single;
     let env = Env { slot: b'a', ..Env::default() }.block();
-    let mut on_efi: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| !auto || !sys(n)).copied().collect();
+    let mut on_efi: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| !n.starts_with("BIOS/") && (!auto || !sys(n))).copied().collect();
     if auto {
         on_efi.push((slots::ENV, &env));
     }
     fat32::write_files(d, esp, &on_efi).map_err(|e| format!("EFI: {e:?}"))?;
+    bios_boot(d, &v, &files)?;
     if auto {
         let a: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| sys(n)).copied().collect();
         let id = u32::from_le_bytes([seed.first().copied().unwrap_or(0), seed.get(1).copied().unwrap_or(0), 0xA, 0xB]);
