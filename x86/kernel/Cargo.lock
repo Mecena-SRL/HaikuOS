@@ -580,6 +580,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-cpu"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
+
+[[package]]
 name = "haiku-cushion"
 version = "0.1.0"
 dependencies = [
@@ -698,6 +705,7 @@ dependencies = [
  "haiku-blk",
  "haiku-bt",
  "haiku-caps",
+ "haiku-cpu",
  "haiku-cushion",
  "haiku-desk",
  "haiku-disks",

@@ -47,6 +47,7 @@ haiku-sshd = { path = "../../sshd" }
 haiku-hnet = { path = "../../haikunet" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
+haiku-cpu = { path = "../../cpu" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
 haiku-nvgr = { path = "../../nvgr" }

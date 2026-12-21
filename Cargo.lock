@@ -450,6 +450,13 @@ name = "haiku-caps"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-cpu"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
+]
+
+[[package]]
 name = "haiku-cushion"
 version = "0.1.0"
 dependencies = [

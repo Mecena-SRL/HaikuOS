@@ -338,6 +338,7 @@ name = "haiku-arm64"
 version = "0.1.0"
 dependencies = [
  "haiku-caps",
+ "haiku-cpu",
  "haiku-desk",
  "haiku-elfload",
  "haiku-memcore",
@@ -385,6 +386,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-phonecore",
  "haiku-testo",
+]
+
+[[package]]
+name = "haiku-cpu"
+version = "0.1.0"
+dependencies = [
+ "haiku-mk",
 ]
 
 [[package]]
