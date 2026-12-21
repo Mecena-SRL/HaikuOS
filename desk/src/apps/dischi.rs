@@ -53,7 +53,7 @@ fn host() -> Option<Host> {
 }
 
 /// Il sistema toglie la barra laterale sotto questa larghezza.
-const WIDE: i32 = 560;
+const WIDE: i32 = crate::stile::LATO_MIN;
 /// Aree (per i clic e le prove): i dischi, il pool, «Indietro», le righe e i segmenti della mappa, gli
 /// strumenti (come `Tool::ALL`), i volumi.
 pub const DISK: u16 = 100; // 100..=163

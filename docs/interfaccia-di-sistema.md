@@ -15,6 +15,8 @@ Regole di lavoro che ne seguono:
 4. **Le app isolate ereditano via protocollo**: i mattoni nuovi (barra laterale, ispettore) arrivano come record di `Declare` (§4.5), non con codice per app.
 5. **Ordine**: prima i mattoni standard (ispettore, elenco a riquadro, barra strumenti, record per le isolate), poi una sola passata di migrazione.
 
+**Valori standard: `desk/src/stile.rs`** (fatto). Un punto solo per isola (6), colonne (220, 280), soglia della barra a fianco (560, la stessa per tutte: prima 520, 560 e 600 sparsi nelle app), contenuto minimo accanto all'ispettore (320), margini, spazio tra righe, altezze di riga (una, due, fitta). `ui::ISOLA/LATO/ISPETTORE` ora ne sono alias; `lato.rs` e le app di sistema (Impostazioni, Server, Dischi, File, Caratteri) li leggono da lì. Le app isolate ereditano per ora la cornice; barra laterale e ispettore arriveranno come record di `Declare` (§4.5) con questi stessi valori.
+
 ## 1. Cosa è già del sistema (da non rifare)
 
 | Parte | Come la dichiara l'app | Dove |
