@@ -33,6 +33,16 @@ pub struct Layout {
     pub sounds: Rect,
     /// Barra stretta: Suoni e Salva solo con l'icona, niente nome accanto al marchio.
     pub compact: bool,
+    /// Schermo stretto (PSP, telefono): un pannello alla volta, quello che ha il fuoco (`pane`); la
+    /// barra in alto ha «‹ scheda ›» e i quattro pulsanti a sola icona; sopra la barra di stato la
+    /// riga `segs` sceglie il pannello. I tre rettangoli `side`, `main` e `insp` restano uguali (tutto
+    /// il corpo), così zoom e telecamera non dipendono da quale si vede.
+    pub narrow: bool,
+    pub pane: Area,
+    pub prev: Rect,
+    pub name: Rect,
+    pub next: Rect,
+    pub segs: [Rect; 3],
     pub side: Rect,
     pub main: Rect,
     pub insp: Rect,
@@ -41,32 +51,43 @@ pub struct Layout {
 
 /// Testi dei pulsanti della barra in alto (vuoto = solo icona).
 pub fn bar_labels(l: &Layout) -> [&'static str; 4] {
-    if l.compact {
+    labels(l.narrow, l.compact)
+}
+
+fn labels(narrow: bool, compact: bool) -> [&'static str; 4] {
+    if narrow {
+        ["", "", "", ""]
+    } else if compact {
         ["", "Crea", "", "Gioca"]
     } else {
         ["Suoni", "Crea", "Salva", "Gioca"]
     }
 }
 
-pub fn layout(w: i32, h: i32) -> Layout {
-    let u = (h / 56).min(w / 88).max(10);
+pub fn layout(w: i32, h: i32, pane: Area) -> Layout {
+    let u0 = (h / 56).min(w / 88).max(10);
+    let narrow = w < u0 * 64;
+    let u = if narrow { (h / 26).min(w / 30).max(10) } else { u0 };
     let (fs, rh) = (u, u * 2);
     let (th, sh) = (u * 3, u * 2);
+    let sg = if narrow { u * 2 } else { 0 };
     let (sw, iw) = (u * 16, u * 20);
-    let body = h - th - sh;
+    let body = h - th - sh - sg;
     let mut tabs = [Rect::new(0, 0, 0, 0); 8];
     let logo = text_w(fs, "Haiku Studio") + u * 3;
     let tabs_w: i32 = TABS.iter().map(|(_, n)| text_w(fs, n) + u * 2).sum();
     let full: i32 = ["Suoni", "Crea", "Salva", "Gioca"].iter().map(|t| crate::theme::button_w(u, fs, t, true) + u / 2).sum();
-    let compact = logo + tabs_w + full + u > w;
+    let compact = narrow || logo + tabs_w + full + u > w;
     let mut x = if compact { u * 2 } else { logo };
-    for (i, (_, name)) in TABS.iter().enumerate() {
-        let tw = text_w(fs, name) + u * 2;
-        tabs[i] = r(x, 0, tw, th);
-        x += tw;
+    if !narrow {
+        for (i, (_, name)) in TABS.iter().enumerate() {
+            let tw = text_w(fs, name) + u * 2;
+            tabs[i] = r(x, 0, tw, th);
+            x += tw;
+        }
     }
     // Pulsanti da destra: Gioca, Salva, Crea, Suoni.
-    let labels = if compact { ["", "Crea", "", "Gioca"] } else { ["Suoni", "Crea", "Salva", "Gioca"] };
+    let labels = labels(narrow, compact);
     let mut rects = [Rect::new(0, 0, 0, 0); 4];
     let mut bx = w - u / 2;
     for i in (0..4).rev() {
@@ -75,6 +96,22 @@ pub fn layout(w: i32, h: i32) -> Layout {
         rects[i] = r(bx, u / 2, bw, th - u);
         bx -= u / 2;
     }
+    // Stretto: «‹ scheda ›» tra il marchio e i pulsanti; sotto, la riga dei pannelli.
+    let (mut prev, mut name, mut next) = (r(0, 0, 0, 0), r(0, 0, 0, 0), r(0, 0, 0, 0));
+    let mut segs = [Rect::new(0, 0, 0, 0); 3];
+    if narrow {
+        let sq = th - u;
+        prev = r(x, u / 2, sq, sq);
+        next = r(bx - sq + u / 2, u / 2, sq, sq);
+        name = r(prev.x + sq, 0, (next.x - prev.x - sq).max(0), th);
+        let (g, y) = (u / 2, h - sh - sg);
+        let cw = (w - g * 4) / 3;
+        for (i, c) in segs.iter_mut().enumerate() {
+            *c = r(g + i as i32 * (cw + g), y + g / 2, cw, sg - g);
+        }
+    }
+    let all = r(0, th, w, body);
+    let (side, main, insp) = if narrow { (all, all, all) } else { (r(0, th, sw, body), r(sw, th, w - sw - iw, body), r(w - iw, th, iw, body)) };
     Layout {
         w,
         h,
@@ -88,11 +125,22 @@ pub fn layout(w: i32, h: i32) -> Layout {
         crea: rects[1],
         sounds: rects[0],
         compact,
-        side: r(0, th, sw, body),
-        main: r(sw, th, w - sw - iw, body),
-        insp: r(w - iw, th, iw, body),
+        narrow,
+        pane,
+        prev,
+        name,
+        next,
+        segs,
+        side,
+        main,
+        insp,
         status: r(0, h - sh, w, sh),
     }
+}
+
+/// Il pannello `a` si vede (sempre, tranne sugli schermi stretti dove se ne vede uno).
+fn shown(l: &Layout, a: Area) -> bool {
+    !l.narrow || l.pane == a
 }
 
 /// Zone interne della scheda corrente.
@@ -221,6 +269,8 @@ pub enum Hit {
     Step(usize, i32),
     Canvas,
     Text,
+    /// Schermo stretto: il pannello che si vede.
+    Pane(Area),
 }
 
 /// Aspetto di un elemento.
@@ -272,6 +322,16 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
     v.push(W { note: "+".into(), ..wd(l.crea, Hit::Op(Op::Crea), Skin::Tool, bl[1], ed.assist.open) });
     v.push(W { note: "save".into(), ..wd(l.save, Hit::Op(Op::Save), Skin::Tool, bl[2], false) });
     v.push(W { note: "play".into(), ..wd(l.play, Hit::Op(Op::PlayHere), Skin::Tool, bl[3], false) });
+    if l.narrow {
+        let i = TABS.iter().position(|(t, _)| *t == ed.tab).unwrap_or(0);
+        v.push(wd(l.prev, Hit::Tab((i + 7) % 8), Skin::Step, "<", false));
+        v.push(wd(l.next, Hit::Tab((i + 1) % 8), Skin::Step, ">", false));
+        let names = ["Elenco".to_string(), "Pagina".to_string(), cap(&titles(ed).1)];
+        for (k, a) in [Area::Side, Area::Main, Area::Insp].into_iter().enumerate() {
+            v.push(wd(l.segs[k], Hit::Pane(a), Skin::Chip, &names[k], l.pane == a));
+        }
+    }
+    let n0 = v.len();
     // Barra laterale: sezioni o strumenti, righe, pulsanti.
     match ed.tab {
         Tab::Database => {
@@ -310,6 +370,7 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
     for (c, (label, op)) in grid(p.bar, ops.len(), ops.len().max(1) as i32, rh, u / 3).into_iter().zip(ops) {
         v.push(wd(c, Hit::Op(*op), Skin::Btn, label, false));
     }
+    let n1 = v.len();
     // Area centrale.
     match ed.tab {
         Tab::Mappa => v.push(wd(p.work, Hit::Canvas, Skin::Region, "", false)),
@@ -327,6 +388,7 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
             v.push(W { idx: i, ..wd(c, Hit::Op(*op), skin, label, ed.chip == i && ed.area == Area::Main) });
         }
     }
+    let n2 = v.len();
     // Pannello di destra: tipi di oggetto, modulo.
     if p.iextra.h > 0 {
         for (i, c) in grid(p.iextra, OBJS.len(), 3, rh, u / 3).into_iter().enumerate() {
@@ -354,7 +416,29 @@ pub fn widgets(ed: &Editor, l: &Layout) -> Vec<W> {
             }
         }
     }
+    if l.narrow {
+        // Un pannello alla volta: via gli altri, dall'ultimo (gli indici non si spostano).
+        if l.pane != Area::Insp {
+            v.truncate(n2);
+        }
+        if l.pane != Area::Main {
+            v.drain(n1..n2.min(v.len()));
+        }
+        if l.pane != Area::Side {
+            v.drain(n0..n1);
+        }
+    }
+    v.retain(|w| w.r.w > 0 && w.r.h > 0);
     v
+}
+
+/// Prima lettera maiuscola, il resto minuscolo («PROPRIETÀ» → «Proprietà»).
+fn cap(t: &str) -> String {
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c.flat_map(|x| x.to_lowercase())).collect(),
+        None => String::new(),
+    }
 }
 
 /// Elemento sotto il punto (x, y): l'ultimo disegnato vince.
@@ -510,17 +594,28 @@ fn preview<S: Surface + ?Sized>(s: &mut S, p: &Project, m: &Map, a: Rect) {
 
 /// Disegna tutto l'editor.
 pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
-    let l = layout(w, h);
+    let l = layout(w, h, ed.area);
     let p = panes(ed, &l);
     let (u, fs) = (l.u, l.fs);
+    let (sd, mn, ip) = (shown(&l, Area::Side), shown(&l, Area::Main), shown(&l, Area::Insp));
     fill(s, r(0, 0, w, h), BG);
     // Barre e pannelli.
     fill(s, l.top, BAR);
     fill(s, r(0, l.top.h - 1, w, 1), LINE);
-    fill(s, l.side, PANEL);
-    fill(s, l.insp, PANEL);
-    fill(s, r(l.side.x + l.side.w - 1, l.side.y, 1, l.side.h), LINE);
-    fill(s, r(l.insp.x, l.insp.y, 1, l.insp.h), LINE);
+    if sd {
+        fill(s, l.side, PANEL);
+    }
+    if ip {
+        fill(s, l.insp, PANEL);
+    }
+    if l.narrow {
+        // La riga dei pannelli, sopra la barra di stato.
+        fill(s, r(0, l.status.y - u * 2, w, u * 2), BAR);
+        fill(s, r(0, l.status.y - u * 2, w, 1), LINE);
+    } else {
+        fill(s, r(l.side.x + l.side.w - 1, l.side.y, 1, l.side.h), LINE);
+        fill(s, r(l.insp.x, l.insp.y, 1, l.insp.h), LINE);
+    }
     fill(s, l.status, BAR);
     fill(s, r(0, l.status.y, w, 1), LINE);
     // Marchio.
@@ -528,19 +623,27 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
     let lc = u as f32;
     logo.circle(lc * 1.0, l.top.h as f32 / 2.0, lc * 0.42, false);
     logo.fill(s, ACCENT, 255);
-    if !l.compact {
+    if l.narrow {
+        let i = TABS.iter().position(|(t, _)| *t == ed.tab).unwrap_or(0);
+        label_c(s, l.name, fs, TABS[i].1, TEXT);
+    } else if !l.compact {
         label(s, r(u * 2, 0, l.tabs[0].x - u * 2, l.top.h), fs, "Haiku Studio", TEXT);
     }
     // Intestazioni dei pannelli.
     let (stitle, ititle) = titles(ed);
-    label(s, shrink(p.head, u), fs * 9 / 10, &stitle, MUTED);
-    label(s, shrink(p.ihead, u), fs * 9 / 10, &ititle, MUTED);
-    if p.mhead.h > 0 {
+    if sd {
+        label(s, shrink(p.head, u), fs * 9 / 10, &stitle, MUTED);
+    }
+    if ip {
+        label(s, shrink(p.ihead, u), fs * 9 / 10, &ititle, MUTED);
+    }
+    if p.mhead.h > 0 && mn {
         fill(s, p.mhead, BG);
         label(s, r(p.mhead.x + u, p.mhead.y, p.mhead.w - 2 * u, p.mhead.h), fs * 6 / 5, &main_title(ed), TEXT);
     }
     // Contenuto dell'area centrale.
     match ed.tab {
+        _ if !mn => {}
         Tab::Mappa => draw_canvas(s, ed, &l),
         Tab::Storia | Tab::Eventi => draw_text(s, ed, &l, &p),
         Tab::Mondo => draw_world(s, ed, &l, &p),
@@ -549,7 +652,8 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
         Tab::Gioca => draw_play(s, ed, &l, p.work),
         Tab::Preset => {}
     }
-    if ed.tab == Tab::Database && SECTIONS[ed.sec].1 != "game" {
+    if !mn {
+    } else if ed.tab == Tab::Database && SECTIONS[ed.sec].1 != "game" {
         if !ed.chips().is_empty() {
             label(s, r(p.chips.x, p.chips.y, p.chips.w, l.rh), fs * 9 / 10, "Aggiungi da preset", MUTED);
         }
@@ -562,7 +666,7 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
             crate::style::preview(s, &ed.proj, &mut c, p.chips.x, p.chips.y + l.rh, pw, pw * 3 / 4);
         }
     }
-    if ed.side_rows().is_empty() {
+    if sd && ed.side_rows().is_empty() {
         let t = if ed.side_ops().is_empty() { "Vuoto" } else { "Vuoto: premi Nuovo" };
         label(s, shrink(r(p.list.x, p.list.y, p.list.w, l.rh * 2), u), fs * 9 / 10, t, DIM);
     }
@@ -571,12 +675,20 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
         draw_widget(s, ed, &l, &wi);
     }
     let rows = ed.side_rows().len();
-    scrollbar(s, p.list, u, ed.side_top, (p.list.h / l.rh).max(1) as usize, rows);
-    if ed.snd.is_none() {
+    if sd {
+        scrollbar(s, p.list, u, ed.side_top, (p.list.h / l.rh).max(1) as usize, rows);
+    }
+    if ed.snd.is_none() && ip {
         let n = ed.form().len();
         scrollbar(s, r(p.form.x, p.form.y, p.form.w + u / 2, p.form.h), u, ed.form_top, (p.form.h / l.rh).max(1) as usize, n);
     }
-    crate::sounds::draw(s, ed, &l);
+    if l.narrow {
+        // Il pannello Suoni è pensato per schermi più alti: non deve uscire dal corpo.
+        let (body, _, _) = crate::sounds::area(&l);
+        crate::sounds::draw(&mut Clip { s: &mut *s, c: body }, ed, &l);
+    } else {
+        crate::sounds::draw(s, ed, &l);
+    }
     // Barra di stato: messaggio (se c'è) e tasti utili; sopra un pulsante, a cosa serve.
     let st = l.status;
     let right = if ed.dirty { "Modificato" } else { "Salvato" };
@@ -590,7 +702,10 @@ pub fn draw<S: Surface>(s: &mut S, ed: &Editor, w: i32, h: i32) {
         x += label(s, r(x, st.y, w - rw - x - u, st.h), fs * 9 / 10, &ed.status, if ed.status_err { 0xFF8A80 } else { TEXT }) + u * 2;
     }
     let spec = tip.unwrap_or_else(|| hint(ed));
-    hints(s, r(x, st.y, w - rw - x - u, st.h), fs * 9 / 10, u, &spec);
+    // Sul telefono (niente tastiera) i suggerimenti dei tasti non servono; sulla PSP sì.
+    if !l.narrow || w >= u * 40 {
+        hints(s, r(x, st.y, w - rw - x - u, st.h), fs * 9 / 10, u, &spec);
+    }
     let mut dot = Path::new();
     dot.circle((w - rw) as f32, (st.y + st.h / 2) as f32, u as f32 * 0.3, false);
     dot.fill(s, if ed.dirty { AMBER } else { GREEN }, 255);

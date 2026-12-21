@@ -4,6 +4,17 @@ Ivan, 21/12/2026: *«l'interfaccia e l'aspetto grafico devono aggiornarsi da sol
 
 **Idea in una riga.** L'app dice *cosa* c'è (una barra laterale con queste righe, un ispettore con questi campi, un pulsante «Salva»); il sistema decide *come* si vede e come si comporta (misure, colori di Carta e luce, scelta, scorrimento, tasti, forma, accessibilità). Cambi la regola una volta e cambiano tutte le app che dichiarano.
 
+## 0. Principio (Ivan, 21/12/2026 13:11)
+
+Non si riscrive app per app a ogni modifica grafica. Si **fissa l'identità e il comportamento standard nel sistema**; le app di sistema lo ereditano da sole. Elementi scritti apposta per una singola app vengono dopo.
+
+Regole di lavoro che ne seguono:
+1. **Valori standard nel sistema** (`Theme`, `lato.rs`, `ui.rs`, `desk.rs`): misure, stili, barre, ispettore, ricerca, menu, tasti, fili. Cambiarli lì cambia tutte le app, senza toccarle.
+2. **Migrazione una tantum e minima**: un'app passa alla libreria una volta (dichiara dati) e non si ritocca più per i cambi grafici. Le barre laterali di 5 app sono già passate; non si aggiungono altri passaggi per app finché i mattoni di base non sono tutti fissati.
+3. **Dove il sistema può farlo da sé non si chiede nulla all'app**: la cornice (titolo, cerchi, isole, ricerca, barra unica, riga in fondo) è già di sistema e vale per ogni app, anche isolata, con i soli record di `Declare`.
+4. **Le app isolate ereditano via protocollo**: i mattoni nuovi (barra laterale, ispettore) arrivano come record di `Declare` (§4.5), non con codice per app.
+5. **Ordine**: prima i mattoni standard (ispettore, elenco a riquadro, barra strumenti, record per le isolate), poi una sola passata di migrazione.
+
 ## 1. Cosa è già del sistema (da non rifare)
 
 | Parte | Come la dichiara l'app | Dove |
@@ -25,7 +36,7 @@ Contato sul codice (`desk/src/apps/*.rs`).
 
 | Cosa | Chi la disegna a mano | Stato |
 |---|---|---|
-| **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per i primi tre (§4.1); File, Caratteri, Anteprima restano |
+| **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per Impostazioni, Server, Dischi, File (Luoghi) e Caratteri (§4.1); restano Anteprima (miniature) e l'albero Cartelle di File |
 | **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
 | **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
 | **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
@@ -60,7 +71,9 @@ self.lato.righe(cx, p, l.y + 12, &els);                // righe, scelta, scorrim
 
 Il sistema decide: isola a 6 dai bordi con angoli concentrici; riga alta `row_h + 2` (a due righe: `fs·5/2 + 14`), passo 2; scelta a pillola d'accento; **segno** nudo o **tessera tonda piena** col segno bianco (concentrica alla pillola); **punto di stato** a destra (in riga scelta prende l'inchiostro, così non sparisce sull'accento); occhielli e fili; rotella e zone di clic.
 
-Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto). Tolte ~60 righe di disegno a mano.
+Il mattone ha anche i **comportamenti dell'app** (Ivan: le app possono personalizzare, ma sopra la libreria): `righe_con` prende un predicato «caldo» (passaggio o trascinamento, i Luoghi di File), un gancio che disegna i `Segno::Altro` (icone vere dei file, etichette colorate), `fino(b)` per lasciare posto a un altro pannello (Cartelle), `Voce::barra` (spazio usato), `fitta` (elenchi lunghi), `carattere` (nome nel suo carattere), `mostra` (porta in vista una riga con le frecce) e id generico (`Lato<Id>` per File).
+
+Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto), File (Luoghi, con rotella) e Caratteri. Tolte ~120 righe di disegno a mano.
 
 ### 4.2 Ispettore dichiarato — *prossimo*
 
@@ -85,7 +98,7 @@ Quando il kernel manderà un nuovo record (`11` barra laterale, `12` ispettore) 
 3. Confronta prima e dopo con `desk/examples/preview` (stessa scena, `HAIKU_HOUR=12`) e prova i test (`cargo test --release`).
 4. Se una regola dell'app contraddice quella del sistema, vince il sistema; se la regola nuova è meglio, si cambia `lato.rs` e si aggiorna il manuale (§7).
 
-## 6. Ordine delle app
+## 6. Ordine delle app (rivisto: vedi §0, nessuna riscrittura per app a ogni cambio)
 
 Banco di prova (Ivan): File, Anteprima, Carta, Testo, Terminale, Griglia. Poi le altre con le barre a mano. Prima i mattoni 4.1-4.2 su Impostazioni, Server, Dischi (fatto) e File, Caratteri, Anteprima; poi 4.3 su Server e Dischi; poi 4.4 su File e Browser.
 

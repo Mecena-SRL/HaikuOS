@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione (come `haiku_contatti::draw`): cassetti con la Salute, lista,
 //! la voce come un biglietto a righe, codice con la barra del tempo (docs/password.md §5).
 use super::*;
-use haiku_testo::draw::{button, item, label, line, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, cerca, item, label, line, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const INK: u8 = 15;
@@ -129,14 +129,21 @@ impl Portachiavi {
         }
     }
 
-    /// Lista: Cerca, poi le voci con tessera, nome, utente e a destra il codice o il bollino.
+    /// Lista: Cerca (se non la disegna il sistema nel titolo), poi le voci con tessera, nome,
+    /// utente e a destra il codice o il bollino.
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
-        let fr = [x + 10, y + 10, w - 20, lh + 10];
-        let hint = format!("Cerca tra {} voci", self.count(Drawer::All));
-        self.field(o, fr, &self.find.clone(), &hint, self.finding, false);
-        self.hit(fr, Hit::Find);
-        let (y0, rh) = (fr[1] + fr[3] + 8, lh * 2 + 8);
+        // In riga con la tessera della Salute.
+        let y0 = if self.cerca {
+            y + 8
+        } else {
+            let fr = [x + 10, y + 10, w - 20, lh + 10];
+            let hint = format!("Cerca tra {} voci", self.count(Drawer::All));
+            self.field(o, fr, &self.find.clone(), &hint, self.finding, false);
+            self.hit(fr, Hit::Find);
+            fr[1] + fr[3] + 8
+        };
+        let rh = lh * 2 + 8;
         let vis = ((y + h - y0) / rh).max(1) as usize;
         if let Some(p) = self.pos() {
             if p < self.top {
@@ -526,6 +533,10 @@ impl Portachiavi {
                 if !self.narrow() {
                     verb(o, 2, none, 11, "Ctrl E", "Modifica");
                 }
+            }
+            // Cerca del titolo: non a cassaforte chiusa né con una domanda aperta.
+            if !self.locked && self.ask.is_none() && !(self.narrow() && self.page) {
+                cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.view.len() });
             }
         }
         o.push(4);
