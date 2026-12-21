@@ -1098,7 +1098,7 @@ impl Desk {
         let (th, bh) = (self.th, self.th.bar_h);
         self.nomi_indice = p.text_b(16, (bh - th.fs * 5 / 4) / 2, th.fs, "Indice", th.text);
         let r = self.ia_riduci();
-        let c = self.pillola(p, r, false, &th, th.text2);
+        let c = self.pillola(p, r, false, Tinta { fg: th.text2, ..Tinta::carta(&th) });
         draw_sym(p, &mut self.icons, Sym::ExitFull, r.centered(14, 14), c);
         p.opacity = 255;
         if r.contains(self.mx, self.my) && self.pagina_piena() {

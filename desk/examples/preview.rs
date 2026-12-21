@@ -2460,7 +2460,23 @@ fn main() {
         d.cfg.nomi = true;
         d.cfg.isole = 2;
         shot(&mut d, &dir, "isole_basso_trasparenti");
-        d.cfg.isole = 0;
+        // Sopra due foto, una chiara e una scura; poi il velo a metà strada e col Contrasto alto.
+        for (n, foto) in [("prato", "Prato fiorito 5.jpg"), ("milano", "Milano di notte 2.jpg")] {
+            d.sfondo = d.fs.lookup(pics, foto);
+            d.cfg.wallpaper = haiku_desk::config::Wallpaper::Photo;
+            shot(&mut d, &dir, &format!("isole_basso_{n}"));
+        }
+        (d.cfg.isole, d.cfg.wallpaper) = (0, haiku_desk::config::Wallpaper::Dynamic);
+        shot(&mut d, &dir, "isole_basso_velo_0");
+        let r = d.horizon_tab(f).unwrap();
+        d.click(r.cx(), r.cy());
+        for k in 1..4 {
+            snap(&mut d, &dir, &format!("isole_basso_velo_{k}"));
+            d.tick(d.now + 60);
+        }
+        d.cfg.contrasto = true;
+        shot(&mut d, &dir, "isole_basso_contrasto");
+        d.cfg.contrasto = false;
         d.add_space();
         d.add_space();
         shot(&mut d, &dir, "isole_basso_tavoli");
