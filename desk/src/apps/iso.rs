@@ -222,7 +222,7 @@ impl Iso {
             r.push(if t == 3 { 0 } else { cats });
             let texts = [n.name.as_str(), folder, extra[0], extra[1], extra[2]];
             for s in &texts[..if t == 3 { 5 } else { 2 }] {
-                let b = &s.as_bytes()[..s.len().min(120)];
+                let b = cut(s, 120);
                 r.push(b.len() as u8);
                 r.extend_from_slice(b);
             }
@@ -249,6 +249,38 @@ impl Iso {
         }
         if op == 6 {
             return self.library(cx, h, off as usize);
+        }
+        if (10..=13).contains(&op) {
+            // Foto: 10 nel Cestino, 11 rimesso, 12 preferito sì/no (risposta: stato), 13 Proprietà
+            // (coppie di testi n u8 + UTF-8: etichetta, valore). Solo file della raccolta avuti.
+            let f = *self.files.get((h as usize).checked_sub(1)?).filter(|&&f| cx.fs.exists(f))?;
+            let r = match op {
+                10 => {
+                    cx.fs.trash_it(f);
+                    (cx.fs.node(f).parent == cx.fs.trash) as u8
+                }
+                11 => {
+                    cx.fs.restore(f);
+                    1
+                }
+                12 => {
+                    let v = !cx.fs.node(f).fav;
+                    cx.fs.node_mut(f).fav = v;
+                    v as u8
+                }
+                _ => {
+                    let mut out = alloc::vec::Vec::new();
+                    for (l, v) in crate::apps::fotocat::details(cx.fs, f, cx.now_min) {
+                        for t in [l, v.as_str()] {
+                            let b = cut(t, 100);
+                            out.push(b.len() as u8);
+                            out.extend_from_slice(b);
+                        }
+                    }
+                    return Some(out);
+                }
+            };
+            return Some(alloc::vec![r]);
         }
         if op == 8 || op == 9 {
             // 8: «Manda a…» del file `h` della raccolta (Messaggi lo manda, l'app non vede i byte);
@@ -557,6 +589,15 @@ const SEGNI: [Sym; 30] = [
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
 pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8], icons: Option<&mut Icons>) {
     paint_media(p, th, r, c, icons, &mut |_, _, _, _, _, _| {})
+}
+
+/// Primi `n` byte di `t` senza spezzare una lettera.
+fn cut(t: &str, mut n: usize) -> &[u8] {
+    n = n.min(t.len());
+    while !t.is_char_boundary(n) {
+        n -= 1;
+    }
+    &t.as_bytes()[..n]
 }
 
 /// Immagine del file `h` per i comandi 9 e 10, disegnata dal sistema (l'app non vede i pixel):

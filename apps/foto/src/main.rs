@@ -32,6 +32,10 @@ const M_RESET: u32 = 21;
 const M_HIDE: u32 = 22;
 const M_SEND: u32 = 23;
 const M_FACES: u32 = 24;
+const M_FAV: u32 = 25;
+const M_INFO: u32 = 26;
+const M_TRASH: u32 = 27;
+const M_UNDO: u32 = 28;
 /// Dal sistema: la persona ha dato la password (`File` op 7).
 const K_UNLOCKED: u32 = K_MENU | 0xFFFF;
 /// File dei ritocchi e delle nascoste nella cartella dell'app: righe «nome TAB sei numeri (+500), nascosta».
@@ -63,10 +67,13 @@ struct Pic {
     hid: bool,
     /// Raccolte (bit k = `VIEWS[CATS0 + k]`).
     cats: u8,
+    /// Nel Cestino (Ctrl+Z la rimette).
+    gone: bool,
 }
-const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), ed: [0; 6], hid: false, cats: 0 };
+const NONE: Pic = Pic { h: 0, video: false, fav: false, secs: 0, min: 0, name: (0, 0), ed: [0; 6], hid: false, cats: 0, gone: false };
 static mut PICS: [Pic; MAX] = [NONE; MAX];
 static mut NAMES: [u8; 32768] = [0; 32768];
+static mut INFO: [u8; 4096] = [0; 4096];
 
 struct App {
     n: usize,
@@ -89,9 +96,17 @@ struct App {
     qn: usize,
     send: bool,
     faces: bool,
+    /// Richiesta al sistema sulla foto `.1` (`File` op 10-13) e foto mandate nel Cestino.
+    ask: Option<(u8, usize)>,
+    trashed: [u16; 16],
+    nt: usize,
+    /// Proprietà aperte (testi in `INFO`) e avviso nella riga in fondo.
+    info: usize,
+    note: [u8; 96],
+    nn: usize,
 }
 
-static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 32], qn: 0, send: false, faces: false };
+static mut APP: App = App { n: 0, list: [0; MAX], shown: 0, view: 0, sel: 0, top: 0, open: false, denied: false, edit: false, row: 0, unlocked: false, dirty: false, q: [0; 32], qn: 0, send: false, faces: false, ask: None, trashed: [0; 16], nt: 0, info: 0, note: [0; 96], nn: 0 };
 
 fn pics() -> &'static mut [Pic; MAX] {
     // SAFETY: un solo thread per app.
@@ -156,7 +171,7 @@ fn load(a: &mut App, out: &mut Out) {
             }
             from += 1;
             if t != 3 && a.n < MAX {
-                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm, ed: [0; 6], hid: false, cats };
+                pics()[a.n] = Pic { h, video: t == 2, fav, secs, min, name: nm, ed: [0; 6], hid: false, cats, gone: false };
                 a.n += 1;
             }
         }
@@ -179,7 +194,7 @@ impl App {
                 1 => p.fav,
                 v => v >= CATS0 && p.cats & 1 << (v - CATS0) != 0,
             };
-            if if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) } {
+            if !p.gone && if self.view == HIDDEN { p.hid } else { !p.hid && inview && self.found(p) } {
                 // Inserimento dal più recente (al massimo 1024 foto).
                 let mut j = self.shown;
                 while j > 0 && pics()[self.list[j - 1] as usize].min < p.min {
@@ -255,6 +270,30 @@ impl App {
             (self.sel, self.dirty) = (sel.min(self.shown.saturating_sub(1)), true);
             self.open = self.shown > 0;
             return;
+        }
+        self.nn = 0;
+        if matches!(k, K_LEFT | K_RIGHT | 27) {
+            self.info = 0;
+        }
+        let cur = self.list[self.sel] as usize;
+        match k {
+            _ if k == K_CTRL | 122 || k == K_MENU | M_UNDO => {
+                if self.nt > 0 {
+                    self.nt -= 1;
+                    self.ask = Some((11, self.trashed[self.nt] as usize));
+                }
+                return;
+            }
+            102 | K_DEL | 105 if !self.open => {}
+            _ if self.shown == 0 => {}
+            102 => return self.ask = Some((12, cur)),
+            _ if k == K_MENU | M_FAV => return self.ask = Some((12, cur)),
+            K_DEL => return self.ask = Some((10, cur)),
+            _ if k == K_MENU | M_TRASH => return self.ask = Some((10, cur)),
+            105 if self.info > 0 => return self.info = 0,
+            105 => return self.ask = Some((13, cur)),
+            _ if k == K_MENU | M_INFO => return self.ask = Some((13, cur)),
+            _ => {}
         }
         if k == K_MENU | M_SEND && self.open {
             self.send = true;
@@ -403,7 +442,7 @@ fn paint(d: &mut Cmds, a: &App) {
     }
     if a.open {
         let p = a.pic(a.sel);
-        let side = if a.edit { 280 } else { 0 };
+        let side = if a.edit || a.info > 0 { 280 } else { 0 };
         d.rect(0, TOP, WW, WH - TOP, 0, T_TEXT);
         d.image_ed(8, TOP + 8, WW - 16 - side, WH - TOP - 52, p.h, 0, true, p.ed);
         if a.edit {
@@ -413,6 +452,12 @@ fn paint(d: &mut Cmds, a: &App) {
         let n = name(p).len().min(100);
         b[..n].copy_from_slice(&name(p)[..n]);
         d.text_st(16, WH - 36, 0, 0, T_WINDOW, 4, &b[..n]);
+        if p.fav {
+            d.sym(16 + 8 * n as u16 + 16, WH - 36, 18, 16, T_ACCENT);
+        }
+        if a.info > 0 {
+            info(d, a);
+        }
         let (m, y, day) = month(p.min);
         let mut i = num(&mut b, 0, day, 1);
         b[i] = b' ';
@@ -458,6 +503,29 @@ fn paint(d: &mut Cmds, a: &App) {
         }
         y + CELL <= WH
     });
+}
+
+/// Proprietà della foto (dal sistema, `File` op 13): etichetta sopra il valore.
+fn info(d: &mut Cmds, a: &App) {
+    let (x, mut y) = (WW - 272, TOP + 12);
+    d.rect(x - 8, TOP, 280, WH - TOP, 0, T_WINDOW);
+    d.text(x, y, 0, 18, T_TEXT, true, b"Propriet\xc3\xa0");
+    y += 36;
+    // SAFETY: un solo thread per app.
+    let b = unsafe { &*core::ptr::addr_of!(INFO) };
+    let (mut i, mut lab) = (0, true);
+    while i < a.info && y + 40 < WH {
+        let n = b[i] as usize;
+        let t = &b[(i + 1).min(a.info)..(i + 1 + n).min(a.info)];
+        if lab {
+            d.text(x, y, 0, 12, T_TEXT3, false, t);
+            y += 18;
+        } else {
+            d.text_st(x, y, 256, 0, T_TEXT, 8 | 4, t);
+            y += 30;
+        }
+        (i, lab) = (i + 1 + n, !lab);
+    }
 }
 
 /// Pannello dei ritocchi a destra del visore: frecce su e giù per la riga, sinistra e destra per il valore.
@@ -544,13 +612,17 @@ fn declare(d: &mut Cmds, a: &App) {
     let off = !a.open as u8;
     d.item(M_EDIT as u16, off | if a.edit { 2 } else { 0 }, b"E", b"Ritocca");
     d.item(M_RESET as u16, off, b"", b"Ripristina");
+    d.item(M_FAV as u16, off, b"F", b"Preferito");
+    d.item(M_INFO as u16, off | if a.info > 0 { 2 } else { 0 }, b"I", "Proprietà".as_bytes());
     d.item(M_SEND as u16, off, b"", "Manda a…".as_bytes());
+    d.item(M_TRASH as u16, off, b"Canc", b"Nel Cestino");
+    d.item(M_UNDO as u16, (a.nt == 0) as u8, b"Ctrl+Z", b"Annulla");
     d.item(M_FACES as u16, 0, b"", b"Trova volti");
     d.item(M_HIDE as u16, off, b"H", if a.view == HIDDEN { b"Mostra in Libreria" } else { b"Nascondi" });
     let mut b = [0u8; 24];
     let i = num(&mut b, 0, a.shown as u32, 1);
     b[i..i + 5].copy_from_slice(b" foto");
-    d.status(&b[..i + 5]);
+    d.status(if a.nn > 0 { &a.note[..a.nn] } else { &b[..i + 5] });
 }
 
 #[no_mangle]
@@ -584,6 +656,47 @@ extern "C" fn _start() -> ! {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);
+        }
+        if let Some((op, i)) = a.ask.take() {
+            // Cestino, rimetti, preferito, Proprietà: li fa il sistema sul file della raccolta.
+            let mut d = Cmds { b: &mut out.cmds, n: 0 };
+            d.req16(op, pics()[i].h, b"", 0, &[], &mut out.reply);
+            let n = d.file_wait(&mut out.reply).unwrap_or(0);
+            let yes = n > 0 && out.cmds[0] == 1;
+            let p = &mut pics()[i];
+            match op {
+                10 if yes => {
+                    p.gone = true;
+                    if a.nt == a.trashed.len() {
+                        a.trashed.copy_within(1.., 0);
+                        a.nt -= 1;
+                    }
+                    a.trashed[a.nt] = i as u16;
+                    a.nt += 1;
+                    let nm = name(p);
+                    let m = nm.len().min(48);
+                    a.note[..m].copy_from_slice(&nm[..m]);
+                    let tail = " nel Cestino · Ctrl+Z annulla".as_bytes();
+                    a.note[m..m + tail.len()].copy_from_slice(tail);
+                    a.nn = m + tail.len();
+                }
+                11 => p.gone = false,
+                12 => p.fav = yes,
+                13 => {
+                    // SAFETY: un solo thread per app.
+                    let b = unsafe { &mut *core::ptr::addr_of_mut!(INFO) };
+                    b[..n].copy_from_slice(&out.cmds[..n]);
+                    a.info = n;
+                }
+                _ => {}
+            }
+            if op != 13 {
+                a.info = 0;
+                let sel = a.sel;
+                a.filter();
+                a.sel = sel.min(a.shown.saturating_sub(1));
+                a.open &= a.shown > 0;
+            }
         }
         if a.send {
             a.send = false;
