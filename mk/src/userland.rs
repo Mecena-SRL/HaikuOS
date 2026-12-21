@@ -37,10 +37,11 @@ impl Page {
     pub const ZERO: Page = Page([0; PAGE]);
 }
 
-/// Pagine al massimo per un'app (codice, dati e stack): una tabella delle pagine, meno il margine
-/// per l'ASLR. Il codice da solo al massimo `MAX_CODE`.
-pub const MAX_SPACE: usize = 480;
-pub const MAX_CODE: usize = 256;
+/// Pagine al massimo per un'app (codice, dati e stack): 16 MB. x86-64 mette quante tabelle delle
+/// pagine servono (`paging::PTS`); ARM64 per ora resta dentro la sua statica (`PAGES`, `load_at`
+/// rifiuta il resto). Il codice da solo al massimo `MAX_CODE` (4 MB).
+pub const MAX_SPACE: usize = 4096;
+pub const MAX_CODE: usize = 1024;
 
 /// Pagine di codice e di dati di un eseguibile ELF64 PIE a base 0: codice dall'inizio, dati dalla
 /// prima pagina dopo il codice (`apps/app.ld`), `.bss` compreso. `None` se non entra.
@@ -464,6 +465,15 @@ pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
         && data_u64(sp, CIAO_PX + 48) == work(0)
         && sp.bytes(sp.data_va(), CIAO_PX as usize, false).is_some_and(|b| b.chunks(CIAO_W).zip(win.chunks(WIN_W)).all(|(a, w)| a == &w[..CIAO_W]))
         && win.iter().any(|&p| p != 0)
+}
+
+/// App di prova `apps/grande`: pagine di dati scritte, e dove lascia la somma nella pagina dati.
+pub const GRANDE_PAGES: usize = 256;
+pub const GRANDE_SUM_AT: u64 = 32;
+
+/// Somma attesa di `apps/grande`: per ogni pagina `k`, byte 7 per `k + 1` più byte 4095.
+pub fn grande_sum() -> u64 {
+    (0..GRANDE_PAGES).fold(0u64, |s, k| s + ((k as u8).wrapping_mul(7) ^ 0x5A) as u64 * (k as u64 + 1) + ((k >> 4) as u8 ^ 0xA5) as u64)
 }
 
 pub fn data_u64(sp: &mut Space, off: u64) -> u64 {

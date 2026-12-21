@@ -787,6 +787,24 @@ pub fn elf_selftest() -> bool {
     ok
 }
 
+/// App di prova per le app grandi (`apps/grande`): 257 pagine di dati, caricate perché attraversino due
+/// tabelle delle pagine (partono dalla pagina 300 della prima). Ogni pagina riceve un valore diverso: se le
+/// tabelle ne sovrapponessero due, la somma dell'app non tornerebbe.
+static GRANDE: &[u8] = include_bytes!("../../../apps/bin/grande-x86_64.elf");
+
+pub fn grande_selftest() -> bool {
+    use userland::APP;
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    let Some(lay) = userland::layout(GRANDE, haiku_elfload::EM_X86_64) else { return false };
+    let base = USER_BASE + 3 * (1 << 30) + 5 * (1 << 21) + 300 * 4096;
+    if lay.1 < userland::GRANDE_PAGES || !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, base, lay) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(GRANDE, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+    run_thread(APP, 0, entry) == EXITED
+        && with_mono(|m| userland::data_u64(&mut space(APP), userland::GRANDE_SUM_AT) == userland::grande_sum() && m.idle())
+}
+
 /// Da `idt::exception_entry` per #UD in ring 3. Vero se era la `syscall` di un processo Linux:
 /// `f` è aggiornato (rax = esito, rcx/r11 come Linux, rip dopo l'istruzione) e il thread riprende.
 pub fn linux_syscall(f: &mut idt::Frame) -> bool {
