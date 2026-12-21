@@ -94,10 +94,8 @@ enum Op {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Act {
     Go(Id),
-    Drop(bool),
     /// «Invia a…»: una copia della scelta in questa cartella.
     Send(Id),
-    Cancel,
 }
 
 struct Popup {
@@ -174,7 +172,8 @@ pub struct Files {
     incolla: bool,
     drag: FDrag,
     band: Option<Rect>,
-    drop_target: Option<Id>,
+    /// Portati col puntatore: i file, prima quello preso, e il riquadro da cui viene.
+    preso: (Vec<Id>, Rect),
     mouse: (i32, i32),
     // Rettangoli per i clic (ultimo disegno).
     side: Vec<(Rect, Id)>,
@@ -224,8 +223,6 @@ pub struct Files {
     /// Barra unica: gli strumenti sono saliti nel titolo (il percorso arriva a 15 punti dalla lente).
     su: bool,
     popup: Option<Popup>,
-    /// Rilascio in attesa del menu: (file, cartella).
-    drop: Option<(Vec<Id>, Id)>,
     /// Sotto il puntatore: (riquadro o `SIDE`, file); segno «+» del file sotto il puntatore.
     hot: Option<(usize, Id)>,
     mark_r: Option<(Rect, Id)>,
@@ -268,7 +265,7 @@ impl Files {
             incolla: false,
             drag: FDrag::None,
             band: None,
-            drop_target: None,
+            preso: (Vec::new(), Rect::default()),
             mouse: (0, 0),
             side: Vec::new(),
             lato: Lato::default(),
@@ -306,7 +303,6 @@ impl Files {
             info_sopra: false,
             info_rect: Rect::default(),
             popup: None,
-            drop: None,
             hot: None,
             mark_r: None,
             dirty: false,
@@ -923,19 +919,12 @@ impl Files {
 
     fn act(&mut self, cx: &mut Ctx, a: Act) {
         self.popup = None;
-        match (a, self.drop.take()) {
-            (Act::Go(d), _) => self.go(d),
-            (Act::Drop(copy), Some((ids, d))) => {
-                let new = self.transfer(cx, &ids, d, copy);
-                if self.pane().dir == d {
-                    self.pane_mut().sel = new;
-                }
-            }
-            (Act::Send(d), _) => {
+        match a {
+            Act::Go(d) => self.go(d),
+            Act::Send(d) => {
                 let ids = self.pane().sel.clone();
                 self.transfer(cx, &ids, d, true);
             }
-            _ => {}
         }
     }
 
@@ -1015,8 +1004,8 @@ impl Files {
         let mut lato = core::mem::take(&mut self.lato);
         lato.sul(r);
         lato.fino(bottom);
-        let (hot, drop) = (self.hot, self.drop_target);
-        lato.righe_con(cx, p, r.y + 6, &els, &|&id| hot == Some((SIDE, id)) || drop == Some(id), &mut |cx, p, id, ir| self.place_icon(cx, p, id, ir));
+        let hot = self.hot;
+        lato.righe_con(cx, p, r.y + 6, &els, &|&id| hot == Some((SIDE, id)), &mut |cx, p, id, ir| self.place_icon(cx, p, id, ir));
         self.side.extend(lato.aree().iter().map(|&(a, id)| (a, id)));
         self.lato = lato;
         if self.folders {
@@ -1124,7 +1113,16 @@ impl Files {
         }
         let scroll = pane.scroll;
         let content_h;
-        let hot = |id: Id| self.hot == Some((pi, id)) || self.drop_target == Some(id);
+        let hot = |id: Id| self.hot == Some((pi, id));
+        // Dove stava ciò che si porta resta l'incavo.
+        let via = |p: &mut Painter, id: Id, r: Rect| {
+            let si = matches!(self.drag, FDrag::Item { moving: true, .. }) && self.preso.0.contains(&id);
+            if si {
+                p.rrect(r, 8, ui::incavo(&th));
+                p.stroke(r, 8, 1, th.sep);
+            }
+            si
+        };
         match pane.view {
             View::Compact => {
                 // Colonne di voci con icona piccola, scorrimento verticale (Dolphin «Compatta»).
@@ -1136,7 +1134,7 @@ impl Files {
                     let (c, rr) = (i as i32 / rows_per, i as i32 % rows_per);
                     let row = Rect::new(area.x + 8 + c * colw, area.y + 8 + rr * rh - scroll, colw - 8, rh);
                     cells.push((id, row));
-                    if row.b() < area.y || row.y > area.b() {
+                    if row.b() < area.y || row.y > area.b() || via(p, id, row) {
                         continue;
                     }
                     mark(p, row, 5, &th, pane.sel.contains(&id), active, hot(id));
@@ -1188,6 +1186,9 @@ impl Files {
                     let lr = Rect::new(cell.x + 2, ir.b() + 6, cell.w - 4, th.fs + 6);
                     // Un solo riquadro per icona e nome (Dolphin).
                     let box_r = Rect::new(cell.x + 4, cell.y, cell.w - 8, lr.b() - cell.y + 3);
+                    if via(p, id, box_r) {
+                        continue;
+                    }
                     mark(p, box_r, 6, &th, sel, active, hot(id));
                     self.draw_icon(cx, p, id, ir);
                     // Segno per selezionare senza Ctrl, sul file sotto il puntatore (Dolphin).
@@ -1247,6 +1248,9 @@ impl Files {
                     }
                     let sel = pane.sel.contains(&id);
                     let rr = row.inset_xy(6, 1);
+                    if via(p, id, rr) {
+                        continue;
+                    }
                     if !sel && !hot(id) && i % 2 == 1 {
                         p.rrect(rr, 5, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
                     }
@@ -1301,6 +1305,10 @@ impl Files {
                         let row = Rect::new(cr.x, cr.y + 4 + i as i32 * rh, cr.w, rh);
                         if row.y > cr.b() {
                             break;
+                        }
+                        if last && via(p, id, row.inset_xy(5, 1)) {
+                            cells.push((id, row));
+                            continue;
                         }
                         let sel = if last { pane.sel.contains(&id) } else { Some(id) == next };
                         mark(p, row.inset_xy(5, 1), 5, &th, sel, last && active, last && hot(id));
@@ -1551,11 +1559,52 @@ fn list_cols(r: Rect) -> [(&'static str, Sort, Rect); 4] {
 }
 
 impl App for Files {
-    fn carried(&self) -> Vec<Id> {
-        match self.drag {
-            FDrag::Item { moving: true, .. } => self.pane().sel.clone(),
-            _ => Vec::new(),
+    fn carried(&self) -> Option<(Vec<Id>, Rect)> {
+        matches!(self.drag, FDrag::Item { moving: true, .. }).then(|| self.preso.clone())
+    }
+    fn paint_carried(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
+        let (th, id) = (*cx.th, self.preso.0[0]);
+        let nome = String::from(cx.fs.label(id));
+        if self.pane().view == View::Icons {
+            let tw = p.text_w(th.fs, &nome).min(r.w - 8);
+            self.draw_icon(cx, p, id, Rect::new(r.x + (r.w - self.icon) / 2, r.y + 4, self.icon, self.icon));
+            p.text_fit(r.x + (r.w - tw) / 2, r.y + self.icon + 12, th.fs, &nome, th.text, r.w - 8, Weight::Regular);
+        } else {
+            let k = r.h - 8;
+            self.draw_icon(cx, p, id, Rect::new(r.x + 8, r.y + 4, k, k));
+            p.text_fit(r.x + k + 16, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &nome, th.text, r.w - k - 24, Weight::Regular);
         }
+    }
+    /// Un luogo, la cartella sotto il puntatore, o quella mostrata nel riquadro (Dolphin).
+    fn posa(&self, fs: &Fs, x: i32, y: i32) -> Option<(Rect, Id, bool)> {
+        let dir = |d: Id| d < VIRT && fs.exists(d) && fs.node(d).is_dir();
+        if let Some(&(r, d)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
+            return dir(d).then_some((r.inset(4), d, false));
+        }
+        let pn = &self.tab().panes[self.pane_at(x, y)?];
+        let cella = pn.cells.iter().find(|c| c.1.contains(x, y)).map(|c| (c.0 & !(1 << 40), c.1)).filter(|c| dir(c.0) && !self.preso.0.contains(&c.0));
+        match cella {
+            Some((d, r)) => Some((r.intersect(&pn.rect).inset(4), d, false)),
+            None => dir(pn.dir).then_some((pn.rect.inset(8), pn.dir, true)),
+        }
+    }
+    fn riceve(&mut self, cx: &mut Ctx, ids: &[Id], dir: Id, copia: bool) {
+        if dir == cx.fs.trash {
+            self.pane_mut().sel = ids.to_vec();
+            return self.trash_sel(cx);
+        }
+        let new = self.transfer(cx, ids, dir, copia);
+        if !new.is_empty() {
+            self.toast = Some((crate::desk::spostati(new.len(), copia), cx.now_ms));
+        }
+        if self.pane().dir == dir {
+            self.pane_mut().sel = new;
+        }
+    }
+    /// Fermandosi su una cartella con qualcosa in mano: si apre.
+    fn give(&mut self, d: Id) -> bool {
+        self.go(d);
+        true
     }
 
     fn kind(&self) -> AppKind {
@@ -1909,22 +1958,7 @@ impl App for Files {
                 p.text_center(er, th.fs_small, e, rgb(0xFFFFFF), Weight::Medium);
             }
         }
-        // Fantasma del trascinamento.
-        if let FDrag::Item { moving: true, .. } = self.drag {
-            let n = self.pane().sel.len();
-            let g = Rect::new(self.mouse.0 - 20, self.mouse.1 - 20, 40, 40);
-            let old = p.opacity;
-            p.opacity = 180;
-            if let Some(&s) = self.pane().sel.first() {
-                self.draw_icon(cx, p, s, g);
-            }
-            p.opacity = old;
-            if n > 1 {
-                p.circle(g.r(), g.y, 9, th.accent);
-                p.text_center(Rect::new(g.r() - 9, g.y - 9, 18, 18), th.fs_small, &format!("{}", n), rgb(0xFFFFFF), Weight::Bold);
-            }
-        }
-        // Menu interno (sottocartelle, rilascio) sopra a tutto, dentro la finestra.
+        // Menu interno (sottocartelle) sopra a tutto, dentro la finestra.
         if let Some(pp) = self.popup.as_mut() {
             let (rh, mm) = (crate::stile::riga(&th), crate::stile::MARGINE_MENU);
             let w = pp.items.iter().map(|it| p.text_w(th.fs, &it.0)).max().unwrap_or(0).clamp(120, 320) + 44;
@@ -1957,7 +1991,6 @@ impl App for Files {
                 let i = ((y - pp.r.y - crate::stile::MARGINE_MENU) / crate::stile::riga(cx.th)).clamp(0, pp.items.len() as i32 - 1) as usize;
                 self.act(cx, pp.items[i].1);
             } else {
-                self.drop = None;
             }
             return;
         }
@@ -2154,21 +2187,19 @@ impl App for Files {
         self.mouse = (x, y);
         match self.drag {
             FDrag::Item { x: sx, y: sy, moving } => {
-                if !moving && ((x - sx).abs() > 5 || (y - sy).abs() > 5) {
-                    self.drag = FDrag::Item { x: sx, y: sy, moving: true };
+                if moving || !crate::stile::mosso(x - sx, y - sy) {
+                    return;
                 }
-                // Destinazione: luogo, cartella sotto il puntatore o l'altro riquadro (Dolphin).
-                let sel = self.pane().sel.clone();
-                let src = self.tab().active;
-                let fs = &*cx.fs;
-                let t = self
-                    .side
-                    .iter()
-                    .find(|(r, _)| r.contains(x, y))
-                    .map(|c| c.1)
-                    .or_else(|| self.hit_any(x, y).map(|h| h.1 & !(1 << 40)).filter(|&i| fs.exists(i) && fs.node(i).is_dir()))
-                    .or_else(|| self.tab().panes.iter().enumerate().find(|(i, p)| *i != src && p.rect.contains(x, y)).map(|(_, p)| p.dir));
-                self.drop_target = t.filter(|&d| d < VIRT && fs.exists(d) && fs.node(d).is_dir() && !sel.contains(&d));
+                // Prima quello preso: è lui che si vede. Una riga lunga si porta corta.
+                let Some(id) = self.hit(sx, sy) else { return };
+                let mut v = self.pane().sel.clone();
+                v.retain(|&i| i != id);
+                v.insert(0, id);
+                let icone = self.pane().view == View::Icons;
+                let c = self.pane().cells.iter().find(|c| c.0 == id).map_or(Rect::default(), |c| c.1);
+                let r = if icone { Rect::new(c.x + 4, c.y, c.w - 8, self.icon + cx.th.fs + 19) } else { Rect::new(c.x.max(sx - 200), c.y, c.w.min(260), c.h) };
+                self.preso = (v, r);
+                self.drag = FDrag::Item { x: sx, y: sy, moving: true };
             }
             FDrag::Band { x: sx, y: sy } => {
                 let b = Rect::new(sx.min(x), sy.min(y), (x - sx).abs(), (y - sy).abs());
@@ -2180,18 +2211,7 @@ impl App for Files {
         }
     }
 
-    fn up(&mut self, cx: &mut Ctx, x: i32, y: i32) {
-        if let (FDrag::Item { moving: true, .. }, Some(d)) = (self.drag, self.drop_target) {
-            if d == cx.fs.trash {
-                self.trash_sel(cx);
-            } else {
-                // Dolphin: menu al rilascio.
-                self.drop = Some((self.pane().sel.clone(), d));
-                let items = vec![("Sposta qui".into(), Act::Drop(false)), ("Copia qui".into(), Act::Drop(true)), (say("Annulla", "Cancel").into(), Act::Cancel)];
-                self.popup = Some(Popup { at: (x, y), items, sel: 0, r: Rect::default() });
-            }
-        }
-        self.drop_target = None;
+    fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
         self.band = None;
         self.drag = FDrag::None;
     }
@@ -2255,8 +2275,7 @@ impl App for Files {
                 }
                 Key::Esc => {
                     self.popup = None;
-                    self.drop = None;
-                }
+                    }
                 _ => {}
             }
             return true;

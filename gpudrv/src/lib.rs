@@ -5,3 +5,4 @@
 
 pub mod catalog;
 mod catalog_gen;
+pub mod virtio;

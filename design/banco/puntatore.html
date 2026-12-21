@@ -25,14 +25,14 @@
   .anello { box-shadow: 0 0 0 2px var(--carta), 0 0 0 4px var(--accento); }
   .cella { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 92px; padding: 6px 0; border-radius: 8px; font-size: 13px; color: var(--inchiostro); }
   .cella svg { width: 48px; height: 48px; }
-  .cella.su { background: var(--carta-viva); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea-forte); }
+  .cella.su { background: var(--carta-viva); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
   .cella .foto { width: 64px; height: 40px; margin: 4px 0; border-radius: 3px; background: radial-gradient(60% 40% at 50% 45%, #5BE0B5, transparent), linear-gradient(#07202E, #0D1B2E); }
   .cella .distintivo { position: absolute; right: -6px; top: -6px; min-width: 20px; height: 20px; border-radius: 10px; font-size: 11px; }
-  .pila { position: absolute; width: 92px; height: 74px; border-radius: 8px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea-forte); }
+  .pila { position: absolute; width: 92px; height: 74px; border-radius: 8px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea); }
   .riga-luce { position: absolute; height: 2px; background: var(--accento); border-radius: 1px; }
   .riga-luce::before { content: ''; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 4px; background: var(--accento); }
   .carta-a { position: absolute; height: 34px; border-radius: 8px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea); display: flex; align-items: center; padding: 0 10px; font-size: 13px; font-weight: 600; color: var(--inchiostro); }
-  .carta-a.su { box-shadow: var(--alone-menu), 0 0 0 1px var(--linea-forte); }
+  .carta-a.su { box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
   .incavo { position: absolute; height: 34px; border-radius: 8px; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea); }
   .tess { position: absolute; width: 28px; height: 28px; border-radius: 14px; }
   .schermo { position: relative; width: 300px; height: 150px; border-radius: 8px; overflow: hidden; background: linear-gradient(var(--cielo-alto), var(--cielo-basso)); }
@@ -52,7 +52,7 @@
   .colori .giorno .tasto { background: #2B59E8; } .colori .sera .tasto { background: #33C8F5; color: #0A0D12; }
 </style></head><body>
 <section class="tavola" id="puntatore">
-  <header class="tt"><span class="num">P</span><h2>Puntatore e trascinamento: come sono oggi</h2><p>Le forme del puntatore e ciò che si vede mentre si porta qualcosa, fotografati nel sistema vero (Carta, Impostazioni, Browser, File, Appunti, Gestionale, l'Orizzonte) contro la regola qui sotto, nuova: la bibbia diceva solo quanto è grande un bersaglio. Oggi tre app portano in tre modi e il posto dove si lascia si accende in quattro. Le croci rosse diventano mattoni: l'app dice cosa c'è sotto il puntatore e cosa si porta, il sistema sceglie la forma e disegna.</p></header>
+  <header class="tt"><span class="num">P</span><h2>Puntatore e trascinamento: come sono oggi</h2><p>Le forme del puntatore e ciò che si vede mentre si porta qualcosa, fotografati nel sistema vero (Carta, Impostazioni, Browser, File, Appunti, Gestionale, l'Orizzonte) contro la regola qui sotto, nuova: la bibbia diceva solo quanto è grande un bersaglio. Ricontrollati la sera del 21/12/2026: le forme ci sono quasi tutte; quel che si porta è ancora da fare, tre app portano in tre modi e il posto dove si lascia si accende in quattro. Le croci rosse diventano mattoni: l'app dice cosa c'è sotto il puntatore e cosa si porta, il sistema sceglie la forma e disegna.</p></header>
   <div class="audit">
     <span class="h">Nel sistema vero</span><span class="h">Oggi</span><span class="h">La regola</span><span></span>
 
@@ -69,15 +69,15 @@
     <hr>
 
     <div class="vera" style="--x:206;--y:122;--w:300;--h:50;--k:1"><div><img src="vere/giorno/puntatore_campo_2560x1600.png"></div></div>
-    <p><b>Campo del sistema</b> (Cerca delle Impostazioni): la freccia. Lo stesso nei campi delle domande, di Dischi, di Password e nella Cerca del titolo; in Appunti invece la I c'è anche sulle carte e sulla barra laterale.</p>
+    <p><b>Campo del sistema</b> (Cerca delle Impostazioni e nel titolo, File, Browser, Foto, Server, Proprietà): la barra a I, data dal campo da sé; sulla × torna la freccia. Resta la freccia sulla Cerca dell'Indice e nei campi di Password e Dischi, che non sono ancora quelli del sistema; in Appunti la I c'è anche sulle carte e sulla barra laterale.</p>
     <div class="hk"><div class="sc" style="padding:6px"><div class="campo" style="width:260px"><i data-s="cerca"></i><span class="vuoto">Cerca un'impostazione</span></div><span class="p" data-p="testo" style="left:128px;top:22px"></span></div><span class="nota">Ogni campo è un documento di una riga: stessa forma. La dà il campo del sistema da sé, l'app non deve fare niente.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:150;--y:340;--w:300;--h:50;--k:1"><div><img src="vere/giorno/puntatore_link_2560x1600.png"></div></div>
-    <p><b>Collegamento</b> (Browser): ancora la freccia. La mano disegnata da poco (#1061) non esce perché il Browser non trova il collegamento sotto il puntatore; la chiede anche Griglia per la maniglia di riempimento.</p>
+    <p><b>Collegamento</b> (Browser): la freccia col tondo di luce e la catena, come scelto da Ivan.</p>
     <div class="hk"><div class="sc t" style="padding:8px 12px">• <span class="link">File come Dolphin</span>: pannelli, schede…<span class="p" data-p="collegamento" style="left:80px;top:16px"></span></div><span class="nota">Solo sui collegamenti (pagine web, Appunti, aiuto) la freccia prende un tondo di luce con la catena: niente mano (Ivan 21/12/2026). La maniglia di Griglia prende il mirino.</span></div>
-    <span class="ko">✗</span>
+    <span class="ok">✓</span>
     <hr>
 
     <div class="foto">
@@ -90,13 +90,13 @@
     <hr>
 
     <div class="vera" style="--x:590;--y:372;--w:150;--h:60;--k:1"><div><img src="vere/giorno/puntatore_istantanea_2560x1600.png"></div></div>
-    <p><b>Istantanea di una zona</b>: la croce sottile con le misure, ma sopra resta la freccia: due puntatori insieme.</p>
-    <div class="hk"><div class="sc" style="height:60px;background:linear-gradient(rgba(13,27,46,.35),rgba(13,27,46,.35)),linear-gradient(var(--cielo-alto),var(--cielo-basso))"><span class="p" data-p="mirino" style="left:150px;top:26px"></span><span class="cartellino-aiuto cart" style="left:166px;top:34px">1280 × 800</span></div><span class="nota">Il mirino da solo, con le misure accanto; lo stesso per il contagocce dei colori.</span></div>
+    <p><b>Mirino</b> (istantanea di una zona, maniglia di Griglia): da solo, col centro vuoto, per vedere il punto che prendi. Le misure accanto sono bianche senza fondo: sul cielo chiaro si leggono poco.</p>
+    <div class="hk"><div class="sc" style="height:60px;background:linear-gradient(rgba(13,27,46,.35),rgba(13,27,46,.35)),linear-gradient(var(--cielo-alto),var(--cielo-basso))"><span class="p" data-p="mirino" style="left:150px;top:26px"></span><span class="cartellino-aiuto cart" style="left:166px;top:34px">1280 × 800</span></div><span class="nota">Il mirino da solo, con le misure in un cartellino; lo stesso per il contagocce dei colori.</span></div>
     <span class="ko">✗</span>
     <hr>
 
-    <span class="nota" style="color:var(--inchiostro-3)">Nessuna foto: non esistono.</span>
-    <p><b>Attesa e copia</b>: un'app che non risponde ha la freccia di sempre; portando con Ctrl non cambia niente.</p>
+    <span class="nota" style="color:var(--inchiostro-3)">Nessuna foto: non si vedono ancora.</span>
+    <p><b>Attesa e copia</b>: un'app che non risponde ha la freccia di sempre. Il più della copia è disegnato, ma portando con Ctrl non compare ancora.</p>
     <div class="hk"><div class="sc" style="height:48px"><span class="p" data-p="attesa" style="left:40px;top:10px"></span><span class="p" data-p="copia" style="left:170px;top:10px"></span></div><span class="nota">Se un foglio non risponde da 2 secondi, sopra di lui gira un anello di luce accanto alla freccia (altrove niente). Portando con Ctrl, un più in un tondo di luce.</span></div>
     <span class="ko">✗</span>
     <hr>
@@ -135,13 +135,13 @@
     <hr>
 
     <div class="vera" style="--x:0;--y:700;--w:240;--h:100;--k:1"><div><img src="vere/giorno/puntatore_orizzonte_2560x1600.png"></div></div>
-    <p><b>Tessere dell'Orizzonte</b>: mentre la porti non si muove niente ed esce il cartellino della tessera sotto la punta; il nuovo ordine si vede solo dopo.</p>
+    <p><b>Tessere dell'Orizzonte</b>: mentre la porti non si muove niente; il nuovo ordine si vede solo dopo.</p>
     <div class="hk"><div class="sc" style="height:90px;background:linear-gradient(var(--cielo-alto),var(--cielo-basso))"><div style="position:absolute;left:10px;top:40px;width:196px;height:44px;border-radius:22px;background:var(--carta);box-shadow:var(--alone-tessera)"></div><span class="tess" data-t="browser" style="left:18px;top:48px"></span><span class="tess" data-t="documenti" style="left:52px;top:48px"></span><div class="riga-luce" style="left:96px;top:50px;width:2px;height:24px"></div><span class="tess" data-t="musica" style="left:130px;top:48px"></span><span class="tess" data-t="file" style="left:84px;top:18px;box-shadow:var(--alone-menu)"></span><span class="p" data-p="freccia" style="left:100px;top:32px"></span></div><span class="nota">La tessera segue la punta, le altre si scostano per farle posto; il cartellino tace finché porti.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:0;--y:0;--w:1280;--h:800;--k:.34"><div><img src="vere/giorno/puntatore_affianca_2560x1600.png"></div></div>
-    <p><b>Foglio sul bordo</b> (Affianca): il posto che prenderà è un vetro bianco disegnato sopra il foglio, che sparisce sotto.</p>
+    <p><b>Foglio sul bordo</b> (Affianca): il posto che prenderà è un vetro bianco sfocato disegnato sopra il foglio, che sparisce sotto.</p>
     <div class="hk"><div class="schermo"><div class="posto" style="left:4px;top:4px;width:144px;height:142px"></div><div class="mini-f" style="left:-30px;top:40px;width:150px;height:90px"><div class="testa"></div></div><span class="p" data-p="freccia" style="left:1px;top:56px"></span></div><span class="nota">Il posto è un velo di luce con l'anello, sotto il foglio che porti: lo vedi mentre lo lasci.</span></div>
     <span class="ko">✗</span>
     <hr>

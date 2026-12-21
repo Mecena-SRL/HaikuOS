@@ -146,9 +146,11 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Schede fissate (Ivan 21/12/2026: la seconda riga tiene le fissate).** Fatto: «Fissa la scheda» / «Libera la scheda» nel menu del titolo dei fascicoli (`Win::fissa`), le fissate stanno prime, Ctrl+W e «Chiudi» non le chiudono, si ricordano nei tavoli (bit 29 del campo del fascicolo). Da fare: la riga propria (schede aperte 36/28, fissate su incavo sotto), trascinare giù per fissare, schede che scorrono.
 
+**Portare col puntatore** (`desk/src/desk/porta.rs`, bibbia §7). L'app dice cosa porta (`App::carried`: i file e il riquadro da cui vengono), lo disegna sollevato (`paint_carried`), dice in che cartella cadrebbe (`posa`) e lo riceve (`riceve`). Il sistema fa figura, gettone, numero, anello, cartellino, Ctrl, Esc, le soste di 0,8 s, lo scorrimento ai bordi e «Annulla». Oggi lo dichiara File; restano le schede di Appunti e Gestionale, che si portano ancora da sé, e il menu col tasto destro.
+
 ## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
 
-La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launchpad non ci sono più; Super, Super+Spazio, la lente in alto e le lettere scritte in Visualizzazione attività portano tutte lì. I risultati stanno in tre gruppi (App, File, Comandi e impostazioni), con le lettere trovate in grassetto (`ui::trovato`).
+La ricerca del sistema è **una**: l'Indice. I vecchi pannelli Spotlight e Launchpad non ci sono più; Super, Super+Spazio, la lente in alto e le lettere scritte in Visualizzazione attività o sulla scrivania senza fogli davanti portano tutte lì. I risultati stanno in tre gruppi (App, File, Comandi e impostazioni), con le lettere trovate in grassetto (`ui::trovato`).
 
 **Indice aperto** (`desk/src/desk/indice.rs`): una pagina a tutto schermo; aperta, la scrivania sotto non si disegna. Le app stanno su **scaffali** col nome; trascinando si riordinano, una sull'altra fa una cartella, sull'Orizzonte si fissa, in fondo nasce uno scaffale nuovo. Lo stesso si fa coi tasti («Sposta», frecce, Invio) e dal menu; tutto si annulla (Ctrl+Z o «Annulla»). L'ordine si salva coi tavoli, solo se diverso da quello di partenza: righe `scaffale Nome|File|Ufficio:Carta,Griglia` e `fisse …`. Un'app nuova del sistema va da sola nello scaffale della sua famiglia.
 

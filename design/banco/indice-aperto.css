@@ -32,7 +32,7 @@ b[data-t], b[data-tt], b[data-f], b[data-k] { display: block; flex: none; } b[da
 .cart-app { width: 48px; height: 48px; padding: 6px; display: grid; grid-template-columns: 17px 17px; gap: 2px; place-content: center; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea); }
 .cart-app b { width: 17px; height: 17px; } .cart-app svg { width: 17px; height: 17px; display: block; }
 /* Aperta si allarga sul posto: la prima app dove stava la cartella, il nome sopra. */
-.aperta { position: absolute; z-index: 5; padding: 0 6px 6px; } .aperta > .fondo { position: absolute; inset: 0; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea-forte); }
+.aperta { position: absolute; z-index: 5; padding: 0 6px 6px; } .aperta > .fondo { position: absolute; inset: 0; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
 .aperta .nome { position: relative; height: 38px; display: flex; align-items: center; gap: 6px; padding: 0 12px; font: 600 13px/18px var(--font-testo); color: var(--inchiostro); } .aperta .nome i { color: var(--inchiostro-3); }
 /* Mentre si scrive: i risultati sotto la casella, larghi quanto lei. */
 .trovati { position: absolute; top: 88px; left: 400px; width: 480px; } .trovati .gruppo { height: auto; padding: 12px 12px 4px; }

@@ -32,6 +32,13 @@ pub fn wait(g: &mut dyn Gpu, lines: &Lines, p: Point, now_us: &dyn Fn() -> u64) 
     Ok(())
 }
 
+/// Aspetta che la coda 0 abbia finito tutto ciò che le è stato dato.
+pub fn settle(g: &mut dyn Gpu, lines: &Lines, line: u8, now_us: &dyn Fn() -> u64) -> Result<(), Error> {
+    let p = lines.next(line);
+    g.submit(0, &[Cmd::Barrier { after: Work::ALL, before: Work::ALL }], &[], p)?;
+    wait(g, lines, p, now_us)
+}
+
 /// Tutte le prove, sulla coda 0. `line` è una linea del tempo libera.
 pub fn run(g: &mut dyn Gpu, lines: &Lines, line: u8, now_us: &dyn Fn() -> u64) -> Result<(), Failure> {
     let e = |what: &'static str| move |e: Error| (what, Some(e));
@@ -119,6 +126,16 @@ pub fn run(g: &mut dyn Gpu, lines: &Lines, line: u8, now_us: &dyn Fn() -> u64) -
     if g.submit(0, &[Cmd::Fill { dst: all(l), value: 0 }], &[], p) != Err(Error::Handle) || g.free(l) != Err(Error::Handle) {
         return Err(("riferimenti", None));
     }
+    // La memoria nuova è a zero anche dove prima c'era altro.
+    let l = g.alloc(BYTES, Heap::Local).map_err(e("memoria"))?;
+    let dirty = [Cmd::Fill { dst: all(l), value: 7 }];
+    g.submit(0, &dirty, &[], p).and_then(|_| wait(g, lines, p, now_us)).and_then(|_| g.free(l)).map_err(e("memoria"))?;
+    let l = g.alloc(BYTES, Heap::Local).map_err(e("memoria"))?;
+    let p = lines.next(line);
+    g.submit(0, &[Cmd::Copy { src: all(l), dst: all(b) }], &[], p).and_then(|_| wait(g, lines, p, now_us)).map_err(e("memoria"))?;
+    if (0..WORDS).any(|i| word(g, b, i) != Some(0)) {
+        return Err(("memoria nuova", None));
+    }
     g.drop_pipeline(pipe).map_err(e("programma"))?;
-    g.free(a).and_then(|_| g.free(b)).map_err(e("memoria"))
+    g.free(a).and_then(|_| g.free(b)).and_then(|_| g.free(l)).map_err(e("memoria"))
 }

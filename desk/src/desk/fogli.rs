@@ -333,16 +333,18 @@ impl Desk {
                         crate::app::Stato::Errore => (th.seal, 0),
                         _ => (th.accent, 1),
                     };
-                    let (cx, cy, rad) = (x + dw / 2, ty + ts * 5 / 8, (ts * 3 / 10).max(4));
-                    match forma {
-                        0 => p.circle(cx, cy, rad, c),
-                        2 => p.ring(cx, cy, rad, 2, c),
-                        _ => {
-                            p.ring(cx, cy, rad, 2, c);
-                            let old = p.clip_to(Rect::new(cx - rad, cy - rad, rad, 2 * rad));
-                            p.circle(cx, cy, rad, c);
-                            p.restore(old);
+                    // A metà fra le due parole e sul mezzo delle lettere minuscole; piccolo, in sedicesimi.
+                    let (cx, cy) = ((2 * x - 8 + dw + p.text_w(ts, "  ")) / 2 * 16, (ty + (ts * 3 + 2) / 4) * 16);
+                    let d = if forma == 0 && c != th.seal { ts * 5 } else { ts * 15 / 2 };
+                    p.seg(cx, cy, cx, cy, d, c);
+                    if forma != 0 {
+                        // Anello, o mezzo pieno: dentro torna il colore dell'intestazione.
+                        let old = p.clip_dev();
+                        if forma == 1 {
+                            p.clip_to(Rect::new(cx / 16, f.y, f.w, hh));
                         }
+                        p.seg(cx, cy, cx, cy, d - 44, th.toolbar);
+                        p.set_clip_dev(old);
                     }
                     p.text(x + dw, ty, ts, sub.trim_start_matches('·'), th.text3);
                 }

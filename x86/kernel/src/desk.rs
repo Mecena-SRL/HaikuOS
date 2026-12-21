@@ -141,7 +141,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::kfs::tables_write(t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
-    d.set_wall_gen(Some(crate::vgpu::wallpaper));
+    d.set_wall_gen(Some(crate::gpus::wallpaper));
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);

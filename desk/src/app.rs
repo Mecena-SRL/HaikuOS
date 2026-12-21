@@ -574,7 +574,12 @@ pub type Menu = (&'static str, Vec<MenuItem>);
 pub enum Cursor {
     Arrow,
     Text,
+    /// Solo sui collegamenti: la freccia col tondo di luce e la catena.
     Hand,
+    /// Mirino: istantanee, contagocce, la maniglia di Griglia.
+    Cross,
+    /// La freccia col più: portando con Ctrl si copia.
+    Copy,
     ResizeH,
     ResizeV,
     ResizeD1,
@@ -726,12 +731,21 @@ pub trait App {
     fn typing(&self) -> bool {
         false
     }
-    /// I file che l'app sta trascinando (File): portati fuori dal foglio li prende il sistema, che li
-    /// apre con l'app su cui cadono o li butta nel Cestino (docs/analisi-ui-ux.md F11).
-    fn carried(&self) -> Vec<Id> {
-        Vec::new()
+    /// I file che l'app sta portando (prima quello preso) e il riquadro da cui viene: figura, posto e
+    /// rilascio li fa il sistema (`desk/porta.rs`).
+    fn carried(&self) -> Option<(Vec<Id>, Rect)> {
+        None
     }
-    /// Un file da aprire nella finestra già aperta (app a finestra unica). Falso se non lo prende.
+    /// Disegna in `r` la cosa presa, sollevata dentro il foglio: il sistema mette la carta sotto.
+    fn paint_carried(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
+    /// La cartella in cui cadrebbe un file lasciato in (x, y), il riquadro da accendere, e vero se è
+    /// quella già aperta lì (se no, fermandosi, si apre con `give`).
+    fn posa(&self, _fs: &Fs, _x: i32, _y: i32) -> Option<(Rect, Id, bool)> {
+        None
+    }
+    /// File lasciati su questo foglio, nella cartella `dir` detta da `posa`: si spostano, o si copiano.
+    fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
+    /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
         false
     }

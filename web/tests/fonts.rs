@@ -63,11 +63,22 @@ fn font_face_rules_pick_a_readable_source() {
     let f = faces("@font-face{font-family:'Mano';src:url(a.woff2) format('woff2'),url(a.woff) format('woff')} \
                    @font-face{font-family:Mano;font-weight:700;font-style:italic;src:url(b.ttf)} \
                    @font-face{font-family:Solo2;src:url(c.woff2) format('woff2')}");
-    let got: Vec<(&str, bool, bool, &str)> = f.iter().map(|f| (f.family.as_str(), f.bold, f.italic, f.url.as_str())).collect();
-    assert_eq!(got, [("mano", false, false, "a.woff2"), ("mano", true, true, "b.ttf"), ("solo2", false, false, "c.woff2")]);
-    let w = |b, i| WebFont { family: "mano".into(), bold: b, italic: i, data: Vec::new() };
-    let fonts = [w(false, false), w(true, true)];
-    assert_eq!(choose(&fonts, &["Altro".into(), "Mano".into()], true, true), 2);
-    assert_eq!(choose(&fonts, &["Mano".into()], false, false), 1);
-    assert_eq!(choose(&fonts, &["serif".into()], false, false), 0);
+    let got: Vec<(&str, u16, bool, &str)> = f.iter().map(|f| (f.family.as_str(), f.weight.0, f.italic, f.url.as_str())).collect();
+    assert_eq!(got, [("mano", 400, false, "a.woff2"), ("mano", 700, true, "b.ttf"), ("solo2", 400, false, "c.woff2")]);
+}
+
+#[test]
+fn weights_and_ranges_pick_the_nearest_font() {
+    let f = faces("@font-face{font-family:A;font-weight:100 900;src:url(a.ttf);unicode-range:U+0-FF, U+131,U+4??}");
+    assert_eq!((f[0].weight, f[0].range.as_slice()), ((100, 900), &[(0, 0xff), (0x131, 0x131), (0x400, 0x4ff)][..]));
+    let w = |a, b, i| WebFont { family: "mano".into(), weight: (a, b), italic: i, data: Vec::new() };
+    let pick = |fonts: &[WebFont], want, it| choose(fonts, &["Altro".into(), "Mano".into()], want, it);
+    let two = [w(400, 400, false), w(700, 700, true)];
+    assert_eq!([pick(&two, 700, true), pick(&two, 400, false), pick(&two, 700, false)], [2, 1, 1]);
+    // 500 sale prima fino a 500, poi scende; 600 sale; 300 scende.
+    let four = [w(200, 200, false), w(400, 400, false), w(600, 600, false), w(900, 900, false)];
+    assert_eq!([500, 600, 700, 300, 100].map(|n| pick(&four, n, false)), [2, 3, 4, 1, 1]);
+    assert_eq!(pick(&[w(100, 900, false), w(400, 400, false)], 700, false), 1);
+    assert_eq!(choose(&two, &["serif".into()], 400, false), 0);
+    assert_eq!([w(100, 900, false).drawn(), w(600, 800, false).drawn()], [400, 600]);
 }

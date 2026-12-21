@@ -13,12 +13,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | giorno | `inchiostro-3` | `carta` | 5.33 | 4.5 | sì | testo |
 | giorno | `inchiostro-3` | `carta-incavo` | 4.65 | 4.5 | sì | testo |
 | giorno | `inchiostro-3` | `carta-viva` | 5.46 | 4.5 | sì | testo |
-| giorno | `linea-forte` | `carta` | 3.44 | 3.0 | sì | bordo dei controlli |
+| giorno | `linea-forte` | `carta` | 3.44 | 3.0 | sì | linea da sola |
 | giorno | `sigillo` | `carta` | 5.31 | 3.0 | sì | forma d'attenzione |
 | giorno | `sigillo-testo` | `carta` | 5.31 | 4.5 | sì | testo d'attenzione |
 | giorno | `bene-testo` | `carta` | 5.32 | 4.5 | sì | testo |
 | giorno | `avviso-testo` | `carta` | 5.28 | 4.5 | sì | testo |
-| giorno | `linea-forte` | `carta-incavo` | 3.00 | 3.0 | sì | bordo dei controlli |
+| giorno | `linea-forte` | `carta-incavo` | 3.00 | 3.0 | sì | linea da sola |
 | giorno | `sigillo` | `carta-incavo` | 4.63 | 3.0 | sì | forma d'attenzione |
 | giorno | `sigillo-testo` | `carta-incavo` | 4.63 | 4.5 | sì | testo d'attenzione |
 | giorno | `bene-testo` | `carta-incavo` | 4.64 | 4.5 | sì | testo |
@@ -65,12 +65,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | alba | `inchiostro-3` | `carta` | 5.28 | 4.5 | sì | testo |
 | alba | `inchiostro-3` | `carta-incavo` | 4.61 | 4.5 | sì | testo |
 | alba | `inchiostro-3` | `carta-viva` | 5.48 | 4.5 | sì | testo |
-| alba | `linea-forte` | `carta` | 3.44 | 3.0 | sì | bordo dei controlli |
+| alba | `linea-forte` | `carta` | 3.44 | 3.0 | sì | linea da sola |
 | alba | `sigillo` | `carta` | 5.24 | 3.0 | sì | forma d'attenzione |
 | alba | `sigillo-testo` | `carta` | 5.34 | 4.5 | sì | testo d'attenzione |
 | alba | `bene-testo` | `carta` | 5.32 | 4.5 | sì | testo |
 | alba | `avviso-testo` | `carta` | 5.28 | 4.5 | sì | testo |
-| alba | `linea-forte` | `carta-incavo` | 3.00 | 3.0 | sì | bordo dei controlli |
+| alba | `linea-forte` | `carta-incavo` | 3.00 | 3.0 | sì | linea da sola |
 | alba | `sigillo` | `carta-incavo` | 4.56 | 3.0 | sì | forma d'attenzione |
 | alba | `sigillo-testo` | `carta-incavo` | 4.65 | 4.5 | sì | testo d'attenzione |
 | alba | `bene-testo` | `carta-incavo` | 4.64 | 4.5 | sì | testo |
@@ -117,12 +117,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | tramonto | `inchiostro-3` | `carta` | 5.29 | 4.5 | sì | testo |
 | tramonto | `inchiostro-3` | `carta-incavo` | 4.61 | 4.5 | sì | testo |
 | tramonto | `inchiostro-3` | `carta-viva` | 5.53 | 4.5 | sì | testo |
-| tramonto | `linea-forte` | `carta` | 3.45 | 3.0 | sì | bordo dei controlli |
+| tramonto | `linea-forte` | `carta` | 3.45 | 3.0 | sì | linea da sola |
 | tramonto | `sigillo` | `carta` | 5.19 | 3.0 | sì | forma d'attenzione |
 | tramonto | `sigillo-testo` | `carta` | 5.29 | 4.5 | sì | testo d'attenzione |
 | tramonto | `bene-testo` | `carta` | 5.28 | 4.5 | sì | testo |
 | tramonto | `avviso-testo` | `carta` | 5.28 | 4.5 | sì | testo |
-| tramonto | `linea-forte` | `carta-incavo` | 3.01 | 3.0 | sì | bordo dei controlli |
+| tramonto | `linea-forte` | `carta-incavo` | 3.01 | 3.0 | sì | linea da sola |
 | tramonto | `sigillo` | `carta-incavo` | 4.53 | 3.0 | sì | forma d'attenzione |
 | tramonto | `sigillo-testo` | `carta-incavo` | 4.61 | 4.5 | sì | testo d'attenzione |
 | tramonto | `bene-testo` | `carta-incavo` | 4.60 | 4.5 | sì | testo |
@@ -169,12 +169,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | sera | `inchiostro-3` | `carta` | 6.02 | 4.5 | sì | testo |
 | sera | `inchiostro-3` | `carta-incavo` | 5.23 | 4.5 | sì | testo |
 | sera | `inchiostro-3` | `carta-viva` | 4.65 | 4.5 | sì | testo |
-| sera | `linea-forte` | `carta` | 3.48 | 3.0 | sì | bordo dei controlli |
+| sera | `linea-forte` | `carta` | 3.48 | 3.0 | sì | linea da sola |
 | sera | `sigillo` | `carta` | 6.41 | 3.0 | sì | forma d'attenzione |
 | sera | `sigillo-testo` | `carta` | 6.41 | 4.5 | sì | testo d'attenzione |
 | sera | `bene-testo` | `carta` | 10.26 | 4.5 | sì | testo |
 | sera | `avviso-testo` | `carta` | 10.19 | 4.5 | sì | testo |
-| sera | `linea-forte` | `carta-incavo` | 3.03 | 3.0 | sì | bordo dei controlli |
+| sera | `linea-forte` | `carta-incavo` | 3.03 | 3.0 | sì | linea da sola |
 | sera | `sigillo` | `carta-incavo` | 5.57 | 3.0 | sì | forma d'attenzione |
 | sera | `sigillo-testo` | `carta-incavo` | 5.57 | 4.5 | sì | testo d'attenzione |
 | sera | `bene-testo` | `carta-incavo` | 8.92 | 4.5 | sì | testo |
@@ -221,12 +221,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | notte | `inchiostro-3` | `carta` | 5.80 | 4.5 | sì | testo |
 | notte | `inchiostro-3` | `carta-incavo` | 5.13 | 4.5 | sì | testo |
 | notte | `inchiostro-3` | `carta-viva` | 4.62 | 4.5 | sì | testo |
-| notte | `linea-forte` | `carta` | 3.40 | 3.0 | sì | bordo dei controlli |
+| notte | `linea-forte` | `carta` | 3.40 | 3.0 | sì | linea da sola |
 | notte | `sigillo` | `carta` | 6.83 | 3.0 | sì | forma d'attenzione |
 | notte | `sigillo-testo` | `carta` | 6.83 | 4.5 | sì | testo d'attenzione |
 | notte | `bene-testo` | `carta` | 10.94 | 4.5 | sì | testo |
 | notte | `avviso-testo` | `carta` | 10.87 | 4.5 | sì | testo |
-| notte | `linea-forte` | `carta-incavo` | 3.01 | 3.0 | sì | bordo dei controlli |
+| notte | `linea-forte` | `carta-incavo` | 3.01 | 3.0 | sì | linea da sola |
 | notte | `sigillo` | `carta-incavo` | 6.04 | 3.0 | sì | forma d'attenzione |
 | notte | `sigillo-testo` | `carta-incavo` | 6.04 | 4.5 | sì | testo d'attenzione |
 | notte | `bene-testo` | `carta-incavo` | 9.67 | 4.5 | sì | testo |
@@ -273,13 +273,15 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | contrasto | `inchiostro-3` | `carta` | 8.19 | 7.0 | sì | testo |
 | contrasto | `inchiostro-3` | `carta-incavo` | 7.10 | 7.0 | sì | testo |
 | contrasto | `inchiostro-3` | `carta-viva` | 8.19 | 7.0 | sì | testo |
-| contrasto | `linea-forte` | `carta` | 5.25 | 3.0 | sì | bordo dei controlli |
+| contrasto | `linea-forte` | `carta` | 5.25 | 3.0 | sì | linea da sola |
 | contrasto | `sigillo` | `carta` | 7.12 | 3.0 | sì | forma d'attenzione |
+| contrasto | `linea` | `carta` | 4.74 | 3.0 | sì | bordo dei controlli |
 | contrasto | `sigillo-testo` | `carta` | 8.07 | 7.0 | sì | testo d'attenzione |
 | contrasto | `bene-testo` | `carta` | 8.12 | 7.0 | sì | testo |
 | contrasto | `avviso-testo` | `carta` | 8.10 | 7.0 | sì | testo |
-| contrasto | `linea-forte` | `carta-incavo` | 4.55 | 3.0 | sì | bordo dei controlli |
+| contrasto | `linea-forte` | `carta-incavo` | 4.55 | 3.0 | sì | linea da sola |
 | contrasto | `sigillo` | `carta-incavo` | 6.17 | 3.0 | sì | forma d'attenzione |
+| contrasto | `linea` | `carta-incavo` | 4.11 | 3.0 | sì | bordo dei controlli |
 | contrasto | `sigillo-testo` | `carta-incavo` | 7.00 | 7.0 | sì | testo d'attenzione |
 | contrasto | `bene-testo` | `carta-incavo` | 7.04 | 7.0 | sì | testo |
 | contrasto | `avviso-testo` | `carta-incavo` | 7.02 | 7.0 | sì | testo |

@@ -7,6 +7,7 @@ pub mod svg;
 pub mod webp;
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Errori di decodifica comuni (WebP, VP8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,27 +59,42 @@ pub fn decode(data: &[u8]) -> Option<Image> {
 /// Immagini decodificate di un documento, per URL risolto.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImageCache {
-    pub entries: Vec<(alloc::string::String, Image)>,
+    entries: Vec<(alloc::string::String, u32, Image)>,
     /// Caratteri web (`@font-face`) della pagina: il layout li usa per misurare, il disegno per scrivere.
     pub fonts: Vec<crate::font::WebFont>,
 }
 
 impl ImageCache {
     pub fn get(&self, url: &str) -> Option<&Image> {
-        self.entries.iter().find(|(u, _)| u == url).map(|(_, i)| i)
+        self.find(url).map(|(_, i)| i)
+    }
+
+    /// Come `get`, con il numero del contenuto: cambia a ogni sostituzione, chi disegna ci tiene
+    /// legate le copie ridimensionate.
+    pub fn find(&self, url: &str) -> Option<(u32, &Image)> {
+        self.entries.iter().find(|e| e.0 == url).map(|e| (e.1, &e.2))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Image)> {
+        self.entries.iter().map(|e| (e.0.as_str(), &e.2))
     }
 
     pub fn insert(&mut self, url: alloc::string::String, img: Image) {
         if self.get(&url).is_none() {
-            self.entries.push((url, img));
+            self.entries.push((url, fresh(), img));
         }
     }
 
     /// Mette `img` al posto di quella con la stessa chiave (fotogrammi dei video).
     pub fn replace(&mut self, url: &str, img: Image) {
-        match self.entries.iter_mut().find(|(u, _)| u == url) {
-            Some(e) => e.1 = img,
-            None => self.entries.push((url.into(), img)),
+        match self.entries.iter_mut().find(|e| e.0 == url) {
+            Some(e) => (e.1, e.2) = (fresh(), img),
+            None => self.entries.push((url.into(), fresh(), img)),
         }
     }
+}
+
+fn fresh() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }

@@ -32,6 +32,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod gpus;
 mod vgpu;
 mod nvgpu;
 mod fwbox;
@@ -334,17 +335,11 @@ pub extern "C" fn kmain() -> ! {
             None => "[avviso] SSE spento: prova dei registri delle app saltata\n",
         });
     }
-    // virtio-gpu (docs/virtio-gpu.md): misure del flush contro VBE e prova del backend fusion.
+    // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
     if let Some(f) = &fbo {
-        vgpu::bench(f);
+        gpus::bench(f);
     }
-    vgpu::fusion_selftest();
-    #[cfg(feature = "virgl-resize-test")]
-    vgpu::resize_selftest();
-    #[cfg(feature = "virgl-resize-test")]
-    vgpu::fp32_selftest();
-    vgpu::wallpaper_selftest();
-    vgpu::report();
+    gpus::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
     #[cfg(feature = "iommu")]

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # virtio-gpu in QEMU sulla scrivania vettoriale (docs/virtio-gpu.md). Richiede build/haikuos.img.
 # 512 MB: serve l'heap grande della scrivania configurata. VGA con 16 MB: schermo fino a 1920x1200.
-# 1) VGA + virtio-gpu-pci: driver attivo, misure, fusion, scrivania sull'host;
+# 1) VGA + virtio-gpu-pci: driver attivo, misure, scrivania sull'host;
 # 2) solo VGA: ripiego su VBE, stessa scrivania (confronto dei fotogrammi);
 # 3) solo virtio-gpu (niente VBE): scrivania disegnata solo dal driver;
-# 4) virtio-gpu con 3D virgl (Xvfb + Mesa nell'host): calcolo vero sulla GPU e fusion GPU + CPU.
+# 4) virtio-gpu con 3D virgl (Xvfb + Mesa nell'host): prova di conformità e calcolo vero sulla GPU.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -79,9 +79,6 @@ check $L "calcolato dalla CPU"
 grep -F "[desk] sfondo" $L
 check $L "[profilo] flush virtio-gpu "
 check $L "[profilo] flush VBE "
-check $L "[fusion] sonda virtio-gpu"
-check $L "[fusion] GPU + CPU: "
-absent $L "ERRATA"
 check $L "[mk] gpu-virtio pronto"
 check $L "[ok] gpu-virtio: schermo dietro il canale mk"
 check $L "[ok] scrivania configurata"
@@ -118,14 +115,10 @@ else
   # Fino al primo fotogramma della scrivania: lo sfondo lo calcola la GPU.
   for _ in $(seq 1 400); do grep -qF -e "[desk] sfondo" -e "[PANIC]" $L 2>/dev/null && break; sleep 0.5; done
   kill $pid 2>/dev/null; wait $pid 2>/dev/null
-  grep -F -e "virtio-gpu 3D" -e "[gpu]" -e "[fusion]" -e "[desk] sfondo" $L
-  check $L "[ok] virtio-gpu 3D: contesto virgl"
-  check $L "[gpu] calcolo virgl: 65536 unita' splitmix64, somma corretta"
-  check $L "[fusion] solo GPU: "
-  check $L "[fusion] GPU + CPU: "
+  grep -F -e "virtio-gpu 3D" -e "[gpu]" -e "[desk] sfondo" $L
+  check $L "prova di conformità superata"
   check $L "[gpu] sfondo 160x100: uguale alla CPU"
   check $L "calcolato dalla GPU"
-  absent $L "ERRATA"
   absent $L ": errore"
 fi
 exit $fail
