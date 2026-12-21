@@ -2478,14 +2478,8 @@ impl Desk {
                     let body = if on { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if on { "Password impostata" } else { "Password rimossa" }, body);
                 }
-                Req::NowPlaying => {
-                    if !self.media.title.is_empty() && self.media.playing {
-                        let (t, a) = (self.media.title.clone(), self.media.artist.clone());
-                        if self.active_app() != Some(AppKind::Music) {
-                            self.notify(AppKind::Music, "In riproduzione", &format!("{} — {}", t, a));
-                        }
-                    }
-                }
+                // Un solo avviso per volta (bibbia §7): il brano che suona sta nel Foglio del giorno, non in un biglietto.
+                Req::NowPlaying => {}
             }
         }
     }
@@ -4415,7 +4409,8 @@ impl Desk {
         }
         // Scorciatoie globali.
         match k {
-            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Spotlight),
+            // Una ricerca sola (bibbia §7): Super+Spazio apre l'Indice, che cerca scrivendo.
+            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Launcher),
             // Super+Tab: Tavoli; Alt+Tab: cambia finestra.
             Key::Tab if sup => return self.show_overlay(Overlay::Mission),
             Key::Tab if m.alt => {
@@ -4570,6 +4565,13 @@ impl Desk {
                     Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
                     // Senza ricerca le frecce scelgono un foglio, Invio lo porta davanti.
                     Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => return self.frecce_key(k),
+                    // Le lettere battute in Attività passano all'Indice: la ricerca è una sola.
+                    Key::Char(_) if !m.cmd() => {
+                        self.show_overlay(Overlay::Launcher);
+                        self.query.key(k, m);
+                        self.search_sel = 0;
+                        return;
+                    }
                     _ => {
                         if self.query.key(k, m) {
                             self.search_sel = 0;
@@ -4919,7 +4921,7 @@ impl Desk {
             }
             1000 => self.show_overlay(Overlay::Notifications), // orologio
             1001 => self.show_overlay(Overlay::Control),
-            1002 => self.show_overlay(Overlay::Spotlight),
+            1002 => self.show_overlay(Overlay::Launcher),
             1003 if self.menu_alto() => self.system_screen(), // spegni
             1003 => self.show_overlay(Overlay::Control), // wifi
             // Capsula ambra mentre si registra lo schermo: un clic la ferma.
@@ -8210,11 +8212,7 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 12, cells[0].y - 12, cells.last().unwrap().r() - cells[0].x + 24, cells[0].h + 24 + th.fs + 8);
-        if self.cfg.switcher == Switcher::Thumbnails {
-            self.panel(p, r, 18);
-        } else {
-            self.panel(p, r, 18);
-        }
+        self.panel(p, r, 18);
         for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
             if i == self.switch_sel {
                 p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
@@ -8845,7 +8843,7 @@ impl Desk {
         let r = r0.offset(0, dy);
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 6);
+        self.panel(p, r, 14);
         let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
         ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca app, file e comandi", &th);
         let searching = !self.query.text.trim().is_empty();
@@ -8854,32 +8852,36 @@ impl Desk {
                 let tr = tr.offset(0, dy);
                 let (label, sym) = INDICE[i];
                 let on = i == self.launcher_cat;
+                // I segmenti del sistema: la scelta è una capsula di luce con segno e parola bianchi.
+                let ink = th.on(th.accent);
                 if on {
-                    p.rrect(tr, 6, th.sel_soft);
-                    p.fill(Rect::new(tr.x + 10, tr.b() - 2, tr.w - 20, 2), th.accent);
+                    p.rrect(tr, 14, th.accent);
                 } else if tr.contains(self.mx, self.my) {
-                    p.rrect(tr, 6, th.hover);
+                    p.rrect(tr, 14, th.hover);
                 }
-                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { th.accent } else { th.text2 });
+                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { ink } else { th.text2 });
                 let wt = if on { Weight::Medium } else { Weight::Regular };
                 let lw = p.text_w_ex(th.fs_small, label, crate::text::Face::Ui, wt).min(tr.w - 4);
-                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { th.text } else { th.text2 }, tr.w - 4, wt);
+                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { ink } else { th.text2 }, tr.w - 4, wt);
             }
         }
         let items = self.indice_items();
         for (i, rr) in self.indice_rows() {
             let rr = rr.offset(0, dy);
             let (icon, title, sub, _) = &items[i];
-            if i == self.search_sel {
-                p.rrect(rr, 6, th.sel_soft);
+            // La riga scelta, anche cercando: capsula di luce dei menu con le parole bianche.
+            let sel = i == self.search_sel;
+            if sel {
+                p.rrect(rr, rr.h / 2, th.accent);
             } else if rr.contains(self.mx, self.my) {
-                p.rrect(rr, 6, th.hover);
+                p.rrect(rr, rr.h / 2, th.hover);
             }
+            let (c1, c2) = if sel { (th.on(th.accent), th.on(th.accent)) } else { (th.text, th.text2) };
             let k = rr.h - 10;
             let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
             draw_app(p, &mut self.icons, *icon, ir);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, c1, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, c2, rr.r() - ir.r() - 16, Weight::Regular);
         }
         if items.is_empty() {
             let msg = if searching { "Nessun risultato" } else { "Nessun foglio recente" };

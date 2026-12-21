@@ -105,7 +105,7 @@ fn tiling_halves_the_work_area() {
 fn spotlight_finds_apps_files_and_math() {
     let mut d = desk(1280, 800);
     d.key(Key::Char(' '), Mods::CMD);
-    assert_eq!(d.overlay, Overlay::Spotlight);
+    assert_eq!(d.overlay, Overlay::Launcher);
     d.type_text("dolomiti");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
@@ -4193,7 +4193,7 @@ fn menu_del_file_e_proprieta() {
     clic(&mut d, jpg, SCHEDA);
     // Il nome: un clic lo apre, Invio lo cambia.
     clic(&mut d, jpg, NOME);
-    d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE }); // sceglie tutto: scrivere lo sostituisce
     for c in "Mare.jpg".chars() {
         d.key(Key::Char(c), Mods::NONE);
     }

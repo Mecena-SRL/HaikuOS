@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Il sistema: com'è oggi</title>
+<!-- Famiglia 7, il sistema (Ivan 21/12/2026: «definiamo aspetto e comportamenti degli elementi grafici… tutto»): barra in alto,
+     Regolazioni, Foglio del giorno, schermo bloccato, Indice e Cerca, Alt+Tab, Attività, Orizzonte e cartellini del sistema
+     vero contro le tavole 17-19 della bibbia. Foto da design/banco/fai.sh; si fotografa con
+     PAGINA=design/banco/sistema.html node design/manuale/foto.js 2 -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
+<link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="audit.css">
+<style>
+  .tess svg { display: block; width: 28px; height: 28px; margin: -2px; }
+  i[data-s] { display: inline-grid; place-items: center; font-style: normal; } i[data-s] svg { width: 16px; height: 16px; }
+  /* Regolazioni: i due cursori sono il cursore del sistema, come in Impostazioni. */
+  .carta-r { width: 300px; padding: 6px 14px; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
+  .num { width: 34px; text-align: right; font-size: 11px; color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }
+  /* Lo schermo bloccato, di carta. */
+  .blocco { width: 340px; height: 318px; border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 8px; padding-top: 16px; background: linear-gradient(#5B8FD0, #A9C3DA 70%, #C9CFC4); color: #FFFFFF; }
+  .blocco .data { font-size: 13px; font-weight: 500; }
+  .blocco .ora { font-size: 64px; line-height: 64px; font-weight: 200; margin-bottom: 4px; }
+  .blocco .biglietto { width: 280px; padding: 8px 10px; grid-template-columns: 24px 1fr; font-size: 12px; line-height: 16px; color: var(--inchiostro); box-shadow: var(--alone-tessera); }
+  .riga-pl { width: 280px; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 14px; background: var(--carta); box-shadow: var(--alone-tessera), 0 0 0 1px var(--linea); color: var(--inchiostro); }
+  .riga-pl .cop { width: 32px; height: 32px; border-radius: 6px; background: linear-gradient(135deg, #FF8C7A, #FFB36B); }
+  .riga-pl .tit { flex: 1; font-size: 12px; line-height: 15px; font-weight: 600; } .riga-pl .tit small { display: block; font-weight: 400; color: var(--inchiostro-2); }
+  .riga-pl i { width: 24px; height: 24px; border-radius: 12px; } .riga-pl i.su { width: 30px; height: 30px; border-radius: 15px; background: var(--accento); color: var(--su-accento); }
+  .blocco .entra { display: flex; align-items: center; gap: 8px; margin-top: auto; margin-bottom: 14px; }
+  .blocco .entra .campo { height: 30px; width: 170px; border-radius: 15px; font-size: 12px; }
+  /* Indice: il campo di Cerca, i segmenti, la scelta viva. */
+  .indice .corpo .menu { display: block; width: auto; border: 0; box-shadow: none; background: none; padding: 0; }
+  .indice .menu .voce small { margin-left: 6px; font-size: 11px; opacity: .7; } .indice .menu .voce b { font-weight: 700; }
+  .indice .segmenti { margin: 8px 12px 0; } .indice .segmenti > span { font-size: 12px; padding: 0 8px; }
+  .campo .cancella svg { width: 16px; height: 16px; }
+  /* Una ricerca sola: le porte che portano all'Indice. */
+  .porte { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; } .porte .nota { font-size: 12px; }
+  .freccia-a { font-size: 22px; color: var(--inchiostro-3); }
+  .regole4 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 18px; }
+  .regole4 p { margin: 0; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .regole4 b { color: var(--inchiostro); }
+</style></head><body>
+<section class="tavola" id="sistema">
+  <header class="tt"><span class="num">S</span><h2>Il sistema: com'è oggi</h2><p>Le superfici del sistema vero (barra in alto, Regolazioni, Foglio del giorno, schermo bloccato, Indice e Cerca, Alt+Tab, Attività, Orizzonte, cartellini) contro le tavole 17, 18 e 19 della bibbia e le regole fissate oggi per menu, controlli e player. Le isole tengono; cambiano le cose che parlano un'altra lingua: vetro, scelte grigie, tre ricerche.</p></header>
+  <div class="audit">
+    <span class="h">Nel sistema vero</span><span class="h">Oggi</span><span class="h">La regola</span><span></span>
+
+    <div class="foto"><div class="vera" style="--x:0;--y:0;--w:420;--h:32;--k:1"><div><img src="vere/giorno/stato_2560x1600.png"></div></div>
+      <div class="vera" style="--x:860;--y:0;--w:420;--h:32;--k:1"><div><img src="vere/giorno/stato_2560x1600.png"></div></div></div>
+    <p><b>Barra in alto</b>: tre isole di carta sul cielo; a sinistra l'app col suo menu, al centro l'ora, a destra lo stato, con la capsula ambra mentre si registra lo schermo.</p>
+    <p class="regola">Come la tavola 18: pillole alte 20 dentro isole da 26, velo al passaggio, inchiostro se aprono qualcosa.</p>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:930;--y:26;--w:350;--h:390;--k:.75"><div><img src="vere/giorno/regolazioni_4_foglio_2560x1600.png"></div></div></div>
+    <p><b>Regolazioni</b>: i cerchi da 44 e la batteria vanno bene; i cursori di luce e volume hanno un pomo grande col segno dentro, diversi dal cursore delle Impostazioni; il player ha i tondi grigi (vedi la tavola dei player).</p>
+    <div class="hk"><div class="carta-r">
+        <div class="scelta-riga"><i data-s="sole"></i><div class="cursore" style="margin:0 8px"><b class="pieno" style="width:80%"></b><b class="pomo" style="left:80%"></b></div><span class="num">80%</span></div>
+        <div class="scelta-riga"><i data-s="volume"></i><div class="cursore" style="margin:0 8px"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="num">60%</span></div></div>
+      <span class="nota">Il cursore del sistema, uguale alle Impostazioni: il segno a sinistra (un clic: muto, o la luce al minimo), il pomo di luce con l'anello, il valore in numeri a destra. Sotto, la riga dei player.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:240;--y:26;--w:800;--h:440;--k:.55"><div><img src="vere/giorno/desk_notifiche_2560x1600.png"></div></div></div>
+    <p><b>Foglio del giorno</b> (clic sull'ora): biglietti a sinistra, calendario a destra; tra i biglietti c'è «In riproduzione»; Silenzio in fondo è un interruttore piccolo e grigio.</p>
+    <div class="hk"><div class="fila"><span style="font-size:13px">Silenzio</span><span class="interruttore"></span></div>
+      <span class="nota">Niente biglietto «In riproduzione»: chi suona sta nelle Regolazioni. Silenzio è l'interruttore del sistema (34×20). Il resto tiene: biglietti di carta raggruppati per app, oggi di luce nel calendario, Cancella in capsula.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:400;--y:60;--w:480;--h:420;--k:.7"><div><img src="vere/giorno/desk_blocco_2560x1600.png"></div></div></div>
+    <p><b>Schermo bloccato</b>: i biglietti sono vetro bianco trasparente sopra lo sfondo, e anche qui c'è «In riproduzione».</p>
+    <div class="hk"><div class="blocco"><span class="data">Martedì 1 dicembre</span><span class="ora">12:30</span>
+        <div class="biglietto"><b class="tess" data-t="cestino"></b><span class="chi">Cestino svuotato<span>ora</span></span><span class="cosa">3 elementi eliminati</span></div>
+        <div class="riga-pl"><span class="cop"></span><span class="tit">Neve sul lago<small>Lumen Trio</small></span><i data-s="precedente"></i><i class="su" data-s="pausa"></i><i data-s="successivo"></i></div>
+        <div class="entra"><span class="avatar">A</span><span class="campo"><span class="vuoto">Password</span></span></div></div>
+      <span class="nota">Di carta come tutto il resto (principio 7: niente trasparenze continue): i biglietti con l'alone corto, chi e cosa come sempre; se qualcosa suona, la riga del player coi suoi tasti; in fondo l'avatar e la password in una capsula.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:0;--y:190;--w:340;--h:200;--k:1"><div><img src="vere/giorno/desk_indice_2560x1600.png"></div></div>
+      <div class="vera" style="--x:0;--y:190;--w:340;--h:120;--k:1"><div><img src="vere/giorno/desk_indice_cerca_2560x1600.png"></div></div></div>
+    <p><b>Indice</b> (Super): le categorie sono linguette con la riga di luce sotto; la riga scelta, anche cercando, è un velo grigio; nel campo niente × per cancellare tutto, e Alt o Ctrl con Backspace tolgono fino all'inizio invece di una parola.</p>
+    <div class="hk"><div class="indice" style="width:330px">
+        <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>copia<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
+        <span class="segmenti"><span class="si"><i data-s="orologio"></i>Recenti</span><span><i data-s="aggiungi"></i>Nuovo</span><span><i data-s="vista-griglia"></i>App</span><span><i data-s="cartella"></i>Luoghi</span></span>
+        <div class="corpo"><div class="menu">
+          <div class="voce passa"><b class="tess" data-t="testo"></b><span><b>Copia</b><small>Modifica</small></span><span class="tasto-menu">Ctrl C</span></div>
+          <div class="voce"><b class="tess" data-t="file"></b><span>Duplica qui<small>File</small></span><span class="tasto-menu">Ctrl D</span></div>
+          <div class="voce"><b class="tess" data-t="impostazioni"></b><span>Vassoio degli appunti</span><span class="tasto-menu">Super V</span></div></div></div></div>
+      <div class="fila"><div class="campo cerca attivo" style="width:180px">copia incolla<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella passa"><i data-s="chiudi"></i></span></div><span class="cartellino-aiuto">Cancella il testo <span class="t">Esc</span></span></div>
+      <div class="fila"><span class="tasto">Alt</span><span class="nota">o</span><span class="tasto">Ctrl</span><span class="nota">con</span><span class="tasto">Backspace</span><span class="freccia-a">→</span><div class="campo cerca attivo" style="width:120px">copia <span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
+      <span class="nota">Il primo risultato è già scelto, nella capsula di luce con le parole bianche, come in ogni menu; le lettere trovate in grassetto. Con del testo, in fondo al campo la × di Cancella (Ivan): toglie tutto, come Esc; Alt o Ctrl con Backspace toglie una parola, come l'Opzione del Mac. Recenti, Nuovo, App e Luoghi sono i segmenti del sistema: capsula col filo, la scelta di luce.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:320;--y:225;--w:640;--h:250;--k:.68"><div><img src="vere/giorno/desk_spotlight_2560x1600.png"></div></div>
+      <div class="vera" style="--x:330;--y:40;--w:620;--h:240;--k:.7"><div><img src="vere/giorno/desk_attivita_ricerca_2560x1600.png"></div></div></div>
+    <p><b>Tre ricerche</b>: oltre all'Indice, Super+Spazio apre un pannello suo (con l'anteprima a destra) e in Attività, scrivendo, esce un terzo elenco; e ognuna sceglie in un modo diverso.</p>
+    <div class="hk"><div class="fila" style="gap:14px">
+        <div class="porte"><span class="tasto">Super</span><span class="tasto">Super+Spazio</span><span class="nota">scrivere in Attività</span><span class="nota">scrivere sulla scrivania</span></div>
+        <span class="freccia-a">→</span>
+        <div class="indice" style="width:250px">
+          <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>fo<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
+          <div class="corpo"><div class="menu">
+            <div class="voce passa"><b class="tess" data-t="foto"></b><span><b>Fo</b>to<small>App</small></span></div>
+            <div class="voce"><b class="tess" data-t="fotocamera"></b><span><b>Fo</b>tocamera<small>App</small></span></div></div></div></div></div>
+      <span class="nota">Una ricerca sola, quella dell'Indice (tavola 18): Super la apre, Super+Spazio la apre già su Cerca, e le lettere battute in Attività o sulla scrivania finiscono lì. Il pannello di Super+Spazio e l'elenco di Attività se ne vanno: si cerca in un posto solo e i risultati sono sempre gli stessi.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:0;--y:0;--w:1280;--h:800;--k:.34"><div><img src="vere/giorno/desk_applicazioni_2560x1600.png"></div></div></div>
+    <p><b>Indice a tutto schermo</b> (una scelta del primo avvio): le app in una griglia sopra lo sfondo sfocato, come il Launchpad del Mac.</p>
+    <p class="regola">Da ridisegnare, non da Mac (Ivan: «vuoi proporre un launcher delle app differente?»): tre proposte nella tavola «Indice grande», di carta, con Cerca e i segmenti dell'Indice. Niente sfocature continue (principio 7).</p>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:420;--y:340;--w:440;--h:160;--k:1"><div><img src="vere/giorno/desk_cmdtab_2560x1600.png"></div></div></div>
+    <p><b>Alt+Tab</b>: le tessere delle app in un pannello; quella scelta sta in un incavo grigio, il nome sotto.</p>
+    <p class="regola">Tiene, com'è oggi (Ivan: «mi piaceva di più il vecchio»): la tessera scelta nell'incavo grigio, il nome sotto.</p>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:0;--y:0;--w:1280;--h:800;--k:.34"><div><img src="vere/giorno/desk_mission_2560x1600.png"></div></div></div>
+    <p><b>Attività</b> (Super+Tab): i tavoli in fila in alto col +, i fogli aperti sotto.</p>
+    <p class="regola">Tiene. Solo la casella di ricerca in alto se ne va: scrivere porta all'Indice.</p>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:0;--y:748;--w:440;--h:52;--k:1"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div>
+      <div class="vera" style="--x:840;--y:748;--w:440;--h:52;--k:1"><div><img src="vere/giorno/isole_basso_2560x1600.png"></div></div></div>
+    <p><b>Orizzonte</b>: tre isole; l'Indice e le app fisse, i fogli aperti col nome (quello davanti d'inchiostro), Scaricati e Cestino.</p>
+    <p class="regola">Come la tavola 18.</p>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="foto"><div class="vera" style="--x:1000;--y:0;--w:280;--h:80;--k:1.4"><div><img src="vere/giorno/cartellini_2560x1600.png"></div></div></div>
+    <p><b>Cartellini</b>: i timer di Orologio pendono dall'isola dello stato, capsule col segno, il nome e il tempo.</p>
+    <p class="regola">Come la tavola 17.</p>
+    <span class="ok">✓</span>
+  </div>
+
+  <h3 class="sez" style="margin-top:48px">La regola del sistema</h3>
+  <div class="regole4">
+    <p><b>Una lingua sola.</b> Le superfici del sistema usano gli stessi mattoni delle app: la scelta viva è una capsula di luce con le parole bianche (Indice e menu), i selettori sono segmenti, i cursori sono il cursore del sistema, gli interruttori l'interruttore.</p>
+    <p><b>Una ricerca sola.</b> Si cerca scrivendo nell'Indice: Super, Super+Spazio o le lettere battute in Attività e sulla scrivania portano lì. Il primo risultato è già scelto, le lettere trovate in grassetto; la × o Esc tolgono le lettere, Esc a casella vuota chiude.</p>
+    <p><b>Di carta.</b> Niente vetro né sfocature continue, nemmeno sullo schermo bloccato: biglietti, Regolazioni, Indice e pannelli sono carta con l'alone del loro livello.</p>
+    <p><b>Chi suona.</b> Il player sta nelle Regolazioni e, se qualcosa suona, sullo schermo bloccato; mai come biglietto «In riproduzione» nel Foglio del giorno.</p>
+  </div>
+</section>
+<script src="../manuale/icone.js"></script>
+<script>
+document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s"'));
+document.querySelectorAll('[data-t]').forEach(b => b.innerHTML = tessera(TESSERE.find(t => t[0] === b.dataset.t), TINTE.giorno));
+Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
+  e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
+</script>
+</body></html>

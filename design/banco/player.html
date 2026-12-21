@@ -22,7 +22,7 @@
   .avanza { height: 3px; background: var(--linea); border-radius: 2px; } .avanza b { display: block; height: 3px; border-radius: 2px; background: var(--accento); }
   /* Il video al buio, coi tasti sopra un velo in fondo. */
   .vid { position: relative; border-radius: 8px; overflow: hidden; background: radial-gradient(60% 35% at 50% 40%, rgba(91, 224, 181, .55), transparent), linear-gradient(#07202E, #0D1B2E 70%, #05080C); }
-  .vid .velo { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 4px; padding: 26px 12px 8px; background: linear-gradient(transparent, rgba(5, 8, 12, .72)); }
+  .vid .velo { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 4px; padding: 26px 10px 10px; background: linear-gradient(transparent, rgba(5, 8, 12, .72)); }
   .vid .tasti, .vid .tempo { color: #FFFFFF; } .vid .tempo { font-size: 12px; }
   .vid .cursore .pomo { box-shadow: 0 0 0 3px #FFFFFF; } .vid .cursore::before { background: rgba(255, 255, 255, .3); box-shadow: none; }
   .vid .tit { color: #FFFFFF; }
@@ -46,17 +46,49 @@
   .visore .testina::before { content: ''; position: absolute; left: -4px; top: -1px; width: 10px; height: 10px; border-radius: 5px; background: var(--accento); }
   .tel { width: 300px; border-radius: 8px; overflow: hidden; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); }
   .tel .fila { padding: 8px 12px 10px; }
-  /* Anteprima rapida (Ivan 21/12/2026: «poco bordo trasparente, più minimal»): la cosa stessa in un bordo di
-     6 punti d'inchiostro al 40%, senza sfocatura, con l'alone; nome e «Apri con» sul velo in alto. */
-  .tavolo { position: relative; width: 440px; height: 258px; border-radius: 8px; overflow: hidden; background: linear-gradient(var(--cielo-alto), var(--cielo-basso)); }
-  .tavolo .dietro { position: absolute; left: 14px; top: 18px; width: 230px; height: 260px; border-radius: 12px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); }
+  /* Anteprima rapida (Ivan 21/12/2026): un foglio come gli altri. Nella testa da 40, a sinistra il cerchio corallo
+     e il segno Apri con, a destra il nome del file; la carta prende il colore della cosa: il buio per un video, la
+     copertina sfocata per un brano (fatta una volta sola da una copia di 8×8 punti, con un velo d'inchiostro). */
+  .tavolo { position: relative; width: 440px; border-radius: 8px; overflow: hidden; background: linear-gradient(var(--cielo-alto), var(--cielo-basso)); }
+  .tavolo .dietro { position: absolute; left: 14px; top: 18px; width: 230px; height: 400px; border-radius: 12px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); }
   .tavolo .dietro i { display: block; height: 14px; margin: 12px 14px 0; border-radius: 3px; background: var(--carta-incavo); }
-  .cornice { position: absolute; padding: 6px; border-radius: 16px; background: rgba(13, 27, 46, .4); box-shadow: var(--alone-menu); }
-  .cornice .vid { border-radius: 10px; }
-  .vid .sopra { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 8px; padding: 8px 10px 22px; background: linear-gradient(rgba(5, 8, 12, .62), transparent); font-size: 12px; font-weight: 600; color: #FFFFFF; }
-  .vid .sopra .capsula { margin-left: auto; height: 24px; background: rgba(255, 255, 255, .2); color: #FFFFFF; }
-  .chiudi { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 8px; background: var(--comando-chiudi); }
-  .chiudi::before { content: '×'; font: 700 12px/1 var(--font-testo); color: #FFFFFF; margin-top: -1px; }
+  .ante { position: absolute; overflow: hidden; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-foglio); color: var(--inchiostro); }
+  .ante .testa { display: flex; align-items: center; height: 40px; padding: 0 10px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  /* × e Apri con al passo dei tre comandi del foglio: 20 punti, 25 tra i centri (Ivan: «allineali e avvicinali»). */
+  .ante .testa i { display: grid; place-items: center; width: 20px; height: 20px; margin-left: 5px; border-radius: 10px; }
+  .ante .testa i svg { width: 16px; height: 16px; }
+  .ante .testa b { margin-left: auto; font-weight: 600; }
+  .ante .vid { border-radius: 0; }
+  /* Per un video la testa è un velo sfumato sopra l'immagine (Ivan 21/12/2026: «invece del pieno un gradiente»). */
+  .ante .testa.sopra { position: absolute; left: 0; right: 0; top: 0; height: 64px; align-items: flex-start; padding-top: 10px; background: linear-gradient(rgba(5, 8, 12, .62), transparent); color: #FFFFFF; }
+  .ante .testa.sopra b { line-height: 20px; }
+  .ante.brano { color: #FFFFFF; background: #7A4A44; }
+  .ante.brano::before { content: ''; position: absolute; inset: -40px; background: radial-gradient(50% 50% at 35% 35%, #FFB0A0, transparent), linear-gradient(135deg, #FF8C7A, #FFB36B); filter: blur(28px); }
+  .ante.brano::after { content: ''; position: absolute; inset: 0; background: rgba(13, 27, 46, .35); }
+  .ante.brano > * { position: relative; z-index: 1; }
+  /* Brano (Ivan: «equilibrato, ben proporzionato»): tutto a 10 punti dai bordi come il cerchio corallo, la copertina
+     larga quanto il foglio (curva 10, concentrica al 20), subito sotto il tempo largo uguale coi tempi ai capi. */
+  .ante .corpo { display: flex; flex-direction: column; align-items: center; padding: 0 10px 16px; }
+  .ante .corpo .cop { width: 240px; height: 240px; border-radius: 10px; box-shadow: var(--alone-tessera); }
+  .ante .corpo .tempo { flex-wrap: wrap; justify-content: space-between; gap: 4px 0; margin-top: 12px; } .ante .corpo .tempo .cursore { flex: 0 0 100%; }
+  .ante .corpo .tit { flex: none; margin-top: 10px; text-align: center; font-size: 15px; line-height: 20px; color: #FFFFFF; }
+  .ante .corpo .tasti { gap: 16px; margin-top: 10px; }
+  .ante .corpo .tit small { font-size: 13px; color: rgba(255, 255, 255, .78); }
+  .ante .corpo .tasti, .ante .corpo .tempo { color: #FFFFFF; } .ante .corpo .tempo { align-self: stretch; color: rgba(255, 255, 255, .8); }
+  .ante .cursore .pomo, .vid .vol .cursore .pomo { box-shadow: 0 0 0 3px #FFFFFF; }
+  .ante .cursore::before { background: rgba(255, 255, 255, .3); box-shadow: none; }
+  .chiudi { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 10px; background: var(--comando-chiudi); }
+  .chiudi::before { content: '×'; font: 700 14px/1 var(--font-testo); color: #FFFFFF; margin-top: -1px; }
+  /* Il volume sopra il video si allarga sul posto, come la lente di Cerca. */
+  .vid .vol { display: flex; align-items: center; gap: 4px; height: 28px; padding-right: 12px; border-radius: 14px; background: rgba(255, 255, 255, .16); color: #FFFFFF; }
+  .vid .vol i { display: grid; place-items: center; width: 28px; height: 28px; } .vid .vol i svg { width: 18px; height: 18px; }
+  .vid .vol .cursore { flex: none; width: 72px; }
+  .vid .vol .num { width: 30px; font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
+  /* Casuale e Ripeti ai due capi della riga del tempo, nella riga. */
+  .tempo .capo { flex: none; display: grid; place-items: center; width: 20px; height: 20px; color: var(--inchiostro-3); }
+  .tempo .capo svg { width: 16px; height: 16px; } .tempo .capo.acceso { color: var(--accento); }
+  .visore.stretto { width: auto; } .visore.stretto .riga32 { padding: 0 8px; border-top: 0; }
+  .grandi { display: flex; gap: 20px; margin-top: 12px; color: var(--inchiostro); } .grandi i svg { width: 40px; height: 40px; }
   .scelte { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 8px; }
   .scelte .pl { width: auto; }
   .regole4 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 18px; }
@@ -78,7 +110,7 @@
 
     <div class="vera" style="--x:190;--y:80;--w:900;--h:645;--k:.48"><div><img src="vere/giorno/desk_video_2560x1600.png"></div></div>
     <p><b>Musica</b>, un video: sta sulla carta in un riquadro, col titolo sotto e i tasti nella barra del foglio; niente tasti sopra il video, niente schermo intero.</p>
-    <div class="hk"><div class="vid" style="width:440px;height:230px"><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:8%"></span><span class="pomo" style="left:8%"></span></span></div>
+    <div class="hk"><div class="vid" data-theme="sera" style="width:440px;height:230px"><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:8%"></span><span class="pomo" style="left:8%"></span></span></div>
       <div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo">0:05 / 1:15</span><span class="tit" style="font-weight:400">Aurora boreale</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div>
       <span class="nota">Al buio: il video riempie il foglio, che si fa scuro. I tasti stanno sopra, su un velo in fondo: compaiono quando muovi il puntatore e spariscono dopo 2 s mentre suona; in pausa restano. Doppio clic o F: schermo intero.</span></div>
     <span class="ko">✗</span>
@@ -87,8 +119,8 @@
     <div class="vera" style="--x:300;--y:595;--w:560;--h:85;--k:.78"><div><img src="vere/giorno/player_stretto_2560x1600.png"></div></div>
     <p><b>Musica stretta</b> (560 punti): spariscono i tempi, il volume, Casuale e Ripeti; il tempo resta un filo grigio in cima.</p>
     <div class="hk"><div class="pl" style="width:300px"><div class="fila"><span class="cop"></span><span class="tit">Haiku d'inverno<small>Lumen Trio</small></span><span class="tasti"><i data-s="precedente"></i><i class="su" data-s="pausa"></i><i data-s="successivo"></i></span></div>
-      <div class="tempo">1:12<span class="cursore"><span class="pieno" style="width:48%"></span><span class="pomo" style="left:48%"></span></span>2:30</div></div>
-      <span class="nota">Stretta diventa la riga: copertina, titolo e i tre tasti, sotto il tempo coi suoi numeri. Casuale, Ripeti e volume vanno nel menu dell'app.</span></div>
+      <div class="tempo"><i class="capo" data-s="casuale"></i>1:12<span class="cursore"><span class="pieno" style="width:48%"></span><span class="pomo" style="left:48%"></span></span>2:30<i class="capo acceso" data-s="ripeti-brani"></i></div></div>
+      <span class="nota">Stretta diventa la riga: copertina, titolo e i tre tasti, sotto il tempo coi suoi numeri e ai due capi Casuale e Ripeti, piccoli, di luce se accesi (qui Ripeti). Il volume va nel menu dell'app.</span></div>
     <span class="ko">✗</span>
     <hr>
 
@@ -102,26 +134,29 @@
     <div class="vera" style="--x:945;--y:268;--w:327;--h:90;--k:1.3"><div><img src="vere/giorno/regolazioni_4_foglio_2560x1600.png"></div></div>
     <p><b>Regolazioni</b>: Precedente e Successivo in tondi grigi, Pausa in un tondo di luce; la riga del tempo d'inchiostro, senza pomo.</p>
     <div class="hk"><div class="pl" style="width:300px"><div class="fila"><span class="cop"></span><span class="tit">Haiku d'inverno<small>Lumen Trio</small></span><span class="tasti"><i data-s="precedente"></i><i class="su" data-s="pausa"></i><i data-s="successivo"></i></span></div>
-      <div class="tempo">1:12<span class="cursore"><span class="pieno" style="width:48%"></span><span class="pomo" style="left:48%"></span></span>2:30</div></div>
+      <div class="tempo"><i class="capo" data-s="casuale"></i>1:12<span class="cursore"><span class="pieno" style="width:48%"></span><span class="pomo" style="left:48%"></span></span>2:30<i class="capo acceso" data-s="ripeti-brani"></i></div></div>
       <span class="nota">La stessa riga di Musica stretta, uguale ovunque; comanda chi sta suonando.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:243;--y:135;--w:793;--h:560;--k:.55"><div><img src="vere/giorno/player_anteprima_video_2560x1600.png"></div></div>
     <p><b>Anteprima rapida</b> (Spazio in File) di un video: gira da solo senza tasti né tempo, sotto resta una fascia vuota; «Apri con Anteprima» in un rettangolo.</p>
-    <div class="hk"><div class="tavolo"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
-      <div class="cornice" style="left:26px;top:16px"><div class="vid" style="width:376px;height:212px"><div class="sopra"><span class="chiudi"></span>Aurora boreale.mp4<span class="capsula">Apri con Musica</span></div>
-        <div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div></div></div>
-      <span class="nota">Solo il video, in un bordo sottile trasparente (6 punti d'inchiostro al 40%, senza sfocatura) con l'alone: niente foglio intorno. Nome e «Apri con Musica» stanno sopra, sul velo, e vanno e vengono coi tasti; il cerchio corallo resta. Suona subito; Spazio chiude e ferma.</span></div>
+    <div class="hk"><div class="tavolo" style="height:290px"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
+      <div class="ante" data-theme="sera" style="left:30px;top:16px;width:380px">
+        <div class="vid" style="height:240px"><div class="testa sopra"><span class="chiudi"></span><i data-s="apri-con"></i><b>Aurora boreale.mp4</b></div><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div></div></div>
+      <span class="nota">Un foglio come gli altri (Ivan): a sinistra il cerchio corallo per chiudere e accanto, al passo dei tre comandi (25 punti tra i centri), il segno <b>Apri con</b> (nuovo: un riquadro con la freccia che esce; il cartellino dice «Apri con Musica»), a destra il nome del file come in ogni foglio. Il video riempie il foglio: la testa è un velo sfumato in alto, come quello dei tasti in fondo, e va e viene con loro; il cerchio corallo resta sempre. Il cerchio in alto e il tondo di Riproduci in basso stanno a 10 punti dai due bordi, col centro sulla diagonale della curva. Suona subito; Spazio chiude e ferma.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:243;--y:135;--w:793;--h:560;--k:.55"><div><img src="vere/giorno/player_anteprima_brano_2560x1600.png"></div></div>
     <p><b>Anteprima rapida</b> di un brano: copertina e dati, ma non si ascolta; propone «Apri con Anteprima» invece di Musica.</p>
-    <div class="hk"><div class="tavolo"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
-      <div class="cornice" style="left:104px;top:13px"><div class="vid" style="width:220px;height:220px;background:radial-gradient(50% 50% at 35% 35%, #FFB0A0, transparent), linear-gradient(135deg, #FF8C7A, #FFB36B)"><div class="sopra"><span class="chiudi"></span><span class="capsula">Apri con Musica</span></div>
-        <div class="velo"><span class="tit">Haiku d'inverno<small style="color:#FFFFFF">Lumen Trio · Stagioni</small></span><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:42<span class="cursore"><span class="pieno" style="width:28%"></span><span class="pomo" style="left:28%"></span></span>2:30</span></div></div></div></div></div>
-      <span class="nota">Lo stesso per un brano: la copertina nel bordo sottile, sotto il velo col titolo e la riga, che qui restano sempre. Suona subito; Spazio chiude e ferma.</span></div>
+    <div class="hk"><div class="tavolo" style="height:470px"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
+      <div class="ante brano" style="left:90px;top:16px;width:260px"><div class="testa"><span class="chiudi"></span><i data-s="apri-con"></i><b>01 Haiku d'inverno.flac</b></div>
+        <div class="corpo"><span class="cop"></span>
+          <div class="tempo"><span class="cursore"><span class="pieno" style="width:28%"></span><span class="pomo" style="left:28%"></span></span><span>0:42</span><span>2:30</span></div>
+          <span class="tit">Haiku d'inverno<small>Lumen Trio · Stagioni</small></span>
+          <span class="tasti"><i data-s="precedente"></i><i class="su" data-s="pausa"></i><i data-s="successivo"></i></span></div></div></div>
+      <span class="nota">Stesso foglio e stessa testa, tutto a 10 punti dai bordi come il cerchio corallo: la copertina larga quanto il foglio, subito sotto il tempo largo uguale coi tempi ai capi (Ivan), poi titolo e autore e i tre tasti (Precedente e Successivo passano al brano accanto nella cartella). Dietro, la copertina stessa sfocata: si fa una volta sola da una copia di 8×8 punti, con un velo d'inchiostro al 35% perché le parole si leggano; niente vetro.</span></div>
     <span class="ko">✗</span>
     <hr>
 
@@ -129,9 +164,9 @@
       <div class="vera" style="--x:285;--y:345;--w:360;--h:50;--k:1.2"><div><img src="vere/moviola/moviola_pro_montaggio_2560x1600.png"></div></div></div>
     <p><b>Moviola</b> (la vecchia scrivania creativa): in Semplice «0:00 / 0:36» e due segni sotto il visore; in Pro al buio, il tempo in cifre, cinque segni e I, O in tasti quadrati; la testina è una riga bianca.</p>
     <div class="hk"><div class="visore" data-theme="sera"><div class="img"></div>
-      <div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="precedente"></i><i data-s="indietro"></i><i class="va" data-s="pausa"></i><i data-s="avanti"></i><i data-s="successivo"></i></span><span class="filo"></span><span class="segni"><i>I</i><i>O</i></span><span style="margin-left:6px">00:00:04:00</span></div>
+      <div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="entrata" style="margin-right:6px"></i><i data-s="precedente"></i><i data-s="passo-indietro"></i><i class="va" data-s="pausa"></i><i data-s="passo-avanti"></i><i data-s="successivo"></i><i data-s="uscita" style="margin-left:6px"></i></span><span class="filo"></span><span>00:00:04:00</span></div>
       <div class="righello"><span class="tacche"></span><span class="scelto" style="left:46px;width:184px"></span><span class="testina" style="left:146px"></span></div></div>
-      <span class="nota">Uno strumento, non un player: la carta della sera a ogni ora e una riga sola da 32 sotto l'immagine, piatta e in ordine. A sinistra il tempo in ore:minuti:secondi:fotogrammi (cifre mono); al centro inizio, fotogramma indietro, Riproduci, fotogramma avanti, fine, segni uguali senza fondo, Riproduci di luce solo mentre va; a destra Entrata, Uscita e la durata scelta. Sotto, il righello: la parte scelta velata di luce, la testina di luce col pallino. J K L e I O da tastiera.</span></div>
+      <span class="nota">Uno strumento, non un player: la carta della sera a ogni ora e una riga sola da 32 sotto l'immagine, piatta e in ordine. A sinistra il tempo in ore:minuti:secondi:fotogrammi (cifre mono); al centro inizio, un fotogramma indietro, Riproduci, un fotogramma avanti, fine, segni uguali senza fondo, Riproduci di luce solo mentre va, fra Entrata e Uscita che li incorniciano; a destra la durata scelta. Il passo uno è una stanghetta piena col triangolino (Ivan, «I>»), mentre in inizio e fine il triangolo grande batte sul filo; Entrata e Uscita sono [ e ] semplici, scelti da Ivan in fondo alla tavola. Sotto, il righello: la parte scelta velata di luce, la testina di luce col pallino. J K L e I O da tastiera.</span></div>
     <span class="ko">✗</span>
   </div>
 
@@ -143,11 +178,11 @@
       <p class="regola">In fondo al foglio, sopra la barra sotto: copertina e titolo a sinistra, i tasti al centro con Casuale e Ripeti ai lati, il tempo sotto i tasti, il volume a destra.</p></figure>
     <figure style="margin:0"><h4 class="sez">Riga · stretti, Regolazioni, telefono</h4>
       <div class="pl"><div class="fila"><span class="cop"></span><span class="tit">Haiku d'inverno<small>Lumen Trio</small></span><span class="tasti"><i data-s="precedente"></i><i class="su" data-s="pausa"></i><i data-s="successivo"></i></span></div>
-        <div class="tempo">1:12<span class="cursore"><span class="pieno" style="width:48%"></span><span class="pomo" style="left:48%"></span></span>2:30</div></div>
-      <p class="regola">Sotto i 560 punti, nelle Regolazioni e nell'anteprima di un brano. Sul telefono Riproduci e Successivo a 44 punti e il tempo come filo in cima.</p></figure>
+        <div class="tempo"><i class="capo" data-s="casuale"></i>1:12<span class="cursore"><span class="pieno" style="width:48%"></span><span class="pomo" style="left:48%"></span></span>2:30<i class="capo acceso" data-s="ripeti-brani"></i></div></div>
+      <p class="regola">Sotto i 560 punti e nelle Regolazioni. Casuale e Ripeti scendono ai due capi del tempo, piccoli, d'inchiostro e di luce se accesi; il volume nel menu dell'app. Sul telefono Riproduci e Successivo a 44 punti, il tempo come filo in cima e Casuale e Ripeti nel riproduttore intero.</p></figure>
     <figure style="margin:0"><h4 class="sez">Sopra il video</h4>
-      <div class="vid" style="height:132px"><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div>
-      <p class="regola">Video, anteprima di un video, schermo intero: al buio, i tasti su un velo in fondo che si nasconde dopo 2 s mentre suona.</p></figure>
+      <div class="vid" data-theme="sera" style="height:132px"><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="vol"><i data-s="volume"></i><span class="cursore"><span class="pieno" style="width:60%"></span><span class="pomo" style="left:60%"></span></span><span class="num">60%</span></span><span class="tasti"><i data-s="schermo-intero"></i></span></div></div></div>
+      <p class="regola">Video, anteprima di un video, schermo intero: al buio, i tasti su un velo in fondo che si nasconde dopo 2 s mentre suona. Il volume, passandoci, si allarga sul posto come la lente di Cerca: il segno, un cursore di 72 punti e il numero in fondo, come ogni cursore del sistema, mai in un cartellino che finirebbe sulla riga del tempo; un clic sul segno è muto (M).</p></figure>
   </div>
   <div class="regole4">
     <p><b>Chi decide.</b> L'app dice cosa suona (file, titolo, autore, copertina, durata, a che punto) e il sistema disegna tasti, tempo e volume, uguali in Musica, nell'anteprima rapida, nelle Regolazioni, sul telefono e domani nelle pagine web e nei video di Appunti e Scena.</p>
@@ -155,7 +190,7 @@
     <p><b>Il tempo.</b> È il cursore del sistema: pieno di luce fino a dove sei, il pomo di luce con l'anello, i tempi in cifre che non ballano (trascorso a sinistra, durata a destra; un clic sulla durata dice quanto manca). Sopra un video, passandoci, il fotogramma e il tempo in un cartellino. Dove mostra soltanto è un filo senza pomo.</p>
     <p><b>La tastiera.</b> Spazio suona e ferma; ← → 5 s; Ctrl+← → brano o capitolo; ↑ ↓ volume (Ctrl+↑ ↓ dove le frecce scelgono in un elenco); M muto; F schermo intero, Esc esce. Nelle app Pro J K L e I O. I tasti multimediali vanno a chi suona.</p>
     <p><b>Uno alla volta.</b> Il sistema sa cosa suona: se parte altro, il primo si ferma. Regolazioni e tasti multimediali comandano quello; niente avvisi «In riproduzione».</p>
-    <p><b>Il video al buio.</b> Il foglio di un video diventa scuro come la carta della sera, a ogni ora: la stessa eccezione delle app Pro (Moviola, Fotocamera), dove i tasti stanno sotto il visore invece che sopra.</p>
+    <p><b>Il video al buio.</b> Il foglio di un video prende i colori della sera (carta, inchiostro e luce), a ogni ora: la stessa eccezione delle app Pro (Moviola, Fotocamera), dove i tasti stanno sotto il visore invece che sopra.</p>
   </div>
 
   <h3 class="sez" style="margin-top:48px">Il tasto Riproduci: scelto da Ivan il 21/12/2026</h3>
@@ -173,10 +208,36 @@
       <div class="vid" style="height:64px;margin-top:10px"><div class="velo" style="padding-top:12px"><div class="fila"><span class="tasti"><i data-s="precedente" style="background:rgba(255,255,255,.18)"></i><i class="su" data-s="pausa"></i><i data-s="successivo" style="background:rgba(255,255,255,.18)"></i></span><span class="tempo">0:22 / 1:15</span></div></div></div>
       <p class="regola" style="margin-top:12px">Come le Regolazioni oggi: tondi grigi accanto al tondo di luce. Più facili da colpire col dito, ma più pesanti nella barra.</p></figure>
   </div>
+
+  <h3 class="sez" style="margin-top:48px">Entrata e Uscita nel visore Pro: scelti da Ivan il 21/12/2026</h3>
+  <div class="scelte">
+    <figure style="margin:0;opacity:.45"><h4 class="sez">A · La pellicola che sfuma: scartato</h4>
+      <div class="visore stretto" data-theme="sera"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata-a"></i><i data-s="uscita-a"></i></span></div>
+        <div class="righello"><span class="tacche"></span><span class="scelto" style="left:40px;width:150px"></span><span class="testina" style="left:120px"></span></div></div>
+      <div class="grandi"><i data-s="entrata-a"></i><i data-s="uscita-a"></i></div>
+      <p class="regola" style="margin-top:12px">Il taglio a sinistra, un fotogramma, poi il fotogramma dopo che si perde; l'Uscita al contrario. La più cinematografica, ma a 16 punti la sfumatura si legge appena.</p></figure>
+    <figure style="margin:0"><h4 class="sez">B · Le parentesi dei montatori: scelto, ai lati dei comandi</h4>
+      <div class="visore stretto" data-theme="sera" style="box-shadow:0 0 0 2px var(--carta),0 0 0 4px var(--accento)"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="entrata" style="margin-right:6px"></i><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i><i data-s="uscita" style="margin-left:6px"></i></span></div>
+        <div class="righello"><span class="tacche"></span><span class="scelto" style="left:40px;width:150px"></span><span class="testina" style="left:120px"></span></div></div>
+      <div class="grandi"><i data-s="entrata"></i><i data-s="uscita"></i></div>
+      <p class="regola" style="margin-top:12px">[ e ], come le parentesi di Premiere e DaVinci: chi monta le riconosce subito (Ivan: «semplicemente [ ]»). Stanno ai due lati dei comandi e li incorniciano, come la parte scelta nel righello; a destra dei fili resta solo la durata.</p></figure>
+    <figure style="margin:0;opacity:.45"><h4 class="sez">C · La parentesi forata: scartato</h4>
+      <div class="visore stretto" data-theme="sera"><div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="passo-indietro"></i><i data-s="riproduci"></i><i data-s="passo-avanti"></i></span><span class="filo"></span><span class="segni"><i data-s="entrata-c"></i><i data-s="uscita-c"></i></span></div>
+        <div class="righello"><span class="tacche"></span><span class="scelto" style="left:40px;width:150px"></span><span class="testina" style="left:120px"></span></div></div>
+      <div class="grandi"><i data-s="entrata-c"></i><i data-s="uscita-c"></i></div>
+      <p class="regola" style="margin-top:12px">«[:::» (idea di Ivan): la parentesi con tre perforazioni in fila su ogni stanghetta. Provata e lasciata: «non mi fanno impazzire».</p></figure>
+  </div>
 </section>
 <script src="../manuale/icone.js"></script>
 <script>
-document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s"'));
+// Le due proposte scartate per Entrata e Uscita (Ivan 21/12/2026); i segni scelti stanno in icone.js.
+const NUOVI = {
+  'entrata-a': '<path d="M3.5 2.5v11"/><rect x="5.5" y="4.5" width="3.5" height="7" rx=".5"/><path d="M11 4.5h1.5M11 11.5h1.5"/><circle class="p" cx="14.3" cy="4.5" r=".55"/><circle class="p" cx="14.3" cy="11.5" r=".55"/>',
+  'uscita-a': '<path d="M12.5 2.5v11"/><rect x="7" y="4.5" width="3.5" height="7" rx=".5"/><path d="M5 4.5H3.5M5 11.5H3.5"/><circle class="p" cx="1.7" cy="4.5" r=".55"/><circle class="p" cx="1.7" cy="11.5" r=".55"/>',
+  'entrata-c': '<path d="M6.5 2.5H4v11h2.5"/><rect class="p" x="8" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="8" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="10.5" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="10.5" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="13" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="13" y="12.75" width="1.5" height="1.5" rx=".4"/>',
+  'uscita-c': '<path d="M9.5 2.5H12v11H9.5"/><rect class="p" x="6.5" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="6.5" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="4" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="4" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="1.5" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="1.5" y="12.75" width="1.5" height="1.5" rx=".4"/>',
+};
+document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(NUOVI[i.dataset.s] || segno(i.dataset.s), ' class="s"'));
 Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
   e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
 </script>
