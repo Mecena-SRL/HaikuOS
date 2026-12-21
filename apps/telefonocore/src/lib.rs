@@ -23,6 +23,7 @@ pub use haiku_contatti::{fold, initials, tel, MONTHS};
 pub use haiku_phonecore::contacts::{Book, Contact};
 pub use haiku_phonecore::phone::{CallState, Phone};
 pub use haiku_phonecore::telephony::{Event, Modem, SimModem};
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
 
 /// Com'è andata: fatta, ricevuta, persa, filtrata dall'assistente, messaggio in segreteria, fermata
@@ -744,9 +745,9 @@ impl Telefono {
         true
     }
 
-    fn cancella(&mut self) {
+    fn cancella(&mut self, b: u32) {
         if self.finding || !self.find.is_empty() {
-            self.find.pop();
+            canc(&mut self.find, b);
             self.finding = !self.find.is_empty();
             self.refresh();
         } else if self.cur.is_none() && !self.ph.dial_buf.is_empty() {
@@ -887,7 +888,7 @@ impl Telefono {
             Hit::Fab => self.apri_tastiera(),
             Hit::Cifra(c) => self.cifra(c),
             Hit::Chiama => self.verde(),
-            Hit::Cancella => self.cancella(),
+            Hit::Cancella => self.cancella(8),
             Hit::Cmd(k) => self.comando(k),
             Hit::Termina => self.termina(false),
             Hit::Rispondi => self.rispondi(),
@@ -972,7 +973,7 @@ impl Telefono {
                 self.find.push(c);
                 self.refresh();
             }
-            (8, _) => self.cancella(),
+            (8 | K_PAROLA | K_TUTTO, _) => self.cancella(b),
             (27, _) => return self.indietro(),
             (13, _) if self.finding => self.finding = false,
             (13, _) if call && !self.squilla() && self.forma() == 0 => self.comando(2),

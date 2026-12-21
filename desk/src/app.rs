@@ -499,6 +499,8 @@ pub struct Ctx<'a> {
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
     /// cronologia del Browser): comune a tutte le finestre, salvato coi tavoli.
     pub memo: &'a mut String,
+    /// Il puntatore, per ciò che si accende al passaggio (la × di Cerca).
+    pub mouse: (i32, i32),
     pub now_ms: u32,
     /// Minuti dal 1/1/2026 (data dei file).
     pub now_min: u32,
@@ -773,6 +775,17 @@ pub trait App {
     /// clic o `Req::Cerca` (il tasto e la voce dell'app); i tasti arrivano a `cerca_key`, Esc la spegne.
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         None
+    }
+    /// Il campo vero dietro `cerca` (che ne dà una copia), se l'app ce l'ha: il sistema ci mette il
+    /// cursore col clic, sceglie, copia. Le app a cuore scrivono sempre in fondo e dicono `None`.
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        None
+    }
+    /// I campi di testo aperti nell'area dell'app (non quello del titolo). Il sistema fa il resto,
+    /// uguale ovunque: cursore col clic, Maiusc+clic, doppio e triplo clic, trascinamento, la × di
+    /// Cancella, Copia, Taglia e Incolla, il puntatore da testo. Le modifiche passano sempre da `key`.
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        Vec::new()
     }
     /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
     fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}

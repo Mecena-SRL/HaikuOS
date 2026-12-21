@@ -81,6 +81,9 @@ impl App for Preview {
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.doc.as_ref().map(|d| d.cerca())
     }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.doc.as_mut()?.find.as_mut().map(|f| &mut f.text)
+    }
     fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
         if let Some(d) = &mut self.doc {
             d.cerca_key(k, m);

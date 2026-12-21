@@ -87,6 +87,9 @@ pub fn code(k: Key, m: Mods) -> Option<u32> {
         Key::PgDn => KEY_UP + 5,
         Key::Char(c) => c as u32,
         Key::Enter => 13,
+        // Cancellare è uguale in ogni campo: parola (Ctrl o Alt), tutto (Ctrl+Maiusc, la × di Cerca).
+        Key::Backspace if m.ctrl && m.shift => return Some(haiku_testo::K_TUTTO),
+        Key::Backspace if m.ctrl || m.alt => return Some(haiku_testo::K_PAROLA),
         Key::Backspace => 8,
         Key::Tab => 9,
         Key::Esc => 27,

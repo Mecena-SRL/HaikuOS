@@ -37,6 +37,13 @@ pub(super) enum Head {
     Verb(MenuItem),
     /// Casella di Cerca (`false`) o lente (`true`, apre e chiude la casella sopra la zona).
     Cerca(bool),
+    /// La × di Cancella nella casella di Cerca.
+    Cancella,
+}
+
+/// Cartellino della × di Cerca.
+pub(super) fn cancella() -> String {
+    format!("{} · {}", crate::lang::say("Cancella il testo", "Clear text"), crate::lang::tr("Esc"))
 }
 
 impl Desk {
@@ -425,8 +432,7 @@ impl Desk {
                 hits.push((r, Head::Cerca(true)));
             }
             if let Some(r) = casella {
-                self.paint_casella(p, r, q, stato, on, &th);
-                hits.push((r, Head::Cerca(false)));
+                tip = self.paint_casella(p, r, q, stato, on, &mut hits).or(tip);
             }
         }
         if total > 0 {
@@ -560,8 +566,7 @@ impl Desk {
         self.wins[i].sopra = cerca.is_some() && self.wins[i].cerca;
         if let Some((q, stato)) = cerca.as_ref().filter(|_| self.wins[i].sopra) {
             let r = Rect::new(x, cy - 18, m.x - 8 - x, 36);
-            self.paint_casella(p, r, q, stato, focus, &th);
-            hits.push((r, Head::Cerca(false)));
+            self.paint_casella(p, r, q, stato, focus, &mut hits);
             self.wins[i].head = hits;
             return;
         }
@@ -617,37 +622,14 @@ impl Desk {
         p.text(t.x + 8, t.y + 6, fs, &s, self.th.text);
     }
 
-    /// Casella di Cerca del titolo: capsula come quella dei verbi, lente, testo (o «Cerca»), cursore,
-    /// stato in fondo («2 di 7»); il testo lungo scorre perché il cursore resti in vista.
-    fn paint_casella(&mut self, p: &mut Painter, r: Rect, q: &crate::ui::TextField, stato: &str, on: bool, th: &Theme) {
-        // La lente al centro della curva di sinistra, lo stato finisce al centro di quella di destra.
-        let (fs, k, c) = (th.fs, (r.h - 6) * 6 / 10, r.h / 2);
-        p.rrect(r, c, mix(th.toolbar, th.text, 9));
-        if on {
-            p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
-        }
-        draw_sym(p, &mut self.icons, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
-        let (tx, ty) = (r.x + r.h, r.y + (r.h - fs * 5 / 4) / 2);
-        // Lo stato solo se lascia al testo almeno metà della casella.
-        let sw = if stato.is_empty() { 0 } else { p.text_w(th.fs_small, stato) + 10 };
-        let sw = if sw * 2 > r.r() - c - tx { 0 } else { sw };
-        let room = r.r() - c - sw - tx;
-        if q.text.is_empty() {
-            p.text_fit(tx, ty, fs, crate::lang::tr("Cerca"), th.text3, room, Weight::Regular);
-        } else {
-            let pre: String = q.text.chars().take(q.cur).collect();
-            let cx = p.text_w(fs, &pre);
-            let off = (cx - room + 2).max(0);
-            let old = p.clip_to(Rect::new(tx, r.y, room + 2, r.h));
-            p.text(tx - off, ty, fs, &q.text, th.text);
-            if on {
-                p.fill(Rect::new(tx - off + cx, r.y + 7, 1, r.h - 14), th.accent);
-            }
-            p.restore(old);
-        }
-        if sw > 0 {
-            p.text(r.r() - c - sw + 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, stato, th.text3);
-        }
+    /// Casella di Cerca del titolo (`ui::search_field`) coi suoi clic; ritorna il cartellino della ×.
+    fn paint_casella(&mut self, p: &mut Painter, r: Rect, q: &ui::TextField, stato: &str, on: bool, hits: &mut Vec<(Rect, Head)>) -> Option<(Rect, String)> {
+        let m = (self.mx, self.my);
+        let x = ui::search_field(p, &mut self.icons, r, q, on, crate::lang::tr("Cerca"), stato, m, &self.th);
+        // Prima la ×, che sta sopra la casella.
+        hits.extend(x.map(|x| (x, Head::Cancella)));
+        hits.push((r, Head::Cerca(false)));
+        x.filter(|x| x.contains(m.0, m.1) && self.overlay == Overlay::None).map(|x| (x, cancella()))
     }
 
     /// Dove è stata disegnata la prima parte dell'intestazione del foglio `i` che risponde a `want`.
@@ -670,6 +652,7 @@ impl Desk {
             Head::More => "+N".into(),
             Head::Verb(it) => it.label.clone(),
             Head::Cerca(l) => if *l { "lente" } else { "Cerca" }.into(),
+            Head::Cancella => "Cancella".into(),
         };
         self.wins[i].head.iter().map(|(r, h)| (*r, name(h))).collect()
     }
@@ -698,6 +681,18 @@ impl Desk {
                     self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
                 }
                 self.cerca_su(i, !chiudi);
+                // Il clic mette il cursore dov'è (le app a cuore scrivono sempre in fondo).
+                if let Some(c) = self.wins[i].app.cerca_mut().filter(|c| !lente && c.sotto(self.mx, self.my)) {
+                    c.premi(self.mx, self.mods.shift, self.last_click.3);
+                    self.drag = Drag::Campo { id, x: self.mx, y: self.my };
+                }
+                self.process_reqs();
+            }
+            Head::Cancella => {
+                let Some(i) = self.index(id) else { return };
+                self.cerca_su(i, true);
+                let mut cx = ctx!(self);
+                self.wins[i].app.cerca_key(&mut cx, Key::Backspace, ui::TUTTO);
                 self.process_reqs();
             }
         }

@@ -446,6 +446,9 @@ impl App for Terminal {
         };
         Some((f, stato))
     }
+    fn cerca_mut(&mut self) -> Option<&mut TextField> {
+        self.find.as_mut().map(|f| &mut f.0)
+    }
     fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
         let f = self.find.get_or_insert_with(Default::default);
         match k {

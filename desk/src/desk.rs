@@ -124,6 +124,8 @@ enum Drag {
     Move { id: u32, dx: i32, dy: i32 },
     Resize { id: u32, edge: u8, start: Rect, mx: i32, my: i32 },
     App { id: u32 },
+    /// Scelta col puntatore nel campo di testo premuto in (x, y); `id` 0 = un campo del sistema.
+    Campo { id: u32, x: i32, y: i32 },
     /// Cursore delle Regolazioni; `true` se preso sul pomello (un clic lì spegne il suono).
     Slider(u8, bool),
     Mission { id: u32, x: i32, y: i32 },
@@ -138,6 +140,16 @@ enum Drag {
 
 /// Altezza della striscia in fondo con la lineetta (docs/telefono.md §2).
 const LINEETTA: i32 = 20;
+
+impl Win {
+    /// Il campo di testo sotto (x, y): quello di Cerca nel titolo o uno dell'app.
+    fn campo_in(&mut self, x: i32, y: i32) -> Option<&mut ui::TextField> {
+        if self.app.cerca_mut().is_some_and(|c| c.sotto(x, y)) {
+            return self.app.cerca_mut();
+        }
+        self.app.campi().into_iter().find(|c| c.sotto(x, y))
+    }
+}
 
 /// Un passo del diario della scrivania, con quel che serve per tornare indietro.
 #[derive(Clone, Copy, Debug)]
@@ -625,6 +637,7 @@ macro_rules! ctx {
             clip: &mut $s.clip,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
+            mouse: ($s.mx, $s.my),
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
@@ -3282,11 +3295,83 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
+            if let Some(c) = self.wins[i].campo_in(x, y) {
+                return if c.vista.borrow().canc.contains(x, y) { Cursor::Arrow } else { Cursor::Text };
+            }
+            if matches!(self.head_at(i, x, y), Some(fogli::Head::Cerca(false))) {
+                return Cursor::Text;
+            }
             if y > f.y + self.top_h(i) && y < f.b() - self.foot_h(i) {
                 return self.wins[i].app.hover(x, y);
             }
         }
         Cursor::Arrow
+    }
+
+    /// Il campo di testo del sistema aperto adesso (Indice, Applicazioni, nome di un tavolo).
+    fn campo_di_sistema(&mut self) -> Option<&mut ui::TextField> {
+        match self.overlay {
+            Overlay::Launchpad if self.lp_open.is_some() => self.lp_rename.as_mut(),
+            Overlay::Launchpad => Some(&mut self.query),
+            Overlay::Launcher if self.forma != Forma::Tastierino => Some(&mut self.query),
+            Overlay::Mission => self.space_edit.as_mut().map(|e| &mut e.1),
+            _ => None,
+        }
+    }
+
+    /// Clic in un campo dichiarato dall'app (`App::campi`): lo fa il sistema. Falso se il clic è altrove,
+    /// o se il campo non aveva il fuoco: allora arriva anche all'app, che glielo dà.
+    fn campo_premi(&mut self, i: usize, x: i32, y: i32, clicks: u8) -> bool {
+        // Solo le app con la barra propria hanno campi dentro l'intestazione.
+        if y < self.wins[i].frame.y + self.top_h(i) && !self.wins[i].app.has_toolbar() {
+            return false;
+        }
+        let shift = self.mods.shift;
+        let Some(c) = self.wins[i].app.campi().into_iter().find(|c| c.sotto(x, y)) else { return false };
+        let (canc, fuoco) = { let v = c.vista.borrow(); (v.canc.contains(x, y), v.fuoco) };
+        if !canc {
+            c.premi(x, shift, clicks);
+            self.drag = Drag::Campo { id: self.wins[i].id, x, y };
+            if fuoco {
+                self.cerca_su(i, false);
+            }
+            return fuoco;
+        }
+        self.cerca_su(i, false);
+        let mut cx = ctx!(self);
+        if !fuoco {
+            self.wins[i].app.down(&mut cx, x, y, 1, Mods::NONE);
+        }
+        self.wins[i].app.key(&mut cx, Key::Backspace, ui::TUTTO);
+        self.process_reqs();
+        true
+    }
+
+    /// Copia, Taglia e Incolla nel campo che ha il cursore (casella del titolo o `App::campi`).
+    /// Incollare e tagliare sono tasti per l'app, che così si aggiorna come se si scrivesse.
+    fn campo_appunti(&mut self, i: usize, c: char) -> bool {
+        let titolo = self.wins[i].cerca;
+        let app = &mut self.wins[i].app;
+        let f = if titolo { app.cerca_mut() } else { app.campi().into_iter().find(|c| c.vista.borrow().fuoco) };
+        let Some((testo, segreto)) = f.map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
+        let tasti: Vec<Key> = match c {
+            'v' => self.clip.lines().next().unwrap_or("").trim().chars().take(500).map(Key::Char).collect(),
+            _ => {
+                let Some(t) = testo.filter(|_| !segreto) else { return true };
+                self.clip = t;
+                if c == 'x' { vec![Key::Backspace] } else { Vec::new() }
+            }
+        };
+        let mut cx = ctx!(self);
+        for k in tasti {
+            if titolo {
+                self.wins[i].app.cerca_key(&mut cx, k, Mods::NONE);
+            } else {
+                self.wins[i].app.key(&mut cx, k, Mods::NONE);
+            }
+        }
+        self.process_reqs();
+        true
     }
 
     /// Bordo sotto il puntatore: bit 1 sinistra, 2 destra, 4 alto, 8 basso (presa larga 2u, q016).
@@ -3638,6 +3723,16 @@ impl Desk {
             self.drag = Drag::Gesto { x, y, su: y >= self.h - LINEETTA, fermo: self.now };
             return;
         }
+        if self.campo_di_sistema().is_some_and(|c| c.sotto(x, y)) && !self.aiuto.asking {
+            let shift = mods.shift;
+            let c = self.campo_di_sistema().unwrap();
+            if c.vista.borrow().canc.contains(x, y) {
+                return self.key(Key::Backspace, ui::TUTTO);
+            }
+            c.premi(x, shift, clicks);
+            self.drag = Drag::Campo { id: 0, x, y };
+            return;
+        }
         match self.overlay {
             Overlay::Lock | Overlay::Admin => {
                 return;
@@ -3825,6 +3920,9 @@ impl Desk {
                 self.drag = Drag::Resize { id, edge: e, start: f, mx: x, my: y };
                 return;
             }
+            if self.campo_premi(i, x, y, clicks) {
+                return self.touched(id);
+            }
             // Con il sigillo la barra dei comandi dell'app sta sotto l'intestazione.
             let head = y < f.y + self.head_h();
             if self.slim(i) && y < f.y + SLIM {
@@ -4009,6 +4107,15 @@ impl Desk {
                 if let Some(i) = self.index(id) {
                     let mut cx = ctx!(self);
                     self.wins[i].app.drag(&mut cx, x, y);
+                }
+            }
+            Drag::Campo { id, x: px, y: py } => {
+                let c = match self.index(id) {
+                    Some(i) => self.wins[i].campo_in(px, py),
+                    None => self.campo_di_sistema(),
+                };
+                if let Some(c) = c {
+                    c.trascina(x);
                 }
             }
             Drag::Slider(k, _) => self.control_slider(k, x),
@@ -4439,6 +4546,12 @@ impl Desk {
                 return self.toggle_full(self.wins[i].id);
             }
         }
+        if let (Some(i), Key::Char(c), Overlay::None) = (self.top_index(), k, self.overlay) {
+            let c = c.to_ascii_lowercase();
+            if m.cmd() && !m.shift && !m.alt && matches!(c, 'c' | 'x' | 'v') && self.campo_appunti(i, c) {
+                return self.touched(self.wins[i].id);
+            }
+        }
         // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
         if let Some(i) = self.top_index().filter(|_| self.claims(k, m)) {
             let id = self.wins[i].id;
@@ -4564,9 +4677,14 @@ impl Desk {
                 return;
             }
             Overlay::Launcher => {
-                // Indice: ←/→ categoria, ↑/↓ voce, Invio apre, Esc torna indietro; scrivere cerca.
+                // Indice: ←/→ categoria, ↑/↓ voce, Invio apre, Esc toglie le lettere e poi chiude;
+                // scrivere cerca.
                 let n = self.indice_items().len();
                 match k {
+                    Key::Esc if !self.query.text.is_empty() => {
+                        self.query.set("");
+                        self.search_sel = 0;
+                    }
                     Key::Esc => self.overlay = Overlay::None,
                     Key::Enter => {
                         if let Some(&(_, _, _, hit)) = self.indice_items().get(self.search_sel) {
@@ -6861,6 +6979,9 @@ impl Desk {
         p.rrect(f, rad, th.window);
         // L'intestazione per prima: decide se la riga degli strumenti sale (barra unica).
         let old = p.clip_to(f);
+        // I campi di testo ricordano dove sono: chi non si ridisegna non prende più clic.
+        self.wins[i].app.cerca_mut().into_iter().for_each(|c| drop(c.vista.take()));
+        self.wins[i].app.campi().into_iter().for_each(|c| drop(c.vista.take()));
         let tip = if seal { self.paint_head(p, i, focus) } else { None };
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
@@ -8347,7 +8468,7 @@ impl Desk {
         let full = Rect::new(0, 0, self.w, self.h);
         p.frost(full, 0, rgba(if th.dark { 0x101014 } else { 0x2A2F3A }, 90));
         let sr = Rect::new(self.w / 2 - 120, th.bar_h + 30.min(self.h / 12), 240, 28);
-        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), self.lp_open.is_none(), "Cerca", &th);
+        ui::search_field(p, &mut self.icons, sr, &self.query, self.lp_open.is_none(), "Cerca", "", (self.mx, self.my), &th);
         let nb = self.lp_new_folder_btn();
         p.circle(nb.cx(), nb.cy(), nb.w / 2, rgba(0xFFFFFF, if nb.contains(self.mx, self.my) { 90 } else { 50 }));
         draw_sym(p, &mut self.icons, Sym::Folder, nb.inset(7), rgb(0xFFFFFF));
@@ -8928,7 +9049,7 @@ impl Desk {
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
         self.panel(p, r, 14);
         let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
-        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca app, file e comandi", &th);
+        let x = ui::search_field(p, &mut self.icons, sr, &self.query, true, "Cerca app, file e comandi", "", (self.mx, self.my), &th);
         let searching = !self.query.text.trim().is_empty();
         if !searching {
             for (i, tr) in self.indice_tabs().into_iter().enumerate() {
@@ -8984,6 +9105,9 @@ impl Desk {
                 }
                 draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
             }
+        }
+        if let Some(x) = x.filter(|x| x.contains(self.mx, self.my)) {
+            self.paint_tip(p, (x, fogli::cancella()));
         }
         p.opacity = old;
     }

@@ -415,6 +415,11 @@ impl Io {
         effective(&self.remap, &self.reshape, p)
     }
 
+    /// Dove sta oggi la prima copia del blocco nato all'indirizzo `d` nella txg `birth`.
+    pub fn at(&self, d: Dva, birth: u64) -> Dva {
+        self.reshape.get(&(d.id(), birth)).map(|q| q.dvas[0]).unwrap_or_else(|| self.loc(d, birth))
+    }
+
     fn tier_of(&self, dev: u8) -> Tier {
         self.devs.get(dev as usize).map(|s| s.tier).unwrap_or(Tier::Slow)
     }
@@ -969,10 +974,30 @@ impl Io {
     /// tiene identità, byte e impronta; il nuovo puntatore va nella tabella di rimodellamento.
     pub fn reshape_block(&mut self, p: &BlockPtr) -> Result<(), Error> {
         let e = self.eff(p);
+        self.reshape_to(p, Red { copies: e.copies, parity: e.parity, hot: p.kind != KIND_DATA })
+    }
+
+    /// Vero se il blocco ha già la ridondanza `red`, con copie e colonne su dischi diversi.
+    pub fn has_red(&self, p: &BlockPtr, red: Red) -> bool {
+        let e = self.eff(p);
+        let want = if red.parity > 0 { red.parity.min(MAX_PARITY as u8) } else { red.copies.clamp(1, MAX_COPIES as u8) - 1 };
+        let apart = (1..e.copies as usize).all(|i| !e.dvas[..i].iter().any(|d| d.dev == e.dvas[i].dev));
+        (e.parity > 0) == (red.parity > 0) && e.tolerance() == want as usize && apart
+    }
+
+    /// Come `reshape_block`, con una ridondanza scelta (cambio di protezione di un volume).
+    pub fn reshape_to(&mut self, p: &BlockPtr, red: Red) -> Result<(), Error> {
+        let e = self.eff(p);
         let mut stored = self.read_stored(p)?;
         stored.truncate(p.csize as usize);
-        let red = if e.parity > 0 { Red { copies: 1, parity: e.parity, hot: p.kind != KIND_DATA } } else { Red { copies: e.copies, parity: 0, hot: p.kind != KIND_DATA } };
         let q = self.place(Prepared { stored, ptr: e }, red)?;
+        // Con poco spazio `place` può fare meno copie del chiesto: qui sarebbe una perdita di
+        // protezione silenziosa. Si rinuncia e il blocco resta dov'era.
+        let want = if red.parity > 0 { red.parity.min(MAX_PARITY as u8) as usize } else { red.copies.clamp(1, MAX_COPIES as u8) as usize - 1 };
+        if q.tolerance() < want {
+            self.undo(&q.dvas[..q.copies as usize], q.dva_blocks());
+            return Err(Error::NoSpace);
+        }
         for d in e.dvas() {
             self.free_raw(d.dev, d.addr, e.dva_blocks(), 0);
         }

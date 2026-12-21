@@ -51,6 +51,21 @@ pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
 
+/// Backspace di una parola (Ctrl o Alt+Backspace) e di tutto (Ctrl+Maiusc+Backspace, la × di Cerca):
+/// li manda il sistema già tradotti, così ogni app cancella allo stesso modo.
+pub const K_PAROLA: u32 = 23;
+pub const K_TUTTO: u32 = 21;
+
+/// Cancella in un campo di una riga secondo il tasto `b`: `K_TUTTO`, `K_PAROLA` o una lettera (8).
+pub fn canc(s: &mut String, b: u32) {
+    let w = |c: char| c.is_alphanumeric() || c == '_';
+    match b {
+        K_TUTTO => s.clear(),
+        K_PAROLA => s.truncate(s.trim_end_matches(|c| !w(c)).trim_end_matches(w).len()),
+        _ => _ = s.pop(),
+    }
+}
+
 /// Riga e colonna, in caratteri.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
 pub struct Pos {
@@ -802,7 +817,7 @@ impl<S: Side> Testo<S> {
     /// Tasti ai campi della barra; `None` se il tasto va al testo.
     fn bar_key(&mut self, k: u32, ctrl: bool, shift: bool) -> Option<()> {
         let f = self.focus?;
-        if core::mem::take(&mut self.pick) && (k == 8 || k < K_UP && !ctrl || ctrl && k == 'v' as u32) {
+        if core::mem::take(&mut self.pick) && (k < K_UP && !ctrl || ctrl && k == 'v' as u32) {
             self.fields[f].clear();
         }
         match k {
@@ -812,9 +827,7 @@ impl<S: Side> Testo<S> {
             13 if f == 1 => self.replace(),
             13 => self.find(shift),
             9 if self.bar == Bar::Replace => self.focus = Some(1 - f),
-            8 => {
-                self.fields[f].pop();
-            }
+            8 | K_PAROLA | K_TUTTO => canc(&mut self.fields[f], k),
             _ if ctrl && k == 'v' as u32 => {
                 let s = String::from(self.clip.lines().next().unwrap_or(""));
                 self.fields[f].push_str(&s);
@@ -947,7 +960,12 @@ impl<S: Side> Testo<S> {
             K_END if ctrl => self.go(self.end(), shift),
             K_LEFT if ctrl => self.go(self.word(self.cur, false), shift),
             K_RIGHT if ctrl => self.go(self.word(self.cur, true), shift),
-            8 if ctrl => self.erase(true, true),
+            K_PAROLA => self.erase(true, true),
+            // Fino all'inizio della riga.
+            K_TUTTO => match self.sel() {
+                Some(_) => self.erase(true, false),
+                None => self.edit(at(self.cur.row, 0), self.cur, "", false),
+            },
             K_DEL if ctrl => self.erase(false, true),
             _ if ctrl => return false,
             _ if b == K_F1 + 2 => self.find(shift),

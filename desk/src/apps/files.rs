@@ -1597,6 +1597,17 @@ impl App for Files {
         };
         Some((self.search.clone(), stato))
     }
+    fn cerca_mut(&mut self) -> Option<&mut TextField> {
+        Some(&mut self.search)
+    }
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        if self.popup.is_some() || self.term_focus {
+            return Vec::new();
+        }
+        let t = &mut self.tabs[self.cur];
+        let r = t.panes[t.active].rename.as_mut().map(|r| &mut r.1);
+        r.into_iter().chain(&mut self.loc_edit).chain(&mut self.filter).chain(&mut self.brename).chain(&mut self.note).collect()
+    }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         if k == Key::Esc {
             self.close_search();

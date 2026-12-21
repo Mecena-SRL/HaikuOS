@@ -6,7 +6,7 @@ use crate::geom::*;
 use crate::icons::{draw_sym, Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
-use crate::text::Weight;
+use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 
@@ -49,23 +49,37 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
     Rect::new(r.x + w * i as i32, r.y, w, r.h)
 }
 
-pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, text: &str, focus: bool, placeholder: &str, th: &Theme) {
-    p.rrect(r, r.h / 2, th.sel_soft);
+/// Casella di Cerca, una sola in tutto il sistema (titolo, Indice, filtri delle app): capsula incavata,
+/// lente al centro della curva, testo (o `hint`), `stato` in fondo («2 di 7») e, appena c'è del testo,
+/// la × di Cancella: ne ritorna il posto. `mouse` serve al velo sotto la ×.
+#[allow(clippy::too_many_arguments)]
+pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, focus: bool, hint: &str, stato: &str, mouse: (i32, i32), th: &Theme) -> Option<Rect> {
+    let (k, c) = ((r.h - 6) * 6 / 10, r.h / 2);
+    p.rrect(r, c, mix(th.toolbar, th.text, 9));
     if focus {
-        p.stroke(r.inset(-2), r.h / 2 + 2, 2, fade(th.accent, 140));
+        p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
     }
-    let k = r.h * 50 / 100;
-    draw_sym(p, ic, Sym::Search, Rect::new(r.x + r.h / 3, r.y + (r.h - k) / 2, k, k), th.text2);
-    let tx = r.x + r.h / 3 + 4 + k;
-    let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
-    if text.is_empty() {
-        p.text_fit(tx, ty, th.fs, placeholder, th.text3, r.w - k - 16, Weight::Regular);
-    } else {
-        let w = p.text_fit(tx, ty, th.fs, text, th.text, r.w - k - 16, Weight::Regular);
-        if focus {
-            p.fill(Rect::new(tx + w + 1, r.y + 4, 1, r.h - 8), th.accent);
+    draw_sym(p, ic, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
+    // Un tondo di 20 concentrico alla fine della capsula.
+    let canc = (!q.text.is_empty()).then(|| Rect::new(r.r() - c - 10, r.cy() - 10, 20, 20));
+    if let Some(x) = canc {
+        let su = x.contains(mouse.0, mouse.1);
+        if su {
+            p.circle(x.cx(), x.cy(), 10, th.hover);
         }
+        draw_sym(p, ic, Sym::Close, x.inset(5), if su { th.text } else { th.text3 });
     }
+    let tx = r.x + r.h;
+    let fine = canc.map_or(r.r() - c, |x| x.x - 4);
+    // Lo stato solo se lascia al testo almeno metà della casella.
+    let sw = if stato.is_empty() { 0 } else { p.text_w(th.fs_small, stato) + 10 };
+    let sw = if sw * 2 > fine - tx { 0 } else { sw };
+    if sw > 0 {
+        p.text(fine - sw + 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, stato, th.text3);
+    }
+    q.scrivi(p, r, (tx, fine - sw - tx), hint, false, focus, th);
+    q.vista.borrow_mut().canc = canc.unwrap_or_default();
+    canc
 }
 
 pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
@@ -187,6 +201,23 @@ pub fn group(p: &mut Painter, r: Rect, th: &Theme) {
     p.rrect(r, 8, th.sidebar | 0xFF00_0000);
 }
 
+/// Dove un campo è stato disegnato l'ultima volta: il sistema ci porta clic, trascinamento, puntatore e
+/// Copia/Incolla (`App::campi`) senza che l'app faccia nulla. Le copie del campo la condividono.
+#[derive(Default, Debug)]
+pub struct Vista {
+    pub r: Rect,
+    pub canc: Rect,
+    pub fuoco: bool,
+    /// Password: si vede a puntini e non si copia.
+    pub segreto: bool,
+    /// Inizio del testo (già scorso) e bordi delle lettere da lì.
+    x: i32,
+    bordi: alloc::vec::Vec<i32>,
+}
+
+/// Ctrl+Maiusc: con Backspace cancella tutto il campo, dovunque sia il cursore; lo manda la × di Cerca.
+pub const TUTTO: Mods = Mods { ctrl: true, shift: true, ..Mods::NONE };
+
 /// Campo di testo con cursore. Gestisce i tasti di modifica comuni.
 #[derive(Clone, Default, Debug)]
 pub struct TextField {
@@ -195,16 +226,21 @@ pub struct TextField {
     pub cur: usize,
     /// Àncora della selezione: il testo scelto sta tra `anc` e `cur` (Maiusc+frecce, Maiusc+clic, doppio clic).
     pub anc: Option<usize>,
+    pub vista: alloc::rc::Rc<core::cell::RefCell<Vista>>,
 }
 
 impl TextField {
     pub fn new(s: &str) -> TextField {
-        TextField { text: s.into(), cur: s.chars().count(), anc: None }
+        TextField { text: s.into(), cur: s.chars().count(), ..TextField::default() }
     }
     pub fn set(&mut self, s: &str) {
         self.text = s.into();
         self.cur = s.chars().count();
         self.anc = None;
+    }
+    /// Sceglie tutto (Ctrl+A).
+    pub fn tutto(&mut self) {
+        (self.anc, self.cur) = (Some(0), self.text.chars().count());
     }
     fn byte(&self, i: usize) -> usize {
         self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
@@ -239,55 +275,61 @@ impl TextField {
         }
         i
     }
-    /// Clic a `x` dentro `r`: mette il cursore; Maiusc allarga la scelta, il doppio clic prende la
-    /// parola, il triplo tutta la riga.
-    /// Il tondo × che cancella tutto, a destra dentro il campo: c'è solo se c'è testo.
-    pub fn cancella(&self, r: Rect) -> Option<Rect> {
-        (!self.text.is_empty()).then(|| {
-            let k = (r.h - 10).clamp(12, 20);
-            Rect::new(r.r() - k - (r.h - k) / 2, r.y + (r.h - k) / 2, k, k)
-        })
+    /// Il campo è disegnato sotto (x, y)?
+    pub fn sotto(&self, x: i32, y: i32) -> bool {
+        self.vista.borrow().r.contains(x, y)
     }
-    /// Vero se il clic ha toccato la ×: il testo è stato cancellato tutto.
-    pub fn click(&mut self, p: &mut Painter, r: Rect, x: i32, shift: bool, clicks: u32, th: &Theme) -> bool {
-        if let Some(c) = self.cancella(r).filter(|c| x >= c.x - 2) {
-            let _ = c;
-            self.set("");
-            return true;
-        }
-        let pad = (r.h / 3).max(6);
-        let mut i = 0;
-        for k in 0..=self.text.chars().count() {
-            let pre: String = self.text.chars().take(k).collect();
-            if r.x + pad + p.text_w(th.fs, &pre) <= x + 3 { i = k } else { break }
-        }
+    /// Lettera più vicina a `x`.
+    fn lettera(&self, x: i32) -> usize {
+        let v = self.vista.borrow();
+        let i = v.bordi.windows(2).position(|w| x - v.x < (w[0] + w[1]) / 2).unwrap_or(v.bordi.len().saturating_sub(1));
+        i.min(self.text.chars().count())
+    }
+    /// Clic a `x`: mette il cursore; Maiusc allarga la scelta, il doppio clic prende la parola, il
+    /// triplo tutta la riga.
+    pub fn premi(&mut self, x: i32, shift: bool, clicks: u8) {
+        let i = self.lettera(x);
         match clicks {
             0 | 1 => {
-                if shift { self.anc.get_or_insert(self.cur); } else { self.anc = None }
+                if shift { self.anc.get_or_insert(self.cur); } else { self.anc = Some(i) }
                 self.cur = i;
             }
-            2 => (self.anc, self.cur) = (Some(self.parola(i, false)), self.parola(i, true)),
-            _ => (self.anc, self.cur) = (Some(0), self.text.chars().count()),
+            2 => (self.anc, self.cur) = self.intorno(i),
+            _ => self.tutto(),
         }
-        false
+    }
+    /// Trascinando dopo il clic: la scelta arriva a `x`.
+    pub fn trascina(&mut self, x: i32) {
+        self.anc.get_or_insert(self.cur);
+        self.cur = self.lettera(x);
+    }
+    /// La parola (o gli spazi e i segni) sotto la lettera `i`.
+    fn intorno(&self, i: usize) -> (Option<usize>, usize) {
+        let v: alloc::vec::Vec<bool> = self.text.chars().map(|c| c.is_alphanumeric() || c == '_').collect();
+        let Some(&w) = v.get(i.min(v.len().saturating_sub(1))) else { return (None, 0) };
+        let i = i.min(v.len() - 1);
+        (Some(v[..i].iter().rposition(|&c| c != w).map_or(0, |k| k + 1)), v[i..].iter().position(|&c| c != w).map_or(v.len(), |k| i + k))
     }
     /// Ritorna true se il tasto ha modificato il testo o il cursore.
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
         let n = self.text.chars().count();
+        self.anc = self.anc.filter(|&a| a != self.cur);
         // Spostamenti: con Maiusc allargano la scelta, senza la chiudono.
         let vai = |s: &mut TextField, to: usize| {
             if m.shift { s.anc.get_or_insert(s.cur); } else { s.anc = None }
             s.cur = to;
         };
         match k {
-            Key::Char(c) if m.cmd() && matches!(c, 'a' | 'A') => (self.anc, self.cur) = (Some(0), n),
+            Key::Char('a' | 'A') if m.cmd() => self.tutto(),
             Key::Char(c) if !m.cmd() => {
                 self.taglia();
                 let b = self.byte(self.cur);
                 self.text.insert(b, c);
                 self.cur += 1;
             }
-            Key::Backspace if self.taglia() => {}
+            // Ctrl+Maiusc+Backspace: tutto (è anche quel che fa la × di Cerca).
+            Key::Backspace if m.ctrl && m.shift => self.set(""),
+            Key::Backspace | Key::Delete if self.taglia() => {}
             // Alt+Backspace (Mac) o Ctrl+Backspace (PC): la parola prima; Super: tutto fino all'inizio.
             Key::Backspace if self.cur > 0 && (m.alt || m.ctrl) && !m.sup => {
                 let (a, b) = (self.parola(self.cur, false), self.cur);
@@ -300,17 +342,10 @@ impl TextField {
                 self.taglia();
             }
             Key::Backspace if self.cur > 0 => {
-                if m.cmd() || m.alt {
-                    let b = self.byte(self.cur);
-                    self.text.replace_range(..b, "");
-                    self.cur = 0;
-                } else {
-                    let b = self.byte(self.cur - 1);
-                    self.text.remove(b);
-                    self.cur -= 1;
-                }
+                let a = if m.cmd() { 0 } else { self.cur - 1 };
+                self.anc = Some(a);
+                self.taglia();
             }
-            Key::Delete if self.taglia() => {}
             Key::Delete if self.cur < n => {
                 let b = self.byte(self.cur);
                 self.text.remove(b);
@@ -333,27 +368,39 @@ impl TextField {
     }
 
     pub fn draw(&self, p: &mut Painter, r: Rect, focus: bool, th: &Theme) {
+        self.campo(p, r, "", false, focus, th);
+    }
+    /// Il campo dei moduli: capsula di carta col filo (di luce col fuoco), segnaposto, puntini se segreto.
+    pub fn campo(&self, p: &mut Painter, r: Rect, hint: &str, segreto: bool, focus: bool, th: &Theme) {
         p.rrect(r, r.h / 2, th.field);
         p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
-        let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
-        let old = p.clip_to(r.inset(2));
         let pad = (r.h / 3).max(6);
-        let x_of = |p: &mut Painter, k: usize| r.x + pad + p.text_w(th.fs, &self.text.chars().take(k).collect::<String>());
-        // La scelta: velo di luce (col fuoco più denso), sotto il testo.
+        self.scrivi(p, r, (r.x + pad, r.w - 2 * pad), hint, segreto, focus, th);
+    }
+    /// Il testo dentro `r`, largo `w` da `x`: scorre perché il cursore resti in vista; sotto, la scelta.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scrivi(&self, p: &mut Painter, r: Rect, (x, w): (i32, i32), hint: &str, segreto: bool, focus: bool, th: &Theme) {
+        let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
+        let punti;
+        let t = if segreto { punti = "•".repeat(self.text.chars().count()); &punti } else { &self.text };
+        let bordi = p.stops(th.fs, t, Face::Ui, Weight::Regular);
+        let di = |k: usize| bordi[k.min(bordi.len() - 1)];
+        let x0 = x - (di(self.cur) - w + 2).max(0);
+        if t.is_empty() {
+            p.text_fit(x, ty, th.fs, hint, th.text3, w, Weight::Regular);
+        }
+        let old = p.clip_to(Rect::new(x - 1, r.y, w + 3, r.h));
+        let sh = (th.fs * 8 / 5).min(r.h - 6);
+        // La scelta: velo di luce, più denso col fuoco.
         if let Some((a, b)) = self.scelta() {
-            let (xa, xb) = (x_of(p, a), x_of(p, b));
-            p.fill(Rect::new(xa, r.y + 4, xb - xa, r.h - 8), fade(th.accent, if focus { 64 } else { 36 }));
+            p.fill(Rect::new(x0 + di(a), r.cy() - sh / 2, di(b) - di(a), sh), fade(th.accent, if focus { 64 } else { 36 }));
         }
-        p.text(r.x + pad, ty, th.fs, &self.text, th.text);
-        if let Some(c) = self.cancella(r) {
-            p.circle(c.cx(), c.cy(), c.w / 2, th.sel_soft);
-            draw_sym_plain(p, c, th);
-        }
+        p.text_raw(x0, ty, th.fs, t, th.text, Face::Ui, Weight::Regular);
         if focus {
-            let cx = x_of(p, self.cur);
-            p.fill(Rect::new(cx, r.y + 4, 1, r.h - 8), th.accent);
+            p.fill(Rect::new(x0 + di(self.cur), r.cy() - sh / 2, 1, sh), th.accent);
         }
         p.restore(old);
+        *self.vista.borrow_mut() = Vista { r, canc: Rect::default(), fuoco: focus, segreto, x: x0, bordi };
     }
 }
 
@@ -425,15 +472,6 @@ mod campo_tests {
     }
 }
 
-/// La × del tondo di cancellazione: due tratti, senza passare dalle icone (il campo non le ha).
-fn draw_sym_plain(p: &mut Painter, c: Rect, th: &Theme) {
-    let k = c.w / 4;
-    for d in -k..=k {
-        p.fill(Rect::new(c.cx() + d, c.cy() + d, 1, 1), th.text2);
-        p.fill(Rect::new(c.cx() + d, c.cy() - d, 1, 1), th.text2);
-    }
-}
-
 #[cfg(test)]
 mod campo_parole_tests {
     use super::*;
@@ -446,8 +484,13 @@ mod campo_parole_tests {
         t.key(Key::Left, alt);
         t.key(Key::Delete, alt);
         assert_eq!(t.text, "uno  ");
-        assert!(t.cancella(Rect::new(0, 0, 100, 30)).is_some());
-        t.set("");
-        assert!(t.cancella(Rect::new(0, 0, 100, 30)).is_none());
+        t.key(Key::Home, Mods::NONE);
+        t.key(Key::Backspace, Mods { ctrl: true, shift: true, ..Mods::NONE });
+        assert_eq!(t.text, "");
+        // Con una scelta Ctrl+Canc toglie quella, non una parola.
+        t.set("uno due tre");
+        (t.anc, t.cur) = (Some(0), 2);
+        t.key(Key::Delete, Mods { ctrl: true, ..Mods::NONE });
+        assert_eq!(t.text, "o due tre");
     }
 }
