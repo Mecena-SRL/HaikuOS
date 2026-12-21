@@ -39,6 +39,7 @@ impl Stream for Canned {
             ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
             ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(600 * 1024))),
             ("icona.test", "/") => (200, "text/html", "<title>I</title><p><svg width=20 height=10 viewBox='0 0 2 1'><rect width=2 height=1 fill='#00f'/></svg></p>".into()),
+            ("tinta.test", "/") => (200, "text/html", "<title>T</title><style>p{color:#f00}.l{fill:#00f}</style><p><svg width=2 height=2><rect width=2 height=2 fill=currentColor /></svg><svg class=l fill=none width=2 height=2><rect width=2 height=2 /></svg></p>".into()),
             ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
             ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
@@ -368,4 +369,14 @@ fn svg_in_linea_disegnato_come_immagine() {
     let page = b.tab().page.as_ref().unwrap();
     let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.starts_with("svg:") => Some(*rect), _ => None }).expect("icona");
     assert_eq!((r.w, r.h), (20.0, 10.0));
+}
+
+#[test]
+fn svg_prende_colore_e_fill_dal_foglio() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "tinta.test");
+    let e = b.tab().current().unwrap();
+    let px: Vec<u32> = e.images.entries.iter().filter(|(k, _)| k.starts_with("svg:")).map(|(_, i)| i.get(1, 1) & 0xff_ffff).collect();
+    assert_eq!(px, [0xff0000, 0x0000ff]);
 }
