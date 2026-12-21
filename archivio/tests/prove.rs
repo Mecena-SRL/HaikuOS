@@ -69,3 +69,14 @@ fn modelli_e_import() {
     assert_eq!(t.fields.iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), [Kind::Text, Kind::Num, Kind::Date, Kind::Text]);
     assert_eq!(t.rows[1].cells, ["Dado", "1200", "", ""]);
 }
+
+#[test]
+fn schermate_e_regole() {
+    let mut b = Base::default();
+    b.add_table("Fatture");
+    b.screens.push(("Cruscotto".into(), "tile Da incassare|sum(Totale)\tlist Da incassare".into()));
+    b.rules.push(("Avvisami".into(), "when Scadenza within 7d\tnotify me".into()));
+    let c = Base::parse(&b.write());
+    assert_eq!(c, b);
+    assert_eq!(c.rules[0].1, "when Scadenza within 7d\tnotify me");
+}
