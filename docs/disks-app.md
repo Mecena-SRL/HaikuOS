@@ -1,6 +1,6 @@
 # Dischi: app per dischi, partizioni e volumi
 
-Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 11 test verdi; nel kernel x86-64 si apre dalla scrivania (Attività → Sistema, ricerca «dischi», «partizioni»…) o con **F7**, sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-02.
+Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 14 test verdi; nel kernel x86-64 si apre dalla scrivania (Attività → Sistema, ricerca «dischi», «partizioni»…) o con **F7**, sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-21.
 
 Prende il meglio di **Utility Disco** di Apple:
 - barra laterale dei dispositivi;
@@ -20,8 +20,13 @@ E il meglio di **GParted**:
 | Nuova partizione | ![](../design/screens/disks/disks_new_480x272.png) | ![](../design/screens/disks/disks_new_1920x1080.png) |
 | Operazioni in coda (anteprima) | ![](../design/screens/disks/disks_queue_480x272.png) | ![](../design/screens/disks/disks_queue_1920x1080.png) |
 | Primo soccorso | ![](../design/screens/disks/disks_firstaid_480x272.png) | ![](../design/screens/disks/disks_firstaid_1920x1080.png) |
+| Pool di sistema su più dischi | ![](../design/screens/disks/disks_pool_480x272.png) | ![](../design/screens/disks/disks_pool_1920x1080.png) |
 
-Nel kernel vero, in QEMU (disco SATA con GPT e pool di sistema, SSD NVMe): `design/screens/disks/disks_qemu_kernel_1920x1080.png`.
+Nel kernel vero, in QEMU:
+- disco SATA con GPT e pool di sistema, più SSD NVMe: `design/screens/disks/disks_qemu_kernel_1920x1080.png`;
+- pool di sistema su NVMe allargato, con il mouse, a una partizione SATA: `design/screens/disks/disks_qemu_pool_1920x1080.png`. Dopo il riavvio il pool si rimonta da entrambi i dischi (406 MB, `ahci0p1, nvme0`).
+
+Disco di avvio in sola lettura: `design/screens/disks/disks_boot_1920x1080.png`.
 
 Altre: `design/screens/disks/` (1280×800, conferma, chiavetta USB vergine). Le anteprime usano esattamente i colori del tema 0 del kernel. Si rigenerano con `cargo run --release --example preview -- <cartella>` in `apps/disks`.
 
@@ -101,12 +106,23 @@ Fatto:
 - **Protezioni del pool di sistema montato:**
   - le sue partizioni sono protette: niente eliminazione, formattazione, cambio di tipo o ridimensionamento;
   - lo stesso vale per il primo soccorso, perché un secondo montaggio dello stesso pool lo corromperebbe;
-  - un pool di sistema su disco intero blocca «Inizializza» su quel disco.
+  - un pool di sistema su disco intero blocca «Inizializza» su quel disco;
+  - Elimina, Ridimensiona e Formatta sono rifiutati subito su una partizione protetta, senza aprire la finestra.
+- **Pool di sistema su più dischi** (voce «Pool di sistema» nella barra laterale):
+  - mostra i dischi del pool, con classe (SSD o HDD), taglia, spazio libero e stato, più i dataset e lo spazio occupato;
+  - **Aggiungi al pool**: su un altro disco, una partizione vuota (formato «Nessuno») entra nel pool a caldo. Il suo tipo GPT diventa Kintsugi, così all'avvio il pool si ritrova intero; da quel momento la partizione è protetta;
+  - **Elimina** nella vista del pool toglie un disco: i suoi blocchi passano prima sugli altri, poi la partizione torna libera. L'ultimo disco non si toglie;
+  - **Primo soccorso** nella vista del pool fa verifica (scrub) e TRIM;
+  - l'app non monta mai il pool da sé: chiede tutto a chi lo ha montato, il kernel, attraverso il trait `haiku_disks::pool::PoolHost`, implementato da `kfs::Host`.
+- **Disco di avvio** (IDE master con l'immagine di HaikuOS):
+  - compare nella barra laterale con la scritta «avvio»;
+  - è in sola lettura: ogni strumento che scrive viene rifiutato e il primo soccorso controlla senza riparare;
+  - non entra mai nel pool di sistema.
 
 Prossimi passi:
 
 1. Volumi montati: montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
-2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi.
+2. Livello di ridondanza del pool scelto dall'app (copie, RAID) e sostituzione di un disco in un solo passo.
 3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti
@@ -114,4 +130,5 @@ Prossimi passi:
 - Ridimensiona solo Kintsugi. FAT32, NTFS, ext4 e gli altri si vedono e si possono eliminare o formattare, non ridimensionare.
 - Solo tabelle GPT: un disco MBR si vede come "non inizializzato" e si può solo inizializzare.
 - Un pool Kintsugi su più dischi non si ridimensiona da questa vista.
-- Il disco di avvio (IDE master) non compare: lo gestisce ancora il vecchio caricatore.
+- Il disco di avvio è in sola lettura: lo gestisce ancora il vecchio caricatore (HAIKUFS1).
+- I dischi aggiunti al pool da Dischi usano la ridondanza già impostata nel pool: mirror e RAID non si scelgono ancora dall'app.

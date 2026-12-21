@@ -119,6 +119,36 @@ fn save(app: &App, s: Screen, path: &str) {
     }
 }
 
+/// Pool di sistema finto per le anteprime (nel kernel è `kfs::Host`).
+struct FakeHost(Vec<Guid>);
+
+impl haiku_disks::pool::PoolHost for FakeHost {
+    fn status(&mut self) -> Option<haiku_disks::pool::PoolStatus> {
+        use haiku_disks::pool::{PoolDev, PoolStatus};
+        let gib = 1u64 << 30;
+        let devices = vec![
+            PoolDev { name: "Samsung 990 PRO 1 TB · Sistema HaikuOS".into(), total: 4 * gib, free: gib, removed: false, fast: true },
+            PoolDev { name: "WD Red Plus 4 TB · Archivio foto".into(), total: 32 * gib, free: 20 * gib, removed: false, fast: false },
+        ];
+        Some(PoolStatus { total: 36 * gib, free: 21 * gib, devices, datasets: vec!["root".into(), "foto".into()], txg: 4812 })
+    }
+    fn add(&mut self, _: sector::Dev, _: &haiku_disks::gpt::Part, _: String) -> Result<(), String> {
+        Err("anteprima".into())
+    }
+    fn remove(&mut self, _: usize) -> Result<(), String> {
+        Err("anteprima".into())
+    }
+    fn scrub(&mut self) -> Result<String, String> {
+        Ok("9 412 blocchi verificati, 0 riparati, 0 persi".into())
+    }
+    fn trim(&mut self) -> Result<u64, String> {
+        Ok(21 << 30)
+    }
+    fn members(&self) -> Vec<Guid> {
+        self.0.clone()
+    }
+}
+
 fn g(s: &str) -> Guid {
     Guid::parse(s).unwrap()
 }
@@ -146,14 +176,18 @@ fn main() {
     let hdd = sector::share(Box::new(Sparse { blocks: 4000 * GB / 8, data: BTreeMap::new(), rot: true }));
     let (v, _) = View::load(&hdd, BTreeSet::new());
     ops::apply(&hdd, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: g("B1000000-0000-4000-8000-000000000001"), first: 2048, sectors: 64 * GB, kind: Kind::Kintsugi, name: "Archivio foto".into(), format: Format::Kintsugi { compress: true, passphrase: None } }], b"hdd").unwrap();
+    // Disco di avvio (IDE), in sola lettura.
+    let boot = sector::share(Box::new(Sparse { blocks: 8 * 256, data: BTreeMap::new(), rot: false }));
     // Chiavetta USB vergine.
     let usb = sector::share(Box::new(Sparse { blocks: 64 * GB / 8, data: BTreeMap::new(), rot: false }));
     let disks = vec![
         Disk::new(DiskInfo { model: "Samsung 990 PRO 1 TB".into(), bus: Bus::Nvme, boot: false }, ssd, protected),
         Disk::new(DiskInfo { model: "WD Red Plus 4 TB".into(), bus: Bus::Sata, boot: false }, hdd, BTreeSet::new()),
         Disk::new(DiskInfo { model: "Chiavetta USB 64 GB".into(), bus: Bus::Usb, boot: false }, usb, BTreeSet::new()),
+        Disk::new(DiskInfo { model: "Disco di avvio".into(), bus: Bus::Ide, boot: true }, boot, BTreeSet::new()).busy(),
     ];
-    let mut app = App::new(disks, b"anteprima");
+    let host = FakeHost(vec![sys, g("B1000000-0000-4000-8000-000000000001")]);
+    let mut app = App::new(disks, b"anteprima").with_pool(Box::new(host));
     for (tag, s) in [("480x272", PSP), ("1280x800", LAPTOP), ("1920x1080", HD)] {
         app.dialog = haiku_disks::app::Dialog::None;
         app.status = None;
@@ -186,5 +220,13 @@ fn main() {
         app.handle(Action::SelectDisk(2));
         app.status = None;
         save(&app, s, &format!("{out}/disks_usb_{tag}.ppm"));
+        app.handle(Action::SelectDisk(3));
+        app.status = None;
+        save(&app, s, &format!("{out}/disks_boot_{tag}.ppm"));
+        app.handle(Action::SelectDisk(4));
+        app.handle(Action::SelectRow(1));
+        app.status = None;
+        save(&app, s, &format!("{out}/disks_pool_{tag}.ppm"));
+        app.handle(Action::SelectDisk(0));
     }
 }

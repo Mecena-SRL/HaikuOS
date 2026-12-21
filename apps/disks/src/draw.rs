@@ -307,7 +307,8 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             }
             if let Some(u) = used {
                 let bar = Rect::new(x, y, half - 2 * m.pad, m.small);
-                c.rect_rounded(bar, 4, MUTED);
+                c.rect_rounded(bar, 4, BG);
+                frame(c, bar, MUTED, 1);
                 let w = (bar.w as u64 * u.min(bytes) / bytes.max(1)) as i32;
                 c.rect_rounded(Rect::new(bar.x, bar.y, w.max(4), bar.h), 4, fs.as_ref().map(fs_color).unwrap_or(INK));
                 y += m.small + m.pad / 2;
@@ -436,7 +437,8 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         text(c, x, y, m.big, "Spazio del pool", dt.w - 2 * m.pad, INK);
         y += m.big + m.pad / 2;
         let bar = Rect::new(x, y, dt.w / 2 - 2 * m.pad, m.small);
-        c.rect_rounded(bar, 4, MUTED);
+        c.rect_rounded(bar, 4, BG);
+        frame(c, bar, MUTED, 1);
         let w = (bar.w as u64 * used / p.total.max(1)) as i32;
         c.rect_rounded(Rect::new(bar.x, bar.y, w.max(4), bar.h), 4, Tok::A(9));
         y += m.small + m.pad / 2;
