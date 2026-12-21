@@ -57,6 +57,7 @@ haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
 haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
+haiku-ptp = { path = "../../ptp" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 

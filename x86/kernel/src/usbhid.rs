@@ -24,6 +24,8 @@ struct Host {
     cams: Vec<crate::uvc::Cam>,
     /// Dischi USB accesi (`usbatom::Msc`), nel registro dei dischi come `usbN`.
     disks: Vec<crate::usbatom::Msc>,
+    /// Fotocamere e telefoni con la sessione aperta.
+    ptps: Vec<crate::usbptp::Ptp>,
 }
 
 struct State {
@@ -144,6 +146,7 @@ enum Found {
     Hid(Dev, Vec<Ep>),
     Cam(crate::uvc::Cam),
     Disk(crate::usbatom::Msc),
+    Ptp(crate::usbptp::Ptp),
     /// Dispositivo presente ma non preso da qui (rete, Bluetooth, vendor...): già spento.
     Other,
 }
@@ -167,7 +170,11 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
-            return Some(crate::usbatom::activate(hc, d, f, pl).map_or(Found::Other, Found::Disk));
+            return Some(match crate::usbatom::activate(hc, d, f, pl) {
+                Some(crate::usbatom::Live::Disk(m)) => Found::Disk(m),
+                Some(crate::usbatom::Live::Ptp(c)) => Found::Ptp(c),
+                None => Found::Other,
+            });
         }
     }
     if ifs.is_empty() {
@@ -209,27 +216,33 @@ pub fn init() -> usize {
     let mut n = 0;
     Hc::each(|base| {
         let Some(mut hc) = Hc::init(base) else { return false };
-        let (mut devs, mut cams, mut disks) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut devs, mut cams, mut disks, mut ptps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut other = false;
         for p in 1..=hc.ports {
             match attach(&mut hc, p) {
                 Some(Found::Hid(d, eps)) => devs.push((d, eps)),
                 Some(Found::Cam(c)) => cams.push(c),
                 Some(Found::Disk(m)) => disks.push(m),
+                Some(Found::Ptp(c)) => ptps.push(c),
                 Some(Found::Other) => other = true,
                 None => {}
             }
         }
         n += devs.iter().map(|d| d.1.len()).sum::<usize>();
-        // Un controller ha un solo padrone: per un disco non lo si toglie a rete e Bluetooth USB,
+        // Un controller ha un solo padrone: per un disco o una fotocamera non lo si toglie a rete e Bluetooth USB,
         // che partono dopo. Con tastiere, mouse o webcam resta qui comunque.
-        if devs.is_empty() && cams.is_empty() && other && !disks.is_empty() {
-            crate::console::puts("[usb] disco USB spento: il controller serve ad altri dispositivi\n");
+        if devs.is_empty() && cams.is_empty() && other && !(disks.is_empty() && ptps.is_empty()) {
+            if !disks.is_empty() {
+                crate::console::puts("[usb] disco USB spento: il controller serve ad altri dispositivi\n");
+            }
+            if !ptps.is_empty() {
+                crate::console::puts("[ptp] fotocamera spenta: il controller serve ad altri dispositivi\n");
+            }
             drop(hc); // si ferma prima di liberare la memoria dei dischi
             return false;
         }
-        if !devs.is_empty() || !cams.is_empty() || !disks.is_empty() {
-            hosts.push(Host { hc, devs, cams, disks });
+        if !devs.is_empty() || !cams.is_empty() || !disks.is_empty() || !ptps.is_empty() {
+            hosts.push(Host { hc, devs, cams, disks, ptps });
         }
         false
     });
@@ -360,6 +373,19 @@ pub fn with_disk<R>(h: usize, k: usize, f: impl FnOnce(&mut Hc, &mut crate::usba
     let host = state()?.hosts.get_mut(h)?;
     let m = host.disks.get_mut(k)?;
     Some(f(&mut host.hc, m))
+}
+
+/// Le fotocamere accese, come (host, posto).
+pub fn ptp_list() -> Vec<(usize, usize)> {
+    let Some(s) = state() else { return Vec::new() };
+    s.hosts.iter().enumerate().flat_map(|(h, x)| (0..x.ptps.len()).map(move |k| (h, k))).collect()
+}
+
+/// La fotocamera `k` dell'host `h` con il suo controller. Solo dal core 0, come i dischi.
+pub fn with_ptp<R>(h: usize, k: usize, f: impl FnOnce(&mut Hc, &mut crate::usbptp::Ptp) -> R) -> Option<R> {
+    let host = state()?.hosts.get_mut(h)?;
+    let c = host.ptps.get_mut(k)?;
+    Some(f(&mut host.hc, c))
 }
 
 /// La prima webcam con il suo controller (per la Fotocamera).

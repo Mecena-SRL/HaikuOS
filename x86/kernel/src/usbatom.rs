@@ -37,13 +37,14 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::MscBot,
     AtomId::Scsi,
     AtomId::Video,
+    AtomId::Ptp,
     AtomId::Raw,
 ];
 
 /// Spazio per i dati bulk nella memoria del dispositivo (da `DEV_BUF` all'anello di EP0).
 const BULK_BUF: usize = 2048;
 
-struct Out;
+pub struct Out;
 
 impl Write for Out {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
@@ -63,13 +64,22 @@ pub struct Port<'a> {
     eps: Option<([u8; 2], &'a mut [Ring; 2])>,
     /// Buffer dei dati bulk: indirizzo fisico e byte.
     buf: (u64, usize),
+    /// Attesa massima di un trasferimento bulk, in microsecondi.
+    wait: u64,
 }
+
+/// Attesa bulk del disco.
+const DISK_WAIT: u64 = 2_000_000;
 
 fn dci(ep: u8) -> u32 {
     2 * (ep & 0xF) as u32 + (ep >> 7) as u32
 }
 
-impl Port<'_> {
+impl<'a> Port<'a> {
+    pub fn new(hc: &'a mut Hc, d: &'a mut Dev, eps: Option<([u8; 2], &'a mut [Ring; 2])>, buf: (u64, usize), wait: u64) -> Port<'a> {
+        Port { hc, d, eps, buf, wait }
+    }
+
     fn ring(&mut self, ep: u8) -> Option<&mut Ring> {
         let (addrs, rings) = self.eps.as_mut()?;
         let k = addrs.iter().position(|&a| a == ep)?;
@@ -77,14 +87,14 @@ impl Port<'_> {
     }
 
     fn bulk(&mut self, ep: u8, len: usize) -> Result<usize, XferError> {
-        let buf = self.buf.0;
+        let (buf, wait) = (self.buf.0, self.wait);
         let (slot, target) = (self.d.slot, dci(ep));
         let ring = self.ring(ep).ok_or(XferError::Io)?;
         ring.push(buf, len as u32, TRB_NORMAL << 10 | ISP | IOC);
         self.hc.ring_db(slot, target);
         let e = self
             .hc
-            .wait(2_000_000, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == target)
+            .wait(wait, |e| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == target)
             .ok_or(XferError::Timeout)?;
         match e.code() {
             1 | 13 => Ok(len.saturating_sub((e.status & 0xFF_FFFF) as usize)),
@@ -141,7 +151,7 @@ impl Pipes for Port<'_> {
 /// Scoperta (sola lettura) e piano di un dispositivo appena indirizzato sulla porta `port`.
 pub fn plan(hc: &mut Hc, d: &mut Dev, port: usize) -> Option<(Box<Found>, Plan)> {
     let buf = (d.at(DEV_BUF) as u64, BULK_BUF);
-    let mut p = Port { hc, d, eps: None, buf };
+    let mut p = Port { hc, d, eps: None, buf, wait: DISK_WAIT };
     let f = match discover::discover(&mut p) {
         Ok(f) => Box::new(f),
         Err(e) => {
@@ -217,7 +227,7 @@ impl Msc {
             return Err(BlkError::OutOfRange);
         }
         let Msc { d, rings, eps, disk, buf, .. } = self;
-        let mut p = Port { hc, d, eps: Some((*eps, rings)), buf: (buf.phys, buf.len()) };
+        let mut p = Port { hc, d, eps: Some((*eps, rings)), buf: (buf.phys, buf.len()), wait: DISK_WAIT };
         let step = (DISK_BUF / ss).max(1) * ss;
         for (k, chunk) in out.chunks_mut(step).enumerate() {
             let at = lba + (k * step / ss) as u64;
@@ -265,10 +275,16 @@ impl Block for UsbBlock {
     }
 }
 
+/// Un dispositivo che resta acceso dopo `activate`.
+pub enum Live {
+    Disk(Msc),
+    Ptp(crate::usbptp::Ptp),
+}
+
 /// Attiva le funzioni che non sono HID né video: mass storage (apre il disco, legge il
-/// settore 0) e grezzo (solo elenco degli endpoint), poi scrive il registro. Rende il disco
-/// acceso se c'è; altrimenti spegne il dispositivo.
-pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<Msc> {
+/// settore 0), fotocamera (apre la sessione) e grezzo (solo elenco degli endpoint), poi scrive il
+/// registro. Rende il disco o la fotocamera accesi se ci sono; altrimenti spegne il dispositivo.
+pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<Live> {
     let mut text = [0u8; 96];
     let mut cap = 0;
     let mut parts = None;
@@ -298,12 +314,19 @@ pub fn activate(hc: &mut Hc, mut d: Dev, f: &Found, plan: &Plan) -> Option<Msc> 
         _ => record(f, plan, &[]),
     }
     match parts {
-        Some((rings, eps, disk, buf, info)) => Some(Msc { d, rings, eps, disk, buf, info }),
-        None => {
-            hc.disable(d);
-            None
+        Some((rings, eps, disk, buf, info)) => return Some(Live::Disk(Msc { d, rings, eps, disk, buf, info })),
+        None => {}
+    }
+    // Un telefono che fa anche da rete (CDC, RNDIS) resta alla rete, che parte dopo.
+    let net = plan.units().any(|u| matches!(u.class, 0x02 | 0xE0));
+    if let Some(u) = plan.ready().find(|u| u.class_atom() == Some(AtomId::Ptp)).filter(|_| !net) {
+        match crate::usbptp::open(hc, d, f, u) {
+            Ok(c) => return Some(Live::Ptp(c)),
+            Err(back) => d = back,
         }
     }
+    hc.disable(d);
+    None
 }
 
 type Parts = ([Ring; 2], [u8; 2], msc::Disk, Dma, Info);
@@ -324,7 +347,7 @@ fn mass_storage(hc: &mut Hc, d: &mut Dev, f: &Found, u: &Unit, text: &mut [u8; 9
         return None;
     };
     let addrs = [i.addr, o.addr];
-    let mut p = Port { hc, d, eps: Some((addrs, &mut rings)), buf: (buf.phys, buf.len()) };
+    let mut p = Port { hc, d, eps: Some((addrs, &mut rings)), buf: (buf.phys, buf.len()), wait: DISK_WAIT };
     let mut disk = match msc::open(&mut p, u.iface, i.addr, o.addr) {
         Ok(k) => k,
         Err(e) => {

@@ -9366,7 +9366,7 @@ impl Desk {
         self.scene_ok = false;
     }
 
-    fn now_min(&self) -> u32 {
+    pub fn now_min(&self) -> u32 {
         crate::fs::mins_of(self.time.day, self.time.month - 1, self.time.year, self.time.hour, self.time.min)
     }
 
