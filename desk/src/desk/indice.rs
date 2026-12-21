@@ -13,6 +13,7 @@ const RINOMINA: u16 = 3034;
 const SCIOGLI: u16 = 3035;
 const ORDINE: u16 = 3036;
 const ANNULLA: u16 = 3037;
+const CESTINO: u16 = 3038;
 
 /// Cella di un'app: 96 per 92, con la tessera da 48.
 const CELLA: (i32, i32) = (96, 92);
@@ -57,6 +58,8 @@ enum Dove {
     Fissa(usize),
     /// Uno scaffale prima di un altro.
     Prima(usize),
+    /// Un'app nel Cestino: si disinstalla.
+    Cestino,
 }
 
 /// Un elemento della pagina.
@@ -104,6 +107,22 @@ pub fn famiglie() -> Vec<Scaffale> {
     ];
     v[0].voci.insert(1, Voce::Cartella("Ufficio".into(), vec![Documents, Griglia, Scena, Calculator]));
     v
+}
+
+/// Lo scaffale dove arrivano le app installate, finché non le si sposta.
+const INSTALLATE: &str = "Installate";
+
+/// Prima di «Sistema»: si vede senza scorrere anche su uno schermo piccolo.
+fn posto_installate(v: &[Scaffale]) -> usize {
+    v.iter().position(|s| s.nome == "Sistema").unwrap_or(v.len())
+}
+
+/// Un'app nei tavoli salvati: quelle installate con «@» e il loro id, che il numero vale solo fino allo spegnimento.
+pub(super) fn segno(a: AppKind) -> String {
+    match a {
+        AppKind::Pkg(n) => format!("@{}", crate::pacchetti::app(n).map_or(String::new(), |a| a.id)),
+        _ => format!("{a:?}"),
+    }
 }
 
 fn app_di(v: &[Scaffale]) -> Vec<AppKind> {
@@ -181,9 +200,13 @@ impl Desk {
     }
 
     /// Ogni app sta negli scaffali una volta sola: le nuove vanno in fondo a quello della loro famiglia
-    /// (o all'ultimo, se la persona l'ha tolto).
-    fn ia_completa(&mut self) {
-        let mut viste = Vec::new();
+    /// (o all'ultimo, se la persona l'ha tolto). Quelle installate hanno il loro, e se ne vanno disinstallandole.
+    pub(super) fn ia_completa(&mut self) {
+        // Un posto tenuto da parte (cartella aperta, app che si muove) può non essere più quello.
+        (self.ia.cartella, self.ia.sposta) = (None, None);
+        let mie: Vec<AppKind> = self.installate().collect();
+        // Le app disinstallate contano come già viste: il loro posto si toglie.
+        let mut viste: Vec<AppKind> = app_di(&self.scaffali).into_iter().filter(|a| matches!(a, AppKind::Pkg(_)) && !mie.contains(a)).collect();
         for v in self.scaffali.iter_mut().flat_map(|s| &mut s.voci) {
             if let Voce::App(a) = *v {
                 if viste.contains(&a) {
@@ -206,6 +229,23 @@ impl Desk {
             let i = self.scaffali.iter().position(|s| s.nome == casa).unwrap_or(self.scaffali.len() - 1);
             self.scaffali[i].voci.push(Voce::App(a));
         }
+        for a in mie.into_iter().filter(|a| !viste.contains(a)) {
+            match self.scaffali.iter_mut().find(|s| s.nome == INSTALLATE) {
+                Some(s) => s.voci.push(Voce::App(a)),
+                None => {
+                    let s = Scaffale { nome: INSTALLATE.into(), voci: vec![Voce::App(a)] };
+                    self.scaffali.insert(posto_installate(&self.scaffali), s);
+                }
+            }
+        }
+    }
+
+    /// L'ordine di partenza: le famiglie, con le app installate per nome.
+    fn ia_partenza(&self) -> Vec<Scaffale> {
+        let mut v = famiglie();
+        v.insert(posto_installate(&v), Scaffale { nome: INSTALLATE.into(), voci: self.installate().map(Voce::App).collect() });
+        pulisci(&mut v);
+        v
     }
 
     /// Le righe `scaffale` dei tavoli, solo se l'ordine non è quello di partenza: il nome, poi le voci
@@ -213,20 +253,20 @@ impl Desk {
     pub(super) fn ia_testo(&self) -> String {
         let mut v = self.scaffali.clone();
         v.iter_mut().for_each(|s| s.voci.retain(|v| *v != Voce::App(AppKind::Setup)));
-        if v == famiglie() {
+        if v == self.ia_partenza() {
             return String::new();
         }
         let voce = |v: &Voce| match v {
-            Voce::App(a) => format!("|{a:?}"),
-            Voce::Cartella(n, w) => format!("|{n}:{}", w.iter().map(|a| format!("{a:?},")).collect::<String>()),
+            &Voce::App(a) => format!("|{}", segno(a)),
+            Voce::Cartella(n, w) => format!("|{n}:{}", w.iter().map(|&a| segno(a) + ",").collect::<String>()),
         };
         v.iter().map(|s| format!("scaffale {}{}\n", s.nome, s.voci.iter().map(voce).collect::<String>())).collect()
     }
 
     /// Legge le righe `scaffale` (nessuna = l'ordine di partenza).
     pub(super) fn ia_leggi(&mut self, testo: &str) {
-        let tutte = app_di(&famiglie());
-        let app = |s: &str| tutte.iter().copied().find(|a| format!("{a:?}") == s);
+        let tutte = app_di(&self.ia_partenza());
+        let app = |s: &str| tutte.iter().copied().find(|&a| segno(a) == s);
         self.scaffali = testo.lines().filter_map(|l| l.strip_prefix("scaffale ")).map(|l| {
             let mut it = l.split('|');
             let nome = it.next().unwrap_or("").into();
@@ -308,7 +348,7 @@ impl Desk {
                 metti(0, col, &mut y, 24, El::Gruppo(g));
             }
             let nota = format!("{} · {}", app_predefinita(&n.kind, &n.name, &self.predefinite).name(), quando(t, ora));
-            metti(0, col, &mut y, riga + 14, El::Riga(file_icon(&n.kind, &n.name), fs.display_name(f), nota, SearchHit::File(f)));
+            metti(0, col, &mut y, riga + 14, El::Riga(icona_di(fs, f), fs.display_name(f), nota, SearchHit::File(f)));
         }
         let col = self.ia_col(1);
         let mut y = col.y - self.ia.scorre[1];
@@ -387,6 +427,9 @@ impl Desk {
             Preso::Voce(p) => p,
         };
         let app = matches!(self.voce(p), Some(Voce::App(_)));
+        if app && self.dock_layout().0.iter().any(|(d, r)| *d == DockItem::Trash && r.inset(-6).contains(x, y)) {
+            return Some(Dove::Cestino);
+        }
         if self.cfg.dock == DockPos::Horizon {
             let (items, isole) = self.horizon_isole();
             if isole[0].inset(-10).contains(x, y) {
@@ -450,6 +493,9 @@ impl Desk {
             self.pinned.insert(k.min(self.pinned.len()), *a);
             return;
         }
+        if let (&Voce::App(a), Dove::Cestino) = (&voce, d) {
+            return self.ia_butta(a);
+        }
         // Il vuoto, poi la voce al posto nuovo.
         if let (Voce::Cartella(_, w), Some(i)) = (&mut self.scaffali[p.0].voci[p.1], p.2) {
             w.remove(i);
@@ -494,6 +540,17 @@ impl Desk {
             self.ia_rinomina(None);
         }
         self.ia_fatto(cosa, prima);
+    }
+
+    /// Disinstalla: il suo file va nel Cestino. Quelle del sistema restano, e un avviso dice perché.
+    fn ia_butta(&mut self, a: AppKind) {
+        let f = match a {
+            AppKind::Pkg(n) => crate::pacchetti::file_di(&self.fs, n),
+            _ => self.fs.children(self.fs.apps).into_iter().find(|&f| matches!(self.fs.node(f).kind, Kind::App(i) if AppKind::from_index(i) == a)),
+        };
+        if let Some(f) = f {
+            self.butta(f);
+        }
     }
 
     fn ia_rinomina(&mut self, s: Option<usize>) {
@@ -770,6 +827,10 @@ impl Desk {
                             v.push(voce("Sposta", "", SPOSTA, Sym::Grid));
                         }
                         v.push(voce(if giu { "Togli dall'Orizzonte" } else { "Fissa sull'Orizzonte" }, "", FISSA_GIU, Sym::Dock));
+                        if matches!(a, AppKind::Pkg(_)) {
+                            v.push(MenuItem::sep());
+                            v.push(voce("Sposta nel Cestino", "", CESTINO, Sym::Trash).enabled(!self.fs.sola_lettura));
+                        }
                         v
                     }
                     _ => vec![voce("Apri", "Invio", APRI, Sym::Folder), MenuItem::sep(), voce("Rinomina", "", RINOMINA, Sym::Rename), voce("Sposta", "", SPOSTA, Sym::Grid), voce("Sciogli la cartella", "", SCIOGLI, Sym::Split)],
@@ -801,6 +862,11 @@ impl Desk {
             (FISSA_GIU, Some(p)) => {
                 if let Some(Voce::App(a)) = self.voce(p) {
                     if self.pinned.contains(&a) { self.pinned.retain(|b| *b != a) } else { self.pinned.push(a) }
+                }
+            }
+            (CESTINO, Some(p)) => {
+                if let Some(Voce::App(a)) = self.voce(p) {
+                    self.ia_butta(a);
                 }
             }
             (FUORI, Some(p)) => self.ia_posa(Preso::Voce(p), Dove::Tra(p.0, p.1 + 1)),
@@ -1013,9 +1079,9 @@ impl Desk {
             // Sulle app fisse un gettone, altrove la cella alzata sulla carta.
             Preso::Voce(q) => {
                 let app = match self.voce(q) { Some(Voce::App(a)) => Some(a), _ => None };
-                if let Some(a) = app.filter(|_| matches!(dove, Some(Dove::Fissa(_)))) {
+                if let Some(a) = app.filter(|_| matches!(dove, Some(Dove::Fissa(_) | Dove::Cestino))) {
                     let w = p.text_w(th.fs, a.name()) + 54;
-                    let r = Rect::new(x - 18, y - 44, w, 36);
+                    let r = Rect::new((x - 18).min(self.w - w - 8), y - 44, w, 36);
                     self.paper(p, r, 18);
                     draw_tonda(p, &mut self.icons, a.icon(), Rect::new(r.x + 4, r.y + 4, 28, 28));
                     p.text(r.x + 40, r.y + (36 - th.fs * 5 / 4) / 2, th.fs, a.name(), th.text);
@@ -1069,11 +1135,12 @@ impl Desk {
                 p.circle(nomi[0].x + 24, yy + 1, 4, th.accent);
                 "Sposta qui"
             }
+            Some(Dove::Cestino) => match che { Preso::Voce(q) if matches!(self.voce(q), Some(Voce::App(AppKind::Pkg(_)))) => "Disinstalla", _ => "Fa parte di HaikuOS: non si toglie" },
             None => "",
         };
         if !dice.is_empty() {
             // Sotto la cella; il gettone per le app fisse lo vuole sopra, che sotto c'è l'Orizzonte.
-            let r = if matches!(dove, Some(Dove::Fissa(_))) { Rect::new(x - 18, y - 44, 96, self.h - y + 44) } else { Rect::new(x - 34, y, CELLA.0, 74) };
+            let r = if matches!(dove, Some(Dove::Fissa(_) | Dove::Cestino)) { Rect::new(x - 18, y - 44, 96, self.h - y + 44) } else { Rect::new(x - 34, y, CELLA.0, 74) };
             self.paint_tip(p, (r, crate::lang::tr(dice).into()));
         }
     }

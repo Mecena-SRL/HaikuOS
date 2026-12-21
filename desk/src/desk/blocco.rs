@@ -29,7 +29,7 @@ impl Desk {
         let campo = Rect::new(e.r() + 8, e.y, 240.min(lw - eh - 8), eh);
         // Tra l'ora e il nome: prima il player, poi i biglietti che ci stanno.
         let (mut c, fine) = (y + fs * 2 + big * 9 / 8 + 14, e.y - fs * 2 - 14);
-        let player = (self.media.playing && fine - c >= 60).then(|| Rect::new((w - lw) / 2, 0, lw, 60));
+        let player = ((self.media.playing || self.suonava) && fine - c >= 60).then(|| Rect::new((w - lw) / 2, 0, lw, 60));
         let resta = fine - c - if player.is_some() { 68 } else { 0 };
         let mut carte = Vec::new();
         for _ in 0..(resta / 64).clamp(0, 2).min(self.notifs.len() as i32) {

@@ -14,6 +14,35 @@ pub struct Quota {
     pub vram_kb: u32,
 }
 
+/// Sistema per cui è nata l'app (`origin`): se non è HaikuOS gira col suo strato di compatibilità,
+/// e la sua icona porta un segno piccolo in basso a destra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Origin {
+    #[default]
+    Haiku,
+    Linux,
+    Windows,
+    Android,
+    Mac,
+}
+
+impl Origin {
+    /// Fine del nome del file. Il pacchetto dentro è lo stesso per tutti: cambia solo da dove viene.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Origin::Haiku | Origin::Android => "hpk",
+            Origin::Linux => "hlw",
+            Origin::Windows => "hwin",
+            Origin::Mac => "hmac",
+        }
+    }
+
+    /// `ext` (minuscola) è di un pacchetto?
+    pub fn is_ext(ext: &str) -> bool {
+        matches!(ext, "hpk" | "hlw" | "hwin" | "hmac")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Manifest<'a> {
     pub id: &'a str,
@@ -24,7 +53,11 @@ pub struct Manifest<'a> {
     pub entry: &'a str,
     pub caps: Caps,
     pub quota: Quota,
+    /// PNG quadrata nel pacchetto; senza, il sistema fa una tessera con l'iniziale.
     pub icon: Option<&'a str>,
+    pub origin: Origin,
+    /// Finestra all'apertura (punti), da `window = "640x480"`.
+    pub window: Option<(u16, u16)>,
 }
 
 fn string(v: &str) -> Result<&str, Error> {
@@ -51,8 +84,28 @@ fn cap(n: &str) -> Result<Caps, Error> {
         "spawn" => Caps::SPAWN,
         "background" => Caps::BACKGROUND,
         "camera" => Caps::CAMERA,
+        "pictures" => Caps::PICTURES,
+        "music" => Caps::MUSIC,
         _ => return Err(Error::Manifest),
     })
+}
+
+fn origin(v: &str) -> Result<Origin, Error> {
+    Ok(match v {
+        "haiku" => Origin::Haiku,
+        "linux" => Origin::Linux,
+        "windows" => Origin::Windows,
+        "android" => Origin::Android,
+        "mac" => Origin::Mac,
+        _ => return Err(Error::Manifest),
+    })
+}
+
+/// `LxA`, da 160x120 a 4096x4096.
+fn window(v: &str) -> Result<(u16, u16), Error> {
+    let n = |x: &str, min: u16| x.parse().ok().filter(|n| (min..=4096).contains(n)).ok_or(Error::Manifest);
+    let (w, h) = v.split_once('x').ok_or(Error::Manifest)?;
+    Ok((n(w, 160)?, n(h, 120)?))
 }
 
 fn version(v: &str) -> Result<[u16; 3], Error> {
@@ -94,10 +147,16 @@ fn id_ok(id: &str) -> bool {
         && id.split('.').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
 }
 
+/// Il nome diventa il nome del file in Applicazioni: niente `/`, `\`, punto iniziale o caratteri di controllo.
+fn name_ok(n: &str) -> bool {
+    !n.trim().is_empty() && n.trim() == n && n.len() <= 64 && !n.starts_with('.') && !n.contains(['/', '\\']) && !n.chars().any(char::is_control)
+}
+
 impl<'a> Manifest<'a> {
     pub fn parse(t: &'a str) -> Result<Self, Error> {
         let (mut id, mut name, mut ver, mut entry) = (None, None, None, None);
         let (mut arch, mut caps, mut q, mut icon) = (0u8, Caps::none(), None, None);
+        let (mut from, mut win) = (Origin::Haiku, None);
         let mut seen = 0u16;
         for line in t.lines() {
             let line = line.split_once('#').map_or(line, |(a, _)| a).trim();
@@ -106,7 +165,7 @@ impl<'a> Manifest<'a> {
             }
             let (k, v) = line.split_once('=').ok_or(Error::Manifest)?;
             let (k, v) = (k.trim(), v.trim());
-            const KEYS: [&str; 8] = ["id", "name", "version", "arch", "entry", "caps", "quota", "icon"];
+            const KEYS: [&str; 10] = ["id", "name", "version", "arch", "entry", "caps", "quota", "icon", "origin", "window"];
             let i = KEYS.iter().position(|x| *x == k).ok_or(Error::Manifest)?;
             if seen & (1 << i) != 0 {
                 return Err(Error::Manifest);
@@ -137,11 +196,13 @@ impl<'a> Manifest<'a> {
                     }
                 }
                 6 => q = Some(quota(v)?),
-                _ => icon = Some(safe_path(string(v)?.as_bytes())?),
+                7 => icon = Some(safe_path(string(v)?.as_bytes())?),
+                8 => from = origin(string(v)?)?,
+                _ => win = Some(window(string(v)?)?),
             }
         }
         let id = id.filter(|i| id_ok(i)).ok_or(Error::Manifest)?;
-        let name = name.filter(|n| !n.is_empty()).ok_or(Error::Manifest)?;
+        let name = name.filter(|n| name_ok(n)).ok_or(Error::Manifest)?;
         if arch == 0 {
             return Err(Error::Manifest);
         }
@@ -154,6 +215,8 @@ impl<'a> Manifest<'a> {
             caps,
             quota: q.unwrap_or_default(),
             icon,
+            origin: from,
+            window: win,
         })
     }
 

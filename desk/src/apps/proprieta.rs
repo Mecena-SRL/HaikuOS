@@ -86,6 +86,10 @@ pub fn righe(fs: &Fs, scelte: &[(String, AppKind)], now: u32, f: Id, scheda: usi
         return v;
     }
     let durata = |s: u32| format!("{}:{:02}", s / 60, s % 60);
+    if let Some(a) = crate::pacchetti::di(fs, f).and_then(crate::pacchetti::app) {
+        v.extend([("Versione", a.versione(), 0), ("Fatta per", crate::pacchetti::origine_nome(a.origin).unwrap_or("HaikuOS").into(), 0), ("Sviluppatore", a.impronta(), 0), ("Nome tecnico", a.id, 0)]);
+        return v;
+    }
     match &n.kind {
         Kind::Folder => {
             let (d, k) = fs.children(f).iter().fold((0, 0), |(d, k), &c| if fs.node(c).is_dir() { (d + 1, k) } else { (d, k + 1) });
@@ -154,7 +158,7 @@ impl App for Proprieta {
             let b = cx.thumbs.get(cx.fs, f, d.w, d.h).clone();
             p.image(&b, ir, 8);
         } else {
-            draw_app(p, cx.icons, file_icon(&n.kind, &n.name), ir);
+            draw_app(p, cx.icons, icona_di(cx.fs, f), ir);
         }
         let tx = ir.r() + 14;
         let nr = Rect::new(tx - 6, ir.y, r.r() - pad - tx + 6, th.fs_title + 14);

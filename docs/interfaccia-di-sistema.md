@@ -158,7 +158,7 @@ Non ancora: il punto di luce sulle app appena installate e il campo `famiglia` n
 
 ## 15. Il player e i controlli a parole
 
-**Player** (`desk/src/player.rs`): uno solo. Chi suona scrive in `Media` (titolo, autore, posizione, durata, casuale, ripeti); il sistema disegna copertina, tasti, tempo e volume con `player::draw` in tre misure (`Barra`, `Riga`, `Corta`) e traduce i clic con `player::premi` in `Media::cmd` (1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti) e `Media::vai` (punto del brano). Oggi lo usano la Musica interna e le Regolazioni. Prossimo: la Musica isolata (`apps/musica`) dichiara il player e lascia disegnare il sistema.
+**Player** (`desk/src/player.rs`): uno solo. Chi suona scrive in `Media` (titolo, autore, posizione, durata, casuale, ripeti); il sistema disegna copertina, tasti, tempo e volume con `player::draw` in tre misure (`Barra`, `Riga`, `Corta`) e traduce i clic con `player::premi` in `Media::cmd` (1 play/pausa, 2 successivo, 3 precedente, 4 casuale, 5 ripeti) e `Media::vai` (punto del brano). Lo usano le Regolazioni, lo schermo bloccato e, in fondo al foglio, `player::Striscia`: la Musica della scrivania e quella isolata (`apps/musica`), che dichiara il record 12 e non disegna più niente del player (docs/app-sandbox.md).
 
 **Cursore**: `ui::slider_num` aggiunge al cursore il segno a sinistra (un clic: muto, o la luce al minimo) e il valore in numeri a destra; `ui::slider_zone` dà le stesse zone per i clic. **Selettore a parole**: `ui::segmenti` (posto proporzionato alle parole) e `ui::segmenti_in` (zone già decise). Usati in Impostazioni, Proprietà e nell'Indice piccolo.
 

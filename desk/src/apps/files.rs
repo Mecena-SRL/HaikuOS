@@ -640,7 +640,7 @@ impl Files {
             return;
         }
         if let Some(&id) = sel.first() {
-            if fs.exists(id) && fs.glyph(id).is_none() {
+            if fs.exists(id) && fs.bloccato(id).is_none() && crate::pacchetti::di(fs, id).is_none() {
                 let name = fs.node(id).name.clone();
                 let mut tf = TextField::new(&name);
                 // Cursore prima dell'estensione.
@@ -694,10 +694,7 @@ impl Files {
             return;
         }
         let sel = core::mem::take(&mut self.pane_mut().sel);
-        let moved: Vec<Id> = sel.into_iter().filter(|&id| {
-            cx.fs.trash_it(id);
-            cx.fs.node(id).parent == cx.fs.trash
-        }).collect();
+        let moved: Vec<Id> = sel.into_iter().filter(|&id| cx.fs.trash_it(id).map_err(|e| self.err = Some((e.into(), cx.now_ms))).is_ok()).collect();
         if !moved.is_empty() {
             let t = if moved.len() == 1 { format!("«{}» nel Cestino", cx.fs.label(moved[0])) } else { format!("{} elementi nel Cestino", moved.len()) };
             self.toast = Some((t, cx.now_ms));
@@ -722,7 +719,9 @@ impl Files {
                 (Op::Made(v.clone()), v)
             }
             Op::Made(v) => {
-                v.iter().for_each(|&i| fs.trash_it(i));
+                v.iter().for_each(|&i| {
+                    let _ = fs.trash_it(i);
+                });
                 (Op::Trash(v), Vec::new())
             }
             Op::Rename(v) => {
@@ -965,7 +964,7 @@ impl Files {
     /// Luoghi come Dolphin: Luoghi, Recenti, Cerca, Dispositivi, poi le etichette in uso.
     fn place_list(&self, fs: &Fs) -> Vec<(Option<&'static str>, Id)> {
         let mut v = vec![(Some("Luoghi"), fs.home)];
-        v.extend([fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
+        v.extend([fs.apps, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
         v.push((None, fs.trash));
         v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3), (Some("Dispositivi"), ROOT)]);
         let used = fs.used_tags();
@@ -1369,7 +1368,7 @@ impl Files {
                 draw_sym(p, cx.icons, Sym::Music, r.inset(r.w * 35 / 100), rgba(0xFFFFFF, 220));
             }
             _ => {
-                draw_app(p, cx.icons, file_icon(&n.kind, &n.name), r);
+                draw_app(p, cx.icons, icona_di(cx.fs, id), r);
                 // Cartella di sistema: simbolo inciso sul davanti (più grande sulle icone piccole).
                 if let Some(g) = cx.fs.glyph(id).filter(|_| r.w >= 16) {
                     let k = if r.w < 32 { r.w / 2 } else { r.w * 7 / 20 };
@@ -1867,6 +1866,8 @@ impl App for Files {
         self.status = if ns > 0 {
             let size: u64 = self.pane().sel.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| cx.fs.size(i)).sum();
             format!("{} di {} selezionati ({})", ns, items.len(), human_size(size))
+        } else if self.pane().dir == cx.fs.apps {
+            format!("{nf} app")
         } else {
             format!("{} {}, {} file", nd, if nd == 1 { "cartella" } else { "cartelle" }, nf)
         };

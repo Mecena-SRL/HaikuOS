@@ -14,6 +14,7 @@ pub mod input;
 pub mod keyboard;
 pub mod lang;
 pub mod net;
+pub mod pacchetti;
 pub mod paint;
 pub mod perms;
 pub mod player;
