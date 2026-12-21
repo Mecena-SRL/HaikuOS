@@ -238,6 +238,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "ed25519-compact"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9547879431a90e352a35863a54416d92898a787b9af09e6ae2e09a96bd78be80"
+
+[[package]]
 name = "ed25519-dalek"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -349,6 +355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-calcolatrice"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-calendario"
 version = "0.1.0"
 dependencies = [
@@ -382,6 +395,7 @@ dependencies = [
  "haiku-appunti",
  "haiku-archivio",
  "haiku-browser",
+ "haiku-calcolatrice",
  "haiku-calendario",
  "haiku-caps",
  "haiku-carta",
@@ -396,6 +410,7 @@ dependencies = [
  "haiku-orologio",
  "haiku-password",
  "haiku-phonecore",
+ "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
  "haiku-server",
@@ -494,6 +509,15 @@ dependencies = [
 [[package]]
 name = "haiku-phonecore"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-pkg"
+version = "0.1.0"
+dependencies = [
+ "ed25519-compact",
+ "haiku-caps",
+ "sha2 0.10.9",
+]
 
 [[package]]
 name = "haiku-portachiavi"
