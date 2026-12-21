@@ -318,6 +318,9 @@ pub struct Pool {
     exec: Box<dyn crate::par::Executor>,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
+    /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
+    /// ridondanza): il resto del pool funziona, loro rispondono `Corrupt`.
+    damaged: Vec<DsId>,
 }
 
 fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
@@ -459,6 +462,7 @@ impl Pool {
             now: 0,
             mounted_txg: 0,
             exec: Box::new(crate::par::Serial),
+            damaged: Vec::new(),
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -492,7 +496,14 @@ impl Pool {
         txgs.sort_unstable();
         txgs.dedup();
         let newest = *txgs.last().unwrap();
-        for &txg in txgs.iter().rev() {
+        // Prima ogni txg con tutti i dataset leggibili; poi l'ultima, anche con dataset danneggiati.
+        // Se mancano dischi, un dataset illeggibile si spiega con quelli: meglio l'ultima txg coi
+        // dataset danneggiati da parte che tornare indietro e perdere le scritture degli altri.
+        let last = &found.iter().find(|f| f.1.guid == guid && f.1.txg == newest).unwrap().1;
+        let missing = last.devs.iter().enumerate().any(|(me, d)| !d.removed && !ident.iter().any(|id| *id == Some((me, d.guid))));
+        let mut tries: Vec<(u64, bool)> = txgs.iter().rev().map(|&t| (t, true)).collect();
+        tries.insert(if missing { 1 } else { tries.len() }, (newest, false));
+        for (txg, strict) in tries {
             let (_, sb, _) = found.iter().find(|f| f.1.guid == guid && f.1.txg == txg).unwrap();
             let mut slots: Vec<Option<Box<dyn BlockDevice>>> = (0..sb.devs.len()).map(|_| None).collect();
             let mut from: Vec<Option<usize>> = alloc::vec![None; sb.devs.len()];
@@ -521,7 +532,7 @@ impl Pool {
                     rebuild.push(d);
                 }
             }
-            match Self::open(io, sb.meta, seed, &rebuild) {
+            match Self::open(io, sb.meta, seed, &rebuild, strict) {
                 Ok(mut p) => {
                     p.mounted_txg = txg;
                     if txg != newest {
@@ -545,11 +556,12 @@ impl Pool {
         Err(Error::Corrupt)
     }
 
-    fn open(mut io: Io, meta_root: BlockPtr, seed: &[u8], rebuild: &[usize]) -> Result<Pool, (Error, Io)> {
+    fn open(mut io: Io, meta_root: BlockPtr, seed: &[u8], rebuild: &[usize], strict: bool) -> Result<Pool, (Error, Io)> {
         let mut meta = Tree::open(meta_root, Cfg { crypt: None, red: META_RED });
         let mut seedm = Vec::from(seed);
         seedm.extend_from_slice(&io.txg.to_le_bytes());
         seedm.extend_from_slice(&io.guid);
+        let mut damaged = Vec::new();
         let res = (|| -> Result<(u64, u64, BTreeMap<DsId, DsInfo>), Error> {
             let pr = meta.get(&mut io, &Key::new(0, M_POOL, 0))?.ok_or(Error::Corrupt)?;
             let mut r = R::new(&pr[1..]);
@@ -576,8 +588,14 @@ impl Pool {
                 }
                 let i = DsInfo::dec(&v)?;
                 // Ogni radice deve essere leggibile: verifica di Merkle prima di accettare la txg.
+                // Se nessuna txg va bene, l'ultima si accetta coi dataset illeggibili da parte.
                 if let Some(rp) = i.root {
-                    io.read_clear(&rp)?;
+                    if let Err(e) = io.read_clear(&rp) {
+                        if strict || e == Error::Io {
+                            return Err(e);
+                        }
+                        damaged.push(i.id);
+                    }
                 }
                 infos.insert(i.id, i);
             }
@@ -587,7 +605,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial) };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged };
         if !rebuild.is_empty() {
             if let Err(e) = p.rebuild_spacemaps(rebuild) {
                 return Err((e, p.io));
@@ -598,7 +616,15 @@ impl Pool {
 
     /// Ricostruisce le space map dei dispositivi indicati dalla raggiungibilità (fsck in linea).
     fn rebuild_spacemaps(&mut self, devs: &[usize]) -> Result<(), Error> {
-        let mut marks = self.mark()?;
+        // Con dataset danneggiati la raggiungibilità è incompleta: la mappa ricostruita potrebbe
+        // dare per liberi i loro blocchi, quindi su quei dischi non si scrive finché si resta così.
+        let partial = !self.damaged.is_empty();
+        let mut marks = self.mark_from(partial)?;
+        if partial {
+            for &d in devs {
+                self.io.devs[d].noalloc = true;
+            }
+        }
         for &d in devs {
             // La vecchia space map viene sostituita: i suoi blocchi tornano liberi.
             for a in self.io.spacemap_blocks(d) {
@@ -611,6 +637,11 @@ impl Pool {
     }
 
     /// Lavoro parallelo (compressione, cifratura, impronte): per esempio `par::Threads::new(8)`.
+    /// Dataset rimasti illeggibili al montaggio (vedi `mount`).
+    pub fn damaged(&self) -> &[DsId] {
+        &self.damaged
+    }
+
     pub fn set_executor(&mut self, e: Box<dyn crate::par::Executor>) {
         self.exec = e;
     }
@@ -1945,13 +1976,20 @@ impl Pool {
     /// Marca i blocchi raggiungibili da tutte le radici (una bitmap per dispositivo).
     /// I sottoalberi condivisi tra snapshot e cloni si visitano una volta sola.
     fn mark(&mut self) -> Result<Vec<Bitmap>, Error> {
+        self.mark_from(false)
+    }
+
+    /// `partial`: le radici danneggiate si segnano fin dove si leggono (solo per ricostruire).
+    fn mark_from(&mut self, partial: bool) -> Result<Vec<Bitmap>, Error> {
         let mut marks: Vec<Bitmap> = self.io.devs.iter().map(|d| Bitmap::new(d.blocks)).collect();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
             roots.push(p);
         }
+        let damaged: Vec<BlockPtr> = self.infos.values().filter(|i| self.damaged.contains(&i.id)).filter_map(|i| i.root).collect();
         roots.extend(self.infos.values().filter_map(|i| i.root));
         for r in roots {
+            let tolerate = partial && damaged.contains(&r);
             let remap = self.io.remap.clone();
             let reshape = self.io.reshape.clone();
             let mut f = |p: &BlockPtr| {
@@ -1967,7 +2005,10 @@ impl Pool {
                 }
                 true
             };
-            btree::walk(&mut self.io, &r, &mut f)?;
+            match btree::walk(&mut self.io, &r, &mut f) {
+                Err(_) if tolerate => {}
+                r => r?,
+            }
         }
         for (d, m) in marks.iter_mut().enumerate() {
             for a in self.io.spacemap_blocks(d) {

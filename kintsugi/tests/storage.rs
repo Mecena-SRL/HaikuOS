@@ -500,3 +500,34 @@ fn raid5_on_three_disks_shrinks_to_two() {
         }
     }
 }
+
+#[test]
+fn raid6_survives_two_missing_disks_even_if_another_dataset_does_not() {
+    // Il dataset "root" ha una copia sola: senza due dischi è perso. Il pool si monta lo stesso
+    // e il dataset RAID6 resta tutto leggibile.
+    let disks: Vec<Shared> = (0..4).map(|_| Shared::new(48 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"6").unwrap();
+    let root = p.find("root").unwrap();
+    let fs = p.create_fs("r", props(1, 2)).unwrap();
+    for i in 0..8 {
+        p.write_file(fs, &format!("/f{i}"), &pat(200_000, i)).unwrap();
+        p.write_file(root, &format!("/g{i}"), &pat(200_000, 50 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p);
+    for miss in [[0usize, 1], [1, 2], [2, 3], [0, 3]] {
+        let view: Vec<Option<&Shared>> = (0..4).map(|i| if miss.contains(&i) { None } else { Some(&disks[i]) }).collect();
+        let mut p = mount(&view);
+        for i in 0..8 {
+            assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(200_000, i), "f{i} senza {miss:?}");
+        }
+        if p.damaged().contains(&root) {
+            assert_eq!(p.read_file(root, "/g0"), Err(Error::Corrupt));
+        }
+        assert!(p.damaged().iter().all(|&d| d == root));
+        let _ = p.scrub().unwrap();
+    }
+    // Con tutti i dischi niente è danneggiato.
+    let p = mount(&[Some(&disks[0]), Some(&disks[1]), Some(&disks[2]), Some(&disks[3])]);
+    assert!(p.damaged().is_empty());
+}

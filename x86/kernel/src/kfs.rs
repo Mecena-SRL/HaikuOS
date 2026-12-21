@@ -319,6 +319,10 @@ pub fn boot() {
         return;
     };
     match res.and_then(|(mut p, fresh)| {
+        if !p.damaged().is_empty() {
+            let names: Vec<String> = p.datasets().into_iter().filter(|i| p.damaged().contains(&i.id)).map(|i| i.name).collect();
+            kprintln!(&format!("[errore] Kintsugi: mancano dischi, volumi illeggibili: {}", names.join(", ")));
+        }
         let fs = p.find("root").ok_or(Error::NotFound)?;
         p.mkdir_all(fs, "/sistema")?;
         p.mkdir_all(fs, "/Library")?;

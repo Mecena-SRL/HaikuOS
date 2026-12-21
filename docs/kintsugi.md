@@ -185,6 +185,7 @@ La verifica completa riporta sempre 0 blocchi persi e 0 errori.
 - **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
 - **Commit senza superblocco persistente.** Prima era considerato riuscito.
 - **Parità mai ricontrollata nello scrub.** Ora la stripe si ricostruisce in forma canonica e ogni colonna diversa si riscrive.
+- **Un dataset senza ridondanza bloccava tutto il pool.** Il montaggio pretendeva leggibile la radice di ogni dataset. Così, con due dischi mancanti su quattro, il dataset "root" a copia singola rendeva illeggibile anche un dataset RAID6 intatto; peggio, il pool tornava a una transazione vecchia in cui quella radice si leggeva ancora, perdendo le scritture successive. Ora, se mancano dischi, si monta l'ultima transazione e i dataset illeggibili finiscono in `Pool::damaged()` (rispondono `Corrupt`; il kernel li elenca nel registro). Senza dischi mancanti resta il ritorno indietro per le transazioni interrotte. Le space map ricostruite in questo stato possono non conoscere i blocchi dei dataset danneggiati: su quei dischi non si scrive per tutto il montaggio. Gc e rimozione dei dischi si rifiutano finché ci sono dataset danneggiati. Test: `raid6_survives_two_missing_disks_even_if_another_dataset_does_not`.
 
 ## 6. Prestazioni misurate
 
