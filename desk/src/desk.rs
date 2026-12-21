@@ -206,6 +206,8 @@ const GRIP: i32 = 16;
 /// Voci del sistema nel menu di un file (scrivania e File, il file è `del_menu`): «Apri con ›»
 /// apre accanto la lista delle app; le altre copiano il percorso, sigillano una versione, aprono
 /// il foglio Proprietà.
+/// Corpo del puntatore: l'inchiostro del giorno, uguale a ogni ora (token `puntatore`).
+const PUNTATORE: u32 = 0xFF0D_1B2E;
 pub const APRI_CON: u16 = 928;
 /// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
 pub const BARRA_VERBO: u16 = 3000;
@@ -8556,9 +8558,9 @@ impl Desk {
         match self.cursor {
             Cursor::Text => {
                 let pts = [(-1.0, -9.0), (1.0, -9.0), (1.0, 9.0), (-1.0, 9.0)];
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
-                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], rgb(0x111111), rgb(0xFFFFFF));
-                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], PUNTATORE, rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], PUNTATORE, rgb(0xFFFFFF));
             }
             Cursor::ResizeH | Cursor::ResizeV | Cursor::ResizeD1 | Cursor::ResizeD2 => {
                 let base: [(f32, f32); 10] = [(-10.0, 0.0), (-5.0, -5.0), (-5.0, -1.5), (5.0, -1.5), (5.0, -5.0), (10.0, 0.0), (5.0, 5.0), (5.0, 1.5), (-5.0, 1.5), (-5.0, 5.0)];
@@ -8569,19 +8571,29 @@ impl Desk {
                     _ => (0.707, -0.707),
                 };
                 let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
             Cursor::Hand => {
-                let pts = [(-1.5, 0.0), (1.5, 0.0), (1.5, 9.0), (4.5, 9.0), (4.5, 10.5), (7.5, 10.5), (7.5, 12.0), (10.5, 12.5), (10.5, 19.0), (8.0, 22.0), (-2.0, 22.0), (-5.5, 15.0), (-5.5, 12.5), (-3.5, 12.5), (-1.5, 15.0)];
+                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca.
+                let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
                 draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                let (cx, cy) = pt(15.0, 19.0);
+                p.circle(cx as i32, cy as i32, (7.2 * k) as i32, rgb(0xFFFFFF));
+                p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
+                // La catena: due maglie inclinate, bianche.
+                let m = |a: f32, b: f32| (15.0 + a, 19.0 + b);
+                for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
+                    let pts: Vec<(f32, f32)> = [(-1.5f32, -0.9f32), (1.5, -0.9), (1.5, 0.9), (-1.5, 0.9)].iter().map(|&(a, b)| m(c + (a - b) * 0.707, d - (a + b) * 0.707)).collect();
+                    draw(&mut p, &pts, rgb(0xFFFFFF), rgb(0xFFFFFF));
+                }
             }
             _ => {
                 let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
                 draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
         let r = (24.0 * k) as i32 + 4;
