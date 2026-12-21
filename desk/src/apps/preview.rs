@@ -63,17 +63,14 @@ impl App for Preview {
     fn size(&self) -> (i32, i32) {
         (860, 600)
     }
-    fn sidebar(&self) -> i32 {
-        0
-    }
 
     fn typing(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.find.is_some())
     }
 
-    /// F7 è il pannello di Okular, prima del tasto del kernel per Dischi.
+    /// F9 è la barra laterale (il pannello di Okular), come in tutto il sistema.
     fn claims(&self, k: Key, _m: Mods) -> bool {
-        self.doc.is_some() && k == Key::F(7)
+        self.doc.is_some() && k == Key::F(9)
     }
 
     fn head(&self) -> Vec<MenuItem> {

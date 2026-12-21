@@ -1,5 +1,5 @@
 //! Documenti di Anteprima come Okular (KDE): PDF, Carta, Word, ODT, testo e codice a pagine A4
-//! su fondo grigio. Pannello laterale (F7) con Miniature, Sommario e Segnalibri; Cerca in fondo
+//! su fondo grigio. Pannello laterale (F9, isola di sistema) con Miniature, Sommario e Segnalibri; Cerca in fondo
 //! (Ctrl+F, Invio e F3); segnalibri (Ctrl+B); zoom (Ctrl + e −, Ctrl+0 adatta alla larghezza);
 //! presentazione a schermo intero (Ctrl+Maiusc+P); Ctrl+C copia il testo della pagina.
 //! Sugli schermi stretti il pannello prende tutto il foglio e il testo non scende sotto il corpo
@@ -336,7 +336,7 @@ impl Doc {
         self.narrow = body.w < 560;
         let (side, v) = match self.side {
             Some(_) if self.narrow => (body, Rect::default()),
-            Some(_) => body.split_left(210),
+            Some(_) => body.split_left(ui::LATO),
             None => (Rect::default(), body),
         };
         let vw = if v.is_empty() { body.w } else { v.w };
@@ -395,19 +395,19 @@ impl Doc {
     /// Pannello di Okular: linguette, poi miniature, sommario o segnalibri.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, s: Rect) {
         let th = *cx.th;
-        p.fill(s, th.window);
-        p.fill(Rect::new(s.r() - 1, s.y, 1, s.h), th.sep);
+        // Isola di sistema; le linguette sono una fila di pillole, quella scelta di carta.
+        let s = ui::isola(p, s, &th);
         let tab = self.side.unwrap_or(0);
-        let w = (s.w - 16) / 3;
+        let w = (s.w - 12) / 3;
         for (i, n) in ["Miniature", say("Sommario", "Contents"), "Segnalibri"].iter().enumerate() {
-            let r = Rect::new(s.x + 8 + i as i32 * w, s.y + 8, w, th.row_h);
+            let r = Rect::new(s.x + 6 + i as i32 * w, s.y + 6, w, th.row_h);
             if tab == i as u8 {
-                p.rrect(r, 6, th.sel_soft);
+                p.rrect(r, r.h / 2, th.window);
             }
             p.text_center(r, th.fs_small, n, th.text, Weight::Medium);
             self.hits.push((r, Ok(i as u8)));
         }
-        let l = Rect::new(s.x, s.y + th.row_h + 16, s.w - 1, s.h - th.row_h - 16);
+        let l = Rect::new(s.x, s.y + th.row_h + 12, s.w, s.h - th.row_h - 12);
         self.side_r = l;
         let (pw, body) = (self.pg.0, self.key.1);
         // Miniature intere anche sugli schermi bassi, a griglia se il pannello è largo.
@@ -431,7 +431,7 @@ impl Doc {
         self.side_off = self.side_off.clamp(0, (n * ih + 8 - l.h).max(0));
         let y0 = l.y + 4 - self.side_off;
         let oc = p.clip_to(l);
-        let row = |i: i32| Rect::new(l.x + 8, y0 + i * th.row_h, l.w - 16, th.row_h);
+        let row = |i: i32| Rect::new(l.x + 6, y0 + i * th.row_h, l.w - 12, th.row_h);
         let ty = |r: Rect| r.y + (r.h - th.fs * 5 / 4) / 2;
         match tab {
             0 => {
@@ -473,14 +473,12 @@ impl Doc {
                     if r.y > l.b() || r.b() < l.y {
                         continue;
                     }
-                    if cur == Some(i) {
-                        p.rrect(r, 6, th.sel_soft);
-                    }
+                    let fg = ui::riga(p, r, cur == Some(i), false, &th);
                     let ind = (lv as i32 - 1) * 12;
                     let n = format!("{}", pg + 1);
                     let nw = p.text_w(th.fs_small, &n);
-                    p.text_fit(r.x + 8 + ind, ty(r), th.fs, &self.lines[line].0, th.text, r.w - 24 - ind - nw, if lv == 1 { Weight::Medium } else { Weight::Regular });
-                    p.text(r.r() - 8 - nw, ty(r), th.fs_small, &n, th.text3);
+                    p.text_fit(r.x + 12 + ind, ty(r), th.fs, &self.lines[line].0, fg, r.w - 32 - ind - nw, if lv == 1 { Weight::Medium } else { Weight::Regular });
+                    p.text(r.r() - 12 - nw, ty(r), th.fs_small, &n, if cur == Some(i) { fg } else { th.text3 });
                     self.hits.push((r.intersect(&l), Err(Go::At(line, 0))));
                 }
                 if heads.is_empty() {
@@ -524,7 +522,7 @@ impl Doc {
 
     pub fn head(&self) -> Vec<MenuItem> {
         vec![
-            MenuItem::new("Pannello", "F7", 624).sym(Sym::Columns).on(self.side.is_some()),
+            MenuItem::new("Pannello", "F9", 624).sym(Sym::Columns).on(self.side.is_some()),
             MenuItem::new("Segnalibro", "Ctrl B", 628).sym(Sym::Star).on(self.marks.contains(&self.page)),
             MenuItem::new("Cerca", "Ctrl F", 629).sym(Sym::Search).on(self.find.is_some()),
         ]
@@ -556,7 +554,7 @@ impl Doc {
             (
                 "Vista",
                 vec![
-                    MenuItem::new("Pannello laterale", "F7", 624).sym(Sym::Columns).on(self.side.is_some()),
+                    MenuItem::new("Pannello laterale", "F9", 624).sym(Sym::Columns).on(self.side.is_some()),
                     MenuItem::new("Miniature", "", 625).on(side(0)),
                     MenuItem::new("Sommario", "", 626).on(side(1)),
                     MenuItem::new("Segnalibri", "", 627).on(side(2)),
@@ -633,7 +631,7 @@ impl Doc {
         };
         let ctrl = m.ctrl && !m.sup;
         let id = match lower {
-            Key::F(7) => 624,
+            Key::F(9) => 624,
             Key::Char('b') if ctrl => 628,
             Key::Char('f') if ctrl && !m.shift => 629,
             Key::F(3) => 630 + m.shift as u16,
