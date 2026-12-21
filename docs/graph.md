@@ -31,6 +31,7 @@ Mappa viva di moduli e dipendenze. Va aggiornata ad ogni PR.
 | `kintsugi/` | host + kernel, `no_std` + alloc | - | file system CoW con Merkle, RAID, tiering, cifratura per volume e cassaforti per cartelle e file (`docs/kintsugi.md`) |
 | `hgpu/` | host + kernel, `no_std` | - | lingua dei programmi GPU, traduttori, contratto dei driver `hal.rs` (`Gpu`, `Cmd`, `Lines`), scheda di riferimento `soft.rs`, prova di conformità `conform.rs` (`docs/gpu-driver.md`) |
 | `gpudrv/` | host + kernel, `no_std` | - | catalogo di ogni GPU (`catalog.rs`, tabelle da `tools/gpu-catalog.py`) e driver sans-io famiglia per famiglia (`docs/gpu-famiglie.md`) |
+| `hgpu/` | host + kernel, `no_std` | - | lingua dei programmi GPU (`op.rs` operazioni e loro significato, `math.rs` matematica, `lib.rs` programma e controlli, `cpu.rs` interprete), traduttori `tgsi.rs` e `sm50.rs`, contratto dei driver `hal.rs` (`Gpu`, `Cmd`, `Lines`), scheda di riferimento `soft.rs`, prova di conformità `conform.rs` (`docs/gpu-driver.md`) |
 | `cushion/` | OS, `no_std` | mk | cuscinetto del processo: syscall Linux x86-64/AArch64 → azioni HaikuOS, rifiuto di base; usato dalla trappola #UD di `x86/` per i processi Linux (`docs/process-cushion.md`) |
 | `games/gwent/` | `no_std` core + host std | gui | Gwent a console: regole, mazzi, IA, render 1920×1080 e 800×480, test inline |
 

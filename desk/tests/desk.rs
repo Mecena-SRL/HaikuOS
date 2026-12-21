@@ -348,6 +348,10 @@ fn le_app_dell_indice_stanno_dove_le_mette_la_persona() {
     assert_eq!(v.last().unwrap(), "Nuovo scaffale: Mail");
     assert!(v[1].starts_with("Parlare: Messages Phone Browser"), "{v:?}");
     assert_eq!(tutte(&d), n, "nessuna app si perde");
+    // Lo scaffale nuovo sta in una pagina nuova, e ci si va.
+    assert_eq!(d.app_rect(AppKind::Mail).unwrap().x, 304);
+    d.key(Key::PgUp, Mods::NONE);
+    d.settle();
     // Sull'Orizzonte: fissa in basso, e resta nell'Indice.
     let a = d.app_rect(AppKind::Clock).unwrap();
     d.drag_mouse(a.cx(), a.cy(), 50, d.h - 28);
@@ -414,6 +418,84 @@ fn app_installate_nell_indice_e_nel_cestino() {
     d.fs.restore(f);
     d.settle();
     assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?}"));
+}
+
+#[test]
+fn tante_app_stanno_in_piu_pagine() {
+    use haiku_desk::pacchetti;
+    let mut d = desk(1280, 800);
+    pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+    let visto = |d: &Desk, a: AppKind| d.app_rect(a).is_some_and(|r| r.x >= 304 && r.r() <= 976);
+    d.show(Overlay::Indice);
+    d.settle();
+    d.event(Event::Wheel(-1));
+    d.settle();
+    assert!(visto(&d, AppKind::Files) && visto(&d, AppKind::Terminal), "una pagina sola non si volta");
+    for k in 0..45 {
+        let m = format!("id = \"org.pagine.a{k}\"\nname = \"Pagina {k}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"bin/x\"\n");
+        let b = haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap();
+        pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+    }
+    d.settle();
+    // Le installate vanno alla pagina dopo, le ultime a quella ancora dopo; «Sistema» in fondo.
+    let (prima, ultima) = {
+        let v = &d.scaffali[4].voci;
+        let a = |v: &haiku_desk::desk::Voce| match v { haiku_desk::desk::Voce::App(a) => *a, _ => unreachable!() };
+        (a(&v[0]), a(&v[44]))
+    };
+    let dove = |d: &Desk| [AppKind::Files, prima, ultima, AppKind::Terminal].map(|a| visto(d, a));
+    assert_eq!(dove(&d), [true, false, false, false]);
+    // La rotella volta una pagina per gesto.
+    d.event(Event::Wheel(-1));
+    d.event(Event::Wheel(-1));
+    d.settle();
+    assert_eq!(dove(&d), [false, true, false, false]);
+    d.key(Key::PgDn, Mods::NONE);
+    d.settle();
+    assert_eq!(dove(&d), [false, false, true, true]);
+    d.key(Key::PgDn, Mods::NONE);
+    d.settle();
+    assert_eq!(dove(&d), [false, false, true, true], "in fondo si ferma");
+    // Trascinando la pagina torna indietro; le frecce passano dall'una all'altra.
+    d.drag_mouse(700, 700, 990, 700);
+    d.settle();
+    assert_eq!(dove(&d), [false, true, false, false]);
+    d.key(Key::PgUp, Mods::NONE);
+    for _ in 0..5 {
+        d.key(Key::Down, Mods::NONE);
+    }
+    d.settle();
+    assert_eq!(dove(&d), [false, true, false, false], "giù dall'ultima riga");
+    d.key(Key::Up, Mods::NONE);
+    d.settle();
+    assert_eq!(dove(&d), [true, false, false, false], "su dalla prima");
+    // Un pallino porta alla sua pagina, al posto dei tavoli.
+    d.click(640 + 15, d.h - 59);
+    d.settle();
+    assert_eq!((d.overlay, dove(&d)), (Overlay::Indice, [false, false, true, true]));
+    d.key(Key::PgUp, Mods::NONE);
+    d.key(Key::PgUp, Mods::NONE);
+    d.settle();
+    // Un'app ferma sul bordo della colonna volta pagina, e si lascia lì.
+    let a = d.app_rect(AppKind::Files).unwrap();
+    d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Motion(980 - a.cx(), 0));
+    d.tick(d.now + 10);
+    d.tick(d.now + 700);
+    assert!(visto(&d, AppKind::Music), "non ancora");
+    d.tick(d.now + 200);
+    d.tick(d.now + 300);
+    assert!(visto(&d, prima));
+    let b = d.app_rect(prima).unwrap();
+    d.event(Event::Motion(b.x + 6 - d.mx, b.cy() - d.my));
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(d.scaffali[4].voci[0], haiku_desk::desk::Voce::App(AppKind::Files));
+    // Riaprendo si riparte dalla prima; scrivendo si cerca in tutte.
+    d.show(Overlay::None);
+    d.settle();
+    d.show(Overlay::Indice);
+    assert!(visto(&d, AppKind::Music));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! first-fit, fusione dei blocchi adiacenti alla liberazione. Nessuna dipendenza.
 //! Ogni blocco ha dimensione multipla di 16 byte; l'allocazione non usa intestazioni,
 //! quindi `dealloc` deve ricevere la stessa dimensione passata ad `alloc`.
-//! Allineamento supportato: fino a 16 byte.
+//! Allineamento: qualunque potenza di 2; oltre 16 byte il pezzo saltato resta un blocco libero.
 
 const NIL: usize = usize::MAX;
 const ALIGN: usize = 16;
@@ -46,31 +46,33 @@ impl Heap {
         total
     }
 
-    /// Alloca `size` byte con allineamento `align` (<= 16). Restituisce l'indirizzo.
+    /// Alloca `size` byte con allineamento `align`. Restituisce l'indirizzo.
     pub fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
-        if align > ALIGN {
-            return None;
-        }
-        let need = round(size)?;
+        let (need, align) = (round(size)?, align.max(ALIGN));
         let mut prev = NIL;
         let mut cur = self.head;
         while cur != NIL {
             let csz = self.rd(cur);
             let next = self.rd(cur + 8);
-            if csz >= need {
-                // csz e need sono multipli di 16: il resto è 0 oppure almeno 16.
-                let replacement = if csz == need {
+            let at = (self.base + cur).next_multiple_of(align) - self.base;
+            let skip = at - cur;
+            if csz >= skip && csz - skip >= need {
+                // csz, need e skip sono multipli di 16: ogni resto è 0 oppure almeno 16.
+                let rest = csz - skip - need;
+                let replacement = if rest == 0 {
                     next
                 } else {
-                    self.wr(cur + need, csz - need, next);
-                    cur + need
+                    self.wr(at + need, rest, next);
+                    at + need
                 };
-                if prev == NIL {
+                if skip > 0 {
+                    self.wr(cur, skip, replacement);
+                } else if prev == NIL {
                     self.head = replacement;
                 } else {
                     self.wr_next(prev, replacement);
                 }
-                return Some(self.base + cur);
+                return Some(self.base + at);
             }
             prev = cur;
             cur = next;
@@ -174,6 +176,27 @@ mod tests {
         assert!(h.alloc(4096, 1).is_some());
         assert!(h.alloc(1, 1).is_none());
         assert!(h.alloc(1, 32).is_none());
+    }
+
+    #[test]
+    fn alignment_leaves_the_gap_usable() {
+        #[repr(align(4096))]
+        struct Big([u8; 16384]);
+        let mut m = Big([0; 16384]);
+        let mut h = Heap::new();
+        unsafe { h.init(m.0.as_mut_ptr() as usize, 16384) };
+        let a = h.alloc(100, 1).unwrap();
+        let b = h.alloc(4096, 4096).unwrap();
+        let c = h.alloc(1216, 64).unwrap();
+        assert_eq!((b % 4096, c % 64), (0, 0));
+        assert!(c < b, "il pezzo saltato si riusa");
+        assert!(h.alloc(4096, 8192).is_some());
+        unsafe {
+            h.dealloc(b, 4096);
+            h.dealloc(a, 100);
+            h.dealloc(c, 1216);
+        }
+        assert_eq!(h.free_bytes(), 16384 - 4096);
     }
 
     #[test]

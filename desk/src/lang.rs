@@ -1358,6 +1358,7 @@ const EN: &[(&str, &str)] = &[
     ("avvisi in attesa", "notifications waiting"),
     ("avviso in attesa", "notification waiting"),
     ("chiede di:", "wants to:"),
+    ("di", "of"),
     ("dom", "Sun"),
     ("domani", "tomorrow"),
     ("e altri", "and more:"),

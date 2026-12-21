@@ -1,7 +1,8 @@
 //! L'Indice aperto (docs/manuale-design.md, tavola S3 di `design/banco/indice-grande.html`): una pagina
-//! di carta a tutto schermo che sale dalle isole in basso. Cerca al centro, i Recenti a sinistra, le app
-//! negli scaffali della persona, Nuovo e Luoghi a destra. Le app si prendono e si portano: tra due, in
-//! una cartella, sull'Orizzonte. Dove non ci sta (`indice_ci_sta`) resta l'Indice piccolo.
+//! a tutto schermo che nasce dalle isole in basso (`apertura.rs`). Cerca al centro, i Recenti a sinistra,
+//! le app negli scaffali della persona, in più pagine se sono tante, Nuovo e Luoghi a destra. Le app si
+//! prendono e si portano: tra due, in una cartella, sull'Orizzonte. Dove non ci sta (`indice_ci_sta`)
+//! resta l'Indice piccolo.
 use super::*;
 
 /// Voci del menu della pagina (3000 e più: numeri del sistema).
@@ -79,8 +80,17 @@ pub(super) struct Aperto {
     cartella: Option<(usize, usize)>,
     /// Il nome che si riscrive: di uno scaffale, o della cartella aperta (`None`).
     pub(super) nome: Option<(Option<usize>, ui::TextField)>,
-    /// Quanto è scorsa ogni colonna.
+    /// Quanto è scorsa ogni colonna; quella delle app non scorre, volta pagina.
     scorre: [i32; 3],
+    /// La pagina di app, e da dove si volta (in 1024esimi di pagina) e quando.
+    pag: usize,
+    volta: (i32, u32),
+    /// A che punto la tiene il puntatore che la trascina.
+    tira: Option<i32>,
+    /// Un'app portata sul bordo: la pagina che si aprirà, e da quando aspetta.
+    bordo: Option<(usize, u32)>,
+    /// L'ultimo scatto della rotella: un gesto, una pagina.
+    ruota: Option<u32>,
     /// Scelta con le frecce, tra le cose che si aprono.
     fuoco: Option<usize>,
     /// Voce sotto il puntatore, da quando, se il cartellino è già uscito.
@@ -174,14 +184,9 @@ impl Desk {
         self.overlay == Overlay::Indice || self.ia.menu && self.overlay == Overlay::Context
     }
 
-    /// Quanto è salita, 0..=1024 in 200 ms.
-    fn ia_t(&self) -> i32 {
-        if self.cfg.anim_ms == 0 { 1024 } else { ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, false) }
-    }
-
-    /// È salita tutta: sotto non si vede più niente, i fogli non si disegnano.
+    /// È aperta tutta: sotto non si vede più niente, i fogli non si disegnano.
     pub(super) fn pagina_piena(&self) -> bool {
-        self.pagina() && self.ia_t() >= 1024
+        self.pagina() && self.ia_ms() >= apertura::TUTTA
     }
 
     pub(super) fn ia_apri(&mut self) {
@@ -305,7 +310,7 @@ impl Desk {
     }
 
     /// Le colonne: 0 Recenti, 1 App, 2 Nuovo e Luoghi; 3 i risultati, mentre si scrive.
-    fn ia_col(&self, k: usize) -> Rect {
+    pub(super) fn ia_col(&self, k: usize) -> Rect {
         let wk = self.work();
         let w = (((wk.w - 584) / CELLA.0).clamp(4, 7)) * CELLA.0;
         let (x, y, w) = [(wk.x + 36, 96, 248), (wk.cx() - w / 2, 96, w), (wk.r() - 236, 96, 200), (wk.cx() - 240, 88, 480)][k];
@@ -313,6 +318,7 @@ impl Desk {
     }
 
     /// Le cose della pagina, colonna per colonna, con il loro posto (già scorso) e quanto è alta la colonna.
+    /// Le app delle altre pagine stanno di lato, una colonna più in là per pagina.
     fn ia_el(&self) -> (Vec<(usize, Rect, El)>, [i32; 4]) {
         let mut v = Vec::new();
         let mut alta = [0; 4];
@@ -350,17 +356,26 @@ impl Desk {
             let nota = format!("{} · {}", app_predefinita(&n.kind, &n.name, &self.predefinite).name(), quando(t, ora));
             metti(0, col, &mut y, riga + 14, El::Riga(icona_di(fs, f), fs.display_name(f), nota, SearchHit::File(f)));
         }
+        // Gli scaffali vanno interi: quello che non ci sta comincia la pagina dopo, uno più lungo di una
+        // pagina continua nella dopo, col suo nome.
         let col = self.ia_col(1);
-        let mut y = col.y - self.ia.scorre[1];
+        let (mut y, alto, fondo) = (col.y, col.y + 36, col.b() - 14);
         metti(1, col, &mut y, 36, El::Titolo("App"));
+        let n = (col.w / CELLA.0) as usize;
+        let mut c = col.offset(-(self.ia.pag as i32) * col.w, 0);
         for (s, sc) in self.scaffali.iter().enumerate() {
-            metti(1, col, &mut y, 24, El::Nome(s));
-            for (i, _) in sc.voci.iter().enumerate() {
-                let n = (col.w / CELLA.0) as usize;
-                let (cx, last) = ((i % n) as i32, i % n == n - 1 || i + 1 == sc.voci.len());
+            if y > alto && y + 24 + sc.voci.len().div_ceil(n) as i32 * CELLA.1 > fondo {
+                (c.x, y) = (c.x + col.w, alto);
+            }
+            metti(1, c, &mut y, 24, El::Nome(s));
+            for i in 0..sc.voci.len() {
+                if i % n == 0 && i > 0 && y + CELLA.1 > fondo {
+                    (c.x, y) = (c.x + col.w, alto);
+                    metti(1, c, &mut y, 24, El::Nome(s));
+                }
                 let mut yy = y;
-                metti(1, Rect::new(col.x + cx * CELLA.0, col.y, CELLA.0, 0), &mut yy, CELLA.1, El::Cella(Posto(s, i, None)));
-                if last {
+                metti(1, Rect::new(c.x + (i % n) as i32 * CELLA.0, col.y, CELLA.0, 0), &mut yy, CELLA.1, El::Cella(Posto(s, i, None)));
+                if i % n == n - 1 || i + 1 == sc.voci.len() {
                     y = yy;
                 }
             }
@@ -380,6 +395,69 @@ impl Desk {
             *a += self.ia.scorre[k] + 8;
         }
         (v, alta)
+    }
+
+    /// Gli scaffali di ogni pagina di app.
+    fn ia_pagine(&self) -> Vec<Vec<usize>> {
+        let (c, mut v) = (self.ia_col(1), Vec::new());
+        for (_, r, e) in self.ia_el().0 {
+            if let El::Nome(s) = e {
+                let k = self.ia_di(r.x, c);
+                if v.len() <= k {
+                    v.resize(k + 1, Vec::new());
+                }
+                v[k].push(s);
+            }
+        }
+        v
+    }
+
+    /// La pagina di una cosa disegnata in `x`, con `c` la colonna delle app.
+    fn ia_di(&self, x: i32, c: Rect) -> usize {
+        (self.ia.pag as i32 + (x - c.x).div_euclid(c.w)).max(0) as usize
+    }
+
+    /// Le cose della colonna delle app che stanno nella pagina davanti.
+    fn ia_qui(&self) -> Vec<(Rect, El)> {
+        let c = self.ia_col(1);
+        self.ia_el().0.into_iter().filter(|e| e.0 == 1 && e.1.x >= c.x && e.1.x < c.r()).map(|e| (e.1, e.2)).collect()
+    }
+
+    /// A che pagina è la colonna adesso, in 1024esimi: si volta in 240 ms.
+    fn ia_pos(&self) -> i32 {
+        let (da, t0) = self.ia.volta;
+        let a = self.ia.pag as i32 * 1024;
+        let e = if self.cfg.anim_ms == 0 { 1024 } else { apertura::curva(self.now.wrapping_sub(t0).min(240) as i32, 240) };
+        self.ia.tira.unwrap_or(da + (a - da) * e / 1024)
+    }
+
+    /// Va alla pagina `n`.
+    fn ia_volta(&mut self, n: i32) {
+        let n = n.clamp(0, self.ia_pagine().len() as i32 - 1).max(0) as usize;
+        let da = self.ia_pos();
+        self.ia.tira = None;
+        if n != self.ia.pag || da != n as i32 * 1024 {
+            (self.ia.volta, self.ia.pag) = ((da, self.now), n);
+            (self.ia.fuoco, self.ia.cartella, self.ia.sosta) = (None, None, None);
+        }
+    }
+
+    /// I pallini delle pagine, al posto di quelli dei tavoli; con una pagina sola niente.
+    pub(super) fn ia_pallini(&self) -> Vec<Rect> {
+        let n = if self.query.text.trim().is_empty() { self.ia_pagine().len() } else { 0 };
+        let (pos, mut x) = (self.ia_pos(), self.w / 2 - (n as i32 * 12 + 6) / 2);
+        (0..if n > 1 { n } else { 0 })
+            .map(|k| {
+                let w = 6 + 12 * (1024 - (k as i32 * 1024 - pos).abs()).max(0) / 1024;
+                x += w + 6;
+                Rect::new(x - w - 6, self.h - 62, w, 6)
+            })
+            .collect()
+    }
+
+    /// Il pallino sotto il puntatore, che è più grande del segno.
+    fn ia_pallino(&self, x: i32, y: i32) -> Option<usize> {
+        self.ia_pallini().iter().position(|r| r.inset_xy(-3, -9).contains(x, y))
     }
 
     /// La cartella aperta, allargata sul posto: la prima app dove stava la cartella.
@@ -409,7 +487,8 @@ impl Desk {
         if let Some((_, v)) = self.ia_cartella() {
             return v.into_iter().map(|(r, p)| (1, r, El::Cella(p))).collect();
         }
-        self.ia_el().0.into_iter().filter(|e| matches!(e.2, El::Riga(..) | El::Cella(_))).collect()
+        let c = self.ia_col(1);
+        self.ia_el().0.into_iter().filter(|e| matches!(e.2, El::Riga(..) | El::Cella(_)) && (e.0 != 1 || e.1.x >= c.x && e.1.x < c.r())).collect()
     }
 
     fn ia_sotto(&self, x: i32, y: i32) -> Option<(usize, Rect, El)> {
@@ -418,12 +497,12 @@ impl Desk {
 
     /// Dove cadrebbe `che` lasciato in (x, y).
     fn ia_dove(&self, che: Preso, x: i32, y: i32) -> Option<Dove> {
-        let el = self.ia_el().0;
-        let nomi: Vec<Rect> = el.iter().filter(|e| matches!(e.2, El::Nome(_))).map(|e| e.1).collect();
+        let el = self.ia_qui();
+        let nomi: Vec<(usize, Rect)> = el.iter().filter_map(|(r, e)| match e { El::Nome(s) => Some((*s, *r)), _ => None }).collect();
         let c = self.ia_col(1);
         let nella = x >= c.x - 24 && x < c.r() + 24 && y >= c.y && y < c.b();
         let p = match che {
-            Preso::Scaffale(_) => return nella.then(|| Dove::Prima(nomi.iter().filter(|r| r.y + 60 < y).count())),
+            Preso::Scaffale(_) => return nella.then(|| Dove::Prima(nomi.iter().find(|n| n.1.y + 60 >= y).map_or(nomi.last().map_or(0, |n| n.0 + 1), |n| n.0))),
             Preso::Voce(p) => p,
         };
         let app = matches!(self.voce(p), Some(Voce::App(_)));
@@ -442,19 +521,18 @@ impl Desk {
         if !nella {
             return None;
         }
-        if let Some((r, q)) = el.iter().find_map(|(_, r, e)| match e { El::Cella(q) if r.contains(x, y) => Some((*r, *q)), _ => None }) {
+        if let Some((r, q)) = el.iter().find_map(|(r, e)| match e { El::Cella(q) if r.contains(x, y) => Some((*r, *q)), _ => None }) {
             if (q.0, q.1) == (p.0, p.1) && p.2.is_none() {
                 return None;
             }
             let centro = (x - r.cx()).abs() < 26 && y < r.y + 66;
             return Some(if app && centro { Dove::Sopra(q.0, q.1) } else { Dove::Tra(q.0, q.1 + (x > r.cx()) as usize) });
         }
-        let fondo = el.iter().filter(|e| e.0 == 1).map(|e| e.1.b()).max().unwrap_or(0);
-        if y > fondo {
+        if y > el.iter().map(|e| e.0.b()).max().unwrap_or(0) {
             return Some(Dove::Nuovo);
         }
-        let s = nomi.iter().filter(|r| r.y <= y).count().checked_sub(1)?;
-        Some(Dove::Tra(s, if y < nomi[s].b() { 0 } else { self.scaffali[s].voci.len() }))
+        let &(s, r) = nomi.iter().rev().find(|n| n.1.y <= y)?;
+        Some(Dove::Tra(s, if y < r.b() { 0 } else { self.scaffali[s].voci.len() }))
     }
 
     // ------------------------------------------------------------ gesti
@@ -533,6 +611,7 @@ impl Desk {
         }
         // Il nome di quel che è nato si scrive subito.
         if cosa == "Scaffale nuovo" {
+            self.ia_mostra_voce(Posto(self.scaffali.len() - 1, 0, None));
             self.ia_rinomina(Some(self.scaffali.len() - 1));
         } else if let Some(a) = nuova {
             let qui = self.scaffali.iter().enumerate().find_map(|(s, sc)| Some((s, sc.voci.iter().position(|v| matches!(v, Voce::Cartella(_, w) if w.contains(&a)))?)));
@@ -614,6 +693,9 @@ impl Desk {
             }
             return;
         }
+        if let Some(k) = self.ia_pallino(x, y) {
+            return self.ia_volta(k as i32);
+        }
         if let Some((it, _)) = self.dock_layout().0.into_iter().find(|(_, r)| r.contains(x, y)) {
             self.overlay = Overlay::None;
             if it != DockItem::Launchpad {
@@ -639,11 +721,28 @@ impl Desk {
         }
         if let Some(s) = self.ia_nome_sotto(x, y) {
             self.drag = Drag::Indice { che: Preso::Scaffale(s), x, y, moving: false };
+        } else if self.ia_pallini().len() > 1 && !self.ia_cerca().contains(x, y) {
+            self.drag = Drag::Pagina { x, da: self.ia_pos(), t0: self.now, moving: false };
         }
     }
 
+    /// La pagina di app segue il puntatore che la trascina; oltre i capi fa resistenza.
+    pub(super) fn ia_tira(&mut self, x0: i32, da: i32, x: i32) {
+        let n = (self.ia_pagine().len() as i32 - 1) * 1024;
+        let p = da + (x0 - x) * 1024 / self.ia_col(1).w;
+        self.ia.tira = Some(if p < 0 { p / 4 } else if p > n { n + (p - n) / 4 } else { p });
+        (self.scene_ok, self.ia.sosta) = (false, None);
+    }
+
+    /// Lasciata: con un gesto svelto volta, se no va alla più vicina.
+    pub(super) fn ia_lascia(&mut self, da: i32, t0: u32) {
+        let p = self.ia_pos();
+        let svelto = (p - da).abs() * 1000 / 1024 > self.now.wrapping_sub(t0).min(5000) as i32 * 6 / 10;
+        self.ia_volta(if svelto { (da + 512) / 1024 + (p - da).signum() } else { (p + 512).max(0) / 1024 });
+    }
+
     fn ia_nome_sotto(&self, x: i32, y: i32) -> Option<usize> {
-        self.ia_el().0.into_iter().find_map(|(_, r, e)| match e { El::Nome(s) if r.contains(x, y) && self.ia_col(1).contains(x, y) => Some(s), _ => None })
+        self.ia_qui().into_iter().find_map(|(r, e)| match e { El::Nome(s) if r.contains(x, y) => Some(s), _ => None })
     }
 
     pub(super) fn ia_release(&mut self, che: Preso, moving: bool, x: i32, y: i32) {
@@ -665,12 +764,37 @@ impl Desk {
         if a != r {
             self.ia.sosta = b.and_then(|e| match e.2 { El::Cella(p) => Some((p, self.now, false)), _ => None });
         }
-        a != r || y < self.th.bar_h + 2 || prima.1 < self.th.bar_h + 2 || y > self.ia_col(1).b() || prima.1 > self.ia_col(1).b() || self.ia_cerca().inset(-4).contains(x, y) || self.ia_cartella().is_some()
+        a != r || y < self.th.bar_h + 2 || prima.1 < self.th.bar_h + 2 || y > self.h - 72 || prima.1 > self.h - 72 || self.ia_cerca().inset(-4).contains(x, y) || self.ia_cartella().is_some()
     }
 
-    /// Il cartellino dell'app esce dopo 0,8 s di sosta; «Annulla» sta 8 s. Vero se si ridisegna.
+    /// La pagina si volta, il cartellino dell'app esce dopo 0,8 s di sosta, «Annulla» sta 8 s. Vero se si
+    /// ridisegna.
     pub(super) fn ia_tick(&mut self) -> bool {
         let now = self.now;
+        // Un'app ferma 0,8 s sul bordo della colonna, o su un pallino, volta pagina.
+        let c = self.ia_col(1);
+        let verso = match self.drag {
+            Drag::Indice { moving: true, .. } if self.my >= c.y => self.ia_pallino(self.mx, self.my).or_else(|| {
+                let v = if (c.x - 40..c.x + 12).contains(&self.mx) { -1 } else if (c.r() - 12..c.r() + 40).contains(&self.mx) { 1 } else { return None };
+                usize::try_from(self.ia.pag as i32 + v).ok().filter(|&n| n < self.ia_pagine().len())
+            }),
+            _ => None,
+        }.filter(|&n| n != self.ia.pag);
+        match (verso, self.ia.bordo) {
+            (Some(n), Some((m, t))) if n == m => {
+                if now.wrapping_sub(t) >= 800 {
+                    self.ia.bordo = None;
+                    self.ia_volta(n as i32);
+                }
+            }
+            _ => self.ia.bordo = verso.map(|n| (n, now)),
+        }
+        if self.ia.tira.is_none() && self.ia_pos() != self.ia.pag as i32 * 1024 {
+            self.scene_ok = false;
+            return true;
+        } else if self.ia.tira.is_none() {
+            self.ia.volta.0 = self.ia.pag as i32 * 1024;
+        }
         let via = self.ia.prima.as_ref().is_some_and(|p| now.wrapping_sub(p.1) >= 8000);
         if via {
             self.ia.prima = None;
@@ -683,12 +807,17 @@ impl Desk {
     }
 
     pub(super) fn ia_wheel(&mut self, d: i32) {
-        let alta = self.ia_el().1;
-        if let Some(k) = (0..3).find(|&k| self.query.text.is_empty() && self.ia.cartella.is_none() && self.ia_col(k).contains(self.mx, self.my)) {
-            self.ia.scorre[k] = (self.ia.scorre[k] - d * 16).clamp(0, (alta[k] - self.ia_col(k).h).max(0));
-        } else if !self.query.text.is_empty() {
+        if !self.query.text.is_empty() {
             let n = self.search_results().len() as i32;
             self.search_sel = (self.search_sel as i32 - d.signum()).clamp(0, (n - 1).max(0)) as usize;
+            return;
+        }
+        // I Recenti e i Luoghi scorrono se sono più lunghi della colonna; dal resto si volta pagina.
+        let alta = self.ia_el().1;
+        if let Some(k) = [0, 2].into_iter().find(|&k| alta[k] > self.ia_col(k).h && self.ia_col(k).contains(self.mx, self.my)) {
+            self.ia.scorre[k] = (self.ia.scorre[k] - d * 16).clamp(0, alta[k] - self.ia_col(k).h);
+        } else if self.ia.ruota.replace(self.now).is_none_or(|t| self.now.wrapping_sub(t) > 160) {
+            self.ia_volta(self.ia.pag as i32 - d.signum());
         }
     }
 
@@ -721,15 +850,20 @@ impl Desk {
             _ => {}
         }
         let p = *p;
-        if let Some((_, r, _)) = self.ia_el().0.into_iter().find(|e| matches!(e.2, El::Cella(q) if q == p)) {
-            self.ia_mostra(1, r);
+        self.ia_mostra_voce(p);
+    }
+
+    /// Volta alla pagina dove sta la voce `p`.
+    fn ia_mostra_voce(&mut self, p: Posto) {
+        if let Some(r) = self.ia_el().0.into_iter().find_map(|e| matches!(e.2, El::Cella(q) if q == p).then_some(e.1)) {
+            self.ia_volta(self.ia_di(r.x, self.ia_col(1)) as i32);
         }
     }
 
     /// Scorre la colonna `k` quanto basta a vedere `r`.
     fn ia_mostra(&mut self, k: usize, r: Rect) {
         let c = self.ia_col(k.min(2));
-        if k < 3 {
+        if matches!(k, 0 | 2) {
             self.ia.scorre[k] = (self.ia.scorre[k] + (r.y - 60 - c.y).min(0) + (r.b() + 8 - c.b()).max(0)).max(0);
         }
     }
@@ -756,7 +890,10 @@ impl Desk {
         }
         let cerca = !self.query.text.is_empty();
         match k {
-            Key::Esc if !matches!(self.drag, Drag::None) => self.drag = Drag::None,
+            Key::Esc if !matches!(self.drag, Drag::None) => {
+                self.drag = Drag::None;
+                self.ia_volta(self.ia.pag as i32);
+            }
             Key::Esc if cerca => self.query.set(""),
             Key::Esc if self.ia.cartella.is_some() => (self.ia.cartella, self.ia.fuoco) = (None, None),
             Key::Esc => self.overlay = Overlay::None,
@@ -775,12 +912,27 @@ impl Desk {
                     self.ia_vai(&e);
                 }
             }
+            Key::PgUp | Key::PgDn if !cerca => self.ia_volta(self.ia.pag as i32 + if k == Key::PgDn { 1 } else { -1 }),
             _ if freccia && !cerca => {
                 // La prima freccia sceglie la prima app; le altre la cosa più vicina da quella parte.
                 let v = self.ia_bersagli();
+                let su_giu = matches!(k, Key::Up | Key::Down);
+                // Oltre l'ultima riga di app (o la prima) c'è un'altra pagina.
+                if let Some(&(1, c, _)) = self.ia.fuoco.and_then(|i| v.get(i)).filter(|_| su_giu && self.ia.cartella.is_none()) {
+                    let giu = k == Key::Down;
+                    if !v.iter().any(|e| e.0 == 1 && if giu { e.1.y > c.y } else { e.1.y < c.y }) {
+                        let pag = self.ia.pag;
+                        self.ia_volta(pag as i32 + if giu { 1 } else { -1 });
+                        if self.ia.pag != pag {
+                            let v = self.ia_bersagli();
+                            self.ia.fuoco = if giu { v.iter().position(|e| e.0 == 1) } else { v.iter().rposition(|e| e.0 == 1) };
+                        }
+                        return;
+                    }
+                }
                 let i = match self.ia.fuoco.and_then(|i| v.get(i)) {
                     None => v.iter().position(|e| e.0 == 1),
-                    Some(&(_, c, _)) => v.iter().enumerate().filter_map(|(j, &(_, r, _))| {
+                    Some(&(q, c, _)) => v.iter().enumerate().filter(|e| !su_giu || e.1 .0 == q).filter_map(|(j, &(_, r, _))| {
                         let (avanti, lato) = match k {
                             Key::Left => (c.x - r.x, (r.cy() - c.cy()).abs()),
                             Key::Right => (r.x - c.x, (r.cy() - c.cy()).abs()),
@@ -913,7 +1065,10 @@ impl Desk {
         match self.ia.fuoco.and_then(|i| self.ia_bersagli().into_iter().nth(i)) {
             Some((_, _, El::Cella(p))) => di(p),
             Some((_, _, El::Riga(_, t, n, _))) => format!("{}. {}", tr(&t), n),
-            _ => tr("Indice").into(),
+            _ => match self.ia_pagine() {
+                v if v.len() > 1 => format!("{} {} {} {}. {}", tr("Pagina"), self.ia.pag + 1, tr("di"), v.len(), v[self.ia.pag].iter().map(|&s| tr(&self.scaffali[s].nome)).collect::<Vec<_>>().join(", ")),
+                _ => tr("Indice").into(),
+            },
         }
     }
 
@@ -938,27 +1093,52 @@ impl Desk {
     }
 
     /// A sinistra nella barra in alto: «Indice» e il segno che torna al piccolo.
-    pub(super) fn paint_testa_indice(&mut self, p: &mut Painter) {
+    pub(super) fn paint_testa_indice(&mut self, p: &mut Painter, si: i32) {
+        p.opacity = si as u32;
         let (th, bh) = (self.th, self.th.bar_h);
         self.nomi_indice = p.text_b(16, (bh - th.fs * 5 / 4) / 2, th.fs, "Indice", th.text);
         let r = self.ia_riduci();
         let c = self.pillola(p, r, false, &th, th.text2);
         draw_sym(p, &mut self.icons, Sym::ExitFull, r.centered(14, 14), c);
-        if r.contains(self.mx, self.my) {
+        p.opacity = 255;
+        if r.contains(self.mx, self.my) && self.pagina_piena() {
             self.paint_tip(p, (r, crate::lang::tr("Indice piccolo").into()));
         }
     }
 
-    /// La pagina, dalla sua riga `su` in giù: mentre sale la scopre la carta delle isole.
+    /// I colori con cui si scrive sulla pagina: sul vetro solo inchiostro pieno, niente grigi né luce.
+    fn ia_tema(&self) -> Theme {
+        let mut th = self.th;
+        if self.ia_vetro() {
+            (th.text2, th.text3, th.accent) = (th.text, th.text, th.text);
+        }
+        th
+    }
+
+    /// La pagina all'istante in cui è: le carte, poi l'inchiostro dove sono già arrivate.
     pub(super) fn paint_indice(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let su = self.h * (1024 - self.ia_t()) / 1024;
-        let foglio = Rect::new(0, su, self.w, self.h - su + 20);
-        let fuori = p.clip_to(foglio);
-        p.rrect(foglio, if su > 0 { 20 } else { 0 }, th.window);
-        let cerca = self.ia_cerca();
-        let canc = ui::search_field(p, &mut self.icons, cerca, &self.query, !self.query.text.is_empty(), "Cerca app, file e comandi", "", (self.mx, self.my), &th);
+        let (th, tv, vetro, apre) = (self.th, self.ia_tema(), self.ia_vetro(), self.ia_apre());
+        let ferma = apre.t >= apertura::TUTTA;
+        self.paint_carte(p, &apre);
+        let (cerca, si) = apre.cerca(self.ia_cerca());
+        let mut canc = None;
+        if si > 0 {
+            p.opacity = si as u32;
+            // La casella è di carta anche sul vetro.
+            let mut tc = th;
+            if vetro {
+                (tc.toolbar, tc.text3) = (th.window, mix(th.window, th.text, 163));
+            }
+            if cerca.w < 80 {
+                p.rrect(cerca, cerca.h / 2, ui::incavo(&tc));
+                draw_sym(p, &mut self.icons, Sym::Search, cerca.centered(15, 15), th.text2);
+            } else {
+                canc = ui::search_field(p, &mut self.icons, cerca, &self.query, !self.query.text.is_empty() && ferma, "Cerca app, file e comandi", "", (self.mx, self.my), &tc);
+            }
+            p.opacity = 255;
+        }
         let (el, alta) = self.ia_el();
+        let (app, giro) = (self.ia_col(1), self.ia.pag as i32 * 1024 - self.ia_pos());
         let q = crate::fs::lower(self.query.text.trim());
         let fuoco = self.ia.fuoco.and_then(|i| self.ia_bersagli().get(i).map(|e| e.1));
         let sotto = if matches!(self.drag, Drag::Indice { moving: true, .. }) || self.ia.menu { None } else { self.ia_sotto(self.mx, self.my).map(|e| e.1) };
@@ -966,21 +1146,32 @@ impl Desk {
         let dove = preso.and_then(|c| self.ia_dove(c, self.mx, self.my));
         let mut n = 0;
         for (k, r, e) in &el {
-            let (r, col) = (*r, self.ia_col(*k));
-            if r.b() <= col.y || r.y >= col.b() {
+            let (mut r, col) = (*r, self.ia_col(*k));
+            // Le app si spostano con la loro pagina e si spengono vicino al bordo della colonna.
+            let mut si = 255;
+            if *k == 1 && !matches!(e, El::Titolo(_)) {
+                r.x += giro * app.w / 1024;
+                si = 255 - (app.x - r.x).max(r.x + r.w.min(CELLA.0) - app.r()).max(0) * 4;
+            }
+            let (posato, giu) = apre.inchiostro(r, if matches!(e, El::Cella(_)) { 16 } else { 8 });
+            si = si.max(0) * posato / 255;
+            if r.b() <= col.y || r.y >= col.b() || si == 0 {
                 n += matches!(e, El::Riga(..)) as usize;
                 continue;
             }
-            let oc = p.clip_to(col.inset_xy(-6, 0));
+            let oc = p.clip_to(Rect::new(0, col.y, self.w, col.h));
+            let oy = p.oy;
+            p.oy += p.d(giu);
+            p.opacity = si as u32;
             // Titoli e nomi degli scaffali sul bordo della prima tessera.
             let pad = if *k == 1 { 24 } else { 12 };
             match e {
                 El::Titolo(t) => _ = p.text_b(r.x + pad, r.y + 10, 15, t, th.text),
-                El::Gruppo(t) => ui::occhiello(p, r.x + pad, r.b() - 16, r.w - pad, crate::lang::tr(t), &th),
+                El::Gruppo(t) => ui::occhiello(p, r.x + pad, r.b() - 16, r.w - pad, crate::lang::tr(t), &tv),
                 El::Nome(s) => match &self.ia.nome {
                     Some((Some(i), t)) if i == s => t.campo(p, Rect::new(r.x + 12, r.y - 2, 240, 28), "", false, true, &th),
                     _ => {
-                        let c = if preso == Some(Preso::Scaffale(*s)) { th.text3 } else { th.accent };
+                        let c = if preso == Some(Preso::Scaffale(*s)) { th.text3 } else { tv.accent };
                         p.text_fit(r.x + pad, r.b() - 16, th.fs_small, &crate::lang::tr(&self.scaffali[*s].nome).to_uppercase(), c, r.w - pad, Weight::Bold);
                     }
                 },
@@ -998,16 +1189,15 @@ impl Desk {
                     let x = ir.r() + 8;
                     if due {
                         p.text_fit(x, r.y + 7, th.fs, t, c, r.r() - x - 8, Weight::Regular);
-                        p.text_fit(x, r.y + 9 + th.fs * 5 / 4, th.fs_small, nota, if scelta { c } else { th.text2 }, r.r() - x - 8, Weight::Regular);
+                        p.text_fit(x, r.y + 9 + th.fs * 5 / 4, th.fs_small, nota, if scelta { c } else { tv.text2 }, r.r() - x - 8, Weight::Regular);
                     } else {
                         let nota = match hit { _ if scelta => "Invio", SearchHit::App(a) if *k == 3 => app_desc(*a), _ => nota };
                         let nw = p.text_w(th.fs_small, nota).min(r.w / 2);
-                        p.text_fit(r.r() - 12 - nw, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, nota, if scelta { c } else { th.text3 }, nw, Weight::Regular);
+                        p.text_fit(r.r() - 12 - nw, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, nota, if scelta { c } else { tv.text3 }, nw, Weight::Regular);
                         ui::trovato(p, x, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, t, &q, c, r.r() - 24 - nw - x);
                     }
                 }
                 El::Cella(q) => {
-                    let o = p.opacity;
                     if preso == Some(Preso::Voce(*q)) {
                         p.opacity = 90;
                     }
@@ -1017,22 +1207,27 @@ impl Desk {
                     if fuoco == Some(r) && !mossa {
                         p.stroke(r.inset(2), 14, 2, th.accent);
                     }
-                    p.opacity = o;
                 }
             }
+            (p.opacity, p.oy) = (255, oy);
             p.restore(oc);
+        }
+        if !ferma && self.ia_cartella().is_none() {
+            return;
         }
         if el.is_empty() {
             let r = self.ia_col(3);
-            p.text_center(Rect::new(r.x, r.y + 24, r.w, 32), th.fs, "Nessun risultato", th.text2, Weight::Regular);
+            p.text_center(Rect::new(r.x, r.y + 24, r.w, 32), th.fs, "Nessun risultato", tv.text2, Weight::Regular);
         }
-        for k in 0..3 {
+        for k in [0, 2] {
             if self.query.text.is_empty() && self.ia_col(k).inset_xy(-6, 0).contains(self.mx, self.my) {
                 ui::scrollbar(p, self.ia_col(k).inset_xy(-8, 0), alta[k], self.ia_col(k).h, self.ia.scorre[k], &th);
             }
         }
         // La cartella aperta: carta con la curva 20 e il nome sopra; il resto non si muove.
         if let Some((b, v)) = self.ia_cartella() {
+            let vista = ((apre.t - 300) * 255 / 120).clamp(0, 255) as u32;
+            p.opacity = vista;
             self.paper(p, b, 20);
             let nome = match self.voce(Posto(v[0].1 .0, v[0].1 .1, None)) { Some(Voce::Cartella(n, _)) => n, _ => String::new() };
             match &self.ia.nome {
@@ -1040,7 +1235,6 @@ impl Desk {
                 _ => _ = p.text_fit(b.x + 18, b.y + 11, th.fs, crate::lang::tr(&nome), th.text, b.w - 36, Weight::Bold),
             }
             for (r, q) in v {
-                let o = p.opacity;
                 if preso == Some(Preso::Voce(q)) {
                     p.opacity = 90;
                 }
@@ -1048,8 +1242,12 @@ impl Desk {
                 if fuoco == Some(r) {
                     p.stroke(r.inset(2), 14, 2, th.accent);
                 }
-                p.opacity = o;
+                p.opacity = vista;
             }
+            p.opacity = 255;
+        }
+        if !ferma {
+            return;
         }
         if let Some((r, t)) = canc.filter(|x| x.contains(self.mx, self.my)).map(|x| (x, fogli::cancella())) {
             self.paint_tip(p, (r, t));
@@ -1065,7 +1263,13 @@ impl Desk {
         if let Some((cosa, ..)) = self.ia.prima {
             self.paint_annulla(p, self.annulla_rect(), cosa);
         }
-        p.restore(fuori);
+        // Un pallino dice quali scaffali ci sono in quella pagina.
+        if let Some(k) = self.ia_pallino(self.mx, self.my).filter(|_| preso.is_none() && !self.ia.menu) {
+            let nomi: Vec<&str> = self.ia_pagine()[k].iter().map(|&s| crate::lang::tr(&self.scaffali[s].nome)).collect();
+            // Sopra il pallino: sotto ci sono i nomi dei fogli.
+            let r = self.ia_pallini()[k];
+            self.paint_tip(p, (Rect::new(r.x, r.y, r.w, self.h - r.y), nomi.join(" · ")));
+        }
     }
 
     /// Quel che si trascina, sopra tutto: la tessera (o il nome) sotto il puntatore, la riga di luce o
@@ -1073,7 +1277,7 @@ impl Desk {
     pub(super) fn paint_preso(&mut self, p: &mut Painter) {
         let Drag::Indice { che, moving: true, .. } = self.drag else { return };
         let (th, x, y) = (self.th, self.mx, self.my);
-        let el = self.ia_el().0;
+        let el = self.ia_qui();
         let dove = self.ia_dove(che, x, y);
         match che {
             // Sulle app fisse un gettone, altrove la cella alzata sulla carta.
@@ -1103,7 +1307,7 @@ impl Desk {
             p.rrect(r, 1, th.accent);
             p.circle(r.x + 1, r.y, 4, th.accent);
         };
-        let cella = |s: usize, v: usize| el.iter().find(|e| matches!(e.2, El::Cella(q) if q == Posto(s, v, None))).map(|e| e.1);
+        let cella = |s: usize, v: usize| el.iter().find(|e| matches!(e.1, El::Cella(q) if q == Posto(s, v, None))).map(|e| e.0);
         let dice = match dove {
             Some(Dove::Tra(s, v)) => {
                 // Dopo l'ultima si disegna alla sua destra: la riga nuova è ancora vuota.
@@ -1129,10 +1333,11 @@ impl Desk {
                 "Fissa qui"
             }
             Some(Dove::Prima(t)) => {
-                let nomi: Vec<Rect> = el.iter().filter(|e| matches!(e.2, El::Nome(_))).map(|e| e.1).collect();
-                let yy = nomi.get(t).map_or(el.iter().filter(|e| e.0 == 1).map(|e| e.1.b()).max().unwrap_or(0), |r| r.y);
-                p.rrect(Rect::new(nomi[0].x + 24, yy, nomi[0].w - 48, 2), 1, th.accent);
-                p.circle(nomi[0].x + 24, yy + 1, 4, th.accent);
+                let c = self.ia_col(1);
+                let nome = el.iter().find(|e| matches!(e.1, El::Nome(s) if s == t)).map(|e| e.0.y);
+                let yy = nome.or(el.iter().map(|e| e.0.b()).max()).unwrap_or(c.y);
+                p.rrect(Rect::new(c.x + 24, yy, c.w - 48, 2), 1, th.accent);
+                p.circle(c.x + 24, yy + 1, 4, th.accent);
                 "Sposta qui"
             }
             Some(Dove::Cestino) => match che { Preso::Voce(q) if matches!(self.voce(q), Some(Voce::App(AppKind::Pkg(_)))) => "Disinstalla", _ => "Fa parte di HaikuOS: non si toglie" },
@@ -1161,8 +1366,12 @@ impl Desk {
                 a.name().into()
             }
             Some(Voce::Cartella(n, w)) => {
-                p.rrect(t, 12, ui::incavo(&th));
-                p.stroke(t, 12, 1, th.sep);
+                if self.ia_vetro() {
+                    p.rrect(t, 12, if th.dark { fade(th.text, 36) } else { fade(th.window, 140) });
+                } else {
+                    p.rrect(t, 12, ui::incavo(&th));
+                    p.stroke(t, 12, 1, th.sep);
+                }
                 for (i, a) in w.iter().take(4).enumerate() {
                     let i = i as i32;
                     draw_tonda(p, &mut self.icons, a.icon(), Rect::new(t.x + 6 + i % 2 * 19, t.y + 6 + i / 2 * 19, 17, 17));
