@@ -481,6 +481,25 @@ Il vecchio schermo intero resta dov'è utile: nella scrivania classica a heap pi
 
 Limiti: i testi del modello (stato, errori, «In coda: …», le righe della coda, il rapporto del primo soccorso) restano in italiano (il crate non ha traduzioni); non ci sono montaggio e smontaggio, SMART né immagini disco; i dischi si rileggono quando si riapre la finestra (niente aggiornamento al volo per chiavette inserite); Ctrl+N su un disco «in uso» dice «usa Inizializza» anche se Inizializza è spento per quel disco; le dimensioni usano la virgola decimale. Provata nel kernel x86 in QEMU (1280×800 e 480×272: elenco, Tab, Ctrl+N, Esc, Giù, pool; F7 apre, Ctrl+W chiude e riapre; test-qemu 32, tavoli 3, impostazioni 1), tre prove nuove nella scrivania (`dischi_tastiera_coda_e_applica`, `dischi_pool_nuovo_volume_e_sblocco`, `dischi_stretto_elenco_pagina_e_dialogo`: desk 56+120+4) e una nell'app (`la_mappa_riempie_la_larghezza`); `apps/disks` 27 prove; ARM64 compila; PSP simulata giro 809/807 ms, riapertura 505 ms (Dischi non è nel giro); kernel x86 12,83 MB. Anteprime: `preview 1280 800 DIR dischi` (+ `_coda`, `_nuova`, `_pool`, `_sblocca`, `_pagina`, `_vuoto`).
 
+### Studio sugli schermi stretti (l'editor di giochi)
+
+Ivan (21/12/2026): «prosegui». Studio (`studio/`, l'editor di giochi con le sue demo, il suo disegno vettoriale e il tema scuro) è l'ultima app della revisione e la più grande: nel kernel è a schermo intero (F6, `x86/kernel/src/studiomode.rs`), senza finestra e senza intestazione del sistema. Guardata dalla PSP e dal telefono non reggeva: sotto gli 800 punti la barra in alto sovrapponeva le otto linguette ai pulsanti e le tre colonne (elenco, pagina, proprietà) si stringevano fino a non leggersi più. Questo giro cambia solo come si disegna sulle misure strette; dove abita (finestra della scrivania o app isolata) resta da decidere, vedi i limiti.
+
+| | Prima | Ora |
+|---|---|---|
+| Quando | Una sola forma | Stretto sotto 64 unità di larghezza (unità = min(altezza/56, larghezza/88), almeno 10: sotto 640 punti con l'unità minima): PSP 480×272, telefono 390×844, finestre piccole. 800×480 e 1280×800 restano larghi, identici byte per byte a prima |
+| Colonne | Tre sempre | Un pannello alla volta: Elenco, Pagina e il terzo col nome della scheda (Oggetti, Proprietà, Comandi...). Una riga di tre pulsanti sopra la barra di stato li cambia; Tab fa lo stesso dalla tastiera e la barra di stato dice sempre i tasti del pannello visibile |
+| Barra in alto | Otto linguette + pulsanti con le scritte | «‹ Scheda ›»: due pulsanti scorrono le otto schede in giro e il nome sta in mezzo; Suoni, Crea, Salva e Gioca restano come segni, senza scritte |
+| Dall'elenco alla pagina | - | Toccare una riga porta alla pagina; nella Mappa l'elenco sono gli strumenti e si resta lì. Invio porta avanti come prima (Mondo apre la mappa, Storia ed Eventi vanno al testo, le altre schede alle proprietà) |
+| Mappa | Camera e zoom sul riquadro centrale | Invariati: i pannelli nascosti non cambiano le misure, solo non si disegnano e non si toccano |
+| Suoni e Crea | Misure fisse da schermo grande | Suoni: lista a due quinti della larghezza al massimo e pannello tagliato al corpo (non sale più sulla riga dei pannelli); Crea disegna dentro il corpo |
+| Suggerimenti tasti | Sempre | Nascosti sul telefono (sotto 40 unità), restano sulla PSP |
+| Tastiera nel kernel | Tab e F10 non arrivavano all'editor (il suggerimento «Tab pannello» non funzionava) e le schede si cambiavano solo col puntatore | Tab gira tra i pannelli, F10 apre i Suoni, L e R delle console scorrono le schede (`Editor::step_tab`, come «‹ ›») |
+
+Provato: 6 prove nuove (`studio/tests/stretto.rs`: soglia e largo invariato; ogni scheda e pannello a 480×272, 390×844 e 800×480 disegna e tiene i controlli dentro lo schermo; solo i controlli del pannello visibile esistono; i tre segmenti e ‹ › cambiano pannello e scheda a giro; toccare una riga salta alla pagina tranne nella Mappa; Suoni e Crea stretti) e le 13 schermate larghe ridisegnate: uguali a prima byte per byte. Tavole `design/screens/identity/studio-stretto-{psp,telefono,kernel-pc,kernel-psp}.png`. Anteprime: `cargo run --release --example editor_shots -- DIR` (`SHOT_4K=1` per i 4K) dà per ogni scheda anche `_elenco_`, `_pagina_` e `_proprieta_` a 480×272 e 390×844.
+
+Limiti, da decidere con Ivan prima di andare oltre: dove abita Studio (finestra della scrivania con i `.hgame` aperti da File e salvataggio continuo, app isolata come Foto e Musica quando le app avranno l'audio, o schermo intero com'è); le funzioni del menu «Giochi» (Nuovo, Apri, Salva con nome: oggi apre solo le quattro demo e salva in `/documenti/`); il tema chiaro o scuro che segue il sistema (oggi è sempre scuro); le traduzioni in inglese; il gioco vero e proprio (F5) a 480×272 e 390×844 si vede com'è, non è stato toccato.
+
 ## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
 
 Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
