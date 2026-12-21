@@ -25,6 +25,8 @@ pub enum Face {
     Comic,
     /// Corsivo a mano (Caveat, OFL).
     Script,
+    /// Atkinson Hyperlegible (OFL), quello di `haiku-gui`: avvio e riserva dell'interfaccia.
+    Hyper,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +51,7 @@ pub struct Fonts {
     typewriter: Option<Font>,
     comic: Option<Font>,
     script: Option<Font>,
+    hyper: Option<Font>,
     cache: BTreeMap<u64, Glyph>,
     /// Terminale: il testo va nelle celle, una lettera per cella (`celle.rs`).
     pub celle: Option<crate::celle::Celle>,
@@ -70,6 +73,7 @@ impl Fonts {
             typewriter: Font::parse(TYPEWRITER),
             comic: Font::parse(COMIC),
             script: Font::parse(SCRIPT),
+            hyper: haiku_gui::fonts_test::ui_font(),
             cache: BTreeMap::new(),
             celle: None,
         }
@@ -77,7 +81,7 @@ impl Fonts {
 
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
     pub const fn empty() -> Fonts {
-        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, cache: BTreeMap::new(), celle: None }
+        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cache: BTreeMap::new(), celle: None }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
@@ -88,7 +92,13 @@ impl Fonts {
             Face::Typewriter => self.typewriter.as_ref().or(self.ui.as_ref()),
             Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
             Face::Script => self.script.as_ref().or(self.ui.as_ref()),
+            Face::Hyper => self.hyper.as_ref().or(self.ui.as_ref()),
         }
+    }
+
+    /// Il carattere ha un disegno per `ch`? (Caratteri: che cosa contiene.)
+    pub fn covers(&self, face: Face, ch: char) -> bool {
+        self.font(face).is_some_and(|f| f.glyph_id(ch as u32) != 0)
     }
 
     /// Glifi in cache (per test e diagnostica).

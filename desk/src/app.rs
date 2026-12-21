@@ -161,7 +161,7 @@ impl AppKind {
             AppKind::Calculator => "calcolatrice conti numeri",
             AppKind::Studio => "studio giochi editor videogiochi mappe kart creature strategia",
             AppKind::About => "informazioni haikuos versione",
-            AppKind::Fonts => "caratteri font gestore tipi carattere",
+            AppKind::Fonts => "caratteri font tipi carattere anteprima",
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",

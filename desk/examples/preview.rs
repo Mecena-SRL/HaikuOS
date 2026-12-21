@@ -1238,12 +1238,15 @@ fn main() {
     if want("caratteri") || want("caratteri_corsivo") {
         let mut d = new(10);
         let id = d.open(AppKind::Fonts, None);
-        let sel = if want("caratteri_corsivo") { 12 } else { 0 };
+        let corsivo = want("caratteri_corsivo");
         let a = d.app_of(id).unwrap();
         let v = unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::fonts_view::FontsView) };
-        v.sel = sel;
-        d.pointer(d.w / 2, d.h - 40);
-        shot(&mut d, &dir, if sel == 0 { "caratteri" } else { "caratteri_corsivo" });
+        v.sel = if corsivo { 6 } else { 0 };
+        if corsivo {
+            d.type_text("Una cartolina dal mare");
+        }
+        d.pointer(d.w * 7 / 8, d.h / 2);
+        shot(&mut d, &dir, if corsivo { "caratteri_corsivo" } else { "caratteri" });
     }
     if want("dizionario") {
         let mut d = new(10);

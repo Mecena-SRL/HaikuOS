@@ -1,5 +1,7 @@
 //! Gestore dei font: modello puro (famiglie, stili, attivi, dimensioni). Nessuna allocazione nascosta
-//! sul percorso di disegno: la vista lavora su indici. Vista e collegamento alla scrivania: da fare.
+//! sul percorso di disegno: la vista lavora su indici. Per ora non lo usa nessuna vista: Caratteri
+//! (`fonts_view`) mostra i caratteri incorporati, che non si installano né si attivano. Resta il
+//! modello per quando si potranno aggiungere caratteri dai file.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
