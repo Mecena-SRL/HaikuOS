@@ -19,6 +19,7 @@ impl Stream for Canned {
             ("sicuro.test", "/") => (200, "text/html; charset=utf-8", "<title>Sicuro</title><link rel=stylesheet href=/s.css><link rel=stylesheet href=http://cdn.test/x.css><p id=p>Ciao <a href=/due>due</a></p>".into()),
             ("sicuro.test", "/s.css") => (200, "text/css", "p { color: rgb(1,2,3) }".into()),
             ("sicuro.test", "/due") => (200, "text/html", format!("<title>Due</title>{}", "<p>riga</p>".repeat(60))),
+            ("sicuro.test", "/doc/manuale.pdf") => (200, "application/pdf", "%PDF-1.4".into()),
             ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
             ("sicuro.test", "/ancore") => (200, "text/html", format!("<title>Ancore</title><p><a href=#fine>vai</a></p>{}<h2 id=fine>Fine</h2>{}", "<p>riga</p>".repeat(40), "<p>x</p>".repeat(20))),
             ("script.test", "/") => (200, "text/html", "<title>S</title><p id=p>x</p><script src=/a.js></script><script src=https://ads.doubleclick.net/t.js></script><script>console.log('ciao'); document.title; document.getElementById('p').textContent = 'JS'</script>".into()),
@@ -289,4 +290,16 @@ fn la_scheda_dorme_e_si_risveglia() {
     b.reload(&mut c, &M);
     assert!(!b.asleep() && b.tab().page.is_some());
     assert_eq!(b.tab().entries.len(), 1, "il risveglio non aggiunge voci");
+}
+
+#[test]
+fn un_file_si_scarica_e_la_pagina_resta() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    go(&mut b, &mut c, "https://sicuro.test/doc/manuale.pdf");
+    assert_eq!(b.tab().title(), "Sicuro", "la scheda resta sulla pagina");
+    assert_eq!(b.tab().entries.len(), 1);
+    let d = b.downloads.pop().unwrap();
+    assert_eq!((d.name.as_str(), d.ctype.as_str(), d.body.as_slice()), ("manuale.pdf", "application/pdf", &b"%PDF-1.4"[..]));
 }
