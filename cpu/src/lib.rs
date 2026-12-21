@@ -12,6 +12,7 @@
 //! testabile sull'host. Ciò che non è provato su hardware vero è **da verificare**.
 #![cfg_attr(not(test), no_std)]
 
+pub mod apps;
 pub mod boot;
 pub mod catalog;
 #[rustfmt::skip]
