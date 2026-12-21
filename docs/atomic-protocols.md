@@ -39,7 +39,13 @@ Ogni atomo fa una cosa sola. Dichiara cosa **richiede** e cosa **fornisce** (`us
 | classe | hub | controllo, interrupt IN | porte di hub |
 | classe | audio (solo riconosciuto) | controllo | flusso audio |
 | classe | video-uvc | controllo, isocrono IN | flusso video |
+| classe | stampante | controllo, bulk OUT | stampa |
+| classe | ipp-usb | controllo, bulk IN, bulk OUT | IPP su HTTP |
+| classe | ptp | controllo, bulk IN, bulk OUT | immagini e oggetti |
+| classe | adb | controllo, bulk IN, bulk OUT | collegamento ADB |
 | grezzo | grezzo | controllo | tubi grezzi |
+
+Gli atomi stampante, ipp-usb, ptp e adb sono riconosciuti qui; i formati stanno nei crate `print`, `ptp` e `adb` ([peripheral-classes.md](peripheral-classes.md), §6).
 
 I "descrittori" sono atomi senza codice attivo: portano nel piano un fatto letto nei descrittori. Per esempio, senza il descrittore union un CDC-ACM non si attiva.
 
@@ -78,7 +84,8 @@ Durante la scoperta passano **solo richieste standard e di sola lettura**, o let
 - standard: `GET_DESCRIPTOR` (device, tutte le configurazioni con le impostazioni alternative, stringhe, BOS), `GET_STATUS`, `GET_CONFIGURATION`, `GET_INTERFACE`;
 - HID: `GET_REPORT` (anche di feature), `GET_IDLE`, `GET_PROTOCOL`;
 - mass storage: `GET_MAX_LUN`; SCSI `INQUIRY` (anche pagine VPD), `TEST UNIT READY`, `REQUEST SENSE`, `READ CAPACITY`, `MODE SENSE`, `READ`;
-- CDC: `GET_LINE_CODING`; hub: `GET_STATUS`, `GET_DESCRIPTOR` di classe.
+- CDC: `GET_LINE_CODING`; hub: `GET_STATUS`, `GET_DESCRIPTOR` di classe;
+- stampanti: `GET_DEVICE_ID`, `GET_PORT_STATUS`; audio: `CUR` e `RANGE` in lettura (UAC2), `GET_*` (UAC1); video: `GET_*`; immagini: `GET_DEVICE_STATUS`.
 
 **Mai** richieste vendor sconosciute. **Mai** `SET_*` non standard. Un comando vendor o di scrittura può avviare l'aggiornamento del firmware o muovere parti meccaniche (motori, testine, carrelli).
 
@@ -133,11 +140,11 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 
 Atomi disponibili nel kernel: controllo, bulk-in, bulk-out, interrupt-in, isocrono-in, descrittori HID e boot, tastiera e mouse boot, msc-bulk-only, scsi, video, grezzo.
 
-Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, hub, audio, interrupt-out, isocrono-out. Il codice di hid-report, cdc-acm e hub è nel crate, provato solo sull'host.
+Non disponibili, quindi spenti anche se il piano li chiede: hid-report, cdc-acm, hub, audio, interrupt-out, isocrono-out. Anche stampante, ipp-usb, ptp e adb non sono disponibili, ma hanno il ripiego grezzo. Il codice di hid-report, cdc-acm e hub è nel crate, provato solo sull'host.
 
 ## 9. Prova
 
-- Crate: `cargo test` in `usb/` (18 test, con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention" e stallo, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
+- Crate: `cargo test` in `usb/` (19 test, con un dispositivo finto: descrittori, disco Bulk-Only con "unit attention" e stallo, CDC-ACM), `serial/` (7 test, UART simulata dei quattro tipi), `hid/` (4 test).
 - Architetture: `tools/check-archs.sh usb serial hid xhci` compila per x86-64, i686, aarch64 e thumbv7em. Tutti OK.
 - QEMU: `x86/scripts/test-usb.sh`. Dispositivi: qemu-xhci, usb-kbd, usb-mouse, usb-storage (immagine da 1 MB), usb-serial (FTDI), usb-audio; seriali: COM1-3 collegate, COM4 no.
 

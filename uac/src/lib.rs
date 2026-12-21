@@ -6,6 +6,9 @@
 //! sul clock (sola lettura), qui generata e decodificata.
 #![cfg_attr(not(test), no_std)]
 
+use haiku_usb::desc;
+use haiku_usb::setup::{self, Setup};
+
 pub const CLASS_AUDIO: u8 = 0x01;
 pub const SUBCLASS_CONTROL: u8 = 0x01;
 pub const SUBCLASS_STREAMING: u8 = 0x02;
@@ -14,7 +17,6 @@ pub const SUBCLASS_MIDI: u8 = 0x03;
 pub const PROTO_UAC2: u8 = 0x20;
 pub const PROTO_UAC3: u8 = 0x30;
 
-const CS_INTERFACE: u8 = 0x24;
 // Sottotipi AudioControl.
 const AC_HEADER: u8 = 0x01;
 const AC_INPUT_TERMINAL: u8 = 0x02;
@@ -139,19 +141,6 @@ fn le32(d: &[u8], o: usize) -> u32 {
     u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]])
 }
 
-pub fn descriptors(cfg: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-    let mut i = 0;
-    core::iter::from_fn(move || {
-        let len = *cfg.get(i)? as usize;
-        if len < 2 || i + len > cfg.len() {
-            return None;
-        }
-        let d = &cfg[i..i + len];
-        i += len;
-        Some((d[1], d))
-    })
-}
-
 fn push<T: Copy>(arr: &mut [T], n: &mut usize, v: T) -> Result<(), Error> {
     if *n == arr.len() {
         return Err(Error::Full);
@@ -177,9 +166,10 @@ impl Device {
         // Sottoclasse dell'interfaccia corrente (0 = non audio).
         let mut sub = 0u8;
         let mut cur: Option<Stream> = None;
-        for (ty, d) in descriptors(cfg) {
-            match ty {
-                4 if d.len() >= 9 => {
+        for d in desc::iter(cfg) {
+            let desc::Desc { kind, bytes: d } = d.map_err(|_| Error::Malformed)?;
+            match kind {
+                desc::INTERFACE if d.len() >= 9 => {
                     if let Some(s) = cur.take() {
                         push(&mut dev.streams, &mut dev.n_streams, s)?;
                     }
@@ -198,7 +188,7 @@ impl Device {
                         cur = Some(Stream { iface: d[2], alt: d[3], ..Default::default() });
                     }
                 }
-                5 if d.len() >= 7 => {
+                desc::ENDPOINT if d.len() >= 7 => {
                     if let Some(s) = cur.as_mut() {
                         if d[3] & 3 == 1 && s.endpoint == 0 {
                             s.endpoint = d[2];
@@ -206,7 +196,7 @@ impl Device {
                         }
                     }
                 }
-                CS_INTERFACE if d.len() >= 3 => match sub {
+                desc::CS_INTERFACE if d.len() >= 3 => match sub {
                     SUBCLASS_CONTROL => dev.control_desc(d)?,
                     SUBCLASS_STREAMING => {
                         if let Some(s) = cur.as_mut() {
@@ -343,12 +333,14 @@ fn stream_desc(v: Version, s: &mut Stream, d: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Selettore del controllo di frequenza: del clock in UAC2, dell'endpoint in UAC1.
+const SAM_FREQ_CONTROL: u16 = 0x01;
+
 /// UAC2: richiesta RANGE della frequenza del clock (UAC 2.0 §5.2.3.3). Sola lettura.
 /// wValue = SAM_FREQ_CONTROL (1) << 8, wIndex = clock << 8 | interfaccia di controllo.
-pub fn range_setup(clock: u8, control_iface: u8, len: u16) -> [u8; 8] {
-    let mut s = [0xA1, 0x02, 0x00, 0x01, control_iface, clock, 0, 0];
-    s[6..8].copy_from_slice(&len.to_le_bytes());
-    s
+pub fn range_setup(clock: u8, control_iface: u8, len: u16) -> Setup {
+    let index = (clock as u16) << 8 | control_iface as u16;
+    Setup::new(setup::IN | setup::CLASS | setup::INTERFACE, setup::UAC2_RANGE, SAM_FREQ_CONTROL << 8, index, len)
 }
 
 /// Decodifica la risposta di RANGE: wNumSubRanges, poi (min, max, passo) a 32 bit.
@@ -369,14 +361,16 @@ pub fn parse_range(d: &[u8], out: &mut [(u32, u32, u32)]) -> Result<usize, Error
 }
 
 /// UAC2: imposta la frequenza (SET CUR sul clock, 4 byte di dati).
-pub fn set_rate_uac2(clock: u8, control_iface: u8, hz: u32) -> ([u8; 8], [u8; 4]) {
-    ([0x21, 0x01, 0x00, 0x01, control_iface, clock, 4, 0], hz.to_le_bytes())
+pub fn set_rate_uac2(clock: u8, control_iface: u8, hz: u32) -> (Setup, [u8; 4]) {
+    let index = (clock as u16) << 8 | control_iface as u16;
+    (Setup::new(setup::CLASS | setup::INTERFACE, setup::UAC2_CUR, SAM_FREQ_CONTROL << 8, index, 4), hz.to_le_bytes())
 }
 
 /// UAC1: imposta la frequenza sull'endpoint (UAC 1.0 §5.2.3.2.3.1, 3 byte di dati).
-pub fn set_rate_uac1(endpoint: u8, hz: u32) -> ([u8; 8], [u8; 3]) {
+pub fn set_rate_uac1(endpoint: u8, hz: u32) -> (Setup, [u8; 3]) {
+    const SET_CUR: u8 = 0x01;
     let b = hz.to_le_bytes();
-    ([0x22, 0x01, 0x00, 0x01, endpoint, 0, 3, 0], [b[0], b[1], b[2]])
+    (Setup::new(setup::CLASS | setup::ENDPOINT, SET_CUR, SAM_FREQ_CONTROL << 8, endpoint as u16, 3), [b[0], b[1], b[2]])
 }
 
 /// Byte per pacchetto alla frequenza data, arrotondati per eccesso.

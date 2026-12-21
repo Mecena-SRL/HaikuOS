@@ -3,6 +3,7 @@
 //! Kintsugi sceglie la ridondanza per volume (`Props { copies, parity }`): un disco rotto
 //! non perde nulla se il volume ha abbastanza protezione.
 use crate::prelude::*;
+use crate::gpt::Guid;
 
 /// Protezione di un volume, dalla più leggera alla più forte.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -156,6 +157,13 @@ pub struct PoolVol {
 pub enum PoolReq {
     NewVolume { name: String, protection: Protection, passphrase: Option<String> },
     Unlock { name: String, passphrase: String },
+    /// Aggiunge al pool, a caldo, la partizione vuota `guid` del disco `disk` (indice nella lista dei
+    /// dischi dell'app, la stessa di chi la ospita). Il tipo GPT è già Kintsugi.
+    AddDisk { disk: usize, guid: Guid },
+    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
+    RemoveDisk(usize),
+    /// Verifica (scrub) e TRIM del pool: chi ospita l'app risponde col rapporto.
+    Check,
 }
 
 /// Il pool come lo vede la schermata: dischi e volumi.
@@ -203,8 +211,45 @@ impl PoolInfo {
     }
 }
 
+/// Giorni tra due verifiche complete del pool di sistema.
+pub const SCRUB_DAYS: u32 = 7;
+
+/// Giorni dal 1970-01-01 (calendario gregoriano), dalla data dell'orologio.
+pub fn days(y: u32, m: u32, d: u32) -> u32 {
+    let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468).max(0) as u32
+}
+
+/// La verifica programmata è dovuta: mai fatta, fatta da `SCRUB_DAYS` giorni o più, oppure
+/// l'orologio è tornato indietro (meglio una verifica in più che una in meno).
+pub fn scrub_due(last: Option<u32>, today: u32) -> bool {
+    match last {
+        None => true,
+        Some(l) => today < l || today - l >= SCRUB_DAYS,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn giorni_e_verifica_programmata() {
+        use super::{days, scrub_due};
+        assert_eq!(days(1970, 1, 1), 0);
+        assert_eq!(days(2000, 3, 1), 11_017);
+        assert_eq!(days(2026, 12, 21) - days(2026, 12, 14), 7);
+        assert_eq!(days(2025, 1, 1) - days(2024, 12, 31), 1);
+        assert_eq!(days(2024, 3, 1) - days(2024, 2, 28), 2, "anno bisestile");
+        let t = days(2026, 12, 21);
+        assert!(scrub_due(None, t));
+        assert!(!scrub_due(Some(t - 6), t));
+        assert!(scrub_due(Some(t - 7), t));
+        assert!(scrub_due(Some(t + 3), t), "orologio indietro");
+    }
+
     use super::*;
     const TB: u64 = 1_000_000_000_000;
 
