@@ -29,6 +29,7 @@ struct State {
     in_reset: bool,
     nodes: HashMap<u8, Node>,
     rirb_wp: u16,
+    rirb_count: u16,
     violations: Vec<String>,
     virt: usize,
     phys: u64,
@@ -184,7 +185,7 @@ impl Fake {
             | (Self::le32(s, reg::CORBUBASE) as u64) << 32;
         let rirb = Self::le32(s, reg::RIRBLBASE) as u64 | (Self::le32(s, reg::RIRBUBASE) as u64) << 32;
         let mut rp = u16::from_le_bytes([s.regs[reg::CORBRP], s.regs[reg::CORBRP + 1]]) & 0xFF;
-        while rp != wp {
+        while rp != wp && s.rirb_count != s.regs[reg::RINTCNT] as u16 {
             if s.regs[reg::CORBCTL] & CORBCTL_RUN == 0 {
                 s.violations.push("CORB senza RUN".into());
             }
@@ -192,6 +193,7 @@ impl Fake {
             let word = unsafe { *((Self::v(s, corb) + rp as usize * 4) as *const u32) };
             let res = Self::handle(s, word);
             s.rirb_wp = (s.rirb_wp + 1) % 256;
+            s.rirb_count += 1;
             let e = Self::v(s, rirb) + s.rirb_wp as usize * 8;
             unsafe {
                 *(e as *mut u32) = res;
@@ -229,6 +231,17 @@ impl Hw for Fake {
     }
     fn w8(&mut self, o: usize, v: u8) {
         let mut s = self.s();
+        if o == reg::RIRBSTS {
+            // Come QEMU: la conferma vale solo se il bit IRQ di RIRBCTL l'ha fatta scattare.
+            if v & 1 != 0 && s.regs[reg::RIRBCTL] & 1 != 0 {
+                s.rirb_count = 0;
+                let wp = s.regs[reg::CORBWP] as u16;
+                if wp != s.regs[reg::CORBRP] as u16 {
+                    Self::process_corb(&mut s, wp);
+                }
+            }
+            return;
+        }
         s.regs[o] = v;
     }
     fn w16(&mut self, o: usize, v: u16) {

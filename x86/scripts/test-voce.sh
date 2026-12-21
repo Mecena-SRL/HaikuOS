@@ -2,14 +2,20 @@
 # Il lettore di schermo parla dall'AC97 (registrato in build/voce.wav): Super+Ctrl+Invio, Indice, Esc.
 # Tre frasi e basta: prima la fine di ogni frase restava in coda e suonava all'inizio della frase dopo,
 # dietro un secondo di silenzio inventato dalla scheda. Richiede build/haikuos.img.
+# AUDIO=hda prova l'Intel HDA invece dell'AC97 (AUDIO=hda-ich9: controller ICH9).
 set -uo pipefail
+case "${AUDIO:-ac97}" in
+  hda) card="-device intel-hda -device hda-output,audiodev=snd0" ;;
+  hda-ich9) card="-device ich9-intel-hda -device hda-duplex,audiodev=snd0" ;;
+  *) card="-device AC97,audiodev=snd0" ;;
+esac
 cd "$(dirname "$0")/.."
 log=build/voce.log; wav=build/voce.wav; sock=build/voce-qmp.sock
 rm -f $log $wav $sock
 timeout 300 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
   -m 512M -display none -no-reboot -serial file:$log -qmp unix:$sock,server,nowait -vga none \
   -device virtio-gpu-pci,xres=1280,yres=800 -rtc base=2026-12-14T12:00:00 \
-  -audiodev wav,id=snd0,path=$wav -device AC97,audiodev=snd0 >/dev/null 2>&1 &
+  -audiodev wav,id=snd0,path=$wav $card >/dev/null 2>&1 &
 pid=$!
 for _ in $(seq 1 600); do grep -qF -e "[desk] scrivania pronta" -e "[PANIC]" $log 2>/dev/null && break; sleep 0.5; done
 python3 - $sock <<'P'

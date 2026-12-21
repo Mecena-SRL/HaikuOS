@@ -1,7 +1,7 @@
 //! Audio Intel HD Audio (PCI classe 04/03): sottile strato sul crate `haiku-hda`, che ha il
 //! controller, il codec e l'anello. Qui ci sono solo la BAR, la regione DMA e i registri in MMIO.
-//! Polling, niente interrupt. Provato solo con il modello software del crate (QEMU di questo
-//! progetto non lancia `intel-hda`): su scheda vera **da verificare**. docs/driver-sources.md.
+//! Polling, niente interrupt. Provato in QEMU (`AUDIO=hda scripts/test-voce.sh`): su scheda vera
+//! **da verificare**. docs/driver-sources.md.
 use core::ptr::{read_volatile, write_volatile};
 
 use haiku_hda::{Error, Hda, Hw, Mem, REGION};

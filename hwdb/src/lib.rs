@@ -46,7 +46,7 @@ pub enum Licence {
     Bsd,
     /// Doppia licenza dove una delle due è permissiva (es. `GPL-2.0 OR BSD-3-Clause`).
     DualPermissive,
-    /// GPL-2.0 (solo, o più recente): niente copia nel nostro codice.
+    /// GPL (2.0, solo o più recente; o 1.0+ come l'OHCI di Linux): niente copia nel nostro codice.
     Gpl2,
     /// Apple Public Source License 2.0: niente copia.
     Apsl2,

@@ -4,10 +4,11 @@
 //!
 //! **Spento di default** (feature `ehci`): prendere l'EHCI toglie al BIOS l'emulazione della
 //! tastiera USB, e le porte low/full speed (quasi tutte le tastiere e i mouse) passano al
-//! controller companion OHCI/UHCI, per cui non abbiamo ancora un driver: su un PC con EHCI una
-//! tastiera USB potrebbe smettere di funzionare. Con la feature si elencano i dispositivi
+//! controller companion OHCI/UHCI (`usb11.rs`, feature `usb11`). Molti PC non hanno companion ma
+//! un hub interno, che non gestiamo: lì una tastiera USB smetterebbe di funzionare. Con la feature si elencano i dispositivi
 //! high speed (chiavette, dischi, AR9271, webcam) e li si tiene aperti per i driver di classe,
-//! che ancora non ci sono. Provato solo col modello software del crate: **da verificare**.
+//! che ancora non ci sono. In QEMU è provata l'enumerazione, su macchina vera
+//! niente: **da verificare**.
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 

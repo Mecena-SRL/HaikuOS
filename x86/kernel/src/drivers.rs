@@ -173,6 +173,8 @@ pub fn boot() -> Boot {
     }
     // USB 2.0 (EHCI), solo con la feature `ehci`: i controller restano aperti fino allo spegnimento.
     core::mem::forget(crate::ehci::init());
+    // USB 1.1 (feature `usb11`), dopo l'EHCI che gli lascia le porte low/full speed.
+    crate::usb11::init();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
     crate::ar9271::init();
     crate::btusb::init();

@@ -50,6 +50,7 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usb11;
 mod usbhid;
 mod uvc;
 mod bce;

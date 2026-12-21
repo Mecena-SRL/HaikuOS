@@ -735,6 +735,7 @@ dependencies = [
  "haiku-studio",
  "haiku-trama",
  "haiku-updfetch",
+ "haiku-usb11",
  "haiku-uvc",
  "haiku-virtio",
  "haiku-vram",
@@ -949,6 +950,10 @@ dependencies = [
  "sha2 0.10.9",
  "web",
 ]
+
+[[package]]
+name = "haiku-usb11"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-uvc"

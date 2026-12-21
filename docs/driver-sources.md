@@ -1,6 +1,6 @@
 # Fonti dei driver: Linux, Android, Valve, XNU, T2, Asahi, Mesa
 
-> Stato (21/12/2026): mappa e regole **fatte** (crate `hwdb/`, 18 test sull'host). Nessun nuovo driver hardware scritto in questa tappa. Tutto ciò che non è provato su macchina vera è **da verificare**.
+> Stato (21/12/2026): mappa e regole **fatte** (crate `hwdb/`, 18 test sull'host). Poi quattro driver, uno per sezione qui sotto: RTL8168, HDA, EHCI, OHCI/UHCI. Tutto ciò che non è provato su macchina vera è **da verificare**.
 > Legato a [linux-sources.md](linux-sources.md) (le letture di Linux per Wi-Fi e NVIDIA), [hardware-compatibility.md](hardware-compatibility.md), [gpu-nvidia.md](gpu-nvidia.md), [firmware-sandbox.md](firmware-sandbox.md), [resource-microkernels.md](resource-microkernels.md).
 
 ## Richiesta (Ivan, 21/12/2026)
@@ -32,7 +32,7 @@ Gli ID nella tabella sono stati controllati su quei file (es. `10ec:8168`, `8086
 
 `haiku-hwdb` è una tabella senza I/O: per un dispositivo PCI, USB, nodo device tree, ID ACPI o produttore CPU dà i microkernel candidati, dal più specifico al più generico (`lookup`), con fonti, licenza, firmware e stato. Un test controlla che ogni voce "fatta" o "scritta" abbia davvero il suo file nel repo.
 
-Oggi, su 48 voci: **11 fatte**, **8 scritte** (mai provate su hardware o QEMU adatto), **29 da fare** (`counts()`).
+Oggi, su 48 voci: **15 fatte** (provate sull'host o in QEMU, non per forza su macchina vera), **6 scritte** (mai provate su hardware o QEMU adatto), **27 da fare** (`counts()`).
 
 Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
@@ -44,8 +44,8 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225 da fare |
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
-| Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA scritto (solo uscita analogica) |
-| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI scritto (spento di default); OHCI/UHCI da fare |
+| Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA fatto in QEMU (solo uscita analogica) |
+| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub da fare |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
 | Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
@@ -72,11 +72,11 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 ## Come procedere (proposta, in ordine)
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
-2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI~~ **scritto** (sezione sotto); restano **OHCI/UHCI** (servono per le tastiere low/full speed) e gli **hub**.
+2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI, OHCI, UHCI~~ **scritti** (sezioni sotto); restano gli **hub**.
 3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
-6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86 (il target `x86_64-unknown-none` non è installato in questa sessione, quindi non ho potuto compilare il kernel).
+6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86.
 
 ## Da verificare
 
@@ -91,7 +91,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 - **Kernel**: `x86/kernel/src/r8169.rs` (BAR, DMA, MMIO) e riga `rtl8168` nel registro delle schede (`nic.rs`, DHCP come le altre). Il kernel x86-64 compila (`cargo build --release`, target `x86_64-unknown-none`).
 - **Chip gestiti**: XID 0x4c0 (RTL8168g), 0x509 (8168gu), 0x541 (8168h). Con un altro XID il kernel scrive `[r8169] XID 0x…: revisione non gestita` e non tocca la scheda oltre alla lettura. Le revisioni 8168b-f/ep, 8101 e la 2.5G 8125 hanno altre sequenze: da fare.
 - **Non fatto rispetto a Linux**: regolazioni del PHY per revisione e firmware del PHY (`rtl_nic` in linux-firmware, da mettere nella sandbox), ASPM spento, niente interrupt, niente offload né VLAN, MTU 1500.
-- **Prova**: il modello software del crate controlla l'ordine e i valori scritti (tra cui `Cfg9346` aperto per i registri di configurazione, `TxConfig`/`RxConfig` dopo l'abilitazione di Tx e Rx), ma **non è la scheda**: QEMU non emula la RTL8168 e qui non c'è la macchina. **Da verificare** sul desktop: la riga `[ok] rtl8168: MAC …`, il link e il DHCP; se il link non sale è probabile che serva la regolazione del PHY. Il boot in QEMU non è stato rieseguito (qemu non installato in questa sessione).
+- **Prova**: il modello software del crate controlla l'ordine e i valori scritti (tra cui `Cfg9346` aperto per i registri di configurazione, `TxConfig`/`RxConfig` dopo l'abilitazione di Tx e Rx), ma **non è la scheda**: QEMU non emula la RTL8168 e qui non c'è la macchina. **Da verificare** sul desktop: la riga `[ok] rtl8168: MAC …`, il link e il DHCP; se il link non sale è probabile che serva la regolazione del PHY.
 
 ## Intel HDA (21/12/2026)
 
@@ -99,7 +99,7 @@ Crate `hda/` (sans-io, 10 test con un modello software di controller e codec) e 
 
 Fatto: reset del controller, CORB/RIRB a 256 voci in polling, scoperta dei widget (AFG, pin, mixer, selettori, DAC), ricerca dei percorsi dai pin d'uscita analogici fisici ai DAC, amplificatori a 0 dB, EAPD, un flusso 48 kHz/16 bit stereo con anello di 48 pagine, `pump` con le stesse regole dell'AC'97 (silenzio dopo un underrun, mai audio vecchio ripetuto). `ac97::probe()` prova AC'97 e poi HDA; desk e studio non cambiano.
 
-Non fatto: rilevamento cuffie (altoparlanti e cuffie suonano insieme), patch per codec (Realtek, CS8409 dei MacBook T2), HDMI/SPDIF, ingresso, interrupt, il bit NO_SNOOP del PCI 0x78. Provato **solo** contro il modello software; QEMU qui non è installato. Su scheda vera **da verificare**.
+Non fatto: rilevamento cuffie (altoparlanti e cuffie suonano insieme), patch per codec (Realtek, CS8409 dei MacBook T2), HDMI/SPDIF, ingresso, interrupt, il bit NO_SNOOP del PCI 0x78. **Provato in QEMU** (`AUDIO=hda scripts/test-voce.sh`, e `hda-ich9`): le tre frasi della prova voce escono come dall'AC'97. La prima prova in QEMU ha trovato un difetto che il modello non vedeva: dopo `RINTCNT` risposte il controller si ferma finché non si conferma `RIRBSTS`. Corretto, e ora il modello lo imita. Su scheda vera **da verificare**.
 
 ## USB EHCI (21/12/2026)
 
@@ -107,6 +107,18 @@ Crate `ehci/` (sans-io, 12 test con un controller e dispositivi software) e `x86
 
 Fatto: presa dal BIOS (semaforo OS/BIOS, forzata dopo 1 s come Linux), arresto e reset, `CONFIGFLAG`, alimentazione delle porte, reset di porta e riconoscimento della velocità (linea K = low speed, porta non abilitata dopo il reset = full speed: tutte e due vanno al companion), indirizzo, descrittore di dispositivo e di configurazione, `SET_CONFIGURATION`, trasferimenti di controllo e bulk dalla lista asincrona (accesa solo durante il trasferimento) con toggle e letture corte.
 
-**Spento di default** (feature `ehci` del kernel): prendere l'EHCI toglie al BIOS l'emulazione della tastiera USB e manda le porte low/full speed a un companion OHCI/UHCI che non abbiamo: su un PC con EHCI una tastiera USB potrebbe smettere di funzionare. Con la feature il kernel elenca i dispositivi high speed all'avvio e tiene aperto il controller; nessun driver di classe lo usa ancora (usbhid, AR9271, uvc, usbnet sono legati all'xHCI).
+**Spento di default** (feature `ehci` del kernel): prendere l'EHCI toglie al BIOS l'emulazione della tastiera USB e manda le porte low/full speed al companion OHCI/UHCI (feature `usb11`, sezione sotto). Con la feature il kernel elenca i dispositivi high speed all'avvio e tiene aperto il controller; nessun driver di classe lo usa ancora (usbhid, AR9271, uvc, usbnet sono legati all'xHCI).
 
-Non fatto: OHCI/UHCI, hub e transaction translator, interrupt e lista periodica (gli endpoint interrupt andrebbero interrogati come bulk), isocrono, sospensione, trasferimenti sopra 16 KiB, un'astrazione "host USB" che permetta ai driver di classe di scegliere tra xHCI ed EHCI. Provato **solo** col modello software; QEMU (`-device usb-ehci`) non è installato qui.
+Non fatto: hub e transaction translator, interrupt e lista periodica, isocrono, sospensione, trasferimenti sopra 16 KiB, un'astrazione "host USB" che permetta ai driver di classe di scegliere tra xHCI ed EHCI. **Provato in QEMU** (`usb-ehci`): presa, reset, enumerazione di una chiavetta e di una tastiera high speed, e le porte full speed passate al companion. Il bulk è provato solo col modello software.
+
+## USB OHCI e UHCI (21/12/2026)
+
+Crate `usb11/` (sans-io, 4 test: le stesse prove su un modello UHCI e uno OHCI) e `x86/kernel/src/usb11.rs`. Fonti Linux v6.8: `uhci-hcd.h`, `uhci-hub.c`, `pci-quirks.c` (GPL-2.0), `ohci.h`, `ohci-hcd.c` (GPL-1.0+): solo fatti, codice nostro.
+
+Fatto: fine dell'emulazione del BIOS (LEGSUP per l'UHCI, richiesta al driver SMM per l'OHCI), reset, porte, enumerazione low e full speed, trasferimenti di controllo e bulk un pacchetto alla volta, 4 slot interrupt sempre in attesa. Il kernel ci attacca tastiere e mouse HID boot: i rapporti entrano in `usbhid::feed`, come quelli del T2. L'EHCI parte prima e lascia ai companion le porte lente.
+
+**Provato in QEMU** con `x86/scripts/test-usb11.sh`, con la porta PS/2 tolta dalla macchina: tastiera e mouse funzionano su UHCI, su OHCI e su UHCI dietro un EHCI; senza controller USB non arriva niente. Su macchina vera **da verificare**.
+
+**Spento di default** (feature `usb11`, che accende anche `ehci`). Il motivo che resta sono gli **hub**: molti PC con EHCI non hanno companion ma un hub interno high speed, e lì una tastiera che oggi funziona grazie al BIOS smetterebbe di funzionare. Si potrà accendere dopo hub, transaction translator e una prova su macchina vera.
+
+Non fatto: hub, collegamento a caldo (i dispositivi si cercano solo all'avvio), lista periodica, isocrono, interrupt, dischi e altre classi.

@@ -55,6 +55,9 @@ const CORBRP_RST: u16 = 1 << 15;
 const RIRBWP_RST: u16 = 1 << 15;
 const CORBCTL_RUN: u8 = 1 << 1;
 const RIRB_DMA_EN: u8 = 1 << 1;
+const RIRB_IRQ_EN: u8 = 1;
+/// Bit di stato del RIRB (risposta, overrun): scrivere 1 li azzera.
+const RIRB_ACK: u8 = 0x05;
 const SD_RESET: u32 = 1;
 const SD_RUN: u32 = 2;
 const SD_TAG_SHIFT: u32 = 20;
@@ -233,10 +236,15 @@ impl<H: Hw> Hda<H> {
         self.wr32(CORB_OFF + wp * 4, word);
         fence(Ordering::SeqCst);
         self.corb_wp = wp as u16;
+        self.hw.w8(reg::RIRBSTS, RIRB_ACK);
         self.hw.w16(reg::CORBWP, wp as u16);
         let t0 = self.hw.now_us();
         loop {
             let hw_wp = self.hw.r16(reg::RIRBWP) as usize & 0xFF;
+            if self.rirb_rp as usize != hw_wp {
+                // Conferma: libera il controller per la risposta dopo.
+                self.hw.w8(reg::RIRBSTS, RIRB_ACK);
+            }
             while self.rirb_rp as usize != hw_wp {
                 self.rirb_rp = ((self.rirb_rp as usize + 1) % RIRB_N) as u16;
                 let e = RIRB_OFF + self.rirb_rp as usize * 8;
@@ -341,12 +349,13 @@ impl<H: Hw> Hda<H> {
         self.hw.w8(reg::RIRBSIZE, 0x02);
         self.hw.w16(reg::RIRBWP, RIRBWP_RST);
         self.hw.w16(reg::RINTCNT, 1);
-        // Senza interrupt: solo DMA.
-        self.hw.w8(reg::RIRBCTL, RIRB_DMA_EN);
+        // Il bit IRQ serve anche in polling: dopo RINTCNT risposte il controller si ferma finché lo
+        // stato non viene confermato (`cmd`). INTCTL = 0: alla CPU non arriva nessun interrupt.
+        self.hw.w8(reg::RIRBCTL, RIRB_DMA_EN | RIRB_IRQ_EN);
         let v = self.hw.r32(reg::GCTL);
         self.hw.w32(reg::GCTL, v | GCTL_UNSOL);
         self.hw.w32(reg::INTCTL, 0);
-        self.hw.w8(reg::RIRBSTS, 0x05);
+        self.hw.w8(reg::RIRBSTS, RIRB_ACK);
         self.corb_wp = 0;
         self.rirb_rp = 0;
         Ok(())

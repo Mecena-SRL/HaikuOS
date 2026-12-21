@@ -109,8 +109,8 @@ principali di ogni famiglia. Stato del codice su `main` (provato solo in QEMU, s
 | Rete cablata | Intel 8254x e 82574 (`e1000.rs`), virtio-net, USB CDC-ECM | Realtek RTL8111/8168, Intel I219 (e1000e), Intel I210/I225/I226 |
 | Wi-Fi e Bluetooth | niente | Intel AX2xx, Realtek, MediaTek, Broadcom (Mac): tutti con firmware chiuso, nella sandbox firmware |
 | GPU | GOP/VBE, virtio-gpu (con virgl), NVIDIA Pascal (lettura, motore di copia) | Intel integrata (modi video, accelerazione), AMD, NVIDIA oltre Pascal |
-| Audio | AC97 (macchine virtuali) | Intel HDA (quasi tutti i PC dal 2004), audio USB |
-| USB | xHCI, tastiera e mouse HID | hub, EHCI/OHCI/UHCI (PC vecchi e a 32 bit), chiavette e dischi USB, webcam |
+| Audio | AC97 e Intel HDA (uscita analogica; provati in QEMU) | HDA su PC veri, cuffie, HDMI, ingresso; audio USB |
+| USB | xHCI, tastiera e mouse HID; EHCI/OHCI/UHCI provati in QEMU, spenti di default | hub, chiavette e dischi USB, webcam |
 | Input | PS/2, USB HID, tastiera del T2 | touchpad I2C-HID dei portatili moderni, gesti, Touch Bar |
 | Dischi | IDE, AHCI, NVMe (anche T2) | SD/eMMC, lettori di schede |
 | ARM | ARM64 su QEMU virt (PL011, GICv2, ramfb, virtio); `rpi/` per Raspberry Pi; ARMv7 su QEMU | GICv3, device tree generico, schermo e dischi delle schede vere |

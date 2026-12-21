@@ -5,10 +5,10 @@
 //! Registri e strutture riscritti dai fatti di Linux v6.8 (`ehci_def.h`, `ehci.h`, `pci-quirks.c`,
 //! GPL-2.0+): nessuna riga copiata. Cosa c'è: dispositivi **high speed** collegati direttamente
 //! alle porte radice. Cosa non c'è: i dispositivi low/full speed (la porta passa al controller
-//! companion OHCI/UHCI, che non abbiamo), gli hub (e quindi la transaction translator), gli
+//! companion OHCI/UHCI, crate `haiku-usb11`), gli hub (e quindi la transaction translator), gli
 //! interrupt (si fa polling), la lista periodica (gli endpoint interrupt si interrogano come
-//! bulk dalla lista asincrona), le trasferte isocrone, il sospendere. Provato solo con un
-//! modello software: su macchina vera **da verificare**.
+//! bulk dalla lista asincrona), le trasferte isocrone, il sospendere. Provato con un
+//! modello software e, per l'enumerazione, in QEMU: su macchina vera **da verificare**.
 #![cfg_attr(not(test), no_std)]
 
 use core::ptr::{read_volatile, write_volatile};
