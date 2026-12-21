@@ -4372,3 +4372,21 @@ fn comprimi_estrai_e_sfondo() {
     d.load_tables(&t);
     assert_eq!((d.cfg.wallpaper, d.sfondo), (Wallpaper::Photo, Some(jpg)), "dai tavoli");
 }
+
+#[test]
+fn la_barra_si_personalizza_e_si_ricorda() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    d.settle();
+    render(&mut d);
+    d.menu_action(3000); // toglie il primo verbo del titolo
+    d.menu_action(3012); // due righe sotto
+    let t = d.tables_text();
+    assert!(t.lines().any(|l| l.starts_with("barra ")), "il verbo tolto si salva");
+    assert!(t.contains("scelta sotto 2"), "le righe sotto si salvano");
+    render(&mut d);
+    d.menu_action(3000); // lo rimette
+    assert!(!d.tables_text().lines().any(|l| l.starts_with("barra ")));
+    d.load_tables(&t);
+    assert!(d.tables_text().lines().any(|l| l.starts_with("barra ")), "si riprende dai tavoli");
+}

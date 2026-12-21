@@ -205,6 +205,9 @@ const GRIP: i32 = 16;
 /// apre accanto la lista delle app; le altre copiano il percorso, sigillano una versione, aprono
 /// il foglio Proprietà.
 pub const APRI_CON: u16 = 928;
+/// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
+pub const BARRA_VERBO: u16 = 3000;
+pub const BARRA_SOTTO: u16 = 3010;
 pub const COPIA_PERCORSO: u16 = 914;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
@@ -570,6 +573,8 @@ pub struct Desk {
     pub alarms: Vec<(AppKind, u32, String)>,
     /// App predefinite della persona (estensione, app), righe `apri` dei tavoli.
     pub predefinite: Vec<(String, AppKind)>,
+    /// Verbi (app, id) tolti dalla barra del titolo dalla persona, righe `barra` dei tavoli.
+    pub nascosti: Vec<(AppKind, u16)>,
     /// La foto dello sfondo con `Wallpaper::Photo` («Imposta come sfondo»), riga `sfondo` dei tavoli.
     pub sfondo: Option<Id>,
     /// Il file (o la cartella) del menu aperto: icona della scrivania o `Req::MenuDi` di File.
@@ -783,6 +788,7 @@ impl Desk {
             memo: String::new(),
             alarms: Vec::new(),
             predefinite: Vec::new(),
+            nascosti: Vec::new(),
             sfondo: None,
             del_menu: None,
             file_clip: (Vec::new(), false),
@@ -1751,7 +1757,8 @@ impl Desk {
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
         let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
-        t + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
+        let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        t + &barra + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1769,6 +1776,7 @@ impl Desk {
         self.memo.clear();
         self.alarms.clear();
         self.predefinite.clear();
+        self.nascosti.clear();
         let sfondo = self.sfondo.take();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
@@ -1796,6 +1804,10 @@ impl Desk {
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
                 if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
                     self.predefinita(e.into(), Some(a));
+                }
+            } else if let Some((k, id)) = l.strip_prefix("barra ").and_then(|r| r.split_once(' ')) {
+                if let (Some(&a), Ok(id)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), id.trim().parse::<u16>()) {
+                    self.nascosti.push((a, id));
                 }
             } else if let Some(r) = l.strip_prefix("avviso ") {
                 let mut it = r.splitn(3, ' ');
@@ -3494,6 +3506,16 @@ impl Desk {
         }
         for s in 0..self.spaces {
             v.push(MenuItem::new(&self.space_name(s), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
+        }
+        // Personalizza la barra: quali verbi nel titolo, quante righe sotto (Ivan 21/12/2026).
+        v.push(MenuItem::sep());
+        let kind = w.app.kind();
+        let verbi: Vec<MenuItem> = w.app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
+        for (k, m) in verbi.iter().enumerate() {
+            v.push(MenuItem::new(&alloc::format!("{} «{}»", crate::lang::tr("Barra"), m.label), "", BARRA_VERBO + k as u16).on(!self.nascosti.contains(&(kind, m.id))));
+        }
+        for (n, l) in ["Barra sotto: nessuna", "Barra sotto: una riga", "Barra sotto: due righe"].into_iter().enumerate() {
+            v.push(MenuItem::new(l, "", BARRA_SOTTO + n as u16).on(self.cfg.sotto == n as u32));
         }
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Informazioni", "", 26).sym(Sym::Info));
@@ -5341,6 +5363,20 @@ impl Desk {
                     self.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
                 }
             }
+            BARRA_VERBO..=3007 => {
+                let w = tgt.and_then(|t| self.index(t));
+                if let Some(i) = w {
+                    let kind = self.wins[i].app.kind();
+                    let verbi: Vec<MenuItem> = self.wins[i].app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
+                    if let Some(m) = verbi.get((id - BARRA_VERBO) as usize) {
+                        match self.nascosti.iter().position(|&x| x == (kind, m.id)) {
+                            Some(p) => drop(self.nascosti.remove(p)),
+                            None => self.nascosti.push((kind, m.id)),
+                        }
+                    }
+                }
+            }
+            BARRA_SOTTO..=3012 => self.cfg.sotto = (id - BARRA_SOTTO) as u32,
             980..=999 => {
                 let apps = self.switch_apps();
                 if let Some(&a) = apps.get((id - 980) as usize) {

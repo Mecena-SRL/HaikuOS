@@ -183,7 +183,12 @@ impl Desk {
         // Fino a tre verbi; i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
         // gruppi (Ivan 21/12/2026).
         let mut verbs: Vec<MenuItem> = Vec::new();
+        let kind = self.wins[i].app.kind();
         for v in if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() } {
+            // Quelli che la persona ha tolto dalla barra («Personalizza la barra»).
+            if v.id != 0 && self.nascosti.contains(&(kind, v.id)) {
+                continue;
+            }
             if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == 3 {
                 continue;
             }
