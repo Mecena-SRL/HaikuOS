@@ -279,6 +279,35 @@ fn main() {
         d.menu_action(1000 + haiku_desk::apps::settings::pane_names().position(|n| n == "App predefinite").unwrap() as u16);
         shot(&mut d, &dir, "apricon_impostazioni");
     }
+    if want("proprieta") {
+        // Menu del file intero e foglio «Proprietà» (scrivania, nome da cambiare, File).
+        let mut d = new(12);
+        d.settle();
+        let jpg = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+        let r = d.desk_icon_rect(jpg).unwrap();
+        d.right(r.cx(), r.cy());
+        snap(&mut d, &dir, "prop_menu");
+        d.key(Key::Esc, Mods::default());
+        d.fs.node_mut(jpg).tags = 0b101;
+        d.proprieta(jpg, false);
+        snap(&mut d, &dir, "prop_foto");
+        d.proprieta(jpg, true);
+        snap(&mut d, &dir, "prop_nome");
+        d.key(Key::Esc, Mods::default());
+        d.key(Key::Esc, Mods::default());
+        let id = d.open(AppKind::Files, Some(d.fs.desktop));
+        d.settle();
+        let txt = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+        if let Some(c) = unsafe { &mut *f }.cell(txt) {
+            d.right(c.cx(), c.cy());
+            snap(&mut d, &dir, "prop_menu_file");
+            d.key(Key::Esc, Mods::default());
+        }
+        d.proprieta(txt, false);
+        snap(&mut d, &dir, "prop_testo");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
