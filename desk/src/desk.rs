@@ -333,7 +333,8 @@ fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
-        || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k)
+        // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
+        || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
 
 /// Copia dei pixel del dispositivo in `r` (ritagliato allo schermo disegnabile).
@@ -997,6 +998,7 @@ impl Desk {
             }
             AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
+            AppKind::Preview if apps::iso::preview_for(fs, file) => Box::new(apps::iso::Iso::with_file(12, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
@@ -1066,6 +1068,15 @@ impl Desk {
         }
         if let Some(f) = file {
             self.fs.touch_recent(f);
+        }
+        // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
+        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file) {
+            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
+                let id = self.wins[i].id;
+                self.wins[i].app.give(file.unwrap_or(0));
+                self.focus_id(id);
+                return id;
+            }
         }
         // App a finestra unica: riporta in primo piano.
         if single(k) {
@@ -6482,20 +6493,6 @@ impl Desk {
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let tbh = self.top_h(i);
-        let sy = if seal { tbh } else { 0 };
-        let sb = self.wins[i].app.sidebar();
-        let sb = if f.w < 520 { 0 } else { sb };
-        if sb > 0 {
-            let sr = Rect::new(f.x, f.y + sy, sb, f.h - sy);
-            let old = p.clip_to(sr);
-            if self.cfg.blur && p.s >= 200 {
-                p.frost(f, rad, rgba(th.sidebar & 0xFFFFFF, if th.dark { 200 } else { 190 }));
-            } else {
-                p.rrect(f, rad, th.sidebar | 0xFF00_0000);
-            }
-            p.restore(old);
-            p.fill(Rect::new(f.x + sb, f.y + sy, 1, f.h - sy), th.sep);
-        }
         // Contenuto: ritaglio arrotondato approssimato dal rettangolo.
         let content = Rect::new(f.x, f.y + tbh, f.w, f.h - tbh - self.foot_h(i));
         let lights_w = self.chrome_w(&f);
@@ -6523,10 +6520,10 @@ impl Desk {
                     p.fill(Rect::new(f.x, row.b() - 1, f.w, 1), th.sep);
                 }
             } else {
-                let band = Rect::new(f.x + sb, f.y, f.w - sb, tbh);
+                let band = Rect::new(f.x, f.y, f.w, tbh);
                 match cfg.title {
                     TitleAlign::Toolbar | TitleAlign::Center if has_tool => {
-                        let tr = if cfg.buttons_left && sb < lights_w { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else if cfg.buttons_left { band } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
+                        let tr = if cfg.buttons_left { Rect::new(f.x + lights_w, f.y, f.w - lights_w, tbh) } else { Rect::new(band.x, band.y, band.w - lights_w, tbh) };
                         self.wins[i].app.toolbar(&mut cx, p, tr);
                     }
                     TitleAlign::Center | TitleAlign::Left | TitleAlign::Toolbar => {
@@ -6535,14 +6532,14 @@ impl Desk {
                         let ts = th.fs * 110 / 100;
                         let tw = p.text_w_ex(ts, &t, crate::text::Face::Ui, Weight::Bold);
                         // Centrato nello spazio libero dai pulsanti.
-                        let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + sb + 12, f.r() - lights_w) };
-                        let x = if cfg.title == TitleAlign::Center { (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0)) } else if cfg.buttons_left { f.x + lights_w + 4 } else { f.x + sb + 14 };
+                        let (l0, l1) = if cfg.buttons_left { (f.x + lights_w, f.r() - 12) } else { (f.x + 12, f.r() - lights_w) };
+                        let x = if cfg.title == TitleAlign::Center { (f.x + (f.w - tw) / 2).clamp(l0, (l1 - tw).max(l0)) } else if cfg.buttons_left { f.x + lights_w + 4 } else { f.x + 14 };
                         p.text_ex(x, f.y + (tbh - ts * 5 / 4) / 2, ts, &t, if focus { th.text } else { th.text3 }, crate::text::Face::Ui, Weight::Bold);
                     }
                     TitleAlign::Hidden => {}
                 }
                 if !(matches!(cfg.title, TitleAlign::Toolbar | TitleAlign::Center) && has_tool) || cfg.title == TitleAlign::Center {
-                    p.fill(Rect::new(f.x + sb, f.y + tbh - 1, f.w - sb, 1), th.sep);
+                    p.fill(Rect::new(f.x, f.y + tbh - 1, f.w, 1), th.sep);
                 }
             }
             // Barra unica: l'app a comandi disegna più in alto e la sua riga scivola sotto

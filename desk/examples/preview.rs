@@ -1519,13 +1519,13 @@ fn main() {
         shot(&mut d, &dir, "desk_konsole_schede");
     }
     if want("okular") {
-        // Anteprima come Okular: il manuale in PDF a pagine, pannello (F7), Cerca, Sommario, presentazione.
+        // Anteprima come Okular: il manuale in PDF a pagine, pannello (F9), Cerca, Sommario, presentazione.
         let mut d = new(10);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         let f = d.fs.lookup(d.fs.downloads, "manuale.pdf").unwrap();
         let id = d.open(AppKind::Preview, Some(f));
         d.zoom(id);
-        d.key(Key::F(7), Mods::NONE);
+        d.key(Key::F(9), Mods::NONE);
         d.key(Key::Char('b'), ctrl);
         shot(&mut d, &dir, "desk_okular");
         d.key(Key::Char('f'), ctrl);
@@ -1537,12 +1537,13 @@ fn main() {
         // Linguetta «Sommario» del pannello (a foglio intero sugli schermi stretti, dove Cerca lo chiude).
         let (f, th) = (d.frame_of(id).unwrap(), d.th);
         if f.w < 560 {
-            d.key(Key::F(7), Mods::NONE);
+            d.key(Key::F(9), Mods::NONE);
             d.settle();
             d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
         }
-        let w = (if f.w < 560 { f.w } else { 210 } - 16) / 3;
-        d.click(f.x + 8 + w * 3 / 2, f.y + th.head_h + 8 + th.row_h / 2);
+        // Linguette nell'isola: 6 punti dal bordo del foglio, poi 6 dentro l'isola.
+        let w = (if f.w < 560 { f.w } else { haiku_desk::ui::LATO } - 24) / 3;
+        d.click(f.x + 12 + w * 3 / 2, f.y + th.head_h + 12 + th.row_h / 2);
         shot(&mut d, &dir, "desk_okular_sommario");
         d.key(Key::Char('P'), Mods { shift: true, ..ctrl });
         d.key(Key::Right, Mods::NONE);

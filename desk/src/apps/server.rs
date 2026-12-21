@@ -571,33 +571,35 @@ impl Server {
         p.text(x + 40, y + 8 + th.fs, th.fs_small, "Amministratore", th.text2);
     }
 
+    /// Barra laterale di sistema (isola): chi sono, poi i pannelli con la tessera tonda, concentrica
+    /// alla riga.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
-        let sb = 210;
-        let mut y = r.y + 6;
-        self.who_am_i(cx, p, r.x + 14, y);
+        let l = ui::isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let oc = p.clip_to(l);
+        let mut y = l.y + 8;
+        self.who_am_i(cx, p, l.x + 10, y);
         y += 50;
         for i in 0..PANES {
             if i == 8 {
-                p.fill(Rect::new(r.x + 14, y, sb - 28, 1), th.sep);
+                p.fill(Rect::new(l.x + 14, y, l.w - 28, 1), th.sep);
                 y += 8;
             }
-            let ir = Rect::new(r.x + 8, y, sb - 16, th.row_h + 2);
+            let ir = Rect::new(l.x + 6, y, l.w - 12, th.row_h + 2);
             let on = self.pane == i;
-            if on {
-                p.rrect(ir, 6, th.accent);
-            }
+            let fg = ui::riga(p, ir, on, false, &th);
             let k = th.row_h - 6;
-            let ib = Rect::new(ir.x + 6, ir.y + (ir.h - k) / 2, k, k);
-            p.rrect(ib, 5, rgb(TILE[i]));
+            let ib = Rect::new(ir.x + (ir.h - k) / 2, ir.y + (ir.h - k) / 2, k, k);
+            p.rrect(ib, k / 2, rgb(TILE[i]));
             draw_sym(p, cx.icons, SYMS[i], ib.inset(k / 5), rgb(0xFFFFFF));
-            p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, NAMES[i], if on { rgb(0xFFFFFF) } else { th.text }, ir.w - k - 20, Weight::Regular);
+            p.text_fit(ib.r() + 8, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, NAMES[i], fg, ir.r() - ib.r() - 30, Weight::Regular);
             if self.has_on(i) {
-                p.circle(ir.r() - 14, ir.cy(), 4, if on { rgb(0xFFFFFF) } else { th.green });
+                p.circle(ir.r() - 14, ir.cy(), 4, if on { fg } else { th.green });
             }
-            self.hits.area(ir, PANE + i as u16);
+            self.hits.area(ir.intersect(&l), PANE + i as u16);
             y += th.row_h + 4;
         }
+        p.restore(oc);
     }
 
     /// Nel pannello c'è un servizio acceso.
@@ -1118,9 +1120,6 @@ impl App for Server {
     fn min_size(&self) -> (i32, i32) {
         (300, 240)
     }
-    fn sidebar(&self) -> i32 {
-        210
-    }
     fn typing(&self) -> bool {
         self.focus.is_some()
     }
@@ -1135,8 +1134,8 @@ impl App for Server {
             self.nets = net::schede().iter().map(|s| (s.nome.clone(), net::ip(s.ip))).collect();
             self.nets_t = cx.now_ms.max(1);
         }
-        let sb = if self.wide { 210 } else { 0 };
-        let x0 = r.x + sb + (sb > 0) as i32;
+        let sb = if self.wide { ui::LATO } else { 0 };
+        let x0 = r.x + sb;
         let area0 = Rect::new(x0, r.y, r.r() - x0, r.h);
         if self.wide {
             self.draw_side(cx, p, r);

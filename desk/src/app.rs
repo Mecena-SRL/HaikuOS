@@ -553,10 +553,6 @@ pub trait App {
     fn min_size(&self) -> (i32, i32) {
         (320, 220)
     }
-    /// Larghezza della barra laterale a tutta altezza (0 = nessuna).
-    fn sidebar(&self) -> i32 {
-        0
-    }
     /// L'app disegna la propria barra degli strumenti nella barra del titolo.
     fn has_toolbar(&self) -> bool {
         false
@@ -653,6 +649,10 @@ pub trait App {
     }
     /// Un file da aprire nella finestra già aperta (app a finestra unica). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
+        false
+    }
+    /// Vero per le app che girano isolate (fuori dal kernel).
+    fn is_iso(&self) -> bool {
         false
     }
     /// Tasti che l'app vuole prima delle scorciatoie del sistema, come in KDE e GNOME (tasti F,

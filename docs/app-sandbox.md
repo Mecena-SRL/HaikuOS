@@ -96,3 +96,7 @@ Scrivania (10/12/2026): finestra ridotta = app in background (`App::background`,
 - **Riserva del 90%.** La decide il monolite (`ledger`), non la sandbox: la sandbox taglia solo a permessi e tetto.
 - **Chi chiede.** Oggi l'app chiede da sola. Ipotesi: il monolite misura il carico e propone. **da verificare**.
 - **Prova in QEMU.** Righe `[ok] sandbox app`, `[ok] app in ring 3` e `[ok] app a piu' thread in ring 3`, `[ok] app da file ELF in ring 3` (x86-64), `[ok] app in EL0` e `[ok] app a piu' thread in EL0`, `[ok] prelazione in EL0`, `[ok] app da file ELF in EL0` (ARM64) in `test-qemu.sh`.
+
+## Anteprima isolata (prog 12)
+
+`apps/anteprima`: visore di immagini (zoom, rotazione, scorrimento tra le immagini della stessa cartella, Esc/Spazio chiudono). Nuove chiamate: File op 15 = chiudi me (`CloseMe`), op 16 = immagini sorelle del file h (permesso `FS_READ`). `App::is_iso` lascia riusare la finestra. PDF, documenti e presentazioni restano nell'Anteprima interna finché `pagine.rs` non diventa un cuore comune.
