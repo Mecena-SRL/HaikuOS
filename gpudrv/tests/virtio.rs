@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU32;
 
 use haiku_gpu::hal::{Cmd, Error, Gpu, Heap, Lines, Part, Point, Span, Work};
 use haiku_gpu::{conform, cpu, kernels, surface, tgsi, Program};
-use haiku_gpudrv::host::{Dma, Host};
+use haiku_gpu::host::{Dma, Host};
 use haiku_gpudrv::virtio::{Link, Phys, VirtioGpu, QN};
 use haiku_virtio::Queue;
 

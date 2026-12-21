@@ -12,11 +12,11 @@ use core::ptr::{read_volatile, write_volatile};
 use core::slice::from_raw_parts_mut;
 
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Heap, Info, Isa, Lines, Mem, Part, Pipe, Point, Screen, Slab, Span, Work, ALIGN};
+use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::{kernels, tgsi, Code, Mem as At, Op, Program};
 use haiku_virtio::gpu::{self, Cmd as V, Rect};
 use haiku_virtio::{virgl::Stream, Mem as Ram, Queue, Seg};
 
-use crate::host::{Dma, Host};
 
 /// Voci della coda, al massimo.
 pub const QN: usize = 128;

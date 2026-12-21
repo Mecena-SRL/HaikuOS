@@ -682,6 +682,10 @@ version = "0.1.0"
 [[package]]
 name = "haiku-gpudrv"
 version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "haiku-virtio",
+]
 
 [[package]]
 name = "haiku-gui"

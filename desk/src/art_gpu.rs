@@ -21,15 +21,13 @@ const P_SY: u8 = 7;
 const P_SR: u8 = 8;
 const P_SUN: u8 = 9;
 const P_NEAR: u8 = 10;
-/// Primo pixel del lancio (si lancia a pezzi: al massimo 65535 blocchi per volta).
-pub const P_BASE: u8 = 11;
-pub const PARAMS: usize = 12;
+pub const PARAMS: usize = 11;
 
-/// Parametri per `w`×`h` all'ora `hour16` (in sedicesimi d'ora), con `P_BASE` = 0.
+/// Parametri per `w`×`h` all'ora `hour16` (in sedicesimi d'ora).
 pub fn params(w: i32, h: i32, hour16: i32) -> [u32; PARAMS] {
     let s = wall_setup(w, h, hour16);
     let near = if s.day { 0xFF2B3A55 } else { 0xFF080A14 };
-    [w as u32, h as u32, s.top, s.horizon, s.hill, if s.day { !0 } else { 0 }, s.sx as u32, s.sy as u32, s.sr as u32, s.sun_col, near, 0]
+    [w as u32, h as u32, s.top, s.horizon, s.hill, if s.day { !0 } else { 0 }, s.sx as u32, s.sy as u32, s.sr as u32, s.sun_col, near]
 }
 
 /// Valore calcolato in registri temporanei: alla fine restano liberi, il risultato è copiato in `out`.
@@ -168,12 +166,10 @@ fn isqrt<const N: usize>(p: &mut Program<N>, v: R) -> R {
     x
 }
 
-/// Costruisce il programma dello sfondo: pixel `gid + P_BASE` (riga per riga) nel buffer 0.
+/// Costruisce il programma dello sfondo: il filo `gid` fa il pixel `gid` (riga per riga) del buffer 0.
 pub fn program(p: &mut Program<OPS>) {
     p.block = BLOCK;
-    let g = p.gid();
-    let base = p.param(P_BASE);
-    let idx = p.add(g, base);
+    let idx = p.gid();
     let (w, h) = (p.param(P_W), p.param(P_H));
     let y = p.div(idx, w);
     let yw = p.mul(y, w);
@@ -330,13 +326,8 @@ mod tests {
         assert_eq!(p.check(), Ok(()));
         for (w, h, hour16) in [(64, 40, 12 * 16), (97, 61, 2 * 16), (80, 50, 6 * 16 + 3), (120, 30, 19 * 16 + 9), (50, 90, 23 * 16)] {
             let want = crate::art::wallpaper(w, h, hour16);
-            let mut out = vec![0u32; (w * h) as usize + BLOCK as usize];
-            let mut prm = params(w, h, hour16);
-            // Due lanci, come nel kernel: il secondo parte da P_BASE.
-            let half = (w * h / 2) as u32 / BLOCK * BLOCK;
-            cpu::run(&p, &prm, &mut [&mut out], half).unwrap();
-            prm[P_BASE as usize] = half;
-            cpu::run(&p, &prm, &mut [&mut out], (w * h) as u32 - half).unwrap();
+            let mut out = vec![0u32; (w * h) as usize];
+            cpu::run(&p, &params(w, h, hour16), &mut [&mut out], (w * h) as u32).unwrap();
             for (i, (a, b)) in out.iter().zip(want.px.iter()).enumerate() {
                 assert_eq!(a, b, "{w}x{h} ora {hour16}: pixel {i}");
             }
