@@ -1,5 +1,6 @@
 # Aggiornamenti (docs/aggiornamenti.md): ogni push su main → release «anteprima»;
-# ogni tag v* → release stabile (latest). Firma Ed25519 con il secret HAIKU_UPDATE_SEED.
+# ogni tag v* → release stabile (latest). Firma Ed25519: seme = SHA-256 del secret HAIKU_UPDATE_SEED
+# (una frase lunga scelta da chi gestisce il repo); la chiave pubblica si ricava qui e va nel kernel.
 name: release
 on:
   push:
@@ -12,9 +13,6 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     if: ${{ github.repository == 'Mecena-SRL/HaikuOS' }}
-    env:
-      # Chiave pubblica (non segreta): il kernel accetta solo manifest firmati dal seme corrispondente.
-      HAIKU_RELEASE_PUBKEY: 8440ae14b9ae42100d0232be0b7ca4ef32488cbbf6574e5a866eb7e519bf7600
     steps:
       # Senza il secret HAIKU_UPDATE_SEED non si costruisce né si pubblica nulla.
       - env: { S: '${{ secrets.HAIKU_UPDATE_SEED }}' }
@@ -29,6 +27,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q nasm xorriso mtools grub-pc-bin grub-efi-amd64-bin grub-common sbsigntool fonts-dejavu-core python3-pil
           rustup target add x86_64-unknown-none i686-unknown-linux-gnu
+      - if: env.SEED == 'si'
+        env: { S: '${{ secrets.HAIKU_UPDATE_SEED }}' }
+        run: |
+          K=$(printf %s "$S" | sha256sum | cut -c1-64 | cargo run -q --release --manifest-path devtools/Cargo.toml --bin devtools -- pubkey)
+          echo "HAIKU_RELEASE_PUBKEY=$K" >> "$GITHUB_ENV"; echo "chiave pubblica $K"
       - if: env.SEED == 'si'
         run: bash x86/scripts/mkiso.sh
       - if: env.SEED == 'si'
