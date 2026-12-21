@@ -703,7 +703,7 @@ impl Browser {
         let mut images = ImageCache::default();
         // SVG in linea (icone, loghi): si disegnano come immagini, al massimo 64 da 64 KB.
         let mut svgs = 0;
-        for n in doc.find_all("svg") {
+        for n in doc.find_all_in(crate::dom::Document::ROOT, "svg") {
             if svgs >= MAX_IMAGES {
                 continue;
             }
