@@ -244,3 +244,16 @@ o si dà all'intermediario. Prossimi: più aliquote e Natura (forfettari), note 
 - Si scrive davvero in `editor` (Lettere: il documento scelto) e `script` (Copione: in fondo all'ultima scena):
   Invio va a capo, un Annulla toglie tutto quel che hai scritto di fila. Le righe lunghe vanno a capo.
 - Prossimi: spostare le strisce fra i giorni trascinandole, ordine del giorno in PDF, stili nella pagina.
+
+**Interfacce e cruscotti** (Ivan 21/12 03:30: «potenzia drasticamente la creazione di interfacce, dashboard»):
+- Griglia a 12 colonne: `half`, `third`, `quarter`, `twothirds` davanti a un pezzo lo affiancano; le tessere
+  senza misura stanno in fila. Ogni pezzo da cruscotto ha il suo riquadro; la rotella scorre (`Gestionale::layout`).
+- Pezzi nuovi: `trend Campo by Data` (andamento per mese, ultimi 12), `stack Vista|Campo` (composizione a pezzi
+  con legenda e percentuali), `gauge Etichetta|sum(Campo) of N where …` (obiettivo), `table Vista` (tabella
+  compatta coi campi di `show:`), `text Titolo|nota`. Le tessere sanno `sum`, `avg`, `count Tabella`, `where`.
+- In Officina una schermata col nome da cruscotto («Cruscotto…», «Dashboard», «Riepilogo…») è un cruscotto: a
+  sinistra i PEZZI (Numero grande, Barre per gruppo, Andamento, Composizione, Obiettivo, Tabella, Classifica,
+  Titolo) e ognuno si scrive a parole: «Da incassare: Totale dove Pagata = false», «Totale per Cliente»,
+  «Incassato: Totale 10000». Officina trova campo, tabella, gruppo e obiettivo, crea le viste che servono, e i
+  pezzi si scelgono, spostano e tolgono come gli elementi di una scheda.
+- I cruscotti dei programmi Fatture e Produzione sono rifatti così. Tavole `app-cruscotto-*.png`.
