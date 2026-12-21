@@ -50,6 +50,19 @@ impl Bitmap {
         out
     }
 
+    /// Riempie `w`×`h` senza deformare: ritaglio al centro con quelle proporzioni, poi ridotto o ingrandito.
+    pub fn cover(&self, w: i32, h: i32) -> Bitmap {
+        let (w, h) = (w.max(1), h.max(1));
+        let (cw, ch) = if self.w as i64 * h as i64 > self.h as i64 * w as i64 { (self.h * w / h, self.h) } else { (self.w, self.w * h / w) };
+        let (x0, y0) = ((self.w - cw) / 2, (self.h - ch) / 2);
+        let mut c = Bitmap::new(cw.max(1), ch.max(1), 0);
+        for y in 0..c.h {
+            let s = ((y + y0) * self.w + x0) as usize;
+            c.px[(y * c.w) as usize..][..c.w as usize].copy_from_slice(&self.px[s..s + c.w as usize]);
+        }
+        c.downscale(w, h)
+    }
+
     /// Ricampionamento bilineare.
     pub fn resample(&self, w: i32, h: i32) -> Bitmap {
         let mut out = Bitmap::new(w, h, 0);

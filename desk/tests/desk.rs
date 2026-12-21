@@ -3782,14 +3782,11 @@ fn menu_del_file_e_proprieta() {
     d.right(r.cx(), r.cy());
     let v: Vec<String> = d.menu_view().into_iter().map(|m| m.1).collect();
     let v: Vec<&String> = v.iter().filter(|l| !l.is_empty()).collect();
-    assert_eq!(v, ["Apri", "Apri con", "Anteprima rapida", "Duplica", "Copia percorso", "Sigilla una versione", "Proprietà", "Taglia", "Copia", "Rinomina…", "Invia a…", "Sposta nel Cestino"], "al massimo 12 voci");
+    assert_eq!(v, ["Apri", "Apri con", "Anteprima rapida", "Imposta come sfondo", "Comprimi", "Copia percorso", "Proprietà", "Taglia", "Copia", "Rinomina…", "Invia a…", "Sposta nel Cestino"], "al massimo 12 voci");
     pick(&mut d, "Copia percorso");
     assert!(d.clip.ends_with("/Cartolina.jpg"), "{}", d.clip);
-    d.right(r.cx(), r.cy());
-    pick(&mut d, "Sigilla una versione");
-    assert_eq!(d.fs.seals_of(jpg).len(), 1);
-    d.right(r.cx(), r.cy());
-    pick(&mut d, "Duplica");
+    // Duplica è rimasta a Ctrl+D (12 voci al massimo).
+    d.key(Key::Char('d'), Mods { ctrl: true, ..Mods::NONE });
     assert!(d.fs.lookup(d.fs.desktop, "Cartolina 2.jpg").is_some());
     // Invia a… › Documenti: una copia (la copia ha preso il posto dell'icona, in ordine di nome).
     let r = d.desk_icon_rect(jpg).unwrap();
@@ -3824,7 +3821,8 @@ fn menu_del_file_e_proprieta() {
     assert_eq!(d.fs.node(jpg).tags & 1, 1);
     clic(&mut d, jpg, SCHEDA + 1);
     clic(&mut d, jpg, SIGILLA);
-    assert_eq!(d.fs.seals_of(jpg).len(), 1, "uguale all'ultimo sigillo: niente di nuovo");
+    clic(&mut d, jpg, SIGILLA);
+    assert_eq!(d.fs.seals_of(jpg).len(), 1, "«Sigilla ora» fissa una versione; uguale all'ultima, niente di nuovo");
     clic(&mut d, jpg, SCHEDA);
     // Il nome: un clic lo apre, Invio lo cambia.
     clic(&mut d, jpg, NOME);
@@ -3883,4 +3881,127 @@ fn menu_del_file_e_proprieta() {
     clic(&mut d, txt, POSIZIONE);
     d.settle();
     assert_eq!(d.focus_text(), "Scrivania, File", "la posizione apre File sulla cartella del file");
+}
+
+#[test]
+fn comprimi_estrai_e_sfondo() {
+    use haiku_desk::archivi::{comprimi, estrai};
+    use haiku_desk::config::Wallpaper;
+    let mut d = desk(1280, 800);
+    let scr = d.fs.desktop;
+    let jpg = d.fs.lookup(scr, "Cartolina.jpg").unwrap();
+    render(&mut d);
+    let pick = |d: &mut Desk, t: &str| {
+        let v = d.menu_view();
+        let r = v.iter().find(|m| m.1 == t).unwrap_or_else(|| panic!("{t}: {v:?}")).0;
+        d.click(r.cx(), r.cy());
+    };
+    let menu = |d: &mut Desk, f| {
+        render(d);
+        let r = d.desk_icon_rect(f).unwrap();
+        d.right(r.cx(), r.cy());
+        d.menu_view().into_iter().map(|m| m.1).filter(|l| !l.is_empty()).collect::<Vec<_>>()
+    };
+    let byte = |d: &Desk, z, nome: &str| {
+        let Kind::Office(b) = &d.fs.node(z).kind else { panic!("non è un archivio") };
+        let mut out = vec![0u8; 1 << 20];
+        let n = haiku_office::zip::extract(b, nome.as_bytes(), &mut out).unwrap_or_else(|e| panic!("{nome}: {e:?}"));
+        out.truncate(n);
+        out
+    };
+    // Comprimi dal menu dell'icona: «Cartolina.zip» accanto, un archivio vero con dentro un JPEG vero.
+    menu(&mut d, jpg);
+    pick(&mut d, "Comprimi");
+    let z = d.fs.lookup(scr, "Cartolina.zip").expect("archivio");
+    assert_eq!(d.fs.node(z).type_name(), "Archivio ZIP");
+    assert_eq!(byte(&d, z, "Cartolina.jpg")[..3], [0xFF, 0xD8, 0xFF]);
+    // Sull'archivio «Estrai qui» al posto di Comprimi; un file solo in cima esce così com'è, col nome
+    // libero, e la ricetta lo rifà identico (anche la data).
+    let v = menu(&mut d, z);
+    assert!(v.iter().any(|l| l == "Estrai qui") && !v.iter().any(|l| l == "Comprimi" || l == "Imposta come sfondo"), "{v:?}");
+    pick(&mut d, "Estrai qui");
+    let c = d.fs.lookup(scr, "Cartolina 2.jpg").expect("estratta");
+    let (a, b) = (d.fs.node(jpg), d.fs.node(c));
+    assert_eq!((&a.kind, a.size, a.mtime), (&b.kind, b.size, b.mtime));
+    d.annulla_diario();
+    assert_eq!(d.fs.node(c).parent, d.fs.trash, "Ctrl+Z la toglie");
+    // Una cartella con testo, codice, musica e una cartella dentro: la leggono gli altri e torna uguale.
+    let dir = d.fs.mkdir(scr, "Progetto", 0);
+    let src = d.fs.mkdir(dir, "src", 0);
+    let md = "# Ciao\n".repeat(50);
+    d.fs.add(dir, "Leggimi.md", Kind::Text(md.clone()), md.len() as u64, 60);
+    d.fs.add(src, "main.rs", Kind::Code("fn main() {}\n".into()), 13, 60);
+    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4 };
+    d.fs.add(dir, "Brano.mp3", brano.clone(), 4_000_000, 60);
+    let z = comprimi(&mut d.fs, &[dir], 99).unwrap();
+    assert_eq!(d.fs.node(z).name, "Progetto.zip");
+    let Kind::Office(b) = &d.fs.node(z).kind else { panic!() };
+    let (mut nomi, mut metodo) = (Vec::new(), 0);
+    haiku_office::zip::voci(b, |v| {
+        nomi.push(String::from_utf8_lossy(v.nome).into_owned());
+        if v.nome == b"Progetto/Leggimi.md" {
+            metodo = v.metodo;
+        }
+        false
+    });
+    assert_eq!(nomi, ["Progetto/", "Progetto/src/", "Progetto/src/main.rs", "Progetto/Brano.mp3", "Progetto/Leggimi.md"]);
+    assert_eq!((metodo, byte(&d, z, "Progetto/Leggimi.md")), (8, md.clone().into_bytes()), "il testo lungo va con DEFLATE");
+    let e = estrai(&mut d.fs, z, 99).unwrap();
+    assert_eq!(d.fs.node(e).name, "Progetto 2");
+    let k = |d: &Desk, p: &str| d.fs.resolve(e, p).map(|i| d.fs.node(i).kind.clone());
+    assert_eq!(k(&d, "src/main.rs"), Some(Kind::Code("fn main() {}\n".into())));
+    assert_eq!((k(&d, "Leggimi.md"), k(&d, "Brano.mp3")), (Some(Kind::Text(md)), Some(brano)));
+    // Più cose insieme: «Archivio.zip», che si estrae in una cartella col suo nome.
+    let t = d.fs.lookup(scr, "Benvenuto.txt").unwrap();
+    let z = comprimi(&mut d.fs, &[t, jpg], 99).unwrap();
+    assert_eq!(d.fs.node(z).name, "Archivio.zip");
+    let e = estrai(&mut d.fs, z, 99).unwrap();
+    assert_eq!((d.fs.node(e).name.as_str(), d.fs.count(e)), ("Archivio", 2));
+    // Un archivio d'altri: «..» non esce dalla cartella, i resti del Mac restano fuori, un PNG diventa una
+    // foto, i byte restano byte; uno rotto non si estrae.
+    let png = prisma::image::encode(&prisma::Image { w: 4, h: 3, px: vec![0xFF33_6699; 12] }, prisma::image::Format::Png, 50).unwrap();
+    let voci: [(&[u8], &[u8]); 4] = [(b"../../fuori.txt", b"no"), (b"__MACOSX/._x", b"x"), (b"foto.png", &png), (b"dati.bin", &[0, 159, 146, 150])];
+    let mut buf = vec![0u8; 4096];
+    let n = haiku_office::zip::write(&voci, &mut buf).unwrap();
+    let z = d.fs.add(scr, "Altro.zip", Kind::Office(buf[..n].to_vec()), n as u64, 0);
+    let e = estrai(&mut d.fs, z, 99).unwrap();
+    let nomi: Vec<&str> = d.fs.children(e).into_iter().map(|c| d.fs.node(c).name.as_str()).collect();
+    assert_eq!((d.fs.node(e).name.as_str(), nomi), ("Altro", vec!["fuori.txt", "foto.png", "dati.bin"]));
+    assert!(d.fs.lookup(scr, "fuori.txt").is_none() && d.fs.lookup(d.fs.home, "fuori.txt").is_none());
+    assert!(matches!(k(&d, "../Altro/foto.png"), Some(Kind::Image { w: 4, h: 3, cap, .. }) if cap > 0));
+    assert!(matches!(k(&d, "../Altro/dati.bin"), Some(Kind::Office(_))));
+    let rotto = d.fs.add(scr, "Rotto.zip", Kind::Office(b"PK niente".to_vec()), 9, 0);
+    assert!(estrai(&mut d.fs, rotto, 99).is_none());
+    // In File: le cartelle hanno Comprimi (non più il terminale, che resta a F4), al massimo 12 voci.
+    let f = d.open(AppKind::Files, Some(scr));
+    d.zoom(f);
+    d.settle();
+    render(&mut d);
+    let files = d.app_of(f).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files;
+    let c = unsafe { &mut *files }.cell(dir).unwrap();
+    d.right(c.cx(), c.cy());
+    let v: Vec<String> = d.menu_view().into_iter().map(|m| m.1).filter(|l| !l.is_empty()).collect();
+    assert!(v.len() <= 12 && v.iter().any(|l| l == "Comprimi") && !v.iter().any(|l| l == "Apri il terminale qui"), "{v:?}");
+    pick(&mut d, "Comprimi");
+    assert!(d.fs.lookup(scr, "Progetto 2.zip").is_some(), "c'era già Progetto.zip");
+    d.key(Key::Esc, Mods::NONE);
+    // Imposta come sfondo: la foto riempie lo schermo, resta nei tavoli e Ctrl+Z la toglie.
+    for w in d.window_ids() {
+        d.close(w);
+    }
+    d.settle();
+    menu(&mut d, jpg);
+    pick(&mut d, "Imposta come sfondo");
+    assert_eq!((d.cfg.wallpaper, d.sfondo), (Wallpaper::Photo, Some(jpg)));
+    // Con le sue proporzioni (2400×1600) e ritagliata al centro.
+    let foto = haiku_desk::art::photo(haiku_desk::art::Scene::Sunset, 3, 1280, 853, 0).cover(1280, 800);
+    let mut v = vec![0u32; 1280 * 800];
+    d.draw_scene(&mut v, 1280);
+    assert_eq!(v[420 * 1280 + 700], foto.px[420 * 1280 + 700], "la foto è lo sfondo");
+    let t = d.tables_text();
+    assert!(t.contains("sfondo /") && t.contains("Cartolina.jpg\nscelta"), "{t}");
+    d.annulla_diario();
+    assert_eq!(d.cfg.wallpaper, Wallpaper::Dynamic);
+    d.load_tables(&t);
+    assert_eq!((d.cfg.wallpaper, d.sfondo), (Wallpaper::Photo, Some(jpg)), "dai tavoli");
 }

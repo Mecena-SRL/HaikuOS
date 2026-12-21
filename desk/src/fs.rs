@@ -82,6 +82,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
             Kind::Doc => "Documento",
             Kind::Archive => "Archivio",

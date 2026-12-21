@@ -366,6 +366,60 @@ fn main() {
         d.set_frame(ids[1], haiku_desk::geom::Rect::new(w / 2 + 30, 170, 440, 380));
         shot(&mut d, &dir, "prop_due");
     }
+    if want("archivi") {
+        // Imposta come sfondo, Comprimi ed Estrai qui (21/12/2026): il menu della foto e quello
+        // dell'archivio, la foto come sfondo, la scelta «Immagine» nelle Impostazioni, File.
+        let mut d = new(12);
+        d.settle();
+        let scr = d.fs.desktop;
+        let jpg = d.fs.lookup(scr, "Cartolina.jpg").unwrap();
+        let pick = |d: &mut Desk, f, t: &str| {
+            let r = d.desk_icon_rect(f).unwrap();
+            d.right(r.cx(), r.cy());
+            if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == t) {
+                d.click(m.0.cx(), m.0.cy());
+            }
+        };
+        let r = d.desk_icon_rect(jpg).unwrap();
+        d.right(r.cx(), r.cy());
+        snap(&mut d, &dir, "arch_menu_foto");
+        d.key(Key::Esc, Mods::default());
+        pick(&mut d, jpg, "Comprimi");
+        let z = d.fs.lookup(scr, "Cartolina.zip").unwrap();
+        d.settle();
+        let r = d.desk_icon_rect(z).unwrap();
+        d.right(r.cx(), r.cy());
+        if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == "Estrai qui") {
+            d.pointer(m.0.cx(), m.0.cy());
+        }
+        snap(&mut d, &dir, "arch_menu_zip");
+        d.key(Key::Esc, Mods::default());
+        pick(&mut d, jpg, "Imposta come sfondo");
+        shot(&mut d, &dir, "arch_sfondo");
+        let id = d.open(AppKind::Settings, None);
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "sfondo");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "arch_impostazioni");
+        d.close(id);
+        // File: una cartella da comprimere (il suo menu) accanto all'archivio.
+        let p = d.fs.mkdir(scr, "Progetto", 0);
+        d.fs.add(p, "Leggimi.md", haiku_desk::fs::Kind::Text("# Progetto\n".into()), 11, 0);
+        let f = d.open(AppKind::Files, Some(scr));
+        d.settle();
+        let t = d.now + 8000;
+        d.tick(t);
+        let mut b = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut b, d.dw as usize);
+        let a = d.app_of(f).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files;
+        if let Some(c) = unsafe { &mut *a }.cell(p) {
+            d.right(c.cx(), c.cy());
+            if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == "Comprimi") {
+                d.pointer(m.0.cx(), m.0.cy());
+            }
+        }
+        snap(&mut d, &dir, "arch_file");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
