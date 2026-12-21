@@ -170,3 +170,59 @@ fn keyframe_animation_opacity_and_translate() {
     assert_eq!(a.at(2000.0), None);
     assert_eq!(p.anim_end(), Some(2000.0));
 }
+
+#[test]
+fn closed_dialog_and_details_are_hidden() {
+    let p = page("<dialog><p>chiuso</p></dialog><dialog open><p>aperto</p></dialog><details><summary>titolo</summary><p>dentro</p></details>");
+    let words: Vec<&str> = p.items.iter().filter_map(|i| match i { Item::Text { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert_eq!(words, ["aperto", "titolo"]);
+}
+
+#[test]
+fn float_fits_block_child_with_padding_and_background() {
+    let p = page("<div style='float:left'><a style='display:block;padding:10px;background:#00f'>About Packagist.org</a></div><div style='float:left'>Dopo</div>");
+    assert_eq!(text_pos(&p, "Packagist.org").1, text_pos(&p, "About").1);
+    // 19 caratteri da 8 px + 20 di padding: il secondo float parte subito dopo.
+    assert_eq!(text_pos(&p, "Dopo").0, 8.0 + 152.0 + 20.0);
+    assert_eq!(rect_of(&p, BLUE).w, 172.0);
+}
+
+#[test]
+fn absolute_children_of_flex_and_grid_leave_the_flow() {
+    for d in ["flex", "grid"] {
+        let p = page(&format!("<div style='display:{d}'><span>A</span><div style='position:absolute;height:500px;width:10px;background:#f00'></div></div><p>dopo</p>"));
+        assert!((text_pos(&p, "dopo").1 - 44.8).abs() < 0.01, "{d}");
+        assert_eq!(rect_of(&p, RED).h, 500.0);
+    }
+}
+
+#[test]
+fn animation_fill_mode_holds_frames() {
+    let p = page("<style>@keyframes in { from { opacity: 0 } to { opacity: 1 } } div { height: 5px; background: #f00; opacity: 0; animation: in 1s 1s linear both }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!((a.at(0.0), a.at(1500.0), a.at(5000.0), a.base.0), (Some((0.0, 0.0, 0.0)), Some((0.5, 0.0, 0.0)), Some((1.0, 0.0, 0.0)), 0.0));
+    // Il colore resta intero: è il disegno ad applicare l'opacità.
+    assert!(p.items.iter().any(|i| matches!(i, Item::Rect { color, .. } if color.r == 255 && color.a == 255)));
+}
+
+#[test]
+fn absolute_background_paints_under_later_positioned_sibling() {
+    let p = page("<div style='position:relative'><div style='position:absolute;inset:0;background:#f00'></div><p style='position:relative'>sopra</p></div>");
+    let red = p.items.iter().position(|i| matches!(i, Item::Rect { color, .. } if *color == RED)).unwrap();
+    let txt = p.items.iter().position(|i| matches!(i, Item::Text { text, .. } if text == "sopra")).unwrap();
+    assert!(red < txt);
+}
+
+#[test]
+fn background_clip_text_colors_the_text() {
+    let p = page("<h1 style='background:linear-gradient(90deg,#f00,#00f,#0f0);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>Titolo</h1>");
+    assert!(p.items.iter().all(|i| !matches!(i, Item::Fill { .. })));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Text { color, .. } if *color == BLUE)));
+}
+
+#[test]
+fn keyframes_without_to_end_on_the_element_style() {
+    let p = page("<style>@keyframes in { from { opacity: 0 } } div { height: 5px; background: #f00; opacity: .8; animation: in 1s linear }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0.0, 0.0), (1.0, 0.8)]);
+}
