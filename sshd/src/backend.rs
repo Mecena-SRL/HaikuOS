@@ -29,6 +29,8 @@ pub struct GateBackend<'a, S: Store> {
     pub store: &'a mut S,
     pub now: u32,
     pub who: Option<Uid>,
+    /// Se c'è, vale «chi può usare» il servizio `sftp`.
+    pub reg: Option<&'a haiku_server::Registry>,
 }
 
 impl<S: Store> GateBackend<'_, S> {
@@ -40,6 +42,7 @@ impl<S: Store> GateBackend<'_, S> {
 impl<S: Store> Backend for GateBackend<'_, S> {
     fn login(&mut self, user: &str, pw: &str) -> Result<(), AuthErr> {
         match self.acc.login(user, pw, self.now) {
+            Ok(uid) if self.reg.is_some_and(|r| !r.may_use(self.acc, uid, "sftp")) => Err(AuthErr::Wrong),
             Ok(uid) => {
                 self.who = Some(uid);
                 Ok(())

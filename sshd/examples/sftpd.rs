@@ -65,7 +65,7 @@ fn main() {
         let mut sock = sock.unwrap();
         n = n.wrapping_add(1);
         let mut s = Session::new([9u8; 32], [n; 32]);
-        let mut be = GateBackend { acc: &mut acc, shares: &shares, store: &mut store, now: 1_000_000, who: None };
+        let mut be = GateBackend { acc: &mut acc, shares: &shares, store: &mut store, now: 1_000_000, who: None, reg: None };
         let mut buf = [0u8; 900];
         let _ = sock.write_all(&s.take_out());
         while !s.done() {
