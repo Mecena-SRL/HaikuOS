@@ -4,6 +4,7 @@
 use super::*;
 use crate::draw::{label, rect, user};
 use haiku_archivio::deduci::{deduci, rispondi};
+use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
 use haiku_testo::draw::{ACCENT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Elementi della Cassetta e il tipo che impongono quando il nome non dice niente.
@@ -40,7 +41,70 @@ pub fn tabella_della(schermata: &str) -> String {
 }
 
 impl Gestionale {
-    fn note(&mut self, s: String) {
+    /// Campi della schermata aperta (con la tabella), per spostarli.
+    fn pieces(&self) -> Option<(usize, String, Vec<String>)> {
+        let s = self.screen.filter(|&s| s < self.base.screens.len())?;
+        form_of(&self.base.screens[s].1).map(|(t, f)| (s, t, f))
+    }
+
+    fn set_pieces(&mut self, s: usize, t: &str, f: &[String]) {
+        self.base.screens[s].1 = format!("form {t}: {}", f.join(", "));
+        self.changed = true;
+    }
+
+    /// Sposta l'elemento `i` al posto `j` (trascinamento o frecce): cambia solo il davanti.
+    pub fn move_piece(&mut self, i: usize, j: usize) {
+        let Some((s, t, mut f)) = self.pieces().filter(|p| i < p.2.len() && j < p.2.len() && i != j) else { return };
+        self.snap();
+        let e = f.remove(i);
+        f.insert(j, e);
+        self.set_pieces(s, &t, &f);
+        self.piece = Some(j);
+    }
+
+    /// Frecce, Canc ed Esc sull'elemento scelto.
+    pub(crate) fn piece_key(&mut self, b: u32) -> bool {
+        let (Some(i), Some((s, t, mut f))) = (self.piece, self.pieces()) else { return false };
+        match b {
+            K_UP | K_LEFT => self.move_piece(i, i.saturating_sub(1)),
+            K_DOWN | K_RIGHT => self.move_piece(i, (i + 1).min(f.len().saturating_sub(1))),
+            27 => self.piece = None,
+            K_DEL | 8 if i < f.len() => {
+                // Si toglie dalla schermata; il dato resta nella tabella.
+                self.snap();
+                let e = f.remove(i);
+                self.set_pieces(s, &t, &f);
+                self.piece = None;
+                self.note(format!("tolto «{e}» da «{}» (il dato resta)", self.base.screens[s].0));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Lasciato il tasto del mouse: se si trascinava un elemento su un altro, prende il suo posto.
+    pub fn drop_at(&mut self, x: i32, y: i32) -> bool {
+        let Some(i) = self.piece.filter(|_| self.officina) else { return false };
+        let j = self.hits.iter().rev().find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]).and_then(|h| match h.1 {
+            Hit::Piece(j) => Some(j),
+            _ => None,
+        });
+        match j {
+            Some(j) if j != i => {
+                self.move_piece(i, j);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Dove eri rimasto: la schermata nominata per ultima nel Filo (o l'ultima fatta).
+    pub fn resume(&mut self) {
+        let sc = &self.base.screens;
+        self.screen = self.base.filo.iter().rev().find_map(|(_, s)| sc.iter().position(|(n, _)| s.contains(&format!("«{n}»")))).or(sc.len().checked_sub(1));
+    }
+
+    pub(crate) fn note(&mut self, s: String) {
         let when = if self.today.is_empty() { String::from("oggi") } else { self.today.clone() };
         self.base.filo.push((when, s));
     }
@@ -67,6 +131,7 @@ impl Gestionale {
         };
         fields.push(name.clone());
         self.base.screens[s].1 = format!("form {t}: {}", fields.join(", "));
+        self.note(format!("posato «{name}» in «{}»", self.base.screens[s].0));
         let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
         let (fatto, domande) = deduci(&mut self.base, &t, &refs);
         // Il tipo dell'elemento vale quando il nome non dice niente (Casella e Riga ripetuta non impongono).
@@ -190,8 +255,11 @@ impl Gestionale {
             if y > h - fs * 2 {
                 break;
             }
-            let s = s.strip_prefix("fatto: ").unwrap_or(s);
-            user(o, x, y, iw, fs - 2, TEXT2, 0, &format!("{} · {s}", when.get(5..).unwrap_or(when)));
+            let (c, s) = match s.strip_prefix("nota: ") {
+                Some(n) => (ACCENT, n),
+                None => (TEXT2, s.strip_prefix("fatto: ").unwrap_or(s)),
+            };
+            user(o, x, y, iw, fs - 2, c, 0, &format!("{} · {s}", when.get(5..).unwrap_or(when)));
             y += fs * 3 / 2 + 2;
         }
     }
@@ -208,7 +276,8 @@ impl Gestionale {
         y += fs * 3 + 10;
         let cw = (fw - 12) / 2;
         let (mut col, mut row_y) = (0, y);
-        for f in fields {
+        for (pi, f) in fields.iter().enumerate() {
+            let edge = if self.piece == Some(pi) { ACCENT } else { SEP };
             if let Some((n, cols)) = f.split_once('[') {
                 if col == 1 {
                     row_y += fs * 4 + 8;
@@ -217,7 +286,8 @@ impl Gestionale {
                 let cols: Vec<&str> = cols.trim_end_matches(']').split(',').map(str::trim).collect();
                 label(o, x0, row_y, fw, fs - 2, TEXT3, 4, n.trim());
                 let ty = row_y + fs * 3 / 2;
-                rect(o, [x0 - 1, ty - 1, fw + 2, fs * 4 + 2], 10, SEP);
+                rect(o, [x0 - 2, ty - 2, fw + 4, fs * 4 + 4], 11, edge);
+                self.hits.push(([x0, row_y, fw, ty - row_y + fs * 4], Hit::Piece(pi)));
                 rect(o, [x0, ty, fw, fs * 4], 10, WINDOW);
                 let ww = fw / cols.len().max(1) as i32;
                 for (i, c) in cols.iter().enumerate() {
@@ -231,7 +301,8 @@ impl Gestionale {
             user(o, x, row_y, cw, fs - 2, TEXT3, 0, f);
             let by = row_y + fs * 3 / 2;
             let v = ti.and_then(|t| Some((t, self.base.tables[t].field(f)?))).filter(|(t, _)| !self.base.tables[*t].rows.is_empty()).and_then(|(t, k)| self.base.value(t, 0, k)).map(|v| show(&v));
-            rect(o, [x - 1, by - 1, cw + 2, fs * 2 + 6], 9, SEP);
+            rect(o, [x - 2, by - 2, cw + 4, fs * 2 + 8], 10, edge);
+            self.hits.push(([x, row_y, cw, by - row_y + fs * 2 + 4], Hit::Piece(pi)));
             rect(o, [x, by, cw, fs * 2 + 4], 8, WINDOW);
             user(o, x + 10, by + (fs * 2 + 4 - fs * 5 / 4) / 2, cw - 20, fs, if v.is_some() { TEXT } else { TEXT3 }, 0, v.as_deref().unwrap_or("…"));
             col = 1 - col;
