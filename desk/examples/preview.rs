@@ -1504,6 +1504,44 @@ fn main() {
         d.right(r.cx(), r.cy());
         shot(&mut d, &dir, "desk_orizzonte_menu");
     }
+    if want("isole_basso") {
+        // Le tre isole in basso (Ivan 21/12/2026): coi nomi, senza (linea e pallini), le anteprime al
+        // passaggio, trasparenti e coi pallini dei tavoli.
+        let mut d = new(12);
+        let docs = d.fs.docs;
+        let leggimi = d.fs.lookup(docs, "Leggimi.txt");
+        let pics = d.fs.pictures;
+        let f = d.open(AppKind::Files, Some(docs));
+        d.open(AppKind::Files, Some(pics));
+        let t = d.open(AppKind::Terminal, None);
+        d.open(AppKind::Music, None);
+        d.open(AppKind::Editor, leggimi);
+        d.minimize(t);
+        d.pointer(900, 300);
+        shot(&mut d, &dir, "isole_basso");
+        d.cfg.nomi = false;
+        shot(&mut d, &dir, "isole_basso_icone");
+        let r = d.horizon_tab(f).unwrap();
+        d.pointer(r.cx(), r.cy());
+        shot(&mut d, &dir, "isole_basso_anteprime");
+        d.pointer(900, 300);
+        d.cfg.nomi = true;
+        d.cfg.isole = 2;
+        shot(&mut d, &dir, "isole_basso_trasparenti");
+        d.cfg.isole = 0;
+        d.add_space();
+        d.add_space();
+        shot(&mut d, &dir, "isole_basso_tavoli");
+    }
+    if want("isole_pieno") {
+        // A tutto schermo le isole salgono sopra il foglio col puntatore sul bordo in basso.
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        d.toggle_full(id);
+        d.pointer(640, d.dh * 256 / d.scale - 1);
+        shot(&mut d, &dir, "isole_pieno");
+    }
     if want("indice") {
         // Indice: categorie in fila, voci in colonna; scrivere usa la ricerca di Cerca.
         let mut d = new(10);

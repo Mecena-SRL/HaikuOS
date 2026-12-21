@@ -24,14 +24,16 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn installa_su_disco_vuoto() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-    let files: [(&str, &[u8]); 5] = [
+    let files: [(&str, &[u8]); 7] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
         ("boot/kernel.bin", &big),
+        ("boot/kernel.bin.sig", b"firma"),
+        ("boot/kernel32.bin.sig", b"firma32"),
         ("boot/grub/grub.cfg", b"menuentry"),
         ("boot/grub/theme/bg.png", b"png"),
         ("boot/grub/theme/theme.txt", b""),
     ];
-    assert_eq!(install::untar(&tar(&files)).len(), 5);
+    assert_eq!(install::untar(&tar(&files)).len(), 7);
     let mut steps = Vec::new();
     install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
@@ -39,7 +41,7 @@ fn installa_su_disco_vuoto() {
     assert!(h.ok());
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
     // Stato d'avvio e slot.
-    assert_eq!(slots::read(&d), Some(slots::Env { slot: b'a', try_: None, boot: None }));
+    assert_eq!(slots::read(&d), Some(slots::Env { slot: b'a', ..Default::default() }));
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
     assert_eq!(slots::build(&d, b'b'), None);
     slots::stage(&d, b'b', &[("boot/kernel.bin", b"nuovo")], 2, 7).unwrap();
@@ -50,10 +52,17 @@ fn installa_su_disco_vuoto() {
     let mut e = slots::read(&d).unwrap();
     e.try_ = None;
     e.boot = Some(b'b');
+    e.tried = Some(b'b');
     slots::write(&d, &e).unwrap();
-    assert_eq!(slots::confirm(&d), Ok(true));
+    assert_eq!(slots::confirm(&d), Ok(slots::Confirm::Promoted));
     assert_eq!(slots::read(&d).unwrap().slot, b'b');
-    assert_eq!(slots::confirm(&d), Ok(false));
+    assert_eq!(slots::confirm(&d), Ok(slots::Confirm::Same));
+    // Prova di A fallita: GRUB è ripartito da B.
+    let mut e = slots::read(&d).unwrap();
+    e.tried = Some(b'a');
+    slots::write(&d, &e).unwrap();
+    assert_eq!(slots::confirm(&d), Ok(slots::Confirm::RolledBack(b'a')));
+    assert_eq!(slots::read(&d).unwrap(), slots::Env { slot: b'b', try_: None, boot: Some(b'b'), tried: None });
     if Command::new("mtype").arg("--version").output().is_err() {
         return; // senza mtools: solo la tabella
     }

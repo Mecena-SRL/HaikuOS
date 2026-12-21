@@ -8,7 +8,7 @@ use crate::celle::{Celle, CH, CW};
 use crate::config::{Bar, Clock, Config, DockHide, DockPos, Forma, Ingressi, Launch, Switcher, TitleAlign, ButtonStyle, Wallpaper};
 use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
-use crate::icons::{draw_app, draw_logo, draw_sym, AppIcon, Icons, Sym};
+use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
 use crate::input::{Event, Key, Mods};
 use crate::paint::{Bitmap, Painter};
 use crate::raster::Seg;
@@ -145,7 +145,7 @@ pub struct Notif {
     pub at: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum DockItem {
     Launchpad,
     App(AppKind),
@@ -157,6 +157,10 @@ enum DockItem {
     ShowDesk,
     /// Linguetta dell'Orizzonte: un foglio (finestra) del tavolo.
     Sheet(u32),
+    /// Isola al centro senza nomi: una tessera per app, coi pallini dei suoi fogli.
+    Gruppo(AppKind),
+    /// La cartella Scaricati nell'isola di destra.
+    Scaricati,
 }
 
 /// Orario corrente (ora locale).
@@ -201,6 +205,36 @@ fn isole_da(items: &[(Rect, usize)], fr: Option<Rect>, st: &[Rect]) -> [Rect; 3]
 }
 
 /// Quel che c'è sotto i quattro angoli del foglio `f` (pixel del dispositivo, dentro il ritaglio).
+/// Quel che sta sotto `r` è chiaro? Luce media (un pixel ogni 4): sopra 124 su 255 il segno scuro
+/// contrasta più di quello chiaro.
+fn chiaro_sotto(p: &Painter, r: Rect) -> bool {
+    let d = p.dev(r).intersect(&p.clip_dev());
+    let (mut s, mut n) = (0u32, 0u32);
+    for y in (d.y..d.b()).step_by(4) {
+        for x in (d.x..d.r()).step_by(4) {
+            let c = p.buf[y as usize * p.stride + x as usize];
+            s += ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) >> 8;
+            n += 1;
+        }
+    }
+    n > 0 && s / n > 124
+}
+
+/// Sotto la tessera di un'app: una linea se ha un foglio, due o tre pallini se ne ha di più (Ivan
+/// 21/12/2026); quella davanti più lunga. Alti 3, a 2 dalla tessera e a 3 dal bordo dell'isola.
+fn pallini(p: &mut Painter, r: Rect, n: usize, c: Color, davanti: bool) {
+    let (cx, y) = (r.cx() * 16 + if r.w % 2 == 1 { 8 } else { 0 }, r.b() * 16 - 8);
+    if n == 1 {
+        let l = if davanti { 88 } else { 56 };
+        return p.seg(cx - l, y, cx + l, y, 48, c);
+    }
+    let k = n.min(3) as i32;
+    for j in 0..k {
+        let x = cx + (j * 2 - (k - 1)) * 48;
+        p.seg(x, y, x, y, 48, c);
+    }
+}
+
 fn sotto_angoli(p: &Painter, f: Rect, rad: i32) -> Vec<(Rect, Vec<u32>)> {
     let d = p.dev(f);
     let k = p.d(rad).min(d.w / 2).min(d.h / 2).max(0);
@@ -345,6 +379,8 @@ pub struct Desk {
     switch_sel: usize,
     launcher_cat: usize,
     /// Griglia delle app con cartelle (Launchpad).
+    /// Avviato dalla chiavetta live: nel lanciatore compare «Installa HaikuOS».
+    pub live: bool,
     pub lp: Vec<LpItem>,
     pub lp_open: Option<usize>,
     lp_rename: Option<ui::TextField>,
@@ -381,6 +417,13 @@ pub struct Desk {
     muto: i32,
     /// Barra nascosta richiamata col puntatore sul bordo in alto; resta finché il puntatore ci sta sopra.
     bar_out: bool,
+    /// A tutto schermo le isole in basso salgono col puntatore sul bordo e restano finché ci sta sopra.
+    basso_out: bool,
+    /// Anteprime dei fogli sopra l'isola al centro: la voce, da quando, già in vista.
+    anteprima: Option<(DockItem, u32, bool)>,
+    /// Larghezza dei nomi dei fogli nell'isola al centro, misurata all'ultimo disegno (i clic usano
+    /// le stesse misure di quel che si vede).
+    nomi_w: Vec<(u32, i32)>,
     /// Menu di un oggetto (tasto destro): i verbi comuni stanno in una fila di segni in cima.
     menu_row: bool,
     /// Riga in fondo, frequenti del ☰ e «Che cos'è?» (`aiuto.rs`).
@@ -578,6 +621,7 @@ impl Desk {
             switch_sel: 0,
             launcher_cat: 0,
             external: None,
+            live: false,
             lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).map(LpItem::App).collect(),
             lp_open: None,
             lp_rename: None,
@@ -605,6 +649,9 @@ impl Desk {
             cfoc: 0,
             muto: 0,
             bar_out: false,
+            basso_out: false,
+            anteprima: None,
+            nomi_w: Vec::new(),
             menu_row: false,
             aiuto: Default::default(),
             fogli: Default::default(),
@@ -802,6 +849,7 @@ impl Desk {
             DockPos::Left => self.mx < 6 || (self.mx < self.cfg.dock_size + 30 && self.my > self.th.bar_h),
             DockPos::Right => self.mx > self.w - 7 || (self.mx > self.w - self.cfg.dock_size - 30 && self.my > self.th.bar_h),
             DockPos::Panel => self.my > self.h - self.panel_h() - 12,
+            DockPos::Horizon if self.menu_alto() => self.basso_out,
             DockPos::Horizon => self.my > self.h - self.horizon_h() - 4,
             DockPos::Top => self.my < self.th.bar_h + 6,
             _ => self.my > self.h - 6 || (self.my > self.h - self.cfg.dock_size - 30),
@@ -892,7 +940,7 @@ impl Desk {
             AppKind::Dictionary if apps::iso::ready() => Box::new(apps::iso::Iso::new(3)),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
-            AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About::new()),
+            AppKind::Studio | AppKind::Disks | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),
@@ -940,7 +988,7 @@ impl Desk {
             self.scene_ok = false;
             return 0;
         }
-        if matches!(k, AppKind::Studio | AppKind::Disks) {
+        if matches!(k, AppKind::Studio | AppKind::Disks | AppKind::Setup) {
             self.external = Some(k);
             return 0;
         }
@@ -1046,6 +1094,11 @@ impl Desk {
     /// La freccia dell'isola dell'app (› o ‹), per le prove.
     pub fn freccia_isola(&mut self) -> Rect {
         self.measure(|d, p| d.bar_items(p)).into_iter().find(|e| e.1 == FRECCIA).map_or(Rect::default(), |e| e.0)
+    }
+
+    /// Le tre isole in basso, i pallini dei tavoli e la carta delle anteprime con le voci, per le prove.
+    pub fn isole_basso(&self) -> ([Rect; 3], Vec<Rect>, Option<(Rect, Vec<(u32, Rect)>)>) {
+        (self.horizon_isole().1, self.pallini_tavoli().into_iter().map(|p| p.1).collect(), self.anteprime())
     }
 
     /// Le tre isole (app, ora, stato) come sono disegnate ora, per le prove.
@@ -1948,6 +2001,13 @@ impl Desk {
             self.scene_ok = false;
             busy = true;
         }
+        if let Some((d, t0, false)) = self.anteprima {
+            if now.wrapping_sub(t0) >= 400 {
+                self.anteprima = Some((d, t0, true));
+                self.scene_ok = false;
+            }
+            busy = true;
+        }
         if let Drag::Seal { id, t0 } = self.drag {
             if now.wrapping_sub(t0) >= 400 {
                 self.drag = Drag::None;
@@ -2195,7 +2255,8 @@ impl Desk {
     /// di apertura (ridotti compresi).
     fn horizon_layout(&self) -> (Vec<(DockItem, Rect)>, Rect) {
         if self.menu_alto() {
-            return self.horizon_isola();
+            let (v, isole) = self.horizon_isole();
+            return (v, isole.iter().fold(Rect::default(), |a, r| a.union(r)));
         }
         let hh = self.horizon_h();
         let bar = Rect::new(0, self.h - hh, self.w, hh);
@@ -2230,49 +2291,109 @@ impl Desk {
         (v, bar)
     }
 
-    /// Orizzonte a isola (Ivan 20/12/2026, «fai pulizia»): solo tessere, come il Dock o HarmonyOS.
-    /// Le app fisse al loro posto; se hanno fogli aperti, al posto della tessera c'è un segno per foglio
-    /// (puntino sotto). Le altre app aperte dopo un filo, poi il Cestino. Il nome al passaggio.
-    fn horizon_isola(&self) -> (Vec<(DockItem, Rect)>, Rect) {
-        let hh = self.horizon_h();
-        let ih = hh - 4;
-        let k = ih - 10;
+    /// Le tre isole in basso (Ivan 21/12/2026), come quelle in alto: a sinistra l'Indice e le app fisse,
+    /// al centro, sotto l'ora, i fogli del tavolo, a destra Scaricati e Cestino. Isole alte 44 a 6 dai
+    /// bordi, pillole 36 a 4 dentro, tessere tonde 28: angoli concentrici 22, 18, 14. Al centro un
+    /// foglio per pillola col nome (largo al più 176) o, coi nomi spenti, una tessera per app.
+    fn horizon_isole(&self) -> (Vec<(DockItem, Rect)>, [Rect; 3]) {
+        const K: i32 = 36;
+        let y = self.h - 46;
+        let mut v: Vec<(DockItem, Rect)> = Vec::new();
+        for it in core::iter::once(DockItem::Launchpad).chain(self.pinned.iter().map(|&a| DockItem::App(a))) {
+            v.push((it, Rect::new(10 + v.len() as i32 * K, y, K, K)));
+        }
+        let sx = 14 + v.len() as i32 * K;
+        let destra = [Some(DockItem::Scaricati), self.cfg.dock_trash.then_some(DockItem::Trash)];
+        let dx = self.w - 10 - destra.iter().flatten().count() as i32 * K;
+        for (k, &it) in destra.iter().flatten().enumerate() {
+            v.push((it, Rect::new(dx + k as i32 * K, y, K, K)));
+        }
+        // Al centro: largo quanto lascia l'isola più lunga dei lati; se non ci sta, prima si accorciano
+        // i nomi, poi restano le tessere, poi vanno via i fogli più vecchi.
+        let room = 2 * (self.w / 2 - sx).min(dx - 4 - self.w / 2) - 24;
         let mut ids: Vec<(u32, AppKind)> = self.wins.iter().filter(|w| w.space == self.space && !matches!(w.anim, Some(WinAnim { kind: AnimKind::Close, .. }))).map(|w| (w.id, w.app.kind())).collect();
-        ids.sort_unstable_by_key(|w| w.0);
-        let mut v = vec![(DockItem::Launchpad, 0)];
-        for &a in &self.pinned {
-            let mine: Vec<_> = ids.iter().filter(|w| w.1 == a).map(|w| (DockItem::Sheet(w.0), 0)).collect();
-            if mine.is_empty() {
-                v.push((DockItem::App(a), 0));
-            }
-            v.extend(mine);
-        }
-        let extra: Vec<_> = ids.iter().filter(|w| !self.pinned.contains(&w.1)).map(|w| (DockItem::Sheet(w.0), 1)).collect();
-        let gap = !extra.is_empty() as i32;
-        v.extend(extra);
-        if self.cfg.dock_trash {
-            v.push((DockItem::Trash, 1 + gap));
-        }
-        let step = k + 10;
-        let max = ((self.w - 40) / step) as usize;
-        v.truncate(max.max(2));
-        let seps = v.last().map_or(0, |l| l.1);
-        let iw = v.len() as i32 * step + seps * 12 + 10;
-        let bar = Rect::new((self.w - iw) / 2, self.h - hh + 2, iw, ih);
-        let (mut x, mut g) = (bar.x + 10, 0);
-        let out = v
-            .into_iter()
-            .map(|(d, gi)| {
-                if gi > g {
-                    x += 12 * (gi - g);
-                    g = gi;
+        ids.sort_unstable_by_key(|e| e.0);
+        let max = (room / ids.len().max(1) as i32).min(176);
+        let mut c: Vec<(DockItem, i32)> = if !self.cfg.nomi {
+            let mut apps: Vec<AppKind> = Vec::new();
+            for &(_, a) in &ids {
+                if !apps.contains(&a) {
+                    apps.push(a);
                 }
-                let r = Rect::new(x, bar.y + (ih - k) / 2 - 2, k, k);
-                x += step;
-                (d, r)
+            }
+            apps.into_iter().map(|a| (DockItem::Gruppo(a), K)).collect()
+        } else if max >= 94 {
+            ids.iter().map(|&(id, _)| (DockItem::Sheet(id), (self.nomi_w.iter().find(|e| e.0 == id).map_or(80, |e| e.1) + 54).clamp(K, max))).collect()
+        } else {
+            ids.iter().map(|&(id, _)| (DockItem::Sheet(id), K)).collect()
+        };
+        while c.len() > 1 && c.iter().map(|e| e.1).sum::<i32>() > room {
+            c.remove(0);
+        }
+        let mut x = self.w / 2 - c.iter().map(|e| e.1).sum::<i32>() / 2;
+        let cx = x;
+        for (it, w) in c {
+            v.push((it, Rect::new(x, y, w, K)));
+            x += w;
+        }
+        let isola = |a: i32, b: i32| if b > a { Rect::new(a - 4, y - 4, b - a + 8, K + 8) } else { Rect::default() };
+        (v, [isola(10, sx - 4), isola(cx, x), isola(dx, self.w - 10)])
+    }
+
+    /// Il punto sta su un'isola in basso (o sulla barra unica): fuori, il clic va alla scrivania.
+    fn sulle_isole(&self, x: i32, y: i32) -> bool {
+        !self.menu_alto() || self.cfg.isole == 1 && y >= self.h - 56 || self.horizon_isole().1.iter().any(|r| r.contains(x, y))
+    }
+
+    /// Un pallino per tavolo sopra l'isola al centro, la stanghetta è quello davanti (Ivan 21/12/2026,
+    /// come le pagine del telefono); solo con due tavoli o più.
+    fn pallini_tavoli(&self) -> Vec<(usize, Rect)> {
+        if !self.menu_alto() || self.spaces < 2 {
+            return Vec::new();
+        }
+        let mut x = self.w / 2 - (self.spaces as i32 * 12 + 6) / 2;
+        (0..self.spaces)
+            .map(|s| {
+                let k = if s == self.space { 18 } else { 6 };
+                x += k + 6;
+                (s, Rect::new(x - k - 6, self.h - 62, k, 6))
             })
-            .collect();
-        (out, bar)
+            .collect()
+    }
+
+    /// Anteprime dei fogli (come Windows) sopra la voce dell'isola al centro, dopo 400 ms di passaggio:
+    /// carta 22 come le isole, una voce 216×165 (angoli 14) per foglio, la miniatura 200×125.
+    fn anteprime(&self) -> Option<(Rect, Vec<(u32, Rect)>)> {
+        let Some((it, _, true)) = self.anteprima else { return None };
+        let r = self.horizon_isole().0.into_iter().find(|e| e.0 == it)?.1;
+        let mut ids: Vec<u32> = match it {
+            DockItem::Sheet(id) => vec![id],
+            DockItem::Gruppo(k) => self.wins.iter().filter(|w| w.space == self.space && w.app.kind() == k).map(|w| w.id).collect(),
+            _ => return None,
+        };
+        ids.sort_unstable();
+        let n = (ids.len() as i32).min((self.w - 28) / 220).max(1);
+        let w = 16 + n * 220 - 4;
+        let c = Rect::new((r.cx() - w / 2).clamp(6, (self.w - 6 - w).max(6)), r.y - 10 - 181, w, 181);
+        Some((c, ids.into_iter().take(n as usize).enumerate().map(|(k, id)| (id, Rect::new(c.x + 8 + k as i32 * 220, c.y + 8, 216, 165))).collect()))
+    }
+
+    /// Il puntatore su una voce dell'isola al centro (o sulla carta delle anteprime che ha aperto).
+    fn segui_anteprima(&mut self, x: i32, y: i32) {
+        let su = if self.overlay != Overlay::None || !self.dock_visible() {
+            None
+        } else {
+            let carta = self.anteprime().is_some_and(|(c, _)| Rect::new(c.x, c.y, c.w, c.h + 14).contains(x, y));
+            self.horizon_isole().0.into_iter().find(|e| matches!(e.0, DockItem::Sheet(_) | DockItem::Gruppo(_)) && e.1.contains(x, y)).map(|e| e.0).or(self.anteprima.map(|a| a.0).filter(|_| carta))
+        };
+        if su != self.anteprima.map(|a| a.0) {
+            let vista = self.anteprima.is_some_and(|a| a.2);
+            self.anteprima = su.map(|d| (d, self.now, vista));
+            self.scene_ok = false;
+        } else if let Some((c, _)) = self.anteprime() {
+            // Sulla carta aperta cambia solo il passaggio sulle voci.
+            self.damage(c);
+        }
     }
 
     /// I gesti del telefono a tocco (docs/telefono.md §2), tradotti in quel che ha già un tasto: la
@@ -2312,7 +2433,12 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Altezza tolta ai fogli dall'Orizzonte. Con le isole: 6 di bordo, 44 d'isola, 6 d'aria, e coi
+    /// pallini dei tavoli altri 12.
     fn horizon_h(&self) -> i32 {
+        if self.menu_alto() {
+            return if self.spaces > 1 { 68 } else { 56 };
+        }
         if self.ingressi.tocco { 48 } else if self.h < 400 { 26 } else { 46 }
     }
 
@@ -2327,7 +2453,8 @@ impl Desk {
 
     fn dock_rect_of_window(&self, id: u32) -> Rect {
         let (items, dock) = self.dock_layout();
-        items.iter().find(|(d, _)| matches!(d, DockItem::Minimized(x) | DockItem::Sheet(x) if *x == id)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.r() - 80, dock.y, 40, 40))
+        let k = self.index(id).map(|i| self.wins[i].app.kind());
+        items.iter().find(|(d, _)| matches!(d, DockItem::Minimized(x) | DockItem::Sheet(x) if *x == id) || matches!(d, DockItem::Gruppo(a) if Some(*a) == k)).map(|(_, r)| *r).unwrap_or(Rect::new(dock.r() - 80, dock.y, 40, 40))
     }
 
     // ---------------------------------------------------------------- input
@@ -2414,6 +2541,17 @@ impl Desk {
             self.bar_out = true;
         } else if y > self.bar_cover() + 4 {
             self.bar_out = false;
+        }
+        // Isole in basso: a tutto schermo salgono dal bordo e restano finché il puntatore ci sta sopra.
+        if self.menu_alto() && self.cfg.dock == DockPos::Horizon {
+            let fuori = self.basso_out;
+            if y >= self.h - 2 {
+                self.basso_out = true;
+            } else if y < self.h - self.horizon_h() - 4 && !self.anteprime().is_some_and(|(c, _)| c.contains(x, y)) {
+                self.basso_out = false;
+            }
+            self.scene_ok &= fuori == self.basso_out;
+            self.segui_anteprima(x, y);
         }
         // Angolo attivo in alto a sinistra (GNOME): apre o chiude Mission Control.
         if self.cfg.hot_corner && !self.left {
@@ -2917,6 +3055,19 @@ impl Desk {
             self.stop_recording();
             return;
         }
+        // Anteprime dei fogli: un clic apre quel foglio, il cerchio rosso lo chiude.
+        if let Some((_, v)) = self.anteprime().filter(|c| c.0.contains(x, y)) {
+            if let Some(&(id, r)) = v.iter().find(|e| e.1.contains(x, y)) {
+                self.anteprima = None;
+                if (x - r.r() + 18).pow(2) + (y - r.y - 16).pow(2) <= 144 {
+                    self.close(id);
+                } else {
+                    self.focus_id(id);
+                }
+            }
+            return;
+        }
+        self.anteprima = None;
         if let Some((f, _)) = self.cap_thumb {
             if self.cap_thumb_rect().contains(x, y) {
                 self.cap_thumb = None;
@@ -2933,8 +3084,12 @@ impl Desk {
         }
         // Dock.
         if self.dock_visible() {
+            if let Some(&(s, _)) = self.pallini_tavoli().iter().find(|e| e.1.inset_xy(-3, -6).contains(x, y)) {
+                self.go_space(s);
+                return;
+            }
             let (items, dock) = self.dock_layout();
-            if dock.inset(-2).contains(x, y) {
+            if dock.inset(-2).contains(x, y) && self.sulle_isole(x, y) {
                 if let Some((it, _)) = items.iter().find(|(_, r)| r.inset(-3).contains(x, y)) {
                     match *it {
                         DockItem::App(k) if self.cfg.dock != DockPos::Panel || true => self.drag = Drag::Dock { k, x, y, moving: false },
@@ -3271,10 +3426,10 @@ impl Desk {
     fn context_at(&mut self, x: i32, y: i32) -> Option<(Vec<MenuItem>, i32, i32, Option<u32>, bool)> {
         if self.dock_visible() {
             let (items, dock) = self.dock_layout();
-            if dock.contains(x, y) {
+            if dock.contains(x, y) && self.sulle_isole(x, y) {
                 let (it, r) = items.iter().find(|(_, r)| r.contains(x, y)).copied()?;
                 let v = match it {
-                    DockItem::App(k) => {
+                    DockItem::App(k) | DockItem::Gruppo(k) => {
                         let mut v = vec![MenuItem::new("Nuova finestra", "", 900)];
                         if self.running(k) {
                             v.push(MenuItem::new("Mostra tutte le finestre", "", 903));
@@ -4494,6 +4649,20 @@ impl Desk {
                 }
             }
             DockItem::Pager(sp) => self.go_space(sp),
+            // Tessera di un'app al centro: se è davanti, il suo foglio dopo (o si posa, se è uno solo);
+            // se no il suo foglio usato per ultimo.
+            DockItem::Gruppo(k) => {
+                let ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && w.app.kind() == k).map(|w| w.id).collect();
+                match self.top_index().and_then(|i| ids.iter().position(|&id| id == self.wins[i].id)) {
+                    Some(_) if ids.len() == 1 => self.minimize(ids[0]),
+                    Some(p) => self.focus_id(ids[(p + 1) % ids.len()]),
+                    None => self.dock_click(DockItem::App(k)),
+                }
+            }
+            DockItem::Scaricati => {
+                let d = self.fs.downloads;
+                self.open(AppKind::Files, Some(d));
+            }
             DockItem::ShowDesk => {
                 let ids: Vec<u32> = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.id).collect();
                 if ids.is_empty() {
@@ -4673,9 +4842,15 @@ impl Desk {
 
     // ---------------------------------------------------------------- Launchpad
 
+    /// Avviato dalla chiavetta live: aggiunge «Installa HaikuOS» al lanciatore.
+    pub fn set_live(&mut self) {
+        self.live = true;
+        self.lp.push(LpItem::App(AppKind::Setup));
+    }
+
     fn launchpad_apps(&self) -> Vec<AppKind> {
         let q = crate::fs::lower(&self.query.text);
-        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
+        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).chain(self.live.then_some(AppKind::Setup)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
     }
 
     fn lp_grid(&self, n: usize, area: Rect, cols: i32) -> Vec<Rect> {
@@ -6059,7 +6234,7 @@ impl Desk {
                 DockItem::Launchpad => draw_app(p, &mut self.icons, AppIcon::Launchpad, r),
                 DockItem::App(k) => draw_app(p, &mut self.icons, k.icon(), r),
                 DockItem::Trash => draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r),
-                DockItem::Pager(_) | DockItem::ShowDesk | DockItem::Sheet(_) => {}
+                DockItem::Pager(_) | DockItem::ShowDesk | DockItem::Sheet(_) | DockItem::Gruppo(_) | DockItem::Scaricati => {}
                 DockItem::Minimized(id) => {
                     if let Some(i) = self.index(*id) {
                         p.rrect(r.inset(r.w / 10), 4, th.window);
@@ -6246,7 +6421,7 @@ impl Desk {
                     }
                     draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
                 }
-                DockItem::Minimized(_) | DockItem::Sheet(_) => {}
+                DockItem::Minimized(_) | DockItem::Sheet(_) | DockItem::Gruppo(_) | DockItem::Scaricati => {}
             }
         }
         if let Some((r, label)) = tip {
@@ -6260,22 +6435,13 @@ impl Desk {
     /// Orizzonte: carta lungo il bordo basso, linguette dei fogli (il foglio davanti è carta chiara con
     /// il filo del sigillo, i ridotti hanno il nome attenuato). Niente ingrandimento, rimbalzi o puntini.
     fn paint_horizon(&mut self, p: &mut Painter) {
+        if self.menu_alto() {
+            return self.paint_isole_basso(p);
+        }
         let th = self.th;
         let (items, bar) = self.horizon_layout();
-        let isola = self.menu_alto();
-        if isola {
-            p.rrect(bar, bar.h / 2, th.window);
-            p.stroke(bar, bar.h / 2, 1, th.sep);
-            // Un filo dove salta lo spazio (prima delle altre app aperte e del Cestino).
-            for w in items.windows(2) {
-                if w[1].1.x - w[0].1.r() > 14 {
-                    p.fill(Rect::new((w[0].1.r() + w[1].1.x) / 2, bar.y + bar.h / 4, 1, bar.h / 2), th.sep);
-                }
-            }
-        } else {
-            p.fill(bar, th.glass | 0xFF00_0000);
-            p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-        }
+        p.fill(bar, th.glass | 0xFF00_0000);
+        p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
         let top = self.top_index().map(|i| self.wins[i].id);
         let mut tip: Option<(Rect, String)> = None;
         for (it, r) in items.iter() {
@@ -6285,24 +6451,8 @@ impl Desk {
                 DockItem::Sheet(id) => {
                     let Some(i) = self.index(*id) else { continue };
                     let on = top == Some(*id);
-                    if isola {
-                        // Una tessera per foglio; il puntino sotto, lungo per quello davanti.
-                        if hot {
-                            p.rrect(r.inset(-3), 8, th.hover);
-                        }
-                        draw_app(p, &mut self.icons, self.wins[i].app.kind().icon(), r);
-                        if self.wins[i].min {
-                            p.rrect(r, r.w * 26 / 100, fade(th.window, 110));
-                        }
-                        let dw = if on { 10 } else { 4 };
-                        p.rrect(Rect::new(r.cx() - dw / 2, r.b() + 2, dw, 3), 1, if on { th.accent } else { th.text2 });
-                        if hot {
-                            tip = Some((r, self.wins[i].app.title(&self.fs)));
-                        }
-                        continue;
-                    }
                     let oc = p.clip_to(r);
-                    if !isola && (on || hot) {
+                    if on || hot {
                         p.rrect(Rect::new(r.x, r.y, r.w, r.h + 8), 6, if on { th.window } else { th.hover });
                     }
                     if on {
@@ -6310,9 +6460,7 @@ impl Desk {
                     }
                     p.restore(oc);
                     // Filo tra le linguette: i titoli non galleggiano nel vuoto.
-                    if !isola {
-                        p.fill(Rect::new(r.r() + 1, r.y + r.h / 4, 1, r.h / 2), th.sep);
-                    }
+                    p.fill(Rect::new(r.r() + 1, r.y + r.h / 4, 1, r.h / 2), th.sep);
                     let ik = r.h * 55 / 100;
                     draw_app(p, &mut self.icons, self.wins[i].app.kind().icon(), Rect::new(r.x + 7, r.y + (r.h - ik) / 2, ik, ik));
                     let title = self.wins[i].app.title(&self.fs);
@@ -6332,14 +6480,14 @@ impl Desk {
                     if hot {
                         p.rrect(r.inset(-2), 6, th.hover);
                     }
-                    draw_app(p, &mut self.icons, k.icon(), if isola { r } else { r.inset(r.w / 10) });
+                    draw_app(p, &mut self.icons, k.icon(), r.inset(r.w / 10));
                     k.name().to_string()
                 }
                 DockItem::Trash => {
                     if hot {
                         p.rrect(r.inset(-2), 6, th.hover);
                     }
-                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, if isola { r } else { r.inset(r.w / 10) });
+                    draw_app(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, r.inset(r.w / 10));
                     "Cestino".to_string()
                 }
                 _ => continue,
@@ -6353,6 +6501,139 @@ impl Desk {
             let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 28, tw + 16, 22);
             self.panel(p, lr, 6);
             p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
+        }
+    }
+
+    /// Le tre isole in basso: di carta come quelle in alto, su una barra unica o senza niente
+    /// (trasparente: voci chiare o scure secondo quel che c'è sotto). A tutto schermo salgono sopra il
+    /// foglio, sempre di carta e con l'ombra. Al centro pillole col nome (d'inchiostro quella davanti)
+    /// o tessere con la linea (un foglio) o i pallini (di più); sopra, i pallini dei tavoli.
+    fn paint_isole_basso(&mut self, p: &mut Painter) {
+        let th = self.th;
+        self.nomi_w = self.wins.iter().map(|w| (w.id, p.text_w_ex(th.fs, &w.app.title(&self.fs), crate::text::Face::Ui, Weight::Medium))).collect();
+        let (items, isole) = self.horizon_isole();
+        let sopra = self.fullscreen_active();
+        let stile = if sopra { 0 } else { self.cfg.isole };
+        if stile == 1 {
+            p.fill(Rect::new(0, self.h - 56, self.w, 56), fade(th.window, 240));
+            p.fill(Rect::new(0, self.h - 56, self.w, 1), th.sep);
+        }
+        // Colore dei segni e quello sotto la pillola davanti, isola per isola.
+        let tinte = isole.map(|q| match stile {
+            2 if chiaro_sotto(p, q) => (rgb(0x0D1B2E), rgb(0xFFFCF7)),
+            2 => (rgb(0xFFFCF7), rgb(0x0D1B2E)),
+            _ => (th.text, th.window),
+        });
+        for q in isole.into_iter().filter(|q| stile == 0 && q.w > 0) {
+            if sopra {
+                p.shadow(q.inset(4), 22, 20, 6, rgba(th.shadow, if th.dark { 150 } else { 90 }));
+            }
+            p.rrect(q, 22, th.window);
+            p.stroke(q, 22, 1, th.sep);
+        }
+        let top = self.top_index().map(|i| self.wins[i].id);
+        let top_k = self.top_index().map(|i| self.wins[i].app.kind());
+        let mut tip: Option<(Rect, &str)> = None;
+        for &(it, r) in &items {
+            let (fg, inv) = tinte[isole.iter().position(|q| q.contains(r.cx(), r.cy())).unwrap_or(1)];
+            let muto = if stile == 2 { fade(fg, 150) } else { th.text3 };
+            let hot = self.overlay == Overlay::None && r.contains(self.mx, self.my);
+            let davanti = matches!(it, DockItem::Sheet(id) if top == Some(id) && r.w > 36) || it == DockItem::Launchpad && self.overlay == Overlay::Launcher;
+            if davanti {
+                p.rrect(r, 18, fg);
+            } else if hot || self.anteprima.is_some_and(|a| a.0 == it && a.2) {
+                p.rrect(r, 18, if stile == 2 { fade(fg, 40) } else { th.hover });
+            }
+            let g = Rect::new(r.x + 4, r.y + 4, 28, 28);
+            let segno = |p: &mut Painter, icons: &mut Icons, ic: AppIcon, min: bool| {
+                let o = p.opacity;
+                p.opacity = if min { 115 } else { o };
+                draw_tonda(p, icons, ic, g);
+                p.opacity = o;
+            };
+            match it {
+                DockItem::Launchpad => {
+                    segno(p, &mut self.icons, AppIcon::Logo, false);
+                    tip = tip.or(hot.then_some((r, "Indice")));
+                }
+                DockItem::App(k) => {
+                    segno(p, &mut self.icons, k.icon(), false);
+                    tip = tip.or(hot.then_some((r, k.name())));
+                }
+                DockItem::Trash => {
+                    segno(p, &mut self.icons, if self.fs.trash_items().is_empty() { AppIcon::Trash } else { AppIcon::TrashFull }, false);
+                    tip = tip.or(hot.then_some((r, "Cestino")));
+                }
+                DockItem::Scaricati => {
+                    // La cartella d'ambra col suo segno scuro, come le cartelle del manuale.
+                    p.circle(g.cx(), g.cy(), 14, rgb(if th.dark { 0xF5B83D } else { 0xF0A73A }));
+                    draw_sym(p, &mut self.icons, Sym::Download, g.centered(17, 17), rgba(0, 153));
+                    tip = tip.or(hot.then_some((r, "Scaricati")));
+                }
+                DockItem::Sheet(id) => {
+                    let Some(i) = self.index(id) else { continue };
+                    let min = self.wins[i].min;
+                    segno(p, &mut self.icons, self.wins[i].app.kind().icon(), min);
+                    if r.w > 36 {
+                        let c = if davanti { inv } else if min { muto } else { fg };
+                        let title = self.wins[i].app.title(&self.fs);
+                        p.text_fit(g.r() + 8, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &title, c, r.r() - g.r() - 22, if davanti { Weight::Medium } else { Weight::Regular });
+                    } else {
+                        pallini(p, r, 1, if top == Some(id) { fg } else { muto }, top == Some(id));
+                    }
+                }
+                DockItem::Gruppo(k) => {
+                    let ws: Vec<bool> = self.wins.iter().filter(|w| w.space == self.space && w.app.kind() == k).map(|w| w.min).collect();
+                    segno(p, &mut self.icons, k.icon(), ws.iter().all(|&m| m));
+                    pallini(p, r, ws.len(), if top_k == Some(k) { fg } else { muto }, top_k == Some(k));
+                }
+                _ => {}
+            }
+        }
+        // Tavoli: niente isola, chiari o scuri secondo lo sfondo.
+        let pt = self.pallini_tavoli();
+        if let (Some(a), Some(b)) = (pt.first(), pt.last()) {
+            let c = if chiaro_sotto(p, a.1.union(&b.1)) { rgb(0x0D1B2E) } else { rgb(0xFFFCF7) };
+            for (s, q) in pt {
+                p.rrect(q, 3, if s == self.space { c } else { fade(c, 140) });
+            }
+        }
+        if let Some((r, label)) = tip {
+            let tw = p.text_w(th.fs_small, label);
+            let lr = Rect::new((r.cx() - tw / 2 - 9).clamp(6, self.w - tw - 24), r.y - 10 - 28, tw + 18, 22);
+            self.paper(p, lr, 11);
+            p.text(lr.x + 9, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text);
+        }
+        if let Some((c, v)) = self.anteprime() {
+            self.paint_anteprime(p, c, &v);
+        }
+    }
+
+    /// La carta delle anteprime: per ogni foglio la tessera e il nome, il cerchio rosso che lo chiude al
+    /// passaggio, e il foglio in piccolo nelle sue proporzioni.
+    fn paint_anteprime(&mut self, p: &mut Painter, c: Rect, v: &[(u32, Rect)]) {
+        let th = self.th;
+        self.paper(p, c, 22);
+        for &(id, r) in v {
+            let Some(i) = self.index(id) else { continue };
+            let hot = r.contains(self.mx, self.my);
+            if hot {
+                p.rrect(r, 14, th.hover);
+                p.circle(r.r() - 18, r.y + 16, 10, rgb(CTL_COL[0][0]));
+                ctl_sign(p, 0, r.r() - 18, r.y + 16, 20, 255, false, rgb(CTL_COL[0][3]));
+            }
+            draw_tonda(p, &mut self.icons, self.wins[i].app.kind().icon(), Rect::new(r.x + 8, r.y + 8, 16, 16));
+            let title = self.wins[i].app.title(&self.fs);
+            p.text_fit(r.x + 32, r.y + (32 - th.fs_small * 5 / 4) / 2, th.fs_small, &title, th.text, r.w - 40 - if hot { 22 } else { 0 }, Weight::Regular);
+            let (b, f) = (Rect::new(r.x + 8, r.y + 32, 200, 125), self.wins[i].frame);
+            let k = (b.w * 1024 / f.w.max(1)).min(b.h * 1024 / f.h.max(1));
+            let t = Rect::new(b.cx() - f.w * k / 2048, b.cy() - f.h * k / 2048, f.w * k / 1024, f.h * k / 1024);
+            let (old, oc) = ((p.s, p.ox, p.oy), p.clip_to(b));
+            let focus = self.top_index() == Some(i);
+            xform(p, f, t);
+            self.paint_window(p, i, focus);
+            (p.s, p.ox, p.oy) = old;
+            p.set_clip_dev(oc);
         }
     }
 
@@ -7250,6 +7531,16 @@ impl Desk {
 
     /// Segna da ridisegnare la zona `r` (punti logici). Le parti con vetro smerigliato (barra, dock)
     /// si ridisegnano intere: il loro sfocato legge i pixel intorno.
+    /// Zone in basso che si ridisegnano intere: le isole una per una (trasparenti guardano cosa c'è
+    /// sotto, quindi tutta l'isola o niente) e i pallini dei tavoli; altrimenti il dock con l'ombra.
+    fn zone_basso(&self) -> Vec<Rect> {
+        if !self.menu_alto() || self.cfg.dock != DockPos::Horizon || self.cfg.isole == 1 {
+            return vec![self.dock_layout().1.inset(-24)];
+        }
+        let tavoli = self.pallini_tavoli().iter().fold(Rect::default(), |a, p| a.union(&p.1));
+        self.horizon_isole().1.into_iter().chain([tavoli]).filter(|r| !r.is_empty()).map(|r| r.inset(-2)).collect()
+    }
+
     fn damage(&mut self, r: Rect) {
         if !self.scene_ok {
             return;
@@ -7257,10 +7548,10 @@ impl Desk {
         // Anche le finestre toccate (alcune hanno barre laterali smerigliate) si ridisegnano intere.
         let mut r = r;
         let bar = Rect::new(0, 0, self.w, self.th.bar_h);
-        let dock = self.dock_layout().1.inset(-24);
+        let basso = self.zone_basso();
         for _ in 0..3 {
             let wins = self.wins.iter().filter(|w| w.space == self.space && !w.min).map(|w| w.frame.inset(-48));
-            for z in [bar, dock].into_iter().chain(wins) {
+            for z in [bar].into_iter().chain(basso.iter().copied()).chain(wins) {
                 if !r.intersect(&z).is_empty() {
                     r = r.union(&z);
                 }
@@ -7392,6 +7683,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
         AppKind::Installer => "Installa le app dai pacchetti .hpk",
+        AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }
@@ -7613,7 +7905,8 @@ impl Desk {
 
     /// Linguetta dell'Orizzonte di una finestra (prove e anteprime).
     pub fn horizon_tab(&self, id: u32) -> Option<Rect> {
-        self.dock_layout_raw(false).0.into_iter().find(|(d, _)| matches!(d, DockItem::Sheet(x) if *x == id)).map(|(_, r)| r)
+        let k = self.index(id).map(|i| self.wins[i].app.kind());
+        self.dock_layout_raw(false).0.into_iter().find(|(d, _)| matches!(d, DockItem::Sheet(x) if *x == id) || matches!(d, DockItem::Gruppo(a) if Some(*a) == k)).map(|(_, r)| r)
     }
 
     pub fn double_click(&mut self, x: i32, y: i32) {

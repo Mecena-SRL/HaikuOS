@@ -134,12 +134,12 @@ voci! {
     Quick mode "Luce"; Quick accent "Accento"; Quick wallpaper "Sfondo"; Quick text_pct "Testo";
     Quick anim_ms "Movimento"; Quick spring "Movimento"; Quick left_hand "Mano"; Quick forma "Forma";
     Appearance mode "Luce"; Appearance accent "Colore d'accento"; Appearance radius_u "Raggio degli angoli";
-    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barra in alto"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
+    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barre"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
     Spaces spaces "Numero di tavoli"; Spaces dynamic_spaces "Tavoli dinamici";
     Spaces full_space "Schermo intero su un tavolo proprio"; Spaces hot_corner "Angolo attivo in alto a sinistra";
     Dock dock "Posizione"; Dock dock_start "Allinea all'inizio"; Dock dock_size "Dimensione"; Dock magnify "Ingrandimento";
     Dock dock_hide "Nascondi"; Dock task_line "Indicatore dei fogli aperti"; Dock launch "Rimbalzo all'avvio";
-    Dock dock_minimized "Fogli ridotti nella barra"; Dock dock_trash "Cestino nella barra";
+    Dock dock_minimized "Fogli ridotti nella barra"; Dock dock_trash "Cestino nella barra"; Dock nomi "Nomi dei fogli";
     Windows buttons_left "Pulsanti del foglio"; Windows buttons "Stile dei pulsanti"; Windows title "Titolo";
     Windows anim_ms "Movimento"; Windows spring "Movimento"; Windows tiling "Affianca trascinando ai bordi";
     Windows hover_symbols "Simboli sui pulsanti"; Windows icone_titolo "Icona dell'app";
@@ -497,6 +497,7 @@ impl Settings {
             89 => c.bar = if c.bar == Bar::TopAuto { Bar::TopFixed } else { Bar::TopAuto },
             90 => c.barra_full = !c.barra_full,
             91 => c.icone_titolo = !c.icone_titolo,
+            92 => c.nomi = !c.nomi,
             34 => c.magnify = if c.magnify > 100 { 100 } else { 150 },
             36 => c.desktop_icons = !c.desktop_icons,
             37 => c.wallpaper = Wallpaper::Dynamic,
@@ -883,7 +884,7 @@ impl Settings {
                 let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno");
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(3);
-                let c = line!(g, 0, "Barra in alto", "");
+                let c = line!(g, 0, "Barre", "In alto e in basso");
                 self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
                 let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto");
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
@@ -914,7 +915,9 @@ impl Settings {
                 let g = group!(1);
                 let c = line!(g, 0, "Nascondi", "");
                 self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
-                let g = group!(4);
+                let g = group!(5);
+                let c = line!(g, 4, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app");
+                self.toggle_at(p, cx, c, cfg.nomi, 92);
                 let c = line!(g, 0, "Indicatore dei fogli aperti", "");
                 self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
                 let c = line!(g, 1, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento");

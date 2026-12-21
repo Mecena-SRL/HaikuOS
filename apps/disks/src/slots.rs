@@ -31,13 +31,15 @@ pub struct Env {
     pub try_: Option<u8>,
     /// Slot avviato ora (lo scrive GRUB).
     pub boot: Option<u8>,
+    /// Ultimo slot provato (lo scrive GRUB col tentativo): se non è quello avviato, la prova è fallita.
+    pub tried: Option<u8>,
 }
 
 impl Env {
     /// Blocco `grubenv` di 1024 byte, riempito di `#` come fa GRUB.
     pub fn block(&self) -> Vec<u8> {
         let c = |o: Option<u8>| o.map(|b| (b as char).to_string()).unwrap_or_default();
-        let mut v = format!("# GRUB Environment Block\nhaiku_slot={}\nhaiku_try={}\nhaiku_boot={}\n", self.slot as char, c(self.try_), c(self.boot)).into_bytes();
+        let mut v = format!("# GRUB Environment Block\nhaiku_slot={}\nhaiku_try={}\nhaiku_boot={}\nhaiku_tried={}\n", self.slot as char, c(self.try_), c(self.boot), c(self.tried)).into_bytes();
         v.resize(1024, b'#');
         v
     }
@@ -52,6 +54,7 @@ impl Env {
                 Some(("haiku_slot", v)) => e.slot = one(v).unwrap_or(b'a'),
                 Some(("haiku_try", v)) => e.try_ = one(v),
                 Some(("haiku_boot", v)) => e.boot = one(v),
+                Some(("haiku_tried", v)) => e.tried = one(v),
                 _ => {}
             }
         }
@@ -112,14 +115,30 @@ pub fn arm(d: &Dev, s: u8) -> Result<(), ()> {
     write(d, &e)
 }
 
-/// Avvio sano: lo slot avviato diventa quello buono. `true` se è cambiato qualcosa.
-pub fn confirm(d: &Dev) -> Result<bool, ()> {
+/// Esito di `confirm`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirm {
+    /// Niente da fare: si è avviato lo slot buono.
+    Same,
+    /// Lo slot provato è partito: ora è quello buono.
+    Promoted,
+    /// Lo slot provato (`u8`) non è partito: si è tornati a quello buono.
+    RolledBack(u8),
+}
+
+/// Avvio sano: lo slot avviato diventa quello buono e si dice com'è andata l'ultima prova.
+pub fn confirm(d: &Dev) -> Result<Confirm, ()> {
     let mut e = read(d).ok_or(())?;
-    match e.boot {
-        Some(b) if b != e.slot => {
-            e.slot = b;
-            write(d, &e).map(|_| true)
-        }
-        _ => Ok(false),
+    let boot = e.boot.unwrap_or(e.slot);
+    let r = match e.tried {
+        Some(t) if t != boot => Confirm::RolledBack(t),
+        _ if boot != e.slot => Confirm::Promoted,
+        _ => Confirm::Same,
+    };
+    if r != Confirm::Same || e.tried.is_some() {
+        e.slot = boot;
+        e.tried = None;
+        write(d, &e)?;
     }
+    Ok(r)
 }

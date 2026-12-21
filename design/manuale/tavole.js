@@ -53,7 +53,7 @@
   for (const t of TOKENS.spacing.tokens) add('#spaziature', `<div class="spazio"><code>${t.name}</code><i style="width:${parseInt(t.value) * 4}px"></i><span class="nota" style="font-size:12px">${t.usage}</span></div>`);
   add('#spaziature', '<p class="didascalia">Le barre sono ingrandite 4 volte.</p>');
   add('#altezze', `<tr><th></th><th>Scrivania</th><th>Telefono, tablet</th><th>Tastierino</th><th>TV, console</th><th>Terminale</th></tr>
-    ${[['Riga di elenco e menu', 26, 44, 22, 48, '1 cella'], ['Intestazione del foglio', 40, 52, 20, 48, '1 cella'], ['Comandi del foglio', '20, passo 25', '22 sul tablet', '—', '—', '—'], ['Barra di sistema', '30 (isole 26)', 28, 14, '—', '1 cella'], ['Orizzonte', 38, 48, '22 (tasti funzione)', '48 (riga del pad)', '1 cella'],
+    ${[['Riga di elenco e menu', 26, 44, 22, 48, '1 cella'], ['Intestazione del foglio', 40, 52, 20, 48, '1 cella'], ['Comandi del foglio', '20, passo 25', '22 sul tablet', '—', '—', '—'], ['Barra di sistema', '30 (isole 26)', 28, 14, '—', '1 cella'], ['Orizzonte', '38 (isole 44)', 48, '22 (tasti funzione)', '48 (riga del pad)', '1 cella'],
        ['Segno', 16, 24, 16, '24–32', '1 carattere'], ['Corpo del testo', 13, 16, 13, 20, '8×16'], ['Bersaglio minimo', 24, 44, 'un tasto', 'il fuoco', 'una cella']].map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}`);
 
   const GRIGLIE = [
@@ -240,6 +240,13 @@
   // ── icone segnaposto, alla fine perché le tavole sopra ne aggiungono ────────────────────
   $$('i[data-s]').forEach(i => i.innerHTML = S(i.dataset.s, +i.dataset.z || 16, !!i.dataset.z));
   $$('i[data-t]').forEach(i => i.innerHTML = dim(tessera(tes(i.dataset.t), TINTE[tema(i)]), +i.dataset.z || 48));
+  // Isole in basso: tessere tonde; Scaricati è la cartella d'ambra col segno scuro, l'Indice il logo.
+  const LOGO = '<svg viewBox="0 0 100 100"><defs><linearGradient id="lg" x2="0" y2="1"><stop offset="0" stop-color="#1B2A4A"/><stop offset="1" stop-color="#34507F"/></linearGradient></defs><circle cx="50" cy="50" r="50" fill="url(#lg)"/><rect x="22" y="34" width="30" height="9" rx="4.5" fill="#F4EFE6"/><rect x="22" y="50" width="46" height="9" rx="4.5" fill="#F4EFE6"/><rect x="22" y="66" width="30" height="9" rx="4.5" fill="#F2CC8F"/><circle cx="70" cy="36" r="10" fill="#E07A5F"/></svg>';
+  const SCARICATI = c => '<svg viewBox="0 0 28 28"><circle cx="14" cy="14" r="14" fill="' + c.cartella + '"/><g transform="translate(5.5 5.5) scale(1.0625)" fill="none" stroke="rgba(0,0,0,.6)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" color="rgba(0,0,0,.6)"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno('scarica') + '</g></svg>';
+  $$('i[data-tt]').forEach(i => {
+    const c = TINTE[tema(i)], t = i.dataset.tt;
+    i.innerHTML = dim(t === 'logo' ? LOGO : t === 'scaricati' ? SCARICATI(c) : tonda(tes(t), c), +i.dataset.z || 28);
+  });
   $$('i[data-f]').forEach(i => i.innerHTML = dim(foglio(FOGLI.find(f => f[0] === i.dataset.f), TINTE[tema(i)]), +i.dataset.z || 48));
   $$('i[data-k]').forEach(i => i.innerHTML = dim(cartella(CARTELLE.find(k => k[0] === i.dataset.k), TINTE[tema(i)]), +i.dataset.z || 48));
   await document.fonts.ready;

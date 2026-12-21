@@ -72,6 +72,8 @@ prova-spegni = []
 prova-s3 = []
 # Prova di rete in QEMU: scarica manifest e immagine da http://10.0.2.2:8080 al boot.
 net-test = []
+# Prova degli aggiornamenti: dopo la conferma scarica e scrive lo slot libero da HAIKU_UPDATE_BASE.
+update-test = []
 # Hotspot: condivide la prima scheda con indirizzo sulla prima senza (rete 192.168.77.0/24).
 hotspot = []
 # Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).

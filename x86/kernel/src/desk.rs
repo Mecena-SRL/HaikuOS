@@ -94,8 +94,14 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
+    if let Some(f) = fo {
+        crate::update::set_fb(f);
+    }
     haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
     let mut d = Desk::new(w, h, scale);
+    if crate::mem::inst_module().is_some() {
+        d.set_live();
+    }
     if fo.is_none() {
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     }
@@ -156,7 +162,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::nasd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
-                crate::update::confirm();
+                if let Some(b) = crate::update::confirm() {
+                    let body = alloc::format!("La build {b} non è partita: sei sulla build {}. Il sistema funziona come prima.", haiku_desk::updates::build());
+                    d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento non riuscito", &body);
+                }
+                if cfg!(feature = "update-test") {
+                    let _ = (crate::update::HOOKS.install)(false);
+                }
             }
             upd_t = crate::timer::now_us() + 86_400_000_000;
             if let Some(b) = d.cfg.upd_auto.then(|| crate::update::auto(d.cfg.upd_anteprima)).flatten() {
@@ -225,6 +237,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
                 (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
+                moved = true;
+            }
+            (Some(haiku_desk::app::AppKind::Setup), Some(f)) => {
+                install(f, &mut dec);
+                d.invalidate();
                 moved = true;
             }
             (Some(haiku_desk::app::AppKind::Disks), Some(f)) => {

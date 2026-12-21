@@ -35,8 +35,9 @@ head -c 4096 /dev/urandom > build/rotto.bin
 arm build/rotto.bin
 boot 40
 ok "slot B rotto: tentativo consumato" '[ -z "$(env try)" ]'
-boot 40   # il PC si riavvia (o lo spegne chi lo usa): si riparte dallo slot buono
+boot 80   # il PC si riavvia (o lo spegne chi lo usa): si riparte dallo slot buono
 ok "slot B rotto: si torna ad A" '[ "$(env slot)" = a ] && [ "$(env boot)" = a ] && grep -qa "HaikuOS 0.1" build/slots.log'
+ok "slot B rotto: il kernel se ne accorge e avvisa" 'grep -qa "non è partita" build/slots.log && [ -z "$(env tried)" ]'
 cp build/kernel.bin build/kbuono.bin
 arm build/kbuono.bin
 boot 90

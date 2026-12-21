@@ -14,7 +14,7 @@ ROOTDEV="$(findmnt -no SOURCE / | sed 's/[0-9]*$//;s/p[0-9]*$//')"
 echo "Piano per $DEV ($(lsblk -dno SIZE "$DEV")):"
 echo "  1. tabella GPT nuova (CANCELLA TUTTO)"
 echo "  2. partizione 1: EFI FAT32, 256 MiB, con GRUB; 2-3: slot di sistema A e B, 128 MiB"
-echo "  3. avvio: EFI/BOOT/BOOTX64.EFI (UEFI, Secure Boot spento)"
+echo "  3. avvio: EFI/BOOT/BOOTX64.EFI (UEFI; GRUB firmato, firma GPG sui file)"
 [ "${2:-}" = "--yes" ] || { echo "anteprima: aggiungi --yes per installare"; exit 0; }
 read -r -p "digita il nome del disco ($DEV) per confermare: " ok
 [ "$ok" = "$DEV" ] || { echo "annullato"; exit 1; }

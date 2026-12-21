@@ -4,7 +4,7 @@
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
-use crate::icons::{draw_app, AppIcon};
+use crate::icons::{draw_sym, Sym};
 use crate::input::Mods;
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -106,14 +106,28 @@ pub struct Installer {
     name: String,
     id: String,
     version: String,
+    /// Impronta dello sviluppatore, a gruppi di 4 cifre.
     dev: String,
+    files: usize,
+    size: u64,
     /// Permessi chiesti oltre a schermo e tastiera, e quelli che l'utente accende.
     asks: u32,
     pub allow: u32,
     pub for_all: bool,
     pub msg: &'static str,
+    /// Quando è comparsa la schermata: i pulsanti si armano dopo `ARM_MS` (niente clic per sbaglio).
+    shown: Option<u32>,
+    armed: bool,
+    /// Password giusta (`go("sblocca")`): `tick` installa.
+    confirmed: bool,
     hits: super::mini::Hits,
 }
+
+/// Pausa prima che Continua/Installa rispondano, come i dialoghi di sicurezza dei browser.
+pub const ARM_MS: u32 = 700;
+
+/// Permessi che meritano un avviso: rete, scrittura, fotocamera, background, altre app.
+const DELICATI: u32 = Caps::NET.bits() | Caps::FS_WRITE.bits() | Caps::CAMERA.bits() | Caps::BACKGROUND.bits() | Caps::SPAWN.bits();
 
 fn why(e: Error) -> &'static str {
     match e {
@@ -135,6 +149,19 @@ fn why_install(e: InstallError) -> &'static str {
     }
 }
 
+fn sym_of(bit: u32) -> Sym {
+    match Caps::from_bits(bit) {
+        Caps::AUDIO => Sym::Volume,
+        Caps::FS_READ => Sym::Folder,
+        Caps::FS_WRITE => Sym::Edit,
+        Caps::NET => Sym::Wifi,
+        Caps::SPAWN => Sym::Window,
+        Caps::BACKGROUND => Sym::Moon,
+        Caps::CAMERA => Sym::Camera,
+        _ => Sym::Info,
+    }
+}
+
 impl Installer {
     pub fn new(fs: &Fs, file: Option<Id>) -> Installer {
         let bytes = file.and_then(|f| match &fs.node(f).kind {
@@ -145,19 +172,25 @@ impl Installer {
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Installer {
-        let mut s = Installer { bytes, step: Step::Check, name: String::new(), id: String::new(), version: String::new(), dev: String::new(), asks: 0, allow: 0, for_all: false, msg: "", hits: Default::default() };
-        let r = match root() {
-            None => Err("Questo sistema non ha ancora la chiave dei pacchetti."),
-            Some(k) => Package::parse(&s.bytes).and_then(|p| p.verify(&k).map(|m| (p.dev_key[..4].to_vec(), m))).map_err(why).and_then(|(d, m)| {
-                if m.has_arch(ARCH) { Ok((d, m)) } else { Err(why_install(InstallError::Arch)) }
-            }).map(|(d, m)| {
-                let [a, b, c] = m.version;
-                (format!("{:02x}{:02x}{:02x}{:02x}", d[0], d[1], d[2], d[3]), String::from(m.name), String::from(m.id), format!("{a}.{b}.{c}"), m.caps.bits())
-            }),
+        let mut s = Installer {
+            bytes, step: Step::Check, name: String::new(), id: String::new(), version: String::new(), dev: String::new(),
+            files: 0, size: 0, asks: 0, allow: 0, for_all: false, msg: "", shown: None, armed: false, confirmed: false, hits: Default::default(),
         };
+        let r = root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.").and_then(|k| {
+            let p = Package::parse(&s.bytes).map_err(why)?;
+            let m = p.verify(&k).map_err(why)?;
+            if !m.has_arch(ARCH) {
+                return Err(why_install(InstallError::Arch));
+            }
+            let d = p.dev_key;
+            let dev = (0..4).map(|i| format!("{:02x}{:02x}", d[2 * i], d[2 * i + 1])).collect::<Vec<_>>().join(" ");
+            let [a, b, c] = m.version;
+            let (n, z) = p.files().fold((0, 0u64), |(n, z), f| (n + 1, z + f.data.len() as u64));
+            Ok((dev, String::from(m.name), String::from(m.id), format!("{a}.{b}.{c}"), m.caps.bits(), n, z))
+        });
         match r {
-            Ok((dev, name, id, version, caps)) => {
-                (s.dev, s.name, s.id, s.version) = (dev, name, id, version);
+            Ok((dev, name, id, version, caps, n, z)) => {
+                (s.dev, s.name, s.id, s.version, s.files, s.size) = (dev, name, id, version, n, z);
                 s.asks = caps & !Caps::FREE.bits();
             }
             Err(m) => (s.step, s.msg) = (Step::Failed, m),
@@ -169,7 +202,7 @@ impl Installer {
         if for_all { "/Applications".into() } else { format!("{}/Applications", fs.path(fs.home)) }
     }
 
-    /// Installa davvero; poi salva i permessi scelti.
+    /// Installa davvero (il pacchetto si verifica di nuovo qui); poi salva i permessi scelti.
     pub fn run(&mut self, fs: &mut Fs, now: u32) {
         let base = Self::base(fs, self.for_all);
         let r = root().ok_or(InstallError::Package(Error::Chain)).and_then(|k| install(&mut FsStore { fs, now }, &self.bytes, &k, &base, ARCH).map(|_| ()));
@@ -179,25 +212,62 @@ impl Installer {
                     crate::perms::set(&self.id, self.asks & self.allow, true);
                     crate::perms::set(&self.id, self.asks & !self.allow, false);
                 }
-                self.step = Step::Done;
+                self.go_to(Step::Done);
             }
             Err(e) => (self.step, self.msg) = (Step::Failed, why_install(e)),
         }
     }
 
+    fn go_to(&mut self, st: Step) {
+        (self.step, self.shown, self.armed) = (st, None, false);
+    }
+
     fn press(&mut self, cx: &mut Ctx, id: u16) {
+        // Avanti e Installa solo a pulsanti armati.
+        if id == 1 && !self.armed {
+            return;
+        }
         match (self.step, id) {
             (_, 0) => cx.reqs.push(Req::CloseMe),
-            (Step::Check, 1) => self.step = if self.asks != 0 { Step::Perms } else { Step::Where },
-            (Step::Perms, 1) => self.step = Step::Where,
-            (Step::Perms, 2) => self.step = Step::Check,
-            (Step::Where, 2) => self.step = if self.asks != 0 { Step::Perms } else { Step::Check },
+            (Step::Check, 1) => self.go_to(if self.asks != 0 { Step::Perms } else { Step::Where }),
+            (Step::Perms, 1) => self.go_to(Step::Where),
+            (Step::Perms, 2) => self.go_to(Step::Check),
+            (Step::Where, 2) => self.go_to(if self.asks != 0 { Step::Perms } else { Step::Check }),
+            // Prima la password della persona (se ne ha una): il sistema risponde con `go("sblocca")`.
+            (Step::Where, 1) if cx.has_password => cx.reqs.push(Req::Unlock(AppKind::Installer)),
             (Step::Where, 1) => self.run(cx.fs, cx.now_min),
             (Step::Perms, b @ 100..=131) => self.allow ^= 1 << (b - 100),
             (Step::Where, 10) => self.for_all = false,
             (Step::Where, 11) if cx.user.1 => self.for_all = true,
+            (Step::Done, 3) => {
+                let base = Self::base(cx.fs, self.for_all);
+                if let Some(d) = cx.fs.resolve(crate::fs::ROOT, &format!("{base}/{}", self.id)) {
+                    cx.reqs.push(Req::Open(d));
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Riquadro con righe: simbolo, titolo, sottotitolo. Ritorna la y sotto.
+    fn card(p: &mut Painter, cx: &mut Ctx, r: Rect, rows: &[(Sym, Color, &str, &str)]) -> i32 {
+        let th = cx.th;
+        let rh = th.fs * 2 + 22;
+        let box_ = Rect::new(r.x, r.y, r.w, rh * rows.len() as i32);
+        p.rrect(box_, 10, th.field);
+        for (i, (sy, c, a, b)) in rows.iter().enumerate() {
+            let y = r.y + rh * i as i32;
+            if i > 0 {
+                p.fill(Rect::new(r.x + 48, y, r.w - 60, 1), th.sep);
+            }
+            let k = 26;
+            let ic = Rect::new(r.x + 12, y + (rh - k) / 2, k, k);
+            p.circle(ic.cx(), ic.cy(), k / 2, fade(*c, 40));
+            draw_sym(p, cx.icons, *sy, ic.centered(15, 15), *c);
+            p.text_fit(r.x + 50, y + 9, th.fs, a, th.text, r.w - 62, Weight::Medium);
+            p.text_fit(r.x + 50, y + 13 + th.fs, th.fs_small, b, th.text2, r.w - 62, Weight::Regular);
+        }
+        box_.b()
     }
 }
 
@@ -209,92 +279,175 @@ impl App for Installer {
         String::new()
     }
     fn size(&self) -> (i32, i32) {
-        (460, 400)
+        (480, 470)
     }
     fn min_size(&self) -> (i32, i32) {
-        (300, 340)
+        (320, 420)
+    }
+    fn go(&mut self, to: &str) {
+        self.confirmed = to == "sblocca" && self.step == Step::Where;
+    }
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        if core::mem::take(&mut self.confirmed) {
+            self.run(cx.fs, cx.now_min);
+            return true;
+        }
+        let t0 = *self.shown.get_or_insert(cx.now_ms);
+        let arm = cx.now_ms.wrapping_sub(t0) >= ARM_MS;
+        let changed = arm != self.armed;
+        self.armed = arm;
+        changed || !arm
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = cx.th;
+        let tr = crate::lang::tr;
         self.hits.clear();
-        let pad = 20;
-        let k = 56;
-        let ir = Rect::new(r.x + pad, r.y + pad, k, k);
-        draw_app(p, cx.icons, AppIcon::Archive, ir);
-        let tx = ir.r() + 14;
-        let tw = r.r() - pad - tx;
+        let pad = 22;
+        let inner = Rect::new(r.x + pad, r.y, r.w - 2 * pad, r.h);
+        // Intestazione: tessera del pacchetto su un fondo caldo, nome grande, versione e peso.
+        let k = 60;
+        let ir = Rect::new(inner.x, r.y + 18, k, k);
+        // Tessera del pacchetto: scatola in accento con la freccia che entra.
+        p.shadow(ir, 14, 10, 3, rgba(0, 50));
+        p.rrect_grad(ir, 14, mix(th.accent, rgb(0xFFFFFF), 60), th.accent);
+        draw_sym(p, cx.icons, Sym::Download, ir.centered(30, 30), rgb(0xFFFFFF));
+        let tx = ir.r() + 16;
+        let tw = inner.r() - tx;
         let (title, sub) = match self.step {
-            Step::Failed => (String::from("Impossibile installare"), String::from(self.msg)),
-            Step::Done => (format!("{} è installata", self.name), String::from("La trovi tra le applicazioni.")),
-            _ => (format!("Installa {}", self.name), format!("Versione {} · sviluppatore {}", self.version, self.dev)),
+            Step::Failed if self.name.is_empty() => (String::from(tr("Pacchetto non valido")), String::from(tr("Non è stato installato niente."))),
+            Step::Failed => (self.name.clone(), format!("{} {}", tr("Versione"), self.version)),
+            _ => (self.name.clone(), format!("{} {} · {} · {} file", tr("Versione"), self.version, crate::fs::human_size(self.size), self.files)),
         };
-        p.title_fit(tx, ir.y + 4, th.fs_title, &title, th.text, tw);
-        p.text_fit(tx, ir.y + 8 + th.fs_title * 5 / 4, th.fs_small, &sub, th.text2, tw, Weight::Regular);
-        let mut y = ir.b() + 22;
-        let line = th.fs + 18;
-        let body = Rect::new(r.x + pad, y, r.w - 2 * pad, 0);
+        p.title_fit(tx, ir.y + 6, th.fs_title * 5 / 4, &title, th.text, tw);
+        p.text_fit(tx, ir.y + 14 + th.fs_title * 3 / 2, th.fs_small, &sub, th.text2, tw, Weight::Regular);
+        let mut y = ir.b() + 18;
+        // Passi: tre tacche con il nome, quella corrente in accento.
+        if matches!(self.step, Step::Check | Step::Perms | Step::Where) {
+            let names = ["Verifica", "Permessi", "Dove"];
+            let cur = match self.step { Step::Check => 0, Step::Perms => 1, _ => 2 };
+            let w = (inner.w - 16) / 3;
+            for (i, n) in names.iter().enumerate() {
+                let x = inner.x + i as i32 * (w + 8);
+                let c = if i <= cur { th.accent } else { th.sep };
+                p.rrect(Rect::new(x, y, w, 4), 2, c);
+                p.text_fit(x, y + 9, th.fs_small, tr(n), if i == cur { th.text } else { th.text3 }, w, if i == cur { Weight::Medium } else { Weight::Regular });
+            }
+            y += th.fs_small + 24;
+        }
+        let body = Rect::new(inner.x, y, inner.w, 0);
+        let ok = th.green;
         match self.step {
             Step::Check => {
-                for t in ["✓ Firma verificata da HaikuOS", "✓ File integri, nessuno script", "✓ Gira nella sua sandbox"] {
-                    p.text(body.x, y, th.fs, crate::lang::tr(t), th.text);
-                    y += line;
-                }
+                let dev = format!("{} {}", tr("Sviluppatore"), self.dev);
+                let rows = [
+                    (Sym::Shield, ok, tr("Firmato e autorizzato da HaikuOS"), dev.as_str()),
+                    (Sym::Check, ok, tr("Integro"), tr("Ogni file corrisponde alla firma")),
+                    (Sym::Lock, ok, tr("Nessuno script, nella sua sandbox"), tr("Non può cambiare il sistema")),
+                ];
+                Self::card(p, cx, body, &rows);
             }
             Step::Perms => {
-                p.text_m(body.x, y, th.fs, crate::lang::tr("L'app chiede di:"), th.text);
-                y += line;
-                for b in 0..32u16 {
-                    if self.asks >> b & 1 == 0 {
-                        continue;
+                p.text_m(body.x, y, th.fs, tr("L'app chiede di:"), th.text);
+                y += th.fs + 12;
+                let rh = th.fs + 22;
+                let n = self.asks.count_ones() as i32;
+                p.rrect(Rect::new(body.x, y, body.w, rh * n), 10, th.field);
+                for (i, b) in (0..32u16).filter(|b| self.asks >> b & 1 != 0).enumerate() {
+                    let row = Rect::new(body.x, y + rh * i as i32, body.w, rh);
+                    if i > 0 {
+                        p.fill(Rect::new(row.x + 44, row.y, row.w - 56, 1), th.sep);
                     }
-                    let row = Rect::new(body.x, y - 4, body.w, line);
-                    let n = crate::perms::names(1 << b);
-                    p.text_fit(row.x, y, th.fs, n.first().copied().unwrap_or(""), th.text, row.w - 50, Weight::Regular);
-                    ui::toggle(p, Rect::new(row.r() - 34, row.y, 34, row.h), self.allow >> b & 1 != 0, th);
+                    let c = if 1 << b & DELICATI != 0 { th.seal } else { th.accent };
+                    draw_sym(p, cx.icons, sym_of(1 << b), Rect::new(row.x + 14, row.cy() - 9, 18, 18), c);
+                    let name = crate::perms::names(1 << b).first().copied().unwrap_or("");
+                    p.text_fit(row.x + 44, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, name, th.text, row.w - 100, Weight::Regular);
+                    ui::toggle(p, Rect::new(row.r() - 46, row.y, 34, row.h), self.allow >> b & 1 != 0, th);
                     self.hits.area(row, 100 + b);
-                    y += line;
                 }
-                p.text_fit(body.x, y + 4, th.fs_small, crate::lang::tr("Puoi cambiarli dopo in Impostazioni › Privacy e permessi."), th.text2, body.w, Weight::Regular);
+                y += rh * n + 12;
+                if self.asks & DELICATI != 0 {
+                    let w = Rect::new(body.x, y, body.w, th.fs_small * 2 + 16);
+                    p.rrect(w, 8, fade(th.seal, 30));
+                    draw_sym(p, cx.icons, Sym::Info, Rect::new(w.x + 10, w.y + 8, 14, 14), th.seal);
+                    p.text_fit(w.x + 32, w.y + 7, th.fs_small, tr("Accendi solo ciò che ti serve: tutto parte spento."), th.text, w.w - 42, Weight::Medium);
+                    p.text_fit(w.x + 32, w.y + 9 + th.fs_small + 2, th.fs_small, tr("Puoi cambiarli in Impostazioni › Privacy e permessi."), th.text2, w.w - 42, Weight::Regular);
+                }
             }
             Step::Where => {
-                let opts = [(false, "Solo per me", "Nella tua cartella Applicazioni"), (true, "Per tutti", "Serve un amministratore")];
-                for (i, (all, a, b)) in opts.into_iter().enumerate() {
-                    let row = Rect::new(body.x, y - 6, body.w, line + th.fs);
+                let opts = [(false, Sym::User, "Solo per me", "Nella tua cartella Applicazioni"), (true, Sym::Home, "Per tutti", "Solo un amministratore, con la password")];
+                for (i, (all, sy, a, b)) in opts.into_iter().enumerate() {
+                    let row = Rect::new(body.x, y, body.w, th.fs * 2 + 26);
                     let on = self.for_all == all;
                     let off = all && !cx.user.1;
+                    p.rrect(row, 10, if on { fade(th.accent, 26) } else { th.field });
                     if on {
-                        p.rrect(row, 8, th.sel_soft);
+                        p.stroke(row, 10, 2, th.accent);
                     }
-                    p.circle(row.x + 14, row.cy(), 7, if on { th.accent } else { th.sep });
-                    let c = if off { th.text3 } else { th.text };
-                    p.text_m(row.x + 30, row.y + 6, th.fs, crate::lang::tr(a), c);
-                    p.text(row.x + 30, row.y + 8 + th.fs + 2, th.fs_small, crate::lang::tr(b), th.text2);
+                    let c = if off { th.text3 } else if on { th.accent } else { th.text2 };
+                    draw_sym(p, cx.icons, sy, Rect::new(row.x + 14, row.cy() - 10, 20, 20), c);
+                    p.text_fit(row.x + 46, row.y + 10, th.fs, tr(a), if off { th.text3 } else { th.text }, row.w - 80, Weight::Medium);
+                    p.text_fit(row.x + 46, row.y + 14 + th.fs, th.fs_small, tr(b), th.text2, row.w - 80, Weight::Regular);
+                    p.ring(row.r() - 22, row.cy(), 8, 2, if on { th.accent } else { th.sep });
+                    if on {
+                        p.circle(row.r() - 22, row.cy(), 4, th.accent);
+                    }
                     self.hits.area(row, 10 + i as u16);
-                    y += row.h + 8;
+                    y += row.h + 10;
+                }
+                if cx.has_password {
+                    draw_sym(p, cx.icons, Sym::Lock, Rect::new(body.x + 2, y + 4, 13, 13), th.text2);
+                    p.text_fit(body.x + 22, y + 2, th.fs_small, tr("Prima di installare ti chiederò la password."), th.text2, body.w - 22, Weight::Regular);
                 }
             }
-            Step::Done | Step::Failed => {}
-        }
-        let bh = th.fs + 16;
-        let bw = 110;
-        let by = r.b() - pad - bh;
-        let main = Rect::new(r.r() - pad - bw, by, bw, bh);
-        let back = Rect::new(main.x - 10 - bw, by, bw, bh);
-        let tr = crate::lang::tr;
-        match self.step {
-            Step::Check | Step::Perms => {
-                self.hits.button(p, th, main, tr("Continua"), true, 1);
-                if self.step == Step::Check {
-                    self.hits.button(p, th, back, tr("Annulla"), false, 0);
+            Step::Done | Step::Failed => {
+                let done = self.step == Step::Done;
+                let c = if done { ok } else { th.seal };
+                let cy = y + 46;
+                p.circle(r.cx(), cy, 34, fade(c, 36));
+                p.circle(r.cx(), cy, 24, c);
+                draw_sym(p, cx.icons, if done { Sym::Check } else { Sym::Block }, Rect::new(r.cx() - 12, cy - 12, 24, 24), rgb(0xFFFFFF));
+                let (a, b) = if done {
+                    (format!("{} {}", self.name, tr("è installata")), String::from(tr(if self.for_all { "In Applicazioni, per tutti." } else { "Nella tua cartella Applicazioni." })))
                 } else {
-                    self.hits.button(p, th, back, tr("Indietro"), false, 2);
-                }
+                    (String::from(tr("Impossibile installare")), String::from(tr(self.msg)))
+                };
+                p.center_ex(Rect::new(r.x, cy + 46, r.w, th.fs_title * 3 / 2), th.fs_title, &a, th.text, crate::text::Face::Title, Weight::Regular);
+                p.text_center(Rect::new(r.x + pad, cy + 50 + th.fs_title * 3 / 2, r.w - 2 * pad, th.fs + 6), th.fs_small, &b, th.text2, Weight::Regular);
             }
-            Step::Where => {
-                self.hits.button(p, th, main, tr("Installa"), true, 1);
+        }
+        // Pulsanti in fondo: il principale a destra, armato dopo una breve pausa.
+        let bh = th.fs + 18;
+        let bw = 120;
+        let by = r.b() - pad - bh;
+        let main = Rect::new(inner.r() - bw, by, bw, bh);
+        let back = Rect::new(main.x - 10 - bw, by, bw, bh);
+        p.fill(Rect::new(r.x, by - 14, r.w, 1), th.sep);
+        let primary = |p: &mut Painter, hits: &mut super::mini::Hits, label: &str, armed: bool| {
+            if armed {
+                hits.button(p, th, main, label, true, 1);
+            } else {
+                p.rrect(main, 6, fade(th.accent, 110));
+                p.text_center(main, th.fs, label, rgb(0xFFFFFF), Weight::Medium);
+            }
+        };
+        match self.step {
+            Step::Check => {
+                primary(p, &mut self.hits, tr("Continua"), self.armed);
+                self.hits.button(p, th, back, tr("Annulla"), false, 0);
+            }
+            Step::Perms => {
+                primary(p, &mut self.hits, tr("Continua"), self.armed);
                 self.hits.button(p, th, back, tr("Indietro"), false, 2);
             }
-            Step::Done | Step::Failed => self.hits.button(p, th, main, tr("Chiudi"), true, 0),
+            Step::Where => {
+                primary(p, &mut self.hits, tr("Installa"), self.armed);
+                self.hits.button(p, th, back, tr("Indietro"), false, 2);
+            }
+            Step::Done => {
+                self.hits.button(p, th, main, tr("Fine"), true, 0);
+                self.hits.button(p, th, back, tr("Mostra"), false, 3);
+            }
+            Step::Failed => self.hits.button(p, th, main, tr("Chiudi"), true, 0),
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
