@@ -207,8 +207,8 @@ h1{font-size:1.4em;color:#de7b63} a{color:#102139} li{margin:4px 0} .warn{border
 /// Tetti per pagina (il kernel ha un heap limitato): script e fogli di stile oltre questi si saltano.
 const MAX_SCRIPT_BYTES: usize = 512 * 1024;
 const MAX_SCRIPTS_TOTAL: usize = 1024 * 1024;
-const MAX_CSS_BYTES: usize = 512 * 1024;
-const MAX_CSS_TOTAL: usize = 1536 * 1024;
+const MAX_CSS_BYTES: usize = 1536 * 1024;
+const MAX_CSS_TOTAL: usize = 3 * 1024 * 1024;
 
 const READER_CSS: &str = "body{max-width:640px;margin:16px auto;font-size:18px;line-height:1.6;font-family:serif;color:#102139;background:#f7efe7} h1{font-size:1.6em} img{max-width:100%} a{color:#102139} blockquote{margin:12px 24px}";
 
@@ -567,7 +567,11 @@ impl Browser {
                 css.push(c);
             }
         }
-        for link in crate::stylesheet_links(&doc, &resp.url) {
+        for (link, media) in crate::stylesheet_links(&doc, &resp.url) {
+            // `media="print"` e simili: non si scarica nemmeno, gli altri si avvolgono in @media.
+            if media.as_deref().is_some_and(|m| m.split(',').all(|q| q.trim().to_ascii_lowercase().starts_with("print") || q.trim().eq_ignore_ascii_case("speech"))) {
+                continue;
+            }
             if security == Security::Secure && link.scheme() != "https" {
                 continue; // contenuto misto bloccato
             }
@@ -577,7 +581,11 @@ impl Browser {
             if let Ok(r) = client.get(&link) {
                 if (200..300).contains(&r.status) && r.body.len() <= MAX_CSS_BYTES && css_total + r.body.len() <= MAX_CSS_TOTAL {
                     css_total += r.body.len();
-                    css.push(decode_text(&r.body, r.charset().as_deref()));
+                    let text = decode_text(&r.body, r.charset().as_deref());
+                    css.push(match &media {
+                        Some(m) => alloc::format!("@media {m} {{\n{text}\n}}"),
+                        None => text,
+                    });
                 }
             }
         }
@@ -648,7 +656,7 @@ impl Browser {
         tab.reader = reader.is_some();
         let (src, css): (&str, Vec<&str>) = match &reader {
             Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
-            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).collect()),
+            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).chain(self.scripts.then_some(NOSCRIPT_CSS)).collect()),
         };
         let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
         tab.address = e.url.clone();
@@ -1046,6 +1054,8 @@ fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::a
 }
 
 /// Campo col fuoco nella pagina viva.
+/// Con gli script accesi `<noscript>` non si mostra (HTML §4.12.2).
+const NOSCRIPT_CSS: &str = "noscript{display:none!important}";
 const LIVE_CSS: &str = "[data-hkf]{border:2px solid #2b59e8}";
 
 /// Imposta o toglie (`None`) un attributo dell'elemento `id`.

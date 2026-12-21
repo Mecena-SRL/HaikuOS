@@ -65,6 +65,8 @@ pub enum Item {
     Bullet { x: f32, y: f32, size: f32, kind: BulletKind, color: Color },
     /// Immagine non decodificata: rettangolo, sorgente risolta e testo alternativo.
     Image { rect: Rect, src: Option<String>, alt: String },
+    /// Ritaglio (`overflow` diverso da visible): `Some` apre, `None` chiude l'ultimo aperto.
+    Clip { rect: Option<Rect> },
 }
 
 impl Item {
@@ -78,6 +80,12 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
+            Item::Clip { rect } => {
+                if let Some(r) = rect {
+                    r.x += dx;
+                    r.y += dy;
+                }
+            }
         }
     }
 
@@ -86,6 +94,7 @@ impl Item {
             Item::Rect { rect, .. } | Item::Image { rect, .. } => rect.x + rect.w,
             Item::Text { x, w, .. } => x + w,
             Item::Bullet { x, size, .. } => x + size,
+            Item::Clip { .. } => 0.0,
         }
     }
 }
@@ -335,6 +344,7 @@ pub fn layout_document_with_images(
                     Item::Rect { rect, .. } | Item::Image { rect, .. } => Some(rect.y + rect.h),
                     Item::Text { y, size, .. } => Some(y + size * 1.3),
                     Item::Bullet { y, size, .. } => Some(y + size),
+                    Item::Clip { .. } => None,
                 }).fold(0.0f32, f32::max);
                 height = height.max(bottom);
             }
@@ -552,7 +562,15 @@ impl<'a> Layout<'a> {
             }
             let tail = self.items.split_off(bg_index);
             self.items.extend(deco);
-            self.items.extend(tail);
+            if s.overflow_hidden && !tail.is_empty() {
+                // Il contenuto non esce dal padding box (CSS Overflow §3).
+                let inner = Rect { x: left + s.border(3), y: y + s.border(0), w: border_w - s.border(3) - s.border(1), h: border_h - s.border(0) - s.border(2) };
+                self.items.push(Item::Clip { rect: Some(inner) });
+                self.items.extend(tail);
+                self.items.push(Item::Clip { rect: None });
+            } else {
+                self.items.extend(tail);
+            }
         }
         // `display: block` dentro un <a href>: tutta l'area è cliccabile.
         if let Some(href) = self.link_of(n) {
