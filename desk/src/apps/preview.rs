@@ -73,11 +73,26 @@ impl App for Preview {
         self.doc.is_some() && k == Key::F(9)
     }
 
+    /// Il pannello di Okular è la barra laterale: il suo tasto lo mette il sistema accanto ai cerchi.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None]
+    }
+    /// Nei documenti Cerca sta nella casella del titolo (Ctrl+F).
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.doc.as_ref().map(|d| d.cerca())
+    }
+    fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
+        if let Some(d) = &mut self.doc {
+            d.cerca_key(k, m);
+        }
+    }
+
     fn head(&self) -> Vec<MenuItem> {
         if let Some(d) = &self.doc {
             return d.head();
         }
-        alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
+        // Ruotare e ingrandire sono due gruppi: un filo fra loro.
+        alloc::vec![MenuItem::new("Ruota a sinistra", "Ctrl R", 603).sym(Sym::Rotate), MenuItem::sep(), MenuItem::new("Zoom indietro", "Ctrl -", 602).sym(Sym::Minus), MenuItem::new("Zoom avanti", "Ctrl +", 601).sym(Sym::Plus)]
     }
     fn status(&self) -> Option<&str> {
         Some(self.doc.as_ref().map_or(&self.stat, |d| &d.stat))

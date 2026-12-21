@@ -72,6 +72,8 @@ pub const D_PASS: u16 = 806;
 const D_SIZE: u16 = 807;
 /// Voci di menu: fuori da 1-52 e 900-999, che sono del sistema.
 const M_TOOL: u16 = 1700; // 1700..=1708, come `Tool::ALL`
+/// La barra laterale (F9): la voce del ☰ e il tasto che il sistema mette nell'intestazione.
+const M_SIDE: u16 = 1709;
 
 const SAID: u32 = 4000;
 
@@ -212,6 +214,8 @@ pub struct Dischi {
     /// Finestra stretta: si vede l'elenco dei dispositivi invece di una pagina.
     list: bool,
     wide: bool,
+    /// Finestra larga: la barra laterale dei dispositivi si vede (F9 la toglie).
+    lato: bool,
     scroll: i32,
     total: i32,
     view: Rect,
@@ -235,7 +239,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -310,6 +314,15 @@ impl Dischi {
         } else {
             self.send(Action::SelectRow(i));
             self.reveal = Some(ROW + i as u16);
+        }
+    }
+
+    /// F9: larga, toglie o rimette la barra laterale; stretta, passa dall'elenco dei dispositivi alla pagina.
+    fn toggle_side(&mut self) {
+        if self.wide {
+            self.lato = !self.lato;
+        } else {
+            self.list = !self.list;
         }
     }
 
@@ -1071,7 +1084,11 @@ impl App for Dischi {
         self.m.as_ref().is_some_and(|m| matches!(m.dialog, Dialog::New { .. } | Dialog::Format { .. } | Dialog::Vol { .. } | Dialog::Unlock { .. }))
     }
     fn claims(&self, k: Key, m: Mods) -> bool {
-        m.ctrl && !m.alt && !m.sup && matches!(k, Key::Char('n') | Key::Char('z') | Key::Enter)
+        k == Key::F(9) || (m.ctrl && !m.alt && !m.sup && matches!(k, Key::Char('n') | Key::Char('z') | Key::Enter))
+    }
+    /// La barra laterale dei dispositivi è una parte di sistema: il suo tasto sta accanto ai cerchi.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [self.m.as_ref().map(|_| (M_SIDE, if self.wide { self.lato } else { self.list })), None]
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
@@ -1083,8 +1100,8 @@ impl App for Dischi {
             return self.nothing(p, r, &th, say("Questa macchina non ha dischi che Dischi possa gestire.", "This machine has no disks that Disks can manage."));
         }
         let m = self.m.take().unwrap();
-        let sb = if self.wide { ui::LATO } else { 0 };
-        if self.wide {
+        let sb = if self.wide && self.lato { ui::LATO } else { 0 };
+        if sb > 0 {
             self.side(cx, p, r, &m);
         }
         let area0 = Rect::new(r.x + sb, r.y, r.w - sb, r.h);
@@ -1186,6 +1203,7 @@ impl App for Dischi {
         let max = (self.total - self.view.h).max(0);
         let page = (self.view.h - 40).max(40);
         match k {
+            Key::F(9) => self.toggle_side(),
             Key::Esc if !self.wide && !self.list => self.list = true,
             Key::Up => self.step(pool, if pool { vol } else { row }.saturating_sub(1)),
             Key::Down => self.step(pool, if pool { vol } else { row } + 1),
@@ -1215,6 +1233,7 @@ impl App for Dischi {
             it(Tool::Apply, say("Applica le modifiche", "Apply the changes"), "Ctrl Invio", Sym::Check),
             MenuItem::sep(),
             MenuItem::new(say("Pool Kintsugi", "Kintsugi pool"), "", M_TOOL).on(pool),
+            MenuItem::new(say("Barra laterale", "Sidebar"), "F9", M_SIDE).on(if self.wide { self.lato } else { self.list }),
         ];
         alloc::vec![("Dischi", v)]
     }
@@ -1225,6 +1244,9 @@ impl App for Dischi {
         }
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+        if id == M_SIDE {
+            return self.toggle_side();
+        }
         if let Some(t) = id.checked_sub(M_TOOL).and_then(|i| Tool::ALL.get(i as usize)) {
             if *t == Tool::Pool {
                 if self.m.as_ref().is_some_and(|m| m.mode == Mode::Disks) {

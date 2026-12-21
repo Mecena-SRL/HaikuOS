@@ -601,12 +601,13 @@ fn terminal_like_konsole() {
     d.key(Key::Tab, ctrl);
     d.key(Key::Char('X'), cs);
     assert_eq!((te(&mut d, a).views.len(), te(&mut d, a).at), (1, 0));
-    // Cerca (Ctrl+Maiusc+F): Invio trova prima l'uscita, poi la riga scritta.
+    // Cerca (Ctrl+Maiusc+F) nella casella del titolo: mentre scrivi trova l'uscita, Invio la riga
+    // scritta; i tasti vanno alla casella, non alla shell.
     d.key(Key::Char('F'), cs);
     d.type_text("ciao");
-    d.key(Key::Enter, Mods::NONE);
     let n = te(&mut d, a).views[0].lines.len();
     assert_eq!(te(&mut d, a).find.as_ref().unwrap().1, Some(n - 1));
+    assert!(!te(&mut d, a).views[0].input.text.contains("ciao"));
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(te(&mut d, a).find.as_ref().unwrap().1, Some(n - 2));
     d.key(Key::Esc, Mods::NONE);
@@ -789,10 +790,12 @@ fn preview_like_okular() {
     d.key(Key::Right, Mods::NONE);
     draw(&mut d);
     assert_eq!(doc(&mut d).page, 1);
-    // Cerca: Invio due volte porta al secondo risultato, sulla terza pagina; Esc chiude.
+    // Cerca nella casella del titolo: mentre scrivi va al primo risultato, Invio al secondo, sulla
+    // terza pagina; Esc chiude.
     d.key(Key::Char('f'), ctrl);
     d.type_text("sandbox");
-    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(doc(&mut d).find.as_ref().unwrap().count, Some((1, 2)));
     d.key(Key::Enter, Mods::NONE);
     draw(&mut d);
     assert_eq!((doc(&mut d).find.as_ref().unwrap().count, doc(&mut d).page), (Some((2, 2)), 2));
@@ -1435,8 +1438,9 @@ fn partial_redraw_matches_full_redraw() {
         let mut out = vec![0u32; (w * h) as usize];
         d.frame(&mut out, w as usize);
         let f = d.frame_of(a).unwrap();
-        // Fuori dai verbi, che il Terminale ha al centro dell'intestazione.
-        let (x, y) = (f.x + f.w / 5, f.y + 12);
+        // Tra i verbi (accanto ai cerchi) e la casella di Cerca (al centro dell'intestazione).
+        let c = d.head_view(a).into_iter().find(|h| h.1 == "Cerca").unwrap().0;
+        let (x, y) = (c.x - 7, f.y + 12);
         d.pointer(x, y);
         d.event(Event::Button { left: true, right: false, middle: false });
         for k in 1..=4 {
@@ -1865,6 +1869,12 @@ fn dischi_tastiera_coda_e_applica() {
     };
     assert_eq!(st(&mut d), (Mode::Disks, 0, 0, 0, Dialog::None));
     assert_eq!(dischi(&mut d, id).m.as_ref().unwrap().disks.len(), 3, "SSD, HDD e chiavetta");
+    // F9 toglie e rimette la barra laterale (il suo tasto lo mette il sistema, `lati`).
+    assert!(dischi(&mut d, id).hit(haiku_desk::apps::dischi::DISK).is_some() && dischi(&mut d, id).lati()[0].is_some_and(|l| l.1));
+    press(&mut d, Key::F(9), Mods::NONE);
+    assert!(dischi(&mut d, id).hit(haiku_desk::apps::dischi::DISK).is_none() && dischi(&mut d, id).lati()[0].is_some_and(|l| !l.1));
+    press(&mut d, Key::F(9), Mods::NONE);
+    assert!(dischi(&mut d, id).hit(haiku_desk::apps::dischi::DISK).is_some());
     for k in 1..=3 {
         press(&mut d, Key::Down, Mods::NONE);
         assert_eq!(st(&mut d).2, k);
@@ -3813,9 +3823,102 @@ fn hnet_abbinamento_nel_pannello_server() {
 }
 
 #[test]
+fn l_intestazione_ha_i_tasti_della_barra_laterale_e_dell_ispettore() {
+    // Ivan 21/12/2026: il tasto della barra laterale dopo i cerchi, quello dell'ispettore prima del
+    // nome; il nome finisce dove finisce la curva dell'angolo («libero, a 20 punti»).
+    use haiku_desk::apps::files::{info_close, side_rows, Files};
+    fn f(d: &mut Desk) -> &'static Files {
+        let id = d.window_ids()[0];
+        unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Files) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    let fr = Rect::new(60, 60, 1100, 600);
+    d.set_frame(id, fr);
+    d.settle();
+    render(&mut d);
+    let h = d.head_view(id);
+    let at = |n: &str| h.iter().find(|e| e.1 == n).map(|e| e.0).unwrap();
+    let (lato, isp, nome) = (at("Barra laterale"), at("Ispettore"), at("glifo"));
+    assert!(lato.x >= fr.x + 80 && lato.r() < isp.x && isp.r() <= nome.x, "cerchi, barra laterale, …, ispettore, nome");
+    assert!(nome.r() <= fr.r() - 14, "il nome resta fuori dalla curva dell'angolo");
+    assert!(!side_rows(f(&mut d)).is_empty());
+    d.click(lato.cx(), lato.cy());
+    render(&mut d);
+    assert!(side_rows(f(&mut d)).is_empty(), "il tasto chiude la barra laterale");
+    d.click(isp.cx(), isp.cy());
+    render(&mut d);
+    assert!(info_close(f(&mut d)).w > 0, "il tasto apre l'ispettore");
+}
+
+#[test]
+fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
+    // Ivan 21/12/2026: la casella di Cerca al centro del titolo, i verbi accanto ai cerchi; dove non
+    // ci sta è una lente che col clic la apre sopra la zona; Esc la richiude.
+    use haiku_desk::apps::terminal::Terminal;
+    let te = |d: &mut Desk, id: u32| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Terminal) };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Terminal, None);
+    let fr = Rect::new(60, 60, 1000, 600);
+    d.set_frame(id, fr);
+    d.settle();
+    render(&mut d);
+    let at = |d: &Desk, n: &str| d.head_view(id).into_iter().find(|e| e.1 == n).map(|e| e.0);
+    let c = at(&d, "Cerca").unwrap();
+    assert!((c.cx() - fr.cx()).abs() <= 2 && c.w >= 160, "al centro: {c:?}");
+    assert!(at(&d, "Dividi").unwrap().r() + 15 <= c.x, "i verbi accanto ai cerchi");
+    assert!(at(&d, "lente").is_none());
+    d.click(c.cx(), c.cy());
+    d.type_text("ciao");
+    assert_eq!(te(&mut d, id).find.as_ref().unwrap().0.text, "ciao");
+    assert!(te(&mut d, id).views[0].input.text.is_empty(), "i tasti vanno alla casella");
+    d.key(Key::Esc, Mods::NONE);
+    assert!(te(&mut d, id).find.is_none());
+    // Foglio stretto: la lente prima del nome; il clic apre la casella, Esc la richiude.
+    d.set_frame(id, Rect::new(60, 60, 440, 400));
+    d.settle();
+    render(&mut d);
+    let l = at(&d, "lente").unwrap();
+    assert!(at(&d, "Cerca").is_none() && l.r() + 15 <= at(&d, "glifo").unwrap().x + 10);
+    d.click(l.cx(), l.cy());
+    render(&mut d);
+    assert!(at(&d, "Cerca").is_some(), "la casella si apre sopra la zona");
+    d.type_text("x");
+    assert_eq!(te(&mut d, id).find.as_ref().unwrap().0.text, "x");
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert!(at(&d, "Cerca").is_none() && te(&mut d, id).find.is_none());
+}
+
+#[test]
+fn i_tasti_a_sola_icona_hanno_il_cartellino_e_i_gruppi_un_filo() {
+    // Ivan 21/12/2026: tasti degli strumenti sempre a sola icona, la parola al passaggio; dentro le
+    // capsule un filo separa i gruppi.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.set_frame(id, Rect::new(60, 60, 1100, 600));
+    d.settle();
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let c = (f.x..f.r()).find_map(|x| d.app_of(id).unwrap().cartellino(x, f.y + 20).filter(|c| c.1.starts_with("Dividi")));
+    let (r, s) = c.expect("Dividi a sola icona col cartellino");
+    assert_eq!((r.w, s.as_str()), (r.h, "Dividi la vista · F3"));
+    // Anteprima di una foto: Ruota, poi il filo, poi lo zoom.
+    let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    let id = d.open(AppKind::Preview, Some(img));
+    d.set_frame(id, Rect::new(60, 60, 1000, 600));
+    d.settle();
+    render(&mut d);
+    let h = d.head_view(id);
+    let at = |n: &str| h.iter().find(|e| e.1 == n).map(|e| e.0).unwrap();
+    let (ruota, meno, piu) = (at("Ruota a sinistra"), at("Zoom indietro"), at("Zoom avanti"));
+    assert!(meno.x - ruota.r() > 3 * (piu.x - meno.r()), "il filo allarga lo spazio tra i gruppi");
+}
+
+#[test]
 fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     // Ivan 21/12/2026, «isola staccata dai bordi»: accanto se il foglio è largo, sopra il contenuto con F9
-    // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Alt+Invio) ha la sua ×.
+    // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Ctrl+Alt+I; Alt+Invio è il foglio Proprietà) ha la sua ×.
     use haiku_desk::apps::files::{current_dir, info_close, side_rows, Files};
     use haiku_desk::ui::{ISOLA, LATO};
     fn f(d: &mut Desk) -> &'static Files {
@@ -3830,7 +3933,7 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     let rows = side_rows(f(&mut d)).to_vec();
     assert!(!rows.is_empty());
     assert_eq!((rows[0].0.x, rows[0].0.w), (60 + ISOLA + 6, LATO - 2 * ISOLA - 12), "righe dentro l'isola");
-    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
     render(&mut d);
     let x = info_close(f(&mut d));
     assert!(x.w > 0 && x.r() < 60 + 1100 - ISOLA, "la × sta nell'isola dell'ispettore");
@@ -3855,4 +3958,124 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     d.key(Key::Esc, Mods::NONE);
     render(&mut d);
     assert!(side_rows(f(&mut d)).is_empty(), "Esc la chiude");
+}
+
+#[test]
+fn menu_del_file_e_proprieta() {
+    use haiku_desk::apps::files::Files;
+    use haiku_desk::apps::proprieta::{Proprieta, ETICHETTA, NOME, POSIZIONE, SCHEDA, SIGILLA};
+    let mut d = desk(1280, 800);
+    let (txt, jpg) = (d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap(), d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap());
+    render(&mut d);
+    let r = d.desk_icon_rect(jpg).unwrap();
+    let pick = |d: &mut Desk, t: &str| {
+        let v = d.menu_view();
+        let r = v.iter().find(|m| m.1 == t).unwrap_or_else(|| panic!("{t}: {v:?}")).0;
+        d.click(r.cx(), r.cy());
+    };
+    // Sulla scrivania il menu del file ha le voci di File: lista e fila di segni.
+    d.right(r.cx(), r.cy());
+    let v: Vec<String> = d.menu_view().into_iter().map(|m| m.1).collect();
+    let v: Vec<&String> = v.iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(v, ["Apri", "Apri con", "Anteprima rapida", "Duplica", "Copia percorso", "Sigilla una versione", "Proprietà", "Taglia", "Copia", "Rinomina…", "Invia a…", "Sposta nel Cestino"], "al massimo 12 voci");
+    pick(&mut d, "Copia percorso");
+    assert!(d.clip.ends_with("/Cartolina.jpg"), "{}", d.clip);
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Sigilla una versione");
+    assert_eq!(d.fs.seals_of(jpg).len(), 1);
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Duplica");
+    assert!(d.fs.lookup(d.fs.desktop, "Cartolina 2.jpg").is_some());
+    // Invia a… › Documenti: una copia (la copia ha preso il posto dell'icona, in ordine di nome).
+    let r = d.desk_icon_rect(jpg).unwrap();
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Invia a…");
+    pick(&mut d, "Documenti");
+    assert!(d.fs.lookup(d.fs.docs, "Cartolina.jpg").is_some());
+    // Proprietà: una finestra a parte (Ivan, 21/12/2026), una per file, con le schede Generale e
+    // Dettagli; «Si apre con» dice solo la predefinita, le etichette si accendono.
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Proprietà");
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.focus_text(), "Proprietà di Cartolina.jpg, Proprietà");
+    let nomi = |d: &Desk, f, s| d.prop_righe(f, s).into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(nomi(&d, jpg, 0), ["Tipo", "Si apre con", "Posizione", "Dimensione", "Modificato", "Etichette"]);
+    assert_eq!(nomi(&d, jpg, 1), ["Pixel", "Versioni"]);
+    assert_eq!(d.prop_righe(jpg, 0)[0].1, "Immagine (.jpg)");
+    assert_eq!(d.prop_righe(jpg, 0)[1].1, "Anteprima", "solo la predefinita, non le altre app che sanno aprirlo");
+    fn prop(d: &mut Desk, f: haiku_desk::fs::Id) -> Option<&'static Proprieta> {
+        let id = d.window_ids().into_iter().find(|&w| d.app_of(w).is_some_and(|a| a.kind() == AppKind::Proprieta && a.selected() == Some(f)))?;
+        Some(unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Proprieta) })
+    }
+    let finestre = |d: &mut Desk| d.window_ids().into_iter().filter(|&w| d.app_of(w).is_some_and(|a| a.kind() == AppKind::Proprieta)).count();
+    let clic = |d: &mut Desk, f, z: u16| {
+        render(d);
+        let r = prop(d, f).and_then(|p| p.zona(z)).unwrap_or_else(|| panic!("zona {z}"));
+        d.click(r.cx(), r.cy());
+        render(d);
+    };
+    clic(&mut d, jpg, ETICHETTA);
+    assert_eq!(d.fs.node(jpg).tags & 1, 1);
+    clic(&mut d, jpg, SCHEDA + 1);
+    clic(&mut d, jpg, SIGILLA);
+    assert_eq!(d.fs.seals_of(jpg).len(), 1, "uguale all'ultimo sigillo: niente di nuovo");
+    clic(&mut d, jpg, SCHEDA);
+    // Il nome: un clic lo apre, Invio lo cambia.
+    clic(&mut d, jpg, NOME);
+    d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    for c in "Mare.jpg".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(jpg).name, "Mare.jpg");
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg, Proprietà");
+    // Una finestra per file: la stessa torna davanti, un altro file ne apre un'altra; Esc le chiude.
+    d.proprieta(jpg, false);
+    d.proprieta(txt, false);
+    assert_eq!(finestre(&mut d), 2);
+    for _ in 0..2 {
+        d.key(Key::Esc, Mods::NONE);
+        d.settle();
+    }
+    assert_eq!(finestre(&mut d), 0);
+    // Tasti sull'icona scelta: F2 apre le Proprietà col nome da scrivere, Alt+Invio le Proprietà.
+    d.key(Key::F(2), Mods::NONE);
+    render(&mut d);
+    assert!(d.app_of(d.window_ids()[0]).is_some_and(|a| a.typing()), "F2: il campo del nome è aperto");
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    assert_eq!(finestre(&mut d), 1);
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    // Taglia sulla scrivania, Incolla in File (Documenti): appunti dei file comuni.
+    d.key(Key::Char('x'), Mods { ctrl: true, ..Mods::NONE });
+    let id = d.open(AppKind::Files, Some(d.fs.docs));
+    d.zoom(id);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.fs.node(jpg).parent, d.fs.docs, "tagliato sulla scrivania, incollato in File");
+    // In File: Proprietà dal menu del file e Alt+Invio; Mostra in File apre la cartella col file scelto.
+    render(&mut d);
+    let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+    let c = unsafe { &mut *f }.cell(jpg).unwrap();
+    d.right(c.cx(), c.cy());
+    pick(&mut d, "Proprietà");
+    d.settle();
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg, Proprietà");
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    d.settle();
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg, Proprietà");
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    d.proprieta(txt, false);
+    assert!(nomi(&d, txt, 1).contains(&"Contenuto"));
+    clic(&mut d, txt, POSIZIONE);
+    d.settle();
+    assert_eq!(d.focus_text(), "Scrivania, File", "la posizione apre File sulla cartella del file");
 }

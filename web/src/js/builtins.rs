@@ -53,6 +53,9 @@ pub fn pow(x: f64, y: f64) -> f64 {
     if y == 0.5 {
         return sqrt(x);
     }
+    if y != floor(y) || y.abs() >= 2147483648.0 || x.is_nan() || x.is_infinite() || x == 0.0 {
+        return super::math::pow(x, y);
+    }
     if y == floor(y) && y.abs() < 2147483648.0 {
         let mut e = y.abs() as u32;
         let (mut b, mut r) = (x, 1.0);
@@ -86,10 +89,21 @@ fn sin(x: f64) -> f64 {
 
 // ---- Object / Function ----
 fn object_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(match a(args, 0) {
-        v @ Value::Obj(_) => v,
-        _ => it.new_obj(),
-    })
+    let v = a(args, 0);
+    let proto = match &v {
+        Value::Obj(_) => return Ok(v),
+        Value::Str(_) => it.protos.string.clone(),
+        Value::Num(_) => it.protos.number.clone(),
+        Value::Bool(_) => it.protos.boolean.clone(),
+        _ => return Ok(it.new_obj()),
+    };
+    let o = it.new_obj();
+    if let Value::Obj(ob) = &o {
+        let mut b = ob.borrow_mut();
+        b.proto = Some(proto);
+        b.props.push(("__prim".into(), v));
+    }
+    Ok(o)
 }
 fn obj_keys(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let v = a(args, 0);
@@ -176,13 +190,89 @@ fn obj_define(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn has_own(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let k = a(args, 0);
     let k = it.key_of(&k)?;
-    Ok(Value::Bool(matches!(this, Value::Obj(o) if it.own_keys(o).iter().any(|x| *x == k))))
+    Ok(Value::Bool(match this {
+        Value::Obj(o) => super::props::has_own_prop(o, &k),
+        Value::Str(s) => &*k == "length" || k.parse::<usize>().is_ok_and(|i| i < s.chars().count()),
+        Value::Undef | Value::Null => return Err(it.err("TypeError", "Cannot convert undefined or null to object")),
+        _ => false,
+    }))
 }
 fn obj_has_own(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     has_own(it, &a(args, 0), &args[args.len().min(1)..])
 }
-fn obj_to_string(_: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
-    Ok(Interp::str("[object Object]"))
+fn obj_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    let tag = match this {
+        Value::Undef => "Undefined".to_string(),
+        Value::Null => "Null".to_string(),
+        Value::Bool(_) => "Boolean".to_string(),
+        Value::Num(_) => "Number".to_string(),
+        Value::Str(_) => "String".to_string(),
+        Value::Obj(o) => {
+            let t = it.get(this, "@@toStringTag")?;
+            let ep = it.global.get("Error").and_then(|e| it.get(&e, "prototype").ok());
+            let is_err = match (&ep, &o.borrow().proto) {
+                (Some(Value::Obj(ep)), Some(p)) => {
+                    let mut c = Some(p.clone());
+                    let mut f = false;
+                    while let Some(x) = c {
+                        if Rc::ptr_eq(&x, ep) {
+                            f = true;
+                            break;
+                        }
+                        c = x.borrow().proto.clone();
+                    }
+                    f
+                }
+                _ => false,
+            };
+            if let Value::Str(s) = t {
+                s.to_string()
+            } else {
+                match &o.borrow().kind {
+                    Kind::Array(_) => "Array",
+                    Kind::Func(..) | Kind::Native(_) | Kind::Bound(..) => "Function",
+                    Kind::Regex(_) => "RegExp",
+                    _ if o.borrow().props.iter().any(|p| &*p.0 == "__t") => "Date",
+                    _ if is_err => "Error",
+                    _ => "Object",
+                }
+                .to_string()
+            }
+        }
+    };
+    Ok(Value::Str(format!("[object {tag}]").into()))
+}
+/// `Function(a, b, "corpo")`: compila nell'ambiente globale.
+fn function_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let mut ps = Vec::new();
+    for x in &args[..args.len().saturating_sub(1)] {
+        ps.push(it.to_str(x)?);
+    }
+    let body = match args.last() {
+        Some(b) => it.to_str(b)?,
+        None => String::new(),
+    };
+    let src = format!("(function anonymous({}\n) {{\n{body}\n}})", ps.join(","));
+    let g = it.global.clone();
+    it.eval_in(&src, &g)
+}
+fn fn_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    if !Interp::is_callable(this) {
+        return Err(it.err("TypeError", "Function.prototype.toString requires that 'this' be a Function"));
+    }
+    let n = it.get(this, "name")?;
+    let n = if let Value::Str(s) = n { s.to_string() } else { String::new() };
+    Ok(Value::Str(format!("function {n}() {{ [native code] }}").into()))
+}
+fn error_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    if !matches!(this, Value::Obj(_)) {
+        return Err(it.err("TypeError", "Error.prototype.toString called on non-object"));
+    }
+    let n = it.get(this, "name")?;
+    let n = if matches!(n, Value::Undef) { "Error".to_string() } else { it.to_str(&n)? };
+    let m = it.get(this, "message")?;
+    let m = if matches!(m, Value::Undef) { String::new() } else { it.to_str(&m)? };
+    Ok(Value::Str(if n.is_empty() { m } else if m.is_empty() { n } else { format!("{n}: {m}") }.into()))
 }
 fn fn_call(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     it.call(this, a(args, 0), args.iter().skip(1).cloned().collect())
@@ -209,15 +299,44 @@ fn items(it: &mut Interp, this: &Value) -> Result<Vec<Value>, Value> {
             return Ok(v.clone());
         }
     }
-    Err(it.err("TypeError", "serve un array"))
+    // array-like generico: `length` e indici
+    let n = match this {
+        Value::Undef | Value::Null => return Err(it.err("TypeError", "Cannot convert undefined or null to object")),
+        Value::Obj(_) | Value::Str(_) => {
+            let l = it.get(this, "length")?;
+            let l = it.to_num(&l);
+            if l.is_nan() || l <= 0.0 { 0.0 } else { l.min(9007199254740991.0) }
+        }
+        _ => 0.0,
+    };
+    if n > 10_000_000.0 {
+        return Err(it.err("RangeError", "indice troppo grande"));
+    }
+    let mut v = Vec::with_capacity(n as usize);
+    for i in 0..n as usize {
+        v.push(it.get(this, &i.to_string())?);
+    }
+    Ok(v)
 }
 fn with_arr<R>(it: &mut Interp, this: &Value, f: impl FnOnce(&mut Vec<Value>) -> R) -> Result<R, Value> {
     if let Value::Obj(o) = this {
         if let Kind::Array(v) = &mut o.borrow_mut().kind {
             return Ok(f(v));
         }
+        let mut v = items(it, this)?;
+        let old = v.len();
+        let r = f(&mut v);
+        for (i, x) in v.iter().enumerate() {
+            it.put(this, &i.to_string(), x.clone())?;
+        }
+        for i in v.len()..old {
+            o.borrow_mut().props.retain(|p| *p.0 != *i.to_string());
+        }
+        it.put(this, "length", Value::Num(v.len() as f64))?;
+        return Ok(r);
     }
-    Err(it.err("TypeError", "serve un array"))
+    items(it, this)?;
+    Err(it.err("TypeError", "serve un oggetto"))
 }
 fn array_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     if let [Value::Num(n)] = args {
@@ -350,14 +469,28 @@ fn arr_fill(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     with_arr(it, this, |v| v.iter_mut().for_each(|y| *y = x.clone()))?;
     Ok(this.clone())
 }
-fn arr_flat(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    let mut out = Vec::new();
-    for x in items(it, this)? {
-        match items(it, &x) {
-            Ok(m) => out.extend(m),
-            Err(_) => out.push(x),
+fn flat_into(it: &mut Interp, src: Vec<Value>, depth: f64, out: &mut Vec<Value>) -> Result<(), Value> {
+    for x in src {
+        if depth >= 1.0 && matches!(&x, Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_))) {
+            let inner = items(it, &x)?;
+            flat_into(it, inner, depth - 1.0, out)?;
+        } else {
+            out.push(x);
         }
     }
+    Ok(())
+}
+fn arr_flat(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let d = match args.first() {
+        None | Some(Value::Undef) => 1.0,
+        Some(v) => {
+            let n = it.to_num(v);
+            if n.is_nan() { 0.0 } else { n }
+        }
+    };
+    let src = items(it, this)?;
+    let mut out = Vec::new();
+    flat_into(it, src, d, &mut out)?;
     Ok(it.new_array(out))
 }
 /// Chiama `f(elemento, indice, array)`.
@@ -520,8 +653,56 @@ fn chars(s: &str) -> Vec<char> {
 fn sub(c: &[char], s: usize, e: usize) -> Value {
     Value::Str(c[s.min(c.len())..e.min(c.len()).max(s.min(c.len()))].iter().collect::<String>().into())
 }
-fn str_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Str(if args.is_empty() { String::new() } else { str_arg(it, args, 0)? }.into()))
+/// `this` è l'oggetto appena creato da `new` con quel prototipo? Allora diventa il wrapper di `prim`.
+fn wrap(it: &mut Interp, this: &Value, proto: &super::ObjRef, prim: Value) -> Res {
+    if let Value::Obj(o) = this {
+        let fresh = matches!(o.borrow().kind, Kind::Plain) && o.borrow().props.is_empty() && o.borrow().proto.as_ref().is_some_and(|p| Rc::ptr_eq(p, proto));
+        if fresh {
+            o.borrow_mut().props.push(("__prim".into(), prim));
+            return Ok(this.clone());
+        }
+    }
+    let _ = it;
+    Ok(prim)
+}
+/// Valore primitivo di `this` (primitivo o wrapper) del tipo voluto: 0 numero, 1 stringa, 2 booleano.
+fn this_prim(it: &mut Interp, this: &Value, ty: u8) -> Res {
+    let ok = |v: &Value| matches!((v, ty), (Value::Num(_), 0) | (Value::Str(_), 1) | (Value::Bool(_), 2));
+    if ok(this) {
+        return Ok(this.clone());
+    }
+    if let Value::Obj(o) = this {
+        let p = o.borrow().props.iter().find(|p| &*p.0 == "__prim").map(|p| p.1.clone());
+        if let Some(p) = p.filter(|p| ok(p)) {
+            return Ok(p);
+        }
+    }
+    Err(it.err("TypeError", "metodo chiamato su un oggetto del tipo sbagliato"))
+}
+fn str_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    if let [Value::Str(s)] = args {
+        if s.starts_with("@@") {
+            return Ok(Value::Str(format!("Symbol({})", super::sym_desc(s)).into()));
+        }
+    }
+    let s = Value::Str(if args.is_empty() { String::new() } else { str_arg(it, args, 0)? }.into());
+    let p = it.protos.string.clone();
+    wrap(it, this, &p, s)
+}
+fn str_value_of(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    this_prim(it, this, 1)
+}
+fn str_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    match this_prim(it, this, 1)? {
+        Value::Str(s) if s.starts_with("@@") => Ok(Value::Str(format!("Symbol({})", super::sym_desc(&s)).into())),
+        v => Ok(v),
+    }
+}
+fn num_value_of(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    this_prim(it, this, 0)
+}
+fn bool_value_of(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    this_prim(it, this, 2)
 }
 fn str_char_at(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let c = chars(&ts(it, this)?);
@@ -703,16 +884,16 @@ fn str_locale_cmp(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
         core::cmp::Ordering::Greater => 1.0,
     }))
 }
-fn str_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Str(ts(it, this)?.into()))
-}
 
 // ---- Number / globali ----
-fn num_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Num(if args.is_empty() { 0.0 } else { num_arg(it, args, 0) }))
+fn num_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let n = if args.is_empty() { 0.0 } else { it.to_numeric(&args[0])? };
+    let p = it.protos.number.clone();
+    wrap(it, this, &p, Value::Num(n))
 }
-fn bool_ctor(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Bool(Interp::truthy(&a(args, 0))))
+fn bool_ctor(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let p = it.protos.boolean.clone();
+    wrap(it, this, &p, Value::Bool(Interp::truthy(&a(args, 0))))
 }
 fn parse_float(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let s = str_arg(it, args, 0)?;
@@ -734,7 +915,7 @@ fn parse_float(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn parse_int(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let s = str_arg(it, args, 0)?;
     let mut t = s.trim();
-    let mut radix = if matches!(a(args, 1), Value::Undef) { 10 } else { num_arg(it, args, 1) as u32 };
+    let mut radix = if matches!(a(args, 1), Value::Undef) { 0 } else { super::to_i32(num_arg(it, args, 1)) as u32 };
     let neg = t.starts_with('-');
     t = t.trim_start_matches(['-', '+']);
     if (radix == 0 || radix == 16) && (t.starts_with("0x") || t.starts_with("0X")) {
@@ -766,6 +947,9 @@ fn is_nan(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn is_finite(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(Value::Bool(num_arg(it, args, 0).is_finite()))
 }
+fn num_is_safe_integer(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    Ok(Value::Bool(matches!(a(args, 0), Value::Num(n) if n.is_finite() && n == floor(n) && n.abs() <= 9007199254740991.0)))
+}
 fn num_is_integer(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(Value::Bool(matches!(a(args, 0), Value::Num(n) if n.is_finite() && n == floor(n))))
 }
@@ -773,7 +957,10 @@ fn num_is_nan(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(Value::Bool(matches!(a(args, 0), Value::Num(n) if n.is_nan())))
 }
 fn num_to_string(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
-    let n = it.to_num(this);
+    let n = match this_prim(it, this, 0)? {
+        Value::Num(n) => n,
+        _ => 0.0,
+    };
     let radix = if matches!(a(args, 0), Value::Undef) { 10 } else { num_arg(it, args, 0) as u32 };
     if radix == 10 || !(2..=36).contains(&radix) || !n.is_finite() || n != floor(n) {
         return Ok(Value::Str(num_str(n).into()));
@@ -797,10 +984,44 @@ fn num_to_fixed(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     if !n.is_finite() {
         return Ok(Value::Str(num_str(n).into()));
     }
-    Ok(Value::Str(format!("{n:.d$}").into()))
+    if n.abs() >= 1e21 {
+        return Ok(Value::Str(num_str(n).into()));
+    }
+    // cifre esatte con 30 decimali in più, poi arrotondamento «a metà verso l'alto»
+    let hi = format!("{:.*}", d + 30, n.abs());
+    let (ip, fp) = hi.split_once('.').unwrap_or((&hi, ""));
+    let mut digits: Vec<u8> = ip.bytes().chain(fp.bytes().take(d)).collect();
+    if fp.as_bytes().get(d).is_some_and(|c| *c >= b'5') {
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, b'1');
+                break;
+            }
+            i -= 1;
+            if digits[i] == b'9' {
+                digits[i] = b'0';
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let il = digits.len() - d;
+    let mut out = String::new();
+    if n < 0.0 {
+        out.push('-');
+    }
+    out.push_str(&String::from_utf8_lossy(&digits[..il]));
+    if d > 0 {
+        out.push('.');
+        out.push_str(&String::from_utf8_lossy(&digits[il..]));
+    }
+    Ok(Value::Str(out.into()))
 }
 fn bool_to_string(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
-    Ok(Value::Str(it.to_str(this)?.into()))
+    let b = this_prim(it, this, 2)?;
+    Ok(Value::Str(it.to_str(&b)?.into()))
 }
 
 // ---- Math ----
@@ -880,11 +1101,23 @@ macro_rules! errctor {
     ($f:ident, $n:expr) => {
         fn $f(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
             let m = if matches!(a(args, 0), Value::Undef) { String::new() } else { str_arg(it, args, 0)? };
-            Ok(it.err($n, &m))
+            let e = it.err($n, &m);
+            if let Value::Obj(opts) = a(args, 1) {
+                if super::props::has_own_prop(&opts, "cause") {
+                    let c = it.get(&a(args, 1), "cause")?;
+                    if let Value::Obj(eo) = &e {
+                        eo.borrow_mut().props.push(("cause".into(), c));
+                        eo.borrow_mut().set_attr("cause", super::props::NE);
+                    }
+                }
+            }
+            Ok(e)
         }
     };
 }
 errctor!(error_ctor, "Error");
+errctor!(eval_error, "EvalError");
+errctor!(uri_error, "URIError");
 errctor!(type_error, "TypeError");
 errctor!(range_error, "RangeError");
 errctor!(reference_error, "ReferenceError");
@@ -898,6 +1131,8 @@ fn json_quote(s: &str) -> String {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
             '\n' => o.push_str("\\n"),
+            '\u{8}' => o.push_str("\\b"),
+            '\u{c}' => o.push_str("\\f"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
             c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
@@ -907,48 +1142,125 @@ fn json_quote(s: &str) -> String {
     o.push('"');
     o
 }
-fn json_str(it: &mut Interp, v: &Value, ind: &str, cur: &str, depth: u32) -> Result<Option<String>, Value> {
-    if depth > 40 {
-        return Err(it.err("TypeError", "struttura circolare o troppo profonda per JSON"));
+/// Contesto di `JSON.stringify`: funzione o lista di chiavi del replacer, rientro e pila (cicli).
+struct Ser {
+    rep: Option<Value>,
+    allow: Option<Vec<Rc<str>>>,
+    ind: String,
+    stack: Vec<super::ObjRef>,
+}
+fn json_str(it: &mut Interp, holder: &Value, key: &str, v: Value, cx: &mut Ser, cur: &str) -> Result<Option<String>, Value> {
+    let mut v = v;
+    if matches!(v, Value::Obj(_)) {
+        let tj = it.get(&v, "toJSON")?;
+        if Interp::is_callable(&tj) {
+            v = it.call(&tj, v.clone(), alloc::vec![Value::Str(key.into())])?;
+        }
     }
-    Ok(match v {
+    if let Some(r) = cx.rep.clone() {
+        v = it.call(&r, holder.clone(), alloc::vec![Value::Str(key.into()), v])?;
+    }
+    // wrapper -> primitivo
+    if let Value::Obj(o) = &v {
+        let pr = o.borrow().props.iter().find(|p| &*p.0 == "__prim").map(|p| p.1.clone());
+        if let Some(p) = pr {
+            v = match p {
+                Value::Num(_) => Value::Num(it.to_numeric(&v)?),
+                Value::Str(_) => Value::Str(it.to_str(&v)?.into()),
+                p => p,
+            };
+        }
+    }
+    Ok(match &v {
         Value::Undef => None,
         Value::Null => Some("null".into()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Num(n) => Some(if n.is_finite() { num_str(*n) } else { "null".into() }),
+        Value::Str(s) if s.starts_with("@@") => None,
         Value::Str(s) => Some(json_quote(s)),
         Value::Obj(o) => {
-            if Interp::is_callable(v) {
+            if Interp::is_callable(&v) {
                 return Ok(None);
             }
+            if cx.stack.iter().any(|x| Rc::ptr_eq(x, o)) {
+                return Err(it.err("TypeError", "Converting circular structure to JSON"));
+            }
+            if cx.stack.len() > 200 {
+                return Err(it.err("RangeError", "JSON troppo annidato"));
+            }
+            cx.stack.push(o.clone());
+            let ind = cx.ind.clone();
             let inner = format!("{cur}{ind}");
             let (nl, sep) = if ind.is_empty() { (String::new(), String::from(",")) } else { (format!("\n{inner}"), format!(",\n{inner}")) };
             let close = if ind.is_empty() { String::new() } else { format!("\n{cur}") };
-            if let Kind::Array(_) = o.borrow().kind {
+            let is_arr = matches!(o.borrow().kind, Kind::Array(_));
+            let r = if is_arr {
                 let mut parts = Vec::new();
-                for x in items(it, v)? {
-                    parts.push(json_str(it, &x, ind, &inner, depth + 1)?.unwrap_or_else(|| "null".into()));
+                for (i, x) in items(it, &v)?.into_iter().enumerate() {
+                    parts.push(json_str(it, &v, &i.to_string(), x, cx, &inner)?.unwrap_or_else(|| "null".into()));
                 }
-                return Ok(Some(if parts.is_empty() { "[]".into() } else { format!("[{nl}{}{close}]", parts.join(&sep)) }));
-            }
-            let mut parts = Vec::new();
-            for k in it.own_keys(o) {
-                let x = it.get(v, &k)?;
-                if let Some(s) = json_str(it, &x, ind, &inner, depth + 1)? {
-                    parts.push(format!("{}:{}{s}", json_quote(&k), if ind.is_empty() { "" } else { " " }));
+                if parts.is_empty() { "[]".into() } else { format!("[{nl}{}{close}]", parts.join(&sep)) }
+            } else {
+                let keys = match &cx.allow {
+                    Some(a) => a.clone(),
+                    None => it.own_keys(o),
+                };
+                let mut parts = Vec::new();
+                for k in keys {
+                    let x = it.get(&v, &k)?;
+                    if let Some(s) = json_str(it, &v, &k, x, cx, &inner)? {
+                        parts.push(format!("{}:{}{s}", json_quote(&k), if ind.is_empty() { "" } else { " " }));
+                    }
                 }
-            }
-            Some(if parts.is_empty() { "{}".into() } else { format!("{{{nl}{}{close}}}", parts.join(&sep)) })
+                if parts.is_empty() { "{}".into() } else { format!("{{{nl}{}{close}}}", parts.join(&sep)) }
+            };
+            cx.stack.pop();
+            Some(r)
         }
     })
 }
 fn json_stringify(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    let ind = match a(args, 2) {
-        Value::Num(n) => " ".repeat(n.clamp(0.0, 10.0) as usize),
+    let mut sp = a(args, 2);
+    if let Value::Obj(o) = &sp {
+        let pr = o.borrow().props.iter().find(|p| &*p.0 == "__prim").map(|p| p.1.clone());
+        sp = match pr {
+            Some(Value::Num(_)) => Value::Num(it.to_numeric(&sp)?),
+            Some(Value::Str(_)) => Value::Str(it.to_str(&sp)?.into()),
+            _ => sp,
+        };
+    }
+    let ind = match sp {
+        Value::Num(n) => " ".repeat(if n.is_nan() { 0.0 } else { n.clamp(0.0, 10.0) } as usize),
         Value::Str(s) => s.chars().take(10).collect(),
         _ => String::new(),
     };
-    Ok(json_str(it, &a(args, 0), &ind, "", 0)?.map_or(Value::Undef, |s| Value::Str(s.into())))
+    let r = a(args, 1);
+    let (rep, allow) = match &r {
+        r if Interp::is_callable(r) => (Some(r.clone()), None),
+        Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_)) => {
+            let mut l: Vec<Rc<str>> = Vec::new();
+            for x in items(it, &r)? {
+                let k: Option<Rc<str>> = match &x {
+                    Value::Str(s) => Some(s.clone()),
+                    Value::Num(_) => Some(it.to_str(&x)?.into()),
+                    Value::Obj(o) if o.borrow().props.iter().any(|p| &*p.0 == "__prim") => Some(it.to_str(&x)?.into()),
+                    _ => None,
+                };
+                if let Some(k) = k {
+                    if !l.contains(&k) {
+                        l.push(k);
+                    }
+                }
+            }
+            (None, Some(l))
+        }
+        _ => (None, None),
+    };
+    let mut cx = Ser { rep, allow, ind, stack: Vec::new() };
+    let holder = it.new_obj();
+    let v = a(args, 0);
+    it.put(&holder, "", v.clone())?;
+    Ok(json_str(it, &holder, "", v, &mut cx, "")?.map_or(Value::Undef, |s| Value::Str(s.into())))
 }
 struct J<'a> {
     c: &'a [char],
@@ -956,7 +1268,7 @@ struct J<'a> {
 }
 impl J<'_> {
     fn ws(&mut self) {
-        while self.c.get(self.i).is_some_and(|c| c.is_whitespace()) {
+        while self.c.get(self.i).is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
             self.i += 1;
         }
     }
@@ -986,20 +1298,22 @@ impl J<'_> {
                         'r' => s.push('\r'),
                         'b' => s.push('\u{8}'),
                         'f' => s.push('\u{c}'),
+                        '"' | '\\' | '/' => s.push(e),
                         'u' => {
                             let h: String = self.c.get(self.i..self.i + 4).ok_or("\\u incompleto")?.iter().collect();
                             self.i += 4;
                             s.push(char::from_u32(u32::from_str_radix(&h, 16).map_err(|_| "\\u non valido")?).unwrap_or('\u{fffd}'));
                         }
-                        o => s.push(o),
+                        _ => return Err("escape non valido".into()),
                     }
                 }
+                c if (c as u32) < 0x20 => return Err("carattere di controllo nella stringa".into()),
                 c => s.push(c),
             }
         }
     }
     fn value(&mut self, it: &mut Interp, depth: u32) -> Result<Value, String> {
-        if depth > 60 {
+        if depth > 200 {
             return Err("JSON troppo annidato".into());
         }
         self.ws();
@@ -1063,25 +1377,75 @@ impl J<'_> {
             _ if self.lit("null") => Ok(Value::Null),
             _ => {
                 let s = self.i;
-                while self.c.get(self.i).is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')) {
+                let digits = |j: &mut J| {
+                    let st = j.i;
+                    while j.c.get(j.i).is_some_and(|c| c.is_ascii_digit()) {
+                        j.i += 1;
+                    }
+                    j.i > st
+                };
+                if self.c.get(self.i) == Some(&'-') {
                     self.i += 1;
                 }
+                let ok = if self.c.get(self.i) == Some(&'0') {
+                    self.i += 1;
+                    true
+                } else {
+                    digits(self)
+                };
+                let mut ok = ok;
+                if ok && self.c.get(self.i) == Some(&'.') {
+                    self.i += 1;
+                    ok = digits(self);
+                }
+                if ok && matches!(self.c.get(self.i), Some('e' | 'E')) {
+                    self.i += 1;
+                    if matches!(self.c.get(self.i), Some('+' | '-')) {
+                        self.i += 1;
+                    }
+                    ok = digits(self);
+                }
                 let t: String = self.c[s..self.i].iter().collect();
+                if !ok {
+                    return Err(format!("carattere inatteso a {s}"));
+                }
                 t.parse::<f64>().map(Value::Num).map_err(|_| format!("carattere inatteso a {s}"))
             }
         }
     }
+}
+fn json_revive(it: &mut Interp, holder: &Value, key: &str, rv: &Value) -> Res {
+    let v = it.get(holder, key)?;
+    if let Value::Obj(o) = &v {
+        let keys = if matches!(o.borrow().kind, Kind::Array(_)) { (0..items(it, &v)?.len()).map(|i| Rc::from(i.to_string().as_str())).collect() } else { it.own_keys(o) };
+        for k in keys {
+            let nv = json_revive(it, &v, &k, rv)?;
+            if matches!(nv, Value::Undef) {
+                super::props::delete(o, &k);
+            } else {
+                it.put(&v, &k, nv)?;
+            }
+        }
+    }
+    it.call(rv, holder.clone(), alloc::vec![Value::Str(key.into()), v])
 }
 pub(crate) fn json_parse(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let s: Vec<char> = str_arg(it, args, 0)?.chars().collect();
     let mut j = J { c: &s, i: 0 };
     let r = j.value(it, 0);
     j.ws();
-    match r {
-        Ok(v) if j.i >= s.len() => Ok(v),
-        Ok(_) => Err(it.err("SyntaxError", "JSON: testo dopo il valore")),
-        Err(e) => Err(it.err("SyntaxError", &format!("JSON: {e}"))),
+    let v = match r {
+        Ok(v) if j.i >= s.len() => v,
+        Ok(_) => return Err(it.err("SyntaxError", "JSON: testo dopo il valore")),
+        Err(e) => return Err(it.err("SyntaxError", &format!("JSON: {e}"))),
+    };
+    let rv = a(args, 1);
+    if Interp::is_callable(&rv) {
+        let root = it.new_obj();
+        it.put(&root, "", v)?;
+        return json_revive(it, &root, "", &rv);
     }
+    Ok(v)
 }
 
 pub fn install(it: &mut Interp) {
@@ -1110,7 +1474,8 @@ pub fn install(it: &mut Interp) {
     def(it, &obj_p, "hasOwnProperty", has_own);
     def(it, &obj_p, "toString", obj_to_string);
 
-    ctor(it, "Function", object_ctor, &fn_p);
+    ctor(it, "Function", function_ctor, &fn_p);
+    def(it, &fn_p, "toString", fn_to_string);
     def(it, &fn_p, "call", fn_call);
     def(it, &fn_p, "apply", fn_apply);
     def(it, &fn_p, "bind", fn_bind);
@@ -1134,14 +1499,14 @@ pub fn install(it: &mut Interp) {
         ("charAt", str_char_at as Native), ("charCodeAt", str_char_code), ("codePointAt", str_char_code), ("indexOf", str_index_of), ("lastIndexOf", str_last_index_of), ("includes", str_includes),
         ("startsWith", str_starts), ("endsWith", str_ends), ("slice", str_slice), ("substring", str_substring), ("substr", str_substr), ("toUpperCase", str_upper), ("toLowerCase", str_lower),
         ("trim", str_trim), ("trimStart", str_trim_start), ("trimEnd", str_trim_end), ("repeat", str_repeat), ("padStart", str_pad_start), ("padEnd", str_pad_end), ("concat", str_concat),
-        ("split", str_split), ("replace", str_replace), ("replaceAll", str_replace_all), ("localeCompare", str_locale_cmp), ("toString", str_to_string), ("valueOf", str_to_string), ("at", str_char_at),
+        ("split", str_split), ("replace", str_replace), ("replaceAll", str_replace_all), ("localeCompare", str_locale_cmp), ("toString", str_to_string), ("valueOf", str_value_of), ("at", str_char_at),
     ] {
         def(it, &str_p, n, f);
     }
 
     let n = ctor(it, "Number", num_ctor, &num_p);
     def(it, &n, "isInteger", num_is_integer);
-    def(it, &n, "isSafeInteger", num_is_integer);
+    def(it, &n, "isSafeInteger", num_is_safe_integer);
     def(it, &n, "isNaN", num_is_nan);
     def(it, &n, "isFinite", num_is_finite_strict);
     def(it, &n, "parseFloat", parse_float);
@@ -1151,9 +1516,11 @@ pub fn install(it: &mut Interp) {
     }
     def(it, &num_p, "toString", num_to_string);
     def(it, &num_p, "toFixed", num_to_fixed);
-    def(it, &num_p, "valueOf", num_to_string);
+    def(it, &num_p, "valueOf", num_value_of);
     ctor(it, "Boolean", bool_ctor, &bool_p);
     def(it, &bool_p, "toString", bool_to_string);
+    def(it, &bool_p, "valueOf", bool_value_of);
+    def(it, &str_p, "valueOf", str_value_of);
 
     let m = it.new_obj();
     for (k, f) in [("floor", m_floor as Native), ("ceil", m_ceil), ("round", m_round), ("trunc", m_trunc), ("abs", m_abs), ("sqrt", m_sqrt), ("sin", m_sin), ("cos", m_cos), ("sign", m_sign), ("min", m_min), ("max", m_max), ("pow", m_pow), ("random", m_random)] {
@@ -1187,7 +1554,7 @@ pub fn install(it: &mut Interp) {
     if let Value::Obj(e) = &ep {
         e.borrow_mut().proto = Some(it.protos.object.clone());
     }
-    for (name, f) in [("Error", error_ctor as Native), ("TypeError", type_error), ("RangeError", range_error), ("ReferenceError", reference_error), ("SyntaxError", syntax_error)] {
+    for (name, f) in [("Error", error_ctor as Native), ("TypeError", type_error), ("RangeError", range_error), ("ReferenceError", reference_error), ("SyntaxError", syntax_error), ("EvalError", eval_error), ("URIError", uri_error)] {
         let p = if name == "Error" {
             ep.clone()
         } else {
@@ -1199,6 +1566,9 @@ pub fn install(it: &mut Interp) {
         };
         let _ = it.put(&p, "name", Interp::str(name));
         let _ = it.put(&p, "message", Interp::str(""));
+        if name == "Error" {
+            def(it, &p, "toString", error_to_string);
+        }
         ctor(it, name, f, &p);
     }
     let _ = Rc::new(0);

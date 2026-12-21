@@ -11,7 +11,7 @@ use crate::input::{Key, Mods};
 use crate::lang::{say, Lang};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
-use crate::ui::{self, TextField};
+use crate::ui::TextField;
 use alloc::{format, string::String, vec, vec::Vec};
 use haiku_office::sheet::{Sheet, CELL_MAX};
 use haiku_office::text::Error;
@@ -768,8 +768,7 @@ impl App for Griglia {
         p.restore(oc);
 
         // Tabella: intestazioni, selezione, linee, testo, cella attiva e maniglia.
-        let find_h = if self.find.is_some() { th.row_h + 12 } else { 0 };
-        self.area = Rect::new(r.x, line.b() + 5, r.w, (r.b() - line.b() - 5 - find_h).max(0));
+        self.area = Rect::new(r.x, line.b() + 5, r.w, (r.b() - line.b() - 5).max(0));
         let a = self.area;
         self.cells = Rect::new(a.x + rn, a.y + rh, (a.w - rn).max(0), (a.h - rh).max(0));
         let vis = ((self.cells.h / rh).max(1) as usize, (self.cells.w / cw).max(1) as usize);
@@ -851,20 +850,6 @@ impl App for Griglia {
         p.fill(Rect::new(a.x, a.y + rh - 1, a.w, 1), th.sep);
         p.fill(Rect::new(a.x + rn - 1, a.y, 1, a.h), th.sep);
         p.restore(oc);
-
-        if let Some((f, count)) = &self.find {
-            let bar = Rect::new(r.x, r.b() - find_h, r.w, find_h);
-            p.fill(bar, th.toolbar);
-            p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-            let fr = Rect::new(bar.x + 10, bar.y + 6, (bar.w / 2).min(320), bar.h - 12);
-            ui::search_field(p, cx.icons, fr, &f.text, focus, "Cerca", th);
-            let t = match count {
-                Some((0, _)) => String::from(say("Nessun risultato", "No results")),
-                Some((k, n)) => format!("{k} {} {n}", say("di", "of")),
-                None => String::from(say("Invio: successivo · Maiusc+Invio: precedente", "Enter: next · Shift+Enter: previous")),
-            };
-            p.text_fit(fr.r() + 12, ty(bar, small), small, &t, th.text2, bar.r() - fr.r() - 24, Weight::Regular);
-        }
 
         // Riga in fondo: avviso, modifica, errore della formula, o somma e media della selezione.
         if self.sums.0 != sel || self.sums.1 != self.ver {
@@ -988,23 +973,6 @@ impl App for Griglia {
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         if self.import_failed { return false; }
         let ctrl = m.cmd() && !m.alt;
-        if let Some((f, count)) = &mut self.find {
-            match k {
-                Key::Enter | Key::F(3) => {
-                    self.menu(cx, if m.shift { PREV } else { NEXT });
-                    return true;
-                }
-                Key::Esc => {
-                    self.find = None;
-                    return true;
-                }
-                _ if !ctrl => {
-                    if f.key(k, m) { *count = None; }
-                    return true;
-                }
-                _ => {}
-            }
-        }
         if self.edit.is_some() { return self.edit_key(cx, k, m); }
         if let Key::Char(c) = k {
             if !m.cmd() && !(m.alt && c == '=') && !c.is_control() && !(c == ' ' && m.shift) {
@@ -1077,8 +1045,31 @@ impl App for Griglia {
         vec![
             MenuItem::new("Somma", "Alt =", SUM).sym(Sym::Plus),
             MenuItem::new("Ordina", "", ASC).sym(Sym::List),
-            MenuItem::new("Cerca", "Ctrl F", FIND).sym(Sym::Search).on(self.find.is_some()),
         ]
+    }
+
+    /// Cerca nella casella del titolo, come la barra di Calc: Invio va alla cella dopo (Maiusc+Invio
+    /// a quella prima), «k di n».
+    fn cerca(&self) -> Option<(TextField, String)> {
+        let (f, count) = self.find.clone().unwrap_or_default();
+        let stato = match count {
+            Some((0, _)) => say("Nessun risultato", "No results").into(),
+            Some((k, n)) => format!("{k} {} {n}", say("di", "of")),
+            None => String::new(),
+        };
+        Some((f, stato))
+    }
+    fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
+        let f = self.find.get_or_insert_with(Default::default);
+        match k {
+            Key::Esc => self.find = None,
+            Key::Enter | Key::F(3) => self.find_step(m.shift),
+            _ => {
+                if f.0.key(k, m) {
+                    f.1 = None;
+                }
+            }
+        }
     }
 
     fn anchor(&self) -> Option<(i32, i32)> {
@@ -1171,7 +1162,7 @@ impl App for Griglia {
             EDIT => self.begin(true),
             SUM => self.autosum(),
             ASC | DESC => self.sort(id == DESC),
-            FIND => self.find = if self.find.is_some() { None } else { Some((TextField::default(), None)) },
+            FIND => cx.reqs.push(Req::Cerca),
             NEXT | PREV => self.find_step(id == PREV),
             _ => {}
         }

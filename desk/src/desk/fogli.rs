@@ -35,6 +35,8 @@ pub(super) enum Head {
     More,
     /// Verbo della zona libera.
     Verb(MenuItem),
+    /// Casella di Cerca (`false`) o lente (`true`, apre e chiude la casella sopra la zona).
+    Cerca(bool),
 }
 
 impl Desk {
@@ -178,9 +180,20 @@ impl Desk {
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
-        let verbs: Vec<MenuItem> = if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head().into_iter().take(3).collect() };
-        let full: Vec<i32> = verbs.iter().map(|v| p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 }).collect();
-        let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() { b } else { w }).collect();
+        // Fino a tre verbi; i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
+        // gruppi (Ivan 21/12/2026).
+        let mut verbs: Vec<MenuItem> = Vec::new();
+        for v in if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() } {
+            if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == 3 {
+                continue;
+            }
+            verbs.push(v);
+        }
+        if verbs.last().is_some_and(|l| l.is_sep()) {
+            verbs.pop();
+        }
+        let full: Vec<i32> = verbs.iter().map(|v| if v.is_sep() { 9 } else { p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 } }).collect();
+        let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() && !v.is_sep() { b } else { w }).collect();
         let sum = |w: &[i32]| w.iter().map(|w| w + gap).sum::<i32>();
         // Linguette: il foglio davanti resta sempre tra le prime 6.
         let mut tabs = self.members(i);
@@ -197,6 +210,19 @@ impl Desk {
         if self.wins[i].app.head_tool() {
             return self.paint_pills(p, i, &tabs, end, focus);
         }
+        // Il nome finisce dove finisce la curva dell'angolo, non dentro (Ivan 21/12/2026, «libero, a 20
+        // punti»).
+        let end = if self.menu_button(&f).is_some() { end } else { f.r() - self.win_rad() + 2 };
+        // Tasti di sistema: la barra laterale dopo i cerchi, l'ispettore prima del nome; tondi alti come
+        // la capsula dei verbi, poi 8 punti.
+        let lati = self.wins[i].app.lati();
+        let lw = |k: usize| if lati[k].is_some() { b + 14 } else { 0 };
+        let (lb, rb) = (lw(0), lw(1));
+        let start = start + lb;
+        // Ricerca (Ivan 21/12/2026): la casella al centro del titolo; la lente (30 punti, poi 15) se
+        // salgono gli strumenti o se la casella non ci sta. La barra unica fa i conti con la lente.
+        let cerca = self.wins[i].app.cerca();
+        let lente = if cerca.is_some() { b + 21 } else { 0 };
         let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
         // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
@@ -206,7 +232,7 @@ impl Desk {
         // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
         // così col poco spazio (telefono a tasti) non resta «… · Appunti».
         let base = tabs.len() as i32 * (gk + pad) + chip;
-        let per = if tabs.len() == 1 { (end - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
+        let per = if tabs.len() == 1 { (end - rb - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - rb - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
         let (name, title) = (self.wins[i].app.kind().name(), self.wins[i].app.title(&self.fs));
         let sub = format!("·  {name}");
         let (sw, tw0) = (p.text_w(ts, &sub) + 8, p.text_w_ex(ts, &title, Face::Ui, Weight::Bold));
@@ -216,7 +242,7 @@ impl Desk {
         let short = verbs.iter().any(|v| v.sym.is_some());
         // La capsula dei verbi, poi 15 punti come dai cerchi alla capsula.
         let vt = if verbs.is_empty() { 0 } else { sum(if short { &icon } else { &full }) + 23 };
-        let room = end - start - base - tw0 - 8 - vt;
+        let room = end - rb - start - base - tw0 - 8 - vt - lente;
         let riga = if tabs.len() == 1 && self.unica_qui() { self.wins[i].app.riga(p, &th) } else { None };
         let sale = riga.filter(|v| tw0 <= per && v[2] <= room);
         let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
@@ -282,7 +308,19 @@ impl Desk {
         p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
         // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
-        let zone = Rect::new(start + 8, f.y, tabs_x - start - 16, hh);
+        let zone = Rect::new(start + 8, f.y, tabs_x - rb - start - 16, hh);
+        // La casella sta al centro tra i verbi (accanto ai cerchi) e il nome, larga fino a 280; sotto i
+        // 160 diventa lente, come quando salgono gli strumenti. Aperta dalla lente, sta sopra la zona.
+        let py = f.y + (hh - b) / 2 - 3;
+        let cw = (zone.r() - 4 - zone.x - vt).min(280);
+        let mut casella = cerca.as_ref().filter(|_| sale.is_none() && cw >= 160).map(|_| Rect::new((f.cx() - cw / 2).clamp(zone.x + vt, zone.r() - 4 - cw), py, cw, b + 6));
+        let lens = (cerca.is_some() && casella.is_none()).then(|| Rect::new(if rb > 0 { tabs_x - rb + 3 } else { tabs_x + 10 } - 15 - b - 6, py, b + 6, b + 6));
+        let zone = Rect::new(zone.x, zone.y, zone.w - lens.map_or(0, |_| lente), hh);
+        self.wins[i].sopra = lens.is_some() && self.wins[i].cerca;
+        if let Some(l) = lens.filter(|_| self.wins[i].sopra) {
+            let w = (l.x - 15 - zone.x).min(360);
+            casella = Some(Rect::new((f.cx() - w / 2).clamp(zone.x, l.x - 15 - w), py, w, b + 6));
+        }
         // La riga salita sta al centro del foglio dopo i verbi; quella dell'app con la barra (File)
         // prende tutto lo spazio, come il percorso nell'intestazione di Dolphin. Sale e scende in 200 ms.
         let (tool, now, old, su) = (self.wins[i].app.has_toolbar(), self.now, self.wins[i].unica, sale.is_some());
@@ -307,21 +345,57 @@ impl Desk {
         };
         let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();
-        while k > 0 && sum(&w[..k]) > zone.w + gap {
+        while k > 0 && (sum(&w[..k]) > zone.w + gap || verbs[k - 1].is_sep()) {
             k -= 1;
         }
+        let k = if casella.is_some_and(|c| c.x < zone.x + vt) { 0 } else { k };
         let w = &w[..k];
         let total = sum(w) - gap;
-        // Al centro della barra del titolo (Ivan 20/12/2026, seconda volta).
+        // Al centro della barra del titolo (Ivan 20/12/2026, seconda volta); accanto ai cerchi se al
+        // centro c'è la casella di Cerca.
         let mid = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
+        let e = if cerca.is_some() { 1024 } else { e };
         let mut vx = mid + (zone.x + 6 - mid) * e / 1024;
         let mut tip = None;
+        for (k, l) in lati.iter().enumerate() {
+            let Some((id, on)) = *l else { continue };
+            // 15 punti dai cerchi e dal nome, come la capsula dei verbi.
+            let r = Rect::new(if k == 0 { start - lb + 8 } else { tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
+            let (s, label, key) = if k == 0 { (Sym::Lato, "Barra laterale", "F9") } else { (Sym::Ispettore, "Ispettore", "Ctrl Alt I") };
+            p.rrect(r, r.h / 2, if on { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
+            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on { th.accent } else if focus { th.text } else { th.text3 });
+            let it = MenuItem::new(label, key, id).sym(s).on(on);
+            if hot(&r) {
+                tip = Some((r, format!("{} · {}", it.label, crate::lang::tr(key))));
+            }
+            hits.push((r, Head::Verb(it)));
+        }
+        if let Some((q, stato)) = &cerca {
+            let on = self.wins[i].cerca && focus;
+            if let Some(r) = lens {
+                let acc = self.wins[i].sopra || !q.text.is_empty();
+                p.rrect(r, r.h / 2, if acc { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
+                draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc { th.accent } else if focus { th.text } else { th.text3 });
+                if hot(&r) {
+                    tip = Some((r, crate::lang::tr("Cerca").into()));
+                }
+                hits.push((r, Head::Cerca(true)));
+            }
+            if let Some(r) = casella {
+                self.paint_casella(p, r, q, stato, on, &th);
+                hits.push((r, Head::Cerca(false)));
+            }
+        }
         if total > 0 {
             p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
         }
         for ((v, &vw), &fw) in verbs.iter().zip(w).zip(&full) {
             let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;
+            if v.is_sep() {
+                p.fill(Rect::new(r.x + r.w / 2, r.y + 5, 1, b - 10), mix(th.toolbar, th.text, 22));
+                continue;
+            }
             let c = if v.enabled && focus { th.text } else { th.text3 };
             // Verbo acceso: le viste dell'app (come il selettore di GNOME).
             if v.checked {
@@ -427,6 +501,7 @@ impl Desk {
         let (th, f) = (self.th, self.wins[i].frame);
         let (cy, ink, b) = (f.y + self.head_h() / 2, if focus { th.text } else { th.text3 }, 44);
         let mut verbs = self.wins[i].app.head();
+        verbs.retain(|v| !v.is_sep());
         let mut hits = Vec::new();
         let mut x = f.x + 16;
         if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {
@@ -437,13 +512,29 @@ impl Desk {
         }
         let m = self.menu_button(&f).unwrap_or_default();
         draw_sym(p, &mut self.icons, Sym::List, m.inset(11), ink);
+        // Ricerca: accesa, la casella prende la riga al posto di titolo e verbi; se no una lente.
+        let cerca = self.wins[i].app.cerca();
+        self.wins[i].sopra = cerca.is_some() && self.wins[i].cerca;
+        if let Some((q, stato)) = cerca.as_ref().filter(|_| self.wins[i].sopra) {
+            let r = Rect::new(x, cy - 18, m.x - 8 - x, 36);
+            self.paint_casella(p, r, q, stato, focus, &th);
+            hits.push((r, Head::Cerca(false)));
+            self.wins[i].head = hits;
+            return;
+        }
+        let mut e = m.x;
+        if let Some((q, _)) = &cerca {
+            let r = Rect::new(e - b, cy - b / 2, b, b);
+            draw_sym(p, &mut self.icons, Sym::Search, r.inset(11), if q.text.is_empty() { ink } else { th.accent });
+            hits.push((r, Head::Cerca(true)));
+            e = r.x;
+        }
         let ws: Vec<i32> = verbs.iter().map(|v| if v.sym.is_some() { b } else { p.text_w_ex(th.fs, &v.label, Face::Ui, Weight::Bold) + 36 }).collect();
         let mut n = ws.len().min(3);
-        while ws[..n].iter().sum::<i32>() > (f.w - b) / 2 {
+        while n > 0 && ws[..n].iter().sum::<i32>() > (f.w - b) / 2 - (m.x - e) {
             n -= 1;
         }
         verbs.truncate(n);
-        let mut e = m.x;
         for (v, w) in verbs.into_iter().zip(ws).rev() {
             let c = if v.enabled { ink } else { th.text3 };
             let r = match v.sym {
@@ -483,6 +574,39 @@ impl Desk {
         p.text(t.x + 8, t.y + 6, fs, &s, self.th.text);
     }
 
+    /// Casella di Cerca del titolo: capsula come quella dei verbi, lente, testo (o «Cerca»), cursore,
+    /// stato in fondo («2 di 7»); il testo lungo scorre perché il cursore resti in vista.
+    fn paint_casella(&mut self, p: &mut Painter, r: Rect, q: &crate::ui::TextField, stato: &str, on: bool, th: &Theme) {
+        // La lente al centro della curva di sinistra, lo stato finisce al centro di quella di destra.
+        let (fs, k, c) = (th.fs, (r.h - 6) * 6 / 10, r.h / 2);
+        p.rrect(r, c, mix(th.toolbar, th.text, 9));
+        if on {
+            p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
+        }
+        draw_sym(p, &mut self.icons, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
+        let (tx, ty) = (r.x + r.h, r.y + (r.h - fs * 5 / 4) / 2);
+        // Lo stato solo se lascia al testo almeno metà della casella.
+        let sw = if stato.is_empty() { 0 } else { p.text_w(th.fs_small, stato) + 10 };
+        let sw = if sw * 2 > r.r() - c - tx { 0 } else { sw };
+        let room = r.r() - c - sw - tx;
+        if q.text.is_empty() {
+            p.text_fit(tx, ty, fs, crate::lang::tr("Cerca"), th.text3, room, Weight::Regular);
+        } else {
+            let pre: String = q.text.chars().take(q.cur).collect();
+            let cx = p.text_w(fs, &pre);
+            let off = (cx - room + 2).max(0);
+            let old = p.clip_to(Rect::new(tx, r.y, room + 2, r.h));
+            p.text(tx - off, ty, fs, &q.text, th.text);
+            if on {
+                p.fill(Rect::new(tx - off + cx, r.y + 7, 1, r.h - 14), th.accent);
+            }
+            p.restore(old);
+        }
+        if sw > 0 {
+            p.text(r.r() - c - sw + 10, r.y + (r.h - th.fs_small * 5 / 4) / 2, th.fs_small, stato, th.text3);
+        }
+    }
+
     /// Dove è stata disegnata la prima parte dell'intestazione del foglio `i` che risponde a `want`.
     pub(super) fn head_rect(&self, i: usize, want: impl Fn(&Head) -> bool) -> Option<Rect> {
         self.wins[i].head.iter().find(|h| want(&h.1)).map(|h| h.0)
@@ -502,6 +626,7 @@ impl Desk {
             Head::Tab(t) => self.index(*t).map(|k| self.wins[k].app.title(&self.fs)).unwrap_or_default(),
             Head::More => "+N".into(),
             Head::Verb(it) => it.label.clone(),
+            Head::Cerca(l) => if *l { "lente" } else { "Cerca" }.into(),
         };
         self.wins[i].head.iter().map(|(r, h)| (*r, name(h))).collect()
     }
@@ -520,6 +645,17 @@ impl Desk {
             Head::Verb(it) => {
                 self.menu_owner = Some(id);
                 self.run(it);
+            }
+            Head::Cerca(lente) => {
+                let Some(i) = self.index(id) else { return };
+                // La lente chiude la casella aperta come Esc; se no il clic le dà il fuoco.
+                let chiudi = lente && self.wins[i].sopra;
+                self.wins[i].cerca = !chiudi;
+                if chiudi {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
+                }
+                self.process_reqs();
             }
         }
     }

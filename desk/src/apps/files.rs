@@ -167,8 +167,8 @@ pub struct Files {
     s_all: bool,
     s_body: bool,
     s_kind: Option<usize>,
-    clip: Vec<Id>,
-    cut: bool,
+    /// Ci sono file da incollare (`Ctx::file_clip`, comune con la scrivania): per il ☰, che non ha `cx`.
+    incolla: bool,
     drag: FDrag,
     band: Option<Rect>,
     drop_target: Option<Id>,
@@ -231,9 +231,14 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new(dir: Id, _fs: &Fs) -> Files {
+    /// File su `dir`; se `dir` è un file («Mostra in File») la sua cartella, col file scelto.
+    pub fn new(dir: Id, fs: &Fs) -> Files {
+        let (dir, sel) = match fs.get(dir) {
+            Some(n) if !n.is_dir() => (n.parent, vec![dir]),
+            _ => (dir, Vec::new()),
+        };
         Files {
-            tabs: vec![Tab { panes: vec![Pane::new(dir)], active: 0 }],
+            tabs: vec![Tab { panes: vec![Pane { sel, ..Pane::new(dir) }], active: 0 }],
             cur: 0,
             closed: Vec::new(),
             sort: Sort::Name,
@@ -251,8 +256,7 @@ impl Files {
             s_all: false,
             s_body: false,
             s_kind: None,
-            clip: Vec::new(),
-            cut: false,
+            incolla: false,
             drag: FDrag::None,
             band: None,
             drop_target: None,
@@ -754,10 +758,10 @@ impl Files {
         if dir >= VIRT || !cx.fs.exists(dir) {
             return;
         }
-        let clip = self.clip.clone();
-        let new = self.transfer(cx, &clip, dir, !self.cut);
-        if self.cut {
-            self.clip.clear();
+        let (clip, cut) = cx.file_clip.clone();
+        let new = self.transfer(cx, &clip, dir, !cut);
+        if cut {
+            cx.file_clip.0.clear();
         }
         self.pane_mut().sel = new;
     }
@@ -1566,6 +1570,11 @@ impl App for Files {
         }
         core::mem::take(&mut self.dirty) | gone
     }
+    /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
+    /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [Some((144, if self.stretto { self.side_over } else { self.places })), (!self.stretto).then_some((125, self.info))]
+    }
     /// Tasti di Dolphin prima del sistema: F3 divisa, F4 terminale, F5 ricarica, F6 percorso, F7
     /// cartelle, F9 luoghi, F10 nuova cartella, F12 anteprime, Ctrl+H nascosti,
     /// Ctrl+W chiude la scheda.
@@ -1613,15 +1622,10 @@ impl App for Files {
             }
             x = seg.r() + 8;
         }
-        let label = if self.split() { "Chiudi" } else { "Dividi" };
-        let sw = p.text_w(th.fs_small, label) + b + 8;
-        if rx - x > sw + 240 {
-            let br = Rect::new(x, y, sw, b);
-            if self.split() {
-                p.rrect(br, 6, th.sel_soft);
-            }
-            draw_sym(p, cx.icons, Sym::Split, Rect::new(br.x + 5, y + b / 5, b * 3 / 5, b * 3 / 5), th.text2);
-            p.text(br.x + b, y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, label, th.text);
+        // Dividi a sola icona, come gli altri tasti (Ivan 21/12/2026): la parola nel cartellino.
+        if rx - x > b + 240 {
+            let br = Rect::new(x, y, b, b);
+            ui::icon_button(p, cx.icons, br, Sym::Split, self.split(), &th);
             self.tool.push((br, 12));
             x = br.r() + 8;
         }
@@ -1644,12 +1648,27 @@ impl App for Files {
         }
     }
 
-    fn riga(&self, p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
+    fn riga(&self, _p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
         // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
         // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
         let b = (th.title_h * 6 / 10).max(14);
-        let sw = p.text_w(th.fs_small, if self.split() { "Chiudi" } else { "Dividi" }) + b + 8;
-        Some([0, 0, 6 * b + sw + 354, th.title_h.min(th.head_h - 8), th.title_h])
+        Some([0, 0, 7 * b + 354, th.title_h.min(th.head_h - 8), th.title_h])
+    }
+
+    /// I tasti della barra sono a sola icona: nome e tasto nel cartellino.
+    fn cartellino(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        let &(r, id) = self.tool.iter().find(|(r, _)| r.contains(x, y))?;
+        let (l, k) = match id {
+            1 => ("Indietro", "Alt ←"),
+            2 => ("Avanti", "Alt →"),
+            10 => ("Cerca", "Ctrl F"),
+            12 => ("Dividi la vista", "F3"),
+            20 => ("Icone", "Ctrl 1"),
+            21 => ("Compatta", "Ctrl 2"),
+            22 => ("Dettagli", "Ctrl 3"),
+            _ => return None,
+        };
+        Some((r, format!("{} · {}", crate::lang::tr(l), crate::lang::tr(k))))
     }
 
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
@@ -1680,6 +1699,7 @@ impl App for Files {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
         let th = *cx.th;
         self.now = cx.now_min;
+        self.incolla = !cx.file_clip.0.is_empty();
         self.tag_r.clear();
         self.star_r.clear();
         self.note_r = Rect::default();
@@ -2270,7 +2290,8 @@ impl App for Files {
                     true
                 }
                 Key::Enter if m.alt => {
-                    self.info = !self.info;
+                    let p = self.pane();
+                    cx.reqs.push(Req::Proprieta(p.sel.first().copied().unwrap_or(p.dir)));
                     true
                 }
                 Key::Char('h' | 'H') if m.ctrl && !m.shift => {
@@ -2315,6 +2336,11 @@ impl App for Files {
                 }
                 Key::Char('g' | 'G') if cmd && m.shift => {
                     self.edit_location(cx.fs);
+                    true
+                }
+                // L'ispettore come quello del Finder (Cmd+Opt+I): Alt+Invio è il foglio Proprietà.
+                Key::Char('i') if m.ctrl && m.alt => {
+                    self.info = !self.info;
                     true
                 }
                 Key::Char('i') if m.ctrl && !m.sup => {
@@ -2434,14 +2460,7 @@ impl App for Files {
                 let all = self.items(cx.fs);
                 self.pane_mut().sel = all;
             }
-            Key::Char('c') if cmd => {
-                self.clip = sel;
-                self.cut = false;
-            }
-            Key::Char('x') if cmd => {
-                self.clip = sel;
-                self.cut = true;
-            }
+            Key::Char('c' | 'x') if cmd => *cx.file_clip = (sel, k == Key::Char('x')),
             Key::Char('v') if cmd => self.paste(cx),
             Key::Char('d') if cmd => {
                 let dir = self.pane().dir;
@@ -2456,7 +2475,6 @@ impl App for Files {
                 self.searching = true;
                 self.search_focus = true;
             }
-            Key::Char('i') if cmd => self.info = !self.info,
             Key::Char(c @ '1'..='4') if cmd => self.set_view(VIEWS[c as usize - '1' as usize]),
             Key::Char('+') if cmd => self.icon = (self.icon + 16).min(128),
             Key::Char('-') if cmd => self.icon = (self.icon - 16).max(32),
@@ -2497,7 +2515,7 @@ impl App for Files {
             MenuItem::new("Dividi la vista", "F3", 138).on(sp),
             MenuItem::new("Luoghi", "F9", 144).on(self.places),
             MenuItem::new("Cartelle", "F7", 159).on(self.folders),
-            MenuItem::new("Informazioni", "Alt Invio", 125).on(self.info),
+            MenuItem::new("Informazioni", "Ctrl Alt I", 125).on(self.info),
             MenuItem::new("Terminale", "F4", 141).on(self.term.is_some()),
         ]);
         vec![
@@ -2529,7 +2547,7 @@ impl App for Files {
                     MenuItem::sep(),
                     MenuItem::new("Taglia", "Ctrl X", 110),
                     MenuItem::new("Copia", "Ctrl C", 111),
-                    MenuItem::new("Incolla", "Ctrl V", 112).enabled(!self.clip.is_empty()),
+                    MenuItem::new("Incolla", "Ctrl V", 112).enabled(self.incolla),
                     MenuItem::sep(),
                     MenuItem::new("Copia nell'altra vista", "Maiusc F5", 151).enabled(sp),
                     MenuItem::new("Sposta nell'altra vista", "Maiusc F6", 152).enabled(sp),
@@ -2589,14 +2607,7 @@ impl App for Files {
                 self.transfer(cx, &sel, dir, true);
             }
             107 | 205 => self.trash_sel(cx),
-            110 => {
-                self.clip = sel;
-                self.cut = true;
-            }
-            111 | 206 => {
-                self.clip = sel;
-                self.cut = false;
-            }
+            110 | 111 | 206 => *cx.file_clip = (sel, id == 110),
             112 | 207 => self.paste(cx),
             113 => self.pane_mut().sel = self.items(cx.fs),
             160 => self.pane_mut().sel = self.items(cx.fs).into_iter().filter(|i| !sel.contains(i)).collect(),
@@ -2611,10 +2622,13 @@ impl App for Files {
             161..=165 => self.group = GROUPS[(id - 161) as usize].0,
             139 => self.go(cx.fs.home),
             143 => self.hidden = !self.hidden,
+            // Luoghi, anche dal tasto di sistema: sul foglio stretto si apre sopra il contenuto (F9).
+            144 if self.stretto => self.side_over = !self.side_over,
             144 => self.places = !self.places,
             159 => self.folders = !self.folders,
             158 => self.previews = !self.previews,
-            146 => self.info = true,
+            // «Proprietà»: il foglio del sistema, del file scelto o della cartella (Dolphin).
+            146 => cx.reqs.push(Req::Proprieta(first.unwrap_or(dir))),
             153 | 171 => {
                 if let Some(d) = self.ctx_id.take().or(first) {
                     self.open_tab(d);
@@ -2721,13 +2735,14 @@ impl App for Files {
                 // Verbi del sistema al loro posto (docs/carta-e-luce.md §4): «Apri» in cima; Taglia,
                 // Copia, Rinomina, Invia a e Cestino nella fila di segni (come Windows 11); «Proprietà»
                 // in fondo; al massimo 12 voci.
+                // «Apri con ›», «Copia percorso», «Sigilla una versione» e «Proprietà» sono del
+                // sistema (come sulla scrivania): l'app gli dice di quale file è il menu.
+                cx.reqs.push(Req::MenuDi(id));
                 let mut v = vec![MenuItem::new("Apri", "Invio", 201).sym(Sym::Folder)];
                 if dir {
                     v.push(MenuItem::new("Apri in una nuova scheda", "", 153).sym(Sym::Tabs));
                     v.push(MenuItem::new("Apri in una nuova finestra", "", 154).sym(Sym::Window));
                 } else {
-                    // «Apri con ›»: la lista accanto la mostra il sistema, l'app gli dice per quale file.
-                    cx.reqs.push(Req::ApriCon(id));
                     v.push(MenuItem::new("Apri con", "", crate::desk::APRI_CON).sym(Sym::Grid));
                     v.push(MenuItem::new("Anteprima rapida", "Spazio", 202).sym(Sym::Eye));
                 }
@@ -2740,14 +2755,23 @@ impl App for Files {
                     v.push(MenuItem::new("Rinomina…", "F2", 203).sym(Sym::Rename));
                     v.push(MenuItem::new("Invia a…", "", 210).sym(Sym::Share));
                     v.push(MenuItem::new("Sposta nel Cestino", "Canc", 205).sym(Sym::Trash));
+                }
+                // Al massimo 12 voci: i file hanno Duplica e Sigilla, le cartelle Luoghi e terminale.
+                if !dir && !in_trash {
                     v.push(MenuItem::new("Duplica qui", "Ctrl D", 204).sym(Sym::Plus));
+                }
+                v.push(MenuItem::new("Copia percorso", "", crate::desk::COPIA_PERCORSO).sym(Sym::Copy));
+                if !dir && !in_trash {
+                    v.push(MenuItem::new("Sigilla una versione", "", crate::desk::SIGILLA).sym(Sym::Lock));
                 }
                 if dir && !self.place_list(cx.fs).iter().any(|p| p.1 == id) {
                     v.push(MenuItem::new("Aggiungi ai Luoghi", "", 155).sym(Sym::Plus));
                 }
-                v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
+                if dir {
+                    v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
+                }
                 v.push(MenuItem::sep());
-                v.push(MenuItem::new("Proprietà", "Alt Invio", 146).sym(Sym::Info));
+                v.push(MenuItem::new("Proprietà", "Alt Invio", crate::desk::PROPRIETA).sym(Sym::Info));
                 Some(v)
             }
             None => {
@@ -2757,7 +2781,7 @@ impl App for Files {
                 let mut v = vec![
                     MenuItem::new("Nuova cartella…", "F10", 200).sym(Sym::Folder),
                     MenuItem::new("Nuovo file di testo…", "", 166).sym(Sym::Doc),
-                    MenuItem::new("Incolla", "Ctrl V", 207).sym(Sym::Paste).enabled(!self.clip.is_empty()),
+                    MenuItem::new("Incolla", "Ctrl V", 207).sym(Sym::Paste).enabled(!cx.file_clip.0.is_empty()),
                     MenuItem::sep(),
                     MenuItem::new("Icone", "", 120).sym(Sym::Grid).on(view == View::Icons),
                     MenuItem::new("Compatta", "", 121).sym(Sym::Tabs).on(view == View::Compact),
@@ -2772,7 +2796,10 @@ impl App for Files {
                     v.push(MenuItem::new("Aggiungi ai Luoghi", "", 155).sym(Sym::Plus));
                 }
                 v.push(MenuItem::new("Apri il terminale qui", "F4", 141).sym(Sym::Keyboard));
-                v.push(MenuItem::new("Proprietà", "Alt Invio", 146).sym(Sym::Info));
+                if dir < VIRT {
+                    cx.reqs.push(Req::MenuDi(dir));
+                    v.push(MenuItem::new("Proprietà", "Alt Invio", crate::desk::PROPRIETA).sym(Sym::Info));
+                }
                 Some(v)
             }
         }

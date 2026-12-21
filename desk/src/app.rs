@@ -64,6 +64,8 @@ pub enum AppKind {
     Installer,
     /// Installa HaikuOS: solo dalla chiavetta live; lo apre il kernel (`Desk::take_external`), fuori da `ALL_APPS`.
     Setup,
+    /// Proprietà di un file in una finestra a parte (`apps::proprieta`), fuori da `ALL_APPS`.
+    Proprieta,
 }
 
 pub const ALL_APPS: [AppKind; 29] =
@@ -105,6 +107,7 @@ impl AppKind {
             AppKind::Officina => "Officina",
             AppKind::Installer => "Installa",
             AppKind::Setup => "Installa HaikuOS",
+            AppKind::Proprieta => "Proprietà",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -122,6 +125,7 @@ impl AppKind {
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
             AppKind::Setup => AppIcon::Logo,
+            AppKind::Proprieta => AppIcon::Files,
             AppKind::Fonts => AppIcon::Editor,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -182,6 +186,7 @@ impl AppKind {
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Installer => "installa pacchetto hpk app programmi",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
+            AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
@@ -241,6 +246,13 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
 }
 
 /// Estensione del nome in minuscolo, senza il punto («» se non c'è): la chiave delle app predefinite.
+/// L'app predefinita di un file: quella scelta dalla persona per l'estensione, se lo sa aprire,
+/// se no quella del sistema.
+pub fn app_predefinita(k: &Kind, name: &str, scelte: &[(String, AppKind)]) -> AppKind {
+    let (v, e) = (apps_for_file(k, name), estensione(name));
+    scelte.iter().find(|p| p.0 == e && v.contains(&p.1)).map_or(v[0], |p| p.1)
+}
+
 pub fn estensione(name: &str) -> String {
     name.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }
@@ -306,9 +318,13 @@ pub enum Req {
     /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
-    /// Il menu che l'app apre riguarda questo file: la sua voce «Apri con ›» (`desk::APRI_CON`)
-    /// mostra accanto le app che sanno aprirlo.
-    ApriCon(Id),
+    /// Il menu che l'app apre riguarda questo file (o cartella): le voci del sistema del menu del
+    /// file (`desk::APRI_CON`, `COPIA_PERCORSO`, `SIGILLA`, `PROPRIETA`) lavorano su di lui.
+    MenuDi(Id),
+    /// Il foglio «Proprietà» del file o della cartella (Alt+Invio).
+    Proprieta(Id),
+    /// Il fuoco nella casella di Cerca del titolo (`App::cerca`).
+    Cerca,
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -460,6 +476,8 @@ pub struct Ctx<'a> {
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
+    /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
+    pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
     /// cronologia del Browser): comune a tutte le finestre, salvato coi tavoli.
     pub memo: &'a mut String,
@@ -683,6 +701,28 @@ pub trait App {
     /// dell'intestazione con parola e segno; un clic fa come la stessa voce del ☰ (`menu`).
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
+    }
+    /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
+    /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
+    /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
+    /// prima del nome.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [None, None]
+    }
+    /// Ricerca nell'intestazione (Ivan 21/12/2026): `Some((campo, stato))` se l'app cerca; lo stato è
+    /// corto («2 di 7») e sta in fondo alla casella. La casella è al centro del titolo; se non c'è posto,
+    /// o se salgono gli strumenti, è una lente che col clic si apre sopra di loro. Il fuoco lo dà il
+    /// clic o `Req::Cerca` (il tasto e la voce dell'app); i tasti arrivano a `cerca_key`, Esc la spegne.
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        None
+    }
+    /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
+    fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}
+    /// Cartellino dei tasti a sola icona che l'app disegna da sé (Ivan 21/12/2026: «sempre icone senza
+    /// testo»): il tasto sotto (x, y) e la sua parola col tasto («Dividi · F3»). Il sistema lo mostra
+    /// come quello dei verbi, anche sulla riga salita nel titolo.
+    fn cartellino(&self, _x: i32, _y: i32) -> Option<(Rect, String)> {
+        None
     }
     /// Telefono a tocco, riga del titolo: il titolo della pagina se non è la prima (più piccolo,
     /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
