@@ -143,3 +143,30 @@ contrasto alto. La grammatica (frecce, Conferma, Indietro) la ricava il sistema.
 6. Disegno delle schermate (foglio, Proprietà, anteprima nelle forme).
 7. Moduli, a uno a uno: Documento numerato + IVA + Fattura elettronica; Sceneggiatura; Conversazione; Testo ricco.
 8. Regole con «Prova», Pianificazione, Permessi per campo, storico.
+
+## 14. Programmi pronti, e cosa ho imparato usandoli
+
+Ivan, 21/12/2026: «deve poter fare tutto, crea già tu dei template così ti rendi conto di cosa è utile
+utilizzandolo». Sette programmi in `archivio/programmi/*.hbase` (`haiku_archivio::piano::PROGRAMMI`), ognuno con
+tabelle, viste, moduli, schermate e regole, e righe d'esempio: **Fatture** (come Fatture in Cloud), **Sceneggiatura**
+(come Final Draft), **Chat** (come WhatsApp), **Lettere e documenti** (come Word), **Clienti e trattative** (CRM),
+**Prenotazioni**, **Biblioteca**. Una frase li sceglie («voglio scrivere una sceneggiatura»); se l'archivio ha già
+una tabella con lo stesso nome (Clienti) si unisce aggiungendo i campi che mancano, senza doppioni.
+Anteprima: `HAIKU_HOUR=12 desk/target/release/examples/preview 1280 800 DIR costruttore`.
+
+Cosa mancava, e ora c'è (#910):
+- **Numero progressivo** (`serial`): fatture e scene si numerano da sole. Non si somma nei totali.
+- **Testo lungo** (`long`): corpo della lettera, testo della scena, messaggio. In griglia si vede la prima riga.
+- **Somma dai collegati** (`rollup Righe.Importo`, `rollup Scene.count`): l'imponibile della fattura dalle sue
+  righe, quante scene ha un personaggio, quante prenotazioni un cliente.
+- Unione con le tabelle che ci sono già; moduli dichiarati nel file (`module`).
+
+Cosa manca ancora (in ordine di quanto serve, è il prossimo lavoro):
+1. **Schermate disegnate davvero**: oggi le `screen` sono nel file ma l'app mostra tabelle. Una chat dentro una
+   griglia non è una chat; un copione va impaginato. Servono gli elementi: tessera, elenco, scheda, editor di testo
+   lungo, filo di messaggi, copione, calendario.
+2. **Righe dentro la scheda** (le righe di una fattura sotto la fattura, i messaggi sotto la conversazione).
+3. **Date relative** nelle viste e nelle regole (`oggi`, `fra 7 giorni`), e il campo **ora**.
+4. **Numerazione per anno** (2026/41) e il modulo **Fattura elettronica** (XML SDI).
+5. **Motore delle regole** con «Prova», poi Trama per la Chat vera.
+6. Nel menu dei tipi di campo: testo lungo, numero progressivo, somma dai collegati.

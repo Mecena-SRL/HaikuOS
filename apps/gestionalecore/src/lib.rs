@@ -269,7 +269,7 @@ impl Gestionale {
     fn start_edit(&mut self) {
         let Some(r) = self.sel else { return };
         match self.base.tables[self.t].fields[self.col].kind {
-            Kind::Formula(_) => self.msg = "Questo campo si calcola da solo.".into(),
+            Kind::Formula(_) | Kind::Rollup(_) => self.msg = "Questo campo si calcola da solo.".into(),
             Kind::Bool => {
                 self.snap();
                 let now = self.base.tables[self.t].rows[r].cells[self.col].is_empty();
@@ -478,14 +478,14 @@ impl Gestionale {
             27 if !self.find.is_empty() => self.find.clear(),
             27 => self.sel = None,
             K_DEL | 8 if self.sel.is_some() => {
-                if !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_)) {
+                if !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Rollup(_)) {
                     self.edit = Some(String::new());
                     self.commit();
                 }
             }
             _ => match ch {
                 // Una lettera sulla cella scelta la riscrive da capo.
-                Some(c) if self.sel.is_some() && !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Bool) => {
+                Some(c) if self.sel.is_some() && !matches!(self.base.tables[self.t].fields[self.col].kind, Kind::Formula(_) | Kind::Rollup(_) | Kind::Bool) => {
                     self.edit = Some(String::from(c));
                 }
                 _ => return false,
