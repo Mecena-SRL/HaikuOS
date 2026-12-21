@@ -2,7 +2,7 @@
 //! Un filo per pixel. Deve dare gli stessi pixel della versione CPU: lo prova il test qui sotto.
 
 use crate::art::wall_setup;
-use haiku_gpu::{Program, R};
+use haiku_gpu::{math, Program, R};
 
 /// Operazioni massime del programma.
 pub const OPS: usize = 1024;
@@ -125,27 +125,6 @@ fn fbm1<const N: usize>(p: &mut Program<N>, x: R, seed: R) -> R {
     p.div(a, seven)
 }
 
-/// `geom::isqrt` (Newton).
-fn isqrt<const N: usize>(p: &mut Program<N>, v: R) -> R {
-    let x = p.reg();
-    p.set(x, v);
-    let y = p.reg();
-    let (one, two) = (p.konst(1), p.konst(2));
-    let t = p.add(v, one);
-    let t = p.div(t, two);
-    p.set(y, t);
-    p.begin_loop();
-    let done = p.ge(y, x);
-    p.break_if(done);
-    p.set(x, y);
-    let q = p.div(v, x);
-    let s = p.add(x, q);
-    let s = p.div(s, two);
-    p.set(y, s);
-    p.end_loop();
-    x
-}
-
 /// Costruisce il programma dello sfondo: pixel `gid + P_BASE` (riga per riga) nel buffer 0.
 pub fn program(p: &mut Program<OPS>) {
     p.block = BLOCK;
@@ -183,7 +162,7 @@ pub fn program(p: &mut Program<OPS>) {
         let a = p.mul(dx, dx);
         let b = p.mul(dy, dy);
         let d2 = p.add(a, b);
-        isqrt(p, d2)
+        math::isqrt(p, d2)
     };
     let inner = p.ilt(d, sr);
     p.begin_if(inner);

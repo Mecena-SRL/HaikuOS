@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[test]
 fn programmi_a_caso_divisi_in_pezzi() {
     for seed in 0..300 {
-        let c = caso(seed, Taste { wild: true, loose: true, group: true });
+        let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: seed % 2 == 0 });
         let code = c.p.code().unwrap_or_else(|e| panic!("seme {seed}: {e:?}"));
         let at = |v: &[u32]| v.iter().map(|&x| AtomicU32::new(x)).collect::<Vec<_>>();
         let [out, all] = c.start(128);
         let b = [at(&c.input), at(&out), at(&all)];
         for first in [64, 0] {
-            cpu::range(code, &c.params, &[&b[0], &b[1], &b[2]], first, 64).unwrap();
+            cpu::range(code, &c.params(128), &[&b[0], &b[1], &b[2]], first, 64).unwrap();
         }
         let got = [1, 2].map(|k: usize| b[k].iter().map(|x| x.load(Relaxed)).collect());
         assert_eq!(c.differ(&c.want(128), &got, 0.0), None, "seme {seed}");
@@ -24,8 +24,8 @@ fn programmi_a_caso_divisi_in_pezzi() {
 /// Solo ciò che ogni scheda ha.
 fn base(o: &Op) -> bool {
     match o {
-        Op::Un(o, ..) => matches!(o, UnOp::Mov | UnOp::Not | UnOp::FNeg | UnOp::FAbs | UnOp::FSqrt | UnOp::FToI | UnOp::FToU | UnOp::IToF | UnOp::UToF),
-        Op::Bin(o, ..) => !matches!(o, BinOp::Rem | BinOp::IRem),
+        Op::Un(o, ..) => matches!(o, UnOp::Mov | UnOp::Not | UnOp::FSqrt | UnOp::FToI | UnOp::IToF),
+        Op::Bin(o, ..) => !matches!(o, BinOp::Rem | BinOp::IRem | BinOp::IDiv | BinOp::IMulHi | BinOp::Min | BinOp::Max | BinOp::IMin | BinOp::IMax),
         Op::Tri(o, ..) => *o == TriOp::Sel,
         _ => true,
     }
@@ -35,9 +35,9 @@ fn base(o: &Op) -> bool {
 fn ottimizzato_da_gli_stessi_bit() {
     let mut size = [0usize; 6];
     for seed in 0..600 {
-        let c = caso(seed, Taste { wild: true, loose: true, group: true });
+        let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: seed % 2 == 0 });
         let want = c.want(64);
-        for (k, t) in [Target { native: |_| true, imm: false }, Target { native: base, imm: true }].into_iter().enumerate() {
+        for (k, t) in [Target { native: |_| true, imm: false, flat: false }, Target { native: base, imm: true, flat: true }].into_iter().enumerate() {
             let code = c.p.code().unwrap();
             let t = tune(code, t).unwrap();
             let q = t.code();
@@ -45,7 +45,7 @@ fn ottimizzato_da_gli_stessi_bit() {
             let ops: Vec<Op> = q.ops().iter().copied().filter(|o| *o != Op::Barrier).collect();
             Code::new(&ops, q.regs() as u16, q.block(), q.group()).unwrap_or_else(|e| panic!("seme {seed}: {e:?}"));
             let [mut out, mut all] = c.start(64);
-            cpu::run_code(q, &c.params, &mut [&mut c.input.clone(), &mut out, &mut all], 64).unwrap();
+            cpu::run_code(q, &c.params(64), &mut [&mut c.input.clone(), &mut out, &mut all], 64).unwrap();
             assert_eq!(c.differ(&want, &[out, all], 0.0), None, "seme {seed}, scheda {k}");
             size[k * 3] += code.ops().len();
             size[k * 3 + 1] += q.ops().len();
@@ -73,7 +73,7 @@ fn divisioni_per_una_costante() {
             let at = p.shl(g, two);
             p.store(1 + k as u8, at, q);
         }
-        let t = tune(p.code().unwrap(), Target { native: base, imm: true }).unwrap();
+        let t = tune(p.code().unwrap(), Target { native: base, imm: true, flat: false }).unwrap();
         assert!(d == 0 || !t.code().ops().iter().any(|o| matches!(o, Op::Bin(BinOp::Div | BinOp::IDiv | BinOp::Rem | BinOp::IRem, ..))));
         let mut out = vec![vec![0u32; xs.len()]; 4];
         let mut xin = xs.clone();

@@ -5,7 +5,7 @@
 //! Ogni valore è `passo × filo + resto`: del resto si sa per chi è uguale e tra quali estremi sta.
 //! Si parte supponendo tutto uguale e si ripassa il programma finché niente peggiora più.
 
-use crate::{BinOp as B, Code, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS};
+use crate::{BinOp as B, Code, Mem, Op, Sys, TriOp as T, UnOp as U, BUFS, R};
 use alloc::{vec, vec::Vec};
 
 /// Per quali fili una cosa è uguale.
@@ -37,7 +37,7 @@ impl Shape {
     const fn is(v: u32) -> Self {
         Shape { step: 0, same: Same::All, lo: v, hi: v, top: v, zeros: v.trailing_zeros() }
     }
-    const fn any(same: Same) -> Self {
+    pub(crate) const fn any(same: Same) -> Self {
         Shape { step: 0, same, lo: 0, hi: !0, top: !0, zeros: 0 }
     }
     /// Tra zero e `top`.
@@ -101,16 +101,26 @@ pub struct Shapes {
     pub regs: Vec<Shape>,
     /// Quali fili fanno la stessa strada fino a ogni operazione.
     pub path: Vec<Same>,
+    /// Per ogni `If` e `Loop`, quali fili scelgono insieme.
+    pub fork: Vec<Same>,
 }
 
-/// `row`: operazione (una divisione del numero del filo) che chi compila tiene ferma lungo una
-/// riga; allora «insieme» vanno i fili della riga, non quelli del blocco.
-pub fn of(p: Code<'_>, row: Option<usize>) -> Shapes {
+/// Chi «va insieme» (`Same::Near`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Near {
+    /// I fili di un blocco.
+    Block,
+    /// I fili di una riga: chi compila tiene ferma questa operazione, una divisione del numero del
+    /// filo. Con `None` la riga è il lancio intero.
+    Row(Option<usize>),
+}
+
+pub fn of(p: Code<'_>, near: Near) -> Shapes {
+    let row = if let Near::Row(r) = near { r } else { None };
     let ops = p.ops();
     let mut now: Vec<Option<Shape>> = vec![None; p.regs()];
     let mut path = vec![Same::All; ops.len()];
-    // Per ogni ciclo, quanto restano insieme i fili che lo percorrono.
-    let mut held = vec![Same::All; ops.len()];
+    let mut fork = vec![Same::All; ops.len()];
     let written: [bool; BUFS] = core::array::from_fn(|b| ops.iter().any(|o| o.mem() == Some(Mem::Buf(b as u8)) && !matches!(o, Op::Load(..))));
     let mut writes = vec![0u8; p.regs()];
     ops.iter().filter_map(|o| o.dst()).for_each(|d| writes[d.0 as usize] = (writes[d.0 as usize] + 1).min(2));
@@ -118,44 +128,31 @@ pub fn of(p: Code<'_>, row: Option<usize>) -> Shapes {
     let mut more = true;
     while core::mem::take(&mut more) {
         round += 1;
-        // Rami aperti: posto, e quanto restano insieme i fili dentro.
-        let mut open: Vec<(usize, Same)> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
         for (i, op) in ops.iter().enumerate() {
-            let here = open.iter().fold(Same::All, |s, &(at, c)| s.min(c).min(held[at]));
+            let here = open.iter().fold(Same::All, |s, &at| s.min(fork[at]));
             path[i] = here;
-            let g = |r: crate::R| now[r.0 as usize].unwrap_or(Shape::is(0));
-            // Il minimo tra gli operandi, per ciò che non ha una regola sua.
-            let flat = op.src().fold(Same::All, |s, r| s.min(g(r).flat()));
+            let g = |r: R| now[r.0 as usize].unwrap_or(Shape::is(0));
             let new = match *op {
-                Op::Const(_, v) => Shape::is(v),
-                Op::Param(..) => Shape::any(Same::All),
-                Op::Sys(_, Sys::Gid) => Shape { step: 1, hi: 0, ..Shape::any(Same::All) },
-                Op::Sys(_, Sys::Lid) if row.is_none() => Shape { step: 1, top: p.block() - 1, ..Shape::any(Same::Near) },
-                Op::Sys(_, Sys::Lid) => Shape::upto(Same::No, p.block() - 1),
-                Op::Sys(_, Sys::Group) => Shape::upto(if row.is_none() { Same::Near } else { Same::No }, !0 / p.block()),
                 _ if row == Some(i) => Shape::any(Same::Near),
-                Op::Un(U::Mov, _, a) => g(a),
-                Op::Un(U::Ones, ..) => Shape::upto(flat, 32),
-                Op::Un(..) => Shape::any(flat),
-                Op::Bin(o, _, a, b) => bin(o, g(a), g(b), flat),
-                Op::Tri(T::Mad, _, a, b, c) => g(a).mul(g(b)).add(g(c)),
-                Op::Tri(T::Sel, _, c, a, b) => g(a).or(g(b), g(c).flat()),
-                Op::Tri(..) => Shape::any(flat),
-                Op::Load(_, Mem::Buf(b), _) if !written[b as usize] => Shape::any(flat),
-                Op::Load(..) | Op::Atom(..) | Op::Cas(..) => Shape::any(Same::No),
+                // Senza blocchi, posto e blocco cambiano da un filo all'altro senza regola.
+                Op::Sys(_, Sys::Lid) if near != Near::Block => Shape::upto(Same::No, p.block() - 1),
+                Op::Sys(_, Sys::Group) if near != Near::Block => Shape::any(Same::No),
+                Op::Load(_, Mem::Buf(b), a) if !written[b as usize] => Shape::any(g(a).flat()),
                 Op::If(c) => {
-                    open.push((i, g(c).flat()));
+                    fork[i] = g(c).flat();
+                    open.push(i);
                     continue;
                 }
                 Op::Loop => {
-                    open.push((i, Same::All));
+                    open.push(i);
                     continue;
                 }
                 Op::BreakIf(c) | Op::NextIf(c) => {
                     // Chi esce o salta si separa dagli altri per tutto il ciclo.
-                    if let Some(at) = open.iter().rposition(|o| matches!(ops[o.0], Op::Loop)) {
-                        let inside = open[at..].iter().fold(g(c).flat(), |s, o| s.min(o.1));
-                        let h = &mut held[open[at].0];
+                    if let Some(at) = open.iter().rposition(|&o| matches!(ops[o], Op::Loop)) {
+                        let inside = open[at..].iter().fold(g(c).flat(), |s, o| s.min(fork[*o]));
+                        let h = &mut fork[open[at]];
                         more |= inside < *h;
                         *h = inside.min(*h);
                     }
@@ -166,6 +163,7 @@ pub fn of(p: Code<'_>, row: Option<usize>) -> Shapes {
                     continue;
                 }
                 Op::Store(..) | Op::Barrier | Op::Else => continue,
+                _ => value(op, p.block(), g),
             };
             let Some(d) = op.dst().map(|d| d.0 as usize) else { continue };
             let new = match now[d] {
@@ -182,7 +180,28 @@ pub fn of(p: Code<'_>, row: Option<usize>) -> Shapes {
             now[d] = Some(new);
         }
     }
-    Shapes { regs: now.into_iter().map(|s| s.unwrap_or(Shape::any(Same::No))).collect(), path }
+    Shapes { regs: now.into_iter().map(|s| s.unwrap_or(Shape::any(Same::No))).collect(), path, fork }
+}
+
+/// Forma del risultato di un'operazione, da quelle dei suoi operandi.
+pub(crate) fn value(op: &Op, block: u32, g: impl Fn(R) -> Shape) -> Shape {
+    // Il minimo tra gli operandi, per ciò che non ha una regola sua.
+    let flat = op.src().fold(Same::All, |s, r| s.min(g(r).flat()));
+    match *op {
+        Op::Const(_, v) => Shape::is(v),
+        Op::Param(..) => Shape::any(Same::All),
+        Op::Sys(_, Sys::Gid) => Shape { step: 1, hi: 0, ..Shape::any(Same::All) },
+        Op::Sys(_, Sys::Lid) => Shape { step: 1, top: block - 1, ..Shape::any(Same::Near) },
+        Op::Sys(_, Sys::Group) => Shape::upto(Same::Near, !0 / block),
+        Op::Un(U::Mov, _, a) => g(a),
+        Op::Un(U::Ones, ..) => Shape::upto(flat, 32),
+        Op::Un(..) => Shape::any(flat),
+        Op::Bin(o, _, a, b) => bin(o, g(a), g(b), flat),
+        Op::Tri(T::Mad, _, a, b, c) => g(a).mul(g(b)).add(g(c)),
+        Op::Tri(T::Sel, _, c, a, b) => g(a).or(g(b), g(c).flat()),
+        Op::Tri(..) => Shape::any(flat),
+        _ => Shape::any(Same::No),
+    }
 }
 
 fn bin(o: B, a: Shape, b: Shape, flat: Same) -> Shape {
@@ -213,7 +232,7 @@ fn bin(o: B, a: Shape, b: Shape, flat: Same) -> Shape {
 
 /// Come il programma usa ogni buffer.
 pub fn uses(p: Code<'_>) -> [Uso; BUFS] {
-    let s = of(p, None);
+    let s = of(p, Near::Block);
     core::array::from_fn(|b| {
         let all = || p.ops().iter().filter(move |o| o.mem() == Some(Mem::Buf(b as u8)));
         if all().all(|o| matches!(o, Op::Load(..))) {
@@ -229,4 +248,27 @@ pub fn uses(p: Code<'_>) -> [Uso; BUFS] {
         }
         Uso::Suo { passo }
     })
+}
+
+/// Un bit per ogni buffer `Suo` che nessuno legge e ogni filo riscrive per intero, qualunque strada
+/// faccia: ciò che c'era prima non serve, nemmeno a chi fa solo un tratto del lancio.
+pub fn fills(p: Code<'_>) -> u8 {
+    let (s, uses) = (of(p, Near::Block), uses(p));
+    let (mut open, mut words) = (0, [0u64; BUFS]);
+    for op in p.ops() {
+        match *op {
+            Op::If(_) | Op::Loop => open += 1,
+            Op::EndIf | Op::EndLoop => open -= 1,
+            Op::Store(Mem::Buf(b), a, _) => {
+                let a = s.regs[a.0 as usize];
+                if open == 0 && a.lo == a.hi && a.lo < 256 {
+                    words[b as usize] |= 1 << (a.lo / 4);
+                }
+            }
+            _ => {}
+        }
+    }
+    let read = |b: usize| p.ops().iter().any(|o| o.mem() == Some(Mem::Buf(b as u8)) && !matches!(o, Op::Store(..)));
+    let whole = |b: usize| matches!(uses[b], Uso::Suo { passo } if words[b].count_ones() == passo / 4) && !read(b);
+    (0..BUFS).filter(|b| whole(*b)).fold(0, |m, b| m | 1 << b)
 }

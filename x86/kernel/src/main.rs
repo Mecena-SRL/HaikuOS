@@ -61,6 +61,7 @@ mod tlsio;
 mod netio;
 mod paging;
 mod apic;
+mod simd;
 mod smp;
 mod cpumk;
 mod elastic;

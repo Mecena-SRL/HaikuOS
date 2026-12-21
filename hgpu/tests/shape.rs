@@ -1,7 +1,7 @@
 //! Le forme dei valori, confrontate con ciò che i fili calcolano davvero.
 mod caso;
 use caso::{caso, Taste};
-use haiku_gpu::shape::{self, Same, Uso};
+use haiku_gpu::shape::{self, Near, Same, Uso};
 use haiku_gpu::{cpu, Op, Program, UnOp, R};
 
 #[test]
@@ -23,8 +23,16 @@ fn chi_scrive_dove() {
     p.store(3, own, x);
     let next = p.add(at, four);
     p.store(4, next, x);
-    let u = shape::uses(p.code().unwrap());
-    assert_eq!(u[..6], [Uso::Legge, Uso::Suo { passo: 8 }, Uso::Ovunque, Uso::Suo { passo: 8 }, Uso::Ovunque, Uso::Nessuno]);
+    // Buffer 5: scritto solo da alcuni. Buffer 6: letto e riscritto.
+    p.begin_if(x);
+    p.store(5, at, x);
+    p.end_if();
+    let old = p.load(6, at);
+    p.store(6, at, old);
+    let code = p.code().unwrap();
+    let suo = |passo| Uso::Suo { passo };
+    assert_eq!(shape::uses(code), [Uso::Legge, suo(8), Uso::Ovunque, suo(8), Uso::Ovunque, suo(4), suo(4), Uso::Nessuno]);
+    assert_eq!(shape::fills(code), 1 << 1);
 }
 
 /// Prende un programma a caso, ne scrive in memoria un registro e controlla che la forma non menta.
@@ -32,9 +40,9 @@ fn chi_scrive_dove() {
 fn le_forme_non_mentono() {
     let (mut uniform, mut steps, mut seen) = (0, 0, 0);
     for seed in 0..400 {
-        let c = caso(seed, Taste { wild: true, loose: true, group: true });
+        let c = caso(seed, Taste { wild: true, loose: true, group: true, rows: false });
         let code = c.p.code().unwrap();
-        let s = shape::of(code, None);
+        let s = shape::of(code, Near::Block);
         // Registri scritti una volta al primo livello: alla fine valgono ancora ciò che valevano.
         let mut depth = 0;
         let mut top: Vec<R> = Vec::new();
@@ -53,7 +61,7 @@ fn le_forme_non_mentono() {
             p.store(3, at, v2);
             let [mut out, mut all] = c.start(128);
             let mut got = vec![0u32; 128];
-            cpu::run(&p, &c.params, &mut [&mut c.input.clone(), &mut out, &mut all, &mut got], 128).unwrap();
+            cpu::run(&p, &c.params(128), &mut [&mut c.input.clone(), &mut out, &mut all, &mut got], 128).unwrap();
             let f = s.regs[v.0 as usize];
             let block = p.block as usize;
             let rest = |g: usize| got[g].wrapping_sub(f.step.wrapping_mul(g as u32));
