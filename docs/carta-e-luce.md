@@ -380,6 +380,10 @@ Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la 
 
 Ivan (14/12/2026): «vai con A». Calcolatrice, app di lavoro, segue KCalc nelle cose che servono davvero, in poco codice (`apps/calc`, 217 righe prima, ora poco di più). Tastierino a 5 righe come sui telefoni: C, ⌫, %, ÷ in alto; 7 8 9 ×; 4 5 6 −; 1 2 3 +; ±, 0, virgola, =. Nuovo: **%** (con + o − è la percentuale del numero davanti, altrimenti diviso 100), **±**, **⌫** che toglie anche le cifre dopo la virgola, la **riga piccola** sopra il numero con l'operazione in sospeso («120 +»), il messaggio «Errore» al posto di «E»; i numeri scritti dopo ± restano negativi. Tastiera: cifre, + − * /, virgola, %, Invio, Esc o C, Backspace. Finestra 300×400 (era 430). Provato nel kernel x86 (QEMU 1280×800 e 480×272: sulla PSP la finestra resta più alta dello schermo, come prima). Non fatto: memoria, funzioni scientifiche, cronologia. Schermate: `design/screens/identity/calcolatrice-*.png`. Prossima: Dizionario.
 
+### Dizionario come GNOME (Dizionario)
+
+Dizionario (da guardare e consultare) segue GNOME: un pulsante largo in alto con la direzione («Italiano → Inglese») che si preme per invertirla (Tab fa lo stesso), il campo sotto e le voci in grande con la traduzione sotto. Nuovo: **il clic su una voce cerca la sua traduzione** nell'altra direzione (acqua → water → di nuovo acqua), «Scrivi una parola» al posto del testo di aiuto con i tasti, finestra con più respiro. Stessi dati (`desk/src/apps/dict.txt`, 362 voci), ricerca per inizio parola in italiano e per parte in inglese, al massimo 5 voci. Provato nel kernel x86 in QEMU (ricerca, clic su una voce, clic sul pulsante). Non fatto: cronologia, preferiti, pronuncia. Schermata: `design/screens/identity/dizionario-gnome.png`.
+
 ## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
 
 Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
