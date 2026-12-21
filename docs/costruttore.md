@@ -205,3 +205,8 @@ Gestionale con `officina = true`). A sinistra le schermate e gli elementi da pos
 Campo, Data, Numero, Sì/No, Elenco, Testo lungo, Riga ripetuta, Totale); al centro la schermata disegnata con i
 valori della prima riga; a destra DIETRO (tabelle dedotte, coi tipi), la domanda con due tasti e IL FILO, il più
 recente in cima. Anteprima: `preview 1280 800 DIR officina` (tavole `app-officina*.png`).
+
+Secondo giro: un clic sceglie un elemento della schermata (bordo blu), le frecce lo spostano, trascinarlo
+su un altro gli prende il posto, Canc lo toglie dal davanti (il dato resta nella tabella, il Filo lo annota). ☰
+«Annota nel Filo…» scrive una nota tua (in blu). Riaprendo, Officina torna alla schermata nominata per ultima nel
+Filo: dove eri rimasto.

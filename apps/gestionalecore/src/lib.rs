@@ -47,6 +47,8 @@ pub enum Ask {
     /// Officina: nome della schermata nuova, nome dell'elemento (`ELEMENTI`).
     NewScreen,
     Element(usize),
+    /// Officina: una nota tua nel Filo.
+    Note,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +73,8 @@ pub(crate) enum Hit {
     NewScreen,
     Element(usize),
     Answer(usize),
+    /// Officina: un elemento posato sulla schermata (si sceglie, si trascina).
+    Piece(usize),
 }
 
 pub struct Gestionale {
@@ -93,6 +97,8 @@ pub struct Gestionale {
     pub officina: bool,
     /// Domande di Officina in attesa (la prima si mostra).
     pub domande: Vec<haiku_archivio::deduci::Domanda>,
+    /// Officina: elemento scelto sulla schermata (frecce lo spostano, Canc lo toglie).
+    pub piece: Option<usize>,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -154,7 +160,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -347,6 +353,7 @@ impl Gestionale {
             Ask::FieldKind(_) | Ask::Model => {}
             Ask::NewScreen => self.new_screen(&s),
             Ask::Element(k) => self.add_element(k, &s),
+            Ask::Note => self.note(format!("nota: {s}")),
             Ask::Build => {
                 self.plan = haiku_archivio::piano::proponi(&s, &self.base);
                 if self.plan.is_empty() {
@@ -492,6 +499,9 @@ impl Gestionale {
             }
             return true;
         }
+        if self.officina && self.piece.is_some() && self.piece_key(b) {
+            return true;
+        }
         match b {
             K_UP => self.step(-1, 0),
             K_DOWN => self.step(1, 0),
@@ -561,6 +571,7 @@ impl Gestionale {
             17 => self.ask = Some((Ask::Build, String::new())),
             30 => self.ask = Some((Ask::NewScreen, String::new())),
             31 | 32 => self.answer_q(0, (id == 31) as usize),
+            33 => self.ask = Some((Ask::Note, String::new())),
             40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
             100..=199 => self.open_table(id as usize - 100),
@@ -584,12 +595,13 @@ impl Gestionale {
         }
         match h {
             Hit::Table(t) => self.open_table(t),
-            Hit::Screen(k) => (self.screen, self.sel) = (Some(k), None),
+            Hit::Screen(k) => (self.screen, self.sel, self.piece) = (Some(k), None, None),
             Hit::Rule(k) => self.msg = self.rule_test(k),
             Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),
             Hit::Element(_) => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Answer(c) => self.answer_q(0, c),
+            Hit::Piece(i) => self.piece = Some(i),
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),

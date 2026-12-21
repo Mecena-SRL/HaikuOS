@@ -166,4 +166,22 @@ fn officina() {
     let mut o = Vec::new();
     g.paint(&mut o);
     assert_eq!(officina::tabella_della("Scheda cliente"), "Clienti");
+    // Sposta Totale in cima (frecce), poi trascina Cliente sul primo posto; Canc toglie dal davanti.
+    g.click_hit(Hit::Piece(4));
+    g.key(haiku_testo::K_UP);
+    let form = |g: &Gestionale| officina::form_of(&g.base.screens[0].1).unwrap().1;
+    assert_eq!(form(&g)[3], "Totale");
+    let r = g.hits.iter().find(|h| matches!(h.1, Hit::Piece(0))).unwrap().0;
+    g.click_hit(Hit::Piece(1));
+    assert!(g.drop_at(r[0] + 2, r[1] + 2));
+    assert_eq!(form(&g)[0], "Scadenza");
+    g.key(haiku_testo::K_DEL);
+    assert_eq!(form(&g).len(), 4);
+    assert!(g.base.tables[f].field("Scadenza").is_some());
+    g.menu(33);
+    typed(&mut g, "manca la numerazione");
+    assert_eq!(g.base.filo.last().unwrap().1, "nota: manca la numerazione");
+    g.screen = None;
+    g.resume();
+    assert_eq!(g.screen, Some(0));
 }
