@@ -34,3 +34,8 @@ pub fn riga_doppia(th: &Theme) -> i32 {
 pub fn riga_fitta(th: &Theme) -> i32 {
     th.row_h
 }
+
+/// Ogni menu (tasto destro, isola dell'app, ☰, sottomenu, Apri con) è carta con la curva delle isole
+/// (`Theme::radius`) e `MARGINE_MENU` di margine; righe `riga`; la voce sotto il puntatore è una
+/// capsula di luce piena con le parole bianche.
+pub const MARGINE_MENU: i32 = 6;

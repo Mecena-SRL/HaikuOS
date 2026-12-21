@@ -5002,7 +5002,7 @@ impl Desk {
     /// lista sta nello schermo; al tocco alte un dito.
     fn menu_passo(&self) -> (i32, i32) {
         let fs = self.th.fs;
-        if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) }
+        if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (crate::stile::riga(&self.th), 11) }
     }
 
     fn menu_layout(&self, p: &mut Painter) -> (Rect, Vec<(Rect, usize)>, usize) {
@@ -7579,7 +7579,7 @@ impl Desk {
         if self.menu_veil {
             p.fill(Rect::new(0, 0, self.w, self.h), fade(th.window, 230));
         }
-        self.paper(p, r, 8);
+        self.paper(p, r, th.radius);
         let old = p.clip_to(r.inset(2));
         // Il primo verbo di un oggetto («Apri») è quello del doppio clic: in grassetto, come sempre.
         let lb = rows.len() - nb;
@@ -7602,9 +7602,9 @@ impl Desk {
             let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
-                p.rrect(rr, 6, th.accent);
+                p.rrect(rr, rr.h / 2, th.accent);
             } else if aperta && it.id == APRI_CON {
-                p.rrect(rr, 6, th.sel_soft);
+                p.rrect(rr, rr.h / 2, th.sel_soft);
             }
             // Fila di segni (come Windows 11): il nome e il tasto compaiono sopra il menu.
             if k >= lb {
@@ -7644,7 +7644,7 @@ impl Desk {
         let Some((r, v)) = self.accanto_layout(p) else { return };
         let (th, sempre) = (self.th, self.accanto.as_ref().is_some_and(|a| a.sempre));
         let apps = self.accanto.as_ref().map_or(Vec::new(), |a| a.apps.clone());
-        self.paper(p, r, 8);
+        self.paper(p, r, th.radius);
         let n = apps.len();
         p.fill(Rect::new(r.x + 16, (v[n - 1].b() + v[n].y) / 2, r.w - 32, 1), th.sep);
         let bianco = rgb(0xFFFFFF);
@@ -7653,7 +7653,7 @@ impl Desk {
             let fg = if hot { bianco } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
-                p.rrect(rr, 6, th.accent);
+                p.rrect(rr, rr.h / 2, th.accent);
             }
             let s = tessera_accanto(rr.h);
             let tx = rr.x + if s > 0 { s + 16 } else { 22 };
