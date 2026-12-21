@@ -134,6 +134,13 @@ fn chat_e_prova() {
     let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
     g.today = "2026-12-21".into();
     assert_eq!(g.rule_test(0), "«Avvisami» oggi scatterebbe 1 volta: N. 1 · Rossi Srl.");
+    // Le regole scattano: l'avviso del giorno, e «Pagata» spuntata porta lo Stato a Pagata.
+    assert_eq!(g.avvisi(), vec![String::from("Fattura 1 di Rossi Srl scade il 28/12/2026")]);
+    g.open_table(g.base.table("Fatture").unwrap());
+    (g.sel, g.col) = (Some(0), 8);
+    g.key(13);
+    assert_eq!(g.base.tables[g.t].rows[0].cells[4], "Pagata");
+    assert!(g.msg.contains("Stato = Pagata") && g.base.filo.last().unwrap().1.contains("«Pagata»"));
 }
 
 /// Officina: schermata nuova, elementi posati per nome, il dietro si fa da sé, una domanda, il Filo.

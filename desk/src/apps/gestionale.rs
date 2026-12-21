@@ -88,7 +88,14 @@ impl Gestionale {
         }
         if self.c.today.is_empty() || cx.now_min % 1440 == 0 {
             let (d, m, y, _, _) = crate::fs::date_of(cx.now_min);
-            self.c.today = alloc::format!("{y}-{:02}-{d:02}", m + 1);
+            let today = alloc::format!("{y}-{:02}-{d:02}", m + 1);
+            if today != self.c.today {
+                // Regole a tempo (docs/costruttore.md §6): una volta al giorno, all'apertura.
+                self.c.today = today;
+                for a in if self.c.officina { Vec::new() } else { self.c.avvisi() } {
+                    super::office_files::notify(cx, self.kind(), &a);
+                }
+            }
         }
         if !core::mem::take(&mut self.c.changed) {
             return;

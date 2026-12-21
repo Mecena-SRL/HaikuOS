@@ -26,4 +26,4 @@ row 3	Cena domenica?	2	2	2026-12-21
 module Conversazione	Trama, cifrata da capo a capo
 module Allegati	Messaggi.Allegato
 screen Chat	list Conversazioni by Messaggi\tthread Messaggi of Conversazione\tinput Testo
-rule Avviso	when Messaggi.new and In silenzio = false\tnotify me|{Da}: {Testo}
+rule Avviso	when Messaggi.new and Letto = false\tnotify me|{Da}: {Testo}
