@@ -154,6 +154,31 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("frecce") {
+        // Frecce ovunque (docs/carta-e-luce.md §5, fase 8): Orizzonte con Super+T, Avvisi, Tavoli.
+        let (n, sup) = (Mods::NONE, Mods::CMD);
+        let mut d = new(12);
+        d.key(Key::Char('t'), sup);
+        d.key(Key::Right, n);
+        snap(&mut d, &dir, "frecce_orizzonte");
+        d.key(Key::Esc, n);
+        d.notify(AppKind::Mail, "Posta nuova", "Da Anna: ci vediamo alle 18?");
+        d.notify(AppKind::Calendar, "Riunione", "Alle 15 in sala grande");
+        d.key(Key::Char('n'), sup);
+        d.settle();
+        d.key(Key::Down, n);
+        d.key(Key::Down, n);
+        snap(&mut d, &dir, "frecce_avvisi");
+        d.key(Key::Esc, n);
+        d.open(AppKind::Calculator, None);
+        d.open(AppKind::Clock, None);
+        d.settle();
+        d.key(Key::Tab, sup);
+        d.settle();
+        d.key(Key::Right, n);
+        d.key(Key::Right, n);
+        snap(&mut d, &dir, "frecce_tavoli");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
@@ -988,9 +1013,24 @@ fn main() {
             d.settle();
             shot(&mut d, &dir, n);
         }
+        w.step = Step::Check;
+        w.show_files = true;
+        d.settle();
+        shot(&mut d, &dir, "installa_file");
         w.step = Step::Done;
         d.settle();
         shot(&mut d, &dir, "installa_fatto");
+        // Aggiornamento: c'è già la 1.0.0 dello stesso sviluppatore.
+        let m0 = m.replace("1.2.0", "1.0.0");
+        let b0 = haiku_pkg::pack(&m0, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
+        let mut w0 = Installer::from_bytes(b0);
+        w0.run(&mut d.fs, 0);
+        d.close(id);
+        d.settle();
+        let up = d.open(AppKind::Installer, Some(f));
+        d.settle();
+        shot(&mut d, &dir, "installa_aggiorna");
+        d.close(up);
         let mut bad = b;
         let n = bad.len();
         bad[n - 200] ^= 1;

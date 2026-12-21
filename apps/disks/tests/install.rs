@@ -24,7 +24,7 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn installa_su_disco_vuoto() {
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let big: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
-    let files: [(&str, &[u8]); 7] = [
+    let files: [(&str, &[u8]); 9] = [
         ("EFI/BOOT/BOOTX64.EFI", b"efi"),
         ("boot/kernel.bin", &big),
         ("boot/kernel.bin.sig", b"firma"),
@@ -32,14 +32,21 @@ fn installa_su_disco_vuoto() {
         ("boot/grub/grub.cfg", b"menuentry"),
         ("boot/grub/theme/bg.png", b"png"),
         ("boot/grub/theme/theme.txt", b""),
+        ("BIOS/mbr.bin", &[0xEB; 440]),
+        ("BIOS/core.bin", &big[..70_000]),
     ];
-    assert_eq!(install::untar(&tar(&files)).len(), 7);
+    assert_eq!(install::untar(&tar(&files)).len(), 9);
     let mut steps = Vec::new();
     install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
     let (t, h) = Table::read(&d).unwrap();
     assert!(h.ok());
-    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
+    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BiosBoot, Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
+    // Avvio BIOS: codice nel MBR (tabella protettiva intatta) e nucleo all'inizio della partizione BIOS.
+    let s0 = sector::read(&d, 0, 1).unwrap();
+    assert!(s0[..440].iter().all(|&b| b == 0xEB) && s0[510..] == [0x55, 0xAA], "MBR: boot code + firma");
+    assert_eq!(t.parts[0].first, 2048);
+    assert_eq!(sector::read(&d, 2048, 1).unwrap()[..64], big[..64]);
     // Stato d'avvio e slot.
     assert_eq!(slots::read(&d), Some(slots::Env { slot: b'a', ..Default::default() }));
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
@@ -71,16 +78,16 @@ fn installa_su_disco_vuoto() {
     d.borrow_mut().read(0, &mut img).unwrap();
     let path = std::env::temp_dir().join("haiku-install-test.img");
     std::fs::write(&path, &img).unwrap();
-    let at = format!("{}@@{}", path.display(), t.parts[0].first * 512);
+    let at = format!("{}@@{}", path.display(), t.parts[1].first * 512);
     let get = |f: &str| Command::new("mtype").env("MTOOLS_SKIP_CHECK", "1").args(["-i", &at, f]).output().unwrap();
     assert_eq!(get("::/boot/grub/grubenv").stdout.len(), 1024);
-    let a = format!("{}@@{}", path.display(), t.parts[1].first * 512);
+    let a = format!("{}@@{}", path.display(), t.parts[2].first * 512);
     assert_eq!(Command::new("mtype").env("MTOOLS_SKIP_CHECK", "1").args(["-i", &a, "::/boot/kernel.bin"]).output().unwrap().stdout, big);
     assert_eq!(get("::/EFI/BOOT/BOOTX64.EFI").stdout, b"efi");
     assert_eq!(get("::/boot/grub/grub.cfg").stdout, b"menuentry");
     // Il volume deve passare il controllo di dosfstools (FAT, cartelle, FSInfo).
     let part = path.with_extension("efi");
-    std::fs::write(&part, &img[t.parts[0].first as usize * 512..(t.parts[0].last as usize + 1) * 512]).unwrap();
+    std::fs::write(&part, &img[t.parts[1].first as usize * 512..(t.parts[1].last as usize + 1) * 512]).unwrap();
     let fsck = Command::new("fsck.fat").arg("-n").arg(&part).output();
     let _ = (std::fs::remove_file(&path), std::fs::remove_file(&part));
     if let Ok(o) = fsck {
@@ -159,10 +166,10 @@ fn partizione_unica_e_accanto() {
     // Poi cancella tutto con la partizione unica: due partizioni, nessuno slot.
     install::install(&d, &files(), b"seme", install::Mode::Single, &Default::default(), &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
-    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::Kintsugi]);
+    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BiosBoot, Kind::Efi, Kind::Kintsugi]);
     // E reinstalla in automatico sopra il vecchio schema.
     install::install(&d, &files(), b"seme", install::Mode::Auto, &Default::default(), &mut |_| {}).unwrap();
-    assert_eq!(Table::read(&d).unwrap().0.parts.len(), 4);
+    assert_eq!(Table::read(&d).unwrap().0.parts.len(), 5);
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
 }
 

@@ -295,6 +295,24 @@ fn ctl_sign(p: &mut Painter, k: usize, cx: i32, cy: i32, d: i32, t: i32, dentro:
     }
 }
 
+/// Il rettangolo accanto a `rs[from]` nella direzione della freccia: ←→ sulla stessa riga, ↑↓ più in
+/// basso o più in alto; a pari, il più vicino (Pannello rapido, scrivania, Tavoli, Avvisi).
+fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
+    let (dx, dy) = match k {
+        Key::Left => (-1, 0),
+        Key::Right => (1, 0),
+        Key::Up => (0, -1),
+        Key::Down => (0, 1),
+        _ => return None,
+    };
+    let r = rs.get(from)?;
+    let near = rs.iter().enumerate().filter(|(_, q)| {
+        let (ex, ey) = (q.cx() - r.cx(), q.cy() - r.cy());
+        if dy == 0 { ey.abs() < 12 && ex * dx > 0 } else { ey * dy > 12 }
+    });
+    near.min_by_key(|(_, q)| (q.cy() - r.cy()).abs() * 4 + (q.cx() - r.cx()).abs()).map(|e| e.0)
+}
+
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k)
@@ -415,6 +433,10 @@ pub struct Desk {
     /// Regolazioni: il cerchio scelto coi tasti (0 = nessuno) e il volume prima del muto.
     cfoc: u8,
     muto: i32,
+    /// Scelta con le frecce nei Tavoli e in Avvisi, da 1 (0 = nessuna finché non si usa una freccia).
+    ksel: usize,
+    /// Orizzonte da tastiera (Super+T): la tessera scelta, da 1; 0 = il fuoco non è lì.
+    dock_foc: usize,
     /// Barra nascosta richiamata col puntatore sul bordo in alto; resta finché il puntatore ci sta sopra.
     bar_out: bool,
     /// A tutto schermo le isole in basso salgono col puntatore sul bordo e restano finché ci sta sopra.
@@ -648,6 +670,8 @@ impl Desk {
             stato_lungo: false,
             cfoc: 0,
             muto: 0,
+            ksel: 0,
+            dock_foc: 0,
             bar_out: false,
             basso_out: false,
             anteprima: None,
@@ -1148,6 +1172,7 @@ impl Desk {
             MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
             MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
             MenuItem::new("File", "Super E", 933).sym(Sym::Folder),
+            MenuItem::new("Orizzonte con le frecce", "Super T", 952).sym(Sym::Keyboard),
             MenuItem::new("Chiudi", "Alt F4", 950).sym(Sym::Close),
             MenuItem::new("Cattura…", "Stamp", 8).sym(Sym::Photo),
             MenuItem::new("Che cos'è?", "Maiusc F1", 939).sym(Sym::Info),
@@ -1536,11 +1561,46 @@ impl Desk {
             }
             Overlay::Switcher => self.switch_apps().get(self.switch_sel).map_or(String::new(), |a| a.name().into()),
             Overlay::Lock => tr("Schermata di blocco. Invio per entrare").into(),
-            Overlay::Control => tr("Pannello rapido").into(),
-            Overlay::Notifications => format!("{}. {}", tr("Avvisi e calendario"), self.ritagli().join(". ")),
+            Overlay::Control => {
+                let on = |b: bool| tr(if b { "acceso" } else { "spento" });
+                let t = match self.cfoc {
+                    1 => format!("Wi-Fi, {}", on(self.wifi)),
+                    2 => format!("Bluetooth, {}", on(self.bt)),
+                    3 => format!("{}, {}", tr("Uso in aereo"), on(self.airplane)),
+                    4 => format!("{}, {}", tr("Silenzio"), on(self.focus_mode)),
+                    5 => format!("{}, {}", tr("Luce di sera"), on(self.th.dark)),
+                    6 => format!("{}, {}", tr("Contrasto alto"), on(self.cfg.contrasto)),
+                    7 => format!("{}, {}", tr("Lente"), on(self.lente > 4)),
+                    8 => tr("Registra lo schermo").into(),
+                    10 => format!("{} {}%", tr("Luminosità"), self.brightness / 10),
+                    11 => format!("{} {}%", tr("Volume"), self.media.volume.clamp(0, 1000) / 10),
+                    13 => tr("Brano precedente").into(),
+                    14 => tr(if self.media.playing { "Pausa" } else { "Riproduci" }).into(),
+                    15 => tr("Brano successivo").into(),
+                    20 => tr("Impostazioni di sistema…").trim_end_matches('…').into(),
+                    21 => tr("Blocca schermo").into(),
+                    _ => String::new(),
+                };
+                if t.is_empty() { tr("Pannello rapido").into() } else { t }
+            }
+            Overlay::Notifications => match self.notif_rows().get(self.ksel.wrapping_sub(1)) {
+                Some(&(a, _)) => self.notifs.iter().find(|n| n.app == a).map_or(String::new(), |n| format!("{}. {}. {}", a.name(), n.title, n.body)),
+                None => format!("{}. {}", tr("Avvisi e calendario"), self.ritagli().join(". ")),
+            },
+            Overlay::Mission => match self.mission_layout().get(self.ksel.wrapping_sub(1)).and_then(|e| self.index(e.0)) {
+                Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
+                None => format!("{}. {}", tr("Tavoli"), self.space_name(self.space)),
+            },
+            _ if self.dock_foc > 0 => match self.dock_layout().0.get(self.dock_foc - 1) {
+                Some(&(it, _)) => format!("{}. {}", tr("Orizzonte"), self.dock_nome(it)),
+                None => tr("Orizzonte").into(),
+            },
             _ => match self.top_index() {
                 Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
-                None => format!("{}. {}", tr("Scrivania"), self.space_name(self.space)),
+                None => match self.desk_sel.filter(|&f| self.fs.exists(f)) {
+                    Some(f) => format!("{}, {}", self.fs.display_name(f), self.fs.node(f).type_name()),
+                    None => format!("{}. {}", tr("Scrivania"), self.space_name(self.space)),
+                },
             },
         }
     }
@@ -1634,7 +1694,7 @@ impl Desk {
         }
         self.overlay = if self.overlay == o { Overlay::None } else { o };
         self.overlay_t0 = self.now;
-        self.cfoc = 0;
+        (self.cfoc, self.ksel, self.dock_foc) = (0, 0, 0);
         if self.overlay == Overlay::Notifications {
             self.held = 0; // visti: l'appuntamento non ha più niente da dire
         }
@@ -2930,7 +2990,7 @@ impl Desk {
         self.left = true;
         let clicks = if self.now.wrapping_sub(self.last_click.0) < 450 && (x - self.last_click.1).abs() < 5 && (y - self.last_click.2).abs() < 5 { self.last_click.3 + 1 } else { 1 };
         self.last_click = (self.now, x, y, clicks);
-        self.scene_ok = false;
+        (self.scene_ok, self.dock_foc) = (false, 0);
         let mods = self.mods;
         if self.isola && self.overlay == Overlay::None && !(y < self.th.bar_h && x < self.w / 3) {
             self.isola = false;
@@ -3742,6 +3802,7 @@ impl Desk {
             Key::Char('v') if sup => return self.menu_action(932),
             Key::Char('/') | Key::Char('?') if sup => return self.menu_action(938),
             Key::Char('e') if sup => return self.menu_action(933),
+            Key::Char('t') if sup => return self.menu_action(952),
             Key::Char('+') | Key::Char('=') if m.sup && !m.ctrl => return self.menu_action(948),
             Key::Char('-') if m.sup && !m.ctrl => return self.menu_action(949),
             Key::Char('c') if m.sup && m.alt && !m.ctrl => return self.menu_action(934),
@@ -3758,6 +3819,24 @@ impl Desk {
                 return;
             }
             _ => {}
+        }
+        // Orizzonte da tastiera (Super+T, come Windows): ←→ tra le tessere, Invio apre, Esc torna.
+        if self.dock_foc > 0 && self.overlay == Overlay::None {
+            let v = self.dock_layout().0;
+            let (n, i) = (v.len().max(1), self.dock_foc - 1);
+            self.scene_ok = false;
+            match k {
+                Key::Left | Key::Up => return self.dock_foc = (i + n - 1) % n + 1,
+                Key::Right | Key::Down => return self.dock_foc = (i + 1) % n + 1,
+                Key::Enter | Key::Char(' ') | Key::Esc => {
+                    self.dock_foc = 0;
+                    if let Some(&(it, _)) = v.get(i).filter(|_| k != Key::Esc) {
+                        self.dock_click(it);
+                    }
+                    return;
+                }
+                _ => self.dock_foc = 0,
+            }
         }
         match self.overlay {
             Overlay::Spotlight => return self.search_key(k, m),
@@ -3848,6 +3927,8 @@ impl Desk {
                     Key::Enter if !self.query.text.is_empty() => self.search_open(),
                     Key::Down if !self.query.text.is_empty() => self.search_sel += 1,
                     Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
+                    // Senza ricerca le frecce scelgono un foglio, Invio lo porta davanti.
+                    Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => return self.frecce_key(k),
                     _ => {
                         if self.query.key(k, m) {
                             self.search_sel = 0;
@@ -3883,6 +3964,9 @@ impl Desk {
                 }
                 if self.overlay == Overlay::Control && matches!(k, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Char(' ')) {
                     return self.control_key(k);
+                }
+                if matches!(self.overlay, Overlay::Mission | Overlay::Notifications) && matches!(k, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Delete) {
+                    return self.frecce_key(k);
                 }
                 if k == Key::Esc || matches!(self.overlay, Overlay::Mission | Overlay::Control | Overlay::Notifications) {
                     self.overlay = Overlay::None;
@@ -3940,6 +4024,17 @@ impl Desk {
             if k == Key::F(11) {
                 return self.toggle_full(id);
             }
+        } else if matches!(k, Key::Left | Key::Right | Key::Up | Key::Down) && self.overlay == Overlay::None && !cmd {
+            // Icone della scrivania con le frecce, come in File.
+            let v = self.desk_icons();
+            let rs: Vec<Rect> = v.iter().map(|e| e.1).collect();
+            let j = match self.desk_sel.and_then(|s| v.iter().position(|e| e.0 == s)) {
+                Some(i) => vicino(&rs, i, k),
+                None => (!v.is_empty()).then_some(0),
+            };
+            if let Some(j) = j {
+                (self.desk_sel, self.scene_ok) = (Some(v[j].0), false);
+            }
         } else if k == Key::Enter {
             if let Some(f) = self.desk_sel {
                 self.open_file(f);
@@ -3974,6 +4069,7 @@ impl Desk {
                 MenuItem::new("Avvisi e calendario", "Super N", 931).sym(Sym::Bell),
                 MenuItem::new("Vassoio degli appunti", "Super V", 932).sym(Sym::Paste),
                 MenuItem::new("Foglio dei tasti", "Super /", 938).sym(Sym::Info),
+                MenuItem::new("Orizzonte con le frecce", "Super T", 952).sym(Sym::Keyboard),
                 MenuItem::new("Contrasto alto", "Super Alt C", 934).sym(Sym::Sun),
                 MenuItem::new("Lettore di schermo", "Super Ctrl Invio", 935).sym(Sym::Volume),
                 MenuItem::new("Lente: avvicina", "Super +", 948).sym(Sym::Plus),
@@ -4607,6 +4703,9 @@ impl Desk {
                 if let Some(o) = self.menu_owner.or(top) {
                     self.terminate(o);
                 }
+            }
+            952 => {
+                (self.overlay, self.dock_foc, self.scene_ok) = (Overlay::None, 1, false);
             }
             970..=979 => {
                 if let Some(w) = self.wins.get((id - 970) as usize) {
@@ -5378,11 +5477,10 @@ impl Desk {
             self.cfoc = t[0].1;
             return;
         };
-        let (dx, dy) = match k {
-            Key::Left => (-1, 0),
-            Key::Right => (1, 0),
-            Key::Up => (0, -1),
-            Key::Down => (0, 1),
+        let dx = match k {
+            Key::Left => -1,
+            Key::Right => 1,
+            Key::Up | Key::Down => 0,
             Key::Enter | Key::Char(' ') if c != 10 && c != 11 => return self.control_click(r.cx(), r.cy()),
             _ => return,
         };
@@ -5391,12 +5489,9 @@ impl Desk {
             *v = (*v + dx * 143).clamp(if c == 10 { 150 } else { 0 }, 1000);
             return;
         }
-        let near = t.iter().filter(|(q, _)| {
-            let (ex, ey) = (q.cx() - r.cx(), q.cy() - r.cy());
-            if dy == 0 { ey.abs() < 12 && ex * dx > 0 } else { ey * dy > 12 }
-        });
-        if let Some(&(_, b)) = near.min_by_key(|(q, _)| (q.cy() - r.cy()).abs() * 4 + (q.cx() - r.cx()).abs()) {
-            self.cfoc = b;
+        let rs: Vec<Rect> = t.iter().map(|e| e.0).collect();
+        if let Some(j) = t.iter().position(|e| e.1 == c).and_then(|i| vicino(&rs, i, k)) {
+            self.cfoc = t[j].1;
         }
     }
 
@@ -5414,17 +5509,102 @@ impl Desk {
 
     fn notif_click(&mut self, x: i32, y: i32) {
         let r = self.notif_rect();
-        if self.cfg.notif_top {
-            let clear = Rect::new(r.x + 12, r.b() - 40, 110, 28);
-            if clear.contains(x, y) {
-                self.notifs.clear();
-            }
-            return;
-        }
-        // "Cancella" in alto a destra della sezione notifiche.
-        let clear = Rect::new(r.r() - 90, r.y + 12 + 214, 80, 22);
+        // «Cancella»: in basso nell'elenco in alto, sopra le carte in quello a destra.
+        let clear = if self.cfg.notif_top { Rect::new(r.x + 12, r.b() - 40, 110, 28) } else { Rect::new(r.r() - 90, r.y + 12 + 214, 80, 22) };
         if clear.contains(x, y) {
-            self.notifs.clear();
+            return self.notifs.clear();
+        }
+        // Una carta apre la sua app, come Invio con le frecce.
+        if let Some(i) = self.notif_rows().iter().position(|e| e.1.contains(x, y)) {
+            self.notif_open(i, false);
+        }
+    }
+
+    /// Le carte di Avvisi come le disegna `paint_notifications`: una per app a destra, una per
+    /// avviso nell'elenco in alto.
+    fn notif_rows(&self) -> Vec<(AppKind, Rect)> {
+        let r = self.notif_rect();
+        let mut v: Vec<(AppKind, Rect)> = Vec::new();
+        if self.cfg.notif_top {
+            let calw = (r.w * 42 / 100).max(240).min(r.w - 40);
+            let list = Rect::new(r.x + 12, r.y + 12, r.w - calw - 36, r.h - 24);
+            for (k, n) in self.notifs.iter().enumerate() {
+                let y = list.y + k as i32 * 66;
+                if y + 58 > list.b() - 44 {
+                    break;
+                }
+                v.push((n.app, Rect::new(list.x, y, list.w, 58)));
+            }
+            return v;
+        }
+        let mut y = r.y + 226 + self.th.fs;
+        for n in &self.notifs {
+            if v.iter().any(|e| e.0 == n.app) {
+                continue;
+            }
+            if y + 62 > r.b() {
+                break;
+            }
+            v.push((n.app, Rect::new(r.x, y, r.w, 62)));
+            y += 74;
+        }
+        v
+    }
+
+    /// Avviso `i` (riga di `notif_rows`): toglie quelli della sua app e, se non `togli`, la apre.
+    fn notif_open(&mut self, i: usize, togli: bool) {
+        let Some(&(a, _)) = self.notif_rows().get(i) else { return };
+        self.notifs.retain(|n| n.app != a);
+        self.ksel = self.ksel.min(self.notif_rows().len());
+        if !togli {
+            self.overlay = Overlay::None;
+            self.open(a, None);
+        }
+    }
+
+    /// Tavoli e Avvisi con le frecce: la prima freccia sceglie la prima carta, Invio apre il
+    /// foglio o l'app dell'avviso, Canc toglie l'avviso (docs/carta-e-luce.md §5, fase 8).
+    fn frecce_key(&mut self, k: Key) {
+        self.scene_ok = false;
+        let avvisi = self.overlay == Overlay::Notifications;
+        let rs: Vec<Rect> = if avvisi { self.notif_rows().into_iter().map(|e| e.1).collect() } else { self.mission_layout().into_iter().map(|e| e.1).collect() };
+        let i = self.ksel.wrapping_sub(1);
+        match k {
+            _ if i >= rs.len() => self.ksel = (!rs.is_empty()) as usize,
+            Key::Enter | Key::Delete if avvisi => self.notif_open(i, k == Key::Delete),
+            Key::Enter => {
+                self.overlay = Overlay::None;
+                self.focus_id(self.mission_layout()[i].0);
+            }
+            _ => self.ksel = vicino(&rs, i, k).map_or(self.ksel, |j| j + 1),
+        }
+    }
+
+    /// Il fuoco delle frecce fuori dai menu: tessera dell'Orizzonte, foglio nei Tavoli, carta di
+    /// Avvisi. Un filo di luce staccato di 3 punti, come nel Pannello rapido.
+    fn paint_frecce(&mut self, p: &mut Painter) {
+        let r = match self.overlay {
+            Overlay::None if self.dock_foc > 0 => self.dock_layout().0.get(self.dock_foc - 1).map(|e| e.1),
+            Overlay::Mission if self.ksel > 0 => self.mission_layout().get(self.ksel - 1).map(|e| e.1),
+            Overlay::Notifications if self.ksel > 0 => self.notif_rows().get(self.ksel - 1).map(|e| e.1),
+            _ => None,
+        };
+        if let Some(r) = r {
+            p.stroke(r.inset(-4), 12, 2, self.th.accent);
+        }
+    }
+
+    /// Il nome di una tessera dell'Orizzonte, per il lettore di schermo.
+    fn dock_nome(&self, it: DockItem) -> String {
+        let tr = crate::lang::tr;
+        match it {
+            DockItem::Launchpad => tr("Indice").into(),
+            DockItem::App(a) | DockItem::Gruppo(a) => a.name().into(),
+            DockItem::Minimized(id) | DockItem::Sheet(id) => self.index(id).map_or(String::new(), |i| self.wins[i].app.title(&self.fs)),
+            DockItem::Trash => tr("Cestino").into(),
+            DockItem::Pager(i) => self.space_name(i),
+            DockItem::ShowDesk => tr("Mostra la scrivania").into(),
+            DockItem::Scaricati => tr("Scaricati").into(),
         }
     }
 
@@ -5668,6 +5848,7 @@ impl Desk {
             Overlay::Admin => self.paint_admin(p),
             _ => {}
         }
+        self.paint_frecce(p);
         self.paint_help(p);
         self.paint_capture_feedback(p);
         if self.brightness < 1000 {
