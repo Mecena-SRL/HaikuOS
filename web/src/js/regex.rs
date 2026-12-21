@@ -11,6 +11,8 @@ enum Item {
     Digit(bool),
     Word(bool),
     Space(bool),
+    /// `\p{…}` / `\P{…}` (true = negato)
+    Prop(String, bool),
 }
 
 #[derive(Debug)]
@@ -27,6 +29,8 @@ enum Node {
     Repeat(Box<Node>, usize, usize, bool),
     Back(usize),
     Look(Box<Node>, bool),
+    LookBehind(Box<Node>, bool),
+    NamedBack(String),
 }
 
 pub type Caps = Vec<Option<(usize, usize)>>;
@@ -143,12 +147,17 @@ impl P<'_> {
             '(' => {
                 let mut cap = None;
                 let mut look = None;
+                let mut behind = false;
                 if self.eat('?') {
                     if self.eat(':') {
                     } else if self.eat('=') {
                         look = Some(false);
                     } else if self.eat('!') {
                         look = Some(true);
+                    } else if self.peek() == Some('<') && matches!(self.c.get(self.i + 1), Some('=' | '!')) {
+                        behind = true;
+                        look = Some(self.c[self.i + 1] == '!');
+                        self.i += 2;
                     } else if self.eat('<') {
                         let s = self.i;
                         while self.peek().is_some_and(|c| c != '>') {
@@ -171,6 +180,7 @@ impl P<'_> {
                     return Err("gruppo non chiuso".to_string());
                 }
                 match look {
+                    Some(neg) if behind => Node::LookBehind(Box::new(inner), neg),
                     Some(neg) => Node::Look(Box::new(inner), neg),
                     None => Node::Group(Box::new(inner), cap),
                 }
@@ -215,6 +225,21 @@ impl P<'_> {
                     's' | 'S' => Node::Class(alloc::vec![Item::Space(e == 'S')], false),
                     'b' => Node::WordB(true),
                     'B' => Node::WordB(false),
+                    'p' | 'P' if self.peek() == Some('{') => {
+                        let mut v = Vec::new();
+                        self.prop(e == 'P', &mut v)?;
+                        Node::Class(v, false)
+                    }
+                    'k' if self.peek() == Some('<') => {
+                        self.i += 1;
+                        let st = self.i;
+                        while self.peek().is_some_and(|c| c != '>') {
+                            self.i += 1;
+                        }
+                        let n: String = self.c[st..self.i].iter().collect();
+                        self.i += 1;
+                        Node::NamedBack(n)
+                    }
                     '1'..='9' => {
                         self.i -= 1;
                         Node::Back(self.num().unwrap_or(0))
@@ -234,6 +259,12 @@ impl P<'_> {
             'f' => '\u{c}',
             'v' => '\u{b}',
             '0' => '\0',
+            'u' if self.peek() == Some('{') => {
+                let end = self.c[self.i..].iter().position(|&x| x == '}').ok_or("\\u{ non chiuso")?;
+                let s: String = self.c[self.i + 1..self.i + end].iter().collect();
+                self.i += end + 1;
+                char::from_u32(u32::from_str_radix(&s, 16).map_err(|_| "escape non valido".to_string())?).unwrap_or('\u{fffd}')
+            }
             'x' | 'u' => {
                 let n = if e == 'x' { 2 } else { 4 };
                 let s: String = self.c.get(self.i..self.i + n).ok_or("escape incompleto")?.iter().collect();
@@ -260,8 +291,48 @@ impl P<'_> {
                 None
             }
             'b' => Some('\u{8}'),
+            'p' | 'P' if self.peek() == Some('{') => {
+                self.prop(e == 'P', items)?;
+                None
+            }
             _ => Some(self.simple_escape(e)?),
         })
+    }
+    /// `{Nome}` o `{Nome=Valore}` dopo `\p`.
+    fn prop(&mut self, neg: bool, items: &mut Vec<Item>) -> R<()> {
+        let end = self.c[self.i..].iter().position(|&x| x == '}').ok_or("\\p{ non chiuso")?;
+        let name: String = self.c[self.i + 1..self.i + end].iter().collect();
+        self.i += end + 1;
+        let name = name.rsplit('=').next().unwrap_or("").to_string();
+        items.push(Item::Prop(name, neg));
+        Ok(())
+    }
+}
+
+/// Proprietà Unicode più comuni di `\p{…}`.
+fn has_prop(name: &str, c: char) -> bool {
+    match name {
+        "L" | "Letter" | "Alphabetic" | "Alpha" => c.is_alphabetic(),
+        "Lu" | "Uppercase_Letter" | "Uppercase" => c.is_uppercase(),
+        "Ll" | "Lowercase_Letter" | "Lowercase" => c.is_lowercase(),
+        "N" | "Number" => c.is_numeric(),
+        "Nd" | "Decimal_Number" | "digit" => c.is_numeric() && c.to_digit(10).is_some() || (c.is_numeric() && !c.is_ascii() && c.is_alphanumeric() && !c.is_alphabetic()),
+        "P" | "Punctuation" | "punct" => c.is_ascii_punctuation() && !"$+<=>^`|~".contains(c) || matches!(c as u32, 0xA1 | 0xA7 | 0xAB | 0xB6 | 0xB7 | 0xBB | 0xBF | 0x2010..=0x2027 | 0x2030..=0x205E | 0x3001..=0x3003),
+        "S" | "Symbol" => "$+<=>^`|~".contains(c) || matches!(c as u32, 0xA2..=0xA9 | 0x20A0..=0x20CF | 0x2100..=0x214F | 0x2190..=0x23FF | 0x2600..=0x27BF | 0x1F300..=0x1FAFF),
+        "Z" | "Separator" | "Zs" | "Space_Separator" => c == ' ' || matches!(c as u32, 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000),
+        "White_Space" | "space" => c.is_whitespace(),
+        "ASCII" => c.is_ascii(),
+        "Any" => true,
+        "Emoji" | "Emoji_Presentation" | "Extended_Pictographic" => matches!(c as u32, 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x21AA | 0x231A..=0x23FF | 0x25AA..=0x25FE | 0x2600..=0x27BF | 0x2934 | 0x2935 | 0x2B05..=0x2B55 | 0x1F000..=0x1FAFF),
+        "Latin" | "Latn" => c.is_alphabetic() && (c.is_ascii() || matches!(c as u32, 0xC0..=0x24F | 0x1E00..=0x1EFF)),
+        "Greek" | "Grek" => matches!(c as u32, 0x370..=0x3FF | 0x1F00..=0x1FFF),
+        "Cyrillic" | "Cyrl" => matches!(c as u32, 0x400..=0x52F),
+        "Han" | "Hani" => matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x20000..=0x2A6DF),
+        "Hiragana" => matches!(c as u32, 0x3040..=0x309F),
+        "Katakana" => matches!(c as u32, 0x30A0..=0x30FF),
+        "Arabic" | "Arab" => matches!(c as u32, 0x600..=0x6FF | 0x750..=0x77F),
+        "Hebrew" | "Hebr" => matches!(c as u32, 0x590..=0x5FF),
+        _ => false,
     }
 }
 
@@ -305,6 +376,7 @@ impl Regex {
                 Item::Digit(n) => c.is_ascii_digit() != *n,
                 Item::Word(n) => is_word(c) != *n,
                 Item::Space(n) => c.is_whitespace() != *n,
+                Item::Prop(name, n) => has_prop(name, c) != *n,
             })
         };
         let r = hit(c) || (self.icase && (hit(lower(c)) || hit(c.to_uppercase().next().unwrap_or(c))));
@@ -364,9 +436,27 @@ impl Regex {
                 }
                 None => k(i, caps, steps),
             },
+            Node::LookBehind(inner, neg) => {
+                let mut c2 = caps.clone();
+                let found = (0..=i).rev().any(|j| self.m(inner, s, j, &mut c2, steps, &mut |e, _, _| e == i));
+                (found != *neg) && k(i, caps, steps)
+            }
+            Node::NamedBack(name) => {
+                let idx = self.names.iter().find(|n| n.0 == *name).map(|n| n.1);
+                match idx.and_then(|n| caps.get(n).copied().flatten()) {
+                    Some((a, b)) => {
+                        let len = b - a;
+                        i + len <= s.len() && (0..len).all(|d| s[a + d] == s[i + d] || (self.icase && lower(s[a + d]) == lower(s[i + d]))) && k(i + len, caps, steps)
+                    }
+                    None => k(i, caps, steps),
+                }
+            }
             Node::Look(inner, neg) => {
                 let mut c2 = caps.clone();
                 let found = self.m(inner, s, i, &mut c2, steps, &mut |_, _, _| true);
+                if found && !*neg {
+                    *caps = c2;
+                }
                 (found != *neg) && k(i, caps, steps)
             }
             Node::Repeat(inner, min, max, greedy) => {
