@@ -102,6 +102,8 @@ pub struct Painter<'a> {
     pub oy: i32,
     /// Opacità globale 0..=255 (dissolvenze).
     pub opacity: u32,
+    /// Il foglio che si disegna sta dietro: le righe scelte sono morbide (`ui::riga`).
+    pub dietro: bool,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
     /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
@@ -111,7 +113,7 @@ pub struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, slant: 0, fonts }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, alpha_dst: false, slant: 0, fonts }
     }
 
     // ---- trasformazione ----

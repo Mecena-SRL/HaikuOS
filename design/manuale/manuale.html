@@ -617,22 +617,25 @@
       <h4 class="sez">Indice</h4>
       <div class="indice hk" id="indice-demo">
         <div class="testa"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Scrivi per cercare app, file e comandi</span></div></div>
-        <div class="categorie"><span><i data-s="indice"></i>Tutto</span><span class="attiva"><i data-s="penna"></i>Scrivere</span><span><i data-s="messaggio"></i>Parlare</span><span><i data-s="orologio"></i>Tempo</span><span><i data-s="immagini"></i>Guardare</span><span><i data-s="impostazioni"></i>Sistema</span></div>
+        <span class="segmenti"><span>Recenti</span><span>Nuovo</span><span class="si">App</span><span>Luoghi</span><span>Comandi</span><span>Impostazioni</span></span>
         <div class="corpo elenco">
-          <div class="riga due scelta-viva"><i data-t="testo" data-z="32"></i><div class="testi">Testo<small>Note e testi semplici</small></div><span class="dopo">Invio</span></div>
-          <div class="riga due"><i data-t="documenti" data-z="32"></i><div class="testi">Documenti<small>Lettere, relazioni, libri</small></div></div>
-          <div class="riga due"><i data-t="griglia" data-z="32"></i><div class="testi">Griglia<small>Conti e tabelle</small></div></div>
-          <div class="riga due"><i data-t="scena" data-z="32"></i><div class="testi">Scena<small>Presentazioni</small></div></div>
-          <div class="riga due"><i data-t="dizionario" data-z="32"></i><div class="testi">Dizionario<small>Parole e significati</small></div></div>
+          <div class="gruppo">Scrivere e file</div>
+          <div class="riga"><i data-t="caratteri" data-z="24"></i>Caratteri<span class="dopo">I caratteri del sistema</span></div>
+          <div class="riga"><i data-t="dizionario" data-z="24"></i>Dizionario<span class="dopo">Parole e sinonimi</span></div>
+          <div class="riga scelta-viva"><i data-t="documenti" data-z="24"></i>Documenti<span class="dopo">Lettere, relazioni, libri</span></div>
+          <div class="riga"><i data-t="file" data-z="24"></i>File<span class="dopo">Cartelle e file</span></div>
+          <div class="riga"><i data-t="griglia" data-z="24"></i>Griglia<span class="dopo">Conti e tabelle</span></div>
+          <div class="gruppo">Parlare</div>
+          <div class="riga"><i data-t="browser" data-z="24"></i>Browser<span class="dopo">Pagine web</span></div>
         </div>
         <div class="piede"><span class="avatar" style="width:28px;height:28px;font-size:14px">A</span>Anna<span style="margin-left:auto;display:flex;gap:2px"><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></span></div>
       </div>
-      <p class="didascalia">Le categorie in fila, le voci in colonna: frecce, Invio, Esc. Si apre con Super, col segno dell'Indice o col tasto B tenuto sul pad.</p>
+      <p class="didascalia">Le categorie sono i segmenti del sistema; nelle App le famiglie delle tessere, in ordine alfabetico. La riga scelta è la capsula di luce dei menu: frecce, Invio, Esc. Si apre con Super, col segno dell'Indice o col tasto B tenuto sul pad.</p>
     </div>
     <div>
       <h4 class="sez">Cerca: scrivendo nell'Indice</h4>
       <div class="indice hk" style="width:100%">
-        <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>cal<span class="cursore-testo" style="margin-left:1px"></span></div></div>
+        <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>cal<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
         <div class="corpo elenco" style="padding-top:8px">
           <div class="gruppo">App</div>
           <div class="riga scelta-viva"><i data-t="calendario" data-z="24"></i><span><b>Cal</b>endario</span><span class="dopo">Invio</span></div>
@@ -645,7 +648,7 @@
           <div class="riga"><i data-s="menu"></i><span>Nuovo evento in <b>Cal</b>endario</span><span class="dopo">Ctrl+N</span></div>
         </div>
       </div>
-      <p class="didascalia">Una porta sola: app, file, comandi dei menu e voci delle Impostazioni. Le lettere trovate sono in grassetto; il primo risultato è già scelto.</p>
+      <p class="didascalia">Una porta sola: app, file, comandi dei menu e voci delle Impostazioni; Super+Spazio e le lettere battute sulla scrivania arrivano qui. Le lettere trovate sono in grassetto; il primo risultato è già scelto. Con del testo, in fondo la × di Cancella; Esc toglie le lettere e, a casella vuota, chiude; Alt o Ctrl con Backspace tolgono una parola.</p>
     </div>
   </div>
 </section>
@@ -658,15 +661,15 @@
       <h4 class="sez">Regolazioni (pannello rapido)</h4>
       <div class="regolazioni hk">
         <div class="cerchi"><span class="si"><i data-s="wifi"></i></span><span class="si"><i data-s="bluetooth"></i></span><span><i data-s="aereo"></i></span><span class="si"><i data-s="silenzio"></i></span><span><i data-s="luna"></i></span></div>
-        <div class="regola" style="margin-top:4px"><b class="pieno" style="width:calc(72% + 15px)"></b><b class="pomo" style="left:72%"><i data-s="sole"></i></b></div>
-        <div class="regola" style="margin-top:6px"><b class="pieno" style="width:calc(45% + 15px)"></b><span class="numero" style="left:45%">45</span><b class="pomo" style="left:45%;width:34px;height:34px;margin:-2px 0 0 -17px"><i data-s="volume"></i></b></div>
+        <div class="scelta-riga"><i data-s="sole"></i><div class="cursore"><b class="pieno" style="width:72%"></b><b class="pomo" style="left:72%"></b></div><span class="valore">72%</span></div>
+        <div class="scelta-riga"><i data-s="volume"></i><div class="cursore"><b class="pieno" style="width:45%"></b><b class="pomo" style="left:45%"></b></div><span class="valore">45%</span></div>
         <div class="cerchi"><span><i data-s="mostra"></i></span><span><i data-s="zoom-avanti"></i></span><span><i data-s="cattura"></i></span><span class="fuoco"><i data-s="blocca"></i></span><span><i data-s="impostazioni"></i></span></div>
         <hr>
-        <div class="musica"><span class="copertina"></span><span><b>Haiku d'inverno</b><small>Lumen Trio</small></span><span class="tasti-musica"><span><i data-s="precedente"></i></span><span class="si"><i data-s="pausa"></i></span><span><i data-s="successivo"></i></span></span>
-          <span class="tempo" style="--fatto:48%">1:12<i></i>2:30</span></div>
+        <div class="player"><div class="fila"><span class="copertina"></span><span class="titolo">Haiku d'inverno<small>Lumen Trio</small></span><span class="comandi"><span><i data-s="precedente"></i></span><span class="si"><i data-s="pausa"></i></span><span><i data-s="successivo"></i></span></span></div>
+          <div class="tempo"><span class="capo"><i data-s="casuale"></i></span>1:12<div class="cursore"><b class="pieno" style="width:48%"></b><b class="pomo" style="left:48%"></b></div>2:30<span class="capo acceso"><i data-s="ripeti"></i></span></div></div>
         <div class="batteria"><i data-s="batteria"></i>82% · ancora 5 ore</div>
       </div>
-      <p class="didascalia">«Cinque, sette, cinque», come i versi: cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera), i due cursori di luce e volume (trascinando mostrano il numero; un clic sul pomello del volume lo azzera), altri cinque cerchi (Contrasto, Lente, Registra, Blocca, Impostazioni). La musica compare solo se suona; in fondo la batteria. Foglio unico con angolo 34: 12 di margine più 22 dei cerchi. Frecce, Invio e Spazio da tastiera, col fuoco ad anello.</p>
+      <p class="didascalia">«Cinque, sette, cinque», come i versi: cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera), i due cursori di luce e volume, quelli del sistema (il segno a sinistra: un clic dà muto o la luce al minimo; il pomo di luce con l'anello; il valore in numeri a destra), altri cinque cerchi (Contrasto, Lente, Registra, Blocca, Impostazioni). La musica compare solo se suona, nella riga del player: Riproduci nel tondo di luce, Casuale e Ripeti ai capi del tempo. In fondo la batteria. Foglio unico con angolo 34: 12 di margine più 22 dei cerchi. Frecce, Invio e Spazio da tastiera, col fuoco ad anello.</p>
     </div>
     <div>
       <h4 class="sez">Ritagli: piccolo, largo, grande, riga</h4>
@@ -997,7 +1000,7 @@
         <tr><th>File</th><th>Cosa tiene</th></tr>
         <tr><td><code>colori.py</code></td><td>Genera i colori di ogni luce cercando il contrasto, e la prova</td></tr>
         <tr><td><code>tokens.json</code> · <code>tokens.css</code></td><td>Tutti i token: colori, caratteri, spazi, angoli, aloni, durate, misure</td></tr>
-        <tr><td><code>icone.js</code></td><td>165 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone</td></tr>
+        <tr><td><code>icone.js</code></td><td>171 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone</td></tr>
         <tr><td><code>componenti.css</code></td><td>I componenti, solo con i token</td></tr>
         <tr><td><code>manuale.html</code> · <code>foto.js</code></td><td>Queste tavole e la macchina che le fotografa</td></tr>
         <tr><td><code>docs/manuale-design.md</code></td><td>Le regole scritte</td></tr>

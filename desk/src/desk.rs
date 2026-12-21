@@ -47,6 +47,8 @@ pub struct Win {
     pub frame: Rect,
     pub space: usize,
     pub min: bool,
+    /// Scheda fissata: prima delle altre, Ctrl+W non la chiude, resta tra un avvio e l'altro.
+    pub fissa: bool,
     pub full: bool,
     /// Cornice prima di tiling, zoom o schermo intero.
     pub saved: Option<Rect>,
@@ -204,10 +206,15 @@ const GRIP: i32 = 16;
 /// Voci del sistema nel menu di un file (scrivania e File, il file è `del_menu`): «Apri con ›»
 /// apre accanto la lista delle app; le altre copiano il percorso, sigillano una versione, aprono
 /// il foglio Proprietà.
+/// Corpo del puntatore: l'inchiostro del giorno, uguale a ogni ora (token `puntatore`).
+const PUNTATORE: u32 = 0xFF0D_1B2E;
 pub const APRI_CON: u16 = 928;
 /// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
 pub const BARRA_VERBO: u16 = 3000;
 pub const BARRA_SOTTO: u16 = 3010;
+/// Fissa o libera la scheda del foglio (menu del titolo, solo nei fascicoli).
+pub const FISSA: u16 = 3020;
+const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
@@ -1156,7 +1163,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -1754,7 +1761,7 @@ impl Desk {
                 None => w.app.keep().map_or("-".into(), |k| format!("@{k}")),
             };
             // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
-            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
+            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1 | if w.fissa { FISSA_BIT as u32 } else { 0 }, path);
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
@@ -1843,7 +1850,8 @@ impl Desk {
                     let r = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
                     if self.forma.fissa() { self.wins[i].saved = Some(r) } else { self.wins[i].frame = r }
                     self.wins[i].min = min & 1 != 0;
-                    self.wins[i].stack = (min >> 1) as u32;
+                    self.wins[i].stack = ((min >> 1) & 0xF_FFFF) as u32;
+                    self.wins[i].fissa = min & FISSA_BIT != 0;
                     self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
                     self.wins[i].anim = None;
                 }
@@ -2470,14 +2478,8 @@ impl Desk {
                     let body = if on { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if on { "Password impostata" } else { "Password rimossa" }, body);
                 }
-                Req::NowPlaying => {
-                    if !self.media.title.is_empty() && self.media.playing {
-                        let (t, a) = (self.media.title.clone(), self.media.artist.clone());
-                        if self.active_app() != Some(AppKind::Music) {
-                            self.notify(AppKind::Music, "In riproduzione", &format!("{} — {}", t, a));
-                        }
-                    }
-                }
+                // Un solo avviso per volta (bibbia §7): il brano che suona sta nel Foglio del giorno, non in un biglietto.
+                Req::NowPlaying => {}
             }
         }
     }
@@ -3516,6 +3518,7 @@ impl Desk {
             MenuItem::new("Tavolo successivo", "", 25).sym(Sym::Spaces),
         ];
         if w.stack != 0 {
+            v.insert(5, MenuItem::new(if w.fissa { "Libera la scheda" } else { "Fissa la scheda" }, "", FISSA));
             v.insert(5, MenuItem::new("Separa dal fascicolo", "", 29).sym(Sym::Split));
         }
         if self.under(i).is_some() {
@@ -4244,7 +4247,8 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
-        self.ptr_hide = true;
+        // La freccia sparisce mentre si scrive e torna al primo movimento (presentazione: con ogni tasto).
+        self.ptr_hide = self.bare_top() || matches!(k, Key::Char(_)) && !self.mods.cmd() && !self.mods.alt && !m.cmd() && !m.alt;
         // Telefono a tasti, schermata di inizio: il tasto destro è «Rubrica».
         if self.forma == Forma::Tastierino && k == Key::Esc && self.overlay == Overlay::None && self.top_index().is_none() {
             self.open(AppKind::Contacts, None);
@@ -4405,7 +4409,8 @@ impl Desk {
         }
         // Scorciatoie globali.
         match k {
-            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Spotlight),
+            // Una ricerca sola (bibbia §7): Super+Spazio apre l'Indice, che cerca scrivendo.
+            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Launcher),
             // Super+Tab: Tavoli; Alt+Tab: cambia finestra.
             Key::Tab if sup => return self.show_overlay(Overlay::Mission),
             Key::Tab if m.alt => {
@@ -4560,6 +4565,13 @@ impl Desk {
                     Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
                     // Senza ricerca le frecce scelgono un foglio, Invio lo porta davanti.
                     Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => return self.frecce_key(k),
+                    // Le lettere battute in Attività passano all'Indice: la ricerca è una sola.
+                    Key::Char(_) if !m.cmd() => {
+                        self.show_overlay(Overlay::Launcher);
+                        self.query.key(k, m);
+                        self.search_sel = 0;
+                        return;
+                    }
                     _ => {
                         if self.query.key(k, m) {
                             self.search_sel = 0;
@@ -4618,7 +4630,7 @@ impl Desk {
             }
             if cmd && !typing || cmd && matches!(k, Key::Char('w') | Key::Char('q') | Key::Char('n')) {
                 match k {
-                    Key::Char('w') => return self.close(id),
+                    Key::Char('w') => return if self.index(id).is_some_and(|i| self.wins[i].fissa) { self.scene_ok = false } else { self.close(id) },
                     Key::Char('q') => return self.quit(self.wins[i].app.kind()),
                     Key::Char('n') if self.wins[i].app.kind() != AppKind::Files || m.shift == false => {
                         let k2 = self.wins[i].app.kind();
@@ -4909,7 +4921,7 @@ impl Desk {
             }
             1000 => self.show_overlay(Overlay::Notifications), // orologio
             1001 => self.show_overlay(Overlay::Control),
-            1002 => self.show_overlay(Overlay::Spotlight),
+            1002 => self.show_overlay(Overlay::Launcher),
             1003 if self.menu_alto() => self.system_screen(), // spegni
             1003 => self.show_overlay(Overlay::Control), // wifi
             // Capsula ambra mentre si registra lo schermo: un clic la ferma.
@@ -5405,8 +5417,13 @@ impl Desk {
                     self.quit(a);
                 }
             }
+            FISSA => {
+                if let Some(i) = tgt.and_then(|t| self.index(t)) {
+                    self.wins[i].fissa ^= true;
+                }
+            }
             950 => {
-                if let Some(o) = self.menu_owner.or(top) {
+                if let Some(o) = self.menu_owner.or(top).filter(|&o| !self.index(o).is_some_and(|i| self.wins[i].fissa)) {
                     self.close(o);
                 }
             }
@@ -6826,9 +6843,9 @@ impl Desk {
                 None => content,
             };
             let (oc, fa) = (p.clip_to(content), focus && !self.wins[i].cerca);
-            crate::ui::DIETRO.store(!focus, core::sync::atomic::Ordering::Relaxed);
+            p.dietro = !focus;
             self.wins[i].app.draw(&mut cx, p, area, fa);
-            crate::ui::DIETRO.store(false, core::sync::atomic::Ordering::Relaxed);
+            p.dietro = false;
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];
@@ -8137,23 +8154,26 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200 || !self.media.sound.is_empty()
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
     pub fn voce_da_capo(&self) -> bool {
-        self.parla_pos == 0
+        !self.parla.is_empty() && self.parla_pos == 0
     }
 
     /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
-    /// retta: niente fruscio metallico), al volume del sistema; dopo la frase, silenzio.
+    /// retta: niente fruscio metallico) più il suono delle app, al volume del sistema.
     pub fn voce_pcm(&mut self, out: &mut [i16]) {
         let vol = self.media.volume.clamp(0, 1000);
         let at = |i: usize| self.parla.get(i).map_or(0, |&x| x as i32);
         for lr in out.chunks_mut(2) {
             let (i, k) = (self.parla_pos / 3, (self.parla_pos % 3) as i32);
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
-            lr.fill((v * vol / 1000) as i16);
+            for x in lr {
+                let app = self.media.sound.pop_front().unwrap_or(0) as i32;
+                *x = ((v + app).clamp(-32768, 32767) * vol / 1000) as i16;
+            }
             self.parla_pos += 1;
         }
     }
@@ -8195,11 +8215,7 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 12, cells[0].y - 12, cells.last().unwrap().r() - cells[0].x + 24, cells[0].h + 24 + th.fs + 8);
-        if self.cfg.switcher == Switcher::Thumbnails {
-            self.panel(p, r, 18);
-        } else {
-            self.panel(p, r, 18);
-        }
+        self.panel(p, r, 18);
         for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
             if i == self.switch_sel {
                 p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
@@ -8507,7 +8523,7 @@ impl Desk {
     /// Disegna il puntatore in pixel del dispositivo. Ritorna il rettangolo toccato.
     pub fn draw_pointer(&mut self, buf: &mut [u32], stride: usize) -> Rect {
         // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
-        if !self.ingressi.puntatore || self.ptr_hide && self.bare_top() {
+        if !self.ingressi.puntatore || self.ptr_hide {
             return Rect::default();
         }
         let s = self.scale;
@@ -8543,9 +8559,9 @@ impl Desk {
         match self.cursor {
             Cursor::Text => {
                 let pts = [(-1.0, -9.0), (1.0, -9.0), (1.0, 9.0), (-1.0, 9.0)];
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
-                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], rgb(0x111111), rgb(0xFFFFFF));
-                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], PUNTATORE, rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], PUNTATORE, rgb(0xFFFFFF));
             }
             Cursor::ResizeH | Cursor::ResizeV | Cursor::ResizeD1 | Cursor::ResizeD2 => {
                 let base: [(f32, f32); 10] = [(-10.0, 0.0), (-5.0, -5.0), (-5.0, -1.5), (5.0, -1.5), (5.0, -5.0), (10.0, 0.0), (5.0, 5.0), (5.0, 1.5), (-5.0, 1.5), (-5.0, 5.0)];
@@ -8556,13 +8572,29 @@ impl Desk {
                     _ => (0.707, -0.707),
                 };
                 let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+            }
+            Cursor::Hand => {
+                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca.
+                let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
+                let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
+                draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                let (cx, cy) = pt(15.0, 19.0);
+                p.circle(cx as i32, cy as i32, (7.2 * k) as i32, rgb(0xFFFFFF));
+                p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
+                // La catena: due maglie inclinate, bianche.
+                let m = |a: f32, b: f32| (15.0 + a, 19.0 + b);
+                for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
+                    let pts: Vec<(f32, f32)> = [(-1.5f32, -0.9f32), (1.5, -0.9), (1.5, 0.9), (-1.5, 0.9)].iter().map(|&(a, b)| m(c + (a - b) * 0.707, d - (a + b) * 0.707)).collect();
+                    draw(&mut p, &pts, rgb(0xFFFFFF), rgb(0xFFFFFF));
+                }
             }
             _ => {
                 let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
                 draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
         let r = (24.0 * k) as i32 + 4;
@@ -8814,7 +8846,7 @@ impl Desk {
         let r = r0.offset(0, dy);
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 6);
+        self.panel(p, r, 14);
         let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
         ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca app, file e comandi", &th);
         let searching = !self.query.text.trim().is_empty();
@@ -8823,32 +8855,36 @@ impl Desk {
                 let tr = tr.offset(0, dy);
                 let (label, sym) = INDICE[i];
                 let on = i == self.launcher_cat;
+                // I segmenti del sistema: la scelta è una capsula di luce con segno e parola bianchi.
+                let ink = th.on(th.accent);
                 if on {
-                    p.rrect(tr, 6, th.sel_soft);
-                    p.fill(Rect::new(tr.x + 10, tr.b() - 2, tr.w - 20, 2), th.accent);
+                    p.rrect(tr, 14, th.accent);
                 } else if tr.contains(self.mx, self.my) {
-                    p.rrect(tr, 6, th.hover);
+                    p.rrect(tr, 14, th.hover);
                 }
-                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { th.accent } else { th.text2 });
+                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { ink } else { th.text2 });
                 let wt = if on { Weight::Medium } else { Weight::Regular };
                 let lw = p.text_w_ex(th.fs_small, label, crate::text::Face::Ui, wt).min(tr.w - 4);
-                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { th.text } else { th.text2 }, tr.w - 4, wt);
+                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { ink } else { th.text2 }, tr.w - 4, wt);
             }
         }
         let items = self.indice_items();
         for (i, rr) in self.indice_rows() {
             let rr = rr.offset(0, dy);
             let (icon, title, sub, _) = &items[i];
-            if i == self.search_sel {
-                p.rrect(rr, 6, th.sel_soft);
+            // La riga scelta, anche cercando: capsula di luce dei menu con le parole bianche.
+            let sel = i == self.search_sel;
+            if sel {
+                p.rrect(rr, rr.h / 2, th.accent);
             } else if rr.contains(self.mx, self.my) {
-                p.rrect(rr, 6, th.hover);
+                p.rrect(rr, rr.h / 2, th.hover);
             }
+            let (c1, c2) = if sel { (th.on(th.accent), th.on(th.accent)) } else { (th.text, th.text2) };
             let k = rr.h - 10;
             let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
             draw_app(p, &mut self.icons, *icon, ir);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, c1, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, c2, rr.r() - ir.r() - 16, Weight::Regular);
         }
         if items.is_empty() {
             let msg = if searching { "Nessun risultato" } else { "Nessun foglio recente" };

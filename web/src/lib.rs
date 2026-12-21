@@ -26,6 +26,7 @@ pub mod reader;
 pub mod storage;
 pub mod sw;
 pub mod url;
+pub mod video;
 
 use css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};
 use css::selector::MatchState;
@@ -96,6 +97,15 @@ pub fn image_links(doc: &dom::Document, base: &url::Url) -> alloc::vec::Vec<url:
         }
     }
     out
+}
+
+/// Sorgente di un `<video>`: `src` o il primo `<source>` WebM (o senza tipo).
+pub fn video_src(doc: &dom::Document, n: dom::NodeId) -> Option<&str> {
+    let e = doc.element(n)?;
+    if let Some(s) = e.attr("src").filter(|s| !s.trim().is_empty()) {
+        return Some(s);
+    }
+    doc.find_all_in(n, "source").into_iter().filter_map(|k| doc.element(k)).find(|s| s.attr("type").map_or(true, |t| t.contains("webm")) && s.attr("src").is_some())?.attr("src")
 }
 
 /// URL dei fogli `<link rel=stylesheet>` del documento, risolti rispetto a `base`.

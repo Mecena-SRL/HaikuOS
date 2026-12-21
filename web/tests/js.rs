@@ -179,3 +179,9 @@ fn generatori_e_simboli() {
     assert_eq!(run("const o = { [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i, done: i++ >= 3 }) } } }; [...o].length"), "3");
     assert_eq!(run("Symbol('a') === Symbol('a')"), "false");
 }
+
+#[test]
+fn freeze_di_un_oggetto_che_contiene_se_stesso() {
+    // google.com: prima andava in panico (RefCell già preso in scrittura).
+    assert_eq!(run("var o = {}; o.self = o; Object.freeze(o); Object.isFrozen(o)"), "true");
+}

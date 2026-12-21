@@ -28,6 +28,43 @@ const PUNCT: &[&str] = &[
     "=", ".",
 ];
 
+/// Da dopo `${` a dopo la `}` che la chiude, saltando stringhe e template annidati.
+fn skip_braces(c: &[char], mut i: usize) -> Result<usize, String> {
+    let mut depth = 1;
+    while depth > 0 {
+        let x = *c.get(i).ok_or("${ non chiuso")?;
+        i += 1;
+        match x {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            '"' | '\'' => {
+                while let Some(&y) = c.get(i) {
+                    i += 1;
+                    if y == '\\' {
+                        i += 1;
+                    } else if y == x || y == '\n' {
+                        break;
+                    }
+                }
+            }
+            '`' => {
+                while let Some(&y) = c.get(i) {
+                    i += 1;
+                    if y == '\\' {
+                        i += 1;
+                    } else if y == '`' {
+                        break;
+                    } else if y == '$' && c.get(i) == Some(&'{') {
+                        i = skip_braces(c, i + 1)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(i)
+}
+
 fn escape(c: &[char], i: &mut usize, out: &mut String) -> Result<(), String> {
     let e = *c.get(*i).ok_or("sequenza di escape incompleta")?;
     *i += 1;
@@ -196,20 +233,18 @@ pub fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     }
                     if x == '\\' {
                         let st = i - 1;
-                        escape(&c, &mut i, &mut cur)?;
+                        let mut tmp = String::new();
+                        if escape(&c, &mut i, &mut tmp).is_err() {
+                            // escape non valido: nei template con tag vale il testo grezzo
+                            i = st + 2;
+                            tmp = c[st + 1..i].iter().collect();
+                        }
+                        cur.push_str(&tmp);
                         raw.extend(c[st..i].iter());
                     } else if x == '$' && c.get(i) == Some(&'{') {
                         i += 1;
                         let s = i;
-                        let mut depth = 1;
-                        while depth > 0 {
-                            match c.get(i).ok_or("${ non chiuso")? {
-                                '{' => depth += 1,
-                                '}' => depth -= 1,
-                                _ => {}
-                            }
-                            i += 1;
-                        }
+                        i = skip_braces(&c, i)?;
                         exprs.push(c[s..i - 1].iter().collect());
                         parts.push(core::mem::take(&mut cur));
                         raws.push(core::mem::take(&mut raw));

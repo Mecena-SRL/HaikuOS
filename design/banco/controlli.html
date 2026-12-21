@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Controlli del sistema</title>
+<!-- Famiglia 3, i controlli (Ivan 21/12/2026: «definiamo aspetto e comportamenti degli elementi grafici»): tasti, campi e
+     selettori del sistema vero contro le tavole 13 e 14 della bibbia. Foto da design/banco/fai.sh; si fotografa con
+     PAGINA=design/banco/controlli.html node design/manuale/foto.js 2 -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
+<link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="audit.css">
+<style>
+  .tendina { justify-content: space-between; width: 240px; }
+  .tendina svg.s { color: var(--inchiostro-3); }
+  .op { background: var(--carta-incavo); border-color: transparent; }
+  .calc .pulsante { width: 62px; padding: 0; }
+  /* La scelta: due modi per gli stessi tre controlli */
+  .scelta-due { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 8px; }
+  .scelta-due > div { border-radius: 14px; padding: 20px 24px; background: var(--carta-viva); box-shadow: inset 0 0 0 1px var(--linea); }
+  .scelta-due h4 { margin: 0 0 12px; }
+  .scelta-due .scelta-riga { justify-content: space-between; }
+  .scelta-due .scelta-riga > .cursore { margin: 0 12px; }
+  /* «In rilievo»: com'è oggi nel codice (ui::toggle, ui::slider, ui::segmented) */
+  .ril-int { width: 34px; height: 20px; border-radius: 10px; background: #D8D8DC; position: relative; flex: none; }
+  .ril-int::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.28); }
+  .ril-int.si { background: var(--accento); } .ril-int.si::after { left: 16px; }
+  .ril-cur { position: relative; height: 16px; flex: 1; min-width: 80px; margin: 0 12px; }
+  .ril-cur::before { content: ''; position: absolute; left: 0; right: 0; top: 6px; height: 4px; border-radius: 2px; background: #D8D8DC; }
+  .ril-cur .pieno { position: absolute; left: 0; top: 6px; height: 4px; border-radius: 2px; background: var(--accento); }
+  .ril-cur .pomo { position: absolute; top: 0; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.30); }
+  .ril-seg { display: inline-flex; padding: 2px; border-radius: 14px; background: var(--carta-incavo); }
+  .ril-seg > span { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 12px; color: var(--inchiostro); }
+  .ril-seg > .si { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.22); }
+  .strada { display: grid; grid-template-columns: 140px 1fr; gap: 16px 24px; align-items: center; max-width: 1100px; }
+  .strada p { margin: 0; font-size: 14px; line-height: 20px; color: var(--inchiostro-2); }
+</style></head><body>
+<section class="tavola" id="controlli">
+  <header class="tt"><span class="num">C</span><h2>Controlli: come sono oggi</h2><p>Tasti, campi e selettori fotografati dal sistema vero (Impostazioni, Proprietà, Dischi, Password, Installa, Calcolatrice) contro le tavole 13 e 14 della bibbia, disegnate qui accanto con i suoi componenti. Le capsule sono arrivate dove le app usano i mattoni del sistema (PR 1033); dove disegnano da sé restano i vecchi riquadri. Le croci rosse diventano mattoni: l'app dice «tasto principale: Crea» e il sistema lo disegna, con i suoi cinque stati e i tasti della tastiera.</p></header>
+  <div class="audit">
+    <span class="h">Nel sistema vero</span><span class="h">Oggi</span><span class="h">La regola (tavole 13 e 14)</span><span></span>
+
+    <div class="vera" style="--x:556;--y:578;--w:258;--h:42;--k:1"><div><img src="vere/giorno/installa_dove_2560x1600.png"></div></div>
+    <p><b>Tasti</b>: capsule, «Indietro» a sinistra e il verbo a destra. Il principale ha il «medio» finto; il mattone non conosce passaggio, premuto, fuoco e spento, né il tasto quieto e quello grave.</p>
+    <div class="hk"><div class="fila"><span class="pulsante">Indietro</span><span class="pulsante principale">Installa</span><span class="pulsante principale passa">Installa</span><span class="pulsante principale fuoco">Installa</span><span class="pulsante spento">Indietro</span></div><span class="nota">Riposo, passaggio, fuoco, spento; peso 600 sul principale.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:630;--y:496;--w:190;--h:44;--k:1"><div><img src="vere/giorno/password_nuova_2560x1600.png"></div></div>
+    <p><b>Ordine</b>: nelle Password il verbo sta a sinistra e «Annulla» a destra; «Fatto» non dice che cosa succede.</p>
+    <div class="hk"><div class="fila"><span class="pulsante">Annulla</span><span class="pulsante principale">Salva</span></div><span class="nota">«Annulla» a sinistra, il verbo a destra. Invio fa il principale, Esc annulla.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:630;--y:150;--w:445;--h:110;--k:.99"><div><img src="vere/giorno/password_nuova_2560x1600.png"></div></div>
+    <p><b>Campi</b> delle Password: riquadri con angoli 6; scrivendo, un filo di luce sottile.</p>
+    <div class="hk" style="width:100%"><div style="width:100%"><span class="etichetta-campo">Nome</span><div class="campo attivo">Router di casa<span class="cursore-testo" style="margin-left:1px"></span></div></div><div style="width:100%"><span class="etichetta-campo">Sito</span><div class="campo"><span class="vuoto">esempio.it</span></div></div></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:446;--y:188;--w:516;--h:52;--k:.85"><div><img src="vere/giorno/desk_impostazioni_persone_2560x1600.png"></div></div>
+    <p><b>Campo</b> nelle Impostazioni (Persone): grigio, senza filo.</p>
+    <div class="hk"><div class="fila"><div class="campo" style="width:240px"><span class="vuoto">Nuova password</span></div><span class="pulsante">Imposta</span></div><span class="nota">Lo stesso campo dappertutto.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:378;--y:328;--w:428;--h:134;--k:1"><div><img src="vere/giorno/dischi_nuova_2560x1600.png"></div></div>
+    <p><b>Modulo</b> di Dischi: etichette a sinistra; tendine e campo con angoli 6 (scrivendo, il filo doppio di luce è giusto).</p>
+    <div class="hk"><div><span class="etichetta-campo">Tipo</span><div class="campo tendina">Kintsugi (HaikuOS)<i data-s="giu"></i></div></div><div><span class="etichetta-campo">Nome</span><div class="campo attivo" style="width:240px">DatiFilm<span class="cursore-testo" style="margin-left:1px"></span></div></div><span class="nota">Etichetta sopra; la tendina è un campo col segno ⌄ e apre un menu (tavola 15).</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:206;--y:120;--w:490;--h:56;--k:.9"><div><img src="vere/giorno/desk_impostazioni_2560x1600.png"></div></div>
+    <p><b>Cerca</b> nelle Impostazioni: capsula incavata, ma è una seconda ricerca dentro il contenuto; col fuoco un anello staccato.</p>
+    <div class="hk"><div class="campo cerca attivo" style="width:280px"><i data-s="cerca"></i>avvisi<span class="cursore-testo" style="margin-left:1px"></span><span style="margin-left:auto" class="nota">Esc</span></div><span class="nota">Una sola Cerca, nel titolo (tavola 16). Scrivendo: carta viva, filo di luce doppio, Esc a destra.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto">
+      <div class="vera" style="--x:452;--y:258;--w:280;--h:44;--k:1"><div><img src="vere/giorno/prop_dettagli_2560x1600.png"></div></div>
+      <div class="vera" style="--x:736;--y:184;--w:220;--h:38;--k:1"><div><img src="vere/giorno/desk_impostazioni_avvisi_2560x1600.png"></div></div>
+    </div>
+    <p><b>Segmenti</b> (Proprietà, Impostazioni): riquadri con angoli 6 e 7, la scelta bianca in rilievo; nelle Impostazioni le parole sono 11 col «medio» finto.</p>
+    <div class="hk"><span class="segmenti"><span>Generale</span><span class="si">Dettagli</span></span><span class="nota">Capsula col filo, dentro capsule concentriche; la scelta è di luce; parole 13.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:440;--y:366;--w:538;--h:94;--k:.8"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
+    <p><b>Interruttori</b> (Aspetto): capsule 34×20, giuste; pomo bianco da 16 con l'ombra, spento grigio pieno.</p>
+    <div class="hk"><div class="fila"><span class="interruttore"></span><span class="interruttore si"></span></div><span class="nota">Spento: carta col filo e pomo grigio; acceso: luce e pomo bianco; senza ombra. Vale subito.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="foto">
+      <div class="vera" style="--x:440;--y:316;--w:538;--h:44;--k:.8"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
+      <div class="vera" style="--x:380;--y:288;--w:428;--h:60;--k:1"><div><img src="vere/giorno/dischi_nuova_2560x1600.png"></div></div>
+    </div>
+    <p><b>Cursori</b>: pomo bianco con l'ombra su traccia grigia; nelle Impostazioni il valore non si legge (in Dischi sì).</p>
+    <div class="hk" style="width:100%"><div class="scelta-riga" style="width:100%"><i data-s="sole"></i><div class="cursore" style="margin:0 8px"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div><span class="nota">Il valore in numeri accanto; le frecce a passi del 5%, 1% con Maiusc.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:370;--y:244;--w:444;--h:122;--k:.99"><div><img src="vere/giorno/installa_dove_2560x1600.png"></div></div>
+    <p><b>Scelte a riquadro</b> (Installa): riquadri da 8, la scelta con l'anello di luce e la scelta tonda.</p>
+    <div class="hk"><div class="scelta-riga"><span class="scelta si"></span>Solo per me</div><div class="scelta-riga"><span class="scelta"></span>Per tutti</div><span class="nota">Riquadro 8; scelto: velo e anello di luce.</span></div>
+    <span class="ok">✓</span>
+    <hr>
+
+    <div class="vera" style="--x:415;--y:330;--w:356;--h:92;--k:1"><div><img src="vere/giorno/calcolatrice_2560x1600.png"></div></div>
+    <p><b>Calcolatrice</b>: tasti a riquadro con angoli 8; i colori sono giusti.</p>
+    <div class="hk calc"><div class="fila"><span class="pulsante op">C</span><span class="pulsante op">⌫</span><span class="pulsante op">%</span><span class="pulsante op">÷</span></div><div class="fila"><span class="pulsante">7</span><span class="pulsante">8</span><span class="pulsante">9</span><span class="pulsante principale">=</span></div><span class="nota">Capsule anche qui: cifre su carta viva, operazioni incavate, = di luce.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:440;--y:266;--w:538;--h:52;--k:.8"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
+    <p><b>Fuoco</b> dalla tastiera: anello di luce attaccato al bordo della riga; tasti, segmenti e pomi non lo mostrano.</p>
+    <div class="hk"><div class="fila"><span class="pulsante fuoco">Annulla</span><span class="segmenti fuoco"><span class="si">Icone</span><span>Elenco</span></span></div><span class="nota">Anello di luce di 2 punti, staccato 2, concentrico, su tutto ciò che prende i tasti.</span></div>
+    <span class="ko">✗</span>
+  </div>
+
+  <h3 class="sez" style="margin-top:56px">Interruttori, cursori, segmenti: piatti (scelta di Ivan, 21/12/2026)</h3>
+  <div class="scelta-due">
+    <div class="hk">
+      <h4 class="sez">Piatti, come la bibbia: scelti</h4>
+      <div class="scelta-riga"><span>Wi-Fi</span><span class="interruttore si"></span></div>
+      <div class="scelta-riga"><span>Bluetooth</span><span class="interruttore"></span></div>
+      <div class="scelta-riga"><i data-s="sole"></i><div class="cursore"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div>
+      <div style="margin-top:10px"><span class="segmenti"><span class="si"><i data-s="vista-griglia"></i>Icone</span><span><i data-s="vista-elenco"></i>Elenco</span><span><i data-s="vista-colonne"></i>Colonne</span></span></div>
+      <p class="regola" style="margin-top:14px">La luce dice «scelto», come nella riga scelta e nel menu. Niente ombre sui controlli: le ombre restano ai tre livelli (foglio, menu, biglietto).</p>
+    </div>
+    <div class="hk">
+      <h4 class="sez">In rilievo, come prima: scartati</h4>
+      <div class="scelta-riga"><span>Wi-Fi</span><span class="ril-int si"></span></div>
+      <div class="scelta-riga"><span>Bluetooth</span><span class="ril-int"></span></div>
+      <div class="scelta-riga"><i data-s="sole"></i><div class="ril-cur"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div>
+      <div style="margin-top:10px"><span class="ril-seg"><span class="si"><i data-s="vista-griglia"></i>Icone</span><span><i data-s="vista-elenco"></i>Elenco</span><span><i data-s="vista-colonne"></i>Colonne</span></span></div>
+      <p class="regola" style="margin-top:14px">Pomi bianchi con una piccola ombra, la scelta bianca sollevata dal grigio. Familiare (iPhone, Mac), ma sono le sole ombre fuori da fogli e menu.</p>
+    </div>
+  </div>
+
+  <h3 class="sez" style="margin-top:48px">Visto per strada</h3>
+  <div class="strada">
+    <div class="vera" style="--x:700;--y:80;--w:130;--h:32;--k:1"><div><img src="vere/giorno/installa_dove_2560x1600.png"></div></div>
+    <p>In Installa il punto del documento c'è anche senza documento («· Installa»): senza documento resta solo il nome dell'app.</p>
+  </div>
+  <p class="regola" style="max-width:1100px;margin-top:18px">Anche: le anteprime delle luci (Impostazioni › Aspetto) hanno angoli 6 invece di 8; il mattone della casella ha angolo 4 invece di 3 e non lo usa nessuna app; i gruppi di righe hanno 6 invece di 8.</p>
+</section>
+<script src="../manuale/icone.js"></script>
+<script>
+document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s" width="16" height="16"'));
+Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
+  e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
+</script>
+</body></html>
