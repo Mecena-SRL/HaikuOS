@@ -30,12 +30,15 @@ d(Object,{groupBy:function groupBy(it,f){var r=Object.create(null),i=0;for(var v
 d(Object.prototype,{toLocaleString:function toLocaleString(){return this.toString()}});
 d(Promise,{withResolvers:function withResolvers(){var o={};o.promise=new Promise(function(a,b){o.resolve=a;o.reject=b});return o},
 any:function any(it){var errs=[],n=0,ok,ko;var p=new Promise(function(a,b){ok=a;ko=b});var l=0;for(var x of it){(function(i,x){l++;Promise.resolve(x).then(ok,function(e){errs[i]=e;if(++n==l){var er=new Error("All promises were rejected");er.name="AggregateError";er.errors=errs;ko(er)}})})(l,x)}if(l==0){var er=new Error("All promises were rejected");er.errors=[];ko(er)}return p}});
+if(!Symbol.prototype){Symbol.prototype={constructor:Symbol};Object.defineProperty(Symbol.prototype,'description',{get:function(){return undefined},configurable:true})}
 var reg={};d(Symbol,{for:function(k){k=String(k);return reg[k]||(reg[k]=Symbol(k))},keyFor:function keyFor(s){for(var k in reg)if(reg[k]===s)return k},toPrimitive:"@@toPrimitive",toStringTag:"@@toStringTag",hasInstance:"@@hasInstance",species:"@@species"});
 var iv={},ivn=0;
-globalThis.setInterval=setInterval=function setInterval(f,ms){var a=[].slice.call(arguments,2),id=++ivn;iv[id]=1;(function t(){setTimeout(function(){if(!iv[id])return;f.apply(undefined,a);t()},ms)})();return id};
-globalThis.clearInterval=clearInterval=function clearInterval(id){delete iv[id]};
+globalThis.setInterval=setInterval=function setInterval(f,ms){var a=[].slice.call(arguments,2),id=1e9+(++ivn);iv[id]=1;if(typeof f!=="function"){var c=String(f);f=function(){(0,eval)(c)}}(function t(){setTimeout(function(){if(!iv[id])return;t();f.apply(undefined,a)},ms)})();return id};
+globalThis.clearInterval=clearInterval=function clearInterval(id){delete iv[id];clearTimeout(id)};
 globalThis.requestAnimationFrame=requestAnimationFrame=function requestAnimationFrame(f){return setTimeout(function(){f(Date.now())},16)};
 globalThis.cancelAnimationFrame=cancelAnimationFrame=function cancelAnimationFrame(i){clearTimeout(i)};
+globalThis.escape=escape=function escape(s){s=String(s);var o="",k="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./";for(var i=0;i<s.length;i++){var c=s.charCodeAt(i);o+=k.indexOf(s[i])>=0?s[i]:c<256?"%"+(c<16?"0":"")+c.toString(16).toUpperCase():"%u"+("000"+c.toString(16).toUpperCase()).slice(-4)}return o};
+globalThis.unescape=unescape=function unescape(s){s=String(s);return s.replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g,function(m,a,b){return String.fromCharCode(parseInt(a||b,16))})};
 var t0=Date.now();
 globalThis.performance=performance={now:function now(){return Date.now()-t0},timeOrigin:t0,mark:function(){},measure:function(){}};
 var B64="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
