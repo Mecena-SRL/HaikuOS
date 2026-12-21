@@ -270,6 +270,49 @@
 .isole.unica { background: var(--carta); box-shadow: inset 0 -1px var(--linea); }
 .isole.unica .isola, .isole.trasparente .isola, .isole.pieno .isola { background: none; box-shadow: none; }
 .isole.pieno { background: var(--carta-incavo); box-shadow: inset 0 -1px var(--linea); }
+/* Isole in basso (Orizzonte della scrivania, Ivan 21/12/2026): tre isole alte 44 a 6 dal bordo, angolo 22; dentro
+   pillole alte 36 (angolo 18, 4 dentro l'isola) e tessere tonde da 28 (4 dentro la pillola): tutto concentrico.
+   Al centro i fogli col nome (tessera, 8, nome, 14; al più 176) o, senza nomi, una tessera per app con la linea
+   (un foglio) o i pallini (di più). Sopra l'isola al centro i pallini dei tavoli, senza isola. */
+.isole-basso { position: relative; height: 68px; font-size: 13px; }
+.isole-basso > .isola-b { position: absolute; bottom: 6px; left: 6px; }
+.isole-basso > .isola-b.centro { left: 50%; transform: translateX(-50%); }
+.isole-basso > .isola-b.destra { left: auto; right: 6px; }
+.isola-b { height: 44px; box-sizing: border-box; display: flex; align-items: center; padding: 0 4px; border-radius: 22px; background: var(--carta); box-shadow: inset 0 0 0 1px var(--linea); color: var(--inchiostro); white-space: nowrap; }
+.isola-b .v { position: relative; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 18px; flex: none; box-sizing: border-box; }
+.isola-b .v > i[data-tt] { width: 28px; height: 28px; }
+.isola-b .v.n { width: auto; max-width: 176px; justify-content: flex-start; gap: 8px; padding: 0 14px 0 4px; }
+.isola-b .v.n > span { overflow: hidden; text-overflow: ellipsis; }
+.isola-b .v.passa { background: var(--velo); }
+.isola-b .v.davanti { background: var(--inchiostro); color: var(--carta); font-weight: 500; }
+.isola-b .v.ridotto { color: var(--inchiostro-3); }
+.isola-b .v.ridotto > i[data-tt] { opacity: .45; }
+.isola-b .v[data-n] { color: var(--inchiostro-3); }
+.isola-b .v[data-n].su { color: var(--inchiostro); }
+.isola-b .v[data-n]::after { content: ''; position: absolute; bottom: -1px; left: 50%; transform: translateX(-50%); width: 10px; height: 3px; border-radius: 2px; background: currentColor; }
+.isola-b .v[data-n="1"].su::after { width: 14px; }
+.isola-b .v[data-n="2"]::after, .isola-b .v[data-n="3"]::after { width: 9px; background: radial-gradient(circle, currentColor 1.5px, transparent 1.6px) -1.5px 0 / 6px 3px; }
+.isola-b .v[data-n="3"]::after { width: 15px; }
+.isole-basso .tavoli { position: absolute; left: 50%; transform: translateX(-50%); top: 6px; display: flex; gap: 6px; }
+.isole-basso .tavoli i { width: 6px; height: 6px; border-radius: 3px; background: var(--inchiostro); opacity: .55; }
+.isole-basso .tavoli i.qui { width: 18px; opacity: 1; }
+.isola-b .cartellino { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); height: 22px; padding: 0 9px; display: flex; align-items: center; border-radius: 11px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 12px; font-weight: 400; color: var(--inchiostro); }
+/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il foglio davanti in una pillola di carta */
+.isole-basso.trasparente .isola-b { background: none; box-shadow: none; color: #FFFCF7; }
+.isole-basso.trasparente .isola-b .v.davanti { background: #FFFCF7; color: #0D1B2E; }
+.isole-basso.trasparente .isola-b .v[data-n], .isole-basso.trasparente .isola-b .v.ridotto { color: rgba(255, 252, 247, .6); }
+.isole-basso.trasparente .isola-b .v[data-n].su { color: #FFFCF7; }
+.isole-basso.trasparente .tavoli i { background: #FFFCF7; }
+/* Anteprime al passaggio (come Windows): carta 22, una voce 216×165 (angolo 14) per foglio, miniatura 200×125 */
+.anteprime { display: inline-flex; gap: 4px; padding: 8px; background: var(--carta); border-radius: 22px; box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
+.anteprime .voce { position: relative; width: 216px; height: 165px; box-sizing: border-box; padding: 0 8px; border-radius: 14px; font-size: 12px; color: var(--inchiostro); }
+.anteprime .voce.passa { background: var(--velo); }
+.anteprime .voce .tit { height: 32px; display: flex; align-items: center; gap: 8px; }
+.anteprime .voce .tit i[data-tt] { width: 16px; height: 16px; }
+.anteprime .voce .mini { height: 125px; border-radius: 6px; overflow: hidden; background: var(--carta); box-shadow: inset 0 0 0 1px var(--linea); }
+.anteprime .voce .mini b { display: block; height: 14px; background: var(--carta-incavo); box-shadow: inset 0 -1px var(--linea); }
+.anteprime .voce .mini s { display: block; height: 4px; margin: 10px 14px 0; border-radius: 2px; background: var(--linea); }
+.anteprime .voce .mini s:last-child { width: 50%; }
 /* Le Regolazioni (pannello rapido) «Cinque, sette, cinque»: cerchi da 44, due cursori, la musica in evidenza */
 .regolazioni { width: 330px; padding: 12px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-34); box-shadow: var(--alone-menu); display: flex; flex-direction: column; gap: 12px; }
 .regolazioni .cerchi { display: flex; justify-content: space-between; }
