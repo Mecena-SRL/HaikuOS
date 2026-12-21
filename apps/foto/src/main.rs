@@ -507,7 +507,8 @@ impl App {
             let (top, mut i, mut h) = (self.top, 0, 0);
             self.rows(|_, _, head| {
                 if i >= top {
-                    h += if head { HEAD } else { cell() + GAP };
+                    // La prima riga visibile ha sempre il suo mese sopra.
+                    h += if head { HEAD } else { cell() + GAP + if i == top { HEAD } else { 0 } };
                 }
                 i += 1;
                 i <= row
@@ -565,6 +566,9 @@ impl App {
             row += 1;
             if row <= top {
                 return true;
+            }
+            if !head && row == top + 1 {
+                yy += HEAD;
             }
             let h = if head { HEAD } else { cell() + GAP };
             if !head && y >= yy && y < yy + cell() {
@@ -712,12 +716,13 @@ fn paint(d: &mut Cmds, a: &App) {
         if row <= a.top {
             return true;
         }
-        if head {
+        if head || row == a.top + 1 {
             let mut b = [0u8; 24];
             let e = month_name(&mut b, a.pic(k).min);
             d.text(16, y + 4, 0, 18, T_TEXT, true, &b[..e]);
             y += HEAD;
-        } else {
+        }
+        if !head {
             for c in 0..n {
                 let (x, p) = (16 + c as u16 * (cell() + GAP), a.pic(k + c));
                 if k + c == a.sel {
