@@ -35,3 +35,5 @@ PAGINA=design/banco/puntatore.html OUT="${1:-/tmp/banco}" node design/manuale/fo
 PAGINA=design/banco/player.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
 # Barra in alto, Regolazioni, Foglio del giorno, blocco, Indice e Cerca, Alt+Tab, Attività, Orizzonte (famiglia 7, il sistema).
 PAGINA=design/banco/sistema.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2
+# L'Indice grande non da Mac: tre proposte sopra la scrivania vera (Ivan 21/12/2026).
+PAGINA=design/banco/indice-grande.html OUT="${1:-/tmp/banco}" node design/manuale/foto.js 2

@@ -27,12 +27,10 @@
   .indice .corpo .menu { display: block; width: auto; border: 0; box-shadow: none; background: none; padding: 0; }
   .indice .menu .voce small { margin-left: 6px; font-size: 11px; opacity: .7; } .indice .menu .voce b { font-weight: 700; }
   .indice .segmenti { margin: 8px 12px 0; } .indice .segmenti > span { font-size: 12px; padding: 0 8px; }
-  /* Alt+Tab: la tessera scelta ha l'anello del fuoco. */
-  .alt { display: inline-flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 16px 10px; border-radius: 14px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
-  .alt .file { display: flex; gap: 18px; }
-  .alt b { width: 48px; height: 48px; border-radius: 12.5px; } .alt b svg { display: block; width: 57.6px; height: 57.6px; margin: -4.8px; }
-  .alt b.scelta { box-shadow: 0 0 0 2px var(--carta), 0 0 0 4px var(--accento); }
-  .alt span { font-size: 13px; font-weight: 600; color: var(--inchiostro); }
+  .campo .cancella svg { width: 16px; height: 16px; }
+  /* Una ricerca sola: le porte che portano all'Indice. */
+  .porte { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; } .porte .nota { font-size: 12px; }
+  .freccia-a { font-size: 22px; color: var(--inchiostro-3); }
   .regole4 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 18px; }
   .regole4 p { margin: 0; font-size: 14px; line-height: 21px; color: var(--inchiostro-2); } .regole4 b { color: var(--inchiostro); }
 </style></head><body>
@@ -76,36 +74,45 @@
 
     <div class="foto"><div class="vera" style="--x:0;--y:190;--w:340;--h:200;--k:1"><div><img src="vere/giorno/desk_indice_2560x1600.png"></div></div>
       <div class="vera" style="--x:0;--y:190;--w:340;--h:120;--k:1"><div><img src="vere/giorno/desk_indice_cerca_2560x1600.png"></div></div></div>
-    <p><b>Indice</b> (Super): le categorie sono linguette con la riga di luce sotto; la riga scelta, anche cercando, è un velo grigio; nel campo manca Esc.</p>
+    <p><b>Indice</b> (Super): le categorie sono linguette con la riga di luce sotto; la riga scelta, anche cercando, è un velo grigio; nel campo niente × per cancellare tutto, e Alt o Ctrl con Backspace tolgono fino all'inizio invece di una parola.</p>
     <div class="hk"><div class="indice" style="width:330px">
-        <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>copia<span class="cursore-testo" style="margin-left:1px"></span><span class="nota" style="margin-left:auto">Esc</span></div></div>
+        <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>copia<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
         <span class="segmenti"><span class="si"><i data-s="orologio"></i>Recenti</span><span><i data-s="aggiungi"></i>Nuovo</span><span><i data-s="vista-griglia"></i>App</span><span><i data-s="cartella"></i>Luoghi</span></span>
         <div class="corpo"><div class="menu">
           <div class="voce passa"><b class="tess" data-t="testo"></b><span><b>Copia</b><small>Modifica</small></span><span class="tasto-menu">Ctrl C</span></div>
           <div class="voce"><b class="tess" data-t="file"></b><span>Duplica qui<small>File</small></span><span class="tasto-menu">Ctrl D</span></div>
           <div class="voce"><b class="tess" data-t="impostazioni"></b><span>Vassoio degli appunti</span><span class="tasto-menu">Super V</span></div></div></div></div>
-      <span class="nota">Il primo risultato è già scelto, nella capsula di luce con le parole bianche, come in ogni menu; le lettere trovate in grassetto; Esc a destra nel campo. Recenti, Nuovo, App e Luoghi sono i segmenti del sistema: capsula col filo, la scelta di luce.</span></div>
+      <div class="fila"><div class="campo cerca attivo" style="width:180px">copia incolla<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella passa"><i data-s="chiudi"></i></span></div><span class="cartellino-aiuto">Cancella il testo <span class="t">Esc</span></span></div>
+      <div class="fila"><span class="tasto">Alt</span><span class="nota">o</span><span class="tasto">Ctrl</span><span class="nota">con</span><span class="tasto">Backspace</span><span class="freccia-a">→</span><div class="campo cerca attivo" style="width:120px">copia <span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
+      <span class="nota">Il primo risultato è già scelto, nella capsula di luce con le parole bianche, come in ogni menu; le lettere trovate in grassetto. Con del testo, in fondo al campo la × di Cancella (Ivan): toglie tutto, come Esc; Alt o Ctrl con Backspace toglie una parola, come l'Opzione del Mac. Recenti, Nuovo, App e Luoghi sono i segmenti del sistema: capsula col filo, la scelta di luce.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="foto"><div class="vera" style="--x:320;--y:225;--w:640;--h:250;--k:.68"><div><img src="vere/giorno/desk_spotlight_2560x1600.png"></div></div>
       <div class="vera" style="--x:330;--y:40;--w:620;--h:240;--k:.7"><div><img src="vere/giorno/desk_attivita_ricerca_2560x1600.png"></div></div></div>
     <p><b>Tre ricerche</b>: oltre all'Indice, Super+Spazio apre un pannello suo (con l'anteprima a destra) e in Attività, scrivendo, esce un terzo elenco; e ognuna sceglie in un modo diverso.</p>
-    <p class="regola">Una sola, nell'Indice (tavola 18: «Cerca, scrivendo nell'Indice»): Super+Spazio apre l'Indice già su Cerca; scrivere in Attività o sulla scrivania porta lì le lettere. I due pannelli in più se ne vanno.</p>
+    <div class="hk"><div class="fila" style="gap:14px">
+        <div class="porte"><span class="tasto">Super</span><span class="tasto">Super+Spazio</span><span class="nota">scrivere in Attività</span><span class="nota">scrivere sulla scrivania</span></div>
+        <span class="freccia-a">→</span>
+        <div class="indice" style="width:250px">
+          <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>fo<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
+          <div class="corpo"><div class="menu">
+            <div class="voce passa"><b class="tess" data-t="foto"></b><span><b>Fo</b>to<small>App</small></span></div>
+            <div class="voce"><b class="tess" data-t="fotocamera"></b><span><b>Fo</b>tocamera<small>App</small></span></div></div></div></div></div>
+      <span class="nota">Una ricerca sola, quella dell'Indice (tavola 18): Super la apre, Super+Spazio la apre già su Cerca, e le lettere battute in Attività o sulla scrivania finiscono lì. Il pannello di Super+Spazio e l'elenco di Attività se ne vanno: si cerca in un posto solo e i risultati sono sempre gli stessi.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="foto"><div class="vera" style="--x:0;--y:0;--w:1280;--h:800;--k:.34"><div><img src="vere/giorno/desk_applicazioni_2560x1600.png"></div></div></div>
     <p><b>Indice a tutto schermo</b> (una scelta del primo avvio): le app in una griglia sopra lo sfondo sfocato, come il Launchpad del Mac.</p>
-    <p class="regola">L'Indice è uno (tavola 18: Indice al posto di Start e Launchpad): tutte le app stanno nella sua scheda App. Niente sfocature continue (principio 7). La domanda del primo avvio se ne va.</p>
+    <p class="regola">Da ridisegnare, non da Mac (Ivan: «vuoi proporre un launcher delle app differente?»): tre proposte nella tavola «Indice grande», di carta, con Cerca e i segmenti dell'Indice. Niente sfocature continue (principio 7).</p>
     <span class="ko">✗</span>
     <hr>
 
     <div class="foto"><div class="vera" style="--x:420;--y:340;--w:440;--h:160;--k:1"><div><img src="vere/giorno/desk_cmdtab_2560x1600.png"></div></div></div>
     <p><b>Alt+Tab</b>: le tessere delle app in un pannello; quella scelta sta in un incavo grigio, il nome sotto.</p>
-    <div class="hk"><div class="alt"><div class="file"><b data-t="calcolatrice"></b><b class="scelta" data-t="musica"></b><b data-t="terminale"></b><b data-t="file"></b></div><span>Musica</span></div>
-      <span class="nota">La tessera scelta ha l'anello del fuoco di luce, staccato 2 punti e concentrico, come ogni fuoco del sistema; il nome sotto; il pannello ha la curva dei menu (14).</span></div>
-    <span class="ko">✗</span>
+    <p class="regola">Tiene, com'è oggi (Ivan: «mi piaceva di più il vecchio»): la tessera scelta nell'incavo grigio, il nome sotto.</p>
+    <span class="ok">✓</span>
     <hr>
 
     <div class="foto"><div class="vera" style="--x:0;--y:0;--w:1280;--h:800;--k:.34"><div><img src="vere/giorno/desk_mission_2560x1600.png"></div></div></div>
@@ -129,8 +136,8 @@
 
   <h3 class="sez" style="margin-top:48px">La regola del sistema</h3>
   <div class="regole4">
-    <p><b>Una lingua sola.</b> Le superfici del sistema usano gli stessi mattoni delle app: la scelta viva è una capsula di luce con le parole bianche (Indice, menu, Alt+Tab col suo anello), i selettori sono segmenti, i cursori sono il cursore del sistema, gli interruttori l'interruttore.</p>
-    <p><b>Una ricerca sola.</b> Si cerca scrivendo nell'Indice: Super, Super+Spazio o le lettere battute in Attività e sulla scrivania portano lì. Il primo risultato è già scelto, le lettere trovate in grassetto, Esc chiude.</p>
+    <p><b>Una lingua sola.</b> Le superfici del sistema usano gli stessi mattoni delle app: la scelta viva è una capsula di luce con le parole bianche (Indice e menu), i selettori sono segmenti, i cursori sono il cursore del sistema, gli interruttori l'interruttore.</p>
+    <p><b>Una ricerca sola.</b> Si cerca scrivendo nell'Indice: Super, Super+Spazio o le lettere battute in Attività e sulla scrivania portano lì. Il primo risultato è già scelto, le lettere trovate in grassetto; la × o Esc tolgono le lettere, Esc a casella vuota chiude.</p>
     <p><b>Di carta.</b> Niente vetro né sfocature continue, nemmeno sullo schermo bloccato: biglietti, Regolazioni, Indice e pannelli sono carta con l'alone del loro livello.</p>
     <p><b>Chi suona.</b> Il player sta nelle Regolazioni e, se qualcosa suona, sullo schermo bloccato; mai come biglietto «In riproduzione» nel Foglio del giorno.</p>
   </div>
