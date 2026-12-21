@@ -108,8 +108,16 @@ pub struct Installer {
     version: String,
     /// Impronta dello sviluppatore, a gruppi di 4 cifre.
     dev: String,
+    dev_key: [u8; 32],
+    ver: [u16; 3],
     files: usize,
     size: u64,
+    /// I primi file del pacchetto (percorso, byte), per «Mostra i file».
+    list: Vec<(String, u64)>,
+    pub show_files: bool,
+    /// Versione già installata (aggiornamento) e app già installate dallo stesso sviluppatore.
+    prev: Option<String>,
+    known: usize,
     /// Permessi chiesti oltre a schermo e tastiera, e quelli che l'utente accende.
     asks: u32,
     pub allow: u32,
@@ -168,12 +176,55 @@ impl Installer {
             Kind::Office(b) => Some(b.clone()),
             _ => None,
         });
-        Self::from_bytes(bytes.unwrap_or_default())
+        let mut s = Self::from_bytes(bytes.unwrap_or_default());
+        if s.step == Step::Check {
+            s.inspect(fs);
+        }
+        s
+    }
+
+    /// Guarda le app già installate (per me e per tutti): stesso sviluppatore? stessa app?
+    /// Un aggiornamento vecchio o di un altro sviluppatore si ferma qui, prima di chiedere altro.
+    pub fn inspect(&mut self, fs: &Fs) {
+        use haiku_pkg::install::{DEV_FILE, MANIFEST_FILE};
+        let bytes = |d: Id, n: &str| match fs.lookup(d, n).map(|f| &fs.node(f).kind) {
+            Some(Kind::Office(b)) => Some(b.clone()),
+            _ => None,
+        };
+        for all in [false, true] {
+            let Some(base) = fs.resolve(crate::fs::ROOT, &Self::base(fs, all)) else { continue };
+            for app in fs.children(base) {
+                let mine = bytes(app, DEV_FILE).as_deref() == Some(&self.dev_key[..]);
+                self.known += mine as usize;
+                if fs.node(app).name != self.id {
+                    continue;
+                }
+                if !mine {
+                    (self.step, self.msg) = (Step::Failed, why_install(InstallError::OtherDeveloper));
+                    return;
+                }
+                let old = bytes(app, MANIFEST_FILE).and_then(|b| {
+                    let t = core::str::from_utf8(&b).ok()?;
+                    haiku_pkg::Manifest::parse(t).ok().map(|m| m.version)
+                });
+                if let Some(v) = old {
+                    if v >= self.ver {
+                        (self.step, self.msg) = (Step::Failed, why_install(InstallError::NotNewer));
+                        return;
+                    }
+                    self.prev = Some(format!("{}.{}.{}", v[0], v[1], v[2]));
+                    self.for_all = all;
+                    // Aggiornamento: i permessi già concessi restano accesi.
+                    self.allow = crate::perms::get(&self.id).1 & self.asks;
+                }
+            }
+        }
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Installer {
         let mut s = Installer {
             bytes, step: Step::Check, name: String::new(), id: String::new(), version: String::new(), dev: String::new(),
+            dev_key: [0; 32], ver: [0; 3], list: Vec::new(), show_files: false, prev: None, known: 0,
             files: 0, size: 0, asks: 0, allow: 0, for_all: false, msg: "", shown: None, armed: false, confirmed: false, hits: Default::default(),
         };
         let r = root().ok_or("Questo sistema non ha ancora la chiave dei pacchetti.").and_then(|k| {
@@ -186,11 +237,13 @@ impl Installer {
             let dev = (0..4).map(|i| format!("{:02x}{:02x}", d[2 * i], d[2 * i + 1])).collect::<Vec<_>>().join(" ");
             let [a, b, c] = m.version;
             let (n, z) = p.files().fold((0, 0u64), |(n, z), f| (n + 1, z + f.data.len() as u64));
-            Ok((dev, String::from(m.name), String::from(m.id), format!("{a}.{b}.{c}"), m.caps.bits(), n, z))
+            let list = p.files().take(8).map(|f| (String::from(f.path), f.data.len() as u64)).collect();
+            Ok((dev, String::from(m.name), String::from(m.id), format!("{a}.{b}.{c}"), m.caps.bits(), n, z, (*d, m.version, list)))
         });
         match r {
-            Ok((dev, name, id, version, caps, n, z)) => {
+            Ok((dev, name, id, version, caps, n, z, (key, ver, list))) => {
                 (s.dev, s.name, s.id, s.version, s.files, s.size) = (dev, name, id, version, n, z);
+                (s.dev_key, s.ver, s.list) = (key, ver, list);
                 s.asks = caps & !Caps::FREE.bits();
             }
             Err(m) => (s.step, s.msg) = (Step::Failed, m),
@@ -236,6 +289,7 @@ impl Installer {
             // Prima la password della persona (se ne ha una): il sistema risponde con `go("sblocca")`.
             (Step::Where, 1) if cx.has_password => cx.reqs.push(Req::Unlock(AppKind::Installer)),
             (Step::Where, 1) => self.run(cx.fs, cx.now_min),
+            (Step::Check, 4) => self.show_files = !self.show_files,
             (Step::Perms, b @ 100..=131) => self.allow ^= 1 << (b - 100),
             (Step::Where, 10) => self.for_all = false,
             (Step::Where, 11) if cx.user.1 => self.for_all = true,
@@ -279,7 +333,7 @@ impl App for Installer {
         String::new()
     }
     fn size(&self) -> (i32, i32) {
-        (480, 470)
+        (480, 560)
     }
     fn min_size(&self) -> (i32, i32) {
         (320, 420)
@@ -338,13 +392,43 @@ impl App for Installer {
         let ok = th.green;
         match self.step {
             Step::Check => {
-                let dev = format!("{} {}", tr("Sviluppatore"), self.dev);
-                let rows = [
-                    (Sym::Shield, ok, tr("Firmato e autorizzato da HaikuOS"), dev.as_str()),
-                    (Sym::Check, ok, tr("Integro"), tr("Ogni file corrisponde alla firma")),
-                    (Sym::Lock, ok, tr("Nessuno script, nella sua sandbox"), tr("Non può cambiare il sistema")),
-                ];
-                Self::card(p, cx, body, &rows);
+                if self.show_files {
+                    let rh = th.fs + 10;
+                    let n = self.list.len() as i32;
+                    p.rrect(Rect::new(body.x, y, body.w, rh * n + 12), 10, th.field);
+                    for (i, (f, z)) in self.list.iter().enumerate() {
+                        let ry = y + 6 + rh * i as i32 + 3;
+                        let zs = crate::fs::human_size(*z);
+                        let zw = p.text_w(th.fs_small, &zs);
+                        p.text_fit(body.x + 14, ry, th.fs_small, f, th.text, body.w - zw - 40, Weight::Regular);
+                        p.text(body.r() - 14 - zw, ry, th.fs_small, &zs, th.text2);
+                    }
+                    y += rh * n + 12;
+                } else {
+                    let dev = format!("{} {}", tr("Impronta"), self.dev);
+                    let known = format!("{} {}", tr("Hai già sue app:"), self.known);
+                    let upd = format!("{} {} → {}", tr("Da"), self.prev.as_deref().unwrap_or(""), self.version);
+                    let mut rows = Vec::new();
+                    if self.prev.is_some() {
+                        rows.push((Sym::Rotate, th.accent, tr("Aggiornamento"), upd.as_str()));
+                    }
+                    rows.push((Sym::Shield, ok, tr("Firmato e autorizzato da HaikuOS"), dev.as_str()));
+                    rows.push(if self.prev.is_some() {
+                        (Sym::User, ok, tr("Stesso sviluppatore di prima"), tr("Lo stesso della versione installata"))
+                    } else if self.known > 0 {
+                        (Sym::User, ok, tr("Sviluppatore già conosciuto"), known.as_str())
+                    } else {
+                        (Sym::User, th.seal, tr("Sviluppatore nuovo per te"), tr("Installa solo se ti fidi di chi te l'ha dato"))
+                    });
+                    rows.push((Sym::Check, ok, tr("Integro"), tr("Ogni file corrisponde alla firma")));
+                    rows.push((Sym::Lock, ok, tr("Nessuno script, nella sua sandbox"), tr("Non può cambiare il sistema")));
+                    y = Self::card(p, cx, body, &rows);
+                }
+                let more = self.files.saturating_sub(self.list.len());
+                let l = if self.show_files { String::from(tr("Nascondi i file")) } else if more > 0 { format!("{} ({})", tr("Mostra i file"), self.files) } else { String::from(tr("Mostra i file")) };
+                let lw = p.text_w(th.fs_small, &l);
+                p.text_ex(body.x, y + 8, th.fs_small, &l, th.accent, crate::text::Face::Ui, Weight::Medium);
+                self.hits.area(Rect::new(body.x, y + 4, lw, th.fs_small + 8), 4);
             }
             Step::Perms => {
                 p.text_m(body.x, y, th.fs, tr("L'app chiede di:"), th.text);
@@ -450,6 +534,18 @@ impl App for Installer {
             Step::Failed => self.hits.button(p, th, main, tr("Chiudi"), true, 0),
         }
     }
+    /// Invio = pulsante principale (se armato), Esc = Annulla / Indietro / Chiudi.
+    fn key(&mut self, cx: &mut Ctx, k: crate::input::Key, _m: Mods) -> bool {
+        use crate::input::Key;
+        let id = match (k, self.step) {
+            (Key::Enter, Step::Done | Step::Failed) | (Key::Esc, Step::Check | Step::Done | Step::Failed) => 0,
+            (Key::Enter, _) => 1,
+            (Key::Esc, _) => 2,
+            _ => return false,
+        };
+        self.press(cx, id);
+        true
+    }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
         if let Some(id) = self.hits.at(x, y) {
             self.press(cx, id);
@@ -482,10 +578,38 @@ mod tests {
         let bin = fs.resolve(crate::fs::ROOT, &format!("{home}/Applications/org.prova.note/bin/note")).unwrap();
         assert_eq!(fs.node(bin).kind, Kind::Office(b"\x7fELF".to_vec()));
         assert_eq!(crate::perms::get("org.prova.note"), (Caps::NET.bits() | Caps::CAMERA.bits(), Caps::NET.bits()));
-        // Seconda volta: stessa versione, rifiutata senza toccare niente.
-        let mut w = Installer::new(&fs, Some(f));
-        w.run(&mut fs, 6);
+        // Seconda volta: stessa versione, fermata subito alla verifica.
+        let w = Installer::new(&fs, Some(f));
         assert_eq!((w.step, w.msg), (Step::Failed, why_install(InstallError::NotNewer)));
+    }
+
+    fn hpk_v(id: &str, ver: &str, dev: [u8; 32]) -> Vec<u8> {
+        let m = format!("id = \"{id}\"\nname = \"N\"\nversion = \"{ver}\"\narch = \"any\"\nentry = \"x\"\ncaps = [\"net\", \"audio\"]\n");
+        let chain = haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&dev));
+        haiku_pkg::pack(&m, &[("x", b"x", 0)], &dev, &chain).unwrap()
+    }
+
+    #[test]
+    fn aggiornamento_e_sviluppatore_conosciuto() {
+        set_test_root(haiku_pkg::public_key(&[1; 32]));
+        let mut fs = Fs::new();
+        let mut put = |fs: &mut Fs, b: Vec<u8>| {
+            let f = fs.add(fs.downloads, "p.hpk", Kind::Office(b), 0, 0);
+            Installer::new(fs, Some(f))
+        };
+        let mut w = put(&mut fs, hpk_v("org.a.uno", "1.0.0", [2; 32]));
+        assert_eq!((w.known, w.prev.is_none()), (0, true));
+        w.allow = Caps::NET.bits();
+        w.run(&mut fs, 1);
+        assert_eq!(w.step, Step::Done);
+        // Stesso sviluppatore, altra app: conosciuto.
+        assert_eq!(put(&mut fs, hpk_v("org.a.due", "1.0.0", [2; 32])).known, 1);
+        // Aggiornamento: versione di prima, permessi già concessi accesi.
+        let w = put(&mut fs, hpk_v("org.a.uno", "1.1.0", [2; 32]));
+        assert_eq!((w.step, w.prev.as_deref(), w.allow, w.known), (Step::Check, Some("1.0.0"), Caps::NET.bits(), 1));
+        // Stesso id da un altro sviluppatore: fermato alla verifica.
+        let w = put(&mut fs, hpk_v("org.a.uno", "9.0.0", [5; 32]));
+        assert_eq!((w.step, w.msg), (Step::Failed, why_install(InstallError::OtherDeveloper)));
     }
 
     #[test]
