@@ -599,6 +599,7 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",

@@ -82,6 +82,8 @@ for k, cosa in (('chiudi', 'chiude, con la × bianca'), ('riduci', "riduce, con 
     USO['su-comando-' + k] = "Segno sopra `comando-%s`." % k
 USO['comando-dietro'] = "I tre cerchi sui fogli dietro: grigi, col segno color carta (`su-comando-dietro`)."
 USO['su-comando-dietro'] = "Segno sopra `comando-dietro`."
+USO['puntatore'] = "Il puntatore, ogni forma: inchiostro del giorno a ogni ora, anche di sera (Ivan 21/12/2026, «Inchiostro a ogni ora»). I tondi accanto alla freccia (attesa, copia, collegamento) sono la luce del giorno col segno bianco."
+USO['puntatore-filo'] = "Il filo di 1,4 punti attorno al puntatore: bianco a ogni ora, lo stacca dalla carta della sera e dalle foto scure."
 
 toni, prove = {}, []
 for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
@@ -122,6 +124,7 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     for k, (c, h, g, su) in COMANDI.items():
         t['comando-' + k], t['comando-%s-passa' % k], t['comando-%s-premuto' % k], t['su-comando-' + k] = hx(c), hx(h), hx(g), hx(su)
     t['comando-dietro'], t['su-comando-dietro'] = mix(t['carta-incavo'], ink, .62 if scuro else .46), carta
+    t['puntatore'], t['puntatore-filo'] = hx('#0D1B2E'), (255, 255, 255)  # uguale a ogni ora
     toni[n] = t
     def prova(fg, bg, soglia, cosa):
         r = cr(t[fg], t[bg]); prove.append((n, fg, bg, r, soglia, cosa))
@@ -180,6 +183,8 @@ colori.append({'name': 'fuoco', 'value': '{accento}', 'usage': "Anello del fuoco
 colori.append({'name': 'accento-velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['accento-luce'], '.16' if n in SCURE else '.12') for n in LUCI}, 'usage': "Fondo morbido della cosa scelta: luogo aperto, linguetta attiva, file scelto, scelta rapida spenta al passaggio."})
 colori.append({'name': 'velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.10' if n in SCURE else '.06') for n in LUCI}, 'usage': "Passaggio del puntatore su righe e pulsanti quieti."})
 colori.append({'name': 'velo-scelta', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.22' if n in SCURE else '.14') for n in LUCI}, 'usage': "Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco)."})
+colori.append({'name': 'selezione', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['accento-luce'], '.32' if n in SCURE else '.25') for n in LUCI}, 'usage': "Testo scelto, sotto le parole che restano d'inchiostro: campi, documenti, Terminale, pagine web. Senza fuoco diventa `velo-scelta`."})
+colori.append({'name': 'trovato', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['avviso'], '.43') for n in LUCI}, 'usage': "Ogni occorrenza trovata da Cerca; quella dove sei è `avviso` pieno con l'inchiostro sopra."})
 colori.append({'name': 'velo-sotto', 'value': {n: 'rgba(%d,%d,%d,%s)' % ((0, 0, 0, '.6') if n in SCURE else (*toni[n]['inchiostro'], '.28')) for n in LUCI}, 'usage': "Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania."})
 
 F = lambda f, s, lh, w=400, **k: dict(name=f, fontSize='%dpx' % s, lineHeight='%dpx' % lh, fontWeight=w, **k)
@@ -198,11 +203,11 @@ tipo = {
     F('scr-display', 44, 44, 200, **D, usage="Ora e numeri grandi: ritaglio dell'ora, Foglio del giorno, batteria.", sample='17:16'),
     F('scr-titolo-1', 26, 32, 600, family='titoli', usage="Titolo di una pagina (pannello delle Impostazioni, primo avvio).", sample='Aspetto'),
     F('scr-titolo-2', 19, 26, 600, family='titoli', usage="Titolo di sezione dentro un foglio.", sample='Luce e colore'),
-    F('scr-titolo-3', 15, 20, 600, family='titoli', usage="Titolo del foglio nell'intestazione, titoli dei biglietti.", sample='Leggimi.txt'),
+    F('scr-titolo-3', 15, 20, 600, family='titoli', usage="Titolo di un gruppo dentro il contenuto, titoli dei biglietti. Il nome del foglio nell'intestazione è testo forte (13/600).", sample='Luce e colore'),
     F('scr-testo', 13, 20, usage="Testo dell'interfaccia: voci, etichette, elenchi.", sample='Sposta nel Cestino'),
     F('scr-testo-forte', 13, 20, 600, usage="Una sola cosa per gruppo: «Apri» in cima al menu, il nome scelto.", sample='Apri'),
     F('scr-nota', 11, 16, usage="Metadati, tasti, didascalie, riga in fondo.", sample='Ctrl C · Modifica'),
-    F('scr-occhiello', 11, 16, 700, **O, usage="Occhiello sopra un gruppo, un ritaglio o una barra laterale: color luce, con la riga sotto.", sample='Oggi'),
+    F('scr-occhiello', 11, 16, 600, **O, usage="Occhiello sopra un gruppo, un ritaglio o una barra laterale: color luce, con la riga sotto.", sample='Oggi'),
     F('scr-codice', 13, 20, family='codice', usage="Terminale, Testo per il codice, percorsi.", sample='~/Documenti/Leggimi.txt')]},
   {'name': 'Telefono e tablet', 'family': 'testo', 'styles': [
     F('tel-display', 104, 100, 200, **D, usage="L'ora grande dell'Inizio, sul cielo.", sample='17:16'),
@@ -210,7 +215,7 @@ tipo = {
     F('tel-titolo-2', 20, 26, 600, family='titoli', usage="Titolo di sezione e dei ritagli.", sample='Anna Bianchi'),
     F('tel-testo', 16, 22, usage="Testo delle righe, dei fumetti e dei pulsanti.", sample='Chiama'),
     F('tel-nota', 13, 18, usage="Seconda riga, metadati.", sample='339 123 4567'),
-    F('tel-occhiello', 11, 16, 700, **O, usage="Occhiello dei ritagli e dei gruppi.", sample='Musica')]},
+    F('tel-occhiello', 11, 16, 600, **O, usage="Occhiello dei ritagli e dei gruppi.", sample='Musica')]},
   {'name': 'Tastierino', 'family': 'testo', 'styles': [
     F('tas-ora', 48, 48, 300, **D, usage="Ora dello standby a 240×320 (300: più sottile non regge i pixel).", sample='10:30'),
     F('tas-titolo', 15, 18, 600, family='titoli', usage="Titolo della schermata.", sample='Messaggi'),
@@ -241,16 +246,17 @@ tokens = {
    {'name': 'spazio-64', 'value': '64px', 'usage': 'Margini delle tavole e delle pagine larghe.'}]},
  'radius': {'tokens': [
    {'name': 'angolo-0', 'value': '0px', 'usage': 'Terminale (celle) e linguette che toccano un bordo.'},
-   {'name': 'angolo-3', 'value': '3px', 'usage': 'Tastierino, tasti disegnati, celle scelte, cartellini.'},
-   {'name': 'angolo-6', 'value': '6px', 'usage': 'I controlli: pulsanti, campi, voci di menu, righe scelte, segmenti, file.'},
-   {'name': 'angolo-10', 'value': '10px', 'usage': 'Menu, domande, Indice.'},
-   {'name': 'angolo-14', 'value': '14px', 'usage': 'Biglietti, ritagli, carte del telefono e fogli che salgono dal basso.'},
+   {'name': 'angolo-3', 'value': '3px', 'usage': 'Tastierino, tasti disegnati, caselle da spuntare, celle scelte.'},
+   {'name': 'angolo-6', 'value': '6px', 'usage': "L'angolo del fumetto verso chi parla. I controlli non lo usano più: sono capsule (Ivan, 21/12/2026)."},
+   {'name': 'angolo-8', 'value': '8px', 'usage': "Riquadri dentro un'isola o nel contenuto (14 meno 6): file scelti nella griglia, anteprime, campi su più righe, righe a due righe scelte."},
+   {'name': 'angolo-10', 'value': '10px', 'usage': 'Vecchio angolo di menu, domande e Indice, ora 14: resta solo per le vecchie tavole delle app.'},
+   {'name': 'angolo-14', 'value': '14px', 'usage': 'Contenitori dentro o sopra il foglio (20 meno 6): isole della barra laterale e dell\'ispettore, menu, domande, Indice, biglietti, ritagli, carte del telefono e fogli che salgono dal basso.'},
    {'name': 'angolo-18', 'value': '18px', 'usage': "Fumetti dei messaggi (l'angolo verso chi parla resta 6)."},
    {'name': 'angolo-20', 'value': '20px', 'usage': "Il foglio sulla scrivania e sul tablet: concentrico al primo dei tre cerchi (centro a 20 dall'angolo, 10 di carta intorno)."},
    {'name': 'angolo-34', 'value': '34px', 'usage': 'Le Regolazioni: 12 di margine più 22 dei cerchi da 44, concentrico.'},
    {'name': 'angolo-tessera', 'value': '26%', 'usage': 'Tessera delle app.'},
-   {'name': 'angolo-pillola', 'value': '999px', 'usage': 'Cerca, campo del messaggio, interruttori ed etichette.'},
-   {'name': 'angolo-tondo', 'value': '50%', 'usage': 'I tre comandi del foglio, Invia, avatar e punti.'}]},
+   {'name': 'angolo-pillola', 'value': '999px', 'usage': 'Tutto ciò che sta su una riga (Ivan, 21/12/2026): pulsanti, campi a una riga, Cerca, segmenti (dentro una capsula concentrica), voci di menu e righe scelte, cartellini, etichette, interruttori, isole della barra in alto e in basso.'},
+   {'name': 'angolo-tondo', 'value': '50%', 'usage': "I tre comandi del foglio, i tasti tondi dell'intestazione, Invia, avatar e punti."}]},
  'shadow': {'tokens': [
    {'name': 'alone-foglio', 'value': {n: '0 24px 48px -24px rgba(0,0,0,.9)' if n in SCURE else '0 18px 40px -18px rgba(%d,%d,%d,.42)' % toni[n]['alone'] for n in LUCI}, 'usage': "Il foglio, la domanda e l'Indice: ombra presa dall'ora di giorno, nera di sera."},
    {'name': 'alone-menu', 'value': {n: '0 12px 28px -10px rgba(0,0,0,.85)' if n in SCURE else '0 10px 24px -8px rgba(%d,%d,%d,.32)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Menu, cartellini, biglietti e Cerca.'},
@@ -267,7 +273,7 @@ tokens = {
    {'name': 'durata-biglietto', 'value': '6s', 'usage': "Un biglietto che non chiede niente passa nel Diario."},
    {'name': 'durata-tenere', 'value': '400ms', 'usage': "Tenere premuto: sigillo, Conferma, tocco lungo."}]},
  'misura': {'note': 'Misure dei pezzi per forma, in punti.', 'tokens': [
-   {'name': 'misura-riga', 'value': '26px', 'usage': 'Riga di elenco e voce di menu sulla scrivania.'},
+   {'name': 'misura-riga', 'value': '32px', 'usage': 'Riga di elenco e voce di menu sulla scrivania (`stile::riga`: 30 più 2 tra le righe).'},
    {'name': 'misura-riga-tocco', 'value': '44px', 'usage': 'Riga e bersaglio minimo col dito (WCAG 2.5.5).'},
    {'name': 'misura-riga-tasti', 'value': '22px', 'usage': 'Riga del tastierino 240×320.'},
    {'name': 'misura-riga-tv', 'value': '48px', 'usage': 'Riga col fuoco sulla TV.'},

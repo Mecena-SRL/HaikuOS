@@ -38,6 +38,10 @@ impl Stream for Canned {
             ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
             ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
             ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(600 * 1024))),
+            ("icona.test", "/") => (200, "text/html", "<title>I</title><p><svg width=20 height=10 viewBox='0 0 2 1'><rect width=2 height=1 fill='#00f'/></svg></p>".into()),
+            ("tinta.test", "/") => (200, "text/html", "<title>T</title><style>p{color:#f00}.l{fill:#00f}</style><p><svg width=2 height=2><rect width=2 height=2 fill=currentColor /></svg><svg class=l fill=none width=2 height=2><rect width=2 height=2 /></svg></p>".into()),
+            ("video.test", "/") => (200, "text/html", "<title>V</title><video src=/v.webm loop></video><video><source src=/x.mp4 type=video/mp4><source src=/v.webm type=video/webm></video>".into()),
+            ("video.test", "/v.webm") => (200, "video/webm", String::new()),
             ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
             ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
@@ -45,6 +49,9 @@ impl Stream for Canned {
             _ => (404, "text/html", "<title>404</title>".into()),
         };
         let mut body_bytes = body.into_bytes();
+        if path.ends_with(".webm") {
+            body_bytes = include_bytes!("../testdata/video/prova.webm").to_vec();
+        }
         if ctype.contains("1252") {
             body_bytes = body_bytes.iter().copied().collect::<Vec<u8>>();
             let s = String::from_utf8(body_bytes).unwrap();
@@ -357,4 +364,40 @@ fn un_file_parte_col_modulo_multipart() {
     let s = id(&b, "s");
     b.activate(&mut c, &M, s);
     assert_eq!(b.tab().current().unwrap().title, "multipart true");
+}
+
+#[test]
+fn svg_in_linea_disegnato_come_immagine() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "icona.test");
+    let page = b.tab().page.as_ref().unwrap();
+    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.starts_with("svg:") => Some(*rect), _ => None }).expect("icona");
+    assert_eq!((r.w, r.h), (20.0, 10.0));
+}
+
+#[test]
+fn svg_prende_colore_e_fill_dal_foglio() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "tinta.test");
+    let e = b.tab().current().unwrap();
+    let px: Vec<u32> = e.images.entries.iter().filter(|(k, _)| k.starts_with("svg:")).map(|(_, i)| i.get(1, 1) & 0xff_ffff).collect();
+    assert_eq!(px, [0xff0000, 0x0000ff]);
+}
+
+#[test]
+fn video_webm_parte_col_clic_e_avanza() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "video.test");
+    assert_eq!(b.videos.len(), 2, "src e <source> WebM");
+    let page = b.tab().page.as_ref().unwrap();
+    let r = page.items.iter().find_map(|i| match i { web::layout::Item::Image { rect, src: Some(s), .. } if s.ends_with("v.webm") => Some(*rect), _ => None }).expect("fotogramma");
+    assert_eq!((r.w, r.h), (64.0, 48.0));
+    let first = b.tab().current().unwrap().images.get("https://video.test/v.webm").unwrap().pixels.clone();
+    assert!(!b.play(300), "fermo prima del clic");
+    assert!(b.click(&mut c, &M, r.x + 5.0, r.y + 5.0));
+    assert!(b.play(300));
+    assert_ne!(b.tab().current().unwrap().images.get("https://video.test/v.webm").unwrap().pixels, first);
 }

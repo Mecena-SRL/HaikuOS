@@ -326,8 +326,8 @@ pub enum Req {
     MenuDi(Id),
     /// Il foglio «Proprietà» del file o della cartella (Alt+Invio).
     Proprieta(Id),
-    /// Il fuoco nella casella di Cerca del titolo (`App::cerca`).
-    Cerca,
+    /// La casella di Cerca del titolo (`App::cerca`) prende i tasti (`true`) o li lascia.
+    Cerca(bool),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -429,6 +429,8 @@ pub struct Media {
     pub volume: i32,
     /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
     pub cmd: u8,
+    /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
+    pub sound: alloc::collections::VecDeque<i16>,
 }
 
 /// Save only after the platform has committed the document. For a new file
@@ -558,6 +560,42 @@ pub enum Cursor {
     ResizeD2,
 }
 
+/// Stato del documento, per il pallino fra il nome e l'app nel titolo (scelta di Ivan: quieto, si
+/// accende solo se serve): salvato = punto in inchiostro 3, verde per un secondo dopo ogni salvataggio;
+/// da salvare = anello ambra; superato (file cambiato altrove) = mezzo pieno, in luce; errore = pieno
+/// corallo. La forma dice quel che il colore non dice a tutti. Senza documento: niente stato.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stato {
+    Nessuno,
+    Salvato,
+    DaSalvare,
+    Errore,
+    Superato,
+}
+
+impl Stato {
+    /// Lo stato a parole, per il lettore di schermo (vuoto = niente da dire).
+    pub fn parole(self) -> &'static str {
+        match self {
+            Stato::Nessuno => "",
+            Stato::Salvato => "salvato",
+            Stato::DaSalvare => "da salvare",
+            Stato::Errore => "errore, non si riesce a salvare",
+            Stato::Superato => "cambiato altrove",
+        }
+    }
+    /// Dal documento: modifiche in sospeso, o salvato se c'è un file.
+    pub fn da(file: bool, modificato: bool) -> Stato {
+        if modificato {
+            Stato::DaSalvare
+        } else if file {
+            Stato::Salvato
+        } else {
+            Stato::Nessuno
+        }
+    }
+}
+
 pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
@@ -569,6 +607,10 @@ pub trait App {
         None
     }
     fn title(&self, fs: &Fs) -> String;
+    /// Stato del documento per il pallino del titolo.
+    fn stato(&self) -> Stato {
+        Stato::Nessuno
+    }
     /// Dimensione iniziale preferita e minima (q018: ricavata dal contenuto).
     fn size(&self) -> (i32, i32);
     fn min_size(&self) -> (i32, i32) {
@@ -721,6 +763,9 @@ pub trait App {
     }
     /// Un tasto nella casella del titolo: lettere, Canc, frecce, Invio (Maiusc+Invio all'indietro), Esc.
     fn cerca_key(&mut self, _cx: &mut Ctx, _k: Key, _m: Mods) {}
+    /// La casella prende i tasti (`su`) o li lascia: per le app a cuore, che lo dicono al cuore
+    /// (`SYS_CERCA`) e intanto non mostrano il cursore nel documento.
+    fn cerca_su(&mut self, _su: bool) {}
     /// Cartellino dei tasti a sola icona che l'app disegna da sé (Ivan 21/12/2026: «sempre icone senza
     /// testo»): il tasto sotto (x, y) e la sua parola col tasto («Dividi · F3»). Il sistema lo mostra
     /// come quello dei verbi, anche sulla riga salita nel titolo.

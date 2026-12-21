@@ -109,6 +109,21 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
+/// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
+/// `i`-esimo («2 di 7»; `i` = 0 senza posizione: «7 trovati»). La disegna il sistema (`SYS_CERCA`).
+pub fn cerca(o: &mut Vec<u8>, fuoco: bool, q: &str, i: usize, n: usize) {
+    let s = match (i, n) {
+        _ if q.is_empty() => String::new(),
+        (_, 0) => "Nessun risultato".into(),
+        (0, 1) => "1 trovato".into(),
+        (0, n) => format!("{n} trovati"),
+        _ => format!("{i} di {n}"),
+    };
+    o.extend([10, fuoco as u8]);
+    put_str(o, q);
+    put_str(o, &s);
+}
+
 /// Riga degli strumenti in cima all'area (barra unica): le voci in `x, y, w, h` (larga `w` con tutte
 /// le voci), la riga alta `rh` col filo. Se ci sta intera, la scrivania la porta nell'intestazione.
 pub fn riga(o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32, rh: i32) {
@@ -205,13 +220,17 @@ impl<S: Side> Testo<S> {
         rect(o, [0, y0, m.w, 1], 0, SEP);
         let (b, gap) = (row - 8, 4);
         let sq = b + 6;
-        let right = 4 * (sq + gap);
+        // Quattro tasti a destra (↑ ↓ Aa ×; Sostituisci e Tutti ne prendono tre); con la casella nel
+        // titolo «Sostituisci con» è la prima riga e ha anche la ×.
+        let right = (4 + (self.cerca && self.bar == Bar::Replace) as i32) * (sq + gap);
         let lw = fs * if self.bar == Bar::Find { 4 } else { 9 };
         let fx = 8 + lw + 8;
         let fw = (m.w - fx - right - 12).max(sq);
+        // Con la casella nel titolo (`cerca`) qui resta solo «Sostituisci con».
         let rows: &[(&str, usize)] = match self.bar {
             Bar::Line => &[("Vai alla riga", 2)],
             Bar::Find => &[("Cerca", 0)],
+            _ if self.cerca => &[("Sostituisci con", 1)],
             _ => &[("Cerca", 0), ("Sostituisci con", 1)],
         };
         for (i, &(name, f)) in rows.iter().enumerate() {
@@ -232,8 +251,10 @@ impl<S: Side> Testo<S> {
                     add(o, sq, self.case, "Aa", 3);
                 }
                 1 => {
-                    add(o, (right - gap) * 6 / 10, false, "Sostituisci", 5);
-                    add(o, (right - gap) * 4 / 10 - gap, false, "Tutti", 6);
+                    // Prima riga: lascia il posto alla ×.
+                    let rw = right - gap - if i == 0 { sq + gap } else { 0 };
+                    add(o, rw * 6 / 10, false, "Sostituisci", 5);
+                    add(o, rw * 4 / 10 - gap, false, "Tutti", 6);
                 }
                 _ => add(o, fs * 5, true, "Vai", 7),
             }
@@ -292,6 +313,7 @@ impl<S: Side> Testo<S> {
         item(o, 11, 0, "Ctrl R", "Sostituisci…");
         item(o, 12, 0, "F3", "Trova successivo");
         item(o, 13, 0, "Maiusc F3", "Trova precedente");
+        item(o, 15, (self.case as u8) << 1, "", "Distingui maiuscole");
         o.push(3);
         item(o, 14, 0, "Ctrl G", "Vai alla riga…");
         menu(o, "Visualizza");
@@ -301,8 +323,19 @@ impl<S: Side> Testo<S> {
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");
-        verb(o, 10, 0, 2, "Ctrl F", "Cerca");
+        if !self.cerca {
+            verb(o, 10, 0, 2, "Ctrl F", "Cerca");
+        }
+        self.declare_cerca(o);
         o.push(4);
         put_str(o, &self.status());
+    }
+
+    /// Casella di Cerca del titolo (record 10): se ha i tasti, il testo che si cerca mentre si cerca
+    /// e «2 di 7». Il sistema la disegna e lo dice col primo `SYS_CERCA`: da lì la barra in fondo
+    /// tiene solo «Sostituisci con».
+    pub fn declare_cerca(&self, o: &mut Vec<u8>) {
+        let (i, n) = self.count();
+        cerca(o, self.focus == Some(0), if self.finding() { &self.fields[0] } else { "" }, i, n);
     }
 }

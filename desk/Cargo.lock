@@ -387,6 +387,7 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
  "haiku-gpu",
@@ -408,6 +409,15 @@ dependencies = [
  "haiku-voce",
  "prisma",
  "web",
+]
+
+[[package]]
+name = "haiku-disks"
+version = "0.1.0"
+dependencies = [
+ "haiku-accounts",
+ "haiku-gui",
+ "kintsugi",
 ]
 
 [[package]]
@@ -873,6 +883,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "web"
 version = "0.1.0"
+dependencies = [
+ "prisma",
+]
 
 [[package]]
 name = "zeroize"

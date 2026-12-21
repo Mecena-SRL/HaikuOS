@@ -5,6 +5,6 @@ use crate::ttf::Font;
 static UI: &[u8] = include_bytes!("../../fonts/AtkinsonHyperlegible/AtkinsonHyperlegible-Regular.ttf");
 
 /// Font della UI (sans, default di sistema).
-pub fn ui() -> Option<Font> {
+pub fn ui() -> Option<Font<'static>> {
     Font::parse(UI)
 }

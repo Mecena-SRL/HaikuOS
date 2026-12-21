@@ -1,4 +1,4 @@
-//! Tabelle VP8 (RFC 6386, sezioni 13 e 14-20): probabilità dei coefficienti, modi 4×4 dei keyframe, quantizzatori.
+//! Tabelle VP8 (RFC 6386): probabilità dei coefficienti, dei modi e dei vettori di moto, quantizzatori, filtri.
 
 /// Probabilità iniziali dei token, [tipo][banda][contesto][nodo].
 pub static DEFAULT_COEFF_PROBS: [[[[u8; 11]; 3]; 8]; 4] = [
@@ -134,4 +134,39 @@ pub static AC_QUANT: [u16; 128] = [
     110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
     155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209,
     213, 217, 221, 225, 229, 234, 239, 245, 249, 254, 259, 264, 269, 274, 279, 284,
+];
+
+/// Probabilità dei modi inter [conteggio][nodo] (`vp8_mode_contexts`).
+pub static MODE_CONTEXTS: [[u8; 4]; 6] = [[7, 1, 1, 143], [14, 18, 14, 107], [135, 64, 57, 68], [60, 56, 128, 65], [159, 134, 128, 34], [234, 188, 128, 28]];
+
+/// Sotto-vettori dello split per contesto sinistra/sopra.
+pub static SUBMV_PROBS: [[u8; 3]; 5] = [[147, 136, 18], [106, 145, 1], [179, 121, 1], [223, 1, 34], [208, 1, 1]];
+
+/// Partizioni dello split: 16×8, 8×16, 8×8, 4×4.
+pub static SPLITS: [[u8; 16]; 4] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1],
+    [0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+];
+
+/// Vettori di moto iniziali [riga, colonna][corto, segno, albero corto ×7, bit lunghi ×10].
+pub static MV_PROBS: [[u8; 19]; 2] = [
+    [162, 128, 225, 146, 172, 147, 214, 39, 156, 128, 129, 132, 75, 145, 178, 206, 239, 254, 254],
+    [164, 128, 204, 170, 119, 235, 140, 230, 228, 128, 130, 130, 74, 148, 180, 203, 236, 254, 254],
+];
+
+pub static MV_UPDATE_PROBS: [[u8; 19]; 2] = [
+    [237, 246, 253, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 250, 250, 252, 254, 254],
+    [231, 243, 245, 253, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 251, 251, 254, 254, 254],
+];
+
+/// Filtri di interpolazione per ottavo di pixel: 6 tap e bilineare (versioni 1-3).
+pub static SIXTAP: [[i32; 6]; 8] = [
+    [0, 0, 128, 0, 0, 0], [0, -6, 123, 12, -1, 0], [2, -11, 108, 36, -8, 1], [0, -9, 93, 50, -6, 0],
+    [3, -16, 77, 77, -16, 3], [0, -6, 50, 93, -9, 0], [1, -8, 36, 108, -11, 2], [0, -1, 12, 123, -6, 0],
+];
+pub static BILINEAR: [[i32; 6]; 8] = [
+    [0, 0, 128, 0, 0, 0], [0, 0, 112, 16, 0, 0], [0, 0, 96, 32, 0, 0], [0, 0, 80, 48, 0, 0],
+    [0, 0, 64, 64, 0, 0], [0, 0, 48, 80, 0, 0], [0, 0, 32, 96, 0, 0], [0, 0, 16, 112, 0, 0],
 ];

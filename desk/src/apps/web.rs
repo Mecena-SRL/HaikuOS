@@ -253,8 +253,12 @@ pub struct Web {
     /// Pagina disegnata una volta in pixel del dispositivo, con la firma (generazione,
     /// scorrimento, misure): si ridisegna solo se cambia.
     shot: Bitmap,
-    sig: (u32, u32, i32, i32),
+    sig: (u32, u32, i32, i32, u32),
     gen: u32,
+    /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
+    anim: (u32, u32, f32),
+    /// Video: ultimo istante del tick (ms) e fotogrammi mostrati (entra nella firma del disegno).
+    vid: (u32, u32),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -334,8 +338,10 @@ impl Web {
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
-            sig: (0, 0, 0, 0),
+            sig: (0, 0, 0, 0, 0),
             gen: 0,
+            anim: (u32::MAX, 0, 0.0),
+            vid: (0, 0),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -1017,14 +1023,14 @@ impl Web {
         let d = p.dev(r);
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
-        let sig = (self.gen, scroll.to_bits(), d.w, d.h);
+        let sig = (self.gen ^ self.vid.1.rotate_left(16), scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
         if sig != self.sig {
             self.sig = sig;
             self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
             (self.shot.w, self.shot.h) = (d.w, d.h);
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd);
+            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd, self.anim.2);
             self.shot.px.iter_mut().for_each(|px| *px |= 0xFF00_0000);
         }
         p.image(&self.shot, r, 0);
@@ -1687,6 +1693,30 @@ impl App for Web {
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
+        // Animazioni CSS: un fotogramma ogni 50 ms finché durano, solo a scheda davanti.
+        if self.anim.0 != self.gen {
+            self.anim = (self.gen, cx.now_ms, 0.0);
+        }
+        if let Some(end) = self.b.tab().page.as_ref().and_then(|p| p.anim_end()).filter(|_| !self.bg.0) {
+            let t = cx.now_ms.wrapping_sub(self.anim.1) as f32;
+            if t - self.anim.2 >= 50.0 && self.anim.2 <= end {
+                self.anim.2 = t;
+                redraw = true;
+            }
+        }
+        // Le transizioni del prossimo layout partono da com'è disegnata ora la pagina.
+        self.b.clock = self.anim.2;
+        // Video: fotogrammi nuovi solo a scheda davanti (al più un salto di 200 ms).
+        let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
+        self.vid.0 = cx.now_ms;
+        if !self.bg.0 && dt > 0 && self.b.play(dt) {
+            self.vid.1 = self.vid.1.wrapping_add(1);
+            redraw = true;
+        }
+        // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
+        if !self.bg.0 && cx.media.sound.len() < 96_000 {
+            self.b.sound(&mut cx.media.sound);
+        }
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
             let t = *self.bg.1.get_or_insert(cx.now_ms);

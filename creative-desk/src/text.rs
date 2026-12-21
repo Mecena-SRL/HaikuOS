@@ -38,12 +38,12 @@ pub struct Glyph {
 }
 
 pub struct Fonts {
-    ui: Option<Font>,
-    mono: Option<Font>,
-    typewriter: Option<Font>,
-    comic: Option<Font>,
-    script: Option<Font>,
-    serif: Option<Font>,
+    ui: Option<Font<'static>>,
+    mono: Option<Font<'static>>,
+    typewriter: Option<Font<'static>>,
+    comic: Option<Font<'static>>,
+    script: Option<Font<'static>>,
+    serif: Option<Font<'static>>,
     cache: BTreeMap<u64, Glyph>,
 }
 

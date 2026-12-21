@@ -193,12 +193,20 @@ pub fn boot() -> Boot {
     if up > 0 && cfg!(feature = "trama-test") {
         crate::trama_net::test();
     }
+    if up > 0 && cfg!(feature = "ipv6-test") {
+        crate::netio::ipv6_test();
+    }
     if up > 0 && cfg!(feature = "net-test") {
         if cfg!(feature = "dns-test") {
             // Server DNS di prova sull'host (10.0.2.2): il DNS di QEMU qui non esce in rete.
             crate::nic::with_default(|i| i.link.set_dns(&[[10, 0, 2, 2]]));
             if cfg!(feature = "web-test") {
                 // Il Browser della scrivania prova siti veri: nomi dal DNS di prova, byte dal ponte (web-bridge.py).
+                crate::nic::start_background();
+                return b;
+            }
+            if cfg!(feature = "dns-bench") {
+                crate::netio::dns_bench();
                 crate::nic::start_background();
                 return b;
             }

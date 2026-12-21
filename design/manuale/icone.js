@@ -42,6 +42,7 @@ const SEGNI = [
   ['sigillo-chiudi', 'Sigillo (chiude e sigilla)', 0, '<circle cx="8" cy="8" r="5.5"/><path d="m6 6 4 4m0-4-4 4"/>'],
   // Verbi
   ['apri', 'Apri', 1, '<path d="M1.5 12.5V4a1 1 0 0 1 1-1h3l1.5 1.5h4.5a1 1 0 0 1 1 1v1.5"/><path d="m1.5 12.5 2.1-4.8a1 1 0 0 1 .9-.7h9.6a.5.5 0 0 1 .5.7l-2 4.8a1 1 0 0 1-.9.6h-11z"/>'],
+  ['apri-con', 'Apri con… (l\'app del file, dall\'anteprima)', 1, '<path d="M7 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9"/><path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/>'],
   ['nuovo', 'Nuovo foglio', 1, '<path d="' + FOGLIO + '"/><path d="M9 1.5V5h3.5M8 7.5v4m-2-2h4"/>'],
   ['aggiungi', 'Aggiungi', 1, '<path d="M7.5 2.5v10m-5-5h10"/>'],
   ['togli', 'Togli', 1, '<path d="M2.5 7.5h10"/>'],
@@ -95,6 +96,12 @@ const SEGNI = [
   ['ferma', 'Ferma', 3, '<rect class="p" x="3.5" y="3.5" width="9" height="9" rx="1"/>'],
   ['precedente', 'Precedente', 3, '<path d="M3.5 3v10"/><path class="pf" d="M12.5 3.6v8.8a.5.5 0 0 1-.8.4L5.6 8.4a.5.5 0 0 1 0-.8l6.1-4.4a.5.5 0 0 1 .8.4z"/>'],
   ['successivo', 'Successivo', 3, '<path d="M12.5 3v10"/><path class="pf" d="M3.5 3.6v8.8a.5.5 0 0 0 .8.4l6.1-4.4a.5.5 0 0 0 0-.8L4.3 3.2a.5.5 0 0 0-.8.4z"/>'],
+  // Il passo uno (Ivan 21/12/2026, «I>»): stanghetta piena e triangolino; in Precedente e Successivo il triangolo grande batte sul filo.
+  ['passo-indietro', 'Un fotogramma indietro', 3, '<path class="pf" d="M8.25 5.2v5.6a.4.4 0 0 1-.65.3L4.15 8.3a.4.4 0 0 1 0-.6l3.45-2.8a.4.4 0 0 1 .65.3z"/><rect class="p" x="10.25" y="3" width="2" height="10" rx=".5"/>'],
+  ['passo-avanti', 'Un fotogramma avanti', 3, '<rect class="p" x="3.75" y="3" width="2" height="10" rx=".5"/><path class="pf" d="M7.75 5.2v5.6a.4.4 0 0 0 .65.3l3.45-2.8a.4.4 0 0 0 0-.6L8.4 4.9a.4.4 0 0 0-.65.3z"/>'],
+  // Entrata e Uscita (Ivan 21/12/2026: «semplicemente [ ]»): le parentesi dei montatori, ai due lati dei comandi.
+  ['entrata', 'Entrata, inizio della parte scelta (I)', 3, '<path d="M9.5 2.5h-3v11h3"/>'],
+  ['uscita', 'Uscita, fine della parte scelta (O)', 3, '<path d="M6.5 2.5h3v11h-3"/>'],
   ['casuale', 'Ordine casuale', 3, '<path d="M1.5 4.5h2c4 0 5 7 9 7h2m-2-2 2 2-2 2M1.5 11.5h2c1.4 0 2.4-.9 3.1-2m2.8-3c.7-1.1 1.7-2 3.1-2h2m-2-2 2 2-2 2"/>'],
   ['ripeti-brani', 'Ripeti i brani', 3, '<path d="M2.5 7.5v-1a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M13.5 8.5v1a2 2 0 0 1-2 2h-9m2 2-2-2 2-2"/>'],
   ['volume', 'Volume', 3, ALTOPARLANTE + '<path d="M10.5 5.5a3.5 3.5 0 0 1 0 5m2-7a6.3 6.3 0 0 1 0 9"/>'],

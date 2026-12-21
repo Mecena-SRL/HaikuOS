@@ -283,7 +283,7 @@ pub fn init() -> usize {
         }
     }
     let mut up = 0;
-    for i in ifaces().iter() {
+    for i in ifaces().iter_mut() {
         match i.link.lease {
             Some(l) => {
                 puts("[ok] DHCP: ip ");
@@ -296,6 +296,9 @@ pub fn init() -> usize {
                 puts(i.name);
                 puts(")\n");
                 up += 1;
+                if let Some((v6, _)) = i.link.ipv6() {
+                    puts(&alloc::format!("[ok] IPv6: {} ({})\n", core::net::Ipv6Addr::from(v6), i.name));
+                }
             }
             None => {
                 puts("[rete] ");

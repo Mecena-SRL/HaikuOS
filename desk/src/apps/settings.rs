@@ -14,6 +14,7 @@ use crate::input::{Key, Mods};
 use crate::lang::tr;
 use crate::paint::Painter;
 use crate::text::Weight;
+use crate::lato::{self, Lato};
 use crate::ui;
 use crate::updates::{self, Status, Updates};
 use alloc::format;
@@ -210,7 +211,7 @@ pub struct Settings {
     view: Rect,
     content_h: i32,
     /// Isola della barra laterale e suo scorrimento (la rotella sopra l'isola).
-    lato: (Rect, i32),
+    lato: Lato,
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
@@ -322,7 +323,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: (Rect::default(), 0), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -1416,33 +1417,18 @@ impl App for Settings {
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
         }
-        let sb = if self.home || r.w < 520 { 0 } else { ui::LATO };
+        let sb = if self.home || !crate::stile::lato_a_fianco(r.w) { 0 } else { ui::LATO };
         self.hits.clear();
-        self.lato.0 = Rect::default();
+        self.lato.togli();
         if sb > 0 {
-            // Elenco a sinistra come KDE, nell'isola di sistema: in cima si torna a tutte le categorie.
-            let l = ui::isola(p, Rect::new(r.x, r.y, sb, r.h), &th);
-            let tot = (PANES.len() as i32 + 1) * (th.row_h + 4) + 22;
-            self.lato = (l, self.lato.1.clamp(0, (tot - l.h).max(0)));
-            let oc = p.clip_to(l);
-            let mut y = l.y + 6 - self.lato.1;
-            for i in 0..=PANES.len() {
-                let ir = Rect::new(l.x + 6, y, l.w - 12, th.row_h + 2);
-                let (s, label, id, on) = match i.checked_sub(1) {
-                    None => (Sym::Back, "Tutte le impostazioni", ALL, false),
-                    Some(k) => (PANES[k].1, PANES[k].2, 1000 + k as u16, self.pane == PANES[k].0),
-                };
-                let ink = ui::riga(p, ir, on, false, &th);
-                let k = th.row_h - 10;
-                draw_sym(p, cx.icons, s, Rect::new(ir.x + 8, ir.y + (ir.h - k) / 2, k, k), if on { ink } else { th.text2 });
-                p.text_fit(ir.x + k + 18, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, label, ink, ir.w - k - 34, Weight::Regular);
-                if i > 0 && self.hl && self.busy.contains(&PANES[i - 1].0) {
-                    p.circle(ir.r() - 10, ir.cy(), 3, th.seal);
-                }
-                self.hits.push((ir.intersect(&l), id, on, usize::MAX));
-                y += th.row_h + if i == 0 { 14 } else { 4 };
+            // Elenco a sinistra come KDE: in cima si torna a tutte le categorie. Lo disegna il sistema (`lato`).
+            let l = self.lato.isola(p, Rect::new(r.x, r.y, sb, r.h), &th);
+            let mut els = vec![lato::El::Voce(lato::Voce::new(ALL, lato::Segno::Sym(Sym::Back), crate::lang::tr("Tutte le impostazioni"), false)), lato::El::Aria(10)];
+            for (k, pn) in PANES.iter().enumerate() {
+                let busy = self.hl && self.busy.contains(&pn.0);
+                els.push(lato::El::Voce(lato::Voce::new(1000 + k as u16, lato::Segno::Sym(pn.1), crate::lang::tr(pn.2), self.pane == pn.0).punto(busy.then_some(th.seal))));
             }
-            p.restore(oc);
+            self.lato.righe(cx, p, l.y + 6, &els);
         }
         let side = self.hits.len();
         let area = Rect::new(r.x + sb, r.y, r.w - sb, r.h).inset_xy(20, 8);
@@ -1500,6 +1486,10 @@ impl App for Settings {
             (self.drag, self.focus) = (Some(id), Some(f));
             return self.slider_set(cx, id, ui::slider_value(r, x));
         }
+        if let Some(id) = self.lato.hit(x, y) {
+            self.focus = None;
+            return self.act(cx, id);
+        }
         if let Some(&(_, id, _, f)) = self.hits.iter().find(|h| h.0.contains(x, y)) {
             self.focus = (f != usize::MAX).then_some(f);
             self.act(cx, id);
@@ -1516,8 +1506,7 @@ impl App for Settings {
         self.drag = None;
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
-        if self.lato.0.contains(x, y) {
-            self.lato.1 = (self.lato.1 - d * 16).max(0);
+        if self.lato.wheel(x, y, d) {
             return;
         }
         let max = (self.content_h - self.view.h).max(0);

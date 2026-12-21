@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -90,10 +90,14 @@ impl Rubrica {
     /// per mostrare la scelta.
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
         let (lh, sm) = (self.m.lh, self.small());
-        let fr = [x + 10, y + 10, w - 20, lh + 8];
-        self.field(o, fr, &self.find, "Cerca contatti", self.finding);
-        self.hits.push((fr, Hit::Find));
-        let mut y0 = fr[1] + fr[3] + 8;
+        let mut y0 = if self.cerca {
+            y + 10
+        } else {
+            let fr = [x + 10, y + 10, w - 20, lh + 8];
+            self.field(o, fr, &self.find, "Cerca contatti", self.finding);
+            self.hits.push((fr, Hit::Find));
+            fr[1] + fr[3] + 8
+        };
         let two = self.m.h >= 380;
         // Gruppi come pillole sotto Cerca; «doppioni da unire» quando ce ne sono.
         let g = self.groups();
@@ -412,7 +416,8 @@ impl Rubrica {
         }
     }
 
-    /// Dichiarazione: misure (record 6), il ☰ (Contatto, Vista), i verbi e la riga in fondo.
+    /// Dichiarazione: misure (record 6), il ☰ (Contatto, Vista), i verbi, Cerca del titolo
+    /// (record 10, con l'elenco a schermo) e la riga in fondo.
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
@@ -470,6 +475,10 @@ impl Rubrica {
                     verb(o, 2, none, 11, "Invio", "Modifica");
                     verb(o, 5, none | (fav as u8) << 1, 6, "Ctrl D", "Preferito");
                 }
+            }
+            if !self.dup && !(self.narrow() && sheet) {
+                let n = if self.find.trim().is_empty() { 0 } else { self.ids().count() };
+                cerca(o, self.finding, &self.find, 0, n);
             }
         }
         o.push(4);

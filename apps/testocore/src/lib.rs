@@ -41,12 +41,15 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// `K_SYS | SYS_WHEEL | d` rotella (`d` con segno, 8 bit, su = positivo);
 /// `K_SYS | SYS_RIGA | su << 12 | dx` la riga degli strumenti (record 9) è salita nell'intestazione
 /// (`su` 1) o è al suo posto, con le voci `dx` punti più a destra: i menu che ne scendono le seguono,
-/// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale).
+/// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale);
+/// `K_SYS | SYS_CERCA | su` la casella di Cerca del titolo (record 10) prende i tasti (`su` 1) o
+/// li lascia al testo: dal primo messaggio la ricerca la disegna il sistema, non la barra in fondo.
 pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
 pub const SYS_CELLS: u32 = 1 << 26;
 pub const SYS_RIGA: u32 = 1 << 27;
+pub const SYS_CERCA: u32 = 1 << 28;
 
 /// Riga e colonna, in caratteri.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
@@ -151,6 +154,8 @@ pub struct Testo<S: Side = ()> {
     /// Il campo appena aperto è tutto scelto: il primo tasto lo sostituisce (come Kate).
     pick: bool,
     pub case: bool,
+    /// Il campo di ricerca è la casella del titolo (`SYS_CERCA`): la barra non lo disegna.
+    pub cerca: bool,
     pub clip: String,
     clip_side: S::Cut,
     /// Cresce a ogni modifica del testo; parole contate per una versione.
@@ -219,6 +224,7 @@ impl<S: Side> Testo<S> {
             focus: None,
             pick: false,
             case: false,
+            cerca: false,
             clip: String::new(),
             ver: 0,
             words: (u32::MAX, 0),
@@ -556,7 +562,8 @@ impl<S: Side> Testo<S> {
         let row = self.m.lh + 12;
         match self.bar {
             Bar::None => 0,
-            Bar::Replace => 2 * row,
+            Bar::Find if self.cerca => 0,
+            Bar::Replace if !self.cerca => 2 * row,
             _ => row,
         }
     }
@@ -642,8 +649,13 @@ impl<S: Side> Testo<S> {
     // ---- cerca, sostituisci, vai alla riga
 
     fn open(&mut self, b: Bar) {
-        // Con una parola scelta, Ctrl+F la cerca (come Kate e GNOME).
-        if let Some((a, e)) = self.sel().filter(|(a, e)| a.row == e.row && b != Bar::Line) {
+        // Con una parola scelta, Ctrl+F la cerca (come Kate e GNOME); la casella del titolo invece
+        // riparte vuota, come nelle altre app (non mostra la scelta: si scriverebbe in coda).
+        if self.cerca {
+            if !self.finding() {
+                self.fields[0].clear();
+            }
+        } else if let Some((a, e)) = self.sel().filter(|(a, e)| a.row == e.row && b != Bar::Line) {
             self.fields[0] = self.get(a, e);
         }
         if b == Bar::Line {
@@ -651,7 +663,27 @@ impl<S: Side> Testo<S> {
         }
         self.bar = b;
         let f = if b == Bar::Line { 2 } else { 0 };
-        (self.focus, self.pick) = (Some(f), !self.fields[f].is_empty());
+        (self.focus, self.pick) = (Some(f), !self.cerca && !self.fields[f].is_empty());
+    }
+
+    /// Si sta cercando: le occorrenze si vedono e la casella del titolo mostra il testo.
+    pub fn finding(&self) -> bool {
+        matches!(self.bar, Bar::Find | Bar::Replace)
+    }
+
+    /// La casella del titolo prende i tasti (come Ctrl+F) o li lascia: con Sostituisci aperto
+    /// passano al campo «Sostituisci con» (Tab), poi un clic li dà al testo.
+    fn cerca_su(&mut self, su: bool) {
+        self.cerca = true;
+        if su && self.focus != Some(0) {
+            if self.finding() {
+                self.focus = Some(0);
+            } else {
+                self.open(Bar::Find);
+            }
+        } else if !su && self.focus == Some(0) {
+            self.focus = (self.bar == Bar::Replace).then_some(1);
+        }
     }
 
     /// Colonne d'inizio delle occorrenze nella riga `r`.
@@ -853,7 +885,10 @@ impl<S: Side> Testo<S> {
     /// altrimenti se il testo è cambiato.
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let v = self.ver;
-        let used = if k & K_SYS != 0 {
+        let used = if k & K_SYS != 0 && k & SYS_CERCA != 0 {
+            self.cerca_su(k & 1 != 0);
+            true
+        } else if k & K_SYS != 0 {
             let f = |s: u32, n: u32| (k >> s & n) as i32;
             let mut m = self.m;
             if k & SYS_WHEEL != 0 {
@@ -992,6 +1027,10 @@ impl<S: Side> Testo<S> {
             14 => c('g'),
             20 => K_F1 + 10,
             30 => c('d'),
+            15 => {
+                self.case = !self.case;
+                return Some(false);
+            }
             21 => {
                 self.wrap = !self.wrap;
                 self.top.1 = 0;

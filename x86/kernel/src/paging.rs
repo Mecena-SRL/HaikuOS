@@ -37,7 +37,10 @@ const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
 static mut APML4: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut AUPDPT: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut AUPD: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
-static mut AUPT: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
+/// Tabelle delle pagine di ogni app: `PTS` da 2 MB. Un'app ha al massimo `MAX_SPACE` pagine e parte
+/// da una pagina a caso della prima tabella (ASLR): dunque `PTS` copre `MAX_SPACE + 511` pagine.
+pub const PTS: usize = (haiku_mk::userland::MAX_SPACE + 511).div_ceil(512);
+static mut AUPT: [[Table; PTS]; MAX_APPS] = [const { [EMPTY; PTS] }; MAX_APPS];
 static mut ACTIVE_NX: Option<u64> = None;
 const U: u64 = 4;
 /// Inizio della zona delle app.
@@ -125,10 +128,14 @@ pub fn harden() -> Result<bool, &'static str> {
 /// (scrivibili, non eseguibili), da `USER_BASE`. Il kernel resta senza bit utente: il ring 3 non lo
 /// tocca. Pagine fisiche = memoria del kernel (identità). Restituisce il CR3 dell'app. Dopo `harden`.
 /// Base casuale per un'app di `n` pagine (ASLR): 1 GB, 2 MB e pagina a caso nei 512 GB utente,
-/// circa 27 bit. Senza RDRAND/RDSEED il caso viene dai contatori della CPU (`rng`).
+/// circa 27 bit. L'app può attraversare più tabelle delle pagine (2 MB ciascuna): il 2 MB di partenza
+/// lascia posto a quante servono dentro lo stesso GB. Senza RDRAND/RDSEED il caso viene dai
+/// contatori della CPU (`rng`).
 pub fn aslr_base(n: usize) -> u64 {
     let r = crate::rng::u64();
-    USER_BASE + (r & 511) * (1 << 30) + (r >> 9 & 511) * (1 << 21) + (r >> 18) % (513 - n as u64).max(1) * 4096
+    let o = (r >> 18 & 511) as usize;
+    let pts = (o + n).div_ceil(512).clamp(1, 512);
+    USER_BASE + (r & 511) * (1 << 30) + ((r >> 9) as usize % (513 - pts)) as u64 * (1 << 21) + o as u64 * 4096
 }
 
 pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u64, &'static str> {
@@ -136,21 +143,27 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u6
     unsafe {
         let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
         let (j, k, o) = ((base >> 30) as usize & 511, (base >> 21) as usize & 511, (base >> 12) as usize & 511);
-        if app >= MAX_APPS || base >> 39 != 1 || base & 0xfff != 0 || pages.is_empty() || o + pages.len() > 512 || pages.iter().any(|&a| a & 0xfff != 0) {
+        let pts = (o + pages.len()).div_ceil(512); // tabelle da 2 MB che l'app attraversa
+        if app >= MAX_APPS || base >> 39 != 1 || base & 0xfff != 0 || pages.is_empty() || pts > PTS || k + pts > 512 || pages.iter().any(|&a| a & 0xfff != 0) {
             return Err("spazio utente non valido");
         }
-        let (pml4, updpt, upd, upt) = (
+        let (pml4, updpt, upd, upts) = (
             &mut (*addr_of_mut!(APML4))[app],
             &mut (*addr_of_mut!(AUPDPT))[app],
             &mut (*addr_of_mut!(AUPD))[app],
             &mut (*addr_of_mut!(AUPT))[app],
         );
-        upt.0 = [0; 512];
+        for upt in &mut upts[..pts] {
+            upt.0 = [0; 512];
+        }
         for (i, &a) in pages.iter().enumerate() {
-            upt.0[o + i] = a | P | U | if i < code { 0 } else { W | nx };
+            let at = o + i;
+            upts[at / 512].0[at % 512] = a | P | U | if i < code { 0 } else { W | nx };
         }
         upd.0 = [0; 512];
-        upd.0[k] = upt as *const Table as u64 | P | W | U;
+        for (t, upt) in upts[..pts].iter().enumerate() {
+            upd.0[k + t] = upt as *const Table as u64 | P | W | U;
+        }
         updpt.0 = [0; 512];
         updpt.0[j] = upd as *const Table as u64 | P | W | U;
         pml4.0 = (*addr_of_mut!(PML4)).0;

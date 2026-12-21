@@ -209,6 +209,8 @@ pub fn parse_color(v: &[Cv], current: Color) -> Option<Color> {
         Cv::Func(f, args) => match f.as_str() {
             "rgb" | "rgba" => parse_rgb(args),
             "hsl" | "hsla" => parse_hsl(args),
+            "oklch" | "oklab" => parse_oklab(args, f == "oklch"),
+            "color-mix" => color_mix(args, current),
             _ => None,
         },
         _ => None,
@@ -271,6 +273,62 @@ fn parse_rgb(args: &[Cv]) -> Option<Color> {
         }
     };
     Some(Color { r: ch(&a[0])?, g: ch(&a[1])?, b: ch(&a[2])?, a: alpha(a.get(3))? })
+}
+
+/// `oklab(L a b)` / `oklch(L C H)` (CSS Color 4) → sRGB.
+fn parse_oklab(args: &[Cv], polar: bool) -> Option<Color> {
+    use crate::js::math::{cos, pow, sin};
+    let a = color_args(args)?;
+    let num = |c: &Cv, pct: f32| match c {
+        Cv::Tok(Tok::Number(n, _)) => Some(*n),
+        Cv::Tok(Tok::Percentage(p)) => Some(p / 100.0 * pct),
+        Cv::Tok(Tok::Dimension(n, u)) if u.eq_ignore_ascii_case("deg") => Some(*n),
+        _ => None,
+    };
+    let l = num(&a[0], 1.0)? as f64;
+    let (x, y) = if polar {
+        let (c, h) = (num(&a[1], 0.4)? as f64, num(&a[2], 1.0)? as f64 * core::f64::consts::PI / 180.0);
+        (c * cos(h), c * sin(h))
+    } else {
+        (num(&a[1], 0.4)? as f64, num(&a[2], 0.4)? as f64)
+    };
+    let c3 = |v: f64| v * v * v;
+    let lm = c3(l + 0.396_337_777_4 * x + 0.215_803_757_3 * y);
+    let mm = c3(l - 0.105_561_345_8 * x - 0.063_854_172_8 * y);
+    let sm = c3(l - 0.089_484_177_5 * x - 1.291_485_548 * y);
+    let enc = |v: f64| {
+        let v = v.clamp(0.0, 1.0);
+        let e = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * pow(v, 1.0 / 2.4) - 0.055 };
+        clamp_u8(e as f32 * 255.0)
+    };
+    Some(Color {
+        r: enc(4.076_741_662_1 * lm - 3.307_711_591_3 * mm + 0.230_969_929_2 * sm),
+        g: enc(-1.268_438_004_6 * lm + 2.609_757_401_1 * mm - 0.341_319_396_5 * sm),
+        b: enc(-0.004_196_086_3 * lm - 0.703_418_614_7 * mm + 1.707_614_701 * sm),
+        a: alpha(a.get(3))?,
+    })
+}
+
+/// `color-mix(in spazio, A [p%], B [q%])`: miscela in sRGB (lo spazio chiesto è ignorato).
+fn color_mix(args: &[Cv], current: Color) -> Option<Color> {
+    let parts: Vec<&[Cv]> = args.split(|c| matches!(c, Cv::Tok(Tok::Comma))).collect();
+    let [_, a, b] = parts.as_slice() else { return None };
+    let side = |p: &[Cv]| -> Option<(Color, Option<f32>)> {
+        let pct = p.iter().find_map(|c| match c { Cv::Tok(Tok::Percentage(x)) => Some(x / 100.0), _ => None });
+        let col: Vec<Cv> = p.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Percentage(_)))).cloned().collect();
+        Some((parse_color(&col, current)?, pct))
+    };
+    let ((ca, pa), (cb, pb)) = (side(a)?, side(b)?);
+    let wa = match (pa, pb) {
+        (Some(x), _) => x,
+        (None, Some(y)) => 1.0 - y,
+        _ => 0.5,
+    };
+    // Premoltiplicato per l'alfa, come vuole la specifica.
+    let (aa, ab) = (ca.a as f32 * wa, cb.a as f32 * (1.0 - wa));
+    let al = aa + ab;
+    let ch = |x: u8, y: u8| if al > 0.0 { clamp_u8((x as f32 * aa + y as f32 * ab) / al) } else { 0 };
+    Some(Color { r: ch(ca.r, cb.r), g: ch(ca.g, cb.g), b: ch(ca.b, cb.b), a: clamp_u8(al) })
 }
 
 fn parse_hsl(args: &[Cv]) -> Option<Color> {
@@ -390,6 +448,13 @@ mod tests {
         assert_eq!(c("rgba(0,0,0,0.5)"), Some(Color { r: 0, g: 0, b: 0, a: 128 }));
         assert_eq!(c("hsl(120, 100%, 50%)"), Some(Color::rgb(0, 255, 0)));
         assert_eq!(c("hsl(0deg 100% 25%)"), Some(Color::rgb(128, 0, 0)));
+        // Rosso di Tailwind 4 (#fb2c36) e bianco/nero in oklch.
+        let r = c("oklch(63.7% .237 25.331)").unwrap();
+        assert!((r.r as i32 - 0xfb).abs() <= 2 && (r.g as i32 - 0x2c).abs() <= 3 && (r.b as i32 - 0x36).abs() <= 3, "{r:?}");
+        assert_eq!(c("oklch(1 0 0)"), Some(Color::rgb(255, 255, 255)));
+        assert_eq!(c("oklab(0 0 0 / 50%)"), Some(Color { r: 0, g: 0, b: 0, a: 128 }));
+        assert_eq!(c("color-mix(in srgb, #ff0000 25%, #0000ff)"), Some(Color::rgb(64, 0, 191)));
+        assert_eq!(c("color-mix(in oklab, #000 50%, transparent)"), Some(Color { r: 0, g: 0, b: 0, a: 128 }));
         assert_eq!(c("currentColor"), Some(Color::rgb(1, 2, 3)));
         assert_eq!(c("transparent"), Some(Color::TRANSPARENT));
         assert_eq!(c("#12"), None);

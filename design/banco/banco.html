@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Banco di prova</title>
+<!-- Le quattro app campione nelle quattro situazioni: si rifà con design/banco/fai.sh dopo ogni scelta. -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
+<style>
+  .banco { display: grid; grid-template-columns: 90px repeat(4, auto); gap: 18px 14px; align-items: end; justify-content: start; }
+  .banco h4.sez { margin: 0; }
+  .app b { display: block; font: 600 17px/22px var(--font-titoli); }
+  .app span { font-size: 12px; line-height: 17px; color: var(--inchiostro-3); }
+  .cella { background-repeat: no-repeat; border-radius: 6px; box-shadow: 0 0 0 1px var(--linea); }
+  .perno { position: absolute; width: 26px; height: 26px; border-radius: 50%; background: var(--accento); color: var(--su-accento); font: 700 12px/26px var(--font-testo); text-align: center; box-shadow: 0 0 0 3px var(--carta); }
+  .perno.app { background: var(--pigmento-sabbia); color: var(--su-pigmento); }
+  .immagini { display: flex; gap: 20px; }
+  .legende { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; }
+  .legende ol { margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 19px; color: var(--inchiostro-2); }
+  .legende li { display: grid; grid-template-columns: 30px 1fr; margin-bottom: 7px; }
+  .legende li b { color: var(--inchiostro); }
+  .legende li .perno { position: static; width: 22px; height: 22px; font-size: 11px; line-height: 22px; box-shadow: none; }
+</style></head><body>
+<section class="tavola" id="banco">
+  <header class="tt"><span class="num">B</span><h2>Banco di prova</h2><p>Le cinque app campione, rifatte dal sistema vero a ogni scelta (<code>design/banco/fai.sh</code>): <b>File</b> (barra laterale, ispettore, griglia), <b>Carta</b> (strumenti di formato, pagina), <b>Officina</b> (tela, tavolozza, pannelli), <b>Musica</b> (player) e <b>Moviola</b> (montaggio video, per ora dalla vecchia scrivania creativa). Di giorno, di sera, in un foglio stretto e sul telefono.</p></header>
+  <div class="banco" id="b"></div>
+</section>
+<section class="tavola" id="moviola">
+  <header class="tt"><span class="num">B2</span><h2>Moviola: cosa è del sistema, cosa è dell'app</h2><p>L'app più complessa, per vedere cosa si fissa e cosa va previsto come eccezione. <b>In blu</b> le parti di sistema: si fissano nella bibbia e Moviola le prenderà così come sono. <b>In ambra</b> le eccezioni: le disegna l'app, ma con colori, caratteri e misure del sistema. Immagini della vecchia scrivania creativa (Semplice e Pro).</p></header>
+  <div class="immagini" id="m"></div>
+  <div style="display:grid;grid-template-columns:auto 1fr;gap:28px;margin-top:24px;align-items:start">
+    <div class="immagini" id="n" style="flex-direction:column;gap:12px"></div>
+    <div class="legende">
+      <div><h4 class="sez">Del sistema</h4><ol>
+        <li><span class="perno">1</span><span><b>Intestazione</b>: cerchi, «Progetti» come verbo Indietro, il nome del progetto; Condividi tra i verbi.</span></li>
+        <li><span class="perno">2</span><span><b>Semplice | Pro</b>: il selettore a segmenti del sistema.</span></li>
+        <li><span class="perno">3</span><span><b>Viste</b> (Media, Audio, Titoli, Sfondi, Transizioni; in Pro le pagine Media, Montaggio, Colore, Audio, Esporta, oggi in fondo): il selettore di viste nel titolo.</span></li>
+        <li><span class="perno">4</span><span><b>Cerca</b>: la casella del titolo.</span></li>
+        <li><span class="perno">5</span><span><b>Barra laterale</b> del browser: l'isola di sistema.</span></li>
+        <li><span class="perno">6</span><span><b>Griglia dei media</b>: tessere con didascalia e distintivo della durata.</span></li>
+        <li><span class="perno">7</span><span><b>Strumenti</b> (regolazioni, taglio, titoli, voce; in Pro i comandi di montaggio, oggi a parole): solo segni in capsula, il tasto nel cartellino.</span></li>
+        <li><span class="perno">8</span><span><b>Comandi del player</b>: tempo, indietro, ▶, avanti, IN e OUT: la famiglia del player.</span></li>
+        <li><span class="perno">9</span><span><b>Ispettore</b>: isola a destra, campi con cursore (opacità, scala, volume).</span></li>
+      </ol></div>
+      <div><h4 class="sez">Dell'app, da prevedere</h4><ol>
+        <li><span class="perno app">A</span><span><b>Visori</b> (uno in Semplice, due in Pro): superficie dell'app; angoli e fondo dal sistema.</span></li>
+        <li><span class="perno app">B</span><span><b>Linea del tempo</b>: righello, testina, tracce, clip con miniature, transizioni, onde. I colori dei tipi (titoli, video, suoni, musica) diventano gettoni del sistema.</span></li>
+        <li><span class="perno app">C</span><span><b>Codice di tempo</b>: riquadro dell'app con le cifre del sistema (tabellari, monospazio).</span></li>
+        <li><span class="perno app">D</span><span><b>Marcatori</b> sul righello, coi colori del sistema.</span></li>
+        <li><span class="perno app">E</span><span><b>Colore</b>: ruote, curve, qualificatore, ambiti (forma d'onda, parata, vettorscopio, istogramma).</span></li>
+        <li><span class="perno app">F</span><span><b>Audio</b>: strisce del mixer, fader verticali, misuratori di livello, LUFS.</span></li>
+        <li><span class="perno app">G</span><span><b>Pro scuro a ogni ora</b>: il sistema deve prevedere una carta scura chiesta dall'app (vale anche per Fotocamera Pro).</span></li>
+      </ol></div>
+    </div>
+  </div>
+</section>
+<script>
+const APPS = [['file', 'File', 'come Dolphin'], ['carta', 'Carta', 'come Writer'], ['officina', 'Officina', 'come un piccolo Xcode'], ['musica', 'Musica', 'il player'],
+  // Moviola c'è solo nella vecchia scrivania creativa: Semplice sotto il giorno, Pro (sempre scura) sotto la sera.
+  ['moviola', 'Moviola', 'montaggio video, vecchia scrivania', [['moviola', 'moviola_montaggio_2560x1600.png', [0, 28, 1280, 676], 2, 222],
+    ['moviola', 'moviola_pro_montaggio_2560x1600.png', [0, 28, 1280, 676], 2, 222]],
+    'Stretta e telefono: da progettare quando Moviola torna sulla scrivania di oggi.']];
+// Colonna: titolo, cartella, coda del nome, ritaglio in punti (x, y, larghezza, altezza) e pixel per punto del file.
+const COL = [['Giorno', 'giorno', '_2560x1600', [28, 36, 1224, 699], 2], ['Sera', 'sera', '_2560x1600', [28, 36, 1224, 699], 2],
+  ['Stretta', 'giorno', '_stretta_2560x1600', [28, 36, 524, 699], 2], ['Telefono', 'telefono', '_768x1560', [0, 0, 384, 780], 2]];
+const b = document.getElementById('b'), attese = [];
+// Una cella: il ritaglio (x, y, larghezza, altezza in punti) dell'immagine, alto `alto` pixel.
+function cella(dove, src, [x, y, w, h], px, alto, perni = []) {
+  const k = alto / h, im = new Image(), c = document.createElement('div');
+  c.className = 'cella';
+  Object.assign(c.style, { width: Math.round(w * k) + 'px', height: alto + 'px', backgroundImage: `url(${src})`, backgroundPosition: `${-x * k}px ${-y * k}px`, position: 'relative' });
+  for (const [n, px0, py0, eccezione] of perni)
+    c.insertAdjacentHTML('beforeend', `<span class="perno${eccezione ? ' app' : ''}" style="left:${(px0 - x) * k - 13}px;top:${(py0 - y) * k - 13}px">${n}</span>`);
+  attese.push(new Promise(ok => { im.onload = () => { c.style.backgroundSize = `${im.naturalWidth / px * k}px ${im.naturalHeight / px * k}px`; ok(); }; im.onerror = ok; }));
+  im.src = src;
+  dove.appendChild(c);
+}
+b.insertAdjacentHTML('beforeend', '<span></span>' + COL.map(c => `<h4 class="sez">${c[0]}</h4>`).join(''));
+for (const [id, nome, cosa, proprie, nota] of APPS) {
+  b.insertAdjacentHTML('beforeend', `<div class="app"><b>${nome}</b><span>${cosa}</span></div>`);
+  if (proprie) for (const [dir, file, r, px, alto] of proprie) cella(b, `vere/${dir}/${file}`, r, px, alto);
+  else for (const [, dir, coda, r, px] of COL) cella(b, `vere/${dir}/banco_${id}${coda}.png`, r, px, 240);
+  if (nota) b.insertAdjacentHTML('beforeend', `<p class="didascalia" style="grid-column:span 2;align-self:center">${nota}</p>`);
+}
+// Moviola: perni blu sulle parti di sistema, ambra sulle eccezioni dell'app (punti della vecchia scrivania, 1280×800).
+const M = document.getElementById('m'), R = [0, 28, 1280, 676];
+cella(M, 'vere/moviola/moviola_montaggio_2560x1600.png', R, 2, 360, [[1, 95, 50], [2, 222, 50], [3, 665, 50], [4, 1140, 50], [5, 90, 140], [6, 340, 190], [7, 893, 88], ['A', 893, 250, 1], [8, 830, 410], ['B', 600, 575, 1]]);
+cella(M, 'vere/moviola/moviola_pro_montaggio_2560x1600.png', R, 2, 360, [[3, 640, 698], [9, 1150, 200], [7, 400, 413], ['A', 650, 230, 1], ['C', 1213, 413, 1], ['D', 500, 470, 1], ['G', 1188, 51, 1]]);
+const N = document.getElementById('n');
+cella(N, 'vere/moviola/moviola_pro_colore_2560x1600.png', R, 2, 170, [['E', 1440 / 3, 610, 1], ['E', 1100, 610, 1]]);
+cella(N, 'vere/moviola/moviola_pro_audio_2560x1600.png', R, 2, 170, [['F', 220, 690, 1], ['F', 830, 600, 1]]);
+Promise.all(attese).then(() => { document.documentElement.dataset.pronto = '1'; });
+</script>
+</body></html>

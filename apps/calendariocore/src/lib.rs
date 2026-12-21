@@ -1,6 +1,7 @@
 //! Cuore del Calendario come Merkuro e KOrganizer (KDE): viste Mese, Settimana, Giorno e Agenda,
 //! eventi con l'ora o per tutto il giorno, luogo, calendari colorati (Personale, Lavoro, Famiglia)
-//! che si nascondono, ripetizione (ogni giorno, settimana, mese, anno), Cerca, Canc con Ctrl+Z e il
+//! che si nascondono, ripetizione (ogni giorno, settimana, mese, anno), Cerca (nella casella del
+//! titolo se la disegna il sistema, `SYS_CERCA`), Canc con Ctrl+Z e il
 //! mese a lato per spostarsi. Si salva in iCalendar (`.ics`, RFC 5545) come KOrganizer: un `.ics`
 //! dell'utente si importa con Apri con. Sugli schermi stretti un foglio alla volta.
 //! Disegno a comandi come `haiku-testo`; no_std + alloc, usato da `apps/calendario` (isolata) e
@@ -16,7 +17,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mese", "Settimana", "Giorno", "Agenda"];
 pub const MESE: u8 = 0;
@@ -216,6 +217,8 @@ pub struct Cal {
     /// Cerca: parola, e se ha il fuoco.
     pub find: Option<String>,
     pub finding: bool,
+    /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'Agenda.
+    pub cerca: bool,
     /// Calendari nascosti, un bit per calendario.
     pub hide: u8,
     pub m: Metrics,
@@ -253,6 +256,7 @@ impl Cal {
             ed: None,
             find: None,
             finding: false,
+            cerca: false,
             hide: 0,
             m: Metrics::default(),
             note: String::new(),
@@ -553,7 +557,16 @@ impl Cal {
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
             let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                self.cerca = true;
+                if k & 1 != 0 {
+                    self.start_find();
+                } else {
+                    self.finding = false;
+                    self.find = self.find.take().filter(|f| !f.is_empty());
+                }
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
             } else if k & SYS_FONT != 0 {
                 (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));

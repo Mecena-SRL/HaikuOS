@@ -146,11 +146,7 @@ impl Interp {
             self.run_job(j);
             return true;
         }
-        if self.timers.is_empty() {
-            return false;
-        }
-        let i = (0..self.timers.len()).fold(0, |b, i| if self.timers[i].0 < self.timers[b].0 { i } else { b });
-        let (_, f, args) = self.timers.remove(i);
+        let Some((f, args)) = self.pop_timer(f64::INFINITY) else { return false };
         if let Err(e) = self.call(&f, Value::Undef, args) {
             let m = self.to_str(&e).unwrap_or_default();
             self.log.push(alloc::format!("Uncaught {m}"));

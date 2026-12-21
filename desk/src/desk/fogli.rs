@@ -183,7 +183,12 @@ impl Desk {
         // Fino a tre verbi; i separatori dell'app (`MenuItem::sep`) solo tra due verbi: un filo fra i
         // gruppi (Ivan 21/12/2026).
         let mut verbs: Vec<MenuItem> = Vec::new();
+        let kind = self.wins[i].app.kind();
         for v in if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() } {
+            // Quelli che la persona ha tolto dalla barra («Personalizza la barra»).
+            if v.id != 0 && self.nascosti.contains(&(kind, v.id)) {
+                continue;
+            }
             if v.is_sep() && verbs.last().map_or(true, |l| l.is_sep()) || verbs.iter().filter(|v| !v.is_sep()).count() == 3 {
                 continue;
             }
@@ -227,7 +232,7 @@ impl Desk {
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
         // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
         let ico = self.cfg.icone_titolo;
-        let (ts, gk, pad) = (th.fs * 110 / 100, if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
+        let (ts, gk, pad) = (crate::stile::corpo(&th), if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
         // Un foglio solo: prima il titolo, fino al 40% della larghezza (gli strumenti stanno nel resto,
         // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
         // così col poco spazio (telefono a tasti) non resta «… · Appunti».
@@ -300,7 +305,40 @@ impl Desk {
             let ty = f.y + (hh - ts * 5 / 4) / 2;
             let w = p.title_fit(r.x + 10, ty, ts, &title, c, per);
             if t == i && !sub.is_empty() {
-                p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+                let st = self.wins[t].app.stato();
+                if st == crate::app::Stato::Nessuno {
+                    p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+                } else {
+                    // Il pallino racconta il documento: colore e forma (pieno, a metà, anello).
+                    let (x, dw) = (r.x + 18 + w, p.text_w(ts, "·"));
+                    let (prima, t0) = self.wins[t].stato;
+                    if prima != st {
+                        let salvato_ora = prima == crate::app::Stato::DaSalvare && st == crate::app::Stato::Salvato;
+                        self.wins[t].stato = (st, if salvato_ora { self.now } else { 0 });
+                    }
+                    let (t0, prima) = if prima != st { (self.wins[t].stato.1, st) } else { (t0, prima) };
+                    let fresco = st == crate::app::Stato::Salvato && prima == st && t0 != 0 && self.now.wrapping_sub(t0) < 1000;
+                    // Scelta di Ivan: quieto, si accende solo se serve. Forma: 0 pieno, 1 a metà, 2 anello.
+                    let (c, forma) = match st {
+                        crate::app::Stato::Salvato if fresco => (th.green, 0),
+                        crate::app::Stato::Salvato => (th.text3, 0),
+                        crate::app::Stato::DaSalvare => (th.yellow, 2),
+                        crate::app::Stato::Errore => (th.seal, 0),
+                        _ => (th.accent, 1),
+                    };
+                    let (cx, cy, rad) = (x + dw / 2, ty + ts * 5 / 8, (ts * 3 / 10).max(4));
+                    match forma {
+                        0 => p.circle(cx, cy, rad, c),
+                        2 => p.ring(cx, cy, rad, 2, c),
+                        _ => {
+                            p.ring(cx, cy, rad, 2, c);
+                            let old = p.clip_to(Rect::new(cx - rad, cy - rad, rad, 2 * rad));
+                            p.circle(cx, cy, rad, c);
+                            p.restore(old);
+                        }
+                    }
+                    p.text(x + dw, ty, ts, sub.trim_start_matches('·'), th.text3);
+                }
             }
             x = r.r();
         }
@@ -317,9 +355,14 @@ impl Desk {
         let lens = (cerca.is_some() && casella.is_none()).then(|| Rect::new(if rb > 0 { tabs_x - rb + 3 } else { tabs_x + 10 } - 15 - b - 6, py, b + 6, b + 6));
         let zone = Rect::new(zone.x, zone.y, zone.w - lens.map_or(0, |_| lente), hh);
         self.wins[i].sopra = lens.is_some() && self.wins[i].cerca;
+        // Ivan 21/12/2026: la lente si allarga sul posto in casella, verso sinistra, e spinge via gli
+        // elementi accanto; fuori dalla casella (o Esc) torna lente.
+        let mut zone = zone;
         if let Some(l) = lens.filter(|_| self.wins[i].sopra) {
-            let w = (l.x - 15 - zone.x).min(360);
-            casella = Some(Rect::new((f.cx() - w / 2).clamp(zone.x, l.x - 15 - w), py, w, b + 6));
+            let w = (l.r() - zone.x - vt - 16).clamp(0, 280);
+            let c = Rect::new(l.r() - w, py, w, b + 6);
+            zone.w = zone.w.min(c.x - 8 - zone.x).max(0);
+            casella = Some(c);
         }
         // La riga salita sta al centro del foglio dopo i verbi; quella dell'app con la barra (File)
         // prende tutto lo spazio, come il percorso nell'intestazione di Dolphin. Sale e scende in 200 ms.
@@ -340,7 +383,7 @@ impl Desk {
         });
         let e = self.su_e(i).0;
         self.wins[i].zone = match self.wins[i].unica {
-            Some((true, _, b, _)) if tool && e == 1024 => Rect::new(f.x + b.x, f.y + b.y, b.w, b.h),
+            Some((true, _, b, _)) if tool && e == 1024 && !self.wins[i].sopra => Rect::new(f.x + b.x, f.y + b.y, b.w, b.h),
             _ => Rect::default(),
         };
         let w = if short { &icon[..] } else { &full[..] };
@@ -372,7 +415,7 @@ impl Desk {
         }
         if let Some((q, stato)) = &cerca {
             let on = self.wins[i].cerca && focus;
-            if let Some(r) = lens {
+            if let Some(r) = lens.filter(|_| !self.wins[i].sopra) {
                 let acc = self.wins[i].sopra || !q.text.is_empty();
                 p.rrect(r, r.h / 2, if acc { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
                 draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc { th.accent } else if focus { th.text } else { th.text3 });
@@ -650,11 +693,11 @@ impl Desk {
                 let Some(i) = self.index(id) else { return };
                 // La lente chiude la casella aperta come Esc; se no il clic le dà il fuoco.
                 let chiudi = lente && self.wins[i].sopra;
-                self.wins[i].cerca = !chiudi;
                 if chiudi {
                     let mut cx = ctx!(self);
                     self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
                 }
+                self.cerca_su(i, !chiudi);
                 self.process_reqs();
             }
         }
@@ -664,7 +707,7 @@ impl Desk {
     pub(super) fn members(&self, i: usize) -> Vec<usize> {
         let s = self.wins[i].stack;
         let mut v: Vec<usize> = (0..self.wins.len()).filter(|&k| s != 0 && self.wins[k].stack == s).collect();
-        v.sort_by_key(|&k| self.wins[k].id);
+        v.sort_by_key(|&k| (!self.wins[k].fissa, self.wins[k].id));
         if v.len() < 2 {
             v.clear();
         }

@@ -128,3 +128,163 @@ fn anchors_for_ids_and_named_links() {
     assert_eq!(p.anchor_y("top"), Some(0.0));
     assert_eq!(p.anchor_y("nessuno"), None);
 }
+
+#[test]
+fn modern_backgrounds_shadows_opacity_transform() {
+    use web::layout::Paint;
+    let p = page(
+        "<div style='width:100px;height:40px;background:#f00;border-radius:8px;border:2px solid #00f;box-shadow:0 4px 10px rgba(0,0,0,.5)'></div>\
+         <div style='height:20px;background:linear-gradient(to right,#f00,#00f)'></div>\
+         <div style='height:20px;background:url(a.png) center/cover no-repeat'></div>\
+         <div style='height:20px;background:#0f0;opacity:.5;transform:translate(10px,50%)'></div>",
+    );
+    let shadow = p.items.iter().find_map(|i| match i { Item::Shadow { rect, blur, .. } => Some((*rect, *blur)), _ => None }).expect("ombra");
+    assert_eq!((shadow.0.y, shadow.0.w, shadow.1), (8.0 + 4.0, 104.0, 10.0));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { radius, paint: Paint::Color(c), .. } if *radius == 8.0 && *c == RED)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Ring { width, color, .. } if *width == 2.0 && *color == BLUE)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Gradient(g), .. } if g.angle == 90.0 && g.stops.len() == 2)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Image { src, size: 1, pos: (0.5, 0.5), repeat: false, .. }, .. } if src == "a.png")));
+    let g = p.items.iter().find_map(|i| match i { Item::Rect { rect, color } if color.g == 255 && color.r == 0 => Some((*rect, color.a)), _ => None }).unwrap();
+    assert_eq!((g.0.x, g.1), (18.0, 128));
+    assert_eq!(g.0.y, 8.0 + 44.0 + 20.0 + 20.0 + 10.0);
+}
+
+#[test]
+fn img_prefers_lazy_and_srcset() {
+    let d = web::html::parse("<img id=a src='data:x' data-src='big.jpg'><img id=b src=s.jpg srcset='s.jpg 320w, m.jpg 640w, l.jpg 1280w'><img id=c src=c.jpg>");
+    let src: Vec<&str> = d.find_all("img").into_iter().filter_map(|n| web::img_src(d.element(n)?)).collect();
+    assert_eq!(src, ["big.jpg", "m.jpg", "c.jpg"]);
+}
+
+#[test]
+fn keyframe_animation_opacity_and_translate() {
+    let p = page(
+        "<style>@keyframes su { from { opacity: 0; transform: translateY(20px) } to { opacity: 1; transform: none } }\
+         .a { height: 10px; background: #f00; animation: su 1s linear 2 alternate }</style><div class=a></div>",
+    );
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).expect("animazione");
+    assert_eq!((a.dur, a.iter, a.alternate, a.ease, a.frames.len()), (1000.0, 2.0, true, false, 2));
+    assert_eq!(a.at(0.0), Some((0.0, 0.0, 20.0)));
+    assert_eq!(a.at(500.0), Some((0.5, 0.0, 10.0)));
+    assert_eq!(a.at(1250.0), Some((0.75, 0.0, 5.0)));
+    assert_eq!(a.at(2000.0), None);
+    assert_eq!(p.anim_end(), Some(2000.0));
+}
+
+#[test]
+fn closed_dialog_and_details_are_hidden() {
+    let p = page("<dialog><p>chiuso</p></dialog><dialog open><p>aperto</p></dialog><details><summary>titolo</summary><p>dentro</p></details>");
+    let words: Vec<&str> = p.items.iter().filter_map(|i| match i { Item::Text { text, .. } => Some(text.as_str()), _ => None }).collect();
+    assert_eq!(words, ["aperto", "titolo"]);
+}
+
+#[test]
+fn float_fits_block_child_with_padding_and_background() {
+    let p = page("<div style='float:left'><a style='display:block;padding:10px;background:#00f'>About Packagist.org</a></div><div style='float:left'>Dopo</div>");
+    assert_eq!(text_pos(&p, "Packagist.org").1, text_pos(&p, "About").1);
+    // 19 caratteri da 8 px + 20 di padding: il secondo float parte subito dopo.
+    assert_eq!(text_pos(&p, "Dopo").0, 8.0 + 152.0 + 20.0);
+    assert_eq!(rect_of(&p, BLUE).w, 172.0);
+}
+
+#[test]
+fn absolute_children_of_flex_and_grid_leave_the_flow() {
+    for d in ["flex", "grid"] {
+        let p = page(&format!("<div style='display:{d}'><span>A</span><div style='position:absolute;height:500px;width:10px;background:#f00'></div></div><p>dopo</p>"));
+        assert!((text_pos(&p, "dopo").1 - 44.8).abs() < 0.01, "{d}");
+        assert_eq!(rect_of(&p, RED).h, 500.0);
+    }
+}
+
+#[test]
+fn animation_fill_mode_holds_frames() {
+    let p = page("<style>@keyframes in { from { opacity: 0 } to { opacity: 1 } } div { height: 5px; background: #f00; opacity: 0; animation: in 1s 1s linear both }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!((a.at(0.0), a.at(1500.0), a.at(5000.0), a.base.0), (Some((0.0, 0.0, 0.0)), Some((0.5, 0.0, 0.0)), Some((1.0, 0.0, 0.0)), 0.0));
+    // Il colore resta intero: è il disegno ad applicare l'opacità.
+    assert!(p.items.iter().any(|i| matches!(i, Item::Rect { color, .. } if color.r == 255 && color.a == 255)));
+}
+
+#[test]
+fn absolute_background_paints_under_later_positioned_sibling() {
+    let p = page("<div style='position:relative'><div style='position:absolute;inset:0;background:#f00'></div><p style='position:relative'>sopra</p></div>");
+    let red = p.items.iter().position(|i| matches!(i, Item::Rect { color, .. } if *color == RED)).unwrap();
+    let txt = p.items.iter().position(|i| matches!(i, Item::Text { text, .. } if text == "sopra")).unwrap();
+    assert!(red < txt);
+}
+
+#[test]
+fn background_clip_text_colors_the_text() {
+    let p = page("<h1 style='background:linear-gradient(90deg,#f00,#00f,#0f0);-webkit-background-clip:text;-webkit-text-fill-color:transparent'>Titolo</h1>");
+    assert!(p.items.iter().all(|i| !matches!(i, Item::Fill { .. })));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Text { color, .. } if *color == BLUE)));
+}
+
+#[test]
+fn keyframes_without_to_end_on_the_element_style() {
+    let p = page("<style>@keyframes in { from { opacity: 0 } } div { height: 5px; background: #f00; opacity: .8; animation: in 1s linear }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0.0, 0.0), (1.0, 0.8)]);
+}
+
+#[test]
+fn transforms_and_filters_make_a_layer() {
+    let p = page("<style>div { width: 100px; height: 40px; background: #f00; transform: translateX(10px) rotate(90deg) scale(2); transform-origin: left top; filter: grayscale(1) blur(2px) }</style><div></div>");
+    let l = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => Some(l.clone()), _ => None }).expect("livello");
+    let r = |v: f32| (v * 1000.0).round() / 1000.0;
+    assert_eq!(l.m.map(r), [0.0, 2.0, -2.0, 0.0]);
+    // Origine in alto a sinistra del box, spostata come il resto di 10 px.
+    assert_eq!(l.origin, (18.0, 8.0));
+    let f = l.filter.unwrap();
+    assert_eq!((f.gray, f.blur, f.bright), (1.0, 2.0, 1.0));
+    assert_eq!((l.bounds.x, l.bounds.w), (14.0, 108.0));
+}
+
+#[test]
+fn spinning_animation_rotates_in_the_layer() {
+    let p = page("<style>@keyframes g { to { transform: rotate(360deg) } } div { width: 20px; height: 20px; border: 3px solid #ddd; border-top-color: red; border-radius: 50%; animation: g 1s linear infinite }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.spin_at(250.0), Some((90.0, 1.0)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Layer { spec: Some(l) } if l.anim)));
+    // Lati di colore diverso con raggio: uno spicchio per lato.
+    assert_eq!(p.items.iter().filter(|i| matches!(i, Item::Ring { side, .. } if *side > 0)).count(), 4);
+}
+
+#[test]
+fn transitions_start_from_the_old_value() {
+    let css = |v: &str| format!("<style>div {{ height: 10px; background: #f00; transition: opacity 1s linear, transform 1s linear; {v} }}</style><div></div>");
+    let old = page(&css("opacity: 1"));
+    let mut new = page(&css("opacity: 0; transform: rotate(90deg)"));
+    new.carry_transitions(&old, 0.0);
+    let a = new.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.at(500.0).map(|v| v.0), Some(0.5));
+    // Mezza strada da 0° a 90°: -45° rispetto alla rotazione nuova.
+    assert_eq!(a.spin_at(500.0), Some((-45.0, 1.0)));
+    assert_eq!(a.at(1500.0).map(|v| v.0), Some(0.0));
+    // Solo il colore: nessuna transizione da disegnare.
+    let c = page("<style>div { height: 10px; transition: color .3s }</style><div></div>");
+    assert!(!c.items.iter().any(|i| matches!(i, Item::Anim { .. })));
+}
+
+#[test]
+fn flex_column_footer_after_content_and_at_bottom() {
+    // `flex: 1` (base 0) non schiaccia il contenuto: il piè di pagina viene dopo (hex.pm).
+    let tall = page("<style>body{margin:0}.w{min-height:100vh;display:flex;flex-direction:column}.m{flex:1}.m p{height:500px;margin:0}</style><div class=w><section class=m><p>alto</p></section><footer>PIEDE</footer></div>");
+    assert_eq!(text_pos(&tall, "PIEDE").1, 501.6); // riga di 19,2 px: testo 1,6 più in basso
+    // Contenuto corto: `min-height` fa crescere la sezione e il piede resta in fondo.
+    let short = page("<style>body{margin:0}.w{min-height:100vh;display:flex;flex-direction:column}.m{flex:1}footer{height:20px}</style><div class=w><section class=m>corto</section><footer>PIEDE</footer></div>");
+    assert_eq!(text_pos(&short, "PIEDE").1, 253.6);
+}
+
+#[test]
+fn background_position_in_px_for_sprites() {
+    let p = page("<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>");
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { off, .. }, .. } if *off == (0.0, -261.0))));
+}
+
+#[test]
+fn replaced_respects_max_width() {
+    let p = page("<img src=x.png alt='' style='width:100%;height:auto;max-width:100px'>");
+    let r: Vec<(f32, f32)> = p.items.iter().filter_map(|i| match i { Item::Image { rect, .. } => Some((rect.w, rect.h)), _ => None }).collect();
+    assert_eq!(r, [(100.0, 100.0)]);
+}

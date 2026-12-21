@@ -9,6 +9,9 @@ use haiku_desk::{Desk, Overlay, Time};
 use haiku_strumenti::Pagina;
 
 fn shot(d: &mut Desk, dir: &str, name: &str) {
+    // Un fotogramma prima: ciò che si decide al disegno (la barra unica che sale o scende, l'ispettore
+    // che si chiude) ha il tempo di finire, se no la foto coglie l'inizio del movimento.
+    d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
     d.settle();
     snap(d, dir, name);
 }
@@ -51,6 +54,25 @@ fn cells(d: &mut Desk, dir: &str, name: &str) {
 fn phone_of(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::phone::PhoneApp {
     let a = d.app_of(id).unwrap();
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::phone::PhoneApp) }
+}
+
+fn dischi_of(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
+    let a = d.app_of(id).unwrap();
+    unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::dischi::Dischi) }
+}
+
+/// Un fotogramma perso: i modelli delle app si aprono al primo disegno.
+fn warm(d: &mut Desk) {
+    d.settle();
+    let (w, h) = (d.dw as usize, d.dh as usize);
+    d.frame(&mut vec![0u32; w * h], w);
+}
+
+/// Clic sull'area `area` di Dischi (la trova nell'ultimo disegno).
+fn dclick(d: &mut Desk, id: u32, area: u16) {
+    let r = dischi_of(d, id).hit(area).expect("area di Dischi");
+    d.click(r.cx(), r.cy());
+    warm(d);
 }
 
 fn files_of(d: &mut Desk, id: u32) -> &mut Files {
@@ -250,6 +272,97 @@ fn main() {
         d.pointer(x + 12, y + 4);
         d.pointer(t.cx(), t.cy());
         snap(&mut d, &dir, "porta");
+    }
+    if want("puntatore") {
+        // Famiglia 5 (design/banco/puntatore.html): le forme del puntatore sul testo, sui bordi, su un
+        // campo e su un collegamento; File che porta tre foto, il lazo, il rilascio; un foglio portato.
+        use haiku_desk::geom::Rect;
+        use haiku_desk::input::Event;
+        let (giu, su) = (Event::Button { left: true, right: false, middle: false }, Event::Button { left: false, right: false, middle: false });
+        let mut d = new(12);
+        let t = d.open(AppKind::Documents, None);
+        d.set_frame(t, Rect::new(120, 60, 720, 460));
+        type_in(&mut d, "Il puntatore dice cosa si può fare dove sta.");
+        let f = d.frame_of(t).unwrap();
+        for (n, x, y) in [("testo", f.x + 300, f.y + 150), ("bordo", f.r() - 1, f.y + 250), ("presa", f.r() - 6, f.b() - 6), ("testa", f.x + 200, f.y + 20)] {
+            d.pointer(x, y);
+            shot(&mut d, &dir, &format!("puntatore_{n}"));
+        }
+        // Un foglio portato sul bordo sinistro (Affianca) e sull'intestazione di un altro (fascicolo).
+        let e = d.open(AppKind::Editor, None);
+        d.set_frame(e, Rect::new(520, 300, 640, 360));
+        d.settle();
+        d.pointer(840, 320);
+        d.event(giu);
+        for x in (40..=840).rev().step_by(40) {
+            d.pointer(x, 330);
+        }
+        d.pointer(0, 330);
+        snap(&mut d, &dir, "puntatore_affianca");
+        d.pointer(400, 80);
+        snap(&mut d, &dir, "puntatore_fascicolo");
+        // Impostazioni: il campo di Cerca della barra laterale.
+        let mut d = new(12);
+        d.open(AppKind::Settings, None);
+        d.key(Key::Esc, Mods::NONE);
+        d.pointer(300, 148);
+        shot(&mut d, &dir, "puntatore_campo");
+        // Browser: un collegamento della pagina.
+        haiku_desk::apps::web::set_net(fake_net);
+        let mut d = new(12);
+        d.open(AppKind::Browser, None);
+        type_in(&mut d, "carta.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        d.pointer(240, 362);
+        shot(&mut d, &dir, "puntatore_link");
+        // File: tre foto prese e portate sulla cartella Viaggi, poi il rilascio e il lazo.
+        let mut d = new(12);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        for _ in 0..30 {
+            d.key(Key::Right, Mods::NONE);
+            if d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                break;
+            }
+        }
+        d.key(Key::Right, Mods { shift: true, ..Mods::NONE });
+        d.key(Key::Right, Mods { shift: true, ..Mods::NONE });
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+        d.pointer(x, y);
+        d.event(giu);
+        for k in 1..=18 {
+            d.pointer(x - k * 19, y + k / 3);
+        }
+        snap(&mut d, &dir, "puntatore_porta");
+        d.event(su);
+        snap(&mut d, &dir, "puntatore_rilascio");
+        d.key(Key::Esc, Mods::NONE);
+        d.pointer(x + 230, y + 410);
+        d.event(giu);
+        for k in 1..=8 {
+            d.pointer(x + 230 - k * 45, y + 410 - k * 30);
+        }
+        snap(&mut d, &dir, "puntatore_lazo");
+        d.event(su);
+        // Una tessera dell'Orizzonte portata più in là, e il mirino delle istantanee.
+        let mut d = new(12);
+        d.settle();
+        d.pointer(64, 772);
+        d.event(giu);
+        for x in (70..=150).step_by(10) {
+            d.pointer(x, 766);
+        }
+        snap(&mut d, &dir, "puntatore_orizzonte");
+        d.event(su);
+        d.start_capture(haiku_desk::desk::CapMode::Area, false);
+        d.pointer(640, 400);
+        shot(&mut d, &dir, "puntatore_istantanea");
     }
     if want("cartellini") {
         // Timer di Orologio in corsa: i cartellini pendono dalla barra (docs/carta-e-luce.md §4).
@@ -526,6 +639,36 @@ fn main() {
         d.invalidate();
         snap(&mut d, &dir, "regolazioni_5_tasti");
     }
+    if want("player") {
+        // Famiglia 6 (design/banco/player.html): l'anteprima rapida di un video e di un brano (Spazio
+        // in File), Musica stretta con un video.
+        for (n, video) in [("video", true), ("brano", false)] {
+            let mut d = new(12);
+            let cartella = if video { d.fs.movies } else { d.fs.music };
+            let id = d.open(AppKind::Files, Some(cartella));
+            d.settle();
+            d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+            if video {
+                while !d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                    d.key(Key::Right, Mods::NONE);
+                }
+                d.key(Key::Char(' '), Mods::NONE);
+            } else {
+                // In Musica ci sono solo le cartelle degli album: il brano direttamente.
+                let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[0];
+                d.quick_look(Some(song));
+            }
+            d.tick(d.now + 3000);
+            shot(&mut d, &dir, &format!("player_anteprima_{n}"));
+        }
+        let mut d = new(12);
+        let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
+        let id = d.open(AppKind::Music, Some(vid));
+        d.set_frame(id, haiku_desk::geom::Rect::new(300, 80, 560, 600));
+        d.tick(d.now + 5000);
+        d.pointer(580, 300);
+        shot(&mut d, &dir, "player_stretto");
+    }
     if want("stato") {
         // Isola dello stato: capsula ambra mentre si registra lo schermo, Silenzio, Spegni.
         let mut d = new(12);
@@ -692,6 +835,29 @@ fn main() {
         shot(&mut d, &dir, "griglia_cerca");
         sample(&d, &dir, "Senza titolo.csv", "Griglia-demo.csv");
     }
+    if want("lente") {
+        // La lente si allarga sul posto in casella, verso sinistra (Ivan 21/12/2026).
+        let mut d = new(12);
+        let id = d.open(AppKind::Terminal, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 440, 300));
+        d.settle();
+        shot(&mut d, &dir, "lente_chiusa");
+        if let Some(l) = d.head_view(id).into_iter().find(|v| v.1 == "lente").map(|v| v.0) {
+            d.click(l.cx(), l.cy());
+        }
+        shot(&mut d, &dir, "lente_aperta");
+    }
+    if want("pallino") {
+        // Il pallino del titolo racconta il documento (da salvare, poi salvato).
+        let mut d = new(12);
+        let id = d.open(AppKind::Editor, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 560, 300));
+        d.settle();
+        d.type_text("ciao");
+        snap(&mut d, &dir, "pallino_da_salvare");
+        d.settle();
+        snap(&mut d, &dir, "pallino_dopo");
+    }
     if want("scena") {
         let mut d = new(10);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
@@ -730,6 +896,128 @@ fn main() {
         shot(&mut d, &dir, "scena_presenta");
         d.key(Key::Right, Mods::NONE);
         shot(&mut d, &dir, "scena_presenta2");
+    }
+    if want("banco") {
+        // Banco di prova (Ivan 21/12/2026: «tre o quattro tipologie di app per renderci conto
+        // dell'impatto delle scelte»): File, Carta, Officina e Musica, larghe e strette; col tocco
+        // la forma del telefono. `design/banco/fai.sh` le mette in una tavola: giorno, sera, stretta, telefono.
+        use haiku_desk::app::App;
+        use haiku_desk::geom::Rect;
+        let touch = std::env::var("HAIKU_TOUCH").is_ok();
+        // Le celle si riempiono al disegno: prima dei tasti un fotogramma.
+        let draw = |d: &mut Desk| {
+            d.settle();
+            d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        };
+        for app in ["file", "carta", "officina", "musica"] {
+            let mut d = new(12);
+            let id = match app {
+                "file" => {
+                    let (id, pics) = (d.open(AppKind::Files, None), d.fs.pictures);
+                    let f = files_of(&mut d, id);
+                    f.go(pics);
+                    f.set_view(View::Icons);
+                    f.info = true;
+                    draw(&mut d);
+                    d.key(Key::Right, Mods::NONE);
+                    d.key(Key::Right, Mods::NONE);
+                    id
+                }
+                "carta" => {
+                    let text = hdoc(&[
+                        ("Napoli a passo ridotto", 1),
+                        ("Dossier di documentario", 2),
+                        ("~Un archivio in movimento.~", 0),
+                        ("Il progetto attraversa le immagini e le voci del *Fondo Salvatore Confessore*, a partire dai materiali di Camerafilm.", 3 << 2),
+                        ("L’archivio", 2),
+                        ("• Pellicole 8 e Super 8", 0),
+                        ("• Interviste ai cineamatori", 0),
+                    ]);
+                    let size = text.len() as u64;
+                    let f = d.fs.add(d.fs.docs, "Napoli a passo ridotto.hdoc", haiku_desk::fs::Kind::Rich(text), size, 0);
+                    d.open(AppKind::Documents, Some(f))
+                }
+                "officina" => {
+                    let id = d.open(AppKind::Officina, None);
+                    d.settle();
+                    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+                    (c.c.base, c.c.today, c.c.screen) = (Default::default(), "2026-12-21".into(), None);
+                    c.c.base.add_table("Note");
+                    for (k, s) in [(30, "Nuova fattura"), (40, "Cliente"), (42, "Data"), (43, "Pagata"), (47, "Righe: Descrizione, Quantità, Prezzo"), (46, "Totale")] {
+                        c.c.menu(k);
+                        for ch in s.chars() {
+                            c.c.key(ch as u32);
+                        }
+                        c.c.key(13);
+                    }
+                    id
+                }
+                _ => {
+                    let id = d.open(AppKind::Music, None);
+                    draw(&mut d);
+                    for k in [Key::Right, Key::Right, Key::Enter, Key::Char(' ')] {
+                        d.key(k, Mods::NONE);
+                    }
+                    d.tick(40000);
+                    id
+                }
+            };
+            if !touch {
+                d.set_frame(id, Rect::new(40, 48, d.w - 80, d.h - 125));
+            }
+            shot(&mut d, &dir, &format!("banco_{app}"));
+            if !touch {
+                d.set_frame(id, Rect::new(40, 48, 500, d.h - 125));
+                shot(&mut d, &dir, &format!("banco_{app}_stretta"));
+            }
+        }
+    }
+    if want("foglio") {
+        // Tavola 16 del manuale (il foglio): File che si stringe da 1200 a 500 punti, F9 sopra il
+        // contenuto, Cerca aperta sopra gli strumenti saliti, foglio dietro, tutto schermo.
+        use haiku_desk::geom::Rect;
+        let mut d = new(12);
+        // Scrivania sgombra: nei ritagli c'è solo il foglio.
+        for c in d.fs.children(d.fs.desktop) {
+            d.fs.remove(c);
+        }
+        let (id, pics) = (d.open(AppKind::Files, None), d.fs.pictures);
+        let f = files_of(&mut d, id);
+        f.go(pics);
+        f.set_view(View::Icons);
+        f.info = true;
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        // A 60 dal bordo, lontano dalle icone della scrivania; il puntatore fuori dal foglio.
+        d.pointer(d.w - 5, d.h / 2);
+        // A 700 l'ispettore acceso non ci sta a fianco e sta sopra il contenuto; a 500 è spento.
+        for w in [1200, 900, 700, 500] {
+            if w == 500 {
+                files_of(&mut d, id).info = false;
+            }
+            d.set_frame(id, Rect::new(60, 48, w, d.h - 125));
+            shot(&mut d, &dir, &format!("foglio_{w}"));
+        }
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "foglio_500_f9");
+        d.key(Key::Esc, Mods::NONE);
+        files_of(&mut d, id).info = true;
+        d.set_frame(id, Rect::new(60, 48, 1200, d.h - 125));
+        d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+        type_in(&mut d, "dune");
+        shot(&mut d, &dir, "foglio_cerca");
+        d.key(Key::Esc, Mods::NONE);
+        d.toggle_full(id);
+        shot(&mut d, &dir, "foglio_pieno");
+        d.pointer(d.w * 3 / 4, 2);
+        shot(&mut d, &dir, "foglio_pieno_su");
+        d.pointer(d.w - 5, d.h / 2);
+        d.toggle_full(id);
+        let t = d.open(AppKind::Editor, None);
+        d.set_frame(t, Rect::new(520, 300, 640, 360));
+        shot(&mut d, &dir, "foglio_dietro");
     }
     if want("carta") {
         use haiku_desk::geom::Rect;
@@ -1536,6 +1824,78 @@ fn main() {
                 t.st.pagina = pg;
             }
             shot(&mut d, &dir, n);
+        }
+    }
+    // Dischi: prima senza dischi (il sistema non li ha dati), poi quelli di prova: SSD, HDD, chiavetta, pool.
+    if want("dischi_vuoto") {
+        let mut d = new(10);
+        d.open(AppKind::Disks, None);
+        shot(&mut d, &dir, "dischi_vuoto");
+    }
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_pagina"].iter().any(|n| want(n)) {
+        use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
+        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        if want("dischi") {
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, ROW + 1);
+            shot(&mut d, &dir, "dischi");
+        }
+        if want("dischi_coda") || want("dischi_nuova") {
+            // La WD Red: una partizione nuova e l'eliminazione di quella che c'è, in coda.
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, DISK + 1);
+            d.key(Key::Down, Mods::NONE);
+            d.key(Key::Char('n'), ctrl);
+            type_in(&mut d, "Film");
+            if want("dischi_nuova") {
+                shot(&mut d, &dir, "dischi_nuova");
+                // Su: il fuoco passa a «Formato», destra lo cambia; ancora su, la taglia.
+                for k in [Key::Up, Key::Right, Key::Up, Key::Up] {
+                    d.key(k, Mods::NONE);
+                }
+                shot(&mut d, &dir, "dischi_nuova_su");
+            }
+            if want("dischi_coda") {
+                d.key(Key::Enter, Mods::NONE);
+                warm(&mut d);
+                dclick(&mut d, id, ROW);
+                dclick(&mut d, id, TOOL + 2);
+                d.pointer(d.w * 7 / 8, d.h / 2);
+                shot(&mut d, &dir, "dischi_coda");
+            }
+        }
+        if want("dischi_pool") || want("dischi_sblocca") {
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            if want("dischi_pool") {
+                shot(&mut d, &dir, "dischi_pool");
+            }
+            if want("dischi_sblocca") {
+                dclick(&mut d, id, VOLR + 3);
+                type_in(&mut d, "seg");
+                shot(&mut d, &dir, "dischi_sblocca");
+            }
+        }
+        if want("dischi_pagina") {
+            // Finestra stretta (PSP, telefono): l'elenco dei dispositivi, poi la pagina del disco.
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            shot(&mut d, &dir, "dischi_elenco");
+            dclick(&mut d, id, DISK);
+            shot(&mut d, &dir, "dischi_pagina");
+            // Con le frecce la riga scelta scorre in vista (la PSP mostra poche righe).
+            for _ in 0..3 {
+                d.key(Key::Down, Mods::NONE);
+            }
+            shot(&mut d, &dir, "dischi_giu");
         }
     }
     if want("dizionario") {
