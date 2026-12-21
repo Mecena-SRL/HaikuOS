@@ -34,6 +34,8 @@ jobs:
           echo "HAIKU_RELEASE_PUBKEY=$K" >> "$GITHUB_ENV"; echo "chiave pubblica $K"
       - if: env.SEED == 'si'
         run: bash x86/scripts/mkiso.sh
+        # Chiave GPG di avvio ricavata dalla stessa frase (x86/scripts/bootkey.py): mai pubblicata.
+        env: { HAIKU_BOOT_SEED: '${{ secrets.HAIKU_UPDATE_SEED }}' }
       - if: env.SEED == 'si'
         run: bash x86/scripts/mkrelease.sh
         env: { HAIKU_UPDATE_SEED: '${{ secrets.HAIKU_UPDATE_SEED }}' }
