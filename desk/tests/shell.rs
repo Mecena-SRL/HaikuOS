@@ -81,7 +81,7 @@ fn comandi_come_su_linux() {
         ("date +%Y | wc -c; cal 2 2024 | tail -1", "5\n26 27 28 29"),
         ("basename /a/b.txt .txt; dirname /a/b.txt; expr 7 % 4", "b\n/a\n3"),
         ("echo a > /System/x", "/System: sola lettura"),
-        ("ls -Q; vim; ecco", "ls: opzione -Q non gestita\nvim: è un programma Linux da installare: il Terminale non lo contiene\necco: comando non trovato (help li elenca)"),
+        ("ls -Q; vim; ecco", "ls: opzione -Q non gestita\nvim: non c'è: si installa con «apt install», seguito dal suo nome\necco: comando non trovato (help li elenca)"),
         ("echo \"aperta", "virgolette non chiuse"),
         ("yes | head -2; echo a;; echo b", "y\ny\na\ncomando non completo"),
         ("alias c='echo ciao'; c tu; echo 2*3 | bc", "ciao tu\n6"),

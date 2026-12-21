@@ -1,7 +1,37 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: proposta + fase 1 (`debpkg/`). Ipotesi non misurate: **da verificare**.
+Stato: le app Linux da terminale si installano e partono (§0). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
+
+## 0. Installare un'app Linux (22/12/2026)
+
+`apt install htop` nel Terminale, il nome scritto nella finestra Installa, o un file `.deb` aperto. In ogni caso:
+
+1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
+   l'elenco di Ubuntu 24.04, ne controlla la firma (chiave dell'archivio fissata dentro), trova le dipendenze, chiede,
+   scarica, controlla gli SHA-256 e mette insieme **un file solo**, senza manuali, traduzioni e pezzi di sistema.
+2. **La scrivania** (`desk/src/officina.rs`) riceve il file a pezzi e lo scrive sul disco man mano: 100 MB non passano mai
+   tutti dalla memoria. Alla fine lo firma con una chiave di questo computer (`/Library/PackageKey`): da lì in poi, se
+   cambia un byte, l'app non parte. Un `.hlw` fatto altrove si rifiuta: si reinstalla col suo nome.
+3. **In Applicazioni** l'app è un file `.hlw`. Nel Cestino è disinstallata, e con lei se ne vanno le sue librerie.
+
+**Dipendenze:** ogni app porta dentro le sue, quindi non esistono versioni che si accumulano o si rompono a vicenda. Il
+doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
+(`Pool::share`).
+
+**Cosa vede l'app:** i suoi file in sola lettura, una casa sua (`/home/user`, salvata in
+`/Library/Application Support/<id>/casa`), i file che le passa la persona. La rete la chiede la prima volta.
+
+| Provati con `desk/tests/linux.rs` (`apt_install`) | Peso | Tempo (rete veloce) |
+|---|---|---|
+| htop, nano | 9 MB | 7 s |
+| python3 | 45 MB | 19 s |
+| vim | 92 MB | 37 s |
+
+**Non si può (e lo dice):** app con le finestre (manca Wayland), servizi di sistema, chi genera codice mentre gira (Node
+normale, Java), pacchetti solo per altri processori.
+
+Prova nel sistema vero: `x86/scripts/test-app-linux.sh htop`.
 
 ## 1. Proposta raccomandata
 
@@ -51,19 +81,18 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 
 - Un pacchetto è dato non fidato: percorso assoluto, `..`, componenti vuote o tipo sconosciuto **rifiutano l'intero pacchetto** (`debpkg::Error`).
 - I collegamenti simbolici sono emessi come `Link`, mai seguiti dal lettore; chi scrive li crea solo dentro la radice del pacchetto.
-- Gli script `postinst`/`prerm` **non si eseguono** nel sistema: eventualmente solo dentro la sandbox del pacchetto (fase successiva, con quote proprie).
+- Gli script `postinst`/`prerm` **non si eseguono** mai: l'officina ne legge solo le alternative (`update-alternatives`) e fa lei i collegamenti.
 
 ## 5. Fasi
 
 1. **Fatta:** `debpkg` (ar + tar/ustar/GNU, nomi lunghi `L`, validazione dei percorsi, 6 test; verificato con un `.deb` vero creato con `dpkg-deb -Znone`).
-2. **Prossima:** decompressione deflate/xz/zstd `no_std` + `control.tar` (nome, versione, dipendenze) → `.deb` reali.
+2. **Fatta:** gz/xz/zstd e `control.tar` nell'officina, dipendenze da Ubuntu (§0).
 3. `.rpm` (header + cpio), sempre sola lettura.
-4. Traduttore di syscall minimo per un ELF64 statico (iniziato: [process-cushion.md](process-cushion.md)) (`hello`, `cat`) con output identico a Linux.
+4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
 6. Windows PE console, solo se serve davvero: decisione di Ivan.
 
 ## 6. Da verificare
 
-- Quanti pacchetti Debian/Ubuntu reali si installano con soli file statici (molti hanno dipendenze dinamiche e `postinst`).
-- Syscall minime per i primi programmi (`strace`).
+- Quanti pacchetti reali da terminale partono: provati a mano una decina, serve un giro automatico.
 - Dimensione reale dello slot di un'app Linux sulla sandbox.

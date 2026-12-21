@@ -258,3 +258,60 @@ fn apt_install() {
     println!("{}\n{:?}", v.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"), w.as_ref().map(|w| &w.1));
     println!("{}", w.and_then(|w| w.0).unwrap_or_default());
 }
+
+/// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
+/// le pagine (PPM). `NOME` può essere un file `.deb` di questo computer.
+#[test]
+#[ignore = "scarica da archive.ubuntu.com"]
+fn finestra_installa() {
+    use haiku_desk::apps::installer::{Installer, Step};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
+    PORTA.store(0, Ordering::Relaxed);
+    let nome = std::env::var("NOME").unwrap_or("htop".into());
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let deb = nome.ends_with(".deb").then(|| {
+        let dl = d.fs.downloads;
+        d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
+    });
+    let id = d.open(AppKind::Installer, deb);
+    let mut t = T(d, id, 1000);
+    let n = std::cell::Cell::new(0);
+    let foto = |t: &mut T| {
+        let mut px = vec![0u32; 1280 * 800];
+        t.0.frame(&mut px, 1280);
+        n.set(n.get() + 1);
+        if let Ok(c) = std::env::var("FOTO") {
+            let mut b = b"P6 1280 800 255\n".to_vec();
+            px.iter().for_each(|p| b.extend(&p.to_be_bytes()[1..]));
+            std::fs::write(format!("{c}/installa-{}.ppm", n.get()), b).unwrap();
+        }
+    };
+    t.wait(400);
+    let passo = |t: &mut T| unsafe { &*(t.0.app_of(t.1).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Installer) }.step;
+    if deb.is_none() {
+        assert_eq!(passo(&mut t), Step::Cerca);
+        foto(&mut t);
+        t.text(&format!("{nome}\n"));
+    }
+    let t0 = Instant::now();
+    for fine in [Step::Scheda, Step::Fatto] {
+        while passo(&mut t) == Step::Lavora || passo(&mut t) == Step::Cerca {
+            assert!(t0.elapsed().as_secs() < 60);
+            t.wait(20);
+            if fine == Step::Fatto && n.get() == 2 {
+                foto(&mut t);
+            }
+        }
+        t.wait(1000);
+        foto(&mut t);
+        assert_eq!(passo(&mut t), fine);
+        t.0.key(Key::Enter, Mods::NONE);
+        t.wait(20);
+    }
+    // Dopo Fatto, Invio apre: la finestra è quella dell'app.
+    t.wait(1000);
+    foto(&mut t);
+    assert!(t.0.app_of(t.1).is_none());
+}

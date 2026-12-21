@@ -421,7 +421,7 @@ impl App for Terminal {
     }
     fn title(&self, fs: &Fs) -> String {
         if self.app.is_some() {
-            return String::new();
+            return self.kind().name().into();
         }
         // La cartella: «· Terminale» lo aggiunge il sistema accanto (prima si ripeteva).
         fs.display_name(self.views[self.at].sh.cwd)

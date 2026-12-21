@@ -180,7 +180,7 @@ fn segments(v: &View, rows: &[Row], w: i32) -> Vec<(i32, i32)> {
 }
 
 /// Righe di testo a capo, ognuna non più larga di `w`.
-fn wrap(p: &mut Painter, size: i32, s: &str, w: i32) -> Vec<String> {
+pub(super) fn wrap(p: &mut Painter, size: i32, s: &str, w: i32) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for word in s.split_whitespace() {

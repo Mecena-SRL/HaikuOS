@@ -5,7 +5,7 @@ use crate::fs::Fs;
 use crate::linux::{hooks, Root, Run, CASA};
 use crate::pacchetti::{self, Op};
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_cushion::files::What;
 use haiku_pkg::capo::{capo_len, Capo, START};
@@ -213,10 +213,17 @@ impl Officina {
     }
 }
 
-/// «htop 3.3.0, 9 pezzi, 4,9 MB da scaricare».
+impl Scheda {
+    /// «10 pezzi · 4,9 MB da scaricare».
+    pub fn pesa(&self) -> String {
+        let tr = crate::lang::tr;
+        format!("{} {} · {} {}", self.pezzi, tr(if self.pezzi == 1 { "pezzo" } else { "pezzi" }), crate::fs::human_size(self.byte), tr("da scaricare"))
+    }
+}
+
+/// «htop 3.3.0 · 10 pezzi · 4,9 MB da scaricare».
 impl core::fmt::Display for Scheda {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let tr = crate::lang::tr;
-        write!(f, "{} {} · {} {} · {} {}", self.nome, self.versione, self.pezzi, tr(if self.pezzi == 1 { "pezzo" } else { "pezzi" }), crate::fs::human_size(self.byte).to_string(), tr("da scaricare"))
+        write!(f, "{} {} · {}", self.nome, self.versione, self.pesa())
     }
 }
