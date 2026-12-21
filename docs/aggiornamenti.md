@@ -40,8 +40,10 @@ kernel: scrivania pronta + 60 s senza panico → haiku_slot = haiku_boot
 ```
 
 Se il kernel nuovo si blocca, va in panico o non arriva alla scrivania, al riavvio (anche forzato)
-`haiku_try` è già vuoto e GRUB riparte da `haiku_slot`, cioè dalla copia vecchia. Al primo avvio
-dopo il ritorno la scrivania avvisa: «L'aggiornamento non è partito: sei tornato alla versione N».
+`haiku_try` è già vuoto e GRUB riparte da `haiku_slot`, cioè dalla copia vecchia. Se GRUB non
+riesce nemmeno a caricarlo, passa da solo (`fallback`) alla voce «HaikuOS (versione precedente)»,
+che scrive `haiku_boot` con l'altra lettera: il kernel non conferma mai la copia rotta.
+Il diario dice cosa è successo; un avviso a schermo dopo il ritorno è un passo successivo.
 
 «Torna alla versione precedente» = `haiku_try` = l'altro slot, se contiene una build valida.
 
@@ -71,9 +73,10 @@ dallo slot in uso e si scaricano solo gli altri. Con tre file da pochi MB oggi n
 
 ## 6. Quando si scarica
 
-Solo se: rete presente, corrente collegata **o** batteria ≥ 40 %, nessuno slot già pronto in attesa
-di riavvio. Automatico (a scelta, acceso di serie): controllo all'avvio e ogni 24 h, scarica e
-prepara; **non riavvia mai da solo**. Ogni passo va nel diario `/Library/Logs/Aggiornamenti.log`
+Solo se: rete presente, corrente collegata **o** batteria ≥ 40 %. Automatico (a scelta, acceso di
+serie): un minuto dopo l'avvio e poi ogni 24 h controlla il manifest e, se c'è una build nuova,
+manda un avviso; scaricare resta un tocco («Scarica e prepara»), perché oggi lo scaricamento
+blocca lo schermo (client HTTP bloccante) e **non riavvia mai da solo**. Ogni passo va nel diario `/Library/Logs/Aggiornamenti.log`
 (data, build, esito) e sulla seriale.
 
 ## 7. Impostazioni › Sistema
@@ -99,8 +102,11 @@ automatico. Avanzamento nella barra della riga, non in una finestra a parte.
 |---|---|---|
 | Download + firma + SHA-256 | `updfetch/` | fatto (prima di questo lavoro) |
 | Logica A/B senza rete | `desk/src/updates.rs` | fatto, da estendere |
-| Disco con slot + `grubenv` | `apps/disks/` | da fare |
-| `grub.cfg` con tentativo unico | `x86/scripts/` | da fare |
-| Kernel: sorgente vera, conferma di salute, diario | `x86/kernel/src/update.rs` | da fare |
-| Interfaccia | `desk/src/apps/settings.rs` | da fare |
-| Pubblicazione delle release | da decidere con Ivan | da fare |
+| Disco con slot + `grubenv` | `apps/disks/src/slots.rs`, `install.rs`, `fat32::find` | fatto, prove sull'host |
+| `grub.cfg` con tentativo unico e `fallback` | `x86/scripts/grub.cfg`, `install-disk.sh` | **provato in QEMU** (`test-update-slots.sh`: copia rotta → si torna ad A; copia buona → parte e il kernel la conferma) |
+| Kernel: scaricamento, scrittura slot, conferma, diario, controllo giornaliero | `x86/kernel/src/update.rs` | fatto; scaricamento vero da GitHub **da verificare** |
+| Interfaccia | `desk/src/apps/settings.rs` (id 110-115), `desk/src/updates.rs` | fatto, anteprima `preview … aggiornamenti` |
+| Pubblicazione: firma su GitHub (scelta di Ivan 21/12) | `.github/workflows/release.yml`, `x86/scripts/mkrelease.sh` | fatto; serve il secret `HAIKU_UPDATE_SEED` |
+
+Build: `HAIKU_BUILD` a compilazione (la CI usa 100 + numero dell'esecuzione); a mano vale 1.
+Chiave pubblica nel workflow; il seme segreto solo nel secret di GitHub.

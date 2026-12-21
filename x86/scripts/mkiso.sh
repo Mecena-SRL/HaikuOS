@@ -29,7 +29,7 @@ cp -r build/theme build/iso/boot/grub/
 # Archivio d'installazione (modulo GRUB "inst"): l'app «Installa HaikuOS» lo scrive nella
 # partizione EFI del disco scelto; install-disk.sh copia la stessa cartella build/esp.
 rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/boot/grub
-grub-mkimage -O x86_64-efi -p /boot/grub -o build/esp/EFI/BOOT/BOOTX64.EFI part_gpt fat normal search test \
+grub-mkimage -O x86_64-efi -p /boot/grub -o build/esp/EFI/BOOT/BOOTX64.EFI part_gpt fat normal search test loadenv regexp \
     echo multiboot2 all_video gfxterm gfxmenu png font chain reboot halt serial
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/esp/boot/
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/

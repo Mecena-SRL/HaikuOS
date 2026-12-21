@@ -101,6 +101,11 @@ impl Connector for KConnector {
     }
 }
 
+/// Client HTTP(S) del kernel (aggiornamenti).
+pub fn client() -> Client<impl Connector> {
+    Client::new(KConnector { next_port: 50152 })
+}
+
 /// Nomi già risolti: (nome, IPv4, scadenza in ms). Con il DNS cifrato vale il TTL della
 /// risposta (tra 1 minuto e 1 ora); in chiaro smoltcp non lo espone: 5 minuti fissi.
 static mut DNS_CACHE: alloc::vec::Vec<(String, [u8; 4], i64)> = alloc::vec::Vec::new();

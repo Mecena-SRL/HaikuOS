@@ -9,6 +9,7 @@ mod chessmode;
 mod studiomode;
 mod diskmode;
 mod installmode;
+mod update;
 mod ata;
 mod fb;
 mod comp;
