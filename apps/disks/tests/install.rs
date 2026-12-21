@@ -95,7 +95,7 @@ fn procedura_guidata() {
     w.handle(Act::Next);
     assert_eq!(w.step, Step::Layout);
     w.handle(Act::Layout(2));
-    assert_eq!(w.lay, None, "disco vuoto: niente spazio libero «accanto»");
+    assert_eq!(w.lay, Some(0), "disco vuoto: «accanto» rifiutato, resta il consigliato");
     w.handle(Act::Layout(3));
     w.handle(Act::Next);
     assert_eq!(w.step, Step::Manual);
@@ -143,9 +143,10 @@ fn partizione_unica_e_accanto() {
     ops::apply(&d, &v, &ops, b"x").unwrap();
     install::install(&d, &files(), b"seme", install::Mode::Free, &Default::default(), &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
-    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::Kintsugi]);
+    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
     assert_eq!((t.parts[0].first, t.parts[0].name.as_str()), (2048, "Altro"));
-    assert_eq!(slots::read(&d), None, "senza slot niente grubenv");
+    assert_eq!(slots::read(&d).map(|e| e.slot), Some(b'a'), "gli slot A/B ci sono anche accanto");
+    assert_eq!(slots::build(&d, b'a'), Some(install::build()));
     // Poi cancella tutto con la partizione unica: due partizioni, nessuno slot.
     install::install(&d, &files(), b"seme", install::Mode::Single, &Default::default(), &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();

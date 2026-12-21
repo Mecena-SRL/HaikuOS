@@ -63,7 +63,8 @@ fn seed_pool(d: &Dev, p: &crate::gpt::Part, s: &Setup, seed: &[u8]) -> Result<()
 
 /// Come partizionare. `Auto`: disco intero con due copie del sistema (A/B, aggiornamenti con
 /// ritorno indietro). `Single`: disco intero, sistema nella EFI e nient'altro (niente A/B).
-/// `Free`: nel più grande spazio libero, accanto agli altri sistemi, che non vengono toccati.
+/// `Free`: come `Auto` ma nel più grande spazio libero, accanto agli altri sistemi, che non
+/// vengono toccati.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Auto,
@@ -71,8 +72,8 @@ pub enum Mode {
     Free,
 }
 
-/// Spazio libero minimo per «accanto»: EFI + 1 GiB di dati.
-pub const MIN_FREE: u64 = ESP + 1024 * 2048;
+/// Spazio libero minimo per «accanto»: EFI, due slot e 1 GiB di dati.
+pub const MIN_FREE: u64 = ESP + 2 * SLOT + 1024 * 2048;
 
 /// Il più grande spazio libero del disco (primo, ultimo settore) se basta per installare.
 pub fn gap(v: &View) -> Option<(u64, u64)> {
@@ -86,14 +87,14 @@ pub fn plan(v: &View, seed: &[u8], mode: Mode) -> Result<(Vec<Op>, Guid), String
     let mut rng = kintsugi::crypto::Rng::new(seed);
     let (disk_guid, efi, data) = (Guid::random(&mut rng), Guid::random(&mut rng), Guid::random(&mut rng));
     let (first, last) = if mode == Mode::Free {
-        gap(v).ok_or("nessuno spazio libero abbastanza grande (servono 1,25 GB)")?
+        gap(v).ok_or("nessuno spazio libero abbastanza grande (servono 1,5 GB)")?
     } else {
         crate::gpt::Table::new(v.sectors, disk_guid).aligned_area()
     };
     let mut ops = if mode == Mode::Free { vec![] } else { vec![Op::NewTable { disk_guid }] };
     ops.push(Op::Create { guid: efi, first, sectors: ESP, kind: Kind::Efi, name: "EFI".into(), format: Format::Fat32 { label: "HAIKUOS".into() } });
     let mut sys = first + ESP;
-    if mode == Mode::Auto {
+    if mode != Mode::Single {
         for (i, s) in [b'a', b'b'].into_iter().enumerate() {
             let l = slots::label(s);
             ops.push(Op::Create { guid: Guid::random(&mut rng), first: sys + i as u64 * SLOT, sectors: SLOT, kind: Kind::BasicData, name: l.into(), format: Format::Fat32 { label: l.into() } });
@@ -115,7 +116,7 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step:
     let sys = |n: &str| n.starts_with("boot/") && !n.starts_with("boot/grub/");
     let bytes: u64 = files.iter().filter(|(n, _)| sys(n)).map(|(_, b)| b.len() as u64).sum();
     // Il sistema deve entrare con un po' di margine nello slot (o nella EFI senza slot).
-    if bytes > (if mode == Mode::Auto { SLOT } else { ESP - 32 * 2048 }) * 512 * 9 / 10 {
+    if bytes > (if mode != Mode::Single { SLOT } else { ESP - 32 * 2048 }) * 512 * 9 / 10 {
         return Err("il sistema non entra nello spazio previsto".into());
     }
     let (v, _) = View::load(d, Default::default());
@@ -124,7 +125,7 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step:
     let v = ops::apply(d, &v, &ops, seed).map_err(|(_, e)| e.text())?;
     step(2);
     let esp = v.table.as_ref().and_then(|t| t.parts.iter().find(|p| p.guid == efi)).ok_or("partizione EFI assente")?;
-    let auto = mode == Mode::Auto;
+    let auto = mode != Mode::Single;
     let env = Env { slot: b'a', ..Env::default() }.block();
     let mut on_efi: Vec<(&str, &[u8])> = files.iter().filter(|(n, _)| !auto || !sys(n)).copied().collect();
     if auto {

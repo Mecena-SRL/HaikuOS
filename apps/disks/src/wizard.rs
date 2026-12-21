@@ -76,7 +76,7 @@ pub const MODES: [(Option<Mode>, &str); 4] = [
 
 /// Perché uno schema non si può usare sul disco scelto.
 pub fn mode_refuse(d: &Disk, m: Option<Mode>) -> Option<&'static str> {
-    (m == Some(Mode::Free) && install::gap(&d.view).is_none()).then_some("nessuno spazio libero (1,25 GB)")
+    (m == Some(Mode::Free) && install::gap(&d.view).is_none()).then_some("nessuno spazio libero (1,5 GB)")
 }
 
 /// Perché un disco non si può usare (in uso dal sistema, troppo piccolo).
@@ -325,7 +325,7 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
                 &what,
                 if free { "1. Le partizioni esistenti restano dove sono" } else { "1. Nuova tabella delle partizioni GPT" },
                 "2. Partizione di avvio EFI da 256 MB con il menu di HaikuOS",
-                if m == Some(Mode::Auto) { "3. Due copie del sistema (A e B), poi i tuoi file (Kintsugi)" } else { "3. Sistema nella EFI e il resto per i tuoi file (Kintsugi)" },
+                if m != Some(Mode::Single) { "3. Due copie del sistema (A e B), poi i tuoi file (Kintsugi)" } else { "3. Sistema nella EFI e il resto per i tuoi file (Kintsugi)" },
             ], Tok::T0);
             let warn = if free { "Verrà usato solo lo spazio libero del disco." } else { "Tutti i dati attuali di questo disco verranno cancellati." };
             lines(c, &g, body + g.font * 7, &[warn], if free { Tok::T0 } else { Tok::A(11) });
