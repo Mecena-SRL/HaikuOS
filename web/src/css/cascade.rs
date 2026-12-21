@@ -388,6 +388,8 @@ pub struct ComputedStyle {
     pub sc: f32,
     pub filter: Option<Filter>,
     pub trans: Option<Trans>,
+    /// `fill` (ereditato): colore delle forme SVG dato dal foglio di stile.
+    pub fill: Option<Color>,
     pub top: Size,
     pub left: Size,
     pub right: Size,
@@ -469,6 +471,7 @@ impl ComputedStyle {
             sc: 1.0,
             filter: None,
             trans: None,
+            fill: None,
             top: Size::Auto,
             left: Size::Auto,
             right: Size::Auto,
@@ -485,6 +488,7 @@ impl ComputedStyle {
         s.border_collapse = p.border_collapse;
         s.table_spacing = p.table_spacing;
         s.color = p.color;
+        s.fill = p.fill;
         s.font_size = p.font_size;
         s.font_weight = p.font_weight;
         s.italic = p.italic;
@@ -1951,6 +1955,11 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
             }
             if k == "none" {
                 s.trans = None;
+            }
+        }
+        "fill" => {
+            if let Some(c) = parse_color(v, s.color) {
+                s.fill = Some(c);
             }
         }
         "background-clip" | "-webkit-background-clip" => s.bg_clip_text = k.contains("text"),

@@ -703,12 +703,23 @@ impl Browser {
         let mut images = ImageCache::default();
         // SVG in linea (icone, loghi): si disegnano come immagini, al massimo 64 da 64 KB.
         let mut svgs = 0;
-        for n in doc.find_all_in(crate::dom::Document::ROOT, "svg") {
+        let all = doc.find_all_in(crate::dom::Document::ROOT, "svg");
+        // Colore del testo e `fill` dal foglio di stile: si calcolano solo se servono.
+        let inks = (!all.is_empty()).then(|| svg_inks(&doc, &css, self.viewport));
+        for n in all {
             if svgs >= MAX_IMAGES {
                 continue;
             }
             let mut src = String::new();
             crate::js::dom::serialize(&doc, n, &mut src);
+            if let Some(i) = &inks {
+                if let Some(s) = i.get(n) {
+                    // `fill` ereditato non batte l'attributo dell'elemento; dichiarato sì.
+                    let up = doc.parent(n).and_then(|p| i.get(p)).and_then(|p| p.fill);
+                    let own = doc.element(n).and_then(|e| e.attr("fill")).is_some();
+                    src = ink_svg(&src, s.color, s.fill.filter(|f| !own || Some(*f) != up));
+                }
+            }
             if src.len() <= 64 << 10 {
                 svgs += 1;
                 if let Ok(img) = crate::image::svg::decode(src.as_bytes()) {
@@ -1364,4 +1375,33 @@ mod tests {
         assert_eq!(sniff_meta_charset(b"<meta charset=\"ISO-8859-1\">").as_deref(), Some("iso-8859-1"));
         assert_eq!(sniff_meta_charset(b"<meta http-equiv=Content-Type content='text/html; charset=windows-1252'>").as_deref(), Some("windows-1252"));
     }
+}
+
+/// Stili calcolati del documento (per gli SVG in linea: colore e `fill`).
+fn svg_inks(doc: &crate::dom::Document, css: &[String], vp: (f32, f32)) -> crate::css::cascade::Styles {
+    use crate::css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};
+    let vp = Viewport { width: vp.0, height: vp.1 };
+    let mut sheets = alloc::vec![Stylesheet::parse(UA_CSS, Origin::UserAgent, vp)];
+    sheets.extend(css.iter().map(|c| Stylesheet::parse(c, Origin::Author, vp)));
+    sheets.extend(document_stylesheets(doc, vp));
+    compute_styles(doc, &sheets, &Default::default(), vp)
+}
+
+/// `currentColor` diventa il colore del testo; un `fill` del foglio sostituisce quello dell'elemento
+/// radice (nei browser il CSS vince sugli attributi di presentazione).
+fn ink_svg(src: &str, color: crate::css::values::Color, fill: Option<crate::css::values::Color>) -> String {
+    let hex = |c: crate::css::values::Color| alloc::format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+    let mut out = src.replace("currentColor", &hex(color)).replace("currentcolor", &hex(color));
+    if let Some(f) = fill {
+        let end = out.find('>').unwrap_or(0);
+        let mut head = String::from(&out[..end]);
+        if let Some(i) = head.find(" fill=\"") {
+            let j = head[i + 7..].find('"').map_or(head.len(), |j| i + 8 + j);
+            head.replace_range(i..j, "");
+        }
+        let v = if f.a == 0 { String::from("none") } else { hex(f) };
+        head.push_str(&alloc::format!(" fill=\"{v}\""));
+        out.replace_range(..end, &head);
+    }
+    out
 }
