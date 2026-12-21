@@ -136,7 +136,7 @@ impl App for Preview {
             }
         }
         let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else {
-            p.text_center(main, th.fs_title, "Nessun documento", th.text3, Weight::Medium);
+            p.text_center(main, th.fs_title, "Nessun documento", th.text3, Weight::Regular);
             return;
         };
         let n = cx.fs.node(f).clone();

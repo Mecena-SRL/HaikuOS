@@ -214,7 +214,7 @@ impl App for Proprieta {
                     }
                     if z == SIGILLA {
                         let sx = x + vw + 14;
-                        let lw = p.text_fit(sx, ty, th.fs, tr("Sigilla ora"), th.accent, vr - sx, Weight::Medium);
+                        let lw = p.text_fit(sx, ty, th.fs, tr("Sigilla ora"), th.accent, vr - sx, Weight::Regular);
                         self.hits.area(Rect::new(sx, y, lw, rh), SIGILLA);
                     }
                 }

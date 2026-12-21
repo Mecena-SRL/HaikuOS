@@ -715,7 +715,7 @@ impl Web {
                 ui::button(p, self.keys.r[i], l, i == 1, th);
             }
         }
-        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Medium);
+        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Regular);
         Rect::new(body.x, row.b(), body.w, body.b() - row.b())
     }
 
@@ -943,7 +943,7 @@ impl Web {
                 // Il sito in evidenza, il resto più chiaro (il lucchetto dice già https).
                 let d = display_url(u.strip_prefix("http://").unwrap_or(u));
                 let cut = d.find('/').unwrap_or(d.len());
-                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Medium);
+                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Regular);
                 p.text_raw(tx + w, ty, th.fs, &d[cut..], th.text3, Face::Ui, Weight::Regular);
             }
         }
@@ -1124,7 +1124,7 @@ impl Web {
             }
             let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
             let mw = rr.r() - tx - 8;
-            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
+            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Regular);
             let sub = if tag == 'v' { format!("{} · {}", crate::fs::human_size(row.n as u64), host(&row.url)) } else { String::from(host(&row.url)) };
             p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, &sub, th.text3, mw, Face::Ui, Weight::Regular);
             // Un file scaricato si apre dalla cartella Download, non dalla rete.
@@ -1522,7 +1522,7 @@ impl App for Web {
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
             p.rrect(c, c.h / 2, th.text);
-            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Medium);
+            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Regular);
         }
         if let Some(t) = &self.toast {
             self.toast_r = ui::toast(p, body, t.0, th);

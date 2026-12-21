@@ -180,7 +180,7 @@ impl Installer {
             let ic = Rect::new(r.x + 12, y + (rh - k) / 2, k, k);
             p.circle(ic.cx(), ic.cy(), k / 2, fade(*c, 40));
             draw_sym(p, cx.icons, *sy, ic.centered(15, 15), *c);
-            p.text_fit(r.x + 50, y + 8, th.fs, a, th.text, r.w - 62, Weight::Medium);
+            p.text_fit(r.x + 50, y + 8, th.fs, a, th.text, r.w - 62, Weight::Regular);
             p.text_fit(r.x + 50, y + 12 + th.fs, th.fs_small, b, th.text2, r.w - 62, Weight::Regular);
         }
         box_.b()
@@ -225,8 +225,8 @@ impl Installer {
         }
         let ly = y + k + 6;
         let nome = self.app.as_ref().map_or("", |a| a.name.as_str());
-        p.text_center(Rect::new(da.x - 30, ly, k + 60, th.fs + 6), th.fs, if fatto { "" } else { nome }, th.text, Weight::Medium);
-        p.text_center(Rect::new(a.x - 30, ly, k + 60, th.fs + 6), th.fs, crate::lang::tr("Applicazioni"), th.text, Weight::Medium);
+        p.text_center(Rect::new(da.x - 30, ly, k + 60, th.fs + 6), th.fs, if fatto { "" } else { nome }, th.text, Weight::Regular);
+        p.text_center(Rect::new(a.x - 30, ly, k + 60, th.fs + 6), th.fs, crate::lang::tr("Applicazioni"), th.text, Weight::Regular);
         ly + th.fs + 16
     }
 }
@@ -303,7 +303,7 @@ impl App for Installer {
                 let b = Rect::new(r.cx() - w / 2, y, w, th.fs_small + 14);
                 let c = if self.buttato { th.text3 } else { th.accent };
                 draw_sym(p, cx.icons, if self.buttato { Sym::Check } else { Sym::Trash }, Rect::new(b.x + 6, b.cy() - 7, 14, 14), c);
-                p.text_fit(b.x + 26, b.y + 6, th.fs_small, t, c, w, Weight::Medium);
+                p.text_fit(b.x + 26, b.y + 6, th.fs_small, t, c, w, Weight::Regular);
                 if !self.buttato {
                     self.hits.area(b, BUTTA);
                 }
@@ -332,7 +332,7 @@ impl App for Installer {
         y = Self::card(p, cx, Rect::new(inner.x, y, inner.w, 0), &rows) + 14;
         if self.asks != 0 {
             let t = tr("Chiede di (tutto parte spento):");
-            p.text_fit(inner.x + 2, y, th.fs_small, t, if self.asks & DELICATI != 0 { th.text } else { th.text2 }, inner.w, Weight::Medium);
+            p.text_fit(inner.x + 2, y, th.fs_small, t, if self.asks & DELICATI != 0 { th.text } else { th.text2 }, inner.w, Weight::Regular);
             y += th.fs_small + 8;
             let n = self.asks.count_ones() as i32;
             // Se lo spazio è poco le righe si stringono, non spariscono.

@@ -34,7 +34,7 @@ fn main() {
         let mut q = |p: &mut Painter, r: Rect| draw_logo(p, r, false);
         p.rrect(k, 16, rgb(0x1B2A4A));
         q(&mut p, k);
-        p.text_m(170, 565, 18, "Anche monocromatico: logo-mono.svg", rgb(0x6E6E73));
+        p.text(170, 565, 18, "Anche monocromatico: logo-mono.svg", rgb(0x6E6E73));
         let _ = Weight::Regular;
     }
     png::write(&out, w, h, &buf);

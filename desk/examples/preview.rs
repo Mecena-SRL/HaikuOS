@@ -1071,6 +1071,22 @@ fn main() {
             }
         }
     }
+    if want("passaggio") {
+        // I controlli del sistema sotto il puntatore: li accende il sistema, le app non lo sanno.
+        use haiku_desk::input::Event;
+        let mut d = new(12);
+        let trash = d.fs.trash;
+        let id = d.open(AppKind::Files, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 900, 520));
+        files_of(&mut d, id).go(trash);
+        d.settle();
+        shot(&mut d, &dir, "passaggio_riposo");
+        let b = d.zona_calda(id, 128).unwrap();
+        d.pointer(b.cx(), b.cy());
+        shot(&mut d, &dir, "passaggio_sopra");
+        d.event(Event::Button { left: true, right: false, middle: false });
+        snap(&mut d, &dir, "passaggio_premuto");
+    }
     if want("foglio") {
         // Tavola 16 del manuale (il foglio): File che si stringe da 1200 a 500 punti, F9 sopra il
         // contenuto, Cerca aperta sopra gli strumenti saliti, foglio dietro, tutto schermo.
