@@ -178,7 +178,7 @@
 /* Al centro gli strumenti dell'app, solo segni in una capsula; a destra il nome «Documento · App» */
 .intestazione .strumenti { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 2px; border-radius: var(--angolo-pillola); background: var(--carta-incavo); }
 .intestazione .strumenti .pulsante { height: 26px; width: 32px; padding: 0; border-radius: var(--angolo-pillola); }
-.intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
 .intestazione .nome small::before { content: '  ·  '; white-space: pre; }
 .intestazione .linguette { margin-left: auto; }
