@@ -207,6 +207,10 @@ impl Cmds<'_> {
         self.put(&[label.len() as u8]);
         self.put(label);
     }
+    /// Chiede le misure dell'area (tasti `K_SYS | w << 12 | h` a ogni cambio).
+    pub fn sys(&mut self) {
+        self.put(&[6]);
+    }
     pub fn sep(&mut self) {
         self.put(&[3]);
     }
