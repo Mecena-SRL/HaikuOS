@@ -158,7 +158,7 @@ Ivan (14/12/2026): «vai con A», le app una per una. Testo segue Kate (le app d
 | Selezione | Niente | Maiusc+frecce, Maiusc+clic, trascinare, Ctrl+A; Ctrl+frecce per parole; Home al primo carattere, poi a inizio riga |
 | Annulla | Niente | Ctrl+Z, Ctrl+Maiusc+Z (o Ctrl+Y); le lettere di fila sono un passo solo; verbi Annulla, Ripeti, Cerca nella zona libera |
 | Appunti | Niente | Taglia, Copia, Incolla (dentro Testo, per ora) |
-| Cerca | Niente | Barra in fondo come Kate: Ctrl+F cerca mentre scrivi con «n/tot», ↑ ↓ e F3, Aa per le maiuscole; Ctrl+R sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
+| Cerca | Niente | Nel titolo: Ctrl+F cerca mentre scrivi con «2 di 7», F3, maiuscole nel ☰; l'occorrenza dove sei è ambra piena. Ctrl+R fa scendere sotto il titolo la riga Sostituisci (Ivan, 21/12/2026), e la Cerca resta aperta: Sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
 | Righe | Niente | Invio tiene il rientro; Tab e Maiusc+Tab rientrano il blocco; Ctrl+D commenta e scommenta |
 | A capo | Mai | Automatico per testo e Markdown, spento per il codice (☰ › Visualizza) |
 | Terminale | Testo senza cursore | Cursore a cella con la lettera al rovescio; campo della barra col cursore |
