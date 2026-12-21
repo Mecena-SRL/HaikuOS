@@ -15,6 +15,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
@@ -422,7 +423,7 @@ impl Posta {
                 (9, _) => c.at = (c.at + if shift { 2 } else { 1 }) % 3,
                 (13, _) if c.at < 2 => c.at += 1,
                 (13, _) => c.f[2].push('\n'),
-                (8, _) => _ = c.f[c.at].pop(),
+                (8 | K_PAROLA | K_TUTTO, _) => canc(&mut c.f[c.at], b),
                 (_, Some(x)) if !ctrl && !alt => c.f[c.at].push(x),
                 _ => return false,
             }
@@ -439,7 +440,7 @@ impl Posta {
                         self.step(1);
                     }
                 }
-                (8, _) => _ = f.pop(),
+                (8 | K_PAROLA | K_TUTTO, _) => canc(f, b),
                 (_, Some(x)) => f.push(x),
                 _ => return false,
             }

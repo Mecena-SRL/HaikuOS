@@ -8,7 +8,7 @@
 //! l'elenco dei pannelli, poi la pagina con «Indietro». Tutto si fa anche con la tastiera: frecce,
 //! Invio, Esc, Tab sui campi.
 use super::about::{mem, since};
-use super::mini::{self, Hits};
+use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
@@ -506,13 +506,7 @@ fn button(p: &mut Painter, th: &Theme, h: &mut Hits, r: Rect, label: &str, prima
 
 /// Campo di testo: il segnaposto, il cursore, i puntini per le password.
 fn field(p: &mut Painter, th: &Theme, h: &mut Hits, r: Rect, f: &TextField, hint: &str, active: bool, mask: bool, id: u16) {
-    let shown: String = if mask { "•".repeat(f.text.chars().count()) } else { f.text.clone() };
-    mini::field(p, th, r, &shown, hint, active);
-    if active {
-        let pre: String = shown.chars().take(f.cur).collect();
-        let w = p.text_w(th.fs, &pre);
-        p.fill(Rect::new(r.x + 8 + w, r.y + 6, 1, r.h - 12), th.accent);
-    }
+    f.campo(p, r, hint, mask, active, th);
     h.area(r, id);
 }
 
@@ -1113,6 +1107,9 @@ impl App for Server {
     }
     fn typing(&self) -> bool {
         self.focus.is_some()
+    }
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        self.fields.iter_mut().collect()
     }
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && k == Key::Char('n')
