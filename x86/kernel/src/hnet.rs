@@ -58,6 +58,13 @@ pub fn my_key() -> Option<[u8; 32]> {
     st().map(|s| public_of(&s.secret))
 }
 
+/// Chiave segreta del NAS e chiavi dei dispositivi abbinati: il VPN le usa come chiavi WireGuard
+/// (stessa curva X25519), così un dispositivo abbinato con il codice può anche entrare nel tunnel.
+pub fn vpn_keys() -> Option<([u8; 32], Vec<[u8; 32]>)> {
+    let s = st()?;
+    Some((s.secret, s.peers.list().iter().map(|p| p.key).collect()))
+}
+
 /// L'abbinamento in attesa: nome dichiarato e codice da confrontare.
 pub fn pending() -> Option<(String, u32)> {
     st()?.pending.as_ref().map(|p| (p.name.clone(), p.code))

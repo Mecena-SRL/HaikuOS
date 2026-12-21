@@ -44,6 +44,7 @@ mod nic;
 mod hotspot;
 mod rng;
 mod vpn;
+mod vpns;
 mod trama_net;
 mod usbnet;
 mod usbhid;
