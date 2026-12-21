@@ -32,10 +32,21 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
         let d = p.dy(scroll);
         p.items.iter().map(move |i| (i, d))
     });
+    let mut clips: alloc::vec::Vec<GRect> = alloc::vec::Vec::new();
     for (it, d) in page.items.iter().map(|i| (i, 0.0)).chain(pinned) {
         let (top, bottom) = (scroll - d, scroll - d + area.h as f32 / zoom);
         let ty = |y: f32| area.y + crate::rnd((y + d - scroll) * zoom);
         match it {
+            Item::Clip { rect: Some(r) } => {
+                clips.push(s.clip);
+                let g = GRect::new(tx(r.x), ty(r.y), crate::rnd(r.w * zoom), crate::rnd(r.h * zoom));
+                s.clip = clip_inter(s.clip, g);
+            }
+            Item::Clip { rect: None } => {
+                if let Some(c) = clips.pop() {
+                    s.clip = c;
+                }
+            }
             Item::Rect { rect, color } => {
                 if rect.y > bottom || rect.y + rect.h < top || color.a == 0 {
                     continue;

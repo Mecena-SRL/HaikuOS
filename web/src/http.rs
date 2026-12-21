@@ -102,10 +102,11 @@ impl Request {
             h.0.insert(0, (String::from("Host"), self.url.authority()));
         }
         if h.get("user-agent").is_none() {
-            h.set("User-Agent", "HaikuOS-Web/0.1");
+            h.set("User-Agent", "Mozilla/5.0 (X11; HaikuOS x86_64) HaikuOS-Web/0.2");
         }
         if h.get("accept").is_none() {
-            h.set("Accept", "text/html,text/css,*/*;q=0.8");
+            h.set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+            h.set("Accept-Language", "it-IT,it;q=0.9,en;q=0.8");
         }
         if h.get("accept-encoding").is_none() {
             h.set("Accept-Encoding", "gzip, deflate");

@@ -648,7 +648,7 @@ impl Browser {
         tab.reader = reader.is_some();
         let (src, css): (&str, Vec<&str>) = match &reader {
             Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
-            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).collect()),
+            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).chain(self.scripts.then_some(NOSCRIPT_CSS)).collect()),
         };
         let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
         tab.address = e.url.clone();
@@ -1046,6 +1046,8 @@ fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::a
 }
 
 /// Campo col fuoco nella pagina viva.
+/// Con gli script accesi `<noscript>` non si mostra (HTML §4.12.2).
+const NOSCRIPT_CSS: &str = "noscript{display:none!important}";
 const LIVE_CSS: &str = "[data-hkf]{border:2px solid #2b59e8}";
 
 /// Imposta o toglie (`None`) un attributo dell'elemento `id`.
