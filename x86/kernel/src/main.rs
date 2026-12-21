@@ -39,6 +39,7 @@ mod ar9271;
 mod btusb;
 mod vnet;
 mod e1000;
+mod nicpci;
 mod corelock;
 mod nic;
 mod hotspot;

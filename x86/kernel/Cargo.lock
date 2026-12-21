@@ -712,6 +712,7 @@ dependencies = [
  "haiku-messaggi",
  "haiku-mk",
  "haiku-net",
+ "haiku-nicdrv",
  "haiku-nvgr",
  "haiku-office",
  "haiku-profile",
@@ -770,6 +771,10 @@ version = "0.1.0"
 dependencies = [
  "smoltcp",
 ]
+
+[[package]]
+name = "haiku-nicdrv"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-nvgr"
