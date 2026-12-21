@@ -12,6 +12,7 @@ pub mod flac;
 pub mod math;
 pub mod mix;
 pub mod mp3;
+pub mod opus;
 pub mod phys;
 pub mod resample;
 pub mod sf2;

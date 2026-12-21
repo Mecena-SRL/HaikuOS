@@ -161,7 +161,7 @@ Manuale: [manuali/musica.md](manuali/musica.md).
   - `cd suite && cargo test musica` (logica, motore, strumenti);
   - `cd desk && cargo test music` (un MP3 vero suona, il video avanza, la FLAC viene
     creata).
-- **Manca**: audio Opus (AAC-LC e .m4a suonano), video AV1/VP9, H.265 a 10 bit, modifica delle
+- **Manca**: video AV1/VP9, H.265 a 10 bit, modifica delle
   copertine. Suono reale in QEMU **da verificare**.
 
 ## Diapason (studio musicale)
@@ -196,7 +196,7 @@ Lettore video e registratore dello schermo alla maniera di QuickTime Player
 | Registra | `record.rs` | schermo/fotocamera/audio → MKV (HKV+FLAC) al volo, anelli dei click |
 | MCP | `tools.rs` | 10 strumenti `proiettore_*` |
 
-Decoder di sistema (`prisma::codec`): H.264, H.265 (Main 8 bit) e AAC-LC si guardano/ascoltano; limiti: nessun decoder AV1/VP9/Opus, H.265 solo 8 bit 4:2:0 (tile non provate con un flusso reale); microfono e fotocamera non collegati nella scrivania.
+Decoder di sistema (`prisma::codec`): H.264, H.265 (Main 8 bit) e AAC-LC si guardano/ascoltano; limiti: nessun decoder AV1/VP9; Opus mono/stereo, H.265 solo 8 bit 4:2:0 (tile non provate con un flusso reale); microfono e fotocamera non collegati nella scrivania.
 
 ## Moviola
 

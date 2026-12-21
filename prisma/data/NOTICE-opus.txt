@@ -1,0 +1,6 @@
+Tabelle numeriche di Opus (prisma/src/audio/opus/tab.rs): bande, allocazione dei bit, cache dei bit,
+distribuzioni della codifica dell'energia, coefficienti del postfiltro di CELT e modelli/codebook
+di SILK. Sono i numeri normativi di RFC 6716, estratti in modo programmatico dalle tabelle di
+FFmpeg 6.1 (libavcodec/opustab.c), distribuito con licenza LGPL-2.1-or-later. Del codice di FFmpeg
+non è copiato altro che questi dati numerici; il decoder (range coder, CELT, SILK, ibrido) è scritto
+da zero dalla norma e verificato contro l'uscita di libopus su flussi prodotti con libopus.

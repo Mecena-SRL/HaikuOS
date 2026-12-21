@@ -78,6 +78,7 @@ pub static DECODERS: &[Entry] = &[
     Entry { codec: Codec::Pcm, name: "PCM", kind: Kind::Audio, scope: "8-32 bit", make: Make::Builtin },
     Entry { codec: Codec::PcmBe, name: "PCM", kind: Kind::Audio, scope: "8-32 bit", make: Make::Builtin },
     Entry { codec: Codec::PcmF32, name: "PCM float", kind: Kind::Audio, scope: "32 bit", make: Make::Builtin },
+    Entry { codec: Codec::Opus, name: "Opus", kind: Kind::Audio, scope: "CELT, SILK e ibrido, mono/stereo, 48 kHz (raccordo tra modalità non esatto; niente multicanale né recupero perdite)", make: Make::Audio(crate::audio::opus::make) },
     Entry { codec: Codec::Aac, name: "AAC", kind: Kind::Audio, scope: "LC fino a 5.1; senza SBR/PS (si sente il nucleo)", make: Make::Audio(aac) },
 ];
 
