@@ -7,15 +7,16 @@
 //!   stessi per tutte le schede. Un invio parte quando i suoi punti sono arrivati e, finito,
 //!   segnala il proprio. Un punto arrivato rende le scritture visibili a CPU e altre schede.
 //! - Nella stessa coda gli invii partono in ordine e possono sovrapporsi: chi legge ciò che un
-//!   altro comando ha scritto mette in mezzo un `Barrier`.
-//! - Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la
-//!   scheda si è fermata: gli invii non ancora segnalati sono persi e li rifà il monolite.
+//!   altro comando ha scritto mette in mezzo un `Barrier`. I loro punti arrivano in ordine.
+//! - Un errore di `submit` vuol dire che niente è partito; un invio troppo lungo dà `NoSpace`, e
+//!   chi lo manda lo divide. Un errore di `poll` vuol dire che la scheda si è fermata: gli invii
+//!   non ancora segnalati sono persi e li rifà il monolite.
 //! - Niente heap. I riferimenti hanno una generazione: uno scaduto dà `Handle`, mai la cosa di
 //!   un altro.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{surface::Rect, Code};
+use crate::{shape::Uso, surface::Rect, Code, BUFS, PARAMS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -303,9 +304,21 @@ pub struct Span {
     pub len: u64,
 }
 
+impl Span {
+    pub fn end(&self) -> u64 {
+        self.off + self.len
+    }
+    pub fn overlaps(&self, o: &Span) -> bool {
+        self.mem == o.mem && self.off < o.end() && o.off < self.end()
+    }
+}
+
+/// I buffer di un lancio cominciano a un multiplo di questi byte (il massimo chiesto da Vulkan).
+pub const ALIGN: u64 = 256;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd<'a> {
-    /// Stessa lunghezza da una parte e dall'altra.
+    /// Stessa lunghezza da una parte e dall'altra; i due tratti non si toccano.
     Copy { src: Span, dst: Span },
     /// Riempie con una parola a 32 bit.
     Fill { dst: Span, value: u32 },
@@ -323,6 +336,73 @@ pub enum Cmd<'a> {
     Present { screen: u8, src: Span, pitch: u32, rect: Rect },
 }
 
+impl Code<'_> {
+    /// Buffer che il lancio deve avere: il più alto che il programma tocca, più uno.
+    pub fn bufs(&self) -> usize {
+        self.ops().iter().filter_map(|o| if let Some(crate::Mem::Buf(b)) = o.mem() { Some(b as usize + 1) } else { None }).max().unwrap_or(0)
+    }
+}
+
+impl Uso {
+    /// Quali dei `len` byte di un buffer toccano i fili `first .. first + threads`: da, a.
+    pub fn range(self, first: u32, threads: u64, len: u64) -> (u64, u64) {
+        match self {
+            Uso::Nessuno => (0, 0),
+            Uso::Suo { passo } if passo % 4 == 0 && (first as u64 + threads) * passo as u64 <= 1 << 32 => {
+                let at = |t: u64| (t * passo as u64).min(len);
+                (at(first as u64), at(first as u64 + threads))
+            }
+            _ => (0, len),
+        }
+    }
+}
+
+/// Byte presi da `rows` righe di `line` byte, una ogni `pitch`.
+pub fn rows_len(pitch: u32, line: u32, rows: u32) -> u64 {
+    if rows == 0 || line == 0 { 0 } else { (rows - 1) as u64 * pitch as u64 + line as u64 }
+}
+
+impl Cmd<'_> {
+    /// I controlli uguali per tutte le schede. `len` dà i byte di una memoria; `prog` i fili per
+    /// blocco di un programma e quanti buffer vuole. Se non ci sono, `Handle`.
+    pub fn check(&self, len: impl Fn(Mem) -> Result<u64, Error>, prog: impl Fn(Pipe) -> Result<(u32, usize), Error>) -> Result<(), Error> {
+        let span = |s: Span| match s.off.checked_add(s.len) {
+            Some(end) if (s.off | s.len) % 4 == 0 && end <= len(s.mem)? => Ok(()),
+            _ => len(s.mem).and(Err(Error::Range)),
+        };
+        let ok = match *self {
+            Cmd::Copy { src, dst } => {
+                span(src).and(span(dst))?;
+                src.len == dst.len && !src.overlaps(&dst)
+            }
+            Cmd::Fill { dst, .. } => {
+                span(dst)?;
+                true
+            }
+            Cmd::CopyRect { src, sp, dst, dp, line, rows } => {
+                span(src).and(span(dst))?;
+                (sp | dp | line) % 4 == 0 && rows_len(sp, line, rows) <= src.len && rows_len(dp, line, rows) <= dst.len
+            }
+            Cmd::Dispatch { pipe, params, bufs, first, .. } => {
+                bufs.iter().try_for_each(|b| span(*b))?;
+                let (block, need) = prog(pipe)?;
+                first % block == 0 && (need..=BUFS).contains(&bufs.len()) && params.len() <= PARAMS && bufs.iter().all(|b| b.off % ALIGN == 0)
+            }
+            Cmd::Barrier { .. } => true,
+            Cmd::Timestamp { dst } => {
+                span(dst)?;
+                dst.len == 8
+            }
+            Cmd::Present { src, pitch, rect, .. } => {
+                span(src)?;
+                let line = (rect.x as u32 + rect.w as u32) * 4;
+                pitch % 4 == 0 && line <= pitch && rows_len(pitch, line, rect.y as u32 + rect.h as u32) <= src.len
+            }
+        };
+        if ok { Ok(()) } else { Err(Error::Range) }
+    }
+}
+
 pub trait Gpu {
     fn info(&self) -> &Info;
 
@@ -330,6 +410,7 @@ pub trait Gpu {
         &[]
     }
 
+    /// Memoria nuova, a zero: mai i resti di un'altra app.
     fn alloc(&mut self, bytes: u64, heap: Heap) -> Result<Mem, Error>;
 
     /// RAM del monolite vista dalla scheda, senza copie: finestre, fotogrammi, dati di un'altra

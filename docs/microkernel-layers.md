@@ -51,7 +51,7 @@ Regole di flusso:
 | ARM64: schermo (ramfb), suono (virtio-sound), tocco (virtio-input) dietro il canale | `arm64/src/mkdev.rs` | tutti i test QEMU ARM64 verdi |
 | IOMMU VT-d: dominio di base (identità 0..4 GB) e dominio isolato per dispositivo; guasti letti | `mk/src/vtd.rs` (formati, 2 test host), `x86/kernel/src/iommu.rs` | `test-iommu.sh` (q35): DMA AHCI fuori zona bloccato. Feature `iommu`, spenta di default |
 | Campanello tra core: driver sul core 1, monolite sul core 0. Polling, IPI a ogni messaggio, adattivo (gira a vuoto ~2000 giri, poi `hlt`; IPI solo se dorme) | `x86/kernel/src/mkbell.rs`, `Rx::recv_ready` | QEMU TCG: polling 1,3 µs, IPI 69 µs, adattivo 1,3 µs. **da verificare** su hardware |
-| GPU dietro il canale: flush e attesa (`GpuDev`) | `x86/kernel/src/vgpu.rs` | QEMU virtio-gpu |
+| Schermo di una GPU dietro il canale: flush e attesa (`ScreenDev`) | `x86/kernel/src/gpus.rs` | QEMU virtio-gpu |
 | Concessione: buffer del chiamante prestato per una sola chiamata (`call_rw`, `call_ro` in sola lettura), senza copia | `mk/src/chan.rs` | test host |
 | Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
 | Audio dietro il canale: AC97 (`MkAudio`), coda software di 170 ms | `x86/kernel/src/ac97.rs` | `shots-studio.py --audio`: suono registrato |
@@ -61,7 +61,8 @@ Regole di flusso:
 | Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
 | Coordinatore GPU (fusion): messaggi `ToDevice`/`FromDevice`, fence, furto di lavoro | `fusion/` | fatto, simulato (3 GPU + 1 CPU finte) |
-| GPU: lingua dei programmi, interprete CPU, backend TGSI per virtio-gpu | `hgpu/`, `docs/gpu-api.md`, `docs/virtio-gpu.md` | interprete e TGSI fatti; GPU native da fare |
+| GPU: lingua dei programmi, contratto dei driver, scheda di riferimento | `hgpu/`, [gpu-api.md](gpu-api.md), [gpu-driver.md](gpu-driver.md) | fatto |
+| Driver virtio-gpu dietro il contratto | `gpudrv/src/virtio.rs`, [virtio-gpu.md](virtio-gpu.md) | QEMU 2D e virgl; GPU native da fare |
 | Rete: schede (virtio-net, e1000, USB CDC-ECM), `smoltcp` nel kernel, NAT, WireGuard | `net/`, `nic.rs`, `router/`, `wg/`, `docs/rete-architettura.md` | provati in QEMU; **non ancora driver separati dal kernel** |
 | Processi: tabella fissa, messaggi a 64 byte solo tramite monolite | `docs/process-management.md`, `sim/src/process.rs` | simulato |
 

@@ -6,7 +6,9 @@
 /// Tipo di shader Gallium: calcolo.
 pub const SHADER_COMPUTE: u32 = 5;
 const CREATE_OBJECT: u32 = 1;
+const DESTROY_OBJECT: u32 = 3;
 const SET_CONSTANT_BUFFER: u32 = 12;
+const RESOURCE_COPY_REGION: u32 = 17;
 const BIND_SHADER: u32 = 31;
 const SET_SHADER_BUFFERS: u32 = 34;
 const MEMORY_BARRIER: u32 = 36;
@@ -65,6 +67,15 @@ impl<'a> Stream<'a> {
         Some(self)
     }
 
+    pub fn destroy_shader(&mut self, handle: u32) -> Option<&mut Self> {
+        self.put(&[cmd0(DESTROY_OBJECT, OBJECT_SHADER, 1), handle])
+    }
+
+    /// Copia tra due buffer: risorsa e posto di arrivo, risorsa e posto di partenza, byte.
+    pub fn copy(&mut self, dst: (u32, u32), src: (u32, u32), bytes: u32) -> Option<&mut Self> {
+        self.put(&[cmd0(RESOURCE_COPY_REGION, 0, 13), dst.0, 0, dst.1, 0, 0, src.0, 0, src.1, 0, 0, bytes, 1, 1])
+    }
+
     pub fn bind_shader(&mut self, handle: u32) -> Option<&mut Self> {
         self.put(&[cmd0(BIND_SHADER, 0, 2), handle, SHADER_COMPUTE])
     }
@@ -115,6 +126,9 @@ mod tests {
         assert_eq!(buf[..6], [34 | 5 << 16, 5, 0, 0, 64, 9]);
         assert_eq!(buf[6..15], [37 | 8 << 16, 64, 1, 1, 4, 1, 1, 0, 0]);
         assert_eq!(buf[15..], [36 | 1 << 16, (1 << 14) - 1]);
+        let mut buf = [0u32; 16];
+        Stream::new(&mut buf).copy((7, 64), (8, 4), 32).unwrap().destroy_shader(5).unwrap();
+        assert_eq!(buf, [17 | 13 << 16, 7, 0, 64, 0, 0, 8, 0, 4, 0, 0, 32, 1, 1, 3 | 4 << 8 | 1 << 16, 5]);
     }
 
     #[test]

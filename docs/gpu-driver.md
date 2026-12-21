@@ -29,11 +29,13 @@ Regole:
 2. **Errori chiari.** Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la scheda si è fermata: il monolite rifà altrove gli invii non segnalati.
 3. **Un punto arrivato rende i dati visibili** alla CPU e alle altre schede. Dentro la stessa coda, tra chi scrive e chi legge serve una barriera, per fasi (copia, calcolo, disegno, video).
 4. **Riferimenti con generazione.** Un riferimento scaduto dà `Handle`, mai la memoria di un altro.
-5. **Niente heap.** `Slab` (tabella con generazioni) e `Space` (spazio di indirizzi) servono a tutti i driver.
+5. **In ordine.** I punti di una coda arrivano nell'ordine degli invii. Un invio troppo lungo dà `NoSpace`: chi lo manda lo divide.
+6. **Memoria.** Quella nuova è a zero, mai i resti di un'altra app. I buffer di un lancio cominciano a multipli di 256 byte (`ALIGN`) e devono esserci almeno quelli che il programma tocca (`Code::bufs`). In una copia i due tratti non si toccano. I controlli comuni stanno in `Cmd::check`.
+7. **Niente heap.** `Slab` (tabella con generazioni) e `Space` (spazio di indirizzi) servono a tutti i driver.
 
 ## 3. Scrivere un driver
 
-1. Crate puro (`gpudrv/`): registri dietro un tratto, niente I/O, provato sull'host con registri finti.
+1. Crate puro (`gpudrv/`): registri dietro un tratto, memoria e orologio da `hgpu::host::Host`, provato sull'host con una scheda finta. Esempio completo: `gpudrv/src/virtio.rs` e `gpudrv/tests/virtio.rs`.
 2. Implementare `Gpu`, aggiungendo ciò che la scheda sa fare a gradi: prima `Copy` e `Fill`, poi `Dispatch`, poi il disegno. Ciò che manca risponde `Unsupported` e il monolite usa un'altra scheda.
 3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima.
 
@@ -42,7 +44,7 @@ Regole:
 | Driver | Contratto | Provato |
 |---|---|---|
 | CPU (`soft`) | tutto tranne lo schermo | host |
-| virtio-gpu | da portare sul contratto | QEMU (2D e calcolo virgl) |
+| virtio-gpu (`gpudrv/src/virtio.rs`) | col 3D virgl tutto tranne l'orologio; senza, solo lo schermo | host finto e QEMU 8.2 (2D e virgl) |
 | NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
 
 Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.
