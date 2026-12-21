@@ -13,7 +13,7 @@ fn le(d: &[u8], i: usize, n: usize) -> R<usize> {
     d.get(i..i + n).map(|s| s.iter().rev().fold(0, |v, &b| v << 8 | b as usize)).ok_or(Truncated)
 }
 
-struct Bool<'a> {
+pub(super) struct Bool<'a> {
     d: &'a [u8],
     val: u64,
     cnt: i32,
@@ -21,7 +21,7 @@ struct Bool<'a> {
 }
 
 impl<'a> Bool<'a> {
-    fn new(d: &'a [u8]) -> Self {
+    pub(super) fn new(d: &'a [u8]) -> Self {
         let mut b = Bool { d, val: 0, cnt: -8, rng: 255 };
         b.fill();
         b
@@ -42,7 +42,7 @@ impl<'a> Bool<'a> {
         }
     }
 
-    fn read(&mut self, p: u8) -> bool {
+    pub(super) fn read(&mut self, p: u8) -> bool {
         let split = 1 + (((self.rng - 1) * p as u32) >> 8);
         if self.cnt < 0 {
             self.fill();
@@ -62,11 +62,11 @@ impl<'a> Bool<'a> {
         bit
     }
 
-    fn bit(&mut self) -> bool {
+    pub(super) fn bit(&mut self) -> bool {
         self.read(128)
     }
 
-    fn lit(&mut self, n: u32) -> u32 {
+    pub(super) fn lit(&mut self, n: u32) -> u32 {
         (0..n).fold(0, |v, _| v << 1 | self.bit() as u32)
     }
 
@@ -80,7 +80,7 @@ impl<'a> Bool<'a> {
     }
 
     /// Lettura da albero: indici positivi sono nodi, foglie come -valore.
-    fn tree(&mut self, t: &[i8], p: &[u8]) -> u8 {
+    pub(super) fn tree(&mut self, t: &[i8], p: &[u8]) -> u8 {
         let mut i = 0usize;
         loop {
             let n = t[i + self.read(p[i >> 1]) as usize];

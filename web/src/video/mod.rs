@@ -1,12 +1,34 @@
-//! Video (`<video>`): WebM con VP8, decodificato in Rust a fotogrammi, senza audio.
+//! Video (`<video>`): WebM con VP8 o VP9, decodificato in Rust a fotogrammi, senza audio.
 
 pub mod vp8;
 mod vp8tab;
+pub mod vp9;
+mod vp9blk;
+mod vp9tab;
 pub mod webm;
 
-use crate::image::Image;
+use crate::image::{Image, ImageError};
 use alloc::string::String;
 use alloc::vec::Vec;
+
+/// Decodificatore scelto dal codec della traccia.
+enum Dec {
+    Vp8(vp8::Decoder),
+    Vp9(vp9::Decoder),
+}
+
+impl Dec {
+    fn new(vp9: bool) -> Dec {
+        if vp9 { Dec::Vp9(vp9::Decoder::new()) } else { Dec::Vp8(vp8::Decoder::new()) }
+    }
+
+    fn decode(&mut self, f: &[u8]) -> Result<Option<Image>, ImageError> {
+        match self {
+            Dec::Vp8(d) => d.decode(f),
+            Dec::Vp9(d) => d.decode(f),
+        }
+    }
+}
 
 /// Video di una pagina: dati, indice dei fotogrammi, decodificatore e tempo di riproduzione.
 pub struct Player {
@@ -14,7 +36,7 @@ pub struct Player {
     pub src: String,
     data: Vec<u8>,
     pub webm: webm::Webm,
-    dec: vp8::Decoder,
+    dec: Dec,
     next: usize,
     pub pos: u32,
     pub playing: bool,
@@ -25,7 +47,7 @@ impl Player {
     /// Apre il video e decodifica il primo fotogramma (da mostrare come immagine ferma).
     pub fn open(src: String, data: Vec<u8>) -> Option<(Player, Image)> {
         let webm = webm::parse(&data).ok()?;
-        let mut p = Player { src, data, webm, dec: vp8::Decoder::new(), next: 0, pos: 0, playing: false, looped: false };
+        let mut p = Player { src, data, dec: Dec::new(webm.vp9), webm, next: 0, pos: 0, playing: false, looped: false };
         let img = p.step(0)?;
         Some((p, img))
     }
@@ -41,7 +63,7 @@ impl Player {
                 self.playing = false;
                 return None;
             }
-            (self.next, self.pos, self.dec) = (0, 0, vp8::Decoder::new());
+            (self.next, self.pos, self.dec) = (0, 0, Dec::new(self.webm.vp9));
         }
         self.step(self.pos)
     }
