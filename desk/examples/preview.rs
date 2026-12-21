@@ -848,13 +848,18 @@ fn main() {
         d.key(Key::Right, Mods::NONE);
         // A 60 dal bordo, lontano dalle icone della scrivania; il puntatore fuori dal foglio.
         d.pointer(d.w - 5, d.h / 2);
+        // A 700 l'ispettore acceso non ci sta a fianco e sta sopra il contenuto; a 500 è spento.
         for w in [1200, 900, 700, 500] {
+            if w == 500 {
+                files_of(&mut d, id).info = false;
+            }
             d.set_frame(id, Rect::new(60, 48, w, d.h - 125));
             shot(&mut d, &dir, &format!("foglio_{w}"));
         }
         d.key(Key::F(9), Mods::NONE);
         shot(&mut d, &dir, "foglio_500_f9");
         d.key(Key::Esc, Mods::NONE);
+        files_of(&mut d, id).info = true;
         d.set_frame(id, Rect::new(60, 48, 1200, d.h - 125));
         d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
         type_in(&mut d, "dune");
