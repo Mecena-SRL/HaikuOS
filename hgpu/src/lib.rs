@@ -16,6 +16,8 @@ pub mod conform;
 pub mod cpu;
 pub mod hal;
 pub mod host;
+#[cfg(target_arch = "x86_64")]
+pub mod jit;
 pub mod kernels;
 pub mod math;
 pub mod op;
@@ -29,6 +31,8 @@ pub mod sm50;
 pub mod soft;
 pub mod surface;
 pub mod tgsi;
+#[cfg(target_arch = "x86_64")]
+mod x86;
 
 use alloc::vec::Vec;
 pub use op::{AtomOp, BinOp, Mem, Op, Sys, TriOp, UnOp, R};
@@ -344,7 +348,7 @@ impl<'a> Code<'a> {
         }
         let code = Code { ops, regs, block, group };
         // In un ramo la barriera va bene se il blocco intero sceglie la stessa strada.
-        if deep && ops.iter().zip(shape::of(code, None).path).any(|(o, s)| *o == Op::Barrier && s == shape::Same::No) {
+        if deep && ops.iter().zip(shape::of(code, shape::Near::Block).path).any(|(o, s)| *o == Op::Barrier && s == shape::Same::No) {
             return Err(Error::Unbalanced);
         }
         Ok(code)
