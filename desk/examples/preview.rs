@@ -1834,7 +1834,7 @@ fn main() {
     }
     if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) });
+        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) });
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
             let mut d = new(10);

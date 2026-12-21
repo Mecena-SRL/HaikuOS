@@ -62,6 +62,23 @@ impl Disks {
                         Err(e) => (format!("Non aggiunto al pool: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::ReplaceDisk { n, disk, guid } => {
+                    let r = kfs::replace_disk(n, disk, guid);
+                    self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+                    self.app.status = Some(match r {
+                        Ok(m) => (format!("Disco sostituito: {m}"), false),
+                        Err(e) => (format!("Disco non sostituito: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::Protect { name, protection } => {
+                    let (copies, parity) = protection.props();
+                    let r = kfs::protect(&name, copies, parity);
+                    self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("«{name}»: {}", protection.name()), false),
+                        Err(e) => (format!("Protezione non cambiata: {e}"), true),
+                    });
+                }
                 haiku_disks::pool::PoolReq::RemoveDisk(n) => {
                     let r = kfs::remove_disk(n);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());

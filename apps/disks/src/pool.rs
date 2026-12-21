@@ -160,6 +160,10 @@ pub enum PoolReq {
     /// Aggiunge al pool, a caldo, la partizione vuota `guid` del disco `disk` (indice nella lista dei
     /// dischi dell'app, la stessa di chi la ospita). Il tipo GPT è già Kintsugi.
     AddDisk { disk: usize, guid: Guid },
+    /// Mette la partizione vuota `guid` del disco `disk` al posto del disco `n` del pool, che manca.
+    ReplaceDisk { n: usize, disk: usize, guid: Guid },
+    /// Cambia la protezione di un volume esistente, dati già scritti compresi.
+    Protect { name: String, protection: Protection },
     /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
     RemoveDisk(usize),
     /// Verifica (scrub) e TRIM del pool: chi ospita l'app risponde col rapporto.

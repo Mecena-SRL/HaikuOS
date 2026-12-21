@@ -554,12 +554,20 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.ok.y - m.small - m.pad / 2, m.small, "Le operazioni partono nell'ordine mostrato.", dl.body.w, MUTED);
             ("Applicare le operazioni?", "Applica")
         }
-        Dialog::AddDisk { choices, pick } => {
+        Dialog::AddDisk { choices, pick, replace } => {
             label(c, dl.kind, "Partizione");
             button(c, dl.kind, choices.get(*pick).map(|x| x.2.as_str()).unwrap_or("—"), m.font, INK, BG);
             text(c, dl.body.x, dl.format.y, m.small, "Entra nel pool di sistema a caldo: lo spazio cresce subito.", dl.body.w, INK);
             text(c, dl.body.x, dl.name.y, m.small, "La partizione diventa di tipo Kintsugi e resta protetta finché è nel pool.", dl.body.w, MUTED);
-            ("Aggiungere al pool?", "Aggiungi")
+            if replace.is_some() { ("Sostituire il disco che manca?", "Sostituisci") } else { ("Aggiungere al pool?", "Aggiungi") }
+        }
+        Dialog::Protect { name, prot } => {
+            let pr = Protection::ALL[*prot];
+            label(c, dl.kind, "Protezione");
+            button(c, dl.kind, &pr.name(), m.font, INK, BG);
+            text(c, dl.body.x, dl.format.y, m.small, &pr.explain(app.pool.working()), dl.body.w, INK);
+            text(c, dl.body.x, dl.name.y, m.small, &format!("Vale per tutto «{name}», file già scritti compresi."), dl.body.w, MUTED);
+            ("Cambiare la protezione?", "Cambia")
         }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
