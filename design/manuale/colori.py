@@ -46,13 +46,13 @@ COMANDI = {'chiudi': ('#E8482B', '#CF3A20', '#B32F18', '#FFFFFF'), 'riduci': ('#
 USO = {
  'carta': "Fondo dei fogli (finestre), dei menu e dei biglietti: carta calda di giorno, quasi nero di sera. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`.",
  'carta-incavo': "Fondo incavato: barra laterale, barre, riga in fondo, fumetti ricevuti. Di giorno una carta più calda, di sera un tono sopra la carta. Regge gli stessi inchiostri.",
- 'carta-viva': "Campi di testo e controlli (di giorno bianco pieno, di sera un tono sopra la carta). Sempre con il bordo `linea-forte`.",
+ 'carta-viva': "Campi di testo e controlli (di giorno bianco pieno, di sera un tono sopra la carta). Sempre col filo `linea`.",
  'inchiostro': "Testo principale, titoli, segni e tratti delle icone. Su `carta`, `carta-incavo`, `carta-viva`, e sul cielo solo per l'ora grande e la data.",
  'inchiostro-2': "Testo secondario (sottotitoli, metadati, voci spente da spiegare). Almeno 6:1 su tutte e tre le carte.",
  'inchiostro-3': "Note e suggerimenti (segnaposto, tasti nella riga in fondo, didascalie). Almeno 4,6:1 su tutte e tre le carte: è il tono più chiaro ammesso per il testo.",
  'inchiostro-spento': "Solo controlli spenti (esenti da WCAG 1.4.3): un verbo spento dice sempre perché nel cartellino.",
- 'linea': "Il filo leggero: contorno di fogli, menu, domande e isole, filetti tra righe e zone. Mai come unico bordo di un controllo.",
- 'linea-forte': "Bordo di campi, caselle, interruttori e pulsanti secondari: almeno 3:1 su `carta` e `carta-incavo` (WCAG 1.4.11).",
+ 'linea': "Il filo, uno solo e leggero: contorno di fogli, menu, domande e isole, di campi, tasti, segmenti e interruttori, filetti tra righe e zone. Col Contrasto alto è netto, almeno 3:1.",
+ 'linea-forte': "Una linea che si deve vedere da sola, senza parola né fondo: la maniglia di ciò che sale dal basso, gli assi e le tacche di un disegno. Almeno 3:1 su `carta` e `carta-incavo`. Mai attorno ai controlli, che hanno `linea`.",
  'sigillo': "Corallo: solo ciò che chiede attenzione (allarme, microfono o fotocamera accesi, app che non risponde, la × al passaggio). Forme e segni, mai testo. Almeno 3:1 sulle carte.",
  'sigillo-testo': "Parole d'attenzione ed errori sulla carta (almeno 4,6:1). Sempre con un segno accanto, mai solo colore.",
  'distintivo': "Fondo pieno del distintivo d'attenzione (cifra o punto); ci si scrive con `su-distintivo`.",
@@ -132,7 +132,8 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     for fg in ('inchiostro', 'inchiostro-2', 'inchiostro-3'):
         for bg in ('carta', 'carta-incavo', 'carta-viva'): prova(fg, bg, testo, 'testo')
     for bg in ('carta', 'carta-incavo'):
-        prova('linea-forte', bg, 3, 'bordo dei controlli'); prova('sigillo', bg, 3, "forma d'attenzione")
+        prova('linea-forte', bg, 3, 'linea da sola'); prova('sigillo', bg, 3, "forma d'attenzione")
+        if alto: prova('linea', bg, 3, 'bordo dei controlli')
         prova('sigillo-testo', bg, testo, "testo d'attenzione"); prova('bene-testo', bg, testo, 'testo')
         prova('avviso-testo', bg, testo, 'testo')
     prova('bene', 'carta', 3, 'forma'); prova('su-distintivo', 'distintivo', 4.5, 'cifra sul distintivo')
