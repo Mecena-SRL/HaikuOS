@@ -202,12 +202,17 @@ impl Cmds<'_> {
     /// Richiesta `File` qualunque: `op` 1 leggi, 2 scrivi, 3 nome, 5 crea in Documenti; `h` 0 =
     /// cartella dell'app, altrimenti un file dato dall'utente (`K_OPEN | h`).
     pub fn req(&mut self, op: u8, h: u8, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
+        self.req16(op, h as u16, name, off, data, reply);
+    }
+    /// Come `req` coi file delle raccolte (`h` fino a 65535).
+    pub fn req16(&mut self, op: u8, h: u16, name: &[u8], off: u32, data: &[u8], reply: &mut [u8; 16]) {
         self.n = 0;
         self.put(&[name.len() as u8]);
         self.put(name);
         self.put(data);
         let (o, n) = (off.to_le_bytes(), (self.n as u16).to_le_bytes());
-        call(&[12, op, h, o[0], o[1], o[2], o[3], n[0], n[1], 0, 0, 0], reply);
+        let h = h.to_le_bytes();
+        call(&[12, op, h[0], o[0], o[1], o[2], o[3], n[0], n[1], h[1], 0, 0], reply);
         self.n = 0;
     }
     /// Riga col cursore dopo `caret` caratteri (`u16::MAX` = nessuno); `mono` spaziatura fissa.

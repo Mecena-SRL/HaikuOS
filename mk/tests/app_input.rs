@@ -121,6 +121,8 @@ fn file_servito_dal_kernel() {
     assert!(m.launch(1, &AppManifest { name: "file", caps: Caps::none(), min: r(1, 64), max: r(1, 64) }));
     let c = Call::File { op: 2, h: 0, off: 7, len: 300 };
     assert_eq!(Call::decode(&c.encode()), Some(c));
+    let c = Call::File { op: 6, h: 0x1234, off: 0, len: 0 };
+    assert_eq!(Call::decode(&c.encode()), Some(c), "handle a 16 bit");
     assert!(m.file_req(1).is_none());
     m.files[1].req = (1, 0, 5);
     m.files[1].n = 2;

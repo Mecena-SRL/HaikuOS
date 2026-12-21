@@ -939,7 +939,7 @@ pub fn iso_frame(prog: u8, allow: u32, bg: bool, px: &mut [u8]) -> bool {
     true
 }
 
-type Req = Option<(u8, u8, u32, alloc::vec::Vec<u8>)>;
+type Req = Option<(u8, u16, u32, alloc::vec::Vec<u8>)>;
 /// Richieste `File` per la scrivania (file dati dall'utente), una per programma.
 static mut DESK_REQ: [Req; ISO_N] = [const { None }; ISO_N];
 
