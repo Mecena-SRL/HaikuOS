@@ -94,6 +94,10 @@ pub enum Bad {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Base {
     pub tables: Vec<Table>,
+    /// Schermate del Costruttore (docs/costruttore.md): nome e sorgente, una frase per pezzo, separati da tab.
+    pub screens: Vec<(String, String)>,
+    /// Regole «quando… allora…»: nome e sorgente.
+    pub rules: Vec<(String, String)>,
 }
 
 fn esc(s: &str) -> String {
@@ -206,6 +210,12 @@ impl Base {
         let mut b = Base::default();
         for l in s.lines() {
             let (k, rest) = l.split_once(' ').unwrap_or((l, ""));
+            if k == "screen" || k == "rule" {
+                let (n, src) = rest.split_once('\t').unwrap_or((rest, ""));
+                let v = if k == "screen" { &mut b.screens } else { &mut b.rules };
+                v.push((unesc(n), unesc(src)));
+                continue;
+            }
             let Some(t) = b.tables.last_mut().filter(|_| k != "table") else {
                 if k == "table" {
                     b.tables.push(Table { name: rest.into(), next: 1, ..Table::default() });
@@ -252,6 +262,11 @@ impl Base {
                     o.push_str(&esc(c));
                 }
                 o.push('\n');
+            }
+        }
+        for (k, v) in [("screen", &self.screens), ("rule", &self.rules)] {
+            for (n, src) in v {
+                o.push_str(&format!("{k} {}\t{}\n", esc(n), esc(src)));
             }
         }
         o
