@@ -61,4 +61,5 @@ Scelta di Ivan (12/12/2026): installer **dentro HaikuOS**, come Ubuntu, non un p
 - **Prove:** `cargo test` in `apps/disks` (installazione + `fsck.fat`, flusso dei passi) e `x86/scripts/test-installer.sh` (dalla ISO in QEMU su disco vuoto, poi avvio UEFI dal disco).
 - **Non provato:** PC vero, chiavetta USB vera, dischi NVMe/AHCI veri, Secure Boot sul disco installato.
 - **Prova QEMU** (`test-installer.sh`): Schema (consigliato già scelto, frecce su/giù), Tu (nome e password digitati), installazione, avvio UEFI dal disco con utente letto da /Library/Accounts.
-- **Prossimi:** icona nella scrivania, ridimensionare partizioni NTFS/ext4 da «Accanto», slot A/B anche accanto (grub.cfg per etichetta), cifratura del volume Dati, GRUB firmato sul disco.
+- **Secure Boot sul disco installato:** fatto e provato in QEMU, vedi secure-boot.md.
+- **Prossimi:** icona nella scrivania, ridimensionare partizioni NTFS/ext4 da «Accanto», slot A/B anche accanto (grub.cfg per etichetta), cifratura del volume Dati, 

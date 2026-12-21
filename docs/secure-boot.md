@@ -25,6 +25,12 @@ openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 \
 
 Requisiti: `openssl`, `sbsigntool`, `mtools`, `grub-efi-amd64-bin` (GRUB 2.12).
 
+## Disco installato
+
+Dal 21/12/2026 anche il disco scritto dall'installer è verificato come la ISO: `EFI/BOOT/BOOTX64.EFI` è firmato Secure Boot, ha la chiave GPG nel nucleo (`--disable-shim-lock`) e ogni file di `boot/` ha il suo `.sig` (nomi lunghi FAT/LFN scritti da `apps/disks/src/fat32.rs`). Gli aggiornamenti scrivono gli stessi `.sig` (`slot.tar`, docs/aggiornamenti.md §4). `grubenv` non ha firma (GRUB lo salta). Le voci Windows e Altro disco spengono la verifica solo per sé (`check_signatures=no`): da verificare su un PC con Windows, e con il blocco di Secure Boot attivo l'avvio di Windows passa dal menu del firmware.
+
+Prova: `x86/scripts/test-installer.sh` installa dalla ISO, avvia il disco con Secure Boot (`OVMF_CODE_4M.secboot.fd`, chiave in PK/KEK/db) e poi con un kernel alterato nello slot A, che GRUB deve rifiutare.
+
 ## Provare
 
 `bash scripts/test-secure-boot.sh` (dopo `mkiso.sh`). Usa `OVMF_CODE_4M.secboot.fd` con il certificato in PK, KEK e db (`virt-fw-vars`, `pip install virt-firmware`):

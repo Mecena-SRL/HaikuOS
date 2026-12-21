@@ -137,6 +137,49 @@ fn short(name: &str) -> Option<([u8; 11], u8)> {
     Some((n, if low(b) { 0x08 } else { 0 } | if low(e) { 0x10 } else { 0 }))
 }
 
+/// Voci di nome lungo (LFN) che precedono la voce corta: 0 se il nome è già 8.3.
+fn lfn_count(name: &str) -> usize {
+    if short(name).is_some() { 0 } else { name.chars().count().div_ceil(13) }
+}
+
+/// Nome corto di un nome lungo, unico nella cartella (`KERNEL~1.SIG`).
+fn alias(name: &str, used: &[[u8; 11]]) -> [u8; 11] {
+    let up = |s: &str, n: usize| -> Vec<u8> { s.bytes().filter(u8::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).take(n).collect() };
+    let (b, e) = name.rsplit_once('.').unwrap_or((name, ""));
+    (1u32..).map(|k| {
+        let tail = format!("~{k}");
+        let mut n = [b' '; 11];
+        let base = up(b, 8 - tail.len());
+        n[..base.len()].copy_from_slice(&base);
+        n[base.len()..base.len() + tail.len()].copy_from_slice(tail.as_bytes());
+        let ext = up(e, 3);
+        n[8..8 + ext.len()].copy_from_slice(&ext);
+        n
+    }).find(|n| !used.contains(n)).unwrap()
+}
+
+/// Voci LFN (dall'ultima alla prima) per `name`, legate al nome corto `short`.
+fn lfn_entries(name: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
+    let sum = short.iter().fold(0u8, |s, &c| (s >> 1).wrapping_add((s & 1) << 7).wrapping_add(c));
+    let mut u: Vec<u16> = name.encode_utf16().collect();
+    if u.len() % 13 != 0 {
+        u.push(0);
+    }
+    u.resize(u.len().div_ceil(13) * 13, 0xFFFF);
+    let n = u.len() / 13;
+    (0..n).rev().map(|k| {
+        let mut e = [0u8; 32];
+        e[0] = (k + 1) as u8 | if k + 1 == n { 0x40 } else { 0 };
+        e[11] = 0x0F;
+        e[13] = sum;
+        for (i, c) in u[k * 13..k * 13 + 13].iter().enumerate() {
+            let o = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30][i];
+            e[o..o + 2].copy_from_slice(&c.to_le_bytes());
+        }
+        e
+    }).collect()
+}
+
 fn entry(name: [u8; 11], case: u8, attr: u8, cl: u32, size: u32) -> [u8; 32] {
     let mut e = [0u8; 32];
     e[..11].copy_from_slice(&name);
@@ -150,7 +193,7 @@ fn entry(name: [u8; 11], case: u8, attr: u8, cl: u32, size: u32) -> [u8; 32] {
     e
 }
 
-/// Copia file (percorso con `/`, nomi 8.3) su un volume appena formattato da `format`:
+/// Copia file (percorso con `/`, nomi 8.3 o lunghi con LFN, come `kernel.bin.sig`) su un volume appena formattato da `format`:
 /// cartelle create, cluster contigui. Non adatto a volumi già usati.
 pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), FatError> {
     use alloc::collections::BTreeMap;
@@ -168,7 +211,9 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
         let mut parent = String::new();
         let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
         for (k, name) in parts.iter().enumerate() {
-            short(name).ok_or(FatError::Name)?;
+            if name.len() > 255 || !name.is_ascii() || name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']) {
+                return Err(FatError::Name);
+            }
             let me = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
             let last = k + 1 == parts.len();
             let list = dirs.get_mut(&parent).unwrap();
@@ -190,7 +235,7 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
         }
         first
     };
-    let dir_cl: BTreeMap<String, u32> = dirs.iter().map(|(k, v)| (k.clone(), chain(((v.len() as u64 + 2) * 32).div_ceil(csz)))).collect();
+    let dir_cl: BTreeMap<String, u32> = dirs.iter().map(|(k, v)| (k.clone(), chain(((v.iter().map(|(n, _)| 1 + lfn_count(n)).sum::<usize>() as u64 + 2) * 32).div_ceil(csz)))).collect();
     let file_cl: Vec<u32> = files.iter().map(|(_, b)| if b.is_empty() { 0 } else { chain((b.len() as u64).div_ceil(csz)) }).collect();
     let at = |cl: u32| p.first + data + (cl as u64 - 2) * spc;
     // Contenuto delle cartelle (la radice tiene l'etichetta scritta da `format`).
@@ -204,8 +249,18 @@ pub fn write_files(d: &Dev, p: &Part, files: &[(&str, &[u8])]) -> Result<(), Fat
             buf.extend_from_slice(&entry(*b".          ", 0, 0x10, cl, 0));
             buf.extend_from_slice(&entry(*b"..         ", 0, 0x10, up, 0));
         }
+        let mut used: Vec<[u8; 11]> = list.iter().filter_map(|(n, _)| short(n).map(|s| s.0)).collect();
         for (name, f) in list {
-            let (n, case) = short(name).unwrap();
+            let (n, case) = short(name).unwrap_or_else(|| {
+                let a = alias(name, &used);
+                used.push(a);
+                (a, 0)
+            });
+            if lfn_count(name) > 0 {
+                for e in lfn_entries(name, &n) {
+                    buf.extend_from_slice(&e);
+                }
+            }
             let me = if path.is_empty() { name.clone() } else { format!("{path}/{name}") };
             buf.extend_from_slice(&match f {
                 Some(i) => entry(n, case, 0x20, file_cl[*i], files[*i].1.len() as u32),
@@ -256,9 +311,10 @@ pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
     let mut cl = u32::from_le_bytes(bs[44..48].try_into().ok()?);
     let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     for (k, name) in parts.iter().enumerate() {
-        let (want, _) = short(name)?;
+        let want = short(name).map(|s| s.0);
         // Voci della cartella, cluster per cluster.
         let mut hit = None;
+        let mut lname: Vec<u16> = Vec::new();
         let mut c = cl;
         'dir: while (2..0x0FFF_FFF8).contains(&c) {
             let buf = sector::read(d, at(c), spc).ok()?;
@@ -266,9 +322,24 @@ pub fn find(d: &Dev, p: &Part, path: &str) -> Option<(u64, u32)> {
                 if e[0] == 0 {
                     break 'dir;
                 }
-                if e[0] != 0xE5 && e[11] != 0x0F && e[..11] == want {
-                    hit = Some(e.to_vec());
-                    break 'dir;
+                if e[0] == 0xE5 {
+                    lname.clear();
+                } else if e[11] == 0x0F {
+                    // Voce di nome lungo: 13 caratteri UTF-16 al posto (seq-1)*13.
+                    let at = (e[0] as usize & 0x3F).saturating_sub(1) * 13;
+                    if lname.len() < at + 13 {
+                        lname.resize(at + 13, 0);
+                    }
+                    for (i, o) in [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30].into_iter().enumerate() {
+                        lname[at + i] = u16::from_le_bytes([e[o], e[o + 1]]);
+                    }
+                } else {
+                    let long = char::decode_utf16(lname.iter().copied().take_while(|&c| c != 0 && c != 0xFFFF)).flatten().collect::<String>();
+                    if want.map_or(!long.is_empty() && long.eq_ignore_ascii_case(name), |w| e[..11] == w) {
+                        hit = Some(e.to_vec());
+                        break 'dir;
+                    }
+                    lname.clear();
                 }
             }
             c = next(c)?;
