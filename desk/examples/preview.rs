@@ -9,6 +9,11 @@ use haiku_desk::{Desk, Overlay, Time};
 
 fn shot(d: &mut Desk, dir: &str, name: &str) {
     d.settle();
+    snap(d, dir, name);
+}
+
+/// Come `shot` ma senza far passare il tempo (lo stato preparato a mano resta com'è).
+fn snap(d: &mut Desk, dir: &str, name: &str) {
     let (w, h) = (d.dw as usize, d.dh as usize);
     let mut buf = vec![0u32; w * h];
     let t0 = std::time::Instant::now();
@@ -42,6 +47,11 @@ fn cells(d: &mut Desk, dir: &str, name: &str) {
     png::write(&format!("{dir}/{name}_{}x{}.png", g.w, g.h), iw, ih, &img);
 }
 
+fn phone_of(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::phone::PhoneApp {
+    let a = d.app_of(id).unwrap();
+    unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::phone::PhoneApp) }
+}
+
 fn files_of(d: &mut Desk, id: u32) -> &mut Files {
     let a = d.app_of(id).unwrap();
     unsafe { &mut *(a.as_mut() as *mut dyn haiku_desk::app::App as *mut Files) }
@@ -61,12 +71,23 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
             Ok(n)
         }
     }
-    if host != "carta.haikuos.org" {
-        return Err(web::http::HttpError::Transport("rete finta".into()));
+    // Altri siti noti: una pagina di prova col loro nome, per vedere più schede.
+    let other = [("it.wikipedia.org", "Game Boy Advance - Wikipedia"), ("www.rust-lang.org", "Rust Programming Language"), ("www.openstreetmap.org", "OpenStreetMap")];
+    let login = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
+    if host == "scarica.haikuos.org" {
+        let body = "immagine di prova di HaikuOS 0.5\n".repeat(64);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"haiku-0.5.iso\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        return Ok(Box::new(Reply((head + &body).into_bytes(), 0)));
     }
-    let body = include_str!("carta.html");
+    let body = match other.iter().find(|o| o.0 == host) {
+        Some((_, t)) => format!("<meta name=theme-color content={}><title>{t}</title><nav style=\"position:sticky;top:0;background:#fffcf7;padding:8px 0;border-bottom:1px solid #dcd6cc\"><b>{t}</b> · <a href=/>Voce</a> · <a href=/>Discussione</a></nav><h1>{t}</h1>", if host.contains("rust") {"#F8E5C8"} else {"#2B59E8"}) + &"<p>Pagina di prova della rete finta: testo che riempie la pagina per poterla scorrere.</p>".repeat(40),
+        None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
+        None if host == "modulo.haikuos.org" => "<title>Iscrizione</title><body style=\"margin:0;padding:12px 16px\"><select name=lingua><option>Italiano<option>English<option selected>Français<option>Deutsch<option>Español</select><h1>Iscriviti al diario</h1><p>Scegli la lingua delle lettere.</p></body>".into(),
+        None if host == "accesso.poste.it" || host == "p0ste.it" => login.into(),
+        None => return Err(web::http::HttpError::Transport("rete finta".into())),
+    };
     let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    Ok(Box::new(Reply((head + body).into_bytes(), 0)))
+    Ok(Box::new(Reply((head + &body).into_bytes(), 0)))
 }
 
 fn type_in(d: &mut Desk, text: &str) {
@@ -112,7 +133,8 @@ fn main() {
         haiku_desk::lang::set(haiku_desk::lang::Lang::En);
     }
     let only = a.get(4).cloned();
-    let scale = if w >= 2560 { 512 } else { 256 };
+    // HAIKU_SCALE=2: stessi punti, pixel doppi (anteprime nitide da mostrare).
+    let scale = std::env::var("HAIKU_SCALE").ok().and_then(|s| s.parse::<i32>().ok()).map_or(if w >= 2560 { 512 } else { 256 }, |k| k * 256);
     let want = |n: &str| only.as_deref().map_or(true, |o| o == n);
     // HAIKU_HOUR forza l'ora (le quattro luci di Carta e luce: 7, 12, 17, 22).
     let fixed: Option<u32> = std::env::var("HAIKU_HOUR").ok().and_then(|s| s.parse().ok());
@@ -121,16 +143,237 @@ fn main() {
         let mut d = Desk::new(w, h, scale);
         // HAIKU_TOUCH: schermo a tocco senza mouse (forme tablet e telefono, docs/forme.md).
         if std::env::var("HAIKU_TOUCH").is_ok() {
-            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false, celle: false });
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
         }
         // HAIKU_PAD: solo pad, come una TV o un palmare (forma console).
         if std::env::var("HAIKU_PAD").is_ok() {
-            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false, celle: false });
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: true, puntatore: false, celle: false, tasti: false });
         }
         d.set_time(Time { year: 2026, month: 12, day: 1, hour, min: 30, sec: 0 });
         d.tick(1000);
         d
     };
+    if want("isola") {
+        // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        let a = d.isola_view()[0].0;
+        d.click(a.cx(), a.cy());
+        d.settle();
+        if let Some(m) = d.isola_view().into_iter().find(|s| s.1 == "Formato" || s.1 == "Modifica") {
+            d.click(m.0.cx(), m.0.cy());
+        }
+        snap(&mut d, &dir, "isola");
+    }
+    if want("menu_isola") {
+        // I menu dell'isola dell'app aperti uno per uno; poi la barra trasparente con tutte le voci.
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        let a = d.isola_view()[0].0;
+        d.click(a.cx(), a.cy());
+        d.settle();
+        // Il primo con un clic, gli altri passandoci sopra (come sul Mac: il menu segue il puntatore).
+        for (k, (r, _)) in d.isola_view().into_iter().enumerate().skip(1).take(4) {
+            if k == 1 {
+                d.click(r.cx(), r.cy());
+            } else {
+                d.pointer(r.cx(), r.cy());
+            }
+            d.settle();
+            snap(&mut d, &dir, &format!("menu_isola_{k}"));
+        }
+        d.key(Key::Esc, Mods::NONE);
+        d.cfg.isole = 2;
+        d.settle();
+        d.invalidate();
+        snap(&mut d, &dir, "barra_trasparente");
+        let m = d.isola_view()[2].0;
+        d.click(m.cx(), m.cy());
+        d.settle();
+        snap(&mut d, &dir, "barra_trasparente_menu");
+    }
+    if want("isola_freccia") {
+        // La freccia dell'isola dell'app (Ivan 21/12/2026): le sezioni escono in 200 ms e la freccia
+        // corre in fondo girandosi; un clic su ‹ le richiude. Poi lo stesso a tutto schermo.
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        let mut film = |d: &mut Desk, nome: &str| {
+            let f = d.freccia_isola();
+            d.click(f.cx(), f.cy());
+            let t0 = d.now;
+            for i in 0..12 {
+                d.tick(t0 + i * 20);
+                d.invalidate();
+                snap(d, &dir, &format!("{nome}_{i:02}"));
+            }
+        };
+        film(&mut d, "freccia_apre");
+        film(&mut d, "freccia_chiude");
+        d.toggle_full(id);
+        d.settle();
+        d.pointer(640, 1);
+        d.settle();
+        film(&mut d, "freccia_pieno");
+        let m = d.isola_view()[2].0;
+        d.click(m.cx(), m.cy());
+        d.settle();
+        snap(&mut d, &dir, "freccia_pieno_menu");
+    }
+    if want("regolazioni") {
+        // Isola dello stato e Regolazioni (Ivan 21/12/2026): un segno acceso, tre dietro la freccia,
+        // l'isola allungata, la capsula ambra con le icone, il foglio «cinque, sette, cinque».
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.battery = Some(87);
+        d.focus_mode = true;
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_1_segno");
+        d.cfg.contrasto = true;
+        d.cfg.lettore = true;
+        d.rec = Some(haiku_desk::desk::Recording { area: haiku_desk::geom::Rect::new(0, 0, 10, 10), frames: Vec::new(), last: 0, t0: 0 });
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_2_freccia");
+        let f = d.isola_stato().1;
+        d.click(f.cx(), f.cy());
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_3_lunga");
+        d.key(Key::Esc, Mods::NONE);
+        (d.cfg.contrasto, d.cfg.lettore, d.rec) = (false, false, None);
+        let song = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[0];
+        if let haiku_desk::fs::Kind::Audio { title, artist, secs, .. } = d.fs.node(song).kind.clone() {
+            (d.media.title, d.media.artist, d.media.dur) = (title, artist, secs * 1000);
+        }
+        (d.media.track, d.media.pos, d.media.playing, d.media.volume) = (Some(song), 72_000, true, 560);
+        d.brightness = 1000; // il velo della luce bassa scurirebbe la prova
+        let p = d.isola_stato().0;
+        d.click(p.cx(), p.cy());
+        d.tick(d.now + 400);
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_4_foglio");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.invalidate();
+        snap(&mut d, &dir, "regolazioni_5_tasti");
+    }
+    if want("stato") {
+        // Isola dello stato: capsula ambra mentre si registra lo schermo, Silenzio, Spegni.
+        let mut d = new(12);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        d.battery = Some(87);
+        d.focus_mode = true;
+        d.rec = Some(haiku_desk::desk::Recording { area: haiku_desk::geom::Rect::new(0, 0, 10, 10), frames: Vec::new(), last: 0, t0: 0 });
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Music, None);
+        d.settle();
+        snap(&mut d, &dir, "stato");
+    }
+    if want("cerchi") {
+        // I tre cerchi della finestra: a riposo, poi col puntatore su ognuno (cerchi_1..3).
+        let mut d = new(12);
+        let b = d.open(AppKind::Files, None);
+        let a = d.open(AppKind::Documents, None);
+        d.settle();
+        d.set_frame(b, haiku_desk::geom::Rect::new(60, 60, 520, 300));
+        d.set_frame(a, haiku_desk::geom::Rect::new(300, 200, 760, 480));
+        d.settle();
+        snap(&mut d, &dir, "cerchi_0");
+        let hh = d.th.head_h;
+        for k in 1..=3 {
+            // Il puntatore nella presa, sotto il cerchio, perché il segno si veda.
+            d.pointer(300 + hh / 2 + (k - 1) * hh * 5 / 8 + 6, 200 + hh - 6);
+            d.tick(d.now + 200);
+            d.invalidate();
+            snap(&mut d, &dir, &format!("cerchi_{k}"));
+        }
+    }
+    if want("pieno") {
+        // Foglio a tutto schermo: i comandi della finestra stanno nell'isola dell'app.
+        let mut d = new(12);
+        d.cfg.isole = std::env::var("HAIKU_ISOLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        d.toggle_full(id);
+        d.settle();
+        d.pointer(640, if std::env::var("HAIKU_TOP").is_ok() { 1 } else { 400 });
+        snap(&mut d, &dir, "pieno");
+    }
+    if want("tavoli") {
+        // Tre tavoli: i puntini accanto all'ora (il secondo è quello davanti).
+        let mut d = new(12);
+        d.notify(AppKind::Mail, "Nuovo messaggio", "");
+        d.add_space();
+        d.add_space();
+        d.go_space(1);
+        d.open(AppKind::Music, None);
+        d.settle();
+        snap(&mut d, &dir, "tavoli");
+    }
+    if want("analisi") {
+        // docs/analisi-ui-ux.md: vassoio degli appunti (Super+V) e foglio dei tasti (Super+/).
+        let mut d = new(12);
+        d.open(AppKind::Editor, None);
+        d.settle();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        for t in ["Lista della spesa: pane, latte", "https://haikuos.org/manuale", "Riunione giovedì alle 10"] {
+            d.type_text(t);
+            d.key(Key::Char('a'), ctrl);
+            d.key(Key::Char('c'), ctrl);
+        }
+        d.key(Key::Char('v'), Mods::CMD);
+        shot(&mut d, &dir, "vassoio");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('/'), Mods::CMD);
+        shot(&mut d, &dir, "tasti");
+        d.key(Key::Esc, Mods::NONE);
+        let f = d.open(AppKind::Files, None);
+        let _ = f;
+        d.key(Key::Char('a'), Mods::CMD);
+        shot(&mut d, &dir, "pannello");
+        d.menu_action(934);
+        shot(&mut d, &dir, "contrasto");
+        d.key(Key::Char('a'), Mods::CMD);
+        d.menu_action(934);
+        d.pointer(d.w / 3, d.h / 3);
+        d.key(Key::Char('+'), Mods::CMD);
+        d.key(Key::Char('+'), Mods::CMD);
+        shot(&mut d, &dir, "lente");
+        d.key(Key::Char('-'), Mods::CMD);
+        d.key(Key::Char('-'), Mods::CMD);
+        d.menu_action(935);
+        d.key(Key::Char('/'), Mods::CMD);
+        let r = d.menu_rect_of(4);
+        d.pointer(r.x + 30, r.cy());
+        d.tick(9_000);
+        shot(&mut d, &dir, "lettore");
+    }
+    if want("messaggi") {
+        // Messaggi con conversazioni di prova (SMS, Trama, gruppo, carta, adesivo), nelle quattro forme:
+        // `… 240 320` (tasti), `HAIKU_TOUCH=1 … 360 780`, `HAIKU_TOUCH=1 … 960 600`, `… 1280 800`.
+        let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
+        let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
+        let mut t = String::from("S\t0\t12\t1\t1\t5\t0\n");
+        let parts = [
+            c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
+            m(0, 3, "\u{5}luogo\u{5}Trattoria da Nino\u{5}via Roma 12, ore 20"),
+            m(0, 4, "\u{5}adesivo\u{5}Bravo\u{5}"), m(1, 5, "\u{5}adesivo\u{5}Grazie\u{5}"),
+            c(2, 1, 0, 0, "Mamma", "+393331112233"), m(0, 1, "Hai mangiato?"), m(1, 2, "Sì, tranquilla"),
+            c(3, 0, 0, 0, "Condominio", "g:77"), m(0, 1, "Marco: assemblea giovedì"),
+        ];
+        t.push_str(&parts.concat());
+        haiku_desk::messaggi_dati::put(t);
+        let mut d = new(10);
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "messaggi_elenco");
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "messaggi_chat");
+        d.overlay = Overlay::None;
+    }
     if want("griglia") {
         let mut d = new(10);
         let id = d.open(AppKind::Griglia, None);
@@ -281,7 +524,7 @@ fn main() {
         type_in(&mut d, "capoverso");
         shot(&mut d, &dir, "desk_documenti_sostituisci");
         d.key(Key::Esc, Mods::NONE);
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_documenti");
     }
     if want("browser") {
@@ -311,6 +554,16 @@ fn main() {
         let mut scratch = vec![0u32; d.dw as usize * d.dh as usize];
         d.frame(&mut scratch, d.dw as usize);
         shot(&mut d, &dir, "browser_pagina");
+        {
+            // Foglio Protezione: un clic sul lucchetto.
+            let f = d.frame_of(id).unwrap();
+            // Il lucchetto è all'inizio dell'indirizzo, nell'intestazione dopo la linguetta e ‹ › ↻.
+            let z = d.zone_of(id).filter(|z| z.w > 0).unwrap_or(Rect::new(f.x, f.y, f.w, 48));
+            let b = if z.h <= 40 { z.h } else { (z.h - 12).clamp(26, 36) };
+            d.click(z.x + 16, z.y + z.h / 2);
+            shot(&mut d, &dir, "browser_protezione");
+            d.key(Key::Esc, Mods::NONE);
+        }
         let f = d.frame_of(id).unwrap();
         d.right(f.x + f.w * 2 / 3, f.y + f.h * 2 / 3);
         shot(&mut d, &dir, "browser_menu");
@@ -322,6 +575,99 @@ fn main() {
         d.key(Key::Esc, Mods::NONE);
         d.key(Key::Char('h'), ctrl);
         shot(&mut d, &dir, "browser_cronologia");
+        // Più schede nello stesso foglio: Ctrl+T e un indirizzo, tre volte.
+        d.key(Key::Left, Mods { alt: true, ..Mods::NONE });
+        for u in ["it.wikipedia.org", "www.rust-lang.org", "www.openstreetmap.org"] {
+            d.key(Key::Char('t'), ctrl);
+            d.settle();
+            type_in(&mut d, u);
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+            d.settle();
+        }
+        shot(&mut d, &dir, "browser_schede");
+        d.key(Key::Char('b'), ctrl);
+        shot(&mut d, &dir, "browser_pannello");
+        d.key(Key::Char('b'), ctrl);
+        for u in ["carta.haikuos.org", "it.wikipedia.org", "www.rust-lang.org", "www.openstreetmap.org"] {
+            d.key(Key::Char('t'), ctrl);
+            d.settle();
+            type_in(&mut d, u);
+            d.key(Key::Enter, Mods::NONE);
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+            d.settle();
+        }
+        shot(&mut d, &dir, "browser_tante");
+        // Rotella in giù sulla pagina: l'intestazione si ritira a striscia (un clic la riapre).
+        let f = d.frame_of(id).unwrap_or_default();
+        let _ = f;
+        d.event(haiku_desk::input::Event::Wheel(-2));
+        shot(&mut d, &dir, "browser_striscia");
+        // Un file al posto della pagina: va in Download e il pannello si apre su Scaricati.
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "scarica.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        shot(&mut d, &dir, "browser_scaricati");
+        // Menu a tendina di un modulo: un clic sul select apre le opzioni sotto il campo.
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "modulo.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        let f = d.frame_of(id).unwrap_or_default();
+        d.click(f.x + 40, f.y + 58);
+        shot(&mut d, &dir, "browser_tendina");
+    }
+    if want("contatti_app") {
+        // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`
+        // (telefono), `… 960 600` (tablet), `… 1280 800` (scrivania), `… 240 320` (a tasti).
+        use haiku_contatti::Contact;
+        let mut d = new(13);
+        if d.w < 300 {
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        }
+        d.set_time(Time { year: 2026, month: 12, day: 19, hour: 13, min: 27, sec: 0 });
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        let id = d.open(AppKind::Contacts, f);
+        d.settle();
+        let k = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::contacts::Contacts) };
+        let c = |d: &mut Desk| &mut k(d).c;
+        for (i, g) in [(1, "Lavoro"), (3, "Famiglia"), (5, "Amici"), (6, "Famiglia")] {
+            let mut p = c(&mut d).book.get(i).unwrap().clone();
+            p.groups = vec![g.into()];
+            c(&mut d).book.put(p).unwrap();
+        }
+        let tel = c(&mut d).book.get(1).unwrap().phones[0].clone();
+        c(&mut d).book.put(Contact { name: "A. Rossi".into(), phones: vec![tel, "025550142".into()], emails: vec!["a.rossi@esempio.it".into()], groups: vec!["Lavoro".into()], ..Contact::default() }).unwrap();
+        c(&mut d).refresh();
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_elenco");
+        c(&mut d).sel = Some(3);
+        c(&mut d).page = true;
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_scheda");
+        // Chiama dalla scheda: il Telefono si apre e compone.
+        d.key(Key::Enter, Mods { ctrl: true, ..Mods::NONE });
+        d.settle();
+        shot(&mut d, &dir, "contatti_chiama");
+        c(&mut d).page = false;
+        c(&mut d).menu(13);
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_doppioni");
+        c(&mut d).dup = false;
+        c(&mut d).group = Some("Famiglia".into());
+        c(&mut d).refresh();
+        k(&mut d).sync();
+        shot(&mut d, &dir, "contatti_gruppo");
     }
     if want("contatti") {
         // Gli amici di Scaricati aperti con Contatti (come «Apri con» da File).
@@ -340,6 +686,240 @@ fn main() {
             d.key(Key::Enter, Mods::NONE);
         }
         shot(&mut d, &dir, "contatti_modifica");
+    }
+    if want("fotocamera") {
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Camera, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::camera::Camera) };
+        shot(&mut d, &dir, "fotocamera");
+        // Video, Pro: Ripresa, Big 6 con l'otturatore aperto, Fn, MENU.
+        for (k, n) in [(9u32, ""), (0x70, "fotocamera_pro"), (0x62, "fotocamera_big6"), (0x66, "fotocamera_fn"), (0x6D, "fotocamera_menu")] {
+            c.c.key(k);
+            if !n.is_empty() {
+                shot(&mut d, &dir, n);
+            }
+        }
+        for k in [haiku_fotocamera::K_DOWN, 13, 13] {
+            c.c.key(k);
+        }
+        shot(&mut d, &dir, "fotocamera_codec");
+    }
+    if want("browser_password") {
+        // Password nel Browser: sulla pagina di accesso di un sito salvato la riga per copiare;
+        // su un sito che lo imita l'avviso corallo e niente da copiare.
+        use haiku_desk::app::App;
+        use haiku_password::vault::{Field, Item, Kind};
+        haiku_desk::apps::web::set_net(fake_net);
+        haiku_desk::password_dati::set_key([5; 32]);
+        let it = Item { kind: Kind::Login, id: [1; 16], when: 1, fields: vec![(Field::Site, "poste.it".into()), (Field::User, "ivan".into()), (Field::Secret, "kpqrwz-mta7hc".into()), (Field::Totp, "otpauth://totp/Poste?secret=JBSWY3DPEHPK3PXP".into())] };
+        haiku_desk::password_dati::save(&[it], &mut |b: &mut [u8]| b.fill(9));
+        let mut d = new(10);
+        let id = d.open(AppKind::Browser, None);
+        d.settle();
+        let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::web::Web) };
+        w.go("https://accesso.poste.it/");
+        d.settle();
+        shot(&mut d, &dir, "browser_password");
+        w.go("https://p0ste.it/");
+        d.settle();
+        shot(&mut d, &dir, "browser_password_finto");
+    }
+    if want("gestionale") {
+        // Gestionale (docs/gestionale.md): l'archivio d'esempio Negozio, la scheda di una riga, la lavagna
+        // della vista «Per stato», il tipo di un campo nuovo.
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Base, None);
+        d.settle();
+        shot(&mut d, &dir, "gestionale");
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+        (c.c.sel, c.c.col) = (Some(2), 3);
+        shot(&mut d, &dir, "gestionale_scheda");
+        c.c.menu(202);
+        c.c.sel = None;
+        shot(&mut d, &dir, "gestionale_lavagna");
+        c.c.menu(203);
+        shot(&mut d, &dir, "gestionale_grafico");
+        c.c.menu(13);
+        shot(&mut d, &dir, "gestionale_modelli");
+        c.c.key(27);
+        c.c.menu(200);
+        c.c.menu(2);
+        for ch in "Sconto\n".chars() {
+            c.c.key(if ch == '\n' { 13 } else { ch as u32 });
+        }
+        shot(&mut d, &dir, "gestionale_campo");
+    }
+    if want("costruttore") {
+        // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
+        use haiku_desk::app::App;
+        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200)] {
+            let mut d = new(10);
+            let id = d.open(AppKind::Base, None);
+            d.settle();
+            let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+            c.c.base = Default::default();
+            c.c.base.add_table("Note");
+            c.c.menu(17);
+            for ch in frase.chars() {
+                c.c.key(ch as u32);
+            }
+            c.c.key(13);
+            shot(&mut d, &dir, &format!("costruttore_{k}_proposta"));
+            c.c.key(13);
+            c.c.menu(vista);
+            shot(&mut d, &dir, &format!("costruttore_{k}"));
+            c.c.screen = Some(0);
+            if k == 2 {
+                for ch in "Ci vediamo alle 8".chars() {
+                    c.c.key(ch as u32);
+                }
+                c.c.key(13);
+                for ch in "Porto il vino".chars() {
+                    c.c.key(ch as u32);
+                }
+            }
+            if k == 0 {
+                c.c.today = "2026-12-21".into();
+                c.c.msg = c.c.rule_test(0);
+            }
+            shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
+        }
+    }
+    if want("appunti") {
+        // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
+        // e il Diario di oggi. Sul telefono: `HAIKU_TOUCH=1 preview 384 640 DIR appunti`.
+        use haiku_desk::app::App;
+        let mut d = new(10);
+        let id = d.open(AppKind::Notes, None);
+        d.settle();
+        shot(&mut d, &dir, "appunti");
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::appunti::Appunti) };
+        let i = c.c.notes.iter().position(|n| n.0 == "Progetti/Progetto Alba").unwrap();
+        c.c.open(i);
+        c.c.t.go(haiku_appunti::at(7, 30), false);
+        shot(&mut d, &dir, "appunti_viva");
+        c.c.t.go(haiku_appunti::at(0, 0), false);
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-12i8 as u8 as u32));
+        shot(&mut d, &dir, "appunti_immagini");
+        c.c.menu(28);
+        shot(&mut d, &dir, "appunti_modelli");
+        c.c.pick = None;
+        c.c.models = false;
+        c.c.from_model("Riunione");
+        shot(&mut d, &dir, "appunti_riunione");
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | 12);
+        c.c.key(haiku_appunti::K_CTRL | 'd' as u32);
+        type_in(&mut d, "Oggi ho provato [[Benvenuto in Appunti]] #diario");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "appunti_diario");
+        type_in(&mut d, "/ta");
+        shot(&mut d, &dir, "appunti_slash");
+        d.key(Key::Esc, Mods::NONE);
+        let i = c.c.notes.iter().position(|n| n.0 == "Lavagna dei progetti").unwrap();
+        c.c.open(i);
+        let r = c.c.t.lines.len() - 1;
+        c.c.t.go(haiku_appunti::at(r, 0), false);
+        shot(&mut d, &dir, "appunti_lavagna");
+        if d.w >= 1000 {
+            // La carta «Progetto Alba» trascinata da «in corso» a «fatto».
+            use haiku_desk::input::Event;
+            d.pointer(730, 320);
+            d.event(Event::Button { left: true, right: false, middle: false });
+            for x in (740..=880).step_by(20) {
+                d.pointer(x, 330);
+            }
+            snap(&mut d, &dir, "appunti_trascina");
+            d.event(Event::Button { left: false, right: false, middle: false });
+            shot(&mut d, &dir, "appunti_spostata");
+        }
+        c.c.key(haiku_appunti::K_SYS | haiku_appunti::SYS_WHEEL | (-8i8 as u8 as u32));
+        shot(&mut d, &dir, "appunti_tabella");
+        let i = c.c.notes.iter().position(|n| n.0 == "Idee per Alba.canvas").unwrap();
+        c.c.open(i);
+        shot(&mut d, &dir, "appunti_canvas");
+        if d.w >= 1000 {
+            // Scelta la scheda «Perché»: bordo e pallino per collegare.
+            use haiku_desk::input::Event;
+            d.pointer(600, 380);
+            d.event(Event::Button { left: true, right: false, middle: false });
+            d.event(Event::Button { left: false, right: false, middle: false });
+            shot(&mut d, &dir, "appunti_canvas_scelta");
+        }
+        c.c.open(c.c.notes.iter().position(|n| n.0 == "Progetti/Progetto Alba").unwrap());
+        c.c.key(haiku_appunti::K_CTRL | 'g' as u32);
+        shot(&mut d, &dir, "appunti_grafo");
+        c.c.key(haiku_appunti::K_CTRL | '.' as u32);
+        c.c.open(c.c.notes.iter().position(|n| n.0 == "Benvenuto in Appunti").unwrap());
+        shot(&mut d, &dir, "appunti_focus");
+        c.c.key(haiku_appunti::K_CTRL | '.' as u32);
+        c.c.menu(24);
+        for ch in "alba".chars() {
+            c.c.key(ch as u32);
+        }
+        shot(&mut d, &dir, "appunti_cifra");
+    }
+    if want("password") {
+        // Password (docs/password.md): voci d'esempio, Salute, modulo col generatore, Conferma.
+        use haiku_desk::app::App;
+        use haiku_portachiavi::{K_ALT, K_CTRL};
+        let mut d = new(10);
+        let id = d.open(AppKind::Passwords, None);
+        d.settle();
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::passwords::Passwords) };
+        c.c.import("name,url,username,password\nAruba PEC,https://pec.aruba.it,ivan@pec.it,kpqrwz-mta7hc-xsbnUd\nAmazon,https://amazon.it,ivan@mail.it,123456789\nBanca Sella,https://sella.it,33018,Qm7-ttrwpz-Kxbnae-Pp\nFatture in Cloud,https://fattureincloud.it,mecena,casa2019\nNetflix,https://netflix.com,casa,casa2019\nGitHub,https://github.com,ivan-94m,hhq2-WmrTz-pp9xk-Qa\n");
+        c.c.import("otpauth://totp/Aruba%20PEC:ivan?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&issuer=Aruba%20PEC otpauth://totp/GitHub:ivan-94m?secret=JBSWY3DPEHPK3PXP&issuer=GitHub");
+        c.c.note.clear();
+        c.c.key(K_ALT | '3' as u32);
+        shot(&mut d, &dir, "password");
+        c.c.key(K_ALT | '1' as u32);
+        shot(&mut d, &dir, "password_salute");
+        c.c.key(K_ALT | '2' as u32);
+        c.c.key(K_CTRL | 'n' as u32);
+        type_in(&mut d, "Router di casa");
+        shot(&mut d, &dir, "password_nuova");
+        c.c.key(27);
+        c.c.key(13);
+        shot(&mut d, &dir, "password_conferma");
+    }
+    if want("webcam") {
+        // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.
+        use haiku_desk::apps::camera::{set_sorgente, Fotogramma, Sorgente};
+        fn frame() -> Option<Fotogramma> {
+            let px = (0..640 * 480u32).map(|i| 0xFF00_0000 | (i % 640 * 255 / 640) << 16 | (i / 640 * 255 / 480) << 8 | 0x60).collect();
+            Some(Fotogramma { w: 640, h: 480, px, jpeg: Vec::new() })
+        }
+        fn archivio(n: &str, d: &[u8]) -> bool {
+            std::fs::write(std::env::temp_dir().join(n), d).is_ok()
+        }
+        set_sorgente(Sorgente { modo: |_, _, _| true, frame, fps: |w, _| if w <= 640 { 30 } else { 0 }, regola: |_| {}, archivio });
+        let mut d = new(10);
+        let id = d.open(AppKind::Camera, None);
+        d.settle();
+        shot(&mut d, &dir, "webcam");
+        use haiku_desk::app::App;
+        use haiku_fotocamera::Misura::*;
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::camera::Camera) };
+        // Pro con griglia, livella, zebra, falsi colori e cornice 2.39: lo scatto e un breve video vanno su disco.
+        c.c.key(0x70);
+        for (m, i) in [(Griglia, 1), (Livella, 1), (Zebra, 1), (Cornice, 1)] {
+            c.c.imposta(m, i);
+        }
+        c.c.inclinazione = Some(32);
+        d.settle();
+        shot(&mut d, &dir, "webcam_pro");
+        c.c.imposta(Falsi, 1);
+        c.c.imposta(Onda, 1);
+        d.settle();
+        shot(&mut d, &dir, "webcam_falsi");
+        c.c.key(32);
+        c.c.key(9);
+        c.c.key(32);
+        d.settle();
+        c.c.key(32);
+        d.settle();
     }
     if want("orologio") {
         use haiku_desk::app::App;
@@ -496,6 +1076,11 @@ fn main() {
         d.key(Key::Char('2'), alt);
         shot(&mut d, &dir, "desk_foto_album");
         d.key(Key::Char('1'), alt);
+        for c in "mare".chars() {
+            d.key(Key::Char(c), Mods::NONE);
+        }
+        shot(&mut d, &dir, "desk_foto_cerca");
+        d.key(Key::Esc, Mods::NONE);
         {
             let ph = d.app_of(id).unwrap();
             let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
@@ -508,6 +1093,12 @@ fn main() {
         d.key(Key::F(9), Mods::NONE);
         d.key(Key::Char('.'), Mods::NONE);
         shot(&mut d, &dir, "desk_foto_visore");
+        {
+            let ph = d.app_of(id).unwrap();
+            let ph = unsafe { &mut *(ph.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::photos::Photos) };
+            (ph.info, ph.editing, ph.look, ph.contrast, ph.saturation) = (false, true, 2, 150, 100);
+        }
+        shot(&mut d, &dir, "desk_foto_editor");
         // Canc: nel Cestino, avviso con «Annulla».
         d.key(Key::Delete, Mods::NONE);
         shot(&mut d, &dir, "desk_foto_cestino");
@@ -929,7 +1520,7 @@ fn main() {
         type_in(&mut d, "tasto");
         shot(&mut d, &dir, "desk_testo_kate_testo");
         // Lo stesso Testo nel terminale: una lettera per cella.
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_testo");
         d.key(Key::Esc, Mods::NONE);
         cells(&mut d, &dir, "terminale_testo_cursore");
@@ -1135,17 +1726,182 @@ fn main() {
         let mut d = new(10);
         d.open_settings("schermo");
         shot(&mut d, &dir, "forme_impostazioni");
-        // I verbi dell'app: in fondo sul telefono, nell'intestazione altrove.
+        // I verbi dell'app: nella riga del titolo sul telefono, nell'intestazione altrove.
         let mut d = new(10);
         let img = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[0];
         d.open(AppKind::Files, None);
         d.open(AppKind::Preview, Some(img));
         shot(&mut d, &dir, "forme_anteprima");
     }
+    if want("telefono") {
+        // Il telefono (docs/telefono.md): `HAIKU_TOUCH=1 preview 360 780 DIR telefono`.
+        let mut d = new(10);
+        shot(&mut d, &dir, "telefono_inizio");
+        d.show(Overlay::Launcher);
+        shot(&mut d, &dir, "telefono_indice");
+        d.type_text("fo");
+        shot(&mut d, &dir, "telefono_cerca");
+        d.show(Overlay::None);
+        d.overlay = Overlay::None;
+        let img = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Image { .. }))[0];
+        d.open(AppKind::Files, None);
+        d.open(AppKind::Editor, None);
+        type_in(&mut d, "Cara Marta,");
+        d.key(Key::Enter, Mods::NONE);
+        type_in(&mut d, "lo stesso foglio, sotto il pollice.");
+        d.open(AppKind::Preview, Some(img));
+        shot(&mut d, &dir, "telefono_app");
+        d.show(Overlay::Switcher);
+        shot(&mut d, &dir, "telefono_fogli");
+        d.overlay = Overlay::None;
+        d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
+        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Lumen Trio");
+        d.show(Overlay::Notifications);
+        shot(&mut d, &dir, "telefono_avvisi");
+        d.overlay = Overlay::None;
+        d.show(Overlay::Control);
+        shot(&mut d, &dir, "telefono_rapide");
+    }
+    if want("telefono_app") {
+        // L'app Telefono (docs/telefono.md §7) nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640
+        // DIR telefono_app` (telefono), `HAIKU_TOUCH=1 … 960 600` (tablet), `… 1280 800` (scrivania),
+        // `… 240 320` (a tasti). Sabato 19 dicembre: alle 13:27 le chiamate, alle 21:14 la chiamata.
+        use haiku_telefono::{Event, Pagina, K_CTRL};
+        let mut d = new(13);
+        if d.w < 300 {
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        }
+        let ora = |d: &mut Desk, hour, min| d.set_time(Time { year: 2026, month: 12, day: 19, hour, min, sec: 0 });
+        ora(&mut d, 13, 27);
+        let id = d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "tel_chiamate");
+        // La tastiera: 333 482 19 e l'ultima tessera accesa; sotto chi corrisponde.
+        d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+        type_in(&mut d, "33348219");
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.lit = Some(('9', a.t.sec + 1));
+        a.sync();
+        snap(&mut d, &dir, "tel_tastiera");
+        // Uno sconosciuto: risponde l'assistente e scrive dal vivo.
+        d.key(Key::Esc, Mods::NONE);
+        let a = phone_of(&mut d, id);
+        (a.t.pagina, a.t.find) = (Pagina::Chiamate, String::new());
+        a.t.ph.modem.push(Event::Ringing("+393290001122".into()));
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.voce(false, "Buongiorno, sono il corriere: ho un pacco per lei, sono al portone.");
+        a.sync();
+        shot(&mut d, &dir, "tel_filtro");
+        let a = phone_of(&mut d, id);
+        a.t.termina(false);
+        // La registrazione di Studio Ferri, ferma sulla proposta di martedì.
+        let a = phone_of(&mut d, id);
+        a.t.sel = a.t.log.iter().position(|c| c.dur == 843);
+        (a.t.pagina, a.t.pos) = (Pagina::Scheda, 50);
+        // Il telefono a tasti non ha la scheda né Protezione (si sceglie dal ☰ coi numeri).
+        phone_of(&mut d, id).sync();
+        if d.w >= 300 {
+            shot(&mut d, &dir, "tel_registrata");
+            let a = phone_of(&mut d, id);
+            a.t.pagina = Pagina::Protezione;
+            a.sync();
+            shot(&mut d, &dir, "tel_protezione");
+        }
+        // Sera: Mamma, registrata con l'avviso, la trascrizione dal vivo.
+        ora(&mut d, 21, 14);
+        let a = phone_of(&mut d, id);
+        a.t.pagina = Pagina::Chiamate;
+        a.t.chiama("3471125590");
+        a.t.ph.modem.push(Event::Connected);
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.key(K_CTRL | 'r' as u32);
+        a.t.voce(false, "Allora domenica venite a pranzo? Faccio le lasagne.");
+        a.t.voce(true, "Sì, arriviamo verso mezzogiorno.");
+        a.t.voce(false, "Portate il pane, che il forno qui è chiuso.");
+        a.t.cur.as_mut().unwrap().su = Some(a.t.sec - 272);
+        a.sync();
+        snap(&mut d, &dir, "tel_chiamata");
+        // Il menu vocale della banca diventa pulsanti; «Aspetta per me» tiene la linea.
+        let a = phone_of(&mut d, id);
+        a.t.termina(false);
+        a.t.chiama("800905117");
+        a.t.ph.modem.push(Event::Connected);
+        d.settle();
+        let a = phone_of(&mut d, id);
+        a.t.voce(false, "Per conto e carte premi 1, per mutui e prestiti premi 2. Per parlare con un operatore prema 9.");
+        a.t.comando(5);
+        a.t.cur.as_mut().unwrap().su = Some(a.t.sec - 95);
+        a.sync();
+        snap(&mut d, &dir, "tel_menu_vocale");
+    }
+    if want("tastierino") {
+        // Telefono a tasti (docs/tastierino.md): `HAIKU_PAD=1 preview 240 320 DIR tastierino`.
+        let mut d = new(10);
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        shot(&mut d, &dir, "tastierino_inizio");
+        // Menu a icone (Symbian), a elenco (tasto sinistro), cartella «Altre app» (ultima voce).
+        d.show(Overlay::Launcher);
+        for _ in 0..3 { d.key(Key::Right, Mods::NONE); }
+        shot(&mut d, &dir, "tastierino_indice");
+        let alt = Mods { alt: true, ..Mods::NONE };
+        d.event(haiku_desk::input::Event::ModsDown(alt));
+        d.event(haiku_desk::input::Event::ModsUp(Mods::NONE));
+        shot(&mut d, &dir, "tastierino_elenco");
+        d.event(haiku_desk::input::Event::ModsDown(alt));
+        d.event(haiku_desk::input::Event::ModsUp(Mods::NONE));
+        for _ in 0..4 { d.key(Key::Left, Mods::NONE); }
+        shot(&mut d, &dir, "tastierino_fondo");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "tastierino_altre");
+        d.overlay = Overlay::None;
+        d.open(AppKind::Phone, None);
+        type_in(&mut d, "3401234567");
+        shot(&mut d, &dir, "tastierino_telefono");
+        d.open(AppKind::Messages, None);
+        shot(&mut d, &dir, "tastierino_messaggi");
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        shot(&mut d, &dir, "tastierino_rubrica");
+        d.open_settings("");
+        shot(&mut d, &dir, "tastierino_impostazioni");
+        d.open(AppKind::Photos, None);
+        shot(&mut d, &dir, "tastierino_foto");
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "tastierino_foto_visore");
+    }
+    if want("tastierino_browser") {
+        // Browser sul telefono a tasti: numeri sui collegamenti, 1-9 li apre.
+        haiku_desk::apps::web::set_net(fake_net);
+        let mut d = new(10);
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+        d.open(AppKind::Browser, None);
+        d.key(Key::Char('l'), Mods { ctrl: true, ..Mods::NONE });
+        type_in(&mut d, "carta.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        let mut scratch = vec![0u32; d.dw as usize * d.dh as usize];
+        d.frame(&mut scratch, d.dw as usize);
+        d.settle();
+        shot(&mut d, &dir, "tastierino_browser");
+    }
+    if want("tastierino_app") {
+        // Ogni app sullo schermo del telefono a tasti: serve a scegliere quali stanno nel menu.
+        use haiku_desk::app::ALL_APPS;
+        for (i, k) in ALL_APPS.iter().enumerate() {
+            let mut d = new(10);
+            d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+            d.open(*k, None);
+            shot(&mut d, &dir, &format!("tapp{:02}_{}", i, k.name().replace(' ', "_")));
+        }
+    }
     if want("terminale") {
         // La scrivania intera in caratteri: `preview 640 384 DIR terminale` = 80×24 celle.
         let mut d = new(10);
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         d.open(AppKind::Files, None);
         cells(&mut d, &dir, "terminale");
         // F10 come lo manda un terminale: il ☰ del foglio davanti.

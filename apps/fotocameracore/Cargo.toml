@@ -1,0 +1,13 @@
+[package]
+name = "haiku-fotocamera"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore della Fotocamera: Foto e Video semplici, Pro come le Sony (Ripresa, Big 6, Fn, MENU); contenitori, codec, audio, risoluzioni e fotogrammi filtrati dalle capacità dell'hardware; WAV; no_std + alloc, usato dalla scrivania"
+
+[dependencies]
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

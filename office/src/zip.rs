@@ -33,8 +33,17 @@ enum Entry<'a> {
     Deflated(&'a [u8]),
 }
 
-/// Cerca la voce `name`. `None` se la voce manca o l'archivio è malformato.
-fn find_entry<'a>(zip: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
+/// Chiama `f` col nome di ogni voce, in ordine. `None` se l'archivio è malformato.
+pub fn list<'a>(zip: &'a [u8], mut f: impl FnMut(&'a [u8])) -> Option<()> {
+    walk(zip, |n| {
+        f(n);
+        false
+    })
+    .map(|_| ())
+}
+
+/// Scorre l'indice in fondo all'archivio finché `f(nome)` dice sì: torna la posizione di quella voce.
+fn walk<'a>(zip: &'a [u8], mut f: impl FnMut(&'a [u8]) -> bool) -> Option<Option<usize>> {
     // Fine dell'archivio: record EOCD (firma 0x06054b50), cerco dal fondo.
     let eocd = (0..=zip.len().checked_sub(22)?).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])?;
     let entries = u16_at(zip, eocd + 10)?;
@@ -43,31 +52,32 @@ fn find_entry<'a>(zip: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
         if zip.get(p..p + 4)? != [0x50, 0x4b, 0x01, 0x02] {
             return None;
         }
-        let method = u16_at(zip, p + 10)?;
-        let csize = u32_at(zip, p + 20)?;
         let namelen = u16_at(zip, p + 28)?;
-        let extra = u16_at(zip, p + 30)?;
-        let comment = u16_at(zip, p + 32)?;
-        let local = u32_at(zip, p + 42)?;
-        let this = zip.get(p + 46..p + 46 + namelen)?;
-        if this == name {
-            // Intestazione locale (firma 0x04034b50): i campi di lunghezza sono quelli locali.
-            if zip.get(local..local + 4)? != [0x50, 0x4b, 0x03, 0x04] {
-                return None;
-            }
-            let lnamelen = u16_at(zip, local + 26)?;
-            let lextra = u16_at(zip, local + 28)?;
-            let start = local + 30 + lnamelen + lextra;
-            let data = zip.get(start..start + csize)?;
-            return match method {
-                0 => Some(Entry::Stored(data)),
-                8 => Some(Entry::Deflated(data)),
-                _ => None,
-            };
+        if f(zip.get(p + 46..p + 46 + namelen)?) {
+            return Some(Some(p));
         }
-        p += 46 + namelen + extra + comment;
+        p += 46 + namelen + u16_at(zip, p + 30)? + u16_at(zip, p + 32)?;
     }
-    None
+    Some(None)
+}
+
+/// Cerca la voce `name`. `None` se la voce manca o l'archivio è malformato.
+fn find_entry<'a>(zip: &'a [u8], name: &[u8]) -> Option<Entry<'a>> {
+    let p = walk(zip, |n| n == name)??;
+    let method = u16_at(zip, p + 10)?;
+    let csize = u32_at(zip, p + 20)?;
+    let local = u32_at(zip, p + 42)?;
+    // Intestazione locale (firma 0x04034b50): i campi di lunghezza sono quelli locali.
+    if zip.get(local..local + 4)? != [0x50, 0x4b, 0x03, 0x04] {
+        return None;
+    }
+    let start = local + 30 + u16_at(zip, local + 26)? + u16_at(zip, local + 28)?;
+    let data = zip.get(start..start + csize)?;
+    match method {
+        0 => Some(Entry::Stored(data)),
+        8 => Some(Entry::Deflated(data)),
+        _ => None,
+    }
 }
 
 /// CRC-32 (IEEE), usato nelle intestazioni dello ZIP scritto.

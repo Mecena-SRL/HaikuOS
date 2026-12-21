@@ -132,8 +132,14 @@ impl App for Editor {
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's')) || matches!(k, Key::F(_))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
+        self.t.clip_in(cx.clip);
+        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        if self.t.clip != *cx.clip {
+            *cx.clip = self.t.clip.clone();
+        }
+        r
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];
@@ -144,7 +150,9 @@ impl App for Editor {
         if id == 800 {
             cx.reqs.push(Req::Launch(AppKind::Editor));
         } else if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            self.t.clip_in(cx.clip);
             self.send(K_MENU | id as u32);
+            *cx.clip = self.t.clip.clone();
         }
     }
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {

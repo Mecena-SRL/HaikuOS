@@ -27,9 +27,14 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
     let tl = |v: f32| (crate::rnd(v * zoom)).max(1);
     set_ink(s, page.background);
     s.fill(area, Tok::T1);
-    let top = scroll;
-    let bottom = scroll + area.h as f32 / zoom;
-    for it in &page.items {
+    // Prima il flusso, poi i box fissi e appiccicosi spostati per lo scorrimento.
+    let pinned = page.pins.iter().flat_map(|p| {
+        let d = p.dy(scroll);
+        p.items.iter().map(move |i| (i, d))
+    });
+    for (it, d) in page.items.iter().map(|i| (i, 0.0)).chain(pinned) {
+        let (top, bottom) = (scroll - d, scroll - d + area.h as f32 / zoom);
+        let ty = |y: f32| area.y + crate::rnd((y + d - scroll) * zoom);
         match it {
             Item::Rect { rect, color } => {
                 if rect.y > bottom || rect.y + rect.h < top || color.a == 0 {
@@ -79,13 +84,17 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                 match kind {
                     BulletKind::Square => s.fill(GRect::new(bx, by, d, d), Tok::T0),
                     BulletKind::Disc | BulletKind::Circle => {
-                        // Cerchio come ottagono pieno; il cerchio vuoto ripassa l'interno col fondo.
-                        let k = crate::rnd(d as f32 * 0.3);
-                        let pts = [(bx + k, by), (bx + d - k, by), (bx + d, by + k), (bx + d, by + d - k), (bx + d - k, by + d), (bx + k, by + d), (bx, by + d - k), (bx, by + k)];
-                        s.poly(&pts, Tok::T0);
+                        // Cerchio pieno riga per riga (il poligono lasciava un alone doppio).
+                        let r2 = (d * d) as f32 / 4.0;
+                        for j in 0..d {
+                            let dy = j as f32 + 0.5 - d as f32 / 2.0;
+                            let (q, mut hw) = (r2 - dy * dy, 0);
+                            while ((hw + 1) * (hw + 1)) as f32 <= q { hw += 1; }
+                            s.fill(GRect::new(bx + d / 2 - hw, by + j, (hw * 2 + (d & 1)).max(1), 1), Tok::T0);
+                        }
                         if *kind == BulletKind::Circle && d >= 4 {
                             set_ink(s, page.background);
-                            s.fill(GRect::new(bx + 1 + k / 2, by + 1 + k / 2, d - 2 - k, d - 2 - k), Tok::T0);
+                            s.fill(GRect::new(bx + d / 4 + 1, by + d / 4 + 1, d - d / 2 - 2, d - d / 2 - 2), Tok::T0);
                         }
                     }
                 }

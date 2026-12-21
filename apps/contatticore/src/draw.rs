@@ -14,7 +14,7 @@ const GREEN: u8 = 7;
 const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
-fn cut(s: &str, n: usize) -> &str {
+pub fn cut(s: &str, n: usize) -> &str {
     let mut n = n.min(s.len());
     while !s.is_char_boundary(n) {
         n -= 1;
@@ -23,11 +23,20 @@ fn cut(s: &str, n: usize) -> &str {
 }
 
 /// Testo dell'utente in `w` coi puntini (`label`: bit 0 grassetto, 2 non tradotto, 3 adattato).
-fn fit(o: &mut Vec<u8>, [x, y, w]: [i32; 3], fs: u8, c: u8, bold: bool, s: &str) {
+pub fn fit(o: &mut Vec<u8>, [x, y, w]: [i32; 3], fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
 }
 
-fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
+/// Un segno del comando 7 (`iso::SEGNI`): 0 cornetta, 9 fumetto, 29 busta.
+pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
+    if o.len() + 8 <= MAX_PAINT {
+        o.push(7);
+        nums(o, &[x, y]);
+        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
+    }
+}
+
+pub fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
     if o.len() + 7 <= MAX_PAINT {
         o.push(4);
         nums(o, &[x, y]);
@@ -36,7 +45,7 @@ fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
 }
 
 /// Testo dell'utente a capo dentro `r` (comando 5).
-fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
+pub fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
     if o.len() + 13 + s.len() <= MAX_PAINT {
         o.push(5);
         nums(o, &r);
@@ -47,7 +56,7 @@ fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
 }
 
 /// Le iniziali in un cerchio del colore della persona.
-fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
+pub fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
     // FNV-1a, bit alti: colori ben sparsi anche fra nomi simili.
     let h = name.bytes().fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193));
     let (bg, fg) = TINT[(h >> 16) as usize % 4];
@@ -77,21 +86,6 @@ impl Rubrica {
         }
     }
 
-    /// Sugli schermi stretti: «← dove si torna», il titolo del foglio e (nel modulo) «Fatto».
-    fn bar(&mut self, o: &mut Vec<u8>, back: &str, title: &str, done: bool) -> i32 {
-        let (w, h) = (self.m.w, self.m.lh + 16);
-        let y = self.ty(0, h);
-        rect(o, [0, h - 1, w, 1], 0, SEP);
-        label(o, 12, y, 0, 0, ACCENT, 0, &format!("← {back}"));
-        label(o, w / 3, y, w / 3, 0, TEXT, 1, title);
-        self.hits.push(([0, 0, w / 3, h], Hit::Back));
-        if done {
-            label(o, w - 12, y, 0, 0, ACCENT, 1 | 2, "Fatto");
-            self.hits.push(([w - w / 4, 0, w / 4, h], Hit::Done));
-        }
-        h
-    }
-
     /// Cerca in cima, poi i preferiti e le lettere, ogni persona con le sue iniziali; scorre
     /// per mostrare la scelta.
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
@@ -99,7 +93,32 @@ impl Rubrica {
         let fr = [x + 10, y + 10, w - 20, lh + 8];
         self.field(o, fr, &self.find, "Cerca contatti", self.finding);
         self.hits.push((fr, Hit::Find));
-        let (y0, two) = (fr[1] + fr[3] + 8, self.m.h >= 380);
+        let mut y0 = fr[1] + fr[3] + 8;
+        let two = self.m.h >= 380;
+        // Gruppi come pillole sotto Cerca; «doppioni da unire» quando ce ne sono.
+        let g = self.groups();
+        if !g.is_empty() {
+            let mut px = x + 10;
+            for (i, name) in core::iter::once("Tutti").chain(g.iter().map(String::as_str)).enumerate() {
+                let pw = (name.chars().count() as i32 * self.m.adv64 / 64).max(1) + 20;
+                if px + pw > x + w - 6 {
+                    break;
+                }
+                let on = i.checked_sub(1).map_or(self.group.is_none(), |k| self.group.as_ref() == g.get(k));
+                rect(o, [px, y0, pw, lh + 6], (lh / 2 + 3) as u8, if on { ACCENT } else { SEP });
+                rect(o, [px + 1, y0 + 1, pw - 2, lh + 4], (lh / 2 + 2) as u8, if on { ACCENT } else { WINDOW });
+                label(o, px, self.ty(y0, lh + 6), pw, sm, if on { PAPER } else { TEXT2 }, 1 | 4, name);
+                self.hits.push(([px, y0, pw, lh + 6], Hit::Group(i)));
+                px += pw + 6;
+            }
+            y0 += lh + 12;
+        }
+        let n = self.pairs().len();
+        if n > 0 && self.find.trim().is_empty() {
+            label(o, x + 16, self.ty(y0, lh + 4), 0, sm, ACCENT, 1 | 4, &format!("{n} da unire ›"));
+            self.hits.push(([x, y0, w, lh + 4], Hit::Dups));
+            y0 += lh + 8;
+        }
         let (rh, hh) = (if two { lh * 2 + 6 } else { lh + 12 }, lh + 4);
         let ht = |r: &Row| if matches!(r, Row::C(_)) { rh } else { hh };
         if core::mem::take(&mut self.reveal) {
@@ -183,33 +202,38 @@ impl Rubrica {
         let cx = x + (w - cw) / 2;
         let show = |yy: i32, hh: i32| yy >= y && yy + hh <= y + h;
         let mut yy = y + pad - self.stop;
-        if narrow {
-            // Iniziali a sinistra e nome a destra: più posto alle righe.
-            let r = lh + 4;
-            if show(yy, 2 * r) {
-                avatar(o, cx + r, yy + r, r, &c.name);
-                let tx = cx + 2 * r + 12;
-                let ny = if c.org.is_empty() { yy + r - fs * 3 / 4 } else { yy + r - lh - 2 };
-                label(o, tx, ny, cw - 2 * r - 12, (fs * 6 / 5) as u8, TEXT, 4 | 8 | 16, cut(&c.name, 255));
-                fit(o, [tx, yy + r + 4, cw - 2 * r - 12], sm, TEXT2, false, &c.org);
-            }
-            yy += 2 * r + 12;
-        } else {
-            let r = (lh * 2).clamp(28, 44);
+            let r = if narrow { lh * 2 + 4 } else { (lh * 2).clamp(28, 44) };
             avatar(o, x + w / 2, yy + r, r, &c.name);
             yy += 2 * r + 10;
-            label(o, cx, yy, cw, (fs * 8 / 5) as u8, TEXT, 4 | 16, cut(&c.name, 255));
+            label(o, cx, yy, cw, (fs * 8 / 5) as u8, TEXT, 1 | 4, cut(&c.name, 255));
             yy += fs * 2 + 6;
-            if !c.org.is_empty() {
-                label(o, cx, yy, cw, 0, TEXT2, 4, cut(&c.org, 255));
+            let sub = [c.org.as_str(), &c.groups.join(", ")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            if !sub.is_empty() {
+                label(o, cx, yy, cw, 0, TEXT2, 4, cut(&sub, 255));
                 yy += lh;
             }
             yy += 12;
+        // Tre verbi in tessere: chiama e scrive a chi ha un numero, la mail a chi ha un indirizzo.
+        let verbs: Vec<(u8, u8, &str)> = [(0u8, 0u8, "Chiama", !c.phones.is_empty()), (1, 9, "Messaggio", !c.phones.is_empty()), (2, 29, "Posta", !c.emails.is_empty())].into_iter().filter(|v| v.3).map(|v| (v.0, v.1, v.2)).collect();
+        if !verbs.is_empty() {
+            let (gap, th) = (8, lh * 2 + 12);
+            let tw = ((cw - gap * 2) / 3).min(fs * 8);
+            let x0 = x + (w - (tw * verbs.len() as i32 + gap * (verbs.len() as i32 - 1))) / 2;
+            if show(yy, th) {
+                for (i, (k, sym, name)) in verbs.iter().enumerate() {
+                    let tx = x0 + i as i32 * (tw + gap);
+                    rect(o, [tx, yy, tw, th], 10, PICK);
+                    segno(o, tx + tw / 2 - fs * 3 / 4, yy + 8, fs * 3 / 2, *sym, ACCENT);
+                    label(o, tx, yy + th - lh - 4, tw, sm, ACCENT, 1 | 4, name);
+                    self.hits.push(([tx, yy, tw, th], Hit::Go(*k)));
+                }
+            }
+            yy += th + 12;
         }
         if c.fav {
             // «Preferito» in un bollino dell'accento.
             let pw = fs * 6;
-            let px = if narrow { cx } else { x + (w - pw) / 2 };
+            let px = x + (w - pw) / 2;
             if show(yy, lh + 2) {
                 rect(o, [px, yy, pw, lh + 2], (lh / 2 + 1) as u8, PICK);
                 label(o, px, yy + 1 + (lh + 2 - fs * 5 / 4) / 2, pw, sm, ACCENT, 1, "Preferito");
@@ -227,6 +251,9 @@ impl Rubrica {
         }
         if !c.web.is_empty() {
             props.push(("Sito web", c.web.clone()));
+        }
+        if !c.groups.is_empty() {
+            props.push(("Gruppi", c.groups.join(", ")));
         }
         // Le righe in un riquadro, come le liste di GNOME; l'etichetta a sinistra.
         let (rh, lw) = (lh + 14, (fs * 7).min(cw / 3));
@@ -306,6 +333,51 @@ impl Rubrica {
         }
     }
 
+    /// Doppioni: due schede a confronto, quella che si tiene e quella che si unisce.
+    fn dups(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
+        self.hits.push(([x, y, w, h], Hit::Nothing));
+        let Some((keep, gone)) = self.pick() else { return self.dup = false };
+        let (Some(a), Some(b)) = (self.book.get(keep).cloned(), self.book.get(gone).cloned()) else { return };
+        let (fs, lh, sm) = (self.m.fs, self.m.lh, self.small());
+        let pad = if self.narrow() { 12 } else { 24 };
+        let cw = (w - 2 * pad).min(fs * 44);
+        let cx = x + (w - cw) / 2;
+        let mut yy = y + pad;
+        label(o, cx, yy, 0, (fs * 6 / 5) as u8, TEXT, 1 | 4, "Stessa persona?");
+        para(o, [cx, yy + lh + 6, cw, lh * 2 + 4], 0, TEXT2, "Hanno un numero uguale. Unite, non si perde nulla: numeri, email e gruppi restano tutti.");
+        yy += lh * 3 + 16;
+        let col = (cw - 10) / 2;
+        let rows = |c: &Contact| -> Vec<String> {
+            let mut v = alloc::vec![c.name.clone()];
+            if !c.org.is_empty() {
+                v.push(c.org.clone());
+            }
+            v.extend(c.phones.iter().map(|p| tel(p)));
+            v.extend(c.emails.iter().cloned());
+            v
+        };
+        let (ra, rb) = (rows(&a), rows(&b));
+        let bh = lh * (ra.len().max(rb.len()) as i32 + 1) + 20;
+        for (k, (r, tag)) in [(ra.clone(), "Tengo questa"), (rb, "Si unisce")].into_iter().enumerate() {
+            let bx = cx + k as i32 * (col + 10);
+            rect(o, [bx, yy, col, bh], 8, if k == 0 { ACCENT } else { SEP });
+            rect(o, [bx + 1, yy + 1, col - 2, bh - 2], 7, FIELD);
+            label(o, bx + 10, yy + 6, 0, sm, if k == 0 { ACCENT } else { TEXT3 }, 1 | 4, tag);
+            for (i, t) in r.iter().enumerate() {
+                fit(o, [bx + 10, yy + 10 + lh * (i as i32 + 1), col - 20], if i == 0 { 0 } else { sm }, if i == 0 { TEXT } else { TEXT2 }, i == 0, t);
+            }
+        }
+        yy += bh + 12;
+        let m = [a.phones.len() + b.phones.iter().filter(|p| !a.phones.contains(p)).count(), a.emails.len() + b.emails.iter().filter(|e| !a.emails.contains(e)).count()];
+        label(o, cx, yy, cw, sm, TEXT2, 4 | 8, &format!("Dopo: {} numeri, {} email", m[0].min(MAX_FIELDS), m[1].min(MAX_FIELDS)));
+        let (by, bw) = (yy + lh + 14, (cw - 8) / 2);
+        for (k, (l, main, hit)) in [("Non sono la stessa", false, Hit::Skip), ("Unisci", true, Hit::Merge)].into_iter().enumerate() {
+            let r = [cx + k as i32 * (bw + 8), by, bw, lh + 12];
+            button(o, r, main, l);
+            self.hits.push((r, hit));
+        }
+    }
+
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
         self.hits.clear();
@@ -313,14 +385,15 @@ impl Rubrica {
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.narrow() {
             // Un foglio alla volta: elenco, scheda o modulo.
-            if let Some(ed) = &self.ed {
-                let t = if ed.id == 0 { "Nuovo contatto" } else { "Modifica" };
-                let y = self.bar(o, "Annulla", t, true);
-                return self.editor(o, [0, y, w, h - y]);
+            // La riga del titolo (‹, titolo, verbi) la disegna il sistema: `declare`.
+            if self.ed.is_some() {
+                return self.editor(o, [0, 0, w, h]);
+            }
+            if self.dup {
+                return self.dups(o, [0, 0, w, h]);
             }
             if self.page && self.cur().is_some() {
-                let y = self.bar(o, "Contatti", "", false);
-                return self.sheet(o, [0, y, w, h - y]);
+                return self.sheet(o, [0, 0, w, h]);
             }
             self.page = false;
             return self.list(o, [0, 0, w, h]);
@@ -332,6 +405,8 @@ impl Rubrica {
         let r = [lw + 1, 0, w - lw - 1, h];
         if self.ed.is_some() {
             self.editor(o, r)
+        } else if self.dup {
+            self.dups(o, r)
         } else {
             self.sheet(o, r)
         }
@@ -349,8 +424,16 @@ impl Rubrica {
             item(o, 5, 0, "Ctrl D", if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" });
             o.push(3);
             item(o, 3, new, "Ctrl Canc", "Elimina");
-            verb(o, 30, 0, 10, "Invio", "Fatto");
-            verb(o, 3, new, 5, "Ctrl Canc", "Elimina");
+            if self.narrow() {
+                // Riga del titolo del sistema (docs/telefono.md §5.1): ‹ Indietro, «Fatto» senza segno.
+                verb(o, 31, 0, 4, "Esc", "Indietro");
+                verb(o, 30, 0, 255, "Invio", "Fatto");
+                o.push(8);
+                put_str(o, if new == 1 { "Nuovo contatto" } else { "Modifica" });
+            } else {
+                verb(o, 30, 0, 10, "Invio", "Fatto");
+                verb(o, 3, new, 5, "Ctrl Canc", "Elimina");
+            }
         } else {
             let none = self.sel.is_none() as u8;
             let fav = self.cur().is_some_and(|c| c.fav);
@@ -358,6 +441,10 @@ impl Rubrica {
             item(o, 2, none, "Invio", "Modifica");
             item(o, 5, none, "Ctrl D", if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" });
             item(o, 3, none, "Canc", "Elimina");
+            let (nophone, nomail) = (self.cur().is_none_or(|c| c.phones.is_empty()) as u8, self.cur().is_none_or(|c| c.emails.is_empty()) as u8);
+            item(o, 20, nophone, "Ctrl Invio", "Chiama");
+            item(o, 21, nophone, "", "Scrivi un messaggio");
+            item(o, 22, nomail, "", "Scrivi una mail");
             item(o, 4, self.undo.is_none() as u8, "Ctrl Z", "Annulla");
             o.push(3);
             item(o, 6, self.book.is_empty() as u8, "", "Esporta in Documenti (.vcf)");
@@ -366,9 +453,24 @@ impl Rubrica {
             item(o, 11, self.surname as u8 * 2, "", "Ordina per cognome");
             o.push(3);
             item(o, 12, 0, "Ctrl F", "Cerca");
-            verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
-            verb(o, 2, none, 11, "Invio", "Modifica");
-            verb(o, 5, none | (fav as u8) << 1, 6, "Ctrl D", "Preferito");
+            item(o, 13, self.pairs().is_empty() as u8, "", "Doppioni…");
+            item(o, 14, self.groups().is_empty() as u8, "Ctrl G", "Gruppo dopo");
+            let sheet = self.page && self.cur().is_some();
+            if self.narrow() && (self.dup || sheet) {
+                verb(o, 33, 0, 4, "Esc", "Indietro");
+                if sheet && !self.dup {
+                    verb(o, 5, none | (fav as u8) << 1, 6, "Ctrl D", "Preferito");
+                    verb(o, 2, none, 11, "Invio", "Modifica");
+                }
+                o.push(8);
+                put_str(o, if self.dup { "Doppioni" } else { "" });
+            } else {
+                verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
+                if !self.narrow() {
+                    verb(o, 2, none, 11, "Invio", "Modifica");
+                    verb(o, 5, none | (fav as u8) << 1, 6, "Ctrl D", "Preferito");
+                }
+            }
         }
         o.push(4);
         put_str(o, &self.status());

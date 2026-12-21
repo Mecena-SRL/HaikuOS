@@ -1060,6 +1060,12 @@ impl Url {
         }
     }
 
+    /// Query già codificata (invio dei moduli GET); il frammento cade.
+    pub fn set_query(&mut self, q: Option<&str>) {
+        self.query = q.map(String::from);
+        self.fragment = None;
+    }
+
     pub fn set_fragment(&mut self, f: Option<&str>) {
         self.fragment = f.map(|s| {
             let mut o = String::new();

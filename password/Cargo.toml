@@ -1,0 +1,16 @@
+[package]
+name = "haiku-password"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore dell'app Password (docs/password.md): generatore, codici a due fattori (TOTP), cassaforte cifrata con fusione per la sincronizzazione, controlli su password deboli, riusate e trapelate. no_std + alloc, sans-io."
+
+[dependencies]
+hmac = { version = "0.12", default-features = false }
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+zeroize = { version = "1", default-features = false }
+
+[workspace]

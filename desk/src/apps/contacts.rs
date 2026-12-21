@@ -17,6 +17,7 @@ pub struct Contacts {
     pub c: Rubrica,
     /// File `.vcf` da importare al prossimo disegno (lì c'è l'albero dei file).
     pending: Vec<Id>,
+    pronto: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
     sent: (Rect, i32),
@@ -26,13 +27,13 @@ pub struct Contacts {
 
 impl Contacts {
     pub fn new(file: Option<Id>) -> Contacts {
-        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut c = Contacts { c: Rubrica::new(), pending: file.into_iter().collect(), pronto: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
         c.sync();
         c
     }
 
     /// Dichiarazione del cuore (☰, verbi, riga in fondo), pronta prima del disegno.
-    fn sync(&mut self) {
+    pub fn sync(&mut self) {
         self.c.declare(&mut self.buf);
         self.d = iso::decl(&self.buf);
     }
@@ -72,7 +73,7 @@ impl App for Contacts {
         }
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
     }
     /// Prima del disegno: la data, i `.vcf` dati da importare e l'esportazione in Documenti,
@@ -80,6 +81,14 @@ impl App for Contacts {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         let t = cx.time;
         let today = (t.year as i32, t.month, t.day);
+        if !self.pronto {
+            // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
+            (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
+            self.sync();
+        }
+        if let Some((k, to)) = self.c.go.take() {
+            cx.reqs.push(Req::To([AppKind::Phone, AppKind::Messages, AppKind::Mail][k as usize % 3], to));
+        }
         if self.pending.is_empty() && self.c.export.is_none() && self.c.today == today {
             return false;
         }
@@ -105,6 +114,9 @@ impl App for Contacts {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);

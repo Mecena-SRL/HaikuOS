@@ -457,6 +457,29 @@ impl<'a> Painter<'a> {
         self.line_dev(ax, ay, bx, by, (w16 as f32 / 16.0 * s).max(1.0), c);
     }
 
+    /// Segmento con estremi tondi, solo interi (il kernel non ha la virgola mobile, `line` sì):
+    /// estremi e spessore in 1/16 di punto logico; copertura dalla distanza col pixel in 16.
+    pub fn seg(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, w16: i32, c: Color) {
+        let s = self.s;
+        let (ax, ay) = (self.ox * 16 + x0 * s / 256, self.oy * 16 + y0 * s / 256);
+        let (dx, dy) = ((x1 - x0) * s / 256, (y1 - y0) * s / 256);
+        let r = (w16 * s / 256).max(16) / 2;
+        let (ll, e) = ((dx as i64 * dx as i64 + dy as i64 * dy as i64).max(1), (r + 8) as i64);
+        let b = Rect::new((ax.min(ax + dx) - r) >> 4, (ay.min(ay + dy) - r) >> 4, ((dx.abs() + 2 * r) >> 4) + 2, ((dy.abs() + 2 * r) >> 4) + 2).intersect(&self.clip);
+        for y in b.y..b.b() {
+            let o = y as usize * self.stride;
+            for x in b.x..b.r() {
+                let (px, py) = ((x * 16 + 8 - ax) as i64, (y * 16 + 8 - ay) as i64);
+                let t = (px * dx as i64 + py * dy as i64).clamp(0, ll);
+                let (qx, qy) = (px - dx as i64 * t / ll, py - dy as i64 * t / ll);
+                let q2 = qx * qx + qy * qy;
+                if q2 < e * e {
+                    self.put(o + x as usize, c, ((e - isqrt(q2 as u32) as i64).min(16) * 255 / 16) as u32);
+                }
+            }
+        }
+    }
+
     pub fn line_dev(&mut self, ax: f32, ay: f32, bx: f32, by: f32, w: f32, c: Color) {
         let (dx, dy) = (bx - ax, by - ay);
         let len = sqrtf(dx * dx + dy * dy).max(0.001);
@@ -635,9 +658,9 @@ impl<'a> Painter<'a> {
         self.fit_ex(x, y, size, s, c, maxw, Face::Ui, wt)
     }
 
-    /// Titolo con le grazie (Carta e luce), troncato a `maxw`.
+    /// Titolo (Carta e luce, 2ª ed.: Inter semigrassetto), troncato a `maxw`.
     pub fn title_fit(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, maxw: i32) -> i32 {
-        self.fit_ex(x, y, size, s, c, maxw, Face::Title, Weight::Regular)
+        self.fit_ex(x, y, size, s, c, maxw, Face::Ui, Weight::Bold)
     }
 
     #[allow(clippy::too_many_arguments)]

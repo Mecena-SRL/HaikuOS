@@ -3,6 +3,7 @@
 //! sotto `/Volumes` quando il kernel lo fornisce. Albero e nomi: `docs/system-tree.md`.
 use crate::art::Scene;
 use crate::icons::Sym;
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -120,6 +121,9 @@ pub struct Fs {
     pub trash: Id,
     /// Istantanee e fotogrammi delle registrazioni dello schermo.
     pub captures: Vec<crate::paint::Bitmap>,
+    /// Dati dello scatto delle foto vere importate (`importa::import_photo`): una foto con `cap` > 0 che sta qui
+    /// non è una schermata.
+    pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
@@ -213,7 +217,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), gen: 0, seals: Vec::new() }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new() }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -267,6 +271,10 @@ impl Fs {
                 fs.node_mut(id).tags = 1 << 4;
             }
         }
+        // Formati diversi, perché le Raccolte automatiche di Foto abbiano qualcosa da raccogliere.
+        for (n, sc, w, h, sz, ago) in [("Panorama Alpi.jpg", Scene::Mountains, 8000, 2400, 6_800_000u64, 3), ("Ritratto.jpg", Scene::Flowers, 3024, 4032, 2_900_000, 5), ("Quadrata.jpg", Scene::Beach, 3024, 3024, 2_400_000, 8), ("Schermata 2026-12-18.png", Scene::City, 2560, 1600, 780_000, 2), ("Schermata 2026-12-19.png", Scene::Aurora, 1920, 1080, 410_000, 1)] {
+            fs.add(fs.pictures, n, Kind::Image { scene: sc, seed: ago, w, h, cap: 0 }, sz, now - ago as u32 * 1440 - 95);
+        }
         // Musica.
         let tracks = [
             ("Haiku d'inverno", "Lumen Trio", "Stagioni"),
@@ -306,6 +314,10 @@ impl Fs {
         fs.add(fs.docs, "Presentazione.odp", Kind::Doc, 1_820_000, now - 12 * 1440);
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
+        // Appunti (docs/appunti.md): note Markdown d'esempio.
+        for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA), (fs.docs, "Idee per Alba.canvas", APPUNTI_IDEE), (fs.docs, "Negozio.hbase", NEGOZIO)] {
+            fs.add(dir, n, Kind::Text(t.into()), t.len() as u64, now - 2 * 60);
+        }
         fs.add(fs.downloads, "haiku-0.4.iso", Kind::Archive, 21_400_000, now - 26 * 60);
         // Manuale vero in PDF (`haiku_office::pdf`), pagine divise da «---».
         let pages: Vec<&str> = include_str!("manuale.txt").split("\n---\n").collect();
@@ -438,6 +450,25 @@ impl Fs {
         }
         v.reverse();
         v
+    }
+
+    /// Percorso di `id` sotto `base` (`Lavoro/Nota.md`), se ci sta dentro.
+    pub fn rel(&self, base: Id, id: Id) -> Option<String> {
+        let c = self.chain(id);
+        let k = c.iter().position(|&x| x == base)?;
+        (k + 1 < c.len()).then(|| c[k + 1..].iter().map(|&x| self.node(x).name.as_str()).collect::<Vec<_>>().join("/"))
+    }
+
+    /// Cartella `a/b` sotto `base`, creata dove manca.
+    pub fn mkdirs(&mut self, base: Id, path: &str, now: u32) -> Id {
+        let mut dir = base;
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            dir = match self.lookup(dir, part) {
+                Some(d) if self.node(d).is_dir() => d,
+                _ => self.mkdir(dir, part, now),
+            };
+        }
+        dir
     }
 
     pub fn path(&self, id: Id) -> String {
@@ -637,6 +668,23 @@ impl Fs {
         true
     }
 
+    /// Sigilli più vecchi dell'ultimo di ogni foglio: quelli che «Togli le versioni vecchie» elimina.
+    pub fn prunable(&self) -> usize {
+        (0..self.seals.len()).filter(|&i| self.seals[i + 1..].iter().any(|t| t.0 == self.seals[i].0)).count()
+    }
+
+    /// Toglie i sigilli più vecchi dell'ultimo di ogni foglio; ritorna quanti.
+    pub fn prune_seals(&mut self) -> usize {
+        let n = self.seals.len();
+        let keep: Vec<bool> = (0..n).map(|i| !self.seals[i + 1..].iter().any(|t| t.0 == self.seals[i].0)).collect();
+        let mut i = 0;
+        self.seals.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        n - self.seals.len()
+    }
+
     /// Sigilli di `f` dal più recente: (posto in `seals`, minuti).
     pub fn seals_of(&self, f: Id) -> Vec<(usize, u32)> {
         self.seals.iter().enumerate().rev().filter(|(_, s)| s.0 == f).map(|(i, s)| (i, s.1)).collect()
@@ -780,3 +828,55 @@ BEGIN:VEVENT\r\nUID:concerto-2@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:202
 
 const BENVENUTO: &str = "Benvenuto in HaikuOS.\n\nTre righe, cinque-sette-cinque:\nil sistema fa poco,\nma lo fa bene, sempre.\n";
 const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) in verso.iter().enumerate() {\n        println!(\"riga {}: {} sillabe\", i + 1, n);\n    }\n}\n";
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    #[test]
+    fn sottocartelle_di_documenti() {
+        let mut fs = Fs::new();
+        let d = fs.mkdirs(fs.docs, "Lavoro/Clienti", 0);
+        assert_eq!(fs.mkdirs(fs.docs, "Lavoro/Clienti", 0), d);
+        let f = fs.add(d, "Rossi.md", Kind::Text(String::new()), 0, 0);
+        assert_eq!(fs.rel(fs.docs, f).as_deref(), Some("Lavoro/Clienti/Rossi.md"));
+        assert_eq!(fs.rel(fs.pictures, f), None);
+    }
+
+    #[test]
+    fn toglie_le_versioni_vecchie_e_tiene_l_ultima() {
+        let mut fs = Fs::new();
+        let f = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
+        let k = fs.node(f).kind.clone();
+        for m in 1..=3 {
+            fs.seals.push((f, m, k.clone()));
+        }
+        assert_eq!(fs.prunable(), 2);
+        assert_eq!(fs.prune_seals(), 2);
+        assert_eq!(fs.seals_of(f).len(), 1);
+        assert_eq!(fs.seals_of(f)[0].1, 3);
+        assert_eq!(fs.prune_seals(), 0);
+    }
+}
+
+const APPUNTI_BENVENUTO: &str = "# Benvenuto in Appunti\n\nOgni nota è un file **.md** tuo, in Documenti. Scrivi in Markdown e la pagina si forma mentre scrivi: solo la riga dove sei mostra i suoi *segni*.\n\nCollega le idee con due parentesi quadre: [[Progetto Alba]]. Se la nota non c'è, un clic la crea. Le #idee diventano etichette.\n\n## Da provare\n\n- [x] Aprire Appunti\n- [ ] Scrivere il Diario di oggi (Ctrl+D)\n- [ ] Cercare tra le note (Ctrl+K)\n\n> [!tip] Consiglio\n> Ctrl+Invio spunta il task della riga; Ctrl+/ mostra tutti i segni.\n\n| Tasto | Cosa fa |\n|---|---|\n| Ctrl N | Nuova nota |\n| Ctrl D | Diario di oggi |\n";
+const APPUNTI_SITO: &str = "---\nstato: fatto\nscadenza: 2026-12-10\nbudget: 3500\nspeso: 3500\ntags: [lavoro]\n---\n# Sito nuovo\n\nPagine pronte, manca solo la foto della squadra. Stessi colori di [[Progetto Alba]].\n\n- [x] Testi\n- [x] Colori\n";
+const APPUNTI_MOSTRA: &str = "---\nstato: da fare\nscadenza: 2027-03-21\nbudget: 8200\nspeso: 1200\ntags: [arte]\n---\n# Mostra di primavera\n\nTrenta stampe, la sala è quella grande. Dopo il [[Sito nuovo]].\n\n- [ ] Scegliere le foto\n- [ ] Cornici\n- [ ] Inviti\n";
+const APPUNTI_BACHECA: &str = "# Lavagna dei progetti\n\nLe viste leggono i campi in cima alle note: cambi lo stato di una nota e la carta si sposta da sola. Scrivi / per aggiungerne una. Si comincia da [[Benvenuto in Appunti]].\n\n```view\nfrom: Progetti/\ngroup: stato: da fare, in corso, fatto\nshow: scadenza\nas: board\n```\n\n## Conti, in ordine di scadenza\n\n```view\nfrom: Progetti/\nwhere: budget > 0\nsort: scadenza\nformula: resta = budget - speso\nshow: scadenza, budget, speso, resta\ncalc: sum(budget), sum(speso), sum(resta), count\nas: table\n```\n";
+const APPUNTI_IDEE: &str = r###"{"nodes":[
+{"id":"g1","type":"group","label":"Rilascio di gennaio","x":-40,"y":-60,"width":980,"height":420},
+{"id":"t1","type":"text","text":"## Perché\nUn sistema che sta anche sul **telefono vecchio**.","x":0,"y":0,"width":260,"height":120,"color":"5"},
+{"id":"f1","type":"file","file":"Progetti/Progetto Alba.md","x":340,"y":0,"width":280,"height":150},
+{"id":"t2","type":"text","text":"## Da chiedere\n- [ ] immagini a Marta\n- [x] prezzi","x":700,"y":0,"width":220,"height":130,"color":"3"},
+{"id":"f2","type":"file","file":"Progetti/Mostra di primavera.md","x":340,"y":200,"width":280,"height":140},
+{"id":"t3","type":"text","text":"Il ==prezzo== decide tutto.","x":0,"y":200,"width":260,"height":80,"color":"1"}
+],"edges":[
+{"id":"e1","fromNode":"t1","toNode":"f1"},
+{"id":"e2","fromNode":"f1","toNode":"t2","label":"serve"},
+{"id":"e3","fromNode":"t3","toNode":"f1"},
+{"id":"e4","fromNode":"f1","toNode":"f2","label":"poi"}
+]}"###;
+const APPUNTI_ALBA: &str = "---\nstato: in corso\nscadenza: 2027-01-15\nbudget: 12000\nspeso: 7450.50\ntags: [lavoro, haiku]\n---\n# Progetto Alba\n\nIl rilascio di gennaio dipende da tre cose. La prima è il ==prezzo==, la seconda è la prova sul telefono vecchio.\n\n- [x] Prezzi dei concorrenti\n- [ ] Prova sul telefono vecchio\n- [ ] Chiedere a Marta le immagini\n\n```rust\nfn prezzo(costo: u32) -> u32 { costo * 3 / 2 }\n```\n\nLa foto del gruppo, per la copertina:\n\n![[foto-gruppo.jpg]]\n\n![[manuale.pdf]]\n";
+
+/// Archivio d'esempio del Gestionale (docs/gestionale.md): ordini, clienti, prodotti.
+pub(crate) const NEGOZIO: &str = "# haiku-base 1\ntable Ordini\nfield Nome\ttext\nfield Cliente\tlink Clienti\nfield Prodotto\tlink Prodotti\nfield Pezzi\tnum\nfield Prezzo\tnum\nfield Totale\tformula Pezzi * Prezzo\nfield Stato\tchoice Da preparare|In viaggio|Consegnato\nfield Consegna\tdate\nfield Pagato\tbool\nview Da pagare\twhere: Pagato = false\\nsort: Consegna\nview Per stato\tgroup: Stato: Da preparare, In viaggio, Consegnato\\nshow: Nome, Cliente, Totale, Consegna\\nas: board\nview Incassi per cliente\tgroup: Cliente\\ncalc: sum(Totale)\\nas: chart\nrow 1\tOrdine 101\t1\t1\t2\t480\t\tConsegnato\t2026-12-02\t1\nrow 2\tOrdine 102\t2\t2\t6\t95\t\tIn viaggio\t2026-12-18\t\nrow 3\tOrdine 103\t3\t3\t1\t1250\t\tDa preparare\t2026-12-23\t\nrow 4\tOrdine 104\t1\t2\t4\t95\t\tDa preparare\t2027-01-08\t1\nrow 5\tOrdine 105\t2\t1\t1\t480\t\tIn viaggio\t2026-12-21\t\ntable Clienti\nfield Nome\ttext\nfield Città\tchoice Roma|Milano|Napoli\nfield Telefono\ttext\nrow 1\tRossi Srl\tRoma\t06 1234 5678\nrow 2\tBottega Bianchi\tMilano\t02 8765 4321\nrow 3\tStudio Esposito\tNapoli\t081 555 0101\ntable Prodotti\nfield Nome\ttext\nfield Prezzo\tnum\nfield Scorta\tnum\nrow 1\tTavolo in rovere\t480\t7\nrow 2\tSedia impagliata\t95\t40\nrow 3\tLibreria a muro\t1250\t2\n";

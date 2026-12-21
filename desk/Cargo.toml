@@ -18,12 +18,27 @@ haiku-caps = { path = "../caps" }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
 haiku-testo = { path = "../apps/testocore" }
+haiku-voce = { path = "../voce" }
+# Cuore di Appunti (docs/appunti.md) e Markdown (md/).
+haiku-appunti = { path = "../apps/appunticore" }
+haiku-gestionale = { path = "../apps/gestionalecore" }
+haiku-archivio = { path = "../archivio" }
+haiku-md = { path = "../md" }
 haiku-posta = { path = "../apps/postacore" }
 haiku-calendario = { path = "../apps/calendariocore" }
 haiku-contatti = { path = "../apps/contatticore" }
+haiku-messaggi = { path = "../apps/messaggicore" }
+# Cuore del Telefono (docs/telefono.md §7), lo stesso dell'app isolata.
+haiku-telefono = { path = "../apps/telefonocore" }
 haiku-orologio = { path = "../apps/orologiocore" }
+haiku-portachiavi = { path = "../apps/passwordcore" }
+haiku-password = { path = "../password" }
+# Cuore della Fotocamera (docs/fotocamera.md).
+haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
+# Foto vere: decodifica ed EXIF (src/importa.rs).
+prisma = { path = "../prisma" }
 
 [workspace]
 

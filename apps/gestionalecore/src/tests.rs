@@ -1,0 +1,137 @@
+use super::*;
+use alloc::string::ToString;
+
+fn typ(g: &mut Gestionale, s: &str) {
+    for c in s.chars() {
+        g.key(match c {
+            '\n' => 13,
+            '\t' => 9,
+            _ => c as u32,
+        });
+    }
+}
+
+#[test]
+fn crea_tabella_campi_e_righe() {
+    let mut g = Gestionale::new(Base::default());
+    g.key(K_SYS | 1200 << 12 | 700);
+    let mut o = Vec::new();
+    // Rinomina la tabella, aggiunge un numero e una formula.
+    g.menu(8);
+    typ(&mut g, "\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}Ordini\n");
+    assert_eq!(g.base.tables[0].name, "Ordini");
+    g.menu(2);
+    typ(&mut g, "Prezzo\n2");
+    g.menu(2);
+    typ(&mut g, "Pezzi\n2");
+    g.menu(2);
+    typ(&mut g, "Totale\n7Prezzo * Pezzi\n");
+    assert_eq!(g.base.tables[0].fields.len(), 4);
+    // Due righe scritte con Tab e Invio.
+    g.key(K_CTRL | 'n' as u32);
+    typ(&mut g, "Tavoli\t1.200,5\t2\n");
+    g.key(K_CTRL | 'n' as u32);
+    typ(&mut g, "Sedie\tdieci\n");
+    assert!(g.msg.contains("numero"));
+    g.key(27);
+    assert_eq!(g.base.value(0, 0, 3), Some(Val::Num(2401.0)));
+    g.paint(&mut o);
+    g.declare(&mut o);
+    assert!(g.status().contains("2 righe"));
+    // Annulla torna indietro di un passo.
+    g.key(K_CTRL | 'z' as u32);
+    assert_eq!(g.base.tables[0].title(1), "");
+    g.key(K_CTRL | 'z' as u32);
+    assert_eq!(g.base.tables[0].rows.len(), 1);
+    // Collegamento: il cliente nuovo nasce nella tabella collegata.
+    g.menu(2);
+    typ(&mut g, "Cliente\n6Clienti\n");
+    (g.sel, g.col) = (Some(0), 4);
+    typ(&mut g, "Rossi Srl\n");
+    let c = g.base.table("Clienti").unwrap();
+    assert_eq!(g.base.tables[c].title(0), "Rossi Srl");
+    assert_eq!(g.base.links_to(c, 0), [(0, 0)]);
+    // Vista salvata a lavagna e ricerca.
+    g.menu(4);
+    typ(&mut g, "Per cliente\n");
+    g.key(K_CTRL | 13);
+    assert_eq!(g.view, Some(0));
+    g.ask = Some((Ask::ViewRules(0), "group: Cliente\nas: board".to_string()));
+    g.key(K_CTRL | 13);
+    assert!(g.board());
+    g.paint(&mut o);
+    g.key(K_CTRL | 'f' as u32);
+    typ(&mut g, "sedie\n");
+    assert!(g.rows().is_empty() || g.rows().iter().all(|&r| g.base.tables[0].title(r).to_lowercase().contains("sedie")));
+    // Telefono: elenco poi scheda.
+    g.key(K_SYS | 380 << 12 | 640);
+    g.find.clear();
+    g.view = None;
+    g.paint(&mut o);
+    assert!(numero(-1234.5) == "-1.234,5" && numero(3.0) == "3");
+}
+
+#[test]
+fn modelli_grafico_ed_esporta() {
+    let mut g = Gestionale::new(Base::default());
+    g.key(K_SYS | 1200 << 12 | 700);
+    g.menu(13);
+    typ(&mut g, "1");
+    assert_eq!(g.base.tables[g.t].name, "Clienti");
+    let f = g.base.table("Fatture").unwrap();
+    g.open_table(f);
+    g.key(K_CTRL | 'n' as u32);
+    typ(&mut g, "F1\tRossi\t\t1000\n");
+    g.menu(202);
+    assert!(g.chart());
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    let sh = g.sheet();
+    assert_eq!(sh[0][0], "Numero");
+    assert!(sh[1].iter().any(|c| c == "1.220"), "{sh:?}");
+    g.menu(15);
+    assert_eq!(g.export, Some(0));
+}
+
+#[test]
+fn costruisci() {
+    let mut g = Gestionale::new(Base::default());
+    g.menu(17);
+    for c in "registro clienti con fatture e scadenze".chars() {
+        g.key(c as u32);
+    }
+    g.key(13);
+    assert_eq!(g.ask.as_ref().map(|a| &a.0), Some(&Ask::Confirm));
+    g.key(13);
+    assert!(g.base.table("Fatture").is_some() && g.ask.is_none() && g.can_undo());
+}
+
+#[test]
+fn schermate_dei_programmi() {
+    for (_, _, src) in haiku_archivio::piano::PROGRAMMI {
+        let mut g = Gestionale::new(Base::parse(src));
+        for k in 0..g.base.screens.len() {
+            g.screen = Some(k);
+            let mut o = Vec::new();
+            g.paint(&mut o);
+            assert!(!o.is_empty());
+        }
+    }
+}
+
+#[test]
+fn chat_e_prova() {
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[2].2));
+    g.today = "2026-12-21".into();
+    g.screen = Some(0);
+    for c in "Ci vediamo alle 8".chars() {
+        g.key(c as u32);
+    }
+    g.key(13);
+    let m = g.base.table("Messaggi").unwrap();
+    let r = g.base.tables[m].rows.last().unwrap();
+    assert_eq!((r.cells[0].as_str(), r.cells[1].as_str(), r.cells[3].as_str()), ("Ci vediamo alle 8", "1", "2026-12-21"));
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
+    g.today = "2026-12-21".into();
+    assert_eq!(g.rule_test(0), "«Avvisami» oggi scatterebbe 1 volta: N. 1 · Rossi Srl.");
+}

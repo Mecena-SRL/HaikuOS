@@ -33,23 +33,31 @@ const PARTS: [(&str, &str, &str); 10] = [
     ("Comandi", "", "Tutti i comandi del foglio: in cima i frequenti, fermi per tutta la sessione, poi «Cerca un comando»."),
     ("Intestazione", "Alt Spazio", "Trascina per spostare il foglio, doppio clic per ingrandirlo. Il tasto destro apre il menu del foglio."),
     ("Barra dei comandi", "", "I comandi dell'app, con icona e parola."),
-    ("Riga in fondo", "", "A sinistra i tasti dei comandi usati dal menu, al centro l'eco dell'ultimo, a destra lo stato del foglio."),
+    ("Riga in fondo", "", "Lo stato del foglio a destra e, per tre secondi, il tasto dell'ultimo comando. I tasti si imparano dal ☰."),
     ("Indice", "Super", "App, fogli recenti e comandi, con la ricerca."),
     ("Glifo", "", "Il documento del foglio: nome, posto e sigilli. Da qui si torna a una versione di prima."),
     ("Fascicolo", "", "Fogli uniti in una cornice, una linguetta ciascuno: un clic porta davanti quel foglio. Trascina un foglio sull'intestazione di un altro per unirli; «Separa dal fascicolo», nel menu del foglio, lo stacca."),
 ];
 
 impl Desk {
-    /// Altezza di quel che sta in fondo al foglio `i`: riga dello stato e, sul telefono, verbi dell'app.
+    /// Altezza di quel che sta in fondo al foglio `i`: la riga dello stato.
     pub(super) fn foot_h(&self, i: usize) -> i32 {
         if self.bare(i) {
             return 0;
         }
-        self.status_h(i) + self.thumb_h(i)
+        self.status_h(i)
     }
 
-    /// Riga in fondo: c'è se l'app ha uno stato.
+    /// Riga in fondo: c'è se l'app ha uno stato; non sul telefono a tocco, dove in fondo c'è solo la
+    /// lineetta (o l'Orizzonte riacceso).
     fn status_h(&self, i: usize) -> i32 {
+        if self.pollice() {
+            return 0;
+        }
+        // Telefono a tasti: la riga è sempre quella dei due tasti funzione.
+        if self.forma == Forma::Tastierino {
+            return self.th.row_h;
+        }
         if self.wins[i].app.status().is_some() {
             self.th.row_h.min(self.th.fs * 2 + 4)
         } else {
@@ -57,18 +65,10 @@ impl Desk {
         }
     }
 
-    /// Telefono a tocco: i verbi dell'app (zona libera) vanno in fondo, sotto il pollice.
+    /// Telefono a tocco: al posto dell'intestazione la riga del titolo coi verbi dell'app
+    /// (`paint_riga`), nessuna riga in fondo.
     pub(super) fn pollice(&self) -> bool {
         self.forma == Forma::Telefono && self.ingressi.tocco
-    }
-
-    /// Altezza della barra dei verbi sotto il pollice, disegnata da `paint_head`.
-    fn thumb_h(&self, i: usize) -> i32 {
-        if self.pollice() && !self.wins[i].app.head().is_empty() {
-            self.th.head_h
-        } else {
-            0
-        }
     }
 
     /// Esegue una voce di menu o di Cerca: prima l'eco del suo tasto (3 s) e il conto per i frequenti
@@ -76,7 +76,7 @@ impl Desk {
     pub(super) fn run(&mut self, it: MenuItem) {
         if let Some(i) = self.menu_owner.or(self.top_index().map(|i| self.wins[i].id)).and_then(|w| self.index(w)) {
             let (app, key, label) = (self.wins[i].app.kind(), crate::lang::tr(it.key), it.label.trim_end_matches('…'));
-            if !key.is_empty() {
+            if !key.is_empty() && !self.pollice() {
                 self.aiuto.echo = Some((self.wins[i].id, format!("{} · {}", label, key), self.now));
             }
             let used = &mut self.aiuto.used;
@@ -117,8 +117,8 @@ impl Desk {
         self.aiuto.used.push(Used { app, label: label.into(), key: key.into(), n, n0: n });
     }
 
-    /// Tasti della riga in fondo: quelli del momento («Che cos'è?», menu aperto), poi i verbi usati in
-    /// questa sessione con il loro tasto (così si impara); all'inizio i tasti per scoprire.
+    /// Tasti della riga in fondo, solo quelli del momento: «Che cos'è?», menu aperto; col pad e nel terminale
+    /// i loro. Sulla scrivania e col tocco nessuno (Ivan 20/12: la riga fissa dei tasti non piace).
     fn legend(&self, i: usize) -> Vec<(&str, &str)> {
         if self.aiuto.asking {
             return vec![("Clic", "Spiega"), ("Esc", "Annulla")];
@@ -136,20 +136,15 @@ impl Desk {
         if self.ingressi.pad {
             return vec![("A", "Scegli"), ("B", "Indietro"), ("Start", "Menu")];
         }
-        let app = self.wins[i].app.kind();
-        let v: Vec<(&str, &str)> = self.aiuto.used.iter().rev().filter(|u| u.app == app && u.n > u.n0 && !u.key.is_empty()).take(4).map(|u| (u.key.as_str(), u.label.as_str())).collect();
-        if v.is_empty() {
-            vec![("Maiusc F1", "Che cos'è?"), ("Maiusc F10", "Menu")]
-        } else {
-            v
-        }
+        // Sulla scrivania i tasti non stanno più in fondo: si imparano dal ☰, da «Che cos'è?» o dal menu.
+        Vec::new()
     }
 
     /// Riga in fondo al foglio `i`: i tasti a sinistra, l'eco al centro, lo stato a destra. Senza
     /// riga l'eco è un cartellino d'inchiostro in fondo al foglio.
     pub(super) fn paint_foot(&self, p: &mut Painter, i: usize) {
         let th = self.th;
-        let (f, h, t, fs) = (self.wins[i].frame, self.status_h(i), self.thumb_h(i), th.fs_small);
+        let (f, h, fs) = (self.wins[i].frame, self.status_h(i), th.fs_small);
         let echo = self.aiuto.echo.as_ref().filter(|e| e.0 == self.wins[i].id).map(|e| e.1.as_str());
         let pill = |p: &mut Painter, cx: i32, cy: i32, t: &str| {
             let w = p.text_w_ex(fs, t, Face::Ui, Weight::Medium) + 20;
@@ -160,14 +155,27 @@ impl Desk {
         };
         if h == 0 {
             if let Some(e) = echo {
-                pill(p, f.cx(), f.b() - t - fs - 10, e);
+                pill(p, f.cx(), f.b() - fs - 10, e);
             }
             return;
         }
-        let r = Rect::new(f.x, f.b() - t - h, f.w, h);
+        let r = Rect::new(f.x, f.b() - h, f.w, h);
         p.fill(r, th.toolbar);
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         let ty = r.y + (r.h - fs * 5 / 4) / 2;
+        if self.forma == Forma::Tastierino {
+            // Come sul Nokia: tasto funzione sinistro, OK al centro, tasto funzione destro.
+            let (l, c, d) = if self.overlay != Overlay::None { ("", "Scegli", "Chiudi") } else { ("Menu", "OK", "Indietro") };
+            let fw = Weight::Medium;
+            p.text(r.x + 6, ty, fs + 1, crate::lang::tr(l), th.text);
+            let c = self.wins[i].app.status().unwrap_or(crate::lang::tr(c));
+            let cw = p.text_w_ex(fs, c, crate::text::Face::Ui, fw).min(r.w / 3);
+            p.text_fit(r.cx() - cw / 2, ty, fs, c, th.text2, cw, fw);
+            let dt = crate::lang::tr(d);
+            let dw = p.text_w(fs + 1, dt);
+            p.text(r.r() - 6 - dw, ty, fs + 1, dt, th.text);
+            return;
+        }
         let st = self.wins[i].app.status().unwrap_or("");
         let sw = p.text_w(fs, st).min(r.w / 2 - 10);
         p.text_fit(r.r() - sw - 10, ty, fs, st, th.text2, sw, Weight::Regular);

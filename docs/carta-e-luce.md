@@ -6,6 +6,7 @@
 > Il 14/12/2026 Ivan ha approvato le otto scelte sui concetti della scrivania (comandi, tasto destro,
 > Orizzonte, tavoli, sera, assistente, tasti nei giochi, comodità), già scritte in §2-§5. Ricerca su
 > 60 anni di interfacce: Doc «HaikuOS: concetti della scrivania» (<https://claude.ai/artifact/FqQsymXFnvhnBoMhdrP1cu>).
+> Valori, icone, componenti e schermate di ogni forma: [manuale-design.md](manuale-design.md) (17/12/2026).
 > Seguito del 14/12/2026 su intestazione, barre, menu, avvisi e ritagli: Doc «HaikuOS: barre, menu, avvisi e
 > ritagli» (<https://claude.ai/artifact/3iwjnPFadEHevNsCFR4FjM>). Lo stesso giorno Ivan ha approvato le sue sei
 > scelte: terracotta solo per l'attenzione, intestazione ibrida, chiudere = chiude e sigilla, app solo dichiarate,
@@ -379,3 +380,92 @@ Un solo cuore `apps/orologiocore` (`haiku-orologio`) per l'app isolata e per la 
 
 Ivan (14/12/2026): «vai con A». Calcolatrice, app di lavoro, segue KCalc nelle cose che servono davvero, in poco codice (`apps/calc`, 217 righe prima, ora poco di più). Tastierino a 5 righe come sui telefoni: C, ⌫, %, ÷ in alto; 7 8 9 ×; 4 5 6 −; 1 2 3 +; ±, 0, virgola, =. Nuovo: **%** (con + o − è la percentuale del numero davanti, altrimenti diviso 100), **±**, **⌫** che toglie anche le cifre dopo la virgola, la **riga piccola** sopra il numero con l'operazione in sospeso («120 +»), il messaggio «Errore» al posto di «E»; i numeri scritti dopo ± restano negativi. Tastiera: cifre, + − * /, virgola, %, Invio, Esc o C, Backspace. Finestra 300×400 (era 430). Provato nel kernel x86 (QEMU 1280×800 e 480×272: sulla PSP la finestra resta più alta dello schermo, come prima). Non fatto: memoria, funzioni scientifiche, cronologia. Schermate: `design/screens/identity/calcolatrice-*.png`. Prossima: Dizionario.
 
+## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
+
+Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
+bianca, sempre visibile (spento sui fogli dietro, vivo al passaggio). L'angolo piegato non c'è più.
+Glifo dell'app più grande (6/10 dell'intestazione). Verbi dell'app: solo segni, in una capsula; la
+parola compare nel cartellino al passaggio.
+
+Seconda passata (Ivan, 20/12 sera): la linguetta di carta c'è solo se il fascicolo ha più fogli,
+altrimenti glifo e titolo semplici; a destra in fila capsula dei verbi, ☰, – (riduci), □ (schermo
+intero) e sigillo; presa a puntini in basso a destra (16 punti) per ridimensionare. La finestra
+ingrandita resta com'è (Ivan non vuole il titolo nella barra di sistema).
+Telefono e tasti: stessa grammatica (× corallo 44 pt, Indietro), nei passi successivi.
+
+Barra di sistema (Ivan, 20/12/2026 sera): trasparente (velo di carta sullo sfondo, come Mac e GNOME);
+a sinistra i menu dell'app davanti come il Mac (nome dell'app = tutti i comandi coi frequenti, poi
+File, Modifica, Visualizza…), solo in forma scrivania: tablet, telefono, console e terminale tengono
+il ☰ nel foglio (`Desk::menu_alto`); al centro data e ora che aprono gli avvisi; a destra Cerca e la
+pillola dei segni con la batteria, percentuale a scelta (Impostazioni › Aspetto, `Config::batt_pct`).
+I tavoli non si vedono nella barra, come sul Mac (Super+Tab, Super+Ctrl+frecce).
+
+**Isole** (Ivan 20/12/2026, sostituisce la barra tipo Mac): niente barra in alto, tre ovali di carta sullo
+sfondo. Sinistra: l'app davanti (tessera, nome, ⌄; clic = tutti i comandi coi frequenti, come il ☰).
+Centro: data e ora, pallino corallo se ci sono avvisi; clic = avvisi. Destra: Cerca e i segni di stato
+(percentuale della batteria a scelta). Solo forma scrivania; le altre forme tengono il ☰ nel foglio.
+
+**L'isola si allunga** (Ivan 20/12/2026, «la A»): clic sull'isola dell'app = l'ovale si allunga verso destra
+con le sezioni (Archivio, Modifica, Formato, Visualizza…), come una barra degli strumenti che compare solo
+quando serve. Clic su una sezione = i suoi comandi sotto, la sezione aperta diventa una pastiglia
+d'inchiostro; passando sulle altre si cambia sezione. Esc o clic fuori = l'isola torna piccola. L'ora si
+sposta a destra se l'isola lunga la toccherebbe. Alt da solo apre ancora l'elenco completo (☰).
+
+**Isola dello stato e Orizzonte a isola** (20/12/2026, idee delle isole): a destra Cerca, Silenzio (solo se
+acceso), rete, audio, batteria e in fondo Spegni (apre la schermata di sistema). Mentre la fotocamera o la
+registrazione dello schermo sono accese compare a sinistra una capsula ambra col nome («Fotocamera»,
+«Registra»). In basso l'Orizzonte diventa un ovale al centro: Indice, app fisse col puntino se hanno un
+foglio aperto, i fogli aperti come piccole carte col nome (quella davanti bordata di luce), il Cestino.
+Solo forma scrivania; le altre forme tengono la striscia intera.
+
+**Pulizia** (Ivan 20/12/2026, «un po' caotico», spunti Mac, GNOME, KDE, HarmonyOS): l'Orizzonte a isola ha
+solo tessere, come il Dock. Ogni app fissa tiene il suo posto e, se ha fogli aperti, mostra una tessera per
+foglio con un trattino sotto (lungo e di luce per quello davanti; il nome compare al passaggio). Le altre app
+aperte vengono dopo un filo, poi il Cestino. Il bottone rosso della registrazione non galleggia più: la
+capsula ambra «Registra» dell'isola dello stato la ferma con un clic.
+
+**Comandi a sinistra** (Ivan 20/12/2026, sera): nell'intestazione i comandi del foglio stanno a sinistra in
+una capsula leggera (sigillo corallo con la ×, –, □), gli strumenti dell'app al centro, il nome del foglio e
+la sua tessera a destra. A tutto schermo il foglio comincia sotto le isole e i suoi comandi entrano
+nell'isola dell'app, prima del nome (come iPadOS); la freccia dell'isola ora punta a destra. Impostazioni ›
+Aspetto: barra in alto a isole, unica o trasparente; nascondi la barra; barra visibile a tutto schermo.
+
+**Tavoli e tutto schermo vero** (Ivan 20/12/2026, card e messaggio): accanto all'ora un puntino per tavolo,
+pieno quello dove sei, solo se ce n'è più d'uno; un clic apre la panoramica. Un'app a tutto schermo prende
+tutto lo schermo (come Mac e GNOME): la barra sparisce e ricompare portando il puntatore sul bordo in alto,
+intera, del colore dell'intestazione dell'app, coprendola; i comandi del foglio stanno nella sua isola.
+«Barra a tutto schermo» in Impostazioni › Aspetto la lascia sempre visibile.
+
+**Titolo senza icona** (Ivan 20/12/2026, notte): di base niente tessera dell'app, né nell'isola in alto né
+nell'intestazione. Il titolo dice il documento in grassetto e, dopo un punto, l'app in grigio («Senza titolo ·
+Carta»); se l'app non ha un documento, solo il suo nome. Un clic sul titolo apre il foglietto (posto e
+sigilli), come il titolo delle finestre del Mac. Impostazioni › Fogli › «Icona dell'app» la rimette.
+
+**Corallo, ambra, luce** (Ivan 21/12/2026, dopo le prove «Pieno, mezzo, vuoto», quadrati e isola): i comandi
+del foglio sono tre cerchi pieni da 20 punti, a 5 punti l'uno dall'altro, senza capsula. Il primo ha il
+centro a 20 punti dall'angolo e l'angolo del foglio ha raggio 20: cerchio e curva sono concentrici, 10 punti
+di carta tutt'intorno (`Desk::win_rad`; il cursore «Raggio degli angoli» lo cambia). Colori fissi, di giorno e
+di sera (`CTL_COL`): corallo `#E8482B` con la × bianca chiude, ambra `#FFC61A` con una riga scura al centro
+riduce (giallo = gira ma non lo vedi), luce `#2E6CF6` con due angoli bianchi ingrandisce; niente verde.
+Al passaggio, in 150 ms avanti e indietro (`Desk::ctl`), il colore si fa più profondo e il segno si muove: la
+× si apre, la riga scende verso la riga delle app, gli angoli si allargano. Premuto più scuro; sui fogli
+dietro grigi col segno color carta. A tutto schermo gli stessi cerchi stanno nell'isola dell'app e gli angoli
+puntano verso dentro (escono da tutto schermo). I segni sono disegnati solo con numeri interi
+(`Painter::seg`), il kernel non ha la virgola mobile. Prove: `design/screens/identity/cerchi*.png`
+(anteprima `cerchi`).
+
+**Isola dello stato, Regolazioni e freccia dell'isola** (Ivan 21/12/2026). Isola dello stato: i segni in più
+(Silenzio, Contrasto, Lente, Lettore) compaiono solo se accesi; oltre due stanno dietro una freccia ‹ e l'isola
+si allunga verso sinistra al clic (Esc o clic fuori la richiude). Con il pannello aperto l'isola diventa una
+pillola d'inchiostro. La capsula ambra mostra il segno di chi guarda o registra (fotocamera, registrazione), non
+la parola. **Regolazioni** («Cinque, sette, cinque», non i riquadri del Mac): un foglio unico con angolo 34
+(12 di margine + 22, concentrico), cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera), due
+cursori sottili col pomello pieno (luce e volume; trascinando mostra il numero, un clic sul pomello del volume
+lo azzera), la musica in evidenza se suona (copertina 48, ‹‹ ❚❚ ››, riga del tempo), altri cinque cerchi
+(Contrasto, Lente, Registra, Blocca, Impostazioni) e la batteria in fondo. Frecce, Invio e Spazio lo usano da
+tastiera; il foglio scende di 10 punti in 220 ms. I puntini dei tavoli accanto all'ora sono tolti: i tavoli non
+stanno nella barra, come sul Mac. **Freccia dell'isola**: l'isola dell'app finisce sempre con una freccia; al
+clic le sezioni escono in 200 ms, la freccia corre in fondo girandosi da › a ‹ e l'ora scivola a destra insieme
+all'isola; un clic sulla ‹ fa tutto all'indietro. Vale anche a tutto schermo, dopo i tre cerchi. **Trasparente**
+(Impostazioni › Aspetto) ora vuol dire senza isole: tutte le sezioni sempre in vista sul cielo. Prove:
+`design/screens/identity/barra-*.png` (anteprime `regolazioni`, `menu_isola`, `isola_freccia`).

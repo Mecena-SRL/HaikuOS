@@ -173,3 +173,63 @@ fn esporta() {
 }
 
 const MAX: usize = haiku_testo::draw::MAX_PAINT;
+
+#[test]
+fn gruppi_doppioni_e_unione() {
+    let mut c = rubrica(820, 560);
+    let mut g = c.book.get(1).unwrap().clone();
+    g.groups = alloc::vec!["Famiglia".into(), "Amici".into()];
+    c.book.put(g).unwrap();
+    c.refresh();
+    // I gruppi vanno e vengono con la vCard; un gruppo filtra l'elenco; Ctrl+G passa al prossimo.
+    let mut b = Book::new();
+    b.read_vcard(&c.save());
+    assert_eq!(b.get(1).unwrap().groups, ["Famiglia", "Amici"]);
+    assert_eq!(c.groups(), ["Amici", "Famiglia"]);
+    c.key(K_CTRL | 'g' as u32);
+    assert_eq!(c.group.as_deref(), Some("Amici"));
+    assert_eq!(names(&c).iter().filter(|n| n.len() > 1).count(), 1);
+    c.key(K_CTRL | 'g' as u32);
+    c.key(K_CTRL | 'g' as u32);
+    assert_eq!(c.group, None);
+    // Una seconda scheda con lo stesso numero: da unire, senza perdere nulla; Ctrl+Z annulla.
+    let (n0, tel0) = (c.book.len(), c.book.get(1).unwrap().phones[0].clone());
+    c.book.put(Contact { name: "A. Rossi".into(), phones: alloc::vec![tel0, "0255501".into()], emails: alloc::vec!["a@esempio.it".into()], ..Contact::default() }).unwrap();
+    assert_eq!(c.pairs().len(), 1);
+    c.menu(13);
+    assert!(c.dup);
+    c.key(13);
+    assert_eq!((c.book.len(), c.pairs().len(), c.dup), (n0, 0, false));
+    let m = c.book.get(1).unwrap();
+    assert_eq!((m.phones.len(), m.emails.contains(&"a@esempio.it".to_string())), (2, true));
+    c.key(K_CTRL | 'z' as u32);
+    assert_eq!((c.book.len(), c.pairs().len()), (n0 + 1, 1));
+    // «Non sono la stessa» non la propone più.
+    c.menu(13);
+    c.key(9);
+    assert!(c.pairs().is_empty() && !c.dup);
+}
+
+#[test]
+fn telefono_riga_del_titolo_del_sistema() {
+    let mut c = rubrica(384, 640);
+    let mut o = Vec::new();
+    c.declare(&mut o);
+    c.key(13);
+    c.declare(&mut o);
+    c.paint(&mut o);
+    assert!(c.page);
+}
+
+#[test]
+fn verbi_della_scheda() {
+    let mut c = rubrica(820, 560);
+    c.sel = Some(1);
+    c.key(K_CTRL | 13);
+    assert_eq!(c.go.take(), Some((0, c.book.get(1).unwrap().phones[0].clone())));
+    c.menu(22);
+    assert_eq!(c.go.take().map(|g| g.0), Some(2));
+    c.sel = Some(4);
+    c.menu(21);
+    assert_eq!(c.go.take().map(|g| g.0), Some(1));
+}

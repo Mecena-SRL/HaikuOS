@@ -1,0 +1,1088 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="giorno">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · Manuale di design · tavole</title>
+<!-- Tavole del manuale (docs/manuale-design.md). Ogni <section class="tavola"> diventa design/manuale/tavole/<id>.png
+     con <code>node design/manuale/foto.js</code>. Colori, misure e caratteri vengono solo da tokens.css; icone da icone.js. -->
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="componenti.css">
+<link rel="stylesheet" href="tavole.css">
+</head>
+<body>
+
+<!-- 01 ─────────────────────────────────────────────── copertina -->
+<section class="tavola" id="copertina" style="padding:0;height:760px;overflow:hidden;background:var(--carta)">
+  <svg width="1440" height="760" viewBox="0 0 1440 760" style="position:absolute;inset:0">
+    <!-- blocchi: inchiostro, sabbia, sigillo, cielo del giorno; filetti come righe di un foglio -->
+    <rect x="760" y="0" width="680" height="760" fill="var(--inchiostro)"/>
+    <rect x="760" y="0" width="680" height="300" fill="var(--cielo-alto)"/>
+    <rect x="920" y="360" width="400" height="64" rx="32" fill="var(--carta)"/>
+    <rect x="920" y="460" width="460" height="64" rx="32" fill="var(--carta)"/>
+    <rect x="920" y="560" width="300" height="64" rx="32" fill="var(--sabbia)"/>
+    <circle cx="1300" cy="210" r="86" fill="var(--sigillo)"/>
+    <line x1="64" y1="560" x2="700" y2="560" stroke="var(--linea)" stroke-width="1"/>
+    <line x1="64" y1="600" x2="700" y2="600" stroke="var(--linea)" stroke-width="1"/>
+    <line x1="64" y1="640" x2="700" y2="640" stroke="var(--linea)" stroke-width="1"/>
+  </svg>
+  <div style="position:absolute;left:64px;top:88px;width:620px">
+    <div style="display:flex;align-items:center;gap:14px;margin-bottom:120px">
+      <svg width="40" height="40" viewBox="0 0 1024 1024"><defs><linearGradient id="nt" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1B2A4A"/><stop offset="1" stop-color="#34507F"/></linearGradient></defs><rect width="1024" height="1024" rx="236" fill="url(#nt)"/><rect x="225" y="348" width="307" height="92" rx="46" fill="#F4EFE6"/><rect x="225" y="512" width="471" height="92" rx="46" fill="#F4EFE6"/><rect x="225" y="676" width="307" height="92" rx="46" fill="#F2CC8F"/><circle cx="717" cy="369" r="102" fill="#E07A5F"/></svg>
+      <span style="font-size:15px;color:var(--inchiostro-2)">HaikuOS</span>
+    </div>
+    <div style="font-family:var(--font-titoli);font-size:104px;line-height:96px;font-weight:200;letter-spacing:-0.04em">Manuale<br>di design</div>
+    <div style="font-size:18px;line-height:28px;color:var(--inchiostro-2);margin-top:28px;max-width:520px">Carta e luce: un sistema solo, dal Game Boy Advance alla scrivania. Colori, caratteri, icone, componenti e forme.</div>
+    <div style="position:absolute;top:610px;font-size:13px;color:var(--inchiostro-3)">Dicembre 2026 · seconda edizione</div>
+  </div>
+</section>
+
+<!-- 02 ─────────────────────────────────────────────── principi -->
+<section class="tavola" id="principi">
+  <header class="tt"><span class="num">01</span><h2>Sette principi</h2><p>Valgono per ogni pixel, in ogni forma. Quando due regole del manuale sembrano in conflitto, vince il principio più in alto.</p></header>
+  <div class="g4" style="row-gap:36px">
+    <div><i data-s="finestra" data-z="32"></i><h3 class="sez" style="margin-top:14px">1 · Carta e luce</h3><p class="regola" style="display:block">Fogli su un tavolo, sotto la luce dell'ora: carta calda e cielo dall'alba al tramonto, la Luce scura e accesa di sera. Forme, nomi e posti non cambiano mai.</p></div>
+    <div><i data-s="tastiera" data-z="32"></i><h3 class="sez" style="margin-top:14px">2 · Familiare, un livello sopra</h3><p class="regola" style="display:block">Il gesto resta quello che conosci (tasto destro, Ctrl+Z, ×, Super); cambia quello che succede. Ogni gesto nuovo ha sempre anche quello classico.</p></div>
+    <div><i data-s="menu" data-z="32"></i><h3 class="sez" style="margin-top:14px">3 · L'app dichiara, il sistema disegna</h3><p class="regola" style="display:block">Ogni app dice verbi, avvisi e ritagli come dati. Intestazione, menu, barre, avvisi e Cerca li disegna il sistema, uguali dappertutto.</p></div>
+    <div><i data-s="testo" data-z="32"></i><h3 class="sez" style="margin-top:14px">4 · Parole con pochi segni</h3><p class="regola" style="display:block">Nelle barre segno e parola, nei menu quasi solo parole. Un segno da solo ha sempre il suo nome nel cartellino.</p></div>
+    <div><i data-s="avviso" data-z="32"></i><h3 class="sez" style="margin-top:14px">5 · Due colori parlano</h3><p class="regola" style="display:block">La luce (cobalto, ciano di sera) dice «scelto, qui c'è il fuoco». Il sigillo (corallo) dice «guarda qui»: allarme, sensore acceso, app ferma. Mai solo colore: forma e parola.</p></div>
+    <div><i data-s="tavoli" data-z="32"></i><h3 class="sez" style="margin-top:14px">6 · Una grammatica, sei forme</h3><p class="regola" style="display:block">Conferma, Indietro, Menu, Cerca, Sistema: dal tastierino al terminale cambiano le misure, non i nomi né i posti.</p></div>
+    <div><i data-s="aggiorna" data-z="32"></i><h3 class="sez" style="margin-top:14px">7 · Leggero</h3><p class="regola" style="display:block">Ogni disegno si calcola una volta e torna dalla cache. Niente trasparenze continue, niente ombre che si ricalcolano, numeri interi.</p></div>
+    <div class="incavo" style="display:flex;flex-direction:column;justify-content:center">
+      <div style="font-family:var(--font-lettura);font-size:22px;line-height:30px">Vecchio stagno,<br>una rana salta dentro:<br>rumore d'acqua.</div>
+      <div class="nota" style="margin-top:10px">Bashō. Tre versi, cinque, sette e cinque: la misura del logo, del ☰ e dell'attesa.</div>
+    </div>
+  </div>
+</section>
+
+<!-- 03 ─────────────────────────────────────────────── colore: tavolozza -->
+<section class="tavola" id="colori">
+  <header class="tt"><span class="num">02</span><h2>Colore: la tavolozza</h2><p>Carta, inchiostro, luce e sigillo fanno l'identità; cinque pigmenti fanno riconoscere le famiglie di app. Ogni colore ha due voci: sopra il giorno (Carta viva), sotto la sera (Luce).</p></header>
+  <div style="display:grid;grid-template-columns:1.6fr 1.6fr 1.6fr 1.2fr 1.2fr;gap:16px;height:300px">
+    <div class="doppio"><div style="background:#FFFCF7;color:#0D1B2E"><b class="titoli" style="font-size:28px">Carta</b><span class="mono">giorno #FFFCF7</span><small>Il fondo di ogni foglio, calda.</small></div><div style="background:#12161D;color:#EEF2F6"><span class="mono">sera #12161D</span><small>Quasi nera.</small></div></div>
+    <div class="doppio"><div style="background:#0D1B2E;color:#FFFCF7"><b class="titoli" style="font-size:28px">Inchiostro</b><span class="mono">giorno #0D1B2E</span><small>Testo, tratti e segni: blu notte.</small></div><div style="background:#EEF2F6;color:#12161D"><span class="mono">sera #EEF2F6</span><small>Diventa carta.</small></div></div>
+    <div class="doppio"><div style="background:#2B59E8;color:#FFFFFF"><b class="titoli" style="font-size:28px">Luce</b><span class="mono">giorno #2B59E8</span><small>Scelta, fuoco, pulsante principale.</small></div><div style="background:#33C8F5;color:#12161D"><span class="mono">sera #33C8F5</span><small>Ciano: occhielli e progresso.</small></div></div>
+    <div class="doppio"><div style="background:#C03A20;color:#FFFFFF"><b class="titoli" style="font-size:24px">Sigillo</b><span class="mono">giorno #C03A20</span><small>Corallo: solo l'attenzione.</small></div><div style="background:#FF6A4D;color:#12161D"><span class="mono">sera #FF6A4D</span><small>Più acceso.</small></div></div>
+    <div class="doppio"><div style="background:#EFCE8C;color:#102139"><b class="titoli" style="font-size:24px">Sabbia</b><span class="mono">giorno #EFCE8C</span><small>Evidenziatore, cartelle.</small></div><div style="background:#B8955A;color:#102139"><span class="mono">sera #B8955A</span><small>Più bruna.</small></div></div>
+  </div>
+  <div class="g2" style="margin-top:40px">
+    <div>
+      <h4 class="sez">Pigmenti delle tessere · famiglie di app</h4>
+      <div id="pigmenti" style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px"></div>
+      <p class="didascalia">Il pigmento riempie le tessere delle app e colora piega e segno dei file. Mai per testo, controlli o stati.</p>
+    </div>
+    <div>
+      <h4 class="sez">Accenti sceglibili · Impostazioni › Aspetto</h4>
+      <div id="accenti" style="display:grid;grid-template-columns:repeat(7,1fr);gap:10px"></div>
+      <p class="didascalia">L'accento colora scelta, fuoco, pulsante principale e interruttori. Di base è la luce; «Inchiostro» rende l'aspetto quieto di prima. Ognuno regge il testo sopra (≥ 4,5:1) e si stacca dalla carta (≥ 4,5:1).</p>
+    </div>
+  </div>
+  <div class="g2" style="margin-top:36px">
+    <div>
+      <h4 class="sez">Stati: sempre con un segno e una parola</h4>
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <span class="etichetta" style="color:var(--bene-testo);border-color:var(--bene)"><i data-s="riuscito" data-z="16"></i> Copiati 12 file</span>
+        <span class="etichetta" style="color:var(--avviso-testo);border-color:var(--avviso)"><i data-s="avviso" data-z="16"></i> Batteria al 15%</span>
+        <span class="etichetta" style="color:var(--sigillo-testo);border-color:var(--sigillo)"><i data-s="errore" data-z="16"></i> Disco pieno</span>
+        <span class="etichetta"><i data-s="info" data-z="16"></i> Aggiornamento pronto</span>
+      </div>
+      <p class="didascalia">«Bene» è un verde che vira al blu di giorno e un verde menta di sera: chi non vede il rosso e il verde lo vede grigio-azzurro, mentre il sigillo diventa bruno. Errore e attenzione sono la stessa famiglia: il sigillo.</p>
+    </div>
+    <div>
+      <h4 class="sez">Il cielo e l'alone seguono l'ora</h4>
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px" id="cieli"></div>
+      <p class="didascalia">Il cielo sta dietro ai fogli; ci si scrivono solo l'ora grande e la data, d'inchiostro. L'ombra prende il colore dell'ora (<code>alone</code>), di sera è nera.</p>
+    </div>
+  </div>
+  <div style="margin-top:36px">
+    <h4 class="sez">I tre comandi del foglio · fissi a ogni ora</h4>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr) 1.2fr;gap:16px;align-items:start">
+      <div><div style="display:flex;height:64px;border-radius:var(--angolo-10);overflow:hidden"><div style="flex:1;background:#E8482B;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">riposo #E8482B</span></div><div style="flex:1;background:#CF3A20;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">passa #CF3A20</span></div><div style="flex:1;background:#B32F18;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">premuto #B32F18</span></div></div><b style="display:block;margin-top:6px">Corallo · chiudi</b><span class="nota">la × bianca</span></div>
+      <div><div style="display:flex;height:64px;border-radius:var(--angolo-10);overflow:hidden"><div style="flex:1;background:#FFC61A;color:#0D1B2E;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">riposo #FFC61A</span></div><div style="flex:1;background:#F7B400;color:#0D1B2E;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">passa #F7B400</span></div><div style="flex:1;background:#DE9A00;color:#0D1B2E;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">premuto #DE9A00</span></div></div><b style="display:block;margin-top:6px">Ambra · riduci</b><span class="nota">la riga d'inchiostro</span></div>
+      <div><div style="display:flex;height:64px;border-radius:var(--angolo-10);overflow:hidden"><div style="flex:1;background:#2E6CF6;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">riposo #2E6CF6</span></div><div style="flex:1;background:#1F58DE;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">passa #1F58DE</span></div><div style="flex:1;background:#1947BB;color:#FFFFFF;padding:8px 10px;display:flex;flex-direction:column;justify-content:flex-end"><span class="mono" style="font-size:11px">premuto #1947BB</span></div></div><b style="display:block;margin-top:6px">Luce · ingrandisci</b><span class="nota">due angoli bianchi</span></div>
+      <p class="didascalia" style="margin:0">Uguali di giorno e di sera, niente verde. Sui fogli dietro sono grigi (<code>comando-dietro</code>) col segno color carta. Il segno regge sempre 3:1 sul cerchio; l'ambra sulla carta chiara si riconosce dalla riga (10:1) e dal cartellino.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 04 ─────────────────────────────────────────────── colore: luci -->
+<section class="tavola" id="luci">
+  <header class="tt"><span class="num">03</span><h2>Colore: le sei luci</h2><p>Ogni luce dà gli stessi <span id="n-colori">45</span> nomi con valori suoi. Dall'alba al tramonto la carta, di sera e di notte la Luce. Le app usano solo i nomi: la luce cambia da sola, con una dissolvenza di tre minuti. Notte e Contrasto alto sono scelte della persona.</p></header>
+  <div id="seiluci" style="display:grid;grid-template-columns:repeat(3,1fr);gap:20px"></div>
+</section>
+
+<!-- 05 ─────────────────────────────────────────────── contrasto -->
+<section class="tavola" id="contrasto">
+  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, bordi, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 312 prove passano tutte. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
+  <div class="g2" style="grid-template-columns:1.25fr 1fr">
+    <div>
+      <h4 class="sez">Prima (desk/src/theme.rs) e dopo, sulla carta del giorno</h4>
+      <table class="t" id="primadopo"></table>
+      <p class="didascalia">Il terzo inchiostro del codice di oggi (<code>text3</code>, 2,5:1) è sotto la soglia: oggi scrive i metadati dell'Indice e della barra laterale. Il nuovo <code>inchiostro-3</code> arriva a 4,6:1 anche sulla carta incavata.</p>
+    </div>
+    <div>
+      <h4 class="sez">Il testo sulla carta, in ogni luce</h4>
+      <div id="scale-testo"></div>
+    </div>
+  </div>
+  <div style="margin-top:32px">
+    <h4 class="sez">Tutte le prove, per luce</h4>
+    <div id="matrice" style="display:grid;grid-template-columns:repeat(6,1fr);gap:12px"></div>
+    <p class="didascalia">Quadratino: prova di testo (4,5:1; nel contrasto alto 7:1). Tondino: prova di forma, bordo o controllo (3:1). Il colore della riga è quello in primo piano.</p>
+  </div>
+</section>
+
+<!-- 05 ─────────────────────────────────────────────── caratteri -->
+<section class="tavola" id="caratteri">
+  <header class="tt"><span class="num">05</span><h2>Caratteri: tre voci</h2><p>Inter per tutta l'interfaccia: sottile per l'ora, pieno per i titoli, normale per il testo. JetBrains Mono per il codice; Source Serif 4 solo per leggere dentro i documenti. Il corsivo non si usa.</p></header>
+  <div class="g3">
+    <div class="riquadro voce">
+      <div class="occhiello">Interfaccia · Inter, da 100 a 900</div>
+      <div class="aa"><span class="cifre">17</span><span class="titoli">Aa</span></div>
+      <div class="titoli" style="font-size:22px;line-height:30px">Titoli pieni, 600</div>
+      <div class="alfabeto">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789 «» ’ … – àèéìòù</div>
+      <p class="uso">Tutto ciò che il sistema scrive: 200 per l'ora e i numeri grandi (stretti), 600 per i titoli, 400 per il testo, 700 solo negli occhielli. Un solo file variabile.</p>
+    </div>
+    <div class="riquadro voce">
+      <div class="occhiello">Lettura · Source Serif 4</div>
+      <div class="aa" style="font-family:var(--font-lettura)">Aa</div>
+      <div style="font-family:var(--font-lettura);font-size:20px;line-height:28px">Vecchio stagno, una rana salta dentro</div>
+      <div class="alfabeto" style="font-family:var(--font-lettura)">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789 «» ’ … – àèéìòù</div>
+      <p class="uso">Solo dentro i documenti (Documenti, Anteprima, Dizionario): le grazie per leggere a lungo. Mai nell'interfaccia.</p>
+    </div>
+    <div class="riquadro voce">
+      <div class="occhiello">Codice · JetBrains Mono</div>
+      <div class="mono aa" style="font-size:96px">Aa</div>
+      <div class="mono" style="font-size:15px;line-height:28px">~/Documenti $ hpk installa note</div>
+      <div class="mono alfabeto" style="font-size:13px">ABCDEFGHIJKLMNOPQRSTUVWXYZ<br>abcdefghijklmnopqrstuvwxyz<br>0123456789 {}[]()&lt;&gt; =&gt; != :: |</div>
+      <p class="uso">Terminale, percorsi, codice, valori esatti. Cifre e lettere della stessa larghezza: le colonne restano dritte.</p>
+    </div>
+  </div>
+  <h3 class="sez" style="margin-top:40px">La scala per forma</h3>
+  <div id="scale" style="display:grid;grid-template-columns:1.25fr 1.15fr .8fr 1fr;gap:28px"></div>
+  <div class="g2" style="margin-top:36px">
+    <div>
+      <h4 class="sez">Come si scrive</h4>
+      <table class="t tipo">
+        <tr><th>Sì</th><th>No</th><th>Perché</th></tr>
+        <tr><td>«Apri “Note”?»</td><td>"Apri "Note"?"</td><td>virgolette basse, alte dentro</td></tr>
+        <tr><td>l’ora, c’è</td><td>l'ora, c'e'</td><td>apostrofo tipografico, accenti veri</td></tr>
+        <tr><td>Caricamento…</td><td>Caricamento...</td><td>i puntini sono un carattere</td></tr>
+        <tr><td>Salva come…</td><td>Salva Come...</td><td>maiuscola solo all’inizio</td></tr>
+        <tr><td>9–16 · 17:16</td><td>9-16 · 17.16</td><td>lineetta negli intervalli, due punti nelle ore</td></tr>
+        <tr><td>4,5 MB · 1.240 file</td><td>4.5MB · 1240 file</td><td>virgola decimale, punto delle migliaia, spazio</td></tr>
+        <tr><td>17 dicembre 2026 · 17/12</td><td>12/17/2026 · Dec 17</td><td>giorno, mese, anno</td></tr>
+        <tr><td>Ctrl+Maiusc+T</td><td>CTRL-SHIFT-T</td><td>nomi dei tasti italiani, uniti dal +</td></tr>
+      </table>
+    </div>
+    <div>
+      <h4 class="sez">Leggibilità</h4>
+      <div class="incavo" style="display:grid;grid-template-columns:auto 1fr;gap:10px 18px;align-items:baseline">
+        <span class="nota">Titoli</span><span class="titoli" style="font-size:26px">Il1| O0 rn m 5S 8B</span>
+        <span class="nota">Ora</span><span class="cifre" style="font-size:26px">Il1| O0 rn m 5S 8B</span>
+        <span class="nota">Testo</span><span style="font-size:26px">Il1| O0 rn m 5S 8B</span>
+        <span class="nota">Codice</span><span class="mono" style="font-size:24px">Il1| O0 rn m 5S 8B</span>
+      </div>
+      <div class="regole" style="margin-top:18px">
+        <p><b>Corpi minimi.</b> Scrivania 11, telefono 13, tastierino 11, TV 16 punti. Sotto non si scende nemmeno per le note.</p>
+        <p><b>Interlinea.</b> 1,5 volte il corpo nel testo, 1,2 nei titoli. Testi lunghi tra 45 e 75 caratteri per riga.</p>
+        <p><b>Cifre che cambiano.</b> Ore, contatori e tempi hanno cifre di larghezza uguale: il numero non balla.</p>
+        <p><b>Enfasi.</b> Il grassetto, mai il corsivo né il sottolineato (che resta ai collegamenti). Tutto maiuscolo solo negli occhielli da 11, spaziati e color luce.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 06 ─────────────────────────────────────────────── spazi e griglie -->
+<section class="tavola" id="spazi">
+  <header class="tt"><span class="num">06</span><h2>Spazi e griglie</h2><p>Tutto si misura in multipli di 4 punti. Ogni forma ha la sua griglia e le sue altezze, ma le parti si chiamano allo stesso modo e stanno negli stessi posti.</p></header>
+  <div class="g2" style="grid-template-columns:1.2fr 1fr">
+    <div>
+      <h4 class="sez">La scala degli spazi</h4>
+      <div id="spaziature"></div>
+    </div>
+    <div>
+      <h4 class="sez">Le altezze, forma per forma</h4>
+      <table class="t" id="altezze"></table>
+      <p class="didascalia">Un bersaglio non è mai più piccolo di 24 punti col puntatore e di 44 col dito, anche quando il disegno è più piccolo: il margine invisibile conta.</p>
+    </div>
+  </div>
+  <h3 class="sez" style="margin-top:36px">Le griglie delle forme</h3>
+  <div id="griglie" style="display:flex;gap:28px;align-items:flex-end;flex-wrap:wrap"></div>
+  <p class="didascalia" style="max-width:1100px">Colonne in lago, margini in sabbia, fasce del sistema in ardesia (sul tastierino e sul Game Boy anche il titolo del foglio). Scrivania 12 colonne, tablet 8, telefono 4, tastierino e Game Boy una sola; la TV tiene tutto dentro il 5% di margine sicuro; il terminale conta in celle da 8×16.</p>
+</section>
+
+<!-- 07 ─────────────────────────────────────────────── forme, aloni, movimento -->
+<section class="tavola" id="forme">
+  <header class="tt"><span class="num">07</span><h2>Angoli, aloni e movimento</h2><p>Angoli piccoli e decisi (6 i controlli, 10 i menu, 14 i biglietti, 20 i fogli, concentrici ai tre cerchi), un'ombra presa dall'ora di giorno e un bagliore color luce di sera, movimenti brevi che si posano senza rimbalzi.</p></header>
+  <h4 class="sez">Gli angoli</h4>
+  <div id="angoli" style="display:grid;grid-template-columns:repeat(9,1fr);gap:16px"></div>
+  <h4 class="sez" style="margin-top:36px">Livelli e aloni: lo stesso tavolo a tre ore</h4>
+  <div class="g3" id="livelli"></div>
+  <p class="didascalia">Il foglio dietro ha solo il filo; quello davanti prende l'alone e il filo color luce, che di sera si accende in un bagliore; menu e biglietti un alone corto. Non ci sono altri livelli.</p>
+  <div class="g2" style="margin-top:32px;grid-template-columns:1.3fr 1fr">
+    <div>
+      <h4 class="sez">Le durate</h4>
+      <div id="durate"></div>
+    </div>
+    <div>
+      <h4 class="sez">Il foglio si posa</h4>
+      <div style="display:flex;gap:12px" id="posa"></div>
+      <div class="regole" style="margin-top:16px">
+        <p><b>Cosa arriva</b> rallenta alla fine; <b>cosa va via</b> accelera; la luce scorre lineare. Niente molle, rimbalzi, zoom dal Dock.</p>
+        <p><b>Riduci il movimento</b> porta tutte le durate a zero; la luce cambia lo stesso, a scatti di un minuto.</p>
+        <p><b>Leggero:</b> si muovono solo rettangoli già disegnati; nessuna sfocatura, nessuna trasparenza ricalcolata.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 08 ─────────────────────────────────────────────── icone: costruzione -->
+<section class="tavola" id="icone">
+  <header class="tt"><span class="num">08</span><h2>Icone: come si disegnano</h2><p>Due famiglie. I <b>segni</b> sono tratti d'inchiostro di un colore, nelle barre, nei menu e nei cartellini. Le <b>tessere</b> sono le icone delle app: piene del pigmento della famiglia, col segno bianco (quasi nero di sera).</p></header>
+  <div id="costruzione" style="display:grid;grid-template-columns:repeat(4,1fr);gap:24px"></div>
+  <div class="g2" style="margin-top:36px;grid-template-columns:1fr 1.15fr">
+    <div>
+      <h4 class="sez">Dieci regole del segno</h4>
+      <ol class="dieci">
+        <li><b>Griglia di 16</b> con un punto di margine: si disegna tra 1 e 15.</li>
+        <li><b>Quattro sagome base</b>: tondo di raggio 6, quadrato di 12, foglio in piedi 10×13, foglio sdraiato 13×10.</li>
+        <li><b>Tratto 1</b> (un sedicesimo della misura), estremi e giunture tonde.</li>
+        <li><b>Linee dritte sul mezzo punto</b> (x,5): a 16 e a 32 punti restano nitide.</li>
+        <li><b>Pieno</b> solo per punti piccoli e per dire «acceso» (stella piena = preferito).</li>
+        <li><b>Niente</b> prospettiva, ombre, sfumature, lettere dentro il segno.</li>
+        <li><b>Una tinta</b>: il colore lo decide chi lo usa (inchiostro, accento, sigillo).</li>
+        <li><b>Un concetto, un segno</b>: uguale in barra, menu, cartellino e tastierino.</li>
+        <li><b>I versi</b> si specchiano nelle lingue da destra a sinistra (frecce, Indietro).</li>
+        <li><b>Mai da solo</b>: se manca la parola accanto, il nome sta nel cartellino.</li>
+      </ol>
+    </div>
+    <div>
+      <h4 class="sez">I segni che sono solo nostri</h4>
+      <div id="nostri" style="display:grid;grid-template-columns:1fr 1fr;gap:12px 24px"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 09 ─────────────────────────────────────────────── icone: catalogo -->
+<section class="tavola" id="catalogo">
+  <header class="tt"><span class="num">09</span><h2>Icone: tutti i segni</h2><p id="catalogo-conto">Ogni segno a 24 e a 16 punti, col suo nome. Il nome è anche la chiave nel codice (<code>icone.js</code>) e la parola del cartellino.</p></header>
+  <div id="segni"></div>
+</section>
+
+<!-- 10 ─────────────────────────────────────────────── icone: prove -->
+<section class="tavola" id="prove-icone">
+  <header class="tt"><span class="num">10</span><h2>Icone: le prove</h2><p>Ogni segno si guarda a tutte le misure, su ogni fondo e a un bit per punto (tastierino e Game Boy). Quattro segni non passavano il primo giro e sono stati ridisegnati.</p></header>
+  <h4 class="sez">Misure: 12, 16, 20, 24, 32, 48 punti</h4>
+  <div id="misure"></div>
+  <h4 class="sez" style="margin-top:32px">Fondi: carta, incavo, accento, sera, notte, contrasto alto</h4>
+  <div id="fondi" style="display:grid;grid-template-columns:repeat(6,1fr);gap:12px"></div>
+  <div class="g2" style="margin-top:32px;grid-template-columns:1.4fr 1fr">
+    <div>
+      <h4 class="sez">A un bit, 16 punti, ingranditi 4 volte</h4>
+      <div id="unbit" style="display:flex;flex-wrap:wrap;gap:10px"></div>
+      <p class="didascalia">Così li vede uno schermo senza sfumature (GBA, inchiostro elettronico, terminale grafico): disegnati a bordi netti, poi un punto è acceso se è coperto almeno a metà. Ogni segno resta riconoscibile; quelli fini (bussola, regola) a 12 punti lasciano il posto alla parola.</p>
+    </div>
+    <div>
+      <h4 class="sez">Corretti dopo la prova</h4>
+      <div id="corretti" style="display:grid;gap:12px"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 11 ─────────────────────────────────────────────── tessere -->
+<section class="tavola" id="tessere">
+  <header class="tt"><span class="num">11</span><h2>Tessere: le icone delle app</h2><p>Una tessera piena del pigmento della famiglia, angolo del 26%, il segno dell'app in bianco (quasi nero di sera) e sotto il tratto una macchia un tono più profonda, come una stampa a due passaggi. Il colore dice la famiglia.</p></header>
+  <div class="g2" style="grid-template-columns:1fr 2.2fr">
+    <div>
+      <h4 class="sez">Costruzione (48 punti)</h4>
+      <div id="tessera-schema"></div>
+    </div>
+    <div>
+      <h4 class="sez">Cinque famiglie, trenta app</h4>
+      <div id="famiglie" style="display:grid;grid-template-columns:repeat(5,1fr);gap:16px"></div>
+    </div>
+  </div>
+  <h4 class="sez" style="margin-top:32px">Di notte</h4>
+  <div id="tessere-notte" data-theme="notte" style="background:var(--carta);border-radius:var(--angolo-10);padding:20px 24px;display:flex;flex-wrap:wrap;gap:14px 18px"></div>
+  <div class="g3" style="margin-top:32px">
+    <div>
+      <h4 class="sez">Misure</h4>
+      <div id="tessera-misure" style="display:flex;align-items:flex-end;gap:18px"></div>
+      <p class="didascalia">Sotto i 24 punti l'app si mostra con il suo segno, senza tessera (linguette dell'Orizzonte, menu, tastierino).</p>
+    </div>
+    <div>
+      <h4 class="sez">Giochi</h4>
+      <div style="display:flex;gap:16px;align-items:center" id="giochi"></div>
+      <p class="didascalia">Un gioco può riempire la tessera con la sua illustrazione a colori pieni. La forma, il bordo e il margine restano quelli di tutte.</p>
+    </div>
+    <div>
+      <h4 class="sez">App di altri sistemi</h4>
+      <div style="display:flex;gap:16px;align-items:center" id="ospiti"></div>
+      <p class="didascalia">Un'app Linux, Android o Windows mette la sua icona al 70% su una tessera di carta, con il segno del cuscinetto nell'angolo.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 12 ─────────────────────────────────────────────── fogli e cartelle -->
+<section class="tavola" id="fogli">
+  <header class="tt"><span class="num">12</span><h2>File e cartelle</h2><p>Ogni file è un foglio con l'angolo piegato: angolo e segno prendono il pigmento della famiglia, il segno dice il tipo. Le cartelle sono d'ambra, con il segno del posto. L'estensione non si scrive sull'icona.</p></header>
+  <div id="tipi" style="display:grid;grid-template-columns:repeat(7,1fr);gap:20px 12px"></div>
+  <h4 class="sez" style="margin-top:32px">Cartelle</h4>
+  <div id="cartelle" style="display:grid;grid-template-columns:repeat(9,1fr);gap:12px"></div>
+  <div class="g2" style="margin-top:32px">
+    <div data-theme="notte" style="background:var(--carta);border-radius:var(--angolo-10);padding:20px 24px">
+      <div class="occhiello" style="margin-bottom:12px">Di notte</div>
+      <div id="fogli-notte" style="display:grid;grid-template-columns:repeat(14,36px);justify-content:space-between;row-gap:16px"></div>
+    </div>
+    <div>
+      <h4 class="sez">Misure e anteprime</h4>
+      <div id="foglio-misure" style="display:flex;align-items:flex-end;gap:18px"></div>
+      <p class="didascalia">A 16 punti il file è solo il suo segno. Da 64 punti in su immagini, PDF e documenti mostrano la prima pagina vera dentro lo stesso foglio con l'angolo piegato.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 13 ─────────────────────────────────────────────── azioni -->
+<section class="tavola" id="azioni">
+  <header class="tt"><span class="num">13</span><h2>Componenti: azioni</h2><p>Il pulsante è una parola su carta viva con un filo. Al più uno principale per foglio, colorato dall'accento; «grave» per ciò che non si può annullare.</p></header>
+  <div class="hk"><table class="t stati" id="pulsanti"></table></div>
+  <div class="g3" style="margin-top:36px">
+    <div class="hk">
+      <h4 class="sez">Segno e parola</h4>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <span class="pulsante"><i data-s="nuova-cartella"></i>Nuova cartella</span>
+        <span class="pulsante quieto"><i data-s="invia-a"></i>Invia a…</span>
+        <span class="pulsante principale"><i data-s="invia"></i>Invia</span>
+      </div>
+      <div style="display:flex;gap:6px;align-items:flex-end;margin-top:22px;position:relative;height:70px">
+        <span class="cartellino-aiuto" style="position:absolute;left:30px;top:0">Copia <span class="t">Ctrl+C</span></span>
+        <span class="pulsante quieto segno-pulsante"><i data-s="taglia"></i></span>
+        <span class="pulsante quieto segno-pulsante passa"><i data-s="copia"></i></span>
+        <span class="pulsante quieto segno-pulsante"><i data-s="incolla"></i></span>
+        <span class="pulsante quieto segno-pulsante"><i data-s="rinomina"></i></span>
+      </div>
+      <p class="didascalia">Un segno senza parola ha sempre il cartellino: nome e tasto, dopo mezzo secondo di passaggio o col fuoco.</p>
+    </div>
+    <div style="grid-column:span 2">
+      <h4 class="sez">Le quattro misure</h4>
+      <div id="misure-pulsanti" style="display:grid;grid-template-columns:1fr 1.2fr .9fr 1.3fr;gap:20px;align-items:end"></div>
+    </div>
+  </div>
+  <div class="g2" style="margin-top:36px">
+    <div class="regole">
+      <p><b>Il verbo dice cosa succede.</b> «Svuota il Cestino», non «OK» né «Sì». Imperativo, dando del tu: Apri, Rinomina, Termina.</p>
+      <p><b>Posto fisso.</b> Sulla scrivania «Annulla» a sinistra e il verbo a destra; sul telefono il verbo sta in basso, sotto il pollice; sul tastierino va sul tasto OK, sulla console su A.</p>
+    </div>
+    <div class="regole">
+      <p><b>Grave</b> ha testo e filo del sigillo, e il fuoco parte da «Annulla». Se un'azione si può annullare non è grave: si fa subito e si offre «Annulla».</p>
+      <p><b>Spento</b> si vede ma non risponde; il cartellino dice perché («Scegli prima un file»). I comandi non spariscono.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 14 ─────────────────────────────────────────────── campi e scelte -->
+<section class="tavola" id="campi">
+  <header class="tt"><span class="num">14</span><h2>Componenti: campi e scelte</h2><p>Il campo è carta viva con il filo; scrivendo il filo diventa color luce, doppio. L'etichetta sta sopra, l'aiuto e l'errore sotto, con un segno e una frase che dice cosa fare.</p></header>
+  <div class="hk" style="display:grid;grid-template-columns:repeat(3,1fr);gap:28px 40px">
+    <div><span class="etichetta-campo">Nome · a riposo</span><div class="campo"><span class="vuoto">Per esempio: Relazione di dicembre</span></div><div class="aiuto-campo">Al più 255 caratteri</div></div>
+    <div><span class="etichetta-campo">Nome · si scrive</span><div class="campo attivo">Relazione di dicembre<span class="cursore-testo" style="margin-left:1px"></span></div><div class="aiuto-campo">Il file si salva da solo</div></div>
+    <div><span class="etichetta-campo">Password · errata</span><div class="campo errato">••••••</div><div class="aiuto-campo errato"><i data-s="errore"></i>Serve almeno un numero</div></div>
+    <div><span class="etichetta-campo">Cartella · spento</span><div class="campo spento">Documenti</div><div class="aiuto-campo">Si sceglie dopo il nome</div></div>
+    <div><span class="etichetta-campo">Cerca · a riposo</span><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca</span></div></div>
+    <div><span class="etichetta-campo">Cerca · si scrive</span><div class="campo cerca attivo"><i data-s="cerca"></i>calen<span class="cursore-testo" style="margin-left:1px"></span><span style="margin-left:auto" class="nota">Esc</span></div></div>
+  </div>
+  <div class="g3" style="margin-top:40px">
+    <div class="hk">
+      <h4 class="sez">Caselle e scelte</h4>
+      <div class="scelta-riga"><span class="casella"></span>Mostra i file nascosti</div>
+      <div class="scelta-riga"><span class="casella si"></span>Ricorda per questa cartella</div>
+      <div class="scelta-riga"><span class="casella mezza"></span>Tutti i file (alcuni scelti)</div>
+      <div class="scelta-riga" style="color:var(--inchiostro-spento)"><span class="casella" style="border-color:var(--linea)"></span>Cifra la chiavetta (serve una password)</div>
+      <hr class="filetto" style="margin:10px 0">
+      <div class="scelta-riga"><span class="scelta si"></span>Luce che segue l'ora</div>
+      <div class="scelta-riga"><span class="scelta"></span>Sempre giorno</div>
+      <div class="scelta-riga"><span class="scelta"></span>Sempre notte</div>
+    </div>
+    <div class="hk">
+      <h4 class="sez">Interruttori, cursori, segmenti</h4>
+      <div class="scelta-riga" style="justify-content:space-between"><span>Wi-Fi</span><span class="interruttore si"></span></div>
+      <div class="scelta-riga" style="justify-content:space-between"><span>Bluetooth</span><span class="interruttore"></span></div>
+      <div class="scelta-riga"><i data-s="volume-basso"></i><div class="cursore"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><i data-s="volume"></i><span class="nota" style="width:30px;text-align:right">60%</span></div>
+      <div class="scelta-riga"><i data-s="sole"></i><div class="cursore"><b class="pieno" style="width:35%"></b><b class="pomo fuoco" style="left:35%"></b></div><span class="nota" style="width:30px;text-align:right">35%</span></div>
+      <div style="margin-top:12px"><span class="segmenti"><span class="si"><i data-s="vista-griglia"></i>Icone</span><span><i data-s="vista-elenco"></i>Elenco</span><span><i data-s="vista-colonne"></i>Colonne</span></span></div>
+    </div>
+    <div class="hk tocco">
+      <h4 class="sez" style="font-size:12px">Col dito (telefono e tablet)</h4>
+      <div class="scelta-riga" style="justify-content:space-between"><span>Wi-Fi</span><span class="interruttore si"></span></div>
+      <div class="scelta-riga"><span class="casella si"></span>Ricorda</div>
+      <div class="campo"><span class="vuoto">Nome</span></div>
+    </div>
+  </div>
+  <div class="g2" style="margin-top:32px">
+    <div class="regole">
+      <p><b>L'interruttore vale subito</b>; la casella vale quando confermi; la scelta tonda è una fra poche (al più cinque), oltre si usa un elenco.</p>
+      <p><b>Il cursore dice il valore</b> in numeri accanto e si muove con le frecce: 5% a colpo, 1% con Maiusc.</p>
+    </div>
+    <div class="regole">
+      <p><b>L'errore</b> compare quando lasci il campo, non mentre scrivi; dice cosa fare e non dà la colpa («Serve almeno un numero», non «Password non valida»).</p>
+      <p><b>Il testo d'esempio</b> dentro il campo è solo un esempio: sparisce scrivendo, quindi non sostituisce mai l'etichetta.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 15 ─────────────────────────────────────────────── elenchi e menu -->
+<section class="tavola" id="elenchi">
+  <header class="tt"><span class="num">15</span><h2>Componenti: elenchi e menu</h2><p>Righe di 26 punti con segno, parola e, a destra, un dato in inchiostro terzo. I menu sono liste di parole: una fila di segni in cima solo quando il menu riguarda un oggetto.</p></header>
+  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:36px;align-items:start">
+    <div>
+      <h4 class="sez">Righe e stati</h4>
+      <div class="foglio hk" style="padding:6px">
+        <div class="elenco">
+          <div class="gruppo">Oggi</div>
+          <div class="riga"><i data-s="file"></i>Relazione.hdoc<span class="dopo">riposo</span></div>
+          <div class="riga passa"><i data-s="immagini"></i>Mare.png<span class="dopo">passaggio</span></div>
+          <div class="riga scelta-viva"><i data-s="griglia"></i>Spese.ods<span class="dopo">scelta viva</span></div>
+          <div class="riga scelta-morbida"><i data-s="testo"></i>Note del corso.txt<span class="dopo">scelta morbida</span></div>
+          <div class="riga spenta"><i data-s="blocca"></i>Bilancio (aperto altrove)<span class="dopo">spenta</span></div>
+          <hr class="filetto">
+          <div class="gruppo">Ieri</div>
+          <div class="riga due"><i data-t="posta" data-z="32"></i><div class="testi">Bollette di dicembre<small>Luce e gas · 2 allegati</small></div><span class="dopo">ieri</span></div>
+        </div>
+      </div>
+      <p class="didascalia">Scelta viva: il foglio è davanti. Scelta morbida: il foglio è dietro, oppure «sei qui» nella barra laterale.</p>
+    </div>
+    <div style="position:relative">
+      <h4 class="sez">Menu del tasto destro</h4>
+      <div class="hk" style="position:relative;padding-top:34px">
+        <span class="cartellino-aiuto" style="position:absolute;left:24px;top:0">Copia <span class="t">Ctrl+C</span></span>
+        <div class="menu" style="width:100%">
+          <div class="fila">
+            <span class="pulsante quieto segno-pulsante"><i data-s="taglia"></i></span><span class="pulsante quieto segno-pulsante passa"><i data-s="copia"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="incolla"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="rinomina"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="invia-a"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="cestino"></i></span>
+          </div>
+          <div class="voce prima">Apri<span class="tasto-menu">Invio</span></div>
+          <div class="voce sotto">Apri con</div>
+          <hr class="filetto">
+          <div class="voce">Duplica<span class="tasto-menu">Ctrl+D</span></div>
+          <div class="voce passa">Comprimi</div>
+          <div class="voce">Aggiungi ai preferiti</div>
+          <div class="voce spenta">Torna a un sigillo</div>
+          <hr class="filetto">
+          <div class="voce">Proprietà<span class="tasto-menu">Alt+Invio</span></div>
+        </div>
+      </div>
+    </div>
+    <div>
+      <h4 class="sez">Il ☰ del foglio</h4>
+      <div class="hk" style="padding-top:34px">
+        <div class="menu" style="width:100%">
+          <div class="titolo-menu">Frequenti</div>
+          <div class="voce">Nuova cartella<span class="tasto-menu">Ctrl+Maiusc+N</span></div>
+          <div class="voce">Mostra i file nascosti<span class="tasto-menu">Ctrl+H</span></div>
+          <div class="voce">Dividi la vista<span class="tasto-menu">F3</span></div>
+          <hr class="filetto">
+          <div class="voce sotto">File</div>
+          <div class="voce sotto">Modifica</div>
+          <div class="voce sotto passa">Vista</div>
+          <div class="voce sotto">Vai</div>
+          <div class="voce sotto">Aiuto</div>
+          <hr class="filetto">
+          <div class="voce"><i data-s="cerca"></i>Cerca un comando…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:36px;margin-top:32px;align-items:start">
+    <div>
+      <h4 class="sez">Contatti col dito</h4>
+      <div class="foglio hk tocco" style="padding:4px 0">
+        <div class="lettera">A</div>
+        <div class="riga due"><span class="avatar">AB</span><div class="testi">Anna Bianchi<small>Cellulare · 333 123 4567</small></div></div>
+        <div class="riga due"><span class="avatar" style="background:var(--pigmento-lago)">AR</span><div class="testi">Andrea Rossi<small>Lavoro · andrea@studio.it</small></div><span class="dopo"><i data-s="preferito"></i></span></div>
+        <div class="lettera">B</div>
+        <div class="riga due"><span class="avatar" style="background:var(--pigmento-salvia)">BL</span><div class="testi">Bruno Lodi<small>Casa · 06 555 1234</small></div></div>
+      </div>
+    </div>
+    <div>
+      <h4 class="sez">Tasti disegnati</h4>
+      <div class="hk" style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;gap:6px;align-items:center"><span class="tasto">Ctrl</span>+<span class="tasto">Maiusc</span>+<span class="tasto">T</span><span class="nota" style="margin-left:10px">tastiera</span></div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="tasto pad">A</span><span class="tasto pad">B</span><span class="tasto pad lungo">Start</span><span class="tasto pad lungo">Select</span><span class="nota" style="margin-left:10px">pad della console</span></div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="tasto">OK</span><span class="tasto">⌫</span><span class="tasto">#</span><span class="nota" style="margin-left:10px">tastierino</span></div>
+      </div>
+      <p class="didascalia">I tasti si chiamano con i nomi italiani: Maiusc, Invio, Canc, Esc, Super. Nei testi si scrivono uniti dal +.</p>
+    </div>
+    <div class="regole">
+      <p><b>Solo parole</b> nei menu; i segni stanno nella fila in cima, nelle barre e nella zona libera.</p>
+      <p><b>Posti fissi.</b> «Apri» in cima in grassetto, «Proprietà» in fondo; al più 12 voci; ogni sottomenu ha ›.</p>
+      <p><b>Le voci spente restano</b>: il menu non cambia forma da un oggetto all'altro.</p>
+      <p><b>Il ☰</b> mette in cima al più 4 frequenti, fermi per tutta la sessione; in fondo «Cerca un comando…».</p>
+    </div>
+  </div>
+</section>
+
+<!-- 16 ─────────────────────────────────────────────── il foglio -->
+<section class="tavola" id="foglio">
+  <header class="tt"><span class="num">16</span><h2>Componenti: il foglio</h2><p>La finestra è un foglio. L'intestazione la disegna il sistema, uguale per tutte le app: l'app dichiara solo titolo, strumenti e stato. Sulla scrivania i menu dell'app stanno nella sua isola in alto (tavola 18); su tablet, telefono e console il ☰ resta nel foglio.</p></header>
+  <div style="display:grid;grid-template-columns:880px 1fr;gap:40px">
+    <div style="position:relative;padding:14px 0 0 14px" id="anatomia">
+      <div class="foglio davanti hk" style="width:860px;height:500px">
+        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span>
+          <span class="strumenti"><span class="pulsante quieto"><i data-s="indietro"></i></span><span class="pulsante quieto spento"><i data-s="avanti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span>
+          <span class="nome">Documenti<small>File</small></span>
+        </div>
+        <div class="barra-strumenti">
+          <span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="sep"></span>
+          <span class="percorso">Casa <span class="nota">›</span> <b>Documenti</b></span>
+          <span style="margin-left:auto" class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span>
+        </div>
+        <div style="display:flex;flex:1;min-height:0">
+          <div class="laterale" style="width:200px">
+            <div class="gruppo">Luoghi</div>
+            <div class="riga"><i data-s="casa"></i>Casa</div>
+            <div class="riga"><i data-s="scrivania"></i>Scrivania</div>
+            <div class="riga scelta-morbida"><i data-s="documenti"></i>Documenti</div>
+            <div class="riga"><i data-s="scarica"></i>Scaricati</div>
+            <div class="riga"><i data-s="immagini"></i>Immagini</div>
+            <div class="riga"><i data-s="musica"></i>Musica</div>
+            <div class="gruppo">Dispositivi</div>
+            <div class="riga"><i data-s="chiavetta"></i>Chiavetta<span class="dopo">16 GB</span></div>
+            <div class="riga"><i data-s="cestino"></i>Cestino</div>
+          </div>
+          <div class="contenuto" id="contenuto-file"></div>
+        </div>
+        <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="eco">Copia · Ctrl+C</span><span class="stato">14 elementi · 3 scelti</span><span class="presa"></span></div>
+      </div>
+      <span class="spillo" style="left:0;top:0">1</span>
+      <span class="spillo" style="left:400px;top:0">2</span>
+      <span class="spillo" style="left:812px;top:0">3</span>
+      <span class="spillo" style="left:0;top:64px">4</span>
+      <span class="spillo" style="left:0;top:170px">5</span>
+      <span class="spillo" style="left:860px;top:200px">6</span>
+      <span class="spillo" style="left:0;top:500px">7</span>
+      <span class="spillo" style="left:860px;top:500px">8</span>
+    </div>
+    <ol class="legenda">
+      <li><b>Tre comandi</b>: chiudi (corallo, ×), riduci (ambra, una riga: gira ma non lo vedi), ingrandisci (luce, due angoli). Cerchi pieni da 20 a passo 25; il primo ha il centro a 20 punti dall'angolo e la curva del foglio ha raggio 20: cerchio e angolo sono concentrici. Colori fissi a ogni ora.</li>
+      <li><b>Strumenti</b> dell'app: al centro, solo segni in una capsula (Indietro, Avanti, Cerca…); la parola è nel cartellino.</li>
+      <li><b>Nome</b>: il documento in grassetto, poi l'app in grigio. Un clic apre il foglietto (nome, posto, sigilli), il doppio clic ingrandisce. La tessera dell'app c'è solo se scelta (Impostazioni › Fogli).</li>
+      <li><b>Barra degli strumenti</b> dell'app: carta incavata, alta 36.</li>
+      <li><b>Laterale</b>: luoghi e viste, 200 punti, carta incavata.</li>
+      <li><b>Contenuto</b>: carta, margine 16.</li>
+      <li><b>Riga in fondo</b>: tasti usati, eco del comando per 3 s, stato dell'app.</li>
+      <li><b>Presa</b>: i puntini in basso a destra (16 punti) ridimensionano il foglio.</li>
+    </ol>
+  </div>
+  <div style="display:grid;grid-template-columns:1.1fr .9fr 1fr;gap:36px;margin-top:40px;align-items:start">
+    <div>
+      <h4 class="sez">Fascicolo: più fogli in una cornice</h4>
+      <div class="foglio davanti hk" style="height:96px">
+        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span>
+          <div class="linguette">
+            <div class="linguetta attiva"><span class="titolo">casa</span></div>
+            <div class="linguetta"><span class="titolo">server</span></div>
+            <div class="linguetta"><span class="titolo">log</span></div>
+            <div class="linguetta"><span class="nota">+2</span></div>
+          </div>
+        </div>
+        <div class="mono" style="padding:10px 14px;font-size:12px;color:var(--inchiostro-2)">~ $ ls Documenti</div>
+      </div>
+      <p class="didascalia">Le linguette compaiono solo se il fascicolo ha più fogli, al posto del nome: al più sei, poi «+N» con l'elenco. Ctrl+PagSu e PagGiù passano da una all'altra.</p>
+    </div>
+    <div>
+      <h4 class="sez">I tre comandi</h4>
+      <div class="hk" style="display:grid;grid-template-columns:auto 1fr;gap:10px 16px;align-items:center">
+        <span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">riposo</span>
+        <span class="comandi passa"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">passaggio, 150 ms: la × si apre, la riga scende, gli angoli si allargano</span>
+        <span class="comandi"><i class="comando chiudi premuto"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">premuto</span>
+        <span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">foglio dietro</span>
+        <span class="comandi pieno"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nota">a tutto schermo, nell'isola: gli angoli verso dentro</span>
+      </div>
+      <p class="didascalia">Corallo, ambra e luce, uguali di giorno e di sera; niente verde. I segni si disegnano con numeri interi.</p>
+    </div>
+    <div>
+      <h4 class="sez">Domanda</h4>
+      <div class="domanda hk" style="width:100%">
+        <h3>Svuotare il Cestino?</h3>
+        <p>I 12 elementi spariranno per sempre. Questo non si può annullare.</p>
+        <div class="verbi"><span class="pulsante fuoco">Annulla</span><span class="pulsante grave">Svuota il Cestino</span></div>
+      </div>
+      <p class="didascalia">Si chiede solo ciò che non si annulla. Titolo come domanda, poi la conseguenza.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 17 ─────────────────────────────────────────────── avvisi e stato -->
+<section class="tavola" id="avvisi">
+  <header class="tt"><span class="num">17</span><h2>Componenti: avvisi e stato</h2><p>Il sistema parla poco: biglietti per chi ti cerca, «Annulla» al posto delle domande, cartellini quando succede qualcosa di insolito. Il corallo solo quando serve proprio te.</p></header>
+  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:36px;align-items:start">
+    <div class="hk" style="display:flex;flex-direction:column;gap:16px">
+      <h4 class="sez" style="margin:0">Biglietti</h4>
+      <div class="biglietto"><span class="avatar">AB</span><div class="chi">Anna Bianchi<span>Messaggi · ora</span></div><div class="cosa">Arrivo alle otto, porto io il dolce.</div><div class="verbi"><span class="pulsante">Rispondi</span><span class="pulsante quieto">Segna come letto</span></div></div>
+      <div class="biglietto allarme"><i data-t="orologio" data-z="32"></i><div class="chi">Sveglia · 7:30<span>Orologio</span></div><div class="cosa">Lezione di pianoforte</div><div class="verbi"><span class="pulsante">Rimanda 10 minuti</span><span class="pulsante principale">Ferma</span></div></div>
+      <p class="didascalia" style="margin:0">Chi, cosa e al più due verbi. Se chiede qualcosa resta; gli altri passano nel Diario dopo 6 s. L'allarme ha il filo del sigillo ed è il solo che suona.</p>
+    </div>
+    <div class="hk" style="display:flex;flex-direction:column;gap:16px">
+      <h4 class="sez" style="margin:0">Annulla e cartellini</h4>
+      <div><span class="annulla-toast">Foglio chiuso<b>Annulla</b></span></div>
+      <div><span class="annulla-toast">3 file nel Cestino<b>Annulla</b></span></div>
+      <p class="didascalia" style="margin:0">8 secondi per tornare indietro; Ctrl+Z vale anche dopo.</p>
+      <div style="background:var(--cielo-alto);border-radius:var(--angolo-6);padding:0 0 18px;display:flex;justify-content:center;border-top:3px solid var(--carta)">
+        <span class="cartellino"><span class="distintivo attenzione punto"></span><i data-s="microfono"></i>Microfono acceso · Registratore</span>
+      </div>
+      <p class="didascalia" style="margin:0">Il cartellino pende dal bordo dello schermo finché dura la cosa insolita: microfono, fotocamera, schermo registrato, app ferma. Un clic dice chi e offre «Ferma».</p>
+    </div>
+    <div class="hk" style="display:flex;flex-direction:column;gap:18px">
+      <h4 class="sez" style="margin:0">Distintivi, etichette, persone</h4>
+      <div style="display:flex;gap:28px;align-items:center">
+        <span style="position:relative;display:inline-block"><i data-t="posta" data-z="48"></i><span class="distintivo" style="position:absolute;right:-2px;top:0">3</span></span>
+        <span style="position:relative;display:inline-block"><i data-t="impostazioni" data-z="48"></i><span class="distintivo attenzione" style="position:absolute;right:-2px;top:0">1</span></span>
+        <span style="position:relative;display:inline-block"><i data-t="messaggi" data-z="48"></i><span class="distintivo punto" style="position:absolute;right:4px;top:4px"></span></span>
+      </div>
+      <p class="didascalia" style="margin:0">Numero color luce: cose nuove. Distintivo del sigillo: serve te (un aggiornamento da confermare). Punto: qualcosa è cambiato.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="etichetta"><i data-s="blocca"></i>Cifrato</span><span class="etichetta"><i data-s="sincronizza"></i>In sincronia</span><span class="etichetta">Linux</span></div>
+      <div style="display:flex;gap:8px"><span class="avatar">AB</span><span class="avatar" style="background:var(--pigmento-lago)">MR</span><span class="avatar" style="background:var(--pigmento-salvia)">GL</span><span class="avatar" style="background:var(--pigmento-glicine)">SV</span><span class="avatar" style="background:var(--pigmento-ardesia)">TC</span></div>
+    </div>
+  </div>
+  <h4 class="sez" style="margin-top:36px">L'attesa</h4>
+  <div class="hk" style="display:grid;grid-template-columns:auto auto auto 1fr;gap:48px;align-items:center">
+    <div style="text-align:center"><span class="versi"><i><b style="width:70%"></b></i><i></i><i></i></span><div class="nota" style="margin-top:6px">primo verso</div></div>
+    <div style="text-align:center"><span class="versi"><i><b style="width:100%"></b></i><i><b style="width:50%"></b></i><i></i></span><div class="nota" style="margin-top:6px">secondo</div></div>
+    <div style="text-align:center"><span class="versi"><i><b style="width:100%"></b></i><i><b style="width:100%"></b></i><i><b style="width:80%"></b></i></span><div class="nota" style="margin-top:6px">terzo, poi ricomincia</div></div>
+    <div><div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>Copia di 12 file in Chiavetta</span><span class="nota">40% · mancano 2 minuti</span></div><div class="barra-avanzamento"><b style="width:40%"></b></div></div>
+  </div>
+  <p class="didascalia">Se non si sa quanto manca, i tre versi del logo (5, 7, 5) si riempiono uno dopo l'altro. Se si sa, la barra con il tempo che manca, in parole.</p>
+</section>
+
+<!-- 18 ─────────────────────────────────────────────── superfici del sistema -->
+<section class="tavola" id="superfici">
+  <header class="tt"><span class="num">18</span><h2>Superfici del sistema</h2><p>Quattro cose sono sempre del sistema: la barra in alto, l'Orizzonte in basso, l'Indice e Cerca. Nessuna app ci disegna dentro; le app ci mettono parole e segni.</p></header>
+  <h4 class="sez">Barra di sistema: tre isole</h4>
+  <div class="hk" style="display:grid;gap:10px">
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">A riposo</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16<span class="punto"></span></span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Isola aperta</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole"><span class="isola"><b>Documenti</b><span class="sep"></span><span class="voce">Archivio</span><span class="voce aperta">Modifica</span><span class="voce">Formato</span><span class="voce">Inserisci</span><span class="voce">Visualizza</span><span class="voce">Finestra</span><span class="voce">Aiuto</span><span class="freccia">‹</span></span><span class="isola ora spinta">gio 17 dic  17:16</span><span class="isola ambra"><i data-s="fotocamera"></i></span><span class="isola stato"><i data-s="cerca"></i><span class="freccia">‹</span><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Unica</span><div style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole unica"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16</span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Trasparente</span><div class="cielo" style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole trasparente"><span class="isola"><b>Documenti</b><span class="voce">Archivio</span><span class="voce">Modifica</span><span class="voce">Formato</span><span class="voce">Inserisci</span><span class="voce">Visualizza</span><span class="voce">Finestra</span><span class="voce">Aiuto</span></span><span class="isola ora spinta">gio 17 dic  17:16</span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+    <div style="display:grid;grid-template-columns:110px 1fr;gap:16px;align-items:center"><span class="nota">Tutto schermo</span><div style="border-radius:var(--angolo-6);overflow:hidden;box-shadow:0 0 0 1px var(--linea)"><div class="isole pieno"><span class="isola"><span class="comandi pieno"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16</span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div></div></div>
+  </div>
+  <p class="didascalia">A sinistra l'isola dell'app: il nome e la freccia ›. Un clic la allunga con le sezioni dei menu in 200 ms: la freccia corre in fondo girandosi in ‹ e un clic la richiude; la sezione aperta è una pillola d'inchiostro. Al centro l'ora, col punto corallo se ci sono avvisi: apre il Foglio del giorno; quando l'isola lunga la toccherebbe, scivola accanto allo stato. A destra Cerca, i segni accesi (oltre due dietro ‹), rete, volume, batteria e Spegni; la capsula ambra mostra il segno di chi guarda o registra. I tavoli non stanno nella barra (Super+Tab). Impostazioni › Aspetto: isole, unica o trasparente (senza isole, tutte le sezioni in vista). A tutto schermo la barra esce col puntatore in alto, del colore dell'app, coi tre cerchi nell'isola. Solo sulla scrivania: le altre forme tengono il ☰ nel foglio.</p>
+  <h4 class="sez" style="margin-top:24px">Orizzonte</h4>
+  <div class="orizzonte hk" style="border:1px solid var(--linea);border-radius:var(--angolo-6)">
+    <div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span><i data-t="file" data-z="28"></i><i data-t="testo" data-z="28"></i><i data-t="posta" data-z="28"></i></div>
+    <div class="tab attiva"><i data-s="cartella"></i>Documenti</div>
+    <div class="tab"><i data-s="testo"></i>Lettera ad Anna</div>
+    <div class="tab"><i data-s="terminale"></i>casa · 3</div>
+    <div class="tab posata"><i data-s="musica"></i>Musica</div>
+    <div class="fine"><i data-t="cestino" data-z="28"></i></div>
+  </div>
+  <p class="didascalia">Una linguetta per ogni foglio del tavolo: quella davanti ha il fondo color luce e la riga sotto, quelle posate sono più chiare. Un fascicolo mostra quanti fogli tiene. A sinistra l'Indice e i preferiti, a destra il Cestino.</p>
+  <div style="display:grid;grid-template-columns:560px 1fr;gap:40px;margin-top:28px;align-items:start">
+    <div>
+      <h4 class="sez">Indice</h4>
+      <div class="indice hk" id="indice-demo">
+        <div class="testa"><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Scrivi per cercare app, file e comandi</span></div></div>
+        <div class="categorie"><span><i data-s="indice"></i>Tutto</span><span class="attiva"><i data-s="penna"></i>Scrivere</span><span><i data-s="messaggio"></i>Parlare</span><span><i data-s="orologio"></i>Tempo</span><span><i data-s="immagini"></i>Guardare</span><span><i data-s="impostazioni"></i>Sistema</span></div>
+        <div class="corpo elenco">
+          <div class="riga due scelta-viva"><i data-t="testo" data-z="32"></i><div class="testi">Testo<small>Note e testi semplici</small></div><span class="dopo">Invio</span></div>
+          <div class="riga due"><i data-t="documenti" data-z="32"></i><div class="testi">Documenti<small>Lettere, relazioni, libri</small></div></div>
+          <div class="riga due"><i data-t="griglia" data-z="32"></i><div class="testi">Griglia<small>Conti e tabelle</small></div></div>
+          <div class="riga due"><i data-t="scena" data-z="32"></i><div class="testi">Scena<small>Presentazioni</small></div></div>
+          <div class="riga due"><i data-t="dizionario" data-z="32"></i><div class="testi">Dizionario<small>Parole e significati</small></div></div>
+        </div>
+        <div class="piede"><span class="avatar" style="width:28px;height:28px;font-size:14px">A</span>Anna<span style="margin-left:auto;display:flex;gap:2px"><span class="pulsante quieto segno-pulsante"><i data-s="blocca"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="spegni"></i></span></span></div>
+      </div>
+      <p class="didascalia">Le categorie in fila, le voci in colonna: frecce, Invio, Esc. Si apre con Super, col segno dell'Indice o col tasto B tenuto sul pad.</p>
+    </div>
+    <div>
+      <h4 class="sez">Cerca: scrivendo nell'Indice</h4>
+      <div class="indice hk" style="width:100%">
+        <div class="testa"><div class="campo cerca attivo"><i data-s="cerca"></i>cal<span class="cursore-testo" style="margin-left:1px"></span></div></div>
+        <div class="corpo elenco" style="padding-top:8px">
+          <div class="gruppo">App</div>
+          <div class="riga scelta-viva"><i data-t="calendario" data-z="24"></i><span><b>Cal</b>endario</span><span class="dopo">Invio</span></div>
+          <div class="riga"><i data-t="calcolatrice" data-z="24"></i><span><b>Cal</b>colatrice</span></div>
+          <div class="gruppo">File</div>
+          <div class="riga"><i data-s="file"></i><span><b>cal</b>endario-2027.pdf</span><span class="dopo">Scaricati</span></div>
+          <div class="riga"><i data-s="griglia"></i><span><b>Cal</b>colo spese.ods</span><span class="dopo">Documenti</span></div>
+          <div class="gruppo">Comandi e impostazioni</div>
+          <div class="riga"><i data-s="impostazioni"></i><span>Data e ora › <b>Cal</b>endario della settimana</span></div>
+          <div class="riga"><i data-s="menu"></i><span>Nuovo evento in <b>Cal</b>endario</span><span class="dopo">Ctrl+N</span></div>
+        </div>
+      </div>
+      <p class="didascalia">Una porta sola: app, file, comandi dei menu e voci delle Impostazioni. Le lettere trovate sono in grassetto; il primo risultato è già scelto.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 19 ─────────────────────────────────────────────── pannello rapido, ritagli, piccole forme -->
+<section class="tavola" id="ritagli">
+  <header class="tt"><span class="num">19</span><h2>Regolazioni, ritagli e comandi delle forme piccole</h2><p>I ritagli sono pezzi di un'app posati sul tavolo, in quattro taglie fisse. Le Regolazioni tengono le scelte di tutti i giorni. Tastierino e console hanno la loro riga di comandi, sempre in fondo.</p></header>
+  <div style="display:grid;grid-template-columns:360px 1fr;gap:48px;align-items:start">
+    <div>
+      <h4 class="sez">Regolazioni (pannello rapido)</h4>
+      <div class="regolazioni hk">
+        <div class="cerchi"><span class="si"><i data-s="wifi"></i></span><span class="si"><i data-s="bluetooth"></i></span><span><i data-s="aereo"></i></span><span class="si"><i data-s="silenzio"></i></span><span><i data-s="luna"></i></span></div>
+        <div class="regola" style="margin-top:4px"><b class="pieno" style="width:calc(72% + 15px)"></b><b class="pomo" style="left:72%"><i data-s="sole"></i></b></div>
+        <div class="regola" style="margin-top:6px"><b class="pieno" style="width:calc(45% + 15px)"></b><span class="numero" style="left:45%">45</span><b class="pomo" style="left:45%;width:34px;height:34px;margin:-2px 0 0 -17px"><i data-s="volume"></i></b></div>
+        <div class="cerchi"><span><i data-s="mostra"></i></span><span><i data-s="zoom-avanti"></i></span><span><i data-s="cattura"></i></span><span class="fuoco"><i data-s="blocca"></i></span><span><i data-s="impostazioni"></i></span></div>
+        <hr>
+        <div class="musica"><span class="copertina"></span><span><b>Haiku d'inverno</b><small>Lumen Trio</small></span><span class="tasti-musica"><span><i data-s="precedente"></i></span><span class="si"><i data-s="pausa"></i></span><span><i data-s="successivo"></i></span></span>
+          <span class="tempo" style="--fatto:48%">1:12<i></i>2:30</span></div>
+        <div class="batteria"><i data-s="batteria"></i>82% · ancora 5 ore</div>
+      </div>
+      <p class="didascalia">«Cinque, sette, cinque», come i versi: cinque cerchi da 44 (Wi-Fi, Bluetooth, Aereo, Silenzio, Luce di sera), i due cursori di luce e volume (trascinando mostrano il numero; un clic sul pomello del volume lo azzera), altri cinque cerchi (Contrasto, Lente, Registra, Blocca, Impostazioni). La musica compare solo se suona; in fondo la batteria. Foglio unico con angolo 34: 12 di margine più 22 dei cerchi. Frecce, Invio e Spazio da tastiera, col fuoco ad anello.</p>
+    </div>
+    <div>
+      <h4 class="sez">Ritagli: piccolo, largo, grande, riga</h4>
+      <div style="display:grid;grid-template-columns:160px 340px 340px;grid-template-rows:160px 164px;gap:16px" class="hk">
+        <div class="ritaglio" style="justify-content:space-between"><span class="occhiello">Roma</span><span class="cifre" style="font-size:44px;line-height:44px">17:16</span><span class="nota">giovedì 17</span></div>
+        <div class="ritaglio"><span class="occhiello">Oggi · Calendario</span>
+          <div style="display:grid;grid-template-columns:48px 1fr;gap:6px 10px;margin-top:6px"><b>18:00</b><span>Dentista<span class="nota" style="display:block">Via Roma 12</span></span><b>20:00</b><span>Cena da Anna</span></div></div>
+        <div class="ritaglio" style="grid-column:3;grid-row:1 / span 2;padding:0;gap:0">
+          <div style="height:150px;flex:none;background:linear-gradient(135deg,var(--pigmento-glicine),var(--pigmento-lago));position:relative"><svg viewBox="0 0 340 128" width="340" height="150" preserveAspectRatio="xMidYMax slice" style="position:absolute;inset:0"><circle cx="262" cy="52" r="28" fill="var(--sigillo)"/><rect x="28" y="62" width="130" height="12" rx="6" fill="var(--carta)"/><rect x="28" y="82" width="186" height="12" rx="6" fill="var(--carta)"/><rect x="28" y="102" width="110" height="12" rx="6" fill="var(--sabbia)"/></svg></div>
+          <div style="padding:12px 14px 14px"><div class="occhiello">In ascolto · Musica</div><div class="titoli" style="font-size:20px;margin-top:4px">Notturno in mi bemolle</div><div class="nota" style="font-size:13px">Chopin · Op. 9 n. 2</div>
+            <div class="barra-avanzamento" style="margin:12px 0 6px"><b style="width:38%"></b></div><div style="display:flex;justify-content:space-between" class="nota"><span>1:42</span><span>4:31</span></div>
+            <div style="display:flex;justify-content:center;gap:10px;margin-top:6px"><span class="pulsante quieto segno-pulsante"><i data-s="precedente"></i></span><span class="pulsante principale segno-pulsante"><i data-s="pausa"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="successivo"></i></span></div></div>
+        </div>
+        <div class="ritaglio" style="height:160px;justify-content:space-between"><span class="occhiello">Batteria</span><span style="display:flex;align-items:baseline;gap:4px"><span class="cifre" style="font-size:44px;line-height:44px">82</span><span class="cifre" style="font-size:20px">%</span></span><span class="nota">ancora 5 ore</span></div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="ritaglio" style="height:72px;flex-direction:row;align-items:center;gap:12px"><i data-t="orologio" data-z="40"></i><span><b>Timer · Pasta</b><span class="nota" style="display:block">finisce alle 17:25</span></span><span class="cifre" style="margin-left:auto;font-size:26px">8:42</span></div>
+          <div class="nota">Taglie fisse: piccolo 160×160, largo 340×160, grande 340×340, riga 340×72. Angolo di 10 e alone corto; dentro valgono le regole del foglio.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:36px;margin-top:40px;align-items:start">
+    <div>
+      <h4 class="sez">Tastierino: tasti funzione</h4>
+      <div class="hk tasti" style="width:240px;border:1px solid var(--linea);border-radius:var(--angolo-3);overflow:hidden">
+        <div style="padding:8px 6px;height:64px" class="nota">… il foglio sopra …</div>
+        <div class="tasti-funzione"><span>Menu</span><span class="ok">Apri</span><span>Indietro</span></div>
+      </div>
+      <p class="didascalia">Sinistro ☰, centro OK = Conferma, destro Indietro. Le parole cambiano con il foglio, i posti no.</p>
+    </div>
+    <div>
+      <h4 class="sez">Console: la riga dei tasti del pad</h4>
+      <div class="hk tv" style="border:1px solid var(--linea);border-radius:var(--angolo-6);overflow:hidden">
+        <div class="riga-pad"><span><span class="tasto pad">A</span>Apri</span><span><span class="tasto pad">B</span>Indietro</span><span><span class="tasto pad lungo">Start</span>Menu</span><span style="margin-left:auto"><span class="tasto pad lungo">L</span><span class="tasto pad lungo">R</span>Foglio</span></div>
+      </div>
+      <p class="didascalia">A Conferma (tenuto: menu), B Indietro (tenuto: Indice), Start ☰, Select Cerca, L e R passano da un foglio all'altro.</p>
+    </div>
+    <div>
+      <h4 class="sez">TV: il fuoco</h4>
+      <div class="hk tv" style="display:flex;gap:18px;padding:12px">
+        <div style="text-align:center" class="fuoco-tv"><i data-t="musica" data-z="64"></i><div style="font-size:16px">Musica</div></div>
+        <div style="text-align:center;opacity:.9"><i data-t="foto" data-z="64"></i><div style="font-size:16px;color:var(--inchiostro-2)">Foto</div></div>
+      </div>
+      <p class="didascalia">Senza puntatore: anello color luce di 3 punti, staccato di 3. Si sposta solo con le frecce del pad, mai un puntatore finto.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 20 ─────────────────────────────────────────────── scrivania -->
+<section class="tavola" id="scrivania">
+  <header class="tt"><span class="num">20</span><h2>Composizione: la scrivania</h2><p>1280×800, un giovedì alle 17:16: luce del tramonto. In alto le tre isole. Un foglio dietro coi cerchi grigi, uno davanti col filo color luce e l'ombra del tramonto, il menu del tasto destro aperto su un file, l'orologio posato sul tavolo.</p></header>
+  <div class="schermo" data-theme="tramonto" style="width:1280px;height:800px;margin:0 auto">
+    <div class="cielo" style="position:absolute;inset:0"></div>
+    <div class="isole hk" style="position:absolute;left:0;right:0;top:0"><span class="isola"><b>Documenti</b><span class="freccia">›</span></span><span class="isola ora">gio 17 dic  17:16<span class="punto"></span></span><span class="isola stato"><i data-s="cerca"></i><i data-s="wifi"></i><i data-s="volume"></i><span>82%</span><i data-s="batteria"></i><span class="spegni"><i data-s="spegni"></i></span></span></div>
+    <div class="ritaglio hk" style="position:absolute;right:28px;top:52px;width:160px;height:160px;justify-content:space-between"><span class="occhiello">Roma</span><span class="cifre" style="font-size:44px;line-height:44px">17:16</span><span class="nota">giovedì 17</span></div>
+    <div class="foglio hk" style="position:absolute;left:48px;top:58px;width:560px;height:430px">
+      <div class="intestazione"><span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="annulla"></i></span><span class="pulsante quieto spento"><i data-s="ripeti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span><span class="nome">Lettera ad Anna<small>Testo</small></span></div>
+      <div style="padding:22px 30px;font-size:14px;line-height:23px;flex:1">Cara Anna,<br><br>ti scrivo dal treno, che come sempre è in ritardo. Ho finito la relazione e te la mando stasera, così domani la leggiamo insieme prima della riunione.<br><br>Per sabato porto io il dolce: dimmi solo a che ora.</div>
+      <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">Ctrl+S</span> Sigilla</span></span><span class="stato">Riga 5 · 61 parole</span></div>
+    </div>
+    <div class="foglio davanti hk" style="position:absolute;left:318px;top:156px;width:744px;height:510px">
+      <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="indietro"></i></span><span class="pulsante quieto spento"><i data-s="avanti"></i></span><span class="pulsante quieto"><i data-s="cerca"></i></span></span><span class="nome">Documenti<small>File</small></span></div>
+      <div class="barra-strumenti"><span class="pulsante quieto"><i data-s="nuova-cartella"></i>Nuova cartella</span><span class="pulsante quieto"><i data-s="ordina"></i>Ordina</span><span class="sep"></span><span class="percorso">Casa <span class="nota">›</span> <b>Documenti</b></span><span style="margin-left:auto" class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span></div>
+      <div style="display:flex;flex:1;min-height:0">
+        <div class="laterale" style="width:190px">
+          <div class="gruppo">Luoghi</div>
+          <div class="riga"><i data-s="casa"></i>Casa</div><div class="riga"><i data-s="scrivania"></i>Scrivania</div><div class="riga scelta-morbida"><i data-s="documenti"></i>Documenti</div><div class="riga"><i data-s="scarica"></i>Scaricati</div><div class="riga"><i data-s="immagini"></i>Immagini</div><div class="riga"><i data-s="musica"></i>Musica</div>
+          <div class="gruppo">Dispositivi</div><div class="riga"><i data-s="chiavetta"></i>Chiavetta<span class="dopo">16 GB</span></div>
+        </div>
+        <div class="contenuto" data-file="5"></div>
+      </div>
+      <div class="riga-fondo"><span class="tasti-usati"><span><span class="tasto">F2</span> Rinomina</span><span><span class="tasto">Maiusc+F10</span> Menu</span></span><span class="stato">14 elementi · 1 scelto</span><span class="presa"></span></div>
+    </div>
+    <div class="menu hk" style="position:absolute;left:968px;top:338px;width:250px">
+      <div class="fila"><span class="pulsante quieto segno-pulsante"><i data-s="taglia"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="copia"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="incolla"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="rinomina"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="invia-a"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="cestino"></i></span></div>
+      <div class="voce prima">Apri<span class="tasto-menu">Invio</span></div><div class="voce sotto passa">Apri con</div><hr class="filetto"><div class="voce">Duplica<span class="tasto-menu">Ctrl+D</span></div><div class="voce">Comprimi</div><div class="voce">Aggiungi ai preferiti</div><hr class="filetto"><div class="voce">Proprietà<span class="tasto-menu">Alt+Invio</span></div>
+    </div>
+    <div class="orizzonte hk" style="position:absolute;left:0;right:0;bottom:0">
+      <div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span><i data-t="file" data-z="28" data-l="giorno"></i><i data-t="testo" data-z="28"></i><i data-t="posta" data-z="28"></i><i data-t="browser" data-z="28"></i></div>
+      <div class="tab attiva"><i data-s="cartella"></i>Documenti</div><div class="tab"><i data-s="testo"></i>Lettera ad Anna</div><div class="tab posata"><i data-s="musica"></i>Musica</div>
+      <div class="fine"><i data-t="cestino" data-z="28"></i></div>
+    </div>
+  </div>
+</section>
+
+<!-- 21 ─────────────────────────────────────────────── telefono -->
+<section class="tavola" id="telefono">
+  <header class="tt"><span class="num">21</span><h2>Composizione: il telefono</h2><p>360×780 col dito. Lo stesso tavolo della scrivania, un foglio alla volta, i verbi sotto il pollice. Di giorno l'Inizio sta sul cielo dell'ora, di sera tutto passa alla Luce: stesse forme, stessi posti.</p></header>
+  <div style="display:flex;justify-content:center;gap:56px">
+    <div class="telefono" data-theme="giorno">
+      <div class="cielo" style="position:absolute;inset:0"></div>
+      <div class="barra-sistema hk tocco sb sul-cielo"><span>17:16</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+      <div class="hk tocco inizio">
+        <div class="cifre ora">17:16</div>
+        <div class="data">Giovedì 17 dicembre</div>
+        <div class="meteo"><i data-s="sole"></i>Sereno · tramonto alle 16:43 · 6°</div>
+        <div class="ritaglio"><span class="occhiello">Oggi</span><div style="display:grid;grid-template-columns:52px 1fr;gap:10px;margin-top:8px;font-size:16px;font-weight:500"><b style="color:var(--accento-testo);font-weight:600">18:00</b><span>Dentista<span class="nota" style="display:block;font-size:13px;font-weight:400">Via Roma 12</span></span><b style="color:var(--accento-testo);font-weight:600">20:00</b><span>Cena da Anna<span class="nota" style="display:block;font-size:13px;font-weight:400">Porta il dolce</span></span></div></div>
+        <div class="ritaglio lettore"><span class="copertina"></span><span class="cosa">Canzone del mare<small>In ascolto · 1:24 di 3:40</small><span class="barra-avanzamento"><b style="width:38%"></b></span></span><span class="tondo pieno"><i data-s="riproduci"></i></span></div>
+        <div style="display:flex;gap:10px"><div class="sul-tavolo"><i data-f="documento" data-z="36"></i>Spesa</div><div class="sul-tavolo"><i data-k="immagini" data-z="36"></i>Mare</div></div>
+      </div>
+      <div class="fila-tessere hk tocco"><span><i data-t="telefono" data-z="52"></i>Telefono</span><span><i data-t="messaggi" data-z="52"></i>Messaggi</span><span><i data-t="fotocamera" data-z="52"></i>Fotocamera</span><span><i data-t="browser" data-z="52"></i>Browser</span></div>
+      <div class="orizzonte hk tocco" style="position:absolute;left:0;right:0;bottom:0"><div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span></div><div class="tab"><i data-s="messaggio"></i>Messaggi</div><div class="tab"><i data-s="testo"></i>Spesa</div></div>
+    </div>
+    <div class="telefono" data-theme="sera">
+      <div class="barra-sistema hk tocco sb"><span>17:16</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+      <div class="hk tocco" style="position:absolute;left:0;right:0;top:28px;bottom:48px;display:flex;flex-direction:column">
+        <div class="intestazione" style="gap:2px;padding:0 6px 0 4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="avatar" style="width:36px;height:36px;margin-right:8px">AB</span><div class="chi-parla"><b>Anna Bianchi</b><small>In linea</small></div><div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="chiama"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div></div>
+        <div class="messaggi">
+          <div class="occhiello" style="align-self:center;border:0;padding:0;color:var(--inchiostro-3)">Oggi</div>
+          <div class="bolla">Sei libera sabato sera?<small>16:58</small></div>
+          <div class="bolla mia">Sì! Cena da me alle otto?<small>17:01</small></div>
+          <div class="bolla">Arrivo alle otto, porto io il dolce.<small>17:02</small></div>
+          <div class="bolla mia">Perfetto, ti aspetto.<small>17:03 · Letto</small></div>
+        </div>
+        <div class="scrivi"><span class="tondo"><i data-s="aggiungi"></i></span><span class="campo cerca"><span class="vuoto">Scrivi un messaggio</span></span><span class="tondo pieno"><i data-s="invia"></i></span></div>
+      </div>
+      <div class="orizzonte hk tocco" style="position:absolute;left:0;right:0;bottom:0"><div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span></div><div class="tab attiva"><i data-s="messaggio"></i>Messaggi</div><div class="tab"><i data-s="testo"></i>Spesa</div></div>
+    </div>
+    <div class="telefono" data-theme="sera">
+      <div class="barra-sistema hk tocco sb"><span>17:16</span><span class="stato"><i data-s="segnale"></i><i data-s="wifi"></i><i data-s="batteria"></i>82%</span></div>
+      <div class="hk tocco" style="position:absolute;left:0;right:0;top:28px;bottom:0">
+        <div class="intestazione" style="gap:2px;padding:0 6px 0 4px"><span class="pulsante quieto segno-pulsante"><i data-s="indietro"></i></span><span class="avatar" style="width:36px;height:36px;margin-right:8px">AB</span><div class="chi-parla"><b>Anna Bianchi</b><small>In linea</small></div><div class="destra"><span class="pulsante quieto segno-pulsante"><i data-s="chiama"></i></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div></div>
+        <div style="padding:12px 14px;display:flex;flex-direction:column;gap:8px"><div class="bolla">Sei libera sabato sera?<small>16:58</small></div><div class="bolla mia">Sì! Cena da me alle otto?<small>17:01</small></div></div>
+        <div class="velo-sotto"></div>
+        <div class="sale">
+          <div class="occhiello" style="margin:4px 12px 4px">Frequenti</div>
+          <div class="riga"><i data-s="cerca"></i>Cerca nella conversazione</div>
+          <div class="riga"><i data-s="silenzio"></i>Silenzia per un'ora</div>
+          <hr class="filetto">
+          <div class="riga"><i data-s="persona"></i>Scheda di Anna<span class="dopo">›</span></div>
+          <div class="riga"><i data-s="allega"></i>File scambiati<span class="dopo">›</span></div>
+          <div class="riga"><i data-s="cestino"></i>Elimina la conversazione</div>
+          <hr class="filetto">
+          <div class="riga"><i data-s="menu"></i>Cerca un comando…</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="g3" style="margin-top:28px">
+    <p class="didascalia" style="margin:0"><b>Inizio, di giorno.</b> L'ora grande sul cielo, poi i ritagli (agenda, musica) e i file posati. In basso le tessere fisse e l'Orizzonte coi fogli aperti; l'Indice si apre dal suo segno o scorrendo dal basso.</p>
+    <p class="didascalia" style="margin:0"><b>Un foglio, di sera.</b> Indietro, chi parla e Chiama in alto. In basso una barra sola: allega, scrivi, Invia; mentre scrivi l'Orizzonte si nasconde. Indietro anche scorrendo dal bordo sinistro.</p>
+    <p class="didascalia" style="margin:0"><b>Il ☰ sale dal basso</b> sopra un velo, con le righe da 44. Gli stessi comandi del ☰ della scrivania, nello stesso ordine.</p>
+  </div>
+</section>
+
+<!-- 22 ─────────────────────────────────────────────── tablet -->
+<section class="tavola" id="tablet">
+  <header class="tt"><span class="num">22</span><h2>Composizione: il tablet</h2><p>1024×720 col dito, di notte. Due fogli affiancati, fermi, a tutta altezza: Posta a sinistra, il messaggio aperto a destra. Con tastiera e mouse lo stesso tablet diventa scrivania.</p></header>
+  <div style="display:grid;grid-template-columns:1024px 1fr;gap:32px;align-items:start">
+    <div class="schermo" data-theme="notte" style="width:1024px;height:720px">
+      <div class="cielo" style="position:absolute;inset:0"></div>
+      <div class="barra-sistema hk tocco sb"><span>21:40</span><span class="centro">gio 17 dicembre</span><span class="stato"><i data-s="wifi"></i><i data-s="batteria"></i>64%</span></div>
+      <div class="foglio hk tocco" style="position:absolute;left:8px;top:36px;width:400px;bottom:56px">
+        <div class="intestazione"><span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="cerca"></i></span></span><span class="nome">Posta</span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+        <div class="elenco" style="padding:4px">
+          <div class="gruppo">Oggi</div>
+          <div class="riga due scelta-morbida"><span class="avatar" style="background:var(--pigmento-lago)">LG</span><div class="testi">Luce e gas<small>Bollette di dicembre · 2 allegati</small></div><span class="dopo">17:02</span></div>
+          <div class="riga due"><span class="avatar">AB</span><div class="testi">Anna Bianchi<small>Re: relazione · La leggo stasera</small></div><span class="dopo">16:40</span></div>
+          <div class="riga due"><span class="avatar" style="background:var(--pigmento-salvia)">BL</span><div class="testi">Biblioteca<small>Il libro che aspettavi è arrivato</small></div><span class="dopo">11:15</span></div>
+          <div class="gruppo">Ieri</div>
+          <div class="riga due"><span class="avatar" style="background:var(--pigmento-glicine)">SV</span><div class="testi">Studio Verdi<small>Preventivo per la cucina</small></div><span class="dopo">mar</span></div>
+          <div class="riga due"><span class="avatar" style="background:var(--pigmento-ardesia)">HO</span><div class="testi">HaikuOS<small>Aggiornamento pronto: 0.9.2</small></div><span class="dopo">mar</span></div>
+        </div>
+      </div>
+      <div class="foglio davanti hk tocco" style="position:absolute;left:416px;right:8px;top:36px;bottom:56px">
+        <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="strumenti"><span class="pulsante quieto"><i data-s="rispondi"></i></span><span class="pulsante quieto"><i data-s="inoltra"></i></span><span class="pulsante quieto"><i data-s="archivio"></i></span></span><span class="nome">Bollette<small>Posta</small></span><span class="pulsante quieto segno-pulsante"><i data-s="menu"></i></span></div>
+        <div style="padding:20px 24px;font-size:16px;line-height:25px">
+          <div style="display:flex;gap:12px;align-items:center;margin-bottom:18px"><span class="avatar" style="background:var(--pigmento-lago);width:44px;height:44px">LG</span><div><b>Luce e gas</b><div class="nota">a te · oggi alle 17:02</div></div></div>
+          Gentile cliente,<br>in allegato le bollette di dicembre. L'importo verrà addebitato il 28 dicembre sul conto che ci hai indicato.
+          <div style="display:flex;gap:12px;margin-top:22px"><span class="etichetta" style="height:44px;padding:0 14px;font-size:14px"><i data-f="pdf" data-z="28"></i>Luce-dicembre.pdf · 84 kB</span><span class="etichetta" style="height:44px;padding:0 14px;font-size:14px"><i data-f="pdf" data-z="28"></i>Gas-dicembre.pdf · 79 kB</span></div>
+        </div>
+      </div>
+      <div class="orizzonte hk tocco" style="position:absolute;left:0;right:0;bottom:0"><div class="fissi"><span class="pulsante quieto segno-pulsante"><i data-s="indice"></i></span></div><div class="tab"><i data-s="posta"></i>Posta</div><div class="tab attiva"><i data-s="posta"></i>Bollette di dicembre</div><div class="tab"><i data-s="calendario"></i>Calendario</div></div>
+    </div>
+    <div class="regole">
+      <p><b>Due fogli al più</b>, affiancati e fermi. Si mettono vicini dal menu del foglio o con Super+← e →.</p>
+      <p><b>Righe da 44</b>, intestazione da 52, segni da 24: le misure del dito, come il telefono.</p>
+      <p><b>Intestazione</b>: con lo spazio del tablet gli strumenti stanno di nuovo nell'intestazione, al centro, e non nella barra dei verbi; a sinistra i tre cerchi, dopo il nome il ☰.</p>
+      <p><b>Di notte</b> la carta è quasi nera e la luce è ciano: stessi nomi, valori della luce Notte.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 23 ─────────────────────────────────────────────── tastierino e game boy -->
+<section class="tavola" id="piccoli">
+  <header class="tt"><span class="num">23</span><h2>Composizione: tastierino e Game Boy</h2><p>240×320 con i tasti, come i telefoni a conchiglia; 240×160 col pad. Nessun puntatore: frecce, OK e Indietro. Ingranditi una volta e mezza e tre volte.</p></header>
+  <div style="display:flex;gap:40px;justify-content:center">
+    <div class="tz"><div class="tastierino hk tasti" data-theme="giorno">
+      <div class="barra-tasti"><span>17:16</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+      <div class="intestazione"><div class="linguetta"><span class="titolo">Menu</span></div></div>
+      <div class="menu-icone" id="menu-icone"></div>
+      <div class="tasti-funzione"><span>Elenco</span><span class="ok">Apri</span><span>Indietro</span></div>
+    </div><div class="nota">Menu a icone (tre per riga)</div></div>
+    <div class="tz"><div class="tastierino hk tasti" data-theme="giorno">
+      <div class="barra-tasti"><span>17:16</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+      <div class="intestazione"><div class="linguetta"><span class="titolo">Messaggi</span></div><span class="nota" style="margin-left:auto">3 nuovi</span></div>
+      <div class="elenco" style="flex:1;padding:2px">
+        <div class="riga due scelta-viva"><div class="testi"><b>Anna Bianchi</b><small>Arrivo alle otto, porto io…</small></div><span class="dopo">17:02</span></div>
+        <div class="riga due"><div class="testi"><b>Bruno</b><small>Ok, a domani</small></div><span class="dopo">15:20</span></div>
+        <div class="riga due"><div class="testi">Mamma<small>Hai preso le chiavi?</small></div><span class="dopo">ieri</span></div>
+        <div class="riga due"><div class="testi">333 987 6543<small>Il tuo codice è 4821</small></div><span class="dopo">lun</span></div>
+      </div>
+      <div class="tasti-funzione"><span>Menu</span><span class="ok">Leggi</span><span>Indietro</span></div>
+    </div><div class="nota">Un elenco</div></div>
+    <div class="tz"><div class="tastierino hk tasti" data-theme="giorno">
+      <div class="barra-tasti"><span>17:16</span><span style="display:flex;gap:3px;align-items:center"><i data-s="segnale" data-z="11"></i><i data-s="batteria" data-z="11"></i></span></div>
+      <div class="intestazione"><div class="linguetta"><span class="titolo">Scrivi</span></div><span class="nota" style="margin-left:auto">Abc · 128</span></div>
+      <div style="flex:1;padding:4px 6px;display:flex;flex-direction:column;gap:4px">
+        <div class="nota">A: <span style="color:var(--inchiostro)">Anna Bianchi</span></div>
+        <div style="border:1px solid var(--inchiostro);border-width:2px;border-radius:3px;padding:3px 5px;flex:1;line-height:17px">Perfetto, ti aspetto. Porta anche la ricet<span style="background:var(--velo-scelta);border-bottom:2px solid var(--inchiostro)">ta</span><span class="cursore-testo" style="display:inline-block;width:1px;height:14px;background:var(--inchiostro);vertical-align:-2px"></span></div>
+      </div>
+      <div class="tasti-funzione"><span>Menu</span><span class="ok">Invia</span><span>Cancella</span></div>
+    </div><div class="nota">Scrivere coi tocchi ripetuti</div></div>
+  </div>
+  <div style="display:grid;grid-template-columns:720px 1fr;gap:40px;margin-top:36px;align-items:start">
+    <div class="gz"><div class="gba hk tasti" data-theme="giorno">
+      <div class="barra-tasti"><span>Indice</span><span>17:16</span></div>
+      <div class="gba-cat"><span><i data-s="indice" data-z="12"></i></span><span class="attiva"><i data-s="penna" data-z="12"></i>Scrivere</span><span><i data-s="dado" data-z="12"></i></span><span><i data-s="musica" data-z="12"></i></span><span><i data-s="impostazioni" data-z="12"></i></span></div>
+      <div class="gba-voci"><div class="si"><i data-s="testo"></i>Testo</div><div><i data-s="documenti"></i>Documenti</div><div><i data-s="dizionario"></i>Dizionario</div><div><i data-s="calcolatrice"></i>Calcolatrice</div></div>
+      <div class="gba-pad"><span><b>A</b> Apri</span><span><b>B</b> Indietro</span><span><b>L R</b> Categoria</span></div>
+    </div></div>
+    <div class="regole">
+      <p><b>Game Boy Advance</b>: 240×160, colori a 15 bit (BGR555). Tutti i colori del manuale hanno il loro valore a 15 bit nella prova del contrasto; la differenza si vede appena.</p>
+      <p><b>Segni a 12 e 16</b>, niente tessere: lo schermo è troppo piccolo. Le categorie dell'Indice in fila, solo quella scelta ha la parola.</p>
+      <p><b>Tastierino</b>: i tre tasti funzione in fondo dicono sempre cosa fanno; il fuoco è la scelta viva. Il menu si vede a icone o a elenco, il tasto sinistro cambia vista.</p>
+      <p><b>Nomi</b>: gli stessi della scrivania. Sul tastierino «Rubrica» diventa «Contatti».</p>
+    </div>
+  </div>
+</section>
+
+<!-- 24 ─────────────────────────────────────────────── tv -->
+<section class="tavola" id="tv">
+  <header class="tt"><span class="num">24</span><h2>Composizione: TV e console</h2><p>960×540 da tre metri, di sera, col pad. Tutto dentro il 5% di margine sicuro; testo da 20, righe da 48, fuoco color luce di 3 punti.</p></header>
+  <div style="display:grid;grid-template-columns:960px 1fr;gap:36px;align-items:start">
+    <div class="schermo hk tv" data-theme="sera" style="width:960px;height:540px">
+      <div class="cielo" style="position:absolute;inset:0"></div>
+      <div class="foglio davanti" style="position:absolute;inset:27px 48px;padding:18px 28px 0;border-radius:var(--angolo-10)">
+        <div style="display:flex;justify-content:space-between;align-items:baseline"><span class="tv-titolo-2">Indice</span><span class="tv-testo">21:30</span></div>
+        <div class="tv-cat"><span><i data-s="indice" data-z="32"></i>Tutto</span><span class="attiva"><i data-s="immagini" data-z="32"></i>Guardare</span><span><i data-s="dado" data-z="32"></i>Giocare</span><span><i data-s="musica" data-z="32"></i>Ascoltare</span><span><i data-s="messaggio" data-z="32"></i>Parlare</span><span><i data-s="impostazioni" data-z="32"></i>Sistema</span></div>
+        <div style="display:flex;gap:28px;align-items:flex-start;margin-top:6px">
+        <div class="tv-voci">
+          <div class="fuoco-tv tv-voce"><i data-t="foto" data-z="64"></i><div><div class="tv-testo">Foto</div><div class="tv-nota">Le vacanze al mare · 128 foto</div></div></div>
+          <div class="tv-voce"><i data-t="anteprima" data-z="64"></i><div><div class="tv-testo">Anteprima</div><div class="tv-nota">Documenti e PDF</div></div></div>
+          <div class="tv-voce"><i data-t="browser" data-z="64"></i><div><div class="tv-testo">Browser</div><div class="tv-nota">Pagine e video</div></div></div>
+        </div>
+        <div style="flex:1"><svg viewBox="0 0 280 158" width="280" height="158" style="display:block;border-radius:var(--angolo-6)"><rect width="280" height="158" fill="var(--pigmento-lago)"/><circle cx="206" cy="58" r="22" fill="var(--sigillo)"/><path d="M0 92h280v66H0z" fill="var(--accento-mare)"/><path d="M0 126q70-16 140-4t140-6v42H0z" fill="var(--pigmento-sabbia)"/></svg>
+          <div class="tv-testo" style="margin-top:12px">Le vacanze al mare</div><div class="tv-nota">128 foto · dal 2 al 15 agosto</div></div>
+        </div>
+        <div class="riga-pad" style="margin:auto -28px 0"><span><span class="tasto pad">A</span>Apri</span><span><span class="tasto pad">B</span>Indietro</span><span><span class="tasto pad lungo">Start</span>Menu</span><span><span class="tasto pad lungo">Select</span>Cerca</span></div>
+      </div>
+    </div>
+    <div class="regole">
+      <p><b>Margine sicuro</b> del 5% (48 e 27 punti a 960×540): il foglio sta tutto dentro, fuori c'è solo il cielo.</p>
+      <p><b>Niente puntatore</b>: il fuoco si sposta con le frecce del pad e si vede sempre. Mai un puntatore virtuale.</p>
+      <p><b>L'Indice</b> è lo stesso della scrivania: categorie in fila, voci in colonna, tessere da 64. A destra l'anteprima della voce col fuoco.</p>
+      <p><b>La riga del pad</b> in fondo dice cosa fanno A, B, Start e Select in quel momento.</p>
+      <p><b>PSP</b> (480×272) è la console piccola: stesse regole con le misure del telefono.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 25 ─────────────────────────────────────────────── terminale -->
+<section class="tavola" id="terminale">
+  <header class="tt"><span class="num">25</span><h2>Composizione: il terminale</h2><p>La scrivania intera in 80×24 caratteri, con i 16 colori del terminale, sulla seriale o via SSH. Gli stessi fogli, lo stesso menu, lo stesso Orizzonte.</p></header>
+  <div style="display:grid;grid-template-columns:640px 1fr;gap:40px;align-items:start">
+    <div><pre class="celle" id="celle"></pre><div class="nota" style="margin-top:8px">80×24 celle da 8×16 punti, luce del giorno</div></div>
+    <div>
+      <h4 class="sez">I 16 colori</h4>
+      <div id="ansi"></div>
+      <div class="regole" style="margin-top:20px">
+        <p><b>Ctrl+Spazio</b> fa da Super (Indice), <b>F10</b> apre il ☰, <b>Maiusc+F10</b> il menu dell'oggetto, Alt+Tab passa ai fogli.</p>
+        <p><b>Il colore non basta</b>: la scelta è il blu col testo carta e anche il segno ›; il sigillo è ×.</p>
+        <p><b>Solo le differenze</b> viaggiano sulla seriale: il disegno manda le celle cambiate.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 26 ─────────────────────────────────────────────── scrittura -->
+<section class="tavola" id="scrittura">
+  <header class="tt"><span class="num">26</span><h2>Scrittura: la voce del sistema</h2><p>Il sistema parla come una persona gentile e precisa: dà del tu, usa frasi brevi, dice cosa succede e cosa puoi fare. Non dà la colpa, non esulta, non usa sigle.</p></header>
+  <div class="g2" style="grid-template-columns:1.2fr 1fr">
+    <div style="display:flex;flex-direction:column;gap:14px" id="esempi"></div>
+    <div>
+      <h4 class="sez">Le nostre parole</h4>
+      <table class="t" id="glossario"></table>
+    </div>
+  </div>
+</section>
+
+<!-- 27 ─────────────────────────────────────────────── accessibilità -->
+<section class="tavola" id="accessibilita">
+  <header class="tt"><span class="num">27</span><h2>Accessibilità</h2><p>Non è una modalità a parte: è come è fatto tutto il resto. Dieci impegni, ognuno con la sua prova.</p></header>
+  <div id="impegni" style="display:grid;grid-template-columns:repeat(5,1fr);gap:16px"></div>
+  <div class="g3" style="margin-top:36px">
+    <div>
+      <h4 class="sez">Il fuoco si vede sempre</h4>
+      <div class="hk" style="display:flex;flex-direction:column;gap:16px;padding:6px">
+        <div style="display:flex;gap:12px"><span class="pulsante fuoco">Annulla</span><span class="pulsante principale">Svuota</span></div>
+        <div class="campo fuoco"><span class="vuoto">Nome</span></div>
+        <div class="riga fuoco" style="border-radius:var(--angolo-3)"><i data-s="documenti"></i>Documenti<span class="dopo">riga col fuoco</span></div>
+      </div>
+      <p class="didascalia">Anello color luce di 2 punti staccato di 2 (3 e 3 sulla TV): si vede su ogni fondo e in ogni luce.</p>
+    </div>
+    <div>
+      <h4 class="sez">Senza rosso e verde</h4>
+      <div id="daltonismo"></div>
+      <p class="didascalia">Simulazione (Machado 2009). Senza rosso e verde il sigillo e l'avviso si somigliano: per questo «bene» vira al blu e ogni stato ha sempre segno e parola.</p>
+    </div>
+    <div>
+      <h4 class="sez">Testo più grande</h4>
+      <div class="hk" style="display:flex;gap:16px;align-items:flex-start">
+        <div class="menu" style="min-width:0;width:150px"><div class="voce prima">Apri</div><div class="voce">Rinomina</div><div class="voce">Proprietà</div></div>
+        <div class="menu" style="min-width:0;width:200px;font-size:19.5px;--riga:39px"><div class="voce prima">Apri</div><div class="voce">Rinomina</div><div class="voce">Proprietà</div></div>
+      </div>
+      <p class="didascalia">100% e 150%: crescono testo, righe e bersagli insieme; i fogli scorrono, nessuna parola si taglia fino al 200%.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 28 ─────────────────────────────────────────────── dal manuale al codice -->
+<section class="tavola" id="codice">
+  <header class="tt"><span class="num">28</span><h2>Dal manuale al codice</h2><p>Il manuale nasce da pochi file in <code>design/manuale/</code>; la scrivania (<code>desk/src/theme.rs</code>, <code>icons.rs</code>) li prenderà un passo alla volta. Ecco cosa cambia.</p></header>
+  <div class="g2" style="grid-template-columns:1.35fr 1fr">
+    <div>
+      <h4 class="sez">Colori: da theme.rs ai token (luce del giorno)</h4>
+      <table class="t" id="mappa"></table>
+    </div>
+    <div>
+      <h4 class="sez">I file</h4>
+      <table class="t">
+        <tr><th>File</th><th>Cosa tiene</th></tr>
+        <tr><td><code>colori.py</code></td><td>Genera i colori di ogni luce cercando il contrasto, e la prova</td></tr>
+        <tr><td><code>tokens.json</code> · <code>tokens.css</code></td><td>Tutti i token: colori, caratteri, spazi, angoli, aloni, durate, misure</td></tr>
+        <tr><td><code>icone.js</code></td><td>165 segni, 30 tessere, 14 file, 9 cartelle: la sola fonte delle icone</td></tr>
+        <tr><td><code>componenti.css</code></td><td>I componenti, solo con i token</td></tr>
+        <tr><td><code>manuale.html</code> · <code>foto.js</code></td><td>Queste tavole e la macchina che le fotografa</td></tr>
+        <tr><td><code>docs/manuale-design.md</code></td><td>Le regole scritte</td></tr>
+      </table>
+      <h4 class="sez" style="margin-top:28px">Passi per la scrivania</h4>
+      <ol class="dieci">
+        <li><b>Colori</b>: i valori nuovi in <code>Luce::tinte</code> e nei campi di <code>Theme</code> (tabella a sinistra).</li>
+        <li><b>Segni</b>: <code>Sym</code> ridisegnati dalla griglia di 16 di <code>icone.js</code>.</li>
+        <li><b>Tessere</b>: <code>AppIcon</code> diventa la tessera piena del pigmento, col segno bianco.</li>
+        <li><b>Nomi</b>: «Rubrica» del tastierino diventa «Contatti».</li>
+        <li><b>Caratteri</b>: Inter al posto di Atkinson e Source Serif nell'interfaccia; nella scrivania tre pesi fissi (200, 400, 600) ritagliati al latino, non il file variabile intero (856 KB).</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<script src="icone.js"></script>
+<script src="dati.js"></script>
+<script src="tavole.js"></script>
+</body>
+</html>

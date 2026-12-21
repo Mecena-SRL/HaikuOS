@@ -5,11 +5,16 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Telefono e Messaggi isolati: stessa logica del telefono (`haiku-phonecore`), finestra a comandi.
-# Si compila con `apps/build.sh`.
+# Telefono isolato col cuore `haiku-telefono` che usa anche la scrivania (chiamate, filtro,
+# registrazione, Protezione). Si compila con `apps/build.sh`.
 [dependencies]
-haiku-phonecore = { path = "../phonecore" }
+haiku-telefono = { path = "../telefonocore" }
 haiku-memcore = { path = "../../memcore" }
+
+[features]
+# 1 MB di heap: cronologia lunga e trascrizioni (`apps/heap.rs`).
+default = ["heap-big"]
+heap-big = []
 
 [workspace]
 

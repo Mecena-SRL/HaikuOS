@@ -19,8 +19,18 @@ impl Stream for Canned {
             ("sicuro.test", "/") => (200, "text/html; charset=utf-8", "<title>Sicuro</title><link rel=stylesheet href=/s.css><link rel=stylesheet href=http://cdn.test/x.css><p id=p>Ciao <a href=/due>due</a></p>".into()),
             ("sicuro.test", "/s.css") => (200, "text/css", "p { color: rgb(1,2,3) }".into()),
             ("sicuro.test", "/due") => (200, "text/html", format!("<title>Due</title>{}", "<p>riga</p>".repeat(60))),
+            ("sicuro.test", "/doc/manuale.pdf") => (200, "application/pdf", "%PDF-1.4".into()),
             ("sicuro.test", "/vecchio") => (301, "text/html", String::new()),
             ("sicuro.test", "/ancore") => (200, "text/html", format!("<title>Ancore</title><p><a href=#fine>vai</a></p>{}<h2 id=fine>Fine</h2>{}", "<p>riga</p>".repeat(40), "<p>x</p>".repeat(20))),
+            ("script.test", "/") => (200, "text/html", "<title>S</title><p id=p>x</p><script src=/a.js></script><script src=https://ads.doubleclick.net/t.js></script><script>console.log('ciao'); document.title; document.getElementById('p').textContent = 'JS'</script>".into()),
+            ("vivo.test", "/") => (200, "text/html", "<title>Vivo</title><p id=n>0</p><button id=b>Più</button><form action=/cerca><input name=q id=q><input type=checkbox name=c value=si><input type=submit id=s value=Cerca></form><form method=post action=/invia><input name=u value=ivan><select name=l id=l><option>it<option value=en>English</select><button>Entra</button></form><p id=c>-</p><script>document.getElementById('l').addEventListener('change', () => { document.getElementById('c').textContent = 'cambiato' })</script><script>document.getElementById('b').addEventListener('click', () => { const n = document.getElementById('n'); n.textContent = String(+n.textContent + 1) })</script>".into()),
+            ("vivo.test", p) if p.starts_with("/cerca?") => (200, "text/html", format!("<title>{}</title>", &p[7..])),
+            ("vivo.test", "/f") => (200, "text/html", "<title>F</title><p id=o>-</p><button id=b>Manda</button><script>fetch('/dati').then(r => r.json()).then(d => { document.getElementById('o').textContent = 'n=' + d.n + (r0 ? '' : '') }); var r0 = 1; document.getElementById('b').onclick = async () => { const r = await fetch('/eco', { method: 'POST', body: 'ciao' }); document.getElementById('o').textContent = r.status + ' ' + await r.text() }</script>".into()),
+            ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
+            ("vivo.test", "/eco") => (200, "text/plain", line.split("\r\n\r\n").nth(1).unwrap_or("").into()),
+            ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
+            ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
+            ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
             ("cdn.test", _) => panic!("contenuto misto: il foglio http non va scaricato"),
             _ => (404, "text/html", "<title>404</title>".into()),
@@ -73,7 +83,7 @@ fn https_page_with_stylesheet_and_mixed_content_blocked() {
     assert_eq!(e.url, "https://sicuro.test/");
     assert_eq!(e.title, "Sicuro");
     assert_eq!(e.security, Security::Secure);
-    assert_eq!(e.css.len(), 1, "solo il foglio https");
+    assert_eq!(e.css.iter().filter(|s| !s.contains("display:none!important")).count(), 1, "solo il foglio https (più i filtri estetici)");
     let page = b.tab().page.as_ref().unwrap();
     assert!(page.items.iter().any(|i| matches!(i, web::layout::Item::Text { color, .. } if *color == web::css::values::Color::rgb(1, 2, 3))));
 }
@@ -188,4 +198,117 @@ fn fragment_links_scroll_to_anchor_without_network() {
     // Frammento inesistente: nessuno scorrimento.
     go(&mut b, &mut c, "https://sicuro.test/ancore#manca");
     assert_eq!(b.scroll(), 0.0);
+}
+
+#[test]
+fn script_eseguiti_e_pagina_aggiornata() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://script.test");
+    assert_eq!(b.console, ["ciao"]);
+    let e = b.tab().current().unwrap();
+    assert!(e.source.contains("<p id=\"p\">JS</p>"), "{}", e.source);
+    let mut b2 = Browser::new((480.0, 272.0));
+    b2.scripts = false;
+    go(&mut b2, &mut c, "https://script.test");
+    assert!(b2.tab().current().unwrap().source.contains("<p id=p>x</p>") || b2.tab().current().unwrap().source.contains("x</p>"));
+}
+
+#[test]
+fn lettura_schede_private_e_percorso() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://sicuro.test");
+    assert!(!b.toggle_reader(&M), "una pagina di una riga non ha testo da leggere");
+    // scheda privata: la cronologia non cresce e il percorso passa al connettore
+    let n = b.history.len();
+    let i = b.new_private_tab();
+    b.tabs[i].route = 7;
+    go(&mut b, &mut c, "https://sicuro.test/due");
+    assert_eq!(b.history.len(), n);
+    assert_eq!(c.route, 7);
+    b.close_tab(i);
+    assert!(b.private_cookies.is_none());
+}
+
+#[test]
+fn pagina_viva_clic_campi_e_moduli() {
+    let mut b = Browser::new((800.0, 600.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://vivo.test");
+    let hit = |b: &Browser, id: &str| {
+        let src = &b.tab().current().unwrap().source;
+        let i = src.find(&format!("id=\"{id}\"")).unwrap();
+        let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
+        let n = &src[k..k + src[k..].find('"').unwrap()];
+        let l = b.tab().page.as_ref().unwrap().links.iter().find(|l| l.href == format!("hk:{n}")).expect("zona cliccabile").clone();
+        (l.rect.x + 1.0, l.rect.y + 1.0)
+    };
+    // Clic sul pulsante: l'ascoltatore dello script cambia la pagina, che si ridisegna.
+    for _ in 0..2 {
+        let (x, y) = hit(&b, "b");
+        assert!(b.click(&mut c, &M, x, y));
+    }
+    assert!(b.tab().page.as_ref().unwrap().text().contains('2'));
+    // Campo: fuoco, testo (con cancellazione), casella, invio GET con la query.
+    let (x, y) = hit(&b, "q");
+    b.click(&mut c, &M, x, y);
+    assert!(b.type_text(&M, "ciao mondox\u{8}"));
+    let src = b.tab().current().unwrap().source.clone();
+    assert!(src.contains("value=\"ciao mondo\""), "{src}");
+    let (x, y) = hit(&b, "s");
+    b.click(&mut c, &M, x, y);
+    assert_eq!(b.tab().current().unwrap().title, "q=ciao+mondo");
+    // Modulo POST: corpo urlencoded.
+    b.back(&M);
+    go(&mut b, &mut c, "https://vivo.test");
+    // Menu a tendina: opzioni, scelta, evento change e valore nel modulo.
+    let src = b.tab().current().unwrap().source.clone();
+    let i = src.find("id=\"l\"").unwrap();
+    let k = i + src[i..].find("data-hk=\"").unwrap() + 9;
+    let n: usize = src[k..k + src[k..].find('"').unwrap()].parse().unwrap();
+    assert_eq!(b.options(n), Some((vec!["it".to_string(), "English".to_string()], 0)));
+    b.choose(&M, n, 1);
+    assert_eq!(b.options(n).unwrap().1, 1);
+    assert!(b.tab().page.as_ref().unwrap().text().contains("cambiato"));
+    let l = b.tab().page.as_ref().unwrap().links.iter().filter(|l| l.href.starts_with("hk:")).last().unwrap().clone();
+    b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
+    assert_eq!(b.tab().current().unwrap().title, "POST u=ivan&l=en");
+}
+
+#[test]
+fn fetch_con_la_rete_del_browser() {
+    let mut b = Browser::new((800.0, 600.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://vivo.test/f");
+    assert!(b.tab().page.as_ref().unwrap().text().contains("n=7"), "{:?}", b.console);
+    let l = b.tab().page.as_ref().unwrap().links.iter().find(|l| l.href.starts_with("hk:")).unwrap().clone();
+    b.click(&mut c, &M, l.rect.x + 1.0, l.rect.y + 1.0);
+    assert!(b.tab().page.as_ref().unwrap().text().contains("200 ciao"), "{:?} {}", b.console, b.tab().page.as_ref().unwrap().text());
+}
+
+#[test]
+fn la_scheda_dorme_e_si_risveglia() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    assert!(!b.asleep());
+    assert!(b.nap() && !b.nap(), "la seconda volta non c'è più niente da liberare");
+    assert!(b.asleep() && b.tab().page.is_none());
+    assert_eq!(b.tab().title(), "Sicuro", "indirizzo e titolo restano");
+    b.reload(&mut c, &M);
+    assert!(!b.asleep() && b.tab().page.is_some());
+    assert_eq!(b.tab().entries.len(), 1, "il risveglio non aggiunge voci");
+}
+
+#[test]
+fn un_file_si_scarica_e_la_pagina_resta() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "sicuro.test");
+    go(&mut b, &mut c, "https://sicuro.test/doc/manuale.pdf");
+    assert_eq!(b.tab().title(), "Sicuro", "la scheda resta sulla pagina");
+    assert_eq!(b.tab().entries.len(), 1);
+    let d = b.downloads.pop().unwrap();
+    assert_eq!((d.name.as_str(), d.ctype.as_str(), d.body.as_slice()), ("manuale.pdf", "application/pdf", &b"%PDF-1.4"[..]));
 }

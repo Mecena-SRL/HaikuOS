@@ -1,10 +1,12 @@
 //! Testo TrueType con antialiasing e cache dei glifi (per carattere, dimensione e peso).
-//! Carta e luce: testo Atkinson Hyperlegible (condiviso con `haiku-gui`), titoli Source Serif 4,
+//! Carta e luce, seconda edizione: testo Inter (latino, 400; Atkinson di `haiku-gui` se manca), titoli Source Serif 4,
 //! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
 use alloc::collections::BTreeMap;
 use haiku_gui::ttf::Font;
 
+static INTER: &[u8] = include_bytes!("../../fonts/Inter/Inter-Regular-Latin.ttf");
+static INTER_SEMI: &[u8] = include_bytes!("../../fonts/Inter/Inter-SemiBold-Latin.ttf");
 static TITLE: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
 static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
 static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
@@ -40,6 +42,8 @@ pub struct Glyph {
 
 pub struct Fonts {
     ui: Option<Font>,
+    /// Inter semigrassetto (600): il «grassetto» dell'interfaccia.
+    semi: Option<Font>,
     title: Option<Font>,
     mono: Option<Font>,
     typewriter: Option<Font>,
@@ -59,7 +63,8 @@ impl Default for Fonts {
 impl Fonts {
     pub fn new() -> Fonts {
         Fonts {
-            ui: haiku_gui::fonts_test::ui_font(),
+            ui: Font::parse(INTER).or_else(haiku_gui::fonts_test::ui_font),
+            semi: Font::parse(INTER_SEMI),
             title: Font::parse(TITLE),
             mono: Font::parse(MONO),
             typewriter: Font::parse(TYPEWRITER),
@@ -72,7 +77,7 @@ impl Fonts {
 
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
     pub const fn empty() -> Fonts {
-        Fonts { ui: None, title: None, mono: None, typewriter: None, comic: None, script: None, cache: BTreeMap::new(), celle: None }
+        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, cache: BTreeMap::new(), celle: None }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
@@ -118,8 +123,11 @@ impl Fonts {
 
     /// Carattere e glifo di `ch`. Frecce e simboli che il carattere non ha (tasti nei menu):
     /// dal monospazio, se li ha; poi sostituzioni comuni.
-    fn pick(&self, face: Face, ch: char) -> Option<(&Font, u16)> {
-        let f = self.font(face)?;
+    fn pick(&self, face: Face, ch: char, weight: Weight) -> Option<(&Font, u16)> {
+        let f = match (face, weight) {
+            (Face::Ui, Weight::Bold) if self.semi.is_some() => self.semi.as_ref()?,
+            _ => self.font(face)?,
+        };
         let c = ch as u32;
         if f.glyph_id(c) != 0 {
             return Some((f, f.glyph_id(c)));
@@ -134,10 +142,16 @@ impl Fonts {
         })))
     }
 
+    /// Il peso è quello vero del carattere (Inter 600): niente ingrossamento sintetico.
+    fn vero(&self, face: Face, weight: Weight) -> bool {
+        face == Face::Ui && weight == Weight::Bold && self.semi.is_some()
+    }
+
     /// Scala, ingrossamento del grassetto e avanzo in 1/64 di pixel.
-    fn advance(f: &Font, gid: u16, px: i32, weight: Weight) -> (f32, f32, i32) {
+    fn advance(f: &Font, gid: u16, px: i32, weight: Weight, vero: bool) -> (f32, f32, i32) {
         let sc = px as f32 / f.upem as f32;
         let embolden = match weight {
+            _ if vero => 0.0,
             Weight::Regular => 0.0,
             Weight::Medium => px as f32 / 40.0,
             Weight::Bold => px as f32 / 22.0,
@@ -147,12 +161,12 @@ impl Fonts {
 
     /// Avanzo di `ch` in 1/64 di pixel come `glyph`, senza disegnarlo.
     pub fn adv64(&self, face: Face, ch: char, px: i32, weight: Weight) -> i32 {
-        self.pick(face, ch).map_or(0, |(f, gid)| Self::advance(f, gid, px.clamp(4, 400), weight).2)
+        self.pick(face, ch, weight).map_or(0, |(f, gid)| Self::advance(f, gid, px.clamp(4, 400), weight, self.vero(face, weight)).2)
     }
 
     fn render(&self, face: Face, ch: char, px: i32, weight: Weight) -> Option<Glyph> {
-        let (f, gid) = self.pick(face, ch)?;
-        let (sc, embolden, adv64) = Self::advance(f, gid, px, weight);
+        let (f, gid) = self.pick(face, ch, weight)?;
+        let (sc, embolden, adv64) = Self::advance(f, gid, px, weight, self.vero(face, weight));
         let Some(g) = f.glyph(gid) else {
             return Some(Glyph { mask: Mask::default(), adv64 });
         };

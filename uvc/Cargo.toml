@@ -1,0 +1,9 @@
+[workspace]
+
+[package]
+name = "haiku-uvc"
+version = "0.1.0"
+edition = "2021"
+description = "Webcam USB (classe video UVC 1.1): descrittori, modi, negoziazione Probe/Commit, controlli della camera, fotogrammi dal flusso. Solo regole e byte, nessun registro: il kernel ci mette il trasporto xHCI."
+
+[dependencies]

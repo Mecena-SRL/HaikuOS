@@ -73,7 +73,7 @@ fn main() {
     if want("desktop") {
         let mut d = new(10);
         let f = d.open(AppKind::Files, None);
-        let p = d.open(AppKind::Photos, None);
+        let p = d.open(AppKind::Lumen, None);
         let (lw, lh) = (d.w, d.h);
         if lw >= 900 {
             d.set_frame(p, haiku_desk::geom::Rect::new(lw / 2 - 40, 60, lw / 2 - 20, lh * 6 / 10));
@@ -135,7 +135,7 @@ fn main() {
     }
     if want("photos") {
         let mut d = new(10);
-        let id = d.open(AppKind::Photos, None);
+        let id = d.open(AppKind::Lumen, None);
         d.zoom(id);
         shot(&mut d, &dir, "desk_foto");
         d.app_of(id).unwrap().goto("info");
@@ -184,7 +184,7 @@ fn main() {
                 d.fs.add(dir, &format!("IMG_{:04}.jpg", 3100 + i), haiku_desk::fs::Kind::Image { scene: sc, seed: i as u32, w: 4032, h: 3024, cap: 0 }, 2_000_000, 1000);
             }
         }
-        let id = d.open(AppKind::Photos, None);
+        let id = d.open(AppKind::Lumen, None);
         d.zoom(id);
         d.settle();
         d.app_of(id).unwrap().goto(what);
@@ -502,7 +502,7 @@ fn main() {
         shot(&mut d, &dir, "desk_launchpad_cartella");
         // Barra Istantanea (Cmd+Maiusc+5).
         let mut d = new(10);
-        d.open(AppKind::Photos, None);
+        d.open(AppKind::Lumen, None);
         d.settle();
         d.start_capture(haiku_desk::desk::CapMode::Area, true);
         shot(&mut d, &dir, "desk_istantanea");

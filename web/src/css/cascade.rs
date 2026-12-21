@@ -6,6 +6,7 @@
 //! proprietà personalizzate (`--x`) ereditate e sostituite con `var()` prima del parsing.
 //! `@media` valutato con tipo `screen`, larghezza/altezza della finestra e `prefers-color-scheme: light`.
 
+use super::grid::{parse_areas, parse_auto_tracks, parse_line, parse_tracks, GridLine, GridStyle};
 use super::selector::{parse_selector_list, MatchState, Matcher, Selector, Specificity};
 use super::syntax::{parse_declarations, parse_rule_list, parse_stylesheet, Cv, Declaration, Rule, Tok};
 use super::values::{parse_color, parse_lp, split_commas, unit_to_px, Color, Lp, UnitCtx};
@@ -179,6 +180,16 @@ pub struct ComputedStyle {
     pub flex_basis: Size,
     pub row_gap: f32,
     pub column_gap: f32,
+    /// `border-collapse: collapse` e `border-spacing` (ereditati).
+    pub border_collapse: bool,
+    pub table_spacing: f32,
+    /// `z-index` (None = auto). Vale per i box assoluti/fissi.
+    pub z_index: Option<i32>,
+    /// `display: grid` (il tipo di visualizzazione resta `Flex`: il layout sceglie con questo).
+    pub is_grid: bool,
+    pub grid: GridStyle,
+    /// Posizione dell'elemento nella griglia: colonna inizio/fine, riga inizio/fine.
+    pub grid_item: [GridLine; 4],
     pub order: i32,
     pub list_style: ListStyle,
     pub opacity: f32,
@@ -239,6 +250,12 @@ impl ComputedStyle {
             flex_basis: Size::Auto,
             row_gap: 0.0,
             column_gap: 0.0,
+            border_collapse: false,
+            table_spacing: 2.0,
+            z_index: None,
+            is_grid: false,
+            grid: GridStyle::default(),
+            grid_item: Default::default(),
             order: 0,
             list_style: ListStyle::Disc,
             opacity: 1.0,
@@ -255,6 +272,8 @@ impl ComputedStyle {
     pub fn inherit_from(p: &ComputedStyle) -> Self {
         let mut s = Self::initial();
         s.visibility_hidden = p.visibility_hidden;
+        s.border_collapse = p.border_collapse;
+        s.table_spacing = p.table_spacing;
         s.color = p.color;
         s.font_size = p.font_size;
         s.font_weight = p.font_weight;
@@ -704,6 +723,30 @@ fn expand_shorthands(decls: Vec<Declaration>) -> Vec<Declaration> {
                     }
                 }
             }
+            "grid-column" | "grid-row" | "grid-area" => {
+                let parts: Vec<Vec<Cv>> = d.value.split(|c| *c == Cv::Tok(Tok::Delim('/'))).map(|p| p.to_vec()).collect();
+                let (a, b) = if name == "grid-row" { ("grid-row-start", "grid-row-end") } else { ("grid-column-start", "grid-column-end") };
+                let none = || alloc::vec![Cv::Tok(Tok::Ident("auto".into()))];
+                if name == "grid-area" {
+                    // riga inizio / colonna inizio / riga fine / colonna fine; un solo nome vale per tutti.
+                    let g = |i: usize| parts.get(i).cloned();
+                    let r0 = g(0).unwrap_or_else(none);
+                    let c0 = g(1).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { none() });
+                    let r1 = g(2).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { none() });
+                    let c1 = g(3).unwrap_or_else(|| if parts.len() == 1 { r0.clone() } else { c0.clone() });
+                    for (n, v) in [("grid-row-start", r0), ("grid-column-start", c0), ("grid-row-end", r1), ("grid-column-end", c1)] {
+                        out.push(decl(n, v, imp));
+                    }
+                } else {
+                    let first = parts.first().cloned().unwrap_or_default();
+                    let second = parts.get(1).cloned().unwrap_or_else(|| {
+                        // "span 2" da solo = inizio automatico; un nome vale per i due lati.
+                        if matches!(parse_line(&first), Some(GridLine::Name(_))) { first.clone() } else { none() }
+                    });
+                    out.push(decl(a, first, imp));
+                    out.push(decl(b, second, imp));
+                }
+            }
             "gap" | "grid-gap" => {
                 if let Some(r) = w.first() {
                     out.push(decl("row-gap", r.clone(), imp));
@@ -812,8 +855,102 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         for d in &presentational {
             matched.push(((1, (0, 0, 0), 0), d));
         }
+        let is_root = doc.parent(n) == Some(Document::ROOT);
+        let style = cascade(matched, &parent_style, is_root, &mut root_font, vp);
+        styles[n] = Some(style);
+    }
+    Styles { styles }
+}
+
+/// Valore di `content` come testo: stringhe, `attr(x)`; `none`/`normal`/altro = niente casella.
+fn content_text(v: &[Cv], e: &crate::dom::Element) -> Option<String> {
+    let mut out = String::new();
+    let mut any = false;
+    for c in v {
+        match c {
+            Cv::Tok(Tok::Str(t)) => {
+                out.push_str(t);
+                any = true;
+            }
+            Cv::Func(f, args) if f.eq_ignore_ascii_case("attr") => {
+                if let Some(Cv::Tok(Tok::Ident(n))) = args.iter().find(|a| !matches!(a, Cv::Tok(Tok::Ws))) {
+                    out.push_str(e.attr(n).unwrap_or(""));
+                    any = true;
+                }
+            }
+            Cv::Tok(Tok::Ws) => {}
+            _ => return None,
+        }
+    }
+    any.then_some(out)
+}
+
+/// Genera i pseudo-elementi `::before`/`::after` con `content`: ognuno diventa un `<span
+/// data-hk-pseudo>` con il suo testo, primo o ultimo figlio dell'elemento, con lo stile delle regole
+/// che lo riguardano. Va chiamata dopo `compute_styles` (i selettori non vedono i nodi generati).
+pub fn generate_pseudos(doc: &mut Document, sheets: &[Stylesheet], state: &MatchState, vp: Viewport, styles: &mut Styles) {
+    let root_font = doc.children(Document::ROOT).iter().find_map(|&c| styles.get(c)).map_or(16.0, |s| s.font_size);
+    for n in doc.descendants(Document::ROOT) {
+        let Some(parent_style) = styles.get(n).cloned() else { continue };
+        let Some(el) = doc.element(n).cloned() else { continue };
+        for kind in ["before", "after"] {
+            let matcher = Matcher { doc, state };
+            let mut matched: Vec<((u8, Specificity, usize), Declaration)> = Vec::new();
+            let mut order = 0usize;
+            for sheet in sheets {
+                for rule in &sheet.rules {
+                    order += 1;
+                    let best = rule.selectors.iter().filter(|s| matcher.matches_pseudo(s, n, kind)).map(|s| s.specificity()).max();
+                    if let Some(spec) = best {
+                        for d in &rule.decls {
+                            let rank = match (sheet.origin, d.important) {
+                                (Origin::UserAgent, false) => 0,
+                                (Origin::Author, false) => 1,
+                                (Origin::Author, true) => 3,
+                                (Origin::UserAgent, true) => 5,
+                            };
+                            matched.push(((rank, spec, order), d.clone()));
+                        }
+                    }
+                }
+            }
+            if matched.is_empty() {
+                continue;
+            }
+            let refs: Vec<_> = matched.iter().map(|(k, d)| (*k, d)).collect();
+            let mut sorted = refs.clone();
+            sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let Some(text) = sorted.iter().rev().find(|(_, d)| d.name == "content").and_then(|(_, d)| content_text(&d.value, &el)) else {
+                continue;
+            };
+            let mut rf = root_font;
+            let style = cascade(refs, &parent_style, false, &mut rf, vp);
+            let node = doc.create(NodeData::Element(crate::dom::Element {
+                name: "span".into(),
+                ns: crate::dom::Namespace::Html,
+                attrs: alloc::vec![crate::html::tokenizer::Attribute { name: "data-hk-pseudo".into(), value: kind.into() }],
+                template_contents: None,
+            }));
+            if !text.is_empty() {
+                let t = doc.create(NodeData::Text(text));
+                doc.append(node, t);
+            }
+            match (kind, doc.children(n).first().copied()) {
+                ("before", Some(first)) => doc.insert_before(n, node, first),
+                _ => doc.append(n, node),
+            }
+            if styles.styles.len() < doc.nodes.len() {
+                styles.styles.resize(doc.nodes.len(), None);
+            }
+            styles.styles[node] = Some(style);
+        }
+    }
+}
+
+/// Dalle dichiarazioni che corrispondono (con priorità) allo stile calcolato.
+fn cascade(mut matched: Vec<((u8, Specificity, usize), &Declaration)>, parent_style: &ComputedStyle, is_root: bool, root_font: &mut f32, vp: Viewport) -> ComputedStyle {
         matched.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        let mut style = ComputedStyle::inherit_from(&parent_style);
+        let mut style = ComputedStyle::inherit_from(parent_style);
         // Proprietà personalizzate prima di tutto (servono a var()).
         for (_, d) in &matched {
             if d.name.starts_with("--") {
@@ -835,18 +972,15 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
         }
         // font-size prima: le em delle altre proprietà dipendono da esso.
         winners.sort_by_key(|(k, _)| if k == "font-size" { 0 } else { 1 });
-        let is_root = doc.parent(n) == Some(Document::ROOT);
         for (name, value) in winners {
-            let ctx = UnitCtx { font_size: style.font_size, root_font_size: root_font, vw: vp.width, vh: vp.height };
-            apply(&mut style, &parent_style, &name, &value, &ctx);
+            let ctx = UnitCtx { font_size: style.font_size, root_font_size: *root_font, vw: vp.width, vh: vp.height };
+            apply(&mut style, parent_style, &name, &value, &ctx);
             if is_root && name == "font-size" {
-                root_font = style.font_size;
+                *root_font = style.font_size;
             }
         }
-        fixup(&mut style, &parent_style, is_root);
-        styles[n] = Some(style);
-    }
-    Styles { styles }
+        fixup(&mut style, parent_style, is_root);
+    style
 }
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
@@ -890,6 +1024,11 @@ fn presentational_hints(e: &crate::dom::Element) -> Vec<Declaration> {
                     push(attr, v);
                 }
             }
+        }
+    }
+    if e.name == "table" {
+        if let Some(cs) = e.attr("cellspacing").map(str::trim).filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit())) {
+            push("border-spacing", &alloc::format!("{cs}px"));
         }
     }
     if let Some(a) = e.attr("align") {
@@ -992,6 +1131,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
     let k = kw.as_deref().unwrap_or("");
     match name {
         "display" => {
+            s.is_grid = matches!(k, "grid" | "inline-grid");
             s.display = match k {
                 "none" => Display::None,
                 "block" | "flow-root" => Display::Block,
@@ -1321,6 +1461,52 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 } else {
                     s.column_gap = g;
                 }
+            }
+        }
+        "border-collapse" => s.border_collapse = k == "collapse",
+        "border-spacing" => {
+            if let Some(l) = words(v).first().and_then(|w| single(w)).and_then(|c| parse_lp(c, ctx)) {
+                s.table_spacing = l.px;
+            }
+        }
+        "z-index" => {
+            s.z_index = if k == "auto" { None } else { number(v).map(|n| n as i32) };
+        }
+        "grid-template-columns" => {
+            if let Some(t) = parse_tracks(v, ctx) {
+                s.grid.cols = t;
+            }
+        }
+        "grid-template-rows" => {
+            if let Some(t) = parse_tracks(v, ctx) {
+                s.grid.rows = t;
+            }
+        }
+        "grid-template-areas" => {
+            if let Some(a) = parse_areas(v) {
+                s.grid.areas = a;
+            }
+        }
+        "grid-auto-columns" => {
+            if let Some(t) = parse_auto_tracks(v, ctx) {
+                s.grid.auto_cols = t;
+            }
+        }
+        "grid-auto-rows" => {
+            if let Some(t) = parse_auto_tracks(v, ctx) {
+                s.grid.auto_rows = t;
+            }
+        }
+        "grid-auto-flow" => s.grid.flow_column = words(v).iter().any(|w| is_keyword(w).as_deref() == Some("column")),
+        "grid-column-start" | "grid-column-end" | "grid-row-start" | "grid-row-end" => {
+            if let Some(l) = parse_line(v) {
+                let i = match name {
+                    "grid-column-start" => 0,
+                    "grid-column-end" => 1,
+                    "grid-row-start" => 2,
+                    _ => 3,
+                };
+                s.grid_item[i] = l;
             }
         }
         "order" => {

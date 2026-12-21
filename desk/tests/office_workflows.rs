@@ -1,4 +1,4 @@
-use haiku_desk::{app::AppKind, fs::Kind, input::{Key, Mods}, Desk};
+use haiku_desk::{app::AppKind, fs::Kind, input::{Event, Key, Mods}, Desk};
 use haiku_office::{sheet::Sheet, slides};
 
 fn type_into(d: &mut Desk, text: &str) {
@@ -15,9 +15,7 @@ fn package(d: &Desk, name: &str) -> (usize, Vec<u8>) {
 
 /// Voce del ☰ della finestra davanti.
 fn hamburger(d: &mut Desk, label: &str) {
-    let id = *d.window_ids().last().unwrap();
-    let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let r = d.menu_view().into_iter().find(|r| r.1 == label).unwrap_or_else(|| panic!("Manca nel ☰: {label}")).0;
     d.click(r.cx(), r.cy());
 }

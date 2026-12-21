@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="it" data-theme="giorno">
+<head>
+<meta charset="utf-8">
+<title>HaikuOS · Foto in ogni forma</title>
+<!-- Tavole della proposta docs/foto.md. Fotografare: PAGINA=design/screens/foto/foto.html OUT=design/screens/foto node design/manuale/foto.js 1
+     Le foto sono gradienti (nessun file); colori e caratteri dal manuale. -->
+<link rel="stylesheet" href="../../manuale/tokens.css">
+<link rel="stylesheet" href="../../manuale/tavole.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:var(--font-titoli);color:var(--inchiostro);background:var(--carta)}
+.tavola{padding:40px 48px;width:1440px}
+.tavola h2{color:var(--inchiostro);font:600 22px/28px var(--font-titoli);margin:0 0 4px}
+.tavola p.n{margin:0 0 22px;color:var(--inchiostro-2);font-size:14px;line-height:20px;max-width:900px}
+.fila{display:flex;gap:36px;align-items:flex-start;justify-content:center}
+.sch{background:var(--carta);color:var(--inchiostro);border-radius:10px;box-shadow:var(--alone-foglio),0 0 0 1px var(--linea);overflow:hidden;display:flex;flex-direction:column;position:relative}
+.int{height:34px;display:flex;align-items:center;gap:6px;padding:0 10px 0 16px;border-bottom:1px solid var(--linea);flex:none;font-size:13px}
+.lin{font-weight:600;padding:4px 10px;background:var(--carta-incavo);border-radius:8px 8px 0 0;margin-right:10px}
+.v{padding:4px 10px;border-radius:7px;color:var(--inchiostro-2)}
+.v.on{background:var(--velo-scelta);color:var(--inchiostro);font-weight:600}
+.cerca{margin-left:auto;display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:12px;background:var(--carta-incavo);color:var(--inchiostro-3);font-size:12px}
+.chip{display:inline-block;padding:2px 9px;border-radius:11px;background:var(--accento-velo);color:var(--accento-testo);font-size:12px;font-weight:600}
+.corpo{flex:1;overflow:hidden;padding:12px 16px}
+.mese{font:600 15px var(--font-lettura);margin:8px 0 8px}
+.gr{display:grid;gap:5px}
+.ft{aspect-ratio:1;border-radius:4px;position:relative}
+.ft.fc{outline:2px solid var(--fuoco);outline-offset:2px}
+.ft i{position:absolute;right:5px;bottom:4px;font:600 10px var(--font-titoli);color:#fff;font-style:normal;text-shadow:0 1px 2px #0008}
+.ft b{position:absolute;left:5px;bottom:3px;color:#fff;font-size:12px;text-shadow:0 1px 2px #0008}
+.fondo{height:26px;flex:none;border-top:1px solid var(--linea);display:flex;align-items:center;padding:0 14px;font-size:11px;color:var(--inchiostro-3);gap:14px}
+.fondo .sg{margin-left:auto;color:var(--bene-testo);font-weight:600}
+.mare{background:linear-gradient(#7fc1ec 0 48%,#f6e7c1 48% 100%)}.tram{background:linear-gradient(#3b2a66,#e98a5c 60%,#3a2a55 60%)}
+.bosco{background:linear-gradient(#cfe8cf,#2f6a3c)}.fiori{background:radial-gradient(circle at 30% 40%,#e04a6e 0 14%,transparent 15%),radial-gradient(circle at 70% 60%,#f0a030 0 14%,transparent 15%),#4f9a52}
+.dune{background:linear-gradient(#9ec7ee,#e5b878 55%,#b9803f)}.notte{background:linear-gradient(#0b1a2e,#1d6a68 70%,#06121f)}.citta{background:linear-gradient(#1d1840,#5a3f78);}
+.card{border-radius:14px;color:#fff;padding:18px;display:flex;flex-direction:column;justify-content:flex-end;position:relative;overflow:hidden}
+.card h3{margin:0;font:600 22px/26px var(--font-titoli);text-shadow:0 1px 3px #0006}.card small{font-size:12px;opacity:.9}
+.card .pl{position:absolute;top:14px;right:14px;width:34px;height:34px;border-radius:50%;background:#ffffffd9;display:grid;place-items:center;color:#0D1B2E;font-size:14px}
+.nota{font-size:12px;line-height:17px;color:var(--inchiostro-2);margin-top:10px;max-width:360px}
+.lineetta{position:absolute;left:50%;bottom:7px;width:110px;height:4px;margin-left:-55px;border-radius:2px;background:var(--inchiostro);opacity:.8}
+.corpo-d{background:linear-gradient(160deg,#2C3446,#10151F 70%);border-radius:40px;padding:50px 12px}
+.corpo-d .sch{border-radius:2px;box-shadow:none}
+.tasti{background:linear-gradient(165deg,#2E384C,#151B27 72%);border-radius:36px 36px 54px 54px;padding:24px 28px 30px}
+.tasti .sch{border-radius:3px;box-shadow:0 0 0 4px #0A0E16;width:240px;height:320px}
+.tasti .k{height:30px;border-radius:12px;background:linear-gradient(#3C475C,#232B3A);margin-top:14px;display:flex;align-items:center;justify-content:center;color:#E8EDF5;font-size:12px;letter-spacing:.1em}
+.gba{background:#6b6f8a;border-radius:18px;padding:22px 30px;display:inline-block}
+.gba .sch{width:240px;height:160px;border-radius:0;box-shadow:0 0 0 5px #20222e;background:#e8f0d0;color:#1a2a10;font-family:var(--font-codice);--velo-scelta:#9aa97a;--linea:#9aa97a}
+.q4{filter:grayscale(1) contrast(1.15) brightness(.95);image-rendering:pixelated}
+.gba .ft{border-radius:0}.gba .fc{outline:2px solid #1a2a10;outline-offset:-2px}
+.ret{background-image:repeating-conic-gradient(#0003 0 25%,#0000 0 50%);background-size:4px 4px}
+.card.sera{background:linear-gradient(#2a1f4d,#e0794a)}
+.vis{flex:1;display:flex;align-items:center;justify-content:center;background:var(--carta-incavo);padding:16px}
+.vis .ft{aspect-ratio:3/2;width:100%;border-radius:6px}
+.menu{position:absolute;background:var(--carta-viva);border-radius:10px;box-shadow:var(--alone-menu),0 0 0 1px var(--linea);padding:5px;font-size:12px;width:178px}
+.menu div{padding:5px 10px;border-radius:6px}.menu .s{background:var(--accento);color:var(--su-accento)}.menu hr{border:0;border-top:1px solid var(--linea);margin:4px 0}
+</style>
+</head>
+<body>
+<section class="tavola" id="scrivania">
+<h2>Foto · scrivania, giorno</h2>
+<p class="n">Tre verbi nell'intestazione (Foto · Ricordi · Album). Tutto il resto, comprese Persone, Luoghi e Nascoste, è una risposta di Cerca: qui «mare» con due filtri. In fondo il sigillo «Su questo dispositivo».</p>
+<div class="fila"><div class="sch" style="width:1100px;height:560px">
+ <div class="int"><span class="lin">Foto</span><span class="v on">Foto</span><span class="v">Ricordi</span><span class="v">Album</span>
+ <span class="cerca" style="width:300px"><span class="chip">mare</span><span class="chip">2026</span> cerca…</span></div>
+ <div class="corpo"><div class="mese">Agosto 2026 · 12 foto</div>
+ <div class="gr" id="g1" style="grid-template-columns:repeat(9,1fr)"></div>
+ <div class="mese">Luglio 2026 · 9 foto</div><div class="gr" id="g2" style="grid-template-columns:repeat(9,1fr)"></div></div>
+ <div class="fondo"><span>21 foto trovate</span><span>＋ / − anni, mesi, giorni</span><span class="sg">● Su questo dispositivo</span></div></div></div>
+</section>
+
+<section class="tavola" id="ricordi-sera" data-theme="sera" style="background:var(--carta)">
+<h2>Ricordi, sera</h2>
+<p class="n">Un ricordo al giorno, come una carta in cima: niente notifica. Tasto destro su un ricordo: «Non mostrarmi più» per una persona, un luogo o una data. Dalle 19 la Luce diventa ciano.</p>
+<div class="fila"><div class="sch" style="width:1100px;height:520px">
+ <div class="int"><span class="lin">Foto</span><span class="v">Foto</span><span class="v on">Ricordi</span><span class="v">Album</span><span class="cerca" style="width:200px">cerca…</span></div>
+ <div class="corpo" style="display:grid;grid-template-columns:2fr 1fr 1fr;grid-template-rows:1fr 1fr;gap:12px">
+ <div class="card mare" style="grid-row:1/3;background:linear-gradient(#2b4f86,#e0a368)"><span class="pl">▶</span><small>Oggi · un anno fa</small><h3>Estate a Portofino</h3><small>14 foto · 2 video · musica Diapason</small></div>
+ <div class="card bosco"><h3>Weekend nel bosco</h3><small>Ottobre</small></div><div class="card dune"><h3>Deserto</h3><small>Settembre</small></div>
+ <div class="card notte"><h3>Aurora</h3><small>Novembre</small></div><div class="card citta"><h3>Città di notte</h3><small>Novembre</small></div></div>
+ <div class="fondo"><span>5 ricordi · max 1 al giorno</span><span class="sg">● Su questo dispositivo</span></div></div></div>
+</section>
+
+<section class="tavola" id="tablet-telefono">
+<h2>Tablet e telefono</h2>
+<p class="n">Tablet: raccolta e visore affiancati, menu tenendo premuto. Telefono: solo gesti con la lineetta (come scelto per l'app Telefono): trascina giù per chiudere, su per le Proprietà, tieni premuto per il menu.</p>
+<div class="fila">
+ <div class="corpo-d"><div class="sch" style="width:640px;height:420px;flex-direction:row">
+  <div style="width:260px;border-right:1px solid var(--linea);display:flex;flex-direction:column"><div class="int" style="height:44px"><span class="lin">Foto</span><span class="v on">Foto</span><span class="v">Ricordi</span></div><div class="corpo" style="padding:10px"><div class="gr" id="g3" style="grid-template-columns:repeat(3,1fr)"></div></div></div>
+  <div style="flex:1;display:flex;flex-direction:column"><div class="int" style="height:44px">‹ Indietro<span style="margin-left:auto">♡ &nbsp;ⓘ</span></div><div class="vis"><div class="ft mare"></div></div><div class="fondo" style="height:34px">6 / 30</div></div></div></div>
+ <div class="corpo-d" style="padding:46px 10px"><div class="sch" style="width:260px;height:480px">
+  <div class="int" style="height:44px"><span class="lin">Foto</span><span class="cerca" style="width:120px">cerca…</span></div>
+  <div class="corpo" style="padding:8px"><div class="mese" style="margin:2px 0 6px">Dicembre 2026</div><div class="gr" id="g4" style="grid-template-columns:repeat(3,1fr)"></div></div>
+  <div class="menu" style="left:70px;top:210px"><div class="s">♡ Preferito</div><div>Ruota</div><div>Regola</div><div>Manda a… (cifrato)</div><div>Nascondi</div><hr><div>Cestino</div></div>
+  <div class="lineetta"></div></div></div>
+</div>
+</section>
+
+<section class="tavola" id="tasti-gba">
+<h2>Tasti e Game Boy Advance</h2>
+<p class="n">Stessa grammatica: frecce muovono, Conferma apre, Indietro sale, L/R cambiano zoom. Miniature a 4 toni con retino, 3×3 sul tastierino (240×320) e 3×2 sul GBA (240×160). Conferma lungo = menu.</p>
+<div class="fila">
+ <div class="tasti"><div class="sch"><div class="int" style="height:22px;font-size:11px"><span class="lin" style="padding:1px 6px">Foto</span>Foto · Ricordi · Album</div><div class="corpo" style="padding:6px"><div class="gr" id="g5" style="grid-template-columns:repeat(3,1fr);gap:3px"></div></div><div class="fondo" style="height:20px;font-size:10px">A apri · B indietro · L/R zoom</div></div><div class="k">◀ ▲ ▶ ▼ &nbsp; A &nbsp; B</div></div>
+ <div class="gba"><div class="sch"><div class="int" style="height:16px;font-size:9px;padding:0 4px"><b>FOTO</b>&nbsp;Dic 2026</div><div class="corpo" style="padding:4px"><div class="gr" id="g6" style="grid-template-columns:repeat(3,1fr);gap:3px"></div></div></div></div>
+ <div class="gba"><div class="sch"><div class="vis" style="padding:6px;background:#e8f0d0"><div class="ft mare q4 ret"></div></div><div class="fondo" style="height:14px;font-size:8px">◀ 6/30 ▶ &nbsp; A ingrandisci · A lungo menu</div></div></div>
+</div>
+</section>
+<script>
+const T=['mare','tram','bosco','fiori','dune','notte','citta'];
+function fill(id,n,cls='',foc=-1,extra=[]){const g=document.getElementById(id);for(let i=0;i<n;i++){const d=document.createElement('div');d.className='ft '+T[(i*3+2)%7]+(i===foc?' fc':'')+' '+cls;if(extra[i])d.innerHTML=extra[i];g.appendChild(d)}}
+fill('g1',18,'',2,{4:'<i>0:45</i>',7:'<b>♥</b>'});fill('g2',9);fill('g3',9,'',1);fill('g4',9,'',-1,{2:'<i>1:15</i>'});
+fill('g5',9,'q4 ret',4);fill('g6',6,'q4 ret',3);
+document.documentElement.dataset.pronto='1';
+</script>
+</body></html>

@@ -8,6 +8,7 @@ description = "Logica condivisa delle app di HaikuOS (Kairos, Lumen, Diapason, M
 # Feature `host` (std): server MCP su stdio.
 [dependencies]
 prisma = { path = "../prisma" }
+haiku-md = { path = "../md" }
 
 [features]
 host = []

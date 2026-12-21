@@ -28,6 +28,8 @@ pub struct Contact {
     /// Compleanno `aaaammgg` (anno 0 = senza anno, 0 = nessuno).
     pub bday: u32,
     pub fav: bool,
+    /// Gruppi (Famiglia, Lavoro…): fino a `MAX_FIELDS`, 24 byte l'uno.
+    pub groups: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +114,8 @@ impl Book {
     /// I testi liberi troppo lunghi si tagliano.
     pub fn put(&mut self, mut c: Contact) -> Result<u32, ContactError> {
         Self::check(&c.name, &c.phones, &c.emails)?;
+        c.groups.retain(|g| !g.is_empty() && g.len() <= 24);
+        c.groups.truncate(MAX_FIELDS);
         for (s, n) in [(&mut c.org, MAX_TEXT_BYTES), (&mut c.addr, MAX_TEXT_BYTES), (&mut c.web, MAX_TEXT_BYTES), (&mut c.note, MAX_NOTE_BYTES)] {
             let mut n = n.min(s.len());
             while !s.is_char_boundary(n) {
@@ -175,5 +179,52 @@ impl Book {
         self.contacts
             .iter()
             .find(|c| c.phones.iter().any(|p| p == addr) || c.emails.iter().any(|e| e == addr))
+    }
+
+    /// Coppie che sembrano la stessa persona: hanno un numero uguale (le ultime 9 cifre).
+    pub fn dups(&self) -> Vec<(u32, u32)> {
+        let key = |p: &String| {
+            let d: String = p.chars().filter(char::is_ascii_digit).collect();
+            d[d.len().saturating_sub(9)..].to_string()
+        };
+        let mut v = Vec::new();
+        for (i, a) in self.contacts.iter().enumerate() {
+            for b in &self.contacts[i + 1..] {
+                if a.phones.iter().any(|p| b.phones.iter().any(|q| key(p) == key(q))) {
+                    v.push((a.id, b.id));
+                }
+            }
+        }
+        v
+    }
+
+    /// Unisce `other` in `keep` senza perdere nulla: numeri, email e gruppi si sommano, i campi
+    /// vuoti si riempiono, le note si accodano. Torna `keep` e `other` com'erano (per Annulla).
+    pub fn merge(&mut self, keep: u32, other: u32) -> Result<(Contact, Contact), ContactError> {
+        let (a, b) = (self.get(keep).ok_or(ContactError::NotFound)?.clone(), self.get(other).ok_or(ContactError::NotFound)?.clone());
+        let mut m = a.clone();
+        let add = |to: &mut Vec<String>, from: &Vec<String>| {
+            for x in from {
+                if !to.contains(x) && to.len() < MAX_FIELDS {
+                    to.push(x.clone());
+                }
+            }
+        };
+        (add(&mut m.phones, &b.phones), add(&mut m.emails, &b.emails), add(&mut m.groups, &b.groups));
+        for (x, y) in [(&mut m.org, &b.org), (&mut m.addr, &b.addr), (&mut m.web, &b.web)] {
+            if x.is_empty() {
+                *x = y.clone();
+            }
+        }
+        if m.bday == 0 {
+            m.bday = b.bday;
+        }
+        if !b.note.is_empty() && !m.note.contains(&b.note) {
+            m.note = if m.note.is_empty() { b.note.clone() } else { alloc::format!("{}\n{}", m.note, b.note) };
+        }
+        m.fav |= b.fav;
+        self.remove(other)?;
+        self.put(m)?;
+        Ok((a, b))
     }
 }

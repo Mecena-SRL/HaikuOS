@@ -158,15 +158,27 @@ impl Desk {
     /// con parola e segno o, se non c'è posto, solo il segno. Ricorda dove ha disegnato ogni parte;
     /// dà il cartellino del verbo sotto il puntatore, da disegnare sopra il contenuto.
     pub(super) fn paint_head(&mut self, p: &mut Painter, i: usize, focus: bool) -> Option<(Rect, String)> {
-        let (th, f, mx, my) = (self.th, self.wins[i].frame, self.mx, self.my);
+        if self.pollice() {
+            self.paint_riga(p, i, focus);
+            return None;
+        }
+        let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
+        if self.slim(i) {
+            // Striscia: solo il fondo; l'app ci scrive il sito (zona = striscia intera).
+            p.fill(Rect::new(f.x, f.y, f.w, SLIM), th.toolbar);
+            (self.wins[i].zone, self.wins[i].lead, self.wins[i].head) = (Rect::new(f.x, f.y, f.w, SLIM), Rect::default(), Vec::new());
+            return None;
+        }
         let (hh, live) = (th.head_h, p.s >= 200);
         let hot = |r: &Rect| live && r.contains(mx, my);
         p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
-        let end = self.menu_button(&f).map_or(self.lights(&f)[0].x, |m| m.x) - 8;
+        // Comandi della finestra a sinistra, strumenti al centro, foglio (nome e tessera) a destra.
+        let end = self.menu_button(&f).map_or(f.r(), |m| m.x) - 8;
+        let start = self.head_x0(&f);
         // Verbi: larghezza con la parola e con il solo segno.
         let (b, fs, gap) = (hh * 6 / 10, th.fs_small, 4);
         let ik = b * 6 / 10;
-        let verbs: Vec<MenuItem> = self.wins[i].app.head().into_iter().take(3).collect();
+        let verbs: Vec<MenuItem> = if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head().into_iter().take(3).collect() };
         let full: Vec<i32> = verbs.iter().map(|v| p.text_w(fs, &v.label) + 16 + if v.sym.is_some() { ik + 6 } else { 0 }).collect();
         let icon: Vec<i32> = verbs.iter().zip(&full).map(|(v, &w)| if v.sym.is_some() { b } else { w }).collect();
         let sum = |w: &[i32]| w.iter().map(|w| w + gap).sum::<i32>();
@@ -182,82 +194,102 @@ impl Desk {
             }
             tabs.truncate(6);
         }
+        if self.wins[i].app.head_tool() {
+            return self.paint_pills(p, i, &tabs, end, focus);
+        }
         let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
-        let (ts, gk) = (th.fs * 110 / 100, hh / 2);
-        let lead = |k: usize| if k == 0 { hh * 3 / 4 } else { 10 };
-        let fixed: i32 = (0..tabs.len()).map(|k| lead(k) + gk + 22).sum::<i32>() + chip;
-        let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
-        let per = if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
+        // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
+        let ico = self.cfg.icone_titolo;
+        let (ts, gk, pad) = (th.fs * 110 / 100, if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
+        let name = self.wins[i].app.kind().name();
+        let sub = if tabs.len() == 1 && self.wins[i].app.title(&self.fs) != name { format!("·  {name}") } else { String::new() };
+        let sw = if sub.is_empty() { 0 } else { p.text_w(ts, &sub) + 8 };
+        let fixed: i32 = tabs.len() as i32 * (gk + pad) + chip + sw;
+        let room = (end - start - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
+        let per = if tabs.len() == 1 { room.min(f.w * 40 / 100) } else { room / tabs.len() as i32 };
+        let tws: Vec<i32> = tabs.iter().map(|&t| p.text_w_ex(ts, &self.wins[t].app.title(&self.fs), Face::Ui, Weight::Bold).min(per)).collect();
         let mut hits = Vec::new();
-        let (mut x, mut paper) = (f.x, None);
+        let tabs_x = end + 8 - fixed - tws.iter().sum::<i32>();
+        let (mut x, mut paper) = (tabs_x, None);
+        if chip > 0 {
+            let r = Rect::new(x, f.y + (hh - b) / 2, chip - 6, b);
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
+            p.text_center(r, fs, &more, th.text2, Weight::Medium);
+            hits.push((r, Head::More));
+            x = r.r() + 6;
+        }
         for (k, &t) in tabs.iter().enumerate() {
             let title = self.wins[t].app.title(&self.fs);
-            let tw = p.text_w_ex(ts, &title, Face::Title, Weight::Regular).min(per);
-            let r = Rect::new(x, f.y, lead(k) + gk + 22 + tw, hh);
-            let g = Rect::new(x + lead(k), f.y + hh / 4, gk, gk);
+            let tw = tws[k];
+            let r = Rect::new(x, f.y, gk + pad + tw + if t == i { sw } else { 0 }, hh);
+            // Senza tessera il «glifo» è il titolo stesso: un clic apre il foglietto (posto, sigilli).
+            let g = if ico { Rect::new(r.r() - 12 - gk, f.y + (hh - gk) / 2, gk, gk) } else { r.inset_xy(4, 6) };
             if t == i {
-                if focus {
-                    // La linguetta di carta del foglio davanti.
+                if focus && tabs.len() > 1 {
+                    // La linguetta di carta del foglio davanti, solo se il fascicolo ha più fogli.
                     let ext = Rect::new(r.x, r.y, r.w, hh + th.radius + 2);
                     p.rrect(ext, th.radius, th.window);
                     p.stroke(ext, th.radius, 1, th.sep);
                     p.fill(Rect::new(ext.x + 1, f.y + hh - 1, ext.w - 2, ext.h - hh + 1), th.window);
                     paper = Some(r);
                 }
-                if hot(&g.inset(-4)) {
-                    p.rrect(g.inset(-4), 4, th.hover);
+                let gh = if ico { g.inset(-4) } else { g };
+                if hot(&gh) {
+                    p.rrect(gh, 6, th.hover);
                 }
-                hits.push((g.inset(-4), Head::Glyph));
+                hits.push((gh, Head::Glyph));
             } else {
                 if hot(&r) {
                     p.rrect(r.inset_xy(2, 4), 6, th.hover);
-                } else if tabs.get(k + 1).is_some_and(|&u| u != i) {
-                    p.fill(Rect::new(r.r(), f.y + hh / 4, 1, hh / 2), th.sep);
+                } else if k > 0 && tabs[k - 1] != i {
+                    p.fill(Rect::new(r.x, f.y + hh / 4, 1, hh / 2), th.sep);
                 }
                 hits.push((r, Head::Tab(self.wins[t].id)));
             }
-            draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g);
+            if ico {
+                match self.wins[t].app.tile() {
+                    Some((ch, bg, fg)) => {
+                        p.rrect(g, g.w / 4, bg);
+                        let cw = p.text_w_ex(g.h * 3 / 5, &ch, Face::Ui, Weight::Bold);
+                        p.text_ex(g.x + (g.w - cw) / 2, g.y + g.h / 8, g.h * 3 / 5, &ch, fg, Face::Ui, Weight::Bold);
+                    }
+                    None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
+                }
+            }
             let c = if !focus { th.text3 } else if t == i { th.text } else { th.text2 };
-            p.title_fit(g.r() + 8, f.y + (hh - ts * 5 / 4) / 2, ts, &title, c, per);
-            x = r.r();
-        }
-        if chip > 0 {
-            let r = Rect::new(x + 6, f.y + (hh - b) / 2, chip - 6, b);
-            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 16) });
-            p.text_center(r, fs, &more, th.text2, Weight::Medium);
-            hits.push((r, Head::More));
+            let ty = f.y + (hh - ts * 5 / 4) / 2;
+            let w = p.title_fit(r.x + 10, ty, ts, &title, c, per);
+            if t == i && !sub.is_empty() {
+                p.text(r.x + 18 + w, ty, ts, &sub, th.text3);
+            }
             x = r.r();
         }
         let (a, z) = paper.map_or((f.x, f.x), |r: Rect| (r.x, r.r()));
         p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
-        // Zona libera, al centro del foglio se c'è posto; sul telefono in fondo, sotto il pollice.
-        let even;
-        let (zone, w, short) = if self.pollice() && !verbs.is_empty() {
-            let (zone, cw) = (Rect::new(f.x, f.b() - hh, f.w, hh), f.w / verbs.len() as i32 - gap);
-            p.fill(zone, th.toolbar);
-            p.fill(Rect::new(f.x, zone.y, f.w, 1), th.sep);
-            even = vec![cw; verbs.len()];
-            (zone, &even[..], full.iter().any(|&w| w > cw))
-        } else {
-            let zone = Rect::new(x + 8, f.y, end - x - 8, hh);
-            let short = sum(&full) > zone.w + gap;
-            (zone, if short { &icon[..] } else { &full[..] }, short)
-        };
+        // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
+        let zone = Rect::new(start + 8, f.y, tabs_x - start - 16, hh);
+        self.wins[i].zone = Rect::default();
+        let short = verbs.iter().any(|v| v.sym.is_some());
+        let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();
         while k > 0 && sum(&w[..k]) > zone.w + gap {
             k -= 1;
         }
         let w = &w[..k];
         let total = sum(w) - gap;
-        let mut vx = (f.x + (f.w - total) / 2).min(zone.r() - total).max(zone.x);
+        // Al centro della barra del titolo (Ivan 20/12/2026, seconda volta).
+        let mut vx = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
         let mut tip = None;
+        if total > 0 {
+            p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
+        }
         for ((v, &vw), &fw) in verbs.iter().zip(w).zip(&full) {
             let r = Rect::new(vx, zone.y + (hh - b) / 2, vw, b);
             vx += vw + gap;
             let c = if v.enabled && focus { th.text } else { th.text3 };
-            // Verbo acceso: le viste dell'app (come il selettore di GNOME, in fondo sul telefono).
+            // Verbo acceso: le viste dell'app (come il selettore di GNOME).
             if v.checked {
                 p.rrect(r, 6, th.sel_soft);
             }
@@ -287,6 +319,123 @@ impl Desk {
         }
         self.wins[i].head = hits;
         tip
+    }
+
+    /// Come Safari: le schede sono pillole in fila; quella davanti è la zona dell'app (`App::head_tool`,
+    /// il Browser ci disegna l'indirizzo), le altre restano strette con il segno e il titolo.
+    fn paint_pills(&mut self, p: &mut Painter, i: usize, _tabs: &[usize], end: i32, focus: bool) -> Option<(Rect, String)> {
+        let (th, f, mx, my) = (self.head_theme(i), self.wins[i].frame, self.mx, self.my);
+        let (hh, gap) = (th.head_h, 6);
+        let b = (hh - 12).clamp(26, 36);
+        let live = p.s >= 200;
+        let hot = |r: &Rect| live && r.contains(mx, my);
+        // Tutte le schede del fascicolo (niente «+N»): oltre 6, o se non c'è posto, solo la tessera.
+        let mut tabs = self.members(i);
+        if tabs.is_empty() {
+            tabs.push(i);
+        }
+        let lw = self.wins[i].app.lead_w();
+        let s0 = self.head_x0(&f);
+        self.wins[i].lead = if lw > 0 { Rect::new(s0 + 8, f.y + (hh - b) / 2, lw, b) } else { Rect::default() };
+        let x0 = s0 + 10 + if lw > 0 { lw + 4 } else { 0 };
+        let n = tabs.len() as i32;
+        let room = end - x0 - gap * (n - 1);
+        let tight = n > 6 || (room - 460) / (n - 1).max(1) < 90;
+        let wo = if n == 1 { 0 } else if tight { b + 8 } else { ((room - 460) / (n - 1)).min(180) };
+        // Una scheda sola: la barra al centro, non da bordo a bordo (come Safari).
+        let aw = if n == 1 { room.min(720) } else { room - wo * (n - 1) };
+        let mut x = if n == 1 { x0 + (room - aw) / 2 } else { x0 };
+        let (mut hits, mut tip) = (Vec::new(), None);
+        for &t in &tabs {
+            let w = if t == i { aw } else { wo };
+            let r = Rect::new(x, f.y + (hh - b) / 2, w, b);
+            x += w + gap;
+            if t == i {
+                self.wins[i].zone = r;
+                continue;
+            }
+            p.rrect(r, b / 2, if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 10) });
+            let k = b * 5 / 8;
+            let g = if tight { r.centered(k, k) } else { Rect::new(r.x + 8, r.y + (b - k) / 2, k, k) };
+            match self.wins[t].app.tile() {
+                Some((ch, bg, fg)) => {
+                    p.rrect(g, g.w / 4, bg);
+                    p.text_center(g, g.h * 3 / 5, &ch, fg, Weight::Bold);
+                }
+                None => draw_app(p, &mut self.icons, self.wins[t].app.kind().icon(), g),
+            }
+            let title = self.wins[t].app.title(&self.fs);
+            if tight {
+                if hot(&r) {
+                    tip = Some((r, title));
+                }
+            } else {
+                p.text_fit(g.r() + 8, r.y + (b - th.fs_small * 5 / 4) / 2, th.fs_small, &title, if focus { th.text2 } else { th.text3 }, r.r() - g.r() - 16, Weight::Medium);
+            }
+            hits.push((r, Head::Tab(self.wins[t].id)));
+        }
+        p.fill(Rect::new(f.x, f.y + hh - 1, f.w, 1), th.sep);
+        self.wins[i].head = hits;
+        tip
+    }
+
+    /// Tema dell'intestazione del foglio `i`: quello di sistema, o sopra il colore chiesto dall'app.
+    pub(super) fn head_theme(&self, i: usize) -> Theme {
+        self.wins[i].app.head_color().map_or(self.th, |c| self.th.over(c))
+    }
+
+    /// Telefono a tocco (docs/telefono.md §5.1): la pagina va da bordo a bordo, senza linguetta, glifo,
+    /// sigillo né righe. In cima la riga del titolo: ‹ se l'app dichiara il verbo Indietro (× se
+    /// Chiudi), il titolo grande dell'app o quello più piccolo della pagina (`App::pagina`, vuoto =
+    /// nessuno), a destra i verbi col solo segno, finché lasciano al titolo metà riga (senza segno:
+    /// pulsante pieno con la parola, come «Fatto»), e il ☰ per ultimo. Tutti i comandi sono nel ☰.
+    fn paint_riga(&mut self, p: &mut Painter, i: usize, focus: bool) {
+        let (th, f) = (self.th, self.wins[i].frame);
+        let (cy, ink, b) = (f.y + self.head_h() / 2, if focus { th.text } else { th.text3 }, 44);
+        let mut verbs = self.wins[i].app.head();
+        let mut hits = Vec::new();
+        let mut x = f.x + 16;
+        if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {
+            let r = Rect::new(f.x + 4, cy - b / 2, b, b);
+            draw_sym(p, &mut self.icons, v.sym.unwrap_or(Sym::Back), r.inset(11), ink);
+            hits.push((r, Head::Verb(v)));
+            x = r.r() + 2;
+        }
+        let m = self.menu_button(&f).unwrap_or_default();
+        draw_sym(p, &mut self.icons, Sym::List, m.inset(11), ink);
+        let ws: Vec<i32> = verbs.iter().map(|v| if v.sym.is_some() { b } else { p.text_w_ex(th.fs, &v.label, Face::Ui, Weight::Bold) + 36 }).collect();
+        let mut n = ws.len().min(3);
+        while ws[..n].iter().sum::<i32>() > (f.w - b) / 2 {
+            n -= 1;
+        }
+        verbs.truncate(n);
+        let mut e = m.x;
+        for (v, w) in verbs.into_iter().zip(ws).rev() {
+            let c = if v.enabled { ink } else { th.text3 };
+            let r = match v.sym {
+                Some(s) => {
+                    let r = Rect::new(e - b, cy - b / 2, b, b);
+                    draw_sym(p, &mut self.icons, s, r.inset(11), c);
+                    r
+                }
+                None => {
+                    let r = Rect::new(e - w, cy - 18, w - 4, 36);
+                    p.rrect(r, 18, if v.enabled { th.accent } else { th.sep });
+                    p.text_center(r, th.fs, &v.label, th.window, Weight::Bold);
+                    r
+                }
+            };
+            e = r.x;
+            if v.enabled {
+                hits.push((r, Head::Verb(v)));
+            }
+        }
+        let (t, ts) = match self.wins[i].app.pagina() {
+            Some(t) => (t, th.fs * 6 / 5),
+            None => (self.wins[i].app.title(&self.fs), th.fs * 12 / 7),
+        };
+        p.text_fit(x, cy - ts * 5 / 8, ts, &t, ink, e - x - 8, Weight::Bold);
+        self.wins[i].head = hits;
     }
 
     /// Cartellino sotto un verbo della zona libera: nome e tasto.
@@ -439,7 +588,7 @@ impl Desk {
     pub(super) fn paint_join(&self, p: &mut Painter) {
         let Some(r) = self.fogli.join.and_then(|t| self.index(t)).map(|k| self.wins[k].frame) else { return };
         let th = self.th;
-        p.rrect(Rect::new(r.x, r.y, r.w, th.head_h), th.radius, fade(th.accent, 60));
-        p.stroke(r.inset(-2), th.radius + 2, 2, th.accent);
+        p.rrect(Rect::new(r.x, r.y, r.w, th.head_h), self.win_rad(), fade(th.accent, 60));
+        p.stroke(r.inset(-2), self.win_rad() + 2, 2, th.accent);
     }
 }

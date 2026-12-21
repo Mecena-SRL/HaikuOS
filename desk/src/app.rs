@@ -48,10 +48,20 @@ pub enum AppKind {
     Scena,
     /// App isolata di prova (`apps/punto`): codice fuori dal kernel, finestra qui.
     Isolata,
+    /// Messaggi (SMS), per ora le conversazioni del telefono; in fondo: i numeri salvati non cambiano.
+    Messages,
+    /// Fotocamera (docs/fotocamera.md): Foto, Video e Pro; in fondo, i numeri salvati non cambiano.
+    Camera,
+    /// Password (docs/password.md); in fondo: i numeri salvati non cambiano.
+    Passwords,
+    /// Appunti (docs/appunti.md): note Markdown; in fondo, i numeri salvati non cambiano.
+    Notes,
+    /// Gestionale (docs/gestionale.md): archivio libero; in fondo, i numeri salvati non cambiano.
+    Base,
 }
 
-pub const ALL_APPS: [AppKind; 23] =
-    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata];
+pub const ALL_APPS: [AppKind; 28] =
+    [AppKind::Browser, AppKind::Mail, AppKind::Calendar, AppKind::Contacts, AppKind::Clock, AppKind::Files, AppKind::Photos, AppKind::Music, AppKind::Preview, AppKind::Terminal, AppKind::Settings, AppKind::Editor, AppKind::Documents, AppKind::Calculator, AppKind::Dictionary, AppKind::Studio, AppKind::Disks, AppKind::Tools, AppKind::Phone, AppKind::Server, AppKind::Griglia, AppKind::Scena, AppKind::Isolata, AppKind::Messages, AppKind::Camera, AppKind::Passwords, AppKind::Notes, AppKind::Base];
 
 impl AppKind {
     pub fn name(self) -> &'static str {
@@ -81,6 +91,11 @@ impl AppKind {
             AppKind::Griglia => "Griglia",
             AppKind::Scena => "Scena",
             AppKind::Isolata => "Punto",
+            AppKind::Messages => "Messaggi",
+            AppKind::Camera => "Fotocamera",
+            AppKind::Passwords => "Password",
+            AppKind::Notes => "Appunti",
+            AppKind::Base => "Gestionale",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -93,16 +108,16 @@ impl AppKind {
             AppKind::Settings => AppIcon::Settings,
             AppKind::Editor => AppIcon::Editor,
             AppKind::Calculator => AppIcon::Calculator,
-            AppKind::Dictionary => AppIcon::Editor,
+            AppKind::Dictionary => AppIcon::Book,
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
             AppKind::Fonts => AppIcon::Editor,
             AppKind::Browser => AppIcon::Browser,
-            AppKind::Calendar => AppIcon::Clock,
+            AppKind::Calendar => AppIcon::Calendar,
             AppKind::Clock => AppIcon::Clock,
             AppKind::Contacts => AppIcon::Contacts,
-            AppKind::Mail => AppIcon::Messages,
+            AppKind::Mail => AppIcon::Mail,
             AppKind::Tools => AppIcon::Settings,
             AppKind::Phone => AppIcon::Phone,
             AppKind::Documents => AppIcon::Editor,
@@ -110,6 +125,11 @@ impl AppKind {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
             AppKind::Isolata => AppIcon::Code,
+            AppKind::Messages => AppIcon::Messages,
+            AppKind::Camera => AppIcon::Video,
+            AppKind::Passwords => AppIcon::Key,
+            AppKind::Notes => AppIcon::Notes,
+            AppKind::Base => AppIcon::Base,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -133,10 +153,15 @@ impl AppKind {
             AppKind::Calendar => "calendario agenda promemoria eventi date mese",
             AppKind::Clock => "orologio ora cronometro timer sveglia",
             AppKind::Contacts => "contatti rubrica numeri telefono persone",
-            AppKind::Phone => "telefono chiamate sms messaggi tastierino numeri",
+            AppKind::Phone => "telefono chiamate tastierino numeri spam blocca registra segreteria",
             AppKind::Griglia => "griglia foglio calcolo tabella numeri excel numbers xlsx csv",
             AppKind::Scena => "scena slide diapositive presentazioni keynote powerpoint pptx",
             AppKind::Isolata => "punto app isolata sandbox ring 3 prova",
+            AppKind::Messages => "messaggi sms conversazioni",
+            AppKind::Camera => "fotocamera camera scatta foto video registra pro webcam",
+            AppKind::Base => "gestionale archivio database tabelle clienti ordini magazzino airtable hbase",
+            AppKind::Notes => "appunti note markdown md quaderno diario obsidian notion bear task collegamenti",
+            AppKind::Passwords => "password chiavi portachiavi codici otp due fattori wifi passkey carte",
             AppKind::Documents => "carta documenti word pages docs testo titoli office",
             AppKind::Server => "server nas rete servizi utenti gruppi condivisione cartelle vpn backup cloud synology",
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
@@ -171,6 +196,10 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Scena
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
+    } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
+        AppKind::Notes
+    } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
+        AppKind::Base
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("ics") {
         AppKind::Calendar
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("vcf") {
@@ -214,6 +243,8 @@ pub enum Req {
     Open(Id),
     OpenWith(AppKind, Id),
     Launch(AppKind),
+    /// Apre l'app e le dice dove andare: un numero (Telefono chiama, Messaggi apre la conversazione) o un indirizzo (Posta scrive).
+    To(AppKind, String),
     /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole e dei browser.
     /// Il testo, se c'è, va a `App::restore` (l'indirizzo da aprire).
     Tab(AppKind, String),
@@ -224,8 +255,13 @@ pub enum Req {
     Full(bool),
     /// La configurazione è cambiata: ricalcolare tema e sfondo.
     Restyle,
+    /// Accende o spegne il Silenzio.
+    Silence(bool),
     /// Riproduzione iniziata o fermata (per Centro di controllo).
     NowPlaying,
+    /// L'app chiede la password della persona prima di mostrare qualcosa di chiuso (Foto › Nascoste):
+    /// se è giusta il sistema le manda `App::go("sblocca")`.
+    Unlock(AppKind),
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
     /// Utenti, condivisioni e servizi del Server cambiati: testo da salvare su disco.
@@ -374,6 +410,10 @@ pub struct Ctx<'a> {
     pub icons: &'a mut Icons,
     pub thumbs: &'a mut Thumbs,
     pub reqs: &'a mut Vec<Req>,
+    /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
+    pub silence: bool,
+    /// Avvisi nell'elenco.
+    pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
@@ -457,6 +497,8 @@ pub trait App {
     fn kind(&self) -> AppKind;
     /// Ripristina lo stato salvato (Server all'apertura; Browser: la pagina del foglio dai tavoli).
     fn restore(&mut self, _saved: &str) {}
+    /// Dove andare (`Req::To`): numero o indirizzo.
+    fn go(&mut self, _to: &str) {}
     /// Stato da ritrovare dopo il riavvio per un foglio senza documento (la pagina del Browser).
     fn keep(&self) -> Option<String> {
         None
@@ -475,6 +517,31 @@ pub trait App {
     fn has_toolbar(&self) -> bool {
         false
     }
+    /// Segno della linguetta al posto dell'icona dell'app: iniziale, fondo e inchiostro (Browser:
+    /// la tessera del sito).
+    fn tile(&self) -> Option<(String, u32, u32)> {
+        None
+    }
+    /// Con `head_tool`: l'intestazione si ritira a una striscia sottile (pagina scorsa in giù); un
+    /// clic sulla striscia arriva a `toolbar_down`.
+    fn head_slim(&self) -> bool {
+        false
+    }
+    /// Colore della cornice chiesto dall'app (Browser: `theme-color` del sito); `None`: quello del tema.
+    fn head_color(&self) -> Option<u32> {
+        None
+    }
+    /// Con il sigillo la barra sta nella zona libera dell'intestazione, accanto alle linguette,
+    /// invece che in una riga sotto (Browser: una riga sola per schede e indirizzo).
+    fn head_tool(&self) -> bool {
+        false
+    }
+    /// Con `head_tool`: larghezza riservata all'inizio della riga, prima delle schede (‹ › del Browser),
+    /// disegnata da `toolbar_lead`.
+    fn lead_w(&self) -> i32 {
+        0
+    }
+    fn toolbar_lead(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Disegna la barra degli strumenti fusa nella barra del titolo (q001).
     fn toolbar(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// Clic nella barra degli strumenti: true se consumato (altrimenti trascina la finestra).
@@ -517,7 +584,8 @@ pub trait App {
     fn selected(&self) -> Option<Id> {
         None
     }
-    /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola).
+    /// Il fuoco è in un campo di testo (i tasti non vanno alle scorciatoie a lettera singola; sul
+    /// telefono a tasti le cifre diventano lettere a tocchi ripetuti, `tastierino.rs`).
     fn typing(&self) -> bool {
         false
     }
@@ -528,6 +596,11 @@ pub trait App {
     /// Tasti che l'app vuole prima delle scorciatoie del sistema, come in KDE e GNOME (tasti F,
     /// Ctrl+lettera): Super resta al sistema.
     fn claims(&self, _k: Key, _m: Mods) -> bool {
+        false
+    }
+    /// Il tasto rosso del telefono a tasti (Super da solo): vero se l'app lo usa (in chiamata il
+    /// Telefono termina), se no apre l'Indice.
+    fn rosso(&mut self, _cx: &mut Ctx) -> bool {
         false
     }
     /// A schermo intero l'app prende tutto il foglio, senza intestazione né riga in fondo
@@ -548,5 +621,10 @@ pub trait App {
     /// dell'intestazione con parola e segno; un clic fa come la stessa voce del ☰ (`menu`).
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
+    }
+    /// Telefono a tocco, riga del titolo: il titolo della pagina se non è la prima (più piccolo,
+    /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
+    fn pagina(&self) -> Option<String> {
+        None
     }
 }

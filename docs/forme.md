@@ -3,6 +3,7 @@
 Ivan (14/12/2026): semplicità, eleganza, modularità e adattabilità tra scrivania, tablet, telefono,
 console e terminale. Documento esteso con tabelle e schema: «HaikuOS: un sistema, cinque forme»
 (Claude Doc). Le sei scelte di gusto sono approvate da Ivan (14/12/2026, tutti i consigli).
+Misure, griglie e composizioni di ogni forma: [manuale-design.md](manuale-design.md) §4 e §8.
 
 ## Regole
 
@@ -22,7 +23,7 @@ console e terminale. Documento esteso con tabelle e schema: «HaikuOS: un sistem
 | --- | --- | --- |
 | Scrivania | da 840 punti, con puntatore | liberi e sovrapposti |
 | Tablet | 600-840 punti, o tocco senza mouse | fermi, a tutta area, due affiancati (Super+←/→, menu del foglio) |
-| Telefono | sotto 600 punti | uno alla volta; nell'Orizzonte solo i fogli, i preferiti restano nell'Indice |
+| Telefono | sotto 600 punti | uno alla volta; a tocco niente Orizzonte ma la lineetta dei gesti ([telefono.md](telefono.md) §2; la barra si riaccende in Impostazioni) |
 | Console | solo pad (TV, palmari) | uno alla volta |
 | Terminale | niente grafica (seriale, rete, avvio in testo) | la stessa scrivania in caratteri |
 
@@ -61,9 +62,10 @@ Primo passo (fatto):
 
 Secondo passo (fatto):
 
-- Telefono a tocco (`Desk::pollice`): i verbi della zona libera (`App::head`) scendono in una barra in
-  fondo al foglio, con segno e parola (`paint_head`; `foot_h` = `status_h` + `thumb_h`; `press` li
-  prende dalla cache `Win::head`). Senza tocco (PSP col mouse) restano nell'intestazione.
+- Telefono a tocco (`Desk::pollice`): prima i verbi della zona libera scendevano in una barra in fondo;
+  dal 19/12/2026 l'app è a tutto schermo e il sistema disegna la riga del titolo (`paint_riga`: titolo,
+  ‹, verbi di `App::head` col solo segno, ☰; nessuna riga in fondo), regola in
+  [telefono.md](telefono.md) §5.1. Senza tocco (PSP col mouse) i verbi restano nell'intestazione.
 - **Alt da solo** apre il ☰ del foglio davanti (`Desk::lone`, `hamburger`), come la barra dei menu di
   Windows e KDE: tutti i verbi si raggiungono da tastiera e dal pad.
 - Console: niente freccia, riga in fondo coi tasti del pad (A Scegli, B Indietro, Start Menu). Il pad
@@ -110,11 +112,11 @@ Quarto passo (fatto): senza schermo grafico la scrivania va sulla seriale.
 - Prova: `x86/scripts/test-terminale.sh` (QEMU con `-vga none`, la seriale su un socket, pyte come
   terminale: accesso, Indice, File, F10, ↑ fino in fondo al menu; schermate `build/terminale-*.png`).
 
-Da fare poi: gesti del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le
+Il telefono ha un suo documento: [telefono.md](telefono.md), identità mobile in [telefono-identita.md](telefono-identita.md), telefono a tasti in [tastierino.md](tastierino.md). Da fare poi: gesti del tocco (Indietro dal bordo, tocco lungo), fuoco ben visibile anche dentro le
 app per la TV, la griglia anche sullo schermo VGA a caratteri.
 
 Prove: `desk/tests/desk.rs` `la_forma_segue_schermo_e_ingressi`,
-`sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu`,
+`sul_telefono_i_verbi_stanno_nella_riga_del_titolo_e_alt_apre_il_menu`,
 `il_terminale_disegna_la_scrivania_a_caratteri`, `l_indice_entra_fino_in_fondo`; anteprime `preview W H DIR forme` e
 `preview 640 384 DIR terminale` (PNG della griglia e `.ans` da mandare a un terminale vero)
 (con `HAIKU_TOUCH=1` per il tocco, `HAIKU_PAD=1` per la console) a 360×720, 768×1024, 1280×800, 480×272; schermate

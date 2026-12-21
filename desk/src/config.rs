@@ -65,6 +65,8 @@ pub enum Forma {
     Console,
     /// Caratteri su un terminale (`celle.rs`): la scrivania intera, una cella 8×16 per lettera.
     Terminale,
+    /// Telefono a tasti (Nokia 3310): schermo piccolo, tastierino, due tasti funzione, croce e OK.
+    Tastierino,
 }
 
 /// Ingressi presenti, detti dal kernel: decidono forma e misure.
@@ -75,11 +77,13 @@ pub struct Ingressi {
     pub puntatore: bool,
     /// Terminale a caratteri: uscita ANSI e tasti del terminale al posto di schermo e tastiera.
     pub celle: bool,
+    /// Tastierino del telefono: cifre, croce, OK, due tasti funzione, Chiama e Fine (`tastierino.rs`).
+    pub tasti: bool,
 }
 
 impl Default for Ingressi {
     fn default() -> Self {
-        Ingressi { tocco: false, pad: false, puntatore: true, celle: false }
+        Ingressi { tocco: false, pad: false, puntatore: true, celle: false, tasti: false }
     }
 }
 
@@ -89,6 +93,8 @@ impl Forma {
     pub fn scegli(w: i32, i: Ingressi) -> Forma {
         if i.celle {
             Forma::Terminale
+        } else if i.tasti && !i.puntatore && !i.tocco {
+            Forma::Tastierino
         } else if i.pad && !i.puntatore && !i.tocco {
             Forma::Console
         } else if w < 600 {
@@ -106,7 +112,7 @@ impl Forma {
     }
 
     pub fn nome(self) -> &'static str {
-        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console", "Terminale"][self as usize]
+        ["Automatica", "Scrivania", "Tablet", "Telefono", "Console", "Terminale", "Tastierino"][self as usize]
     }
 }
 
@@ -166,7 +172,7 @@ pub enum Shadow {
 /// Otto accenti di Carta e luce (docs/carta-e-luce.md). Il primo, «Inchiostro», segue la luce dell'ora:
 /// il terracotta resta il colore dell'attenzione e si può scegliere come accento (l'ultimo).
 pub const ACCENTS: [(u32, &str); 8] = [
-    (0x102139, "Inchiostro"),
+    (0x2B59E8, "Luce"),
     (0x3F5FA8, "Indaco"),
     (0x5E8C61, "Salvia"),
     (0xC08A2E, "Ocra"),
@@ -222,6 +228,8 @@ pub struct Config {
     pub status_pill: bool,
     /// Menu delle applicazioni a categorie (q037, KDE) invece della sola griglia.
     pub launcher_menu: bool,
+    /// Telefono a tasti: menu delle app a icone (griglia) o a elenco.
+    pub menu_icone: bool,
     /// Pulsante "Attività" in alto a sinistra: panoramica con il tasto Super (q043, GNOME).
     pub activities: bool,
     /// Il pulsante chiudi diventa rosso al passaggio (q007).
@@ -250,9 +258,35 @@ pub struct Config {
     pub forma: Forma,
     /// Mano sinistra: i tasti del mouse si scambiano (Comodità, docs/carta-e-luce.md §3).
     pub left_hand: bool,
+    /// Telefono a tocco: la barra dei fogli (Orizzonte) al posto della lineetta dei gesti (docs/telefono.md §2).
+    pub barra: bool,
+    /// Percentuale della batteria accanto al suo segno nella barra di sistema (Ivan 20/12/2026).
+    pub batt_pct: bool,
+    /// Barra in alto: 0 isole, 1 una barra unica, 2 trasparente, senza isole e con tutte le voci
+    /// (Ivan 20 e 21/12/2026).
+    pub isole: u32,
+    /// La barra resta visibile anche con un foglio a tutto schermo. Spento (come Mac e GNOME): il
+    /// foglio prende tutto lo schermo e la barra ricompare col puntatore in alto, del colore dell'app.
+    pub barra_full: bool,
+    /// La tessera dell'app nell'isola in alto e nel titolo del foglio (Ivan 20/12/2026: di base no).
+    pub icone_titolo: bool,
+    /// Password: controllo delle trapelate anche in rete (k-anonimità, api.pwnedpasswords.com). Spento:
+    /// solo l'elenco sul dispositivo (docs/password.md §6).
+    pub pw_online: bool,
+    /// Contrasto alto (manuale §10: 7:1): testo secondario e bordi più scuri, barre di carta piena.
+    pub contrasto: bool,
+    /// Lettore di schermo (Super+Ctrl+Invio, come l'Assistente vocale): dice cosa ha il fuoco.
+    pub lettore: bool,
+    /// Silenzio a orario: 0 spento, 1 dalle 22 alle 7, 2 dalle 21 alle 8, 3 dalle 23 alle 6.
+    pub quiet: u32,
 }
 
 impl Config {
+    /// L'ora `h` cade nella fascia di silenzio scelta?
+    pub fn quiet_at(&self, h: u32) -> bool {
+        let (a, b) = match self.quiet { 1 => (22, 7), 2 => (21, 8), 3 => (23, 6), _ => return false };
+        h >= a || h < b
+    }
     /// Configurazione dal configuratore. Le domande assenti tengono il valore di riferimento.
     pub fn from_configurator() -> Config {
         let mut c = Config::reference();
@@ -395,9 +429,9 @@ impl Config {
         c.notif_top = has("q039", "alto-centro");
         c.task_line = has("q036", "raggruppa") || has("q036", "etichette");
         c.search_preview = has("q045", "anteprima");
-        // Non una copia di macOS (Ivan, 12/12/2026): la barra in alto è del sistema e i menu stanno
-        // nella finestra (☰, come GNOME e KDE). Fase 4: intestazione con linguetta, sigillo e angolo piegato.
-        c.global_menu = false;
+        // Ivan 20/12/2026: in alto a sinistra i menu dell'app davanti (nome, File, Visualizza…, come il
+        // Mac), al centro data e ora che aprono gli avvisi (GNOME), a destra i segni; i tavoli non si vedono.
+        c.global_menu = true;
         c.buttons = ButtonStyle::Seal;
         c.buttons_left = false;
         // Orizzonte al posto del dock (14/12/2026): niente ingrandimento, rimbalzi o puntini.
@@ -443,6 +477,7 @@ impl Config {
             clock_center: true,
             status_pill: true,
             launcher_menu: true,
+            menu_icone: true,
             activities: true,
             close_red: false,
             max_simple: false,
@@ -457,6 +492,15 @@ impl Config {
             search_preview: true,
             forma: Forma::Auto,
             left_hand: false,
+            barra: false,
+            batt_pct: true,
+            isole: 0,
+            barra_full: false,
+            icone_titolo: false,
+            pw_online: false,
+            contrasto: false,
+            lettore: false,
+            quiet: 0,
         }
     }
 
@@ -526,7 +570,7 @@ impl Config {
 
     /// Modo scuro effettivo all'ora `hour` (automatico: la notte, dalle 19 alle 6).
     pub fn dark_at(&self, hour: u8) -> bool {
-        crate::theme::Luce::of(self.mode, hour) == crate::theme::Luce::Notte
+        crate::theme::Luce::of(self.mode, hour).scura()
     }
 
     pub fn accent_rgb(&self) -> u32 {
@@ -566,7 +610,7 @@ num! {
     ButtonStyle [Lights Flat Boxed Large Seal]
     DockPos [Bottom Left Floating Top Panel Right Horizon]
     DockHide [Never Auto Fullscreen Dodge]
-    Forma [Auto Scrivania Tablet Telefono Console Terminale]
+    Forma [Auto Scrivania Tablet Telefono Console Terminale Tastierino]
     Launch [Bounce Progress Dot]
     Switcher [AltTab CmdTab Thumbnails]
     Bar [TopFixed TopAuto BottomPanel]
@@ -612,5 +656,17 @@ macro_rules! campi {
 }
 campi!(title title_u buttons_left buttons hover_symbols radius_u shadow blur tiling switcher bar clock dock dock_hide
     magnify launch desktop_icons wallpaper mode accent anim_ms spring spaces text_pct dock_size global_menu clock_center
-    status_pill launcher_menu activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
-    dynamic_spaces hot_corner full_space search_preview forma left_hand);
+    status_pill launcher_menu menu_icone activities close_red max_simple notif_top task_line dock_start dock_trash dock_minimized
+    dynamic_spaces hot_corner full_space search_preview forma left_hand barra batt_pct isole barra_full icone_titolo quiet pw_online contrasto lettore);
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+    #[test]
+    fn silenzio_di_notte_attraversa_la_mezzanotte() {
+        let mut c = Config::reference();
+        assert!(!c.quiet_at(3));
+        c.quiet = 1;
+        assert!(c.quiet_at(23) && c.quiet_at(3) && !c.quiet_at(7) && !c.quiet_at(12) && c.quiet_at(22));
+    }
+}

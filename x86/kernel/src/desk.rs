@@ -91,14 +91,17 @@ pub fn run(fo: Option<&Fb>) -> ! {
     dec.wheel = wheel;
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
     let mut d = Desk::new(w, h, scale);
     if fo.is_none() {
-        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+        d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     }
     d.office_store = Some(crate::kfs::carta_write);
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
         crate::kfs::tables_write(t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
@@ -141,9 +144,21 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
+    // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
+    let mut voce: Option<crate::ac97::MkAudio> = None;
+    let mut voce_provata = false;
     loop {
         crate::nic::poll_all();
         crate::nasd::poll();
+        if d.voce_attiva() {
+            if !voce_provata {
+                voce_provata = true;
+                voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
+            }
+            if let Some(c) = voce.as_mut() {
+                c.pump(|b| d.voce_pcm(b));
+            }
+        }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
             let Some((b, mouse)) = crate::input::byte() else { break };
@@ -195,6 +210,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         match (d.take_external(), fo) {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
+                (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
                 moved = true;
             }
@@ -247,6 +263,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     }
                     d.fs.seals.clear();
                     load_docs(&mut d);
+                    load_photos(&mut d);
                     who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
                     let t = crate::kfs::tables_read().and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
@@ -288,6 +305,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec((crate::mem::heap_used() >> 20) as u32);
                 console::puts(" MB\n");
             }
+            crate::trama_net::tick();
             accounts_save(&mut d);
             server_save(&mut d);
             setup_save();
@@ -311,13 +329,15 @@ pub fn run(fo: Option<&Fb>) -> ! {
 fn load_docs(d: &mut Desk) {
     for (name, data) in crate::kfs::carta_files() {
         let size = data.len() as u64;
-        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") {
+        let kind = if name.ends_with(".hdoc") || name.ends_with(".txt") || name.ends_with(".md") || name.ends_with(".canvas") || name.ends_with(".hbase") {
             let Ok(text) = String::from_utf8(data) else { continue };
-            if name.ends_with(".txt") { haiku_desk::fs::Kind::Text(text) } else { haiku_desk::fs::Kind::Rich(text) }
+            if name.ends_with(".hdoc") { haiku_desk::fs::Kind::Rich(text) } else { haiku_desk::fs::Kind::Text(text) }
         } else {
             haiku_desk::fs::Kind::Office(data)
         };
-        let docs = d.fs.docs;
+        // `Lavoro/Nota.md`: le cartelle sotto Documenti si rifanno.
+        let (folders, name) = name.rsplit_once('/').map_or((String::new(), name.clone()), |(a, b)| (a.into(), b.into()));
+        let docs = d.fs.mkdirs(d.fs.docs, &folders, 0);
         // Un documento di esempio salvato da questa persona prende il suo posto.
         match d.fs.lookup(docs, &name) {
             Some(id) => {
@@ -327,6 +347,16 @@ fn load_docs(d: &mut Desk) {
             None => {
                 d.fs.add(docs, &name, kind, size, 0);
             }
+        }
+    }
+}
+
+/// Foto dell'utente (`Pictures` della sua casa) in Immagini, con l'EXIF; quelle già presenti per nome restano.
+fn load_photos(d: &mut Desk) {
+    for (name, data) in crate::kfs::photo_files() {
+        let dir = d.fs.pictures;
+        if d.fs.lookup(dir, &name).is_none() {
+            let _ = haiku_desk::importa::import_photo(&mut d.fs, dir, &name, &data, 0);
         }
     }
 }
@@ -344,6 +374,8 @@ const PERMS: &str = "/Library/Permissions";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
+/// Chiavi di Trama e conversazioni di Messaggi (`haiku_desk::messaggi_dati`).
+const MESSAGES: &str = "/Library/Messages";
 
 fn salt() -> [u8; 16] {
     let mut s = [0u8; 16];
@@ -357,9 +389,12 @@ fn read_text(path: &str) -> Option<String> {
 
 fn accounts_load(d: &mut Desk) {
     d.set_entropy(salt());
+    haiku_desk::messaggi_dati::set_random(crate::rng::bytes32());
+    haiku_desk::password_dati::set_random(crate::rng::bytes32());
     if !crate::kfs::ready() {
         return;
     }
+    passwords_load();
     if let Some(t) = read_text(ACCOUNTS) {
         console::puts(if d.load_accounts(&t) { "[ok] utenti caricati da /Library/Accounts\n" } else { "[avviso] utenti illeggibili\n" });
     }
@@ -379,6 +414,19 @@ fn accounts_load(d: &mut Desk) {
     if let Some(t) = read_text(SETUP) {
         haiku_desk::setup::load(&t);
     }
+    if let Some(t) = read_text(MESSAGES) {
+        haiku_desk::messaggi_dati::load(&t);
+    }
+    // Nodi Fantasma: righe «chiave a.b.c.d:porta» in /Library/MessagesNodes.
+    if let Some(t) = read_text("/Library/MessagesNodes") {
+        haiku_desk::messaggi_dati::load_nodes(&t);
+    }
+    // Chi mette il file `/Library/MessagesServe` fa girare il relay su questo dispositivo (porta 4651).
+    crate::trama_net::serve(crate::kfs::read("/Library/MessagesServe").is_some());
+    // Relay: «a.b.c.d:porta» in /Library/MessagesRelay (se non c'è, solo tunnel diretti).
+    if let Some((ip, port)) = read_text("/Library/MessagesRelay").and_then(|t| haiku_desk::messaggi_dati::parse_endpoint(t.trim())) {
+        haiku_desk::messaggi_dati::set_relay(ip, port);
+    }
 }
 
 fn accounts_save(d: &mut Desk) {
@@ -392,7 +440,65 @@ fn accounts_save(d: &mut Desk) {
     }
 }
 
+/// Password: chiave della cassaforte (nasce a caso al primo avvio) e voci cifrate (`HPW1`).
+const PASSWORDS: &str = "/Library/Passwords";
+const PASSWORDS_KEY: &str = "/Library/PasswordsKey";
+
+fn passwords_load() {
+    let key = match crate::kfs::read(PASSWORDS_KEY).filter(|k| k.len() == 32) {
+        Some(k) => k,
+        None => {
+            let k = crate::rng::bytes32().to_vec();
+            if !crate::kfs::write(PASSWORDS_KEY, &k) {
+                console::puts("[avviso] password: chiave non salvata, le voci restano solo in memoria\n");
+                return;
+            }
+            k
+        }
+    };
+    haiku_desk::password_dati::set_key(key[..].try_into().unwrap());
+    haiku_desk::password_dati::set_home(passwords_home);
+    if let Some(f) = crate::kfs::read(PASSWORDS) {
+        haiku_desk::password_dati::load(&f);
+        console::puts("[ok] password caricate da /Library/Passwords\n");
+    }
+}
+
+/// Casa aperta: la cassaforte di Password di quell'utente, chiave compresa, sta nella sua casa cifrata
+/// (`/Users/<nome>/Library`), che si apre solo con la sua password (docs/users.md).
+fn passwords_home(user: &str) -> Option<([u8; 32], Vec<u8>)> {
+    let dir = alloc::format!("/Users/{user}/Library");
+    let kp = alloc::format!("{dir}/PasswordsKey");
+    let key = match crate::kfs::read(&kp).filter(|k| k.len() == 32) {
+        Some(k) => k,
+        None => {
+            let k = crate::rng::bytes32().to_vec();
+            if !crate::kfs::write_in(&dir, &kp, &k) {
+                return None;
+            }
+            k
+        }
+    };
+    console::puts("[ok] password: cassaforte nella casa cifrata\n");
+    Some((key[..].try_into().ok()?, crate::kfs::read(&alloc::format!("{dir}/Passwords")).unwrap_or_default()))
+}
+
 fn setup_save() {
+    if let Some(f) = haiku_desk::password_dati::take_change() {
+        let u = haiku_desk::password_dati::user();
+        let path = if u.is_empty() { PASSWORDS.into() } else { alloc::format!("/Users/{u}/Library/Passwords") };
+        let ok = crate::kfs::ready() && crate::kfs::write(&path, &f);
+        console::puts(if ok { "[ok] password salvate\n" } else { "[avviso] password non salvate: disco non pronto\n" });
+        // Le voci di prima dell'accesso sono passate nella casa: la cassaforte del sistema si toglie.
+        if ok && haiku_desk::password_dati::take_migrated() {
+            crate::kfs::unlink(PASSWORDS);
+            crate::kfs::unlink(PASSWORDS_KEY);
+        }
+    }
+    if let Some(t) = haiku_desk::messaggi_dati::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(MESSAGES, t.as_bytes());
+        console::puts(if ok { "[ok] messaggi salvati in /Library/Messages\n" } else { "[avviso] messaggi non salvati: disco non pronto\n" });
+    }
     if let Some(t) = haiku_desk::setup::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(SETUP, t.as_bytes());
         console::puts(if ok { "[ok] primo avvio salvato\n" } else { "[avviso] primo avvio non salvato: disco non pronto\n" });

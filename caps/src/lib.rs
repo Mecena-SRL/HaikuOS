@@ -19,6 +19,8 @@ impl Caps {
     pub const SPAWN: Caps = Caps(1 << 6);
     /// Girare senza finestra in primo piano (scelta di Ivan, 10/12/2026: solo con permesso).
     pub const BACKGROUND: Caps = Caps(1 << 7);
+    /// Fotocamera (docs/fotocamera.md §4): chiesta all'apertura, con l'indicatore del sistema.
+    pub const CAMERA: Caps = Caps(1 << 8);
 
     /// Liberi: ogni app con una finestra li ha. Gli altri li concede l'utente.
     pub const FREE: Caps = Caps(Self::DISPLAY.0 | Self::INPUT.0);
@@ -34,7 +36,7 @@ impl Caps {
 
     /// Tutti i permessi: solo per il monolite.
     pub const fn all() -> Caps {
-        Caps(0xff)
+        Caps(0x1ff)
     }
 
     pub const fn union(self, other: Caps) -> Caps {
@@ -98,7 +100,7 @@ mod tests {
 
     #[test]
     fn all_copre_ogni_bit_noto() {
-        for c in [Caps::DISPLAY, Caps::INPUT, Caps::AUDIO, Caps::FS_READ, Caps::FS_WRITE, Caps::NET, Caps::SPAWN] {
+        for c in [Caps::DISPLAY, Caps::INPUT, Caps::AUDIO, Caps::FS_READ, Caps::FS_WRITE, Caps::NET, Caps::SPAWN, Caps::BACKGROUND, Caps::CAMERA] {
             assert!(Caps::all().has(c));
         }
     }

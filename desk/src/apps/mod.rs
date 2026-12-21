@@ -1,6 +1,10 @@
 //! App di sistema della scrivania.
 pub mod about;
+pub mod appunti;
+pub mod gestionale;
 pub mod calendar;
+pub mod camera;
+pub mod passwords;
 pub mod clock;
 pub mod contacts;
 pub mod mail;
@@ -13,6 +17,7 @@ pub mod fonts;
 pub mod fonts_view;
 pub mod files;
 pub mod music;
+pub mod fotocat;
 pub mod photos;
 pub mod pagine;
 pub mod preview;
@@ -21,6 +26,7 @@ pub mod terminal;
 pub mod web;
 pub mod tools;
 pub mod phone;
+pub mod messages;
 pub mod server;
 pub mod griglia;
 pub mod scena;

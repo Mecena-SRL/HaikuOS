@@ -1,0 +1,31 @@
+# haiku-base 1
+table Scene
+field Intestazione	text
+field Numero	serial
+field Luogo	link Luoghi
+field Momento	choice Giorno|Notte|Alba|Tramonto
+field Personaggi	link Personaggi
+field Testo	long
+field Pagine	num
+field Girata	bool
+view Ordine	sort: Numero\nshow: Numero, Intestazione, Pagine
+view Report di scena	group: Luogo\ncalc: sum(Pagine)
+view Da girare	where: Girata = false\ngroup: Momento\nas: board
+row 1	INT. CUCINA - NOTTE	1	1	Notte	1,2	Marta versa il caffè.\n\nMARTA\n(piano)\nNon dormi mai?	1.5	
+row 2	EST. TERRAZZA - ALBA	2	2	Alba	1	Marta guarda la città che si sveglia.	0.5	
+table Personaggi
+field Nome	text
+field Descrizione	long
+field Scene	rollup Scene.count
+row 1	MARTA	Quarant'anni, insonne, architetta.	
+row 2	LUCA	Il fratello minore.	
+table Luoghi
+field Nome	text
+field Interno	bool
+field Scene	rollup Scene.count
+row 1	Cucina	1	
+row 2	Terrazza		
+module Sceneggiatura	Scene.Testo, formato standard, una pagina = un minuto
+module Stampa	copione e report di scena in PDF
+screen Copione	script Scene.Testo by Numero
+screen Lavagna delle scene	board Da girare

@@ -4,6 +4,7 @@
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
+use crate::icons::{Icons, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
@@ -29,7 +30,7 @@ pub const PROGS: [Prog; 10] = [
     Prog { title: "Calendario", w: 920, h: 580, kind: AppKind::Calendar, vec: true },
     Prog { title: "Contatti", w: 820, h: 560, kind: AppKind::Contacts, vec: true },
     Prog { title: "Posta", w: 900, h: 560, kind: AppKind::Mail, vec: true },
-    Prog { title: "Telefono", w: 380, h: 450, kind: AppKind::Phone, vec: true },
+    Prog { title: "Telefono", w: 1040, h: 660, kind: AppKind::Phone, vec: true },
     Prog { title: "Strumenti", w: 460, h: 480, kind: AppKind::Tools, vec: true },
     Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
 ];
@@ -282,7 +283,7 @@ impl App for Iso {
             }
             let old = p.clip_to(r);
             let n = u16::from_le_bytes([self.px[0], self.px[1]]) as usize;
-            paint_cmds(p, th, r, self.px.get(2..2 + n).unwrap_or(&[]));
+            paint_icons(p, th, r, self.px.get(2..2 + n).unwrap_or(&[]), Some(&mut *cx.icons));
             p.restore(old);
             return;
         }
@@ -317,6 +318,9 @@ impl App for Iso {
     }
     fn head(&self) -> alloc::vec::Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
     }
     /// Il documento di Testo è il file dato dall'utente (o creato in Documenti): l'app lo salva
     /// da sola, il sistema lo sigilla (Ctrl+S, chiusura).
@@ -426,7 +430,19 @@ impl App for Iso {
 /// - `6` riga col cursore: x, y (u16), grandezza u8, colore u8, stile u8 (bit 0 spaziatura
 ///   fissa, bit 1 grassetto che non allarga le lettere), cursore u16 (carattere, 0xFFFF
 ///   nessuno), n u16, testo (non tradotto).
-pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8]) {
+pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, c: &[u8]) {
+    paint_icons(p, th, r, c, None)
+}
+
+/// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
+const SEGNI: [Sym; 30] = [
+    Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
+    Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
+    Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
+];
+
+/// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
+pub fn paint_icons(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u8], mut icons: Option<&mut Icons>) {
     let col = |i: u8| match i {
         0 => th.window,
         1 => th.text,
@@ -447,6 +463,13 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
         16 => 0xFFDE_7B63,
         17 => 0xFFEF_CE8C,
         18 => 0xFFF7_EFE7,
+        // Chiama e Termina del Telefono (`bene` e `distintivo` del manuale, 2ª edizione).
+        19 => crate::geom::rgb(if th.dark { 0x3DDC97 } else { 0x0F7768 }),
+        20 => crate::geom::rgb(if th.dark { 0xFF6A4D } else { 0xC03A20 }),
+        21 => fade(crate::geom::rgb(if th.dark { 0xFF6A4D } else { 0xC03A20 }), 40),
+        22 => fade(crate::geom::rgb(if th.dark { 0x3DDC97 } else { 0x0F7768 }), 36),
+        // Fotocamera (sempre scura): nero, scuro, casella, grigio, ciano, su ciano, REC, cielo, sabbia, mare, sole.
+        23..=33 => crate::geom::rgb([0x000000, 0x0C0F14, 0x141921, 0x7D8796, 0x33C8F5, 0x04121A, 0xC03A20, 0x6FB4E8, 0xF1DFB2, 0x2F7AA8, 0xFFF8D8][i as usize - 23]),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -493,6 +516,23 @@ pub fn paint_cmds(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[u
             (4, 7..) => {
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
                 c = &c[7..];
+            }
+            (8, 10..) => {
+                // Segmento sottile: a passi di un punto sull'asse lungo, solo interi (niente float nel kernel).
+                let (x0, y0, x1, y1) = (r.x + u(c, 1), r.y + u(c, 3), r.x + u(c, 5), r.y + u(c, 7));
+                let n = (x1 - x0).abs().max((y1 - y0).abs()).clamp(1, 4000);
+                let flat = (x1 - x0).abs() >= (y1 - y0).abs();
+                for k in 0..=n {
+                    let (x, y) = (x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n);
+                    p.fill(if flat { Rect::new(x, y, 1, 2) } else { Rect::new(x, y, 2, 1) }, col(c[9]));
+                }
+                c = &c[10..];
+            }
+            (7, 8..) => {
+                if let (Some(ic), Some(&s)) = (icons.as_deref_mut(), SEGNI.get(c[6] as usize)) {
+                    crate::icons::draw_sym(p, ic, s, Rect::new(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, c[5] as i32), col(c[7]));
+                }
+                c = &c[8..];
             }
             (6, 12..) if c.len() >= 12 + u(c, 10) as usize => {
                 let n = u(c, 10) as usize;
@@ -587,6 +627,8 @@ pub struct Decl {
     pub sys: bool,
     /// Avvisi a tempo (record 7): secondi di qui dal 2000 e testo, per `Req::Alarms`.
     pub alarms: alloc::vec::Vec<(u32, String)>,
+    /// Titolo della pagina sul telefono a tocco (record 8, `App::pagina`).
+    pub pagina: Option<String>,
 }
 
 /// Dichiarazione dell'app (`Declare`): i record dopo la lunghezza.
@@ -600,6 +642,8 @@ pub struct Decl {
 /// - `6` l'app chiede le misure (`KEY_SYS`), Maiusc, trascinamento e rotella.
 /// - `7` avviso a tempo: secondi locali dal 2000 (u32), n u8, testo («Titolo: corpo»). Lo tiene
 ///   il sistema (`Req::Alarms`): avvisa anche ad app chiusa, senza permesso di fondo.
+/// - `8` titolo della pagina per la riga del titolo del telefono a tocco: n u8, testo (vuoto =
+///   nessun titolo); senza, il nome dell'app in grande.
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
@@ -625,7 +669,9 @@ pub fn decl(mut c: &[u8]) -> Decl {
             2 | 5 => {
                 let Some((mut it, n)) = item(c) else { break };
                 if op == 5 {
-                    it.sym = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Rename].get(c[4] as usize).copied();
+                    // 0-11 i verbi di sempre, 12 + k il segno k del comando 7 (`SEGNI`).
+                    let v = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Edit];
+                    it.sym = v.get(c[4] as usize).or(SEGNI.get((c[4] as usize).wrapping_sub(12))).copied();
                     d.head.push(it);
                 } else if let Some(m) = d.menus.last_mut() {
                     m.1.push(it);
@@ -638,8 +684,12 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 }
                 c = &c[1..];
             }
-            4 if c.len() >= 2 + c[1] as usize => {
-                d.status = text(&c[2..2 + c[1] as usize]).into();
+            4 | 8 if c.len() >= 2 + c[1] as usize => {
+                let t = text(&c[2..2 + c[1] as usize]).into();
+                match op {
+                    4 => d.status = t,
+                    _ => d.pagina = Some(t),
+                }
                 c = &c[2 + c[1] as usize..];
             }
             6 => {

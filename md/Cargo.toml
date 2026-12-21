@@ -1,0 +1,9 @@
+[package]
+name = "haiku-md"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore Markdown di HaikuOS (docs/appunti.md): CommonMark + GFM in blocchi con le posizioni nel sorgente, [[collegamenti]], #etichette, proprietà in testata, raccolta di note con backlink e viste a tabella/lavagna, HTML. no_std + alloc, senza dipendenze. Per Appunti, Anteprima, Browser e Biblioteca."
+
+# Crate a sé, come password/: non fa parte del workspace principale.
+[workspace]

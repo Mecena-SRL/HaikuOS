@@ -1,0 +1,13 @@
+[package]
+name = "haiku-appunti"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore di Appunti (docs/appunti.md): note Markdown con scrittura viva, collegamenti, etichette, Diario, task e ricerca; disegno a comandi come haiku-testo; no_std + alloc, usato dalla scrivania"
+
+[dependencies]
+haiku-md = { path = "../../md" }
+haiku-testo = { path = "../testocore" }
+
+# Crate a sé, come apps/testocore: non fa parte del workspace principale.
+[workspace]

@@ -1,0 +1,59 @@
+# Analisi UI/UX del sistema (20/12/2026)
+
+> Richiesta di Ivan (20/12/2026): «analisi UI e UX ora che abbiamo qualche app in più; sistemare le cose
+> grafiche poco convincenti e poco funzionanti; aggiungere le funzioni comode e utili».
+> Metro: [carta-e-luce.md](carta-e-luce.md) (regole e piano in 8 fasi) e [manuale-design.md](manuale-design.md)
+> (2ª edizione, «chiara di giorno, Luce di sera»). Confronto con macOS 26, Windows 11, KDE Plasma 6, GNOME 49.
+> Schermate prima/dopo: `design/screens/analisi/`.
+
+## 1. Cosa funziona già bene
+
+- Una grammatica sola: menu del tasto destro come Windows 11, ☰ con i frequenti, Cerca e Indice con una porta
+  sola, riga in fondo con tasti ed eco, «Che cos'è?», sigillo che chiude e sigilla con «Annulla» per 8 s.
+- Orizzonte a linguette, Tavoli con nome che tornano dopo lo spegnimento, fascicoli a schede.
+- Salvataggio continuo, Ctrl+S che sigilla, Alt+Tab, Super+frecce, Stamp = Cattura, Ctrl+Alt+Canc.
+- Colori della 2ª edizione nella scrivania (giorno chiaro cobalto, sera scura ciano), Inter, tessere piene.
+
+## 2. Cosa non convince (grafica)
+
+| # | Dove | Problema | Correzione |
+|---|---|---|---|
+| G1 | Calcolatrice | Copia della calcolatrice dell'iPhone: fondo grigio scuro anche di giorno, tasti arancioni | Carta e luce: carta, tasti `control`, operatori in luce, «=» pieno |
+| G2 | Cestino (Orizzonte, File) | Di giorno è bianco su carta: si vedono solo tre righine grigie | Tessera piena d'ardesia col secchio bianco, come le altre |
+| G3 | Orizzonte | Linguette inattive senza bordo: con 3-4 fogli i titoli galleggiano in un vuoto di 220 px | Separatore sottile tra le linguette |
+| G4 | Nomi | Restano nomi del Mac e d'altri: «Zoom», «Impostazioni del Dock…», «Non disturbare», «Modo scuro» | «Ingrandisci», «Impostazioni dell'Orizzonte…», «Silenzio», «Luce di sera» (regola 5) |
+| G5 | Schermata di blocco | Dice «admin» mentre la scrivania dice «utente» | Più avanti con gli account veri |
+| G7 | Pannello rapido di sera | Pillole ciano col testo bianco (contrasto 1,9:1), come il «=» della Calcolatrice | Testo scuro sul ciano (`Theme::on`) |
+| G8 | Barra di sistema sugli schermi stretti | Sotto 480 punti nome del tavolo, data e ora si sovrapponevano | Solo l'ora a sinistra, come sui telefoni |
+| G6 | Avvisi | Biglietti 4,5 s (la regola dice 9 s); tutti subito, nessun livello | Carta quieta: biglietti 9 s; persone (Messaggi, Posta, Telefono, Calendario) e risposte ai gesti (File, Impostazioni) subito, il resto in Avvisi e un biglietto solo alle 9, 16 e 19; raffica (più di 3 in un minuto) = la fonte tace 2 minuti; sveglie sempre |
+
+## 3. Cosa manca (funzioni comode)
+
+Confronto con le scorciatoie che una persona si aspetta da Windows, KDE e GNOME:
+
+| # | Funzione | Windows / KDE / GNOME | HaikuOS prima | Ora |
+|---|---|---|---|---|
+| F1 | Chiudi foglio | Alt+F4 | solo Ctrl+W | Alt+F4 |
+| F2 | Apri File | Super+E (Win, KDE) | no | Super+E |
+| F3 | Pannello rapido | Win+A, GNOME Super+S | solo clic | Super+A |
+| F4 | Avvisi e calendario | Win+N, GNOME Super+V | solo clic | Super+N |
+| F5 | Vassoio degli appunti | Win+V, Klipper | un solo testo copiato | Super+V: ultime 8 cose copiate |
+| F6 | Apri il preferito n | Super+1…9 (Win, KDE, GNOME) | no | Super+1…9 |
+| F7 | Elenco dei tasti | GNOME Ctrl+?, KDE «Scorciatoie» | solo Maiusc+F1 per un elemento | Super+/ : foglio dei tasti del sistema |
+| F8 | Lente | Win+più/meno, GNOME Zoom | no | Super+più/meno |
+| F9 | Contrasto alto | Win, GNOME, KDE | no (§10 del manuale lo promette, 7:1) | Pannello rapido e Super+Alt+C, resta nelle scelte della persona |
+| F10 | Movimento ridotto | tutti | solo da Avanzate | resta nelle Impostazioni |
+| F11 | Trascina un file su un'app | tutti | solo sul Cestino | su una tessera, una linguetta o un foglio: apre con quell'app |
+| F15 | Appunti condivisi | ovvio ovunque | Testo e Documenti avevano appunti propri: copiare lì e incollare nel Terminale non andava | un appunto solo per tutte le app |
+| F12 | Diario annullabile della scrivania | (nessuno) | Annulla solo dentro File | Ctrl+Z senza fogli davanti, o «Annulla «…»» nel menu della scrivania: Cestino (anche Canc), nuova cartella, contrasto, Luce di sera, Silenzio |
+| F13 | Lettore di schermo | Assistente vocale, Orca | no | Super+Ctrl+Invio: dice cosa ha il fuoco (voce di menu con spiegazione e tasto, scelta dell'Indice, foglio davanti) come sottotitolo e a voce: `voce/` (haiku-voce, sintesi italiana a formanti alla Klatt in Rust, no_std, interi; un riconoscitore vocale capisce il 66% delle parole, eSpeak il 63%) suona sull'AC97 |
+| F14 | Foglio del giorno, ritagli, cartellini | widget | dati finti («12° sereno») | Foglio del giorno in Avvisi (Super+N): prossima sveglia, cosa suona, avvisi in attesa; cartellini più avanti |
+
+## 4. Priorità
+
+1. **Subito, PR piccole** (questo giro): G1-G4, F1-F11. Codice nella scrivania (`desk/`), nessuna app nuova toccata.
+2. **Fase 7** di Carta e luce: carta quieta (G6), diario annullabile (F12), Foglio del giorno e cartellini (F14).
+3. **Fase 8**: lettore di schermo (F13), frecce ovunque, barra di sistema protetta, GBA.
+
+Regole seguite: ogni funzione ha il gesto classico (regola 2), passa dall'elenco dei verbi (si trova in Cerca e
+nel foglio dei tasti), non aggiunge disegni ogni fotogramma (regola 3, macchina lenta).

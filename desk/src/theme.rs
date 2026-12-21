@@ -31,14 +31,18 @@ impl Luce {
             Mode::Auto => Luce::at(hour),
         }
     }
-    /// (carta, inchiostro, sigillo, alone).
+    /// Sera e notte sono scure.
+    pub const fn scura(self) -> bool {
+        matches!(self, Luce::Sera | Luce::Notte)
+    }
+    /// (carta, inchiostro, sigillo, alone): la seconda edizione, docs/manuale-design.md.
     pub const fn tinte(self) -> (u32, u32, u32, u32) {
         match self {
-            Luce::Alba => (0xFFF8F4, 0x1E2547, 0xDE7B63, 0xF6C7A8),
-            Luce::Giorno => (0xFFFDF8, 0x102139, 0xDE7B63, 0x9FC3DA),
-            Luce::Tramonto => (0xFFF6EC, 0x102139, 0xD9654A, 0xF29E6B),
-            Luce::Sera => (0xF0E2CE, 0x102139, 0xD9654A, 0xC8906A),
-            Luce::Notte => (0x1A2D4F, 0xF7EFE7, 0xE88A6F, 0x34507F),
+            Luce::Alba => (0xFFFAF6, 0x0D1B2E, 0xC03A20, 0x5A3550),
+            Luce::Giorno => (0xFFFCF7, 0x0D1B2E, 0xC03A20, 0x2B3F5C),
+            Luce::Tramonto => (0xFFF9F2, 0x0D1B2E, 0xC03A20, 0x6E3C1E),
+            Luce::Sera => (0x12161D, 0xEEF2F6, 0xFF6A4D, 0x000000),
+            Luce::Notte => (0x0B0E13, 0xEEF2F6, 0xFF6A4D, 0x000000),
         }
     }
 }
@@ -91,7 +95,7 @@ impl Theme {
     /// Tema per la configurazione, l'ora e la dimensione logica dello schermo.
     pub fn new(cfg: &Config, hour: u8, screen_h: i32) -> Theme {
         let luce = Luce::of(cfg.mode, hour);
-        let dark = luce == Luce::Notte;
+        let dark = luce.scura();
         let compact = screen_h < 400;
         let u = if compact { 6 } else { 8 };
         let pct = cfg.text_pct.clamp(100, 200);
@@ -101,9 +105,9 @@ impl Theme {
         let tono = |t: u32| mix(rgb(carta), rgb(ink), t);
         // Il terracotta è il colore dell'attenzione: l'accento di base è l'inchiostro dell'ora
         // (di notte l'inchiostro è chiaro: l'alone schiarito, che regge il testo bianco).
-        let accent = if cfg.accent != 0 { rgb(cfg.accent_rgb()) } else if dark { mix(rgb(halo), rgb(ink), 64) } else { rgb(ink) };
-        let (red, yellow, green) = if dark { (0xE07A63, 0xE6B85C, 0x7DB383) } else { (0xC8553D, 0xD9A441, 0x5E9B62) };
-        Theme {
+        let accent = if cfg.accent != 0 { rgb(cfg.accent_rgb()) } else if dark { rgb(0x33C8F5) } else { rgb(0x2B59E8) };
+        let (red, yellow, green) = if dark { (0xFF6A4D, 0xF5B83D, 0x3DDC97) } else { (0xC03A20, 0xD9A441, 0x0F7768) };
+        let mut t = Theme {
             dark,
             luce,
             accent,
@@ -134,10 +138,17 @@ impl Theme {
             fs_title: fs * 120 / 100,
             radius: cfg.radius_u * u / 2 + 2,
             title_h: if matches!(cfg.title, crate::config::TitleAlign::Toolbar | crate::config::TitleAlign::Center) { (cfg.title_u * u + u / 2) * 3 / 2 } else { cfg.title_u * u + u / 2 },
-            head_h: if compact { fs * 2 + 2 } else { fs * 2 + 6 },
-            bar_h: if compact { 18 } else { 26 },
-            row_h: (u * 5 / 2 + fs / 2).max(fs + 6),
+            head_h: if compact { fs * 2 + 2 } else { fs * 2 + 14 },
+            bar_h: if compact { 18 } else { 30 },
+            row_h: (u * 5 / 2 + fs / 2).max(fs + 6) + if compact { 0 } else { 4 },
+        };
+        if cfg.contrasto {
+            // Contrasto alto: testo secondario quasi d'inchiostro, bordi e fili netti, niente velature.
+            (t.text2, t.text3) = (tono(235), tono(200));
+            (t.sep, t.glass_border, t.hover, t.sel_soft) = (rgba(ink, 140), rgba(ink, 200), rgba(ink, 46), rgba(ink, 52));
+            (t.sidebar, t.glass, t.toolbar) = (rgb(carta), rgb(carta), rgb(carta));
         }
+        t
     }
 
     /// Col tocco bersagli di almeno 44 punti (WCAG 2.5.5): righe e intestazione; barra un po' più alta.
@@ -145,6 +156,12 @@ impl Theme {
         self.row_h = self.row_h.max(44);
         self.head_h = self.head_h.max(44);
         self.bar_h = self.bar_h.max(28);
+    }
+
+    /// Telefono a tasti: corpo piccolo, righe da 22 punti, intestazione e barra sottili, angoli dritti.
+    pub fn tasti(&mut self) {
+        (self.fs, self.fs_small, self.fs_title, self.radius) = (13, 11, 15, 3);
+        (self.row_h, self.head_h, self.bar_h) = (22, 20, 14);
     }
 
     /// Terminale: tutto sulla griglia di celle 8×16 (`celle.rs`): un solo corpo, righe, intestazione
@@ -155,9 +172,26 @@ impl Theme {
     }
 
     /// Testo bianco o scuro sopra il colore `bg`.
+    /// Lo stesso tema sopra una cornice del colore `bg` (colore del sito nel Browser): inchiostro
+    /// chiaro o scuro secondo la luminanza.
+    pub fn over(&self, bg: Color) -> Theme {
+        let dark = crate::geom::luma(bg) < 140;
+        let ink = if dark { 0xFFF7_F4EE } else { 0xFF0D_1B2E };
+        let mut t = *self;
+        t.toolbar = bg;
+        t.text = ink;
+        t.text2 = crate::geom::fade(ink, 215);
+        t.text3 = crate::geom::fade(ink, 150);
+        t.hover = crate::geom::fade(ink, 36);
+        t.sep = crate::geom::fade(ink, 40);
+        t.field = if dark { crate::geom::mix(bg, 0xFFFF_FFFF, 40) } else { crate::geom::mix(bg, 0xFF00_0000, 18) };
+        t.sel_soft = t.field;
+        t
+    }
+
     pub fn on(&self, bg: Color) -> Color {
         if luma(bg) > 160 {
-            rgb(0x102139)
+            rgb(0x0D1B2E)
         } else {
             rgb(0xFFFFFF)
         }

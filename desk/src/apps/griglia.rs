@@ -16,10 +16,10 @@ use alloc::{format, string::String, vec, vec::Vec};
 use haiku_office::sheet::{Sheet, CELL_MAX};
 use haiku_office::text::Error;
 
-const ROWS: usize = 64;
-const COLS: usize = 26;
+pub(crate) const ROWS: usize = 64;
+pub(crate) const COLS: usize = 26;
 const XML_CAP: usize = 512 * 1024;
-type Grid = Sheet<ROWS, COLS>;
+pub(crate) type Grid = Sheet<ROWS, COLS>;
 /// Area: prima riga, prima colonna, ultima riga, ultima colonna.
 type Area = (usize, usize, usize, usize);
 /// Una modifica (cella, prima, dopo): un gesto è un gruppo, che Annulla toglie in una volta.
@@ -96,7 +96,7 @@ pub struct Griglia {
     sums: (Area, u32, String),
 }
 
-fn read(sheet: &mut Grid, name: &str, data: &[u8]) -> Result<(), Error> {
+pub(crate) fn read(sheet: &mut Grid, name: &str, data: &[u8]) -> Result<(), Error> {
     if name.to_ascii_lowercase().ends_with(".xlsx") {
         let mut xml = vec![0; XML_CAP];
         let mut shared = vec![0; XML_CAP];
@@ -245,7 +245,7 @@ fn refs(s: &str) -> Vec<Area> {
             r = r.saturating_mul(10).saturating_add((at(i) - b'0') as usize);
             i += 1;
         }
-        (c < COLS && i > s0 && (1..=ROWS).contains(&r)).then_some((r - 1, c, i))
+        (c < COLS && i > s0 && (1..=ROWS).contains(&r)).then(|| (r - 1, c, i))
     };
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {

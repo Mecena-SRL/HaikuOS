@@ -28,6 +28,8 @@ getrandom = { version = "0.2", default-features = false, features = ["custom"] }
 blake2 = { version = "0.10", default-features = false }
 haiku-updfetch = { path = "../../updfetch" }
 web = { path = "../../web" }
+haiku-messaggi = { path = "../../apps/messaggicore" }
+haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 wilkanoid = { path = "../../games/wilkanoid" }
@@ -50,6 +52,8 @@ haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
+haiku-uvc = { path = "../../uvc" }
+prisma = { path = "../../prisma" }
 
 [features]
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
@@ -73,6 +77,9 @@ hotspot = []
 # Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
 # Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
 vpn-test = []
+# Prova in QEMU: Trama, primo incontro e tunnel diretto nella finestra verso il peer sull'host (10.0.2.2:4650).
+trama-test = []
+relay-test = []
 # Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
 uplink-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).

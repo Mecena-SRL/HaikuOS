@@ -230,6 +230,7 @@ name = "devtools"
 version = "0.1.0"
 dependencies = [
  "ed25519-compact",
+ "haiku-pkg",
  "serde",
  "sha2 0.10.9",
  "toml",
@@ -477,6 +478,16 @@ version = "0.1.0"
 dependencies = [
  "haiku-caps",
  "haiku-elfload",
+]
+
+[[package]]
+name = "haiku-pkg"
+version = "0.1.0"
+dependencies = [
+ "ed25519-compact",
+ "haiku-caps",
+ "haiku-pkg",
+ "sha2 0.10.9",
 ]
 
 [[package]]

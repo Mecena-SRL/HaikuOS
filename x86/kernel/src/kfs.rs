@@ -418,6 +418,13 @@ pub fn write(path: &str, data: &[u8]) -> bool {
     p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
 }
 
+/// Toglie un file (la vecchia cassaforte di Password dopo il passaggio nella casa).
+pub fn unlink(path: &str) -> bool {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    p.unlink(s.fs, path).and_then(|_| p.sync()).is_ok()
+}
+
 /// Come `write`, creando prima la cartella `dir` se manca.
 pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
     let s = st();
@@ -464,12 +471,13 @@ const CARTA: &str = "/carta";
 const CARTA_MAX: u64 = 256 * 1024;
 const CARTA_FILES: usize = 64;
 
+/// Nome di un documento, anche in sottocartelle fino a 3 livelli (`Lavoro/Clienti/Nota.md`).
 fn carta_name(name: &str) -> bool {
-    name.len() <= 160
-        && !name.starts_with('.')
-        && !name.contains(['/', '\\'])
-        && !name.chars().any(char::is_control)
-        && [".hdoc", ".txt", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
+    let parts: Vec<&str> = name.split('/').collect();
+    let ok = |p: &str| !p.is_empty() && p.len() <= 160 && !p.starts_with('.') && !p.contains('\\') && !p.chars().any(char::is_control);
+    parts.len() <= 4
+        && parts.iter().all(|p| ok(p))
+        && [".hdoc", ".txt", ".md", ".canvas", ".hbase", ".docx", ".odt", ".xlsx", ".csv", ".pptx", ".pdf"].iter().any(|e| name.ends_with(e))
 }
 
 /// Documenti dell'utente: `Documents` della sua casa cifrata, o `/carta` se non c'è.
@@ -479,7 +487,10 @@ fn carta_dir() -> String {
 
 pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     if !carta_name(name) || data.len() as u64 > CARTA_MAX { return false; }
-    let dir = carta_dir();
+    let (dir, name) = match name.rsplit_once('/') {
+        Some((a, b)) => (format!("{}/{}", carta_dir(), a), b),
+        None => (carta_dir(), name),
+    };
     let s = st();
     let Some(p) = s.pool.as_mut() else { return false };
     if p.mkdir_all(s.fs, &dir).is_err() { return false; }
@@ -521,20 +532,62 @@ pub fn tables_write(data: &[u8]) -> bool {
     p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/Tables", h), data).and_then(|_| p.sync()).is_ok()
 }
 
+/// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.
 pub fn carta_files() -> Vec<(String, Vec<u8>)> {
-    let dir = carta_dir();
+    let root = carta_dir();
     let s = st();
+    let Some(p) = s.pool.as_mut() else { return Vec::new() };
+    let (mut out, mut todo, mut bytes) = (Vec::new(), alloc::vec![String::new()], 0u64);
+    while let Some(rel) = todo.pop() {
+        let dir = if rel.is_empty() { root.clone() } else { format!("{}/{}", root, rel) };
+        let Ok(list) = p.readdir(s.fs, &dir) else { continue };
+        for e in list.into_iter().take(CARTA_FILES) {
+            let name = if rel.is_empty() { e.name.clone() } else { format!("{}/{}", rel, e.name) };
+            if e.ftype == kintsugi::FileType::Dir {
+                if !e.name.starts_with('.') && name.matches('/').count() < 3 { todo.push(name); }
+                continue;
+            }
+            if e.ftype != kintsugi::FileType::File || !carta_name(&name) || out.len() >= 512 { continue; }
+            let Ok(size) = p.stat(s.fs, e.ino).map(|f| f.size) else { continue };
+            if size > CARTA_MAX || bytes + size > 16 << 20 { continue; }
+            if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
+                bytes += size;
+                out.push((name, b));
+            }
+        }
+    }
+    out
+}
+
+/// Foto dell'utente: `Pictures` della sua casa cifrata (JPEG, PNG, WebP), fino a 64 file di 8 MB.
+pub fn photo_files() -> Vec<(String, Vec<u8>)> {
+    let s = st();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return Vec::new() };
     let Some(p) = s.pool.as_mut() else { return Vec::new() };
     let Ok(list) = p.readdir(s.fs, &dir) else { return Vec::new() };
     let mut out = Vec::new();
-    for e in list.into_iter().take(CARTA_FILES) {
-        if e.ftype != kintsugi::FileType::File || !carta_name(&e.name) { continue; }
-        if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= CARTA_MAX) { continue; }
+    for e in list.into_iter().take(64) {
+        let n = e.name.to_ascii_lowercase();
+        if e.ftype != kintsugi::FileType::File || e.name.starts_with('.') || ![".jpg", ".jpeg", ".png", ".webp"].iter().any(|x| n.ends_with(x)) { continue; }
+        if !p.stat(s.fs, e.ino).is_ok_and(|f| f.size <= 8 << 20) { continue; }
         if let Ok(b) = p.read_file(s.fs, &format!("{}/{}", dir, e.name)) {
             out.push((e.name, b));
         }
     }
     out
+}
+
+/// Scatti e video della Fotocamera in `Pictures` della casa (cifrata) della persona. Falso se non
+/// c'è una casa aperta o il nome non è semplice.
+pub fn photo_write(name: &str, data: &[u8]) -> bool {
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return false;
+    }
+    let s = st();
+    let Some(dir) = s.home.as_ref().map(|h| format!("{}/Pictures", h)) else { return false };
+    let Some(p) = s.pool.as_mut() else { return false };
+    let ok = p.mkdir_all(s.fs, &dir).is_ok() && p.write_file(s.fs, &format!("{}/{}", dir, name), data).is_ok();
+    ok && p.sync().is_ok()
 }
 
 /// Riporta su Kintsugi la cartella `/disco` del file manager (i documenti di `DOCS`):

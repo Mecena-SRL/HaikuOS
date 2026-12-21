@@ -1,0 +1,546 @@
+//! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione del ☰.
+use super::*;
+use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, verb, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+
+const SEAL: u8 = 20;
+
+// Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
+pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
+    if r[1] < 0 {
+        r[3] += r[1];
+        r[1] = 0;
+    }
+    rct(o, r, rad, c);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
+    if y >= 0 && !s.is_empty() {
+        // Testo dell'utente: non tradotto (bit 2) e tagliato coi puntini (bit 3).
+        lab(o, x, y, w, fs as u8, c, st | 8, s);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
+    label(o, x, y, w, fs, c, st | 4 | 8, s);
+}
+
+impl Gestionale {
+    pub fn paint(&mut self, o: &mut Vec<u8>) {
+        o.clear();
+        self.hits.clear();
+        let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
+        rect(o, [0, 0, w, h], 0, WINDOW);
+        if self.narrow() {
+            if self.page && self.sel.is_some() {
+                self.card(o, [0, 0, w, h], fs, true);
+            } else {
+                self.list(o, [0, 0, w, h], fs);
+            }
+        } else {
+            let side = if w >= 760 { fs * 14 } else { 0 };
+            if side > 0 {
+                self.side(o, [0, 0, side, h], fs);
+            }
+            let panel = if w >= 1000 && self.sel.is_some() { fs * 20 } else { 0 };
+            self.main(o, [side, 0, w - side - panel, h], fs);
+            // La scheda sopra la griglia che esce a destra (e i clic sul suo fondo non vanno sotto).
+            if panel > 0 {
+                rect(o, [w - panel, 0, panel, h], 0, WINDOW);
+                rect(o, [w - panel, 0, 1, h], 0, SEP);
+                self.hits.push(([w - panel, 0, panel, h], Hit::Head(self.col)));
+                self.card(o, [w - panel + 1, 0, panel - 1, h], fs, false);
+            }
+        }
+        if self.ask.is_some() {
+            self.ask_card(o, fs);
+        }
+    }
+
+    fn side(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        rect(o, r, 0, SIDEBAR);
+        let (x, w, rh) = (r[0] + 10, r[2] - 20, fs * 2 + 4);
+        let mut y = 14;
+        label(o, x + 6, y, w, fs - 2, ACCENT, 1, "TABELLE");
+        y += fs * 2;
+        for (i, tb) in self.base.tables.iter().enumerate() {
+            let on = i == self.t && self.screen.is_none();
+            if on && self.view.is_none() {
+                rect(o, [x, y, w, rh], 8, PICK);
+            }
+            user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - fs * 3, fs, TEXT, on as u8, &tb.name);
+            label(o, x, y + (rh - fs * 5 / 4) / 2, w - 8, fs - 1, TEXT3, 2 | 4, &format!("{}", tb.rows.len()));
+            self.hits.push(([x, y, w, rh], if on { Hit::View(None) } else { Hit::Table(i) }));
+            y += rh;
+            if on {
+                for (k, v) in tb.views.iter().enumerate() {
+                    if self.view == Some(k) {
+                        rect(o, [x + 12, y, w - 12, rh], 8, PICK);
+                    }
+                    user(o, x + 26, y + (rh - fs * 5 / 4) / 2, w - 36, fs - 1, TEXT2, (self.view == Some(k)) as u8, &v.0);
+                    self.hits.push(([x + 12, y, w - 12, rh], Hit::View(Some(k))));
+                    y += rh;
+                }
+                label(o, x + 26, y + (rh - fs * 5 / 4) / 2, w - 36, fs - 1, ACCENT, 0, "+ Nuova vista");
+                self.hits.push(([x + 12, y, w - 12, rh], Hit::NewView));
+                y += rh;
+            }
+        }
+        y += 6;
+        label(o, x + 10, y + (rh - fs * 5 / 4) / 2, w, fs, ACCENT, 0, "+ Nuova tabella");
+        self.hits.push(([x, y, w, rh], Hit::NewTable));
+        if !self.base.screens.is_empty() {
+            y += rh + 10;
+            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "SCHERMATE");
+            y += fs * 2;
+            for k in 0..self.base.screens.len() {
+                if self.screen == Some(k) {
+                    rect(o, [x, y, w, rh], 8, PICK);
+                }
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, (self.screen == Some(k)) as u8, &self.base.screens[k].0);
+                self.hits.push(([x, y, w, rh], Hit::Screen(k)));
+                y += rh;
+            }
+        }
+        if !self.base.rules.is_empty() {
+            y += 10;
+            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "REGOLE");
+            y += fs * 2;
+            for k in 0..self.base.rules.len() {
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, 0, &format!("⚡ {}", self.base.rules[k].0));
+                self.hits.push(([x, y, w, rh], Hit::Rule(k)));
+                y += rh;
+            }
+        }
+    }
+
+    /// Titolo della tabella e della vista.
+    fn title(&self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32) {
+        let tb = &self.base.tables[self.t];
+        user(o, x, y, w, fs + 8, TEXT, 1, &tb.name);
+        let v = self.view.and_then(|v| tb.views.get(v)).map_or("Tutte le righe", |v| v.0.as_str());
+        user(o, x, y + fs * 2 + 10, w, fs - 1, TEXT3, 0, v);
+    }
+
+    fn main(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        if let Some(k) = self.screen.filter(|&k| k < self.base.screens.len()) {
+            return self.screen_view(o, r, fs, k);
+        }
+        let x0 = r[0] + 24;
+        let aw = r[2] - 48;
+        self.title(o, x0, 16, aw, fs);
+        let top = 16 + fs * 4 + 14;
+        if self.board() {
+            return self.board_view(o, [x0, top, aw, r[3] - top], fs);
+        }
+        if self.chart() {
+            return self.chart_view(o, [x0, top, aw, r[3] - top], fs);
+        }
+        let tb = &self.base.tables[self.t];
+        let add = fs * 3;
+        // Se non c'è posto (scheda aperta) le ultime colonne restano nella scheda.
+        let mut cols = self.cols();
+        cols.truncate(((aw - add) / (fs * 7)).max(2) as usize);
+        // Larghezze: il nome più largo, gli altri uguali; se non entrano si stringono.
+        let want: Vec<i32> = cols.iter().map(|&f| if f == 0 { fs * 13 } else { fs * 9 }).collect();
+        let total: i32 = want.iter().sum();
+        let avail = aw - add;
+        // Se non entrano si stringono fino a un minimo (così ogni campo resta raggiungibile).
+        let ws: Vec<i32> = want.iter().map(|&x| if total > avail { (x * avail / total).max(fs * 6) } else { x }).collect();
+        let rh = fs * 2 + 6;
+        let gw = ws.iter().sum::<i32>() + add;
+        // Intestazione: nome del campo e il suo tipo.
+        rect(o, [x0, top, gw, rh], 8, SOFT);
+        let mut x = x0;
+        for (k, &f) in cols.iter().enumerate() {
+            let fd = &tb.fields[f];
+            let num = matches!(fd.kind, Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_));
+            let kind = match fd.kind {
+                Kind::Text => "",
+                Kind::Num => "123",
+                Kind::Date => "data",
+                Kind::Bool => "sì/no",
+                Kind::Choice(_) => "scelta",
+                Kind::Link(_) => "→",
+                Kind::Formula(_) => "=",
+                Kind::Rollup(_) => "Σ",
+                Kind::Serial => "N.",
+                Kind::Long => "¶",
+            };
+            let st = (self.col == f) as u8;
+            let hint = !kind.is_empty() && !num && ws[k] >= fs * 9;
+            user(o, x + 10, top + (rh - fs * 5 / 4) / 2, ws[k] - 20 - if hint { fs * 3 } else { 0 }, fs - 1, TEXT2, st | if num { 2 } else { 0 }, &fd.name);
+            if hint {
+                label(o, x + 10, top + (rh - fs * 5 / 4) / 2, ws[k] - 20, fs - 3, TEXT3, 2 | 4, kind);
+            }
+            self.hits.push(([x, top, ws[k], rh], Hit::Head(f)));
+            x += ws[k];
+        }
+        label(o, x, top + (rh - fs * 5 / 4) / 2, add, fs + 2, ACCENT, 4, " +");
+        self.hits.push(([x, top, add, rh], Hit::NewField));
+        // Righe.
+        let rows = self.rows();
+        let mut y = top + rh - self.scroll;
+        let bottom = r[3] - rh * 2;
+        for &ri in &rows {
+            if y + rh > top + rh && y < bottom {
+                let on = self.sel == Some(ri);
+                if on {
+                    rect(o, [x0, y, gw, rh], 0, PICK);
+                }
+                let mut x = x0;
+                for (k, &f) in cols.iter().enumerate() {
+                    self.cell(o, [x, y, ws[k], rh], fs, ri, f, on && self.col == f);
+                    self.hits.push(([x, y, ws[k], rh], Hit::Cell(ri, f)));
+                    x += ws[k];
+                }
+                rect(o, [x0, y + rh - 1, gw, 1], 0, SEP);
+            }
+            y += rh;
+        }
+        if y < bottom {
+            label(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, gw, fs, ACCENT, 0, "+ Nuova riga");
+            self.hits.push(([x0, y, gw, rh], Hit::NewRow));
+        }
+        // Totali dei campi a numero, sotto la loro colonna.
+        let y = (y + rh).min(bottom) + 6;
+        rect(o, [x0, y, gw, rh], 8, SOFT);
+        let n = rows.len();
+        user(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, ws[0] - 20, fs - 1, TEXT2, 0, &format!("Totali · {n} {}", if n == 1 { "riga" } else { "righe" }));
+        let mut x = x0;
+        for (k, &f) in cols.iter().enumerate() {
+            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Formula(_) | Kind::Rollup(_)) {
+                let s: f64 = rows.iter().filter_map(|&ri| match self.base.value(self.t, ri, f) {
+                    Some(Val::Num(v)) => Some(v),
+                    _ => None,
+                }).sum();
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, ws[k] - 20, fs, TEXT, 1 | 2, &numero(s));
+            }
+            x += ws[k];
+        }
+        if rows.is_empty() {
+            label(o, x0 + 10, top + rh * 3 + 20, gw, fs, TEXT3, 0, if self.find.is_empty() { "Nessuna riga: Ctrl+N ne aggiunge una" } else { "Nessuna riga con queste parole" });
+        }
+    }
+
+    /// Una cella: il valore come si mostra, o il campo aperto.
+    fn cell(&self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, ri: usize, f: usize, on: bool) {
+        let ty = r[1] + (r[3] - fs * 5 / 4) / 2;
+        if on {
+            rect(o, r, 4, ACCENT);
+            rect(o, [r[0] + 2, r[1] + 2, r[2] - 4, r[3] - 4], 3, if self.edit.is_some() { FIELD } else { WINDOW });
+            if let Some(s) = &self.edit {
+                lin(o, r[0] + 10, ty, fs as u8, TEXT, 0, s.chars().count() as u16, s);
+                return;
+            }
+        }
+        let fd = &self.base.tables[self.t].fields[f];
+        let v = self.base.value(self.t, ri, f);
+        match (&fd.kind, v) {
+            (Kind::Bool, Some(Val::Bool(b))) => {
+                let s = fs + 2;
+                let (bx, by) = (r[0] + 10, r[1] + (r[3] - s) / 2);
+                rect(o, [bx, by, s, s], 4, if b { ACCENT } else { SEP });
+                if !b {
+                    rect(o, [bx + 2, by + 2, s - 4, s - 4], 3, WINDOW);
+                }
+            }
+            (Kind::Choice(_), Some(v)) => {
+                let s = show(&v);
+                let tw = (s.chars().count() as i32 * fs * 3 / 5 + 18).min(r[2] - 16);
+                rect(o, [r[0] + 8, ty - 2, tw, fs * 5 / 4 + 4], 8, PICK);
+                user(o, r[0] + 16, ty, tw - 14, fs - 1, ACCENT, 1, &s);
+            }
+            (Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
+            (Kind::Link(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, ACCENT, 0, &show(&v)),
+            (Kind::Long, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT2, 0, show(&v).lines().next().unwrap_or("")),
+            (_, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, (f == 0) as u8, &show(&v)),
+            _ => {}
+        }
+    }
+
+    /// Lavagna: una colonna per valore del gruppo, una carta per riga.
+    fn board_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        let (v, g) = self.groups();
+        let cols = self.cols();
+        let cw = (fs * 16).min((r[2] - 12 * (g.len() as i32 - 1).max(0)) / g.len().max(1) as i32);
+        let mut x = r[0];
+        for (name, rows) in &g {
+            rect(o, [x, r[1], cw, r[3] - 16], 12, SIDEBAR);
+            let head = if name.is_empty() { "Senza valore" } else { name.as_str() };
+            user(o, x + 12, r[1] + 12, cw - 50, fs, TEXT, 1, head);
+            label(o, x + 12, r[1] + 12, cw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", rows.len()));
+            let mut y = r[1] + fs * 2 + 18;
+            for &ri in rows {
+                let lines = cols.iter().filter(|&&f| f != 0 && self.base.tables[self.t].fields[f].name != v.group).count().min(3) as i32;
+                let ch = fs * 2 + 12 + lines * (fs + 8);
+                if y + ch > r[1] + r[3] - 16 {
+                    break;
+                }
+                let on = self.sel == Some(ri);
+                rect(o, [x + 8, y, cw - 16, ch], 10, if on { ACCENT } else { SEP });
+                rect(o, [x + 9, y + 1, cw - 18, ch - 2], 9, WINDOW);
+                user(o, x + 20, y + 10, cw - 40, fs, TEXT, 1, self.base.tables[self.t].title(ri));
+                let mut ly = y + fs * 2 + 6;
+                for &f in cols.iter().filter(|&&f| f != 0 && self.base.tables[self.t].fields[f].name != v.group).take(3) {
+                    if let Some(val) = self.base.value(self.t, ri, f) {
+                        let s = format!("{}: {}", self.base.tables[self.t].fields[f].name, show(&val));
+                        user(o, x + 20, ly, cw - 40, fs - 1, TEXT2, 0, &s);
+                    }
+                    ly += fs + 8;
+                }
+                self.hits.push(([x + 8, y, cw - 16, ch], Hit::Cell(ri, 0)));
+                y += ch + 8;
+            }
+            x += cw + 12;
+        }
+    }
+
+    /// Grafico: una barra per gruppo, lunga quanto il totale (o il numero di righe).
+    fn chart_view(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        let (v, g) = self.groups();
+        let bars = v.chart(&self.base.cells(self.t), &g);
+        let what = v.calc.first().map_or(String::from("Righe"), |c| format!("{} di {}", if c.0 == "sum" { "Somma" } else { c.0.as_str() }, c.1));
+        user(o, r[0], r[1], r[2], fs - 1, TEXT2, 0, &what);
+        let max = bars.iter().map(|b| b.1).fold(0.0f64, f64::max).max(1.0);
+        let (lw, vw) = ((r[2] / 4).min(fs * 12), fs * 7);
+        let bw = r[2] - lw - vw - 20;
+        let rh = fs * 2 + 10;
+        let mut y = r[1] + fs * 2 + 8;
+        for (k, (n, val)) in bars.iter().enumerate() {
+            if y + rh > r[1] + r[3] {
+                break;
+            }
+            user(o, r[0], y + (rh - fs * 5 / 4) / 2, lw - 10, fs, TEXT, 0, if n.is_empty() { "Senza valore" } else { n });
+            rect(o, [r[0] + lw, y + 4, bw, rh - 8], 6, SOFT);
+            let len = ((val / max) * bw as f64) as i32;
+            rect(o, [r[0] + lw, y + 4, len.max(4), rh - 8], 6, ACCENT);
+            user(o, r[0] + lw + bw + 10, y + (rh - fs * 5 / 4) / 2, vw, fs, TEXT, 1 | 2, &numero(*val));
+            if let Some(&first) = g[k].1.first() {
+                self.hits.push(([r[0], y, r[2], rh], Hit::Cell(first, 0)));
+            }
+            y += rh + 4;
+        }
+        if bars.is_empty() {
+            label(o, r[0], y, r[2], fs, TEXT3, 0, "Nessuna riga in questa vista");
+        }
+    }
+
+    /// Telefono: le righe in elenco.
+    fn list(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        self.title(o, 16, 14, r[2] - 32, fs);
+        let top = 14 + fs * 4 + 14;
+        if self.chart() {
+            return self.chart_view(o, [16, top, r[2] - 32, r[3] - top], fs);
+        }
+        let rh = fs * 3 + 12;
+        let cols = self.cols();
+        let mut y = top - self.scroll;
+        // Lavagna sul telefono: le colonne diventano gruppi uno sotto l'altro.
+        let (v, g) = self.groups();
+        let groups = if v.layout == haiku_md::vault::Layout::Board { g } else { alloc::vec![(String::new(), self.rows())] };
+        let one = groups.len() == 1 && groups[0].0.is_empty();
+        for (name, rows) in groups {
+            if !one {
+                let hy = y + 6 + (fs * 2 + 4 - fs * 5 / 4) / 2;
+                if y + fs * 3 > 0 && y < r[3] {
+                    rect(o, [8, y + 6, r[2] - 16, fs * 2 + 4], 8, SIDEBAR);
+                    user(o, 20, hy, r[2] - 80, fs, TEXT, 1, if name.is_empty() { "Senza valore" } else { &name });
+                    label(o, 20, hy, r[2] - 40, fs - 1, TEXT3, 2 | 4, &format!("{}", rows.len()));
+                }
+                y += fs * 2 + 14;
+            }
+            for ri in rows {
+                if y + rh > 0 && y < r[3] {
+                    let tb = &self.base.tables[self.t];
+                    user(o, 16, y + 8, r[2] - 32, fs + 1, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
+                    if let Some(v) = cols.iter().skip(1).find_map(|&f| self.base.value(self.t, ri, f)) {
+                        user(o, 16, y + fs * 2 + 4, r[2] - 32, fs - 1, TEXT2, 0, &show(&v));
+                    }
+                    rect(o, [16, y + rh - 1, r[2] - 32, 1], 0, SEP);
+                    self.hits.push(([0, y, r[2], rh], Hit::Cell(ri, 0)));
+                }
+                y += rh;
+            }
+        }
+        label(o, 16, y + 12, r[2], fs, ACCENT, 0, "+ Nuova riga");
+        self.hits.push(([0, y, r[2], rh], Hit::NewRow));
+    }
+
+    /// Scheda della riga scelta: un campo per riga, poi chi la collega.
+    fn card(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, page: bool) {
+        let Some(ri) = self.sel.filter(|&s| s < self.base.tables[self.t].rows.len()) else { return };
+        let (x, w) = (r[0] + 20, r[2] - 40);
+        let mut y = 16;
+        if page {
+            label(o, x, y, 0, fs + 1, ACCENT, 1, "‹ Righe");
+            self.hits.push(([r[0], 0, fs * 8, fs * 2 + 16], Hit::Back));
+            y += fs * 2 + 6;
+        } else {
+            label(o, x, y, w, fs + 4, TEXT3, 2 | 4, "×");
+            self.hits.push(([r[0] + r[2] - fs * 3, 0, fs * 3, fs * 3], Hit::Close));
+        }
+        let tb = &self.base.tables[self.t];
+        user(o, x, y, w - fs * 2, fs + 6, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
+        y += fs * 3;
+        let rh = fs * 2 + 10;
+        self.in_card = true;
+        for f in 0..tb.fields.len() {
+            user(o, x, y, w, fs - 2, TEXT3, 0, &tb.fields[f].name);
+            y += fs + 6;
+            self.cell(o, [x - 10, y - 4, w + 20, rh], fs, ri, f, self.col == f && (self.edit.is_some() || page));
+            self.hits.push(([x - 10, y - 4, w + 20, rh], Hit::Cell(ri, f)));
+            y += rh;
+        }
+        self.in_card = false;
+        let back = self.base.links_to(self.t, ri);
+        if !back.is_empty() {
+            y += 8;
+            label(o, x, y, w, fs - 2, ACCENT, 1, "COLLEGATA DA");
+            y += fs * 2;
+            for (t, r2) in back {
+                let s = format!("{} · {}", self.base.tables[t].name, self.base.tables[t].title(r2));
+                user(o, x, y, w, fs, ACCENT, 0, &s);
+                self.hits.push(([x, y - 4, w, fs * 2], Hit::Go(t, r2)));
+                y += fs * 2;
+            }
+        }
+        if page {
+            label(o, x, y + 16, w, fs, SEAL, 0, &self.msg);
+        }
+    }
+
+    /// Domanda in mezzo alla finestra: nome, tipo del campo, tabella da collegare, regole della vista.
+    fn ask_card(&mut self, o: &mut Vec<u8>, fs: i32) {
+        let Some((a, s)) = self.ask.clone() else { return };
+        let (q, help) = match &a {
+            Ask::NewTable => ("Nome della tabella nuova", "Per esempio Clienti, Ordini, Libri."),
+            Ask::RenameTable => ("Nuovo nome della tabella", ""),
+            Ask::FieldName => ("Nome del campo nuovo", "Per esempio Prezzo, Scadenza, Cliente."),
+            Ask::FieldKind(_) => ("Che cosa ci va?", "Scegli con un clic o con il numero."),
+            Ask::LinkTable(_) => ("Collegato a quale tabella?", "Scegline una o scrivi il nome di una nuova."),
+            Ask::Formula(_) => ("Formula", "Con i nomi dei campi: Prezzo * Quantità, Budget - Speso."),
+            Ask::RenameField(_) => ("Nuovo nome del campo", ""),
+            Ask::ViewName => ("Nome della vista", "Per esempio Da pagare, Per stato."),
+            Ask::ViewRules(_) => ("Regole della vista", "where: Pagato = false · sort: -Totale · group: Stato · as: board. Ctrl+Invio salva."),
+            Ask::Find => ("Cerca nelle righe", "Invio cerca, Esc lascia stare."),
+            Ask::Model => ("Modelli pronti", "Tabelle già fatte, da cambiare come vuoi."),
+            Ask::Build => ("Che cosa ti serve?", "Scrivi come vuoi: «un registro clienti con fatture e scadenze, avvisami»."),
+            Ask::Confirm => ("Ho capito così", "Invio costruisce tutto, Esc lascia stare. Ctrl+Z annulla."),
+        };
+        let (w, h) = (self.m.w, self.m.h);
+        let cw = (w - 40).min(fs * 34);
+        let lines: Vec<&str> = s.split('\n').collect();
+        let extra = match &a {
+            Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (fs * 2 + 10) - fs * 5,
+            Ask::Model => haiku_archivio::MODELLI.len() as i32 * (fs * 3 + 20) - fs * 5,
+            Ask::LinkTable(_) => self.base.tables.len() as i32 * (fs * 2 + 6),
+            Ask::Confirm => self.plan.len() as i32 * (fs * 2 + 6) - fs * 3,
+            Ask::ViewRules(_) => (lines.len() as i32 - 1) * (fs + 8),
+            _ => 0,
+        };
+        let ch = fs * 9 + 30 + extra;
+        let (x, y) = ((w - cw) / 2, ((h - ch) / 3).max(8));
+        rect(o, [x - 1, y - 1, cw + 2, ch + 2], 14, SEP);
+        rect(o, [x, y, cw, ch], 13, WINDOW);
+        let (ix, iw) = (x + 20, cw - 40);
+        let mut yy = y + 16;
+        label(o, ix, yy, iw, fs + 3, TEXT, 1, q);
+        yy += fs * 2 + 6;
+        label(o, ix, yy, iw, fs - 1, TEXT2, 0, help);
+        yy += fs * 2 + 4;
+        match &a {
+            Ask::FieldKind(_) => {
+                let bw = (iw - 10) / 2;
+                for (k, n) in KINDS.iter().enumerate() {
+                    let (bx, by) = (ix + (k as i32 % 2) * (bw + 10), yy + (k as i32 / 2) * (fs * 2 + 10));
+                    rect(o, [bx, by, bw, fs * 2 + 4], 8, SOFT);
+                    label(o, bx + 12, by + (fs * 2 + 4 - fs * 5 / 4) / 2, bw - 24, fs, TEXT, 0, n);
+                    label(o, bx + 12, by + (fs * 2 + 4 - fs * 5 / 4) / 2, bw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
+                    self.hits.push(([bx, by, bw, fs * 2 + 4], Hit::Kind(k)));
+                }
+                return;
+            }
+            Ask::Model => {
+                for (k, (n, src)) in haiku_archivio::MODELLI.iter().enumerate() {
+                    let tabs: Vec<String> = Base::parse(src).tables.into_iter().map(|t| t.name).collect();
+                    rect(o, [ix, yy, iw, fs * 3 + 10], 8, SOFT);
+                    label(o, ix + 12, yy + 6, iw - 24, fs, TEXT, 1, n);
+                    user(o, ix + 12, yy + fs + 12, iw - 24, fs - 2, TEXT2, 0, &tabs.join(" · "));
+                    label(o, ix + 12, yy + 6, iw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
+                    self.hits.push(([ix, yy, iw, fs * 3 + 10], Hit::Model(k)));
+                    yy += fs * 3 + 20;
+                }
+                return;
+            }
+            Ask::Confirm => {
+                for p in &self.plan {
+                    rect(o, [ix, yy, iw, fs * 2 + 2], 8, SOFT);
+                    user(o, ix + 12, yy + 4, iw - 24, fs, TEXT, 1, &p.titolo());
+                    yy += fs * 2 + 6;
+                }
+                return;
+            }
+            Ask::LinkTable(_) => {
+                for (t, tb) in self.base.tables.iter().enumerate() {
+                    user(o, ix + 4, yy + 4, iw, fs, ACCENT, 1, &tb.name);
+                    self.hits.push(([ix, yy, iw, fs * 2 + 2], Hit::Pick(t)));
+                    yy += fs * 2 + 6;
+                }
+            }
+            _ => {}
+        }
+        let lh = fs + 8;
+        let fh = lines.len() as i32 * lh + 14;
+        rect(o, [ix, yy, iw, fh], 8, ACCENT);
+        rect(o, [ix + 2, yy + 2, iw - 4, fh - 4], 6, FIELD);
+        for (k, l) in lines.iter().enumerate() {
+            let caret = if k + 1 == lines.len() { l.chars().count() as u16 } else { u16::MAX };
+            lin(o, ix + 12, yy + 8 + k as i32 * lh, fs as u8, TEXT, 0, caret, l);
+        }
+    }
+
+    pub fn declare(&mut self, o: &mut Vec<u8>) {
+        o.clear();
+        o.push(6);
+        let tb = &self.base.tables[self.t];
+        let row = self.sel.is_none() as u8;
+        menu(o, "Righe");
+        item(o, 1, 0, "Ctrl N", "Nuova riga");
+        item(o, 5, row, "", "Togli la riga");
+        item(o, 12, 0, "Ctrl F", "Cerca nelle righe");
+        item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
+        menu(o, "Campi");
+        item(o, 2, 0, "", "Nuovo campo");
+        item(o, 7, 0, "", "Rinomina il campo");
+        item(o, 6, (self.col == 0) as u8, "", "Togli il campo");
+        menu(o, "Tabelle");
+        for (i, t) in self.base.tables.iter().enumerate().take(99) {
+            item(o, 100 + i as u16, ((i == self.t) as u8) << 1, "", &t.name);
+        }
+        o.push(3);
+        item(o, 3, 0, "", "Nuova tabella");
+        item(o, 8, 0, "", "Rinomina la tabella");
+        item(o, 13, 0, "", "Nuova tabella da modello");
+        item(o, 17, 0, "Ctrl B", "Costruisci con una frase…");
+        item(o, 14, 0, "", "Importa da Scaricati (CSV, Excel)");
+        menu(o, "Viste");
+        item(o, 200, (self.view.is_none() as u8) << 1, "", "Tutte le righe");
+        for (k, v) in tb.views.iter().enumerate().take(98) {
+            item(o, 201 + k as u16, ((self.view == Some(k)) as u8) << 1, "", &v.0);
+        }
+        o.push(3);
+        item(o, 4, 0, "", "Nuova vista");
+        item(o, 9, self.view.is_none() as u8, "", "Regole della vista");
+        item(o, 11, self.view.is_none() as u8, "", "Togli la vista");
+        menu(o, "Esporta");
+        item(o, 15, 0, "", "La vista in PDF");
+        item(o, 16, 0, "", "La vista in CSV");
+        verb(o, 1, 0, 3, "Ctrl N", "Nuova riga");
+        verb(o, 12, 0, 2, "Ctrl F", "Cerca");
+        verb(o, 10, !self.can_undo() as u8, 0, "Ctrl Z", "Annulla");
+        o.push(4);
+        put_str(o, &self.status());
+    }
+}

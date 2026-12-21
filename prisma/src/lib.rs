@@ -7,6 +7,7 @@ extern crate alloc;
 
 pub mod audio;
 pub mod container;
+pub mod face;
 pub mod image;
 pub mod probe;
 pub mod video;

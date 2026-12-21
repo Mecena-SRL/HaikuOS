@@ -1,0 +1,173 @@
+# Costruttore: programmi, database e gestionali senza programmare (proposta)
+
+Ivan, 21/12/2026: dopo Appunti, «un ambiente drag and drop a linguaggio naturale, molto semplice e potente»
+per creare programmi, database e gestionali. Non riparte da zero: è la linguetta **Costruisci** del Gestionale
+(docs/gestionale.md), sopra lo stesso archivio `.hbase`. Tavole: `design/screens/costruttore/` (Carta e luce,
+giorno e sera, telefono e tasti).
+
+## 1. L'idea in una riga
+
+Dici cosa ti serve («un registro clienti con fatture e scadenze, avvisami se una scade»). Il sistema **propone
+pezzi** (tabelle, viste, schermate, regole). Li accetti, li togli, li trascini, ne cambi le parole. Il risultato
+sono **dati di testo nel `.hbase`**, non codice: si leggono a occhio, si copiano, si cifrano, tornano indietro con Ctrl+Z.
+
+## 2. I pezzi (e solo questi)
+
+| Pezzo | Cosa fa | Dov'è già |
+|---|---|---|
+| Tabella, Campo | cose con campi tipati, collegamenti, formule | `archivio` (c'è) |
+| Vista | `where`, `sort`, `group`, `calc`, `as: table/board/chart` | `archivio` + `md::vault::View` (c'è) |
+| Schermata | cruscotto: numeri, grafici, elenchi, scheda | nuova riga `screen` |
+| Regola | «quando… allora…» da un elenco chiuso | nuova riga `rule` |
+| Rapporto | PDF/CSV/mail di una vista, su richiesta o a data | export (c'è) + `rule` |
+
+Ogni pezzo si scrive come **una frase con pastiglie** («Mostra la somma di `Totale` delle fatture dove `Pagata`
+`è` `no`»): chi legge capisce, chi tocca una pastiglia la cambia, nessuno scrive sintassi.
+
+## 3. Linguaggio naturale, senza IA esterna
+
+Ivan, 21/12/2026: **il programma non deve aver bisogno di un'IA esterna.** Tutto gira sul dispositivo, offline.
+
+- **Frasi in locale** (`archivio::piano`, no_std): un analizzatore di frasi italiane con un vocabolario scritto a
+  mano (verbi: aggiungi, togli, mostra, somma, ordina, raggruppa, avvisami, quando, ogni; nomi: i moduli, le
+  tabelle e i campi che ci sono già). Funziona anche sul Game Boy Advance.
+- **Ricette**: per ogni tipo di programma (fatture, sceneggiatura, chat, magazzino…) una ricetta scritta a mano
+  sa quali moduli, campi e controlli servono. La frase sceglie la ricetta, la guida (§9) la completa.
+- Quello che non capisce lo dice, e offre la guida o la Cassetta. Nessuna frase finisce mai su un server.
+
+Il risultato è sempre un **Piano**: la differenza sul file, mostrata come proposta, applicata solo con un sì.
+
+## 4. Trascinare
+
+Cassetta a sinistra (Tabella, Campo, Vista, Schermata, Regola, Rapporto), foglio al centro, **anteprima viva
+con i dati veri** a destra. Si trascina dalla Cassetta o fra i pezzi; da tastiera Spazio solleva, frecce spostano,
+Invio posa, Esc annulla (stessa grammatica del resto del sistema, dal GBA al PC). Nulla si salva finché non
+si preme Fatto; poi un solo passo di annulla.
+
+## 5. File: due righe nuove
+
+```text
+screen Cruscotto	tile Da incassare|sum(Totale) where Pagata = false	chart Per cliente|Totale	list Da incassare
+rule Avvisami	when Fatture.Scadenza within 7d and Pagata = false	notify me|Fattura {Numero} di {Cliente} scade il {Scadenza}
+```
+
+Il formato resta quello di scambio di docs/gestionale.md; le righe che un'app vecchia non conosce vengono
+conservate e ignorate.
+
+## 6. Regole sicure
+
+- «Quando» (elenco chiuso): una riga cambia, una data si avvicina, ogni giorno/ora, arriva un file in Scaricati.
+- «Allora»: cambia un campo, avvisa, prepara una mail o un PDF, crea una riga. **Mai** eseguire programmi.
+- **Prova prima di accendere**: «scatterebbe 1 volta con i dati di oggi».
+- Girano con i permessi dell'app (Contatti, Posta, Avvisi) dentro la sandbox; ogni invio fuori dal dispositivo
+  chiede il sì dell'utente; c'è un diario (cosa, quando, su quale riga).
+- Cifratura, backup ed esportazione sono quelli dell'archivio (cifratura per file, Trama per condividere).
+
+## 7. Confronto
+
+| | Cosa prendiamo | Cosa lasciamo |
+|---|---|---|
+| Notion / Airtable | tabelle, collegamenti, viste, formule | dati chiusi nel cloud |
+| Retool / Power Apps | schermate sopra i dati, regole | JavaScript e connettori da programmatori |
+| Bubble | costruire guardando il risultato | pagine web pesanti |
+| FileMaker | un file solo, schede e rapporti | linguaggio di script |
+| Comandi Rapidi / Automazioni | «quando… allora…» con prova | catene opache |
+
+Il nostro modo: **frasi leggibili**, un file di testo, anteprima con dati veri, gira ovunque, niente server.
+
+## 8. Piano a PR piccole
+
+1. ✓ `archivio`: righe `screen` e `rule` (fatto); poi `Piano` (differenza applicabile e annullabile).
+2. ✓ `archivio::piano`: `proponi` (frase → pezzi) e `applica` (fatto, parole chiave + verbi; si allarga con le frasi).
+3. ✓ (prima forma) App: ☰ › Tabelle › «Costruisci con una frase…» (Ctrl B): frase, proposta, Invio costruisce. La linguetta grafica con ✓/× per pezzo viene dopo.
+4. Cassetta, trascinamento, anteprima viva; tastiera e telefono.
+5. Schermate (cruscotto) e motore delle regole con «Prova».
+6. Permessi, diario, rapporti a data (senza IA esterna: vedi §3).
+
+Codice minimo: tutto nel crate `archivio` (no_std) + disegno nell'app; niente nuovi motori.
+
+## 9. Guida di progettazione
+
+Un percorso a sei passi, **scritto a mano, non un'IA**: Scopo › Dati › Schermate › Funzioni › Permessi › Prova.
+
+- Ogni passo fa domande a scelta («Che cosa scrivi su ogni fattura?») con le risposte già pronte per il tipo di
+  programma (per le fatture: numero progressivo per anno, cliente con P.IVA e codice SDI, righe, IVA…).
+- **Controlli della guida**: regole di buon progetto e di legge («il numero riparte da 1 ogni anno», «manca il
+  codice fiscale se non c'è la P.IVA», «una chat senza cifratura non si può pubblicare»).
+- A destra la **mappa del programma**: moduli, tabelle e campi, schermate, funzioni, regole, permessi. Si clicca
+  per andarci. È anche la documentazione del programma (si esporta in PDF o in una nota di Appunti).
+- Si può uscire dalla guida in qualsiasi momento e continuare a frasi o trascinando.
+
+## 10. Libreria di moduli e funzioni
+
+Un tabella-e-campi non basta a fare Word o WhatsApp. Per questo il Costruttore compone **moduli**: mattoncini già
+scritti in Rust, piccoli, uguali su ogni forma, che si **configurano** e non si programmano.
+
+| Famiglia | Moduli | Viene da |
+|---|---|---|
+| Documenti | Testo ricco, Sceneggiatura, Modulo da stampare, Firma | `md/`, Documenti, `office/` |
+| Dati | Tabella e scheda, Vista, Grafico, Calendario, Mappa | `archivio/`, `md::vault` |
+| Denaro | Documento numerato, IVA e ritenute, Fattura elettronica (XML SDI), Scadenzario | nuovi, sopra `archivio` |
+| Persone e messaggi | Anagrafica, Conversazione (Trama), Allegati, Agenda | Contatti, `trama/`, Calendario |
+| Automazione e sicurezza | Regola, Pianificazione, Permessi per campo, Backup e storico | nuovi + `accounts/`, Kintsugi |
+
+- **Funzioni**: un catalogo unico (formule su numeri, date, testi, IVA, arrotondamenti; azioni: crea riga, stampa,
+  invia, firma) usabile da frasi, viste, schermate e regole. L'obiettivo è qualche centinaio, aggiunte a gruppi.
+- **Moduli nuovi** si aggiungono come pacchetti `.hpk` (docs/package-format.md): chi sa programmare allarga la
+  libreria, chi non sa la usa.
+
+## 11. Che cosa si può costruire
+
+| Programma | Moduli |
+|---|---|
+| Lettera, relazione (come Word) | Testo ricco + Stili + Intestazioni + Stampa + Firma |
+| Sceneggiatura (come Final Draft) | Sceneggiatura + Schede + Personaggi + Report di scena |
+| Fatture (come Fatture in Cloud) | Anagrafica + Documento numerato + IVA + Fattura elettronica + Scadenzario |
+| Chat (come WhatsApp) | Conversazione Trama + Anagrafica + Allegati |
+| Database, gestionale | Tabella + Vista + Grafico + Regola |
+
+Onesto: Word, Final Draft e WhatsApp «veri» sono anni di lavoro. Il Costruttore li rende possibili perché il
+lavoro duro sta nei moduli, scritti una volta e condivisi; ogni programma è poi un file leggero di configurazione.
+
+## 12. Disegnare le schermate
+
+Foglio con guide magnetiche e griglia, elementi dalla Cassetta (titolo, numero, elenco, grafico, modulo, pulsante,
+testo, immagine, stampa, chat), pannello **Proprietà** (dati, aspetto con le regole di colore, cosa fa al tocco, chi
+la vede) e anteprima nelle cinque forme (scrivania, tablet, telefono, tasti, GBA), di giorno, di sera e con
+contrasto alto. La grammatica (frecce, Conferma, Indietro) la ricava il sistema. Tavole 5-8.
+
+## 13. Piano aggiornato
+
+4. Guida di progettazione (passi, ricette, controlli, mappa) sopra `archivio::piano`.
+5. Formato del programma: un `.hbase` con le righe `module`, `screen`, `rule` (un solo file, leggibile).
+6. Disegno delle schermate (foglio, Proprietà, anteprima nelle forme).
+7. Moduli, a uno a uno: Documento numerato + IVA + Fattura elettronica; Sceneggiatura; Conversazione; Testo ricco.
+8. Regole con «Prova», Pianificazione, Permessi per campo, storico.
+
+## 14. Programmi pronti, e cosa ho imparato usandoli
+
+Ivan, 21/12/2026: «deve poter fare tutto, crea già tu dei template così ti rendi conto di cosa è utile
+utilizzandolo». Sette programmi in `archivio/programmi/*.hbase` (`haiku_archivio::piano::PROGRAMMI`), ognuno con
+tabelle, viste, moduli, schermate e regole, e righe d'esempio: **Fatture** (come Fatture in Cloud), **Sceneggiatura**
+(come Final Draft), **Chat** (come WhatsApp), **Lettere e documenti** (come Word), **Clienti e trattative** (CRM),
+**Prenotazioni**, **Biblioteca**. Una frase li sceglie («voglio scrivere una sceneggiatura»); se l'archivio ha già
+una tabella con lo stesso nome (Clienti) si unisce aggiungendo i campi che mancano, senza doppioni.
+Anteprima: `HAIKU_HOUR=12 desk/target/release/examples/preview 1280 800 DIR costruttore`.
+
+Cosa mancava, e ora c'è (#913):
+- **Numero progressivo** (`serial`): fatture e scene si numerano da sole. Non si somma nei totali.
+- **Testo lungo** (`long`): corpo della lettera, testo della scena, messaggio. In griglia si vede la prima riga.
+- **Somma dai collegati** (`rollup Righe.Importo`, `rollup Scene.count`): l'imponibile della fattura dalle sue
+  righe, quante scene ha un personaggio, quante prenotazioni un cliente.
+- Unione con le tabelle che ci sono già; moduli dichiarati nel file (`module`).
+
+Cosa manca ancora (in ordine di quanto serve, è il prossimo lavoro):
+1. ✓ **Schermate disegnate** (`apps/gestionalecore/src/screen.rs`): nel Gestionale, sotto le tabelle, la sezione
+   SCHERMATE. Elementi: tessera (`tile`, somma con filtro), grafico (`chart`), elenco (`list`, un tocco apre la
+   riga), filo di messaggi (`thread`), copione impaginato (`script`: intestazioni, nomi al centro, indicazioni),
+   pagina (`editor`, `#` titoli), pulsante, casella. Nella chat si scrive davvero: la casella sotto il filo, Invio aggiunge il messaggio (#917).
+2. **Righe dentro la scheda** (le righe di una fattura sotto la fattura, i messaggi sotto la conversazione).
+3. **Date relative** nelle viste e nelle regole (`oggi`, `fra 7 giorni`), e il campo **ora**.
+4. **Numerazione per anno** (2026/41) e il modulo **Fattura elettronica** (XML SDI).
+5. ✓ **Prova delle regole** (`archivio::regole::prova`, date `within Nd`, `is today`, `older than Nd` + condizione): nel Gestionale la sezione REGOLE, un tocco dice «oggi scatterebbe N volte: …». Manca ancora l'esecuzione vera (avvisi, cambi di campo) e Trama per la Chat.
+6. Nel menu dei tipi di campo: testo lungo, numero progressivo, somma dai collegati.

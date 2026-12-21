@@ -8,6 +8,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod adblock;
 pub mod browser;
 pub mod css;
 pub mod dom;
@@ -15,7 +16,10 @@ pub mod html;
 pub mod http;
 pub mod image;
 pub mod inflate;
+pub mod js;
 pub mod layout;
+pub mod net;
+pub mod reader;
 pub mod url;
 
 use css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};
@@ -44,14 +48,15 @@ pub fn render_html_with_images(
     measure: &dyn layout::TextMeasure,
     state: &MatchState,
 ) -> (dom::Document, layout::Page) {
-    let doc = html::parse(html);
+    let mut doc = html::parse(html);
     let vp = Viewport { width: viewport.0, height: viewport.1 };
     let mut sheets = alloc::vec![Stylesheet::parse(UA_CSS, Origin::UserAgent, vp)];
     for css in extra_css {
         sheets.push(Stylesheet::parse(css, Origin::Author, vp));
     }
     sheets.extend(document_stylesheets(&doc, vp));
-    let styles = compute_styles(&doc, &sheets, state, vp);
+    let mut styles = compute_styles(&doc, &sheets, state, vp);
+    css::cascade::generate_pseudos(&mut doc, &sheets, state, vp, &mut styles);
     let page = layout::layout_document_with_images(&doc, &styles, measure, base, images, viewport.0, viewport.1);
     (doc, page)
 }

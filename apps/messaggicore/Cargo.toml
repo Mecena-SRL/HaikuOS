@@ -1,0 +1,14 @@
+[package]
+name = "haiku-messaggi"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Cuore di Messaggi (SMS e Trama in un elenco solo, bolle regolabili, intestazione che si allarga, messaggi che spariscono): elenco, conversazione, tasti, disegno a comandi; no_std + alloc, usato dalla scrivania (docs/messaggi-sicuri.md)"
+
+[dependencies]
+# Formato dei comandi di disegno, dichiarazione e codici dei tasti.
+haiku-testo = { path = "../testocore" }
+haiku-trama = { path = "../../trama" }
+
+# Crate a sé, come apps/contatticore: non fa parte del workspace principale.
+[workspace]

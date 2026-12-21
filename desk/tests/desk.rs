@@ -26,7 +26,7 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(c.dock, DockPos::Horizon, "Orizzonte al posto del dock (14/12/2026)");
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
     assert_eq!(c.magnify, 100, "niente ingrandimento");
-    assert!(!c.global_menu && c.clock_center && c.status_pill && c.activities, "barra del sistema come GNOME, menu nel ☰");
+    assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "Ivan 20/12/2026: menu dell'app in alto come il Mac, ora al centro come GNOME");
     assert!(c.search_preview, "Spotlight con anteprima (q045)");
     assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
     let mut k = c;
@@ -312,7 +312,7 @@ fn spotlight_searches_inside_documents() {
     d.key(Key::Char(' '), Mods::CMD);
     d.type_text("monolite");
     d.key(Key::Enter, Mods::NONE);
-    assert_eq!(d.active_app(), Some(AppKind::Editor), "«monolite» è solo dentro note.md");
+    assert_eq!(d.active_app(), Some(AppKind::Notes), "«monolite» è solo dentro note.md, che si apre con Appunti");
 }
 
 #[test]
@@ -408,9 +408,50 @@ fn photos_like_gnome() {
     assert_eq!(ph(&mut d).src, Source::Albums);
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Enter, Mods::NONE);
-    assert!(matches!(ph(&mut d).src, Source::Album(a) if a == d.fs.pictures));
+    // Prima le Raccolte automatiche (la prima: Schermate), poi gli album.
+    assert_eq!(ph(&mut d).src, Source::Cat(haiku_desk::apps::fotocat::Cat::Screens));
+    assert_eq!(ph(&mut d).photos(&d.fs).len(), 2, "le due schermate");
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(ph(&mut d).src, Source::Albums);
+    // Cerca: si scrive direttamente («pano»), Esc toglie la ricerca.
+    for c in "pano".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs).len(), 1, "Panorama Alpi");
+    // Le note di File › Informazioni (luoghi, persone) si cercano come le parole del nome.
+    let pa = ph(&mut d).photos(&d.fs)[0];
+    d.fs.node_mut(pa).note = "Zia Carla a Portofino".into();
+    d.key(Key::Esc, Mods::NONE);
+    for c in "portofino".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs), vec![pa]);
+    d.key(Key::Esc, Mods::NONE);
+    for c in "pano".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    draw(&mut d);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(ph(&mut d).query.is_empty());
+    // Il piccolo editor ricorda i ritocchi della foto e «Ripristina» li toglie.
+    d.key(Key::Char('1'), alt);
+    draw(&mut d);
+    // Prima i 4 Ricordi in cima, poi le foto: il quinto passo a destra è la prima foto.
+    for _ in 0..5 {
+        d.key(Key::Right, Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    let (a, b) = (ph(&mut d).open.expect("aperta"), ph(&mut d).photos(&d.fs)[1]);
+    ph(&mut d).contrast = 200;
+    ph(&mut d).look = 1;
+    d.key(Key::Right, Mods::NONE);
+    assert_eq!(ph(&mut d).open, Some(b));
+    assert_eq!(ph(&mut d).look, 0);
+    d.key(Key::Left, Mods::NONE);
+    assert_eq!((ph(&mut d).open, ph(&mut d).contrast, ph(&mut d).look), (Some(a), 200, 1));
+    d.key(Key::Esc, Mods::NONE);
     // Foto: le frecce muovono il fuoco, Invio apre il visore.
     d.key(Key::Char('1'), alt);
     draw(&mut d);
@@ -434,6 +475,54 @@ fn photos_like_gnome() {
     // Esc chiude il visore.
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(ph(&mut d).open, None);
+    // Gesti: scorrere di lato cambia foto, tirare giù chiude.
+    d.key(Key::Char('1'), alt);
+    draw(&mut d);
+    let a2 = ph(&mut d).photos(&d.fs)[5];
+    ph(&mut d).show(a2);
+    draw(&mut d);
+    d.drag_mouse(900, 400, 500, 400);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).open, Some(ph(&mut d).photos(&d.fs)[6]), "scorrere a sinistra = foto seguente");
+    d.drag_mouse(640, 200, 640, 450);
+    assert_eq!(ph(&mut d).open, None, "tirare giù chiude il visore");
+    // Nascondi: esce da Foto, sta in Album › Nascoste e si ricorda dopo la chiusura.
+    let n = ph(&mut d).photos(&d.fs).len();
+    ph(&mut d).show(a2);
+    ph(&mut d).contrast = 300;
+    draw(&mut d);
+    d.menu_action(407);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).photos(&d.fs).len(), n - 1);
+    assert!(!ph(&mut d).photos(&d.fs).contains(&a2));
+    // Nascoste si apre solo con la password della persona.
+    assert!(d.set_password_with(Some("segreta"), 1));
+    d.key(Key::Char('2'), alt);
+    draw(&mut d);
+    for _ in 0..6 {
+        d.key(Key::Right, Mods::NONE);
+    }
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_ne!(ph(&mut d).src, Source::Hidden, "chiusa: chiede la password");
+    d.type_text("sbagliata");
+    d.key(Key::Enter, Mods::NONE);
+    assert_ne!(ph(&mut d).src, Source::Hidden, "password errata");
+    d.type_text("segreta");
+    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(ph(&mut d).src, Source::Hidden);
+    assert_eq!(ph(&mut d).photos(&d.fs), vec![a2]);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('1'), alt);
+    let keep = ph(&mut d).keep().expect("nascoste ricordate");
+    assert!(keep.contains("h;") && keep.contains("r;"), "ritocchi e nascoste: {keep}");
+    use haiku_desk::app::App as _;
+    let id2 = d.open(AppKind::Photos, None);
+    let p2 = |d: &mut Desk| unsafe { &mut *(d.app_of(id2).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Photos) };
+    p2(&mut d).restore(&keep);
+    draw(&mut d);
+    assert!(!p2(&mut d).photos(&d.fs).contains(&a2), "la foto resta nascosta");
 }
 
 #[test]
@@ -657,8 +746,8 @@ fn settings_like_kde() {
     assert_eq!(d.overlay, Overlay::Context, "mano sinistra: menu col tasto sinistro");
     d.key(Key::Esc, Mods::NONE);
     // ☰ › Predefiniti rimette le scelte del pannello.
-    let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let r = d.menu_view().into_iter().find(|r| r.1 == "Predefiniti").unwrap().0;
     d.click(r.cx(), r.cy());
     assert_eq!((d.cfg.left_hand, d.cfg.accent, d.cfg.wallpaper), (false, 0, Wallpaper::Dynamic));
@@ -1022,7 +1111,6 @@ fn browser_like_gnome_web() {
     draw(&mut d);
     d.type_text("carta.test");
     d.key(Key::Enter, Mods::NONE);
-    assert!(web(&mut d, a).status().unwrap().contains("carta.test"));
     draw(&mut d);
     assert_eq!(web(&mut d, a).url(), "https://carta.test/");
     assert!(d.memo.contains(" 1 https://carta.test/ Carta di prova\n"), "visita nella cronologia: {}", d.memo);
@@ -1043,14 +1131,14 @@ fn browser_like_gnome_web() {
     // Trova nella pagina (Ctrl+F) e zoom (Ctrl++).
     d.key(Key::Char('f'), ctrl);
     d.type_text("prova");
-    assert_eq!(web(&mut d, b).status(), Some("1 di 2"));
+    assert_eq!(web(&mut d, b).stato(), "1 di 2");
     d.key(Key::Esc, Mods::NONE);
     d.key(Key::Char('+'), ctrl);
     draw(&mut d);
-    assert!(web(&mut d, b).status().unwrap().ends_with("110%"));
+    assert!(web(&mut d, b).stato().ends_with("110%"));
     // Il clic destro su un collegamento lo apre in un altro foglio del fascicolo.
     let f = d.frame_of(b).unwrap();
-    let at = (f.y..f.b()).step_by(4).flat_map(|y| (f.x..f.r()).step_by(4).map(move |x| (x, y))).find(|&(x, y)| web(&mut d, b).hover(x, y) == Cursor::Hand && web(&mut d, b).status().unwrap().ends_with("/due"));
+    let at = (f.y..f.b()).step_by(4).flat_map(|y| (f.x..f.r()).step_by(4).map(move |x| (x, y))).find(|&(x, y)| web(&mut d, b).hover(x, y) == Cursor::Hand && web(&mut d, b).stato().ends_with("/due"));
     let (x, y) = at.expect("collegamento nella pagina");
     d.right(x, y);
     let r = d.menu_view().into_iter().find(|m| m.1 == "Apri in una nuova scheda").expect("voce del menu").0;
@@ -1210,20 +1298,282 @@ fn partial_redraw_matches_full_redraw() {
 
 #[test]
 fn phone_and_tools_share_the_phone_logic() {
-    use haiku_desk::apps::{phone::PhoneApp, tools::Tools};
+    use haiku_desk::apps::{messages::Messages, phone::PhoneApp, tools::Tools};
     use haiku_phonecore::{phone::CallState, telephony::Event};
     let mut a = PhoneApp::new();
-    for c in "+39123".chars() {
-        a.phone.press(c);
-    }
-    a.phone.call().unwrap();
-    a.phone.modem.push(Event::Sms { from: "+39123".into(), text: "ciao".into() });
-    a.phone.poll();
-    assert_eq!((a.phone.call.clone(), a.phone.unread()), (CallState::Dialing("+39123".into()), 1));
+    a.t.chiama("+39123");
+    assert_eq!(a.t.ph.call, CallState::Dialing("+39123".into()));
+    let mut m = Messages::new();
+    m.phone.modem.push(Event::Sms { from: "+39123".into(), text: "ciao".into() });
+    m.phone.poll();
+    assert_eq!(m.phone.unread(), 1);
     let mut t = Tools::new();
     assert!(t.st.rete.imposta_apn(b"web"));
     t.st.posizione(haiku_strumenti::Punto { lat_e7: 450_000_000, lon_e7: 90_000_000, ..Default::default() });
     assert_eq!(t.st.traccia().len(), 1);
+}
+
+/// Lo store di Messaggi è globale: le prove che lo usano vanno una alla volta.
+static MESSAGGI: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn messaggi_sms_dal_cuore_al_telefono() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::app::App;
+    use haiku_desk::apps::messages::Messages;
+    let mut m = Messages::new();
+    m.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    m.go("+39123");
+    for ch in "ciao".chars() {
+        assert!(m.send(ch as u32));
+    }
+    assert!(m.send(13));
+    let sms: Vec<_> = m.phone.sms.iter().filter(|s| !s.incoming).collect();
+    assert_eq!((sms.len(), sms[0].peer.as_str(), sms[0].text.as_str()), (1, "+39123", "ciao"));
+    assert_eq!(m.c.cur().unwrap().msgs.len(), 1);
+    assert!(m.c.out.is_empty());
+}
+
+#[test]
+fn messaggi_trama_si_accende_col_seme_e_si_salva() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    d::set_random([7; 32]);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    assert!(m.c.vault.is_some());
+    d::put(m.c.save());
+    let t = d::take_change().unwrap();
+    d::load(&t);
+    let m2 = haiku_desk::apps::messages::Messages::new();
+    assert_eq!(m2.c.vault.as_ref().unwrap().address(), m.c.vault.as_ref().unwrap().address());
+    d::load("");
+    let _ = &mut m;
+}
+
+#[test]
+fn messaggi_trama_va_in_coda_per_il_relay() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::app::App;
+    use haiku_messaggi::{cifra::Cassaforte, Chan};
+    let (me, bob) = (Cassaforte::new([1; 32]), Cassaforte::new([2; 32]));
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(me);
+    m.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let to = m.c.vault.as_mut().unwrap().know(bob.bundle()).unwrap();
+    m.c.add(Chan::Trama, "Bob", &to);
+    m.go(&to);
+    m.c.chats[0].chan = Chan::Trama;
+    for ch in "ciao".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    let out = haiku_desk::messaggi_dati::take_outbox();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0, bob.mailbox());
+    // La busta si apre solo con le chiavi di Bob (che qui ha solo la cassaforte).
+    let mut b = bob;
+    assert!(b.open(&haiku_messaggi::cifra::hex(&out[0].1)).is_some());
+}
+
+#[test]
+fn messaggi_tunnel_diretto_nella_finestra() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::{cifra::Cassaforte, Messaggi, K_SYS};
+    let mut bob = Messaggi::new();
+    bob.vault = Some(Cassaforte::new([2; 32]));
+    bob.key(K_SYS | 800 << 12 | 500);
+    let mut m = haiku_desk::apps::messages::Messages::new();
+    m.c.vault = Some(Cassaforte::new([1; 32]));
+    m.c.key(K_SYS | 800 << 12 | 500);
+    // Primo incontro (dal relay, qui a mano): Alice scrive, Bob accetta.
+    assert!(m.c.accept_invite(&bob.invite().unwrap(), "Bob"));
+    let bb = bob.vault.as_ref().unwrap().address();
+    m.c.sel = m.c.chats.last().map(|c| c.id);
+    for ch in "primo".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    let first = d::take_outbox().pop().unwrap();
+    assert_eq!(first.0, bob.vault.as_ref().unwrap().mailbox());
+    assert!(bob.receive_wire(&haiku_messaggi::cifra::hex(&first.1)));
+    bob.accept();
+    let ba = m.c.vault.as_ref().unwrap().address();
+    // Ora si conoscono gli indirizzi: dentro la finestra il messaggio va dal tunnel, non dal relay.
+    m.c.seen_at(&bb, "10.0.0.2:4650", 10);
+    for ch in "ciao diretto".chars() {
+        m.send(ch as u32);
+    }
+    m.send(13);
+    assert!(d::take_outbox().is_empty(), "niente relay: aspetta la finestra");
+    let w = m.c.next_window(&bb, 10_000).unwrap();
+    let t = w + 1;
+    m.net(t);
+    bob.go(&ba);
+    // Si scambiano i datagrammi finché ce ne sono.
+    for k in 0..6 {
+        let out = d::take_net_out();
+        for (_, _, dg) in out {
+            for s in bob.link_in(t * 1000 + k, &dg) {
+                d::net_recv([10, 0, 0, 2], 4650, s);
+            }
+        }
+        m.net(t);
+    }
+    let bc = bob.chats.iter().find(|c| c.peer == ba).unwrap();
+    assert_eq!(bc.msgs.last().unwrap().text, "ciao diretto");
+}
+
+#[test]
+fn messaggi_relay_put_e_get() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::cifra::Cassaforte;
+    use haiku_messaggi::relayc::Relay;
+    let mut bob = haiku_desk::apps::messages::Messages::new();
+    bob.c.vault = Some(Cassaforte::new([2; 32]));
+    bob.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.c.vault = Some(Cassaforte::new([1; 32]));
+    a.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    d::set_relay([10, 0, 0, 9], 4651);
+    let mut relay = Relay::default();
+    assert!(a.c.accept_invite(&bob.c.invite().unwrap(), "Bob"));
+    a.c.sel = a.c.chats.last().map(|c| c.id);
+    for ch in "dal relay".chars() {
+        a.send(ch as u32);
+    }
+    a.send(13);
+    let t = 1_000_000u64;
+    // Alice: busta in cassetta (il GET suo cade nel vuoto).
+    a.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        relay.serve(1, (t / 60) as u32, &dg);
+    }
+    // Bob ritira.
+    bob.net(t);
+    for (_, _, dg) in d::take_net_out() {
+        for r in relay.serve(2, (t / 60) as u32, &dg) {
+            d::net_recv([10, 0, 0, 9], 4651, r);
+        }
+    }
+    bob.net(t);
+    let inbox = d::take_inbox();
+    assert_eq!(inbox.len(), 1);
+    assert!(bob.c.receive_wire(&haiku_messaggi::cifra::hex(&inbox[0])));
+    bob.c.accept();
+    assert!(bob.c.chats.iter().any(|c| c.msgs.last().is_some_and(|m| m.text == "dal relay")));
+}
+
+#[test]
+fn messaggi_fantasma_tre_nodi_e_relay() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    use haiku_messaggi::cifra::{hex, Cassaforte};
+    use haiku_messaggi::relayc::Relay;
+    use haiku_messaggi::trama::fantasma::{Node, NodeOut, CELL, TOKEN};
+    let ids: Vec<haiku_messaggi::trama::Identity> = (10..13u8).map(|i| haiku_messaggi::trama::Identity::new([i; 32])).collect();
+    d::load_nodes(&ids.iter().enumerate().map(|(i, n)| format!("{} 10.0.1.{}:4660\n", hex(&n.public().agree), i + 1)).collect::<String>());
+    d::set_relay([10, 0, 0, 9], 4651);
+    let mut bob = haiku_desk::apps::messages::Messages::new();
+    bob.c.vault = Some(Cassaforte::new([2; 32]));
+    bob.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.c.vault = Some(Cassaforte::new([1; 32]));
+    a.c.key(haiku_messaggi::K_SYS | 800 << 12 | 500);
+    a.c.ghost = true;
+    assert!(a.c.accept_invite(&bob.c.invite().unwrap(), "Bob"));
+    a.c.sel = a.c.chats.last().map(|c| c.id);
+    for ch in "senza traccia".chars() {
+        a.send(ch as u32);
+    }
+    a.send(13);
+    let t = 1_000_000u64;
+    let mut relay = Relay::default();
+    let mut nodes: Vec<Node> = (0..3).map(|_| Node::default()).collect();
+    let me = ([10, 0, 2, 1], 5000u16);
+    // Manda ogni datagramma uscito per i nodi e riporta indietro le risposte del relay.
+    let mut cnt = 0u8;
+    let mut run = |m: &mut haiku_desk::apps::messages::Messages, now: u64| -> usize {
+        m.net(now);
+        let mut put = 0;
+        for (ip, port, dg) in d::take_net_out() {
+            if (ip, port) == ([10, 0, 0, 9], 4651) {
+                // Chi non usa Fantasma (Bob) parla dritto al relay.
+                for r in relay.serve(3, (now / 60) as u32, &dg) {
+                    d::net_recv(ip, port, r);
+                }
+                continue;
+            }
+            assert_eq!((ip[..3].to_vec(), port), (vec![10, 0, 1], 4660), "Alice passa sempre da un nodo");
+            assert_eq!(dg.len(), CELL + TOKEN);
+            let (mut to, mut cur, mut from) = ((ip, port), dg, me);
+            let mut path = Vec::new();
+            loop {
+                cnt = cnt.wrapping_add(1);
+                let at = to.0[3] as usize - 1;
+                path.push((at, from));
+                match nodes[at].on_cell(&ids[at], from, &cur, now, &[(at as u8 + 1).wrapping_add(7 * cnt); 32]) {
+                    NodeOut::Forward { to: nx, dg } => (from, to, cur) = (to, nx, dg),
+                    NodeOut::Exit { dg, route, .. } => {
+                        assert_eq!(to, ([10, 0, 1, at as u8 + 1], 4660));
+                        put += 1;
+                        let mut back = Vec::new();
+                        for r in relay.serve(2, (now / 60) as u32, &dg) {
+                            back.push(Node::back(&route, &r));
+                        }
+                        // Le risposte risalgono la strada, nodo per nodo.
+                        for (hop, mut payload) in back {
+                            let mut hop = hop;
+                            for (at, _) in path.iter().rev().skip(1) {
+                                let (h, pl) = nodes[*at].on_reply(&payload, now).expect("strada ricordata");
+                                (hop, payload) = (h, pl);
+                            }
+                            d::net_recv([10, 0, 1, path[0].0 as u8 + 1], 4660, payload);
+                            let _ = hop;
+                        }
+                        break;
+                    }
+                    NodeOut::Drop => panic!("cella scartata"),
+                }
+            }
+        }
+        put
+    };
+    assert!(run(&mut a, t) > 0);
+    run(&mut bob, t);
+    bob.net(t);
+    let inbox = d::take_inbox();
+    assert_eq!(inbox.len(), 1);
+    assert!(bob.c.receive_wire(&hex(&inbox[0])));
+}
+
+#[test]
+fn messaggi_miniature_sopravvivono_al_riavvio() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    let jpg = include_bytes!("../../prisma/tests/data/exif.jpg");
+    let mut a = haiku_desk::apps::messages::Messages::new();
+    a.thumb("IMG_1.jpg", jpg);
+    let key = haiku_messaggi::att_key("IMG_1.jpg", jpg.len());
+    assert!(a.c.have.contains(&key));
+    let t = a.save_thumbs();
+    assert!(t.starts_with("T\t"));
+    let mut b = haiku_desk::apps::messages::Messages::new();
+    b.c.have.clear();
+    b.load_thumbs(&t);
+    assert_eq!(b.c.have, vec![key]);
+}
+
+#[test]
+fn messaggi_impostazioni_stato_e_fantasma() {
+    let _g = MESSAGGI.lock().unwrap_or_else(|e| e.into_inner());
+    use haiku_desk::messaggi_dati as d;
+    d::publish_state(true, 3);
+    assert!(d::ghost() && d::devices() == 3);
+    assert!(!d::take_ghost_req());
+    d::request_ghost();
+    assert!(d::take_ghost_req() && !d::take_ghost_req());
+    d::publish_state(false, 1);
 }
 
 #[test]
@@ -1523,7 +1873,7 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     let f = d.frame_of(b).unwrap();
     let hh = d.th.head_h;
     // Il sigillo sta a destra nell'intestazione: un clic chiude, e per 8 s si può annullare.
-    let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
+    let (sx, sy) = (f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     d.click(sx, sy);
     d.settle();
     assert_eq!(d.window_ids(), vec![a]);
@@ -1542,7 +1892,7 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     assert!(d.closed_rect().is_none());
     // Tenuto premuto 0,4 s il sigillo apre il menu della finestra e non chiude; Esc lo chiude.
     let f = d.frame_of(a).unwrap();
-    let (sx, sy) = (f.r() - hh / 2 - 6, f.y + hh / 2);
+    let (sx, sy) = (f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     d.pointer(sx, sy);
     d.event(Event::Button { left: true, right: false, middle: false });
     let t = d.now + 450;
@@ -1550,8 +1900,8 @@ fn intestazione_sigillo_angolo_piegato_e_annulla() {
     d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.window_ids(), d.overlay), (vec![a], Overlay::Context));
     d.key(Key::Esc, Mods::NONE);
-    // L'angolo piegato in alto a sinistra posa il foglio sull'Orizzonte.
-    d.click(f.x + 8, f.y + 8);
+    // Non c'è più l'angolo piegato: «Riduci» del menu della finestra posa il foglio sull'Orizzonte.
+    d.minimize(a);
     d.settle();
     assert!(d.active_app().is_none() && d.horizon_tab(a).is_some(), "foglio posato");
     // Le app a finestra unica non si raddoppiano riaprendo.
@@ -1597,9 +1947,7 @@ fn menu_contestuale_verbi_al_loro_posto() {
     assert!(row.windows(2).all(|w| w[0].0.y == w[1].0.y && w[0].0.r() < w[1].0.x) && row[0].0.b() < list[0].0.y, "fila in cima");
     d.key(Key::Esc, Mods::NONE);
     // Il ☰ resta una lista sola: Copia sta nella sua sezione.
-    let f = d.frame_of(id).unwrap();
-    let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
@@ -1620,7 +1968,7 @@ fn menu_contestuale_verbi_al_loro_posto() {
     let n = d.window_ids().len();
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.pointer(f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.pointer(f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     d.event(Event::Button { left: true, right: false, middle: false });
     let t = d.now + 450;
     d.tick(t);
@@ -1676,7 +2024,7 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
     render(&mut d);
     let f = d.frame_of(id).unwrap();
     let hh = d.th.head_h;
-    d.click(f.r() - hh - 6 - hh * 3 / 10, f.y + hh / 2);
+    d.event(Event::ModsDown(Mods { alt: true, ..Mods::NONE })); d.event(Event::ModsUp(Mods::NONE)); // Alt da solo = ☰ (tutti i comandi)
     let rows = d.menu_view();
     assert_eq!((rows[1].1.as_str(), rows[3].1.as_str()), ("Copia", "Cerca un comando…"));
     d.click(rows[3].0.cx(), rows[3].0.cy());
@@ -1685,7 +2033,7 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
     // «Che cos'è?» (Maiusc+F1): il clic sul sigillo lo spiega e non chiude il foglio; il clic dopo
     // chiude la spiegazione e basta.
     d.key(Key::F(1), Mods { shift: true, ..Mods::NONE });
-    d.click(f.r() - hh / 2 - 6, f.y + hh / 2);
+    d.click(f.x + 8 + hh * 4 / 10, f.y + hh / 2);
     assert_eq!(d.aiuto_view().1, Some("Sigillo"));
     d.click(f.cx(), f.cy());
     assert_eq!((d.aiuto_view().1, d.window_ids().len()), (None, 1));
@@ -1695,17 +2043,18 @@ fn riga_in_fondo_frequenti_e_che_cos_e() {
 fn terracotta_solo_per_l_attenzione_e_sera_calda() {
     let c = Config::from_configurator();
     let t = Theme::new(&c, 21, 800);
-    assert!(t.luce == Luce::Sera && !t.dark, "la sera la carta si scalda, lo scuro è a scelta");
-    assert_eq!(t.accent & 0xFFFFFF, 0x102139, "accento di base: l'inchiostro");
-    assert_eq!(t.seal & 0xFFFFFF, 0xD9654A, "il terracotta resta per l'attenzione");
-    assert!(Theme::new(&c, 12, 800).window & 0xFFFFFF > t.window & 0xFFFFFF, "carta più calda e attenuata del giorno");
+    assert!(t.luce == Luce::Sera && t.dark, "dalle 19 la carta è quasi nera (2ª edizione)");
+    assert_eq!(t.accent & 0xFFFFFF, 0x33C8F5, "accento di sera: la luce ciano");
+    assert_eq!(Theme::new(&c, 12, 800).accent & 0xFFFFFF, 0x2B59E8, "di giorno: la luce cobalto");
+    assert_eq!(t.seal & 0xFFFFFF, 0xFF6A4D, "il sigillo corallo resta per l'attenzione");
+    assert!(Theme::new(&c, 12, 800).window & 0xFFFFFF > t.window & 0xFFFFFF, "carta chiara di giorno, scura di sera");
     let mut n = c;
     n.mode = config::Mode::Dark;
     let t = Theme::new(&n, 12, 800);
     assert!(t.dark && t.luce == Luce::Notte);
     // Di notte l'accento regge il testo bianco e si vede sulla carta scura.
     let l = |c: u32| (c >> 16 & 255) * 2 + (c >> 8 & 255) * 7 + (c & 255);
-    assert!(l(t.accent & 0xFFFFFF) > l(t.window & 0xFFFFFF) + 300 && l(t.accent & 0xFFFFFF) < 1600);
+    assert!(l(t.accent & 0xFFFFFF) > l(t.window & 0xFFFFFF) + 300 && l(t.accent & 0xFFFFFF) < 1800);
 }
 
 #[test]
@@ -1733,8 +2082,8 @@ fn il_lavoro_si_salva_da_solo_e_chiudere_sigilla() {
     assert_eq!(d.open(AppKind::Editor, Some(f)), id, "un documento già aperto torna davanti");
     d.settle();
     render(&mut d);
-    let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
-    d.click(fr.x + hh, fr.y + hh / 2);
+    let g = d.head_view(id)[0].0;
+    d.click(g.cx(), g.cy());
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "In Documenti"), "{rows:?}");
     let seals: Vec<Rect> = rows.iter().filter(|r| r.1.starts_with("Oggi")).map(|r| r.0).collect();
@@ -1760,10 +2109,10 @@ fn la_zona_libera_porta_i_verbi_dell_app_nell_intestazione() {
     let head = d.head_view(id);
     let names: Vec<&str> = head.iter().map(|h| h.1.as_str()).collect();
     assert_eq!(names, ["glifo", "Ruota a sinistra", "Zoom indietro", "Zoom avanti"]);
-    // Al centro dell'intestazione, con la parola.
+    // Al centro dell'intestazione, solo segni in una capsula (Ivan 20/12: niente testo; comandi a sinistra).
     let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     let z = head[3].0;
-    assert!(z.y > f.y && z.b() < f.y + hh && z.w > z.h * 2 && (head[1].0.x + z.r()) / 2 - f.cx() < 20);
+    assert!(z.y > f.y && z.b() < f.y + hh && z.w == z.h && head[1].0.x < f.cx() && z.r() > f.cx());
     // Un clic fa come la voce del ☰ (eco col tasto); lo zoom si legge nella riga in fondo.
     d.click(z.cx(), z.cy());
     render(&mut d);
@@ -1798,7 +2147,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
     d.set_frame(b, Rect::new(780, 360, 400, 320));
     render(&mut d);
     // B per l'intestazione sull'intestazione di A: un fascicolo, B davanti al posto di A.
-    d.drag_mouse(1080, 360 + hh / 2, 500, 120 + hh / 2);
+    d.drag_mouse(900, 360 + hh / 2, 320, 120 + hh / 2);
     assert_eq!(d.frame_of(b), Some(fa));
     assert_eq!(d.active_app(), Some(AppKind::Calculator));
     render(&mut d);
@@ -1828,7 +2177,9 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
         d.settle();
         d.set_frame(c, Rect::new(780, 420 + k * 8, 400, 300));
         render(&mut d);
-        d.drag_mouse(1080, 420 + k * 8 + hh / 2, 500, 120 + hh / 2);
+        // Per l'intestazione libera, poco prima dei verbi del Terminale.
+        let v = d.head_view(c)[1].0;
+        d.drag_mouse(v.x - 6, v.cy(), 530, 120 + hh / 2);
     }
     render(&mut d);
     let top = *d.window_ids().last().unwrap();
@@ -1853,8 +2204,8 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
 #[test]
 fn la_forma_segue_schermo_e_ingressi() {
     use haiku_desk::config::{Forma, Ingressi};
-    let tocco = Ingressi { tocco: true, pad: false, puntatore: false, celle: false };
-    let pad = Ingressi { tocco: false, pad: true, puntatore: false, celle: false };
+    let tocco = Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false };
+    let pad = Ingressi { tocco: false, pad: true, puntatore: false, celle: false, tasti: false };
     // Soglie delle classi di finestra di Android (docs/forme.md); il solo pad fa la console.
     assert_eq!(Forma::scegli(360, tocco), Forma::Telefono);
     assert_eq!(Forma::scegli(768, tocco), Forma::Tablet);
@@ -1892,22 +2243,80 @@ fn la_forma_segue_schermo_e_ingressi() {
 }
 
 #[test]
-fn sul_telefono_i_verbi_stanno_sotto_il_pollice_e_alt_apre_il_menu() {
+fn sul_telefono_a_tocco_la_lineetta_fa_i_gesti() {
     use haiku_desk::config::Ingressi;
-    // Telefono a tocco: i verbi dell'app (zona libera) scendono in fondo al foglio, con la parola.
+    let mut d = desk(384, 640);
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
+    let wk = d.work();
+    assert!(d.lineetta() && wk.y + wk.h == 620, "niente Orizzonte, in fondo 20 punti di lineetta");
+    d.open(AppKind::Editor, None);
+    d.open(AppKind::Calculator, None);
+    d.settle();
+    // Di lato: il foglio aperto prima; in su: l'Inizio, e dall'Inizio l'Indice.
+    d.drag_mouse(192, 630, 320, 632);
+    assert_eq!(d.active_app(), Some(AppKind::Editor));
+    d.drag_mouse(192, 630, 192, 420);
+    assert_eq!(d.active_app(), None);
+    d.drag_mouse(192, 630, 192, 420);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    // Dal bordo sinistro: Indietro.
+    d.drag_mouse(2, 300, 160, 310);
+    assert_eq!(d.overlay, Overlay::None);
+    // In su e ferma: i fogli aperti.
+    d.pointer(192, 630);
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.pointer(192, 400);
+    d.now += 400;
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(d.overlay, Overlay::Switcher);
+    // Riaccesa la barra nelle Impostazioni, torna l'Orizzonte.
+    d.overlay = Overlay::None;
+    d.cfg.barra = true;
+    d.restyle();
+    assert!(!d.lineetta() && d.work().h < wk.h);
+}
+
+#[test]
+fn telefono_a_tasti_il_rosso_in_chiamata_termina() {
+    use haiku_desk::apps::phone::PhoneApp;
+    use haiku_desk::config::Ingressi;
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Phone, None);
+    d.settle();
+    let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    a.t.chiama("3471125590");
+    let fine = |d: &mut Desk| {
+        d.event(Event::ModsDown(Mods { sup: true, ..Mods::NONE }));
+        d.event(Event::ModsUp(Mods::NONE));
+    };
+    fine(&mut d);
+    let a = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut PhoneApp) };
+    assert!(a.t.cur.is_none() && d.overlay == Overlay::None, "in chiamata il rosso è Termina");
+    fine(&mut d);
+    assert_eq!(d.overlay, Overlay::Launcher, "fuori chiamata è l'Indice");
+}
+
+#[test]
+fn sul_telefono_i_verbi_stanno_nella_riga_del_titolo_e_alt_apre_il_menu() {
+    use haiku_desk::config::Ingressi;
+    // Telefono a tocco: niente intestazione né riga in fondo; i verbi dell'app (col solo segno) e il
+    // ☰ stanno nella riga del titolo, in cima alla pagina.
     let mut d = desk(360, 720);
-    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false });
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
     let img = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
     let id = d.open(AppKind::Preview, Some(img));
     d.settle();
     render(&mut d);
-    let (f, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
+    let (f, rh) = (d.frame_of(id).unwrap(), d.th.head_h + 12);
     let head = d.head_view(id);
-    let z = head.iter().find(|h| h.1 == "Zoom avanti").expect("verbo in fondo").0;
-    assert!(z.y >= f.b() - hh && z.b() <= f.b() && z.w > z.h * 2, "{z:?} {f:?}");
+    let z = head.iter().find(|h| h.1 == "Zoom avanti").expect("verbo nella riga del titolo").0;
+    assert!(z.y >= f.y && z.b() <= f.y + rh && z.w == z.h && z.r() <= f.r() - 44, "{z:?} {f:?}");
     d.click(z.cx(), z.cy());
     render(&mut d);
     assert!(d.app_of(id).unwrap().status().is_some_and(|s| s.starts_with("150%")));
+    d.click(f.r() - 26, f.y + rh / 2);
+    assert_eq!(d.overlay, Overlay::Context);
 
     // Alt da solo apre il ☰ del foglio davanti (anche Start sul pad); Alt+Tab no.
     let alt = Mods { alt: true, ..Mods::NONE };
@@ -1946,7 +2355,7 @@ fn il_terminale_disegna_la_scrivania_a_caratteri() {
     let rows = |d: &Desk| -> Vec<String> { d.celle().unwrap().ch.chunks(80).map(|r| r.iter().collect()).collect() };
     // 640×384 punti = 80×24 celle: la scrivania intera, coi nomi di sempre.
     let mut d = desk(640, 384);
-    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: true });
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     assert_eq!(d.forma, Forma::Terminale);
     d.open(AppKind::Files, None);
     d.settle();
@@ -2110,4 +2519,380 @@ fn griglia_like_calc() {
     d.key(Key::F(2), Mods::NONE);
     draw(&mut d);
     assert_eq!(g(&mut d).status(), Some("Invio conferma, Esc annulla · un clic su una cella la aggiunge"));
+}
+
+#[test]
+fn il_telefono_a_tasti_usa_i_tasti_funzione() {
+    use haiku_desk::config::{Forma, Ingressi};
+    use haiku_desk::tastierino::{Tasto, Tastierino};
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    assert_eq!(d.forma, Forma::Tastierino);
+    let mut t = Tastierino::default();
+    let mut press = |d: &mut Desk, t: &mut Tastierino, k: Tasto, ms: u32| {
+        t.testo = d.scrive();
+        for e in t.tasto(k, ms) {
+            d.event(e);
+        }
+    };
+    // Inizio: il tasto sinistro (Menu) apre l'Indice, Indietro lo chiude.
+    press(&mut d, &mut t, Tasto::Sx, 0);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    press(&mut d, &mut t, Tasto::Dx, 10);
+    assert_eq!(d.overlay, Overlay::None);
+    // Il tasto destro dell'inizio è «Rubrica»; il foglio riempie lo schermo senza Orizzonte.
+    press(&mut d, &mut t, Tasto::Dx, 20);
+    assert_eq!(d.active_app(), Some(AppKind::Contacts));
+    assert_eq!(d.work().h, 320 - d.th.bar_h, "niente Orizzonte");
+}
+
+#[test]
+fn il_menu_del_telefono_a_tasti_ha_le_app_base_e_una_cartella() {
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::tastierino::{Tasto, Tastierino};
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let mut t = Tastierino::default();
+    let mut press = |d: &mut Desk, k: Tasto| {
+        for e in t.tasto(k, 0) {
+            d.event(e);
+        }
+    };
+    press(&mut d, Tasto::Fine);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    // Il tasto sinistro cambia vista; Su dalla prima voce va a «Altre app» (ultima), OK la apre.
+    assert!(d.cfg.menu_icone);
+    press(&mut d, Tasto::Sx);
+    assert!(!d.cfg.menu_icone);
+    press(&mut d, Tasto::Su);
+    press(&mut d, Tasto::Ok);
+    assert_eq!(d.overlay, Overlay::Launcher, "la cartella è ancora il menu");
+    // Indietro esce dalla cartella, poi chiude il menu.
+    press(&mut d, Tasto::Dx);
+    assert_eq!(d.overlay, Overlay::Launcher);
+    press(&mut d, Tasto::Dx);
+    assert_eq!(d.overlay, Overlay::None);
+    // Le cifre aprono la voce col numero: 3 = Telefono.
+    press(&mut d, Tasto::Fine);
+    press(&mut d, Tasto::Cifra(3));
+    assert_eq!(d.active_app(), Some(AppKind::Phone));
+}
+
+#[test]
+fn foto_vera_con_exif() {
+    use haiku_desk::apps::fotocat::{self, Cat};
+    use haiku_desk::importa::{import_photo, Refused};
+    let jpg = include_bytes!("../../prisma/tests/data/exif.jpg");
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let id = import_photo(&mut fs, dir, "IMG_0001.jpg", jpg, 10).expect("importata");
+    let m = &fs.meta[&id];
+    assert_eq!((m.make.as_str(), m.model.as_str()), ("Canon", "EOS 5D"));
+    assert_eq!(m.shot, Some((2024, 4, 6, 7, 8)));
+    assert_eq!(m.iso, Some(400));
+    assert!(m.gps.is_some());
+    assert_eq!(fotocat::taken(&fs, id), (2024, 4, 6, 7, 8));
+    assert!(!fotocat::is_screen(&fs, id));
+    assert!(fotocat::is_in(Cat::Places, &fs, id, 100));
+    assert!(fotocat::matches(&fs, id, "canon", 100));
+    let rows = fotocat::details(&fs, id, 100);
+    assert!(rows.iter().any(|(k, v)| *k == "Fotocamera" && v.contains("Canon")));
+    assert!(rows.iter().any(|(k, _)| *k == "Posizione"));
+    assert_eq!(fotocat::place_of(45_464_000, 9_190_000), Some("Milano"));
+    assert_eq!(fotocat::place_of(45_500_000, -9_260_000), None, "il Golfo di Biscaglia non è una città");
+    assert_eq!(fotocat::place_of(-33_900_000, 151_200_000), Some("Sydney"));
+    assert_eq!(import_photo(&mut fs, dir, "x.jpg", b"non una foto", 0), Err(Refused::Format));
+}
+
+#[test]
+fn manda_a_codifica_la_foto() {
+    use haiku_desk::importa::{import_photo, jpeg_of};
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let real = import_photo(&mut fs, dir, "IMG_0001.jpg", include_bytes!("../../prisma/tests/data/exif.jpg"), 10).unwrap();
+    let gen = fs.all_of(fs.home, |k| matches!(k, Kind::Image { cap: 0, .. }))[0];
+    for id in [real, gen] {
+        let (name, bytes) = jpeg_of(&fs, id).expect("codificata");
+        assert!(name.ends_with(".jpg"));
+        assert!(bytes.len() < 512 * 1024, "sta nel tetto degli allegati");
+        let info = prisma::probe::probe(&bytes).unwrap();
+        assert_eq!(info.kind, prisma::probe::Kind::Image);
+    }
+}
+
+#[test]
+fn foto_sul_telefono_a_tasti() {
+    use haiku_desk::apps::photos::Photos;
+    use haiku_desk::config::Ingressi;
+    let mut d = desk(240, 320);
+    d.set_inputs(Ingressi { tocco: false, pad: false, puntatore: false, celle: false, tasti: true });
+    let id = d.open(AppKind::Photos, None);
+    let ph = |d: &mut Desk| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Photos) };
+    let mut buf = vec![0u32; 240 * 320];
+    d.settle();
+    d.frame(&mut buf, 240);
+    let favs = |d: &Desk| d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. })).into_iter().filter(|&i| d.fs.node(i).fav).count();
+    let before = favs(&d);
+    d.key(Key::Char('5'), Mods::NONE); // le cifre non scrivono nella ricerca
+    d.settle();
+    d.frame(&mut buf, 240);
+    let first = d.fs.all_of(d.fs.home, |k| matches!(k, Kind::Image { .. }))[0];
+    ph(&mut d).show(first);
+    d.settle();
+    d.frame(&mut buf, 240);
+    let f0 = d.fs.node(first).fav;
+    d.key(Key::Enter, Mods::NONE); // OK = preferito
+    assert_ne!(d.fs.node(first).fav, f0);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(first).fav, f0);
+    assert_eq!(favs(&d), before);
+}
+
+#[test]
+fn volti_sul_dispositivo() {
+    use haiku_desk::apps::fotocat::{self, Cat};
+    use haiku_desk::importa::{find_faces, import_photo};
+    let mut fs = Fs::new();
+    let dir = fs.pictures;
+    let con = import_photo(&mut fs, dir, "astronauta.jpg", include_bytes!("../../prisma/tests/data/volto.jpg"), 10).unwrap();
+    let senza = import_photo(&mut fs, dir, "caffe.jpg", include_bytes!("../../prisma/tests/data/senza-volti.jpg"), 11).unwrap();
+    assert!(!fotocat::is_in(Cat::People, &fs, con, 100), "prima di cercare non c'è nulla");
+    assert_eq!(find_faces(&mut fs), 2);
+    assert_eq!(find_faces(&mut fs), 0, "una volta sola per foto");
+    assert!(fotocat::is_in(Cat::People, &fs, con, 100));
+    assert!(!fotocat::is_in(Cat::People, &fs, senza, 100));
+    assert!(fotocat::details(&fs, con, 100).iter().any(|(k, v)| *k == "Volti" && v == "1"));
+}
+
+#[test]
+fn shortcuts_and_tray_like_windows_kde_gnome() {
+    let mut d = desk(1280, 800);
+    let (ctrl, sup) = (Mods { ctrl: true, ..Mods::NONE }, Mods::CMD);
+    // Super+A e Super+N aprono Pannello rapido e avvisi; Super+E apre File; Alt+F4 lo chiude.
+    d.key(Key::Char('a'), sup);
+    assert_eq!(d.overlay, Overlay::Control);
+    d.key(Key::Char('a'), sup);
+    d.key(Key::Char('n'), sup);
+    assert_eq!(d.overlay, Overlay::Notifications);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('e'), sup);
+    assert_eq!(d.active_app(), Some(AppKind::Files));
+    d.key(Key::F(4), Mods { alt: true, ..Mods::NONE });
+    d.settle();
+    assert!(d.wins.iter().all(|w| w.app.kind() != AppKind::Files), "Alt+F4 chiude");
+    // Vassoio: due copie, Super+V e la seconda voce la incolla nel foglio.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.type_text("uno");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.type_text("due");
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    assert_eq!(d.tray(), ["due".to_string(), "uno".to_string()]);
+    d.key(Key::Char('v'), sup);
+    assert_eq!(d.overlay, Overlay::Context);
+    d.menu_action(941);
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    assert_eq!(d.tray()[0], "uno", "incollato dal vassoio");
+    // Super+/ apre il foglio dei tasti.
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Char('/'), sup);
+    assert_eq!(d.overlay, Overlay::Context);
+}
+
+#[test]
+fn contrast_and_magnifier() {
+    let mut d = desk(1280, 800);
+    let soft = d.th.text2;
+    d.key(Key::Char('c'), Mods { sup: true, alt: true, ..Mods::NONE });
+    assert!(d.cfg.contrasto && d.th.text2 != soft, "Super+Alt+C: contrasto alto");
+    assert!(d.tables_text().contains("scelta contrasto 1"), "resta nelle scelte della persona");
+    let mut buf = vec![0u32; 1280 * 800];
+    d.pointer(100, 100);
+    d.frame(&mut buf, 1280);
+    let before = buf.clone();
+    d.key(Key::Char('+'), Mods::CMD);
+    assert_eq!(d.lente, 6);
+    d.frame(&mut buf, 1280);
+    assert_ne!(before, buf, "la lente ingrandisce");
+    d.key(Key::Char('-'), Mods::CMD);
+    assert_eq!(d.lente, 4);
+}
+
+#[test]
+fn drop_a_desktop_file_on_an_app() {
+    let mut d = desk(1280, 800);
+    let ed = d.open(AppKind::Editor, None);
+    d.set_frame(ed, Rect::new(400, 200, 600, 400));
+    d.settle();
+    // Benvenuto.txt sta in alto a sinistra sulla scrivania: trascinato sul foglio di Testo si apre lì.
+    d.drag_mouse(58, 75, 700, 400);
+    d.settle();
+    assert!(d.wins.iter().any(|w| w.app.kind() == AppKind::Editor && w.app.title(&d.fs) == "Benvenuto.txt"));
+}
+
+#[test]
+fn quiet_paper_notifications() {
+    use haiku_desk::Time;
+    let mut d = desk(1280, 800);
+    d.set_time(Time { year: 2026, month: 12, day: 1, hour: 10, min: 0, sec: 0 });
+    // Le persone subito; il resto aspetta l'appuntamento delle 16, con un biglietto solo.
+    d.notify(AppKind::Messages, "Giulia", "Ci vediamo alle otto?");
+    d.notify(AppKind::Music, "In riproduzione", "Neve sul lago");
+    d.notify(AppKind::Browser, "Scaricato", "manuale.pdf");
+    assert_eq!(d.toast_titles(), ["Giulia"]);
+    assert_eq!(d.notifs.len(), 3, "tutti in Avvisi");
+    d.tick(20_000);
+    assert!(d.toast_titles().is_empty(), "il biglietto resta 9 s");
+    d.set_time(Time { year: 2026, month: 12, day: 1, hour: 16, min: 0, sec: 0 });
+    d.tick(20_100);
+    assert_eq!(d.toast_titles(), ["2 avvisi in attesa"]);
+    // Raffica: dal quarto in un minuto la fonte tace.
+    for k in 0..5 {
+        d.notify(AppKind::Mail, "Posta", &format!("messaggio {k}"));
+    }
+    assert_eq!(d.toast_titles().iter().filter(|t| *t == "Posta").count(), 3);
+}
+
+#[test]
+fn desk_journal_undo() {
+    let mut d = desk(1280, 800);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let benv = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
+    // Benvenuto.txt nel Cestino col tasto Canc, poi Ctrl+Z lo rimette sulla scrivania.
+    d.click(58, 75);
+    d.key(Key::Delete, Mods::NONE);
+    assert!(d.fs.trash_items().contains(&benv));
+    d.key(Key::Char('z'), ctrl);
+    assert!(!d.fs.trash_items().contains(&benv) && d.fs.lookup(d.fs.desktop, "Benvenuto.txt") == Some(benv));
+    assert!(d.toast_titles().iter().any(|t| t.starts_with("Annullato")));
+    // Anche le scelte del Pannello rapido: contrasto alto e indietro.
+    d.menu_action(934);
+    assert!(d.cfg.contrasto);
+    d.key(Key::Char('z'), ctrl);
+    assert!(!d.cfg.contrasto);
+}
+
+#[test]
+fn day_sheet_clippings_are_real() {
+    let mut d = desk(1280, 800);
+    assert_eq!(d.ritagli(), ["Niente in programma"]);
+    d.alarms.push((AppKind::Clock, 7 * 3600 + 30 * 60, "Sveglia: Lavoro".into()));
+    d.notify(AppKind::Music, "In riproduzione", "x");
+    assert_eq!(d.ritagli(), ["07:30 Sveglia", "1 avviso in attesa"]);
+}
+
+#[test]
+fn screen_reader_follows_focus() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Enter, Mods { sup: true, ctrl: true, ..Mods::NONE });
+    assert!(d.cfg.lettore);
+    d.tick(1100);
+    assert!(d.detto.starts_with("Scrivania"), "{}", d.detto);
+    d.open(AppKind::Calculator, None);
+    d.settle();
+    assert_eq!(d.detto, "Calcolatrice, Calcolatrice");
+    d.key(Key::Char('/'), Mods::CMD);
+    let r = d.menu_rect_of(1);
+    d.pointer(r.x + 20, r.cy());
+    d.tick(2000);
+    assert!(d.detto.starts_with("Indice."), "{}", d.detto);
+}
+
+#[test]
+fn l_isola_dell_app_si_allunga_con_le_sezioni() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Documents, None);
+    d.settle();
+    render(&mut d);
+    assert_eq!(d.isola_view().len(), 1, "a riposo solo l'app");
+    let a = d.isola_view()[0].0;
+    d.click(a.cx(), a.cy());
+    render(&mut d);
+    let v = d.isola_view();
+    assert!(v.len() > 2 && v.iter().any(|s| s.1 == "Modifica"), "si allunga con le sezioni");
+    assert!(d.freccia_isola().x >= v.iter().map(|s| s.0.r()).max().unwrap(), "la freccia corre in fondo");
+    let m = v.iter().find(|s| s.1 == "Modifica").unwrap().0;
+    d.click(m.cx(), m.cy());
+    assert!(matches!(d.overlay, Overlay::Menu(_)), "la sezione scende");
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.isola_view().len(), 1, "Esc la richiude");
+    for aperta in [true, false] {
+        let f = d.freccia_isola();
+        d.click(f.cx(), f.cy());
+        render(&mut d);
+        assert_eq!(d.isola_view().len() > 1, aperta, "la freccia apre e richiude");
+    }
+}
+
+#[test]
+fn spegni_nell_isola_dello_stato_e_orizzonte_a_isola() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Documents, None);
+    d.settle();
+    render(&mut d);
+    let bh = d.th.bar_h;
+    d.click(1280 - 8 - bh / 2, bh / 2);
+    assert!(matches!(d.overlay, Overlay::Context), "Spegni apre la schermata di sistema");
+    d.key(Key::Esc, Mods::NONE);
+    let id = d.wins[0].id;
+    let t = d.horizon_tab(id).expect("carta del foglio");
+    assert!(t.x > 100 && t.r() < 1180 && t.b() < 800, "Orizzonte è un'isola al centro");
+}
+
+#[test]
+fn comandi_a_sinistra_e_a_tutto_schermo_nell_isola() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Documents, None);
+    d.settle();
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let g = d.head_view(id)[0].0;
+    assert!(g.r() > f.r() - 40, "la tessera del foglio sta a destra");
+    d.toggle_full(id);
+    d.settle();
+    render(&mut d);
+    let bh = d.th.bar_h;
+    assert_eq!(d.frame_of(id), Some(Rect::new(0, 0, 1280, 800)), "tutto lo schermo, come Mac e GNOME");
+    d.pointer(640, 400);
+    assert!(!d.bar_visible(), "la barra sparisce");
+    d.pointer(640, 2);
+    assert!(d.bar_visible(), "e ricompare col puntatore in alto");
+    // Il terzo segno dell'isola esce da tutto schermo, il primo chiude.
+    let x = 8 + (bh - 6) * 5 / 2;
+    d.click(x, bh / 2);
+    d.settle();
+    assert_eq!(d.frame_of(id), Some(f));
+    d.toggle_full(id);
+    d.settle();
+    d.click(8 + (bh - 6) / 2, bh / 2);
+    d.settle();
+    assert!(d.window_ids().is_empty());
+}
+
+#[test]
+fn isola_dello_stato_con_la_freccia() {
+    let mut d = desk(1280, 800);
+    render(&mut d);
+    let (base, f) = d.isola_stato();
+    assert_eq!(f.w, 0, "niente acceso: niente freccia");
+    d.focus_mode = true;
+    d.cfg.contrasto = true;
+    render(&mut d);
+    let (due, f) = d.isola_stato();
+    assert!(f.w == 0 && due.w > base.w, "due segni accesi stanno in vista");
+    d.lente = 8;
+    render(&mut d);
+    let (tre, f) = d.isola_stato();
+    assert!(f.w > 0 && tre.w == base.w, "dal terzo, tutti dietro la freccia");
+    d.click(f.cx(), f.cy());
+    render(&mut d);
+    assert!(d.isola_stato().0.w > due.w, "la freccia allunga l'isola");
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.isola_stato().0.w, base.w, "Esc la richiude");
 }

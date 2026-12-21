@@ -59,6 +59,8 @@ pub struct Entry {
     pub source: String,
     pub css: Vec<String>,
     pub security: Security,
+    /// Colore chiesto dal sito per la cornice (`<meta name="theme-color">`).
+    pub theme: Option<u32>,
     pub scroll: f32,
     /// Immagini decodificate della pagina.
     pub images: ImageCache,
@@ -77,11 +79,22 @@ pub struct Tab {
     /// Testo nella barra degli indirizzi (modificabile).
     pub address: String,
     pub editing: bool,
+    /// Scheda privata: niente cronologia, cookie e cache a parte, cancellati alla chiusura.
+    pub private: bool,
+    /// Percorso di rete della scheda (0 = diretto, altri = una VPN; vedi `Connector::connect_via`).
+    pub route: u32,
+    /// Modo Lettura attivo (la pagina mostrata è il testo principale).
+    pub reader: bool,
+    /// Pagina viva: l'interprete con il suo documento (script, moduli, pulsanti); `None` per le
+    /// pagine ferme o tornando indietro.
+    pub js: Option<crate::js::Interp>,
+    /// Campo di testo con il fuoco (nodo del documento vivo).
+    pub focus: Option<usize>,
 }
 
 impl Tab {
     fn new() -> Self {
-        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false }
+        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None }
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -189,6 +202,8 @@ fn escape_html(s: &str) -> String {
 const INTERNAL_CSS: &str = "body{font-family:sans-serif;margin:16px;color:#102139;background:#f7efe7}\
 h1{font-size:1.4em;color:#de7b63} a{color:#102139} li{margin:4px 0} .warn{border:2px solid #de7b63;padding:8px}";
 
+const READER_CSS: &str = "body{max-width:640px;margin:16px auto;font-size:18px;line-height:1.6;font-family:serif;color:#102139;background:#f7efe7} h1{font-size:1.6em} img{max-width:100%} a{color:#102139} blockquote{margin:12px 24px}";
+
 pub struct Browser {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -199,6 +214,48 @@ pub struct Browser {
     /// Modello di URL di ricerca con `%s` (nessuno di default).
     pub search_template: Option<String>,
     pub state: MatchState,
+    /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
+    pub blocker: Option<crate::adblock::Blocker>,
+    /// Esegue gli script delle pagine (JavaScript in Rust, con tetti di passi e profondità).
+    pub scripts: bool,
+    /// Cookie e cache delle schede private (una sola sessione privata, cancellata con l'ultima scheda privata).
+    pub private_cookies: Option<crate::net::CookieJar>,
+    /// Uscita di `console` e errori degli script dell'ultima pagina caricata.
+    pub console: Vec<String>,
+    /// Interprete dell'ultima pagina scaricata, che `push_entry` dà alla scheda.
+    pending_js: Option<crate::js::Interp>,
+    /// File arrivati invece di una pagina (`Content-Disposition: attachment` o tipo non testuale):
+    /// la scheda resta dov'era, chi usa il Browser li salva e li toglie.
+    pub downloads: Vec<Download>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub url: String,
+    pub name: String,
+    pub ctype: String,
+    pub body: Vec<u8>,
+}
+
+/// Nome del file: `filename=` di `Content-Disposition`, poi l'ultimo pezzo del percorso.
+fn download_name(resp: &Response) -> String {
+    let cd = resp.headers.get("content-disposition").unwrap_or("");
+    let from_cd = cd.split(';').find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.trim().eq_ignore_ascii_case("filename").then(|| v.trim().trim_matches('"').to_string())
+    });
+    let path = resp.url.path();
+    let last = path.rsplit('/').next().unwrap_or("");
+    let name = from_cd.unwrap_or_else(|| last.to_string());
+    // Niente percorsi né caratteri di controllo nel nome.
+    let name: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    if name.is_empty() || name.starts_with('.') { String::from("scaricato") } else { name }
+}
+
+fn is_download(resp: &Response) -> bool {
+    let ct = resp.content_type().unwrap_or("text/html").to_ascii_lowercase();
+    let attach = resp.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
+    (200..300).contains(&resp.status) && (attach || !(ct.starts_with("text/") || ct.starts_with("application/xhtml")))
 }
 
 impl Browser {
@@ -211,6 +268,12 @@ impl Browser {
             viewport,
             search_template: None,
             state: MatchState::default(),
+            blocker: Some(crate::adblock::Blocker::with_defaults()),
+            scripts: true,
+            private_cookies: None,
+            console: Vec::new(),
+            pending_js: None,
+            downloads: Vec::new(),
         }
     }
 
@@ -230,17 +293,44 @@ impl Browser {
         self.active
     }
 
+    /// Apre una scheda privata e la seleziona.
+    pub fn new_private_tab(&mut self) -> usize {
+        let i = self.new_tab();
+        self.tabs[i].private = true;
+        i
+    }
+
     pub fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() {
             return;
         }
         self.tabs.remove(i);
+        if !self.tabs.iter().any(|t| t.private) {
+            self.private_cookies = None;
+        }
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new());
         }
         if self.active >= self.tabs.len() || self.active > i {
             self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
         }
+    }
+
+    /// Addormenta le schede: via pagina disposta, interprete e immagini (restano indirizzo, titolo
+    /// e sorgente). `true` se qualcosa è stato liberato; al risveglio si ricarica (`asleep`).
+    pub fn nap(&mut self) -> bool {
+        let mut any = false;
+        for t in self.tabs.iter_mut().filter(|t| t.page.is_some()) {
+            (t.page, t.js, t.focus, any) = (None, None, None, true);
+            t.entries.iter_mut().for_each(|e| e.images.entries.clear());
+        }
+        any
+    }
+
+    /// La scheda attiva dorme: ha una pagina da mostrare ma nessuna disposizione.
+    pub fn asleep(&self) -> bool {
+        let t = self.tab();
+        t.page.is_none() && t.current().is_some_and(|e| !e.url.starts_with("about:"))
     }
 
     pub fn select_tab(&mut self, i: usize) {
@@ -297,6 +387,12 @@ impl Browser {
 
     /// Apre un URL nella scheda attiva (nuova voce di cronologia).
     pub fn navigate<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, url: Url) {
+        self.load(client, measure, crate::http::Request::get(url))
+    }
+
+    /// Carica una richiesta (GET o l'invio di un modulo) nella scheda attiva.
+    pub fn load<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, req: crate::http::Request) {
+        let url = req.url.clone();
         if url.scheme() == "about" {
             let html = self.about_page(&url.path());
             return self.show_internal(&url.to_string(), &html, measure);
@@ -317,11 +413,30 @@ impl Browser {
                 }
             }
         }
-        let entry = match client.get(&url) {
+        // Percorso e riservatezza della scheda: cookie e cache privati si scambiano per la durata della richiesta.
+        client.route = self.tab().route;
+        let private = self.tab().private;
+        let saved = if private {
+            let jar = self.private_cookies.take().unwrap_or_else(crate::net::CookieJar::new);
+            Some((core::mem::replace(&mut client.cookies, Some(jar)), client.cache.take()))
+        } else {
+            None
+        };
+        let entry = match client.send(req) {
+            Ok(resp) if is_download(&resp) => {
+                let ctype = String::from(resp.content_type().unwrap_or(""));
+                self.downloads.push(Download { url: resp.url.to_string(), name: download_name(&resp), ctype, body: resp.body });
+                if let Some((cookies, cache)) = saved {
+                    self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
+                    client.cache = cache;
+                }
+                return;
+            }
             Ok(resp) => self.entry_from_response(client, resp),
             Err(HttpError::Certificate(why)) => Entry {
                 url: url.to_string(),
                 title: String::from("Connessione non sicura"),
+                theme: None,
                 source: alloc::format!(
                     "<title>Connessione non sicura</title><h1>Connessione non sicura</h1><div class=warn><p>Il certificato di <b>{}</b> non è valido ({}).</p><p>La pagina non è stata caricata per proteggere i tuoi dati.</p></div>",
                     escape_html(&url.host_str()),
@@ -343,6 +458,7 @@ impl Browser {
                 Entry {
                     url: url.to_string(),
                     title: String::from("Errore di caricamento"),
+                    theme: None,
                     source: alloc::format!(
                         "<title>Errore di caricamento</title><h1>Impossibile caricare la pagina</h1><p><code>{}</code></p><p>{}</p>{}",
                         escape_html(&url.to_string()),
@@ -356,6 +472,10 @@ impl Browser {
                 }
             }
         };
+        if let Some((cookies, cache)) = saved {
+            self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
+            client.cache = cache;
+        }
         self.push_entry(entry, measure);
         self.scroll_to_fragment();
     }
@@ -388,11 +508,56 @@ impl Browser {
             alloc::format!("<p>Contenuto di tipo <code>{}</code> ({} byte): non visualizzabile.</p>", escape_html(&ctype), resp.body.len())
         };
         // Fogli esterni: stessa sessione, con lo stesso vincolo di sicurezza (niente http in pagine https).
-        let doc = crate::html::parse(&source);
+        let mut source = source;
+        let mut doc = crate::html::parse(&source);
+        let page_host = resp.url.host_str();
+        self.console.clear();
+        if self.scripts && ctype.starts_with("text/html") && doc.find("script").is_some() {
+            let base = resp.url.clone();
+            let blocker = &mut self.blocker;
+            let mut fetch = |u: &str| -> Option<String> {
+                let link = Url::parse_with_base(u, Some(&base)).ok()?;
+                if !matches!(link.scheme(), "http" | "https") || (security == Security::Secure && link.scheme() != "https") {
+                    return None;
+                }
+                if blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Script), crate::adblock::Verdict::Block(_))) {
+                    return None;
+                }
+                let r = client.get(&link).ok()?;
+                (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
+            };
+            // Script esterni scaricati prima: durante l'esecuzione la rete serve ai `fetch`.
+            let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n)?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
+            let mut it = crate::js::dom::live(doc, &resp.url.origin());
+            let secure = security == Security::Secure;
+            let mut look = |u: &str| pre.iter().find(|p| p.0 == u).map(|p| p.1.clone());
+            let (blocker, base) = (&mut self.blocker, &resp.url);
+            crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, base, secure), |it| crate::js::dom::run_in(it, &mut look));
+            pump(client, &mut self.blocker, &mut it, &resp.url, secure);
+            self.console = core::mem::take(&mut it.log);
+            source = live_source(&mut it, None);
+            doc = crate::html::parse(&source);
+            self.pending_js = Some(it);
+        } else if ctype.starts_with("text/html") && ["form", "input", "button", "textarea", "select"].iter().any(|t| doc.find(t).is_some()) {
+            // Moduli senza script: la pagina è viva lo stesso (campi da riempire, invio).
+            let mut it = crate::js::dom::live(doc, &resp.url.origin());
+            source = live_source(&mut it, None);
+            doc = crate::html::parse(&source);
+            self.pending_js = Some(it);
+        }
         let mut css = Vec::new();
+        if let Some(b) = &self.blocker {
+            let c = b.cosmetic_css(&page_host);
+            if !c.is_empty() {
+                css.push(c);
+            }
+        }
         for link in crate::stylesheet_links(&doc, &resp.url) {
             if security == Security::Secure && link.scheme() != "https" {
                 continue; // contenuto misto bloccato
+            }
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Stylesheet), crate::adblock::Verdict::Block(_))) {
+                continue;
             }
             if let Ok(r) = client.get(&link) {
                 if (200..300).contains(&r.status) {
@@ -406,6 +571,9 @@ impl Browser {
             if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
                 continue;
             }
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
+                continue;
+            }
             if let Ok(r) = client.get(&link) {
                 if (200..300).contains(&r.status) {
                     if let Some(img) = crate::image::decode(&r.body) {
@@ -414,7 +582,7 @@ impl Browser {
                 }
             }
         }
-        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), source, css, security, scroll: 0.0, images }
+        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
 
     fn show_internal(&mut self, url: &str, html: &str, measure: &dyn TextMeasure) {
@@ -422,6 +590,7 @@ impl Browser {
         let e = Entry {
             url: url.to_string(),
             title: doc.title().unwrap_or_default(),
+            theme: doc.theme_color(),
             source: html.to_string(),
             css: alloc::vec![INTERNAL_CSS.to_string()],
             security: Security::Internal,
@@ -432,7 +601,7 @@ impl Browser {
     }
 
     fn push_entry(&mut self, e: Entry, measure: &dyn TextMeasure) {
-        if !e.url.starts_with("about:") {
+        if !e.url.starts_with("about:") && !self.tab().private {
             self.history.push((e.url.clone(), e.title.clone()));
             if self.history.len() > MAX_HISTORY {
                 self.history.remove(0);
@@ -444,6 +613,8 @@ impl Browser {
         }
         tab.entries.push(e);
         tab.index = tab.entries.len() - 1;
+        tab.focus = None;
+        self.tabs[self.active].js = self.pending_js.take();
         self.relayout(measure);
     }
 
@@ -457,13 +628,27 @@ impl Browser {
             return;
         };
         let base = Url::parse(&e.url).ok();
-        let css: Vec<&str> = e.css.iter().map(String::as_str).collect();
-        let (_, page) = crate::render_html_with_images(&e.source, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
+        let reader = if tab.reader { crate::reader::reader_html(&crate::html::parse(&e.source)) } else { None };
+        tab.reader = reader.is_some();
+        let (src, css): (&str, Vec<&str>) = match &reader {
+            Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
+            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).collect()),
+        };
+        let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
         tab.address = e.url.clone();
         tab.page = Some(page);
         let max = Self::max_scroll_of(tab, vp.1);
         let e = &mut tab.entries[tab.index];
         e.scroll = e.scroll.clamp(0.0, max);
+    }
+
+    /// Attiva o disattiva il modo Lettura della scheda attiva; `true` se ora è attivo
+    /// (resta spento se la pagina non ha un testo principale da leggere).
+    pub fn toggle_reader(&mut self, measure: &dyn TextMeasure) -> bool {
+        let t = self.tab_mut();
+        t.reader = !t.reader;
+        self.relayout(measure);
+        self.tab().reader
     }
 
     pub fn resize(&mut self, viewport: (f32, f32), measure: &dyn TextMeasure) {
@@ -476,6 +661,7 @@ impl Browser {
             return false;
         }
         self.tab_mut().index -= 1;
+        (self.tab_mut().js, self.tab_mut().focus) = (None, None);
         self.relayout(measure);
         true
     }
@@ -537,7 +723,11 @@ impl Browser {
     /// Clic nel contenuto (coordinate della finestra): segue un collegamento se c'è.
     pub fn click<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, x: f32, y: f32) -> bool {
         let scroll = self.scroll();
-        let href = self.tab().page.as_ref().and_then(|p| p.link_at(x, y + scroll)).map(|s| s.to_string());
+        let href = self.tab().page.as_ref().and_then(|p| p.link_at_scrolled(x, y + scroll, scroll)).map(|s| s.to_string());
+        if let Some(id) = href.as_deref().and_then(|h| h.strip_prefix("hk:")).and_then(|k| k.parse().ok()) {
+            return self.activate(client, measure, id);
+        }
+        self.tab_mut().focus = None;
         match href.and_then(|h| Url::parse(&h).ok()) {
             Some(u) if matches!(u.scheme(), "http" | "https" | "about") => {
                 self.navigate(client, measure, u);
@@ -545,6 +735,197 @@ impl Browser {
             }
             _ => false,
         }
+    }
+
+    /// Clic su un elemento vivo `id`: fuoco ai campi, spunta alle caselle, evento `click` agli
+    /// script, poi (se nessuno l'ha impedito) invio del modulo o il collegamento.
+    /// Opzioni di un `<select>` della pagina viva e quella scelta; `None` se `id` non è un select.
+    pub fn options(&self, id: usize) -> Option<(Vec<String>, usize)> {
+        let it = self.tab().js.as_ref()?;
+        (it.doc.element(id)?.name == "select").then_some(())?;
+        let opts = it.doc.find_all_in(id, "option");
+        let sel = opts.iter().position(|&o| it.doc.element(o).is_some_and(|x| x.attr("selected").is_some())).unwrap_or(0);
+        Some((opts.iter().map(|&o| String::from(it.doc.text_content(o).trim())).collect(), sel))
+    }
+
+    /// Sceglie l'opzione `k` del `<select>` `id` e manda `input` e `change` agli script.
+    pub fn choose(&mut self, measure: &dyn TextMeasure, id: usize, k: usize) {
+        let Some(mut it) = self.tab_mut().js.take() else { return };
+        for (i, o) in it.doc.find_all_in(id, "option").into_iter().enumerate() {
+            set_attr(&mut it.doc, o, "selected", (i == k).then_some(""));
+        }
+        for ev in ["input", "change"] {
+            crate::js::dom::dispatch(&mut it, id, ev, None);
+        }
+        let _ = it.run_micro();
+        self.tab_mut().js = Some(it);
+        self.refresh_live(measure);
+    }
+
+    pub fn activate<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure, id: usize) -> bool {
+        let Some(mut it) = self.tab_mut().js.take() else { return false };
+        let Some(e) = it.doc.element(id) else {
+            self.tab_mut().js = Some(it);
+            return false;
+        };
+        let (name, ty) = (e.name.clone(), e.attr("type").unwrap_or("").to_ascii_lowercase());
+        let field = name == "textarea" || (name == "input" && !matches!(ty.as_str(), "submit" | "button" | "reset" | "checkbox" | "radio" | "image" | "hidden"));
+        self.tab_mut().focus = field.then_some(id);
+        if name == "input" && (ty == "checkbox" || ty == "radio") {
+            let on = ty == "radio" || e.attr("checked").is_none();
+            if ty == "radio" {
+                let group = e.attr("name").map(String::from);
+                for n in it.doc.find_all("input") {
+                    if it.doc.element(n).is_some_and(|o| o.attr("type") == Some("radio") && o.attr("name").map(String::from) == group) {
+                        set_attr(&mut it.doc, n, "checked", None);
+                    }
+                }
+            }
+            set_attr(&mut it.doc, id, "checked", on.then_some(""));
+        }
+        let (base, secure) = self.tab().current().map_or((None, false), |e| (Url::parse(&e.url).ok(), e.security == Security::Secure));
+        let ok = match &base {
+            Some(b) => {
+                let blocker = &mut self.blocker;
+                crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, b, secure), |it| crate::js::dom::dispatch(it, id, "click", None))
+            }
+            None => crate::js::dom::dispatch(&mut it, id, "click", None),
+        };
+        let _ = it.run_micro();
+        let _ = it.run_timers(50);
+        self.pump_tab(client, &mut it);
+        let submit = (name == "button" && !matches!(ty.as_str(), "button" | "reset")) || (name == "input" && matches!(ty.as_str(), "submit" | "image"));
+        let mut req = None;
+        if ok && submit {
+            req = self.form_request(&mut it, id);
+        } else if ok && !field {
+            let base = self.tab().current().and_then(|e| Url::parse(&e.url).ok());
+            req = ancestor(&it.doc, id, "a").and_then(|a| it.doc.element(a)?.attr("href").map(String::from)).and_then(|h| Url::parse_with_base(&h, base.as_ref()).ok()).map(crate::http::Request::get);
+        }
+        self.tab_mut().js = Some(it);
+        match req {
+            Some(r) => self.load(client, measure, r),
+            None => self.refresh_live(measure),
+        }
+        true
+    }
+
+    /// Richiesta dell'invio del modulo che contiene `from` (evento `submit` agli script prima):
+    /// campi `name=valore` in `application/x-www-form-urlencoded`, GET nell'indirizzo o POST.
+    fn form_request(&self, it: &mut crate::js::Interp, from: usize) -> Option<crate::http::Request> {
+        let form = ancestor(&it.doc, from, "form")?;
+        if !crate::js::dom::dispatch(it, form, "submit", None) {
+            return None;
+        }
+        let mut pairs = Vec::new();
+        for n in it.doc.descendants(form) {
+            let Some(e) = it.doc.element(n) else { continue };
+            let (Some(k), false) = (e.attr("name"), e.attr("disabled").is_some()) else { continue };
+            let ty = e.attr("type").unwrap_or("").to_ascii_lowercase();
+            let v = match e.name.as_str() {
+                "input" if matches!(ty.as_str(), "checkbox" | "radio") && e.attr("checked").is_none() => continue,
+                "input" if matches!(ty.as_str(), "submit" | "image" | "button" | "reset") && n != from => continue,
+                "input" if matches!(ty.as_str(), "checkbox" | "radio") => String::from(e.attr("value").unwrap_or("on")),
+                "input" | "button" => String::from(e.attr("value").unwrap_or("")),
+                "textarea" => it.doc.text_content(n),
+                "select" => {
+                    let opts = it.doc.find_all_in(n, "option");
+                    let o = opts.iter().copied().find(|&o| it.doc.element(o).is_some_and(|x| x.attr("selected").is_some())).or(opts.first().copied());
+                    o.map(|o| it.doc.element(o).and_then(|x| x.attr("value").map(String::from)).unwrap_or_else(|| it.doc.text_content(o))).unwrap_or_default()
+                }
+                _ => continue,
+            };
+            if e.name == "button" && n != from {
+                continue;
+            }
+            pairs.push(alloc::format!("{}={}", form_enc(k), form_enc(&v)));
+        }
+        let body = pairs.join("&");
+        let fe = it.doc.element(form)?;
+        let base = self.tab().current().and_then(|e| Url::parse(&e.url).ok());
+        let mut url = Url::parse_with_base(fe.attr("action").unwrap_or(""), base.as_ref()).ok()?;
+        if fe.attr("method").is_some_and(|m| m.eq_ignore_ascii_case("post")) {
+            let mut r = crate::http::Request::get(url);
+            r.method = String::from("POST");
+            r.headers.set("Content-Type", "application/x-www-form-urlencoded");
+            r.body = body.into_bytes();
+            Some(r)
+        } else {
+            url.set_query(Some(&body));
+            Some(crate::http::Request::get(url))
+        }
+    }
+
+    /// Scrive nel campo col fuoco (`\u{8}` cancella l'ultimo carattere); evento `input` agli script.
+    pub fn type_text(&mut self, measure: &dyn TextMeasure, text: &str) -> bool {
+        let tab = self.tab_mut();
+        let (Some(id), Some(it)) = (tab.focus, tab.js.as_mut()) else { return false };
+        let Some(e) = it.doc.element(id) else { return false };
+        let area = e.name == "textarea";
+        let mut v = if area { it.doc.text_content(id) } else { String::from(e.attr("value").unwrap_or("")) };
+        for c in text.chars() {
+            if c == '\u{8}' {
+                v.pop();
+            } else {
+                v.push(c);
+            }
+        }
+        if area {
+            for c in it.doc.children(id).to_vec() {
+                it.doc.detach(c);
+            }
+            let t = it.doc.create(crate::dom::NodeData::Text(v));
+            it.doc.append(id, t);
+        } else {
+            set_attr(&mut it.doc, id, "value", Some(&v));
+        }
+        crate::js::dom::dispatch(it, id, "input", None);
+        self.refresh_live(measure);
+        true
+    }
+
+    /// Invio nel campo col fuoco: invia il suo modulo.
+    pub fn submit_focus<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) -> bool {
+        let Some(id) = self.tab().focus else { return false };
+        let Some(mut it) = self.tab_mut().js.take() else { return false };
+        let req = self.form_request(&mut it, id);
+        self.tab_mut().js = Some(it);
+        match req {
+            Some(r) => self.load(client, measure, r),
+            None => self.refresh_live(measure),
+        }
+        true
+    }
+
+    /// Esegue i `fetch` in attesa della scheda attiva (dopo `type_text`, che non ha la rete); `true`
+    /// se ce n'erano.
+    pub fn pump<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) -> bool {
+        let Some(mut it) = self.tab_mut().js.take() else { return false };
+        let any = !it.requests.is_empty();
+        self.pump_tab(client, &mut it);
+        self.tab_mut().js = Some(it);
+        if any {
+            self.refresh_live(measure);
+        }
+        any
+    }
+
+    fn pump_tab<C: Connector>(&mut self, client: &mut Client<C>, it: &mut crate::js::Interp) {
+        let Some(e) = self.tab().current() else { return };
+        let (Ok(base), secure) = (Url::parse(&e.url), e.security == Security::Secure) else { return };
+        pump(client, &mut self.blocker, it, &base, secure);
+    }
+
+    /// Ridisegna la pagina viva dopo un cambio del suo documento (script, campi).
+    pub fn refresh_live(&mut self, measure: &dyn TextMeasure) {
+        let tab = self.tab_mut();
+        let focus = tab.focus;
+        let (Some(it), Some(e)) = (tab.js.as_mut(), tab.entries.get_mut(tab.index)) else { return };
+        e.source = live_source(it, focus);
+        e.title = it.doc.title().unwrap_or_default();
+        let log = core::mem::take(&mut it.log);
+        self.console.extend(log);
+        self.relayout(measure);
     }
 
     fn about_page(&self, which: &str) -> String {
@@ -573,6 +954,97 @@ impl Browser {
             }
         }
     }
+}
+
+/// Esegue i `fetch` della pagina con la rete del browser: stesse regole del resto (niente http in
+/// pagine https, blocco come `Xhr`), al massimo 32 per giro; poi fa girare le promesse e i timer.
+fn pump<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool) {
+    for _ in 0..4 {
+        if it.requests.is_empty() {
+            break;
+        }
+        pump_once(client, blocker, it, base, secure);
+        let _ = it.run_micro();
+        let _ = it.run_timers(50);
+    }
+}
+
+/// Un giro: le richieste in attesa (al massimo 32) e le loro risposte, senza far girare le promesse.
+fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool) {
+    let host = base.host_str();
+    {
+        for f in core::mem::take(&mut it.requests).into_iter().take(32) {
+            let link = Url::parse_with_base(&f.url, Some(base)).ok().filter(|l| matches!(l.scheme(), "http" | "https") && (!secure || l.scheme() == "https"));
+            let blocked = link.as_ref().is_some_and(|l| blocker.as_mut().is_some_and(|b| matches!(b.check(l, &host, crate::adblock::Kind::Xhr), crate::adblock::Verdict::Block(_))));
+            let res = link.filter(|_| !blocked).and_then(|l| {
+                let mut req = crate::http::Request::get(l);
+                req.method = f.method.clone();
+                for (k, v) in &f.headers {
+                    req.headers.set(k, v);
+                }
+                req.body = f.body.clone().into_bytes();
+                let r = client.send(req).ok()?;
+                let body = decode_text(&r.body, r.charset().as_deref());
+                Some((r.status, r.url.to_string(), r.headers.0.clone(), body))
+            });
+            crate::js::fetch::respond(it, &f, res);
+        }
+    }
+}
+
+/// Campo col fuoco nella pagina viva.
+const LIVE_CSS: &str = "[data-hkf]{border:2px solid #2b59e8}";
+
+/// Imposta o toglie (`None`) un attributo dell'elemento `id`.
+fn set_attr(doc: &mut crate::dom::Document, id: usize, name: &str, v: Option<&str>) {
+    let Some(e) = doc.element_mut(id) else { return };
+    e.attrs.retain(|a| a.name != name);
+    if let Some(v) = v {
+        e.attrs.push(crate::html::tokenizer::Attribute { name: name.into(), value: v.into() });
+    }
+}
+
+/// Primo antenato (o se stesso) con questo nome.
+fn ancestor(doc: &crate::dom::Document, mut n: usize, name: &str) -> Option<usize> {
+    loop {
+        if doc.element(n).is_some_and(|e| e.name == name) {
+            return Some(n);
+        }
+        n = doc.parent(n)?;
+    }
+}
+
+/// `application/x-www-form-urlencoded`: spazi in `+`, il resto fuori da `*-._` in %XX.
+fn form_enc(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => o.push(b as char),
+            b' ' => o.push('+'),
+            _ => o.push_str(&alloc::format!("%{b:02X}")),
+        }
+    }
+    o
+}
+
+/// Sorgente della pagina viva: marca con `data-hk` gli elementi che rispondono al clic (campi,
+/// pulsanti, ascoltatori), col `data-hkf` il campo col fuoco, e la serializza.
+fn live_source(it: &mut crate::js::Interp, focus: Option<usize>) -> String {
+    use crate::dom::Document;
+    let mut ids: Vec<usize> = it.listeners.iter().map(|l| l.node).filter(|&n| n != crate::js::dom::WINDOW && n != Document::ROOT).collect();
+    ids.extend(it.doc.descendants(Document::ROOT).into_iter().filter(|&n| it.doc.element(n).is_some_and(|e| matches!(e.name.as_str(), "button" | "input" | "textarea" | "select"))));
+    for id in ids {
+        set_attr(&mut it.doc, id, "data-hk", Some(&id.to_string()));
+    }
+    if let Some(f) = focus {
+        set_attr(&mut it.doc, f, "data-hkf", Some(""));
+    }
+    let mut out = String::new();
+    crate::js::dom::serialize(&it.doc, Document::ROOT, &mut out);
+    if let Some(f) = focus {
+        set_attr(&mut it.doc, f, "data-hkf", None);
+    }
+    out
 }
 
 #[cfg(test)]

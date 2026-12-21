@@ -91,7 +91,8 @@ impl Book {
             }
             put("URL", &esc(&c.web));
             put("NOTE", &esc(&c.note));
-            put("CATEGORIES", if c.fav { "Preferiti" } else { "" });
+            let cats: Vec<String> = c.fav.then(|| "Preferiti".into()).into_iter().chain(c.groups.iter().map(|g| esc(g))).collect();
+            put("CATEGORIES", &cats.join(","));
             put("END", "VCARD");
         }
         o
@@ -150,7 +151,15 @@ impl Book {
                 "BDAY" => x.bday = parse_bday(val),
                 "URL" => x.web = parts(val).join(";"),
                 "NOTE" => x.note = parts(val).join(";"),
-                "CATEGORIES" => x.fav |= val.split(',').any(|t| matches!(t.trim().to_lowercase().as_str(), "preferiti" | "favorites" | "starred in android")),
+                "CATEGORIES" => {
+                    for t in val.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
+                        match t.to_lowercase().as_str() {
+                            "preferiti" | "favorites" | "starred in android" => x.fav = true,
+                            _ if x.groups.len() < MAX_FIELDS && !x.groups.iter().any(|g| g == t) => x.groups.push(t.into()),
+                            _ => {}
+                        }
+                    }
+                }
                 _ => {}
             }
         }

@@ -94,7 +94,7 @@ version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
- "hybrid-array",
+ "hybrid-array 0.4.15",
 ]
 
 [[package]]
@@ -243,7 +243,7 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
- "hybrid-array",
+ "hybrid-array 0.4.15",
 ]
 
 [[package]]
@@ -516,6 +516,21 @@ name = "haiku-aml"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-appunti"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+ "haiku-testo",
+]
+
+[[package]]
+name = "haiku-archivio"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+]
+
+[[package]]
 name = "haiku-blk"
 version = "0.1.0"
 
@@ -569,21 +584,32 @@ name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-appunti",
+ "haiku-archivio",
  "haiku-browser",
  "haiku-calendario",
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-fotocamera",
+ "haiku-gestionale",
  "haiku-gpu",
  "haiku-gui",
+ "haiku-md",
+ "haiku-messaggi",
  "haiku-office",
  "haiku-orologio",
+ "haiku-password",
  "haiku-phonecore",
+ "haiku-portachiavi",
  "haiku-posta",
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
+ "haiku-telefono",
  "haiku-testo",
+ "haiku-voce",
+ "prisma",
  "web",
 ]
 
@@ -604,11 +630,27 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-fotocamera"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-fusion"
 version = "0.1.0"
 dependencies = [
  "haiku-mk",
  "haiku-profile",
+]
+
+[[package]]
+name = "haiku-gestionale"
+version = "0.1.0"
+dependencies = [
+ "haiku-archivio",
+ "haiku-md",
+ "haiku-testo",
 ]
 
 [[package]]
@@ -644,6 +686,7 @@ dependencies = [
  "haiku-gpu",
  "haiku-gui",
  "haiku-memcore",
+ "haiku-messaggi",
  "haiku-mk",
  "haiku-net",
  "haiku-nvgr",
@@ -656,13 +699,16 @@ dependencies = [
  "haiku-servertls",
  "haiku-sshd",
  "haiku-studio",
+ "haiku-trama",
  "haiku-updfetch",
+ "haiku-uvc",
  "haiku-virtio",
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
  "kintsugi",
  "napoletane",
+ "prisma",
  "rustls",
  "rustls-rustcrypto",
  "sysapps",
@@ -672,8 +718,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-md"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-memcore"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-messaggi"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+ "haiku-trama",
+]
 
 [[package]]
 name = "haiku-mk"
@@ -706,8 +764,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-password"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "p256",
+ "sha1",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "haiku-phonecore"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-portachiavi"
+version = "0.1.0"
+dependencies = [
+ "haiku-password",
+ "haiku-testo",
+]
 
 [[package]]
 name = "haiku-posta"
@@ -791,8 +869,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-telefono"
+version = "0.1.0"
+dependencies = [
+ "haiku-contatti",
+ "haiku-phonecore",
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-testo"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-trama"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "haiku-wg",
+ "kem",
+ "ml-kem",
+]
 
 [[package]]
 name = "haiku-updfetch"
@@ -804,7 +904,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-uvc"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-virtio"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-voce"
 version = "0.1.0"
 
 [[package]]
@@ -883,6 +991,15 @@ dependencies = [
 
 [[package]]
 name = "hybrid-array"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2d35805454dc9f8662a98d6d61886ffe26bd465f5960e0e55345c70d5c0d2a9"
+dependencies = [
+ "typenum",
+]
+
+[[package]]
+name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
@@ -897,6 +1014,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "generic-array",
+]
+
+[[package]]
+name = "keccak"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
+dependencies = [
+ "cpufeatures 0.2.17",
+]
+
+[[package]]
+name = "kem"
+version = "0.3.0-pre.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b8645470337db67b01a7f966decf7d0bafedbae74147d33e641c67a91df239f"
+dependencies = [
+ "rand_core",
+ "zeroize",
 ]
 
 [[package]]
@@ -929,6 +1065,18 @@ name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
+
+[[package]]
+name = "ml-kem"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8de49b3df74c35498c0232031bb7e85f9389f913e2796169c8ab47a53993a18f"
+dependencies = [
+ "hybrid-array 0.2.3",
+ "kem",
+ "rand_core",
+ "sha3",
+]
 
 [[package]]
 name = "napoletane"
@@ -1125,6 +1273,10 @@ checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
 dependencies = [
  "elliptic-curve",
 ]
+
+[[package]]
+name = "prisma"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
@@ -1381,6 +1533,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha3"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
+dependencies = [
+ "digest 0.10.7",
+ "keccak",
 ]
 
 [[package]]

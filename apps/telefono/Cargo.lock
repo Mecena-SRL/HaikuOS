@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "haiku-contatti"
+version = "0.1.0"
+dependencies = [
+ "haiku-phonecore",
+ "haiku-testo",
+]
+
+[[package]]
 name = "haiku-memcore"
 version = "0.1.0"
 
@@ -11,9 +19,22 @@ name = "haiku-phonecore"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-telefono"
+version = "0.1.0"
+dependencies = [
+ "haiku-contatti",
+ "haiku-phonecore",
+ "haiku-testo",
+]
+
+[[package]]
+name = "haiku-testo"
+version = "0.1.0"
+
+[[package]]
 name = "telefono"
 version = "0.1.0"
 dependencies = [
  "haiku-memcore",
- "haiku-phonecore",
+ "haiku-telefono",
 ]
