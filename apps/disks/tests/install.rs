@@ -37,7 +37,7 @@ fn installa_su_disco_vuoto() {
     ];
     assert_eq!(install::untar(&tar(&files)).len(), 9);
     let mut steps = Vec::new();
-    install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), &mut |s| steps.push(s)).unwrap();
+    install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
     let (t, h) = Table::read(&d).unwrap();
     assert!(h.ok());
@@ -138,7 +138,7 @@ fn procedura_guidata() {
     w.handle(Act::Next);
     assert_eq!(w.step, Step::Confirm);
     let user = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
-    assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto, user)));
+    assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto, user, 0)));
     w.step = Step::Done;
     assert_eq!(w.handle(Act::Next), Some(Cmd::Reboot));
 }
@@ -157,18 +157,18 @@ fn partizione_unica_e_accanto() {
     let g = Guid([7; 16]);
     let ops = [Op::NewTable { disk_guid: g }, Op::Create { guid: Guid([9; 16]), first: 2048, sectors: 2 << 20, kind: Kind::BasicData, name: "Altro".into(), format: Format::Wipe }];
     ops::apply(&d, &v, &ops, b"x").unwrap();
-    install::install(&d, &files(), b"seme", install::Mode::Free, &Default::default(), &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Free, &Default::default(), 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
     assert_eq!((t.parts[0].first, t.parts[0].name.as_str()), (2048, "Altro"));
     assert_eq!(slots::read(&d).map(|e| e.slot), Some(b'a'), "gli slot A/B ci sono anche accanto");
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
     // Poi cancella tutto con la partizione unica: due partizioni, nessuno slot.
-    install::install(&d, &files(), b"seme", install::Mode::Single, &Default::default(), &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Single, &Default::default(), 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BiosBoot, Kind::Efi, Kind::Kintsugi]);
     // E reinstalla in automatico sopra il vecchio schema.
-    install::install(&d, &files(), b"seme", install::Mode::Auto, &Default::default(), &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
     assert_eq!(Table::read(&d).unwrap().0.parts.len(), 5);
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
 }
@@ -178,7 +178,7 @@ fn utente_e_lingua_nel_pool() {
     use kintsugi::{BlockDevice, Pool};
     let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
     let u = install::Setup { english: true, name: "ivan".into(), password: "segreta".into() };
-    install::install(&d, &files(), b"seme", install::Mode::Single, &u, &mut |_| {}).unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Single, &u, 0, &mut |_| {}).unwrap();
     let (t, _) = Table::read(&d).unwrap();
     let p = t.parts.iter().find(|p| p.kind == Kind::Kintsugi).unwrap();
     let pd = haiku_disks::probe::part_dev(&d, p).unwrap();
@@ -206,9 +206,10 @@ fn sceglie_il_windows_da_restringere() {
     v.vols.insert(a, Volume { fs: Fs::Ntfs, label: "C".into(), used: Some(40 << 30), pool: None });
     v.vols.insert(b, Volume { fs: Fs::Ntfs, label: "D".into(), used: Some(10 << 30), pool: None });
     assert!(install::gap(&v).is_none());
-    let (g, new, take, name) = install::shrink_plan(&v).unwrap();
-    assert_eq!((g, name.as_str(), take), (b, "Dati", 64 * gb), "prende dal volume con più spazio, al massimo 64 GiB");
-    assert_eq!(new, 199 * gb - 64 * gb, "nuova taglia");
+    let sh = install::shrink_plan(&v).unwrap();
+    assert_eq!((sh.guid, sh.name.as_str(), sh.default_take()), (b, "Dati", 64 * gb), "prende dal volume con più spazio, al massimo 64 GiB");
+    assert_eq!(sh.part - sh.default_take(), 199 * gb - 64 * gb, "nuova taglia");
+    assert_eq!((sh.clamp(0), sh.clamp(u64::MAX), sh.step()), (install::MIN_FREE, sh.avail, 8 * gb), "cursore tra minimo e massimo");
     v.vols.get_mut(&b).unwrap().used = None;
     v.vols.get_mut(&a).unwrap().used = Some(99 << 30);
     assert!(install::shrink_plan(&v).is_none(), "NTFS non leggibile o pieno: niente");
