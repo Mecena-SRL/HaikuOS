@@ -93,6 +93,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
+    if let Some(f) = fo {
+        crate::update::set_fb(f);
+    }
     haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
     let mut d = Desk::new(w, h, scale);
     if fo.is_none() {
@@ -155,7 +158,13 @@ pub fn run(fo: Option<&Fb>) -> ! {
         crate::nasd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
-                crate::update::confirm();
+                if let Some(b) = crate::update::confirm() {
+                    let body = alloc::format!("La build {b} non è partita: sei sulla build {}. Il sistema funziona come prima.", haiku_desk::updates::build());
+                    d.notify(haiku_desk::app::AppKind::Settings, "Aggiornamento non riuscito", &body);
+                }
+                if cfg!(feature = "update-test") {
+                    let _ = (crate::update::HOOKS.install)(false);
+                }
             }
             upd_t = crate::timer::now_us() + 86_400_000_000;
             if let Some(b) = d.cfg.upd_auto.then(|| crate::update::auto(d.cfg.upd_anteprima)).flatten() {

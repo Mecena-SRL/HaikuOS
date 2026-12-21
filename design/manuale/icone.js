@@ -270,6 +270,8 @@ function tessera(t, c) {
     '<g transform="translate(12 12) scale(1.5)"><g transform="translate(.5 .5)" fill="' + c.ombra + '" stroke="none">' + macchia + '</g>' +
     '<g fill="none" stroke="' + c.su + '" stroke-width="1.333" stroke-linecap="round" stroke-linejoin="round" color="' + c.su + '"><style>.p{fill:currentColor;stroke:none}.pf{fill:currentColor}.v{stroke-width:2}</style>' + segno(s) + '</g></g></svg>';
 }
+// Tessera tonda delle isole in basso (Ivan 21/12/2026): la stessa tessera tagliata a cerchio, segno uguale.
+const tonda = (t, c) => tessera(t, c).replace('viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="10.4"', 'viewBox="4 4 40 40"><rect x="4" y="4" width="40" height="40" rx="20"');
 // Foglio a 48: carta 32×41 con l'angolo piegato di 13 e il segno ×1,25 nel pigmento della famiglia.
 const FOGLIO48 = 'M9.5 3.5h18l13 13v27a1 1 0 0 1-1 1h-30a1 1 0 0 1-1-1v-39a1 1 0 0 1 1-1z', PIEGA48 = 'M27.5 3.5v11a2 2 0 0 0 2 2h11z';
 function foglio(f, c) {
@@ -290,4 +292,4 @@ const TINTE = {
   notte: { carta: '#1F232A', bordo: '#3A3F47', inchiostro: '#EEF2F6', su: '#0A0D12', ombra: 'rgba(255,255,255,.3)', cartella: '#F5B83D', cartellaScura: '#B98526',
     sabbia: '#F5B83D', lago: '#33C8F5', salvia: '#3DDC97', glicine: '#B68CFF', ardesia: '#93A0B2' },
 };
-if (typeof module !== 'undefined') module.exports = { GRUPPI, SEGNI, TESSERE, FOGLI, CARTELLE, TINTE, SVG16, FOGLIO48, PIEGA48, tessera, foglio, cartella, segno };
+if (typeof module !== 'undefined') module.exports = { GRUPPI, SEGNI, TESSERE, FOGLI, CARTELLE, TINTE, SVG16, FOGLIO48, PIEGA48, tessera, tonda, foglio, cartella, segno };

@@ -177,6 +177,25 @@ impl Icons {
         self.apps.entry((ic, px)).or_insert_with(|| render_app(ic, px, dark))
     }
 
+    /// Tessera tonda (isole in basso, Ivan 21/12/2026): il cerchio che sta dentro la tessera, senza
+    /// angoli né ombra; `draw_tonda` la ritaglia a cerchio.
+    pub fn tonda(&mut self, ic: AppIcon, px: i32) -> &Bitmap {
+        let (px, dark) = (px.clamp(8, 1024), self.dark);
+        self.apps.entry((ic, -px)).or_insert_with(|| {
+            let mut n = px * 100 / 84;
+            while n - 2 * (n * 8 / 100) < px {
+                n += 1;
+            }
+            let (t, o) = (render_app(ic, n, dark), (n - px) / 2);
+            let mut b = Bitmap::new(px, px, 0);
+            for y in 0..px {
+                let s = ((y + o) * n + o) as usize;
+                b.px[(y * px) as usize..((y + 1) * px) as usize].copy_from_slice(&t.px[s..s + px as usize]);
+            }
+            b
+        })
+    }
+
     /// Cambia luce: le tessere si ridisegnano coi colori giusti.
     pub fn set_dark(&mut self, dark: bool) {
         if dark != self.dark {
@@ -205,6 +224,12 @@ pub fn draw_app(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
     let d = p.dev(r);
     let bmp = icons.app(ic, d.w.max(d.h));
     p.image(bmp, r, 0);
+}
+
+/// Tessera tonda nel riquadro quadrato `r`, pixel per pixel.
+pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
+    let d = p.dev(r);
+    p.image(icons.tonda(ic, d.w), r, r.w / 2);
 }
 
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
