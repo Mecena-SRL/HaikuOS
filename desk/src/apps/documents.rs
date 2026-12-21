@@ -67,7 +67,7 @@ impl Documents {
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
             _ => Carta::from_hdoc(""),
         };
-        // Cerca sta nel titolo (record 10): in fondo resta solo Sostituisci.
+        // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
         let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
         d.sync();
@@ -247,6 +247,9 @@ impl App for Documents {
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
+    }
+    fn cerca_ferma(&self) -> bool {
+        self.d.ferma
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);

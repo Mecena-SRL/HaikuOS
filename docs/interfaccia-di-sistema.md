@@ -24,7 +24,7 @@ Regole di lavoro che ne seguono:
 | Barra del titolo (3 cerchi), nome, fogli | `title`, `tile` | `desk.rs` |
 | Verbi in testa | `App::head` (record 5) | `app.rs` |
 | Tasti barra laterale / ispettore | `App::lati` | `app.rs` |
-| Ricerca nel titolo | `App::cerca` (record 10) | `app.rs`, `iso.rs` |
+| Ricerca nel titolo | `App::cerca`, `App::cerca_ferma` se resta aperta mentre si scrive altrove (record 10) | `app.rs`, `iso.rs` |
 | Barra unica (strumenti nel titolo) | `App::riga` (record 9) | `app.rs` |
 | ☰, menu contestuale, scorciatoie | `menus`, `context`, `claims` | `app.rs` |
 | Riga in fondo | `App::status` (record 4) | `app.rs` |
