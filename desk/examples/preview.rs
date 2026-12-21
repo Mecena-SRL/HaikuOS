@@ -154,6 +154,31 @@ fn main() {
         d.tick(1000);
         d
     };
+    if want("frecce") {
+        // Frecce ovunque (docs/carta-e-luce.md §5, fase 8): Orizzonte con Super+T, Avvisi, Tavoli.
+        let (n, sup) = (Mods::NONE, Mods::CMD);
+        let mut d = new(12);
+        d.key(Key::Char('t'), sup);
+        d.key(Key::Right, n);
+        snap(&mut d, &dir, "frecce_orizzonte");
+        d.key(Key::Esc, n);
+        d.notify(AppKind::Mail, "Posta nuova", "Da Anna: ci vediamo alle 18?");
+        d.notify(AppKind::Calendar, "Riunione", "Alle 15 in sala grande");
+        d.key(Key::Char('n'), sup);
+        d.settle();
+        d.key(Key::Down, n);
+        d.key(Key::Down, n);
+        snap(&mut d, &dir, "frecce_avvisi");
+        d.key(Key::Esc, n);
+        d.open(AppKind::Calculator, None);
+        d.open(AppKind::Clock, None);
+        d.settle();
+        d.key(Key::Tab, sup);
+        d.settle();
+        d.key(Key::Right, n);
+        d.key(Key::Right, n);
+        snap(&mut d, &dir, "frecce_tavoli");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
