@@ -47,6 +47,8 @@ pub struct Win {
     pub frame: Rect,
     pub space: usize,
     pub min: bool,
+    /// Scheda fissata: prima delle altre, Ctrl+W non la chiude, resta tra un avvio e l'altro.
+    pub fissa: bool,
     pub full: bool,
     /// Cornice prima di tiling, zoom o schermo intero.
     pub saved: Option<Rect>,
@@ -208,6 +210,9 @@ pub const APRI_CON: u16 = 928;
 /// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
 pub const BARRA_VERBO: u16 = 3000;
 pub const BARRA_SOTTO: u16 = 3010;
+/// Fissa o libera la scheda del foglio (menu del titolo, solo nei fascicoli).
+pub const FISSA: u16 = 3020;
+const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
 pub const PROPRIETA: u16 = 917;
 pub const SFONDO: u16 = 907;
@@ -1156,7 +1161,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -1754,7 +1759,7 @@ impl Desk {
                 None => w.app.keep().map_or("-".into(), |k| format!("@{k}")),
             };
             // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
-            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
+            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1 | if w.fissa { FISSA_BIT as u32 } else { 0 }, path);
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
@@ -1843,7 +1848,8 @@ impl Desk {
                     let r = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
                     if self.forma.fissa() { self.wins[i].saved = Some(r) } else { self.wins[i].frame = r }
                     self.wins[i].min = min & 1 != 0;
-                    self.wins[i].stack = (min >> 1) as u32;
+                    self.wins[i].stack = ((min >> 1) & 0xF_FFFF) as u32;
+                    self.wins[i].fissa = min & FISSA_BIT != 0;
                     self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
                     self.wins[i].anim = None;
                 }
@@ -3516,6 +3522,7 @@ impl Desk {
             MenuItem::new("Tavolo successivo", "", 25).sym(Sym::Spaces),
         ];
         if w.stack != 0 {
+            v.insert(5, MenuItem::new(if w.fissa { "Libera la scheda" } else { "Fissa la scheda" }, "", FISSA));
             v.insert(5, MenuItem::new("Separa dal fascicolo", "", 29).sym(Sym::Split));
         }
         if self.under(i).is_some() {
@@ -4618,7 +4625,7 @@ impl Desk {
             }
             if cmd && !typing || cmd && matches!(k, Key::Char('w') | Key::Char('q') | Key::Char('n')) {
                 match k {
-                    Key::Char('w') => return self.close(id),
+                    Key::Char('w') => return if self.index(id).is_some_and(|i| self.wins[i].fissa) { self.scene_ok = false } else { self.close(id) },
                     Key::Char('q') => return self.quit(self.wins[i].app.kind()),
                     Key::Char('n') if self.wins[i].app.kind() != AppKind::Files || m.shift == false => {
                         let k2 = self.wins[i].app.kind();
@@ -5405,8 +5412,13 @@ impl Desk {
                     self.quit(a);
                 }
             }
+            FISSA => {
+                if let Some(i) = tgt.and_then(|t| self.index(t)) {
+                    self.wins[i].fissa ^= true;
+                }
+            }
             950 => {
-                if let Some(o) = self.menu_owner.or(top) {
+                if let Some(o) = self.menu_owner.or(top).filter(|&o| !self.index(o).is_some_and(|i| self.wins[i].fissa)) {
                     self.close(o);
                 }
             }
