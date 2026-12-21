@@ -125,6 +125,7 @@ Nel kernel il registro va **solo sulla seriale** (righe `[usb-reg]`). La scrittu
 
 - `xhci.rs` e `usbhid.rs` esistevano già (controller, indirizzo, tastiera e mouse boot, webcam). Non sono stati riscritti.
 - `usbatom.rs` (nuovo): i tubi xHCI di un dispositivo (`Port`, implementa `Pipes`), scoperta e piano per ogni dispositivo, attivazione di mass storage e grezzo, registro.
+- Il disco USB resta acceso ed entra nel registro dei dischi come `usb0` (`UsbBlock`, interfaccia `haiku_blk::Block`), con letture da 64 KB per comando. La scrittura torna `Error::ReadOnly`. Non va mai a Kintsugi, che formatta i dischi vuoti, e non entra nell'impronta del profilo macchina.
 - `usbhid::attach` chiama il piano. Tastiera e mouse boot partono **solo** se il piano li dà completi. Mass storage e grezzo li attiva `usbatom`. Video resta a `uvc.rs`.
 - `xhci.rs`: aggiunti solo `Ring::enqueue` e `Hc::reset_endpoint` (ripresa dopo uno stallo bulk).
 - `uart.rs` (nuovo): scoperta di COM1-4. COM1 è la console: la prova avviene con il lucchetto della console. Con la feature `usb-test` scrive una riga di prova su COM2-4. Senza la feature non scrive mai su porte sconosciute.
@@ -150,6 +151,9 @@ Righe attese, tutte viste in QEMU 8.2.2:
 [usb] piano if 0 mouse: pronto - controllo interrupt-in descrittore-hid sottoclasse-boot hid-mouse-boot
 [usb] piano if 0 mass storage: pronto - controllo bulk-in bulk-out msc-bulk-only scsi
 [usb] disco USB: settore 0 letto, firma 0x55AA presente, etichetta HAIKUUSB
+[blk] usb0: QEMU     QEMU HARDDISK ...
+[usb] prova: 256 settori letti in 2 comandi, contenuto ok
+[errore] usb0: prova nell'area: ReadOnly          (voluto: il disco ha un'area di prova marcata, la scrittura è rifiutata)
 [usb] piano if 0 vendor: pronto - controllo bulk-in bulk-out grezzo
 [usb] piano if 0 audio: riconosciuto, non attivo - controllo isocrono-out audio
 [usb-hid] tastiera: rapporto 00 00 04 00 00 00 00 00   (tasto «a» da QMP)
@@ -158,14 +162,18 @@ Righe attese, tutte viste in QEMU 8.2.2:
 
 Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed): anche il percorso BOS è stato eseguito.
 
+Lo stesso script avvia una seconda volta con disco e rete USB sullo stesso controller: il disco si spegne e la rete ottiene l'indirizzo DHCP.
+
 `test-virtio-net.sh` resta verde: la rete USB (RNDIS) risulta "CDC senza atomo", si spegne e il controller resta a `usbnet`.
 
 ## 10. Limiti e da verificare
 
 - **Hardware reale: niente è provato.** Né xHCI vero, né chiavette, né UART su scheda madre. **Da verificare.**
-- Il disco USB si legge una volta all'avvio (settore 0), poi si spegne. Non è ancora un disco a blocchi del sistema (`blkdev`).
+- Il disco USB (`usb0`) è **in sola lettura**. Nessun programma lo usa ancora: oggi lo legge solo la prova d'avvio. Serve un file system leggibile sopra, e un'attivazione esplicita per scrivere.
+- Le letture del disco partono solo dal core 0, come l'ingresso: non c'è un lucchetto sul controller.
+- Disco USB e rete (o altro dispositivo non preso da `usbhid`) sullo stesso controller, senza tastiera né webcam: il disco si spegne e il controller va all'altro. Con tastiera USB, invece, la rete su quel controller resta esclusa: limite che c'era già.
 - `Hc::control` non distingue stallo da silenzio: per gli atomi entrambi sono "stallo".
-- Durante la configurazione `Hc::wait` scarta gli eventi degli altri dispositivi. Un tasto premuto mentre si configura il dispositivo successivo può fermare la tastiera. Il limite c'era già prima; il piano aggiunge qualche richiesta in più. **Da verificare** su hardware.
+- `Hc::wait` ora mette da parte i trasferimenti degli altri dispositivi (al massimo 256) e `event` li consegna dopo. Prima li scartava, e un tasto premuto in quel momento poteva fermare la tastiera. Il caso (tasto premuto durante una lettura) non è stato provato: **da verificare**.
 - Niente hub: solo dispositivi sulle porte del controller.
 - CDC-ACM e hub: piano e codice nel crate, mai eseguiti su un dispositivo (QEMU non ha un CDC-ACM).
 - Registro: solo sulla seriale; su disco non ancora.
@@ -173,7 +181,7 @@ Il disco USB di QEMU si presenta SuperSpeed (USB 3.00, BOS con LPM e SuperSpeed)
 
 ## 11. Prossimi passi
 
-1. Disco USB come dispositivo a blocchi (`blkdev`), con scrittura dietro un'attivazione esplicita.
+1. Un uso vero di `usb0`: lettura dei file (FAT32, exFAT), poi scrittura dietro un'attivazione esplicita.
 2. Atomo hub nel kernel (route string, reset di porta a valle).
 3. `hid-report` nel kernel: tastiere e mouse senza protocollo boot.
 4. Registro su disco, accanto al profilo macchina.

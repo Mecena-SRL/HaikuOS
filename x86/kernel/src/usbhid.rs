@@ -22,6 +22,8 @@ struct Host {
     hc: Hc,
     devs: Vec<(Dev, Vec<Ep>)>,
     cams: Vec<crate::uvc::Cam>,
+    /// Dischi USB accesi (`usbatom::Msc`), nel registro dei dischi come `usbN`.
+    disks: Vec<crate::usbatom::Msc>,
 }
 
 struct State {
@@ -141,6 +143,9 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
 enum Found {
     Hid(Dev, Vec<Ep>),
     Cam(crate::uvc::Cam),
+    Disk(crate::usbatom::Msc),
+    /// Dispositivo presente ma non preso da qui (rete, Bluetooth, vendor...): già spento.
+    Other,
 }
 
 /// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse) o una webcam.
@@ -162,8 +167,7 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
         if !ifs.is_empty() {
             crate::usbatom::record(f, pl, &[]);
         } else if !crate::usbatom::has_video(pl) {
-            crate::usbatom::activate(hc, d, f, pl);
-            return None;
+            return Some(crate::usbatom::activate(hc, d, f, pl).map_or(Found::Other, Found::Disk));
         }
     }
     if ifs.is_empty() {
@@ -171,7 +175,7 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
             Ok(cam) => Some(Found::Cam(cam)),
             Err(d) => {
                 hc.disable(d);
-                None
+                Some(Found::Other)
             }
         };
     }
@@ -205,22 +209,43 @@ pub fn init() -> usize {
     let mut n = 0;
     Hc::each(|base| {
         let Some(mut hc) = Hc::init(base) else { return false };
-        let (mut devs, mut cams) = (Vec::new(), Vec::new());
+        let (mut devs, mut cams, mut disks) = (Vec::new(), Vec::new(), Vec::new());
+        let mut other = false;
         for p in 1..=hc.ports {
             match attach(&mut hc, p) {
                 Some(Found::Hid(d, eps)) => devs.push((d, eps)),
                 Some(Found::Cam(c)) => cams.push(c),
+                Some(Found::Disk(m)) => disks.push(m),
+                Some(Found::Other) => other = true,
                 None => {}
             }
         }
         n += devs.iter().map(|d| d.1.len()).sum::<usize>();
-        if !devs.is_empty() || !cams.is_empty() {
-            hosts.push(Host { hc, devs, cams });
+        // Un controller ha un solo padrone: per un disco non lo si toglie a rete e Bluetooth USB,
+        // che partono dopo. Con tastiere, mouse o webcam resta qui comunque.
+        if devs.is_empty() && cams.is_empty() && other && !disks.is_empty() {
+            crate::console::puts("[usb] disco USB spento: il controller serve ad altri dispositivi\n");
+            drop(hc); // si ferma prima di liberare la memoria dei dischi
+            return false;
+        }
+        if !devs.is_empty() || !cams.is_empty() || !disks.is_empty() {
+            hosts.push(Host { hc, devs, cams, disks });
         }
         false
     });
     if !hosts.is_empty() {
         unsafe { STATE = Some(State::new(hosts)) };
+    }
+    // Dischi USB nel registro, dopo lo stato: le loro letture passano da `with_disk`.
+    if let Some(s) = state() {
+        for (h, host) in s.hosts.iter().enumerate() {
+            for (k, m) in host.disks.iter().enumerate() {
+                crate::blkdev::register(alloc::boxed::Box::new(crate::usbatom::UsbBlock::new(h, k, m)));
+            }
+        }
+    }
+    if cfg!(feature = "usb-test") {
+        disk_test();
     }
     n
 }
@@ -314,6 +339,27 @@ fn trace(mouse: bool, r: &[u8]) {
         crate::console::puts(core::str::from_utf8(&h).unwrap_or("??"));
     }
     crate::console::puts("\n");
+}
+
+/// Prova in QEMU (`usb-test`): 256 settori (due comandi da 64 KB) dal primo disco USB.
+/// L'immagine di scripts/test-usb.sh ha nel primo byte del settore `s` il valore `s`.
+fn disk_test() {
+    let mut b = alloc::vec![0u8; 256 * 512];
+    let r = with_disk(0, 0, |hc, m| m.read(hc, 0, &mut b));
+    let ok = matches!(r, Some(Ok(()))) && (1..256).all(|k| b[k * 512] == k as u8);
+    crate::console::puts(if ok {
+        "[usb] prova: 256 settori letti in 2 comandi, contenuto ok\n"
+    } else {
+        "[usb] prova: lettura di 256 settori FALLITA\n"
+    });
+}
+
+/// Il disco USB `k` dell'host `h` con il suo controller (letture di `usbatom::UsbBlock`).
+/// Come l'ingresso, solo dal core 0: oggi lo leggono solo la prova e il profilo all'avvio.
+pub fn with_disk<R>(h: usize, k: usize, f: impl FnOnce(&mut Hc, &mut crate::usbatom::Msc) -> R) -> Option<R> {
+    let host = state()?.hosts.get_mut(h)?;
+    let m = host.disks.get_mut(k)?;
+    Some(f(&mut host.hc, m))
 }
 
 /// La prima webcam con il suo controller (per la Fotocamera).

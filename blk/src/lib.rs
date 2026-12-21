@@ -40,6 +40,8 @@ pub enum Error {
     Controller,
     /// Completamento con un tag non in volo.
     BadTag,
+    /// Disco in sola lettura (es. disco USB senza attivazione della scrittura).
+    ReadOnly,
 }
 
 /// Famiglia del controller.
@@ -48,6 +50,8 @@ pub enum Kind {
     Ide,
     Ahci,
     Nvme,
+    /// Mass storage USB (Bulk-Only + SCSI, crate `haiku-usb`).
+    Usb,
 }
 
 impl Kind {
@@ -56,6 +60,7 @@ impl Kind {
             Kind::Ide => "ide",
             Kind::Ahci => "ahci",
             Kind::Nvme => "nvme",
+            Kind::Usb => "usb",
         }
     }
 }

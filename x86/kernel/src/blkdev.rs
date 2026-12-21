@@ -259,6 +259,7 @@ fn e2u(e: Error) -> u32 {
         Error::Full => 4,
         Error::Controller => 5,
         Error::BadTag => 6,
+        Error::ReadOnly => 7,
         Error::Device(c) => 0x1_0000 | c as u32,
     }
 }
@@ -270,6 +271,7 @@ fn u2e(u: u32) -> Error {
         3 => Error::Misaligned,
         4 => Error::Full,
         6 => Error::BadTag,
+        7 => Error::ReadOnly,
         c if c >> 16 == 1 => Error::Device(c as u16),
         _ => Error::Controller,
     }
@@ -376,7 +378,8 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     let mut out = Vec::new();
     let mut keep = Vec::new();
     for mut d in r.disks.drain(..) {
-        if d.dev.info().kind != Kind::Ide && test_area(&mut *d.dev).is_none() {
+        // USB: rimovibile e in sola lettura, mai al file system di sistema (che formatta i vuoti).
+        if !matches!(d.dev.info().kind, Kind::Ide | Kind::Usb) && test_area(&mut *d.dev).is_none() {
             out.push((alloc::string::String::from(d.name()), d.dev));
         } else {
             keep.push(d);
@@ -403,7 +406,8 @@ pub fn knobs(t: &mut Tuner) {
 
 /// Mescola nell'impronta del profilo l'identità dei dischi con manopole (modello, serie, taglia).
 pub fn fingerprint(mut fp: u32) -> u32 {
-    for d in reg().disks.iter().filter(|d| d.dev.info().kind != Kind::Ide) {
+    // Senza i dischi USB: inserire una chiavetta non è un cambio di macchina.
+    for d in reg().disks.iter().filter(|d| !matches!(d.dev.info().kind, Kind::Ide | Kind::Usb)) {
         let i = d.dev.info();
         fp = haiku_blk::fnv1a(fp, i.model.as_bytes());
         fp = haiku_blk::fnv1a(fp, i.serial.as_bytes());
@@ -521,6 +525,7 @@ pub fn calibrate(t: &mut Tuner, budget_us: u64) {
 fn test_bytes(kind: Kind) -> u64 {
     match kind {
         Kind::Ide => 256 * 1024,
+        Kind::Usb => 1 << 20,
         _ => 8 << 20,
     }
 }

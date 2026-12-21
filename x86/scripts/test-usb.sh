@@ -14,8 +14,12 @@ img = bytearray(1 << 20)
 img[0:3] = b"\xEB\x3C\x90"
 img[3:11] = b"HAIKUUSB"
 img[510:512] = b"\x55\xAA"
+for k in range(1, 256):  # primo byte del settore k = k (prova di lettura da 128 KB)
+    img[k * 512] = k
 open("build/usb-disk.img", "wb").write(img)
 EOF
+# Area di prova marcata: la prova dei dischi scriverebbe lì, ma il disco USB è in sola lettura.
+python3 scripts/blk-area.py build/usb-disk.img 1024 512 >/dev/null
 
 timeout 120 qemu-system-x86_64 -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot \
   -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
@@ -63,7 +67,7 @@ kill "$QEMU_PID" 2>/dev/null
 wait "$QEMU_PID" 2>/dev/null
 
 echo "--- seriale (righe USB e seriali) ---"
-grep -aE "^\[(usb|usb-reg|usb-hid|seriale)\]|USB HID|PANIC" build/usb.log
+grep -aE "^\[(usb|usb-reg|usb-hid|seriale)\]|usb0|USB HID|PANIC" build/usb.log
 echo "--- COM2 ---"
 cat build/usb-com2.log
 echo "--- verifica ---"
@@ -87,6 +91,10 @@ check $L "[usb] disco USB: settore 0 letto, firma 0x55AA presente, etichetta HAI
 check $L "[usb] piano if 0 vendor: pronto - controllo bulk-in bulk-out grezzo"
 check $L "nessun significato assegnato"
 check $L "audio: riconosciuto, non attivo"
+check $L "[blk] usb0: QEMU"
+check $L "[usb] prova: 256 settori letti in 2 comandi, contenuto ok"
+check $L "[errore] usb0: prova nell'area: ReadOnly"
+if grep -aqF "[blk] usb0: area di prova" $L; then echo "FALLITO scrittura sul disco USB"; fail=1; fi
 check $L "[usb-reg] haiku-usb-registro 1"
 check $L "[usb-reg] usb 0627:0001"
 check $L "[usb-reg] cap blocchi 2048x512"
@@ -94,6 +102,22 @@ check $L "[ok] USB HID: 2 tra tastiere e mouse"
 check $L "[usb-hid] tastiera: rapporto 00 00 04"
 check $L "[usb-hid] mouse: rapporto"
 if grep -aqF "[PANIC]" $L; then echo "FALLITO panico"; fail=1; fi
+# Disco e rete USB sullo stesso controller: il disco lo lascia alla rete (un solo padrone).
+N=build/usb-disk-net.log
+rm -f $N
+timeout 120 qemu-system-x86_64 -smp 2 -m 256M -display none -device VGA,vgamem_mb=64 -no-reboot -nic none \
+  -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk -device qemu-xhci,id=xhci \
+  -drive file=build/usb-disk.img,format=raw,if=none,id=udisk -device usb-storage,bus=xhci.0,drive=udisk \
+  -netdev user,id=n0 -device usb-net,netdev=n0,bus=xhci.0 -serial file:$N &
+QEMU_PID=$!
+for _ in $(seq 1 180); do
+  grep -qF -e "[ok] framebuffer VBE con desktop" -e "[PANIC]" $N 2>/dev/null && break
+  sleep 0.5
+done
+kill "$QEMU_PID" 2>/dev/null
+wait "$QEMU_PID" 2>/dev/null
+check $N "[usb] disco USB spento: il controller serve ad altri dispositivi"
+check $N "(usb-net)"
 # Immagine normale per gli altri test.
 bash scripts/build.sh >/dev/null 2>&1
 exit $fail

@@ -1,6 +1,7 @@
 //! Controller USB xHCI: anelli, eventi, comandi, indirizzo e richieste di controllo di un
 //! dispositivo. Polling senza interrupt. Lo usano la rete USB (`usbnet.rs`) e tastiera e mouse
 //! (`usbhid.rs`): un controller ha un solo padrone, gli altri lo saltano (`claim`).
+use alloc::collections::VecDeque;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 
@@ -146,6 +147,9 @@ pub struct Hc {
     evt_cycle: u32,
     cmd: Ring,
     pub ports: usize,
+    /// Eventi arrivati durante un'attesa sincrona ma destinati ad altri (tastiera, webcam):
+    /// `event` li restituisce prima dei nuovi, così nessun anello resta senza TRB.
+    stash: VecDeque<Event>,
 }
 
 impl Hc {
@@ -234,6 +238,7 @@ impl Hc {
             evt_next: 0,
             evt_cycle: 1,
             ports: (hcs1 >> 24) as usize,
+            stash: VecDeque::new(),
         };
         // Ferma e reimposta il controller.
         u.opw(0, u.opr(0) & !1);
@@ -280,8 +285,13 @@ impl Hc {
         slot.map(|_| u)
     }
 
-    /// Prossimo evento, se c'è.
+    /// Prossimo evento, se c'è: prima quelli messi da parte da `wait`.
     pub fn event(&mut self) -> Option<Event> {
+        self.stash.pop_front().or_else(|| self.raw_event())
+    }
+
+    /// Prossimo evento dall'anello del controller.
+    fn raw_event(&mut self) -> Option<Event> {
         let at = self.at(EVT_RING) + self.evt_next * 16;
         let control = unsafe { read_volatile((at + 12) as *const u32) };
         if control & 1 != self.evt_cycle {
@@ -302,12 +312,20 @@ impl Hc {
         Some(e)
     }
 
-    /// Aspetta un evento che soddisfa `ok`; gli altri si scartano (solo durante la configurazione).
+    /// Aspetta un evento che soddisfa `ok`. Gli altri trasferimenti si mettono da parte per
+    /// `event` (al massimo `STASH`, poi i più vecchi si perdono); gli altri eventi si scartano.
     pub fn wait(&mut self, us: u64, ok: impl Fn(&Event) -> bool) -> Option<Event> {
+        const STASH: usize = 256;
         let end = crate::timer::now_us() + us;
         loop {
-            match self.event() {
+            match self.raw_event() {
                 Some(e) if ok(&e) => return Some(e),
+                Some(e) if e.kind() == EVT_TRANSFER => {
+                    if self.stash.len() == STASH {
+                        self.stash.pop_front();
+                    }
+                    self.stash.push_back(e);
+                }
                 Some(_) => continue,
                 None if crate::timer::now_us() > end => return None,
                 None => core::hint::spin_loop(),
