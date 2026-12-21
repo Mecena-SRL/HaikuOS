@@ -18,3 +18,4 @@ pub mod release;
 pub mod project;
 pub mod manifest;
 pub mod pkg;
+pub mod hpk;

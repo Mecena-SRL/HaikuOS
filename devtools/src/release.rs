@@ -35,7 +35,7 @@ pub fn parse_seed(s: &str) -> Result<[u8; 32], String> {
     Ok(out)
 }
 
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
