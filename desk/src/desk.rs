@@ -1594,6 +1594,15 @@ impl Desk {
         crate::pacchetti::elenco(&self.fs).into_iter().map(AppKind::Pkg)
     }
 
+    /// All'avvio, dal kernel: un'app trovata su disco (nome del file, byte, nel Cestino).
+    pub fn carica_app(&mut self, id: &str, b: &[u8], cestino: bool) -> bool {
+        let ok = crate::pacchetti::carica(&mut self.fs, id, b, cestino);
+        if let (true, Some(a)) = (ok && !cestino, self.fs.installate.last()) {
+            self.lp.push(LpItem::App(AppKind::Pkg(a.n)));
+        }
+        ok
+    }
+
     /// Applicazioni o Cestino cambiati: lanciatore, Orizzonte e finestre seguono (`pacchetti`).
     fn segui_app(&mut self) {
         use crate::pacchetti::Cambio;
@@ -5776,6 +5785,8 @@ impl Desk {
             let n = self.fs.node(f);
             v.push((icona_di(&self.fs, f), n.name.clone(), format!("«{}»", snip), SearchHit::File(f)));
         }
+        // Chi si chiama proprio così viene per primo, prima di chi c'entra per un sinonimo.
+        v.sort_by_key(|r| crate::fs::lower(&r.1) != q && crate::fs::lower(crate::lang::tr(&r.1)) != q);
         v.truncate(10);
         v
     }

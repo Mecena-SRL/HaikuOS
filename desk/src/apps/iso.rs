@@ -120,6 +120,8 @@ pub struct Pacco<'a> {
     pub elf: &'a [u8],
     /// Nome della sua cartella dei dati.
     pub id: &'a str,
+    /// Non HaikuOS: solo se il kernel ha dichiarato il suo strato (`pacchetti::set_strato`).
+    pub origin: haiku_pkg::Origin,
     /// Permessi e risorse del manifest: i primi li concede l'utente, le seconde il monolite.
     pub caps: u32,
     pub quota: haiku_pkg::manifest::Quota,
@@ -129,8 +131,8 @@ pub struct Pacco<'a> {
 
 #[derive(Clone, Copy)]
 pub struct Hooks {
-    /// Prepara un pacchetto: numero del programma per gli altri ganci, `None` se non c'è posto.
-    pub load: fn(&Pacco) -> Option<u8>,
+    /// Prepara un pacchetto: numero del programma per gli altri ganci, o perché non può partire.
+    pub load: fn(&Pacco) -> Result<u8, &'static str>,
     /// Un turno all'app, poi copia i suoi pixel. Falso se l'app non c'è (più).
     /// Il secondo argomento sono i permessi concessi dall'utente.
     /// Poi: permessi concessi dall'utente, finestra ridotta (app in background).
@@ -216,21 +218,19 @@ impl Iso {
         use crate::pacchetti as pk;
         let mut info = Prog { title: pk::nome(n), w: 680, h: 480, kind: AppKind::Pkg(n), vec: true };
         let (chiave, prova) = (pk::chiave(n), pk::in_prova(n));
-        let byte = pk::file_di(fs, n).and_then(|f| match &fs.node(f).kind {
-            Kind::Office(b) => Some(&b[..]),
-            _ => None,
-        });
-        let r = byte.ok_or("L'app non c'è più.").and_then(pk::apri).and_then(|(a, elf)| {
+        let byte = pk::file_di(fs, n).and_then(|f| pk::byte(fs, f));
+        let r = byte.as_deref().ok_or("L'app non c'è più.").and_then(pk::apri).and_then(|(a, elf)| {
+            // Su disco qualcuno ha messo un'altra app al suo posto?
+            if pk::app(n).is_none_or(|x| x.id != a.id || x.dev != a.dev) {
+                return Err("Il pacchetto è stato modificato dopo la firma.");
+            }
             if let Some((w, h)) = a.window {
                 (info.w, info.h) = (w as usize, h as usize);
             }
-            if a.origin != haiku_pkg::Origin::Haiku {
-                return Err("Questo sistema non sa ancora far partire le app di altri sistemi.");
-            }
-            let quota = haiku_pkg::Package::parse(byte.unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
+            let quota = haiku_pkg::Package::parse(byte.as_deref().unwrap_or_default()).ok().and_then(|p| haiku_pkg::Manifest::parse(p.manifest).ok()).map(|m| m.quota).unwrap_or_default();
             let h = hooks().ok_or("App isolata non disponibile")?;
-            let prog = (h.load)(&Pacco { elf, id: &a.id, caps: a.caps, quota, prova }).ok_or("Troppe app aperte: chiudine una e riprova.")?;
-            Ok((prog, a.caps))
+            let caps = a.caps | haiku_caps::Caps::FREE.bits(); // schermo e tastiera sono di tutti
+            Ok(((h.load)(&Pacco { elf, id: &a.id, origin: a.origin, caps, quota, prova })?, caps))
         });
         let (prog, wants, err) = match r {
             Ok((p, c)) => (p, c, ""),
@@ -503,6 +503,9 @@ impl App for Iso {
             if let Some(t) = self.d.pagina.clone().filter(|t| !t.is_empty()) {
                 return t;
             }
+        }
+        if self.ospite.as_ref().is_some_and(|o| crate::pacchetti::in_prova(o.n)) {
+            return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
         match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {

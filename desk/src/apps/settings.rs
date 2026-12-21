@@ -258,6 +258,16 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
     v
 }
 
+/// Una riga per ogni permesso chiesto, app di sistema e poi installate: nome, chiave, bit.
+fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
+    use crate::{apps::iso, pacchetti};
+    let mie = iso::PROGS.iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
+    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| Some((pacchetti::nome(n), pacchetti::chiave(n), pacchetti::app(n)?.caps)));
+    mie.chain(altre)
+        .flat_map(|(n, k, c): (_, String, u32)| (0..32).map(|b| 1u32 << b).filter(move |b| c & b & !haiku_caps::Caps::FREE.bits() != 0).map(move |b| (n, k.clone(), b)))
+        .collect()
+}
+
 impl Settings {
     /// Le scelte dello sfondo nella zona `c`; con «Immagine» la zona si allarga verso l'etichetta.
     fn scelte_sfondo(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, cfg: &Config) {
@@ -441,11 +451,10 @@ impl Settings {
                 self.updates.rollback();
                 return;
             }
-            // Permessi delle app isolate: 200 + programma * 8 + bit.
-            200..=299 => {
-                let (prog, bit) = ((id - 200) / 8, 1u32 << ((id - 200) % 8));
-                if let Some(p) = crate::apps::iso::PROGS.get(prog as usize) {
-                    crate::perms::set(p.title, bit, crate::perms::get(p.title).1 & bit == 0);
+            // Permessi delle app: 3000 + riga di `permessi`.
+            3000..=3999 => {
+                if let Some((_, k, bit)) = permessi(cx.fs).get(id as usize - 3000) {
+                    crate::perms::set(k, *bit, crate::perms::get(k).1 & bit == 0);
                 }
                 return;
             }
@@ -1215,19 +1224,15 @@ impl Settings {
                 }
             }
             Pane::Privacy => {
-                let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
-                    .flat_map(|i| (0..9).map(move |b| (i, 1u32 << b)))
-                    .filter(|&(i, b)| crate::apps::iso::wants(i as u8) & b & !haiku_caps::Caps::FREE.bits() != 0)
-                    .collect();
+                let rows = permessi(cx.fs);
                 if rows.is_empty() {
                     let g = group!(1);
                     line!(g, 0, "Nessuna app ha chiesto permessi", "Schermo e tastiera sono liberi per ogni app");
                 } else {
                     let g = group!(rows.len() as i32);
-                    for (k, &(i, b)) in rows.iter().enumerate() {
-                        let name = crate::apps::iso::PROGS[i].title;
-                        let c = line!(g, k as i32, name, crate::perms::names(b)[0]);
-                        self.toggle_at(p, cx, c, crate::perms::get(name).1 & b != 0, 200 + i as u16 * 8 + b.trailing_zeros() as u16);
+                    for (k, (name, chiave, b)) in rows.iter().enumerate() {
+                        let c = line!(g, k as i32, name, crate::perms::names(*b)[0]);
+                        self.toggle_at(p, cx, c, crate::perms::get(chiave).1 & b != 0, 3000 + k as u16);
                     }
                 }
                 p.text_fit(area.x, y, th.fs_small, "Un permesso tolto vale subito; senza background l'app ridotta si ferma.", th.text2, area.w, Weight::Regular);

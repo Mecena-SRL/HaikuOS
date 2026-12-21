@@ -685,9 +685,12 @@ impl Fs {
         if self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
-        let src = self.node(id).clone();
+        let mut src = self.node(id).clone();
+        if let Some(b) = crate::pacchetti::byte(self, id) {
+            src.kind = Kind::Office(b.into_owned()); // un'app installata sta solo su disco
+        }
         let n = self.free_name(dir, &src.name);
-        let new = self.add(dir, &n, src.kind.clone(), src.size, now);
+        let new = self.add(dir, &n, src.kind, src.size, now);
         let n = self.node_mut(new);
         (n.tags, n.rating, n.note) = (src.tags, src.rating, src.note);
         for c in self.all_children(id) {

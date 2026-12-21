@@ -131,7 +131,7 @@ fn cmd_tab_switches_apps() {
 fn files_trash_restore_and_names() {
     let mut fs = Fs::new();
     let doc = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
-    fs.trash_it(doc);
+    fs.trash_it(doc).unwrap();
     assert!(fs.lookup(fs.docs, "Leggimi.txt").is_none());
     assert_eq!(fs.trash_items(), vec![doc]);
     fs.restore(doc);
@@ -2168,7 +2168,7 @@ fn system_tree_like_macos() {
     assert_eq!((fs.path(docs).as_str(), fs.label(docs)), ("/Users/utente/Documents", "Documenti"));
     // Le cartelle di sistema non si rinominano, non si spostano, non vanno nel cestino.
     assert!(fs.rename(docs, "x").is_err() && fs.move_to(docs, 0).is_err());
-    fs.trash_it(docs);
+    assert!(fs.trash_it(docs).is_err());
     assert_eq!(fs.node(docs).parent, fs.home);
     // Fuori posto il nome non si traduce.
     let m = fs.mkdir(docs, "Music", 0);

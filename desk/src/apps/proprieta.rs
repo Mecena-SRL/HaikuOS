@@ -86,6 +86,10 @@ pub fn righe(fs: &Fs, scelte: &[(String, AppKind)], now: u32, f: Id, scheda: usi
         return v;
     }
     let durata = |s: u32| format!("{}:{:02}", s / 60, s % 60);
+    if let Some(a) = crate::pacchetti::di(fs, f).and_then(crate::pacchetti::app) {
+        v.extend([("Versione", a.versione(), 0), ("Fatta per", crate::pacchetti::origine_nome(a.origin).unwrap_or("HaikuOS").into(), 0), ("Sviluppatore", a.impronta(), 0), ("Nome tecnico", a.id, 0)]);
+        return v;
+    }
     match &n.kind {
         Kind::Folder => {
             let (d, k) = fs.children(f).iter().fold((0, 0), |(d, k), &c| if fs.node(c).is_dir() { (d + 1, k) } else { (d, k + 1) });

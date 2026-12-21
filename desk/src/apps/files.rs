@@ -964,7 +964,7 @@ impl Files {
     /// Luoghi come Dolphin: Luoghi, Recenti, Cerca, Dispositivi, poi le etichette in uso.
     fn place_list(&self, fs: &Fs) -> Vec<(Option<&'static str>, Id)> {
         let mut v = vec![(Some("Luoghi"), fs.home)];
-        v.extend([fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
+        v.extend([fs.apps, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().chain(self.user_places.iter().copied().filter(|&d| fs.exists(d))).map(|d| (None, d)));
         v.push((None, fs.trash));
         v.extend([(Some("Recenti"), RECENTS), (None, RECENT_DIRS), (Some("Cerca"), FIND0), (None, FIND0 + 1), (None, FIND0 + 2), (None, FIND0 + 3), (Some("Dispositivi"), ROOT)]);
         let used = fs.used_tags();
@@ -1866,6 +1866,8 @@ impl App for Files {
         self.status = if ns > 0 {
             let size: u64 = self.pane().sel.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| cx.fs.size(i)).sum();
             format!("{} di {} selezionati ({})", ns, items.len(), human_size(size))
+        } else if self.pane().dir == cx.fs.apps {
+            format!("{nf} app")
         } else {
             format!("{} {}, {} file", nd, if nd == 1 { "cartella" } else { "cartelle" }, nf)
         };

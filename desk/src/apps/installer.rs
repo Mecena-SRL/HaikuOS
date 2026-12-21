@@ -236,14 +236,14 @@ impl App for Installer {
         AppKind::Installer
     }
     fn title(&self, _fs: &Fs) -> String {
-        String::new()
+        self.app.as_ref().map_or(String::new(), |a| a.name.clone())
     }
     fn size(&self) -> (i32, i32) {
         // Alta quanto serve: una riga per permesso.
-        (480, (470 + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 50 } else { 0 }).min(700))
+        (480, (400 + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
     }
     fn min_size(&self) -> (i32, i32) {
-        (320, 420)
+        (320, 380)
     }
     fn go(&mut self, to: &str) {
         self.confirmed = to == "sblocca" && self.step == Step::Scheda;
@@ -270,7 +270,7 @@ impl App for Installer {
         let inner = Rect::new(r.x + pad, r.y, r.w - 2 * pad, r.h);
         let bh = th.fs + 18;
         let by = r.b() - pad - bh;
-        let k = if r.h < 460 { 56 } else { 84 };
+        let k = if r.h < 340 { 56 } else { 84 };
         if self.step == Step::Errore {
             let cy = r.y + r.h / 3;
             p.circle(r.cx(), cy, 34, fade(th.seal, 36));
@@ -314,8 +314,8 @@ impl App for Installer {
         }
         p.text_center(Rect::new(inner.x, y, inner.w, th.fs + 4), th.fs_small, &sub, th.text2, Weight::Regular);
         y += th.fs_small + 18;
-        let (ok, d) = (th.green, a.dev);
-        let dev = format!("{} {}", tr("Impronta dello sviluppatore"), (0..4).map(|i| format!("{:02x}{:02x}", d[2 * i], d[2 * i + 1])).collect::<Vec<_>>().join(" "));
+        let ok = th.green;
+        let dev = format!("{} {}", tr("Impronta dello sviluppatore"), a.impronta());
         let note = format!("{} {}", tr("Hai già sue app:"), self.note);
         let upd = format!("{} {} {} {}", tr("Dalla versione"), self.prima.as_deref().unwrap_or(""), tr("alla"), a.versione());
         let mut rows = Vec::new();

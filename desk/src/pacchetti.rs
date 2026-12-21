@@ -1,13 +1,15 @@
 //! App installate (docs/package-format.md): ogni app è **un file solo**, il suo `.hpk` firmato in
 //! `/Applications`. Metterlo lì è installare, portarlo nel Cestino è disinstallare, svuotare il
 //! Cestino cancella anche dati e permessi. `sync` guarda la cartella e porta le differenze su
-//! disco (`Op`); la firma si ricontrolla a ogni avvio dell'app (`apps::iso`).
+//! disco (`Op`); la firma si ricontrolla a ogni avvio dell'app (`apps::iso`). Un'app salvata non
+//! occupa memoria: i suoi byte si rileggono dal disco quando servono (`byte`).
 use crate::fs::{Fs, Id, Kind};
 use crate::paint::Bitmap;
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use haiku_pkg::{Error, Manifest, Origin, Package};
 
 const ARCH: &str = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
@@ -34,6 +36,11 @@ impl App {
     pub fn versione(&self) -> String {
         let [a, b, c] = self.version;
         alloc::format!("{a}.{b}.{c}")
+    }
+
+    /// Prime 16 cifre della chiave dello sviluppatore, a gruppi.
+    pub fn impronta(&self) -> String {
+        self.dev[..8].chunks(2).map(|c| alloc::format!("{:02x}{:02x}", c[0], c[1])).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -74,9 +81,12 @@ struct Voce {
     prova: bool,
 }
 
+/// Rilegge un'app dal disco: id, sta nel Cestino.
+pub type Leggi = fn(&str, bool) -> Option<Vec<u8>>;
+
 struct Stato {
     voci: Vec<Voce>,
-    disco: Option<fn(Op) -> bool>,
+    disco: Option<(fn(Op) -> bool, Leggi)>,
     radice: Option<[u8; 32]>,
 }
 
@@ -96,13 +106,13 @@ fn con_stato<R>(f: impl FnOnce(&mut Stato) -> R) -> R {
     r
 }
 
-/// Dal kernel: chi scrive le app su disco.
-pub fn set_disco(f: fn(Op) -> bool) {
-    con_stato(|s| s.disco = Some(f));
+/// Dal kernel: chi scrive le app su disco e chi le rilegge.
+pub fn set_disco(f: fn(Op) -> bool, leggi: Leggi) {
+    con_stato(|s| s.disco = Some((f, leggi)));
 }
 
 fn disco(o: Op) -> bool {
-    con_stato(|s| s.disco).is_none_or(|f| f(o))
+    con_stato(|s| s.disco).is_none_or(|d| d.0(o))
 }
 
 /// Chiave radice dei pacchetti: quella fissata a compilazione, o una di prova (anteprime, prove).
@@ -162,6 +172,7 @@ pub fn apri(b: &[u8]) -> Result<(App, &[u8]), &'static str> {
     if crate::app::ALL_APPS.iter().any(|a| crate::fs::lower(a.name()) == low) || m.name.chars().any(|c| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')) {
         return Err("Usa il nome di un'app del sistema.");
     }
+    gira(m.origin)?;
     let elf = p.files().find(|f| f.path == m.entry).ok_or("Nel pacchetto manca il programma.")?.data;
     Ok((app_di(&p, &m), elf))
 }
@@ -221,14 +232,33 @@ pub fn origine_nome(o: Origin) -> Option<&'static str> {
     })
 }
 
+/// Sistemi d'origine che questo kernel sa far partire (bit `1 << Origin`), oltre a HaikuOS.
+static STRATI: AtomicU8 = AtomicU8::new(0);
+
+/// Dal kernel: c'è lo strato di compatibilità per le app di `o`.
+pub fn set_strato(o: Origin) {
+    STRATI.fetch_or(1 << o as u8, Ordering::Relaxed);
+}
+
+/// Le app di `o` partono qui? Se no non si installano nemmeno.
+pub fn gira(o: Origin) -> Result<(), &'static str> {
+    if o == Origin::Haiku || STRATI.load(Ordering::Relaxed) >> o as u8 & 1 != 0 { Ok(()) } else { Err("Questo sistema non sa ancora far partire le app di altri sistemi.") }
+}
+
 /// Icona del pacchetto (senza la copia di tutta l'app).
 pub fn icona_di(n: u8) -> Option<Bitmap> {
     con_stato(|s| s.voci.get(n as usize).and_then(|v| v.app.icon.clone()))
 }
 
-fn byte(fs: &Fs, f: Id) -> Option<&[u8]> {
+/// I byte di `f`: in memoria, o dal disco se è un'app installata.
+pub fn byte(fs: &Fs, f: Id) -> Option<Cow<'_, [u8]>> {
     match &fs.get(f)?.kind {
-        Kind::Office(b) => Some(b),
+        Kind::Office(b) if b.is_empty() => {
+            let a = fs.installate.iter().find(|a| a.file == f)?;
+            let id = app(a.n)?.id;
+            con_stato(|s| s.disco).and_then(|d| d.1(&id, a.cestino)).map(Cow::Owned)
+        }
+        Kind::Office(b) => Some(Cow::Borrowed(b)),
         _ => None,
     }
 }
@@ -303,19 +333,19 @@ pub fn installa(fs: &mut Fs, b: &[u8], now: u32) -> Result<Id, &'static str> {
     Ok(fs.add(fs.apps, &name, Kind::Office(b.into()), b.len() as u64, now))
 }
 
-/// App trovate su disco all'avvio: (byte, nel Cestino). Non riscrive niente.
-pub fn carica(fs: &mut Fs, v: Vec<(Vec<u8>, bool)>) {
-    for (b, cestino) in v {
-        let Some(a) = descrivi(&b) else { continue };
-        let dir = if cestino { fs.trash } else { fs.apps };
-        let (name, size) = (fs.free_name(dir, &alloc::format!("{}.hpk", a.name)), b.len() as u64);
-        let Some(n) = registra(a, false) else { continue };
-        let file = fs.add(dir, &name, Kind::Office(b), size, 0);
-        if cestino {
-            fs.node_mut(file).from = Some(fs.apps);
-        }
-        fs.installate.push(Installata { n, file, cestino });
+/// Un'app trovata su disco all'avvio, col nome `id`: ne tiene solo la descrizione. Falso se non è
+/// un pacchetto o se è di un'altra app.
+pub fn carica(fs: &mut Fs, id: &str, b: &[u8], cestino: bool) -> bool {
+    let Some(a) = descrivi(b).filter(|a| a.id == id) else { return false };
+    let dir = if cestino { fs.trash } else { fs.apps };
+    let name = fs.free_name(dir, &alloc::format!("{}.hpk", a.name));
+    let Some(n) = registra(a, false) else { return false };
+    let file = fs.add(dir, &name, Kind::Office(Vec::new()), b.len() as u64, 0);
+    if cestino {
+        fs.node_mut(file).from = Some(fs.apps);
     }
+    fs.installate.push(Installata { n, file, cestino });
+    true
 }
 
 /// Confronta Applicazioni e Cestino con quel che c'era e porta le differenze su disco. Un pacchetto
@@ -336,23 +366,45 @@ pub fn sync(fs: &mut Fs) -> Vec<Cambio> {
         }
         out.push(Cambio::Tolta(v.n));
     }
-    // Spostate fra Applicazioni e Cestino.
-    for i in 0..fs.installate.len() {
-        let a = fs.installate[i].clone();
-        let c = fs.node(a.file).parent == fs.trash;
-        if c != a.cestino {
-            fs.installate[i].cestino = c;
-            let id = app(a.n).map(|a| a.id).unwrap_or_default();
-            disco(Op::Sposta(&id, c));
-            out.push(if c { Cambio::Tolta(a.n) } else { Cambio::Messa(a.n) });
+    // Spostate fra Applicazioni e Cestino. Per ogni app c'è una copia sola in ciascuno dei due.
+    for f in fs.installate.iter().map(|a| a.file).collect::<Vec<_>>() {
+        let Some(a) = fs.installate.iter().find(|a| a.file == f).cloned() else { continue };
+        let c = fs.node(f).parent == fs.trash;
+        if c == a.cestino {
+            continue;
         }
+        let altra = fs.installate.iter().find(|b| b.n == a.n && b.file != f && b.cestino == c).map(|b| b.file);
+        match altra {
+            // Ripristinata mentre ce n'è già una installata: resta nel Cestino.
+            Some(_) if !c => {
+                let t = fs.trash;
+                let n = fs.node_mut(f);
+                (n.parent, n.from) = (t, Some(n.parent));
+                continue;
+            }
+            Some(vecchia) => {
+                fs.installate.retain(|b| b.file != vecchia);
+                fs.remove(vecchia);
+            }
+            None => {}
+        }
+        if let Some(x) = fs.installate.iter_mut().find(|b| b.file == f) {
+            x.cestino = c;
+        }
+        // Nel Cestino può esserci una versione diversa dall'ultima letta.
+        let id = app(a.n).map(|a| a.id).unwrap_or_default();
+        disco(Op::Sposta(&id, c));
+        if let Some(d) = (!c).then(|| byte(fs, f).and_then(|b| descrivi(&b))).flatten() {
+            registra(d, false);
+        }
+        out.push(if c { Cambio::Tolta(a.n) } else { Cambio::Messa(a.n) });
     }
     // Nuove.
     for f in fs.children(fs.apps) {
         if !hpk(fs, f) || di(fs, f).is_some() || fs.rifiutate.contains(&(f, fs.node(f).mtime)) {
             continue;
         }
-        let r = byte(fs, f).ok_or("").and_then(verifica).and_then(|a| match installata(fs, &a.id) {
+        let r = byte(fs, f).ok_or("").and_then(|b| verifica(&b)).and_then(|a| match installata(fs, &a.id) {
             Some((_, old)) => aggiorna_ok(&old, &a).map(|_| a),
             None => Ok(a),
         });
@@ -369,8 +421,10 @@ pub fn sync(fs: &mut Fs) -> Vec<Cambio> {
         let Some(n) = registra(a, false) else { continue };
         fs.installate.push(Installata { n, file: f, cestino: false });
         out.push(Cambio::Messa(n));
-        if !byte(fs, f).is_some_and(|b| disco(Op::Scrivi(&id, b))) {
+        if !byte(fs, f).is_some_and(|b| disco(Op::Scrivi(&id, &b))) {
             out.push(Cambio::NonSalvata(n));
+        } else if con_stato(|s| s.disco.is_some()) {
+            fs.node_mut(f).kind = Kind::Office(Vec::new());
         }
     }
     out
@@ -409,6 +463,20 @@ pub mod prove {
         assert_eq!(crate::perms::get("org.ciclo.note").1, 0x20);
         fs.restore(f);
         assert_eq!((&sync(&mut fs)[..], elenco(&fs)), (&[Cambio::Messa(n)][..], alloc::vec![n]));
+        // Butto, rimetto la stessa app e provo a ripristinare la copia vecchia: ne resta una.
+        fs.trash_it(f).unwrap();
+        sync(&mut fs);
+        let g = installa(&mut fs, &fai("org.ciclo.note", "Notine", "1.1.0", "", 2), 6).unwrap();
+        sync(&mut fs);
+        fs.restore(f);
+        assert!(sync(&mut fs).is_empty() && fs.node(f).parent == fs.trash && elenco(&fs) == [n]);
+        // Anche nel Cestino ne resta una sola, l'ultima buttata.
+        fs.trash_it(g).unwrap();
+        sync(&mut fs);
+        assert_eq!((fs.installate.len(), fs.exists(f)), (1, false));
+        fs.restore(g);
+        sync(&mut fs);
+        let f = g;
         // Svuotare il Cestino la cancella coi suoi permessi.
         fs.trash_it(f).unwrap();
         sync(&mut fs);
@@ -439,6 +507,53 @@ pub mod prove {
         assert_eq!((elenco(&fs).len(), fs.exists(ok)), (1, false));
     }
 
+    /// Un disco finto: (id, nel Cestino) → byte.
+    static DISCO: std::sync::Mutex<std::collections::BTreeMap<(String, bool), Vec<u8>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+    #[test]
+    fn salvata_su_disco_non_occupa_memoria() {
+        set_disco(
+            |o| {
+                let mut d = DISCO.lock().unwrap();
+                match o {
+                    Op::Scrivi(id, b) => drop(d.insert((id.into(), false), b.into())),
+                    Op::Sposta(id, c) => {
+                        let Some(b) = d.remove(&(id.into(), !c)) else { return false };
+                        d.insert((id.into(), c), b);
+                    }
+                    Op::Togli(id, c) => drop(d.remove(&(id.into(), c))),
+                    Op::Dati(_) => {}
+                }
+                true
+            },
+            |id, c| DISCO.lock().unwrap().get(&(id.into(), c)).cloned(),
+        );
+        let su = |c| DISCO.lock().unwrap().contains_key(&("org.disco.uno".into(), c));
+        let (mut fs, b) = (Fs::new(), fai("org.disco.uno", "Su disco", "1.0.0", "", 2));
+        let f = installa(&mut fs, &b, 1).unwrap();
+        sync(&mut fs);
+        assert!(su(false) && fs.node(f).kind == Kind::Office(Vec::new()) && fs.node(f).size == b.len() as u64);
+        assert_eq!(byte(&fs, f).as_deref(), Some(&b[..]));
+        // La copia fuori da Applicazioni è il pacchetto intero.
+        let c = fs.copy_to(f, fs.docs, 2).unwrap();
+        assert_eq!(fs.node(c).kind, Kind::Office(b.clone()));
+        // Aggiornata, buttata, ripristinata, cancellata: il disco segue.
+        let b2 = fai("org.disco.uno", "Su disco", "2.0.0", "", 2);
+        installa(&mut fs, &b2, 3).unwrap();
+        sync(&mut fs);
+        assert_eq!(byte(&fs, f).as_deref(), Some(&b2[..]));
+        fs.trash_it(f).unwrap();
+        sync(&mut fs);
+        assert!(!su(false) && su(true) && byte(&fs, f).as_deref() == Some(&b2[..]));
+        fs.restore(f);
+        sync(&mut fs);
+        assert!(su(false) && !su(true));
+        fs.trash_it(f).unwrap();
+        fs.empty_trash();
+        sync(&mut fs);
+        assert!(!su(false) && !su(true));
+    }
+
     #[test]
     fn aggiornare_e_ingannare() {
         let mut fs = Fs::new();
@@ -452,6 +567,11 @@ pub mod prove {
         for n in ["impostazioni", "File", "Fi\u{200B}le"] {
             assert_eq!(verifica(&fai("org.agg.due", n, "1.0.0", "", 2)).unwrap_err(), "Usa il nome di un'app del sistema.", "{n:?}");
         }
+        // Un'app di un altro sistema si installa solo dove può partire.
+        let mac = fai("org.agg.mela", "Mela", "1.0.0", "origin = \"mac\"", 2);
+        assert!(verifica(&mac).unwrap_err().contains("altri sistemi"));
+        set_strato(Origin::Mac);
+        assert_eq!(verifica(&mac).map(|a| a.origin), Ok(Origin::Mac));
     }
 
     #[test]
@@ -472,10 +592,10 @@ pub mod prove {
         fs.sola_lettura = true;
         fs.empty_trash();
         assert!(fs.exists(f));
-        // Dal disco all'avvio: torna com'era, senza riscrivere.
+        // Dal disco all'avvio: torna com'era, senza riscrivere. Un file col nome di un'altra app no.
         let b = byte(&fs, f).unwrap().to_vec();
         let mut fs = Fs::new();
-        carica(&mut fs, alloc::vec![(b.clone(), true), (b, false)]);
+        assert!(carica(&mut fs, "org.prot.uno", &b, true) && carica(&mut fs, "org.prot.uno", &b, false) && !carica(&mut fs, "org.prot.due", &b, false));
         assert_eq!((fs.installate.len(), elenco(&fs).len(), sync(&mut fs).len()), (2, 1, 0));
     }
 }
