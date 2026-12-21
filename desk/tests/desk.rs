@@ -1304,6 +1304,53 @@ fn informazioni_come_gnome() {
 }
 
 #[test]
+fn caratteri_come_gnome() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::fonts_view::FontsView;
+    use haiku_desk::text::Face;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let id = d.open(AppKind::Fonts, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
+    // Giù e su cambiano carattere; Ctrl+C ne copia il nome (nel vassoio Super+V).
+    d.key(Key::Down, Mods::NONE);
+    assert_eq!(v.sel, 1);
+    d.key(Key::Char('c'), ctrl);
+    d.settle();
+    assert_eq!(d.tray()[0], "Atkinson Hyperlegible");
+    // Si scrive per provare; Ctrl + e Ctrl − cambiano la misura, Esc cancella.
+    d.type_text("Ciao");
+    assert_eq!(v.test, "Ciao");
+    d.key(Key::Backspace, Mods::NONE);
+    d.key(Key::Char('+'), ctrl);
+    d.key(Key::Char('+'), ctrl);
+    d.key(Key::Char('-'), ctrl);
+    assert_eq!((v.test.as_str(), v.size), ("Cia", 5));
+    d.key(Key::Char('0'), ctrl);
+    assert_eq!(v.size, 4);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(v.test.is_empty());
+    // Che contiene: ogni carattere ha le lettere; Inter, nel sistema, è solo latino.
+    for f in [Face::Ui, Face::Hyper, Face::Title, Face::Mono, Face::Typewriter, Face::Comic, Face::Script] {
+        assert!(d.fonts.covers(f, 'a'), "{f:?}");
+    }
+    assert!(d.fonts.covers(Face::Ui, 'è') && !d.fonts.covers(Face::Ui, '你'));
+    // Finestra stretta (PSP): niente elenco, Destra passa al successivo, Giù scorre la pagina.
+    let mut d = desk(480, 272);
+    let mut buf = vec![0u32; 480 * 272];
+    let id = d.open(AppKind::Fonts, None);
+    d.settle();
+    d.frame(&mut buf, 480);
+    let v = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut FontsView) };
+    d.key(Key::Right, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    assert_eq!(v.sel, 1);
+}
+
+#[test]
 fn contatti_come_gnome() {
     use haiku_desk::app::{app_for_file, App};
     use haiku_desk::apps::contacts::Contacts;

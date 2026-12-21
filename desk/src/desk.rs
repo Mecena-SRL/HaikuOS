@@ -7674,7 +7674,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Studio => "Crea e gioca videogiochi",
         AppKind::About => "Versione e sistema",
         AppKind::Disks => "Partizioni e volumi",
-        AppKind::Fonts => "Famiglie e stili",
+        AppKind::Fonts => "Anteprima dei caratteri",
         AppKind::Browser => "Siti e pagine",
         AppKind::Calendar => "Mese, settimana, agenda",
         AppKind::Clock => "Ora, cronometro, timer",
