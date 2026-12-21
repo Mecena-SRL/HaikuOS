@@ -656,6 +656,10 @@ pub trait App {
     fn head_slim(&self) -> bool {
         false
     }
+    /// Il foglio sta al buio, coi colori della sera a ogni ora (un video che si guarda).
+    fn buio(&self) -> bool {
+        false
+    }
     /// Colore della cornice chiesto dall'app (Browser: `theme-color` del sito); `None`: quello del tema.
     fn head_color(&self) -> Option<u32> {
         None

@@ -5010,10 +5010,10 @@ fn l_anteprima_rapida_suona_e_si_ferma_chiudendo() {
     assert!(d.ql_media().playing && d.ql_media().pos == 400, "un brano parte da solo");
     // Il tondo in fondo mette in pausa, il segno accanto passa al brano dopo della cartella.
     let r = d.ql_rect();
-    d.click(r.cx(), r.b() - 34);
+    d.click(r.cx(), r.b() - 46);
     d.tick(d.now + 100);
     assert!(!d.ql_media().playing);
-    d.click(r.cx() + 48, r.b() - 34);
+    d.click(r.cx() + 48, r.b() - 46);
     d.tick(d.now + 100);
     assert!(d.ql_media().playing && d.ql_media().track != Some(brani[0]));
     d.key(Key::Char(' '), Mods::NONE);
@@ -5022,7 +5022,45 @@ fn l_anteprima_rapida_suona_e_si_ferma_chiudendo() {
     // Il cerchio corallo chiude, il segno accanto apre con l'app giusta.
     d.quick_look(Some(brani[0]));
     let r = d.ql_rect();
-    d.click(r.x + 45, r.y + 20);
+    d.click(r.x + 60, r.y + 20);
     assert_eq!(d.overlay, Overlay::None);
     assert_eq!(d.active_app(), Some(AppKind::Music));
+}
+
+#[test]
+fn il_video_di_musica_riempie_il_foglio_al_buio() {
+    let mut d = desk(1280, 800);
+    let v = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[0];
+    let id = d.open(AppKind::Music, Some(v));
+    for _ in 0..3 {
+        d.tick(d.now + 400);
+        render(&mut d);
+    }
+    let f = d.frame_of(id).unwrap();
+    // I tasti: dopo due secondi se ne vanno, e tornano muovendo il puntatore.
+    let tondo = |d: &mut Desk| {
+        d.tick(d.now + 50);
+        render(d);
+        d.app_of(id).unwrap().cartellino(f.x + 28, f.b() - 28).is_some()
+    };
+    d.pointer(f.x + 26, f.b() - 28);
+    assert!(tondo(&mut d));
+    for _ in 0..6 {
+        d.tick(d.now + 450);
+        render(&mut d);
+    }
+    assert!(!tondo(&mut d), "i tasti restano sopra il video");
+    d.pointer(f.x + 30, f.b() - 28);
+    assert!(tondo(&mut d));
+    // F a schermo intero: niente intestazione; Esc torna al foglio, poi all'elenco dei video.
+    d.key(Key::Char('f'), Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.frame_of(id).unwrap(), Rect::new(0, 0, 1280, 800));
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.frame_of(id).unwrap(), f);
+    assert!(d.media.playing);
+    d.key(Key::Esc, Mods::NONE);
+    d.tick(d.now + 100);
+    assert!(!d.media.playing, "tornando all'elenco il video si ferma");
 }

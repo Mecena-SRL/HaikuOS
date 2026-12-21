@@ -2266,6 +2266,13 @@ fn main() {
         d.tick(45000);
         d.tick(47000);
         shot(&mut d, &dir, "desk_video");
+        d.key(Key::Char(' '), Mods::NONE);
+        d.tick(d.now + 100);
+        d.key(Key::Char('f'), Mods::NONE);
+        shot(&mut d, &dir, "desk_video_pieno");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "desk_video_elenco");
     }
     if want("konsole") {
         // Konsole: vista divisa (Ctrl+( ), Cerca in fondo (Ctrl+Maiusc+F), schede nel fascicolo.

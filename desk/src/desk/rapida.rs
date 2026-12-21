@@ -3,7 +3,7 @@
 //! video suonano subito coi tasti del player di sistema, e chiudendo si fermano.
 use super::*;
 use crate::fs::{human_size, Sort};
-use crate::player::{Misura, Velo, ALTA_SCHEDA};
+use crate::player::{Misura, Velo, SCHEDA};
 
 #[derive(Default)]
 pub(super) struct Rapida {
@@ -19,7 +19,7 @@ fn misura(k: &Kind, r: &Rect) -> Option<Misura> {
     match k {
         Kind::Video { .. } => Some(Misura::Sopra(0)),
         // Sugli schermi bassi la copertina grande non ci sta.
-        Kind::Audio { .. } if r.h - ALTA_SCHEDA == r.w - 20 => Some(Misura::Scheda),
+        Kind::Audio { .. } if r.h - SCHEDA.1 == r.w - SCHEDA.0 => Some(Misura::Scheda),
         Kind::Audio { .. } => Some(Misura::Riga),
         _ => None,
     }
@@ -50,7 +50,10 @@ impl Desk {
         let Some(f) = f else { return };
         let dur = apps::music::secs(&self.fs, f) * 1000;
         if dur > 0 {
-            let (title, artist, album) = apps::music::meta(&self.fs, f);
+            let (mut title, artist, album) = apps::music::meta(&self.fs, f);
+            if matches!(self.fs.node(f).kind, Kind::Video { .. }) {
+                title.clear(); // Il nome sta già nella testa.
+            }
             self.ql.m = Media { track: Some(f), title, artist: format!("{artist} · {album}"), playing: true, dur, volume, ..Media::default() };
             if self.media.playing {
                 self.media.cmd = 1;
@@ -92,6 +95,11 @@ impl Desk {
         suona || cmd != 0 || self.ql.velo.muove(suona, self.now)
     }
 
+    /// Vero mentre l'anteprima di un video è a schermo intero.
+    pub(super) fn ql_pieno(&self) -> bool {
+        self.overlay == Overlay::QuickLook && self.ql.pieno
+    }
+
     /// La cosa mostrata adesso.
     pub fn ql_file(&self) -> Option<Id> {
         self.ql.f
@@ -122,9 +130,9 @@ impl Desk {
                 let (w, h) = sta(mw - 20, mh - 50);
                 ((w + 20).max(260), h + 50)
             }
-            Kind::Audio { .. } if mh >= ALTA_SCHEDA + 160 => {
-                let c = (mh - ALTA_SCHEDA).min(320).min(self.w - 40);
-                (c + 20, c + ALTA_SCHEDA)
+            Kind::Audio { .. } if mh >= SCHEDA.1 + 160 => {
+                let c = (mh - SCHEDA.1).min(284).min(self.w - 20 - SCHEDA.0);
+                (c + SCHEDA.0, c + SCHEDA.1)
             }
             Kind::Audio { .. } => (320.min(self.w - 20), self.th.head_h + 10 + player::ALTA_RIGA),
             Kind::Text(_) | Kind::Code(_) => (mw.min(640), mh),
@@ -133,11 +141,11 @@ impl Desk {
         Rect::new((self.w - w) / 2, su + (self.h - su - h) / 2, w, h)
     }
 
-    /// Il cerchio che chiude e «Apri con», al passo dei comandi di ogni foglio.
+    /// Il cerchio che chiude e «Apri con», staccati come i cerchi e gli strumenti di ogni foglio.
     fn ql_testa(&self) -> [Rect; 2] {
         let (r, d) = (self.ql_rect(), self.th.head_h / 2);
         let (cx, cy) = (r.x + self.th.head_h / 2, r.y + self.th.head_h / 2);
-        [cx, cx + d * 5 / 4].map(|x| Rect::new(x - d / 2 - 2, cy - d / 2 - 2, d + 4, d + 4))
+        [cx, cx + self.th.head_h].map(|x| Rect::new(x - d / 2 - 2, cy - d / 2 - 2, d + 4, d + 4))
     }
 
     fn ql_apri(&mut self) {
@@ -221,10 +229,9 @@ impl Desk {
         let k = misura(&n.kind, &r);
         let scheda = k == Some(Misura::Scheda);
         // Il video sta al buio a ogni ora; sulla copertina sfocata si scrive di bianco.
-        let mut th = if video { Theme::new(&Config { mode: crate::config::Mode::Auto, ..self.cfg }, 20, self.h) } else { self.th };
+        let mut th = if video { self.sera() } else { self.th };
         if video || scheda {
-            let b = rgb(0xFFFFFF);
-            th = Theme { text: b, text2: fade(b, 200), text3: fade(b, 170), window: b, field: fade(b, 60), sep: fade(b, 0), hover: fade(b, 40), ..th };
+            th = player::sul_buio(&th);
         }
         let rad = if self.ql.pieno { 0 } else { self.win_rad() };
         let t = ease((now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, self.cfg.spring);
@@ -301,15 +308,16 @@ impl Desk {
         }
         draw_sym(p, &mut self.icons, Sym::OpenWith, apri.centered(16, 16), th.text);
         let max = r.r() - 10 - apri.r() - 10;
-        let w = p.text_w_ex(th.fs, &n.name, crate::text::Face::Ui, Weight::Bold).min(max);
-        p.fit_raw(r.r() - 10 - w, r.y + (hh - th.fs * 5 / 4) / 2, th.fs, &n.name, th.text, max, crate::text::Face::Ui, Weight::Bold);
+        let nome = self.fs.label(f);
+        let w = p.text_w_ex(th.fs, nome, crate::text::Face::Ui, Weight::Bold).min(max);
+        p.fit_raw(r.r() - 10 - w, r.y + (hh - th.fs * 5 / 4) / 2, th.fs, nome, th.text, max, crate::text::Face::Ui, Weight::Bold);
         (p.s, p.ox, p.oy, p.opacity) = old;
         let tip = if su(&chiudi) {
             Some((chiudi, format!("{} · {}", crate::lang::tr("Chiudi"), crate::lang::tr("Spazio"))))
         } else if su(&apri) {
             Some((apri, format!("{} {}", crate::lang::say("Apri con", "Open with"), self.app_per(f).name())))
         } else {
-            self.ql.velo.cartellino(&self.ql.m, m.0, m.1).filter(|_| luce > 0)
+            self.ql.velo.cartellino(m.0, m.1).filter(|_| luce > 0)
         };
         if let Some(t) = tip.filter(|_| self.ingressi.puntatore) {
             self.paint_tip(p, t);
