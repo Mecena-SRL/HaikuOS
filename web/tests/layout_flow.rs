@@ -265,3 +265,26 @@ fn transitions_start_from_the_old_value() {
     let c = page("<style>div { height: 10px; transition: color .3s }</style><div></div>");
     assert!(!c.items.iter().any(|i| matches!(i, Item::Anim { .. })));
 }
+
+#[test]
+fn flex_column_footer_after_content_and_at_bottom() {
+    // `flex: 1` (base 0) non schiaccia il contenuto: il piè di pagina viene dopo (hex.pm).
+    let tall = page("<style>body{margin:0}.w{min-height:100vh;display:flex;flex-direction:column}.m{flex:1}.m p{height:500px;margin:0}</style><div class=w><section class=m><p>alto</p></section><footer>PIEDE</footer></div>");
+    assert_eq!(text_pos(&tall, "PIEDE").1, 501.6); // riga di 19,2 px: testo 1,6 più in basso
+    // Contenuto corto: `min-height` fa crescere la sezione e il piede resta in fondo.
+    let short = page("<style>body{margin:0}.w{min-height:100vh;display:flex;flex-direction:column}.m{flex:1}footer{height:20px}</style><div class=w><section class=m>corto</section><footer>PIEDE</footer></div>");
+    assert_eq!(text_pos(&short, "PIEDE").1, 253.6);
+}
+
+#[test]
+fn background_position_in_px_for_sprites() {
+    let p = page("<style>b{display:block;height:30px;background:url(s.png) 0 -261px repeat-x}</style><b></b>");
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: web::layout::Paint::Image { off, .. }, .. } if *off == (0.0, -261.0))));
+}
+
+#[test]
+fn replaced_respects_max_width() {
+    let p = page("<img src=x.png alt='' style='width:100%;height:auto;max-width:100px'>");
+    let r: Vec<(f32, f32)> = p.items.iter().filter_map(|i| match i { Item::Image { rect, .. } => Some((rect.w, rect.h)), _ => None }).collect();
+    assert_eq!(r, [(100.0, 100.0)]);
+}

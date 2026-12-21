@@ -176,8 +176,8 @@ pub enum Paint {
     Color(Color),
     Gradient(Gradient),
     /// `background-image`: sorgente risolta, `size` come in `ComputedStyle::background_size`,
-    /// `wh` in px (-1 = auto), `pos` frazioni, `repeat`.
-    Image { src: String, size: u8, wh: (f32, f32), pos: (f32, f32), repeat: bool },
+    /// `wh` in px (-1 = auto), `pos` frazioni più `off` px, `repeat`.
+    Image { src: String, size: u8, wh: (f32, f32), pos: (f32, f32), off: (f32, f32), repeat: bool },
 }
 
 impl Item {
@@ -877,12 +877,18 @@ impl<'a> Layout<'a> {
                         None => (24.0, 24.0),
                     },
                 };
-                Some(match (w, h) {
+                let (mut rw, mut rh) = match (w, h) {
                     (Some(w), Some(h)) => (w, h),
                     (Some(w), None) => (w, w * dh / dw),
                     (None, Some(h)) => (h * dw / dh, h),
                     (None, None) => (dw, dh),
-                })
+                };
+                // `max-width` (`w-full max-w-sm`): l'altezza segue se non è imposta.
+                if let Some(mx) = s.max_width.map(|m| m.resolve(cb_w)).filter(|&m| rw > m) {
+                    rh = if h.is_none() { rh * mx / rw } else { rh };
+                    rw = mx;
+                }
+                Some((rw, rh))
             }
             "input" => {
                 let t = e.attr("type").unwrap_or("text").to_ascii_lowercase();
@@ -1266,7 +1272,7 @@ impl<'a> Layout<'a> {
         } else if let Some(u) = &s.background_image {
             let (w, h) = s.background_wh;
             let h = if h.px < 0.0 && h.pct == 0.0 { -1.0 } else { h.resolve(r.h) };
-            let paint = Paint::Image { src: self.resolve(u), size: s.background_size, wh: (w.resolve(r.w), h), pos: s.background_pos, repeat: s.background_repeat };
+            let paint = Paint::Image { src: self.resolve(u), size: s.background_size, wh: (w.resolve(r.w), h), pos: s.background_pos, off: s.background_off, repeat: s.background_repeat };
             out.push(Item::Fill { rect: r, radius: rad, paint });
         }
         let w = s.border(0);
@@ -1915,12 +1921,13 @@ impl<'a> Layout<'a> {
                 Size::Lp(b) if b.pct == 0.0 => Some(b.px),
                 _ => None,
             };
+            // `min-height: auto`: una base più piccola del contenuto (`flex: 1` = base 0) non
+            // lo schiaccia, salvo `overflow` diverso da visible.
+            let content = |t: &mut Self| t.buffered(|t| t.block_box(k, 0.0, bw, 0.0, Opts { width: Some(bw), ..Opts::default() }, false)).2;
             let h = match base {
-                Some(b) => b,
-                None => {
-                    let (_, _, h) = self.buffered(|t| t.block_box(k, 0.0, bw, 0.0, Opts { width: Some(bw), ..Opts::default() }, false));
-                    h
-                }
+                Some(b) if ks.overflow_hidden => b,
+                Some(b) => b.max(content(self)),
+                None => content(self),
             };
             heights.push(h);
             widths.push(bw);
@@ -1930,6 +1937,10 @@ impl<'a> Layout<'a> {
             .map(|&k| self.style(k).filter(|_| self.doc.element(k).is_some()).map_or((0.0, 0.0), |ks| (self.margin(ks, 0, w), self.margin(ks, 2, w))))
             .collect();
         let used: f32 = heights.iter().sum::<f32>() + margins.iter().map(|m| m.0 + m.1).sum::<f32>() + gap * kids.len().saturating_sub(1) as f32;
+        // `min-height` più alta del contenuto (`min-h-screen`): lo spazio in più va a chi cresce,
+        // così il piè di pagina resta in fondo. Bordi e padding li toglie già il box.
+        let min = s.min_height.px - if s.border_box { let (t, b) = self.vbox(s, w); t + b } else { 0.0 };
+        let fixed_h = fixed_h.or_else(|| (s.min_height.pct == 0.0 && min > used).then_some(min));
         if let Some(fh) = fixed_h {
             let free = fh - used;
             let grows: Vec<f32> = kids.iter().map(|&k| self.style(k).filter(|_| self.doc.element(k).is_some()).map_or(0.0, |ks| ks.flex_grow)).collect();
