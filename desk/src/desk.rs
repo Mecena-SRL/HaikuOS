@@ -3325,6 +3325,9 @@ impl Desk {
     }
 
     fn cursor_at(&mut self, x: i32, y: i32) -> Cursor {
+        if self.overlay == Overlay::Capture && matches!(self.cap_mode, CapMode::Area | CapMode::RecArea) && !(self.cap_bar && self.capture_bar_rect().contains(x, y)) {
+            return Cursor::Cross;
+        }
         if self.overlay != Overlay::None {
             return Cursor::Arrow;
         }
@@ -4940,6 +4943,10 @@ impl Desk {
             if let Some(f) = self.desk_sel.take() {
                 self.butta(f);
             }
+        } else if matches!(k, Key::Char(c) if c > ' ') && !m.cmd() && !m.alt && self.overlay == Overlay::None && self.forma != Forma::Tastierino {
+            // Senza finestre davanti le lettere cercano, come in Attività (bibbia §7).
+            self.show_overlay(Overlay::Launcher);
+            self.query.key(k, m);
         }
         if k == Key::Esc {
             self.overlay = Overlay::None;
@@ -8049,8 +8056,16 @@ impl Desk {
                 let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
-            Cursor::Hand => {
-                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca.
+            Cursor::Cross => {
+                // Quattro bracci e il centro vuoto: si vede il punto che si prende.
+                for (c, s2) in [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                    let pts: Vec<(f32, f32)> = [(3.0f32, -1.0f32), (10.0, -1.0), (10.0, 1.0), (3.0, 1.0)].iter().map(|&(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
+                    draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                }
+            }
+            Cursor::Hand | Cursor::Copy => {
+                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca; per la
+                // copia, nello stesso tondo, il più.
                 let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
                 draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
@@ -8058,8 +8073,14 @@ impl Desk {
                 let (cx, cy) = pt(15.0, 19.0);
                 p.circle(cx as i32, cy as i32, (7.2 * k) as i32, rgb(0xFFFFFF));
                 p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
-                // La catena: due maglie inclinate, bianche.
                 let m = |a: f32, b: f32| (15.0 + a, 19.0 + b);
+                if self.cursor == Cursor::Copy {
+                    for (w, h) in [(3.2f32, 0.7f32), (0.7, 3.2)] {
+                        draw(&mut p, &[m(-w, -h), m(w, -h), m(w, h), m(-w, h)], rgb(0xFFFFFF), rgba(0, 0));
+                    }
+                    return self.ptr_zona(x, y, k);
+                }
+                // La catena: due maglie inclinate, bianche.
                 for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
                     let pts: Vec<(f32, f32)> = [(-1.5f32, -0.9f32), (1.5, -0.9), (1.5, 0.9), (-1.5, 0.9)].iter().map(|&(a, b)| m(c + (a - b) * 0.707, d - (a + b) * 0.707)).collect();
                     draw(&mut p, &pts, rgb(0xFFFFFF), rgb(0xFFFFFF));
@@ -8072,7 +8093,12 @@ impl Desk {
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
-        let r = (24.0 * k) as i32 + 4;
+        self.ptr_zona(x, y, k)
+    }
+
+    /// La zona che il puntatore può aver toccato, attorno a (x, y) in pixel del dispositivo.
+    fn ptr_zona(&self, x: i32, y: i32, k: f32) -> Rect {
+        let r = (28.0 * k) as i32 + 4;
         Rect::new(x - r, y - r, 2 * r + 4, 2 * r + 4).intersect(&Rect::new(0, 0, self.dw, self.dh))
     }
 
@@ -8119,6 +8145,7 @@ impl Desk {
         }
         let dw = self.dw as usize;
         let damage;
+        let ridisegnata = !self.scene_ok || !self.dirty.is_empty();
         if self.scene_ok && !self.dirty.is_empty() {
             let d = core::mem::replace(&mut self.dirty, Rect::new(0, 0, 0, 0));
             let mut scene = core::mem::take(&mut self.scene);
@@ -8158,6 +8185,10 @@ impl Desk {
         }
         self.capture_from_scene();
         let damage = if self.lente > 4 { self.magnify(out, stride) } else { damage };
+        // La scena può essere cambiata sotto il puntatore fermo (pagina arrivata, rotella).
+        if ridisegnata && !self.left && self.ingressi.puntatore {
+            self.cursor = self.cursor_at(self.mx, self.my);
+        }
         let pr = self.draw_pointer(out, stride);
         self.cursor_drawn = pr;
         damage.union(&pr)
@@ -8979,11 +9010,9 @@ impl Desk {
                     None => p.fill(full, rgba(0, 30)),
                 }
                 if !self.cap_bar {
-                    // Mirino con le coordinate (Mac).
-                    p.fill(Rect::new(self.mx - 10, self.my, 21, 1), rgb(0xFFFFFF));
-                    p.fill(Rect::new(self.mx, self.my - 10, 1, 21), rgb(0xFFFFFF));
+                    // Le coordinate accanto al mirino (Mac).
                     let s = format!("{}  {}", self.mx * self.scale / 256, self.my * self.scale / 256);
-                    p.text(self.mx + 8, self.my + 8, th.fs_small, &s, rgb(0xFFFFFF));
+                    p.text(self.mx + 14, self.my + 10, th.fs_small, &s, rgb(0xFFFFFF));
                 }
             }
             _ => p.fill(full, rgba(0, 30)),
