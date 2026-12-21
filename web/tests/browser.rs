@@ -36,6 +36,8 @@ impl Stream for Canned {
             ("vivo.test", "/dati") => (200, "application/json", "{\"n\": 7}".into()),
             ("vivo.test", "/eco") => (200, "text/plain", line.split("\r\n\r\n").nth(1).unwrap_or("").into()),
             ("vivo.test", "/invia") => (200, "text/html", format!("<title>POST {}</title>", line.split("\r\n\r\n").nth(1).unwrap_or(""))),
+            ("grosso.test", "/") => (200, "text/html", "<title>G</title><p id=p>x</p><script src=/b.js></script>".into()),
+            ("grosso.test", "/b.js") => (200, "text/javascript", format!("document.getElementById('p').textContent = 'ESEGUITO'; //{}", "x".repeat(600 * 1024))),
             ("script.test", "/a.js") => (200, "text/javascript", "var k = 41;".into()),
             ("ads.doubleclick.net", _) => panic!("script pubblicitario: va bloccato"),
             ("chiaro.test", "/") => (200, "text/html; charset=windows-1252", "<title>Chiaro</title><p>caff\u{e8}</p>".into()),
@@ -219,6 +221,14 @@ fn script_eseguiti_e_pagina_aggiornata() {
     b2.scripts = false;
     go(&mut b2, &mut c, "https://script.test");
     assert!(b2.tab().current().unwrap().source.contains("<p id=p>x</p>") || b2.tab().current().unwrap().source.contains("x</p>"));
+}
+
+#[test]
+fn script_enormi_saltati() {
+    let mut b = Browser::new((480.0, 272.0));
+    let mut c = Client::new(Site);
+    go(&mut b, &mut c, "https://grosso.test");
+    assert!(!b.tab().current().unwrap().source.contains("ESEGUITO"));
 }
 
 #[test]

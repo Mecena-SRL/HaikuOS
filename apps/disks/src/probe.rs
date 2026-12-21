@@ -141,6 +141,7 @@ pub fn probe(d: &Dev, p: &Part) -> Volume {
         }
         // NTFS: «occupato» = fin dove arriva l'ultimo cluster in uso (il minimo per ridurre).
         Fs::Ntfs => v.used = crate::ntfs::extent(d, p).ok(),
+        Fs::Ext => v.used = crate::ext4::extent(d, p).ok(),
         Fs::ExFat => {}
         Fs::Kintsugi => {
             let pool = part_dev(d, p).and_then(|pd| Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").ok());

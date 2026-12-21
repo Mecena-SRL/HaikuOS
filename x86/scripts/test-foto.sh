@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Foto isolata (per la prova collegare in desk.rs `AppKind::Photos if apps::iso::ready() => Iso::new(10)` prima di `AppKind::Photos => {`): chiede «Immagini», poi galleria per mese (build/foto-1.png) e visore (build/foto-2.png), ritocchi (build/foto-3.png), Nascoste (build/foto-4.png), Video (5), ricerca (6), preferito e Proprietà (7), Cestino (8), Ricordi (9), presentazione (10), Album (11, 12).
+# Foto isolata: chiede «Immagini», poi galleria per mese (build/foto-1.png) e visore (build/foto-2.png), ritocchi (build/foto-3.png), Nascoste (build/foto-4.png), Video (5), ricerca (6), preferito e Proprietà (7), Cestino (8), Ricordi (9), presentazione (10), Album (11, 12).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 rm -f build/foto-qmp.sock build/foto.log

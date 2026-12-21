@@ -1955,6 +1955,19 @@ fn main() {
             f.search_for("o", Some(1));
         }
         shot(&mut d, &dir, "desk_file_dolphin_cerca");
+        // Foglio stretto: niente barra accanto, F9 la apre sopra il contenuto.
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('w'), ctrl);
+        {
+            let f = files_of(&mut d, id);
+            f.folders = false;
+            f.go(pics);
+        }
+        d.zoom(id);
+        d.set_frame(id, haiku_desk::geom::Rect::new(380, 80, 520, 560));
+        snap(&mut d, &dir, "desk_file_dolphin_stretta");
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "desk_file_dolphin_stretta");
     }
     if want("kate") {
         // Testo come Kate: numeri di riga, colori del codice, selezione, barra di ricerca in fondo.

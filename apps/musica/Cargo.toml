@@ -1,0 +1,15 @@
+[package]
+name = "musica"
+version = "0.1.0"
+edition = "2021"
+build = "../build.rs"
+publish = false
+
+# Musica isolata: brani e filmati dalla raccolta Musica, suonati dal sistema.
+# Si compila con `apps/build.sh`.
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+strip = true

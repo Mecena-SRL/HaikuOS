@@ -48,7 +48,7 @@ pub struct Music {
     content_h: i32,
 }
 
-fn secs(fs: &Fs, id: Id) -> u32 {
+pub(crate) fn secs(fs: &Fs, id: Id) -> u32 {
     match fs.get(id).map(|n| &n.kind) {
         Some(Kind::Audio { secs, .. }) | Some(Kind::Video { secs, .. }) => *secs,
         _ => 0,

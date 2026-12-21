@@ -43,12 +43,14 @@ pub enum Act {
     Char(char),
     Erase,
     Tab,
+    /// Cursore dello spazio da prendere a un altro sistema (−1 meno, +1 più).
+    Take(i32),
 }
 
 /// Cosa chiede la procedura al sistema.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cmd {
-    Install(usize, Mode, Setup),
+    Install(usize, Mode, Setup, u64),
     Quit,
     Reboot,
 }
@@ -64,6 +66,8 @@ pub struct Wizard {
     pub again: String,
     /// Campo di testo attivo (1..=3).
     pub field: usize,
+    /// Settori da togliere a un altro sistema (0 = il solito, `Shrink::default_take`).
+    pub take: u64,
 }
 
 /// Schemi di partizionamento; `None` = manuale (si prepara da soli con Dischi).
@@ -92,7 +96,7 @@ pub fn refuse(d: &Disk) -> Option<&'static str> {
 
 impl Wizard {
     pub fn new(disks: Vec<Disk>) -> Wizard {
-        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1 }
+        Wizard { step: Step::Welcome, disks, sel: None, lay: None, user: Setup::default(), again: String::new(), field: 1, take: 0 }
     }
 
     pub fn handle(&mut self, a: Act) -> Option<Cmd> {
@@ -125,7 +129,14 @@ impl Wizard {
                 self.step = Work(0);
                 let user = Setup { name: self.user.name.trim().to_string(), ..core::mem::take(&mut self.user) };
                 self.again.clear();
-                return self.sel.zip(self.mode()).map(|(d, m)| Cmd::Install(d, m, user));
+                let take = if self.shrink().is_some() { self.take } else { 0 };
+                return self.sel.zip(self.mode()).map(|(d, m)| Cmd::Install(d, m, user, take));
+            }
+            (Confirm, Act::Take(d)) => {
+                if let Some(sh) = self.shrink() {
+                    let t = self.take_now(&sh);
+                    self.take = sh.clamp(if d < 0 { t.saturating_sub(sh.step()) } else { t + sh.step() });
+                }
             }
             (Confirm, Act::Back) => self.step = User,
             (Done, Act::Next) => return Some(Cmd::Reboot),
@@ -133,6 +144,17 @@ impl Wizard {
             _ => {}
         }
         None
+    }
+
+    /// Il volume che l'installazione ridurrà (schema «accanto» senza spazio libero).
+    pub fn shrink(&self) -> Option<install::Shrink> {
+        let d = &self.disks[self.sel?];
+        (self.mode() == Some(Mode::Free) && install::gap(&d.view).is_none()).then(|| install::shrink_plan(&d.view)).flatten()
+    }
+
+    /// Spazio che si prenderà.
+    pub fn take_now(&self, sh: &install::Shrink) -> u64 {
+        if self.take == 0 { sh.default_take() } else { sh.clamp(self.take) }
     }
 
     fn text(&mut self) -> &mut String {
@@ -205,6 +227,15 @@ fn buttons(g: &Geo) -> (Rect, Rect) {
     (Rect::new(right.x - bw - g.font, y, bw, bh), right)
 }
 
+fn body_y(g: &Geo) -> i32 {
+    g.card.y + g.pad + g.big + 8 + g.font * 3
+}
+
+/// Riga del cursore, sotto gli avvisi della conferma.
+fn take_row(g: &Geo, body: i32) -> Rect {
+    Rect::new(g.card.x + g.pad, body + if g.row < g.font * 2 { g.font * 15 / 2 } else { g.font * 10 }, g.card.w - 2 * g.pad, g.row)
+}
+
 /// Zone cliccabili.
 pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
     let g = geo(s);
@@ -222,6 +253,11 @@ pub fn regions(w: &Wizard, s: Screen) -> Vec<(Rect, Act)> {
     }
     if w.step == Step::User {
         v.extend(disk_rows(&g, 4).into_iter().enumerate().map(|(i, r)| (r, Act::Field(i))));
+    }
+    if w.step == Step::Confirm && w.shrink().is_some() {
+        let r = take_row(&g, body_y(&g));
+        v.push((Rect::new(r.x, r.y, r.h, r.h), Act::Take(-1)));
+        v.push((Rect::new(r.x + r.w - r.h, r.y, r.h, r.h), Act::Take(1)));
     }
     if w.step == Step::Layout {
         v.extend(disk_rows(&g, MODES.len()).into_iter().enumerate().map(|(i, r)| (r, Act::Layout(i))));
@@ -321,14 +357,44 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
             let m = w.mode();
             let what = format!("Disco: {} ({})", d.info.model, human(d.bytes()));
             let free = m == Some(Mode::Free);
+            let sh = w.shrink();
+            let first = match &sh {
+                Some(s) => format!("1. «{}» si restringe: i suoi file restano", s.name),
+                None if free => "1. Le partizioni esistenti restano dove sono".into(),
+                None => "1. Nuova tabella delle partizioni GPT".into(),
+            };
             lines(c, &g, body, &[
                 &what,
-                if free && install::gap(&d.view).is_none() { "1. Windows (NTFS) si restringe: i suoi file restano" } else if free { "1. Le partizioni esistenti restano dove sono" } else { "1. Nuova tabella delle partizioni GPT" },
+                &first,
                 "2. Partizione di avvio EFI da 256 MB con il menu di HaikuOS",
                 if m != Some(Mode::Single) { "3. Due copie del sistema (A e B), poi i tuoi file (Kintsugi)" } else { "3. Sistema nella EFI e il resto per i tuoi file (Kintsugi)" },
             ], Tok::T0);
-            let warn = if free && install::gap(&d.view).is_none() { "Spegni Windows con Maiusc+Arresta (non Riavvia): al prossimo avvio controllerà il disco." } else if free { "Verrà usato solo lo spazio libero del disco." } else { "Tutti i dati attuali di questo disco verranno cancellati." };
-            lines(c, &g, body + g.font * 7, &[warn], if free { Tok::T0 } else { Tok::A(11) });
+            match &sh {
+                Some(s) => {
+                    let (a, b) = if s.ntfs {
+                        ("Prima spegni Windows con Maiusc+Arresta (non Riavvia).", "Al prossimo avvio controllerà il disco da solo.")
+                    } else {
+                        ("Prima spegni Linux del tutto (non sospenderlo).", "Il registro (journal) può sparire: si rimette con tune2fs -j.")
+                    };
+                    if g.row < g.font * 2 {
+                        // Schermo piccolo: una riga sola, sotto il cursore.
+                        lines(c, &g, body + g.font * 6, &[a.split(" (").next().unwrap_or(a)], Tok::T0);
+                    } else {
+                        lines(c, &g, body + g.font * 7, &[a, b], Tok::T0);
+                    }
+                    let t = w.take_now(s);
+                    let r = take_row(&g, body);
+                    for (x, l) in [(r.x, "−"), (r.x + r.w - r.h, "+")] {
+                        button(c, Rect::new(x, r.y, r.h, r.h), l, g.font, Tok::A(6), Tok::T0);
+                    }
+                    let what = format!("HaikuOS prende {}  ·  a «{}» restano {}", human(t * 512), s.name, human((s.part - t) * 512));
+                    centered(c, Rect::new(r.x + r.h, r.y, r.w - 2 * r.h, r.h), g.font, &what, Tok::T0);
+                }
+                None => {
+                    let warn = if free { "Verrà usato solo lo spazio libero del disco." } else { "Tutti i dati attuali di questo disco verranno cancellati." };
+                    lines(c, &g, body + g.font * 7, &[warn], if free { Tok::T0 } else { Tok::A(11) });
+                }
+            }
         }
         Step::Work(k) => {
             let msg = ["Preparo il disco…", "Creo le partizioni…", "Copio i file di avvio…", "Verifico la scrittura…", "Fatto"];

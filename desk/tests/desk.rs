@@ -3622,3 +3622,48 @@ fn hnet_abbinamento_nel_pannello_server() {
     assert!((h.approve)(123456) && APPROVED.load(Ordering::SeqCst));
     assert_eq!((h.peers)(), vec!["Studio".to_string()]);
 }
+
+#[test]
+fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
+    // Ivan 21/12/2026, «isola staccata dai bordi»: accanto se il foglio è largo, sopra il contenuto con F9
+    // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Alt+Invio) ha la sua ×.
+    use haiku_desk::apps::files::{current_dir, info_close, side_rows, Files};
+    use haiku_desk::ui::{ISOLA, LATO};
+    fn f(d: &mut Desk) -> &'static Files {
+        let id = d.window_ids()[0];
+        unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Files) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.set_frame(id, Rect::new(60, 60, 1100, 600));
+    d.settle();
+    render(&mut d);
+    let rows = side_rows(f(&mut d)).to_vec();
+    assert!(!rows.is_empty());
+    assert_eq!((rows[0].0.x, rows[0].0.w), (60 + ISOLA + 6, LATO - 2 * ISOLA - 12), "righe dentro l'isola");
+    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    render(&mut d);
+    let x = info_close(f(&mut d));
+    assert!(x.w > 0 && x.r() < 60 + 1100 - ISOLA, "la × sta nell'isola dell'ispettore");
+    d.click(x.cx(), x.cy());
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "la × chiude l'ispettore");
+    // Stretto: niente barra accanto; F9 la apre sopra, un clic su Documenti ci va e la chiude.
+    d.set_frame(id, Rect::new(380, 80, 520, 560));
+    render(&mut d);
+    assert!(side_rows(f(&mut d)).is_empty());
+    d.key(Key::F(9), Mods::NONE);
+    render(&mut d);
+    let docs = d.fs.docs;
+    let r = side_rows(f(&mut d)).iter().find(|e| e.1 == docs).unwrap().0;
+    d.click(r.cx(), r.cy());
+    render(&mut d);
+    assert_eq!(current_dir(f(&mut d)), docs);
+    assert!(side_rows(f(&mut d)).is_empty(), "scelto il luogo, la barra si chiude");
+    d.key(Key::F(9), Mods::NONE);
+    render(&mut d);
+    assert!(!side_rows(f(&mut d)).is_empty());
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert!(side_rows(f(&mut d)).is_empty(), "Esc la chiude");
+}

@@ -231,4 +231,25 @@ fn main() {
             for p in &img.px { f.write_all(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]).unwrap(); }
         }
     }
+    // «Accanto» senza spazio libero: Windows da ridurre, con il cursore.
+    {
+        let pc = sector::share(Box::new(Sparse { blocks: 500 * GB / 8, data: BTreeMap::new(), rot: false }));
+        let (v, _) = View::load(&pc, BTreeSet::new());
+        let win = g("C1000000-0000-4000-8000-000000000001");
+        ops::apply(&pc, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: win, first: 2048, sectors: 499 * GB, kind: Kind::BasicData, name: "Windows".into(), format: Format::Wipe }], b"pc").unwrap();
+        let mut d = Disk::new(DiskInfo { model: "Disco del PC 500 GB".into(), bus: Bus::Nvme }, pc, BTreeSet::new());
+        d.view.vols.insert(win, haiku_disks::probe::Volume { fs: haiku_disks::probe::Fs::Ntfs, label: "C".into(), used: Some(120 << 30), pool: None });
+        let mut w = Wizard::new(vec![d]);
+        w.sel = Some(0);
+        w.lay = Some(2);
+        w.step = Step::Confirm;
+        w.handle(Act::Take(-1));
+        for (tag, s) in [("480x272", PSP), ("1920x1080", HD)] {
+            let mut img = Img { w: s.w, h: s.h, px: vec![0; (s.w * s.h) as usize] };
+            wizard::draw(&mut img, &w, s);
+            let mut f = std::fs::File::create(format!("{out}/install_accanto_{tag}.ppm")).unwrap();
+            write!(f, "P6\n{} {}\n255\n", s.w, s.h).unwrap();
+            for p in &img.px { f.write_all(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8]).unwrap(); }
+        }
+    }
 }

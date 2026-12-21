@@ -85,17 +85,42 @@ pub fn gap(v: &View) -> Option<(u64, u64)> {
     (g.1 + 1 - g.0 >= MIN_FREE).then_some(g)
 }
 
-/// Quanto prendere a un NTFS (Windows) per fare posto: al massimo 64 GiB.
+/// Quanto si prende di solito a un volume di un altro sistema per fare posto: al massimo 64 GiB.
 const TAKE_MAX: u64 = 64 * 1024 * 2048;
 
-/// Se non c'è spazio libero: la partizione NTFS da ridurre (guid, nuova taglia, settori presi, nome).
-/// Sceglie quella da cui si può togliere di più (almeno `MIN_FREE`); l'NTFS non sposta file.
-pub fn shrink_plan(v: &View) -> Option<(Guid, u64, u64, String)> {
+/// Il volume (NTFS o ext) da cui fare posto quando non c'è spazio libero.
+pub struct Shrink {
+    pub guid: Guid,
+    pub name: String,
+    pub ntfs: bool,
+    /// Settori della partizione e quelli che se ne possono togliere (≥ `MIN_FREE`).
+    pub part: u64,
+    pub avail: u64,
+}
+
+impl Shrink {
+    /// Quanto si prende se la persona non sceglie.
+    pub fn default_take(&self) -> u64 {
+        self.avail.min(TAKE_MAX)
+    }
+    /// Passo del cursore: 1 GiB, o 8 GiB sui volumi grandi.
+    pub fn step(&self) -> u64 {
+        (if self.avail <= 32 * 1024 * 2048 { 1 } else { 8 }) * 1024 * 2048
+    }
+    /// `t` portato tra il minimo e quanto c'è, allineato.
+    pub fn clamp(&self, t: u64) -> u64 {
+        (t.clamp(MIN_FREE, self.avail) / ALIGN * ALIGN).max(MIN_FREE)
+    }
+}
+
+/// Se non c'è spazio libero: il volume NTFS o ext4 da cui si può togliere di più (almeno `MIN_FREE`).
+/// Né NTFS né ext4 spostano file: si toglie solo la coda libera (`ntfs.rs`, `ext4.rs`).
+pub fn shrink_plan(v: &View) -> Option<Shrink> {
     let t = v.table.as_ref()?;
-    t.parts.iter().filter(|p| v.vols.get(&p.guid).is_some_and(|x| x.fs == Fs::Ntfs) && !v.protected.contains(&p.guid)).filter_map(|p| {
+    t.parts.iter().filter(|p| v.vols.get(&p.guid).is_some_and(|x| matches!(x.fs, Fs::Ntfs | Fs::Ext)) && !v.protected.contains(&p.guid)).filter_map(|p| {
         let avail = p.sectors().checked_sub(v.min_sectors(p.guid).ok()?)? / ALIGN * ALIGN;
-        (avail >= MIN_FREE).then(|| (p, avail.min(TAKE_MAX)))
-    }).max_by_key(|&(_, take)| take).map(|(p, take)| (p.guid, p.sectors() - take, take, p.name.clone()))
+        (avail >= MIN_FREE).then(|| Shrink { guid: p.guid, name: p.name.clone(), ntfs: v.vols[&p.guid].fs == Fs::Ntfs, part: p.sectors(), avail })
+    }).max_by_key(|s| s.avail)
 }
 
 /// Operazioni sul disco e partizione EFI: tabella nuova (o spazio libero), EFI all'inizio,
@@ -150,8 +175,9 @@ fn bios_boot(d: &Dev, v: &View, files: &[(&str, &[u8])]) -> Result<(), String> {
     sector::write(d, p.first, &c).map_err(io)
 }
 
-/// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento.
-pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step: &mut dyn FnMut(u8)) -> Result<(), String> {
+/// Installa: `step(n)` riceve il passo concluso (1..=4) per la barra di avanzamento. `take`: settori
+/// da togliere a un altro sistema se in «accanto» non c'è spazio libero (0 = il solito).
+pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, take: u64, step: &mut dyn FnMut(u8)) -> Result<(), String> {
     let files = untar(tar);
     if !files.iter().any(|(n, _)| n.eq_ignore_ascii_case("EFI/BOOT/BOOTX64.EFI")) {
         return Err("archivio d'installazione senza EFI/BOOT/BOOTX64.EFI".into());
@@ -164,8 +190,9 @@ pub fn install(d: &Dev, tar: &[u8], seed: &[u8], mode: Mode, user: &Setup, step:
     }
     let (mut v, _) = View::load(d, Default::default());
     if mode == Mode::Free && gap(&v).is_none() {
-        let (guid, sectors, ..) = shrink_plan(&v).ok_or("nessuno spazio libero abbastanza grande (servono 1,5 GB)")?;
-        ops::apply(d, &v, &[Op::Resize { guid, sectors }], seed).map_err(|(_, e)| e.text())?;
+        let sh = shrink_plan(&v).ok_or("nessuno spazio libero abbastanza grande (servono 1,5 GB)")?;
+        let take = if take == 0 { sh.default_take() } else { sh.clamp(take) };
+        ops::apply(d, &v, &[Op::Resize { guid: sh.guid, sectors: sh.part - take }], seed).map_err(|(_, e)| e.text())?;
         v = View::load(d, Default::default()).0;
     }
     let (ops, efi) = plan(&v, seed, mode)?;

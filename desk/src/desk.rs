@@ -986,6 +986,8 @@ impl Desk {
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
+            // Foto fuori dal kernel quando il kernel collega le app isolate (Ivan, 21/12/2026: a parità).
+            AppKind::Photos if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(10, file)),
             AppKind::Photos => {
                 let mut a: Box<dyn App> = Box::new(apps::photos::Photos::new(fs));
                 if let Some(f) = file {
@@ -993,6 +995,7 @@ impl Desk {
                 }
                 a
             }
+            AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),

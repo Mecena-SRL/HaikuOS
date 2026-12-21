@@ -175,6 +175,12 @@ impl Cmds<'_> {
             self.put(&v.to_le_bytes());
         }
     }
+    /// Fotogramma del video `file` al tempo `ms` (lo disegna il sistema, come `image`).
+    pub fn frame(&mut self, x: u16, y: u16, w: u16, h: u16, file: u16, rad: u8, ms: u32) {
+        self.xy(11, x, y, w);
+        let (h, f, t) = (h.to_le_bytes(), file.to_le_bytes(), ((ms >> 4).min(65535) as u16).to_le_bytes());
+        self.put(&[h[0], h[1], f[0], f[1], rad, 1, t[0], t[1]]);
+    }
     /// Segno del sistema `seg` (tabella `iso::SEGNI`: 16 stella, 26 avvia, 28 cestino…) di lato `size`.
     pub fn sym(&mut self, x: u16, y: u16, size: u8, seg: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
