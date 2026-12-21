@@ -31,15 +31,16 @@ pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: boo
 
 /// Controllo segmentato a icone. Ritorna i rettangoli dei segmenti tramite `seg_rect`.
 pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: usize, th: &Theme) {
-    p.rrect(r, r.h / 2, th.sel_soft);
+    // Piatto (Ivan 21/12/2026): capsula di carta col filo, la scelta è una capsula di luce piena.
+    p.rrect(r, r.h / 2, th.control);
+    p.stroke(r, r.h / 2, 1, th.sep);
     for (i, s) in items.iter().enumerate() {
         let sr = seg_rect(r, items.len(), i);
         if i == sel {
-            p.shadow(sr.inset(2), sr.inset(2).h / 2, 3, 1, rgba(0, 40));
-            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.control);
+            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.accent);
         }
         let k = r.h * 50 / 100;
-        draw_sym(p, ic, *s, sr.centered(k, k), th.text);
+        draw_sym(p, ic, *s, sr.centered(k, k), if i == sel { th.on(th.accent) } else { th.text });
     }
 }
 
@@ -69,21 +70,26 @@ pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, text: &str, focus:
 
 pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
     let r = Rect::new(r.x, r.y + (r.h - 20) / 2, 34, 20);
-    p.rrect(r, 10, if on { th.accent } else if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
-    let kx = if on { r.r() - 18 } else { r.x + 2 };
-    p.shadow(Rect::new(kx, r.y + 2, 16, 16), 8, 2, 1, rgba(0, 60));
-    p.circle(kx + 8, r.y + 10, 8, rgb(0xFFFFFF));
+    // Piatto, senza ombre: spento carta col filo e pomo grigio, acceso luce piena e pomo bianco.
+    p.rrect(r, 10, if on { th.accent } else { th.control });
+    if !on {
+        p.stroke(r, 10, 1, th.sep);
+    }
+    let kx = if on { r.r() - 16 } else { r.x + 4 };
+    p.circle(kx + 6, r.y + 10, 6, if on { th.on(th.accent) } else { th.text3 });
 }
 
 /// Slider: `v` 0..=1000.
 pub fn slider(p: &mut Painter, r: Rect, v: i32, th: &Theme) {
     let cy = r.cy();
     let tr = Rect::new(r.x, cy - 2, r.w, 4);
-    p.rrect(tr, 2, if th.dark { rgb(0x48484C) } else { rgb(0xD8D8DC) });
+    // Piatto: traccia incavata col filo, parte piena di luce, pomo di luce con l'anello di carta.
+    p.rrect(tr, 2, th.field);
+    p.stroke(tr, 2, 1, th.sep);
     let x = r.x + r.w * v.clamp(0, 1000) / 1000;
     p.rrect(Rect::new(r.x, cy - 2, x - r.x, 4), 2, th.accent);
-    p.shadow(Rect::new(x - 8, cy - 8, 16, 16), 8, 3, 1, rgba(0, 70));
-    p.circle(x, cy, 8, rgb(0xFFFFFF));
+    p.circle(x, cy, 11, th.window);
+    p.circle(x, cy, 8, th.accent);
 }
 
 pub fn slider_value(r: Rect, x: i32) -> i32 {
