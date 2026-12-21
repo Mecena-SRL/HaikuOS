@@ -945,7 +945,7 @@ impl Appunti {
         }
         let words: usize = self.notes[i].1.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
         let (open, done) = self.note.tasks().iter().fold((0, 0), |a, t| if t.1 { (a.0, a.1 + 1) } else { (a.0 + 1, a.1) });
-        let mut s = format!("{} parole · {} min di lettura", words, words.div_ceil(230));
+        let mut s = format!("{} parole · {} min", words, words.div_ceil(230));
         if open + done > 0 {
             s.push_str(&format!(" · task {} di {}", done, open + done));
         }
