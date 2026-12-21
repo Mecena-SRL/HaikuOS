@@ -13,7 +13,8 @@ use core::slice::from_raw_parts_mut;
 
 use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Heap, Info, Isa, Lines, Mem, Part, Pipe, Point, Screen, Slab, Span, Work, ALIGN};
 use haiku_gpu::host::{Dma, Host};
-use haiku_gpu::{kernels, tgsi, Code, Mem as At, Op, Program};
+use haiku_gpu::shape::{self, Uso};
+use haiku_gpu::{kernels, tgsi, Code, Program, BUFS};
 use haiku_virtio::gpu::{self, Cmd as V, Rect};
 use haiku_virtio::{virgl::Stream, Mem as Ram, Queue, Seg};
 
@@ -37,6 +38,9 @@ const BLOCKS: u32 = 65535;
 const TEXT: usize = 256 << 10;
 /// Un invio fermo da più di così: l'host non risponde più.
 const LIMIT_US: u64 = 10_000_000;
+/// Mentre si aspetta il 3D si risuona il campanello: a ogni squillo QEMU guarda le fence, da solo
+/// lo fa ogni 10 ms.
+const NUDGE_US: u64 = 100;
 /// Memoria dell'host che ci concediamo.
 const HOST: u64 = 256 << 20;
 
@@ -112,8 +116,7 @@ struct Prog {
     handle: u32,
     block: u32,
     bufs: usize,
-    /// Un bit per ogni buffer scritto.
-    writes: u8,
+    uses: [Uso; BUFS],
 }
 
 /// Ciò che sta su uno schermo: una risorsa 2D appoggiata alla memoria di chi la mostra.
@@ -181,10 +184,12 @@ pub struct VirtioGpu<'a, H: Host, L: Link> {
     screens: [Screen; SCREENS],
     scans: [Scan; SCREENS],
     lit: usize,
+    /// Ultimo squillo.
+    rung: u64,
     lost: bool,
 }
 
-const NONE: Prog = Prog { handle: 0, block: 1, bufs: 0, writes: 0 };
+const NONE: Prog = Prog { handle: 0, block: 1, bufs: 0, uses: [Uso::Nessuno; BUFS] };
 
 /// Scrive un lancio nel flusso: buffer come (risorsa, inizio, byte).
 fn launch(s: &mut Stream, p: &Prog, params: &[u32], bufs: impl Iterator<Item = (u32, u32, u32)>, first: u32, threads: u32) -> Option<()> {
@@ -228,6 +233,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
             screens: [Screen { w: 0, h: 0 }; SCREENS],
             scans: [Scan::default(); SCREENS],
             lit: 0,
+            rung: 0,
             lost: false,
         };
         let mut d = g.room()?;
@@ -345,6 +351,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
         let since = self.host.now_us();
         let s = &mut self.slots[d.slot];
         (s.n, s.left, s.signal, s.extra, s.since) = (d.n, d.n, signal, extra, since);
+        self.rung = since;
         self.link.ring();
         Ok(())
     }
@@ -410,11 +417,7 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
                         }
                     }
                     self.id();
-                    let writes = code.ops().iter().fold(0, |w, o| match o {
-                        Op::Store(At::Buf(b), ..) | Op::Atom(_, _, At::Buf(b), ..) | Op::Cas(_, At::Buf(b), ..) => w | 1 << b,
-                        _ => w,
-                    });
-                    return Ok(Prog { handle, block: code.block(), bufs: code.bufs(), writes });
+                    return Ok(Prog { handle, block: code.block(), bufs: code.bufs(), uses: shape::uses(code) });
                 }
                 Err(e) => {
                     self.host.free(m);
@@ -499,13 +502,15 @@ impl<'a, H: Host, L: Link> VirtioGpu<'a, H, L> {
             }
             Cmd::Dispatch { pipe, params, bufs, first, threads } => {
                 let p = self.pipes.get(pipe.0)?;
-                for (i, b) in bufs[..p.bufs].iter().enumerate() {
-                    self.wants(*b, up)?;
-                    if p.writes >> i & 1 != 0 {
-                        self.writes(*b, down)?;
+                for (b, u) in bufs.iter().zip(p.uses) {
+                    let (from, to) = u.range(first, (threads as u64).next_multiple_of(p.block as u64), b.len);
+                    let s = Span { mem: b.mem, off: b.off + from, len: to - from };
+                    self.wants(s, up)?;
+                    if u != Uso::Legge {
+                        self.writes(s, down)?;
                     }
                 }
-                let mut b = [(0, 0, 0); haiku_gpu::BUFS];
+                let mut b = [(0, 0, 0); BUFS];
                 for (b, s) in b.iter_mut().zip(bufs) {
                     *b = buf(*s)?.0;
                 }
@@ -679,8 +684,11 @@ impl<H: Host, L: Link> Gpu for VirtioGpu<'_, H, L> {
             }
         }
         if d.n == 0 {
-            self.lines.signal(signal);
-            return Ok(());
+            if self.slots.iter().all(|s| s.left == 0) {
+                self.lines.signal(signal);
+                return Ok(());
+            }
+            self.add(&mut d, V::DisplayInfo, None)?; // niente da fare, ma in fila
         }
         self.push(d, Some(signal), None)?;
         self.scans = scans;
@@ -708,8 +716,13 @@ impl<H: Host, L: Link> Gpu for VirtioGpu<'_, H, L> {
             }
         }
         let now = self.host.now_us();
-        if self.slots.iter().any(|s| s.left > 0 && now.saturating_sub(s.since) > LIMIT_US) {
+        let Some(first) = self.slots.iter().filter(|s| s.left > 0).map(|s| s.since).min() else { return Ok(()) };
+        if now.saturating_sub(first) > LIMIT_US {
             return Err(self.stop());
+        }
+        if self.three() && now.saturating_sub(self.rung) > NUDGE_US {
+            self.rung = now;
+            self.link.ring();
         }
         Ok(())
     }

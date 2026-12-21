@@ -291,11 +291,9 @@ pub fn bench(f: &fb::Fb) {
             f.w, f.h, full.0, full.1, small.0, small.1
         ));
     };
-    if !active() {
-        return;
-    }
+    let Some(g) = gpus().filter(|_| active()) else { return };
     let (w, h) = (f.w, f.h);
-    line("virtio-gpu", avg_us(|| _ = flush(0, 0, w, h)), avg_us(|| _ = flush(w / 2, h / 2, 64, 64)));
+    line(g.gpu.info().name, avg_us(|| _ = flush(0, 0, w, h)), avg_us(|| _ = flush(w / 2, h / 2, 64, 64)));
     if f.has_vram() {
         line("VBE", avg_us(|| f.flush_with(0)), avg_us(|| f.vram_rect(w / 2, h / 2, 64, 64)));
     }

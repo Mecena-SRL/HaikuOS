@@ -56,16 +56,16 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 `kernels::splitmix_sum` è il lavoro di prova di fusion (splitmix64) scritto nella lingua: 76 operazioni. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
 
 - Sull'host, l'interprete dà le stesse somme di `haiku_fusion::unit_value` (test `splitmix_come_fusion`).
-- In QEMU con virgl, il driver traduce il programma all'avvio e la GPU dà la somma corretta (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
+- È il lavoro della prova di conformità di ogni driver (`hgpu/src/conform.rs`): in QEMU con virgl la GPU dà gli stessi bit dell'interprete (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
 
 ## 5. Secondo uso: lo sfondo della scrivania sulla GPU
 
 Profilo della scrivania (host, 2560×1600, due finestre aperte): lo **sfondo dinamico** è il 78% delle istruzioni del disegno, le finestre il 16% (vetro smerigliato e ombre). Lo sfondo si rigenera ogni mezz'ora e a ogni cambio di risoluzione.
 
-`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `vgpu::wallpaper`, che usa la GPU se c'è il 3D virgl, altrimenti la CPU.
+`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `gpus::wallpaper`, che usa la GPU se ce n'è una che calcola, altrimenti la CPU.
 
 - I pixel sono **uguali** a quelli della CPU: test sull'host (5 misure, giorno e notte) e prova all'avvio in QEMU (160×100, giorno e notte).
-- La GPU scrive direttamente nei pixel dello sfondo: una risorsa temporanea appoggiata su quella memoria, lanci da al massimo 65 535 blocchi, una copia indietro.
+- La GPU scrive direttamente nei pixel dello sfondo, mostrati alla scheda con `import`: un lancio solo.
 
 Misurato in QEMU (TCG; GPU dell'host = Mesa llvmpipe sulla CPU dell'host):
 
@@ -158,11 +158,6 @@ accetta stride e non alloca. Le primarie comuni e la linearizzazione sono
 responsabilità del chiamante. Il profilo di contratto non richiede parità
 bit per bit fra driver per subnormali, eccezioni o contrazione FMA.
 
-L'immagine opzionale `virgl-resize-test` verifica anche upload dei due
-ingressi, compute, fence e readback FP32. Il caso con frazioni binarie
-ha confronto esatto CPU, inclusi HDR numerico e alpha; non è una
-misura di throughput né la prova di un driver fisico.
-
 ### Percorso ibrido per RGBA32F
 
 `rgba32_hybrid::source_over` è il punto di ingresso condiviso fra la
@@ -175,32 +170,9 @@ e fence. Senza dispositivo, o se la stima non giustifica il lancio, esegue
 su CPU. Le stime sono del chiamante: non c'è ancora autotuning di questo
 pass in produzione.
 
-Il backend virgl x86 accoda upload dei due ingressi, compute e readback
-con una fence per comando. Fra l'invio e l'attesa, la CPU elabora la
-parte disgiunta. Si riusano lo shader e tre buffer di staging da 64 KiB
-(fino a 4.096 pixel per batch). Nessun DMA su memoria dell'app; su errore
-Auto ricalcola il batch fallito sulla CPU, senza usare un readback
-parziale e senza inviare altri batch di quel lavoro al dispositivo.
-Su timeout il driver ferma la coda e conserva i buffer ancora esposti
-al dispositivo. Input finiti; non si promette parità IEEE bit a bit
-per tutte le GPU, subnormali o contrazione FMA.
-
-L'immagine di verifica alterna nel kernel policy CPU, mista e GPU, con
-una soglia sintetica solo per esercitare entrambi i percorsi. In QEMU il
-pass misto confronta 9.514 pixel contro la CPU, poi riusa gli stessi
-buffer per un secondo fotogramma. La modalità CPU senza virgl verifica
-la degradazione automatica quando la capacità compute manca:
-
-```sh
-KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
-bash x86/scripts/test-virgl-resize.sh
-VIRGL_CPU_ONLY=1 bash x86/scripts/test-virgl-resize.sh
-```
-
-Questo collegamento non è un'ABI GPU per processi non fidati: manca un
-servizio applicativo con quote/handle e import/export di risorse. Non
-aggiunge un backend compute fisico, superfici residenti fra più pass,
-distribuzione su più GPU o accelerazione dei codec.
+Il backend virgl di prova nel kernel non c'è più: ogni programma, questo compreso, passa ora
+dal contratto comune ([gpu-driver.md](gpu-driver.md)), e a dividere il lavoro tra schede e CPU
+pensa `fusion/`.
 
 ## Backend NVIDIA Maxwell/Pascal (`sm50.rs`)
 

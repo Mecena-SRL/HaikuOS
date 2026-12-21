@@ -7,15 +7,16 @@
 //!   stessi per tutte le schede. Un invio parte quando i suoi punti sono arrivati e, finito,
 //!   segnala il proprio. Un punto arrivato rende le scritture visibili a CPU e altre schede.
 //! - Nella stessa coda gli invii partono in ordine e possono sovrapporsi: chi legge ciò che un
-//!   altro comando ha scritto mette in mezzo un `Barrier`.
-//! - Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la
-//!   scheda si è fermata: gli invii non ancora segnalati sono persi e li rifà il monolite.
+//!   altro comando ha scritto mette in mezzo un `Barrier`. I loro punti arrivano in ordine.
+//! - Un errore di `submit` vuol dire che niente è partito; un invio troppo lungo dà `NoSpace`, e
+//!   chi lo manda lo divide. Un errore di `poll` vuol dire che la scheda si è fermata: gli invii
+//!   non ancora segnalati sono persi e li rifà il monolite.
 //! - Niente heap. I riferimenti hanno una generazione: uno scaduto dà `Handle`, mai la cosa di
 //!   un altro.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{surface::Rect, Code, BUFS, PARAMS};
+use crate::{shape::Uso, surface::Rect, Code, BUFS, PARAMS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -339,6 +340,20 @@ impl Code<'_> {
     /// Buffer che il lancio deve avere: il più alto che il programma tocca, più uno.
     pub fn bufs(&self) -> usize {
         self.ops().iter().filter_map(|o| if let Some(crate::Mem::Buf(b)) = o.mem() { Some(b as usize + 1) } else { None }).max().unwrap_or(0)
+    }
+}
+
+impl Uso {
+    /// Quali dei `len` byte di un buffer toccano i fili `first .. first + threads`: da, a.
+    pub fn range(self, first: u32, threads: u64, len: u64) -> (u64, u64) {
+        match self {
+            Uso::Nessuno => (0, 0),
+            Uso::Suo { passo } if passo % 4 == 0 && (first as u64 + threads) * passo as u64 <= 1 << 32 => {
+                let at = |t: u64| (t * passo as u64).min(len);
+                (at(first as u64), at(first as u64 + threads))
+            }
+            _ => (0, len),
+        }
     }
 }
 
