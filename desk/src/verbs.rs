@@ -54,6 +54,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Nuovo", "Crea un elemento nuovo", "crea aggiungi new"),
     ("Nuovo foglio", "Apre un foglio vuoto, che si salva da solo in Documenti", "nuovo documento crea new"),
     ("Ordina", "Cambia l'ordine degli elementi", "ordinamento sort"),
+    ("Orizzonte con le frecce", "Porta la scelta sull'Orizzonte: frecce per muoversi, Invio apre, Esc torna", "barra applicazioni taskbar tastiera dock tessere"),
     ("Pannello rapido", "Volume, luce, rete, Silenzio e i comandi veloci", "centro controllo impostazioni rapide"),
     ("Presenta", "Mostra a tutto schermo", "presentazione slide proietta"),
     ("Proprietà", "Mostra i dettagli", "info informazioni"),

@@ -2933,6 +2933,50 @@ fn screen_reader_follows_focus() {
 }
 
 #[test]
+fn frecce_ovunque() {
+    let mut d = desk(1280, 800);
+    let n = Mods::NONE;
+    // Scrivania: la prima freccia sceglie la prima icona, Giù la seguente; il lettore le dice.
+    d.key(Key::Down, n);
+    assert_eq!(d.focus_text(), "Benvenuto.txt, Testo");
+    d.key(Key::Down, n);
+    assert_eq!(d.focus_text(), "Cartolina.jpg, Immagine");
+    // Orizzonte (Super+T, come Windows): frecce tra le tessere, Invio apre.
+    d.key(Key::Char('t'), Mods::CMD);
+    assert_eq!(d.focus_text(), "Orizzonte. Indice");
+    d.key(Key::Right, n);
+    assert_eq!(d.focus_text(), "Orizzonte. File");
+    d.key(Key::Enter, n);
+    d.settle();
+    assert!(d.focus_text().ends_with(", File"), "{}", d.focus_text());
+    // Tavoli: frecce tra i fogli, Invio porta davanti quello scelto.
+    d.open(AppKind::Calculator, None);
+    d.settle();
+    d.key(Key::Tab, Mods::CMD);
+    d.key(Key::Right, n);
+    let scelto = d.focus_text();
+    d.key(Key::Enter, n);
+    assert!(d.overlay == Overlay::None);
+    assert_eq!(d.focus_text(), scelto);
+    // Avvisi: Giù sceglie la carta, Canc la toglie, Invio apre la sua app.
+    d.notify(AppKind::Mail, "Posta nuova", "Da Anna");
+    d.notify(AppKind::Calendar, "Riunione", "alle 15");
+    d.key(Key::Char('n'), Mods::CMD);
+    d.key(Key::Down, n);
+    assert_eq!(d.focus_text(), "Calendario. Riunione. alle 15");
+    d.key(Key::Delete, n);
+    assert_eq!(d.focus_text(), "Posta. Posta nuova. Da Anna");
+    d.key(Key::Enter, n);
+    d.settle();
+    assert!(d.overlay == Overlay::None);
+    assert!(d.focus_text().ends_with(", Posta"), "{}", d.focus_text());
+    // Pannello rapido: il lettore dice il cerchio scelto e com'è.
+    d.key(Key::Char('a'), Mods::CMD);
+    d.key(Key::Right, n);
+    assert_eq!(d.focus_text(), "Wi-Fi, acceso");
+}
+
+#[test]
 fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Documents, None);
