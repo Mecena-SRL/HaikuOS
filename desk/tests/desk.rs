@@ -4421,3 +4421,16 @@ fn la_scheda_fissata_resta_e_si_ricorda() {
     d.load_tables(&t);
     assert!(d.wins.iter().any(|w| w.fissa), "si ricorda tra un avvio e l'altro");
 }
+
+#[test]
+fn appunti_cerca_nel_titolo() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Notes, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('k'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    d.key(Key::Char('q'), Mods::NONE);
+    render(&mut d);
+    assert!(d.focus_text().starts_with("Cerca: q"), "la casella del titolo ha i tasti: {}", d.focus_text());
+}
