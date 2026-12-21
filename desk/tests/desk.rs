@@ -3700,6 +3700,7 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
 #[test]
 fn menu_del_file_e_proprieta() {
     use haiku_desk::apps::files::Files;
+    use haiku_desk::apps::proprieta::{Proprieta, ETICHETTA, NOME, POSIZIONE, SCHEDA, SIGILLA};
     let mut d = desk(1280, 800);
     let (txt, jpg) = (d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap(), d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap());
     render(&mut d);
@@ -3728,45 +3729,64 @@ fn menu_del_file_e_proprieta() {
     pick(&mut d, "Invia a…");
     pick(&mut d, "Documenti");
     assert!(d.fs.lookup(d.fs.docs, "Cartolina.jpg").is_some());
-    // Proprietà: il foglio con le righe del file; le app si scelgono, le etichette si accendono.
+    // Proprietà: una finestra a parte (Ivan, 21/12/2026), una per file, con le schede Generale e
+    // Dettagli; «Si apre con» dice solo la predefinita, le etichette si accendono.
     d.right(r.cx(), r.cy());
     pick(&mut d, "Proprietà");
-    assert_eq!(d.overlay, Overlay::Proprieta);
+    d.settle();
     render(&mut d);
-    let righe: Vec<&str> = d.prop_righe(jpg).into_iter().map(|r| r.0).collect();
-    assert_eq!(righe, ["Tipo", "Si apre con", "Posizione", "Dimensione", "Modificato", "Pixel", "Versioni", "Etichette"]);
-    assert_eq!(d.prop_righe(jpg)[0].1, "Immagine (.jpg)");
-    assert_eq!(d.focus_text(), "Proprietà di Cartolina.jpg");
-    let zona = |d: &Desk, z: u16| d.prop_view().iter().find(|h| h.1 == z).unwrap_or_else(|| panic!("zona {z}")).0;
-    let (foto, rosso) = (zona(&d, 11), zona(&d, 30));
-    d.click(foto.cx(), foto.cy());
-    render(&mut d);
-    d.click(rosso.cx(), rosso.cy());
-    render(&mut d);
-    assert_eq!((d.app_per(jpg), d.fs.node(jpg).tags & 1), (AppKind::Photos, 1));
-    let s = zona(&d, 21);
-    d.click(s.cx(), s.cy());
+    assert_eq!(d.focus_text(), "Proprietà di Cartolina.jpg, Proprietà");
+    let nomi = |d: &Desk, f, s| d.prop_righe(f, s).into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert_eq!(nomi(&d, jpg, 0), ["Tipo", "Si apre con", "Posizione", "Dimensione", "Modificato", "Etichette"]);
+    assert_eq!(nomi(&d, jpg, 1), ["Pixel", "Versioni"]);
+    assert_eq!(d.prop_righe(jpg, 0)[0].1, "Immagine (.jpg)");
+    assert_eq!(d.prop_righe(jpg, 0)[1].1, "Anteprima", "solo la predefinita, non le altre app che sanno aprirlo");
+    fn prop(d: &mut Desk, f: haiku_desk::fs::Id) -> Option<&'static Proprieta> {
+        let id = d.window_ids().into_iter().find(|&w| d.app_of(w).is_some_and(|a| a.kind() == AppKind::Proprieta && a.selected() == Some(f)))?;
+        Some(unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Proprieta) })
+    }
+    let finestre = |d: &mut Desk| d.window_ids().into_iter().filter(|&w| d.app_of(w).is_some_and(|a| a.kind() == AppKind::Proprieta)).count();
+    let clic = |d: &mut Desk, f, z: u16| {
+        render(d);
+        let r = prop(d, f).and_then(|p| p.zona(z)).unwrap_or_else(|| panic!("zona {z}"));
+        d.click(r.cx(), r.cy());
+        render(d);
+    };
+    clic(&mut d, jpg, ETICHETTA);
+    assert_eq!(d.fs.node(jpg).tags & 1, 1);
+    clic(&mut d, jpg, SCHEDA + 1);
+    clic(&mut d, jpg, SIGILLA);
     assert_eq!(d.fs.seals_of(jpg).len(), 1, "uguale all'ultimo sigillo: niente di nuovo");
-    // Il nome: un clic lo apre, Invio lo cambia; un nome che c'è già resta nel campo con il perché.
-    let n = zona(&d, 2);
-    d.click(n.cx(), n.cy());
+    clic(&mut d, jpg, SCHEDA);
+    // Il nome: un clic lo apre, Invio lo cambia.
+    clic(&mut d, jpg, NOME);
     d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
     for c in "Mare.jpg".chars() {
         d.key(Key::Char(c), Mods::NONE);
     }
-    assert_eq!(d.focus_text(), "Nome: Mare.jpg");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.fs.node(jpg).name, "Mare.jpg");
-    d.key(Key::Esc, Mods::NONE);
-    assert_eq!(d.overlay, Overlay::None);
-    // Tasti sull'icona scelta: F2 apre il foglio col nome, Alt+Invio il foglio, Ctrl+X e Ctrl+V.
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg, Proprietà");
+    // Una finestra per file: la stessa torna davanti, un altro file ne apre un'altra; Esc le chiude.
+    d.proprieta(jpg, false);
+    d.proprieta(txt, false);
+    assert_eq!(finestre(&mut d), 2);
+    for _ in 0..2 {
+        d.key(Key::Esc, Mods::NONE);
+        d.settle();
+    }
+    assert_eq!(finestre(&mut d), 0);
+    // Tasti sull'icona scelta: F2 apre le Proprietà col nome da scrivere, Alt+Invio le Proprietà.
     d.key(Key::F(2), Mods::NONE);
-    assert_eq!(d.focus_text(), "Nome: Mare.jpg");
+    render(&mut d);
+    assert!(d.app_of(d.window_ids()[0]).is_some_and(|a| a.typing()), "F2: il campo del nome è aperto");
     d.key(Key::Esc, Mods::NONE);
     d.key(Key::Esc, Mods::NONE);
+    d.settle();
     d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
-    assert_eq!(d.overlay, Overlay::Proprieta);
+    assert_eq!(finestre(&mut d), 1);
     d.key(Key::Esc, Mods::NONE);
+    d.settle();
     // Taglia sulla scrivania, Incolla in File (Documenti): appunti dei file comuni.
     d.key(Key::Char('x'), Mods { ctrl: true, ..Mods::NONE });
     let id = d.open(AppKind::Files, Some(d.fs.docs));
@@ -3781,16 +3801,18 @@ fn menu_del_file_e_proprieta() {
     let c = unsafe { &mut *f }.cell(jpg).unwrap();
     d.right(c.cx(), c.cy());
     pick(&mut d, "Proprietà");
-    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg");
-    d.key(Key::Esc, Mods::NONE);
-    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
-    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg");
-    d.key(Key::Esc, Mods::NONE);
-    d.proprieta(txt, false);
-    render(&mut d);
-    assert!(d.prop_righe(txt).iter().any(|r| r.0 == "Contenuto"));
-    let pos = zona(&d, 20);
-    d.click(pos.cx(), pos.cy());
     d.settle();
-    assert_eq!(d.focus_text(), "Scrivania, File", "Mostra in File: la cartella del file");
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg, Proprietà");
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    d.settle();
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg, Proprietà");
+    d.key(Key::Esc, Mods::NONE);
+    d.settle();
+    d.proprieta(txt, false);
+    assert!(nomi(&d, txt, 1).contains(&"Contenuto"));
+    clic(&mut d, txt, POSIZIONE);
+    d.settle();
+    assert_eq!(d.focus_text(), "Scrivania, File", "la posizione apre File sulla cartella del file");
 }
