@@ -235,3 +235,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12 Foto isolata `apps/foto` (prog 10, `iso::PROGS`, `user::ISO_PROGS`; `kit::Cmds::image`; mk `File` op 6 accettata in `userland`), prova `x86/scripts/test-foto.sh`; la Foto interna resta finché non c'è parità (Ivan).
 - Pacchetti passo 6: `desk/src/apps/installer.rs` (`Installer`, `Step`, `FsStore`, `root`, `set_test_root`), `AppKind::Installer` in `desk/src/app.rs` (.hpk → Installa), scena `installa` in `desk/examples/preview.rs`.
 - 21/12 Foto isolata: ritocchi dal sistema (comando 10, `iso::draw_file` con `photos::rotate`/`adjust_ex` e cache `Iso::edited`; `kit::Cmds::image_ed`; file `ritocchi`); stato dell'app in static (stack di una pagina).
+- 21/12 Foto isolata: Nascoste (`File` op 7 → `Req::Unlock`, `Iso::go("sblocca")` → `KEY_MENU|0xFFFF`).
