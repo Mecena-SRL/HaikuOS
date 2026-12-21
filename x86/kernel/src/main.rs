@@ -59,6 +59,7 @@ mod netio;
 mod paging;
 mod apic;
 mod smp;
+mod cpumk;
 mod elastic;
 mod user;
 mod mkbell;
@@ -312,6 +313,7 @@ pub extern "C" fn kmain() -> ! {
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
     smp::sync_simd(cores);
+    cpumk::init(cores);
     if cores >= 2 {
         console::puts(match user::guard_selftest() {
             Some(true) => "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n",
