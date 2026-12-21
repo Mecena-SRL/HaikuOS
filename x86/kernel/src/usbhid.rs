@@ -151,7 +151,21 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
         return None;
     };
     let c = hc.ctrl_buf(n).to_vec();
-    let ifs = boot_ifs(&c);
+    // Scoperta in sola lettura e piano di atomi (`usbatom.rs`, docs/atomic-protocols.md): tastiera e
+    // mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva `usbatom`.
+    let plan = crate::usbatom::plan(hc, &mut d, p);
+    let ifs = match &plan {
+        Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
+        _ => Vec::new(),
+    };
+    if let Some((f, pl)) = &plan {
+        if !ifs.is_empty() {
+            crate::usbatom::record(f, pl, &[]);
+        } else if !crate::usbatom::has_video(pl) {
+            crate::usbatom::activate(hc, d, f, pl);
+            return None;
+        }
+    }
     if ifs.is_empty() {
         return match crate::uvc::attach(hc, d, &c) {
             Ok(cam) => Some(Found::Cam(cam)),
@@ -266,6 +280,9 @@ fn poll(s: &mut State) {
             ep.ring.push(ep.buf, 8, TRB_NORMAL << 10 | ISP | IOC);
             host.hc.ring_db(d.slot, ep.dci);
             let mouse = ep.mouse;
+            if cfg!(feature = "usb-test") && ok && got >= 3 {
+                trace(mouse, &r[..got]);
+            }
             match (ok, mouse) {
                 (true, true) if got >= 3 => s.mouse(&r[..got]),
                 (true, false) if got >= 3 => s.keyboard(r),
@@ -277,6 +294,26 @@ fn poll(s: &mut State) {
         s.key(s.held, false);
         s.at = crate::timer::now_us() + 33_000;
     }
+}
+
+/// Prova in QEMU (`usb-test`, scripts/test-usb.sh): i primi rapporti sulla seriale.
+fn trace(mouse: bool, r: &[u8]) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    if N.fetch_add(1, Ordering::Relaxed) >= 16 {
+        return;
+    }
+    let hex = |b: u8| {
+        let d = b"0123456789abcdef";
+        [d[(b >> 4) as usize], d[(b & 15) as usize]]
+    };
+    crate::console::puts(if mouse { "[usb-hid] mouse: rapporto" } else { "[usb-hid] tastiera: rapporto" });
+    for &b in r {
+        let h = hex(b);
+        crate::console::puts(" ");
+        crate::console::puts(core::str::from_utf8(&h).unwrap_or("??"));
+    }
+    crate::console::puts("\n");
 }
 
 /// La prima webcam con il suo controller (per la Fotocamera).

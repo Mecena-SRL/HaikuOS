@@ -171,6 +171,8 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
+    // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
+    crate::uart::boot();
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
     crate::ar9271::init();
     crate::btusb::init();

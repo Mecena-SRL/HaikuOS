@@ -684,6 +684,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-hid"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-hnet"
 version = "0.1.0"
 dependencies = [
@@ -727,12 +731,14 @@ dependencies = [
  "haiku-ps2",
  "haiku-router",
  "haiku-sched",
+ "haiku-serial",
  "haiku-server",
  "haiku-servertls",
  "haiku-sshd",
  "haiku-studio",
  "haiku-trama",
  "haiku-updfetch",
+ "haiku-usb",
  "haiku-uvc",
  "haiku-virtio",
  "haiku-vram",
@@ -859,6 +865,10 @@ name = "haiku-sched"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-serial"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-server"
 version = "0.1.0"
 dependencies = [
@@ -946,6 +956,14 @@ dependencies = [
  "ed25519-compact",
  "sha2 0.10.9",
  "web",
+]
+
+[[package]]
+name = "haiku-usb"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-serial",
 ]
 
 [[package]]
