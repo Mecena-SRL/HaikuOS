@@ -691,6 +691,21 @@ impl Browser {
         }
         // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
         let mut images = ImageCache::default();
+        // SVG in linea (icone, loghi): si disegnano come immagini, al massimo 64 da 64 KB.
+        let mut svgs = 0;
+        for n in doc.find_all("svg") {
+            if svgs >= MAX_IMAGES {
+                continue;
+            }
+            let mut src = String::new();
+            crate::js::dom::serialize(&doc, n, &mut src);
+            if src.len() <= 64 << 10 {
+                svgs += 1;
+                if let Ok(img) = crate::image::svg::decode(src.as_bytes()) {
+                    images.insert(alloc::format!("svg:{n}"), img);
+                }
+            }
+        }
         let inline: Vec<String> = doc.find_all("style").into_iter().map(|n| doc.text_content(n)).collect();
         let faces = css.iter().chain(inline.iter()).flat_map(|c| crate::font::faces(c));
         let mut tried = 0;
