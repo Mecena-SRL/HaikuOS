@@ -10,6 +10,10 @@ pub const READ_FPDMA: u8 = 0x60;
 pub const WRITE_FPDMA: u8 = 0x61;
 pub const FLUSH_EXT: u8 = 0xEA;
 pub const DSM: u8 = 0x06;
+pub const SMART: u8 = 0xB0;
+/// Sottocomandi SMART (registro "features"). Solo lettura.
+pub const SMART_READ_DATA: u8 = 0xD0;
+pub const SMART_RETURN_STATUS: u8 = 0xDA;
 
 /// Bit del registro di stato ATA (IDE: porta 0x1F7; AHCI: PxTFD bit 0..7).
 pub const ST_ERR: u8 = 0x01;
@@ -60,6 +64,9 @@ pub struct Identify {
     pub trim_zeroes: bool,
     /// Parola 105: blocchi da 512 byte di intervalli per comando TRIM (almeno 1).
     pub trim_blocks: u16,
+    /// Parola 82 bit 0: SMART presente; parola 85 bit 0: SMART acceso.
+    pub smart: bool,
+    pub smart_enabled: bool,
 }
 
 fn word(id: &[u8; 512], w: usize) -> u16 {
@@ -75,6 +82,11 @@ fn ata_text<const N: usize>(id: &[u8; 512], from: usize, words: usize) -> Text<N
         b[2 * i + 1] = w as u8;
     }
     Text::from_ascii(&b[..2 * words])
+}
+
+/// Parole 82..87: 0 e 0xFFFF vogliono dire "non riportato".
+fn valid_set(w: u16) -> bool {
+    w != 0 && w != 0xFFFF
 }
 
 pub fn identify(id: &[u8; 512]) -> Identify {
@@ -114,6 +126,8 @@ pub fn identify(id: &[u8; 512]) -> Identify {
             0 | 0xFFFF => 1,
             n => n,
         },
+        smart: valid_set(word(id, 82)) && word(id, 82) & 1 != 0,
+        smart_enabled: valid_set(word(id, 85)) && word(id, 85) & 1 != 0,
     }
 }
 
@@ -169,6 +183,12 @@ pub fn trim_ranges(lba: u64, sectors: u64, out: &mut [u64]) -> (usize, u64) {
         n += 1;
     }
     (n, sectors - left)
+}
+
+/// Comando SMART: `sub` in "features", firma 4Fh/C2h in LBA mid/high. READ DATA porta 512 byte
+/// (PIO in), RETURN STATUS nessun dato (esito nei registri: `health::ata_status`).
+pub fn fis_smart(sub: u8) -> [u8; 20] {
+    fis_h2d(SMART, 0xC2_4F00, 0, sub as u16, 0)
 }
 
 /// DATA SET MANAGEMENT con TRIM: `blocks` blocchi da 512 byte di intervalli nel buffer (DMA).
@@ -266,6 +286,14 @@ mod tests {
         assert_eq!((identify(&id).trim_zeroes, identify(&id).trim_blocks), (true, 8));
         put(&mut id, 69, 1 << 5);
         assert!(!identify(&id).trim_zeroes);
+        assert_eq!((identify(&id).smart, identify(&id).smart_enabled), (false, false));
+        put(&mut id, 82, 1 | 1 << 14);
+        put(&mut id, 85, 1 | 1 << 14);
+        assert_eq!((identify(&id).smart, identify(&id).smart_enabled), (true, true));
+        put(&mut id, 85, 0xFFFF);
+        assert!(!identify(&id).smart_enabled);
+        let f = fis_smart(SMART_RETURN_STATUS);
+        assert_eq!((f[2], f[3], f[4], f[5], f[6]), (SMART, 0xDA, 0x00, 0x4F, 0xC2));
     }
 
     #[test]

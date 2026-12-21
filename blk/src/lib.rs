@@ -9,7 +9,8 @@
 //! - [`dma`]: liste PRP (NVMe) e tabelle PRDT (AHCI);
 //! - [`ata`], [`nvme`]: IDENTIFY decodificati, comandi e registri codificati;
 //! - [`area`]: area di prova riservata e schema di dati per la verifica;
-//! - [`tune`]: varianti delle manopole (profondità di coda, dimensione delle richieste).
+//! - [`tune`]: varianti delle manopole (profondità di coda, dimensione delle richieste);
+//! - [`health`]: salute del disco (SMART NVMe e ATA) decodificata.
 //!
 //! Interfaccia comune: il trait [`Block`]. Regole: docs/storage-atoms.md.
 #![no_std]
@@ -17,6 +18,7 @@
 pub mod area;
 pub mod ata;
 pub mod dma;
+pub mod health;
 pub mod nvme;
 pub mod pump;
 pub mod ring;
@@ -182,6 +184,11 @@ pub trait Block {
     fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
         let _ = (lba, sectors);
         Ok(())
+    }
+    /// Salute del disco (SMART), letta con soli comandi di lettura. `Ok(None)`: il disco o il
+    /// driver non la danno (default).
+    fn health(&mut self) -> Result<Option<health::Health>, Error> {
+        Ok(None)
     }
 }
 
