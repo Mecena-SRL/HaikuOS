@@ -801,8 +801,12 @@ impl Browser {
             }
             match crate::video::Player::open(link.to_string(), r.body) {
                 Some((mut p, first)) => {
-                    // Senza audio: l'avvio automatico è sempre «muto», come chiedono i browser.
+                    // L'avvio automatico è sempre muto, come nei browser: il suono parte col clic.
                     p.playing = e.attr("autoplay").is_some();
+                    p.sound = false;
+                    if e.attr("muted").is_some() {
+                        p.audio = None;
+                    }
                     p.looped = e.attr("loop").is_some();
                     images.insert(link.to_string(), poster.filter(|_| !p.playing).unwrap_or(first));
                     self.videos.push((base.to_string(), p));
@@ -836,7 +840,20 @@ impl Browser {
         let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
         let Some(p) = self.videos.iter_mut().find(|v| v.0 == url && v.1.src == src) else { return false };
         p.1.playing = !p.1.playing;
+        p.1.sound |= p.1.playing;
+        if !p.1.playing {
+            p.1.audio.as_mut().map(|a| a.out.clear());
+        }
         true
+    }
+
+    /// Campioni L,R a 48 kHz dei video che suonano nella pagina davanti, aggiunti a `out` (il
+    /// primo video con suono; gli altri restano muti).
+    pub fn sound(&mut self, out: &mut alloc::collections::VecDeque<i16>) {
+        let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
+        if let Some(a) = self.videos.iter_mut().filter(|v| v.0 == url && v.1.playing && v.1.sound).find_map(|v| v.1.audio.as_mut()) {
+            out.extend(a.out.drain(..));
+        }
     }
 
     /// Immagini di sfondo CSS: si conoscono solo dopo il layout; scaricate, si rifà il layout.

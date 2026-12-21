@@ -8154,23 +8154,26 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200 || !self.media.sound.is_empty()
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
     pub fn voce_da_capo(&self) -> bool {
-        self.parla_pos == 0
+        !self.parla.is_empty() && self.parla_pos == 0
     }
 
     /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
-    /// retta: niente fruscio metallico), al volume del sistema; dopo la frase, silenzio.
+    /// retta: niente fruscio metallico) più il suono delle app, al volume del sistema.
     pub fn voce_pcm(&mut self, out: &mut [i16]) {
         let vol = self.media.volume.clamp(0, 1000);
         let at = |i: usize| self.parla.get(i).map_or(0, |&x| x as i32);
         for lr in out.chunks_mut(2) {
             let (i, k) = (self.parla_pos / 3, (self.parla_pos % 3) as i32);
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
-            lr.fill((v * vol / 1000) as i16);
+            for x in lr {
+                let app = self.media.sound.pop_front().unwrap_or(0) as i32;
+                *x = ((v + app).clamp(-32768, 32767) * vol / 1000) as i16;
+            }
             self.parla_pos += 1;
         }
     }

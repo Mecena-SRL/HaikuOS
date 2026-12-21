@@ -29,3 +29,27 @@ fn player_segue_il_tempo() {
     p.playing = true;
     assert_eq!(p.advance(10).unwrap().pixels, all[0].pixels);
 }
+
+/// Audio del video (Opus a 48 kHz, Vorbis a 44,1 kHz): seno a 440 Hz, 1 s, portato a 48 kHz stereo.
+#[test]
+fn audio_opus_e_vorbis_a_48k() {
+    for f in ["suono_opus.webm", "suono_vorbis.webm"] {
+        let data = std::fs::read(format!("{}/testdata/video/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let (mut p, _) = Player::open("v".into(), data).unwrap();
+        assert!(p.audio.is_some(), "{f}");
+        (p.playing, p.sound) = (true, true);
+        let mut pcm = Vec::new();
+        for _ in 0..12 {
+            p.advance(100);
+            pcm.extend(p.audio.as_mut().unwrap().out.drain(..));
+        }
+        let n = pcm.len() / 2;
+        assert!((46_000..=50_000).contains(&n), "{f}: {n} campioni");
+        let l: Vec<i16> = pcm.iter().step_by(2).copied().collect();
+        assert_eq!(l, pcm.iter().skip(1).step_by(2).copied().collect::<Vec<_>>(), "mono su due canali");
+        // 440 Hz: ~880 passaggi per lo zero al secondo, e il seno si sente.
+        let z = l[4800..43_200].windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+        assert!((680..=730).contains(&z), "{f}: {z} passaggi in 0,8 s");
+        assert!(l.iter().map(|&x| x.unsigned_abs()).max().unwrap() > 3000);
+    }
+}

@@ -1,5 +1,6 @@
-//! Video (`<video>`): WebM con VP8 o VP9, decodificato in Rust a fotogrammi, senza audio.
+//! Video (`<video>`): WebM con VP8 o VP9, decodificato in Rust a fotogrammi; audio Opus/Vorbis in `audio`.
 
+pub mod audio;
 pub mod vp8;
 mod vp8tab;
 pub mod vp9;
@@ -41,13 +42,17 @@ pub struct Player {
     pub pos: u32,
     pub playing: bool,
     pub looped: bool,
+    /// Traccia audio, se c'è; suona solo se `sound` (avviato dalla persona e non `muted`).
+    pub audio: Option<audio::Audio>,
+    pub sound: bool,
 }
 
 impl Player {
     /// Apre il video e decodifica il primo fotogramma (da mostrare come immagine ferma).
     pub fn open(src: String, data: Vec<u8>) -> Option<(Player, Image)> {
         let webm = webm::parse(&data).ok()?;
-        let mut p = Player { src, data, dec: Dec::new(webm.vp9), webm, next: 0, pos: 0, playing: false, looped: false };
+        let mut p = Player { src, data, dec: Dec::new(webm.vp9), webm, next: 0, pos: 0, playing: false, looped: false, audio: None, sound: false };
+        p.audio = audio::Audio::open(&p.data);
         let img = p.step(0)?;
         Some((p, img))
     }
@@ -64,6 +69,10 @@ impl Player {
                 return None;
             }
             (self.next, self.pos, self.dec) = (0, 0, Dec::new(self.webm.vp9));
+            self.audio.as_mut().map(audio::Audio::restart);
+        }
+        if let Some(a) = self.audio.as_mut().filter(|_| self.sound) {
+            a.fill(self.pos);
         }
         self.step(self.pos)
     }
