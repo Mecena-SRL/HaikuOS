@@ -4,7 +4,7 @@
 <meta name="claude:search" content="Prova cliccabile dell'Indice aperto di HaikuOS: come si apre, con le isole di carta o trasparenti, e le pagine quando le app sono tante">
 <!-- L'Indice aperto che si muove (Ivan 21/12/2026: «immagina qualcosa di più bello e soddisfacente ed elegante», «se ci sono molte
      molte app che succede?», «era meglio prima, dove ogni blocco partiva a destra, sinistra e centro», «su sfondo trasparente aggiungi
-     un po' di blur e un po' di opacità chiara o scura in base al tema»). Disegno e tempi in indice-aperto.js; le foto le fa
+     un po' di blur e un po' di opacità chiara o scura in base al tema», e del foglio davanti: «più discreto ed elegante»). Disegno e tempi in indice-aperto.js; le foto le fa
      `preview … apertura`. Si apre nel browser. -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="indice-aperto.css">
 <style>
@@ -12,10 +12,10 @@
   /* Il palco sta tutto nello schermo insieme ai comandi. */
   main { max-width: max(320px, min(1600px, calc((100vh - 180px) * 1.6))); margin: 0 auto; padding: 16px 16px 24px; }
   .palco { position: relative; } #scena { width: 1280px; transform-origin: 0 0; } #scena .pag { margin: 0; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
-  /* Si preme: il tondo dell'Indice e, a pagina aperta, tutto il resto. */
-  .viva .isola-b .davanti { cursor: pointer; } .viva .inchiostro-app, .viva .pagine { pointer-events: none; }
+  /* Si preme: il tondo dell'Indice, i nomi e i fogli e, a pagina aperta, tutto il resto. */
+  .viva .isola-b:first-child .davanti, .viva .centro .v { cursor: pointer; } .viva .centro .v:not(.davanti):hover { background: var(--velo-passa, var(--velo)); } .viva .inchiostro-app, .viva .pagine { pointer-events: none; }
   .viva.su .inchiostro-app, .viva.su .pagine { pointer-events: auto; } .viva.su .t, .viva.su .riga, .viva.su .pagine i, .viva.su .riduci { cursor: pointer; }
-  .viva .t:hover { background: var(--velo); } .viva .aperta .t:hover { background: var(--velo); } .viva .tavoli.di-prima, .viva .foglio-vero { pointer-events: none; }
+  .viva .t:hover { background: var(--velo); } .viva .aperta .t:hover { background: var(--velo); } .viva .tavoli.di-prima, .viva.su .foglio-vero { pointer-events: none; }
   .campo .cancella { cursor: pointer; } .campo .cancella:hover { background: var(--velo); color: var(--inchiostro); }
   .viva.cerca-ora .col, .viva.cerca-ora .pagine { display: none; } .viva .trovati { display: none; } .viva.cerca-ora .trovati { display: block; }
   .eco { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 9; height: 36px; display: flex; align-items: center; padding: 0 16px; border-radius: 18px; background: var(--inchiostro); color: var(--carta); font-size: 13px; white-space: nowrap; }
@@ -35,7 +35,7 @@
     <span class="segmenti" id="quante"><button type="button" data-v="FAMIGLIE" class="si">Poche app</button><button type="button" data-v="TANTE">Tante app</button></span>
     <label>A mano <input type="range" id="mano" min="0" max="1000" value="0" aria-label="Porta avanti e indietro l'apertura"></label>
   </div>
-  <p class="detto">Clicca il tondo in basso a sinistra, o comincia a scrivere: l'Indice si apre. Esc, o di nuovo il tondo, lo chiude, anche a metà. Con le isole trasparenti la pagina è un vetro: lo sfondo sfocato, con un velo chiaro di giorno e scuro di sera. Con tante app si volta pagina con la rotella, coi pallini, trascinando o con PagSu e PagGiù. La cartella Ufficio si apre con un clic.</p>
+  <p class="detto">Clicca un nome in basso, o un foglio: viene davanti e il velo scorre dietro il suo nome. Il tondo in basso a sinistra, o una lettera, apre l'Indice; Esc o di nuovo il tondo lo chiude, anche a metà. Con tante app si volta pagina con la rotella, coi pallini, trascinando o con PagSu e PagGiù; la cartella Ufficio si apre con un clic.</p>
 </main>
 <script src="../manuale/icone.js"></script><script src="indice-aperto.js"></script>
 <script>
@@ -53,7 +53,7 @@ const passo = ora => {
 const vai = su => {
   const fermo = !verso; verso = su ? 1 : -1; $('#apri').textContent = su ? 'Chiudi' : 'Apri l\'Indice'; chiudi_cartella(1);
   if (su && matchMedia('(pointer: fine)').matches) s.campo.focus({ preventScroll: true }); if (!su) s.campo.blur();
-  if (fermo) requestAnimationFrame(o => { prima = o; if (su && !s.t) s.muovi(.1); passo(o + 8); });
+  if (fermo) requestAnimationFrame(o => { prima = o - 8; if (su && !s.t) s.muovi(.1); passo(o); });
 };
 const aperto = () => verso > 0 || (!verso && s.t > s.durata() / 2);
 const eco = t => { s.pag.querySelectorAll('.eco').forEach(e => e.remove()); const e = document.createElement('div'); e.className = 'eco'; e.textContent = t; s.pag.append(e); setTimeout(() => e.remove(), 2200); };
@@ -83,8 +83,8 @@ const apri_cartella = c => {
 function chiudi_cartella(subito) { if (!cart) return; const c = cart; cart = null; if (subito) return c.remove(); c.moti.forEach(m => m.reverse()); c.moti[0].onfinish = () => c.remove(); }
 
 const monta = (t = 0) => {
-  cart = null; ospite.style.transform = ''; s = scena(ospite, { scaffali: QUANTE[quante], vetro: !!$('#stile .si').dataset.v, sfondo: $('#sfondo .si').dataset.v }); misura(); s.campo = s.pag.querySelector('.campo input'); s.campo.oninput = () => cerca(s.campo.value);
-  s.muovi(t && s.durata()); $('#mano').value = t && 1000; $('#apri').textContent = t ? 'Chiudi' : 'Apri l\'Indice'; let ferma = 0, giro = 0;
+  const era = s ? s.pila[3] : 3; cart = null; ospite.style.transform = ''; s = scena(ospite, { scaffali: QUANTE[quante], vetro: !!$('#stile .si').dataset.v, sfondo: $('#sfondo .si').dataset.v }); misura(); s.campo = s.pag.querySelector('.campo input'); s.campo.oninput = () => cerca(s.campo.value);
+  s.davanti(era); s.muovi(t && s.durata()); $('#mano').value = t && 1000; $('#apri').textContent = t ? 'Chiudi' : 'Apri l\'Indice'; let ferma = 0, giro = 0;
   s.pag.onwheel = e => { if (!aperto() || s.pagine.length < 2 || s.campo.value) return; e.preventDefault(); const o = e.timeStamp; if (o - ferma > 160) giro = 0; ferma = o; if (giro === 1) return; giro += (e.deltaY + e.deltaX) / 40; if (Math.abs(giro) >= 1) { pagina(s.qui + Math.sign(giro)); giro = 1; } };
   let presa = null, mossa = false;
   s.pag.onpointerdown = e => { mossa = false; if (aperto() && s.pagine.length > 1 && !e.target.closest('.aperta, .campo, .isole-basso')) presa = { x: e.clientX, da: s.x, t: e.timeStamp }; };
@@ -92,10 +92,12 @@ const monta = (t = 0) => {
   s.pag.onpointerup = s.pag.onpointercancel = e => { if (presa && mossa) { const d = s.x - presa.da, svelto = Math.abs(d) / (e.timeStamp - presa.t) > .0006; pagina(svelto ? presa.da + Math.sign(d) : Math.round(s.x)); } presa = null; };
   s.pag.onclick = e => {
     if (mossa) return; const q = c => e.target.closest(c);
-    if (q('.isola-b .davanti')) return vai(!aperto()); if (!aperto()) return; if (cart && !q('.aperta')) return chiudi_cartella();
+    if (q('.isola-b:first-child .davanti')) return vai(!aperto());
+    // Un nome in basso (anche dalla pagina, che si chiude) o un foglio: viene davanti. Il Terminale è ridotto, la sua foto non c'è.
+    const v = s.voci.indexOf(q('.centro .v')), f = v < 0 ? s.fogli.indexOf(q('.foglio-vero')) : FOGLI_VERI.findIndex(x => x[2] === v);
+    if (v >= 0 && (f < 0 || f === s.pila[3] && !aperto())) eco(f < 0 ? 'Qui torna il Terminale' : 'È già davanti: qui si riduce'); if (f >= 0) s.davanti(f); if (!aperto()) return; if (v >= 0) return vai(false); if (cart && !q('.aperta')) return chiudi_cartella();
     const p = q('.pagine i'); if (p) return pagina([...p.parentNode.children].indexOf(p)); if (q('.riduci')) { vai(false); return eco('Qui si apre l\'Indice piccolo'); }
     const c = q('.t[data-cartella]'); if (c) return apri_cartella(c); const a = q('.t, .riga'); if (a) apri_app(a.dataset.nome || (a.querySelector('.testi') || a).firstChild.data || [...a.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join(''));
-    if (q('.isola-b.centro .v')) vai(false);
   };
   s.pag.onpointerover = e => { const p = e.target.closest('.pagine i'); s.pag.querySelectorAll('.pagine .cartellino-aiuto').forEach(x => x.remove()); if (p) p.innerHTML = '<span class="cartellino-aiuto">' + s.pagine[[...p.parentNode.children].indexOf(p)].s.map(x => x[0]).join(' · ') + '</span>'; };
 };
@@ -110,6 +112,11 @@ addEventListener('keydown', e => {
   else if (e.key.length === 1 && e.key !== ' ' && e.target.tagName !== 'INPUT') { e.preventDefault(); if (!aperto()) vai(true); s.campo.focus({ preventScroll: true }); cerca(s.campo.value + e.key); }
 });
 addEventListener('resize', misura);
-Promise.all([document.fonts.load('13px Inter'), document.fonts.load('600 13px Inter')]).then(() => { monta(); document.documentElement.dataset.pronto = '1'; });
+// Le foto prima di servire: quelle di giorno e poi, con calma, le altre, così cambiando ora o sfondo non c'è un vuoto.
+const pronte = [], carica = (sera, nomi) => Promise.all(nomi.map(n => { const i = new Image(); pronte.push(i); i.src = FOTO(sera, n); return i.decode().catch(() => 0); }));
+const fogli = FOGLI_VERI.flatMap(([n]) => [n, n + '_davanti']), sfondi = f => ['vuota' + f, 'vetro' + f];
+Promise.all([document.fonts.load('13px Inter'), document.fonts.load('600 13px Inter'), carica(0, fogli.concat(sfondi('')))]).then(async () => {
+  monta(); document.documentElement.dataset.pronto = '1'; await carica(1, fogli.concat(sfondi(''))); for (const f of ['_fiori', '_milano']) for (const o of [0, 1]) await carica(o, sfondi(f));
+});
 </script>
 </body></html>

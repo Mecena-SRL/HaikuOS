@@ -10,12 +10,15 @@
 
 ## 2. La lingua
 
-- Registri a 32 bit (`R`), al massimo 255 per programma. Ogni operazione crea un registro nuovo. `set` ricopia un valore (variabili che cambiano in un ciclo). `mark`/`release` rendono di nuovo liberi i registri temporanei di un calcolo.
-- Interi senza segno a 32 bit, con avvolgimento. Confronti: `!0` vero, `0` falso.
-- Operazioni: `konst`, `param` (16 costanti del lancio), `gid` (indice globale del filo), `add`, `sub`, `mul`, `mul_hi`, `mad`, `and`, `or`, `xor`, `shl`, `shr` (conteggio mascherato a 31), `lt`, `ge`. Con segno: `idiv`, `ilt`, `ige`, `imin`, `imax`. Divisione senza segno: `div`. La divisione per zero nell'interprete dà `!0`, sulla GPU non è definita: i programmi la evitano.
-- Memoria: 4 buffer, `load`/`store` a indirizzi in byte allineati a 4.
-- Controllo: `begin_loop`/`break_if`/`end_loop`, `begin_if`/`end_if`, annidamento fino a 8.
-- Fili per blocco: `block` (64 di base). Il lancio arrotonda i fili al blocco intero.
+- **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). `mark`/`release` rendono di nuovo liberi quelli temporanei di un calcolo.
+- **Operazioni** (`hgpu/src/op.rs`): `Un(op, d, a)`, `Bin(op, d, a, b)`, `Tri(op, d, a, b, c)`. Il tipo sta nell'operazione: quelle con `F` sono in virgola mobile a 32 bit, quelle con `I` interi con segno, le altre interi senza segno o bit. Ci sono aritmetica, resti, confronti (`!0` vero, `0` falso), scelta (`sel`), minimi e massimi, bit, conversioni, arrotondamenti, radice, reciproco, 2^x, log₂, seno, coseno, mezzi float.
+- **Un solo significato.** Ogni operazione è scritta una volta in `eval`: la usano l'interprete e le prove dei traduttori. La matematica (`hgpu/src/math.rs`) è scritta sopra il tratto `Calc`: la stessa funzione fa il conto sulla CPU o scrive le operazioni in un programma, per le schede che non hanno l'istruzione. I bit sono gli stessi.
+- **Precisione.** Somma, differenza e prodotto in virgola mobile sono esatti (arrotondati al più vicino) ovunque. Divisione, radice, `fmad` e le funzioni possono cambiare negli ultimi bit da una scheda all'altra.
+- **Valori del filo**: `gid` (indice nel lavoro intero), `lid` (posto nel blocco), `group` (indice del blocco). Fili per blocco: `block`, 64 di base, al massimo 1024. Il lancio arrotonda i fili al blocco intero e può cominciare da un filo qualsiasi multiplo del blocco (`cpu::range`).
+- **Memoria**: 8 buffer (`load`/`store`) e la memoria del blocco (`gload`/`gstore`, `Program::group` parole, a zero all'inizio di ogni blocco). Indirizzi in byte allineati a 4. Atomiche: `atom` (somma, bit, minimi, massimi, scambio) e `cas`. `barrier` fa incontrare tutti i fili del blocco.
+- **Parametri** del lancio: 32 parole (128 byte, il minimo di Vulkan).
+- **Controllo**: `begin_loop`/`break_if`/`next_if`/`end_loop`, `begin_if`/`begin_else`/`end_if`, annidamento fino a 16.
+- **`Program::code`** controlla tutto e dà un `Code`, l'unica forma che interprete, traduttori e driver accettano: registri, buffer e parametri nei limiti, rami chiusi, nessuna barriera dentro una condizione, e **nessun registro letto prima di essere scritto** (su una scheda vera ci troverebbe i dati di un altro programma).
 - Interi a 64 bit: coppie di registri, con aiuti pronti (`kernels::mul64`, `xorshr64`, `add64`).
 
 Esempio: `out[gid] = gid * 2`.
@@ -33,11 +36,12 @@ p.store(0, at, v);
 
 | Backend | Dove | Stato |
 |---|---|---|
-| CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
-| virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer fisso, niente heap. Usato dal driver virtio-gpu. |
-| GPU native | — | Da fare: un traduttore per famiglia (Intel, AMD). **Da verificare** su hardware vero. |
+| CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
+| virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Mancano solo i mezzi float (virglrenderer non li ha). |
+| NVIDIA Maxwell e Pascal | `hgpu/src/sm50.rs` | Interi, confronti, somma e prodotto in virgola mobile, buffer, cicli e condizioni. Il resto risponde `Unsupported`. |
+| Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
-Regole: `no_std`, niente heap, dimensioni fisse. Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
+Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 ## 4. Primo uso: il calcolo di prova di fusion
 
@@ -69,7 +73,6 @@ Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verifica
 - Risorse dell'API (dispositivi, memoria, code, linee del tempo): contratto in `docs/gpu-driver.md`, da portare su virtio-gpu.
 - Il resto del disegno della scrivania: vetro smerigliato e ombre delle finestre (il 16% che resta), poi riempimenti, copie e fusioni.
 - Calcolo generale: ordinamenti, compressione, ricerca.
-- Tipi nuovi nella lingua quando servono: virgola mobile a 32 bit, vettori.
 - Traduttore SPIR-V → lingua nostra, se servirà portare programmi esistenti.
 
 ## 7. Come provarlo

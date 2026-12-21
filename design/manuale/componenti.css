@@ -287,7 +287,9 @@
 .isola-b .v.n { width: auto; max-width: 176px; justify-content: flex-start; gap: 8px; padding: 0 14px 0 4px; }
 .isola-b .v.n > span { overflow: hidden; text-overflow: ellipsis; }
 .isola-b .v.passa { background: var(--velo); }
-.isola-b .v.davanti { background: var(--inchiostro); color: var(--carta); font-weight: 600; }
+/* Davanti (Ivan 21/12/2026: «più discreto ed elegante»): un velo di luce e il nome forte, senza cambiare colore; lo stesso velo,
+   tondo, dietro l'icona dell'Indice aperto. Cambiando foglio il velo scorre in 200 ms. */
+.isola-b .v.davanti { background: var(--accento-velo); font-weight: 600; } [data-theme=contrasto] .isola-b .v.davanti { box-shadow: inset 0 0 0 1px var(--accento); }
 .isola-b .v.ridotto { color: var(--inchiostro-3); }
 .isola-b .v.ridotto > i[data-tt] { opacity: .45; }
 .isola-b .v[data-n] { color: var(--inchiostro-3); }
@@ -300,9 +302,9 @@
 .isole-basso .tavoli i { width: 6px; height: 6px; border-radius: 3px; background: var(--inchiostro); opacity: .55; }
 .isole-basso .tavoli i.qui { width: 18px; opacity: 1; }
 .isola-b .cartellino { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); height: 22px; padding: 0 9px; display: flex; align-items: center; border-radius: 11px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 11px; font-weight: 400; color: var(--inchiostro); }
-/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il foglio davanti in una pillola di carta */
+/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il velo del colore delle voci (di quello opposto se il nome non si leggesse) */
 .isole-basso.trasparente .isola-b { background: none; box-shadow: none; color: #FFFCF7; }
-.isole-basso.trasparente .isola-b .v.davanti { background: #FFFCF7; color: #0D1B2E; }
+.isole-basso.trasparente .isola-b .v.davanti { background: rgba(255, 252, 247, .2); }
 .isole-basso.trasparente .isola-b .v[data-n], .isole-basso.trasparente .isola-b .v.ridotto { color: rgba(255, 252, 247, .6); }
 .isole-basso.trasparente .isola-b .v[data-n].su { color: #FFFCF7; }
 .isole-basso.trasparente .tavoli i { background: #FFFCF7; }

@@ -24,9 +24,12 @@ use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
 
 mod aiuto;
+mod apertura;
 mod blocco;
 mod giorno;
 mod indice;
+mod isole;
+use isole::{luce_sotto, Tinta};
 pub use indice::{Scaffale, Voce};
 mod menu_tasti;
 
@@ -139,6 +142,8 @@ enum Drag {
     Icon { id: Id, x: i32, y: i32 },
     /// App, cartella o scaffale dell'Indice aperto: clic, oppure trascinamento.
     Indice { che: indice::Preso, x: i32, y: i32, moving: bool },
+    /// La pagina di app che si volta trascinando: da che x, a che punto era e da quando.
+    Pagina { x: i32, da: i32, t0: u32, moving: bool },
     /// Icona del dock: clic, oppure trascinamento per riordinare o togliere.
     Dock { k: AppKind, x: i32, y: i32, moving: bool },
     /// Gesto del telefono a tocco dalla lineetta (`su`) o dal bordo sinistro; `fermo` = ultimo movimento.
@@ -281,22 +286,6 @@ fn isole_da(items: &[(Rect, usize)], fr: Option<Rect>, st: &[Rect]) -> [Rect; 3]
     [all.inset_xy(-2, 0), st[0].inset_xy(-6, 0), st[1..].iter().fold(st[1], |u, r| u.union(r)).inset_xy(-2, 0)]
 }
 
-/// Quel che c'è sotto i quattro angoli del foglio `f` (pixel del dispositivo, dentro il ritaglio).
-/// Quel che sta sotto `r` è chiaro? Luce media (un pixel ogni 4): sopra 124 su 255 il segno scuro
-/// contrasta più di quello chiaro.
-fn chiaro_sotto(p: &Painter, r: Rect) -> bool {
-    let d = p.dev(r).intersect(&p.clip_dev());
-    let (mut s, mut n) = (0u32, 0u32);
-    for y in (d.y..d.b()).step_by(4) {
-        for x in (d.x..d.r()).step_by(4) {
-            let c = p.buf[y as usize * p.stride + x as usize];
-            s += ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) >> 8;
-            n += 1;
-        }
-    }
-    n > 0 && s / n > 124
-}
-
 /// Sotto la tessera di un'app: una linea se ha un foglio, due o tre pallini se ne ha di più (Ivan
 /// 21/12/2026); quella davanti più lunga. Alti 3, a 2 dalla tessera e a 3 dal bordo dell'isola.
 fn pallini(p: &mut Painter, r: Rect, n: usize, c: Color, davanti: bool) {
@@ -312,6 +301,7 @@ fn pallini(p: &mut Painter, r: Rect, n: usize, c: Color, davanti: bool) {
     }
 }
 
+/// Quel che c'è sotto i quattro angoli del foglio `f` (pixel del dispositivo, dentro il ritaglio).
 fn sotto_angoli(p: &Painter, f: Rect, rad: i32) -> Vec<(Rect, Vec<u32>)> {
     let d = p.dev(f);
     let k = p.d(rad).min(d.w / 2).min(d.h / 2).max(0);
@@ -509,6 +499,9 @@ pub struct Desk {
     /// Isola dell'app com'era all'ultimo disegno e da quando: le sezioni escono in 200 ms.
     isola_vista: bool,
     isola_t0: u32,
+    /// Il velo dietro il foglio davanti e le tinte delle isole trasparenti (`isole.rs`).
+    velo: isole::Velo,
+    nude: isole::Nude,
     /// Isola dello stato allungata coi segni accesi dietro la freccia (Ivan 21/12/2026).
     stato_lungo: bool,
     /// Regolazioni: il cerchio scelto coi tasti (0 = nessuno) e la luce prima del minimo.
@@ -584,6 +577,9 @@ pub struct Desk {
     snap_preview: Option<Rect>,
     desk_sel: Option<Id>,
     wall: Option<(i32, i32, i32, Bitmap)>,
+    /// Lo sfondo sfocato dell'Indice aperto: larghezza, altezza, chiave dello sfondo, carta.
+    vetro: Option<((i32, i32, i32, Color), Bitmap)>,
+    moto: apertura::Moto,
     wall_gen: Option<WallGen>,
     walls_made: u32,
     scene: Vec<u32>,
@@ -777,6 +773,8 @@ impl Desk {
             isola: false,
             isola_vista: false,
             isola_t0: 0,
+            velo: Default::default(),
+            nude: Default::default(),
             stato_lungo: false,
             cfoc: 0,
             luce_prima: 0,
@@ -822,6 +820,8 @@ impl Desk {
             snap_preview: None,
             desk_sel: None,
             wall: None,
+            vetro: None,
+            moto: Default::default(),
             wall_gen: None,
             walls_made: 0,
             scene: Vec::new(),
@@ -954,7 +954,7 @@ impl Desk {
     }
 
     pub fn bar_visible(&self) -> bool {
-        if self.pagina() {
+        if self.ia_vista() {
             return true;
         }
         // Password e permessi si chiedono dalla barra: anche sopra lo schermo intero prima ricompare lei.
@@ -980,7 +980,7 @@ impl Desk {
     }
 
     fn dock_visible(&self) -> bool {
-        if self.pagina() {
+        if self.ia_vista() {
             return true;
         }
         if self.overlay == Overlay::Lock || self.bare_top() || self.lineetta() {
@@ -2269,6 +2269,7 @@ impl Desk {
         if self.overlay == Overlay::Switcher {
             self.switch_sel = 1;
         }
+        self.ia_gira();
         self.scene_ok = false;
     }
 
@@ -2648,6 +2649,7 @@ impl Desk {
             self.scene_ok = false;
             busy = true;
         }
+        busy |= self.ia_passo();
         busy |= self.pagina() && self.ia_tick();
         if let Some((d, t0, false)) = self.anteprima {
             if now.wrapping_sub(t0) >= 400 {
@@ -2696,13 +2698,14 @@ impl Desk {
         self.toasts.retain(|t| now.wrapping_sub(t.1) < 9000);
         // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
         busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 8600);
-        if matches!(self.overlay, Overlay::Launcher | Overlay::Indice | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
+        if matches!(self.overlay, Overlay::Launcher | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
         // Le sezioni dell'isola dell'app che escono o rientrano: si ridisegna solo la barra.
         if now.wrapping_sub(self.isola_t0) < 240 {
             self.damage(Rect::new(0, 0, self.w, self.th.bar_h + 2));
         }
+        self.velo_passo();
         // App: una finestra visibile che cambia da sola ridisegna solo la sua zona.
         let (mut any, mut hit, space) = (false, Vec::new(), self.space);
         {
@@ -3465,7 +3468,7 @@ impl Desk {
     /// Foglio davanti a tutto schermo con la barra delle isole: i suoi comandi stanno nell'isola
     /// dell'app (come iPadOS), non nell'intestazione.
     fn full_isola(&self) -> Option<usize> {
-        self.top_index().filter(|&i| self.menu_alto() && self.wins[i].full && !self.bare(i) && !self.pagina())
+        self.top_index().filter(|&i| self.menu_alto() && self.wins[i].full && !self.bare(i) && !self.ia_vista())
     }
 
     /// Dove comincia l'intestazione dopo i comandi della finestra (a sinistra col sigillo).
@@ -4163,6 +4166,10 @@ impl Desk {
             Drag::Indice { che, x: sx, y: sy, moving: false } if (x - sx).abs() > 4 || (y - sy).abs() > 4 => {
                 self.drag = Drag::Indice { che, x: sx, y: sy, moving: true };
             }
+            Drag::Pagina { x: sx, da, t0, moving } if moving || (x - sx).abs() > 8 => {
+                self.drag = Drag::Pagina { x: sx, da, t0, moving: true };
+                self.ia_tira(sx, da, x);
+            }
             _ => {}
         }
         if let Some((i, old, snap)) = moving {
@@ -4225,6 +4232,12 @@ impl Desk {
                     if let Some(i) = self.index(id) {
                         self.wins[i].space = s;
                     }
+                }
+            }
+            Drag::Pagina { da, t0, moving, .. } => {
+                self.drag = Drag::None;
+                if moving {
+                    self.ia_lascia(da, t0);
                 }
             }
             Drag::Indice { che, moving, .. } => {
@@ -4987,16 +5000,16 @@ impl Desk {
 
     /// Passaggio e aperto, uguali in ogni isola (Ivan 21/12/2026, «coerenza»): una pillola 3 punti
     /// dentro l'isola, velo al passaggio, inchiostro se apre qualcosa. Torna il colore del segno.
-    fn pillola(&self, p: &mut Painter, r: Rect, aperta: bool, th: &Theme, fg: u32) -> u32 {
+    fn pillola(&self, p: &mut Painter, r: Rect, aperta: bool, t: Tinta) -> u32 {
         let q = r.inset_xy(1, 3);
         if aperta {
-            p.rrect(q, q.h / 2, th.text);
-            return th.window;
+            p.rrect(q, q.h / 2, t.fg);
+            return t.inv;
         }
-        if r.contains(self.mx, self.my) && self.my < th.bar_h {
-            p.rrect(q, q.h / 2, th.hover);
+        if r.contains(self.mx, self.my) && self.my < self.th.bar_h {
+            p.rrect(q, q.h / 2, t.passa);
         }
-        fg
+        t.fg
     }
 
     /// Dove sta adesso la freccia dell'isola dell'app: a metà strada durante il passaggio.
@@ -6444,7 +6457,10 @@ impl Desk {
         {
             let dw = self.dw as usize;
             let (x0, x1) = (clip.x as usize, clip.r() as usize);
-            let wall = self.wallpaper();
+            self.wallpaper();
+            self.vetro_pronto();
+            let piena = self.pagina_piena();
+            let wall = self.vetro.as_ref().filter(|_| piena).map_or(&self.wall.as_ref().unwrap().3, |v| &v.1);
             for y in clip.y as usize..clip.b() as usize {
                 buf[y * stride + x0..y * stride + x1].copy_from_slice(&wall.px[y * dw + x0..y * dw + x1]);
             }
@@ -6481,14 +6497,14 @@ impl Desk {
             self.paint_lock(p);
             return;
         }
-        let piena = self.pagina_piena();
+        let (piena, vista) = (self.pagina_piena(), self.ia_vista());
         if self.cfg.desktop_icons && !piena {
             self.paint_desk_icons(p);
         }
         // Finestre, con l'eventuale scorrimento tra scrivanie.
         let ox = p.ox;
         if piena {
-        } else if let Some((from, t0)) = self.space_anim {
+        } else if let Some((from, t0)) = self.space_anim.filter(|_| !vista) {
             let t = ease((self.now.wrapping_sub(t0) * 1024 / self.cfg.anim_ms.max(1)) as i32, false);
             let dir = if self.space > from { 1 } else { -1 };
             let shift = p.d(self.w) * (1024 - t) / 1024 * dir;
@@ -6497,7 +6513,7 @@ impl Desk {
             p.ox = ox + shift;
             self.paint_windows(p, self.space);
             p.ox = ox;
-        } else if self.overlay != Overlay::Mission {
+        } else if self.overlay != Overlay::Mission && !vista {
             self.paint_windows(p, self.space);
         }
         if let Some(s) = self.snap_preview {
@@ -6508,8 +6524,11 @@ impl Desk {
         if self.overlay == Overlay::Mission {
             self.paint_mission(p);
         }
-        if self.pagina() {
+        if vista {
             self.paint_indice(p);
+            if !piena {
+                self.paint_windows(p, self.space);
+            }
         }
         if self.dock_visible() {
             self.paint_dock(p);
@@ -6606,6 +6625,10 @@ impl Desk {
             }
             let focus = Some(i) == top && space == self.space;
             match anim {
+                None if self.ia_vista() => {
+                    let prima = self.wins[i + 1..].iter().filter(|w| w.space == space && !w.min).count();
+                    self.paint_rientro(p, i, focus, prima as i32);
+                }
                 None => self.paint_window(p, i, focus),
                 Some(a) => {
                     let f = self.wins[i].frame;
@@ -6925,21 +6948,26 @@ impl Desk {
         let th = full.map_or(self.th, |i| self.head_theme(i));
         let bh = th.bar_h;
         // Isole (Ivan 20/12/2026): niente barra, tre ovali di carta che galleggiano sullo sfondo.
-        let fg = th.text;
         let st = self.status_rects(p);
         // Tre aspetti a scelta (Impostazioni › Aspetto): isole, una barra unica, isole trasparenti.
-        let pagina = self.pagina_piena();
-        let stile = if full.is_some() { 1 } else if pagina { 2 } else { self.cfg.isole };
+        // Dove la carta dell'Indice aperto è arrivata, le isole se ne vanno e le voci restano nude.
+        let alte = if self.ia_vista() { self.ia_apre().alte() } else { [0; 3] };
+        let pagina = alte[0] > 127;
+        let stile = if full.is_some() { 1 } else { self.cfg.isole };
         if stile == 1 && full.is_none() {
+            p.opacity = 255 - alte[1] as u32;
             p.fill(Rect::new(0, 0, self.w, bh), fade(th.window, 240));
             p.fill(Rect::new(0, bh - 1, self.w, 1), th.sep);
+            p.opacity = 255;
         }
         // Trasparente (Ivan 21/12/2026): niente isole né barra, tutte le voci sullo sfondo.
-        let isola = |p: &mut Painter, r: Rect| match stile {
+        let isola = |p: &mut Painter, r: Rect, k: usize| match stile {
             1 | 2 => {}
             _ => {
+                p.opacity = 255 - alte[k] as u32;
                 p.rrect(r, r.h / 2, th.window);
                 p.stroke(r, r.h / 2, 1, th.sep);
+                p.opacity = 255;
             }
         };
         let e = self.isola_e();
@@ -6948,10 +6976,14 @@ impl Desk {
         let fx = fr.map_or(0, |f| f.x);
         let open = e > 0;
         let [ia, io, is] = isole_da(&items, fr, &st);
-        isola(p, ia);
+        // Trasparenti: voci chiare o scure secondo lo sfondo sotto ogni isola, come in basso.
+        let [ta, to, ts] = if stile == 2 { self.tinte(p, [ia, io, is], alte, false) } else { [Tinta::carta(&th); 3] };
+        let grigio = |t: Tinta| if stile == 2 { fade(t.fg, 190) } else { th.text2 };
+        isola(p, ia, 0);
         let menus = self.app_menus();
         // Con la pagina dell'Indice al posto dell'app c'è «Indice».
         let clip = if fr.is_some() || pagina { p.clip_to(Rect::new(0, 0, fx, bh)) } else { p.clip_dev() };
+        p.opacity = (255 - alte[0] * 2).max(0) as u32;
         for &(r, k) in &items {
             if k == FRECCIA {
                 continue;
@@ -6966,7 +6998,7 @@ impl Desk {
                 ctl_sign(p, k, r.x + r.h / 2 - 2, r.cy(), d, t, k == 2, s);
                 continue;
             }
-            let col = self.pillola(p, r, self.overlay == Overlay::Menu(k), &th, fg);
+            let col = self.pillola(p, r, self.overlay == Overlay::Menu(k), ta);
             let ty = (bh - th.fs * 5 / 4) / 2;
             if k > 1 {
                 p.text(r.x + 10, ty, th.fs, crate::lang::tr(menus[k].0), col);
@@ -6978,24 +7010,25 @@ impl Desk {
                 draw_app(p, &mut self.icons, kind.icon(), g);
             }
             let name = self.active_app().map_or(crate::lang::tr("Scrivania"), |k| k.name());
-            p.text_b(g.r() + 8, ty, th.fs, name, fg);
+            p.text_b(g.r() + 8, ty, th.fs, name, ta.fg);
             if open && stile != 2 {
                 p.fill(Rect::new(r.r() + 2, r.y + r.h / 4, 1, r.h / 2), th.sep);
             }
         }
         p.restore(clip);
-        if pagina {
-            self.paint_testa_indice(p);
-        }
         if let Some(f) = fr {
-            self.pillola(p, f, false, &th, fg);
+            self.pillola(p, f, false, ta);
             // La freccia si gira come una pagina: la punta passa da destra a sinistra.
             let (cx, cy, s) = (f.cx() * 16, f.cy() * 16, 40 - 80 * e / 1024);
-            p.seg(cx - s, cy - 64, cx + s, cy, 26, th.text2);
-            p.seg(cx + s, cy, cx - s, cy + 64, 26, th.text2);
+            p.seg(cx - s, cy - 64, cx + s, cy, 26, grigio(ta));
+            p.seg(cx + s, cy, cx - s, cy + 64, 26, grigio(ta));
         }
-        isola(p, io);
-        isola(p, is);
+        p.opacity = 255;
+        if pagina {
+            self.paint_testa_indice(p, alte[0] * 2 - 255);
+        }
+        isola(p, io, 1);
+        isola(p, is, 2);
         // Capsula ambra piena, giorno e sera: il segno di chi guarda o registra, come il cerchio ambra
         // dei comandi del foglio.
         let ai = bh / 2 - 1;
@@ -7009,32 +7042,32 @@ impl Desk {
         // La freccia: ‹ raccoglie i segni accesi in più, › li riporta dietro.
         let f = st[5];
         if f.w > 0 {
-            self.pillola(p, f, false, &th, fg);
+            self.pillola(p, f, false, ts);
             let c = bh / 2 - 2;
-            draw_sym(p, &mut self.icons, if self.stato_lungo { Sym::Chevron } else { Sym::Back }, f.centered(c, c), th.text2);
+            draw_sym(p, &mut self.icons, if self.stato_lungo { Sym::Chevron } else { Sym::Back }, f.centered(c, c), grigio(ts));
         }
         if st[3].w > 0 {
             let ic = (bh * 55 / 100).max(8);
-            self.pillola(p, st[3], false, &th, fg);
-            draw_sym(p, &mut self.icons, Sym::Power, st[3].centered(ic, ic), fg);
+            self.pillola(p, st[3], false, ts);
+            draw_sym(p, &mut self.icons, Sym::Power, st[3].centered(ic, ic), ts.fg);
         }
         let clock = self.clock_text();
         let y = (bh - th.fs * 5 / 4) / 2;
         if self.cfg.clock_center || self.cfg.status_pill {
             let ic = (bh * 55 / 100).max(8);
             let c = st[0];
-            let fc = self.pillola(p, c.inset_xy(-4, 0), self.overlay == Overlay::Notifications, &th, fg);
+            let fc = self.pillola(p, c.inset_xy(-4, 0), self.overlay == Overlay::Notifications, to);
             p.text_m(c.x + 8, y, th.fs, &clock, fc);
             // Pallino corallo: ci sono avvisi.
             if !self.notifs.is_empty() && self.cfg.clock_center {
                 p.circle(c.r() - 6, bh / 2, 3, th.red);
             }
-            let fs = self.pillola(p, st[2], false, &th, fg);
+            let fs = self.pillola(p, st[2], false, ts);
             draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fs);
             let pr = st[1];
             if self.cfg.status_pill {
                 // Con le Regolazioni aperte la pillola è d'inchiostro, come la sezione aperta dell'isola dell'app.
-                let fg = self.pillola(p, pr, self.overlay == Overlay::Control, &th, fg);
+                let fg = self.pillola(p, pr, self.overlay == Overlay::Control, ts);
                 let mut x = pr.x + 10;
                 let (ex, freccia) = self.segni_accesi();
                 let sep = freccia && !ex.is_empty();
@@ -7054,12 +7087,13 @@ impl Desk {
                 let tw = p.text(x, (bh - th.fs_small * 5 / 4) / 2, th.fs_small, &pct, fg);
                 draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(x + tw + 3, (bh - ic) / 2, ic, ic), fg);
             } else {
-                draw_sym(p, &mut self.icons, Sym::Control, pr.centered(ic, ic), fg);
+                draw_sym(p, &mut self.icons, Sym::Control, pr.centered(ic, ic), ts.fg);
             }
             // I tavoli non si vedono nella barra (come il Mac): Super+Tab o Super+Ctrl+frecce.
             return;
         }
-        p.text_m(st[0].x + 8, y, th.fs, &clock, fg);
+        p.text_m(st[0].x + 8, y, th.fs, &clock, to.fg);
+        let fg = ts.fg;
         let ic = (bh * 55 / 100).max(8);
         draw_sym(p, &mut self.icons, Sym::Control, st[1].centered(ic, ic), fg);
         draw_sym(p, &mut self.icons, Sym::Search, st[2].centered(ic, ic), fg);
@@ -7409,22 +7443,19 @@ impl Desk {
     /// o tessere con la linea (un foglio) o i pallini (di più); sopra, i pallini dei tavoli.
     fn paint_isole_basso(&mut self, p: &mut Painter) {
         let th = self.th;
-        self.nomi_w = self.wins.iter().map(|w| (w.id, p.text_w_ex(th.fs, &w.app.title(&self.fs), crate::text::Face::Ui, Weight::Medium))).collect();
+        self.nomi_w = self.wins.iter().map(|w| (w.id, p.text_w_ex(th.fs, &w.app.title(&self.fs), crate::text::Face::Ui, Weight::Bold))).collect();
         let (items, isole) = self.horizon_isole();
-        // Sulla pagina dell'Indice niente isole: la carta sotto è già quella.
-        let pagina = self.pagina();
+        // Sulla pagina dell'Indice niente isole: la carta sotto è già quella. Le voci prendono i suoi colori.
+        let pagina = self.ia_vista();
+        let apre = pagina.then(|| self.ia_apre());
+        let (posate, spenta) = apre.map_or((0, 0), |a| a.basse());
         let sopra = self.fullscreen_active() && !pagina;
         let stile = if sopra { 0 } else if pagina { 3 } else { self.cfg.isole };
         if stile == 1 {
             p.fill(Rect::new(0, self.h - 56, self.w, 56), fade(th.window, 240));
             p.fill(Rect::new(0, self.h - 56, self.w, 1), th.sep);
         }
-        // Colore dei segni e quello sotto la pillola davanti, isola per isola.
-        let tinte = isole.map(|q| match stile {
-            2 if chiaro_sotto(p, q) => (rgb(0x0D1B2E), rgb(0xFFFCF7)),
-            2 => (rgb(0xFFFCF7), rgb(0x0D1B2E)),
-            _ => (th.text, th.window),
-        });
+        let tinte = if sopra { [Tinta::carta(&th); 3] } else { self.tinte(p, isole, [posate; 3], true) };
         for q in isole.into_iter().filter(|q| stile == 0 && q.w > 0) {
             if sopra {
                 p.shadow(q.inset(4), 22, 20, 6, rgba(th.shadow, if th.dark { 150 } else { 90 }));
@@ -7434,16 +7465,21 @@ impl Desk {
         }
         let top = self.top_index().map(|i| self.wins[i].id);
         let top_k = self.top_index().map(|i| self.wins[i].app.kind());
+        // Il velo del foglio davanti; aprendo l'Indice si spegne e si accende il tondo dell'Indice.
+        let davanti = items.iter().find_map(|&(it, r)| top.filter(|&id| it == DockItem::Sheet(id) && r.w > 36).map(|id| (id, r)));
+        if let Some(r) = self.velo_ora(davanti) {
+            self.paint_velo(p, r, tinte[1].velo, 255 - spenta);
+        }
         let mut tip: Option<(Rect, &str)> = None;
         for &(it, r) in &items {
-            let (fg, inv) = tinte[isole.iter().position(|q| q.contains(r.cx(), r.cy())).unwrap_or(1)];
-            let muto = if stile == 2 { fade(fg, 150) } else { th.text3 };
+            let t = tinte[isole.iter().position(|q| q.contains(r.cx(), r.cy())).unwrap_or(1)];
+            let (fg, muto) = (t.fg, if self.cfg.isole == 2 && !sopra { fade(t.fg, 150) } else { th.text3 });
             let hot = matches!(self.overlay, Overlay::None | Overlay::Indice) && matches!(self.drag, Drag::None) && r.contains(self.mx, self.my);
-            let davanti = matches!(it, DockItem::Sheet(id) if top == Some(id) && r.w > 36 && !pagina) || it == DockItem::Launchpad && (pagina || self.overlay == Overlay::Launcher);
-            if davanti {
-                p.rrect(r, 18, fg);
-            } else if hot || self.anteprima.is_some_and(|a| a.0 == it && a.2) {
-                p.rrect(r, 18, if stile == 2 { fade(fg, 40) } else { th.hover });
+            let acceso = if it != DockItem::Launchpad { 0 } else if self.overlay == Overlay::Launcher { 255 } else { posate };
+            if acceso > 0 {
+                self.paint_velo(p, r, t.velo, acceso);
+            } else if davanti.map(|d| d.1) != Some(r) && (hot || self.anteprima.is_some_and(|a| a.0 == it && a.2)) {
+                p.rrect(r, 18, t.passa);
             }
             let g = Rect::new(r.x + 4, r.y + 4, 28, 28);
             let segno = |p: &mut Painter, icons: &mut Icons, ic: AppIcon, min: bool| {
@@ -7476,9 +7512,9 @@ impl Desk {
                     let min = self.wins[i].min;
                     segno(p, &mut self.icons, self.wins[i].app.kind().icon(), min);
                     if r.w > 36 {
-                        let c = if davanti { inv } else if min { muto } else { fg };
+                        let c = if min { muto } else { fg };
                         let title = self.wins[i].app.title(&self.fs);
-                        p.text_fit(g.r() + 8, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &title, c, r.r() - g.r() - 22, if davanti { Weight::Medium } else { Weight::Regular });
+                        p.text_fit(g.r() + 8, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, &title, c, r.r() - g.r() - 22, if top == Some(id) { Weight::Bold } else { Weight::Regular });
                     } else {
                         pallini(p, r, 1, if top == Some(id) { fg } else { muto }, top == Some(id));
                     }
@@ -7491,13 +7527,22 @@ impl Desk {
                 _ => {}
             }
         }
-        // Tavoli: niente isola, chiari o scuri secondo lo sfondo.
-        let pt = self.pallini_tavoli();
+        // Tavoli: niente isola, chiari o scuri secondo lo sfondo. Con l'Indice aperto, al loro posto, le
+        // pagine di app.
+        let d = apre.map_or(0, |a| a.pallini());
+        if d > 0 {
+            for q in self.ia_pallini() {
+                p.rrect(q, 3, fade(th.text, ((140 + (q.w - 6) as u32 * 115 / 12) * d as u32) / 255));
+            }
+        }
+        let pt = if d < 255 { self.pallini_tavoli() } else { Vec::new() };
         if let (Some(a), Some(b)) = (pt.first(), pt.last()) {
-            let c = if chiaro_sotto(p, a.1.union(&b.1)) { rgb(0x0D1B2E) } else { rgb(0xFFFCF7) };
+            let c = if luce_sotto(p, a.1.union(&b.1)).is_some_and(|l| l > 124) { rgb(0x0D1B2E) } else { rgb(0xFFFCF7) };
+            p.opacity = 255 - d as u32;
             for (s, q) in pt {
                 p.rrect(q, 3, if s == self.space { c } else { fade(c, 140) });
             }
+            p.opacity = 255;
         }
         if let Some((r, label)) = tip {
             self.paint_tip(p, (r, crate::lang::tr(label).into()));
