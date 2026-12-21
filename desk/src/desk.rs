@@ -412,6 +412,8 @@ pub struct Desk {
     pending_cap: Option<(Rect, bool)>,
     pub rec: Option<Recording>,
     cap_thumb: Option<(Id, u32)>,
+    /// Quando un foglio è passato a schermo intero: per 2,5 s la scritta per uscire.
+    full_hint: Option<u32>,
     cap_flash: Option<u32>,
     /// File mostrato dall'anteprima rapida.
     pub ql: Option<Id>,
@@ -659,6 +661,7 @@ impl Desk {
             pending_cap: None,
             rec: None,
             cap_thumb: None,
+            full_hint: None,
             cap_flash: None,
             ql: None,
             notifs: Vec::new(),
@@ -838,6 +841,10 @@ impl Desk {
     }
 
     pub fn bar_visible(&self) -> bool {
+        // Password e permessi si chiedono dalla barra: anche sopra lo schermo intero prima ricompare lei.
+        if self.overlay == Overlay::Admin {
+            return true;
+        }
         if self.menu_alto() && !self.bare_top() && self.overlay != Overlay::Lock {
             // Scelte di Ivan (20/12/2026): sempre, nascosta, o nascosta solo a tutto schermo.
             let hide = self.cfg.bar == Bar::TopAuto || (self.fullscreen_active() && !self.cfg.barra_full);
@@ -1270,6 +1277,8 @@ impl Desk {
                 w.full = true;
                 w.frame = full;
             }
+            // Una volta, entrando: come uscire (un'app a schermo intero può imitare tutto il resto).
+            self.full_hint = (self.wins[i].full && !self.bare(i) && !self.forma.fissa()).then_some(self.now);
             if self.forma.fissa() {
                 self.fit_forma();
             }
@@ -1623,6 +1632,7 @@ impl Desk {
             }
             Overlay::Switcher => self.switch_apps().get(self.switch_sel).map_or(String::new(), |a| a.name().into()),
             Overlay::Lock => tr("Schermata di blocco. Invio per entrare").into(),
+            Overlay::Admin => self.admin_testi().map(|t| tr(&t).to_string()).join(". "),
             Overlay::Control => {
                 let on = |b: bool| tr(if b { "acceso" } else { "spento" });
                 let t = match self.cfoc {
@@ -1922,27 +1932,40 @@ impl Desk {
         }
     }
 
-    fn paint_admin(&mut self, p: &mut Painter) {
-        let th = self.th;
-        p.fill(Rect::new(0, 0, self.w, self.h), rgba(0x000000, 90));
-        let r = Rect::new(self.w / 2 - 220, self.h / 2 - 130, 440, 250);
-        p.frost(r, 16, rgba(0x1A2D4F, 225));
-        draw_sym(p, &mut self.icons, Sym::Lock, Rect::new(r.x + r.w / 2 - 16, r.y + 16, 32, 32), rgb(0xFFFFFF));
+    /// Titolo, perché e di chi è la password: per il riquadro e per il lettore di schermo.
+    fn admin_testi(&self) -> [String; 3] {
         let admins = self.admins();
-        let many = admins.len() > 1;
-        let name = admins.get(self.admin_sel).and_then(|&u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
         let mine = self.unlock_for.is_some();
-        let name = if mine { self.acc.user(self.uid).map_or(String::new(), |u| u.name.clone()) } else { name };
+        let uid = if mine { Some(self.uid) } else { admins.get(self.admin_sel).copied() };
+        let name = uid.and_then(|u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
         let what = if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
-        let who = format!("Password di {}{}", name, if many { " (Tab: altro amministratore)" } else { "" });
+        let altro = if admins.len() > 1 && !mine { " (Tab: altro amministratore)" } else { "" };
+        [(if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }).into(), what.into(), format!("Password di {name}{altro}")]
+    }
+
+    /// La password pende dalla barra di sistema, l'unica zona che nessuna app copre né disegna
+    /// (docs/carta-e-luce.md §5, fase 8): la barra resta chiara e tutto il resto si vela.
+    fn paint_admin(&mut self, p: &mut Painter) {
+        let (th, top) = (self.th, self.bar_cover());
+        p.fill(Rect::new(0, top, self.w, self.h - top), rgba(0x000000, 90));
+        let r = Rect::new(self.w / 2 - 220, top, 440, 226);
+        // Attaccata alla barra: in alto dritta, col filo di luce; sotto arrotondata.
+        p.rrect(r, 18, th.sep);
+        p.rrect(Rect::new(r.x + 1, r.y, r.w - 2, r.h - 1), 17, th.window);
+        p.fill(Rect::new(r.x, r.y, r.w, 18), th.sep);
+        p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 18), th.window);
+        p.fill(Rect::new(r.x, r.y, r.w, 2), th.accent);
+        draw_sym(p, &mut self.icons, Sym::Lock, Rect::new(r.cx() - 14, r.y + 16, 28, 28), th.accent);
+        let [titolo, what, who] = self.admin_testi();
         let foot = if self.lock_msg.is_empty() { "Invio: conferma · Esc: annulla" } else { self.lock_msg };
-        for (t, dy, fs, w) in [(if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }, 58, th.fs, Weight::Bold), (what, 86, th.fs_small, Weight::Regular), (who.as_str(), 120, th.fs_small, Weight::Medium), (foot, 214, th.fs_small, Weight::Regular)] {
-            p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, t, rgba(0xFFFFFF, 230), w);
+        for (t, dy, fs, c, w) in [(titolo.as_str(), 50, th.fs, th.text, Weight::Bold), (what.as_str(), 78, th.fs_small, th.text2, Weight::Regular), (who.as_str(), 108, th.fs_small, th.text, Weight::Medium), (foot, 190, th.fs_small, if self.lock_msg.is_empty() { th.text3 } else { th.seal }, Weight::Regular)] {
+            p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, crate::lang::tr(t), c, w);
         }
-        let fr = Rect::new(r.x + 60, r.y + 150, r.w - 120, 32);
-        p.frost(fr, 10, rgba(0xFFFFFF, 50));
+        let fr = Rect::new(r.x + 60, r.y + 140, r.w - 120, 34);
+        p.rrect(fr, 10, th.field);
+        p.stroke(fr, 10, 2, th.accent);
         let dots: String = self.query.text.chars().map(|_| '•').collect();
-        p.text_center(fr, th.fs, &dots, rgb(0xFFFFFF), Weight::Regular);
+        p.text_center(fr, th.fs, &dots, th.text, Weight::Regular);
     }
 
     fn home_op(&self, name: &str, op: HomeOp) -> Home {
@@ -2202,6 +2225,9 @@ impl Desk {
                 self.cap_flash = None;
             }
             busy = true;
+        }
+        if self.full_hint.is_some_and(|t0| now.wrapping_sub(t0) > 2500) {
+            (self.full_hint, busy) = (None, true);
         }
         if let Some((_, t0)) = self.cap_thumb {
             if now.wrapping_sub(t0) > 5000 {
@@ -2661,9 +2687,15 @@ impl Desk {
 
     /// Il puntatore si sposta in (x, y) logici.
     pub fn pointer(&mut self, x: i32, y: i32) {
-        let (ox, oy) = (self.mx, self.my);
+        let (ox, oy, testa) = (self.mx, self.my, self.testa_sotto());
         self.mx = x;
         self.my = y;
+        if self.testa_sotto() != testa {
+            let v: Vec<Rect> = [testa, self.testa_sotto()].into_iter().flatten().filter_map(|id| self.horizon_tab(id)).collect();
+            for r in v {
+                self.damage(r.inset(-8));
+            }
+        }
         self.ptr_hide &= (x, y) == (ox, oy);
         // Barra nascosta (come Mac e GNOME): esce col puntatore sul bordo, rientra quando lo lascia.
         if y <= 2 {
@@ -2748,6 +2780,14 @@ impl Desk {
             self.ctl = [(on.0, on.1, self.now), (self.ctl[0].0, self.ctl[0].1, self.now)];
         }
         self.cursor = self.cursor_at(x, y);
+    }
+
+    /// Foglio con l'intestazione vera sotto il puntatore: la sua linguetta nell'Orizzonte si accende,
+    /// una finta disegnata dentro un'app non accende niente (docs/carta-e-luce.md §5, fase 8).
+    pub fn testa_sotto(&self) -> Option<u32> {
+        let i = self.win_at(self.mx, self.my).filter(|_| self.overlay == Overlay::None && self.dock_visible())?;
+        let f = self.wins[i].frame;
+        (!self.wins[i].full && self.my >= f.y && self.my < f.y + self.head_h()).then(|| self.wins[i].id)
     }
 
     /// Comando della finestra in (x, y): (foglio, 1..=3), anche nell'isola a tutto schermo.
@@ -3867,6 +3907,13 @@ impl Desk {
         if self.overlay == Overlay::QuickLook {
             return self.ql_key(k, m);
         }
+        // A schermo intero F11 è del sistema prima che dell'app: da lì si esce sempre, qualunque cosa
+        // l'app disegni (docs/carta-e-luce.md §5, fase 8). Esc esce se l'app non lo usa.
+        if k == Key::F(11) && !m.ctrl && !m.alt && !m.sup && self.overlay == Overlay::None && !self.forma.fissa() {
+            if let Some(i) = self.top_index().filter(|&i| self.wins[i].full && !self.bare(i)) {
+                return self.toggle_full(self.wins[i].id);
+            }
+        }
         // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
         if let Some(i) = self.top_index().filter(|_| self.claims(k, m)) {
             let id = self.wins[i].id;
@@ -4167,7 +4214,7 @@ impl Desk {
             if used {
                 return self.touched(id);
             }
-            if k == Key::F(11) {
+            if k == Key::F(11) || k == Key::Esc && !self.forma.fissa() && self.index(id).is_some_and(|i| self.wins[i].full && !self.bare(i)) {
                 return self.toggle_full(id);
             }
         } else if matches!(k, Key::Left | Key::Right | Key::Up | Key::Down) && self.overlay == Overlay::None && !cmd {
@@ -5735,10 +5782,12 @@ impl Desk {
             Overlay::Notifications if self.ksel > 0 => self.notif_rows().get(self.ksel - 1).map(|e| e.1),
             // Un file portato: il posto dove cadrebbe.
             _ if !self.portati(self.mx, self.my).is_empty() => self.bersaglio(self.mx, self.my).map(|b| b.0),
+            _ if !self.left => self.testa_sotto().and_then(|id| self.horizon_tab(id)),
             _ => None,
         };
         if let Some(r) = r {
-            p.stroke(r.inset(-4), 12, 2, self.th.accent);
+            // Tessere e pillole hanno l'anello tondo, righe e fogli gli angoli della carta.
+            p.stroke(r.inset(-4), if r.h <= 48 { r.h / 2 + 4 } else { 12 }, 2, self.th.accent);
         }
         // Cosa si porta: il segno del primo file accanto al puntatore, col numero se sono di più.
         let v = self.portati(self.mx, self.my);
@@ -5795,6 +5844,22 @@ impl Desk {
             self.wins.push(w);
             self.scene_ok = false;
         }
+    }
+
+    /// «Esc o F11 per uscire» in alto al centro, sotto i comandi dell'app, per 2,5 s dopo l'ingresso a
+    /// schermo intero.
+    pub fn full_hint_rect(&self) -> Option<Rect> {
+        self.full_hint?;
+        let (w, h) = (self.th.fs * 22, self.th.row_h + 6);
+        Some(Rect::new((self.w - w) / 2, self.h / 10, w, h))
+    }
+
+    fn paint_full_hint(&mut self, p: &mut Painter) {
+        let Some(r) = self.full_hint_rect() else { return };
+        // Etichetta d'inchiostro come «Foglio chiuso»: si legge su tutto.
+        let th = self.th;
+        p.rrect(r, r.h / 2, th.text);
+        p.text_center(r, th.fs, crate::lang::tr("Esc o F11 per uscire dallo schermo intero"), th.window, Weight::Medium);
     }
 
     /// «Foglio chiuso · Annulla» in basso al centro, per 8 s.
@@ -6000,6 +6065,7 @@ impl Desk {
         }
         self.paint_closed(p);
         self.paint_cartellini(p);
+        self.paint_full_hint(p);
         self.paint_toasts(p);
         self.paint_lettore(p);
         match self.overlay {
