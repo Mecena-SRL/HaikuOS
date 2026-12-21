@@ -218,6 +218,9 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
+    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("zip") {
+        // Un archivio: aprirlo lo estrae (`archivi`), come GNOME File e il Mac.
+        AppKind::Files
     } else if matches!(k, Kind::Text(_)) && (ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("canvas")) {
         AppKind::Notes
     } else if matches!(k, Kind::Text(_)) && ext.eq_ignore_ascii_case("hbase") {
@@ -270,7 +273,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Office(_) => match app_for_file(k, name) {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
-            AppKind::Installer => AppIcon::Archive,
+            AppKind::Installer | AppKind::Files => AppIcon::Archive,
             _ => AppIcon::Doc,
         },
         Kind::Rich(_) => AppIcon::Doc,
@@ -319,7 +322,7 @@ pub enum Req {
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
     /// Il menu che l'app apre riguarda questo file (o cartella): le voci del sistema del menu del
-    /// file (`desk::APRI_CON`, `COPIA_PERCORSO`, `SIGILLA`, `PROPRIETA`) lavorano su di lui.
+    /// file (`desk::APRI_CON`, `SFONDO`, `COPIA_PERCORSO`, `PROPRIETA`) lavorano su di lui.
     MenuDi(Id),
     /// Il foglio «Proprietà» del file o della cartella (Alt+Invio).
     Proprieta(Id),

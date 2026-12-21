@@ -92,6 +92,55 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     Ok(Box::new(Reply((head + &body).into_bytes(), 0)))
 }
 
+/// Rete vera per le prove sui siti: la richiesta HTTP/1.1 scritta dal motore la manda `curl`
+/// (TLS e proxy dell'ambiente), la risposta grezza (`--raw`: niente decodifica) torna al motore.
+fn curl_net(host: &str, port: u16, tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+    struct Curl(String, Vec<u8>, usize);
+    impl web::http::Stream for Curl {
+        fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
+            let (head, body) = match req.windows(4).position(|w| w == b"\r\n\r\n") {
+                Some(i) => (&req[..i], &req[i + 4..]),
+                None => (req, &[][..]),
+            };
+            let head = String::from_utf8_lossy(head);
+            let mut lines = head.lines();
+            let mut first = lines.next().unwrap_or("").split(' ');
+            let (method, path) = (first.next().unwrap_or("GET"), first.next().unwrap_or("/"));
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args(["-s", "-i", "--raw", "--http1.1", "--max-time", "20", "-X", method]);
+            for l in lines.filter(|l| !l.to_ascii_lowercase().starts_with("host:")) {
+                cmd.args(["-H", l]);
+            }
+            if !body.is_empty() {
+                cmd.args(["--data-binary", "@-"]);
+            }
+            cmd.arg(format!("{}{}", self.0, path)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+            let mut ch = cmd.spawn().map_err(|e| web::http::HttpError::Transport(e.to_string()))?;
+            use std::io::Write;
+            let _ = ch.stdin.take().unwrap().write_all(body);
+            let mut out = ch.wait_with_output().map_err(|e| web::http::HttpError::Transport(e.to_string()))?.stdout;
+            // Il proxy dell'ambiente antepone la sua risposta al CONNECT: va tolta.
+            while out.starts_with(b"HTTP/1.1 200 Connection") || out.starts_with(b"HTTP/1.0 200 Connection") {
+                let i = out.windows(4).position(|w| w == b"\r\n\r\n").map_or(out.len(), |i| i + 4);
+                out.drain(..i);
+            }
+            if out.is_empty() {
+                return Err(web::http::HttpError::Transport("nessuna risposta".into()));
+            }
+            (self.1, self.2) = (out, 0);
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            let n = buf.len().min(self.1.len() - self.2);
+            buf[..n].copy_from_slice(&self.1[self.2..self.2 + n]);
+            self.2 += n;
+            Ok(n)
+        }
+    }
+    let base = format!("{}://{host}{}", if tls { "https" } else { "http" }, if port == 443 || port == 80 { String::new() } else { format!(":{port}") });
+    Ok(Box::new(Curl(base, Vec::new(), 0)))
+}
+
 fn type_in(d: &mut Desk, text: &str) {
     for ch in text.chars() { d.key(Key::Char(ch), Mods::NONE); }
 }
@@ -316,6 +365,60 @@ fn main() {
         d.set_frame(ids[0], haiku_desk::geom::Rect::new(w / 2 - 470, 110, 440, 380));
         d.set_frame(ids[1], haiku_desk::geom::Rect::new(w / 2 + 30, 170, 440, 380));
         shot(&mut d, &dir, "prop_due");
+    }
+    if want("archivi") {
+        // Imposta come sfondo, Comprimi ed Estrai qui (21/12/2026): il menu della foto e quello
+        // dell'archivio, la foto come sfondo, la scelta «Immagine» nelle Impostazioni, File.
+        let mut d = new(12);
+        d.settle();
+        let scr = d.fs.desktop;
+        let jpg = d.fs.lookup(scr, "Cartolina.jpg").unwrap();
+        let pick = |d: &mut Desk, f, t: &str| {
+            let r = d.desk_icon_rect(f).unwrap();
+            d.right(r.cx(), r.cy());
+            if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == t) {
+                d.click(m.0.cx(), m.0.cy());
+            }
+        };
+        let r = d.desk_icon_rect(jpg).unwrap();
+        d.right(r.cx(), r.cy());
+        snap(&mut d, &dir, "arch_menu_foto");
+        d.key(Key::Esc, Mods::default());
+        pick(&mut d, jpg, "Comprimi");
+        let z = d.fs.lookup(scr, "Cartolina.zip").unwrap();
+        d.settle();
+        let r = d.desk_icon_rect(z).unwrap();
+        d.right(r.cx(), r.cy());
+        if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == "Estrai qui") {
+            d.pointer(m.0.cx(), m.0.cy());
+        }
+        snap(&mut d, &dir, "arch_menu_zip");
+        d.key(Key::Esc, Mods::default());
+        pick(&mut d, jpg, "Imposta come sfondo");
+        shot(&mut d, &dir, "arch_sfondo");
+        let id = d.open(AppKind::Settings, None);
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "sfondo");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "arch_impostazioni");
+        d.close(id);
+        // File: una cartella da comprimere (il suo menu) accanto all'archivio.
+        let p = d.fs.mkdir(scr, "Progetto", 0);
+        d.fs.add(p, "Leggimi.md", haiku_desk::fs::Kind::Text("# Progetto\n".into()), 11, 0);
+        let f = d.open(AppKind::Files, Some(scr));
+        d.settle();
+        let t = d.now + 8000;
+        d.tick(t);
+        let mut b = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut b, d.dw as usize);
+        let a = d.app_of(f).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files;
+        if let Some(c) = unsafe { &mut *a }.cell(p) {
+            d.right(c.cx(), c.cy());
+            if let Some(m) = d.menu_view().into_iter().find(|m| m.1 == "Comprimi") {
+                d.pointer(m.0.cx(), m.0.cy());
+            }
+        }
+        snap(&mut d, &dir, "arch_file");
     }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
@@ -690,6 +793,33 @@ fn main() {
         d.key(Key::Esc, Mods::NONE);
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_documenti");
+    }
+    if want("siti") {
+        // Siti veri via curl: `HAIKU_SITES="pypi.org crates.io …" preview 1280 800 DIR siti`.
+        haiku_desk::apps::web::set_net(curl_net);
+        let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let mut scratch = vec![0u32; (d.dw * d.dh) as usize];
+        let list = std::env::var("HAIKU_SITES").unwrap_or_default();
+        let mut first = true;
+        for u in list.split_whitespace() {
+            if first {
+                d.open(AppKind::Browser, None);
+                first = false;
+            }
+            d.settle();
+            d.key(Key::Char('l'), ctrl);
+            type_in(&mut d, u);
+            let t0 = std::time::Instant::now();
+            d.key(Key::Enter, Mods::NONE);
+            for _ in 0..4 {
+                d.settle();
+                d.frame(&mut scratch, d.dw as usize);
+            }
+            eprintln!("{u}: {} ms", t0.elapsed().as_millis());
+            let name: String = u.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            shot(&mut d, &dir, &format!("sito_{name}"));
+        }
     }
     if want("browser") {
         use haiku_desk::geom::Rect;

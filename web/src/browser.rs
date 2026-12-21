@@ -92,11 +92,13 @@ pub struct Tab {
     pub focus: Option<usize>,
     /// File scelti per i campi `<input type=file>` della pagina viva: nodo, nome, contenuto.
     pub uploads: Vec<(usize, String, Vec<u8>)>,
+    /// `sessionStorage` della scheda, per origine.
+    pub session: Vec<(String, crate::storage::Shared)>,
 }
 
 impl Tab {
     fn new() -> Self {
-        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None, uploads: Vec::new() }
+        Self { entries: Vec::new(), index: 0, page: None, address: String::new(), editing: false, private: false, route: 0, reader: false, js: None, focus: None, uploads: Vec::new(), session: Vec::new() }
     }
 
     pub fn current(&self) -> Option<&Entry> {
@@ -207,8 +209,8 @@ h1{font-size:1.4em;color:#de7b63} a{color:#102139} li{margin:4px 0} .warn{border
 /// Tetti per pagina (il kernel ha un heap limitato): script e fogli di stile oltre questi si saltano.
 const MAX_SCRIPT_BYTES: usize = 512 * 1024;
 const MAX_SCRIPTS_TOTAL: usize = 1024 * 1024;
-const MAX_CSS_BYTES: usize = 512 * 1024;
-const MAX_CSS_TOTAL: usize = 1536 * 1024;
+const MAX_CSS_BYTES: usize = 1536 * 1024;
+const MAX_CSS_TOTAL: usize = 3 * 1024 * 1024;
 
 const READER_CSS: &str = "body{max-width:640px;margin:16px auto;font-size:18px;line-height:1.6;font-family:serif;color:#102139;background:#f7efe7} h1{font-size:1.6em} img{max-width:100%} a{color:#102139} blockquote{margin:12px 24px}";
 
@@ -235,6 +237,12 @@ pub struct Browser {
     /// File arrivati invece di una pagina (`Content-Disposition: attachment` o tipo non testuale):
     /// la scheda resta dov'era, chi usa il Browser li salva e li toglie.
     pub downloads: Vec<Download>,
+    /// Memoria dei siti per origine (localStorage, Cache API, service worker): la salva chi usa il Browser.
+    pub storage: crate::storage::Storage,
+    /// Come `storage` ma per le schede private: si butta con l'ultima scheda privata, non si esporta.
+    pub private_storage: crate::storage::Storage,
+    /// Rete disponibile (`navigator.onLine`); la rete vera resta quella del connettore.
+    pub online: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -282,6 +290,9 @@ impl Browser {
             console: Vec::new(),
             pending_js: None,
             downloads: Vec::new(),
+            storage: Default::default(),
+            private_storage: Default::default(),
+            online: true,
         }
     }
 
@@ -291,6 +302,73 @@ impl Browser {
 
     fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
+    }
+
+    // --- Memoria dei siti ------------------------------------------------------------------------
+
+    /// Blocco di memoria dell'origine per la scheda attiva (privata o no); `None` se l'origine è opaca.
+    fn store_of(&mut self, origin: &str) -> Option<crate::storage::Shared> {
+        let s = if self.tab().private { &mut self.private_storage } else { &mut self.storage };
+        let s = s.get(origin)?;
+        s.borrow_mut().online = self.online;
+        Some(s)
+    }
+
+    /// Come `store_of`, ma solo se l'origine ha dei service worker.
+    fn sw_of(&mut self, origin: &str) -> Option<crate::storage::Shared> {
+        self.store_of(origin).filter(|s| !s.borrow().workers.is_empty())
+    }
+
+    fn session_of(&mut self, origin: &str) -> crate::storage::Shared {
+        let t = self.tab_mut();
+        if let Some(s) = t.session.iter().find(|s| s.0 == origin) {
+            return s.1.clone();
+        }
+        let s = crate::storage::new_shared(origin);
+        t.session.push((origin.into(), s.clone()));
+        s
+    }
+
+    /// Accende o spegne la rete (per `navigator.onLine`, anche delle pagine già aperte).
+    pub fn set_online(&mut self, on: bool) {
+        self.online = on;
+        for t in &mut self.tabs {
+            if let Some(it) = t.js.as_mut() {
+                it.online = on;
+            }
+        }
+    }
+
+    /// Dati dei siti da salvare (le schede private non ci sono).
+    pub fn export_storage(&self) -> String {
+        self.storage.export()
+    }
+
+    pub fn import_storage(&mut self, text: &str) {
+        self.storage.import(text);
+    }
+
+    /// Manifest dell'app della pagina attiva (`<link rel=manifest>`), per offrire «Installa come app».
+    pub fn manifest<C: Connector>(&mut self, client: &mut Client<C>) -> Option<crate::storage::Manifest> {
+        let e = self.tab().current()?;
+        let base = Url::parse(&e.url).ok()?;
+        let doc = crate::html::parse(&e.source);
+        let href = doc.find_all("link").into_iter().find_map(|n| {
+            let el = doc.element(n)?;
+            el.attr("rel")?.split_whitespace().any(|r| r.eq_ignore_ascii_case("manifest")).then(|| el.attr("href").map(String::from))?
+        })?;
+        let link = Url::parse_with_base(&href, Some(&base)).ok().filter(|l| l.origin() == base.origin())?;
+        let sw = self.sw_of(&link.origin());
+        // senza credenziali, come richiede lo standard per i manifest
+        let jar = client.cookies.take();
+        let r = get_sw(client, sw.as_ref(), &link);
+        client.cookies = jar;
+        let r = r.ok().filter(|r| (200..300).contains(&r.status))?;
+        let mut m = crate::js::storage::parse_manifest(&decode_text(&r.body, r.charset().as_deref()), &link)?;
+        if m.start_url.is_empty() {
+            m.start_url = base.as_string();
+        }
+        Some(m)
     }
 
     // --- Schede -------------------------------------------------------------------------------
@@ -315,6 +393,7 @@ impl Browser {
         self.tabs.remove(i);
         if !self.tabs.iter().any(|t| t.private) {
             self.private_cookies = None;
+            self.private_storage = Default::default();
         }
         if self.tabs.is_empty() {
             self.tabs.push(Tab::new());
@@ -430,7 +509,12 @@ impl Browser {
         } else {
             None
         };
-        let entry = match client.send(req) {
+        let sw = self.sw_of(&url.origin());
+        let sent = match sw.as_ref().and_then(|s| crate::sw::respond(client, s, &req.url, &req.method)) {
+            Some(r) => Ok(r),
+            None => client.send(req),
+        };
+        let entry = match sent {
             Ok(resp) if is_download(&resp) => {
                 let ctype = String::from(resp.content_type().unwrap_or(""));
                 self.downloads.push(Download { url: resp.url.to_string(), name: download_name(&resp), ctype, body: resp.body });
@@ -518,6 +602,8 @@ impl Browser {
         // Fogli esterni: stessa sessione, con lo stesso vincolo di sicurezza (niente http in pagine https).
         let mut source = source;
         let mut doc = crate::html::parse(&source);
+        let origin = resp.url.origin();
+        let sw = self.sw_of(&origin);
         let page_host = resp.url.host_str();
         self.console.clear();
         if self.scripts && ctype.starts_with("text/html") && doc.find("script").is_some() {
@@ -532,7 +618,7 @@ impl Browser {
                 if blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Script), crate::adblock::Verdict::Block(_))) {
                     return None;
                 }
-                let r = client.get(&link).ok()?;
+                let r = get_sw(client, sw.as_ref(), &link).ok()?;
                 // I pacchetti da megabyte (YouTube, ...) non girerebbero comunque: si saltano.
                 if r.body.len() > MAX_SCRIPT_BYTES || spent + r.body.len() > MAX_SCRIPTS_TOTAL {
                     return None;
@@ -542,12 +628,19 @@ impl Browser {
             };
             // Script esterni scaricati prima: durante l'esecuzione la rete serve ai `fetch`.
             let pre: Vec<(String, String)> = doc.find_all("script").into_iter().filter_map(|n| doc.element(n)?.attr("src").map(String::from)).filter_map(|u| Some((u.clone(), fetch(&u)?))).collect();
-            let mut it = crate::js::dom::live(doc, &resp.url.origin());
+            let mut it = crate::js::dom::live(doc, &origin);
+            if let Some(store) = self.store_of(&origin) {
+                let session = self.session_of(&origin);
+                crate::js::storage::attach(&mut it, store, session);
+            }
             let secure = security == Security::Secure;
             let mut look = |u: &str| pre.iter().find(|p| p.0 == u).map(|p| p.1.clone());
             let (blocker, base) = (&mut self.blocker, &resp.url);
-            crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, base, secure), |it| crate::js::dom::run_in(it, &mut look));
-            pump(client, &mut self.blocker, &mut it, &resp.url, secure);
+            crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, base, secure, sw.as_ref()), |it| crate::js::dom::run_in(it, &mut look));
+            pump(client, &mut self.blocker, &mut it, &resp.url, secure, sw.as_ref());
+            if let Some(s) = self.store_of(&origin) {
+                crate::sw::install_pending(client, &s);
+            }
             self.console = core::mem::take(&mut it.log);
             source = live_source(&mut it, None);
             doc = crate::html::parse(&source);
@@ -567,17 +660,25 @@ impl Browser {
                 css.push(c);
             }
         }
-        for link in crate::stylesheet_links(&doc, &resp.url) {
+        for (link, media) in crate::stylesheet_links(&doc, &resp.url) {
+            // `media="print"` e simili: non si scarica nemmeno, gli altri si avvolgono in @media.
+            if media.as_deref().is_some_and(|m| m.split(',').all(|q| q.trim().to_ascii_lowercase().starts_with("print") || q.trim().eq_ignore_ascii_case("speech"))) {
+                continue;
+            }
             if security == Security::Secure && link.scheme() != "https" {
                 continue; // contenuto misto bloccato
             }
             if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Stylesheet), crate::adblock::Verdict::Block(_))) {
                 continue;
             }
-            if let Ok(r) = client.get(&link) {
+            if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
                 if (200..300).contains(&r.status) && r.body.len() <= MAX_CSS_BYTES && css_total + r.body.len() <= MAX_CSS_TOTAL {
                     css_total += r.body.len();
-                    css.push(decode_text(&r.body, r.charset().as_deref()));
+                    let text = decode_text(&r.body, r.charset().as_deref());
+                    css.push(match &media {
+                        Some(m) => alloc::format!("@media {m} {{\n{text}\n}}"),
+                        None => text,
+                    });
                 }
             }
         }
@@ -590,7 +691,7 @@ impl Browser {
             if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
                 continue;
             }
-            if let Ok(r) = client.get(&link) {
+            if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
                 if (200..300).contains(&r.status) {
                     if let Some(img) = crate::image::decode(&r.body) {
                         images.insert(link.to_string(), img);
@@ -648,7 +749,7 @@ impl Browser {
         tab.reader = reader.is_some();
         let (src, css): (&str, Vec<&str>) = match &reader {
             Some(r) => (r.as_str(), alloc::vec![READER_CSS]),
-            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).collect()),
+            None => (e.source.as_str(), e.css.iter().map(String::as_str).chain(tab.js.is_some().then_some(LIVE_CSS)).chain(self.scripts.then_some(NOSCRIPT_CSS)).collect()),
         };
         let (_, page) = crate::render_html_with_images(src, base.as_ref(), &css, Some(&e.images), vp, measure, &state);
         tab.address = e.url.clone();
@@ -819,10 +920,11 @@ impl Browser {
             set_attr(&mut it.doc, id, "checked", on.then_some(""));
         }
         let (base, secure) = self.tab().current().map_or((None, false), |e| (Url::parse(&e.url).ok(), e.security == Security::Secure));
+        let sw = base.as_ref().and_then(|b| self.sw_of(&b.origin()));
         let ok = match &base {
             Some(b) => {
                 let blocker = &mut self.blocker;
-                crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, b, secure), |it| crate::js::dom::dispatch(it, id, "click", None))
+                crate::js::with_net(&mut it, &mut |it: &mut crate::js::Interp| pump_once(client, blocker, it, b, secure, sw.as_ref()), |it| crate::js::dom::dispatch(it, id, "click", None))
             }
             None => crate::js::dom::dispatch(&mut it, id, "click", None),
         };
@@ -966,7 +1068,11 @@ impl Browser {
     fn pump_tab<C: Connector>(&mut self, client: &mut Client<C>, it: &mut crate::js::Interp) {
         let Some(e) = self.tab().current() else { return };
         let (Ok(base), secure) = (Url::parse(&e.url), e.security == Security::Secure) else { return };
-        pump(client, &mut self.blocker, it, &base, secure);
+        let sw = self.sw_of(&base.origin());
+        pump(client, &mut self.blocker, it, &base, secure, sw.as_ref());
+        if let Some(s) = self.store_of(&base.origin()) {
+            crate::sw::install_pending(client, &s);
+        }
     }
 
     /// Ridisegna la pagina viva dopo un cambio del suo documento (script, campi).
@@ -1009,30 +1115,46 @@ impl Browser {
     }
 }
 
+/// `GET` che passa prima dal service worker dell'origine (se c'è), poi dalla rete.
+fn get_sw<C: Connector>(client: &mut Client<C>, sw: Option<&crate::storage::Shared>, url: &Url) -> Result<Response, HttpError> {
+    match sw.and_then(|s| crate::sw::respond(client, s, url, "GET")) {
+        Some(r) => Ok(r),
+        None => client.get(url),
+    }
+}
+
 /// Esegue i `fetch` della pagina con la rete del browser: stesse regole del resto (niente http in
 /// pagine https, blocco come `Xhr`), al massimo 32 per giro; poi fa girare le promesse e i timer.
-fn pump<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool) {
+fn pump<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool, sw: Option<&crate::storage::Shared>) {
     for _ in 0..4 {
         if it.requests.is_empty() {
             break;
         }
-        pump_once(client, blocker, it, base, secure);
+        pump_once(client, blocker, it, base, secure, sw);
         let _ = it.run_micro();
         let _ = it.run_timers(50);
     }
 }
 
 /// Un giro: le richieste in attesa (al massimo 32) e le loro risposte, senza far girare le promesse.
-fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool) {
+pub(crate) fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::adblock::Blocker>, it: &mut crate::js::Interp, base: &Url, secure: bool, sw: Option<&crate::storage::Shared>) {
     let host = base.host_str();
     {
         for f in core::mem::take(&mut it.requests).into_iter().take(32) {
             let link = Url::parse_with_base(&f.url, Some(base)).ok().filter(|l| matches!(l.scheme(), "http" | "https") && (!secure || l.scheme() == "https"));
+            // il worker risponde per primo (salvo la richiesta di aggiornamento del worker stesso)
+            let bypass = f.headers.iter().any(|h| h.0.eq_ignore_ascii_case("x-hk-bypass"));
+            if let (Some(s), Some(l), false) = (sw, link.as_ref(), bypass) {
+                if let Some(p) = crate::sw::dispatch(client, s, l, &f.method) {
+                    crate::js::fetch::respond(it, &f, Some(p));
+                    continue;
+                }
+            }
             let blocked = link.as_ref().is_some_and(|l| blocker.as_mut().is_some_and(|b| matches!(b.check(l, &host, crate::adblock::Kind::Xhr), crate::adblock::Verdict::Block(_))));
             let res = link.filter(|_| !blocked).and_then(|l| {
                 let mut req = crate::http::Request::get(l);
                 req.method = f.method.clone();
-                for (k, v) in &f.headers {
+                for (k, v) in f.headers.iter().filter(|h| !h.0.eq_ignore_ascii_case("x-hk-bypass")) {
                     req.headers.set(k, v);
                 }
                 req.body = f.body.clone().into_bytes();
@@ -1046,6 +1168,8 @@ fn pump_once<C: Connector>(client: &mut Client<C>, blocker: &mut Option<crate::a
 }
 
 /// Campo col fuoco nella pagina viva.
+/// Con gli script accesi `<noscript>` non si mostra (HTML §4.12.2).
+const NOSCRIPT_CSS: &str = "noscript{display:none!important}";
 const LIVE_CSS: &str = "[data-hkf]{border:2px solid #2b59e8}";
 
 /// Imposta o toglie (`None`) un attributo dell'elemento `id`.

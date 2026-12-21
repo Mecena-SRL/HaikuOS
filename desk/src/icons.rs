@@ -155,6 +155,8 @@ pub enum Sym {
     // Tasti di sistema dell'intestazione: barra laterale e ispettore (Ivan 21/12/2026).
     Lato,
     Ispettore,
+    /// Comprimi ed Estrai (menu del file).
+    Archivio,
 }
 
 pub struct Icons {
@@ -685,6 +687,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Bubble => "messaggio",
         Sym::Lato => "pannello",
         Sym::Ispettore => "ispettore",
+        Sym::Archivio => "archivio",
         _ => return None,
     })
 }
