@@ -880,6 +880,12 @@ impl App for Photos {
     fn restore(&mut self, saved: &str) {
         self.pending = saved.split('|').map(String::from).collect();
     }
+    /// Una foto data con «Apri con»: si apre nel visore.
+    fn give(&mut self, f: Id) -> bool {
+        self.open = Some(f);
+        self.load();
+        true
+    }
     fn keep(&self) -> Option<String> {
         let path = |id: Id| self.names.iter().find(|n| n.0 == id).map(|n| n.1.as_str());
         let mut o = String::new();

@@ -539,6 +539,10 @@ pub struct Desk {
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
     /// `avviso` dei tavoli.
     pub alarms: Vec<(AppKind, u32, String)>,
+    /// App predefinite della persona (estensione, app), righe `apri` dei tavoli.
+    pub predefinite: Vec<(String, AppKind)>,
+    /// Il file della lista «Apri con…» aperta.
+    apri_con: Option<Id>,
     /// Cartellini disegnati l'ultima volta (nome, tempo che manca): cambiano, si ridisegnano.
     cart: Vec<(String, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
@@ -563,6 +567,7 @@ macro_rules! ctx {
             icons: &mut $s.icons,
             thumbs: &mut $s.thumbs,
             reqs: &mut $s.reqs,
+            predefinite: &$s.predefinite,
             silence: $s.focus_mode,
             notifs: $s.notifs.len(),
             clip: &mut $s.clip,
@@ -740,6 +745,8 @@ impl Desk {
             lente: 4,
             memo: String::new(),
             alarms: Vec::new(),
+            predefinite: Vec::new(),
+            apri_con: None,
             cart: Vec::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
@@ -961,7 +968,13 @@ impl Desk {
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
         match k {
             AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
-            AppKind::Photos => Box::new(apps::photos::Photos::new(fs)),
+            AppKind::Photos => {
+                let mut a: Box<dyn App> = Box::new(apps::photos::Photos::new(fs));
+                if let Some(f) = file {
+                    a.give(f);
+                }
+                a
+            }
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
@@ -1089,9 +1102,59 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
-        let Some(node) = self.fs.get(f) else { return };
-        let k = app_for_file(&node.kind, &node.name);
-        self.open(k, Some(f));
+        if self.fs.get(f).is_some() {
+            let k = self.app_per(f);
+            self.open(k, Some(f));
+        }
+    }
+
+    /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
+    /// estensione (se la sa aprire), se no quella del sistema.
+    pub fn apps_per(&self, f: Id) -> Vec<AppKind> {
+        let n = self.fs.node(f);
+        let mut v = apps_for_file(&n.kind, &n.name);
+        let e = estensione(&n.name);
+        if let Some(i) = self.predefinite.iter().find(|p| p.0 == e).and_then(|p| v.iter().position(|&a| a == p.1)) {
+            let a = v.remove(i);
+            v.insert(0, a);
+        }
+        v
+    }
+
+    pub fn app_per(&self, f: Id) -> AppKind {
+        self.apps_per(f)[0]
+    }
+
+    /// «Apri con…»: le app che sanno aprire `f` al posto del menu di prima (la predefinita spuntata);
+    /// con `sempre` la stessa lista sceglie l'app predefinita per l'estensione (come Windows 11).
+    fn apri_con_lista(&mut self, f: Id, sempre: bool) {
+        let n = self.fs.node(f);
+        let (sys, e) = (app_for_file(&n.kind, &n.name), estensione(&n.name));
+        let v = self.apps_per(f);
+        let mut items = Vec::new();
+        if sempre {
+            let t = if e.is_empty() { crate::lang::say("I file senza estensione si aprono con:", "Files without an extension open with:").into() } else { crate::lang::say("I file .% si aprono con:", "Files ending in .% open with:").replace('%', &e) };
+            items.push(MenuItem::new(&t, "", 0).enabled(false));
+        }
+        for (i, &a) in v.iter().enumerate().take(7) {
+            let nome = if sempre && a == sys { format!("{} ({})", a.name(), crate::lang::tr("del sistema")) } else { a.name().to_string() };
+            items.push(MenuItem::new(&nome, "", if sempre { 953 } else { 912 } + i as u16).on(i == 0));
+        }
+        if !sempre {
+            items.push(MenuItem::sep());
+            items.push(MenuItem::new("Scegli l'app predefinita…", "", 926).sym(Sym::Check));
+        }
+        self.apri_con = Some(f);
+        let (x, y) = self.menu_at;
+        self.open_context(items, x - 2, y - 2, None);
+    }
+
+    /// App predefinita per l'estensione `e` (`None` = di nuovo quella del sistema).
+    fn predefinita(&mut self, e: String, a: Option<AppKind>) {
+        self.predefinite.retain(|p| p.0 != e);
+        if let Some(a) = a {
+            self.predefinite.push((e, a));
+        }
     }
 
     pub fn close(&mut self, id: u32) {
@@ -1423,7 +1486,8 @@ impl Desk {
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
-        t + &self.used_text() + &memo + &alarms + &self.cfg.text(&self.cfg_def)
+        let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        t + &self.used_text() + &memo + &alarms + &apri + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1440,6 +1504,7 @@ impl Desk {
         self.space_names.clear();
         self.memo.clear();
         self.alarms.clear();
+        self.predefinite.clear();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
         self.load_used(None);
@@ -1461,6 +1526,10 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("memo ") {
                 self.memo += r;
                 self.memo.push('\n');
+            } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
+                if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
+                    self.predefinita(e.into(), Some(a));
+                }
             } else if let Some(r) = l.strip_prefix("avviso ") {
                 let mut it = r.splitn(3, ' ');
                 if let (Some(&k), Some(t), Some(s)) = (it.next().and_then(|k| ALL_APPS.get(k.parse::<usize>().ok()?)), it.next().and_then(|t| t.parse().ok()), it.next()) {
@@ -2077,6 +2146,9 @@ impl Desk {
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
                     self.rinfresca_cartellini();
                 }
+                Req::ApriCon(f) if self.fs.exists(f) => self.apri_con_lista(f, false),
+                Req::ApriCon(_) => {}
+                Req::Predefinita(e, a) => self.predefinita(e, a),
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
                     if let Some(Ok(a)) = users.map(Accounts::decode) {
@@ -3718,6 +3790,17 @@ impl Desk {
             };
             return v.map(|v| (v, x, y, Some(id), false));
         }
+        // Icona della scrivania: si sceglie e ha i suoi verbi, come in File.
+        if let Some(f) = self.desk_icons().into_iter().find(|e| e.1.contains(x, y)).map(|e| e.0) {
+            self.desk_sel = Some(f);
+            let mut v = vec![MenuItem::new("Apri", "Invio", 927).sym(Sym::Folder)];
+            if !self.fs.node(f).is_dir() {
+                v.push(MenuItem::new("Apri con…", "", 928).sym(Sym::Grid));
+            }
+            v.push(MenuItem::sep());
+            v.push(MenuItem::new("Sposta nel Cestino", "Canc", 929).sym(Sym::Trash));
+            return Some((v, x, y, None, false));
+        }
         // Scrivania (q050: ancorato al puntatore con offset).
         let mut v = vec![
             MenuItem::new("Nuova cartella", "", 920).sym(Sym::Folder),
@@ -3777,7 +3860,11 @@ impl Desk {
     /// Tasto Menu (e Maiusc+F10): la lista dell'oggetto scelto nel foglio davanti; senza oggetto,
     /// o con Alt+Spazio, quella del foglio.
     fn key_context(&mut self, window: bool) {
-        let Some(i) = self.top_index() else { return self.right_click(self.w / 2, self.h / 2) };
+        // Senza fogli: il menu dell'icona scelta con le frecce, se c'è, se no quello della scrivania.
+        let Some(i) = self.top_index() else {
+            let (x, y) = self.desk_sel.and_then(|f| self.desk_icon_rect(f)).map_or((self.w / 2, self.h / 2), |r| (r.cx(), r.cy()));
+            return self.right_click(x, y);
+        };
         match self.wins[i].app.anchor().filter(|_| !window) {
             Some((x, y)) => self.right_click(x, y),
             None => {
@@ -4900,6 +4987,40 @@ impl Desk {
             952 => {
                 (self.overlay, self.dock_foc, self.scene_ok) = (Overlay::None, 1, false);
             }
+            // Apri con: una volta (912…), o sempre per l'estensione (953…, come Windows 11).
+            912..=919 | 953..=959 => {
+                let Some(f) = self.apri_con.filter(|&f| self.fs.exists(f)) else { return };
+                let i = (id - if id >= 953 { 953 } else { 912 }) as usize;
+                let Some(&a) = self.apps_per(f).get(i) else { return };
+                if id >= 953 {
+                    let n = self.fs.node(f);
+                    let (sys, e) = (app_for_file(&n.kind, &n.name), estensione(&n.name));
+                    self.predefinita(e, Some(a).filter(|&a| a != sys));
+                }
+                self.open(a, Some(f));
+            }
+            926 => {
+                if let Some(f) = self.apri_con.filter(|&f| self.fs.exists(f)) {
+                    self.apri_con_lista(f, true);
+                }
+            }
+            // Icona della scrivania: Apri, Apri con…, Sposta nel Cestino.
+            927 => {
+                if let Some(f) = self.desk_sel {
+                    self.open_file(f);
+                }
+            }
+            928 => {
+                if let Some(f) = self.desk_sel {
+                    self.apri_con_lista(f, false);
+                }
+            }
+            929 => {
+                if let Some(f) = self.desk_sel.take() {
+                    self.fs.trash_it(f);
+                    self.segna(Passo::Cestino(f), "Sposta nel Cestino");
+                }
+            }
             970..=979 => {
                 if let Some(w) = self.wins.get((id - 970) as usize) {
                     self.terminate(w.id);
@@ -5887,6 +6008,11 @@ impl Desk {
     }
 
     // ---------------------------------------------------------------- icone sulla scrivania
+
+    /// Dove sta l'icona di `f` sulla scrivania (per il tasto Menu, le prove e le anteprime).
+    pub fn desk_icon_rect(&self, f: Id) -> Option<Rect> {
+        self.desk_icons().into_iter().find(|e| e.0 == f).map(|e| e.1)
+    }
 
     fn desk_icons(&self) -> Vec<(Id, Rect)> {
         // Telefono a tasti: la schermata di inizio è l'ora, senza file sul fondo.
