@@ -3,7 +3,7 @@
 //! i metodi stanno sul prototipo comune. Il documento è `Interp::doc`.
 use super::{Interp, Kind, Native, Obj, ObjRef, Res, Value};
 use crate::css::selector::{parse_selectors, MatchState, Matcher, Selector};
-use crate::dom::{Document, Element, NodeData, NodeId};
+use crate::dom::{Document, Element, Namespace, NodeData, NodeId};
 use crate::html::tokenizer::Attribute;
 use alloc::format;
 use alloc::rc::Rc;
@@ -23,6 +23,8 @@ pub struct Listener {
     pub f: Value,
     /// Impostato con `el.onclick = …` (se ne tiene uno solo per tipo).
     pub prop: bool,
+    pub capture: bool,
+    pub once: bool,
 }
 
 fn a(args: &[Value], i: usize) -> Value {
@@ -115,6 +117,12 @@ fn copy_within(doc: &mut Document, id: NodeId) -> NodeId {
 
 fn copy_into(src: &Document, id: NodeId, dst: &mut Document) -> NodeId {
     let n = dst.create(src.nodes[id].data.clone());
+    if let Some(t) = src.element(id).and_then(|e| e.template_contents) {
+        let c = copy_into(src, t, dst);
+        if let Some(e) = dst.element_mut(n) {
+            e.template_contents = Some(c);
+        }
+    }
     for &c in src.children(id) {
         let k = copy_into(src, c, dst);
         dst.append(n, k);
@@ -122,16 +130,43 @@ fn copy_into(src: &Document, id: NodeId, dst: &mut Document) -> NodeId {
     n
 }
 
+/// Analizza `html` come contenuto di un elemento `ctx` (§13.4, frammenti): avvolto negli antenati
+/// che servono, così `<tr>` dentro `tbody` e `<path>` dentro `svg` restano tali. Restituisce il
+/// documento provvisorio e il nodo che contiene il risultato.
+fn fragment(html: &str, ctx: Option<&Element>) -> Option<(Document, NodeId)> {
+    let (pre, name) = match ctx {
+        Some(e) if e.ns == Namespace::Svg && e.name != "foreignObject" => ("<svg>", "svg"),
+        Some(e) => match e.name.as_str() {
+            "table" => ("<table>", "table"),
+            "tbody" | "thead" | "tfoot" => ("<table><tbody>", "tbody"),
+            "tr" => ("<table><tbody><tr>", "tr"),
+            "colgroup" => ("<table><colgroup>", "colgroup"),
+            "select" => ("<select>", "select"),
+            "template" => ("<template>", "template"),
+            _ => ("<body>", "body"),
+        },
+        None => ("<body>", "body"),
+    };
+    let d = crate::html::parse(&format!("{pre}{html}"));
+    let at = d.descendants(Document::ROOT).into_iter().find(|&n| d.element(n).is_some_and(|e| e.name == name))?;
+    let at = d.element(at).and_then(|e| e.template_contents).unwrap_or(at);
+    Some((d, at))
+}
+
 fn set_inner_html(doc: &mut Document, id: NodeId, html: &str) {
-    let tmp = crate::html::parse(&format!("<body>{html}"));
-    let body = tmp.find("body");
-    for c in doc.children(id).to_vec() {
+    let ctx = doc.element(id).cloned();
+    let into = ctx.as_ref().and_then(|e| e.template_contents).unwrap_or(id);
+    for c in doc.children(into).to_vec() {
         doc.detach(c);
     }
-    if let Some(b) = body {
-        for &c in tmp.children(b) {
+    if ctx.as_ref().is_some_and(|e| matches!(e.name.as_str(), "script" | "style" | "textarea" | "title")) {
+        let t = doc.create(NodeData::Text(html.to_string()));
+        return doc.append(into, t);
+    }
+    if let Some((tmp, at)) = fragment(html, ctx.as_ref()) {
+        for &c in tmp.children(at) {
             let k = copy_into(&tmp, c, doc);
-            doc.append(id, k);
+            doc.append(into, k);
         }
     }
 }
@@ -338,6 +373,7 @@ pub fn host_get(it: &mut Interp, n: usize, key: &str) -> Option<Res> {
             _ => 11.0,
         }),
         "tagName" | "nodeName" => match &node.data {
+            NodeData::Element(e) if e.ns != Namespace::Html => Value::Str(e.name.as_str().into()),
             NodeData::Element(e) => Value::Str(e.name.to_ascii_uppercase().into()),
             NodeData::Text(_) => Interp::str("#text"),
             NodeData::Document => Interp::str("#document"),
@@ -353,7 +389,7 @@ pub fn host_get(it: &mut Interp, n: usize, key: &str) -> Option<Res> {
         },
         "innerHTML" => {
             let mut s = String::new();
-            for &c in d.children(id) {
+            for &c in d.children(d.element(id).and_then(|e| e.template_contents).unwrap_or(id)) {
                 serialize(d, c, &mut s);
             }
             Value::Str(s.into())
@@ -449,10 +485,10 @@ pub fn host_get(it: &mut Interp, n: usize, key: &str) -> Option<Res> {
         }
         "body" | "documentElement" | "head" if matches!(node.data, NodeData::Document) => {
             let name = if key == "documentElement" { "html" } else { key };
-            let f = d.find(name);
+            let f = d.find_all_in(id, name).first().copied();
             return Some(Ok(opt_wrap(it, f)));
         }
-        "title" if matches!(node.data, NodeData::Document) => Value::Str(d.title().unwrap_or_default().into()),
+        "title" if id == Document::ROOT => Value::Str(d.title().unwrap_or_default().into()),
         "readyState" if matches!(node.data, NodeData::Document) => Interp::str("complete"),
         "document" if matches!(node.data, NodeData::Document) => return Some(Ok(wrap(it, id))),
         _ => {
@@ -510,7 +546,7 @@ pub fn host_put(it: &mut Interp, n: usize, key: &str, val: &Value) -> Option<Res
         if !ty.is_empty() && (Interp::is_callable(val) || matches!(val, Value::Null)) {
             it.listeners.retain(|l| !(l.node == id && l.prop && l.ty == ty));
             if Interp::is_callable(val) {
-                it.listeners.push(Listener { node: id, ty: ty.to_string(), f: val.clone(), prop: true });
+                it.listeners.push(Listener { node: id, ty: ty.to_string(), f: val.clone(), prop: true, capture: false, once: false });
             }
             return Some(Ok(()));
         }
@@ -589,26 +625,31 @@ fn s_arg(it: &mut Interp, args: &[Value], i: usize) -> Result<String, Value> {
     it.to_str(&v)
 }
 
+/// Nome d'attributo: minuscolo negli elementi HTML, com'è scritto in SVG (`viewBox`).
+fn attr_name(it: &mut Interp, id: NodeId, args: &[Value]) -> Result<String, Value> {
+    let k = s_arg(it, args, 0)?;
+    Ok(if it.doc.element(id).is_some_and(|e| e.ns != Namespace::Html) { k } else { k.to_ascii_lowercase() })
+}
 fn m_get_attr(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = nid(it, this)?;
-    let k = s_arg(it, args, 0)?.to_ascii_lowercase();
+    let k = attr_name(it, id, args)?;
     Ok(attr(&it.doc, id, &k).map_or(Value::Null, |s| Value::Str(s.into())))
 }
 fn m_set_attr(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = nid(it, this)?;
-    let (k, v) = (s_arg(it, args, 0)?.to_ascii_lowercase(), s_arg(it, args, 1)?);
+    let (k, v) = (attr_name(it, id, args)?, s_arg(it, args, 1)?);
     set_attr(&mut it.doc, id, &k, &v);
     Ok(Value::Undef)
 }
 fn m_remove_attr(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = nid(it, this)?;
-    let k = s_arg(it, args, 0)?.to_ascii_lowercase();
+    let k = attr_name(it, id, args)?;
     del_attr(&mut it.doc, id, &k);
     Ok(Value::Undef)
 }
 fn m_has_attr(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = nid(it, this)?;
-    let k = s_arg(it, args, 0)?.to_ascii_lowercase();
+    let k = attr_name(it, id, args)?;
     Ok(Value::Bool(attr(&it.doc, id, &k).is_some()))
 }
 fn m_append_child(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
@@ -711,9 +752,9 @@ fn m_query_all(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let r = query_all(it, id, &s);
     Ok(wraps(it, r))
 }
-fn m_by_id(it: &mut Interp, _this: &Value, args: &[Value]) -> Res {
-    let s = s_arg(it, args, 0)?;
-    let r = it.doc.get_element_by_id(&s);
+fn m_by_id(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
+    let (at, s) = (nid(it, this).unwrap_or(Document::ROOT), s_arg(it, args, 0)?);
+    let r = it.doc.descendants(at).into_iter().find(|&n| it.doc.element(n).and_then(|e| e.id()) == Some(s.as_str()));
     Ok(opt_wrap(it, r))
 }
 fn m_by_tag(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
@@ -742,13 +783,40 @@ fn m_closest(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     }
     Ok(Value::Null)
 }
-fn m_create_element(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    let name = s_arg(it, args, 0)?.to_ascii_lowercase();
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+fn create_element(it: &mut Interp, name: String, ns: Namespace) -> Res {
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')) || name.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
         return Err(it.err("TypeError", "InvalidCharacterError: nome di elemento non valido"));
     }
-    let id = it.doc.create(NodeData::Element(Element { name, ns: crate::dom::Namespace::Html, attrs: Vec::new(), template_contents: None }));
+    let tpl = (ns == Namespace::Html && name == "template").then(|| it.doc.create(NodeData::DocumentFragment));
+    let id = it.doc.create(NodeData::Element(Element { name, ns, attrs: Vec::new(), template_contents: tpl }));
     Ok(wrap(it, id))
+}
+fn m_create_element(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let name = s_arg(it, args, 0)?.to_ascii_lowercase();
+    create_element(it, name, Namespace::Html)
+}
+/// `createElementNS(ns, nome)`: SVG e MathML tengono le maiuscole (`linearGradient`), il resto è HTML.
+fn m_create_ns(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let name = s_arg(it, args, 1)?;
+    let name = name.rsplit(':').next().unwrap_or("").to_string();
+    match &a(args, 0) {
+        Value::Str(s) if s.ends_with("/svg") => create_element(it, name, Namespace::Svg),
+        Value::Str(s) if s.ends_with("/MathML") => create_element(it, name, Namespace::MathMl),
+        _ => create_element(it, name.to_ascii_lowercase(), Namespace::Html),
+    }
+}
+/// `__newdoc(html)`: documento staccato (`DOMParser`, `implementation.createHTMLDocument`); i suoi
+/// script non partono mai.
+fn n_newdoc(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
+    let tmp = crate::html::parse(&s_arg(it, args, 0)?);
+    let root = it.doc.create(NodeData::Document);
+    for &c in tmp.children(Document::ROOT) {
+        let k = copy_into(&tmp, c, &mut it.doc);
+        it.doc.append(root, k);
+    }
+    let sc = it.doc.find_all_in(root, "script");
+    it.started.extend(sc);
+    Ok(wrap(it, root))
 }
 fn m_create_text(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let t = s_arg(it, args, 0)?;
@@ -939,18 +1007,36 @@ fn target_id(it: &mut Interp, this: &Value) -> Result<usize, Value> {
     }
     nid(it, this)
 }
+/// Terzo argomento di `addEventListener`: `true` o `{capture, once, signal}`.
 fn m_add_listener(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = target_id(it, this)?;
-    let (ty, f) = (s_arg(it, args, 0)?, a(args, 1));
-    if Interp::is_callable(&f) && !it.listeners.iter().any(|l| l.node == id && l.ty == ty && !l.prop && Interp::strict_eq(&l.f, &f)) {
-        it.listeners.push(Listener { node: id, ty, f, prop: false });
+    let (ty, f, o) = (s_arg(it, args, 0)?, a(args, 1), a(args, 2));
+    let (mut capture, mut once) = (matches!(o, Value::Bool(true)), false);
+    if let Value::Obj(_) = &o {
+        let (c, n, sig) = (it.get(&o, "capture")?, it.get(&o, "once")?, it.get(&o, "signal")?);
+        (capture, once) = (Interp::truthy(&c), Interp::truthy(&n));
+        if let Value::Obj(_) = &sig {
+            if Interp::truthy(&it.get(&sig, "aborted")?) {
+                return Ok(Value::Undef);
+            }
+            if let Some(h) = it.global_prop("__offOnAbort") {
+                it.call(&h, Value::Undef, alloc::vec![sig, this.clone(), a(args, 0), f.clone(), Value::Bool(capture)])?;
+            }
+        }
+    }
+    if matches!(f, Value::Obj(_)) && !it.listeners.iter().any(|l| l.node == id && l.ty == ty && !l.prop && l.capture == capture && Interp::strict_eq(&l.f, &f)) {
+        it.listeners.push(Listener { node: id, ty, f, prop: false, capture, once });
     }
     Ok(Value::Undef)
 }
 fn m_remove_listener(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let id = target_id(it, this)?;
-    let (ty, f) = (s_arg(it, args, 0)?, a(args, 1));
-    it.listeners.retain(|l| !(l.node == id && l.ty == ty && !l.prop && Interp::strict_eq(&l.f, &f)));
+    let (ty, f, o) = (s_arg(it, args, 0)?, a(args, 1), a(args, 2));
+    let capture = match &o {
+        Value::Obj(_) => Interp::truthy(&it.get(&o, "capture")?),
+        o => Interp::truthy(o),
+    };
+    it.listeners.retain(|l| !(l.node == id && l.ty == ty && !l.prop && l.capture == capture && Interp::strict_eq(&l.f, &f)));
     Ok(Value::Undef)
 }
 fn ev_prevent(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
@@ -959,6 +1045,11 @@ fn ev_prevent(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
 }
 fn ev_stop(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     it.put(this, "__stop", Value::Bool(true))?;
+    Ok(Value::Undef)
+}
+/// `stopImmediatePropagation`: `__stop` numerico, ferma anche gli ascoltatori dello stesso nodo.
+fn ev_stop_now(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    it.put(this, "__stop", Value::Num(1.0))?;
     Ok(Value::Undef)
 }
 fn m_dispatch(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
@@ -974,48 +1065,90 @@ fn m_click(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     Ok(Value::Undef)
 }
 
-/// Manda un evento: cattura nulla, bersaglio, poi risale i genitori fino a `window`.
+/// Manda un evento: discesa (ascoltatori `capture`) da `window` al bersaglio, poi risalita.
 /// Restituisce `false` se un ascoltatore ha chiamato `preventDefault`.
 pub fn dispatch(it: &mut Interp, target: usize, ty: &str, ev: Option<Value>) -> bool {
-    let bubbles = match &ev {
-        Some(e) => !matches!(it.get(e, "bubbles"), Ok(Value::Bool(false))),
-        None => true,
+    let ev = match ev {
+        Some(e) => e,
+        None => {
+            // evento del browser: `__mkev` sceglie la classe (MouseEvent, KeyboardEvent, …)
+            let made = it.global_prop("__mkev").and_then(|f| it.call(&f, Value::Undef, alloc::vec![Interp::str(ty)]).ok());
+            made.unwrap_or_else(|| it.new_obj())
+        }
     };
-    let ev = ev.unwrap_or_else(|| it.new_obj());
-    let tv = if target == WINDOW { it.global.get("window").unwrap_or(Value::Undef) } else { wrap(it, target) };
-    let _ = it.put(&ev, "type", Interp::str(ty));
-    let _ = it.put(&ev, "target", tv);
-    let _ = it.put(&ev, "bubbles", Value::Bool(bubbles));
-    let _ = it.put(&ev, "defaultPrevented", Value::Bool(false));
-    for (k, f) in [("preventDefault", ev_prevent as Native), ("stopPropagation", ev_stop), ("stopImmediatePropagation", ev_stop)] {
-        let fv = it.make_fn(f);
-        let _ = it.put(&ev, k, fv);
+    let bubbles = !matches!(it.get(&ev, "bubbles"), Ok(Value::Bool(false)));
+    let window = |it: &mut Interp| it.global.get("window").unwrap_or(Value::Undef);
+    let tv = if target == WINDOW { window(it) } else { wrap(it, target) };
+    for (k, v) in [("type", Interp::str(ty)), ("target", tv), ("bubbles", Value::Bool(bubbles)), ("defaultPrevented", Value::Bool(false)), ("__stop", Value::Undef)] {
+        let _ = it.put(&ev, k, v);
     }
-    let mut path = Vec::new();
-    let mut cur = if target == WINDOW { None } else { Some(target) };
+    if !Interp::is_callable(&it.get(&ev, "preventDefault").unwrap_or(Value::Undef)) {
+        for (k, f) in [("preventDefault", ev_prevent as Native), ("stopPropagation", ev_stop), ("stopImmediatePropagation", ev_stop_now)] {
+            let fv = it.make_fn(f);
+            let _ = it.put(&ev, k, fv);
+        }
+    }
+    let mut path = alloc::vec![target];
+    let mut cur = if target == WINDOW { None } else { it.doc.parent(target) };
     while let Some(c) = cur {
         path.push(c);
         cur = it.doc.parent(c);
     }
-    path.push(WINDOW);
-    if !bubbles {
-        path.truncate(1);
+    if target != WINDOW && ty != "load" && path.last() == Some(&Document::ROOT) {
+        path.push(WINDOW);
     }
-    for node in path {
-        let fs: Vec<Value> = it.listeners.iter().filter(|l| l.node == node && l.ty == ty).map(|l| l.f.clone()).collect();
-        let cv = if node == WINDOW { it.global.get("window").unwrap_or(Value::Undef) } else { wrap(it, node) };
+    let up = if bubbles { path.len() } else { 1 };
+    // (nodo, fase): cattura dall'alto, bersaglio, risalita
+    let steps: Vec<(usize, u8)> = path[1..].iter().rev().map(|&n| (n, 1)).chain(path[..up].iter().enumerate().map(|(i, &n)| (n, if i == 0 { 2 } else { 3 }))).collect();
+    for (node, phase) in steps {
+        inline_handler(it, node, ty);
+        let mut fs: Vec<(Value, bool, bool)> = it.listeners.iter().filter(|l| l.node == node && l.ty == ty && (phase == 2 || l.capture == (phase == 1))).map(|l| (l.f.clone(), l.once, l.capture)).collect();
+        if fs.is_empty() {
+            continue;
+        }
+        fs.sort_by_key(|f| !f.2);
+        let cv = if node == WINDOW { window(it) } else { wrap(it, node) };
         let _ = it.put(&ev, "currentTarget", cv.clone());
-        for f in fs {
-            if let Err(e) = it.call(&f, cv.clone(), alloc::vec![ev.clone()]) {
-                let m = it.to_str(&e).unwrap_or_default();
-                it.log.push(format!("Uncaught {m}"));
+        let _ = it.put(&ev, "eventPhase", Value::Num(phase as f64));
+        for (f, once, capture) in fs {
+            if once {
+                it.listeners.retain(|l| !(l.node == node && l.ty == ty && l.once && l.capture == capture && Interp::strict_eq(&l.f, &f)));
+            }
+            let (f, this) = if Interp::is_callable(&f) { (f, cv.clone()) } else { (it.get(&f, "handleEvent").unwrap_or(Value::Undef), f) };
+            match it.call(&f, this, alloc::vec![ev.clone()]) {
+                // `return false` in un `onclick` vale preventDefault
+                Ok(Value::Bool(false)) if it.listeners.iter().any(|l| l.node == node && l.ty == ty && l.prop && Interp::strict_eq(&l.f, &f)) => {
+                    let _ = it.put(&ev, "defaultPrevented", Value::Bool(true));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let m = it.to_str(&e).unwrap_or_default();
+                    it.log.push(format!("Uncaught {m}"));
+                }
+            }
+            if matches!(it.get(&ev, "__stop"), Ok(Value::Num(_))) {
+                break;
             }
         }
-        if matches!(it.get(&ev, "__stop"), Ok(Value::Bool(true))) {
+        if Interp::truthy(&it.get(&ev, "__stop").unwrap_or(Value::Undef)) {
             break;
         }
     }
+    let _ = it.put(&ev, "currentTarget", Value::Null);
     !matches!(it.get(&ev, "defaultPrevented"), Ok(Value::Bool(true)))
+}
+
+/// Gestore scritto nell'HTML (`onclick="…"`; per la finestra quello di `<body>`): si compila la
+/// prima volta che l'evento arriva e resta tra gli ascoltatori come `el.onclick`.
+fn inline_handler(it: &mut Interp, node: usize, ty: &str) {
+    let at = if node == WINDOW { it.doc.find("body") } else { Some(node) };
+    let Some(code) = at.and_then(|n| attr(&it.doc, n, &format!("on{ty}"))) else { return };
+    if it.listeners.iter().any(|l| l.node == node && l.ty == ty && l.prop) {
+        return;
+    }
+    if let Ok(f) = it.eval_in(&format!("(function(event){{{code}\n}})"), &it.global.clone()) {
+        it.listeners.push(Listener { node, ty: ty.to_string(), f, prop: true, capture: false, once: false });
+    }
 }
 
 /// Prepara `document`, `window` e il prototipo degli elementi.
@@ -1023,11 +1156,11 @@ pub fn install(it: &mut Interp) {
     let proto = it.new_obj();
     let Value::Obj(po) = &proto else { return };
     it.dom_proto = Some(po.clone());
-    let methods: [(&str, Native); 30] = [
+    let methods: [(&str, Native); 31] = [
         ("getAttribute", m_get_attr), ("setAttribute", m_set_attr), ("removeAttribute", m_remove_attr), ("hasAttribute", m_has_attr),
         ("appendChild", m_append_child), ("removeChild", m_remove_child), ("insertBefore", m_insert_before), ("remove", m_remove),
         ("querySelector", m_query), ("querySelectorAll", m_query_all), ("getElementById", m_by_id), ("getElementsByTagName", m_by_tag),
-        ("getElementsByClassName", m_by_class), ("matches", m_matches), ("closest", m_closest), ("createElement", m_create_element),
+        ("getElementsByClassName", m_by_class), ("matches", m_matches), ("closest", m_closest), ("createElement", m_create_element), ("createElementNS", m_create_ns),
         ("createTextNode", m_create_text), ("cloneNode", m_clone), ("contains", m_contains), ("addEventListener", m_add_listener),
         ("removeEventListener", m_remove_listener), ("dispatchEvent", m_dispatch), ("click", m_click), ("focus", m_noop), ("blur", m_noop),
         ("scrollIntoView", m_noop), ("createDocumentFragment", m_create_fragment), ("createComment", m_create_comment),
@@ -1064,7 +1197,7 @@ pub fn install(it: &mut Interp) {
         let nav = it.new_obj();
         it.global.declare("navigator", nav, true);
     }
-    for (k, f) in [("__url", n_url as Native), ("__href", n_href), ("__mq", n_mq), ("__vp", n_vp), ("__exec", n_exec)] {
+    for (k, f) in [("__url", n_url as Native), ("__href", n_href), ("__mq", n_mq), ("__vp", n_vp), ("__exec", n_exec), ("__newdoc", n_newdoc)] {
         let fv = it.make_fn(f);
         it.global.declare(k, fv, true);
     }
