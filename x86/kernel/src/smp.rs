@@ -450,3 +450,8 @@ impl kintsugi::par::Executor for FsExec {
         drop(table);
     }
 }
+
+/// ID APIC del core logico `c` (letto dal core stesso all'avvio).
+pub fn apic_id(c: usize) -> u32 {
+    APIC_IDS.get(c).map_or(0, |a| a.load(Ordering::Relaxed))
+}

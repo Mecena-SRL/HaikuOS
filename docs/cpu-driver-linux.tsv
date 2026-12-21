@@ -1,0 +1,33 @@
+driver	licenza	compatible (device tree)	CPU x86	ACPI
+cpufreq/airoha-cpufreq	GPL-2.0	airoha,an7583 airoha,en7581		
+cpufreq/amd_freq_sensitivity	GPL-2.0-only		X86_FEATURE_PROC_FEEDBACK	
+cpufreq/apple-soc-cpufreq	GPL-2.0-only	apple,cluster-cpufreq apple,s5l8960x-cluster-cpufreq apple,t8103-cluster-cpufreq apple,t8112-cluster-cpufreq		
+cpufreq/armada-37xx-cpufreq	GPL-2.0+	marvell,armada-3700-nb-pm		
+cpufreq/armada-8k-cpufreq	GPL-2.0+	marvell,ap806-cpu-clock marvell,ap807-cpu-clock		
+cpufreq/brcmstb-avs-cpufreq	?	brcm,avs-cpu-data-mem		
+cpufreq/cpufreq-dt-platdev	GPL-2.0-only	airoha,an7583 airoha,en7581 allwinner,sun4i-a10 allwinner,sun50i-a100 allwinner,sun50i-h6 allwinner,sun50i-h616 allwinner,sun50i-h618 allwinner,sun50i-h700 allwinner,sun5i-a10s allwinner,sun5i-a13 allwinner,sun5i-r8 allwinner,sun6i-a31 allwinner,sun6i-a31s allwinner,sun7i-a20 allwinner,sun8i-a23 allwinner,sun8i-a83t allwinner,sun8i-h3 apm,xgene-shadowcat apple,arm-platform arm,integrator-ap arm,integrator-cp arm,vexpress calxeda,ecx-2000 calxeda,highbank fsl,imx27 fsl,imx51 fsl,imx53 fsl,imx7d fsl,imx7s fsl,imx7ulp fsl,imx8mm fsl,imx8mn fsl,imx8mp fsl,imx8mq hisilicon,hi3660 marvell,armadaxp marvell,berlin marvell,pxa250 marvell,pxa270 mediatek,mt2701 mediatek,mt2712 mediatek,mt7622 mediatek,mt7623 mediatek,mt8167 mediatek,mt8173 mediatek,mt8176 mediatek,mt817x mediatek,mt8183 mediatek,mt8186 mediatek,mt8365 mediatek,mt8516 nvidia,tegra114 nvidia,tegra124 nvidia,tegra186 nvidia,tegra194 nvidia,tegra20 nvidia,tegra210 nvidia,tegra234 nvidia,tegra30 qcom,apq8064 qcom,apq8096 qcom,ipq5210 qcom,ipq5332 qcom,ipq5424 qcom,ipq6018 qcom,ipq8064 qcom,ipq8074 qcom,ipq9574 qcom,ipq9650 qcom,milos qcom,msm8909 qcom,msm8960 qcom,msm8974 qcom,msm8996 qcom,msm8998 qcom,qcm2290 qcom,qcm6490 qcom,qcs404 qcom,qcs8300 qcom,qdu1000 qcom,sa8155p qcom,sa8540p qcom,sa8775p qcom,sc7180 qcom,sc7280 qcom,sc8180x qcom,sc8280xp qcom,sdm670 qcom,sdm845 qcom,sdx75 qcom,sm6115 qcom,sm6125 qcom,sm6150 qcom,sm6350 qcom,sm6375 qcom,sm7125 qcom,sm7225 qcom,sm7325 qcom,sm8150 qcom,sm8250 qcom,sm8350 qcom,sm8450 qcom,sm8550 qcom,sm8650 renesas,emev2 renesas,r7s72100 renesas,r8a73a4 renesas,r8a7740 renesas,r8a7742 renesas,r8a7743 renesas,r8a7744 renesas,r8a7745 renesas,r8a7778 renesas,r8a7779 renesas,r8a7790 renesas,r8a7791 renesas,r8a7792 renesas,r8a7793 renesas,r8a7794 renesas,sh73a0 rockchip,rk2928 rockchip,rk3036 rockchip,rk3066a rockchip,rk3066b rockchip,rk3188 rockchip,rk3228 rockchip,rk3288 rockchip,rk3328 rockchip,rk3366 rockchip,rk3368 rockchip,rk3399 samsung,exynos3250 samsung,exynos4210 samsung,exynos5250 samsung,exynos5800 spacemit,k1 st,stih407 st,stih410 st,stih418 st-ericsson,u8500 st-ericsson,u8540 st-ericsson,u9500 st-ericsson,u9540 starfive,jh7110 starfive,jh7110s ti,am33xx ti,am43 ti,am625 ti,am62a7 ti,am62d2 ti,am62l3 ti,am62p5 ti,dra7 ti,omap2 ti,omap3 ti,omap4 ti,omap5 xlnx,zynq-7000 xlnx,zynqmp		
+cpufreq/highbank-cpufreq	GPL-2.0-only	calxeda,ecx-2000 calxeda,highbank		
+cpufreq/intel_pstate	GPL-2.0-only		INTEL_ALDERLAKE INTEL_ALDERLAKE_L INTEL_ARROWLAKE INTEL_BARTLETTLAKE INTEL_EMERALDRAPIDS_X INTEL_GRANITERAPIDS_D INTEL_GRANITERAPIDS_X INTEL_LUNARLAKE_M INTEL_METEORLAKE_L INTEL_RAPTORLAKE INTEL_RAPTORLAKE_P INTEL_RAPTORLAKE_S INTEL_SAPPHIRERAPIDS_X	
+cpufreq/longhaul	GPL-2.0-only		CENTAUR	
+cpufreq/longrun	GPL-2.0-only		TRANSMETA	
+cpufreq/mediatek-cpufreq-hw	GPL-2.0	mediatek,cpufreq-hw mediatek,mt8196-cpufreq-hw		
+cpufreq/mediatek-cpufreq	GPL-2.0-only	mediatek,mt2701 mediatek,mt2712 mediatek,mt7622 mediatek,mt7623 mediatek,mt7988a mediatek,mt8167 mediatek,mt8173 mediatek,mt8176 mediatek,mt817x mediatek,mt8183 mediatek,mt8186 mediatek,mt8365 mediatek,mt8516		
+cpufreq/p4-clockmod	GPL-2.0-or-later		INTEL	
+cpufreq/powernow-k7	GPL-2.0-only		AMD	
+cpufreq/powernow-k8	GPL-2.0-only		AMD	
+cpufreq/qcom-cpufreq-hw	GPL-2.0	qcom,cpufreq-epss qcom,cpufreq-hw qcom,shikra-epss		
+cpufreq/qcom-cpufreq-nvmem	GPL-2.0	qcom,apq8064 qcom,apq8096 qcom,ipq5210 qcom,ipq5332 qcom,ipq5424 qcom,ipq6018 qcom,ipq8062 qcom,ipq8064 qcom,ipq8065 qcom,ipq8066 qcom,ipq8068 qcom,ipq8069 qcom,ipq8074 qcom,ipq9574 qcom,ipq9650 qcom,msm8909 qcom,msm8960 qcom,msm8974 qcom,msm8996 qcom,qcs404		
+cpufreq/qoriq-cpufreq	GPL-2.0-only	fsl,b4420-clockgen fsl,b4860-clockgen fsl,t2080-clockgen fsl,t4240-clockgen		
+cpufreq/sti-cpufreq	GPL-2.0-only	st,stih407 st,stih410 st,stih418		
+cpufreq/sun50i-cpufreq-nvmem	GPL-2.0	allwinner,sun50i-a100 allwinner,sun50i-a100-operating-points allwinner,sun50i-h6 allwinner,sun50i-h6-operating-points allwinner,sun50i-h616 allwinner,sun50i-h616-operating-points allwinner,sun50i-h618 allwinner,sun50i-h700		
+cpufreq/tegra186-cpufreq	GPL-2.0-only	nvidia,tegra186-ccplex-cluster		
+cpufreq/tegra194-cpufreq	GPL-2.0	nvidia,tegra194-ccplex nvidia,tegra234-ccplex-cluster nvidia,tegra238-ccplex-cluster		
+cpufreq/ti-cpufreq	GPL-2.0-only	ti,am33xx ti,am3517 ti,am43 ti,am625 ti,am62a7 ti,am62d2 ti,am62l3 ti,am62p5 ti,dra7 ti,omap3430 ti,omap34xx ti,omap3630 ti,omap36xx		
+cpufreq/virtual-cpufreq	GPL-2.0-only	qemu,virtual-cpufreq		
+cpuidle/cpuidle-arm	GPL-2.0-only	arm,idle-state		
+cpuidle/cpuidle-big_little	GPL-2.0-only	arm,idle-state arm,vexpress,v2p-ca15_a7 google,peach		
+cpuidle/cpuidle-psci-domain	GPL-2.0	arm,psci-1.0		
+cpuidle/cpuidle-psci	GPL-2.0-only	arm,idle-state		
+cpuidle/cpuidle-qcom-spm	GPL-2.0-only	qcom,idle-state-spc		
+cpuidle/cpuidle-riscv-sbi	GPL-2.0-only	riscv,idle-state		
+idle/intel_idle	GPL-2.0-only		INTEL_ALDERLAKE INTEL_ALDERLAKE_L INTEL_ATOM_AIRMONT INTEL_ATOM_BONNELL INTEL_ATOM_BONNELL_MID INTEL_ATOM_CRESTMONT INTEL_ATOM_CRESTMONT_X INTEL_ATOM_DARKMONT_X INTEL_ATOM_GOLDMONT INTEL_ATOM_GOLDMONT_D INTEL_ATOM_GOLDMONT_PLUS INTEL_ATOM_GRACEMONT INTEL_ATOM_SALTWELL INTEL_ATOM_SILVERMONT INTEL_ATOM_SILVERMONT_D INTEL_ATOM_SILVERMONT_MID INTEL_ATOM_TREMONT INTEL_ATOM_TREMONT_D INTEL_ATOM_TREMONT_L INTEL_BROADWELL INTEL_BROADWELL_D INTEL_BROADWELL_G INTEL_BROADWELL_X INTEL_EMERALDRAPIDS_X INTEL_GRANITERAPIDS_D INTEL_GRANITERAPIDS_X INTEL_HASWELL INTEL_HASWELL_G INTEL_HASWELL_L INTEL_HASWELL_X INTEL_ICELAKE_D INTEL_ICELAKE_X INTEL_IVYBRIDGE INTEL_IVYBRIDGE_X INTEL_KABYLAKE INTEL_KABYLAKE_L INTEL_METEORLAKE_L INTEL_NEHALEM INTEL_NEHALEM_EP INTEL_NEHALEM_EX INTEL_NEHALEM_G INTEL_PANTHERLAKE_L INTEL_SANDYBRIDGE INTEL_SANDYBRIDGE_X INTEL_SAPPHIRERAPIDS_X INTEL_SKYLAKE INTEL_SKYLAKE_L INTEL_SKYLAKE_X INTEL_WESTMERE INTEL_WESTMERE_EP INTEL_WESTMERE_EX INTEL_XEON_PHI_KNL INTEL_XEON_PHI_KNM	

@@ -1,0 +1,9 @@
+[package]
+name = "haiku-nicdrv"
+version = "0.1.0"
+edition = "2021"
+description = "Driver sans-io delle schede di rete (RTL8139, PCnet, igb), corazza dei registri e catalogo delle schede da Linux"
+
+[dependencies]
+
+[workspace]

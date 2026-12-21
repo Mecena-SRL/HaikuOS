@@ -16,7 +16,7 @@ SECTIONS {
         __bss_end = .;
     }
     .stack (NOLOAD) : ALIGN(16) {
-        . += 0x4000;
+        . += 0x10000;
     }
     __stack_top = .;
     /* mmu.rs: testo e sola lettura nei primi 16 MB dell'immagine (otto tabelle di pagine da 4 KB). */

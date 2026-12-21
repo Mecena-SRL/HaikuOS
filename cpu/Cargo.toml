@@ -1,0 +1,10 @@
+[package]
+name = "haiku-cpu"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Microkernel CPU: identità, istruzioni, topologia e federazione di più processori.
+# `no_std`, senza heap, sans-io: il kernel legge i registri e li passa qui.
+[dependencies]
+haiku-mk = { path = "../mk" }

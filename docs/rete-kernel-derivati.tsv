@@ -1,0 +1,34 @@
+famiglia	kernel	famiglia_nuova	licenza	firmware	id_nuovi	esempi
+bluetooth/btusb	openharmony		GPL-2.0-or-later	sì	1	usb:413c:8197
+bluetooth/btusb	steamos		GPL-2.0-or-later	sì	1	usb:2c7c:0137
+ethernet/dec/tulip	android		GPL-2.0 (predefinita del kernel)		1	pci:115d:0003
+ethernet/dec/tulip	openharmony		GPL-2.0 (predefinita del kernel)		1	pci:115d:0003
+ethernet/intel/e1000e	android		GPL-2.0		2	pci:8086:57b5 pci:8086:57b6
+ethernet/marvell/skge	android		GPL-2.0-only		1	pci:1186:4302
+ethernet/marvell/skge	openharmony		GPL-2.0-only		1	pci:1186:4302
+ethernet/mellanox/mlxsw	openharmony		BSD-3-Clause OR GPL-2.0	sì	3	pci:15b3:c738 pci:15b3:cb20 pci:15b3:cf08
+ethernet/packetengines/hamachi	android	sì	GPL-2.0 (predefinita del kernel)		1	pci:1318:0911
+ethernet/packetengines/hamachi	openharmony	sì	GPL-2.0 (predefinita del kernel)		1	pci:1318:0911
+ethernet/packetengines/yellowfin	android	sì	GPL-2.0 (predefinita del kernel)		2	pci:1000:0701 pci:1000:0702
+ethernet/packetengines/yellowfin	openharmony	sì	GPL-2.0 (predefinita del kernel)		2	pci:1000:0701 pci:1000:0702
+ethernet/sfc/efx	openharmony		GPL-2.0-only		2	pci:1924:0803 pci:1924:0813
+staging/rtl8188eu	openharmony	sì	GPL-2.0	sì	15	usb:056e:4008 usb:07b8:8179 usb:0b05:18f0 usb:0bda:0179 usb:0bda:8179 usb:0bda:ffef
+staging/rtl8192e	openharmony	sì	GPL-2.0	sì	3	pci:07aa:0044 pci:07aa:0047 pci:10ec:8192
+staging/rtl8192u	openharmony	sì	GPL-2.0	sì	8	usb:043e:7a01 usb:050d:805e usb:07aa:0043 usb:0bda:8709 usb:0df6:0031 usb:1740:9201
+staging/rtl8712	openharmony	sì	GPL-2.0	sì	78	usb:0409:02b6 usb:04f2:aff2 usb:04f2:aff5 usb:04f2:aff6 usb:050d:11f1 usb:050d:815f
+staging/vt6655	openharmony	sì	GPL-2.0+		1	pci:1106:3253
+staging/vt6656	openharmony	sì	GPL-2.0+	sì	1	usb:160a:3184
+usb/cdc_ether	openharmony		GPL-2.0-or-later		16	usb:045e:07ab usb:045e:07c6 usb:045e:0927 usb:04e8:a101 usb:0955:09ff usb:0bda:8152
+usb/dm9601	android		GPL-2.0 (predefinita del kernel)		1	usb:0fe6:9700
+usb/dm9601	openharmony		GPL-2.0 (predefinita del kernel)		1	usb:0fe6:9700
+wireless/ath/ath9k	openharmony		BSD/ISC (testo nel file)	sì	1	usb:1668:1200
+wireless/atmel/atmel	openharmony	sì	GPL-2.0 (predefinita del kernel)	sì	1	pci:1114:0506
+wireless/cisco/airo	openharmony	sì	GPL-2.0 (predefinita del kernel)		6	pci:14b9:0340 pci:14b9:0350 pci:14b9:4500 pci:14b9:4800 pci:14b9:5000 pci:14b9:a504
+wireless/intel/iwlwifi	openharmony		BSD/ISC (testo nel file)	sì	3	pci:8086:2720 pci:8086:2726 pci:8086:7e80
+wireless/intersil/hostap	openharmony	sì	GPL-2.0		3	pci:1260:3872 pci:1260:3873 pci:167d:a000
+wireless/intersil/orinoco	openharmony	sì	GPL-2.0 (predefinita del kernel)	sì	36	pci:10b7:7770 pci:111a:1023 pci:1260:3872 pci:1260:3873 pci:126c:8030 pci:1385:4100
+wireless/intersil/prism54	openharmony	sì	GPL-2.0-only	sì	4	pci:10b7:6001 pci:1260:3877 pci:1260:3886 pci:1260:3890
+wireless/realtek/rtlwifi	openharmony		GPL-2.0	sì	1	usb:07b8:8188
+wireless/realtek/rtw89	steamos		GPL-2.0 OR BSD-3-Clause	sì	2	usb:057c:8701 usb:2c4e:0124
+wireless/rndis_wlan	openharmony	sì	GPL-2.0-or-later		0	
+wireless/zydas/zd1201	openharmony	sì	GPL-2.0-only	sì	6	usb:050d:6051 usb:0586:3400 usb:0ace:1201 usb:0db0:6823 usb:1044:8004 usb:1044:8005

@@ -96,6 +96,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{s}")));
     }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
