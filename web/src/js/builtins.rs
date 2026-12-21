@@ -1268,7 +1268,7 @@ struct J<'a> {
 }
 impl J<'_> {
     fn ws(&mut self) {
-        while self.c.get(self.i).is_some_and(|c| c.is_whitespace()) {
+        while self.c.get(self.i).is_some_and(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
             self.i += 1;
         }
     }
@@ -1298,20 +1298,22 @@ impl J<'_> {
                         'r' => s.push('\r'),
                         'b' => s.push('\u{8}'),
                         'f' => s.push('\u{c}'),
+                        '"' | '\\' | '/' => s.push(e),
                         'u' => {
                             let h: String = self.c.get(self.i..self.i + 4).ok_or("\\u incompleto")?.iter().collect();
                             self.i += 4;
                             s.push(char::from_u32(u32::from_str_radix(&h, 16).map_err(|_| "\\u non valido")?).unwrap_or('\u{fffd}'));
                         }
-                        o => s.push(o),
+                        _ => return Err("escape non valido".into()),
                     }
                 }
+                c if (c as u32) < 0x20 => return Err("carattere di controllo nella stringa".into()),
                 c => s.push(c),
             }
         }
     }
     fn value(&mut self, it: &mut Interp, depth: u32) -> Result<Value, String> {
-        if depth > 60 {
+        if depth > 200 {
             return Err("JSON troppo annidato".into());
         }
         self.ws();
@@ -1375,10 +1377,38 @@ impl J<'_> {
             _ if self.lit("null") => Ok(Value::Null),
             _ => {
                 let s = self.i;
-                while self.c.get(self.i).is_some_and(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')) {
+                let digits = |j: &mut J| {
+                    let st = j.i;
+                    while j.c.get(j.i).is_some_and(|c| c.is_ascii_digit()) {
+                        j.i += 1;
+                    }
+                    j.i > st
+                };
+                if self.c.get(self.i) == Some(&'-') {
                     self.i += 1;
                 }
+                let ok = if self.c.get(self.i) == Some(&'0') {
+                    self.i += 1;
+                    true
+                } else {
+                    digits(self)
+                };
+                let mut ok = ok;
+                if ok && self.c.get(self.i) == Some(&'.') {
+                    self.i += 1;
+                    ok = digits(self);
+                }
+                if ok && matches!(self.c.get(self.i), Some('e' | 'E')) {
+                    self.i += 1;
+                    if matches!(self.c.get(self.i), Some('+' | '-')) {
+                        self.i += 1;
+                    }
+                    ok = digits(self);
+                }
                 let t: String = self.c[s..self.i].iter().collect();
+                if !ok {
+                    return Err(format!("carattere inatteso a {s}"));
+                }
                 t.parse::<f64>().map(Value::Num).map_err(|_| format!("carattere inatteso a {s}"))
             }
         }
