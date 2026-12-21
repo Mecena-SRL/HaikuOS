@@ -226,6 +226,7 @@ Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus
 | Testo | Fisso | Ctrl + e − più grande e più piccolo, Ctrl+0 normale; carattere misurato in 64esimi di punto (niente deriva tra righe e cursore) |
 | Intestazione | Solo il titolo | «Cartella — Terminale»; verbi Nuova scheda, Dividi (acceso se divisa), Cerca |
 | Clic destro | Niente | Copia e Incolla, Apri la cartella, Cerca, Dividi, Pulisci |
+| Comandi | 18, senza catene | Oltre 90 in Rust (`apps/sh.rs`: grep, sed, awk, find, sort, tar, gzip...), uguali su ogni macchina; `\|`, `>`, `>>`, `<`, `2>`, `&&`, `\|\|`, `;`, `$(...)`, `$((...))`, `* ? [a-z]`, alias, script in fila (senza `if` e `for`). Un'opzione che manca dà errore; `rm` va nel Cestino; `help` e `man` li elencano |
 | Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
 
 Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
