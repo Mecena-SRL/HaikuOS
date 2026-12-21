@@ -58,10 +58,12 @@ impl Desk {
         if self.forma == Forma::Tastierino {
             return self.th.row_h;
         }
-        if self.wins[i].app.status().is_some() {
-            self.th.row_h.min(self.th.fs * 2 + 4)
-        } else {
-            0
+        let riga = self.th.row_h.min(self.th.fs * 2 + 4);
+        match self.cfg.sotto {
+            0 => 0,
+            1 if self.wins[i].app.status().is_none() => 0,
+            1 => riga,
+            _ => riga * 2,
         }
     }
 
@@ -159,9 +161,21 @@ impl Desk {
             }
             return;
         }
-        let r = Rect::new(f.x, f.b() - h, f.w, h);
+        let mut r = Rect::new(f.x, f.b() - h, f.w, h);
         p.fill(r, th.toolbar);
         p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
+        // Due righe (Finder): sopra le informazioni (il percorso, o il nome dell'app), sotto lo stato.
+        if h > th.row_h.min(th.fs * 2 + 4) {
+            let up = Rect::new(r.x, r.y, r.w, h / 2);
+            let info = match self.wins[i].file.filter(|&f| self.fs.exists(f)) {
+                Some(f) => self.fs.path(f),
+                None => self.wins[i].app.kind().name().into(),
+            };
+            let ml = if !self.wins[i].full && self.seal() { self.win_rad().max(10) } else { 10 };
+            p.text_fit(r.x + ml, up.y + (up.h - fs * 5 / 4) / 2, fs, &info, th.text3, r.w - ml - 10, Weight::Regular);
+            r = Rect::new(r.x, r.y + h / 2, r.w, h - h / 2);
+            p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
+        }
         let ty = r.y + (r.h - fs * 5 / 4) / 2;
         if self.forma == Forma::Tastierino {
             // Come sul Nokia: tasto funzione sinistro, OK al centro, tasto funzione destro.
