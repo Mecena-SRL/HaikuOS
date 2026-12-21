@@ -1750,6 +1750,96 @@ fn server_panel_users_and_services() {
     assert!(s.acc.remove_user(s.actor).is_err());
 }
 
+/// Finestra stretta (PSP): l'elenco dei pannelli, poi la pagina; tutto con frecce, Invio ed Esc.
+#[test]
+fn server_stretto_con_la_tastiera() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::server::Server;
+    let mut d = desk(480, 272);
+    let mut buf = vec![0u32; 480 * 272];
+    let id = d.open(AppKind::Server, None);
+    d.settle();
+    d.frame(&mut buf, 480);
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert!(s.listing(), "stretta: prima l'elenco dei pannelli");
+    let mut press = |d: &mut Desk, k: Key| {
+        d.key(k, Mods::NONE);
+        d.frame(&mut buf, 480);
+    };
+    // La prima freccia mostra il fuoco, le altre lo portano giù fino ad «Accesso remoto».
+    for _ in 0..8 {
+        press(&mut d, Key::Down);
+    }
+    press(&mut d, Key::Enter);
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert!((s.pane(), s.listing()) == (7, false));
+    // Indietro (Esc, il tasto Indietro della PSP) e ancora dentro: l'interruttore del VPN si preme con Invio.
+    press(&mut d, Key::Esc);
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert!(s.listing());
+    press(&mut d, Key::Enter);
+    for k in [Key::Down, Key::Down, Key::Down, Key::Right, Key::Enter] {
+        press(&mut d, k);
+    }
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert!(s.reg.is_on("vpn"), "{}", s.note);
+}
+
+/// Finestra larga: su e giù cambiano pannello; Elimina vuole una seconda pressione.
+#[test]
+fn server_larga_conferma_prima_di_eliminare() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::server::Server;
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let id = d.open(AppKind::Server, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    s.acc.add_user("mamma", "x", &[3; 16], false).unwrap();
+    s.acc.add_user("ospite", "x", &[4; 16], false).unwrap();
+    let mut press = |d: &mut Desk, k: Key| {
+        d.key(k, Mods::NONE);
+        d.frame(&mut buf, 1280);
+    };
+    for _ in 0..8 {
+        press(&mut d, Key::Down);
+    }
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert_eq!(s.pane(), 8, "Giù cambia pannello fino a Utenti e gruppi");
+    // Tab entra nella pagina: mamma, poi i pulsanti (Rendi amministratore, Disattiva, Elimina).
+    for k in [Key::Tab, Key::Down, Key::Enter, Key::Down, Key::Down, Key::Right, Key::Right] {
+        press(&mut d, k);
+    }
+    press(&mut d, Key::Enter);
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert!(s.acc.by_name("mamma").is_some() && s.note.contains("di nuovo"), "la prima pressione chiede conferma: {}", s.note);
+    press(&mut d, Key::Enter);
+    let s = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Server) };
+    assert!(s.acc.by_name("mamma").is_none() && s.acc.by_name("ospite").is_some(), "la seconda elimina: {}", s.note);
+}
+
+/// La scheda di un servizio: la porta si cambia (1-65535, mai una già usata da un altro servizio).
+#[test]
+fn server_porta() {
+    use haiku_desk::apps::server::Server;
+    let mut s = Server::new();
+    let adm = s.actor;
+    s.reg.set_enabled(&s.acc, adm, "vpn", true).unwrap();
+    s.pick("webdav");
+    assert_eq!(s.pane(), 2, "la scheda sta nel pannello della sua categoria");
+    s.fields[4].set("8443");
+    s.set_port();
+    assert_eq!(s.reg.port("webdav"), 8443);
+    s.fields[4].set("0");
+    s.set_port();
+    assert!(s.note.contains("non valida") && s.reg.port("webdav") == 8443, "{}", s.note);
+    s.reg.set_enabled(&s.acc, adm, "webdav", true).unwrap();
+    s.fields[4].set("51820");
+    s.set_port();
+    assert!(s.note.contains("già usata") && s.reg.port("webdav") == 8443, "{}", s.note);
+}
+
 #[test]
 fn server_panel_shares() {
     use haiku_desk::apps::server::Server;

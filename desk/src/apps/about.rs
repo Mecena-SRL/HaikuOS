@@ -63,7 +63,7 @@ impl Default for About {
 }
 
 /// Memoria: «512 MB», «15,6 GB».
-fn mem(mb: u32) -> String {
+pub(crate) fn mem(mb: u32) -> String {
     if mb < 1024 {
         // La mappa della memoria toglie qualche MB: 511 si legge 512.
         return format!("{} MB", (mb + 4) / 8 * 8);
@@ -73,7 +73,7 @@ fn mem(mb: u32) -> String {
 }
 
 /// Da quanto è acceso: «meno di un minuto», «5 min», «2 h 5 min», «1 g 4 h».
-fn since(ms: u32) -> String {
+pub(crate) fn since(ms: u32) -> String {
     let m = ms / 60_000;
     match m {
         0 => say("meno di un minuto", "under a minute").into(),
