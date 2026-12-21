@@ -1638,49 +1638,71 @@ fn main() {
         shot(&mut d, &dir, "password_conferma");
     }
     if want("installa") {
-        use haiku_desk::apps::installer::{set_test_root, Installer, Step};
-        use haiku_desk::app::App;
-        set_test_root(haiku_pkg::public_key(&[1; 32]));
-        let m = "id = \"org.esempio.note\"\nname = \"Note\"\nversion = \"1.2.0\"\narch = \"any\"\nentry = \"bin/note\"\ncaps = [\"input\", \"net\", \"fs-write\"]\n";
-        let chain = haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]));
-        let b = haiku_pkg::pack(m, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
+        use haiku_desk::apps::installer::{Installer, Step};
+        use haiku_desk::fs::Kind::Office;
+        use haiku_desk::{app::App, pacchetti};
+        pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+        [haiku_pkg::Origin::Linux, haiku_pkg::Origin::Windows, haiku_pkg::Origin::Android, haiku_pkg::Origin::Mac].map(pacchetti::set_strato);
+        let fai = |id: &str, nome: &str, ver: &str, extra: &str| {
+            let m = format!("id = \"org.esempio.{id}\"\nname = \"{nome}\"\nversion = \"{ver}\"\narch = \"any\"\nentry = \"bin/x\"\n{extra}\n");
+            haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap()
+        };
+        let chiede = "caps = [\"input\", \"net\", \"fs-write\"]";
         let mut d = new(10);
-        let f = d.fs.add(d.fs.downloads, "note.hpk", haiku_desk::fs::Kind::Office(b.clone()), b.len() as u64, 0);
-        let id = d.open(AppKind::Installer, Some(f));
-        d.settle();
+        let scarica = |d: &mut Desk, b: Vec<u8>, n: &str| {
+            let dl = d.fs.downloads;
+            let f = d.fs.add(dl, n, Office(b.clone()), b.len() as u64, 0);
+            (d.open(AppKind::Installer, Some(f)), f)
+        };
+        // I pulsanti si armano dopo una breve pausa.
+        let pronta = |d: &mut Desk| {
+            for _ in 0..60 {
+                let t = d.now + 50;
+                d.tick(t);
+            }
+            d.settle();
+        };
+        let (id, _) = scarica(&mut d, fai("sentieri", "Sentieri", "1.2.0", chiede), "sentieri.hpk");
+        pronta(&mut d);
         shot(&mut d, &dir, "installa");
         let w = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut Installer) };
-        for (st, n) in [(Step::Perms, "installa_permessi"), (Step::Where, "installa_dove")] {
-            w.step = st;
-            w.allow = 0x20;
-            d.settle();
-            shot(&mut d, &dir, n);
-        }
-        w.step = Step::Check;
-        w.show_files = true;
-        d.settle();
-        shot(&mut d, &dir, "installa_file");
-        w.step = Step::Done;
-        d.settle();
+        w.allow = 0x20;
+        w.run(&mut d.fs, 0);
+        assert!(w.step == Step::Fatto);
+        pronta(&mut d);
         shot(&mut d, &dir, "installa_fatto");
-        // Aggiornamento: c'è già la 1.0.0 dello stesso sviluppatore.
-        let m0 = m.replace("1.2.0", "1.0.0");
-        let b0 = haiku_pkg::pack(&m0, &[("bin/note", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &chain).unwrap();
-        let mut w0 = Installer::from_bytes(b0);
-        w0.run(&mut d.fs, 0);
         d.close(id);
-        d.settle();
-        let up = d.open(AppKind::Installer, Some(f));
-        d.settle();
+        // Un aggiornamento, un'app di Linux che non chiede niente e un pacchetto rovinato.
+        let (id, _) = scarica(&mut d, fai("sentieri", "Sentieri", "1.3.0", chiede), "sentieri-1.3.hpk");
+        pronta(&mut d);
         shot(&mut d, &dir, "installa_aggiorna");
-        d.close(up);
-        let mut bad = b;
-        let n = bad.len();
-        bad[n - 200] ^= 1;
-        let f2 = d.fs.add(d.fs.downloads, "rotto.hpk", haiku_desk::fs::Kind::Office(bad), 0, 0);
-        d.open(AppKind::Installer, Some(f2));
-        d.settle();
+        d.close(id);
+        let (id, _) = scarica(&mut d, fai("tratto", "Tratto", "4.0.1", "origin = \"linux\""), "tratto.hlw");
+        pronta(&mut d);
+        shot(&mut d, &dir, "installa_linux");
+        d.close(id);
+        let mut rotto = fai("rotto", "Rotto", "1.0.0", "");
+        let k = rotto.len() - 200;
+        rotto[k] ^= 1;
+        let (id, _) = scarica(&mut d, rotto, "rotto.hpk");
+        pronta(&mut d);
         shot(&mut d, &dir, "installa_rotto");
+        d.close(id);
+        // Applicazioni: un posto solo, col segno del sistema d'origine su quelle non nostre.
+        for (id, n, o) in [("tratto", "Tratto", "linux"), ("conti", "Conti", "windows"), ("bosco", "Bosco", "android"), ("scatto", "Scatto", "mac")] {
+            pacchetti::installa(&mut d.fs, &fai(id, n, "1.0.0", &format!("origin = \"{o}\"")), 0).unwrap();
+        }
+        let apps = d.fs.apps;
+        d.open(AppKind::Files, Some(apps));
+        pronta(&mut d);
+        shot(&mut d, &dir, "installa_applicazioni");
+        let via = d.fs.lookup(apps, "Conti.hwin").unwrap();
+        d.fs.trash_it(via).unwrap();
+        pronta(&mut d);
+        let cestino = d.fs.trash;
+        d.open(AppKind::Files, Some(cestino));
+        pronta(&mut d);
+        shot(&mut d, &dir, "installa_cestino");
     }
     if want("webcam") {
         // Una webcam finta (gradiente 640×480): mirino vivo e indicatore del sistema.

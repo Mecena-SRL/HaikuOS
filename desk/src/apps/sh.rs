@@ -445,7 +445,7 @@ fn ranges(s: &str) -> Result<Vec<(usize, usize)>, String> {
 pub fn bytes(fs: &Fs, f: Id) -> Option<Vec<u8>> {
     match &fs.node(f).kind {
         Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Some(t.as_bytes().to_vec()),
-        Kind::Office(b) => Some(b.clone()),
+        Kind::Office(_) => crate::pacchetti::byte(fs, f).map(|b| b.into_owned()),
         _ => None,
     }
 }
@@ -1240,7 +1240,7 @@ impl Sh {
                     if cx.fs.glyph(i).is_some() || i == crate::fs::ROOT {
                         return Err(format!("{p}: cartella di sistema"));
                     }
-                    cx.fs.trash_it(i);
+                    cx.fs.trash_it(i).map_err(|e| format!("{p}: {e}"))?;
                 }
             }
             "mv" | "cp" => {
@@ -1280,7 +1280,7 @@ impl Sh {
                             return Err(format!("{n}: esiste già una cartella"));
                         }
                         guard(cx, old)?;
-                        cx.fs.trash_it(old);
+                        cx.fs.trash_it(old).map_err(|e| format!("{n}: {e}"))?;
                     }
                     let e = |e: &str| format!("{p}: {e}");
                     if name == "mv" {
@@ -1324,7 +1324,7 @@ impl Sh {
                     self.save(cx, &to, r, false)?;
                     if !o.has('k') {
                         let i = self.at(cx, &p)?;
-                        cx.fs.trash_it(i);
+                        cx.fs.trash_it(i).map_err(|e| format!("{p}: {e}"))?;
                     }
                 }
             }
@@ -2320,7 +2320,7 @@ fn magic(fs: &Fs, i: Id) -> String {
     let known: [(&[u8], &str); 9] = [
         (b"\x7fELF", "programma Linux (ELF)"),
         (b"MZ", "programma Windows (PE)"),
-        (b"HPK1", "app HaikuOS (.hpk)"),
+        (b"HPK1", "app HaikuOS (.hpk, .hlw, .hwin, .hmac)"),
         (b"!<arch>\n", "pacchetto Debian o archivio ar"),
         (b"\x1f\x8b", "dati gzip"),
         (b"PK\x03\x04", "archivio ZIP"),

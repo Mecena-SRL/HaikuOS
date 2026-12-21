@@ -635,6 +635,66 @@ pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
     p.mkdir_all(s.fs, dir).is_ok() && p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
 }
 
+/// Quanti file ci sono in `dir`.
+pub fn conta(dir: &str) -> usize {
+    let s = st();
+    s.pool.as_mut().and_then(|p| p.readdir(s.fs, dir).ok()).map_or(0, |v| v.len())
+}
+
+/// App installate (`haiku_desk::pacchetti`): un file solo per app, col suo id.
+fn app_file(id: &str, cestino: bool) -> String {
+    format!("/Applications/{}{id}.hpk", if cestino { ".Trash/" } else { "" })
+}
+
+pub fn app_read(id: &str, cestino: bool) -> Option<Vec<u8>> {
+    read(&app_file(id, cestino))
+}
+
+pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
+    use haiku_desk::pacchetti::Op;
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    let r = match o {
+        // Scrittura completa su un file a parte, poi il nome: a metà resta l'app di prima.
+        Op::Scrivi(id, b) => {
+            let temp = format!("/Applications/.{id}.nuova");
+            let r = p.mkdir_all(s.fs, "/Applications/.Trash").and_then(|_| p.write_file(s.fs, &temp, b)).and_then(|_| p.sync()).and_then(|_| p.rename(s.fs, &temp, &app_file(id, false)));
+            if r.is_err() {
+                let _ = p.unlink(s.fs, &temp);
+            }
+            r
+        }
+        Op::Sposta(id, cestino) => p.rename(s.fs, &app_file(id, !cestino), &app_file(id, cestino)),
+        Op::Togli(id, cestino) => p.unlink(s.fs, &app_file(id, cestino)),
+        // La cartella dei dati è piatta (`user::iso_file`).
+        Op::Dati(id) => {
+            let dir = format!("/Library/Application Support/{id}");
+            for e in p.readdir(s.fs, &dir).unwrap_or_default() {
+                let _ = p.unlink(s.fs, &format!("{dir}/{}", e.name));
+            }
+            let _ = p.rmdir(s.fs, &dir); // chi non ha mai salvato non ce l'ha
+            Ok(())
+        }
+    };
+    r.and_then(|_| p.sync()).is_ok()
+}
+
+/// All'avvio: ogni app su disco, `f(id, byte, nel Cestino)`. Toglie i resti di una scrittura interrotta.
+pub fn apps_each(mut f: impl FnMut(&str, &[u8], bool)) {
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return };
+    for (dir, cestino) in [("/Applications", false), ("/Applications/.Trash", true)] {
+        for e in p.readdir(s.fs, dir).unwrap_or_default() {
+            let path = format!("{dir}/{}", e.name);
+            if e.name.starts_with('.') && e.name.ends_with(".nuova") {
+                let _ = p.unlink(s.fs, &path);
+            } else if let (Some(id), Ok(b)) = (e.name.strip_suffix(".hpk"), p.read_file(s.fs, &path)) {
+                f(id, &b, cestino);
+            }
+        }
+    }
+}
+
 /// Copia nel pool i documenti iniziali (dal disco di avvio HAIKUFS1).
 pub fn import(files: &[(&str, &str)]) -> usize {
     let s = st();

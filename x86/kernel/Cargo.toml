@@ -59,6 +59,7 @@ haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
+haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
@@ -75,6 +76,8 @@ nv-ce = []
 iommu = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
+# Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
+hpk-test = ["dep:haiku-pkg"]
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
 prova-spegni = []
 # Prova di sospensione S3: dorme, lo script la sveglia (system_wakeup), poi si spegne da sola.

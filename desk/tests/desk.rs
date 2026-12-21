@@ -130,7 +130,7 @@ fn cmd_tab_switches_apps() {
 fn files_trash_restore_and_names() {
     let mut fs = Fs::new();
     let doc = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
-    fs.trash_it(doc);
+    fs.trash_it(doc).unwrap();
     assert!(fs.lookup(fs.docs, "Leggimi.txt").is_none());
     assert_eq!(fs.trash_items(), vec![doc]);
     fs.restore(doc);
@@ -359,6 +359,61 @@ fn le_app_dell_indice_stanno_dove_le_mette_la_persona() {
     assert_eq!((scaffali(&e), &e.pinned), (v, &giu));
     e.load_tables("");
     assert_eq!(scaffali(&e), prima, "un'altra persona parte dalle famiglie");
+}
+
+#[test]
+fn app_installate_nell_indice_e_nel_cestino() {
+    use haiku_desk::{fs::Kind, pacchetti};
+    let mut d = desk(1280, 800);
+    pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+    let metti = |d: &mut Desk, nome: &str| {
+        let m = format!("id = \"org.indice.{}\"\nname = \"{nome}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"bin/x\"\n", nome.to_lowercase());
+        let b = haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap();
+        let f = pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+        d.settle();
+        assert!(matches!(d.fs.node(f).kind, Kind::Office(_)));
+        (f, AppKind::Pkg(pacchetti::di(&d.fs, f).unwrap()))
+    };
+    let prima = scaffali(&d);
+    let ((_, zeta), (f, alfa)) = (metti(&mut d, "Zeta"), metti(&mut d, "Alfa"));
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {zeta:?} {alfa:?}"));
+    // Una fissata in basso, l'altra spostata fra quelle per scrivere: si ritrova per id, non per numero.
+    d.show(Overlay::Indice);
+    d.settle();
+    let a = d.app_rect(zeta).unwrap();
+    d.drag_mouse(a.cx(), a.cy(), 50, d.h - 28);
+    let (a, b) = (d.app_rect(alfa).unwrap(), d.app_rect(AppKind::Files).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.x + 6, b.cy());
+    assert!(d.pinned.contains(&zeta) && scaffali(&d)[0].contains(&format!(": {alfa:?} Files")), "{:?}", scaffali(&d));
+    let (t, v, giu) = (d.tables_text(), scaffali(&d), d.pinned.clone());
+    assert!(t.contains("|@org.indice.alfa|") && t.contains(" @org.indice.zeta") && !t.contains("Pkg("), "{t}");
+    d.load_tables("");
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?} {zeta:?}"));
+    d.load_tables(&t);
+    assert_eq!((scaffali(&d), &d.pinned), (v, &giu));
+    // Portata sul Cestino si disinstalla; un'app del sistema resta dov'è.
+    d.show(Overlay::Indice);
+    d.settle();
+    let c = d.cestino_rect().unwrap();
+    for k in [alfa, AppKind::Mail] {
+        let a = d.app_rect(k).unwrap();
+        d.drag_mouse(a.cx(), a.cy(), c.cx(), c.cy());
+        d.settle();
+    }
+    assert_eq!((d.fs.node(f).parent, d.app_rect(alfa), d.app_rect(AppKind::Mail).is_some()), (d.fs.trash, None, true));
+    // Dal menu, l'altra: sparisce anche da quelle fisse e lo scaffale vuoto se ne va.
+    let a = d.app_rect(zeta).unwrap();
+    d.right(a.cx(), a.cy());
+    let it = d.menu_items.iter().find(|m| m.label == "Sposta nel Cestino").unwrap().id;
+    d.key(Key::Esc, Mods::NONE);
+    d.menu_action(it);
+    d.settle();
+    assert!(!d.pinned.contains(&zeta));
+    assert_eq!(scaffali(&d), prima);
+    // Ripristinata torna fra le installate.
+    d.fs.restore(f);
+    d.settle();
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?}"));
 }
 
 #[test]
@@ -2238,7 +2293,7 @@ fn system_tree_like_macos() {
     assert_eq!((fs.path(docs).as_str(), fs.label(docs)), ("/Users/utente/Documents", "Documenti"));
     // Le cartelle di sistema non si rinominano, non si spostano, non vanno nel cestino.
     assert!(fs.rename(docs, "x").is_err() && fs.move_to(docs, 0).is_err());
-    fs.trash_it(docs);
+    assert!(fs.trash_it(docs).is_err());
     assert_eq!(fs.node(docs).parent, fs.home);
     // Fuori posto il nome non si traduce.
     let m = fs.mkdir(docs, "Music", 0);

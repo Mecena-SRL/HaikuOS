@@ -82,6 +82,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
             Kind::Doc => "Documento",
@@ -133,6 +134,15 @@ pub struct Fs {
     pub gen: u32,
     /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 8 per file.
     pub seals: Vec<(Id, u32, Kind)>,
+    /// App installate, aperte senza installarle, e pacchetti in Applicazioni che la verifica ha
+    /// rifiutato (`pacchetti`).
+    pub installate: Vec<crate::pacchetti::Installata>,
+    pub prove: Vec<(u8, Id)>,
+    pub rifiutate: Vec<(Id, u32)>,
+    /// Chi usa il computer non è un amministratore: Applicazioni si guarda e basta.
+    pub sola_lettura: bool,
+    /// Messa dall'installer (`pacchetti::installa`), che ha già chiesto a un amministratore.
+    pub approvata: Option<Id>,
 }
 
 /// Formatta una dimensione in byte ("1,2 MB").
@@ -220,7 +230,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new() }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), installate: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -242,8 +252,9 @@ impl Fs {
         fs.music = fs.mk(h, "Music", now - 5 * 1440);
         fs.movies = fs.mk(h, "Movies", now - 9 * 1440);
         fs.trash = fs.mk(h, ".Trash", now - 1440);
-        for (i, n) in ["File", "Foto", "Musica", "Anteprima", "Terminale", "Impostazioni", "Testo", "Calcolatrice"].iter().enumerate() {
-            fs.add(fs.apps, n, Kind::App(i as u8), 2_400_000 + i as u64 * 310_000, now - 30 * 1440);
+        // Il posto unico delle app: quelle del sistema qui, quelle installate accanto (`pacchetti`).
+        for (i, a) in crate::app::ALL_APPS.iter().enumerate() {
+            fs.add(fs.apps, a.name(), Kind::App(i as u8), 0, now - 30 * 1440);
         }
         fs.add(sys, "kernel.bin", Kind::Archive, 1_079_264, now - 2 * 1440);
         let prefs = fs.mk(lib, "Preferences", now - 60 * 1440);
@@ -506,9 +517,29 @@ impl Fs {
         self.known(id).map(|k| k.2)
     }
 
-    /// Nome visibile: tradotto per le cartelle di sistema.
+    /// Nome visibile: tradotto per le cartelle di sistema, senza estensione per le app installate.
     pub fn label(&self, id: Id) -> &str {
-        self.known(id).map_or(&self.node(id).name, |k| k.1)
+        let n = &self.node(id).name;
+        match self.node(id).kind {
+            Kind::App(i) => crate::app::AppKind::from_index(i).name(),
+            Kind::Office(_) if crate::pacchetti::di(self, id).is_some() => n.rsplit_once('.').map_or(n, |x| x.0),
+            _ => self.known(id).map_or(n, |k| k.1),
+        }
+    }
+
+    /// Perché `id` non si può togliere, spostare o rinominare, se non si può: le cartelle di
+    /// sistema, le app del sistema e, per chi non è amministratore, quelle installate.
+    pub fn bloccato(&self, id: Id) -> Option<&'static str> {
+        let n = self.get(id)?;
+        if id == ROOT || self.glyph(id).is_some() {
+            Some("Cartella di sistema")
+        } else if n.parent == self.apps && matches!(n.kind, Kind::App(_)) {
+            Some("Fa parte di HaikuOS: non si toglie")
+        } else if self.sola_lettura && (n.parent == self.apps || crate::pacchetti::di(self, id).is_some()) {
+            Some("Serve un amministratore")
+        } else {
+            None
+        }
     }
 
     pub fn display_name(&self, id: Id) -> String {
@@ -562,8 +593,11 @@ impl Fs {
         if name.is_empty() || name.contains('/') {
             return Err("Nome non valido");
         }
-        if self.glyph(id).is_some() {
-            return Err("Cartella di sistema");
+        if let Some(e) = self.bloccato(id) {
+            return Err(e);
+        }
+        if crate::pacchetti::di(self, id).is_some() {
+            return Err("Il nome lo dà l'app");
         }
         let p = self.node(id).parent;
         if let Some(o) = self.lookup(p, name) {
@@ -575,10 +609,13 @@ impl Fs {
         Ok(())
     }
 
-    /// Sposta nel cestino ricordando l'origine.
-    pub fn trash_it(&mut self, id: Id) {
-        if id == ROOT || self.glyph(id).is_some() || self.node(id).parent == self.trash {
-            return;
+    /// Sposta nel cestino ricordando l'origine; un'app così si disinstalla.
+    pub fn trash_it(&mut self, id: Id) -> Result<(), &'static str> {
+        if let Some(e) = self.bloccato(id) {
+            return Err(e);
+        }
+        if self.node(id).parent == self.trash {
+            return Err("È già nel Cestino");
         }
         let from = self.node(id).parent;
         let n = self.free_name(self.trash, &self.node(id).name.clone());
@@ -587,9 +624,13 @@ impl Fs {
         node.from = Some(from);
         node.parent = t;
         node.name = n;
+        Ok(())
     }
 
     pub fn restore(&mut self, id: Id) {
+        if self.bloccato(id).is_some() {
+            return;
+        }
         if let Some(from) = self.node(id).from {
             let dir = if self.exists(from) { from } else { self.home };
             let n = self.free_name(dir, &self.node(id).name.clone());
@@ -601,7 +642,7 @@ impl Fs {
     }
 
     pub fn empty_trash(&mut self) -> usize {
-        let items = self.trash_items();
+        let items: Vec<Id> = self.trash_items().into_iter().filter(|&i| self.bloccato(i).is_none()).collect();
         let k = items.len();
         for id in items {
             self.remove(id);
@@ -629,11 +670,17 @@ impl Fs {
         if id == ROOT || self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
-        if self.glyph(id).is_some() {
-            return Err("Cartella di sistema");
+        if let Some(e) = self.bloccato(id) {
+            return Err(e);
         }
         if !self.node(dir).is_dir() {
             return Err("La destinazione non è una cartella");
+        }
+        if dir != self.trash && crate::pacchetti::di(self, id).is_some() {
+            return Err("Le app stanno in Applicazioni: per toglierla portala nel Cestino");
+        }
+        if dir == self.apps && self.sola_lettura {
+            return Err("Serve un amministratore");
         }
         let n = self.free_name(dir, &self.node(id).name.clone());
         let node = self.node_mut(id);
@@ -646,9 +693,15 @@ impl Fs {
         if self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
-        let src = self.node(id).clone();
+        if dir == self.apps && self.sola_lettura {
+            return Err("Serve un amministratore");
+        }
+        let mut src = self.node(id).clone();
+        if let Some(b) = crate::pacchetti::byte(self, id) {
+            src.kind = Kind::Office(b.into_owned()); // un'app installata sta solo su disco
+        }
         let n = self.free_name(dir, &src.name);
-        let new = self.add(dir, &n, src.kind.clone(), src.size, now);
+        let new = self.add(dir, &n, src.kind, src.size, now);
         let n = self.node_mut(new);
         (n.tags, n.rating, n.note) = (src.tags, src.rating, src.note);
         for c in self.all_children(id) {

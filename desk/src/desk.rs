@@ -391,7 +391,7 @@ fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks)
+    matches!(k, AppKind::Pkg(_) | AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -533,7 +533,9 @@ pub struct Desk {
     aiuto: aiuto::Aiuto,
     fogli: fogli::Fogli,
     right: bool,
-    ctx_target: u8,
+    ctx_target: Option<AppKind>,
+    /// `Fs::gen` dell'ultimo sguardo ad Applicazioni (`segui_app`).
+    app_gen: u32,
     pub query: ui::TextField,
     search_sel: usize,
     /// Utenti del sistema (`/Library/Accounts`): schermata di blocco, Impostazioni, Server.
@@ -786,7 +788,8 @@ impl Desk {
             aiuto: Default::default(),
             fogli: Default::default(),
             right: false,
-            ctx_target: 0,
+            ctx_target: None,
+            app_gen: u32::MAX,
             query: ui::TextField::default(),
             search_sel: 0,
             // Primo avvio: l'amministratore senza password va scritto in /Library/Accounts.
@@ -1129,6 +1132,7 @@ impl Desk {
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
+            AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
         }
     }
 
@@ -1230,6 +1234,15 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
+        // Un'app installata parte; dal Cestino no: prima si rimette a posto.
+        if let Some(n) = crate::pacchetti::di(&self.fs, f) {
+            if self.fs.node(f).parent == self.fs.trash {
+                self.notify(AppKind::Files, &self.fs.display_name(f), "È nel Cestino: rimettila a posto per aprirla.");
+            } else {
+                self.open(AppKind::Pkg(n), None);
+            }
+            return;
+        }
         // Aprire un archivio lo estrae accanto a sé e apre quel che n'esce (come GNOME File e il Mac).
         let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f) } else { Some(f) };
         if let Some(f) = f.filter(|&f| self.fs.exists(f)) {
@@ -1252,6 +1265,9 @@ impl Desk {
     /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
     /// estensione (se la sa aprire), se no quella del sistema.
     pub fn apps_per(&self, f: Id) -> Vec<AppKind> {
+        if let Some(n) = crate::pacchetti::di(&self.fs, f) {
+            return vec![AppKind::Pkg(n)];
+        }
         let n = self.fs.node(f);
         let mut v = apps_for_file(&n.kind, &n.name);
         let e = estensione(&n.name);
@@ -1264,7 +1280,7 @@ impl Desk {
 
     pub fn app_per(&self, f: Id) -> AppKind {
         let n = self.fs.node(f);
-        app_predefinita(&n.kind, &n.name, &self.predefinite)
+        crate::pacchetti::di(&self.fs, f).map_or_else(|| app_predefinita(&n.kind, &n.name, &self.predefinite), AppKind::Pkg)
     }
 
     /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
@@ -1611,6 +1627,52 @@ impl Desk {
         }
     }
 
+    /// Le app installate, da aprire.
+    fn installate(&self) -> impl Iterator<Item = AppKind> {
+        crate::pacchetti::elenco(&self.fs).into_iter().map(AppKind::Pkg)
+    }
+
+    /// All'avvio, dal kernel: un'app trovata su disco (nome del file, byte, nel Cestino).
+    pub fn carica_app(&mut self, id: &str, b: &[u8], cestino: bool) -> bool {
+        let ok = crate::pacchetti::carica(&mut self.fs, id, b, cestino);
+        if ok && !cestino {
+            self.ia_completa();
+        }
+        ok
+    }
+
+    /// Applicazioni o Cestino cambiati: Indice, Orizzonte e finestre seguono (`pacchetti`).
+    fn segui_app(&mut self) {
+        use crate::pacchetti::Cambio;
+        self.fs.sola_lettura = !self.acc.user(self.uid).is_some_and(|u| u.admin);
+        if self.fs.gen == self.app_gen {
+            return;
+        }
+        let cambi = crate::pacchetti::sync(&mut self.fs);
+        if !cambi.is_empty() {
+            self.ia_completa();
+            self.scene_ok = false;
+        }
+        for c in cambi {
+            match c {
+                Cambio::Messa(_) => self.icons.scorda(),
+                Cambio::Tolta(n) => {
+                    let k = AppKind::Pkg(n);
+                    if crate::pacchetti::file_di(&self.fs, n).is_none() {
+                        // Chiusa subito, anche se era fra i fogli che si possono riaprire.
+                        for id in self.wins.iter().filter(|w| w.app.kind() == k).map(|w| w.id).collect::<Vec<_>>() {
+                            self.terminate(id);
+                        }
+                        self.closed.take_if(|c| c.0.app.kind() == k);
+                        self.pinned.retain(|a| *a != k);
+                    }
+                }
+                Cambio::NonSalvata(n) => self.notify(AppKind::Installer, crate::pacchetti::nome(n), "Resta solo finché il computer è acceso: il disco non l'ha salvata."),
+            }
+        }
+        self.app_gen = self.fs.gen;
+    }
+
     pub fn quit(&mut self, k: AppKind) {
         let ids: Vec<u32> = self.wins.iter().filter(|w| w.app.kind() == k).map(|w| w.id).collect();
         for id in ids {
@@ -1820,7 +1882,7 @@ impl Desk {
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
-        let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|a| format!(" {a:?}")).collect::<String>()) };
+        let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|&a| format!(" {}", indice::segno(a))).collect::<String>()) };
         t + &barra + &fisse + &self.ia_testo() + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
@@ -1862,7 +1924,7 @@ impl Desk {
                 }
             } else if let Some(r) = l.strip_prefix("fisse") {
                 let v = self.ia_app();
-                self.pinned = r.split(' ').filter_map(|n| v.iter().copied().find(|a| format!("{a:?}") == n)).collect();
+                self.pinned = r.split(' ').filter_map(|n| v.iter().copied().find(|&a| indice::segno(a) == n)).collect();
             } else if let Some(r) = l.strip_prefix("usato ") {
                 self.load_used(Some(r));
             } else if let Some(r) = l.strip_prefix("memo ") {
@@ -2127,7 +2189,9 @@ impl Desk {
         let Some((p, l)) = self.diario.pop() else { return };
         match p {
             Passo::Cestino(f) if self.fs.exists(f) => self.fs.restore(f),
-            Passo::Nuovo(f) if self.fs.exists(f) => self.fs.trash_it(f),
+            Passo::Nuovo(f) if self.fs.exists(f) => {
+                let _ = self.fs.trash_it(f);
+            }
             Passo::Scelte(c, q) => {
                 (self.cfg, self.focus_mode) = (c, q);
                 self.restyle();
@@ -2292,6 +2356,22 @@ impl Desk {
         self.acc.user(self.uid).is_some_and(|u| u.admin && (fresh || !u.has_password()))
     }
 
+    /// `Req::Unlock` vuole la password di chi è entrato; per installare un'app, se non è un
+    /// amministratore, quella di un amministratore.
+    fn unlock_mia(&self) -> bool {
+        self.unlock_for.is_some_and(|k| k != AppKind::Installer || self.acc.user(self.uid).is_some_and(|u| u.admin))
+    }
+
+    /// Password giusta: chi l'aveva chiesta va avanti.
+    fn sblocca(&mut self) {
+        self.overlay = Overlay::None;
+        self.lock_msg = "";
+        let k = self.unlock_for.take();
+        if let Some(i) = self.wins.iter().rposition(|w| Some(w.app.kind()) == k) {
+            self.wins[i].app.go("sblocca");
+        }
+    }
+
     fn admin_key(&mut self, k: Key, m: Mods) {
         let admins = self.admins();
         match k {
@@ -2301,24 +2381,17 @@ impl Desk {
                 self.unlock_for = None;
                 self.query.set("");
             }
-            Key::Tab if admins.len() > 1 && self.unlock_for.is_none() => {
+            Key::Tab if admins.len() > 1 && !self.unlock_mia() => {
                 self.admin_sel = (self.admin_sel + 1) % admins.len();
                 self.query.set("");
                 self.lock_msg = "";
             }
-            Key::Enter if self.unlock_for.is_some() => {
+            Key::Enter if self.unlock_mia() => {
                 let pw = self.query.text.clone();
                 self.query.set("");
                 let name = self.acc.user(self.uid).map(|u| u.name.clone()).unwrap_or_default();
                 match self.acc.login(&name, &pw, self.now) {
-                    Ok(_) => {
-                        self.overlay = Overlay::None;
-                        self.lock_msg = "";
-                        let k = self.unlock_for.take();
-                        if let Some(i) = self.wins.iter().rposition(|w| Some(w.app.kind()) == k) {
-                            self.wins[i].app.go("sblocca");
-                        }
-                    }
+                    Ok(_) => self.sblocca(),
                     Err(haiku_accounts::Error::Wait(_)) => self.lock_msg = "Troppi tentativi: attendi",
                     Err(_) => self.lock_msg = "Password errata",
                 }
@@ -2328,6 +2401,8 @@ impl Desk {
                 let pw = self.query.text.clone();
                 self.query.set("");
                 match self.acc.confirm_admin(uid, &pw, self.now) {
+                    // Vale solo per questa installazione.
+                    Ok(_) if self.unlock_for.is_some() => self.sblocca(),
                     Ok(until) => {
                         // Per 5 minuti solo se conferma l'utente della sessione; un altro
                         // amministratore autorizza solo questa volta.
@@ -2354,12 +2429,12 @@ impl Desk {
     /// Titolo, perché e di chi è la password: per il riquadro e per il lettore di schermo.
     fn admin_testi(&self) -> [String; 3] {
         let admins = self.admins();
-        let mine = self.unlock_for.is_some();
+        let (mine, inst) = (self.unlock_mia(), self.unlock_for == Some(AppKind::Installer));
         let uid = if mine { Some(self.uid) } else { admins.get(self.admin_sel).copied() };
         let name = uid.and_then(|u| self.acc.user(u)).map_or(String::new(), |u| u.name.clone());
-        let what = if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
+        let what = if inst { "Un'app nuova entra in Applicazioni, per tutti." } else if mine { "Le foto nascoste si aprono con la tua password." } else if self.admin_for == Some(AppKind::Disks) { "Dischi può cancellare dati e partizioni." } else { "Server cambia utenti, condivisioni e servizi." };
         let altro = if admins.len() > 1 && !mine { " (Tab: altro amministratore)" } else { "" };
-        [(if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }).into(), what.into(), format!("Password di {name}{altro}")]
+        [(if inst { "Installare l'app?" } else if mine { "Nascoste è chiusa" } else { "Serve un amministratore" }).into(), what.into(), format!("Password di {name}{altro}")]
     }
 
     /// La password pende dalla barra di sistema, l'unica zona che nessuna app copre né disegna
@@ -2534,6 +2609,7 @@ impl Desk {
     pub fn tick(&mut self, now_ms: u32) -> bool {
         let dt = now_ms.wrapping_sub(self.now);
         self.now = now_ms;
+        self.segui_app();
         let dur = self.cfg.anim_ms.max(1);
         // Conto alla rovescia sulla schermata di blocco dopo troppi errori.
         let mut busy = self.overlay == Overlay::Lock && self.acc.users().iter().filter(|u| !u.disabled).nth(self.login_sel).is_some_and(|u| self.acc.wait(&u.name, now_ms) > 0);
@@ -4204,14 +4280,21 @@ impl Desk {
         b.filter(|b| b.1 != AppKind::Files).map(|(r, k)| (r, Some(k)))
     }
 
+    /// Nel Cestino (un'app così si disinstalla), o l'avviso del perché no.
+    fn butta(&mut self, f: Id) {
+        match self.fs.trash_it(f) {
+            Ok(()) => self.segna(Passo::Cestino(f), "Sposta nel Cestino"),
+            Err(e) => self.notify(AppKind::Files, &self.fs.display_name(f), e),
+        }
+    }
+
     /// Rilascio dei file portati: l'app su cui cadono li apre, il Cestino li butta.
     fn lascia(&mut self, x: i32, y: i32) {
         let v = self.portati(x, y);
         match self.bersaglio(x, y).filter(|_| !v.is_empty()) {
             Some((_, None)) => {
                 for f in v {
-                    self.fs.trash_it(f);
-                    self.segna(Passo::Cestino(f), "Sposta nel Cestino");
+                    self.butta(f);
                 }
                 self.desk_sel = None;
             }
@@ -4244,7 +4327,7 @@ impl Desk {
                             v.push(MenuItem::sep());
                             v.push(MenuItem::new("Esci", "Ctrl Q", 902));
                         }
-                        self.ctx_target = k as u8;
+                        self.ctx_target = Some(k);
                         v
                     }
                     // Linguetta: il menu della finestra (riduci, massimizza, affianca, tavolo, chiudi).
@@ -4811,8 +4894,7 @@ impl Desk {
             return self.annulla_diario();
         } else if k == Key::Delete && self.overlay == Overlay::None {
             if let Some(f) = self.desk_sel.take() {
-                self.fs.trash_it(f);
-                self.segna(Passo::Cestino(f), "Sposta nel Cestino");
+                self.butta(f);
             }
         }
         if k == Key::Esc {
@@ -5438,19 +5520,18 @@ impl Desk {
                 }
             }
             900 => {
-                let k = AppKind::from_index(self.ctx_target);
-                let k = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target).unwrap_or(k);
-                self.open(k, None);
+                if let Some(k) = self.ctx_target {
+                    self.open(k, None);
+                }
             }
             902 => {
-                let k = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target);
-                if let Some(k) = k {
+                if let Some(k) = self.ctx_target {
                     self.quit(k);
                 }
             }
             903 => self.show_overlay(Overlay::Mission),
             904 => {
-                if let Some(k) = ALL_APPS.iter().copied().find(|a| *a as u8 == self.ctx_target) {
+                if let Some(k) = self.ctx_target {
                     if !self.pinned.contains(&k) {
                         self.pinned.push(k);
                     }
@@ -5458,7 +5539,7 @@ impl Desk {
             }
             905 => {
                 let t = self.ctx_target;
-                self.pinned.retain(|a| *a as u8 != t);
+                self.pinned.retain(|a| Some(*a) != t);
             }
             906 => self.open_settings("dock"),
             910 => {
@@ -5561,8 +5642,7 @@ impl Desk {
             }
             929 => {
                 if let Some(f) = self.desk_sel.take() {
-                    self.fs.trash_it(f);
-                    self.segna(Passo::Cestino(f), "Sposta nel Cestino");
+                    self.butta(f);
                 }
             }
             970..=979 => {
@@ -5657,7 +5737,7 @@ impl Desk {
         if let Some(val) = haiku_calcolatrice::calcola(&q) {
             v.push((AppIcon::Calculator, format!("= {val}"), "Calcolatrice".into(), SearchHit::Calc));
         }
-        for &a in ALL_APPS.iter().chain([AppKind::About, AppKind::Fonts].iter()) {
+        for a in ALL_APPS.iter().copied().chain([AppKind::About, AppKind::Fonts]).chain(self.installate()) {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
                 v.push((a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a)));
             }
@@ -5672,17 +5752,19 @@ impl Desk {
         v.extend(self.search_commands(&q).into_iter().take(5));
         for f in self.fs.search(crate::fs::ROOT, &q, 12) {
             let n = self.fs.node(f);
-            if matches!(n.kind, Kind::App(_)) {
+            if matches!(n.kind, Kind::App(_)) || crate::pacchetti::di(&self.fs, f).is_some() {
                 continue;
             }
             let parent = self.fs.display_name(n.parent);
-            v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("{} — {}", n.type_name(), parent), SearchHit::File(f)));
+            v.push((icona_di(&self.fs, f), self.fs.display_name(f), format!("{} — {}", n.type_name(), parent), SearchHit::File(f)));
         }
         // Dentro i documenti: righe di testo e metadati.
         for (f, snip) in self.fs.search_content(&q, 8) {
             let n = self.fs.node(f);
-            v.push((file_icon(&n.kind, &n.name), n.name.clone(), format!("«{}»", snip), SearchHit::File(f)));
+            v.push((icona_di(&self.fs, f), n.name.clone(), format!("«{}»", snip), SearchHit::File(f)));
         }
+        // Chi si chiama proprio così viene per primo, prima di chi c'entra per un sinonimo.
+        v.sort_by_key(|r| crate::fs::lower(&r.1) != q && crate::fs::lower(crate::lang::tr(&r.1)) != q);
         // I file prima dei comandi solo se uno comincia proprio così; al più quattro cose per gruppo.
         let file = v.iter().any(|h| matches!(h.3, SearchHit::File(_)) && crate::fs::lower(&h.1).starts_with(&q));
         let ordine = if file { ["App", "File", "Comandi e impostazioni"] } else { ["App", "Comandi e impostazioni", "File"] };
@@ -6155,8 +6237,7 @@ impl Desk {
         // Cosa si porta: il segno del primo file accanto al puntatore, col numero se sono di più.
         let v = self.portati(self.mx, self.my);
         if let Some(&f) = v.first() {
-            let (th, n) = (self.th, self.fs.node(f));
-            let ic = file_icon(&n.kind, &n.name);
+            let (th, ic) = (self.th, icona_di(&self.fs, f));
             // Sotto e a destra del puntatore; in fondo allo schermo (sull'Orizzonte) sopra.
             let y = if self.my + 52 > self.h { self.my - 48 } else { self.my + 12 };
             let r = Rect::new((self.mx + 12).min(self.w - 40), y, 36, 36);
@@ -6496,7 +6577,7 @@ impl Desk {
                 p.rrect(tr.inset(-2), 2, rgb(0xFFFFFF));
                 p.image(b, tr, 0);
             } else {
-                draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), ir);
+                draw_app(p, &mut self.icons, icona_di(&self.fs, id), ir);
             }
             let lr = Rect::new(r.x + 2, ir.b() + 4, r.w - 4, th.fs_small + 6);
             let tw = p.text_w(th.fs_small, &n.name).min(lr.w);
@@ -8071,9 +8152,10 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
-        AppKind::Installer => "Installa le app dai pacchetti .hpk",
+        AppKind::Installer => "Installa e apre le app scaricate",
         AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Proprieta => "Tipo, app, posizione e dettagli di un file",
+        AppKind::Pkg(n) => crate::pacchetti::origine_nome(crate::pacchetti::origine(n)).unwrap_or("Applicazione"),
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }
@@ -8096,7 +8178,7 @@ impl Desk {
         }
         let fs = &self.fs;
         match self.launcher_cat {
-            0 => fs.recents.iter().rev().filter_map(|&f| fs.get(f).filter(|n| !n.is_dir()).map(|n| (file_icon(&n.kind, &n.name), fs.display_name(f), format!("{} — {}", n.type_name(), fs.display_name(n.parent)), SearchHit::File(f)))).collect(),
+            0 => fs.recents.iter().rev().filter_map(|&f| fs.get(f).filter(|n| !n.is_dir()).map(|n| (icona_di(fs, f), fs.display_name(f), format!("{} — {}", n.type_name(), fs.display_name(n.parent)), SearchHit::File(f)))).collect(),
             1 => NEW_SHEETS.iter().map(|&(a, t)| (a.icon(), t.into(), a.name().into(), SearchHit::App(a))).collect(),
             2 => self.ia_app().into_iter().map(|a| (a.icon(), a.name().into(), app_desc(a).into(), SearchHit::App(a))).collect(),
             3 => [fs.home, fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies, fs.trash].into_iter().map(|d| (if d == fs.trash { AppIcon::Trash } else { AppIcon::Folder }, fs.display_name(d), fs.path(d), SearchHit::Place(d))).collect(),
@@ -8303,6 +8385,11 @@ impl Desk {
         }
         self.release(x1, y1);
         self.now += 500;
+    }
+
+    /// Dov'è il Cestino sull'Orizzonte: per le prove.
+    pub fn cestino_rect(&self) -> Option<Rect> {
+        self.dock_layout().0.into_iter().find(|d| d.0 == DockItem::Trash).map(|d| d.1)
     }
 
     /// Per i test: icona di un'app nel dock.
@@ -8584,7 +8671,7 @@ impl Desk {
             }
             _ => {
                 let s = body.h.min(160);
-                draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), Rect::new(body.cx() - s / 2, body.cy() - s * 3 / 4, s, s));
+                draw_app(p, &mut self.icons, icona_di(&self.fs, f), Rect::new(body.cx() - s / 2, body.cy() - s * 3 / 4, s, s));
                 let info = if n.is_dir() { format!("Cartella — {} elementi", self.fs.count(f)) } else { format!("{} — {}", n.type_name(), crate::fs::human_size(n.size)) };
                 p.text_center(Rect::new(body.x, body.cy() + s / 3, body.w, th.fs + 8), th.fs, &info, th.text2, Weight::Regular);
             }

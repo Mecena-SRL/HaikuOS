@@ -308,8 +308,7 @@ impl Photos {
     fn trash(&mut self, cx: &mut Ctx) {
         let Some(id) = self.open else { return };
         let (list, name) = (self.photos(cx.fs), String::from(cx.fs.label(id)));
-        cx.fs.trash_it(id);
-        if cx.fs.node(id).parent != cx.fs.trash {
+        if cx.fs.trash_it(id).is_err() {
             return;
         }
         let k = list.iter().position(|&x| x == id).unwrap_or(0);
