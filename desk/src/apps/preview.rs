@@ -73,6 +73,11 @@ impl App for Preview {
         self.doc.is_some() && k == Key::F(9)
     }
 
+    /// Il pannello di Okular è la barra laterale: il suo tasto lo mette il sistema accanto ai cerchi.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None]
+    }
+
     fn head(&self) -> Vec<MenuItem> {
         if let Some(d) = &self.doc {
             return d.head();

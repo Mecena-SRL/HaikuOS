@@ -688,6 +688,13 @@ pub trait App {
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
     }
+    /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
+    /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
+    /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
+    /// prima del nome.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [None, None]
+    }
     /// Telefono a tocco, riga del titolo: il titolo della pagina se non è la prima (più piccolo,
     /// accanto a ‹; vuoto se la pagina ha già il suo nome in grande). `None`: il titolo dell'app.
     fn pagina(&self) -> Option<String> {

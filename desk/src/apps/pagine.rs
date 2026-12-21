@@ -522,7 +522,6 @@ impl Doc {
 
     pub fn head(&self) -> Vec<MenuItem> {
         vec![
-            MenuItem::new("Pannello", "F9", 624).sym(Sym::Columns).on(self.side.is_some()),
             MenuItem::new("Segnalibro", "Ctrl B", 628).sym(Sym::Star).on(self.marks.contains(&self.page)),
             MenuItem::new("Cerca", "Ctrl F", 629).sym(Sym::Search).on(self.find.is_some()),
         ]

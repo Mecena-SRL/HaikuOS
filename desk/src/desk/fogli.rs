@@ -197,6 +197,15 @@ impl Desk {
         if self.wins[i].app.head_tool() {
             return self.paint_pills(p, i, &tabs, end, focus);
         }
+        // Il nome finisce dove finisce la curva dell'angolo, non dentro (Ivan 21/12/2026, «libero, a 20
+        // punti»).
+        let end = if self.menu_button(&f).is_some() { end } else { f.r() - self.win_rad() + 2 };
+        // Tasti di sistema: la barra laterale dopo i cerchi, l'ispettore prima del nome; tondi alti come
+        // la capsula dei verbi, poi 8 punti.
+        let lati = self.wins[i].app.lati();
+        let lw = |k: usize| if lati[k].is_some() { b + 14 } else { 0 };
+        let (lb, rb) = (lw(0), lw(1));
+        let start = start + lb;
         let more = if n > 6 { format!("+{}", n - 6) } else { String::new() };
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
         // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
@@ -206,7 +215,7 @@ impl Desk {
         // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
         // così col poco spazio (telefono a tasti) non resta «… · Appunti».
         let base = tabs.len() as i32 * (gk + pad) + chip;
-        let per = if tabs.len() == 1 { (end - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
+        let per = if tabs.len() == 1 { (end - rb - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - rb - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
         let (name, title) = (self.wins[i].app.kind().name(), self.wins[i].app.title(&self.fs));
         let sub = format!("·  {name}");
         let (sw, tw0) = (p.text_w(ts, &sub) + 8, p.text_w_ex(ts, &title, Face::Ui, Weight::Bold));
@@ -216,7 +225,7 @@ impl Desk {
         let short = verbs.iter().any(|v| v.sym.is_some());
         // La capsula dei verbi, poi 15 punti come dai cerchi alla capsula.
         let vt = if verbs.is_empty() { 0 } else { sum(if short { &icon } else { &full }) + 23 };
-        let room = end - start - base - tw0 - 8 - vt;
+        let room = end - rb - start - base - tw0 - 8 - vt;
         let riga = if tabs.len() == 1 && self.unica_qui() { self.wins[i].app.riga(p, &th) } else { None };
         let sale = riga.filter(|v| tw0 <= per && v[2] <= room);
         let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
@@ -282,7 +291,7 @@ impl Desk {
         p.fill(Rect::new(f.x, f.y + hh - 1, a - f.x, 1), th.sep);
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
         // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
-        let zone = Rect::new(start + 8, f.y, tabs_x - start - 16, hh);
+        let zone = Rect::new(start + 8, f.y, tabs_x - rb - start - 16, hh);
         // La riga salita sta al centro del foglio dopo i verbi; quella dell'app con la barra (File)
         // prende tutto lo spazio, come il percorso nell'intestazione di Dolphin. Sale e scende in 200 ms.
         let (tool, now, old, su) = (self.wins[i].app.has_toolbar(), self.now, self.wins[i].unica, sale.is_some());
@@ -316,6 +325,19 @@ impl Desk {
         let mid = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
         let mut vx = mid + (zone.x + 6 - mid) * e / 1024;
         let mut tip = None;
+        for (k, l) in lati.iter().enumerate() {
+            let Some((id, on)) = *l else { continue };
+            // 15 punti dai cerchi e dal nome, come la capsula dei verbi.
+            let r = Rect::new(if k == 0 { start - lb + 8 } else { tabs_x - rb + 3 }, f.y + (hh - b) / 2 - 3, b + 6, b + 6);
+            let (s, label, key) = if k == 0 { (Sym::Lato, "Barra laterale", "F9") } else { (Sym::Ispettore, "Ispettore", "Ctrl Alt I") };
+            p.rrect(r, r.h / 2, if on { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
+            draw_sym(p, &mut self.icons, s, r.centered(ik, ik), if on { th.accent } else if focus { th.text } else { th.text3 });
+            let it = MenuItem::new(label, key, id).sym(s).on(on);
+            if hot(&r) {
+                tip = Some((r, format!("{} · {}", it.label, crate::lang::tr(key))));
+            }
+            hits.push((r, Head::Verb(it)));
+        }
         if total > 0 {
             p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
         }

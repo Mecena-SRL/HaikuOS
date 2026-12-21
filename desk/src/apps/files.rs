@@ -1570,6 +1570,11 @@ impl App for Files {
         }
         core::mem::take(&mut self.dirty) | gone
     }
+    /// Barra laterale (Luoghi, F9) e ispettore (Informazioni, Ctrl+Alt+I): i tasti li mette il sistema;
+    /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        [Some((144, if self.stretto { self.side_over } else { self.places })), (!self.stretto).then_some((125, self.info))]
+    }
     /// Tasti di Dolphin prima del sistema: F3 divisa, F4 terminale, F5 ricarica, F6 percorso, F7
     /// cartelle, F9 luoghi, F10 nuova cartella, F12 anteprime, Ctrl+H nascosti,
     /// Ctrl+W chiude la scheda.
@@ -2607,6 +2612,8 @@ impl App for Files {
             161..=165 => self.group = GROUPS[(id - 161) as usize].0,
             139 => self.go(cx.fs.home),
             143 => self.hidden = !self.hidden,
+            // Luoghi, anche dal tasto di sistema: sul foglio stretto si apre sopra il contenuto (F9).
+            144 if self.stretto => self.side_over = !self.side_over,
             144 => self.places = !self.places,
             159 => self.folders = !self.folders,
             158 => self.previews = !self.previews,
