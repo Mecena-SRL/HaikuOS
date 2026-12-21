@@ -25,7 +25,7 @@
     add('#cieli', `<div><div class="campione" style="height:96px;background:linear-gradient(${val('cielo-alto', l)},${val('cielo-basso', l)});box-shadow:inset 0 -14px 18px -8px ${val('alone', l)}"></div><b style="font-size:12px;display:block;margin-top:6px">${n}</b><span class="nota">${h}</span></div>`));
 
   for (const th of LUCI) add('#seiluci', `<div class="luce" data-theme="${th.id}"><div class="cielo luce-cielo"><div class="foglio davanti hk">
-    <div class="intestazione"><span class="angolo"></span><div class="linguetta"><i data-s="testo"></i><span class="titolo">${th.name}</span></div><div class="destra"><span class="sigillo"></span></div></div>
+    <div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nome">${th.name}</span></div>
     <div style="padding:12px 16px 14px;display:flex;flex-direction:column;gap:5px">
       <div style="font-size:13px">Inchiostro: il testo che leggi.</div>
       <div style="font-size:13px;color:var(--inchiostro-2)">Inchiostro 2: le cose secondarie.</div>
@@ -53,7 +53,7 @@
   for (const t of TOKENS.spacing.tokens) add('#spaziature', `<div class="spazio"><code>${t.name}</code><i style="width:${parseInt(t.value) * 4}px"></i><span class="nota" style="font-size:12px">${t.usage}</span></div>`);
   add('#spaziature', '<p class="didascalia">Le barre sono ingrandite 4 volte.</p>');
   add('#altezze', `<tr><th></th><th>Scrivania</th><th>Telefono, tablet</th><th>Tastierino</th><th>TV, console</th><th>Terminale</th></tr>
-    ${[['Riga di elenco e menu', 26, 44, 22, 48, '1 cella'], ['Intestazione del foglio', 32, 52, 20, 48, '1 cella'], ['Barra di sistema', 26, 28, 14, '—', '1 cella'], ['Orizzonte', 38, 48, '22 (tasti funzione)', '48 (riga del pad)', '1 cella'],
+    ${[['Riga di elenco e menu', 26, 44, 22, 48, '1 cella'], ['Intestazione del foglio', 40, 52, 20, 48, '1 cella'], ['Comandi del foglio', '20, passo 25', '22 sul tablet', '—', '—', '—'], ['Barra di sistema', '30 (isole 26)', 28, 14, '—', '1 cella'], ['Orizzonte', 38, 48, '22 (tasti funzione)', '48 (riga del pad)', '1 cella'],
        ['Segno', 16, 24, 16, '24–32', '1 carattere'], ['Corpo del testo', 13, 16, 13, 20, '8×16'], ['Bersaglio minimo', 24, 44, 'un tasto', 'il fuoco', 'una cella']].map(r => `<tr><td>${r[0]}</td>${r.slice(1).map(x => `<td>${x}</td>`).join('')}</tr>`).join('')}`);
 
   const GRIGLIE = [
@@ -84,8 +84,8 @@
     add('#angoli', `<div class="angolo-c"><div class="forma" style="border-radius:${r};width:${w}"></div><b style="font-size:13px">${{ '26%': 'tessera · 26%', '999px': 'pillola', '50%': 'tondo' }[t.value] || parseInt(t.value) + ' punti'}</b><span class="nota" style="font-size:12px;line-height:16px">${t.usage}</span></div>`);
   }
   for (const [l, n] of [['giorno', 'Giorno'], ['sera', 'Sera'], ['notte', 'Notte']]) add('#livelli', `<div class="livello cielo" data-theme="${l}">
-    <div class="foglio hk" style="position:absolute;left:22px;top:22px;width:200px;height:150px"><div class="intestazione"><span class="angolo"></span><div class="linguetta"><span class="titolo" style="font-size:14px">Dietro</span></div></div></div>
-    <div class="foglio davanti hk" style="position:absolute;left:120px;top:62px;width:230px;height:140px"><div class="intestazione"><span class="angolo"></span><div class="linguetta"><span class="titolo" style="font-size:14px">Davanti</span></div><div class="destra"><span class="sigillo"></span></div></div></div>
+    <div class="foglio hk" style="position:absolute;left:22px;top:22px;width:200px;height:150px"><div class="intestazione"><span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nome">Dietro</span></div></div>
+    <div class="foglio davanti hk" style="position:absolute;left:120px;top:62px;width:230px;height:140px"><div class="intestazione"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="nome">Davanti</span></div></div>
     <div class="menu hk" style="position:absolute;left:250px;top:120px;min-width:0;width:130px"><div class="voce prima">Apri</div><div class="voce">Rinomina</div></div>
     <span class="etichetta" style="position:absolute;left:14px;bottom:12px">${n}</span></div>`);
   for (const t of TOKENS.durata.tokens) {
@@ -215,9 +215,9 @@
     ['Domanda', '«Svuotare il Cestino? I 12 elementi spariranno per sempre.» <span class="pulsante" style="height:24px">Annulla</span> <span class="pulsante grave" style="height:24px">Svuota il Cestino</span>', '«Sei sicuro?» <span class="pulsante" style="height:24px">Sì</span> <span class="pulsante" style="height:24px">No</span>']];
   for (const [t, si, no] of ES) add('#esempi', `<div><h4 class="sez" style="margin-bottom:6px">${t}</h4><div class="si-no hk"><div class="si"><b class="esito">${S('riuscito', 14)} Così</b>${si}</div><div class="no"><b class="esito">${S('errore', 14)} Non così</b>${no}</div></div></div>`);
   add('#glossario', '<tr><th>Invece di</th><th>Diciamo</th></tr>' + [['Finestra', 'Foglio'], ['Desktop virtuale, area di lavoro', 'Tavolo'], ['Dock, barra delle applicazioni', 'Orizzonte'], ['Start, Launchpad, menu delle app', 'Indice'], ['Spotlight, ricerca', 'Cerca'],
-    ['Widget', 'Ritaglio'], ['Notifica', 'Biglietto'], ['Centro notifiche', 'Diario'], ['Salva', 'si salva da sola · Sigilla una versione'], ['Chiudi (×)', 'Sigillo'], ['Menu hamburger', '☰, si legge «Menu»'], ['Impostazioni rapide', 'Pannello rapido'],
+    ['Widget', 'Ritaglio'], ['Notifica', 'Biglietto'], ['Centro notifiche', 'Diario'], ['Salva', 'si salva da sola · Sigilla una versione'], ['Chiudi, riduci, ingrandisci', 'I tre cerchi: corallo, ambra, luce'], ['Menu hamburger', '☰, si legge «Menu»'], ['Impostazioni rapide', 'Regolazioni (pannello rapido)'],
     ['Utente, account', 'Persona'], ['Cartella Home', 'Casa'], ['Download', 'Scaricati'], ['Badge', 'Distintivo'], ['Rubrica (sul tastierino)', 'Contatti, come dappertutto']].map(([a, b]) => `<tr><td style="color:var(--inchiostro-3)">${a}</td><td><b>${b}</b></td></tr>`).join(''));
-  const IMP = [['mostra', 'Contrasto', 'Testo almeno 4,5:1, segni e bordi 3:1, Contrasto alto 7:1.', '276 prove su 6 luci'], ['mouse', 'Bersagli', '24 punti col puntatore, 44 col dito, il fuoco sulla TV.', 'Misure per forma, tavola 06'],
+  const IMP = [['mostra', 'Contrasto', 'Testo almeno 4,5:1, segni e bordi 3:1, Contrasto alto 7:1.', '312 prove su 6 luci'], ['mouse', 'Bersagli', '24 punti col puntatore, 44 col dito, il fuoco sulla TV.', 'Misure per forma, tavola 06'],
     ['tastiera', 'Tastiera dappertutto', 'Tutto si raggiunge con Tab, frecce, Invio ed Esc; il fuoco si vede sempre.', 'Anello di 2 punti, 3:1'], ['etichetta', 'Mai solo colore', 'Ogni stato ha un segno e una parola.', 'Etichette, biglietti, terminale'],
     ['zoom-avanti', 'Testo più grande', 'Fino al 200%: crescono anche righe e bersagli, i fogli scorrono.', 'Nessuna parola tagliata'], ['ferma', 'Movimento ridotto', 'Tutte le durate a zero, niente che scorre da solo.', 'durata-* = 0'],
     ['info', 'Lettore di schermo', 'Ogni segno ha il nome del suo cartellino; l’ordine di lettura è quello del fuoco.', 'Nomi in icone.js'], ['persona', 'Mano sinistra', 'Tasti del mouse scambiati, pollice a sinistra sul telefono.', 'Impostazioni › Persone'],

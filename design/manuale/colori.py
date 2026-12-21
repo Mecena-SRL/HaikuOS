@@ -39,6 +39,10 @@ PIGMENTI = {'sabbia': ('#C97C14', '#F5B83D'), 'lago': ('#2B6FD8', '#33C8F5'), 's
             'glicine': ('#7653D6', '#B68CFF'), 'ardesia': ('#5A6A80', '#93A0B2')}
 ACCENTI = {'luce': ('#2B59E8', '#33C8F5'), 'mare': ('#0B7A80', '#2DD4BF'), 'viola': ('#6A45D0', '#B68CFF'),
            'ambra': ('#A35F00', '#F5B83D'), 'rosa': ('#C2336F', '#FF7AB6'), 'inchiostro': ('#0D1B2E', '#EEF2F6')}
+# I tre comandi del foglio: colori fissi a ogni ora (Ivan 21/12/2026, «Corallo, ambra, luce»).
+# Riposo, passaggio, premuto, segno.
+COMANDI = {'chiudi': ('#E8482B', '#CF3A20', '#B32F18', '#FFFFFF'), 'riduci': ('#FFC61A', '#F7B400', '#DE9A00', '#0D1B2E'),
+           'ingrandisci': ('#2E6CF6', '#1F58DE', '#1947BB', '#FFFFFF')}
 USO = {
  'carta': "Fondo dei fogli (finestre), dei menu e dei biglietti: carta calda di giorno, quasi nero di sera. Ci si scrive con `inchiostro`, `inchiostro-2`, `inchiostro-3`.",
  'carta-incavo': "Fondo incavato: barra laterale, barre, riga in fondo, fumetti ricevuti. Di giorno una carta più calda, di sera un tono sopra la carta. Regge gli stessi inchiostri.",
@@ -71,6 +75,13 @@ for k in PIGMENTI: USO['pigmento-' + k] = "Fondo pieno delle tessere (icone dell
 for k in ACCENTI:
     USO['accento-' + k] = "Accento sceglibile «%s»%s (Impostazioni › Aspetto): pulsante principale, selezione, interruttore acceso, fuoco. Almeno 4,5:1 sulla carta." % (k, ', quello di base' if k == 'luce' else '')
     USO['su-accento-' + k] = "Testo e segni sopra `accento-%s`." % k
+for k, cosa in (('chiudi', 'chiude, con la × bianca'), ('riduci', "riduce, con la riga d'inchiostro (giallo = gira ma non lo vedi); sulla carta chiara regge per la riga (10:1) e il cartellino"), ('ingrandisci', 'ingrandisce, con due angoli bianchi')):
+    USO['comando-' + k] = "Cerchio pieno da 20 dell'intestazione: %s. Uguale a ogni ora; al passaggio più profondo, sui fogli dietro grigio." % cosa
+    USO["comando-%s-passa" % k] = "`comando-%s` al passaggio del puntatore (150 ms)." % k
+    USO['comando-%s-premuto' % k] = "`comando-%s` premuto." % k
+    USO['su-comando-' + k] = "Segno sopra `comando-%s`." % k
+USO['comando-dietro'] = "I tre cerchi sui fogli dietro: grigi, col segno color carta (`su-comando-dietro`)."
+USO['su-comando-dietro'] = "Segno sopra `comando-dietro`."
 
 toni, prove = {}, []
 for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
@@ -108,6 +119,9 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     t['accento-testo'] = acc if min(cr(acc, g) for g in G) >= soglia else cerca(acc, (255, 255, 255) if scuro else ink, G, soglia)
     t['accento-inverso'] = cerca(acc, (0, 0, 0) if scuro else (255, 255, 255), [ink], 7.0)
     t['cielo-alto'], t['cielo-basso'], t['cielo-sole'], t['alone'] = hx(c1), hx(c2), hx(sole), hx(halo)
+    for k, (c, h, g, su) in COMANDI.items():
+        t['comando-' + k], t['comando-%s-passa' % k], t['comando-%s-premuto' % k], t['su-comando-' + k] = hx(c), hx(h), hx(g), hx(su)
+    t['comando-dietro'], t['su-comando-dietro'] = mix(t['carta-incavo'], ink, .62 if scuro else .46), carta
     toni[n] = t
     def prova(fg, bg, soglia, cosa):
         r = cr(t[fg], t[bg]); prove.append((n, fg, bg, r, soglia, cosa))
@@ -127,6 +141,9 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     prova('accento-inverso', 'inchiostro', 4.5, 'verbo sul biglietto rovesciato')
     for k in PIGMENTI: prova('su-pigmento', 'pigmento-' + k, 3, 'segno sulla tessera')
     for bg in ('cielo-alto', 'cielo-basso'): prova('inchiostro', bg, 4.5, "ora grande sul cielo")
+    for k in COMANDI: prova('su-comando-' + k, 'comando-' + k, 3, 'segno sul cerchio')
+    prova('su-comando-dietro', 'comando-dietro', 3, 'segno sul cerchio dietro')
+    for k in ('chiudi', 'ingrandisci'): prova('comando-' + k, 'carta', 3, 'cerchio sulla carta')
 
 # Terminale: 16 colori ANSI per la luce del giorno e per la notte (ognuno ≥ 4,5:1 sul fondo, tranne 0, 7, 8, 15)
 def ansi(n):
@@ -226,12 +243,14 @@ tokens = {
    {'name': 'angolo-0', 'value': '0px', 'usage': 'Terminale (celle) e linguette che toccano un bordo.'},
    {'name': 'angolo-3', 'value': '3px', 'usage': 'Tastierino, tasti disegnati, celle scelte, cartellini.'},
    {'name': 'angolo-6', 'value': '6px', 'usage': 'I controlli: pulsanti, campi, voci di menu, righe scelte, segmenti, file.'},
-   {'name': 'angolo-10', 'value': '10px', 'usage': 'Il foglio: finestre, menu, domande, Indice.'},
+   {'name': 'angolo-10', 'value': '10px', 'usage': 'Menu, domande, Indice.'},
    {'name': 'angolo-14', 'value': '14px', 'usage': 'Biglietti, ritagli, carte del telefono e fogli che salgono dal basso.'},
    {'name': 'angolo-18', 'value': '18px', 'usage': "Fumetti dei messaggi (l'angolo verso chi parla resta 6)."},
+   {'name': 'angolo-20', 'value': '20px', 'usage': "Il foglio sulla scrivania e sul tablet: concentrico al primo dei tre cerchi (centro a 20 dall'angolo, 10 di carta intorno)."},
+   {'name': 'angolo-34', 'value': '34px', 'usage': 'Le Regolazioni: 12 di margine più 22 dei cerchi da 44, concentrico.'},
    {'name': 'angolo-tessera', 'value': '26%', 'usage': 'Tessera delle app.'},
    {'name': 'angolo-pillola', 'value': '999px', 'usage': 'Cerca, campo del messaggio, interruttori ed etichette.'},
-   {'name': 'angolo-tondo', 'value': '50%', 'usage': 'La × del foglio, Invia, avatar e punti.'}]},
+   {'name': 'angolo-tondo', 'value': '50%', 'usage': 'I tre comandi del foglio, Invia, avatar e punti.'}]},
  'shadow': {'tokens': [
    {'name': 'alone-foglio', 'value': {n: '0 24px 48px -24px rgba(0,0,0,.9)' if n in SCURE else '0 18px 40px -18px rgba(%d,%d,%d,.42)' % toni[n]['alone'] for n in LUCI}, 'usage': "Il foglio, la domanda e l'Indice: ombra presa dall'ora di giorno, nera di sera."},
    {'name': 'alone-menu', 'value': {n: '0 12px 28px -10px rgba(0,0,0,.85)' if n in SCURE else '0 10px 24px -8px rgba(%d,%d,%d,.32)' % toni[n]['alone'] for n in LUCI}, 'usage': 'Menu, cartellini, biglietti e Cerca.'},
@@ -240,7 +259,8 @@ tokens = {
  'durata': {'note': "Il movimento è quasi fermo: niente rimbalzi; con «Riduci il movimento» tutto vale 0.", 'tokens': [
    {'name': 'durata-passaggio', 'value': '80ms', 'usage': 'Velo al passaggio del puntatore.'},
    {'name': 'durata-posa', 'value': '120ms', 'usage': 'Il foglio si posa (apertura, chiusura, riduzione).'},
-   {'name': 'durata-foglio', 'value': '200ms', 'usage': "Fogli che salgono: Indice, menu del telefono, biglietti."},
+   {'name': 'durata-foglio', 'value': '200ms', 'usage': "Fogli che salgono: Indice, menu del telefono, biglietti; l'isola dell'app che si allunga; le Regolazioni che scendono."},
+   {'name': 'durata-comandi', 'value': '150ms', 'usage': "I tre cerchi al passaggio: il colore si fa più profondo e il segno si muove, avanti e indietro."},
    {'name': 'durata-luce', 'value': '180s', 'usage': "Dissolvenza tra due luci dell'ora."},
    {'name': 'durata-eco', 'value': '3s', 'usage': "Eco del verbo nella riga in fondo."},
    {'name': 'durata-annulla', 'value': '8s', 'usage': "Biglietto «Annulla» dopo chiusura o cestino."},
@@ -251,8 +271,9 @@ tokens = {
    {'name': 'misura-riga-tocco', 'value': '44px', 'usage': 'Riga e bersaglio minimo col dito (WCAG 2.5.5).'},
    {'name': 'misura-riga-tasti', 'value': '22px', 'usage': 'Riga del tastierino 240×320.'},
    {'name': 'misura-riga-tv', 'value': '48px', 'usage': 'Riga col fuoco sulla TV.'},
-   {'name': 'misura-intestazione', 'value': '32px', 'usage': 'Intestazione del foglio sulla scrivania.'},
-   {'name': 'misura-barra', 'value': '26px', 'usage': 'Barra del sistema in alto e riga in fondo.'},
+   {'name': 'misura-intestazione', 'value': '40px', 'usage': "Intestazione del foglio sulla scrivania: i tre cerchi da 20 ne sono la metà (44 col tocco)."},
+   {'name': 'misura-comando', 'value': '20px', 'usage': "I tre cerchi del foglio, a passo 25; il primo ha il centro a 20 punti dall'angolo."},
+   {'name': 'misura-barra', 'value': '30px', 'usage': 'Barra del sistema in alto (isole alte 26, a 2 punti dal bordo) e riga in fondo.'},
    {'name': 'misura-orizzonte', 'value': '38px', 'usage': "Orizzonte sulla scrivania (48 col tocco, 26 sotto 400 punti)."},
    {'name': 'misura-bersaglio', 'value': '24px', 'usage': 'Bersaglio minimo col puntatore (WCAG 2.5.8).'},
    {'name': 'misura-segno', 'value': '16px', 'usage': 'Segno nelle righe e nei menu della scrivania (24 al tocco).'},

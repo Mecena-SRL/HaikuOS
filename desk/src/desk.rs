@@ -6531,7 +6531,7 @@ impl Desk {
 
     fn paint_control(&mut self, p: &mut Painter) {
         let th = self.th;
-        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 220).min(1024) as i32, self.cfg.spring);
+        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 200).min(1024) as i32, self.cfg.spring);
         let (r, tiles) = self.control_layout();
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
