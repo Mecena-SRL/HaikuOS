@@ -459,7 +459,7 @@ Passi, uno per PR, ognuno provato nel kernel (QEMU) prima del merge:
 4. **Nomi**: «Rubrica» del tastierino diventa «Contatti».
 5. **Caratteri**: Inter al posto di Source Serif 4 e Atkinson Hyperlegible, in tre pesi fissi (200, 400, 600) ridotti ai caratteri latini, perché il kernel legge meglio file piccoli e statici; Source Serif 4 resta per la lettura.
 
-**Lo strato di sistema** (docs/interfaccia-di-sistema.md). Le parti ripetute si dichiarano, non si disegnano: l'app dà l'elenco e il sistema mette misure, tessere, scelta e scorrimento. Oggi per la **barra laterale** (`desk/src/lato.rs`): riga alta 32 (a due righe `corpo·5/2+14`), passo 2; segno nudo, oppure **tessera tonda piena** col segno bianco concentrica alla pillola; punto di stato a destra (in riga scelta prende l'inchiostro); occhielli e fili. Cambiare una di queste misure in `lato.rs` le cambia in Impostazioni, Server, Dischi e in ogni app che migra.
+**Lo strato di sistema** (docs/interfaccia-di-sistema.md). Le parti ripetute si dichiarano, non si disegnano: l'app dà l'elenco e il sistema mette misure, tessere, scelta e scorrimento. Oggi per la **barra laterale** (`desk/src/lato.rs`): riga alta 32 (a due righe `corpo·5/2+14`), passo 2; segno nudo, oppure **tessera tonda piena** col segno bianco concentrica alla pillola; punto di stato a destra (in riga scelta prende l'inchiostro); occhielli e fili; riga fitta (alta 30, senza spazio) per gli elenchi lunghi; barra d'uso sotto il nome dei dischi. Cambiare una di queste misure in `lato.rs` le cambia in Impostazioni, Server, Dischi e in ogni app che migra.
 
 ## 12. Come si cambia
 

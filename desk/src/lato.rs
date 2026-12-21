@@ -15,71 +15,135 @@ pub enum Segno {
     No,
     Sym(Sym),
     Tessera(Sym, Color),
+    /// Disegno dell'app (icona di file, colore di un'etichetta): lo chiede al gancio di `righe_con`.
+    Altro,
 }
 
 /// Una riga: `sotto` non vuoto la fa a due righe; `rosso` colora il sotto di allarme; `punto` è il
 /// segno di stato a destra (in riga scelta prende l'inchiostro).
-pub struct Voce {
-    pub id: u16,
+pub struct Voce<T = u16> {
+    pub id: T,
     pub segno: Segno,
     pub testo: String,
     pub sotto: String,
     pub rosso: bool,
     pub punto: Option<Color>,
     pub on: bool,
+    /// Barra d'uso sotto il nome (spazio usato di un disco), in centesimi.
+    pub barra: Option<i32>,
+    /// Riga fitta (elenchi lunghi come i Luoghi di File): alta `row_h`, senza spazio tra le righe.
+    pub fitta: bool,
+    /// Il nome nel suo carattere e corpo (elenco dei Caratteri).
+    pub carattere: Option<(crate::text::Face, i32)>,
 }
 
-impl Voce {
-    pub fn new(id: u16, segno: Segno, testo: &str, on: bool) -> Voce {
-        Voce { id, segno, testo: testo.into(), sotto: String::new(), rosso: false, punto: None, on }
+impl<T> Voce<T> {
+    pub fn new(id: T, segno: Segno, testo: &str, on: bool) -> Voce<T> {
+        Voce { id, segno, testo: testo.into(), sotto: String::new(), rosso: false, punto: None, on, barra: None, fitta: false, carattere: None }
     }
-    pub fn sotto(mut self, s: String, rosso: bool) -> Voce {
+    pub fn sotto(mut self, s: String, rosso: bool) -> Voce<T> {
         (self.sotto, self.rosso) = (s, rosso);
         self
     }
-    pub fn punto(mut self, c: Option<Color>) -> Voce {
+    pub fn carattere(mut self, f: crate::text::Face, corpo: i32) -> Self {
+        self.carattere = Some((f, corpo));
+        self
+    }
+    pub fn fitta(mut self) -> Self {
+        self.fitta = true;
+        self
+    }
+    pub fn barra(mut self, cento: i32) -> Self {
+        self.barra = Some(cento);
+        self
+    }
+    pub fn punto(mut self, c: Option<Color>) -> Voce<T> {
         self.punto = c;
         self
     }
 }
 
-pub enum El {
+pub enum El<T = u16> {
     Occhiello(String),
     /// Filo tra due gruppi.
     Filo,
     /// Più aria prima della riga che segue.
     Aria(i32),
-    Voce(Voce),
+    Voce(Voce<T>),
 }
 
 /// Stato della barra: dove sta, quanto è scorsa, dove si clicca.
-#[derive(Default)]
-pub struct Lato {
+pub struct Lato<T = u16> {
     pub col: Rect,
     pub scroll: i32,
-    hits: Vec<(Rect, u16)>,
+    fondo: i32,
+    /// Una riga da portare in vista al prossimo disegno (frecce, ricerca).
+    pub mostra: Option<T>,
+    hits: Vec<(Rect, T)>,
 }
 
-impl Lato {
+impl<T> Default for Lato<T> {
+    fn default() -> Self {
+        Lato { col: Rect::default(), scroll: 0, fondo: 0, mostra: None, hits: Vec::new() }
+    }
+}
+
+impl<T: Copy + PartialEq> Lato<T> {
+    /// L'isola l'ha già disegnata l'app (nel rettangolo `r`): la barra riparte da zero.
+    pub fn sul(&mut self, r: Rect) {
+        self.hits.clear();
+        (self.col, self.fondo) = (r, r.b());
+    }
+
+    /// Le righe finiscono a `b` (sotto c'è un altro pannello dell'app, come le Cartelle di File).
+    pub fn fino(&mut self, b: i32) {
+        self.fondo = b.min(self.col.b());
+    }
+
     /// Disegna l'isola nella colonna `col` e la restituisce: la testata, se c'è, la disegna l'app.
     pub fn isola(&mut self, p: &mut Painter, col: Rect, th: &crate::theme::Theme) -> Rect {
         self.hits.clear();
         self.col = ui::isola(p, col, th);
+        self.fondo = self.col.b();
         self.col
     }
 
-    /// Le righe, da `y0` (sotto la testata). Ritorna l'altezza totale per chi vuole mostrare di più.
-    pub fn righe(&mut self, cx: &mut Ctx, p: &mut Painter, y0: i32, els: &[El]) -> i32 {
+    /// Le righe, da `y0` (sotto la testata). Ritorna l'altezza totale.
+    pub fn righe(&mut self, cx: &mut Ctx, p: &mut Painter, y0: i32, els: &[El<T>]) -> i32 {
+        self.righe_con(cx, p, y0, els, &|_| false, &mut |_, _, _, _| {})
+    }
+
+    /// Come `righe`, con i comportamenti dell'app: `caldo` dice se una riga è sotto il puntatore o
+    /// destinataria di un trascinamento; `altro` disegna i `Segno::Altro` nel quadrato dato.
+    pub fn righe_con(&mut self, cx: &mut Ctx, p: &mut Painter, y0: i32, els: &[El<T>], caldo: &dyn Fn(&T) -> bool, altro: &mut dyn FnMut(&mut Ctx, &mut Painter, T, Rect)) -> i32 {
         let (th, l) = (*cx.th, self.col);
+        let vista = Rect::new(l.x, l.y, l.w, self.fondo - l.y);
         let (h1, h2) = (th.row_h + 2, th.fs * 5 / 2 + 14);
+        let alto = |v: &Voce<T>| if !v.sotto.is_empty() { h2 + v.carattere.map_or(0, |c| (c.1 - th.fs) * 5 / 4) } else if v.fitta { th.row_h + if v.barra.is_some() { 6 } else { 0 } } else { h1 + if v.barra.is_some() { 4 } else { 0 } };
+        let passo = |v: &Voce<T>| alto(v) + if v.fitta { 0 } else { 2 };
         let tot: i32 = els.iter().map(|e| match e {
             El::Occhiello(_) => th.fs_small * 2,
             El::Filo => 8,
             El::Aria(a) => *a,
-            El::Voce(v) => (if v.sotto.is_empty() { h1 } else { h2 }) + 2,
+            El::Voce(v) => passo(v),
         }).sum::<i32>() + (y0 - l.y) + 6;
-        self.scroll = self.scroll.clamp(0, (tot - l.h).max(0));
-        let oc = p.clip_to(l);
+        if let Some(m) = self.mostra.take() {
+            let mut y = y0 - l.y;
+            for e in els {
+                match e {
+                    El::Voce(v) if v.id == m => {
+                        self.scroll = self.scroll.clamp(y + passo(v) - vista.h, y);
+                        break;
+                    }
+                    El::Voce(v) => y += passo(v),
+                    El::Occhiello(_) => y += th.fs_small * 2,
+                    El::Filo => y += 8,
+                    El::Aria(a) => y += *a,
+                }
+            }
+        }
+        self.scroll = self.scroll.clamp(0, (tot - vista.h).max(0));
+        let oc = p.clip_to(vista);
         let mut y = y0 - self.scroll;
         for e in els {
             match e {
@@ -94,8 +158,8 @@ impl Lato {
                 El::Aria(a) => y += a,
                 El::Voce(v) => {
                     let two = !v.sotto.is_empty();
-                    let ir = Rect::new(l.x + 6, y, l.w - 12, if two { h2 } else { h1 });
-                    let fg = ui::riga(p, ir, v.on, false, &th);
+                    let ir = Rect::new(l.x + 6, y, l.w - 12, alto(v));
+                    let fg = ui::riga(p, ir, v.on, caldo(&v.id), &th);
                     let mut x = ir.x + 8;
                     match v.segno {
                         Segno::No => {}
@@ -111,20 +175,37 @@ impl Lato {
                             draw_sym(p, cx.icons, s, t.inset(k / 5), 0xFFFF_FFFF);
                             x = t.r() + if two { 10 } else { 8 };
                         }
+                        Segno::Altro => {
+                            let k = th.row_h - 8;
+                            altro(cx, p, v.id, Rect::new(x, ir.y + 4, k, k));
+                            x += k + 8;
+                        }
                     }
                     let w = ir.r() - x - if v.punto.is_some() { 26 } else { 8 };
                     if two {
-                        p.text_fit(x, ir.y + 6, th.fs, &v.testo, fg, w, Weight::Medium);
+                        match v.carattere {
+                            Some((f, c)) => {
+                                p.fit_raw(x, ir.y + 7, c, &v.testo, fg, w, f, Weight::Regular);
+                            }
+                            None => {
+                                p.text_fit(x, ir.y + 6, th.fs, &v.testo, fg, w, Weight::Medium);
+                            }
+                        }
                         let sub = if v.on { fg } else if v.rosso { th.red } else { th.text2 };
-                        p.text_fit(x, ir.y + 8 + th.fs * 5 / 4, th.fs_small, &v.sotto, sub, w, Weight::Regular);
+                        p.text_fit(x, ir.y + 8 + v.carattere.map_or(th.fs, |c| c.1) * 5 / 4, th.fs_small, &v.sotto, sub, w, Weight::Regular);
                     } else {
-                        p.text_fit(x, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, &v.testo, fg, w, Weight::Regular);
+                        p.text_fit(x, ir.y + ((if v.fitta { th.row_h } else { th.row_h + 2 }) - th.fs * 5 / 4) / 2, th.fs, &v.testo, fg, w, Weight::Regular);
+                    }
+                    if let Some(c) = v.barra {
+                        let b = Rect::new(x, ir.b() - 6, ir.r() - x - 10, 3);
+                        p.rrect(b, 1, fade(fg, 50));
+                        p.rrect(Rect::new(b.x, b.y, b.w * c / 100, 3), 1, if v.on { fg } else { th.accent });
                     }
                     if let Some(c) = v.punto {
                         p.circle(ir.r() - 14, ir.cy(), 4, if v.on { fg } else { c });
                     }
-                    self.hits.push((ir.intersect(&l), v.id));
-                    y += ir.h + 2;
+                    self.hits.push((ir.intersect(&vista), v.id));
+                    y += passo(v);
                 }
             }
         }
@@ -132,18 +213,23 @@ impl Lato {
         tot
     }
 
+    /// Le zone delle righe nell'ultimo disegno (per chi le usa anche per trascinare).
+    pub fn aree(&self) -> &[(Rect, T)] {
+        &self.hits
+    }
+
     /// La riga sotto (x, y).
-    pub fn hit(&self, x: i32, y: i32) -> Option<u16> {
+    pub fn hit(&self, x: i32, y: i32) -> Option<T> {
         self.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1)
     }
 
     /// Non c'è (più) a schermo: niente clic né rotella.
     pub fn togli(&mut self) {
-        (self.hits, self.col) = (Vec::new(), Rect::default());
+        (self.hits, self.col, self.fondo) = (Vec::new(), Rect::default(), 0);
     }
 
     /// Dov'è la riga `id` nell'ultimo disegno (per le prove).
-    pub fn dove(&self, id: u16) -> Option<Rect> {
+    pub fn dove(&self, id: T) -> Option<Rect> {
         self.hits.iter().find(|h| h.1 == id).map(|h| h.0)
     }
 

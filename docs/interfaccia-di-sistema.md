@@ -25,7 +25,7 @@ Contato sul codice (`desk/src/apps/*.rs`).
 
 | Cosa | Chi la disegna a mano | Stato |
 |---|---|---|
-| **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per i primi tre (§4.1); File, Caratteri, Anteprima restano |
+| **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per Impostazioni, Server, Dischi, File (Luoghi) e Caratteri (§4.1); restano Anteprima (miniature) e l'albero Cartelle di File |
 | **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
 | **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
 | **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
@@ -60,7 +60,9 @@ self.lato.righe(cx, p, l.y + 12, &els);                // righe, scelta, scorrim
 
 Il sistema decide: isola a 6 dai bordi con angoli concentrici; riga alta `row_h + 2` (a due righe: `fs·5/2 + 14`), passo 2; scelta a pillola d'accento; **segno** nudo o **tessera tonda piena** col segno bianco (concentrica alla pillola); **punto di stato** a destra (in riga scelta prende l'inchiostro, così non sparisce sull'accento); occhielli e fili; rotella e zone di clic.
 
-Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto). Tolte ~60 righe di disegno a mano.
+Il mattone ha anche i **comportamenti dell'app** (Ivan: le app possono personalizzare, ma sopra la libreria): `righe_con` prende un predicato «caldo» (passaggio o trascinamento, i Luoghi di File), un gancio che disegna i `Segno::Altro` (icone vere dei file, etichette colorate), `fino(b)` per lasciare posto a un altro pannello (Cartelle), `Voce::barra` (spazio usato), `fitta` (elenchi lunghi), `carattere` (nome nel suo carattere), `mostra` (porta in vista una riga con le frecce) e id generico (`Lato<Id>` per File).
+
+Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi (le tessere dei dischi da quadrate a tonde, come in tutto il resto), File (Luoghi, con rotella) e Caratteri. Tolte ~120 righe di disegno a mano.
 
 ### 4.2 Ispettore dichiarato — *prossimo*
 
