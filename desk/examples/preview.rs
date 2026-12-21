@@ -1832,9 +1832,10 @@ fn main() {
         d.open(AppKind::Disks, None);
         shot(&mut d, &dir, "dischi_vuoto");
     }
-    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_pagina"].iter().any(|n| want(n)) {
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
-        set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) });
+        let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) };
+        set_host(host);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         if want("dischi") {
             let mut d = new(10);
@@ -1882,6 +1883,22 @@ fn main() {
                 type_in(&mut d, "seg");
                 shot(&mut d, &dir, "dischi_sblocca");
             }
+        }
+        if want("dischi_protezione") {
+            // Con un disco che manca la protezione non si cambia: pool di prova tutto sano.
+            let sano = || {
+                let mut p = haiku_disks::demo::pool();
+                p.devs.iter_mut().for_each(|d| d.failed = false);
+                p
+            };
+            set_host(Host { pool: sano, ..host });
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, POOL);
+            dclick(&mut d, id, haiku_desk::apps::dischi::PROT);
+            shot(&mut d, &dir, "dischi_protezione");
+            set_host(host);
         }
         if want("dischi_pagina") {
             // Finestra stretta (PSP, telefono): l'elenco dei dispositivi, poi la pagina del disco.

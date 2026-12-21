@@ -335,8 +335,15 @@ pub fn boot() {
         p.write_file(fs, "/sistema/avvii", &boots.to_le_bytes())?;
         p.sync()?;
         let rep = p.scrub()?;
+        // Il volume di sistema si legge: con blocchi persi altrove si parte lo stesso, se no non si
+        // potrebbe nemmeno sostituire il disco da Dischi. I file rotti danno errore, mai dati falsi.
         if rep.lost > 0 {
-            return Err(Error::Corrupt);
+            kprintln!(&format!("[errore] Kintsugi: {} blocchi persi, i file toccati non si leggono", rep.lost));
+        }
+        let gone = p.missing();
+        if !gone.is_empty() {
+            let l: Vec<String> = gone.iter().map(|i| format!("{}", i + 1)).collect();
+            kprintln!(&format!("[avviso] Kintsugi: manca il disco {} del pool: sostituiscilo dall'app Dischi", l.join(", ")));
         }
         Ok((p, fs, fresh, boots, rep.blocks))
     }) {
@@ -431,7 +438,8 @@ pub fn pool_info() -> Option<haiku_disks::pool::PoolInfo> {
     let p = st().pool.as_ref()?;
     // I dispositivi tolti apposta da Dischi non sono guasti: non si elencano (vedi `active`).
     let names = member_names();
-    let devs = active(p).into_iter().map(|i| PoolDev { name: names.get(i).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Disco {}", i + 1)), bytes: p.devices()[i].1, failed: false }).collect();
+    let missing = p.missing();
+    let devs = active(p).into_iter().map(|i| PoolDev { name: names.get(i).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Disco {}", i + 1)), bytes: p.devices()[i].1, failed: missing.contains(&i) }).collect();
     let mut vols: Vec<PoolVol> = p
         .datasets()
         .iter()
@@ -473,22 +481,74 @@ fn member_names() -> Vec<String> {
 /// Aggiunge al pool di sistema, a caldo, la partizione `guid` del disco `disk` (indice in [`disks`]).
 /// Dischi ha già controllato che sia vuota e cambiato il suo tipo in Kintsugi.
 pub fn add_disk(disk: usize, guid: haiku_disks::gpt::Guid) -> Result<(), String> {
+    let slice = empty_part(disk, guid)?;
     let s = st();
-    let e = s.disks.get(disk).ok_or("disco sconosciuto")?;
+    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    let idx = pool.add_device(Box::new(slice)).map_err(why)?;
+    joined(idx, disk, guid.0);
+    kprintln!(&format!("[ok] Kintsugi: partizione di {} ({}) aggiunta al pool di sistema", s.disks[disk].name, s.disks[disk].model));
+    // Le copie nate insieme su un disco solo si separano: ora proteggono davvero.
+    if let Err(e) = pool.respread() {
+        kprintln!(&format!("[avviso] Kintsugi: copie non ridistribuite sul disco nuovo ({:?})", e));
+    }
+    Ok(())
+}
+
+/// La partizione `guid` del disco `disk`, se il pool la può prendere.
+fn empty_part(disk: usize, guid: haiku_disks::gpt::Guid) -> Result<Slice, String> {
+    let e = st().disks.get(disk).ok_or("disco sconosciuto")?;
     if e.boot || e.busy || e.protected.contains(&guid.0) {
         return Err("disco in uso dal sistema".into());
     }
     let p = part::read_gpt(&mut **e.dev.borrow_mut()).and_then(|v| v.into_iter().find(|p| p.guid == guid.0)).ok_or("partizione non trovata")?;
-    let slice = Slice::new(e.dev.clone(), &p).ok_or("partizione non allineata a 4 KB")?;
-    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
-    let idx = pool.add_device(Box::new(slice)).map_err(|e| format!("{:?}", e))?;
-    pool.sync().map_err(|e| format!("{:?}", e))?;
-    s.disks[disk].protected.push(guid.0);
+    Slice::new(e.dev.clone(), &p).ok_or_else(|| "partizione non allineata a 4 KB".into())
+}
+
+/// Annota che il posto `idx` del pool è la partizione `guid` del disco `disk`, ora protetta.
+fn joined(idx: usize, disk: usize, guid: [u8; 16]) {
+    let s = st();
+    s.disks[disk].protected.push(guid);
     if s.members.len() <= idx {
         s.members.resize(idx + 1, None);
     }
-    s.members[idx] = Some((disk, Some(guid.0)));
-    kprintln!(&format!("[ok] Kintsugi: partizione di {} ({}) aggiunta al pool di sistema", s.disks[disk].name, s.disks[disk].model));
+    s.members[idx] = Some((disk, Some(guid)));
+}
+
+fn why(e: Error) -> String {
+    match e {
+        Error::NoSpace => "lo spazio non basta".into(),
+        Error::Corrupt => "alcuni dati non si leggono più".into(),
+        e => format!("{:?}", e),
+    }
+}
+
+/// Mette la partizione `guid` del disco `disk` al posto del disco `shown` del pool, che manca, e
+/// ricostruisce i dati protetti dagli altri dischi.
+pub fn replace_disk(shown: usize, disk: usize, guid: haiku_disks::gpt::Guid) -> Result<String, String> {
+    let slice = empty_part(disk, guid)?;
+    let s = st();
+    let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
+    let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
+    if !pool.missing().contains(&n) {
+        return Err("questo disco c'è ancora: aggiungi il nuovo e poi togli questo".into());
+    }
+    let r = pool.replace_device(n, Box::new(slice));
+    if !pool.missing().contains(&n) {
+        joined(n, disk, guid.0);
+    }
+    let r = r.map_err(why)?;
+    let msg = format!("{} blocchi ricostruiti, {} persi", r.repaired, r.lost);
+    kprintln!(&format!("[ok] Kintsugi: disco {} del pool sostituito con {} ({}): {}", n + 1, s.disks[disk].name, s.disks[disk].model, msg));
+    Ok(msg)
+}
+
+/// Cambia la protezione di un volume, dati già scritti compresi.
+pub fn protect(name: &str, copies: u8, parity: u8) -> Result<(), String> {
+    let p = st().pool.as_mut().ok_or("nessun pool di sistema")?;
+    let ds = p.find(if name == "Sistema" { "root" } else { name }).ok_or("volume non trovato")?;
+    // Le copie dei volumi con parità non contano: Kintsugi usa solo la parità.
+    let n = p.set_protection(ds, if parity > 0 { 1 } else { copies }, parity).map_err(why)?;
+    kprintln!(&format!("[ok] Kintsugi: volume {}: protezione cambiata ({} copie, parità {}), {} blocchi convertiti", name, copies, parity, n));
     Ok(())
 }
 
@@ -498,8 +558,8 @@ pub fn remove_disk(shown: usize) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
     let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
-    pool.remove_device(n).map_err(|e| format!("{:?}", e))?;
-    pool.sync().map_err(|e| format!("{:?}", e))?;
+    pool.remove_device(n).map_err(why)?;
+    pool.sync().map_err(why)?;
     if let Some(&Some((i, g))) = s.members.get(n) {
         match g {
             Some(g) => s.disks[i].protected.retain(|x| *x != g),

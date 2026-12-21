@@ -545,8 +545,10 @@ struct Host {
 impl Host {
     fn info(&self) -> haiku_disks::pool::PoolInfo {
         use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
-        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: false }).collect();
-        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection: Protection::None, used: None, locked: false }] }
+        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i) }).collect();
+        let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
+        let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
+        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false }] }
     }
     fn disks(&self) -> Vec<Disk> {
         let removed: Vec<bool> = self.pool.devices().iter().map(|d| d.2).collect();
@@ -570,6 +572,19 @@ impl Host {
                     let s = haiku_disks::probe::part_dev(&self.devs[disk], p).unwrap();
                     self.pool.add_device(Box::new(s)).unwrap();
                     self.members.push((disk, guid));
+                }
+                haiku_disks::pool::PoolReq::ReplaceDisk { n, disk, guid } => {
+                    let (t, _) = Table::read(&self.devs[disk]).unwrap();
+                    let p = t.parts.iter().find(|p| p.guid == guid).unwrap();
+                    assert_eq!(p.kind, Kind::Kintsugi);
+                    let s = haiku_disks::probe::part_dev(&self.devs[disk], p).unwrap();
+                    assert_eq!(self.pool.replace_device(n, Box::new(s)).unwrap().lost, 0);
+                    self.members[n] = (disk, guid);
+                }
+                haiku_disks::pool::PoolReq::Protect { name, protection } => {
+                    assert_eq!(name, "Sistema");
+                    let ds = self.pool.find("root").unwrap();
+                    self.pool.set_protection(ds, protection.props().0, protection.props().1).unwrap();
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
@@ -683,4 +698,71 @@ fn boot_disk_is_read_only() {
     assert!(matches!(app.dialog, Dialog::Report(_)));
     assert_eq!(image(&d), damaged);
     assert_ne!(before, damaged);
+}
+
+#[test]
+fn a_missing_pool_disk_is_replaced_from_the_app() {
+    use haiku_disks::pool::{Health, Protection};
+    let devs: Vec<Dev> = [256u64, 256, 100, 300].iter().map(|&n| mem(n)).collect();
+    let part = |i: usize| g(&format!("F0000000-0000-4000-8000-00000000010{i}"));
+    for (i, (d, mb)) in devs.iter().zip([120u64, 120, 60, 200]).enumerate() {
+        let (v, _) = View::load(d, BTreeSet::new());
+        let (kind, format) = if i == 0 { (Kind::Kintsugi, Format::Kintsugi { compress: false, passphrase: None }) } else { (Kind::BasicData, Format::Wipe) };
+        ops::apply(d, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: part(i), first: 2048, sectors: mb * MB, kind, name: format!("P{i}"), format }], b"x").unwrap();
+    }
+    let slice = |i: usize| -> Box<dyn BlockDevice> {
+        let (v, _) = View::load(&devs[i], BTreeSet::new());
+        let p = v.part(part(i)).unwrap().clone();
+        Box::new(haiku_disks::probe::part_dev(&devs[i], &p).unwrap())
+    };
+    let mut pool = Pool::mount(vec![Some(slice(0))], b"t").unwrap();
+    let fs = pool.find("root").unwrap();
+    for i in 0..5 {
+        pool.write_file(fs, &format!("/f{i}"), &pat(1_000_000, i)).unwrap();
+    }
+    let mut host = Host { pool, members: vec![(0, part(0))], devs: devs.clone() };
+    let mut app = App::new(host.disks(), b"p");
+    app.pool = host.info();
+    app.handle(Action::Tool(Tool::Pool));
+    // Con un disco solo la copia doppia non si può avere.
+    app.handle(Action::Protect);
+    app.handle(Action::NextProtection);
+    app.handle(Action::Ok);
+    assert!(app.pool_reqs.is_empty() && app.status.as_ref().unwrap().1);
+    app.handle(Action::Cancel);
+    // Secondo disco, poi copia doppia sui dati già scritti.
+    app.handle(Action::AddDisk);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    app.handle(Action::Protect);
+    assert_eq!(app.dialog, Dialog::Protect { name: "Sistema".into(), prot: 0 });
+    app.handle(Action::NextProtection);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!(app.pool.vols[0].protection, Protection::Copies2);
+    // Il primo disco si rompe.
+    drop(host);
+    let pool = Pool::mount(vec![None, Some(slice(1))], b"t").unwrap();
+    let mut host = Host { pool, members: vec![(9, part(0)), (1, part(1))], devs: devs.clone() };
+    let mut app = App::new(host.disks(), b"p");
+    app.pool = host.info();
+    assert_eq!(app.pool.health(), Health::Degraded);
+    app.handle(Action::Tool(Tool::Pool));
+    assert_eq!(app.replacing(), Some(0), "si parte dal disco che manca");
+    app.handle(Action::Protect);
+    assert_eq!(app.dialog, Dialog::None, "prima si sostituisce il disco");
+    app.handle(Action::AddDisk);
+    let Dialog::AddDisk { choices, replace: Some(0), .. } = &app.dialog else { panic!("{:?} {:?}", app.dialog, app.status) };
+    // Il disco A ha ancora la sua vecchia partizione Kintsugi (non vuota); C è troppo piccolo.
+    assert_eq!(choices.iter().map(|c| c.1).collect::<Vec<_>>(), vec![part(3)]);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!((app.pool.health(), app.pool.working()), (Health::Online, 2));
+    assert!(app.disks[3].view.protected.contains(&part(3)));
+    // Ora può rompersi l'altro: i file si leggono dal solo disco nuovo.
+    drop(host);
+    let mut pool = Pool::mount(vec![Some(slice(3)), None], b"t").unwrap();
+    for i in 0..5 {
+        assert_eq!(pool.read_file(fs, &format!("/f{i}")).unwrap(), pat(1_000_000, i));
+    }
 }

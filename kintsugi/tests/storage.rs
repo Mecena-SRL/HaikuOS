@@ -399,6 +399,14 @@ fn random_ops_raid_tiering_resize() {
                 let view: Vec<Option<Box<dyn BlockDevice>>> = disks.iter().enumerate().map(|(i, d)| if removed && i == 3 { None } else { Some(boxed(d)) }).collect();
                 p = Pool::mount(view, b"m").unwrap();
             }
+            27 => {
+                // Cambio di protezione a caldo, avanti e indietro.
+                let (c, k) = [(1, 2), (3, 0), (1, 2), (1, 1)][rnd(4) as usize];
+                match p.set_protection(raid, c, k) {
+                    Ok(_) | Err(Error::NoSpace) => {}
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
             _ => {}
         }
         if step % 300 == 299 {
@@ -411,6 +419,9 @@ fn random_ops_raid_tiering_resize() {
     for ((fs, n), v) in &m {
         assert_eq!(&p.read_file(*fs, n).unwrap(), v);
     }
+    clean(&mut p);
+    // Le prove sopra possono averlo lasciato a parità 1: si torna a RAID6, che regge due guasti.
+    p.set_protection(raid, 1, 2).unwrap();
     clean(&mut p);
     // Un SSD e un HDD muoiono insieme: RAID6 e mirror (con i metadati) reggono.
     drop(p);
@@ -530,4 +541,173 @@ fn raid6_survives_two_missing_disks_even_if_another_dataset_does_not() {
     // Con tutti i dischi niente è danneggiato.
     let p = mount(&[Some(&disks[0]), Some(&disks[1]), Some(&disks[2]), Some(&disks[3])]);
     assert!(p.damaged().is_empty());
+}
+
+#[test]
+fn replacing_a_missing_disk_restores_full_redundancy() {
+    // Specchio su due dischi. Uno manca, si continua a scrivere, poi se ne mette uno nuovo più
+    // grande: anche ciò che è nato in modo degradato deve reggere la rottura dell'altro disco.
+    let (a, b, fresh) = (Shared::new(48 * 256), Shared::new(48 * 256), Shared::new(64 * 256));
+    let mut p = Pool::format(vec![boxed(&a), boxed(&b)], b"r").unwrap();
+    let fs = p.create_fs("m", props(2, 0)).unwrap();
+    for i in 0..6 {
+        p.write_file(fs, &format!("/prima{i}"), &pat(200_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    let snap = p.snapshot(fs, "s").unwrap();
+    drop(p);
+    let mut p = mount(&[Some(&a), None]);
+    assert_eq!(p.missing(), vec![1]);
+    for i in 0..6 {
+        p.write_file(fs, &format!("/degradato{i}"), &pat(200_000, 20 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    let r = p.replace_device(1, boxed(&fresh)).unwrap();
+    assert_eq!(r.lost, 0);
+    assert!(p.missing().is_empty());
+    assert_eq!(p.devices()[1].1, 64 * 256 * 4096, "si usa tutto il disco nuovo");
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[None, Some(&fresh)]);
+    assert!(p.damaged().is_empty());
+    for i in 0..6 {
+        assert_eq!(p.read_file(fs, &format!("/prima{i}")).unwrap(), pat(200_000, i));
+        assert_eq!(p.read_file(snap, &format!("/prima{i}")).unwrap(), pat(200_000, i));
+        assert_eq!(p.read_file(fs, &format!("/degradato{i}")).unwrap(), pat(200_000, 20 + i), "nato degradato {i}");
+    }
+    // Troppo piccolo: rifiutato, e il pool resta com'era.
+    let small = Shared::new(16 * 256);
+    assert!(matches!(p.replace_device(0, boxed(&small)), Err(Error::NoSpace)));
+    assert_eq!(p.missing(), vec![0]);
+}
+
+#[test]
+fn protection_of_an_existing_volume_can_change() {
+    let disks: Vec<Shared> = (0..4).map(|_| Shared::new(48 * 256)).collect();
+    let mut p = Pool::format(vec![boxed(&disks[0])], b"c").unwrap();
+    let root = p.find("root").unwrap();
+    let sec = p.create_fs("cifrato", FsOpts { passphrase: Some(b"parola-lunga"), ..props(1, 0) }).unwrap();
+    for i in 0..8 {
+        p.write_file(root, &format!("/f{i}"), &pat(200_000, i)).unwrap();
+        p.write_file(sec, &format!("/s{i}"), &pat(100_000, 70 + i)).unwrap();
+    }
+    let snap = p.snapshot(root, "prima").unwrap();
+    p.write_file(root, "/f0", b"nuovo").unwrap();
+    // Con un disco solo la copia doppia non proteggerebbe: rifiutata.
+    assert!(matches!(p.set_protection(root, 2, 0), Err(Error::NoSpace)));
+    assert_eq!(p.info(root).unwrap().props.copies, 1);
+    for d in &disks[1..] {
+        p.add_device(boxed(d)).unwrap();
+    }
+    p.unload_key(sec).unwrap();
+    let check = |p: &mut Pool| {
+        p.load_key(sec, b"parola-lunga").unwrap();
+        for i in 0..8 {
+            assert_eq!(p.read_file(snap, &format!("/f{i}")).unwrap(), pat(200_000, i));
+            assert_eq!(p.read_file(sec, &format!("/s{i}")).unwrap(), pat(100_000, 70 + i));
+        }
+        assert_eq!(p.read_file(root, "/f0").unwrap(), b"nuovo");
+    };
+    for (c, k) in [(2u8, 0u8), (1, 2), (3, 0), (1, 1)] {
+        assert!(p.set_protection(root, c, k).unwrap() > 0);
+        // Il volume cifrato si converte senza la chiave.
+        assert!(p.set_protection(sec, c, k).unwrap() > 0);
+        assert_eq!(p.set_protection(root, c, k).unwrap(), 0, "già convertito");
+        assert_eq!((p.info(root).unwrap().props.copies, p.info(root).unwrap().props.parity), (c, k));
+        p.write_file(root, "/dopo", &pat(150_000, c as u64)).unwrap();
+        p.sync().unwrap();
+        clean(&mut p);
+        drop(p);
+        // Ogni disco può mancare; con tolleranza 2, ogni coppia.
+        let two = c == 3 || k == 2;
+        for a in 0..4 {
+            for b in if two { a + 1..4 } else { a..a + 1 } {
+                let view: Vec<Option<&Shared>> = (0..4).map(|i| if i == a || i == b { None } else { Some(&disks[i]) }).collect();
+                let mut p = mount(&view);
+                assert!(p.damaged().is_empty(), "({c},{k}) senza {a} {b}");
+                check(&mut p);
+                assert_eq!(p.read_file(root, "/dopo").unwrap(), pat(150_000, c as u64));
+            }
+        }
+        p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
+        assert_eq!((p.info(root).unwrap().props.copies, p.info(root).unwrap().props.parity), (c, k), "resta dopo il rimontaggio");
+    }
+    // Tornare a una copia libera spazio.
+    let free: u64 = p.devices().iter().map(|d| d.0).sum();
+    p.set_protection(root, 1, 0).unwrap();
+    p.set_protection(sec, 1, 0).unwrap();
+    for _ in 0..3 {
+        p.sync().unwrap();
+    }
+    assert!(p.devices().iter().map(|d| d.0).sum::<u64>() > free);
+    check(&mut p);
+    clean(&mut p);
+}
+
+#[test]
+fn changing_protection_without_space_keeps_the_data() {
+    let disks: Vec<Shared> = (0..2).map(|_| Shared::new(12 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"n").unwrap();
+    let root = p.find("root").unwrap();
+    for i in 0..15 {
+        p.write_file(root, &format!("/f{i}"), &pat(1 << 20, i)).unwrap();
+    }
+    p.sync().unwrap();
+    assert!(matches!(p.set_protection(root, 2, 0), Err(Error::NoSpace)));
+    assert_eq!(p.info(root).unwrap().props.copies, 1);
+    p.sync().unwrap();
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[Some(&disks[0]), Some(&disks[1])]);
+    for i in 0..15 {
+        assert_eq!(p.read_file(root, &format!("/f{i}")).unwrap(), pat(1 << 20, i));
+    }
+}
+
+#[test]
+fn shared_blocks_survive_reuse_of_their_old_address() {
+    // Blocchi condivisi (reflink) spostati riducendo il disco; poi il disco ricresce e file nuovi
+    // finiscono ai vecchi indirizzi. Cancellarli non deve toccare i contatori dei condivisi.
+    let d = Shared::new(32 * 256);
+    let mut p = Pool::format(vec![boxed(&d)], b"i").unwrap();
+    let fs = p.find("root").unwrap();
+    p.write_file(fs, "/riempi", &pat(16 << 20, 1)).unwrap();
+    p.sync().unwrap();
+    // File da un blocco: gli indirizzi di partenza coincidono di sicuro.
+    for i in 0..300 {
+        p.write_file(fs, &format!("/a{i}"), &pat(4000, 1000 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    for i in 0..300 {
+        p.clone_file(fs, &format!("/a{i}"), &format!("/b{i}")).unwrap();
+    }
+    p.unlink(fs, "/riempi").unwrap();
+    for _ in 0..3 {
+        p.sync().unwrap();
+    }
+    p.resize_device(0, 12 * 256).unwrap();
+    p.resize_device(0, 32 * 256).unwrap();
+    assert!(!p.debug_remap().is_empty());
+    p.write_file(fs, "/riempi", &pat(12 << 20, 2)).unwrap();
+    p.sync().unwrap();
+    for i in 0..2500 {
+        p.write_file(fs, &format!("/n{i}"), &pat(4000, 5000 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    for i in 0..2500 {
+        p.unlink(fs, &format!("/n{i}")).unwrap();
+    }
+    p.sync().unwrap();
+    for i in 0..300 {
+        p.unlink(fs, &format!("/a{i}")).unwrap();
+    }
+    for _ in 0..3 {
+        p.sync().unwrap();
+    }
+    p.write_file(fs, "/dopo", &pat(12 << 20, 3)).unwrap();
+    p.sync().unwrap();
+    for i in 0..300 {
+        assert_eq!(p.read_file(fs, &format!("/b{i}")).ok(), Some(pat(4000, 1000 + i)), "b{i}");
+    }
+    clean(&mut p);
 }
