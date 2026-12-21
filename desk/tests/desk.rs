@@ -3082,6 +3082,51 @@ fn cartellini_dei_timer() {
 }
 
 #[test]
+fn barra_di_sistema_protetta() {
+    let mut d = desk(1280, 800);
+    d.set_password_with(Some("uno"), 10);
+    let id = d.open(AppKind::Documents, None);
+    d.settle();
+    let full = |d: &Desk| d.wins.iter().find(|w| w.id == id).unwrap().full;
+    // A tutto schermo la scritta per uscire compare una volta, poi la barra si nasconde.
+    d.toggle_full(id);
+    d.pointer(640, 400);
+    assert!(d.full_hint_rect().is_some());
+    let t = d.now + 3000;
+    d.tick(t);
+    assert!(d.full_hint_rect().is_none() && !d.bar_visible());
+    // La password si chiede dalla barra: prima ricompare lei, e il lettore la dice.
+    d.open(AppKind::Disks, None);
+    assert_eq!(d.overlay, Overlay::Admin);
+    assert!(d.bar_visible());
+    render(&mut d);
+    assert!(d.focus_text().starts_with("Serve un amministratore. Dischi"), "{}", d.focus_text());
+    d.key(Key::Esc, Mods::NONE);
+    assert!(!d.bar_visible() && full(&d));
+    // Carta usa Esc e i tasti F (come Writer), ma a schermo intero F11 è del sistema: si esce sempre.
+    d.key(Key::Esc, Mods::NONE);
+    assert!(full(&d));
+    d.key(Key::F(11), Mods::NONE);
+    assert!(!full(&d));
+    // Musica non usa Esc: esce dallo schermo intero anche lui.
+    let m = d.open(AppKind::Music, None);
+    d.toggle_full(m);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(!d.wins.iter().find(|w| w.id == m).unwrap().full);
+    d.close(m);
+    // L'intestazione vera sotto il puntatore accende la sua linguetta; il corpo del foglio no.
+    let id2 = d.open(AppKind::Files, None);
+    d.settle();
+    let (f, f2) = (d.frame_of(id).unwrap(), d.frame_of(id2).unwrap());
+    d.pointer(f.x + f.w / 2, f.y + 12);
+    assert_eq!(d.testa_sotto(), Some(id));
+    assert!(d.horizon_tab(id).is_some());
+    d.pointer(f2.cx(), f2.cy());
+    assert_eq!(d.testa_sotto(), None);
+    render(&mut d);
+}
+
+#[test]
 fn l_isola_dell_app_si_allunga_con_le_sezioni() {
     let mut d = desk(1280, 800);
     d.open(AppKind::Documents, None);
