@@ -4098,6 +4098,33 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
 }
 
 #[test]
+fn l_ispettore_stretto_si_apre_sopra_il_contenuto() {
+    use haiku_desk::apps::files::{info_close, Files};
+    fn f(d: &mut Desk) -> &'static Files {
+        let id = d.window_ids()[0];
+        unsafe { &*(d.app_of(id).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Files) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.set_frame(id, Rect::new(380, 80, 520, 560));
+    d.settle();
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "chiuso: niente ×");
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    render(&mut d);
+    let x = info_close(f(&mut d));
+    assert!(x.w > 0 && x.r() < 380 + 520, "stretto, il tasto apre l'ispettore sopra il contenuto, con la ×");
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "Esc lo chiude");
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+    render(&mut d);
+    d.click(400, 300);
+    render(&mut d);
+    assert_eq!(info_close(f(&mut d)).w, 0, "un clic fuori lo chiude");
+}
+
+#[test]
 fn menu_del_file_e_proprieta() {
     use haiku_desk::apps::files::Files;
     use haiku_desk::apps::proprieta::{Proprieta, ETICHETTA, NOME, POSIZIONE, SCHEDA, SIGILLA};
