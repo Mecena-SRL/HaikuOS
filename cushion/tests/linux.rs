@@ -1,7 +1,7 @@
 //! Programmi veri di questa macchina Linux dentro il cuscinetto, confrontati con Linux stesso.
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod host;
-use host::{env, run, Done, Real};
+use host::{env, run, run_net, Done, Real, Wire};
 use std::process::{Command, Stdio};
 
 /// Lo stesso comando nel cuscinetto e su Linux: devono dare le stesse righe e lo stesso stato.
@@ -142,4 +142,60 @@ fn terminale() {
         }
     });
     assert!(r.out.contains("\r42\r\n") && r.out.contains("\r48\r\n") && r.code == 5, "{:?}", r.out);
+}
+
+/// Rete: nomi, HTTP, connessioni in parallelo, rifiuti e attese. Senza permesso, niente.
+#[test]
+fn rete() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || for c in l.incoming() {
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read, Write};
+            let mut r = std::io::BufReader::new(c.unwrap());
+            let lines: Vec<String> = r.by_ref().lines().map(|l| l.unwrap_or_default()).take_while(|l| !l.is_empty()).collect();
+            let n = lines.iter().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; n];
+            r.read_exact(&mut body).unwrap();
+            let Some(first) = lines.first() else { return };
+            match first.split(' ').nth(1).unwrap() {
+                "/lento" => std::thread::sleep(std::time::Duration::from_secs(5)),
+                "/tanto" => body = vec![b'x'; 3_000_000],
+                p => body.extend(p.as_bytes()),
+            }
+            let _ = write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).and_then(|_| r.get_mut().write_all(&body));
+        });
+    });
+    let net = Wire::new(port);
+    let go = |net: Option<&Wire>, args: &[&str]| {
+        let r = run_net(&mut Real::new(), "/tmp", args, "", None, net.map(|n| n as _), |_| {});
+        println!("{:>5} ms {args:?} -> {} {}", r.ms, r.code, r.missing);
+        if r.code != 0 {
+            println!("{}", r.err);
+        }
+        r.out
+    };
+    let py = |c: &str| go(Some(&net), &["/usr/bin/python3", "-c", c]);
+    assert_eq!(py("import urllib.request as u; print(u.urlopen('http://prova.test/ciao').read(), len(u.urlopen('http://prova.test/tanto').read()), u.urlopen('http://prova.test/x', b'y' * 200000).read()[-3:])"), "b'/ciao' 3000000 b'y/x'\n");
+    assert_eq!(py("import socket as s; print(s.gethostbyname('prova.test'), s.create_connection(('prova.test', 80)).getpeername())\ntry: s.gethostbyname('altro.test')\nexcept OSError as e: print(e)\nfor a in ('10.9.9.9', 99), ('127.0.0.1', 80):\n try: s.create_connection(a)\n except OSError as e: print(e)"), "10.1.2.3 ('10.1.2.3', 80)\n[Errno -5] No address associated with hostname\n[Errno 111] Connection refused\n[Errno 111] Connection refused\n");
+    assert_eq!(py("import urllib.request as u\ntry: u.urlopen('http://prova.test/lento', timeout=0.2)\nexcept OSError as e: print(e)"), "timed out\n");
+    assert_eq!(py(r#"
+import asyncio
+async def f(i):
+    r, w = await asyncio.open_connection('prova.test', 80)
+    w.write(b'GET /%d HTTP/1.0\r\n\r\n' % i); await w.drain()
+    d = await r.read(); w.close(); return d[-1:]
+async def m(): print(b''.join(await asyncio.gather(*(f(i) for i in range(10)))))
+asyncio.run(m())"#), "b'0123456789'\n");
+    if std::path::Path::new("/usr/bin/curl").exists() {
+        assert_eq!(go(Some(&net), &["curl", "-s", "http://prova.test/{a,b}", "-d", "z"]), "z/az/b");
+    }
+    assert_eq!(go(None, &["/usr/bin/python3", "-c", "import socket as s\ntry: s.create_connection(('10.1.2.3', 80))\nexcept OSError as e: print(e)"]), "[Errno 13] Permission denied\n");
+    // Prima chiede, e intanto aspetta: qui la persona dice di no.
+    let mut asked = 0;
+    let r = run(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", "import socket as s\ntry: s.socket()\nexcept OSError as e: print(e)"], "", None, |s| {
+        asked += s.asks_net as u32;
+        (s.may_ask, s.asks_net) = (asked == 0, false);
+    });
+    assert_eq!((r.out.as_str(), asked), ("[Errno 13] Permission denied\n", 1));
 }

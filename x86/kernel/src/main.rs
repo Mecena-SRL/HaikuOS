@@ -65,6 +65,7 @@ mod cpumk;
 mod elastic;
 mod user;
 mod linux;
+mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;

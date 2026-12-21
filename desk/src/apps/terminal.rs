@@ -138,7 +138,12 @@ impl Shell {
         if done {
             v.extend(w.run.vt.take().map(vt::Vt::end).unwrap_or_default());
         }
+        let ask = w.run.asks_net() && !core::mem::replace(&mut w.told, true);
         v.into_iter().for_each(|(t, r)| self.push((t, TEXT, r)));
+        if ask {
+            self.out(crate::lang::tr("Questo programma vuole usare la rete. La permetti ai programmi Linux del Terminale? s = sì, n = no"), OK);
+            self.out(crate::lang::tr("Si cambia quando vuoi in Impostazioni, Permessi."), DIM);
+        }
         if done {
             let v = self.sh.resume(cx);
             self.show(v, false);
@@ -574,6 +579,10 @@ impl Terminal {
     fn type_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let v = &mut self.views[self.at];
         if let Some(w) = v.sh.wait.as_mut().filter(|_| !(m.shift && matches!(k, Key::PgUp | Key::PgDn))) {
+            if let (true, Key::Char(c @ ('s' | 'y' | 'n')), false) = (w.run.asks_net(), k, m.ctrl) {
+                w.run.allow_net(c != 'n');
+                return true;
+            }
             // Senza schermo (scrive in un file) serve solo Ctrl+C.
             let b = match &w.run.vt {
                 Some(t) => t.key(k, m),

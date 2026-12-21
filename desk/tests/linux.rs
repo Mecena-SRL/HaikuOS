@@ -10,9 +10,11 @@ use haiku_desk::fs::Kind;
 use haiku_desk::input::{Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
 use haiku_desk::Desk;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+static PORTA: AtomicU16 = AtomicU16::new(0);
 static mut CPU: Option<host::Host> = None;
 
 fn mono() -> u64 {
@@ -69,6 +71,7 @@ fn programmi_dal_terminale() {
         real: || 1_797_876_000_000_000_000,
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
         free: || (65536, 64 << 20),
+        net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);

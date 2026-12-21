@@ -168,6 +168,8 @@ struct Red {
 /// Una riga ferma: aspetta che il programma Linux finisca, poi riprende da `stages` e `rest`.
 pub struct Wait {
     pub run: Run,
+    /// Il Terminale ha già chiesto se può usare la rete.
+    pub told: bool,
     io: Io,
     red: Red,
     tty: bool,
@@ -642,7 +644,7 @@ impl Sh {
             let mut io = Io { input: input.take(), out: Vec::new(), err: Vec::new(), tty: tty && red.last && red.to.is_none(), name: String::new(), fore };
             self.command(cx, &words, &mut io)?;
             if let Some(run) = self.started.take() {
-                self.wait = Some(Wait { run, io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" });
+                self.wait = Some(Wait { run, told: false, io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" });
                 return Ok(true);
             }
             input = self.finish(cx, io, red, sink)?;
@@ -740,7 +742,7 @@ impl Sh {
         }
         let tty = (io.tty && fore).then_some(self.size);
         let path = cx.fs.path(p);
-        let mut run = Run::start(cx.fs, root, &path, a, &env, &cwd, tty, io.input.take())?;
+        let mut run = Run::start(cx.fs, root, crate::linux::TERMINALE, &path, a, &env, &cwd, tty, io.input.take())?;
         if fore {
             self.started = Some(run);
             return Ok(0);
@@ -2176,7 +2178,7 @@ impl Sh {
             v.push(match e {
                 haiku_debpkg::Entry::File(n, d) => (text(n), Some(d)),
                 haiku_debpkg::Entry::Dir(n) => (text(n) + "/", None),
-                haiku_debpkg::Entry::Link(n, _) => (format!("{} (collegamento, saltato)", text(n)), None),
+                haiku_debpkg::Entry::Link(n, _) | haiku_debpkg::Entry::Hard(n, _) => (format!("{} (collegamento, saltato)", text(n)), None),
             })
         })
         .map_err(|_| "archivio rovinato o con percorsi non ammessi")?;

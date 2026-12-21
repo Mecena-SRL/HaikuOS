@@ -21,7 +21,7 @@ struct Meta {
 }
 
 /// Numeri di larghezza diversa uno dopo l'altro, come le strutture del C.
-fn pack(v: &[(u64, usize)]) -> Vec<u8> {
+pub(crate) fn pack(v: &[(u64, usize)]) -> Vec<u8> {
     v.iter().flat_map(|&(x, n)| x.to_le_bytes().into_iter().take(n)).collect()
 }
 
@@ -29,12 +29,12 @@ fn words(v: &[u64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-fn le(b: &[u8], o: usize, n: usize) -> u64 {
+pub(crate) fn le(b: &[u8], o: usize, n: usize) -> u64 {
     b[o..o + n].iter().rev().fold(0, |a, &x| a << 8 | x as u64)
 }
 
 /// `[secondi, frazione]` in nanosecondi; `unit` è quanto vale la frazione. Indirizzo 0: niente.
-fn time(m: &mut Mem, a: u64, unit: u64) -> Result<Option<u64>, i64> {
+pub(crate) fn time(m: &mut Mem, a: u64, unit: u64) -> Result<Option<u64>, i64> {
     if a == 0 {
         return Ok(None);
     }
@@ -47,7 +47,7 @@ impl Session {
         self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)
     }
 
-    fn m(&mut self, t: usize) -> Result<&mut Mem, i64> {
+    pub(crate) fn m(&mut self, t: usize) -> Result<&mut Mem, i64> {
         Ok(&mut self.p(t)?.mem)
     }
 
@@ -143,7 +143,7 @@ impl Session {
 
     // ---- File ----
 
-    fn open_of(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Open>>, i64> {
+    pub(crate) fn open_of(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Open>>, i64> {
         self.p(t)?.fds.get(fd as u32 as usize).and_then(|f| f.as_ref()).map(|f| f.open.clone()).ok_or(EBADF)
     }
 
@@ -157,7 +157,7 @@ impl Session {
         Ok(i as u64)
     }
 
-    fn add(&mut self, t: usize, obj: Obj, flags: u64) -> Out {
+    pub(crate) fn add(&mut self, t: usize, obj: Obj, flags: u64) -> Out {
         self.put_fd(t, Rc::new(RefCell::new(Open { obj, pos: 0, flags, list: Vec::new(), tries: 0 })), flags & 0x80000 != 0, 0)
     }
 
@@ -296,6 +296,7 @@ impl Session {
             Obj::Zero => dev(0o20666, 0x105),
             Obj::Random => dev(0o20666, 0x109),
             Obj::Text(_) => dev(0o100444, 0),
+            Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Event(..) | Obj::Watch(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
     }
@@ -428,6 +429,10 @@ impl Session {
                 c.set(c.get() - v);
                 v.to_le_bytes().to_vec()
             }
+            Obj::Sock(s) => match s.borrow_mut().recv(w, n, false)? {
+                Some((b, _)) => b,
+                None => return Err(wait),
+            },
             Obj::Pipe(..) | Obj::Watch(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
@@ -476,6 +481,11 @@ impl Session {
                 }
                 p.buf.extend(b);
             }
+            Obj::Sock(s) => {
+                let r = s.borrow_mut().send(w, b, None);
+                self.tasks[t].pending |= (r == Err(EPIPE)) as u64 * (1 << 12);
+                return r?.map(|k| k as u64).ok_or(wait);
+            }
             Obj::Null | Obj::Zero | Obj::Random => {}
             Obj::Event(c, _) if b.len() == 8 => c.set(c.get().saturating_add(le(b, 0, 8))),
             _ => return Err(Halt::E(EBADF)),
@@ -484,37 +494,55 @@ impl Session {
     }
 
     /// Pezzi di `readv`/`writev`.
-    fn iov(&mut self, t: usize, a: u64, n: u64) -> Result<Vec<(u64, u64)>, i64> {
+    pub(crate) fn iov(&mut self, t: usize, a: u64, n: u64) -> Result<Vec<(u64, u64)>, i64> {
         if n > 1024 {
             return Err(EINVAL);
         }
         Ok(self.m(t)?.get(a, n * 16)?.chunks(16).map(|c| (le(c, 0, 8), le(c, 8, 8))).collect())
     }
 
-    fn readv(&mut self, w: &mut World, t: usize, fd: u64, v: &[(u64, u64)], off: Option<u64>) -> Out {
-        let o = self.open_of(t, fd)?;
-        let b = self.read(w, &o, v.iter().fold(0u64, |a, x| a.saturating_add(x.1)), off)?;
-        let mut rest = &b[..];
+    /// I byte letti, sparsi nei pezzi chiesti.
+    pub(crate) fn scatter(&mut self, t: usize, v: &[(u64, u64)], b: &[u8]) -> Result<(), i64> {
+        let mut rest = b;
         for &(a, n) in v {
             let (x, y) = rest.split_at(rest.len().min(n as usize));
             self.m(t)?.write(a, x)?;
             rest = y;
         }
-        Ok(b.len() as u64)
+        Ok(())
     }
 
-    fn writev(&mut self, w: &mut World, t: usize, fd: u64, v: &[(u64, u64)], off: Option<u64>) -> Out {
-        let o = self.open_of(t, fd)?;
+    /// I pezzi da scrivere, uniti. Scritture enormi si fermano a `CHUNK`: chi scrive riprova con quello che resta.
+    pub(crate) fn gather(&mut self, t: usize, v: &[(u64, u64)]) -> Result<Vec<u8>, i64> {
         let mut b = Vec::new();
         for &(a, n) in v {
-            // Scritture enormi a pezzi: chi scrive riprova con quello che resta.
             let k = n.min(crate::CHUNK - b.len() as u64);
             b.extend(self.m(t)?.get(a, k)?);
             if k < n {
                 break;
             }
         }
-        self.write(w, t, &o, &b, off)
+        Ok(b)
+    }
+
+    /// Un socket può avere una pazienza sua (`SO_RCVTIMEO`).
+    fn patient(&mut self, w: &World, t: usize, fd: u64, side: usize, e: Halt) -> Halt {
+        let Ok(o) = self.open_of(t, fd) else { return e };
+        let ns = match &o.borrow().obj { Obj::Sock(s) => s.borrow().wait[side], _ => None };
+        if matches!(e, Halt::Wait) && ns.is_some() { self.nap(w, t, ns).map_or_else(|e| e, |_| Halt::E(EAGAIN)) } else { e }
+    }
+
+    pub(crate) fn readv(&mut self, w: &mut World, t: usize, fd: u64, v: &[(u64, u64)], off: Option<u64>) -> Out {
+        let o = self.open_of(t, fd)?;
+        let b = self.read(w, &o, v.iter().fold(0u64, |a, x| a.saturating_add(x.1)), off).map_err(|e| self.patient(w, t, fd, 0, e))?;
+        self.scatter(t, v, &b)?;
+        Ok(b.len() as u64)
+    }
+
+    pub(crate) fn writev(&mut self, w: &mut World, t: usize, fd: u64, v: &[(u64, u64)], off: Option<u64>) -> Out {
+        let o = self.open_of(t, fd)?;
+        let b = self.gather(t, v)?;
+        self.write(w, t, &o, &b, off).map_err(|e| self.patient(w, t, fd, 1, e))
     }
 
     fn dents(&mut self, w: &World, t: usize, fd: u64, a: u64, n: u64) -> Out {
@@ -648,7 +676,7 @@ impl Session {
     }
 
     /// Eventi pronti: 1 si legge, 4 si scrive, 8 errore, 16 l'altro capo ha chiuso.
-    fn ready(&self, o: &Open) -> u64 {
+    fn ready(&self, w: &World, o: &Open) -> u64 {
         match &o.obj {
             Obj::Tty(_) => 4 | self.typed() as u64,
             Obj::Pipe(i, o) => {
@@ -656,7 +684,8 @@ impl Session {
                 i | o.as_ref().map_or(0, |End(p, _)| if p.borrow().readers.strong_count() == 0 { 4 | 8 } else if p.borrow().buf.len() < 65536 { 4 } else { 0 })
             }
             Obj::Event(c, _) => 4 | (c.get() > 0) as u64,
-            Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.ready(&o) & (x.events | 0x18) != 0))) as u64,
+            Obj::Sock(s) => s.borrow().ready(w),
+            Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.ready(w, &o) & (x.events | 0x18) != 0))) as u64,
             _ => 5,
         }
     }
@@ -696,7 +725,7 @@ impl Session {
         for x in v.borrow_mut().values_mut() {
             let Some(o) = x.open.upgrade() else { continue };
             let Ok(o) = o.try_borrow() else { continue };
-            let now = (self.ready(&o) & (x.events | 0x18), o.tries);
+            let now = (self.ready(w, &o) & (x.events | 0x18), o.tries);
             let edge = x.events >> 31 & 1 != 0;
             if now.0 != 0 && !(edge && x.seen == now) && b.len() < max as usize * 12 {
                 b.extend(pack(&[(now.0, 4), (x.data, 8)]));
@@ -717,7 +746,7 @@ impl Session {
     }
 
     /// Aspetta fino a `ns` da adesso (sempre, se manca); poi torna.
-    fn nap(&mut self, w: &World, t: usize, ns: Option<u64>) -> Result<(), Halt> {
+    pub(crate) fn nap(&mut self, w: &World, t: usize, ns: Option<u64>) -> Result<(), Halt> {
         let now = (w.mono)();
         let x = &mut self.tasks[t];
         if x.until.is_none() {
@@ -746,7 +775,7 @@ impl Session {
             let fd = le(c, 0, 4) as i32;
             let r = match self.open_of(t, fd as u64) {
                 _ if fd < 0 => 0,
-                Ok(o) => self.ready(&o.borrow()) & (le(c, 4, 2) | 0x18),
+                Ok(o) => self.ready(w, &o.borrow()) & (le(c, 4, 2) | 0x18),
                 Err(_) => 0x20,
             };
             c[6..].copy_from_slice(&(r as u16).to_le_bytes());
@@ -771,7 +800,7 @@ impl Session {
             for fd in 0..n as usize {
                 if b[fd / 8] >> (fd % 8) & 1 != 0 {
                     let o = self.open_of(t, fd as u64)?;
-                    if self.ready(&o.borrow()) & want != 0 {
+                    if self.ready(w, &o.borrow()) & want != 0 {
                         count += 1;
                     } else {
                         b[fd / 8] &= !(1 << (fd % 8));
@@ -1017,7 +1046,7 @@ impl Session {
         Ok(0)
     }
 
-    fn ioctl(&mut self, t: usize, fd: u64, req: u64, a: u64) -> Out {
+    fn ioctl(&mut self, w: &World, t: usize, fd: u64, req: u64, a: u64) -> Out {
         let o = self.open_of(t, fd)?;
         let req = req as u32;
         match (req, &o.borrow().obj) {
@@ -1030,6 +1059,10 @@ impl Session {
             }
             (0x541B, Obj::Pipe(Some(End(p, _)), _)) => {
                 let n = p.borrow().buf.len() as u32;
+                return Ok(self.m(t)?.write(a, &n.to_le_bytes()).map(|_| 0)?);
+            }
+            (0x541B, Obj::Sock(s)) => {
+                let n = s.borrow_mut().have(w) as u32;
                 return Ok(self.m(t)?.write(a, &n.to_le_bytes()).map(|_| 0)?);
             }
             (_, Obj::Tty(_)) if self.tty.is_some() => {}
@@ -1127,21 +1160,6 @@ impl Session {
         let o = self.add(t, Obj::Pipe(Some(s), Some(x)), a[1] & 0x80800 | 2)?;
         self.m(t)?.write(a[3], &pack(&[(i, 4), (o, 4)]))?;
         Ok(0)
-    }
-
-    /// `sendmsg` e `recvmsg` su una `socketpair`: solo i dati, senza descrittori allegati.
-    fn message(&mut self, w: &mut World, t: usize, fd: u64, a: u64, send: bool) -> Out {
-        if !matches!(self.open_of(t, fd)?.borrow().obj, Obj::Pipe(Some(_), Some(_))) {
-            return Err(Halt::E(ENOTSOCK));
-        }
-        let h = self.m(t)?.get(a, 56)?;
-        let v = self.iov(t, le(&h, 16, 8), le(&h, 24, 8))?;
-        if send {
-            return self.writev(w, t, fd, &v, None);
-        }
-        let n = self.readv(w, t, fd, &v, None)?;
-        self.m(t)?.write(a + 40, &[0; 12])?;
-        Ok(n)
     }
 
     fn uname(&mut self, t: usize, a: u64) -> Out {
@@ -1306,7 +1324,7 @@ impl Session {
                 }
                 Ok(0)
             }
-            16 => self.ioctl(t, a[0], a[1], a[2]),
+            16 => self.ioctl(w, t, a[0], a[1], a[2]),
             22 => self.pipe(t, a[0], 0),
             293 => self.pipe(t, a[0], a[1]),
             32 => {
@@ -1360,12 +1378,8 @@ impl Session {
             // Nessun privilegio.
             125 => zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &[0; 24]) }),
             // Niente rete: chi la chiede sa che il tipo di socket non c'è.
-            41 => Err(Halt::E(EAFNOSUPPORT)),
             53 => self.socketpair(t, a),
-            46 | 47 => self.message(w, t, a[0], a[1], nr == 46),
-            44 => self.writev(w, t, a[0], &[(a[1], a[2])], None),
-            45 => self.readv(w, t, a[0], &[(a[1], a[2])], None),
-            48 | 54 => Ok(0),
+            41..=55 | 288 | 299 | 307 => self.net(w, t, nr, a),
             40 => Err(Halt::E(EINVAL)),
             56 => self.clone_task(t, a[0], a[1], a[2], a[3], a[4]),
             57 => self.clone_task(t, 0, 0, 0, 0, 0),
@@ -1607,7 +1621,7 @@ fn tube() -> (End, End) {
 
 impl Open {
     /// Conta il tentativo; dà la risposta per quando non c'è niente da fare: `EAGAIN` a chi non vuole aspettare.
-    fn dry(&mut self) -> Halt {
+    pub(crate) fn dry(&mut self) -> Halt {
         self.tries = self.tries.wrapping_add(1);
         if self.flags & 0x800 != 0 { Halt::E(EAGAIN) } else { Halt::Wait }
     }

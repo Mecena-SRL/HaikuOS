@@ -4,11 +4,13 @@
 //! Il kernel dà la macchina con `set_hooks`; senza, i programmi Linux non partono e lo dicono.
 use crate::fs::{Fs, Id, Kind};
 use crate::vt::Vt;
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_cushion::files::{Files, Stat, Tree, What};
+use haiku_cushion::net::Net;
 use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
 
 #[derive(Clone, Copy)]
@@ -21,6 +23,8 @@ pub struct Hooks {
     pub random: fn() -> u64,
     /// Memoria libera: pagine per i programmi, byte per i loro file.
     pub free: fn() -> (usize, usize),
+    /// La rete per un programma che ha il permesso. Buttarla chiude le sue connessioni.
+    pub net: fn() -> Box<dyn Net>,
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -34,6 +38,10 @@ fn hooks() -> Option<Hooks> {
     // SAFETY: vedi `set_hooks`.
     unsafe { *core::ptr::addr_of!(HOOKS) }
 }
+
+/// Permesso di rete, e il nome con cui lo tengono tutti i programmi del Terminale.
+const NET: u32 = haiku_caps::Caps::NET.bits();
+pub const TERMINALE: &str = "Programmi Linux del Terminale";
 
 /// I numeri dei file della scrivania, per il programma, partono da qui.
 const FS: u64 = 1 << 32;
@@ -328,11 +336,15 @@ pub struct Run {
     pub out: Vec<u8>,
     pub err: Vec<u8>,
     flushed: u64,
+    /// Chi risponde dei permessi (`perms`), e la rete se ce l'ha.
+    chi: String,
+    net: Option<Box<dyn Net>>,
 }
 
 impl Run {
     /// `path` e `cwd` sono percorsi come li vede il programma. `input`: quello che legge al posto della tastiera.
-    pub fn start(fs: &mut Fs, mut root: Root, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
+    /// `chi`: il nome sotto cui la persona gli concede i permessi.
+    pub fn start(fs: &mut Fs, mut root: Root, chi: &str, path: &str, args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
         let h = hooks().ok_or("i programmi Linux non partono su questo computer")?;
         let m = (h.machine)().ok_or("i programmi Linux non partono su questo computer")?;
         let (pages, heap) = (h.free)();
@@ -343,7 +355,7 @@ impl Run {
         let (mono, real) = (h.mono, (h.real)());
         let mut files = View { r: &mut root, fs };
         let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).unwrap_or(0);
-        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32 };
+        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: (pages / 256) as u32, net: None };
         let mut s = Session::start(m, &mut w, path, args, env, at, tty).map_err(|e| match e {
             ENOENT => "mancano le sue librerie: va installato come app, che le porta dentro".into(),
             ENOEXEC => "non è un programma Linux per questo computer (x86-64)".into(),
@@ -357,7 +369,7 @@ impl Run {
             None if tty.is_none() => s.feed(Vec::new()),
             None => {}
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0 })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None })
     }
 
     /// Fa girare il programma per `ns`. Vero se ha scritto qualcosa o ha finito.
@@ -365,9 +377,24 @@ impl Run {
         let Some(h) = hooks() else { return false };
         let Some(m) = (h.machine)() else { return false };
         let (mono, real) = (h.mono, (h.real)());
+        // Il permesso si può dare e togliere mentre gira.
+        let (decisi, concessi) = crate::perms::get(&self.chi);
+        self.s.may_ask = decisi & NET == 0;
+        if concessi & NET == 0 {
+            self.net = None;
+        } else {
+            self.net.get_or_insert_with(h.net);
+        }
+        let end = mono() + ns;
         let mut files = View { r: &mut self.root, fs };
-        let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32 };
-        self.s.step(m, &mut w, ns);
+        loop {
+            let net = self.net.as_deref();
+            let mut w = World { files: &mut files, mono: &mono, real, random: &mut || (h.random)(), cores: 1, ram_mb: ((h.free)().0 / 256) as u32, net };
+            // Fermo ad aspettare, ma la rete sta portando qualcosa: non si aspetta il prossimo fotogramma.
+            if self.s.step(m, &mut w, ns) || mono() >= end || self.s.code.is_some() || !net.is_some_and(|n| n.busy()) {
+                break;
+            }
+        }
         let new = !self.s.out.is_empty() || !self.s.err.is_empty();
         match &mut self.vt {
             Some(v) => {
@@ -398,6 +425,15 @@ impl Run {
             self.step(fs, 50_000_000);
         }
         self.code()
+    }
+
+    /// Il programma è fermo: vuole la rete e la persona non ha ancora deciso.
+    pub fn asks_net(&self) -> bool {
+        self.s.asks_net && crate::perms::get(&self.chi).0 & NET == 0
+    }
+    pub fn allow_net(&mut self, yes: bool) {
+        self.s.asks_net = false;
+        crate::perms::set(&self.chi, NET, yes);
     }
 
     /// Stato d'uscita, quando ha finito.
