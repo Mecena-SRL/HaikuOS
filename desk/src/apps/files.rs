@@ -1051,7 +1051,7 @@ impl Files {
                 self.tree_r.push((tr, d));
             }
             self.draw_icon(cx, p, d, Rect::new(x + 15, ir.y + 3, k, k));
-            p.text_fit(x + k + 20, ir.y + (row - th.fs_small * 5 / 4) / 2, th.fs_small, &Self::dir_name(cx.fs, d), fg, ir.r() - x - k - 28, Weight::Regular);
+            p.text_fit(x + k + 20, ir.y + (row - th.fs * 5 / 4) / 2, th.fs, &Self::dir_name(cx.fs, d), fg, ir.r() - x - k - 28, Weight::Regular);
             self.side.push((ir, d));
             y += row;
             if open {
@@ -1066,19 +1066,19 @@ impl Files {
         let dir = self.tab().panes[pi].dir;
         p.rrect(lr, 6, if active { th.sel_soft } else { fade(th.sel_soft, 90) });
         let fg = if active { th.text } else { th.text2 };
-        let ty = lr.y + (lr.h - th.fs_small * 5 / 4) / 2;
+        let ty = lr.y + (lr.h - th.fs * 5 / 4) / 2;
         let mut chain = if dir < VIRT && cx.fs.exists(dir) { cx.fs.chain(dir) } else { Vec::new() };
         if let Some(k) = chain.iter().position(|&c| c == cx.fs.home) {
             chain.drain(..k);
         }
         if chain.is_empty() {
             let t = if self.searching && !self.search.text.is_empty() { format!("Ricerca: {}", self.search.text) } else { Self::dir_name(cx.fs, dir) };
-            p.text_fit(lr.x + 10, ty, th.fs_small, &t, fg, lr.w - 20, Weight::Medium);
+            p.text_fit(lr.x + 10, ty, th.fs, &t, fg, lr.w - 20, Weight::Medium);
             return;
         }
         // Le ultime briciole che stanno nel campo.
         let names: Vec<String> = chain.iter().map(|&c| Self::dir_name(cx.fs, c)).collect();
-        let ws: Vec<i32> = names.iter().map(|n| p.text_w(th.fs_small, n) + 20).collect();
+        let ws: Vec<i32> = names.iter().map(|n| p.text_w(th.fs, n) + 20).collect();
         let mut first = 0;
         while ws[first..].iter().sum::<i32>() + 24 > lr.w && first + 1 < ws.len() {
             first += 1;
@@ -1090,7 +1090,7 @@ impl Files {
         }
         for (k, &c) in chain.iter().enumerate().skip(first) {
             let last = c == dir;
-            let w = p.text_fit(x, ty, th.fs_small, &names[k], fg, lr.r() - x - 8, if last { Weight::Bold } else { Weight::Regular });
+            let w = p.text_fit(x, ty, th.fs, &names[k], fg, lr.r() - x - 8, if last { Weight::Bold } else { Weight::Regular });
             self.crumbs.push((Rect::new(x - 4, lr.y, w + 7, lr.h), c, false, pi));
             x += w + 3;
             if x + 14 > lr.r() {
@@ -1206,8 +1206,8 @@ impl Files {
                         }
                     }
                     let name = cx.fs.label(id);
-                    let tw = p.text_w(th.fs_small, name).min(lr.w - 4);
-                    p.text_fit(lr.x + (lr.w - tw) / 2, lr.y + 2, th.fs_small, name, th.text, lr.w - 4, Weight::Regular);
+                    let tw = p.text_w(th.fs, name).min(lr.w - 4);
+                    p.text_fit(lr.x + (lr.w - tw) / 2, lr.y + 2, th.fs, name, th.text, lr.w - 4, Weight::Regular);
                 }
                 content_h = y + if col > 0 { ch } else { 0 } + 10 + scroll - area.y;
             }
@@ -1914,22 +1914,23 @@ impl App for Files {
         }
         // Menu interno (sottocartelle, rilascio) sopra a tutto, dentro la finestra.
         if let Some(pp) = self.popup.as_mut() {
-            let rh = th.row_h;
-            let w = pp.items.iter().map(|it| p.text_w(th.fs, &it.0)).max().unwrap_or(0).clamp(120, 320) + 32;
-            let h = pp.items.len() as i32 * rh + 8;
+            let (rh, mm) = (crate::stile::riga(&th), crate::stile::MARGINE_MENU);
+            let w = pp.items.iter().map(|it| p.text_w(th.fs, &it.0)).max().unwrap_or(0).clamp(120, 320) + 44;
+            let h = pp.items.len() as i32 * rh + 2 * mm;
             let pr = Rect::new(pp.at.0.min(r.r() - w - 6).max(r.x + 6), pp.at.1.min(r.b() - h - 6).max(r.y), w, h);
-            p.shadow(pr, 8, 14, 4, rgba(0, 70));
-            p.rrect(pr, 8, th.window);
-            p.stroke(pr, 8, 1, th.sep);
+            p.shadow(pr, th.radius, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
+            p.rrect(pr, th.radius, th.window);
+            p.stroke(pr, th.radius, 1, th.sep);
             for (i, (label, a)) in pp.items.iter().enumerate() {
-                let ir = Rect::new(pr.x + 4, pr.y + 4 + i as i32 * rh, pr.w - 8, rh);
+                let ir = Rect::new(pr.x + mm, pr.y + mm + i as i32 * rh, pr.w - 2 * mm, rh);
+                let fg = if i == pp.sel { rgb(0xFFFFFF) } else { th.text };
                 if i == pp.sel {
-                    p.rrect(ir, 5, fade(th.accent, 56));
+                    p.rrect(ir, rh / 2, th.accent);
                 }
                 if let Act::Go(_) | Act::Send(_) = a {
-                    draw_sym(p, cx.icons, Sym::Folder, Rect::new(ir.x + 8, ir.cy() - 7, 14, 14), th.accent);
+                    draw_sym(p, cx.icons, Sym::Folder, Rect::new(ir.x + 10, ir.cy() - 7, 14, 14), if i == pp.sel { fg } else { th.accent });
                 }
-                p.text_fit(ir.x + 30, ir.y + (rh - th.fs * 5 / 4) / 2, th.fs, label, th.text, ir.w - 40, Weight::Regular);
+                p.text_fit(ir.x + 32, ir.y + (rh - th.fs * 5 / 4) / 2, th.fs, label, fg, ir.w - 44, Weight::Regular);
             }
             pp.r = pr;
         }
@@ -1941,7 +1942,7 @@ impl App for Files {
         // Menu interno aperto: si sceglie o si chiude.
         if let Some(pp) = self.popup.take() {
             if pp.r.contains(x, y) {
-                let i = ((y - pp.r.y - 4) / cx.th.row_h).clamp(0, pp.items.len() as i32 - 1) as usize;
+                let i = ((y - pp.r.y - crate::stile::MARGINE_MENU) / crate::stile::riga(cx.th)).clamp(0, pp.items.len() as i32 - 1) as usize;
                 self.act(cx, pp.items[i].1);
             } else {
                 self.drop = None;
@@ -2200,7 +2201,8 @@ impl App for Files {
         if let Some(pp) = self.popup.as_mut() {
             if pp.r.contains(x, y) {
                 let n = pp.items.len() as i32;
-                let i = ((y - pp.r.y - 4) / ((pp.r.h - 8) / n).max(1)).clamp(0, n - 1) as usize;
+                let mm = crate::stile::MARGINE_MENU;
+                let i = ((y - pp.r.y - mm) / ((pp.r.h - 2 * mm) / n).max(1)).clamp(0, n - 1) as usize;
                 self.dirty |= pp.sel != i;
                 pp.sel = i;
             }

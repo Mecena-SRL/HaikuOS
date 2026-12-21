@@ -227,7 +227,7 @@ impl Desk {
         let chip = if more.is_empty() { 0 } else { p.text_w(fs, &more) + 22 };
         // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
         let ico = self.cfg.icone_titolo;
-        let (ts, gk, pad) = (th.fs * 110 / 100, if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
+        let (ts, gk, pad) = (crate::stile::corpo(&th), if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
         // Un foglio solo: prima il titolo, fino al 40% della larghezza (gli strumenti stanno nel resto,
         // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
         // così col poco spazio (telefono a tasti) non resta «… · Appunti».
@@ -317,9 +317,14 @@ impl Desk {
         let lens = (cerca.is_some() && casella.is_none()).then(|| Rect::new(if rb > 0 { tabs_x - rb + 3 } else { tabs_x + 10 } - 15 - b - 6, py, b + 6, b + 6));
         let zone = Rect::new(zone.x, zone.y, zone.w - lens.map_or(0, |_| lente), hh);
         self.wins[i].sopra = lens.is_some() && self.wins[i].cerca;
+        // Ivan 21/12/2026: la lente si allarga sul posto in casella, verso sinistra, e spinge via gli
+        // elementi accanto; fuori dalla casella (o Esc) torna lente.
+        let mut zone = zone;
         if let Some(l) = lens.filter(|_| self.wins[i].sopra) {
-            let w = (l.x - 15 - zone.x).min(360);
-            casella = Some(Rect::new((f.cx() - w / 2).clamp(zone.x, l.x - 15 - w), py, w, b + 6));
+            let w = (l.r() - zone.x - vt - 16).clamp(0, 280);
+            let c = Rect::new(l.r() - w, py, w, b + 6);
+            zone.w = zone.w.min(c.x - 8 - zone.x).max(0);
+            casella = Some(c);
         }
         // La riga salita sta al centro del foglio dopo i verbi; quella dell'app con la barra (File)
         // prende tutto lo spazio, come il percorso nell'intestazione di Dolphin. Sale e scende in 200 ms.
@@ -372,7 +377,7 @@ impl Desk {
         }
         if let Some((q, stato)) = &cerca {
             let on = self.wins[i].cerca && focus;
-            if let Some(r) = lens {
+            if let Some(r) = lens.filter(|_| !self.wins[i].sopra) {
                 let acc = self.wins[i].sopra || !q.text.is_empty();
                 p.rrect(r, r.h / 2, if acc { th.sel_soft } else if hot(&r) { th.hover } else { mix(th.toolbar, th.text, 9) });
                 draw_sym(p, &mut self.icons, Sym::Search, r.centered(ik, ik), if acc { th.accent } else if focus { th.text } else { th.text3 });
