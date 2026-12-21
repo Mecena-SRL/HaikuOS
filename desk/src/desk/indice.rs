@@ -112,6 +112,11 @@ pub fn famiglie() -> Vec<Scaffale> {
 /// Lo scaffale dove arrivano le app installate, finché non le si sposta.
 const INSTALLATE: &str = "Installate";
 
+/// Prima di «Sistema»: si vede senza scorrere anche su uno schermo piccolo.
+fn posto_installate(v: &[Scaffale]) -> usize {
+    v.iter().position(|s| s.nome == "Sistema").unwrap_or(v.len())
+}
+
 /// Un'app nei tavoli salvati: quelle installate con «@» e il loro id, che il numero vale solo fino allo spegnimento.
 pub(super) fn segno(a: AppKind) -> String {
     match a {
@@ -227,15 +232,18 @@ impl Desk {
         for a in mie.into_iter().filter(|a| !viste.contains(a)) {
             match self.scaffali.iter_mut().find(|s| s.nome == INSTALLATE) {
                 Some(s) => s.voci.push(Voce::App(a)),
-                None => self.scaffali.push(Scaffale { nome: INSTALLATE.into(), voci: vec![Voce::App(a)] }),
+                None => {
+                    let s = Scaffale { nome: INSTALLATE.into(), voci: vec![Voce::App(a)] };
+                    self.scaffali.insert(posto_installate(&self.scaffali), s);
+                }
             }
         }
     }
 
-    /// L'ordine di partenza: le famiglie, poi le app installate per nome.
+    /// L'ordine di partenza: le famiglie, con le app installate per nome.
     fn ia_partenza(&self) -> Vec<Scaffale> {
         let mut v = famiglie();
-        v.push(Scaffale { nome: INSTALLATE.into(), voci: self.installate().map(Voce::App).collect() });
+        v.insert(posto_installate(&v), Scaffale { nome: INSTALLATE.into(), voci: self.installate().map(Voce::App).collect() });
         pulisci(&mut v);
         v
     }
@@ -1073,7 +1081,7 @@ impl Desk {
                 let app = match self.voce(q) { Some(Voce::App(a)) => Some(a), _ => None };
                 if let Some(a) = app.filter(|_| matches!(dove, Some(Dove::Fissa(_) | Dove::Cestino))) {
                     let w = p.text_w(th.fs, a.name()) + 54;
-                    let r = Rect::new(x - 18, y - 44, w, 36);
+                    let r = Rect::new((x - 18).min(self.w - w - 8), y - 44, w, 36);
                     self.paper(p, r, 18);
                     draw_tonda(p, &mut self.icons, a.icon(), Rect::new(r.x + 4, r.y + 4, 28, 28));
                     p.text(r.x + 40, r.y + (36 - th.fs * 5 / 4) / 2, th.fs, a.name(), th.text);

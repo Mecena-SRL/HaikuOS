@@ -440,10 +440,12 @@ fn read_text(path: &str) -> Option<String> {
 /// App installate (`/Applications/<id>.hpk`): la scrivania ne tiene la descrizione, i byte restano su disco.
 fn apps_load(d: &mut Desk) {
     haiku_desk::pacchetti::set_disco(crate::kfs::app_op, crate::kfs::app_read);
-    let mut n = 0;
-    crate::kfs::apps_each(|id, b, cestino| n += (d.carica_app(id, b, cestino) && !cestino) as u32);
+    let mut n = [0; 2];
+    crate::kfs::apps_each(|id, b, cestino| n[cestino as usize] += d.carica_app(id, b, cestino) as u32);
     console::puts("[hpk] app installate: ");
-    console::put_dec(n);
+    console::put_dec(n[0]);
+    console::puts(", nel Cestino: ");
+    console::put_dec(n[1]);
     console::puts("\n");
     #[cfg(feature = "hpk-test")]
     hpk_test(d);

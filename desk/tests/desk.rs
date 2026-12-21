@@ -364,7 +364,7 @@ fn le_app_dell_indice_stanno_dove_le_mette_la_persona() {
 #[test]
 fn app_installate_nell_indice_e_nel_cestino() {
     use haiku_desk::{fs::Kind, pacchetti};
-    let mut d = desk(1280, 1000);
+    let mut d = desk(1280, 800);
     pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
     let metti = |d: &mut Desk, nome: &str| {
         let m = format!("id = \"org.indice.{}\"\nname = \"{nome}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"bin/x\"\n", nome.to_lowercase());
@@ -376,7 +376,7 @@ fn app_installate_nell_indice_e_nel_cestino() {
     };
     let prima = scaffali(&d);
     let ((_, zeta), (f, alfa)) = (metti(&mut d, "Zeta"), metti(&mut d, "Alfa"));
-    assert_eq!(scaffali(&d).last().unwrap(), &format!("Installate: {zeta:?} {alfa:?}"));
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {zeta:?} {alfa:?}"));
     // Una fissata in basso, l'altra spostata fra quelle per scrivere: si ritrova per id, non per numero.
     d.show(Overlay::Indice);
     d.settle();
@@ -388,7 +388,7 @@ fn app_installate_nell_indice_e_nel_cestino() {
     let (t, v, giu) = (d.tables_text(), scaffali(&d), d.pinned.clone());
     assert!(t.contains("|@org.indice.alfa|") && t.contains(" @org.indice.zeta") && !t.contains("Pkg("), "{t}");
     d.load_tables("");
-    assert_eq!(scaffali(&d).last().unwrap(), &format!("Installate: {alfa:?} {zeta:?}"));
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?} {zeta:?}"));
     d.load_tables(&t);
     assert_eq!((scaffali(&d), &d.pinned), (v, &giu));
     // Portata sul Cestino si disinstalla; un'app del sistema resta dov'è.
@@ -413,7 +413,7 @@ fn app_installate_nell_indice_e_nel_cestino() {
     // Ripristinata torna fra le installate.
     d.fs.restore(f);
     d.settle();
-    assert_eq!(scaffali(&d).last().unwrap(), &format!("Installate: {alfa:?}"));
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?}"));
 }
 
 #[test]
