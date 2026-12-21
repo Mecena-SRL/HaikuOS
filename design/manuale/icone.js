@@ -99,9 +99,9 @@ const SEGNI = [
   // Il passo uno (Ivan 21/12/2026, «I>»): stanghetta piena e triangolino; in Precedente e Successivo il triangolo grande batte sul filo.
   ['passo-indietro', 'Un fotogramma indietro', 3, '<path class="pf" d="M8.25 5.2v5.6a.4.4 0 0 1-.65.3L4.15 8.3a.4.4 0 0 1 0-.6l3.45-2.8a.4.4 0 0 1 .65.3z"/><rect class="p" x="10.25" y="3" width="2" height="10" rx=".5"/>'],
   ['passo-avanti', 'Un fotogramma avanti', 3, '<rect class="p" x="3.75" y="3" width="2" height="10" rx=".5"/><path class="pf" d="M7.75 5.2v5.6a.4.4 0 0 0 .65.3l3.45-2.8a.4.4 0 0 0 0-.6L8.4 4.9a.4.4 0 0 0-.65.3z"/>'],
-  // Entrata e Uscita (Ivan 21/12/2026, «[:::»): la parentesi dei montatori con le perforazioni in fila sulle stanghette.
-  ['entrata', 'Entrata, inizio della parte scelta (I)', 3, '<path d="M6.5 2.5H4v11h2.5"/><rect class="p" x="8" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="8" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="10.5" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="10.5" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="13" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="13" y="12.75" width="1.5" height="1.5" rx=".4"/>'],
-  ['uscita', 'Uscita, fine della parte scelta (O)', 3, '<path d="M9.5 2.5H12v11H9.5"/><rect class="p" x="6.5" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="6.5" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="4" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="4" y="12.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="1.5" y="1.75" width="1.5" height="1.5" rx=".4"/><rect class="p" x="1.5" y="12.75" width="1.5" height="1.5" rx=".4"/>'],
+  // Entrata e Uscita (Ivan 21/12/2026: «semplicemente [ ]»): le parentesi dei montatori, ai due lati dei comandi.
+  ['entrata', 'Entrata, inizio della parte scelta (I)', 3, '<path d="M9.5 2.5h-3v11h3"/>'],
+  ['uscita', 'Uscita, fine della parte scelta (O)', 3, '<path d="M6.5 2.5h3v11h-3"/>'],
   ['casuale', 'Ordine casuale', 3, '<path d="M1.5 4.5h2c4 0 5 7 9 7h2m-2-2 2 2-2 2M1.5 11.5h2c1.4 0 2.4-.9 3.1-2m2.8-3c.7-1.1 1.7-2 3.1-2h2m-2-2 2 2-2 2"/>'],
   ['ripeti-brani', 'Ripeti i brani', 3, '<path d="M2.5 7.5v-1a2 2 0 0 1 2-2h9m-2-2 2 2-2 2M13.5 8.5v1a2 2 0 0 1-2 2h-9m2 2-2-2 2-2"/>'],
   ['volume', 'Volume', 3, ALTOPARLANTE + '<path d="M10.5 5.5a3.5 3.5 0 0 1 0 5m2-7a6.3 6.3 0 0 1 0 9"/>'],
