@@ -10,6 +10,7 @@ use crate::fs::{Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_logo, draw_sym, draw_tonda, AppIcon, Icons, Sym};
 use crate::input::{Event, Key, Mods};
+use crate::player::{self, Tasto};
 use crate::paint::{Bitmap, Painter};
 use crate::raster::Seg;
 use crate::text::{Fonts, Weight};
@@ -128,8 +129,10 @@ enum Drag {
     App { id: u32 },
     /// Scelta col puntatore nel campo di testo premuto in (x, y); `id` 0 = un campo del sistema.
     Campo { id: u32, x: i32, y: i32 },
-    /// Cursore delle Regolazioni; `true` se preso sul pomello (un clic lì spegne il suono).
-    Slider(u8, bool),
+    /// Cursore delle Regolazioni (10 luce, 11 volume).
+    Slider(u8),
+    /// Pezzo del player di sistema che si trascina, con la sua zona.
+    Player(Tasto, Rect),
     Mission { id: u32, x: i32, y: i32 },
     Icon { id: Id, x: i32, y: i32 },
     /// App, cartella o scaffale dell'Indice aperto: clic, oppure trascinamento.
@@ -226,6 +229,22 @@ pub const APRI_CON: u16 = 928;
 /// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
 pub const BARRA_VERBO: u16 = 3000;
 pub const BARRA_SOTTO: u16 = 3010;
+/// I pezzi del player nelle Regolazioni, da 12 in su.
+const TASTI_PLAYER: [Tasto; 7] = [Tasto::Brano, Tasto::Prec, Tasto::Suona, Tasto::Succ, Tasto::Tempo, Tasto::Casuale, Tasto::Ripeti];
+/// La luce più bassa dello schermo: sotto non si leggerebbe più niente.
+const LUCE_MIN: i32 = 150;
+
+/// La copertina di chi suona (o la tessera di Musica), per il player di sistema.
+fn copertina(p: &mut Painter, ic: &mut Icons, fs: &Fs, thumbs: &mut Thumbs, t: Option<Id>, r: Rect) {
+    match t.filter(|&t| fs.exists(t)) {
+        Some(t) => {
+            let d = p.dev(r);
+            p.image(thumbs.get(fs, t, d.w, d.h), r, 8);
+        }
+        None => draw_app(p, ic, AppIcon::Music, r),
+    }
+}
+
 /// Le app fisse dell'Orizzonte, finché la persona non le cambia.
 const FISSE: [AppKind; 4] = [AppKind::Files, AppKind::Browser, AppKind::Documents, AppKind::Music];
 /// Fissa o libera la scheda del foglio (menu del titolo, solo nei fascicoli).
@@ -490,9 +509,9 @@ pub struct Desk {
     isola_t0: u32,
     /// Isola dello stato allungata coi segni accesi dietro la freccia (Ivan 21/12/2026).
     stato_lungo: bool,
-    /// Regolazioni: il cerchio scelto coi tasti (0 = nessuno) e il volume prima del muto.
+    /// Regolazioni: il cerchio scelto coi tasti (0 = nessuno) e la luce prima del minimo.
     cfoc: u8,
-    muto: i32,
+    luce_prima: i32,
     /// Scelta con le frecce nei Tavoli e in Avvisi, da 1 (0 = nessuna finché non si usa una freccia).
     ksel: usize,
     /// Orizzonte da tastiera (Super+T): la tessera scelta, da 1; 0 = il fuoco non è lì.
@@ -751,7 +770,7 @@ impl Desk {
             isola_t0: 0,
             stato_lungo: false,
             cfoc: 0,
-            muto: 0,
+            luce_prima: 0,
             ksel: 0,
             dock_foc: 0,
             bar_out: false,
@@ -2036,25 +2055,7 @@ impl Desk {
             Overlay::Lock => tr("Schermata di blocco. Invio per entrare").into(),
             Overlay::Admin => self.admin_testi().map(|t| tr(&t).to_string()).join(". "),
             Overlay::Control => {
-                let on = |b: bool| tr(if b { "acceso" } else { "spento" });
-                let t = match self.cfoc {
-                    1 => format!("Wi-Fi, {}", on(self.wifi)),
-                    2 => format!("Bluetooth, {}", on(self.bt)),
-                    3 => format!("{}, {}", tr("Uso in aereo"), on(self.airplane)),
-                    4 => format!("{}, {}", tr("Silenzio"), on(self.focus_mode)),
-                    5 => format!("{}, {}", tr("Luce di sera"), on(self.th.dark)),
-                    6 => format!("{}, {}", tr("Contrasto alto"), on(self.cfg.contrasto)),
-                    7 => format!("{}, {}", tr("Lente"), on(self.lente > 4)),
-                    8 => tr("Registra lo schermo").into(),
-                    10 => format!("{} {}%", tr("Luminosità"), self.brightness / 10),
-                    11 => format!("{} {}%", tr("Volume"), self.media.volume.clamp(0, 1000) / 10),
-                    13 => tr("Brano precedente").into(),
-                    14 => tr(if self.media.playing { "Pausa" } else { "Riproduci" }).into(),
-                    15 => tr("Brano successivo").into(),
-                    20 => tr("Impostazioni di sistema…").trim_end_matches('…').into(),
-                    21 => tr("Blocca schermo").into(),
-                    _ => String::new(),
-                };
+                let t = self.control_nome(self.cfoc);
                 if t.is_empty() { tr("Pannello rapido").into() } else { t }
             }
             Overlay::Notifications => match self.notif_rows().get(self.ksel.wrapping_sub(1)) {
@@ -4054,7 +4055,11 @@ impl Desk {
                     c.trascina(x);
                 }
             }
-            Drag::Slider(k, _) => self.control_slider(k, x),
+            Drag::Slider(k) => self.control_slider(k, x),
+            Drag::Player(t, q) => {
+                player::premi(&mut self.media, t, q, x);
+                self.scene_ok = false;
+            }
             Drag::None if self.overlay == Overlay::Capture => {
                 if let Some((sx, sy)) = self.cap_drag {
                     self.cap_sel = Some(Rect::new(sx.min(x), sy.min(y), (x - sx).abs(), (y - sy).abs()));
@@ -4097,10 +4102,6 @@ impl Desk {
             return self.gesto(x - x0, y - y0, su, self.now.wrapping_sub(fermo) >= 300);
         }
         match self.drag {
-            // Un clic sul pomello del suono, senza trascinare: spento, o di nuovo com'era.
-            Drag::Slider(11, true) if (x, y) == (self.last_click.1, self.last_click.2) => {
-                (self.muto, self.media.volume) = if self.media.volume > 0 { (self.media.volume, 0) } else { (0, self.muto.max(300)) };
-            }
             Drag::Seal { id, .. } => {
                 if let Some(i) = self.index(id) {
                     if self.lights(&self.wins[i].frame)[0].inset(-2).contains(x, y) {
@@ -5933,7 +5934,7 @@ impl Desk {
     /// Regolazioni «Cinque, sette, cinque» (Ivan 21/12/2026): cinque cerchi per collegarsi, due
     /// cursori (schermo, suono), cinque cerchi di strumenti; sotto la musica, se c'è, e la batteria.
     /// Un foglio solo con l'angolo concentrico (12 di margine + 22 dei cerchi). Torna il foglio e i
-    /// bersagli: 1-5 e 6-8, 20, 21 cerchi, 10-11 cursori, 12 brano, 13-15 indietro, play, avanti.
+    /// bersagli: 1-5 e 6-8, 20, 21 cerchi, 10-11 cursori, 12-18 il player (`TASTI_PLAYER`).
     fn control_layout(&self) -> (Rect, Vec<(Rect, u8)>) {
         // Appeso 6 punti sotto l'isola dello stato, col bordo destro sul suo (come i menu dell'isola dell'app).
         let w = 330.min(self.w - 12);
@@ -5945,19 +5946,17 @@ impl Desk {
                 v.push((Rect::new(x + i as i32 * (iw - 44) / 4, y0 + row, 44, 44), k));
             }
         }
-        v.push((Rect::new(x, y0 + 62, iw, 30), 10));
-        v.push((Rect::new(x, y0 + 106, iw, 30), 11));
+        v.push((Rect::new(x + 8, y0 + 60, iw - 14, 32), 10));
+        v.push((Rect::new(x + 8, y0 + 102, iw - 14, 32), 11));
         let mut y = y0 + 198;
         if self.media.track.is_some() || self.battery.is_some() {
             y += 33;
         }
         if self.media.track.is_some() {
-            let r = x + iw;
-            v.push((Rect::new(x, y, iw - 130, 48), 12));
-            v.push((Rect::new(r - 126, y + 7, 34, 34), 13));
-            v.push((Rect::new(r - 85, y + 2, 44, 44), 14));
-            v.push((Rect::new(r - 34, y + 7, 34, 34), 15));
-            y += 72 + if self.battery.is_some() { 14 } else { 0 };
+            for (q, t) in player::zone(player::Misura::Riga, Rect::new(x + 4, y, iw - 8, player::ALTA_RIGA), &self.media, &self.th) {
+                v.push((q, 12 + TASTI_PLAYER.iter().position(|&e| e == t).unwrap_or(0) as u8));
+            }
+            y += player::ALTA_RIGA + if self.battery.is_some() { 14 } else { 0 };
         }
         y += if self.battery.is_some() { 26 } else { 12 };
         (Rect::new(x - 12, y0 - 12, w, y - y0 + 12), v)
@@ -5965,6 +5964,28 @@ impl Desk {
 
     fn control_rect(&self) -> Rect {
         self.control_layout().0
+    }
+
+    /// Il nome di un pezzo delle Regolazioni, per il lettore di schermo e il cartellino.
+    fn control_nome(&self, k: u8) -> String {
+        let tr = crate::lang::tr;
+        let on = |b: bool| tr(if b { "acceso" } else { "spento" });
+        match k {
+            1 => format!("Wi-Fi, {}", on(self.wifi)),
+            2 => format!("Bluetooth, {}", on(self.bt)),
+            3 => format!("{}, {}", tr("Uso in aereo"), on(self.airplane)),
+            4 => format!("{}, {}", tr("Silenzio"), on(self.focus_mode)),
+            5 => format!("{}, {}", tr("Luce di sera"), on(self.th.dark)),
+            6 => format!("{}, {}", tr("Contrasto alto"), on(self.cfg.contrasto)),
+            7 => format!("{}, {}", tr("Lente"), on(self.lente > 4)),
+            8 => tr("Registra lo schermo").into(),
+            10 => format!("{} {}%", tr("Luminosità"), self.brightness / 10),
+            11 => format!("{} {}%", tr("Volume"), self.media.volume.clamp(0, 1000) / 10),
+            12..=18 => TASTI_PLAYER[k as usize - 12].nome(&self.media),
+            20 => tr("Impostazioni di sistema…").trim_end_matches('…').into(),
+            21 => tr("Blocca schermo").into(),
+            _ => String::new(),
+        }
     }
 
     fn control_click(&mut self, x: i32, y: i32) {
@@ -5996,22 +6017,21 @@ impl Desk {
                 self.overlay = Overlay::None;
                 self.start_capture(CapMode::Area, true);
             }
+            // Il segno: muto, o la luce al minimo; la traccia si trascina.
+            10 | 11 if ui::slider_zone(r, 28).0.contains(x, y) => self.al_minimo(k),
             10 | 11 => {
-                // Preso sul pomello il valore non salta; altrove va dove si è premuto.
-                let v = if k == 10 { self.brightness } else { self.media.volume };
-                let on = (x - (r.x + 15 + (r.w - 30) * v / 1000)).abs() <= 17;
-                self.drag = Drag::Slider(k, on);
-                if !on {
-                    self.control_slider(k, x);
-                }
+                self.drag = Drag::Slider(k);
+                self.control_slider(k, x);
             }
             12 => {
                 self.overlay = Overlay::None;
                 self.open(AppKind::Music, None);
             }
-            13..=15 => {
-                self.media.cmd = [3, 1, 2][(k - 13) as usize];
-                if !self.running(AppKind::Music) {
+            13..=18 => {
+                let t = TASTI_PLAYER[k as usize - 12];
+                if player::premi(&mut self.media, t, r, x) {
+                    self.drag = Drag::Player(t, r);
+                } else if !self.running(AppKind::Music) {
                     self.open(AppKind::Music, None);
                 }
             }
@@ -6027,13 +6047,21 @@ impl Desk {
 
     fn control_slider(&mut self, k: u8, x: i32) {
         let r = self.control_layout().1.into_iter().find(|t| t.1 == k).map_or(Rect::default(), |t| t.0);
-        let v = ui::slider_value(r.inset_xy(15, 0), x);
+        let v = ui::slider_value(ui::slider_zone(r, 28).1, x);
         if k == 10 {
-            self.brightness = v.max(150);
+            self.brightness = v.max(LUCE_MIN);
         } else {
-            self.media.volume = v;
+            (self.media.volume, self.media.muto) = (v, 0);
         }
         self.scene_ok = false;
+    }
+
+    /// Il segno di un cursore: il suono tace, la luce va al minimo; di nuovo, com'era.
+    fn al_minimo(&mut self, k: u8) {
+        if k == 11 {
+            return self.media.muta();
+        }
+        (self.luce_prima, self.brightness) = if self.brightness > LUCE_MIN { (self.brightness, LUCE_MIN) } else { (0, self.luce_prima.max(500)) };
     }
 
     /// Frecce, Invio ed Esc nelle Regolazioni (una grammatica sola dal GBA al PC): le frecce vanno
@@ -6049,12 +6077,23 @@ impl Desk {
             Key::Left => -1,
             Key::Right => 1,
             Key::Up | Key::Down => 0,
-            Key::Enter | Key::Char(' ') if c != 10 && c != 11 => return self.control_click(r.cx(), r.cy()),
+            Key::Enter | Key::Char(' ') if c == 10 || c == 11 => return self.al_minimo(c),
+            Key::Enter | Key::Char(' ') if c != 16 => {
+                self.control_click(r.cx(), r.cy());
+                self.cfoc = c;
+                return;
+            }
             _ => return,
         };
         if dx != 0 && (c == 10 || c == 11) {
             let v = if c == 10 { &mut self.brightness } else { &mut self.media.volume };
-            *v = (*v + dx * 143).clamp(if c == 10 { 150 } else { 0 }, 1000);
+            *v = (*v + dx * 143).clamp(if c == 10 { LUCE_MIN } else { 0 }, 1000);
+            return;
+        }
+        if dx != 0 && c == 16 {
+            let m = &mut self.media;
+            m.pos = (m.pos as i32 + dx * 5000).clamp(0, m.dur as i32) as u32;
+            m.vai = Some(m.pos);
             return;
         }
         let rs: Vec<Rect> = t.iter().map(|e| e.0).collect();
@@ -7603,7 +7642,6 @@ impl Desk {
         p.oy -= (1024 - t) * 10 / 1024 * p.s / 256;
         self.paper(p, r, 34);
         let off = mix(th.window, th.text, if th.dark { 34 } else { 26 });
-        let (bh, fs) = (self.th.fs_small * 5 / 4, th.fs_small - 1);
         for (q, k) in tiles {
             let hot = q.contains(self.mx, self.my) && matches!(self.drag, Drag::None);
             let foc = self.cfoc == k;
@@ -7616,40 +7654,16 @@ impl Desk {
                 6 => (self.cfg.contrasto, Sym::Eye),
                 7 => (self.lente > 4, Sym::Zoom),
                 8 => (self.rec.is_some(), Sym::Capture),
-                13 => (false, Sym::Prev),
-                14 => (true, if self.media.playing { Sym::Pause } else { Sym::Play }),
-                15 => (false, Sym::Next),
                 20 => (false, Sym::Gear),
                 21 => (false, Sym::Lock),
                 10 | 11 => {
-                    self.cursore(p, q, k, hot, foc);
+                    let v = if k == 10 { self.brightness } else { self.media.volume };
+                    let sy = if k == 10 { Sym::Sun } else { ui::segno_volume(v) };
+                    let caldo = ui::slider_zone(q, 28).0.contains(self.mx, self.my);
+                    ui::slider_num(p, &mut self.icons, q, v, Some((sy, caldo)), &format!("{}%", v.clamp(0, 1000) / 10), foc, &th);
                     continue;
                 }
-                _ => {
-                    // Il brano: copertina, titolo e autore; sotto la riga del tempo.
-                    let art = Rect::new(q.x, q.y, 48, 48);
-                    match self.media.track.filter(|&t| self.fs.exists(t)) {
-                        Some(tr) => {
-                            let d = p.dev(art);
-                            let b = self.thumbs.get(&self.fs, tr, d.w, d.h);
-                            p.image(b, art, 12);
-                        }
-                        None => draw_app(p, &mut self.icons, AppIcon::Music, art),
-                    }
-                    let tx = art.r() + 11;
-                    p.text_fit(tx, q.y + 6, th.fs, &self.media.title.clone(), th.text, q.r() - tx, Weight::Bold);
-                    p.text_fit(tx, q.y + 10 + th.fs, th.fs_small, &self.media.artist.clone(), th.text2, q.r() - tx, Weight::Regular);
-                    let y = q.b() + 10;
-                    let m = |ms: u32| format!("{}:{:02}", ms / 60000, ms / 1000 % 60);
-                    let (a, b) = (m(self.media.pos), m(self.media.dur));
-                    let aw = p.text(r.x + 14, y, fs, &a, th.text2);
-                    let bw = p.text_w(fs, &b);
-                    p.text(r.r() - 14 - bw, y, fs, &b, th.text2);
-                    let l = Rect::new(r.x + 23 + aw, y + bh / 2 - 2, r.w - 46 - aw - bw, 4);
-                    p.rrect(l, 2, off);
-                    p.rrect(Rect::new(l.x, l.y, (l.w as u32 * self.media.pos / self.media.dur.max(1)).min(l.w as u32) as i32, 4), 2, th.text);
-                    continue;
-                }
+                _ => continue,
             };
             // Cerchi pieni: di luce se accesi, grigi se no; sotto il puntatore un grigio più scuro.
             let d = q.w / 2;
@@ -7661,6 +7675,13 @@ impl Desk {
             let g = q.w * 9 / 20;
             draw_sym(p, &mut self.icons, sy, q.centered(g, g), if on { th.on(th.accent) } else { th.text });
         }
+        // Il player di sistema, se qualcosa suona.
+        if self.media.track.is_some() {
+            let q = Rect::new(r.x + 16, r.y + 243, r.w - 32, player::ALTA_RIGA);
+            let foc = (12..=18).contains(&self.cfoc).then(|| TASTI_PLAYER[self.cfoc as usize - 12]);
+            let (fs, thumbs, m) = (&self.fs, &mut self.thumbs, (self.mx, self.my));
+            player::draw(p, &mut self.icons, player::Misura::Riga, q, &self.media, &mut |p, ic, a| copertina(p, ic, fs, thumbs, self.media.track, a), m, foc, &th);
+        }
         // Un filo sotto gli strumenti, poi la batteria in fondo.
         if let Some(t) = self.control_layout().1.iter().find(|e| e.1 == 6).filter(|_| self.media.track.is_some() || self.battery.is_some()) {
             p.fill(Rect::new(r.x + 18, t.0.b() + 16, r.w - 36, 1), th.sep);
@@ -7670,40 +7691,14 @@ impl Desk {
             draw_sym(p, &mut self.icons, Sym::Battery, Rect::new(r.x + 16, y, 16, 16), th.text2);
             p.text(r.x + 40, y + (16 - th.fs_small * 5 / 4) / 2, th.fs_small, &format!("{b}%"), th.text2);
         }
+        // I cerchi e i tasti hanno solo il segno: passandoci, il nome.
+        if t >= 1024 && matches!(self.drag, Drag::None) {
+            if let Some((q, k)) = self.control_layout().1.into_iter().find(|&(q, k)| q.contains(self.mx, self.my) && !matches!(k, 10..=12 | 16)) {
+                self.paint_tip(p, (q, self.control_nome(k)));
+            }
+        }
         p.oy = oy;
         p.opacity = old;
-    }
-
-    /// Cursore delle Regolazioni: una riga sottile e il pomello, un cerchio pieno col suo segno;
-    /// trascinando il segno lascia il posto al numero, a zero il cerchio è grigio (suono spento).
-    fn cursore(&mut self, p: &mut Painter, r: Rect, k: u8, hot: bool, foc: bool) {
-        let th = self.th;
-        let v = if k == 10 { self.brightness } else { self.media.volume }.clamp(0, 1000);
-        let giu = matches!(self.drag, Drag::Slider(j, _) if j == k);
-        let off = mix(th.window, th.text, if th.dark { 34 } else { 26 });
-        let (d, tk) = (if hot || giu || foc { 34 } else { 30 }, if hot || giu { 8 } else { 6 });
-        let (cx, cy) = (r.x + 15 + (r.w - 30) * v / 1000, r.cy());
-        p.rrect(Rect::new(r.x, cy - tk / 2, r.w, tk), tk / 2, off);
-        p.rrect(Rect::new(r.x, cy - tk / 2, cx - r.x, tk), tk / 2, th.accent);
-        if foc {
-            p.circle(cx, cy, d / 2 + 5, th.accent);
-        }
-        p.circle(cx, cy, d / 2 + 3, th.window);
-        let (bg, fg) = if v == 0 { (off, th.text) } else { (th.accent, th.on(th.accent)) };
-        p.circle(cx, cy, d / 2, bg);
-        if giu {
-            let n = format!("{}", (v + 5) / 10);
-            let tw = p.text_w_ex(th.fs_small, &n, crate::text::Face::Ui, Weight::Bold);
-            p.text_b(cx - tw / 2, cy - th.fs_small * 5 / 8, th.fs_small, &n, fg);
-        } else {
-            let sy = match (k, v) {
-                (10, _) => Sym::Sun,
-                (_, 0) => Sym::Mute,
-                (_, 1..=499) => Sym::VolumeLow,
-                _ => Sym::Volume,
-            };
-            draw_sym(p, &mut self.icons, sy, Rect::new(cx - d / 4, cy - d / 4, d / 2, d / 2), fg);
-        }
     }
 
     fn paint_notifications(&mut self, p: &mut Painter) {
@@ -8459,19 +8454,9 @@ impl Desk {
         let searching = !self.query.text.trim().is_empty();
         if !searching {
             // Le categorie sono il selettore di sistema: capsula di carta, la scelta è di luce.
-            let tabs = self.indice_tabs();
-            let tutta = tabs.iter().fold(tabs[0], |u, r| u.union(r)).offset(0, dy);
-            p.rrect(tutta, 16, th.control);
-            p.stroke(tutta, 16, 1, th.sep);
-            for (i, tr) in tabs.into_iter().enumerate() {
-                let (tr, on) = (tr.offset(0, dy).inset(2), i == self.launcher_cat);
-                if on {
-                    p.rrect(tr, 14, th.accent);
-                } else if tr.contains(self.mx, self.my) {
-                    p.rrect(tr, 14, th.hover);
-                }
-                p.text_center(tr, if tr.w < 80 { th.fs_small } else { th.fs }, INDICE[i], if on { th.on(th.accent) } else { th.text }, if on { Weight::Medium } else { Weight::Regular });
-            }
+            let tabs: Vec<Rect> = self.indice_tabs().into_iter().map(|t| t.offset(0, dy)).collect();
+            let fs = if tabs[0].w < 84 { th.fs_small } else { th.fs };
+            ui::segmenti_in(p, &tabs, &INDICE, self.launcher_cat, fs, (self.mx, self.my), &th);
         }
         let items = self.indice_items();
         for (i, rr) in self.indice_rows() {
@@ -8578,6 +8563,12 @@ impl Desk {
             self.mission_release_click();
         }
         self.now += 500; // evita il doppio clic involontario tra clic di prova
+    }
+
+    /// Per i test: dove sta un pezzo del player nelle Regolazioni.
+    pub fn player_rect(&self, t: Tasto) -> Option<Rect> {
+        let k = 12 + TASTI_PLAYER.iter().position(|&e| e == t)? as u8;
+        self.control_layout().1.into_iter().find(|e| e.1 == k).map(|e| e.0)
     }
 
     /// Per i test: trascina il puntatore premuto da (x0, y0) a (x1, y1).

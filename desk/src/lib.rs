@@ -16,6 +16,7 @@ pub mod lang;
 pub mod net;
 pub mod paint;
 pub mod perms;
+pub mod player;
 pub mod messaggi_dati;
 pub mod password_dati;
 pub mod setup;
