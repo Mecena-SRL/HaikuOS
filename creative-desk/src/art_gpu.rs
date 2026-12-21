@@ -32,117 +32,97 @@ pub fn params(w: i32, h: i32, hour16: i32) -> [u32; PARAMS] {
     [w as u32, h as u32, s.top, s.horizon, s.hill, if s.day { !0 } else { 0 }, s.sx as u32, s.sy as u32, s.sr as u32, s.sun_col, near, 0]
 }
 
-/// Valore calcolato in registri temporanei: alla fine restano liberi, il risultato è copiato in `out`.
-fn scoped<const N: usize>(p: &mut Program<N>, f: impl FnOnce(&mut Program<N>) -> R) -> R {
-    let out = p.reg();
-    let m = p.mark();
-    let r = f(p);
-    p.set(out, r);
-    p.release(m);
-    out
-}
-
 /// `geom::mix`: (a·(255−t) + b·t) / 255 per canale, alfa compresa.
 fn mix<const N: usize>(p: &mut Program<N>, a: R, b: R, t: R) -> R {
-    scoped(p, |p| {
-        let c255 = p.konst(255);
-        let u = p.sub(c255, t);
-        let mut out = None;
-        for s in [24, 16, 8, 0] {
-            let sh = p.konst(s);
-            let x = p.shr(a, sh);
-            let x = p.and(x, c255);
-            let y = p.shr(b, sh);
-            let y = p.and(y, c255);
-            let x = p.mul(x, u);
-            let y = p.mul(y, t);
-            let x = p.add(x, y);
-            let x = p.div(x, c255);
-            let x = p.shl(x, sh);
-            out = Some(match out {
-                Some(o) => p.or(o, x),
-                None => x,
-            });
-        }
-        out.unwrap_or(a)
-    })
+    let c255 = p.konst(255);
+    let u = p.sub(c255, t);
+    let mut out = None;
+    for s in [24, 16, 8, 0] {
+        let sh = p.konst(s);
+        let x = p.shr(a, sh);
+        let x = p.and(x, c255);
+        let y = p.shr(b, sh);
+        let y = p.and(y, c255);
+        let x = p.mul(x, u);
+        let y = p.mul(y, t);
+        let x = p.add(x, y);
+        let x = p.div(x, c255);
+        let x = p.shl(x, sh);
+        out = Some(match out {
+            Some(o) => p.or(o, x),
+            None => x,
+        });
+    }
+    out.unwrap_or(a)
 }
 
 /// `art::lerpc`: alfa piena, `t` limitato a 0..=255.
 fn lerpc<const N: usize>(p: &mut Program<N>, a: R, b: R, t: R) -> R {
-    scoped(p, |p| {
-        let ff = p.konst(0xFF00_0000);
-        let a = p.or(a, ff);
-        let b = p.or(b, ff);
-        let (z, c255) = (p.konst(0), p.konst(255));
-        let t = p.imax(t, z);
-        let t = p.imin(t, c255);
-        mix(p, a, b, t)
-    })
+    let ff = p.konst(0xFF00_0000);
+    let a = p.or(a, ff);
+    let b = p.or(b, ff);
+    let (z, c255) = (p.konst(0), p.konst(255));
+    let t = p.imax(t, z);
+    let t = p.imin(t, c255);
+    mix(p, a, b, t)
 }
 
 /// `art::hash`: intero → 0..1024.
 fn hash<const N: usize>(p: &mut Program<N>, i: R, seed: R) -> R {
-    scoped(p, |p| {
-        let (k1, k2) = (p.konst(0x9E37_79B1), p.konst(0x85EB_CA77));
-        let x = p.mul(i, k1);
-        let s = p.mul(seed, k2);
-        let mut x = p.xor(x, s);
-        for (sh, m) in [(15, Some(0x2C1B_3C6D)), (12, Some(0x297A_2D39)), (15, None)] {
-            let sh = p.konst(sh);
-            let y = p.shr(x, sh);
-            x = p.xor(x, y);
-            if let Some(m) = m {
-                let m = p.konst(m);
-                x = p.mul(x, m);
-            }
+    let (k1, k2) = (p.konst(0x9E37_79B1), p.konst(0x85EB_CA77));
+    let x = p.mul(i, k1);
+    let s = p.mul(seed, k2);
+    let mut x = p.xor(x, s);
+    for (sh, m) in [(15, Some(0x2C1B_3C6D)), (12, Some(0x297A_2D39)), (15, None)] {
+        let sh = p.konst(sh);
+        let y = p.shr(x, sh);
+        x = p.xor(x, y);
+        if let Some(m) = m {
+            let m = p.konst(m);
+            x = p.mul(x, m);
         }
-        let m = p.konst(1023);
-        p.and(x, m)
-    })
+    }
+    let m = p.konst(1023);
+    p.and(x, m)
 }
 
 /// `art::noise1`: rumore a valori, `x` in 1/1024, uscita 0..1024.
 fn noise1<const N: usize>(p: &mut Program<N>, x: R, seed: R) -> R {
-    scoped(p, |p| {
-        let (ten, m, c1024, c3072, one) = (p.konst(10), p.konst(1023), p.konst(1024), p.konst(3072), p.konst(1));
-        let i = p.shr(x, ten);
-        let f = p.and(x, m);
-        let s = p.mul(f, f);
-        let s = p.div(s, c1024);
-        let f2 = p.add(f, f);
-        let g = p.sub(c3072, f2);
-        let s = p.mul(s, g);
-        let s = p.div(s, c1024);
-        let a = hash(p, i, seed);
-        let i1 = p.add(i, one);
-        let b = hash(p, i1, seed);
-        let d = p.sub(b, a);
-        let d = p.mul(d, s);
-        let d = p.idiv(d, c1024);
-        p.add(a, d)
-    })
+    let (ten, m, c1024, c3072, one) = (p.konst(10), p.konst(1023), p.konst(1024), p.konst(3072), p.konst(1));
+    let i = p.shr(x, ten);
+    let f = p.and(x, m);
+    let s = p.mul(f, f);
+    let s = p.div(s, c1024);
+    let f2 = p.add(f, f);
+    let g = p.sub(c3072, f2);
+    let s = p.mul(s, g);
+    let s = p.div(s, c1024);
+    let a = hash(p, i, seed);
+    let i1 = p.add(i, one);
+    let b = hash(p, i1, seed);
+    let d = p.sub(b, a);
+    let d = p.mul(d, s);
+    let d = p.idiv(d, c1024);
+    p.add(a, d)
 }
 
 /// `art::fbm1`: tre ottave.
 fn fbm1<const N: usize>(p: &mut Program<N>, x: R, seed: R) -> R {
-    scoped(p, |p| {
-        let mut acc = None;
-        for (o, wgt) in [(0u32, 4u32), (1, 2), (2, 1)] {
-            let (sh, ov, wv) = (p.konst(o), p.konst(o), p.konst(wgt));
-            let xo = p.shl(x, sh);
-            let so = p.xor(seed, ov);
-            let n = noise1(p, xo, so);
-            let n = p.mul(n, wv);
-            acc = Some(match acc {
-                Some(a) => p.add(a, n),
-                None => n,
-            });
-        }
-        let seven = p.konst(7);
-        let a = acc.unwrap_or(x);
-        p.div(a, seven)
-    })
+    let mut acc = None;
+    for (o, wgt) in [(0u32, 4u32), (1, 2), (2, 1)] {
+        let (sh, ov, wv) = (p.konst(o), p.konst(o), p.konst(wgt));
+        let xo = p.shl(x, sh);
+        let so = p.xor(seed, ov);
+        let n = noise1(p, xo, so);
+        let n = p.mul(n, wv);
+        acc = Some(match acc {
+            Some(a) => p.add(a, n),
+            None => n,
+        });
+    }
+    let seven = p.konst(7);
+    let a = acc.unwrap_or(x);
+    p.div(a, seven)
 }
 
 /// `geom::isqrt` (Newton).
@@ -150,7 +130,6 @@ fn isqrt<const N: usize>(p: &mut Program<N>, v: R) -> R {
     let x = p.reg();
     p.set(x, v);
     let y = p.reg();
-    let m = p.mark();
     let (one, two) = (p.konst(1), p.konst(2));
     let t = p.add(v, one);
     let t = p.div(t, two);
@@ -164,7 +143,6 @@ fn isqrt<const N: usize>(p: &mut Program<N>, v: R) -> R {
     let s = p.div(s, two);
     p.set(y, s);
     p.end_loop();
-    p.release(m);
     x
 }
 
@@ -190,27 +168,26 @@ pub fn program(p: &mut Program<OPS>) {
     let u = p.mul(x, c1024);
     let u = p.div(u, w);
     let c = p.reg();
-    let sky = scoped(p, |p| {
+    let sky = {
         let (c255, c700) = (p.konst(255), p.konst(700));
         let t = p.mul(v, c255);
         let t = p.div(t, c700);
         let t = p.imin(t, c255);
         lerpc(p, top, hor, t)
-    });
+    };
     p.set(c, sky);
     // Sole o luna.
-    let d = scoped(p, |p| {
+    let d = {
         let dx = p.sub(x, sx);
         let dy = p.sub(y, sy);
         let a = p.mul(dx, dx);
         let b = p.mul(dy, dy);
         let d2 = p.add(a, b);
         isqrt(p, d2)
-    });
-    let m = p.mark();
+    };
     let inner = p.ilt(d, sr);
     p.begin_if(inner);
-    let n = scoped(p, |p| {
+    let n = {
         let (two, k120, c255) = (p.konst(2), p.konst(120), p.konst(255));
         let t = p.sub(d, sr);
         let t = p.add(t, two);
@@ -218,12 +195,12 @@ pub fn program(p: &mut Program<OPS>) {
         let t = p.mul(t, k120);
         let t = p.sub(c255, t);
         lerpc(p, c, sun, t)
-    });
+    };
     p.set(c, n);
     p.end_if();
     let outer = p.ige(d, sr);
     p.begin_if(outer);
-    let n = scoped(p, |p| {
+    let n = {
         let (nine, k90) = (p.konst(9), p.konst(90));
         let sr9 = p.mul(sr, nine);
         let t = p.sub(sr9, d);
@@ -231,11 +208,11 @@ pub fn program(p: &mut Program<OPS>) {
         let t = p.mul(t, k90);
         let t = p.idiv(t, sr9);
         lerpc(p, c, sun, t)
-    });
+    };
     p.set(c, n);
     p.end_if();
     // Stelle di notte.
-    let star = scoped(p, |p| {
+    let star = {
         let (all, k77, k1019, k600) = (p.konst(!0), p.konst(77), p.konst(1019), p.konst(600));
         let (k7919, k104729) = (p.konst(7919), p.konst(104_729));
         let night = p.xor(day, all);
@@ -248,20 +225,18 @@ pub fn program(p: &mut Program<OPS>) {
         let s = p.and(night, outer);
         let s = p.and(s, bright);
         p.and(s, high)
-    });
+    };
     p.begin_if(star);
-    let n = scoped(p, |p| {
+    let n = {
         let (white, k180) = (p.konst(0xFFFFFF), p.konst(180));
         lerpc(p, c, white, k180)
-    });
+    };
     p.set(c, n);
     p.end_if();
-    p.release(m);
     // Colline: dalla più lontana alla più vicina.
     let k = p.reg();
     p.set(k, zero);
     p.begin_loop();
-    let m = p.mark();
     let four = p.konst(4);
     let done = p.ge(k, four);
     p.break_if(done);
@@ -287,7 +262,7 @@ pub fn program(p: &mut Program<OPS>) {
     let hy = p.add(hy, t);
     let under = p.ige(v, hy);
     p.begin_if(under);
-    let n = scoped(p, |p| {
+    let n = {
         let (k190, k55, k70, k255, k260, k110b, ff) =
             (p.konst(190), p.konst(55), p.konst(70), p.konst(255), p.konst(260), p.konst(110), p.konst(0xFF00_0000));
         let t = p.mul(k, k55);
@@ -304,13 +279,12 @@ pub fn program(p: &mut Program<OPS>) {
         let half = p.shr(shade, one);
         let col = mix(p, near, ff, half);
         lerpc(p, col, hor, fog)
-    });
+    };
     p.set(c, n);
     p.end_if();
     let one = p.konst(1);
     let n = p.add(k, one);
     p.set(k, n);
-    p.release(m);
     p.end_loop();
     let four = p.konst(4);
     let at = p.mul(idx, four);
