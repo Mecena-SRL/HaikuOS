@@ -71,12 +71,15 @@ pub enum Item {
     Clip { rect: Option<Rect> },
     /// Riempimento con angoli arrotondati (`radius` px), sfumatura o immagine di sfondo.
     Fill { rect: Rect, radius: f32, paint: Paint },
-    /// Bordo uniforme arrotondato largo `width`.
-    Ring { rect: Rect, radius: f32, width: f32, color: Color },
+    /// Bordo arrotondato largo `width`; `side` 0 = tutto, 1-4 = solo lo spicchio alto, destro,
+    /// basso o sinistro (lati di colore diverso, come le rotelline di caricamento).
+    Ring { rect: Rect, radius: f32, width: f32, color: Color, side: u8 },
     /// Ombra (`box-shadow`): rettangolo già spostato e allargato, sfocata di `blur` px.
     Shadow { rect: Rect, radius: f32, blur: f32, color: Color },
     /// Animazione CSS: `Some` apre il gruppo animato, `None` lo chiude (come `Clip`).
     Anim { spec: Option<alloc::boxed::Box<AnimSpec>> },
+    /// Livello trasformato o filtrato: `Some` apre, `None` chiude.
+    Layer { spec: Option<alloc::boxed::Box<LayerSpec>> },
 }
 
 /// Animazione di opacità e spostamento, calcolata nel disegno senza rifare il layout.
@@ -93,6 +96,21 @@ pub struct AnimSpec {
     pub frames: Vec<(f32, f32, f32, f32)>,
     /// Opacità e spostamento del box fuori dall'animazione (il layout non li applica).
     pub base: (f32, f32, f32),
+    /// Rotazione (gradi) e scala per fotogramma, vuoto se l'animazione non gira né scala.
+    pub spin: Vec<(f32, f32)>,
+}
+
+/// Gruppo disegnato a parte e poi trasformato (`transform` non solo spostamento, `filter`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerSpec {
+    /// Matrice 2×2 `[a, b, c, d]` attorno a `origin` (px della pagina).
+    pub m: [f32; 4],
+    pub origin: (f32, f32),
+    pub filter: Option<crate::css::cascade::Filter>,
+    /// Area che contiene il disegno del gruppo prima della trasformazione.
+    pub bounds: Rect,
+    /// Rotazione e scala prese dall'animazione che contiene il gruppo.
+    pub anim: bool,
 }
 
 impl AnimSpec {
@@ -101,8 +119,8 @@ impl AnimSpec {
         self.delay + self.dur * self.iter
     }
 
-    /// Opacità e spostamento al tempo `t` ms; `None` fuori dall'animazione (vale `base`).
-    pub fn at(&self, t: f32) -> Option<(f32, f32, f32)> {
+    /// Fotogramma (indice del successivo) e avanzamento al tempo `t`; `None` fuori dall'animazione.
+    fn pos(&self, t: f32) -> Option<(usize, f32)> {
         let mut n = (t - self.delay) / self.dur;
         let mut p;
         if n < 0.0 {
@@ -130,8 +148,22 @@ impl AnimSpec {
         if self.ease {
             k = k * k * (3.0 - 2.0 * k);
         }
+        Some((i, k))
+    }
+
+    /// Opacità e spostamento al tempo `t` ms; `None` fuori dall'animazione (vale `base`).
+    pub fn at(&self, t: f32) -> Option<(f32, f32, f32)> {
+        let (i, k) = self.pos(t)?;
+        let (a, b) = (self.frames[i.saturating_sub(1)], self.frames[i]);
         let l = |x: f32, y: f32| x + (y - x) * k;
         Some((l(a.1, b.1), l(a.2, b.2), l(a.3, b.3)))
+    }
+
+    /// Rotazione e scala al tempo `t` (`None` fuori dall'animazione o se non ce ne sono).
+    pub fn spin_at(&self, t: f32) -> Option<(f32, f32)> {
+        let (i, k) = self.pos(t).filter(|_| !self.spin.is_empty())?;
+        let (a, b) = (self.spin[i.saturating_sub(1)], self.spin[i]);
+        Some((a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))
     }
 }
 
@@ -162,7 +194,13 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
-            Item::Clip { rect: None } | Item::Anim { .. } => {}
+            Item::Layer { spec: Some(l) } => {
+                l.bounds.x += dx;
+                l.bounds.y += dy;
+                l.origin.0 += dx;
+                l.origin.1 += dy;
+            }
+            Item::Clip { rect: None } | Item::Anim { .. } | Item::Layer { spec: None } => {}
         }
     }
 
@@ -677,10 +715,30 @@ impl<'a> Layout<'a> {
             } else {
                 self.items.extend(tail);
             }
+            let spins = s.anim.as_ref().map_or(false, |a| a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0));
+            if (s.xform != [1.0, 0.0, 0.0, 1.0] || s.filter.is_some() || spins) && bg_index < self.items.len() {
+                // Disegno del gruppo: unione dei rettangoli, più il margine della sfocatura.
+                let (mut x0, mut y0, mut x1, mut y1) = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+                for i in &self.items[bg_index..] {
+                    let r = match i {
+                        Item::Text { x, y, w, size, .. } => Rect { x: *x, y: *y, w: *w, h: size * 1.3 },
+                        _ => match i.rect() { Some(r) => r, None => continue },
+                    };
+                    (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.x + r.w), y1.max(r.y + r.h));
+                }
+                let b = s.filter.map_or(0.0, |f| f.blur * 2.0);
+                let bounds = Rect { x: x0 - b, y: y0 - b, w: x1 - x0 + 2.0 * b, h: y1 - y0 + 2.0 * b };
+                let origin = (rect.x + s.origin.0.resolve(border_w), rect.y + s.origin.1.resolve(border_h));
+                let spec = LayerSpec { m: s.xform, origin, filter: s.filter, bounds, anim: spins };
+                self.items.insert(bg_index, Item::Layer { spec: Some(alloc::boxed::Box::new(spec)) });
+                self.items.push(Item::Layer { spec: None });
+            }
             if let Some(a) = &s.anim {
                 let frames = a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(border_w), f.translate.1.resolve(border_h))).collect();
                 let base = (s.opacity, s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
-                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill, frames, base };
+                // La matrice statica resta nel livello: i fotogrammi la sostituiscono.
+                let spin = if spins { a.frames.iter().map(|f| (f.rot - s.rot, f.sc / s.sc.max(0.001))).collect() } else { Vec::new() };
+                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill, frames, base, spin };
                 self.items.insert(bg_index, Item::Anim { spec: Some(alloc::boxed::Box::new(spec)) });
                 self.items.push(Item::Anim { spec: None });
             }
@@ -1158,7 +1216,8 @@ impl<'a> Layout<'a> {
 
     /// Ombra, sfondo (colore, sfumatura, immagine) e bordi del box `r`.
     fn backdrop(&self, s: &ComputedStyle, r: Rect, out: &mut Vec<Item>) {
-        let rad = s.border_radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        let rad = if s.border_radius < 0.0 { -s.border_radius / 100.0 * r.w.min(r.h) } else { s.border_radius };
+        let rad = rad.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
         if let Some(sh) = s.box_shadow.filter(|sh| sh.color.a > 0) {
             let sp = sh.spread;
             let rect = Rect { x: r.x + sh.dx - sp, y: r.y + sh.dy - sp, w: r.w + 2.0 * sp, h: r.h + 2.0 * sp };
@@ -1176,9 +1235,16 @@ impl<'a> Layout<'a> {
             out.push(Item::Fill { rect: r, radius: rad, paint });
         }
         let w = s.border(0);
-        if rad > 0.0 && w > 0.0 && (0..4).all(|i| s.border(i) == w && s.border_color[i] == s.border_color[0]) {
-            if !s.border_color[0].is_transparent() {
-                out.push(Item::Ring { rect: r, radius: rad, width: w, color: s.border_color[0] });
+        if rad > 0.0 && w > 0.0 && (0..4).all(|i| s.border(i) == w) {
+            let c = s.border_color;
+            if (0..4).all(|i| c[i] == c[0]) {
+                if !c[0].is_transparent() {
+                    out.push(Item::Ring { rect: r, radius: rad, width: w, color: c[0], side: 0 });
+                }
+            } else {
+                for i in (0..4).filter(|&i| !c[i].is_transparent()) {
+                    out.push(Item::Ring { rect: r, radius: rad, width: w, color: c[i], side: i as u8 + 1 });
+                }
             }
         } else {
             border_items(s, r, out);
@@ -1871,11 +1937,13 @@ impl<'a> Layout<'a> {
 
     fn text_width(&self, n: NodeId) -> f32 {
         let s = self.doc.parent(n).and_then(|p| self.style(p));
-        let t = match &self.doc.node(n).data {
-            NodeData::Text(t) => t.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
-            _ => String::new(),
-        };
-        s.map_or(0.0, |s| self.measure.width(&t, s.font_size, s.bold(), s.monospace))
+        let (Some(s), NodeData::Text(t)) = (s, &self.doc.node(n).data) else { return 0.0 };
+        // Parola per parola come la riga inline: la misura intera può essere più stretta
+        // (arrotondamenti) e far andare a capo il testo diretto di un flex.
+        let m = |w: &str| self.measure.width(w, s.font_size, s.bold(), s.monospace);
+        let words = t.split_ascii_whitespace();
+        let n = words.clone().count();
+        words.map(m).sum::<f32>() + m(" ") * n.saturating_sub(1) as f32 + 0.5
     }
 
     // --- Tabelle --------------------------------------------------------------------------------
