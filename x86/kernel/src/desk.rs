@@ -150,7 +150,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
     let mut voce: Option<crate::ac97::MkAudio> = None;
-    let mut voce_provata = false;
+    let (mut voce_provata, mut voce_coda) = (false, false);
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
     loop {
@@ -177,8 +177,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
             }
             if let Some(c) = voce.as_mut() {
-                c.pump(|b| d.voce_pcm(b));
+                c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
+                voce_coda = true;
             }
+        } else if voce_coda {
+            voce_coda = voce.as_mut().is_some_and(|c| c.drain());
         }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {

@@ -219,7 +219,7 @@ impl Studio {
         }
         let a = &mut self.audio;
         if let Some(c) = self.card.as_mut() {
-            c.pump(|b| a.synth.render_stereo(b));
+            c.pump(false, |b| a.synth.render_stereo(b));
         }
     }
 
