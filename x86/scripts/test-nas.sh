@@ -23,6 +23,8 @@ chk "MKCOL"    "$($C -X MKCOL $U/S -o /dev/null -w '%{http_code}')" 201
 chk "MOVE"     "$($C -X MOVE -H "Destination: $U/S/b.txt" $U/a.txt -o /dev/null -w '%{http_code}')" 201
 chk "DELETE"   "$($C -X DELETE $U/S/b.txt -o /dev/null -w '%{http_code}')" 204
 chk "password sbagliata" "$(curl -sk -m 60 -u anna:no $U/ -o /dev/null -w '%{http_code}')" 401
+chk "bruno non può usare WebDAV (403)" "$(curl -sk -m 60 -u bruno:due $U/ -o /dev/null -w '%{http_code}')" 403
+if timeout 60 python3 scripts/nas-sftp-client.py bruno 2>&1 | grep -q '^RIFIUTATO'; then echo "OK    bruno non può usare SFTP"; else echo "FALLITO bruno SFTP"; fail=1; fi
 if timeout 280 python3 scripts/nas-sftp-client.py | tail -1 | grep -q '^OK'; then echo "OK    SFTP (paramiko)"; else echo "FALLITO SFTP"; fail=1; fi
 HN=$(timeout 120 python3 scripts/nas-hnet-client.py); echo "$HN" | grep -E "OK|FALLITO"
 CODE=$(echo "$HN" | sed -n 's/^CODE //p')

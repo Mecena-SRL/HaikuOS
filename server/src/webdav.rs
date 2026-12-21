@@ -2,6 +2,7 @@
 //! risposta fuori, senza rete. Tutto passa da `Gate`, quindi vale la stessa sicurezza degli
 //! altri protocolli. Le password viaggiano solo su HTTPS: in chiaro si rifiutano.
 use crate::vfs::{Entry, FsError, Gate, Store};
+use crate::services::Registry;
 use crate::shares::Shares;
 use crate::users::{Accounts, Error, Uid};
 use alloc::format;
@@ -111,8 +112,8 @@ fn prop(href: &str, e: &Entry, name: &str) -> String {
     format!("<D:response><D:href>{h}</D:href><D:propstat><D:prop><D:displayname>{}</D:displayname>{kind}</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>", xml(name))
 }
 
-/// Gestisce una richiesta. `secure`: la connessione è HTTPS.
-pub fn handle<S: Store>(acc: &mut Accounts, shares: &Shares, store: &mut S, req: &Request, now: u32, secure: bool) -> Response {
+/// Gestisce una richiesta. `secure`: la connessione è HTTPS. `reg`: se c'è, vale «chi può usare» il servizio `webdav`.
+pub fn handle<S: Store>(acc: &mut Accounts, shares: &Shares, store: &mut S, req: &Request, now: u32, secure: bool, reg: Option<&Registry>) -> Response {
     // Chi è: utente con Basic, oppure ospite.
     let mut who: Option<Uid> = None;
     if let Some(h) = req.authorization {
@@ -122,6 +123,7 @@ pub fn handle<S: Store>(acc: &mut Accounts, shares: &Shares, store: &mut S, req:
         let Some(cred) = h.strip_prefix("Basic ").and_then(b64).and_then(|d| String::from_utf8(d).ok()) else { return unauthorized() };
         let Some((u, p)) = cred.split_once(':') else { return unauthorized() };
         match acc.login(u, p, now) {
+            Ok(id) if reg.is_some_and(|r| !r.may_use(acc, id, "webdav")) => return reply(403, "Servizio non permesso a questo utente"),
             Ok(id) => who = Some(id),
             Err(Error::Wait(ms)) => {
                 let mut r = reply(429, "Troppi tentativi");
@@ -130,6 +132,10 @@ pub fn handle<S: Store>(acc: &mut Accounts, shares: &Shares, store: &mut S, req:
             }
             Err(_) => return unauthorized(),
         }
+    }
+    // Se il servizio è limitato a certi utenti, un ospite non entra.
+    if who.is_none() && reg.is_some_and(|r| !r.only("webdav").is_empty()) {
+        return unauthorized();
     }
     let Some(path) = unescape(req.path.split('?').next().unwrap_or("")) else { return reply(400, "Percorso non valido") };
     let mut g = Gate::new(acc, shares, store, who);
@@ -224,8 +230,22 @@ mod tests {
 
     fn run1(m: &str, p: &str, auth: Option<&str>, secure: bool) -> (Response, Mem) {
         let (mut a, sh, mut st, ..) = setup();
-        let r = handle(&mut a, &sh, &mut st, &req(m, p, auth), 0, secure);
+        let r = handle(&mut a, &sh, &mut st, &req(m, p, auth), 0, secure, None);
         (r, st)
+    }
+
+    #[test]
+    fn chi_puo_usare_webdav() {
+        let (mut a, sh, mut st, adm, mamma, _) = setup();
+        let mut r = Registry::default();
+        r.set_enabled(&a, adm, "webdav", true).unwrap();
+        r.set_only(&a, adm, "webdav", alloc::vec![crate::services::Who::User(adm)]).unwrap();
+        let mut go = |a: &mut Accounts, auth| handle(a, &sh, &mut st, &req("GET", "/Foto/mare.jpg", auth), 0, true, Some(&r)).status;
+        assert_eq!(go(&mut a, Some(MAMMA)), 403, "mamma non è nella lista");
+        assert_eq!(go(&mut a, None), 401, "l'ospite non entra");
+        r.set_only(&a, adm, "webdav", alloc::vec![crate::services::Who::User(mamma)]).unwrap();
+        let mut go = |a: &mut Accounts| handle(a, &sh, &mut st, &req("GET", "/Foto/mare.jpg", Some(MAMMA)), 0, true, Some(&r)).status;
+        assert_eq!(go(&mut a), 200);
     }
 
     #[test]
@@ -250,7 +270,7 @@ mod tests {
         let (mut a, sh, mut st, ..) = setup();
         let mut go = |m: &str, p: &str, d: Option<&str>, body: &[u8]| {
             let rq = Request { method: m, path: p, authorization: Some(MAMMA), depth: None, destination: d, body };
-            handle(&mut a, &sh, &mut st, &rq, 0, true).status
+            handle(&mut a, &sh, &mut st, &rq, 0, true, None).status
         };
         assert_eq!(go("MKCOL", "/Foto/Estate", None, b""), 201);
         assert_eq!(go("MKCOL", "/Foto/Estate", None, b""), 405);
@@ -276,24 +296,24 @@ mod tests {
     fn elenco_propfind() {
         let (mut a, sh, mut st, ..) = setup();
         let rq = Request { method: "PROPFIND", path: "/", authorization: Some(MAMMA), depth: Some("1"), destination: None, body: b"" };
-        let r = handle(&mut a, &sh, &mut st, &rq, 0, true);
+        let r = handle(&mut a, &sh, &mut st, &rq, 0, true, None);
         let t = String::from_utf8(r.body).unwrap();
         assert_eq!(r.status, 207);
         assert!(t.contains("<D:href>/Foto/</D:href>") && !t.contains("Segreti"));
         let rq = Request { method: "PROPFIND", path: "/Foto", authorization: Some(MAMMA), depth: Some("1"), destination: None, body: b"" };
-        let t = String::from_utf8(handle(&mut a, &sh, &mut st, &rq, 0, true).body).unwrap();
+        let t = String::from_utf8(handle(&mut a, &sh, &mut st, &rq, 0, true, None).body).unwrap();
         assert!(t.contains("mare.jpg") && t.contains("<D:getcontentlength>3</D:getcontentlength>"));
         let rq = Request { method: "PROPFIND", path: "/Foto", authorization: Some(MAMMA), depth: Some("infinity"), destination: None, body: b"" };
-        assert_eq!(handle(&mut a, &sh, &mut st, &rq, 0, true).status, 403);
+        assert_eq!(handle(&mut a, &sh, &mut st, &rq, 0, true, None).status, 403);
     }
 
     #[test]
     fn troppi_tentativi() {
         let (mut a, sh, mut st, ..) = setup();
         for _ in 0..3 {
-            handle(&mut a, &sh, &mut st, &req("GET", "/Foto/mare.jpg", Some("Basic bWFtbWE6bm8=")), 0, true);
+            handle(&mut a, &sh, &mut st, &req("GET", "/Foto/mare.jpg", Some("Basic bWFtbWE6bm8=")), 0, true, None);
         }
-        let r = handle(&mut a, &sh, &mut st, &req("GET", "/Foto/mare.jpg", Some(MAMMA)), 0, true);
+        let r = handle(&mut a, &sh, &mut st, &req("GET", "/Foto/mare.jpg", Some(MAMMA)), 0, true, None);
         assert_eq!(r.status, 429);
         assert!(r.headers.iter().any(|h| h.0 == "Retry-After"));
     }
