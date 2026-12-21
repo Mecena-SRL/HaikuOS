@@ -17,6 +17,7 @@ use crate::{kfs, nic, tlsio};
 
 const DAV: &str = "webdav";
 const SFTP: &str = "sftp";
+const HNET: &str = "haikunet";
 /// Una connessione ferma per più di 60 s si chiude.
 const IDLE_MS: i64 = 60_000;
 /// Massimo di connessioni aperte insieme (memoria).
@@ -25,6 +26,7 @@ const MAX_CONNS: usize = 8;
 enum Proto {
     Dav { tls: Session, parser: Parser, answered: bool },
     Ssh { ssh: haiku_sshd::Session, who: Option<haiku_server::Uid> },
+    Net(crate::hnet::Hn),
 }
 
 struct Conn {
@@ -43,8 +45,8 @@ struct Nasd {
     reg: Registry,
     /// Seme della chiave SSH dell'host (resta nel pool).
     ssh_seed: [u8; 32],
-    /// Un socket in ascolto per scheda e servizio (`true` = SFTP).
-    listen: Vec<(usize, Handle, bool)>,
+    /// Un socket in ascolto per scheda e servizio (0 = WebDAV, 1 = SFTP, 2 = HaikuNet).
+    listen: Vec<(usize, Handle, u8)>,
     conns: Vec<Conn>,
 }
 
@@ -112,6 +114,9 @@ pub fn load() {
     let mut reg = Registry::default();
     let _ = reg.set_enabled(&acc, anna, "webdav", true);
     let _ = reg.set_enabled(&acc, anna, "sftp", true);
+    let _ = reg.set_enabled(&acc, anna, "haikunet", true);
+    // Un NAS già abbinato (chiave segreta [1; 32]); chi ha [3; 32] no.
+    crate::hnet::trust_test("Prova", haiku_hnet::public_of(&[1u8; 32]));
     let text = alloc::format!("[condivisioni]\n{}[servizi]\n{}", shares.encode(), reg.encode());
     reload(&acc.encode(), &text);
     puts("[nasd] prova: anna/uno, condivisione Prova, WebDAV e SFTP accesi\n");
@@ -137,8 +142,8 @@ fn close_all(n: &mut Nasd) {
 /// Un giro: da chiamare dopo `nic::poll_all()`.
 pub fn poll() {
     let Some(n) = st() else { return };
-    let (dav, sftp) = (n.reg.is_on(DAV), n.reg.is_on(SFTP));
-    if !dav && !sftp {
+    let (dav, sftp, hnet) = (n.reg.is_on(DAV), n.reg.is_on(SFTP), n.reg.is_on(HNET));
+    if !dav && !sftp && !hnet {
         if !n.listen.is_empty() || !n.conns.is_empty() {
             close_all(n);
         }
@@ -148,18 +153,18 @@ pub fn poll() {
     // Un ascolto per scheda con indirizzo e per servizio acceso.
     for idx in 0..nic::all().len() {
         let has_ip = nic::with(idx, |i| i.link.lease.is_some()).unwrap_or(false);
-        for (is_sftp, on, id) in [(false, dav, DAV), (true, sftp, SFTP)] {
-            if has_ip && on && !n.listen.iter().any(|(i, _, k)| *i == idx && *k == is_sftp) {
+        for (kind, on, id) in [(0u8, dav, DAV), (1, sftp, SFTP), (2, hnet, HNET)] {
+            if has_ip && on && !n.listen.iter().any(|(i, _, k)| *i == idx && *k == kind) {
                 let port = n.reg.port(id);
                 if let Some(Ok(h)) = nic::with(idx, |i| i.link.tcp_listen(port)) {
-                    n.listen.push((idx, h, is_sftp));
+                    n.listen.push((idx, h, kind));
                 }
             }
         }
     }
     // Un servizio spento chiude il suo ascolto.
     n.listen.retain(|&(idx, h, k)| {
-        let keep = if k { sftp } else { dav };
+        let keep = [dav, sftp, hnet][k as usize];
         if !keep {
             nic::with(idx, |i| i.link.tcp_remove(h));
         }
@@ -168,13 +173,15 @@ pub fn poll() {
     // Un ascolto che ha ricevuto un client diventa una connessione; ne nasce uno nuovo.
     let mut k = 0;
     while k < n.listen.len() {
-        let (idx, h, is_sftp) = n.listen[k];
+        let (idx, h, kind) = n.listen[k];
         let state = nic::with(idx, |i| i.link.tcp(h).state());
         match state {
             Some(TcpState::Listen) | Some(TcpState::SynReceived) => k += 1,
             Some(TcpState::Established) if n.conns.len() < MAX_CONNS => {
-                let proto = if is_sftp {
+                let proto = if kind == 1 {
                     Some(Proto::Ssh { ssh: haiku_sshd::Session::new(n.ssh_seed, crate::rng::bytes32()), who: None })
+                } else if kind == 2 {
+                    crate::hnet::Hn::new().map(Proto::Net)
                 } else {
                     Session::new(n.cfg.clone()).ok().map(|tls| Proto::Dav { tls, parser: Parser::new(), answered: false })
                 };
@@ -225,6 +232,7 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
         conn.last_ms = now;
         match &mut conn.proto {
             Proto::Dav { tls, .. } => tls.feed(&buf[..len]),
+            Proto::Net(hn) => hn.feed(&buf[..len]),
             Proto::Ssh { ssh, who } => {
                 let mut store = kfs::PoolStore;
                 let mut be = haiku_sshd::backend::GateBackend { acc, shares, store: &mut store, now: now as u32, who: *who };
@@ -263,6 +271,10 @@ fn serve(n: &mut Nasd, c: usize, now: i64) -> bool {
         Proto::Ssh { ssh, .. } => {
             conn.out.extend(ssh.take_out());
             ssh.done()
+        }
+        Proto::Net(hn) => {
+            conn.out.extend(hn.take_out());
+            hn.done()
         }
     };
     // Byte verso il socket, quanti ne entrano.
