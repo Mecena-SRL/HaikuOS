@@ -31,6 +31,7 @@ pub mod gpt;
 pub mod install;
 pub mod wizard;
 pub mod layout;
+pub mod ext4;
 pub mod ntfs;
 pub mod ops;
 pub mod pool;
