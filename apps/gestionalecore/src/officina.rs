@@ -171,8 +171,12 @@ impl Gestionale {
 
     /// Lasciato il tasto del mouse: se si trascinava un elemento su un altro, prende il suo posto.
     pub fn drop_at(&mut self, x: i32, y: i32) -> bool {
+        let under = self.hits.iter().rev().find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]).map(|h| h.1.clone());
+        if let Some((t, r)) = self.drag.take() {
+            return self.drop_strip(t, r, under);
+        }
         let Some(i) = self.piece.filter(|_| self.officina) else { return false };
-        let j = self.hits.iter().rev().find(|(r, _)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]).and_then(|h| match h.1 {
+        let j = under.and_then(|h| match h {
             Hit::Piece(j) => Some(j),
             _ => None,
         });
@@ -183,6 +187,25 @@ impl Gestionale {
             }
             _ => false,
         }
+    }
+
+    /// Striscia lasciata: su un giorno o su una striscia di un altro giorno prende quel giorno; lasciata dov'era
+    /// si apre la scena. Il Filo annota lo spostamento.
+    fn drop_strip(&mut self, t: usize, r: usize, under: Option<Hit>) -> bool {
+        let Some(k) = self.base.tables[t].fields.iter().position(|f| matches!(&f.kind, Kind::Link(n) if self.base.table(n).is_some_and(|d| self.base.tables[d].fields.iter().any(|x| x.kind == Kind::Date)))) else { return false };
+        let day = match under {
+            Some(Hit::Day(id)) => Some(if id == 0 { String::new() } else { format!("{id}") }),
+            Some(Hit::Strip(t2, r2)) if t2 == t && r2 != r => Some(self.base.tables[t].rows[r2].cells[k].clone()),
+            Some(Hit::Strip(..)) => return self.click_hit(Hit::Go(t, r)),
+            _ => None,
+        };
+        let Some(day) = day.filter(|d| *d != self.base.tables[t].rows[r].cells[k]) else { return false };
+        self.snap();
+        self.base.tables[t].rows[r].cells[k] = day;
+        let dove = self.base.value(t, r, k).map(|v| show(&v)).filter(|s| !s.is_empty()).unwrap_or_else(|| String::from("da fissare"));
+        let scena = String::from(self.base.tables[t].title(r));
+        self.note(format!("spostata «{scena}» in {dove}"));
+        true
     }
 
     /// Dove eri rimasto: la schermata nominata per ultima nel Filo (o l'ultima fatta).

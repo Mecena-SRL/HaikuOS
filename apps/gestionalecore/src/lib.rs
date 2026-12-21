@@ -77,6 +77,12 @@ pub(crate) enum Hit {
     Piece(usize),
     /// Officina: apre o chiude la mappa del programma.
     Map,
+    /// Cruscotto: un gruppo toccato (tabella, campo, valore) filtra tutti i pezzi di quella tabella.
+    Filter(usize, String, String),
+    Unfilter,
+    /// Piano di lavorazione: una striscia (tabella, riga) da trascinare, e il giorno dove lasciarla (0 = da fissare).
+    Strip(usize, usize),
+    Day(u32),
     /// Scheda: riga nuova nella tabella figlia, già collegata alla riga aperta.
     NewChild(usize),
 }
@@ -105,6 +111,10 @@ pub struct Gestionale {
     pub piece: Option<usize>,
     /// Officina: la mappa di tutto il programma al posto della schermata.
     pub map: bool,
+    /// Filtro del cruscotto: (tabella, campo, valore).
+    pub filtro: Option<(usize, String, String)>,
+    /// Striscia presa col mouse (tabella, riga), finché non si lascia.
+    pub drag: Option<(usize, usize)>,
     /// Si sta scrivendo in una pagina: un solo Annulla per tutta la frase (si azzera a ogni clic).
     writing: bool,
     /// Riga (indice nella tabella) e campo scelti.
@@ -168,7 +178,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, filtro: None, drag: None, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -625,7 +635,7 @@ impl Gestionale {
         }
         match h {
             Hit::Table(t) => self.open_table(t),
-            Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map, self.scroll) = (Some(k), None, None, false, 0),
+            Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map, self.scroll, self.filtro) = (Some(k), None, None, false, 0, None),
             Hit::Rule(k) => self.msg = self.rule_test(k),
             Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),
@@ -633,6 +643,13 @@ impl Gestionale {
             Hit::Answer(c) => self.answer_q(0, c),
             Hit::Piece(i) => self.piece = Some(i),
             Hit::Map => self.map = !self.map,
+            Hit::Filter(t, f, v) => {
+                let new = Some((t, f, v));
+                self.filtro = if self.filtro == new { None } else { new };
+            }
+            Hit::Unfilter => self.filtro = None,
+            Hit::Strip(t, r) => self.drag = Some((t, r)),
+            Hit::Day(_) => {}
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),
