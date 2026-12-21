@@ -202,12 +202,16 @@ impl Desk {
         // Niente tessera di base (Ivan 20/12/2026): il nome del documento e, in grigio, quello dell'app.
         let ico = self.cfg.icone_titolo;
         let (ts, gk, pad) = (th.fs * 110 / 100, if ico { hh * 6 / 10 } else { 0 }, if ico { 30 } else { 20 });
-        let name = self.wins[i].app.kind().name();
-        let sub = if tabs.len() == 1 && self.wins[i].app.title(&self.fs) != name { format!("·  {name}") } else { String::new() };
-        let sw = if sub.is_empty() { 0 } else { p.text_w(ts, &sub) + 8 };
-        let fixed: i32 = tabs.len() as i32 * (gk + pad) + chip + sw;
-        let room = (end - start - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
-        let per = if tabs.len() == 1 { room.min(f.w * 40 / 100) } else { room / tabs.len() as i32 };
+        // Un foglio solo: prima il titolo, fino al 40% della larghezza (gli strumenti stanno nel resto,
+        // quelli che ci stanno); il nome dell'app in grigio solo se accanto il titolo resta intero,
+        // così col poco spazio (telefono a tasti) non resta «… · Appunti».
+        let base = tabs.len() as i32 * (gk + pad) + chip;
+        let per = if tabs.len() == 1 { (end - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
+        let (name, title) = (self.wins[i].app.kind().name(), self.wins[i].app.title(&self.fs));
+        let sub = format!("·  {name}");
+        let sw = p.text_w(ts, &sub) + 8;
+        let (sub, sw) = if tabs.len() == 1 && title != name && p.text_w_ex(ts, &title, Face::Ui, Weight::Bold) + sw <= per { (sub, sw) } else { (String::new(), 0) };
+        let fixed = base + sw;
         let tws: Vec<i32> = tabs.iter().map(|&t| p.text_w_ex(ts, &self.wins[t].app.title(&self.fs), Face::Ui, Weight::Bold).min(per)).collect();
         let mut hits = Vec::new();
         let tabs_x = end + 8 - fixed - tws.iter().sum::<i32>();

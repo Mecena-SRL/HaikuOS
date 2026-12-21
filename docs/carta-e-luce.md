@@ -395,6 +395,15 @@ Seconda passata (Ivan, 20/12 sera): la linguetta di carta c'è solo se il fascic
 altrimenti glifo e titolo semplici; a destra in fila capsula dei verbi, ☰, – (riduci), □ (schermo
 intero) e sigillo; presa a puntini in basso a destra (16 punti) per ridimensionare. La finestra
 ingrandita resta com'è (Ivan non vuole il titolo nella barra di sistema).
+Angoli puliti (Ivan, 21/12/2026: «spuntoni agli angoli», «elementi in basso approssimativi»): il
+contenuto del foglio è rettangolare, quindi prima di disegnarlo si copia quel che c'è sotto i quattro
+angoli (`sotto_angoli`) e dopo lo si rimette fuori dalla curva (`angoli`, stessa copertura di
+`rrect`). Prima si rimetteva lo sfondo: sopra un altro foglio si vedeva un triangolo di cielo e
+mancava l'alone. La presa è di sei puntini tondi, il primo sulla diagonale a 6 dalla curva
+(`presa_o`); lo stato della riga in fondo finisce dopo la presa, i tasti cominciano a 20.
+Col poco spazio (telefono a tasti 240×320) il titolo diventava «…» e restava «· Appunti»: ora un
+foglio solo dà al titolo fino al 40% della larghezza, il nome dell'app compare solo se il titolo
+ci sta intero accanto, e gli strumenti tengono quelli che entrano nel resto (`paint_head`).
 Telefono e tasti: stessa grammatica (× corallo 44 pt, Indietro), nei passi successivi.
 
 Barra di sistema (Ivan, 20/12/2026 sera): trasparente (velo di carta sullo sfondo, come Mac e GNOME);
