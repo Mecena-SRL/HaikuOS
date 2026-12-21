@@ -9,6 +9,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod adblock;
+pub mod brotli;
 pub mod browser;
 pub mod css;
 pub mod dom;
