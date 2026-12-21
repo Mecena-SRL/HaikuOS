@@ -15,6 +15,10 @@ static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime
 static COMIC: &[u8] = include_bytes!("../../fonts/ComicNeue/ComicNeue-Regular.ttf");
 static SCRIPT: &[u8] = include_bytes!("../../fonts/Caveat/Caveat-Variable.ttf");
 
+/// Gli stessi caratteri per le pagine web. Inter è più largo dei caratteri per cui i siti sono
+/// disegnati: qui le lettere stanno appena più vicine.
+pub static PAGES: haiku_browser::faces::Faces = haiku_browser::faces::Faces { sans: INTER, semi: INTER_SEMI, serif: TITLE, mono: MONO, extra: &[], track: -0.018 };
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
     Ui,

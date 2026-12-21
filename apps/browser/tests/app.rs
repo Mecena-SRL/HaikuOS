@@ -8,11 +8,11 @@ use haiku_browser::surface::RgbSurface;
 use haiku_gui::Tok;
 use web::http::Client;
 
-fn render(app: &BrowserApp) -> Vec<u32> {
+fn render(app: &mut BrowserApp) -> Vec<u32> {
     let mut buf = vec![0u32; (app.w * app.h) as usize];
     let mut s = RgbSurface::new(&mut buf, app.w, app.h);
     app.draw(&mut s);
-    buf
+    buf.iter().map(|p| p & 0xff_ffff).collect()
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn page_pixels_and_secure_lock() {
     let mut c = Client::new(demo_site::Demo);
     app.open(&mut c, "https://notizie.haiku.test/");
     assert_eq!(app.browser.tab().title(), "HaikuOS Notizie");
-    let buf = render(&app);
+    let buf = render(&mut app);
     let l = app.layout();
     // Intestazione della pagina: fondo #102139 subito sotto il chrome.
     assert_eq!(buf[((l.content.y + 2) * 480 + 240) as usize], 0x102139);
@@ -54,7 +54,7 @@ fn http_shows_warning_badge() {
     let mut app = BrowserApp::new(480, 272);
     let mut c = Client::new(demo_site::Demo);
     app.open(&mut c, "http://notizie.haiku.test/");
-    let buf = render(&app);
+    let buf = render(&mut app);
     let a = app.layout().address;
     let warn = (a.y..a.y + a.h).flat_map(|y| (a.x..a.x + 60).map(move |x| (x, y))).filter(|&(x, y)| buf[(y * 480 + x) as usize] == Tok::T2.rgb()).count();
     assert!(warn > 50, "badge «Non sicuro» atteso");
@@ -96,7 +96,7 @@ fn clicks_typing_scroll_and_tabs() {
     app.click(&mut c, l.new_tab.x + 2, l.new_tab.y + 2);
     assert_eq!(app.browser.tabs.len(), 2);
     assert!(app.editing, "la nuova scheda apre la barra in modifica");
-    let _ = render(&app);
+    let _ = render(&mut app);
 }
 
 #[test]
@@ -117,12 +117,7 @@ fn png_images_are_decoded_sized_and_drawn() {
     assert_eq!((rect.w, rect.h), (120.0, 60.0));
     // Scorre fino all'immagine e controlla un pixel del cerchio (#de7b63) al suo centro.
     app.browser.scroll_by(rect.y - 10.0);
-    let buf = {
-        let mut b = vec![0u32; (app.w * app.h) as usize];
-        let mut s = RgbSurface::new(&mut b, app.w, app.h);
-        app.draw(&mut s);
-        b
-    };
+    let buf = render(&mut app);
     let l = app.layout();
     let z = haiku_browser::app::page_zoom(l.u);
     let scroll = app.browser.scroll();

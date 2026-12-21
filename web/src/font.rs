@@ -6,22 +6,30 @@ use crate::css::syntax::{Cv, Tok};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// Carattere scaricato: famiglia in minuscolo, varianti, byte sfnt.
+/// Carattere scaricato: famiglia in minuscolo, pesi che dichiara, byte sfnt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WebFont {
     pub family: String,
-    pub bold: bool,
+    pub weight: (u16, u16),
     pub italic: bool,
     pub data: Vec<u8>,
 }
 
-/// Regola `@font-face`: famiglia, varianti, URL usabile (già scelto).
+impl WebFont {
+    /// Peso dei suoi disegni: di un carattere variabile si usa quello di partenza.
+    pub fn drawn(&self) -> u16 {
+        400.clamp(self.weight.0, self.weight.1)
+    }
+}
+
+/// Regola `@font-face`: famiglia, pesi, URL usabile (già scelto), caratteri che copre (vuoto = tutti).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub family: String,
-    pub bold: bool,
+    pub weight: (u16, u16),
     pub italic: bool,
     pub url: String,
+    pub range: Vec<(u32, u32)>,
 }
 
 /// Le regole `@font-face` di un foglio, con la prima sorgente che sappiamo leggere.
@@ -34,7 +42,7 @@ pub fn faces(css: &str) -> Vec<Face> {
         let Some(open) = rest[..end].find('{') else { continue };
         let body = &rest[open + 1..end];
         rest = &rest[end..];
-        let (mut f, mut src) = (Face { family: String::new(), bold: false, italic: false, url: String::new() }, None);
+        let (mut f, mut src) = (Face { family: String::new(), weight: (400, 400), italic: false, url: String::new(), range: Vec::new() }, None);
         for d in crate::css::syntax::parse_declarations(body) {
             let word = d.value.iter().find_map(|c| match c {
                 Cv::Tok(Tok::Ident(s) | Tok::Str(s)) => Some(s.to_ascii_lowercase()),
@@ -43,7 +51,16 @@ pub fn faces(css: &str) -> Vec<Face> {
             });
             match d.name.as_str() {
                 "font-family" => f.family = word.unwrap_or_default(),
-                "font-weight" => f.bold = word.is_some_and(|w| w == "bold" || w.parse::<f32>().is_ok_and(|n| n >= 600.0)),
+                "font-weight" => {
+                    let n: Vec<u16> = d.value.iter().filter_map(|c| match c {
+                        Cv::Tok(Tok::Number(n, _)) => Some(*n as u16),
+                        Cv::Tok(Tok::Ident(s)) if s.eq_ignore_ascii_case("bold") => Some(700),
+                        _ => None,
+                    }).collect();
+                    let lo = n.first().copied().unwrap_or(400);
+                    f.weight = (lo, n.last().map_or(lo, |h| lo.max(*h)));
+                }
+                "unicode-range" => f.range = ranges(body),
                 "font-style" => f.italic = word.is_some_and(|w| w != "normal"),
                 "src" => src = pick_src(&d.value),
                 _ => {}
@@ -55,6 +72,21 @@ pub fn faces(css: &str) -> Vec<Face> {
         }
     }
     out
+}
+
+/// Intervalli di `unicode-range`, letti dal testo della regola (`U+0-FF, U+131, U+4??`).
+fn ranges(body: &str) -> Vec<(u32, u32)> {
+    let Some(i) = body.find("unicode-range") else { return Vec::new() };
+    let v = body[i..].split([';', '}']).next().unwrap_or("");
+    v.split(',').filter_map(|r| {
+        let r = &r[r.find(['U', 'u'])? + 1..];
+        let r = r.rsplit('+').next()?.trim();
+        let hex = |s: &str| u32::from_str_radix(s.trim(), 16).ok();
+        match r.split_once('-') {
+            Some((a, b)) => Some((hex(a)?, hex(b)?)),
+            None => Some((hex(&r.replace('?', "0"))?, hex(&r.replace('?', "F"))?)),
+        }
+    }).collect()
 }
 
 /// Primo `url()` in formato TrueType/OpenType/WOFF/WOFF2.
@@ -478,22 +510,25 @@ fn woff2(d: &[u8], limit: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Indice (da 1) del carattere per le famiglie richieste e le varianti; 0 = di sistema.
-pub fn choose(fonts: &[WebFont], families: &[String], bold: bool, italic: bool) -> u8 {
-    for fam in families {
-        let fam = fam.to_ascii_lowercase();
-        let mut best: Option<(usize, u8)> = None;
-        for (i, f) in fonts.iter().enumerate().filter(|(_, f)| f.family == fam) {
-            let score = (f.bold == bold) as u8 * 2 + (f.italic == italic) as u8;
-            if best.is_none_or(|b| score > b.1) {
-                best = Some((i, score));
-            }
-        }
-        if let Some((i, _)) = best {
-            return (i + 1).min(255) as u8;
-        }
-    }
-    0
+/// Quanto un carattere di peso `has` è lontano da quello chiesto (CSS Fonts 4 §5.2): da un peso
+/// leggero si cerca prima verso il basso, da uno forte verso l'alto.
+fn far(has: (u16, u16), want: u16) -> u32 {
+    let near = want.clamp(has.0, has.1);
+    let d = near.abs_diff(want) as u32;
+    let first = match want {
+        400..=500 => near >= want && near <= 500,
+        0..=399 => near <= want,
+        _ => near >= want,
+    };
+    d + if first { 0 } else if matches!(want, 400..=500) && near > want { 2000 } else { 1000 }
+}
+
+/// Indice (da 1) del carattere per le famiglie richieste, il peso e l'inclinazione; 0 = di sistema.
+pub fn choose(fonts: &[WebFont], families: &[String], weight: u16, italic: bool) -> u8 {
+    families.iter().find_map(|fam| {
+        let near = |f: &WebFont| far(f.weight, weight) + if f.italic == italic { 0 } else { 10_000 };
+        fonts.iter().enumerate().filter(|(_, f)| f.family.eq_ignore_ascii_case(fam)).min_by_key(|(_, f)| near(f)).map(|(i, _)| (i + 1).min(255) as u8)
+    }).unwrap_or(0)
 }
 
 /// `true` se il carattere ha contorni TrueType (tabella `glyf`), gli unici che sappiamo disegnare.
