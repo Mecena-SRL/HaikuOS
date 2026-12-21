@@ -1654,7 +1654,7 @@ impl App for Files {
         let pn = self.pane().clone();
         for (s, id, on) in [(Sym::Back, 1u8, !pn.back.is_empty()), (Sym::Forward, 2, !pn.fwd.is_empty())] {
             let br = Rect::new(x, y, b, b);
-            draw_sym(p, cx.icons, s, br.inset(b / 4), if on { th.text } else { th.text3 });
+            draw_sym(p, cx.icons, s, br.inset(b / 4), if on { th.text } else { th.spento });
             self.tool.push((br, id));
             x += b + 2;
         }

@@ -445,7 +445,7 @@ impl Desk {
                 p.fill(Rect::new(r.x + r.w / 2, r.y + 5, 1, b - 10), mix(th.toolbar, th.text, 22));
                 continue;
             }
-            let c = if v.enabled && focus { th.text } else { th.text3 };
+            let c = if !v.enabled { th.spento } else if focus { th.text } else { th.text3 };
             // Verbo acceso: le viste dell'app (come il selettore di GNOME).
             if v.checked {
                 p.rrect(r, 6, th.sel_soft);
@@ -584,7 +584,7 @@ impl Desk {
         }
         verbs.truncate(n);
         for (v, w) in verbs.into_iter().zip(ws).rev() {
-            let c = if v.enabled { ink } else { th.text3 };
+            let c = if v.enabled { ink } else { th.spento };
             let r = match v.sym {
                 Some(s) => {
                     let r = Rect::new(e - b, cy - b / 2, b, b);

@@ -3391,13 +3391,43 @@ impl Desk {
         true
     }
 
-    /// Copia, Taglia e Incolla nel campo che ha il cursore (casella del titolo o `App::campi`).
-    /// Incollare e tagliare sono tasti per l'app, che così si aggiorna come se si scrivesse.
-    fn campo_appunti(&mut self, i: usize, c: char) -> bool {
+    /// Il campo che ha il cursore nel foglio `i`: la casella del titolo o uno di `App::campi`.
+    fn campo_acceso(&mut self, i: usize) -> Option<&mut ui::TextField> {
+        let w = &mut self.wins[i];
+        if w.cerca { w.app.cerca_mut() } else { w.app.campi().into_iter().find(|c| c.vista.borrow().fuoco) }
+    }
+
+    /// Tasti al campo acceso passando dall'app, che così si aggiorna come se si scrivesse.
+    fn campo_tasti(&mut self, i: usize, tasti: impl IntoIterator<Item = (Key, Mods)>) {
         let titolo = self.wins[i].cerca;
-        let app = &mut self.wins[i].app;
-        let f = if titolo { app.cerca_mut() } else { app.campi().into_iter().find(|c| c.vista.borrow().fuoco) };
-        let Some((testo, segreto)) = f.map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
+        let mut cx = ctx!(self);
+        for (k, m) in tasti {
+            if titolo {
+                self.wins[i].app.cerca_key(&mut cx, k, m);
+            } else {
+                self.wins[i].app.key(&mut cx, k, m);
+            }
+        }
+        self.process_reqs();
+    }
+
+    /// Ctrl+Z e Ctrl+Maiusc+Z (o Ctrl+Y) nel campo acceso: il passo prima si riscrive. Se il campo non
+    /// ha passi il tasto va all'app, che annulla l'ultima cosa fatta.
+    fn campo_annulla(&mut self, i: usize, ripeti: bool) -> bool {
+        let Some(f) = self.campo_acceso(i) else { return false };
+        let Some((t, cur)) = f.passo(ripeti) else { return false };
+        f.ferma(true);
+        self.campo_tasti(i, [(Key::Backspace, ui::TUTTO)].into_iter().chain(t.chars().map(|c| (Key::Char(c), Mods::NONE))));
+        if let Some(f) = self.campo_acceso(i) {
+            f.ferma(false);
+            f.cur = cur.min(f.text.chars().count());
+        }
+        true
+    }
+
+    /// Copia, Taglia e Incolla nel campo che ha il cursore.
+    fn campo_appunti(&mut self, i: usize, c: char) -> bool {
+        let Some((testo, segreto)) = self.campo_acceso(i).map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
         let tasti: Vec<Key> = match c {
             'v' => self.clip.lines().next().unwrap_or("").trim().chars().take(500).map(Key::Char).collect(),
             _ => {
@@ -3406,15 +3436,7 @@ impl Desk {
                 if c == 'x' { vec![Key::Backspace] } else { Vec::new() }
             }
         };
-        let mut cx = ctx!(self);
-        for k in tasti {
-            if titolo {
-                self.wins[i].app.cerca_key(&mut cx, k, Mods::NONE);
-            } else {
-                self.wins[i].app.key(&mut cx, k, Mods::NONE);
-            }
-        }
-        self.process_reqs();
+        self.campo_tasti(i, tasti.into_iter().map(|k| (k, Mods::NONE)));
         true
     }
 
@@ -4604,7 +4626,12 @@ impl Desk {
         }
         if let (Some(i), Key::Char(c), Overlay::None) = (self.top_index(), k, self.overlay) {
             let c = c.to_ascii_lowercase();
-            if m.cmd() && !m.shift && !m.alt && matches!(c, 'c' | 'x' | 'v') && self.campo_appunti(i, c) {
+            let nel_campo = match c {
+                'c' | 'x' | 'v' if m.cmd() && !m.shift && !m.alt => self.campo_appunti(i, c),
+                'z' | 'y' if m.ctrl && !m.sup && !m.alt => self.campo_annulla(i, m.shift || c == 'y'),
+                _ => false,
+            };
+            if nel_campo {
                 return self.touched(self.wins[i].id);
             }
         }
@@ -6793,7 +6820,7 @@ impl Desk {
         }
         angoli(p, f, rad, &sotto);
         if !full {
-            p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
+            p.stroke(f, rad, 1, th.sep);
         }
         // Pulsanti della finestra (q005-q007, q019, q020); sul telefono tutto nella riga del titolo.
         if seal {
@@ -7625,7 +7652,7 @@ impl Desk {
             // tenue (piena solo col puntatore sopra).
             let (aperta, qui) = (self.accanto.is_some() && self.overlay == Overlay::Context, rr.contains(self.mx, self.my));
             let hot = it.enabled && qui && (!aperta || it.id == APRI_CON);
-            let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
+            let fg = if !it.enabled { th.spento } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
                 p.rrect(rr, rr.h / 2, th.accent);

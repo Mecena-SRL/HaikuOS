@@ -921,7 +921,7 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(3);
                 let c = line!(g, 0, "Barre e isole", "In alto e in basso");
-                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
+                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
                 let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto");
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
                 let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto");
