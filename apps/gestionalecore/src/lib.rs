@@ -8,6 +8,7 @@ extern crate alloc;
 
 mod draw;
 mod screen;
+pub mod officina;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,9 @@ pub enum Ask {
     /// Costruttore: la frase (docs/costruttore.md), poi la proposta da confermare.
     Build,
     Confirm,
+    /// Officina: nome della schermata nuova, nome dell'elemento (`ELEMENTI`).
+    NewScreen,
+    Element(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +68,9 @@ pub(crate) enum Hit {
     Model(usize),
     Screen(usize),
     Rule(usize),
+    NewScreen,
+    Element(usize),
+    Answer(usize),
 }
 
 pub struct Gestionale {
@@ -82,6 +89,10 @@ pub struct Gestionale {
     pub draft: String,
     /// Oggi, `AAAA-MM-GG` (lo mette la scrivania): per la Prova delle regole e la data dei messaggi.
     pub today: String,
+    /// Officina al posto del Gestionale (stesso file, altra faccia).
+    pub officina: bool,
+    /// Domande di Officina in attesa (la prima si mostra).
+    pub domande: Vec<haiku_archivio::deduci::Domanda>,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -143,7 +154,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -334,6 +345,8 @@ impl Gestionale {
             }
             Ask::FieldName => self.ask = Some((Ask::FieldKind(s), String::new())),
             Ask::FieldKind(_) | Ask::Model => {}
+            Ask::NewScreen => self.new_screen(&s),
+            Ask::Element(k) => self.add_element(k, &s),
             Ask::Build => {
                 self.plan = haiku_archivio::piano::proponi(&s, &self.base);
                 if self.plan.is_empty() {
@@ -546,6 +559,9 @@ impl Gestionale {
             13 => self.ask = Some((Ask::Model, String::new())),
             14 => self.want_import = true,
             17 => self.ask = Some((Ask::Build, String::new())),
+            30 => self.ask = Some((Ask::NewScreen, String::new())),
+            31 | 32 => self.answer_q(0, (id == 31) as usize),
+            40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
             100..=199 => self.open_table(id as usize - 100),
             200 => self.view = None,
@@ -562,7 +578,7 @@ impl Gestionale {
         self.click_hit(h)
     }
 
-    fn click_hit(&mut self, h: Hit) -> bool {
+    pub(crate) fn click_hit(&mut self, h: Hit) -> bool {
         if self.edit.is_some() && !matches!(h, Hit::Cell(..)) && !self.commit() {
             return true;
         }
@@ -570,6 +586,10 @@ impl Gestionale {
             Hit::Table(t) => self.open_table(t),
             Hit::Screen(k) => (self.screen, self.sel) = (Some(k), None),
             Hit::Rule(k) => self.msg = self.rule_test(k),
+            Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
+            Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),
+            Hit::Element(_) => self.ask = Some((Ask::NewScreen, String::new())),
+            Hit::Answer(c) => self.answer_q(0, c),
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),

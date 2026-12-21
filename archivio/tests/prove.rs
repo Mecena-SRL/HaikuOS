@@ -184,4 +184,5 @@ fn deduce_il_dietro() {
     let (_, dom) = deduci(&mut b, "Solleciti", &["Cliente", "Data"]);
     assert!(dom.is_empty());
     assert_eq!(tipo(&b, "Solleciti", "Fattura").0, Kind::Link("Fatture".into()));
+    assert_eq!((tipo(&b, "X", "Saldata").0, tipo(&b, "X", "Data incasso").0, tipo(&b, "X", "Ore lavorate").0), (Kind::Bool, Kind::Date, Kind::Num));
 }
