@@ -14,7 +14,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_RIGA, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mondo", "Sveglie", "Cronometro", "Timer"];
 /// Giorni della settimana da lunedì (riga Ripeti, bit 0 = lunedì).
@@ -339,6 +339,8 @@ enum Hit {
 
 pub struct Orologio {
     pub m: Metrics,
+    /// Le viste sono salite nell'intestazione (barra unica, `SYS_RIGA`).
+    pub su: bool,
     /// Vista: 0 Mondo, 1 Sveglie, 2 Cronometro, 3 Timer.
     pub view: usize,
     /// Adesso: millisecondi del sistema e secondi di qui dal 2000.
@@ -385,6 +387,7 @@ impl Orologio {
     pub fn new() -> Orologio {
         Orologio {
             m: Metrics::default(),
+            su: false,
             view: 0,
             ms: 0,
             now: 0,
@@ -864,7 +867,9 @@ impl Orologio {
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
             let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_RIGA != 0 {
+                self.su = k >> 12 & 1 != 0;
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
             } else if k & SYS_FONT != 0 {
                 (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));

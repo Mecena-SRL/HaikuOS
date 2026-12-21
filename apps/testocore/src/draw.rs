@@ -109,6 +109,16 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
+/// Riga degli strumenti in cima all'area (barra unica): le voci in `x, y, w, h` (larga `w` con tutte
+/// le voci), la riga alta `rh` col filo. Se ci sta intera, la scrivania la porta nell'intestazione.
+pub fn riga(o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32, rh: i32) {
+    o.push(9);
+    for v in [x, w] {
+        o.extend_from_slice(&(v.clamp(0, 0xFFFF) as u16).to_le_bytes());
+    }
+    o.extend_from_slice(&[y.clamp(0, 255) as u8, h.clamp(0, 255) as u8, rh.clamp(0, 255) as u8]);
+}
+
 impl<S: Side> Testo<S> {
     /// Comandi di disegno dell'area (senza la lunghezza in testa): numeri di riga, riga del
     /// cursore, occorrenze, selezione, testo colorato, cursore e barra in fondo.

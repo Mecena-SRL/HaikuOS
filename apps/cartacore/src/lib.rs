@@ -88,6 +88,8 @@ pub struct Carta {
     /// Pannello Struttura (F5).
     pub nav: bool,
     popup: bool,
+    /// Barra unica: la riga è salita `dx` punti a destra (il menu degli stili la segue).
+    dx: i32,
     scroll: i32,
     want: Option<i32>,
     /// Il clic è partito nel documento (il trascinamento sceglie solo lì).
@@ -111,7 +113,7 @@ impl Carta {
             r.resize(chars(l), 0);
         }
         let t = Testo::with_side(&lines.join("\n"), "documento", side);
-        Carta { t, zoom: None, pages: None, nav: false, popup: false, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+        Carta { t, zoom: None, pages: None, nav: false, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
     }
 
     pub fn from_hdoc(s: &str) -> Carta {
@@ -628,7 +630,9 @@ impl Carta {
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let v = self.t.ver;
         if k & K_SYS != 0 {
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_RIGA != 0 {
+                self.dx = (k & 0xFFF) as i32;
+            } else if k & SYS_WHEEL != 0 {
                 self.scroll -= (k as u8 as i8 as i32) * 3 * self.body() * 7 / 5;
                 self.clamp_scroll();
             } else {

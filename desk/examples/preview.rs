@@ -1573,6 +1573,38 @@ fn main() {
         d.add_space();
         shot(&mut d, &dir, "isole_basso_tavoli");
     }
+    if want("barra_unica") {
+        // Barra unica (Ivan 21/12/2026): la riga degli strumenti sale nel titolo se ci sta intera col
+        // nome del documento; i verbi vanno accanto ai cerchi. Larga, stretta, a metà salita (100 ms),
+        // a tutto schermo; poi Orologio (le viste) e File (la barra di Dolphin).
+        use haiku_desk::geom::Rect;
+        let (larga, stretta) = (Rect::new(60, 60, 1160, 560), Rect::new(60, 60, 640, 560));
+        let mut d = new(12);
+        let id = d.open(AppKind::Documents, None);
+        d.set_frame(id, larga);
+        shot(&mut d, &dir, "barra_unica");
+        d.set_frame(id, stretta);
+        snap(&mut d, &dir, "barra_unica_giu");
+        shot(&mut d, &dir, "barra_unica_stretta");
+        d.set_frame(id, larga);
+        snap(&mut d, &dir, "barra_unica_0");
+        for ms in [50, 100, 150] {
+            let t = d.now + 50;
+            d.tick(t);
+            d.set_frame(id, larga);
+            snap(&mut d, &dir, &format!("barra_unica_{ms}"));
+        }
+        d.toggle_full(id);
+        shot(&mut d, &dir, "barra_unica_pieno");
+        let mut d = new(12);
+        let id = d.open(AppKind::Clock, None);
+        d.set_frame(id, Rect::new(330, 90, 620, 560));
+        shot(&mut d, &dir, "barra_unica_orologio");
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        d.set_frame(id, Rect::new(60, 60, 1160, 600));
+        shot(&mut d, &dir, "barra_unica_file");
+    }
     if want("isole_pieno") {
         // A tutto schermo le isole salgono sopra il foglio col puntatore sul bordo in basso.
         let mut d = new(12);

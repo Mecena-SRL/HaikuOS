@@ -242,16 +242,16 @@ impl Carta {
         let (m, h, fs) = (self.t.m, self.tb_h(), self.t.m.fs);
         if self.popup {
             let (rh, w) = (m.lh + 8, sw + fs * 2);
-            let r = [6, h, w, rh * 4 + 8];
+            let r = [6 + self.dx, h, w, rh * 4 + 8];
             rect(o, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], 7, SEP);
             rect(o, r, 6, WINDOW);
             for (i, s) in STYLES.iter().enumerate() {
                 let y = h + 4 + i as i32 * rh;
                 if i as u8 == tag & HEAD {
-                    rect(o, [10, y, w - 8, rh], 4, SOFT);
+                    rect(o, [r[0] + 4, y, w - 8, rh], 4, SOFT);
                 }
-                label(o, 18, y + (rh - fs * 5 / 4) / 2, 0, fs as u8, TEXT, (i > 0) as u8, s);
-                self.btns.push(([6, y, w, rh], 40 + i as u16));
+                label(o, r[0] + 12, y + (rh - fs * 5 / 4) / 2, 0, fs as u8, TEXT, (i > 0) as u8, s);
+                self.btns.push(([r[0], y, w, rh], 40 + i as u16));
             }
         }
     }
@@ -310,6 +310,11 @@ impl Carta {
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Y", "Ripeti");
         verb(o, 10, 0, 2, "Ctrl F", "Cerca");
+        if !self.t.m.cells {
+            // Stile, B I U, quattro allineamenti, due elenchi, Struttura: come `paint_tools`.
+            let (h, fs) = (self.tb_h(), self.t.m.fs);
+            riga(o, 6, 4, fs * 9 + 32 + 10 * (h - 6), h - 8, h);
+        }
         o.push(4);
         put_str(o, &self.status());
     }

@@ -209,8 +209,17 @@ impl Desk {
         let per = if tabs.len() == 1 { (end - start - base - 8).max(0).min(f.w * 40 / 100) } else { (end - start - base - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0) / tabs.len() as i32 };
         let (name, title) = (self.wins[i].app.kind().name(), self.wins[i].app.title(&self.fs));
         let sub = format!("·  {name}");
-        let sw = p.text_w(ts, &sub) + 8;
-        let (sub, sw) = if tabs.len() == 1 && title != name && p.text_w_ex(ts, &title, Face::Ui, Weight::Bold) + sw <= per { (sub, sw) } else { (String::new(), 0) };
+        let (sw, tw0) = (p.text_w(ts, &sub) + 8, p.text_w_ex(ts, &title, Face::Ui, Weight::Bold));
+        // Barra unica (Ivan 21/12/2026): la riga degli strumenti dell'app (`App::riga`) sale qui se ci
+        // sta intera col titolo intero, e i verbi vanno accanto ai cerchi; il nome dell'app resta se ci
+        // sta anche lui.
+        let short = verbs.iter().any(|v| v.sym.is_some());
+        // La capsula dei verbi, poi 15 punti come dai cerchi alla capsula.
+        let vt = if verbs.is_empty() { 0 } else { sum(if short { &icon } else { &full }) + 23 };
+        let room = end - start - base - tw0 - 8 - vt;
+        let riga = if tabs.len() == 1 && self.unica_qui() { self.wins[i].app.riga(p, &th) } else { None };
+        let sale = riga.filter(|v| tw0 <= per && v[2] <= room);
+        let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
         let fixed = base + sw;
         let tws: Vec<i32> = tabs.iter().map(|&t| p.text_w_ex(ts, &self.wins[t].app.title(&self.fs), Face::Ui, Weight::Bold).min(per)).collect();
         let mut hits = Vec::new();
@@ -274,8 +283,28 @@ impl Desk {
         p.fill(Rect::new(z, f.y + hh - 1, f.r() - z, 1), th.sep);
         // Zona libera tra i comandi e il foglio; gli strumenti stanno al centro.
         let zone = Rect::new(start + 8, f.y, tabs_x - start - 16, hh);
-        self.wins[i].zone = Rect::default();
-        let short = verbs.iter().any(|v| v.sym.is_some());
+        // La riga salita sta al centro del foglio dopo i verbi; quella dell'app con la barra (File)
+        // prende tutto lo spazio, come il percorso nell'intestazione di Dolphin. Sale e scende in 200 ms.
+        let (tool, now, old, su) = (self.wins[i].app.has_toolbar(), self.now, self.wins[i].unica, sale.is_some());
+        let x = sale.map_or(0, |v| if tool { zone.x + vt } else { (f.cx() - v[2] / 2).min(zone.r() - v[2]).max(zone.x + vt) } - f.x);
+        // L'app lo sa prima di disegnare: lassù le voci si fanno alte come i verbi, i menu le seguono.
+        if riga.is_some() || old.is_some() {
+            self.wins[i].app.riga_su(su, sale.map_or(0, |v| x - v[0]));
+        }
+        let riga = if su { self.wins[i].app.riga(p, &th) } else { riga };
+        let band = riga.filter(|_| su).map(|v| Rect::new(x, (hh - v[3]) / 2, if tool { zone.r() - f.x - x } else { v[2] }, v[3]));
+        self.wins[i].unica = riga.map(|v| match old {
+            None => (su, now.wrapping_sub(200), band.unwrap_or_default(), v),
+            Some((s0, t0, b0, _)) => {
+                let t0 = if s0 != su { now.wrapping_sub(200 - now.wrapping_sub(t0).min(200)) } else { t0 };
+                (su, t0, band.unwrap_or(b0), v)
+            }
+        });
+        let e = self.su_e(i).0;
+        self.wins[i].zone = match self.wins[i].unica {
+            Some((true, _, b, _)) if tool && e == 1024 => Rect::new(f.x + b.x, f.y + b.y, b.w, b.h),
+            _ => Rect::default(),
+        };
         let w = if short { &icon[..] } else { &full[..] };
         let mut k = w.len();
         while k > 0 && sum(&w[..k]) > zone.w + gap {
@@ -284,7 +313,8 @@ impl Desk {
         let w = &w[..k];
         let total = sum(w) - gap;
         // Al centro della barra del titolo (Ivan 20/12/2026, seconda volta).
-        let mut vx = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
+        let mid = (f.cx() - total / 2).min(zone.r() - total - 8).max(zone.x + 6);
+        let mut vx = mid + (zone.x + 6 - mid) * e / 1024;
         let mut tip = None;
         if total > 0 {
             p.rrect(Rect::new(vx - 6, zone.y + (hh - b) / 2 - 3, total + 12, b + 6), (b + 6) / 2, mix(th.toolbar, th.text, 9));
