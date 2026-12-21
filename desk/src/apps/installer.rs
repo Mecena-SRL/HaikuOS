@@ -88,7 +88,7 @@ impl Installer {
             bytes: bytes.unwrap_or_default(), file, step: Step::Scheda, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: "", buttato: false,
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
-        match pacchetti::verifica(&s.bytes) {
+        match pacchetti::verifica(&s.bytes).and_then(|a| file.map_or(Ok(()), |f| pacchetti::est_ok(&fs.node(f).name, &a)).map(|_| a)) {
             Ok(a) => {
                 s.asks = a.caps & !Caps::FREE.bits();
                 s.note = pacchetti::elenco(fs).into_iter().filter_map(pacchetti::app).filter(|o| o.dev == a.dev).count();

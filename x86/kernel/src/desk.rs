@@ -459,11 +459,11 @@ fn hpk_test(d: &mut Desk) {
     haiku_desk::pacchetti::set_strato(haiku_pkg::Origin::Linux);
     let chain = sign_dev_key(&radice, &public_key(&dev));
     let elf = include_bytes!("../../../apps/bin/calendario-x86_64.elf");
-    for (id, name, extra) in [("org.esempio.agenda", "Agenda", "caps = [\"net\"]"), ("org.esempio.tratto", "Tratto", "origin = \"linux\"")] {
+    for (id, name, ext, extra) in [("org.esempio.agenda", "Agenda", "hpk", "caps = [\"net\"]"), ("org.esempio.tratto", "Tratto", "hlw", "origin = \"linux\"")] {
         let m = alloc::format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"bin/app\"\nwindow = \"760x560\"\n{extra}\n");
         if let Ok(b) = pack(&m, &[("bin/app", elf, EXEC)], &dev, &chain) {
             let (dl, n) = (d.fs.downloads, b.len() as u64);
-            d.fs.add(dl, &alloc::format!("{}.hpk", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
+            d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
         }
     }
 }

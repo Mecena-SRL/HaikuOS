@@ -4,7 +4,7 @@
 mod png;
 use haiku_desk::app::AppKind;
 use haiku_desk::apps::files::{Files, View};
-use haiku_desk::input::{Key, Mods};
+use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::{Desk, Overlay, Time};
 use haiku_strumenti::Pagina;
 
@@ -869,6 +869,71 @@ fn main() {
         d.type_text("rete");
         shot(&mut d, &dir, "campi_impostazioni");
     }
+    if want("indice") {
+        // L'Indice aperto: pagina, cartellino, cartella, trascinamenti, ricerca, mentre sale, di sera.
+        for (ora, coda) in [(12, ""), (21, "_sera")] {
+            let mut d = new(ora);
+            let docs = d.fs.docs;
+            let oggi = d.fs.visto(docs).max(500_000);
+            for (n, fa) in [("Presentazione.odp", 9000), ("Bilancio 2026.ods", 1500), ("Lista della spesa.txt", 70), ("Leggimi.txt", 10)] {
+                if let Some(f) = d.fs.lookup(docs, n) {
+                    let _ = (oggi, fa);
+                    let ora = haiku_desk::fs::mins_of(d.time.day, d.time.month - 1, d.time.year, d.time.hour, d.time.min);
+                    d.fs.touch_recent(f, ora.saturating_sub(fa));
+                }
+            }
+            let id = d.open(AppKind::Files, Some(docs));
+            d.set_frame(id, haiku_desk::geom::Rect::new(160, 80, 900, 560));
+            d.open(AppKind::Terminal, None);
+            d.settle();
+            d.cfg.anim_ms = 260;
+            d.event(Event::ModsDown(Mods::CMD));
+            d.event(Event::ModsUp(Mods::NONE));
+            d.tick(d.now + 60);
+            snap(&mut d, &dir, &format!("indice_sale{coda}"));
+            d.settle();
+            shot(&mut d, &dir, &format!("indice{coda}"));
+            let c = d.app_rect(AppKind::Music).unwrap();
+            d.pointer(c.cx(), c.cy());
+            d.tick(d.now + 900);
+            shot(&mut d, &dir, &format!("indice_cartellino{coda}"));
+            let c = d.app_rect(AppKind::Documents).unwrap();
+            d.click(c.cx(), c.cy());
+            shot(&mut d, &dir, &format!("indice_cartella{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            d.type_text("cal");
+            shot(&mut d, &dir, &format!("indice_cerca{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            for (n, a, b, dx) in [("tra", AppKind::Camera, AppKind::Music, -44), ("sopra", AppKind::Mail, AppKind::Phone, 0)] {
+                let (a, b) = (d.app_rect(a).unwrap(), d.app_rect(b).unwrap());
+                d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+                d.event(Event::Button { left: true, right: false, middle: false });
+                d.event(Event::Motion(b.cx() + dx - a.cx(), b.y + 30 - a.cy()));
+                shot(&mut d, &dir, &format!("indice_{n}{coda}"));
+                d.event(Event::Button { left: false, right: false, middle: false });
+                shot(&mut d, &dir, &format!("indice_{n}_dopo{coda}"));
+                if n == "sopra" {
+                    d.key(Key::Enter, Mods::NONE);
+                }
+                d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+            }
+            let a = d.app_rect(AppKind::Mail).unwrap();
+            d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+            d.event(Event::Button { left: true, right: false, middle: false });
+            d.event(Event::Motion(64 - a.cx(), d.h - 30 - a.cy()));
+            shot(&mut d, &dir, &format!("indice_fissa{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            d.event(Event::Button { left: false, right: false, middle: false });
+            let a = d.app_rect(AppKind::Mail).unwrap();
+            d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+            d.event(Event::Button { left: false, right: true, middle: false });
+            d.event(Event::Button { left: false, right: false, middle: false });
+            shot(&mut d, &dir, &format!("indice_menu{coda}"));
+            d.key(Key::Esc, Mods::NONE);
+            d.show(Overlay::Launcher);
+            shot(&mut d, &dir, &format!("indice_piccolo{coda}"));
+        }
+    }
     if want("pallino") {
         // Il pallino del titolo racconta il documento (da salvare, poi salvato).
         let mut d = new(12);
@@ -1612,7 +1677,7 @@ fn main() {
         pronta(&mut d);
         shot(&mut d, &dir, "installa_aggiorna");
         d.close(id);
-        let (id, _) = scarica(&mut d, fai("tratto", "Tratto", "4.0.1", "origin = \"linux\""), "tratto.hpk");
+        let (id, _) = scarica(&mut d, fai("tratto", "Tratto", "4.0.1", "origin = \"linux\""), "tratto.hlw");
         pronta(&mut d);
         shot(&mut d, &dir, "installa_linux");
         d.close(id);
@@ -1631,7 +1696,7 @@ fn main() {
         d.open(AppKind::Files, Some(apps));
         pronta(&mut d);
         shot(&mut d, &dir, "installa_applicazioni");
-        let via = d.fs.lookup(apps, "Conti.hpk").unwrap();
+        let via = d.fs.lookup(apps, "Conti.hwin").unwrap();
         d.fs.trash_it(via).unwrap();
         pronta(&mut d);
         let cestino = d.fs.trash;
@@ -2231,17 +2296,10 @@ fn main() {
         d.open(AppKind::Calculator, None);
         d.show(Overlay::Mission);
         shot(&mut d, &dir, "desk_mission");
-        d.type_text("fo");
-        shot(&mut d, &dir, "desk_attivita_ricerca");
-        d.query.set("");
         d.overlay = Overlay::None;
         d.show(Overlay::Launcher);
         shot(&mut d, &dir, "desk_menu_app");
         d.show(Overlay::None);
-        d.show(Overlay::Spotlight);
-        d.type_text("foto");
-        shot(&mut d, &dir, "desk_spotlight");
-        d.overlay = Overlay::None;
         d.show(Overlay::Control);
         shot(&mut d, &dir, "desk_controllo");
         d.overlay = Overlay::None;
@@ -2250,7 +2308,7 @@ fn main() {
         d.show(Overlay::Notifications);
         shot(&mut d, &dir, "desk_notifiche");
         d.overlay = Overlay::None;
-        d.show(Overlay::Launchpad);
+        d.show(Overlay::Indice);
         shot(&mut d, &dir, "desk_applicazioni");
         d.overlay = Overlay::None;
         d.key(Key::Tab, Mods { alt: true, ..Mods::NONE });
@@ -2367,7 +2425,7 @@ fn main() {
         let docs = d.fs.docs;
         for n in ["Presentazione.odp", "Bilancio 2026.ods", "Lista della spesa.txt", "Leggimi.txt"] {
             if let Some(f) = d.fs.lookup(docs, n) {
-                d.fs.touch_recent(f);
+                d.fs.touch_recent(f, 0);
             }
         }
         d.open(AppKind::Files, Some(docs));
@@ -2446,20 +2504,6 @@ fn main() {
         d.key(Key::Right, Mods::NONE);
         d.key(Key::Char(' '), Mods::NONE);
         shot(&mut d, &dir, "desk_anteprima_rapida");
-        // Spotlight nei documenti, con anteprima.
-        let mut d = new(10);
-        d.show(Overlay::Spotlight);
-        d.type_text("monolite");
-        shot(&mut d, &dir, "desk_spotlight_contenuti");
-        // Launchpad con una cartella aperta.
-        let mut d = new(10);
-        d.show(Overlay::Launchpad);
-        let (a, b) = (d.lp_cell(1), d.lp_cell(2));
-        d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
-        shot(&mut d, &dir, "desk_launchpad_cartella_creata");
-        let c = d.lp_cell(1);
-        d.click(c.cx(), c.cy() - 10);
-        shot(&mut d, &dir, "desk_launchpad_cartella");
         // Barra Istantanea (Cmd+Maiusc+5).
         let mut d = new(10);
         d.open(AppKind::Photos, None);

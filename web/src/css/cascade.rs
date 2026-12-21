@@ -397,6 +397,8 @@ pub struct ComputedStyle {
     pub right: Size,
     pub bottom: Size,
     pub overflow_hidden: bool,
+    /// `appearance: none`: caselle e pallini senza il disegno di sistema.
+    pub no_appearance: bool,
     pub custom: Vec<(String, Vec<Cv>)>,
 }
 
@@ -480,6 +482,7 @@ impl ComputedStyle {
             right: Size::Auto,
             bottom: Size::Auto,
             overflow_hidden: false,
+            no_appearance: false,
             custom: Vec::new(),
         }
     }
@@ -784,8 +787,9 @@ center { text-align: center; }
 mark { background-color: yellow; color: black; }
 hr { border-top: 1px inset gray; border-bottom: 1px inset gray; margin: .5em auto; color: gray; }
 img, input, button, select, textarea { display: inline-block; }
-input, button, select, textarea { border: 2px inset #767676; padding: 1px 2px; }
-button { border-style: outset; background-color: #efefef; }
+input, button, select, textarea { border: 1px solid #767676; padding: 2px 4px; border-radius: 3px; background-color: white; color: black; }
+button, input[type=submit], input[type=button], input[type=reset] { background-color: #efefef; padding: 2px 8px; text-align: center; }
+input[type=checkbox], input[type=radio] { border: 0; padding: 0; margin: 3px 3px 3px 4px; background: none; }
 nobr { white-space: nowrap; }
 "#;
 
@@ -2173,6 +2177,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 }
             }
         }
+        "appearance" | "-webkit-appearance" | "-moz-appearance" => s.no_appearance = k == "none",
         "overflow-x" => s.overflow_hidden = matches!(k, "hidden" | "clip" | "scroll" | "auto"),
         _ => {}
     }

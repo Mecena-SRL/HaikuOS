@@ -82,7 +82,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
-            Kind::Office(_) if self.name.ends_with(".hpk") => "Applicazione",
+            Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
             Kind::Doc => "Documento",
@@ -128,6 +128,8 @@ pub struct Fs {
     pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
+    /// Quando si è aperto un file (minuti dal 1/1/2026).
+    visti: BTreeMap<Id, u32>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
     pub gen: u32,
     /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 8 per file.
@@ -139,6 +141,8 @@ pub struct Fs {
     pub rifiutate: Vec<(Id, u32)>,
     /// Chi usa il computer non è un amministratore: Applicazioni si guarda e basta.
     pub sola_lettura: bool,
+    /// Messa dall'installer (`pacchetti::installa`), che ha già chiesto a un amministratore.
+    pub approvata: Option<Id>,
 }
 
 /// Formatta una dimensione in byte ("1,2 MB").
@@ -226,7 +230,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), installate: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), installate: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -513,12 +517,12 @@ impl Fs {
         self.known(id).map(|k| k.2)
     }
 
-    /// Nome visibile: tradotto per le cartelle di sistema, senza «.hpk» per le app installate.
+    /// Nome visibile: tradotto per le cartelle di sistema, senza estensione per le app installate.
     pub fn label(&self, id: Id) -> &str {
         let n = &self.node(id).name;
         match self.node(id).kind {
             Kind::App(i) => crate::app::AppKind::from_index(i).name(),
-            Kind::Office(_) if crate::pacchetti::di(self, id).is_some() => n.strip_suffix(".hpk").unwrap_or(n),
+            Kind::Office(_) if crate::pacchetti::di(self, id).is_some() => n.rsplit_once('.').map_or(n, |x| x.0),
             _ => self.known(id).map_or(n, |k| k.1),
         }
     }
@@ -624,6 +628,9 @@ impl Fs {
     }
 
     pub fn restore(&mut self, id: Id) {
+        if self.bloccato(id).is_some() {
+            return;
+        }
         if let Some(from) = self.node(id).from {
             let dir = if self.exists(from) { from } else { self.home };
             let n = self.free_name(dir, &self.node(id).name.clone());
@@ -650,6 +657,7 @@ impl Fs {
         }
         self.nodes[id] = None;
         self.recents.retain(|&r| r != id);
+        self.visti.remove(&id);
         self.seals.retain(|s| s.0 != id);
         self.gen += 1;
     }
@@ -684,6 +692,9 @@ impl Fs {
     pub fn copy_to(&mut self, id: Id, dir: Id, now: u32) -> Result<Id, &'static str> {
         if self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
+        }
+        if dir == self.apps && self.sola_lettura {
+            return Err("Serve un amministratore");
         }
         let mut src = self.node(id).clone();
         if let Some(b) = crate::pacchetti::byte(self, id) {
@@ -750,7 +761,13 @@ impl Fs {
         Some(f)
     }
 
-    pub fn touch_recent(&mut self, id: Id) {
+    /// Quando si è aperto `id`, o se non si sa quando è cambiato.
+    pub fn visto(&self, id: Id) -> u32 {
+        self.visti.get(&id).copied().unwrap_or_else(|| self.get(id).map_or(0, |n| n.mtime))
+    }
+
+    pub fn touch_recent(&mut self, id: Id, ora: u32) {
+        self.visti.insert(id, ora);
         self.recents.retain(|&r| r != id);
         self.recents.push(id);
         if self.recents.len() > 20 {

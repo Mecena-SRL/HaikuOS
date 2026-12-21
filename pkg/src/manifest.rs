@@ -26,6 +26,23 @@ pub enum Origin {
     Mac,
 }
 
+impl Origin {
+    /// Fine del nome del file. Il pacchetto dentro è lo stesso per tutti: cambia solo da dove viene.
+    pub fn ext(self) -> &'static str {
+        match self {
+            Origin::Haiku | Origin::Android => "hpk",
+            Origin::Linux => "hlw",
+            Origin::Windows => "hwin",
+            Origin::Mac => "hmac",
+        }
+    }
+
+    /// `ext` (minuscola) è di un pacchetto?
+    pub fn is_ext(ext: &str) -> bool {
+        matches!(ext, "hpk" | "hlw" | "hwin" | "hmac")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Manifest<'a> {
     pub id: &'a str,

@@ -127,29 +127,29 @@ impl AppKind {
             AppKind::Dictionary => AppIcon::Book,
             AppKind::Studio => AppIcon::Studio,
             AppKind::About => AppIcon::Logo,
-            AppKind::Disks => AppIcon::Disk,
+            AppKind::Disks => AppIcon::Disks,
             AppKind::Setup => AppIcon::Logo,
             AppKind::Proprieta => AppIcon::Files,
-            AppKind::Fonts => AppIcon::Editor,
+            AppKind::Fonts => AppIcon::Fonts,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
             AppKind::Clock => AppIcon::Clock,
             AppKind::Contacts => AppIcon::Contacts,
             AppKind::Mail => AppIcon::Mail,
-            AppKind::Tools => AppIcon::Settings,
+            AppKind::Tools => AppIcon::Tools,
             AppKind::Phone => AppIcon::Phone,
-            AppKind::Documents => AppIcon::Editor,
-            AppKind::Server => AppIcon::Disk,
+            AppKind::Documents => AppIcon::Documents,
+            AppKind::Server => AppIcon::Server,
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
-            AppKind::Isolata => AppIcon::Code,
+            AppKind::Isolata => AppIcon::Punto,
             AppKind::Messages => AppIcon::Messages,
             AppKind::Camera => AppIcon::Video,
             AppKind::Passwords => AppIcon::Key,
             AppKind::Notes => AppIcon::Notes,
             AppKind::Base => AppIcon::Base,
             AppKind::Officina => AppIcon::Officina,
-            AppKind::Installer => AppIcon::Pacco,
+            AppKind::Installer => AppIcon::Package,
             AppKind::Pkg(n) => AppIcon::Pkg(n),
         }
     }
@@ -189,7 +189,7 @@ impl AppKind {
             AppKind::Tools => "strumenti posizione gps mappa radio fm bussola sensori",
             AppKind::Mail => "posta email mail messaggi lettere",
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
-            AppKind::Installer => "installa pacchetto hpk app programmi",
+            AppKind::Installer => "installa pacchetto hpk hlw hwin hmac app programmi linux windows mac",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
             AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Pkg(_) => "",
@@ -220,7 +220,7 @@ pub fn app_for_file(k: &Kind, name: &str) -> AppKind {
         AppKind::Griglia
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pptx") {
         AppKind::Scena
-    } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("hpk") {
+    } else if matches!(k, Kind::Office(_)) && crate::pacchetti::est(name).is_some() {
         AppKind::Installer
     } else if matches!(k, Kind::Office(_)) && ext.eq_ignore_ascii_case("pdf") {
         AppKind::Preview
@@ -285,7 +285,7 @@ pub fn file_icon(k: &Kind, name: &str) -> AppIcon {
         Kind::Office(_) => match app_for_file(k, name) {
             AppKind::Griglia => AppIcon::Sheet,
             AppKind::Scena => AppIcon::Slides,
-            AppKind::Installer => AppIcon::Pacco,
+            AppKind::Installer => AppIcon::Package,
             AppKind::Files => AppIcon::Archive,
             _ => AppIcon::Doc,
         },

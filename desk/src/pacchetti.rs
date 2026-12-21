@@ -263,8 +263,22 @@ pub fn byte(fs: &Fs, f: Id) -> Option<Cow<'_, [u8]>> {
     }
 }
 
-pub fn hpk(fs: &Fs, f: Id) -> bool {
-    fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Office(_)) && crate::app::estensione(&n.name) == "hpk")
+/// L'estensione di un pacchetto nel nome: `.hpk` nostro, `.hlw` Linux, `.hwin` Windows, `.hmac` Mac.
+pub fn est(nome: &str) -> Option<String> {
+    Some(crate::app::estensione(nome)).filter(|e| Origin::is_ext(e))
+}
+
+fn hpk(fs: &Fs, f: Id) -> bool {
+    fs.get(f).is_some_and(|n| matches!(n.kind, Kind::Office(_)) && est(&n.name).is_some())
+}
+
+/// Il nome del file promette il sistema che c'è scritto dentro? Un'app Linux non si traveste da nostra.
+pub fn est_ok(nome: &str, a: &App) -> Result<(), &'static str> {
+    if est(nome).as_deref() == Some(a.origin.ext()) { Ok(()) } else { Err("Il nome del file dice un sistema, il pacchetto un altro.") }
+}
+
+fn nome_file(a: &App) -> String {
+    alloc::format!("{}.{}", a.name, a.origin.ext())
 }
 
 /// L'app del file `f`, se è installata (anche nel Cestino).
@@ -324,13 +338,20 @@ pub fn installa(fs: &mut Fs, b: &[u8], now: u32) -> Result<Id, &'static str> {
     let a = verifica(b)?;
     if let Some((f, old)) = installata(fs, &a.id) {
         aggiorna_ok(&old, &a)?;
+        if (&old.name, old.origin) != (&a.name, a.origin) {
+            let name = fs.free_name(fs.apps, &nome_file(&a));
+            fs.node_mut(f).name = name;
+        }
         let n = fs.node_mut(f);
         (n.kind, n.size, n.mtime) = (Kind::Office(b.into()), b.len() as u64, now);
         fs.installate.retain(|x| x.file != f); // riletta da `sync`
+        fs.approvata = Some(f);
         return Ok(f);
     }
-    let name = fs.free_name(fs.apps, &alloc::format!("{}.hpk", a.name));
-    Ok(fs.add(fs.apps, &name, Kind::Office(b.into()), b.len() as u64, now))
+    let name = fs.free_name(fs.apps, &nome_file(&a));
+    let f = fs.add(fs.apps, &name, Kind::Office(b.into()), b.len() as u64, now);
+    fs.approvata = Some(f);
+    Ok(f)
 }
 
 /// Un'app trovata su disco all'avvio, col nome `id`: ne tiene solo la descrizione. Falso se non è
@@ -338,7 +359,7 @@ pub fn installa(fs: &mut Fs, b: &[u8], now: u32) -> Result<Id, &'static str> {
 pub fn carica(fs: &mut Fs, id: &str, b: &[u8], cestino: bool) -> bool {
     let Some(a) = descrivi(b).filter(|a| a.id == id) else { return false };
     let dir = if cestino { fs.trash } else { fs.apps };
-    let name = fs.free_name(dir, &alloc::format!("{}.hpk", a.name));
+    let name = fs.free_name(dir, &nome_file(&a));
     let Some(n) = registra(a, false) else { return false };
     let file = fs.add(dir, &name, Kind::Office(Vec::new()), b.len() as u64, 0);
     if cestino {
@@ -404,11 +425,13 @@ pub fn sync(fs: &mut Fs) -> Vec<Cambio> {
         if !hpk(fs, f) || di(fs, f).is_some() || fs.rifiutate.contains(&(f, fs.node(f).mtime)) {
             continue;
         }
-        let r = byte(fs, f).ok_or("").and_then(|b| verifica(&b)).and_then(|a| match installata(fs, &a.id) {
-            Some((_, old)) => aggiorna_ok(&old, &a).map(|_| a),
-            None => Ok(a),
+        let r = byte(fs, f).ok_or("").and_then(|b| verifica(&b)).and_then(|a| {
+            est_ok(&fs.node(f).name, &a)?;
+            installata(fs, &a.id).map_or(Ok(()), |(_, old)| aggiorna_ok(&old, &a))?;
+            Ok(a)
         });
-        let Ok(a) = r else {
+        // Chi non è amministratore installa solo passando dall'installer, che ne chiede uno.
+        let Some(a) = r.ok().filter(|_| !fs.sola_lettura || fs.approvata == Some(f)) else {
             fs.rifiutate.push((f, fs.node(f).mtime));
             continue;
         };
@@ -427,6 +450,7 @@ pub fn sync(fs: &mut Fs) -> Vec<Cambio> {
             fs.node_mut(f).kind = Kind::Office(Vec::new());
         }
     }
+    fs.approvata = None;
     out
 }
 
@@ -505,6 +529,45 @@ pub mod prove {
             assert_eq!(di(&fs, f).is_some(), passa, "{v}");
         }
         assert_eq!((elenco(&fs).len(), fs.exists(ok)), (1, false));
+    }
+
+    #[test]
+    fn il_nome_del_file_dice_il_sistema_vero() {
+        let mut fs = Fs::new();
+        set_strato(Origin::Linux);
+        let b = fai("org.nome.lin", "Lin", "1.0.0", "origin = \"linux\"", 2);
+        let f = installa(&mut fs, &b, 1).unwrap();
+        assert_eq!((sync(&mut fs).len(), fs.node(f).name.as_str(), fs.label(f)), (1, "Lin.hlw", "Lin"));
+        // Un'app Linux travestita da nostra (o una nostra da Windows) non entra.
+        for (n, b) in [("a.hpk", b.clone()), ("b.hwin", fai("org.nome.due", "Due", "1.0.0", "", 2))] {
+            let f = fs.add(fs.apps, n, Kind::Office(b), 0, 0);
+            assert!(sync(&mut fs).is_empty() && di(&fs, f).is_none(), "{n}");
+        }
+        // Un aggiornamento può cambiare sistema d'origine: cambia anche il nome del file.
+        assert_eq!(installa(&mut fs, &fai("org.nome.lin", "Lin", "2.0.0", "", 2), 1), Ok(f));
+        assert_eq!((sync(&mut fs).len(), fs.node(f).name.as_str(), di(&fs, f).is_some()), (1, "Lin.hpk", true));
+    }
+
+    #[test]
+    fn chi_non_e_amministratore_passa_dall_installer() {
+        let mut fs = Fs::new();
+        fs.sola_lettura = true;
+        let b = fai("org.solo.uno", "Solo", "1.0.0", "", 2);
+        let giu = fs.add(fs.downloads, "solo.hpk", Kind::Office(b.clone()), 0, 0);
+        assert!(fs.move_to(giu, fs.apps).is_err() && fs.copy_to(giu, fs.apps, 0).is_err());
+        // Messo lì da un'altra strada (uno scaricamento): resta un file qualunque.
+        let f = fs.add(fs.apps, "solo.hpk", Kind::Office(b.clone()), 0, 0);
+        assert!(sync(&mut fs).is_empty() && di(&fs, f).is_none());
+        // L'installer ha chiesto a un amministratore.
+        let f = installa(&mut fs, &b, 1).unwrap();
+        assert!(sync(&mut fs).len() == 1 && di(&fs, f).is_some());
+        // Buttata da un amministratore, non la rimette chi non lo è.
+        fs.sola_lettura = false;
+        fs.trash_it(f).unwrap();
+        sync(&mut fs);
+        fs.sola_lettura = true;
+        fs.restore(f);
+        assert!(sync(&mut fs).is_empty() && elenco(&fs).is_empty());
     }
 
     /// Un disco finto: (id, nel Cestino) → byte.

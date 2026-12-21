@@ -47,6 +47,23 @@ fn skip_braces(c: &[char], mut i: usize) -> Result<usize, String> {
                     }
                 }
             }
+            '/' if c.get(i) == Some(&'/') => i = c[i..].iter().position(|&y| y == '\n').map_or(c.len(), |k| i + k),
+            '/' if c.get(i) == Some(&'*') => i = (i + 1..c.len()).find(|&k| c[k - 1] == '*' && c[k] == '/' && k > i + 1).map_or(c.len(), |k| k + 1),
+            // regex: dopo un operatore o all'inizio (`${s.replace(/"/g, …)}`); le classi possono avere `/`
+            '/' if c[..i - 1].iter().rev().find(|y| !y.is_whitespace()).is_none_or(|y| "(,=:[!&|?{};+-*%<>~^".contains(*y)) => {
+                let mut class = false;
+                while let Some(&y) = c.get(i) {
+                    i += 1;
+                    match y {
+                        '\\' => i += 1,
+                        '[' => class = true,
+                        ']' => class = false,
+                        '/' if !class => break,
+                        '\n' => break,
+                        _ => {}
+                    }
+                }
+            }
             '`' => {
                 while let Some(&y) = c.get(i) {
                     i += 1;

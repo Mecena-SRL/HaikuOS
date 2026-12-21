@@ -42,6 +42,9 @@ haiku-password = { path = "../password" }
 haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
+# Terminale: tar e sha256sum.
+haiku-debpkg = { path = "../debpkg" }
+sha2 = { version = "0.10", default-features = false }
 # Foto vere: decodifica ed EXIF (src/importa.rs).
 prisma = { path = "../prisma" }
 

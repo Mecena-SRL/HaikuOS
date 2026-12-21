@@ -1420,7 +1420,7 @@ fn form_enc(s: &str) -> String {
 fn live_source(it: &mut crate::js::Interp, focus: Option<usize>) -> String {
     use crate::dom::Document;
     let mut ids: Vec<usize> = it.listeners.iter().map(|l| l.node).filter(|&n| n != crate::js::dom::WINDOW && n != Document::ROOT).collect();
-    ids.extend(it.doc.descendants(Document::ROOT).into_iter().filter(|&n| it.doc.element(n).is_some_and(|e| matches!(e.name.as_str(), "button" | "input" | "textarea" | "select"))));
+    ids.extend(it.doc.descendants(Document::ROOT).into_iter().filter(|&n| it.doc.element(n).is_some_and(|e| matches!(e.name.as_str(), "button" | "input" | "textarea" | "select") || e.attr("onclick").is_some())));
     for id in ids {
         set_attr(&mut it.doc, id, "data-hk", Some(&id.to_string()));
     }
