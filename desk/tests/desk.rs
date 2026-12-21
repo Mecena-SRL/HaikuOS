@@ -1338,6 +1338,12 @@ fn caratteri_come_gnome() {
         assert!(d.fonts.covers(f, 'a'), "{f:?}");
     }
     assert!(d.fonts.covers(Face::Ui, 'è') && !d.fonts.covers(Face::Ui, '你'));
+    // Cerca lo trova col nome (come Informazioni).
+    let mut d = desk(1280, 800);
+    d.key(Key::Char(' '), Mods::CMD);
+    d.type_text("caratteri");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.active_app(), Some(AppKind::Fonts));
     // Finestra stretta (PSP): niente elenco, Destra passa al successivo, Giù scorre la pagina.
     let mut d = desk(480, 272);
     let mut buf = vec![0u32; 480 * 272];

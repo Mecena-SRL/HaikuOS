@@ -4812,7 +4812,7 @@ impl Desk {
         if let Some(val) = haiku_calcolatrice::calcola(&q) {
             v.push((AppIcon::Calculator, format!("= {val}"), "Calcolatrice".into(), SearchHit::Calc));
         }
-        for &a in ALL_APPS.iter() {
+        for &a in ALL_APPS.iter().chain([AppKind::About, AppKind::Fonts].iter()) {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {
                 v.push((a.icon(), a.name().into(), "Applicazione".into(), SearchHit::App(a)));
             }
