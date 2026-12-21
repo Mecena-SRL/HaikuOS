@@ -84,23 +84,60 @@ pub fn respond(it: &mut Interp, f: &Fetch, res: Option<(u16, String, Vec<(String
         let e = it.err("TypeError", "Failed to fetch");
         return it.settle(&f.promise, true, e);
     };
+    let r = make_response(it, status, &url, hdrs, &body);
+    it.settle(&f.promise, false, r);
+}
+
+/// Oggetto risposta (`fetch`, Cache API, `new Response`): `ok`, `status`, `url`, `headers`, `text`, `json`, `clone`.
+pub fn make_response(it: &mut Interp, status: u16, url: &str, hdrs: Vec<(String, String)>, body: &str) -> Value {
     let r = it.new_obj();
     let _ = it.put(&r, "ok", Value::Bool((200..300).contains(&status)));
     let _ = it.put(&r, "status", Value::Num(status as f64));
-    let _ = it.put(&r, "url", Interp::str(&url));
-    let _ = it.put(&r, "__body", Interp::str(&body));
+    let _ = it.put(&r, "url", Interp::str(url));
+    let _ = it.put(&r, "__body", Interp::str(body));
     let h = it.new_obj();
     for (k, v) in hdrs {
         let _ = it.put(&h, &k.to_ascii_lowercase(), Interp::str(&v));
     }
-    let g = it.make_fn(m_header);
-    let _ = it.put(&h, "get", g);
+    for (k, f) in [("get", m_header as Native), ("has", m_has)] {
+        let g = it.make_fn(f);
+        let _ = it.put(&h, k, g);
+    }
     let _ = it.put(&r, "headers", h);
-    for (k, f) in [("text", m_text as Native), ("json", m_json)] {
+    for (k, f) in [("text", m_text as Native), ("json", m_json), ("clone", m_clone)] {
         let fv = it.make_fn(f);
         let _ = it.put(&r, k, fv);
     }
-    it.settle(&f.promise, false, r);
+    r
+}
+
+fn m_has(it: &mut Interp, this: &Value, a: &[Value]) -> Res {
+    let v = m_header(it, this, a)?;
+    Ok(Value::Bool(!matches!(v, Value::Null)))
+}
+
+fn m_clone(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
+    Ok(match parts(it, this) {
+        Some((s, u, h, b)) => make_response(it, s, &u, h, &b),
+        None => Value::Undef,
+    })
+}
+
+/// Stato, url, intestazioni e corpo di un oggetto risposta (`None` se non lo è).
+pub fn parts(it: &mut Interp, r: &Value) -> Option<(u16, String, Vec<(String, String)>, String)> {
+    let Value::Num(st) = it.get(r, "status").ok()? else { return None };
+    let url = it.get(r, "url").ok().and_then(|u| it.to_str(&u).ok()).unwrap_or_default();
+    let body = body_of(it, r).ok()?;
+    let h = it.get(r, "headers").ok()?;
+    let mut hdrs = Vec::new();
+    if let Value::Obj(ho) = &h {
+        for k in it.own_keys(ho) {
+            if let Ok(Value::Str(v)) = it.get(&h, &k) {
+                hdrs.push((String::from(&*k), String::from(&*v)));
+            }
+        }
+    }
+    Some((st as u16, url, hdrs, body))
 }
 
 /// `XMLHttpRequest` asincrono scritto sopra `fetch` (le richieste sincrone non esistono qui).

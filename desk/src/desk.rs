@@ -204,8 +204,10 @@ const GRIP: i32 = 16;
 /// il foglio Proprietà.
 pub const APRI_CON: u16 = 928;
 pub const COPIA_PERCORSO: u16 = 914;
-pub const SIGILLA: u16 = 916;
 pub const PROPRIETA: u16 = 917;
+pub const SFONDO: u16 = 907;
+pub const COMPRIMI: u16 = 909;
+pub const ESTRAI: u16 = 915;
 
 /// Lato della tessera dell'app in una riga alta `h` della lista accanto (0 a celle: niente tessera).
 fn tessera_accanto(h: i32) -> i32 {
@@ -566,6 +568,8 @@ pub struct Desk {
     pub alarms: Vec<(AppKind, u32, String)>,
     /// App predefinite della persona (estensione, app), righe `apri` dei tavoli.
     pub predefinite: Vec<(String, AppKind)>,
+    /// La foto dello sfondo con `Wallpaper::Photo` («Imposta come sfondo»), riga `sfondo` dei tavoli.
+    pub sfondo: Option<Id>,
     /// Il file (o la cartella) del menu aperto: icona della scrivania o `Req::MenuDi` di File.
     del_menu: Option<Id>,
     /// File tagliati o copiati, comuni alla scrivania e a File (`Ctx::file_clip`).
@@ -777,6 +781,7 @@ impl Desk {
             memo: String::new(),
             alarms: Vec::new(),
             predefinite: Vec::new(),
+            sfondo: None,
             del_menu: None,
             file_clip: (Vec::new(), false),
             accanto: None,
@@ -1156,10 +1161,23 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
-        if self.fs.get(f).is_some() {
+        // Aprire un archivio lo estrae accanto a sé e apre quel che n'esce (come GNOME File e il Mac).
+        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f) } else { Some(f) };
+        if let Some(f) = f.filter(|&f| self.fs.exists(f)) {
             let k = self.app_per(f);
             self.open(k, Some(f));
         }
+    }
+
+    /// Estrae l'archivio `f` accanto a sé (Ctrl+Z lo toglie); se non si legge lo dice.
+    fn estrai(&mut self, f: Id) -> Option<Id> {
+        let now = self.now_min();
+        let n = crate::archivi::estrai(&mut self.fs, f, now);
+        match n {
+            Some(n) => self.segna(Passo::Nuovo(n), "Estrai qui"),
+            None => self.notify(AppKind::Files, "Archivio illeggibile", &self.fs.node(f).name.clone()),
+        }
+        n
     }
 
     /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
@@ -1182,9 +1200,10 @@ impl Desk {
 
     /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
     /// cima, Taglia, Copia, Rinomina, Invia a e Cestino nella fila di segni, «Proprietà» in fondo;
-    /// al massimo 12 voci. «Mostra in File» sta nel foglio Proprietà (la posizione).
+    /// al massimo 12 voci. Duplica resta a Ctrl+D, «Sigilla ora» nelle Proprietà.
     fn menu_file(&self, f: Id) -> Vec<MenuItem> {
-        let dir = self.fs.node(f).is_dir();
+        let n = self.fs.node(f);
+        let dir = n.is_dir();
         let mut v = vec![MenuItem::new("Apri", "Invio", 927).sym(Sym::Folder)];
         if !dir {
             v.push(MenuItem::new("Apri con", "", APRI_CON).sym(Sym::Grid));
@@ -1197,13 +1216,12 @@ impl Desk {
             MenuItem::new("Rinomina…", "F2", 918).sym(Sym::Rename),
             MenuItem::new("Invia a…", "", 908).sym(Sym::Share),
             MenuItem::new("Sposta nel Cestino", "Canc", 929).sym(Sym::Trash),
-            MenuItem::new("Duplica", "Ctrl D", 913).sym(Sym::Plus),
-            MenuItem::new("Copia percorso", "", COPIA_PERCORSO).sym(Sym::Copy),
         ]);
-        if !dir {
-            v.push(MenuItem::new("Sigilla una versione", "", SIGILLA).sym(Sym::Lock));
+        if matches!(n.kind, Kind::Image { .. }) {
+            v.push(MenuItem::new("Imposta come sfondo", "", SFONDO).sym(Sym::Desktop));
         }
-        v.extend([MenuItem::sep(), MenuItem::new("Proprietà", "Alt Invio", PROPRIETA).sym(Sym::Info)]);
+        v.push(if crate::archivi::zip(&self.fs, f) { MenuItem::new("Estrai qui", "", ESTRAI) } else { MenuItem::new("Comprimi", "", COMPRIMI) }.sym(Sym::Archivio));
+        v.extend([MenuItem::new("Copia percorso", "", COPIA_PERCORSO).sym(Sym::Copy), MenuItem::sep(), MenuItem::new("Proprietà", "Alt Invio", PROPRIETA).sym(Sym::Info)]);
         v
     }
 
@@ -1224,10 +1242,10 @@ impl Desk {
         self.desk_sel.filter(|&f| self.fs.exists(f)).map(|_| id)
     }
 
-    /// Voci del menu del file su `del_menu` (scrivania; Copia percorso, Sigilla e Proprietà anche
-    /// da File). False se `id` non è una di loro.
+    /// Voci del menu del file su `del_menu` (scrivania; Imposta come sfondo, Copia percorso e
+    /// Proprietà anche da File). False se `id` non è una di loro.
     fn voce_file(&mut self, id: u16) -> bool {
-        if !matches!(id, 901 | 908 | 912..=914 | 916..=919 | 926 | 953..=957) {
+        if !matches!(id, 901 | 907..=909 | 912..=915 | 917..=919 | 926 | 953..=957) {
             return false;
         }
         let now = self.now_min();
@@ -1273,9 +1291,18 @@ impl Desk {
                 }
             }
             COPIA_PERCORSO => self.clip = self.fs.path(f),
-            SIGILLA => {
-                self.fs.seal(f, now);
+            SFONDO => {
+                self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Imposta come sfondo");
+                (self.sfondo, self.cfg.wallpaper, self.wall) = (Some(f), Wallpaper::Photo, None);
+                self.scene_ok = false;
             }
+            COMPRIMI => {
+                if let Some(n) = crate::archivi::comprimi(&mut self.fs, &[f], now) {
+                    self.segna(Passo::Nuovo(n), "Comprimi");
+                    self.desk_sel = Some(n);
+                }
+            }
+            ESTRAI => self.desk_sel = self.estrai(f).or(self.desk_sel),
             PROPRIETA | 918 => self.proprieta(f, id == 918),
             _ => self.file_clip = (alloc::vec![f], id == 919),
         }
@@ -1721,7 +1748,8 @@ impl Desk {
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
         let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
-        t + &self.used_text() + &memo + &alarms + &apri + &self.cfg.text(&self.cfg_def)
+        let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
+        t + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1739,6 +1767,7 @@ impl Desk {
         self.memo.clear();
         self.alarms.clear();
         self.predefinite.clear();
+        let sfondo = self.sfondo.take();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
         self.load_used(None);
@@ -1760,6 +1789,8 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("memo ") {
                 self.memo += r;
                 self.memo.push('\n');
+            } else if let Some(r) = l.strip_prefix("sfondo ") {
+                self.sfondo = self.fs.resolve(crate::fs::ROOT, r);
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
                 if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
                     self.predefinita(e.into(), Some(a));
@@ -1796,6 +1827,9 @@ impl Desk {
             }
         }
         self.space = back.min(self.spaces - 1);
+        if self.sfondo != sfondo {
+            self.wall = None;
+        }
         self.bounce.clear();
         self.tables_saved = self.tables_text();
         self.scene_ok = false;
@@ -6384,15 +6418,29 @@ impl Desk {
         let hour16 = match self.cfg.wallpaper {
             // Nel terminale tinta unita: poche sequenze sulla linea.
             _ if self.ingressi.celle => -1,
-            Wallpaper::Dynamic => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
+            // Senza più la sua foto, lo sfondo Foto torna dinamico.
+            Wallpaper::Dynamic | Wallpaper::Photo => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
             Wallpaper::Single | Wallpaper::Carousel => 17 * 16 + 8,
             Wallpaper::Solid => -1,
         };
-        let key = hour16 / 8; // si rigenera ogni mezz'ora
+        let foto = self.sfondo.filter(|&f| self.cfg.wallpaper == Wallpaper::Photo && hour16 >= 0 && matches!(self.fs.get(f).map(|n| &n.kind), Some(Kind::Image { .. })));
+        // Si rigenera ogni mezz'ora; la foto (chiave negativa: non va nella cache) quando cambia.
+        let key = foto.map_or(hour16 / 8, |f| -2 - f as i32);
         let stale = !matches!(&self.wall, Some((w, h, k, _)) if *w == self.dw && *h == self.dh && *k == key);
         if stale {
             self.walls_made = self.walls_made.wrapping_add(1);
-            let b = if hour16 < 0 {
+            let b = if let Some(f) = foto {
+                match self.fs.node(f).kind {
+                    Kind::Image { cap, .. } if cap > 0 => self.fs.captures.get(cap as usize - 1).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
+                    // Una foto generata si disegna con le sue proporzioni, grande quanto basta a coprire.
+                    Kind::Image { scene, seed, w, h, .. } => {
+                        let (w, h, dw, dh) = (w.max(1) as i64, h.max(1) as i64, self.dw as i64, self.dh as i64);
+                        let (pw, ph) = if w * dh > h * dw { (dh * w / h, dh) } else { (dw, dw * h / w) };
+                        crate::art::photo(scene, seed, pw as i32, ph as i32, 0).cover(self.dw, self.dh)
+                    }
+                    _ => Bitmap::default(),
+                }
+            } else if hour16 < 0 {
                 Bitmap::new(self.dw, self.dh, if self.th.dark { 0xFF1C2433 } else { 0xFF5D7FA6 })
             } else if let Some(gen) = self.wall_gen {
                 let mut b = Bitmap::new(self.dw, self.dh, 0);

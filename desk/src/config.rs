@@ -152,6 +152,8 @@ pub enum Wallpaper {
     Single,
     Solid,
     Carousel,
+    /// Una foto della persona («Imposta come sfondo»): quale, la dice `Desk::sfondo`.
+    Photo,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -624,7 +626,7 @@ num! {
     Switcher [AltTab CmdTab Thumbnails]
     Bar [TopFixed TopAuto BottomPanel]
     Clock [TimeDate Time DayDateTime Seconds]
-    Wallpaper [Dynamic Single Solid Carousel]
+    Wallpaper [Dynamic Single Solid Carousel Photo]
     Mode [Auto Light Dark]
     Shadow [Diffuse Thin Strong Dynamic]
 }
