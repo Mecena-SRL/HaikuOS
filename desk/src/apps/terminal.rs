@@ -398,8 +398,14 @@ impl Terminal {
             p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
             p.text_ex(col(pl), y, size, &seg(pl, usize::MAX), th.text, Face::Mono, Weight::Regular);
             let cur = pl + v.input.cur;
-            if (c0..c0 + cols).contains(&cur) && (!live || (cx.now_ms / 530).is_multiple_of(2)) {
-                p.fill(Rect::new(col(cur), y + 1, (cw / 64).max(2), lh - 2), fade(th.text, if live { 170 } else { 60 }));
+            // Blocco fermo (niente lampeggio): di luce col fuoco, senza solo il contorno (bibbia §7).
+            if (c0..c0 + cols).contains(&cur) {
+                let blk = Rect::new(col(cur), y + 1, (cw / 64).max(4), lh - 2);
+                if live {
+                    p.fill(blk, fade(th.accent, 150));
+                } else {
+                    p.stroke(blk, 1, 1, th.text3);
+                }
             }
         }
     }

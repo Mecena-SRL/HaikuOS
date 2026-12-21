@@ -707,7 +707,7 @@ impl Desk {
     pub(super) fn members(&self, i: usize) -> Vec<usize> {
         let s = self.wins[i].stack;
         let mut v: Vec<usize> = (0..self.wins.len()).filter(|&k| s != 0 && self.wins[k].stack == s).collect();
-        v.sort_by_key(|&k| self.wins[k].id);
+        v.sort_by_key(|&k| (!self.wins[k].fissa, self.wins[k].id));
         if v.len() < 2 {
             v.clear();
         }

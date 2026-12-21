@@ -141,11 +141,22 @@ pub fn parts(it: &mut Interp, r: &Value) -> Option<(u16, String, Vec<(String, St
 }
 
 /// `XMLHttpRequest` asincrono scritto sopra `fetch` (le richieste sincrone non esistono qui).
-const XHR: &str = "function XMLHttpRequest(){this.readyState=0;this.status=0;this.responseText='';this.responseType='';this._h={}}
-(function(){var P=XMLHttpRequest.prototype;P.open=function(m,u){this._m=String(m).toUpperCase();this._u=u;this.readyState=1};
+const XHR: &str = r#"function XMLHttpRequest(){this.readyState=0;this.status=0;this.statusText="";this.responseText="";this.response="";this.responseType="";this.responseURL="";this.withCredentials=false;this.timeout=0;this._h={};this._l={};this.upload={addEventListener:function(){},removeEventListener:function(){}}}
+(function(){var P=XMLHttpRequest.prototype;XMLHttpRequest.UNSENT=0;XMLHttpRequest.OPENED=1;XMLHttpRequest.HEADERS_RECEIVED=2;XMLHttpRequest.LOADING=3;XMLHttpRequest.DONE=4;
+P.open=function(m,u){this._m=String(m).toUpperCase();this._u=String(u);this.readyState=1;this._x=0};
 P.setRequestHeader=function(k,v){this._h[k]=v};P.getResponseHeader=function(k){return this._r?this._r.headers.get(k):null};
-P.addEventListener=function(t,f){this['on'+t]=f};P.abort=function(){this._x=1};
-P.send=function(b){var x=this;fetch(x._u,{method:x._m,body:b==null?undefined:b,headers:x._h}).then(function(r){x._r=r;x.status=r.status;return r.text()}).then(function(t){if(x._x)return;x.responseText=t;x.response=x.responseType=='json'?JSON.parse(t):t;x.readyState=4;if(x.onreadystatechange)x.onreadystatechange();if(x.onload)x.onload()},function(e){x.readyState=4;if(x.onerror)x.onerror(e)})}})();";
+P.getAllResponseHeaders=function(){var h=this._r&&this._r.headers,s="";if(h)for(var k in h)if(typeof h[k]=="string")s+=k+": "+h[k]+"
+";return s};
+P.overrideMimeType=function(){};
+P.addEventListener=function(t,f){(this._l[t]||(this._l[t]=[])).push(f)};
+P.removeEventListener=function(t,f){if(this._l[t])this._l[t]=this._l[t].filter(function(x){return x!==f})};
+P._fire=function(t){var e={type:t,target:this,currentTarget:this,loaded:this.responseText.length,total:this.responseText.length,lengthComputable:true,preventDefault:function(){},stopPropagation:function(){}};
+var h=this["on"+t];if(typeof h=="function")h.call(this,e);var l=(this._l[t]||[]).slice();for(var i=0;i<l.length;i++)l[i].call(this,e)};
+P.dispatchEvent=function(e){this._fire(e.type);return true};
+P.abort=function(){this._x=1;this.readyState=0;this._fire("abort")};
+P.send=function(b){var x=this;fetch(x._u,{method:x._m,body:b==null?undefined:b,headers:x._h}).then(function(r){x._r=r;x.status=r.status;x.statusText=r.ok?"OK":"";x.responseURL=r.url;return r.text()}).then(function(t){if(x._x)return;x.responseText=t;
+var rt=x.responseType;try{x.response=rt=="json"?JSON.parse(t):rt=="document"?new DOMParser().parseFromString(t,"text/html"):t}catch(e){x.response=null}
+x.readyState=4;x._fire("readystatechange");x._fire("load");x._fire("loadend")},function(e){if(x._x)return;x.readyState=4;x.status=0;x._fire("readystatechange");x._fire("error");x._fire("loadend")})}})();"#;
 
 pub fn install(it: &mut Interp) {
     let f = it.make_fn(m_fetch);

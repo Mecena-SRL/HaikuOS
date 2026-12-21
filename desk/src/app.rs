@@ -429,6 +429,8 @@ pub struct Media {
     pub volume: i32,
     /// Comando dal Centro di controllo: 1 = play/pausa, 2 = successivo, 3 = precedente.
     pub cmd: u8,
+    /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
+    pub sound: alloc::collections::VecDeque<i16>,
 }
 
 /// Save only after the platform has committed the document. For a new file

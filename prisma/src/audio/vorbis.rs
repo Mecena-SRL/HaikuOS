@@ -1226,3 +1226,41 @@ mod tests {
         }
     }
 }
+
+/// Vorbis a pacchetti, per i contenitori che non sono Ogg (Matroska/WebM): i tre header stanno
+/// nel CodecPrivate col lacing Xiph. `decode` dà i campioni i16 interlacciati (ordine WAV).
+pub struct VorbisPackets {
+    s: Box<Setup>,
+    d: Dsp,
+    pub rate: u32,
+    pub channels: u16,
+    out: Vec<i16>,
+}
+
+impl VorbisPackets {
+    pub fn new(codec_private: &[u8]) -> Result<VorbisPackets> {
+        let h = crate::container::xiph_split(codec_private).filter(|h| h.len() == 3).ok_or(Error::Corrupt)?;
+        let id = h[0];
+        if id.len() < 30 || !id.starts_with(b"\x01vorbis") {
+            return Err(Error::Corrupt);
+        }
+        let s = Box::new(setup(id, h[2]).ok_or(Error::Corrupt)?);
+        let ch = s.ch;
+        let d = Dsp { prev: vec![Vec::new(); ch], pn: 0, pcm: vec![Vec::new(); ch] };
+        Ok(VorbisPackets { rate: u32::from_le_bytes([id[12], id[13], id[14], id[15]]), channels: ch as u16, s, d, out: Vec::new() })
+    }
+
+    /// Campioni del pacchetto (vuoti per il primo, che serve solo alla sovrapposizione).
+    pub fn decode(&mut self, pk: &[u8]) -> &[i16] {
+        self.out.clear();
+        let n = self.s.audio(pk, &mut self.d).unwrap_or(0);
+        let ch = self.s.ch;
+        let order = if ch <= 8 { &ORDER[ch - 1][..ch] } else { &[] };
+        for t in 0..n {
+            for c in 0..ch {
+                self.out.push(super::mp3::pcm16(self.d.pcm[*order.get(c).unwrap_or(&c)][t]));
+            }
+        }
+        &self.out
+    }
+}
