@@ -305,7 +305,25 @@ impl Interp {
         promise::install(&mut it);
         extras::install(&mut it);
         install_symbol(&mut it);
+        // oggetto globale: copia dei globali, `globalThis` e `this` di primo livello
+        let g = it.new_obj();
+        let names: Vec<Rc<str>> = it.global.vars.borrow().iter().map(|x| x.0.clone()).collect();
+        for n in names {
+            if let Some(v) = it.global.get(&n) {
+                let _ = it.put(&g, &n, v);
+            }
+        }
+        let _ = it.put(&g, "globalThis", g.clone());
+        it.global.declare("globalThis", g.clone(), true);
+        it.global.declare("this", g, true);
         it
+    }
+
+    /// Variabile globale non dichiarata: cerca tra le proprietà dell'oggetto globale.
+    fn global_prop(&mut self, n: &str) -> Option<Value> {
+        let Value::Obj(g) = self.global.get("globalThis")? else { return None };
+        let v = g.borrow().props.iter().find(|p| &*p.0 == n).map(|p| p.1.clone());
+        v
     }
 
     // ---- creazione di valori ----
@@ -1348,6 +1366,9 @@ impl Interp {
                 Some(true) => Ok(()),
                 Some(false) => Err(self.err("TypeError", "Assignment to constant variable.")),
                 None => {
+                    if let Some(Value::Obj(g)) = self.global.get("globalThis") {
+                        g.borrow_mut().props.retain(|p| &*p.0 != &**n);
+                    }
                     self.global.declare(n, v, true);
                     Ok(())
                 }
@@ -1376,6 +1397,7 @@ impl Interp {
             Expr::Id(n) => match env.get(n) {
                 Some(v) => v,
                 None if n == "undefined" => Value::Undef,
+                None if self.global_prop(n).is_some() => self.global_prop(n).unwrap_or(Value::Undef),
                 None => return Err(self.err("ReferenceError", &format!("{n} is not defined"))),
             },
             Expr::Tpl(parts, exprs) => {
@@ -1477,7 +1499,7 @@ impl Interp {
             Expr::Unary(op, x) => {
                 if *op == "typeof" {
                     if let Expr::Id(n) = &**x {
-                        if env.get(n).is_none() {
+                        if env.get(n).is_none() && self.global_prop(n).is_none() {
                             return Ok(Interp::str("undefined"));
                         }
                     }
