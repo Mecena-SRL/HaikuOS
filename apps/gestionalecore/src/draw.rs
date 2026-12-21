@@ -103,6 +103,16 @@ impl Gestionale {
                 y += rh;
             }
         }
+        if !self.base.rules.is_empty() {
+            y += 10;
+            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "REGOLE");
+            y += fs * 2;
+            for k in 0..self.base.rules.len() {
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, 0, &format!("⚡ {}", self.base.rules[k].0));
+                self.hits.push(([x, y, w, rh], Hit::Rule(k)));
+                y += rh;
+            }
+        }
     }
 
     /// Titolo della tabella e della vista.

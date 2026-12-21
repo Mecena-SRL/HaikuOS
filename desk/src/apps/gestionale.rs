@@ -78,6 +78,10 @@ impl Gestionale {
                 None => super::office_files::notify(cx, AppKind::Base, "Vista troppo grande per il PDF."),
             }
         }
+        if self.c.today.is_empty() || cx.now_min % 1440 == 0 {
+            let (d, m, y, _, _) = crate::fs::date_of(cx.now_min);
+            self.c.today = alloc::format!("{y}-{:02}-{d:02}", m + 1);
+        }
         if !core::mem::take(&mut self.c.changed) {
             return;
         }

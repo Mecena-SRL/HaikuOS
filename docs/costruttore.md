@@ -165,9 +165,9 @@ Cosa manca ancora (in ordine di quanto serve, è il prossimo lavoro):
 1. ✓ **Schermate disegnate** (`apps/gestionalecore/src/screen.rs`): nel Gestionale, sotto le tabelle, la sezione
    SCHERMATE. Elementi: tessera (`tile`, somma con filtro), grafico (`chart`), elenco (`list`, un tocco apre la
    riga), filo di messaggi (`thread`), copione impaginato (`script`: intestazioni, nomi al centro, indicazioni),
-   pagina (`editor`, `#` titoli), pulsante, casella. Prossimo: scrivere dentro il filo e la pagina, calendario.
+   pagina (`editor`, `#` titoli), pulsante, casella. Nella chat si scrive davvero: la casella sotto il filo, Invio aggiunge il messaggio (#917).
 2. **Righe dentro la scheda** (le righe di una fattura sotto la fattura, i messaggi sotto la conversazione).
 3. **Date relative** nelle viste e nelle regole (`oggi`, `fra 7 giorni`), e il campo **ora**.
 4. **Numerazione per anno** (2026/41) e il modulo **Fattura elettronica** (XML SDI).
-5. **Motore delle regole** con «Prova», poi Trama per la Chat vera.
+5. ✓ **Prova delle regole** (`archivio::regole::prova`, date `within Nd`, `is today`, `older than Nd` + condizione): nel Gestionale la sezione REGOLE, un tocco dice «oggi scatterebbe N volte: …». Manca ancora l'esecuzione vera (avvisi, cambi di campo) e Trama per la Chat.
 6. Nel menu dei tipi di campo: testo lungo, numero progressivo, somma dai collegati.

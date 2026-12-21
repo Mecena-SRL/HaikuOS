@@ -71,7 +71,8 @@ impl Gestionale {
                 "input" | "form" | "side" => {
                     rect(o, [x0 - 1, y - 1, aw + 2, fs * 2 + 10], 16, SEP);
                     rect(o, [x0, y, aw, fs * 2 + 8], 15, WINDOW);
-                    label(o, x0 + 16, y + (fs * 2 + 8 - fs * 5 / 4) / 2, aw, fs, TEXT3, 0, if verb == "input" { "Scrivi…" } else { "Scheda: tocca una riga per aprirla" });
+                    let c = if self.draft.is_empty() { TEXT3 } else { TEXT };
+                    user(o, x0 + 16, y + (fs * 2 + 8 - fs * 5 / 4) / 2, aw, fs, c, 0, if verb == "input" && !self.draft.is_empty() { &self.draft } else if verb == "input" { "Scrivi…" } else { "Scheda: tocca una riga per aprirla" });
                     y + fs * 2 + 20
                 }
                 _ => y,
@@ -107,14 +108,7 @@ impl Gestionale {
             }
             for &ri in rows.iter().take(6) {
                 rect(o, [x, yy, w, fs * 2 + 4], 10, SOFT);
-                // Una riga che si chiama col numero (fatture) dice anche a chi è collegata.
-                let tb = &self.base.tables[t];
-                let mut name = String::from(tb.title(ri));
-                if tb.fields[0].kind == Kind::Serial {
-                    if let Some(l) = tb.fields.iter().position(|f| matches!(f.kind, Kind::Link(_))) {
-                        name = format!("N. {name} · {}", self.base.value(t, ri, l).map(|v| show(&v)).unwrap_or_default());
-                    }
-                }
+                let name = self.row_name(t, ri);
                 user(o, x + 14, yy + (fs * 2 + 4 - fs * 5 / 4) / 2, w / 2, fs, TEXT, 1, &name);
                 let n = self.num(t, &[ri], field);
                 if !field.is_empty() {
