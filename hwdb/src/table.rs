@@ -136,7 +136,7 @@ pub const ENTRIES: &[Entry] = &[
     e("usb-xhci", Kind::Input, BOTH, &[PciClass(0x0C, 0x03, 0x30)],
         &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "senza hub"),
     e("usb-ehci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x20)],
-        &[lx("drivers/usb/host/ehci-hcd.c", L::Gpl2), spec("EHCI 1.0")], Planned, "", "PC vecchi e a 32 bit"),
+        &[lx("drivers/usb/host/ehci-hcd.c", L::Gpl2), spec("EHCI 1.0")], Written, "x86/kernel/src/ehci.rs", "solo high speed sulle porte radice, spento di default (feature ehci): senza OHCI/UHCI le tastiere low/full speed non funzionano; niente hub"),
     e("usb-ohci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x10)],
         &[lx("drivers/usb/host/ohci-hcd.c", L::Gpl2), spec("OHCI 1.0a")], Planned, "", "PC vecchi"),
     e("usb-uhci", Kind::Input, X86, &[PciClass(0x0C, 0x03, 0x00)],

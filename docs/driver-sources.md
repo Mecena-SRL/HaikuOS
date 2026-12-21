@@ -32,7 +32,7 @@ Gli ID nella tabella sono stati controllati su quei file (es. `10ec:8168`, `8086
 
 `haiku-hwdb` è una tabella senza I/O: per un dispositivo PCI, USB, nodo device tree, ID ACPI o produttore CPU dà i microkernel candidati, dal più specifico al più generico (`lookup`), con fonti, licenza, firmware e stato. Un test controlla che ogni voce "fatta" o "scritta" abbia davvero il suo file nel repo.
 
-Oggi, su 48 voci: **11 fatte**, **7 scritte** (mai provate su hardware o QEMU adatto), **30 da fare** (`counts()`).
+Oggi, su 48 voci: **11 fatte**, **8 scritte** (mai provate su hardware o QEMU adatto), **29 da fare** (`counts()`).
 
 Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 
@@ -45,7 +45,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
 | Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA scritto (solo uscita analogica) |
-| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; gli altri da fare |
+| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI scritto (spento di default); OHCI/UHCI da fare |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
 | Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
@@ -72,7 +72,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 ## Come procedere (proposta, in ordine)
 
 1. ~~Realtek RTL8111/8168~~ **scritto il 21/12/2026** (sezione sotto), da provare sul desktop di Ivan.
-2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); resta **hub/EHCI** USB.
+2. ~~Intel HDA~~ **scritto il 21/12/2026** (sezione sotto); ~~EHCI~~ **scritto** (sezione sotto); restano **OHCI/UHCI** (servono per le tastiere low/full speed) e gli **hub**.
 3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
 4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
 5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
@@ -100,3 +100,13 @@ Crate `hda/` (sans-io, 10 test con un modello software di controller e codec) e 
 Fatto: reset del controller, CORB/RIRB a 256 voci in polling, scoperta dei widget (AFG, pin, mixer, selettori, DAC), ricerca dei percorsi dai pin d'uscita analogici fisici ai DAC, amplificatori a 0 dB, EAPD, un flusso 48 kHz/16 bit stereo con anello di 48 pagine, `pump` con le stesse regole dell'AC'97 (silenzio dopo un underrun, mai audio vecchio ripetuto). `ac97::probe()` prova AC'97 e poi HDA; desk e studio non cambiano.
 
 Non fatto: rilevamento cuffie (altoparlanti e cuffie suonano insieme), patch per codec (Realtek, CS8409 dei MacBook T2), HDMI/SPDIF, ingresso, interrupt, il bit NO_SNOOP del PCI 0x78. Provato **solo** contro il modello software; QEMU qui non è installato. Su scheda vera **da verificare**.
+
+## USB EHCI (21/12/2026)
+
+Crate `ehci/` (sans-io, 12 test con un controller e dispositivi software) e `x86/kernel/src/ehci.rs`. Registri, qTD e QH da Linux v6.8 (`ehci_def.h`, `ehci.h`, `pci-quirks.c`), riscritti.
+
+Fatto: presa dal BIOS (semaforo OS/BIOS, forzata dopo 1 s come Linux), arresto e reset, `CONFIGFLAG`, alimentazione delle porte, reset di porta e riconoscimento della velocità (linea K = low speed, porta non abilitata dopo il reset = full speed: tutte e due vanno al companion), indirizzo, descrittore di dispositivo e di configurazione, `SET_CONFIGURATION`, trasferimenti di controllo e bulk dalla lista asincrona (accesa solo durante il trasferimento) con toggle e letture corte.
+
+**Spento di default** (feature `ehci` del kernel): prendere l'EHCI toglie al BIOS l'emulazione della tastiera USB e manda le porte low/full speed a un companion OHCI/UHCI che non abbiamo: su un PC con EHCI una tastiera USB potrebbe smettere di funzionare. Con la feature il kernel elenca i dispositivi high speed all'avvio e tiene aperto il controller; nessun driver di classe lo usa ancora (usbhid, AR9271, uvc, usbnet sono legati all'xHCI).
+
+Non fatto: OHCI/UHCI, hub e transaction translator, interrupt e lista periodica (gli endpoint interrupt andrebbero interrogati come bulk), isocrono, sospensione, trasferimenti sopra 16 KiB, un'astrazione "host USB" che permetta ai driver di classe di scegliere tra xHCI ed EHCI. Provato **solo** col modello software; QEMU (`-device usb-ehci`) non è installato qui.

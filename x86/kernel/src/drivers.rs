@@ -171,6 +171,8 @@ pub fn boot() -> Boot {
         put_dec(n as u32);
         puts(" tra tastiere e mouse\n");
     }
+    // USB 2.0 (EHCI), solo con la feature `ehci`: i controller restano aperti fino allo spegnimento.
+    core::mem::forget(crate::ehci::init());
     // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
     crate::ar9271::init();
     crate::btusb::init();

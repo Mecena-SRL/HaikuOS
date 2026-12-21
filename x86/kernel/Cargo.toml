@@ -51,6 +51,7 @@ haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
 haiku-rtl8169 = { path = "../../rtl8169" }
 haiku-hda = { path = "../../hda" }
+haiku-ehci = { path = "../../ehci" }
 haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
@@ -59,6 +60,9 @@ haiku-uvc = { path = "../../uvc" }
 prisma = { path = "../../prisma" }
 
 [features]
+# Prende i controller EHCI (USB 2.0) ed elenca i dispositivi high speed. Spento: toglie al BIOS la
+# tastiera USB e non c'è ancora il driver del controller companion (docs/driver-sources.md).
+ehci = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
 nas-test = []
 # Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.
