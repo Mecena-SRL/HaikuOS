@@ -14,8 +14,10 @@ pub struct Field {
     pub usage: u16,
     pub logical_min: i32,
     pub logical_max: i32,
-    /// Input (true) o output (false).
+    /// Input (true) o output/feature (false).
     pub input: bool,
+    /// Feature (true): si legge con GET_REPORT di tipo feature.
+    pub feature: bool,
     /// Costante/padding (true) o dato (false).
     pub constant: bool,
     /// Variabile (true): un valore per usage. Array (false): indice di usage.
@@ -50,8 +52,9 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
     let mut sp = 0usize;
     let mut usages = [0u16; 8];
     let mut nusages = 0usize;
-    // Bit correnti per ogni report id (fino a 4 report distinti).
-    let mut bits = [(0u8, 0u32); 4];
+    // Bit correnti per ogni (report id, tipo): input, output e feature hanno posizioni separate
+    // (HID 1.11, 6.2.2.5). Fino a 8 combinazioni distinte.
+    let mut bits = [(0u8, 0u8, 0u32); 8];
     let mut nbits = 0usize;
     let mut n = 0usize;
     let mut i = 0usize;
@@ -112,13 +115,13 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
             // Main
             0x80 | 0x90 | 0xB0 => {
                 // Input, Output, Feature.
-                let slot = match bits[..nbits].iter().position(|b| b.0 == st.report_id) {
+                let slot = match bits[..nbits].iter().position(|b| b.0 == st.report_id && b.1 == tag) {
                     Some(p) => p,
                     None => {
                         if nbits == bits.len() {
                             return Err(Error::Full);
                         }
-                        bits[nbits] = (st.report_id, 0);
+                        bits[nbits] = (st.report_id, tag, 0);
                         nbits += 1;
                         nbits - 1
                     }
@@ -126,7 +129,7 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                 if n == out.len() {
                     return Err(Error::Full);
                 }
-                let bit = bits[slot].1;
+                let bit = bits[slot].2;
                 out[n] = Field {
                     report_id: st.report_id,
                     bit,
@@ -137,11 +140,12 @@ pub fn parse(desc: &[u8], out: &mut [Field]) -> Result<usize, Error> {
                     logical_min: st.logical_min,
                     logical_max: st.logical_max,
                     input: tag == 0x80,
+                    feature: tag == 0xB0,
                     constant: val & 1 != 0,
                     variable: val & 2 != 0,
                 };
                 n += 1;
-                bits[slot].1 += st.size * st.count;
+                bits[slot].2 += st.size * st.count;
                 nusages = 0;
             }
             0xA0 => nusages = 0, // Collection: le usage locali si consumano
@@ -177,13 +181,13 @@ mod tests {
         assert_eq!((out[0].bit, out[0].logical_max, out[0].variable), (0, 1, true));
         // Riservato: costante, 8 bit, a partire dal bit 8.
         assert!(out[1].constant && out[1].bit == 8);
-        // LED: output, 5 bit, usage page 0x08.
-        assert!(!out[2].input && out[2].usage_page == 0x08 && out[2].count == 5);
-        assert_eq!(out[2].bit, 16);
-        // Padding dopo i LED: 3 bit, dal bit 21.
-        assert!(out[3].constant && out[3].bit == 21 && out[3].size == 3);
-        // Codici tasto: array di 6 byte, dal bit 24.
-        assert!(!out[4].variable && out[4].bit == 24 && out[4].count == 6);
+        // LED: output, 5 bit, usage page 0x08. Il report di output ha posizioni sue: bit 0.
+        assert!(!out[2].input && !out[2].feature && out[2].usage_page == 0x08 && out[2].count == 5);
+        assert_eq!(out[2].bit, 0);
+        // Padding dopo i LED: 3 bit, dal bit 5 del report di output.
+        assert!(out[3].constant && out[3].bit == 5 && out[3].size == 3);
+        // Codici tasto: array di 6 byte, dal bit 16 del report di input (come il protocollo boot).
+        assert!(!out[4].variable && out[4].bit == 16 && out[4].count == 6);
         assert_eq!((out[4].logical_min, out[4].logical_max), (0, 0x65));
     }
 

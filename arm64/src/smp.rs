@@ -138,10 +138,9 @@ pub fn start() -> u32 {
         }
         asked += 1;
     }
-    for _ in 0..1_000_000 {
-        if READY.load(Ordering::SeqCst) >= asked {
-            break;
-        }
+    // Fino a 1 s: sotto emulazione (QEMU TCG) otto core impiegano più di un milione di giri.
+    let (t0, limit) = (crate::timer::count(), crate::timer::freq());
+    while READY.load(Ordering::SeqCst) < asked && crate::timer::count() - t0 < limit {
         core::hint::spin_loop();
     }
     1 + READY.load(Ordering::SeqCst)
