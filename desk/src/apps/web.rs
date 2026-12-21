@@ -93,6 +93,7 @@ const MARK: u16 = 1410;
 const SHOW_MARKS: u16 = 1411;
 const SHOW_HIST: u16 = 1412;
 const SIDE: u16 = 1426;
+const GOT: u16 = 1427;
 const CLEAR: u16 = 1413;
 const LINK: u16 = 1414;
 const LINK_TAB: u16 = 1415;
@@ -245,7 +246,7 @@ pub struct Web {
     /// Telefono a tasti: barra senza ‹ › né stella, numeri 1-9 sui collegamenti visibili (`nums`).
     tasti: bool,
     nums: Vec<String>,
-    side_r: [Rect; 3],
+    side_r: [Rect; 4],
     client: Client<Net>,
     bar: Bar,
     find: Option<Find>,
@@ -284,6 +285,8 @@ pub struct Web {
     seen: String,
     marks: Vec<Row>,
     visits: Vec<Row>,
+    /// Scaricati (righe 'v' del promemoria: `n` = byte, titolo = nome nella cartella Download).
+    got: Vec<Row>,
     stat: String,
     keys: Keys,
 }
@@ -320,7 +323,7 @@ impl Web {
             slim: false,
             tasti: false,
             nums: Vec::new(),
-            side_r: [Rect::default(); 3],
+            side_r: [Rect::default(); 4],
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
@@ -346,6 +349,7 @@ impl Web {
             seen: String::new(),
             marks: Vec::new(),
             visits: Vec::new(),
+            got: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
         };
@@ -515,8 +519,30 @@ impl Web {
             return false;
         }
         self.seen.clone_from(cx.memo);
-        (self.marks, self.visits) = (rows(cx.memo, '*'), rows(cx.memo, '~'));
+        (self.marks, self.visits, self.got) = (rows(cx.memo, '*'), rows(cx.memo, '~'), rows(cx.memo, 'v'));
         true
+    }
+
+    /// File arrivati dal motore: nella cartella Download, nella lista Scaricati e in una notifica;
+    /// il pannello laterale si apre su Scaricati.
+    fn save_downloads(&mut self, cx: &mut Ctx) -> bool {
+        let got = core::mem::take(&mut self.b.downloads);
+        for d in &got {
+            let dir = cx.fs.downloads;
+            let name = cx.fs.free_name(dir, &d.name);
+            let text = d.ctype.starts_with("text/").then(|| String::from_utf8(d.body.clone()).ok()).flatten();
+            let kind = text.map_or_else(|| crate::fs::Kind::Office(d.body.clone()), crate::fs::Kind::Text);
+            cx.fs.add(dir, &name, kind, d.body.len() as u64, cx.now_min);
+            let mut v = rows(cx.memo, 'v');
+            v.push(Row { min: cx.now_min, n: d.body.len().min(u32::MAX as usize) as u32, url: d.url.replace(' ', "%20"), title: clean(&name) });
+            if v.len() > 50 {
+                v.remove(0);
+            }
+            put(cx.memo, 'v', &v);
+            cx.reqs.push(Req::Notify { app: AppKind::Browser, title: say("Scaricato", "Downloaded").into(), body: name });
+            (self.side, self.top) = (Some('v'), 0);
+        }
+        !got.is_empty()
     }
 
     fn marked(&self) -> bool {
@@ -947,16 +973,20 @@ impl Web {
         self.side_r[0] = r;
         let seg = Rect::new(r.x + 12, r.y + 12, r.w - 24, 34);
         p.rrect(seg, 10, fade(th.text, 18));
-        for (k, (t, l)) in [('*', "Segnalibri"), ('~', "Cronologia")].into_iter().enumerate() {
-            let c = Rect::new(seg.x + 3 + k as i32 * (seg.w - 6) / 2, seg.y + 3, (seg.w - 6) / 2, seg.h - 6);
+        for (k, (t, l)) in [('*', "Segnalibri"), ('~', "Cronologia"), ('v', "Scaricati")].into_iter().enumerate() {
+            let c = Rect::new(seg.x + 3 + k as i32 * (seg.w - 6) / 3, seg.y + 3, (seg.w - 6) / 3, seg.h - 6);
             if t == tag {
                 p.rrect(c, 8, th.window);
             }
             p.text_center(c, th.fs_small, tr(l), if t == tag { th.text } else { th.text2 }, Weight::Bold);
             self.side_r[k + 1] = c;
         }
-        let all = if tag == '~' { &self.visits } else { &self.marks };
+        let all = match tag { '~' => &self.visits, 'v' => &self.got, _ => &self.marks };
         let rows: Vec<Row> = all.iter().rev().cloned().collect();
+        if rows.is_empty() {
+            let none = match tag { '~' => "Nessuna pagina visitata", 'v' => "Nessun file scaricato", _ => "Nessun segnalibro" };
+            p.text_center(Rect::new(r.x, seg.b() + 10, r.w, 52), th.fs_small, tr(none), th.text3, Weight::Regular);
+        }
         let (top, rh) = (seg.b() + 10, 52);
         (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top), rows.len() as i32 * rh);
         let old = p.clip_to(self.view_r);
@@ -967,13 +997,21 @@ impl Web {
             }
             let (ch, bg, fg) = site_tile(host(&row.url));
             let tile = Rect::new(rr.x + 8, rr.y + 10, rh - 20, rh - 20);
-            p.rrect(tile, 8, bg);
-            p.text_center(tile, tile.h / 2, &ch, fg, Weight::Bold);
+            if tag == 'v' {
+                // Un file, non un sito: tessera dell'accento col segno di Download.
+                p.rrect(tile, 8, th.accent);
+                draw_sym(p, cx.icons, Sym::Download, tile.inset(8), 0xFFFF_FFFF);
+            } else {
+                p.rrect(tile, 8, bg);
+                p.text_center(tile, tile.h / 2, &ch, fg, Weight::Bold);
+            }
             let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
             let mw = rr.r() - tx - 8;
             p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
-            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, host(&row.url), th.text3, mw, Face::Ui, Weight::Regular);
-            self.cells.push((rr, row.url));
+            let sub = if tag == 'v' { format!("{} · {}", crate::fs::human_size(row.n as u64), host(&row.url)) } else { String::from(host(&row.url)) };
+            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, &sub, th.text3, mw, Face::Ui, Weight::Regular);
+            // Un file scaricato si apre dalla cartella Download, non dalla rete.
+            self.cells.push((rr, if tag == 'v' { format!("file:{}", row.title) } else { row.url }));
         }
         p.restore(old);
     }
@@ -1347,7 +1385,7 @@ impl App for Web {
         }
         body = self.draw_keys(p, body, th, cx.now_ms);
         self.cells.clear();
-        self.side_r = [Rect::default(); 3];
+        self.side_r = [Rect::default(); 4];
         if let Some(t) = self.side.filter(|_| self.view() == View::Page && body.w >= 640) {
             let pw = (body.w / 3).clamp(260, 340);
             self.draw_side(cx, p, Rect::new(body.x, body.y, pw, body.h), t);
@@ -1406,7 +1444,7 @@ impl App for Web {
             return;
         }
         if let Some(k) = self.side_r[1..].iter().position(|c| c.contains(x, y)) {
-            (self.side, self.top) = (Some(['*', '~'][k]), 0);
+            (self.side, self.top) = (Some(['*', '~', 'v'][k]), 0);
             return;
         }
         if self.toast.is_some() && self.toast_r.contains(x, y) {
@@ -1450,6 +1488,12 @@ impl App for Web {
         }
         self.bar.on = false;
         if let Some(u) = self.cells.iter().find(|c| c.0.contains(x, y) && self.view_r.contains(x, y)).map(|c| c.1.clone()) {
+            if let Some(name) = u.strip_prefix("file:") {
+                if let Some(f) = cx.fs.lookup(cx.fs.downloads, name) {
+                    cx.reqs.push(Req::Open(f));
+                }
+                return;
+            }
             return open(self, cx, u);
         }
         if let Some(u) = self.link_at(x, y) {
@@ -1499,7 +1543,7 @@ impl App for Web {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
-        let mut redraw = self.sync(cx);
+        let mut redraw = self.save_downloads(cx) | self.sync(cx);
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
             let t = *self.bg.1.get_or_insert(cx.now_ms);
@@ -1656,6 +1700,7 @@ impl App for Web {
         let mut side = MenuItem::new("Pannello laterale", "Ctrl B", SIDE).sym(Sym::Columns);
         side.checked = self.side.is_some();
         hist.push(side);
+        hist.push(MenuItem::new("Scaricati", "", GOT).sym(Sym::Download));
         hist.push(MenuItem::new("Cancella la cronologia", "", CLEAR).sym(Sym::Trash).enabled(!self.visits.is_empty()));
         // In fondo i segnalibri e le pagine recenti, come in Falkon.
         for (v, rows, id) in [(&mut marks, &self.marks, MARK0), (&mut hist, &self.visits, RECENT0)] {
@@ -1735,6 +1780,7 @@ impl App for Web {
             SHOW_MARKS => self.go(MARKS),
             SHOW_HIST => self.go(HIST),
             SIDE => self.side = if self.side.is_some() { None } else { Some('*') },
+            GOT => (self.side, self.top) = (Some('v'), 0),
             CLEAR => self.drop_rows(cx, '~', None),
             LINK => {
                 let u = core::mem::take(&mut self.target);

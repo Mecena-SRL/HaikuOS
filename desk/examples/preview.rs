@@ -74,6 +74,11 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     // Altri siti noti: una pagina di prova col loro nome, per vedere più schede.
     let other = [("it.wikipedia.org", "Game Boy Advance - Wikipedia"), ("www.rust-lang.org", "Rust Programming Language"), ("www.openstreetmap.org", "OpenStreetMap")];
     let login = "<html><head><title>Accedi</title></head><body><h1>Accedi</h1><p>Nome utente</p><input type=\"text\"><p>Password</p><input type=\"password\"><p><button>Entra</button></p></body></html>";
+    if host == "scarica.haikuos.org" {
+        let body = "immagine di prova di HaikuOS 0.5\n".repeat(64);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"haiku-0.5.iso\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        return Ok(Box::new(Reply((head + &body).into_bytes(), 0)));
+    }
     let body = match other.iter().find(|o| o.0 == host) {
         Some((_, t)) => format!("<meta name=theme-color content={}><title>{t}</title><nav style=\"position:sticky;top:0;background:#fffcf7;padding:8px 0;border-bottom:1px solid #dcd6cc\"><b>{t}</b> · <a href=/>Voce</a> · <a href=/>Discussione</a></nav><h1>{t}</h1>", if host.contains("rust") {"#F8E5C8"} else {"#2B59E8"}) + &"<p>Pagina di prova della rete finta: testo che riempie la pagina per poterla scorrere.</p>".repeat(40),
         None if host == "carta.haikuos.org" => include_str!("carta.html").into(),
@@ -599,6 +604,15 @@ fn main() {
         let _ = f;
         d.event(haiku_desk::input::Event::Wheel(-2));
         shot(&mut d, &dir, "browser_striscia");
+        // Un file al posto della pagina: va in Download e il pannello si apre su Scaricati.
+        d.key(Key::Char('l'), ctrl);
+        type_in(&mut d, "scarica.haikuos.org");
+        d.key(Key::Enter, Mods::NONE);
+        for _ in 0..3 {
+            d.settle();
+            d.frame(&mut scratch, d.dw as usize);
+        }
+        shot(&mut d, &dir, "browser_scaricati");
     }
     if want("contatti_app") {
         // Contatti con gruppi e doppioni nella forma dello schermo: `HAIKU_TOUCH=1 preview 384 640 DIR contatti_app`

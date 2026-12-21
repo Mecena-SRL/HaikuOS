@@ -224,6 +224,38 @@ pub struct Browser {
     pub console: Vec<String>,
     /// Interprete dell'ultima pagina scaricata, che `push_entry` dà alla scheda.
     pending_js: Option<crate::js::Interp>,
+    /// File arrivati invece di una pagina (`Content-Disposition: attachment` o tipo non testuale):
+    /// la scheda resta dov'era, chi usa il Browser li salva e li toglie.
+    pub downloads: Vec<Download>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub url: String,
+    pub name: String,
+    pub ctype: String,
+    pub body: Vec<u8>,
+}
+
+/// Nome del file: `filename=` di `Content-Disposition`, poi l'ultimo pezzo del percorso.
+fn download_name(resp: &Response) -> String {
+    let cd = resp.headers.get("content-disposition").unwrap_or("");
+    let from_cd = cd.split(';').find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.trim().eq_ignore_ascii_case("filename").then(|| v.trim().trim_matches('"').to_string())
+    });
+    let path = resp.url.path();
+    let last = path.rsplit('/').next().unwrap_or("");
+    let name = from_cd.unwrap_or_else(|| last.to_string());
+    // Niente percorsi né caratteri di controllo nel nome.
+    let name: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
+    if name.is_empty() || name.starts_with('.') { String::from("scaricato") } else { name }
+}
+
+fn is_download(resp: &Response) -> bool {
+    let ct = resp.content_type().unwrap_or("text/html").to_ascii_lowercase();
+    let attach = resp.headers.get("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"));
+    (200..300).contains(&resp.status) && (attach || !(ct.starts_with("text/") || ct.starts_with("application/xhtml")))
 }
 
 impl Browser {
@@ -241,6 +273,7 @@ impl Browser {
             private_cookies: None,
             console: Vec::new(),
             pending_js: None,
+            downloads: Vec::new(),
         }
     }
 
@@ -390,6 +423,15 @@ impl Browser {
             None
         };
         let entry = match client.send(req) {
+            Ok(resp) if is_download(&resp) => {
+                let ctype = String::from(resp.content_type().unwrap_or(""));
+                self.downloads.push(Download { url: resp.url.to_string(), name: download_name(&resp), ctype, body: resp.body });
+                if let Some((cookies, cache)) = saved {
+                    self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
+                    client.cache = cache;
+                }
+                return;
+            }
             Ok(resp) => self.entry_from_response(client, resp),
             Err(HttpError::Certificate(why)) => Entry {
                 url: url.to_string(),
