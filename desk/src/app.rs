@@ -572,6 +572,16 @@ pub enum Stato {
 }
 
 impl Stato {
+    /// Lo stato a parole, per il lettore di schermo (vuoto = niente da dire).
+    pub fn parole(self) -> &'static str {
+        match self {
+            Stato::Nessuno => "",
+            Stato::Salvato => "salvato",
+            Stato::DaSalvare => "da salvare",
+            Stato::Errore => "errore, non si riesce a salvare",
+            Stato::Superato => "cambiato altrove",
+        }
+    }
     /// Dal documento: modifiche in sospeso, o salvato se c'è un file.
     pub fn da(file: bool, modificato: bool) -> Stato {
         if modificato {

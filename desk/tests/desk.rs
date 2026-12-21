@@ -4390,3 +4390,18 @@ fn la_barra_si_personalizza_e_si_ricorda() {
     d.load_tables(&t);
     assert!(d.tables_text().lines().any(|l| l.starts_with("barra ")), "si riprende dai tavoli");
 }
+
+#[test]
+fn il_lettore_dice_lo_stato_del_documento() {
+    let mut d = desk(1080, 800);
+    d.open(AppKind::Documents, None);
+    d.settle();
+    d.key(Key::Char('a'), Mods::NONE);
+    assert!(d.focus_text().ends_with("senza file: nessuno stato") || !d.focus_text().contains("errore"));
+    d.office_store = Some(|_, _, _| false);
+    d.key(Key::Char('s'), Mods::CMD);
+    assert!(d.focus_text().contains("errore"), "salvataggio fallito: lo dice a parole");
+    d.office_store = Some(|_, _, _| true);
+    d.key(Key::Char('s'), Mods::CMD);
+    assert!(d.focus_text().contains("salvato"), "poi salvato");
+}

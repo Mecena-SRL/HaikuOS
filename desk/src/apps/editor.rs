@@ -18,6 +18,8 @@ pub struct Editor {
     pub file: Option<Id>,
     pub t: Testo,
     pub dirty: bool,
+    /// L'ultimo salvataggio su disco è fallito: pallino corallo finché non riesce.
+    pub errore: bool,
     /// Codice (`Kind::Code`): lo era il file o lo dice il nome.
     code: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
@@ -37,7 +39,7 @@ impl Editor {
         };
         let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
         t.key(K_SYS | SYS_CERCA);
-        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
         e
     }
@@ -61,7 +63,8 @@ impl Editor {
             }
         };
         let disk = cx.fs.node(f).parent == cx.fs.docs && cx.fs.node(f).name.ends_with(".txt");
-        if disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true)) {
+        self.errore = disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true));
+        if self.errore {
             cx.reqs.push(Req::Notify { app: AppKind::Editor, title: "Testo".into(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
         }
         let node = cx.fs.node_mut(f);
@@ -90,7 +93,7 @@ impl Editor {
 
 impl App for Editor {
     fn stato(&self) -> Stato {
-        Stato::da(self.file.is_some(), self.dirty)
+        if self.errore { Stato::Errore } else { Stato::da(self.file.is_some(), self.dirty) }
     }
     fn kind(&self) -> AppKind {
         AppKind::Editor
