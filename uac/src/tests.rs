@@ -1,4 +1,5 @@
 use super::*;
+use haiku_usb::desc::CS_INTERFACE;
 
 fn fix_total(c: &mut [u8]) {
     let n = c.len() as u16;
@@ -53,7 +54,8 @@ fn uac1_cuffia() {
     // 44,1 kHz: 45 campioni nel pacchetto più grande.
     assert_eq!(packet_bytes(44_100, 2, 2, 1000), 180);
     let (setup, data) = set_rate_uac1(0x01, 48_000);
-    assert_eq!(setup, [0x22, 1, 0, 1, 1, 0, 3, 0]);
+    assert_eq!(setup.to_bytes(), [0x22, 1, 0, 1, 1, 0, 3, 0]);
+    assert!(!setup.discovery_safe(CLASS_AUDIO)); // scrittura: solo all'attivazione
     assert_eq!(data, [0x80, 0xBB, 0x00]);
 }
 
@@ -83,7 +85,8 @@ fn uac2_con_clock() {
     assert!(s.pcm && s.playback);
     assert_eq!((s.channels, s.subslot, s.bits), (2, 4, 24));
     assert_eq!(s.rates, Rates::AskClock(10));
-    assert_eq!(range_setup(10, 0, 256), [0xA1, 0x02, 0x00, 0x01, 0, 10, 0, 1]);
+    assert_eq!(range_setup(10, 0, 256).to_bytes(), [0xA1, 0x02, 0x00, 0x01, 0, 10, 0, 1]);
+    assert!(range_setup(10, 0, 256).discovery_safe(CLASS_AUDIO));
     // Risposta: 44,1 kHz fisso e 48-192 kHz a passi di 48 kHz.
     let mut r = 2u16.to_le_bytes().to_vec();
     for v in [44_100u32, 44_100, 0, 48_000, 192_000, 48_000] {
@@ -94,7 +97,8 @@ fn uac2_con_clock() {
     assert_eq!(out[1], (48_000, 192_000, 48_000));
     assert!(parse_range(&r[..20], &mut out).is_err());
     let (setup, data) = set_rate_uac2(10, 0, 96_000);
-    assert_eq!(setup[0..2], [0x21, 0x01]);
+    assert_eq!(setup.to_bytes(), [0x21, 0x01, 0x00, 0x01, 0, 10, 4, 0]);
+    assert!(!setup.discovery_safe(CLASS_AUDIO));
     assert_eq!(u32::from_le_bytes(data), 96_000);
 }
 
@@ -102,4 +106,10 @@ fn uac2_con_clock() {
 fn non_audio() {
     let c = [9, 2, 18, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 3, 1, 1, 0];
     assert_eq!(Device::parse(&c).err(), Some(Error::NotAudio));
+}
+
+#[test]
+fn descrittore_troncato_rifiutato() {
+    let c = uac1_headset();
+    assert_eq!(Device::parse(&c[..c.len() - 1]).err(), Some(Error::Malformed));
 }

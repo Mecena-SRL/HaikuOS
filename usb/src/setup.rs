@@ -47,6 +47,23 @@ pub const HID_FEATURE: u8 = 3;
 pub const MSC_RESET: u8 = 0xFF;
 pub const MSC_GET_MAX_LUN: u8 = 0xFE;
 
+// Stampanti (USB Printer Class 1.1, §4.2).
+pub const PRN_GET_DEVICE_ID: u8 = 0x00;
+pub const PRN_GET_PORT_STATUS: u8 = 0x01;
+
+// Audio: UAC2 usa CUR e RANGE in entrambe le direzioni, UAC1 ha GET_* distinti.
+pub const UAC2_CUR: u8 = 0x01;
+pub const UAC2_RANGE: u8 = 0x02;
+pub const UAC1_GET_CUR: u8 = 0x81;
+pub const UAC1_GET_RES: u8 = 0x84;
+
+// Video (UVC 1.5, §A.8): GET_CUR, MIN, MAX, RES, LEN, INFO, DEF.
+pub const UVC_GET_CUR: u8 = 0x81;
+pub const UVC_GET_DEF: u8 = 0x87;
+
+// Immagini (Still Image Class 1.0, §5.2).
+pub const PTP_GET_DEVICE_STATUS: u8 = 0x67;
+
 // CDC.
 pub const CDC_SET_LINE_CODING: u8 = 0x20;
 pub const CDC_GET_LINE_CODING: u8 = 0x21;
@@ -100,6 +117,10 @@ impl Setup {
                 0x03 => matches!(self.request, HID_GET_REPORT | HID_GET_IDLE | HID_GET_PROTOCOL),
                 0x08 => self.request == MSC_GET_MAX_LUN,
                 0x02 => self.request == CDC_GET_LINE_CODING,
+                0x07 => matches!(self.request, PRN_GET_DEVICE_ID | PRN_GET_PORT_STATUS),
+                0x01 => matches!(self.request, UAC2_CUR | UAC2_RANGE | UAC1_GET_CUR..=UAC1_GET_RES),
+                0x0E => matches!(self.request, UVC_GET_CUR..=UVC_GET_DEF),
+                0x06 => self.request == PTP_GET_DEVICE_STATUS,
                 0x09 => matches!(self.request, GET_STATUS | GET_DESCRIPTOR),
                 _ => false,
             },
@@ -221,6 +242,16 @@ mod tests {
         assert!(!cdc_set_line_coding(0).discovery_safe(2));
         assert!(!clear_halt(0x81).discovery_safe(0));
         assert!(!Setup::new(IN | VENDOR | DEVICE, 0x01, 0, 0, 4).discovery_safe(0xFF));
+        // Stampa, audio, video, immagini: le letture sì, i gemelli in scrittura no.
+        for (class, read) in [(7, PRN_GET_DEVICE_ID), (1, UAC2_RANGE), (1, UAC1_GET_CUR), (0x0E, UVC_GET_DEF), (6, PTP_GET_DEVICE_STATUS)] {
+            assert!(Setup::new(IN | CLASS | INTERFACE, read, 0, 0, 4).discovery_safe(class));
+            assert!(!Setup::new(CLASS | INTERFACE, read, 0, 0, 4).discovery_safe(class));
+        }
+        // Stampante SOFT_RESET (2), PTP DEVICE_RESET (0x66), UAC2 CUR in scrittura.
+        assert!(!Setup::new(CLASS | INTERFACE, 2, 0, 0, 0).discovery_safe(7));
+        assert!(!Setup::new(IN | CLASS | INTERFACE, 2, 0, 0, 0).discovery_safe(7));
+        assert!(!Setup::new(CLASS | INTERFACE, 0x66, 0, 0, 0).discovery_safe(6));
+        assert!(!Setup::new(CLASS | INTERFACE, UAC2_CUR, 0x0100, 0, 4).discovery_safe(1));
         // Classe sconosciuta: nessuna richiesta di classe, anche in lettura.
         assert!(!Setup::new(IN | CLASS | INTERFACE, 0x01, 0, 0, 4).discovery_safe(0xFF));
     }
