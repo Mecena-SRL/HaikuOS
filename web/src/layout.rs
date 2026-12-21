@@ -871,7 +871,11 @@ impl<'a> Layout<'a> {
                             (self.measure.width(alt, s.font_size, false, false) + 4.0, lh)
                         }
                     }
-                    "iframe" | "video" | "canvas" | "embed" | "object" => (300.0, 150.0),
+                    "video" => match crate::video_src(self.doc, n).and_then(|v| self.images?.get(&self.resolve(v))) {
+                        Some(img) => (img.width as f32, img.height as f32),
+                        None => (300.0, 150.0),
+                    },
+                    "iframe" | "canvas" | "embed" | "object" => (300.0, 150.0),
                     _ => match self.images.and_then(|c| c.get(&alloc::format!("svg:{n}"))) {
                         Some(img) => (img.width as f32, img.height as f32),
                         None => (24.0, 24.0),
@@ -927,8 +931,14 @@ impl<'a> Layout<'a> {
                         let k = alloc::format!("svg:{n}");
                         self.images.and_then(|c| c.get(&k)).map(|_| k)
                     } else {
-                        crate::img_src(e).map(|v| self.resolve(v))
+                        if e.name == "video" { crate::video_src(self.doc, n) } else { crate::img_src(e) }.map(|v| self.resolve(v))
                     };
+                    if e.name == "video" {
+                        // Clic sul video: parte o si ferma (lo gestisce il browser).
+                        if let Some(v) = &src {
+                            self.links.push(Link { rect: Rect { x, y, w, h }, href: alloc::format!("video:{v}") });
+                        }
+                    }
                     if !s.visibility_hidden && (src.is_some() || e.name != "svg") {
                         self.items.push(Item::Image {
                             rect: Rect { x, y, w, h },

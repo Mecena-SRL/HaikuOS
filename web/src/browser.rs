@@ -20,6 +20,9 @@ pub const MAX_IMAGES: usize = 64;
 /// Caratteri web per pagina e dimensione massima di ciascuno.
 pub const MAX_FONTS: usize = 6;
 pub const MAX_FONT_BYTES: usize = 2 << 20;
+/// Video per pagina e byte per video (WebM VP8, scaricato intero).
+pub const MAX_VIDEOS: usize = 4;
+pub const MAX_VIDEO_BYTES: usize = 24 << 20;
 /// Riga di scorrimento (freccia o rotella), in px CSS.
 pub const SCROLL_LINE: f32 = 40.0;
 
@@ -227,6 +230,8 @@ pub struct Browser {
     /// Modello di URL di ricerca con `%s` (nessuno di default).
     pub search_template: Option<String>,
     pub state: MatchState,
+    /// Video delle pagine aperte: URL della pagina e lettore.
+    pub videos: Vec<(String, crate::video::Player)>,
     /// Ms dall'ultimo layout, come li ha disegnati la finestra: da qui partono le transizioni.
     pub clock: f32,
     /// Blocco di pubblicità e traccianti, applicato prima di ogni richiesta (None = spento).
@@ -289,6 +294,7 @@ impl Browser {
             viewport,
             search_template: None,
             state: MatchState::default(),
+            videos: Vec::new(),
             clock: 0.0,
             blocker: Some(crate::adblock::Blocker::with_defaults()),
             scripts: true,
@@ -750,6 +756,7 @@ impl Browser {
             }
         }
         self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images);
+        self.fetch_videos(client, sw.as_ref(), security, &page_host, &doc, &resp.url, &mut images);
         Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
     }
 
@@ -769,6 +776,67 @@ impl Browser {
                 }
             }
         }
+    }
+
+    /// Video della pagina: la locandina (`poster`) o il primo fotogramma diventano l'immagine
+    /// con chiave l'URL del video; i lettori restano in `videos` per la riproduzione.
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_videos<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, doc: &crate::dom::Document, base: &Url, images: &mut ImageCache) {
+        self.videos.retain(|v| v.0 != base.to_string());
+        for n in doc.find_all("video").into_iter().take(MAX_VIDEOS) {
+            let Some(e) = doc.element(n) else { continue };
+            let Some(link) = crate::video_src(doc, n).and_then(|s| base.join(s.trim()).ok()) else { continue };
+            let ok = |l: &Url| (security != Security::Secure || l.scheme() == "https") && matches!(l.scheme(), "http" | "https");
+            if !ok(&link) || self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, page_host, crate::adblock::Kind::Media), crate::adblock::Verdict::Block(_))) {
+                continue;
+            }
+            let poster = e.attr("poster").and_then(|p| base.join(p.trim()).ok()).filter(ok);
+            let poster = poster.and_then(|p| get_sw(client, sw, &p).ok()).filter(|r| (200..300).contains(&r.status)).and_then(|r| crate::image::decode(&r.body));
+            let Ok(r) = get_sw(client, sw, &link) else { continue };
+            if !(200..300).contains(&r.status) || r.body.len() > MAX_VIDEO_BYTES {
+                if let Some(p) = poster {
+                    images.insert(link.to_string(), p);
+                }
+                continue;
+            }
+            match crate::video::Player::open(link.to_string(), r.body) {
+                Some((mut p, first)) => {
+                    // Senza audio: l'avvio automatico è sempre «muto», come chiedono i browser.
+                    p.playing = e.attr("autoplay").is_some();
+                    p.looped = e.attr("loop").is_some();
+                    images.insert(link.to_string(), poster.filter(|_| !p.playing).unwrap_or(first));
+                    self.videos.push((base.to_string(), p));
+                }
+                None => {
+                    if let Some(p) = poster {
+                        images.insert(link.to_string(), p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fa avanzare di `dt` ms i video della pagina davanti; `true` se c'è un fotogramma nuovo.
+    pub fn play(&mut self, dt: u32) -> bool {
+        let Some(url) = self.tab().current().map(|e| e.url.clone()) else { return false };
+        let mut changed = false;
+        let tab = &mut self.tabs[self.active];
+        let e = &mut tab.entries[tab.index];
+        for (_, p) in self.videos.iter_mut().filter(|v| v.0 == url) {
+            if let Some(img) = p.advance(dt) {
+                e.images.replace(&p.src, img);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Avvia o ferma il video `src` della pagina davanti.
+    pub fn toggle_video(&mut self, src: &str) -> bool {
+        let url = self.tab().current().map(|e| e.url.clone()).unwrap_or_default();
+        let Some(p) = self.videos.iter_mut().find(|v| v.0 == url && v.1.src == src) else { return false };
+        p.1.playing = !p.1.playing;
+        true
     }
 
     /// Immagini di sfondo CSS: si conoscono solo dopo il layout; scaricate, si rifà il layout.
@@ -943,6 +1011,9 @@ impl Browser {
         let href = self.tab().page.as_ref().and_then(|p| p.link_at_scrolled(x, y + scroll, scroll)).map(|s| s.to_string());
         if let Some(id) = href.as_deref().and_then(|h| h.strip_prefix("hk:")).and_then(|k| k.parse().ok()) {
             return self.activate(client, measure, id);
+        }
+        if let Some(v) = href.as_deref().and_then(|h| h.strip_prefix("video:")) {
+            return self.toggle_video(&String::from(v));
         }
         self.tab_mut().focus = None;
         match href.and_then(|h| Url::parse(&h).ok()) {
