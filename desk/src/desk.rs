@@ -379,6 +379,8 @@ pub struct Desk {
     switch_sel: usize,
     launcher_cat: usize,
     /// Griglia delle app con cartelle (Launchpad).
+    /// Avviato dalla chiavetta live: nel lanciatore compare «Installa HaikuOS».
+    pub live: bool,
     pub lp: Vec<LpItem>,
     pub lp_open: Option<usize>,
     lp_rename: Option<ui::TextField>,
@@ -619,6 +621,7 @@ impl Desk {
             switch_sel: 0,
             launcher_cat: 0,
             external: None,
+            live: false,
             lp: ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).map(LpItem::App).collect(),
             lp_open: None,
             lp_rename: None,
@@ -937,7 +940,7 @@ impl Desk {
             AppKind::Dictionary if apps::iso::ready() => Box::new(apps::iso::Iso::new(3)),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
-            AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
+            AppKind::Studio | AppKind::Disks | AppKind::Setup | AppKind::About => Box::new(apps::about::About),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),
@@ -985,7 +988,7 @@ impl Desk {
             self.scene_ok = false;
             return 0;
         }
-        if matches!(k, AppKind::Studio | AppKind::Disks) {
+        if matches!(k, AppKind::Studio | AppKind::Disks | AppKind::Setup) {
             self.external = Some(k);
             return 0;
         }
@@ -4839,9 +4842,15 @@ impl Desk {
 
     // ---------------------------------------------------------------- Launchpad
 
+    /// Avviato dalla chiavetta live: aggiunge «Installa HaikuOS» al lanciatore.
+    pub fn set_live(&mut self) {
+        self.live = true;
+        self.lp.push(LpItem::App(AppKind::Setup));
+    }
+
     fn launchpad_apps(&self) -> Vec<AppKind> {
         let q = crate::fs::lower(&self.query.text);
-        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
+        ALL_APPS.iter().copied().chain(core::iter::once(AppKind::About)).chain(core::iter::once(AppKind::Fonts)).chain(self.live.then_some(AppKind::Setup)).filter(|a| q.is_empty() || crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str())).collect()
     }
 
     fn lp_grid(&self, n: usize, area: Rect, cols: i32) -> Vec<Rect> {
@@ -7674,6 +7683,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
         AppKind::Installer => "Installa le app dai pacchetti .hpk",
+        AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }
