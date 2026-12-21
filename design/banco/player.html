@@ -29,14 +29,34 @@
   .vista { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 12px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
   .vista .capo { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; color: var(--inchiostro); }
   .capsula { display: inline-flex; align-items: center; height: 26px; padding: 0 12px; border-radius: 13px; background: var(--carta-incavo); font-size: 12px; font-weight: 500; color: var(--inchiostro); }
-  .pro { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 8px; background: #12161D; color: #EEF2F6; }
-  .pro .tc { font: 500 13px/1 var(--font-codice); font-variant-numeric: tabular-nums; }
-  .pro .tasti { color: #EEF2F6; } .pro .capsula { background: #232A35; color: #EEF2F6; height: 24px; }
-  .righello { position: relative; height: 40px; border-radius: 6px; background: #12161D; }
-  .righello .testina { position: absolute; top: 4px; bottom: 0; width: 2px; background: var(--accento); }
-  .righello .testina::before { content: ''; position: absolute; left: -4px; top: -2px; width: 10px; height: 10px; border-radius: 5px; background: var(--accento); }
+  /* Visore delle app Pro (Ivan 21/12/2026: «meno da player consumer, più piatta e focus, ordinata, chiara»):
+     carta della sera a ogni ora, una riga sola da 32, segni uguali senza fondo, fili tra i gruppi. */
+  .visore { width: 460px; border-radius: 10px; overflow: hidden; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); }
+  .visore .img { height: 150px; background: linear-gradient(#E9805A, #F7C3A0 48%, #6E3C1E 49%, #2B1A2E); }
+  .visore .riga32 { display: flex; align-items: center; height: 32px; padding: 0 10px; border-top: 1px solid var(--linea); color: var(--inchiostro-2); font: 500 12px/1 var(--font-codice); font-variant-numeric: tabular-nums; }
+  .visore .tc { color: var(--inchiostro); font-size: 13px; }
+  .visore .filo { width: 1px; height: 16px; margin: 0 10px; background: var(--linea); }
+  .visore .segni { display: flex; align-items: center; gap: 2px; }
+  .visore .segni i { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; font: 600 13px/1 var(--font-testo); font-style: normal; color: var(--inchiostro-2); }
+  .visore .segni i svg { width: 16px; height: 16px; } .visore .segni i.va { color: var(--accento); }
+  .visore .righello { position: relative; height: 34px; border-top: 1px solid var(--linea); background: var(--carta-incavo); }
+  .visore .tacche { position: absolute; left: 0; right: 0; top: 0; height: 8px; background: repeating-linear-gradient(90deg, var(--linea-forte) 0 1px, transparent 1px 46px); }
+  .visore .scelto { position: absolute; top: 0; bottom: 0; background: var(--accento-velo); box-shadow: inset 1px 0 var(--accento), inset -1px 0 var(--accento); }
+  .visore .testina { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accento); }
+  .visore .testina::before { content: ''; position: absolute; left: -4px; top: -1px; width: 10px; height: 10px; border-radius: 5px; background: var(--accento); }
   .tel { width: 300px; border-radius: 8px; overflow: hidden; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); }
   .tel .fila { padding: 8px 12px 10px; }
+  /* Anteprima rapida (Ivan 21/12/2026: «poco bordo trasparente, più minimal»): la cosa stessa in un bordo di
+     6 punti d'inchiostro al 40%, senza sfocatura, con l'alone; nome e «Apri con» sul velo in alto. */
+  .tavolo { position: relative; width: 440px; height: 258px; border-radius: 8px; overflow: hidden; background: linear-gradient(var(--cielo-alto), var(--cielo-basso)); }
+  .tavolo .dietro { position: absolute; left: 14px; top: 18px; width: 230px; height: 260px; border-radius: 12px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea); }
+  .tavolo .dietro i { display: block; height: 14px; margin: 12px 14px 0; border-radius: 3px; background: var(--carta-incavo); }
+  .cornice { position: absolute; padding: 6px; border-radius: 16px; background: rgba(13, 27, 46, .4); box-shadow: var(--alone-menu); }
+  .cornice .vid { border-radius: 10px; }
+  .vid .sopra { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: 8px; padding: 8px 10px 22px; background: linear-gradient(rgba(5, 8, 12, .62), transparent); font-size: 12px; font-weight: 600; color: #FFFFFF; }
+  .vid .sopra .capsula { margin-left: auto; height: 24px; background: rgba(255, 255, 255, .2); color: #FFFFFF; }
+  .chiudi { flex: none; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 8px; background: var(--comando-chiudi); }
+  .chiudi::before { content: '×'; font: 700 12px/1 var(--font-testo); color: #FFFFFF; margin-top: -1px; }
   .scelte { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 8px; }
   .scelte .pl { width: auto; }
   .regole4 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 40px; margin-top: 18px; }
@@ -89,27 +109,29 @@
 
     <div class="vera" style="--x:243;--y:135;--w:793;--h:560;--k:.55"><div><img src="vere/giorno/player_anteprima_video_2560x1600.png"></div></div>
     <p><b>Anteprima rapida</b> (Spazio in File) di un video: gira da solo senza tasti né tempo, sotto resta una fascia vuota; «Apri con Anteprima» in un rettangolo.</p>
-    <div class="hk"><div class="vista" style="width:440px"><div class="capo"><span>Aurora boreale.mp4</span><span class="capsula">Apri con Musica</span></div>
-      <div class="vid" style="height:220px"><div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div></div>
-      <span class="nota">Suona subito, coi tasti del video. Spazio chiude e ferma; «Apri con» è una capsula e propone l'app del tipo.</span></div>
+    <div class="hk"><div class="tavolo"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
+      <div class="cornice" style="left:26px;top:16px"><div class="vid" style="width:376px;height:212px"><div class="sopra"><span class="chiudi"></span>Aurora boreale.mp4<span class="capsula">Apri con Musica</span></div>
+        <div class="velo"><div class="tempo"><span class="cursore"><span class="pieno" style="width:30%"></span><span class="pomo" style="left:30%"></span></span></div><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:22 / 1:15</span><span class="tasti"><i data-s="volume"></i><i data-s="schermo-intero"></i></span></div></div></div></div></div>
+      <span class="nota">Solo il video, in un bordo sottile trasparente (6 punti d'inchiostro al 40%, senza sfocatura) con l'alone: niente foglio intorno. Nome e «Apri con Musica» stanno sopra, sul velo, e vanno e vengono coi tasti; il cerchio corallo resta. Suona subito; Spazio chiude e ferma.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:243;--y:135;--w:793;--h:560;--k:.55"><div><img src="vere/giorno/player_anteprima_brano_2560x1600.png"></div></div>
     <p><b>Anteprima rapida</b> di un brano: copertina e dati, ma non si ascolta; propone «Apri con Anteprima» invece di Musica.</p>
-    <div class="hk"><div class="vista" style="width:340px"><div class="capo"><span>01 Haiku d'inverno.flac</span><span class="capsula">Apri con Musica</span></div>
-      <div class="fila" style="padding:6px 0"><span class="cop" style="width:96px;height:96px;border-radius:12px"></span><span class="tit" style="font-size:17px;line-height:22px">Haiku d'inverno<small style="font-size:13px;line-height:20px">Lumen Trio · Stagioni</small></span></div>
-      <div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:42<span class="cursore"><span class="pieno" style="width:28%"></span><span class="pomo" style="left:28%"></span></span>2:30</span></div></div>
-      <span class="nota">Suona subito con la riga sotto la copertina; Spazio chiude e ferma.</span></div>
+    <div class="hk"><div class="tavolo"><div class="dietro"><i></i><i style="width:60%"></i><i style="width:80%"></i></div>
+      <div class="cornice" style="left:104px;top:13px"><div class="vid" style="width:220px;height:220px;background:radial-gradient(50% 50% at 35% 35%, #FFB0A0, transparent), linear-gradient(135deg, #FF8C7A, #FFB36B)"><div class="sopra"><span class="chiudi"></span><span class="capsula">Apri con Musica</span></div>
+        <div class="velo"><span class="tit">Haiku d'inverno<small style="color:#FFFFFF">Lumen Trio · Stagioni</small></span><div class="fila"><span class="tasti"><i class="su" data-s="pausa"></i></span><span class="tempo" style="flex:1">0:42<span class="cursore"><span class="pieno" style="width:28%"></span><span class="pomo" style="left:28%"></span></span>2:30</span></div></div></div></div></div>
+      <span class="nota">Lo stesso per un brano: la copertina nel bordo sottile, sotto il velo col titolo e la riga, che qui restano sempre. Suona subito; Spazio chiude e ferma.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="foto"><div class="vera" style="--x:630;--y:340;--w:530;--h:88;--k:.8"><div><img src="vere/moviola/desk_moviola_2560x1600.png"></div></div>
       <div class="vera" style="--x:285;--y:345;--w:360;--h:50;--k:1.2"><div><img src="vere/moviola/moviola_pro_montaggio_2560x1600.png"></div></div></div>
     <p><b>Moviola</b> (la vecchia scrivania creativa): in Semplice «0:00 / 0:36» e due segni sotto il visore; in Pro al buio, il tempo in cifre, cinque segni e I, O in tasti quadrati; la testina è una riga bianca.</p>
-    <div class="hk"><div class="pro" style="width:400px"><span class="tc">00:00:03:10</span><span class="tasti" style="margin:0 auto"><i data-s="precedente"></i><i data-s="indietro"></i><i class="su" data-s="riproduci"></i><i data-s="avanti"></i><i data-s="successivo"></i></span><span class="capsula">I</span><span class="capsula">O</span></div>
-      <div class="righello" style="width:400px"><span class="testina" style="left:120px"></span></div>
-      <span class="nota">Nelle app Pro (Moviola, Fotocamera) il visore ha i tasti sotto l'immagine e il tempo in ore:minuti:secondi:fotogrammi in cifre mono; J K L e I O da tastiera; la testina è una riga di luce col pallino nel righello.</span></div>
+    <div class="hk"><div class="visore" data-theme="sera"><div class="img"></div>
+      <div class="riga32"><span class="tc">00:00:03:10</span><span class="filo"></span><span class="segni" style="margin:0 auto"><i data-s="precedente"></i><i data-s="indietro"></i><i class="va" data-s="pausa"></i><i data-s="avanti"></i><i data-s="successivo"></i></span><span class="filo"></span><span class="segni"><i>I</i><i>O</i></span><span style="margin-left:6px">00:00:04:00</span></div>
+      <div class="righello"><span class="tacche"></span><span class="scelto" style="left:46px;width:184px"></span><span class="testina" style="left:146px"></span></div></div>
+      <span class="nota">Uno strumento, non un player: la carta della sera a ogni ora e una riga sola da 32 sotto l'immagine, piatta e in ordine. A sinistra il tempo in ore:minuti:secondi:fotogrammi (cifre mono); al centro inizio, fotogramma indietro, Riproduci, fotogramma avanti, fine, segni uguali senza fondo, Riproduci di luce solo mentre va; a destra Entrata, Uscita e la durata scelta. Sotto, il righello: la parte scelta velata di luce, la testina di luce col pallino. J K L e I O da tastiera.</span></div>
     <span class="ko">✗</span>
   </div>
 
@@ -129,7 +151,7 @@
   </div>
   <div class="regole4">
     <p><b>Chi decide.</b> L'app dice cosa suona (file, titolo, autore, copertina, durata, a che punto) e il sistema disegna tasti, tempo e volume, uguali in Musica, nell'anteprima rapida, nelle Regolazioni, sul telefono e domani nelle pagine web e nei video di Appunti e Scena.</p>
-    <p><b>I tasti.</b> Riproduci/Pausa è il tasto principale, in un tondo pieno di luce col segno bianco (sopra il video lo stesso); Precedente e Successivo accanto; Casuale e Ripeti di luce quando sono accesi. Ogni tasto ha il suo nome per il lettore di schermo e il cartellino col tasto della tastiera.</p>
+    <p><b>I tasti.</b> Riproduci/Pausa è il tasto principale, in un tondo pieno di luce col segno bianco (sopra il video lo stesso; nel visore delle app Pro no: lì tutto è piatto); Precedente e Successivo accanto; Casuale e Ripeti di luce quando sono accesi. Ogni tasto ha il suo nome per il lettore di schermo e il cartellino col tasto della tastiera.</p>
     <p><b>Il tempo.</b> È il cursore del sistema: pieno di luce fino a dove sei, il pomo di luce con l'anello, i tempi in cifre che non ballano (trascorso a sinistra, durata a destra; un clic sulla durata dice quanto manca). Sopra un video, passandoci, il fotogramma e il tempo in un cartellino. Dove mostra soltanto è un filo senza pomo.</p>
     <p><b>La tastiera.</b> Spazio suona e ferma; ← → 5 s; Ctrl+← → brano o capitolo; ↑ ↓ volume (Ctrl+↑ ↓ dove le frecce scelgono in un elenco); M muto; F schermo intero, Esc esce. Nelle app Pro J K L e I O. I tasti multimediali vanno a chi suona.</p>
     <p><b>Uno alla volta.</b> Il sistema sa cosa suona: se parte altro, il primo si ferma. Regolazioni e tasti multimediali comandano quello; niente avvisi «In riproduzione».</p>
