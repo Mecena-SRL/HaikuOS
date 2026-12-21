@@ -268,7 +268,7 @@ impl Photos {
             self.open = Some(id);
             self.load();
             self.prev_slide = None;
-            cx.fs.touch_recent(id);
+            cx.fs.touch_recent(id, cx.now_min);
         }
     }
 

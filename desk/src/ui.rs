@@ -49,13 +49,37 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
     Rect::new(r.x + w * i as i32, r.y, w, r.h)
 }
 
+/// Il colore dell'incavo: caselle, cartelle di app, fondi in cui sta qualcosa.
+pub fn incavo(th: &Theme) -> Color {
+    mix(th.toolbar, th.text, 9)
+}
+
+/// Un risultato di Cerca: `t` con le lettere trovate (`q`, già minuscole) in grassetto, al più largo `w`.
+pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Color, w: i32) {
+    let t = crate::lang::tr(t);
+    let v: alloc::vec::Vec<(usize, char)> = t.char_indices().collect();
+    let n = q.chars().count();
+    let i = (0..(v.len() + 1).saturating_sub(n)).find(|&i| n > 0 && v[i..i + n].iter().zip(q.chars()).all(|(a, b)| a.1.to_lowercase().next() == Some(b)));
+    let Some(i) = i else {
+        p.text_fit(x, y, fs, t, c, w, Weight::Regular);
+        return;
+    };
+    let (a, b) = (v[i].0, v.get(i + n).map_or(t.len(), |e| e.0));
+    let mut da = x;
+    for (pezzo, peso) in [(&t[..a], Weight::Regular), (&t[a..b], Weight::Bold), (&t[b..], Weight::Regular)] {
+        if !pezzo.is_empty() && da < x + w {
+            da += p.fit_ex(da, y, fs, pezzo, c, x + w - da, crate::text::Face::Ui, peso);
+        }
+    }
+}
+
 /// Casella di Cerca, una sola in tutto il sistema (titolo, Indice, filtri delle app): capsula incavata,
 /// lente al centro della curva, testo (o `hint`), `stato` in fondo («2 di 7») e, appena c'è del testo,
 /// la × di Cancella: ne ritorna il posto. `mouse` serve al velo sotto la ×.
 #[allow(clippy::too_many_arguments)]
 pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, focus: bool, hint: &str, stato: &str, mouse: (i32, i32), th: &Theme) -> Option<Rect> {
     let (k, c) = ((r.h - 6) * 6 / 10, r.h / 2);
-    p.rrect(r, c, mix(th.toolbar, th.text, 9));
+    p.rrect(r, c, incavo(th));
     if focus {
         p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
     }
