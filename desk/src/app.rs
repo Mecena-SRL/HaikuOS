@@ -574,7 +574,12 @@ pub type Menu = (&'static str, Vec<MenuItem>);
 pub enum Cursor {
     Arrow,
     Text,
+    /// Solo sui collegamenti: la freccia col tondo di luce e la catena.
     Hand,
+    /// Mirino: istantanee, contagocce, la maniglia di Griglia.
+    Cross,
+    /// La freccia col più: portando con Ctrl si copia.
+    Copy,
     ResizeH,
     ResizeV,
     ResizeD1,

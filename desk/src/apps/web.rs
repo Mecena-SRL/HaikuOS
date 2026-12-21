@@ -1620,7 +1620,7 @@ impl App for Web {
         }
         if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) {
             Cursor::Text
-        } else if self.hover.is_some() || self.bar.star.contains(x, y) || self.cells.iter().any(|c| c.0.contains(x, y)) {
+        } else if self.hover.is_some() {
             Cursor::Hand
         } else {
             Cursor::Arrow

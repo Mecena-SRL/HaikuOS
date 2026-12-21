@@ -4874,3 +4874,30 @@ fn lo_schermo_bloccato_ha_la_musica_e_si_entra_col_dito() {
     d.click(r.cx(), r.cy());
     assert_eq!(d.overlay, Overlay::None);
 }
+
+#[test]
+fn scrivere_sulla_scrivania_cerca() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!((d.overlay, d.query.text.as_str()), (Overlay::Launcher, "f"));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    // Con un foglio davanti le lettere sono sue.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn mirino_solo_dove_si_prende_una_zona() {
+    use haiku_desk::app::Cursor;
+    let mut d = desk(1280, 800);
+    d.event(Event::Key(Key::Print, Mods::NONE));
+    d.pointer(300, 300);
+    assert_eq!(d.cursor, Cursor::Cross);
+    // La forma si rivede anche col puntatore fermo, quando cambia quello che c'è sotto.
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.cursor, Cursor::Arrow);
+}
