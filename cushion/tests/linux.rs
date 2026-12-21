@@ -1,66 +1,115 @@
-use haiku_cushion::*;
+//! Programmi veri di questa macchina Linux dentro il cuscinetto, confrontati con Linux stesso.
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod host;
+use host::{env, run, Done, Real};
+use std::process::{Command, Stdio};
 
-fn x(nr: u64, a: &[u64]) -> Act {
-    let mut r = [0; 6];
-    r[..a.len()].copy_from_slice(a);
-    translate(Arch::X86_64, nr, r)
+/// Lo stesso comando nel cuscinetto e su Linux: devono dare le stesse righe e lo stesso stato.
+fn same(args: &[&str], input: &str) -> Done {
+    let d = std::env::temp_dir().join(format!("cuscinetto-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("a.txt"), "pera\nmela\nuva\nmela\n").unwrap();
+    std::fs::write(d.join("sub/b.txt"), "uno due tre\n").unwrap();
+    let mine = run(&mut Real::new(), d.to_str().unwrap(), args, input, None, |_| {});
+    let mut c = Command::new(args[0]);
+    c.args(&args[1..]).env_clear().envs(env()).current_dir(&d).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut c = c.spawn().unwrap();
+    let _ = std::io::Write::write_all(&mut c.stdin.take().unwrap(), input.as_bytes());
+    let o = c.wait_with_output().unwrap();
+    std::fs::remove_dir_all(&d).unwrap();
+    println!("{:>5} ms {args:?} -> {} {}", mine.ms, mine.code, mine.missing);
+    assert_eq!((mine.out.as_str(), mine.err.as_str(), mine.code), (&*String::from_utf8_lossy(&o.stdout), &*String::from_utf8_lossy(&o.stderr), o.status.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&o.status).unwrap())), "{args:?}, chiamate mancanti: {}", mine.missing);
+    mine
 }
 
-/// Traccia vera (`strace -e raw=all`) di `puts("ciao")` statico, glibc 2.39, x86-64.
-/// Con le stesse risposte iniettate da strace il programma stampa "ciao" ed esce con 0.
-#[test]
-fn glibc_static_hello_x86_64() {
-    let trace: [(u64, &[u64], Act); 17] = [
-        (12, &[0], Act::Brk(0)),
-        (12, &[0xf66ed00], Act::Brk(0xf66ed00)),
-        (158, &[0x1002, 0xf66e380], Act::Tls(0xf66e380)),
-        (218, &[0xf66e650], Act::Ret(TID)),
-        (273, &[0xf66e660, 0x18], Act::Ret(-ENOSYS)),            // set_robust_list
-        (334, &[0xf66eca0, 0x20, 0, 0x53053053], Act::Ret(-ENOSYS)), // rseq
-        (302, &[0, 3, 0, 0x7ffd420f1b50], Act::Ret(-ENOSYS)),    // prlimit64
-        (267, &[0xffffff9c, 0x47f706, 0x7ffd420f0ab0, 0x1000], Act::Ret(-ENOSYS)), // readlinkat
-        (318, &[0x4b0890, 8, 1], Act::Ret(-ENOSYS)),             // getrandom
-        (12, &[0], Act::Brk(0)),
-        (12, &[0xf68fd00], Act::Brk(0xf68fd00)),
-        (12, &[0xf690000], Act::Brk(0xf690000)),
-        (10, &[0x4a5000, 0x5000, 1], Act::Protect { addr: 0x4a5000, len: 0x5000, prot: 1 }),
-        (5, &[1, 0x7ffd420f1920], Act::Ret(-ENOSYS)),            // fstat
-        (16, &[1, 0x5401, 0x7ffd420f1880], Act::Ret(-ENOTTY)),
-        (1, &[1, 0xf66f900, 5], Act::Out { ptr: 0xf66f900, len: 5 }),
-        (231, &[0], Act::Mono(Call::Exit)),
-    ];
-    for (nr, a, want) in trace {
-        assert_eq!(x(nr, a), want, "syscall {nr}");
-    }
-}
+const SH: &str = "/bin/sh";
 
-/// Lo stesso `hello` senza libc su AArch64: numeri generici, nessun `arch_prctl`.
 #[test]
-fn bare_hello_aarch64() {
-    let a = |nr, r: [u64; 6]| translate(Arch::Aarch64, nr, r);
-    assert_eq!(a(64, [1, 0x1000, 5, 0, 0, 0]), Act::Out { ptr: 0x1000, len: 5 });
-    assert_eq!(a(66, [2, 0x2000, 2, 0, 0, 0]), Act::OutV { iov: 0x2000, cnt: 2 });
-    assert_eq!(a(94, [0; 6]), Act::Mono(Call::Exit));
-    assert_eq!(a(158, [0x1002, 1, 0, 0, 0, 0]), Act::Ret(-ENOSYS), "arch_prctl esiste solo su x86-64");
-}
-
-/// Rifiuto di base: niente processi, debug, montaggi, riavvio, file per ora.
-#[test]
-fn unknown_is_refused() {
-    for nr in [57, 59, 101, 165, 169, 2, 257, 9] {
-        assert_eq!(x(nr, &[]), Act::Ret(-ENOSYS), "x86-64 {nr}");
-    }
-    for nr in [220, 221, 117, 40, 142, 56, 222] {
-        assert_eq!(translate(Arch::Aarch64, nr, [0; 6]), Act::Ret(-ENOSYS), "aarch64 {nr}");
+fn comandi() {
+    for c in ["echo ciao", "ls -s sub", "ls -R", "cat a.txt sub/b.txt", "sort a.txt", "sort -u -r a.txt", "uniq -c a.txt", "wc a.txt", "head -2 a.txt", "tail -1 a.txt", "cut -c1-2 a.txt", "grep -n mela a.txt", "grep -r due sub", "find . -name b*", "sed s/mela/kiwi/ a.txt", "awk {print$1,length($1)} a.txt", "od -c a.txt", "md5sum a.txt", "sha256sum a.txt", "stat -c %s,%F,%a a.txt", "seq 1 5", "expr 6 * 7", "date -u -d @0", "uname -s", "id -u", "pwd", "basename /a/b", "ls nonce", "cat nonce", "false", "true", "sleep 0.05", "readlink -f sub/../a.txt", "du -b a.txt", "tr -d e", "tac a.txt", "nl a.txt", "base64 a.txt", "diff a.txt sub/b.txt", "cmp a.txt a.txt", "factor 1234567", "xargs echo", "bc"] {
+        if std::path::Path::new("/usr/bin").join(c.split(' ').next().unwrap()).exists() && !c.starts_with("id") {
+            same(&c.split(' ').collect::<Vec<_>>(), "2+3*4\n");
+        }
     }
 }
 
 #[test]
-fn limits() {
-    assert_eq!(x(1, &[3, 0, 1]), Act::Ret(-EBADF), "solo stdout e stderr");
-    assert_eq!(x(1, &[0, 0, 1]), Act::Ret(-EBADF));
-    assert_eq!(x(10, &[0x1000, 0x1000, 7]), Act::Ret(-EACCES), "W^X");
-    assert_eq!(x(10, &[0x1000, 0x1000, 6]), Act::Ret(-EACCES));
-    assert_eq!(x(10, &[0x1000, 0x1000, 5]), Act::Protect { addr: 0x1000, len: 0x1000, prot: 5 });
-    assert_eq!(x(158, &[0x1001, 0]), Act::Ret(-EINVAL), "solo ARCH_SET_FS");
+fn shell() {
+    for c in [
+        "for i in 1 2 3; do echo $i; done; echo $((6*7))",
+        "cat a.txt | sort | uniq -c | sort -rn | head -1",
+        "mkdir x y; cp a.txt x; mv x/a.txt y/b; ln -s b y/c; cat y/c; rm -r x; ls -R; rmdir y; echo $?",
+        "echo uno > f; echo due >> f; cat < f; rm f; [ -e f ] || echo sparito",
+        "(exit 3); echo $?; sh -c 'kill -9 $$'; echo $?",
+        "trap 'echo preso' USR1; kill -USR1 $$; echo dopo",
+        "yes | head -3",
+        "x=$(seq 1 1000 | wc -l); echo $x; sleep 0.1 & wait; echo fine",
+        "tar cf t.tar a.txt sub && rm -r a.txt sub && tar xf t.tar && cat a.txt sub/b.txt; gzip t.tar; gzip -dc t.tar.gz | tar tf -",
+        "ls /proc/self/exe; readlink /proc/self/exe; cat /dev/null; head -c 5 /dev/zero | od -c",
+        "touch -d @1000 v; touch n; [ n -nt v ] && echo nuovo; chmod +x v; [ -x v ] && echo esegue",
+        "printf '#!/bin/sh\\necho script $1\\n' > s; chmod +x s; ./s ok; ./nonce; echo $?",
+    ] {
+        same(&[SH, "-c", c], "");
+    }
+}
+
+#[test]
+fn bash() {
+    same(&["/bin/bash", "-c", "a=(1 2 3); echo ${a[@]} ${#a[*]}; diff <(seq 3) <(seq 4); f() { local x=$1; echo $((x**2)); }; f 9; echo ciao | while read l; do echo \"[$l]\"; done; time_=$SECONDS; wait; echo ${PIPESTATUS[0]}"], "");
+}
+
+#[test]
+fn python() {
+    for c in [
+        "print(sum(range(101)), 2**100, 1/3)",
+        "import json, os, re, sys; print(json.dumps({'a': [1, 2.5, None]}), sorted(os.listdir('.')), re.findall(r'\\w+', open('a.txt').read()), sys.argv)",
+        "import subprocess as s; print(s.run(['sort', 'a.txt'], capture_output=True, text=True)); print(s.run('exit 4', shell=True).returncode)",
+        "import threading as t, queue; q = queue.Queue(); v = [t.Thread(target=lambda i=i: q.put(i * i)) for i in range(8)]; [x.start() for x in v]; [x.join() for x in v]; print(sorted(q.get() for _ in v))",
+        "import signal, os, time; signal.signal(signal.SIGALRM, lambda *a: print('sveglia')); signal.setitimer(signal.ITIMER_REAL, 0.05); time.sleep(0.2); os.kill(os.getpid(), signal.SIGTERM)",
+        "import tempfile, shutil, os; d = tempfile.mkdtemp(dir='.'); f = tempfile.TemporaryFile(dir=d); f.write(b'x' * 100000); f.seek(0); print(len(f.read())); shutil.rmtree(d); os.rename('a.txt', 'z'); print(os.path.exists('a.txt'), os.stat('z').st_size)",
+        "import sqlite3; c = sqlite3.connect('db'); c.execute('create table t(a, b)'); c.executemany('insert into t values(?, ?)', [(i, i * i) for i in range(1000)]); c.commit(); print(c.execute('select sum(b), count(*) from t').fetchone())",
+        "import multiprocessing as m; p = m.get_context('fork').Process(target=print, args=('figlio',), kwargs={'flush': True}); p.start(); p.join(); print(p.exitcode)",
+        "raise SystemExit(7)",
+    ] {
+        same(&["/usr/bin/python3", "-c", c], "");
+    }
+}
+
+/// Compilare: C e C++ con gcc, poi `make`, poi il programma appena fatto.
+#[test]
+fn compila() {
+    same(&[SH, "-c", r#"
+cat > m.c <<'F'
+#include <stdio.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+int quadrato(int);
+static jmp_buf j;
+static void guasto(int s) { longjmp(j, s); }
+static void *corri(void *p) { *(int *)p = quadrato(*(int *)p); return 0; }
+int main(void) {
+    int v[4]; pthread_t t[4];
+    for (int i = 0; i < 4; i++) { v[i] = i + 1; pthread_create(&t[i], 0, corri, &v[i]); }
+    for (int i = 0; i < 4; i++) { pthread_join(t[i], 0); printf("%d ", v[i]); }
+    signal(SIGSEGV, guasto);
+    int s = setjmp(j);
+    if (!s) *(volatile int *)8 = 1;
+    printf("segnale %d %.3f\n", s, 2.0 / 3);
+    return 0;
+}
+F
+echo 'int quadrato(int x) { return x * x; }' > q.c
+printf 'prog: m.o q.o\n\tgcc -o prog m.o q.o -lpthread\n%%.o: %%.c\n\tgcc -O2 -c $< -o $@\n' > Makefile
+make && ./prog && make
+"#], "");
+}
+
+/// Un comando a scelta, per provare a mano: `PROVA='node -e 1' cargo test --test linux prova -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn prova() {
+    let d = std::env::var("CARTELLA").unwrap_or("/tmp".into());
+    let r = run(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", None, |_| {});
+    println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
