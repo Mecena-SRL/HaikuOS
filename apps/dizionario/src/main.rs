@@ -14,6 +14,9 @@ static DICT: [u8; include_bytes!("../../../desk/src/apps/dict.txt").len()] = *in
 /// Finestra in punti (come `haiku_desk::apps::iso::PROGS`).
 const WW: u16 = 360;
 const MAX: usize = 5;
+/// Prima voce e passo delle voci (punti).
+const ROW0: u16 = 108;
+const ROW: usize = 58;
 
 #[repr(C)]
 struct Out {
@@ -35,6 +38,21 @@ struct Dict {
 }
 
 impl Dict {
+    /// Clic: il pulsante in alto inverte la direzione; una voce cerca la sua traduzione.
+    fn click(&mut self, y: u16) {
+        if y < 44 {
+            self.it = !self.it;
+        } else if let Some(r) = y.checked_sub(ROW0).map(|v| v as usize / ROW) {
+            let hit = self.hits().nth(r).map(|h| h.1);
+            if let Some(t) = hit {
+                self.n = t.len().min(self.q.len());
+                for (d, &c) in self.q.iter_mut().zip(t) {
+                    *d = c.to_ascii_lowercase();
+                }
+                self.it = !self.it;
+            }
+        }
+    }
     fn key(&mut self, k: u32) {
         match k {
             8 => {
@@ -75,22 +93,22 @@ impl Dict {
 }
 
 fn paint(d: &mut Cmds, s: &Dict) {
-    let head: &[u8] = if s.it { "Italiano → Inglese   (Tab per invertire)".as_bytes() } else { "Inglese → Italiano   (Tab per invertire)".as_bytes() };
-    d.text(16, 12, 0, 13, T_TEXT2, false, head);
-    d.rect(12, 40, WW - 24, 40, 8, T_SEP);
-    d.rect(13, 41, WW - 26, 38, 7, T_FIELD);
+    let head: &[u8] = if s.it { "Italiano → Inglese".as_bytes() } else { "Inglese → Italiano".as_bytes() };
+    d.button_h(12, 8, WW - 24, 32, head, false);
+    d.rect(12, 52, WW - 24, 40, 8, T_SEP);
+    d.rect(13, 53, WW - 26, 38, 7, T_FIELD);
     if s.n == 0 {
-        d.text(24, 50, 0, 0, T_TEXT2, false, b"scrivi una parola");
+        d.text(24, 62, 0, 0, T_TEXT2, false, b"Scrivi una parola");
     } else {
-        d.text(24, 50, 0, 0, T_TEXT, false, &s.q[..s.n]);
+        d.text(24, 62, 0, 0, T_TEXT, false, &s.q[..s.n]);
     }
-    let mut y = 96;
+    let mut y = ROW0;
     for (a, b) in s.hits() {
         d.text(16, y, 0, 20, T_TEXT, true, a);
         d.text(16, y + 26, 0, 0, T_TEXT2, false, b);
-        y += 58;
+        y += ROW as u16;
     }
-    if s.n > 0 && y == 96 {
+    if s.n > 0 && y == ROW0 {
         d.text(16, y, 0, 0, T_TEXT2, false, b"Nessuna voce");
     }
 }
@@ -118,6 +136,8 @@ extern "C" fn _start() -> ! {
         let k = u32_at(&out.reply, 1);
         if k & CLICK == 0 {
             s.key(k);
+        } else {
+            s.click((k & 0xFFF) as u16);
         }
         dirty = true;
     }
