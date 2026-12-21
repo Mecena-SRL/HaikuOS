@@ -89,6 +89,9 @@ impl Bitmap {
     }
 }
 
+/// Il puntatore e, se è premuto, dove lo è stato.
+pub type Mano = Option<((i32, i32), Option<(i32, i32)>)>;
+
 pub struct Painter<'a> {
     pub buf: &'a mut [u32],
     pub stride: usize,
@@ -104,6 +107,11 @@ pub struct Painter<'a> {
     pub opacity: u32,
     /// Il foglio che si disegna sta dietro: le righe scelte sono morbide (`ui::riga`).
     pub dietro: bool,
+    /// Il puntatore in pixel, e dove è stato premuto: solo mentre si disegna ciò che gli sta sotto.
+    pub mano: Mano,
+    /// I controlli disegnati dentro il foglio `strato`: il sistema ridisegna quando il puntatore ci passa.
+    pub caldi: Vec<(u32, Rect)>,
+    pub strato: u32,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
     /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
@@ -113,7 +121,19 @@ pub struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, alpha_dst: false, slant: 0, fonts }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, mano: None, caldi: Vec::new(), strato: 0, alpha_dst: false, slant: 0, fonts }
+    }
+
+    /// Un controllo in `r`: 0 a riposo, 1 sotto il puntatore, 2 premuto. L'app non sa e non dice nulla.
+    pub fn tocco(&mut self, r: Rect) -> u8 {
+        let d = self.dev(r);
+        if self.strato != 0 {
+            self.caldi.push((self.strato, d));
+        }
+        match self.mano {
+            Some((m, giu)) if d.contains(m.0, m.1) => giu.map_or(1, |g| if d.contains(g.0, g.1) { 2 } else { 0 }),
+            _ => 0,
+        }
     }
 
     // ---- trasformazione ----
@@ -598,9 +618,6 @@ impl<'a> Painter<'a> {
     }
     pub fn text_b(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
         self.text_ex(x, y, size, s, c, Face::Ui, Weight::Bold)
-    }
-    pub fn text_m(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
-        self.text_ex(x, y, size, s, c, Face::Ui, Weight::Medium)
     }
 
     /// Testo con il bordo alto della riga in `y`. Ritorna la larghezza in punti logici.

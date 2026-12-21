@@ -521,8 +521,8 @@ impl App for Appunti {
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
     }
-    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
-        Cursor::Text
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        [Cursor::Arrow, Cursor::Text, Cursor::Hand][self.c.puntatore(x - self.at.0, y - self.at.1) as usize]
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
         self.click(x, y, m.shift);

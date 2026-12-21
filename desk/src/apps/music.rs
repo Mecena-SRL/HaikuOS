@@ -228,7 +228,7 @@ impl Music {
             let cell = Rect::new(body.x + pad + (k % cols) * (cw + gap), y + (k / cols) * (cw + gap + below), cw, cw);
             if cell.b() + below > body.y && cell.y < body.b() {
                 art(cx, p, id, cell, 6);
-                p.text_fit(cell.x, cell.b() + 8, th.fs, &al, th.text, cw, Weight::Medium);
+                p.text_fit(cell.x, cell.b() + 8, th.fs, &al, th.text, cw, Weight::Regular);
                 p.text_fit(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &ar, th.text2, cw, Weight::Regular);
                 if self.kb == Some(self.rows.len()) {
                     p.stroke(cell.inset(-3), 8, 2, th.accent);
@@ -254,7 +254,7 @@ impl Music {
             let (tx, ts, low) = (cover.r() + 20, th.fs_title * 3 / 2, k < 100);
             let tw = body.r() - tx - 16 - if low { 136 } else { 0 };
             p.title_fit(tx, y + 2, ts, &al, th.text, tw);
-            p.text_fit(tx, y + 8 + ts * 5 / 4, th.fs, &ar, th.text2, tw, Weight::Medium);
+            p.text_fit(tx, y + 8 + ts * 5 / 4, th.fs, &ar, th.text2, tw, Weight::Regular);
             let total: u32 = list.iter().map(|&i| secs(cx.fs, i)).sum();
             let iy = y + 12 + ts * 5 / 4 + th.fs * 5 / 4;
             p.text(tx, iy, th.fs_small, &format!("{} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60), th.text3);
@@ -309,7 +309,7 @@ impl Music {
             for (k, (s, x0, cw)) in cols.into_iter().enumerate().filter(|c| !c.1 .0.is_empty()) {
                 let (x, cw) = (row.x + 10 + w * x0 / 100, w * cw / 100 - 8);
                 if k == 0 {
-                    p.text_fit(x + lead + 4, ty, th.fs, s, if on { th.accent } else { th.text }, cw - lead - 4, Weight::Medium);
+                    p.text_fit(x + lead + 4, ty, th.fs, s, if on { th.accent } else { th.text }, cw - lead - 4, Weight::Regular);
                 } else {
                     p.text_fit(x, ty, th.fs_small, s, th.text2, cw, Weight::Regular);
                 }
@@ -395,7 +395,7 @@ impl App for Music {
         };
         self.content_h = end + self.scroll - body.y + 12;
         if list.is_empty() {
-            p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Medium);
+            p.text_center(body, th.fs_title, "Nessun elemento", th.text3, Weight::Regular);
         }
         ui::scrollbar(p, body.inset(2), self.content_h, body.h, self.scroll, &th);
         p.restore(old);

@@ -4964,3 +4964,38 @@ fn portare_file_senza_domande() {
     d.click(a.cx(), a.cy());
     assert_eq!(d.fs.node(foto).parent, viaggi);
 }
+
+#[test]
+fn i_pulsanti_si_accendono_da_soli() {
+    // L'app disegna `ui::button` e basta: passaggio e pressione li mette il sistema.
+    let mut d = desk(1280, 800);
+    let (cestino, casa) = (d.fs.trash, d.fs.home);
+    let id = d.open(AppKind::Files, Some(casa));
+    d.set_frame(id, haiku_desk::geom::Rect::new(100, 60, 900, 560));
+    d.settle();
+    let a = d.app_of(id).unwrap();
+    unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files)).go(cestino) };
+    d.pointer(1200, 400);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut colore = |d: &mut Desk, x: i32, y: i32| {
+        d.frame(&mut buf, 1280);
+        buf[(y * 1280 + x) as usize] & 0xFF_FFFF
+    };
+    colore(&mut d, 0, 0);
+    let b = d.zona_calda(id, 128).expect("Svuota…");
+    let (x, y) = (b.x + 14, b.cy());
+    let riposo = colore(&mut d, x, y);
+    d.pointer(x + 30, y);
+    let sopra = colore(&mut d, x, y);
+    assert_ne!(riposo, sopra, "il passaggio si vede");
+    // Un altro foglio davanti copre il pulsante: sotto non si accende niente.
+    d.pointer(1200, 400);
+    assert_eq!(colore(&mut d, x, y), riposo, "andando via torna com'era");
+    let e = d.open(AppKind::Editor, None);
+    d.set_frame(e, haiku_desk::geom::Rect::new(b.x + 20, b.y - 100, 400, 300));
+    d.settle();
+    let ombra = colore(&mut d, x, y);
+    d.pointer(x + 30, y);
+    assert_eq!(colore(&mut d, x, y), ombra, "coperto non sente il puntatore");
+}

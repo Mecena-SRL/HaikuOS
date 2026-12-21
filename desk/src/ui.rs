@@ -10,20 +10,24 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use alloc::string::String;
 
+/// Passaggio e pressione li sa il sistema (`Painter::tocco`): l'app dice solo che c'è un pulsante.
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
+    let t = p.tocco(r);
     if primary {
-        p.rrect(r, r.h / 2, th.accent);
+        let c = [th.accent, mix(th.accent, th.window, 36), mix(th.accent, rgb(0), 46)][t as usize];
+        p.rrect(r, r.h / 2, c);
         p.text_center(r, th.fs, label, th.on(th.accent), Weight::Bold);
     } else {
-        p.rrect(r, r.h / 2, th.control);
+        p.rrect(r, r.h / 2, mix(th.control, th.text, [0, 18, 36][t as usize]));
         p.stroke(r, r.h / 2, 1, th.sep);
         p.text_center(r, th.fs, label, th.text, Weight::Regular);
     }
 }
 
 pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: bool, th: &Theme) {
-    if active {
-        p.rrect(r, r.h / 2, th.sel_soft);
+    let t = p.tocco(r);
+    if active || t > 0 {
+        p.rrect(r, r.h / 2, if active || t > 1 { th.sel_soft } else { th.hover });
     }
     let k = r.h * 55 / 100;
     draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
@@ -36,12 +40,23 @@ pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: u
     p.stroke(r, r.h / 2, 1, th.sep);
     for (i, s) in items.iter().enumerate() {
         let sr = seg_rect(r, items.len(), i);
-        if i == sel {
-            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.accent);
-        }
-        let k = r.h * 50 / 100;
-        draw_sym(p, ic, *s, sr.centered(k, k), if i == sel { th.on(th.accent) } else { th.text });
+        let (k, q, t) = (r.h * 50 / 100, sr.inset(2), p.tocco(sr));
+        let c = segmento(p, q, i == sel, t > 0, th);
+        draw_sym(p, ic, *s, sr.centered(k, k), c);
     }
+}
+
+/// Fondo di un segmento: capsula di luce se scelto (un velo nel foglio dietro), velo al passaggio.
+/// Ritorna l'inchiostro.
+fn segmento(p: &mut Painter, q: Rect, si: bool, caldo: bool, th: &Theme) -> Color {
+    let (fondo, ink) = match (si, p.dietro) {
+        (true, false) => (th.accent, th.on(th.accent)),
+        (true, true) => (fade(th.accent, 28), th.accent),
+        _ if caldo => (th.hover, th.text),
+        _ => return th.text,
+    };
+    p.rrect(q, q.h / 2, fondo);
+    ink
 }
 
 pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
@@ -53,7 +68,7 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
 /// posto che le serve e il resto si divide in parti uguali. Torna le zone.
 pub fn segmenti(p: &mut Painter, r: Rect, parole: &[&str], sel: usize, m: (i32, i32), th: &Theme) -> alloc::vec::Vec<Rect> {
     let n = parole.len().max(1) as i32;
-    let l: alloc::vec::Vec<i32> = parole.iter().map(|t| p.text_w_ex(th.fs_small, t, Face::Ui, Weight::Medium)).collect();
+    let l: alloc::vec::Vec<i32> = parole.iter().map(|t| p.text_w(th.fs, t)).collect();
     let aria = r.w - l.iter().sum::<i32>();
     let (mut x, mut v) = (r.x, alloc::vec::Vec::with_capacity(l.len()));
     for (i, w) in l.into_iter().enumerate() {
@@ -61,7 +76,7 @@ pub fn segmenti(p: &mut Painter, r: Rect, parole: &[&str], sel: usize, m: (i32, 
         v.push(Rect::new(x, r.y, b - x, r.h));
         x = b;
     }
-    segmenti_in(p, &v, parole, sel, th.fs_small, m, th);
+    segmenti_in(p, &v, parole, sel, th.fs, m, th);
     v
 }
 
@@ -72,12 +87,9 @@ pub fn segmenti_in(p: &mut Painter, zone: &[Rect], parole: &[&str], sel: usize, 
     p.stroke(r, r.h / 2, 1, th.sep);
     for (i, (z, t)) in zone.iter().zip(parole).enumerate() {
         let q = z.inset(2);
-        if i == sel {
-            p.rrect(q, q.h / 2, th.accent);
-        } else if q.contains(m.0, m.1) {
-            p.rrect(q, q.h / 2, th.hover);
-        }
-        p.text_center(q, fs, t, if i == sel { th.on(th.accent) } else { th.text }, if i == sel { Weight::Medium } else { Weight::Regular });
+        let caldo = p.tocco(*z) > 0 || q.contains(m.0, m.1);
+        let c = segmento(p, q, i == sel, caldo, th);
+        p.text_center(q, fs, t, c, Weight::Regular);
     }
 }
 
@@ -111,9 +123,10 @@ pub fn trovato(p: &mut Painter, x: i32, y: i32, fs: i32, t: &str, q: &str, c: Co
 #[allow(clippy::too_many_arguments)]
 pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, focus: bool, hint: &str, stato: &str, mouse: (i32, i32), th: &Theme) -> Option<Rect> {
     let (k, c) = ((r.h - 6) * 6 / 10, r.h / 2);
-    p.rrect(r, c, incavo(th));
+    // Scrivendo diventa come ogni campo: carta viva col filo di luce.
+    p.rrect(r, c, if focus { th.field } else { incavo(th) });
     if focus {
-        p.stroke(r.inset(-2), c + 2, 2, fade(th.accent, 140));
+        p.stroke(r, c, 2, th.accent);
     }
     draw_sym(p, ic, Sym::Search, Rect::new(r.x + c - k / 2, r.y + (r.h - k) / 2, k, k), th.text2);
     // Un tondo di 20 concentrico alla fine della capsula.
@@ -239,8 +252,8 @@ pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color
         p.rrect(r, k, th.accent);
         return th.on(th.accent);
     }
-    if hot {
-        p.rrect(r, k, fade(th.accent, 28));
+    if hot || p.tocco(r) > 0 {
+        p.rrect(r, k, th.hover);
     }
     th.text
 }

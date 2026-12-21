@@ -1061,7 +1061,7 @@ impl Files {
         }
         if chain.is_empty() {
             let t = if self.searching && !self.search.text.is_empty() { format!("Ricerca: {}", self.search.text) } else { Self::dir_name(cx.fs, dir) };
-            p.text_fit(lr.x + 10, ty, th.fs, &t, fg, lr.w - 20, Weight::Medium);
+            p.text_fit(lr.x + 10, ty, th.fs, &t, fg, lr.w - 20, Weight::Regular);
             return;
         }
         // Le ultime briciole che stanno nel campo.
@@ -1334,7 +1334,7 @@ impl Files {
         }
         if items.is_empty() && pane.view != View::Columns {
             let msg = if self.searching { "Nessun risultato" } else if pane.dir == cx.fs.trash { "Il Cestino è vuoto" } else { "Cartella vuota" };
-            p.text_center(area, th.fs_title, msg, th.text3, Weight::Medium);
+            p.text_center(area, th.fs_title, msg, th.text3, Weight::Regular);
         }
         if let Some(b) = self.band.filter(|_| active) {
             p.rrect(b, 2, fade(th.accent, 50));
@@ -1703,7 +1703,11 @@ impl App for Files {
         let pn = self.pane().clone();
         for (s, id, on) in [(Sym::Back, 1u8, !pn.back.is_empty()), (Sym::Forward, 2, !pn.fwd.is_empty())] {
             let br = Rect::new(x, y, b, b);
-            draw_sym(p, cx.icons, s, br.inset(b / 4), if on { th.text } else { th.spento });
+            if on {
+                ui::icon_button(p, cx.icons, br, s, false, &th);
+            } else {
+                draw_sym(p, cx.icons, s, br.inset(b * 9 / 40), th.spento);
+            }
             self.tool.push((br, id));
             x += b + 2;
         }
@@ -1834,7 +1838,7 @@ impl App for Files {
                 let k = tb.h - 12;
                 self.place_icon(cx, p, d, Rect::new(rr.x + 8, rr.y + 6, k, k));
                 let name = Self::dir_name(cx.fs, d);
-                p.text_fit(rr.x + k + 14, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, &name, if on { th.text } else { th.text2 }, rr.w - k - 44, Weight::Medium);
+                p.text_fit(rr.x + k + 14, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, &name, if on { th.text } else { th.text2 }, rr.w - k - 44, Weight::Regular);
                 let xr = Rect::new(rr.r() - 24, rr.cy() - 8, 16, 16);
                 draw_sym(p, cx.icons, Sym::Close, xr.inset(3), th.text3);
                 self.tabx_r.push((xr, i));
@@ -1955,7 +1959,7 @@ impl App for Files {
             if cx.now_ms.wrapping_sub(*t) < 3000 {
                 let er = Rect::new(main.cx() - 160, main.b() - 44, 320, 32);
                 p.rrect(er, 8, rgba(0xC8553D, 230));
-                p.text_center(er, th.fs_small, e, rgb(0xFFFFFF), Weight::Medium);
+                p.text_center(er, th.fs_small, e, rgb(0xFFFFFF), Weight::Regular);
             }
         }
         // Menu interno (sottocartelle) sopra a tutto, dentro la finestra.
