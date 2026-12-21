@@ -64,6 +64,7 @@ mod smp;
 mod cpumk;
 mod elastic;
 mod user;
+mod linux;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -137,6 +138,9 @@ pub extern "C" fn kmain() -> ! {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
             if let Some((b, n)) = fb::span() {
                 kprintln!(if paging::map_fb(b, n) { "[ok] schermo: mappato in write-combining" } else { "[avviso] schermo fuori mappa" });
+            }
+            if !linux::init() {
+                kprintln!("[avviso] programmi Linux non attivi (serve NX)");
             }
         }
         Err(e) => {
@@ -259,8 +263,8 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] superficie di pixel\n"
     });
-    console::puts(if user::linux_selftest() {
-        "[ok] programma Linux in ring 3: cuscinetto, write e exit_group, syscall sconosciuta rifiutata\n"
+    console::puts(if linux::selftest() {
+        "[ok] programma Linux in ring 3: processi, memoria copiata alla scrittura, kernel fuori dalle sue tabelle\n"
     } else {
         "[ERRORE] programma Linux nel cuscinetto\n"
     });

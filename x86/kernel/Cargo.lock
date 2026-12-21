@@ -588,10 +588,7 @@ dependencies = [
 
 [[package]]
 name = "haiku-cushion"
-version = "0.1.0"
-dependencies = [
- "haiku-mk",
-]
+version = "0.2.0"
 
 [[package]]
 name = "haiku-debpkg"
