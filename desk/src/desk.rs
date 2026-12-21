@@ -6838,9 +6838,9 @@ impl Desk {
                 None => content,
             };
             let (oc, fa) = (p.clip_to(content), focus && !self.wins[i].cerca);
-            crate::ui::DIETRO.store(!focus, core::sync::atomic::Ordering::Relaxed);
+            p.dietro = !focus;
             self.wins[i].app.draw(&mut cx, p, area, fa);
-            crate::ui::DIETRO.store(false, core::sync::atomic::Ordering::Relaxed);
+            p.dietro = false;
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];
