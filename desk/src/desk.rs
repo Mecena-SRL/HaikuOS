@@ -892,7 +892,7 @@ impl Desk {
             AppKind::Dictionary if apps::iso::ready() => Box::new(apps::iso::Iso::new(3)),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
             // Lo studio non ha finestra: `open` lo passa al kernel.
-            AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About),
+            AppKind::Studio | AppKind::Disks | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
             AppKind::Calendar if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(4, file)),

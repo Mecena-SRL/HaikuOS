@@ -1263,6 +1263,47 @@ fn calcolatrice_come_gnome() {
 }
 
 #[test]
+fn informazioni_come_gnome() {
+    use haiku_desk::app::App;
+    use haiku_desk::apps::settings::{Pane, Settings};
+    use haiku_desk::sysinfo::{self, Hw};
+    fn macchina() -> Hw {
+        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], arch: "x86-64" }
+    }
+    // Il nome del processore perde marchi, frequenza e parole inutili.
+    assert_eq!(sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), "Intel Core i7-1165G7");
+    assert_eq!(sysinfo::tidy("AMD Ryzen 7 5800X 8-Core Processor"), "AMD Ryzen 7 5800X 8-Core");
+    assert_eq!(sysinfo::tidy("Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz"), "Intel Xeon CPU E5-2680 v4");
+    assert_eq!(sysinfo::tidy("QEMU Virtual CPU version 2.5+"), "QEMU Virtual CPU version 2.5+");
+    sysinfo::set(macchina);
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let id = d.open(AppKind::About, None);
+    d.settle();
+    d.frame(&mut buf, 1280);
+    // Ctrl+C copia i dettagli come testo: versione, processore, memoria, grafica.
+    d.key(Key::Char('c'), ctrl);
+    d.settle();
+    let t = d.tray()[0].clone();
+    assert!(t.starts_with("HaikuOS "), "{t}");
+    for s in ["Processore: Intel Core i7-1165G7 · 8 core", "x86-64-v3 · avx2", "Memoria: 15,5 GB", "Grafica: Intel 8086:9a49", "Schermo: 1280 × 800 punti", "Kernel: x86-64"] {
+        assert!(t.contains(s), "{s}: {t}");
+    }
+    // Le voci del ☰ stanno fuori dagli id del sistema: «Copia» non apre un'altra finestra.
+    let n = d.wins.len();
+    d.menu_action(1500);
+    assert_eq!(d.wins.len(), n);
+    // «Aggiornamenti…» apre le Impostazioni sulla pagina Sistema.
+    d.menu_action(1501);
+    d.settle();
+    let s = d.wins.iter().find(|w| w.app.kind() == AppKind::Settings).map(|w| w.id).expect("Impostazioni aperte");
+    let st = unsafe { &mut *(d.app_of(s).unwrap().as_mut() as *mut dyn App as *mut Settings) };
+    assert_eq!(st.pane, Pane::Updates);
+    d.close(id);
+}
+
+#[test]
 fn contatti_come_gnome() {
     use haiku_desk::app::{app_for_file, App};
     use haiku_desk::apps::contacts::Contacts;
