@@ -29,6 +29,8 @@ Requisiti: `openssl`, `sbsigntool`, `mtools`, `grub-efi-amd64-bin` (GRUB 2.12).
 
 Dal 21/12/2026 anche il disco scritto dall'installer è verificato come la ISO: `EFI/BOOT/BOOTX64.EFI` è firmato Secure Boot, ha la chiave GPG nel nucleo (`--disable-shim-lock`) e ogni file di `boot/` ha il suo `.sig` (nomi lunghi FAT/LFN scritti da `apps/disks/src/fat32.rs`). Gli aggiornamenti scrivono gli stessi `.sig` (`slot.tar`, docs/aggiornamenti.md §4). `grubenv` non ha firma (GRUB lo salta). Le voci Windows e Altro disco spengono la verifica solo per sé (`check_signatures=no`): da verificare su un PC con Windows, e con il blocco di Secure Boot attivo l'avvio di Windows passa dal menu del firmware.
 
+**Chiave GPG stabile.** Gli aggiornamenti scrivono slot con i loro `.sig`: devono tornare con la chiave dentro il GRUB già installato. In CI (`release.yml`) la chiave non si salva da nessuna parte: `x86/scripts/bootkey.py` la ricava dalla stessa frase del secret `HAIKU_UPDATE_SEED` (RSA 3072 dal seme, firme OpenPGP v4 SHA-256), identica a ogni build (`HAIKU_BOOT_SEED` in `mkiso.sh`). Senza la frase (build a mano) si usa una chiave di prova diversa a ogni volta: quei dischi non accettano slot di altre build. Cambiare la frase = nuova chiave = i PC già installati non accettano più aggiornamenti (come per la firma Ed25519).
+
 Prova: `x86/scripts/test-installer.sh` installa dalla ISO, avvia il disco con Secure Boot (`OVMF_CODE_4M.secboot.fd`, chiave in PK/KEK/db) e poi con un kernel alterato nello slot A, che GRUB deve rifiutare.
 
 ## Provare

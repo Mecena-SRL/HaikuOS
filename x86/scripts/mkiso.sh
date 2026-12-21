@@ -29,6 +29,12 @@ cp -r build/theme build/iso/boot/grub/
 # Avvio verificato: GRUB porta la chiave pubblica nel suo nucleo e rifiuta ogni file senza firma
 # valida (grub.cfg, loader, kernel, moduli). Moduli e font solo dentro il nucleo: sul disco non
 # c'è nulla da caricare senza firma. Chiave vera: GNUPGHOME + HAIKU_BOOT_KEY; altrimenti una di prova.
+# Con HAIKU_BOOT_SEED (la frase del secret HAIKU_UPDATE_SEED, in CI) la chiave si ricava dalla frase
+# (scripts/bootkey.py): è sempre la stessa, così i `.sig` degli aggiornamenti tornano con il GRUB già installato.
+if [ -n "${HAIKU_BOOT_SEED:-}" ]; then
+    python3 scripts/bootkey.py pub - > build/boot.pub
+    signall() { find "$@" -type f ! -name '*.sig' -print0 | xargs -0 python3 scripts/bootkey.py sign -; }
+else
 if [ -z "${HAIKU_BOOT_KEY:-}" ]; then
     export GNUPGHOME="$ROOT/build/gnupg" HAIKU_BOOT_KEY="HaikuOS boot test"
     [ -d "$GNUPGHOME" ] || { mkdir -m700 -p "$GNUPGHOME"
@@ -36,6 +42,8 @@ if [ -z "${HAIKU_BOOT_KEY:-}" ]; then
     echo "avviso: chiave di avvio di prova (build/gnupg)"
 fi
 gpg -q --batch --yes --export "$HAIKU_BOOT_KEY" > build/boot.pub
+signall() { find "$@" -type f ! -name '*.sig' -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;; }
+fi
 # Secure Boot: firma GRUB (EFI/BOOT/*.EFI dentro /efi.img, modificato sul posto nella ISO) con la
 # chiave del progetto. Chiave vera: HAIKU_SB_KEY + HAIKU_SB_CERT; altrimenti una di prova.
 # build/sb/db.cer è il certificato da registrare nel firmware (docs/secure-boot.md).
@@ -57,7 +65,7 @@ grub-mkimage -k build/boot.pub --disable-shim-lock -O x86_64-efi -p /boot/grub -
 sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT/BOOTX64.EFI build/esp/EFI/BOOT/BOOTX64.EFI >/dev/null
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/esp/boot/
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
-find build/esp/boot -type f -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;
+signall build/esp/boot
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/iso/boot/inst.tar -C build/esp EFI boot
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
@@ -71,7 +79,7 @@ if [[ " ${FEATURES//,/ } " == *" nv-ce "* ]]; then
 fi
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
     -cf build/iso/boot/nvfw.tar -C ../firmware --exclude='*.md' "${FW_DIRS[@]}"
-find build/iso -type f -exec gpg -q --batch --yes -u "$HAIKU_BOOT_KEY" --detach-sign {} \;
+signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \
     --modules="normal part_msdos part_gpt iso9660 search multiboot2 all_video gfxterm serial test echo pgp font gfxmenu png chain reboot halt gcry_rsa gcry_sha256 gcry_sha512" \
