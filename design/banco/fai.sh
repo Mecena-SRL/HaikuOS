@@ -8,6 +8,9 @@ mkdir -p $v/giorno $v/sera $v/telefono "${1:-/tmp/banco}"
 (cd desk && cargo build --release --example preview -q 2>/dev/null)
 p=desk/target/release/examples/preview
 HAIKU_HOUR=12 $p 2560 1600 $v/giorno banco 2>/dev/null
+# Il foglio e il fascicolo: la tavola 16 del manuale (design/manuale/manuale.html) usa queste foto.
+HAIKU_HOUR=12 $p 2560 1600 $v/giorno foglio 2>/dev/null
+HAIKU_HOUR=12 $p 2560 1600 $v/giorno fascicolo 2>/dev/null
 HAIKU_HOUR=22 $p 2560 1600 $v/sera banco 2>/dev/null
 HAIKU_HOUR=12 HAIKU_TOUCH=1 HAIKU_SCALE=2 $p 768 1560 $v/telefono banco 2>/dev/null
 # Moviola c'è solo nella vecchia scrivania creativa (si legge soltanto, non si tocca).

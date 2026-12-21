@@ -9,6 +9,9 @@ use haiku_desk::{Desk, Overlay, Time};
 use haiku_strumenti::Pagina;
 
 fn shot(d: &mut Desk, dir: &str, name: &str) {
+    // Un fotogramma prima: ciò che si decide al disegno (la barra unica che sale o scende, l'ispettore
+    // che si chiude) ha il tempo di finire, se no la foto coglie l'inizio del movimento.
+    d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
     d.settle();
     snap(d, dir, name);
 }
@@ -824,6 +827,48 @@ fn main() {
                 shot(&mut d, &dir, &format!("banco_{app}_stretta"));
             }
         }
+    }
+    if want("foglio") {
+        // Tavola 16 del manuale (il foglio): File che si stringe da 1200 a 500 punti, F9 sopra il
+        // contenuto, Cerca aperta sopra gli strumenti saliti, foglio dietro, tutto schermo.
+        use haiku_desk::geom::Rect;
+        let mut d = new(12);
+        // Scrivania sgombra: nei ritagli c'è solo il foglio.
+        for c in d.fs.children(d.fs.desktop) {
+            d.fs.remove(c);
+        }
+        let (id, pics) = (d.open(AppKind::Files, None), d.fs.pictures);
+        let f = files_of(&mut d, id);
+        f.go(pics);
+        f.set_view(View::Icons);
+        f.info = true;
+        d.settle();
+        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        // A 60 dal bordo, lontano dalle icone della scrivania; il puntatore fuori dal foglio.
+        d.pointer(d.w - 5, d.h / 2);
+        for w in [1200, 900, 700, 500] {
+            d.set_frame(id, Rect::new(60, 48, w, d.h - 125));
+            shot(&mut d, &dir, &format!("foglio_{w}"));
+        }
+        d.key(Key::F(9), Mods::NONE);
+        shot(&mut d, &dir, "foglio_500_f9");
+        d.key(Key::Esc, Mods::NONE);
+        d.set_frame(id, Rect::new(60, 48, 1200, d.h - 125));
+        d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+        type_in(&mut d, "dune");
+        shot(&mut d, &dir, "foglio_cerca");
+        d.key(Key::Esc, Mods::NONE);
+        d.toggle_full(id);
+        shot(&mut d, &dir, "foglio_pieno");
+        d.pointer(d.w * 3 / 4, 2);
+        shot(&mut d, &dir, "foglio_pieno_su");
+        d.pointer(d.w - 5, d.h / 2);
+        d.toggle_full(id);
+        let t = d.open(AppKind::Editor, None);
+        d.set_frame(t, Rect::new(520, 300, 640, 360));
+        shot(&mut d, &dir, "foglio_dietro");
     }
     if want("carta") {
         use haiku_desk::geom::Rect;
