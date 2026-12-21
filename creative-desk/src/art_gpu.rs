@@ -342,7 +342,7 @@ mod tests {
             }
         }
         let mut text = vec![0u8; 128 * 1024];
-        let n = tgsi::emit(&p, &mut text).unwrap();
+        let n = tgsi::emit(p.code().unwrap(), &mut text).unwrap();
         eprintln!("sfondo: {} operazioni, {} registri, {} byte di TGSI", p.ops().len(), p.regs(), n);
     }
 }
