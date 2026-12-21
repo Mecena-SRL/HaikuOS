@@ -102,6 +102,8 @@ pub(crate) const CHUNK: u64 = 4 << 20;
 /// Sotto queste pagine libere (una chiamata ne può prendere `CHUNK`) il programma si ferma, non il sistema.
 /// Con poca memoria, un sedicesimo di quella che la sessione può usare.
 const RESERVE: usize = 2048;
+/// Uscita che un turno può accumulare, circa.
+const OUT_STEP: usize = 4 << 20;
 
 /// Quello che il programma sa di fuori.
 pub struct World<'a> {
@@ -131,6 +133,8 @@ pub(crate) struct Pipe {
 pub(crate) enum Obj {
     File(u64),
     Dir(u64),
+    /// Cartella di `/proc`: il suo percorso lì dentro, vuoto per `/proc` stessa.
+    Proc(String),
     /// Il terminale della sessione; vero per gli errori (`stderr`).
     Tty(bool),
     Null,
@@ -142,6 +146,8 @@ pub(crate) enum Obj {
     Pipe(Option<End>, Option<End>),
     /// `eventfd`: un contatore; vero se si scala di uno alla volta.
     Event(Rc<Cell<u64>>, bool),
+    /// `timerfd`: quando scatta (0: fermo), ogni quanto, e se conta l'ora vera.
+    Timer(Rc<Cell<(u64, u64, bool)>>),
     /// `epoll`: i descrittori tenuti d'occhio.
     Watch(Rc<RefCell<BTreeMap<u64, Watch>>>),
     Sock(net::SockRef),
@@ -187,12 +193,19 @@ pub(crate) struct Proc {
     pending: u64,
     /// Sveglia (`alarm`): quando, e ogni quanto si ripete.
     alarm: Option<(u64, u64)>,
+    /// `timer_create`: segnale, thread che lo riceve (0: uno qualsiasi), valore, quando scatta (0: fermo) e ogni quanto,
+    /// se conta l'ora vera. E i segnali scattati col loro valore, per chi li aspetta (`rt_sigtimedwait`).
+    timers: BTreeMap<u64, ([u64; 5], bool)>,
+    fired: Vec<(u64, u64)>,
     /// Gestori dei segnali: funzione, opzioni, ritorno, segnali bloccati.
     actions: BTreeMap<u64, [u64; 4]>,
     /// Finito, col suo stato: resta finché il padre non lo raccoglie.
     zombie: Option<i32>,
     /// `vfork`: il padre aspetta che faccia `exec` o finisca.
     vfork: Option<i32>,
+    /// Quando è nato e quanto ha girato, in nanosecondi.
+    born: u64,
+    ran: u64,
 }
 
 #[derive(Clone)]
@@ -285,7 +298,7 @@ impl Session {
         let io = term(false);
         let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
         let pid = s.pid();
-        s.procs.insert(pid, Proc { pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, actions: BTreeMap::new(), zombie: None, vfork: None });
+        s.procs.insert(pid, Proc { pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, born: (w.mono)(), ran: 0 });
         s.tasks.push(Task { tid: pid, pid, cpu: img.cpu, waiting: false, until: None, futex: None, clear_tid: 0, pending: 0, mask: 0, held: None, alt: [0; 3], saved: Vec::new() });
         Ok(s)
     }
@@ -303,9 +316,14 @@ impl Session {
         self.hang_up(w);
         while self.code.is_none() && idle < self.tasks.len() {
             self.turn = if self.turn + 1 < self.tasks.len() { self.turn + 1 } else { 0 };
+            let (pid, a) = (self.tasks[self.turn].pid, (w.mono)());
             idle = if self.go(m, w, self.turn, end) { 0 } else { idle + 1 };
+            if let Some(p) = self.procs.get_mut(&pid) {
+                p.ran += (w.mono)() - a;
+            }
             self.gone.drain(..).for_each(|s| m.drop_space(s));
-            if (w.mono)() >= end {
+            // Chi lo fa girare porta via quello che ha scritto, un po' alla volta.
+            if (w.mono)() >= end || self.out.len() > OUT_STEP {
                 break;
             }
         }
@@ -348,6 +366,9 @@ impl Session {
         }
         let mut did = false;
         for k in 0..2000 {
+            if self.out.len() > OUT_STEP {
+                return true;
+            }
             if self.signals(w, t) {
                 return true;
             }

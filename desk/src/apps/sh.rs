@@ -5,6 +5,7 @@
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind, Sort};
 use crate::linux::{Root, Run};
+use crate::officina::Officina;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -15,6 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
+    ("apt", "apt install programma... | apt remove programma... | apt install ./file.deb"),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
@@ -112,12 +114,12 @@ pub const CMDS: &[(&str, &str)] = &[
 
 /// Comandi noti che qui non ci sono: si dice perché.
 const NO: &[(&str, &str)] = &[
-    ("apt apt-get dpkg snap flatpak yum dnf pacman", "le app si installano con un doppio clic e stanno in Applicazioni"),
+    ("dpkg snap flatpak yum dnf pacman", "qui i programmi Linux si installano con «apt install nome», o aprendo un file .deb"),
     ("chmod chown chgrp umask ln", "i file della scrivania non hanno permessi Unix né collegamenti"),
     ("sudo su", "qui sei già tu: le cartelle di sistema le cambia solo un amministratore, dalle Impostazioni"),
     ("ps top htop kill killall jobs bg fg nohup", "le app aperte si vedono e si chiudono con Ctrl+Alt+Canc"),
-    ("ping curl wget ssh scp nc dig traceroute", "la rete dal Terminale non c'è ancora"),
-    ("gcc cc clang make cmake ld git python python3 perl node vi vim nano emacs", "è un programma Linux da installare: il Terminale non lo contiene"),
+    ("curl wget git python3 perl vim nano emacs make cmake", "non c'è: si installa con «apt install», seguito dal suo nome"),
+    ("ping dig traceroute ssh scp nc python node vi gcc cc clang ld", "non c'è: si installa con «apt install», seguito dal nome del suo pacchetto Ubuntu"),
     ("reboot shutdown poweroff halt", "si spegne dal menu di sistema"),
     ("mount umount fdisk mkfs dd df lsblk", "i dischi si gestiscono nell'app Dischi"),
 ];
@@ -165,11 +167,19 @@ struct Red {
     last: bool,
 }
 
+/// Un programma Linux da avviare: un file, o quello di un'app installata (numero, percorso dentro l'app).
+enum Prog {
+    File(Id),
+    App(u8, String),
+}
+
 /// Una riga ferma: aspetta che il programma Linux finisca, poi riprende da `stages` e `rest`.
 pub struct Wait {
     pub run: Run,
     /// Il Terminale ha già chiesto se può usare la rete.
     pub told: bool,
+    /// Ha preso tutto lo schermo, come un editor.
+    pub pieno: bool,
     io: Io,
     red: Red,
     tty: bool,
@@ -194,6 +204,9 @@ pub struct Sh {
     pub wipe: bool,
     /// Programma Linux in corso, e quello appena partito che `pipeline` deve ancora mettere lì.
     pub wait: Option<Wait>,
+    /// `apt install` in corso, e gli altri nomi da installare dopo.
+    pub officina: Option<Officina>,
+    pub in_fila: Vec<String>,
     started: Option<Run>,
     /// Colonne e righe della vista.
     pub size: (u16, u16),
@@ -519,7 +532,7 @@ fn lines(b: &[u8]) -> Vec<String> {
 impl Sh {
     pub fn new(cwd: Id) -> Sh {
         let alias = [("ll", "ls -l"), ("la", "ls -A")].map(|(a, b)| (a.to_string(), b.to_string()));
-        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, started: None, size: (80, 24) }
+        Sh { cwd, old: cwd, vars: BTreeMap::new(), alias: alias.into(), status: 0, hist: Vec::new(), depth: 0, wipe: false, wait: None, officina: None, in_fila: Vec::new(), started: None, size: (80, 24) }
     }
 
     /// Una riga scritta dalla persona. Se poi c'è `wait`, il resto arriva da `resume`.
@@ -644,12 +657,34 @@ impl Sh {
             let mut io = Io { input: input.take(), out: Vec::new(), err: Vec::new(), tty: tty && red.last && red.to.is_none(), name: String::new(), fore };
             self.command(cx, &words, &mut io)?;
             if let Some(run) = self.started.take() {
-                self.wait = Some(Wait { run, told: false, io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" });
+                self.wait = Some(Wait { run, told: false, pieno: false, io, red, tty, stages: stages[k + 1..].to_vec(), rest: Vec::new(), end: ";" });
                 return Ok(true);
             }
             input = self.finish(cx, io, red, sink)?;
         }
         Ok(false)
+    }
+
+    /// Il programma principale dell'app `n`, per la sua finestra: vede solo le sue cose e i file `dati`.
+    pub fn app(&mut self, cx: &mut Ctx, n: u8, dati: &[Id]) -> Result<(), String> {
+        let a = crate::pacchetti::app(n).ok_or("l'app non c'è più")?;
+        let nome = a.entry.rsplit('/').next().unwrap_or("").to_string();
+        let args: Vec<String> = core::iter::once(nome.clone()).chain(dati.iter().map(|&i| cx.fs.path(i))).collect();
+        let run = Run::app(cx.fs, n, &a.entry, dati, &args, &self.env(cx, crate::linux::CASA, crate::linux::CASA), crate::linux::CASA, Some(self.size), None)?;
+        let io = Io { input: None, out: Vec::new(), err: Vec::new(), tty: true, name: nome, fore: true };
+        self.wait = Some(Wait { run, told: false, pieno: false, io, red: Red { to: None, to_err: None, merge: false, last: true }, tty: true, stages: Vec::new(), rest: Vec::new(), end: ";" });
+        Ok(())
+    }
+
+    /// Le variabili di un programma Linux.
+    fn env(&self, cx: &Ctx, home: &str, cwd: &str) -> Vec<(String, String)> {
+        let user = &cx.fs.node(cx.fs.home).name;
+        let mut env: Vec<(String, String)> = [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into();
+        for (k, v) in self.vars.iter().filter(|v| is_name(v.0)) {
+            env.retain(|e| e.0 != *k);
+            env.push((k.clone(), v.clone()));
+        }
+        env
     }
 
     /// Fine di uno stadio: redirezioni, e quello che resta va nel prossimo o in `sink`.
@@ -716,33 +751,36 @@ impl Sh {
         io.name = outer;
     }
 
-    /// `./programma`: il file, se è un programma Linux.
-    fn program(&self, cx: &Ctx, name: &str) -> Option<Id> {
-        let i = name.contains('/').then(|| cx.fs.resolve(self.cwd, name)).flatten()?;
-        matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF")).then_some(i)
+    /// `./programma`, se è un programma Linux, o il comando di un'app installata. I comandi del Terminale
+    /// vengono prima, a meno che l'app si chiami proprio così.
+    fn program(&self, cx: &Ctx, name: &str) -> Option<Prog> {
+        if name.contains('/') {
+            let i = cx.fs.resolve(self.cwd, name)?;
+            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF")).then_some(Prog::File(i));
+        }
+        let (n, p) = crate::pacchetti::comando(cx.fs, name)?;
+        let suo = || crate::pacchetti::app(n).is_some_and(|a| a.entry == p);
+        let fissi = ["cd", "exit", "alias", "unalias", "export", "unset", "history", "help", "clear", "apt"];
+        (CMDS.iter().all(|c| c.0 != name) || suo() && !fissi.contains(&name)).then_some(Prog::App(n, p))
     }
 
     /// Avvia un programma Linux. Con `fore` la riga lo aspetta senza fermare la scrivania; altrimenti
     /// deve finire in fretta. Vede la cartella in cui si è e i file scritti nella riga, nient'altro.
-    fn launch(&mut self, cx: &mut Ctx, p: Id, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
-        let (home, user) = (cx.fs.path(cx.fs.home), cx.fs.node(cx.fs.home).name.clone());
-        let mut root = Root::new(&user, &home);
-        root.mount(cx.fs, self.cwd);
-        root.mount(cx.fs, p);
-        for x in &a[1..] {
-            if let Some(i) = cx.fs.resolve(self.cwd, x) {
-                root.mount(cx.fs, i);
-            }
-        }
-        let cwd = cx.fs.path(self.cwd);
-        let mut env: Vec<(String, String)> = [("HOME", &home[..]), ("USER", &user), ("PWD", &cwd), ("PATH", "/usr/bin:/bin"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into();
-        for (k, v) in self.vars.iter().filter(|v| is_name(v.0)) {
-            env.retain(|e| e.0 != *k);
-            env.push((k.clone(), v.clone()));
-        }
+    fn launch(&mut self, cx: &mut Ctx, p: Prog, a: &[String], io: &mut Io, fore: bool) -> Result<i32, String> {
+        let (home, cwd) = (cx.fs.path(cx.fs.home), cx.fs.path(self.cwd));
+        let monta: Vec<Id> = core::iter::once(self.cwd).chain(a[1..].iter().filter_map(|x| cx.fs.resolve(self.cwd, x))).collect();
         let tty = (io.tty && fore).then_some(self.size);
-        let path = cx.fs.path(p);
-        let mut run = Run::start(cx.fs, root, crate::linux::TERMINALE, &path, a, &env, &cwd, tty, io.input.take())?;
+        // Senza tastiera e senza niente da leggere, l'ingresso è vuoto.
+        let input = io.input.take().or_else(|| tty.is_none().then(Vec::new));
+        let mut run = match p {
+            Prog::App(n, path) => Run::app(cx.fs, n, &path, &monta, a, &self.env(cx, crate::linux::CASA, &cwd), &cwd, tty, input)?,
+            Prog::File(p) => {
+                let mut root = Root::new(&cx.fs.node(cx.fs.home).name, &home);
+                monta.iter().chain([&p]).for_each(|&i| root.mount(cx.fs, i));
+                let path = cx.fs.path(p);
+                Run::start(cx.fs, root, crate::linux::TERMINALE, &path, a, &self.env(cx, &home, &cwd), &cwd, tty, input)?
+            }
+        };
         if fore {
             self.started = Some(run);
             return Ok(0);
@@ -953,6 +991,41 @@ impl Sh {
         Ok(self.read(cx, rest, io)?.iter().flat_map(|f| lines(&f.1)).collect())
     }
 
+    /// `apt install` prepara l'app con l'officina: la riga finisce subito, il Terminale segue il lavoro.
+    fn apt(&mut self, cx: &mut Ctx, a: &[String], io: &mut Io) -> Result<i32, String> {
+        let nomi: Vec<String> = a.iter().skip(1).filter(|x| !x.starts_with('-')).cloned().collect();
+        match a.first().map(|x| x.as_str()) {
+            Some("install" | "reinstall") if !nomi.is_empty() => {
+                if self.officina.is_some() || self.depth > 0 {
+                    return Err("un'installazione alla volta, da sola".into());
+                }
+                self.in_fila = nomi;
+                self.prossima(cx).map(|_| 0)
+            }
+            Some("remove" | "purge") if !nomi.is_empty() => {
+                for n in nomi {
+                    let (f, _) = crate::pacchetti::installata(cx.fs, &format!("linux.{}", crate::officina::id(&n))).ok_or(format!("{n}: non è installato"))?;
+                    cx.fs.trash_it(f)?;
+                    io.say(&format!("{n}: {}", crate::lang::tr("nel Cestino")));
+                }
+                Ok(0)
+            }
+            _ => Err(format!("uso: {}", usage("apt"))),
+        }
+    }
+
+    /// Comincia a preparare il prossimo di `in_fila`. Falso se non ce ne sono più.
+    pub fn prossima(&mut self, cx: &mut Ctx) -> Result<bool, String> {
+        self.officina = None;
+        if self.in_fila.is_empty() {
+            return Ok(false);
+        }
+        let n = self.in_fila.remove(0);
+        let deb = if n.ends_with(".deb") { Some(bytes(cx.fs, self.at(cx, &n)?).ok_or(format!("{n}: non si legge"))?) } else { None };
+        self.officina = Some(Officina::nuova(cx.fs, &n, deb)?);
+        Ok(true)
+    }
+
     fn script(&mut self, cx: &mut Ctx, a: &[String], io: &mut Io) -> Result<i32, String> {
         let src = self.read(cx, &a[..a.len().min(1)], io)?.pop().ok_or("manca il file")?.1;
         if self.depth >= 8 {
@@ -998,9 +1071,14 @@ impl Sh {
                 }
                 io.say("man comando: come si usa. Catene: a | b, a > file, a && b, $(a), *.txt");
             }
+            "apt" | "apt-get" => return self.apt(cx, a, io),
             "man" | "which" | "type" => {
                 need(1)?;
                 for c in a {
+                    if let Some(Prog::App(n, _)) = self.program(cx, c) {
+                        io.say(&format!("{c}: {} {}", crate::lang::tr("comando dell'app"), crate::pacchetti::nome(n)));
+                        continue;
+                    }
                     match CMDS.iter().find(|x| x.0 == c) {
                         Some(x) if name == "man" => io.say(x.1),
                         Some(_) => io.say(&format!("{c}: comando del Terminale")),
@@ -2211,7 +2289,8 @@ impl Sh {
         let first = head.trim_end().is_empty() || head.trim_end().ends_with(['|', ';', '&']);
         let mut m: Vec<String> = Vec::new();
         if first && dir.is_empty() {
-            m.extend(CMDS.iter().map(|c| c.0).chain(self.alias.keys().map(|k| k.as_str())).filter(|c| c.starts_with(pre)).map(|c| format!("{c} ")));
+            let app: Vec<String> = crate::pacchetti::elenco(fs).into_iter().filter_map(crate::pacchetti::app).flat_map(|a| a.commands).map(|c| c.rsplit('/').next().unwrap_or("").into()).filter(|c: &String| CMDS.iter().all(|x| x.0 != c)).collect();
+            m.extend(CMDS.iter().map(|c| c.0).chain(app.iter().map(|c| c.as_str())).chain(self.alias.keys().map(|k| k.as_str())).filter(|c| c.starts_with(pre)).map(|c| format!("{c} ")));
         } else if let Some(d) = fs.resolve(self.cwd, if dir.is_empty() { "." } else { dir }) {
             m.extend(fs.children(d).into_iter().map(|c| fs.node(c)).filter(|n| n.name.starts_with(pre)).map(|n| format!("{}{}", n.name.replace(' ', "\\ "), if n.is_dir() { "/" } else { "" })));
         }

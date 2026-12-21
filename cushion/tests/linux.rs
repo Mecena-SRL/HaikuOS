@@ -76,6 +76,61 @@ fn python() {
 }
 
 /// Compilare: C e C++ con gcc, poi `make`, poi il programma appena fatto.
+/// `/proc`: i processi della sessione, e solo quelli.
+#[test]
+fn processi() {
+    let d = run(&mut Real::new(), "/tmp", &["/bin/sh", "-c", "sleep 5 & ls /proc | tr '\\n' ' '; ls /proc/self/task | wc -l; cd /; cat proc/$$/comm /proc/$!/comm; ls /proc/$$/fd | head -3 | tr '\\n' ' '; ls /proc/99999; cut -d' ' -f1-4 /proc/$!/stat; head -c 4 /proc/stat"], "", None, |_| {});
+    let righe: Vec<&str> = d.out.lines().collect();
+    assert!(righe[0].starts_with("100 101 ") && righe[0].contains(" cpuinfo ") && righe[0].ends_with(" version 1"), "{}", d.out);
+    assert_eq!(righe[1..], ["sh", "sleep", "0 1 2 101 (sleep) S 100", "cpu "], "{}", d.err);
+    assert!(d.err.contains("99999"));
+}
+
+#[test]
+fn timer() {
+    same(&[SH, "-c", r#"
+cat > t.c <<'F'
+#include <signal.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+static volatile int n;
+static void su(union sigval v) { n = v.sival_int; }
+static void scatta(int s) { n++; }
+int main(void) {
+    struct itimerspec i = {{0, 5000000}, {0, 5000000}}, una = {{0, 0}, {0, 5000000}};
+    timer_t a, b, c;
+    signal(SIGUSR1, scatta);
+    struct sigevent e = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR1};
+    printf("%d ", timer_create(CLOCK_MONOTONIC, &e, &a) + timer_settime(a, 0, &i, 0));
+    while (n < 3) pause();
+    printf("%d %d\n", timer_delete(a), timer_delete((timer_t)77));
+    struct sigevent f = {.sigev_notify = SIGEV_THREAD, .sigev_notify_function = su, .sigev_value.sival_int = 42};
+    timer_create(CLOCK_REALTIME, &f, &b);
+    timer_settime(b, 0, &una, 0);
+    while (n != 42) usleep(1000);
+    puts("thread");
+    sigset_t s; siginfo_t x; struct timespec poco = {0, 1000000};
+    sigemptyset(&s); sigaddset(&s, SIGUSR2); sigprocmask(SIG_BLOCK, &s, 0);
+    printf("%d ", sigtimedwait(&s, &x, &poco));
+    e.sigev_signo = SIGUSR2; e.sigev_value.sival_int = 7;
+    timer_create(CLOCK_MONOTONIC, &e, &c); timer_settime(c, 0, &una, 0);
+    printf("%d %d %d\n", sigwaitinfo(&s, &x) == SIGUSR2, x.si_code == SI_TIMER, x.si_value.sival_int);
+    uint64_t k = 0; int d = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    printf("%zd ", read(d, &k, 8));
+    timerfd_settime(d, 0, &i, 0); usleep(22000);
+    printf("%zd %d ", read(d, &k, 8), k >= 4);
+    timerfd_gettime(d, &una);
+    printf("%ld %d\n", una.it_interval.tv_nsec, una.it_value.tv_nsec > 0);
+    return 0;
+}
+F
+gcc -o t t.c && ./t
+"#], "");
+}
+
 #[test]
 fn compila() {
     same(&[SH, "-c", r#"

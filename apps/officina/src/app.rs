@@ -14,8 +14,11 @@ use std::io::{Read, Write};
 const TAR_MAX: u64 = 1 << 30;
 /// Comandi che un'app dichiara al massimo.
 const COMANDI: usize = 250;
-/// Una shell e i comandi di base, per le app che ne chiamano: solo dove manca quello vero.
-const BUSYBOX: &str = "busybox-static";
+/// Quello che in Ubuntu c'è sempre e nessuno dichiara: una shell coi comandi di base, solo dove manca quello
+/// vero, e come sono fatti i terminali.
+const SEMPRE: &str = "busybox-static, ncurses-base";
+/// Lo stesso, ma solo per chi ha degli script che li vogliono.
+const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base")];
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
 /// Chi disegna finestre: qui non c'è ancora niente che le mostri.
 const FINESTRE: &[&str] = &["libx11-6", "libxcb1", "libwayland-client0"];
@@ -84,6 +87,8 @@ fn posto(p: &str) -> Option<String> {
 struct Fabbrica {
     file: BTreeMap<String, File>,
     debs: Vec<Vec<u8>>,
+    /// Interpreti chiamati dagli script.
+    script: BTreeSet<&'static str>,
     /// Nomi alternativi chiesti dagli script: collegamento, file.
     alt: Vec<(String, String)>,
 }
@@ -93,13 +98,17 @@ impl Fabbrica {
     fn metti(&mut self, deb: Vec<u8>) -> Res<Vec<(String, Vec<u8>)>> {
         let (k, tar, mut fuori) = (self.debs.len(), membro(&deb, b"data.tar")?, Vec::new());
         let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
-        let mut hard = Vec::new();
+        let (mut hard, mut script) = (Vec::new(), BTreeSet::new());
         tar_walk(&tar, |e| match e {
             Entry::Dir(_) => {}
             Entry::File(p, d) => {
                 let Some(n) = s(p) else { return };
                 if let Some(n) = posto(&n) {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
+                    if d.starts_with(b"#!") {
+                        let riga = String::from_utf8_lossy(&d[..d.len().min(80)]).lines().next().unwrap_or("").to_string();
+                        script.extend(INTERPRETI.iter().map(|i| i.0).filter(|i| riga.split(['/', ' ']).any(|w| w == *i)));
+                    }
                     self.file.insert(n, File { da: Da::Deb(k, p.into()), size: d.len() as u64, sha256: Sha256::digest(d).into(), flags: if exec { EXEC } else { 0 } });
                 } else if n.starts_with("usr/share/applications/") || n.ends_with(".png") && d.len() <= 1 << 20 {
                     fuori.push((n, d.to_vec()));
@@ -113,6 +122,7 @@ impl Fabbrica {
             Entry::Hard(p, to) => hard.extend(s(p).and_then(|n| posto(&n)).zip(s(to).and_then(|n| posto(&n)))),
         })
         .map_err(no("Il pacchetto è rovinato: l'archivio dentro non si legge."))?;
+        self.script.extend(script);
         for (n, to) in hard {
             if let Some(File { da: Da::Deb(k, p), size, sha256, flags }) = self.file.get(&to) {
                 let f = File { da: Da::Deb(*k, p.clone()), size: *size, sha256: *sha256, flags: *flags };
@@ -280,16 +290,16 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     };
     passo(16, "Guardo di cosa ha bisogno");
     let mut resto = cat.dipendenze(&[], &p.serve, &[nome.clone()])?;
-    let diretti = resto.len();
-    resto.extend(cat.dipendenze(&[], BUSYBOX, &[&resto[..], &[nome.clone()]].concat())?);
-    let _ = diretti;
+    let gia = |r: &[String]| [r, &[nome.clone()]].concat();
+    resto.extend(cat.dipendenze(&[], SEMPRE, &gia(&resto))?);
     let lib = |n: &str| resto.iter().any(|r| r.strip_suffix("t64").unwrap_or(r) == n);
     let finestre = FINESTRE.iter().any(|f| lib(f));
 
     // Da scaricare: il pacchetto, se non è già qui, poi le dipendenze.
     let tutti: Vec<&Pacchetto> = locale.is_none().then_some(&p).into_iter().chain(resto.iter().map(|r| &cat.p[r])).collect();
     let peso: u64 = tutti.iter().map(|p| p.byte).sum();
-    let da: Vec<(String, u64, String)> = tutti.iter().map(|p| (p.file.clone(), p.byte, p.sha.clone())).collect();
+    let scheda = |p: &Pacchetto| (p.file.clone(), p.byte, p.sha.clone());
+    let mut da: Vec<(String, u64, String)> = tutti.into_iter().map(scheda).collect();
     let _ = writeln!(std::io::stderr(), "#{nome}\t{}\t{}\t{peso}\t{}", p.versione, resto.len() + 1, p.cosa);
     if chiedi {
         let mut r = String::new();
@@ -305,13 +315,14 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         None => Vec::new(),
     };
     let mut fatti = 0u64;
-    for (k, (file, byte, sha)) in da.iter().enumerate() {
+    let mut k = 0;
+    while let Some((file, byte, sha)) = da.get(k).cloned() {
         let testo = format!("Scarico {} ({} di {})", file.rsplit('/').next().unwrap_or("").split('_').next().unwrap_or(""), k + 1, da.len());
-        let b = cat.rete.prendi(file, Some(*byte), |n| {
+        let b = cat.rete.prendi(&file, Some(byte), |n| {
             fatti = fatti.wrapping_add(n);
             passo(18 + fatti * 47 / peso.max(1), &testo);
         })?;
-        catalogo::controlla(&b, sha)?;
+        catalogo::controlla(&b, &sha)?;
         let f = fab.metti(b)?;
         if fab.debs.len() == 1 {
             fuori = f; // icona e scheda contano solo dal pacchetto scelto
@@ -319,6 +330,15 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         // Una scheda che non vive nel Terminale, e le librerie delle finestre.
         if fab.debs.len() == 1 && finestre && scheda_app(&fuori).is_some_and(|d| !d.2) {
             return Err(FINESTRA.into());
+        }
+        k += 1;
+        if k == da.len() {
+            for (_, p) in INTERPRETI.iter().filter(|i| fab.script.contains(i.0) && !fab.file.contains_key(&format!("usr/bin/{}", i.0))) {
+                let v = cat.dipendenze(&[], p, &gia(&resto))?;
+                da.extend(v.iter().map(|n| scheda(&cat.p[n])));
+                resto.extend(v);
+            }
+            fab.script.clear();
         }
     }
     let desk = scheda_app(&fuori);

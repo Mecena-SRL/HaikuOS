@@ -13,6 +13,10 @@ use haiku_desk::Desk;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use haiku_desk::officina::{Banco, Stato};
+use haiku_desk::pacchetti::{self, Disco, Op};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 static PORTA: AtomicU16 = AtomicU16::new(0);
 static mut CPU: Option<host::Host> = None;
@@ -31,6 +35,14 @@ impl T {
     }
     fn text(&mut self, s: &str) {
         s.chars().for_each(|c| _ = self.0.key(if c == '\n' { Key::Enter } else { Key::Char(c) }, Mods::NONE));
+    }
+    /// Un'app parte quando la sua finestra sa quanto è grande.
+    /// Due fotogrammi: il primo mentre la finestra si apre, in piccolo, il secondo a grandezza vera.
+    fn disegna(&mut self) {
+        for _ in 0..2 {
+            self.0.frame(&mut vec![0; 1280 * 800], 1280);
+            self.wait(300);
+        }
     }
     fn ctrl(&mut self, c: char) {
         self.0.key(Key::Char(c), Mods { ctrl: true, ..Mods::NONE });
@@ -62,9 +74,41 @@ impl T {
     }
 }
 
-#[test]
-fn programmi_dal_terminale() {
+/// Il disco delle app: nome del file e byte.
+static DISCO: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+fn disco() {
+    pacchetti::set_disco(Disco {
+        fai: |o| {
+            let mut d = DISCO.lock().unwrap();
+            match o {
+                Op::Pezzo(id, at, b) => {
+                    let v = d.entry(format!(".{id}")).or_default();
+                    v.truncate(at as usize);
+                    v.extend(b);
+                }
+                Op::Metti(id) => {
+                    let b = d.remove(&format!(".{id}")).unwrap();
+                    d.insert(id.into(), b);
+                }
+                Op::Lascia(id) => drop(d.remove(&format!(".{id}"))),
+                Op::Casa(id, b) => drop(d.insert(format!("casa {id}"), b.into())),
+                _ => {}
+            }
+            true
+        },
+        leggi: |id, _, at, n| DISCO.lock().unwrap().get(id).map(|b| b[(at as usize).min(b.len())..].iter().take(n).copied().collect()),
+        casa: |id| DISCO.lock().unwrap().get(&format!("casa {id}")).cloned(),
+        seme: || Some([9; 32]),
+    });
+}
+
+/// La macchina è una sola: le prove vanno una alla volta.
+static TURNO: Mutex<()> = Mutex::new(());
+
+fn ganci(officina: &'static [u8]) {
     set_hooks(Hooks {
+        officina,
         // SAFETY: una prova sola, un thread solo.
         machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
         mono,
@@ -73,6 +117,13 @@ fn programmi_dal_terminale() {
         free: || (65536, 64 << 20),
         net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
+    disco();
+}
+
+#[test]
+fn programmi_dal_terminale() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
     let docs = d.fs.docs;
@@ -119,4 +170,91 @@ fn programmi_dal_terminale() {
     t.0.key(Key::Char('w'), Mods { ctrl: true, shift: true, ..Mods::NONE });
     t.wait(500);
     assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Un'app preparata dall'officina: comando nel Terminale, finestra sua, file suoi che restano.
+#[test]
+fn app_installata() {
+    use haiku_pkg::capo::{Capo, Voce};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let eco = include_bytes!("../../apps/bin/linux-eco-x86_64.elf");
+    let file: [(&str, &[u8], u32); 3] = [("usr/bin/eco2", eco, 1), ("usr/bin/prova", b"eco2", 2), ("usr/share/dati", &[7; 100_000], 0)];
+    let mut v: Vec<Voce> = file.iter().map(|f| Voce { path: f.0.into(), at: 0, size: f.1.len() as u64, sha256: [0; 32], flags: f.2 }).collect();
+    let (mut b, _) = Capo::build("id = \"linux.prova\"\nname = \"Prova\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"usr/bin/prova\"\norigin = \"linux\"\ncommands = \"prova,eco2\"\n", &mut v).unwrap();
+    for (v, f) in v.iter().zip(&file) {
+        b.resize(v.at as usize, 0);
+        b.extend(f.1);
+    }
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let mut o = Banco::default();
+    o.riceve(&d.fs, &b).unwrap();
+    let n = o.finisce(&mut d.fs, 1).unwrap();
+    let docs = d.fs.docs;
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.term().cd(docs);
+    assert_eq!(t.run("echo ciao | prova | eco2 > uscita.txt; cat uscita.txt; which prova"), "ciao\nprova: comando dell'app Prova");
+    // Scrive in casa sua: lì resta, e la scrivania non la vede.
+    t.run("echo mio | prova /home/user/.nota; echo $?");
+    assert!(String::from_utf8_lossy(&pacchetti::casa("linux.prova").unwrap()).contains("mio\n"));
+    let prima = pacchetti::casa("linux.prova");
+    t.run("echo altro | prova altro.txt");
+    assert_eq!((pacchetti::casa("linux.prova"), t.file("altro.txt")), (prima, "altro\n".into()));
+    // La sua finestra: il programma dentro, coi tasti; chi non ha preso tutto lo schermo lascia il Terminale aperto.
+    t.1 = t.0.open(AppKind::Pkg(n), None);
+    t.disegna();
+    t.wait(50);
+    t.text("dentro\n");
+    t.wait(50);
+    assert_eq!(t.term().views[0].sh.wait.as_ref().unwrap().run.vt.as_ref().unwrap().row(1).0, "dentro");
+    t.ctrl('d');
+    t.wait(50);
+    assert!(t.term().views[0].sh.wait.is_none());
+    assert_eq!(t.run("which eco2"), "eco2: comando dell'app Prova");
+    // Nel Cestino: il comando non c'è più e la finestra si chiude.
+    assert_eq!(t.run("apt remove prova"), "prova: nel Cestino");
+    t.wait(50);
+    assert!(t.0.app_of(t.1).is_none());
+}
+
+/// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
+/// `cargo test --release --test linux -- --ignored`.
+#[test]
+#[ignore = "scarica da archive.ubuntu.com"]
+fn apt_install() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(include_bytes!("../../apps/bin/officina-x86_64.gz"));
+    PORTA.store(0, Ordering::Relaxed);
+    let nome = std::env::var("NOME").unwrap_or("htop".into());
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let id = d.open(AppKind::Terminal, None);
+    let mut t = T(d, id, 1000);
+    t.text(&format!("apt install {nome}\n"));
+    let t0 = Instant::now();
+    let mut detto = String::new();
+    while let Some(o) = &t.term().views[0].sh.officina {
+        assert!(t0.elapsed().as_secs() < 100, "troppo lenta: {detto}");
+        let chiede = o.stato == Stato::Chiede;
+        if o.b.testo != detto {
+            detto = o.b.testo.clone();
+            println!("{:6} ms {}% {detto}", t0.elapsed().as_millis(), o.b.percento);
+        }
+        if chiede {
+            t.text("s");
+        }
+        t.wait(10);
+    }
+    println!("{} ms\n{}", t0.elapsed().as_millis(), t.term().views[0].lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"));
+    let n = pacchetti::comando(&t.0.fs, &nome).expect("non è installata").0;
+    t.1 = t.0.open(AppKind::Pkg(n), None);
+    t.disegna();
+    t.wait(1500);
+    let v = &t.term().views[0];
+    let w = v.sh.wait.as_ref().map(|w| (w.run.vt.as_ref().map(|v| (0..v.rows).map(|y| v.row(y).0).collect::<Vec<_>>().join("\n")), w.run.missing()));
+    println!("{:?} {:?}", v.sh.size, v.area);
+    println!("{}\n{:?}", v.lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"), w.as_ref().map(|w| &w.1));
+    println!("{}", w.and_then(|w| w.0).unwrap_or_default());
 }

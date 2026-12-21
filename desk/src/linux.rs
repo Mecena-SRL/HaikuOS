@@ -4,14 +4,17 @@
 //! Il kernel dà la macchina con `set_hooks`; senza, i programmi Linux non partono e lo dicono.
 use crate::fs::{Fs, Id, Kind};
 use crate::vt::Vt;
+use crate::pacchetti::{self, SuDisco};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_cushion::files::{Files, Stat, Tree, What};
+use haiku_cushion::files::{Files, Source, Stat, Tree, What};
 use haiku_cushion::net::Net;
 use haiku_cushion::{Machine, Session, World, EACCES, EEXIST, EIO, ENOENT, ENOEXEC, ENOMEM, ENOSPC, ENOTEMPTY, EPERM, EXDEV};
+use haiku_pkg::capo::{capo_len, Capo, Voce};
 
 #[derive(Clone, Copy)]
 pub struct Hooks {
@@ -25,6 +28,8 @@ pub struct Hooks {
     pub free: fn() -> (usize, usize),
     /// La rete per un programma che ha il permesso. Buttarla chiude le sue connessioni.
     pub net: fn() -> Box<dyn Net>,
+    /// Il programma che prepara le app dai pacchetti (`apps/officina`), in gzip; vuoto se non c'è.
+    pub officina: &'static [u8],
 }
 
 static mut HOOKS: Option<Hooks> = None;
@@ -34,7 +39,7 @@ pub fn set_hooks(h: Hooks) {
     // SAFETY: scritto una volta all'avvio, prima che la scrivania legga.
     unsafe { HOOKS = Some(h) };
 }
-fn hooks() -> Option<Hooks> {
+pub(crate) fn hooks() -> Option<Hooks> {
     // SAFETY: vedi `set_hooks`.
     unsafe { *core::ptr::addr_of!(HOOKS) }
 }
@@ -51,6 +56,10 @@ const FILE_MAX: usize = 32 << 20;
 const OUT_MAX: usize = 16 << 20;
 /// Secondi fra il 1970 e il 1/1/2026, da cui la scrivania conta i minuti.
 const Y2026: u64 = 1_767_225_600;
+/// Dove un'app installata tiene i suoi file: solo lei li vede, e restano fra una volta e l'altra.
+pub const CASA: &str = "/home/user";
+/// Quanto può tenerci.
+const CASA_MAX: u64 = 64 << 20;
 
 /// Quello che il programma vede.
 pub struct Root {
@@ -85,6 +94,61 @@ impl Root {
             let _ = tree.put(&format!("/etc/{p}"), What::File, t.into_bytes(), false);
         }
         Root { tree, mounts: Vec::new(), open: BTreeMap::new(), times: BTreeMap::new(), exec: BTreeMap::new(), dirty: BTreeSet::new() }
+    }
+
+    /// Il mondo di un'app installata: i file del suo pacchetto, letti dal disco man mano, e quelli suoi.
+    pub fn app(user: &str, d: SuDisco, c: &Capo, casa: Option<&Rc<Vec<u8>>>) -> Root {
+        let mut r = Root::new(user, CASA);
+        r.metti("", &(Rc::new(d) as Rc<dyn Source>), c);
+        if let Some(b) = casa {
+            if let Some(Ok(c)) = capo_len(b).map(|n| n.and_then(|n| Capo::parse(b.get(..n).unwrap_or(&[]), (b.len() + haiku_pkg::TAIL) as u64))) {
+                r.metti(CASA, &(b.clone() as Rc<dyn Source>), &c);
+            }
+        }
+        r
+    }
+
+    fn metti(&mut self, base: &str, d: &Rc<dyn Source>, c: &Capo) {
+        for v in &c.files {
+            let p = format!("{base}/{}", v.path);
+            // Un file che non trova posto manca e basta: se serviva lo dirà il programma.
+            let _ = if v.flags & haiku_pkg::LINK != 0 {
+                let mut to = alloc::vec![0; v.size.min(4096) as usize];
+                let n = d.read(v.at, &mut to);
+                to.truncate(n);
+                self.tree.put(&p, What::Link, to, false)
+            } else {
+                self.tree.put_part(&p, d, v.at, v.size, v.flags & haiku_pkg::EXEC != 0)
+            };
+        }
+    }
+
+    /// I file di `CASA`, in un pezzo solo (com'è fatto: `capo.rs`). `None` se sono troppi.
+    fn casa(&self) -> Option<Vec<u8>> {
+        let t = &self.tree;
+        let mut dirs = alloc::vec![(CASA.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| t.child(d, p))?, String::new())];
+        let (mut voci, mut ids) = (Vec::new(), Vec::new());
+        while let Some((d, pre)) = dirs.pop() {
+            for (n, i) in t.list(d) {
+                let (path, Some(s)) = (format!("{pre}{n}"), t.stat(i)) else { continue };
+                if s.what == What::Dir {
+                    dirs.push((i, path + "/"));
+                } else if haiku_pkg::safe_path(path.as_bytes()).is_ok() {
+                    voci.push(Voce { path, at: 0, size: s.size, sha256: [0; 32], flags: if s.what == What::Link { haiku_pkg::LINK } else { s.exec as u32 * haiku_pkg::EXEC } });
+                    ids.push(i);
+                }
+            }
+        }
+        if voci.iter().map(|v| v.size).sum::<u64>() > CASA_MAX {
+            return None;
+        }
+        let (mut b, fine) = Capo::build("", &mut voci).ok()?;
+        b.try_reserve_exact(fine as usize - b.len()).ok()?;
+        for (v, i) in voci.iter().zip(ids) {
+            b.resize(v.at as usize, 0);
+            b.extend(t.data(i));
+        }
+        Some(b)
     }
 
     /// Mostra al programma `id`, al suo percorso vero. La radice intera no: vedrebbe tutto.
@@ -339,6 +403,10 @@ pub struct Run {
     /// Chi risponde dei permessi (`perms`), e la rete se ce l'ha.
     chi: String,
     net: Option<Box<dyn Net>>,
+    /// È del sistema (l'officina): la rete non si chiede.
+    pub di_sistema: bool,
+    /// App installata: i file suoi com'erano all'inizio. Se cambiano si salvano alla fine.
+    casa: Option<Rc<Vec<u8>>>,
 }
 
 impl Run {
@@ -364,12 +432,31 @@ impl Run {
             e => format!("non parte (errore {e})"),
         })?;
         s.max_pages = pages / 4 * 3;
-        match input {
-            Some(b) => s.feed(b),
-            None if tty.is_none() => s.feed(Vec::new()),
-            None => {}
+        if let Some(b) = input {
+            s.feed(b);
         }
-        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None })
+        Ok(Run { s, root, vt: tty.map(|(c, r)| Vt::new(c as usize, r as usize)), out: Vec::new(), err: Vec::new(), flushed: 0, chi: chi.into(), net: None, di_sistema: false, casa: None })
+    }
+
+    /// Avvia il programma `path` (un percorso nel pacchetto) dell'app installata `n`; `monta`: i file e le
+    /// cartelle della persona che vede.
+    pub fn app(fs: &mut Fs, n: u8, path: &str, monta: &[Id], args: &[String], env: &[(String, String)], cwd: &str, tty: Option<(u16, u16)>, input: Option<Vec<u8>>) -> Result<Run, String> {
+        let (d, c) = pacchetti::a_pezzi(fs, n)?;
+        let id = pacchetti::chiave(n);
+        let casa = Rc::new(pacchetti::casa(&id).unwrap_or_default());
+        let mut root = Root::app(&fs.node(fs.home).name, d, &c, Some(&casa));
+        monta.iter().for_each(|&i| root.mount(fs, i));
+        let mut r = Run::start(fs, root, &id, &format!("/{path}"), args, env, cwd, tty, input)?;
+        r.casa = Some(casa);
+        Ok(r)
+    }
+
+    /// Salva i file dell'app, se sono cambiati.
+    fn salva(&mut self) {
+        let Some(prima) = self.casa.take() else { return };
+        if let Some(b) = self.root.casa().filter(|b| *b != *prima && !(prima.is_empty() && b.len() < 32)) {
+            pacchetti::salva_casa(&self.chi, &b);
+        }
     }
 
     /// Fa girare il programma per `ns`. Vero se ha scritto qualcosa o ha finito.
@@ -380,7 +467,7 @@ impl Run {
         // Il permesso si può dare e togliere mentre gira.
         let (decisi, concessi) = crate::perms::get(&self.chi);
         self.s.may_ask = decisi & NET == 0;
-        if concessi & NET == 0 {
+        if concessi & NET == 0 && !self.di_sistema {
             self.net = None;
         } else {
             self.net.get_or_insert_with(h.net);
@@ -414,6 +501,9 @@ impl Run {
             self.flushed = now;
             self.root.flush(fs);
         }
+        if self.s.code.is_some() {
+            self.salva();
+        }
         new || self.s.code.is_some()
     }
 
@@ -430,6 +520,13 @@ impl Run {
     /// Il programma è fermo: vuole la rete e la persona non ha ancora deciso.
     pub fn asks_net(&self) -> bool {
         self.s.asks_net && crate::perms::get(&self.chi).0 & NET == 0
+    }
+    pub fn domanda(&self) -> String {
+        let chi = (self.chi != TERMINALE).then(|| pacchetti::nome_di(&self.chi)).flatten();
+        match chi {
+            Some(n) => format!("«{n}» {}", crate::lang::tr("vuole usare la rete. La permetti? s = sì, n = no")),
+            None => crate::lang::tr("Questo programma vuole usare la rete. La permetti ai programmi Linux del Terminale? s = sì, n = no").into(),
+        }
     }
     pub fn allow_net(&mut self, yes: bool) {
         self.s.asks_net = false;
@@ -457,6 +554,7 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        self.salva();
         if let Some(m) = hooks().and_then(|h| (h.machine)()) {
             self.s.close(m);
         }

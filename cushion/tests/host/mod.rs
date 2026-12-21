@@ -318,6 +318,7 @@ impl Files for Real {
 }
 
 /// Rete di prova: ogni indirizzo porta al server `port` di questa macchina; il solo nome che esiste è `prova.test`.
+/// Con `port` 0 è la rete vera, per le prove che si lanciano a mano.
 #[derive(Default)]
 pub struct Wire {
     port: u16,
@@ -333,11 +334,14 @@ impl Wire {
 
 impl Net for Wire {
     fn connect(&self, to: SocketAddr) -> Result<u32, i64> {
-        let port = if to.port() == 80 { self.port } else { 1 };
+        let (port, ip) = match to {
+            SocketAddr::V4(a) if self.port == 0 => (a.port(), a.ip().octets()),
+            _ => (if to.port() == 80 { self.port } else { 1 }, [127, 0, 0, 1]),
+        };
         // SAFETY: socket nuovo, dato subito a `TcpStream`; indirizzo valido per la durata della chiamata.
         let s = unsafe {
             let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_NONBLOCK, 0);
-            let a = libc::sockaddr_in { sin_family: 2, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes([127, 0, 0, 1]) }, sin_zero: [0; 8] };
+            let a = libc::sockaddr_in { sin_family: 2, sin_port: port.to_be(), sin_addr: libc::in_addr { s_addr: u32::from_ne_bytes(ip) }, sin_zero: [0; 8] };
             libc::connect(fd, (&a as *const libc::sockaddr_in).cast(), 16);
             TcpStream::from_raw_fd(fd)
         };
@@ -367,6 +371,10 @@ impl Net for Wire {
         self.c.borrow_mut().remove(&c).expect("chiusa due volte");
     }
     fn resolve(&self, name: &str, v6: bool) -> Option<Vec<IpAddr>> {
+        if self.port == 0 {
+            use std::net::ToSocketAddrs;
+            return Some((name, 80).to_socket_addrs().ok()?.map(|a| a.ip()).filter(|a| a.is_ipv6() == v6).collect());
+        }
         Some(if name == "prova.test" && !v6 { vec![[10, 1, 2, 3].into()] } else { vec![] })
     }
 }

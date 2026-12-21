@@ -192,6 +192,38 @@ fn reflink_and_dedup() {
     assert!(f4 >= f0 - 16 * 4096);
 }
 
+/// Un file solo con la deduplica, in un dataset che non la usa.
+#[test]
+fn share_one_file() {
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.find("root").unwrap();
+    // Dati che non si comprimono.
+    let mut x = 7u64;
+    let lib: Vec<u8> = (0..1 << 20).map(|_| { x = x.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1); (x >> 56) as u8 }).collect();
+    let mut used = |p: &mut Pool, n: &str, share: bool, head: u8| {
+        let (f0, _) = p.space();
+        let i = p.create(fs, n).unwrap();
+        if share {
+            p.share(fs, i).unwrap();
+        }
+        // Come un'app: cose sue, poi la libreria comune a un multiplo di 64 KB.
+        p.write(fs, i, 0, &pat(1000, head)).unwrap();
+        for (k, c) in lib.chunks(100_000).enumerate() {
+            p.write(fs, i, 65536 + k as u64 * 100_000, c).unwrap();
+        }
+        p.sync().unwrap();
+        f0 - p.space().0
+    };
+    assert!(used(&mut p, "/a", true, 1) >= 1 << 20);
+    assert!(used(&mut p, "/b", true, 2) < 40 * 4096, "la libreria non si riscrive");
+    assert!(used(&mut p, "/c", false, 4) >= 1 << 20, "gli altri file no");
+    p.unlink(fs, "/a").unwrap();
+    p.sync().unwrap();
+    assert_eq!(p.read_file(fs, "/b").unwrap()[65536..], lib[..]);
+    clean(&mut p);
+}
+
 #[test]
 fn compression_saves_space() {
     let d = disk(64);
