@@ -386,6 +386,29 @@ impl Gestionale {
         let tb = &self.base.tables[self.t];
         user(o, x, y, w - fs * 2, fs + 6, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
         y += fs * 3;
+        // Prima dei campi, le righe figlie per tabella (le righe della fattura): cifra e «+ Nuova riga» collegata.
+        let back = self.base.links_to(self.t, ri);
+        let name = self.base.tables[self.t].name.clone();
+        let kids: Vec<usize> = (0..self.base.tables.len()).filter(|&t| self.base.tables[t].fields.iter().any(|f| f.kind == Kind::Link(name.clone()))).collect();
+        for ct in kids {
+            let tb = &self.base.tables[ct];
+            let num = tb.fields.iter().rposition(|f| matches!(f.kind, Kind::Formula(_) | Kind::Num));
+            y += 8;
+            label(o, x, y, w, fs - 2, ACCENT, 1 | 4, &tb.name.to_uppercase());
+            y += fs * 2;
+            for &(_, r2) in back.iter().filter(|b| b.0 == ct) {
+                user(o, x, y, w - fs * 6, fs, ACCENT, 0, &self.base.tables[ct].title(r2));
+                if let Some(v) = num.and_then(|k| self.base.value(ct, r2, k)) {
+                    user(o, x, y, w, fs, TEXT2, 2, &show(&v));
+                }
+                self.hits.push(([x, y - 4, w, fs * 2], Hit::Go(ct, r2)));
+                y += fs * 2;
+            }
+            label(o, x, y, w, fs, ACCENT, 0, "+ Nuova riga");
+            self.hits.push(([x, y - 4, w, fs * 2], Hit::NewChild(ct)));
+            y += fs * 2 + 12;
+        }
+        let tb = &self.base.tables[self.t];
         let rh = fs * 2 + 10;
         self.in_card = true;
         for f in 0..tb.fields.len() {
@@ -396,18 +419,6 @@ impl Gestionale {
             y += rh;
         }
         self.in_card = false;
-        let back = self.base.links_to(self.t, ri);
-        if !back.is_empty() {
-            y += 8;
-            label(o, x, y, w, fs - 2, ACCENT, 1, "COLLEGATA DA");
-            y += fs * 2;
-            for (t, r2) in back {
-                let s = format!("{} · {}", self.base.tables[t].name, self.base.tables[t].title(r2));
-                user(o, x, y, w, fs, ACCENT, 0, &s);
-                self.hits.push(([x, y - 4, w, fs * 2], Hit::Go(t, r2)));
-                y += fs * 2;
-            }
-        }
         if page {
             label(o, x, y + 16, w, fs, SEAL, 0, &self.msg);
         }

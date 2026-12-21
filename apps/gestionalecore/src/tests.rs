@@ -141,6 +141,22 @@ fn chat_e_prova() {
     g.key(13);
     assert_eq!(g.base.tables[g.t].rows[0].cells[4], "Pagata");
     assert!(g.msg.contains("Stato = Pagata") && g.base.filo.last().unwrap().1.contains("«Pagata»"));
+    // Dalla scheda della fattura: «+ Nuova riga» nelle Righe, già collegata, si scrive subito.
+    let mut o = Vec::new();
+    g.m.w = 1280;
+    g.paint(&mut o);
+    let ct = g.base.table("Righe").unwrap();
+    assert!(g.hits.iter().any(|h| h.1 == Hit::NewChild(ct)));
+    g.click_hit(Hit::NewChild(ct));
+    assert_eq!((g.t, g.edit.as_deref()), (ct, Some("")));
+    let r = g.sel.unwrap();
+    assert_eq!(g.base.tables[ct].rows[r].cells[1], "1");
+    // Numerazione per anno: la prima fattura del 2027 è la 1, il giorno è oggi.
+    let f = g.base.table("Fatture").unwrap();
+    let n = g.base.add_row_oggi(f, "2027-01-02");
+    assert_eq!((g.base.tables[f].rows[n].cells[0].as_str(), g.base.tables[f].rows[n].cells[2].as_str()), ("1", "2027-01-02"));
+    let n = g.base.add_row_oggi(f, "2026-12-21");
+    assert_eq!(g.base.tables[f].rows[n].cells[0], "3");
 }
 
 /// Officina: schermata nuova, elementi posati per nome, il dietro si fa da sé, una domanda, il Filo.

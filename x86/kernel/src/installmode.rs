@@ -73,7 +73,7 @@ impl Installer {
         match self.cmd.take() {
             Some(Cmd::Quit) => return true,
             Some(Cmd::Reboot) => crate::acpi::reboot(),
-            Some(Cmd::Install(i)) => {
+            Some(Cmd::Install(i, mode)) => {
                 self.paint(f);
                 let tar = mem::inst_module().unwrap_or(&[]);
                 let dev = self.w.disks[i].dev.clone();
@@ -82,7 +82,7 @@ impl Installer {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, tar, &seed, &mut step);
+                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &mut step);
                 console::puts(match &r {
                     Ok(()) => "[ok] installazione: fatto\n",
                     Err(_) => "[ERRORE] installazione non riuscita\n",

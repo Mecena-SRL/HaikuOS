@@ -365,6 +365,20 @@ impl Base {
         tb.rows.len() - 1
     }
 
+    /// Riga nuova fatta oggi (`AAAA-MM-GG`): se la tabella ha un progressivo e una data, la data è oggi e il
+    /// numero riparte ogni anno (fattura 1 del 2027 dopo la 48 del 2026).
+    pub fn add_row_oggi(&mut self, t: usize, oggi: &str) -> usize {
+        let r = self.add_row(t);
+        let tb = &mut self.tables[t];
+        let Some(d) = tb.fields.iter().position(|f| f.kind == Kind::Date).filter(|_| oggi.len() >= 4) else { return r };
+        for s in (0..tb.fields.len()).filter(|&f| tb.fields[f].kind == Kind::Serial) {
+            let anno = tb.rows[..r].iter().filter(|x| x.cells[d].get(..4) == oggi.get(..4));
+            tb.rows[r].cells[s] = format!("{}", anno.filter_map(|x| x.cells[s].parse::<u32>().ok()).max().unwrap_or(0) + 1);
+            tb.rows[r].cells[d] = oggi.into();
+        }
+        r
+    }
+
     /// Toglie la riga e i collegamenti che la indicano.
     pub fn remove_row(&mut self, t: usize, r: usize) {
         let id = self.tables[t].rows.remove(r).id;

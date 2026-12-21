@@ -33,7 +33,7 @@ fn installa_su_disco_vuoto() {
     ];
     assert_eq!(install::untar(&tar(&files)).len(), 5);
     let mut steps = Vec::new();
-    install::install(&d, &tar(&files), b"seme", &mut |s| steps.push(s)).unwrap();
+    install::install(&d, &tar(&files), b"seme", install::Mode::Auto, &mut |s| steps.push(s)).unwrap();
     assert_eq!(steps, [1, 2, 3, 4]);
     let (t, h) = Table::read(&d).unwrap();
     assert!(h.ok());
@@ -93,8 +93,46 @@ fn procedura_guidata() {
     assert_eq!(w.sel, None, "disco da 1 GB rifiutato");
     w.handle(Act::Pick(1));
     w.handle(Act::Next);
+    assert_eq!(w.step, Step::Layout);
+    w.handle(Act::Layout(2));
+    assert_eq!(w.lay, None, "disco vuoto: niente spazio libero «accanto»");
+    w.handle(Act::Layout(3));
+    w.handle(Act::Next);
+    assert_eq!(w.step, Step::Manual);
+    w.handle(Act::Back);
+    w.handle(Act::Layout(0));
+    w.handle(Act::Next);
     assert_eq!(w.step, Step::Confirm);
-    assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1)));
+    assert_eq!(w.handle(Act::Next), Some(Cmd::Install(1, install::Mode::Auto)));
     w.step = Step::Done;
     assert_eq!(w.handle(Act::Next), Some(Cmd::Reboot));
+}
+
+fn files() -> Vec<u8> {
+    tar(&[("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k"), ("boot/grub/grub.cfg", b"m")])
+}
+
+#[test]
+fn partizione_unica_e_accanto() {
+    use haiku_disks::gpt::Guid;
+    use haiku_disks::ops::{self, Format, Op, View};
+    let d: Dev = sector::share(Box::new(MemDev::new(4 * 256 * 1024)));
+    // Prima un altro sistema: GPT con una partizione da 1 GiB all'inizio.
+    let (v, _) = View::load(&d, Default::default());
+    let g = Guid([7; 16]);
+    let ops = [Op::NewTable { disk_guid: g }, Op::Create { guid: Guid([9; 16]), first: 2048, sectors: 2 << 20, kind: Kind::BasicData, name: "Altro".into(), format: Format::Wipe }];
+    ops::apply(&d, &v, &ops, b"x").unwrap();
+    install::install(&d, &files(), b"seme", install::Mode::Free, &mut |_| {}).unwrap();
+    let (t, _) = Table::read(&d).unwrap();
+    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::BasicData, Kind::Efi, Kind::Kintsugi]);
+    assert_eq!((t.parts[0].first, t.parts[0].name.as_str()), (2048, "Altro"));
+    assert_eq!(slots::read(&d), None, "senza slot niente grubenv");
+    // Poi cancella tutto con la partizione unica: due partizioni, nessuno slot.
+    install::install(&d, &files(), b"seme", install::Mode::Single, &mut |_| {}).unwrap();
+    let (t, _) = Table::read(&d).unwrap();
+    assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::Kintsugi]);
+    // E reinstalla in automatico sopra il vecchio schema.
+    install::install(&d, &files(), b"seme", install::Mode::Auto, &mut |_| {}).unwrap();
+    assert_eq!(Table::read(&d).unwrap().0.parts.len(), 4);
+    assert_eq!(slots::build(&d, b'a'), Some(install::build()));
 }

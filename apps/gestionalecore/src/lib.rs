@@ -77,6 +77,8 @@ pub(crate) enum Hit {
     Piece(usize),
     /// Officina: apre o chiude la mappa del programma.
     Map,
+    /// Scheda: riga nuova nella tabella figlia, già collegata alla riga aperta.
+    NewChild(usize),
 }
 
 pub struct Gestionale {
@@ -263,7 +265,7 @@ impl Gestionale {
 
     pub fn new_row(&mut self) {
         self.snap();
-        let r = self.base.add_row(self.t);
+        let r = self.base.add_row_oggi(self.t, &self.today);
         (self.sel, self.col) = (Some(r), 0);
         self.edit = Some(String::new());
         self.page = self.narrow();
@@ -655,6 +657,21 @@ impl Gestionale {
                     let n = self.base.tables[t].name.clone();
                     self.answer(a, n);
                 }
+            }
+            Hit::NewChild(ct) => {
+                let (Some(p), t) = (self.sel, self.t) else { return true };
+                let id = self.base.tables[t].rows[p].id;
+                let name = self.base.tables[t].name.clone();
+                self.snap();
+                let r = self.base.add_row_oggi(ct, &self.today);
+                let tb = &mut self.base.tables[ct];
+                if let Some(k) = tb.fields.iter().position(|f| f.kind == Kind::Link(name.clone())) {
+                    tb.rows[r].cells[k] = format!("{id}");
+                }
+                let first = tb.fields.iter().position(|f| matches!(f.kind, Kind::Text | Kind::Long | Kind::Num)).unwrap_or(0);
+                self.open_table(ct);
+                (self.sel, self.col, self.page) = (Some(r), first, self.narrow());
+                self.edit = Some(String::new());
             }
             Hit::Go(t, r) => {
                 self.open_table(t);
