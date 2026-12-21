@@ -91,12 +91,13 @@ Fatto:
 - **Avvio:**
   - nella nuova scrivania (`haiku-desk`) Dischi è un'app di sistema: Attività → Sistema, oppure ricerca per «dischi», «partizioni», «formatta», «ssd» e simili;
   - F7 la apre da qualunque punto, ma non dalla schermata di blocco né quando l'app davanti usa F7 per sé (pannelli di File e Anteprima, `Desk::claims`);
-  - il kernel la esegue a schermo intero, a piena risoluzione (`x86/kernel/src/diskmode.rs`, `desk.rs`);
-  - F7 o Esc torna alla scrivania.
+  - dal 21/12/2026, nel kernel x86 con la nuova scrivania, è una finestra come le altre (`desk/src/apps/dischi.rs`: la vista sta nella scrivania, il modello resta qui; il kernel le dà i dischi con `dischi::set_host`): larga = isola dei dispositivi e pagina, stretta (PSP, telefono) = elenco poi pagina; F9 la barra, Ctrl+W chiude; vedi `docs/carta-e-luce.md` §6;
+  - lo schermo intero (`x86/kernel/src/diskmode.rs`, F7 o Esc per tornare) resta nella scrivania classica a heap piccolo, nell'installer grafico (`diskmode::disk_list`) e su ARM64.
 - **Comandi:**
   - mouse sui pulsanti, sulla mappa e sulla lista;
   - frecce per le righe, Tab per cambiare disco;
-  - nelle finestre: Invio conferma, Esc annulla, frecce cambiano la taglia, tastiera per i nomi.
+  - nelle finestre: Invio conferma, Esc annulla, frecce cambiano la taglia, tastiera per i nomi;
+  - solo nella finestra della scrivania: Ctrl+N nuova partizione, Canc elimina, Ctrl+Z annulla l'ultima, Ctrl+Invio applica; nei dialoghi Su, Giù e Tab passano da una riga all'altra.
 - **Dischi:** sono gli stessi dispositivi del file system di sistema (`kfs::disks()`), condivisi e non copiati, con il modello da IDENTIFY e il bus.
 - **Protezioni del pool di sistema montato:**
   - le sue partizioni sono protette: niente eliminazione, formattazione, cambio di tipo o ridimensionamento;
