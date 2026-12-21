@@ -47,6 +47,11 @@ impl Installer {
                         self.act(Act::Pick(i));
                     }
                 }
+                (_, Some(Key::Up | Key::Down)) if self.w.step == Step::Layout => {
+                    let n = wizard::MODES.len();
+                    let i = self.w.lay.unwrap_or(0);
+                    self.act(Act::Layout(if key == Some(Key::Up) { (i + n - 1) % n } else { (i + 1) % n }));
+                }
                 _ => {}
             },
             Input::Mouse { dx, dy, left } => {
