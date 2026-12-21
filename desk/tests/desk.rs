@@ -4193,7 +4193,7 @@ fn menu_del_file_e_proprieta() {
     clic(&mut d, jpg, SCHEDA);
     // Il nome: un clic lo apre, Invio lo cambia.
     clic(&mut d, jpg, NOME);
-    d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE }); // sceglie tutto: scrivere lo sostituisce
     for c in "Mare.jpg".chars() {
         d.key(Key::Char(c), Mods::NONE);
     }
