@@ -21,7 +21,7 @@ pub struct Installer {
 
 impl Installer {
     pub fn new(w: i32, h: i32) -> Box<Installer> {
-        Box::new(Installer { w: Wizard::new(crate::diskmode::disk_list()), s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None })
+        Box::new(Installer { w: Wizard::new(crate::diskmode::disk_list().into_iter().filter(|d| !d.boot).collect()), s: Screen { w, h }, mx: w / 2, my: h / 2, left: false, dirty: true, cmd: None })
     }
 
     fn act(&mut self, a: Act) {
