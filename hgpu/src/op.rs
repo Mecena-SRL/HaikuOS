@@ -188,6 +188,25 @@ impl Op {
         .flatten()
     }
 
+    /// Cambia tutti i registri, letti e scritti.
+    pub(crate) fn map(&mut self, f: impl Fn(R) -> R) {
+        match self {
+            Op::Const(d, _) | Op::Param(d, _) | Op::Sys(d, _) => *d = f(*d),
+            Op::BreakIf(a) | Op::NextIf(a) | Op::If(a) => *a = f(*a),
+            Op::Un(_, d, a) | Op::Load(d, _, a) | Op::Store(_, d, a) => (*d, *a) = (f(*d), f(*a)),
+            Op::Bin(_, d, a, b) | Op::Atom(_, d, _, a, b) => (*d, *a, *b) = (f(*d), f(*a), f(*b)),
+            Op::Tri(_, d, a, b, c) | Op::Cas(d, _, a, b, c) => (*d, *a, *b, *c) = (f(*d), f(*a), f(*b), f(*c)),
+            Op::Barrier | Op::Loop | Op::EndLoop | Op::Else | Op::EndIf => {}
+        }
+    }
+
+    pub(crate) fn set_dst(&mut self, r: R) {
+        match self {
+            Op::Const(d, _) | Op::Param(d, _) | Op::Sys(d, _) | Op::Un(_, d, _) | Op::Bin(_, d, ..) | Op::Tri(_, d, ..) | Op::Load(d, ..) | Op::Atom(_, d, ..) | Op::Cas(d, ..) => *d = r,
+            _ => {}
+        }
+    }
+
     /// Memoria toccata.
     pub fn mem(&self) -> Option<Mem> {
         match *self {

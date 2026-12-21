@@ -201,6 +201,60 @@ pub fn cos<C: Calc>(c: &mut C, x: C::V) -> C::V {
     wave(c, x, 1)
 }
 
+/// Parte intera senza l'istruzione: passa dagli interi, da 2^23 in su x è già intero.
+pub fn trunc_int<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let a = c.un(U::FAbs, x);
+    let t = c.un(U::FToI, a);
+    let t = c.un(U::IToF, t);
+    let small = c.bf(B::FLt, a, 8_388_608.0);
+    let r = c.sel(small, t, a);
+    signed(c, r, x)
+}
+
+/// Bit a uno, sommati a coppie, a quattro, a otto.
+pub fn ones<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let h = c.bk(B::Shr, x, 1);
+    let h = c.bk(B::And, h, 0x5555_5555);
+    let x = c.bin(B::Sub, x, h);
+    let h = c.bk(B::Shr, x, 2);
+    let h = c.bk(B::And, h, 0x3333_3333);
+    let x = c.bk(B::And, x, 0x3333_3333);
+    let x = c.bin(B::Add, x, h);
+    let h = c.bk(B::Shr, x, 4);
+    let x = c.bin(B::Add, x, h);
+    let x = c.bk(B::And, x, 0x0f0f_0f0f);
+    let x = c.bk(B::Mul, x, 0x0101_0101);
+    c.bk(B::Shr, x, 24)
+}
+
+/// Riempie di uno tutto ciò che sta sotto il bit più alto, poi conta: zero dà `!0`.
+pub fn msb<C: Calc>(c: &mut C, mut x: C::V) -> C::V {
+    for s in [1, 2, 4, 8, 16] {
+        let h = c.bk(B::Shr, x, s);
+        x = c.bin(B::Or, x, h);
+    }
+    let n = c.un(U::Ones, x);
+    c.bk(B::Sub, n, 1)
+}
+
+pub fn lsb<C: Calc>(c: &mut C, x: C::V) -> C::V {
+    let z = c.k(0);
+    let n = c.bin(B::Sub, z, x);
+    let low = c.bin(B::And, x, n);
+    c.un(U::Msb, low)
+}
+
+pub fn rev<C: Calc>(c: &mut C, mut x: C::V) -> C::V {
+    for (s, m) in [(1, 0x5555_5555), (2, 0x3333_3333), (4, 0x0f0f_0f0f), (8, 0x00ff_00ff), (16, 0xffff)] {
+        let a = c.bk(B::Shr, x, s);
+        let a = c.bk(B::And, a, m);
+        let b = c.bk(B::And, x, m);
+        let b = c.bk(B::Shl, b, s);
+        x = c.bin(B::Or, a, b);
+    }
+    x
+}
+
 /// Mezzo float nei 16 bit bassi, arrotondato al più vicino pari.
 pub fn to_half<C: Calc>(c: &mut C, x: C::V) -> C::V {
     let a = c.un(U::FAbs, x);
@@ -219,12 +273,13 @@ pub fn to_half<C: Calc>(c: &mut C, x: C::V) -> C::V {
     let big = c.bk(B::Ge, a, 0x477f_f000); // da 65520 in su è infinito
     let inf = c.k(0x7c00);
     let r = c.sel(big, inf, r);
-    let nan = c.bk(B::Ge, a, INF + 1);
-    let q = c.k(0x7e00);
-    let r = c.sel(nan, q, r);
     let s = c.bk(B::Shr, x, 16);
     let s = c.bk(B::And, s, 0x8000);
-    c.bin(B::Or, r, s)
+    let r = c.bin(B::Or, r, s);
+    // Un solo NaN, senza segno: quello di un NaN cambia da un processore all'altro.
+    let nan = c.bk(B::Ge, a, INF + 1);
+    let q = c.k(0x7e00);
+    c.sel(nan, q, r)
 }
 
 /// Il float del mezzo float nei 16 bit bassi, esatto.
@@ -266,6 +321,16 @@ mod tests {
             for (o, want) in [(U::FTrunc, f.trunc()), (U::FFloor, f.floor()), (U::FCeil, f.ceil()), (U::FRound, f.round_ties_even()), (U::FSqrt, f.sqrt())] {
                 assert!(same(o.eval(x), want), "{o:?}({f:e}) = {:e}, atteso {want:e}", f32::from_bits(o.eval(x)));
             }
+        }
+    }
+
+    #[test]
+    fn ripieghi_sugli_interi() {
+        let c = &mut Conto;
+        for x in samples().take(200_000) {
+            let want = [U::FTrunc, U::Ones, U::Msb, U::Lsb, U::Rev].map(|o| o.eval(x));
+            let got = [trunc_int(c, x), ones(c, x), msb(c, x), lsb(c, x), rev(c, x)];
+            assert!(got == want || f32::from_bits(x).is_nan() && got[1..] == want[1..], "{x:#x}: {got:x?} {want:x?}");
         }
     }
 

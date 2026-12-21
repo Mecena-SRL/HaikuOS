@@ -4727,6 +4727,15 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!(testo(&mut d, id).scelto().as_deref(), Some("cane gattocane"));
     d.type_text("x");
     assert_eq!(testo(&mut d, id).text, "x");
+    // Ctrl+Z annulla nel campo, a passi, e l'app cerca di nuovo; Ctrl+Maiusc+Z ripete.
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d, id).text, "cane gattocane");
+    for _ in 0..3 {
+        d.key(Key::Char('z'), ctrl);
+    }
+    assert_eq!((testo(&mut d, id).text.as_str(), testo(&mut d, id).cur), ("cane", 4));
+    d.key(Key::Char('z'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(testo(&mut d, id).text, "cane ");
     // L'Indice: Esc toglie le lettere, a casella vuota chiude.
     d.show(Overlay::Launcher);
     d.type_text("cal");
