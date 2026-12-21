@@ -309,16 +309,24 @@ impl Server {
         self.focus = None;
     }
 
-    /// Aggiunge o toglie un utente da «chi può usare» il servizio della scheda (vuoto = tutti).
+    /// Utenti, poi gruppi: chi si può scegliere in «chi può usare».
+    fn who_list(&self) -> Vec<(String, Who)> {
+        let u = self.acc.users().iter().map(|u| (u.name.clone(), Who::User(u.uid)));
+        let g = self.acc.groups().iter().map(|g| (format!("{} ({})", g.name, tr("gruppo")), Who::Group(g.gid)));
+        u.chain(g).collect()
+    }
+
+    /// Aggiunge o toglie un utente o gruppo da «chi può usare» il servizio della scheda (vuoto = tutti).
     fn toggle_only(&mut self, k: usize) {
-        let (Some(i), Some(uid)) = (self.svc, self.acc.users().get(k).map(|u| u.uid)) else { return };
+        let Some(i) = self.svc else { return };
+        let Some(w) = self.who_list().get(k).map(|x| x.1) else { return };
         let id = services::CATALOG[i].id;
         let mut only = self.reg.only(id).to_vec();
-        match only.iter().position(|w| *w == Who::User(uid)) {
+        match only.iter().position(|x| *x == w) {
             Some(j) => {
                 only.remove(j);
             }
-            None => only.push(Who::User(uid)),
+            None => only.push(w),
         }
         if self.reg.set_only(&self.acc, self.actor, id, only).is_err() {
             self.note = "Serve un amministratore".into();
@@ -917,7 +925,7 @@ impl Server {
         } else if s.port != 0 {
             h += th.fs_small + 8 + 34 + if two && port != s.port { 36 } else { 0 } + 8;
         }
-        let users: Vec<(String, u32)> = self.acc.users().iter().map(|u| (u.name.clone(), u.uid)).collect();
+        let users = self.who_list();
         if enforced(s.id) {
             h += th.fs_small + 8 + lh + 6 + 30 * users.len() as i32 + 8;
         }
@@ -965,11 +973,11 @@ impl Server {
             p.text_fit(g.x + 14, yy, th.fs_small, tr("Nessuno scelto: lo possono usare tutti."), th.text2, g.w - 28, Weight::Regular);
             yy += lh + 6;
             let only = self.reg.only(s.id).to_vec();
-            for (k, (un, uid)) in users.iter().enumerate() {
+            for (k, (un, w)) in users.iter().enumerate() {
                 let rr = Rect::new(g.x, yy, g.w, 30);
                 p.text_fit(rr.x + 14, rr.cy() - th.fs * 5 / 8, th.fs, un, th.text, rr.w - 80, Weight::Regular);
                 let tg = Rect::new(rr.r() - 52, rr.y + 2, 38, 26);
-                ui::toggle(p, tg, only.contains(&Who::User(*uid)), &th);
+                ui::toggle(p, tg, only.contains(w), &th);
                 self.hits.area(tg, ONLY + k as u16);
                 yy += 30;
             }
