@@ -112,7 +112,7 @@
 
 <!-- 05 ─────────────────────────────────────────────── contrasto -->
 <section class="tavola" id="contrasto">
-  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, bordi, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 318 prove passano tutte. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
+  <header class="tt"><span class="num">04</span><h2>Prova del contrasto</h2><p>Ogni coppia di colori che il manuale usa è misurata in ogni luce (WCAG 2.2): testo almeno 4,5:1, segni e forme almeno 3:1, Contrasto alto almeno 7:1. Le 320 prove passano tutte. Il filo dei controlli è leggero per scelta (1,3:1): col Contrasto alto sale a 4,7:1. Cinque colori del codice di oggi non passavano e sono corretti qui.</p></header>
   <div class="g2" style="grid-template-columns:1.25fr 1fr">
     <div>
       <h4 class="sez">Prima (desk/src/theme.rs) e dopo, sulla carta del giorno</h4>
@@ -344,7 +344,7 @@
 
 <!-- 13 ─────────────────────────────────────────────── azioni -->
 <section class="tavola" id="azioni">
-  <header class="tt"><span class="num">13</span><h2>Componenti: azioni</h2><p>Il pulsante è una parola su carta viva con un filo. Al più uno principale per foglio, colorato dall'accento; «grave» per ciò che non si può annullare.</p></header>
+  <header class="tt"><span class="num">13</span><h2>Componenti: azioni</h2><p>Il pulsante è una parola su carta viva con un filo leggero. Al più uno principale per foglio, colorato dall'accento; «grave» per ciò che non si può annullare.</p></header>
   <div class="hk"><table class="t stati" id="pulsanti"></table></div>
   <div class="g3" style="margin-top:36px">
     <div class="hk">
@@ -382,14 +382,14 @@
 
 <!-- 14 ─────────────────────────────────────────────── campi e scelte -->
 <section class="tavola" id="campi">
-  <header class="tt"><span class="num">14</span><h2>Componenti: campi e scelte</h2><p>Il campo è carta viva con il filo; scrivendo il filo diventa color luce, doppio. L'etichetta sta sopra, l'aiuto e l'errore sotto, con un segno e una frase che dice cosa fare.</p></header>
+  <header class="tt"><span class="num">14</span><h2>Componenti: campi e scelte</h2><p>Il campo è carta viva col filo leggero, lo stesso dei fogli; scrivendo il filo diventa color luce, doppio. L'etichetta sta sopra, l'aiuto e l'errore sotto, con un segno e una frase che dice cosa fare.</p></header>
   <div class="hk" style="display:grid;grid-template-columns:repeat(3,1fr);gap:28px 40px">
     <div><span class="etichetta-campo">Nome · a riposo</span><div class="campo"><span class="vuoto">Per esempio: Relazione di dicembre</span></div><div class="aiuto-campo">Al più 255 caratteri</div></div>
     <div><span class="etichetta-campo">Nome · si scrive</span><div class="campo attivo">Relazione di dicembre<span class="cursore-testo" style="margin-left:1px"></span></div><div class="aiuto-campo">Il file si salva da solo</div></div>
     <div><span class="etichetta-campo">Password · errata</span><div class="campo errato">••••••</div><div class="aiuto-campo errato"><i data-s="errore"></i>Serve almeno un numero</div></div>
     <div><span class="etichetta-campo">Cartella · spento</span><div class="campo spento">Documenti</div><div class="aiuto-campo">Si sceglie dopo il nome</div></div>
     <div><span class="etichetta-campo">Cerca · a riposo</span><div class="campo cerca"><i data-s="cerca"></i><span class="vuoto">Cerca</span></div></div>
-    <div><span class="etichetta-campo">Cerca · si scrive</span><div class="campo cerca attivo"><i data-s="cerca"></i>calen<span class="cursore-testo" style="margin-left:1px"></span><span style="margin-left:auto" class="nota">Esc</span></div></div>
+    <div><span class="etichetta-campo">Cerca · si scrive</span><div class="campo cerca attivo"><i data-s="cerca"></i>calen<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div></div>
   </div>
   <div class="g3" style="margin-top:40px">
     <div class="hk">
@@ -504,7 +504,7 @@
   <div class="stati-vere">
     <p class="didascalia"><b>Cerca aperta</b> · Ctrl+F o la lente: la casella si apre sopra gli strumenti saliti e conta i risultati; Esc la chiude.</p>
     <div class="vera" style="--x:48;--y:44;--w:1224;--h:48;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_cerca_2560x1600.png"></div></div>
-    <p class="didascalia"><b>Dietro</b> · Cerchi e nome in grigio; strumenti e tasti restano come sono.</p>
+    <p class="didascalia"><b>Dietro</b> · Cerchi, nome e strumenti in grigio, la scelta un velo di luce: il colore pieno è del foglio davanti.</p>
     <div class="vera" style="--x:48;--y:44;--w:1224;--h:48;--k:1.0719"><div><img src="../banco/vere/giorno/foglio_dietro_2560x1600.png"></div></div>
     <p class="didascalia"><b>Fascicolo</b> · Un foglio lasciato sull'intestazione di un altro: al posto del nome le linguette, al più sei e poi «+N»; Ctrl+PagSu e PagGiù passano dall'una all'altra.</p>
     <div class="vera" style="--x:100;--y:46;--w:866;--h:48;--k:1.0632"><div><img src="../banco/vere/giorno/desk_fascicolo_2560x1600.png"></div></div>
@@ -710,7 +710,7 @@
     <div>
       <h4 class="sez">TV: il fuoco</h4>
       <div class="hk tv" style="display:flex;gap:18px;padding:12px">
-        <div style="text-align:center" class="fuoco-tv"><i data-t="musica" data-z="64"></i><div style="font-size:16px">Musica</div></div>
+        <div style="text-align:center;border-radius:22px;padding:6px 8px;margin:-6px -8px" class="fuoco-tv"><i data-t="musica" data-z="64"></i><div style="font-size:16px">Musica</div></div>
         <div style="text-align:center;opacity:.9"><i data-t="foto" data-z="64"></i><div style="font-size:16px;color:var(--inchiostro-2)">Foto</div></div>
       </div>
       <p class="didascalia">Senza puntatore: anello color luce di 3 punti, staccato di 3. Si sposta solo con le frecce del pad, mai un puntatore finto.</p>

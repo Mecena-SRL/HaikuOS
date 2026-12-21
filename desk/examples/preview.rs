@@ -8,6 +8,12 @@ use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::{Desk, Overlay, Time};
 use haiku_strumenti::Pagina;
 
+/// Porta il puntatore a (x, y) dopo un fotogramma: la forma la decide ciò che è già disegnato lì sotto.
+fn punta(d: &mut Desk, x: i32, y: i32) {
+    d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+    d.pointer(x, y);
+}
+
 fn shot(d: &mut Desk, dir: &str, name: &str) {
     // Un fotogramma prima: ciò che si decide al disegno (la barra unica che sale o scende, l'ispettore
     // che si chiude) ha il tempo di finire, se no la foto coglie l'inizio del movimento.
@@ -305,7 +311,7 @@ fn main() {
         let mut d = new(12);
         d.open(AppKind::Settings, None);
         d.key(Key::Esc, Mods::NONE);
-        d.pointer(300, 148);
+        punta(&mut d, 300, 148);
         shot(&mut d, &dir, "puntatore_campo");
         // Browser: un collegamento della pagina.
         haiku_desk::apps::web::set_net(fake_net);
@@ -314,8 +320,8 @@ fn main() {
         type_in(&mut d, "carta.haikuos.org");
         d.key(Key::Enter, Mods::NONE);
         d.settle();
-        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
-        d.pointer(240, 362);
+        shot(&mut d, &dir, "puntatore_link"); // la pagina arriva dalla rete coi primi fotogrammi
+        punta(&mut d, 240, 362);
         shot(&mut d, &dir, "puntatore_link");
         // File: tre foto prese e portate sulla cartella Viaggi, poi il rilascio e il lazo.
         let mut d = new(12);
@@ -858,7 +864,7 @@ fn main() {
         d.click(c.cx(), c.cy());
         d.type_text("parola scelta");
         d.key(Key::Left, Mods { ctrl: true, shift: true, ..Mods::NONE });
-        d.pointer(c.r() - c.h / 2, c.cy());
+        punta(&mut d, c.r() - c.h / 2, c.cy());
         shot(&mut d, &dir, "campi_titolo");
         d.show(Overlay::Launcher);
         d.type_text("cal");
@@ -2349,7 +2355,7 @@ fn main() {
         shot(&mut d, &dir, "desk_controllo");
         d.overlay = Overlay::None;
         d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
-        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Lumen Trio");
+        d.notify(AppKind::Messages, "Marta", "Ci vediamo alle 18 in piazza?");
         d.show(Overlay::Notifications);
         shot(&mut d, &dir, "desk_notifiche");
         d.overlay = Overlay::None;
@@ -3022,7 +3028,7 @@ fn main() {
         shot(&mut d, &dir, "telefono_fogli");
         d.overlay = Overlay::None;
         d.notify(AppKind::Files, "Cestino svuotato", "3 elementi eliminati");
-        d.notify(AppKind::Music, "In riproduzione", "Neve sul lago — Lumen Trio");
+        d.notify(AppKind::Messages, "Marta", "Ci vediamo alle 18 in piazza?");
         d.show(Overlay::Notifications);
         shot(&mut d, &dir, "telefono_avvisi");
         d.overlay = Overlay::None;
