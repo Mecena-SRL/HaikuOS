@@ -575,6 +575,8 @@ pub struct Desk {
     pub predefinite: Vec<(String, AppKind)>,
     /// Verbi (app, id) tolti dalla barra del titolo dalla persona, righe `barra` dei tavoli.
     pub nascosti: Vec<(AppKind, u16)>,
+    /// Righe sotto il foglio scelte per app (0, 1, 2), righe `sotto` dei tavoli; senza scelta `Config::sotto`.
+    pub sotto_app: Vec<(AppKind, u8)>,
     /// La foto dello sfondo con `Wallpaper::Photo` («Imposta come sfondo»), riga `sfondo` dei tavoli.
     pub sfondo: Option<Id>,
     /// Il file (o la cartella) del menu aperto: icona della scrivania o `Req::MenuDi` di File.
@@ -789,6 +791,7 @@ impl Desk {
             alarms: Vec::new(),
             predefinite: Vec::new(),
             nascosti: Vec::new(),
+            sotto_app: Vec::new(),
             sfondo: None,
             del_menu: None,
             file_clip: (Vec::new(), false),
@@ -1758,6 +1761,7 @@ impl Desk {
         let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
         t + &barra + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
@@ -1777,6 +1781,7 @@ impl Desk {
         self.alarms.clear();
         self.predefinite.clear();
         self.nascosti.clear();
+        self.sotto_app.clear();
         let sfondo = self.sfondo.take();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
@@ -1804,6 +1809,10 @@ impl Desk {
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
                 if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
                     self.predefinita(e.into(), Some(a));
+                }
+            } else if let Some((k, n)) = l.strip_prefix("sotto ").and_then(|r| r.split_once(' ')) {
+                if let (Some(&a), Ok(n)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), n.trim().parse::<u8>()) {
+                    self.sotto_app.push((a, n.min(2)));
                 }
             } else if let Some((k, id)) = l.strip_prefix("barra ").and_then(|r| r.split_once(' ')) {
                 if let (Some(&a), Ok(id)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), id.trim().parse::<u16>()) {
@@ -3490,6 +3499,11 @@ impl Desk {
 
     /// Menu della finestra (clic destro sull'intestazione o sulla linguetta, sigillo tenuto): forma,
     /// tavoli, poi Informazioni e Chiudi in fondo come in ogni menu di un oggetto, Termina per ultimo.
+    /// Righe sotto il foglio per l'app `k`: la sua scelta, o quella di base.
+    pub(crate) fn sotto_di(&self, k: AppKind) -> u32 {
+        self.sotto_app.iter().find(|s| s.0 == k).map_or(self.cfg.sotto, |s| s.1 as u32)
+    }
+
     fn window_menu(&self, i: usize) -> Vec<MenuItem> {
         let w = &self.wins[i];
         let mut v = vec![
@@ -3518,7 +3532,7 @@ impl Desk {
             v.push(MenuItem::new(&alloc::format!("{} «{}»", crate::lang::tr("Barra"), m.label), "", BARRA_VERBO + k as u16).on(!self.nascosti.contains(&(kind, m.id))));
         }
         for (n, l) in ["Barra sotto: nessuna", "Barra sotto: una riga", "Barra sotto: due righe"].into_iter().enumerate() {
-            v.push(MenuItem::new(l, "", BARRA_SOTTO + n as u16).on(self.cfg.sotto == n as u32));
+            v.push(MenuItem::new(l, "", BARRA_SOTTO + n as u16).on(self.sotto_di(kind) == n as u32));
         }
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Informazioni", "", 26).sym(Sym::Info));
@@ -5379,7 +5393,12 @@ impl Desk {
                     }
                 }
             }
-            BARRA_SOTTO..=3012 => self.cfg.sotto = (id - BARRA_SOTTO) as u32,
+            BARRA_SOTTO..=3012 => {
+                if let Some(k) = tgt.and_then(|t| self.index(t)).map(|i| self.wins[i].app.kind()) {
+                    self.sotto_app.retain(|s| s.0 != k);
+                    self.sotto_app.push((k, (id - BARRA_SOTTO) as u8));
+                }
+            }
             980..=999 => {
                 let apps = self.switch_apps();
                 if let Some(&a) = apps.get((id - 980) as usize) {
@@ -6807,7 +6826,9 @@ impl Desk {
                 None => content,
             };
             let (oc, fa) = (p.clip_to(content), focus && !self.wins[i].cerca);
+            crate::ui::DIETRO.store(!focus, core::sync::atomic::Ordering::Relaxed);
             self.wins[i].app.draw(&mut cx, p, area, fa);
+            crate::ui::DIETRO.store(false, core::sync::atomic::Ordering::Relaxed);
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];

@@ -110,9 +110,17 @@ pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
 }
 
 /// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.
+/// Il foglio che disegna sta dietro: la riga scelta è morbida (velo di luce, parole di luce), come il
+/// macOS che ingrigisce (bibbia). Lo posa il sistema attorno al disegno dell'app.
+pub static DIETRO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color {
     // Righe alte (due righe di testo): lo stesso angolo di una riga sola.
     let k = r.h.min(th.row_h + 2) / 2;
+    if sel && DIETRO.load(core::sync::atomic::Ordering::Relaxed) {
+        p.rrect(r, k, fade(th.accent, 28));
+        return th.accent;
+    }
     if sel {
         p.rrect(r, k, th.accent);
         return th.on(th.accent);
