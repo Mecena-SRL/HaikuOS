@@ -129,3 +129,15 @@ Fra il nome e l'app nel titolo (`Nome · App`) il punto è un pallino con stato 
 ## 12. Curve
 
 Tutto ciò che sta su una riga (`ui::button`, `icon_button`, `segmented`, `search_field`, `TextField`) è una **capsula** (angolo = metà altezza, margine interno `h/3`); i contenitori sono concentrici: foglio 20, isole e menu 14, riquadri nelle isole 8 (`stile::CURVA_RIQUADRO`). Restano da portare i controlli disegnati a mano nelle app (`button` di Server e Dischi, i campi del percorso di File).
+
+## 13. Barra del titolo e barra sotto personalizzabili (proposta, da fare)
+
+Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la finestra personalizzabili in cosa mostrare e come, con elementi contestuali; una o due righe di schede nel titolo, anche schede fisse; sotto la finestra nessuna barra, una o due con più informazioni (il Finder).
+
+**Idea.** L'app non disegna: dichiara. Il sistema tiene le preferenze per persona e per app.
+- **Titolo**: `App::elementi() -> Vec<Elemento>` (voci che l'app offre: verbi, viste, ricerca, ispettore, percorso, scheda…). La persona sceglie quali mostrare e in che ordine (menu «Personalizza la barra…», trascinando, come il Finder); il sistema le salva (`Config`) e adatta alla forma. Default = quello di oggi.
+- **Righe di schede**: `Fogli` (già `Req::Tab`) ottiene fino a 2 righe sotto il titolo; **schede fisse** (a sinistra, solo segno) separate da un filo dalle altre; le schede possono stare nel titolo (come oggi) o in una riga propria.
+- **Barra sotto**: `App::stato_barra() -> Vec<Info>` (conteggi, percorso, dimensione, zoom…); la persona sceglie 0, 1 o 2 righe e quali informazioni; la riga in fondo di oggi è il caso «1 riga, stato».
+- **Chi**: il sistema disegna e ricorda; le app dichiarano solo gli elementi. Prima in File e Testo (banco di prova), poi le altre ereditano.
+
+**Passi.** 1) modello dati (`Elemento`, `Info`, preferenze in `Config`); 2) «Personalizza la barra» (foglio con elementi disponibili e trascinamento); 3) righe di schede e schede fisse; 4) barra sotto a 0/1/2 righe; 5) record di protocollo per le app isolate. Tocca `desk/fogli.rs`: da fare con il thread della barra del titolo.
