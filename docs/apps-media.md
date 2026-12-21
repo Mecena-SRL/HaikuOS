@@ -181,6 +181,23 @@ Studio alla GarageBand per la scrivania. Manuale: [manuali/diapason.md](manuali/
 - **Test**: `cd suite && cargo test diapason`. Anteprime: `cd desk && cargo run --release --example preview 1280 800 /tmp diapason-<vista>`, con vista = chooser, tracks, library, loops, editor, drummer, audio, smart, eq, fx, mixer, keys, automation, master, export newtrack, plugins, manager, live, session, steps, score, chords o mastering.
 - **Limiti**: niente ingresso microfono (le tracce audio usano i loop) e niente MIDI esterno. Il desk non manda il rilascio dei tasti, quindi le note suonate dalla tastiera durano 400 ms.
 
+## Proiettore
+
+Lettore video e registratore dello schermo alla maniera di QuickTime Player
+(`creative-desk/src/apps/proiettore.rs`, logica in `suite/src/proiettore/`). Manuale:
+[manuali/proiettore.md](manuali/proiettore.md).
+
+| Parte | File | Cosa fa |
+|---|---|---|
+| Info | `info.rs` | `inspect`, tabella codec (si guarda / solo copia) |
+| Lettore | `player.rs` | orologio sull'audio, salto fotogrammi, passo esatto, velocità, sottotitoli |
+| Modifiche | `edit.rs` | lista non distruttiva: taglia, dividi, sposta, ruota, specchia, annulla/ripeti |
+| Esporta | `export.rs` | «Originale» senza ricodifica (anche H.264/AAC), 1080p/720p/480p HKV+FLAC, FLAC, WAV |
+| Registra | `record.rs` | schermo/fotocamera/audio → MKV (HKV+FLAC) al volo, anelli dei click |
+| MCP | `tools.rs` | 10 strumenti `proiettore_*` |
+
+Limiti: nessun decoder H.264/H.265/AV1/AAC/Opus; microfono e fotocamera non collegati nella scrivania.
+
 ## Moviola
 
 Montaggio video alla maniera di iMovie, sulla scrivania (`desk/src/apps/moviola.rs`) e per

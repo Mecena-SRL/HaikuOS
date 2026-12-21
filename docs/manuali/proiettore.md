@@ -1,0 +1,63 @@
+# Proiettore — guardare, registrare e tagliare filmati
+
+Proiettore è il lettore video di HaikuOS, pensato come QuickTime Player: finestra nera,
+comandi sospesi che compaiono muovendo il mouse, taglio con le maniglie gialle e
+registrazione dello schermo. Ogni filmato (`.mkv`, `.webm`, `.mp4`, `.avi`, `.ogv`, `.ts`…)
+si apre qui; la musica resta in Musica.
+
+## Guardare
+
+- **Spazio**: gioca e ferma. **← / →**: salta di 5 secondi. **Maiusc ← / →** oppure **, / .**:
+  un fotogramma alla volta (esatto). **↑ / ↓**: volume. **M**: muto. **J / K / L**: indietro
+  10 s, ferma, avanti 10 s. **Inizio / Fine**: primo e ultimo fotogramma.
+- **Velocità**: la pillola «1×» passa da 0,25× a 4×. L'audio è l'orologio: se il computer è
+  lento, Proiettore salta fotogrammi invece di andare fuori sincrono.
+- **Sottotitoli**: se accanto al filmato c'è un `.srt` con lo stesso nome, si carica da solo;
+  il tasto CC (Cmd L) li accende e li spegne.
+- **Vista** (Cmd 1 e voci del menu): adatta, riempi, dimensione reale. **Cmd I**: informazioni
+  (formato, durata, immagine, codec, fotogrammi mostrati e saltati).
+
+## Tagliare e montare (senza perdere qualità)
+
+1. **Cmd T** (o le forbici): compaiono le maniglie gialle sulla barra. Trascinale e premi **Taglia**.
+2. Menu **Modifica**: dividi, elimina pezzo, sposta, ruota, specchia, **Annulla / Ripeti** (Cmd Z, Maiusc Cmd Z),
+   aggiungi un altro filmato in coda. Il file originale non si tocca: le modifiche stanno in una lista
+   che si può salvare e riprendere.
+3. **Esporta** (Cmd E, o il tasto di condivisione):
+   - **Originale**: copia i pacchetti senza ricodificare. Niente perdita, è istantaneo, e funziona
+     **anche con H.264, H.265, AV1, AAC, Opus**, che Proiettore non sa guardare. Il taglio parte
+     dal fotogramma chiave precedente.
+   - **1080p, 720p, 480p**: ricodifica in HKV dentro MKV, audio FLAC.
+   - **FLAC, WAV**: solo audio.
+   Il file nuovo si chiama «Nome (montato).ext», accanto all'originale.
+
+## Registrare lo schermo
+
+Dal benvenuto («Registra lo schermo»), da Cattura o dal menu File. Si registra a 10 fotogrammi al secondo,
+al massimo 1280 pixel di larghezza, con un anello visibile a ogni click. La codifica è fatta mentre si
+registra; si ferma da sé a 256 MiB. Alla fine il filmato `Registrazione schermo <data>.mkv` compare sul
+desktop e si apre in Proiettore.
+
+## Codec
+
+| | Si guarda | Solo copia/taglio/unione |
+|---|---|---|
+| Video | VP8, HKV, MJPEG, PNG, I420 grezzo | H.264, H.265, AV1 e ogni altro |
+| Audio | MP3, MP2, Vorbis, FLAC, PCM | AAC, Opus e ogni altro |
+| Contenitori | MKV/WebM, MP4, AVI, Ogg, TS, IVF, Y4M | — |
+
+## Strumenti MCP
+
+`proiettore_open`, `_info`, `_timeline`, `_edit`, `_save_edit`, `_load_edit`, `_export`, `_presets`,
+`_frame`, `_codecs` (server `suite-mcp`).
+
+## Cosa manca
+
+- **Decodificare H.264, H.265, AV1, AAC, Opus**: oggi si ispezionano e si tagliano senza perdite, ma non
+  si vedono né si sentono. È la differenza più grande rispetto a VLC.
+- **Microfono e fotocamera**: il registratore li accetta, ma la scrivania non li collega ancora.
+- Riproduzione all'indietro, schermo intero, registrazione di una sola finestra con audio di sistema.
+- Gira nella scrivania di anteprima (`creative-desk/`), non ancora nell'immagine avviabile `desk/`.
+
+Logica: `suite/src/proiettore`. Finestra: `creative-desk/src/apps/proiettore.rs`.
+Test: `cd suite && cargo test proiettore`; `cd creative-desk && cargo test --test proiettore`.

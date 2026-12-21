@@ -206,6 +206,34 @@ impl Movie {
         (pts.max(0) as u64).saturating_mul(1000) / t.timescale.max(1) as u64
     }
 
+    /// Numero di fotogrammi (pacchetti video, anche quelli che non si mostrano).
+    pub fn frames(&self) -> usize {
+        self.packets.len()
+    }
+
+    /// Istante in ms del fotogramma `i` (l'ultimo se `i` è oltre la fine).
+    pub fn frame_ms(&self, i: usize) -> u64 {
+        self.packets.get(i).or(self.packets.last()).map_or(0, |p| Movie::at(&self.track, p.pts))
+    }
+
+    /// Indice del fotogramma mostrato all'istante `ms`.
+    pub fn index_at(&self, ms: u64) -> usize {
+        self.packets.partition_point(|p| Movie::at(&self.track, p.pts) <= ms).saturating_sub(1)
+    }
+
+    /// Fotogrammi al secondo medi (0 se c'è un solo fotogramma).
+    pub fn fps(&self) -> f32 {
+        let n = self.packets.len();
+        let span = self.frame_ms(n.saturating_sub(1)).saturating_sub(self.frame_ms(0));
+        if n < 2 || span == 0 { 0.0 } else { (n - 1) as f32 * 1000.0 / span as f32 }
+    }
+
+    /// Indice del fotogramma chiave a cui si riparte per arrivare a `ms`.
+    pub fn key_before(&self, ms: u64) -> usize {
+        let want = self.index_at(ms);
+        self.keys[self.keys.partition_point(|&k| k <= want).saturating_sub(1)]
+    }
+
     /// Immagine da mostrare all'istante `ms`; `None` se nessun fotogramma si decodifica.
     /// I pacchetti intermedi si decodificano senza convertirli in ARGB.
     pub fn frame(&mut self, ms: u64) -> Option<&Image> {
