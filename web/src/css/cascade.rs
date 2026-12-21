@@ -139,6 +139,29 @@ pub struct Gradient {
     pub stops: Vec<(f32, Color)>,
 }
 
+/// `animation` con i fotogrammi di `@keyframes` già calcolati (solo opacità e spostamento:
+/// si animano nel disegno, senza rifare il layout, come fanno i compositori dei browser).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Anim {
+    pub name: String,
+    /// Millisecondi.
+    pub dur: f32,
+    pub delay: f32,
+    /// Ripetizioni (`f32::INFINITY` = infinite).
+    pub iter: f32,
+    pub alternate: bool,
+    /// `linear` (false) o curva morbida (`ease` e simili).
+    pub ease: bool,
+    pub frames: Vec<Frame>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Frame {
+    pub t: f32,
+    pub opacity: f32,
+    pub translate: (Lp, Lp),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow {
     pub dx: f32,
@@ -321,6 +344,7 @@ pub struct ComputedStyle {
     pub background_repeat: bool,
     /// Prima ombra esterna di `box-shadow`.
     pub box_shadow: Option<Shadow>,
+    pub anim: Option<alloc::boxed::Box<Anim>>,
     /// `transform`: spostamento e scala (rotazioni e altro ignorati).
     pub translate: (Lp, Lp),
     pub scale: f32,
@@ -396,6 +420,7 @@ impl ComputedStyle {
             background_pos: (0.0, 0.0),
             background_repeat: true,
             box_shadow: None,
+            anim: None,
             translate: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
             scale: 1.0,
             top: Size::Auto,
@@ -577,11 +602,13 @@ pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     /// URL di `@import` da caricare (il caricamento spetta a chi chiama).
     pub imports: Vec<String>,
+    /// `@keyframes`: nome e fotogrammi (posizione 0..1, dichiarazioni).
+    pub keyframes: Vec<(String, Vec<(f32, Vec<Declaration>)>)>,
 }
 
 impl Stylesheet {
     pub fn parse(css: &str, origin: Origin, vp: Viewport) -> Self {
-        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new() };
+        let mut s = Stylesheet { origin, rules: Vec::new(), imports: Vec::new(), keyframes: Vec::new() };
         s.add_rules(parse_stylesheet(css), vp, true);
         s
     }
@@ -612,6 +639,30 @@ impl Stylesheet {
                     "layer" | "container" => {
                         if let Some(b) = block {
                             self.add_rules(parse_rule_list(&b), vp, false);
+                        }
+                    }
+                    "keyframes" | "-webkit-keyframes" => {
+                        let name = prelude.iter().find_map(|c| match c {
+                            Cv::Tok(Tok::Ident(n) | Tok::Str(n)) => Some(n.clone()),
+                            _ => None,
+                        });
+                        if let (Some(name), Some(b)) = (name, block) {
+                            let mut frames = Vec::new();
+                            for r in parse_rule_list(&b) {
+                                let Rule::Style { prelude, decls } = r else { continue };
+                                for c in &prelude {
+                                    let t = match c {
+                                        Cv::Tok(Tok::Percentage(p)) => p / 100.0,
+                                        Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("from") => 0.0,
+                                        Cv::Tok(Tok::Ident(k)) if k.eq_ignore_ascii_case("to") => 1.0,
+                                        _ => continue,
+                                    };
+                                    frames.push((t, decls.clone()));
+                                }
+                            }
+                            frames.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal));
+                            self.keyframes.retain(|k| k.0 != name);
+                            self.keyframes.push((name, frames));
                         }
                     }
                     "import" if top => {
@@ -1061,7 +1112,22 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
             matched.push(((1, (0, 0, 0), 0), d));
         }
         let is_root = doc.parent(n) == Some(Document::ROOT);
-        let style = cascade(matched, &parent_style, is_root, &mut root_font, vp);
+        let keep = if matched.iter().any(|(_, d)| d.name.contains("animation")) { matched.clone() } else { Vec::new() };
+        let mut style = cascade(matched, &parent_style, is_root, &mut root_font, vp);
+        if let Some(a) = style.anim.as_mut() {
+            // Ogni fotogramma: le regole dell'elemento più quelle del fotogramma, sopra a tutto.
+            let kf = sheets.iter().rev().find_map(|sh| sh.keyframes.iter().rev().find(|k| k.0 == a.name));
+            for (t, decls) in kf.map(|k| k.1.as_slice()).unwrap_or(&[]) {
+                let mut m = keep.clone();
+                m.extend(decls.iter().map(|d| ((6, (0, 0, 0), 0), d)));
+                let mut rf = root_font;
+                let f = cascade(m, &parent_style, false, &mut rf, vp);
+                a.frames.push(Frame { t: *t, opacity: f.opacity, translate: f.translate });
+            }
+        }
+        if style.anim.as_ref().is_some_and(|a| a.frames.len() < 2 || a.dur <= 0.0) {
+            style.anim = None;
+        }
         styles[n] = Some(style);
     }
     Styles { styles }
@@ -1721,6 +1787,34 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                 }
             }
             s.background_pos = pos;
+        }
+        "animation" | "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-timing-function" | "-webkit-animation" => {
+            if k == "none" {
+                s.anim = None;
+                return;
+            }
+            let a = s.anim.get_or_insert_with(|| alloc::boxed::Box::new(Anim { iter: 1.0, ease: true, ..Anim::default() }));
+            let mut times = 0;
+            // Solo la prima animazione dell'elenco.
+            for c in v.iter().take_while(|c| !matches!(c, Cv::Tok(Tok::Comma))) {
+                match c {
+                    Cv::Tok(Tok::Dimension(n, u)) => {
+                        let ms = if u.eq_ignore_ascii_case("s") { n * 1000.0 } else if u.eq_ignore_ascii_case("ms") { *n } else { continue };
+                        if name == "animation-delay" || times == 1 { a.delay = ms } else { a.dur = ms }
+                        times += 1;
+                    }
+                    Cv::Tok(Tok::Number(n, _)) => a.iter = *n,
+                    Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                        "infinite" => a.iter = f32::INFINITY,
+                        "alternate" | "alternate-reverse" => a.alternate = true,
+                        "linear" | "step-start" | "step-end" => a.ease = false,
+                        "ease" | "ease-in" | "ease-out" | "ease-in-out" | "normal" | "reverse" | "forwards" | "backwards" | "both" | "running" | "paused" | "initial" => {}
+                        _ => a.name = x.clone(),
+                    },
+                    Cv::Tok(Tok::Str(x)) => a.name = x.clone(),
+                    _ => {}
+                }
+            }
         }
         "box-shadow" => s.box_shadow = if k == "none" { None } else { parse_shadow(v, ctx, s.color) },
         "transform" => {

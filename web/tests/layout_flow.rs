@@ -155,3 +155,18 @@ fn img_prefers_lazy_and_srcset() {
     let src: Vec<&str> = d.find_all("img").into_iter().filter_map(|n| web::img_src(d.element(n)?)).collect();
     assert_eq!(src, ["big.jpg", "m.jpg", "c.jpg"]);
 }
+
+#[test]
+fn keyframe_animation_opacity_and_translate() {
+    let p = page(
+        "<style>@keyframes su { from { opacity: 0; transform: translateY(20px) } to { opacity: 1; transform: none } }\
+         .a { height: 10px; background: #f00; animation: su 1s linear 2 alternate }</style><div class=a></div>",
+    );
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).expect("animazione");
+    assert_eq!((a.dur, a.iter, a.alternate, a.ease, a.frames.len()), (1000.0, 2.0, true, false, 2));
+    assert_eq!(a.at(0.0), Some((0.0, 0.0, 20.0)));
+    assert_eq!(a.at(500.0), Some((0.5, 0.0, 10.0)));
+    assert_eq!(a.at(1250.0), Some((0.75, 0.0, 5.0)));
+    assert_eq!(a.at(2000.0), None);
+    assert_eq!(p.anim_end(), Some(2000.0));
+}
