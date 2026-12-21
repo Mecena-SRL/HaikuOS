@@ -1637,6 +1637,51 @@ fn main() {
         c.c.key(13);
         shot(&mut d, &dir, "password_conferma");
     }
+    if want("indice_apre") {
+        // L'Indice aperto mentre si apre e si chiude, sulla carta e sul vetro, e con tante app.
+        use haiku_desk::{geom::Rect, pacchetti};
+        pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+        for (n, ora, isole) in [("", 12, 0), ("_unica", 12, 1), ("_vetro", 12, 2), ("_sera", 21, 0), ("_vetro_sera", 21, 2)] {
+            let mut d = new(ora);
+            let docs = d.fs.docs;
+            d.cfg.isole = isole;
+            for (k, x, r) in [(AppKind::Files, Some(docs), Rect::new(132, 77, 920, 560)), (AppKind::Music, None, Rect::new(214, 142, 900, 580)), (AppKind::Editor, d.fs.lookup(docs, "Leggimi.txt"), Rect::new(348, 200, 680, 480))] {
+                let id = d.open(k, x);
+                d.set_frame(id, r);
+            }
+            d.settle();
+            d.cfg.anim_ms = 260;
+            d.pointer(1400, 400);
+            snap(&mut d, &dir, &format!("apre{n}_0"));
+            d.show(Overlay::Indice);
+            for t in [60, 120, 180, 240, 330, 420] {
+                d.tick(d.now + if t == 330 || t == 420 { 90 } else { 60 });
+                snap(&mut d, &dir, &format!("apre{n}_{t}"));
+            }
+            d.show(Overlay::None);
+            d.tick(d.now + 1);
+            for t in [60, 120, 180, 300] {
+                d.tick(d.now + if t == 300 { 120 } else { 60 });
+                snap(&mut d, &dir, &format!("chiude{n}_{t}"));
+            }
+            if n.contains("unica") {
+                continue;
+            }
+            for k in 0..30 {
+                let m = format!("id = \"org.prova.a{k}\"\nname = \"Prova {}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"bin/x\"\n", k + 1);
+                let b = haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap();
+                pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+            }
+            d.show(Overlay::Indice);
+            shot(&mut d, &dir, &format!("pagine{n}_1"));
+            d.key(Key::PgDn, Mods::NONE);
+            d.tick(d.now + 40);
+            snap(&mut d, &dir, &format!("pagine{n}_giro"));
+            d.tick(d.now + 300);
+            d.pointer(d.w / 2 + 12, d.h - 59);
+            shot(&mut d, &dir, &format!("pagine{n}_2"));
+        }
+    }
     if want("installa") {
         use haiku_desk::apps::installer::{Installer, Step};
         use haiku_desk::fs::Kind::Office;

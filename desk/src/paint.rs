@@ -367,6 +367,11 @@ impl<'a> Painter<'a> {
 
     /// Materiale sfocato: sfoca ciò che c'è sotto `r` e lo tinge con `tint` (alfa = forza).
     pub fn frost(&mut self, r: Rect, rad: i32, tint: Color) {
+        self.sfoca(r, rad, tint, 2);
+    }
+
+    /// Come `frost`, con quante passate di sfocatura servono.
+    pub fn sfoca(&mut self, r: Rect, rad: i32, tint: Color, passate: usize) {
         let d = self.dev(r);
         let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
         let cl = d.intersect(&self.clip);
@@ -402,8 +407,8 @@ impl<'a> Painter<'a> {
                 g[(j * gw + i) as usize] = 0xFF00_0000 | ((r_ / n) << 16) | ((g_ / n) << 8) | (b_ / n);
             }
         }
-        // Due passate di sfocatura 3×3 sulla griglia.
-        for _ in 0..2 {
+        // Passate di sfocatura 3×3 sulla griglia.
+        for _ in 0..passate {
             let src = g.clone();
             for j in 0..gh {
                 for i in 0..gw {
@@ -531,6 +536,52 @@ impl<'a> Painter<'a> {
                 let cov = if rad > 0 { Self::rr_cov(x, y, &d, rad) } else { 255 };
                 if cov > 0 {
                     self.put(o + x as usize, p, cov);
+                }
+            }
+        }
+    }
+
+    /// La parte di `b`, grande come lo schermo, che cade in `r`: un vetro si apre senza spostarsi.
+    pub fn finestra(&mut self, b: &Bitmap, r: Rect, rad: i32) {
+        let d = self.dev(r);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let cl = d.intersect(&self.clip).intersect(&Rect::new(0, 0, b.w, b.h));
+        for y in cl.y..cl.b() {
+            let (o, da) = (y as usize * self.stride, (y * b.w) as usize);
+            let (x0, x1) = (cl.x as usize, cl.r() as usize);
+            if self.opacity == 255 && y >= d.y + rad && y < d.b() - rad {
+                self.buf[o + x0..o + x1].copy_from_slice(&b.px[da + x0..da + x1]);
+                continue;
+            }
+            for x in x0..x1 {
+                let cov = Self::rr_cov(x as i32, y, &d, rad);
+                if cov > 0 {
+                    self.put(o + x, b.px[da + x], cov);
+                }
+            }
+        }
+    }
+
+    /// Foto di un foglio che si fa piccolo: larga quanto `r`, dall'alto, e quel che avanza sotto non si
+    /// vede; sopra, il velo `velo`. In HiDPI prende il pixel più vicino: in moto non si nota e costa poco.
+    pub fn foto(&mut self, b: &Bitmap, r: Rect, rad: i32, velo: Color) {
+        let d = self.dev(r);
+        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+        let cl = d.intersect(&self.clip);
+        if cl.is_empty() || b.px.is_empty() {
+            return;
+        }
+        let passo = b.w * 256 / d.w.max(1);
+        for y in cl.y..cl.b() {
+            let o = y as usize * self.stride;
+            let fy = (y - d.y) * passo + passo / 2 - 128;
+            let bordo = y < d.y + rad || y >= d.b() - rad;
+            for x in cl.x..cl.r() {
+                let cov = if bordo { Self::rr_cov(x, y, &d, rad) } else { 255 };
+                if cov > 0 {
+                    let fx = (x - d.x) * passo + passo / 2 - 128;
+                    let c = if self.s > 256 { b.px[(((fy + 128) >> 8).clamp(0, b.h - 1) * b.w + ((fx + 128) >> 8).clamp(0, b.w - 1)) as usize] } else { b.sample(fx, fy) };
+                    self.put(o + x as usize, over(c, velo, 255), cov);
                 }
             }
         }
