@@ -1107,8 +1107,11 @@ impl Files {
             p.fill(b, th.toolbar);
             p.text(b.x + 12, b.y + (b.h - th.fs * 5 / 4) / 2, th.fs, "Cestino", th.text2);
             let br = Rect::new(b.r() - 140, b.y + 5, 128, b.h - 10);
-            ui::button(p, br, "Svuota…", false, &th);
-            self.empty_btn = br;
+            self.empty_btn = Rect::default();
+            if !cx.fs.trash_items().is_empty() {
+                ui::tasto(p, br, "Svuota…", ui::Peso::Grave, false, &th);
+                self.empty_btn = br;
+            }
             area = rest;
         }
         let scroll = pane.scroll;

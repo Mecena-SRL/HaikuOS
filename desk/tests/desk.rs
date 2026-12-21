@@ -1411,7 +1411,7 @@ fn orologio_come_gnome() {
     d.key(Key::Char('2'), alt);
     d.key(Key::Char('n'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.head().iter().any(|v| v.label == "Fatto"));
+    assert!(c.head().iter().any(|v| v.label == "Salva"));
     (0..5).for_each(|_| d.key(Key::Backspace, Mods::NONE));
     d.type_text("730");
     d.key(Key::Enter, Mods::NONE);
@@ -1591,7 +1591,7 @@ fn contatti_come_gnome() {
     // Ctrl+N, nome, Invio: nuova persona scelta; Ctrl+D preferita.
     d.key(Key::Char('n'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Fatto"));
+    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Salva"));
     d.type_text("Zoe Galli");
     d.key(Key::Enter, Mods::NONE);
     d.key(Key::Char('d'), ctrl);
@@ -4970,6 +4970,8 @@ fn i_pulsanti_si_accendono_da_soli() {
     // L'app disegna `ui::button` e basta: passaggio e pressione li mette il sistema.
     let mut d = desk(1280, 800);
     let (cestino, casa) = (d.fs.trash, d.fs.home);
+    let f = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+    d.fs.trash_it(f).unwrap(); // «Svuota…» c'è solo se c'è qualcosa.
     let id = d.open(AppKind::Files, Some(casa));
     d.set_frame(id, haiku_desk::geom::Rect::new(100, 60, 900, 560));
     d.settle();
@@ -5063,4 +5065,21 @@ fn il_video_di_musica_riempie_il_foglio_al_buio() {
     d.key(Key::Esc, Mods::NONE);
     d.tick(d.now + 100);
     assert!(!d.media.playing, "tornando all'elenco il video si ferma");
+}
+
+#[test]
+fn i_campi_delle_app_a_comandi_sono_quelli_del_sistema() {
+    // Password disegna `campo`: la barra a I e l'altezza vera le mette il sistema.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Passwords, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let y = (f.y..f.b()).find(|&y| {
+        d.pointer(f.r() - 200, y);
+        d.cursor == haiku_desk::app::Cursor::Text
+    });
+    assert!(y.is_some(), "sui campi c'è la barra a I");
 }

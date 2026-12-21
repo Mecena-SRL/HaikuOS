@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -48,11 +48,16 @@ impl Posta {
     }
 
     fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
+        if r[3] < self.m.lh * 3 {
+            return campo(o, r, on, false, t, hint);
+        }
+        // A più righe: lo stesso campo, con gli angoli del riquadro.
+        let k = 1 + on as i32;
+        rect(o, r, 14, if on { ACCENT } else { SEP });
+        rect(o, [r[0] + k, r[1] + k, r[2] - 2 * k, r[3] - 2 * k], 14 - k as u8, FIELD);
         let lh = self.m.fs * 3 / 2;
         if t.is_empty() && !on {
-            label(o, r[0] + 10, self.ty(r[1], self.m.lh + 8), 0, 0, TEXT3, 0, hint);
+            label(o, r[0] + 14, self.ty(r[1], self.m.lh + 8), 0, 0, TEXT3, 0, hint);
         } else {
             // Il cursore in fondo resta in vista: del testo lungo si mostrano le ultime righe.
             let fits = ((r[3] - 8) / lh).max(1) as usize;
@@ -61,7 +66,7 @@ impl Posta {
             if on {
                 s.push('|');
             }
-            para(o, [r[0] + 10, self.ty(r[1], self.m.lh + 8), r[2] - 20, r[3] - 8], TEXT, &s);
+            para(o, [r[0] + 14, self.ty(r[1], self.m.lh + 8), r[2] - 28, r[3] - 8], TEXT, &s);
         }
     }
 
