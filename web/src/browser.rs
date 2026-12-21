@@ -564,11 +564,15 @@ impl Browser {
                 }
             }
         };
+        let web = entry.security != Security::Internal && entry.security != Security::CertificateError;
+        self.push_entry(entry, measure);
+        if web {
+            self.fetch_backgrounds(client, measure);
+        }
         if let Some((cookies, cache)) = saved {
             self.private_cookies = core::mem::replace(&mut client.cookies, cookies);
             client.cache = cache;
         }
-        self.push_entry(entry, measure);
         self.scroll_to_fragment();
     }
 
@@ -684,22 +688,54 @@ impl Browser {
         }
         // Immagini: stesso vincolo sul contenuto misto, numero limitato per pagina.
         let mut images = ImageCache::default();
-        for link in crate::image_links(&doc, &resp.url).into_iter().take(MAX_IMAGES) {
+        self.fetch_images(client, sw.as_ref(), security, &page_host, crate::image_links(&doc, &resp.url), &mut images);
+        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
+    }
+
+    /// Scarica e decodifica `links` in `images`: niente http in pagine https, blocco come
+    /// immagine, al massimo `MAX_IMAGES` per pagina.
+    fn fetch_images<C: Connector>(&mut self, client: &mut Client<C>, sw: Option<&crate::storage::Shared>, security: Security, page_host: &str, links: Vec<Url>, images: &mut ImageCache) {
+        for link in links.into_iter().take(MAX_IMAGES) {
             if (security == Security::Secure && link.scheme() != "https") || !matches!(link.scheme(), "http" | "https") {
                 continue;
             }
-            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, &page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
+            if self.blocker.as_mut().is_some_and(|b| matches!(b.check(&link, page_host, crate::adblock::Kind::Image), crate::adblock::Verdict::Block(_))) {
                 continue;
             }
-            if let Ok(r) = get_sw(client, sw.as_ref(), &link) {
-                if (200..300).contains(&r.status) {
-                    if let Some(img) = crate::image::decode(&r.body) {
-                        images.insert(link.to_string(), img);
+            if let Ok(r) = get_sw(client, sw, &link) {
+                if let Some(img) = (200..300).contains(&r.status).then(|| crate::image::decode(&r.body)).flatten() {
+                    images.insert(link.to_string(), img);
+                }
+            }
+        }
+    }
+
+    /// Immagini di sfondo CSS: si conoscono solo dopo il layout; scaricate, si rifà il layout.
+    fn fetch_backgrounds<C: Connector>(&mut self, client: &mut Client<C>, measure: &dyn TextMeasure) {
+        let tab = self.tab();
+        let (Some(page), Some(e)) = (tab.page.as_ref(), tab.current()) else { return };
+        let Ok(base) = Url::parse(&e.url) else { return };
+        let mut links: Vec<Url> = Vec::new();
+        for it in page.items.iter().chain(page.pins.iter().flat_map(|p| p.items.iter())) {
+            if let crate::layout::Item::Fill { paint: crate::layout::Paint::Image { src, .. }, .. } = it {
+                if e.images.get(src).is_none() {
+                    if let Ok(u) = Url::parse(src) {
+                        if !links.contains(&u) {
+                            links.push(u);
+                        }
                     }
                 }
             }
         }
-        Entry { url: resp.url.to_string(), title: doc.title().unwrap_or_default(), theme: doc.theme_color(), source, css, security, scroll: 0.0, images }
+        if links.is_empty() {
+            return;
+        }
+        let (security, mut images) = (e.security, e.images.clone());
+        let sw = self.sw_of(&base.origin());
+        self.fetch_images(client, sw.as_ref(), security, &base.host_str(), links, &mut images);
+        let t = self.tab_mut();
+        t.entries[t.index].images = images;
+        self.relayout(measure);
     }
 
     fn show_internal(&mut self, url: &str, html: &str, measure: &dyn TextMeasure) {

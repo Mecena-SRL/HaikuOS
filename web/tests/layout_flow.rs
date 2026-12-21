@@ -128,3 +128,30 @@ fn anchors_for_ids_and_named_links() {
     assert_eq!(p.anchor_y("top"), Some(0.0));
     assert_eq!(p.anchor_y("nessuno"), None);
 }
+
+#[test]
+fn modern_backgrounds_shadows_opacity_transform() {
+    use web::layout::Paint;
+    let p = page(
+        "<div style='width:100px;height:40px;background:#f00;border-radius:8px;border:2px solid #00f;box-shadow:0 4px 10px rgba(0,0,0,.5)'></div>\
+         <div style='height:20px;background:linear-gradient(to right,#f00,#00f)'></div>\
+         <div style='height:20px;background:url(a.png) center/cover no-repeat'></div>\
+         <div style='height:20px;background:#0f0;opacity:.5;transform:translate(10px,50%)'></div>",
+    );
+    let shadow = p.items.iter().find_map(|i| match i { Item::Shadow { rect, blur, .. } => Some((*rect, *blur)), _ => None }).expect("ombra");
+    assert_eq!((shadow.0.y, shadow.0.w, shadow.1), (8.0 + 4.0, 104.0, 10.0));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { radius, paint: Paint::Color(c), .. } if *radius == 8.0 && *c == RED)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Ring { width, color, .. } if *width == 2.0 && *color == BLUE)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Gradient(g), .. } if g.angle == 90.0 && g.stops.len() == 2)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Fill { paint: Paint::Image { src, size: 1, pos: (0.5, 0.5), repeat: false, .. }, .. } if src == "a.png")));
+    let g = p.items.iter().find_map(|i| match i { Item::Rect { rect, color } if color.g == 255 && color.r == 0 => Some((*rect, color.a)), _ => None }).unwrap();
+    assert_eq!((g.0.x, g.1), (18.0, 128));
+    assert_eq!(g.0.y, 8.0 + 44.0 + 20.0 + 20.0 + 10.0);
+}
+
+#[test]
+fn img_prefers_lazy_and_srcset() {
+    let d = web::html::parse("<img id=a src='data:x' data-src='big.jpg'><img id=b src=s.jpg srcset='s.jpg 320w, m.jpg 640w, l.jpg 1280w'><img id=c src=c.jpg>");
+    let src: Vec<&str> = d.find_all("img").into_iter().filter_map(|n| web::img_src(d.element(n)?)).collect();
+    assert_eq!(src, ["big.jpg", "m.jpg", "c.jpg"]);
+}
