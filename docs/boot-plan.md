@@ -65,3 +65,12 @@ Scelta di Ivan (12/12/2026): installer **dentro HaikuOS**, come Ubuntu, non un p
 - **Secure Boot sul disco installato:** fatto e provato in QEMU, vedi secure-boot.md.
 - **Icona:** dalla chiavetta live il lanciatore ha «Installa HaikuOS» (`AppKind::Setup`, `Desk::set_live`; lo apre il kernel come Dischi).
 - **Prossimi:** ridimensionare partizioni NTFS/ext4 da «Accanto», slot A/B anche accanto (grub.cfg per etichetta), cifratura del volume Dati, 
+
+## 7. Ridurre Windows (NTFS) per fare posto
+
+Ivan (21/12/2026): l'installer deve poter ridimensionare gli altri sistemi. `apps/disks/src/ntfs.rs`:
+
+- **Cosa fa:** legge `$MFT` → `$Bitmap` e trova l'ultimo cluster usato (senza l'ultimo del volume, che ospita la copia del settore di avvio). Si può ridurre solo fin lì: **nessun file viene spostato** (a differenza di `ntfsresize`). Per ridurre: segna usato l'ultimo cluster nuovo nella bitmap, segna il volume sporco (in `$MFT` e `$MFTMirr`: Windows rifà `chkdsk` al prossimo avvio, come con ntfsresize), poi scrive il settore di avvio nuovo e la sua copia in fondo; la partizione la riduce `ops` dopo.
+- **Rifiuta** se il volume è già sporco o il `$LogFile` non è pulito (Windows non spento del tutto: Avvio rapido, ibernazione). L'ibernazione non si riconosce a coppie: l'utente deve spegnere Windows con Maiusc+Arresta.
+- **Limite:** se in fondo c'è un file (o `$MFTMirr` a metà volume, come fa `mkntfs`; Windows recente lo tiene vicino all'inizio, da verificare) lo spazio liberabile è poco: allora serve Gestione disco di Windows (Riduci volume), che sposta i file.
+- **Prova:** `apps/disks/tests/ntfs.rs` con gli strumenti ufficiali: `ntfsresize -i` e `ntfsfix -n` sul volume ridotto, `ntfscat` per i file identici. Non provato su un disco Windows vero.

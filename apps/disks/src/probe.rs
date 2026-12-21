@@ -139,7 +139,9 @@ pub fn probe(d: &Dev, p: &Part) -> Volume {
             v.label = trim(&head[71..82]);
             v.used = fat32_used(d, p, &head);
         }
-        Fs::ExFat | Fs::Ntfs => {}
+        // NTFS: «occupato» = fin dove arriva l'ultimo cluster in uso (il minimo per ridurre).
+        Fs::Ntfs => v.used = crate::ntfs::extent(d, p).ok(),
+        Fs::ExFat => {}
         Fs::Kintsugi => {
             let pool = part_dev(d, p).and_then(|pd| Pool::mount(vec![Some(Box::new(pd) as Box<dyn BlockDevice>)], b"dischi").ok());
             if let Some(mut pool) = pool {
