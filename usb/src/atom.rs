@@ -27,6 +27,10 @@ pub enum Cap {
     HubPorts,
     AudioStream,
     VideoStream,
+    Printing,
+    IppHttp,
+    Images,
+    AdbLink,
     RawPipes,
 }
 
@@ -52,6 +56,10 @@ impl Cap {
             Cap::HubPorts => "porte di hub",
             Cap::AudioStream => "flusso audio",
             Cap::VideoStream => "flusso video",
+            Cap::Printing => "stampa",
+            Cap::IppHttp => "IPP su HTTP",
+            Cap::Images => "immagini e oggetti",
+            Cap::AdbLink => "collegamento ADB",
             Cap::RawPipes => "tubi grezzi",
         }
     }
@@ -91,6 +99,11 @@ pub enum AtomId {
     Hub,
     Audio,
     Video,
+    // Riconosciuti qui, formati nei crate `print`, `ptp`, `adb` (docs/peripheral-classes.md).
+    Printer,
+    IppUsb,
+    Ptp,
+    Adb,
     // Classe sconosciuta o vendor: endpoint e descrittori, nessun significato.
     Raw,
 }
@@ -113,7 +126,7 @@ const fn atom(id: AtomId, name: &'static str, layer: Layer, requires: &'static [
     Atom { id, name, layer, requires, provides, recognize_only: false }
 }
 
-pub static CATALOG: [Atom; 20] = [
+pub static CATALOG: [Atom; 24] = [
     atom(A::Control, "controllo", L::Transport, &[], &[C::Control]),
     atom(A::BulkIn, "bulk-in", L::Transport, &[C::Control], &[C::BulkIn]),
     atom(A::BulkOut, "bulk-out", L::Transport, &[C::Control], &[C::BulkOut]),
@@ -133,6 +146,11 @@ pub static CATALOG: [Atom; 20] = [
     atom(A::Hub, "hub", L::Class, &[C::Control, C::IntIn], &[C::HubPorts]),
     Atom { id: A::Audio, name: "audio", layer: L::Class, requires: &[C::Control], provides: &[C::AudioStream], recognize_only: true },
     atom(A::Video, "video-uvc", L::Class, &[C::Control, C::IsoIn], &[C::VideoStream]),
+    // Il canale di ritorno manca nelle stampanti unidirezionali (protocollo 1): basta bulk OUT.
+    atom(A::Printer, "stampante", L::Class, &[C::Control, C::BulkOut], &[C::Printing]),
+    atom(A::IppUsb, "ipp-usb", L::Class, &[C::Control, C::BulkIn, C::BulkOut], &[C::IppHttp]),
+    atom(A::Ptp, "ptp", L::Class, &[C::Control, C::BulkIn, C::BulkOut], &[C::Images]),
+    atom(A::Adb, "adb", L::Class, &[C::Control, C::BulkIn, C::BulkOut], &[C::AdbLink]),
     atom(A::Raw, "grezzo", L::Raw, &[C::Control], &[C::RawPipes]),
 ];
 
@@ -164,8 +182,9 @@ mod tests {
         let all = [
             A::Control, A::BulkIn, A::BulkOut, A::InterruptIn, A::InterruptOut, A::IsoIn, A::IsoOut, A::HidDesc,
             A::BootSubclass, A::CdcUnionDesc, A::HidBootKeyboard, A::HidBootMouse, A::HidReport, A::MscBot, A::Scsi,
-            A::CdcAcm, A::Hub, A::Audio, A::Video, A::Raw,
+            A::CdcAcm, A::Hub, A::Audio, A::Video, A::Printer, A::IppUsb, A::Ptp, A::Adb, A::Raw,
         ];
+        assert_eq!(all.len(), CATALOG.len());
         for id in all {
             assert_eq!(get(id).id, id);
         }

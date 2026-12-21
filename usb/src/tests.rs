@@ -15,7 +15,7 @@ const ALL: &[AtomId] = &[
     AtomId::Control, AtomId::BulkIn, AtomId::BulkOut, AtomId::InterruptIn, AtomId::InterruptOut, AtomId::IsoIn,
     AtomId::IsoOut, AtomId::HidDesc, AtomId::BootSubclass, AtomId::CdcUnionDesc, AtomId::HidBootKeyboard,
     AtomId::HidBootMouse, AtomId::HidReport, AtomId::MscBot, AtomId::Scsi, AtomId::CdcAcm, AtomId::Hub,
-    AtomId::Audio, AtomId::Video, AtomId::Raw,
+    AtomId::Audio, AtomId::Video, AtomId::Printer, AtomId::IppUsb, AtomId::Ptp, AtomId::Adb, AtomId::Raw,
 ];
 
 fn device(class: u8, usb: u16, vid: u16, pid: u16) -> [u8; 18] {
@@ -443,4 +443,39 @@ fn piu_configurazioni_si_elencano() {
     assert_eq!(found.others().len(), 1);
     assert_eq!(found.others()[0].ifaces, 1);
     assert_eq!(found.refused, 0);
+}
+
+#[test]
+fn stampante_ptp_adb_e_ripiego_grezzo() {
+    let d = desc::Device::default();
+    let (i, o) = (ep(0x81, 2, 512, 0), ep(0x02, 2, 512, 0));
+    let one = |class, sub, proto, eps: &[&[u8]]| {
+        let f = iface(0, 0, eps.len() as u8, class, sub, proto);
+        let mut parts: Vec<&[u8]> = vec![&f];
+        parts.extend_from_slice(eps);
+        desc::parse_config(&config(1, &parts)).unwrap()
+    };
+    // Come nel kernel di oggi: gli atomi di famiglia non ci sono, il grezzo sì.
+    let few = [AtomId::Control, AtomId::BulkIn, AtomId::BulkOut, AtomId::Raw];
+    for (class, sub, proto, atom, f, raw) in [
+        (0x07, 1, 2, AtomId::Printer, Function::Printer, Function::Other(7)),
+        (0x07, 1, 4, AtomId::IppUsb, Function::Printer, Function::Other(7)),
+        (0x06, 1, 1, AtomId::Ptp, Function::Images, Function::Other(6)),
+        (0xFF, 0x42, 1, AtomId::Adb, Function::Adb, Function::Vendor),
+    ] {
+        let c = one(class, sub, proto, &[&i, &o]);
+        let u = *compose(&d, &c, ALL).units().next().unwrap();
+        assert_eq!((u.function, u.status, u.class_atom()), (f, Status::Ready, Some(atom)));
+        assert_eq!((u.ep(AtomId::BulkIn).unwrap().addr, u.ep(AtomId::BulkOut).unwrap().addr), (0x81, 0x02));
+        let u = *compose(&d, &c, &few).units().next().unwrap();
+        assert_eq!((u.function, u.status, u.class_atom()), (raw, Status::Ready, Some(AtomId::Raw)));
+        // Senza bulk OUT nessuna famiglia è completa: resta il grezzo.
+        let c = one(class, sub, proto, &[&i]);
+        assert_eq!(compose(&d, &c, ALL).units().next().unwrap().class_atom(), Some(AtomId::Raw));
+    }
+    // Stampante unidirezionale: il solo bulk OUT basta. IPP-over-USB invece vuole la risposta.
+    assert_eq!(compose(&d, &one(7, 1, 1, &[&o]), ALL).units().next().unwrap().class_atom(), Some(AtomId::Printer));
+    assert_eq!(compose(&d, &one(7, 1, 4, &[&o]), ALL).units().next().unwrap().class_atom(), Some(AtomId::Raw));
+    // Stessa classe vendor, altra terna (es. fastboot, protocollo 3): non è ADB.
+    assert_eq!(compose(&d, &one(0xFF, 0x42, 3, &[&i, &o]), ALL).units().next().unwrap().function, Function::Vendor);
 }
