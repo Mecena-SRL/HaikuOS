@@ -1,4 +1,4 @@
-//! Contenitore WebM (Matroska ridotto): traccia video VP8 e i suoi fotogrammi.
+//! Contenitore WebM (Matroska ridotto): traccia video VP8 o VP9 e i suoi fotogrammi.
 
 use crate::image::{ImageError, ImageError::*};
 use alloc::vec::Vec;
@@ -16,6 +16,8 @@ pub struct Frame {
 pub struct Webm {
     pub width: u32,
     pub height: u32,
+    /// Codec VP9 (altrimenti VP8).
+    pub vp9: bool,
     pub frames: Vec<Frame>,
 }
 
@@ -47,7 +49,7 @@ const CLUSTER: u64 = 0x1F43_B675;
 /// Elementi in cui si scende: Segment, Info, Tracks, TrackEntry, Video, Cluster, BlockGroup.
 const MASTER: [u64; 7] = [SEGMENT, 0x1549_A966, 0x1654_AE6B, 0xAE, 0xE0, CLUSTER, 0xA0];
 
-/// Legge i fotogrammi della prima traccia VP8 (`Unsupported` se non c'è).
+/// Legge i fotogrammi della prima traccia VP8 o VP9 (`Unsupported` se non c'è).
 pub fn parse(d: &[u8]) -> Result<Webm, ImageError> {
     let mut w = Webm::default();
     let (mut scale, mut track, mut cur, mut vp8, mut cluster) = (1_000_000u64, 0u64, 0u64, false, 0i64);
@@ -76,9 +78,9 @@ pub fn parse(d: &[u8]) -> Result<Webm, ImageError> {
             0x2A_D7B1 => scale = uint(v).max(1),
             0xD7 => cur = uint(v),
             0x86 => {
-                vp8 = v == b"V_VP8";
+                vp8 = v == b"V_VP8" || v == b"V_VP9";
                 if vp8 && track == 0 {
-                    track = cur;
+                    (track, w.vp9) = (cur, v == b"V_VP9");
                 }
             }
             0xB0 if vp8 || track == 0 => w.width = uint(v) as u32,
