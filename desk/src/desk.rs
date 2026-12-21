@@ -2420,9 +2420,9 @@ impl Desk {
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
                 Req::Proprieta(f) => self.proprieta(f, false),
-                Req::Cerca => {
-                    if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.cerca().is_some()) {
-                        self.cerca_su(i, true);
+                Req::Cerca(su) => {
+                    if let Some(i) = self.top_index().filter(|&i| !su || self.wins[i].app.cerca().is_some()) {
+                        self.cerca_su(i, su);
                     }
                 }
                 Req::Predefinita(e, a) => self.predefinita(e, a),

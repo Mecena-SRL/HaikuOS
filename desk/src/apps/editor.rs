@@ -136,13 +136,12 @@ impl App for Editor {
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
         self.t.clip_in(cx.clip);
+        let f = self.d.fuoco();
         let r = iso::code(k, m).is_some_and(|c| self.send(c));
         if self.t.clip != *cx.clip {
             *cx.clip = self.t.clip.clone();
         }
-        if self.d.fuoco() {
-            cx.reqs.push(Req::Cerca);
-        }
+        self.d.segui(f, cx.reqs);
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
@@ -163,12 +162,11 @@ impl App for Editor {
         if id == 800 {
             cx.reqs.push(Req::Launch(AppKind::Editor));
         } else if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.t.clip_in(cx.clip);
             self.send(K_MENU | id as u32);
             *cx.clip = self.t.clip.clone();
-            if self.d.fuoco() {
-                cx.reqs.push(Req::Cerca);
-            }
+            self.d.segui(f, cx.reqs);
         }
     }
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {

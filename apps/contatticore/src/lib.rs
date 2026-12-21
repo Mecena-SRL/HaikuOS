@@ -1,6 +1,7 @@
 //! Cuore dei Contatti come GNOME Contatti (e Merkuro di KDE): elenco con le iniziali colorate, i
 //! preferiti in cima e le lettere dell'alfabeto, Cerca mentre si scrive (nome, azienda, email o
-//! numero), scheda della persona (telefoni, email, indirizzo, compleanno con gli anni, sito, note),
+//! numero; nella casella del titolo se la disegna il sistema, `SYS_CERCA`), scheda della persona
+//! (telefoni, email, indirizzo, compleanno con gli anni, sito, note),
 //! modifica sul posto con i numeri e le email che si aggiungono da soli, preferiti, Canc con
 //! Ctrl+Z, ordine per nome o per cognome, il prossimo compleanno nella riga in fondo, biglietti
 //! vCard da importare ed esportare. Sugli schermi stretti un foglio alla volta.
@@ -17,7 +18,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS};
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Campi del modulo; telefoni ed email possono essere più d'uno (fino a `MAX_FIELDS`).
 pub const FIELDS: [&str; 9] = ["Nome", "Azienda", "Telefono", "Email", "Indirizzo", "Compleanno", "Sito web", "Note", "Gruppi"];
@@ -200,6 +201,8 @@ pub struct Rubrica {
     /// Cerca: parola, e se ha il fuoco.
     pub find: String,
     pub finding: bool,
+    /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'elenco.
+    pub cerca: bool,
     pub ed: Option<Edit>,
     /// Ordine per cognome (l'ultima parola del nome).
     pub surname: bool,
@@ -244,6 +247,7 @@ impl Rubrica {
             rows: Vec::new(),
             find: String::new(),
             finding: false,
+            cerca: false,
             ed: None,
             surname: false,
             page: false,
@@ -572,7 +576,15 @@ impl Rubrica {
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
             let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                self.cerca = true;
+                if k & 1 != 0 {
+                    self.start_find();
+                } else {
+                    self.finding = false;
+                }
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
             } else if k & SYS_FONT != 0 {
                 (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));

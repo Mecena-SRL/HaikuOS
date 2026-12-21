@@ -593,7 +593,7 @@ impl App for Terminal {
                 (self.at, self.sel) = (0, None);
             }
             707 => self.at = (self.at + 1) % self.views.len(),
-            708 => cx.reqs.push(Req::Cerca),
+            708 => cx.reqs.push(Req::Cerca(true)),
             709 | 719 => self.find_step(id == 709),
             710 => {
                 if let Some(t) = self.chosen(fs) {

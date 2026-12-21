@@ -3961,6 +3961,42 @@ fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
 }
 
 #[test]
+fn posta_e_contatti_cercano_nel_titolo() {
+    // Ivan 21/12/2026: anche Posta e Contatti cercano nella casella del titolo (record 10); Invio
+    // porta ai risultati e l'app ridà i tasti all'elenco (`Req::Cerca(false)`).
+    use haiku_desk::apps::{contacts::Contacts, mail::Mail};
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    fn app<T>(d: &mut Desk, id: u32) -> &'static mut T {
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+    }
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    d.settle();
+    render(&mut d);
+    assert!(app::<Mail>(&mut d, id).p.cerca && d.head_view(id).iter().any(|e| e.1 == "Cerca"));
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("giulia");
+    let q = d.app_of(id).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("giulia", "3 trovati", "Cerca: giulia"));
+    // Invio: il primo si apre, le lettere tornano all'elenco (R risponde); scrivendo la casella sparisce.
+    d.key(Key::Enter, Mods::NONE);
+    assert!(app::<Mail>(&mut d, id).p.open.is_some() && !d.focus_text().starts_with("Cerca"));
+    d.key(Key::Char('r'), Mods::NONE);
+    assert!(app::<Mail>(&mut d, id).p.compose.is_some() && d.app_of(id).unwrap().cerca().is_none());
+    // Contatti: si scrive e si cerca, come in GNOME; la casella si accende da sola.
+    let f = d.fs.lookup(d.fs.downloads, "Amici.vcf").unwrap();
+    let c = d.open(AppKind::Contacts, Some(f));
+    d.settle();
+    render(&mut d);
+    d.type_text("conti");
+    let q = d.app_of(c).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str(), d.focus_text().as_str()), ("conti", "1 trovato", "Cerca: conti"));
+    d.key(Key::Enter, Mods::NONE);
+    let r = &app::<Contacts>(&mut d, c).c;
+    assert!(r.cerca && r.page && r.cur().unwrap().name == "Davide Conti" && !d.focus_text().starts_with("Cerca"));
+}
+
+#[test]
 fn i_tasti_a_sola_icona_hanno_il_cartellino_e_i_gruppi_un_filo() {
     // Ivan 21/12/2026: tasti degli strumenti sempre a sola icona, la parola al passaggio; dentro le
     // capsule un filo separa i gruppi.
