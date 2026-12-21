@@ -87,6 +87,8 @@ pub enum Overlay {
     Capture,
     /// Anteprima rapida (Spazio), pannello sopra le finestre.
     QuickLook,
+    /// Foglio «Proprietà» di un file (`Desk::prop`).
+    Proprieta,
     /// Conferma con la password di un amministratore prima di Server e Dischi (docs/users.md).
     Admin,
 }
@@ -196,8 +198,20 @@ const CTL: usize = 990;
 const FRECCIA: usize = 989;
 /// Lato della presa per ridimensionare, nell'angolo in basso a destra del foglio.
 const GRIP: i32 = 16;
-/// «Apri con ›» nel menu di un file (scrivania e File): apre accanto la lista delle app.
+/// Voci del sistema nel menu di un file (scrivania e File, il file è `del_menu`): «Apri con ›»
+/// apre accanto la lista delle app; le altre copiano il percorso, sigillano una versione, aprono
+/// il foglio Proprietà.
 pub const APRI_CON: u16 = 928;
+pub const COPIA_PERCORSO: u16 = 914;
+pub const SIGILLA: u16 = 916;
+pub const PROPRIETA: u16 = 917;
+
+/// Il foglio «Proprietà»: il file, il nome che si sta cambiando e l'errore dell'ultimo tentativo.
+struct Prop {
+    f: Id,
+    nome: Option<ui::TextField>,
+    errore: &'static str,
+}
 
 /// Lato della tessera dell'app in una riga alta `h` della lista accanto (0 a celle: niente tessera).
 fn tessera_accanto(h: i32) -> i32 {
@@ -533,7 +547,8 @@ pub struct Desk {
     ptr_hide: bool,
     pub cursor: Cursor,
     reqs: Vec<Req>,
-    clip: String,
+    /// Appunti di testo del sistema (`Ctx::clip`).
+    pub clip: String,
     /// Vassoio (Super+V): le ultime 8 cose copiate, la più recente prima.
     tray: Vec<String>,
     /// Carta quieta: avvisi «del resto» trattenuti fino al prossimo appuntamento (9, 16, 19), l'ora
@@ -557,8 +572,13 @@ pub struct Desk {
     pub alarms: Vec<(AppKind, u32, String)>,
     /// App predefinite della persona (estensione, app), righe `apri` dei tavoli.
     pub predefinite: Vec<(String, AppKind)>,
-    /// Il file del menu aperto, se ha «Apri con ›» (icona della scrivania, `Req::ApriCon` di File).
-    apri_con: Option<Id>,
+    /// Il file (o la cartella) del menu aperto: icona della scrivania o `Req::MenuDi` di File.
+    del_menu: Option<Id>,
+    /// File tagliati o copiati, comuni alla scrivania e a File (`Ctx::file_clip`).
+    file_clip: (Vec<Id>, bool),
+    /// Il foglio «Proprietà» aperto e le sue zone cliccabili (si riempiono al disegno).
+    prop: Option<Prop>,
+    prop_hits: Vec<(Rect, u16)>,
     /// La lista accanto a «Apri con ›», se è aperta.
     accanto: Option<Accanto>,
     /// Cartellini disegnati l'ultima volta (nome, tempo che manca): cambiano, si ridisegnano.
@@ -589,6 +609,7 @@ macro_rules! ctx {
             silence: $s.focus_mode,
             notifs: $s.notifs.len(),
             clip: &mut $s.clip,
+            file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
@@ -764,7 +785,10 @@ impl Desk {
             memo: String::new(),
             alarms: Vec::new(),
             predefinite: Vec::new(),
-            apri_con: None,
+            del_menu: None,
+            file_clip: (Vec::new(), false),
+            prop: None,
+            prop_hits: Vec::new(),
             accanto: None,
             cart: Vec::new(),
             frame_ms: 0,
@@ -986,7 +1010,7 @@ impl Desk {
 
     pub fn make_app(k: AppKind, file: Option<Id>, fs: &Fs) -> Box<dyn App> {
         match k {
-            AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.node(f).is_dir()).unwrap_or(fs.home), fs)),
+            AppKind::Files => Box::new(apps::files::Files::new(file.filter(|&f| fs.exists(f)).unwrap_or(fs.home), fs)),
             // Foto fuori dal kernel quando il kernel collega le app isolate (Ivan, 21/12/2026: a parità).
             AppKind::Photos if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(10, file)),
             AppKind::Photos => {
@@ -1157,9 +1181,111 @@ impl Desk {
         self.apps_per(f)[0]
     }
 
+    /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
+    /// cima, Taglia, Copia, Rinomina, Invia a e Cestino nella fila di segni, «Proprietà» in fondo;
+    /// al massimo 12 voci. «Mostra in File» sta nel foglio Proprietà (la posizione).
+    fn menu_file(&self, f: Id) -> Vec<MenuItem> {
+        let dir = self.fs.node(f).is_dir();
+        let mut v = vec![MenuItem::new("Apri", "Invio", 927).sym(Sym::Folder)];
+        if !dir {
+            v.push(MenuItem::new("Apri con", "", APRI_CON).sym(Sym::Grid));
+        }
+        v.extend([
+            MenuItem::new("Anteprima rapida", "Spazio", 912).sym(Sym::Eye),
+            MenuItem::sep(),
+            MenuItem::new("Taglia", "Ctrl X", 919).sym(Sym::Cut),
+            MenuItem::new("Copia", "Ctrl C", 926).sym(Sym::Copy),
+            MenuItem::new("Rinomina…", "F2", 918).sym(Sym::Rename),
+            MenuItem::new("Invia a…", "", 908).sym(Sym::Share),
+            MenuItem::new("Sposta nel Cestino", "Canc", 929).sym(Sym::Trash),
+            MenuItem::new("Duplica", "Ctrl D", 913).sym(Sym::Plus),
+            MenuItem::new("Copia percorso", "", COPIA_PERCORSO).sym(Sym::Copy),
+        ]);
+        if !dir {
+            v.push(MenuItem::new("Sigilla una versione", "", SIGILLA).sym(Sym::Lock));
+        }
+        v.extend([MenuItem::sep(), MenuItem::new("Proprietà", "Alt Invio", PROPRIETA).sym(Sym::Info)]);
+        v
+    }
+
+    /// Il tasto di una voce del menu del file della scrivania: F2, Ctrl+X/C/V/D, Alt+Invio.
+    fn tasto_file(&self, k: Key, m: Mods) -> Option<u16> {
+        if self.overlay != Overlay::None || m.sup {
+            return None;
+        }
+        let id = match k {
+            Key::Char('v' | 'V') if m.ctrl && !m.alt => return Some(901),
+            Key::F(2) if !m.ctrl && !m.alt => 918,
+            Key::Char('x' | 'X') if m.ctrl && !m.alt => 919,
+            Key::Char('c' | 'C') if m.ctrl && !m.alt => 926,
+            Key::Char('d' | 'D') if m.ctrl && !m.alt => 913,
+            Key::Enter if m.alt => PROPRIETA,
+            _ => return None,
+        };
+        self.desk_sel.filter(|&f| self.fs.exists(f)).map(|_| id)
+    }
+
+    /// Voci del menu del file su `del_menu` (scrivania; Copia percorso, Sigilla e Proprietà anche
+    /// da File). False se `id` non è una di loro.
+    fn voce_file(&mut self, id: u16) -> bool {
+        if !matches!(id, 901 | 908 | 912..=914 | 916..=919 | 926 | 953..=957) {
+            return false;
+        }
+        let now = self.now_min();
+        if id == 901 {
+            // Incolla sulla scrivania: i file copiati (o tagliati, che lasciano gli appunti).
+            let (v, cut) = core::mem::take(&mut self.file_clip);
+            for &g in &v {
+                if !self.fs.exists(g) {
+                    continue;
+                }
+                if cut {
+                    let _ = self.fs.move_to(g, self.fs.desktop);
+                } else if let Ok(n) = self.fs.copy_to(g, self.fs.desktop, now) {
+                    self.segna(Passo::Nuovo(n), "Incolla");
+                }
+            }
+            if !cut {
+                self.file_clip = (v, false);
+            }
+            return true;
+        }
+        let Some(f) = self.del_menu.filter(|&f| self.fs.exists(f)) else { return true };
+        let dove = [self.fs.docs, self.fs.downloads, self.fs.pictures, self.fs.music, self.fs.movies];
+        match id {
+            // «Invia a…»: le cartelle di casa (una copia, come in File).
+            908 => {
+                let t = crate::lang::say("Invia «%» a:", "Send «%» to:").replace('%', &self.fs.node(f).name);
+                let mut v = vec![MenuItem::new(&t, "", 0).enabled(false)];
+                v.extend(dove.iter().enumerate().map(|(k, &d)| MenuItem::new(&self.fs.display_name(d), "", 953 + k as u16).sym(Sym::Folder)));
+                let (x, y) = self.menu_at;
+                self.open_context(v, x - 2, y - 2, None);
+            }
+            953..=957 => {
+                if let Ok(n) = self.fs.copy_to(f, dove[(id - 953) as usize], now) {
+                    self.segna(Passo::Nuovo(n), "Invia a…");
+                }
+            }
+            912 => self.quick_look(Some(f)),
+            913 => {
+                if let Ok(n) = self.fs.copy_to(f, self.fs.node(f).parent, now) {
+                    self.segna(Passo::Nuovo(n), "Duplica");
+                    self.desk_sel = Some(n);
+                }
+            }
+            COPIA_PERCORSO => self.clip = self.fs.path(f),
+            SIGILLA => {
+                self.fs.seal(f, now);
+            }
+            PROPRIETA | 918 => self.proprieta(f, id == 918),
+            _ => self.file_clip = (alloc::vec![f], id == 919),
+        }
+        true
+    }
+
     /// Apre la lista accanto a «Apri con ›» (se il menu riguarda un file); `tasti`: la scelta ci entra.
     fn entra_accanto(&mut self, tasti: bool) {
-        let Some(f) = self.apri_con.filter(|&f| self.fs.exists(f)) else { return };
+        let Some(f) = self.del_menu.filter(|&f| self.fs.exists(f)) else { return };
         if self.accanto.is_none() {
             self.accanto = Some(Accanto { apps: self.apps_per(f), sempre: false, dal: (self.mx, self.my) });
         }
@@ -1222,7 +1348,7 @@ impl Desk {
 
     /// «Usa sempre per i file .jpg»: la riga che fa dell'app scelta la predefinita per l'estensione.
     fn sempre_testo(&self) -> String {
-        let e = self.apri_con.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| estensione(&self.fs.node(f).name));
+        let e = self.del_menu.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| estensione(&self.fs.node(f).name));
         if e.is_empty() { crate::lang::say("Usa sempre per i file senza estensione", "Always use for files without an extension").into() } else { crate::lang::say("Usa sempre per i file .%", "Always use for .% files").replace('%', &e) }
     }
 
@@ -1230,7 +1356,7 @@ impl Desk {
     /// dell'estensione; quella del sistema toglie la scelta); «Usa sempre» si accende e si spegne.
     fn accanto_scelta(&mut self, k: usize) {
         self.scene_ok = false;
-        let (Some(f), Some(a)) = (self.apri_con.filter(|&f| self.fs.exists(f)), self.accanto.as_mut()) else { return };
+        let (Some(f), Some(a)) = (self.del_menu.filter(|&f| self.fs.exists(f)), self.accanto.as_mut()) else { return };
         let Some(&app) = a.apps.get(k) else {
             a.sempre = !a.sempre;
             return;
@@ -1789,6 +1915,11 @@ impl Desk {
     pub fn focus_text(&mut self) -> String {
         let tr = crate::lang::tr;
         match self.overlay {
+            Overlay::Proprieta => match self.prop.as_ref().filter(|q| self.fs.exists(q.f)) {
+                Some(Prop { nome: Some(tf), .. }) => format!("{}: {}", tr("Nome"), tf.text),
+                Some(q) => format!("{} {}", tr("Proprietà di"), self.fs.node(q.f).name),
+                None => tr("Proprietà").into(),
+            },
             Overlay::Context | Overlay::Menu(_) => {
                 if let Some(t) = self.accanto_voce() {
                     return t;
@@ -2258,7 +2389,8 @@ impl Desk {
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
                     self.rinfresca_cartellini();
                 }
-                Req::ApriCon(f) => self.apri_con = Some(f).filter(|&f| self.fs.exists(f)),
+                Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
+                Req::Proprieta(f) => self.proprieta(f, false),
                 Req::Predefinita(e, a) => self.predefinita(e, a),
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
@@ -3390,6 +3522,11 @@ impl Desk {
                     return;
                 }
             }
+            Overlay::Proprieta => {
+                if self.prop_press(x, y) {
+                    return;
+                }
+            }
             Overlay::Launcher => {
                 if self.launcher_rect().contains(x, y) {
                     self.launcher_click(x, y);
@@ -3916,19 +4053,13 @@ impl Desk {
         }
         // Icona della scrivania: si sceglie e ha i suoi verbi, come in File.
         if let Some(f) = self.desk_icons().into_iter().find(|e| e.1.contains(x, y)).map(|e| e.0) {
-            self.desk_sel = Some(f);
-            let mut v = vec![MenuItem::new("Apri", "Invio", 927).sym(Sym::Folder)];
-            if !self.fs.node(f).is_dir() {
-                self.apri_con = Some(f);
-                v.push(MenuItem::new("Apri con", "", APRI_CON).sym(Sym::Grid));
-            }
-            v.push(MenuItem::sep());
-            v.push(MenuItem::new("Sposta nel Cestino", "Canc", 929).sym(Sym::Trash));
-            return Some((v, x, y, None, false));
+            (self.desk_sel, self.del_menu) = (Some(f), Some(f));
+            return Some((self.menu_file(f), x, y, None, false));
         }
         // Scrivania (q050: ancorato al puntatore con offset).
         let mut v = vec![
             MenuItem::new("Nuova cartella", "", 920).sym(Sym::Folder),
+            MenuItem::new("Incolla", "Ctrl V", 901).sym(Sym::Paste).enabled(!self.file_clip.0.is_empty()),
             MenuItem::sep(),
             MenuItem::new("Cambia sfondo…", "", 921).sym(Sym::Photo),
             MenuItem::new("Tavoli", "Super Tab", 922).sym(Sym::Spaces),
@@ -3949,7 +4080,7 @@ impl Desk {
         if !matches!(self.overlay, Overlay::None | Overlay::Context) {
             return;
         }
-        self.apri_con = None;
+        self.del_menu = None;
         if let Some((v, ax, ay, owner, up)) = self.context_at(x, y) {
             self.open_context(v, ax, ay, owner);
             self.menu_row = true;
@@ -4120,6 +4251,9 @@ impl Desk {
         }
         if self.overlay == Overlay::QuickLook {
             return self.ql_key(k, m);
+        }
+        if self.overlay == Overlay::Proprieta {
+            return self.prop_key(k, m);
         }
         // A schermo intero F11 è del sistema prima che dell'app: da lì si esce sempre, qualunque cosa
         // l'app disegni (docs/carta-e-luce.md §5, fase 8). Esc esce se l'app non lo usa.
@@ -4442,6 +4576,10 @@ impl Desk {
             if let Some(j) = j {
                 (self.desk_sel, self.scene_ok) = (Some(v[j].0), false);
             }
+        } else if let Some(id) = self.tasto_file(k, m) {
+            // I tasti del menu del file sull'icona scelta (Incolla anche senza).
+            self.del_menu = self.desk_sel;
+            self.menu_action(id);
         } else if k == Key::Enter {
             if let Some(f) = self.desk_sel {
                 self.open_file(f);
@@ -4955,6 +5093,9 @@ impl Desk {
         let top = self.top_index().map(|i| self.wins[i].id);
         // Voci della finestra: quella del menu (linguetta, titolo) o quella davanti.
         let tgt = self.menu_owner.or(top);
+        if self.voce_file(id) {
+            return;
+        }
         match id {
             1 | 924 => {
                 self.open(AppKind::About, None);
@@ -6350,6 +6491,7 @@ impl Desk {
             Overlay::Launcher => self.paint_launcher(p),
             Overlay::Capture => self.paint_capture(p),
             Overlay::QuickLook => self.paint_quicklook(p),
+            Overlay::Proprieta => self.paint_proprieta(p),
             Overlay::Admin => self.paint_admin(p),
             _ => {}
         }
@@ -8683,6 +8825,12 @@ impl Desk {
         self.right_click(x, y);
     }
 
+    /// Per i test e le anteprime: zone del foglio Proprietà disegnato (0 il foglio, 1 chiudi, 2 nome,
+    /// 10+ app, 20 posizione, 21 Sigilla ora, 30+ etichette).
+    pub fn prop_view(&self) -> &[(Rect, u16)] {
+        &self.prop_hits
+    }
+
     /// Per i test e le anteprime: righe della lista accanto a «Apri con ›» (app, poi «Usa sempre»,
     /// con «✓ » davanti se è acceso); vuota se è chiusa.
     pub fn accanto_view(&mut self) -> Vec<(Rect, String)> {
@@ -8787,6 +8935,233 @@ pub fn splash(buf: &mut [u32], w: i32, h: i32, stride: usize, scale: i32, pct: i
 
 // ======================================================================= istantanee e anteprima
 impl Desk {
+    /// Apre il foglio «Proprietà» di `f` (come Windows, Finder e Dolphin); con `rinomina` il campo
+    /// del nome è già aperto (F2, «Rinomina…» della scrivania).
+    pub fn proprieta(&mut self, f: Id, rinomina: bool) {
+        if self.fs.exists(f) {
+            self.prop = Some(Prop { f, nome: rinomina.then(|| ui::TextField::new(&self.fs.node(f).name)), errore: "" });
+            self.overlay = Overlay::Proprieta;
+        }
+        self.scene_ok = false;
+    }
+
+    fn chiudi_prop(&mut self) {
+        self.prop = None;
+        if self.overlay == Overlay::Proprieta {
+            self.overlay = Overlay::None;
+        }
+        self.scene_ok = false;
+    }
+
+    /// Cambia il nome col testo del campo; se il nome non va, il campo resta e dice perché.
+    fn prop_conferma(&mut self) {
+        let Some(q) = self.prop.as_mut() else { return };
+        let Some(t) = q.nome.as_ref().map(|tf| tf.text.trim().to_string()) else { return };
+        match if t == self.fs.node(q.f).name { Ok(()) } else { self.fs.rename(q.f, &t) } {
+            Ok(()) => q.nome = None,
+            Err(e) => q.errore = e,
+        }
+    }
+
+    /// Le righe del foglio: nome, valore e zona (10 app, 20 posizione, 21 versioni, 30 etichette):
+    /// il generale di Windows e del Finder, poi i dettagli del tipo come Dolphin.
+    pub fn prop_righe(&self, f: Id) -> Vec<(&'static str, String, u16)> {
+        let (n, tr) = (self.fs.node(f), crate::lang::tr);
+        let e = estensione(&n.name);
+        let mut v = vec![("Tipo", if e.is_empty() || n.is_dir() { tr(n.type_name()).to_string() } else { format!("{} (.{e})", tr(n.type_name())) }, 0)];
+        if !n.is_dir() {
+            v.push(("Si apre con", tr(self.app_per(f).name()).to_string(), 10));
+        }
+        // La posizione coi nomi di File («Casa › Scrivania»); il percorso vero lo dà «Copia percorso».
+        let mut ch = self.fs.chain(n.parent);
+        ch.drain(..ch.iter().position(|&c| c == self.fs.home).unwrap_or(1.min(ch.len())));
+        let dove: Vec<String> = ch.iter().map(|&c| if c == self.fs.home { tr("Casa").into() } else { self.fs.display_name(c) }).collect();
+        v.push(("Posizione", dove.join(" › "), 20));
+        let b = n.size.to_string();
+        let byte: String = b.chars().enumerate().flat_map(|(i, c)| ((i > 0 && (b.len() - i) % 3 == 0).then_some('.')).into_iter().chain([c])).collect();
+        let peso = crate::fs::human_size(n.size);
+        v.push(("Dimensione", if n.is_dir() { format!("{}, {}", crate::lang::say("% elementi", "% items").replace('%', &self.fs.count(f).to_string()), crate::fs::human_size(self.fs.size(f))) } else if n.size < 1024 { peso } else { format!("{peso} ({byte} byte)") }, 0));
+        v.push(("Modificato", crate::fs::date_str(n.mtime, self.now_min()), 0));
+        let durata = |s: u32| format!("{}:{:02}", s / 60, s % 60);
+        match &n.kind {
+            Kind::Image { w, h, .. } => v.push(("Pixel", format!("{w} × {h}"), 0)),
+            Kind::Audio { title, artist, album, secs, .. } => {
+                v.extend([("Titolo", title.clone(), 0), ("Artista", artist.clone(), 0), ("Album", album.clone(), 0), ("Durata", durata(*secs), 0)]);
+            }
+            Kind::Video { secs, .. } => v.push(("Durata", durata(*secs), 0)),
+            Kind::Text(t) | Kind::Code(t) => v.push(("Contenuto", crate::lang::say("% righe, & parole", "% lines, & words").replace('%', &t.lines().count().to_string()).replace('&', &t.split_whitespace().count().to_string()), 0)),
+            _ => {}
+        }
+        if !n.is_dir() {
+            v.push(("Versioni", crate::lang::say("% sigillate", "% sealed").replace('%', &self.fs.seals_of(f).len().to_string()), 21));
+        }
+        v.push(("Etichette", String::new(), 30));
+        if !n.note.is_empty() {
+            v.push(("Commento", n.note.clone(), 0));
+        }
+        v
+    }
+
+    /// Il foglio «Proprietà»: miniatura o icona, nome (un clic lo cambia), tipo e peso; poi le righe,
+    /// coi nomi a destra della colonna. Le app si scelgono (per tutta l'estensione), la posizione
+    /// apre File, le etichette si accendono.
+    fn paint_proprieta(&mut self, p: &mut Painter) {
+        self.prop_hits.clear();
+        let Some((f, nome, errore)) = self.prop.as_ref().map(|q| (q.f, q.nome.clone(), q.errore)).filter(|q| self.fs.exists(q.0)) else { return };
+        let (th, n, righe) = (self.th, self.fs.node(f).clone(), self.prop_righe(f));
+        let top = th.bar_h + 4;
+        // Sugli schermi bassi (PSP) righe e miniatura più strette, perché ci stia tutto.
+        let n_r = righe.len() as i32;
+        let (rh, ts, pad) = if 118 + n_r * (th.fs + 16) <= self.h - top - 4 { (th.fs + 16, 64, 20) } else { (th.fs + 6, 40, 12) };
+        let (w, h) = (480.min(self.w - 16), pad + ts + 34 + n_r * rh);
+        let r = Rect::new((self.w - w) / 2, (top + (self.h - top - h) / 2).max(top), w, h.min(self.h - top - 4));
+        p.fill(Rect::new(0, 0, self.w, self.h), rgba(0, 50));
+        self.paper(p, r, 14);
+        self.prop_hits.push((r, 0));
+        let old = p.clip_to(r);
+        let xr = Rect::new(r.r() - 36, r.y + 12, 24, 24);
+        p.circle(xr.cx(), xr.cy(), 12, th.sel_soft);
+        draw_sym(p, &mut self.icons, Sym::Close, xr.centered(10, 10), th.text2);
+        self.prop_hits.push((xr, 1));
+        let ir = Rect::new(r.x + pad, r.y + pad, ts, ts);
+        if matches!(n.kind, Kind::Image { .. } | Kind::Video { .. }) {
+            let d = p.dev(ir);
+            let b = self.thumbs.get(&self.fs, f, d.w, d.h).clone();
+            p.image(&b, ir, 8);
+        } else {
+            draw_app(p, &mut self.icons, file_icon(&n.kind, &n.name), ir);
+        }
+        let tx = ir.r() + 16;
+        let nr = Rect::new(tx - 6, ir.y + 4, xr.x - tx - 4, th.fs_title + 16);
+        match &nome {
+            Some(tf) => tf.draw(p, nr, true, &th),
+            None => {
+                p.text_fit(tx, nr.y + (nr.h - th.fs_title * 5 / 4) / 2, th.fs_title, &n.name, th.text, nr.w - 6, Weight::Bold);
+            }
+        }
+        self.prop_hits.push((nr, 2));
+        let sub = if !errore.is_empty() {
+            crate::lang::tr(errore).to_string()
+        } else if nome.is_some() {
+            crate::lang::say("Invio cambia il nome, Esc lo lascia com'era", "Enter renames, Esc keeps the old name").into()
+        } else {
+            format!("{} · {}", crate::lang::tr(n.type_name()), if n.is_dir() { crate::fs::human_size(self.fs.size(f)) } else { crate::fs::human_size(n.size) })
+        };
+        p.text_fit(tx, nr.b() + 6, th.fs_small, &sub, if errore.is_empty() { th.text2 } else { th.seal }, r.r() - 20 - tx, Weight::Regular);
+        let mut y = ir.b() + 14;
+        p.fill(Rect::new(r.x + 20, y, r.w - 40, 1), th.sep);
+        y += 8;
+        let (lx, vr) = (r.x + 130, r.r() - 20);
+        for (lab, val, z) in righe {
+            let ty = y + (rh - th.fs * 5 / 4) / 2;
+            let lw = p.text_w(th.fs_small, lab);
+            p.text(lx - lw, ty + 1, th.fs_small, lab, th.text3);
+            let mut x = lx + 14;
+            match z {
+                // Le app che lo sanno aprire: quella di adesso piena; un clic sceglie per l'estensione.
+                10 => {
+                    for (k, a) in self.apps_per(f).into_iter().enumerate() {
+                        let cw = p.text_w(th.fs_small, crate::lang::tr(a.name())) + 36;
+                        if x + cw > vr {
+                            break;
+                        }
+                        let ch = (rh - 8).max(th.fs + 4).min(rh);
+                        let (cr, is) = (Rect::new(x, y + (rh - ch) / 2, cw, ch), 16.min(ch - 2));
+                        p.rrect(cr, cr.h / 2, if k == 0 { fade(th.accent, 60) } else { th.sel_soft });
+                        draw_app(p, &mut self.icons, a.icon(), Rect::new(cr.x + 5, cr.cy() - is / 2, is, is));
+                        p.text_ex(cr.x + 26, cr.y + (cr.h - th.fs_small * 5 / 4) / 2, th.fs_small, a.name(), th.text, crate::text::Face::Ui, if k == 0 { Weight::Bold } else { Weight::Regular });
+                        self.prop_hits.push((cr, 10 + k as u16));
+                        x = cr.r() + 6;
+                    }
+                }
+                30 => {
+                    let d = th.fs + 2;
+                    for (i, (c, _)) in crate::fs::TAGS.iter().enumerate() {
+                        let cr = Rect::new(x + i as i32 * (d + 8), y + (rh - d) / 2, d, d);
+                        p.circle(cr.cx(), cr.cy(), d / 2, rgb(*c));
+                        if n.tags & (1 << i) == 0 {
+                            p.circle(cr.cx(), cr.cy(), d / 2 - 2, th.window);
+                        }
+                        self.prop_hits.push((cr.inset(-3), 30 + i as u16));
+                    }
+                }
+                _ => {
+                    let vw = p.text_fit(x, ty, th.fs, &val, if z == 20 { th.accent } else { th.text }, vr - x, Weight::Regular);
+                    if z == 20 {
+                        self.prop_hits.push((Rect::new(x, y, vw, rh), 20));
+                    }
+                    if z == 21 {
+                        x += vw + 14;
+                        let t = crate::lang::tr("Sigilla ora");
+                        let lw = p.text_fit(x, ty, th.fs, t, th.accent, vr - x, Weight::Medium);
+                        self.prop_hits.push((Rect::new(x, y, lw, rh), 21));
+                    }
+                }
+            }
+            y += rh;
+        }
+        p.restore(old);
+    }
+
+    /// Clic nel foglio Proprietà. False se è fuori: il foglio si chiude e il clic prosegue sotto.
+    fn prop_press(&mut self, x: i32, y: i32) -> bool {
+        let hit = self.prop_hits.iter().skip(1).rev().find(|h| h.0.contains(x, y)).map(|h| h.1);
+        let dentro = self.prop_hits.first().is_some_and(|h| h.0.contains(x, y));
+        // Un clic fuori dal campo del nome lo conferma (come il Finder).
+        if hit != Some(2) {
+            self.prop_conferma();
+        }
+        let Some(f) = self.prop.as_ref().map(|q| q.f).filter(|&f| self.fs.exists(f)) else { return false };
+        self.scene_ok = false;
+        match hit {
+            _ if !dentro => {
+                self.chiudi_prop();
+                return false;
+            }
+            Some(1) => self.chiudi_prop(),
+            Some(2) if self.prop.as_ref().is_some_and(|q| q.nome.is_none()) => self.proprieta(f, true),
+            Some(20) => {
+                self.chiudi_prop();
+                self.open(AppKind::Files, Some(f));
+            }
+            Some(21) => {
+                let now = self.now_min();
+                self.fs.seal(f, now);
+            }
+            Some(z @ 10..=19) => {
+                if let Some(&a) = self.apps_per(f).get((z - 10) as usize) {
+                    let n = self.fs.node(f);
+                    let (sys, e) = (app_for_file(&n.kind, &n.name), estensione(&n.name));
+                    self.predefinita(e, Some(a).filter(|&x| x != sys));
+                }
+            }
+            Some(z @ 30..=36) => self.fs.node_mut(f).tags ^= 1 << (z - 30),
+            _ => {}
+        }
+        true
+    }
+
+    /// Tasti del foglio Proprietà: col campo del nome aperto scrivono, Invio cambia il nome, Esc lo
+    /// lascia; se no F2 apre il campo, Esc e Invio chiudono.
+    fn prop_key(&mut self, k: Key, m: Mods) {
+        self.scene_ok = false;
+        let Some(q) = self.prop.as_mut() else { return self.chiudi_prop() };
+        match (q.nome.as_mut(), k) {
+            (Some(_), Key::Esc) => q.nome = None,
+            (Some(_), Key::Enter) => self.prop_conferma(),
+            (Some(tf), _) => {
+                tf.key(k, m);
+                q.errore = "";
+            }
+            (None, Key::F(2)) => {
+                let f = q.f;
+                self.proprieta(f, true);
+            }
+            (None, Key::Esc | Key::Enter) => self.chiudi_prop(),
+            _ => {}
+        }
+    }
+
     /// Anteprima rapida (Spazio): pannello sopra le finestre; None la chiude.
     pub fn quick_look(&mut self, f: Option<Id>) {
         match f.filter(|&f| self.fs.exists(f)) {

@@ -306,9 +306,11 @@ pub enum Req {
     /// Avvisi a tempo dell'app (sveglie e timer dell'Orologio): secondi di qui dal 2000 e testo.
     /// Prendono il posto di quelli di prima; il sistema li tiene anche ad app chiusa.
     Alarms(AppKind, alloc::vec::Vec<(u32, String)>),
-    /// Il menu che l'app apre riguarda questo file: la sua voce «Apri con ›» (`desk::APRI_CON`)
-    /// mostra accanto le app che sanno aprirlo.
-    ApriCon(Id),
+    /// Il menu che l'app apre riguarda questo file (o cartella): le voci del sistema del menu del
+    /// file (`desk::APRI_CON`, `COPIA_PERCORSO`, `SIGILLA`, `PROPRIETA`) lavorano su di lui.
+    MenuDi(Id),
+    /// Il foglio «Proprietà» del file o della cartella (Alt+Invio).
+    Proprieta(Id),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -460,6 +462,8 @@ pub struct Ctx<'a> {
     pub notifs: usize,
     /// Appunti di testo del sistema (copia e incolla tra le app).
     pub clip: &'a mut String,
+    /// File tagliati o copiati (Taglia/Copia di File e della scrivania): elementi e «tagliati».
+    pub file_clip: &'a mut (Vec<Id>, bool),
     /// Promemoria delle app per la persona, a righe col nome dell'app davanti (segnalibri e
     /// cronologia del Browser): comune a tutte le finestre, salvato coi tavoli.
     pub memo: &'a mut String,

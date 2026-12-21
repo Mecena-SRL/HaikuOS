@@ -3626,7 +3626,7 @@ fn hnet_abbinamento_nel_pannello_server() {
 #[test]
 fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     // Ivan 21/12/2026, «isola staccata dai bordi»: accanto se il foglio è largo, sopra il contenuto con F9
-    // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Alt+Invio) ha la sua ×.
+    // se è stretto (un clic sceglie e la chiude, Esc la chiude); l'ispettore (Ctrl+Alt+I; Alt+Invio è il foglio Proprietà) ha la sua ×.
     use haiku_desk::apps::files::{current_dir, info_close, side_rows, Files};
     use haiku_desk::ui::{ISOLA, LATO};
     fn f(d: &mut Desk) -> &'static Files {
@@ -3641,7 +3641,7 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     let rows = side_rows(f(&mut d)).to_vec();
     assert!(!rows.is_empty());
     assert_eq!((rows[0].0.x, rows[0].0.w), (60 + ISOLA + 6, LATO - 2 * ISOLA - 12), "righe dentro l'isola");
-    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
     render(&mut d);
     let x = info_close(f(&mut d));
     assert!(x.w > 0 && x.r() < 60 + 1100 - ISOLA, "la × sta nell'isola dell'ispettore");
@@ -3666,4 +3666,102 @@ fn la_barra_laterale_di_file_e_un_isola_e_l_ispettore_ha_la_x() {
     d.key(Key::Esc, Mods::NONE);
     render(&mut d);
     assert!(side_rows(f(&mut d)).is_empty(), "Esc la chiude");
+}
+
+#[test]
+fn menu_del_file_e_proprieta() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let (txt, jpg) = (d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap(), d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap());
+    render(&mut d);
+    let r = d.desk_icon_rect(jpg).unwrap();
+    let pick = |d: &mut Desk, t: &str| {
+        let v = d.menu_view();
+        let r = v.iter().find(|m| m.1 == t).unwrap_or_else(|| panic!("{t}: {v:?}")).0;
+        d.click(r.cx(), r.cy());
+    };
+    // Sulla scrivania il menu del file ha le voci di File: lista e fila di segni.
+    d.right(r.cx(), r.cy());
+    let v: Vec<String> = d.menu_view().into_iter().map(|m| m.1).collect();
+    let v: Vec<&String> = v.iter().filter(|l| !l.is_empty()).collect();
+    assert_eq!(v, ["Apri", "Apri con", "Anteprima rapida", "Duplica", "Copia percorso", "Sigilla una versione", "Proprietà", "Taglia", "Copia", "Rinomina…", "Invia a…", "Sposta nel Cestino"], "al massimo 12 voci");
+    pick(&mut d, "Copia percorso");
+    assert!(d.clip.ends_with("/Cartolina.jpg"), "{}", d.clip);
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Sigilla una versione");
+    assert_eq!(d.fs.seals_of(jpg).len(), 1);
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Duplica");
+    assert!(d.fs.lookup(d.fs.desktop, "Cartolina 2.jpg").is_some());
+    // Invia a… › Documenti: una copia (la copia ha preso il posto dell'icona, in ordine di nome).
+    let r = d.desk_icon_rect(jpg).unwrap();
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Invia a…");
+    pick(&mut d, "Documenti");
+    assert!(d.fs.lookup(d.fs.docs, "Cartolina.jpg").is_some());
+    // Proprietà: il foglio con le righe del file; le app si scelgono, le etichette si accendono.
+    d.right(r.cx(), r.cy());
+    pick(&mut d, "Proprietà");
+    assert_eq!(d.overlay, Overlay::Proprieta);
+    render(&mut d);
+    let righe: Vec<&str> = d.prop_righe(jpg).into_iter().map(|r| r.0).collect();
+    assert_eq!(righe, ["Tipo", "Si apre con", "Posizione", "Dimensione", "Modificato", "Pixel", "Versioni", "Etichette"]);
+    assert_eq!(d.prop_righe(jpg)[0].1, "Immagine (.jpg)");
+    assert_eq!(d.focus_text(), "Proprietà di Cartolina.jpg");
+    let zona = |d: &Desk, z: u16| d.prop_view().iter().find(|h| h.1 == z).unwrap_or_else(|| panic!("zona {z}")).0;
+    let (foto, rosso) = (zona(&d, 11), zona(&d, 30));
+    d.click(foto.cx(), foto.cy());
+    render(&mut d);
+    d.click(rosso.cx(), rosso.cy());
+    render(&mut d);
+    assert_eq!((d.app_per(jpg), d.fs.node(jpg).tags & 1), (AppKind::Photos, 1));
+    let s = zona(&d, 21);
+    d.click(s.cx(), s.cy());
+    assert_eq!(d.fs.seals_of(jpg).len(), 1, "uguale all'ultimo sigillo: niente di nuovo");
+    // Il nome: un clic lo apre, Invio lo cambia; un nome che c'è già resta nel campo con il perché.
+    let n = zona(&d, 2);
+    d.click(n.cx(), n.cy());
+    d.key(Key::Backspace, Mods { alt: true, ..Mods::NONE });
+    for c in "Mare.jpg".chars() {
+        d.key(Key::Char(c), Mods::NONE);
+    }
+    assert_eq!(d.focus_text(), "Nome: Mare.jpg");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.fs.node(jpg).name, "Mare.jpg");
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    // Tasti sull'icona scelta: F2 apre il foglio col nome, Alt+Invio il foglio, Ctrl+X e Ctrl+V.
+    d.key(Key::F(2), Mods::NONE);
+    assert_eq!(d.focus_text(), "Nome: Mare.jpg");
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    assert_eq!(d.overlay, Overlay::Proprieta);
+    d.key(Key::Esc, Mods::NONE);
+    // Taglia sulla scrivania, Incolla in File (Documenti): appunti dei file comuni.
+    d.key(Key::Char('x'), Mods { ctrl: true, ..Mods::NONE });
+    let id = d.open(AppKind::Files, Some(d.fs.docs));
+    d.zoom(id);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.fs.node(jpg).parent, d.fs.docs, "tagliato sulla scrivania, incollato in File");
+    // In File: Proprietà dal menu del file e Alt+Invio; Mostra in File apre la cartella col file scelto.
+    render(&mut d);
+    let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
+    let c = unsafe { &mut *f }.cell(jpg).unwrap();
+    d.right(c.cx(), c.cy());
+    pick(&mut d, "Proprietà");
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg");
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Enter, Mods { alt: true, ..Mods::NONE });
+    assert_eq!(d.focus_text(), "Proprietà di Mare.jpg");
+    d.key(Key::Esc, Mods::NONE);
+    d.proprieta(txt, false);
+    render(&mut d);
+    assert!(d.prop_righe(txt).iter().any(|r| r.0 == "Contenuto"));
+    let pos = zona(&d, 20);
+    d.click(pos.cx(), pos.cy());
+    d.settle();
+    assert_eq!(d.focus_text(), "Scrivania, File", "Mostra in File: la cartella del file");
 }
