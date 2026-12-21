@@ -33,6 +33,8 @@ pub struct Music {
     pub pos: u32,
     pub shuffle: bool,
     pub repeat: bool,
+    /// Volume di prima del muto (0 = non muto).
+    muto: i32,
     last_ms: u32,
     scroll: i32,
     /// Album aperto nella sua scheda.
@@ -97,6 +99,7 @@ impl Music {
             pos: 0,
             shuffle: false,
             repeat: false,
+            muto: 0,
             last_ms: 0,
             scroll: 0,
             album: None,
@@ -498,6 +501,15 @@ impl App for Music {
             Key::Up if ctrl => 505,
             Key::Down if ctrl => 506,
             Key::Esc | Key::Backspace if self.album.is_some() => 540,
+            // Senza una cella scelta, le frecce vanno avanti e indietro di 5 s (bibbia §7, Player).
+            Key::Left | Key::Right if self.playing && self.kb.is_none() && !m.alt => {
+                self.pos = if k == Key::Left { self.pos.saturating_sub(5000) } else { self.pos + 5000 };
+                return true;
+            }
+            Key::Char('m') | Key::Char('M') if !m.cmd() => {
+                (cx.media.volume, self.muto) = if self.muto > 0 { (self.muto, 0) } else { (0, cx.media.volume.max(1)) };
+                return true;
+            }
             Key::Char(c @ '1'..='4') if m.alt => 510 + (c as u16 - '1' as u16),
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => {
                 let Some(hit) = ui::focus(&mut self.kb, &self.rows, k, &mut self.scroll, self.view, self.content_h) else { return false };

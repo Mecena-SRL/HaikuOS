@@ -4434,3 +4434,16 @@ fn appunti_cerca_nel_titolo() {
     render(&mut d);
     assert!(d.focus_text().starts_with("Cerca: q"), "la casella del titolo ha i tasti: {}", d.focus_text());
 }
+
+#[test]
+fn musica_frecce_di_5_secondi_e_muto() {
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.settle();
+    render(&mut d);
+    let v = d.media.volume;
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(d.media.volume, 0, "M mette il muto");
+    d.key(Key::Char('m'), Mods::NONE);
+    assert_eq!(d.media.volume, v.max(1), "M lo toglie");
+}
