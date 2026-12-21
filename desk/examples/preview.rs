@@ -750,6 +750,81 @@ fn main() {
         d.key(Key::Right, Mods::NONE);
         shot(&mut d, &dir, "scena_presenta2");
     }
+    if want("banco") {
+        // Banco di prova (Ivan 21/12/2026: «tre o quattro tipologie di app per renderci conto
+        // dell'impatto delle scelte»): File, Carta, Officina e Musica, larghe e strette; col tocco
+        // la forma del telefono. `design/banco/fai.sh` le mette in una tavola: giorno, sera, stretta, telefono.
+        use haiku_desk::app::App;
+        use haiku_desk::geom::Rect;
+        let touch = std::env::var("HAIKU_TOUCH").is_ok();
+        // Le celle si riempiono al disegno: prima dei tasti un fotogramma.
+        let draw = |d: &mut Desk| {
+            d.settle();
+            d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+        };
+        for app in ["file", "carta", "officina", "musica"] {
+            let mut d = new(12);
+            let id = match app {
+                "file" => {
+                    let (id, pics) = (d.open(AppKind::Files, None), d.fs.pictures);
+                    let f = files_of(&mut d, id);
+                    f.go(pics);
+                    f.set_view(View::Icons);
+                    f.info = true;
+                    draw(&mut d);
+                    d.key(Key::Right, Mods::NONE);
+                    d.key(Key::Right, Mods::NONE);
+                    id
+                }
+                "carta" => {
+                    let text = hdoc(&[
+                        ("Napoli a passo ridotto", 1),
+                        ("Dossier di documentario", 2),
+                        ("~Un archivio in movimento.~", 0),
+                        ("Il progetto attraversa le immagini e le voci del *Fondo Salvatore Confessore*, a partire dai materiali di Camerafilm.", 3 << 2),
+                        ("L’archivio", 2),
+                        ("• Pellicole 8 e Super 8", 0),
+                        ("• Interviste ai cineamatori", 0),
+                    ]);
+                    let size = text.len() as u64;
+                    let f = d.fs.add(d.fs.docs, "Napoli a passo ridotto.hdoc", haiku_desk::fs::Kind::Rich(text), size, 0);
+                    d.open(AppKind::Documents, Some(f))
+                }
+                "officina" => {
+                    let id = d.open(AppKind::Officina, None);
+                    d.settle();
+                    let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+                    (c.c.base, c.c.today, c.c.screen) = (Default::default(), "2026-12-21".into(), None);
+                    c.c.base.add_table("Note");
+                    for (k, s) in [(30, "Nuova fattura"), (40, "Cliente"), (42, "Data"), (43, "Pagata"), (47, "Righe: Descrizione, Quantità, Prezzo"), (46, "Totale")] {
+                        c.c.menu(k);
+                        for ch in s.chars() {
+                            c.c.key(ch as u32);
+                        }
+                        c.c.key(13);
+                    }
+                    id
+                }
+                _ => {
+                    let id = d.open(AppKind::Music, None);
+                    draw(&mut d);
+                    for k in [Key::Right, Key::Right, Key::Enter, Key::Char(' ')] {
+                        d.key(k, Mods::NONE);
+                    }
+                    d.tick(40000);
+                    id
+                }
+            };
+            if !touch {
+                d.set_frame(id, Rect::new(40, 48, d.w - 80, d.h - 125));
+            }
+            shot(&mut d, &dir, &format!("banco_{app}"));
+            if !touch {
+                d.set_frame(id, Rect::new(40, 48, 500, d.h - 125));
+                shot(&mut d, &dir, &format!("banco_{app}_stretta"));
+            }
+        }
+    }
     if want("carta") {
         use haiku_desk::geom::Rect;
         let mut d = new(10);
