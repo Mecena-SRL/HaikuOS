@@ -2478,14 +2478,8 @@ impl Desk {
                     let body = if on { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if on { "Password impostata" } else { "Password rimossa" }, body);
                 }
-                Req::NowPlaying => {
-                    if !self.media.title.is_empty() && self.media.playing {
-                        let (t, a) = (self.media.title.clone(), self.media.artist.clone());
-                        if self.active_app() != Some(AppKind::Music) {
-                            self.notify(AppKind::Music, "In riproduzione", &format!("{} — {}", t, a));
-                        }
-                    }
-                }
+                // Un solo avviso per volta (bibbia §7): il brano che suona sta nel Foglio del giorno, non in un biglietto.
+                Req::NowPlaying => {}
             }
         }
     }
@@ -8210,14 +8204,12 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 12, cells[0].y - 12, cells.last().unwrap().r() - cells[0].x + 24, cells[0].h + 24 + th.fs + 8);
-        if self.cfg.switcher == Switcher::Thumbnails {
-            self.panel(p, r, 18);
-        } else {
-            self.panel(p, r, 18);
-        }
+        self.panel(p, r, 14);
         for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
             if i == self.switch_sel {
-                p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
+                // Anello del fuoco (bibbia): 2 di carta dentro, 2 di luce fuori, concentrici.
+                p.stroke(c.inset(2), 12, 2, th.window);
+                p.stroke(*c, 14, 2, th.accent);
                 p.text_center(Rect::new(r.x, c.b() + 2, r.w, th.fs + 8), th.fs, a.name(), th.text, Weight::Medium);
             }
             draw_app(p, &mut self.icons, a.icon(), c.inset(c.w / 8));
@@ -8232,12 +8224,12 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 14, cells[0].y - 14, cells.last().unwrap().r() - cells[0].x + 28, cells[0].h + 28);
-        self.panel(p, r, 18);
+        self.panel(p, r, 14);
         for (k, (id, c)) in ids.iter().zip(cells.iter()).enumerate() {
             let Some(i) = self.index(*id) else { continue };
             if k == self.switch_sel {
-                p.rrect(c.inset(2), 12, fade(th.accent, 70));
-                p.stroke(c.inset(2), 12, 2, th.accent);
+                p.stroke(c.inset(2), 12, 2, th.window);
+                p.stroke(*c, 14, 2, th.accent);
             }
             let inner = c.inset(12);
             let tr_h = inner.h - th.fs - 10;
