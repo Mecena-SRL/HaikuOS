@@ -87,6 +87,8 @@ relay-test = []
 uplink-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
 dns-test = ["net-test"]
+# Prova in QEMU: indirizzo SLAAC (fec0::/64 di QEMU), pagina dall'host per IPv6 e per IPv4, preferenza e ripiego (scripts/test-ipv6.sh).
+ipv6-test = []
 # Prova in QEMU: https verso openssl s_server sull'host, con una CA di prova in più.
 tls-test = ["dns-test"]
 # Prova in QEMU: il Browser carica siti veri attraverso web-bridge.py (DNS di prova + ponte TCP sull'host).
