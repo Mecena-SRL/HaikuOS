@@ -57,6 +57,8 @@ haiku-uvc = { path = "../../uvc" }
 prisma = { path = "../../prisma" }
 
 [features]
+# Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
+prova-kfs-par = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
 nas-test = []
 # Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.

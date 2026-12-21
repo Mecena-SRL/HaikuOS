@@ -263,7 +263,9 @@ Prossimi, ordinati per beneficio diviso costo:
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
    - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
    - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
-2. **Parallelismo nel kernel** (esecutore sui core secondari), AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset.
+2. **Parallelismo nel kernel**:
+   - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
+   - da fare: AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset (il kernel oggi si compila senza istruzioni vettoriali).
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
 4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
 5. **FDP/stream e ZNS** (allocazione per zone con append).

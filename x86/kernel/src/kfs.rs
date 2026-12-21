@@ -340,7 +340,7 @@ pub fn boot() {
         }
         Ok((p, fs, fresh, boots, rep.blocks))
     }) {
-        Ok((p, fs, fresh, boots, blocks)) => {
+        Ok((mut p, fs, fresh, boots, blocks)) => {
             let ms = (timer::now_us() - t0) / 1000;
             let (_, total) = p.space();
             // Nel registro solo i dischi ancora nel pool: uno tolto conserva la vecchia etichetta.
@@ -357,6 +357,11 @@ pub fn boot() {
                 blocks,
                 ms
             ));
+            #[cfg(feature = "prova-kfs-par")]
+            par_bench(&mut p, fs);
+            if crate::smp::online(1) {
+                p.set_executor(Box::new(crate::smp::FsExec));
+            }
             let s = st();
             s.pool = Some(p);
             s.fs = fs;
@@ -378,6 +383,46 @@ pub fn boot() {
         }
         Err(e) => kprintln!(&format!("[errore] Kintsugi: {:?}", e)),
     }
+}
+
+/// Stessi dati (16 volte 256 KB: l'heap all'avvio è piccolo) scritti e riletti con un core e
+/// con tutti quelli liberi: compressione, impronte, verifica.
+#[cfg(feature = "prova-kfs-par")]
+fn par_bench(p: &mut Pool, fs: DsId) {
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    // Metà comprimibile, metà no: lavoro vero per lz e BLAKE3.
+    let mut data: Vec<u8> = Vec::with_capacity(256 << 10);
+    for i in 0..256usize << 10 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        data.push(if (i >> 16) & 1 == 0 { (i % 97) as u8 } else { x as u8 });
+    }
+    let mut once = |p: &mut Pool| -> (u64, u64, bool) {
+        let (mut w, mut r, mut ok) = (0, 0, true);
+        for n in 0..16u8 {
+            // Contenuto diverso a ogni giro: la deduplica non deve saltare il lavoro.
+            for b in data.iter_mut().step_by(4096) {
+                *b = b.wrapping_add(n + 1);
+            }
+            let t = timer::now_us();
+            ok &= p.write_file(fs, "/sistema/prova", &data).and_then(|_| p.sync()).is_ok();
+            w += timer::now_us() - t;
+            let t = timer::now_us();
+            ok &= p.read_file(fs, "/sistema/prova").map_or(false, |b| b == data);
+            r += timer::now_us() - t;
+        }
+        ok &= p.unlink(fs, "/sistema/prova").and_then(|_| p.sync()).is_ok();
+        (w / 1000, r / 1000, ok)
+    };
+    let one = once(p);
+    p.set_executor(Box::new(crate::smp::FsExec));
+    let all = once(p);
+    let cores = 1 + (1..32).filter(|&c| crate::smp::online(c)).count();
+    kprintln!(&format!(
+        "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms; {} core: scrittura {} ms, lettura {} ms",
+        if one.2 && all.2 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, cores, all.0, all.1
+    ));
 }
 
 /// Il pool di sistema per la vista Pool dell'app Dischi: dischi e volumi con la loro protezione.
