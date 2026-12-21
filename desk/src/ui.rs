@@ -221,6 +221,14 @@ pub fn toast(p: &mut Painter, main: Rect, t: &str, th: &Theme) -> Rect {
     ub
 }
 
+/// Come `toast` ma senza «Annulla», per ciò che non si disfa («Dettagli copiati»).
+pub fn notice(p: &mut Painter, main: Rect, t: &str, th: &Theme) {
+    let w = (p.text_w(th.fs_small, t) + 40).min(main.w - 20);
+    let tr = Rect::new(main.cx() - w / 2, main.b() - 48, w, 34);
+    p.rrect(tr, tr.h / 2, fade(th.text, 240));
+    p.text_center(tr, th.fs_small, t, th.window, Weight::Regular);
+}
+
 /// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza
 /// puntatore). La prima freccia lo mostra, le altre lo muovono: su e giù alla riga vicina, nella
 /// colonna più vicina. `None`: tasto non usato; `Some(Some(t))`: Invio su `t`.

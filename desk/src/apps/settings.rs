@@ -1475,6 +1475,9 @@ impl App for Settings {
         self.sync(cx.cfg, cx.def);
         used
     }
+    fn go(&mut self, to: &str) {
+        self.goto(to);
+    }
     fn goto(&mut self, what: &str) {
         let pn = match what {
             "rapide" => Pane::Quick,

@@ -15,6 +15,7 @@ fn clock(secs: u64) -> Time {
 }
 
 pub fn run(mut tablet: vinput::VInput) -> ! {
+    haiku_desk::sysinfo::set(crate::sysinfo);
     let mut d = Desk::new(fb::W as i32, fb::H as i32, 256);
     d.set_time(clock(0));
     let screen = fb::pixels();

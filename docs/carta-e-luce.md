@@ -398,6 +398,22 @@ Tastiera: cifre, + − * / : ^ ( ) ! %, virgola o punto, Invio o =, Esc cancella
 
 Dizionario (da guardare e consultare) segue GNOME: un pulsante largo in alto con la direzione («Italiano → Inglese») che si preme per invertirla (Tab fa lo stesso), il campo sotto e le voci in grande con la traduzione sotto. Nuovo: **il clic su una voce cerca la sua traduzione** nell'altra direzione (acqua → water → di nuovo acqua), «Scrivi una parola» al posto del testo di aiuto con i tasti, finestra con più respiro. Stessi dati (`desk/src/apps/dict.txt`, 362 voci), ricerca per inizio parola in italiano e per parte in inglese, al massimo 5 voci. Provato nel kernel x86 in QEMU (ricerca, clic su una voce, clic sul pulsante). Non fatto: cronologia, preferiti, pronuncia. Schermata: `design/screens/identity/dizionario-gnome.png`.
 
+### Informazioni come GNOME Informazioni e KDE Info Center
+
+Ivan (21/12/2026): «prosegui». Messa prima di Strumenti, che ha bisogno di sensori (GPS, radio, bussola) che il PC e QEMU non hanno. Informazioni era una pagina di 50 righe con testi fissi e anche sbagliati («x86-64» pure su ARM, versione 0.4 mentre il sistema dice 0.1.0). Ora dice che macchina è davvero, come la pagina Informazioni delle Impostazioni di GNOME e il Centro informazioni di KDE.
+
+| | Prima | Ora |
+|---|---|---|
+| Intestazione | Logo, nome e versione scritti a mano | Logo, «HaikuOS», «Versione 0.1.0 · build 1» (versione e build vere, da `updates`), «Cinque sette cinque»; con la finestra bassa (< 400 punti) il logo va a sinistra |
+| Questo computer | Testi fissi | Processore (il nome che il chip dichiara, senza marchi e frequenza: «Intel Core i7-1165G7 · 8 core»; sotto, in piccolo, livello x86-64, vettoriale migliore e cache), Memoria («15,5 GB»), Grafica (una riga per scheda: costruttore e id PCI), Schermo («1280 × 800 punti · Scrivania») |
+| Sistema | Testi fissi | Kernel (l'architettura vera: x86-64 o ARM64), Copia in uso (A o B, se il disco ha le due copie degli aggiornamenti), Ambiente, Lingua, In funzione da («meno di un minuto», «2 h 5 min») |
+| Verbi | Nessuno | «Copia i dettagli» (Ctrl+C, intestazione, ☰ e in fondo) mette tutto negli appunti come testo, per chi deve segnalare un problema; «Aggiornamenti…» (☰ e in fondo) apre Impostazioni › Sistema |
+| Forme | Una finestra | 440×580 sulla scrivania; a 240×320 e 480×272 le righe si impilano e la pagina scorre (frecce, PagSu/PagGiù, Inizio/Fine, rotella) |
+
+I dati vengono dal kernel, non sono inventati. `desk/src/sysinfo.rs` fa come `net::set_stato`: il kernel registra una funzione che descrive la macchina e l'app la chiede una volta, all'apertura (la «copia in uso» legge il disco, e non va fatto a ogni fotogramma). x86: `profile::sysinfo` (nome dal CPUID 0x80000002-4, ripulito da `sysinfo::tidy`; core, RAM, cache e schede grafiche del bus da `haiku-profile`). ARM64: il core dal registro MIDR, core e RAM dal DTB. Nel simulatore restano schermo e sistema. Nuovo per tutte le app: `ui::notice` (avviso senza «Annulla», per ciò che non si disfa) e `Settings::go` (`Req::To(Impostazioni, "sistema")` apre una pagina precisa). Trappola: gli id di menu 1-52 e 900-999 sono del sistema (l'1 apre Informazioni, il 2 le Impostazioni): i miei primi erano 1 e 2 e il ☰ apriva un'altra finestra; ora 1500-1501. Con due verbi nell'intestazione il titolo non entra a 240 punti: ne ha uno solo.
+
+Limiti: la grafica ha solo costruttore e id PCI (i nomi dei chip chiedono un elenco grande); niente dischi, batteria e rete (stanno nelle Impostazioni); niente temperatura né frequenza (nessun sensore letto); su ARM64 il processore è il nome del core («Cortex-A72»), non del chip; la memoria è quella usabile, qualche MB meno di quella montata (511 si legge 512). Provata nel kernel x86 in QEMU (1280×800 e 480×272: i dati veri, Ctrl+C e il testo nel vassoio Super+V, clic su «Copia i dettagli» e su «Aggiornamenti…» fino a Impostazioni › Sistema; test-qemu 32, tavoli 3, impostazioni 1). PSP simulata: giro 1261/895 ms, riapertura 527 (prima 1237/871 e 543). Informazioni pesa 10 KB nel kernel (ora 12,19 MB con le novità di main). Schermate: `design/screens/identity/informazioni-gnome-{pc,kernel,psp,telefono}.png`.
+
 ## Barra del titolo, seconda edizione (Ivan, 20/12/2026)
 
 Scelta «B · Sigillo corallo», senza testo sui verbi. Sigillo = cerchio corallo (`Theme::red`) con ×
