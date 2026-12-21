@@ -115,7 +115,7 @@
 .menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
 .menu .voce.passa { background: var(--accento); color: var(--su-accento); }
-.menu .voce.passa .tasto-menu, .menu .voce.passa::after { color: inherit; opacity: .8; }
+.menu .voce.passa .tasto-menu, .menu .voce.sotto.passa::after { color: inherit; opacity: .8; }
 .menu .voce.prima { font-weight: 600; }
 .menu .voce.spenta { color: var(--inchiostro-spento); }
 .menu .voce.sotto::after { content: '›'; margin-left: auto; color: var(--inchiostro-3); }
