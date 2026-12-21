@@ -160,10 +160,12 @@ pub struct Files {
     pub folders: bool,
     pub previews: bool,
     pub hidden: bool,
+    /// Testo della casella di Cerca del titolo (`App::cerca`).
     search: TextField,
-    search_focus: bool,
-    /// Barra della ricerca (Dolphin): nome o contenuto, da qui o ovunque, tipo.
+    /// Barra della ricerca (Dolphin) sotto gli strumenti: nome o contenuto, da qui o ovunque, tipo.
     searching: bool,
+    /// Elementi trovati all'ultimo disegno, per lo stato della casella.
+    trovati: usize,
     s_all: bool,
     s_body: bool,
     s_kind: Option<usize>,
@@ -214,6 +216,8 @@ pub struct Files {
     /// Foglio stretto (niente barra laterale accanto) e barra laterale aperta sopra il contenuto.
     stretto: bool,
     side_over: bool,
+    /// Barra unica: gli strumenti sono saliti nel titolo (il percorso arriva a 15 punti dalla lente).
+    su: bool,
     popup: Option<Popup>,
     /// Rilascio in attesa del menu: (file, cartella).
     drop: Option<(Vec<Id>, Id)>,
@@ -251,8 +255,8 @@ impl Files {
             previews: true,
             hidden: false,
             search: TextField::default(),
-            search_focus: false,
             searching: false,
+            trovati: 0,
             s_all: false,
             s_body: false,
             s_kind: None,
@@ -291,6 +295,7 @@ impl Files {
             info_id: None,
             info_x: Rect::default(),
             stretto: false,
+            su: false,
             side_over: false,
             popup: None,
             drop: None,
@@ -872,13 +877,11 @@ impl Files {
         }
     }
 
-    fn toggle_search(&mut self) {
-        self.searching = !self.searching;
-        self.search_focus = self.searching;
-        if !self.searching {
-            self.search.set("");
-            self.s_kind = None;
-        }
+    /// Chiude la ricerca: il testo nella casella e il tipo se ne vanno.
+    fn close_search(&mut self) {
+        self.searching = false;
+        self.search.set("");
+        self.s_kind = None;
     }
 
     /// Per le anteprime: barra della ricerca aperta con testo e tipo.
@@ -1470,7 +1473,8 @@ impl Files {
         }
     }
 
-    /// Barra della ricerca (Dolphin): campo, nome o contenuto, da qui o ovunque, tipo.
+    /// Barra della ricerca (Dolphin) sotto gli strumenti: nome o contenuto, da qui o ovunque, tipo.
+    /// Il testo si scrive nella casella del titolo.
     fn draw_search(&mut self, cx: &mut Ctx, p: &mut Painter, sb: Rect) {
         let th = *cx.th;
         self.sbar.clear();
@@ -1478,9 +1482,6 @@ impl Files {
         p.fill(Rect::new(sb.x, sb.b() - 1, sb.w, 1), th.sep);
         let h = th.row_h;
         let fy = sb.y + (sb.h - h) / 2;
-        let fr = Rect::new(sb.x + 10, fy, (sb.w * 35 / 100).clamp(140, 360), h);
-        ui::search_field(p, cx.icons, fr, &self.search.text, self.search_focus, "Cerca…", &th);
-        self.sbar.push((fr, 0));
         let sk = self.s_kind;
         let chips = [
             ("Nome", 1, !self.s_body),
@@ -1493,7 +1494,7 @@ impl Files {
             ("Audio", 8, sk == Some(2)),
             ("Video", 9, sk == Some(3)),
         ];
-        let mut x = fr.r() + 12;
+        let mut x = sb.x + 10;
         for (i, (label, id, on)) in chips.into_iter().enumerate() {
             x += if i == 2 || i == 4 { 10 } else { 0 };
             let w = p.text_w(th.fs_small, label) + 20;
@@ -1563,10 +1564,9 @@ impl App for Files {
     fn kind(&self) -> AppKind {
         AppKind::Files
     }
+    /// La cartella anche mentre si cerca: il testo è nella casella (e il titolo non si allunga
+    /// facendo scendere gli strumenti saliti).
     fn title(&self, fs: &Fs) -> String {
-        if self.searching && !self.search.text.is_empty() {
-            return format!("Ricerca: {}", self.search.text);
-        }
         Self::dir_name(fs, self.pane().dir)
     }
     fn size(&self) -> (i32, i32) {
@@ -1576,7 +1576,7 @@ impl App for Files {
         (360, 240)
     }
     fn typing(&self) -> bool {
-        self.search_focus || self.pane().rename.is_some() || self.loc_edit.is_some() || self.filter.is_some() || self.term_focus || self.note.is_some() || self.brename.is_some()
+        self.pane().rename.is_some() || self.loc_edit.is_some() || self.filter.is_some() || self.term_focus || self.note.is_some() || self.brename.is_some()
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         // L'avviso con «Annulla» se ne va da solo dopo 8 s; Ctrl+Z resta valido.
@@ -1590,6 +1590,28 @@ impl App for Files {
     /// sul foglio stretto l'ispettore non ci sta e il tasto non c'è.
     fn lati(&self) -> [Option<(u16, bool)>; 2] {
         [Some((144, if self.stretto { self.side_over } else { self.places })), (!self.stretto).then_some((125, self.info))]
+    }
+    /// Cerca nel titolo (Ivan 21/12/2026): sotto gli strumenti restano nome o contenuto, dove e tipo.
+    fn cerca(&self) -> Option<(TextField, String)> {
+        let stato = match self.trovati {
+            _ if !self.searching || self.search.text.is_empty() => String::new(),
+            0 => crate::lang::say("Nessun risultato", "No results").into(),
+            n => format!("{n} {}", crate::lang::say(if n == 1 { "trovato" } else { "trovati" }, "found")),
+        };
+        Some((self.search.clone(), stato))
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        if k == Key::Esc {
+            self.close_search();
+        } else {
+            self.searching = true;
+            self.search.key(k, m);
+            // Il titolo si disegna prima della vista: il conto si fa subito.
+            self.trovati = self.items(cx.fs).len();
+        }
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.searching |= su;
     }
     /// Tasti di Dolphin prima del sistema: F3 divisa, F4 terminale, F5 ricarica, F6 percorso, F7
     /// cartelle, F9 luoghi, F10 nuova cartella, F12 anteprime, Ctrl+H nascosti,
@@ -1609,7 +1631,11 @@ impl App for Files {
     fn has_toolbar(&self) -> bool {
         true
     }
-    /// Barra di Dolphin: indietro, avanti, viste, Dividi, percorso (uno per riquadro), Cerca.
+    fn riga_su(&mut self, su: bool, _dx: i32) {
+        self.su = su;
+    }
+    /// Barra di Dolphin: indietro, avanti, viste, Dividi, percorso (uno per riquadro); Cerca è la
+    /// casella del titolo.
     fn toolbar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
         self.tool.clear();
@@ -1625,10 +1651,7 @@ impl App for Files {
             x += b + 2;
         }
         x += 8;
-        let sr = Rect::new(r.r() - b - 6, y, b, b);
-        ui::icon_button(p, cx.icons, sr, Sym::Search, self.searching, &th);
-        self.tool.push((sr, 10));
-        let rx = sr.x - 6;
+        let rx = r.r() - if self.su { 4 } else { 6 };
         let segw = b * 3 + 6;
         if rx - x > segw + 300 {
             let seg = Rect::new(x, y, segw, b);
@@ -1668,7 +1691,7 @@ impl App for Files {
         // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
         // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
         let b = (th.title_h * 6 / 10).max(14);
-        Some([0, 0, 7 * b + 354, th.title_h.min(th.head_h - 8), th.title_h])
+        Some([0, 0, 6 * b + 348, th.title_h.min(th.head_h - 8), th.title_h])
     }
 
     /// I tasti della barra sono a sola icona: nome e tasto nel cartellino.
@@ -1677,7 +1700,6 @@ impl App for Files {
         let (l, k) = match id {
             1 => ("Indietro", "Alt ←"),
             2 => ("Avanti", "Alt →"),
-            10 => ("Cerca", "Ctrl F"),
             12 => ("Dividi la vista", "F3"),
             20 => ("Icone", "Ctrl 1"),
             21 => ("Compatta", "Ctrl 2"),
@@ -1690,13 +1712,11 @@ impl App for Files {
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
         self.popup = None;
         let Some(&(_, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else {
-            self.search_focus = false;
             return false;
         };
         match id {
             1 => self.back(),
             2 => self.forward(),
-            10 => self.toggle_search(),
             12 => self.toggle_split(),
             20..=23 => self.set_view(VIEWS[(id - 20) as usize]),
             30 | 31 => {
@@ -1828,6 +1848,7 @@ impl App for Files {
             self.info_x = ui::chiudi(p, cx.icons, ir, &th);
         }
         // Stato: conteggio e dimensione (Dolphin).
+        self.trovati = items.len();
         let ns = self.pane().sel.len();
         let (nd, nf) = items.iter().fold((0, 0), |a, &i| if cx.fs.node(i).is_dir() { (a.0 + 1, a.1) } else { (a.0, a.1 + 1) });
         self.status = if ns > 0 {
@@ -1958,14 +1979,13 @@ impl App for Files {
         self.commit_note(cx.fs);
         if let Some(&(_, k)) = self.sbar.iter().find(|(r, _)| r.contains(x, y)) {
             match k {
-                0 => self.search_focus = true,
                 1 | 2 => self.s_body = k == 2,
                 3 | 4 => self.s_all = k == 4,
                 _ => self.s_kind = (k > 5).then(|| k as usize - 6),
             }
+            self.trovati = self.items(cx.fs).len();
             return;
         }
-        self.search_focus = false;
         self.ctx_id = None;
         self.term_focus = self.term_r.contains(x, y);
         if self.term_focus {
@@ -2260,7 +2280,7 @@ impl App for Files {
         }
         // Scorciatoie di Dolphin (e alcune del Finder), non mentre si scrive.
         let cmd = m.cmd();
-        if self.pane().rename.is_none() && !self.search_focus {
+        if self.pane().rename.is_none() {
             let done = match k {
                 Key::F(3) if m.ctrl => {
                     let n = self.tab().panes.len();
@@ -2418,17 +2438,6 @@ impl App for Files {
                 return true;
             }
         }
-        if self.search_focus {
-            match k {
-                Key::Esc if self.search.text.is_empty() => self.toggle_search(),
-                Key::Esc => self.search.set(""),
-                Key::Enter | Key::Down => self.search_focus = false,
-                _ => {
-                    self.search.key(k, m);
-                }
-            }
-            return true;
-        }
         if let Some((_, tf)) = &mut self.pane_mut().rename {
             match k {
                 Key::Enter => self.commit_rename(cx),
@@ -2458,7 +2467,7 @@ impl App for Files {
                     self.open_item(cx, s);
                 }
             }
-            Key::Esc if self.searching => self.toggle_search(),
+            Key::Esc if self.searching => self.close_search(),
             Key::F(2) => self.start_rename(cx.fs),
             Key::Char(' ') if !cmd => {
                 if let Some(&s) = sel.first() {
@@ -2489,7 +2498,7 @@ impl App for Files {
             Key::Char('t') if cmd => self.new_tab(),
             Key::Char('f') if cmd => {
                 self.searching = true;
-                self.search_focus = true;
+                cx.reqs.push(Req::Cerca);
             }
             Key::Char(c @ '1'..='4') if cmd => self.set_view(VIEWS[c as usize - '1' as usize]),
             Key::Char('+') if cmd => self.icon = (self.icon + 16).min(128),
@@ -2629,7 +2638,7 @@ impl App for Files {
             160 => self.pane_mut().sel = self.items(cx.fs).into_iter().filter(|i| !sel.contains(i)).collect(),
             114 => {
                 self.searching = true;
-                self.search_focus = true;
+                cx.reqs.push(Req::Cerca);
             }
             115 => self.undo(cx),
             150 => self.redo(cx),

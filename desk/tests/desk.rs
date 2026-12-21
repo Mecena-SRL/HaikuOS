@@ -2958,7 +2958,7 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     render(&mut d);
     // Nella zona libera i verbi di Kate: Annulla e Ripeti spenti (non si cliccano) finché non servono.
     let names = |d: &Desk| d.head_view(id).iter().map(|h| h.1.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&d), ["glifo", "Cerca"]);
+    assert_eq!(names(&d), ["glifo", "Cerca"], "Cerca è la casella del titolo");
     // Trascinare sceglie dalla prima riga alla seconda; scrivere sostituisce la scelta.
     let (fr, hh) = (d.frame_of(id).unwrap(), d.th.head_h);
     d.drag_mouse(fr.x + 80, fr.y + hh + 10, fr.x + 80, fr.y + hh + 30);
@@ -2969,8 +2969,8 @@ fn testo_come_kate_verbi_trascinamento_e_annulla() {
     assert_ne!(d.fs.node(f).kind, orig);
     // Il verbo Annulla rimette il testo com'era (e il lavoro si salva da solo).
     render(&mut d);
-    assert_eq!(names(&d), ["glifo", "Annulla", "Cerca"]);
-    let undo = d.head_view(id)[1].0;
+    assert_eq!(names(&d), ["glifo", "Cerca", "Annulla"]);
+    let undo = d.head_view(id)[2].0;
     d.click(undo.cx(), undo.cy());
     d.tick(d.now + 1600);
     assert_eq!(d.fs.node(f).kind, orig);
@@ -3749,20 +3749,23 @@ fn la_riga_degli_strumenti_sale_nel_titolo_se_ci_sta_intera() {
     let mut d = desk(1280, 800);
     let id = d.open(AppKind::Documents, None);
     d.settle();
+    d.type_text("a");
     d.set_frame(id, Rect::new(60, 60, 1160, 560));
     render(&mut d);
     let r = d.riga_salita(id).expect("la riga sale");
     let h = d.head_view(id);
     let at = |h: &[(Rect, String)], s: &str| h.iter().find(|v| v.1 == s).unwrap().0;
-    let (glifo, cerca) = (at(&h, "glifo"), at(&h, "Cerca"));
-    assert!(r.y == 68 && r.h == 24 && r.r() < glifo.x && cerca.r() + 12 <= r.x, "{r:?} {h:?}");
-    assert!(cerca.x < 240, "i verbi accanto ai cerchi: {cerca:?}");
+    // Lassù la ricerca è la lente prima del nome; Annulla accanto ai cerchi.
+    let (lente, annulla) = (at(&h, "lente"), at(&h, "Annulla"));
+    assert!(r.y == 68 && r.h == 24 && r.r() + 15 <= lente.x && annulla.r() + 12 <= r.x, "{r:?} {h:?}");
+    assert!(annulla.x < 240, "i verbi accanto ai cerchi: {annulla:?}");
     d.set_frame(id, Rect::new(60, 60, 640, 560));
     render(&mut d);
     d.settle();
     render(&mut d);
     assert_eq!(d.riga_salita(id), None);
-    assert!(at(&d.head_view(id), "Cerca").x > 330, "di nuovo al centro: {:?}", d.head_view(id));
+    let h = d.head_view(id);
+    assert!(h.iter().any(|v| v.1 == "Cerca") && !h.iter().any(|v| v.1 == "lente"), "di nuovo la casella: {h:?}");
     d.set_frame(id, Rect::new(60, 60, 1160, 560));
     render(&mut d);
     let t = d.now;
@@ -3888,6 +3891,73 @@ fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
     d.key(Key::Esc, Mods::NONE);
     render(&mut d);
     assert!(at(&d, "Cerca").is_none() && te(&mut d, id).find.is_none());
+}
+
+#[test]
+fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
+    // Ivan 21/12/2026: la ricerca è la casella del titolo per tutte; Testo e Carta (cuore di Testo,
+    // `SYS_CERCA` e record 10) tengono in fondo solo «Sostituisci con», File solo nome, dove e tipo.
+    use haiku_desk::apps::{documents::Documents, editor::Editor};
+    use haiku_testo::Bar;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    fn app<T>(d: &mut Desk, id: u32) -> &'static mut T {
+        unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+    }
+    let mut d = desk(1280, 800);
+    let docs = d.fs.docs;
+    let f = d.fs.add(docs, "n.txt", Kind::Text("uno due\nDue tre\ndue".into()), 0, 0);
+    let id = d.open(AppKind::Editor, Some(f));
+    d.set_frame(id, Rect::new(60, 60, 900, 560));
+    d.settle();
+    render(&mut d);
+    let n = d.head_view(id).iter().filter(|e| e.1 == "Cerca").count();
+    assert_eq!(n, 1, "la casella al posto del verbo");
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("due");
+    let q = d.app_of(id).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str()), ("due", "1 di 3"));
+    assert_eq!((app::<Editor>(&mut d, id).t.bar_h(), app::<Editor>(&mut d, id).t.text()), (0, "uno due\nDue tre\ndue".into()), "niente barra in fondo, il testo non cambia");
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.app_of(id).unwrap().cerca().unwrap().1, "2 di 3");
+    // Esc chiude: casella vuota, le lettere tornano al testo.
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.app_of(id).unwrap().cerca().unwrap().0.text.is_empty());
+    d.key(Key::Char('x'), Mods::NONE);
+    assert!(app::<Editor>(&mut d, id).t.text().contains('x'));
+    d.key(Key::Char('z'), ctrl);
+    // Sostituisci: il testo nella casella, in fondo una riga sola; Tab passa a «Sostituisci con».
+    d.key(Key::Char('r'), ctrl);
+    d.type_text("tre");
+    d.key(Key::Tab, Mods::NONE);
+    d.type_text("3");
+    d.key(Key::Enter, ctrl);
+    let t = &app::<Editor>(&mut d, id).t;
+    assert_eq!((t.text(), t.bar, t.bar_h()), ("uno due\nDue 3\ndue".into(), Bar::Replace, t.m.lh + 12));
+    // Carta usa lo stesso cuore.
+    let c = d.open(AppKind::Documents, None);
+    d.settle();
+    d.type_text("Una prova, una sola");
+    d.key(Key::Char('f'), ctrl);
+    d.type_text("una");
+    assert_eq!(d.app_of(c).unwrap().cerca().unwrap().1, "1 di 2");
+    assert_eq!(app::<Documents>(&mut d, c).c.t.lines[0], "Una prova, una sola");
+    // File: la lente di sistema al posto della sua; aperta sopra gli strumenti saliti, li spegne.
+    let fi = d.open(AppKind::Files, None);
+    d.set_frame(fi, Rect::new(60, 60, 1100, 600));
+    d.settle();
+    render(&mut d);
+    assert!(d.riga_salita(fi).is_some() && d.zone_of(fi).unwrap().w > 0);
+    let l = d.head_view(fi).into_iter().find(|e| e.1 == "lente").expect("la lente nel titolo").0;
+    d.click(l.cx(), l.cy());
+    render(&mut d);
+    assert_eq!(d.zone_of(fi).unwrap().w, 0, "gli strumenti sotto la casella non prendono clic");
+    d.type_text("zzz");
+    render(&mut d);
+    let q = d.app_of(fi).unwrap().cerca().unwrap();
+    assert_eq!((q.0.text.as_str(), q.1.as_str()), ("zzz", "Nessun risultato"));
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert!(d.app_of(fi).unwrap().cerca().unwrap().0.text.is_empty() && d.zone_of(fi).unwrap().w > 0);
 }
 
 #[test]
