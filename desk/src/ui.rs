@@ -13,7 +13,7 @@ use alloc::string::String;
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
     if primary {
         p.rrect(r, r.h / 2, th.accent);
-        p.text_center(r, th.fs, label, rgb(0xFFFFFF), Weight::Medium);
+        p.text_center(r, th.fs, label, rgb(0xFFFFFF), Weight::Bold);
     } else {
         p.rrect(r, r.h / 2, th.control);
         p.stroke(r, r.h / 2, 1, th.sep);
@@ -110,14 +110,11 @@ pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
 }
 
 /// Fondo di una riga: pillola d'accento se scelta, velo se sotto il puntatore. Restituisce l'inchiostro.
-/// Il foglio che disegna sta dietro: la riga scelta è morbida (velo di luce, parole di luce), come il
-/// macOS che ingrigisce (bibbia). Lo posa il sistema attorno al disegno dell'app.
-pub static DIETRO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-
 pub fn riga(p: &mut Painter, r: Rect, sel: bool, hot: bool, th: &Theme) -> Color {
     // Righe alte (due righe di testo): lo stesso angolo di una riga sola.
     let k = r.h.min(th.row_h + 2) / 2;
-    if sel && DIETRO.load(core::sync::atomic::Ordering::Relaxed) {
+    // Col foglio dietro la riga scelta è morbida: velo di luce, parole di luce (bibbia).
+    if sel && p.dietro {
         p.rrect(r, k, fade(th.accent, 28));
         return th.accent;
     }
@@ -159,11 +156,11 @@ pub fn scrollbar(p: &mut Painter, r: Rect, total: i32, view: i32, off: i32, th: 
 pub fn checkbox(p: &mut Painter, ic: &mut Icons, r: Rect, on: bool, th: &Theme) {
     let b = Rect::new(r.x, r.y + (r.h - 16) / 2, 16, 16);
     if on {
-        p.rrect(b, 4, th.accent);
+        p.rrect(b, 3, th.accent);
         draw_sym(p, ic, Sym::Check, b.inset(3), rgb(0xFFFFFF));
     } else {
-        p.rrect(b, 4, th.control);
-        p.stroke(b, 4, 1, th.sep);
+        p.rrect(b, 3, th.control);
+        p.stroke(b, 3, 1, th.sep);
     }
 }
 
@@ -181,7 +178,7 @@ pub fn radio(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
 /// Riquadro raggruppato (stile pannelli delle impostazioni).
 /// Gruppo di righe: un foglio appena più scuro della carta, angoli di 6 punti (Carta e luce).
 pub fn group(p: &mut Painter, r: Rect, th: &Theme) {
-    p.rrect(r, 6, th.sidebar | 0xFF00_0000);
+    p.rrect(r, 8, th.sidebar | 0xFF00_0000);
 }
 
 /// Campo di testo con cursore. Gestisce i tasti di modifica comuni.
@@ -238,7 +235,7 @@ impl TextField {
 
     pub fn draw(&self, p: &mut Painter, r: Rect, focus: bool, th: &Theme) {
         p.rrect(r, r.h / 2, th.field);
-        p.stroke(r, r.h / 2, 1, if focus { th.accent } else { th.sep });
+        p.stroke(r, r.h / 2, if focus { 2 } else { 1 }, if focus { th.accent } else { th.sep });
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let old = p.clip_to(r.inset(2));
         let pad = (r.h / 3).max(6);
