@@ -158,6 +158,11 @@ impl Mem {
         (!self.pages.contains_key(&a)).then(|| (f, a.wrapping_sub(d)))
     }
 
+    /// Qualche zona aspetta ancora pagine di `file`.
+    pub fn holds(&self, file: u64) -> bool {
+        self.areas.values().any(|a| a.file.is_some_and(|f| f.0 == file))
+    }
+
     /// Mette una pagina già pronta (di un file) in una zona.
     pub fn put(&mut self, a: u64, p: Rc<Page>) -> Result<(), i64> {
         if self.pages.len() >= self.max {
@@ -231,7 +236,7 @@ impl Mem {
 
     /// `n` byte da `a`, al massimo 16 MB alla volta.
     pub fn get(&mut self, a: u64, n: u64) -> Result<Vec<u8>, i64> {
-        if n > 16 << 20 {
+        if n > 4 * crate::CHUNK {
             return Err(EINVAL);
         }
         // Prima si controlla che la memoria ci sia, poi si alloca la copia.

@@ -1,7 +1,7 @@
 //! Testo come Kate: lo stesso cuore dell'app isolata (`haiku_testo`, `apps/testocore`), che
 //! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
 //! Il lavoro si salva da solo (`App::autosave`); i file in Documenti vanno anche su disco
-//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10): resta solo Sostituisci.
+//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10), Sostituisci scende lì sotto.
 use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -155,6 +155,9 @@ impl App for Editor {
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
+    }
+    fn cerca_ferma(&self) -> bool {
+        self.d.ferma
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);

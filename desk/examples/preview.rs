@@ -2758,7 +2758,7 @@ fn main() {
         shot(&mut d, &dir, "desk_file_dolphin_stretta");
     }
     if want("kate") {
-        // Testo come Kate: numeri di riga, colori del codice, selezione, barra di ricerca in fondo.
+        // Testo come Kate: numeri di riga, colori del codice, selezione, Cerca nel titolo e Sostituisci lì sotto.
         let mut d = new(10);
         let pro = d.fs.lookup(d.fs.docs, "Progetti").unwrap();
         let main = d.fs.lookup(pro, "main.rs").unwrap();
@@ -2786,6 +2786,9 @@ fn main() {
         // Lo stesso Testo nel terminale: una lettera per cella.
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_testo");
+        d.key(Key::Char('r'), ctrl);
+        type_in(&mut d, "pulsante");
+        cells(&mut d, &dir, "terminale_testo_sostituisci");
         d.key(Key::Esc, Mods::NONE);
         cells(&mut d, &dir, "terminale_testo_cursore");
     }

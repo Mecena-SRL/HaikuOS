@@ -361,7 +361,7 @@ impl Desk {
         let mut casella = cerca.as_ref().filter(|_| sale.is_none() && cw >= 160).map(|_| Rect::new((f.cx() - cw / 2).clamp(zone.x + vt, zone.r() - 4 - cw), py, cw, b + 6));
         let lens = (cerca.is_some() && casella.is_none()).then(|| Rect::new(if rb > 0 { tabs_x - rb + 3 } else { tabs_x + 10 } - 15 - b - 6, py, b + 6, b + 6));
         let zone = Rect::new(zone.x, zone.y, zone.w - lens.map_or(0, |_| lente), hh);
-        self.wins[i].sopra = lens.is_some() && self.wins[i].cerca;
+        self.wins[i].sopra = lens.is_some() && (self.wins[i].cerca || self.wins[i].app.cerca_ferma());
         // Ivan 21/12/2026: la lente si allarga sul posto in casella, verso sinistra, e spinge via gli
         // elementi accanto; fuori dalla casella (o Esc) torna lente.
         let mut zone = zone;
@@ -563,10 +563,10 @@ impl Desk {
         draw_sym(p, &mut self.icons, Sym::List, m.inset(11), ink);
         // Ricerca: accesa, la casella prende la riga al posto di titolo e verbi; se no una lente.
         let cerca = self.wins[i].app.cerca();
-        self.wins[i].sopra = cerca.is_some() && self.wins[i].cerca;
+        self.wins[i].sopra = cerca.is_some() && (self.wins[i].cerca || self.wins[i].app.cerca_ferma());
         if let Some((q, stato)) = cerca.as_ref().filter(|_| self.wins[i].sopra) {
             let r = Rect::new(x, cy - 18, m.x - 8 - x, 36);
-            self.paint_casella(p, r, q, stato, focus, &mut hits);
+            self.paint_casella(p, r, q, stato, focus && self.wins[i].cerca, &mut hits);
             self.wins[i].head = hits;
             return;
         }

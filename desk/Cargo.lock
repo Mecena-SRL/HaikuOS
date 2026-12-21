@@ -375,6 +375,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-cushion"
+version = "0.2.0"
+
+[[package]]
 name = "haiku-debpkg"
 version = "0.1.0"
 
@@ -391,6 +395,7 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-cushion",
  "haiku-debpkg",
  "haiku-disks",
  "haiku-fotocamera",
@@ -412,6 +417,7 @@ dependencies = [
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "libc",
  "prisma",
  "sha2 0.10.9",
  "web",

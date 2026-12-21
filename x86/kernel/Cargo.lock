@@ -607,6 +607,7 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-cushion",
  "haiku-debpkg",
  "haiku-disks",
  "haiku-fotocamera",

@@ -1,10 +1,11 @@
 //! Terminale come Konsole (KDE): i comandi stanno in `sh.rs`; qui cronologia con le frecce e
-//! completamento con Tab. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
+//! completamento con Tab. Un programma Linux in corso (`Sh::wait`) disegna nella vista al posto del prompt e
+//! riceve i tasti. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
 //! e PagGiù), vista divisa (Ctrl+( e Ctrl+)), scelta col mouse e appunti del sistema (Ctrl+Maiusc+C
 //! e V), Cerca (Ctrl+Maiusc+F, F3), testo più grande (Ctrl + e −), Maiusc+PagSu e PagGiù per
 //! scorrere. Colori del tema: carta di giorno, inchiostro di notte.
 use crate::app::*;
-use super::sh::Sh;
+use super::sh::{Sh, Shown};
 use crate::fs::{Fs, Id};
 use crate::geom::*;
 use crate::icons::Sym;
@@ -13,6 +14,7 @@ use crate::paint::Painter;
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui::TextField;
+use crate::vt::{self, Run as Tratto};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -47,7 +49,8 @@ type Pos = (usize, usize);
 /// Una sessione della shell, una per vista: cartella, righe, riga in scrittura, cronologia.
 pub struct Shell {
     pub sh: Sh,
-    pub lines: Vec<(String, u8)>,
+    /// Testo, tinta e, se l'ha scritta un programma Linux coi suoi colori, i tratti.
+    pub lines: Vec<(String, u8, Vec<Tratto>)>,
     pub input: TextField,
     hpos: usize,
     /// Righe scorse all'indietro dal fondo.
@@ -85,12 +88,62 @@ impl Shell {
 
     fn out(&mut self, s: &str, c: u8) {
         for l in s.split('\n') {
-            self.lines.push((l.to_string(), c));
+            self.push((l.to_string(), c, Vec::new()));
         }
+        self.scroll = 0;
+    }
+
+    fn push(&mut self, l: (String, u8, Vec<Tratto>)) {
+        self.lines.push(l);
         if self.lines.len() > 2000 {
             self.lines.drain(..500);
         }
-        self.scroll = 0;
+    }
+
+    /// Lo schermo del programma Linux in corso.
+    fn vt(&self) -> Option<&vt::Vt> {
+        self.sh.wait.as_ref()?.run.vt.as_ref()
+    }
+
+    /// Righe dopo `lines`: quelle del programma in corso, o il prompt.
+    fn tail(&self) -> usize {
+        match (self.vt(), &self.sh.wait) {
+            (Some(v), _) => if v.alone() { v.rows } else { v.used },
+            // Scrive in un file: la vista aspetta e basta.
+            (None, Some(_)) => 0,
+            _ => 1,
+        }
+    }
+
+    /// Quello che un comando ha scritto.
+    fn show(&mut self, v: Shown, ls: bool) {
+        for (s, err) in v {
+            for l in s.trim_end_matches('\n').split('\n') {
+                // Le cartelle di `ls` finiscono con la barra.
+                self.out(&l.replace('\t', "    "), if err { ERR } else if ls && l.ends_with('/') { DIR } else { TEXT });
+            }
+        }
+        if core::mem::take(&mut self.sh.wipe) {
+            self.lines.clear();
+        }
+    }
+
+    /// Un turno al programma in corso. Vero se è cambiato qualcosa.
+    fn step(&mut self, cx: &mut Ctx) -> bool {
+        let Some(w) = &mut self.sh.wait else { return false };
+        // Più di mezzo fotogramma: compilare va svelto e la scrivania risponde ancora.
+        let new = w.run.step(cx.fs, 10_000_000);
+        let mut v = w.run.vt.as_mut().map(|v| core::mem::take(&mut v.gone)).unwrap_or_default();
+        let done = w.run.code().is_some();
+        if done {
+            v.extend(w.run.vt.take().map(vt::Vt::end).unwrap_or_default());
+        }
+        v.into_iter().for_each(|(t, r)| self.push((t, TEXT, r)));
+        if done {
+            let v = self.sh.resume(cx);
+            self.show(v, false);
+        }
+        new
     }
 
     fn prompt(&self, fs: &Fs) -> String {
@@ -104,6 +157,7 @@ impl Shell {
     fn line(&self, fs: &Fs, i: usize) -> String {
         match self.lines.get(i) {
             Some(l) => l.0.clone(),
+            None if self.sh.wait.is_some() => self.vt().map_or(String::new(), |v| v.row(i - self.lines.len()).0),
             None => format!("{} {}", self.prompt(fs), self.input.text),
         }
     }
@@ -123,15 +177,9 @@ impl Shell {
         self.sh.hist.push(line.trim().to_string());
         self.hpos = self.sh.hist.len();
         let ls = line.trim_start().starts_with('l');
-        for (s, err) in self.sh.line(cx, line) {
-            for l in s.trim_end_matches('\n').split('\n') {
-                // Le cartelle di `ls` finiscono con la barra.
-                self.out(&l.replace('\t', "    "), if err { ERR } else if ls && l.ends_with('/') { DIR } else { TEXT });
-            }
-        }
-        if core::mem::take(&mut self.sh.wipe) {
-            self.lines.clear();
-        }
+        let v = self.sh.line(cx, line);
+        self.show(v, ls);
+        self.step(cx);
     }
 
     fn complete(&mut self, fs: &Fs) {
@@ -229,10 +277,14 @@ impl Terminal {
         let hit = self.find.as_ref().and_then(|f| f.1).filter(|_| k == self.at);
         let sel = self.sel.filter(|s| s.0 == k).map(|(_, a, b)| (a.min(b), a.max(b)));
         let v = &mut self.views[k];
-        let pl = v.prompt(cx.fs).chars().count() + 1;
+        v.sh.size = (cols as u16, rows as u16);
+        if let Some(w) = &mut v.sh.wait {
+            w.run.resize(cols, rows);
+        }
+        let (pl, old, busy) = (v.prompt(cx.fs).chars().count() + 1, v.lines.len(), v.sh.wait.is_some());
         let mut vr = Vec::new();
-        for i in 0..=v.lines.len() {
-            let n = v.lines.get(i).map_or(pl + v.input.text.chars().count() + 1, |l| l.0.chars().count());
+        for i in if v.vt().is_some_and(|v| v.alone()) { old } else { 0 }..old + v.tail() {
+            let n = v.lines.get(i).map_or(if busy { 1 } else { pl + v.input.text.chars().count() + 1 }, |l| l.0.chars().count());
             vr.extend((0..n.max(1)).step_by(cols).map(|c| (i, c)));
         }
         v.scroll = v.scroll.min(vr.len().saturating_sub(rows) as i32);
@@ -255,13 +307,32 @@ impl Terminal {
                 let c = low[..b].chars().count();
                 band(c, c + needle.chars().count(), fade(th.yellow, if hit == Some(i) { 200 } else { 90 }));
             }
-            if i < v.lines.len() {
-                p.text_ex(area.x, y, size, &seg(0, usize::MAX), tint(&th, v.lines[i].1), Face::Mono, Weight::Regular);
-                continue;
+            let runs = if i < old { v.lines[i].2.clone() } else { v.vt().map_or(Vec::new(), |v| v.row(i - old).1) };
+            let mut a = 0;
+            for &(b, pen) in &runs {
+                let (fg, bg) = vt::colors(pen, &th);
+                if let Some(bg) = bg {
+                    p.fill(Rect::new(col(a), y, col(b) - col(a), lh), bg);
+                }
+                if pen.how & vt::UNDER != 0 {
+                    p.fill(Rect::new(col(a), y + lh - 2, col(b) - col(a), 1), fg);
+                }
+                p.text_ex(col(a), y, size, &seg(a, b), fg, Face::Mono, if pen.how & vt::BOLD != 0 { Weight::Bold } else { Weight::Regular });
+                a = b;
             }
-            p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
-            p.text_ex(col(pl), y, size, &seg(pl, usize::MAX), th.text, Face::Mono, Weight::Regular);
-            let cur = pl + v.input.cur;
+            if i < old || busy {
+                if runs.is_empty() {
+                    p.text_ex(area.x, y, size, &seg(0, usize::MAX), v.lines.get(i).map_or(th.text, |l| tint(&th, l.1)), Face::Mono, Weight::Regular);
+                }
+            } else {
+                p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
+                p.text_ex(col(pl), y, size, &seg(pl, usize::MAX), th.text, Face::Mono, Weight::Regular);
+            }
+            let cur = match v.vt() {
+                Some(t) if i == old + t.y && t.cursor => t.x,
+                None if i == old => pl + v.input.cur,
+                _ => continue,
+            };
             // Blocco fermo (niente lampeggio): di luce col fuoco, senza solo il contorno (bibbia §7).
             if (c0..c0 + cols).contains(&cur) {
                 let blk = Rect::new(col(cur), y + 1, (cw / 64).max(4), lh - 2);
@@ -378,6 +449,9 @@ impl App for Terminal {
         let v = &mut self.views[self.at];
         v.scroll = (v.scroll + d).max(0);
     }
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        self.views.iter_mut().fold(false, |new, v| v.step(cx) | new)
+    }
     /// Tasti di Konsole: con Ctrl+Maiusc i comandi del terminale (Ctrl da solo resta alla shell).
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let lower = match k {
@@ -400,7 +474,7 @@ impl App for Terminal {
             Key::Char('-') if m.ctrl => 715,
             Key::Char('0') if m.ctrl => 716,
             Key::Tab if m.ctrl => 707,
-            Key::F(3) => 709 + m.shift as u16 * 10,
+            Key::F(3) if self.views[self.at].sh.wait.is_none() => 709 + m.shift as u16 * 10,
             _ => return self.type_key(cx, k, m),
         };
         self.menu(cx, id);
@@ -476,6 +550,10 @@ impl App for Terminal {
             711 => {
                 let clip = cx.clip.clone();
                 let v = &mut self.views[self.at];
+                if let Some(w) = &mut v.sh.wait {
+                    let b = w.run.vt.as_ref().map_or(Vec::new(), |t| t.pasted(&clip));
+                    return w.run.type_in(&b);
+                }
                 for c in clip.chars().take_while(|&c| c != '\n') {
                     v.input.key(Key::Char(c), Mods::NONE);
                 }
@@ -495,6 +573,17 @@ impl Terminal {
     /// Tasti della shell.
     fn type_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let v = &mut self.views[self.at];
+        if let Some(w) = v.sh.wait.as_mut().filter(|_| !(m.shift && matches!(k, Key::PgUp | Key::PgDn))) {
+            // Senza schermo (scrive in un file) serve solo Ctrl+C.
+            let b = match &w.run.vt {
+                Some(t) => t.key(k, m),
+                None => (k == Key::Char('c') && m.ctrl).then(|| vec![3]),
+            };
+            let Some(b) = b else { return !m.sup };
+            w.run.type_in(&b);
+            (v.scroll, self.sel) = (0, None);
+            return true;
+        }
         match k {
             Key::Enter => {
                 let l = core::mem::take(&mut v.input.text);

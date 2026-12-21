@@ -178,6 +178,8 @@ pub struct Testo<S: Side = ()> {
     words: (u32, usize),
     /// Pulsanti e campi della barra disegnati: x, y, w, h, azione.
     btns: Vec<([i32; 4], u8)>,
+    /// Dove sta la barra: dalla riga di punti alla riga di punti.
+    barra: (i32, i32),
 }
 
 fn byte(s: &str, col: usize) -> usize {
@@ -244,6 +246,7 @@ impl<S: Side> Testo<S> {
             ver: 0,
             words: (u32::MAX, 0),
             btns: Vec::new(),
+            barra: (0, 0),
         }
     }
 
@@ -573,19 +576,33 @@ impl<S: Side> Testo<S> {
         self.gutter() + self.m.adv64 / 64
     }
 
+    /// Barra in fondo al foglio, per chi non ha la casella nel titolo.
     pub fn bar_h(&self) -> i32 {
         let row = self.m.lh + 12;
         match self.bar {
+            _ if self.cerca => 0,
             Bar::None => 0,
-            Bar::Find if self.cerca => 0,
-            Bar::Replace if !self.cerca => 2 * row,
+            Bar::Replace => 2 * row,
             _ => row,
         }
     }
 
+    /// Con la casella nel titolo «Sostituisci con» e «Vai alla riga» stanno lì sotto (Ivan 21/12/2026).
+    pub fn riga_h(&self) -> i32 {
+        match self.bar {
+            Bar::Replace | Bar::Line if self.cerca => self.m.lh + if self.m.cells { 12 } else { 20 },
+            _ => 0,
+        }
+    }
+
+    /// Il punto alto `y` sta sulla barra disegnata.
+    pub fn in_barra(&self, y: i32) -> bool {
+        (self.barra.0..self.barra.1).contains(&y)
+    }
+
     /// Righe e colonne di testo che si vedono.
     fn rows(&self) -> usize {
-        ((self.m.h - 4 - self.bar_h()) / self.m.lh.max(1)).max(1) as usize
+        ((self.m.h - 4 - self.bar_h() - self.riga_h()) / self.m.lh.max(1)).max(1) as usize
     }
 
     fn cols(&self) -> usize {
@@ -639,7 +656,7 @@ impl<S: Side> Testo<S> {
 
     /// Clic in (x, y) punti dell'area; `extend` estende la selezione (Maiusc, trascinamento).
     pub fn click(&mut self, x: i32, y: i32, extend: bool) {
-        if y >= self.m.h - self.bar_h() {
+        if !extend && self.in_barra(y) {
             if let Some(&(_, a)) = self.btns.iter().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) {
                 self.act(a);
                 self.follow();
@@ -649,7 +666,7 @@ impl<S: Side> Testo<S> {
         self.focus = None;
         self.clamp_top();
         let mut v = self.top;
-        for _ in 0..(y - 4).max(0) / self.m.lh.max(1) {
+        for _ in 0..(y - 4 - self.riga_h()).max(0) / self.m.lh.max(1) {
             match self.next_v(v) {
                 Some(w) => v = w,
                 None => break,
@@ -664,6 +681,8 @@ impl<S: Side> Testo<S> {
     // ---- cerca, sostituisci, vai alla riga
 
     fn open(&mut self, b: Bar) {
+        // Si sta già cercando qualcosa: con Sostituisci manca solo la parola nuova.
+        let poi = self.cerca && b == Bar::Replace && self.finding() && !self.fields[0].is_empty();
         // Con una parola scelta, Ctrl+F la cerca (come Kate e GNOME); la casella del titolo invece
         // riparte vuota, come nelle altre app (non mostra la scelta: si scriverebbe in coda).
         if self.cerca {
@@ -677,7 +696,7 @@ impl<S: Side> Testo<S> {
             self.fields[2].clear();
         }
         self.bar = b;
-        let f = if b == Bar::Line { 2 } else { 0 };
+        let f = if b == Bar::Line { 2 } else { poi as usize };
         (self.focus, self.pick) = (Some(f), !self.cerca && !self.fields[f].is_empty());
     }
 
@@ -746,7 +765,7 @@ impl<S: Side> Testo<S> {
     }
 
     /// La selezione è un'occorrenza di quel che si cerca.
-    fn on_hit(&self) -> bool {
+    pub fn on_hit(&self) -> bool {
         self.sel().is_some_and(|(a, b)| a.row == b.row && self.hits(a.row).contains(&a.col) && b.col - a.col == chars(&self.fields[0]))
     }
 
