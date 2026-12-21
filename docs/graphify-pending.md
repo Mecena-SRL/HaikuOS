@@ -217,3 +217,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 2026-12-20 Barra stretta: `gbar`/`paint_gbar`/`clock_text` sotto 480 punti come il telefono.
 - voce/ haiku-voce: sintesi vocale italiana a formanti (fonemi, parla, di) → desk::voce_pcm → AC97 nel kernel x86 (lettore di schermo F13)
 - voce/ seconda versione: motore alla Klatt (KLGLOTT88, cascata nasale+F1-F5, rumore in parallelo, segmenti e transizioni), desk::voce_pcm interpolato
+- desk/src/desk/fogli.rs paint_head: fogli stretti (<480) danno il posto prima al titolo, poi ai verbi

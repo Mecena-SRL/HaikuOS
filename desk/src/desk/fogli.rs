@@ -200,8 +200,11 @@ impl Desk {
         let (ts, gk) = (th.fs * 110 / 100, hh * 6 / 10);
         let lead = |k: usize| if k == 0 { 14 } else { 10 };
         let fixed: i32 = (0..tabs.len()).map(|k| lead(k) + gk + 22).sum::<i32>() + chip;
-        let room = (end - f.x - fixed - if verbs.is_empty() { 8 } else { sum(&icon) + 16 }).max(0);
-        let per = if tabs.len() == 1 { room.min(f.w * 45 / 100) } else { room / tabs.len() as i32 };
+        // Fogli stretti (telefono, tastierino): prima il titolo, i verbi solo se avanza posto (restano
+        // comunque nel ☰); se no il titolo finiva in «Benv…».
+        let stretto = f.w < 480;
+        let room = (end - f.x - fixed - if verbs.is_empty() || stretto { 8 } else { sum(&icon) + 16 }).max(0);
+        let per = if tabs.len() == 1 { room.min(f.w * if stretto { 60 } else { 45 } / 100) } else { room / tabs.len() as i32 };
         let mut hits = Vec::new();
         let (mut x, mut paper) = (f.x, None);
         for (k, &t) in tabs.iter().enumerate() {
