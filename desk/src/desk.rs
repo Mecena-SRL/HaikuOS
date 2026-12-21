@@ -333,7 +333,8 @@ fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 
 fn single(k: AppKind) -> bool {
     matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
-        || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k)
+        // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
+        || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
 
 /// Copia dei pixel del dispositivo in `r` (ritagliato allo schermo disegnabile).
@@ -997,6 +998,7 @@ impl Desk {
             }
             AppKind::Music if apps::iso::ready() => Box::new(apps::iso::Iso::with_file(11, file)),
             AppKind::Music => Box::new(apps::music::Music::new(fs, file)),
+            AppKind::Preview if apps::iso::preview_for(fs, file) => Box::new(apps::iso::Iso::with_file(12, file)),
             AppKind::Preview => Box::new(apps::preview::Preview::new(fs, file)),
             AppKind::Terminal => Box::new(apps::terminal::Terminal::new(fs)),
             AppKind::Settings => Box::new(apps::settings::Settings::new()),
@@ -1066,6 +1068,15 @@ impl Desk {
         }
         if let Some(f) = file {
             self.fs.touch_recent(f);
+        }
+        // Anteprima isolata (immagini): una finestra sola, il file nuovo le arriva con `give`.
+        if k == AppKind::Preview && apps::iso::preview_for(&self.fs, file) {
+            if let Some(i) = self.wins.iter().position(|w| w.app.kind() == k && w.app.is_iso()) {
+                let id = self.wins[i].id;
+                self.wins[i].app.give(file.unwrap_or(0));
+                self.focus_id(id);
+                return id;
+            }
         }
         // App a finestra unica: riporta in primo piano.
         if single(k) {

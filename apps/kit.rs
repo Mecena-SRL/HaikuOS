@@ -220,6 +220,11 @@ impl Cmds<'_> {
     pub fn sep(&mut self) {
         self.put(&[3]);
     }
+    /// Titolo della finestra (record 8): per Anteprima il nome del file in vista.
+    pub fn page(&mut self, s: &[u8]) {
+        self.put(&[8, s.len() as u8]);
+        self.put(s);
+    }
     pub fn status(&mut self, s: &[u8]) {
         self.put(&[4, s.len() as u8]);
         self.put(s);
