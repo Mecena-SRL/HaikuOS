@@ -2131,7 +2131,8 @@ impl Desk {
 
     /// Indice (tasto Super da solo, voce del menu di sistema): apre o chiude l'elenco delle app.
     fn indice(&mut self) {
-        self.show_overlay(if self.cfg.launcher_menu { Overlay::Launcher } else { Overlay::Launchpad });
+        // Un Indice solo (bibbia §7): niente più schermo intero a icone.
+        self.show_overlay(Overlay::Launcher);
     }
 
     fn show_overlay(&mut self, o: Overlay) {
@@ -4409,7 +4410,8 @@ impl Desk {
         }
         // Scorciatoie globali.
         match k {
-            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Spotlight),
+            // Una ricerca sola (bibbia §7): Super+Spazio apre l'Indice, che cerca scrivendo.
+            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Launcher),
             // Super+Tab: Tavoli; Alt+Tab: cambia finestra.
             Key::Tab if sup => return self.show_overlay(Overlay::Mission),
             Key::Tab if m.alt => {
@@ -4564,6 +4566,13 @@ impl Desk {
                     Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
                     // Senza ricerca le frecce scelgono un foglio, Invio lo porta davanti.
                     Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => return self.frecce_key(k),
+                    // Le lettere battute in Attività passano all'Indice: la ricerca è una sola.
+                    Key::Char(_) if !m.cmd() => {
+                        self.show_overlay(Overlay::Launcher);
+                        self.query.key(k, m);
+                        self.search_sel = 0;
+                        return;
+                    }
                     _ => {
                         if self.query.key(k, m) {
                             self.search_sel = 0;
@@ -4913,7 +4922,7 @@ impl Desk {
             }
             1000 => self.show_overlay(Overlay::Notifications), // orologio
             1001 => self.show_overlay(Overlay::Control),
-            1002 => self.show_overlay(Overlay::Spotlight),
+            1002 => self.show_overlay(Overlay::Launcher),
             1003 if self.menu_alto() => self.system_screen(), // spegni
             1003 => self.show_overlay(Overlay::Control), // wifi
             // Capsula ambra mentre si registra lo schermo: un clic la ferma.

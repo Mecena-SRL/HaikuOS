@@ -105,7 +105,7 @@ fn tiling_halves_the_work_area() {
 fn spotlight_finds_apps_files_and_math() {
     let mut d = desk(1280, 800);
     d.key(Key::Char(' '), Mods::CMD);
-    assert_eq!(d.overlay, Overlay::Spotlight);
+    assert_eq!(d.overlay, Overlay::Launcher);
     d.type_text("dolomiti");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
