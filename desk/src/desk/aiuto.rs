@@ -59,7 +59,7 @@ impl Desk {
             return self.th.row_h;
         }
         let riga = self.th.row_h.min(self.th.fs * 2 + 4);
-        match self.cfg.sotto {
+        match self.sotto_di(self.wins[i].app.kind()) {
             0 => 0,
             1 if self.wins[i].app.status().is_none() => 0,
             1 => riga,
