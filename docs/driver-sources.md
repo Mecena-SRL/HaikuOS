@@ -1,0 +1,86 @@
+# Fonti dei driver: Linux, Android, Valve, XNU, T2, Asahi, Mesa
+
+> Stato (21/12/2026): mappa e regole **fatte** (crate `hwdb/`, 18 test sull'host). Nessun nuovo driver hardware scritto in questa tappa. Tutto ciò che non è provato su macchina vera è **da verificare**.
+> Legato a [linux-sources.md](linux-sources.md) (le letture di Linux per Wi-Fi e NVIDIA), [hardware-compatibility.md](hardware-compatibility.md), [gpu-nvidia.md](gpu-nvidia.md), [firmware-sandbox.md](firmware-sandbox.md), [resource-microkernels.md](resource-microkernels.md).
+
+## Richiesta (Ivan, 21/12/2026)
+
+Per CPU, Wi-Fi e il resto: prendere da Linux, Android, Valve, XNU, i kernel per Mac T2 e Apple Silicon e ARM 32/64 tutto ciò che riguarda hardware, moduli, controller; riscriverlo nei nostri microkernel e farlo andare bene col monolite. Per le GPU: microkernel derivati dai driver aperti e, per NVIDIA, AMD e Intel, capire come compilare o integrare i driver in un ambiente controllato, con accelerazione e compatibilità piene.
+
+## Regole (sono le stesse dei due lavori precedenti, ora in codice)
+
+1. **Si leggono i fatti, si riscrive il codice.** Da un driver si prendono ID, registri, ordine delle operazioni, tabelle; il Rust è scritto da zero e la fonte è citata (file e tag). Così è già stato fatto per AR9271 e NVIDIA (`linux-sources.md`).
+2. **Copia di testo solo con licenza permissiva** (MIT, ISC, BSD, o doppia con una di queste): con la nota di copyright. Linux è quasi tutto `GPL-2.0`: **non si copia**. Il crate `hwdb` lo fa rispettare con test (`only_permissive_sources_are_copied`, `gpl_and_apple_sources_are_facts_only`).
+3. **XNU è APSL 2.0**: non si copia. Si legge solo per capire strutture (device tree di Apple, avvio ARM64). I driver Apple (kext) sono chiusi: per i chip Apple la fonte vera è Asahi.
+4. **Firmware chiuso** (Wi-Fi, GPU, microcodice): solo dentro la sandbox firmware, non modificato, con la sua licenza accanto e solo se ridistribuibile (`firmware-sandbox.md`). Il driver sta nel nostro microkernel; il blob non esegue sulla CPU.
+5. **Un'etichetta "letto" vale solo se il file è stato letto davvero** (`Source.read`). Il resto è "atteso, non letto".
+
+## Cosa è stato letto oggi, e cosa no
+
+Letti da `raw.githubusercontent.com/torvalds/linux/v6.8/…` (licenza = riga SPDX del file): r8169, e1000e (`ich8lan.c`, `hw.h`), igc, iwlwifi, rtw89, mt76 (mt7921), brcmfmac (`pcie.c`), hci_bcm4377, btusb, hid-apple, hid-steam, applespi, apple-gmux, HDA (`hda_intel.c`, `patch_cs8409.c`), EHCI/OHCI/UHCI/xHCI, i2c-hid, sdhci, `nvme/host/{pci,apple}.c`, `irq-gic-v3.c`, `irq-apple-aic.c`, `apple-dart.c`, `arm_arch_timer.c`, `msm_serial.c`, `adreno/{a3xx_gpu,adreno_device}.c`, `vc4_drv.c`, `intel_pstate.c`, `amd-pstate.c`, `cpufreq-dt.c`, microcodice Intel e AMD, `acpi/battery.c`, nouveau `device/base.c`, `xe_device.c`.
+Gli ID nella tabella sono stati controllati su quei file (es. `10ec:8168`, `8086:156f`, `8086:15f3`, `28de:1205` Steam Deck, `0cf3:9271`, `APP000B`, `apple,t8103-dart`).
+
+**Non letti** (percorso atteso, segnato `read: ""`):
+- **Android Common Kernel** e gli alberi dei SoC (msm-3.4 del Nexus 7): `android.googlesource.com` non è raggiungibile da questa sessione. Per l'hardware, Linux mainline ha già quasi tutto (il Nexus 7 2013 è `qcom-apq8064-asus-nexus7-flo`); da Android servirebbero binder e simili, che non sono hardware.
+- **Kernel di Valve** (`gitlab.com/evlaV/linux-integration`): raggiungibile, ma i driver della piattaforma Deck (MFD, ventole, extcon) non sono nei percorsi provati nel tag `3.3.1` e non ci sono nel mainline v6.8. Dal mainline è letto solo `hid-steam.c`. **Da cercare** nel ramo giusto.
+- **t2linux**: `apple-bce-drv` e le patch del T2 (`linux-t2-patches` raggiungibile, repo del driver no via API). Il nostro `bce.rs` viene da FreeBSD `apple_bce`.
+- **Asahi** (`m1n1`, `docs`, driver AGX): raggiungibili su GitHub raw, non letti.
+- **XNU**: `device_tree.h`, `osfmk/arm64/start.s` raggiungibili, non letti oltre l'esistenza.
+- **amdgpu e i915** (testo MIT nell'intestazione, non SPDX): letto solo `amdgpu_device.c`.
+
+## La mappa (crate `hwdb/`)
+
+`haiku-hwdb` è una tabella senza I/O: per un dispositivo PCI, USB, nodo device tree, ID ACPI o produttore CPU dà i microkernel candidati, dal più specifico al più generico (`lookup`), con fonti, licenza, firmware e stato. Un test controlla che ogni voce "fatta" o "scritta" abbia davvero il suo file nel repo.
+
+Oggi, su 48 voci: **11 fatte**, **5 scritte** (mai provate su hardware o QEMU adatto), **32 da fare** (`counts()`).
+
+Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
+
+| Famiglia | Fonte principale | Stato nel repo |
+|---|---|---|
+| CPU x86: p-state e microcodice | Linux `intel_pstate`, `amd-pstate`, `microcode/*` | da fare; oggi solo timer TSC |
+| CPU/IRQ ARM64: GICv3, timer, AIC Apple, DART | Linux `irq-gic-v3`, `arm_arch_timer`, `irq-apple-aic`, `apple-dart`; Asahi m1n1 | timer fatto; GICv2 di QEMU; il resto da fare |
+| ARM 32 (Nexus 7 2013, APQ8064) | Linux mainline (`msm_serial`, DT `qcom-apq8064`); Android msm-3.4 (non letto) | kernel `armv7/` al passo 1; `haiku_mk::Arch` non ha ancora ARM32 |
+| Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek e Intel I219/I225 da fare |
+| Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
+| Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
+| Audio | Linux HDA e CS8409; specifica Intel HDA | solo AC97; HDA da fare |
+| USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; gli altri da fare |
+| Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
+| Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
+| Piattaforma Mac | Linux `apple-gmux` (ACPI `APP000B`), batteria ACPI | gmux da fare; batteria scritta |
+
+## GPU
+
+| GPU | Fonte aperta | Firmware | Come entra nel sistema |
+|---|---|---|---|
+| **NVIDIA Maxwell/Pascal** (GTX 1060) | nouveau (MIT), Mesa NAK (MIT) | firmware firmato in sandbox | **già scritto** (`gpu-nvidia.md`), mai provato su scheda |
+| **NVIDIA Turing e successive** | `open-gpu-kernel-modules` (MIT/GPL), nouveau/Nova | GSP firmato, in sandbox | da fare: serve prima un Turing per provare l'avvio di GSP |
+| **AMD** | amdgpu (MIT), Mesa radeonsi/ACO (MIT), ISA pubblici | PSP/SMU/MES in sandbox | da fare |
+| **Intel** | i915 e Xe (MIT), Mesa iris/anv (MIT) | GuC e HuC in sandbox | da fare; prima GPU nativa prevista da `graphics-acceleration.md` |
+| **Adreno 320** (Nexus 7) | Linux `msm` (GPL: fatti, non copia) | firmware Adreno in sandbox | da fare |
+| **Apple AGX** | Asahi (non letto) | firmware del coprocessore | da fare; senza Asahi nessuna fonte |
+
+### Cosa si può e non si può fare con i driver proprietari
+
+- **Il driver proprietario NVIDIA (`nvidia.ko` + blob) non si compila e non si integra**: la parte chiusa è binaria e la licenza vieta reverse engineering e ridistribuzione fuori dalle condizioni di `LICENCE.nvidia`. Non è un problema tecnico che si risolve con più lavoro. Quello che c'è già è la strada ammessa: **firmware firmato** nella sandbox, driver nostro.
+- **`open-gpu-kernel-modules`** (Turing e successive) contiene il Resource Manager in C, enorme, con un piccolo strato Linux (`kernel-open/`). Compilarlo "così com'è" in un processo isolato richiederebbe uno strato di compatibilità completo per tutto ciò che il RM chiede al sistema (memoria, PCI, interrupt, tempo). **Non l'ho provato e non lo stimo realizzabile in una sessione**; la strada prudente è usarlo come riferimento del protocollo con il firmware GSP e scrivere in Rust solo ciò che serve (code di comando, memoria, canali). Per **Pascal non serve**: non è supportata da quel progetto.
+- **AMD e Intel**: i driver sono già aperti (MIT) ma dipendono da firmware chiusi; la strada è la stessa: nostro driver Rust + firmware in sandbox.
+- **Accelerazione e compatibilità piene** (Vulkan, OpenGL, CUDA): richiedono driver 3D e compilatori (NAK per NVIDIA; ACO per AMD; anv per Intel) sopra la lingua GPU `hgpu/`. È il lavoro del passo (d) di `gpu-nvidia.md`, non di questa tappa.
+- **In questa sessione non c'è nessuna GPU né macchina vera**: ogni voce GPU non provata resta **da verificare**.
+
+## Come procedere (proposta, in ordine)
+
+1. **Realtek RTL8111/8168** per il desktop di Ivan (oggi senza rete, `hardware-compatibility.md` §7): ha tutta la fonte letta e non chiede firmware.
+2. **Intel HDA** (audio) e **hub/EHCI** USB: sono i buchi più grandi dei PC.
+3. **Intel I219/I225** e poi **Wi-Fi** (iwlwifi per primo, firmware in sandbox).
+4. **ARM**: GICv3 e device tree generico, poi AIC/DART per Apple Silicon e la seriale MSM del Nexus 7 (serve prima `Arch::Arm32` in `haiku-mk`).
+5. **GPU AMD e Intel** (modi video e blitter), poi Turing con GSP.
+6. Collegare `hwdb::lookup` al rilevamento PCI del kernel (`pci::report`): oggi la tabella è solo un crate provato sull'host, non è ancora chiamato dal kernel x86 (il target `x86_64-unknown-none` non è installato in questa sessione, quindi non ho potuto compilare il kernel).
+
+## Da verificare
+
+- Tutte le voci `Written` e `Planned`: nessuna prova su macchina vera.
+- Percorsi non letti (Android, Valve, T2, Asahi, XNU): vedi sopra.
+- Licenza dei blob di microcodice e Wi-Fi in linux-firmware, uno per uno, prima di metterli nel repo.
+- Gli ID PCI che non ho potuto confermare sono stati lasciati fuori (es. Van Gogh del Deck non è in `amdgpu_drv.c` v6.8).

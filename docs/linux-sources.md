@@ -7,6 +7,8 @@ Per la radio Wi-Fi AR9271 e il motore grafico NVIDIA si leggono i driver di Linu
 - `drivers/net/wireless/ath/ath9k/` (ath9k, ath9k_htc): licenza ISC (Atheros), compatibile con MIT/Apache 2.0; la nota di copyright va citata dove si copiano tabelle (`wifi/src/ar9271.rs`).
 - `drivers/gpu/drm/nouveau/nvkm/engine/gr/`: licenza MIT (Red Hat e altri).
 
+Mappa di tutte le fonti (Linux, Android, Valve, XNU, T2, Asahi, Mesa) e regole di riuso: [driver-sources.md](driver-sources.md).
+
 ## Licenza ISC di ath9k (testo completo)
 
 Copyright (c) 2008-2011 Atheros Communications Inc.
