@@ -1,11 +1,11 @@
-//! Terminale come Konsole (KDE): shell minima sul file system della scrivania (ls, cd, pwd, cat,
-//! mkdir, touch, rm, mv, cp, open, echo, date, uname, whoami, clear, history), cronologia con le
-//! frecce, completamento con Tab. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
+//! Terminale come Konsole (KDE): i comandi stanno in `sh.rs`; qui cronologia con le frecce e
+//! completamento con Tab. Come Konsole: schede (Ctrl+Maiusc+T, fogli del fascicolo, Ctrl+PagSu
 //! e PagGiù), vista divisa (Ctrl+( e Ctrl+)), scelta col mouse e appunti del sistema (Ctrl+Maiusc+C
 //! e V), Cerca (Ctrl+Maiusc+F, F3), testo più grande (Ctrl + e −), Maiusc+PagSu e PagGiù per
 //! scorrere. Colori del tema: carta di giorno, inchiostro di notte.
 use crate::app::*;
-use crate::fs::{human_size, Fs, Id, Kind};
+use super::sh::Sh;
+use crate::fs::{Fs, Id};
 use crate::geom::*;
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
@@ -46,10 +46,9 @@ type Pos = (usize, usize);
 
 /// Una sessione della shell, una per vista: cartella, righe, riga in scrittura, cronologia.
 pub struct Shell {
-    pub cwd: Id,
+    pub sh: Sh,
     pub lines: Vec<(String, u8)>,
     pub input: TextField,
-    hist: Vec<String>,
     hpos: usize,
     /// Righe scorse all'indietro dal fondo.
     scroll: i32,
@@ -81,21 +80,21 @@ pub struct Terminal {
 
 impl Shell {
     fn new(cwd: Id) -> Shell {
-        Shell { cwd, lines: Vec::new(), input: TextField::default(), hist: Vec::new(), hpos: 0, scroll: 0, area: Rect::default(), vis: Vec::new(), rows: 1, cols: 80 }
+        Shell { sh: Sh::new(cwd), lines: Vec::new(), input: TextField::default(), hpos: 0, scroll: 0, area: Rect::default(), vis: Vec::new(), rows: 1, cols: 80 }
     }
 
     fn out(&mut self, s: &str, c: u8) {
         for l in s.split('\n') {
             self.lines.push((l.to_string(), c));
         }
-        if self.lines.len() > 500 {
-            self.lines.drain(..100);
+        if self.lines.len() > 2000 {
+            self.lines.drain(..500);
         }
         self.scroll = 0;
     }
 
     fn prompt(&self, fs: &Fs) -> String {
-        let p = fs.path(self.cwd);
+        let p = fs.path(self.sh.cwd);
         let home = fs.path(fs.home);
         let p = if p.starts_with(&home) { format!("~{}", &p[home.len()..]) } else { p };
         format!("{}@haiku {} %", fs.node(fs.home).name, p)
@@ -118,162 +117,27 @@ impl Shell {
     fn run(&mut self, cx: &mut Ctx, line: &str) {
         let pr = self.prompt(cx.fs);
         self.out(&format!("{} {}", pr, line), TEXT);
-        let line = line.trim();
-        if line.is_empty() {
+        if line.trim().is_empty() {
             return;
         }
-        self.hist.push(line.to_string());
-        self.hpos = self.hist.len();
-        let mut parts = line.split_whitespace();
-        let cmd = parts.next().unwrap_or("");
-        let args: Vec<&str> = parts.collect();
-        let fs = &mut *cx.fs;
-        match cmd {
-            "help" => self.out("ls [-l] [dir]   cd dir   pwd   cat file   mkdir nome   touch nome\nrm file   mv da a   cp da a   open file   echo testo\ndate   uname   whoami   clear   history", DIM),
-            "pwd" => {
-                let p = fs.path(self.cwd);
-                self.out(&p, TEXT)
+        self.sh.hist.push(line.trim().to_string());
+        self.hpos = self.sh.hist.len();
+        let ls = line.trim_start().starts_with('l');
+        for (s, err) in self.sh.line(cx, line) {
+            for l in s.trim_end_matches('\n').split('\n') {
+                // Le cartelle di `ls` finiscono con la barra.
+                self.out(&l.replace('\t', "    "), if err { ERR } else if ls && l.ends_with('/') { DIR } else { TEXT });
             }
-            "whoami" => {
-                let n = fs.node(fs.home).name.clone();
-                self.out(&n, TEXT)
-            }
-            "uname" => self.out("HaikuOS 0.4 x86_64 (microkernel per settore, monolite orizzontale)", TEXT),
-            "date" => {
-                let (d, m, y, h, mi) = crate::fs::date_of(cx.now_min);
-                self.out(&format!("{} {} {} {:02}:{:02}", d, crate::fs::MONTHS_LONG[m as usize], y, h, mi), TEXT)
-            }
-            "clear" => self.lines.clear(),
-            "history" => {
-                let h: Vec<String> = self.hist.iter().enumerate().map(|(i, l)| format!("{:4}  {}", i + 1, l)).collect();
-                for l in h {
-                    self.out(&l, TEXT);
-                }
-            }
-            "echo" => self.out(&args.join(" "), TEXT),
-            "ls" => {
-                let long = args.contains(&"-l");
-                let target = args.iter().find(|a| !a.starts_with('-')).copied().unwrap_or(".");
-                match fs.resolve(self.cwd, target) {
-                    Some(d) if fs.node(d).is_dir() => {
-                        let items = fs.sorted(d, crate::fs::Sort::Name, false);
-                        if long {
-                            for i in items {
-                                let n = fs.node(i);
-                                let size = if n.is_dir() { "-".into() } else { human_size(n.size) };
-                                let l = format!("{}  {:>10}  {}", if n.is_dir() { "d" } else { "-" }, size, n.name);
-                                self.out(&l, if n.is_dir() { DIR } else { TEXT });
-                            }
-                        } else {
-                            let mut row = String::new();
-                            for i in items {
-                                let n = fs.node(i);
-                                row.push_str(&n.name);
-                                row.push_str(if n.is_dir() { "/   " } else { "   " });
-                            }
-                            self.out(&row, DIR);
-                        }
-                    }
-                    Some(_) => self.out(target, TEXT),
-                    None => self.out(&format!("ls: {}: file o cartella inesistente", target), ERR),
-                }
-            }
-            "cd" => {
-                let t = args.first().copied().unwrap_or("~");
-                match fs.resolve(self.cwd, t) {
-                    Some(d) if fs.node(d).is_dir() => self.cwd = d,
-                    Some(_) => self.out(&format!("cd: {}: non è una cartella", t), ERR),
-                    None => self.out(&format!("cd: {}: inesistente", t), ERR),
-                }
-            }
-            "cat" => {
-                for a in args {
-                    match fs.resolve(self.cwd, a).map(|i| fs.node(i).kind.clone()) {
-                        Some(Kind::Text(t)) | Some(Kind::Code(t)) => self.out(t.trim_end(), TEXT),
-                        Some(Kind::Folder) => self.out(&format!("cat: {}: è una cartella", a), ERR),
-                        Some(_) => self.out(&format!("cat: {}: file binario", a), ERR),
-                        None => self.out(&format!("cat: {}: inesistente", a), ERR),
-                    }
-                }
-            }
-            "mkdir" => {
-                for a in args {
-                    let n = fs.free_name(self.cwd, a);
-                    fs.add(self.cwd, &n, Kind::Folder, 0, cx.now_min);
-                }
-            }
-            "touch" => {
-                for a in args {
-                    if fs.lookup(self.cwd, a).is_none() {
-                        fs.add(self.cwd, a, Kind::Text(String::new()), 0, cx.now_min);
-                    }
-                }
-            }
-            "rm" => {
-                for a in args.iter().filter(|a| !a.starts_with('-')) {
-                    match fs.resolve(self.cwd, a) {
-                        Some(i) => fs.trash_it(i),
-                        None => self.out(&format!("rm: {}: inesistente", a), ERR),
-                    }
-                }
-            }
-            "mv" | "cp" if args.len() == 2 => {
-                let (Some(src), dst) = (fs.resolve(self.cwd, args[0]), args[1]) else {
-                    self.out(&format!("{}: {}: inesistente", cmd, args[0]), ERR);
-                    return;
-                };
-                let res = match fs.resolve(self.cwd, dst) {
-                    Some(d) if fs.node(d).is_dir() => {
-                        if cmd == "mv" {
-                            fs.move_to(src, d)
-                        } else {
-                            fs.copy_to(src, d, cx.now_min).map(|_| ())
-                        }
-                    }
-                    _ => {
-                        if cmd == "mv" {
-                            fs.rename(src, dst)
-                        } else {
-                            let p = fs.node(src).parent;
-                            fs.copy_to(src, p, cx.now_min).and_then(|n| fs.rename(n, dst))
-                        }
-                    }
-                };
-                if let Err(e) = res {
-                    self.out(&format!("{}: {}", cmd, e), ERR);
-                }
-            }
-            "open" => {
-                for a in args {
-                    match fs.resolve(self.cwd, a) {
-                        Some(i) => cx.reqs.push(Req::Open(i)),
-                        None => self.out(&format!("open: {}: inesistente", a), ERR),
-                    }
-                }
-            }
-            _ => self.out(&format!("{}: comando non trovato", cmd), ERR),
+        }
+        if core::mem::take(&mut self.sh.wipe) {
+            self.lines.clear();
         }
     }
 
     fn complete(&mut self, fs: &Fs) {
-        let text = self.input.text.clone();
-        let (head, last) = match text.rfind(' ') {
-            Some(i) => (&text[..=i], &text[i + 1..]),
-            None => return,
-        };
-        let (dir_part, pre) = match last.rfind('/') {
-            Some(i) => (&last[..=i], &last[i + 1..]),
-            None => ("", last),
-        };
-        let Some(d) = fs.resolve(self.cwd, if dir_part.is_empty() { "." } else { dir_part }) else { return };
-        let m: Vec<Id> = fs.children(d).into_iter().filter(|&c| fs.node(c).name.starts_with(pre)).collect();
-        if m.len() == 1 {
-            let n = fs.node(m[0]);
-            let s = format!("{}{}{}{}", head, dir_part, n.name, if n.is_dir() { "/" } else { "" });
-            self.input.set(&s);
-        } else if m.len() > 1 {
-            let names: Vec<String> = m.iter().map(|&c| fs.node(c).name.clone()).collect();
-            self.out(&names.join("   "), DIM);
+        match self.sh.complete(fs, &self.input.text) {
+            Ok(s) => self.input.set(&s),
+            Err(m) => self.out(&m.join("   "), DIM),
         }
     }
 }
@@ -288,13 +152,13 @@ impl Terminal {
     /// Il pannello di File (F4), come quello di Dolphin, aperto nella cartella `dir`.
     pub fn panel(fs: &Fs, dir: Id) -> Terminal {
         let mut t = Terminal::new(fs);
-        (t.views[0].cwd, t.panel) = (dir, true);
+        (t.views[0].sh.cwd, t.panel) = (dir, true);
         t
     }
 
     /// La vista col fuoco va nella cartella `d` (il pannello segue File).
     pub fn cd(&mut self, d: Id) {
-        self.views[self.at].cwd = d;
+        self.views[self.at].sh.cwd = d;
     }
 
     /// Scrive ed esegue una riga nella vista col fuoco (anche per i test).
@@ -305,7 +169,7 @@ impl Terminal {
     /// Vista divisa come Konsole: una seconda sessione nella stessa cartella (al massimo due).
     fn split(&mut self, side: bool) {
         if self.views.len() == 1 {
-            self.views.push(Shell::new(self.views[0].cwd));
+            self.views.push(Shell::new(self.views[0].sh.cwd));
         }
         (self.side, self.at) = (side, self.views.len() - 1);
     }
@@ -417,7 +281,7 @@ impl App for Terminal {
     }
     fn title(&self, fs: &Fs) -> String {
         // La cartella: «· Terminale» lo aggiunge il sistema accanto (prima si ripeteva).
-        fs.display_name(self.views[self.at].cwd)
+        fs.display_name(self.views[self.at].sh.cwd)
     }
     fn size(&self) -> (i32, i32) {
         (720, 440)
@@ -617,7 +481,7 @@ impl App for Terminal {
                 let v = &self.views[self.at];
                 self.sel = Some((self.at, (0, 0), (v.lines.len(), usize::MAX / 2)));
             }
-            713 => cx.reqs.push(Req::Open(self.views[self.at].cwd)),
+            713 => cx.reqs.push(Req::Open(self.views[self.at].sh.cwd)),
             714..=716 => self.zoom = if id == 716 { 0 } else { (self.zoom + if id == 714 { 2 } else { -2 }).clamp(-6, 16) },
             _ => {}
         }
@@ -640,16 +504,16 @@ impl Terminal {
             }
             Key::Up if v.hpos > 0 => {
                 v.hpos -= 1;
-                let h = v.hist[v.hpos].clone();
+                let h = v.sh.hist[v.hpos].clone();
                 v.input.set(&h);
             }
-            Key::Down if v.hpos + 1 < v.hist.len() => {
+            Key::Down if v.hpos + 1 < v.sh.hist.len() => {
                 v.hpos += 1;
-                let h = v.hist[v.hpos].clone();
+                let h = v.sh.hist[v.hpos].clone();
                 v.input.set(&h);
             }
             Key::Down => {
-                v.hpos = v.hist.len();
+                v.hpos = v.sh.hist.len();
                 v.input.set("");
             }
             Key::Tab => v.complete(cx.fs),
