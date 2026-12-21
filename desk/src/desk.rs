@@ -2422,7 +2422,7 @@ impl Desk {
                 Req::Proprieta(f) => self.proprieta(f, false),
                 Req::Cerca => {
                     if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.cerca().is_some()) {
-                        self.wins[i].cerca = true;
+                        self.cerca_su(i, true);
                     }
                 }
                 Req::Predefinita(e, a) => self.predefinita(e, a),
@@ -3322,6 +3322,14 @@ impl Desk {
 
     /// La riga salita del foglio `i` (solo tutta su) e lo scarto verso il suo posto nell'area
     /// dell'app, per darle il clic.
+    /// La casella di Cerca del foglio `i` prende o lascia i tasti; l'app lo sa (`App::cerca_su`).
+    fn cerca_su(&mut self, i: usize, su: bool) {
+        if self.wins[i].cerca != su {
+            self.wins[i].cerca = su;
+            self.wins[i].app.cerca_su(su);
+        }
+    }
+
     fn riga_alta(&self, i: usize) -> Option<(Rect, (i32, i32))> {
         let (f, hh) = (self.wins[i].frame, self.head_h());
         self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024 && !self.wins[i].sopra).map(|(_, _, b, v)| {
@@ -3766,7 +3774,7 @@ impl Desk {
             if y >= f.b() - self.foot_h(i) {
                 return;
             }
-            self.wins[i].cerca = false;
+            self.cerca_su(i, false);
             {
                 let mut cx = ctx!(self);
                 self.wins[i].app.down(&mut cx, x, y, clicks, mods);
@@ -4597,10 +4605,12 @@ impl Desk {
             }
             // Casella di Cerca del titolo accesa: i tasti vanno lì; Esc (o Tab) la spegne.
             if self.wins[i].cerca && self.wins[i].app.cerca().is_some() {
-                self.wins[i].cerca = !matches!(k, Key::Esc | Key::Tab);
                 if k != Key::Tab {
                     let mut cx = ctx!(self);
                     self.wins[i].app.cerca_key(&mut cx, k, m);
+                }
+                if matches!(k, Key::Esc | Key::Tab) {
+                    self.cerca_su(i, false);
                 }
                 self.process_reqs();
                 return self.touched(id);

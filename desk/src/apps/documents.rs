@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use haiku_carta::{rich, slot_char, Carta, SLOTS};
 use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt};
 use haiku_office::zip;
-use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_RIGA, SYS_WHEEL};
+use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_RIGA, SYS_WHEEL};
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
@@ -60,11 +60,13 @@ pub struct Documents {
 
 impl Documents {
     pub fn new(fs: &Fs, file: Option<Id>) -> Documents {
-        let c = match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
+        let mut c = match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
             Some((Kind::Rich(t), _)) => Carta::from_hdoc(t),
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
             _ => Carta::from_hdoc(""),
         };
+        // Cerca sta nel titolo (record 10): in fondo resta solo Sostituisci.
+        c.key(K_SYS | SYS_CERCA);
         let mut d = Documents { file, c, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
         d.sync();
         d
@@ -229,7 +231,19 @@ impl App for Documents {
         if self.c.t.clip != *cx.clip {
             *cx.clip = self.c.t.clip.clone();
         }
+        if self.d.fuoco() {
+            cx.reqs.push(Req::Cerca);
+        }
         r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![(
@@ -252,6 +266,9 @@ impl App for Documents {
                     self.c.t.clip_in(cx.clip);
                     self.send(K_MENU | id as u32);
                     *cx.clip = self.c.t.clip.clone();
+                    if self.d.fuoco() {
+                        cx.reqs.push(Req::Cerca);
+                    }
                 }
             }
         }

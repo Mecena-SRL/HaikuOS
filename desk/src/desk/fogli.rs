@@ -340,7 +340,7 @@ impl Desk {
         });
         let e = self.su_e(i).0;
         self.wins[i].zone = match self.wins[i].unica {
-            Some((true, _, b, _)) if tool && e == 1024 => Rect::new(f.x + b.x, f.y + b.y, b.w, b.h),
+            Some((true, _, b, _)) if tool && e == 1024 && !self.wins[i].sopra => Rect::new(f.x + b.x, f.y + b.y, b.w, b.h),
             _ => Rect::default(),
         };
         let w = if short { &icon[..] } else { &full[..] };
@@ -650,11 +650,11 @@ impl Desk {
                 let Some(i) = self.index(id) else { return };
                 // La lente chiude la casella aperta come Esc; se no il clic le dà il fuoco.
                 let chiudi = lente && self.wins[i].sopra;
-                self.wins[i].cerca = !chiudi;
                 if chiudi {
                     let mut cx = ctx!(self);
                     self.wins[i].app.cerca_key(&mut cx, Key::Esc, Mods::NONE);
                 }
+                self.cerca_su(i, !chiudi);
                 self.process_reqs();
             }
         }
