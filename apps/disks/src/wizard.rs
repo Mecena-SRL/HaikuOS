@@ -70,13 +70,13 @@ pub struct Wizard {
 pub const MODES: [(Option<Mode>, &str); 4] = [
     (Some(Mode::Auto), "Automatico (consigliato): sistema in due copie, i tuoi dati a parte"),
     (Some(Mode::Single), "Partizione unica: più semplice, senza ritorno indietro negli aggiornamenti"),
-    (Some(Mode::Free), "Accanto ad altri sistemi: usa solo lo spazio libero"),
+    (Some(Mode::Free), "Accanto ad altri sistemi: spazio libero o Windows ristretto"),
     (None, "Manuale: prepari tu le partizioni con Dischi"),
 ];
 
 /// Perché uno schema non si può usare sul disco scelto.
 pub fn mode_refuse(d: &Disk, m: Option<Mode>) -> Option<&'static str> {
-    (m == Some(Mode::Free) && install::gap(&d.view).is_none()).then_some("nessuno spazio libero (1,5 GB)")
+    (m == Some(Mode::Free) && install::gap(&d.view).is_none() && install::shrink_plan(&d.view).is_none()).then_some("nessuno spazio libero (1,5 GB)")
 }
 
 /// Perché un disco non si può usare (in uso dal sistema, troppo piccolo).
@@ -323,11 +323,11 @@ pub fn draw<C: Canvas>(c: &mut C, w: &Wizard, s: Screen) {
             let free = m == Some(Mode::Free);
             lines(c, &g, body, &[
                 &what,
-                if free { "1. Le partizioni esistenti restano dove sono" } else { "1. Nuova tabella delle partizioni GPT" },
+                if free && install::gap(&d.view).is_none() { "1. Windows (NTFS) si restringe: i suoi file restano" } else if free { "1. Le partizioni esistenti restano dove sono" } else { "1. Nuova tabella delle partizioni GPT" },
                 "2. Partizione di avvio EFI da 256 MB con il menu di HaikuOS",
                 if m != Some(Mode::Single) { "3. Due copie del sistema (A e B), poi i tuoi file (Kintsugi)" } else { "3. Sistema nella EFI e il resto per i tuoi file (Kintsugi)" },
             ], Tok::T0);
-            let warn = if free { "Verrà usato solo lo spazio libero del disco." } else { "Tutti i dati attuali di questo disco verranno cancellati." };
+            let warn = if free && install::gap(&d.view).is_none() { "Spegni Windows con Maiusc+Arresta (non Riavvia): al prossimo avvio controllerà il disco." } else if free { "Verrà usato solo lo spazio libero del disco." } else { "Tutti i dati attuali di questo disco verranno cancellati." };
             lines(c, &g, body + g.font * 7, &[warn], if free { Tok::T0 } else { Tok::A(11) });
         }
         Step::Work(k) => {

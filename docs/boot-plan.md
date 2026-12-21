@@ -64,7 +64,7 @@ Scelta di Ivan (12/12/2026): installer **dentro HaikuOS**, come Ubuntu, non un p
 - **Avvio BIOS e UEFI:** disco intero = GPT con «BIOS boot» 8 MiB al settore 2048 (EF02), EFI, slot, Kintsugi. `mkiso.sh` crea il nucleo GRUB i386-pc (stessa chiave nel nucleo, cerca la EFI per etichetta HAIKUOS) e `scripts/biosboot.py` prepara `BIOS/mbr.bin` (440 byte) e `BIOS/core.bin` (con la lista dei settori, come grub-bios-setup, che qui non gira); l'installer li scrive (`install::bios_boot`), la tabella protettiva del MBR resta. «Accanto» è solo UEFI. Prova SeaBIOS in `test-installer.sh`. Da verificare su PC BIOS vero.
 - **Secure Boot sul disco installato:** fatto e provato in QEMU, vedi secure-boot.md.
 - **Icona:** dalla chiavetta live il lanciatore ha «Installa HaikuOS» (`AppKind::Setup`, `Desk::set_live`; lo apre il kernel come Dischi).
-- **Prossimi:** ridimensionare partizioni NTFS/ext4 da «Accanto», slot A/B anche accanto (grub.cfg per etichetta), cifratura del volume Dati, 
+- **Prossimi:** ridimensionare ext4 da «Accanto», slot A/B anche accanto (grub.cfg per etichetta), cifratura del volume Dati, 
 
 ## 7. Ridurre Windows (NTFS) per fare posto
 
@@ -74,3 +74,5 @@ Ivan (21/12/2026): l'installer deve poter ridimensionare gli altri sistemi. `app
 - **Rifiuta** se il volume è già sporco o il `$LogFile` non è pulito (Windows non spento del tutto: Avvio rapido, ibernazione). L'ibernazione non si riconosce a coppie: l'utente deve spegnere Windows con Maiusc+Arresta.
 - **Limite:** se in fondo c'è un file (o `$MFTMirr` a metà volume, come fa `mkntfs`; Windows recente lo tiene vicino all'inizio, da verificare) lo spazio liberabile è poco: allora serve Gestione disco di Windows (Riduci volume), che sposta i file.
 - **Prova:** `apps/disks/tests/ntfs.rs` con gli strumenti ufficiali: `ntfsresize -i` e `ntfsfix -n` sul volume ridotto, `ntfscat` per i file identici. Non provato su un disco Windows vero.
+- **Nell'installer:** «Accanto ad altri sistemi» senza spazio libero sceglie da solo (`install::shrink_plan`) l'NTFS da cui si può togliere di più (≥ 1,5 GB, al massimo 64 GiB), lo riduce e installa nello spazio nuovo. La conferma avvisa di spegnere Windows con Maiusc+Arresta. Non c'è un cursore per scegliere quanto prendere.
+- **ext4:** non fatto (servono checksum `metadata_csum`, `flex_bg` e liberare i blocchi in fondo): da Linux, `resize2fs` o GParted prima.
