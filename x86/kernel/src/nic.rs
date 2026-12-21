@@ -1,4 +1,5 @@
-//! Interfacce di rete del kernel: un registro di schede (virtio-net, e1000), DHCP per ognuna,
+//! Interfacce di rete del kernel: un registro di schede (virtio-net, e1000, e i driver sans-io di
+//! `nicpci.rs`: RTL8139, PCnet, igb), DHCP per ognuna,
 //! interfaccia predefinita per il traffico in uscita. Base per multi-rete e router.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -224,6 +225,8 @@ pub fn init() -> usize {
     if let Some(e) = e1000::probe() {
         ports.push(Box::new(e));
     }
+    crate::nicpci::banner();
+    ports.extend(crate::nicpci::probe());
     if let Some(u) = usbnet::probe() {
         ports.push(Box::new(u));
     }
