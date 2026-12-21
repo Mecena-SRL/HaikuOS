@@ -109,3 +109,7 @@ Banco di prova (Ivan): File, Anteprima, Carta, Testo, Terminale, Griglia. Poi le
 ## 7. Coordinamento
 
 I thread «Ridisegnare barra del titolo e chiusura» e «Rivedere le app una per una» toccano `desk.rs` e le stesse app: il nuovo codice sta in un file a parte (`lato.rs`) e nelle app cambia solo la funzione che disegna la barra, per non litigare.
+
+## 8. Menu (Ivan 21/12/2026: coerenza profonda di misure e curve)
+
+Ogni menu (tasto destro, isola dell'app, ☰, «Apri con», popup delle sottocartelle di File) è carta con la **curva delle isole** (`Theme::radius`), `MARGINE_MENU` (6) di margine, righe `stile::riga`, la voce sotto il puntatore in una **capsula** di luce piena con parole bianche, il tasto a destra in inchiostro 3. Fatto in `paint_menu`, `paint_accanto` e nel popup di File. Resta: popup del Browser (select) e i menu di File per rilascio/path sul menu di sistema vero (oggi un disegno a parte con le stesse misure).
