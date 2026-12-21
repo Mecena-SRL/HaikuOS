@@ -66,8 +66,16 @@ sbsign --key "$HAIKU_SB_KEY" --cert "$HAIKU_SB_CERT" --output build/esp/EFI/BOOT
 cp build/loader.elf build/kernel.bin build/kernel32.bin build/esp/boot/
 cp -r scripts/grub.cfg build/theme build/esp/boot/grub/
 signall build/esp/boot
+# Avvio BIOS del disco installato: nucleo di GRUB i386-pc con la stessa chiave nel nucleo; trova la
+# EFI per etichetta (HAIKUOS) e legge grub.cfg da lì. L'installer lo scrive nella partizione «BIOS boot».
+mkdir -p build/bios build/esp/BIOS
+printf '%s\n' 'search --no-floppy --label HAIKUOS --set=root' 'set prefix=($root)/boot/grub' 'configfile $prefix/grub.cfg' > build/bios/early.cfg
+grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k build/boot.pub -p /boot/grub -o build/bios/core.img \
+    biosdisk part_gpt fat normal configfile search search_label test loadenv regexp echo multiboot2 all_video gfxterm gfxmenu png font \
+    chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
+python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/iso/boot/inst.tar -C build/esp EFI boot
+    -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
 # Firmware nel modulo GRUB "nvfw" (tar ustar, file non modificati con la loro licenza): sempre
 # quello aperto della chiavetta Wi-Fi AR9271 (50 KB); NVIDIA solo nell'immagine di prova nv-ce
 # (docs/gpu-nvidia.md, passo c). Il disco BIOS non cambia.

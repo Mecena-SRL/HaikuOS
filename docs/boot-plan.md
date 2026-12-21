@@ -32,7 +32,7 @@ Limite: dalla ISO firmata GRUB rifiuta i file senza la firma HaikuOS, quindi Win
 - Rifiuta il disco di sistema e ciò che non è un disco intero.
 - Scrive: GPT, partizione 1 EFI da 256 MiB, `EFI/BOOT/BOOTX64.EFI`, loader, kernel x86-64 e i686, tema, `grub.cfg`.
 - Prova: `x86/scripts/test-install-disk.sh` (disco finto, poi avvio UEFI in QEMU fino a `HaikuOS 0.1`).
-- Solo UEFI con Secure Boot spento. BIOS su disco: da fare.
+- UEFI; BIOS: vedi §6 (installer grafico).
 
 ## 5. Passi
 
@@ -61,6 +61,7 @@ Scelta di Ivan (12/12/2026): installer **dentro HaikuOS**, come Ubuntu, non un p
 - **Prove:** `cargo test` in `apps/disks` (installazione + `fsck.fat`, flusso dei passi) e `x86/scripts/test-installer.sh` (dalla ISO in QEMU su disco vuoto, poi avvio UEFI dal disco).
 - **Non provato:** PC vero, chiavetta USB vera, dischi NVMe/AHCI veri, Secure Boot sul disco installato.
 - **Prova QEMU** (`test-installer.sh`): Schema (consigliato già scelto, frecce su/giù), Tu (nome e password digitati), installazione, avvio UEFI dal disco con utente letto da /Library/Accounts.
+- **Avvio BIOS e UEFI:** disco intero = GPT con «BIOS boot» 8 MiB al settore 2048 (EF02), EFI, slot, Kintsugi. `mkiso.sh` crea il nucleo GRUB i386-pc (stessa chiave nel nucleo, cerca la EFI per etichetta HAIKUOS) e `scripts/biosboot.py` prepara `BIOS/mbr.bin` (440 byte) e `BIOS/core.bin` (con la lista dei settori, come grub-bios-setup, che qui non gira); l'installer li scrive (`install::bios_boot`), la tabella protettiva del MBR resta. «Accanto» è solo UEFI. Prova SeaBIOS in `test-installer.sh`. Da verificare su PC BIOS vero.
 - **Secure Boot sul disco installato:** fatto e provato in QEMU, vedi secure-boot.md.
 - **Icona:** dalla chiavetta live il lanciatore ha «Installa HaikuOS» (`AppKind::Setup`, `Desk::set_live`; lo apre il kernel come Dischi).
 - **Prossimi:** ridimensionare partizioni NTFS/ext4 da «Accanto», slot A/B anche accanto (grub.cfg per etichetta), cifratura del volume Dati, 

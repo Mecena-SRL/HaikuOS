@@ -60,6 +60,8 @@ impl Guid {
 pub enum Kind {
     Kintsugi,
     Efi,
+    /// «BIOS boot»: ospita il nucleo di GRUB per l'avvio BIOS da disco GPT.
+    BiosBoot,
     BasicData,
     Linux,
     LinuxSwap,
@@ -77,6 +79,7 @@ impl Kind {
         let s = match self {
             Kind::Kintsugi => KINTSUGI_TYPE,
             Kind::Efi => "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+            Kind::BiosBoot => "21686148-6449-6E6F-744E-656564454649",
             Kind::BasicData => "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7",
             Kind::Linux => "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
             Kind::LinuxSwap => "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F",
@@ -88,7 +91,7 @@ impl Kind {
     }
 
     pub fn from_guid(g: Guid) -> Kind {
-        for k in [Kind::Kintsugi, Kind::Efi, Kind::BasicData, Kind::Linux, Kind::LinuxSwap, Kind::Apfs, Kind::HaikuBfs] {
+        for k in [Kind::Kintsugi, Kind::Efi, Kind::BiosBoot, Kind::BasicData, Kind::Linux, Kind::LinuxSwap, Kind::Apfs, Kind::HaikuBfs] {
             if k.guid() == g {
                 return k;
             }
@@ -100,6 +103,7 @@ impl Kind {
         match self {
             Kind::Kintsugi => "Kintsugi (HaikuOS)",
             Kind::Efi => "Sistema EFI",
+            Kind::BiosBoot => "Avvio BIOS",
             Kind::BasicData => "Dati (Windows, FAT, exFAT)",
             Kind::Linux => "Linux",
             Kind::LinuxSwap => "Swap Linux",
