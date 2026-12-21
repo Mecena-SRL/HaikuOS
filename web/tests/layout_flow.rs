@@ -226,3 +226,26 @@ fn keyframes_without_to_end_on_the_element_style() {
     let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
     assert_eq!(a.frames.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0.0, 0.0), (1.0, 0.8)]);
 }
+
+#[test]
+fn transforms_and_filters_make_a_layer() {
+    let p = page("<style>div { width: 100px; height: 40px; background: #f00; transform: translateX(10px) rotate(90deg) scale(2); transform-origin: left top; filter: grayscale(1) blur(2px) }</style><div></div>");
+    let l = p.items.iter().find_map(|i| match i { Item::Layer { spec: Some(l) } => Some(l.clone()), _ => None }).expect("livello");
+    let r = |v: f32| (v * 1000.0).round() / 1000.0;
+    assert_eq!(l.m.map(r), [0.0, 2.0, -2.0, 0.0]);
+    // Origine in alto a sinistra del box, spostata come il resto di 10 px.
+    assert_eq!(l.origin, (18.0, 8.0));
+    let f = l.filter.unwrap();
+    assert_eq!((f.gray, f.blur, f.bright), (1.0, 2.0, 1.0));
+    assert_eq!((l.bounds.x, l.bounds.w), (14.0, 108.0));
+}
+
+#[test]
+fn spinning_animation_rotates_in_the_layer() {
+    let p = page("<style>@keyframes g { to { transform: rotate(360deg) } } div { width: 20px; height: 20px; border: 3px solid #ddd; border-top-color: red; border-radius: 50%; animation: g 1s linear infinite }</style><div></div>");
+    let a = p.items.iter().find_map(|i| match i { Item::Anim { spec: Some(a) } => Some(a.clone()), _ => None }).unwrap();
+    assert_eq!(a.spin_at(250.0), Some((90.0, 1.0)));
+    assert!(p.items.iter().any(|i| matches!(i, Item::Layer { spec: Some(l) } if l.anim)));
+    // Lati di colore diverso con raggio: uno spicchio per lato.
+    assert_eq!(p.items.iter().filter(|i| matches!(i, Item::Ring { side, .. } if *side > 0)).count(), 4);
+}
