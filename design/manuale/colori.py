@@ -82,6 +82,8 @@ for k, cosa in (('chiudi', 'chiude, con la × bianca'), ('riduci', "riduce, con 
     USO['su-comando-' + k] = "Segno sopra `comando-%s`." % k
 USO['comando-dietro'] = "I tre cerchi sui fogli dietro: grigi, col segno color carta (`su-comando-dietro`)."
 USO['su-comando-dietro'] = "Segno sopra `comando-dietro`."
+USO['puntatore'] = "Il puntatore, ogni forma: inchiostro del giorno a ogni ora, anche di sera (Ivan 21/12/2026, «Inchiostro a ogni ora»). I tondi accanto alla freccia (attesa, copia, collegamento) sono la luce del giorno col segno bianco."
+USO['puntatore-filo'] = "Il filo di 1,4 punti attorno al puntatore: bianco a ogni ora, lo stacca dalla carta della sera e dalle foto scure."
 
 toni, prove = {}, []
 for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
@@ -122,6 +124,7 @@ for n, (nome, carta, ink, seal, halo, c1, c2, sole) in LUCI.items():
     for k, (c, h, g, su) in COMANDI.items():
         t['comando-' + k], t['comando-%s-passa' % k], t['comando-%s-premuto' % k], t['su-comando-' + k] = hx(c), hx(h), hx(g), hx(su)
     t['comando-dietro'], t['su-comando-dietro'] = mix(t['carta-incavo'], ink, .62 if scuro else .46), carta
+    t['puntatore'], t['puntatore-filo'] = hx('#0D1B2E'), (255, 255, 255)  # uguale a ogni ora
     toni[n] = t
     def prova(fg, bg, soglia, cosa):
         r = cr(t[fg], t[bg]); prove.append((n, fg, bg, r, soglia, cosa))

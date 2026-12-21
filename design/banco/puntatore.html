@@ -6,8 +6,8 @@
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
 <link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="audit.css">
 <style>
-  /* Il puntatore: inchiostro col filo di carta e l'ombra corta (colore in attesa della scelta di Ivan). */
-  :root { --punta: #0D1B2E; --punta-filo: #FFFFFF; }
+  /* Il puntatore: uguale a ogni ora, inchiostro col filo bianco e l'ombra corta (Ivan 21/12/2026). */
+  :root { --punta: var(--puntatore); --punta-filo: var(--puntatore-filo); }
   .p { position: absolute; width: 0; height: 0; }
   .pu { position: absolute; overflow: visible; }
   .pu .filo { fill: var(--punta-filo); stroke: var(--punta-filo); stroke-width: 2.8; stroke-linejoin: round; }
@@ -58,7 +58,7 @@
 
     <div class="vera" style="--x:122;--y:62;--w:420;--h:40;--k:1"><div><img src="vere/giorno/puntatore_testa_2560x1600.png"></div></div>
     <p><b>Freccia</b> (Carta, sull'intestazione): nera col filo bianco e un'ombra, alta 20 punti, uguale a ogni ora.</p>
-    <div class="hk"><div class="sc" style="height:40px"><div class="c3" style="position:absolute;left:10px;top:10px"><i style="background:var(--comando-chiudi)"></i><i style="background:var(--comando-riduci)"></i><i style="background:var(--comando-ingrandisci)"></i></div><span class="caps" style="position:absolute;left:120px;top:5px"><i data-s="cerca"></i>Cerca</span><span class="p" data-p="freccia" style="left:100px;top:18px"></span></div><span class="nota">Di base, anche su pulsanti, schede e intestazioni: si preme, non si indica. Inchiostro col filo di carta e l'ombra corta; il colore è da scegliere (in fondo).</span></div>
+    <div class="hk"><div class="sc" style="height:40px"><div class="c3" style="position:absolute;left:10px;top:10px"><i style="background:var(--comando-chiudi)"></i><i style="background:var(--comando-riduci)"></i><i style="background:var(--comando-ingrandisci)"></i></div><span class="caps" style="position:absolute;left:120px;top:5px"><i data-s="cerca"></i>Cerca</span><span class="p" data-p="freccia" style="left:100px;top:18px"></span></div><span class="nota">Di base, anche su pulsanti, schede e intestazioni: si preme, non si indica. Inchiostro col filo bianco e l'ombra corta, uguale a ogni ora (in fondo).</span></div>
     <span class="ok">✓</span>
     <hr>
 
@@ -75,8 +75,8 @@
     <hr>
 
     <div class="vera" style="--x:150;--y:340;--w:300;--h:50;--k:1"><div><img src="vere/giorno/puntatore_link_2560x1600.png"></div></div>
-    <p><b>Collegamento</b> (Browser): la freccia. La mano c'è nel codice ma si disegna come la freccia; la chiede anche Griglia per la maniglia di riempimento.</p>
-    <div class="hk"><div class="sc t" style="padding:8px 12px">• <span class="link">File come Dolphin</span>: pannelli, schede…<span class="p" data-p="mano" style="left:80px;top:22px"></span></div><span class="nota">La mano solo sui collegamenti (pagine web, Appunti, aiuto). La maniglia di Griglia prende il mirino.</span></div>
+    <p><b>Collegamento</b> (Browser): ancora la freccia. La mano disegnata da poco (#1061) non esce perché il Browser non trova il collegamento sotto il puntatore; la chiede anche Griglia per la maniglia di riempimento.</p>
+    <div class="hk"><div class="sc t" style="padding:8px 12px">• <span class="link">File come Dolphin</span>: pannelli, schede…<span class="p" data-p="collegamento" style="left:80px;top:16px"></span></div><span class="nota">Solo sui collegamenti (pagine web, Appunti, aiuto) la freccia prende un tondo di luce con la catena: niente mano (Ivan 21/12/2026). La maniglia di Griglia prende il mirino.</span></div>
     <span class="ko">✗</span>
     <hr>
 
@@ -156,7 +156,7 @@
   <div class="forme">
     <figure><div class="g"><span class="p" data-p="freccia" data-k="2" style="left:20px;top:10px"></span></div>Freccia</figure>
     <figure><div class="g"><span class="p" data-p="testo" data-k="2" style="left:30px;top:30px"></span></div>Testo</figure>
-    <figure><div class="g"><span class="p" data-p="mano" data-k="2" style="left:28px;top:10px"></span></div>Mano</figure>
+    <figure><div class="g"><span class="p" data-p="collegamento" data-k="2" style="left:14px;top:8px"></span></div>Collegamento</figure>
     <figure><div class="g"><span class="p" data-p="orizzontale" data-k="2" style="left:30px;top:30px"></span></div>Bordo</figure>
     <figure><div class="g"><span class="p" data-p="obliqua" data-k="2" style="left:30px;top:30px"></span></div>Presa</figure>
     <figure><div class="g"><span class="p" data-p="mirino" data-k="2" style="left:30px;top:30px"></span></div>Mirino</figure>
@@ -164,23 +164,23 @@
     <figure><div class="g"><span class="p" data-p="copia" data-k="2" style="left:14px;top:8px"></span></div>Copia</figure>
   </div>
   <div class="regole4">
-    <p><b>Otto forme, nessun'altra.</b> Freccia di base, anche su pulsanti e schede; testo dove si scrive, campi compresi; mano solo sui collegamenti; frecce doppie su bordi, presa e divisori; mirino per istantanee, contagocce e la maniglia di Griglia; attesa sopra il foglio che non risponde da 2 s; copia portando con Ctrl.</p>
+    <p><b>Otto forme, nessun'altra.</b> Freccia di base, anche su pulsanti e schede; testo dove si scrive, campi compresi; sui collegamenti la freccia col tondo di luce e la catena; frecce doppie su bordi, presa e divisori; mirino per istantanee, contagocce e la maniglia di Griglia; attesa sopra il foglio che non risponde da 2 s; copia portando con Ctrl.</p>
     <p><b>Chi decide.</b> L'app dice cosa c'è sotto il puntatore (campo, collegamento, maniglia) e cosa si porta; il sistema sceglie la forma e disegna. I campi, i bordi e le righe del sistema la danno da soli.</p>
-    <p><b>Come si vede.</b> Alto 20 punti, conta la punta; filo di carta e ombra corta. In Accessibilità si ingrandisce (1,5 e 2 volte). Sparisce mentre scrivi e torna appena muovi il mouse; col dito, col pad e sulla TV non c'è mai.</p>
+    <p><b>Come si vede.</b> Alto 20 punti, conta la punta; inchiostro col filo bianco e l'ombra corta, uguale a ogni ora. I tondi di attesa, copia e collegamento stanno nello stesso posto, di luce col segno bianco. In Accessibilità si ingrandisce (1,5 e 2 volte). Sparisce mentre scrivi e torna appena muovi il mouse; col dito, col pad e sulla TV non c'è mai.</p>
     <p><b>Prendere.</b> Premi e sposta di 4 punti; col dito tieni premuto 0,4 s e muovi (se non muovi esce il menu). Esc, o lasciare dove non si può, rimanda la cosa al suo posto in 200 ms.</p>
     <p><b>Mentre porti.</b> Dentro il foglio la cosa stessa, intera, si solleva dove l'hai presa con l'alone corto e segue la punta, e dove stava resta l'incavo; se sono di più, in pila col numero in una capsula di luce. Fuori dal foglio diventa un gettone del sistema sotto e a destra della punta. Sotto, il cartellino: «Sposta in Viaggi», «Copia in Documenti», «Apri con Anteprima», «Nel Cestino».</p>
     <p><b>Dove cade.</b> L'anello di luce del fuoco; in un elenco ordinato una riga di luce col pallino, e gli altri si scostano in 200 ms. Fermo 0,8 s sopra una cartella la apre, sopra una pillola dell'Orizzonte porta davanti quel foglio, sopra una linguetta la sceglie; vicino al bordo l'elenco scorre. Lasciato, si sposta o si copia senza domande, con «Annulla» per 8 s. Un foglio sul bordo: il posto che prenderà è un velo di luce con l'anello, sotto il foglio.</p>
   </div>
 
-  <h3 class="sez" style="margin-top:48px">Il colore del puntatore: da scegliere con Ivan</h3>
+  <h3 class="sez" style="margin-top:48px">Il colore del puntatore: scelto da Ivan il 21/12/2026</h3>
   <div class="colori">
-    <figure style="margin:0"><h4 class="sez">A · Inchiostro a ogni ora (consigliato)</h4>
-      <div class="due"><div class="giorno"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#0D1B2E;--punta-filo:#FFFFFF"></span></div><div class="sera"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#0D1B2E;--punta-filo:#FFFFFF"></span></div></div>
+    <figure style="margin:0"><h4 class="sez">A · Inchiostro a ogni ora: scelto</h4>
+      <div class="due" style="box-shadow:0 0 0 2px var(--carta),0 0 0 4px var(--accento)"><div class="giorno"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#0D1B2E;--punta-filo:#FFFFFF"></span></div><div class="sera"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#0D1B2E;--punta-filo:#FFFFFF"></span></div></div>
       <p class="regola" style="margin-top:12px">Si vede su tutto, anche sulla luce, sulle foto e sulle pagine web; di sera lo disegna il filo chiaro.</p></figure>
-    <figure style="margin:0"><h4 class="sez">B · Segue l'ora</h4>
+    <figure style="margin:0;opacity:.45"><h4 class="sez">B · Segue l'ora: scartato</h4>
       <div class="due"><div class="giorno"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#0D1B2E;--punta-filo:#FFFFFF"></span></div><div class="sera"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#EEF2F6;--punta-filo:#0A0D12"></span></div></div>
       <p class="regola" style="margin-top:12px">Di sera carta col filo d'inchiostro: spicca sulla carta scura, meno su una foto chiara; cambia alle 19.</p></figure>
-    <figure style="margin:0"><h4 class="sez">C · Di luce</h4>
+    <figure style="margin:0;opacity:.45"><h4 class="sez">C · Di luce: scartato</h4>
       <div class="due"><div class="giorno"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#2B59E8;--punta-filo:#FFFFFF"></span></div><div class="sera"><span class="tasto">Salva</span><span class="p" data-p="freccia" style="left:84px;top:40px;--punta:#33C8F5;--punta-filo:#FFFFFF"></span></div></div>
       <p class="regola" style="margin-top:12px">Il più nostro, la luce che corre sulla carta; ma sui pulsanti, sulle scelte e sui menu di luce resta solo il filo.</p></figure>
   </div>
@@ -192,16 +192,18 @@ document.querySelectorAll('[data-c]').forEach(e => e.innerHTML = cartella(CARTEL
 document.querySelectorAll('[data-t]').forEach(e => { const t = TESSERE.find(x => x[0] === e.dataset.t); if (t) e.innerHTML = tonda(t, TINTE.giorno).replace('<svg ', '<svg width="28" height="28" '); });
 // Le forme del puntatore, con la punta in (0, 0): prima il filo di carta (tratto 2,8 = 1,4 fuori), poi l'inchiostro.
 const FRECCIA = '<polygon points="0,0 0,17 4.2,13 7,19.5 9.6,18.4 6.9,12.2 12.5,12.2"/>';
+// I tondi accanto alla freccia (copia, collegamento) stanno tutti lì: luce col filo bianco, segno bianco.
+const SEGNO_TONDO = '<circle cx="15" cy="19" r="5.8" fill="var(--accento)" stroke="var(--punta-filo)" stroke-width="1.4"/>';
 const DOPPIA = '<polygon points="-10,0 -5,-5 -5,-1.5 5,-1.5 5,-5 10,0 5,5 5,1.5 -5,1.5 -5,5"/>';
 const P = {
   freccia: ['-2 -2 17 24', FRECCIA, true],
   testo: ['-6 -12 12 24', '<rect x="-1" y="-9" width="2" height="18"/><rect x="-4" y="-10" width="8" height="2"/><rect x="-4" y="8" width="8" height="2"/>'],
-  mano: ['-9 -2 23 25', '<rect x="-2" y="0" width="4.2" height="13" rx="2.1"/><rect x="1.8" y="6" width="3.8" height="8" rx="1.9"/><rect x="5.2" y="7" width="3.6" height="7.5" rx="1.8"/><rect x="8.4" y="8.4" width="3.2" height="6.5" rx="1.6"/><rect x="-2" y="11" width="13.6" height="9.5" rx="3.6"/><rect x="-6.6" y="8" width="3.8" height="8.6" rx="1.9" transform="rotate(-32 -4.7 12.3)"/>', true],
+  collegamento: ['-2 -2 24 27', FRECCIA, true, SEGNO_TONDO + '<g transform="translate(11 15) scale(.5)" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6.5 9.5 3-3"/><path d="m7.5 4.5 1-1a2.8 2.8 0 0 1 4 4l-1 1m-3 3-1 1a2.8 2.8 0 0 1-4-4l1-1"/></g>'],
   orizzontale: ['-12 -7 24 14', DOPPIA],
   obliqua: ['-10 -10 20 20', '<g transform="rotate(45)">' + DOPPIA + '</g>'],
   mirino: ['-12 -12 24 24', '<rect x="-.75" y="-11" width="1.5" height="8"/><rect x="-.75" y="3" width="1.5" height="8"/><rect x="-11" y="-.75" width="8" height="1.5"/><rect x="3" y="-.75" width="8" height="1.5"/>'],
   attesa: ['-2 -2 24 26', FRECCIA, true, '<circle cx="15" cy="18.5" r="4.6" fill="none" stroke="var(--punta-filo)" stroke-width="4.6"/><circle cx="15" cy="18.5" r="4.6" fill="none" stroke="var(--accento)" stroke-width="2.2" stroke-dasharray="21 8" stroke-linecap="round"/>'],
-  copia: ['-2 -2 24 27', FRECCIA, true, '<circle cx="15" cy="19" r="5.8" fill="var(--accento)" stroke="var(--punta-filo)" stroke-width="1.4"/><path d="M15 16.2v5.6M12.2 19h5.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'],
+  copia: ['-2 -2 24 27', FRECCIA, true, SEGNO_TONDO + '<path d="M15 16.2v5.6M12.2 19h5.6" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>'],
 };
 document.querySelectorAll('.p[data-p]').forEach(e => {
   const [vb, s, ombra, extra] = P[e.dataset.p], k = +(e.dataset.k || 1), [x, y, w, h] = vb.split(' ').map(Number);
