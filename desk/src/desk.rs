@@ -24,6 +24,8 @@ use alloc::vec::Vec;
 use haiku_accounts::{Accounts, Uid};
 
 mod aiuto;
+mod blocco;
+mod giorno;
 mod indice;
 pub use indice::{Scaffale, Voce};
 mod menu_tasti;
@@ -611,6 +613,9 @@ pub struct Desk {
     pub lente: i32,
     /// Promemoria delle app (`Ctx::memo`), per persona: righe `memo` dei tavoli.
     pub memo: String,
+    /// Foglio del giorno: mesi avanti o indietro da questo, giorno scelto (dal 2000).
+    foglio_mese: i32,
+    foglio_giorno: Option<i32>,
     /// Avvisi a tempo delle app (`Req::Alarms`): app, secondi di qui dal 2000, testo; righe
     /// `avviso` dei tavoli.
     pub alarms: Vec<(AppKind, u32, String)>,
@@ -832,6 +837,8 @@ impl Desk {
             burst: Vec::new(),
             lente: 4,
             memo: String::new(),
+            foglio_mese: 0,
+            foglio_giorno: None,
             alarms: Vec::new(),
             predefinite: Vec::new(),
             nascosti: Vec::new(),
@@ -1938,12 +1945,15 @@ impl Desk {
     /// fa (a sistema spento) si lasciano.
     fn ring_alarms(&mut self) {
         let now = self.adesso();
-        if !self.alarms.iter().any(|a| a.1 <= now) {
+        // Alle 0:00 del Calendario: dura tutto il giorno, non suona e resta nel foglio fino a sera.
+        let intero = |a: &(AppKind, u32, String)| a.0 == AppKind::Calendar && a.1 % 86_400 == 0;
+        let passato = |a: &(AppKind, u32, String)| a.1 + if intero(a) { 86_400 } else { 0 } <= now;
+        if !self.alarms.iter().any(passato) {
             return;
         }
-        let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(|a| a.1 <= now);
+        let (due, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut self.alarms).into_iter().partition(passato);
         self.alarms = rest;
-        for (app, _, s) in due.into_iter().filter(|a| now - a.1 < 600) {
+        for (app, _, s) in due.into_iter().filter(|a| !intero(a) && now - a.1 < 600) {
             let (title, body) = s.split_once(": ").unwrap_or((&s, ""));
             let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
             self.toasts.push((n.clone(), self.now));
@@ -2090,7 +2100,7 @@ impl Desk {
         if let Some((_, t, txt)) = self.alarms.iter().min_by_key(|a| a.1) {
             let m = t % 86_400 / 60;
             let what = txt.split(": ").next().unwrap_or(txt);
-            v.push(format!("{:02}:{:02} {}", m / 60, m % 60, what));
+            v.push(if m == 0 { what.into() } else { format!("{:02}:{:02} {}", m / 60, m % 60, what) });
         }
         if self.media.playing && !self.media.title.is_empty() {
             v.push(format!("{}: {}", crate::lang::tr("Suona"), self.media.title));
@@ -2175,6 +2185,7 @@ impl Desk {
         self.overlay_t0 = self.now;
         (self.cfoc, self.ksel, self.dock_foc) = (0, 0, 0);
         if self.overlay == Overlay::Notifications {
+            (self.foglio_mese, self.foglio_giorno) = (0, None);
             self.held = 0; // visti: l'appuntamento non ha più niente da dire
         }
         if matches!(self.overlay, Overlay::Indice | Overlay::Launcher | Overlay::Mission) {
@@ -2482,7 +2493,7 @@ impl Desk {
                 }
                 Req::Alarms(app, v) => {
                     self.alarms.retain(|a| a.0 != app);
-                    self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
+                    self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s.replace(char::is_control, " "))));
                     self.rinfresca_cartellini();
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
@@ -3684,9 +3695,8 @@ impl Desk {
             return;
         }
         match self.overlay {
-            Overlay::Lock | Overlay::Admin => {
-                return;
-            }
+            Overlay::Lock => return self.blocco_premi(x, y),
+            Overlay::Admin => return,
             _ if self.aiuto.asking || self.aiuto.card.is_some() => return self.ask_press(x, y),
             Overlay::Menu(_) | Overlay::Context => {
                 if let Some((_, v)) = self.measure(|d, p| d.accanto_layout(p)).filter(|l| l.0.contains(x, y)) {
@@ -3765,7 +3775,7 @@ impl Desk {
                 }
             }
             Overlay::Notifications => {
-                if self.notif_rect().contains(x, y) {
+                if self.giorno_layout().r.contains(x, y) {
                     self.notif_click(x, y);
                     return;
                 }
@@ -4702,6 +4712,10 @@ impl Desk {
                 }
                 if self.overlay == Overlay::Control && matches!(k, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Char(' ')) {
                     return self.control_key(k);
+                }
+                // Il Foglio del giorno sfoglia i mesi.
+                if self.overlay == Overlay::Notifications && matches!(k, Key::PgUp | Key::PgDn) {
+                    return self.giorno_premi(giorno::Pezzo::Mese(if k == Key::PgUp { -1 } else { 1 }));
                 }
                 if matches!(self.overlay, Overlay::Mission | Overlay::Notifications) && matches!(k, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Delete) {
                     return self.frecce_key(k);
@@ -6104,71 +6118,6 @@ impl Desk {
 
     // ---------------------------------------------------------------- centro notifiche
 
-    fn notif_rect(&self) -> Rect {
-        if self.cfg.notif_top {
-            let w = 760.min(self.w - 16);
-            let h = 420.min(self.h - self.th.bar_h - 16);
-            return Rect::new((self.w - w) / 2, self.th.bar_h + 6, w, h);
-        }
-        let w = 340.min(self.w - 16);
-        Rect::new(self.w - w - 8, self.th.bar_h + 6, w, self.h - self.th.bar_h - 14)
-    }
-
-    fn notif_click(&mut self, x: i32, y: i32) {
-        let r = self.notif_rect();
-        // «Cancella»: in basso nell'elenco in alto, sopra le carte in quello a destra.
-        let clear = if self.cfg.notif_top { Rect::new(r.x + 12, r.b() - 40, 110, 28) } else { Rect::new(r.r() - 90, r.y + 12 + 214, 80, 22) };
-        if clear.contains(x, y) {
-            return self.notifs.clear();
-        }
-        // Una carta apre la sua app, come Invio con le frecce.
-        if let Some(i) = self.notif_rows().iter().position(|e| e.1.contains(x, y)) {
-            self.notif_open(i, false);
-        }
-    }
-
-    /// Le carte di Avvisi come le disegna `paint_notifications`: una per app a destra, una per
-    /// avviso nell'elenco in alto.
-    fn notif_rows(&self) -> Vec<(AppKind, Rect)> {
-        let r = self.notif_rect();
-        let mut v: Vec<(AppKind, Rect)> = Vec::new();
-        if self.cfg.notif_top {
-            let calw = (r.w * 42 / 100).max(240).min(r.w - 40);
-            let list = Rect::new(r.x + 12, r.y + 12, r.w - calw - 36, r.h - 24);
-            for (k, n) in self.notifs.iter().enumerate() {
-                let y = list.y + k as i32 * 66;
-                if y + 58 > list.b() - 44 {
-                    break;
-                }
-                v.push((n.app, Rect::new(list.x, y, list.w, 58)));
-            }
-            return v;
-        }
-        let mut y = r.y + 226 + self.th.fs;
-        for n in &self.notifs {
-            if v.iter().any(|e| e.0 == n.app) {
-                continue;
-            }
-            if y + 62 > r.b() {
-                break;
-            }
-            v.push((n.app, Rect::new(r.x, y, r.w, 62)));
-            y += 74;
-        }
-        v
-    }
-
-    /// Avviso `i` (riga di `notif_rows`): toglie quelli della sua app e, se non `togli`, la apre.
-    fn notif_open(&mut self, i: usize, togli: bool) {
-        let Some(&(a, _)) = self.notif_rows().get(i) else { return };
-        self.notifs.retain(|n| n.app != a);
-        self.ksel = self.ksel.min(self.notif_rows().len());
-        if !togli {
-            self.overlay = Overlay::None;
-            self.open(a, None);
-        }
-    }
-
     /// Tavoli e Avvisi con le frecce: la prima freccia sceglie la prima carta, Invio apre il
     /// foglio o l'app dell'avviso, Canc toglie l'avviso (docs/carta-e-luce.md §5, fase 8).
     fn frecce_key(&mut self, k: Key) {
@@ -6201,7 +6150,7 @@ impl Desk {
         };
         if let Some(r) = r {
             // Tessere e pillole hanno l'anello tondo, righe e fogli gli angoli della carta.
-            p.stroke(r.inset(-4), if r.h <= 48 { r.h / 2 + 4 } else { 12 }, 2, self.th.accent);
+            p.stroke(r.inset(-4), if r.h <= 48 { r.h / 2 + 4 } else if self.overlay == Overlay::Notifications { 18 } else { 12 }, 2, self.th.accent);
         }
         // Cosa si porta: il segno del primo file accanto al puntatore, col numero se sono di più.
         let v = self.portati(self.mx, self.my);
@@ -7701,164 +7650,6 @@ impl Desk {
         p.opacity = old;
     }
 
-    fn paint_notifications(&mut self, p: &mut Painter) {
-        if self.cfg.notif_top {
-            return self.paint_gnotif(p);
-        }
-        let th = self.th;
-        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 260).min(1024) as i32, self.cfg.spring);
-        let r0 = self.notif_rect();
-        let r = r0.offset((1024 - t) * (r0.w + 20) / 1024, 0);
-        let card = if th.dark { rgba(0x22355A, 215) } else { rgba(0xFFFFFF, 200) };
-        // Calendario (q066: mese con il giorno in accento).
-        let cal = Rect::new(r.x, r.y, r.w, 200);
-        self.panel(p, cal, 16);
-        let tm = self.time;
-        let title = format!("{} {}", MONTHS_LONG[(tm.month - 1) as usize], tm.year);
-        p.text_b(cal.x + 16, cal.y + 12, th.fs, &title, th.text);
-        let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
-        let ww = p.text_w(th.fs, wd);
-        p.text(cal.r() - ww - 16, cal.y + 12, th.fs, wd, th.accent);
-        let cw = (cal.w - 32) / 7;
-        for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
-            p.text(cal.x + 16 + i as i32 * cw + cw / 2 - 4, cal.y + 38, th.fs_small, d, th.text3);
-        }
-        let first = (weekday(tm.year, tm.month, 1) + 6) % 7;
-        for d in 1..=days_in(tm.year, tm.month) {
-            let k = first as i32 + d as i32 - 1;
-            let cx = cal.x + 16 + (k % 7) * cw + cw / 2;
-            let cy = cal.y + 64 + (k / 7) * 22;
-            let s = format!("{}", d);
-            let sw = p.text_w(th.fs_small, &s);
-            if d == tm.day {
-                p.circle(cx, cy + 6, 10, th.accent);
-            }
-            p.text(cx - sw / 2, cy - 1, th.fs_small, &s, if d == tm.day { rgb(0xFFFFFF) } else { th.text });
-        }
-        // Notifiche raggruppate per app (q040).
-        let mut y = cal.b() + 14;
-        p.text_b(r.x + 6, y, th.fs, "Notifiche", rgb(0xFFFFFF));
-        if !self.notifs.is_empty() {
-            p.text(r.r() - 80, y, th.fs_small, "Cancella", rgba(0xFFFFFF, 200));
-        }
-        y += th.fs + 12;
-        if self.notifs.is_empty() {
-            let er = Rect::new(r.x, y, r.w, 50);
-            self.panel(p, er, 14);
-            p.text_center(er, th.fs, "Nessuna notifica", th.text2, Weight::Regular);
-            return;
-        }
-        let mut groups: Vec<AppKind> = Vec::new();
-        for n in &self.notifs {
-            if !groups.contains(&n.app) {
-                groups.push(n.app);
-            }
-        }
-        for g in groups {
-            let ns: Vec<Notif> = self.notifs.iter().filter(|n| n.app == g).cloned().collect();
-            let h = 62;
-            if y + h > r.b() {
-                break;
-            }
-            // Pila: carte dietro per i gruppi con più notifiche.
-            if ns.len() > 1 {
-                p.rrect(Rect::new(r.x + 10, y + h - 4, r.w - 20, 10), 8, fade(card, 160));
-            }
-            let cr = Rect::new(r.x, y, r.w, h);
-            p.shadow(cr, 14, 10, 2, rgba(0, 40));
-            p.rrect(cr, 14, card);
-            let n = &ns[0];
-            draw_app(p, &mut self.icons, g.icon(), Rect::new(cr.x + 10, cr.y + 12, 36, 36));
-            p.text_fit(cr.x + 56, cr.y + 12, th.fs_small, &n.title, th.text, cr.w - 120, Weight::Bold);
-            p.text_fit(cr.x + 56, cr.y + 14 + th.fs_small + 2, th.fs_small, &n.body, th.text2, cr.w - 70, Weight::Regular);
-            let ago = (self.now.wrapping_sub(n.at) / 60000).min(999);
-            let s = if ago == 0 { "ora".to_string() } else { format!("{} min", ago) };
-            let sw = p.text_w(th.fs_small - 1, &s);
-            p.text(cr.r() - sw - 12, cr.y + 12, th.fs_small - 1, &s, th.text3);
-            if ns.len() > 1 {
-                let more = format!("+{}", ns.len() - 1);
-                p.text(cr.r() - 30, cr.y + 36, th.fs_small - 1, &more, th.text3);
-            }
-            y += h + 12;
-        }
-    }
-
-    /// Notifiche e calendario dall'orologio centrale (GNOME): elenco a sinistra, mese a destra.
-    fn paint_gnotif(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let t = ease((self.now.wrapping_sub(self.overlay_t0) * 1024 / 240).min(1024) as i32, self.cfg.spring);
-        let r = self.notif_rect().offset(0, (t - 1024) * 16 / 1024);
-        let old = p.opacity;
-        p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 16);
-        let calw = (r.w * 42 / 100).max(240).min(r.w - 40);
-        let list = Rect::new(r.x + 12, r.y + 12, r.w - calw - 36, r.h - 24);
-        let cal = Rect::new(list.r() + 12, r.y + 12, calw, r.h - 24);
-        p.fill(Rect::new(list.r() + 5, r.y + 16, 1, r.h - 32), th.sep);
-        // Elenco cronologico (q040).
-        let mut y = list.y;
-        if self.notifs.is_empty() {
-            draw_sym(p, &mut self.icons, Sym::Bell, Rect::new(list.cx() - 24, list.cy() - 40, 48, 48), th.text3);
-            p.text_center(Rect::new(list.x, list.cy() + 14, list.w, th.fs + 8), th.fs, "Nessuna notifica", th.text2, Weight::Medium);
-        }
-        let card = if th.dark { rgba(0xFFFFFF, 18) } else { rgba(0xFFFFFF, 200) };
-        for n in self.notifs.clone().iter() {
-            let h = 58;
-            if y + h > list.b() - 44 {
-                break;
-            }
-            let cr = Rect::new(list.x, y, list.w, h);
-            p.rrect(cr, 12, card);
-            draw_app(p, &mut self.icons, n.app.icon(), Rect::new(cr.x + 10, cr.y + 11, 36, 36));
-            p.text_fit(cr.x + 56, cr.y + 11, th.fs_small, &n.title, th.text, cr.w - 120, Weight::Bold);
-            p.text_fit(cr.x + 56, cr.y + 13 + th.fs_small + 2, th.fs_small, &n.body, th.text2, cr.w - 66, Weight::Regular);
-            let ago = (self.now.wrapping_sub(n.at) / 60000).min(999);
-            let s2 = if ago == 0 { "ora".to_string() } else { format!("{} min", ago) };
-            let sw = p.text_w(th.fs_small - 1, &s2);
-            p.text(cr.r() - sw - 12, cr.y + 11, th.fs_small - 1, &s2, th.text3);
-            y += h + 8;
-        }
-        let clear = Rect::new(list.x, r.b() - 40, 110, 28);
-        ui::button(p, clear, "Cancella", false, &th);
-        if list.w >= 300 {
-            let bell = Rect::new(list.r() - 140, r.b() - 40, 140, 28);
-            p.text(bell.x, bell.y + (28 - th.fs_small * 5 / 4) / 2, th.fs_small, "Silenzio", th.text);
-            ui::toggle(p, Rect::new(bell.r() - 36, bell.y, 36, 28), self.focus_mode, &th);
-        }
-        // Calendario (q066).
-        let tm = self.time;
-        let wd = WEEKDAYS_LONG[weekday(tm.year, tm.month, tm.day)];
-        p.text(cal.x + 8, cal.y + 2, th.fs_small, wd, th.text2);
-        let title = format!("{} {} {}", tm.day, MONTHS_LONG[(tm.month - 1) as usize], tm.year);
-        p.text_ex(cal.x + 8, cal.y + th.fs_small + 6, th.fs_title, &title, th.text, crate::text::Face::Ui, Weight::Bold);
-        let gy = cal.y + th.fs_small + th.fs_title + 22;
-        let cw = (cal.w - 16) / 7;
-        for (i, d) in ["L", "M", "M", "G", "V", "S", "D"].iter().enumerate() {
-            p.text(cal.x + 8 + i as i32 * cw + cw / 2 - 4, gy, th.fs_small, d, th.text3);
-        }
-        let first = (weekday(tm.year, tm.month, 1) + 6) % 7;
-        let rowh = ((cal.b() - gy - 90) / 6).clamp(16, 30);
-        for d in 1..=days_in(tm.year, tm.month) {
-            let k = first as i32 + d as i32 - 1;
-            let cx = cal.x + 8 + (k % 7) * cw + cw / 2;
-            let cy = gy + 22 + (k / 7) * rowh;
-            let s2 = format!("{}", d);
-            let sw = p.text_w(th.fs_small, &s2);
-            if d == tm.day {
-                p.circle(cx, cy + th.fs_small / 2 + 1, rowh / 2 - 1, th.accent);
-            }
-            p.text(cx - sw / 2, cy, th.fs_small, &s2, if d == tm.day { th.on(th.accent) } else { th.text });
-        }
-        // Foglio del giorno: ritagli di dati veri (prossima sveglia, in riproduzione, avvisi in
-        // attesa), niente dati di esempio.
-        let ev = Rect::new(cal.x, cal.b() - 60, cal.w, 56);
-        p.rrect(ev, 12, card);
-        p.text_m(ev.x + 12, ev.y + 9, th.fs_small, crate::lang::tr("Foglio del giorno"), th.text);
-        let rit = self.ritagli().join(" · ");
-        p.text_fit(ev.x + 12, ev.y + 11 + th.fs_small + 2, th.fs_small, &rit, th.text2, ev.w - 24, Weight::Regular);
-        p.opacity = old;
-    }
-
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
@@ -7906,7 +7697,7 @@ impl Desk {
         let age = self.now.wrapping_sub(t0) as i32;
         let slide = if age < 300 { ease(age * 1024 / 300, self.cfg.spring) } else if age > 8600 { 1024 - (age - 8600) * 1024 / 400 } else { 1024 };
         let r = r.offset((1024 - slide.clamp(0, 1024)) * (r.w + 20) / 1024, 0);
-        self.panel(p, r, 14);
+        self.paper(p, r, 20);
         draw_app(p, &mut self.icons, n.app.icon(), Rect::new(r.x + 10, r.y + 12, 40, 40));
         p.text_fit(r.x + 60, r.y + 13, th.fs, &n.title, th.text, r.w - 70, Weight::Bold);
         p.text_fit(r.x + 60, r.y + 16 + th.fs + 2, th.fs_small, &n.body, th.text2, r.w - 70, Weight::Regular);
@@ -8042,74 +7833,6 @@ impl Desk {
             }
             let title = self.wins[i].app.title(&self.fs);
             p.text_center(Rect::new(tr.x, tr.b() + 6, tr.w, th.fs + 6), th.fs_small, &title, rgb(0xFFFFFF), Weight::Medium);
-        }
-    }
-
-    fn paint_lock(&mut self, p: &mut Painter) {
-        let th = self.th;
-        let full = Rect::new(0, 0, self.w, self.h);
-        p.frost(full, 0, rgba(0x000000, 40));
-        let t = self.time;
-        let big = (self.h / 6).clamp(36, 120);
-        let s = format!("{:02}:{:02}", t.hour, t.min);
-        p.text_center(Rect::new(0, self.h / 8, self.w, big * 5 / 4), big, &s, rgba(0xFFFFFF, 235), Weight::Bold);
-        let d = format!("{} {} {}", WEEKDAYS_LONG[weekday(t.year, t.month, t.day)], t.day, MONTHS_LONG[(t.month - 1) as usize]);
-        p.text_center(Rect::new(0, self.h / 8 - th.fs * 2, self.w, th.fs * 2), th.fs * 3 / 2, &d, rgba(0xFFFFFF, 220), Weight::Medium);
-        // Notifiche recenti (q101).
-        let mut y = self.h / 8 + big * 5 / 4 + 20;
-        for n in self.notifs.iter().take(2) {
-            let r = Rect::new(self.w / 2 - 160, y, 320, 54);
-            p.frost(r, 14, rgba(0xFFFFFF, 60));
-            p.text_fit(r.x + 14, r.y + 9, th.fs_small, &n.title, rgb(0xFFFFFF), r.w - 28, Weight::Bold);
-            p.text_fit(r.x + 14, r.y + 11 + th.fs_small + 2, th.fs_small, &n.body, rgba(0xFFFFFF, 210), r.w - 28, Weight::Regular);
-            y += 62;
-        }
-        // Accesso (q102: campo password centrato).
-        let cy = self.h * 3 / 4;
-        if !self.recovery.is_empty() {
-            let r = Rect::new(self.w / 2 - 280, cy - 110, 560, 200);
-            p.frost(r, 18, rgba(0x000000, 110));
-            let lines: [(&str, i32, i32, u32, Weight); 5] = [
-                ("Chiave di recupero della tua casa", 16, th.fs, 0xFFFFFF, Weight::Bold),
-                (&self.recovery, 50, th.fs * 3 / 2, 0xFFFFFF, Weight::Medium),
-                ("Scrivila su carta: apre la tua casa se dimentichi la password.", 104, th.fs_small, 0xE0E0E0, Weight::Regular),
-                ("Nessun altro la conosce, nemmeno l'amministratore.", 126, th.fs_small, 0xE0E0E0, Weight::Regular),
-                ("Premi Invio quando l'hai scritta", 162, th.fs_small, 0xFFFFFF, Weight::Medium),
-            ];
-            for (t, dy, fs, col, w) in lines {
-                p.text_center(Rect::new(r.x, r.y + dy, r.w, fs + 8), fs, t, rgb(col), w);
-            }
-            return;
-        }
-        p.circle(self.w / 2, cy - 40, 28, rgba(0xFFFFFF, 70));
-        draw_sym(p, &mut self.icons, Sym::User, Rect::new(self.w / 2 - 18, cy - 58, 36, 36), rgb(0xFFFFFF));
-        p.text_center(Rect::new(0, cy - 6, self.w, th.fs + 8), th.fs, &self.login_names().get(self.login_sel).cloned().unwrap_or_else(|| String::from("utente")), rgb(0xFFFFFF), Weight::Medium);
-        let dots: String = self.query.text.chars().map(|_| '•').collect();
-        let names = self.login_names();
-        let wait = names.get(self.login_sel).map_or(0, |n| self.acc.wait(n, self.now));
-        let hint = if wait > 0 {
-            format!("Riprova tra {} s", (wait + 999) / 1000)
-        } else if !self.lock_msg.is_empty() {
-            self.lock_msg.into()
-        } else if self.reset_pw.is_some() {
-            "Password di prima o chiave".into()
-        } else if self.acc.needs_login() {
-            if names.len() > 1 { "Password (Tab: cambia utente)".into() } else { "Password".into() }
-        } else {
-            "Premi Invio per entrare".into()
-        };
-        // Il campo si allarga per l'avviso (nel terminale le lettere sono più larghe).
-        let fw = (p.text_w(th.fs_small, &hint) + 24).max(180);
-        let fr = Rect::new(self.w / 2 - fw / 2, cy + 18, fw, 28);
-        p.frost(fr, 14, rgba(0xFFFFFF, 70));
-        if dots.is_empty() {
-            p.text_center(fr, th.fs_small, &hint, rgba(0xFFFFFF, 190), Weight::Regular);
-        } else {
-            p.text_center(fr, th.fs, &dots, rgb(0xFFFFFF), Weight::Regular);
-        }
-        if self.reset_pw.is_some() {
-            let t = "La password è cambiata: la casa si apre con quella di prima o con la chiave di recupero";
-            p.text_center(Rect::new(0, cy + 54, self.w, th.fs_small + 6), th.fs_small, t, rgba(0xFFFFFF, 220), Weight::Regular);
         }
     }
 

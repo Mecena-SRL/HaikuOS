@@ -21,11 +21,13 @@ pub struct Calendar {
     sent: (Rect, i32),
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Eventi in arrivo già dati al sistema (`Req::Alarms`).
+    told: Option<Vec<(u32, String)>>,
 }
 
 impl Calendar {
     pub fn new(file: Option<Id>) -> Calendar {
-        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), told: None };
         c.c.key(K_SYS | SYS_CERCA);
         c.sync();
         c
@@ -81,6 +83,11 @@ impl App for Calendar {
         self.c.paint(&mut self.buf);
         iso::paint_cmds(p, &th, r, &self.buf);
         self.sync();
+        // Gli eventi in arrivo vanno al sistema: Foglio del giorno e avviso quando cominciano.
+        if self.told.as_ref() != Some(&self.d.alarms) {
+            self.told = Some(self.d.alarms.clone());
+            cx.reqs.push(Req::Alarms(AppKind::Calendar, self.d.alarms.clone()));
+        }
     }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)

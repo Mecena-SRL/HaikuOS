@@ -181,6 +181,7 @@ pub enum Sym {
     MarkOut,
     /// Esci da schermo intero: le quattro frecce verso il centro.
     ExitFull,
+    Alarm,
 }
 
 pub struct Icons {
@@ -725,6 +726,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Split => "dividi",
         Sym::Tabs => "schede",
         Sym::Check => "fatto",
+        Sym::Alarm => "sveglia",
         Sym::Bell => "campana",
         Sym::Airplane => "aereo",
         Sym::Keyboard => "tastiera",

@@ -51,7 +51,7 @@ partono da 480×272 e salgono a 1920×1080.
 | Dock | Orizzonte a linguette (`horizon_layout`, `paint_horizon`); a scelta fluttuante con ingrandimento, puntino per le app aperte, rimbalzo all'avvio, finestre ridotte, cestino, menu al clic destro | `desk.rs` |
 | Finestre | Semafori a sinistra con simboli al passaggio, barra degli strumenti fusa nel titolo, ombre, ridimensionamento da tutti i bordi, zoom, schermo intero, tiling trascinando ai bordi, apertura dall'icona del dock, chiusura in scala, riduzione nel dock | `desk.rs` |
 | Scrivanie virtuali | Super+Ctrl+←/→, scorrimento animato, Tavoli (Super+Tab) con miniature vere e trascinamento delle finestre tra tavoli | `desk.rs` |
-| Overlay | Alt+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Indice con la ricerca (Super o Super+Spazio), schermata di blocco (Super+L) | `desk.rs`, `verbs.rs` |
+| Overlay | Alt+Tab, Centro di controllo, centro notifiche con calendario, notifiche a comparsa, Indice con la ricerca (Super o Super+Spazio), schermata di blocco (Super+L) | `desk.rs`, `desk/giorno.rs`, `desk/blocco.rs`, `verbs.rs` |
 | File | Dolphin: schede, vista divisa con due percorsi, pannelli Luoghi/Cartelle/Informazioni/Terminale, icone/compatta/dettagli/colonne, gruppi, miniature vere, valutazione e commento, ricerca con filtri, cestino con ripristino, menu al rilascio, annulla e ripeti, rinomina multipla, anteprima rapida | `apps/files.rs` |
 | Foto | Libreria per mese, album, preferiti, video, zoom della griglia, visore con regolazioni (esposizione, saturazione, calore), rotazione, presentazione | `apps/photos.rs` |
 | Musica | Brani, album, artisti, video; coda, casuale, ripeti, avanzamento trascinabile, volume, fotogrammi video | `apps/music.rs` |

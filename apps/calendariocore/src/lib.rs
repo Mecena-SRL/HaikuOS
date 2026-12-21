@@ -329,6 +329,25 @@ impl Cal {
         v
     }
 
+    /// I prossimi eventi per il sistema (secondi di qui dal 2000, «Titolo: luogo»): il Foglio del
+    /// giorno li mostra e avvisa quando cominciano. Alle 0:00 quelli che durano tutto il giorno.
+    pub fn in_arrivo(&self) -> Vec<(u32, String)> {
+        let mut v = Vec::new();
+        for n in self.today..self.today + 62 {
+            let da = v.len();
+            for e in self.evs.iter().filter(|e| self.hide >> e.cal & 1 == 0 && (e.all || n > self.today || e.from > self.now) && e.on(n)) {
+                let s = if e.place.is_empty() { e.title.clone() } else { format!("{}: {}", e.title, e.place) };
+                v.push((n.max(0) as u32 * 86_400 + if e.all { 0 } else { e.from as u32 * 60 }, s));
+            }
+            v[da..].sort();
+            if v.len() >= 32 {
+                break;
+            }
+        }
+        v.truncate(32);
+        v
+    }
+
     /// Righe dell'Agenda (giorno, evento): due mesi dal giorno scelto; con Cerca un anno prima e
     /// uno dopo.
     pub fn agenda(&self) -> Vec<(i32, usize)> {

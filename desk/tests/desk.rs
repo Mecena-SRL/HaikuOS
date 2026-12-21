@@ -4627,3 +4627,87 @@ fn il_player_di_sistema_comanda_chi_suona() {
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.media.volume, v);
 }
+
+/// Il Foglio del giorno: un avviso per app, la × lo toglie, i mesi si sfogliano, gli eventi del
+/// Calendario arrivano da soli e quelli di un giorno intero non suonano.
+#[test]
+fn il_foglio_del_giorno_ha_avvisi_mesi_ed_eventi() {
+    let mut d = desk(1280, 800);
+    let at = |hour, min| haiku_desk::Time { year: 2026, month: 12, day: 14, hour, min, sec: 0 };
+    d.set_time(at(9, 0));
+    let oggi = haiku_orologio::days(2026, 12, 14);
+    d.open(AppKind::Calendar, None);
+    render(&mut d);
+    d.settle();
+    let cal = |d: &Desk| d.alarms.iter().filter(|a| a.0 == AppKind::Calendar).count();
+    assert!(cal(&d) > 3 && d.alarms.iter().any(|a| a.2 == "Revisione di HaikuOS: Sala piccola"), "{:?}", d.alarms);
+    for (a, t) in [(AppKind::Mail, "Biblioteca"), (AppKind::Messages, "Luca"), (AppKind::Messages, "Marta")] {
+        d.notify(a, t, "ciao");
+    }
+    let premi = |d: &mut Desk, n: &str| {
+        let r = d.giorno_rect(n).unwrap_or_else(|| panic!("manca {n}"));
+        d.click(r.cx(), r.cy());
+        render(d);
+    };
+    d.key(Key::Char('n'), Mods { sup: true, ..Mods::NONE });
+    render(&mut d);
+    // Luca e Marta stanno insieme: la prima × toglie tutti e due.
+    assert!(d.giorno_rect("Avviso(1)").is_some() && d.giorno_rect("Avviso(2)").is_none());
+    premi(&mut d, "Togli(0)");
+    assert_eq!(d.notifs.len(), 1);
+    assert_eq!(d.overlay, Overlay::Notifications);
+    premi(&mut d, "Silenzio");
+    assert!(d.focus_mode);
+    premi(&mut d, "Cancella");
+    assert!(d.notifs.is_empty() && d.giorno_rect("Cancella").is_none(), "senza avvisi resta il giorno");
+    // Avanti di un mese col tasto e indietro col cerchio.
+    let gennaio = format!("Di({})", haiku_orologio::days(2027, 1, 31));
+    d.key(Key::PgDn, Mods::NONE);
+    assert!(d.giorno_rect(&gennaio).is_some());
+    premi(&mut d, "Mese(-1)");
+    assert!(d.giorno_rect(&gennaio).is_none() && d.giorno_rect(&format!("Di({oggi})")).is_some());
+    premi(&mut d, "Programma(0)");
+    assert!(d.overlay == Overlay::None && d.wins.iter().any(|w| w.app.kind() == AppKind::Calendar));
+    // Un giorno intero resta fino a sera e non suona; un evento avvisa quando comincia.
+    d.settle();
+    d.wins.clear();
+    let g = oggi as u32 * 86_400;
+    d.alarms = vec![(AppKind::Calendar, g, "Natale".into()), (AppKind::Calendar, g + 10 * 3600, "Riunione: Sala".into())];
+    d.set_time(at(10, 0));
+    d.tick(d.now + 100);
+    assert_eq!((d.notifs.len(), d.notifs[0].title.as_str(), d.notifs[0].body.as_str(), d.alarms.len()), (1, "Riunione", "Sala", 1));
+}
+
+/// Lo schermo bloccato: i tasti della musica vanno, il tondo entra come Invio.
+#[test]
+fn lo_schermo_bloccato_ha_la_musica_e_si_entra_col_dito() {
+    use haiku_desk::player::Tasto;
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    assert!(d.media.playing);
+    d.lock();
+    render(&mut d);
+    let r = d.blocco_rect(Some(Tasto::Suona)).unwrap();
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(!d.media.playing, "Pausa a schermo bloccato");
+    assert_eq!(d.overlay, Overlay::Lock);
+    let r = d.blocco_rect(None).unwrap();
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::None);
+    // Con la password il tondo non basta: serve quella giusta.
+    d.set_entropy([9; 16]);
+    d.set_password_with(Some("fudino"), 10);
+    d.lock();
+    render(&mut d);
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::Lock);
+    "fudino".chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+    render(&mut d);
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::None);
+}
