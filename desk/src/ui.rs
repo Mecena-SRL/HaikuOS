@@ -12,18 +12,18 @@ use alloc::string::String;
 
 pub fn button(p: &mut Painter, r: Rect, label: &str, primary: bool, th: &Theme) {
     if primary {
-        p.rrect(r, 6, th.accent);
+        p.rrect(r, r.h / 2, th.accent);
         p.text_center(r, th.fs, label, rgb(0xFFFFFF), Weight::Medium);
     } else {
-        p.rrect(r, 6, th.control);
-        p.stroke(r, 6, 1, th.sep);
+        p.rrect(r, r.h / 2, th.control);
+        p.stroke(r, r.h / 2, 1, th.sep);
         p.text_center(r, th.fs, label, th.text, Weight::Regular);
     }
 }
 
 pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: bool, th: &Theme) {
     if active {
-        p.rrect(r, 6, th.sel_soft);
+        p.rrect(r, r.h / 2, th.sel_soft);
     }
     let k = r.h * 55 / 100;
     draw_sym(p, ic, s, r.centered(k, k), if active { th.text } else { th.text2 });
@@ -31,12 +31,12 @@ pub fn icon_button(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, active: boo
 
 /// Controllo segmentato a icone. Ritorna i rettangoli dei segmenti tramite `seg_rect`.
 pub fn segmented(p: &mut Painter, ic: &mut Icons, r: Rect, items: &[Sym], sel: usize, th: &Theme) {
-    p.rrect(r, 7, th.sel_soft);
+    p.rrect(r, r.h / 2, th.sel_soft);
     for (i, s) in items.iter().enumerate() {
         let sr = seg_rect(r, items.len(), i);
         if i == sel {
-            p.shadow(sr.inset(2), 5, 3, 1, rgba(0, 40));
-            p.rrect(sr.inset(2), 5, th.control);
+            p.shadow(sr.inset(2), sr.inset(2).h / 2, 3, 1, rgba(0, 40));
+            p.rrect(sr.inset(2), sr.inset(2).h / 2, th.control);
         }
         let k = r.h * 50 / 100;
         draw_sym(p, ic, *s, sr.centered(k, k), th.text);
@@ -49,13 +49,13 @@ pub fn seg_rect(r: Rect, n: usize, i: usize) -> Rect {
 }
 
 pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, text: &str, focus: bool, placeholder: &str, th: &Theme) {
-    p.rrect(r, 7, th.sel_soft);
+    p.rrect(r, r.h / 2, th.sel_soft);
     if focus {
-        p.stroke(r.inset(-2), 9, 2, fade(th.accent, 140));
+        p.stroke(r.inset(-2), r.h / 2 + 2, 2, fade(th.accent, 140));
     }
     let k = r.h * 50 / 100;
-    draw_sym(p, ic, Sym::Search, Rect::new(r.x + 6, r.y + (r.h - k) / 2, k, k), th.text2);
-    let tx = r.x + 10 + k;
+    draw_sym(p, ic, Sym::Search, Rect::new(r.x + r.h / 3, r.y + (r.h - k) / 2, k, k), th.text2);
+    let tx = r.x + r.h / 3 + 4 + k;
     let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
     if text.is_empty() {
         p.text_fit(tx, ty, th.fs, placeholder, th.text3, r.w - k - 16, Weight::Regular);
@@ -229,15 +229,16 @@ impl TextField {
     }
 
     pub fn draw(&self, p: &mut Painter, r: Rect, focus: bool, th: &Theme) {
-        p.rrect(r, 5, th.field);
-        p.stroke(r, 5, 1, if focus { th.accent } else { th.sep });
+        p.rrect(r, r.h / 2, th.field);
+        p.stroke(r, r.h / 2, 1, if focus { th.accent } else { th.sep });
         let ty = r.y + (r.h - th.fs * 5 / 4) / 2;
         let old = p.clip_to(r.inset(2));
-        p.text(r.x + 6, ty, th.fs, &self.text, th.text);
+        let pad = (r.h / 3).max(6);
+        p.text(r.x + pad, ty, th.fs, &self.text, th.text);
         if focus {
             let pre: String = self.text.chars().take(self.cur).collect();
             let w = p.text_w(th.fs, &pre);
-            p.fill(Rect::new(r.x + 6 + w, r.y + 4, 1, r.h - 8), th.accent);
+            p.fill(Rect::new(r.x + pad + w, r.y + 4, 1, r.h - 8), th.accent);
         }
         p.restore(old);
     }

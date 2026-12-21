@@ -51,3 +51,8 @@ pub fn corpo(th: &Theme) -> i32 {
 pub fn nota(th: &Theme) -> i32 {
     th.fs_small
 }
+
+/// Curve (Ivan 21/12/2026): tutto ciò che sta su una riga (tasti, campi, selettori, caselle, voci scelte)
+/// è una **capsula** (angolo = metà dell'altezza); i contenitori sono concentrici: foglio 20, isole e
+/// menu 14 (`Theme::radius`), riquadri dentro le isole 8.
+pub const CURVA_RIQUADRO: i32 = 8;
