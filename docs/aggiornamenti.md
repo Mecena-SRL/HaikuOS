@@ -43,7 +43,9 @@ Se il kernel nuovo si blocca, va in panico o non arriva alla scrivania, al riavv
 `haiku_try` è già vuoto e GRUB riparte da `haiku_slot`, cioè dalla copia vecchia. Se GRUB non
 riesce nemmeno a caricarlo, passa da solo (`fallback`) alla voce «HaikuOS (versione precedente)»,
 che scrive `haiku_boot` con l'altra lettera: il kernel non conferma mai la copia rotta.
-Il diario dice cosa è successo; un avviso a schermo dopo il ritorno è un passo successivo.
+Per accorgersene GRUB scrive anche `haiku_tried` (lo slot provato): se il kernel si trova avviato da
+un altro slot, la prova è fallita. Lo scrive nel diario e manda l'avviso «Aggiornamento non
+riuscito: la build N non è partita, sei sulla build M».
 
 «Torna alla versione precedente» = `haiku_try` = l'altro slot, se contiene una build valida.
 
@@ -76,7 +78,8 @@ dallo slot in uso e si scaricano solo gli altri. Con tre file da pochi MB oggi n
 Solo se: rete presente, corrente collegata **o** batteria ≥ 40 %. Automatico (a scelta, acceso di
 serie): un minuto dopo l'avvio e poi ogni 24 h controlla il manifest e, se c'è una build nuova,
 manda un avviso; scaricare resta un tocco («Scarica e prepara»), perché oggi lo scaricamento
-blocca lo schermo (client HTTP bloccante) e **non riavvia mai da solo**. Ogni passo va nel diario `/Library/Logs/Aggiornamenti.log`
+blocca la scrivania (client HTTP bloccante): una barra sottile in fondo allo schermo si muove a
+ogni 64 KB ricevuti, poi i pixel tornano com'erano. **Non riavvia mai da solo.** Ogni passo va nel diario `/Library/Logs/Aggiornamenti.log`
 (data, build, esito) e sulla seriale.
 
 ## 7. Impostazioni › Sistema
@@ -104,7 +107,8 @@ automatico. Avanzamento nella barra della riga, non in una finestra a parte.
 | Logica A/B senza rete | `desk/src/updates.rs` | fatto, da estendere |
 | Disco con slot + `grubenv` | `apps/disks/src/slots.rs`, `install.rs`, `fat32::find` | fatto, prove sull'host |
 | `grub.cfg` con tentativo unico e `fallback` | `x86/scripts/grub.cfg`, `install-disk.sh` | **provato in QEMU** (`test-update-slots.sh`: copia rotta → si torna ad A; copia buona → parte e il kernel la conferma) |
-| Kernel: scaricamento, scrittura slot, conferma, diario, controllo giornaliero | `x86/kernel/src/update.rs` | fatto; scaricamento vero da GitHub **da verificare** |
+| Kernel: scaricamento, scrittura slot, conferma, diario, controllo giornaliero | `x86/kernel/src/update.rs` | **provato in QEMU** da server locale (`test-update-e2e.sh`: scarica, verifica, scrive B, riavvia, conferma); da GitHub **da verificare** |
+| Installer dentro HaikuOS col nuovo disco | `apps/disks/src/install.rs` | **provato in QEMU** (`test-installer.sh`) |
 | Interfaccia | `desk/src/apps/settings.rs` (id 110-115), `desk/src/updates.rs` | fatto, anteprima `preview … aggiornamenti` |
 | Pubblicazione: firma su GitHub (scelta di Ivan 21/12) | `.github/workflows/release.yml`, `x86/scripts/mkrelease.sh` | fatto; serve il secret `HAIKU_UPDATE_SEED` |
 
@@ -112,3 +116,7 @@ Build: `HAIKU_BUILD` a compilazione (la CI usa 100 + numero dell'esecuzione); a 
 Chiave: il secret `HAIKU_UPDATE_SEED` è una frase lunga scelta da Ivan; il seme Ed25519 è il suo
 SHA-256 e la chiave pubblica si ricava nella CI a ogni build. Cambiare la frase = chiave nuova: i
 sistemi già installati non accetterebbero più gli aggiornamenti (si reinstalla).
+
+Note di prova: in QEMU con OVMF serve la macchina `pc` con disco IDE (l'AHCI di q35 non parte) ed
+e1000; il kernel guarda da sé il primo disco IDE, che Kintsugi non registra fuori dalla chiavetta.
+Il kernel era a 6 KB dal limite di 16 MB della mappa a pagine piccole (`paging::NPT`): ora 32 MB.
