@@ -196,6 +196,21 @@ const CTL: usize = 990;
 const FRECCIA: usize = 989;
 /// Lato della presa per ridimensionare, nell'angolo in basso a destra del foglio.
 const GRIP: i32 = 16;
+/// «Apri con ›» nel menu di un file (scrivania e File): apre accanto la lista delle app.
+pub const APRI_CON: u16 = 928;
+
+/// Lato della tessera dell'app in una riga alta `h` della lista accanto (0 a celle: niente tessera).
+fn tessera_accanto(h: i32) -> i32 {
+    if h >= 20 { (h - 8).min(28) } else { 0 }
+}
+
+/// La lista accanto a «Apri con ›»: le app per il file (la prima è quella che lo apre ora),
+/// «Usa sempre» acceso e l'ultimo punto del puntatore (per il triangolo che la tiene aperta).
+struct Accanto {
+    apps: Vec<AppKind>,
+    sempre: bool,
+    dal: (i32, i32),
+}
 /// I tre cerchi della finestra: colore, al passaggio, premuto, segno. Sempre gli stessi, di giorno
 /// e di sera (Ivan 21/12/2026); niente verde (semaforo del Mac, daltonici).
 const CTL_COL: [[u32; 4]; 3] = [[0xE8482B, 0xCF3A20, 0xB32F18, 0xFFFFFF], [0xFFC61A, 0xF7B400, 0xDE9A00, 0x0D1B2E], [0x2E6CF6, 0x1F58DE, 0x1947BB, 0xFFFFFF]];
@@ -541,8 +556,10 @@ pub struct Desk {
     pub alarms: Vec<(AppKind, u32, String)>,
     /// App predefinite della persona (estensione, app), righe `apri` dei tavoli.
     pub predefinite: Vec<(String, AppKind)>,
-    /// Il file della lista «Apri con…» aperta.
+    /// Il file del menu aperto, se ha «Apri con ›» (icona della scrivania, `Req::ApriCon` di File).
     apri_con: Option<Id>,
+    /// La lista accanto a «Apri con ›», se è aperta.
+    accanto: Option<Accanto>,
     /// Cartellini disegnati l'ultima volta (nome, tempo che manca): cambiano, si ridisegnano.
     cart: Vec<(String, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
@@ -747,6 +764,7 @@ impl Desk {
             alarms: Vec::new(),
             predefinite: Vec::new(),
             apri_con: None,
+            accanto: None,
             cart: Vec::new(),
             frame_ms: 0,
             forma: Forma::scegli(w, Ingressi::default()),
@@ -1125,28 +1143,105 @@ impl Desk {
         self.apps_per(f)[0]
     }
 
-    /// «Apri con…»: le app che sanno aprire `f` al posto del menu di prima (la predefinita spuntata);
-    /// con `sempre` la stessa lista sceglie l'app predefinita per l'estensione (come Windows 11).
-    fn apri_con_lista(&mut self, f: Id, sempre: bool) {
-        let n = self.fs.node(f);
-        let (sys, e) = (app_for_file(&n.kind, &n.name), estensione(&n.name));
-        let v = self.apps_per(f);
-        let mut items = Vec::new();
-        if sempre {
-            let t = if e.is_empty() { crate::lang::say("I file senza estensione si aprono con:", "Files without an extension open with:").into() } else { crate::lang::say("I file .% si aprono con:", "Files ending in .% open with:").replace('%', &e) };
-            items.push(MenuItem::new(&t, "", 0).enabled(false));
+    /// Apre la lista accanto a «Apri con ›» (se il menu riguarda un file); `tasti`: la scelta ci entra.
+    fn entra_accanto(&mut self, tasti: bool) {
+        let Some(f) = self.apri_con.filter(|&f| self.fs.exists(f)) else { return };
+        if self.accanto.is_none() {
+            self.accanto = Some(Accanto { apps: self.apps_per(f), sempre: false, dal: (self.mx, self.my) });
         }
-        for (i, &a) in v.iter().enumerate().take(7) {
-            let nome = if sempre && a == sys { format!("{} ({})", a.name(), crate::lang::tr("del sistema")) } else { a.name().to_string() };
-            items.push(MenuItem::new(&nome, "", if sempre { 953 } else { 912 } + i as u16).on(i == 0));
+        if let Some((_, v)) = self.measure(|d, p| d.accanto_layout(p)).filter(|_| tasti) {
+            (self.mx, self.my) = (v[0].x + 20, v[0].cy());
         }
-        if !sempre {
-            items.push(MenuItem::sep());
-            items.push(MenuItem::new("Scegli l'app predefinita…", "", 926).sym(Sym::Check));
+        self.scene_ok = false;
+    }
+
+    /// Il puntatore nel menu: sulla voce «Apri con ›» apre la lista accanto; su un'altra voce la
+    /// chiude, se non sta andando verso la lista (il triangolo fra dov'era e il suo bordo, come sul Mac).
+    fn segui_accanto(&mut self) {
+        let (x, y) = (self.mx, self.my);
+        let lista = self.measure(|d, p| d.accanto_layout(p)).map(|l| l.0);
+        if lista.is_some_and(|r| r.contains(x, y)) {
+            return;
         }
-        self.apri_con = Some(f);
-        let (x, y) = self.menu_at;
-        self.open_context(items, x - 2, y - 2, None);
+        let Some(i) = self.menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|t| t.1) else { return };
+        if self.menu_items[i].id == APRI_CON {
+            self.entra_accanto(false);
+        } else if let (Some(r), Some(a)) = (lista, self.accanto.as_ref()) {
+            let (ax, ay) = a.dal;
+            let ex = if r.x >= ax { r.x } else { r.r() };
+            let lato = |(px, py): (i32, i32), (qx, qy): (i32, i32)| ((qx - px) as i64 * (y - py) as i64 - (qy - py) as i64 * (x - px) as i64).signum();
+            let s = [lato((ax, ay), (ex, r.y)), lato((ex, r.y), (ex, r.b())), lato((ex, r.b()), (ax, ay))];
+            if !(s.iter().all(|&v| v >= 0) || s.iter().all(|&v| v <= 0)) || (x, y) == (ax, ay) {
+                self.accanto = None;
+                self.scene_ok = false;
+                return;
+            }
+        }
+        if let Some(a) = self.accanto.as_mut() {
+            a.dal = (x, y);
+        }
+    }
+
+    /// La lista accanto: a destra del menu, all'altezza di «Apri con ›» (a sinistra se non c'è posto,
+    /// sopra il menu sugli schermi stretti); righe delle app e, dopo un filo, «Usa sempre».
+    fn accanto_layout(&self, p: &mut Painter) -> Option<(Rect, Vec<Rect>)> {
+        let a = self.accanto.as_ref().filter(|_| self.overlay == Overlay::Context)?;
+        let (m, rows, _) = self.menu_layout(p);
+        let pr = rows.iter().find(|r| self.menu_items[r.1].id == APRI_CON)?.0;
+        // Righe un po' più alte di quelle del menu: la tessera dell'app si riconosce.
+        let (fs, (row, gap)) = (self.th.fs, self.menu_passo());
+        let row = if self.ingressi.celle { row } else { row + 6 };
+        let icona = tessera_accanto(row) + 10;
+        let tag = p.text_w(fs - 1, crate::lang::tr("predefinita")) + 24;
+        let mut w = p.text_w(fs, &self.sempre_testo()) + 40;
+        for k in &a.apps {
+            w = w.max(icona + p.text_w_ex(fs, crate::lang::tr(k.name()), crate::text::Face::Ui, Weight::Regular) + tag + 24);
+        }
+        let n = a.apps.len() as i32;
+        let (w, h) = (w.min(self.w - 8), 12 + (n + 1) * row + gap);
+        let x = if m.r() - 4 + w <= self.w - 4 { m.r() - 4 } else if m.x + 4 - w >= 4 { m.x + 4 - w } else { (self.w - w - 4).max(4) };
+        let y = (pr.cy() - row / 2 - 6).min(self.h - h - 4).max(self.th.bar_h);
+        let mut v: Vec<Rect> = (0..n).map(|k| Rect::new(x + 6, y + 6 + k * row, w - 12, row)).collect();
+        v.push(Rect::new(x + 6, y + 6 + n * row + gap, w - 12, row));
+        Some((Rect::new(x, y, w, h), v))
+    }
+
+    /// «Usa sempre per i file .jpg»: la riga che fa dell'app scelta la predefinita per l'estensione.
+    fn sempre_testo(&self) -> String {
+        let e = self.apri_con.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| estensione(&self.fs.node(f).name));
+        if e.is_empty() { crate::lang::say("Usa sempre per i file senza estensione", "Always use for files without an extension").into() } else { crate::lang::say("Usa sempre per i file .%", "Always use for .% files").replace('%', &e) }
+    }
+
+    /// Scelta nella lista accanto: un'app apre il file (e con «Usa sempre» diventa la predefinita
+    /// dell'estensione; quella del sistema toglie la scelta); «Usa sempre» si accende e si spegne.
+    fn accanto_scelta(&mut self, k: usize) {
+        self.scene_ok = false;
+        let (Some(f), Some(a)) = (self.apri_con.filter(|&f| self.fs.exists(f)), self.accanto.as_mut()) else { return };
+        let Some(&app) = a.apps.get(k) else {
+            a.sempre = !a.sempre;
+            return;
+        };
+        if a.sempre {
+            let n = self.fs.node(f);
+            let (sys, e) = (app_for_file(&n.kind, &n.name), estensione(&n.name));
+            self.predefinita(e, Some(app).filter(|&x| x != sys));
+        }
+        self.overlay = Overlay::None;
+        self.accanto = None;
+        self.open(app, Some(f));
+    }
+
+    /// Cosa dice il lettore di schermo sulla riga della lista accanto indicata.
+    fn accanto_voce(&mut self) -> Option<String> {
+        let tr = crate::lang::tr;
+        let (_, v) = self.measure(|d, p| d.accanto_layout(p))?;
+        let k = v.iter().position(|q| q.contains(self.mx, self.my))?;
+        let a = self.accanto.as_ref()?;
+        Some(match a.apps.get(k) {
+            Some(x) if k == 0 => format!("{}. {}", tr(x.name()), tr("predefinita")),
+            Some(x) => tr(x.name()).into(),
+            None => format!("{}. {}", self.sempre_testo(), tr(if a.sempre { "acceso" } else { "spento" })),
+        })
     }
 
     /// App predefinita per l'estensione `e` (`None` = di nuovo quella del sistema).
@@ -1681,6 +1776,9 @@ impl Desk {
         let tr = crate::lang::tr;
         match self.overlay {
             Overlay::Context | Overlay::Menu(_) => {
+                if let Some(t) = self.accanto_voce() {
+                    return t;
+                }
                 let (mx, my) = (self.mx, self.my);
                 let Some(i) = self.menu_rows().into_iter().find(|(r, _)| r.contains(mx, my)).map(|t| t.1) else { return tr("Menu").into() };
                 let it = &self.menu_items[i];
@@ -2146,8 +2244,7 @@ impl Desk {
                     self.alarms.extend(v.into_iter().take(32).map(|(t, s)| (app, t, s)));
                     self.rinfresca_cartellini();
                 }
-                Req::ApriCon(f) if self.fs.exists(f) => self.apri_con_lista(f, false),
-                Req::ApriCon(_) => {}
+                Req::ApriCon(f) => self.apri_con = Some(f).filter(|&f| self.fs.exists(f)),
                 Req::Predefinita(e, a) => self.predefinita(e, a),
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
@@ -2836,6 +2933,9 @@ impl Desk {
                 }
             }
         }
+        if self.overlay == Overlay::Context {
+            self.segui_accanto();
+        }
         if let Overlay::Menu(_) = self.overlay {
             // Passaggio sulla barra: sfoglia gli altri menu (q031).
             if y < self.th.bar_h {
@@ -3222,7 +3322,16 @@ impl Desk {
             }
             _ if self.aiuto.asking || self.aiuto.card.is_some() => return self.ask_press(x, y),
             Overlay::Menu(_) | Overlay::Context => {
+                if let Some((_, v)) = self.measure(|d, p| d.accanto_layout(p)).filter(|l| l.0.contains(x, y)) {
+                    if let Some(k) = v.iter().position(|q| q.contains(x, y)) {
+                        self.accanto_scelta(k);
+                    }
+                    return;
+                }
                 if let Some(it) = self.menu_hit(x, y) {
+                    if it.id == APRI_CON && self.overlay == Overlay::Context {
+                        return self.entra_accanto(false);
+                    }
                     self.overlay = Overlay::None;
                     self.isola = false;
                     self.run(it);
@@ -3788,6 +3897,7 @@ impl Desk {
                 let mut cx = ctx!(self);
                 self.wins[i].app.context(&mut cx, x, y)
             };
+            self.process_reqs();
             return v.map(|v| (v, x, y, Some(id), false));
         }
         // Icona della scrivania: si sceglie e ha i suoi verbi, come in File.
@@ -3795,7 +3905,8 @@ impl Desk {
             self.desk_sel = Some(f);
             let mut v = vec![MenuItem::new("Apri", "Invio", 927).sym(Sym::Folder)];
             if !self.fs.node(f).is_dir() {
-                v.push(MenuItem::new("Apri con…", "", 928).sym(Sym::Grid));
+                self.apri_con = Some(f);
+                v.push(MenuItem::new("Apri con", "", APRI_CON).sym(Sym::Grid));
             }
             v.push(MenuItem::sep());
             v.push(MenuItem::new("Sposta nel Cestino", "Canc", 929).sym(Sym::Trash));
@@ -3824,6 +3935,7 @@ impl Desk {
         if !matches!(self.overlay, Overlay::None | Overlay::Context) {
             return;
         }
+        self.apri_con = None;
         if let Some((v, ax, ay, owner, up)) = self.context_at(x, y) {
             self.open_context(v, ax, ay, owner);
             self.menu_row = true;
@@ -3850,6 +3962,7 @@ impl Desk {
     }
 
     fn open_context(&mut self, items: Vec<MenuItem>, x: i32, y: i32, owner: Option<u32>) {
+        self.accanto = None;
         self.menu_items = items;
         self.menu_owner = owner;
         self.menu_veil = false;
@@ -4672,10 +4785,16 @@ impl Desk {
     /// Lista del menu: solo parole (Carta e luce, regola 5), senza separatori in cima, in fondo o
     /// doppi; il tasto a destra.
     /// Righe del menu (prima la lista, poi i segni della fila) e quanti segni ci sono in fondo.
-    fn menu_layout(&self, p: &mut Painter) -> (Rect, Vec<(Rect, usize)>, usize) {
-        // Sugli schermi bassi (PSP) righe strette: tutta la lista sta nello schermo.
+    /// Altezza delle righe dei menu e dei fili: sugli schermi bassi (PSP) strette, così tutta la
+    /// lista sta nello schermo; al tocco alte un dito.
+    fn menu_passo(&self) -> (i32, i32) {
         let fs = self.th.fs;
-        let (row, gap) = if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) };
+        if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) }
+    }
+
+    fn menu_layout(&self, p: &mut Painter) -> (Rect, Vec<(Rect, usize)>, usize) {
+        let fs = self.th.fs;
+        let (row, gap) = self.menu_passo();
         // Menu di un oggetto: almeno due verbi comuni vanno nella fila di segni, in ordine fisso.
         let mut top: Vec<usize> = (0..self.menu_items.len()).filter(|&i| self.menu_row && self.menu_items[i].enabled && (1..=6).contains(&self.menu_items[i].dir)).collect();
         if top.len() < 2 {
@@ -4732,6 +4851,30 @@ impl Desk {
     }
 
     fn menu_key(&mut self, k: Key) {
+        // Lista accanto a «Apri con ›»: su e giù fra le sue righe, ← (o → se è a sinistra) torna al menu.
+        if let Some((r, v)) = self.measure(|d, p| d.accanto_layout(p)).filter(|l| l.0.contains(self.mx, self.my)) {
+            let (n, cur) = (v.len(), v.iter().position(|q| q.contains(self.mx, self.my)));
+            match k {
+                Key::Up | Key::Down => {
+                    let c = cur.map_or(0, |c| (c + if k == Key::Down { 1 } else { n - 1 }) % n);
+                    (self.mx, self.my) = (v[c].x + 20, v[c].cy());
+                }
+                Key::Enter | Key::Char(' ') => {
+                    if let Some(c) = cur {
+                        self.accanto_scelta(c);
+                    }
+                }
+                // Verso il menu: ← se la lista è a destra, → se è a sinistra.
+                Key::Left | Key::Right if (k == Key::Left) == (r.x > self.menu_rect().x) => {
+                    self.accanto = None;
+                    let pr = self.menu_rows().into_iter().find(|t| self.menu_items[t.1].id == APRI_CON).map(|t| t.0).unwrap_or_default();
+                    (self.mx, self.my) = (pr.x + 20, pr.cy());
+                }
+                _ => {}
+            }
+            self.scene_ok = false;
+            return;
+        }
         // Navigazione con frecce: usa la posizione del puntatore come selezione.
         let rows = self.menu_rows();
         let cur = rows.iter().position(|(r, _)| r.contains(self.mx, self.my));
@@ -4752,8 +4895,17 @@ impl Desk {
             Key::Up => pick(cur.unwrap_or(0), -1),
             Key::Enter => {
                 if let Some(it) = cur.filter(|&c| ok(c)).map(|c| self.menu_items[rows[c].1].clone()) {
+                    if it.id == APRI_CON && self.overlay == Overlay::Context {
+                        return self.entra_accanto(true);
+                    }
                     self.overlay = Overlay::None;
                     self.run(it);
+                }
+                return;
+            }
+            Key::Right if self.overlay == Overlay::Context => {
+                if cur.is_some_and(|c| self.menu_items[rows[c].1].id == APRI_CON) {
+                    self.entra_accanto(true);
                 }
                 return;
             }
@@ -4778,6 +4930,9 @@ impl Desk {
             self.menu_top += d;
             self.mx = r.x + 20;
             self.my = r.cy() - d;
+            if self.overlay == Overlay::Context {
+                self.segui_accanto();
+            }
         }
     }
 
@@ -4987,32 +5142,10 @@ impl Desk {
             952 => {
                 (self.overlay, self.dock_foc, self.scene_ok) = (Overlay::None, 1, false);
             }
-            // Apri con: una volta (912…), o sempre per l'estensione (953…, come Windows 11).
-            912..=919 | 953..=959 => {
-                let Some(f) = self.apri_con.filter(|&f| self.fs.exists(f)) else { return };
-                let i = (id - if id >= 953 { 953 } else { 912 }) as usize;
-                let Some(&a) = self.apps_per(f).get(i) else { return };
-                if id >= 953 {
-                    let n = self.fs.node(f);
-                    let (sys, e) = (app_for_file(&n.kind, &n.name), estensione(&n.name));
-                    self.predefinita(e, Some(a).filter(|&a| a != sys));
-                }
-                self.open(a, Some(f));
-            }
-            926 => {
-                if let Some(f) = self.apri_con.filter(|&f| self.fs.exists(f)) {
-                    self.apri_con_lista(f, true);
-                }
-            }
-            // Icona della scrivania: Apri, Apri con…, Sposta nel Cestino.
+            // Icona della scrivania: Apri, Apri con › (la lista accanto, `entra_accanto`), Sposta nel Cestino.
             927 => {
                 if let Some(f) = self.desk_sel {
                     self.open_file(f);
-                }
-            }
-            928 => {
-                if let Some(f) = self.desk_sel {
-                    self.apri_con_lista(f, false);
                 }
             }
             929 => {
@@ -7244,11 +7377,16 @@ impl Desk {
                 p.fill(Rect::new(rr.x + 10, rr.cy(), rr.w - 20, 1), th.sep);
                 continue;
             }
-            let hot = rr.contains(self.mx, self.my) && it.enabled;
+            // Con la lista accanto aperta le altre voci non si accendono e la sua, «Apri con ›», resta
+            // tenue (piena solo col puntatore sopra).
+            let (aperta, qui) = (self.accanto.is_some() && self.overlay == Overlay::Context, rr.contains(self.mx, self.my));
+            let hot = it.enabled && qui && (!aperta || it.id == APRI_CON);
             let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
                 p.rrect(rr, 6, th.accent);
+            } else if aperta && it.id == APRI_CON {
+                p.rrect(rr, 6, th.sel_soft);
             }
             // Fila di segni (come Windows 11): il nome e il tasto compaiono sopra il menu.
             if k >= lb {
@@ -7267,14 +7405,64 @@ impl Desk {
                 let kw = p.text_w(th.fs - 1, it.key);
                 p.text(rr.r() - kw - 12, y + 1, th.fs - 1, it.key, if hot { fg } else { th.text3 });
             }
+            if it.id == APRI_CON && self.overlay == Overlay::Context {
+                draw_sym(p, &mut self.icons, Sym::Chevron, Rect::new(rr.r() - 20, rr.cy() - 4, 8, 8), if hot { fg } else { th.text3 });
+            }
         }
         p.restore(old);
+        self.paint_accanto(p);
         if let Some((cx, t)) = tip {
             let (fs, w) = (th.fs_small, p.text_w(th.fs_small, &t) + 20);
             let ty = if r.y >= fs + 16 { r.y - fs - 14 } else { r.b() + 4 };
             let tr = Rect::new((cx - w / 2).clamp(2, self.w - w - 2), ty, w, fs + 10);
             p.rrect(tr, tr.h / 2, th.text);
             p.text_center(tr, fs, &t, th.window, Weight::Medium);
+        }
+    }
+
+    /// La lista accanto a «Apri con ›»: le app con la loro tessera, «predefinita» sulla prima,
+    /// un filo e la casella «Usa sempre per i file .jpg».
+    fn paint_accanto(&mut self, p: &mut Painter) {
+        let Some((r, v)) = self.accanto_layout(p) else { return };
+        let (th, sempre) = (self.th, self.accanto.as_ref().is_some_and(|a| a.sempre));
+        let apps = self.accanto.as_ref().map_or(Vec::new(), |a| a.apps.clone());
+        self.paper(p, r, 8);
+        let n = apps.len();
+        p.fill(Rect::new(r.x + 16, (v[n - 1].b() + v[n].y) / 2, r.w - 32, 1), th.sep);
+        let bianco = rgb(0xFFFFFF);
+        for (k, rr) in v.into_iter().enumerate() {
+            let hot = rr.contains(self.mx, self.my);
+            let fg = if hot { bianco } else { th.text };
+            let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
+            if hot {
+                p.rrect(rr, 6, th.accent);
+            }
+            let s = tessera_accanto(rr.h);
+            let tx = rr.x + if s > 0 { s + 16 } else { 22 };
+            match apps.get(k) {
+                Some(a) => {
+                    if s > 0 {
+                        draw_app(p, &mut self.icons, a.icon(), Rect::new(rr.x + 6, rr.cy() - s / 2, s, s));
+                    }
+                    p.text(tx, y, th.fs, a.name(), fg);
+                    if k == 0 {
+                        let t = crate::lang::tr("predefinita");
+                        let tw = p.text_w(th.fs - 1, t);
+                        p.text(rr.r() - tw - 12, y + 1, th.fs - 1, t, if hot { fg } else { th.text3 });
+                    }
+                }
+                None => {
+                    let b = Rect::new(rr.x + 6 + (s.max(14) - 14) / 2, rr.cy() - 7, 14, 14);
+                    if sempre {
+                        p.rrect(b, 4, if hot { bianco } else { th.accent });
+                        draw_sym(p, &mut self.icons, Sym::Check, b.inset(2), if hot { th.accent } else { bianco });
+                    } else {
+                        p.stroke(b, 4, 1, if hot { bianco } else { th.text3 });
+                    }
+                    let t = self.sempre_testo();
+                    p.text(tx, y, th.fs, &t, fg);
+                }
+            }
         }
     }
 
@@ -8493,6 +8681,16 @@ impl Desk {
     pub fn right(&mut self, x: i32, y: i32) {
         self.pointer(x, y);
         self.right_click(x, y);
+    }
+
+    /// Per i test e le anteprime: righe della lista accanto a «Apri con ›» (app, poi «Usa sempre»,
+    /// con «✓ » davanti se è acceso); vuota se è chiusa.
+    pub fn accanto_view(&mut self) -> Vec<(Rect, String)> {
+        let Some((_, v)) = self.measure(|d, p| d.accanto_layout(p)) else { return Vec::new() };
+        let Some(a) = self.accanto.as_ref() else { return Vec::new() };
+        let mut t: Vec<String> = a.apps.iter().map(|k| crate::lang::tr(k.name()).to_string()).collect();
+        t.push(format!("{}{}", if a.sempre { "✓ " } else { "" }, self.sempre_testo()));
+        v.into_iter().zip(t).collect()
     }
 
     /// Per i test e le anteprime: righe della lista aperta (riquadro, etichetta; «-» se spenta).
