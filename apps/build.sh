@@ -16,6 +16,9 @@ for app in ciao punto calc orologio dizionario calendario contatti posta telefon
         cp "$app/target/$t-unknown-none/release/$app" "bin/$app-$t.elf"
     done
 done
+# App di prova per le app grandi: solo x86-64 (ARM64 tiene le app dentro una statica).
+(cd grande && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
 as linux/ciao.s -o linux/ciao.o
 ld -T linux/linux.ld --build-id=none -z noexecstack linux/ciao.o -o bin/linux-ciao-x86_64.elf

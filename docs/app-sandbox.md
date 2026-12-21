@@ -75,7 +75,7 @@ Messaggi da 12 byte (entrano nei 64 del bus), little-endian, senza puntatori. Il
 
 ## 5. bis Memoria su misura
 
-Dal 14/12/2026 le misure di un'app vengono dal suo ELF (`userland::layout`): codice dall'inizio, dati dalla pagina dopo il codice (`apps/app.ld` con `ALIGN(0x1000)`), `.bss` compreso; poi uno stack per thread. Al massimo `MAX_CODE` = 256 pagine di codice (1 MB) e `MAX_SPACE` = 480 pagine in tutto (una tabella delle pagine, meno il margine dell'ASLR). `Space` porta `code` e `data`; le app di prova in assembly restano a `CODE_PAGES`/`DATA_PAGES`. x86-64: pagine dal heap del kernel, rifatte solo se la misura cambia (`user::alloc_pages`); ARM64 per ora dentro la statica di `PAGES` pagine per slot.
+Dal 14/12/2026 le misure di un'app vengono dal suo ELF (`userland::layout`): codice dall'inizio, dati dalla pagina dopo il codice (`apps/app.ld` con `ALIGN(0x1000)`), `.bss` compreso; poi uno stack per thread. Al massimo `MAX_CODE` = 1024 pagine di codice (4 MB) e `MAX_SPACE` = 4096 pagine in tutto (16 MB; fino al 21/12/2026 erano 256 e 480, una sola tabella delle pagine). `Space` porta `code` e `data`; le app di prova in assembly restano a `CODE_PAGES`/`DATA_PAGES`. x86-64: pagine dal heap del kernel, rifatte solo se la misura cambia (`user::alloc_pages`), e tante tabelle delle pagine da 2 MB quante servono (`paging::PTS` = 9; l'ASLR sceglie la pagina di partenza e lascia posto alle tabelle dentro lo stesso GB); un'app grande non parte col heap piccolo di 2 MB (poca RAM). Prova: `apps/grande` (257 pagine di dati su due tabelle, `user::grande_selftest`). ARM64 per ora dentro la statica di `PAGES` pagine per slot (`load_at` rifiuta il resto).
 
 ## 5a. ASLR e CFI
 

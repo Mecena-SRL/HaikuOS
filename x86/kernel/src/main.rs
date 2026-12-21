@@ -243,6 +243,11 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] app da file ELF\n"
     });
+    console::puts(if user::grande_selftest() {
+        "[ok] app grande in ring 3: dati su due tabelle delle pagine, ogni pagina al suo posto\n"
+    } else {
+        "[ERRORE] app grande\n"
+    });
     console::puts(if user::linux_selftest() {
         "[ok] programma Linux in ring 3: cuscinetto, write e exit_group, syscall sconosciuta rifiutata\n"
     } else {
