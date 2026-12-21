@@ -210,6 +210,31 @@ fn main() {
         d.open(AppKind::Documents, None);
         shot(&mut d, &dir, "cartellini");
     }
+    if want("protetta") {
+        // Barra di sistema protetta: a tutto schermo la scritta per uscire, poi la password che
+        // pende dalla barra; sulla scrivania l'intestazione vera accende la sua linguetta
+        // (docs/carta-e-luce.md §5, fase 8).
+        let mut d = new(12);
+        d.set_password_with(Some("uno"), 10);
+        let id = d.open(AppKind::Documents, None);
+        d.settle();
+        d.toggle_full(id);
+        d.pointer(640, 400);
+        for _ in 0..5 {
+            let t = d.now + 400;
+            d.tick(t);
+        }
+        snap(&mut d, &dir, "protetta_full");
+        d.open(AppKind::Disks, None);
+        shot(&mut d, &dir, "protetta_password");
+        d.key(Key::Esc, Mods::default());
+        d.toggle_full(id);
+        d.open(AppKind::Files, None);
+        d.settle();
+        let f = d.frame_of(id).unwrap();
+        d.pointer(f.x + f.w / 2, f.y + 12);
+        shot(&mut d, &dir, "protetta_testa");
+    }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
         let mut d = new(12);
@@ -1662,6 +1687,7 @@ fn main() {
     if want("isole_pieno") {
         // A tutto schermo le isole salgono sopra il foglio col puntatore sul bordo in basso.
         let mut d = new(12);
+        d.set_password_with(Some("uno"), 10);
         let id = d.open(AppKind::Documents, None);
         d.settle();
         d.toggle_full(id);
