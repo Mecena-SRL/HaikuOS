@@ -785,7 +785,7 @@ impl Settings {
         let fh = th.row_h + 6;
         let mut y = area.y + 6 - self.scroll;
         let q = self.q.text.clone();
-        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &q, true, tr("Cerca un'impostazione"), &th);
+        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &self.q, true, tr("Cerca un'impostazione"), "", cx.mouse, &th);
         y += fh + 14;
         if !q.is_empty() {
             if self.found.is_empty() {
@@ -1076,9 +1076,7 @@ impl Settings {
                 line!(g, 0, "Password di accesso", st);
                 let c = line!(g, 1, "Nuova password", "Scrivi e premi Invio o Imposta");
                 let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
-                p.rrect(fr, 6, th.sep);
-                let dots: String = self.pw.text.chars().map(|_| '•').collect();
-                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                self.pw.campo(p, fr, "", true, true, &th);
                 let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                 ui::button(p, ri, "Imposta", !self.pw.text.is_empty(), &th);
                 self.hit(ri, 120, false);
@@ -1167,9 +1165,7 @@ impl Settings {
                             let c = line!(g, 0, "Collegati a questa rete", &format!("{} · {}", r.nome, if !r.protetta { "rete aperta" } else if crate::password_dati::wifi_password(&r.nome).is_some() { "password salvata: premi Invio" } else { "scrivi la password e premi Invio" }));
                             if r.protetta {
                                 let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
-                                p.rrect(fr, 6, th.sep);
-                                let dots: String = self.pw.text.chars().map(|_| '•').collect();
-                                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                                self.pw.campo(p, fr, "", true, true, &th);
                             }
                             let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                             ui::button(p, b, "Collega", true, &th);
@@ -1479,6 +1475,9 @@ impl App for Settings {
             MenuItem::new("Predefiniti", "", DEFAULTS).sym(Sym::Undo).enabled(!self.changed.is_empty()),
             MenuItem::new("Cerca", "Ctrl F", SEARCH).sym(Sym::Search),
         ]
+    }
+    fn campi(&mut self) -> Vec<&mut ui::TextField> {
+        alloc::vec![&mut self.q, &mut self.pw]
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         self.kbd = false;

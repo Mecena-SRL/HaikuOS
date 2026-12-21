@@ -378,3 +378,20 @@ fn fissi_e_appiccicosi_seguono_lo_scorrimento() {
     assert_eq!(p.link_at_scrolled(l.rect.x + 1.0, l.rect.y + 1.0 + 300.0, 300.0), Some("https://example.org/su"));
     assert!(p.text().contains("Capitolo"));
 }
+
+#[test]
+fn larghezza_percentuale_non_gonfia_la_misura() {
+    // Barra di Bootstrap: il campo largo il 100% dentro un modulo flessibile non spinge fuori il resto.
+    let p = page("<div style='display:flex;width:600px'><form style='display:flex'><input style='width:100%'><button>Cerca</button></form><a style='display:block;background:red;width:80px'>Carrello</a></div>", (800.0, 600.0));
+    let red = p.items.iter().find_map(|i| match i {
+        Item::Rect { rect, color } if color.r == 255 && color.g == 0 => Some(*rect),
+        _ => None,
+    }).unwrap();
+    assert!(red.x + red.w <= 610.0, "{red:?}");
+}
+
+#[test]
+fn campo_vuoto_mostra_il_testo_guida() {
+    let p = page("<input value='' placeholder='Cerca'><input type=password value='abc'>", (800.0, 600.0));
+    assert!(p.text().contains("Cerca") && p.text().contains("•••"), "{}", p.text());
+}

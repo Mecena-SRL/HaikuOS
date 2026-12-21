@@ -17,6 +17,7 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mese", "Settimana", "Giorno", "Agenda"];
@@ -600,7 +601,7 @@ impl Cal {
             match (b, ch) {
                 (27, _) => (self.find, self.finding) = (None, false),
                 (13, _) => self.finding = false,
-                (8, _) => _ = f.pop(),
+                (8 | K_PAROLA | K_TUTTO, _) => canc(f, b),
                 (_, Some(x)) => f.push(x),
                 _ => return false,
             }

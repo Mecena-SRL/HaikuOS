@@ -5,8 +5,9 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::arch::asm;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use haiku_cpu::apps::{AppCores, Cores};
 use haiku_cpu::dt::{self, DtCpu};
 use haiku_cpu::fed::Federation;
 use haiku_cpu::feat::{self, Arm64};
@@ -158,13 +159,84 @@ pub fn init(cores: u32) {
     puts(" CPU, ");
     dec(mapped);
     puts(" con posizione da cpu-map\n");
-    let (pk, np) = t.packages();
-    let mut links: Vec<Link> = pk[..np].iter().map(|&p| Chan::new(CpuMk::new(&t, p))).collect();
-    let mut fed = Box::new(Federation::new());
-    fed.join(&mut links);
+    // Prova d'avvio su una federazione sua (guasta un pacchetto), poi una nuova per le app.
+    let (mut fed, mut links) = federate(&t, &|_| false);
     haiku_cpu::boot::describe(&fed, nodes, &|_| 0, &mut puts);
     let c = haiku_cpu::boot::run(&mut fed, &mut links, cores as u16, &mut compute);
     haiku_cpu::boot::report(&c, &mut puts);
+    // I core del dominio di sistema restano al kernel, come in `sched::governor::split`.
+    let sys = haiku_sched::governor::split(cores).0.mask;
+    let reserved = |c: usize| cores > 1 && sys & (1 << c) != 0;
+    let (fed, links) = federate(&t, &reserved);
+    let _g = Guard::enter();
+    // SAFETY: sotto il lock.
+    unsafe { *core::ptr::addr_of_mut!(SCHED) = Some(Sched { fed, links, apps: AppCores::new() }) };
+    puts("[cpu] scheduler delle app: ");
+    dec((0..cores).filter(|&c| !reserved(c)).count() as u32);
+    puts(" core per le app, scelti dalla federazione\n");
+}
+
+/// Una federazione nuova sulla topologia `t`, con i core `off` spenti (nessun lavoro sopra).
+fn federate(t: &Topology, off: &dyn Fn(usize) -> bool) -> (Box<Federation>, Vec<Link>) {
+    let (pk, np) = t.packages();
+    let mut links: Vec<Link> = pk[..np].iter().map(|&p| Chan::new(CpuMk::new(t, p))).collect();
+    let mut fed = Box::new(Federation::new());
+    fed.join(&mut links);
+    for cpu in t.iter().filter(|c| off(c.id as usize)) {
+        let p = pk[..np].iter().position(|&x| x == cpu.loc.package).unwrap_or(0);
+        fed.offline(&mut links, p, cpu.id);
+    }
+    (fed, links)
+}
+
+struct Sched {
+    fed: Box<Federation>,
+    links: Vec<Link>,
+    apps: AppCores,
+}
+
+static LOCK: AtomicBool = AtomicBool::new(false);
+static mut SCHED: Option<Sched> = None;
+
+struct Guard;
+
+impl Guard {
+    fn enter() -> Guard {
+        while LOCK.swap(true, Ordering::Acquire) {
+            core::hint::spin_loop();
+        }
+        Guard
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn with<R>(f: impl FnOnce(&mut Sched) -> R) -> Option<R> {
+    let _g = Guard::enter();
+    // SAFETY: sotto il lock; `init` lo riempie una volta.
+    unsafe { (*core::ptr::addr_of_mut!(SCHED)).as_mut().map(f) }
+}
+
+/// Core per gli `n` thread che il monolite ha concesso all'app `app`: li sceglie la federazione.
+/// Prima di `init` (o fuori tabella): i primi del dominio pesante.
+pub fn app_cores(app: u8, n: usize, online: usize) -> Cores {
+    with(|s| s.apps.resize(&mut s.fed, &mut s.links, app, n))
+        .flatten()
+        .unwrap_or_else(|| Cores::from_mask(haiku_sched::cores::pick(&haiku_sched::governor::split(online).1, online, n)))
+}
+
+/// L'app è finita: tutti i suoi core tornano liberi.
+pub fn release(app: u8) {
+    with(|s| s.apps.resize(&mut s.fed, &mut s.links, app, 0));
+}
+
+/// Riga `[cpu]` coi core dati all'app `app` e su quanti processori stanno.
+pub fn report(app: u8) {
+    with(|s| s.apps.report(&s.fed, app, &mut puts));
 }
 
 /// Lavoro vero sui core scelti (il core 0 è quello che chiede), confrontato con lo stesso calcolo qui.

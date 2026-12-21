@@ -28,6 +28,7 @@ mod tests;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
@@ -830,9 +831,9 @@ impl Messaggi {
                 self.find.extend(ch);
                 self.refresh();
             }
-            (8, _) if self.typing() => _ = self.compose.pop(),
-            (8, _) if self.finding && !self.find.is_empty() => {
-                self.find.pop();
+            (8 | K_PAROLA | K_TUTTO, _) if self.typing() => canc(&mut self.compose, b),
+            (8 | K_PAROLA | K_TUTTO, _) if self.finding && !self.find.is_empty() => {
+                canc(&mut self.find, b);
                 self.refresh();
             }
             (13, _) if self.typing() => self.send(),

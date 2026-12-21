@@ -46,7 +46,6 @@ var a=document.querySelectorAll("*"),i=a.indexOf(this),j=a.indexOf(o);return j>i
 normalize:function(){},
 lookupNamespaceURI:function(){return null},
 getElementsByName:function getElementsByName(n){return this.querySelectorAll('[name="'+n+'"]')},
-createElementNS:function createElementNS(ns,n){return this.createElement(String(n).replace(/^.*:/,""))},
 createEvent:function createEvent(){var e=new Event("");e.initEvent=function(t,b,c){this.type=t;this.bubbles=!!b;this.cancelable=!!c};e.initCustomEvent=function(t,b,c,x){this.initEvent(t,b,c);this.detail=x};return e},
 createRange:function createRange(){var r={setStart:function(){},setEnd:function(){},selectNode:function(){},selectNodeContents:function(){},collapse:function(){},
 createContextualFragment:function(h){var t=document.createElement("template");t.innerHTML=h;var f=document.createDocumentFragment();while(t.firstChild)f.appendChild(t.firstChild);return f},
@@ -108,7 +107,7 @@ a=a.filter(function(x){return x.split("=")[0]!==k});if(v.indexOf("=")>=0&&v.spli
 // eventi
 function Event(t,o){if(!(this instanceof Event))throw new TypeError("Constructor Event requires 'new'");o=o||{};this.type=String(t);this.bubbles=!!o.bubbles;this.cancelable=!!o.cancelable;this.composed=!!o.composed;
 this.defaultPrevented=false;this.timeStamp=performance.now();this.isTrusted=false;this.target=null;this.currentTarget=null;this.eventPhase=0}
-d(Event.prototype,{preventDefault:function(){if(this.cancelable!==false)this.defaultPrevented=true},stopPropagation:function(){this.__stop=true},stopImmediatePropagation:function(){this.__stop=true},composedPath:function(){var p=[],n=this.target;while(n){p.push(n);n=n.parentNode}p.push(W);return p}});
+d(Event.prototype,{preventDefault:function(){if(this.cancelable!==false)this.defaultPrevented=true},stopPropagation:function(){if(!this.__stop)this.__stop=true},stopImmediatePropagation:function(){this.__stop=1},composedPath:function(){var p=[],n=this.target;while(n){p.push(n);n=n.parentNode}p.push(W);return p}});
 Event.NONE=0;Event.CAPTURING_PHASE=1;Event.AT_TARGET=2;Event.BUBBLING_PHASE=3;
 W.Event=Event;
 function sub(name,keys){var C=function(t,o){Event.call(this,t,o);o=o||{};for(var i=0;i<keys.length;i++)this[keys[i]]=o[keys[i]]!==undefined?o[keys[i]]:(keys[i]=="detail"||keys[i]=="relatedTarget"?null:keys[i]=="key"||keys[i]=="code"?"":0)};
@@ -119,6 +118,11 @@ sub("FocusEvent",["relatedTarget"]);sub("InputEvent",["data","inputType"]);sub("
 sub("ErrorEvent",["message","error","filename","lineno"]);sub("MessageEvent",["data","origin","source"]);sub("PopStateEvent",["state"]);sub("HashChangeEvent",["oldURL","newURL"]);
 sub("ProgressEvent",["loaded","total"]);sub("AnimationEvent",["animationName"]);sub("TransitionEvent",["propertyName"]);sub("StorageEvent",["key","newValue","oldValue"]);
 sub("SubmitEvent",["submitter"]);sub("PageTransitionEvent",["persisted"]);sub("ClipboardEvent",["clipboardData"]);
+// evento fatto dal browser (clic, tasti, load): la classe giusta, `isTrusted`, risale e si può annullare
+var evc={click:"MouseEvent",dblclick:"MouseEvent",mousedown:"MouseEvent",mouseup:"MouseEvent",mousemove:"MouseEvent",mouseover:"MouseEvent",mouseout:"MouseEvent",contextmenu:"MouseEvent",pointerdown:"PointerEvent",pointerup:"PointerEvent",pointermove:"PointerEvent",
+keydown:"KeyboardEvent",keyup:"KeyboardEvent",keypress:"KeyboardEvent",input:"InputEvent",submit:"SubmitEvent",popstate:"PopStateEvent",hashchange:"HashChangeEvent",wheel:"WheelEvent",focusin:"FocusEvent",focusout:"FocusEvent",focus:"FocusEvent",blur:"FocusEvent"};
+W.__mkev=function(t){var nb=/^(load|error|focus|blur|scroll|mouseenter|mouseleave)$/.test(t),e=new W[evc[t]||"Event"](t,{bubbles:!nb,cancelable:!nb&&t!="input"&&t!="change"});e.isTrusted=true;return e};
+W.__offOnAbort=function(s,n,t,f,c){s.addEventListener("abort",function(){n.removeEventListener(t,f,c)})};
 // EventTarget per oggetti JS (AbortSignal, MediaQueryList, classi che la estendono)
 function EventTarget(){}
 d(EventTarget.prototype,{addEventListener:function(t,f){if(!f)return;var m=this.__l||(Object.defineProperty(this,"__l",{value:{},writable:true}),this.__l);(m[t]||(m[t]=[])).push(f)},
@@ -269,8 +273,10 @@ W.Option=function Option(t,v){var o=document.createElement("option");if(t)o.text
 W.Audio=function Audio(){return document.createElement("audio")};
 var defs={};
 W.customElements={define:function(n,c){defs[n]=c},get:function(n){return defs[n]},whenDefined:function(){return Promise.resolve()},upgrade:function(){}};
-W.DOMParser=class DOMParser{parseFromString(s){var t=document.createElement("template");t.innerHTML=s;var r=document.createElement("html");var b=document.createElement("body");while(t.content.firstChild)b.appendChild(t.content.firstChild);r.appendChild(b);
-return{body:b,documentElement:r,head:null,querySelector:function(q){return r.querySelector(q)},querySelectorAll:function(q){return r.querySelectorAll(q)},getElementById:function(i){return r.querySelector("#"+i)},getElementsByTagName:function(n){return r.getElementsByTagName(n)}}}};
+W.DOMParser=class DOMParser{parseFromString(s){return __newdoc(String(s))}};
+var impl={createHTMLDocument:function(t){return __newdoc("<!doctype html><html><head><title>"+(t===undefined?"":t)+"</title></head><body></body></html>")},createDocument:function(){return __newdoc("")},createDocumentType:function(){return null},hasFeature:function(){return true}};
+g(EP,"implementation",function(){return this.nodeType==9?impl:undefined});
+g(EP,"createSVGRect",function(){return this.localName=="svg"?function(){return{x:0,y:0,width:0,height:0}}:undefined});
 W.XMLSerializer=class XMLSerializer{serializeToString(n){return n.outerHTML||""}};
 W.CSS={supports:function(){return false},escape:function(s){return String(s).replace(/([^\w-])/g,"\\$1")}};
 W.CSSStyleSheet=class CSSStyleSheet{replaceSync(){}replace(){return Promise.resolve(this)}insertRule(){return 0}deleteRule(){}get cssRules(){return[]}};

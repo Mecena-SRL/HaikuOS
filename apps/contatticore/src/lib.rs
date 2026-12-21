@@ -18,6 +18,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS};
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Campi del modulo; telefoni ed email possono essere più d'uno (fino a `MAX_FIELDS`).
@@ -638,7 +639,7 @@ impl Rubrica {
                 self.start_find();
                 self.set_find(|f| f.extend(ch));
             }
-            (8, _) if !self.find.is_empty() => self.set_find(|f| _ = f.pop()),
+            (8 | K_PAROLA | K_TUTTO, _) if !self.find.is_empty() => self.set_find(|f| canc(f, b)),
             (27, _) if self.finding || !self.find.is_empty() => {
                 self.finding = false;
                 self.set_find(String::clear);
@@ -676,7 +677,7 @@ impl Rubrica {
                     (9, _) => ed.at = (ed.at + if shift { n - 1 } else { 1 }) % n,
                     (K_UP, _) => ed.at = ed.at.saturating_sub(1),
                     (K_DOWN, _) => ed.at = (ed.at + 1).min(n - 1),
-                    (8, _) => _ = ed.f[ed.at].1.pop(),
+                    (8 | K_PAROLA | K_TUTTO, _) => canc(&mut ed.f[ed.at].1, b),
                     (_, Some(c)) if !ctrl && ed.f[ed.at].1.len() < 250 => {
                         ed.f[ed.at].1.push(c);
                         ed.grow();

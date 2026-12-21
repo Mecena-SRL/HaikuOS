@@ -306,18 +306,20 @@ fn puts(s: &str) {
 /// Monolite → scheduler → core, come su x86-64 (x86/kernel/src/main.rs `sched_bench`).
 fn sched_bench(cores: u32) {
     use haiku_mk::ledger::{Ledger, Quota, Res};
-    use haiku_sched::{cores::{mix_work, pick}, governor::split};
+    use haiku_sched::cores::mix_work;
     const N: usize = 16_000_000;
     let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
     let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
     let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
-    let mask = pick(&split(cores as usize).1, cores as usize, grant);
+    let mask = cpumk::app_cores(1, grant, cores as usize).mask();
     let ms = |t: u64| t * 1000 / timer::freq();
     let t0 = timer::count();
     let one = mix_work(N);
     let t1 = timer::count();
     let many = smp::run(mask, mix_work, N);
     let t2 = timer::count();
+    cpumk::report(1);
+    cpumk::release(1);
     puts(if one == many { "[ok] scheduler: " } else { "[ERRORE] scheduler: " });
     put_dec(mask.count_ones() as u64);
     puts(" core pesanti (quota ");
@@ -495,6 +497,8 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     let total = haiku_mk::ledger::Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb, vram_kb: 0 };
     puts(if haiku_mk::ledger::selftest(total) { "[ok] monolite: quote, riserva 10%, revoca\n" } else { "[ERRORE] monolite: quote\n" });
     puts(if haiku_mk::sandbox::selftest() { "[ok] sandbox app: minimo, crescita, riserva, revoca\n" } else { "[ERRORE] sandbox app\n" });
+    // Microkernel CPU e federazione: prima delle app, che prendono i core da qui.
+    cpumk::init(cores as u32);
     let (ok, n, mask) = user::selftest(total);
     if ok {
         puts("[ok] app in EL0: quote dal monolite, kernel non raggiungibile, guasti isolati\n");
@@ -535,7 +539,6 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
         _ => puts("[ERRORE] CFI in EL0\n"),
     }
     puts(if heap::selftest(cores) { "[ok] heap: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
-    cpumk::init(cores);
     sched_bench(cores);
     use haiku_mk::chan::Chan;
     use mkdev::{dot_arg, DOT, FILL, POLL, TONE};
