@@ -180,6 +180,8 @@ colori.append({'name': 'fuoco', 'value': '{accento}', 'usage': "Anello del fuoco
 colori.append({'name': 'accento-velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['accento-luce'], '.16' if n in SCURE else '.12') for n in LUCI}, 'usage': "Fondo morbido della cosa scelta: luogo aperto, linguetta attiva, file scelto, scelta rapida spenta al passaggio."})
 colori.append({'name': 'velo', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.10' if n in SCURE else '.06') for n in LUCI}, 'usage': "Passaggio del puntatore su righe e pulsanti quieti."})
 colori.append({'name': 'velo-scelta', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['inchiostro'], '.22' if n in SCURE else '.14') for n in LUCI}, 'usage': "Selezione non a fuoco (riga scelta in un elenco che non ha il fuoco)."})
+colori.append({'name': 'selezione', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['accento-luce'], '.32' if n in SCURE else '.25') for n in LUCI}, 'usage': "Testo scelto, sotto le parole che restano d'inchiostro: campi, documenti, Terminale, pagine web. Senza fuoco diventa `velo-scelta`."})
+colori.append({'name': 'trovato', 'value': {n: 'rgba(%d,%d,%d,%s)' % (*toni[n]['avviso'], '.43') for n in LUCI}, 'usage': "Ogni occorrenza trovata da Cerca; quella dove sei è `avviso` pieno con l'inchiostro sopra."})
 colori.append({'name': 'velo-sotto', 'value': {n: 'rgba(%d,%d,%d,%s)' % ((0, 0, 0, '.6') if n in SCURE else (*toni[n]['inchiostro'], '.28')) for n in LUCI}, 'usage': "Sotto un foglio che sale e chiede tutta l'attenzione (☰ e domande sul telefono). Mai sulla scrivania."})
 
 F = lambda f, s, lh, w=400, **k: dict(name=f, fontSize='%dpx' % s, lineHeight='%dpx' % lh, fontWeight=w, **k)
