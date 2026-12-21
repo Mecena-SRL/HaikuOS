@@ -3458,3 +3458,21 @@ fn la_barra_di_file_sale_nel_titolo_e_scende_se_stretta() {
     render(&mut d);
     assert_eq!(d.zone_of(id), Some(Rect::default()));
 }
+
+#[test]
+fn hnet_abbinamento_nel_pannello_server() {
+    use haiku_desk::net::{set_hnet, Hnet};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static APPROVED: AtomicBool = AtomicBool::new(false);
+    fn pending() -> Option<(String, u32)> { Some(("Cantina".into(), 123456)) }
+    fn approve(c: u32) -> bool { APPROVED.store(c == 123456, Ordering::SeqCst); true }
+    fn reject() {}
+    fn peers() -> Vec<String> { vec!["Studio".into()] }
+    fn remove(_: &str) -> bool { true }
+    static H: Hnet = Hnet { pending, approve, reject, peers, remove };
+    set_hnet(&H);
+    let h = haiku_desk::net::hnet().unwrap();
+    assert_eq!((h.pending)().unwrap().1, 123456);
+    assert!((h.approve)(123456) && APPROVED.load(Ordering::SeqCst));
+    assert_eq!((h.peers)(), vec!["Studio".to_string()]);
+}
