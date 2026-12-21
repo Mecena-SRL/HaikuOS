@@ -847,6 +847,28 @@ fn main() {
         }
         shot(&mut d, &dir, "lente_aperta");
     }
+    if want("campi") {
+        // Casella di Cerca nel titolo con la × sotto il puntatore, una parola scelta; Indice; rinominare.
+        let mut d = new(12);
+        let id = d.open(AppKind::Terminal, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 900, 420));
+        d.settle();
+        shot(&mut d, &dir, "campi_vuota");
+        let c = d.head_view(id).into_iter().find(|v| v.1 == "Cerca").unwrap().0;
+        d.click(c.cx(), c.cy());
+        d.type_text("parola scelta");
+        d.key(Key::Left, Mods { ctrl: true, shift: true, ..Mods::NONE });
+        d.pointer(c.r() - c.h / 2, c.cy());
+        shot(&mut d, &dir, "campi_titolo");
+        d.show(Overlay::Launcher);
+        d.type_text("cal");
+        shot(&mut d, &dir, "campi_indice");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        d.open(AppKind::Settings, None);
+        d.type_text("rete");
+        shot(&mut d, &dir, "campi_impostazioni");
+    }
     if want("pallino") {
         // Il pallino del titolo racconta il documento (da salvare, poi salvato).
         let mut d = new(12);
