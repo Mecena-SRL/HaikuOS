@@ -1,4 +1,4 @@
-# Costruttore: il Gestionale che si costruisce da solo (proposta)
+# Costruttore: programmi, database e gestionali senza programmare (proposta)
 
 Ivan, 21/12/2026: dopo Appunti, «un ambiente drag and drop a linguaggio naturale, molto semplice e potente»
 per creare programmi, database e gestionali. Non riparte da zero: è la linguetta **Costruisci** del Gestionale
@@ -24,17 +24,18 @@ sono **dati di testo nel `.hbase`**, non codice: si leggono a occhio, si copiano
 Ogni pezzo si scrive come **una frase con pastiglie** («Mostra la somma di `Totale` delle fatture dove `Pagata`
 `è` `no`»): chi legge capisce, chi tocca una pastiglia la cambia, nessuno scrive sintassi.
 
-## 3. Linguaggio naturale, in due strati
+## 3. Linguaggio naturale, senza IA esterna
 
-1. **Frasi chiuse, in locale** (`archivio::piano`, no_std): un piccolo analizzatore di frasi italiane per i verbi
-   che servono (aggiungi, mostra, somma, ordina, avvisami, quando…). Funziona offline, anche sul Game Boy Advance,
-   senza modello. Quello che non capisce lo dice e offre i pezzi della Cassetta.
-2. **Agente opzionale** («Proponi» con testo libero): il sistema invia la frase all'agente (se c'è e se l'utente lo
-   ha permesso, vedi Permessi) e riceve **lo stesso elenco di pezzi**, mai codice. Chi non ha l'agente perde solo
-   la libertà di scrivere come vuole.
+Ivan, 21/12/2026: **il programma non deve aver bisogno di un'IA esterna.** Tutto gira sul dispositivo, offline.
 
-In entrambi i casi il risultato è un **Piano**: una differenza sul file (cosa aggiunge/cambia) mostrata come
-proposta. Si applica solo con «Costruisci tutto» o pezzo per pezzo. Niente parte da sola.
+- **Frasi in locale** (`archivio::piano`, no_std): un analizzatore di frasi italiane con un vocabolario scritto a
+  mano (verbi: aggiungi, togli, mostra, somma, ordina, raggruppa, avvisami, quando, ogni; nomi: i moduli, le
+  tabelle e i campi che ci sono già). Funziona anche sul Game Boy Advance.
+- **Ricette**: per ogni tipo di programma (fatture, sceneggiatura, chat, magazzino…) una ricetta scritta a mano
+  sa quali moduli, campi e controlli servono. La frase sceglie la ricetta, la guida (§9) la completa.
+- Quello che non capisce lo dice, e offre la guida o la Cassetta. Nessuna frase finisce mai su un server.
+
+Il risultato è sempre un **Piano**: la differenza sul file, mostrata come proposta, applicata solo con un sì.
 
 ## 4. Trascinare
 
@@ -81,6 +82,64 @@ Il nostro modo: **frasi leggibili**, un file di testo, anteprima con dati veri, 
 3. ✓ (prima forma) App: ☰ › Tabelle › «Costruisci con una frase…» (Ctrl B): frase, proposta, Invio costruisce. La linguetta grafica con ✓/× per pezzo viene dopo.
 4. Cassetta, trascinamento, anteprima viva; tastiera e telefono.
 5. Schermate (cruscotto) e motore delle regole con «Prova».
-6. Permessi, diario, agente opzionale, rapporti a data.
+6. Permessi, diario, rapporti a data (senza IA esterna: vedi §3).
 
 Codice minimo: tutto nel crate `archivio` (no_std) + disegno nell'app; niente nuovi motori.
+
+## 9. Guida di progettazione
+
+Un percorso a sei passi, **scritto a mano, non un'IA**: Scopo › Dati › Schermate › Funzioni › Permessi › Prova.
+
+- Ogni passo fa domande a scelta («Che cosa scrivi su ogni fattura?») con le risposte già pronte per il tipo di
+  programma (per le fatture: numero progressivo per anno, cliente con P.IVA e codice SDI, righe, IVA…).
+- **Controlli della guida**: regole di buon progetto e di legge («il numero riparte da 1 ogni anno», «manca il
+  codice fiscale se non c'è la P.IVA», «una chat senza cifratura non si può pubblicare»).
+- A destra la **mappa del programma**: moduli, tabelle e campi, schermate, funzioni, regole, permessi. Si clicca
+  per andarci. È anche la documentazione del programma (si esporta in PDF o in una nota di Appunti).
+- Si può uscire dalla guida in qualsiasi momento e continuare a frasi o trascinando.
+
+## 10. Libreria di moduli e funzioni
+
+Un tabella-e-campi non basta a fare Word o WhatsApp. Per questo il Costruttore compone **moduli**: mattoncini già
+scritti in Rust, piccoli, uguali su ogni forma, che si **configurano** e non si programmano.
+
+| Famiglia | Moduli | Viene da |
+|---|---|---|
+| Documenti | Testo ricco, Sceneggiatura, Modulo da stampare, Firma | `md/`, Documenti, `office/` |
+| Dati | Tabella e scheda, Vista, Grafico, Calendario, Mappa | `archivio/`, `md::vault` |
+| Denaro | Documento numerato, IVA e ritenute, Fattura elettronica (XML SDI), Scadenzario | nuovi, sopra `archivio` |
+| Persone e messaggi | Anagrafica, Conversazione (Trama), Allegati, Agenda | Contatti, `trama/`, Calendario |
+| Automazione e sicurezza | Regola, Pianificazione, Permessi per campo, Backup e storico | nuovi + `accounts/`, Kintsugi |
+
+- **Funzioni**: un catalogo unico (formule su numeri, date, testi, IVA, arrotondamenti; azioni: crea riga, stampa,
+  invia, firma) usabile da frasi, viste, schermate e regole. L'obiettivo è qualche centinaio, aggiunte a gruppi.
+- **Moduli nuovi** si aggiungono come pacchetti `.hpk` (docs/package-format.md): chi sa programmare allarga la
+  libreria, chi non sa la usa.
+
+## 11. Che cosa si può costruire
+
+| Programma | Moduli |
+|---|---|
+| Lettera, relazione (come Word) | Testo ricco + Stili + Intestazioni + Stampa + Firma |
+| Sceneggiatura (come Final Draft) | Sceneggiatura + Schede + Personaggi + Report di scena |
+| Fatture (come Fatture in Cloud) | Anagrafica + Documento numerato + IVA + Fattura elettronica + Scadenzario |
+| Chat (come WhatsApp) | Conversazione Trama + Anagrafica + Allegati |
+| Database, gestionale | Tabella + Vista + Grafico + Regola |
+
+Onesto: Word, Final Draft e WhatsApp «veri» sono anni di lavoro. Il Costruttore li rende possibili perché il
+lavoro duro sta nei moduli, scritti una volta e condivisi; ogni programma è poi un file leggero di configurazione.
+
+## 12. Disegnare le schermate
+
+Foglio con guide magnetiche e griglia, elementi dalla Cassetta (titolo, numero, elenco, grafico, modulo, pulsante,
+testo, immagine, stampa, chat), pannello **Proprietà** (dati, aspetto con le regole di colore, cosa fa al tocco, chi
+la vede) e anteprima nelle cinque forme (scrivania, tablet, telefono, tasti, GBA), di giorno, di sera e con
+contrasto alto. La grammatica (frecce, Conferma, Indietro) la ricava il sistema. Tavole 5-8.
+
+## 13. Piano aggiornato
+
+4. Guida di progettazione (passi, ricette, controlli, mappa) sopra `archivio::piano`.
+5. Formato del programma: un `.hbase` con le righe `module`, `screen`, `rule` (un solo file, leggibile).
+6. Disegno delle schermate (foglio, Proprietà, anteprima nelle forme).
+7. Moduli, a uno a uno: Documento numerato + IVA + Fattura elettronica; Sceneggiatura; Conversazione; Testo ricco.
+8. Regole con «Prova», Pianificazione, Permessi per campo, storico.
