@@ -398,3 +398,8 @@ static mut SIMD: [u64; 3] = [0; 3];
 pub fn online(c: usize) -> bool {
     c == 0 || c <= READY.load(Ordering::SeqCst) as usize
 }
+
+/// ID APIC del core logico `c` (letto dal core stesso all'avvio).
+pub fn apic_id(c: usize) -> u32 {
+    APIC_IDS.get(c).map_or(0, |a| a.load(Ordering::Relaxed))
+}

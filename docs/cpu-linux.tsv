@@ -1,0 +1,591 @@
+arch	produttore	id	nome	note	fonte
+x86	AMD	AuthenticAMD	AMD		arch/x86/kernel/cpu/amd.c
+x86	Centaur	CentaurHauls	Centaur		arch/x86/kernel/cpu/centaur.c
+x86	Cyrix	CyrixInstead	Cyrix		arch/x86/kernel/cpu/cyrix.c
+x86	Cyrix	Geode by NSC	Cyrix		arch/x86/kernel/cpu/cyrix.c
+x86	Hygon	HygonGenuine	Hygon		arch/x86/kernel/cpu/hygon.c
+x86	Intel	GenuineIntel	Intel		arch/x86/kernel/cpu/intel.c
+x86	Transmeta	GenuineTMx86	Transmeta		arch/x86/kernel/cpu/transmeta.c
+x86	Transmeta	TransmetaCPU	Transmeta		arch/x86/kernel/cpu/transmeta.c
+x86	Vortex	Vortex86 SoC	Vortex		arch/x86/kernel/cpu/vortex.c
+x86	zhaoxin	  Shanghai  	zhaoxin		arch/x86/kernel/cpu/zhaoxin.c
+x86	Intel	fam 5 mod 0x02	PENTIUM_75	P54C	intel-family.h
+x86	Intel	fam 5 mod 0x04	PENTIUM_MMX	P55C	intel-family.h
+x86	Intel	fam 5 mod 0x09	QUARK_X1000	Quark X1000 SoC	intel-family.h
+x86	Intel	fam 6 mod 0x01	PENTIUM_PRO		intel-family.h
+x86	Intel	fam 6 mod 0x03	PENTIUM_II_KLAMATH		intel-family.h
+x86	Intel	fam 6 mod 0x05	PENTIUM_III_DESCHUTES		intel-family.h
+x86	Intel	fam 6 mod 0x0b	PENTIUM_III_TUALATIN		intel-family.h
+x86	Intel	fam 6 mod 0x0d	PENTIUM_M_DOTHAN		intel-family.h
+x86	Intel	fam 6 mod 0x0e	CORE_YONAH		intel-family.h
+x86	Intel	fam 6 mod 0x0f	CORE2_MEROM		intel-family.h
+x86	Intel	fam 6 mod 0x16	CORE2_MEROM_L		intel-family.h
+x86	Intel	fam 6 mod 0x17	CORE2_PENRYN		intel-family.h
+x86	Intel	fam 6 mod 0x1d	CORE2_DUNNINGTON		intel-family.h
+x86	Intel	fam 6 mod 0x1e	NEHALEM		intel-family.h
+x86	Intel	fam 6 mod 0x1f	NEHALEM_G	Auburndale / Havendale	intel-family.h
+x86	Intel	fam 6 mod 0x1a	NEHALEM_EP		intel-family.h
+x86	Intel	fam 6 mod 0x2e	NEHALEM_EX		intel-family.h
+x86	Intel	fam 6 mod 0x25	WESTMERE		intel-family.h
+x86	Intel	fam 6 mod 0x2c	WESTMERE_EP		intel-family.h
+x86	Intel	fam 6 mod 0x2f	WESTMERE_EX		intel-family.h
+x86	Intel	fam 6 mod 0x2a	SANDYBRIDGE		intel-family.h
+x86	Intel	fam 6 mod 0x2d	SANDYBRIDGE_X		intel-family.h
+x86	Intel	fam 6 mod 0x3a	IVYBRIDGE		intel-family.h
+x86	Intel	fam 6 mod 0x3e	IVYBRIDGE_X		intel-family.h
+x86	Intel	fam 6 mod 0x3c	HASWELL		intel-family.h
+x86	Intel	fam 6 mod 0x3f	HASWELL_X		intel-family.h
+x86	Intel	fam 6 mod 0x45	HASWELL_L		intel-family.h
+x86	Intel	fam 6 mod 0x46	HASWELL_G		intel-family.h
+x86	Intel	fam 6 mod 0x3d	BROADWELL		intel-family.h
+x86	Intel	fam 6 mod 0x47	BROADWELL_G		intel-family.h
+x86	Intel	fam 6 mod 0x4f	BROADWELL_X		intel-family.h
+x86	Intel	fam 6 mod 0x56	BROADWELL_D		intel-family.h
+x86	Intel	fam 6 mod 0x4e	SKYLAKE_L	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0x5e	SKYLAKE	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0x55	SKYLAKE_X	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0x8e	KABYLAKE_L	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0x9e	KABYLAKE	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0xa5	COMETLAKE	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0xa6	COMETLAKE_L	Sky Lake	intel-family.h
+x86	Intel	fam 6 mod 0x66	CANNONLAKE_L	Palm Cove	intel-family.h
+x86	Intel	fam 6 mod 0x6a	ICELAKE_X	Sunny Cove	intel-family.h
+x86	Intel	fam 6 mod 0x6c	ICELAKE_D	Sunny Cove	intel-family.h
+x86	Intel	fam 6 mod 0x7d	ICELAKE	Sunny Cove	intel-family.h
+x86	Intel	fam 6 mod 0x7e	ICELAKE_L	Sunny Cove	intel-family.h
+x86	Intel	fam 6 mod 0x9d	ICELAKE_NNPI	Sunny Cove	intel-family.h
+x86	Intel	fam 6 mod 0xa7	ROCKETLAKE	Cypress Cove	intel-family.h
+x86	Intel	fam 6 mod 0x8c	TIGERLAKE_L	Willow Cove	intel-family.h
+x86	Intel	fam 6 mod 0x8d	TIGERLAKE	Willow Cove	intel-family.h
+x86	Intel	fam 6 mod 0x8f	SAPPHIRERAPIDS_X	Golden Cove	intel-family.h
+x86	Intel	fam 6 mod 0xcf	EMERALDRAPIDS_X	Raptor Cove	intel-family.h
+x86	Intel	fam 6 mod 0xad	GRANITERAPIDS_X	Redwood Cove	intel-family.h
+x86	Intel	fam 6 mod 0xae	GRANITERAPIDS_D		intel-family.h
+x86	Intel	fam 19 mod 0x01	DIAMONDRAPIDS_X	Panther Cove	intel-family.h
+x86	Intel	fam 19 mod 0x08	CORALRAPIDS_X		intel-family.h
+x86	Intel	fam 6 mod 0xd7	BARTLETTLAKE	Raptor Cove	intel-family.h
+x86	Intel	fam 6 mod 0x8a	LAKEFIELD	Sunny Cove / Tremont	intel-family.h
+x86	Intel	fam 6 mod 0x97	ALDERLAKE	Golden Cove / Gracemont	intel-family.h
+x86	Intel	fam 6 mod 0x9a	ALDERLAKE_L	Golden Cove / Gracemont	intel-family.h
+x86	Intel	fam 6 mod 0xb7	RAPTORLAKE	Raptor Cove / Enhanced Gracemont	intel-family.h
+x86	Intel	fam 6 mod 0xba	RAPTORLAKE_P		intel-family.h
+x86	Intel	fam 6 mod 0xbf	RAPTORLAKE_S		intel-family.h
+x86	Intel	fam 6 mod 0xac	METEORLAKE	Redwood Cove / Crestmont	intel-family.h
+x86	Intel	fam 6 mod 0xaa	METEORLAKE_L		intel-family.h
+x86	Intel	fam 6 mod 0xc5	ARROWLAKE_H	Lion Cove / Skymont	intel-family.h
+x86	Intel	fam 6 mod 0xc6	ARROWLAKE		intel-family.h
+x86	Intel	fam 6 mod 0xb5	ARROWLAKE_U		intel-family.h
+x86	Intel	fam 6 mod 0xbd	LUNARLAKE_M	Lion Cove / Skymont	intel-family.h
+x86	Intel	fam 6 mod 0xcc	PANTHERLAKE_L	Cougar Cove / Darkmont	intel-family.h
+x86	Intel	fam 6 mod 0xe5	PANTHERLAKE_R	Cougar Cove / Darkmont	intel-family.h
+x86	Intel	fam 6 mod 0xd5	WILDCATLAKE_L		intel-family.h
+x86	Intel	fam 18 mod 0x01	NOVALAKE	Coyote Cove / Arctic Wolf	intel-family.h
+x86	Intel	fam 18 mod 0x03	NOVALAKE_L	Coyote Cove / Arctic Wolf	intel-family.h
+x86	Intel	fam 18 mod 0x06	RAZORLAKE		intel-family.h
+x86	Intel	fam 18 mod 0x07	RAZORLAKE_L		intel-family.h
+x86	Intel	fam 18 mod 0x09	RAZORLAKE_U		intel-family.h
+x86	Intel	fam 18 mod 0x0a	RAZORLAKE_S	"Small Core" Processors (Atom/E-Core)	intel-family.h
+x86	Intel	fam 6 mod 0x1c	ATOM_BONNELL	Diamondville, Pineview	intel-family.h
+x86	Intel	fam 6 mod 0x26	ATOM_BONNELL_MID	Silverthorne, Lincroft	intel-family.h
+x86	Intel	fam 6 mod 0x36	ATOM_SALTWELL	Cedarview	intel-family.h
+x86	Intel	fam 6 mod 0x27	ATOM_SALTWELL_MID	Penwell	intel-family.h
+x86	Intel	fam 6 mod 0x35	ATOM_SALTWELL_TABLET	Cloverview	intel-family.h
+x86	Intel	fam 6 mod 0x37	ATOM_SILVERMONT	Bay Trail, Valleyview	intel-family.h
+x86	Intel	fam 6 mod 0x4d	ATOM_SILVERMONT_D	Avaton, Rangely	intel-family.h
+x86	Intel	fam 6 mod 0x4a	ATOM_SILVERMONT_MID	Merriefield	intel-family.h
+x86	Intel	fam 6 mod 0x5a	ATOM_SILVERMONT_MID2	Anniedale	intel-family.h
+x86	Intel	fam 6 mod 0x4c	ATOM_AIRMONT	Cherry Trail, Braswell	intel-family.h
+x86	Intel	fam 6 mod 0x75	ATOM_AIRMONT_NP	Lightning Mountain	intel-family.h
+x86	Intel	fam 6 mod 0x5c	ATOM_GOLDMONT	Apollo Lake	intel-family.h
+x86	Intel	fam 6 mod 0x5f	ATOM_GOLDMONT_D	Denverton	intel-family.h
+x86	Intel	fam 6 mod 0x7a	ATOM_GOLDMONT_PLUS	Gemini Lake	intel-family.h
+x86	Intel	fam 6 mod 0x86	ATOM_TREMONT_D	Jacobsville	intel-family.h
+x86	Intel	fam 6 mod 0x96	ATOM_TREMONT	Elkhart Lake	intel-family.h
+x86	Intel	fam 6 mod 0x9c	ATOM_TREMONT_L	Jasper Lake	intel-family.h
+x86	Intel	fam 6 mod 0xbe	ATOM_GRACEMONT	Alderlake N	intel-family.h
+x86	Intel	fam 6 mod 0xaf	ATOM_CRESTMONT_X	Sierra Forest	intel-family.h
+x86	Intel	fam 6 mod 0xb6	ATOM_CRESTMONT	Grand Ridge	intel-family.h
+x86	Intel	fam 6 mod 0xdd	ATOM_DARKMONT_X	Clearwater Forest	intel-family.h
+x86	Intel	fam 6 mod 0x57	XEON_PHI_KNL	Knights Landing	intel-family.h
+x86	Intel	fam 6 mod 0x85	XEON_PHI_KNM	Knights Mill	intel-family.h
+x86	Intel	fam 6 mod 0xff	FAM6_LAST	Family 15 - NetBurst	intel-family.h
+x86	Intel	fam 15 mod 0x01	P4_WILLAMETTE	Also Xeon Foster	intel-family.h
+x86	Intel	fam 15 mod 0x03	P4_PRESCOTT		intel-family.h
+x86	Intel	fam 15 mod 0x04	P4_PRESCOTT_2M		intel-family.h
+x86	Intel	fam 15 mod 0x06	P4_CEDARMILL	Also Xeon Dempsey	intel-family.h
+x86	AMD	fam 0x17 mod 0x00-0x2f	Zen 1		amd.c
+x86	AMD	fam 0x17 mod 0x50-0x5f	Zen 1		amd.c
+x86	AMD	fam 0x17 mod 0x30-0x4f	Zen 2		amd.c
+x86	AMD	fam 0x17 mod 0x60-0x7f	Zen 2		amd.c
+x86	AMD	fam 0x17 mod 0x90-0x91	Zen 2		amd.c
+x86	AMD	fam 0x17 mod 0xa0-0xaf	Zen 2		amd.c
+x86	AMD	fam 0x19 mod 0x00-0x0f	Zen 3		amd.c
+x86	AMD	fam 0x19 mod 0x20-0x5f	Zen 3		amd.c
+x86	AMD	fam 0x19 mod 0x10-0x1f	Zen 4		amd.c
+x86	AMD	fam 0x19 mod 0x60-0xaf	Zen 4		amd.c
+x86	AMD	fam 0x1a mod 0x00-0x2f	Zen 5		amd.c
+x86	AMD	fam 0x1a mod 0x40-0x4f	Zen 5		amd.c
+x86	AMD	fam 0x1a mod 0x60-0x7f	Zen 5		amd.c
+x86	AMD	fam 0x1a mod 0xd0-0xd7	Zen 5		amd.c
+x86	AMD	fam 0x1a mod 0x50-0x5f	Zen 6		amd.c
+x86	AMD	fam 0x1a mod 0x80-0xaf	Zen 6		amd.c
+x86	AMD	fam 0x1a mod 0xc0-0xcf	Zen 6		amd.c
+x86	AMD	fam 0x1a mod 0xd8-0xef	Zen 6		amd.c
+arm	Arm	0x41:0xb02	ARM11MPCORE		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xb36	ARM1136		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xb56	ARM1156		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xb76	ARM1176		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc05	CORTEX_A5		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc07	CORTEX_A7		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc08	CORTEX_A8		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc09	CORTEX_A9		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc0d	CORTEX_A12		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc0e	CORTEX_A17		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xc0f	CORTEX_A15		linux v7.4 (arm) cputype.h
+arm	Arm	0x41:0xd00	FOUNDATION		linux v7.4 cputype.h
+arm	Arm	0x41:0xd03	CORTEX_A53		linux v7.4 cputype.h
+arm	Arm	0x41:0xd04	CORTEX_A35		linux v7.4 cputype.h
+arm	Arm	0x41:0xd05	CORTEX_A55		linux v7.4 cputype.h
+arm	Arm	0x41:0xd07	CORTEX_A57		linux v7.4 cputype.h
+arm	Arm	0x41:0xd08	CORTEX_A72		linux v7.4 cputype.h
+arm	Arm	0x41:0xd09	CORTEX_A73		linux v7.4 cputype.h
+arm	Arm	0x41:0xd0a	CORTEX_A75		linux v7.4 cputype.h
+arm	Arm	0x41:0xd0b	CORTEX_A76		linux v7.4 cputype.h
+arm	Arm	0x41:0xd0c	NEOVERSE_N1		linux v7.4 cputype.h
+arm	Arm	0x41:0xd0d	CORTEX_A77		linux v7.4 cputype.h
+arm	Arm	0x41:0xd0e	CORTEX_A76AE		linux v7.4 cputype.h
+arm	Arm	0x41:0xd0f	AEM_V8		linux v7.4 cputype.h
+arm	Arm	0x41:0xd40	NEOVERSE_V1		linux v7.4 cputype.h
+arm	Arm	0x41:0xd41	CORTEX_A78		linux v7.4 cputype.h
+arm	Arm	0x41:0xd42	CORTEX_A78AE		linux v7.4 cputype.h
+arm	Arm	0x41:0xd44	CORTEX_X1		linux v7.4 cputype.h
+arm	Arm	0x41:0xd46	CORTEX_A510		linux v7.4 cputype.h
+arm	Arm	0x41:0xd47	CORTEX_A710		linux v7.4 cputype.h
+arm	Arm	0x41:0xd48	CORTEX_X2		linux v7.4 cputype.h
+arm	Arm	0x41:0xd49	NEOVERSE_N2		linux v7.4 cputype.h
+arm	Arm	0x41:0xd4b	CORTEX_A78C		linux v7.4 cputype.h
+arm	Arm	0x41:0xd4c	CORTEX_X1C		linux v7.4 cputype.h
+arm	Arm	0x41:0xd4d	CORTEX_A715		linux v7.4 cputype.h
+arm	Arm	0x41:0xd4e	CORTEX_X3		linux v7.4 cputype.h
+arm	Arm	0x41:0xd4f	NEOVERSE_V2		linux v7.4 cputype.h
+arm	Arm	0x41:0xd80	CORTEX_A520		linux v7.4 cputype.h
+arm	Arm	0x41:0xd81	CORTEX_A720		linux v7.4 cputype.h
+arm	Arm	0x41:0xd82	CORTEX_X4		linux v7.4 cputype.h
+arm	Arm	0x41:0xd83	NEOVERSE_V3AE		linux v7.4 cputype.h
+arm	Arm	0x41:0xd84	NEOVERSE_V3		linux v7.4 cputype.h
+arm	Arm	0x41:0xd85	CORTEX_X925		linux v7.4 cputype.h
+arm	Arm	0x41:0xd87	CORTEX_A725		linux v7.4 cputype.h
+arm	Arm	0x41:0xd88	CORTEX_A520AE		linux v7.4 cputype.h
+arm	Arm	0x41:0xd89	CORTEX_A720AE		linux v7.4 cputype.h
+arm	Arm	0x41:0xd8a	C1_NANO		linux v7.4 cputype.h
+arm	Arm	0x41:0xd8b	C1_PRO		linux v7.4 cputype.h
+arm	Arm	0x41:0xd8c	C1_ULTRA		linux v7.4 cputype.h
+arm	Arm	0x41:0xd8e	NEOVERSE_N3		linux v7.4 cputype.h
+arm	Arm	0x41:0xd90	C1_PREMIUM		linux v7.4 cputype.h
+arm	Broadcom	0x42:0x00f	BRAHMA_B15		linux v7.4 (arm) cputype.h
+arm	Broadcom	0x42:0x100	BRAHMA_B53		linux v7.4 cputype.h
+arm	Broadcom	0x42:0x516	VULCAN		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0a1	THUNDERX		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0a2	THUNDERX_81XX		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0a3	THUNDERX_83XX		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0af	THUNDERX2		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0b1	OCTX2_98XX		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0b2	OCTX2_96XX		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0b3	OCTX2_95XX		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0b4	OCTX2_95XXN		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0b5	OCTX2_95XXMM		linux v7.4 cputype.h
+arm	Cavium/Marvell	0x43:0x0b6	OCTX2_95XXO		linux v7.4 cputype.h
+arm	DEC	0x44:0xa11	SA1100		linux v7.4 (arm) cputype.h
+arm	Fujitsu	0x46:0x001	A64FX		linux v7.4 cputype.h
+arm	HiSilicon (Huawei)	0x48:0xd01	TSV110		linux v7.4 cputype.h
+arm	HiSilicon (Huawei)	0x48:0xd02	HIP09		linux v7.4 cputype.h
+arm	HiSilicon (Huawei)	0x48:0xd06	HIP12		linux v7.4 cputype.h
+arm	HiSilicon (Huawei)	0x48:0xd08	HIP13		openEuler OLK-6.6 cputype.h
+arm	HiSilicon (Huawei)	0x48:0xd22	HIP11		openEuler OLK-6.6 cputype.h
+arm	NVIDIA	0x4e:0x003	DENVER		linux v7.4 cputype.h
+arm	NVIDIA	0x4e:0x004	CARMEL		linux v7.4 cputype.h
+arm	NVIDIA	0x4e:0x010	OLYMPUS		linux v7.4 cputype.h
+arm	NVIDIA	0x4e:0x011	RIGEL		linux v7.4 cputype.h
+arm	Applied Micro	0x50:0x000	XGENE		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x001	ORYON_X1		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x02d	SCORPION		linux v7.4 (arm) cputype.h
+arm	Qualcomm	0x51:0x200	KRYO		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x800	FALKOR_V1		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x801	KRYO_2XX_SILVER		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x802	KRYO_3XX_GOLD		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x803	KRYO_3XX_SILVER		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x804	KRYO_4XX_GOLD		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0x805	KRYO_4XX_SILVER		linux v7.4 cputype.h
+arm	Qualcomm	0x51:0xc00	FALKOR		linux v7.4 cputype.h
+arm	Apple	0x61:0x022	M1_ICESTORM		linux v7.4 cputype.h
+arm	Apple	0x61:0x023	M1_FIRESTORM		linux v7.4 cputype.h
+arm	Apple	0x61:0x024	M1_ICESTORM_PRO		linux v7.4 cputype.h
+arm	Apple	0x61:0x025	M1_FIRESTORM_PRO		linux v7.4 cputype.h
+arm	Apple	0x61:0x028	M1_ICESTORM_MAX		linux v7.4 cputype.h
+arm	Apple	0x61:0x029	M1_FIRESTORM_MAX		linux v7.4 cputype.h
+arm	Apple	0x61:0x032	M2_BLIZZARD		linux v7.4 cputype.h
+arm	Apple	0x61:0x033	M2_AVALANCHE		linux v7.4 cputype.h
+arm	Apple	0x61:0x034	M2_BLIZZARD_PRO		linux v7.4 cputype.h
+arm	Apple	0x61:0x035	M2_AVALANCHE_PRO		linux v7.4 cputype.h
+arm	Apple	0x61:0x038	M2_BLIZZARD_MAX		linux v7.4 cputype.h
+arm	Apple	0x61:0x039	M2_AVALANCHE_MAX		linux v7.4 cputype.h
+arm	Apple	0x61:0x042	M3_SAWTOOTH		linux v7.4 cputype.h
+arm	Apple	0x61:0x043	M3_EVEREST		linux v7.4 cputype.h
+arm	Apple	0x61:0x044	M3_SAWTOOTH_PRO		linux v7.4 cputype.h
+arm	Apple	0x61:0x045	M3_EVEREST_PRO		linux v7.4 cputype.h
+arm	Apple	0x61:0x048	M3_SAWTOOTH_MAX		linux v7.4 cputype.h
+arm	Apple	0x61:0x049	M3_EVEREST_MAX		linux v7.4 cputype.h
+arm	Apple	0x61:0x052	M4_DONAN_ECORE		linux v7.4 cputype.h
+arm	Apple	0x61:0x053	M4_DONAN_PCORE		linux v7.4 cputype.h
+arm	Apple	0x61:0x060	A18_PRO_TAHITI_ECORE		linux v7.4 cputype.h
+arm	Apple	0x61:0x061	A18_PRO_TAHITI_PCORE		linux v7.4 cputype.h
+arm	Apple	0x61:0x064	M5_PRO_SOTRA_MCORE		linux v7.4 cputype.h
+arm	Apple	0x61:0x065	M5_PRO_SOTRA_PCORE		linux v7.4 cputype.h
+arm	Intel	0x69:0xb11	SA1110		linux v7.4 (arm) cputype.h
+arm	Microsoft	0x6d:0xd49	AZURE_COBALT_100		linux v7.4 cputype.h
+arm	Phytium	0x70:0x660	1500A		openEuler OLK-6.6 cputype.h
+arm	Phytium	0x70:0x661	2000AHK		openEuler OLK-6.6 cputype.h
+arm	Phytium	0x70:0x662	2000PLUS		openEuler OLK-6.6 cputype.h
+arm	Phytium	0x70:0x663	2004		openEuler OLK-6.6 cputype.h
+arm	Phytium	0x70:0x862	FTC862		openEuler OLK-6.6 cputype.h
+arm	Ampere	0xc0:0xac3	AMPERE1		linux v7.4 cputype.h
+arm	Ampere	0xc0:0xac4	AMPERE1A		linux v7.4 cputype.h
+arm64	Apple	0x61:0x002	TYPHOON	H7 (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x003	TYPHOON_CAPRI	H7G (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x004	TWISTER	H8 (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x005	TWISTER_ELBA_MALTA	H8G H8M (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x006	HURRICANE	H9 (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x007	HURRICANE_MYST	H9G (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x008	MONSOON	H10 p-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x009	MISTRAL	H10 e-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x00b	VORTEX	H11 p-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x00c	TEMPEST	H11 e-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x00f	TEMPEST_M9	M9 e-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x010	VORTEX_ARUBA	H11G p-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x011	TEMPEST_ARUBA	H11G e-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x012	LIGHTNING	H12 p-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x013	THUNDER	H12 e-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x026	THUNDER_M10	M10 e-Core (ARMv8 architecture)	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x020	ICESTORM	H13P e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x021	FIRESTORM	H13P p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x022	ICESTORM_TONGA	H13G e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x023	FIRESTORM_TONGA	H13G p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x024	ICESTORM_JADE_CHOP	H13J e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x028	ICESTORM_JADE_DIE		xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x025	FIRESTORM_JADE_CHOP	H13J p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x029	FIRESTORM_JADE_DIE		xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x030	BLIZZARD	H14P e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x031	AVALANCHE	H14P p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x032	BLIZZARD_STATEN	H14G e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x033	AVALANCHE_STATEN	H14G p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x034	BLIZZARD_RHODES_CHOP	H14S e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x035	AVALANCHE_RHODES_CHOP	H14S p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x038	BLIZZARD_RHODES_DIE	H14C e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x039	AVALANCHE_RHODES_DIE	H14C p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x040	SAWTOOTH	H15 e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x041	EVEREST	H15 p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x042	ECORE_IBIZA	H15 Ibiza e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x043	PCORE_IBIZA	H15 Ibiza p-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x048	ECORE_PALMA	H15 Palma e-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x049	PCORE_PALMA	H15 Palma p-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x050	ECORE_COLL	H15 Coll e-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x051	PCORE_COLL	H15 Coll p-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x044	ECORE_LOBOS	H15 Lobos e-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x045	PCORE_LOBOS	H15 Lobos p-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x046	SAWTOOTH_M11	M11 e-Core	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x052	ECORE_DONAN	H16G Donan e-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x053	PCORE_DONAN	H16H Donan p-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x054	ECORE_BRAVA_S	H16S Brava S e-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x055	PCORE_BRAVA_S	H16S Brava S p-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x058	ECORE_BRAVA_C	H16C Brava C e-Core.	xnu osfmk/arm/cpuid.h
+arm64	Apple	0x61:0x059	PCORE_BRAVA_C	H16C Brava C p-Core.	xnu osfmk/arm/cpuid.h
+intel	Apple	CPUFAMILY 0xaa33392b	6_13		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x78ea4fbc	PENRYN		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x6b5a4cd2	NEHALEM		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x573b5eec	WESTMERE		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x5490b78c	SANDYBRIDGE		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x1f65e835	IVYBRIDGE		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x10b282dc	HASWELL		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x582ed09c	BROADWELL		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x37fc219f	SKYLAKE		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x0f817246	KABYLAKE		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x38435547	ICELAKE		xnu osfmk/mach/machine.h
+intel	Apple	CPUFAMILY 0x1cf8a03e	COMETLAKE		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0xe73283ae	9		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x8ff620d8	11		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x53b005f5	XSCALE		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0xbd1b0ae9	12		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x0cc90e64	13		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x96077ef1	14		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0xa8511bca	15		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x1e2d6381	SWIFT		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x37a09642	CYCLONE		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x2c91a47e	TYPHOON		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x92fb37c8	TWISTER		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x67ceee93	HURRICANE		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0xe81e7ef6	MONSOON_MISTRAL		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x07d34b9f	VORTEX_TEMPEST		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x462504d2	LIGHTNING_THUNDER		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x1b588bb3	FIRESTORM_ICESTORM		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0xda33d83d	BLIZZARD_AVALANCHE		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x8765edea	EVEREST_SAWTOOTH		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0xfa33415e	IBIZA		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x72015832	PALMA		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x2876f5b5	COLL		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x5f4dea93	LOBOS		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x6f5129ac	DONAN		xnu osfmk/mach/machine.h
+arm	Apple	CPUFAMILY 0x17d5b93a	BRAVA		xnu osfmk/mach/machine.h
+powerpc		PVR 0x40000850/0xf0000fff	440GR Rev. A		cpu_specs_44x.h
+powerpc		PVR 0x40000858/0xf0000fff	440EP Rev. A		cpu_specs_44x.h
+powerpc		PVR 0x400008d3/0xf0000fff	440GR Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x400008d4/0xf0000ff7	440EP Rev. C		cpu_specs_44x.h
+powerpc		PVR 0x400008db/0xf0000fff	440EP Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x200008d0/0xf0000ffb	440GRX		cpu_specs_44x.h
+powerpc		PVR 0x200008d8/0xf0000ffb	440EPX		cpu_specs_44x.h
+powerpc		PVR 0x40000440/0xf0000fff	440GP Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x40000481/0xf0000fff	440GP Rev. C		cpu_specs_44x.h
+powerpc		PVR 0x50000850/0xf0000fff	440GX Rev. A		cpu_specs_44x.h
+powerpc		PVR 0x50000851/0xf0000fff	440GX Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x50000892/0xf0000fff	440GX Rev. C		cpu_specs_44x.h
+powerpc		PVR 0x50000894/0xf0000fff	440GX Rev. F		cpu_specs_44x.h
+powerpc		PVR 0x53200891/0xfff00fff	440SP Rev. A		cpu_specs_44x.h
+powerpc		PVR 0x53400890/0xfff00fff	440SPe Rev. A		cpu_specs_44x.h
+powerpc		PVR 0x53400891/0xfff00fff	440SPe Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x13020002/0xffff0006	460EX		cpu_specs_44x.h
+powerpc		PVR 0x13020004/0xffff0007	460EX Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x13020000/0xffff0006	460GT		cpu_specs_44x.h
+powerpc		PVR 0x13020005/0xffff0007	460GT Rev. B		cpu_specs_44x.h
+powerpc		PVR 0x13541800/0xffffff00	460SX		cpu_specs_44x.h
+powerpc		PVR 0x12c41c80/0xfffffff0	APM821XX		cpu_specs_44x.h
+powerpc		PVR 0x00000000/0x00000000	(generic 44x PPC)		cpu_specs_44x.h
+powerpc		PVR 0x11a52080/0xffffffff	476		cpu_specs_47x.h
+powerpc		PVR 0x7ff50000/0xffff0000	476fpe		cpu_specs_47x.h
+powerpc		PVR 0x00050000/0xffff0000	476		cpu_specs_47x.h
+powerpc		PVR 0x11a50000/0xffff0000	476		cpu_specs_47x.h
+powerpc		PVR 0x00000000/0x00000000	(generic 47x PPC)		cpu_specs_47x.h
+powerpc		PVR 0x80200000/0xffff0000	e500		cpu_specs_85xx.h
+powerpc		PVR 0x80210000/0xffff0000	e500v2		cpu_specs_85xx.h
+powerpc		PVR 0x00000000/0x00000000	(generic E500 PPC)		cpu_specs_85xx.h
+powerpc		PVR 0x00030000/0xffff0000	603		cpu_specs_book3s_32.h
+powerpc		PVR 0x00060000/0xffff0000	603e		cpu_specs_book3s_32.h
+powerpc		PVR 0x00070000/0xffff0000	603ev		cpu_specs_book3s_32.h
+powerpc		PVR 0x00810000/0x7fff0000	82xx		cpu_specs_book3s_32.h
+powerpc		PVR 0x00820000/0x7fff0000	G2_LE		cpu_specs_book3s_32.h
+powerpc		PVR 0x00830000/0x7fff0000	e300c1		cpu_specs_book3s_32.h
+powerpc		PVR 0x00840000/0x7fff0000	e300c2		cpu_specs_book3s_32.h
+powerpc		PVR 0x00850000/0x7fff0000	e300c3		cpu_specs_book3s_32.h
+powerpc		PVR 0x00860000/0x7fff0000	e300c4		cpu_specs_book3s_32.h
+powerpc		PVR 0x00040000/0xffff0000	604		cpu_specs_book3s_32.h
+powerpc		PVR 0x00090000/0xfffff000	604e		cpu_specs_book3s_32.h
+powerpc		PVR 0x00090000/0xffff0000	604r		cpu_specs_book3s_32.h
+powerpc		PVR 0x000a0000/0xffff0000	604ev		cpu_specs_book3s_32.h
+powerpc		PVR 0x00084202/0xffffffff	740/750		cpu_specs_book3s_32.h
+powerpc		PVR 0x00080100/0xfffffff0	750CX		cpu_specs_book3s_32.h
+powerpc		PVR 0x00082200/0xfffffff0	750CX		cpu_specs_book3s_32.h
+powerpc		PVR 0x00082210/0xfffffff0	750CXe		cpu_specs_book3s_32.h
+powerpc		PVR 0x00083214/0xffffffff	750CXe		cpu_specs_book3s_32.h
+powerpc		PVR 0x00087000/0xfffff0e0	750CL		cpu_specs_book3s_32.h
+powerpc		PVR 0x00083000/0xfffff000	745/755		cpu_specs_book3s_32.h
+powerpc		PVR 0x70000100/0xffffff00	750FX		cpu_specs_book3s_32.h
+powerpc		PVR 0x70000200/0xffffffff	750FX		cpu_specs_book3s_32.h
+powerpc		PVR 0x70000000/0xffff0000	750FX		cpu_specs_book3s_32.h
+powerpc		PVR 0x70020000/0xffff0000	750GX		cpu_specs_book3s_32.h
+powerpc		PVR 0x00080000/0xffff0000	740/750		cpu_specs_book3s_32.h
+powerpc		PVR 0x000c1101/0xffffffff	7400 (1.1)		cpu_specs_book3s_32.h
+powerpc		PVR 0x000c0000/0xffff0000	7400		cpu_specs_book3s_32.h
+powerpc		PVR 0x800c0000/0xffff0000	7410		cpu_specs_book3s_32.h
+powerpc		PVR 0x80000200/0xffffffff	7450		cpu_specs_book3s_32.h
+powerpc		PVR 0x80000201/0xffffffff	7450		cpu_specs_book3s_32.h
+powerpc		PVR 0x80000000/0xffff0000	7450		cpu_specs_book3s_32.h
+powerpc		PVR 0x80010100/0xffffff00	7455		cpu_specs_book3s_32.h
+powerpc		PVR 0x80010200/0xffffffff	7455		cpu_specs_book3s_32.h
+powerpc		PVR 0x80010000/0xffff0000	7455		cpu_specs_book3s_32.h
+powerpc		PVR 0x80020100/0xffffffff	7447/7457		cpu_specs_book3s_32.h
+powerpc		PVR 0x80020101/0xffffffff	7447/7457		cpu_specs_book3s_32.h
+powerpc		PVR 0x80020000/0xffff0000	7447/7457		cpu_specs_book3s_32.h
+powerpc		PVR 0x80030000/0xffff0000	7447A		cpu_specs_book3s_32.h
+powerpc		PVR 0x80040000/0xffff0000	7448		cpu_specs_book3s_32.h
+powerpc		PVR 0x00000000/0x00000000	(generic PPC)		cpu_specs_book3s_32.h
+powerpc		PVR 0x00390000/0xffff0000	PPC970		cpu_specs_book3s_64.h
+powerpc		PVR 0x003c0000/0xffff0000	PPC970FX		cpu_specs_book3s_64.h
+powerpc		PVR 0x00440100/0xffffffff	PPC970MP		cpu_specs_book3s_64.h
+powerpc		PVR 0x00440000/0xffff0000	PPC970MP		cpu_specs_book3s_64.h
+powerpc		PVR 0x00450000/0xffff0000	PPC970GX		cpu_specs_book3s_64.h
+powerpc		PVR 0x003a0000/0xffff0000	POWER5 (gr)		cpu_specs_book3s_64.h
+powerpc		PVR 0x003b0300/0xffffff00	POWER5+ (gs)		cpu_specs_book3s_64.h
+powerpc		PVR 0x003b0000/0xffff0000	POWER5+ (gs)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000001/0xffffffff	POWER5+		cpu_specs_book3s_64.h
+powerpc		PVR 0x003e0000/0xffff0000	POWER6 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000002/0xffffffff	POWER6 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000003/0xffffffff	POWER7 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000004/0xffffffff	POWER8 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x00660000/0xffff0000	HX-C2000		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000005/0xffffffff	POWER9 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000006/0xffffffff	POWER10 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000007/0xffffffff	Power11 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x0f000008/0xffffffff	Power12 (architected)		cpu_specs_book3s_64.h
+powerpc		PVR 0x003f0000/0xffff0000	POWER7 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004a0000/0xffff0000	POWER7+ (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004b0000/0xffff0000	POWER8E (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004c0000/0xffff0000	POWER8NVL (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004d0000/0xffff0000	POWER8 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004e0200/0xffffefff	POWER9 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004e0201/0xffffefff	POWER9 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004e0202/0xffffefff	POWER9 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x004e0000/0xffff0000	POWER9 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x00800000/0xffff0000	POWER10 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x00820000/0xffff0000	Power11 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x00830000/0xffff0000	Power12 (raw)		cpu_specs_book3s_64.h
+powerpc		PVR 0x00700000/0xffff0000	Cell Broadband Engine		cpu_specs_book3s_64.h
+powerpc		PVR 0x00900000/0x7fff0000	PA6T		cpu_specs_book3s_64.h
+powerpc		PVR 0x00000000/0x00000000	POWER5 (compatible)		cpu_specs_book3s_64.h
+powerpc		PVR 0x80230000/0xffff0000	e500mc		cpu_specs_e500mc.h
+powerpc		PVR 0x80240000/0xffff0000	e5500		cpu_specs_e500mc.h
+powerpc		PVR 0x80400000/0xffff0000	e6500		cpu_specs_e500mc.h
+loongarch	Loongson	COMP 0x140000	LOONGSON		loongarch cpu.h
+loongarch	Loongson	SERIES 0x008000	LA132	Loongson 32bit	loongarch cpu.h
+loongarch	Loongson	SERIES 0x00a000	LA264	Loongson 64bit, 2-issue	loongarch cpu.h
+loongarch	Loongson	SERIES 0x00b000	LA364	Loongson 64bit, 3-issue	loongarch cpu.h
+loongarch	Loongson	SERIES 0x00c000	LA464	Loongson 64bit, 4-issue	loongarch cpu.h
+loongarch	Loongson	SERIES 0x00d000	LA664	Loongson 64bit, 6-issue	loongarch cpu.h
+mips		COMP 0x000000	LEGACY		mips cpu.h
+mips		COMP 0x010000	MIPS		mips cpu.h
+mips		COMP 0x020000	BROADCOM		mips cpu.h
+mips		COMP 0x030000	ALCHEMY		mips cpu.h
+mips		COMP 0x040000	SIBYTE		mips cpu.h
+mips		COMP 0x050000	SANDCRAFT		mips cpu.h
+mips		COMP 0x060000	NXP		mips cpu.h
+mips		COMP 0x070000	TOSHIBA		mips cpu.h
+mips		COMP 0x080000	LSI		mips cpu.h
+mips		COMP 0x0b0000	LEXRA		mips cpu.h
+mips		COMP 0x0c0000	NETLOGIC		mips cpu.h
+mips		COMP 0x0d0000	CAVIUM		mips cpu.h
+mips		COMP 0x140000	LOONGSON		mips cpu.h
+mips		COMP 0x130000	INGENIC_13		mips cpu.h
+mips		COMP 0xd00000	INGENIC_D0		mips cpu.h
+mips		COMP 0xd10000	INGENIC_D1		mips cpu.h
+mips		COMP 0xe10000	INGENIC_E1		mips cpu.h
+mips		IMP 0x000100	R2000		mips cpu.h
+mips		IMP 0x000100	AU1_REV1		mips cpu.h
+mips		IMP 0x000200	AU1_REV2		mips cpu.h
+mips		IMP 0x000200	R3000		mips cpu.h
+mips		IMP 0x000300	R6000		mips cpu.h
+mips		IMP 0x000400	R4000		mips cpu.h
+mips		IMP 0x000600	R6000A		mips cpu.h
+mips		IMP 0x000900	R10000		mips cpu.h
+mips		IMP 0x000b00	R4300		mips cpu.h
+mips		IMP 0x000c00	VR41XX		mips cpu.h
+mips		IMP 0x000e00	R12000		mips cpu.h
+mips		IMP 0x000f00	R14000		mips cpu.h
+mips		IMP 0x001000	R8000		mips cpu.h
+mips		IMP 0x001200	PR4450		mips cpu.h
+mips		IMP 0x002000	R4600		mips cpu.h
+mips		IMP 0x002100	R4700		mips cpu.h
+mips		IMP 0x002200	TX39		mips cpu.h
+mips		IMP 0x002200	R4640		mips cpu.h
+mips		IMP 0x002200	R4650		mips cpu.h
+mips		IMP 0x002300	R5000		mips cpu.h
+mips		IMP 0x002d00	TX49		mips cpu.h
+mips		IMP 0x002400	SONIC		mips cpu.h
+mips		IMP 0x002500	MAGIC		mips cpu.h
+mips		IMP 0x002700	RM7000		mips cpu.h
+mips		IMP 0x002800	NEVADA		mips cpu.h
+mips		IMP 0x003400	RM9000		mips cpu.h
+mips		IMP 0x004200	LOONGSON_32		mips cpu.h
+mips		IMP 0x005400	R5432		mips cpu.h
+mips		IMP 0x005500	R5500		mips cpu.h
+mips		IMP 0x006100	LOONGSON_64R		mips cpu.h
+mips		IMP 0x006300	LOONGSON_64C		mips cpu.h
+mips		IMP 0x00c000	LOONGSON_64G		mips cpu.h
+mips		IMP 0x00ff00	UNKNOWN		mips cpu.h
+mips		IMP 0x000000	QEMU_GENERIC		mips cpu.h
+mips		IMP 0x008000	4KC		mips cpu.h
+mips		IMP 0x008100	5KC		mips cpu.h
+mips		IMP 0x008200	20KC		mips cpu.h
+mips		IMP 0x008400	4KEC		mips cpu.h
+mips		IMP 0x008600	4KSC		mips cpu.h
+mips		IMP 0x008800	25KF		mips cpu.h
+mips		IMP 0x008900	5KE		mips cpu.h
+mips		IMP 0x009000	4KECR2		mips cpu.h
+mips		IMP 0x009100	4KEMPR2		mips cpu.h
+mips		IMP 0x009200	4KSD		mips cpu.h
+mips		IMP 0x009300	24K		mips cpu.h
+mips		IMP 0x009500	34K		mips cpu.h
+mips		IMP 0x009600	24KE		mips cpu.h
+mips		IMP 0x009700	74K		mips cpu.h
+mips		IMP 0x009900	1004K		mips cpu.h
+mips		IMP 0x009a00	1074K		mips cpu.h
+mips		IMP 0x009c00	M14KC		mips cpu.h
+mips		IMP 0x009e00	M14KEC		mips cpu.h
+mips		IMP 0x00a000	INTERAPTIV_UP		mips cpu.h
+mips		IMP 0x00a100	INTERAPTIV_MP		mips cpu.h
+mips		IMP 0x00a200	PROAPTIV_UP		mips cpu.h
+mips		IMP 0x00a300	PROAPTIV_MP		mips cpu.h
+mips		IMP 0x00a400	P6600		mips cpu.h
+mips		IMP 0x00a700	M5150		mips cpu.h
+mips		IMP 0x00a800	P5600		mips cpu.h
+mips		IMP 0x00a900	I6400		mips cpu.h
+mips		IMP 0x00ab00	M6250		mips cpu.h
+mips		IMP 0x00b000	I6500		mips cpu.h
+mips		IMP 0x000100	SB1		mips cpu.h
+mips		IMP 0x001100	SB1A		mips cpu.h
+mips		IMP 0x000400	SR71000		mips cpu.h
+mips		IMP 0x004000	BMIPS32_REV4		mips cpu.h
+mips		IMP 0x008000	BMIPS32_REV8		mips cpu.h
+mips		IMP 0x009000	BMIPS3300		mips cpu.h
+mips		IMP 0x009100	BMIPS3300_ALT		mips cpu.h
+mips		IMP 0x000000	BMIPS3300_BUG		mips cpu.h
+mips		IMP 0x00a000	BMIPS43XX		mips cpu.h
+mips		IMP 0x005a00	BMIPS5000		mips cpu.h
+mips		IMP 0x005b00	BMIPS5200		mips cpu.h
+mips		IMP 0x000000	CAVIUM_CN38XX		mips cpu.h
+mips		IMP 0x000100	CAVIUM_CN31XX		mips cpu.h
+mips		IMP 0x000200	CAVIUM_CN30XX		mips cpu.h
+mips		IMP 0x000300	CAVIUM_CN58XX		mips cpu.h
+mips		IMP 0x000400	CAVIUM_CN56XX		mips cpu.h
+mips		IMP 0x000600	CAVIUM_CN50XX		mips cpu.h
+mips		IMP 0x000700	CAVIUM_CN52XX		mips cpu.h
+mips		IMP 0x009000	CAVIUM_CN63XX		mips cpu.h
+mips		IMP 0x009100	CAVIUM_CN68XX		mips cpu.h
+mips		IMP 0x009200	CAVIUM_CN66XX		mips cpu.h
+mips		IMP 0x009300	CAVIUM_CN61XX		mips cpu.h
+mips		IMP 0x009400	CAVIUM_CNF71XX		mips cpu.h
+mips		IMP 0x009500	CAVIUM_CN78XX		mips cpu.h
+mips		IMP 0x009600	CAVIUM_CN70XX		mips cpu.h
+mips		IMP 0x009700	CAVIUM_CN73XX		mips cpu.h
+mips		IMP 0x009800	CAVIUM_CNF75XX		mips cpu.h
+mips		IMP 0x000200	XBURST_REV1		mips cpu.h
+mips		IMP 0x000100	XBURST_REV2		mips cpu.h
+mips		IMP 0x002000	XBURST2		mips cpu.h
+mips		IMP 0x000000	NETLOGIC_XLR732		mips cpu.h
+mips		IMP 0x000200	NETLOGIC_XLR716		mips cpu.h
+mips		IMP 0x000900	NETLOGIC_XLR532		mips cpu.h
+mips		IMP 0x000600	NETLOGIC_XLR308		mips cpu.h
+mips		IMP 0x000800	NETLOGIC_XLR532C		mips cpu.h
+mips		IMP 0x000a00	NETLOGIC_XLR516C		mips cpu.h
+mips		IMP 0x000b00	NETLOGIC_XLR508C		mips cpu.h
+mips		IMP 0x000f00	NETLOGIC_XLR308C		mips cpu.h
+mips		IMP 0x008000	NETLOGIC_XLS608		mips cpu.h
+mips		IMP 0x008800	NETLOGIC_XLS408		mips cpu.h
+mips		IMP 0x008c00	NETLOGIC_XLS404		mips cpu.h
+mips		IMP 0x008e00	NETLOGIC_XLS208		mips cpu.h
+mips		IMP 0x008f00	NETLOGIC_XLS204		mips cpu.h
+mips		IMP 0x00ce00	NETLOGIC_XLS108		mips cpu.h
+mips		IMP 0x00cf00	NETLOGIC_XLS104		mips cpu.h
+mips		IMP 0x004000	NETLOGIC_XLS616B		mips cpu.h
+mips		IMP 0x004a00	NETLOGIC_XLS608B		mips cpu.h
+mips		IMP 0x004400	NETLOGIC_XLS416B		mips cpu.h
+mips		IMP 0x004c00	NETLOGIC_XLS412B		mips cpu.h
+mips		IMP 0x004e00	NETLOGIC_XLS408B		mips cpu.h
+mips		IMP 0x004f00	NETLOGIC_XLS404B		mips cpu.h
+mips		IMP 0x008000	NETLOGIC_AU13XX		mips cpu.h
+mips		IMP 0x001000	NETLOGIC_XLP8XX		mips cpu.h
+mips		IMP 0x001100	NETLOGIC_XLP3XX		mips cpu.h
+mips		IMP 0x001200	NETLOGIC_XLP2XX		mips cpu.h
+mips		IMP 0x001500	NETLOGIC_XLP9XX		mips cpu.h
+mips		IMP 0x001300	NETLOGIC_XLP5XX		mips cpu.h
+riscv	Andes	mvendorid 0x31e	ANDES		vendorid_list.h
+riscv	Microchip	mvendorid 0x029	MICROCHIP		vendorid_list.h
+riscv	Mips	mvendorid 0x127	MIPS		vendorid_list.h
+riscv	Sifive	mvendorid 0x489	SIFIVE		vendorid_list.h
+riscv	Thead	mvendorid 0x5b7	THEAD		vendorid_list.h
