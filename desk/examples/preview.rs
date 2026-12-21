@@ -92,6 +92,55 @@ fn fake_net(host: &str, _port: u16, _tls: bool) -> Result<Box<dyn web::http::Str
     Ok(Box::new(Reply((head + &body).into_bytes(), 0)))
 }
 
+/// Rete vera per le prove sui siti: la richiesta HTTP/1.1 scritta dal motore la manda `curl`
+/// (TLS e proxy dell'ambiente), la risposta grezza (`--raw`: niente decodifica) torna al motore.
+fn curl_net(host: &str, port: u16, tls: bool) -> Result<Box<dyn web::http::Stream>, web::http::HttpError> {
+    struct Curl(String, Vec<u8>, usize);
+    impl web::http::Stream for Curl {
+        fn write_all(&mut self, req: &[u8]) -> Result<(), web::http::HttpError> {
+            let (head, body) = match req.windows(4).position(|w| w == b"\r\n\r\n") {
+                Some(i) => (&req[..i], &req[i + 4..]),
+                None => (req, &[][..]),
+            };
+            let head = String::from_utf8_lossy(head);
+            let mut lines = head.lines();
+            let mut first = lines.next().unwrap_or("").split(' ');
+            let (method, path) = (first.next().unwrap_or("GET"), first.next().unwrap_or("/"));
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args(["-s", "-i", "--raw", "--http1.1", "--max-time", "20", "-X", method]);
+            for l in lines.filter(|l| !l.to_ascii_lowercase().starts_with("host:")) {
+                cmd.args(["-H", l]);
+            }
+            if !body.is_empty() {
+                cmd.args(["--data-binary", "@-"]);
+            }
+            cmd.arg(format!("{}{}", self.0, path)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+            let mut ch = cmd.spawn().map_err(|e| web::http::HttpError::Transport(e.to_string()))?;
+            use std::io::Write;
+            let _ = ch.stdin.take().unwrap().write_all(body);
+            let mut out = ch.wait_with_output().map_err(|e| web::http::HttpError::Transport(e.to_string()))?.stdout;
+            // Il proxy dell'ambiente antepone la sua risposta al CONNECT: va tolta.
+            while out.starts_with(b"HTTP/1.1 200 Connection") || out.starts_with(b"HTTP/1.0 200 Connection") {
+                let i = out.windows(4).position(|w| w == b"\r\n\r\n").map_or(out.len(), |i| i + 4);
+                out.drain(..i);
+            }
+            if out.is_empty() {
+                return Err(web::http::HttpError::Transport("nessuna risposta".into()));
+            }
+            (self.1, self.2) = (out, 0);
+            Ok(())
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, web::http::HttpError> {
+            let n = buf.len().min(self.1.len() - self.2);
+            buf[..n].copy_from_slice(&self.1[self.2..self.2 + n]);
+            self.2 += n;
+            Ok(n)
+        }
+    }
+    let base = format!("{}://{host}{}", if tls { "https" } else { "http" }, if port == 443 || port == 80 { String::new() } else { format!(":{port}") });
+    Ok(Box::new(Curl(base, Vec::new(), 0)))
+}
+
 fn type_in(d: &mut Desk, text: &str) {
     for ch in text.chars() { d.key(Key::Char(ch), Mods::NONE); }
 }
@@ -690,6 +739,33 @@ fn main() {
         d.key(Key::Esc, Mods::NONE);
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
         cells(&mut d, &dir, "terminale_documenti");
+    }
+    if want("siti") {
+        // Siti veri via curl: `HAIKU_SITES="pypi.org crates.io …" preview 1280 800 DIR siti`.
+        haiku_desk::apps::web::set_net(curl_net);
+        let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let mut scratch = vec![0u32; (d.dw * d.dh) as usize];
+        let list = std::env::var("HAIKU_SITES").unwrap_or_default();
+        let mut first = true;
+        for u in list.split_whitespace() {
+            if first {
+                d.open(AppKind::Browser, None);
+                first = false;
+            }
+            d.settle();
+            d.key(Key::Char('l'), ctrl);
+            type_in(&mut d, u);
+            let t0 = std::time::Instant::now();
+            d.key(Key::Enter, Mods::NONE);
+            for _ in 0..4 {
+                d.settle();
+                d.frame(&mut scratch, d.dw as usize);
+            }
+            eprintln!("{u}: {} ms", t0.elapsed().as_millis());
+            let name: String = u.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+            shot(&mut d, &dir, &format!("sito_{name}"));
+        }
     }
     if want("browser") {
         use haiku_desk::geom::Rect;
