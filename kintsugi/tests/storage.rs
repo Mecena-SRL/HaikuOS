@@ -382,13 +382,9 @@ fn random_ops_raid_tiering_resize() {
             }
             23 => {
                 if !removed && step > steps / 2 {
-                    // Con stripe larghe quanto i dischi la rimozione può essere rifiutata
-                    // (ridondanza non mantenibile): il pool deve restare intatto.
-                    match p.remove_device(3) {
-                        Ok(_) => removed = true,
-                        Err(Error::NoSpace) => {}
-                        Err(e) => panic!("{e:?}"),
-                    }
+                    // Anche con stripe larghe quanto i dischi: si restringono.
+                    p.remove_device(3).unwrap();
+                    removed = true;
                 }
             }
             24 => {
@@ -423,4 +419,115 @@ fn random_ops_raid_tiering_resize() {
     for ((fs, n), v) in &m {
         assert_eq!(&p.read_file(*fs, n).unwrap(), v, "dopo due guasti: {fs} {n}");
     }
+}
+
+#[test]
+fn remove_device_from_a_raid_as_wide_as_the_pool() {
+    // RAID6 su 4 dischi: ogni stripe usa tutti i dischi (2 dati + 2 parità). Togliendone uno non
+    // c'è un disco libero per la colonna: i blocchi si riscrivono più stretti (1 + 2).
+    let disks: Vec<Shared> = (0..4).map(|_| Shared::new(48 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"w").unwrap();
+    let fs = p.create_fs("r", props(1, 2)).unwrap();
+    for i in 0..12 {
+        p.write_file(fs, &format!("/f{i}"), &pat(300_000, i)).unwrap();
+    }
+    let snap = p.snapshot(fs, "prima").unwrap();
+    for i in 0..6 {
+        p.write_file(fs, &format!("/f{i}"), &pat(100_000, 100 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p.remove_device(0).unwrap());
+    assert!(p.debug_reshaped() > 0, "le stripe sono state ristrette");
+    for i in 0..12 {
+        assert_eq!(p.read_file(snap, &format!("/f{i}")).unwrap(), pat(300_000, i));
+    }
+    assert_eq!(p.read_file(fs, "/f2").unwrap(), pat(100_000, 102));
+    assert_eq!(p.scrub().unwrap().lost, 0);
+    clean(&mut p);
+    drop(p);
+    // Ridondanza mantenuta: senza il disco tolto può mancarne ancora uno qualsiasi.
+    for miss in 1..4 {
+        let view: Vec<Option<&Shared>> = (0..4).map(|i| if i == 0 || i == miss { None } else { Some(&disks[i]) }).collect();
+        let mut p = mount(&view);
+        for i in 0..12 {
+            assert_eq!(p.read_file(snap, &format!("/f{i}")).unwrap(), pat(300_000, i), "f{i} senza {miss}");
+        }
+    }
+    let mut p = mount(&[None, Some(&disks[1]), Some(&disks[2]), Some(&disks[3])]);
+    // Un disco nuovo, poi via un altro: i blocchi rimodellati si spostano anche loro.
+    let extra = Shared::new(48 * 256);
+    p.add_device(boxed(&extra)).unwrap();
+    drop(p.remove_device(1).unwrap());
+    for i in 6..12 {
+        assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(300_000, i));
+    }
+    clean(&mut p);
+    // Distrutta la snapshot, lo spazio dei blocchi rimodellati torna libero.
+    p.destroy(snap).unwrap();
+    p.gc().unwrap();
+    clean(&mut p);
+    for i in 0..6 {
+        p.unlink(fs, &format!("/f{i}")).unwrap();
+    }
+    p.sync().unwrap();
+    clean(&mut p);
+    drop(p);
+    let mut p = mount(&[None, None, Some(&disks[2]), Some(&disks[3]), Some(&extra)]);
+    assert_eq!(p.read_file(fs, "/f9").unwrap(), pat(300_000, 9));
+    assert_eq!(p.scrub().unwrap().lost, 0);
+    clean(&mut p);
+}
+
+#[test]
+fn raid5_on_three_disks_shrinks_to_two() {
+    let disks: Vec<Shared> = (0..3).map(|_| Shared::new(48 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"5").unwrap();
+    let fs = p.create_fs("r", props(1, 1)).unwrap();
+    for i in 0..10 {
+        p.write_file(fs, &format!("/f{i}"), &pat(250_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p.remove_device(2).unwrap());
+    assert!(p.debug_reshaped() > 0, "le stripe 2 + 1 diventano 1 + 1");
+    clean(&mut p);
+    drop(p);
+    // Due dischi, un guasto ammesso.
+    for keep in 0..2 {
+        let view: Vec<Option<&Shared>> = (0..3).map(|i| if i == keep { Some(&disks[i]) } else { None }).collect();
+        let mut p = mount(&view);
+        for i in 0..10 {
+            assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(250_000, i));
+        }
+    }
+}
+
+#[test]
+fn raid6_survives_two_missing_disks_even_if_another_dataset_does_not() {
+    // Il dataset "root" ha una copia sola: senza due dischi è perso. Il pool si monta lo stesso
+    // e il dataset RAID6 resta tutto leggibile.
+    let disks: Vec<Shared> = (0..4).map(|_| Shared::new(48 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"6").unwrap();
+    let root = p.find("root").unwrap();
+    let fs = p.create_fs("r", props(1, 2)).unwrap();
+    for i in 0..8 {
+        p.write_file(fs, &format!("/f{i}"), &pat(200_000, i)).unwrap();
+        p.write_file(root, &format!("/g{i}"), &pat(200_000, 50 + i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p);
+    for miss in [[0usize, 1], [1, 2], [2, 3], [0, 3]] {
+        let view: Vec<Option<&Shared>> = (0..4).map(|i| if miss.contains(&i) { None } else { Some(&disks[i]) }).collect();
+        let mut p = mount(&view);
+        for i in 0..8 {
+            assert_eq!(p.read_file(fs, &format!("/f{i}")).unwrap(), pat(200_000, i), "f{i} senza {miss:?}");
+        }
+        if p.damaged().contains(&root) {
+            assert_eq!(p.read_file(root, "/g0"), Err(Error::Corrupt));
+        }
+        assert!(p.damaged().iter().all(|&d| d == root));
+        let _ = p.scrub().unwrap();
+    }
+    // Con tutti i dischi niente è danneggiato.
+    let p = mount(&[Some(&disks[0]), Some(&disks[1]), Some(&disks[2]), Some(&disks[3])]);
+    assert!(p.damaged().is_empty());
 }

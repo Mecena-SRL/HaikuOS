@@ -533,3 +533,154 @@ fn locked_volume_asks_for_its_passphrase() {
     assert_eq!(app.pool_reqs, vec![PoolReq::Unlock { name: "Segreti".into(), passphrase: "parola-lunga".into() }]);
     assert!(!app.pool.vols[0].locked);
 }
+
+/// Come il kernel: tiene montato il pool di sistema ed esegue le richieste dell'app.
+struct Host {
+    pool: Pool,
+    /// Per ogni dispositivo del pool: (disco, GUID della partizione).
+    members: Vec<(usize, Guid)>,
+    devs: Vec<Dev>,
+}
+
+impl Host {
+    fn info(&self) -> haiku_disks::pool::PoolInfo {
+        use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
+        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: false }).collect();
+        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection: Protection::None, used: None, locked: false }] }
+    }
+    fn disks(&self) -> Vec<Disk> {
+        let removed: Vec<bool> = self.pool.devices().iter().map(|d| d.2).collect();
+        self.devs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let prot: BTreeSet<Guid> = self.members.iter().enumerate().filter(|(k, m)| m.0 == i && !removed[*k]).map(|(_, m)| m.1).collect();
+                Disk::new(DiskInfo { model: format!("Disco {}", (b'A' + i as u8) as char), bus: Bus::Sata }, d.clone(), prot)
+            })
+            .collect()
+    }
+    /// Esegue le richieste come `desk/src/apps/dischi.rs` con le funzioni di `kfs`.
+    fn serve(&mut self, app: &mut App) {
+        for r in std::mem::take(&mut app.pool_reqs) {
+            match r {
+                haiku_disks::pool::PoolReq::AddDisk { disk, guid } => {
+                    let (t, _) = Table::read(&self.devs[disk]).unwrap();
+                    let p = t.parts.iter().find(|p| p.guid == guid).unwrap();
+                    assert_eq!(p.kind, Kind::Kintsugi, "l'app cambia il tipo prima di chiedere");
+                    let s = haiku_disks::probe::part_dev(&self.devs[disk], p).unwrap();
+                    self.pool.add_device(Box::new(s)).unwrap();
+                    self.members.push((disk, guid));
+                }
+                haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
+                    let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
+                    self.pool.remove_device(n).unwrap();
+                }
+                haiku_disks::pool::PoolReq::Check => {
+                    let s = self.pool.scrub().unwrap();
+                    app.dialog = Dialog::Report(vec![format!("{} blocchi verificati, {} riparati", s.blocks, s.repaired)]);
+                    continue;
+                }
+                other => panic!("{other:?}"),
+            }
+            self.pool.sync().unwrap();
+            app.reload(self.disks(), self.info());
+        }
+    }
+}
+
+#[test]
+fn system_pool_grows_and_shrinks_from_the_app() {
+    let a = mem(256);
+    let b = mem(256);
+    let sys = g("F0000000-0000-4000-8000-000000000001");
+    let free = g("F0000000-0000-4000-8000-000000000002");
+    let (va, _) = View::load(&a, BTreeSet::new());
+    ops::apply(&a, &va, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: sys, first: 2048, sectors: 120 * MB, kind: Kind::Kintsugi, name: "Sistema".into(), format: Format::Kintsugi { compress: false, passphrase: None } }], b"a").unwrap();
+    let (vb, _) = View::load(&b, BTreeSet::new());
+    ops::apply(&b, &vb, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: free, first: 2048, sectors: 150 * MB, kind: Kind::BasicData, name: "Espansione".into(), format: Format::Wipe }], b"b").unwrap();
+    let (va, _) = View::load(&a, BTreeSet::new());
+    let p = va.part(sys).unwrap().clone();
+    let mut pool = Pool::mount(vec![Some(Box::new(haiku_disks::probe::part_dev(&a, &p).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
+    let fs = pool.find("root").unwrap();
+    for i in 0..10 {
+        pool.write_file(fs, &format!("/f{i}"), &pat(2_000_000, i)).unwrap();
+    }
+    pool.sync().unwrap();
+    let mut host = Host { pool, members: vec![(0, sys)], devs: vec![a.clone(), b.clone()] };
+    let mut app = App::new(host.disks(), b"p");
+    app.pool = host.info();
+    let before = app.pool.raw();
+    // Il disco di sistema non è un candidato; la partizione vuota di B sì.
+    assert_eq!(app.pool_candidates().iter().map(|c| c.1).collect::<Vec<_>>(), vec![free]);
+    // Formattare o eliminare una partizione del pool è rifiutato subito.
+    app.handle(Action::SelectRow(0));
+    for t in [Tool::Format, Tool::Delete, Tool::Resize] {
+        app.handle(Action::Tool(t));
+        assert_eq!(app.dialog, Dialog::None, "{t:?}");
+        assert!(app.status.as_ref().unwrap().1);
+    }
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::AddDisk);
+    assert!(matches!(app.dialog, Dialog::AddDisk { .. }), "{:?}", app.status);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!(app.pool.working(), 2);
+    assert!(app.pool.raw() > before + 100 * 1024 * 1024);
+    assert!(app.disks[1].view.protected.contains(&free), "la partizione aggiunta è protetta");
+    assert!(app.pool_candidates().is_empty());
+    // Verifica dalla vista Pool.
+    app.handle(Action::Tool(Tool::FirstAid));
+    host.serve(&mut app);
+    let Dialog::Report(l) = &app.dialog else { panic!("{:?}", app.dialog) };
+    assert!(l[0].contains("blocchi"));
+    app.handle(Action::Ok);
+    // Togli il disco A: i dati passano su B.
+    app.handle(Action::SelectDev(0));
+    app.handle(Action::Tool(Tool::Delete));
+    assert_eq!(app.dialog, Dialog::RemoveDev(0));
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!(app.pool.working(), 1);
+    assert!(!app.disks[0].view.protected.contains(&sys), "la partizione tolta torna libera");
+    // L'ultimo disco non si toglie.
+    app.handle(Action::SelectDev(1));
+    app.handle(Action::Tool(Tool::Delete));
+    assert_eq!(app.dialog, Dialog::None);
+    assert!(app.status.as_ref().unwrap().1);
+    // I file si leggono dal solo disco B.
+    drop(app);
+    drop(host);
+    let (vb, _) = View::load(&b, BTreeSet::new());
+    let pb = vb.part(free).unwrap().clone();
+    let mut pool = Pool::mount(vec![None, Some(Box::new(haiku_disks::probe::part_dev(&b, &pb).unwrap()) as Box<dyn BlockDevice>)], b"t").unwrap();
+    for i in 0..10 {
+        assert_eq!(pool.read_file(fs, &format!("/f{i}")).unwrap(), pat(2_000_000, i));
+    }
+    let r = pool.verify().unwrap();
+    assert!(r.errors.is_empty() && r.free_but_used == 0, "{r:?}");
+}
+
+#[test]
+fn boot_disk_is_read_only() {
+    let d = mem(512);
+    sample(512 * MB).write(&d).unwrap();
+    let before = image(&d);
+    let mut app = App::new(vec![Disk::new(DiskInfo { model: "Avvio".into(), bus: Bus::Ide }, d.clone(), BTreeSet::new()).boot()], b"x");
+    app.pool = haiku_disks::pool::PoolInfo { devs: vec![haiku_disks::pool::PoolDev { name: "x".into(), bytes: 1 << 30, failed: false }], vols: vec![] };
+    for t in [Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::Init] {
+        app.handle(Action::SelectRow(0));
+        app.handle(Action::Tool(t));
+        assert_eq!(app.dialog, Dialog::None, "{t:?}");
+        assert!(app.status.as_ref().unwrap().1, "{t:?}");
+    }
+    assert!(app.pool_candidates().is_empty(), "il disco di avvio non entra nel pool");
+    // Primo soccorso: solo controllo, anche con la tabella danneggiata.
+    let mut h = sector::read(&d, 1, 1).unwrap();
+    h[0] = b'X';
+    sector::write(&d, 1, &h).unwrap();
+    let damaged = image(&d);
+    app.handle(Action::Tool(Tool::FirstAid));
+    assert!(matches!(app.dialog, Dialog::Report(_)));
+    assert_eq!(image(&d), damaged);
+    assert_ne!(before, damaged);
+}

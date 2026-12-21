@@ -243,6 +243,12 @@ pub struct Io {
     pub remap: BTreeMap<(u64, u64), Dva>,
     /// Voci di `remap` cambiate dall'ultimo commit (da riportare nell'albero meta).
     pub remap_dirty: BTreeSet<(u64, u64)>,
+    /// Rimodellamento: blocco (stessa chiave di `remap`) -> puntatore completo con un'altra
+    /// disposizione (stripe più stretta o mirror), con indirizzi fisici. Stessi byte e stessa
+    /// impronta: serve a togliere un disco da un RAID largo quanto il pool senza riscrivere gli
+    /// alberi, anche per i blocchi condivisi da snapshot.
+    pub reshape: BTreeMap<(u64, u64), BlockPtr>,
+    pub reshape_dirty: BTreeSet<(u64, u64)>,
     /// Letture per blocco dati dall'ultima manutenzione (calore, per il tiering).
     pub heat: BTreeMap<u64, u32>,
     /// TRIM automatico dei blocchi liberati (dopo la quarantena).
@@ -345,6 +351,20 @@ pub fn verify(p: &BlockPtr, stored: &[u8]) -> bool {
     stored.len() >= p.csize as usize && blake3::hash(&stored[..p.csize as usize]) == p.sum
 }
 
+/// Puntatore effettivo (vedi `Io::eff`), con le tabelle passate a parte.
+pub fn effective(remap: &BTreeMap<(u64, u64), Dva>, reshape: &BTreeMap<(u64, u64), BlockPtr>, p: &BlockPtr) -> BlockPtr {
+    if let Some(q) = reshape.get(&(p.id(), p.birth)) {
+        return *q;
+    }
+    let mut e = *p;
+    if !remap.is_empty() {
+        for i in 0..e.copies as usize {
+            e.dvas[i] = remap.get(&(p.dvas[i].id(), p.birth)).copied().unwrap_or(p.dvas[i]);
+        }
+    }
+    e
+}
+
 /// Combinazioni di `r` elementi da `items`.
 fn combos(items: &[usize], r: usize, out: &mut Vec<Vec<usize>>, cur: &mut Vec<usize>, start: usize) {
     if cur.len() == r {
@@ -370,6 +390,8 @@ impl Io {
             stats: Stats::default(),
             remap: BTreeMap::new(),
             remap_dirty: BTreeSet::new(),
+            reshape: BTreeMap::new(),
+            reshape_dirty: BTreeSet::new(),
             heat: BTreeMap::new(),
             autotrim: true,
         }
@@ -385,6 +407,12 @@ impl Io {
             return d;
         }
         self.remap.get(&(d.id(), birth)).copied().unwrap_or(d)
+    }
+
+    /// Puntatore effettivo del blocco, con gli indirizzi fisici attuali: il rimodellamento se
+    /// c'è, altrimenti il puntatore con i DVA tradotti dalla rilocazione.
+    pub fn eff(&self, p: &BlockPtr) -> BlockPtr {
+        effective(&self.remap, &self.reshape, p)
     }
 
     fn tier_of(&self, dev: u8) -> Tier {
@@ -550,6 +578,15 @@ impl Io {
     /// Libera tutte le colonne o copie di un blocco (posizioni attuali). Nato nella txg aperta e
     /// mai spostato: subito riusabile. Altrimenti in quarantena per `QUARANTINE` transazioni.
     pub fn free(&mut self, p: &BlockPtr) {
+        let key = (p.id(), p.birth);
+        if let Some(q) = self.reshape.remove(&key) {
+            self.reshape_dirty.insert(key);
+            for d in q.dvas() {
+                self.free_raw(d.dev, d.addr, q.dva_blocks(), 0);
+            }
+            self.heat.remove(&p.id());
+            return;
+        }
         let n = p.dva_blocks();
         for d in p.dvas() {
             let id = (d.id(), p.birth);
@@ -637,8 +674,7 @@ impl Io {
 
     // ---------- lettura ----------
 
-    fn read_at(&mut self, d: Dva, birth: u64, n: u64) -> Option<Vec<u8>> {
-        let l = self.loc(d, birth);
+    fn read_at(&mut self, l: Dva, n: u64) -> Option<Vec<u8>> {
         let slot = self.devs.get_mut(l.dev as usize)?;
         let dev = slot.dev.as_mut()?;
         if l.addr + n > slot.blocks {
@@ -649,8 +685,7 @@ impl Io {
         Some(buf)
     }
 
-    fn heal(&mut self, d: Dva, birth: u64, buf: &[u8]) {
-        let l = self.loc(d, birth);
+    fn heal(&mut self, l: Dva, buf: &[u8]) {
         if let Some(dev) = self.devs.get_mut(l.dev as usize).and_then(|s| s.dev.as_mut()) {
             if dev.write(l.addr, buf).is_ok() {
                 self.stats.healed += 1;
@@ -661,11 +696,11 @@ impl Io {
     /// Ordine di lettura delle copie di un mirror: prima i dischi veloci.
     fn read_order(&self, p: &BlockPtr) -> Vec<Dva> {
         let mut v: Vec<Dva> = p.dvas().to_vec();
-        v.sort_by_key(|d| self.tier_of(self.loc(*d, p.birth).dev) as u8);
+        v.sort_by_key(|d| self.tier_of(d.dev) as u8);
         v
     }
 
-    /// Ricostruisce una stripe. `all`: legge e controlla anche la parità (scrub). Ritorna le
+    /// Ricostruisce una stripe (puntatore effettivo). `all`: legge e controlla anche la parità (scrub). Ritorna le
     /// colonne corrette e gli indici delle colonne riparate, o `None` se il blocco è perso.
     fn stripe(&mut self, p: &BlockPtr, all: bool) -> Option<(Vec<Vec<u8>>, Vec<usize>)> {
         let k = p.data_cols();
@@ -674,7 +709,7 @@ impl Io {
         let csize = p.csize as usize;
         let mut cols: Vec<Option<Vec<u8>>> = (0..k + m).map(|_| None).collect();
         for i in 0..k {
-            cols[i] = self.read_at(p.dvas[i], p.birth, n);
+            cols[i] = self.read_at(p.dvas[i], n);
         }
         let data_ok = |cols: &[Option<Vec<u8>>]| -> bool {
             if cols[..k].iter().any(|c| c.is_none()) {
@@ -696,7 +731,7 @@ impl Io {
             return Some((v, Vec::new()));
         }
         for i in k..k + m {
-            cols[i] = self.read_at(p.dvas[i], p.birth, n);
+            cols[i] = self.read_at(p.dvas[i], n);
         }
         let erased: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_none()).collect();
         if erased.len() > m {
@@ -743,13 +778,14 @@ impl Io {
     pub fn read_stored(&mut self, p: &BlockPtr) -> Result<Vec<u8>, Error> {
         self.stats.reads += 1;
         self.touch_heat(p);
+        let p = &self.eff(p);
         if p.parity > 0 {
             let Some((cols, bad)) = self.stripe(p, false) else {
                 self.stats.lost += 1;
                 return Err(Error::Corrupt);
             };
             for &i in &bad {
-                self.heal(p.dvas[i], p.birth, &cols[i]);
+                self.heal(p.dvas[i], &cols[i]);
             }
             let mut out: Vec<u8> = cols[..p.data_cols()].concat();
             out.truncate(p.psize as usize * BS);
@@ -758,9 +794,9 @@ impl Io {
         let mut good: Option<Vec<u8>> = None;
         let mut bad: Vec<Dva> = Vec::new();
         for d in self.read_order(p) {
-            match self.read_at(d, p.birth, p.psize as u64) {
+            match self.read_at(d, p.psize as u64) {
                 Some(b) if verify(p, &b) => {
-                    if self.tier_of(self.loc(d, p.birth).dev) == Tier::Fast && self.has_tiers() {
+                    if self.tier_of(d.dev) == Tier::Fast && self.has_tiers() {
                         self.stats.fast_reads += 1;
                     }
                     good = Some(b);
@@ -774,27 +810,30 @@ impl Io {
             return Err(Error::Corrupt);
         };
         for d in bad {
-            self.heal(d, p.birth, &buf);
+            self.heal(d, &buf);
         }
         Ok(buf)
     }
 
     /// Contenuto corretto di ogni DVA (copie o colonne), per spostarlo o ricostruirlo.
     pub fn read_columns(&mut self, p: &BlockPtr) -> Result<Vec<Vec<u8>>, Error> {
-        if p.parity > 0 {
+        let e = self.eff(p);
+        if e.parity > 0 {
+            let p = &e;
             let (cols, bad) = self.stripe(p, true).ok_or(Error::Corrupt)?;
             for &i in &bad {
-                self.heal(p.dvas[i], p.birth, &cols[i]);
+                self.heal(p.dvas[i], &cols[i]);
             }
             return Ok(cols);
         }
         let b = self.read_stored(p)?;
-        Ok(alloc::vec![b; p.copies as usize])
+        Ok(alloc::vec![b; e.copies as usize])
     }
 
     /// Verifica tutte le copie o colonne (scrub) e ripara quelle danneggiate.
     /// Ritorna (riparate, perso).
     pub fn scrub_block(&mut self, p: &BlockPtr) -> (u64, bool) {
+        let p = &self.eff(p);
         if p.parity > 0 {
             return match self.stripe(p, true) {
                 None => {
@@ -803,7 +842,7 @@ impl Io {
                 }
                 Some((cols, bad)) => {
                     for &i in &bad {
-                        self.heal(p.dvas[i], p.birth, &cols[i]);
+                        self.heal(p.dvas[i], &cols[i]);
                     }
                     (bad.len() as u64, false)
                 }
@@ -812,7 +851,7 @@ impl Io {
         let mut good: Option<Vec<u8>> = None;
         let mut bad = Vec::new();
         for &d in p.dvas() {
-            match self.read_at(d, p.birth, p.psize as u64) {
+            match self.read_at(d, p.psize as u64) {
                 Some(b) if verify(p, &b) => {
                     if good.is_none() {
                         good = Some(b)
@@ -829,7 +868,7 @@ impl Io {
             Some(buf) => {
                 let n = bad.len() as u64;
                 for d in bad {
-                    self.heal(d, p.birth, &buf);
+                    self.heal(d, &buf);
                 }
                 (n, false)
             }
@@ -854,19 +893,20 @@ impl Io {
     pub fn read_unverified(&mut self, p: &BlockPtr) -> Option<Vec<u8>> {
         self.stats.reads += 1;
         self.touch_heat(p);
+        let p = &self.eff(p);
         if p.parity > 0 {
             let n = p.dva_blocks();
             let mut out = Vec::new();
             for i in 0..p.data_cols() {
-                out.extend_from_slice(&self.read_at(p.dvas[i], p.birth, n)?);
+                out.extend_from_slice(&self.read_at(p.dvas[i], n)?);
             }
             return Some(out);
         }
         let d = self.read_order(p)[0];
-        if self.has_tiers() && self.tier_of(self.loc(d, p.birth).dev) == Tier::Fast {
+        if self.has_tiers() && self.tier_of(d.dev) == Tier::Fast {
             self.stats.fast_reads += 1;
         }
-        self.read_at(d, p.birth, p.psize as u64)
+        self.read_at(d, p.psize as u64)
     }
 
     // ---------- rilocazione ----------
@@ -874,15 +914,25 @@ impl Io {
     /// Sposta il DVA `i` del blocco sul dispositivo `to` e annota la rilocazione. La vecchia
     /// posizione va in quarantena (le transazioni precedenti restano montabili).
     pub fn move_dva(&mut self, p: &BlockPtr, i: usize, content: &[u8], to: usize) -> Result<(), Error> {
-        let n = p.dva_blocks();
+        let e = self.eff(p);
+        let n = e.dva_blocks();
         let a = self.devs[to].alloc(n).ok_or(Error::NoSpace)?;
         if !self.write_at(to, a, content) {
             self.undo(&[Dva { dev: to as u8, addr: a }], n);
             return Err(Error::Io);
         }
-        let orig = p.dvas[i];
-        let cur = self.loc(orig, p.birth);
+        let cur = e.dvas[i];
         let new = Dva { dev: to as u8, addr: a };
+        let rk = (p.id(), p.birth);
+        if let Some(q) = self.reshape.get_mut(&rk) {
+            // Blocco rimodellato: si aggiorna il suo puntatore fisico.
+            q.dvas[i] = new;
+            self.reshape_dirty.insert(rk);
+            self.free_raw(cur.dev, cur.addr, n, 0);
+            self.stats.moved += 1;
+            return Ok(());
+        }
+        let orig = p.dvas[i];
         let key = (orig.id(), p.birth);
         if new == orig {
             self.remap.remove(&key);
@@ -898,8 +948,9 @@ impl Io {
     /// Dispositivo di destinazione per spostare il DVA `i`: diverso da quelli degli altri DVA
     /// del blocco se possibile, della classe voluta se possibile, con spazio.
     pub fn pick_target(&self, p: &BlockPtr, i: usize, want: Option<Tier>, exclude: usize) -> Option<usize> {
+        let p = &self.eff(p);
         let n = p.dva_blocks();
-        let others: Vec<u8> = p.dvas().iter().enumerate().filter(|(j, _)| *j != i).map(|(_, d)| self.loc(*d, p.birth).dev).collect();
+        let others: Vec<u8> = p.dvas().iter().enumerate().filter(|(j, _)| *j != i).map(|(_, d)| d.dev).collect();
         let mut c: Vec<usize> = (0..self.devs.len()).filter(|&d| d != exclude && self.devs[d].usable() && self.devs[d].free > n + 8).collect();
         if let Some(t) = want {
             c.retain(|&d| self.devs[d].tier == t);
@@ -911,6 +962,31 @@ impl Io {
             return None;
         }
         Some(best)
+    }
+
+    /// Riscrive un blocco con la disposizione che i dischi utilizzabili permettono oggi (stripe
+    /// più stretta, o mirror con la stessa tolleranza), senza toccare i genitori: il blocco
+    /// tiene identità, byte e impronta; il nuovo puntatore va nella tabella di rimodellamento.
+    pub fn reshape_block(&mut self, p: &BlockPtr) -> Result<(), Error> {
+        let e = self.eff(p);
+        let mut stored = self.read_stored(p)?;
+        stored.truncate(p.csize as usize);
+        let red = if e.parity > 0 { Red { copies: 1, parity: e.parity, hot: p.kind != KIND_DATA } } else { Red { copies: e.copies, parity: 0, hot: p.kind != KIND_DATA } };
+        let q = self.place(Prepared { stored, ptr: e }, red)?;
+        for d in e.dvas() {
+            self.free_raw(d.dev, d.addr, e.dva_blocks(), 0);
+        }
+        for d in p.dvas() {
+            let k = (d.id(), p.birth);
+            if self.remap.remove(&k).is_some() {
+                self.remap_dirty.insert(k);
+            }
+        }
+        let key = (p.id(), p.birth);
+        self.reshape.insert(key, q);
+        self.reshape_dirty.insert(key);
+        self.stats.moved += 1;
+        Ok(())
     }
 
     // ---------- space map ----------

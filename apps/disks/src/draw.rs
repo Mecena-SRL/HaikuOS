@@ -282,6 +282,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         let h = layout::header(s);
         text(c, h.x, h.y + m.pad / 2, m.big, &d.info.model, h.w, INK);
         let table = match (&d.view.table, d.health) {
+            _ if d.boot => "disco di avvio del sistema: in sola lettura".to_string(),
             (None, _) if d.view.busy => "in uso per intero dal pool di sistema".to_string(),
             (None, _) => "nessuna tabella delle partizioni".to_string(),
             (Some(_), Some(hh)) if hh.ok() => "GPT integra".to_string(),
@@ -297,7 +298,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
     c.fill(mp, BG);
     let rows = crate::app::rows(&pv);
     if rows.is_empty() {
-        let t = if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
+        let t = if d.boot { "Disco di avvio di HaikuOS" } else if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
         if pv.busy {
             c.fill(mp, Tok::A(9));
         }
@@ -552,6 +553,19 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             }
             text(c, dl.body.x, dl.ok.y - m.small - m.pad / 2, m.small, "Le operazioni partono nell'ordine mostrato.", dl.body.w, MUTED);
             ("Applicare le operazioni?", "Applica")
+        }
+        Dialog::AddDisk { choices, pick } => {
+            label(c, dl.kind, "Partizione");
+            button(c, dl.kind, choices.get(*pick).map(|x| x.2.as_str()).unwrap_or("—"), m.font, INK, BG);
+            text(c, dl.body.x, dl.format.y, m.small, "Entra nel pool di sistema a caldo: lo spazio cresce subito.", dl.body.w, INK);
+            text(c, dl.body.x, dl.name.y, m.small, "La partizione diventa di tipo Kintsugi e resta protetta finché è nel pool.", dl.body.w, MUTED);
+            ("Aggiungere al pool?", "Aggiungi")
+        }
+        Dialog::RemoveDev(n) => {
+            let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
+            text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, "I suoi dati passano prima sugli altri dischi; può volerci un po'.", dl.body.w, MUTED);
+            ("Togli dal pool", "Togli")
         }
         Dialog::ConfirmInit => {
             text(c, dl.body.x, dl.body.y, m.font, "Il disco riceverà una tabella GPT vuota.", dl.body.w, INK);

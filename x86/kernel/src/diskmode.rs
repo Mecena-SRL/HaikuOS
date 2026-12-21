@@ -54,6 +54,28 @@ impl Disks {
                         self.app.status = Some(("Passphrase errata: il volume resta bloccato".into(), true));
                     }
                 }
+                haiku_disks::pool::PoolReq::AddDisk { disk, guid } => {
+                    let r = kfs::add_disk(disk, guid);
+                    self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("Disco aggiunto al pool: ora {} dischi", self.app.pool.working()), false),
+                        Err(e) => (format!("Non aggiunto al pool: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::RemoveDisk(n) => {
+                    let r = kfs::remove_disk(n);
+                    self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("Disco tolto dal pool: ora {} dischi", self.app.pool.working()), false),
+                        Err(e) => (format!("Non tolto dal pool: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::Check => {
+                    self.app.dialog = haiku_disks::app::Dialog::Report(alloc::vec![match kfs::check() {
+                        Ok(m) => format!("Pool di sistema: {m}"),
+                        Err(e) => format!("Verifica non riuscita: {e}"),
+                    }]);
+                }
             }
         }
         quit
@@ -126,7 +148,13 @@ pub fn disk_list() -> Vec<Disk> {
             };
             let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
             let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
-            if e.busy { d.busy() } else { d }
+            if e.boot {
+                d.boot()
+            } else if e.busy {
+                d.busy()
+            } else {
+                d
+            }
         })
         .collect()
 }
