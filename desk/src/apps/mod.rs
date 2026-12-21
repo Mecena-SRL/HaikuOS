@@ -32,4 +32,5 @@ pub mod griglia;
 pub mod scena;
 pub mod iso;
 pub mod installer;
+pub mod proprieta;
 pub(crate) mod office_files;

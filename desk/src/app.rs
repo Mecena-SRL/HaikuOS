@@ -64,6 +64,8 @@ pub enum AppKind {
     Installer,
     /// Installa HaikuOS: solo dalla chiavetta live; lo apre il kernel (`Desk::take_external`), fuori da `ALL_APPS`.
     Setup,
+    /// Proprietà di un file in una finestra a parte (`apps::proprieta`), fuori da `ALL_APPS`.
+    Proprieta,
 }
 
 pub const ALL_APPS: [AppKind; 29] =
@@ -105,6 +107,7 @@ impl AppKind {
             AppKind::Officina => "Officina",
             AppKind::Installer => "Installa",
             AppKind::Setup => "Installa HaikuOS",
+            AppKind::Proprieta => "Proprietà",
         })
     }
     pub fn icon(self) -> AppIcon {
@@ -122,6 +125,7 @@ impl AppKind {
             AppKind::About => AppIcon::Logo,
             AppKind::Disks => AppIcon::Disk,
             AppKind::Setup => AppIcon::Logo,
+            AppKind::Proprieta => AppIcon::Files,
             AppKind::Fonts => AppIcon::Editor,
             AppKind::Browser => AppIcon::Browser,
             AppKind::Calendar => AppIcon::Calendar,
@@ -182,6 +186,7 @@ impl AppKind {
             AppKind::Browser => "browser web internet siti pagine safari firefox chrome navigare",
             AppKind::Installer => "installa pacchetto hpk app programmi",
             AppKind::Setup => "installa haikuos sistema disco chiavetta live",
+            AppKind::Proprieta => "proprietà informazioni file dettagli",
             AppKind::Disks => "dischi partizioni formatta volumi ssd hdd nvme sata usb raid kintsugi gparted utility disco",
         }
     }
@@ -241,6 +246,13 @@ pub fn apps_for_file(k: &Kind, name: &str) -> Vec<AppKind> {
 }
 
 /// Estensione del nome in minuscolo, senza il punto («» se non c'è): la chiave delle app predefinite.
+/// L'app predefinita di un file: quella scelta dalla persona per l'estensione, se lo sa aprire,
+/// se no quella del sistema.
+pub fn app_predefinita(k: &Kind, name: &str, scelte: &[(String, AppKind)]) -> AppKind {
+    let (v, e) = (apps_for_file(k, name), estensione(name));
+    scelte.iter().find(|p| p.0 == e && v.contains(&p.1)).map_or(v[0], |p| p.1)
+}
+
 pub fn estensione(name: &str) -> String {
     name.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(String::new(), |(_, e)| e.to_ascii_lowercase())
 }

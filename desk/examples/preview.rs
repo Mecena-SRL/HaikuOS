@@ -281,33 +281,41 @@ fn main() {
         shot(&mut d, &dir, "apricon_impostazioni");
     }
     if want("proprieta") {
-        // Menu del file intero e foglio «Proprietà» (scrivania, nome da cambiare, File).
+        // Menu del file e Proprietà in finestre a parte (Ivan, 21/12/2026): Generale, Dettagli, nome
+        // da cambiare, due finestre insieme.
+        use haiku_desk::apps::proprieta::{Proprieta, SCHEDA};
         let mut d = new(12);
         d.settle();
         let jpg = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+        let txt = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
         let r = d.desk_icon_rect(jpg).unwrap();
         d.right(r.cx(), r.cy());
         snap(&mut d, &dir, "prop_menu");
         d.key(Key::Esc, Mods::default());
         d.fs.node_mut(jpg).tags = 0b101;
         d.proprieta(jpg, false);
-        snap(&mut d, &dir, "prop_foto");
+        shot(&mut d, &dir, "prop_foto");
+        let id = *d.window_ids().last().unwrap();
+        let a = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Proprieta;
+        if let Some(t) = unsafe { &*a }.zona(SCHEDA + 1) {
+            d.click(t.cx(), t.cy());
+            d.pointer(t.x - 160, t.y + 220);
+        }
+        snap(&mut d, &dir, "prop_dettagli");
+        if let Some(t) = unsafe { &*a }.zona(SCHEDA) {
+            d.click(t.cx(), t.cy());
+        }
         d.proprieta(jpg, true);
         snap(&mut d, &dir, "prop_nome");
         d.key(Key::Esc, Mods::default());
-        d.key(Key::Esc, Mods::default());
-        let id = d.open(AppKind::Files, Some(d.fs.desktop));
-        d.settle();
-        let txt = d.fs.lookup(d.fs.desktop, "Benvenuto.txt").unwrap();
-        d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
-        let f = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Files;
-        if let Some(c) = unsafe { &mut *f }.cell(txt) {
-            d.right(c.cx(), c.cy());
-            snap(&mut d, &dir, "prop_menu_file");
-            d.key(Key::Esc, Mods::default());
-        }
+        // Due finestre insieme: una per file, si spostano.
         d.proprieta(txt, false);
-        snap(&mut d, &dir, "prop_testo");
+        d.settle();
+        let ids = d.window_ids();
+        let (w, h) = (d.dw, d.dh);
+        d.set_frame(ids[0], haiku_desk::geom::Rect::new(w / 2 - 470, 110, 440, 380));
+        d.set_frame(ids[1], haiku_desk::geom::Rect::new(w / 2 + 30, 170, 440, 380));
+        shot(&mut d, &dir, "prop_due");
     }
     if want("isola") {
         // Isola dell'app allungata con la sezione Formato aperta (docs/carta-e-luce.md, Isole).
