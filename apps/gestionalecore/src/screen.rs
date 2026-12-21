@@ -1,7 +1,7 @@
 //! Schermate del Costruttore (docs/costruttore.md §12): righe `screen` del `.hbase` disegnate come elementi.
 //! Ogni elemento è una frase separata da tab: `tile Etichetta|sum(Campo) where …`, `chart Vista|Campo`,
 //! `list Vista`, `board Vista`, `calendar Vista`, `thread Tabella of Collegamento`, `script Tabella.Campo by Campo`,
-//! `editor Tabella.Campo`, `form Tabella`, `button Etichetta|…`, `input Campo`. Quel che non si sa disegnare si salta.
+//! `editor Tabella.Campo`, `strips Tabella by Collegamento`, `form Tabella`, `button Etichetta|…`, `input Campo`. Quel che non si sa disegnare si salta.
 use super::*;
 use crate::draw::{label, rect, user};
 use haiku_testo::draw::{ACCENT, PICK, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
@@ -60,6 +60,7 @@ impl Gestionale {
             y = match verb {
                 "chart" | "list" | "board" | "calendar" => self.el_list(o, x0, y, aw, fs, verb == "chart", rest),
                 "thread" => self.el_thread(o, x0, y, aw, r[3], fs, rest),
+                "strips" => self.el_strips(o, x0, y, aw, r[3], fs, rest),
                 "script" | "editor" => self.el_text(o, x0, y, aw, r[3], fs, verb == "script", rest),
                 "button" => {
                     let l = rest.split('|').next().unwrap_or(rest);
@@ -78,6 +79,92 @@ impl Gestionale {
                 _ => y,
             };
         }
+    }
+
+    /// Dove va quel che si scrive in un `editor`/`script` (`Tabella.Campo by Campo`): il documento scelto o il
+    /// primo; nel copione l'ultima scena.
+    pub(crate) fn page_row(&self, rest: &str) -> Option<(usize, usize, usize)> {
+        let path = rest.split(' ').next()?;
+        let (tn, fname) = path.split_once('.')?;
+        let t = self.base.table(tn)?;
+        let tb = &self.base.tables[t];
+        let f = tb.field(fname)?;
+        let r = match rest.split(" by ").nth(1).and_then(|n| tb.field(n)) {
+            Some(n) => (0..tb.rows.len()).max_by_key(|&r| tb.rows[r].cells[n].parse::<u32>().unwrap_or(0))?,
+            None => self.sel.filter(|&s| self.t == t && s < tb.rows.len()).or((!tb.rows.is_empty()).then_some(0))?,
+        };
+        Some((t, r, f))
+    }
+
+    /// Piano di lavorazione a strisce (come Movie Magic): `Scene by Giorno di ripresa`. Una striscia per scena,
+    /// colorata come sul set (interno giorno bianca, esterno giorno gialla, interno notte azzurra, esterno notte
+    /// verde); a fine giorno la striscia scura con le pagine in ottavi. In fondo le scene ancora da fissare.
+    #[allow(clippy::too_many_arguments)]
+    fn el_strips(&mut self, o: &mut Vec<u8>, x: i32, y: i32, w: i32, bottom: i32, fs: i32, rest: &str) -> i32 {
+        let (tn, by) = rest.split_once(" by ").unwrap_or((rest, ""));
+        let Some(t) = self.base.table(tn.trim()) else { return y };
+        let tb = &self.base.tables[t];
+        let Some(day) = tb.field(by.trim()) else { return y };
+        let (num, pag, who) = (tb.field("Numero"), tb.field("Pagine"), tb.fields.iter().position(|f| f.name == "Personaggi"));
+        let Kind::Link(dn) = tb.fields[day].kind.clone() else { return y };
+        let days: Vec<(u32, String)> = self.base.table(&dn).map_or(Vec::new(), |d| self.base.tables[d].rows.iter().map(|r| (r.id, String::from(r.cells.first().map_or("", |c| c.as_str())))).collect());
+        let eighths = |p: f64| {
+            let n = (p * 8.0 + 0.5) as i64;
+            match (n / 8, n % 8) {
+                (0, k) => format!("{k}/8"),
+                (i, 0) => format!("{i}"),
+                (i, k) => format!("{i} {k}/8"),
+            }
+        };
+        let sh = fs * 2 + 4;
+        let mut yy = y;
+        let mut groups: Vec<(String, Vec<usize>)> = days.iter().map(|(id, n)| (n.clone(), (0..tb.rows.len()).filter(|&r| tb.rows[r].cells[day].split(',').any(|x| x.parse() == Ok(*id))).collect())).collect();
+        groups.push((String::from("Da fissare"), (0..tb.rows.len()).filter(|&r| tb.rows[r].cells[day].is_empty()).collect()));
+        for (g, rows) in groups {
+            if rows.is_empty() && g == "Da fissare" {
+                continue;
+            }
+            let mut tot = 0.0;
+            for ri in rows {
+                if yy > bottom - sh * 2 {
+                    return bottom;
+                }
+                let head = tb.title(ri).to_uppercase();
+                let ext = head.starts_with("EST") || head.starts_with("EXT");
+                let night = head.contains("NOTTE") || head.contains("NIGHT");
+                let c = match (ext, night) {
+                    (false, false) => WINDOW,
+                    (true, false) => 13,
+                    (false, true) => PICK,
+                    (true, true) => 22,
+                };
+                rect(o, [x - 1, yy - 1, w + 2, sh + 2], 4, SEP);
+                rect(o, [x, yy, w, sh], 3, c);
+                let ty = yy + (sh - fs * 5 / 4) / 2;
+                let n = num.map_or(String::new(), |k| tb.rows[ri].cells[k].clone());
+                user(o, x + 10, ty, fs * 3, fs, TEXT, 1, &n);
+                user(o, x + fs * 3, ty, w * 2 / 5, fs, TEXT, 1, &head);
+                let p = pag.and_then(|k| match self.base.value(t, ri, k) {
+                    Some(Val::Num(v)) => Some(v),
+                    _ => None,
+                });
+                tot += p.unwrap_or(0.0);
+                if let Some(Val::List(l)) = who.and_then(|k| self.base.value(t, ri, k)) {
+                    user(o, x + w * 2 / 5 + fs * 4, ty, w * 2 / 5, fs - 1, TEXT2, 0, &l.join(", "));
+                }
+                if let Some(p) = p {
+                    label(o, x, ty, w - 12, fs - 1, TEXT2, 2 | 4, &eighths(p));
+                }
+                self.hits.push(([x, yy, w, sh], Hit::Go(t, ri)));
+                yy += sh + 2;
+            }
+            // Fine del giorno: la striscia scura.
+            rect(o, [x, yy, w, sh], 3, 15);
+            let txt = if g == "Da fissare" { g.clone() } else { format!("Fine di {} · {} pagine", g.to_lowercase(), eighths(tot)) };
+            user(o, x + 12, yy + (sh - fs * 5 / 4) / 2, w - 24, fs, 18, 1, &txt);
+            yy += sh + 10;
+        }
+        yy
     }
 
     /// Elenco (o grafico a barre) di una vista con nome: `Vista|Campo` somma il campo per gruppo.
@@ -178,16 +265,22 @@ impl Gestionale {
         if let Some(n) = rest.split(" by ").nth(1).and_then(|n| tb.field(n)) {
             order.sort_by_key(|&r| tb.rows[r].cells[n].parse::<u32>().unwrap_or(u32::MAX));
         }
+        let target = self.page_row(rest);
         for ri in if script { order } else { order.into_iter().take(1).collect() } {
             if script {
                 user(o, ix, yy, iw, fs, TEXT, 1, &tb.title(ri).to_uppercase());
                 yy += fs * 2;
             }
-            for l in tb.rows[ri].cells[f].lines() {
+            let mut text = tb.rows[ri].cells[f].clone();
+            if target == Some((t, ri, f)) {
+                text.push('|');
+            }
+            let n = (iw * 2 / fs).max(10) as usize;
+            let lines: Vec<String> = text.split('\n').flat_map(|l| if l.chars().count() > n { officina::wrap(l, n) } else { alloc::vec![String::from(l)] }).collect();
+            for s in lines {
                 if yy > bottom - fs * 4 {
                     return bottom;
                 }
-                let s: String = l.chars().take(120).collect();
                 match () {
                     _ if s.is_empty() => {}
                     _ if !script && s.starts_with('#') => user(o, ix, yy, iw, fs + 6, TEXT, 1, s.trim_start_matches('#').trim()),
@@ -199,7 +292,7 @@ impl Gestionale {
             }
             yy += fs;
         }
-        let _ = PICK;
-        yy
+        // La pagina arriva in fondo: il resto della schermata non ci va sopra.
+        if script { yy } else { bottom }
     }
 }

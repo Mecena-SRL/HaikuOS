@@ -15,6 +15,8 @@ haiku-setup = { path = "../setup" }
 haiku-server = { path = "../server" }
 haiku-accounts = { path = "../accounts" }
 haiku-caps = { path = "../caps" }
+# Pacchetti nativi .hpk (Installa).
+haiku-pkg = { path = "../pkg", features = ["alloc"] }
 haiku-phonecore = { path = "../apps/phonecore" }
 haiku-strumenti = { path = "../apps/strumenti" }
 haiku-testo = { path = "../apps/testocore" }

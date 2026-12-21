@@ -1,6 +1,6 @@
 # Formato pacchetto nativo HaikuOS (`.hpk`)
 
-Stato: proposta (15/12/2026); passi 1-3 fatti (crate `pkg/`, comando `hdev hpk`), passo 4 in parte (21/12/2026). Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
+Stato: proposta (15/12/2026); passi 1-3, 5 e 6 fatti (crate `pkg/`, comando `hdev hpk`, `pkg::install`, app Installa), passo 4 in parte (21/12/2026). Ivan decide filosofia e linguaggi; i dettagli sotto li ho scelti io.
 
 ## 1. Idea in breve
 
@@ -97,7 +97,7 @@ Disinstallazione: stessa app, elenco «Installate», cancella la cartella e i pe
 |---|---|---|
 | Lettore/verifica `no_std` | `pkg/` (`haiku-pkg`, **fatto**) | Condiviso da kernel e installer; `pack` con la feature `alloc` |
 | Strumento `hdev hpk` | `devtools/src/hpk.rs` (**fatto**) | std, solo sull'host |
-| Wizard | `apps/installer/` | Come `apps/disks`, `no_std` + `alloc` |
+| Wizard | `desk/src/apps/installer.rs` (**fatto**) | App della scrivania, come le altre |
 | Permessi | `desk/src/perms.rs` | Già esistente |
 
 Su GBA (288 KB) niente wizard: le app sono cartucce, non servono `.hpk`.
@@ -108,8 +108,8 @@ Su GBA (288 KB) niente wizard: le app sono cartucce, non servono `.hpk`.
 2. **Fatto:** parser del manifest TOML minimo (`pkg/src/manifest.rs`: solo chiavi sopra; campi ignoti o ripetuti = errore). 6 prove in `pkg/tests/hpk.rs`; compila `no_std` per x86-64 e aarch64.
 3. **Fatto:** `hdev hpk` (`devtools/src/hpk.rs`) con `build` (anche con cargo), `info`, `sign-root`; prova su pacchetto creato e riletto, e a mano con l'ELF vero di `apps/ciao`.
 4. **In parte:** catena di firma. Fatti `sign-root`, controllo della catena in `pkg/` e `pkg::root_key()` (`HAIKU_PKG_ROOTKEY` a compilazione). Manca: generare la chiave radice vera e tenerla nei secret GitHub, come la chiave degli aggiornamenti.
-5. Installazione transazionale in `~/Applications` (cartella temporanea → rinomina), con rollback. Test con disco finto.
-6. Wizard `apps/installer/` a cinque schermate (verifica, permessi, dove, installa, fine), più «Apri» senza installare.
+5. **Fatto:** installazione transazionale (`pkg/src/install.rs`, feature `alloc`): `install` scrive in `<base>/.<id>.new`, sposta la vecchia in `.<id>.old`, rinomina; aggiornamento solo con versione più alta e stessa chiave di sviluppatore; `uninstall`. Il disco è il tratto `Store` (adattatori per Kintsugi e `desk` nel passo 6). Prova con disco finto che fa fallire ogni singola operazione: il disco resta identico a prima.
+6. **Fatto (senza «Apri»):** app «Installa» in `desk/src/apps/installer.rs` (`AppKind::Installer`, si apre col doppio clic su un `.hpk`): Verifica → Permessi (interruttori, salvati in `perms.rs` con l'`id`) → Dove (solo per me; «per tutti» solo se la persona è amministratore) → Fatto, o Errore con il motivo. `FsStore` adatta l'albero di `desk` al tratto `Store`. Anteprime: `cargo run --release --example preview -- 1280 800 DIR installa`. Manca: «Apri» senza installare (serve avviare un ELF dal pacchetto nella sandbox, passo 8), conferma amministratore con password per «per tutti», scrittura su Kintsugi nel kernel.
 7. Permessi: collegare l'interruttore allo stesso store di `perms.rs`; test che un permesso spento blocchi la chiamata.
 8. Menu Applicazioni legge `~/Applications` e `/Applications`; voce «Installate» per disinstallare.
 9. Prova in QEMU x86-64: installare un `.hpk` di prova (app «Ciao» già in `apps/ciao`), avviarla, disinstallarla.

@@ -200,6 +200,29 @@ fn isole_da(items: &[(Rect, usize)], fr: Option<Rect>, st: &[Rect]) -> [Rect; 3]
     [all.inset_xy(-2, 0), st[0].inset_xy(-6, 0), st[1..].iter().fold(st[1], |u, r| u.union(r)).inset_xy(-2, 0)]
 }
 
+/// Quel che c'è sotto i quattro angoli del foglio `f` (pixel del dispositivo, dentro il ritaglio).
+fn sotto_angoli(p: &Painter, f: Rect, rad: i32) -> Vec<(Rect, Vec<u32>)> {
+    let d = p.dev(f);
+    let k = p.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+    [(d.x, d.y), (d.r() - k, d.y), (d.x, d.b() - k), (d.r() - k, d.b() - k)].into_iter().map(|(x, y)| grab(p, Rect::new(x, y, k, k))).collect()
+}
+
+/// Fuori dal raggio torna quel che c'era sotto (`sotto_angoli`): esatto anche sopra altri fogli,
+/// con l'alone del foglio intorno all'angolo.
+fn angoli(p: &mut Painter, f: Rect, rad: i32, sotto: &[(Rect, Vec<u32>)]) {
+    let d = p.dev(f);
+    let k = p.d(rad).min(d.w / 2).min(d.h / 2).max(0);
+    for (q, px) in sotto {
+        for (j, (x, y)) in (q.y..q.b()).flat_map(|y| (q.x..q.r()).map(move |x| (x, y))).enumerate() {
+            let a = 255 - Painter::rr_cov(x, y, &d, k);
+            if a > 0 {
+                let o = y as usize * p.stride + x as usize;
+                p.buf[o] = mix(p.buf[o], px[j], a);
+            }
+        }
+    }
+}
+
 /// Colore del cerchio `k` e del suo segno: pieno se `vivo` (foglio davanti o puntatore sopra), più
 /// profondo col passaggio `t` 0..=255, scuro se premuto (`giu`); grigio sui fogli dietro.
 fn ctl_col(th: &Theme, k: usize, vivo: bool, t: i32, giu: bool) -> (Color, Color) {
@@ -891,6 +914,7 @@ impl Desk {
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
+            AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
         }
     }
 
@@ -2554,6 +2578,12 @@ impl Desk {
             [_, (b, kb, t1)] if (b, kb) == (id, k + 1) => 255 - e(t1),
             _ => 0,
         }
+    }
+
+    /// Dal bordo al primo puntino della presa: sulla diagonale, a 6 dentro la curva dell'angolo.
+    pub(crate) fn presa_o(&self) -> i32 {
+        let r = self.win_rad();
+        r - (r - 6) * 181 / 256
     }
 
     /// Raggio degli angoli del foglio: coi tre cerchi è concentrico al primo (20 di base).
@@ -5577,7 +5607,6 @@ impl Desk {
         }
         // q013: angoli arrotondati solo se fluttuante.
         let rad = if full { 0 } else { self.win_rad() };
-        let old_clip = p.clip_dev();
         if !full {
             let (blur, dy, a) = match self.cfg.shadow {
                 crate::config::Shadow::Thin => (8, 1, 60),
@@ -5594,6 +5623,8 @@ impl Desk {
             p.shadow(f, rad, blur, dy / 3, rgba(th.shadow, a));
         }
         let seal = self.seal();
+        // Quel che c'è sotto gli angoli (altri fogli, l'alone): il contenuto è rettangolare, poi torna.
+        let sotto = sotto_angoli(p, f, rad);
         p.rrect(f, rad, th.window);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
         let tbh = self.top_h(i);
@@ -5668,11 +5699,7 @@ impl Desk {
             }
             p.restore(old);
         }
-        // Angoli: ripristina lo sfondo fuori dal raggio (il contenuto è rettangolare).
-        let _ = old_clip;
-        if !full && rad > 0 {
-            self.round_corners(p, f, rad);
-        }
+        angoli(p, f, rad, &sotto);
         if !full {
             p.stroke(f, rad, 1, if th.dark { rgba(0xFFFFFF, 30) } else { rgba(0x000000, 30) });
         }
@@ -5724,33 +5751,6 @@ impl Desk {
         }
     }
 
-    /// Smussa gli angoli: rimette lo sfondo fuori dal raggio (il contenuto è rettangolare).
-    fn round_corners(&mut self, p: &mut Painter, f: Rect, rad: i32) {
-        let k = 0.5523f32;
-        let d = p.dev(f);
-        let rd = p.d(rad) as f32;
-        let corners = [(d.x as f32, d.y as f32, 1.0, 1.0), (d.r() as f32, d.y as f32, -1.0, 1.0), (d.x as f32, d.b() as f32, 1.0, -1.0), (d.r() as f32, d.b() as f32, -1.0, -1.0)];
-        for (x, y, sx, sy) in corners {
-            self.wall_under(p, &[Seg::M(x, y), Seg::L(x + sx * rd, y), Seg::C(x + sx * rd * (1.0 - k), y, x, y + sy * rd * (1.0 - k), x, y + sy * rd), Seg::Z]);
-        }
-    }
-
-    /// Rimette lo sfondo della scrivania sotto un tracciato in pixel del dispositivo. Esatto per la
-    /// finestra più in basso; sopra altre finestre si vede 1-2 px di sfondo, accettabile.
-    fn wall_under(&self, p: &mut Painter, segs: &[Seg]) {
-        let (Some((_, _, _, w)), Some(m)) = (self.wall.as_ref(), crate::raster::path_mask(segs, 1.0, 1.0, 0.0, 0.0)) else { return };
-        let mr = Rect::new(m.ox, m.oy, m.w, m.h).intersect(&p.clip_dev()).intersect(&Rect::new(0, 0, w.w, w.h));
-        for yy in mr.y..mr.b() {
-            for xx in mr.x..mr.r() {
-                let a = m.a[((yy - m.oy) * m.w + (xx - m.ox)) as usize] as u32;
-                if a > 0 {
-                    let o = yy as usize * p.stride + xx as usize;
-                    p.buf[o] = over(p.buf[o], w.px[(yy * w.w + xx) as usize], a);
-                }
-            }
-        }
-    }
-
     /// Sigillo, ☰ e angolo piegato dell'intestazione (Carta e luce). Il sigillo è pieno d'inchiostro
     /// sul foglio attivo e solo un contorno sugli altri; la × compare al passaggio.
     fn paint_seal(&mut self, p: &mut Painter, i: usize, focus: bool) {
@@ -5766,11 +5766,12 @@ impl Desk {
             ctl_sign(p, k, cx, cy, d, t, false, s);
         }
         if !self.wins[i].full {
-            // Presa: tre file di puntini nell'angolo in basso a destra.
-            let (gx, gy, c) = (f.r() - 5, f.b() - 5, mix(th.window, th.text, 40));
+            // Presa: sei puntini tondi a triangolo, il primo a 6 dalla curva dell'angolo.
+            let (o, c) = (self.presa_o(), mix(th.window, th.text, 40));
             for a in 0..3 {
                 for b in 0..3 - a {
-                    p.fill(Rect::new(gx - 2 - a * 4, gy - 2 - b * 4, 2, 2), c);
+                    let (x, y) = ((f.r() - o - a * 4) * 16, (f.b() - o - b * 4) * 16);
+                    p.seg(x, y, x, y, 36, c);
                 }
             }
         }
@@ -7390,6 +7391,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
+        AppKind::Installer => "Installa le app dai pacchetti .hpk",
         AppKind::Server => "Servizi, utenti, condivisioni",
     }
 }

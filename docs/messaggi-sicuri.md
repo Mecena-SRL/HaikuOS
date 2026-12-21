@@ -209,3 +209,6 @@ Oltre all'intervallo delle finestre: interruttore Modo Fantasma (id 621), relay 
 
 ### 11.u Ritocchi visivi (20/12)
 Controllo in quattro forme (scena `preview … messaggi`): il testo delle bolle e delle carte era centrato per un errore (larghezza passata al disegno), ora sta a sinistra; gli adesivi si centrano nella tessera e non si tagliano; «SMS» sta accanto all'ora nell'elenco; lo sfondo vettoriale è più leggero.
+
+### 11.t Ritocchi dal controllo qualità (21/12)
+Sfondo spento di default; niente coda quadrata sulle bolle con bordo; orari oltre un giorno = data breve («12 gen»); riga selezionata dell'elenco col colore PICK come Appunti e Password.

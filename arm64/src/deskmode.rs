@@ -1,8 +1,8 @@
 //! La scrivania di HaikuOS su ARM64 (feature `desk`): lo stesso `haiku-desk` dell'x86-64,
 //! disegnato nel framebuffer ramfb e comandato dal tablet virtio-input (tocco = puntatore col
 //! pulsante sinistro). Non c'è ancora la tastiera, né rete, disco o orologio vero: l'ora parte da
-//! una data fissa e avanza col timer. Mai provata su una macchina (QEMU ARM64 non è disponibile
-//! dove è stata scritta): compila, il resto è da verificare.
+//! una data fissa e avanza col timer. Provata in QEMU ARM64 (parte, disegna, risponde al tocco, ma lenta:
+//! un fotogramma impiega secondi nell emulatore); su una macchina vera non è mai stata provata.
 use crate::multitouch::Contact;
 use crate::{fb, timer, vinput};
 use haiku_desk::input::Event;

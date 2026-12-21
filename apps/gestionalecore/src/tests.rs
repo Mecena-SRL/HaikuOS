@@ -134,6 +134,34 @@ fn chat_e_prova() {
     let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
     g.today = "2026-12-21".into();
     assert_eq!(g.rule_test(0), "«Avvisami» oggi scatterebbe 1 volta: N. 1 · Rossi Srl.");
+    // Le regole scattano: l'avviso del giorno, e «Pagata» spuntata porta lo Stato a Pagata.
+    assert_eq!(g.avvisi(), vec![String::from("Fattura 1 di Rossi Srl scade il 28/12/2026")]);
+    g.open_table(g.base.table("Fatture").unwrap());
+    (g.sel, g.col) = (Some(0), 8);
+    g.key(13);
+    assert_eq!(g.base.tables[g.t].rows[0].cells[4], "Pagata");
+    assert!(g.msg.contains("Stato = Pagata") && g.base.filo.last().unwrap().1.contains("«Pagata»"));
+    // Dalla scheda della fattura: «+ Nuova riga» nelle Righe, già collegata, si scrive subito.
+    let mut o = Vec::new();
+    g.m.w = 1280;
+    g.paint(&mut o);
+    let ct = g.base.table("Righe").unwrap();
+    assert!(g.hits.iter().any(|h| h.1 == Hit::NewChild(ct)));
+    g.click_hit(Hit::NewChild(ct));
+    assert_eq!((g.t, g.edit.as_deref()), (ct, Some("")));
+    let r = g.sel.unwrap();
+    assert_eq!(g.base.tables[ct].rows[r].cells[1], "1");
+    // La fattura per lo SDI: la scrivania la scrive nei Documenti.
+    g.open_table(g.base.table("Fatture").unwrap());
+    g.sel = Some(0);
+    g.menu(18);
+    assert_eq!(g.export, Some(2));
+    // Numerazione per anno: la prima fattura del 2027 è la 1, il giorno è oggi.
+    let f = g.base.table("Fatture").unwrap();
+    let n = g.base.add_row_oggi(f, "2027-01-02");
+    assert_eq!((g.base.tables[f].rows[n].cells[0].as_str(), g.base.tables[f].rows[n].cells[2].as_str()), ("1", "2027-01-02"));
+    let n = g.base.add_row_oggi(f, "2026-12-21");
+    assert_eq!(g.base.tables[f].rows[n].cells[0], "3");
 }
 
 /// Officina: schermata nuova, elementi posati per nome, il dietro si fa da sé, una domanda, il Filo.
@@ -166,4 +194,60 @@ fn officina() {
     let mut o = Vec::new();
     g.paint(&mut o);
     assert_eq!(officina::tabella_della("Scheda cliente"), "Clienti");
+    // Sposta Totale in cima (frecce), poi trascina Cliente sul primo posto; Canc toglie dal davanti.
+    g.click_hit(Hit::Piece(4));
+    g.key(haiku_testo::K_UP);
+    let form = |g: &Gestionale| officina::form_of(&g.base.screens[0].1).unwrap().1;
+    assert_eq!(form(&g)[3], "Totale");
+    let r = g.hits.iter().find(|h| matches!(h.1, Hit::Piece(0))).unwrap().0;
+    g.click_hit(Hit::Piece(1));
+    assert!(g.drop_at(r[0] + 2, r[1] + 2));
+    assert_eq!(form(&g)[0], "Scadenza");
+    g.key(haiku_testo::K_DEL);
+    assert_eq!(form(&g).len(), 4);
+    assert!(g.base.tables[f].field("Scadenza").is_some());
+    g.menu(33);
+    typed(&mut g, "manca la numerazione");
+    assert_eq!(g.base.filo.last().unwrap().1, "nota: manca la numerazione");
+    g.screen = None;
+    g.resume();
+    assert_eq!(g.screen, Some(0));
+    g.menu(34);
+    g.paint(&mut o);
+    assert!(g.map && g.hits.iter().any(|h| matches!(h.1, Hit::Map)));
+    let b = Base::parse(haiku_archivio::piano::PROGRAMMI[0].2);
+    let f = b.table("Fatture").unwrap();
+    assert!(officina::tables_in(&b, &b.rules[0].1).contains(&f));
+    assert!(!officina::tables_in(&b, &b.screens[0].1).is_empty());
+}
+
+/// Come Movie Magic e come Word: la striscia per giorni di ripresa, e si scrive davvero nella pagina e nel copione.
+#[test]
+fn produzione_e_pagina() {
+    use haiku_archivio::piano::PROGRAMMI;
+    let mut g = Gestionale::new(Base::parse(PROGRAMMI[7].2));
+    g.m.w = 1280;
+    g.m.h = 900;
+    g.screen = Some(0);
+    let mut o = Vec::new();
+    g.paint(&mut o);
+    let s = g.base.table("Scene").unwrap();
+    assert_eq!(g.hits.iter().filter(|h| matches!(h.1, Hit::Go(t, _) if t == s)).count(), 5);
+    assert_eq!(g.base.tables[g.base.table("Giorni").unwrap()].rows.len(), 2);
+    // Copione: si scrive in fondo all'ultima scena; un Annulla toglie tutta la frase.
+    g.screen = Some(2);
+    for c in "\nMARTA\nBuongiorno.".chars() {
+        g.key(if c == '\n' { 13 } else { c as u32 });
+    }
+    assert!(g.base.tables[s].rows[4].cells[g.base.tables[s].field("Testo").unwrap()].ends_with("tardi.\nMARTA\nBuongiorno."));
+    g.menu(10);
+    assert!(g.base.tables[s].rows[4].cells[5].ends_with("tardi."));
+    // Lettere: la pagina del documento.
+    let mut g = Gestionale::new(Base::parse(PROGRAMMI[3].2));
+    g.screen = Some(0);
+    for c in " Cordiali saluti".chars() {
+        g.key(c as u32);
+    }
+    assert!(g.base.tables[0].rows[0].cells[5].ends_with("gennaio. Cordiali saluti"));
+    g.paint(&mut o);
 }

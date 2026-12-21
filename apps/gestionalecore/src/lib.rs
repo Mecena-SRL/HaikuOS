@@ -47,6 +47,8 @@ pub enum Ask {
     /// Officina: nome della schermata nuova, nome dell'elemento (`ELEMENTI`).
     NewScreen,
     Element(usize),
+    /// Officina: una nota tua nel Filo.
+    Note,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +73,12 @@ pub(crate) enum Hit {
     NewScreen,
     Element(usize),
     Answer(usize),
+    /// Officina: un elemento posato sulla schermata (si sceglie, si trascina).
+    Piece(usize),
+    /// Officina: apre o chiude la mappa del programma.
+    Map,
+    /// Scheda: riga nuova nella tabella figlia, già collegata alla riga aperta.
+    NewChild(usize),
 }
 
 pub struct Gestionale {
@@ -93,6 +101,12 @@ pub struct Gestionale {
     pub officina: bool,
     /// Domande di Officina in attesa (la prima si mostra).
     pub domande: Vec<haiku_archivio::deduci::Domanda>,
+    /// Officina: elemento scelto sulla schermata (frecce lo spostano, Canc lo toglie).
+    pub piece: Option<usize>,
+    /// Officina: la mappa di tutto il programma al posto della schermata.
+    pub map: bool,
+    /// Si sta scrivendo in una pagina: un solo Annulla per tutta la frase (si azzera a ogni clic).
+    writing: bool,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -105,7 +119,7 @@ pub struct Gestionale {
     pub page: bool,
     /// Ultimo avviso (numero sbagliato…).
     pub msg: String,
-    /// Per la scrivania: importa da Scaricati; esporta la vista (0 PDF, 1 CSV).
+    /// Per la scrivania: importa da Scaricati; esporta la vista (0 PDF, 1 CSV) o la fattura scelta (2 XML SDI).
     pub want_import: bool,
     pub export: Option<u8>,
     undo: Vec<Base>,
@@ -154,7 +168,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -253,7 +267,7 @@ impl Gestionale {
 
     pub fn new_row(&mut self) {
         self.snap();
-        let r = self.base.add_row(self.t);
+        let r = self.base.add_row_oggi(self.t, &self.today);
         (self.sel, self.col) = (Some(r), 0);
         self.edit = Some(String::new());
         self.page = self.narrow();
@@ -269,10 +283,12 @@ impl Gestionale {
         let before = self.base.clone();
         match self.base.set(self.t, r, self.col, &text) {
             Ok(()) => {
+                let prima = before.tables[self.t].rows[r].cells[self.col].clone();
                 self.undo.push(before);
                 self.changed = true;
                 self.edit = None;
                 self.msg.clear();
+                self.fire(r, self.col, &prima);
                 true
             }
             Err(e) => {
@@ -286,14 +302,31 @@ impl Gestionale {
         }
     }
 
+    /// Il campo `f` della riga `r` è cambiato: le regole `becomes` scattano, il Filo lo annota, l'avviso lo dice.
+    fn fire(&mut self, r: usize, f: usize, prima: &str) {
+        let done = haiku_archivio::regole::dopo(&mut self.base, self.t, r, f, prima, &show);
+        if !done.is_empty() {
+            self.msg = done.join(" · ");
+            for d in done {
+                self.note(d);
+            }
+        }
+    }
+
+    /// Avvisi delle regole a tempo per oggi (la scrivania li mostra una volta al giorno).
+    pub fn avvisi(&self) -> Vec<String> {
+        haiku_archivio::regole::avvisi(&self.base, &self.today, &show)
+    }
+
     fn start_edit(&mut self) {
         let Some(r) = self.sel else { return };
         match self.base.tables[self.t].fields[self.col].kind {
             Kind::Formula(_) | Kind::Rollup(_) => self.msg = "Questo campo si calcola da solo.".into(),
             Kind::Bool => {
                 self.snap();
-                let now = self.base.tables[self.t].rows[r].cells[self.col].is_empty();
-                let _ = self.base.set(self.t, r, self.col, if now { "sì" } else { "" });
+                let prima = self.base.tables[self.t].rows[r].cells[self.col].clone();
+                let _ = self.base.set(self.t, r, self.col, if prima.is_empty() { "sì" } else { "" });
+                self.fire(r, self.col, &prima);
             }
             _ => self.edit = Some(self.edit_text(r, self.col)),
         }
@@ -347,6 +380,7 @@ impl Gestionale {
             Ask::FieldKind(_) | Ask::Model => {}
             Ask::NewScreen => self.new_screen(&s),
             Ask::Element(k) => self.add_element(k, &s),
+            Ask::Note => self.note(format!("nota: {s}")),
             Ask::Build => {
                 self.plan = haiku_archivio::piano::proponi(&s, &self.base);
                 if self.plan.is_empty() {
@@ -492,6 +526,9 @@ impl Gestionale {
             }
             return true;
         }
+        if self.officina && self.piece.is_some() && self.piece_key(b) {
+            return true;
+        }
         match b {
             K_UP => self.step(-1, 0),
             K_DOWN => self.step(1, 0),
@@ -561,8 +598,11 @@ impl Gestionale {
             17 => self.ask = Some((Ask::Build, String::new())),
             30 => self.ask = Some((Ask::NewScreen, String::new())),
             31 | 32 => self.answer_q(0, (id == 31) as usize),
+            34 => self.map = !self.map,
+            33 => self.ask = Some((Ask::Note, String::new())),
             40..=47 => return self.click_hit(Hit::Element(id as usize - 40)),
             15 | 16 => self.export = Some(id as u8 - 15),
+            18 if self.sel.is_some() => self.export = Some(2),
             100..=199 => self.open_table(id as usize - 100),
             200 => self.view = None,
             201..=299 if (id as usize - 201) < self.base.tables[t].views.len() => self.view = Some(id as usize - 201),
@@ -579,17 +619,20 @@ impl Gestionale {
     }
 
     pub(crate) fn click_hit(&mut self, h: Hit) -> bool {
+        self.writing = false;
         if self.edit.is_some() && !matches!(h, Hit::Cell(..)) && !self.commit() {
             return true;
         }
         match h {
             Hit::Table(t) => self.open_table(t),
-            Hit::Screen(k) => (self.screen, self.sel) = (Some(k), None),
+            Hit::Screen(k) => (self.screen, self.sel, self.piece, self.map) = (Some(k), None, None, false),
             Hit::Rule(k) => self.msg = self.rule_test(k),
             Hit::NewScreen => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Element(k) if self.screen.is_some() => self.ask = Some((Ask::Element(k), String::new())),
             Hit::Element(_) => self.ask = Some((Ask::NewScreen, String::new())),
             Hit::Answer(c) => self.answer_q(0, c),
+            Hit::Piece(i) => self.piece = Some(i),
+            Hit::Map => self.map = !self.map,
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),
@@ -618,6 +661,21 @@ impl Gestionale {
                     let n = self.base.tables[t].name.clone();
                     self.answer(a, n);
                 }
+            }
+            Hit::NewChild(ct) => {
+                let (Some(p), t) = (self.sel, self.t) else { return true };
+                let id = self.base.tables[t].rows[p].id;
+                let name = self.base.tables[t].name.clone();
+                self.snap();
+                let r = self.base.add_row_oggi(ct, &self.today);
+                let tb = &mut self.base.tables[ct];
+                if let Some(k) = tb.fields.iter().position(|f| f.kind == Kind::Link(name.clone())) {
+                    tb.rows[r].cells[k] = format!("{id}");
+                }
+                let first = tb.fields.iter().position(|f| matches!(f.kind, Kind::Text | Kind::Long | Kind::Num)).unwrap_or(0);
+                self.open_table(ct);
+                (self.sel, self.col, self.page) = (Some(r), first, self.narrow());
+                self.edit = Some(String::new());
             }
             Hit::Go(t, r) => {
                 self.open_table(t);
@@ -664,7 +722,24 @@ impl Gestionale {
     /// alla prima conversazione, come mio (senza «Da») e con la data di oggi.
     fn write_screen(&mut self, b: u32, ch: Option<char>) -> bool {
         let Some(src) = self.screen.and_then(|k| self.base.screens.get(k)).map(|s| s.1.clone()) else { return false };
-        let Some(th) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("thread ")) else { return false };
+        let Some(th) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("thread ")) else {
+            // Pagina (Lettere) o copione: si scrive in fondo al testo, Invio va a capo.
+            let Some((t, r, f)) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("editor ").or(e.strip_prefix("script "))).and_then(|e| self.page_row(e)) else { return false };
+            let cell = self.base.tables[t].rows[r].cells[f].clone();
+            let new = match (b, ch) {
+                (8, _) => cell.chars().take(cell.chars().count().saturating_sub(1)).collect(),
+                (13, _) => cell + "\n",
+                (_, Some(c)) => format!("{cell}{c}"),
+                _ => return false,
+            };
+            if !self.writing {
+                self.snap();
+                self.writing = true;
+            }
+            self.base.tables[t].rows[r].cells[f] = new;
+            self.changed = true;
+            return true;
+        };
         if !src.contains("input ") {
             return false;
         }

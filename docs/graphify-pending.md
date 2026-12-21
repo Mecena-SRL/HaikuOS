@@ -227,3 +227,11 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12: menu a tendina dei moduli (web Browser::options/choose, freccia del select a righe in layout; desk web.rs pick/draw_pick).
 - 21/12: XMLHttpRequest sopra fetch (js/fetch.rs XHR), campi file e moduli multipart (Tab.uploads, Browser::attach/is_file_input; desk web.rs open_pick con i file di Download e Documenti).
 - 2026-12-21 Isole sulla stessa riga: `isole_da` (contorni delle tre isole) → `paint_isole` e `Desk::isole` (prove); `Desk::pillola` (passaggio/aperto 3 punti dentro l'isola) ← sezioni, frecce, Cerca, ora, segni, Spegni; `status_rects` riga 2–28; `control_layout` 6 sotto l'isola
+- 2026-12-21 Angoli dei fogli: `sotto_angoli` (usa `grab`) prima della carta, `angoli` dopo il contenuto (`Painter::rr_cov` ora pub(crate)); tolti `round_corners`/`wall_under`; `Desk::presa_o` → presa in `paint_seal` e margini della riga in fondo (`aiuto.rs::paint_foot`); manuale `.presa`/`.riga-fondo`
+- 2026-12-21 Intestazione col poco spazio: `paint_head` (fogli.rs) dà al titolo di un foglio solo fino al 40%, il nome dell'app solo se il titolo ci sta intero (prova `col_poco_spazio_il_titolo_resta_e_va_via_il_nome_dell_app`)
+- 21/12 Messaggi: sfondo off di default, coda solo su bolle piene, when() data breve, riga scelta PICK.
+- Pacchetti passo 5: `pkg/src/install.rs` (`Store`, `DiskError`, `install`, `uninstall`, `InstallError`), `pkg/tests/install.rs`.
+- 21/12 App isolate: comando 9 immagine per handle (`iso::paint_media`, `draw_file`), File op 6 raccolta (`Iso::library`), handle u16 (`kit::req16`), permessi `Caps::PICTURES`/`MUSIC`; kernel x86 con tabelle a 4 KB fino a 32 MB (`paging::NPT` 16).
+- 21/12 Foto isolata `apps/foto` (prog 10, `iso::PROGS`, `user::ISO_PROGS`; `kit::Cmds::image`; mk `File` op 6 accettata in `userland`), prova `x86/scripts/test-foto.sh`; la Foto interna resta finché non c'è parità (Ivan).
+- Pacchetti passo 6: `desk/src/apps/installer.rs` (`Installer`, `Step`, `FsStore`, `root`, `set_test_root`), `AppKind::Installer` in `desk/src/app.rs` (.hpk → Installa), scena `installa` in `desk/examples/preview.rs`.
+- 21/12 Foto isolata: ritocchi dal sistema (comando 10, `iso::draw_file` con `photos::rotate`/`adjust_ex` e cache `Iso::edited`; `kit::Cmds::image_ed`; file `ritocchi`); stato dell'app in static (stack di una pagina).

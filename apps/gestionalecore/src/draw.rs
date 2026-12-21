@@ -386,6 +386,29 @@ impl Gestionale {
         let tb = &self.base.tables[self.t];
         user(o, x, y, w - fs * 2, fs + 6, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
         y += fs * 3;
+        // Prima dei campi, le righe figlie per tabella (le righe della fattura): cifra e «+ Nuova riga» collegata.
+        let back = self.base.links_to(self.t, ri);
+        let name = self.base.tables[self.t].name.clone();
+        let kids: Vec<usize> = (0..self.base.tables.len()).filter(|&t| self.base.tables[t].fields.iter().any(|f| f.kind == Kind::Link(name.clone()))).collect();
+        for ct in kids {
+            let tb = &self.base.tables[ct];
+            let num = tb.fields.iter().rposition(|f| matches!(f.kind, Kind::Formula(_) | Kind::Num));
+            y += 8;
+            label(o, x, y, w, fs - 2, ACCENT, 1 | 4, &tb.name.to_uppercase());
+            y += fs * 2;
+            for &(_, r2) in back.iter().filter(|b| b.0 == ct) {
+                user(o, x, y, w - fs * 6, fs, ACCENT, 0, &self.base.tables[ct].title(r2));
+                if let Some(v) = num.and_then(|k| self.base.value(ct, r2, k)) {
+                    user(o, x, y, w, fs, TEXT2, 2, &show(&v));
+                }
+                self.hits.push(([x, y - 4, w, fs * 2], Hit::Go(ct, r2)));
+                y += fs * 2;
+            }
+            label(o, x, y, w, fs, ACCENT, 0, "+ Nuova riga");
+            self.hits.push(([x, y - 4, w, fs * 2], Hit::NewChild(ct)));
+            y += fs * 2 + 12;
+        }
+        let tb = &self.base.tables[self.t];
         let rh = fs * 2 + 10;
         self.in_card = true;
         for f in 0..tb.fields.len() {
@@ -396,18 +419,6 @@ impl Gestionale {
             y += rh;
         }
         self.in_card = false;
-        let back = self.base.links_to(self.t, ri);
-        if !back.is_empty() {
-            y += 8;
-            label(o, x, y, w, fs - 2, ACCENT, 1, "COLLEGATA DA");
-            y += fs * 2;
-            for (t, r2) in back {
-                let s = format!("{} · {}", self.base.tables[t].name, self.base.tables[t].title(r2));
-                user(o, x, y, w, fs, ACCENT, 0, &s);
-                self.hits.push(([x, y - 4, w, fs * 2], Hit::Go(t, r2)));
-                y += fs * 2;
-            }
-        }
         if page {
             label(o, x, y + 16, w, fs, SEAL, 0, &self.msg);
         }
@@ -430,6 +441,7 @@ impl Gestionale {
             Ask::Model => ("Modelli pronti", "Tabelle già fatte, da cambiare come vuoi."),
             Ask::Build => ("Che cosa ti serve?", "Scrivi come vuoi: «un registro clienti con fatture e scadenze, avvisami»."),
             Ask::Confirm => ("Ho capito così", "Invio costruisce tutto, Esc lascia stare. Ctrl+Z annulla."),
+            Ask::Note => ("Una nota nel Filo", "Quel che vuoi ricordare: da fare, un dubbio, un'idea."),
             Ask::NewScreen => ("Nome della schermata", "Per esempio Nuova fattura, Scheda cliente, Copione."),
             Ask::Element(7) => ("Riga ripetuta", "Nome e colonne: Righe: Descrizione, Quantità, Prezzo."),
             Ask::Element(_) => ("Come si chiama?", "Il nome dice il tipo: Scadenza è una data, Totale un numero, Pagata un sì o no."),
@@ -512,6 +524,8 @@ impl Gestionale {
         if self.officina {
             menu(o, "Officina");
             item(o, 30, 0, "", "Nuova schermata");
+            item(o, 33, 0, "", "Annota nel Filo…");
+            item(o, 34, 0, "", if self.map { "Torna alla schermata" } else { "Mappa del programma" });
             for (i, e) in officina::ELEMENTI.iter().enumerate() {
                 item(o, 40 + i as u16, self.screen.is_none() as u8, "", e);
             }
@@ -552,6 +566,9 @@ impl Gestionale {
         menu(o, "Esporta");
         item(o, 15, 0, "", "La vista in PDF");
         item(o, 16, 0, "", "La vista in CSV");
+        if self.base.tables[self.t].name == "Fatture" {
+            item(o, 18, self.sel.is_none() as u8, "", "La fattura per lo SDI (XML)");
+        }
         verb(o, 1, 0, 3, "Ctrl N", "Nuova riga");
         verb(o, 12, 0, 2, "Ctrl F", "Cerca");
         verb(o, 10, !self.can_undo() as u8, 0, "Ctrl Z", "Annulla");
