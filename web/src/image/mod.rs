@@ -50,6 +50,8 @@ pub fn decode(data: &[u8]) -> Option<Image> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImageCache {
     pub entries: Vec<(alloc::string::String, Image)>,
+    /// Caratteri web (`@font-face`) della pagina: il layout li usa per misurare, il disegno per scrivere.
+    pub fonts: Vec<crate::font::WebFont>,
 }
 
 impl ImageCache {
