@@ -379,17 +379,23 @@ fn coll_items(it: &mut Interp, this: &Value, what: u8) -> Result<Vec<Value>, Val
         _ => it.new_array(alloc::vec![k.clone(), if set { k } else { x }]),
     }).collect())
 }
+/// Iteratore (`next()`) sopra i valori: quello di `Array.prototype.values`.
+fn array_iter(it: &mut Interp, v: Vec<Value>) -> Res {
+    let arr = it.new_array(v);
+    let f = it.get(&arr, "values")?;
+    it.call(&f, arr, Vec::new())
+}
 fn coll_keys(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     let v = coll_items(it, this, 0)?;
-    Ok(it.new_array(v))
+    array_iter(it, v)
 }
 fn coll_values(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     let v = coll_items(it, this, 1)?;
-    Ok(it.new_array(v))
+    array_iter(it, v)
 }
 fn coll_entries(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     let v = coll_items(it, this, 2)?;
-    Ok(it.new_array(v))
+    array_iter(it, v)
 }
 fn coll_for_each(it: &mut Interp, this: &Value, args: &[Value]) -> Res {
     let f = a(args, 0);

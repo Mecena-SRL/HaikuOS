@@ -142,6 +142,7 @@ enum Flow {
 enum IterRec {
     Snap(Vec<Value>, usize),
     Proto(Value, Value),
+    Async(Value, Value),
 }
 
 /// Esito di un giro di ciclo.
@@ -275,6 +276,15 @@ pub fn with_net<R>(it: &mut Interp, net: &mut dyn FnMut(&mut Interp), f: impl Fn
     let r = f(it);
     it.net = None;
     r
+}
+
+/// Descrizione di un simbolo (le chiavi-simbolo sono stringhe `@@n:descrizione` o `@@nome`).
+pub fn sym_desc(s: &str) -> String {
+    let r = &s[2..];
+    match r.split_once(':') {
+        Some((n, d)) if n.bytes().all(|c| c.is_ascii_digit()) => d.to_string(),
+        _ => format!("Symbol.{r}"),
+    }
 }
 
 pub fn num_str(n: f64) -> String {
@@ -521,6 +531,9 @@ impl Interp {
                 }
             }
             Value::Str(s) => {
+                if s.starts_with("@@") && key == "description" {
+                    return Ok(Value::Str(sym_desc(s).into()));
+                }
                 if key == "length" {
                     return Ok(Value::Num(s.chars().count() as f64));
                 }
@@ -778,6 +791,7 @@ impl Interp {
 
     pub fn type_of(v: &Value) -> &'static str {
         match v {
+            Value::Str(s) if s.starts_with("@@") => "symbol",
             Value::Undef => "undefined",
             Value::Null => "object",
             Value::Bool(_) => "boolean",
@@ -1370,8 +1384,32 @@ impl Interp {
         Ok(IterRec::Proto(it, next))
     }
 
+    /// Come `get_iter`; con `aw` preferisce `[Symbol.asyncIterator]` (i risultati di `next()` si attendono).
+    fn get_iter_async(&mut self, v: &Value, aw: bool) -> Result<IterRec, Value> {
+        if aw && matches!(v, Value::Obj(_)) {
+            let f = self.get(v, "@@asyncIterator")?;
+            if Interp::is_callable(&f) {
+                let it = self.call(&f, v.clone(), Vec::new())?;
+                let next = self.get(&it, "next")?;
+                return Ok(IterRec::Async(it, next));
+            }
+        }
+        self.get_iter(v)
+    }
+
     fn iter_step(&mut self, rec: &mut IterRec) -> Result<Option<Value>, Value> {
         match rec {
+            IterRec::Async(it, next) => {
+                let r = self.call(next, it.clone(), Vec::new())?;
+                let r = self.await_value(r)?;
+                if !matches!(r, Value::Obj(_)) {
+                    return Err(self.err("TypeError", "il risultato di next() non è un oggetto"));
+                }
+                if Interp::truthy(&self.get(&r, "done")?) {
+                    return Ok(None);
+                }
+                Ok(Some(self.get(&r, "value")?))
+            }
             IterRec::Snap(v, i) => {
                 *i += 1;
                 Ok(v.get(*i - 1).cloned())
@@ -1394,10 +1432,11 @@ impl Interp {
     }
 
     fn iter_close(&mut self, rec: &IterRec) -> Result<(), Value> {
-        if let IterRec::Proto(it, _) = rec {
+        if let IterRec::Proto(it, _) | IterRec::Async(it, _) = rec {
             let f = self.get(it, "return")?;
             if Interp::is_callable(&f) {
                 let r = self.call(&f, it.clone(), Vec::new())?;
+                let r = if matches!(rec, IterRec::Async(..)) { self.await_value(r)? } else { r };
                 if !matches!(r, Value::Obj(_)) {
                     return Err(self.err("TypeError", "il risultato di return() non è un oggetto"));
                 }
@@ -1567,8 +1606,10 @@ impl Interp {
             Stmt::ForEach(kind, pat, of, e, body) => {
                 let my = core::mem::take(&mut self.labels);
                 let coll = self.eval(e, env)?;
+                let aw = kind.starts_with('a');
+                let kind = if aw { &kind[1..] } else { *kind };
                 let mut rec = if *of {
-                    self.get_iter(&coll)?
+                    self.get_iter_async(&coll, aw)?
                 } else {
                     let keys: Vec<Value> = match &coll {
                         Value::Obj(o) => self.enum_keys(o).into_iter().map(Value::Str).collect(),
@@ -1579,6 +1620,7 @@ impl Interp {
                 };
                 while let Some(it) = self.iter_step(&mut rec)? {
                     self.tick()?;
+                    let it = if aw && matches!(rec, IterRec::Snap(..)) { self.await_value(it)? } else { it };
                     let ie = Env::new(Some(env.clone()), false);
                     let f = match self.bind(pat, it, &ie, Some(kind)).and_then(|_| self.exec(body, &ie)) {
                         Ok(f) => f,

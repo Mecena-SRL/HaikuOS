@@ -431,7 +431,17 @@ impl Parser {
 
     fn for_stmt(&mut self) -> R<Stmt> {
         self.p += 1;
+        let aw = self.eat_id("await");
         self.expect("(")?;
+        let s = self.for_head()?;
+        // `for await`: il tipo di dichiarazione prende il prefisso `a`
+        Ok(match s {
+            Stmt::ForEach(k, p, o, e, b) if aw => Stmt::ForEach(match k { "var" => "avar", "let" => "alet", "const" => "aconst", _ => "a" }, p, o, e, b),
+            s => s,
+        })
+    }
+
+    fn for_head(&mut self) -> R<Stmt> {
         let init = if self.is(";") {
             None
         } else if let Some(kind) = self.var_kind() {

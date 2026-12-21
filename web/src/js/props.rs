@@ -441,8 +441,12 @@ fn gopn(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
     Ok(it.new_array(ks))
 }
 
-fn gops(it: &mut Interp, _t: &Value, _a: &[Value]) -> Res {
-    Ok(it.new_array(Vec::new()))
+fn gops(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
+    let ks = match arg(a, 0) {
+        Value::Obj(o) => o.borrow().props.iter().filter(|p| p.0.starts_with("@@")).map(|p| Value::Str(p.0.clone())).collect(),
+        _ => Vec::new(),
+    };
+    Ok(it.new_array(ks))
 }
 
 /// Imposta `bits` su tutte le proprietà proprie e chiude l'estensibilità.
