@@ -103,7 +103,11 @@ impl Connector for KConnector {
 
 /// Client HTTP(S) del kernel (aggiornamenti).
 pub fn client() -> Client<impl Connector> {
-    Client::new(KConnector { next_port: 50152 })
+    Client::new(connector())
+}
+
+pub fn connector() -> impl Connector {
+    KConnector { next_port: 50152 }
 }
 
 /// Nomi già risolti: (nome, IPv4, scadenza in ms). Con il DNS cifrato vale il TTL della

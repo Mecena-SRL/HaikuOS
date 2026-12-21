@@ -11,8 +11,9 @@ const W: u64 = 2;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const MB2: u64 = 2 << 20;
-/// Pagine da 4 KB per i primi 16 MB: copre l'immagine del kernel (oggi ~10 MB).
-const NPT: usize = 8;
+/// Pagine da 4 KB per i primi 24 MB: copre l'immagine del kernel (21/12/2026: 15,7 MB con bss e
+/// pila, a 6 KB dal vecchio limite di 16 MB). Il loader sta a 24 MB (0x1800000): non oltre.
+const NPT: usize = 12;
 
 #[repr(C, align(4096))]
 struct Table([u64; 512]);
@@ -63,7 +64,7 @@ pub fn harden() -> Result<bool, &'static str> {
     let (text_end, ro_end, img_end) =
         unsafe { (&__text_end as *const u8 as u64, &__rodata_end as *const u8 as u64, &__stack_top as *const u8 as u64) };
     if img_end > NPT as u64 * MB2 {
-        return Err("immagine del kernel oltre 16 MB");
+        return Err("immagine del kernel oltre 24 MB");
     }
     // CPUID 0x80000001, EDX bit 20: NX disponibile.
     let has_nx = core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0;

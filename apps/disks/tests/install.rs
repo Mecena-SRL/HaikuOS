@@ -39,7 +39,7 @@ fn installa_su_disco_vuoto() {
     assert!(h.ok());
     assert_eq!(t.parts.iter().map(|p| p.kind.clone()).collect::<Vec<_>>(), [Kind::Efi, Kind::BasicData, Kind::BasicData, Kind::Kintsugi]);
     // Stato d'avvio e slot.
-    assert_eq!(slots::read(&d), Some(slots::Env { slot: b'a', try_: None, boot: None }));
+    assert_eq!(slots::read(&d), Some(slots::Env { slot: b'a', ..Default::default() }));
     assert_eq!(slots::build(&d, b'a'), Some(install::build()));
     assert_eq!(slots::build(&d, b'b'), None);
     slots::stage(&d, b'b', &[("boot/kernel.bin", b"nuovo")], 2, 7).unwrap();
@@ -50,10 +50,17 @@ fn installa_su_disco_vuoto() {
     let mut e = slots::read(&d).unwrap();
     e.try_ = None;
     e.boot = Some(b'b');
+    e.tried = Some(b'b');
     slots::write(&d, &e).unwrap();
-    assert_eq!(slots::confirm(&d), Ok(true));
+    assert_eq!(slots::confirm(&d), Ok(slots::Confirm::Promoted));
     assert_eq!(slots::read(&d).unwrap().slot, b'b');
-    assert_eq!(slots::confirm(&d), Ok(false));
+    assert_eq!(slots::confirm(&d), Ok(slots::Confirm::Same));
+    // Prova di A fallita: GRUB è ripartito da B.
+    let mut e = slots::read(&d).unwrap();
+    e.tried = Some(b'a');
+    slots::write(&d, &e).unwrap();
+    assert_eq!(slots::confirm(&d), Ok(slots::Confirm::RolledBack(b'a')));
+    assert_eq!(slots::read(&d).unwrap(), slots::Env { slot: b'b', try_: None, boot: Some(b'b'), tried: None });
     if Command::new("mtype").arg("--version").output().is_err() {
         return; // senza mtools: solo la tabella
     }
