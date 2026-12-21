@@ -227,3 +227,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12: menu a tendina dei moduli (web Browser::options/choose, freccia del select a righe in layout; desk web.rs pick/draw_pick).
 - 21/12: XMLHttpRequest sopra fetch (js/fetch.rs XHR), campi file e moduli multipart (Tab.uploads, Browser::attach/is_file_input; desk web.rs open_pick con i file di Download e Documenti).
 - 2026-12-21 Isole sulla stessa riga: `isole_da` (contorni delle tre isole) → `paint_isole` e `Desk::isole` (prove); `Desk::pillola` (passaggio/aperto 3 punti dentro l'isola) ← sezioni, frecce, Cerca, ora, segni, Spegni; `status_rects` riga 2–28; `control_layout` 6 sotto l'isola
+- 21/12 App isolate: comando 9 immagine per handle (`iso::paint_media`, `draw_file`), File op 6 raccolta (`Iso::library`), handle u16 (`kit::req16`), permessi `Caps::PICTURES`/`MUSIC`; kernel x86 con tabelle a 4 KB fino a 32 MB (`paging::NPT` 16).

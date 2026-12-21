@@ -21,6 +21,10 @@ impl Caps {
     pub const BACKGROUND: Caps = Caps(1 << 7);
     /// Fotocamera (docs/fotocamera.md §4): chiesta all'apertura, con l'indicatore del sistema.
     pub const CAMERA: Caps = Caps(1 << 8);
+    /// Raccolte dell'utente (scelta di Ivan, 21/12/2026): Immagini e Musica, una domanda
+    /// ciascuna, revocabile. L'app vede l'elenco dei file, i pixel e i suoni li dà il sistema.
+    pub const PICTURES: Caps = Caps(1 << 9);
+    pub const MUSIC: Caps = Caps(1 << 10);
 
     /// Liberi: ogni app con una finestra li ha. Gli altri li concede l'utente.
     pub const FREE: Caps = Caps(Self::DISPLAY.0 | Self::INPUT.0);
@@ -36,7 +40,7 @@ impl Caps {
 
     /// Tutti i permessi: solo per il monolite.
     pub const fn all() -> Caps {
-        Caps(0x1ff)
+        Caps(0x7ff)
     }
 
     pub const fn union(self, other: Caps) -> Caps {

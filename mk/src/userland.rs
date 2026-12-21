@@ -252,7 +252,7 @@ impl Screen for Windows {
 /// trappola (`Monolith::file_req`, `file_answer`): l'app non tocca mai il disco.
 pub struct FileBox {
     /// op, h, off; `op` 0 = nessuna richiesta.
-    pub req: (u8, u8, u32),
+    pub req: (u8, u16, u32),
     pub n: u16,
     pub data: [u8; MAX_FILE as usize],
     pub out_n: u16,
@@ -388,7 +388,7 @@ impl Monolith {
     }
 
     /// Richiesta `File` in attesa di `app` (op, h, off, byte), tolta dalla coda.
-    pub fn file_req(&mut self, app: u8) -> Option<(u8, u8, u32, &[u8])> {
+    pub fn file_req(&mut self, app: u8) -> Option<(u8, u16, u32, &[u8])> {
         let f = self.files.get_mut(app as usize)?;
         let (op, h, off) = core::mem::replace(&mut f.req, (0, 0, 0));
         (op != 0).then(|| (op, h, off, &f.data[..f.n as usize]))
