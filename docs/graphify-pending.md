@@ -240,3 +240,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - 21/12 Foto isolata: Nascoste (`File` op 7 → `Req::Unlock`, `Iso::go("sblocca")` → `KEY_MENU|0xFFFF`).
 - 2026-12-21 Isole in basso: `Desk::horizon_isole` (misure, `DockItem::Gruppo`/`Scaricati`), `paint_isole_basso`, `paint_anteprime`, `anteprime`/`segui_anteprima`, `pallini_tavoli`, `zone_basso` (danno isola per isola), `basso_out`, `nomi_w`; `Icons::tonda`/`draw_tonda`; `Config::nomi` (Impostazioni › Dock, voce 92); manuale `.isole-basso`, `.anteprime`, `tonda` in icone.js
 - Installa più bella e sicura: `desk/src/apps/installer.rs` (`ARM_MS`, `DELICATI`, `card`, `tick`/`go("sblocca")`, `Req::Unlock`).
+- voce/ terza versione: difoni da Kokoro-82M (voce if_sara, dati/voce.bin 1,26 MB, strumenti/fai_voce.py) ricuciti con TD-PSOLA in Rust; Voce::new/cerca/pezzo, unita, grano, parla
