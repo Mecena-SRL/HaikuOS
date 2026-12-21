@@ -1006,6 +1006,41 @@ fn main() {
         d.set_time(at(32, 0));
         shot(&mut d, &dir, "orologio_suona");
     }
+    if want("calcolatrice") {
+        use haiku_desk::app::App;
+        // Base: la cronologia sopra, l'espressione con il risultato che compare mentre si scrive.
+        let mut d = new(10);
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        let id = d.open(AppKind::Calculator, None);
+        d.settle();
+        for e in ["12*8", "1200/16", "250+15%", "2^10", "sqrt(144)+3"] {
+            type_in(&mut d, e);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "(3,5+1,5)*12");
+        shot(&mut d, &dir, "calcolatrice");
+        // Scientifica: sopra i tasti del tastierino; gradi, funzioni e memoria.
+        d.key(Key::Char('2'), ctrl);
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "sin(30)+2*sqrt(");
+        shot(&mut d, &dir, "calcolatrice_scientifica");
+        // Larga: le due tastiere una accanto all'altra e più cronologia.
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::calc::Calc) };
+        c.c.inv = true;
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 780, 560));
+        shot(&mut d, &dir, "calcolatrice_larga");
+        // Un errore e una conversione.
+        let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::calc::Calc) };
+        c.c.inv = false;
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "5/0");
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "calcolatrice_errore");
+        d.key(Key::Esc, Mods::NONE);
+        type_in(&mut d, "5 km in mi");
+        shot(&mut d, &dir, "calcolatrice_conversione");
+    }
     for (n, k) in [("calendario", AppKind::Calendar), ("posta", AppKind::Mail), ("server", AppKind::Server)] {
         if want(n) {
             let mut d = new(10);

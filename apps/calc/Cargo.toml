@@ -5,8 +5,12 @@ edition = "2021"
 build = "../build.rs"
 publish = false
 
-# Calcolatrice isolata: gira fuori dal kernel, finestra 160x240 nella scrivania.
-# dietro la sandbox. Si compila con `apps/build.sh`.
+# Calcolatrice isolata col cuore `haiku-calcolatrice` (come GNOME Calcolatrice) che usa anche la
+# scrivania: gira fuori dal kernel dietro la sandbox. Si compila con `apps/build.sh`.
+[dependencies]
+haiku-calcolatrice = { path = "../calcolatricecore" }
+haiku-memcore = { path = "../../memcore" }
+
 [workspace]
 
 [profile.release]

@@ -4511,8 +4511,8 @@ impl Desk {
         if q.is_empty() {
             return v;
         }
-        if let Some(val) = apps::calc::eval(&q) {
-            v.push((AppIcon::Calculator, format!("= {}", apps::calc::fmt_num(val)), "Calcolatrice".into(), SearchHit::Calc));
+        if let Some(val) = haiku_calcolatrice::calcola(&q) {
+            v.push((AppIcon::Calculator, format!("= {val}"), "Calcolatrice".into(), SearchHit::Calc));
         }
         for &a in ALL_APPS.iter() {
             if crate::fs::lower(a.name()).contains(&q) || a.keywords().contains(q.as_str()) {

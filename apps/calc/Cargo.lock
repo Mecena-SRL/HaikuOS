@@ -5,3 +5,22 @@ version = 4
 [[package]]
 name = "calc"
 version = "0.1.0"
+dependencies = [
+ "haiku-calcolatrice",
+ "haiku-memcore",
+]
+
+[[package]]
+name = "haiku-calcolatrice"
+version = "0.1.0"
+dependencies = [
+ "haiku-testo",
+]
+
+[[package]]
+name = "haiku-memcore"
+version = "0.1.0"
+
+[[package]]
+name = "haiku-testo"
+version = "0.1.0"
