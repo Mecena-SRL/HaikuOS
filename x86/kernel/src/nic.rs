@@ -140,6 +140,7 @@ impl haiku_net::Nic for PortNic {
         self.port.mac()
     }
     fn tx(&mut self, frame: &[u8]) -> bool {
+        fw().out(frame, now_ms() as u64);
         self.port.tx(frame)
     }
     fn rx(&mut self, out: &mut [u8; FRAME_MAX]) -> Option<usize> {
@@ -151,10 +152,27 @@ impl haiku_net::Nic for PortNic {
                     self.gw_seen_ms = now_ms();
                 }
             }
-            if !crate::hotspot::filter(self.idx, &mut out[..n]) {
+            if !crate::hotspot::filter(self.idx, &mut out[..n]) && fw().inbound(&out[..n], now_ms() as u64) {
                 return Some(n);
             }
         }
+    }
+}
+
+static mut FW: haiku_router::hostfw::HostFw = haiku_router::hostfw::HostFw { on: false, open: Vec::new(), flows: Vec::new() };
+
+fn fw() -> &'static mut haiku_router::hostfw::HostFw {
+    // SAFETY: kernel a un solo core; la rete si usa solo dal ciclo principale.
+    unsafe { &mut *core::ptr::addr_of_mut!(FW) }
+}
+
+/// Firewall del dispositivo (interruttore del Server): acceso, passano solo risposte e porte dei servizi `open` (protocollo, porta).
+pub fn firewall(on: bool, open: &[(u8, u16)]) {
+    let f = fw();
+    f.on = on;
+    if f.open != open {
+        f.open.clear();
+        f.open.extend_from_slice(open);
     }
 }
 

@@ -487,9 +487,9 @@ impl Server {
 }
 
 /// I servizi che il kernel segue davvero (`nasd`: accensione e porta; hotspot e DHCP solo accensione).
-/// Firewall e VPN hanno il codice, ma l'interruttore non li accende ancora: la scheda lo dice.
+/// Il VPN non ha ancora un ruolo da server: la scheda lo dice.
 fn live(id: &str) -> bool {
-    matches!(id, "sftp" | "webdav" | "haikunet" | "hotspot" | "dhcp")
+    matches!(id, "sftp" | "webdav" | "haikunet" | "hotspot" | "dhcp" | "firewall")
 }
 
 /// I servizi che dopo l'accesso controllano «chi può usare» (WebDAV e SFTP).
