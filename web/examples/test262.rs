@@ -64,6 +64,7 @@ const PRE: &str = "var print=function(s){console.log(s)};var $262={global:global
 fn run(root: &Path, path: &Path, src: &str, inc: &[String], flags: &[String], neg: &Option<(String, String)>) -> Result<(), String> {
     let mut code = String::new();
     if flags.iter().any(|f| f == "raw") { code.push_str(src) } else {
+        if flags.iter().any(|f| f == "onlyStrict") { code.push_str("\"use strict\";\n") }
         code.push_str(PRE);
         let mut files = vec!["assert.js".to_string(), "sta.js".to_string()];
         if flags.iter().any(|f| f == "async") { files.push("doneprintHandle.js".into()) }
@@ -72,7 +73,6 @@ fn run(root: &Path, path: &Path, src: &str, inc: &[String], flags: &[String], ne
             code.push_str(&fs::read_to_string(root.join("harness").join(&f)).map_err(|e| format!("{f}: {e}"))?);
             code.push('\n');
         }
-        if flags.iter().any(|f| f == "onlyStrict") { code.push_str("\"use strict\";\n") }
         code.push_str(src);
     }
     let _ = path;

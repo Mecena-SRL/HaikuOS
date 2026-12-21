@@ -190,10 +190,13 @@ pub struct Interp {
     labels: Vec<String>,
     /// `new.target` in attesa di essere preso dalla funzione appena chiamata da `new`.
     nt: Option<Value>,
+    /// Il codice in esecuzione è strict.
+    strict: bool,
 }
 
 const GEN_MAX: usize = 10_000;
 const GEN_STOP: &str = "\u{0}gen";
+const OPT_STOP: &str = "\u{0}oc";
 
 fn gen_next(it: &mut Interp, this: &Value, _a: &[Value]) -> Res {
     let i = match it.get(this, "__i")? {
@@ -360,6 +363,7 @@ impl Interp {
             syms: 0,
             labels: Vec::new(),
             nt: None,
+            strict: false,
         };
         builtins::install(&mut it);
         promise::install(&mut it);
@@ -610,12 +614,14 @@ impl Interp {
                     if let Some(setter) = self.find_setter(o, key) {
                         if let Some(f) = setter {
                             self.call(&f, t.clone(), alloc::vec![val])?;
+                        } else if self.strict {
+                            return Err(self.err("TypeError", &format!("Cannot set property {key} which has only a getter")));
                         }
                         return Ok(());
                     }
                 }
                 if !o.borrow().attrs.is_empty() && !o.borrow().can_put(key) {
-                    return Ok(());
+                    return if self.strict { Err(self.err("TypeError", &format!("Cannot assign to read only property '{key}'"))) } else { Ok(()) };
                 }
                 let mut b = o.borrow_mut();
                 if let Kind::Array(a) = &mut b.kind {
@@ -965,7 +971,10 @@ impl Interp {
                 if def.is_gen {
                     self.gens.push(Vec::new());
                 }
+                let saved = core::mem::replace(&mut self.strict, def.strict);
+                let this = if !def.strict && !def.arrow && matches!(this, Value::Undef | Value::Null) { self.global.get("globalThis").unwrap_or(Value::Undef) } else { this };
                 let r = self.run_func(&def, &cenv, f, this, args);
+                self.strict = saved;
                 self.depth -= 1;
                 if def.is_gen {
                     let items = self.gens.pop().unwrap_or_default();
@@ -1132,7 +1141,7 @@ impl Interp {
         }
         let def = c.ctor.clone().unwrap_or_else(|| {
             let body = if parent.is_some() { alloc::vec![Stmt::Expr(Expr::Call(Box::new(Expr::Id("super".into())), alloc::vec![Expr::Spread(Box::new(Expr::Id("args".into())))], false))] } else { Vec::new() };
-            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false, uses_args: false })
+            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false, uses_args: false, strict: true })
         });
         let fproto = match &parent {
             Some(Value::Obj(po)) => po.clone(),
@@ -1740,6 +1749,7 @@ impl Interp {
             Expr::Id(n) => match env.set(n, &v) {
                 Some(true) => Ok(()),
                 Some(false) => Err(self.err("TypeError", "Assignment to constant variable.")),
+                None if self.strict && self.global_prop(n).is_none() => Err(self.err("ReferenceError", &format!("{n} is not defined"))),
                 None => {
                     if let Some(Value::Obj(g)) = self.global.get("globalThis") {
                         g.borrow_mut().props.retain(|p| &*p.0 != &**n);
@@ -1982,7 +1992,11 @@ impl Interp {
                         let kv = self.eval(k, env)?;
                         let key = self.key_of(&kv)?;
                         if let Value::Obj(ob) = &ov {
-                            return Ok(Value::Bool(props::delete(ob, &key)));
+                            let ok = props::delete(ob, &key);
+                            if !ok && self.strict {
+                                return Err(self.err("TypeError", &format!("Cannot delete property '{key}'")));
+                            }
+                            return Ok(Value::Bool(ok));
                         }
                     }
                     return Ok(Value::Bool(true));
@@ -2043,11 +2057,15 @@ impl Interp {
             Expr::Member(o, k, opt) => {
                 let ov = self.eval(o, env)?;
                 if *opt && matches!(ov, Value::Undef | Value::Null) {
-                    return Ok(Value::Undef);
+                    return Err(Value::Str(OPT_STOP.into()));
                 }
                 let kv = self.eval(k, env)?;
                 self.get_val(&ov, &kv)?
             }
+            Expr::Chain(x) => match self.eval(x, env) {
+                Err(Value::Str(s)) if &*s == OPT_STOP => Value::Undef,
+                r => r?,
+            },
             Expr::Call(callee, args, _) if matches!(&**callee, Expr::Id(n) if n == "super") => {
                 let Some(parent) = env.get("%parent") else {
                     return Err(self.err("SyntaxError", "'super' non è consentito qui"));
@@ -2084,7 +2102,7 @@ impl Interp {
                     Expr::Member(o, k, mopt) => {
                         let ov = self.eval(o, env)?;
                         if *mopt && matches!(ov, Value::Undef | Value::Null) {
-                            return Ok(Value::Undef);
+                            return Err(Value::Str(OPT_STOP.into()));
                         }
                         let kv = self.eval(k, env)?;
                         (self.get_val(&ov, &kv)?, ov)
@@ -2092,7 +2110,7 @@ impl Interp {
                     c => (self.eval(c, env)?, Value::Undef),
                 };
                 if *opt && matches!(f, Value::Undef | Value::Null) {
-                    return Ok(Value::Undef);
+                    return Err(Value::Str(OPT_STOP.into()));
                 }
                 if !Interp::is_callable(&f) {
                     return Err(self.err("TypeError", &format!("{} is not a function", Interp::describe(callee))));
@@ -2145,6 +2163,7 @@ impl Interp {
         let prog = parse::parse_program(src).map_err(|e| format!("SyntaxError: {e}"))?;
         let env = self.global.clone();
         self.last = Value::Undef;
+        self.strict = matches!(prog.first(), Some(Stmt::Expr(Expr::Str(s))) if s == "use strict");
         self.hoist(&prog, &env);
         for s in &prog {
             if let Err(e) = self.exec(s, &env) {

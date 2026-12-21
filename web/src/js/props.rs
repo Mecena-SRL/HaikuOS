@@ -4,6 +4,8 @@ use super::*;
 pub const NW: u8 = 1;
 pub const NE: u8 = 2;
 pub const NC: u8 = 4;
+/// `name`/`length` virtuali cancellati con `delete`.
+const GONE: u8 = 8;
 const NOEXT: &str = "%ne";
 
 impl Obj {
@@ -37,6 +39,9 @@ impl Obj {
 
 /// `name`/`length` delle funzioni, finché non vengono ridefiniti.
 pub fn virt(b: &Obj, key: &str) -> Option<Value> {
+    if b.attr(key) & GONE != 0 {
+        return None;
+    }
     match (&b.kind, key) {
         (Kind::Func(f, _), "name") => Some(Value::Str(f.name.as_str().into())),
         (Kind::Func(f, _), "length") => Some(Value::Num(f.params.iter().take_while(|p| p.1.is_none()).count() as f64)),
@@ -71,7 +76,8 @@ pub fn delete(o: &ObjRef, key: &str) -> bool {
         return false;
     }
     b.props.retain(|(n, _)| &**n != key);
-    b.set_attr(key, 0);
+    let gone = if matches!(b.kind, Kind::Func(..) | Kind::Native(_) | Kind::Bound(..)) && matches!(key, "name" | "length") { GONE } else { 0 };
+    b.set_attr(key, gone);
     true
 }
 

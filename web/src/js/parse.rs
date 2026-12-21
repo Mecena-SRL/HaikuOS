@@ -69,6 +69,7 @@ pub struct Func {
     pub arrow: bool,
     /// Il corpo nomina `arguments` (o `eval`): solo allora serve costruirlo.
     pub uses_args: bool,
+    pub strict: bool,
 }
 
 #[derive(Debug)]
@@ -84,6 +85,8 @@ pub enum Expr {
     Id(String),
     This,
     NewTarget,
+    /// catena con `?.`: un cortocircuito la interrompe tutta
+    Chain(Box<Expr>),
     Array(Vec<Expr>),
     Object(Vec<Prop>),
     Func(Rc<Func>),
@@ -134,6 +137,8 @@ pub struct Parser {
     /// Visto `async`: la prossima funzione è asincrona.
     pending_async: bool,
     pending_gen: bool,
+    /// Codice in modalità strict (direttiva o classe).
+    strict: bool,
 }
 
 type R<X> = Result<X, String>;
@@ -163,7 +168,8 @@ fn prec(op: &str) -> u8 {
 }
 
 pub fn parse_program(src: &str) -> R<Vec<Stmt>> {
-    let mut p = Parser { toks: lex(src)?, p: 0, pending_async: false, pending_gen: false };
+    let mut p = Parser { toks: lex(src)?, p: 0, pending_async: false, pending_gen: false, strict: false };
+    p.strict = matches!(p.peek(), T::Str(s) if s == "use strict");
     let mut v = Vec::new();
     while p.peek() != &T::Eof {
         v.push(p.stmt()?);
@@ -227,6 +233,11 @@ impl Parser {
     }
 
     // ---- istruzioni ----
+    /// Il blocco che comincia qui apre con `"use strict"`?
+    fn directive(&self) -> bool {
+        matches!(self.toks.get(self.p + 1).map(|t| &t.t), Some(T::Str(s)) if s == "use strict")
+    }
+
     fn block(&mut self) -> R<Vec<Stmt>> {
         self.expect("{")?;
         let mut v = Vec::new();
@@ -550,13 +561,25 @@ impl Parser {
         let is_gen = core::mem::take(&mut self.pending_gen);
         let start = self.p;
         let (params, rest) = self.params()?;
-        let body = self.block()?;
+        let saved = self.strict;
+        self.strict |= self.directive();
+        let (body, strict) = (self.block(), self.strict);
+        self.strict = saved;
+        let body = body?;
         let bind_self = _expr && !name.is_empty();
         let uses_args = self.toks[start..self.p].iter().any(|t| matches!(&t.t, T::Id(n) if n == "arguments" || n == "eval"));
-        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false, uses_args }))
+        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false, uses_args, strict }))
     }
 
     fn class_rest(&mut self, name: String) -> R<Rc<ClassDef>> {
+        let saved = self.strict;
+        self.strict = true;
+        let r = self.class_body(name);
+        self.strict = saved;
+        r
+    }
+
+    fn class_body(&mut self, name: String) -> R<Rc<ClassDef>> {
         let parent = if self.eat_id("extends") { Some(self.call()?) } else { None };
         self.expect("{")?;
         let (mut ctor, mut members) = (None, Vec::new());
@@ -609,8 +632,12 @@ impl Parser {
     }
 
     fn arrow_body(&mut self, params: Vec<(Pat, Option<Expr>)>, rest: Option<Pat>, is_async: bool) -> R<Expr> {
-        let body = if self.is("{") { self.block()? } else { alloc::vec![Stmt::Return(Some(self.assign()?))] };
-        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body, arrow: true, uses_args: false })))
+        let saved = self.strict;
+        self.strict |= self.is("{") && self.directive();
+        let body = if self.is("{") { self.block() } else { self.assign().map(|e| alloc::vec![Stmt::Return(Some(e))]) };
+        let strict = self.strict;
+        self.strict = saved;
+        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body: body?, arrow: true, uses_args: false, strict })))
     }
 
     fn paren_is_arrow(&self) -> bool {
@@ -800,11 +827,13 @@ impl Parser {
         } else {
             self.primary()?
         };
+        let mut had_opt = false;
         loop {
             if self.eat(".") {
                 let n = self.prop_name()?;
                 e = Expr::Member(Box::new(e), Box::new(Expr::Str(n)), false);
             } else if self.eat("?.") {
+                had_opt = true;
                 if self.eat("(") {
                     e = Expr::Call(Box::new(e), self.args()?, true);
                 } else if self.eat("[") {
@@ -823,18 +852,18 @@ impl Parser {
                 e = Expr::Call(Box::new(e), self.args()?, false);
             } else if let T::Tpl(parts, srcs, raws) = self.peek().clone() {
                 self.p += 1;
-                e = Expr::Tagged(Box::new(e), Rc::new((parts, raws)), Self::tpl_exprs(srcs)?);
+                e = Expr::Tagged(Box::new(e), Rc::new((parts, raws)), Self::tpl_exprs(srcs, self.strict)?);
             } else {
                 break;
             }
         }
-        Ok(e)
+        Ok(if had_opt { Expr::Chain(Box::new(e)) } else { e })
     }
 
-    fn tpl_exprs(srcs: Vec<String>) -> R<Vec<Expr>> {
+    fn tpl_exprs(srcs: Vec<String>, strict: bool) -> R<Vec<Expr>> {
         let mut es = Vec::new();
         for s in srcs {
-            let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false };
+            let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false, strict };
             es.push(p.expr()?);
         }
         Ok(es)
@@ -853,7 +882,7 @@ impl Parser {
             T::Str(s) => Ok(Expr::Str(s)),
             T::Re(p, f) => Ok(Expr::Regex(p, f)),
             T::Tpl(parts, srcs, _) => {
-                let es = Self::tpl_exprs(srcs)?;
+                let es = Self::tpl_exprs(srcs, self.strict)?;
                 Ok(Expr::Tpl(parts, es))
             }
             T::Id(i) => match i.as_str() {
