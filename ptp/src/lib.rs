@@ -5,6 +5,8 @@
 //! comando → (dati) → risposta, in container con intestazione di 12 byte (little-endian).
 #![cfg_attr(not(test), no_std)]
 
+pub mod usb;
+
 pub const CLASS_STILL_IMAGE: u8 = 0x06;
 pub const SUBCLASS_STILL_IMAGE: u8 = 0x01;
 pub const PROTO_PIMA15740: u8 = 0x01;

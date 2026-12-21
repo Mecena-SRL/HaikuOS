@@ -2,9 +2,12 @@
 //! - le interfacce IPP-over-USB (sottoclasse 1, protocollo 4; specifica USB-IF "IPP over USB" 1.0);
 //! - l'IEEE 1284 Device ID (richiesta di classe GET_DEVICE_ID, USB Printer Class 1.1 §4.2.1).
 //!
-//! Il passo dei descrittori qui è minimo; quando arriva il crate `usb/` si usa quello.
+//! Descrittori e pacchetti SETUP vengono da `haiku-usb`. Il compositore guarda solo
+//! l'impostazione alternativa 0; molte stampanti mettono IPP-over-USB nelle altre, che qui si leggono tutte.
 
 use crate::{Error, Out};
+use haiku_usb::desc;
+use haiku_usb::setup::{self, Setup};
 
 pub const CLASS_PRINTER: u8 = 0x07;
 pub const SUBCLASS_PRINTER: u8 = 0x01;
@@ -24,22 +27,9 @@ pub struct PrinterIface {
     pub bulk_out: u8,
 }
 
-/// Scorre i descrittori: (tipo, byte del descrittore). Si ferma al primo descrittore rotto.
-pub fn descriptors(cfg: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
-    let mut i = 0;
-    core::iter::from_fn(move || {
-        let len = *cfg.get(i)? as usize;
-        if len < 2 || i + len > cfg.len() {
-            return None;
-        }
-        let d = &cfg[i..i + len];
-        i += len;
-        Some((d[1], d))
-    })
-}
-
 /// Tutte le interfacce di stampa (ogni impostazione alternativa). Ritorna quante.
-pub fn printer_ifaces(cfg: &[u8], out: &mut [PrinterIface]) -> usize {
+/// Un descrittore rotto è un errore: non si usa una lista a metà.
+pub fn printer_ifaces(cfg: &[u8], out: &mut [PrinterIface]) -> Result<usize, Error> {
     let mut n = 0;
     let mut cur: Option<PrinterIface> = None;
     let mut flush = |c: Option<PrinterIface>, n: &mut usize| {
@@ -50,15 +40,16 @@ pub fn printer_ifaces(cfg: &[u8], out: &mut [PrinterIface]) -> usize {
             }
         }
     };
-    for (ty, d) in descriptors(cfg) {
-        match ty {
-            4 if d.len() >= 9 => {
+    for d in desc::iter(cfg) {
+        let desc::Desc { kind, bytes: d } = d.map_err(|_| Error::Malformed)?;
+        match kind {
+            desc::INTERFACE if d.len() >= 9 => {
                 flush(cur.take(), &mut n);
                 if d[5] == CLASS_PRINTER && d[6] == SUBCLASS_PRINTER {
                     cur = Some(PrinterIface { number: d[2], alt: d[3], protocol: d[7], ..Default::default() });
                 }
             }
-            5 if d.len() >= 7 => {
+            desc::ENDPOINT if d.len() >= 7 => {
                 if let Some(c) = cur.as_mut() {
                     if d[3] & 3 == 2 {
                         if d[2] & 0x80 != 0 {
@@ -73,7 +64,7 @@ pub fn printer_ifaces(cfg: &[u8], out: &mut [PrinterIface]) -> usize {
         }
     }
     flush(cur, &mut n);
-    n
+    Ok(n)
 }
 
 /// Interfacce IPP-over-USB utilizzabili. La specifica ne chiede almeno due:
@@ -82,13 +73,10 @@ pub fn ipp_usb(ifaces: &[PrinterIface]) -> impl Iterator<Item = &PrinterIface> {
     ifaces.iter().filter(|i| i.protocol == PROTO_IPP_USB && i.bulk_in != 0 && i.bulk_out != 0)
 }
 
-/// Pacchetto di setup (8 byte) per GET_DEVICE_ID. Richiesta di classe, sola lettura.
-pub fn get_device_id_setup(config_index: u8, iface: u8, alt: u8, len: u16) -> [u8; 8] {
+/// GET_DEVICE_ID. Richiesta di classe, sola lettura.
+pub fn get_device_id(config_index: u8, iface: u8, alt: u8, len: u16) -> Setup {
     let w_index = ((iface as u16) << 8) | alt as u16;
-    let mut s = [0xA1, 0x00, config_index, 0, 0, 0, 0, 0];
-    s[4..6].copy_from_slice(&w_index.to_le_bytes());
-    s[6..8].copy_from_slice(&len.to_le_bytes());
-    s
+    Setup::new(setup::IN | setup::CLASS | setup::INTERFACE, setup::PRN_GET_DEVICE_ID, config_index as u16, w_index, len)
 }
 
 /// Risposta di GET_DEVICE_ID: due byte big-endian di lunghezza (inclusi), poi il testo.
@@ -214,7 +202,7 @@ mod tests {
     fn trova_ipp_over_usb() {
         let cfg = config();
         let mut out = [PrinterIface::default(); 8];
-        let n = printer_ifaces(&cfg, &mut out);
+        let n = printer_ifaces(&cfg, &mut out).unwrap();
         assert_eq!(n, 3);
         assert_eq!(out[0].protocol, PROTO_BIDIR);
         let ipp: Vec<_> = ipp_usb(&out[..n]).map(|i| i.number).collect();
@@ -223,17 +211,18 @@ mod tests {
     }
 
     #[test]
-    fn descrittore_rotto_si_ferma() {
+    fn descrittore_rotto_rifiutato() {
         let mut cfg = config();
         cfg[9] = 1; // lunghezza 1: non valida
         let mut out = [PrinterIface::default(); 8];
-        assert_eq!(printer_ifaces(&cfg, &mut out), 0);
+        assert_eq!(printer_ifaces(&cfg, &mut out), Err(Error::Malformed));
     }
 
     #[test]
     fn device_id() {
-        let setup = get_device_id_setup(0, 1, 0, 1024);
-        assert_eq!(setup, [0xA1, 0, 0, 0, 0, 1, 0, 4]);
+        let setup = get_device_id(0, 1, 0, 1024);
+        assert_eq!(setup.to_bytes(), [0xA1, 0, 0, 0, 0, 1, 0, 4]);
+        assert!(setup.discovery_safe(CLASS_PRINTER));
         let mut resp = vec![0, 0];
         resp.extend_from_slice(b"MFG:Esempio;MDL:Laser 100;CMD:PJL, PCL, PCLXL, URF;CLS:PRINTER;");
         let n = resp.len() as u16;

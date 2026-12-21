@@ -38,8 +38,8 @@ I crate non fanno I/O e non allocano. Il trasporto (xHCI, rete, seriale) lo fa i
 | Crate | Cosa c'è | Prove |
 |---|---|---|
 | `print/` | `ipp` (richieste, risposte, `Caps`, `plan`), `raster` (PWG, URF, PackBits), `usb` (interfacce, Device ID), `http` (POST e risposta a pezzi), `lang` (riconoscimento, ZPL) | 22 |
-| `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti | 4 |
-| `uac/` | `Device::parse` (UAC1 e 2), terminali, clock, flussi, RANGE, impostazione frequenza | 3 |
+| `ptp/` | container, `Session`, `DeviceInfo`, `ObjectInfo`, elenco oggetti, interfaccia USB | 5 |
+| `uac/` | `Device::parse` (UAC1 e 2), terminali, clock, flussi, RANGE, impostazione frequenza | 4 |
 | `touch/` | `Layout` dai campi di `haiku-hid`, `Assembler` (modo ibrido), `Tracker` giù/muovi/su | 8 |
 | `adb/` | messaggi e checksum, `Host` (CNXN, AUTH, flussi), chiave pubblica, interfaccia USB | 10 |
 | `gblink/` | modello SB/SC e tempi, protocollo HLINK, gioco "scambio di byte" | 9 |
@@ -59,17 +59,32 @@ Le prove usano descrittori e messaggi costruiti a mano seguendo le specifiche. D
 
 ## 6. Aggancio al crate `usb/`
 
-Il crate `usb/` e `docs/atomic-protocols.md` non sono su main (l'altro thread si è fermato per il limite d'uso). Per non bloccarsi, ogni crate ha la stessa forma:
+I crate `print`, `uac`, `ptp` e `adb` usano `haiku-usb` ([atomic-protocols.md](atomic-protocols.md)):
 
-- legge i byte del descrittore di configurazione e restituisce una struttura (`PrinterIface`, `Device`, `AdbInterface`);
-- restituisce i pacchetti di setup come `[u8; 8]` e i dati come fette, senza mandarli;
-- decodifica le risposte da `&[u8]`.
+- i descrittori si scorrono con `desc::iter`. Un descrittore rotto o troncato fa rifiutare tutto: niente liste a metà;
+- le richieste di controllo sono `setup::Setup`, non più byte sciolti;
+- la regola del §2 è codice: `Setup::discovery_safe` ammette anche le letture di stampanti (GET_DEVICE_ID, GET_PORT_STATUS), audio (CUR e RANGE in lettura, GET_* di UAC1), video (GET_*) e immagini (stato del dispositivo). Le stesse richieste in scrittura sono rifiutate, con test.
 
-`print`, `uac`, `ptp`, `adb` hanno ognuno una copia di poche righe dell'iteratore dei descrittori. Quando `usb/` esiste, quella copia si sostituisce con la sua. Se `docs/atomic-protocols.md` definisce un'interfaccia comune, i crate si adattano con uno strato sottile. **Da verificare** quando arriva.
+Il catalogo ha quattro atomi nuovi:
+
+| Atomo | Terna classe/sottoclasse/protocollo | Richiede |
+|---|---|---|
+| `stampante` | 07/01/01, 07/01/02 | controllo, bulk OUT |
+| `ipp-usb` | 07/01/04 | controllo, bulk IN, bulk OUT |
+| `ptp` | 06/01/01 | controllo, bulk IN, bulk OUT |
+| `adb` | FF/42/01 | controllo, bulk IN, bulk OUT |
+
+Se la piattaforma non sa eseguire l'atomo, o manca un endpoint, resta il ripiego `grezzo`. **Il kernel oggi non li esegue**: questi dispositivi si comportano come prima. Visto in QEMU con `usb-mtp`: "immagini", pronto, atomo `grezzo`, 0 richieste rifiutate.
+
+Limiti:
+
+- Il compositore guarda solo l'impostazione alternativa 0. IPP-over-USB sta spesso in un'altra: `print::usb::printer_ifaces` le legge tutte, il piano no.
+- `touch/` e `gblink/` non hanno descrittori USB da leggere e non dipendono da `haiku-usb`. In `touch`, `device_mode_set_report` restituisce ancora byte sciolti.
+- `uvc/` ha un suo parser e non è stato toccato.
 
 ## 7. Come provare
 
 ```
-for c in print ptp uac touch adb gblink; do (cd $c && cargo test); done
-tools/check-archs.sh print ptp uac touch adb gblink
+for c in usb print ptp uac touch adb gblink; do (cd $c && cargo test); done
+tools/check-archs.sh usb print ptp uac touch adb gblink
 ```
