@@ -28,6 +28,10 @@ common() {
   check "$1" "\[cpu\] ok: [0-9]+ lavori pesanti su [0-9]+ pacchett[oi], calcolati sui core scelti"
   check "$1" "\[cpu\] ok: monolite informato, [0-9]+ thread in uso"
   check "$1" "\[cpu\] ok: lavori chiusi, risorse libere"
+  check "$1" "\[cpu\] scheduler delle app: [0-9]+ core per le app, scelti dalla federazione"
+  check "$1" "\[cpu\] app 1: core( [0-9]+)+, processori [0-9]+"
+  check "$1" "\[ok\] app a piu' thread in "
+  check "$1" "\[ok\] scheduler: "
   if grep -qF "[cpu] ERRORE" "build-cpu-$1.log"; then echo "FALLITO $1: [cpu] ERRORE"; fail=1; fi
 }
 

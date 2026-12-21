@@ -250,6 +250,7 @@ const WR: u8 = 2;
 const FL: u8 = 3;
 const DISC: u8 = 4;
 const SET: u8 = 5;
+const HEALTH: u8 = 6;
 
 fn e2u(e: Error) -> u32 {
     match e {
@@ -288,6 +289,17 @@ impl haiku_mk::chan::Device for BlkDev {
             SET => {
                 d.set_tuning(Tuning { depth: arg as u8, req_bytes: (arg >> 8) as u32 });
                 Ok(())
+            }
+            // La salute torna codificata nel buffer concesso; 0 byte = nessun dato.
+            HEALTH => {
+                return match d.health() {
+                    Ok(Some(h)) if buf.len() >= haiku_blk::health::ENCODED => {
+                        buf[..haiku_blk::health::ENCODED].copy_from_slice(&h.encode());
+                        Ok(haiku_blk::health::ENCODED)
+                    }
+                    Ok(_) => Ok(0),
+                    Err(e) => Err(e2u(e)),
+                };
             }
             _ => Err(Error::Controller),
         }
@@ -333,6 +345,11 @@ impl Block for MkBlock {
     }
     fn discard(&mut self, lba: u64, sectors: u64) -> Result<(), Error> {
         self.ch.call(DISC, lba, &sectors.to_le_bytes(), &mut []).map(|_| ()).map_err(u2e)
+    }
+    fn health(&mut self) -> Result<Option<haiku_blk::health::Health>, Error> {
+        let mut b = [0u8; haiku_blk::health::ENCODED];
+        let n = self.ch.call_rw(HEALTH, 0, &mut b).map_err(u2e)?;
+        Ok(if n == 0 { None } else { haiku_blk::health::Health::decode(&b) })
     }
 }
 
@@ -592,6 +609,32 @@ fn trim_test(dev: &mut dyn Block, name: &str, start: u64, buf: &mut [u8]) -> boo
     }
 }
 
+/// Una riga di log con la salute del disco (SMART), se il disco la dà.
+fn log_health(name: &str, h: Result<Option<haiku_blk::health::Health>, Error>) {
+    let h = match h {
+        Ok(Some(h)) => h,
+        Ok(None) => return log(&format!("[blk] {}: salute: nessun dato", name)),
+        Err(e) => return log(&format!("[errore] {}: lettura della salute: {:?}", name, e)),
+    };
+    let mut s = format!("[blk] {}: salute {}", name, if h.ok { "ok" } else { "CON AVVISI" });
+    for w in haiku_blk::health::warning_names(h.warnings) {
+        s += &format!(" [{}]", w);
+    }
+    if let Some(t) = h.temperature_c {
+        s += &format!(", {} C", t);
+    }
+    if let Some(p) = h.percent_used {
+        s += &format!(", usura {}%", p);
+    }
+    if let Some(o) = h.power_on_hours {
+        s += &format!(", {} ore di accensione", o);
+    }
+    if let Some(e) = h.media_errors {
+        s += &format!(", errori del supporto {}", e);
+    }
+    log(&s);
+}
+
 /// Prova ogni disco: con area di prova scrive, rilegge, verifica e misura; senza, legge il
 /// settore 0 e basta.
 pub fn selftest() {
@@ -605,6 +648,8 @@ pub fn selftest() {
         tot += 1;
         let info = *d.dev.info();
         let ss = info.sector_size as u64;
+        let h = d.dev.health();
+        log_health(d.name(), h);
         let Some(a) = test_area(&mut *d.dev) else {
             let res = Dma::new(0).ok_or(Error::Controller).and_then(|mut b| d.dev.read(0, &mut b.bytes()[..ss as usize]));
             match res {

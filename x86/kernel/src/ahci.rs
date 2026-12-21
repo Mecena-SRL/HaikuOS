@@ -49,6 +49,8 @@ pub struct Port {
     ncq: bool,
     /// Blocchi da 512 byte di intervalli per comando TRIM (al massimo una pagina).
     trim_blocks: u16,
+    /// SMART presente e acceso (IDENTIFY 82 e 85). Il driver non lo accende mai da sé.
+    smart: bool,
     issued: u32,
     info: Info,
     tuning: Tuning,
@@ -83,6 +85,7 @@ impl Port {
             mem,
             ncq: false,
             trim_blocks: 1,
+            smart: false,
             issued: 0,
             info: Info { kind: Kind::Ahci, sectors: 0, sector_size: 512, max_depth: 1, max_req: 4096, model: empty, serial: haiku_blk::Text::empty(), rotational: None, trim: false, trim_zeroes: false },
             tuning: Tuning::BASE,
@@ -169,6 +172,7 @@ impl Port {
         let max = (atom::MAX_SECTORS_48 as u64 * id.sector_size as u64).min(4 << 20);
         self.info = Info { kind: Kind::Ahci, sectors: id.sectors, sector_size: id.sector_size, max_depth: depth, max_req: max as u32, model: id.model, serial: id.serial, rotational: id.rotational, trim: id.trim, trim_zeroes: id.trim && id.trim_zeroes };
         self.trim_blocks = id.trim_blocks.clamp(1, 8);
+        self.smart = id.smart && id.smart_enabled;
         self.tuning = self.info.clamp(Tuning::BASE);
         Ok(())
     }
@@ -265,6 +269,29 @@ impl Block for Port {
             left -= done;
         }
         Ok(())
+    }
+
+    /// Salute SMART: RETURN STATUS (esito nella FIS D2H ricevuta, LBA mid/high), poi READ DATA
+    /// per gli attributi. Solo se SMART è presente e acceso; nessun comando che lo cambia.
+    fn health(&mut self) -> Result<Option<haiku_blk::health::Health>, Error> {
+        use haiku_blk::health;
+        if !self.smart {
+            return Ok(None);
+        }
+        // FIS D2H a +0x40 nell'area dei FIS ricevuti: si azzera per non leggere un esito vecchio.
+        let d2h = self.mem.phys + FB_OFF + 0x40;
+        for k in 0..5 {
+            mem_w32(d2h + 4 * k, 0);
+        }
+        self.sync(&atom::fis_smart(atom::SMART_RETURN_STATUS), false, 0, 0)?;
+        let w = crate::blkdev::mem_r32(d2h + 4);
+        let healthy = health::ata_status((w >> 8) as u8, (w >> 16) as u8).ok_or(Error::Device(0))?;
+        let mut page = Dma::new(0).ok_or(Error::Controller)?;
+        let data = match self.sync(&atom::fis_smart(atom::SMART_READ_DATA), false, page.phys, 512) {
+            Ok(()) => Some(*<&[u8; 512]>::try_from(&page.bytes()[..512]).map_err(|_| Error::Controller)?),
+            Err(_) => None, // senza attributi resta l'esito di RETURN STATUS
+        };
+        Ok(Some(health::ata(healthy, data.as_ref())))
     }
 }
 

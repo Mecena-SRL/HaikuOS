@@ -49,6 +49,8 @@ pub const K_DEDUP: u8 = 21;
 const M_POOL: u8 = 1;
 const M_DS: u8 = 2;
 const M_REMAP: u8 = 3;
+/// Rimodellamento di un blocco: (nascita | REMAP_OBJ, M_RESHAPE, DVA) -> puntatore completo.
+const M_RESHAPE: u8 = 4;
 /// Le voci di rilocazione stanno in un oggetto a parte: (nascita | REMAP_OBJ, M_REMAP, DVA).
 const REMAP_OBJ: u64 = 1 << 63;
 /// Record fino a questa taglia sono "caldi": sempre sul livello veloce (file piccoli).
@@ -316,6 +318,9 @@ pub struct Pool {
     exec: Box<dyn crate::par::Executor>,
     /// Txg da cui il pool è stato montato (diversa dall'ultima se è servito riavvolgere).
     pub mounted_txg: u64,
+    /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
+    /// ridondanza): il resto del pool funziona, loro rispondono `Corrupt`.
+    damaged: Vec<DsId>,
 }
 
 fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
@@ -413,6 +418,36 @@ fn val_u64(v: &[u8]) -> Result<u64, Error> {
     R::new(v.get(1..).ok_or(Error::Corrupt)?).u64()
 }
 
+/// Contatore scritto prima che si registrasse la nascita: vale per qualunque blocco.
+const ANY_BIRTH: u64 = u64::MAX;
+
+/// Riferimenti a un indirizzo: (contatore, nascita) per ogni blocco condiviso nato lì. Più di uno
+/// quando il primo è stato spostato e l'indirizzo riusato. Il formato vecchio ha solo il contatore.
+fn refs_dec(v: &[u8]) -> Result<Vec<(u64, u64)>, Error> {
+    let b = v.get(1..).ok_or(Error::Corrupt)?;
+    if b.len() == 8 {
+        return Ok(alloc::vec![(val_u64(v)?, ANY_BIRTH)]);
+    }
+    if b.is_empty() || b.len() % 16 != 0 {
+        return Err(Error::Corrupt);
+    }
+    let mut r = R::new(b);
+    (0..b.len() / 16).map(|_| Ok((r.u64()?, r.u64()?))).collect()
+}
+
+fn refs_enc(refs: &[(u64, u64)]) -> Vec<u8> {
+    let mut w = W::new();
+    w.u8(VAL_RAW);
+    for (n, birth) in refs {
+        w.u64(*n).u64(*birth);
+    }
+    w.0
+}
+
+fn ref_of(refs: &[(u64, u64)], birth: u64) -> Option<usize> {
+    refs.iter().position(|r| r.1 == birth).or_else(|| refs.iter().position(|r| r.1 == ANY_BIRTH))
+}
+
 fn raw_ptr(p: &BlockPtr) -> Vec<u8> {
     let mut w = W::new();
     w.u8(VAL_RAW);
@@ -457,6 +492,7 @@ impl Pool {
             now: 0,
             mounted_txg: 0,
             exec: Box::new(crate::par::Serial),
+            damaged: Vec::new(),
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -490,7 +526,14 @@ impl Pool {
         txgs.sort_unstable();
         txgs.dedup();
         let newest = *txgs.last().unwrap();
-        for &txg in txgs.iter().rev() {
+        // Prima ogni txg con tutti i dataset leggibili; poi l'ultima, anche con dataset danneggiati.
+        // Se mancano dischi, un dataset illeggibile si spiega con quelli: meglio l'ultima txg coi
+        // dataset danneggiati da parte che tornare indietro e perdere le scritture degli altri.
+        let last = &found.iter().find(|f| f.1.guid == guid && f.1.txg == newest).unwrap().1;
+        let missing = last.devs.iter().enumerate().any(|(me, d)| !d.removed && !ident.iter().any(|id| *id == Some((me, d.guid))));
+        let mut tries: Vec<(u64, bool)> = txgs.iter().rev().map(|&t| (t, true)).collect();
+        tries.insert(if missing { 1 } else { tries.len() }, (newest, false));
+        for (txg, strict) in tries {
             let (_, sb, _) = found.iter().find(|f| f.1.guid == guid && f.1.txg == txg).unwrap();
             let mut slots: Vec<Option<Box<dyn BlockDevice>>> = (0..sb.devs.len()).map(|_| None).collect();
             let mut from: Vec<Option<usize>> = alloc::vec![None; sb.devs.len()];
@@ -519,7 +562,7 @@ impl Pool {
                     rebuild.push(d);
                 }
             }
-            match Self::open(io, sb.meta, seed, &rebuild) {
+            match Self::open(io, sb.meta, seed, &rebuild, strict) {
                 Ok(mut p) => {
                     p.mounted_txg = txg;
                     if txg != newest {
@@ -543,11 +586,12 @@ impl Pool {
         Err(Error::Corrupt)
     }
 
-    fn open(mut io: Io, meta_root: BlockPtr, seed: &[u8], rebuild: &[usize]) -> Result<Pool, (Error, Io)> {
+    fn open(mut io: Io, meta_root: BlockPtr, seed: &[u8], rebuild: &[usize], strict: bool) -> Result<Pool, (Error, Io)> {
         let mut meta = Tree::open(meta_root, Cfg { crypt: None, red: META_RED });
         let mut seedm = Vec::from(seed);
         seedm.extend_from_slice(&io.txg.to_le_bytes());
         seedm.extend_from_slice(&io.guid);
+        let mut damaged = Vec::new();
         let res = (|| -> Result<(u64, u64, BTreeMap<DsId, DsInfo>), Error> {
             let pr = meta.get(&mut io, &Key::new(0, M_POOL, 0))?.ok_or(Error::Corrupt)?;
             let mut r = R::new(&pr[1..]);
@@ -555,6 +599,10 @@ impl Pool {
             let gc_gen = r.u64()?;
             // Prima la tabella di rilocazione: le radici dei dataset possono essere state spostate.
             for (k, v) in meta.range(&mut io, Key::new(REMAP_OBJ, 0, 0), Key::MAX)? {
+                if k.kind == M_RESHAPE {
+                    io.reshape.insert((k.off, k.obj & !REMAP_OBJ), dec_raw_ptr(&v)?);
+                    continue;
+                }
                 if k.kind != M_REMAP {
                     continue;
                 }
@@ -570,8 +618,14 @@ impl Pool {
                 }
                 let i = DsInfo::dec(&v)?;
                 // Ogni radice deve essere leggibile: verifica di Merkle prima di accettare la txg.
+                // Se nessuna txg va bene, l'ultima si accetta coi dataset illeggibili da parte.
                 if let Some(rp) = i.root {
-                    io.read_clear(&rp)?;
+                    if let Err(e) = io.read_clear(&rp) {
+                        if strict || e == Error::Io {
+                            return Err(e);
+                        }
+                        damaged.push(i.id);
+                    }
                 }
                 infos.insert(i.id, i);
             }
@@ -581,7 +635,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial) };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged };
         if !rebuild.is_empty() {
             if let Err(e) = p.rebuild_spacemaps(rebuild) {
                 return Err((e, p.io));
@@ -592,7 +646,15 @@ impl Pool {
 
     /// Ricostruisce le space map dei dispositivi indicati dalla raggiungibilità (fsck in linea).
     fn rebuild_spacemaps(&mut self, devs: &[usize]) -> Result<(), Error> {
-        let mut marks = self.mark()?;
+        // Con dataset danneggiati la raggiungibilità è incompleta: la mappa ricostruita potrebbe
+        // dare per liberi i loro blocchi, quindi su quei dischi non si scrive finché si resta così.
+        let partial = !self.damaged.is_empty();
+        let mut marks = self.mark_from(partial)?;
+        if partial {
+            for &d in devs {
+                self.io.devs[d].noalloc = true;
+            }
+        }
         for &d in devs {
             // La vecchia space map viene sostituita: i suoi blocchi tornano liberi.
             for a in self.io.spacemap_blocks(d) {
@@ -605,6 +667,11 @@ impl Pool {
     }
 
     /// Lavoro parallelo (compressione, cifratura, impronte): per esempio `par::Threads::new(8)`.
+    /// Dataset rimasti illeggibili al montaggio (vedi `mount`).
+    pub fn damaged(&self) -> &[DsId] {
+        &self.damaged
+    }
+
     pub fn set_executor(&mut self, e: Box<dyn crate::par::Executor>) {
         self.exec = e;
     }
@@ -810,6 +877,18 @@ impl Pool {
                 }
             }
         }
+        for id in core::mem::take(&mut self.io.reshape_dirty) {
+            let k = Key::new(REMAP_OBJ | id.1, M_RESHAPE, id.0);
+            match self.io.reshape.get(&id) {
+                Some(q) => {
+                    let v = raw_ptr(q);
+                    self.meta.insert(&mut self.io, k, v)?;
+                }
+                None => {
+                    self.meta.remove(&mut self.io, &k)?;
+                }
+            }
+        }
         for p in core::mem::take(&mut self.meta.drops) {
             self.io.free(&p);
         }
@@ -880,17 +959,23 @@ impl Pool {
                 if p.kind == KIND_DATA {
                     let rk = Key::new(0, K_REFCNT, p.id());
                     if let Some(v) = t.get(&mut self.io, &rk)? {
-                        let n = val_u64(&v)?;
-                        if n > 2 {
-                            t.insert(&mut self.io, rk, u64_val(n - 1))?;
-                        } else {
-                            t.remove(&mut self.io, &rk)?;
+                        let mut refs = refs_dec(&v)?;
+                        if let Some(i) = ref_of(&refs, p.birth) {
+                            refs[i].0 -= 1;
+                            if refs[i].0 < 2 {
+                                refs.remove(i);
+                            }
+                            if refs.is_empty() {
+                                t.remove(&mut self.io, &rk)?;
+                            } else {
+                                t.insert(&mut self.io, rk, refs_enc(&refs))?;
+                            }
+                            continue;
                         }
-                        continue;
                     }
                     let dk = Key::new(0, K_DEDUP, u64::from_le_bytes(p.sum[..8].try_into().unwrap()));
                     if let Some(v) = t.get(&mut self.io, &dk)? {
-                        if dec_raw_ptr(&v).map(|q| q.id() == p.id()).unwrap_or(true) {
+                        if dec_raw_ptr(&v).map(|q| q.key() == p.key()).unwrap_or(true) {
                             t.remove(&mut self.io, &dk)?;
                         }
                     }
@@ -1618,7 +1703,7 @@ impl Pool {
                         if stored[..q.csize as usize] == pr.stored[..] {
                             let t = h.t()?;
                             let old = t.get(io, &k)?;
-                            if old.as_deref().and_then(val_ptr).map(|o| o.id()) != Some(q.id()) {
+                            if old.as_deref().and_then(val_ptr).map(|o| o.key()) != Some(q.key()) {
                                 Self::add_ref(io, t, &q)?;
                                 t.insert(io, k, ptr_val(&q, &[]))?;
                             }
@@ -1640,11 +1725,15 @@ impl Pool {
 
     fn add_ref(io: &mut Io, t: &mut Tree, p: &BlockPtr) -> Result<(), Error> {
         let rk = Key::new(0, K_REFCNT, p.id());
-        let n = match t.get(io, &rk)? {
-            Some(v) => val_u64(&v)?,
-            None => 1,
+        let mut refs = match t.get(io, &rk)? {
+            Some(v) => refs_dec(&v)?,
+            None => Vec::new(),
         };
-        t.insert(io, rk, u64_val(n + 1))?;
+        match ref_of(&refs, p.birth) {
+            Some(i) => refs[i] = (refs[i].0 + 1, p.birth),
+            None => refs.push((2, p.birth)),
+        }
+        t.insert(io, rk, refs_enc(&refs))?;
         Ok(())
     }
 
@@ -1927,29 +2016,39 @@ impl Pool {
     /// Marca i blocchi raggiungibili da tutte le radici (una bitmap per dispositivo).
     /// I sottoalberi condivisi tra snapshot e cloni si visitano una volta sola.
     fn mark(&mut self) -> Result<Vec<Bitmap>, Error> {
+        self.mark_from(false)
+    }
+
+    /// `partial`: le radici danneggiate si segnano fin dove si leggono (solo per ricostruire).
+    fn mark_from(&mut self, partial: bool) -> Result<Vec<Bitmap>, Error> {
         let mut marks: Vec<Bitmap> = self.io.devs.iter().map(|d| Bitmap::new(d.blocks)).collect();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
             roots.push(p);
         }
+        let damaged: Vec<BlockPtr> = self.infos.values().filter(|i| self.damaged.contains(&i.id)).filter_map(|i| i.root).collect();
         roots.extend(self.infos.values().filter_map(|i| i.root));
         for r in roots {
+            let tolerate = partial && damaged.contains(&r);
             let remap = self.io.remap.clone();
-            let loc = |d: Dva, b: u64| remap.get(&(d.id(), b)).copied().unwrap_or(d);
+            let reshape = self.io.reshape.clone();
             let mut f = |p: &BlockPtr| {
-                let d0 = loc(p.dvas[0], p.birth);
+                let e = crate::io::effective(&remap, &reshape, p);
+                let d0 = e.dvas[0];
                 if marks.get(d0.dev as usize).map(|m| m.get(d0.addr)).unwrap_or(false) {
                     return false;
                 }
-                for d in p.dvas() {
-                    let l = loc(*d, p.birth);
+                for l in e.dvas() {
                     if let Some(m) = marks.get_mut(l.dev as usize) {
-                        m.set_range(l.addr, p.dva_blocks(), true);
+                        m.set_range(l.addr, e.dva_blocks(), true);
                     }
                 }
                 true
             };
-            btree::walk(&mut self.io, &r, &mut f)?;
+            match btree::walk(&mut self.io, &r, &mut f) {
+                Err(_) if tolerate => {}
+                r => r?,
+            }
         }
         for (d, m) in marks.iter_mut().enumerate() {
             for a in self.io.spacemap_blocks(d) {
@@ -1994,11 +2093,21 @@ impl Pool {
                 for (k, v) in t.range(io, Key::new(0, kind, 0), Key::new(0, kind, u64::MAX))? {
                     let marked = |l: Dva| marks.get(l.dev as usize).map(|m| m.get(l.addr)).unwrap_or(false);
                     let alive = if kind == K_DEDUP {
-                        dec_raw_ptr(&v).map(|p| marked(io.loc(p.dvas[0], p.birth))).unwrap_or(false)
+                        dec_raw_ptr(&v).map(|p| marked(io.eff(&p).dvas[0])).unwrap_or(false)
                     } else {
-                        // Contatore: non conosce la nascita; vivo se lo è l'indirizzo o una sua rilocazione.
+                        // Per ogni nascita, dove sta oggi il blocco; un contatore vecchio non la conosce:
+                        // vivo se lo è l'indirizzo o una sua rilocazione.
                         let d = Dva::from_id(k.off);
-                        marked(d) || io.remap.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, l)| marked(*l))
+                        let refs = refs_dec(&v)?;
+                        if refs.iter().all(|r| r.1 != ANY_BIRTH) {
+                            let live: Vec<(u64, u64)> = refs.iter().copied().filter(|r| marked(io.at(d, r.1))).collect();
+                            if !live.is_empty() && live.len() < refs.len() {
+                                t.insert(io, k, refs_enc(&live))?;
+                            }
+                            !live.is_empty()
+                        } else {
+                            marked(d) || io.remap.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, l)| marked(*l)) || io.reshape.range((k.off, 0)..=(k.off, u64::MAX)).any(|(_, q)| marked(q.dvas[0]))
+                        }
                     };
                     if !alive {
                         t.remove(io, &k)?;
@@ -2017,7 +2126,7 @@ impl Pool {
     pub fn scrub(&mut self) -> Result<ScrubReport, Error> {
         self.sync()?;
         let mut rep = ScrubReport::default();
-        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
             roots.push(p);
@@ -2027,7 +2136,7 @@ impl Pool {
             // Prima si verifica e ripara il blocco, poi si scende: così si segue la copia sana.
             let mut stack = alloc::vec![r];
             while let Some(p) = stack.pop() {
-                if !seen.insert(p.id()) {
+                if !seen.insert(p.key()) {
                     continue;
                 }
                 rep.blocks += 1;
@@ -2147,21 +2256,136 @@ impl Pool {
 
     // ================= dispositivi =================
 
-    /// Sostituisce un disco (guasto o mancante) con uno nuovo, almeno grande uguale. Lo scrub
-    /// successivo ricostruisce le copie sul disco nuovo (resilver) dagli altri.
+    /// Sostituisce un disco (guasto o mancante) con uno nuovo, almeno grande uguale. I blocchi
+    /// tornano sul disco nuovo dagli altri (resilver), poi si separano le copie nate sullo stesso
+    /// disco mentre mancava e si usa tutta la taglia nuova. Ciò che stava solo sul disco vecchio
+    /// è perso (`lost` nel rapporto). Un rifiuto lascia il pool com'era.
     pub fn replace_device(&mut self, idx: usize, dev: Box<dyn BlockDevice>) -> Result<ScrubReport, Error> {
         let slot = self.io.devs.get(idx).ok_or(Error::Invalid)?;
         if slot.removed {
             return Err(Error::Invalid);
         }
-        if dev.blocks() < slot.blocks {
+        let (size, old) = (dev.blocks(), slot.blocks);
+        if size < old {
             return Err(Error::NoSpace);
         }
+        // La raggiungibilità si calcola prima di toccare il pool: se non si può, non cambia nulla.
+        self.sync()?;
+        self.mark_from(!self.damaged.is_empty())?;
+        self.io.devs[idx].tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
         self.io.devs[idx].dev = Some(dev);
         self.io.devs[idx].guid = self.rng.bytes();
         self.io.mark_all_spacemap_dirty(idx);
         self.rebuild_spacemaps(&[idx])?;
-        self.scrub()
+        let rep = self.scrub()?;
+        // Il resto migliora il pool ma non serve alla riparazione: con blocchi persi (o dataset
+        // danneggiati) gli alberi non si visitano tutti, quindi si lascia stare.
+        if rep.lost == 0 && self.damaged.is_empty() {
+            if size > old {
+                self.resize_device(idx, size)?;
+            }
+            self.respread()?;
+        }
+        Ok(rep)
+    }
+
+    /// Cambia la protezione di un volume esistente (copie o parità), dati già scritti e snapshot
+    /// compresi, senza chiavi e senza riscrivere gli alberi (tabella di rimodellamento). Se lo
+    /// spazio non basta si ferma con `NoSpace`: i blocchi già convertiti restano validi, il
+    /// volume tiene la protezione di prima e si può riprovare. Ritorna i blocchi convertiti.
+    pub fn set_protection(&mut self, ds: DsId, copies: u8, parity: u8) -> Result<u64, Error> {
+        let mut props = {
+            let i = self.infos.get(&ds).ok_or(Error::NotFound)?;
+            if i.kind != DsKind::Fs {
+                return Err(Error::Invalid);
+            }
+            i.props
+        };
+        props.copies = copies.clamp(1, MAX_COPIES as u8);
+        props.parity = parity.min(MAX_PARITY as u8);
+        let tolerate = if props.parity > 0 { props.parity as usize } else { props.copies as usize - 1 };
+        let disks = self.io.devs.iter().filter(|d| d.dev.is_some() && !d.removed).count();
+        if disks <= tolerate {
+            return Err(Error::NoSpace);
+        }
+        self.sync()?;
+        let node_red = ds_cfg(&props, None, disks).red;
+        let mut seen = BTreeSet::new();
+        let mut ptrs = Vec::new();
+        let family: Vec<BlockPtr> = core::iter::once(ds).chain(self.snapshots_of(ds)).filter_map(|d| self.infos.get(&d)?.root).collect();
+        for r in family {
+            btree::walk(&mut self.io, &r, &mut |p: &BlockPtr| {
+                let new = seen.insert(p.key());
+                if new {
+                    ptrs.push(*p);
+                }
+                new
+            })?;
+        }
+        let (mut done, mut since) = (0, 0);
+        for p in ptrs {
+            let mut red = if p.kind == KIND_DATA { data_red(&props, p.lsize as usize) } else { node_red };
+            // Meno dischi della copia in più dei metadati: bastano copie su dischi diversi.
+            if red.parity == 0 {
+                red.copies = red.copies.min(disks as u8).max(props.copies);
+            }
+            if self.io.has_red(&p, red) {
+                continue;
+            }
+            self.io.reshape_to(&p, red)?;
+            done += 1;
+            since += p.psize as u64;
+            // I blocchi vecchi tornano liberi dopo la quarantena: si chiude spesso la transazione.
+            if since >= 1024 {
+                since = 0;
+                self.sync()?;
+            }
+        }
+        self.sync()?;
+        // Solo ora il volume dichiara la nuova protezione: prima non sarebbe vera.
+        if let Some(h) = self.heads.get_mut(&ds) {
+            h.info.props = props;
+            if let Some(t) = h.tree.as_mut() {
+                t.cfg.red = node_red;
+            }
+        }
+        let i = self.infos.get_mut(&ds).ok_or(Error::NotFound)?;
+        i.props = props;
+        let v = i.enc();
+        self.meta.insert(&mut self.io, Key::new(ds, M_DS, 0), v)?;
+        self.sync()?;
+        Ok(done)
+    }
+
+    /// Separa le copie dello stesso blocco finite sullo stesso disco (scritte quando i dischi
+    /// erano troppo pochi) se ora ce n'è un altro. Ritorna i blocchi spostati.
+    pub fn respread(&mut self) -> Result<u64, Error> {
+        self.sync()?;
+        let mut moved = 0;
+        for p in self.all_ptrs()? {
+            for i in 1..self.io.eff(&p).copies as usize {
+                let e = self.io.eff(&p);
+                if e.parity > 0 || !e.dvas[..i].iter().any(|d| d.dev == e.dvas[i].dev) {
+                    continue;
+                }
+                let Some(to) = self.io.pick_target(&p, i, None, usize::MAX) else { continue };
+                if e.dvas().iter().any(|d| d.dev as usize == to) {
+                    continue;
+                }
+                let cols = self.io.read_columns(&p)?;
+                self.io.move_dva(&p, i, &cols[i], to)?;
+                moved += e.dva_blocks();
+            }
+        }
+        // I metadati del pool (tre copie) si riscrivono sui dischi di adesso.
+        self.meta.rewrite_all(&mut self.io)?;
+        self.sync()?;
+        Ok(moved)
+    }
+
+    /// Dischi del pool che mancano (guasti o scollegati, non tolti apposta).
+    pub fn missing(&self) -> Vec<usize> {
+        self.io.devs.iter().enumerate().filter(|(_, s)| s.dev.is_none() && !s.removed).map(|(i, _)| i).collect()
     }
 
     /// Aggiunge un disco al pool (qualsiasi taglia): lo spazio è subito disponibile.
@@ -2215,7 +2439,7 @@ impl Pool {
         let roots: Vec<BlockPtr> = self.infos.values().filter_map(|i| i.root).collect();
         for r in roots {
             let mut f = |p: &BlockPtr| {
-                if !seen.insert(p.id()) {
+                if !seen.insert(p.key()) {
                     return false;
                 }
                 out.push(*p);
@@ -2226,14 +2450,16 @@ impl Pool {
         Ok(out)
     }
 
-    /// Sposta i DVA scelti da `pick` (che dice anche la classe di destinazione). I blocchi
+    /// Sposta i DVA scelti da `pick` (che riceve il puntatore effettivo, con gli indirizzi fisici,
+    /// e dice anche la classe di destinazione). I blocchi
     /// condivisi con snapshot immutabili si spostano senza riscrivere gli alberi: la tabella di
     /// rilocazione traduce il vecchio indirizzo nel nuovo.
     fn relocate(&mut self, pick: &dyn Fn(&Io, &BlockPtr, usize) -> Option<Option<Tier>>, exclude: usize, budget: u64) -> Result<u64, Error> {
         self.sync()?;
         let mut moved = 0u64;
         for p in self.all_ptrs()? {
-            let want: Vec<(usize, Option<Tier>)> = (0..p.copies as usize).filter_map(|i| pick(&self.io, &p, i).map(|t| (i, t))).collect();
+            let e = self.io.eff(&p);
+            let want: Vec<(usize, Option<Tier>)> = (0..e.copies as usize).filter_map(|i| pick(&self.io, &e, i).map(|t| (i, t))).collect();
             if want.is_empty() {
                 continue;
             }
@@ -2244,10 +2470,14 @@ impl Pool {
                     if t.is_some() {
                         continue; // classe piena: il tiering riproverà
                     }
-                    return Err(Error::NoSpace);
+                    // Nessun disco libero per la colonna (stripe larga quanto il pool): il
+                    // blocco si riscrive più stretto, con la stessa tolleranza ai guasti.
+                    self.io.reshape_block(&p)?;
+                    moved += self.io.eff(&p).dva_blocks();
+                    break;
                 };
                 self.io.move_dva(&p, i, &cols[i], to)?;
-                moved += p.dva_blocks();
+                moved += e.dva_blocks();
             }
             if moved >= budget {
                 break;
@@ -2272,7 +2502,7 @@ impl Pool {
             self.meta.rewrite_all(&mut self.io)?;
             self.sync()?;
             let d = idx as u8;
-            self.relocate(&|io, p, i| if io.loc(p.dvas[i], p.birth).dev == d { Some(None) } else { None }, idx, u64::MAX)?;
+            self.relocate(&|_, e, i| if e.dvas[i].dev == d { Some(None) } else { None }, idx, u64::MAX)?;
             // Niente di raggiungibile deve restare sul disco (a parte la sua space map).
             let marks = self.mark()?;
             let sm: BTreeSet<u64> = self.io.spacemap_blocks(idx).into_iter().collect();
@@ -2311,9 +2541,9 @@ impl Pool {
                 self.meta.rewrite_all(&mut self.io)?;
                 self.sync()?;
                 let d = idx as u8;
-                self.relocate(&|io, p, i| {
-                    let l = io.loc(p.dvas[i], p.birth);
-                    if l.dev == d && l.addr + p.dva_blocks() > end { Some(None) } else { None }
+                self.relocate(&|_, e, i| {
+                    let l = e.dvas[i];
+                    if l.dev == d && l.addr + e.dva_blocks() > end { Some(None) } else { None }
                 }, usize::MAX, u64::MAX)?;
                 Ok(())
             })();
@@ -2351,12 +2581,12 @@ impl Pool {
         self.sync()?;
         let heat = core::mem::take(&mut self.io.heat);
         let ptrs = self.all_ptrs()?;
-        let fast = |io: &Io, d: Dva, b: u64| io.devs.get(io.loc(d, b).dev as usize).map(|s| s.tier == Tier::Fast).unwrap_or(false);
+        let fast = |io: &Io, d: &Dva| io.devs.get(d.dev as usize).map(|s| s.tier == Tier::Fast).unwrap_or(false);
         // Discesa: blocchi dati con una copia sul veloce e nessuna sul lento.
         if self.io.fast_used_pct() > crate::io::FAST_LOW {
             let mut cold: Vec<(u32, u64, BlockPtr)> = ptrs
                 .iter()
-                .filter(|p| p.kind == KIND_DATA && p.dvas().iter().all(|d| fast(&self.io, *d, p.birth)))
+                .filter(|p| p.kind == KIND_DATA && self.io.eff(p).dvas().iter().all(|d| fast(&self.io, d)))
                 .map(|p| (heat.get(&p.id()).copied().unwrap_or(0), p.birth, *p))
                 .filter(|(h, _, _)| *h < PROMOTE_HITS)
                 .collect();
@@ -2370,21 +2600,25 @@ impl Pool {
                     break;
                 }
                 let cols = self.io.read_columns(&p)?;
-                for i in 0..p.copies as usize {
+                for i in 0..cols.len() {
                     let Some(to) = self.io.pick_target(&p, i, Some(Tier::Slow), usize::MAX) else { continue };
                     // Mai due copie sullo stesso disco: la ridondanza non deve scendere.
-                    if p.dvas().iter().enumerate().any(|(j, d)| j != i && self.io.loc(*d, p.birth).dev as usize == to) {
+                    let e = self.io.eff(&p);
+                    if e.dvas().iter().enumerate().any(|(j, d)| j != i && d.dev as usize == to) {
                         continue;
                     }
                     self.io.move_dva(&p, i, &cols[i], to)?;
-                    rep.demoted += p.dva_blocks();
+                    rep.demoted += e.dva_blocks();
                 }
             }
         }
         // Salita: blocchi caldi interamente sul lento (mirror), se il veloce ha posto.
         let mut hot: Vec<(u32, BlockPtr)> = ptrs
             .iter()
-            .filter(|p| p.kind == KIND_DATA && p.parity == 0 && !p.dvas().iter().any(|d| fast(&self.io, *d, p.birth)))
+            .filter(|p| {
+                let e = self.io.eff(p);
+                p.kind == KIND_DATA && e.parity == 0 && !e.dvas().iter().any(|d| fast(&self.io, d))
+            })
             .filter_map(|p| heat.get(&p.id()).map(|h| (*h, *p)))
             .filter(|(h, _)| *h >= PROMOTE_HITS)
             .collect();
@@ -2396,11 +2630,16 @@ impl Pool {
             let cols = self.io.read_columns(&p)?;
             if let Some(to) = self.io.pick_target(&p, 0, Some(Tier::Fast), usize::MAX) {
                 self.io.move_dva(&p, 0, &cols[0], to)?;
-                rep.promoted += p.dva_blocks();
+                rep.promoted += self.io.eff(&p).dva_blocks();
             }
         }
         self.sync()?;
         Ok(rep)
+    }
+
+    #[doc(hidden)]
+    pub fn debug_reshaped(&self) -> usize {
+        self.io.reshape.len()
     }
 
     #[doc(hidden)]

@@ -615,6 +615,15 @@ impl<'a> Layout<'a> {
         (min, max.max(min))
     }
 
+    /// Larghezza dichiarata; mentre si misura il contenuto le percentuali valgono `auto`
+    /// (CSS Sizing 3 §5.2.1), altrimenti un campo largo il 100% riempirebbe lo spazio di prova.
+    fn def_width(&self, s: &ComputedStyle) -> Option<Lp> {
+        match s.width {
+            Size::Lp(w) if !(self.measuring && w.pct != 0.0) => Some(w),
+            _ => None,
+        }
+    }
+
     fn hbox(&self, s: &ComputedStyle, cb_w: f32) -> (f32, f32) {
         let pl = s.padding[3].resolve(cb_w);
         let pr = s.padding[1].resolve(cb_w);
@@ -651,7 +660,7 @@ impl<'a> Layout<'a> {
         let replaced = self.replaced_size(n, s, cb_w);
         let content_w = if let Some(bw) = o.width {
             (bw - hl - hr).max(0.0)
-        } else if let Size::Lp(w) = s.width {
+        } else if let Some(w) = self.def_width(s) {
             let mut cw = w.resolve(cb_w);
             if s.border_box {
                 cw -= hl + hr;
@@ -670,7 +679,7 @@ impl<'a> Layout<'a> {
         // Margini auto: centratura o spinta (solo in flusso a blocco, non per i box adattati).
         let left = if o.width.is_none() && !o.shrink {
             let free = cb_w - border_w - ml - mr;
-            match (ml_auto, mr_auto) {
+            match (ml_auto && !self.measuring, mr_auto) {
                 (true, true) => cb_x + (cb_w - border_w) / 2.0,
                 (true, false) => cb_x + free + ml,
                 _ => cb_x + ml,
@@ -715,6 +724,11 @@ impl<'a> Layout<'a> {
             content_h = content_h.max(fb - content_y);
             self.floats = saved;
         }
+        if self.doc.element(n).is_some_and(|e| e.name == "button") && fixed_h.is_some_and(|h| h > content_h + 0.5) {
+            // Il testo di un pulsante più alto del contenuto sta al centro (HTML, «button layout»).
+            let dy = (fixed_h.unwrap() - content_h) / 2.0;
+            self.items[bg_index..].iter_mut().for_each(|i| i.translate(0.0, dy));
+        }
         let mut h = fixed_h.unwrap_or(content_h);
         if let Some(mx) = s.max_height {
             if mx.pct == 0.0 {
@@ -727,11 +741,13 @@ impl<'a> Layout<'a> {
         let border_h = h + vt + vb;
         self.last_border_w = border_w;
         let rect = Rect { x: left, y, w: border_w, h: border_h };
-        if self.measuring && s.width == Size::Auto && replaced.is_none() && o.width.is_none() {
+        if self.measuring && self.def_width(s).is_none() && replaced.is_none() && o.width.is_none() {
             // Misura della larghezza naturale: conta il contenuto più il padding destro, non lo
             // sfondo (largo quanto lo spazio di prova).
             let r = self.items[bg_index..].iter().map(|i| i.right()).fold(left + hl, f32::max);
-            self.items.push(Item::Rect { rect: Rect { x: r, y, w: hr, h: 0.0 }, color: Color::TRANSPARENT });
+            self.items.push(Item::Rect { rect: Rect { x: r, y, w: hr + mr, h: 0.0 }, color: Color::TRANSPARENT });
+        } else if self.measuring {
+            self.items.push(Item::Rect { rect: Rect { x: left, y, w: border_w + mr, h: 0.0 }, color: Color::TRANSPARENT });
         } else if !s.visibility_hidden {
             let mut deco = Vec::new();
             self.backdrop(s, rect, &mut deco);
@@ -847,10 +863,7 @@ impl<'a> Layout<'a> {
     /// Dimensioni intrinseche degli elementi sostituiti (immagini e controlli come segnaposto).
     fn replaced_size(&mut self, n: NodeId, s: &ComputedStyle, cb_w: f32) -> Option<(f32, f32)> {
         let e = self.doc.element(n)?;
-        let w = match s.width {
-            Size::Lp(l) => Some(l.resolve(cb_w)),
-            Size::Auto => None,
-        };
+        let w = self.def_width(s).map(|l| l.resolve(cb_w));
         let h = match s.height {
             Size::Lp(l) if l.pct == 0.0 => Some(l.px),
             _ => None,
@@ -918,6 +931,28 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// Casella o pallino di sistema: bordo grigio, pieno di blu con la spunta quando è scelto.
+    fn tick(&mut self, r: Rect, round: bool, on: bool) {
+        let radius = if round { r.w / 2.0 } else { 2.5 };
+        let blue = Color::rgb(0x0b, 0x57, 0xd0);
+        if !on || round {
+            self.items.push(Item::Fill { rect: r, radius, paint: Paint::Color(Color::WHITE) });
+            self.items.push(Item::Ring { rect: r, radius, width: 1.0, color: if on { blue } else { Color::rgb(0x76, 0x76, 0x76) }, side: 0 });
+            if on {
+                let k = r.w * 0.24;
+                self.items.push(Item::Fill { rect: Rect { x: r.x + k, y: r.y + k, w: r.w - 2.0 * k, h: r.h - 2.0 * k }, radius, paint: Paint::Color(blue) });
+            }
+            return;
+        }
+        self.items.push(Item::Fill { rect: r, radius, paint: Paint::Color(blue) });
+        // Spunta: due tratti a gradini, un pixel per volta.
+        let u = r.w / 13.0;
+        for (i, (cx, cy)) in [(3.0, 6.0), (4.0, 7.0), (5.0, 8.0), (6.0, 7.0), (7.0, 6.0), (8.0, 5.0), (9.0, 4.0)].into_iter().enumerate() {
+            let _ = i;
+            self.items.push(Item::Rect { rect: Rect { x: r.x + cx * u, y: r.y + cy * u, w: u, h: 2.0 * u }, color: Color::WHITE });
+        }
+    }
+
     /// Contenuto di un box: flex, tabella, sostituito o flusso normale. Restituisce l'altezza.
     fn content(&mut self, n: NodeId, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
         let bfc = core::mem::take(&mut self.bfc_flag);
@@ -953,21 +988,34 @@ impl<'a> Layout<'a> {
                         Some("submit") => e.attr("value").unwrap_or("Invia").to_string(),
                         Some("reset") => e.attr("value").unwrap_or("Reset").to_string(),
                         Some("file") => e.attr("value").unwrap_or("Scegli un file…").to_string(),
-                        Some("checkbox" | "radio") => {
-                            if e.attr("checked").is_some() { "x".to_string() } else { String::new() }
+                        Some(t @ ("checkbox" | "radio")) => {
+                            if !s.visibility_hidden && !self.measuring && !s.no_appearance {
+                                self.tick(Rect { x, y, w, h: fixed_h.unwrap_or(w) }, t == "radio", e.attr("checked").is_some());
+                            }
+                            return fixed_h.unwrap_or(13.0);
                         }
+                        Some("password") => "•".repeat(e.attr("value").unwrap_or("").chars().count()),
                         _ if e.name == "textarea" => self.doc.text_content(n),
-                        _ => e.attr("value").or(e.attr("placeholder")).unwrap_or("").to_string(),
+                        _ => e.attr("value").unwrap_or("").to_string(),
                     };
+                    let guide = label.is_empty();
+                    let label = if guide { e.attr("placeholder").unwrap_or("").to_string() } else { label };
                     let label: String = label.lines().next().unwrap_or("").to_string();
                     if !label.is_empty() && !s.visibility_hidden && !self.measuring {
                         let tw = self.measure.width(&label, s.font_size, s.bold(), s.monospace);
+                        // Una riga sola: al centro del campo; i pulsanti anche in orizzontale.
+                        let h = if e.name == "textarea" { s.line_height_px() } else { fixed_h.unwrap_or(s.line_height_px()) };
+                        let button = matches!(e.attr("type").map(|t| t.to_ascii_lowercase()).as_deref(), Some("submit" | "reset" | "button"));
+                        let mut color = s.color;
+                        if guide {
+                            color.a = (color.a as u32 * 54 / 100) as u8;
+                        }
                         self.items.push(Item::Text {
-                            x,
-                            y: y + (s.line_height_px() - s.font_size) / 2.0,
+                            x: if button { x + (w - tw).max(0.0) / 2.0 } else { x },
+                            y: y + (h - s.font_size) / 2.0,
                             w: tw.min(w),
                             text: label,
-                            color: s.color,
+                            color,
                             size: s.font_size,
                             bold: s.bold(),
                             italic: s.italic,
@@ -1781,7 +1829,9 @@ impl<'a> Layout<'a> {
                 (Size::Auto, Size::Lp(wd)) => wd.resolve(w) + if ks.border_box { 0.0 } else { hl + hr },
                 _ => replaced.unwrap_or(cmax) + hl + hr,
             };
-            let min_auto = replaced.unwrap_or(cmin).min(base) + hl + hr;
+            // Un elemento sostituito largo in percentuale si può stringere fino a zero (CSS Sizing 3 §5.2.2).
+            let squeeze = replaced.is_some() && matches!(ks.width, Size::Lp(l) if l.pct != 0.0);
+            let min_auto = if squeeze { 0.0 } else { replaced.unwrap_or(cmin).min(base) } + hl + hr;
             items.push(It {
                 node: k,
                 base,
@@ -1817,7 +1867,8 @@ impl<'a> Layout<'a> {
             let line = &mut items[r.clone()];
             let gaps = gap * (line.len().saturating_sub(1)) as f32;
             let sum: f32 = line.iter().map(|i| i.base + i.ml + i.mr).sum::<f32>() + gaps;
-            let free = w - sum;
+            // Mentre si misura non c'è spazio da distribuire: conta solo la larghezza naturale.
+            let free = if self.measuring { (w - sum).min(0.0) } else { w - sum };
             let total_grow: f32 = line.iter().map(|i| i.grow).sum();
             for it in line.iter_mut() {
                 it.size = it.base;
@@ -1861,7 +1912,7 @@ impl<'a> Layout<'a> {
                 _ => line.iter().zip(&heights).map(|(i, h)| h + i.mt + i.mb).fold(0.0, f32::max),
             };
             let used: f32 = line.iter().map(|i| i.size + i.ml + i.mr).sum::<f32>() + gaps;
-            let free = (w - used).max(0.0);
+            let free = if self.measuring { 0.0 } else { (w - used).max(0.0) };
             let k = line.len() as f32;
             let (mut cx, between) = match s.justify_content {
                 Justify::Start => (x, 0.0),

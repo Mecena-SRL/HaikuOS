@@ -243,7 +243,7 @@ fn split(n: &mut Node) -> (Key, Node) {
 
 fn drop_val(old: &[u8], new: Option<&[u8]>, drops: &mut Vec<BlockPtr>) {
     if let Some(p) = val_ptr(old) {
-        if new.and_then(val_ptr).map(|q| q.id()) != Some(p.id()) {
+        if new.and_then(val_ptr).map(|q| q.key()) != Some(p.key()) {
             drops.push(p);
         }
     }

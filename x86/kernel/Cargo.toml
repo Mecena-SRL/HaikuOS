@@ -62,6 +62,8 @@ haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 
 [features]
+# Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
+prova-kfs-par = []
 # Prova USB e seriali in QEMU: primi rapporti HID sulla seriale, una riga su COM2-4 via `Serial` (scripts/test-usb.sh).
 usb-test = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).

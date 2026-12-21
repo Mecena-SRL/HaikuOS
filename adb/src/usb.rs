@@ -1,6 +1,8 @@
 //! Interfaccia USB di ADB: classe 0xFF, sottoclasse 0x42, protocollo 1, due endpoint bulk.
 //! Sola lettura dei descrittori: nessun comando vendor.
 
+use haiku_usb::desc;
+
 pub const CLASS: u8 = 0xFF;
 pub const SUBCLASS: u8 = 0x42;
 pub const PROTOCOL: u8 = 0x01;
@@ -15,43 +17,36 @@ pub struct AdbInterface {
     pub max_packet_out: u16,
 }
 
-/// Cerca la prima interfaccia ADB nel descrittore di configurazione.
+/// Cerca la prima interfaccia ADB nel descrittore di configurazione, in ogni impostazione
+/// alternativa. None anche se il descrittore è rotto.
 pub fn find(cfg: &[u8]) -> Option<AdbInterface> {
-    let mut i = 0;
     let mut cur: Option<AdbInterface> = None;
-    while i + 2 <= cfg.len() {
-        let len = cfg[i] as usize;
-        if len < 2 || i + len > cfg.len() {
-            break;
-        }
-        let d = &cfg[i..i + len];
-        match d[1] {
-            4 if len >= 9 => {
-                if let Some(c) = cur.filter(|c| c.bulk_in != 0 && c.bulk_out != 0) {
-                    return Some(c);
-                }
+    let mut found: Option<AdbInterface> = None;
+    let complete = |c: &AdbInterface| c.bulk_in != 0 && c.bulk_out != 0;
+    for d in desc::iter(cfg) {
+        let desc::Desc { kind, bytes: d } = d.ok()?;
+        match kind {
+            desc::INTERFACE if d.len() >= 9 => {
+                found = found.or(cur.take().filter(complete));
                 cur = (d[5] == CLASS && d[6] == SUBCLASS && d[7] == PROTOCOL)
                     .then(|| AdbInterface { number: d[2], alt: d[3], ..Default::default() });
             }
-            5 if len >= 7 => {
+            desc::ENDPOINT if d.len() >= 7 && d[3] & 3 == 2 => {
                 if let Some(c) = cur.as_mut() {
-                    if d[3] & 3 == 2 {
-                        let mp = u16::from_le_bytes([d[4], d[5]]) & 0x7FF;
-                        if d[2] & 0x80 != 0 {
-                            c.bulk_in = d[2];
-                            c.max_packet_in = mp;
-                        } else {
-                            c.bulk_out = d[2];
-                            c.max_packet_out = mp;
-                        }
+                    let mp = u16::from_le_bytes([d[4], d[5]]) & 0x7FF;
+                    if d[2] & 0x80 != 0 {
+                        c.bulk_in = d[2];
+                        c.max_packet_in = mp;
+                    } else {
+                        c.bulk_out = d[2];
+                        c.max_packet_out = mp;
                     }
                 }
             }
             _ => {}
         }
-        i += len;
     }
-    cur.filter(|c| c.bulk_in != 0 && c.bulk_out != 0)
+    found.or(cur.filter(complete))
 }
 
 #[cfg(test)]
@@ -68,5 +63,7 @@ mod tests {
         let a = find(&c).unwrap();
         assert_eq!((a.number, a.bulk_in, a.bulk_out, a.max_packet_in), (1, 0x83, 0x03, 512));
         assert_eq!(find(&c[..9 + 23]), None);
+        // Descrittore troncato dopo l'interfaccia ADB: rifiutato per intero.
+        assert_eq!(find(&c[..c.len() - 1]), None);
     }
 }

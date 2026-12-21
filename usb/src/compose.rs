@@ -28,6 +28,9 @@ pub enum Function {
     Hub,
     Audio,
     Video,
+    Printer,
+    Images,
+    Adb,
     Vendor,
     /// Classe standard senza atomo proprio: si espone grezza.
     Other(u8),
@@ -44,6 +47,9 @@ impl Function {
             Function::Hub => "hub",
             Function::Audio => "audio",
             Function::Video => "video",
+            Function::Printer => "stampante",
+            Function::Images => "immagini",
+            Function::Adb => "ADB",
             Function::Vendor => "vendor",
             Function::Other(c) => class_name(*c),
         }
@@ -187,6 +193,17 @@ fn hid_cands(i: &Interface) -> [(Option<AtomId>, Function); 2] {
     }
 }
 
+/// Atomo per le classi che usano solo endpoint bulk, dalla terna classe/sottoclasse/protocollo.
+fn bulk_class(i: &Interface) -> Option<(AtomId, Function)> {
+    match (i.class, i.sub, i.proto) {
+        (0x07, 0x01, 0x04) => Some((AtomId::IppUsb, Function::Printer)),
+        (0x07, 0x01, 0x01..=0x02) => Some((AtomId::Printer, Function::Printer)),
+        (0x06, 0x01, 0x01) => Some((AtomId::Ptp, Function::Images)),
+        (0xFF, 0x42, 0x01) => Some((AtomId::Adb, Function::Adb)),
+        _ => None,
+    }
+}
+
 /// Nome della classe USB (per il log; non decide nulla).
 pub fn class_name(c: u8) -> &'static str {
     match c {
@@ -327,11 +344,19 @@ pub fn compose(_dev: &Device, cfg: &Config, available: &[AtomId]) -> Plan {
             }
             _ => {
                 // Vendor o classe senza atomo: solo endpoint e descrittori, senza inventare significati.
+                // Se la terna è nota si prova prima l'atomo della famiglia; il grezzo è il ripiego
+                // quando la piattaforma non sa eseguirlo o manca un endpoint.
+                if let Some((a, f)) = bulk_class(i) {
+                    let mut c = Cand::new();
+                    c.eps(i.endpoints());
+                    c.push(a, None);
+                    tries[0] = Some((c, f));
+                }
                 let mut c = Cand::new();
                 c.eps(i.endpoints());
                 c.push(AtomId::Raw, None);
                 let f = if i.class == 0xFF { Function::Vendor } else { Function::Other(i.class) };
-                tries[0] = Some((c, f));
+                tries[1] = Some((c, f));
             }
         }
         used[i.number as usize] = true;

@@ -433,7 +433,7 @@ fn photos_like_gnome() {
     }
     draw(&mut d);
     d.key(Key::Esc, Mods::NONE);
-    assert!(ph(&mut d).query.is_empty());
+    assert!(ph(&mut d).query.text.is_empty());
     // Il piccolo editor ricorda i ritocchi della foto e «Ripristina» li toglie.
     d.key(Key::Char('1'), alt);
     draw(&mut d);
@@ -1827,7 +1827,7 @@ fn server_larga_conferma_prima_di_eliminare() {
 /// I dischi di prova (SSD, HDD, chiavetta, pool con un volume bloccato) al posto di quelli del kernel.
 fn dischi_di_prova() {
     use haiku_desk::apps::dischi::{set_host, Host};
-    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto" });
+    set_host(Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) });
 }
 
 fn dischi(d: &mut Desk, id: u32) -> &mut haiku_desk::apps::dischi::Dischi {
@@ -4446,4 +4446,74 @@ fn musica_frecce_di_5_secondi_e_muto() {
     assert_eq!(d.media.volume, 0, "M mette il muto");
     d.key(Key::Char('m'), Mods::NONE);
     assert_eq!(d.media.volume, v.max(1), "M lo toglie");
+}
+
+#[test]
+fn i_campi_di_testo_li_muove_il_sistema() {
+    // Ivan 21/12/2026: la × che cancella tutto e Alt+Backspace per le parole, uguali ovunque; clic,
+    // doppio clic, trascinamento, Copia e Incolla li dà il sistema (`App::campi`, `cerca_mut`).
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let alt = Mods { alt: true, ..Mods::NONE };
+    let at = |d: &Desk, id: u32, n: &str| d.head_view(id).into_iter().find(|e| e.1 == n).map(|e| e.0);
+    let testo = |d: &mut Desk, id: u32| d.app_of(id).unwrap().cerca().unwrap().0;
+    let mut d = desk(1280, 800);
+    // Terminale (app nativa) e Posta (app a cuore): la stessa casella nel titolo.
+    for (k, parole) in [(AppKind::Terminal, "uno due tre"), (AppKind::Mail, "giulia rossi")] {
+        let id = d.open(k, None);
+        d.set_frame(id, Rect::new(60, 60, 900, 560));
+        d.settle();
+        render(&mut d);
+        let c = at(&d, id, "Cerca").unwrap();
+        d.click(c.cx(), c.cy());
+        assert!(at(&d, id, "Cancella").is_none(), "vuota: niente ×");
+        d.type_text(parole);
+        d.key(Key::Backspace, alt);
+        assert_eq!(testo(&mut d, id).text, &parole[..parole.rfind(' ').unwrap() + 1]);
+        render(&mut d);
+        let x = at(&d, id, "Cancella").expect("la × appena c'è del testo");
+        assert_eq!((x.w, x.cx(), x.cy()), (20, c.r() - c.h / 2, c.cy()), "concentrica alla fine della capsula");
+        d.click(x.cx(), x.cy());
+        assert_eq!(testo(&mut d, id).text, "");
+        d.type_text("a");
+        assert_eq!(testo(&mut d, id).text, "a", "il cursore resta nella casella");
+        d.key(Key::Esc, Mods::NONE);
+    }
+    // Doppio clic: la parola; copiata e incollata.
+    let id = d.open(AppKind::Terminal, None);
+    d.set_frame(id, Rect::new(60, 60, 900, 560));
+    d.settle();
+    render(&mut d);
+    let c = at(&d, id, "Cerca").unwrap();
+    d.click(c.cx(), c.cy());
+    d.type_text("cane gatto");
+    render(&mut d);
+    d.tick(5000);
+    d.pointer(c.x + c.h + 12, c.cy());
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
+    assert_eq!(testo(&mut d, id).scelto().as_deref(), Some("cane"));
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::End, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d, id).text, "cane gattocane");
+    // Trascinando si sceglie, e scrivere sostituisce.
+    render(&mut d);
+    d.tick(9000);
+    d.pointer(c.x + c.h, c.cy());
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.pointer(c.r() - 40, c.cy());
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(testo(&mut d, id).scelto().as_deref(), Some("cane gattocane"));
+    d.type_text("x");
+    assert_eq!(testo(&mut d, id).text, "x");
+    // L'Indice: Esc toglie le lettere, a casella vuota chiude.
+    d.show(Overlay::Launcher);
+    d.type_text("cal");
+    render(&mut d);
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!((d.query.text.as_str(), d.overlay), ("", Overlay::Launcher));
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
 }

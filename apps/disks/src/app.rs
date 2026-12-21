@@ -3,8 +3,8 @@
 use crate::prelude::*;
 
 use crate::gpt::{Guid, Health, Kind, Table, ALIGN};
-use crate::pool::{PoolInfo, PoolReq, PoolVol, Protection};
-use crate::ops::{self, Format, Op, View};
+use crate::pool::{Fit, PoolInfo, PoolReq, PoolVol, Protection};
+use crate::ops::{self, human, Format, Op, View};
 use crate::probe::Fs;
 use crate::sector::{Dev, SECTOR};
 use kintsugi::crypto::Rng;
@@ -45,6 +45,8 @@ pub struct DiskInfo {
 
 pub struct Disk {
     pub info: DiskInfo,
+    /// Disco di avvio del sistema: si guarda, non si scrive.
+    pub boot: bool,
     pub dev: Dev,
     pub view: View,
     pub health: Option<Health>,
@@ -54,7 +56,14 @@ pub struct Disk {
 impl Disk {
     pub fn new(info: DiskInfo, dev: Dev, protected: BTreeSet<Guid>) -> Disk {
         let (view, health) = View::load(&dev, protected);
-        Disk { info, dev, view, health, ops: Vec::new() }
+        Disk { info, boot: false, dev, view, health, ops: Vec::new() }
+    }
+
+    /// Disco di avvio: in sola lettura in tutta l'app, mai nel pool.
+    pub fn boot(mut self) -> Disk {
+        self.boot = true;
+        self.view.busy = true;
+        self
     }
 
     /// Disco occupato per intero dal pool di sistema (senza tabella delle partizioni).
@@ -113,6 +122,13 @@ pub enum Dialog {
     Vol { name: String, prot: usize, pass: String, focus: Field },
     /// Sblocco di un volume cifrato.
     Unlock { name: String, pass: String },
+    /// Aggiunta di un disco al pool: partizioni vuote candidate (disco, GUID, nome) e la scelta.
+    /// `replace`: il disco mancante del pool di cui prende il posto.
+    AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize> },
+    /// Nuova protezione (indice in `Protection::ALL`) di un volume esistente.
+    Protect { name: String, prot: usize },
+    /// Conferma della rimozione del disco `n` dal pool.
+    RemoveDev(usize),
     ConfirmApply,
     ConfirmInit,
     /// Rapporto (primo soccorso, errori): righe di testo.
@@ -171,6 +187,12 @@ pub enum Action {
     SelectRow(usize),
     /// Volume del pool.
     SelectVol(usize),
+    /// Disco del pool (vista Pool).
+    SelectDev(usize),
+    /// Apre la finestra per aggiungere un disco al pool, o per sostituire quello scelto se manca.
+    AddDisk,
+    /// Apre la finestra per cambiare la protezione del volume scelto.
+    Protect,
     /// Cambia la protezione nella finestra del nuovo volume.
     NextProtection,
     Tool(Tool),
@@ -192,6 +214,8 @@ pub struct App {
     /// Pool Kintsugi mostrato nella vista Pool (lo riempie chi ospita l'app).
     pub pool: PoolInfo,
     pub vol: usize,
+    /// Disco del pool scelto nella vista Pool.
+    pub dev: usize,
     /// Richieste per il pool vero, da applicare da chi ospita l'app.
     pub pool_reqs: Vec<PoolReq>,
     pub disks: Vec<Disk>,
@@ -215,7 +239,7 @@ fn fmt_of(i: usize, name: &str, pass: &str) -> Format {
 
 impl App {
     pub fn new(disks: Vec<Disk>, seed: &[u8]) -> App {
-        App { mode: Mode::Disks, pool: PoolInfo::default(), vol: 0, pool_reqs: Vec::new(), disks, disk: 0, row: 0, dialog: Dialog::None, status: None, rng: Rng::new(seed), seed: seed.to_vec() }
+        App { mode: Mode::Disks, pool: PoolInfo::default(), vol: 0, dev: 0, pool_reqs: Vec::new(), disks, disk: 0, row: 0, dialog: Dialog::None, status: None, rng: Rng::new(seed), seed: seed.to_vec() }
     }
 
     pub fn cur(&self) -> Option<&Disk> {
@@ -279,9 +303,77 @@ impl App {
                 self.vol = i;
                 self.dialog = if self.pool.vols[i].locked { Dialog::Unlock { name: self.pool.vols[i].name.clone(), pass: String::new() } } else { Dialog::None };
             }
+            Action::SelectDev(i) if i < self.pool.devs.len() => {
+                self.dev = i;
+                self.dialog = Dialog::None;
+            }
+            Action::AddDisk => self.add_disk(),
+            Action::Protect => self.protect(),
             Action::Tool(t) => self.tool(t),
             _ => {}
         }
+    }
+
+    /// Partizioni che possono entrare nel pool: vuote, non protette, su dischi senza operazioni in coda.
+    pub fn pool_candidates(&self) -> Vec<(usize, Guid, String)> {
+        let mut out = Vec::new();
+        for (i, d) in self.disks.iter().enumerate() {
+            if d.boot || d.view.busy || !d.ops.is_empty() {
+                continue;
+            }
+            let Some(t) = &d.view.table else { continue };
+            for p in &t.parts {
+                let empty = d.view.vols.get(&p.guid).is_some_and(|v| v.fs == Fs::Empty);
+                if empty && !d.view.is_protected(p.guid) && p.first % 8 == 0 && p.sectors() >= ops::MIN_SECTORS {
+                    let name = if p.name.is_empty() { "partizione".to_string() } else { p.name.clone() };
+                    out.push((i, p.guid, format!("{} · {} · {}", d.info.model, name, human(p.sectors() * SECTOR))));
+                }
+            }
+        }
+        out
+    }
+
+    fn add_disk(&mut self) {
+        if self.pool.devs.is_empty() {
+            return self.err("Non c'è un pool di sistema");
+        }
+        let mut choices = self.pool_candidates();
+        let replace = self.replacing();
+        if let Some(n) = replace {
+            let need = self.pool.devs[n].bytes;
+            let any = !choices.is_empty();
+            choices.retain(|(d, g, _)| self.disks[*d].view.part(*g).is_some_and(|p| p.bytes() / 4096 * 4096 >= need));
+            if any && choices.is_empty() {
+                return self.err(format!("Per sostituire questo disco serve una partizione vuota di almeno {}", human(need)));
+            }
+        }
+        if choices.is_empty() {
+            return self.err("Nessuna partizione vuota: in un disco crea una partizione con formato «Nessuno», poi torna qui");
+        }
+        self.dialog = Dialog::AddDisk { choices, pick: 0, replace };
+    }
+
+    /// Il disco del pool scelto, se manca: «Aggiungi» diventa «Sostituisci».
+    pub fn replacing(&self) -> Option<usize> {
+        self.pool.devs.get(self.dev).is_some_and(|d| d.failed).then_some(self.dev)
+    }
+
+    fn protect(&mut self) {
+        let Some(v) = self.pool.vols.get(self.vol) else { return self.err("Scegli un volume del pool") };
+        if self.pool.failed() > 0 {
+            return self.err("Manca un disco: sostituiscilo prima di cambiare protezione");
+        }
+        let prot = Protection::ALL.iter().position(|p| *p == v.protection).unwrap_or(0);
+        self.dialog = Dialog::Protect { name: v.name.clone(), prot };
+    }
+
+    /// Dopo un cambio del pool, chi ospita l'app ridà dischi e pool: si tiene la scelta.
+    pub fn reload(&mut self, disks: Vec<Disk>, pool: PoolInfo) {
+        self.disks = disks;
+        self.pool = pool;
+        self.disk = self.disk.min(self.disks.len().saturating_sub(1));
+        self.dev = self.dev.min(self.pool.devs.len().saturating_sub(1));
+        self.row = self.row.min(self.rows().len().saturating_sub(1));
     }
 
     fn tool(&mut self, t: Tool) {
@@ -290,6 +382,10 @@ impl App {
             (Tool::Pool, Mode::Disks) => {
                 self.mode = Mode::Pool;
                 self.status = None;
+                // Se manca un disco si parte da quello: è la cosa da sistemare.
+                if let Some(i) = self.pool.devs.iter().position(|d| d.failed) {
+                    self.dev = i;
+                }
                 return;
             }
             (Tool::Pool, Mode::Pool) => {
@@ -301,12 +397,37 @@ impl App {
                 self.dialog = Dialog::Vol { name: String::new(), prot: 1, pass: String::new(), focus: Field::Name };
                 return;
             }
+            (Tool::Delete, Mode::Pool) => {
+                match self.pool.devs.get(self.dev) {
+                    None => self.err("Scegli un disco del pool"),
+                    Some(d) if d.failed => self.err("Questo disco manca: sostituiscilo con uno nuovo"),
+                    Some(_) if self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
+                    Some(_) => self.dialog = Dialog::RemoveDev(self.dev),
+                }
+                return;
+            }
+            (Tool::FirstAid, Mode::Pool) => {
+                if self.pool.devs.is_empty() {
+                    self.err("Non c'è un pool di sistema");
+                } else {
+                    self.pool_reqs.push(PoolReq::Check);
+                }
+                return;
+            }
             (_, Mode::Pool) => return,
             _ => {}
         }
         let Some(d) = self.cur() else { return };
+        if d.boot && !matches!(t, Tool::FirstAid | Tool::Pool) {
+            return self.err("È il disco di avvio del sistema: in sola lettura");
+        }
         let pv = d.preview();
         let sel = self.selected();
+        if let (Tool::Delete | Tool::Resize | Tool::Format, Some(Row::Part(g))) = (t, sel) {
+            if pv.is_protected(g) {
+                return self.err("Questa partizione è in uso dal sistema: non si può modificare");
+            }
+        }
         match t {
             Tool::Pool => {}
             Tool::New => {
@@ -477,6 +598,44 @@ impl App {
                 self.apply();
                 return;
             }
+            (Dialog::AddDisk { choices, pick, .. }, Action::NextFormat | Action::Size(1)) => *pick = (*pick + 1) % choices.len().max(1),
+            (Dialog::AddDisk { choices, pick, .. }, Action::Size(_)) => *pick = (*pick + choices.len().max(1) - 1) % choices.len().max(1),
+            (Dialog::AddDisk { choices, pick, replace }, Action::Ok) => {
+                if let Some(&(di, g, ref label)) = choices.get(*pick) {
+                    let label = label.clone();
+                    let d = &mut self.disks[di];
+                    // Il tipo GPT diventa Kintsugi: all'avvio il sistema ritrova il pool intero.
+                    let kind = d.view.part(g).map(|p| p.kind);
+                    let res = if kind == Some(Kind::Kintsugi) { Ok(()) } else { ops::apply(&d.dev, &d.view, &[Op::SetKind { guid: g, kind: Kind::Kintsugi }], &self.seed).map(|_| ()) };
+                    match res {
+                        Ok(()) => {
+                            self.pool_reqs.push(match *replace {
+                                Some(n) => PoolReq::ReplaceDisk { n, disk: di, guid: g },
+                                None => PoolReq::AddDisk { disk: di, guid: g },
+                            });
+                            self.info(format!("Aggiungo al pool: {label}"));
+                        }
+                        Err((_, e)) => self.err(format!("Tipo della partizione non cambiato: {}", e.text())),
+                    }
+                }
+                keep = false;
+            }
+            (Dialog::Protect { prot, .. }, Action::NextProtection | Action::Size(1)) => *prot = (*prot + 1) % Protection::ALL.len(),
+            (Dialog::Protect { name, prot }, Action::Ok) => {
+                let (p, disks) = (Protection::ALL[*prot], self.pool.working());
+                if p.fit(disks) == Fit::Impossible {
+                    self.err(p.explain(disks));
+                } else {
+                    if self.pool.vols.iter().any(|v| v.name == *name && v.protection != p) {
+                        self.pool_reqs.push(PoolReq::Protect { name: name.clone(), protection: p });
+                    }
+                    keep = false;
+                }
+            }
+            (Dialog::RemoveDev(n), Action::Ok) => {
+                self.pool_reqs.push(PoolReq::RemoveDisk(*n));
+                keep = false;
+            }
             (Dialog::Report(_), Action::Ok) => keep = false,
             _ => {}
         }
@@ -514,6 +673,17 @@ impl App {
     pub fn first_aid(&mut self) {
         let Some(d) = self.disks.get_mut(self.disk) else { return };
         let mut out = vec![format!("Primo soccorso su {}", d.info.model)];
+        if d.boot {
+            // Solo controllo: il disco di avvio non si scrive.
+            match Table::read(&d.dev) {
+                Ok((_, h)) if h.ok() => out.push("Tabella delle partizioni: integra".into()),
+                Ok(_) => out.push("Tabella delle partizioni: una copia è danneggiata (disco di avvio: non riparo)".into()),
+                Err(_) => out.push("Disco di avvio di HaikuOS: nessuna tabella GPT, lo gestisce il caricatore".into()),
+            }
+            out.push("Disco di avvio: in sola lettura, nessuna modifica".into());
+            self.dialog = Dialog::Report(out);
+            return;
+        }
         match Table::repair(&d.dev) {
             Ok(h) if h.ok() => out.push("Tabella delle partizioni: integra (due copie e MBR protettiva)".into()),
             Ok(h) => out.push(format!(

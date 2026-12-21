@@ -15,6 +15,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 pub use haiku_password::vault::{Field, Item, Kind};
 use haiku_password::{check, csv, gen, totp::Totp, Drbg};
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Minuti senza tasti prima di chiudersi.
@@ -617,8 +618,8 @@ impl Portachiavi {
                 self.find.extend(ch);
                 self.refresh();
             }
-            (8, _) if !self.find.is_empty() => {
-                self.find.pop();
+            (8 | K_PAROLA | K_TUTTO, _) if !self.find.is_empty() => {
+                canc(&mut self.find, b);
                 self.refresh();
             }
             (27, _) if self.finding || !self.find.is_empty() => {
@@ -658,7 +659,7 @@ impl Portachiavi {
                     (9, _) => ed.at = (ed.at + if shift { n - 1 } else { 1 }) % n,
                     (K_UP, _) => ed.at = ed.at.saturating_sub(1),
                     (K_DOWN, _) => ed.at = (ed.at + 1).min(n - 1),
-                    (8, _) => _ = ed.f[ed.at].1.pop(),
+                    (8 | K_PAROLA | K_TUTTO, _) => canc(&mut ed.f[ed.at].1, b),
                     (_, Some(c)) if !ctrl && ed.f[ed.at].1.len() < 1000 => ed.f[ed.at].1.push(c),
                     _ => return false,
                 }

@@ -12,7 +12,7 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 
 ## 2. Atomi (crate `blk/`, `haiku-blk`)
 
-`no_std`, senza heap, solo interi. 43 test sull'host: `cd blk && cargo test`.
+`no_std`, senza heap, solo interi. 47 test sull'host: `cd blk && cargo test`.
 
 | Atomo | File | Cosa fa | Chi lo usa |
 |---|---|---|---|
@@ -23,8 +23,9 @@ Regola: **la logica nel crate, il kernel solo I/O.**
 | IDENTIFY ATA | `ata.rs` | Modello, serie, LBA28/48, settore logico, NCQ, rotazione (parola 217), TRIM (parola 169), zeri dopo TRIM (parola 69), blocchi per TRIM (parola 105). FIS H2D, NCQ, TRIM, intestazioni AHCI. Intervalli TRIM (8 byte, fino a 65535 settori). | IDE, AHCI |
 | NVMe | `nvme.rs` | Registri CAP/CC/CSTS, comandi admin e I/O (64 byte), completamenti, IDENTIFY controller e namespace, MDTS. Dataset Management con Deallocate (fino a 256 intervalli), ONCS, DLFEAT. | NVMe |
 | Area di prova | `area.rs` | Marcatore nell'ultimo settore, schema di dati per settore e seme, verifica. | prova e calibrazione |
+| Salute | `health.rs` | Log SMART NVMe, attributi ed esito SMART ATA, avvisi con nome, codifica fissa per il canale mk. | NVMe, AHCI |
 | Manopole | `tune.rs` | Varianti di profondità (1, 4, 16, 32) e di dimensione (4, 16, 64, 128 KB), entro i limiti del disco. | profilo macchina |
-| Interfaccia | `lib.rs` | Trait `Block`: `info`, `read`, `write`, `flush`, `discard`, `tuning`/`set_tuning`. Errori comuni (`Error`). | tutti |
+| Interfaccia | `lib.rs` | Trait `Block`: `info`, `read`, `write`, `flush`, `discard`, `health`, `tuning`/`set_tuning`. Errori comuni (`Error`). | tutti |
 
 ## 3. Kernel x86-64
 
@@ -63,6 +64,30 @@ Prova: dopo la verifica dell'area si scarta 1 MB e si fa flush. Se il disco gara
 ```text
 [blk] ahci0: TRIM di 1024 KB riuscito in 5024 us (zeri non garantiti: nessuna verifica)
 [blk] nvme0: TRIM di 1024 KB riuscito in 3627 us, rilettura a zeri ok
+```
+
+## 4c. Salute (`Block::health`)
+
+`fn health(&mut self) -> Result<Option<health::Health>, Error>`. `Ok(None)` = il disco o il driver non danno dati.
+
+| Campo di `Health` | NVMe (Get Log Page 02h) | AHCI (SMART, solo se IDENTIFY 82 e 85 bit 0) | IDE |
+|---|---|---|---|
+| `ok`, `warnings` | Critical Warning = 0; bit 0..5 | RETURN STATUS (B0h/DAh); `W_FAILING` se soglia superata | nessun dato |
+| `temperature_c` | temperatura composita | attributo 194, altrimenti 190 (aria) | |
+| `power_on_hours` | sì | attributo 9 | |
+| `percent_used` | sì (può superare 100) | `None` | |
+| `media_errors` | sì | attributo 187, se c'è | |
+
+- Solo comandi di lettura. Se SMART è spento il driver non lo accende: torna `None`.
+- `health::warning_names(h.warnings)` dà i nomi degli avvisi.
+- I dischi registrati passano dal canale mk: la salute viaggia codificata in 32 byte.
+- I valori grezzi ATA dipendono dal produttore (ore in altre unità, temperatura): su dischi reali **da verificare**.
+- In QEMU i valori sono finti. Il caso "guasto previsto" è provato solo nei test sull'host.
+
+```text
+[blk] nvme0: salute ok, 50 C, usura 0%, 0 ore di accensione, errori del supporto 0
+[blk] ahci0: salute ok, 31 C, 1 ore di accensione
+[blk] ide0: salute: nessun dato
 ```
 
 ## 5. Manopole nel profilo
