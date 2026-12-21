@@ -34,7 +34,7 @@ pub fn new_regexp(it: &mut Interp, src: &str, flags: &str) -> Res {
         Err(e) => return Err(it.err("SyntaxError", &format!("espressione regolare non valida: {e}"))),
     };
     let (g, i, m, y) = (re.global, flags.contains('i'), flags.contains('m'), re.sticky);
-    let o = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: it.regexp_proto.clone(), kind: Kind::Regex(Rc::new(re)) })));
+    let o = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: it.regexp_proto.clone(), kind: Kind::Regex(Rc::new(re)) })));
     it.put(&o, "lastIndex", Value::Num(0.0))?;
     it.put(&o, "source", Interp::str(src))?;
     it.put(&o, "flags", Interp::str(flags))?;

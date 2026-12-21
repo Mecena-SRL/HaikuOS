@@ -113,6 +113,7 @@ fn main() {
             let src = fs::read_to_string(&f).unwrap_or_default();
             let (inc, flags, feats, neg) = meta(&src);
             if flags.iter().any(|x| x == "module") || feats.iter().any(|x| SKIP.contains(&x.as_str())) || src.contains("$262.createRealm") || src.contains("$262.agent") || src.contains("detachArrayBuffer") { e.2 += 1; continue }
+            if a.iter().any(|x| x == "-t") { eprintln!("{}", f.display()) }
             let (r2, f2) = (root.clone(), f.clone());
             let h = std::thread::Builder::new().stack_size(256 << 20).spawn(move || run(&r2, &f2, &src, &inc, &flags, &neg)).unwrap();
             match h.join() {

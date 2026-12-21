@@ -10,6 +10,7 @@ pub mod fetch;
 pub mod lex;
 pub mod parse;
 pub mod promise;
+pub mod props;
 pub mod regex;
 pub mod webauthn;
 
@@ -56,6 +57,8 @@ pub enum Kind {
 
 pub struct Obj {
     pub props: Vec<(Rc<str>, Value)>,
+    /// Attributi non predefiniti (bit di `props::NW/NE/NC`); `%ne` = non estensibile.
+    pub attrs: Vec<(Rc<str>, u8)>,
     pub proto: Option<ObjRef>,
     pub kind: Kind,
 }
@@ -272,7 +275,7 @@ pub fn to_i32(n: f64) -> i32 {
 
 impl Interp {
     pub fn new() -> Self {
-        let obj = |proto: Option<ObjRef>| Rc::new(RefCell::new(Obj { props: Vec::new(), proto, kind: Kind::Plain }));
+        let obj = |proto: Option<ObjRef>| Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto, kind: Kind::Plain }));
         let object = obj(None);
         let mk = || obj(Some(object.clone()));
         let protos = Protos { function: mk(), array: mk(), string: mk(), number: mk(), boolean: mk(), object: object.clone() };
@@ -305,6 +308,7 @@ impl Interp {
         promise::install(&mut it);
         extras::install(&mut it);
         install_symbol(&mut it);
+        props::install(&mut it);
         // oggetto globale: copia dei globali, `globalThis` e `this` di primo livello
         let g = it.new_obj();
         let names: Vec<Rc<str>> = it.global.vars.borrow().iter().map(|x| x.0.clone()).collect();
@@ -328,13 +332,13 @@ impl Interp {
 
     // ---- creazione di valori ----
     pub fn new_obj(&self) -> Value {
-        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.object.clone()), kind: Kind::Plain })))
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(self.protos.object.clone()), kind: Kind::Plain })))
     }
     pub fn new_array(&self, v: Vec<Value>) -> Value {
-        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.array.clone()), kind: Kind::Array(v) })))
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(self.protos.array.clone()), kind: Kind::Array(v) })))
     }
     pub fn make_fn(&self, f: Native) -> Value {
-        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.function.clone()), kind: Kind::Native(f) })))
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(self.protos.function.clone()), kind: Kind::Native(f) })))
     }
     pub fn str(s: &str) -> Value {
         Value::Str(s.into())
@@ -388,7 +392,9 @@ impl Interp {
                                 return Ok(Value::Num(a.len() as f64));
                             }
                             if let Ok(i) = key.parse::<usize>() {
-                                return Ok(a.get(i).cloned().unwrap_or(Value::Undef));
+                                let x = a.get(i).cloned().unwrap_or(Value::Undef);
+                                drop(b);
+                                return self.resolve(x, v);
                             }
                         }
                         if let (Kind::Coll(c, _), "size") = (&b.kind, key) {
@@ -396,7 +402,12 @@ impl Interp {
                         }
                         match b.props.iter().find(|(k, _)| &**k == key) {
                             Some((_, x)) => (Some(x.clone()), None),
-                            None => (None, b.proto.clone()),
+                            None => {
+                                if let Some(r) = props::virt(&b, key) {
+                                    return Ok(r);
+                                }
+                                (None, b.proto.clone())
+                            }
                         }
                     };
                     if let Some(x) = found {
@@ -484,7 +495,7 @@ impl Interp {
                 return;
             }
         }
-        let ao = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: None, kind: Kind::Accessor(get, set) })));
+        let ao = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: None, kind: Kind::Accessor(get, set) })));
         b.props.retain(|(k, _)| &**k != key);
         b.props.push((key.into(), ao));
     }
@@ -505,6 +516,9 @@ impl Interp {
                         }
                         return Ok(());
                     }
+                }
+                if !o.borrow().attrs.is_empty() && !o.borrow().can_put(key) {
+                    return Ok(());
                 }
                 let mut b = o.borrow_mut();
                 if let Kind::Array(a) = &mut b.kind {
@@ -564,8 +578,8 @@ impl Interp {
         if let Kind::Array(a) = &b.kind {
             v.extend((0..a.len()).map(|i| Rc::from(i.to_string().as_str())));
         }
-        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor" && !k.starts_with("__") && !k.starts_with('%') && !k.starts_with('#')).map(|(k, _)| k.clone()));
-        v
+        v.extend(b.props.iter().filter(|(k, _)| &**k != "prototype" && &**k != "constructor" && !k.starts_with("__") && !k.starts_with('%') && !k.starts_with('#') && !k.starts_with("@@") && b.attr(k) & props::NE == 0).map(|(k, _)| k.clone()));
+        props::order_keys(v)
     }
 
     // ---- conversioni ----
@@ -935,9 +949,9 @@ impl Interp {
             Some(Value::Obj(po)) => po.clone(),
             _ => self.protos.function.clone(),
         };
-        let f = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(fproto), kind: Kind::Func(def, cenv.clone()) })));
+        let f = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(fproto), kind: Kind::Func(def, cenv.clone()) })));
         if let Value::Obj(fo) = &f {
-            let info = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: None, kind: Kind::ClassRef(c.clone(), cenv.clone()) })));
+            let info = Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: None, kind: Kind::ClassRef(c.clone(), cenv.clone()) })));
             let mut b = fo.borrow_mut();
             b.props.push(("prototype".into(), proto.clone()));
             b.props.push(("%class".into(), info));
@@ -1006,7 +1020,7 @@ impl Interp {
     }
 
     fn closure(&self, def: &Rc<Func>, env: &Rc<Env>) -> Value {
-        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(self.protos.function.clone()), kind: Kind::Func(def.clone(), env.clone()) })))
+        Value::Obj(Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(self.protos.function.clone()), kind: Kind::Func(def.clone(), env.clone()) })))
     }
 
     fn bind(&mut self, pat: &Pat, v: Value, env: &Rc<Env>, kind: Option<&str>) -> Result<(), Value> {
@@ -1510,7 +1524,7 @@ impl Interp {
                         let kv = self.eval(k, env)?;
                         let key = self.key_of(&kv)?;
                         if let Value::Obj(ob) = &ov {
-                            ob.borrow_mut().props.retain(|(n, _)| *n != key);
+                            return Ok(Value::Bool(props::delete(ob, &key)));
                         }
                     }
                     return Ok(Value::Bool(true));

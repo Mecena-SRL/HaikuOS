@@ -162,13 +162,13 @@ pub fn wrap(it: &mut Interp, id: NodeId) -> Value {
     if let Some((_, o)) = it.wrappers.iter().find(|(n, _)| *n == id) {
         return Value::Obj(o.clone());
     }
-    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), proto: it.dom_proto.clone(), kind: Kind::Host(id) }));
+    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: it.dom_proto.clone(), kind: Kind::Host(id) }));
     it.wrappers.push((id, o.clone()));
     Value::Obj(o)
 }
 
 fn host_style(it: &mut Interp, id: NodeId) -> Value {
-    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), proto: Some(it.protos.object.clone()), kind: Kind::Host(id | STYLE) }));
+    let o: ObjRef = Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: Some(it.protos.object.clone()), kind: Kind::Host(id | STYLE) }));
     Value::Obj(o)
 }
 

@@ -39,7 +39,7 @@ fn state_of(v: &Value) -> Option<(u8, Value)> {
 
 impl Interp {
     pub fn new_promise(&mut self) -> ObjRef {
-        Rc::new(RefCell::new(Obj { props: Vec::new(), proto: self.promise_proto.clone(), kind: Kind::Promise(PState { st: 0, val: Value::Undef, reactions: Vec::new() }) }))
+        Rc::new(RefCell::new(Obj { props: Vec::new(), attrs: Vec::new(), proto: self.promise_proto.clone(), kind: Kind::Promise(PState { st: 0, val: Value::Undef, reactions: Vec::new() }) }))
     }
 
     pub fn settle(&mut self, p: &ObjRef, rejected: bool, v: Value) {
