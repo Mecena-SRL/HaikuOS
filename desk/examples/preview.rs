@@ -739,6 +739,25 @@ fn main() {
         }
         shot(&mut d, &dir, "gestionale_campo");
     }
+    if want("costruttore") {
+        // Costruttore (docs/costruttore.md): una frase per programma, la proposta, poi il programma costruito.
+        use haiku_desk::app::App;
+        for (k, frase, vista) in [(0, "un registro clienti con fatture e scadenze", 201), (1, "voglio scrivere una sceneggiatura", 202), (2, "una chat come whatsapp", 200)] {
+            let mut d = new(10);
+            let id = d.open(AppKind::Base, None);
+            d.settle();
+            let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+            c.c.menu(17);
+            for ch in frase.chars() {
+                c.c.key(ch as u32);
+            }
+            c.c.key(13);
+            shot(&mut d, &dir, &format!("costruttore_{k}_proposta"));
+            c.c.key(13);
+            c.c.menu(vista);
+            shot(&mut d, &dir, &format!("costruttore_{k}"));
+        }
+    }
     if want("appunti") {
         // Appunti (docs/appunti.md): la nota d'esempio, poi il cursore in un paragrafo (scrittura viva)
         // e il Diario di oggi. Sul telefono: `HAIKU_TOUCH=1 preview 384 640 DIR appunti`.

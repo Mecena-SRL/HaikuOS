@@ -86,14 +86,60 @@ fn piano_da_frase() {
     use haiku_archivio::piano::*;
     let mut b = Base::default();
     let v = proponi("Un registro clienti con le fatture e le scadenze. Se una fattura sta per scadere, avvisami.", &b);
-    assert_eq!(v.len(), 3);
-    assert_eq!(v[0], Pezzo::Modello(0));
+    assert_eq!(v, vec![Pezzo::Programma(0)]);
     applica(&mut b, &v);
-    assert!(b.table("Fatture").is_some() && b.screens.len() == 1 && b.rules.len() == 1);
+    assert!(b.table("Fatture").is_some() && b.screens.len() == 2 && b.rules.len() == 2);
     // Le tabelle che ci sono già non si riproponi; un campo nuovo sì.
     let v = proponi("Aggiungi alle fatture un campo Note", &b);
     assert_eq!(v, vec![Pezzo::Campo { tabella: "Fatture".into(), nome: "Note".into(), kind: Kind::Text }]);
     applica(&mut b, &v);
     assert!(b.tables[b.table("Fatture").unwrap()].field("Note").is_some());
     assert!(proponi("boh", &b).is_empty());
+}
+
+/// Ogni programma pronto si legge, si riscrive uguale, e i suoi conti tornano.
+#[test]
+fn programmi_pronti() {
+    use haiku_archivio::piano::*;
+    for (n, _, src) in PROGRAMMI {
+        let b = Base::parse(src);
+        assert!(!b.tables.is_empty() && !b.modules.is_empty(), "{n}");
+        assert_eq!(Base::parse(&b.write()), b, "{n}");
+        for (ti, t) in b.tables.iter().enumerate() {
+            for r in &t.rows {
+                assert_eq!(r.cells.len(), t.fields.len(), "{n}: {}", t.name);
+            }
+            for f in &t.fields {
+                if let Kind::Link(o) = &f.kind {
+                    assert!(b.table(o).is_some(), "{n}: {} → {o}", t.name);
+                }
+            }
+            for (vn, src) in &t.views {
+                let _ = b.view(ti, src);
+                assert!(!vn.is_empty());
+            }
+        }
+    }
+    // Fatture: imponibile dalle righe, IVA e totale per formula, numero progressivo.
+    let mut b = Base::parse(PROGRAMMI[0].2);
+    let f = b.table("Fatture").unwrap();
+    let tot = b.tables[f].field("Totale").unwrap();
+    assert_eq!(b.value(f, 0, tot), Some(Val::Num(1464.0)));
+    let r = b.add_row(f);
+    assert_eq!(b.tables[f].rows[r].cells[0], "3");
+    // Sceneggiatura: quante scene ha ogni personaggio.
+    let b = Base::parse(PROGRAMMI[1].2);
+    let p = b.table("Personaggi").unwrap();
+    assert_eq!(b.value(p, 0, 2), Some(Val::Num(2.0)));
+    // Un programma su un archivio che ha già Clienti: la tabella si unisce, non si duplica.
+    let mut b = Base::default();
+    let c = b.add_table("Clienti");
+    b.add_field(c, "Città", Kind::Text);
+    let v = proponi("fatture e scadenze", &b);
+    applica(&mut b, &v);
+    assert!(b.table("Clienti 2").is_none() && b.tables[c].field("Partita IVA").is_some() && b.tables[c].field("Città").is_some());
+    assert!(b.tables[b.table("Fatture").unwrap()].rows.is_empty());
+    for (frase, i) in [("voglio scrivere una sceneggiatura", 1), ("una chat come whatsapp", 2), ("gestire le prenotazioni della sala", 5)] {
+        assert_eq!(proponi(frase, &Base::default()), vec![Pezzo::Programma(i)], "{frase}");
+    }
 }

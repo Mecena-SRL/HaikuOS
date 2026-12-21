@@ -222,3 +222,4 @@ Graphify non è disponibile nell'ambiente di lavoro: questo file raccoglie ciò 
 - Ramo claude/project-thread-s0knij (aggiornamenti atomici): `docs/aggiornamenti.md` (slot A/B, grubenv, tentativo unico, canali).
 - 2026-12-21 Manuale di design aggiornato: gettoni `comando-*` (riposo, passa, premuto, dietro), `angolo-20`, `angolo-34`, `durata-comandi`, `misura-comando` in `design/manuale/colori.py` → tokens; componenti `.comandi`, `.isole`, `.regolazioni` in `componenti.css`; tavole 02, 03, 07, 16, 18, 19, 20, 22 coi tre comandi, la barra a isole e le Regolazioni; testo in `docs/manuale-design.md` §2, §4, §5, §7.
 - 21/12: Scaricati (web Browser::downloads/Download, is_download; desk web.rs save_downloads → cartella Download, righe 'v', pannello a 3 linguette).
+- Pacchetti passo 3: `devtools/src/hpk.rs` (`hdev hpk build/info/sign-root`, `unhex`), `pkg::root_key` (`HAIKU_PKG_ROOTKEY`), `docs/package-format.md` §4.

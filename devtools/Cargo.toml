@@ -9,3 +9,4 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 sha2 = "0.10"
 ed25519-compact = "2"
+haiku-pkg = { path = "../pkg", features = ["alloc"] }

@@ -1,0 +1,32 @@
+# haiku-base 1
+table Aziende
+field Nome	text
+field Settore	choice
+field Città	text
+field Valore	rollup Trattative.Valore
+row 1	Rossi Srl	Arredo	Milano	
+table Persone
+field Nome	text
+field Azienda	link Aziende
+field Email	text
+field Telefono	text
+row 1	Paolo Rossi	1	paolo@example.com	
+table Trattative
+field Nome	text
+field Azienda	link Aziende
+field Fase	choice Contatto|Proposta|Trattativa|Vinta|Persa
+field Valore	num
+field Chiusura	date
+view Per fase	group: Fase: Contatto, Proposta, Trattativa, Vinta, Persa\ncalc: sum(Valore)\nas: board
+row 1	Catalogo 2027	1	Proposta	8000	2027-02-01
+table Attività
+field Cosa	text
+field Persona	link Persone
+field Quando	date
+field Fatta	bool
+view Da fare	where: Fatta = false\nsort: Quando\nas: calendar
+row 1	Richiamare per il catalogo	1	2026-12-23	
+module Anagrafica	Persone e Aziende come Contatti
+module Agenda	Attività.Quando
+screen Pipeline	board Per fase\ttile Valore aperto|sum(Valore) where Fase != Persa
+rule Ricorda	when Attività.Quando is today and Fatta = false\tnotify me|{Cosa}

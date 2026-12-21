@@ -1,0 +1,24 @@
+# haiku-base 1
+table Libri
+field Titolo	text
+field Autore	link Autori
+field Anno	num
+field Genere	choice Romanzo|Saggio|Poesia|Fumetto
+field Letto	bool
+field Voto	num
+field Note	long
+view Per genere	group: Genere\nas: gallery
+row 1	Il barone rampante	1	1957	Romanzo	1	5	
+table Autori
+field Nome	text
+field Libri	rollup Libri.count
+row 1	Italo Calvino	
+table Prestiti
+field Libro	link Libri
+field A chi	text
+field Dal	date
+field Reso	bool
+view Fuori	where: Reso = false
+row 1	1	Luca	2026-12-01	
+module Allegati	copertine
+rule Rientro	when Prestiti.Dal older than 30d and Reso = false\tnotify me|{Libro} è da {A chi} da un mese
