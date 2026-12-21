@@ -639,6 +639,36 @@ fn main() {
         d.invalidate();
         snap(&mut d, &dir, "regolazioni_5_tasti");
     }
+    if want("player") {
+        // Famiglia 6 (design/banco/player.html): l'anteprima rapida di un video e di un brano (Spazio
+        // in File), Musica stretta con un video.
+        for (n, video) in [("video", true), ("brano", false)] {
+            let mut d = new(12);
+            let cartella = if video { d.fs.movies } else { d.fs.music };
+            let id = d.open(AppKind::Files, Some(cartella));
+            d.settle();
+            d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
+            if video {
+                while !d.app_of(id).unwrap().selected().is_some_and(|s| !d.fs.node(s).is_dir()) {
+                    d.key(Key::Right, Mods::NONE);
+                }
+                d.key(Key::Char(' '), Mods::NONE);
+            } else {
+                // In Musica ci sono solo le cartelle degli album: il brano direttamente.
+                let song = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }))[0];
+                d.quick_look(Some(song));
+            }
+            d.tick(d.now + 3000);
+            shot(&mut d, &dir, &format!("player_anteprima_{n}"));
+        }
+        let mut d = new(12);
+        let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
+        let id = d.open(AppKind::Music, Some(vid));
+        d.set_frame(id, haiku_desk::geom::Rect::new(300, 80, 560, 600));
+        d.tick(d.now + 5000);
+        d.pointer(580, 300);
+        shot(&mut d, &dir, "player_stretto");
+    }
     if want("stato") {
         // Isola dello stato: capsula ambra mentre si registra lo schermo, Silenzio, Spegni.
         let mut d = new(12);
