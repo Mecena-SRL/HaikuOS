@@ -1,0 +1,369 @@
+//! La CPU delle prove: un processo Linux vero per ogni spazio, guidato con `ptrace`. Il programma gira
+//! davvero sul processore, ma ogni sua `syscall` si ferma da noi (`PTRACE_SYSEMU`) e non arriva mai a Linux.
+use haiku_cushion::files::{Files, Stat, Tree, What};
+use haiku_cushion::mem::{Page, R, W, X};
+use haiku_cushion::{Cpu, Machine, Session, Trap, World, ENOENT, RAX, RIP};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
+
+/// Le pagine stanno in un file di memoria, così il processo guidato può vedere le stesse.
+struct Pages;
+static POOL: Mutex<(i32, usize, usize, usize)> = Mutex::new((0, 0, 0, 0));
+const POOL_LEN: usize = 8 << 30;
+#[global_allocator]
+static ALLOC: Pages = Pages;
+
+unsafe impl GlobalAlloc for Pages {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        if l.align() != 4096 {
+            return System.alloc(l);
+        }
+        let mut p = POOL.lock().unwrap();
+        if p.1 == 0 {
+            p.0 = libc::memfd_create(c"pagine".as_ptr(), 0);
+            assert_eq!(libc::ftruncate(p.0, POOL_LEN as i64), 0);
+            p.1 = libc::mmap(std::ptr::null_mut(), POOL_LEN, 3, libc::MAP_SHARED | libc::MAP_NORESERVE, p.0, 0) as usize;
+        }
+        if p.3 != 0 {
+            let a = p.3;
+            p.3 = *(a as *const usize);
+            return a as *mut u8;
+        }
+        p.2 += 4096;
+        assert!(p.2 <= POOL_LEN);
+        (p.1 + p.2 - 4096) as *mut u8
+    }
+    unsafe fn dealloc(&self, a: *mut u8, l: Layout) {
+        if l.align() != 4096 {
+            return System.dealloc(a, l);
+        }
+        let mut p = POOL.lock().unwrap();
+        *(a as *mut usize) = p.3;
+        p.3 = a as usize;
+    }
+}
+
+std::arch::global_asm!(".globl gadget", "gadget: syscall", "int3");
+extern "C" {
+    fn gadget();
+}
+
+/// `user_regs_struct` per ogni nostro registro.
+const HOST: [usize; 20] = [0, 1, 2, 3, 6, 7, 8, 9, 4, 14, 13, 12, 11, 5, 10, 16, 17, 18, 19, 20];
+
+struct Space {
+    pid: i32,
+    pages: BTreeMap<u64, u8>,
+    fpu: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct Host {
+    spaces: BTreeMap<u32, Space>,
+    next: u32,
+    pub maps: usize,
+    pub runs: usize,
+}
+
+unsafe fn regs(pid: i32) -> [u64; 27] {
+    let mut r = [0u64; 27];
+    assert_eq!(libc::ptrace(libc::PTRACE_GETREGS, pid, 0, r.as_mut_ptr()), 0);
+    r
+}
+
+unsafe fn wait(pid: i32) -> i32 {
+    let mut st = 0;
+    assert_eq!(libc::waitpid(pid, &mut st, 0), pid);
+    st
+}
+
+/// Una syscall vera dentro il processo guidato (serve solo per `mmap`).
+unsafe fn inject(pid: i32, nr: u64, a: [u64; 6]) -> i64 {
+    let mut r = regs(pid);
+    (r[10], r[15], r[16]) = (nr, u64::MAX, gadget as *const () as u64);
+    (r[14], r[13], r[12], r[7], r[9], r[8]) = (a[0], a[1], a[2], a[3], a[4], a[5]);
+    libc::ptrace(libc::PTRACE_SETREGS, pid, 0, r.as_ptr());
+    loop {
+        libc::ptrace(libc::PTRACE_SINGLESTEP, pid, 0, 0);
+        let st = wait(pid);
+        assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
+        // Il primo passo dopo una syscall fermata si ferma senza eseguire niente.
+        let now = regs(pid);
+        if now[16] != r[16] {
+            return now[10] as i64;
+        }
+    }
+}
+
+impl Machine for Host {
+    fn space(&mut self) -> Option<u32> {
+        unsafe {
+            let pid = libc::fork();
+            if pid == 0 {
+                libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0);
+                // Il turno finisce ogni 5 ms.
+                let t = libc::timeval { tv_sec: 0, tv_usec: 5000 };
+                libc::setitimer(libc::ITIMER_REAL, &libc::itimerval { it_interval: t, it_value: t }, std::ptr::null_mut());
+                libc::raise(libc::SIGSTOP);
+                libc::_exit(1);
+            }
+            let st = wait(pid);
+            assert!(libc::WIFSTOPPED(st));
+            libc::ptrace(libc::PTRACE_SETOPTIONS, pid, 0, libc::PTRACE_O_TRACESYSGOOD | libc::PTRACE_O_EXITKILL);
+            let mut fpu = vec![0u8; 16384];
+            let mut v = libc::iovec { iov_base: fpu.as_mut_ptr().cast(), iov_len: fpu.len() };
+            assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, pid, 0x202, &mut v), 0);
+            fpu.truncate(v.iov_len);
+            self.next += 1;
+            self.spaces.insert(self.next, Space { pid, pages: BTreeMap::new(), fpu });
+            Some(self.next)
+        }
+    }
+    fn drop_space(&mut self, s: u32) {
+        let s = self.spaces.remove(&s).unwrap();
+        unsafe {
+            libc::kill(s.pid, libc::SIGKILL);
+            wait(s.pid);
+        }
+    }
+    fn map(&mut self, s: u32, va: u64, p: Option<(&Page, u8)>) -> bool {
+        self.maps += 1;
+        let s = self.spaces.get_mut(&s).unwrap();
+        let r = match p {
+            Some((p, prot)) => {
+                assert!(prot & (W | X) != W | X, "pagina scrivibile ed eseguibile");
+                s.pages.insert(va, prot);
+                let (fd, base) = { let l = POOL.lock().unwrap(); (l.0, l.1) };
+                let hw = (prot & R) | prot & W | prot & X;
+                unsafe { inject(s.pid, 9, [va, 4096, hw as u64, (libc::MAP_SHARED | libc::MAP_FIXED) as u64, fd as u64, (&*p.0 as *const _ as usize - base) as u64]) }
+            }
+            None => {
+                s.pages.remove(&va);
+                unsafe { inject(s.pid, 11, [va, 4096, 0, 0, 0, 0]) }
+            }
+        };
+        assert!(r >= 0, "mmap {va:#x}: {r}");
+        true
+    }
+    fn run(&mut self, s: u32, cpu: &mut Cpu) -> Trap {
+        self.runs += 1;
+        let s = self.spaces.get_mut(&s).unwrap();
+        unsafe {
+            let mut r = regs(s.pid);
+            let (cs, ss) = (r[17], r[20]);
+            HOST.iter().enumerate().for_each(|(i, &h)| r[h] = cpu.regs[i]);
+            (r[15], r[17], r[20], r[21]) = (u64::MAX, cs, ss, cpu.fs);
+            libc::ptrace(libc::PTRACE_SETREGS, s.pid, 0, r.as_ptr());
+            let high = s.fpu[512] & !7;
+            s.fpu[..832].copy_from_slice(&cpu.fpu.0);
+            s.fpu[512] = cpu.fpu.0[512] & 7 | high;
+            let mut v = libc::iovec { iov_base: s.fpu.as_mut_ptr().cast(), iov_len: s.fpu.len() };
+            assert_eq!(libc::ptrace(libc::PTRACE_SETREGSET, s.pid, 0x202, &v), 0);
+            libc::ptrace(libc::PTRACE_SYSEMU, s.pid, 0, 0);
+            let st = wait(s.pid);
+            assert!(libc::WIFSTOPPED(st), "processo guidato morto: {st:#x}");
+            r = regs(s.pid);
+            HOST.iter().enumerate().for_each(|(i, &h)| cpu.regs[i] = r[h]);
+            cpu.fs = r[21];
+            assert_eq!(libc::ptrace(libc::PTRACE_GETREGSET, s.pid, 0x202, &mut v), 0);
+            cpu.fpu.0.copy_from_slice(&s.fpu[..832]);
+            match libc::WSTOPSIG(st) {
+                0x85 => {
+                    (cpu.regs[RAX], cpu.regs[RIP]) = (r[15], r[16] - 2);
+                    Trap::Syscall
+                }
+                libc::SIGALRM => Trap::Slice,
+                libc::SIGSEGV => {
+                    let mut i: libc::siginfo_t = std::mem::zeroed();
+                    libc::ptrace(libc::PTRACE_GETSIGINFO, s.pid, 0, &mut i);
+                    let a = i.si_addr() as u64;
+                    if i.si_code == 0x80 {
+                        return Trap::Signal(11);
+                    }
+                    // Linux non dice se era lettura o scrittura: si capisce dalla pagina.
+                    let have = s.pages.get(&(a & !4095)).copied().unwrap_or(0);
+                    let code = a >= r[16] && a < r[16] + 15 && (a == r[16] || a % 4096 == 0);
+                    Trap::Page(a, if code && have & X == 0 { X } else if have & R == 0 { R } else { W })
+                }
+                n => Trap::Signal(n as u8),
+            }
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        for s in std::mem::take(&mut self.spaces).into_values() {
+            unsafe {
+                libc::kill(s.pid, libc::SIGKILL);
+                wait(s.pid);
+            }
+        }
+    }
+}
+
+/// I file di questa macchina, letti quando servono. Quello che il programma scrive resta in memoria.
+#[derive(Default)]
+pub struct Real {
+    pub tree: RefCell<Tree>,
+    from: RefCell<BTreeMap<u64, PathBuf>>,
+    /// File non ancora letti, con la grandezza.
+    cold: RefCell<BTreeMap<u64, u64>>,
+    gone: BTreeSet<(u64, String)>,
+}
+
+impl Real {
+    pub fn new() -> Real {
+        let r = Real::default();
+        r.from.borrow_mut().insert(0, "/".into());
+        r
+    }
+    fn warm(&self, id: u64) {
+        if self.cold.borrow_mut().remove(&id).is_some() {
+            let d = std::fs::read(&self.from.borrow()[&id]).unwrap_or_default();
+            self.tree.borrow_mut().write(id, 0, &d).unwrap();
+        }
+    }
+}
+
+impl Files for Real {
+    fn root(&self) -> u64 {
+        0
+    }
+    fn parent(&self, id: u64) -> u64 {
+        self.tree.borrow().parent(id)
+    }
+    fn child(&self, dir: u64, name: &str) -> Option<u64> {
+        if let Some(i) = self.tree.borrow().child(dir, name) {
+            return Some(i);
+        }
+        if self.gone.contains(&(dir, name.into())) || name.contains('/') {
+            return None;
+        }
+        let p = self.from.borrow().get(&dir)?.join(name);
+        let m = std::fs::symlink_metadata(&p).ok()?;
+        let what = if m.is_dir() { What::Dir } else if m.is_symlink() { What::Link } else if m.is_file() { What::File } else { return None };
+        let mut t = self.tree.borrow_mut();
+        let i = t.create(dir, name, what).ok()?;
+        t.set_exec(i, m.permissions().mode() & 0o111 != 0);
+        if what == What::Link {
+            t.write(i, 0, std::fs::read_link(&p).ok()?.to_str()?.as_bytes()).ok()?;
+        }
+        t.touch(i, m.mtime() as u64 * 1_000_000_000 + m.mtime_nsec() as u64);
+        if what == What::File {
+            self.cold.borrow_mut().insert(i, m.len());
+        }
+        self.from.borrow_mut().insert(i, p);
+        Some(i)
+    }
+    fn name(&self, id: u64) -> String {
+        self.tree.borrow().name(id)
+    }
+    fn stat(&self, id: u64) -> Option<Stat> {
+        let mut s = self.tree.borrow().stat(id)?;
+        s.size = self.cold.borrow().get(&id).copied().unwrap_or(s.size);
+        Some(s)
+    }
+    fn list(&self, dir: u64) -> Vec<(String, u64)> {
+        let p = self.from.borrow().get(&dir).cloned();
+        for e in p.and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten() {
+            e.file_name().to_str().and_then(|n| self.child(dir, n));
+        }
+        self.tree.borrow().list(dir)
+    }
+    fn link(&self, id: u64) -> Option<String> {
+        self.tree.borrow().link(id)
+    }
+    fn read(&self, id: u64, off: u64, buf: &mut [u8]) -> usize {
+        self.warm(id);
+        self.tree.borrow().read(id, off, buf)
+    }
+    fn write(&mut self, id: u64, off: u64, data: &[u8]) -> Result<(), i64> {
+        self.warm(id);
+        self.tree.get_mut().write(id, off, data)
+    }
+    fn resize(&mut self, id: u64, len: u64) -> Result<(), i64> {
+        self.warm(id);
+        self.tree.get_mut().resize(id, len)
+    }
+    fn create(&mut self, dir: u64, name: &str, what: What) -> Result<u64, i64> {
+        self.child(dir, name);
+        self.tree.get_mut().create(dir, name, what)
+    }
+    fn remove(&mut self, id: u64) -> Result<(), i64> {
+        self.list(id);
+        self.warm(id);
+        self.gone.insert((self.parent(id), self.name(id)));
+        self.tree.get_mut().remove(id)
+    }
+    fn rename(&mut self, id: u64, dir: u64, name: &str) -> Result<(), i64> {
+        self.gone.insert((self.parent(id), self.name(id)));
+        self.tree.get_mut().rename(id, dir, name)
+    }
+    fn set_exec(&mut self, id: u64, on: bool) {
+        self.tree.get_mut().set_exec(id, on)
+    }
+    fn touch(&mut self, id: u64, ns: u64) {
+        self.tree.get_mut().touch(id, ns)
+    }
+}
+
+pub struct Done {
+    pub out: String,
+    pub err: String,
+    pub code: i32,
+    pub missing: String,
+    pub ms: u128,
+}
+
+/// Avvia e segue un programma fino alla fine; `input` è quello che legge.
+pub fn run(files: &mut dyn Files, cwd: &str, args: &[&str], input: &str, tty: Option<(u16, u16)>, mut each: impl FnMut(&mut Session)) -> Done {
+    let t0 = Instant::now();
+    let limit = std::env::var("LIMITE").map_or(60, |l| l.parse().unwrap());
+    let mono = || t0.elapsed().as_nanos() as u64;
+    let real = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+    let mut x = 0x9E37_79B9_7F4A_7C15u64 ^ real;
+    let mut random = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let at = cwd.split('/').filter(|p| !p.is_empty()).try_fold(0, |d, p| files.child(d, p)).expect("cartella di partenza");
+    let mut w = World { files, mono: &mono, real, random: &mut random, cores: 2, ram_mb: 1024 };
+    let mut m = Host::default();
+    let env = env().iter().map(|(k, v)| format!("{k}={v}").into_bytes()).collect();
+    let path = if args[0].contains('/') { args[0].to_string() } else { format!("/usr/bin/{}", args[0]) };
+    let mut s = match Session::start(&mut m, &mut w, &path, args.iter().map(|a| a.as_bytes().to_vec()).collect(), env, at, tty) {
+        Ok(s) => s,
+        Err(e) => return Done { out: String::new(), err: format!("non parte: {e}"), code: if e == ENOENT { 127 } else { 126 }, missing: String::new(), ms: 0 },
+    };
+    s.max_pages = 1 << 18;
+    if tty.is_some() {
+        s.type_in(input.as_bytes());
+    } else {
+        s.feed(input.into());
+    }
+    while s.code.is_none() {
+        if !s.step(&mut m, &mut w, 20_000_000) {
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        each(&mut s);
+        if t0.elapsed().as_secs() > limit {
+            s.err.extend(format!("[troppo lento: chiuso]\n{}", s.state()).bytes());
+            s.close(&mut m);
+        }
+    }
+    assert!(m.spaces.is_empty(), "spazi non liberati");
+    Done { out: String::from_utf8_lossy(&s.out).into(), err: String::from_utf8_lossy(&s.err).into(), code: s.code.unwrap(), missing: s.missing(), ms: t0.elapsed().as_millis() }
+}
+
+pub fn env() -> [(&'static str, &'static str); 5] {
+    // Niente AVX-512: il sistema salva solo fino ad AVX.
+    [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp"), ("LANG", "C.UTF-8"), ("TERM", "xterm"), ("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX512F,-AVX512VL,-AVX512BW")]
+}

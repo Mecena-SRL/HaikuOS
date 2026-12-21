@@ -1,6 +1,6 @@
 # Cuscinetto del processo: nativo, Linux, VM, Android, Windows, Mac
 
-Stato: fasi 1 e 2 fatte (`cushion/`, personalità Linux nel kernel x86-64). Ipotesi non misurate: **da verificare**.
+Stato: Linux leggera fatta su x86-64 (`cushion/` + `x86/kernel/src/linux.rs`, §6). Ipotesi non misurate: **da verificare**.
 **Decisione di Ivan (09/12/2026): prima la Linux leggera, poi la VM.**
 Estende [architecture.md](architecture.md) §2.5 (microkernel per programma), [app-sandbox.md](app-sandbox.md),
 [compat-layer.md](compat-layer.md) (strati 4-6), [cpu-runtime.md](cpu-runtime.md) (ISA nativa o ospite).
@@ -13,7 +13,7 @@ sua (la quota: thread, RAM, GPU, VRAM). Il cuscinetto ha una **personalità**, s
 | Personalità | Programmi | Come | Costo in più |
 |---|---|---|---|
 | **Nativa** ("risonanza") | app HaikuOS | messaggio diretto al monolite (`SYS_MSG`), nessuna traduzione | zero: è il percorso di oggi |
-| **Linux leggera** (ABI) | ELF Linux statici, poi dinamici con `ld.so` del pacchetto | la trappola `syscall`/`svc` torna al cuscinetto nello stesso processo; il cuscinetto risponde da solo o manda `Call` al monolite | un rimbalzo per syscall (**da misurare**); poche KB |
+| **Linux leggera** (ABI) | ELF Linux statici e dinamici, coi file del loro pacchetto | la trappola `syscall` arriva al cuscinetto (`cushion::Session`), che risponde da solo: processi, memoria, file, segnali | una trappola per syscall (**da misurare**); circa 200 KB di kernel |
 | **Linux completa** (VM) | tutto Linux: `.deb` con dipendenze, glibc, servizi, Android (§5) | kernel Linux vero come ospite (VT-x/AMD-V con EPT/NPT, ARM EL2 con stage 2); i suoi dispositivi virtio li serve il cuscinetto, che parla coi nostri microkernel tramite il monolite | 128-256 MB per VM e avvio in secondi (**da misurare**); codice privilegiato nuovo (§3) |
 | **Windows** (VM) | `.exe` | VM con Windows **dell'utente** (licenza sua, mai distribuita da noi) | come sopra, più pesante; GPU solo di base |
 
@@ -33,13 +33,11 @@ ospite gira sulla stessa CPU. Cambia invece una cosa: la VM aggiunge codice priv
 ## 2. Dove sta il cuscinetto
 
 - **Nativa:** niente. La chiamata va al monolite come oggi (`userland::Monolith::call`).
-- **Linux leggera, oggi (fase 2):** `syscall` in ring 3 dà #UD (EFER.SCE resta spento, nessun ingresso veloce nuovo).
-  Se lo slot ha la personalità Linux e l'istruzione è `0F 05`, la trappola chiama `cushion::translate` (funzione pura,
-  senza `unsafe`, senza memoria: non può rovinare il kernel) ed esegue l'azione con gli stessi controlli delle app native
-  (`Space::bytes`, `Sandboxes::handle`). Un'app nativa che usa `syscall` resta fermata come prima. Il monolite non cambia.
-- **Linux leggera, dopo (fase 3):** quando il cuscinetto avrà stato (file aperti, `mmap`, più processi) si sposta
-  **dentro il processo** (ring 3 / EL0), come una libreria: la trappola rimbalza al suo ingresso. Se il programma lo rovina,
-  danneggia solo sé stesso: le risorse le concede comunque il monolite (`Call`).
+- **Linux leggera:** ogni programma ha uno **spazio di indirizzi tutto suo, senza il kernel dentro**. Del kernel si vede
+  solo una finestra di 4 pagine in cima (`0xFFFF_FF00_0000_0000`: ingressi delle trappole, GDT/TSS, IDT, stack), mai
+  accessibile dal programma. Così i programmi a indirizzo fisso (il python e il gcc di Ubuntu) trovano libera tutta la
+  metà bassa. `syscall` dà #UD (EFER.SCE spento): la trappola torna al kernel, che chiama `Session::step`.
+  `cushion/` è senza `unsafe` e senza dipendenze: conosce la macchina solo dal trait `Machine` (mappa pagina, fai girare).
 - **VM:** nel kernel solo il minimo hardware (entrare nell'ospite, uscire, consegnare il motivo dell'uscita).
   Il resto (virtio console, disco, rete, schermo) è un programma in ring 3 nel processo della VM, come in KVM + VMM.
   RAM dell'ospite = pagine concesse dal registro (`ledger`); vCPU = thread concessi. La `Revoke` ferma vCPU;
@@ -48,9 +46,10 @@ ospite gira sulla stessa CPU. Cambia invece una cosa: la VM aggiunge codice priv
 ## 3. Sicurezza
 
 - Il monolite non cambia: Linux, Windows, Android non entrano mai nel codice che decide.
-- Rifiuto di base: ogni syscall non elencata risponde `-ENOSYS` (niente `fork`, `execve`, `ptrace`, `mount`, `reboot`, file per ora).
-- W^X anche per i programmi Linux: `mprotect` scrivibile + eseguibile → `-EACCES`.
-- Scrittura solo su stdout/stderr del processo (fase 1).
+- Rifiuto di base: ogni syscall non elencata risponde `-ENOSYS` (niente `ptrace`, `mount`, `reboot`, moduli, rete per ora).
+- W^X anche per i programmi Linux: scrivibile + eseguibile → `-EACCES`. I JIT non partono (Node solo con `--jitless`).
+- I file che vede sono solo quelli che gli dà chi lo lancia (trait `Files`): il resto del disco per lui non esiste.
+- `fork` crea processi **della sessione**, non del sistema: chiusa la sessione spariscono tutti.
 - VM: l'hypervisor è superficie d'attacco privilegiata nuova (fuga dall'ospite = guasto grave). Regole: codice minimo
   per architettura, dispositivi emulati solo in ring 3, nessun passthrough di dispositivi all'inizio (VT-d esiste già: `mk/src/vtd.rs`).
 - Firmware e immagini ospiti sono dati non fidati come i pacchetti ([compat-layer.md](compat-layer.md) §4).
@@ -85,43 +84,52 @@ Massima compatibilità Android = AOSP nella VM, su macchine con virtualizzazione
 della stessa CPU; no per Play Services certificati. Senza virtualizzazione (Nexus 7 se Krait non la ha, molti telefoni) servirebbe
 binder e il resto dentro la personalità Linux leggera: lavoro lungo, **da verificare** dopo le fasi 2-4.
 
-## 6. Fase 1 fatta: `cushion/` (misurata)
+## 6. Linux leggera: cosa fa oggi (21/12/2026)
 
-`cushion::translate(arch, nr, args) -> Act`: syscall Linux x86-64 e AArch64 → azione (`Mono(Call)`, `Out`, `OutV`, `Tls`,
-`Brk`, `Protect`, `Ret`). `no_std`, senza `unsafe`, senza allocazione; compila per `x86_64-unknown-none` e `aarch64-unknown-none`.
+Una `Session` è un albero di processi Linux: `fork`/`vfork`/`exec`, thread, futex, segnali con gestore, pipe, socket fra
+processi, `epoll`, `eventfd`, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono), memoria
+copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali. ELF fissi e PIE, statici e con `ld.so`.
 
-Misura su `puts("ciao")` (glibc 2.39, Ubuntu, `strace`):
+Provata su un PC con `ptrace` al posto del kernel (`cushion/tests/host`): i programmi sono quelli **veri di Ubuntu**, non
+ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `python3`, `perl`, `git`, `xz`, `gcc` e
+`make`, `rustc` e `cargo run`, programmi Go e Rust con thread, `node --jitless`.
 
-| Binario | Dimensione | Syscall diverse |
-|---|---|---|
-| senza libc (assembly) | 4,7 KB | 2: `write`, `exit_group` |
-| glibc statico | 785 KB | 13 |
-| glibc dinamico | 16 KB (+ `libc.so`) | 19 (in più file: `openat`, `mmap`, `pread64`, `read`, `close`...) |
+| Manca | Effetto |
+|---|---|
+| Rete (`AF_INET`) | i programmi Linux non escono in rete |
+| Pagine W+X | niente JIT (Node normale, Java, LuaJIT) |
+| Memoria condivisa fra processi, `mmap` condiviso in scrittura | niente server grafici, alcuni database |
+| Hard link, `inotify`, `timerfd`, `signalfd` | errore pulito, quasi tutti ripiegano |
+| Schermo (X11, Wayland) | solo programmi da terminale |
+| ARM64 | la parte comune c'è, manca il `Machine` di quel kernel |
 
-Prova con `strace --inject`: il glibc statico stampa "ciao" ed esce con 0 anche se `set_robust_list`, `rseq`, `prlimit64`,
-`readlinkat`, `getrandom`, `fstat` falliscono con `ENOSYS`, `ioctl` con `ENOTTY` e `set_tid_address` risponde 1.
-Servono davvero solo `arch_prctl`, `brk`, `write`, `exit_group`; `mprotect` deve riuscire (con `ENOSYS` glibc si ferma:
-"cannot apply additional memory protection after relocation"). È la politica di `cushion/`.
-Test: `cargo test -p haiku-cushion` (4 test: traccia vera x86-64, AArch64, rifiuti, limiti).
+**Dal Terminale:** `./programma` (anche in catena, con `>`, `<`, `&&`, `$(...)`). La finestra fa da xterm (`desk/src/vt.rs`:
+colori, `vi`, `less`), la riga di comando riprende quando il programma ha finito. Il programma vede **solo** la cartella in cui si
+è e i file scritti nella riga, al loro percorso vero (`desk/src/linux.rs`: `Root`); il resto è una radice finta in memoria.
+Chiudere la finestra ferma tutti i suoi processi. Dentro `$(...)`, script e `xargs` ha due secondi.
+
+**Memoria:** al massimo tre quarti delle pagine libere all'avvio; sotto 8 MB liberi il programma si ferma, non il sistema. I file
+creati in memoria hanno un tetto (metà del heap libero) e quelli cancellati lo ridanno subito.
+
+Test: `cd cushion && cargo test --release` (usa i programmi del PC); `cargo test --release --test linux` in `desk/`. Nel kernel: riga `[ok] programma Linux in ring 3` di
+`x86/scripts/test-qemu.sh` (`apps/linux/ciao.s`, `apps/linux/muro.s`: processi, copia alla scrittura, kernel fuori dalle tabelle).
+
+Memoria, file, thread e caricamento (`mem.rs`, `files.rs`) non sanno niente di Linux: servono uguali al layer Windows.
 
 ## 7. Fasi
 
-1. **Fatta:** traduttore `cushion/` e politica misurata.
-2. **Fatta (x86-64):** personalità per slot (`user::LINUX`), `syscall` tradotta nella trappola #UD (`user::linux_syscall`),
-   `write` su seriale e terminale di prova, `exit_group` → `Exit` al monolite. Programma `apps/linux/ciao.s`
-   (`apps/bin/linux-ciao-x86_64.elf`, 4,7 KB): lo **stesso file** su Linux e in QEMU stampa "ciao da Linux" e "ENOSYS ok".
-   Riga `[ok] programma Linux in ring 3` in `x86/scripts/test-qemu.sh`. Il kernel cresce di 4 KB (programma di prova compreso).
-2b. `Tls`, `Brk`, `Protect`, `OutV` (oggi `-ENOSYS`) e il glibc statico, dopo "app più grandi di 4 KB"
-   ([app-sandbox.md](app-sandbox.md) §6); ARM64 (`svc` con personalità Linux).
-3. File (`openat`, `read`, `close`) su Kintsugi tramite `Read`; poi `mmap` e i binari dinamici con `ld.so`.
-4. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
-5. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
-6. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.
-7. Windows nella VM: solo su richiesta di Ivan.
+1. **Fatta:** traduttore e politica misurata.
+2. **Fatta (x86-64):** `Session`, spazio di indirizzi separato, pagine a 4 KB (`mem::FRAMES`: la RAM fra 288 MB e 1 GB).
+3. **Fatta:** programmi Linux dal Terminale.
+4. Pacchetti `.hlw` ([package-format.md](package-format.md)) dai `.deb`.
+5. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
+6. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
+7. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.
+8. Windows nella VM: solo su richiesta di Ivan.
 
 ## 8. Da verificare
 
-- Costo del rimbalzo per syscall (QEMU, poi hardware).
+- Costo di una syscall Linux (QEMU, poi hardware).
 - RAM minima di una VM Linux utile e di AOSP.
 - Virtualizzazione su Krait (Nexus 7), su Apple Silicon con HaikuOS in EL2, sui telefoni.
 - Quanti `.deb` reali girano con la personalità leggera rispetto alla VM.

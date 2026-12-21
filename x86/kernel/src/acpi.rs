@@ -164,6 +164,7 @@ pub fn suspend() -> bool {
         unsafe { asm!("xsetbv", in("ecx") 0u32, in("eax") xcr0.0, in("edx") xcr0.1, options(nostack)) };
     }
     crate::idt::init();
+    crate::linux::init();
     crate::paging::pat_wc();
     crate::console::init();
     crate::timer::resume(t);

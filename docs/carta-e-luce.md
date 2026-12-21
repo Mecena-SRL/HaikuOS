@@ -74,8 +74,8 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
 | × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **menu del foglio**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
 | Doppio clic sul titolo | Ingrandisce |
-| Tasto Super | **Indice**: app, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
-| Ricerca | **Cerca** trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
+| Tasto Super | **Indice** (pagina a tutto schermo dal 21/12/2026): app su scaffali, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
+| Ricerca | **Cerca** (una sola, nell'Indice) trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
 | Barra delle app | **Orizzonte**: una linguetta di carta per ogni foglio aperto nel tavolo, con nome e piccola icona dell'app; a sinistra i pochi preferiti fissati. Niente ingrandimento, rimbalzi o pallini; uno per schermo. Le app si aprono dall'Indice |
 | Stamp | Verbo **Cattura**: schermo, finestra o zona |
 | Finestra trascinata | Al bordo affianca; su un'altra finestra crea un fascicolo a schede |
@@ -226,6 +226,7 @@ Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus
 | Testo | Fisso | Ctrl + e − più grande e più piccolo, Ctrl+0 normale; carattere misurato in 64esimi di punto (niente deriva tra righe e cursore) |
 | Intestazione | Solo il titolo | «Cartella — Terminale»; verbi Nuova scheda, Dividi (acceso se divisa), Cerca |
 | Clic destro | Niente | Copia e Incolla, Apri la cartella, Cerca, Dividi, Pulisci |
+| Comandi | 18, senza catene | Oltre 90 in Rust (`apps/sh.rs`: grep, sed, awk, find, sort, tar, gzip...), uguali su ogni macchina; `\|`, `>`, `>>`, `<`, `2>`, `&&`, `\|\|`, `;`, `$(...)`, `$((...))`, `* ? [a-z]`, alias, script in fila (senza `if` e `for`). Un'opzione che manca dà errore; `rm` va nel Cestino; `help` e `man` li elencano |
 | Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
 
 Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.

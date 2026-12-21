@@ -588,10 +588,11 @@ dependencies = [
 
 [[package]]
 name = "haiku-cushion"
+version = "0.2.0"
+
+[[package]]
+name = "haiku-debpkg"
 version = "0.1.0"
-dependencies = [
- "haiku-mk",
-]
 
 [[package]]
 name = "haiku-desk"
@@ -606,6 +607,8 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-cushion",
+ "haiku-debpkg",
  "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
@@ -627,6 +630,7 @@ dependencies = [
  "haiku-testo",
  "haiku-voce",
  "prisma",
+ "sha2 0.10.9",
  "web",
 ]
 
@@ -676,6 +680,10 @@ name = "haiku-gpu"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-gpudrv"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-gui"
 version = "0.1.0"
 dependencies = [
@@ -718,6 +726,7 @@ dependencies = [
  "haiku-engine",
  "haiku-fusion",
  "haiku-gpu",
+ "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
  "haiku-memcore",
@@ -727,6 +736,7 @@ dependencies = [
  "haiku-nicdrv",
  "haiku-nvgr",
  "haiku-office",
+ "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
  "haiku-router",

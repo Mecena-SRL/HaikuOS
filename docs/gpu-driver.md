@@ -1,0 +1,48 @@
+# Driver delle GPU: il contratto
+
+> Ordine di Ivan (21/12/2026): riscrivere i driver di ogni famiglia di GPU, metterli nel sistema come microkernel e far lavorare insieme schede anche diverse, in modo sincrono e asincrono. Questo documento dice che cosa ogni driver offre al resto del sistema. Le famiglie, le fonti e le licenze stanno in [gpu-famiglie.md](gpu-famiglie.md).
+
+## 1. Chi fa che cosa
+
+| Pezzo | Dove | Ruolo |
+|---|---|---|
+| Contratto | `hgpu/src/hal.rs` | Il tratto `Gpu`: memoria, programmi, comandi, linee del tempo. Uguale per tutte le schede. |
+| Scheda di riferimento | `hgpu/src/soft.rs` | Le stesse regole eseguite dalla CPU. Ripiego senza GPU e confronto per i driver. |
+| Prova di conformità | `hgpu/src/conform.rs` | Le stesse prove per ogni driver: sull'host, in QEMU e sulla scheda vera. |
+| Traduttori | `hgpu/src/tgsi.rs`, `sm50.rs` | Dalla nostra lingua (`docs/gpu-api.md`) alla lingua macchina di ogni famiglia. |
+| Catalogo | `gpudrv/src/catalog.rs` | Riconosce ogni GPU: 85 famiglie, 1658 modelli PCI, NVIDIA e Mali dai registri, le ARM dal device tree. |
+| Driver | `gpudrv/`, poi `x86/kernel/src/` | Registri e code di una famiglia, dietro il contratto. |
+| Monolite | `fusion/` | Tiene la fila, le quote e divide il lavoro tra le schede. |
+
+Il motore grafico parla solo col contratto: non sa se sotto c'è una NVIDIA, una Adreno o la CPU.
+
+## 2. Il contratto
+
+- **Memoria** (`alloc`, `import`, `free`, `map`): `Heap::Local` è la memoria più veloce per la scheda, `Heap::Shared` è RAM vista da tutti e due. `import` mostra alla scheda memoria che c'è già (una finestra, un fotogramma video, i dati di un'altra scheda) senza copiarla.
+- **Programmi** (`pipeline`): la scheda riceve un programma già controllato (`Code`) e lo traduce nella propria lingua.
+- **Comandi** (`Cmd`): copia, riempimento, copia a righe, lancio di calcolo, barriera, orologio, schermo. Un lancio ha un inizio e un numero di fili: dividerlo tra due schede vuol dire farne due.
+- **Linee del tempo** (`Lines`, `Point`): numeri in RAM che crescono e basta. È la forma dei semafori di Vulkan, delle fence di DirectX 12 e degli eventi condivisi di Metal. Sono le stesse per tutte le schede, quindi una può aspettare il lavoro di un'altra.
+
+Regole:
+
+1. **Niente attese.** `submit` accoda o risponde `Busy` (coda piena, o un punto da aspettare non è ancora arrivato e la scheda non sa aspettare da sola). La fila la tiene il monolite, che così può far rispettare le quote.
+2. **Errori chiari.** Un errore di `submit` vuol dire che niente è partito. Un errore di `poll` vuol dire che la scheda si è fermata: il monolite rifà altrove gli invii non segnalati.
+3. **Un punto arrivato rende i dati visibili** alla CPU e alle altre schede. Dentro la stessa coda, tra chi scrive e chi legge serve una barriera, per fasi (copia, calcolo, disegno, video).
+4. **Riferimenti con generazione.** Un riferimento scaduto dà `Handle`, mai la memoria di un altro.
+5. **Niente heap.** `Slab` (tabella con generazioni) e `Space` (spazio di indirizzi) servono a tutti i driver.
+
+## 3. Scrivere un driver
+
+1. Crate puro (`gpudrv/`): registri dietro un tratto, niente I/O, provato sull'host con registri finti.
+2. Implementare `Gpu`, aggiungendo ciò che la scheda sa fare a gradi: prima `Copy` e `Fill`, poi `Dispatch`, poi il disegno. Ciò che manca risponde `Unsupported` e il monolite usa un'altra scheda.
+3. Passare `conform::run`. All'avvio il kernel la ripete sulla scheda vera: se fallisce, il driver si spegne e resta lo schermo di prima.
+
+## 4. Stato
+
+| Driver | Contratto | Provato |
+|---|---|---|
+| CPU (`soft`) | tutto tranne lo schermo | host |
+| virtio-gpu | da portare sul contratto | QEMU (2D e calcolo virgl) |
+| NVIDIA Pascal (GTX 1060) | da portare sul contratto | mai su scheda vera |
+
+Prova: `cargo test --manifest-path hgpu/Cargo.toml --test hal`.

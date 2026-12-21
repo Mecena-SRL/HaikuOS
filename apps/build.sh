@@ -23,6 +23,9 @@ cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
-as linux/ciao.s -o linux/ciao.o
-ld -T linux/linux.ld --build-id=none -z noexecstack linux/ciao.o -o bin/linux-ciao-x86_64.elf
-rm linux/ciao.o
+for p in "ciao -T linux/linux.ld" muro eco; do
+    set -- $p
+    as "linux/$1.s" -o linux/p.o
+    ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"
+done
+rm linux/p.o

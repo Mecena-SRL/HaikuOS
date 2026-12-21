@@ -7,6 +7,8 @@ use haiku_gui::ttf::Font;
 
 static INTER: &[u8] = include_bytes!("../../fonts/Inter/Inter-Regular-Latin.ttf");
 static INTER_SEMI: &[u8] = include_bytes!("../../fonts/Inter/Inter-SemiBold-Latin.ttf");
+/// Inter leggerissimo (200), solo cifre e due punti: l'ora in grande.
+static CIFRE: &[u8] = include_bytes!("../../fonts/Inter/Inter-ExtraLight-Cifre.ttf");
 static TITLE: &[u8] = include_bytes!("../../fonts/SourceSerif4/SourceSerif4-Regular.ttf");
 static MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono/JetBrainsMono-Regular.ttf");
 static TYPEWRITER: &[u8] = include_bytes!("../../fonts/CourierPrime/CourierPrime-Regular.ttf");
@@ -27,6 +29,8 @@ pub enum Face {
     Script,
     /// Atkinson Hyperlegible (OFL), quello di `haiku-gui`: avvio e riserva dell'interfaccia.
     Hyper,
+    /// Le cifre leggere dell'ora in grande (Inter 200).
+    Ora,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +56,7 @@ pub struct Fonts {
     comic: Option<Font<'static>>,
     script: Option<Font<'static>>,
     hyper: Option<Font<'static>>,
+    cifre: Option<Font<'static>>,
     cache: BTreeMap<u64, Glyph>,
     /// Terminale: il testo va nelle celle, una lettera per cella (`celle.rs`).
     pub celle: Option<crate::celle::Celle>,
@@ -74,6 +79,7 @@ impl Fonts {
             comic: Font::parse(COMIC),
             script: Font::parse(SCRIPT),
             hyper: haiku_gui::fonts_test::ui_font(),
+            cifre: Font::parse(CIFRE),
             cache: BTreeMap::new(),
             celle: None,
         }
@@ -81,7 +87,7 @@ impl Fonts {
 
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
     pub const fn empty() -> Fonts {
-        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cache: BTreeMap::new(), celle: None }
+        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cifre: None, cache: BTreeMap::new(), celle: None }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
@@ -93,6 +99,7 @@ impl Fonts {
             Face::Comic => self.comic.as_ref().or(self.ui.as_ref()),
             Face::Script => self.script.as_ref().or(self.ui.as_ref()),
             Face::Hyper => self.hyper.as_ref().or(self.ui.as_ref()),
+            Face::Ora => self.cifre.as_ref().or(self.ui.as_ref()),
         }
     }
 

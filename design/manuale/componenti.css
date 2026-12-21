@@ -110,7 +110,7 @@
 .filetto { height: 1px; background: var(--linea); margin: 4px 0; border: 0; }
 
 /* Menu (tasto destro e ☰): lista di parole, fila di segni in cima solo per un oggetto */
-.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
+.menu { background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
   padding: 6px; min-width: 220px; display: inline-flex; flex-direction: column; }
 .menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
@@ -133,8 +133,9 @@
 .tasto.pad.lungo { border-radius: 11px; width: auto; padding: 0 8px; font-weight: 400; }
 
 /* Il foglio (finestra) */
-.foglio { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
-.foglio.davanti { box-shadow: var(--alone-foglio), var(--bagliore); }
+.foglio { box-shadow: var(--alone-menu); background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-20); display: flex; flex-direction: column; overflow: hidden; position: relative; }
+/* Davanti niente cornici di luce (Ivan 21/12/2026): solo l'alone più profondo, i cerchi colorati e il nome d'inchiostro */
+.foglio.davanti { box-shadow: var(--alone-foglio); }
 .intestazione { height: var(--misura-intestazione); display: flex; align-items: center; gap: 6px; padding: 0 12px 0 10px; position: relative;
   border-bottom: 1px solid var(--linea); background: var(--carta); }
 .tocco .intestazione { height: 52px; }
@@ -200,13 +201,13 @@
 .laterale { background: var(--carta-incavo); border-right: 1px solid var(--linea); padding: 6px; display: flex; flex-direction: column; }
 
 /* Domanda (dialogo) */
-.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
+.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
 .domanda h3 { font-family: var(--font-titoli); font-weight: 600; font-size: 19px; line-height: 26px; margin: 0 0 8px; }
 .domanda p { margin: 0 0 18px; color: var(--inchiostro-2); }
 .domanda .verbi { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* Avvisi */
-.biglietto { width: 340px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu); padding: 12px; display: grid; grid-template-columns: 32px 1fr; gap: 4px 10px; }
+.biglietto { width: 340px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-menu); padding: 12px; display: grid; grid-template-columns: 32px 1fr; gap: 4px 10px; }
 .biglietto .chi { font-weight: 600; display: flex; justify-content: space-between; }
 .biglietto .chi span { font-weight: 400; color: var(--inchiostro-3); font-size: var(--fs-nota); }
 .biglietto .cosa { grid-column: 2; color: var(--inchiostro-2); }
@@ -287,7 +288,9 @@
 .isola-b .v.n { width: auto; max-width: 176px; justify-content: flex-start; gap: 8px; padding: 0 14px 0 4px; }
 .isola-b .v.n > span { overflow: hidden; text-overflow: ellipsis; }
 .isola-b .v.passa { background: var(--velo); }
-.isola-b .v.davanti { background: var(--inchiostro); color: var(--carta); font-weight: 600; }
+/* Davanti (Ivan 21/12/2026: «più discreto ed elegante»): un velo di luce e il nome forte, senza cambiare colore; lo stesso velo,
+   tondo, dietro l'icona dell'Indice aperto. Cambiando foglio il velo scorre in 200 ms. */
+.isola-b .v.davanti { background: var(--accento-velo); font-weight: 600; } [data-theme=contrasto] .isola-b .v.davanti { box-shadow: inset 0 0 0 1px var(--accento); }
 .isola-b .v.ridotto { color: var(--inchiostro-3); }
 .isola-b .v.ridotto > i[data-tt] { opacity: .45; }
 .isola-b .v[data-n] { color: var(--inchiostro-3); }
@@ -300,9 +303,9 @@
 .isole-basso .tavoli i { width: 6px; height: 6px; border-radius: 3px; background: var(--inchiostro); opacity: .55; }
 .isole-basso .tavoli i.qui { width: 18px; opacity: 1; }
 .isola-b .cartellino { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); height: 22px; padding: 0 9px; display: flex; align-items: center; border-radius: 11px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 11px; font-weight: 400; color: var(--inchiostro); }
-/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il foglio davanti in una pillola di carta */
+/* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il velo del colore delle voci (di quello opposto se il nome non si leggesse) */
 .isole-basso.trasparente .isola-b { background: none; box-shadow: none; color: #FFFCF7; }
-.isole-basso.trasparente .isola-b .v.davanti { background: #FFFCF7; color: #0D1B2E; }
+.isole-basso.trasparente .isola-b .v.davanti { background: rgba(255, 252, 247, .2); }
 .isole-basso.trasparente .isola-b .v[data-n], .isole-basso.trasparente .isola-b .v.ridotto { color: rgba(255, 252, 247, .6); }
 .isole-basso.trasparente .isola-b .v[data-n].su { color: #FFFCF7; }
 .isole-basso.trasparente .tavoli i { background: #FFFCF7; }
@@ -368,7 +371,7 @@
 .orizzonte .tab svg.s { width: 16px; height: 16px; }
 .orizzonte .fine { margin-left: auto; display: flex; align-items: center; height: 100%; }
 .tessera-img { display: block; flex: none; }
-.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
+.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
 .indice .testa { padding: 12px 12px 0; }
 /* Le categorie sono i segmenti del sistema (Ivan 21/12/2026); la riga scelta è la capsula di luce dei menu. */
 .indice > .segmenti { display: flex; margin: 8px 12px 0; }

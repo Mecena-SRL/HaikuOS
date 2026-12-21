@@ -77,7 +77,7 @@ fn ogni_fascia_pianificata_rende_gli_stessi_pixel() {
     let mut actual = vec![0u32; r.dst.pixels()];
     let prog = shader::program();
     let mut tgsi_text = [0u8; 5000];
-    let n = tgsi::emit(&prog, &mut tgsi_text).unwrap();
+    let n = tgsi::emit(prog.code().unwrap(), &mut tgsi_text).unwrap();
     let code = core::str::from_utf8(&tgsi_text[..n]).unwrap();
     assert!(code.contains("UDIV") && code.contains("LOAD") && code.contains("STORE"));
     for s in p.stripes() {

@@ -179,6 +179,9 @@ pub fn init_heap() {
         };
         (*core::ptr::addr_of_mut!(HEAP)).init(start, size);
         HEAP_TOTAL = size;
+        // Quanto è lunga la RAM dopo il heap grande, a passi di 1 MB.
+        let end = (1..=736).map(|m| FRAMES_BASE + (m << 20)).take_while(|&e| ram_covers(BIG_HEAP, e)).last().unwrap_or(FRAMES_BASE);
+        *core::ptr::addr_of_mut!(FRAMES) = Frames { next: FRAMES_BASE, end, free: 0, count: (end - FRAMES_BASE) / 4096 };
     }
 }
 
@@ -197,6 +200,42 @@ pub fn big_heap() -> bool {
 /// Byte liberi nel heap del kernel.
 pub fn heap_free() -> usize {
     unsafe { (*core::ptr::addr_of!(HEAP)).free_bytes() }
+}
+
+/// Riserva di pagine da 4 KB per i programmi Linux: la RAM sopra il heap grande, fino a 1 GB (oltre, le
+/// tabelle del kernel hanno solo registri). Lista delle libere dentro le pagine stesse, sotto il lock del heap.
+struct Frames {
+    /// Prima pagina mai data e fine della riserva.
+    next: usize,
+    end: usize,
+    free: usize,
+    count: usize,
+}
+static mut FRAMES: Frames = Frames { next: 0, end: 0, free: 0, count: 0 };
+const FRAMES_BASE: usize = BIG_HEAP + BIG_HEAP_SIZE;
+
+impl Frames {
+    unsafe fn alloc(&mut self) -> Option<usize> {
+        let a = if self.free != 0 {
+            let a = self.free;
+            // SAFETY: pagina libera, scritta da `dealloc`.
+            self.free = unsafe { *(a as *const usize) };
+            a
+        } else if self.next < self.end {
+            self.next += 4096;
+            self.next - 4096
+        } else {
+            return None;
+        };
+        self.count -= 1;
+        Some(a)
+    }
+}
+
+/// Pagine che i programmi Linux possono ancora prendere: la riserva o, con poca RAM, metà del heap libero.
+pub fn frames_free() -> usize {
+    let f = unsafe { &*core::ptr::addr_of!(FRAMES) };
+    if f.end != 0 && f.end != FRAMES_BASE { f.count } else { heap_free() / 8192 }
 }
 
 struct KHeap;
@@ -225,7 +264,8 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
-        let p = heap.alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8);
+        let frame = if l.size() == 4096 && l.align() == 4096 { unsafe { (*core::ptr::addr_of_mut!(FRAMES)).alloc() } } else { None };
+        let p = frame.or_else(|| heap.alloc(l.size(), l.align())).map_or(core::ptr::null_mut(), |a| a as *mut u8);
         heap_unlock();
         p
     }
@@ -233,7 +273,13 @@ unsafe impl core::alloc::GlobalAlloc for KHeap {
     unsafe fn dealloc(&self, p: *mut u8, l: core::alloc::Layout) {
         heap_lock();
         let heap = unsafe { &mut *core::ptr::addr_of_mut!(HEAP) };
-        unsafe { heap.dealloc(p as usize, l.size()) };
+        let f = unsafe { &mut *core::ptr::addr_of_mut!(FRAMES) };
+        if (FRAMES_BASE..f.end).contains(&(p as usize)) {
+            unsafe { *(p as *mut usize) = f.free };
+            (f.free, f.count) = (p as usize, f.count + 1);
+        } else {
+            unsafe { heap.dealloc(p as usize, l.size()) };
+        }
         heap_unlock();
     }
 }

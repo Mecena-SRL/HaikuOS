@@ -1,0 +1,64 @@
+/* L'Indice aperto: un aspetto solo per la tavola S3 (indice-grande.html) e per la prova che si muove
+   (indice-aperto-prova.html). Vuole prima tokens.css e componenti.css; la regola è in docs/manuale-design.md. */
+i[data-s] { display: inline-grid; place-items: center; font-style: normal; } i[data-s] svg { width: 16px; height: 16px; }
+b[data-t], b[data-tt], b[data-f], b[data-k] { display: block; flex: none; } b[data-tt] { width: 28px; height: 28px; } b[data-tt] svg { width: 100%; height: 100%; display: block; } b[data-t] svg, b[data-f] svg, b[data-k] svg { display: block; }
+
+/* La pagina: carta di 1280×800 da bordo a bordo; le due barre sono sue, voci nude senza isole. */
+.pag { position: relative; width: 1280px; height: 800px; background: var(--carta); overflow: hidden; border-radius: 10px; box-shadow: 0 0 0 1px var(--linea-forte); margin: 0 auto; }
+.pag.meta { zoom: .5; border-radius: 20px; box-shadow: 0 0 0 2px var(--linea-forte); }
+.pag .isole, .pag .isole-basso { position: absolute; left: 0; right: 0; z-index: 4; }
+.pag .isole { top: 0; background: none; box-shadow: none; } .pag .isole-basso { bottom: 0; }
+.pag .isola, .pag .isola-b { background: none; box-shadow: none; }
+.isola-b .v.ridotto > b[data-tt] { opacity: .45; }
+.pag { --velo-davanti: var(--accento-velo); } .pag .centro .davanti { background: none; } .isola-b [data-nome]::after { content: attr(data-nome); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
+/* Il velo dietro il foglio davanti è uno solo e scorre da un nome all'altro. */
+.scorre { position: absolute; top: 4px; height: 36px; border-radius: 18px; background: var(--velo-davanti); transition: var(--durata-foglio) cubic-bezier(.215, .61, .355, 1); transition-property: left, width; }
+.pag .isola > .riduci { width: 20px; margin-right: 3px; color: var(--inchiostro-2); }
+.pag .campo.cerca { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); width: 480px; --alto: 32px; height: 32px; }
+.col { position: absolute; top: 96px; width: 248px; } .col.sx { left: 36px; } .col.dx { right: 36px; width: 200px; } .col.app { left: 304px; width: 672px; }
+.ct { font: 600 15px/20px var(--font-titoli); color: var(--inchiostro); height: 36px; display: flex; align-items: center; padding: 0 12px; }
+.pag .gruppo, .prova .gruppo { padding: 8px 12px 0; height: 24px; line-height: 16px; }
+.riga.due b[data-f] svg { width: 36px; height: 36px; margin: -2px -4px; }
+.riga b[data-f] svg, .riga b[data-k] svg { width: 28px; height: 28px; margin: -2px; }
+.col.app .ct, .col.app .gruppo, .prova > .gruppo { padding-left: 24px; }
+.celle { display: flex; flex-wrap: wrap; }
+.t { position: relative; width: 96px; height: 92px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; border-radius: 14px; font-size: 13px; line-height: 18px; color: var(--inchiostro); }
+.t.passa { background: var(--velo); }
+.t > b[data-t] svg { width: 57.6px; height: 57.6px; margin: -4.8px; }
+.t > b[data-t], .t > .cart-app { border-radius: 12.5px; }
+.nuova { position: absolute; top: 4px; right: 20px; width: 9px; height: 9px; border-radius: 5px; background: var(--accento); box-shadow: 0 0 0 2px var(--carta); }
+.t .cartellino-aiuto, .prova .cartellino-aiuto, .pagine .cartellino-aiuto { position: absolute; white-space: nowrap; line-height: 16px; z-index: 6; } .t .cartellino-aiuto { top: 88px; left: 50%; transform: translateX(-50%); }
+/* La cartella di app: un incavo grande come una tessera, con le prime quattro app tonde come nelle isole. */
+.cart-app { width: 48px; height: 48px; padding: 6px; display: grid; grid-template-columns: 17px 17px; gap: 2px; place-content: center; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea); }
+.cart-app b { width: 17px; height: 17px; } .cart-app svg { width: 17px; height: 17px; display: block; }
+/* Aperta si allarga sul posto: la prima app dove stava la cartella, il nome sopra. */
+.aperta { position: absolute; z-index: 5; padding: 0 6px 6px; } .aperta > .fondo { position: absolute; inset: 0; border-radius: 20px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea-forte); }
+.aperta .nome { position: relative; height: 38px; display: flex; align-items: center; gap: 6px; padding: 0 12px; font: 600 13px/18px var(--font-testo); color: var(--inchiostro); } .aperta .nome i { color: var(--inchiostro-3); }
+/* Mentre si scrive: i risultati sotto la casella, larghi quanto lei. */
+.trovati { position: absolute; top: 88px; left: 400px; width: 480px; } .trovati .gruppo { height: auto; padding: 12px 12px 4px; }
+.trovati .riga b[data-t] svg { width: 28.8px; height: 28.8px; margin: -2.4px; } .trovati .riga > i { width: 24px; } .trovati mark { background: none; color: inherit; font-weight: 600; }
+/* Le pagine di app: si voltano nella loro colonna e ogni tessera si spegne da sé vicino al bordo, niente tagli.
+   In basso i pallini dei tavoli diventano quelli delle pagine: stesso posto, stessa forma. */
+.una-pagina { position: absolute; top: 36px; left: 0; width: 672px; }
+.isole-basso .pagine i { position: relative; opacity: 1; font-style: normal; } .isole-basso .pagine i::before { content: ''; position: absolute; inset: -9px -3px; }
+.pagine .cartellino-aiuto { bottom: 14px; left: 50%; transform: translateX(-50%); }
+
+/* L'apertura (indice-aperto.js, `scena`): la scrivania e i fogli veri, le tre isole che crescono, l'inchiostro. */
+.viva > div { position: absolute; } .viva .sfondo, .viva .inchiostro-app { inset: 0; } .viva .sfondo, .viva .foglio-vero b { background-size: 1280px 800px; }
+.viva .inchiostro-app { z-index: 2; } .viva .foglio-vero { z-index: 3; overflow: hidden; background: var(--carta); } .viva .foglio-vero b { position: absolute; left: 0; top: 0; transform-origin: 0 0; } .foglio-vero i { position: absolute; inset: 0; background-size: inherit; background-position: inherit; opacity: 0; } .foglio-vero.davanti i { opacity: 1; }
+.viva { --filo-luce: var(--accento); } .viva .carta { background: var(--carta); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--linea) calc(100% * (1 - var(--posato)) * (1 - var(--saldate))), transparent), 0 0 0 1px color-mix(in srgb, var(--filo-luce) calc(50% * var(--luce)), transparent), 0 0 0 4px color-mix(in srgb, var(--filo-luce) calc(13% * var(--luce)), transparent), 0 16px 40px -16px rgba(43,63,92,calc(.45 * var(--luce))); }
+.viva .isole > .di-prima { position: absolute; left: 6px; }
+.viva .isola { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--linea) calc(var(--filo, 0) * 100%), transparent); background: color-mix(in srgb, var(--carta) calc(var(--filo, 0) * 100%), transparent); }
+.viva .tavoli.di-prima i { background: var(--voci, #FFFCF7); }
+.campo input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: none; font: inherit; color: inherit; caret-color: var(--accento); } .campo input::placeholder { color: var(--inchiostro-3); opacity: 1; } .hk .campo input:focus-visible { outline: 0; }
+
+/* Isole trasparenti: la pagina è un vetro, lo sfondo sfocato con `velo-vetro` (carta del tema, 55% di giorno e 65% di sera: anche
+   sullo sfondo peggiore il testo resta sopra 4,5:1). I testi hanno il colore pieno, niente grigi né luce; di carta restano
+   la casella di Cerca e la cartella aperta. A riposo le voci, in alto e in basso, sono chiare o scure secondo lo sfondo, e il
+   velo dietro quella davanti è chiaro. */
+.vetro { --filo-luce: #FFFCF7; --ink: var(--inchiostro); --voci: #FFFCF7; --voci-su: var(--inchiostro); } .vetro._fiori { --voci: #0D1B2E; --voci-su: #0D1B2E; } .vetro._milano { --voci-su: #FFFCF7; }
+.vetro .isole > .isola { --inchiostro: color-mix(in srgb, var(--ink) calc(100% * var(--posato)), var(--voci-su)); }
+.vetro .carta { background-color: transparent; background-size: auto, 1280px 800px; }
+.vetro .inchiostro-app { --accento-testo: var(--inchiostro); --inchiostro-2: var(--inchiostro); --inchiostro-3: var(--inchiostro); --velo: color-mix(in srgb, var(--inchiostro) 12%, transparent); } .vetro .cart-app { background: color-mix(in srgb, var(--carta) 55%, transparent); box-shadow: none; } [data-theme=sera] .vetro .cart-app { background: color-mix(in srgb, var(--inchiostro) 14%, transparent); }
+.vetro .campo.cerca { background: var(--carta); --inchiostro-3: color-mix(in srgb, var(--inchiostro) 64%, var(--carta)); } .vetro .campo.cerca:not(.attivo) { border-color: var(--linea); }
+.vetro .isole-basso { --inchiostro: color-mix(in srgb, var(--ink) calc(100% * var(--posato)), var(--voci)); --inchiostro-3: color-mix(in srgb, var(--inchiostro) calc(62% + 38% * var(--posato)), transparent); --velo-passa: color-mix(in srgb, var(--inchiostro) 10%, transparent); --velo-davanti: color-mix(in srgb, color-mix(in srgb, var(--ink) calc(100% * var(--posato)), #FFFCF7) calc(20% - 8% * var(--posato)), transparent); }

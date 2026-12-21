@@ -67,11 +67,11 @@
   --velo-scelta: rgba(13,27,46,.14);
   --selezione: rgba(43,89,232,.25);
   --trovato: rgba(217,164,65,.43);
+  --velo-vetro: rgba(255,252,247,0.55);
   --velo-sotto: rgba(13,27,46,.28);
   --alone-foglio: 0 18px 40px -18px rgba(43,63,92,.42);
   --alone-menu: 0 10px 24px -8px rgba(43,63,92,.32);
   --alone-tessera: 0 2px 6px -2px rgba(43,63,92,.3);
-  --bagliore: 0 0 0 1px rgba(43,89,232,.55), 0 0 0 4px rgba(43,89,232,.14);
 }
 [data-theme="alba"] {
   --carta: #FFFAF6;
@@ -141,11 +141,11 @@
   --velo-scelta: rgba(13,27,46,.14);
   --selezione: rgba(43,89,232,.25);
   --trovato: rgba(217,164,65,.43);
+  --velo-vetro: rgba(255,250,246,0.55);
   --velo-sotto: rgba(13,27,46,.28);
   --alone-foglio: 0 18px 40px -18px rgba(90,53,80,.42);
   --alone-menu: 0 10px 24px -8px rgba(90,53,80,.32);
   --alone-tessera: 0 2px 6px -2px rgba(90,53,80,.3);
-  --bagliore: 0 0 0 1px rgba(43,89,232,.55), 0 0 0 4px rgba(43,89,232,.14);
 }
 [data-theme="tramonto"] {
   --carta: #FFF9F2;
@@ -215,11 +215,11 @@
   --velo-scelta: rgba(13,27,46,.14);
   --selezione: rgba(43,89,232,.25);
   --trovato: rgba(217,164,65,.43);
+  --velo-vetro: rgba(255,249,242,0.55);
   --velo-sotto: rgba(13,27,46,.28);
   --alone-foglio: 0 18px 40px -18px rgba(110,60,30,.42);
   --alone-menu: 0 10px 24px -8px rgba(110,60,30,.32);
   --alone-tessera: 0 2px 6px -2px rgba(110,60,30,.3);
-  --bagliore: 0 0 0 1px rgba(43,89,232,.55), 0 0 0 4px rgba(43,89,232,.14);
 }
 [data-theme="sera"] {
   --carta: #12161D;
@@ -289,11 +289,11 @@
   --velo-scelta: rgba(238,242,246,.22);
   --selezione: rgba(51,200,245,.32);
   --trovato: rgba(245,184,61,.43);
+  --velo-vetro: rgba(18,22,29,0.65);
   --velo-sotto: rgba(0,0,0,.6);
   --alone-foglio: 0 24px 48px -24px rgba(0,0,0,.9);
   --alone-menu: 0 12px 28px -10px rgba(0,0,0,.85);
   --alone-tessera: 0 2px 6px -2px rgba(0,0,0,.6);
-  --bagliore: 0 0 0 1px #33C8F5, 0 0 16px rgba(51,200,245,.45);
 }
 [data-theme="notte"] {
   --carta: #0B0E13;
@@ -363,11 +363,11 @@
   --velo-scelta: rgba(238,242,246,.22);
   --selezione: rgba(51,200,245,.32);
   --trovato: rgba(245,184,61,.43);
+  --velo-vetro: rgba(11,14,19,0.65);
   --velo-sotto: rgba(0,0,0,.6);
   --alone-foglio: 0 24px 48px -24px rgba(0,0,0,.9);
   --alone-menu: 0 12px 28px -10px rgba(0,0,0,.85);
   --alone-tessera: 0 2px 6px -2px rgba(0,0,0,.6);
-  --bagliore: 0 0 0 1px #33C8F5, 0 0 16px rgba(51,200,245,.45);
 }
 [data-theme="contrasto"] {
   --carta: #FFFFFF;
@@ -377,7 +377,7 @@
   --inchiostro-2: #4F4F4F;
   --inchiostro-3: #4F4F4F;
   --inchiostro-spento: #949494;
-  --linea: #B2B2B2;
+  --linea: #737373;
   --linea-forte: #6C6C6C;
   --sigillo: #A8260E;
   --sigillo-testo: #99230D;
@@ -437,11 +437,11 @@
   --velo-scelta: rgba(0,0,0,.14);
   --selezione: rgba(37,77,202,.25);
   --trovato: rgba(217,164,65,.43);
+  --velo-vetro: rgba(255,255,255,1);
   --velo-sotto: rgba(0,0,0,.28);
   --alone-foglio: 0 18px 40px -18px rgba(0,0,0,.42);
   --alone-menu: 0 10px 24px -8px rgba(0,0,0,.32);
   --alone-tessera: 0 2px 6px -2px rgba(0,0,0,.3);
-  --bagliore: 0 0 0 2px #254DCA;
 }
 :root {
   --spazio-2: 2px;
@@ -468,6 +468,7 @@
   --durata-passaggio: 80ms;
   --durata-posa: 120ms;
   --durata-foglio: 200ms;
+  --durata-pagina: 420ms;
   --durata-comandi: 150ms;
   --durata-luce: 180s;
   --durata-eco: 3s;

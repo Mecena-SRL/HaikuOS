@@ -317,10 +317,10 @@ impl Gpu {
     }
 
     fn compile<const N: usize>(&mut self, handle: u32, p: &Program<N>, text: &mut [u8]) -> Result<(), Error> {
-        let len = tgsi::emit(p, text).map_err(|_| Error::Full)?;
+        let len = p.code().and_then(|c| tgsi::emit(c, text)).map_err(|_| Error::Full)?;
         let text = core::str::from_utf8(&text[..len]).map_err(|_| Error::Full)?;
         let mut s = self.stream();
-        let n = s.compute_shader(handle, text).ok_or(Error::Full)?.bytes();
+        let n = s.compute_shader(handle, text, p.group * 4).ok_or(Error::Full)?.bytes();
         self.run(&[Cmd::Submit { ctx: CTX, bytes: n }])
     }
 

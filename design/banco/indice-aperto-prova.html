@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Indice aperto, la prova</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:search" content="Prova cliccabile dell'Indice aperto di HaikuOS: come si apre, con le isole di carta o trasparenti, e le pagine quando le app sono tante">
+<!-- L'Indice aperto che si muove (Ivan 21/12/2026: «immagina qualcosa di più bello e soddisfacente ed elegante», «se ci sono molte
+     molte app che succede?», «era meglio prima, dove ogni blocco partiva a destra, sinistra e centro», «su sfondo trasparente aggiungi
+     un po' di blur e un po' di opacità chiara o scura in base al tema», e del foglio davanti: «più discreto ed elegante»). Disegno e tempi in indice-aperto.js; le foto le fa
+     `preview … apertura`. Si apre nel browser. -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="indice-aperto.css">
+<style>
+  body { margin: 0; background: var(--carta-incavo); }
+  /* Il palco sta tutto nello schermo insieme ai comandi. */
+  main { max-width: max(320px, min(1600px, calc((100vh - 180px) * 1.6))); margin: 0 auto; padding: 16px 16px 24px; }
+  .palco { position: relative; } #scena { width: 1280px; transform-origin: 0 0; } #scena .pag { margin: 0; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  /* Si preme: il tondo dell'Indice, i nomi e i fogli e, a pagina aperta, tutto il resto. */
+  .viva .isola-b:first-child .davanti, .viva .centro .v { cursor: pointer; } .viva .centro .v:not(.davanti):hover { background: var(--velo-passa, var(--velo)); } .viva .inchiostro-app, .viva .pagine { pointer-events: none; }
+  .viva.su .inchiostro-app, .viva.su .pagine { pointer-events: auto; } .viva.su .t, .viva.su .riga, .viva.su .pagine i, .viva.su .riduci { cursor: pointer; }
+  .viva .t:hover { background: var(--velo); } .viva .aperta .t:hover { background: var(--velo); } .viva .tavoli.di-prima, .viva.su .foglio-vero { pointer-events: none; }
+  .campo .cancella { cursor: pointer; } .campo .cancella:hover { background: var(--velo); color: var(--inchiostro); }
+  .viva.cerca-ora .col, .viva.cerca-ora .pagine { display: none; } .viva .trovati { display: none; } .viva.cerca-ora .trovati { display: block; }
+  .eco { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 9; height: 36px; display: flex; align-items: center; padding: 0 16px; border-radius: 18px; background: var(--inchiostro); color: var(--carta); font-size: 13px; white-space: nowrap; }
+  .leve { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin: 16px 0 0; } .leve .segmenti > button { border: 0; background: none; font: inherit; cursor: pointer; height: calc(var(--alto) - 6px); padding: 0 12px; border-radius: var(--r); color: var(--inchiostro-2); }
+  .leve .segmenti > .si { background: var(--accento); color: var(--su-accento); } .leve { --alto: 36px; } .leve label { display: flex; align-items: center; gap: 10px; flex: 1 1 220px; }
+  .leve input[type=range] { flex: 1; min-width: 120px; height: 36px; accent-color: var(--accento); margin: 0; } .detto { margin: 14px 0 0; color: var(--inchiostro-2); max-width: 75ch; line-height: 20px; }
+  @media (pointer: coarse) { .leve { --alto: 44px; } .leve input[type=range] { height: 44px; } }
+</style></head><body>
+<main class="hk">
+  <div class="palco"><div id="scena"></div></div>
+  <div class="leve">
+    <button class="pulsante principale" id="apri" type="button">Apri l'Indice</button>
+    <span class="segmenti" id="stile"><button type="button" data-v="" class="si">Isole di carta</button><button type="button" data-v="1">Isole trasparenti</button></span>
+    <span class="segmenti" id="ora"><button type="button" data-v="" class="si">Di giorno</button><button type="button" data-v="sera">Di sera</button></span>
+    <span class="segmenti" id="sfondo"><button type="button" data-v="" class="si">Colline</button><button type="button" data-v="_fiori">Fiori</button><button type="button" data-v="_milano">Città</button></span>
+    <span class="segmenti" id="passo"><button type="button" data-v="1" class="si">Dal vero</button><button type="button" data-v="8">Al rallentatore</button></span>
+    <span class="segmenti" id="quante"><button type="button" data-v="FAMIGLIE" class="si">Poche app</button><button type="button" data-v="TANTE">Tante app</button></span>
+    <label>A mano <input type="range" id="mano" min="0" max="1000" value="0" aria-label="Porta avanti e indietro l'apertura"></label>
+  </div>
+  <p class="detto">Clicca un nome in basso, o un foglio: viene davanti e il velo scorre dietro il suo nome. Il tondo in basso a sinistra, o una lettera, apre l'Indice; Esc o di nuovo il tondo lo chiude, anche a metà. Con tante app si volta pagina con la rotella, coi pallini, trascinando o con PagSu e PagGiù; la cartella Ufficio si apre con un clic.</p>
+</main>
+<script src="../manuale/icone.js"></script><script src="indice-aperto.js"></script>
+<script>
+const $ = q => document.querySelector(q), palco = $('.palco'), ospite = $('#scena'), QUANTE = { FAMIGLIE, TANTE };
+let s, lento = 1, verso = 0, prima = 0, quante = 'FAMIGLIE', volta = null, cart = null;
+const misura = () => { const k = palco.clientWidth / 1280; ospite.style.transform = 'scale(' + k + ')'; palco.style.height = 800 * k + 'px'; };
+
+// Apre e chiude: un tempo solo che va avanti (o indietro, più svelto e posandosi alla fine) e si può girare a metà.
+const passo = ora => {
+  const T = s.durata(), dt = Math.min(40, ora - prima) / lento; prima = ora;
+  const t = verso > 0 ? Math.min(T, s.t + dt) : T * Math.max(0, Math.sqrt(s.t / T) - dt / 300) ** 2;
+  s.muovi(t < .2 ? 0 : t); $('#mano').value = 1000 * s.t / T;
+  if (s.t > 0 && s.t < T) requestAnimationFrame(passo); else { verso = 0; if (!s.t) { cerca(''); s.volta(0); } }
+};
+const vai = su => {
+  const fermo = !verso; verso = su ? 1 : -1; $('#apri').textContent = su ? 'Chiudi' : 'Apri l\'Indice'; chiudi_cartella(1);
+  if (su && matchMedia('(pointer: fine)').matches) s.campo.focus({ preventScroll: true }); if (!su) s.campo.blur();
+  if (fermo) requestAnimationFrame(o => { prima = o - 8; if (su && !s.t) s.muovi(.1); passo(o); });
+};
+const aperto = () => verso > 0 || (!verso && s.t > s.durata() / 2);
+const eco = t => { s.pag.querySelectorAll('.eco').forEach(e => e.remove()); const e = document.createElement('div'); e.className = 'eco'; e.textContent = t; s.pag.append(e); setTimeout(() => e.remove(), 2200); };
+const apri_app = n => { vai(false); eco('Qui si apre ' + n); };
+
+// Le pagine: 240 ms, da dove si è; la rotella ne volta una per volta, il dito le porta con sé.
+const pagina = n => {
+  n = Math.max(0, Math.min(s.pagine.length - 1, n)); chiudi_cartella(1); s.qui = n; const da = s.x, t0 = performance.now(); cancelAnimationFrame(volta);
+  const gira = o => { const e = E((o - t0) / 240 / lento); s.volta(da + (n - da) * e); if (e < 1) volta = requestAnimationFrame(gira); }; volta = requestAnimationFrame(gira);
+};
+const cerca = q => {
+  s.campo.value = q; s.pag.classList.toggle('cerca-ora', !!q); const c = s.pag.querySelector('.campo'); c.classList.toggle('attivo', !!q); c.querySelector('.cancella')?.remove();
+  if (!q) return; const x = document.createElement('span'); x.className = 'cancella'; x.innerHTML = S('chiudi'); x.onclick = () => { cerca(''); s.campo.focus(); }; c.append(x); riempi(x);
+  const r = s.pag.querySelector('.trovati'); r.innerHTML = trovati(q, QUANTE[quante]); riempi(r);
+};
+
+// La cartella si allarga sul posto: l'incavo diventa carta, le app tonde volano al loro posto e tornano tessere.
+const apri_cartella = c => {
+  const v = c.dataset.cartella.split(' '), b = s.pag.getBoundingClientRect(), k = b.width / 1280, r = c.getBoundingClientRect(), x = (r.left - b.left) / k, y = (r.top - b.top) / k;
+  s.pag.querySelector('.inchiostro-app').insertAdjacentHTML('beforeend', aperta(v, Math.min(x, 976 - (v.length - 1) * 96), y)); cart = s.pag.querySelector('.aperta'); riempi(cart);
+  const o = { duration: 200 * lento, easing: 'cubic-bezier(.215,.61,.355,1)', fill: 'both' }, w = cart.offsetWidth, h = cart.offsetHeight, sx = x + 24 - cart.offsetLeft, sy = y + 8 - cart.offsetTop;
+  cart.moti = [cart.querySelector('.fondo').animate([{ inset: sy + 'px ' + (w - sx - 48) + 'px ' + (h - sy - 48) + 'px ' + sx + 'px', borderRadius: '12.5px', background: 'var(--carta-incavo)' }, { inset: '0px', borderRadius: '20px' }], o),
+    cart.querySelector('.nome').animate([{ opacity: 0, transform: 'translateY(24px)' }, { opacity: 0, offset: .3 }, { opacity: 1, transform: 'none' }], o),
+    ...[...cart.querySelectorAll('.t')].map((t, i) => { const j = Math.min(i, 3), dx = sx + 6 + j % 2 * 19 + 8.5 - t.offsetLeft - 48, dy = sy + 6 + (j >> 1) * 19 + 8.5 - t.offsetTop - 32;
+      return t.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px) scale(.36)', transformOrigin: '48px 32px', color: 'transparent', opacity: i > 3 ? 0 : 1 }, { transform: 'none', transformOrigin: '48px 32px', opacity: 1 }], o); })];
+};
+function chiudi_cartella(subito) { if (!cart) return; const c = cart; cart = null; if (subito) return c.remove(); c.moti.forEach(m => m.reverse()); c.moti[0].onfinish = () => c.remove(); }
+
+const monta = (t = 0) => {
+  const era = s ? s.pila[3] : 3; cart = null; ospite.style.transform = ''; s = scena(ospite, { scaffali: QUANTE[quante], vetro: !!$('#stile .si').dataset.v, sfondo: $('#sfondo .si').dataset.v }); misura(); s.campo = s.pag.querySelector('.campo input'); s.campo.oninput = () => cerca(s.campo.value);
+  s.davanti(era); s.muovi(t && s.durata()); $('#mano').value = t && 1000; $('#apri').textContent = t ? 'Chiudi' : 'Apri l\'Indice'; let ferma = 0, giro = 0;
+  s.pag.onwheel = e => { if (!aperto() || s.pagine.length < 2 || s.campo.value) return; e.preventDefault(); const o = e.timeStamp; if (o - ferma > 160) giro = 0; ferma = o; if (giro === 1) return; giro += (e.deltaY + e.deltaX) / 40; if (Math.abs(giro) >= 1) { pagina(s.qui + Math.sign(giro)); giro = 1; } };
+  let presa = null, mossa = false;
+  s.pag.onpointerdown = e => { mossa = false; if (aperto() && s.pagine.length > 1 && !e.target.closest('.aperta, .campo, .isole-basso')) presa = { x: e.clientX, da: s.x, t: e.timeStamp }; };
+  s.pag.onpointermove = e => { if (!presa) return; const d = (presa.x - e.clientX) / (672 * palco.clientWidth / 1280); if (!mossa && Math.abs(presa.x - e.clientX) < 8) return; if (!mossa) { mossa = true; s.pag.setPointerCapture(e.pointerId); cancelAnimationFrame(volta); } const n = s.pagine.length - 1; let x = presa.da + d; if (x < 0) x /= 4; if (x > n) x = n + (x - n) / 4; s.volta(x); };
+  s.pag.onpointerup = s.pag.onpointercancel = e => { if (presa && mossa) { const d = s.x - presa.da, svelto = Math.abs(d) / (e.timeStamp - presa.t) > .0006; pagina(svelto ? presa.da + Math.sign(d) : Math.round(s.x)); } presa = null; };
+  s.pag.onclick = e => {
+    if (mossa) return; const q = c => e.target.closest(c);
+    if (q('.isola-b:first-child .davanti')) return vai(!aperto());
+    // Un nome in basso (anche dalla pagina, che si chiude) o un foglio: viene davanti. Il Terminale è ridotto, la sua foto non c'è.
+    const v = s.voci.indexOf(q('.centro .v')), f = v < 0 ? s.fogli.indexOf(q('.foglio-vero')) : FOGLI_VERI.findIndex(x => x[2] === v);
+    if (v >= 0 && (f < 0 || f === s.pila[3] && !aperto())) eco(f < 0 ? 'Qui torna il Terminale' : 'È già davanti: qui si riduce'); if (f >= 0) s.davanti(f); if (!aperto()) return; if (v >= 0) return vai(false); if (cart && !q('.aperta')) return chiudi_cartella();
+    const p = q('.pagine i'); if (p) return pagina([...p.parentNode.children].indexOf(p)); if (q('.riduci')) { vai(false); return eco('Qui si apre l\'Indice piccolo'); }
+    const c = q('.t[data-cartella]'); if (c) return apri_cartella(c); const a = q('.t, .riga'); if (a) apri_app(a.dataset.nome || (a.querySelector('.testi') || a).firstChild.data || [...a.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join(''));
+  };
+  s.pag.onpointerover = e => { const p = e.target.closest('.pagine i'); s.pag.querySelectorAll('.pagine .cartellino-aiuto').forEach(x => x.remove()); if (p) p.innerHTML = '<span class="cartellino-aiuto">' + s.pagine[[...p.parentNode.children].indexOf(p)].s.map(x => x[0]).join(' · ') + '</span>'; };
+};
+const scelte = (id, f) => $(id).onclick = e => { const b = e.target.closest('button'); if (!b) return; $(id + ' .si').classList.remove('si'); b.classList.add('si'); f(b.dataset.v); };
+for (const q of ['#stile', '#ora', '#sfondo']) scelte(q, v => { if (q === '#ora') ospite.dataset.theme = v; monta(); vai(true); }); scelte('#passo', v => { lento = +v; }); scelte('#quante', v => { quante = v; monta(1); });
+$('#apri').onclick = () => vai(!aperto()); $('#mano').oninput = e => { verso = 0; s.muovi(e.target.value / 1000 * s.durata()); $('#apri').textContent = aperto() ? 'Chiudi' : 'Apri l\'Indice'; };
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.type === 'range') return;
+  if (e.key === 'Escape') { if (cart) return chiudi_cartella(); if (s.campo.value) return cerca(''); if (aperto()) vai(false); }
+  else if (e.key === 'PageDown' || e.key === 'PageUp') { e.preventDefault(); if (aperto()) pagina(s.qui + (e.key === 'PageDown' ? 1 : -1)); }
+  else if (e.key === 'Enter' && e.target === s.campo) { const r = s.pag.querySelector('.trovati .riga'); if (s.campo.value && r) apri_app(r.dataset.nome); }
+  else if (e.key.length === 1 && e.key !== ' ' && e.target.tagName !== 'INPUT') { e.preventDefault(); if (!aperto()) vai(true); s.campo.focus({ preventScroll: true }); cerca(s.campo.value + e.key); }
+});
+addEventListener('resize', misura);
+// Le foto prima di servire: quelle di giorno e poi, con calma, le altre, così cambiando ora o sfondo non c'è un vuoto.
+const pronte = [], carica = (sera, nomi) => Promise.all(nomi.map(n => { const i = new Image(); pronte.push(i); i.src = FOTO(sera, n); return i.decode().catch(() => 0); }));
+const fogli = FOGLI_VERI.flatMap(([n]) => [n, n + '_davanti']), sfondi = f => ['vuota' + f, 'vetro' + f];
+Promise.all([document.fonts.load('13px Inter'), document.fonts.load('600 13px Inter'), carica(0, fogli.concat(sfondi('')))]).then(async () => {
+  monta(); document.documentElement.dataset.pronto = '1'; await carica(1, fogli.concat(sfondi(''))); for (const f of ['_fiori', '_milano']) for (const o of [0, 1]) await carica(o, sfondi(f));
+});
+</script>
+</body></html>

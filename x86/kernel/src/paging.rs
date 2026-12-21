@@ -172,6 +172,27 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u6
     }
 }
 
+/// Finestra del kernel nella parte alta degli indirizzi, per le trappole dei programmi Linux: pagina `i`
+/// = fisica `pages[i].0`, scrivibile o eseguibile. Dà la voce 510 della PML4. Dopo `harden`, prima che
+/// parta un'app.
+pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
+    static mut T: [Table; 3] = [EMPTY; 3];
+    // SAFETY: un solo core all'avvio; tabelle solo di questa funzione.
+    unsafe {
+        let nx = (*addr_of_mut!(ACTIVE_NX)).filter(|&n| n != 0)?;
+        let [pdpt, pd, pt] = &mut *addr_of_mut!(T);
+        for (e, &(a, w)) in pt.0.iter_mut().zip(pages) {
+            *e = a | P | if w { W | nx } else { 0 };
+        }
+        pd.0[0] = pt as *const Table as u64 | P | W;
+        pdpt.0[0] = pd as *const Table as u64 | P | W;
+        let e = pdpt as *const Table as u64 | P | W;
+        (*addr_of_mut!(PML4)).0[510] = e;
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+        Some(e)
+    }
+}
+
 /// PAT con la voce 1 = write-combining (PWT=1 sulle pagine la sceglie). Le altre restano come
 /// all'accensione. Va scritto uguale su ogni core.
 pub fn pat_wc() {
