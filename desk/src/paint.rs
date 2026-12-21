@@ -387,21 +387,18 @@ impl<'a> Painter<'a> {
                 let mut yy = gy0 + j * f;
                 while yy < gy0 + (j + 1) * f {
                     let mut xx = gx0 + i * f;
-                    if yy >= 0 && yy < self.h {
-                        while xx < gx0 + (i + 1) * f {
-                            if xx >= 0 && xx < self.w {
-                                let p = self.buf[yy as usize * self.stride + xx as usize];
-                                r_ += (p >> 16) & 255;
-                                g_ += (p >> 8) & 255;
-                                b_ += p & 255;
-                                n += 1;
-                            }
-                            xx += 2;
-                        }
+                    // Fuori dallo schermo vale il bordo: se no il vetro che lo tocca si fa nero.
+                    let riga = yy.clamp(0, self.h - 1) as usize * self.stride;
+                    while xx < gx0 + (i + 1) * f {
+                        let p = self.buf[riga + xx.clamp(0, self.w - 1) as usize];
+                        r_ += (p >> 16) & 255;
+                        g_ += (p >> 8) & 255;
+                        b_ += p & 255;
+                        n += 1;
+                        xx += 2;
                     }
                     yy += 2;
                 }
-                let n = n.max(1);
                 g[(j * gw + i) as usize] = 0xFF00_0000 | ((r_ / n) << 16) | ((g_ / n) << 8) | (b_ / n);
             }
         }

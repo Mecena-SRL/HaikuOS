@@ -316,6 +316,12 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | contrasto | `su-comando-dietro` | `comando-dietro` | 3.88 | 3.0 | sì | segno sul cerchio dietro |
 | contrasto | `comando-chiudi` | `carta` | 3.89 | 3.0 | sì | cerchio sulla carta |
 | contrasto | `comando-ingrandisci` | `carta` | 4.57 | 3.0 | sì | cerchio sulla carta |
+| giorno | `inchiostro` | `velo-vetro` | 5.08 | 4.5 | sì | testo sul vetro, sullo sfondo peggiore |
+| alba | `inchiostro` | `velo-vetro` | 5.03 | 4.5 | sì | testo sul vetro, sullo sfondo peggiore |
+| tramonto | `inchiostro` | `velo-vetro` | 4.97 | 4.5 | sì | testo sul vetro, sullo sfondo peggiore |
+| sera | `inchiostro` | `velo-vetro` | 4.98 | 4.5 | sì | testo sul vetro, sullo sfondo peggiore |
+| notte | `inchiostro` | `velo-vetro` | 5.43 | 4.5 | sì | testo sul vetro, sullo sfondo peggiore |
+| contrasto | `inchiostro` | `velo-vetro` | 21.00 | 7.0 | sì | testo sul vetro, sullo sfondo peggiore |
 
 ## Terminale (ANSI 0-15)
 
