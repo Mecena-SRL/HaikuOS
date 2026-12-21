@@ -105,6 +105,8 @@ pub struct Gestionale {
     pub piece: Option<usize>,
     /// Officina: la mappa di tutto il programma al posto della schermata.
     pub map: bool,
+    /// Si sta scrivendo in una pagina: un solo Annulla per tutta la frase (si azzera a ogni clic).
+    writing: bool,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -166,7 +168,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, draft: String::new(), today: String::new(), officina: false, domande: Vec::new(), piece: None, map: false, writing: false, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -617,6 +619,7 @@ impl Gestionale {
     }
 
     pub(crate) fn click_hit(&mut self, h: Hit) -> bool {
+        self.writing = false;
         if self.edit.is_some() && !matches!(h, Hit::Cell(..)) && !self.commit() {
             return true;
         }
@@ -719,7 +722,24 @@ impl Gestionale {
     /// alla prima conversazione, come mio (senza «Da») e con la data di oggi.
     fn write_screen(&mut self, b: u32, ch: Option<char>) -> bool {
         let Some(src) = self.screen.and_then(|k| self.base.screens.get(k)).map(|s| s.1.clone()) else { return false };
-        let Some(th) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("thread ")) else { return false };
+        let Some(th) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("thread ")) else {
+            // Pagina (Lettere) o copione: si scrive in fondo al testo, Invio va a capo.
+            let Some((t, r, f)) = src.split(['\t', '\n']).find_map(|e| e.strip_prefix("editor ").or(e.strip_prefix("script "))).and_then(|e| self.page_row(e)) else { return false };
+            let cell = self.base.tables[t].rows[r].cells[f].clone();
+            let new = match (b, ch) {
+                (8, _) => cell.chars().take(cell.chars().count().saturating_sub(1)).collect(),
+                (13, _) => cell + "\n",
+                (_, Some(c)) => format!("{cell}{c}"),
+                _ => return false,
+            };
+            if !self.writing {
+                self.snap();
+                self.writing = true;
+            }
+            self.base.tables[t].rows[r].cells[f] = new;
+            self.changed = true;
+            return true;
+        };
         if !src.contains("input ") {
             return false;
         }
