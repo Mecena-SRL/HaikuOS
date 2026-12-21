@@ -66,6 +66,9 @@ pub struct Win {
     /// Barra unica: la riga degli strumenti va su (o giù), da quando (ms), il suo posto
     /// nell'intestazione rispetto alla cornice, le voci (`App::riga`).
     unica: Option<(bool, u32, Rect, [i32; 5])>,
+    /// Casella di Cerca del titolo: ha il fuoco; è aperta sopra la zona (era una lente).
+    cerca: bool,
+    sopra: bool,
     anim: Option<WinAnim>,
 }
 
@@ -1132,7 +1135,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -1966,6 +1969,7 @@ impl Desk {
                 None => tr("Orizzonte").into(),
             },
             _ => match self.top_index() {
+                Some(i) if self.wins[i].cerca => format!("{}: {}", tr("Cerca"), self.wins[i].app.cerca().map(|c| c.0.text).unwrap_or_default()),
                 Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
                 None => match self.desk_sel.filter(|&f| self.fs.exists(f)) {
                     Some(f) => format!("{}, {}", self.fs.display_name(f), self.fs.node(f).type_name()),
@@ -2377,6 +2381,11 @@ impl Desk {
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
                 Req::Proprieta(f) => self.proprieta(f, false),
+                Req::Cerca => {
+                    if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.cerca().is_some()) {
+                        self.wins[i].cerca = true;
+                    }
+                }
                 Req::Predefinita(e, a) => self.predefinita(e, a),
                 Req::ServerSave(t) => {
                     let (users, rest) = split_users(&t);
@@ -3262,7 +3271,7 @@ impl Desk {
     /// dell'app, per darle il clic.
     fn riga_alta(&self, i: usize) -> Option<(Rect, (i32, i32))> {
         let (f, hh) = (self.wins[i].frame, self.head_h());
-        self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024).map(|(_, _, b, v)| {
+        self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024 && !self.wins[i].sopra).map(|(_, _, b, v)| {
             let r = Rect::new(f.x + b.x, f.y + b.y, b.w, b.h);
             (r, (f.x + v[0] - r.x, f.y + hh - v[4] + v[1] - r.y))
         })
@@ -3354,7 +3363,7 @@ impl Desk {
     pub fn scrive(&self) -> bool {
         match self.overlay {
             Overlay::Launcher | Overlay::Spotlight | Overlay::Lock | Overlay::Admin => true,
-            Overlay::None => self.top_index().is_some_and(|i| self.wins[i].app.typing()),
+            Overlay::None => self.top_index().is_some_and(|i| self.wins[i].cerca || self.wins[i].app.typing()),
             _ => false,
         }
     }
@@ -3704,6 +3713,7 @@ impl Desk {
             if y >= f.b() - self.foot_h(i) {
                 return;
             }
+            self.wins[i].cerca = false;
             {
                 let mut cx = ctx!(self);
                 self.wins[i].app.down(&mut cx, x, y, clicks, mods);
@@ -4531,6 +4541,16 @@ impl Desk {
             // Ctrl+S: il lavoro è già salvato; il sistema sigilla una versione del documento.
             if cmd && !m.shift && !m.alt && k == Key::Char('s') && self.seal_win(id) {
                 return;
+            }
+            // Casella di Cerca del titolo accesa: i tasti vanno lì; Esc (o Tab) la spegne.
+            if self.wins[i].cerca && self.wins[i].app.cerca().is_some() {
+                self.wins[i].cerca = !matches!(k, Key::Esc | Key::Tab);
+                if k != Key::Tab {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.cerca_key(&mut cx, k, m);
+                }
+                self.process_reqs();
+                return self.touched(id);
             }
             let used = {
                 let mut cx = ctx!(self);
@@ -6668,15 +6688,15 @@ impl Desk {
                 Some((.., v)) => Rect::new(content.x, content.y - v[4] * e / 1024, content.w, content.h + v[4] * e / 1024),
                 None => content,
             };
-            let oc = p.clip_to(content);
-            self.wins[i].app.draw(&mut cx, p, area, focus);
+            let (oc, fa) = (p.clip_to(content), focus && !self.wins[i].cerca);
+            self.wins[i].app.draw(&mut cx, p, area, fa);
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];
             if let (Some(u), Some(v)) = (w.unica.as_mut(), w.app.riga(p, &th)) {
                 u.3 = v;
             }
-            if let Some((_, _, b, _)) = self.wins[i].unica.filter(|u| u.0 && t > 640) {
+            if let Some((_, _, b, _)) = self.wins[i].unica.filter(|u| u.0 && t > 640 && !self.wins[i].sopra) {
                 let (o, r) = (p.opacity, Rect::new(f.x + b.x, f.y + b.y, b.w, b.h));
                 p.opacity = ((t - 640) * 255 / 384) as u32;
                 if has_tool {

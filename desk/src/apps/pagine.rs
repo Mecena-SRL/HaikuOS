@@ -308,7 +308,7 @@ impl Doc {
         }
     }
 
-    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+    pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.hits.clear();
         if self.present {
@@ -331,8 +331,8 @@ impl Doc {
             self.stat = format!("{} {} / {}", say("Presentazione", "Presentation"), k + 1, self.pages);
             return;
         }
-        // Cerca in fondo; il pannello a sinistra, a foglio intero sugli schermi stretti.
-        let (bar, body) = if self.find.is_some() { r.split_bottom(th.row_h + 12) } else { (Rect::default(), r) };
+        // Il pannello a sinistra, a foglio intero sugli schermi stretti (Cerca sta nel titolo).
+        let body = r;
         self.narrow = body.w < 560;
         let (side, v) = match self.side {
             Some(_) if self.narrow => (body, Rect::default()),
@@ -372,18 +372,6 @@ impl Doc {
         }
         if !side.is_empty() {
             self.draw_side(cx, p, side);
-        }
-        if let Some(f) = &self.find {
-            p.fill(bar, th.toolbar);
-            p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
-            let fr = Rect::new(bar.x + 10, bar.y + 6, (bar.w / 2).min(320), bar.h - 12);
-            ui::search_field(p, cx.icons, fr, &f.text.text, focus, "Cerca", &th);
-            let t = match f.count {
-                Some((0, _)) => String::from(say("Nessun risultato", "No results")),
-                Some((k, n)) => format!("{} {} {}", k, say("di", "of"), n),
-                None => String::from(say("Invio: successivo · Maiusc+Invio: precedente", "Enter: next · Shift+Enter: previous")),
-            };
-            p.text_fit(fr.r() + 12, bar.y + (bar.h - th.fs_small * 5 / 4) / 2, th.fs_small, &t, th.text2, bar.r() - fr.r() - 24, Weight::Regular);
         }
         self.stat = if self.copied.is_some_and(|t| cx.now_ms.wrapping_sub(t) < 2500) {
             format!("{} {}", say("Copiato il testo della pagina", "Copied the text of page"), self.page + 1)
@@ -523,8 +511,34 @@ impl Doc {
     pub fn head(&self) -> Vec<MenuItem> {
         vec![
             MenuItem::new("Segnalibro", "Ctrl B", 628).sym(Sym::Star).on(self.marks.contains(&self.page)),
-            MenuItem::new("Cerca", "Ctrl F", 629).sym(Sym::Search).on(self.find.is_some()),
         ]
+    }
+
+    /// La casella di Cerca del titolo: il testo e «k di n».
+    pub fn cerca(&self) -> (TextField, String) {
+        let f = self.find.as_ref();
+        let stato = match f.and_then(|f| f.count) {
+            Some((0, _)) => say("Nessun risultato", "No results").into(),
+            Some((k, n)) => format!("{} {} {}", k, say("di", "of"), n),
+            None => String::new(),
+        };
+        (f.map(|f| f.text.clone()).unwrap_or_default(), stato)
+    }
+
+    /// Mentre scrivi va al primo risultato; Invio al successivo, Maiusc+Invio al precedente, Esc chiude.
+    pub fn cerca_key(&mut self, k: Key, m: Mods) {
+        let f = self.find.get_or_insert_with(|| Find { text: TextField::default(), hit: None, count: None });
+        match k {
+            Key::Esc => self.find = None,
+            Key::Enter => self.find_step(m.shift),
+            _ if f.text.key(k, m) => {
+                (f.hit, f.count) = (None, None);
+                if !f.text.text.is_empty() {
+                    self.find_step(false);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn menus(&self) -> Vec<Menu> {
@@ -590,12 +604,7 @@ impl Doc {
                 Some(i) => _ = self.marks.remove(i),
                 None => self.marks.push(self.page),
             },
-            629 if self.find.is_some() => self.find = None,
-            629 => {
-                // Un foglio alla volta: sugli schermi stretti Cerca chiude il pannello.
-                self.find = Some(Find { text: TextField::default(), hit: None, count: None });
-                self.side = self.side.filter(|_| !self.narrow);
-            }
+            629 => cx.reqs.push(Req::Cerca),
             630 | 631 if self.find.is_some() => self.find_step(id == 631),
             632..=634 => {
                 self.zoom = match id {
@@ -642,13 +651,6 @@ impl Doc {
             Key::Esc if self.present => 635,
             Key::Left | Key::Up | Key::PgUp | Key::Backspace if self.present => 620,
             Key::Right | Key::Down | Key::PgDn | Key::Char(' ') | Key::Enter if self.present => 621,
-            Key::Enter if self.find.is_some() => 630 + m.shift as u16,
-            Key::Esc if self.find.is_some() => 629,
-            _ if self.find.is_some() => {
-                let f = self.find.as_mut().unwrap();
-                (f.hit, f.count) = (None, None);
-                return f.text.key(k, m);
-            }
             Key::Left => 620,
             Key::Right => 621,
             Key::Home => 622,

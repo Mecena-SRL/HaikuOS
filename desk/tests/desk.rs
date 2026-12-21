@@ -601,12 +601,13 @@ fn terminal_like_konsole() {
     d.key(Key::Tab, ctrl);
     d.key(Key::Char('X'), cs);
     assert_eq!((te(&mut d, a).views.len(), te(&mut d, a).at), (1, 0));
-    // Cerca (Ctrl+Maiusc+F): Invio trova prima l'uscita, poi la riga scritta.
+    // Cerca (Ctrl+Maiusc+F) nella casella del titolo: mentre scrivi trova l'uscita, Invio la riga
+    // scritta; i tasti vanno alla casella, non alla shell.
     d.key(Key::Char('F'), cs);
     d.type_text("ciao");
-    d.key(Key::Enter, Mods::NONE);
     let n = te(&mut d, a).views[0].lines.len();
     assert_eq!(te(&mut d, a).find.as_ref().unwrap().1, Some(n - 1));
+    assert!(!te(&mut d, a).views[0].input.text.contains("ciao"));
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(te(&mut d, a).find.as_ref().unwrap().1, Some(n - 2));
     d.key(Key::Esc, Mods::NONE);
@@ -789,10 +790,12 @@ fn preview_like_okular() {
     d.key(Key::Right, Mods::NONE);
     draw(&mut d);
     assert_eq!(doc(&mut d).page, 1);
-    // Cerca: Invio due volte porta al secondo risultato, sulla terza pagina; Esc chiude.
+    // Cerca nella casella del titolo: mentre scrivi va al primo risultato, Invio al secondo, sulla
+    // terza pagina; Esc chiude.
     d.key(Key::Char('f'), ctrl);
     d.type_text("sandbox");
-    d.key(Key::Enter, Mods::NONE);
+    draw(&mut d);
+    assert_eq!(doc(&mut d).find.as_ref().unwrap().count, Some((1, 2)));
     d.key(Key::Enter, Mods::NONE);
     draw(&mut d);
     assert_eq!((doc(&mut d).find.as_ref().unwrap().count, doc(&mut d).page), (Some((2, 2)), 2));
@@ -1435,8 +1438,9 @@ fn partial_redraw_matches_full_redraw() {
         let mut out = vec![0u32; (w * h) as usize];
         d.frame(&mut out, w as usize);
         let f = d.frame_of(a).unwrap();
-        // Fuori dai verbi, che il Terminale ha al centro dell'intestazione.
-        let (x, y) = (f.x + f.w / 5, f.y + 12);
+        // Tra i verbi (accanto ai cerchi) e la casella di Cerca (al centro dell'intestazione).
+        let c = d.head_view(a).into_iter().find(|h| h.1 == "Cerca").unwrap().0;
+        let (x, y) = (c.x - 7, f.y + 12);
         d.pointer(x, y);
         d.event(Event::Button { left: true, right: false, middle: false });
         for k in 1..=4 {
@@ -3650,6 +3654,45 @@ fn l_intestazione_ha_i_tasti_della_barra_laterale_e_dell_ispettore() {
     d.click(isp.cx(), isp.cy());
     render(&mut d);
     assert!(info_close(f(&mut d)).w > 0, "il tasto apre l'ispettore");
+}
+
+#[test]
+fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
+    // Ivan 21/12/2026: la casella di Cerca al centro del titolo, i verbi accanto ai cerchi; dove non
+    // ci sta è una lente che col clic la apre sopra la zona; Esc la richiude.
+    use haiku_desk::apps::terminal::Terminal;
+    let te = |d: &mut Desk, id: u32| unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut Terminal) };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Terminal, None);
+    let fr = Rect::new(60, 60, 1000, 600);
+    d.set_frame(id, fr);
+    d.settle();
+    render(&mut d);
+    let at = |d: &Desk, n: &str| d.head_view(id).into_iter().find(|e| e.1 == n).map(|e| e.0);
+    let c = at(&d, "Cerca").unwrap();
+    assert!((c.cx() - fr.cx()).abs() <= 2 && c.w >= 160, "al centro: {c:?}");
+    assert!(at(&d, "Dividi").unwrap().r() + 15 <= c.x, "i verbi accanto ai cerchi");
+    assert!(at(&d, "lente").is_none());
+    d.click(c.cx(), c.cy());
+    d.type_text("ciao");
+    assert_eq!(te(&mut d, id).find.as_ref().unwrap().0.text, "ciao");
+    assert!(te(&mut d, id).views[0].input.text.is_empty(), "i tasti vanno alla casella");
+    d.key(Key::Esc, Mods::NONE);
+    assert!(te(&mut d, id).find.is_none());
+    // Foglio stretto: la lente prima del nome; il clic apre la casella, Esc la richiude.
+    d.set_frame(id, Rect::new(60, 60, 440, 400));
+    d.settle();
+    render(&mut d);
+    let l = at(&d, "lente").unwrap();
+    assert!(at(&d, "Cerca").is_none() && l.r() + 15 <= at(&d, "glifo").unwrap().x + 10);
+    d.click(l.cx(), l.cy());
+    render(&mut d);
+    assert!(at(&d, "Cerca").is_some(), "la casella si apre sopra la zona");
+    d.type_text("x");
+    assert_eq!(te(&mut d, id).find.as_ref().unwrap().0.text, "x");
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert!(at(&d, "Cerca").is_none() && te(&mut d, id).find.is_none());
 }
 
 #[test]
