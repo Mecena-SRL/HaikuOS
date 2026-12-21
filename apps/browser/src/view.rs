@@ -7,7 +7,8 @@ use haiku_gui::render::Canvas;
 use haiku_gui::Tok;
 use web::css::values::Color;
 use web::image::ImageCache;
-use web::layout::{BulletKind, Item, Page};
+use web::image::svg::{cos, sin, sqrt};
+use web::layout::{BulletKind, Item, Page, Paint};
 
 fn rgb(c: Color) -> u32 {
     (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32
@@ -110,6 +111,62 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                     }
                 }
             }
+            Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } if rect.y > bottom + 64.0 || rect.y + rect.h < top - 64.0 => {}
+            Item::Fill { rect, radius, paint } => {
+                let b = (tx(rect.x) as f32, ty(rect.y) as f32, rect.w * zoom, rect.h * zoom);
+                let r = radius * zoom;
+                let cov = |x: f32, y: f32| cover(x, y, b, r, 1.0);
+                match paint {
+                    Paint::Color(c) => shade(s, b, 0.0, cov, |_, _| (rgb(*c), c.a as u32)),
+                    Paint::Gradient(g) => {
+                        let (dx, dy) = (sin(g.angle.to_radians()), -cos(g.angle.to_radians()));
+                        let (cx, cy) = (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0);
+                        let len = if g.radial { sqrt(b.2 * b.2 + b.3 * b.3) / 2.0 } else { (b.2 * dx).abs() + (b.3 * dy).abs() }.max(1.0);
+                        shade(s, b, 0.0, cov, |x, y| {
+                            let (px, py) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                            let t = if g.radial { sqrt(px * px + py * py) / len } else { (px * dx + py * dy) / len + 0.5 };
+                            stop_at(&g.stops, t)
+                        })
+                    }
+                    Paint::Image { src, size, wh, pos, repeat } => {
+                        let Some(img) = images.and_then(|c| c.get(src)) else { continue };
+                        let (iw, ih) = (img.width as f32 * zoom, img.height as f32 * zoom);
+                        let (tw, th) = match size {
+                            1 | 2 => {
+                                let k = if *size == 1 { (b.2 / iw).max(b.3 / ih) } else { (b.2 / iw).min(b.3 / ih) };
+                                (iw * k, ih * k)
+                            }
+                            3 if wh.0 > 0.0 => (wh.0 * zoom, if wh.1 > 0.0 { wh.1 * zoom } else { wh.0 * zoom * ih / iw }),
+                            3 if wh.1 > 0.0 => (wh.1 * zoom * iw / ih, wh.1 * zoom),
+                            _ => (iw, ih),
+                        };
+                        let (tw, th) = (tw.max(1.0), th.max(1.0));
+                        let (ox, oy) = (b.0 + (b.2 - tw) * pos.0, b.1 + (b.3 - th) * pos.1);
+                        shade(s, b, 0.0, cov, |x, y| {
+                            let (mut u, mut v) = (x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
+                            if *repeat {
+                                u = ((u % tw) + tw) % tw;
+                                v = ((v % th) + th) % th;
+                            } else if u < 0.0 || v < 0.0 || u >= tw || v >= th {
+                                return (0, 0);
+                            }
+                            let p = img.get(((u / tw * img.width as f32) as u32).min(img.width - 1), ((v / th * img.height as f32) as u32).min(img.height - 1));
+                            (p & 0xff_ffff, p >> 24)
+                        })
+                    }
+                }
+            }
+            Item::Ring { rect, radius, width, color } => {
+                let b = (tx(rect.x) as f32, ty(rect.y) as f32, rect.w * zoom, rect.h * zoom);
+                let (r, w) = (radius * zoom, (width * zoom).max(1.0));
+                let inner = (b.0 + w, b.1 + w, b.2 - 2.0 * w, b.3 - 2.0 * w);
+                shade(s, b, 0.0, |x, y| cover(x, y, b, r, 1.0) - cover(x, y, inner, (r - w).max(0.0), 1.0), |_, _| (rgb(*color), color.a as u32));
+            }
+            Item::Shadow { rect, radius, blur, color } => {
+                let b = (tx(rect.x) as f32, ty(rect.y) as f32, rect.w * zoom, rect.h * zoom);
+                let soft = (blur * zoom).max(1.0);
+                shade(s, b, soft / 2.0, |x, y| cover(x, y, b, radius * zoom, soft), |_, _| (rgb(*color), color.a as u32));
+            }
             Item::Image { rect, alt, src } => {
                 if rect.y > bottom || rect.y + rect.h < top {
                     continue;
@@ -142,6 +199,59 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
     s.ink = None;
     s.alpha = 255;
     s.clip = saved_clip;
+}
+
+/// Copertura (0..1) del punto `(x, y)` nel rettangolo `b` (x, y, w, h) con angoli di raggio `r`;
+/// il bordo sfuma su `soft` px (1 = antialias, più largo = ombra).
+fn cover(x: f32, y: f32, b: (f32, f32, f32, f32), r: f32, soft: f32) -> f32 {
+    if b.2 <= 0.0 || b.3 <= 0.0 {
+        return 0.0;
+    }
+    let r = r.min(b.2 / 2.0).min(b.3 / 2.0);
+    let qx = (x - b.0 - b.2 / 2.0).abs() - (b.2 / 2.0 - r);
+    let qy = (y - b.1 - b.3 / 2.0).abs() - (b.3 / 2.0 - r);
+    let d = if qx > 0.0 && qy > 0.0 { sqrt(qx * qx + qy * qy) } else { qx.max(qy) } - r;
+    (0.5 - d / soft).clamp(0.0, 1.0)
+}
+
+/// Riempie pixel per pixel il box `b` allargato di `pad`: `cov` dà la copertura, `col` colore e alfa.
+fn shade(s: &mut RgbSurface, b: (f32, f32, f32, f32), pad: f32, cov: impl Fn(f32, f32) -> f32, mut col: impl FnMut(i32, i32) -> (u32, u32)) {
+    let (x0, y0) = ((b.0 - pad) as i32, (b.1 - pad) as i32);
+    let g = GRect::new(x0, y0, (b.0 + b.2 + pad) as i32 + 1 - x0, (b.1 + b.3 + pad) as i32 + 1 - y0);
+    let c = clip_inter(clip_inter(s.clip, g), GRect::new(0, 0, s.w, s.h));
+    for y in c.y..c.y + c.h {
+        for x in c.x..c.x + c.w {
+            let k = cov(x as f32 + 0.5, y as f32 + 0.5);
+            if k <= 0.0 {
+                continue;
+            }
+            let (rgb, a) = col(x, y);
+            let a = (a as f32 * k + 0.5) as u32;
+            if a >= 255 {
+                s.buf[(y * s.w + x) as usize] = rgb;
+            } else if a > 0 {
+                s.mix(x, y, a, rgb);
+            }
+        }
+    }
+}
+
+/// Colore della sfumatura in `t` (0..1) tra le fermate.
+fn stop_at(stops: &[(f32, Color)], t: f32) -> (u32, u32) {
+    let Some(&(p0, c0)) = stops.first() else { return (0, 0) };
+    if t <= p0 {
+        return (rgb(c0), c0.a as u32);
+    }
+    for w in stops.windows(2) {
+        let ((pa, a), (pb, b)) = (w[0], w[1]);
+        if t <= pb {
+            let k = if pb > pa { (t - pa) / (pb - pa) } else { 1.0 };
+            let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k + 0.5) as u32;
+            return (l(a.r, b.r) << 16 | l(a.g, b.g) << 8 | l(a.b, b.b), l(a.a, b.a));
+        }
+    }
+    let c = stops[stops.len() - 1].1;
+    (rgb(c), c.a as u32)
 }
 
 fn clip_inter(a: GRect, b: GRect) -> GRect {

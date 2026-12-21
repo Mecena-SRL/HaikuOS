@@ -131,6 +131,124 @@ pub enum TextTransform {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct Gradient {
+    pub radial: bool,
+    /// Gradi CSS (0 = verso l'alto, 180 = verso il basso).
+    pub angle: f32,
+    /// Fermate: posizione 0..1 e colore.
+    pub stops: Vec<(f32, Color)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    pub dx: f32,
+    pub dy: f32,
+    pub blur: f32,
+    pub spread: f32,
+    pub color: Color,
+}
+
+/// `linear-gradient(...)`/`radial-gradient(...)` (anche `repeating-`, trattate come semplici).
+fn parse_gradient(f: &str, args: &[Cv], ctx: &UnitCtx, cur: Color) -> Option<Gradient> {
+    let radial = f.contains("radial");
+    let parts = super::values::split_commas(args);
+    let mut angle = 180.0;
+    let mut first = 0;
+    if let Some(p) = parts.first() {
+        let toks: Vec<&Cv> = p.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+        match toks.first() {
+            Some(Cv::Tok(Tok::Dimension(n, u))) => {
+                angle = match u.to_ascii_lowercase().as_str() {
+                    "deg" => *n,
+                    "turn" => n * 360.0,
+                    "rad" => n * 57.29578,
+                    "grad" => n * 0.9,
+                    _ => 180.0,
+                };
+                first = 1;
+            }
+            Some(Cv::Tok(Tok::Ident(i))) if i.eq_ignore_ascii_case("to") || radial && parse_color(p, cur).is_none() => {
+                let w: Vec<String> = toks.iter().filter_map(|c| match c { Cv::Tok(Tok::Ident(x)) => Some(x.to_ascii_lowercase()), _ => None }).collect();
+                let has = |k: &str| w.iter().any(|x| x == k);
+                angle = match (has("top"), has("bottom"), has("left"), has("right")) {
+                    (true, _, true, _) => 315.0,
+                    (true, _, _, true) => 45.0,
+                    (_, true, true, _) => 225.0,
+                    (_, true, _, true) => 135.0,
+                    (true, ..) => 0.0,
+                    (_, _, true, _) => 270.0,
+                    (_, _, _, true) => 90.0,
+                    _ => 180.0,
+                };
+                first = 1;
+            }
+            _ => {}
+        }
+    }
+    let mut stops: Vec<(Option<f32>, Color)> = Vec::new();
+    for p in &parts[first..] {
+        let toks: Vec<Cv> = p.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).cloned().collect();
+        let pos: Vec<f32> = toks.iter().filter_map(|c| match c {
+            Cv::Tok(Tok::Percentage(x)) => Some(x / 100.0),
+            c @ Cv::Tok(Tok::Dimension(..)) => parse_lp(c, ctx).map(|l| l.px / 400.0),
+            _ => None,
+        }).collect();
+        let col: Vec<Cv> = toks.into_iter().filter(|c| !matches!(c, Cv::Tok(Tok::Percentage(_) | Tok::Dimension(..)))).collect();
+        let Some(c) = parse_color(&col, cur) else { continue };
+        stops.push((pos.first().copied(), c));
+        if let Some(&p2) = pos.get(1) {
+            stops.push((Some(p2), c));
+        }
+    }
+    if stops.len() < 2 {
+        return None;
+    }
+    // Posizioni mancanti: prima 0, ultima 1, le altre in mezzo a parti uguali (CSS Images §3.4.3).
+    let n = stops.len();
+    stops[0].0.get_or_insert(0.0);
+    stops[n - 1].0.get_or_insert(1.0);
+    let mut i = 1;
+    while i < n {
+        if stops[i].0.is_none() {
+            let j = (i..n).find(|&j| stops[j].0.is_some()).unwrap_or(n - 1);
+            let (a, b) = (stops[i - 1].0.unwrap_or(0.0), stops[j].0.unwrap_or(1.0));
+            for k in i..j {
+                stops[k].0 = Some(a + (b - a) * (k - i + 1) as f32 / (j - i + 1) as f32);
+            }
+            i = j;
+        }
+        i += 1;
+    }
+    let mut last = 0.0f32;
+    let stops = stops.into_iter().map(|(p, c)| {
+        last = p.unwrap_or(last).max(last);
+        (last, c)
+    }).collect();
+    Some(Gradient { radial, angle, stops })
+}
+
+/// Prima ombra non `inset` di `box-shadow`.
+fn parse_shadow(v: &[Cv], ctx: &UnitCtx, cur: Color) -> Option<Shadow> {
+    for part in super::values::split_commas(v) {
+        let toks: Vec<Cv> = part.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).cloned().collect();
+        if toks.iter().any(|c| matches!(c, Cv::Tok(Tok::Ident(i)) if i.eq_ignore_ascii_case("inset"))) {
+            continue;
+        }
+        let lens: Vec<f32> = toks.iter().filter_map(|c| match c {
+            Cv::Tok(Tok::Dimension(..)) | Cv::Tok(Tok::Number(..)) => parse_lp(c, ctx).map(|l| l.px),
+            _ => None,
+        }).collect();
+        let col: Vec<Cv> = toks.into_iter().filter(|c| !matches!(c, Cv::Tok(Tok::Dimension(..) | Tok::Number(..)))).collect();
+        if lens.len() < 2 {
+            continue;
+        }
+        let color = if col.is_empty() { Color { r: 0, g: 0, b: 0, a: 64 } } else { parse_color(&col, cur)? };
+        return Some(Shadow { dx: lens[0], dy: lens[1], blur: lens.get(2).copied().unwrap_or(0.0).max(0.0), spread: lens.get(3).copied().unwrap_or(0.0), color });
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     pub display: Display,
     pub position: Position,
@@ -193,6 +311,19 @@ pub struct ComputedStyle {
     pub order: i32,
     pub list_style: ListStyle,
     pub opacity: f32,
+    /// Sfumatura di sfondo (`linear-gradient`/`radial-gradient`), sopra il colore di fondo.
+    pub background_gradient: Option<Gradient>,
+    /// `background-size`: 0 auto, 1 cover, 2 contain, 3 misura (`background_wh`).
+    pub background_size: u8,
+    pub background_wh: (Lp, Lp),
+    /// `background-position` come frazioni (0 = sinistra/alto, 1 = destra/basso).
+    pub background_pos: (f32, f32),
+    pub background_repeat: bool,
+    /// Prima ombra esterna di `box-shadow`.
+    pub box_shadow: Option<Shadow>,
+    /// `transform`: spostamento e scala (rotazioni e altro ignorati).
+    pub translate: (Lp, Lp),
+    pub scale: f32,
     pub top: Size,
     pub left: Size,
     pub right: Size,
@@ -259,6 +390,14 @@ impl ComputedStyle {
             order: 0,
             list_style: ListStyle::Disc,
             opacity: 1.0,
+            background_gradient: None,
+            background_size: 0,
+            background_wh: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
+            background_pos: (0.0, 0.0),
+            background_repeat: true,
+            box_shadow: None,
+            translate: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
+            scale: 1.0,
             top: Size::Auto,
             left: Size::Auto,
             right: Size::Auto,
@@ -635,21 +774,37 @@ fn expand_shorthands(decls: Vec<Declaration>) -> Vec<Declaration> {
             "background" => {
                 let mut color = alloc::vec![Cv::Tok(Tok::Ident("transparent".into()))];
                 let mut image = alloc::vec![Cv::Tok(Tok::Ident("none".into()))];
+                // Resto: posizione [/ misura] e ripetizione.
+                let (mut pos, mut size, mut rep, mut slash) = (Vec::new(), Vec::new(), Vec::new(), false);
                 for part in &w {
                     if looks_like_color(part) {
                         color = part.clone();
                     } else if matches!(part.as_slice(), [Cv::Tok(Tok::Url(_))] | [Cv::Func(..)]) {
-                        if matches!(&part[0], Cv::Tok(Tok::Url(_))) || matches!(&part[0], Cv::Func(f, _) if f == "url") {
+                        if matches!(&part[0], Cv::Tok(Tok::Url(_))) || matches!(&part[0], Cv::Func(f, _) if f == "url" || f.ends_with("gradient")) {
                             image = part.clone();
+                        }
+                    } else {
+                        for c in part {
+                            match c {
+                                Cv::Tok(Tok::Delim('/')) => slash = true,
+                                Cv::Tok(Tok::Ident(x)) if x.contains("repeat") || x == "space" || x == "round" => rep.push(c.clone()),
+                                _ if slash => size.extend([c.clone(), Cv::Tok(Tok::Ws)]),
+                                _ => pos.extend([c.clone(), Cv::Tok(Tok::Ws)]),
+                            }
                         }
                     }
                 }
+                let or = |v: Vec<Cv>, def: &str| if v.is_empty() { alloc::vec![Cv::Tok(Tok::Ident(def.into()))] } else { v };
+                let (mut pos, mut size, mut rep) = (or(pos, "left"), or(size, "auto"), or(rep, "repeat"));
                 if global {
-                    color = d.value.clone();
-                    image = d.value.clone();
+                    (color, image) = (d.value.clone(), d.value.clone());
+                    (pos, size, rep) = (d.value.clone(), d.value.clone(), d.value.clone());
                 }
                 out.push(decl("background-color", color, imp));
                 out.push(decl("background-image", image, imp));
+                out.push(decl("background-position", pos, imp));
+                out.push(decl("background-size", size, imp));
+                out.push(decl("background-repeat", rep, imp));
             }
             "font" => {
                 // [style] [weight] size[/line-height] family
@@ -1243,6 +1398,10 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
             }
         }
         "background-image" => {
+            s.background_gradient = v.iter().find_map(|c| match c {
+                Cv::Func(f, a) if f.ends_with("gradient") => parse_gradient(&f.to_ascii_lowercase(), a, ctx, s.color),
+                _ => None,
+            });
             s.background_image = v.iter().find_map(|c| match c {
                 Cv::Tok(Tok::Url(u)) => Some(u.clone()),
                 Cv::Func(f, a) if f == "url" => a.iter().find_map(|x| match x {
@@ -1518,6 +1677,73 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
         "border-spacing" => {
             if let Some(l) = words(v).first().and_then(|w| single(w)).and_then(|c| parse_lp(c, ctx)) {
                 s.table_spacing = l.px;
+            }
+        }
+        "background-size" => {
+            let t: Vec<&Cv> = v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)).collect();
+            s.background_size = match k {
+                "cover" => 1,
+                "contain" => 2,
+                _ => match (t.first().and_then(|c| parse_lp(c, ctx)), t.get(1).and_then(|c| parse_lp(c, ctx))) {
+                    (Some(w), h) => {
+                        s.background_wh = (w, h.unwrap_or(Lp { px: -1.0, pct: 0.0 }));
+                        3
+                    }
+                    _ => 0,
+                },
+            };
+        }
+        "background-repeat" => s.background_repeat = !k.starts_with("no-repeat"),
+        "background-position" => {
+            let mut pos = (0.0, 0.0);
+            let mut i = 0;
+            for c in v.iter().filter(|c| **c != Cv::Tok(Tok::Ws)) {
+                let f = match c {
+                    Cv::Tok(Tok::Ident(x)) => match x.to_ascii_lowercase().as_str() {
+                        "left" | "top" => Some(0.0),
+                        "center" => Some(0.5),
+                        "right" | "bottom" => Some(1.0),
+                        _ => None,
+                    },
+                    Cv::Tok(Tok::Percentage(p)) => Some(p / 100.0),
+                    _ => None,
+                };
+                if let Some(f) = f {
+                    match (c, i) {
+                        (Cv::Tok(Tok::Ident(x)), _) if x.eq_ignore_ascii_case("top") || x.eq_ignore_ascii_case("bottom") => pos.1 = f,
+                        (_, 0) => pos.0 = f,
+                        _ => pos.1 = f,
+                    }
+                    if i == 0 && f == 0.5 {
+                        pos.1 = 0.5;
+                    }
+                    i += 1;
+                }
+            }
+            s.background_pos = pos;
+        }
+        "box-shadow" => s.box_shadow = if k == "none" { None } else { parse_shadow(v, ctx, s.color) },
+        "transform" => {
+            (s.translate, s.scale) = ((Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }), 1.0);
+            for c in v {
+                let Cv::Func(f, a) = c else { continue };
+                let args: Vec<&Cv> = a.iter().filter(|c| !matches!(c, Cv::Tok(Tok::Ws | Tok::Comma))).collect();
+                let lp = |i: usize| args.get(i).and_then(|c| parse_lp(c, ctx));
+                let num = |i: usize| match args.get(i) {
+                    Some(Cv::Tok(Tok::Number(n, _))) => Some(*n),
+                    Some(Cv::Tok(Tok::Percentage(p))) => Some(p / 100.0),
+                    _ => None,
+                };
+                match f.to_ascii_lowercase().as_str() {
+                    "translate" | "translate3d" => {
+                        s.translate.0 = lp(0).unwrap_or(s.translate.0);
+                        s.translate.1 = lp(1).unwrap_or(s.translate.1);
+                    }
+                    "translatex" => s.translate.0 = lp(0).unwrap_or(s.translate.0),
+                    "translatey" => s.translate.1 = lp(0).unwrap_or(s.translate.1),
+                    "scale" => s.scale = num(0).unwrap_or(1.0),
+                    _ => {}
+                }
             }
         }
         "z-index" => {
