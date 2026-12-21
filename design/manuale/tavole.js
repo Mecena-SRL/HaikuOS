@@ -80,6 +80,7 @@
   }
 
   for (const t of TOKENS.radius.tokens) {
+    if (t.name === 'angolo-10') continue; // vecchio: solo per le tavole delle app di prima
     const r = t.value === '999px' ? '36px' : t.value, w = t.value.endsWith('%') ? '72px' : '100%';
     add('#angoli', `<div class="angolo-c"><div class="forma" style="border-radius:${r};width:${w}"></div><b style="font-size:13px">${{ '26%': 'tessera · 26%', '999px': 'pillola', '50%': 'tondo' }[t.value] || parseInt(t.value) + ' punti'}</b><span class="nota" style="font-size:12px;line-height:16px">${t.usage}</span></div>`);
   }

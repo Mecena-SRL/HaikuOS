@@ -1,12 +1,12 @@
 /* Componenti di Carta e luce. Solo variabili di tokens.css: nessun colore scritto a mano.
    Misure della scrivania; .tocco (telefono e tablet), .tasti (tastierino), .tv (console) le cambiano.
    Regole: docs/manuale-design.md §7. */
-:root { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-6); }
-.hk { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-6);
+:root { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-pillola); }
+.hk { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-pillola);
   font-family: var(--font-testo); font-size: var(--fs); line-height: 1.5; color: var(--inchiostro); -webkit-font-smoothing: antialiased; }
 .hk.tocco, .tocco .hk { --riga: 44px; --alto: 44px; --fs: 16px; --fs-nota: 13px; --pad: 16px; --segno: 24px; }
-.hk.tasti, .tasti .hk { --riga: 22px; --alto: 22px; --fs: 13px; --fs-nota: 11px; --pad: 6px; --segno: 16px; --r: var(--angolo-3); }
-.hk.tv, .tv .hk { --riga: 48px; --alto: 48px; --fs: 20px; --fs-nota: 16px; --pad: 20px; --segno: 24px; --r: 8px; }
+.hk.tasti, .tasti .hk { --riga: 22px; --alto: 22px; --fs: 13px; --fs-nota: 11px; --pad: 6px; --segno: 16px; --r: var(--angolo-pillola); }
+.hk.tv, .tv .hk { --riga: 48px; --alto: 48px; --fs: 20px; --fs-nota: 16px; --pad: 20px; --segno: 24px; --r: var(--angolo-pillola); }
 .hk *, .hk *::before, .hk *::after { box-sizing: border-box; }
 .hk svg.s { width: var(--segno); height: var(--segno); flex: none; display: block; }
 .titoli { font-family: var(--font-titoli); font-weight: 600; letter-spacing: -.01em; }
@@ -43,17 +43,17 @@
 .tasti .pulsante { padding: 0 8px; }
 
 /* Segmenti: poche viste di una cosa sola (Icone, Elenco, Colonne) */
-.segmenti { display: inline-flex; border: 1px solid var(--linea-forte); border-radius: var(--r); overflow: hidden; background: var(--carta-viva); }
-.segmenti > span { height: calc(var(--alto) - 2px); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-left: 1px solid var(--linea); color: var(--inchiostro-2); }
-.segmenti > span:first-child { border-left: 0; }
+/* Fuori una capsula, dentro capsule concentriche (Ivan, 21/12/2026: ciò che sta su una riga è una capsula). */
+.segmenti { display: inline-flex; padding: 2px; border: 1px solid var(--linea-forte); border-radius: var(--r); background: var(--carta-viva); }
+.segmenti > span { height: calc(var(--alto) - 6px); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: var(--r); color: var(--inchiostro-2); }
 .segmenti > .si { background: var(--accento); color: var(--su-accento); }
 
 /* Campi */
-.campo { display: flex; align-items: center; gap: 6px; height: var(--alto); padding: 0 8px; border-radius: var(--r);
+.campo { display: flex; align-items: center; gap: 6px; height: var(--alto); padding: 0 12px; border-radius: var(--r);
   border: 1px solid var(--linea-forte); background: var(--carta-viva); color: var(--inchiostro); min-width: 0;
   white-space: nowrap; overflow: hidden; }
 .campo .vuoto { color: var(--inchiostro-3); overflow: hidden; text-overflow: ellipsis; }
-.campo.attivo { border: 2px solid var(--accento); padding: 0 7px; }
+.campo.attivo { border: 2px solid var(--accento); padding: 0 11px; }
 .campo.errato { border-color: var(--sigillo-testo); }
 .campo.spento { border-color: var(--linea); color: var(--inchiostro-spento); background: transparent; }
 .campo .cursore-testo { width: 1.5px; height: 1.2em; background: var(--accento); margin-left: -5px; }
@@ -90,7 +90,7 @@
 /* Elenchi */
 .elenco { display: flex; flex-direction: column; }
 .riga { display: flex; align-items: center; gap: 8px; min-height: var(--riga); padding: 0 var(--pad); border-radius: var(--r); color: var(--inchiostro); }
-.riga.due { min-height: calc(var(--riga) + 14px); padding-top: 4px; padding-bottom: 4px; }
+.riga.due { min-height: calc(var(--riga) + 14px); padding-top: 4px; padding-bottom: 4px; border-radius: var(--angolo-8); }
 .tocco .riga.due { min-height: 64px; }
 .riga .testi { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.3; }
 .riga .testi small { font-size: var(--fs-nota); color: var(--inchiostro-2); }
@@ -107,9 +107,9 @@
 .filetto { height: 1px; background: var(--linea); margin: 4px 0; border: 0; }
 
 /* Menu (tasto destro e ☰): lista di parole, fila di segni in cima solo per un oggetto */
-.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); box-shadow: var(--alone-menu);
-  padding: 4px; min-width: 220px; display: inline-flex; flex-direction: column; }
-.menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 10px; border-radius: var(--angolo-6); }
+.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
+  padding: 6px; min-width: 220px; display: inline-flex; flex-direction: column; }
+.menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
 .menu .voce.passa { background: var(--accento); color: var(--su-accento); }
 .menu .voce.passa .tasto-menu, .menu .voce.passa::after { color: inherit; opacity: .8; }
@@ -120,7 +120,7 @@
 .menu .fila .segno-pulsante { height: 30px; width: 30px; }
 .menu .titolo-menu { font-size: var(--fs-nota); color: var(--inchiostro-3); padding: 6px 10px 2px; }
 .cartellino-aiuto { display: inline-flex; gap: 6px; align-items: center; background: var(--inchiostro); color: var(--carta); font-size: var(--fs-nota);
-  border-radius: var(--angolo-3); padding: 3px 8px; }
+  border-radius: var(--angolo-pillola); padding: 3px 10px; }
 .cartellino-aiuto .t { opacity: .75; }
 
 /* Tasti disegnati */
@@ -197,7 +197,7 @@
 .laterale { background: var(--carta-incavo); border-right: 1px solid var(--linea); padding: 6px; display: flex; flex-direction: column; }
 
 /* Domanda (dialogo) */
-.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); box-shadow: var(--alone-foglio); padding: 20px; }
+.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
 .domanda h3 { font-family: var(--font-titoli); font-weight: 600; font-size: 19px; line-height: 26px; margin: 0 0 8px; }
 .domanda p { margin: 0 0 18px; color: var(--inchiostro-2); }
 .domanda .verbi { display: flex; gap: 8px; justify-content: flex-end; }
@@ -210,8 +210,8 @@
 .biglietto .verbi { grid-column: 2; display: flex; gap: 6px; margin-top: 6px; }
 .biglietto.allarme { border: 2px solid var(--sigillo); }
 .biglietto.allarme .chi { color: var(--sigillo-testo); }
-.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-10); padding: 0 6px 0 14px; height: 36px; box-shadow: var(--alone-menu); }
-.annulla-toast b { font-weight: 700; padding: 6px 10px; border-radius: var(--angolo-6); color: var(--accento-inverso); text-transform: uppercase; letter-spacing: .08em; font-size: .92em; }
+.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-pillola); padding: 0 6px 0 16px; height: 36px; box-shadow: var(--alone-menu); }
+.annulla-toast b { font-weight: 700; padding: 6px 12px; border-radius: var(--angolo-pillola); color: var(--accento-inverso); text-transform: uppercase; letter-spacing: .08em; font-size: .92em; }
 .cartellino { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 8px; border: 1px solid var(--linea-forte); border-top: 0;
   border-radius: 0 0 var(--r) var(--r); background: var(--carta); font-size: var(--fs-nota); }
 .distintivo { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 700;
@@ -347,7 +347,7 @@
 .orizzonte { height: var(--misura-orizzonte); display: flex; align-items: center; gap: 6px; padding: 0 8px; background: var(--carta-incavo); border-top: 1px solid var(--linea); }
 .tocco .orizzonte, .orizzonte.tocco { height: 48px; }
 .orizzonte .fissi { display: flex; gap: 4px; align-items: center; height: 100%; padding-right: 6px; border-right: 1px solid var(--linea); margin-right: 2px; }
-.orizzonte .tab { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; min-width: 150px; max-width: 210px; border-radius: var(--angolo-6);
+.orizzonte .tab { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; min-width: 150px; max-width: 210px; border-radius: var(--angolo-pillola);
   color: var(--inchiostro-2); font-size: 12px; font-weight: 500; position: relative; }
 .orizzonte .tab.attiva { background: var(--accento-velo); color: var(--inchiostro); }
 .orizzonte .tab.attiva::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 2px; background: var(--accento); }
@@ -355,7 +355,7 @@
 .orizzonte .tab svg.s { width: 16px; height: 16px; }
 .orizzonte .fine { margin-left: auto; display: flex; align-items: center; height: 100%; }
 .tessera-img { display: block; flex: none; }
-.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
+.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
 .indice .testa { padding: 12px 12px 0; }
 .indice .categorie { display: flex; gap: 2px; padding: 8px 8px 0; border-bottom: 1px solid var(--linea); }
 .indice .categorie span { display: flex; flex-direction: column; align-items: center; gap: 3px; flex: 1; font-size: 11px; color: var(--inchiostro-2); padding: 6px 0 7px; }

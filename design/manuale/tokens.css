@@ -432,6 +432,7 @@
   --angolo-0: 0px;
   --angolo-3: 3px;
   --angolo-6: 6px;
+  --angolo-8: 8px;
   --angolo-10: 10px;
   --angolo-14: 14px;
   --angolo-18: 18px;
@@ -449,7 +450,7 @@
   --durata-annulla: 8s;
   --durata-biglietto: 6s;
   --durata-tenere: 400ms;
-  --misura-riga: 26px;
+  --misura-riga: 32px;
   --misura-riga-tocco: 44px;
   --misura-riga-tasti: 22px;
   --misura-riga-tv: 48px;
