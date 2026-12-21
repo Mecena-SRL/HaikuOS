@@ -26,6 +26,7 @@ pub mod reader;
 pub mod storage;
 pub mod sw;
 pub mod url;
+pub mod video;
 
 use css::cascade::{compute_styles, document_stylesheets, Origin, Stylesheet, Viewport, UA_CSS};
 use css::selector::MatchState;
