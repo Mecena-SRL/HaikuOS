@@ -117,3 +117,7 @@ Ogni menu (tasto destro, isola dell'app, ☰, «Apri con», popup delle sottocar
 ## 9. Testi (Ivan 21/12/2026: «coerenza profonda di dimensione, grassetti, colori»)
 
 Una scala sola, in `stile.rs`: **`corpo`** (`Theme::fs`) per tutto ciò che si legge come contenuto o nome: nome della finestra, testo della ricerca, nomi dei file (griglia e albero), righe della barra laterale, briciole del percorso, voci dei menu; **`nota`** (`fs_small`) per ciò che accompagna: occhielli, stati, seconde righe, tasti. I titoli di pagina (`fs_title`) solo dentro il contenuto. Il nome è in grassetto; la parola dell'app e le note in inchiostro 2 o 3. Prima il nome della finestra era il 110% del corpo e i nomi dei file e le briciole erano `nota`. Nuove app e nuovi pezzi usano `stile::corpo/nota`, mai un numero.
+
+## 10. Ricerca del titolo: la lente si allarga sul posto
+
+Se la ricerca è solo lente (poco spazio o barra unica) il clic la **allarga in casella nello stesso punto**, verso sinistra, e gli elementi accanto (verbi, strumenti) si spostano o si ritirano; un clic fuori o Esc la riportano lente. Se c'è spazio resta casella. Scena di prova: `preview … lente`.

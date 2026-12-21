@@ -714,6 +714,18 @@ fn main() {
         shot(&mut d, &dir, "griglia_cerca");
         sample(&d, &dir, "Senza titolo.csv", "Griglia-demo.csv");
     }
+    if want("lente") {
+        // La lente si allarga sul posto in casella, verso sinistra (Ivan 21/12/2026).
+        let mut d = new(12);
+        let id = d.open(AppKind::Terminal, None);
+        d.set_frame(id, haiku_desk::geom::Rect::new(60, 60, 440, 300));
+        d.settle();
+        shot(&mut d, &dir, "lente_chiusa");
+        if let Some(l) = d.head_view(id).into_iter().find(|v| v.1 == "lente").map(|v| v.0) {
+            d.click(l.cx(), l.cy());
+        }
+        shot(&mut d, &dir, "lente_aperta");
+    }
     if want("scena") {
         let mut d = new(10);
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
