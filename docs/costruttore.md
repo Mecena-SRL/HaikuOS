@@ -154,7 +154,7 @@ tabelle, viste, moduli, schermate e regole, e righe d'esempio: **Fatture** (come
 una tabella con lo stesso nome (Clienti) si unisce aggiungendo i campi che mancano, senza doppioni.
 Anteprima: `HAIKU_HOUR=12 desk/target/release/examples/preview 1280 800 DIR costruttore`.
 
-Cosa mancava, e ora c'è (#910):
+Cosa mancava, e ora c'è (#913):
 - **Numero progressivo** (`serial`): fatture e scene si numerano da sole. Non si somma nei totali.
 - **Testo lungo** (`long`): corpo della lettera, testo della scena, messaggio. In griglia si vede la prima riga.
 - **Somma dai collegati** (`rollup Righe.Importo`, `rollup Scene.count`): l'imponibile della fattura dalle sue
@@ -162,9 +162,10 @@ Cosa mancava, e ora c'è (#910):
 - Unione con le tabelle che ci sono già; moduli dichiarati nel file (`module`).
 
 Cosa manca ancora (in ordine di quanto serve, è il prossimo lavoro):
-1. **Schermate disegnate davvero**: oggi le `screen` sono nel file ma l'app mostra tabelle. Una chat dentro una
-   griglia non è una chat; un copione va impaginato. Servono gli elementi: tessera, elenco, scheda, editor di testo
-   lungo, filo di messaggi, copione, calendario.
+1. ✓ **Schermate disegnate** (`apps/gestionalecore/src/screen.rs`): nel Gestionale, sotto le tabelle, la sezione
+   SCHERMATE. Elementi: tessera (`tile`, somma con filtro), grafico (`chart`), elenco (`list`, un tocco apre la
+   riga), filo di messaggi (`thread`), copione impaginato (`script`: intestazioni, nomi al centro, indicazioni),
+   pagina (`editor`, `#` titoli), pulsante, casella. Prossimo: scrivere dentro il filo e la pagina, calendario.
 2. **Righe dentro la scheda** (le righe di una fattura sotto la fattura, i messaggi sotto la conversazione).
 3. **Date relative** nelle viste e nelle regole (`oggi`, `fra 7 giorni`), e il campo **ora**.
 4. **Numerazione per anno** (2026/41) e il modulo **Fattura elettronica** (XML SDI).

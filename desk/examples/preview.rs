@@ -747,6 +747,8 @@ fn main() {
             let id = d.open(AppKind::Base, None);
             d.settle();
             let c = unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn App as *mut haiku_desk::apps::gestionale::Gestionale) };
+            c.c.base = Default::default();
+            c.c.base.add_table("Note");
             c.c.menu(17);
             for ch in frase.chars() {
                 c.c.key(ch as u32);
@@ -756,6 +758,8 @@ fn main() {
             c.c.key(13);
             c.c.menu(vista);
             shot(&mut d, &dir, &format!("costruttore_{k}"));
+            c.c.screen = Some(0);
+            shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
         }
     }
     if want("appunti") {

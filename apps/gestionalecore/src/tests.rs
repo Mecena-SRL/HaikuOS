@@ -105,3 +105,16 @@ fn costruisci() {
     g.key(13);
     assert!(g.base.table("Fatture").is_some() && g.ask.is_none() && g.can_undo());
 }
+
+#[test]
+fn schermate_dei_programmi() {
+    for (_, _, src) in haiku_archivio::piano::PROGRAMMI {
+        let mut g = Gestionale::new(Base::parse(src));
+        for k in 0..g.base.screens.len() {
+            g.screen = Some(k);
+            let mut o = Vec::new();
+            g.paint(&mut o);
+            assert!(!o.is_empty());
+        }
+    }
+}
