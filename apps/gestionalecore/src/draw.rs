@@ -5,7 +5,7 @@ use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as 
 const SEAL: u8 = 20;
 
 // Le coordinate negative si fermano a 0: quel che esce in alto si taglia qui.
-fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
+pub(crate) fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
     if r[1] < 0 {
         r[3] += r[1];
         r[1] = 0;
@@ -14,7 +14,7 @@ fn rect(o: &mut Vec<u8>, mut r: [i32; 4], rad: u8, c: u8) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
+pub(crate) fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
     if y >= 0 && !s.is_empty() {
         // Testo dell'utente: non tradotto (bit 2) e tagliato coi puntini (bit 3).
         lab(o, x, y, w, fs as u8, c, st | 8, s);
@@ -22,7 +22,7 @@ fn label(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &st
 }
 
 #[allow(clippy::too_many_arguments)]
-fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
+pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: u8, s: &str) {
     label(o, x, y, w, fs, c, st | 4 | 8, s);
 }
 
@@ -65,7 +65,7 @@ impl Gestionale {
         label(o, x + 6, y, w, fs - 2, ACCENT, 1, "TABELLE");
         y += fs * 2;
         for (i, tb) in self.base.tables.iter().enumerate() {
-            let on = i == self.t;
+            let on = i == self.t && self.screen.is_none();
             if on && self.view.is_none() {
                 rect(o, [x, y, w, rh], 8, PICK);
             }
@@ -90,6 +90,19 @@ impl Gestionale {
         y += 6;
         label(o, x + 10, y + (rh - fs * 5 / 4) / 2, w, fs, ACCENT, 0, "+ Nuova tabella");
         self.hits.push(([x, y, w, rh], Hit::NewTable));
+        if !self.base.screens.is_empty() {
+            y += rh + 10;
+            label(o, x + 6, y, w, fs - 2, ACCENT, 1, "SCHERMATE");
+            y += fs * 2;
+            for k in 0..self.base.screens.len() {
+                if self.screen == Some(k) {
+                    rect(o, [x, y, w, rh], 8, PICK);
+                }
+                user(o, x + 10, y + (rh - fs * 5 / 4) / 2, w - 20, fs, TEXT, (self.screen == Some(k)) as u8, &self.base.screens[k].0);
+                self.hits.push(([x, y, w, rh], Hit::Screen(k)));
+                y += rh;
+            }
+        }
     }
 
     /// Titolo della tabella e della vista.
@@ -101,6 +114,9 @@ impl Gestionale {
     }
 
     fn main(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32) {
+        if let Some(k) = self.screen.filter(|&k| k < self.base.screens.len()) {
+            return self.screen_view(o, r, fs, k);
+        }
         let x0 = r[0] + 24;
         let aw = r[2] - 48;
         self.title(o, x0, 16, aw, fs);

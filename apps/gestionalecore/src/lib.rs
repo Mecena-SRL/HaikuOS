@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod draw;
+mod screen;
 #[cfg(test)]
 mod tests;
 
@@ -61,6 +62,7 @@ pub(crate) enum Hit {
     Back,
     Close,
     Model(usize),
+    Screen(usize),
 }
 
 pub struct Gestionale {
@@ -73,6 +75,8 @@ pub struct Gestionale {
     pub t: usize,
     /// Vista salvata della tabella, o tutte le righe.
     pub view: Option<usize>,
+    /// Schermata del Costruttore aperta al posto della tabella.
+    pub screen: Option<usize>,
     /// Riga (indice nella tabella) e campo scelti.
     pub sel: Option<usize>,
     pub col: usize,
@@ -134,7 +138,7 @@ impl Gestionale {
         if base.tables.is_empty() {
             base.add_table("Tabella 1");
         }
-        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
+        Gestionale { base, in_card: false, changed: false, m: Metrics { w: 900, h: 560, ..Metrics::default() }, t: 0, view: None, screen: None, sel: None, col: 0, edit: None, ask: None, find: String::new(), page: false, msg: String::new(), want_import: false, export: None, undo: Vec::new(), plan: Vec::new(), scroll: 0, hits: Vec::new() }
     }
 
     pub fn narrow(&self) -> bool {
@@ -227,7 +231,7 @@ impl Gestionale {
 
     pub fn open_table(&mut self, t: usize) {
         if t < self.base.tables.len() {
-            (self.t, self.view, self.sel, self.col, self.edit, self.scroll, self.page) = (t, None, None, 0, None, 0, false);
+            (self.t, self.view, self.sel, self.col, self.edit, self.scroll, self.page, self.screen) = (t, None, None, 0, None, 0, false, None);
         }
     }
 
@@ -556,6 +560,7 @@ impl Gestionale {
         }
         match h {
             Hit::Table(t) => self.open_table(t),
+            Hit::Screen(k) => (self.screen, self.sel) = (Some(k), None),
             Hit::View(v) => (self.view, self.sel, self.scroll) = (v, None, 0),
             Hit::NewTable => return self.menu(3),
             Hit::NewView => return self.menu(4),
