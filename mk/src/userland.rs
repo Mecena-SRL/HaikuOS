@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bus::Bus;
 use crate::ledger::{Ledger, Res};
-use crate::sandbox::{draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES, KEY_FILE, MAX_FILE};
+use crate::sandbox::{content, draw_with_data, input_with, AppManifest, Call, Deny, Keys, Reply, Sandboxes, Screen, CALL_BYTES, KEY_FILE, MAX_FILE, MAX_SURF};
 
 pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
@@ -291,6 +291,27 @@ impl Keys for KeyQueue {
     }
 }
 
+/// Bitmap finita di un'app (`Call::Pixels`): dove sta nell'app, misure e un contatore che sale a ogni
+/// consegna, per chi la mostra. `seq` 0: nessuna ancora.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Front {
+    pub va: u64,
+    pub stride: u32,
+    pub sw: u16,
+    pub sh: u16,
+    pub seq: u32,
+}
+
+impl Front {
+    /// Byte dal primo pixel all'ultimo della bitmap, se le misure sono ammesse: lati da 1 a `MAX_SURF`,
+    /// riga non più corta della larghezza, al massimo 4 Mpixel, indirizzo allineato a 4.
+    fn bytes(&self) -> Option<usize> {
+        let (sw, sh, st) = (self.sw as usize, self.sh as usize, self.stride as usize);
+        let ok = (1..=MAX_SURF as usize).contains(&sw) && (1..=MAX_SURF as usize).contains(&sh) && st >= sw && st <= 2 * MAX_SURF as usize && st * sh <= 1 << 22 && self.va & 3 == 0;
+        ok.then(|| ((sh - 1) * st + sw) * 4)
+    }
+}
+
 /// Monolite visto dalle app: registro delle quote, sandbox, canale, finestre.
 pub struct Monolith {
     pub q: Ledger<MAX_APPS>,
@@ -301,11 +322,13 @@ pub struct Monolith {
     /// Ora per `Time` (ms dall'avvio, secondi del giorno, data): la aggiorna il kernel.
     pub clock: (u32, u32, [u8; 3]),
     pub files: [FileBox; MAX_APPS],
+    /// Ultima bitmap finita di ogni app a pixel (`Call::Pixels`).
+    pub front: [Front; MAX_APPS],
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }) }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS] }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -322,6 +345,7 @@ impl Monolith {
         addr_of_mut!((*p).keys).write_bytes(0, 1);
         addr_of_mut!((*p).clock).write((0, 0, [0; 3]));
         addr_of_mut!((*p).files).write_bytes(0, 1);
+        addr_of_mut!((*p).front).write_bytes(0, 1);
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -329,6 +353,9 @@ impl Monolith {
         self.keys.clear(app);
         if let Some(f) = self.files.get_mut(app as usize) {
             f.req.0 = 0;
+        }
+        if let Some(f) = self.front.get_mut(app as usize) {
+            *f = Front::default();
         }
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
@@ -356,6 +383,11 @@ impl Monolith {
                 draw_with_data(&self.sb, &mut self.win, app, c, page)
             }
             Some(Call::Input) => input_with(&self.sb, &mut self.keys, app),
+            Some(c @ Call::Pixels { len }) => match self.sb.caps(app).map(|caps| content(caps, c)) {
+                None => Reply::Denied(Deny::UnknownApp),
+                Some(Reply::Ok) => self.present(app, sp, len),
+                Some(r) => r,
+            },
             Some(Call::File { op, h, off, len }) if self.sb.caps(app).is_some() && len <= MAX_FILE => {
                 let page = sp.bytes(sp.data_va(), sp.data * PAGE, true).unwrap_or(&mut []);
                 let f = &mut self.files[app as usize];
@@ -386,6 +418,37 @@ impl Monolith {
             out.copy_from_slice(&r.encode());
         }
         (0, call == Some(Call::Exit))
+    }
+
+    /// `Pixels`: il record all'inizio della pagina dati (`ptr`, `stride`, `sw`, `sh`) dice dov'è la
+    /// bitmap finita. Sta nei dati dell'app (una zona sola), allineata, con misure e riga ammesse.
+    fn present(&mut self, app: u8, sp: &mut Space, len: u16) -> Reply {
+        let Some(r) = sp.bytes(sp.data_va(), len as usize, false) else { return Reply::Denied(Deny::BadCall) };
+        let le = |a: usize, n: usize| r[a..a + n].iter().rev().fold(0u64, |v, &b| v << 8 | b as u64);
+        let f = Front { va: le(0, 8), stride: le(8, 4) as u32, sw: le(12, 2) as u16, sh: le(14, 2) as u16, seq: 0 };
+        match f.bytes() {
+            Some(n) if sp.bytes(f.va, n, false).is_some() => {
+                let e = &mut self.front[app as usize];
+                *e = Front { seq: e.seq.wrapping_add(1).max(1), ..f };
+                Reply::Ok
+            }
+            _ => Reply::Denied(Deny::BadCall),
+        }
+    }
+
+    /// Bitmap finita di `app` (l'ultima `Pixels`): i pixel sul posto, di sola lettura, con misure, riga e
+    /// contatore. `None` se non ne ha consegnata una. Chi la legge tiene il monolite bloccato: l'app non
+    /// cambia la bitmap finita mentre la mostrano (disegna nell'altra) e non può ripresentarla.
+    pub fn surface<'a>(&self, app: u8, sp: &'a mut Space) -> Option<(&'a [u32], Front)> {
+        let f = *self.front.get(app as usize)?;
+        let n = f.bytes().filter(|_| f.seq != 0)?;
+        let b = sp.bytes(f.va, n, false)?;
+        if b.as_ptr() as usize & 3 != 0 {
+            return None;
+        }
+        // SAFETY: `n` byte dentro le pagine dell'app (controllati da `bytes`), allineati a 4; l'app può
+        // scrivere nella bitmap solo cambiando valori di pixel, che non hanno invarianti.
+        Some((unsafe { core::slice::from_raw_parts(b.as_ptr() as *const u32, n / 4) }, f))
     }
 
     /// Richiesta `File` in attesa di `app` (op, h, off, byte), tolta dalla coda.
@@ -474,6 +537,17 @@ pub const GRANDE_SUM_AT: u64 = 32;
 /// Somma attesa di `apps/grande`: per ogni pagina `k`, byte 7 per `k + 1` più byte 4095.
 pub fn grande_sum() -> u64 {
     (0..GRANDE_PAGES).fold(0u64, |s, k| s + ((k as u8).wrapping_mul(7) ^ 0x5A) as u64 * (k as u64 + 1) + ((k >> 4) as u8 ^ 0xA5) as u64)
+}
+
+/// App di prova `apps/pixel`: bitmap 16x8 con la riga di 20 pixel; il pixel (x, y) della bitmap `b` vale
+/// `pixel_pattern(b, x, y)`. Le risposte stanno nella pagina dati a `16 * (1 + k)` (0 `Want`, 1 e 2 le
+/// consegne giuste, 3 e 4 le sbagliate, 5 `Exit`).
+pub const PIXEL_W: usize = 16;
+pub const PIXEL_H: usize = 8;
+pub const PIXEL_STRIDE: usize = 20;
+
+pub fn pixel_pattern(b: u32, x: u32, y: u32) -> u32 {
+    (b << 20) ^ (x << 8) ^ (y << 16) ^ 0x5A5A
 }
 
 pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
@@ -572,6 +646,74 @@ mod tests {
         m.call(APP, &mut sp, 0x1000_0010, 0x1000_4800);
         assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
         assert!(!m.win.draw(APP, 0, 0, 0, 1, &[]) && !m.win.draw(APP, 0, 0, 2, 2, &[1]), "misure sbagliate");
+    }
+
+    #[test]
+    fn pixels_consegna_la_bitmap_finita_e_rifiuta_il_resto() {
+        let mut pages = [const { Page::ZERO }; PAGES];
+        let mut sp = Space::new(0x1000_0000, &mut pages);
+        let data = 0x1000_0000 + (CODE_PAGES * PAGE) as u64;
+        let bmp = data + PAGE as u64;
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(APP, &TEST_APP));
+        // Bitmap 8x4 con la riga di 10 pixel, nella seconda pagina dati; il pixel i vale i.
+        for (i, w) in sp.pages[CODE_PAGES + 1].0.chunks_mut(4).take(40).enumerate() {
+            w.copy_from_slice(&(i as u32).to_le_bytes());
+        }
+        let rec = |sp: &mut Space, va: u64, stride: u32, sw: u16, sh: u16| {
+            let mut r = [0u8; 16];
+            r[..8].copy_from_slice(&va.to_le_bytes());
+            r[8..12].copy_from_slice(&stride.to_le_bytes());
+            r[12..14].copy_from_slice(&sw.to_le_bytes());
+            r[14..16].copy_from_slice(&sh.to_le_bytes());
+            sp.pages[CODE_PAGES].0[..16].copy_from_slice(&r);
+        };
+        let send = |m: &mut Monolith, sp: &mut Space, len: u16| {
+            sp.pages[0].0[..12].copy_from_slice(&Call::Pixels { len }.encode());
+            m.call(APP, sp, 0x1000_0000, 0x1000_4800);
+            Reply::decode(sp.bytes(0x1000_4800, CALL_BYTES, false).unwrap()).unwrap()
+        };
+        assert_eq!(Call::decode(&Call::Pixels { len: 16 }.encode()), Some(Call::Pixels { len: 16 }));
+        assert!(m.surface(APP, &mut sp).is_none(), "ancora nessuna bitmap");
+        rec(&mut sp, bmp, 10, 8, 4);
+        assert_eq!(send(&mut m, &mut sp, 16), Reply::Ok);
+        let (px, f) = m.surface(APP, &mut sp).unwrap();
+        assert_eq!((f.sw, f.sh, f.stride, f.seq, px.len()), (8, 4, 10, 1, 38));
+        assert_eq!((px[0], px[7], px[10], px[37]), (0, 7, 10, 37));
+        rec(&mut sp, bmp + 4, 8, 8, 4);
+        assert_eq!(send(&mut m, &mut sp, 16), Reply::Ok, "la seconda bitmap");
+        assert_eq!(m.surface(APP, &mut sp).map(|(p, f)| (p[0], f.seq)), Some((1, 2)));
+        // Un'immagine costante nel codice (sola lettura) va bene: è dell'app, e la si legge soltanto.
+        rec(&mut sp, 0x1000_0000, 8, 8, 4);
+        assert_eq!(send(&mut m, &mut sp, 16), Reply::Ok);
+        rec(&mut sp, bmp + 4, 8, 8, 4);
+        assert_eq!(send(&mut m, &mut sp, 16), Reply::Ok);
+        // Rifiutate, e la bitmap finita resta quella di prima.
+        let end = data + (DATA_PAGES * PAGE) as u64;
+        for (va, st, sw, sh) in [
+            (0x2000_0000, 8, 8, 4),
+            (u64::MAX - 8, 8, 8, 4),
+            (bmp + 2, 8, 8, 4),
+            (bmp, 4, 8, 4),
+            (bmp, 8, 0, 4),
+            (bmp, 8, 8, 0),
+            (bmp, 8192, 4097, 1),
+            (bmp, 8, 4097, 1),
+            (end - 16, 8, 8, 2),
+            (bmp, 8192, 8192, 512),
+        ] {
+            rec(&mut sp, va, st, sw, sh);
+            assert_eq!(send(&mut m, &mut sp, 16), Reply::Denied(Deny::BadCall), "{va:#x} {st} {sw}x{sh}");
+        }
+        assert_eq!(send(&mut m, &mut sp, 15), Reply::Denied(Deny::BadCall), "record corto");
+        assert_eq!(send(&mut m, &mut sp, 65), Reply::Denied(Deny::BadCall), "record lungo");
+        assert_eq!(m.front[APP as usize].seq, 4);
+        // Senza DISPLAY, niente; una nuova app riparte senza bitmap.
+        m.fault(APP);
+        assert!(m.launch(APP, &AppManifest { caps: haiku_caps::Caps::INPUT, ..TEST_APP }));
+        assert_eq!(m.front[APP as usize], Front::default());
+        rec(&mut sp, bmp, 10, 8, 4);
+        assert_eq!(send(&mut m, &mut sp, 16), Reply::Denied(Deny::NoPerm));
     }
 
     #[test]

@@ -805,6 +805,54 @@ pub fn grande_selftest() -> bool {
         && with_mono(|m| userland::data_u64(&mut space(APP), userland::GRANDE_SUM_AT) == userland::grande_sum() && m.idle())
 }
 
+/// App di prova per la superficie di pixel (`apps/pixel`): consegna due bitmap con `Call::Pixels`, poi due
+/// consegne sbagliate. Si controllano le risposte, quale bitmap è l'ultima finita e i suoi pixel sul posto.
+static PIXEL: &[u8] = include_bytes!("../../../apps/bin/pixel-x86_64.elf");
+
+pub fn pixel_selftest() -> bool {
+    use haiku_mk::sandbox::{Deny, Reply};
+    use userland::{pixel_pattern, APP, PIXEL_H, PIXEL_STRIDE, PIXEL_W};
+    // SAFETY: simbolo dell'app; programma vuoto, poi sostituito dal file ELF.
+    let Some(lay) = userland::layout(PIXEL, haiku_elfload::EM_X86_64) else { return false };
+    if !load_at(APP, &TEST_APP, unsafe { (&app_spin, &app_spin) }, paging::aslr_base(lay.0 + lay.1 + MAX_THREADS), lay) {
+        return false;
+    }
+    let Some(entry) = space(APP).load_elf(PIXEL, haiku_elfload::EM_X86_64, &[0xCC]) else { return false };
+    if run_thread(APP, 0, entry) != EXITED {
+        return false;
+    }
+    let want = [Some(Reply::Granted(Res { cpu_threads: 1, gpu_pct: 0, ram_kb: 64, vram_kb: 0 })), Some(Reply::Ok), Some(Reply::Ok), Some(Reply::Denied(Deny::BadCall)), Some(Reply::Denied(Deny::BadCall)), Some(Reply::Granted(Res::default()))];
+    with_mono(|m| {
+        let mut sp = space(APP);
+        let replies: alloc::vec::Vec<_> = (0..6).map(|k| sp.bytes(sp.data_va() + 16 * (1 + k), 12, false).and_then(|b| Reply::decode(b))).collect();
+        let pixels = m.surface(APP, &mut sp).is_some_and(|(px, f)| {
+            (f.sw as usize, f.sh as usize, f.stride as usize, f.seq) == (PIXEL_W, PIXEL_H, PIXEL_STRIDE, 2)
+                && (0..PIXEL_H).all(|y| (0..PIXEL_W).all(|x| px[y * PIXEL_STRIDE + x] == pixel_pattern(1, x as u32, y as u32)))
+        });
+        replies == want && pixels && m.idle()
+    })
+}
+
+/// Contatore delle consegne di bitmap (`Call::Pixels`) dell'app isolata `prog`, se ne ha una: la scrivania
+/// lo guarda a ogni fotogramma per sapere se c'è un disegno nuovo. Solo dal core 0.
+pub fn iso_seq(prog: u8) -> Option<u32> {
+    let app = iso_slot(prog)?;
+    with_mono(|m| Some(m.front[app as usize].seq).filter(|&s| s != 0))
+}
+
+/// Ultima bitmap finita dell'app isolata `prog`, letta sul posto: `f(pixel, larghezza, altezza, riga in
+/// pixel, contatore)`. Falso se l'app non c'è o non ne ha consegnata una. Il monolite resta bloccato
+/// finché `f` gira: `f` non deve chiamarlo (il lucchetto non è rientrante), solo leggere. Solo dal core 0.
+pub fn iso_surface(prog: u8, f: &mut dyn FnMut(&[u32], u16, u16, usize, u32)) -> bool {
+    let Some(app) = iso_slot(prog) else { return false };
+    with_mono(|m| {
+        let mut sp = space(app);
+        let Some((px, fr)) = m.surface(app, &mut sp) else { return false };
+        f(px, fr.sw, fr.sh, fr.stride as usize, fr.seq);
+        true
+    })
+}
+
 /// Da `idt::exception_entry` per #UD in ring 3. Vero se era la `syscall` di un processo Linux:
 /// `f` è aggiornato (rax = esito, rcx/r11 come Linux, rip dopo l'istruzione) e il thread riprende.
 pub fn linux_syscall(f: &mut idt::Frame) -> bool {
