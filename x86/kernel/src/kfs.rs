@@ -558,8 +558,8 @@ pub fn remove_disk(shown: usize) -> Result<(), String> {
     let s = st();
     let pool = s.pool.as_mut().ok_or("nessun pool di sistema")?;
     let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
-    pool.remove_device(n).map_err(|e| format!("{:?}", e))?;
-    pool.sync().map_err(|e| format!("{:?}", e))?;
+    pool.remove_device(n).map_err(why)?;
+    pool.sync().map_err(why)?;
     if let Some(&Some((i, g))) = s.members.get(n) {
         match g {
             Some(g) => s.disks[i].protected.retain(|x| *x != g),

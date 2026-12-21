@@ -123,7 +123,9 @@ Prossimi passi:
 
    Verifica programmata: il kernel rifà da solo verifica e TRIM ogni 7 giorni, dopo 2 minuti senza input (`kfs::housekeeping`, data in `/sistema/ultima-verifica`); il tiering SSD/HDD gira ogni minuto a sistema fermo.
 
-   Mancano: sostituzione di un disco guasto, disco di scorta, SMART, cambio di protezione su un volume esistente. Per il Server: volumi con protezione, disco di scorta, SMART.
+   Disco mancante: la pagina del pool lo sceglie da sola e il pulsante diventa «Sostituisci il disco»; si propongono solo partizioni vuote abbastanza grandi. «Protezione» cambia copie o parità di un volume esistente, file già scritti compresi; con un disco mancante è spento. Lo spazio utile tiene conto dei dischi di misure diverse (90 + 60 MB a specchio: 60 MB). Prova: `x86/scripts/test-kfs-sostituisci.sh`.
+
+   Mancano: guasto di un disco a sistema acceso, disco di scorta, SMART. Per il Server: volumi con protezione, disco di scorta, SMART.
 3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti

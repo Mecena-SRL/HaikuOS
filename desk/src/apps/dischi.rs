@@ -843,7 +843,7 @@ impl Dischi {
         };
         dot(p, area.x + 4, y + th.fs / 2 + 2, hc);
         let s = pool_state(hl);
-        let cnt = if pl.devs.len() == 1 { format!("1 {}", say("disco", "disk")) } else { format!("{} {} {}", pl.working(), say("dischi su", "disks of"), pl.devs.len()) };
+        let cnt = if pl.devs.len() == 1 { format!("1 {}", say("disco", "disk")) } else { format!("{} {} {}", pl.working(), if pl.working() == 1 { say("disco su", "disk of") } else { say("dischi su", "disks of") }, pl.devs.len()) };
         let line = format!("{} · {} · {} {}", say(s.0, s.1), cnt, human(pl.raw()), say("grezzi", "raw"));
         p.text_fit(area.x + 14, y, th.fs, &line, th.text2, area.w - 14, Weight::Regular);
         y += th.fs * 2 + 8;

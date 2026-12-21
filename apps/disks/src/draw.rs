@@ -166,7 +166,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         text(c, h.x, y, m.big, "Pool Kintsugi", h.w / 2, INK);
         let dot = Rect::new(h.x, y + m.big + m.pad / 2, m.font, m.font);
         c.rect_rounded(dot, m.font / 2, health_color(hl));
-        let line = format!("{} · {} dischi su {} · {} grezzi", health_name(hl), p.working(), p.devs.len(), human(p.raw()));
+        let line = format!("{} · {} {} su {} · {} grezzi", health_name(hl), p.working(), if p.working() == 1 { "disco" } else { "dischi" }, p.devs.len(), human(p.raw()));
         text(c, dot.x + dot.w + m.pad / 2, y + m.big + m.pad / 2, m.font, &line, h.w - m.font - m.pad, INK);
     }
     // Volumi.
