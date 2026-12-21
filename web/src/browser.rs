@@ -204,6 +204,12 @@ fn escape_html(s: &str) -> String {
 const INTERNAL_CSS: &str = "body{font-family:sans-serif;margin:16px;color:#102139;background:#f7efe7}\
 h1{font-size:1.4em;color:#de7b63} a{color:#102139} li{margin:4px 0} .warn{border:2px solid #de7b63;padding:8px}";
 
+/// Tetti per pagina (il kernel ha un heap limitato): script e fogli di stile oltre questi si saltano.
+const MAX_SCRIPT_BYTES: usize = 512 * 1024;
+const MAX_SCRIPTS_TOTAL: usize = 1024 * 1024;
+const MAX_CSS_BYTES: usize = 512 * 1024;
+const MAX_CSS_TOTAL: usize = 1536 * 1024;
+
 const READER_CSS: &str = "body{max-width:640px;margin:16px auto;font-size:18px;line-height:1.6;font-family:serif;color:#102139;background:#f7efe7} h1{font-size:1.6em} img{max-width:100%} a{color:#102139} blockquote{margin:12px 24px}";
 
 pub struct Browser {
@@ -517,6 +523,7 @@ impl Browser {
         if self.scripts && ctype.starts_with("text/html") && doc.find("script").is_some() {
             let base = resp.url.clone();
             let blocker = &mut self.blocker;
+            let mut spent = 0usize;
             let mut fetch = |u: &str| -> Option<String> {
                 let link = Url::parse_with_base(u, Some(&base)).ok()?;
                 if !matches!(link.scheme(), "http" | "https") || (security == Security::Secure && link.scheme() != "https") {
@@ -526,6 +533,11 @@ impl Browser {
                     return None;
                 }
                 let r = client.get(&link).ok()?;
+                // I pacchetti da megabyte (YouTube, ...) non girerebbero comunque: si saltano.
+                if r.body.len() > MAX_SCRIPT_BYTES || spent + r.body.len() > MAX_SCRIPTS_TOTAL {
+                    return None;
+                }
+                spent += r.body.len();
                 (200..300).contains(&r.status).then(|| decode_text(&r.body, r.charset().as_deref()))
             };
             // Script esterni scaricati prima: durante l'esecuzione la rete serve ai `fetch`.
@@ -548,6 +560,7 @@ impl Browser {
             self.pending_js = Some(it);
         }
         let mut css = Vec::new();
+        let mut css_total = 0usize;
         if let Some(b) = &self.blocker {
             let c = b.cosmetic_css(&page_host);
             if !c.is_empty() {
@@ -562,7 +575,8 @@ impl Browser {
                 continue;
             }
             if let Ok(r) = client.get(&link) {
-                if (200..300).contains(&r.status) {
+                if (200..300).contains(&r.status) && r.body.len() <= MAX_CSS_BYTES && css_total + r.body.len() <= MAX_CSS_TOTAL {
+                    css_total += r.body.len();
                     css.push(decode_text(&r.body, r.charset().as_deref()));
                 }
             }
