@@ -129,7 +129,7 @@ impl Gestionale {
         let mut x = x0;
         for (k, &f) in cols.iter().enumerate() {
             let fd = &tb.fields[f];
-            let num = matches!(fd.kind, Kind::Num | Kind::Formula(_));
+            let num = matches!(fd.kind, Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_));
             let kind = match fd.kind {
                 Kind::Text => "",
                 Kind::Num => "123",
@@ -138,6 +138,9 @@ impl Gestionale {
                 Kind::Choice(_) => "scelta",
                 Kind::Link(_) => "→",
                 Kind::Formula(_) => "=",
+                Kind::Rollup(_) => "Σ",
+                Kind::Serial => "N.",
+                Kind::Long => "¶",
             };
             let st = (self.col == f) as u8;
             let hint = !kind.is_empty() && !num && ws[k] >= fs * 9;
@@ -181,7 +184,7 @@ impl Gestionale {
         user(o, x0 + 10, y + (rh - fs * 5 / 4) / 2, ws[0] - 20, fs - 1, TEXT2, 0, &format!("Totali · {n} {}", if n == 1 { "riga" } else { "righe" }));
         let mut x = x0;
         for (k, &f) in cols.iter().enumerate() {
-            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Formula(_)) {
+            if k > 0 && matches!(tb.fields[f].kind, Kind::Num | Kind::Formula(_) | Kind::Rollup(_)) {
                 let s: f64 = rows.iter().filter_map(|&ri| match self.base.value(self.t, ri, f) {
                     Some(Val::Num(v)) => Some(v),
                     _ => None,
@@ -191,7 +194,7 @@ impl Gestionale {
             x += ws[k];
         }
         if rows.is_empty() {
-            label(o, x0 + 10, top + rh * 2 + 10, gw, fs, TEXT3, 0, if self.find.is_empty() { "Nessuna riga: Ctrl+N ne aggiunge una" } else { "Nessuna riga con queste parole" });
+            label(o, x0 + 10, top + rh * 3 + 20, gw, fs, TEXT3, 0, if self.find.is_empty() { "Nessuna riga: Ctrl+N ne aggiunge una" } else { "Nessuna riga con queste parole" });
         }
     }
 
@@ -223,8 +226,9 @@ impl Gestionale {
                 rect(o, [r[0] + 8, ty - 2, tw, fs * 5 / 4 + 4], 8, PICK);
                 user(o, r[0] + 16, ty, tw - 14, fs - 1, ACCENT, 1, &s);
             }
-            (Kind::Num | Kind::Formula(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
+            (Kind::Num | Kind::Serial | Kind::Formula(_) | Kind::Rollup(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, 2 * !self.in_card as u8, &show(&v)),
             (Kind::Link(_), Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, ACCENT, 0, &show(&v)),
+            (Kind::Long, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT2, 0, show(&v).lines().next().unwrap_or("")),
             (_, Some(v)) => user(o, r[0] + 10, ty, r[2] - 20, fs, TEXT, (f == 0) as u8, &show(&v)),
             _ => {}
         }
