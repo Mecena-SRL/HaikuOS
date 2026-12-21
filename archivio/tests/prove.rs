@@ -143,3 +143,17 @@ fn programmi_pronti() {
         assert_eq!(proponi(frase, &Base::default()), vec![Pezzo::Programma(i)], "{frase}");
     }
 }
+
+#[test]
+fn prova_delle_regole() {
+    use haiku_archivio::{piano::PROGRAMMI, regole::*};
+    assert_eq!(giorni(20270101) - giorni(20261231), 1);
+    assert_eq!(giorni(20240301) - giorni(20240228), 2);
+    let b = Base::parse(PROGRAMMI[0].2);
+    // Fattura 1 scade il 28/12, non pagata: a una settimana scatta, il giorno dopo la scadenza no.
+    assert_eq!(prova(&b, &b.rules[0].1, "2026-12-21"), Some(vec![(1, 0)]));
+    assert_eq!(prova(&b, &b.rules[0].1, "2026-12-29"), Some(vec![]));
+    assert_eq!(prova(&b, &b.rules[1].1, "2026-12-21"), None);
+    let b = Base::parse(PROGRAMMI[6].2);
+    assert_eq!(prova(&b, &b.rules[0].1, "2027-01-15").map(|v| v.len()), Some(1));
+}

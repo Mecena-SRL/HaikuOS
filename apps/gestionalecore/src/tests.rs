@@ -118,3 +118,20 @@ fn schermate_dei_programmi() {
         }
     }
 }
+
+#[test]
+fn chat_e_prova() {
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[2].2));
+    g.today = "2026-12-21".into();
+    g.screen = Some(0);
+    for c in "Ci vediamo alle 8".chars() {
+        g.key(c as u32);
+    }
+    g.key(13);
+    let m = g.base.table("Messaggi").unwrap();
+    let r = g.base.tables[m].rows.last().unwrap();
+    assert_eq!((r.cells[0].as_str(), r.cells[1].as_str(), r.cells[3].as_str()), ("Ci vediamo alle 8", "1", "2026-12-21"));
+    let mut g = Gestionale::new(Base::parse(haiku_archivio::piano::PROGRAMMI[0].2));
+    g.today = "2026-12-21".into();
+    assert_eq!(g.rule_test(0), "«Avvisami» oggi scatterebbe 1 volta: N. 1 · Rossi Srl.");
+}

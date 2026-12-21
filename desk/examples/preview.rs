@@ -772,6 +772,19 @@ fn main() {
             c.c.menu(vista);
             shot(&mut d, &dir, &format!("costruttore_{k}"));
             c.c.screen = Some(0);
+            if k == 2 {
+                for ch in "Ci vediamo alle 8".chars() {
+                    c.c.key(ch as u32);
+                }
+                c.c.key(13);
+                for ch in "Porto il vino".chars() {
+                    c.c.key(ch as u32);
+                }
+            }
+            if k == 0 {
+                c.c.today = "2026-12-21".into();
+                c.c.msg = c.c.rule_test(0);
+            }
             shot(&mut d, &dir, &format!("costruttore_{k}_schermata"));
         }
     }
