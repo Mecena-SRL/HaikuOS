@@ -109,6 +109,21 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
+/// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
+/// `i`-esimo («2 di 7»; `i` = 0 senza posizione: «7 trovati»). La disegna il sistema (`SYS_CERCA`).
+pub fn cerca(o: &mut Vec<u8>, fuoco: bool, q: &str, i: usize, n: usize) {
+    let s = match (i, n) {
+        _ if q.is_empty() => String::new(),
+        (_, 0) => "Nessun risultato".into(),
+        (0, 1) => "1 trovato".into(),
+        (0, n) => format!("{n} trovati"),
+        _ => format!("{i} di {n}"),
+    };
+    o.extend([10, fuoco as u8]);
+    put_str(o, q);
+    put_str(o, &s);
+}
+
 /// Riga degli strumenti in cima all'area (barra unica): le voci in `x, y, w, h` (larga `w` con tutte
 /// le voci), la riga alta `rh` col filo. Se ci sta intera, la scrivania la porta nell'intestazione.
 pub fn riga(o: &mut Vec<u8>, x: i32, y: i32, w: i32, h: i32, rh: i32) {
@@ -320,17 +335,7 @@ impl<S: Side> Testo<S> {
     /// e «2 di 7». Il sistema la disegna e lo dice col primo `SYS_CERCA`: da lì la barra in fondo
     /// tiene solo «Sostituisci con».
     pub fn declare_cerca(&self, o: &mut Vec<u8>) {
-        let q = if self.finding() { self.fields[0].as_str() } else { "" };
         let (i, n) = self.count();
-        let s = match (i, n) {
-            _ if q.is_empty() => String::new(),
-            (_, 0) => "Nessun risultato".into(),
-            (0, 1) => "1 trovato".into(),
-            (0, n) => format!("{n} trovati"),
-            _ => format!("{i} di {n}"),
-        };
-        o.extend([10, (self.focus == Some(0)) as u8]);
-        put_str(o, q);
-        put_str(o, &s);
+        cerca(o, self.focus == Some(0), if self.finding() { &self.fields[0] } else { "" }, i, n);
     }
 }

@@ -87,9 +87,11 @@ pub struct AnimSpec {
     pub iter: f32,
     pub alternate: bool,
     pub ease: bool,
+    /// 1 forwards, 2 backwards (come `Anim::fill`).
+    pub fill: u8,
     /// Fotogrammi: posizione 0..1, opacità, spostamento in px.
     pub frames: Vec<(f32, f32, f32, f32)>,
-    /// Opacità e spostamento già applicati dal layout: il disegno applica solo la differenza.
+    /// Opacità e spostamento del box fuori dall'animazione (il layout non li applica).
     pub base: (f32, f32, f32),
 }
 
@@ -99,13 +101,25 @@ impl AnimSpec {
         self.delay + self.dur * self.iter
     }
 
-    /// Fattore di opacità e spostamento da aggiungere al tempo `t` ms; `None` fuori dall'animazione.
+    /// Opacità e spostamento al tempo `t` ms; `None` fuori dall'animazione (vale `base`).
     pub fn at(&self, t: f32) -> Option<(f32, f32, f32)> {
-        let n = (t - self.delay) / self.dur;
-        if n < 0.0 || n >= self.iter {
-            return None;
+        let mut n = (t - self.delay) / self.dur;
+        let mut p;
+        if n < 0.0 {
+            if self.fill & 2 == 0 {
+                return None;
+            }
+            (n, p) = (0.0, 0.0);
+        } else if n >= self.iter {
+            if self.fill & 1 == 0 || !self.iter.is_finite() {
+                return None;
+            }
+            // Resta sull'ultimo fotogramma: fine dell'ultima ripetizione.
+            let f = self.iter - (self.iter as u64) as f32;
+            (n, p) = if f == 0.0 { ((self.iter - 1.0).max(0.0), 1.0) } else { (self.iter, f) };
+        } else {
+            p = n - (n as u64) as f32;
         }
-        let mut p = n - (n as u64) as f32;
         if self.alternate && (n as u64) % 2 == 1 {
             p = 1.0 - p;
         }
@@ -117,8 +131,7 @@ impl AnimSpec {
             k = k * k * (3.0 - 2.0 * k);
         }
         let l = |x: f32, y: f32| x + (y - x) * k;
-        let (o, x, y) = self.base;
-        Some((l(a.1, b.1) / o.max(0.001), l(a.2, b.2) - x, l(a.3, b.3) - y))
+        Some((l(a.1, b.1), l(a.2, b.2), l(a.3, b.3)))
     }
 }
 
@@ -347,6 +360,8 @@ struct AbsPending {
     node: NodeId,
     sx: f32,
     sy: f32,
+    /// Posizione nei disegni quando il box era nel flusso (ordine dell'albero).
+    at: usize,
 }
 
 struct Atom {
@@ -640,7 +655,12 @@ impl<'a> Layout<'a> {
         let border_h = h + vt + vb;
         self.last_border_w = border_w;
         let rect = Rect { x: left, y, w: border_w, h: border_h };
-        if !s.visibility_hidden {
+        if self.measuring && s.width == Size::Auto && replaced.is_none() && o.width.is_none() {
+            // Misura della larghezza naturale: conta il contenuto più il padding destro, non lo
+            // sfondo (largo quanto lo spazio di prova).
+            let r = self.items[bg_index..].iter().map(|i| i.right()).fold(left + hl, f32::max);
+            self.items.push(Item::Rect { rect: Rect { x: r, y, w: hr, h: 0.0 }, color: Color::TRANSPARENT });
+        } else if !s.visibility_hidden {
             let mut deco = Vec::new();
             self.backdrop(s, rect, &mut deco);
             if s.display == Display::ListItem && s.list_style != ListStyle::None {
@@ -660,15 +680,15 @@ impl<'a> Layout<'a> {
             if let Some(a) = &s.anim {
                 let frames = a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(border_w), f.translate.1.resolve(border_h))).collect();
                 let base = (s.opacity, s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
-                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, frames, base };
+                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill, frames, base };
                 self.items.insert(bg_index, Item::Anim { spec: Some(alloc::boxed::Box::new(spec)) });
                 self.items.push(Item::Anim { spec: None });
             }
-            if s.opacity < 1.0 {
+            if s.opacity < 1.0 && s.anim.is_none() {
                 self.items[bg_index..].iter_mut().for_each(|i| i.fade(s.opacity));
             }
             let (tx, ty) = (s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
-            if tx != 0.0 || ty != 0.0 {
+            if (tx != 0.0 || ty != 0.0) && s.anim.is_none() {
                 self.items[bg_index..].iter_mut().for_each(|i| i.translate(tx, ty));
             }
         }
@@ -759,7 +779,10 @@ impl<'a> Layout<'a> {
                         }
                     }
                     "iframe" | "video" | "canvas" | "embed" | "object" => (300.0, 150.0),
-                    _ => (24.0, 24.0),
+                    _ => match self.images.and_then(|c| c.get(&alloc::format!("svg:{n}"))) {
+                        Some(img) => (img.width as f32, img.height as f32),
+                        None => (24.0, 24.0),
+                    },
                 };
                 Some(match (w, h) {
                     (Some(w), Some(h)) => (w, h),
@@ -800,8 +823,14 @@ impl<'a> Layout<'a> {
             match e.name.as_str() {
                 "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
                     let h = fixed_h.unwrap_or(0.0);
-                    if !s.visibility_hidden {
-                        let src = crate::img_src(e).map(|v| self.resolve(v));
+                    // SVG in linea: già disegnato dal browser con chiave `svg:<nodo>`; senza, niente segnaposto.
+                    let src = if e.name == "svg" {
+                        let k = alloc::format!("svg:{n}");
+                        self.images.and_then(|c| c.get(&k)).map(|_| k)
+                    } else {
+                        crate::img_src(e).map(|v| self.resolve(v))
+                    };
+                    if !s.visibility_hidden && (src.is_some() || e.name != "svg") {
                         self.items.push(Item::Image {
                             rect: Rect { x, y, w, h },
                             src,
@@ -906,7 +935,7 @@ impl<'a> Layout<'a> {
         for k in kids {
             if let Some(ks) = self.style(k).filter(|_| self.doc.element(k).is_some()) {
                 if matches!(ks.position, Position::Absolute | Position::Fixed) {
-                    self.abs.push(AbsPending { node: k, sx: x, sy: y + prev_mb.unwrap_or(0.0) });
+                    self.abs.push(AbsPending { node: k, sx: x, sy: y + prev_mb.unwrap_or(0.0), at: self.items.len() });
                     continue;
                 }
                 if ks.float {
@@ -1087,6 +1116,11 @@ impl<'a> Layout<'a> {
         if s.position == Position::Fixed && self.buf_depth == 0 {
             let (items, links) = (self.items.split_off(start), self.links.split_off(lstart));
             self.pins.push(Pin { items, links, top: y, h: bh, stick: 0.0, until: f32::NAN, fixed: true, parent: None });
+        } else if s.z_index.is_none() && a.at < start && self.positioned_after(a.node) {
+            // Un fratello posizionato che viene dopo nell'albero si disegna sopra (CSS 2.1 App. E):
+            // l'assoluto torna al suo posto nell'ordine dei disegni.
+            let mine: Vec<Item> = self.items.split_off(start);
+            self.items.splice(a.at..a.at, mine);
         } else if let Some(z) = s.z_index {
             if self.buf_depth == 0 {
                 let layer = self.items.split_off(start);
@@ -1094,6 +1128,13 @@ impl<'a> Layout<'a> {
                 self.zlayers.push((z, seq, layer));
             }
         }
+    }
+
+    fn positioned_after(&self, n: NodeId) -> bool {
+        let Some(p) = self.doc.parent(n) else { return false };
+        self.doc.children(p).iter().skip_while(|&&k| k != n).skip(1).any(|&k| {
+            self.style(k).is_some_and(|ks| ks.display != Display::None && matches!(ks.position, Position::Relative | Position::Absolute | Position::Sticky))
+        })
     }
 
     fn link_of(&self, n: NodeId) -> Option<String> {
@@ -1565,15 +1606,24 @@ impl<'a> Layout<'a> {
 
     // --- Flexbox --------------------------------------------------------------------------------
 
+    /// Figli che partecipano a flex e griglia: senza testo vuoto; gli assoluti vanno in attesa
+    /// con la posizione statica all'inizio del contenitore.
+    fn item_children(&mut self, n: NodeId, x: f32, y: f32) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for k in self.flow_children(n) {
+            match &self.doc.node(k).data {
+                NodeData::Text(t) if t.trim().is_empty() => {}
+                NodeData::Element(_) if self.style(k).is_some_and(|ks| matches!(ks.position, Position::Absolute | Position::Fixed)) => {
+                    self.abs.push(AbsPending { node: k, sx: x, sy: y, at: self.items.len() });
+                }
+                _ => out.push(k),
+            }
+        }
+        out
+    }
+
     fn flex(&mut self, n: NodeId, s: &ComputedStyle, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
-        let mut kids: Vec<NodeId> = self
-            .flow_children(n)
-            .into_iter()
-            .filter(|&k| match &self.doc.node(k).data {
-                NodeData::Text(t) => !t.trim().is_empty(),
-                _ => true,
-            })
-            .collect();
+        let mut kids = self.item_children(n, x, y);
         kids.sort_by_key(|&k| self.style(k).map_or(0, |ks| ks.order));
         let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
         let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);

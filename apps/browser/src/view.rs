@@ -42,7 +42,7 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
         let it = match (it, anims.last()) {
             (Item::Anim { spec: Some(a) }, top) => {
                 let (o0, x0, y0) = top.copied().unwrap_or((1.0, 0.0, 0.0));
-                let (o, x, y) = a.at(t).unwrap_or((1.0, 0.0, 0.0));
+                let (o, x, y) = a.at(t).unwrap_or(a.base);
                 anims.push((o0 * o, x0 + x, y0 + y));
                 continue;
             }
@@ -210,10 +210,12 @@ pub fn paint_page(s: &mut RgbSurface, page: &Page, images: Option<&ImageCache>, 
                     s.draw_image(r, img);
                     continue;
                 }
-                // Segnaposto: riquadro grigio chiaro con bordo e testo alternativo.
-                set_ink(s, Color::rgb(0xe4, 0xe4, 0xe4));
-                s.fill(r, Tok::T0);
-                set_ink(s, Color::rgb(0x99, 0x99, 0x99));
+                // Immagine mancante: come i browser, niente riquadro grigio; solo il testo
+                // alternativo (se c'è) dentro una cornice sottile.
+                if alt.is_empty() {
+                    continue;
+                }
+                set_ink(s, Color { r: 0x99, g: 0x99, b: 0x99, a: 96 });
                 s.fill(GRect::new(r.x, r.y, r.w, 1), Tok::T0);
                 s.fill(GRect::new(r.x, r.y + r.h - 1, r.w, 1), Tok::T0);
                 s.fill(GRect::new(r.x, r.y, 1, r.h), Tok::T0);

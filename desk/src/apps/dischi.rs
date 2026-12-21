@@ -13,6 +13,7 @@ use crate::fs::Fs;
 use crate::geom::*;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
+use crate::lato::{El, Lato, Segno, Voce};
 use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
@@ -220,6 +221,7 @@ pub struct Dischi {
     total: i32,
     view: Rect,
     hits: Hits,
+    barra: Lato,
     /// Dove sta il cursore della taglia nella finestra aperta (clic e trascinamento).
     slider: Option<Rect>,
     sliding: bool,
@@ -239,7 +241,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, reveal: None, dfocus: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -249,7 +251,7 @@ impl Dischi {
 
     /// Dov'è, nell'ultimo disegno, l'area `id` (per le prove).
     pub fn hit(&self, id: u16) -> Option<Rect> {
-        self.hits.0.iter().rev().find(|h| h.1 == id).map(|h| h.0)
+        self.hits.0.iter().rev().find(|h| h.1 == id).map(|h| h.0).or(self.barra.dove(id))
     }
 
     /// Il modello si apre al primo disegno, con il sale fresco del kernel per i GUID e le chiavi.
@@ -418,24 +420,19 @@ impl Dischi {
     /// Barra laterale (isola): i dischi e il pool.
     fn side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: &Model) {
         let th = *cx.th;
-        let l = ui::isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
-        let oc = p.clip_to(l);
-        ui::occhiello(p, l.x + 14, l.y + 12, l.w - 28, say("Dispositivi", "Devices"), &th);
-        let mut y = l.y + 12 + th.fs_small * 2;
-        let rh = Self::row_h(&th);
+        let l = self.barra.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
         let rows = Self::devices(m);
         let last = rows.len() - 1;
+        let mut els = alloc::vec![El::Occhiello(say("Dispositivi", "Devices").into())];
         for (i, row) in rows.iter().enumerate() {
             if i == last {
-                p.fill(Rect::new(l.x + 14, y + 2, l.w - 28, 1), th.sep);
-                y += 8;
+                els.push(El::Filo);
             }
-            let ir = Rect::new(l.x + 6, y, l.w - 12, rh);
             let on = if i == last { m.mode == Mode::Pool } else { m.mode == Mode::Disks && m.disk == i };
-            self.dev_row(cx, p, ir.intersect(&l), row, on, if i == last { POOL } else { DISK + i as u16 }, true);
-            y += rh + 2;
+            let id = if i == last { POOL } else { DISK + i as u16 };
+            els.push(El::Voce(Voce::new(id, Segno::Tessera(row.3, rgb(row.2)), &row.0, on).sotto(row.1.clone(), row.4)));
         }
-        p.restore(oc);
+        self.barra.righe(cx, p, l.y + 12, &els);
     }
 
     /// Finestra stretta: l'elenco dei dispositivi.
@@ -1093,6 +1090,7 @@ impl App for Dischi {
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.hits.clear();
+        self.barra.togli();
         self.slider = None;
         self.wide = r.w >= WIDE;
         self.view = r;
@@ -1131,7 +1129,10 @@ impl App for Dischi {
         // Il messaggio di riuscita sparisce da solo: serve un ultimo disegno.
         self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID + 100)
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.barra.wheel(x, y, d) {
+            return;
+        }
         self.scroll = (self.scroll - d * 24).clamp(0, (self.total - self.view.h).max(0));
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
@@ -1140,7 +1141,7 @@ impl App for Dischi {
             self.send(Action::SizeAt(ui::slider_value(s.inset_xy(8, 6), x) as u32));
             return;
         }
-        if let Some(id) = self.hits.at(x, y) {
+        if let Some(id) = self.hits.at(x, y).or(self.barra.hit(x, y)) {
             self.act(id);
         }
     }

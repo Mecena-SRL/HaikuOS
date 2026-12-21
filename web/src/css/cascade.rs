@@ -152,6 +152,8 @@ pub struct Anim {
     pub alternate: bool,
     /// `linear` (false) o curva morbida (`ease` e simili).
     pub ease: bool,
+    /// `animation-fill-mode`: 1 forwards, 2 backwards, 3 both.
+    pub fill: u8,
     pub frames: Vec<Frame>,
 }
 
@@ -345,6 +347,8 @@ pub struct ComputedStyle {
     /// Prima ombra esterna di `box-shadow`.
     pub box_shadow: Option<Shadow>,
     pub anim: Option<alloc::boxed::Box<Anim>>,
+    /// `background-clip: text`: lo sfondo colora il testo (lo si approssima con il suo colore).
+    pub bg_clip_text: bool,
     /// `transform`: spostamento e scala (rotazioni e altro ignorati).
     pub translate: (Lp, Lp),
     pub scale: f32,
@@ -421,6 +425,7 @@ impl ComputedStyle {
             background_repeat: true,
             box_shadow: None,
             anim: None,
+            bg_clip_text: false,
             translate: (Lp { px: 0.0, pct: 0.0 }, Lp { px: 0.0, pct: 0.0 }),
             scale: 1.0,
             top: Size::Auto,
@@ -691,7 +696,8 @@ html, address, blockquote, body, center, dialog, div, figure, figcaption, footer
 legend, listing, main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup,
 nav, section, dir, dd, dl, dt, menu, ol, ul, details, summary, fieldset, optgroup { display: block; }
 head, script, style, title, meta, link, base, template, area, datalist, noembed, noframes, param, rp,
-[hidden], input[type=hidden] { display: none; }
+[hidden], input[type=hidden], dialog:not([open]) { display: none; }
+details:not([open]) > :not(summary) { display: none; }
 li { display: list-item; }
 table { display: table; border-spacing: 2px; }
 caption, thead, tbody, tfoot, colgroup { display: block; }
@@ -1125,6 +1131,16 @@ pub fn compute_styles(doc: &Document, sheets: &[Stylesheet], state: &MatchState,
                 a.frames.push(Frame { t: *t, opacity: f.opacity, translate: f.translate });
             }
         }
+        let own = Frame { t: 0.0, opacity: style.opacity, translate: style.translate };
+        if let Some(a) = style.anim.as_mut().filter(|a| !a.frames.is_empty()) {
+            // Senza `from` o `to` vale lo stile dell'elemento.
+            if a.frames[0].t > 0.0 {
+                a.frames.insert(0, own);
+            }
+            if a.frames[a.frames.len() - 1].t < 1.0 {
+                a.frames.push(Frame { t: 1.0, ..own });
+            }
+        }
         if style.anim.as_ref().is_some_and(|a| a.frames.len() < 2 || a.dur <= 0.0) {
             style.anim = None;
         }
@@ -1257,6 +1273,15 @@ fn cascade(mut matched: Vec<((u8, Specificity, usize), &Declaration)>, parent_st
 
 /// Correzioni dopo la cascata (CSS 2.1 §9.7 e Display 3: blockificazione).
 fn fixup(s: &mut ComputedStyle, parent: &ComputedStyle, is_root: bool) {
+    if s.bg_clip_text {
+        // Testo colorato dallo sfondo: un colore pieno, quello centrale della sfumatura.
+        let g = s.background_gradient.take().and_then(|g| g.stops.get(g.stops.len() / 2).map(|x| x.1));
+        let c = g.unwrap_or(s.background_color);
+        if s.color.a == 0 && c.a > 0 {
+            s.color = Color { a: 255, ..c };
+        }
+        (s.background_color, s.background_image) = (Color::TRANSPARENT, None);
+    }
     let blockify = is_root || s.float || matches!(s.position, Position::Absolute | Position::Fixed)
         || matches!(parent.display, Display::Flex | Display::InlineFlex);
     if blockify && s.display != Display::None {
@@ -1788,7 +1813,7 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
             }
             s.background_pos = pos;
         }
-        "animation" | "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-timing-function" | "-webkit-animation" => {
+        "animation" | "animation-name" | "animation-duration" | "animation-delay" | "animation-iteration-count" | "animation-direction" | "animation-timing-function" | "animation-fill-mode" | "-webkit-animation" => {
             if k == "none" {
                 s.anim = None;
                 return;
@@ -1808,12 +1833,21 @@ fn apply(s: &mut ComputedStyle, p: &ComputedStyle, name: &str, v: &[Cv], ctx: &U
                         "infinite" => a.iter = f32::INFINITY,
                         "alternate" | "alternate-reverse" => a.alternate = true,
                         "linear" | "step-start" | "step-end" => a.ease = false,
-                        "ease" | "ease-in" | "ease-out" | "ease-in-out" | "normal" | "reverse" | "forwards" | "backwards" | "both" | "running" | "paused" | "initial" => {}
+                        "forwards" => a.fill |= 1,
+                        "backwards" => a.fill |= 2,
+                        "both" => a.fill = 3,
+                        "ease" | "ease-in" | "ease-out" | "ease-in-out" | "normal" | "reverse" | "running" | "paused" | "initial" | "none" => {}
                         _ => a.name = x.clone(),
                     },
                     Cv::Tok(Tok::Str(x)) => a.name = x.clone(),
                     _ => {}
                 }
+            }
+        }
+        "background-clip" | "-webkit-background-clip" => s.bg_clip_text = k.contains("text"),
+        "-webkit-text-fill-color" => {
+            if let Some(c) = parse_color(v, s.color) {
+                s.color = c;
             }
         }
         "box-shadow" => s.box_shadow = if k == "none" { None } else { parse_shadow(v, ctx, s.color) },

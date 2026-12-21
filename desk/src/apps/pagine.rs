@@ -604,7 +604,7 @@ impl Doc {
                 Some(i) => _ = self.marks.remove(i),
                 None => self.marks.push(self.page),
             },
-            629 => cx.reqs.push(Req::Cerca),
+            629 => cx.reqs.push(Req::Cerca(true)),
             630 | 631 if self.find.is_some() => self.find_step(id == 631),
             632..=634 => {
                 self.zoom = match id {
