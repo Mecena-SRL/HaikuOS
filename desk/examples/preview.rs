@@ -482,6 +482,22 @@ fn main() {
             }
         }
     }
+    if want("comandi") {
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        // I comandi nella casella di Cerca del titolo.
+        for (k, q) in [(AppKind::Documents, "espo"), (AppKind::Documents, "gras"), (AppKind::Files, "nuo"), (AppKind::Editor, "vai"), (AppKind::Mail, "arch"), (AppKind::Notes, "nuo"), (AppKind::Calendar, "sett")] {
+            let mut d = new(10);
+            d.open(k, None);
+            d.settle();
+            let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+            d.frame(&mut buf, d.dw as usize);
+            d.key(Key::Char('f'), ctrl);
+            d.settle();
+            type_in(&mut d, q);
+            shot(&mut d, &dir, &format!("comandi_{}_{q}", k.name()));
+            println!("{} {q}: {:?}", k.name(), d.comandi_view().iter().map(|c| (&c.1, c.2)).collect::<Vec<_>>());
+        }
+    }
     if want("luce") {
         // Luce app per app: Fotocamera nasce al buio, File messo sempre scuro, la pagina Aspetto li elenca.
         let mut d = new(10);

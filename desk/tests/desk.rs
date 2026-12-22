@@ -5639,3 +5639,61 @@ fn luce_app_per_app() {
     }
     panic!("con le frecce non si cambia: {:?}", d.luci);
 }
+
+/// La casella di Cerca trova anche i comandi: se l'app non ha trovato niente il primo è già scelto e
+/// Invio lo esegue; se ha trovato, Invio resta suo e ai comandi si scende con la freccia.
+#[test]
+fn la_cerca_trova_i_comandi() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let vedi = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut vec![0u32; 1280 * 800], 1280);
+    };
+    let cerca = |d: &mut Desk, q: &str| {
+        vedi(d);
+        d.key(Key::Char('f'), ctrl);
+        d.settle();
+        q.chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+        vedi(d);
+        d.comandi_view().into_iter().map(|c| (c.1, c.2)).collect::<Vec<_>>()
+    };
+    // File ha trovato «Sito nuovo.md»: nessun comando è scelto finché non si scende.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    assert!(cerca(&mut d, "nu").is_empty(), "due lettere sono poche");
+    d.key(Key::Esc, Mods::NONE);
+    let v = cerca(&mut d, "nuova ca");
+    assert_eq!(v.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["Nuova cartella…"]);
+    d.key(Key::Esc, Mods::NONE);
+    let v = cerca(&mut d, "nuo");
+    assert!(v.len() == 4 && v.iter().all(|c| !c.1), "{v:?}");
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    assert_eq!(d.comandi_view().iter().position(|c| c.2), Some(1));
+    d.key(Key::Up, Mods::NONE);
+    d.key(Key::Up, Mods::NONE);
+    assert_eq!(d.comandi_view().iter().position(|c| c.2), None, "si torna nella casella");
+    // Oltre l'ultimo il foglietto si chiude, e cambiando parole torna.
+    (0..5).for_each(|_| d.key(Key::Down, Mods::NONE));
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+    d.key(Key::Backspace, Mods::NONE);
+    d.key(Key::Char('o'), Mods::NONE);
+    // Un clic esegue: «Nuova finestra» ne apre un'altra, e la casella si è chiusa.
+    vedi(&mut d);
+    let r = d.comandi_view()[0].0;
+    let n = d.window_ids().len();
+    d.click(r.cx(), r.cy());
+    d.settle();
+    assert_eq!(d.window_ids().len(), n + 1);
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+    d.close(id);
+    // Testo vuoto: «vai» non c'è, quindi Invio apre «Vai alla riga…».
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    assert_eq!(cerca(&mut d, "vai"), [("Vai alla riga…".to_string(), true)]);
+    d.key(Key::Enter, Mods::NONE);
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+}
