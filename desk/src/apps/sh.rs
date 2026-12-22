@@ -106,6 +106,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("wc", "wc [-lwcm] [file...]"),
     ("which", "which comando..."),
     ("whoami", "whoami"),
+    ("wifi", "wifi [collega NOME [password]]"),
     ("xargs", "... | xargs [-n 1] [-I {}] comando"),
     ("xxd", "xxd [file]"),
     ("yes", "yes [testo] (10000 righe)"),
@@ -1199,6 +1200,25 @@ impl Sh {
                 }
                 for c in s {
                     io.say(&format!("{}  {}  router {}", c.nome, crate::net::ip(c.ip), c.router.map_or("-".into(), crate::net::ip)));
+                }
+            }
+            "wifi" => {
+                let reti = crate::net::cerca();
+                match a.first().map(String::as_str) {
+                    None if reti.is_empty() => io.say("nessuna rete: serve una chiavetta Wi-Fi"),
+                    None => {
+                        for r in &reti {
+                            let come = if !r.ok { "non supportata" } else if r.protetta { "con password" } else { "aperta" };
+                            io.say(&format!("{} {}  canale {}  {} dBm  {come}", if r.collegata { "*" } else { " " }, r.nome, r.canale, r.segnale));
+                        }
+                    }
+                    Some("collega") => {
+                        let nome = a.get(1).ok_or("manca il nome della rete")?;
+                        let r = reti.iter().find(|r| r.nome == *nome).ok_or("rete non trovata")?;
+                        crate::password_dati::wifi_collega(r, a.get(2).map_or("", String::as_str), crate::apps::passwords::unix(cx.time) * 1000)?;
+                        io.say(&format!("collegata a {nome}"));
+                    }
+                    Some(x) => return Err(format!("non conosco «{x}»: collega")),
                 }
             }
             "vpn" => {

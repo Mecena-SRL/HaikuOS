@@ -102,7 +102,7 @@ fn wpa3_completo_sae_piu_4way_con_igtk() {
     let pmk_ap = a.check_confirm(&s.confirm().unwrap()).unwrap();
     let pmk = s.check_confirm(&a.confirm().unwrap()).unwrap();
 
-    let gtk = Gtk { id: 1, key: [0x11; 16] };
+    let gtk = Gtk { id: 1, key: [0x11; 16], rsc: 0 };
     let igtk = Igtk { id: 4, ipn: 7, key: [0x22; 16] };
     let anonce = [0x33; 32];
     let (mut m, mut out) = ([0u8; 256], [0u8; 256]);
