@@ -416,6 +416,7 @@ pub fn set_wheel(on: bool) {
 pub fn byte() -> Option<(u8, bool)> {
     if state().is_none_or(|s| s.q.is_empty()) {
         crate::bce::poll();
+        crate::usbbus::poll();
         if let Some(s) = state() {
             poll(s);
         }

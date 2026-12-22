@@ -111,7 +111,8 @@ check $L "[usb-hid] tastiera: rapporto 00 00 04"
 check $L "[usb-hid] mouse: rapporto"
 check $L "[usb] staccato un dispositivo"
 check $L "[usb-hid] tastiera: rapporto 00 00 05"
-check $L "[usb] porta 3: hub a 8 porte"
+# Porta 3 del bus di QEMU: per il controller è la 7, dopo le quattro USB 3.
+check $L "[usb] porta 7: hub a 8 porte"
 check $L "[usb-hid] tastiera: rapporto 00 00 06"
 if [ "$(grep -acF "[usb] staccato un dispositivo" $L)" -ge 2 ]; then echo "OK    hub staccato"; else echo "FALLITO hub staccato"; fail=1; fi
 if grep -aqF "[PANIC]" $L; then echo "FALLITO panico"; fail=1; fi
