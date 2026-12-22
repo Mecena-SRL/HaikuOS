@@ -97,7 +97,8 @@ impl Hda {
     /// Accende il controller e legge i codec. `None`: non risponde o non ha prese.
     pub fn new(mut bus: Box<dyn Bus>) -> Option<Hda> {
         let cap = bus.read(GCAP, 2) as usize;
-        if cap == 0xFFFF {
+        // Versione 1.0: l'unica che esiste.
+        if cap == 0xFFFF || bus.read(GCAP + 2, 2) != 0x100 {
             return None;
         }
         let (cmd, bdl) = (bus.dma(4096)?, bus.dma(4096)?);
