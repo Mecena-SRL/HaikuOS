@@ -248,9 +248,7 @@ impl Finestra {
 
     fn dipingi(&self, p: &mut Painter, id: u32, r: Rect, rad: i32) {
         if let Some(w) = self.g.borrow_mut().finestra(id) {
-            let b = Bitmap { w: w.w, h: w.h, px: core::mem::take(&mut w.px) };
-            p.image(&b, Rect::new(r.x, r.y, b.w, b.h), rad);
-            w.px = b.px;
+            p.image(&Bitmap { w: w.w, h: w.h, px: w.px.clone() }, Rect::new(r.x, r.y, w.w, w.h), rad);
         }
     }
 

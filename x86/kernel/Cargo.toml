@@ -136,6 +136,8 @@ debug = false
 [profile.release.package.haiku-studio]
 opt-level = "z"
 
-# I video: due o tre volte più veloci che a "s", per poche decine di KB.
+# Video e disegno: due o tre volte più veloci che a "s", per poche decine di KB.
 [profile.release.package.hvideo]
+opt-level = 3
+[profile.release.package.hdraw]
 opt-level = 3

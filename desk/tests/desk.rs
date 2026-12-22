@@ -5691,7 +5691,11 @@ fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
         for w in [f.w, f.w * 3 / 4, 440, 360].map(|w| w.max(stretto)) {
             d.set_frame(id, Rect::new(f.x, f.y, w, f.h));
             d.settle();
-            d.frame(&mut px, 1280);
+            // Le misure prese disegnando valgono dal giro dopo.
+            for _ in 0..2 {
+                d.frame(&mut px, 1280);
+                d.tick(d.now + 16);
+            }
             // Ogni verbo si vede o sta sotto i puntini, e niente si copre.
             let mut v: Vec<(Rect, String)> = d.head_view(id).into_iter().filter(|h| h.1 != "glifo" && h.0.y < f.y + 40).collect();
             v.sort_by_key(|h| h.0.x);

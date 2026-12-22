@@ -6,6 +6,7 @@ use crate::raster::{Mask, Seg};
 use crate::text::Weight;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum AppIcon {
@@ -195,7 +196,7 @@ pub struct Icons {
     /// Di sera i pigmenti delle tessere sono quelli da notte.
     dark: bool,
     apps: BTreeMap<(AppIcon, i32), Bitmap>,
-    syms: BTreeMap<(Sym, i32), Mask>,
+    syms: BTreeMap<(Sym, i32), Arc<Mask>>,
 }
 
 impl Default for Icons {
@@ -224,12 +225,8 @@ impl Icons {
                 n += 1;
             }
             let (t, o) = (render_app(ic, n, dark), (n - px) / 2);
-            let mut b = Bitmap::new(px, px, 0);
-            for y in 0..px {
-                let s = ((y + o) * n + o) as usize;
-                b.px[(y * px) as usize..((y + 1) * px) as usize].copy_from_slice(&t.px[s..s + px as usize]);
-            }
-            b
+            let righe = (0..px).flat_map(|y| &t.px[((y + o) * n + o) as usize..][..px as usize]);
+            Bitmap { w: px, h: px, px: righe.copied().collect::<alloc::vec::Vec<u32>>().into() }
         })
     }
 
@@ -246,9 +243,9 @@ impl Icons {
         self.apps.retain(|k, _| !matches!(k.0, AppIcon::Pkg(_)));
     }
 
-    pub fn sym(&mut self, s: Sym, px: i32) -> &Mask {
+    pub fn sym(&mut self, s: Sym, px: i32) -> &Arc<Mask> {
         let px = px.clamp(6, 256);
-        self.syms.entry((s, px)).or_insert_with(|| render_sym(s, px))
+        self.syms.entry((s, px)).or_insert_with(|| Arc::new(render_sym(s, px)))
     }
 
     pub fn trim(&mut self) {
@@ -409,8 +406,7 @@ pub fn draw_logo(p: &mut Painter, r: Rect, with_plate: bool) {
 fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
     let mut b = Bitmap::new(n, n, 0);
     {
-        let mut p = Painter::new(&mut b.px, n, n, n as usize, 256, None);
-        p.alpha_dst = true;
+        let mut p = Painter::con_alfa(&mut b.px, n, n);
         // Di giorno tessere piene nel pigmento col segno bianco; di sera i pigmenti da notte col segno scuro.
         let ink: u32 = if dark { 0x0A0D12 } else { 0xFFFFFF };
         let white = rgb(ink);
@@ -904,10 +900,9 @@ fn segni(p: &mut Painter, n: i32, d: &[i16]) {
 }
 
 fn render_sym(s: Sym, n: i32) -> Mask {
-    let mut b = Bitmap::new(n, n, 0);
+    let (mut b, mut via) = (Bitmap::new(n, n, 0), Bitmap::default());
     {
-        let mut p = Painter::new(&mut b.px, n, n, n as usize, 256, None);
-        p.alpha_dst = true;
+        let mut p = Painter::con_alfa(&mut b.px, n, n);
         let c = rgb(0xFFFFFF);
         let r = Rect::new(0, 0, n, n);
         let w = 8; // tratto in 1/100 del simbolo
@@ -936,16 +931,8 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 shape(&mut p, r, &segs, c);
                 if s == Sym::Heart {
                     let inner = [Seg::M(50.0, 76.0), Seg::C(18.0, 54.0, 18.0, 26.0, 33.0, 25.0), Seg::C(42.0, 24.0, 48.0, 32.0, 50.0, 40.0), Seg::C(52.0, 32.0, 58.0, 24.0, 67.0, 25.0), Seg::C(82.0, 26.0, 82.0, 54.0, 50.0, 76.0), Seg::Z];
-                    let mut m = Bitmap::new(n, n, 0);
-                    {
-                        let mut q = Painter::new(&mut m.px, n, n, n as usize, 256, None);
-                        q.alpha_dst = true;
-                        shape(&mut q, r, &inner, c);
-                    }
-                    for (d, s) in b_px_mut(&mut p).iter_mut().zip(m.px.iter()) {
-                        let a = (*d >> 24).saturating_sub(*s >> 24);
-                        *d = (a << 24) | (*d & 0xFF_FFFF);
-                    }
+                    via = Bitmap::new(n, n, 0);
+                    shape(&mut Painter::con_alfa(&mut via.px, n, n), r, &inner, c);
                 }
             }
             Sym::Brush => {
@@ -985,12 +972,9 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             _ => {}
         }
     }
-    // Alfa → maschera.
-    Mask { ox: 0, oy: 0, w: n, h: n, a: b.px.iter().map(|p| (p >> 24) as u8).collect() }
-}
-
-fn b_px_mut<'a, 'b>(p: &'a mut Painter<'b>) -> &'a mut [u32] {
-    &mut *p.buf
+    // Alfa → maschera, senza la parte da togliere.
+    let togli = via.px.iter().copied().chain(core::iter::repeat(0));
+    Mask::new(0, 0, n, n, b.px.iter().zip(togli).map(|(p, t)| (p >> 24).saturating_sub(t >> 24) as u8).collect())
 }
 
 #[cfg(test)]

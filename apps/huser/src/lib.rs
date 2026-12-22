@@ -46,10 +46,10 @@ mod tools;
 mod tree;
 mod view;
 mod wnd;
-#[path = "../../../desk/src/geom.rs"]
+#[path = "../../../hdraw/src/geom.rs"]
 #[allow(dead_code)]
 mod geom;
-#[path = "../../../desk/src/raster.rs"]
+#[path = "../../../hdraw/src/raster.rs"]
 #[allow(dead_code)]
 mod raster;
 #[path = "../../../gui/src/ttf.rs"]

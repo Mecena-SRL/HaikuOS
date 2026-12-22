@@ -46,7 +46,7 @@ partono da 480×272 e salgono a 1920×1080.
 
 | Parte | Contenuto | File |
 |---|---|---|
-| Compositore | Buffer 32 bit, antialiasing ad area esatta, rettangoli arrotondati, ombre morbide, materiale sfocato, gradienti, immagini bilineari, testo TrueType (Inter, JetBrains Mono) con cache dei glifi, scala HiDPI | `paint.rs`, `raster.rs`, `text.rs` |
+| Compositore | Buffer 32 bit, antialiasing ad area esatta, rettangoli arrotondati, ombre morbide, materiale sfocato, gradienti, immagini bilineari, testo TrueType (Inter, JetBrains Mono) con cache dei glifi, scala HiDPI | `paint.rs`, `text.rs`, `../hdraw/` (`docs/disegno.md`) |
 | Barra dei menu | Logo, app attiva in grassetto, menu dell'app (clic apre, il passaggio sfoglia), stato con testo, scrivanie, orologio | `desk.rs` |
 | Dock | Orizzonte a linguette (`horizon_layout`, `paint_horizon`); a scelta fluttuante con ingrandimento, puntino per le app aperte, rimbalzo all'avvio, finestre ridotte, cestino, menu al clic destro | `desk.rs` |
 | Finestre | Semafori a sinistra con simboli al passaggio, barra degli strumenti fusa nel titolo, ombre, ridimensionamento da tutti i bordi, zoom, schermo intero, tiling trascinando ai bordi, apertura dall'icona del dock, chiusura in scala, riduzione nel dock | `desk.rs` |

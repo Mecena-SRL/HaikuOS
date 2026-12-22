@@ -149,7 +149,7 @@ impl Camera {
         }
         let mut px = f.px.clone();
         self.c.istogramma = immagine::elabora(&mut px, f.w as usize, f.h as usize, self.c.strumenti());
-        v.vista = Bitmap { w: f.w as i32, h: f.h as i32, px };
+        v.vista = Bitmap { w: f.w as i32, h: f.h as i32, px: px.into() };
         v.ultimo = Some(f);
         true
     }

@@ -189,7 +189,7 @@ mod tests {
             assert!(out.len() < b.px.len() * 4 / 4, "almeno 4 volte più piccolo: {} byte", out.len());
             let (px, used) = decode(&out, w as usize, h as usize).unwrap();
             assert_eq!(used, out.len());
-            assert_eq!(px, b.px);
+            assert_eq!(px, b.px[..]);
         }
         // Alfa non piena, rumore: deve restare uguale.
         let px: Vec<u32> = (0..999u32).map(|i| i.wrapping_mul(2_654_435_761) ^ (i / 7)).collect();
@@ -204,7 +204,7 @@ mod tests {
         let k = [1, 2, 3, 4, 5, 6];
         let f = save(&[(&k, 64, 40, &a.px)]);
         let e = load(&f);
-        assert_eq!(e, [Entry { key: k, w: 64, h: 40, px: a.px.clone() }]);
+        assert_eq!(e, [Entry { key: k, w: 64, h: 40, px: a.px.to_vec() }]);
         let mut g = f.clone();
         g[8] ^= 1; // altro codice di disegno
         assert!(load(&g).is_empty());

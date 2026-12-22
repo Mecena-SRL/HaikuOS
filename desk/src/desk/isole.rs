@@ -33,23 +33,6 @@ impl Tinta {
     }
 }
 
-/// La luce media sotto `r` (un pixel ogni 4), se lì si sta ridisegnando.
-pub(super) fn luce_sotto(p: &mut Painter, r: Rect) -> Option<u32> {
-    let d = p.dev(r).intersect(&p.clip_dev());
-    if !p.guarda(d) {
-        return None;
-    }
-    let (mut s, mut n) = (0u32, 0u32);
-    for y in (d.y..d.b()).step_by(4) {
-        for x in (d.x..d.r()).step_by(4) {
-            let c = p.buf[y as usize * p.stride + x as usize];
-            s += ((c >> 16 & 255) * 54 + (c >> 8 & 255) * 183 + (c & 255) * 19) >> 8;
-            n += 1;
-        }
-    }
-    (n > 0).then(|| s / n)
-}
-
 /// Le tinte delle isole trasparenti (in alto, in basso), com'erano senza la pagina dell'Indice.
 pub(super) type Nude = [[Tinta; 3]; 2];
 
@@ -71,7 +54,7 @@ impl Desk {
         }
         if !self.ia_vista() {
             for (t, r) in self.nude[basso as usize].iter_mut().zip(r) {
-                *t = luce_sotto(p, r).map_or(*t, Tinta::nuda);
+                *t = p.luce(r).map_or(*t, Tinta::nuda);
             }
         }
         let foglio = if self.ia_vetro() { Tinta { velo: fade(carta.fg, 31), ..carta } } else { carta };
