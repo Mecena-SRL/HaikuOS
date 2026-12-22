@@ -864,7 +864,7 @@ impl Dischi {
             p.rrect(Rect::new(area.x, y, (area.w * w.percent as i32 / 100).max(6), 6), 3, th.accent);
             y += 20;
         }
-        let two = pl.devs.get(m.dev).is_some_and(|d| d.spare || (pl.working() >= 2 && !d.failed));
+        let two = pl.devs.get(m.dev).is_some_and(|d| d.spare || d.failed || pl.working() >= 2);
         y = self.buttons(
             p,
             &th,
@@ -1041,7 +1041,11 @@ impl Dischi {
             ),
             Dialog::RemoveDev(n) => (
                 format!("{} «{}»", say("Togli dal pool", "Remove from pool"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
-                alloc::vec![Ln::Note(say("I suoi dati passano prima sugli altri dischi del pool; poi la partizione torna libera.", "Its data moves to the other pool disks first; then the partition is free again.").into(), false)],
+                alloc::vec![Ln::Note(match m.pool.devs.get(*n) {
+                    Some(d) if d.spare => say("È una scorta: non ha dati. La partizione torna libera.", "It is a spare: it holds no data. The partition is free again."),
+                    Some(d) if d.failed => say("I dati che aveva si ricostruiscono sui dischi rimasti, poi il pool va avanti senza. Se puoi, è meglio sostituirlo.", "The data it held is rebuilt on the remaining disks, then the pool goes on without it. Replacing it is better, if you can."),
+                    _ => say("I suoi dati passano prima sugli altri dischi del pool; poi la partizione torna libera.", "Its data moves to the other pool disks first; then the partition is free again."),
+                }.into(), false)],
                 "Togli",
             ),
             Dialog::Report(l) => ("Primo soccorso".into(), alloc::vec![Ln::List(l.clone())], ""),

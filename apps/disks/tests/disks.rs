@@ -596,7 +596,11 @@ impl Host {
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
-                    self.pool.remove_device(n).unwrap();
+                    if self.pool.missing().contains(&n) {
+                        self.pool.remove_missing(n).unwrap();
+                    } else {
+                        self.pool.remove_device(n).unwrap();
+                    }
                 }
                 haiku_disks::pool::PoolReq::Check => {
                     let s = self.pool.scrub().unwrap();
@@ -813,4 +817,13 @@ fn a_spare_disk_from_the_app() {
         host.pool.pass_step(8).unwrap();
     }
     assert!(!host.info().devs[1].rebuilding);
+    // Se ne rompe un altro e non c'è niente da mettere: si toglie e si va avanti con uno.
+    drop(host.pool.detach_device(0).unwrap());
+    app.reload(host.disks(), host.info());
+    app.dev = 0;
+    app.handle(Action::Tool(Tool::Delete));
+    assert!(matches!(app.dialog, Dialog::RemoveDev(0)), "{:?}", app.status);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!((app.pool.working(), app.pool.failed(), app.pool.devs.len()), (1, 0, 1));
 }

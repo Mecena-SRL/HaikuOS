@@ -432,8 +432,7 @@ impl App {
                 match self.pool.devs.get(self.dev) {
                     None => self.err("Scegli un disco del pool"),
                     Some(d) if d.spare => self.dialog = Dialog::RemoveDev(self.dev),
-                    Some(d) if d.failed => self.err("Questo disco manca: sostituiscilo con uno nuovo"),
-                    Some(_) if self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
+                    Some(d) if !d.failed && self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
                     Some(_) => self.dialog = Dialog::RemoveDev(self.dev),
                 }
                 return;

@@ -2739,6 +2739,28 @@ impl Pool {
         if !s.alive() {
             return Err(Error::Invalid);
         }
+        self.drain(idx)?;
+        self.io.devs[idx].dev.take().ok_or(Error::Invalid)
+    }
+
+    /// Toglie dal pool un disco che manca, senza metterne uno nuovo: ciò che aveva si ricostruisce
+    /// sui dischi rimasti, con la stessa protezione dove bastano. Se qualche dato era solo lì
+    /// ritorna `Corrupt` e il disco resta segnato come mancante: può ancora tornare, oppure si
+    /// cancellano prima i file toccati.
+    pub fn remove_missing(&mut self, idx: usize) -> Result<(), Error> {
+        if !self.missing().contains(&idx) {
+            return Err(Error::Invalid);
+        }
+        if !self.damaged.is_empty() {
+            return Err(Error::Corrupt); // interi volumi non leggibili senza quel disco
+        }
+        self.drain(idx)?;
+        self.io.devs[idx].dev = None;
+        Ok(())
+    }
+
+    /// Sposta (o ricostruisce) altrove tutto ciò che sta sul disco `idx` e lo segna come tolto.
+    fn drain(&mut self, idx: usize) -> Result<(), Error> {
         if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.active()).count() == 0 {
             return Err(Error::Busy);
         }
@@ -2760,11 +2782,10 @@ impl Pool {
             self.io.devs[idx].noalloc = false;
             return Err(e);
         }
-        self.io.devs[idx].removed = true;
-        self.io.devs[idx].noalloc = false;
-        let dev = self.io.devs[idx].dev.take().ok_or(Error::Invalid)?;
-        self.sync()?;
-        Ok(dev)
+        // Il disco esce dal pool solo se il superblocco che lo dice è scritto.
+        let s = &mut self.io.devs[idx];
+        (s.removed, s.noalloc, s.rebuilding) = (true, false, false);
+        self.sync()
     }
 
     /// Cambia la parte usata di un disco (per esempio dopo aver ridimensionato la partizione).

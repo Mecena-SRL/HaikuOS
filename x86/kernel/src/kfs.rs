@@ -629,6 +629,13 @@ pub fn remove_disk(shown: usize) -> Result<(), String> {
     let n = *active(pool).get(shown).ok_or("disco non nel pool")?;
     if pool.spares().iter().any(|x| x.0 == n) {
         pool.remove_spare(n).map_err(why)?;
+    } else if pool.missing().contains(&n) {
+        pool.remove_missing(n).map_err(|e| match e {
+            Error::Corrupt => "alcuni file erano solo su quel disco: ricollegalo, o cancellali e riprova".into(),
+            e => why(e),
+        })?;
+        s.gone.retain(|x| *x != n);
+        kprintln!(&format!("[ok] Kintsugi: il disco {} del pool, che mancava, è tolto: dati ricostruiti sugli altri", n + 1));
     } else {
         pool.remove_device(n).map_err(why)?;
         pool.sync().map_err(why)?;

@@ -151,6 +151,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Auto-riparazione in lettura e scrub | Fatto | `bitrot_on_mirror_is_healed` |
 | Sostituzione del disco con ricostruzione (resilver) | Fatto | come sopra |
 | Disco di scorta che entra al posto di quello rotto | Fatto | `a_spare_takes_the_place_of_a_dead_disk`, `power_loss_while_a_spare_goes_in` |
+| Togliere un disco che manca senza metterne uno nuovo (`remove_missing`) | Fatto | `a_missing_disk_can_go_without_a_new_one`, `a_missing_disk_with_the_only_copy_stays` |
 | Verifica e ricostruzione a passi (`start_pass`, `pass_step`), con il pool in uso; la ricostruzione riparte dopo un riavvio | Fatto | `random_ops_raid_tiering_resize` |
 | Sostituzione di un disco che manca: ricostruzione, copie finite sullo stesso disco separate di nuovo, spazio in più del disco nuovo usato subito | Fatto | `replacing_a_missing_disk_restores_full_redundancy`, `x86/scripts/test-kfs-sostituisci.sh` |
 | Cambio di protezione di un volume esistente (copie o parità), file e snapshot già scritti compresi | Fatto | `protection_of_an_existing_volume_can_change`, `changing_protection_without_space_keeps_the_data` |
@@ -278,7 +279,7 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: disco di scorta (`kfs::add_spare`): se un disco si rompe, all'avvio o a sistema acceso, la scorta prende il suo posto da sola e i dati si ricostruiscono (stesso script, avvii 5 e 6);
    - fatto: verifica e ricostruzione vanno avanti in sottofondo, dal ciclo della scrivania: circa 4 ms per volta mentre si lavora, 40 ms a sistema fermo. All'avvio si controllano solo gli alberi dei metadati, non più tutti i dati;
    - fatto: un vecchio disco del pool che ricompare si riconosce dal GUID e non si scambia più per un membro;
-   - da fare: togliere un disco mancante senza metterne uno nuovo;
+   - fatto: un disco che manca si toglie anche senza metterne uno nuovo (`kfs::remove_disk`): i dati si ricostruiscono sui dischi rimasti. Se qualche file era solo lì si rifiuta (stesso script, avvii 6 e 7);
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
    - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
    - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
@@ -303,6 +304,7 @@ Prossimi, ordinati per beneficio diviso costo:
 - **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
 - **Verifica e ricostruzione:** la coda dei record da controllare sta in memoria (circa 100 byte per record). Dopo un riavvio la ricostruzione ricomincia da capo, ma riscrive solo ciò che manca. La raccolta dei metadati all'inizio del giro non è a passi.
+- **Togliere un disco (sano o mancante):** blocca il sistema fino alla fine, non è ancora a passi. Con meno dischi delle copie, le copie in più finiscono sullo stesso disco: tornano separate aggiungendone uno.
 - **Disco di scorta:** entra solo se è grande almeno quanto il disco rotto; con nessuna copia o parità i dati del disco rotto restano persi.
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.

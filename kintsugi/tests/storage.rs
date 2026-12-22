@@ -390,7 +390,13 @@ fn random_ops_raid_tiering_resize() {
             23 => {
                 if !removed && step > steps / 2 {
                     // Anche con stripe larghe quanto i dischi: si restringono.
-                    p.remove_device(3).unwrap();
+                    if rnd(2) == 0 && p.missing().is_empty() && !p.behind() {
+                        // Muore, e si toglie senza metterne uno nuovo.
+                        drop(p.detach_device(3).unwrap());
+                        p.remove_missing(3).unwrap();
+                    } else {
+                        p.remove_device(3).unwrap();
+                    }
                     removed = true;
                 }
             }
@@ -1267,5 +1273,79 @@ fn a_snapshot_can_go_away_while_a_disk_is_rebuilt() {
         }
         assert_eq!(p.read_file(fs, "/resta").unwrap(), pat(100_000, 77));
         assert_eq!(p.read_file(fs, "/altro").unwrap(), pat(100_000, 78));
+    }
+}
+
+/// Un disco rotto si toglie senza metterne uno nuovo: i dati si ricostruiscono sui dischi rimasti,
+/// e dopo può rompersene un altro.
+#[test]
+fn a_missing_disk_can_go_without_a_new_one() {
+    for (copies, parity, n) in [(2u8, 0u8, 3usize), (1, 1, 4), (1, 2, 5), (1, 1, 3)] {
+        let disks: Vec<Shared> = (0..n).map(|_| Shared::new(24 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let fs = p.create_fs("dati", props(copies, parity)).unwrap();
+        for i in 0..15 {
+            p.write_file(fs, &format!("/a{i}"), &pat(60_000, i)).unwrap();
+        }
+        p.snapshot(fs, "prima").unwrap();
+        for i in 0..5 {
+            p.unlink(fs, &format!("/a{i}")).unwrap();
+        }
+        p.sync().unwrap();
+        assert!(p.remove_missing(1).is_err(), "un disco sano si toglie con remove_device");
+        disks[1].0.borrow_mut().failed = true;
+        p.write_file(fs, "/dopo", &pat(60_000, 99)).unwrap();
+        p.sync().unwrap();
+        assert_eq!(p.missing(), [1]);
+        p.remove_missing(1).unwrap();
+        assert!(p.missing().is_empty() && p.devices()[1].2 && p.device_guid(1).is_none());
+        clean(&mut p);
+        // Il disco rotto che ritorna è un estraneo, e il pool non è degradato.
+        disks[1].0.borrow_mut().failed = false;
+        drop(p);
+        let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
+        assert!(p.missing().is_empty() && !p.behind());
+        // Di nuovo protetto: se ne rompe un altro.
+        disks[0].0.borrow_mut().failed = true;
+        for i in 5..15 {
+            assert_eq!(p.read_file(fs, &format!("/a{i}")).unwrap(), pat(60_000, i));
+        }
+        assert_eq!(p.read_file(fs, "/dopo").unwrap(), pat(60_000, 99));
+        let old = p.find("dati@prima").unwrap();
+        assert_eq!(p.read_file(old, "/a0").unwrap(), pat(60_000, 0));
+    }
+}
+
+/// Se qualche dato era solo sul disco che manca, non si toglie e niente cambia: il disco può ancora
+/// tornare. Cancellati i file toccati, si toglie.
+#[test]
+fn a_missing_disk_with_the_only_copy_stays() {
+    let disks: Vec<Shared> = (0..3).map(|_| Shared::new(24 * 256)).collect();
+    let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+    let fs = p.create_fs("dati", props(1, 0)).unwrap();
+    for i in 0..15 {
+        p.write_file(fs, &format!("/a{i}"), &pat(60_000, i)).unwrap();
+    }
+    p.sync().unwrap();
+    drop(p);
+    let mut p = mount(&[Some(&disks[0]), None, Some(&disks[2])]);
+    let lost: Vec<u64> = (0..15).filter(|i| p.read_file(fs, &format!("/a{i}")).is_err()).collect();
+    assert!(!lost.is_empty() && lost.len() < 15);
+    assert_eq!(p.remove_missing(1), Err(Error::Corrupt));
+    assert_eq!(p.missing(), [1]);
+    drop(p);
+    let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
+    for i in 0..15 {
+        assert_eq!(p.read_file(fs, &format!("/a{i}")).unwrap(), pat(60_000, i), "il disco è tornato");
+    }
+    drop(p);
+    let mut p = mount(&[Some(&disks[0]), None, Some(&disks[2])]);
+    for i in &lost {
+        p.unlink(fs, &format!("/a{i}")).unwrap();
+    }
+    p.remove_missing(1).unwrap();
+    clean(&mut p);
+    for i in (0..15).filter(|i| !lost.contains(i)) {
+        assert_eq!(p.read_file(fs, &format!("/a{i}")).unwrap(), pat(60_000, i));
     }
 }

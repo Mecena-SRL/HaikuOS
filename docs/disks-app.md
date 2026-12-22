@@ -131,6 +131,8 @@ Prossimi passi:
 
    Disco di scorta: in «Aggiungi un disco» la voce «Uso» sceglie fra «Più spazio» e «Di scorta» (`PoolReq::AddSpare` → `kfs::add_spare`). La scorta resta vuota e non conta nello spazio. Se un disco si rompe entra da sola, la pagina mostra l'avanzamento e un avviso dice quando il pool è di nuovo protetto. Si toglie in ogni momento. Schermate: `design/screens/disks/dischi_scorta_*`.
 
+   Togliere un disco che manca: «Togli dal pool» vale anche per lui. I suoi dati si ricostruiscono sui dischi rimasti e il pool torna senza avvisi; se alcuni file erano solo lì, si rifiuta e lo dice.
+
    Per il Server mancano: volumi con protezione, disco di scorta, SMART.
 3. Altri formati: exFAT in scrittura, immagini disco, clonazione.
 
