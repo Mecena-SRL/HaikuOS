@@ -3,7 +3,7 @@ name = "hgtk"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Le app GTK 3 con una finestra loro per aprire e salvare usano quella del sistema."
+description = "Le app GTK 3 aprono e salvano con la finestra del sistema; i giochi SDL 2 si vedono senza scheda video."
 
 [lib]
 crate-type = ["cdylib"]

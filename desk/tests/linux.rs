@@ -785,6 +785,7 @@ fn finestra_installa() {
     let t0 = Instant::now();
     for fine in [Step::Scheda, Step::Fatto] {
         while passo(&mut t) == Step::Lavora || passo(&mut t) == Step::Cerca {
+            assert!(fine == Step::Scheda || passo(&mut t) != Step::Cerca, "{}", app(&mut t).msg);
             assert!(t0.elapsed().as_secs() < secondi());
             t.wait(20);
             if fine == Step::Fatto && n.get() == 2 {

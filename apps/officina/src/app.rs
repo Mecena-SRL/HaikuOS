@@ -26,7 +26,7 @@ const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), (
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
 const GTK: &str = "librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base";
 /// Chi disegna finestre e sa parlare Wayland, col pacchetto che gli serve per farlo.
-const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5,qt5-xdgdesktopportal-platformtheme"), ("libqt6gui6", "qt6-wayland,qt6-xdgdesktopportal-platformtheme"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", "")];
+const FINESTRE: &[(&str, &str)] = &[("libgtk-3-0", GTK), ("libgtk-4-1", GTK), ("libqt5gui5", "qtwayland5,libqt5svg5,qt5-xdgdesktopportal-platformtheme"), ("libqt6gui6", "qt6-wayland,qt6-xdgdesktopportal-platformtheme"), ("libsdl2-2.0-0", ""), ("libsdl3-0", ""), ("libwayland-client0", ""), ("libreoffice-core", "libreoffice-gtk3,libreoffice-l10n-it,librsvg2-common,gsettings-desktop-schemas,language-pack-gnome-it-base")];
 /// Chi sa solo parlare X11.
 const X11: &[&str] = &["libx11-6", "libxcb1"];
 /// Quello che a un'app con le finestre qui non serve: la scheda video, i servizi di sistema.
@@ -45,14 +45,14 @@ fi
 [ ! -e "$d/gschemas.compiled" ] || export GSETTINGS_SCHEMA_DIR="$d"
 [ ! -s "$d/loaders.cache" ] || export GDK_PIXBUF_MODULE_FILE="$d/loaders.cache"
 export XCURSOR_PATH=/usr/share/icons XCURSOR_THEME=haiku XDG_DATA_DIRS="$d:/usr/share" GSETTINGS_BACKEND=keyfile GIO_USE_VFS=local NO_AT_BRIDGE=1 GTK_CSD=0 GTK_A11Y=none
-export GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software
+export GDK_BACKEND=wayland GSK_RENDERER=cairo QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software QT_WAYLAND_DISABLE_WINDOWDECORATION=1 SDL_VIDEODRIVER=wayland SDL_RENDER_DRIVER=software SAL_USE_VCLPLUGIN=gtk3
 # Per aprire e salvare si chiede al sistema (cushion/src/dbus.rs).
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" GTK_USE_PORTAL=1 GDK_DEBUG=portals QT_QPA_PLATFORMTHEME=xdgdesktopportal
-[ ! -e $L/libgtk-3.so.0 ] || export LD_PRELOAD=/usr/lib/haiku/hgtk.so
+export LD_PRELOAD=/usr/lib/haiku/hgtk.so
 exec "PROGRAMMA" "$@"
 "#;
 
-/// Le app GTK 3 con una finestra loro per i file (`apps/hgtk`).
+/// La finestra per i file delle app GTK 3 e l'immagine dei giochi SDL 2 (`apps/hgtk`).
 const HGTK: &[u8] = include_bytes!("../../bin/hgtk-x86_64.so");
 
 /// Un file dell'app: byte già pronti, o dove trovarli.
@@ -246,6 +246,12 @@ impl Fabbrica {
     fn alternative(&mut self, script: &str) {
         let script = script.replace("\\\n", " ");
         let var: Vec<(&str, &str)> = script.lines().filter_map(|l| l.trim().split_once('=')).filter(|(k, v)| !v.is_empty() && k.bytes().chain(v.bytes()).all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c))).collect();
+        // `ucf --three-way "/usr/lib/x.conf" "/etc/x.conf"`: un file da copiare fra le impostazioni.
+        self.alt.extend(script.lines().filter_map(|l| {
+            let mut w = l.trim().strip_prefix("ucf ")?.split_whitespace().filter(|w| !w.starts_with('-')).map(|w| w.trim_matches('"').strip_prefix('/').filter(|w| !w.contains('$')));
+            let (a, l) = (w.next()??, w.next()??);
+            Some((l.into(), a.into()))
+        }));
         for l in script.lines().filter(|l| l.contains("alternatives")) {
             let l = var.iter().fold(l.to_string(), |l, (k, v)| l.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v));
             let w: Vec<&str> = l.split_whitespace().collect();
@@ -434,7 +440,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             p.anche.iter().filter(|n| cat.p.contains_key(*n)).for_each(|n| serve += &format!("{n},"));
             let (nome, versione, cosa) = (p.nome.clone(), p.versione.clone(), p.cosa.clone());
             fuori = fab.progetto(p);
-            (nome, Pacchetto { versione, serve, offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa })
+            (nome, Pacchetto { versione, serve, suoi: Vec::new(), offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa })
         }
         (Some(b), _) => {
             let t = membro(b, b"control.tar")?;
@@ -471,6 +477,8 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         fab.finestre = true;
         resto = cat.dipendenze(&[], &format!("{},{}", p.serve, sue.join(",")), &gia(&[]))?;
     }
+    let suoi: Vec<&str> = p.suoi.iter().filter(|n| cat.p.contains_key(*n)).map(|n| &n[..]).collect();
+    resto.extend(cat.dipendenze(&[], &suoi.join(","), &gia(&resto))?);
     resto.extend(cat.dipendenze(&[], SEMPRE, &gia(&resto))?);
     if resto.iter().any(|r| r == "libc6") {
         resto.push("libc-bin".into());
@@ -505,6 +513,11 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         let f = fab.metti(b, if file.contains("/libc-bin_") { LINGUA } else { "" })?;
         if fab.debs.len() == 1 {
             fuori = f; // icona e scheda contano solo dal pacchetto scelto
+        } else {
+            // O dai suoi pezzi (`openttd-data`), e l'icona che la scheda nomina da chi ce l'ha.
+            let suo = file.rsplit('/').next().and_then(|n| n.strip_prefix(&nome)).is_some_and(|n| n.starts_with('-'));
+            let segno = fuori.iter().filter(|(n, _)| n.ends_with(".desktop")).find_map(|(_, d)| Some(format!("/{}.", std::str::from_utf8(d).ok()?.lines().find_map(|l| l.strip_prefix("Icon="))?)));
+            fuori.extend(f.into_iter().filter(|(n, _)| suo || segno.as_ref().is_some_and(|s| n.contains(s))));
         }
         // Una scheda che non vive nel Terminale, e solo le finestre di una volta.
         if fab.debs.len() == 1 && x11 && !fab.finestre && scheda_app(&fuori).is_some_and(|d| !d.2) {
@@ -551,7 +564,9 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
             altri.into_iter().for_each(|c| cmd.extend(c));
         }
     }
-    let primo = desk.as_ref().map(|d| d.1.clone()).filter(|e| cmd.contains(e)).or_else(|| cmd.get(&nome).cloned()).or_else(|| cmd.iter().min_by_key(|c| (c.contains('/'), c.len())).cloned());
+    let primo = desk.as_ref().map(|d| d.1.clone()).filter(|e| cmd.contains(e)).or_else(|| cmd.get(&nome).cloned())
+        // `libreoffice-writer` si apre con `lowriter`.
+        .or_else(|| cmd.iter().find(|c| nome.rsplit_once('-').is_some_and(|n| c.ends_with(n.1))).cloned()).or_else(|| cmd.iter().min_by_key(|c| (c.contains('/'), c.len())).cloned());
     let primo = primo.ok_or_else(|| format!("«{nome}» non è un programma: è una libreria o una raccolta di dati."))?;
 
     let mut icona = String::new();
@@ -622,5 +637,7 @@ mod tests {
         assert_eq!(f.alt[0], ("usr/bin/awk".into(), "usr/bin/mawk".into()));
         assert_eq!(f.alt[2].1, "usr/bin/automake-1.16");
         assert_eq!(f.alt.len(), 3);
+        f.alternative("\tucf --three-way \"/usr/lib/a.xcd\" \"/etc/a.xcd\"\nucfr --force a \"/etc/a.xcd\"\nucf $a /etc/b");
+        assert_eq!(f.alt[3..], [("etc/a.xcd".into(), "usr/lib/a.xcd".into())]);
     }
 }

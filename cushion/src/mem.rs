@@ -58,6 +58,8 @@ pub struct Mem {
     pages: BTreeMap<u64, Rc<Page>>,
     /// Indirizzi la cui pagina va rimessa nelle tabelle della CPU (`Machine::map`).
     pub dirty: Vec<u64>,
+    /// Pagine che si vedono anche altrove (`twin`).
+    twins: Vec<(u64, u64)>,
     pub brk: (u64, u64),
     /// Dove sta la pagina dell'ora (`Session::clock`), se c'è.
     pub vdso: u64,
@@ -186,6 +188,15 @@ impl Mem {
         Ok(())
     }
 
+    /// In `a` si vede la stessa pagina di `b`. Alla prossima scrittura in `b` quella di `a` va via, e si chiede di nuovo.
+    pub fn twin(&mut self, a: u64, b: u64) -> bool {
+        let Some(p) = self.pages.get(&b).cloned() else { return false };
+        self.dirty.push(b);
+        self.twins.retain(|t| *t != (b, a));
+        self.twins.push((b, a));
+        self.put(a, p).is_ok()
+    }
+
     /// La pagina di `a`, se la zona permette `need`; nata adesso se mancava. Per scrivere dev'essere sua.
     fn page(&mut self, a: u64, need: u8) -> Result<&mut Rc<Page>, i64> {
         let a = a & !(PAGE - 1);
@@ -198,6 +209,15 @@ impl Mem {
                 return Err(LATER);
             }
             self.put(a, Page::zero())?;
+        }
+        if need & W != 0 && !self.twins.is_empty() {
+            let old = self.pages.get(&a).cloned();
+            for t in self.twins.extract_if(.., |t| t.0 == a) {
+                if self.pages.get(&t.1).zip(old.as_ref()).is_some_and(|(x, y)| Rc::ptr_eq(x, y)) {
+                    self.pages.remove(&t.1);
+                    self.dirty.push(t.1);
+                }
+            }
         }
         let p = self.pages.get_mut(&a).ok_or(EFAULT)?;
         if need & W != 0 && Rc::strong_count(p) > 1 {
