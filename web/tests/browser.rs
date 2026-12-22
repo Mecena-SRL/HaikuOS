@@ -8,6 +8,7 @@ use web::dom::NodeId;
 use web::host::input::{Act, Ask, Mods};
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::{ApproxMeasure, Item};
+use core::sync::atomic::AtomicUsize;
 
 struct Site;
 
@@ -269,10 +270,16 @@ fn script_eseguiti_e_pagina_aggiornata() {
 }
 
 #[test]
-fn script_enormi_saltati() {
-    let (mut b, mut c) = nuovo();
-    go(&mut b, &mut c, "https://grosso.test");
-    assert!(!testo(&b).contains("ESEGUITO"));
+fn programma_enorme() {
+    // Con poca memoria libera non parte, e la pagina resta.
+    static POCA: AtomicUsize = AtomicUsize::new(100 << 20);
+    for poca in [false, true] {
+        let (mut b, mut c) = nuovo();
+        b.setup = poca.then_some(|it| it.free = &POCA);
+        go(&mut b, &mut c, "https://grosso.test");
+        assert_eq!(testo(&b).contains("ESEGUITO"), !poca);
+        assert_eq!(b.console.iter().any(|r| r.contains("Out of memory")), poca, "{:?}", b.console);
+    }
 }
 
 #[test]

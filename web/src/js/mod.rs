@@ -2143,6 +2143,8 @@ impl Interp {
     }
     /// Analizza e compila; un errore di sintassi diventa un'eccezione.
     pub fn compile(&mut self, src: Source, goal: Goal, outer: Option<Rc<EvalScope>>) -> Result<(Rc<Code>, parse::ModInfo), Value> {
+        // L'albero e il codice prendono una ventina di volte il testo.
+        self.room(src.text.len() * 24, "Out of memory: the script is too large")?;
         let src = Rc::new(src);
         let r = parse::parse(&src.text, &mut self.atoms, goal, self.floor).and_then(|(f, i)| compile::compile(f, &mut self.atoms, src.clone(), outer, self.floor).map(|c| (c, i)));
         r.map_err(|e| self.syntax_error(&e))

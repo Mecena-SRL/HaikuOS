@@ -333,7 +333,7 @@ impl Interp {
                 None => self.module_text(&u, Err(&alloc::format!("Failed to fetch dynamically imported module: {u}"))),
             },
             What::Sheet(n, id) => {
-                let css = good.filter(|a| a.body.len() <= MAX_CSS).map(|a| (a.text(), Url::parse(&a.url)));
+                let css = good.filter(|a| a.body.len() <= MAX_CSS && self.room(a.body.len() * 18, "").is_ok()).map(|a| (a.text(), Url::parse(&a.url)));
                 let css = css.map(|(t, u)| match u {
                     Ok(u) => {
                         self.host.imports(n, &t, &u, Some(id));
