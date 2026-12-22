@@ -173,6 +173,7 @@ pub enum Sym {
     // Tasti di sistema dell'intestazione: barra laterale e ispettore (Ivan 21/12/2026).
     Lato,
     Ispettore,
+    Sotto,
     /// Comprimi ed Estrai (menu del file).
     Archivio,
     /// Apri con: riquadro con la freccia che esce (anteprima rapida).
@@ -859,6 +860,7 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Bubble => "messaggio",
         Sym::Lato => "pannello",
         Sym::Ispettore => "ispettore",
+        Sym::Sotto => "pannello-sotto",
         Sym::Archivio => "archivio",
         Sym::Vassoio => "vassoio",
         Sym::Invia => "invia",

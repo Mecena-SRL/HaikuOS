@@ -101,6 +101,10 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 
 **Il bordo si trascina** (22/12/2026, `ui::posto`/`ui::bordo`, `Drag::Bordo` in `desk.rs`). Nel vuoto fra il posto e l'opera il puntatore diventa la freccia doppia e compare una maniglia, di luce mentre si tira; due clic rimettono la misura di partenza. La larghezza la tiene il sistema, app per app (riga `posti` dei tavoli salvati): barra 160-400, ispettore 220-480, all'opera sempre 320 (`haiku_testo::posti::larghezze`, una regola per tutti). Le app interne la chiedono con `ui::larghi(p, w, su)`; quelle a cuore la ricevono come `K_SYS | SYS_LATI | l << 12 | r` e `Posti` fa il resto.
 
+**Il posto sotto** (22/12/2026, `ui::sotto`, prima app il terminale di File). Un'isola uguale agli altri posti, dalla barra laterale al bordo destro: nome in occhiello, × e il suo tasto nel titolo (`pannello-sotto`) prima di quello dell'ispettore. Parte da un terzo dell'opera (al più 260), il bordo la tira da 120 in su, due clic sulla testa la portano a tutta altezza e la rimettono com'era. `ui::alto(p, h)` dà l'altezza scelta, `ui::sotto(p, ic, col, nome, th)` disegna e dà il dentro e la ×, `ui::sopra(p, r, k, th)` è la barra o l'ispettore che passa sopra l'opera dove non ci stanno.
+
+**Chi ha un posto lo dichiara**: `App::lati` = barra, ispettore, sotto, ognuno col verbo di menu che lo apre e se è aperto. Da lì il sistema fa i tasti nel titolo, F9 e Ctrl+Alt+I, anche nelle app che non li ascoltano (Impostazioni, Server, Caratteri).
+
 **Zona che scorre** (comando 15, `draw::scorre` … `scorsa`): ritaglio, spostamento e barra di scorrimento li fa il sistema, i clic tornano al loro posto. La usano la barra laterale e le righe del Gestionale.
 
 **Domande**: `draw::domanda` (velo, foglietto con curva 14), poi `campo` e i due pulsanti, «Annulla» a sinistra e il verbo a destra.

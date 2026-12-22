@@ -546,7 +546,7 @@ impl App for Appunti {
         self.save(cx);
         used
     }
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
         self.d.lati
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {

@@ -39,9 +39,13 @@ document.body.insertAdjacentHTML('beforeend', [
   ['banco-registra', 'Registra', 'Gli ingressi coi loro livelli, chi suona al centro con le prove aperte sotto, che cosa sente in cuffia a destra. Il corallo è solo ciò che si registra adesso.', registraB('notte'), 1],
   ['banco-mixa', 'Mixa', 'Sopra il volume del brano con l\'obiettivo, al centro il mixer coi gruppi chiusi, a destra il canale scelto con un effetto aperto per volta.', mixaB('notte'), 1],
   ['banco-semplice', 'Semplice: Crea', 'La stessa finestra e lo stesso brano: sopra le tracce, sotto lo strumento da suonare, col suo disegno.', creaS('giorno'), 1],
-  ['banco-semplice-registra', 'Semplice: Registra', 'Un pulsante, il testo da cantare, le prove.', registraS('notte'), 1],
+  ['banco-semplice-registra', 'Semplice: Registra', 'Il testo da cantare, il pulsante, le prove da evidenziare.', registraS('notte'), 1],
+  ['prove-cartella', 'Le prove, una cartella', 'Chiusa è una traccia sola, premendo un blocco si sfogliano le prove di quella frase, aperta si scelgono i blocchi.', cartellaP('notte'), 1],
+  ['prove-testo', 'Le prove col testo, sopra il banco', 'L\'evidenziatore sulle parole, il brano in piccolo per sapere dove sei. Dietro il lavoro resta.', proveSopra('giorno'), 1],
+  ['banco-giri', 'I giri accanto al brano', 'Stesse tracce, stesse altezze: a sinistra i giri da lanciare, a destra il brano.', giriB('notte'), 1],
   ['banco-semplice-mixa', 'Semplice: Mixa', 'Un cursore a testa, sala ed eco; a destra il carattere di tutto il brano.', mixaS('notte'), 1],
   ['banco-semplice-sotto', 'Semplice: il pannello sotto', 'La batteria da toccare, le note della scala coi nomi, i passi col batterista.', sottoS('notte'), 1],
+  ['banco-strumenti', 'Semplice: pianoforte, basso, archi', 'Ogni strumento col suo disegno: tasti, corde a distanze vere, tastiera senza tasti coi nomi delle note.', sottoS('notte', ['piano', 'basso', 'archi']), 1],
   ['banco-pagine', 'Lo spartito a pagine', 'La carta resta carta anche di sera: è quella che si stampa.', bancoPagine('giorno'), 1],
 ].map(([id, t, d, h, l]) => '<section class="tavola' + (l ? ' larga' : '') + '" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
 document.documentElement.dataset.pronto = '1';
