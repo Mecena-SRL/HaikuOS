@@ -35,7 +35,7 @@ pub struct Inizio {
 impl Inizio {
     /// `None` se l'app `k` non ha modelli.
     pub fn di(k: AppKind, fs: &Fs, ora: u32) -> Option<Inizio> {
-        if !matches!(k, AppKind::Documents | AppKind::Griglia | AppKind::Scena) {
+        if !matches!(k, AppKind::Documents | AppKind::Griglia | AppKind::Scena | AppKind::Diapason) {
             return None;
         }
         let vuoto = Desk::make_app(k, None, fs);
