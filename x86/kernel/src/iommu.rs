@@ -6,8 +6,10 @@
 //! Formati in `haiku_mk::vtd`. Attivo solo con la feature `iommu` finché non è provato su hardware
 //! vero (**da verificare**: RMRR del firmware, dispositivi dietro ponti PCIe).
 
+use haiku_gpu::host::Host;
 use haiku_mk::vtd::{self, Pages, R, W};
 
+use crate::gpus::Kern;
 use crate::mem;
 
 const GB4: u64 = 4 << 30;
@@ -67,10 +69,7 @@ fn wait(mut ok: impl FnMut() -> bool) -> bool {
 
 /// Le tabelle devono arrivare in memoria prima che l'IOMMU le legga (se non è coerente).
 fn flush(pa: u64) {
-    for l in (0..4096).step_by(64) {
-        unsafe { core::arch::asm!("clflush [{}]", in(reg) pa + l, options(nostack)) };
-    }
-    unsafe { core::arch::asm!("mfence", options(nostack)) };
+    Kern.clean(pa as usize, 4096);
 }
 
 /// Comando globale: imposta `bit` (insieme a quelli già attivi) e attende lo stato.

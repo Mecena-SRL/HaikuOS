@@ -47,16 +47,46 @@ pub struct Disk {
     pub info: DiskInfo,
     /// Disco di avvio del sistema: si guarda, non si scrive.
     pub boot: bool,
+    /// Non risponde più: si guarda soltanto, senza interrogarlo.
+    pub dead: bool,
+    /// Salute SMART, se il disco la dà.
+    pub smart: Option<crate::smart::Smart>,
     pub dev: Dev,
     pub view: View,
     pub health: Option<Health>,
     pub ops: Vec<Op>,
 }
 
+/// Al posto di un disco rotto: ha la sua taglia e rifiuta tutto.
+struct Mute(u64);
+
+impl kintsugi::BlockDevice for Mute {
+    fn blocks(&self) -> u64 {
+        self.0
+    }
+    fn read(&mut self, _: u64, _: &mut [u8]) -> Result<(), kintsugi::dev::DevError> {
+        Err(kintsugi::dev::DevError)
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), kintsugi::dev::DevError> {
+        Err(kintsugi::dev::DevError)
+    }
+    fn flush(&mut self) -> Result<(), kintsugi::dev::DevError> {
+        Err(kintsugi::dev::DevError)
+    }
+}
+
 impl Disk {
     pub fn new(info: DiskInfo, dev: Dev, protected: BTreeSet<Guid>) -> Disk {
         let (view, health) = View::load(&dev, protected);
-        Disk { info, boot: false, dev, view, health, ops: Vec::new() }
+        Disk { info, boot: false, dead: false, smart: None, dev, view, health, ops: Vec::new() }
+    }
+
+    /// Un disco che non risponde più, di `blocks` blocchi da 4 KB: compare nell'elenco ma nessuno lo
+    /// interroga (ogni tentativo può bloccare per secondi).
+    pub fn dead(info: DiskInfo, blocks: u64) -> Disk {
+        let mut d = Disk::new(info, crate::sector::share(Box::new(Mute(blocks))), BTreeSet::new());
+        (d.dead, d.view.busy) = (true, true);
+        d
     }
 
     /// Disco di avvio: in sola lettura in tutta l'app, mai nel pool.
@@ -418,6 +448,9 @@ impl App {
             _ => {}
         }
         let Some(d) = self.cur() else { return };
+        if d.dead && t != Tool::Pool {
+            return self.err("Questo disco non risponde più");
+        }
         if d.boot && !matches!(t, Tool::FirstAid | Tool::Pool) {
             return self.err("È il disco di avvio del sistema: in sola lettura");
         }

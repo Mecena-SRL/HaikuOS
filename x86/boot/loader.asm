@@ -73,6 +73,7 @@ _start:
     mov dword [0x630], 0                           ; niente firmware finché non copiato
     mov dword [0x640], 0                           ; niente RSDP finché non trovata
     mov dword [0x680], 0                           ; niente archivio d'installazione
+    mov dword [0x690], 0                           ; driver delle schede grafiche accesi
     mov dword [fw_start], 0
     mov dword [in_start], 0
     mov dword [in_end], 0
@@ -128,6 +129,13 @@ _start:
     mov ebp, 1
     jmp .next
 .not_mod:
+    cmp eax, 1                                     ; riga di comando "base": grafica di base (drivers.rs)
+    jne .not_cmd
+    cmp dword [esi + 8], 'base'
+    jne .next
+    mov dword [0x690], 'BASE'
+    jmp .next
+.not_cmd:
     cmp eax, 14                                    ; RSDP ACPI 1.0 (14) o 2.0 (15) da UEFI: copiata a 0x648
     je .rsdp
     cmp eax, 15
