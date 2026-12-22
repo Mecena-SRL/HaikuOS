@@ -1081,6 +1081,25 @@ fn main() {
         }
         shot(&mut d, &dir, "lente_aperta");
     }
+    if want("riquadro") {
+        // Il messaggio di Posta: testo a più righe del sistema, una citazione, un tratto scelto.
+        let mut d = new(12);
+        d.open(AppKind::Mail, None);
+        d.settle();
+        d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+        d.key(Key::Tab, Mods::NONE);
+        d.key(Key::Tab, Mods::NONE);
+        shot(&mut d, &dir, "riquadro_vuoto");
+        for t in ["> Ci vediamo domani alla stazione?", "> Porto io i biglietti.", "", "Ciao Anna, va benissimo: arrivo col treno delle nove e ti aspetto davanti all'edicola, così facciamo colazione insieme prima di partire. Se piove ci troviamo dentro, vicino al tabellone.", "", "A domani"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        shot(&mut d, &dir, "riquadro");
+        for k in [Key::Up, Key::Up, Key::Up, Key::Up] {
+            d.key(k, Mods { shift: true, ..Mods::NONE });
+        }
+        shot(&mut d, &dir, "riquadro_scelto");
+    }
     if want("campi") {
         // Casella di Cerca nel titolo con la × sotto il puntatore, una parola scelta; Indice; rinominare.
         let mut d = new(12);

@@ -823,7 +823,7 @@ impl Desk {
                 self.cerca_su(i, !chiudi);
                 // Il clic mette il cursore dov'è (le app a cuore scrivono sempre in fondo).
                 if let Some(c) = self.wins[i].app.cerca_mut().filter(|c| !lente && c.sotto(self.mx, self.my)) {
-                    c.premi(self.mx, self.mods.shift, self.last_click.3);
+                    c.premi(self.mx, self.my, self.mods.shift, self.last_click.3);
                     self.drag = Drag::Campo { id, x: self.mx, y: self.my };
                 }
                 self.process_reqs();
