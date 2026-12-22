@@ -13,11 +13,27 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
    **Da un link GitHub** (`apps/officina/src/progetto.rs`): chiede a GitHub l'ultima versione (o quella del link `…/releases/tag/v1`),
    sceglie dal nome il file per Linux a 64 bit (archivio, programma da solo o `.deb`), lo scarica in TLS, ne controlla l'impronta,
    lo mette in `opt/nome`, trova i programmi e da `DT_NEEDED` i pacchetti Ubuntu con le librerie che mancano. La scheda dice
-   da chi viene, perché qui una firma non c'è. Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
+   da chi viene, perché qui una firma non c'è. Se l'autore non ha pubblicato niente di pronto, si compila (sotto). Prove: `x86/scripts/github-finto.py` (`GITHUB_FINTO=porta test-app-linux.sh github.com/chi/cosa`).
 2. **La scrivania** (`desk/src/officina.rs`) riceve il file a pezzi e lo scrive sul disco man mano: 100 MB non passano mai
    tutti dalla memoria. Alla fine lo firma con una chiave di questo computer (`/Library/PackageKey`): da lì in poi, se
    cambia un byte, l'app non parte. Un `.hlw` fatto altrove si rifiuta: si reinstalla col suo nome.
 3. **In Applicazioni** l'app è un file `.hlw`. Nel Cestino è disinstallata, e con lei se ne vanno le sue librerie.
+
+**Compilare da GitHub** (`apps/officina/src/cantiere.rs`). Riconosce il progetto dai file che ha in cima e lo dice nella scheda,
+con linguaggio e peso, prima di cominciare. Il cantiere sta tutto nella memoria dell'officina e sparisce con lei: in Applicazioni
+arriva solo il programma con le sue librerie.
+
+| Linguaggio | Lo riconosce da | Attrezzi | RAM |
+|---|---|---|---|
+| C e C++ | `configure`, `autogen.sh`, `CMakeLists.txt`, `meson.build`, `Makefile` | gcc e le librerie `-dev` di Ubuntu | 1 GB |
+| Go | `go.mod` | Go da proxy.golang.org | 2 GB |
+| Rust | `Cargo.toml` | Rust stabile da static.rust-lang.org | 3 GB |
+
+La rete c'è solo per scaricare (`cargo fetch`, `go mod download`, impronte controllate da loro); **il codice del progetto si
+compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatrix, htop, nnn, jq (C), hexyl (Rust), glow (Go).
+
+**Non si compila (e lo dice):** librerie, programmi con le finestre, siti e servizi, app per telefono, moduli del kernel, Docker,
+progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: usa socket Unix con nome.
 
 **Dipendenze:** ogni app porta dentro le sue, quindi non esistono versioni che si accumulano o si rompono a vicenda. Il
 doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali
