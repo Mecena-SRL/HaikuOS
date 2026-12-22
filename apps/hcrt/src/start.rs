@@ -15,6 +15,9 @@ unsafe extern "C" fn begin(peb: usize, list: *const usize) -> usize {
     SLOT = TlsAlloc();
     low::init();
     stdlib::init();
+    for i in 0..*list.add(1) { seh::module(*list.add(2 + 2 * i)); }
+    seh::module(*((peb + 0x10) as *const usize));
+    HaikuFault(seh::haiku_fault as *const () as usize);
     type Main = unsafe extern "C" fn(usize, u32, usize) -> i32;
     for i in 0..*list.add(1) {
         let (base, main) = (*list.add(2 + 2 * i), *list.add(3 + 2 * i));
@@ -188,16 +191,13 @@ c! {
     fn _lock(_n: i32) { LOCK.take(); }
     fn _unlock(_n: i32) { LOCK.leave(); }
 
-    // Eccezioni: non ci sono ancora. Chi ne lancia una finisce con un messaggio.
-    fn __C_specific_handler(_r: usize, _f: usize, _c: usize, _d: usize) -> i32 { 1 }
-    fn __CxxFrameHandler3(_r: usize, _f: usize, _c: usize, _d: usize) -> i32 { 1 }
-    fn __CxxFrameHandler4(_r: usize, _f: usize, _c: usize, _d: usize) -> i32 { 1 }
-    fn _CxxThrowException(_o: usize, _t: usize) -> ! { io::flush_all(); RaiseException(0xE06D_7363, 1, 0, 0) }
-    fn _XcptFilter(_c: u32, _p: usize) -> i32 { 0 }
-    fn _seh_filter_exe(_c: u32, _p: usize) -> i32 { 0 }
-    fn _seh_filter_dll(_c: u32, _p: usize) -> i32 { 0 }
-    fn __std_terminate() -> ! { abort() }
-    fn terminate() -> ! { abort() }
+    /// Un errore della CPU nel programma: se ha un `signal` per quello, glielo si dà.
+    fn _seh_filter_exe(c: u32, _p: usize) -> i32 {
+        let s = match c { 0xC000_0005 => 11, 0xC000_001D | 0xC000_0096 => 4, 0xC000_008D..=0xC000_0095 => 8, _ => return 0 };
+        match SIGNALS[s] { 0 => 0, 1 => -1, f => { SIGNALS[s] = 0; core::mem::transmute::<usize, unsafe extern "C" fn(i32)>(f)(s as i32); -1 } }
+    }
+    fn _seh_filter_dll(c: u32, p: usize) -> i32 { _seh_filter_exe(c, p) }
+    fn _XcptFilter(c: u32, p: usize) -> i32 { _seh_filter_exe(c, p) }
     fn __std_exception_copy(a: *const [usize; 2], b: *mut [usize; 2]) { *b = [if (*a)[1] & 255 != 0 { string::_strdup((*a)[0] as *const u8) as usize } else { (*a)[0] }, (*a)[1]]; }
     fn __std_exception_destroy(a: *mut [usize; 2]) { if (*a)[1] & 255 != 0 { stdlib::free((*a)[0] as *mut u8); } *a = [0; 2]; }
     fn __std_type_info_destroy_list(_l: usize) {}

@@ -115,6 +115,11 @@ pub struct Painter<'a> {
     /// I controlli disegnati dentro il foglio `strato`: il sistema ridisegna quando il puntatore ci passa.
     pub caldi: Vec<(u32, Rect, bool)>,
     pub strato: u32,
+    /// I bordi che si trascinano (`ui::bordo`): foglio, quale lato (0 barra laterale, 1 ispettore), dove, colonna.
+    pub bordi: Vec<(u32, u8, Rect, i32)>,
+    /// Le larghezze dei lati scelte dalla persona per l'app che disegna (0 = di partenza), e il bordo che tira ora.
+    pub posti: [i32; 2],
+    pub tira: Option<u8>,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
     /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
@@ -147,7 +152,7 @@ fn stendi(riga: &mut [u32], c: Color, a: u32) {
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, mano: None, caldi: Vec::new(), strato: 0, alpha_dst: false, slant: 0, fonts, impronte: None, coperto: Rect::default() }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, mano: None, caldi: Vec::new(), strato: 0, bordi: Vec::new(), posti: [0; 2], tira: None, alpha_dst: false, slant: 0, fonts, impronte: None, coperto: Rect::default() }
     }
 
     /// Mentre si contano le impronte: `r` (pixel) sarà coperto da un disegno deciso da `v` e basta.

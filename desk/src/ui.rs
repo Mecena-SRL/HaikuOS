@@ -293,6 +293,32 @@ pub fn isola(p: &mut Painter, col: Rect, th: &Theme) -> Rect {
     r
 }
 
+/// Larghezza di barra laterale e ispettore a fianco in un foglio largo `w` (`su` = quali si vedono).
+pub fn larghi(p: &Painter, w: i32, su: [bool; 2]) -> [i32; 2] {
+    haiku_testo::posti::larghezze(w, [LATO, ISPETTORE], p.posti, su)
+}
+
+/// L'isola di un posto a fianco (`k` 0 barra laterale, 1 ispettore): il suo bordo si trascina.
+pub fn posto(p: &mut Painter, k: u8, col: Rect, th: &Theme) -> Rect {
+    bordo(p, k, col, th);
+    isola(p, col, th)
+}
+
+/// Il bordo del posto `k` nella colonna `col`, nel vuoto accanto all'isola: lo tira il sistema
+/// (`Drag::Bordo`), l'app riceve solo la larghezza nuova. Sotto il puntatore mostra una maniglia.
+pub fn bordo(p: &mut Painter, k: u8, col: Rect, th: &Theme) {
+    let x = if k == 0 { col.r() - ISOLA } else { col.x };
+    let aria = if th.row_h >= 44 { 8 } else { 2 };
+    let zona = Rect::new(x - aria, col.y, ISOLA + 2 * aria, col.h);
+    let (sopra, tira) = (p.tocco(zona) > 0, p.tira == Some(k));
+    if p.strato != 0 {
+        p.bordi.push((p.strato, k, p.dev(zona), col.w));
+    }
+    if sopra || tira {
+        p.rrect(Rect::new(x + 1, col.cy() - 18, ISOLA - 2, 36), 2, if tira { th.accent } else { th.text3 });
+    }
+}
+
 /// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
 pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
     p.text_fit(x, y, th.fs_small, &s.to_uppercase(), th.accent, w, Weight::Bold);

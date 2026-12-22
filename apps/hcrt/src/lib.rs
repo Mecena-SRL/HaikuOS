@@ -3,7 +3,7 @@
 //! quindi un suo difetto non tocca il sistema. Sotto usa solo `kernel32`.
 //!
 //! Due scelte nostre: il testo stretto è sempre UTF-8, e scrivendo «\n» resta «\n» (leggendo in modo testo
-//! «\r\n» diventa «\n»). Mancano: eccezioni C++, numeri larghi 80 bit, finestre di debug.
+//! «\r\n» diventa «\n»). Mancano: numeri larghi 80 bit, finestre di debug.
 #![no_std]
 #![no_builtins]
 #![allow(non_snake_case, non_upper_case_globals, clippy::missing_safety_doc, static_mut_refs)]
@@ -13,6 +13,12 @@ extern crate alloc;
 macro_rules! c {
     ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => {
         $($(#[$m])* #[no_mangle] pub unsafe extern "C" fn $n($($a: $t),*) $(-> $r)? $b)*
+    };
+}
+/// Come `c!`, per le funzioni di sistema che si fanno qui: `Nome` esce come `k_Nome`, dove la cerca `pe.rs`.
+macro_rules! k {
+    ($($(#[$m:meta])* fn $n:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $b:block)*) => {
+        $($(#[$m])* #[export_name = concat!("k_", stringify!($n))] pub unsafe extern "C" fn $n($($a: $t),*) $(-> $r)? $b)*
     };
 }
 /// Funzioni con argomenti variabili: li mettono in fila sullo stack e passano il loro indirizzo a `$to`.
@@ -29,10 +35,12 @@ macro_rules! variadic {
     };
 }
 
+mod cxx;
 mod fmt;
 mod io;
 mod low;
 mod math;
+mod seh;
 mod start;
 mod stdlib;
 mod string;
@@ -88,7 +96,12 @@ extern "system" {
     pub fn Sleep(ms: u32);
     pub fn TlsAlloc() -> u32;
     pub fn GetCurrentProcessId() -> u32;
-    pub fn RaiseException(code: u32, flags: u32, n: u32, args: usize) -> !;
+}
+// Nostre: chi riceve gli errori della CPU, e la fine per un'eccezione che nessuno ha preso.
+#[link(name = "ntdll", kind = "raw-dylib")]
+extern "system" {
+    pub fn HaikuFault(to: usize);
+    pub fn HaikuDie(code: u32, at: usize, a: usize, b: usize) -> !;
 }
 #[link(name = "bcryptprimitives", kind = "raw-dylib")]
 extern "system" {
@@ -111,9 +124,11 @@ unsafe impl GlobalAlloc for Heap {
 #[global_allocator]
 static HEAP: Heap = Heap;
 
-/// La cerca `alloc`, compilata per chi ha le eccezioni: qui un panic chiude il programma.
+/// Il gestore delle nostre funzioni: lascia passare le eccezioni del programma. Un panic qui lo chiude.
 #[no_mangle]
-extern "C" fn rust_eh_personality() {}
+extern "C" fn rust_eh_personality() -> i32 {
+    1
+}
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     // SAFETY: non torna.
@@ -135,6 +150,10 @@ pub struct Thread {
     pub token: *mut u8,
     pub tm: [i32; 9],
     pub text: [u8; 128],
+    /// `catch` in corso, l'eccezione dell'ultimo, e quante sono in volo.
+    pub catches: *mut cxx::Active,
+    pub current: *mut seh::Record,
+    pub flying: i32,
 }
 pub static mut SLOT: u32 = 0;
 
