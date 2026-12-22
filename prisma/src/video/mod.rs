@@ -17,6 +17,7 @@ pub mod h265;
 pub mod hkv;
 pub mod vp8;
 mod vp8tab;
+pub mod av1;
 pub mod vp9;
 pub mod yuv;
 
@@ -240,7 +241,11 @@ impl Movie {
         let ms = track.duration_ms.max(Movie::at(&track, last));
         let keys = (0..packets.len()).filter(|&i| i == 0 || packets[i].key).collect();
         // dal flusso, non dal contenitore: in un file rovinato quella può essere qualunque cosa
-        let size = if track.codec == Codec::Vp9 { vp9::key_size(&file[0].data) } else { None };
+        let size = match track.codec {
+            Codec::Vp9 => vp9::key_size(&file[0].data),
+            Codec::Av1 => av1::key_size(&file[0].data),
+            _ => None,
+        };
         Ok(Movie { size, w: track.w, h: track.h, ms, track, packets, dpos, by_dpos, in_order, keys, dec, next: 0, img: None, img_at: None, held: Default::default() })
     }
 

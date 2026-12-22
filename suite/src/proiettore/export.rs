@@ -2,7 +2,7 @@
 //!
 //! - **Originale**: taglia e unisce i pacchetti già compressi, senza ricodificare. È istantaneo e
 //!   senza perdite, e funziona con *qualunque* codec che il contenitore sa descrivere (anche
-//!   H.264, HEVC, AAC, AV1 che non sappiamo decodificare). I tagli cadono sul fotogramma chiave
+//!   MPEG-4 parte 2 o AC-3, che non sappiamo decodificare). I tagli cadono sul fotogramma chiave
 //!   precedente: l'inizio può arrivare fino a un GOP prima, come fa `ffmpeg -c copy`.
 //!   Ruotare e capovolgere richiedono invece pixel veri, quindi una preimpostazione sotto.
 //! - **Video** (1080p, 720p, 480p): ogni fotogramma si decodifica, si ruota, si scala e si

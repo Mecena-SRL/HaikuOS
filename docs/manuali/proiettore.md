@@ -27,7 +27,7 @@ La finestra non ha barra del titolo: l'immagine riempie tutto. Muovendo il mouse
    che si può salvare e riprendere.
 3. **Esporta** (Cmd E, o il tasto di condivisione):
    - **Originale**: copia i pacchetti senza ricodificare. Niente perdita, è istantaneo, e funziona
-     **anche con AV1**, che Proiettore non sa ancora guardare. Il taglio parte
+     **anche con i codec che Proiettore non sa guardare** (per esempio MPEG-4 parte 2, cioè DivX/Xvid). Il taglio parte
      dal fotogramma chiave precedente.
    - **1080p, 720p, 480p**: ricodifica in HKV dentro MKV, audio FLAC.
    - **FLAC, WAV**: solo audio.
@@ -44,7 +44,7 @@ desktop e si apre in Proiettore.
 
 | | Si guarda | Solo copia/taglio/unione |
 |---|---|---|
-| Video | **H.264** (Baseline/Main/High, 8 bit 4:2:0, CAVLC e CABAC, B-frame), **H.265/HEVC** (Main 8 bit 4:2:0), **VP9** (profilo 0, 8 bit 4:2:0), VP8, HKV, MJPEG, PNG, I420 grezzo | AV1 e ogni altro |
+| Video | **H.264** (Baseline/Main/High, 8 bit 4:2:0, CAVLC e CABAC, B-frame), **H.265/HEVC** (Main 8 bit 4:2:0), **VP9** (profilo 0, 8 bit 4:2:0), **AV1** (8, 10 e 12 bit, tutti i profili), VP8, HKV, MJPEG, PNG, I420 grezzo | MPEG-4 parte 2 (DivX/Xvid), MPEG-2, Theora e ogni altro |
 | Audio | **AAC-LC** (fino a 5.1), **Opus** (mono/stereo), MP3, MP2, Vorbis, FLAC, PCM | AC-3 e ogni altro |
 | Contenitori | MKV/WebM, MP4, AVI, Ogg, TS, IVF, Y4M | — |
 
@@ -55,8 +55,9 @@ desktop e si apre in Proiettore.
 
 ## Cosa manca
 
-- **Decodificare AV1**: si ispeziona e si taglia senza perdite, ma non si vede. È la differenza più
-  grande rispetto a VLC. H.264, H.265, VP9, AAC-LC e Opus invece si guardano e si ascoltano.
+- **I codec più vecchi** (MPEG-4 parte 2, MPEG-2, Theora, AC-3): si ispezionano e si tagliano senza perdite, ma non
+  si guardano o ascoltano. È la differenza più grande rispetto a VLC.
+- **HDR**: l'AV1 a 10 bit si guarda, ma i colori PQ e HLG appaiono smorti perché manca la mappatura dei toni.
 - **H.265 e VP9 a 10 bit (HDR), 4:2:2/4:4:4 e le estensioni RExt/SCC di H.265**: si riconoscono e si tagliano, non si guardano.
 - **H.264 interlacciato (PAFF/MBAFF), 10 bit, 4:2:2/4:4:4, FMO**, e **AAC con SBR/PS** (HE-AAC: si sente il
   nucleo a bassa frequenza di campionamento): non coperti.

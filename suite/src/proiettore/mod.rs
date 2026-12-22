@@ -300,8 +300,8 @@ mod tests {
 
     #[test]
     fn export_same_without_reencode_even_for_unplayable_codecs() {
-        // finto AV1 + AAC: il video non si decodifica, ma si apre, si ispeziona e si taglia
-        let video = Track { id: 1, codec: Codec::Av1, video: true, w: 1920, h: 1080, timescale: 1000, duration_ms: 4000, tag: *b"av01", codec_private: vec![0x81, 0, 0, 0], ..Track::default() };
+        // finto MPEG-4 parte 2 + AAC: il video non si decodifica, ma si apre, si ispeziona e si taglia
+        let video = Track { id: 1, codec: Codec::Mpeg4, video: true, w: 1920, h: 1080, timescale: 1000, duration_ms: 4000, tag: *b"mp4v", codec_private: vec![0, 0, 1, 0xB0], ..Track::default() };
         let audio = Track { id: 2, codec: Codec::Aac, rate: 48000, channels: 2, timescale: 48000, duration_ms: 4000, tag: *b"mp4a", codec_private: vec![0x11, 0x90], ..Track::default() };
         let mut pk = Vec::new();
         for k in 0..40i64 {
@@ -313,11 +313,11 @@ mod tests {
         }
         pk.sort_by_key(|q| q.pts * 1000 / if q.track == 1 { 1000 } else { 48000 });
         let file = ct::mux_mp4(&[video, audio], &pk, &Default::default()).unwrap();
-        let mut p = Player::open("/av1.mp4", file).unwrap();
+        let mut p = Player::open("/divx.mp4", file).unwrap();
         let i = p.info().clone();
-        // l'AAC si decodifica (registro di sistema), l'AV1 non ancora
+        // l'AAC si decodifica (registro di sistema), l'MPEG-4 no
         assert!(!i.video_ok() && i.audio_ok(), "{}", i.summary());
-        assert!(i.summary().contains("non decodificabile") && i.summary().contains("AV1"));
+        assert!(i.summary().contains("non decodificabile") && i.summary().contains("MPEG-4"));
         assert!(p.frame().is_none());
         // taglia da 1,5 s a 3,2 s: parte dal fotogramma chiave a 1 s
         p.trim(1500, 3200).unwrap();
@@ -325,8 +325,8 @@ mod tests {
         assert_eq!(ext, "mp4");
         let d = ct::demux(&out).unwrap();
         assert_eq!(d.tracks.len(), 2);
-        assert_eq!(d.tracks[0].codec, Codec::Av1);
-        assert_eq!(d.tracks[0].codec_private, vec![0x81, 0, 0, 0], "la configurazione AV1 resta");
+        assert_eq!(d.tracks[0].codec, Codec::Mpeg4);
+        assert_eq!(d.tracks[0].codec_private, vec![0, 0, 1, 0xB0], "la configurazione del codec resta");
         let v: Vec<&Packet> = d.packets.iter().filter(|q| q.track == 1).collect();
         assert_eq!(v.len(), 22, "da 1,0 s (chiave) a 3,2 s: 22 fotogrammi");
         assert!(v[0].key && v[0].pts == 0 && v[0].data == vec![10u8; 20], "ricomincia da zero, dalla chiave");
