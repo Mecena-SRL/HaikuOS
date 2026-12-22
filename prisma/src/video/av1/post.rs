@@ -3,7 +3,7 @@ use super::obu::{Hdr, Lr, Seq};
 use super::tab::{SGR, UPSCALE};
 use super::tile::{Mi, Unit, Units, BH, BW};
 use super::txfm::{H2, W2};
-use super::Pic;
+use super::{Band, Pic};
 use alloc::{vec, vec::Vec};
 
 // ---- Antiblocchi ----
@@ -92,70 +92,80 @@ pub fn deblock(h: &Hdr, s: &Seq, pic: &mut Pic, mi: &[Mi], mst: usize, txs: &[Ve
         let v = l >> shift;
         if h.sharp > 0 { v.min(9 - h.sharp as i32) } else { v }.max(1)
     };
-    for p in 0..if s.mono { 1 } else { 3 } {
-        if p > 0 && h.lf[1 + p] == 0 {
-            continue;
-        }
+    // Righe `y` (in quadretti) del piano `p`; `buf` comincia dalla riga di campioni `top`.
+    let run = |p: usize, pass: usize, ys: core::ops::Range<usize>, buf: &mut [u16], top: usize, st: usize| {
         let (sx, sy) = if p > 0 { (s.ssx, s.ssy) } else { (0, 0) };
         let cols = h.w.div_ceil(4).div_ceil(1 << sx);
-        let rows = h.h.div_ceil(4).div_ceil(1 << sy);
         let txs = &txs[(p > 0) as usize];
-        let st = pic.st[p];
-        let buf = &mut pic.p[p][..];
-        for pass in 0..2 {
-            let ix = if p == 0 { pass } else { p + 1 };
-            let tl = if pass == 0 { &W2 } else { &H2 };
-            for y in 0..rows {
-                let mrow = &mi[((y << sy) | sy) * mst..][..mst];
-                let trow = &txs[y * mst..][..mst];
-                if pass == 1 && y == 0 {
-                    continue;
-                }
-                let (up, tup) = if pass == 1 { (&mi[(((y - 1) << sy) | sy) * mst..][..mst], &txs[(y - 1) * mst..][..mst]) } else { (mrow, trow) };
-                let mut x = 0;
-                while x < cols {
-                    let mc = (x << sx) | sx;
-                    let tx = trow[x] as usize;
-                    let step = if pass == 0 { 1 << W2[tx] >> 2 } else { 1 };
-                    let here = x;
-                    x += step;
-                    let (pos, prev, ptx) = if pass == 0 {
-                        if here == 0 {
-                            continue;
-                        }
-                        (here, &mrow[mc - (1 << sx)], trow[here - 1] as usize)
-                    } else {
-                        if y & ((1 << H2[tx] >> 2) - 1) != 0 {
-                            continue;
-                        }
-                        (y, &up[mc], tup[here] as usize)
-                    };
-                    let m = &mrow[mc];
-                    if m.skip && m.refs[0] > 0 {
-                        // dentro un blocco saltato non ci sono residui
-                        let l = if pass == 0 { (BW[m.bs as usize] as usize).saturating_sub(sx) } else { (BH[m.bs as usize] as usize).saturating_sub(sy) };
-                        if pos & ((1 << l) - 1) != 0 {
-                            continue;
-                        }
-                    }
-                    let mut l = m.lvl[ix] as i32;
-                    if l == 0 {
-                        l = prev.lvl[ix] as i32;
-                    }
-                    if l == 0 {
+        let ix = if p == 0 { pass } else { p + 1 };
+        let tl = if pass == 0 { &W2 } else { &H2 };
+        for y in ys {
+            let mrow = &mi[((y << sy) | sy) * mst..][..mst];
+            let trow = &txs[y * mst..][..mst];
+            let (up, tup) = if pass == 1 { (&mi[(((y - 1) << sy) | sy) * mst..][..mst], &txs[(y - 1) * mst..][..mst]) } else { (mrow, trow) };
+            let mut x = 0;
+            while x < cols {
+                let mc = (x << sx) | sx;
+                let tx = trow[x] as usize;
+                let step = if pass == 0 { 1 << W2[tx] >> 2 } else { 1 };
+                let here = x;
+                x += step;
+                let (pos, prev, ptx) = if pass == 0 {
+                    if here == 0 {
                         continue;
                     }
-                    let at = y * 4 * st + here * 4;
-                    let (a, b) = if pass == 0 { (1, st) } else { (st, 1) };
-                    let lim = limit(l);
-                    match (tl[tx].min(tl[ptx]), p) {
-                        (2, _) => edge::<4>(buf, at, a, b, l, lim, s.bd),
-                        (3, 0) => edge::<8>(buf, at, a, b, l, lim, s.bd),
-                        (_, 0) => edge::<14>(buf, at, a, b, l, lim, s.bd),
-                        _ => edge::<6>(buf, at, a, b, l, lim, s.bd),
+                    (here, &mrow[mc - (1 << sx)], trow[here - 1] as usize)
+                } else {
+                    if y & ((1 << H2[tx] >> 2) - 1) != 0 {
+                        continue;
+                    }
+                    (y, &up[mc], tup[here] as usize)
+                };
+                let m = &mrow[mc];
+                if m.skip && m.refs[0] > 0 {
+                    // dentro un blocco saltato non ci sono residui
+                    let l = if pass == 0 { (BW[m.bs as usize] as usize).saturating_sub(sx) } else { (BH[m.bs as usize] as usize).saturating_sub(sy) };
+                    if pos & ((1 << l) - 1) != 0 {
+                        continue;
                     }
                 }
+                let mut l = m.lvl[ix] as i32;
+                if l == 0 {
+                    l = prev.lvl[ix] as i32;
+                }
+                if l == 0 {
+                    continue;
+                }
+                let at = (y * 4 - top) * st + here * 4;
+                let (a, b) = if pass == 0 { (1, st) } else { (st, 1) };
+                let lim = limit(l);
+                match (tl[tx].min(tl[ptx]), p) {
+                    (2, _) => edge::<4>(buf, at, a, b, l, lim, s.bd),
+                    (3, 0) => edge::<8>(buf, at, a, b, l, lim, s.bd),
+                    (_, 0) => edge::<14>(buf, at, a, b, l, lim, s.bd),
+                    _ => edge::<6>(buf, at, a, b, l, lim, s.bd),
+                }
             }
+        }
+    };
+    let rows = |sy: usize| h.h.div_ceil(4).div_ceil(1 << sy);
+    let planes = [0, 1, 2].map(|p| (p == 0 || (!s.mono && h.lf[1 + p] != 0)).then_some(if p > 0 { s.ssy } else { 0 }));
+    let st = pic.st;
+    let mut bands = pic.bands(h.h, 0);
+    let cuts: Vec<usize> = bands.iter().map(|b| b.y).collect();
+    // Un filtro non tocca mai più di mezza trasformata per parte: dentro una fascia non si esce dalla fascia.
+    hvideo::share(&mut bands, |b| {
+        for (p, sy) in planes.iter().enumerate().filter_map(|(p, v)| v.map(|v| (p, v))) {
+            let (from, to) = (b.y >> 2 + sy, if b.last { rows(sy) } else { b.end >> 2 + sy });
+            run(p, 0, from..to, b.p[p], b.y >> sy, st[p]);
+            run(p, 1, from + 1..to, b.p[p], b.y >> sy, st[p]);
+        }
+    });
+    drop(bands);
+    // I bordi fra una fascia e l'altra.
+    for &y in &cuts[1..] {
+        for (p, sy) in planes.iter().enumerate().filter_map(|(p, v)| v.map(|v| (p, v))) {
+            run(p, 1, y >> 2 + sy..(y >> 2 + sy) + 1, &mut pic.p[p], 0, st[p]);
         }
     }
 }
@@ -274,12 +284,19 @@ fn cdef_filter<const W: usize, const N: usize, const EDGE: bool>(t: &Pad, dst: &
     }
 }
 
-/// Filtra `dst` leggendo dall'immagine prima del filtro.
+/// Scrive in `dst` l'immagine filtrata, leggendo dall'immagine prima del filtro.
 pub fn cdef(h: &Hdr, s: &Seq, src: &Pic, dst: &mut Pic, mi: &[Mi], mst: usize, idx: &[i8]) {
+    hvideo::share(&mut dst.bands(h.h, 0), |b| {
+        b.copy(src);
+        cdef_band(h, s, src, b, mi, mst, idx);
+    });
+}
+
+fn cdef_band(h: &Hdr, s: &Seq, src: &Pic, dst: &mut Band, mi: &[Mi], mst: usize, idx: &[i8]) {
     const UV: [[[u8; 8]; 2]; 2] = [[[0, 1, 2, 3, 4, 5, 6, 7], [1, 2, 2, 2, 3, 4, 6, 0]], [[7, 0, 2, 4, 5, 6, 6, 6], [0, 1, 2, 3, 4, 5, 6, 7]]];
     let ist = h.mi_cols.div_ceil(16).next_multiple_of(2);
     let sh = s.bd - 8;
-    for r in (0..h.mi_rows).step_by(2) {
+    for r in (dst.y / 4..if dst.last { h.mi_rows } else { dst.end / 4 }).step_by(2) {
         for c in (0..h.mi_cols).step_by(2) {
             let i = idx[(r >> 4) * ist + (c >> 4)];
             let at = r * mst + c;
@@ -330,7 +347,7 @@ pub fn cdef(h: &Hdr, s: &Seq, src: &Pic, dst: &mut Pic, mi: &[Mi], mst: usize, i
                     }
                 }
                 let damping = h.cdef_damping + sh as i32 - (p > 0) as i32;
-                let q = &mut dst.p[p][y * sst + x..];
+                let q = &mut dst.p[p][(y - (dst.y >> sy)) * sst + x..];
                 let f = match (w, hh, inner) {
                     (8, 8, true) => cdef_filter::<8, 64, false>,
                     (8, 8, _) => cdef_filter::<8, 64, true>,
@@ -347,8 +364,12 @@ pub fn cdef(h: &Hdr, s: &Seq, src: &Pic, dst: &mut Pic, mi: &[Mi], mst: usize, i
 
 // ---- Ingrandimento orizzontale ----
 
-pub fn upscale(h: &Hdr, s: &Seq, src: &Pic) -> Pic {
-    let mut out = Pic::new(h.up_w, h.h, s);
+pub fn upscale(h: &Hdr, s: &Seq, src: &Pic, out: &mut Pic) {
+    let ost = out.st;
+    hvideo::share(&mut out.bands(h.h, 0), |b| upscale_band(h, s, src, b, ost));
+}
+
+fn upscale_band(h: &Hdr, s: &Seq, src: &Pic, out: &mut Band, ost: [usize; 3]) {
     let max = (1 << s.bd) - 1;
     for p in 0..if s.mono { 1 } else { 3 } {
         let (sx, sy) = if p > 0 { (s.ssx, s.ssy) } else { (0, 0) };
@@ -357,9 +378,10 @@ pub fn upscale(h: &Hdr, s: &Seq, src: &Pic) -> Pic {
         let err = uw * step - (dw << 14);
         let init = ((-((uw - dw) << 13) + uw / 2) / uw + 128 - err / 2) & 0x3fff;
         let last = ((h.mi_cols >> sx) * 4 - 1) as i32;
-        for y in 0..(h.h + sy) >> sy {
+        let top = out.y >> sy;
+        for y in top..if out.last { (h.h + sy) >> sy } else { out.end >> sy } {
             let i = &src.p[p][y * src.st[p]..][..src.st[p]];
-            let o = &mut out.p[p][y * out.st[p]..][..uw as usize];
+            let o = &mut out.p[p][(y - top) * ost[p]..][..uw as usize];
             for (x, o) in o.iter_mut().enumerate() {
                 let sp = init + x as i32 * step - (1 << 14);
                 let px = sp >> 14;
@@ -369,7 +391,6 @@ pub fn upscale(h: &Hdr, s: &Seq, src: &Pic) -> Pic {
             }
         }
     }
-    out
 }
 
 // ---- Ripristino ----
@@ -384,9 +405,16 @@ struct Lrw {
     flt: [Vec<i32>; 2],
 }
 
-/// `db`: dopo l'antiblocchi; `cd`: dopo il CDEF. Rende l'immagine finale.
-pub fn restore(h: &Hdr, s: &Seq, db: &Pic, cd: &Pic, units: &[Units; 3]) -> Pic {
-    let mut out = cd.clone();
+/// `db`: dopo l'antiblocchi; `cd`: dopo il CDEF. Scrive in `out` l'immagine finale.
+pub fn restore(h: &Hdr, s: &Seq, db: &Pic, cd: &Pic, units: &[Units; 3], out: &mut Pic) {
+    // Le strisce del formato sono alte 64 righe e cominciano 8 righe prima.
+    hvideo::share(&mut out.bands(h.h, 8), |b| {
+        b.copy(cd);
+        restore_band(h, s, db, cd, units, b);
+    });
+}
+
+fn restore_band(h: &Hdr, s: &Seq, db: &Pic, cd: &Pic, units: &[Units; 3], out: &mut Band) {
     let v = |n: usize| vec![0; n];
     let mut k = Lrw { src: vec![0; SW * SH], mid: v(SW * SH), a: [v(SW * SH), v(SW * SH)], flt: [v(384 * 64), v(384 * 64)] };
     for p in 0..if s.mono { 1 } else { 3 } {
@@ -397,8 +425,9 @@ pub fn restore(h: &Hdr, s: &Seq, db: &Pic, cd: &Pic, units: &[Units; 3]) -> Pic 
         let (pw, ph) = ((h.up_w + sx) >> sx, (h.h + sy) >> sy);
         let u = &units[p];
         let (sz, off) = (1usize << h.lr_size[p], 8 >> sy);
-        let mut y = 0;
-        while y < ph {
+        let top = out.y >> sy;
+        let mut y = top;
+        while y < if out.last { ph } else { out.end >> sy } {
             let end = (((y + off) / (64 >> sy) + 1) * (64 >> sy) - off).min(ph);
             let start = ((y + off) / (64 >> sy) * (64 >> sy)) as isize - off as isize;
             let stop = start + (64 >> sy) as isize - 1;
@@ -427,8 +456,8 @@ pub fn restore(h: &Hdr, s: &Seq, db: &Pic, cd: &Pic, units: &[Units; 3]) -> Pic 
                     o[..l].fill(row[0]);
                     o[l + n..].fill(row[pw - 1]);
                 }
-                let st = out.st[p];
-                let dst = &mut out.p[p][y * st + x..];
+                let st = cd.st[p];
+                let dst = &mut out.p[p][(y - top) * st + x..];
                 match ty {
                     Unit::Wiener(c) => wiener(&mut k, &c, dst, st, w, hh, s.bd),
                     Unit::Sgr(set, x) => guided(&mut k, set, x, dst, st, w, hh, s.bd),
@@ -438,7 +467,6 @@ pub fn restore(h: &Hdr, s: &Seq, db: &Pic, cd: &Pic, units: &[Units; 3]) -> Pic 
             y = end;
         }
     }
-    out
 }
 
 fn wiener(k: &mut Lrw, c: &[[i32; 3]; 2], dst: &mut [u16], st: usize, w: usize, h: usize, bd: u32) {

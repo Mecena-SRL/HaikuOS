@@ -53,7 +53,7 @@ impl<T: Table + Copy, const N: usize> Table for [T; N] {
 macro_rules! cdfs {
     ($doc:literal $name:ident { $($f:ident: $t:ty,)* }) => {
         #[doc = $doc]
-        #[derive(Clone)]
+        #[derive(Clone, Copy)]
         pub struct $name { $(pub $f: $t,)* }
         impl $name {
             const ZERO: Self = $name { $($f: <$t as Table>::ZERO,)* };
@@ -151,7 +151,7 @@ cdfs! {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Cdfs {
     pub m: Modes,
     pub c: Coefs,

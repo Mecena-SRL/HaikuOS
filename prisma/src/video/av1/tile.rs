@@ -9,7 +9,7 @@ use super::tab::*;
 use super::txfm::{Txfm, H2, W2};
 use super::Pic;
 use crate::{Error, Result};
-use alloc::{boxed::Box, rc::Rc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 
 /// Lati dei blocchi in log2 di unità da 4.
 pub static BW: [u8; 22] = [0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4];
@@ -86,7 +86,7 @@ pub struct Units {
 
 /// Riferimento pronto per la compensazione.
 pub struct Ref {
-    pub pic: Rc<Pic>,
+    pub pic: Arc<Pic>,
     pub xs: i64,
     pub ys: i64,
 }
@@ -113,6 +113,9 @@ pub struct Work {
     scan: Vec<Vec<u16>>,
     mcol: Vec<Vec<u16>>,
     map: Box<[[u8; 64 * 64]; 2]>,
+    /// Memoria del fotogramma precedente, per non chiederla ogni volta.
+    mi: Vec<Mi>,
+    txs: [Vec<u8>; 2],
 }
 
 impl Work {
@@ -148,6 +151,8 @@ impl Work {
             scan: (0..19).map(scan).collect(),
             mcol: (0..19).map(mcol).collect(),
             map: super::heap([0; 64 * 64]),
+            mi: Vec::new(),
+            txs: Default::default(),
         })
     }
 }
@@ -181,6 +186,7 @@ struct Cur {
     pal: [[u16; 8]; 3],
 }
 
+#[derive(Clone, Copy)]
 pub struct Bounds {
     pub r0: usize,
     pub r1: usize,
@@ -224,7 +230,7 @@ pub struct Tile<'a> {
     pub lr: [Units; 3],
     pub t: Bounds,
     sy: Sym<'a>,
-    cdf: Box<Cdfs>,
+    pub cdf: Box<Cdfs>,
     above: Ctx,
     side: Ctx,
     /// Quadretti già ricostruiti del superblocco, con un margine di uno.
@@ -280,6 +286,12 @@ impl<'a> Tile<'a> {
         };
         let shear = core::array::from_fn(|i| if h.gm_type[i] > 1 { inter::shear(&h.gm[i]) } else { None });
         let pal = if h.sct { mst } else { 0 };
+        // il contenuto vecchio non conta: `run` prepara la sua parte
+        let mut mi = core::mem::take(&mut k.mi);
+        mi.resize(mst * rows, NO_MI);
+        let mut txs = core::mem::take(&mut k.txs);
+        txs[0].resize(mst * rows, 0);
+        txs[1].resize(if s.mono { 0 } else { mst * rows }, 0);
         Tile {
             h,
             s,
@@ -289,9 +301,9 @@ impl<'a> Tile<'a> {
             prev_seg,
             k,
             pic,
-            mi: vec![NO_MI; mst * rows],
+            mi,
             mst,
-            txs: [vec![0; mst * rows], vec![0; if s.mono { 0 } else { mst * rows }]],
+            txs,
             cdef: vec![-1; h.mi_cols.div_ceil(16).next_multiple_of(2) * (h.mi_rows.div_ceil(16) + 1)],
             lr: core::array::from_fn(units),
             t: Bounds { r0: 0, r1: 0, c0: 0, c1: 0 },
@@ -336,6 +348,73 @@ impl<'a> Tile<'a> {
         }
     }
 
+    /// Finito il fotogramma: la memoria resta per il prossimo.
+    pub fn give_back(self) -> Pic {
+        (self.k.mi, self.k.txs) = (self.mi, self.txs);
+        self.pic
+    }
+
+    /// Ricuce le piastrelle decodificate altrove.
+    pub fn join(&mut self, others: &[(Tile, Vec<Bounds>)]) {
+        if others.iter().all(|(_, v)| v.is_empty()) {
+            return;
+        }
+        let (h, mst, ss) = (self.h, self.mst, (self.s.ssx, self.s.ssy));
+        let ist = h.mi_cols.div_ceil(16).next_multiple_of(2);
+        for (o, v) in others {
+            for t in v {
+                for y in t.r0 >> 4..t.r1.div_ceil(16) {
+                    let at = y * ist + (t.c0 >> 4)..y * ist + t.c1.div_ceil(16);
+                    self.cdef[at.clone()].copy_from_slice(&o.cdef[at]);
+                }
+            }
+            for (a, b) in self.lr.iter_mut().zip(&o.lr) {
+                a.u.iter_mut().zip(&b.u).filter(|(_, b)| !matches!(b, Unit::None)).for_each(|(a, b)| *a = *b);
+            }
+        }
+        // righe di quadretti: informazioni, trasformate e campioni insieme
+        let [t0, t1] = &mut self.txs;
+        let bands = self.pic.bands(h.h, 0);
+        let (mut mi, mut t0, mut t1) = (&mut self.mi[..], &mut t0[..], &mut t1[..]);
+        let mut jobs = Vec::new();
+        for b in bands {
+            let rows = if b.last { h.mi_rows } else { b.end / 4 } - b.y / 4;
+            let (m, rest) = core::mem::take(&mut mi).split_at_mut(rows * mst);
+            mi = rest;
+            let (a, rest) = core::mem::take(&mut t0).split_at_mut(rows * mst);
+            t0 = rest;
+            let n = if t1.is_empty() { 0 } else { (rows + ss.1 >> ss.1) * mst };
+            let (c, rest) = core::mem::take(&mut t1).split_at_mut(n);
+            t1 = rest;
+            jobs.push((b, m, a, c, rows));
+        }
+        hvideo::share(&mut jobs, |(b, mi, t0, t1, rows)| {
+            let top = b.y / 4;
+            for (o, t) in others.iter().flat_map(|(o, v)| v.iter().map(move |t| (o, t))) {
+                for r in t.r0.max(top)..t.r1.min(top + *rows) {
+                    let (to, from) = ((r - top) * mst, r * mst);
+                    mi[to + t.c0..to + t.c1].copy_from_slice(&o.mi[from + t.c0..from + t.c1]);
+                    t0[to + t.c0..to + t.c1].copy_from_slice(&o.txs[0][from + t.c0..from + t.c1]);
+                    for p in 0..if t1.is_empty() { 1 } else { 3 } {
+                        let (sx, sy) = if p > 0 { ss } else { (0, 0) };
+                        if r & sy != 0 {
+                            continue;
+                        }
+                        let (c0, c1) = (t.c0 >> sx, t.c1 + sx >> sx);
+                        let (to, from) = (((r >> sy) - (top >> sy)), r >> sy);
+                        if p == 1 {
+                            t1[to * mst + c0..to * mst + c1].copy_from_slice(&o.txs[1][from * mst + c0..from * mst + c1]);
+                        }
+                        for y in 0..4 {
+                            let (to, from) = ((to * 4 + y) * b.st[p], (from * 4 + y) * b.st[p]);
+                            b.p[p][to + c0 * 4..to + c1 * 4].copy_from_slice(&o.pic.p[p][from + c0 * 4..from + c1 * 4]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn planes(&self) -> usize {
         if self.s.mono {
             1
@@ -357,11 +436,15 @@ impl<'a> Tile<'a> {
         c >= t.c0 as isize && c < t.c1 as isize && r >= t.r0 as isize && r < t.r1 as isize
     }
 
-    /// Decodifica una piastrella e rende le distribuzioni finali.
-    pub fn run(&mut self, d: &'a [u8], t: Bounds, cdf: Box<Cdfs>) -> Result<Box<Cdfs>> {
+    /// Decodifica una piastrella partendo dalle distribuzioni `first`; quelle finali restano in `cdf`.
+    pub fn run(&mut self, d: &'a [u8], t: Bounds, first: &Cdfs) -> Result<()> {
         self.sy = Sym::new(d, !self.h.no_cdf_update);
-        let old = core::mem::replace(&mut self.cdf, cdf);
+        // da heap a heap: sono 16 KB, la pila dei processori secondari
+        *self.cdf = *first;
         self.t = t;
+        for row in self.mi.chunks_exact_mut(self.mst).take(self.t.r1).skip(self.t.r0) {
+            row[self.t.c0..self.t.c1].fill(NO_MI);
+        }
         self.above.clear();
         self.q = self.h.q_idx;
         self.dlf = [0; 4];
@@ -381,7 +464,7 @@ impl<'a> Tile<'a> {
                 }
             }
         }
-        Ok(core::mem::replace(&mut self.cdf, old))
+        Ok(())
     }
 
     fn clear_done(&mut self, r: usize, c: usize, n: usize) {

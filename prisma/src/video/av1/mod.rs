@@ -16,7 +16,8 @@ use super::yuv::{Colors, Matrix};
 use crate::codec::VideoDecoder;
 use crate::container::Track;
 use crate::{Error, Result};
-use alloc::{boxed::Box, rc::Rc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use cdf::Cdfs;
 use obu::{Bits, Grain, Hdr, Head, Seq};
 use tile::{Bounds, Ref, Tile, Work};
@@ -50,6 +51,37 @@ impl Pic {
         Pic { p: [vec![0; aw * ah], vec![0; cw * ch], vec![0; cw * ch]], st: [aw, cw, cw], w, h, bd: s.bd, ss: (s.ssx, s.ssy), mono: s.mono }
     }
 
+    fn empty() -> Pic {
+        Pic { p: Default::default(), st: [0; 3], w: 0, h: 0, bd: 8, ss: (0, 0), mono: true }
+    }
+
+    /// Divide le prime `h` righe in fasce, abbastanza per tenere occupati i processori. I tagli cadono `off` righe
+    /// prima di un multiplo di 64; l'ultima fascia si prende anche il margine.
+    fn bands(&mut self, h: usize, off: usize) -> Vec<Band<'_>> {
+        let cores = hvideo::team().cores();
+        let step = if cores < 2 { usize::MAX } else { h.div_ceil(64).div_ceil(3 * cores).max(1) * 64 };
+        let (st, ss) = (self.st, self.ss.1);
+        let mut left = self.p.each_mut().map(|p| &mut p[..]);
+        let (mut y, mut v) = (0, Vec::new());
+        loop {
+            let end = if y == 0 { step.saturating_sub(off) } else { y + step };
+            let last = end >= h;
+            let mut p = left;
+            left = Default::default();
+            if !last {
+                for i in 0..3 {
+                    let sy = if i > 0 { ss } else { 0 };
+                    (p[i], left[i]) = core::mem::take(&mut p[i]).split_at_mut(((end >> sy) - (y >> sy)) * st[i]);
+                }
+            }
+            v.push(Band { y, end, last, p, st });
+            if last {
+                return v;
+            }
+            y = end;
+        }
+    }
+
     /// Misure visibili di un piano.
     fn dims(&self, p: usize) -> (usize, usize) {
         let (sx, sy) = if p > 0 { self.ss } else { (0, 0) };
@@ -57,18 +89,38 @@ impl Pic {
     }
 }
 
+/// Righe consecutive di un'immagine, affidate a un processore: da `y` a `end`, contate in luma.
+pub struct Band<'a> {
+    y: usize,
+    end: usize,
+    last: bool,
+    p: [&'a mut [u16]; 3],
+    st: [usize; 3],
+}
+
+impl Band<'_> {
+    /// Le stesse righe da un'immagine uguale.
+    fn copy(&mut self, src: &Pic) {
+        for i in 0..3 {
+            let from = (self.y >> if i > 0 { src.ss.1 } else { 0 }) * self.st[i];
+            let n = self.p[i].len();
+            self.p[i].copy_from_slice(&src.p[i][from..from + n]);
+        }
+    }
+}
+
 /// Quel che resta di un fotogramma usabile come riferimento.
 #[derive(Clone)]
 struct Slot {
-    hdr: Rc<Hdr>,
-    pic: Rc<Pic>,
-    mvs: Rc<Vec<mv::MfMv>>,
-    seg: Option<Rc<Vec<u8>>>,
-    cdfs: Rc<Cdfs>,
+    hdr: Arc<Hdr>,
+    pic: Arc<Pic>,
+    mvs: Arc<Vec<mv::MfMv>>,
+    seg: Option<Arc<Vec<u8>>>,
+    cdfs: Arc<Cdfs>,
 }
 
 struct Shown {
-    pic: Rc<Pic>,
+    pic: Arc<Pic>,
     grain: Option<Grain>,
     key: bool,
 }
@@ -81,9 +133,38 @@ struct Pending<'a> {
 
 #[derive(Default)]
 pub struct Av1Decoder {
-    seq: Option<Rc<Seq>>,
+    seq: Option<Arc<Seq>>,
     slots: [Option<Slot>; 8],
-    work: Option<Box<Work>>,
+    /// Spazi di lavoro, uno per processore.
+    works: Vec<Box<Work>>,
+    pool: Pool,
+}
+
+/// Le piastrelle decodificate da un processore.
+struct Hand<'a> {
+    t: Tile<'a>,
+    did: Vec<usize>,
+    last: Option<Box<Cdfs>>,
+    bad: Option<Error>,
+}
+
+/// Immagini già usate, pronte per la prossima: niente memoria nuova da azzerare a ogni fotogramma.
+#[derive(Default)]
+struct Pool(Vec<Arc<Pic>>);
+
+impl Pool {
+    /// Un'immagine che nessun altro tiene; dentro ci sono campioni vecchi.
+    fn take(&mut self, w: usize, h: usize, s: &Seq) -> Pic {
+        let fits = |p: &Pic| (p.w, p.h, p.bd, p.ss, p.mono) == (w, h, s.bd, (s.ssx, s.ssy), s.mono);
+        self.0.retain(|p| Arc::strong_count(p) > 1 || fits(p));
+        let free = self.0.iter().position(|p| Arc::strong_count(p) == 1 && fits(p));
+        free.and_then(|i| Arc::try_unwrap(self.0.swap_remove(i)).ok()).unwrap_or_else(|| Pic::new(w, h, s))
+    }
+
+    /// Torna libera quando chi la usa la lascia.
+    fn put(&mut self, p: Arc<Pic>) {
+        self.0.push(p);
+    }
 }
 
 impl Av1Decoder {
@@ -108,7 +189,7 @@ impl Av1Decoder {
                 1 => {
                     let s = Seq::parse(o.data)?;
                     if self.seq.as_deref() != Some(&s) {
-                        self.seq = Some(Rc::new(s));
+                        self.seq = Some(Arc::new(s));
                     }
                 }
                 3 | 6 | 7 => {
@@ -167,11 +248,11 @@ impl Av1Decoder {
         }
         let mut pic = Pic::new(s.max.0, s.max.1, s);
         pic.p.iter_mut().for_each(|p| p.fill(1 << (s.bd - 1)));
-        let (pic, cdfs) = (Rc::new(pic), Rc::from(Cdfs::new(0)));
+        let (pic, cdfs) = (Arc::new(pic), Arc::from(Cdfs::new(0)));
         for i in 0..8 {
             let Some(hint) = h.lost[i] else { continue };
             let hdr = Hdr { kind: obu::INTER, hint, grain: None, up_w: s.max.0, w: s.max.0, h: s.max.1, mi_cols: 0, mi_rows: 0, hints: [0; 8], seg: Default::default(), ..h.clone() };
-            self.slots[i] = Some(Slot { hdr: Rc::new(hdr), pic: pic.clone(), mvs: Rc::default(), seg: None, cdfs: Rc::clone(&cdfs) });
+            self.slots[i] = Some(Slot { hdr: Arc::new(hdr), pic: pic.clone(), mvs: Arc::default(), seg: None, cdfs: Arc::clone(&cdfs) });
         }
     }
 
@@ -197,57 +278,91 @@ impl Av1Decoder {
         let field = if h.ref_mvs { mv::field(&h, &s, &self.slots) } else { Vec::new() };
         let first = match &prev {
             Some(p) => p.cdfs.clone(),
-            None => Rc::from(Cdfs::new(h.q_idx)),
+            None => Arc::from(Cdfs::new(h.q_idx)),
         };
         let same = |p: &&Slot| p.hdr.mi_cols == h.mi_cols && p.hdr.mi_rows == h.mi_rows;
         let old_seg = prev.as_ref().filter(same).and_then(|p| p.seg.clone());
-        let mut work = self.work.take().unwrap_or_else(Work::new);
-        let mut t = Tile::new(&h, &s, &refs, &field, old_seg.as_ref().map(|v| &v[..]), &mut work, Pic::new(h.w, h.h, &s));
-        let mut last = None;
-        let cols = h.cols.len() - 1;
-        for (i, d) in f.tiles.iter().enumerate() {
-            let (r, c) = (i / cols, i % cols);
-            let b = Bounds { r0: h.rows[r], r1: h.rows[r + 1], c0: h.cols[c], c1: h.cols[c + 1] };
-            let end = t.run(d, b, Box::new((*first).clone()))?;
-            if i == h.ctx_tile && !h.no_end_update {
-                last = Some(end);
-            }
+        // Le piastrelle si dividono fra i processori: ognuno ha la sua immagine, che poi si ricuce nella prima.
+        let n = hvideo::team().cores().clamp(1, f.tiles.len().max(1));
+        let mut works = core::mem::take(&mut self.works);
+        while works.len() < n {
+            works.push(Work::new());
         }
-        let Tile { mut pic, mi, mst, txs, cdef, lr, .. } = t;
-        self.work = Some(work);
-        post::deblock(&h, &s, &mut pic, &mi, mst, &txs);
+        let cols = h.cols.len() - 1;
+        let bounds = |i: usize| Bounds { r0: h.rows[i / cols], r1: h.rows[i / cols + 1], c0: h.cols[i % cols], c1: h.cols[i % cols + 1] };
+        let seg = old_seg.as_ref().map(|v| &v[..]);
+        let mut hands: Vec<Hand> = works.iter_mut().take(n).map(|k| Hand { t: Tile::new(&h, &s, &refs, &field, seg, k, self.pool.take(h.w, h.h, &s)), did: Vec::new(), last: None, bad: None }).collect();
+        let next = AtomicUsize::new(0);
+        hvideo::share(&mut hands, |k| {
+            loop {
+                let i = next.fetch_add(1, Relaxed);
+                let Some(d) = f.tiles.get(i) else { break };
+                k.did.push(i);
+                if let Err(e) = k.t.run(d, bounds(i), &first) {
+                    k.bad = Some(e);
+                    break;
+                }
+                if i == h.ctx_tile && !h.no_end_update {
+                    k.last = Some(core::mem::replace(&mut k.t.cdf, Cdfs::new(0)));
+                }
+            }
+        });
+        if let Some(e) = hands.iter().find_map(|k| k.bad) {
+            drop(hands);
+            self.works = works;
+            return Err(e);
+        }
+        let last = hands.iter_mut().find_map(|k| k.last.take());
+        let mut it = hands.into_iter();
+        let Some(Hand { mut t, .. }) = it.next() else { return Err(Error::Corrupt) };
+        let others: Vec<(Tile, Vec<Bounds>)> = it.map(|k| (k.t, k.did.into_iter().map(bounds).collect())).collect();
+        t.join(&others);
+        for (o, _) in others {
+            self.pool.put(Arc::new(o.give_back()));
+        }
+        let (mi, mst) = (&t.mi, t.mst);
+        let mut pic = core::mem::replace(&mut t.pic, Pic::empty());
+        post::deblock(&h, &s, &mut pic, mi, mst, &t.txs);
         let restore = h.lr != [obu::Lr::None; 3];
         let mut db = None;
         if h.cdef_on && h.cdef[..1 << h.cdef_bits] != [[0; 4]; 8][..1 << h.cdef_bits] {
-            let mut out = pic.clone();
-            post::cdef(&h, &s, &pic, &mut out, &mi, mst, &cdef);
-            db = restore.then_some(core::mem::replace(&mut pic, out));
+            let mut out = self.pool.take(h.w, h.h, &s);
+            post::cdef(&h, &s, &pic, &mut out, mi, mst, &t.cdef);
+            db = Some(core::mem::replace(&mut pic, out));
         }
         if h.w != h.up_w {
-            pic = post::upscale(&h, &s, &pic);
-            db = db.map(|d| post::upscale(&h, &s, &d));
+            for p in [Some(&mut pic), db.as_mut().filter(|_| restore)].into_iter().flatten() {
+                let mut out = self.pool.take(h.up_w, h.h, &s);
+                post::upscale(&h, &s, p, &mut out);
+                *p = out;
+            }
         }
         if restore {
-            pic = post::restore(&h, &s, db.as_ref().unwrap_or(&pic), &pic, &lr);
+            let mut out = self.pool.take(h.up_w, h.h, &s);
+            post::restore(&h, &s, db.as_ref().unwrap_or(&pic), &pic, &t.lr, &mut out);
+            self.pool.put(Arc::new(core::mem::replace(&mut pic, out)));
         }
-        drop(db);
-        let pic = Rc::new(pic);
+        if let Some(d) = db {
+            self.pool.put(Arc::new(d));
+        }
+        let pic = Arc::new(pic);
+        self.pool.put(pic.clone());
         let shown = h.show.then(|| Shown { pic: pic.clone(), grain: h.grain.clone(), key: h.kind == obu::KEY });
-        if h.refresh != 0 {
-            let seg = if !h.seg.on {
-                None
-            } else if !h.seg.update_map {
-                old_seg
-            } else {
-                Some(Rc::new((0..h.mi_rows).flat_map(|r| mi[r * mst..][..h.mi_cols].iter().map(|m| m.seg)).collect()))
-            };
+        // quel che serve ai fotogrammi seguenti
+        let keep = (h.refresh != 0).then(|| {
+            let seg = (h.seg.on && h.seg.update_map).then(|| Arc::new((0..h.mi_rows).flat_map(|r| mi[r * mst..][..h.mi_cols].iter().map(|m| m.seg)).collect()));
+            (seg, Arc::new(if h.intra { Vec::new() } else { mv::keep(&h, &s, mi, mst) }))
+        });
+        t.give_back();
+        self.works = works;
+        if let Some((seg, mvs)) = keep {
+            let seg = seg.or(old_seg.filter(|_| h.seg.on && !h.seg.update_map));
             let cdfs = last.map_or(first, |mut c| {
                 c.rest();
-                Rc::from(c)
+                Arc::from(c)
             });
-            let mvs = Rc::new(if h.intra { Vec::new() } else { mv::keep(&h, &s, &mi, mst) });
             let refresh = h.refresh;
-            let slot = Slot { hdr: Rc::new(h), pic, mvs, seg, cdfs };
+            let slot = Slot { hdr: Arc::new(h), pic, mvs, seg, cdfs };
             for (i, r) in self.slots.iter_mut().enumerate() {
                 if refresh >> i & 1 != 0 {
                     *r = Some(slot.clone());
@@ -349,13 +464,17 @@ fn to_frame(p: &Pic, s: &Seq, key: bool) -> super::Frame {
     let plane = |i: usize| -> Vec<u8> {
         let (w, h) = p.dims(i);
         let mut v = vec![0; w * h];
-        for (o, r) in v.chunks_exact_mut(w).zip(p.p[i].chunks_exact(p.st[i])) {
-            if sh == 0 {
-                o.iter_mut().zip(r).for_each(|(o, &v)| *o = v as u8);
-            } else {
-                o.iter_mut().zip(r).for_each(|(o, &v)| *o = to8(v));
+        let n = h.div_ceil(2 * hvideo::team().cores()).max(16);
+        let mut parts: Vec<_> = v.chunks_mut(w * n).zip(p.p[i].chunks(p.st[i] * n)).collect();
+        hvideo::share(&mut parts, |(o, r)| {
+            for (o, r) in o.chunks_exact_mut(w).zip(r.chunks_exact(p.st[i])) {
+                if sh == 0 {
+                    o.iter_mut().zip(r).for_each(|(o, &v)| *o = v as u8);
+                } else {
+                    o.iter_mut().zip(r).for_each(|(o, &v)| *o = to8(v));
+                }
             }
-        }
+        });
         v
     };
     let (cw, ch) = (p.w.div_ceil(2), p.h.div_ceil(2));
@@ -453,7 +572,7 @@ pub fn make(t: &Track) -> Result<Box<dyn VideoDecoder>> {
     if let Some(mut d) = t.codec_private.get(4..).filter(|_| t.codec_private[0] == 0x81) {
         while let Ok(Some(o)) = next_obu(&mut d) {
             if o.kind == 1 {
-                dec.seq = Seq::parse(o.data).ok().map(Rc::new);
+                dec.seq = Seq::parse(o.data).ok().map(Arc::new);
             }
         }
     }
@@ -602,6 +721,37 @@ mod tests {
         assert_eq!((i.w, i.h), (162, 98));
     }
 
+    /// Una squadra di thread con la pila dei processori secondari del kernel (più quel che serve a `std`).
+    struct Threads(usize);
+    impl hvideo::Team for Threads {
+        fn cores(&self) -> usize {
+            self.0
+        }
+        fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            let next = AtomicUsize::new(0);
+            let work = || while let Some(i) = Some(next.fetch_add(1, Relaxed)).filter(|&i| i < n) {
+                f(i)
+            };
+            std::thread::scope(|s| {
+                (1..self.0.min(n)).for_each(|_| _ = s.spawn(work));
+                work();
+            });
+        }
+    }
+
+    static TEAMS: [&dyn hvideo::Team; 3] = [&Threads(2), &Threads(3), &Threads(7)];
+
+    #[test]
+    fn same_bits_on_many_cores() {
+        for team in &TEAMS {
+            hvideo::set_team(team);
+            for n in ["tiles", "tiles10", "superres", "superres444", "resize", "switch", "grain422", "p422_10", "p444", "mono", "sb128", "lossless", "deltaq"] {
+                let read = |e: &str| std::fs::read(std::format!("{}/tests/data/av1_{n}.{e}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+                check(n, &read("ivf"), core::str::from_utf8(&read("hash")).unwrap());
+            }
+        }
+    }
+
     #[test]
     fn registry_finds_the_decoder() {
         assert!(crate::codec::can_decode(crate::container::Codec::Av1));
@@ -610,6 +760,7 @@ mod tests {
     /// Flussi rovinati: nessun panico e nessun ciclo infinito, qualunque cosa arrivi.
     #[test]
     fn corrupted_streams_do_not_panic() {
+        hvideo::set_team(&TEAMS[1]);
         let rounds: u32 = std::env::var("AV1_FUZZ").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         let files: [&[u8]; 10] = [
             include_bytes!("../../../tests/data/av1_lossless.ivf"),

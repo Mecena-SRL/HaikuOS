@@ -10,6 +10,7 @@ WebP di ogni app) e, attraverso `prisma`, il Browser. Prima c'erano due decodifi
 | `Decoder::{new, decode}` | `lib.rs` | Un pacchetto compresso dentro, `Option<Arc<Frame>>` fuori. VP8 (`vp8.rs`) e VP9 profilo 0 (`vp9/`). |
 | `Frame`, `Yuv` | `lib.rs`, `color.rs` | Fotogramma YUV 4:2:0. Diventa pixel solo in `Yuv::paint(misura, parte, …)`: il costo segue i pixel che si vedono. |
 | `Team` | `lib.rs` | Chi divide il lavoro fra i processori. Il kernel dà i suoi all'avvio (`hvideo::set_team`, `smp::Squadra`), chi non dice niente ne usa uno. |
+| `share` | `lib.rs` | Divide una lista di pezzi fra i processori della squadra senza `unsafe` per chi la usa: tile e filtri di AV1. |
 | `V`, `simd.rs` | `simd.rs` | Vettori da 8 numeri a 16 bit: SSE2 sempre, AVX2 se c'è, NEON su ARM, numeri normali altrove. |
 | `prisma::video::{Movie, Shot}` | `prisma/src/video/mod.rs` | Un file (WebM, MP4, …) come fotogrammi per tempo, e il fotogramma dipinto nella misura che serve. |
 | `prisma::codec` | `prisma/src/codec.rs` | Registro dei codec di sistema: dice cosa si decodifica e con quale decoder. Dietro ci sono anche AV1, H.264 e H.265 (`prisma/src/video/`). |
@@ -21,7 +22,7 @@ Regole per chi ci lavora:
 - **Stessi bit di libvpx**, su ogni processore. Un ciclo più veloce che cambia un pixel è un errore: le prove lo vedono.
 - Il filmato arriva da internet: niente `unwrap` sui dati, ogni scrittura passa da `Planes::area` (controllata), mai oltre `max` pixel.
 - Chi mostra un filmato chiede a `Shot::part` solo la parte e la misura visibili, e non tiene copie a grandezza piena.
-- Lo stack dei processori secondari è 16 KB: i dati grandi stanno nell'heap (oggi il decodificatore ne usa 6,6).
+- Lo stack dei processori secondari è 16 KB: i dati grandi stanno nell'heap (oggi VP9 ne usa 6,6 e AV1 6).
 - Un formato nuovo è una variante di `Codec` e `Decoder` con le sue clip in `testdata/`, oppure un `VideoDecoder` in `prisma::codec`; la decodifica fatta dalla scheda video starà dietro
   lo stesso `Decoder` (`Work::VIDEO` in `hgpu::hal`, ancora da scrivere).
 
@@ -64,7 +65,9 @@ Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.
 
 ## Cosa manca
 
-- AV1, H.264 e H.265 si decodificano (in `prisma`), ma su un processore solo e senza i vettori di `hvideo`. **H.264 e H.265 hanno brevetti:
+- AV1, H.264 e H.265 si decodificano (in `prisma`), ma senza i vettori di `hvideo`; H.264 e H.265 su un processore solo.
+  AV1 divide fra i processori i tile e i filtri finali: con 4 processori va 2 volte più veloce se il filmato ha più tile, 1,3 se ne ha uno solo.
+  Per fare meglio con un tile solo bisogna separare la lettura dei simboli dalla ricostruzione. **H.264 e H.265 hanno brevetti:
   tenerli nell'immagine distribuita è una scelta di Ivan, ancora da prendere**; per toglierli basta levare la loro riga da `prisma::codec`.
 - VP9 a 10 bit (profilo 2) e 4:4:4.
 - Decodifica fatta dalla scheda video, e colori come programma `hgpu` quando gli strati li comporrà lei.
