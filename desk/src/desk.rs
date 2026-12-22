@@ -562,6 +562,8 @@ pub struct Desk {
     right: bool,
     /// Dove il tasto destro ha premuto su un file: il menu aspetta che lo si lasci, perché si può portare.
     destro: Option<(i32, i32)>,
+    /// Dove e quando è stato premuto, finché resta giù: portandolo su una voce del menu e lasciandolo la si sceglie.
+    tenuto: Option<(i32, i32, u32)>,
     /// Si porta col destro: lasciando si sceglie se spostare o copiare.
     scegli: bool,
     ctx_target: Option<AppKind>,
@@ -871,6 +873,7 @@ impl Desk {
             fogli: Default::default(),
             right: false,
             destro: None,
+            tenuto: None,
             scegli: false,
             ctx_target: None,
             app_gen: u32::MAX,
@@ -2866,6 +2869,12 @@ impl Desk {
         busy |= self.pagina() && self.ia_tick();
         busy |= self.spiega_tick();
         busy |= self.posto_tick();
+        // Fermo su un file col destro giù: non lo si sta portando, il menu si apre.
+        if let Some((x, y)) = self.destro.take_if(|_| self.tenuto.is_none_or(|t| now.wrapping_sub(t.2) >= 300)) {
+            self.right_click(x, y);
+            busy = true;
+        }
+        busy |= self.destro.is_some();
         // Il foglio sotto il puntatore non risponde: l'anello gira finché l'app non torna.
         if self.sorda_qui(self.mx, self.my) || matches!(self.cursor, Cursor::Attesa(_)) {
             self.cursor = self.cursor_at(self.mx, self.my);
@@ -3395,12 +3404,18 @@ impl Desk {
                 let (left, right) = if self.cfg.left_hand { (right, left) } else { (left, right) };
                 self.lone = 0;
                 if right && !self.right {
+                    self.tenuto = Some((self.mx, self.my, self.now));
                     self.destro = Some((self.mx, self.my)).filter(|&(x, y)| !self.left && self.si_porta(x, y));
                     if self.destro.is_none() {
                         self.right_click(self.mx, self.my);
                     }
-                } else if let Some((x, y)) = self.destro.take_if(|_| !right) {
-                    self.right_click(x, y);
+                } else if !right {
+                    let tenuto = self.tenuto.take();
+                    if let Some((x, y)) = self.destro.take() {
+                        self.right_click(x, y);
+                    } else if let Some(t) = tenuto {
+                        self.destro_lascia(t);
+                    }
                 }
                 self.right = right;
                 if left && !self.left {
@@ -4734,6 +4749,17 @@ impl Desk {
         self.menu_veil = false;
         self.menu_row = false;
         self.show_list(x, y, false);
+    }
+
+    /// Tasto destro tenuto e portato su una voce del menu: lasciandolo la si sceglie, in un gesto solo. Un
+    /// clic normale, o la mano che trema, lascia il menu aperto.
+    fn destro_lascia(&mut self, (sx, sy, t0): (i32, i32, u32)) {
+        let (x, y) = (self.mx, self.my);
+        let scelto = self.overlay == Overlay::Context && self.now.wrapping_sub(t0) >= 250 && (x - sx).abs().max((y - sy).abs()) >= 12;
+        if scelto && (self.menu_hit(x, y).is_some() || self.measure(|d, p| d.accanto_layout(p)).is_some_and(|l| l.0.contains(x, y))) {
+            self.press(x, y);
+            self.release(x, y);
+        }
     }
 
     /// Tasto Menu (e Maiusc+F10): la lista dell'oggetto scelto nel foglio davanti; senza oggetto,

@@ -2751,8 +2751,14 @@ fn menu_contestuale_verbi_al_loro_posto() {
     d.pointer(x + 6, y + 6);
     d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::Context, pics));
+    d.key(Key::Esc, Mods::NONE);
+    // Tenuto e lasciato su una voce: è scelta, in un gesto solo.
+    d.pointer(x, y);
+    d.event(Event::Button { left: false, right: true, middle: false });
+    d.tick(d.now + 350);
     let r = d.menu_view().into_iter().find(|r| r.1 == "Sposta nel Cestino").unwrap().0;
-    d.click(r.cx(), r.cy());
+    d.pointer(r.cx(), r.cy());
+    d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::None, d.fs.trash));
     // Menu della finestra dal sigillo tenuto: forma in cima, Termina per ultimo; Chiudi si annulla.
     d.settle();
