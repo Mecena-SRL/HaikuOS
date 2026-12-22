@@ -63,6 +63,7 @@ haiku-usb = { path = "../../usb" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 hvideo = { path = "../../hvideo" }
+hdraw = { path = "../../hdraw" }
 haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
