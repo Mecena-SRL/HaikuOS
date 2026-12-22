@@ -41,6 +41,7 @@ pub mod fs;
 pub mod figure;
 pub mod importa;
 pub mod lato;
+pub mod elenco;
 pub mod stile;
 pub mod suono;
 pub mod ui;

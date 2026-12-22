@@ -11,6 +11,7 @@ use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::elenco::Colonne;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lato::{El, Lato, Segno, Voce};
@@ -227,6 +228,8 @@ pub struct Dischi {
     /// Quando è comparso l'ultimo messaggio di riuscita (gli errori restano).
     said: Option<u32>,
     fascia: Option<Fascia>,
+    /// Le colonne delle partizioni.
+    colonne: Colonne,
     /// L'area da tenere in vista dopo una scelta con le frecce.
     reveal: Option<u16>,
     /// Nella finestra di dialogo: quale riga (taglia, scelta o campo) ha il fuoco, tra quelle che ne hanno.
@@ -243,7 +246,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, fascia: None, reveal: None, dfocus: 0, seen: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, fascia: None, colonne: Colonne::new(&[320, 150, 140, 140, 250]), reveal: None, dfocus: 0, seen: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -623,14 +626,11 @@ impl Dischi {
                 Row::Part(g) => d.view.part(*g) != pv.part(*g) || d.view.vols.get(g) != pv.vols.get(g),
                 Row::Free(..) => false,
             };
-            // Colonne (finestra larga): nome, file system, dimensione, occupato, tipo.
-            let (cw, cf, cs, cu) = (g.w * 30 / 100, g.w * 14 / 100, g.w * 13 / 100, g.w * 13 / 100);
             let mut ry = g.y + 4;
+            let mut celle = Vec::new();
             if !narrow {
-                let x = g.x + 36;
-                for (dx, name) in [(0, "Nome"), (cw, "File system"), (cw + cf, "Dimensione"), (cw + cf + cs, "Occupato"), (cw + cf + cs + cu, "Tipo")] {
-                    p.text_fit(x + dx, g.y + 8, th.fs_small, name, th.text3, g.w - 40 - dx, Weight::Regular);
-                }
+                let testa = Rect::new(g.x + 4, g.y + 2, g.w - 8, th.fs_small * 2);
+                celle = self.colonne.testa(p, cx.icons, testa, &[("Nome", false), ("File system", false), ("Dimensione", true), ("Occupato", true), ("Tipo", false)], None, &th);
                 ry += th.fs_small * 2;
             }
             for (i, r) in rows.iter().enumerate() {
@@ -649,17 +649,15 @@ impl Dischi {
                     let l = format!("{} · {} · {}", fsn, human(inf.bytes), used);
                     raw(p, x, rr.y + 7 + th.fs * 5 / 4, th.fs_small, &l, sub, rr.r() - x - 8, Weight::Regular);
                 } else {
-                    let tx = ty(rr, th.fs);
-                    raw(p, x, tx, th.fs, &inf.name, fg, cw - 40, Weight::Regular);
+                    let fine = celle[0].r();
+                    raw(p, x, ty(rr, th.fs), th.fs, &inf.name, fg, fine - x - 20, Weight::Regular);
                     if changed(r) {
-                        let w = p.text_w(th.fs, &inf.name).min(cw - 52);
+                        let w = p.text_w(th.fs, &inf.name).min(fine - x - 20);
                         dot(p, x + w + 10, rr.cy(), if on { fg } else { th.accent });
                     }
-                    let x0 = g.x + 36;
-                    raw(p, x0 + cw, tx, th.fs, &fsn, sub, cf - 6, Weight::Regular);
-                    raw(p, x0 + cw + cf, tx, th.fs, &human(inf.bytes), sub, cs - 6, Weight::Regular);
-                    raw(p, x0 + cw + cf + cs, tx, th.fs, &used, sub, cu - 6, Weight::Regular);
-                    raw(p, x0 + cw + cf + cs + cu, tx, th.fs, &inf.kind, sub, g.r() - (x0 + cw + cf + cs + cu) - 10, Weight::Regular);
+                    for (c, (t, destra)) in celle[1..].iter().zip([(fsn, false), (human(inf.bytes), true), (used, true), (inf.kind.clone(), false)]) {
+                        Colonne::dato(p, Rect { y: rr.y, h: rr.h, ..*c }, th.fs, &t, sub, destra);
+                    }
                 }
                 if narrow && changed(r) {
                     dot(p, rr.r() - 14, rr.cy(), if on { fg } else { th.accent });
@@ -1186,6 +1184,7 @@ impl App for Dischi {
         let th = *cx.th;
         self.hits.clear();
         self.barra.togli();
+        self.colonne.via();
         self.slider = None;
         self.wide = r.w >= WIDE;
         self.view = r;
@@ -1251,7 +1250,7 @@ impl App for Dischi {
         }
         self.scroll = (self.scroll - d * 24).clamp(0, (self.total - self.view.h).max(0));
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, c: u8, _m: Mods) {
         if let (Some(s), Some(&(_, D_SIZE))) = (self.slider, self.hits.0.iter().rev().find(|(r, _)| r.contains(x, y))) {
             self.sliding = true;
             self.send(Action::SizeAt(ui::slider_value(s.inset_xy(8, 6), x) as u32));
@@ -1259,15 +1258,22 @@ impl App for Dischi {
         }
         if let Some(id) = self.hits.at(x, y).or(self.barra.hit(x, y)) {
             self.act(id);
+        } else if self.m.as_ref().is_some_and(|m| m.dialog == Dialog::None) {
+            self.colonne.premi(x, y, c);
         }
     }
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.colonne.sul_bordo(x, y) { Cursor::ResizeH } else { Cursor::Arrow }
+    }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, _y: i32) {
+        self.colonne.tira(x);
         if let (true, Some(s)) = (self.sliding, self.slider) {
             self.send(Action::SizeAt(ui::slider_value(s.inset_xy(8, 6), x) as u32));
         }
     }
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
         self.sliding = false;
+        self.colonne.lascia();
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, mods: Mods) -> bool {
         let Some(m) = self.m.as_ref() else { return false };

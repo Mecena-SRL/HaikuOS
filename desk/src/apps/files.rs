@@ -14,7 +14,7 @@ use crate::input::{Key, Mods};
 use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::Weight;
-use crate::theme::Theme;
+use crate::elenco::{self, Colonne, Testa};
 use crate::lato::{El, Lato, Segno, Voce};
 use crate::ui::{self, TextField};
 use alloc::format;
@@ -185,7 +185,10 @@ pub struct Files {
     tree_r: Vec<(Rect, Id)>,
     tree_open: Vec<Id>,
     tool: Vec<(Rect, u8)>,
-    header: Vec<(Rect, Sort)>,
+    /// Colonne della vista Dettagli; gruppi piegati, e dove si toccano i loro titoli.
+    colonne: Colonne,
+    chiusi: Vec<String>,
+    gruppi_r: Vec<(Rect, String)>,
     /// Briciole: (rettangolo, cartella, freccia, riquadro).
     crumbs: Vec<(Rect, Id, bool, usize)>,
     sbar: Vec<(Rect, u8)>,
@@ -276,7 +279,9 @@ impl Files {
             tree_r: Vec::new(),
             tree_open: Vec::new(),
             tool: Vec::new(),
-            header: Vec::new(),
+            colonne: Colonne::new(&[440, 240, 140, 180]),
+            chiusi: Vec::new(),
+            gruppi_r: Vec::new(),
             crumbs: Vec::new(),
             sbar: Vec::new(),
             status: String::new(),
@@ -466,6 +471,11 @@ impl Files {
 
     /// Elementi della vista: cartella, ricerca, recenti, tipo o etichetta; poi filtro e gruppi.
     fn items_of(&self, fs: &Fs, p: &Pane) -> Vec<Id> {
+        self.elenca(fs, p).0
+    }
+
+    /// Gli elementi in vista e i gruppi: (posto del titolo fra gli elementi, nome, quanti ne ha dentro).
+    fn elenca(&self, fs: &Fs, p: &Pane) -> (Vec<Id>, Vec<(usize, String, usize)>) {
         let q = self.search.text.trim();
         let mut v = if self.searching && (!q.is_empty() || self.s_kind.is_some()) {
             let base = if p.dir < VIRT && fs.exists(p.dir) && !self.s_all { p.dir } else { fs.home };
@@ -501,29 +511,39 @@ impl Files {
             let q = crate::fs::lower(&f.text);
             v.retain(|&i| crate::fs::lower(fs.label(i)).contains(&q));
         }
-        // Gruppi vicini; dentro il gruppo resta l'ordine scelto (sort_by è stabile).
-        if self.group != Group::None {
-            let mut k: Vec<((u32, String), Id)> = v.into_iter().map(|i| (self.group_key(fs, i), i)).collect();
-            k.sort_by(|a, b| a.0.cmp(&b.0));
-            v = k.into_iter().map(|x| x.1).collect();
-        }
         // Albero nella vista Dettagli: figli subito sotto le cartelle aperte.
-        if p.view == View::List && !p.expanded.is_empty() {
-            let mut out = Vec::new();
-            fn push(fs: &Fs, id: Id, exp: &[Id], sort: Sort, desc: bool, out: &mut Vec<Id>) {
-                out.push(id);
-                if exp.contains(&id) && fs.node(id).is_dir() {
-                    for c in fs.sorted(id, sort, desc) {
-                        push(fs, c, exp, sort, desc, out);
-                    }
+        let rami = p.view == View::List && !p.expanded.is_empty();
+        let grouped = self.group != Group::None && matches!(p.view, View::Icons | View::List);
+        if !rami && !grouped {
+            return (v, Vec::new());
+        }
+        // Gruppi vicini; dentro il gruppo resta l'ordine scelto (sort_by è stabile). Piegato, resta il titolo.
+        let mut k: Vec<((u32, String), Id)> = v.into_iter().map(|i| (if grouped { self.group_key(fs, i) } else { (0, String::new()) }, i)).collect();
+        k.sort_by(|a, b| a.0.cmp(&b.0));
+        let (mut out, mut gruppi) = (Vec::new(), Vec::<(usize, String, usize)>::new());
+        for ((_, g), id) in k {
+            if grouped {
+                match gruppi.last_mut() {
+                    Some(u) if u.1 == g => u.2 += 1,
+                    _ => gruppi.push((out.len(), g.clone(), 1)),
+                }
+                if self.chiusi.contains(&g) {
+                    continue;
                 }
             }
-            for id in v {
-                push(fs, id, &p.expanded, self.sort, self.desc, &mut out);
-            }
-            return out;
+            if rami { self.rami(fs, id, &p.expanded, &mut out) } else { out.push(id) }
         }
-        v
+        (out, gruppi)
+    }
+
+    /// `id` e, se è una cartella aperta, quello che ha dentro.
+    fn rami(&self, fs: &Fs, id: Id, aperte: &[Id], out: &mut Vec<Id>) {
+        out.push(id);
+        if aperte.contains(&id) && fs.node(id).is_dir() {
+            for c in fs.sorted_ex(id, self.sort, self.desc, self.hidden) {
+                self.rami(fs, c, aperte, out);
+            }
+        }
     }
 
     /// Gruppo di `id`: (ordine, titolo).
@@ -565,6 +585,14 @@ impl Files {
 
     pub fn items(&self, fs: &Fs) -> Vec<Id> {
         self.items_of(fs, self.pane())
+    }
+
+    /// Per le prove e le anteprime: cartelle aperte ad albero, e dove è il titolo del gruppo `i` (nell'app).
+    pub fn apri_rami(&mut self, v: &[Id]) {
+        self.pane_mut().expanded = v.to_vec();
+    }
+    pub fn gruppi_r(&self) -> &[(Rect, String)] {
+        &self.gruppi_r
     }
 
     /// Per le prove e le anteprime: dove è disegnato `id` nella vista attiva.
@@ -874,6 +902,23 @@ impl Files {
         }
     }
 
+    /// Frecce di lato nell'albero: a destra apre la cartella e poi ci entra, a sinistra la chiude o sale a quella
+    /// che la contiene.
+    fn ramo_key(&mut self, cx: &mut Ctx, id: Id, destra: bool) {
+        let aperta = self.pane().expanded.iter().position(|&e| e == id);
+        match aperta {
+            Some(_) if destra => self.move_sel(cx, 0, 1, false),
+            Some(i) => _ = self.pane_mut().expanded.remove(i),
+            None if destra && cx.fs.node(id).is_dir() => self.pane_mut().expanded.push(id),
+            None if !destra && Self::depth(cx.fs, self.pane(), id) > 0 => {
+                let su = cx.fs.node(id).parent;
+                self.select_only(su);
+                self.ensure_visible(su);
+            }
+            None => {}
+        }
+    }
+
     /// Chiude la ricerca: il testo nella casella e il tipo se ne vanno.
     fn close_search(&mut self) {
         self.searching = false;
@@ -981,7 +1026,6 @@ impl Files {
     }
 
     fn draw_sidebar(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
-        let th = *cx.th;
         self.side.clear();
         self.tree_r.clear();
         let cur = self.pane().dir;
@@ -1026,12 +1070,11 @@ impl Files {
             let open = (d == cx.fs.home || (chain.contains(&d) && d != cur)) != self.tree_open.contains(&d);
             let ir = Rect::new(r.x + 6, y, r.w - 12, row);
             let fg = ui::riga(p, ir, d == cur, self.hot == Some((SIDE, d)), &th);
-            let x = ir.x + 6 + dep * 12;
+            let (tr, x) = elenco::ramo(p, cx.icons, ir, dep, (!kids.is_empty()).then_some(open), d == cur, if d == cur { fg } else { th.text2 }, &th);
             if !kids.is_empty() {
-                let tr = Rect::new(x, ir.y, 14, row);
-                draw_sym(p, cx.icons, if open { Sym::ChevronDown } else { Sym::Chevron }, tr.centered(8, 8), if d == cur { fg } else { th.text2 });
                 self.tree_r.push((tr, d));
             }
+            let x = x - 15;
             self.draw_icon(cx, p, d, Rect::new(x + 15, ir.y + 3, k, k));
             p.text_fit(x + k + 20, ir.y + (row - th.fs * 5 / 4) / 2, th.fs, &Self::dir_name(cx.fs, d), fg, ir.r() - x - k - 28, Weight::Regular);
             self.side.push((ir, d));
@@ -1094,20 +1137,45 @@ impl Files {
         self.term = self.term_focus.then(|| crate::apps::terminal::Terminal::panel(fs, if d < VIRT { d } else { fs.home }));
     }
 
+    /// Il titolo del gruppo `g` in `r`, dentro `area`.
+    fn titolo(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, area: Rect, g: &(usize, String, usize)) {
+        if r.b() > area.y && r.y < area.b() {
+            elenco::gruppo(p, cx.icons, r, &g.1, g.2, !self.chiusi.contains(&g.1), cx.th);
+            self.gruppi_r.push((r.intersect(&area), g.1.clone()));
+        }
+    }
+
+    /// Quanti sono e quanto pesano: quelli scelti, o tutti.
+    fn totale(&self, fs: &Fs, p: &Pane, items: &[Id]) -> (String, String) {
+        let v = if p.sel.is_empty() { items } else { &p.sel[..] };
+        let size: u64 = v.iter().filter(|&&i| fs.exists(i) && (!p.sel.is_empty() || !fs.node(i).is_dir())).map(|&i| fs.size(i)).sum();
+        let nd = items.iter().filter(|&&i| fs.node(i).is_dir()).count();
+        let conto = if !p.sel.is_empty() {
+            format!("{} di {} selezionati", v.len(), items.len())
+        } else if p.dir == fs.apps {
+            format!("{} app", items.len() - nd)
+        } else {
+            format!("{} {}, {} file", nd, if nd == 1 { "cartella" } else { "cartelle" }, items.len() - nd)
+        };
+        (conto, human_size(size))
+    }
+
     fn draw_pane(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, pi: usize, active: bool) {
         let th = *cx.th;
         let pane = self.tab.panes[pi].clone();
-        let items = self.items_of(cx.fs, &pane);
-        let grouped = self.group != Group::None && matches!(pane.view, View::Icons | View::List);
+        let (items, gruppi) = self.elenca(cx.fs, &pane);
+        let mut teste = gruppi.iter().peekable();
         let mut cells = Vec::new();
         let old = p.clip_to(r);
         let area = r;
         let scroll = pane.scroll;
         let content_h;
-        let hot = |id: Id| self.hot == Some((pi, id));
+        let sopra = self.hot;
+        let hot = |id: Id| sopra == Some((pi, id));
         // Dove stava ciò che si porta resta l'incavo.
+        let portati = self.carried().map_or(Vec::new(), |c| c.0);
         let via = |p: &mut Painter, id: Id, r: Rect| {
-            let si = matches!(self.drag, FDrag::Item { moving: true, .. }) && self.preso.0.contains(&id);
+            let si = portati.contains(&id);
             if si {
                 p.rrect(r, 8, ui::incavo(&th));
                 p.stroke(r, 8, 1, th.sep);
@@ -1146,22 +1214,17 @@ impl Files {
                 let ch = isz + th.fs * 3 + 10;
                 let cols = ((area.w - 16) / (isz + 40)).max(1);
                 let cw = (area.w - 16) / cols;
-                let gh = th.fs_small * 2 + 10;
                 let (mut col, mut y) = (0, area.y + 10 - scroll);
-                let mut last: Option<String> = None;
-                for &id in &items {
-                    if grouped {
-                        let g = self.group_key(cx.fs, id).1;
-                        if last.as_ref() != Some(&g) {
-                            if col > 0 {
-                                col = 0;
-                                y += ch;
-                            }
-                            group_head(p, &th, Rect::new(area.x + 14, y, area.w - 28, gh), &g);
-                            y += gh;
-                            last = Some(g);
+                for i in 0..=items.len() {
+                    while let Some(g) = teste.next_if(|g| g.0 == i) {
+                        if col > 0 {
+                            col = 0;
+                            y += ch;
                         }
+                        self.titolo(cx, p, Rect::new(area.x + 8, y, area.w - 16, th.row_h), area, g);
+                        y += th.row_h + 4;
                     }
+                    let Some(&id) = items.get(i) else { break };
                     let cell = Rect::new(area.x + 8 + col * cw, y, cw, ch);
                     col += 1;
                     if col == cols {
@@ -1205,32 +1268,19 @@ impl Files {
             View::List => {
                 let rh = th.row_h;
                 let (hdr, body) = area.split_top(rh);
-                self.header.clear();
-                for (k, (label, sort, cr)) in list_cols(hdr).iter().enumerate() {
-                    let on = self.sort == *sort;
-                    p.text_fit(cr.x + 8, cr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, label, if on { th.text } else { th.text2 }, cr.w - 24, if on { Weight::Bold } else { Weight::Regular });
-                    if on {
-                        draw_sym(p, cx.icons, if self.desc { Sym::Down } else { Sym::Up }, Rect::new(cr.r() - 18, cr.y + rh / 2 - 5, 10, 10), th.text2);
-                    }
-                    if k > 0 {
-                        p.fill(Rect::new(cr.x, cr.y + 5, 1, rh - 10), th.sep);
-                    }
-                    self.header.push((*cr, *sort));
-                }
-                p.fill(Rect::new(hdr.x, hdr.b() - 1, hdr.w, 1), th.sep);
+                let (tot, body) = body.split_bottom(rh);
+                let ordine = SORTS.iter().position(|s| *s == self.sort).map(|k| (k, self.desc));
+                let celle = self.colonne.testa(p, cx.icons, hdr, &[("Nome", false), ("Data di modifica", false), ("Dimensione", true), ("Tipo", false)], ordine, &th);
+                let (a, b) = self.totale(cx.fs, &pane, &items);
+                self.colonne.totale(p, tot, &[(0, &a, false), (2, &b, true)], &th);
                 let oc = p.clip_to(body);
                 let mut y = body.y - scroll;
-                let mut last: Option<String> = None;
-                for (i, &id) in items.iter().enumerate() {
-                    let dep = Self::depth(cx.fs, &pane, id);
-                    if grouped && dep == 0 {
-                        let g = self.group_key(cx.fs, id).1;
-                        if last.as_ref() != Some(&g) {
-                            group_head(p, &th, Rect::new(body.x + 10, y + 2, body.w - 20, rh), &g);
-                            y += rh + 2;
-                            last = Some(g);
-                        }
+                for i in 0..=items.len() {
+                    while let Some(g) = teste.next_if(|g| g.0 == i) {
+                        self.titolo(cx, p, Rect::new(body.x + 6, y, body.w - 12, rh), body, g);
+                        y += rh;
                     }
+                    let Some(&id) = items.get(i) else { break };
                     let row = Rect::new(body.x, y, body.w, rh);
                     y += rh;
                     cells.push((id, row));
@@ -1246,34 +1296,25 @@ impl Files {
                         p.rrect(rr, 5, if th.dark { rgba(0xFFFFFF, 8) } else { rgba(0, 8) });
                     }
                     ui::scelta(p, rr, &th, sel, active, hot(id));
-                    let k = rh - 8;
-                    // Albero (Dolphin): rientro per livello e triangolo per le cartelle.
-                    let ind = dep * 16 + 14;
-                    if cx.fs.node(id).is_dir() {
-                        let open = pane.expanded.contains(&id);
-                        draw_sym(p, cx.icons, if open { Sym::ChevronDown } else { Sym::Chevron }, Rect::new(row.x + dep * 16 + 6, row.cy() - 4, 8, 8), th.text2);
-                    }
-                    self.draw_icon(cx, p, id, Rect::new(row.x + ind + 4, row.y + 4, k, k));
                     let n = cx.fs.node(id).clone();
-                    let mut c = list_cols(Rect::new(row.x, row.y, row.w, rh));
-                    c[0].2.x += ind - 10;
-                    c[0].2.w -= ind - 10;
-                    let ty = row.y + (rh - th.fs * 5 / 4) / 2;
+                    let aperto = n.is_dir().then(|| pane.expanded.contains(&id));
+                    let (_, x) = elenco::ramo(p, cx.icons, Rect::new(row.x + 2, row.y, row.w, rh), Self::depth(cx.fs, &pane, id), aperto, sel, th.text2, &th);
+                    let k = rh - 8;
+                    self.draw_icon(cx, p, id, Rect::new(x + 2, row.y + 4, k, k));
+                    let c = |k: usize| Rect { y: row.y, ..celle[k] };
+                    let nome = Rect::new(x + k + 2, row.y, celle[0].r() - x - k - 2, rh);
                     match &pane.rename {
-                        Some((rid, tf)) if *rid == id => tf.draw(p, Rect::new(c[0].2.x + k + 14, row.y + 2, c[0].2.w - k - 18, rh - 4), true, &th),
-                        _ => {
-                            p.text_fit(c[0].2.x + k + 16, ty, th.fs, cx.fs.label(id), th.text, c[0].2.w - k - 24, Weight::Regular);
-                        }
+                        Some((rid, tf)) if *rid == id => tf.draw(p, nome.inset_xy(2, 2), true, &th),
+                        _ => Colonne::dato(p, nome, th.fs, cx.fs.label(id), th.text, false),
                     }
-                    let fs2 = th.fs_small;
-                    let ty2 = row.y + (rh - fs2 * 5 / 4) / 2;
-                    p.text_fit(c[1].2.x + 8, ty2, fs2, &date_str(n.mtime, cx.now_min), th.text2, c[1].2.w - 10, Weight::Regular);
                     let sz = if n.is_dir() { format!("{} elementi", cx.fs.count(id)) } else { human_size(n.size) };
-                    p.text_fit(c[2].2.x + 8, ty2, fs2, &sz, th.text2, c[2].2.w - 10, Weight::Regular);
-                    p.text_fit(c[3].2.x + 8, ty2, fs2, n.type_name(), th.text2, c[3].2.w - 10, Weight::Regular);
+                    for (k, t, destra) in [(1, date_str(n.mtime, cx.now_min).as_str(), false), (2, sz.as_str(), true), (3, n.type_name(), false)] {
+                        Colonne::dato(p, c(k), th.fs_small, t, th.text2, destra);
+                    }
                 }
                 p.restore(oc);
-                content_h = y + scroll - body.y + rh;
+                // Il riquadro conta anche i titoli e il totale, che non scorrono.
+                content_h = y + scroll - body.y + 2 * rh;
             }
             View::Columns => {
                 // Colonne di Miller dalla cartella utente (o dalla radice) fino alla cartella corrente.
@@ -1524,21 +1565,8 @@ impl Files {
 }
 
 /// Titolo di un gruppo (Dolphin): nome e filo.
-fn group_head(p: &mut Painter, th: &Theme, r: Rect, label: &str) {
-    p.text_fit(r.x, r.y + 4, th.fs_small, label, th.text2, r.w, Weight::Bold);
-    p.fill(Rect::new(r.x, r.b() - 5, r.w, 1), th.sep);
-}
-
-fn list_cols(r: Rect) -> [(&'static str, Sort, Rect); 4] {
-    let w = r.w;
-    let (a, b, c) = (w * 44 / 100, w * 24 / 100, w * 14 / 100);
-    [
-        ("Nome", Sort::Name, Rect::new(r.x, r.y, a, r.h)),
-        ("Data di modifica", Sort::Date, Rect::new(r.x + a, r.y, b, r.h)),
-        ("Dimensione", Sort::Size, Rect::new(r.x + a + b, r.y, c, r.h)),
-        ("Tipo", Sort::Kind, Rect::new(r.x + a + b + c, r.y, w - a - b - c, r.h)),
-    ]
-}
+/// L'ordine delle colonne nella vista Dettagli.
+const SORTS: [Sort; 4] = [Sort::Name, Sort::Date, Sort::Size, Sort::Kind];
 
 impl App for Files {
     fn carried(&self) -> Option<(Vec<Id>, Rect)> {
@@ -1701,7 +1729,8 @@ impl App for Files {
         self.pane().sel.last().copied()
     }
     fn status(&self) -> Option<&str> {
-        Some(&self.status)
+        // Nella vista Dettagli lo dice già la riga del totale.
+        Some(self.status.as_str()).filter(|_| self.pane().view != View::List)
     }
 
     fn has_toolbar(&self) -> bool {
@@ -1856,6 +1885,8 @@ impl App for Files {
         self.star_r.clear();
         self.note_r = Rect::default();
         self.mark_r = None;
+        self.gruppi_r.clear();
+        self.colonne.via();
         self.info_id = None;
         // Dolphin: la barra va da bordo a bordo; sotto, la barra laterale di sistema (isola).
         self.stretto = !crate::stile::lato_a_fianco(r.w);
@@ -1942,16 +1973,8 @@ impl App for Files {
         }
         // Stato: conteggio e dimensione (Dolphin).
         self.trovati = items.len();
-        let ns = self.pane().sel.len();
-        let (nd, nf) = items.iter().fold((0, 0), |a, &i| if cx.fs.node(i).is_dir() { (a.0 + 1, a.1) } else { (a.0, a.1 + 1) });
-        self.status = if ns > 0 {
-            let size: u64 = self.pane().sel.iter().filter(|&&i| cx.fs.exists(i)).map(|&i| cx.fs.size(i)).sum();
-            format!("{} di {} selezionati ({})", ns, items.len(), human_size(size))
-        } else if self.pane().dir == cx.fs.apps {
-            format!("{nf} app")
-        } else {
-            format!("{} {}, {} file", nd, if nd == 1 { "cartella" } else { "cartelle" }, nf)
-        };
+        let (conto, peso) = self.totale(cx.fs, self.pane(), &items);
+        self.status = if self.pane().sel.is_empty() { conto } else { format!("{conto} ({peso})") };
         // Foglio stretto: F9 apre la barra laterale sopra il contenuto, con un velo.
         let sotto_riga = Rect::new(r.x, r.y + 1, r.w, r.h - 1);
         if self.side_over {
@@ -2103,16 +2126,21 @@ impl App for Files {
         if let Some(pi) = self.pane_at(x, y) {
             self.focus_pane(pi);
         }
-        if let Some(&(_, s)) = self.header.iter().find(|(r, _)| r.contains(x, y)) {
-            if self.pane().view == View::List && y < self.pane().rect.y {
-                if self.sort == s {
-                    self.desc = !self.desc;
-                } else {
-                    self.sort = s;
-                    self.desc = false;
-                }
+        match self.colonne.premi(x, y, clicks) {
+            Some(Testa::Ordina(k)) => {
+                self.desc = self.sort == SORTS[k] && !self.desc;
+                self.sort = SORTS[k];
                 return;
             }
+            Some(Testa::Bordo) => return,
+            None => {}
+        }
+        if let Some((_, g)) = self.gruppi_r.iter().find(|(r, _)| r.contains(x, y)) {
+            match self.chiusi.iter().position(|c| c == g) {
+                Some(i) => _ = self.chiusi.remove(i),
+                None => self.chiusi.push(g.clone()),
+            }
+            return;
         }
         // Segno «+»: aggiunge o toglie dalla selezione senza Ctrl (Dolphin).
         if let Some((mr, id)) = self.mark_r.filter(|(mr, _)| mr.contains(x, y)) {
@@ -2130,7 +2158,7 @@ impl App for Files {
         if self.pane().view == View::List {
             if let Some(&(id, row)) = self.pane().cells.iter().find(|(_, r)| r.contains(x, y)) {
                 let dep = Self::depth(cx.fs, self.pane(), id);
-                if cx.fs.node(id).is_dir() && x < row.x + dep * 16 + 16 {
+                if cx.fs.node(id).is_dir() && x < row.x + dep * elenco::RAMO + 26 {
                     let p = self.pane_mut();
                     match p.expanded.iter().position(|&e| e == id) {
                         Some(i) => {
@@ -2196,6 +2224,9 @@ impl App for Files {
 
     fn drag(&mut self, cx: &mut Ctx, x: i32, y: i32) {
         self.mouse = (x, y);
+        if self.colonne.tira(x) {
+            return;
+        }
         match self.drag {
             FDrag::Item { x: sx, y: sy, moving } => {
                 if moving || !crate::stile::mosso(x - sx, y - sy) {
@@ -2225,6 +2256,7 @@ impl App for Files {
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
         self.band = None;
         self.drag = FDrag::None;
+        self.colonne.lascia();
     }
 
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
@@ -2260,6 +2292,8 @@ impl App for Files {
         }
         if self.term_focus || self.campi().iter().any(|c| c.sotto(x, y)) {
             Cursor::Text
+        } else if self.colonne.sul_bordo(x, y) {
+            Cursor::ResizeH
         } else {
             Cursor::Arrow
         }
@@ -2515,6 +2549,7 @@ impl App for Files {
                     self.open_item(cx, s);
                 }
             }
+            Key::Left | Key::Right if self.pane().view == View::List && sel.len() == 1 => self.ramo_key(cx, sel[0], k == Key::Right),
             Key::Left => self.move_sel(cx, -1, 0, m.shift),
             Key::Right => self.move_sel(cx, 1, 0, m.shift),
             Key::Up => self.move_sel(cx, 0, -1, m.shift),
@@ -2703,7 +2738,10 @@ impl App for Files {
             150 => self.redo(cx),
             151 | 152 => self.cross(cx, id == 151),
             120..=123 => self.set_view(VIEWS[(id - 120) as usize]),
-            161..=165 => self.group = GROUPS[(id - 161) as usize].0,
+            161..=165 => {
+                self.group = GROUPS[(id - 161) as usize].0;
+                self.chiusi.clear();
+            }
             139 => self.go(cx.fs.home),
             143 => self.hidden = !self.hidden,
             // Luoghi, anche dal tasto di sistema: sul foglio stretto si apre sopra il contenuto (F9).

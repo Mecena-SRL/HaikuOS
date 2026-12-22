@@ -2651,6 +2651,29 @@ fn main() {
         d.key(Key::Delete, Mods::NONE);
         shot(&mut d, &dir, "desk_foto_cestino");
     }
+    if want("elenchi") {
+        // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
+        let mut d = new(12);
+        let id = d.open(AppKind::Files, None);
+        d.settle();
+        let (home, docs) = (d.fs.home, d.fs.docs);
+        let dentro = d.fs.sorted(docs, haiku_desk::fs::Sort::Name, false).into_iter().find(|&i| d.fs.node(i).is_dir());
+        let f = files_of(&mut d, id);
+        f.go(home);
+        f.set_view(View::List);
+        f.apri_rami(&[docs, dentro.unwrap_or(docs)]);
+        shot(&mut d, &dir, "elenchi_albero");
+        files_of(&mut d, id).group = haiku_desk::apps::files::Group::Kind;
+        shot(&mut d, &dir, "elenchi_gruppi");
+        let r = files_of(&mut d, id).gruppi_r()[0].0;
+        d.click(r.cx(), r.cy());
+        shot(&mut d, &dir, "elenchi_piegato");
+        let mut d = new(12);
+        d.open(AppKind::Music, None);
+        d.settle();
+        d.key(Key::Char('3'), Mods { alt: true, ..Mods::NONE });
+        shot(&mut d, &dir, "elenchi_musica");
+    }
     if want("music") {
         // GNOME Musica: copertine, scheda dell'album (Invio), poi Artisti e Brani (Alt+2, Alt+3).
         let mut d = new(21);
