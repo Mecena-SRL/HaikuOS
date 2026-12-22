@@ -296,6 +296,18 @@ pub struct ScrubReport {
     pub lost: u64,
 }
 
+impl ScrubReport {
+    /// Verifica e ripara un blocco. Falso se è perso.
+    fn check(&mut self, io: &mut Io, p: &BlockPtr) -> bool {
+        let (fixed, weak, lost) = io.scrub_block(p);
+        self.blocks += 1;
+        self.repaired += fixed;
+        self.weak += weak;
+        self.lost += lost as u64;
+        !lost
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VerifyReport {
     /// Blocchi raggiungibili ma segnati liberi: errore grave.
@@ -325,7 +337,33 @@ pub struct Pool {
     /// Dataset con la radice illeggibile al montaggio (dischi mancanti oltre la loro
     /// ridondanza): il resto del pool funziona, loro rispondono `Corrupt`.
     damaged: Vec<DsId>,
-    behind: bool,
+    /// Giro di verifica o ricostruzione in corso.
+    pass: Option<Pass>,
+}
+
+/// Un giro su tutti i blocchi del pool, a piccoli passi. L'elenco si fa all'inizio: i blocchi nati
+/// dopo sono già scritti su tutti i loro dischi, quelli liberati si saltano (`Io::dropped`).
+struct Pass {
+    queue: Vec<BlockPtr>,
+    pos: usize,
+    rep: ScrubReport,
+    /// C'è un disco da rimettere in pari: si separano anche le copie nate sullo stesso disco.
+    rebuild: bool,
+}
+
+/// A che punto è il giro in corso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub done: u64,
+    pub total: u64,
+    /// Ricostruzione di un disco (altrimenti solo verifica).
+    pub rebuild: bool,
+}
+
+/// Da dove viene il disco che ne sostituisce uno rotto.
+enum NewDisk {
+    Dev(Box<dyn BlockDevice>),
+    Spare(usize),
 }
 
 fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
@@ -498,7 +536,7 @@ impl Pool {
             mounted_txg: 0,
             exec: Box::new(crate::par::Serial),
             damaged: Vec::new(),
-            behind: false,
+            pass: None,
         };
         p.create_fs("root", FsOpts::default())?;
         p.sync()?;
@@ -536,8 +574,7 @@ impl Pool {
         // Se mancano dischi, un dataset illeggibile si spiega con quelli: meglio l'ultima txg coi
         // dataset danneggiati da parte che tornare indietro e perdere le scritture degli altri.
         let last = &found.iter().find(|f| f.1.guid == guid && f.1.txg == newest).unwrap().1;
-        let missing = last.devs.iter().enumerate().any(|(me, d)| !d.removed && !ident.iter().any(|id| *id == Some((me, d.guid))));
-        let behind = (0..devs.len()).any(|i| ident[i].is_some() && found.iter().filter(|f| f.0 == i && f.1.guid == guid).map(|f| f.1.txg).max() < Some(newest));
+        let missing = last.devs.iter().enumerate().any(|(me, d)| !d.removed && !d.spare && !ident.iter().any(|id| *id == Some((me, d.guid))));
         let mut tries: Vec<(u64, bool)> = txgs.iter().rev().map(|&t| (t, true)).collect();
         tries.insert(if missing { 1 } else { tries.len() }, (newest, false));
         for (txg, strict) in tries {
@@ -558,6 +595,9 @@ impl Pool {
             for (d, sd) in sb.devs.iter().enumerate() {
                 io.devs[d].tier = sd.tier;
                 io.devs[d].removed = sd.removed;
+                io.devs[d].spare = sd.spare;
+                io.devs[d].rebuilding = sd.rebuilding;
+                io.devs[d].partial = sd.partial;
                 if sd.removed {
                     // Disco tolto dal pool: anche se è collegato non si usa più.
                     if let (Some(dv), Some(i)) = (io.devs[d].dev.take(), from[d]) {
@@ -565,14 +605,20 @@ impl Pool {
                     }
                     continue;
                 }
-                if io.devs[d].dev.is_some() && io.load_spacemap(d, sd.top).is_err() {
+                if io.devs[d].dev.is_some() && (sd.partial || io.load_spacemap(d, sd.top).is_err()) {
                     rebuild.push(d);
                 }
             }
             match Self::open(io, sb.meta, seed, &rebuild, strict) {
                 Ok(mut p) => {
                     p.mounted_txg = txg;
-                    p.behind = behind;
+                    // Chi era indietro va rimesso in pari; il segno resta nel superblocco finché non lo è.
+                    for (d, i) in from.iter().enumerate() {
+                        let seen = i.and_then(|i| found.iter().filter(|f| f.0 == i && f.1.guid == guid).map(|f| f.1.txg).max());
+                        if seen.is_some_and(|t| t < newest) && p.io.devs[d].active() {
+                            p.io.devs[d].rebuilding = true;
+                        }
+                    }
                     if txg != newest {
                         p.io.forget_newer(txg);
                     }
@@ -643,7 +689,7 @@ impl Pool {
             Ok(x) => x,
             Err(e) => return Err((e, io)),
         };
-        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, behind: false };
+        let mut p = Pool { io, meta, heads: BTreeMap::new(), infos, next_ds, gc_gen, rng: Rng::new(&seedm), now: 0, mounted_txg: 0, exec: Box::new(crate::par::Serial), damaged, pass: None };
         if !rebuild.is_empty() {
             if let Err(e) = p.rebuild_spacemaps(rebuild) {
                 return Err((e, p.io));
@@ -658,10 +704,10 @@ impl Pool {
         // dare per liberi i loro blocchi, quindi su quei dischi non si scrive finché si resta così.
         let partial = !self.damaged.is_empty();
         let mut marks = self.mark_from(partial)?;
-        if partial {
-            for &d in devs {
-                self.io.devs[d].noalloc = true;
-            }
+        // Se non manca nessun disco, ciò che non si legge non tornerà: la mappa va bene così.
+        let wait = partial && !self.missing().is_empty();
+        for &d in devs {
+            self.io.devs[d].partial = wait;
         }
         for &d in devs {
             // La vecchia space map viene sostituita: i suoi blocchi tornano liberi.
@@ -2011,6 +2057,7 @@ impl Pool {
         self.sync()?;
         self.heads.remove(&ds);
         self.infos.remove(&ds);
+        self.damaged.retain(|d| *d != ds);
         self.meta.remove(&mut self.io, &Key::new(ds, M_DS, 0))?;
         if info.kind == DsKind::Snapshot {
             // Il file system torna a possedere i blocchi nati dopo lo snapshot precedente.
@@ -2024,7 +2071,14 @@ impl Pool {
             }
         }
         self.sync()?;
-        self.gc()
+        self.gc()?;
+        // Via l'ultimo dataset illeggibile: le mappe incomplete si possono finalmente rifare.
+        let part: Vec<usize> = (0..self.io.ndevs()).filter(|&d| self.io.devs[d].alive() && self.io.devs[d].partial).collect();
+        if self.damaged.is_empty() && !part.is_empty() {
+            self.rebuild_spacemaps(&part)?;
+            self.sync()?;
+        }
+        Ok(())
     }
 
     // ================= GC, scrub, verifica =================
@@ -2095,6 +2149,15 @@ impl Pool {
                 }
             }
         }
+        // I blocchi appena raccolti non passano da `Io::free`: fuori anche dal giro in corso.
+        if let Some(ps) = self.pass.as_mut() {
+            let io = &self.io;
+            let rest = ps.queue.split_off(ps.pos);
+            ps.queue.extend(rest.into_iter().filter(|p| {
+                let l = io.eff(p).dvas[0];
+                marks.get(l.dev as usize).is_some_and(|m| m.get(l.addr))
+            }));
+        }
         self.gc_gen += 1;
         let gen = self.gc_gen;
         let ids: Vec<DsId> = self.heads.keys().copied().collect();
@@ -2138,37 +2201,106 @@ impl Pool {
     }
 
     /// Legge e verifica ogni copia di ogni blocco raggiungibile; ripara le copie danneggiate
-    /// da quelle sane. Funziona anche sui dataset cifrati senza chiave.
+    /// da quelle sane. Funziona anche sui dataset cifrati senza chiave. Tutto in una volta: per
+    /// farlo a passi vedi [`Pool::start_pass`].
     pub fn scrub(&mut self) -> Result<ScrubReport, Error> {
+        self.start_pass()?;
+        loop {
+            if let Some(r) = self.pass_step(usize::MAX)? {
+                return Ok(r);
+            }
+        }
+    }
+
+    /// Comincia un giro di verifica e riparazione (o ricomincia da capo quello in corso). Se un disco
+    /// è da ricostruire ([`Pool::behind`]) lo rimette in pari. Qui si controllano solo gli alberi; i
+    /// dati, che sono il grosso, si fanno con [`Pool::pass_step`] mentre il pool si usa.
+    pub fn start_pass(&mut self) -> Result<(), Error> {
+        let ps = self.walk(true)?;
+        self.io.dropped = Some(BTreeSet::new());
+        self.pass = Some(ps);
+        Ok(())
+    }
+
+    /// Verifica e ripara i soli alberi (metadati), senza leggere i dati: veloce anche su dischi grandi.
+    pub fn check_trees(&mut self) -> Result<ScrubReport, Error> {
+        Ok(self.walk(false)?.rep)
+    }
+
+    fn walk(&mut self, data: bool) -> Result<Pass, Error> {
+        self.pass = None;
+        self.io.dropped = None;
         self.sync()?;
-        let mut rep = ScrubReport::default();
+        let mut ps = Pass { queue: Vec::new(), pos: 0, rep: ScrubReport::default(), rebuild: self.behind() };
         let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
         let mut roots = Vec::new();
         if let Some(p) = self.meta_root() {
-            roots.push(p);
+            roots.push((p, true));
         }
-        roots.extend(self.infos.values().filter_map(|i| i.root));
-        for r in roots {
+        roots.extend(self.infos.values().filter_map(|i| i.root).map(|p| (p, false)));
+        for (r, meta) in roots {
             // Prima si verifica e ripara il blocco, poi si scende: così si segue la copia sana.
             let mut stack = alloc::vec![r];
             while let Some(p) = stack.pop() {
                 if !seen.insert(p.key()) {
                     continue;
                 }
-                rep.blocks += 1;
-                let (fixed, weak, lost) = self.io.scrub_block(&p);
-                rep.repaired += fixed;
-                rep.weak += weak;
-                if lost {
-                    rep.lost += 1;
+                if p.kind != crate::ptr::KIND_NODE {
+                    if data {
+                        ps.queue.push(p);
+                    }
                     continue;
                 }
-                if p.kind == crate::ptr::KIND_NODE {
-                    stack.extend(btree::children(&mut self.io, &p)?);
+                if !ps.rep.check(&mut self.io, &p) {
+                    continue;
+                }
+                stack.extend(btree::children(&mut self.io, &p)?);
+                // I nodi dell'albero meta si riscrivono alla fine, gli altri si separano a passi.
+                if ps.rebuild && !meta {
+                    ps.queue.push(p);
                 }
             }
         }
+        Ok(ps)
+    }
+
+    /// Il giro in corso, se c'è.
+    pub fn progress(&self) -> Option<Progress> {
+        self.pass.as_ref().map(|p| Progress { done: p.pos as u64, total: p.queue.len() as u64, rebuild: p.rebuild })
+    }
+
+    /// Un passo del giro: al massimo `max` blocchi. Alla fine ritorna il rapporto; `None` se resta
+    /// da fare o se non c'è nessun giro. Tra un passo e l'altro il pool si usa normalmente.
+    pub fn pass_step(&mut self, max: usize) -> Result<Option<ScrubReport>, Error> {
+        let Some(mut ps) = self.pass.take() else { return Ok(None) };
+        let mut moved = 0;
+        let end = ps.pos.saturating_add(max).min(ps.queue.len());
+        while ps.pos < end {
+            let p = ps.queue[ps.pos];
+            ps.pos += 1;
+            if self.io.dropped.as_ref().is_some_and(|l| l.contains(&p.key())) {
+                continue;
+            }
+            let ok = p.kind == crate::ptr::KIND_NODE || ps.rep.check(&mut self.io, &p);
+            if ok && ps.rebuild {
+                // Senza spazio (o se il disco muore ora) il blocco resta com'è: meno separato, non perso.
+                moved += self.spread(&p).unwrap_or(0);
+            }
+            if moved >= 1024 {
+                break;
+            }
+        }
+        if ps.pos < ps.queue.len() {
+            self.pass = Some(ps);
+            if moved > 0 {
+                // Gli indirizzi lasciati tornano liberi solo dopo la quarantena.
+                self.sync()?;
+            }
+            return Ok(None);
+        }
+        self.io.dropped = None;
         // Le space map hanno una copia sola ma sono derivabili: se rotte si ricostruiscono.
+        self.sync()?;
         let mut broken = Vec::new();
         for d in 0..self.io.ndevs() {
             if !self.io.devs[d].alive() {
@@ -2181,10 +2313,17 @@ impl Pool {
         }
         if !broken.is_empty() {
             self.rebuild_spacemaps(&broken)?;
-            rep.repaired += broken.len() as u64;
+            ps.rep.repaired += broken.len() as u64;
+        }
+        if ps.rebuild {
+            // I metadati del pool (tre copie) si riscrivono sui dischi di adesso.
+            self.meta.rewrite_all(&mut self.io)?;
+            for s in self.io.devs.iter_mut().filter(|s| s.alive()) {
+                s.rebuilding = false;
+            }
         }
         self.sync()?;
-        Ok(rep)
+        Ok(Some(ps.rep))
     }
 
     /// Verifica completa (fsck): allocazione coerente con la raggiungibilità e struttura
@@ -2274,37 +2413,79 @@ impl Pool {
     // ================= dispositivi =================
 
     /// Sostituisce un disco (guasto o mancante) con uno nuovo, almeno grande uguale. I blocchi
-    /// tornano sul disco nuovo dagli altri (resilver), poi si separano le copie nate sullo stesso
+    /// tornano sul disco nuovo dagli altri (resilver), si separano le copie nate sullo stesso
     /// disco mentre mancava e si usa tutta la taglia nuova. Ciò che stava solo sul disco vecchio
     /// è perso (`lost` nel rapporto). Un rifiuto lascia il pool com'era.
     pub fn replace_device(&mut self, idx: usize, dev: Box<dyn BlockDevice>) -> Result<ScrubReport, Error> {
+        self.start_replace(idx, dev)?;
+        loop {
+            if let Some(r) = self.pass_step(usize::MAX)? {
+                return Ok(r);
+            }
+        }
+    }
+
+    /// Come [`Pool::replace_device`], ma ritorna appena il disco nuovo è nel pool: i blocchi si
+    /// ricostruiscono con [`Pool::pass_step`], e dopo un riavvio con [`Pool::start_pass`].
+    pub fn start_replace(&mut self, idx: usize, dev: Box<dyn BlockDevice>) -> Result<(), Error> {
+        self.install(idx, NewDisk::Dev(dev))
+    }
+
+    /// La scorta migliore per il disco `idx`: abbastanza grande, della stessa classe se c'è, la più
+    /// piccola che basta.
+    pub fn spare_for(&self, idx: usize) -> Option<usize> {
+        let old = self.io.devs.get(idx).filter(|s| !s.removed && !s.spare)?;
+        let fit = self.io.devs.iter().enumerate().filter(|(_, s)| s.alive() && s.spare && s.blocks >= old.blocks);
+        fit.min_by_key(|(_, s)| (s.tier != old.tier, s.blocks)).map(|(i, _)| i)
+    }
+
+    /// Mette la scorta migliore al posto del disco `idx`, che manca, e comincia la ricostruzione
+    /// (come [`Pool::start_replace`]). Ritorna il posto che la scorta occupava, ora tolto dal pool.
+    pub fn use_spare(&mut self, idx: usize) -> Result<usize, Error> {
+        let s = self.spare_for(idx).ok_or(Error::NotFound)?;
+        self.install(idx, NewDisk::Spare(s))?;
+        Ok(s)
+    }
+
+    fn install(&mut self, idx: usize, new: NewDisk) -> Result<(), Error> {
         let slot = self.io.devs.get(idx).ok_or(Error::Invalid)?;
-        if slot.removed {
+        if slot.removed || slot.spare {
             return Err(Error::Invalid);
         }
-        let (size, old) = (dev.blocks(), slot.blocks);
-        if size < old {
+        let size = match &new {
+            NewDisk::Dev(d) => d.blocks(),
+            NewDisk::Spare(s) => self.io.devs[*s].blocks,
+        };
+        if size < slot.blocks {
             return Err(Error::NoSpace);
         }
         // La raggiungibilità si calcola prima di toccare il pool: se non si può, non cambia nulla.
         self.sync()?;
         self.mark_from(!self.damaged.is_empty())?;
-        self.io.devs[idx].tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
-        self.io.devs[idx].dev = Some(dev);
-        self.io.devs[idx].failed = false;
-        self.io.devs[idx].guid = self.rng.bytes();
-        self.io.mark_all_spacemap_dirty(idx);
-        self.rebuild_spacemaps(&[idx])?;
-        let rep = self.scrub()?;
-        // Il resto migliora il pool ma non serve alla riparazione: con blocchi persi (o dataset
-        // danneggiati) gli alberi non si visitano tutti, quindi si lascia stare.
-        if rep.lost == 0 && self.damaged.is_empty() {
-            if size > old {
-                self.resize_device(idx, size)?;
-            }
-            self.respread()?;
+        if matches!(&new, NewDisk::Spare(s) if !self.io.devs[*s].alive()) {
+            return Err(Error::Io); // morta proprio ora
         }
-        Ok(rep)
+        // Da qui al prossimo commit il superblocco vecchio resta valido: dopo un crash la scorta è
+        // ancora scorta e il disco rotto manca ancora.
+        let dev = match new {
+            NewDisk::Dev(d) => d,
+            NewDisk::Spare(s) => {
+                let s = &mut self.io.devs[s];
+                (s.spare, s.removed) = (false, true);
+                s.dev.take().ok_or(Error::Invalid)?
+            }
+        };
+        let guid = self.rng.bytes();
+        let s = &mut self.io.devs[idx];
+        s.tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
+        s.dev = Some(dev);
+        s.failed = false;
+        s.guid = guid;
+        s.rebuilding = true;
+        self.io.mark_all_spacemap_dirty(idx);
+        self.io.devs[idx].blocks = size;
+        self.rebuild_spacemaps(&[idx])?;
+        self.start_pass()
     }
 
     /// Cambia la protezione di un volume esistente (copie o parità), dati già scritti e snapshot
@@ -2322,7 +2503,7 @@ impl Pool {
         props.copies = copies.clamp(1, MAX_COPIES as u8);
         props.parity = parity.min(MAX_PARITY as u8);
         let tolerate = if props.parity > 0 { props.parity as usize } else { props.copies as usize - 1 };
-        let disks = self.io.devs.iter().filter(|d| d.alive()).count();
+        let disks = self.io.devs.iter().filter(|d| d.active()).count();
         if disks <= tolerate {
             return Err(Error::NoSpace);
         }
@@ -2381,19 +2562,7 @@ impl Pool {
         self.sync()?;
         let mut moved = 0;
         for p in self.all_ptrs()? {
-            for i in 1..self.io.eff(&p).copies as usize {
-                let e = self.io.eff(&p);
-                if e.parity > 0 || !e.dvas[..i].iter().any(|d| d.dev == e.dvas[i].dev) {
-                    continue;
-                }
-                let Some(to) = self.io.pick_target(&p, i, None, usize::MAX) else { continue };
-                if e.dvas().iter().any(|d| d.dev as usize == to) {
-                    continue;
-                }
-                let cols = self.io.read_columns(&p)?;
-                self.io.move_dva(&p, i, &cols[i], to)?;
-                moved += e.dva_blocks();
-            }
+            moved += self.spread(&p)?;
         }
         // I metadati del pool (tre copie) si riscrivono sui dischi di adesso.
         self.meta.rewrite_all(&mut self.io)?;
@@ -2401,25 +2570,77 @@ impl Pool {
         Ok(moved)
     }
 
-    /// Dischi del pool che mancano (guasti o scollegati, non tolti apposta).
-    pub fn missing(&self) -> Vec<usize> {
-        self.io.devs.iter().enumerate().filter(|(_, s)| !s.alive() && !s.removed).map(|(i, _)| i).collect()
+    /// `respread` per un blocco solo.
+    fn spread(&mut self, p: &BlockPtr) -> Result<u64, Error> {
+        let mut moved = 0;
+        for i in 1..self.io.eff(p).copies as usize {
+            let e = self.io.eff(p);
+            if e.parity > 0 || !e.dvas[..i].iter().any(|d| d.dev == e.dvas[i].dev) {
+                continue;
+            }
+            let Some(to) = self.io.pick_target(p, i, None, usize::MAX) else { continue };
+            if e.dvas().iter().any(|d| d.dev as usize == to) {
+                continue;
+            }
+            let cols = self.io.read_columns(p)?;
+            self.io.move_dva(p, i, &cols[i], to)?;
+            moved += e.dva_blocks();
+        }
+        Ok(moved)
     }
 
-    /// Al montaggio almeno un disco era rimasto indietro (tornato dopo un guasto o uno scollegamento):
-    /// servono `scrub` per i blocchi vecchi e `respread` per le copie fatte senza di lui.
+    /// Dischi del pool che mancano (guasti o scollegati, non tolti apposta, non di scorta).
+    pub fn missing(&self) -> Vec<usize> {
+        self.io.devs.iter().enumerate().filter(|(_, s)| !s.alive() && !s.removed && !s.spare).map(|(i, _)| i).collect()
+    }
+
+    /// Identità del disco al posto `idx`; `None` se il posto è vuoto o il disco è stato tolto.
+    pub fn device_guid(&self, idx: usize) -> Option<[u8; 16]> {
+        self.io.devs.get(idx).filter(|s| !s.removed).map(|s| s.guid)
+    }
+
+    /// Toglie una scorta, anche se non risponde più.
+    pub fn remove_spare(&mut self, idx: usize) -> Result<(), Error> {
+        let s = self.io.devs.get_mut(idx).filter(|s| s.spare && !s.removed).ok_or(Error::Invalid)?;
+        (s.spare, s.removed, s.dev) = (false, true, None);
+        self.sync()
+    }
+
+    /// Il disco `idx` si sta ricostruendo.
+    pub fn rebuilding(&self, idx: usize) -> bool {
+        self.io.devs.get(idx).is_some_and(|s| s.alive() && s.rebuilding)
+    }
+
+    /// Dischi di scorta, con vero se rispondono.
+    pub fn spares(&self) -> Vec<(usize, bool)> {
+        self.io.devs.iter().enumerate().filter(|(_, s)| s.spare && !s.removed).map(|(i, s)| (i, s.alive())).collect()
+    }
+
+    /// A un disco presente mancano blocchi: tornato dopo un'assenza, oppure sostituito e non ancora
+    /// ricostruito. Ci pensa [`Pool::start_pass`]; il segno sopravvive ai riavvii.
     pub fn behind(&self) -> bool {
-        self.behind
+        self.io.devs.iter().any(|s| s.alive() && s.rebuilding)
     }
 
     /// Aggiunge un disco al pool (qualsiasi taglia): lo spazio è subito disponibile.
     pub fn add_device(&mut self, dev: Box<dyn BlockDevice>) -> Result<usize, Error> {
-        if self.io.ndevs() >= crate::io::MAX_DEVS || dev.blocks() < 4 * LABEL + 64 {
+        self.join(dev, false)
+    }
+
+    /// Aggiunge un disco di scorta: resta vuoto finché [`Pool::use_spare`] non lo mette al posto di
+    /// uno rotto.
+    pub fn add_spare(&mut self, dev: Box<dyn BlockDevice>) -> Result<usize, Error> {
+        self.join(dev, true)
+    }
+
+    fn join(&mut self, dev: Box<dyn BlockDevice>, spare: bool) -> Result<usize, Error> {
+        if self.io.devs.iter().filter(|d| !d.removed).count() >= crate::io::MAX_DEVS || dev.blocks() < 4 * LABEL + 64 {
             return Err(Error::Invalid);
         }
         let g = self.rng.bytes();
         let tier = if dev.rotational() { Tier::Slow } else { Tier::Fast };
         let i = self.io.add_device(dev, g, tier);
+        self.io.devs[i].spare = spare;
         self.sync()?;
         Ok(i)
     }
@@ -2518,7 +2739,29 @@ impl Pool {
         if !s.alive() {
             return Err(Error::Invalid);
         }
-        if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.alive()).count() == 0 {
+        self.drain(idx)?;
+        self.io.devs[idx].dev.take().ok_or(Error::Invalid)
+    }
+
+    /// Toglie dal pool un disco che manca, senza metterne uno nuovo: ciò che aveva si ricostruisce
+    /// sui dischi rimasti, con la stessa protezione dove bastano. Se qualche dato era solo lì
+    /// ritorna `Corrupt` e il disco resta segnato come mancante: può ancora tornare, oppure si
+    /// cancellano prima i file toccati.
+    pub fn remove_missing(&mut self, idx: usize) -> Result<(), Error> {
+        if !self.missing().contains(&idx) {
+            return Err(Error::Invalid);
+        }
+        if !self.damaged.is_empty() {
+            return Err(Error::Corrupt); // interi volumi non leggibili senza quel disco
+        }
+        self.drain(idx)?;
+        self.io.devs[idx].dev = None;
+        Ok(())
+    }
+
+    /// Sposta (o ricostruisce) altrove tutto ciò che sta sul disco `idx` e lo segna come tolto.
+    fn drain(&mut self, idx: usize) -> Result<(), Error> {
+        if self.io.devs.iter().enumerate().filter(|(i, d)| *i != idx && d.active()).count() == 0 {
             return Err(Error::Busy);
         }
         self.io.devs[idx].noalloc = true;
@@ -2539,11 +2782,10 @@ impl Pool {
             self.io.devs[idx].noalloc = false;
             return Err(e);
         }
-        self.io.devs[idx].removed = true;
-        self.io.devs[idx].noalloc = false;
-        let dev = self.io.devs[idx].dev.take().ok_or(Error::Invalid)?;
-        self.sync()?;
-        Ok(dev)
+        // Il disco esce dal pool solo se il superblocco che lo dice è scritto.
+        let s = &mut self.io.devs[idx];
+        (s.removed, s.noalloc, s.rebuilding) = (true, false, false);
+        self.sync()
     }
 
     /// Cambia la parte usata di un disco (per esempio dopo aver ridimensionato la partizione).
@@ -2617,7 +2859,7 @@ impl Pool {
             cold.sort_by_key(|(h, b, _)| (*h, *b));
             // Quanto spostare per scendere a FAST_LOW (lo spazio liberato resta in quarantena per
             // qualche transazione, quindi non si può guardare l'occupazione mentre si sposta).
-            let (used, total) = self.io.devs.iter().filter(|s| s.alive() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
+            let (used, total) = self.io.devs.iter().filter(|s| s.active() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
             let need = used.saturating_sub(total * crate::io::FAST_LOW / 100).min(budget);
             for (_, _, p) in cold {
                 if rep.demoted >= need {
