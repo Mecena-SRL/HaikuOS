@@ -23,6 +23,8 @@ struct Sim {
     stuck: Option<usize>,
     /// CPU che, come il core 0 del kernel, ferma da sé il thread a ogni ms.
     slices: Option<usize>,
+    /// Thread che dopo un ms di lavoro non ha altro da fare.
+    lazy: Vec<Id>,
 }
 
 impl Hw for Sim {
@@ -52,6 +54,8 @@ impl Sim {
             *w += 1;
             let end = if self.limit.get(&id).is_some_and(|l| *w >= *l) {
                 End::Done(7)
+            } else if self.lazy.contains(&id) {
+                End::Idle
             } else if (stop && self.stuck != Some(c)) || self.slices == Some(c) {
                 End::Paused
             } else {
@@ -309,4 +313,48 @@ fn un_core_solo_a_turni_brevi() {
     let w: Vec<u64> = (0..3).map(|t| pc.work(1, t)).chain([pc.work(2, 0)]).collect();
     assert!(w.iter().all(|x| *x > 250), "{w:?}");
     assert_eq!(pc.org.stats.moves, 0);
+}
+
+#[test]
+fn chi_aspetta_lascia_il_core_e_riparte_alla_sveglia() {
+    let mut pc = Pc::new(&machine(2, 1, 1));
+    pc.hw.lazy = vec![(3, 0)];
+    pc.launch(1, 2);
+    pc.launch(3, 1);
+    // Due thread pieni sui due core: quello svogliato ha il suo turno, poi il core torna agli altri.
+    pc.run(100);
+    assert_eq!((pc.work(3, 0), pc.org.live(3), pc.org.cpu(3, 0)), (1, 1, None));
+    assert_eq!(pc.org.running(), 2);
+    for n in 2..12 {
+        pc.org.wake(3, pc.now);
+        pc.run(60);
+        assert_eq!(pc.work(3, 0), n);
+    }
+    let w: u64 = (0..2).map(|t| pc.work(1, t)).sum();
+    assert!(w > 2 * pc.now * 85 / 100, "{w} su {}", pc.now);
+    // Sveglia mentre è sul core: vale per la prossima attesa.
+    pc.org.wake(3, pc.now);
+    pc.org.wake(3, pc.now);
+    pc.run(60);
+    assert_eq!(pc.work(3, 0), 13);
+    // Senza sveglia resta fermo; chiusa mentre aspetta, l'esito arriva.
+    pc.run(200);
+    assert_eq!(pc.work(3, 0), 13);
+    pc.org.cancel(&mut pc.fed, &mut pc.links, &mut pc.apps, 3, 99);
+    assert_eq!(pc.org.collect(3).unwrap()[0], Some(99));
+}
+
+#[test]
+fn chi_aspetta_riparte_su_un_altro_processore() {
+    let mut pc = Pc::new(&machine(2, 2, 1));
+    pc.hw.lazy = vec![(3, 0)];
+    pc.launch(3, 1);
+    pc.run(5);
+    pc.links[0].kill();
+    pc.links[1].kill();
+    pc.org.wake(3, pc.now);
+    pc.run(20);
+    assert_eq!(pc.work(3, 0), 1, "nessun processore: aspetta");
+    pc.run(RESTART_MS + 20);
+    assert_eq!(pc.work(3, 0), 2);
 }
