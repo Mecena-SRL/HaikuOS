@@ -127,11 +127,11 @@ pub const ENTRIES: &[Entry] = &[
         Planned, "", "Bluetooth PCIe dei MacBook T2; licenza doppia GPL-2.0 OR MIT: copiabile con la nota"),
     // ---- Audio ----
     e("audio-ac97", Kind::Audio, X86, &[Pci(0x8086, 0x2415), PciClass(0x04, 0x01, 0xFF)],
-        &[spec("Intel AC'97 2.3")], Done, "x86/kernel/src/ac97.rs", "macchine virtuali"),
+        &[spec("Intel AC'97 2.3")], Done, "haudio/src/ac97.rs", "macchine virtuali"),
     e("audio-hda", Kind::Audio, X86, &[PciClass(0x04, 0x03, 0xFF)],
         &[lx("sound/pci/hda/hda_intel.c", L::Gpl2), spec("Intel High Definition Audio 1.0a"),
           lx("sound/pci/hda/patch_cs8409.c", L::Gpl2)],
-        Done, "x86/kernel/src/hda.rs", "provato in QEMU, mai su scheda; solo uscita analogica 48 kHz/16 bit, niente rilevamento cuffie né patch per codec; CS8409 (MacBook T2) da fare"),
+        Done, "haudio/src/hda.rs", "motore haudio (docs/audio.md), provato in QEMU, mai su scheda; CS8409 (MacBook T2) da fare"),
     // ---- USB ----
     e("usb-xhci", Kind::Input, BOTH, &[PciClass(0x0C, 0x03, 0x30)],
         &[lx("drivers/usb/host/xhci-pci.c", L::Gpl2), spec("xHCI 1.2")], Done, "xhci/src/lib.rs", "hub USB 2 provati in QEMU (full speed), non SuperSpeed"),

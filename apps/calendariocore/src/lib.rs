@@ -17,7 +17,8 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
+pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_PGDN, K_PGUP, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 pub const VIEWS: [&str; 4] = ["Mese", "Settimana", "Giorno", "Agenda"];
 pub const MESE: u8 = 0;
@@ -196,7 +197,6 @@ enum Hit {
     Step(usize, i32),
     Done,
     Delete,
-    Back,
     Find,
     Nothing,
 }
@@ -222,6 +222,7 @@ pub struct Cal {
     /// Calendari nascosti, un bit per calendario.
     pub hide: u8,
     pub m: Metrics,
+    posti: Posti,
     pub note: String,
     started: bool,
     loaded: bool,
@@ -259,6 +260,7 @@ impl Cal {
             cerca: false,
             hide: 0,
             m: Metrics::default(),
+            posti: Posti::lato(760),
             note: String::new(),
             started: false,
             loaded: false,
@@ -273,6 +275,11 @@ impl Cal {
 
     pub fn narrow(&self) -> bool {
         self.m.w < 600
+    }
+
+    /// Il mese piccolo e i calendari: a fianco, o sopra la vista; non sopra un evento a tutta pagina.
+    pub(crate) fn posti(&self) -> Posti {
+        self.posti.se(!(self.narrow() && self.ed.is_some()))
     }
 
     /// Oggi e adesso; la prima volta sceglie oggi e, senza un calendario salvato, mette gli esempi.
@@ -325,6 +332,25 @@ impl Cal {
             })
             .collect();
         v.sort_by_key(|&i| (!self.evs[i].all, self.evs[i].from, self.evs[i].to));
+        v
+    }
+
+    /// I prossimi eventi per il sistema (secondi di qui dal 2000, «Titolo: luogo»): il Foglio del
+    /// giorno li mostra e avvisa quando cominciano. Alle 0:00 quelli che durano tutto il giorno.
+    pub fn in_arrivo(&self) -> Vec<(u32, String)> {
+        let mut v = Vec::new();
+        for n in self.today..self.today + 62 {
+            let da = v.len();
+            for e in self.evs.iter().filter(|e| self.hide >> e.cal & 1 == 0 && (e.all || n > self.today || e.from > self.now) && e.on(n)) {
+                let s = if e.place.is_empty() { e.title.clone() } else { format!("{}: {}", e.title, e.place) };
+                v.push((n.max(0) as u32 * 86_400 + if e.all { 0 } else { e.from as u32 * 60 }, s));
+            }
+            v[da..].sort();
+            if v.len() >= 32 {
+                break;
+            }
+        }
+        v.truncate(32);
         v
     }
 
@@ -513,7 +539,10 @@ impl Cal {
         match h {
             // Un secondo clic sul giorno scelto crea un evento (sul telefono apre il giorno).
             Hit::Day(n) if n == self.sel && self.pick.is_none() => self.enter(),
-            Hit::Day(n) | Hit::Mini(n) => (self.sel, self.pick) = (n, None),
+            Hit::Day(n) | Hit::Mini(n) => {
+                (self.sel, self.pick) = (n, None);
+                self.posti.scelto();
+            }
             Hit::Col(n) => {
                 let m = (((y - self.grid.0) * 60 / self.grid.1.max(1) + self.top * 60) / 30 * 30).clamp(0, 1410) as u16;
                 if (n, m) == (self.sel, self.min) && self.pick.is_none() {
@@ -545,8 +574,6 @@ impl Cal {
             }
             Hit::Done => self.done(),
             Hit::Delete => self.delete(),
-            Hit::Back if self.ed.is_some() => self.ed = None,
-            Hit::Back => _ = self.back(),
             Hit::Find => self.start_find(),
             Hit::Nothing => {}
         }
@@ -555,8 +582,11 @@ impl Cal {
     /// Un messaggio dalla scrivania o dal kernel: `None` se non lo usa, `Some(true)` se gli
     /// eventi sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
+        self.posti = self.posti();
+        if self.posti.key(k, &self.m) {
+            return Some(false);
+        }
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.cerca = true;
@@ -568,10 +598,8 @@ impl Cal {
                 }
             } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else if k & K_MENU != 0 {
@@ -600,7 +628,7 @@ impl Cal {
             match (b, ch) {
                 (27, _) => (self.find, self.finding) = (None, false),
                 (13, _) => self.finding = false,
-                (8, _) => _ = f.pop(),
+                (8 | K_PAROLA | K_TUTTO, _) => canc(f, b),
                 (_, Some(x)) => f.push(x),
                 _ => return false,
             }

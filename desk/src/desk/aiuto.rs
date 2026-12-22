@@ -149,10 +149,10 @@ impl Desk {
         let (f, h, fs) = (self.wins[i].frame, self.status_h(i), th.fs_small);
         let echo = self.aiuto.echo.as_ref().filter(|e| e.0 == self.wins[i].id).map(|e| e.1.as_str());
         let pill = |p: &mut Painter, cx: i32, cy: i32, t: &str| {
-            let w = p.text_w_ex(fs, t, Face::Ui, Weight::Medium) + 20;
+            let w = p.text_w_ex(fs, t, Face::Ui, Weight::Regular) + 20;
             let r = Rect::new(cx - w / 2, cy - (fs + 8) / 2, w, fs + 8);
             p.rrect(r, r.h / 2, th.text);
-            p.text_center(r, fs, t, th.window, Weight::Medium);
+            p.text_center(r, fs, t, th.window, Weight::Regular);
             r.x
         };
         if h == 0 {
@@ -180,7 +180,7 @@ impl Desk {
         if self.forma == Forma::Tastierino {
             // Come sul Nokia: tasto funzione sinistro, OK al centro, tasto funzione destro.
             let (l, c, d) = if self.overlay != Overlay::None { ("", "Scegli", "Chiudi") } else { ("Menu", "OK", "Indietro") };
-            let fw = Weight::Medium;
+            let fw = Weight::Regular;
             p.text(r.x + 6, ty, fs + 1, crate::lang::tr(l), th.text);
             let c = self.wins[i].app.status().unwrap_or(crate::lang::tr(c));
             let cw = p.text_w_ex(fs, c, crate::text::Face::Ui, fw).min(r.w / 3);
@@ -208,7 +208,7 @@ impl Desk {
             }
             let kr = Rect::new(x, r.y + 5, kw, r.h - 10);
             p.rrect(kr, 4, mix(th.toolbar, th.text, 24));
-            p.text_center(kr, fs, k, th.text2, Weight::Medium);
+            p.text_center(kr, fs, k, th.text2, Weight::Regular);
             p.text(kr.r() + 6, ty, fs, l, th.text3);
             x += kw + 6 + lw + 14;
         }
@@ -325,10 +325,10 @@ impl Desk {
         let th = self.th;
         if self.aiuto.asking {
             let t = "Che cos'è? Fai clic su un elemento";
-            let w = p.text_w_ex(th.fs, t, Face::Ui, Weight::Medium) + 28;
+            let w = p.text_w_ex(th.fs, t, Face::Ui, Weight::Regular) + 28;
             let r = Rect::new((self.w - w) / 2, th.bar_h + 6, w, th.fs + 14);
             p.rrect(r, r.h / 2, th.text);
-            p.text_center(r, th.fs, t, th.window, Weight::Medium);
+            p.text_center(r, th.fs, t, th.window, Weight::Regular);
         }
         let Some((title, key, paras, x, y)) = &self.aiuto.card else { return };
         let (w, fs, lh) = ((self.w - 16).min(340), th.fs_small, th.fs_small + 6);
@@ -345,7 +345,7 @@ impl Desk {
         if kw > 0 {
             let kr = Rect::new(r.r() - 14 - kw, r.y + 10, kw, fs + 8);
             p.rrect(kr, 4, mix(th.window, th.text, 24));
-            p.text_center(kr, fs, key, th.text2, Weight::Medium);
+            p.text_center(kr, fs, key, th.text2, Weight::Regular);
         }
         let mut ly = r.y + 18 + th.fs * 5 / 4;
         for (k, l) in lines {

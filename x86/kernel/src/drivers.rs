@@ -8,7 +8,7 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, blkdev, fb, input, mem, nvgpu, nvme, pci, timer, vgpu};
+use crate::{ahci, ata, blkdev, fb, gpus, input, mem, nvgpu, nvme, pci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
@@ -154,8 +154,8 @@ pub fn boot() -> Boot {
     // virtio-gpu, se partito, prende lo schermo (stessa misura di VBE, o la sua se VBE manca).
     let vi = MANIFESTS.iter().position(|m| m.name == vgpu::MANIFEST.name).unwrap_or(0);
     if b.status[vi] == Status::Ready {
-        b.fb = vgpu::bind(b.fb.take());
-        if !vgpu::active() {
+        b.fb = gpus::bind(b.fb.take());
+        if !gpus::active() {
             b.status[vi] = Status::Stopped;
             ready -= 1;
         } else {

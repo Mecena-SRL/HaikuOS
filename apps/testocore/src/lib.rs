@@ -7,6 +7,8 @@
 extern crate alloc;
 
 pub mod draw;
+mod posti;
+pub use posti::Posti;
 mod syntax;
 #[cfg(test)]
 mod tests;
@@ -38,7 +40,7 @@ pub const K_MENU: u32 = 0x4000_0000;
 /// Misure dalla scrivania (solo a chi le chiede, record 6 della dichiarazione):
 /// `K_SYS | w << 12 | h` area in punti; `K_SYS | SYS_FONT | adv64 << 12 | lh << 6 | fs` carattere
 /// a spaziatura fissa (`| SYS_CELLS` nel terminale: il cursore è una cella);
-/// `K_SYS | SYS_WHEEL | d` rotella (`d` con segno, 8 bit, su = positivo);
+/// `K_SYS | SYS_WHEEL | x << 12 | d` rotella sulla colonna `x` (`d` con segno, 8 bit, su = positivo);
 /// `K_SYS | SYS_RIGA | su << 12 | dx` la riga degli strumenti (record 9) è salita nell'intestazione
 /// (`su` 1) o è al suo posto, con le voci `dx` punti più a destra: i menu che ne scendono le seguono,
 /// e lassù le voci si fanno alte come i verbi accanto (la riga resta alta uguale);
@@ -48,8 +50,24 @@ pub const K_SYS: u32 = 0x8000_0000;
 pub const SYS_FONT: u32 = 1 << 24;
 pub const SYS_WHEEL: u32 = 1 << 25;
 pub const SYS_CELLS: u32 = 1 << 26;
+pub const SYS_DITO: u32 = 1 << 30;
 pub const SYS_RIGA: u32 = 1 << 27;
 pub const SYS_CERCA: u32 = 1 << 28;
+
+/// Backspace di una parola (Ctrl o Alt+Backspace) e di tutto (Ctrl+Maiusc+Backspace, la × di Cerca):
+/// li manda il sistema già tradotti, così ogni app cancella allo stesso modo.
+pub const K_PAROLA: u32 = 23;
+pub const K_TUTTO: u32 = 21;
+
+/// Cancella in un campo di una riga secondo il tasto `b`: `K_TUTTO`, `K_PAROLA` o una lettera (8).
+pub fn canc(s: &mut String, b: u32) {
+    let w = |c: char| c.is_alphanumeric() || c == '_';
+    match b {
+        K_TUTTO => s.clear(),
+        K_PAROLA => s.truncate(s.trim_end_matches(|c| !w(c)).trim_end_matches(w).len()),
+        _ => _ = s.pop(),
+    }
+}
 
 /// Riga e colonna, in caratteri.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]
@@ -72,11 +90,30 @@ pub struct Metrics {
     pub lh: i32,
     pub fs: i32,
     pub cells: bool,
+    /// Si tocca col dito: righe da almeno 44 punti.
+    pub dito: bool,
+}
+
+impl Metrics {
+    /// Prende le misure della scrivania: il carattere (`SYS_FONT`) o l'area.
+    pub fn misura(&mut self, k: u32) {
+        let f = |s: u32, n: u32| (k >> s & n) as i32;
+        if k & SYS_FONT != 0 {
+            (self.adv64, self.lh, self.fs, self.cells, self.dito) = (f(12, 0xFFF), f(6, 63), f(0, 63), k & SYS_CELLS != 0, k & SYS_DITO != 0);
+        } else {
+            (self.w, self.h) = (f(12, 0xFFF), f(0, 0xFFF));
+        }
+    }
+
+    /// Riga d'elenco e di barra laterale, come `desk/src/stile.rs`.
+    pub fn riga(&self) -> i32 {
+        if self.dito { 46 } else { self.lh + 12 }
+    }
 }
 
 impl Default for Metrics {
     fn default() -> Self {
-        Metrics { w: 680, h: 440, adv64: 8 * 64, lh: 20, fs: 13, cells: false }
+        Metrics { w: 680, h: 440, adv64: 8 * 64, lh: 20, fs: 13, cells: false, dito: false }
     }
 }
 
@@ -163,6 +200,8 @@ pub struct Testo<S: Side = ()> {
     words: (u32, usize),
     /// Pulsanti e campi della barra disegnati: x, y, w, h, azione.
     btns: Vec<([i32; 4], u8)>,
+    /// Dove sta la barra: dalla riga di punti alla riga di punti.
+    barra: (i32, i32),
 }
 
 fn byte(s: &str, col: usize) -> usize {
@@ -229,6 +268,7 @@ impl<S: Side> Testo<S> {
             ver: 0,
             words: (u32::MAX, 0),
             btns: Vec::new(),
+            barra: (0, 0),
         }
     }
 
@@ -558,19 +598,33 @@ impl<S: Side> Testo<S> {
         self.gutter() + self.m.adv64 / 64
     }
 
+    /// Barra in fondo al foglio, per chi non ha la casella nel titolo.
     pub fn bar_h(&self) -> i32 {
         let row = self.m.lh + 12;
         match self.bar {
+            _ if self.cerca => 0,
             Bar::None => 0,
-            Bar::Find if self.cerca => 0,
-            Bar::Replace if !self.cerca => 2 * row,
+            Bar::Replace => 2 * row,
             _ => row,
         }
     }
 
+    /// Con la casella nel titolo «Sostituisci con» e «Vai alla riga» stanno lì sotto (Ivan 21/12/2026).
+    pub fn riga_h(&self) -> i32 {
+        match self.bar {
+            Bar::Replace | Bar::Line if self.cerca => self.m.lh + if self.m.cells { 12 } else { 20 },
+            _ => 0,
+        }
+    }
+
+    /// Il punto alto `y` sta sulla barra disegnata.
+    pub fn in_barra(&self, y: i32) -> bool {
+        (self.barra.0..self.barra.1).contains(&y)
+    }
+
     /// Righe e colonne di testo che si vedono.
     fn rows(&self) -> usize {
-        ((self.m.h - 4 - self.bar_h()) / self.m.lh.max(1)).max(1) as usize
+        ((self.m.h - 4 - self.bar_h() - self.riga_h()) / self.m.lh.max(1)).max(1) as usize
     }
 
     fn cols(&self) -> usize {
@@ -624,7 +678,7 @@ impl<S: Side> Testo<S> {
 
     /// Clic in (x, y) punti dell'area; `extend` estende la selezione (Maiusc, trascinamento).
     pub fn click(&mut self, x: i32, y: i32, extend: bool) {
-        if y >= self.m.h - self.bar_h() {
+        if !extend && self.in_barra(y) {
             if let Some(&(_, a)) = self.btns.iter().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) {
                 self.act(a);
                 self.follow();
@@ -634,7 +688,7 @@ impl<S: Side> Testo<S> {
         self.focus = None;
         self.clamp_top();
         let mut v = self.top;
-        for _ in 0..(y - 4).max(0) / self.m.lh.max(1) {
+        for _ in 0..(y - 4 - self.riga_h()).max(0) / self.m.lh.max(1) {
             match self.next_v(v) {
                 Some(w) => v = w,
                 None => break,
@@ -649,6 +703,8 @@ impl<S: Side> Testo<S> {
     // ---- cerca, sostituisci, vai alla riga
 
     fn open(&mut self, b: Bar) {
+        // Si sta già cercando qualcosa: con Sostituisci manca solo la parola nuova.
+        let poi = self.cerca && b == Bar::Replace && self.finding() && !self.fields[0].is_empty();
         // Con una parola scelta, Ctrl+F la cerca (come Kate e GNOME); la casella del titolo invece
         // riparte vuota, come nelle altre app (non mostra la scelta: si scriverebbe in coda).
         if self.cerca {
@@ -662,7 +718,7 @@ impl<S: Side> Testo<S> {
             self.fields[2].clear();
         }
         self.bar = b;
-        let f = if b == Bar::Line { 2 } else { 0 };
+        let f = if b == Bar::Line { 2 } else { poi as usize };
         (self.focus, self.pick) = (Some(f), !self.cerca && !self.fields[f].is_empty());
     }
 
@@ -731,7 +787,7 @@ impl<S: Side> Testo<S> {
     }
 
     /// La selezione è un'occorrenza di quel che si cerca.
-    fn on_hit(&self) -> bool {
+    pub fn on_hit(&self) -> bool {
         self.sel().is_some_and(|(a, b)| a.row == b.row && self.hits(a.row).contains(&a.col) && b.col - a.col == chars(&self.fields[0]))
     }
 
@@ -802,7 +858,7 @@ impl<S: Side> Testo<S> {
     /// Tasti ai campi della barra; `None` se il tasto va al testo.
     fn bar_key(&mut self, k: u32, ctrl: bool, shift: bool) -> Option<()> {
         let f = self.focus?;
-        if core::mem::take(&mut self.pick) && (k == 8 || k < K_UP && !ctrl || ctrl && k == 'v' as u32) {
+        if core::mem::take(&mut self.pick) && (k < K_UP && !ctrl || ctrl && k == 'v' as u32) {
             self.fields[f].clear();
         }
         match k {
@@ -812,9 +868,7 @@ impl<S: Side> Testo<S> {
             13 if f == 1 => self.replace(),
             13 => self.find(shift),
             9 if self.bar == Bar::Replace => self.focus = Some(1 - f),
-            8 => {
-                self.fields[f].pop();
-            }
+            8 | K_PAROLA | K_TUTTO => canc(&mut self.fields[f], k),
             _ if ctrl && k == 'v' as u32 => {
                 let s = String::from(self.clip.lines().next().unwrap_or(""));
                 self.fields[f].push_str(&s);
@@ -889,14 +943,11 @@ impl<S: Side> Testo<S> {
             self.cerca_su(k & 1 != 0);
             true
         } else if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             let mut m = self.m;
             if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (m.adv64, m.lh, m.fs, m.cells) = (f(12, 0xFFF), f(6, 63), f(0, 63), k & SYS_CELLS != 0);
             } else {
-                (m.w, m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                m.misura(k);
             }
             self.resize(m);
             true
@@ -947,7 +998,12 @@ impl<S: Side> Testo<S> {
             K_END if ctrl => self.go(self.end(), shift),
             K_LEFT if ctrl => self.go(self.word(self.cur, false), shift),
             K_RIGHT if ctrl => self.go(self.word(self.cur, true), shift),
-            8 if ctrl => self.erase(true, true),
+            K_PAROLA => self.erase(true, true),
+            // Fino all'inizio della riga.
+            K_TUTTO => match self.sel() {
+                Some(_) => self.erase(true, false),
+                None => self.edit(at(self.cur.row, 0), self.cur, "", false),
+            },
             K_DEL if ctrl => self.erase(false, true),
             _ if ctrl => return false,
             _ if b == K_F1 + 2 => self.find(shift),

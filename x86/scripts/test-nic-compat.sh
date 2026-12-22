@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Schede di rete dei driver sans-io (nicdrv/, docs/rete-driver-linux.md) in QEMU, ognuna nella sua
-# corazza e dietro il canale mk, con DHCP: 1) RTL8139; 2) PCnet (come VirtualBox); 3) igb (82576);
+# corazza e dietro il canale mk, con DHCP: 1) RTL8139; 2) PCnet (come VirtualBox); 3) igb (82576), e1000e (82574L);
 # 4) le tre insieme su tre reti; 5) schede senza driver (vmxnet3, tulip) riconosciute dal catalogo.
 # Richiede build/haikuos.img (scripts/build.sh).
 set -uo pipefail
@@ -18,7 +18,7 @@ clean() {
   if grep -qF "corazza chiusa" "$1"; then echo "FALLITO $(grep -F 'corazza chiusa' "$1")"; fail=1; fi
 }
 
-for nic in rtl8139 pcnet igb; do
+for nic in rtl8139 pcnet igb e1000e; do
   echo "--- $nic ---"
   L=build/nic-$nic.log
   boot $L -netdev user,id=n0 -device $nic,netdev=n0,mac=52:54:00:aa:bb:01

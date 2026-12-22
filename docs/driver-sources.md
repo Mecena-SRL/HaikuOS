@@ -44,7 +44,7 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 | Rete cablata | Linux r8169, e1000e, igc | e1000 e virtio fatti; Realtek RTL8168g/h scritto (sotto); Intel I219/I225 da fare |
 | Wi-Fi | Linux ath9k (ISC), iwlwifi, rtw89, mt76, brcmfmac | AR9271 scritto; il resto da fare, firmware in sandbox |
 | Bluetooth | Linux btusb, `hci_bcm4377` (GPL OR MIT) | USB scritto; Broadcom PCIe da fare |
-| Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA fatto in QEMU (solo uscita analogica) |
+| Audio | Linux HDA e CS8409; specifica Intel HDA | AC97 fatto; HDA in `haudio`, provato in QEMU |
 | USB | Linux EHCI/OHCI/UHCI/xHCI | xHCI fatto; EHCI, OHCI e UHCI fatti in QEMU (spenti di default); hub USB 2 fatti (non SuperSpeed) |
 | Input | Linux i2c-hid, hid-steam, applespi/hid-apple; FreeBSD apple_bce | USB HID fatto; T2 scritto; i2c-hid e Deck da fare |
 | Dischi | Linux `nvme/host/{pci,apple}.c`, sdhci | AHCI e NVMe fatti; ANS Apple e SD da fare |
@@ -93,13 +93,9 @@ Famiglie e fonti (le voci complete sono in `hwdb/src/table.rs`):
 - **Non fatto rispetto a Linux**: regolazioni del PHY per revisione e firmware del PHY (`rtl_nic` in linux-firmware, da mettere nella sandbox), ASPM spento, niente interrupt, niente offload né VLAN, MTU 1500.
 - **Prova**: il modello software del crate controlla l'ordine e i valori scritti (tra cui `Cfg9346` aperto per i registri di configurazione, `TxConfig`/`RxConfig` dopo l'abilitazione di Tx e Rx), ma **non è la scheda**: QEMU non emula la RTL8168 e qui non c'è la macchina. **Da verificare** sul desktop: la riga `[ok] rtl8168: MAC …`, il link e il DHCP; se il link non sale è probabile che serva la regolazione del PHY.
 
-## Intel HDA (21/12/2026)
+## Intel HD Audio
 
-Crate `hda/` (sans-io, 10 test con un modello software di controller e codec) e strato `x86/kernel/src/hda.rs`. Registri e verbi letti da Linux v6.8 (`hda_register.h`, `hda_verbs.h`, `hdac_controller.c`) e riscritti: nessuna riga copiata.
-
-Fatto: reset del controller, CORB/RIRB a 256 voci in polling, scoperta dei widget (AFG, pin, mixer, selettori, DAC), ricerca dei percorsi dai pin d'uscita analogici fisici ai DAC, amplificatori a 0 dB, EAPD, un flusso 48 kHz/16 bit stereo con anello di 48 pagine, `pump` con le stesse regole dell'AC'97 (silenzio dopo un underrun, mai audio vecchio ripetuto). `ac97::probe()` prova AC'97 e poi HDA; desk e studio non cambiano.
-
-Non fatto: rilevamento cuffie (altoparlanti e cuffie suonano insieme), patch per codec (Realtek, CS8409 dei MacBook T2), HDMI/SPDIF, ingresso, interrupt, il bit NO_SNOOP del PCI 0x78. **Provato in QEMU** (`AUDIO=hda scripts/test-voce.sh`, e `hda-ich9`): le tre frasi della prova voce escono come dall'AC'97. La prima prova in QEMU ha trovato un difetto che il modello non vedeva: dopo `RINTCNT` risposte il controller si ferma finché non si conferma `RIRBSTS`. Corretto, e ora il modello lo imita. Su scheda vera **da verificare**.
+Il driver di questa serie (`hda/`) è stato tolto il 22/12/2026: su `main` è arrivato `haudio/`, che fa di più (più prese, formati, ingresso, motore unico con l'AC97). Vedi [audio.md](audio.md) e [audio-famiglie.md](audio-famiglie.md). Le fonti lette (Linux `hda_intel.c`, `patch_cs8409.c`) restano utili per il codec CS8409 dei MacBook T2, ancora da fare.
 
 ## USB EHCI (21/12/2026)
 

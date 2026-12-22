@@ -38,18 +38,8 @@ pub fn row(p: &mut Painter, th: &Theme, r: Rect, title: &str, sub: &str, sel: bo
     if sel {
         p.rrect(r, 6, th.sel_soft);
     }
-    p.text_fit(r.x + 10, r.y + 5, th.fs, title, th.text, r.w - 20, Weight::Medium);
+    p.text_fit(r.x + 10, r.y + 5, th.fs, title, th.text, r.w - 20, Weight::Regular);
     if !sub.is_empty() {
         p.text_fit(r.x + 10, r.y + 7 + th.fs + 2, th.fs_small, sub, th.text2, r.w - 20, Weight::Regular);
     }
-}
-
-/// Campo di testo semplice (bordo, contenuto, segnaposto).
-pub fn field(p: &mut Painter, th: &Theme, r: Rect, text: &str, hint: &str, active: bool) {
-    p.rrect(r, 6, th.field);
-    if active {
-        p.rrect(Rect::new(r.x, r.b() - 2, r.w, 2), 1, th.accent);
-    }
-    let (s, c) = if text.is_empty() { (hint, th.text3) } else { (text, th.text) };
-    p.text_fit(r.x + 8, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, s, c, r.w - 16, Weight::Regular);
 }

@@ -357,6 +357,10 @@ impl Monolith {
         if let Some(f) = self.front.get_mut(app as usize) {
             *f = Front::default();
         }
+        // La finestra dell'app di prima (disegno e dichiarazione) non passa a questa.
+        if let Some(w) = self.win.0.get_mut(app as usize) {
+            w.fill(0);
+        }
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
 
@@ -649,6 +653,14 @@ mod tests {
     }
 
     #[test]
+    fn la_finestra_di_prima_non_passa_alla_nuova_app() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        m.win.0[APP as usize].fill(7);
+        assert!(m.launch(APP, &TEST_APP));
+        assert!(m.win.0[APP as usize].iter().all(|&b| b == 0));
+    }
+
+    #[test]
     fn pixels_consegna_la_bitmap_finita_e_rifiuta_il_resto() {
         let mut pages = [const { Page::ZERO }; PAGES];
         let mut sp = Space::new(0x1000_0000, &mut pages);
@@ -740,5 +752,52 @@ mod tests {
         let data = (0..8).map(|i| ph + 56 * i).find(|&o| bad[o] == 1 && bad[o + 4] & 2 != 0).unwrap(); // PT_LOAD RW
         bad[data + 16..data + 24].copy_from_slice(&0x100u64.to_le_bytes());
         assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
+    }
+
+    /// Un pacchetto firmato può comunque portare un programma rovinato: il kernel lo rifiuta o lo
+    /// carica nelle sue pagine, ma non si ferma mai.
+    #[test]
+    fn programmi_rovinati_non_fermano_il_kernel() {
+        use haiku_elfload::{EM_AARCH64, EM_X86_64};
+        let mut n = 0x9E37_79B9_7F4A_7C15u64;
+        let mut caso = move || {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n
+        };
+        for (sano, m) in [(&include_bytes!("../../apps/bin/punto-x86_64.elf")[..], EM_X86_64), (&include_bytes!("../../apps/bin/punto-aarch64.elf")[..], EM_AARCH64)] {
+            let mut pages = [const { Page::ZERO }; 64];
+            let (mut entrati, mut fuori) = (0, 0);
+            for _ in 0..20_000 {
+                let mut e = sano.to_vec();
+                for _ in 0..1 + caso() % 4 {
+                    // Metà dei colpi sulle intestazioni, dove fanno più danno; valori al limite o a caso.
+                    let i = (caso() % if caso() & 1 == 0 { 512 } else { e.len() as u64 - 8 }) as usize;
+                    match caso() % 4 {
+                        0 => e[i] ^= 1 << (caso() % 8),
+                        1 => e[i..i + 8].copy_from_slice(&u64::MAX.to_le_bytes()),
+                        2 => e[i & !7..(i & !7) + 8].copy_from_slice(&(caso() >> (caso() % 64)).to_le_bytes()),
+                        _ => e[i] = caso() as u8,
+                    }
+                }
+                e.truncate(if caso() % 8 == 0 { (caso() % e.len() as u64) as usize } else { e.len() });
+                let Some((code, data)) = layout(&e, m).filter(|(c, d)| c + d + MAX_THREADS <= pages.len()) else {
+                    fuori += 1;
+                    continue;
+                };
+                let k = code + data + MAX_THREADS;
+                pages[k..].iter_mut().for_each(|p| p.0[0] = 0xA5);
+                let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages[..k], code, data };
+                if let Some(pc) = sp.load_elf(&e, m, &[0xCC]) {
+                    assert!(pc >= sp.base && pc < sp.data_va(), "si parte dal codice");
+                    entrati += 1;
+                } else {
+                    fuori += 1;
+                }
+                assert!(pages[k..].iter().all(|p| p.0[0] == 0xA5), "scritto fuori dall'app");
+            }
+            assert!(entrati > 500 && fuori > 500, "{entrati} {fuori}: la prova deve toccare tutte e due le strade");
+        }
     }
 }

@@ -635,6 +635,106 @@ pub fn write_in(dir: &str, path: &str, data: &[u8]) -> bool {
     p.mkdir_all(s.fs, dir).is_ok() && p.write_file(s.fs, path, data).and_then(|_| p.sync()).is_ok()
 }
 
+/// Quanti file ci sono in `dir`.
+pub fn conta(dir: &str) -> usize {
+    let s = st();
+    s.pool.as_mut().and_then(|p| p.readdir(s.fs, dir).ok()).map_or(0, |v| v.len())
+}
+
+/// App installate (`haiku_desk::pacchetti`): un file solo per app, col suo id.
+fn app_file(id: &str, cestino: bool) -> String {
+    format!("/Applications/{}{id}.hpk", if cestino { ".Trash/" } else { "" })
+}
+
+/// Un tratto del file di un'app: da `at`, al massimo `n` byte.
+pub fn app_read(id: &str, cestino: bool, at: u64, n: usize) -> Option<Vec<u8>> {
+    let s = st();
+    let p = s.pool.as_mut()?;
+    let ino = p.lookup(s.fs, &app_file(id, cestino)).ok()?;
+    p.read(s.fs, ino, at, n).ok()
+}
+
+fn app_casa(id: &str) -> String {
+    format!("/Library/Application Support/{id}/casa")
+}
+
+/// I file che un'app Linux tiene per sé.
+pub fn app_home(id: &str) -> Option<Vec<u8>> {
+    read(&app_casa(id))
+}
+
+/// Seme della chiave con cui questo computer firma le app che prepara: nasce la prima volta che serve.
+pub fn app_seed() -> Option<[u8; 32]> {
+    const F: &str = "/Library/PackageKey";
+    if let Some(b) = read(F) {
+        return b.try_into().ok();
+    }
+    let k = crate::rng::bytes32();
+    write(F, &k).then_some(k)
+}
+
+pub fn app_op(o: haiku_desk::pacchetti::Op) -> bool {
+    use haiku_desk::pacchetti::Op;
+    let s = st();
+    let Some(p) = s.pool.as_mut() else { return false };
+    let temp = |id: &str| format!("/Applications/.{id}.nuova");
+    let r = match o {
+        // A pezzi: niente `sync` a ogni pezzo, ci pensa il pool quando ne ha abbastanza in memoria.
+        Op::Pezzo(id, at, b) => {
+            let f = temp(id);
+            let ino = if at > 0 {
+                p.lookup(s.fs, &f)
+            } else {
+                let _ = p.unlink(s.fs, &f);
+                p.mkdir_all(s.fs, "/Applications/.Trash").and_then(|_| p.create(s.fs, &f)).and_then(|i| p.share(s.fs, i).map(|_| i))
+            };
+            return ino.and_then(|i| p.write(s.fs, i, at, b)).is_ok();
+        }
+        Op::Metti(id) => p.sync().and_then(|_| p.rename(s.fs, &temp(id), &app_file(id, false))),
+        Op::Lascia(id) => p.unlink(s.fs, &temp(id)),
+        Op::Casa(id, b) => p.mkdir_all(s.fs, &format!("/Library/Application Support/{id}")).and_then(|_| p.write_file(s.fs, &app_casa(id), b)).map(|_| ()),
+        // Scrittura completa su un file a parte, poi il nome: a metà resta l'app di prima.
+        Op::Scrivi(id, b) => {
+            let temp = temp(id);
+            let r = p.mkdir_all(s.fs, "/Applications/.Trash").and_then(|_| p.write_file(s.fs, &temp, b)).and_then(|_| p.sync()).and_then(|_| p.rename(s.fs, &temp, &app_file(id, false)));
+            if r.is_err() {
+                let _ = p.unlink(s.fs, &temp);
+            }
+            r
+        }
+        Op::Sposta(id, cestino) => p.rename(s.fs, &app_file(id, !cestino), &app_file(id, cestino)),
+        Op::Togli(id, cestino) => p.unlink(s.fs, &app_file(id, cestino)),
+        // La cartella dei dati è piatta (`user::iso_file`).
+        Op::Dati(id) => {
+            let dir = format!("/Library/Application Support/{id}");
+            for e in p.readdir(s.fs, &dir).unwrap_or_default() {
+                let _ = p.unlink(s.fs, &format!("{dir}/{}", e.name));
+            }
+            let _ = p.rmdir(s.fs, &dir); // chi non ha mai salvato non ce l'ha
+            Ok(())
+        }
+    };
+    r.and_then(|_| p.sync()).is_ok()
+}
+
+/// All'avvio: ogni app su disco (id, quanti byte, nel Cestino). Toglie i resti di una scrittura interrotta.
+pub fn apps() -> Vec<(String, u64, bool)> {
+    let s = st();
+    let mut v = Vec::new();
+    let Some(p) = s.pool.as_mut() else { return v };
+    for (dir, cestino) in [("/Applications", false), ("/Applications/.Trash", true)] {
+        for e in p.readdir(s.fs, dir).unwrap_or_default() {
+            let path = format!("{dir}/{}", e.name);
+            if e.name.starts_with('.') && e.name.ends_with(".nuova") {
+                let _ = p.unlink(s.fs, &path);
+            } else if let (Some(id), Ok(x)) = (e.name.strip_suffix(".hpk"), p.lookup(s.fs, &path).and_then(|i| p.stat(s.fs, i))) {
+                v.push((id.into(), x.size, cestino));
+            }
+        }
+    }
+    v
+}
+
 /// Copia nel pool i documenti iniziali (dal disco di avvio HAIKUFS1).
 pub fn import(files: &[(&str, &str)]) -> usize {
     let s = st();

@@ -32,7 +32,7 @@
       <div style="font-size:11px;color:var(--inchiostro-3)">Inchiostro 3: note e date · 17:16</div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><span class="pulsante principale">Apri</span><span class="pulsante">Annulla</span><span class="distintivo attenzione">3</span><span class="etichetta" style="color:var(--sigillo-testo);border-color:var(--sigillo)"><i data-s="errore"></i>Disco pieno</span></div>
     </div></div></div>
-    <div class="luce-valori">${['carta', 'carta-incavo', 'inchiostro', 'inchiostro-2', 'inchiostro-3', 'linea-forte', 'sigillo', 'sigillo-testo'].map(n => `<span><i style="background:${val(n, th.id)}"></i>${n}<code>${val(n, th.id)}</code></span>`).join('')}</div></div>`);
+    <div class="luce-valori">${['carta', 'carta-incavo', 'inchiostro', 'inchiostro-2', 'inchiostro-3', 'linea', 'sigillo', 'sigillo-testo'].map(n => `<span><i style="background:${val(n, th.id)}"></i>${n}<code>${val(n, th.id)}</code></span>`).join('')}</div></div>`);
 
   const carta = val('carta');
   add('#primadopo', '<tr><th>Ruolo</th><th>Prima · theme.rs</th><th>Dopo · token</th><th>Soglia</th></tr>');
@@ -91,7 +91,7 @@
     <span class="etichetta" style="position:absolute;left:14px;bottom:12px">${n}</span></div>`);
   for (const t of TOKENS.durata.tokens) {
     const ms = t.value.endsWith('ms') ? parseInt(t.value) : null;
-    add('#durate', `<div class="durata"><code>${t.name.replace('durata-', '')}</code><b>${t.value.replace('ms', ' ms').replace(/(\d)s$/, '$1 s')}</b>${ms ? `<span style="display:flex;gap:10px;align-items:center"><i style="width:${ms * .9}px"></i><span class="nota" style="font-size:12px">${t.usage}</span></span>` : `<span class="nota" style="font-size:12px">${t.usage}</span>`}</div>`);
+    add('#durate', `<div class="durata"><code>${t.name.replace('durata-', '')}</code><b>${t.value.replace('ms', ' ms').replace(/(\d)s$/, '$1 s')}</b>${ms ? `<span style="display:flex;gap:10px;align-items:center"><i style="width:${ms * .4}px;flex:none"></i><span class="nota" style="font-size:12px">${t.usage}</span></span>` : `<span class="nota" style="font-size:12px">${t.usage}</span>`}</div>`);
   }
   [[0, 0, 8], [60, .65, 3], [120, 1, 0]].forEach(([ms, o, y]) => add('#posa', `<div style="flex:1"><div class="cielo" style="height:110px;border-radius:var(--angolo-6);position:relative;overflow:hidden"><div class="foglio" style="position:absolute;left:24px;right:24px;top:${22 + y}px;height:70px;opacity:${o};box-shadow:var(--alone-foglio)"></div></div><div class="nota" style="margin-top:6px">${ms} ms · ${Math.round(o * 100)}%, ${y} punti più in basso</div></div>`));
 
@@ -218,7 +218,7 @@
   add('#glossario', '<tr><th>Invece di</th><th>Diciamo</th></tr>' + [['Finestra', 'Foglio'], ['Desktop virtuale, area di lavoro', 'Tavolo'], ['Dock, barra delle applicazioni', 'Orizzonte'], ['Start, Launchpad, menu delle app', 'Indice'], ['Spotlight, ricerca', 'Cerca'],
     ['Widget', 'Ritaglio'], ['Notifica', 'Biglietto'], ['Centro notifiche', 'Diario'], ['Salva', 'si salva da sola · Sigilla una versione'], ['Chiudi, riduci, ingrandisci', 'I tre cerchi: corallo, ambra, luce'], ['Menu hamburger', '☰, si legge «Menu»'], ['Impostazioni rapide', 'Regolazioni (pannello rapido)'],
     ['Utente, account', 'Persona'], ['Cartella Home', 'Casa'], ['Download', 'Scaricati'], ['Badge', 'Distintivo'], ['Rubrica (sul tastierino)', 'Contatti, come dappertutto']].map(([a, b]) => `<tr><td style="color:var(--inchiostro-3)">${a}</td><td><b>${b}</b></td></tr>`).join(''));
-  const IMP = [['mostra', 'Contrasto', 'Testo almeno 4,5:1, segni e bordi 3:1, Contrasto alto 7:1.', '312 prove su 6 luci'], ['mouse', 'Bersagli', '24 punti col puntatore, 44 col dito, il fuoco sulla TV.', 'Misure per forma, tavola 06'],
+  const IMP = [['mostra', 'Contrasto', 'Testo almeno 4,5:1, segni 3:1; col Contrasto alto 7:1 e fili a 3:1.', PROVE.length + ' prove su 6 luci'], ['mouse', 'Bersagli', '24 punti col puntatore, 44 col dito, il fuoco sulla TV.', 'Misure per forma, tavola 06'],
     ['tastiera', 'Tastiera dappertutto', 'Tutto si raggiunge con Tab, frecce, Invio ed Esc; il fuoco si vede sempre.', 'Anello di 2 punti, 3:1'], ['etichetta', 'Mai solo colore', 'Ogni stato ha un segno e una parola.', 'Etichette, biglietti, terminale'],
     ['zoom-avanti', 'Testo più grande', 'Fino al 200%: crescono anche righe e bersagli, i fogli scorrono.', 'Nessuna parola tagliata'], ['ferma', 'Movimento ridotto', 'Tutte le durate a zero, niente che scorre da solo.', 'durata-* = 0'],
     ['info', 'Lettore di schermo', 'Ogni segno ha il nome del suo cartellino; l’ordine di lettura è quello del fuoco.', 'Nomi in icone.js'], ['persona', 'Mano sinistra', 'Tasti del mouse scambiati, pollice a sinistra sul telefono.', 'Impostazioni › Persone'],
@@ -232,7 +232,7 @@
   add('#daltonismo', `<div class="cvd"><span>Normale</span>${COL.map(c => `<i style="background:${val(c)}"></i>`).join('')}</div>`);
   for (const k in M) add('#daltonismo', `<div class="cvd"><span>${k}</span>${COL.map(c => `<i style="background:${sim(val(c), M[k])}"></i>`).join('')}</div>`);
   add('#mappa', '<tr><th>theme.rs</th><th>Oggi</th><th>Token</th><th>Nuovo</th></tr>' + [['window', '#FFFDF8', 'carta'], ['text', '#102139', 'inchiostro'], ['text2', '#646E7C', 'inchiostro-2'], ['text3', '#9CA2A9', 'inchiostro-3'], ['sep', '#E5E5E3', 'linea'],
-    ['control, field', '#FFFFFF', 'carta-viva'], ['(bordo dei controlli)', '—', 'linea-forte'], ['hover', 'inchiostro 14/255', 'velo'], ['sel_soft', 'inchiostro 20/255', 'accento-velo'], ['seal', '#DE7B63', 'sigillo'], ['red', '#C8553D', 'sigillo-testo'],
+    ['control, field', '#FFFFFF', 'carta-viva'], ['hover', 'inchiostro 14/255', 'velo'], ['sel_soft', 'inchiostro 20/255', 'accento-velo'], ['seal', '#DE7B63', 'sigillo'], ['red', '#C8553D', 'sigillo-testo'],
     ['yellow', '#D9A441', 'avviso · avviso-testo'], ['green', '#5E9B62', 'bene · bene-testo'], ['shadow', 'alone 110/255', 'alone-foglio · alone-menu'], ['glass, glass_border', 'vetro', 'tolti']].map(([a, b, c]) => {
       const nuovo = c.split(' · ').map(n => n === 'alone-menu' ? '' : n.startsWith('alone') ? (c => `<span style="display:inline-flex;gap:4px;align-items:center;margin-right:8px"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${c}"></i><code>${c.replace(/ /g, '')}</code></span>`)(TOKENS.shadow.tokens.find(t => t.name === n).value.giorno.match(/rgba\([^)]*\)/)[0]) : T(n) ? `<span style="display:inline-flex;gap:4px;align-items:center"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${val(n)};box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)"></i><code>${val(n)}</code></span>` : '').join(' ');
       return `<tr><td><code>${a}</code></td><td>${b[0] === '#' ? `<span style="display:inline-flex;gap:4px;align-items:center"><i style="display:inline-block;width:12px;height:12px;border-radius:3px;background:${b};box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)"></i><code>${b}</code></span>` : `<span class="nota">${b}</span>`}</td><td><b>${c}</b></td><td>${nuovo}</td></tr>`;

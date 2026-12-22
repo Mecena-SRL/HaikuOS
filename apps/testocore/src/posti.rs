@@ -1,0 +1,219 @@
+//! I posti accanto all'opera (bibbia §7, «Quattro posti»): barra laterale a sinistra, ispettore a destra.
+//! L'app dice solo cosa ci va: larghezze, quando stanno a fianco, F9 e Ctrl+Alt+I, i tasti nel titolo
+//! (record 14), la × e l'apertura sopra l'opera negli schermi stretti sono qui, uguali per tutte.
+use super::*;
+use draw::{isola, item, menu, rect, Lato, VELO};
+
+/// Voci del ☰ dei due posti (`ID` e `ID + 1`).
+const ID: u16 = 990;
+const LARGO: [i32; 2] = [220, 280];
+const OPERA_MIN: i32 = 320;
+
+#[derive(Clone, Copy)]
+pub struct Posti {
+    /// Aperti quando stanno a fianco: barra laterale, ispettore.
+    pub su: [bool; 2],
+    /// Quali l'app ha.
+    ha: [bool; 2],
+    /// Da quale larghezza la barra laterale sta a fianco.
+    da: i32,
+    /// Aperto sopra l'opera, quando a fianco non ci sta (`k + 1`, 0 = nessuno).
+    sopra: usize,
+    /// Quanto è scorsa la barra laterale, e quanto può.
+    giu: i32,
+    fondo: i32,
+}
+
+impl Default for Posti {
+    fn default() -> Self {
+        Posti { su: [true; 2], ha: [true; 2], da: 560, sopra: 0, giu: 0, fondo: 0 }
+    }
+}
+
+impl Posti {
+    /// Un'app con la sola barra laterale, a fianco da `da` punti in su.
+    pub fn lato(da: i32) -> Posti {
+        Posti { su: [true, false], ha: [true, false], da, sopra: 0, giu: 0, fondo: 0 }
+    }
+
+    /// Gli stessi, con la barra laterale solo se `c`: una pagina intera (telefono, Focus) non ce l'ha.
+    pub fn se(mut self, c: bool) -> Posti {
+        self.ha[0] = c;
+        self.sopra *= c as usize;
+        self
+    }
+
+    fn stanno(&self, m: &Metrics) -> [bool; 2] {
+        let l = m.w >= self.da;
+        [l, m.w - if l && self.su[0] { Lato::largo(m.w) } else { 0 } >= LARGO[1] + OPERA_MIN]
+    }
+
+    /// Larghezza delle due colonne a fianco (0 = chiusa, o non ci sta).
+    pub fn larghi(&self, m: &Metrics) -> [i32; 2] {
+        let mut s = self.stanno(m);
+        s[0] &= self.ha[0];
+        [if self.su[0] && s[0] { Lato::largo(m.w) } else { 0 }, if self.su[1] && s[1] { LARGO[1] } else { 0 }]
+    }
+
+    /// Il posto aperto sopra l'opera: quale e la sua colonna.
+    pub fn sopra(&self, m: &Metrics) -> Option<(usize, [i32; 4])> {
+        let k = self.sopra.checked_sub(1).filter(|&k| !self.stanno(m)[k])?;
+        let w = LARGO[k].min(m.w * 4 / 5);
+        Some((k, [k as i32 * (m.w - w), 0, w, m.h]))
+    }
+
+    /// L'opera fra i due posti: un'isola con lo stesso spazio attorno. Torna il suo rettangolo.
+    pub fn opera(&self, o: &mut Vec<u8>, m: &Metrics) -> [i32; 4] {
+        let [l, r] = self.larghi(m).map(|w| (w - 6).max(0));
+        isola(o, [l, 0, m.w - l - r, m.h])
+    }
+
+    /// La barra laterale in `col`: ci si mettono occhielli, righe e cose proprie, poi `fine`.
+    pub fn barra(&self, o: &mut Vec<u8>, col: [i32; 4], m: &Metrics) -> Lato {
+        Lato::new(o, col, m, self.giu)
+    }
+
+    /// Finita la barra: `hits` sono le zone messe lì dentro, che qui prendono il loro posto sul foglio.
+    pub fn fine<H>(&mut self, o: &mut Vec<u8>, l: Lato, hits: &mut [([i32; 4], H)]) {
+        let alta = l.y + 4 - l.r[1];
+        self.fondo = (alta - l.r[3]).max(0);
+        draw::scorsa(o, l.r, l.giu, alta, hits);
+    }
+
+    /// Il velo sotto il posto aperto sopra l'opera.
+    pub fn velo(&self, o: &mut Vec<u8>, m: &Metrics) {
+        rect(o, [0, 0, m.w, m.h], 0, VELO);
+    }
+
+    /// Tasti, voci e clic dei posti; vero se l'ha usato. Da chiamare prima di `Metrics::misura`.
+    pub fn key(&mut self, k: u32, m: &Metrics) -> bool {
+        if k & K_SYS != 0 {
+            let x = (k >> 12 & 0xFFF) as i32;
+            if k & SYS_WHEEL != 0 {
+                // Sopra la barra laterale scorre lei, non l'opera.
+                let sua = self.sopra(m).map_or(x < self.larghi(m)[0], |s| s.0 == 0);
+                if sua {
+                    self.giu = (self.giu - k as u8 as i8 as i32 * 40).clamp(0, self.fondo);
+                }
+                return sua;
+            }
+            // Foglio più largo o più stretto: niente resta aperto sopra.
+            if k & (SYS_FONT | SYS_CERCA | SYS_RIGA) == 0 && (x != m.w || (k & 0xFFF) as i32 != m.h) {
+                self.giu = 0;
+                self.sopra *= (x == m.w) as usize;
+            }
+            return false;
+        }
+        let sopra = self.sopra(m);
+        let i = if k == K_F1 + 8 || k == K_MENU | ID as u32 {
+            0
+        } else if k == K_MENU | (ID as u32 + 1) || k == 'i' as u32 | K_CTRL | K_ALT {
+            1
+        } else if k & (K_CLICK | K_MENU) == K_CLICK {
+            let (x, y) = ((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            let largo = self.larghi(m)[1];
+            let col = sopra.map(|s| s.1).unwrap_or([m.w - largo, 0, largo, m.h]);
+            // La × dell'ispettore (`ui::chiudi`), con un po' d'aria.
+            let croce = (sopra.is_some_and(|s| s.0 == 1) || sopra.is_none() && largo > 0) && (col[0] + col[2] - 44..col[0] + col[2] - 6).contains(&x) && (8..44).contains(&y);
+            if croce {
+                1
+            } else if sopra.is_some() && !(col[0]..col[0] + col[2]).contains(&x) {
+                self.sopra = 0;
+                return true;
+            } else {
+                return false;
+            }
+        } else if k == 27 && sopra.is_some() {
+            self.sopra = 0;
+            return true;
+        } else {
+            return false;
+        };
+        if !self.ha[i] {
+            return false;
+        }
+        if self.stanno(m)[i] {
+            self.su[i] = !self.su[i];
+        } else {
+            self.sopra = if self.sopra == i + 1 { 0 } else { i + 1 };
+        }
+        true
+    }
+
+    /// Chiude il posto aperto sopra l'opera (dopo una scelta fatta lì).
+    pub fn scelto(&mut self) {
+        self.sopra = 0;
+    }
+
+    /// Le due voci in un menu loro, «Vista», se in questa forma c'è un posto da aprire.
+    pub fn vista(&self, o: &mut Vec<u8>, m: &Metrics) {
+        if self.ha[0] || self.ha[1] {
+            menu(o, "Vista");
+            self.declare(o, m);
+        }
+    }
+
+    /// Le due voci nel menu del ☰ aperto per ultimo e i tasti nel titolo.
+    pub fn declare(&self, o: &mut Vec<u8>, m: &Metrics) {
+        let (l, s) = (self.larghi(m), self.sopra(m).map(|s| s.0));
+        for (k, (t, tasto)) in [("Barra laterale", "F9"), ("Ispettore", "Ctrl Alt I")].into_iter().enumerate() {
+            if !self.ha[k] {
+                continue;
+            }
+            let on = l[k] > 0 || s == Some(k);
+            item(o, ID + k as u16, (on as u8) << 1, tasto, t);
+            o.extend([14, k as u8]);
+            o.extend((ID + k as u16).to_le_bytes());
+            o.push(on as u8);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fianco_o_sopra() {
+        let clic = |x: u32, y: u32| K_CLICK | x << 12 | y;
+        let mut p = Posti::default();
+        let largo = Metrics { w: 1180, h: 700, ..Metrics::default() };
+        assert_eq!(p.larghi(&largo), [220, 280]);
+        assert!(p.key(K_F1 + 8, &largo) && p.larghi(&largo) == [0, 280]);
+        assert!(p.key(clic(1180 - 25, 20), &largo) && p.larghi(&largo) == [0, 0], "la × chiude l'ispettore");
+        assert!(p.key('i' as u32 | K_CTRL | K_ALT, &largo) && p.larghi(&largo)[1] == 280);
+        // Telefono: niente a fianco, uno alla volta sopra; fuori o Esc chiudono, dentro no.
+        let tel = Metrics { w: 360, h: 640, ..Metrics::default() };
+        assert_eq!((p.larghi(&tel), p.sopra(&tel)), ([0, 0], None));
+        assert!(p.key(K_F1 + 8, &tel) && p.sopra(&tel) == Some((0, [0, 0, 220, 640])));
+        assert!(!p.key(clic(100, 100), &tel) && p.key(clic(300, 100), &tel) && p.sopra(&tel).is_none());
+        assert!(p.key(K_MENU | 991, &tel) && p.sopra(&tel) == Some((1, [80, 0, 280, 640])));
+        assert!(p.key(27, &tel) && p.sopra(&tel).is_none() && !p.key(27, &tel));
+        let mut l = Posti::lato(760);
+        assert!(!l.key(K_MENU | 991, &largo) && l.larghi(&largo) == [220, 0] && l.se(false).larghi(&largo) == [0, 0]);
+        let medio = Metrics { w: 700, h: 640, ..Metrics::default() };
+        assert!(l.larghi(&medio) == [0, 0] && l.key(K_F1 + 8, &medio) && l.sopra(&medio).is_some() && l.se(false).se(true).sopra(&medio).is_none());
+    }
+
+    /// Una barra più lunga dell'isola scorre con la rotella, e i clic seguono quel che si vede.
+    #[test]
+    fn la_barra_scorre() {
+        let m = Metrics { w: 900, h: 200, fs: 13, lh: 20, ..Metrics::default() };
+        let mut p = Posti::lato(560);
+        let giro = |p: &mut Posti| {
+            let (mut o, mut hits) = (Vec::new(), Vec::new());
+            let mut l = p.barra(&mut o, [0, 0, 220, m.h], &m);
+            for k in 0..20 {
+                hits.push((l.voce(&mut o, (draw::S_NIENTE, 0), "riga", "", 0), k));
+            }
+            p.fine(&mut o, l, &mut hits);
+            hits.into_iter().filter(|h| h.0[3] > 0).map(|h| h.1).collect::<Vec<_>>()
+        };
+        let prima = giro(&mut p);
+        assert!(prima[0] == 0 && prima.len() < 9);
+        let su = |x: u32, d: i8| K_SYS | SYS_WHEEL | x << 12 | d as u8 as u32;
+        assert!(!p.key(su(500, -3), &m), "sull'opera scorre l'opera");
+        assert!(p.key(su(50, -100), &m) && giro(&mut p).last() == Some(&19));
+        assert!(p.key(su(50, 100), &m) && giro(&mut p) == prima);
+    }
+}

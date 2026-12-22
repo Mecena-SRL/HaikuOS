@@ -27,16 +27,16 @@
   .ril-seg { display: inline-flex; padding: 2px; border-radius: 14px; background: var(--carta-incavo); }
   .ril-seg > span { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 12px; color: var(--inchiostro); }
   .ril-seg > .si { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.22); }
-  .strada { display: grid; grid-template-columns: 140px 1fr; gap: 16px 24px; align-items: center; max-width: 1100px; }
-  .strada p { margin: 0; font-size: 14px; line-height: 20px; color: var(--inchiostro-2); }
+  .luce-a { width: 72px; height: 46px; border-radius: 8px; background: var(--c); box-shadow: inset 0 0 0 1px var(--linea); }
+  .luce-a.si { box-shadow: 0 0 0 2px var(--carta-viva), 0 0 0 4px var(--accento); }
 </style></head><body>
 <section class="tavola" id="controlli">
-  <header class="tt"><span class="num">C</span><h2>Controlli: come sono oggi</h2><p>Tasti, campi e selettori fotografati dal sistema vero (Impostazioni, Proprietà, Dischi, Password, Installa, Calcolatrice) contro le tavole 13 e 14 della bibbia, disegnate qui accanto con i suoi componenti. Le capsule sono arrivate dove le app usano i mattoni del sistema (PR 1033); dove disegnano da sé restano i vecchi riquadri. Le croci rosse diventano mattoni: l'app dice «tasto principale: Crea» e il sistema lo disegna, con i suoi cinque stati e i tasti della tastiera.</p></header>
+  <header class="tt"><span class="num">C</span><h2>Controlli: come sono oggi</h2><p>Tasti, campi e selettori fotografati dal sistema vero (Impostazioni, Proprietà, Dischi, Password, Installa, Calcolatrice) contro le tavole 13 e 14 della bibbia, disegnate qui accanto con i suoi componenti. Ricontrollati la sera del 21/12/2026: campi, interruttori, cursori e segmenti del sistema sono come la regola; restano i riquadri dove un'app disegna da sé (Password, Dischi, Calcolatrice). ✗ vuol dire che resta qualcosa da fare, scritto accanto: diventa un mattone, l'app dice «tasto principale: Crea» e il sistema lo disegna, con i suoi cinque stati e i tasti della tastiera.</p></header>
   <div class="audit">
     <span class="h">Nel sistema vero</span><span class="h">Oggi</span><span class="h">La regola (tavole 13 e 14)</span><span></span>
 
-    <div class="vera" style="--x:556;--y:578;--w:258;--h:42;--k:1"><div><img src="vere/giorno/installa_dove_2560x1600.png"></div></div>
-    <p><b>Tasti</b>: capsule, «Indietro» a sinistra e il verbo a destra. Il principale ha il «medio» finto; il mattone non conosce passaggio, premuto, fuoco e spento, né il tasto quieto e quello grave.</p>
+    <div class="vera" style="--x:450;--y:530;--w:366;--h:44;--k:1"><div><img src="vere/giorno/installa_2560x1600.png"></div></div>
+    <p><b>Tasti</b> (Installa): capsule, il verbo a destra e di luce, a peso 600. Il mattone però disegna solo il riposo: passaggio, premuto, fuoco e spento non si vedono, e mancano il tasto quieto e quello grave.</p>
     <div class="hk"><div class="fila"><span class="pulsante">Indietro</span><span class="pulsante principale">Installa</span><span class="pulsante principale passa">Installa</span><span class="pulsante principale fuoco">Installa</span><span class="pulsante spento">Indietro</span></div><span class="nota">Riposo, passaggio, fuoco, spento; peso 600 sul principale.</span></div>
     <span class="ko">✗</span>
     <hr>
@@ -53,21 +53,21 @@
     <span class="ko">✗</span>
     <hr>
 
-    <div class="vera" style="--x:446;--y:188;--w:516;--h:52;--k:.85"><div><img src="vere/giorno/desk_impostazioni_persone_2560x1600.png"></div></div>
-    <p><b>Campo</b> nelle Impostazioni (Persone): grigio, senza filo.</p>
+    <div class="vera" style="--x:440;--y:178;--w:526;--h:50;--k:0.83"><div><img src="vere/giorno/desk_impostazioni_persone_2560x1600.png"></div></div>
+    <p><b>Campo</b> nelle Impostazioni (Persone): il campo del sistema, una capsula di carta viva; scrivendo, il filo di luce doppio.</p>
     <div class="hk"><div class="fila"><div class="campo" style="width:240px"><span class="vuoto">Nuova password</span></div><span class="pulsante">Imposta</span></div><span class="nota">Lo stesso campo dappertutto.</span></div>
-    <span class="ko">✗</span>
+    <span class="ok">✓</span>
     <hr>
 
     <div class="vera" style="--x:378;--y:328;--w:428;--h:134;--k:1"><div><img src="vere/giorno/dischi_nuova_2560x1600.png"></div></div>
-    <p><b>Modulo</b> di Dischi: etichette a sinistra; tendine e campo con angoli 6 (scrivendo, il filo doppio di luce è giusto).</p>
+    <p><b>Modulo</b> di Dischi: etichette a sinistra; tendine e campo sono riquadri con angoli 6, come i tasti in cima al foglio (Nuova partizione, Inizializza). I tasti della domanda sono giusti.</p>
     <div class="hk"><div><span class="etichetta-campo">Tipo</span><div class="campo tendina">Kintsugi (HaikuOS)<i data-s="giu"></i></div></div><div><span class="etichetta-campo">Nome</span><div class="campo attivo" style="width:240px">DatiFilm<span class="cursore-testo" style="margin-left:1px"></span></div></div><span class="nota">Etichetta sopra; la tendina è un campo col segno ⌄ e apre un menu (tavola 15).</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:206;--y:120;--w:490;--h:56;--k:.9"><div><img src="vere/giorno/desk_impostazioni_2560x1600.png"></div></div>
-    <p><b>Cerca</b> nelle Impostazioni: capsula incavata, ma è una seconda ricerca dentro il contenuto; col fuoco un anello staccato.</p>
-    <div class="hk"><div class="campo cerca attivo" style="width:280px"><i data-s="cerca"></i>avvisi<span class="cursore-testo" style="margin-left:1px"></span><span style="margin-left:auto" class="nota">Esc</span></div><span class="nota">Una sola Cerca, nel titolo (tavola 16). Scrivendo: carta viva, filo di luce doppio, Esc a destra.</span></div>
+    <p><b>Cerca</b> nelle Impostazioni: nella prima pagina è una seconda ricerca dentro il contenuto, mentre nelle sezioni c'è già la lente nel titolo. Scrivendo resta incavata, con un anello di luce pallido attorno.</p>
+    <div class="hk"><div class="campo cerca attivo" style="width:280px"><i data-s="cerca"></i>avvisi<span class="cursore-testo" style="margin-left:1px"></span><span class="cancella"><i data-s="chiudi"></i></span></div><span class="nota">Una sola Cerca, nel titolo (tavola 16). Scrivendo diventa come ogni campo: carta viva e filo di luce pieno; a destra la × di Cancella.</span></div>
     <span class="ko">✗</span>
     <hr>
 
@@ -75,30 +75,30 @@
       <div class="vera" style="--x:452;--y:258;--w:280;--h:44;--k:1"><div><img src="vere/giorno/prop_dettagli_2560x1600.png"></div></div>
       <div class="vera" style="--x:736;--y:184;--w:220;--h:38;--k:1"><div><img src="vere/giorno/desk_impostazioni_avvisi_2560x1600.png"></div></div>
     </div>
-    <p><b>Segmenti</b> (Proprietà, Impostazioni): riquadri con angoli 6 e 7, la scelta bianca in rilievo; nelle Impostazioni le parole sono 11 col «medio» finto.</p>
-    <div class="hk"><span class="segmenti"><span>Generale</span><span class="si">Dettagli</span></span><span class="nota">Capsula col filo, dentro capsule concentriche; la scelta è di luce; parole 13.</span></div>
+    <p><b>Segmenti</b> (Proprietà, Impostazioni): capsula col filo e scelta di luce, giuste. Le parole sono ancora da 11, e quella scelta ha il «medio» finto.</p>
+    <div class="hk"><span class="segmenti"><span>Generale</span><span class="si">Dettagli</span></span><span class="nota">Capsula col filo, dentro capsule concentriche; la scelta è di luce; parole da 13, tutte a peso 400.</span></div>
     <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:440;--y:366;--w:538;--h:94;--k:.8"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
-    <p><b>Interruttori</b> (Aspetto): capsule 34×20, giuste; pomo bianco da 16 con l'ombra, spento grigio pieno.</p>
+    <p><b>Interruttori</b> (Aspetto): 34×20, piatti; spento carta col filo e pomo grigio, acceso di luce col pomo bianco.</p>
     <div class="hk"><div class="fila"><span class="interruttore"></span><span class="interruttore si"></span></div><span class="nota">Spento: carta col filo e pomo grigio; acceso: luce e pomo bianco; senza ombra. Vale subito.</span></div>
-    <span class="ko">✗</span>
+    <span class="ok">✓</span>
     <hr>
 
     <div class="foto">
       <div class="vera" style="--x:440;--y:316;--w:538;--h:44;--k:.8"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
       <div class="vera" style="--x:380;--y:288;--w:428;--h:60;--k:1"><div><img src="vere/giorno/dischi_nuova_2560x1600.png"></div></div>
     </div>
-    <p><b>Cursori</b>: pomo bianco con l'ombra su traccia grigia; nelle Impostazioni il valore non si legge (in Dischi sì).</p>
+    <p><b>Cursori</b> (Aspetto, Dischi): traccia incavata col filo, pomo di luce con l'anello di carta, il valore in numeri a destra.</p>
     <div class="hk" style="width:100%"><div class="scelta-riga" style="width:100%"><i data-s="sole"></i><div class="cursore" style="margin:0 8px"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div><span class="nota">Il valore in numeri accanto; le frecce a passi del 5%, 1% con Maiusc.</span></div>
-    <span class="ko">✗</span>
+    <span class="ok">✓</span>
     <hr>
 
-    <div class="vera" style="--x:370;--y:244;--w:444;--h:122;--k:.99"><div><img src="vere/giorno/installa_dove_2560x1600.png"></div></div>
-    <p><b>Scelte a riquadro</b> (Installa): riquadri da 8, la scelta con l'anello di luce e la scelta tonda.</p>
-    <div class="hk"><div class="scelta-riga"><span class="scelta si"></span>Solo per me</div><div class="scelta-riga"><span class="scelta"></span>Per tutti</div><span class="nota">Riquadro 8; scelto: velo e anello di luce.</span></div>
-    <span class="ok">✓</span>
+    <div class="vera" style="--x:436;--y:124;--w:500;--h:134;--k:0.88"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
+    <p><b>Scelte a riquadro</b> (Aspetto): la luce scelta ha l'anello di luce. Gli angoli delle anteprime sono da 6: la regola dice 8.</p>
+    <div class="hk"><div class="fila" style="gap:16px"><span class="luce-a" style="--c:#DCE6ED"></span><span class="luce-a" style="--c:#0B1426"></span><span class="luce-a si" style="--c:linear-gradient(90deg,#DCE6ED 50%,#0B1426 50%)"></span></div><span class="nota">Riquadro con angoli 8; scelto: l'anello del fuoco, di luce, staccato di 2. Le parole sotto, d'inchiostro.</span></div>
+    <span class="ko">✗</span>
     <hr>
 
     <div class="vera" style="--x:415;--y:330;--w:356;--h:92;--k:1"><div><img src="vere/giorno/calcolatrice_2560x1600.png"></div></div>
@@ -108,8 +108,14 @@
     <hr>
 
     <div class="vera" style="--x:440;--y:266;--w:538;--h:52;--k:.8"><div><img src="vere/giorno/desk_impostazioni_voce_2560x1600.png"></div></div>
-    <p><b>Fuoco</b> dalla tastiera: anello di luce attaccato al bordo della riga; tasti, segmenti e pomi non lo mostrano.</p>
-    <div class="hk"><div class="fila"><span class="pulsante fuoco">Annulla</span><span class="segmenti fuoco"><span class="si">Icone</span><span>Elenco</span></span></div><span class="nota">Anello di luce di 2 punti, staccato 2, concentrico, su tutto ciò che prende i tasti.</span></div>
+    <p><b>Fuoco</b> dalla tastiera: nelle Impostazioni un filo di luce attaccato al bordo della riga; il pomo dei cursori ha già il suo anello, tasti e segmenti non lo mostrano.</p>
+    <div class="hk"><div class="fila" style="gap:16px"><span class="pulsante fuoco">Annulla</span><span class="segmenti fuoco"><span class="si">Icone</span><span>Elenco</span></span></div><span class="nota">Anello di luce di 2 punti, staccato 2, concentrico, su tutto ciò che prende i tasti.</span></div>
+    <span class="ko">✗</span>
+    <hr>
+
+    <div class="vera" style="--x:48;--y:44;--w:540;--h:48;--k:.8"><div><img src="vere/giorno/foglio_dietro_2560x1600.png"></div></div>
+    <p><b>Strumenti di un foglio dietro</b> (File): i cerchi, il nome e la lente sono grigi, gli strumenti dell'app no: restano d'inchiostro, con la scelta di luce piena, come se il foglio fosse davanti.</p>
+    <div class="hk"><div class="intestazione" style="border:0;padding:0;gap:14px"><span class="comandi dietro"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="segmenti"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-colonne"></i></span><span><i data-s="vista-elenco"></i></span></span><span class="nome" style="margin:0">Immagini<small>File</small></span></div><span class="nota">Dietro è tutto grigio (inchiostro 3) e la scelta un velo di luce: il colore pieno dice qual è il foglio davanti.</span></div>
     <span class="ko">✗</span>
   </div>
 
@@ -121,7 +127,7 @@
       <div class="scelta-riga"><span>Bluetooth</span><span class="interruttore"></span></div>
       <div class="scelta-riga"><i data-s="sole"></i><div class="cursore"><b class="pieno" style="width:60%"></b><b class="pomo" style="left:60%"></b></div><span class="nota" style="width:34px;text-align:right">60%</span></div>
       <div style="margin-top:10px"><span class="segmenti"><span class="si"><i data-s="vista-griglia"></i>Icone</span><span><i data-s="vista-elenco"></i>Elenco</span><span><i data-s="vista-colonne"></i>Colonne</span></span></div>
-      <p class="regola" style="margin-top:14px">La luce dice «scelto», come nella riga scelta e nel menu. Niente ombre sui controlli: le ombre restano ai tre livelli (foglio, menu, biglietto).</p>
+      <p class="regola" style="margin-top:14px">Il filo è leggero, lo stesso dei fogli, anche attorno a campi e tasti (scelto da Ivan il 21/12/2026: «Leggero, com'è oggi»); col Contrasto alto è netto. La luce dice «scelto», come nella riga scelta e nel menu. Niente ombre sui controlli: le ombre restano ai tre livelli (foglio, menu, biglietto).</p>
     </div>
     <div class="hk">
       <h4 class="sez">In rilievo, come prima: scartati</h4>
@@ -132,13 +138,6 @@
       <p class="regola" style="margin-top:14px">Pomi bianchi con una piccola ombra, la scelta bianca sollevata dal grigio. Familiare (iPhone, Mac), ma sono le sole ombre fuori da fogli e menu.</p>
     </div>
   </div>
-
-  <h3 class="sez" style="margin-top:48px">Visto per strada</h3>
-  <div class="strada">
-    <div class="vera" style="--x:700;--y:80;--w:130;--h:32;--k:1"><div><img src="vere/giorno/installa_dove_2560x1600.png"></div></div>
-    <p>In Installa il punto del documento c'è anche senza documento («· Installa»): senza documento resta solo il nome dell'app.</p>
-  </div>
-  <p class="regola" style="max-width:1100px;margin-top:18px">Anche: le anteprime delle luci (Impostazioni › Aspetto) hanno angoli 6 invece di 8; il mattone della casella ha angolo 4 invece di 3 e non lo usa nessuna app; i gruppi di righe hanno 6 invece di 8.</p>
 </section>
 <script src="../manuale/icone.js"></script>
 <script>

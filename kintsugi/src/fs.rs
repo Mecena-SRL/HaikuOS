@@ -253,6 +253,8 @@ struct Head {
     dirty_bytes: usize,
     info_dirty: bool,
     v: Vaults,
+    /// File scritto con la deduplica anche se il dataset non la usa (`Pool::share`).
+    share: Option<Ino>,
 }
 
 /// Cassaforti aperte (radice → chiave madre) e presenza di cassaforti (`None`: da leggere).
@@ -743,7 +745,7 @@ impl Pool {
             keys = Some((Keys::from_master(&master), salt));
         }
         let cfg = ds_cfg(&props, keys.as_ref().map(|k| k.0.clone()), self.io.ndevs());
-        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default() };
+        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default(), share: None };
         let now = self.now;
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
@@ -772,7 +774,7 @@ impl Pool {
             let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.props, None, self.io.ndevs()))) };
             let nk = name_key(&info.salt);
             let salt = if enc { None } else { Some(info.salt) };
-            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default() });
+            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default(), share: None });
         }
         Ok(self.heads.get_mut(&ds).unwrap())
     }
@@ -1487,6 +1489,14 @@ impl Pool {
         vopen(fk, rec, b)
     }
 
+    /// Da qui in poi (uno per dataset, fino al prossimo) i blocchi di `ino` uguali ad altri scritti allo
+    /// stesso modo si tengono una volta sola, senza il costo della deduplica su tutto il dataset.
+    pub fn share(&mut self, ds: DsId, ino: Ino) -> Result<(), Error> {
+        self.flush_head(ds)?;
+        self.heads.get_mut(&ds).ok_or(Error::NotFound)?.share = Some(ino);
+        Ok(())
+    }
+
     pub fn write(&mut self, ds: DsId, ino: Ino, off: u64, data: &[u8]) -> Result<usize, Error> {
         self.head(ds)?;
         {
@@ -1693,7 +1703,7 @@ impl Pool {
         let h = heads.get_mut(&ds).unwrap();
         let k = Key::new(ino, K_EXTENT, rec);
         let props = h.info.props;
-        if props.dedup {
+        if props.dedup || h.share == Some(ino) {
             let dk = Key::new(0, K_DEDUP, u64::from_le_bytes(pr.ptr.sum[..8].try_into().unwrap()));
             if let Some(v) = h.t()?.get(io, &dk)? {
                 let q = dec_raw_ptr(&v)?;
@@ -1952,7 +1962,7 @@ impl Pool {
                 let nk = h.name_key;
                 let salt = h.salt;
                 let cfg = ds_cfg(&c.props, Some(k.clone()), self.io.ndevs());
-                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default() });
+                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default(), share: None });
             }
         }
         self.sync()?;
@@ -1978,7 +1988,7 @@ impl Pool {
         let locked = info.crypt.is_some() && keys.is_none();
         let cfg = ds_cfg(&info.props, keys.clone(), self.io.ndevs());
         let tree = if locked { None } else { Some(Tree::open(info.root.unwrap(), cfg)) };
-        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default() });
+        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default(), share: None });
         self.infos.insert(ds, info);
         self.sync()?;
         self.gc()?;

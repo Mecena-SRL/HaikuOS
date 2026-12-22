@@ -110,7 +110,7 @@ pub fn probe() -> Option<R8169> {
         Err(Error::UnsupportedChip(xid)) => {
             puts("[r8169] XID 0x");
             put_hex(xid as u32);
-            puts(": revisione non gestita (solo RTL8168g/gu/h)\n");
+            puts(": non è una RTL8168g/gu/h, passa al driver generico\n");
             None
         }
         Err(e) => {

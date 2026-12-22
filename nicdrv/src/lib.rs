@@ -11,8 +11,10 @@
 pub mod cage;
 pub mod catalog;
 mod catalog_gen;
+pub mod e1000e;
 pub mod igb;
 pub mod pcnet;
+pub mod r8169;
 pub mod rtl8139;
 
 /// Larghezza di un accesso ai registri.

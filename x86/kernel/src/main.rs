@@ -22,7 +22,6 @@ mod mem;
 mod io;
 mod pci;
 mod ahci;
-mod ac97;
 mod timer;
 mod storage;
 mod desk;
@@ -32,6 +31,7 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod gpus;
 mod vgpu;
 mod nvgpu;
 mod fwbox;
@@ -40,7 +40,6 @@ mod btusb;
 mod vnet;
 mod e1000;
 mod ehci;
-mod hda;
 mod r8169;
 mod nicpci;
 mod corelock;
@@ -65,10 +64,14 @@ mod tlsio;
 mod netio;
 mod paging;
 mod apic;
+mod simd;
 mod smp;
+mod snd;
 mod cpumk;
 mod elastic;
 mod user;
+mod linux;
+mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -143,6 +146,9 @@ pub extern "C" fn kmain() -> ! {
             if let Some((b, n)) = fb::span() {
                 kprintln!(if paging::map_fb(b, n) { "[ok] schermo: mappato in write-combining" } else { "[avviso] schermo fuori mappa" });
             }
+            if !linux::init() {
+                kprintln!("[avviso] programmi Linux non attivi (serve NX)");
+            }
         }
         Err(e) => {
             console::puts("[avviso] W^X non attivo: ");
@@ -189,6 +195,7 @@ pub extern "C" fn kmain() -> ! {
     if let Some(on) = battery::ac() {
         console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
+    snd::init();
     let cores = smp::start();
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
@@ -264,10 +271,10 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] superficie di pixel\n"
     });
-    console::puts(if user::linux_selftest() {
-        "[ok] programma Linux in ring 3: cuscinetto, write e exit_group, syscall sconosciuta rifiutata\n"
+    console::puts(if linux::selftest() {
+        "[ok] programma Linux in ring 3, e uno Windows: processi, thread, memoria copiata alla scrittura, kernel fuori dalle loro tabelle\n"
     } else {
-        "[ERRORE] programma Linux nel cuscinetto\n"
+        "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
     if cores >= 3 {
         // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).
@@ -327,6 +334,8 @@ pub extern "C" fn kmain() -> ! {
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
     smp::sync_simd(cores);
+    #[cfg(feature = "win-test")]
+    linux::prova_win();
     if cores >= 2 {
         console::puts(match user::guard_selftest() {
             Some(true) => "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n",
@@ -334,17 +343,15 @@ pub extern "C" fn kmain() -> ! {
             None => "[avviso] SSE spento: prova dei registri delle app saltata\n",
         });
     }
-    // virtio-gpu (docs/virtio-gpu.md): misure del flush contro VBE e prova del backend fusion.
-    if let Some(f) = &fbo {
-        vgpu::bench(f);
+    // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.
+    if mem::big_heap() {
+        gpus::start(cores);
     }
-    vgpu::fusion_selftest();
-    #[cfg(feature = "virgl-resize-test")]
-    vgpu::resize_selftest();
-    #[cfg(feature = "virgl-resize-test")]
-    vgpu::fp32_selftest();
-    vgpu::wallpaper_selftest();
-    vgpu::report();
+    // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
+    if let Some(f) = &fbo {
+        gpus::bench(f);
+    }
+    gpus::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
     #[cfg(feature = "iommu")]
@@ -411,6 +418,8 @@ pub extern "C" fn kmain() -> ! {
                 console::puts("[acpi] sospensione S3\n");
                 console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                #[cfg(feature = "audio-test")]
+                snd::selftest();
                 acpi::poweroff();
             }
             #[cfg(feature = "prova-spegni")]

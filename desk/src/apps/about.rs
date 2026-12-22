@@ -107,6 +107,7 @@ fn groups(cx: &Ctx, hw: &Option<Hw>, slot: Option<char>) -> Vec<(&'static str, V
         Some(h) => pc.extend(h.gpus.iter().map(|g| Row::new("Grafica", g.clone()))),
         None => pc.push(Row::new("Grafica", tr("Compositore software").into())),
     }
+    pc.extend(hw.iter().flat_map(|h| &h.audio).map(|a| Row::new("Audio", a.clone())));
     pc.push(Row::new("Schermo", format!("{} × {} {} · {}", cx.screen.0, cx.screen.1, say("punti", "points"), tr(cx.forma.nome()))));
     let mut sys = vec![Row::new("Kernel", format!("{}, {}", arch(hw), say("monolite orizzontale", "horizontal monolith")))];
     if let Some(s) = slot {

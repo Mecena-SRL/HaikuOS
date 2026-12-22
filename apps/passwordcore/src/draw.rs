@@ -1,15 +1,17 @@
 //! Disegno a comandi e dichiarazione (come `haiku_contatti::draw`): cassetti con la Salute, lista,
 //! la voce come un biglietto a righe, codice con la barra del tempo (docs/password.md §5).
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, line, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, campo_con, cerca, item, label, line, menu, nums, pagina, put_str, rect, scelta, segno, verb, ACCENT, FIELD, tasto, S_CHIAVE, S_GLOBO, S_NIENTE, S_OROLOGIO, S_TESSERA, S_TESTO, S_TUTTO, S_WIFI, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, VELO, WINDOW};
 
 const GREEN: u8 = 7;
 const INK: u8 = 15;
 const TERRA: u8 = 16;
 const SAND: u8 = 17;
 const PAPER: u8 = 18;
+/// Scritta sul colore di luce, a ogni ora.
+const SU_LUCE: u8 = 34;
 /// Tessere: fondo e lettera, scelti dal nome (ognuno ha sempre il suo colore).
-const TINT: [(u8, u8); 5] = [(ACCENT, PAPER), (TERRA, PAPER), (SAND, INK), (GREEN, PAPER), (INK, PAPER)];
+const TINT: [(u8, u8); 5] = [(ACCENT, SU_LUCE), (TERRA, PAPER), (SAND, INK), (GREEN, PAPER), (INK, PAPER)];
 
 fn cut(s: &str, n: usize) -> &str {
     let mut n = n.min(s.len());
@@ -22,14 +24,6 @@ fn cut(s: &str, n: usize) -> &str {
 /// Testo dell'utente in `w` coi puntini, non tradotto.
 fn fit(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
-}
-
-fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
-    if o.len() + 8 <= MAX_PAINT {
-        o.push(7);
-        nums(o, &[x, y]);
-        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
-    }
 }
 
 fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
@@ -76,30 +70,16 @@ impl Portachiavi {
         self.hits.push((r, h));
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool, secret: bool) {
-        rect(o, r, 8, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 7, FIELD);
-        let y = self.ty(r[1], r[3]);
-        if t.is_empty() && !on {
-            label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint);
-        } else {
-            let s = if on { format!("{t}|") } else { t.into() };
-            if secret {
-                line(o, r[0] + 10, y, 0, TEXT, 1, u16::MAX, cut(&s, 200));
-            } else {
-                fit(o, r[0] + 10, y, r[2] - 20, 0, TEXT, false, &s);
-            }
-        }
-    }
-
     /// Cassetti: in cima la Salute (cerchio col numero), poi ognuno col suo conto.
-    fn drawers(&mut self, o: &mut Vec<u8>, [x, y, w, _h]: [i32; 4]) {
+    fn drawers(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
         let (lh, sm) = (self.m.lh, self.small());
         let (score, bad) = self.health();
-        let hr = [x + 8, y + 8, w - 16, lh * 3];
+        let hr = [l.r[0] + 6, l.y, l.r[2] - 12, lh * 3];
         let on = self.drawer == Drawer::Health;
-        rect(o, hr, 12, if on { ACCENT } else { SEP });
-        rect(o, [hr[0] + 1, hr[1] + 1, hr[2] - 2, hr[3] - 2], 11, WINDOW);
+        rect(o, hr, 8, if on { ACCENT } else { SEP });
+        rect(o, [hr[0] + 1, hr[1] + 1, hr[2] - 2, hr[3] - 2], 7, WINDOW);
         let (cx, cy, r) = (hr[0] + lh * 3 / 2, hr[1] + hr[3] / 2, lh * 11 / 10);
         dot(o, cx, cy, r, if bad == 0 { GREEN } else if score >= 70 { SAND } else { TERRA });
         dot(o, cx, cy, r - 4, WINDOW);
@@ -112,21 +92,12 @@ impl Portachiavi {
         };
         label(o, hr[0] + lh * 3, hr[1] + lh * 3 / 2, 0, sm, TEXT2, 4, &sub);
         self.hit(hr, Hit::Drawer(0));
-        let mut yy = hr[1] + hr[3] + 8;
-        for (i, (d, n)) in DRAWERS.iter().enumerate().skip(1) {
-            let r = [x + 8, yy, w - 16, lh + 12];
-            if *d == self.drawer {
-                rect(o, r, 9, SEP);
-                rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 8, WINDOW);
-            }
-            let ts = lh;
-            rect(o, [r[0] + 8, r[1] + 6, ts, ts], (ts / 4) as u8, TINT[i % TINT.len()].0);
-            label(o, r[0] + 8, r[1] + 6 + (ts - sm as i32 * 5 / 4) / 2, ts, sm, TINT[i % TINT.len()].1, 1 | 4, cut(n, 1));
-            label(o, r[0] + 16 + ts, self.ty(r[1], r[3]), 0, 0, TEXT, (*d == self.drawer) as u8, n);
-            label(o, r[0], self.ty(r[1], r[3]), r[2] - 10, sm, if *d == self.drawer { ACCENT } else { TEXT3 }, 2 | 4, &format!("{}", self.count(*d)));
+        l.y = hr[1] + hr[3] + 8;
+        for (i, ((d, n), s)) in DRAWERS.iter().zip([S_NIENTE, S_TUTTO, S_GLOBO, S_CHIAVE, S_OROLOGIO, S_WIFI, S_TESSERA, S_TESTO]).enumerate().skip(1) {
+            let r = l.voce(o, (s, 0), n, &format!("{}", self.count(*d)), (*d == self.drawer) as u8);
             self.hit(r, Hit::Drawer(i));
-            yy += r[3] + 2;
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Lista: Cerca (se non la disegna il sistema nel titolo), poi le voci con tessera, nome,
@@ -135,11 +106,11 @@ impl Portachiavi {
         let (lh, sm) = (self.m.lh, self.small());
         // In riga con la tessera della Salute.
         let y0 = if self.cerca {
-            y + 8
+            y + 12
         } else {
             let fr = [x + 10, y + 10, w - 20, lh + 10];
             let hint = format!("Cerca tra {} voci", self.count(Drawer::All));
-            self.field(o, fr, &self.find.clone(), &hint, self.finding, false);
+            campo(o, fr, self.finding, false, &self.find, &hint);
             self.hit(fr, Hit::Find);
             fr[1] + fr[3] + 8
         };
@@ -156,7 +127,7 @@ impl Portachiavi {
             let t = match (self.find.is_empty(), self.drawer) {
                 (false, _) => "Nessun risultato",
                 (_, Drawer::Health) => "Nessun problema: bravo",
-                _ => "Nessuna voce · Ctrl+N per aggiungerne una",
+                _ => "Nessuna voce",
             };
             label(o, x + 16, y0 + 10, w - 32, 0, TEXT3, 8, t);
         }
@@ -166,10 +137,7 @@ impl Portachiavi {
             let it = &self.items[n];
             let r = [x + 6, y0 + (k - self.top) as i32 * rh, w - 12, rh - 2];
             let on = Some(it.id) == self.sel;
-            if on {
-                rect(o, r, 10, ACCENT);
-            }
-            let (c1, c2) = if on { (PAPER, PAPER) } else { (TEXT, TEXT2) };
+            scelta(o, r, on);
             let ts = lh + 12;
             tile(o, r[0] + 8, r[1] + (r[3] - ts) / 2, ts, name(it));
             let tx = r[0] + 16 + ts;
@@ -177,7 +145,7 @@ impl Portachiavi {
             let right = match (&code, tr[n]) {
                 (Some(c), _) => {
                     let cw = c.chars().count() as i32 * self.m.adv64 / 64 + 12;
-                    line(o, r[0] + r[2] - cw, self.ty(r[1], r[3]), 0, if on { PAPER } else { ACCENT }, 1 | 4, u16::MAX, c);
+                    line(o, r[0] + r[2] - cw, self.ty(r[1], r[3]), 0, ACCENT, 1 | 4, u16::MAX, c);
                     cw + 8
                 }
                 (None, Trouble::None) => 0,
@@ -192,9 +160,10 @@ impl Portachiavi {
                 }
             };
             let tw = r[2] - (tx - r[0]) - right - 8;
-            fit(o, tx, r[1] + 4, tw, 0, c1, true, name(it));
+            let ty = r[1] + (r[3] - lh - sm as i32 * 5 / 4) / 2;
+            fit(o, tx, ty, tw, 0, TEXT, true, name(it));
             let sub = [text(it, Field::User), text(it, Field::Site)].into_iter().find(|s| !s.is_empty()).unwrap_or("");
-            fit(o, tx, r[1] + 6 + lh, tw, sm, c2, false, sub);
+            fit(o, tx, ty + lh, tw, sm, TEXT2, false, sub);
             hs.push((r, Hit::Row(k)));
         }
         self.hits.extend(hs);
@@ -378,7 +347,7 @@ impl Portachiavi {
             let secret = *fld == Field::Secret;
             let mut bump = 0;
             let gw = if secret && kind != Kind::Card { lh * 5 } else { 0 };
-            self.field(o, [fr[0], fr[1], fr[2] - gw, fr[3]], v, hint, k == at, secret);
+            campo_con(o, [fr[0], fr[1], fr[2] - gw, fr[3]], (k == at) as u8 | (secret as u8) << 2, v, hint);
             self.hit(fr, Hit::Field(k));
             if gw > 0 {
                 let gr = [fr[0] + fr[2] - gw + 8, fr[1], gw - 8, fr[3]];
@@ -406,10 +375,11 @@ impl Portachiavi {
         }
         let by = yy + 6;
         let bw = (self.m.adv64 * 10 / 64).max(80);
-        button(o, [px, by, bw, lh + 12], true, "Fatto");
-        self.hit([px, by, bw, lh + 12], Hit::Done);
-        button(o, [px + bw + 10, by, bw, lh + 12], false, "Annulla");
-        self.hit([px + bw + 10, by, bw, lh + 12], Hit::Cancel);
+        let bx = px + pw - bw;
+        button(o, [bx - bw - 8, by, bw, lh + 12], false, "Annulla");
+        self.hit([bx - bw - 8, by, bw, lh + 12], Hit::Cancel);
+        button(o, [bx, by, bw, lh + 12], true, "Salva");
+        self.hit([bx, by, bw, lh + 12], Hit::Done);
     }
 
     /// Conferma al centro: «Mostrare…», «Copiare…», «Eliminare…».
@@ -434,7 +404,7 @@ impl Portachiavi {
         let by = r[1] + ch - lh - 24;
         button(o, [r[0] + 18, by, bw, lh + 12], false, "Annulla");
         self.hit([r[0] + 18, by, bw, lh + 12], Hit::No);
-        button(o, [r[0] + 36 + bw, by, bw, lh + 12], true, b);
+        tasto(o, [r[0] + 36 + bw, by, bw, lh + 12], if matches!(a, Ask::Delete) { GRAVE } else { 1 }, b);
         self.hit([r[0] + 36 + bw, by, bw, lh + 12], Hit::Yes);
     }
 
@@ -468,10 +438,11 @@ impl Portachiavi {
                 self.list(o, [0, 0, w, h]);
             }
         } else {
-            let sw = (w * 22 / 100).clamp(170, 220);
+            let sw = self.posti().larghi(&self.m)[0];
             let lw = (w * 30 / 100).clamp(230, 320);
-            rect(o, [0, 0, sw, h], 0, SIDEBAR);
-            self.drawers(o, [0, 0, sw, h]);
+            if sw > 0 {
+                self.drawers(o, [0, 0, sw, h]);
+            }
             rect(o, [sw + lw, 0, 1, h], 0, SEP);
             self.list(o, [sw, 0, lw, h]);
             let r = [sw + lw + 1, 0, w - sw - lw - 1, h];
@@ -481,8 +452,13 @@ impl Portachiavi {
                 self.sheet(o, r);
             }
         }
+        if let Some((_, col)) = self.posti().sopra(&self.m) {
+            self.posti.velo(o, &self.m);
+            self.hits.clear();
+            self.drawers(o, col);
+        }
         if let Some(a) = self.ask {
-            rect(o, [0, 0, w, h], 0, PICK);
+            rect(o, [0, 0, w, h], 0, VELO);
             self.asking(o, a);
         }
     }
@@ -492,10 +468,10 @@ impl Portachiavi {
         o.push(6);
         menu(o, "Password");
         if self.ed.is_some() {
-            item(o, 30, 0, "Invio", "Fatto");
+            item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             item(o, 32, 0, "Ctrl G", "Genera una password");
-            verb(o, 30, 0, 10, "Invio", "Fatto");
+            verb(o, 30, 0, 10, "Invio", "Salva");
             if self.narrow() {
                 verb(o, 31, 0, 4, "Esc", "Indietro");
             }
@@ -524,10 +500,8 @@ impl Portachiavi {
             o.push(3);
             item(o, 11, 0, "Ctrl F", "Cerca");
             if self.narrow() && self.page {
-                verb(o, 33, 0, 4, "Esc", "Indietro");
+                pagina(o, 33, "");
                 verb(o, 2, none, 11, "Ctrl E", "Modifica");
-                o.push(8);
-                put_str(o, "");
             } else {
                 verb(o, 1, 0, 3, "Ctrl N", "Nuova");
                 if !self.narrow() {
@@ -539,6 +513,7 @@ impl Portachiavi {
                 cerca(o, self.finding, &self.find, 0, if self.find.trim().is_empty() { 0 } else { self.view.len() });
             }
         }
+        self.posti().vista(o, &self.m);
         o.push(4);
         put_str(o, &self.status());
     }

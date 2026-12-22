@@ -18,11 +18,11 @@ use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use haiku_browser::{chrome::display_url, rnd, surface::RgbSurface, view::paint_page, VfontMeasure};
+use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
-use web::layout::{Item, TextMeasure};
+use web::layout::Item;
 
 /// Apre una connessione (host, porta, tls). Fornita dal kernel.
 pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
@@ -193,20 +193,17 @@ enum View {
     Page,
 }
 
-/// Barra degli indirizzi: testo, in scrittura, tutto scelto, suggerimenti (indirizzo, nome,
+/// Barra degli indirizzi: testo, in scrittura, suggerimenti (indirizzo, nome,
 /// segnalibro) e misure dell'ultimo disegno.
 #[derive(Default)]
 struct Bar {
     text: TextField,
     on: bool,
-    all: bool,
     sugg: Vec<(String, String, bool)>,
     pick: Option<usize>,
     r: Rect,
     star: Rect,
     rows: Vec<Rect>,
-    x: i32,
-    stops: Vec<i32>,
     /// Zona dell'intestazione avuta dal sistema in questo fotogramma, ‹ › ↻ e ultimo fuoco.
     head: Rect,
     nav: [Rect; 3],
@@ -254,6 +251,8 @@ pub struct Web {
     /// scorrimento, misure): si ridisegna solo se cambia.
     shot: Bitmap,
     sig: (u32, u32, i32, i32, u32),
+    /// Chi disegna le pagine: tiene pronti lettere, ombre e immagini ridimensionate.
+    pages: haiku_browser::view::Painter,
     gen: u32,
     /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
     anim: (u32, u32, f32),
@@ -339,6 +338,7 @@ impl Web {
             find: None,
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0, 0),
+            pages: haiku_browser::view::Painter::default(),
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
             vid: (0, 0),
@@ -400,7 +400,7 @@ impl Web {
         self.slim = false;
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
-        self.b.submit_address(&mut self.client, &VfontMeasure);
+        self.b.submit_address(&mut self.client, &SYSTEM);
         self.moved(true);
     }
 
@@ -418,7 +418,7 @@ impl Web {
     fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
         let before = String::from(self.url());
         if f(self) {
-            self.b.pump(&mut self.client, &VfontMeasure);
+            self.b.pump(&mut self.client, &SYSTEM);
             if self.url() != before {
                 self.moved(true);
             } else {
@@ -442,15 +442,20 @@ impl Web {
         (ZOOMS[self.zoom] as i32 * self.fs) as f32 / 1300.0
     }
 
+    /// Punto dello schermo nella finestra della pagina (px CSS).
+    fn at_page(&self, x: i32, y: i32) -> (f32, f32) {
+        let (r, z) = (self.page_r, self.zoom_f());
+        ((x - r.x) as f32 / z, (y - r.y) as f32 / z)
+    }
+
     /// Collegamento sotto il punto, nella pagina.
     fn link_at(&self, x: i32, y: i32) -> Option<String> {
-        let r = self.page_r;
-        if self.view() != View::Page || !r.contains(x, y) {
+        if self.view() != View::Page || !self.page_r.contains(x, y) {
             return None;
         }
-        let z = self.zoom_f();
-        let page = self.b.tab().page.as_ref()?;
-        page.link_at_scrolled((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll(), self.b.scroll()).map(String::from)
+        let (px, py) = self.at_page(x, y);
+        let v = self.b.view();
+        self.b.tab().page.as_ref()?.link_in(px, py + v.scroll, &v).map(String::from)
     }
 
     /// Cerca il testo di Trova (senza maiuscole) negli elementi di testo impaginati.
@@ -459,9 +464,9 @@ impl Web {
         f.hits.clear();
         let q = f.text.text.to_lowercase();
         let Some(page) = self.b.tab().page.as_ref().filter(|_| !q.is_empty()) else { return };
-        let m = &VfontMeasure;
         for it in &page.items {
-            let Item::Text { x, y, text, size, bold, mono, .. } = it else { continue };
+            let Item::Text { x, y, text, size, face, gap, .. } = it else { continue };
+            let width = |t: &str| face.width(t, *size, *gap);
             let low = text.to_lowercase();
             // Le misure si prendono sul testo vero quando ha le stesse lettere.
             let src = if low.len() == text.len() { text.as_str() } else { low.as_str() };
@@ -470,7 +475,7 @@ impl Web {
                 let a = from + i;
                 from = a + q.len();
                 if let (Some(pre), Some(mid)) = (src.get(..a), src.get(a..from)) {
-                    f.hits.push([x + m.width(pre, *size, *bold, *mono), *y, m.width(mid, *size, *bold, *mono), *size + 2.0]);
+                    f.hits.push([x + width(pre), *y, width(mid), *size * 1.25]);
                 }
             }
         }
@@ -498,7 +503,8 @@ impl Web {
     fn edit(&mut self) {
         let u = if self.view() == View::Page { String::from(self.url()) } else { String::new() };
         self.bar.text.set(&u);
-        (self.bar.all, self.bar.on, self.bar.pick) = (!u.is_empty(), true, None);
+        self.bar.text.tutto();
+        (self.bar.on, self.bar.pick) = (true, None);
         self.bar.sugg.clear();
     }
 
@@ -707,7 +713,7 @@ impl Web {
                 ui::button(p, self.keys.r[i], l, i == 1, th);
             }
         }
-        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Medium);
+        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Regular);
         Rect::new(body.x, row.b(), body.w, body.b() - row.b())
     }
 
@@ -753,9 +759,11 @@ impl Web {
 
     /// Rettangolo sullo schermo della zona cliccabile `href` della pagina (scorrimento compreso).
     fn link_rect(&self, href: &str) -> Option<Rect> {
-        let (z, scroll, r) = (self.zoom_f(), self.b.scroll(), self.page_r);
-        let l = self.b.tab().page.as_ref()?.links.iter().find(|l| l.href == href)?.rect;
-        Some(Rect::new(r.x + rnd(l.x * z), r.y + rnd((l.y - scroll) * z), rnd(l.w * z), rnd(l.h * z)))
+        let (z, v, r) = (self.zoom_f(), self.b.view(), self.page_r);
+        let page = self.b.tab().page.as_ref()?;
+        let l = page.links.iter().find(|l| l.href == href)?;
+        let d = page.shift(l.place, &v);
+        Some(Rect::new(r.x + rnd((l.rect.x + d.0) * z), r.y + rnd((l.rect.y + d.1 - v.scroll) * z), rnd(l.rect.w * z), rnd(l.rect.h * z)))
     }
 
     /// Sceglie la riga `k` del menu a tendina aperto e lo chiude.
@@ -767,17 +775,17 @@ impl Web {
                 let n = cx.fs.node(f);
                 let data = match &n.kind {
                     Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
-                    Kind::Office(b) => b.clone(),
+                    Kind::Office(_) => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
                     _ => Vec::new(),
                 };
                 let name = n.name.clone();
                 self.live(|w| {
-                    w.b.attach(&VfontMeasure, id, &name, data);
+                    w.b.attach(&SYSTEM, id, &name, data);
                     true
                 });
             }
             None if files.is_empty() => self.live(|w| {
-                w.b.choose(&VfontMeasure, id, k);
+                w.b.choose(&SYSTEM, id, k);
                 true
             }),
             None => {}
@@ -870,7 +878,7 @@ impl Web {
         for (k, v) in self.nav().into_iter().take(2).enumerate() {
             let c = Rect::new(r.x + k as i32 * b, r.y + (r.h - b) / 2, b, b);
             self.bar.nav[k] = if v.enabled { c } else { Rect::default() };
-            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { fade(th.text3, 110) });
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { th.spento });
         }
     }
 
@@ -921,22 +929,7 @@ impl Web {
         let tw = if self.bar.star.w > 0 { self.bar.star.x } else { f.r() - 8 } - tx;
         let old = p.clip_to(Rect::new(tx, f.y, tw, f.h));
         if on {
-            let t = &self.bar.text;
-            self.bar.stops = p.stops(th.fs, &t.text, Face::Ui, Weight::Regular);
-            let s = &self.bar.stops;
-            let at = s[t.cur.min(s.len() - 1)];
-            let x = tx - (at - tw + 6).max(0);
-            self.bar.x = x;
-            if self.bar.all {
-                p.fill(Rect::new(x, f.y + 5, s[s.len() - 1], f.h - 10), fade(th.accent, 70));
-            }
-            if t.text.is_empty() {
-                p.text(tx, ty, th.fs, "Cerca o scrivi un indirizzo", th.text3);
-            }
-            p.text_raw(x, ty, th.fs, &t.text, th.text, Face::Ui, Weight::Regular);
-            if focus {
-                p.fill(Rect::new(x + at, f.y + 6, 2, f.h - 12), th.accent);
-            }
+            self.bar.text.scrivi(p, f, (tx, tw - 4), "Cerca o scrivi un indirizzo", false, focus, th);
         } else {
             let u = match &self.pending {
                 Some((t, _)) if !t.is_empty() => t.as_str(),
@@ -948,7 +941,7 @@ impl Web {
                 // Il sito in evidenza, il resto più chiaro (il lucchetto dice già https).
                 let d = display_url(u.strip_prefix("http://").unwrap_or(u));
                 let cut = d.find('/').unwrap_or(d.len());
-                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Medium);
+                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Regular);
                 p.text_raw(tx + w, ty, th.fs, &d[cut..], th.text3, Face::Ui, Weight::Regular);
             }
         }
@@ -991,11 +984,11 @@ impl Web {
     /// WAP numerate); il tasto con quel numero li apre.
     fn draw_nums(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
         self.nums.clear();
-        let (z, scroll) = (self.zoom_f(), self.b.scroll());
+        let (z, v) = (self.zoom_f(), self.b.view());
         let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
-        let pinned = page.pins.iter().flat_map(|p| p.links.iter().map(move |l| (l, p.dy(scroll))));
-        for (l, d) in pinned.chain(page.links.iter().map(|l| (l, 0.0))) {
-            let y = r.y + rnd((l.rect.y + d - scroll) * z);
+        for l in &page.links {
+            let d = page.shift(l.place, &v);
+            let y = r.y + rnd((l.rect.y + d.1 - v.scroll) * z);
             if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
                 continue;
             }
@@ -1004,7 +997,7 @@ impl Web {
             }
             self.nums.push(l.href.clone());
             let k = th.fs_small + 4;
-            let c = Rect::new((r.x + rnd(l.rect.x * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
+            let c = Rect::new((r.x + rnd((l.rect.x + d.0) * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
             p.rrect(c, k / 2, th.accent);
             p.text_center(c, th.fs_small - 1, &format!("{}", self.nums.len()), 0xFFFF_FFFF, Weight::Bold);
         }
@@ -1015,7 +1008,7 @@ impl Web {
         let z = self.zoom_f();
         if (r.w, r.h, self.zoom, self.fs) != self.vp {
             self.vp = (r.w, r.h, self.zoom, self.fs);
-            self.b.resize((r.w as f32 / z, r.h as f32 / z), &VfontMeasure);
+            self.b.resize((r.w as f32 / z, r.h as f32 / z), &SYSTEM);
             self.gen += 1;
             self.found();
             self.reveal();
@@ -1023,15 +1016,15 @@ impl Web {
         let d = p.dev(r);
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
-        let sig = (self.gen ^ self.vid.1.rotate_left(16), scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
+        let inner = self.b.view().inner.iter().fold(0u32, |h, i| (h ^ i.0 as u32 ^ i.1.to_bits().rotate_left(8) ^ i.2.to_bits()).wrapping_mul(0x0100_0193));
+        let sig = (self.gen ^ self.vid.1.rotate_left(16) ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
         if sig != self.sig {
             self.sig = sig;
             self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
             (self.shot.w, self.shot.h) = (d.w, d.h);
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd, self.anim.2);
-            self.shot.px.iter_mut().for_each(|px| *px |= 0xFF00_0000);
+            self.pages.page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
         }
         p.image(&self.shot, r, 0);
         ui::scrollbar(p, r, rnd(page.height * z), r.h, rnd(scroll * z), th);
@@ -1129,7 +1122,7 @@ impl Web {
             }
             let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
             let mw = rr.r() - tx - 8;
-            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
+            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Regular);
             let sub = if tag == 'v' { format!("{} · {}", crate::fs::human_size(row.n as u64), host(&row.url)) } else { String::from(host(&row.url)) };
             p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, &sub, th.text3, mw, Face::Ui, Weight::Regular);
             // Un file scaricato si apre dalla cartella Download, non dalla rete.
@@ -1147,7 +1140,7 @@ impl Web {
         let fw = (w / 2).min(260);
         let title = if tag == '~' { "Cronologia" } else { "Segnalibri" };
         p.title_fit(x0, y + (fh - th.fs_title * 5 / 4) / 2, th.fs_title, title, th.text, w - fw - 12);
-        ui::search_field(p, cx.icons, Rect::new(x0 + w - fw, y, fw, fh), &self.filter.text, focus && !self.bar.on, "Cerca", th);
+        ui::search_field(p, cx.icons, Rect::new(x0 + w - fw, y, fw, fh), &self.filter, focus && !self.bar.on, "Cerca", "", cx.mouse, th);
         let q = self.filter.text.to_lowercase();
         let all = if tag == '~' { &self.visits } else { &self.marks };
         let list: Vec<Row> = all.iter().rev().filter(|r| r.url.to_lowercase().contains(&q) || r.title.to_lowercase().contains(&q)).cloned().collect();
@@ -1195,7 +1188,7 @@ impl Web {
         ui::scrollbar(p, self.view_r, self.total, self.view_r.h, self.top, th);
     }
 
-    fn bar_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn bar_key(&mut self, k: Key, m: Mods) -> bool {
         let n = self.bar.sugg.len();
         let b = &mut self.bar;
         match k {
@@ -1211,38 +1204,12 @@ impl Web {
             }
             Key::Down if n > 0 => b.pick = Some(b.pick.map_or(0, |i| (i + 1) % n)),
             Key::Up if n > 0 => b.pick = b.pick.and_then(|i| i.checked_sub(1)),
-            Key::Char('a' | 'A') if m.ctrl => b.all = true,
-            Key::Char('c' | 'C' | 'x' | 'X') if m.ctrl => {
-                cx.clip.clone_from(&b.text.text);
-                if matches!(k, Key::Char('x' | 'X')) {
-                    b.text.set("");
-                    b.all = false;
-                    self.suggest();
-                }
-            }
-            Key::Char('v' | 'V') if m.ctrl => {
-                if core::mem::take(&mut b.all) {
-                    b.text.set("");
-                }
-                for c in cx.clip.lines().next().unwrap_or("").trim().chars() {
-                    b.text.key(Key::Char(c), Mods::NONE);
-                }
-                self.suggest();
-            }
             _ => {
-                // Con tutto scelto, la prima lettera prende il posto dell'indirizzo.
-                let edit = matches!(k, Key::Char(_) | Key::Backspace | Key::Delete) && !m.ctrl;
-                if core::mem::take(&mut b.all) && edit {
-                    b.text.set("");
-                    if !matches!(k, Key::Char(_)) {
-                        self.suggest();
-                        return true;
-                    }
-                }
+                let prima = b.text.text.len();
                 if !b.text.key(k, m) {
                     return false;
                 }
-                if edit {
+                if prima != b.text.text.len() || matches!(k, Key::Char(_)) && !m.ctrl {
                     self.suggest();
                 }
             }
@@ -1313,7 +1280,7 @@ impl Web {
             return true;
         }
         if self.bar.on {
-            return self.bar_key(cx, k, m);
+            return self.bar_key(k, m);
         }
         // Telefono a tasti: 1-9 aprono il collegamento con quel numero.
         if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
@@ -1321,7 +1288,7 @@ impl Web {
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
                 let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
                 if !self.open_pick(cx, id, at) {
-                    self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                    self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
                 }
             } else {
                 self.ask(&u);
@@ -1331,13 +1298,13 @@ impl Web {
         // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
         if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
             match k {
-                Key::Char(c) => self.live(|w| w.b.type_text(&VfontMeasure, c.encode_utf8(&mut [0; 4]))),
-                Key::Backspace => self.live(|w| w.b.type_text(&VfontMeasure, "\u{8}")),
-                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &VfontMeasure)),
+                Key::Char(c) => self.live(|w| w.b.type_text(&SYSTEM, c.encode_utf8(&mut [0; 4]))),
+                Key::Backspace => self.live(|w| w.b.type_text(&SYSTEM, "\u{8}")),
+                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &SYSTEM)),
                 Key::Esc | Key::Tab => {
                     self.b.tabs[self.b.active].focus = None;
                     self.live(|w| {
-                        w.b.refresh_live(&VfontMeasure);
+                        w.b.refresh_live(&SYSTEM);
                         true
                     });
                 }
@@ -1352,8 +1319,9 @@ impl Web {
             match k {
                 Key::Esc => self.find = None,
                 Key::Enter => self.step(!m.shift),
-                Key::Char(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right if !m.ctrl => {
-                    if f.text.key(k, m) {
+                Key::Char(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right if !m.ctrl || !matches!(k, Key::Char(_)) || k == Key::Char('a') => {
+                    let prima = f.text.text.clone();
+                    if f.text.key(k, m) && prima != f.text.text {
                         f.hit = 0;
                         self.found();
                         self.reveal();
@@ -1399,7 +1367,7 @@ impl Web {
         }
         if matches!(k, Key::Char(_)) && !m.ctrl && !m.alt {
             self.edit();
-            return self.bar_key(cx, k, m);
+            return self.bar_key(k, m);
         }
         false
     }
@@ -1514,7 +1482,7 @@ impl App for Web {
             p.fill(Rect::new(r.x, row.b() - 1, r.w, 1), th.sep);
             let b = self.bar.r;
             let sr = Rect::new(b.x, row.y + 5, (b.w - 3 * (fh + 6)).min(360), fh);
-            ui::search_field(p, cx.icons, sr, &f.text.text, focus && !self.bar.on, "Trova nella pagina", th);
+            ui::search_field(p, cx.icons, sr, &f.text, focus && !self.bar.on, "Trova nella pagina", "", cx.mouse, th);
             f.r[0] = sr;
             for (i, s) in [Sym::Up, Sym::Down, Sym::Close].into_iter().enumerate() {
                 f.r[i + 1] = Rect::new(sr.r() + 6 + i as i32 * (fh + 6), sr.y, fh, fh);
@@ -1552,7 +1520,7 @@ impl App for Web {
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
             p.rrect(c, c.h / 2, th.text);
-            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Medium);
+            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Regular);
         }
         if let Some(t) = &self.toast {
             self.toast_r = ui::toast(p, body, t.0, th);
@@ -1565,7 +1533,13 @@ impl App for Web {
         self.restat();
     }
 
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        if self.pick.is_some() || self.shield.open {
+            return Vec::new();
+        }
+        [&mut self.bar.text, &mut self.filter].into_iter().chain(self.find.as_mut().map(|f| &mut f.text)).collect()
+    }
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
         if let Some((_, opts, _, r)) = &self.pick {
             let k = r.contains(x, y).then(|| ((y - r.y - 4) / cx.th.row_h).clamp(0, opts.len() as i32 - 1) as usize);
             return self.pick_done(cx, k);
@@ -1606,12 +1580,6 @@ impl App for Web {
         if self.bar.r.contains(x, y) {
             if !self.bar.on {
                 self.edit();
-            } else if clicks >= 2 {
-                self.bar.all = true;
-            } else {
-                let (rel, s) = (x - self.bar.x, &self.bar.stops);
-                self.bar.text.cur = s.windows(2).position(|w| rel < (w[0] + w[1]) / 2).unwrap_or(s.len().saturating_sub(1));
-                self.bar.all = false;
             }
             return;
         }
@@ -1647,7 +1615,7 @@ impl App for Web {
                 if self.open_pick(cx, id, at) {
                     return;
                 }
-                return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                return self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
             }
             self.b.tabs[self.b.active].focus = None;
             open(self, cx, u);
@@ -1662,17 +1630,19 @@ impl App for Web {
         }
         if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) {
             Cursor::Text
-        } else if self.hover.is_some() || self.bar.star.contains(x, y) || self.cells.iter().any(|c| c.0.contains(x, y)) {
+        } else if self.hover.is_some() {
             Cursor::Hand
         } else {
             Cursor::Arrow
         }
     }
 
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        if self.view() == View::Page && !self.side_r[0].contains(_x, _y) {
-            self.b.scroll_by(-d as f32 * SCROLL_LINE);
-            self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.view() == View::Page && !self.side_r[0].contains(x, y) {
+            let (px, py) = self.at_page(x, y);
+            if !self.b.wheel(px, py, 0.0, -d as f32 * SCROLL_LINE) {
+                self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+            }
         } else {
             self.top = (self.top - d * 40).clamp(0, (self.total - self.view_r.h).max(0));
         }
@@ -1748,7 +1718,7 @@ impl App for Web {
             Some(2) => {
                 match self.pending.take().map(|p| p.0).unwrap_or_default() {
                     t if t.is_empty() => {
-                        self.b.reload(&mut self.client, &VfontMeasure);
+                        self.b.reload(&mut self.client, &SYSTEM);
                         self.moved(false);
                     }
                     t => self.go(&t),
@@ -1916,7 +1886,7 @@ impl App for Web {
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        let m = &VfontMeasure;
+        let m = &SYSTEM;
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {

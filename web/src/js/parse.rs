@@ -115,7 +115,7 @@ fn var_names1(s: &Stmt, out: &mut Vec<String>) {
                 pat_names(p, out);
             }
         }
-        Stmt::Labeled(_, b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) => var_names1(b, out),
+        Stmt::Labeled(_, b) | Stmt::While(_, b) | Stmt::With(_, b) | Stmt::DoWhile(b, _) => var_names1(b, out),
         Stmt::If(_, a, b) => {
             var_names1(a, out);
             if let Some(b) = b {
@@ -199,6 +199,8 @@ pub enum Stmt {
     /// `of` (true) o `in` (false)
     ForEach(&'static str, Pat, bool, Expr, Box<Stmt>),
     While(Expr, Box<Stmt>),
+    /// `with (oggetto) corpo` (i modelli compilati di Vue lo usano).
+    With(Expr, Box<Stmt>),
     DoWhile(Box<Stmt>, Expr),
     Return(Option<Expr>),
     Break(Option<String>),
@@ -404,12 +406,13 @@ impl Parser {
                 let e = if self.eat_id("else") { Some(Box::new(self.stmt()?)) } else { None };
                 Ok(Stmt::If(c, t, e))
             }
-            "while" => {
+            "while" | "with" => {
                 self.p += 1;
                 self.expect("(")?;
                 let c = self.expr()?;
                 self.expect(")")?;
-                Ok(Stmt::While(c, Box::new(self.stmt()?)))
+                let b = Box::new(self.stmt()?);
+                Ok(if kw == "with" { Stmt::With(c, b) } else { Stmt::While(c, b) })
             }
             "do" => {
                 self.p += 1;

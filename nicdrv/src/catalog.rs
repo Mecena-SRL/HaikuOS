@@ -109,7 +109,7 @@ pub fn pci_class(class: u8, sub: u8) -> Option<Kind> {
 /// Cosa manca per far funzionare una scheda di questa famiglia, in una frase per l'utente.
 pub fn advice(f: &Family) -> &'static str {
     match (f.ours, f.fw, f.lic) {
-        (Some(_), _, _) => "driver HaikuOS per la famiglia; questo modello: da verificare",
+        (Some(_), _, _) => "driver HaikuOS per la famiglia, non ancora per questo modello",
         (None, Fw::Closed, _) => "da fare: serve il firmware del produttore, si carica solo nella corazza",
         (None, _, Lic::Permissive) => "da fare: driver Linux con licenza aperta, si porta in Rust",
         (None, _, _) => "da fare: driver Linux solo GPL, si riscrive dal datasheet",

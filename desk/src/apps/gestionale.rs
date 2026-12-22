@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_gestionale::{Base, Gestionale as Core, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_gestionale::{Base, Gestionale as Core, K_CLICK, K_MENU, K_SYS};
 
 pub struct Gestionale {
     pub c: Core,
@@ -37,6 +37,7 @@ impl Gestionale {
     pub fn officina(fs: &Fs, file: Option<Id>) -> Gestionale {
         let mut g = Gestionale::new(fs, file);
         g.c.officina = true;
+        g.c.posti = Default::default();
         g.c.resume();
         g
     }
@@ -224,7 +225,7 @@ impl App for Gestionale {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         p.restore(old);
         self.sync();
     }
@@ -233,6 +234,9 @@ impl App for Gestionale {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 2] {
+        self.d.lati
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let k = self.pos(x, y);
@@ -245,8 +249,8 @@ impl App for Gestionale {
             self.save(cx);
         }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+tasto prima del sistema (Ctrl+N nuova riga, Ctrl+F cerca, Ctrl+Z); Ctrl+W, Q e S al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {

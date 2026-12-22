@@ -30,7 +30,5 @@ cargo test --manifest-path office/Cargo.toml
 cargo test --manifest-path desk/Cargo.toml --test office_workflows
 cargo test --manifest-path suite/Cargo.toml
 cargo test --manifest-path creative-desk/Cargo.toml --tests
-KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
-bash x86/scripts/test-virgl-resize.sh
-VIRGL_CPU_ONLY=1 bash x86/scripts/test-virgl-resize.sh
+bash x86/scripts/build.sh && bash x86/scripts/test-virtio-gpu.sh
 ```
