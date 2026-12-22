@@ -54,20 +54,20 @@ pub fn rates(idx: u8, legacy: &[u8]) -> [u8; 72] {
 }
 
 /// Interfaccia e nodo nostro sul firmware: servono prima di ogni trasmissione.
-pub fn attach<R: Regs>(r: &mut R, mac: [u8; 6]) -> Result<(), HwError> {
-    r.wmi(WMI_VAP_CREATE, &vap(mac)).ok_or(HwError::Io)?;
-    r.wmi(WMI_NODE_CREATE, &node(NODE_OWN, mac, None)).ok_or(HwError::Io)
+pub async fn attach<R: Regs>(r: &mut R, mac: [u8; 6]) -> Result<(), HwError> {
+    r.wmi(WMI_VAP_CREATE, &vap(mac)).await.ok_or(HwError::Io)?;
+    r.wmi(WMI_NODE_CREATE, &node(NODE_OWN, mac, None)).await.ok_or(HwError::Io)
 }
 
 /// Nodo dell'AP con le sue velocità (`add_station`, poi `RC_RATE_UPDATE` all'associazione).
-pub fn add_ap<R: Regs>(r: &mut R, bssid: [u8; 6]) -> Result<(), HwError> {
-    r.wmi(WMI_NODE_CREATE, &node(NODE_AP, bssid, Some(bssid))).ok_or(HwError::Io)?;
-    r.wmi(WMI_RC_RATE_UPDATE, &rates(NODE_AP, &RATES_BG)).ok_or(HwError::Io)
+pub async fn add_ap<R: Regs>(r: &mut R, bssid: [u8; 6]) -> Result<(), HwError> {
+    r.wmi(WMI_NODE_CREATE, &node(NODE_AP, bssid, Some(bssid))).await.ok_or(HwError::Io)?;
+    r.wmi(WMI_RC_RATE_UPDATE, &rates(NODE_AP, &RATES_BG)).await.ok_or(HwError::Io)
 }
 
 /// Via il nodo dell'AP: va tolto prima di darne un altro.
-pub fn remove_ap<R: Regs>(r: &mut R) -> Result<(), HwError> {
-    r.wmi(WMI_NODE_REMOVE, &[NODE_AP]).ok_or(HwError::Io)
+pub async fn remove_ap<R: Regs>(r: &mut R) -> Result<(), HwError> {
+    r.wmi(WMI_NODE_REMOVE, &[NODE_AP]).await.ok_or(HwError::Io)
 }
 
 /// Trama 802.11 `f` (senza FCS) per la pipe TX verso il nodo `node`: flusso USB (lunghezza,

@@ -150,23 +150,50 @@ fn comando_vpn() {
     assert_eq!(t.run("vpn togli"), "nessuna VPN: vpn importa file.conf");
 }
 
-/// Il comando `wifi`: reti vicine, collegamento, errori detti.
+/// Il comando `wifi`: la riga aspetta la radio, il resto della scrivania no.
 #[test]
 fn comando_wifi() {
-    use haiku_desk::net::{set_wifi, Rete};
+    use haiku_desk::wifi::{self, Lavoro, Radio, Rete, Stato};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    static PRONTA: AtomicBool = AtomicBool::new(true);
+    static ULTIMO: AtomicU32 = AtomicU32::new(0);
+    static FATTI: std::sync::Mutex<Vec<Lavoro>> = std::sync::Mutex::new(Vec::new());
+    static RADIO: Radio = Radio {
+        chiedi: |l| {
+            FATTI.lock().unwrap().push(l);
+            ULTIMO.fetch_add(1, SeqCst) + 1
+        },
+        esito: |id| {
+            let r = |nome: &str, protetta| Rete { nome: nome.into(), canale: 6, segnale: -40, protetta, ok: true };
+            PRONTA.load(SeqCst).then(|| match &FATTI.lock().unwrap()[id as usize - 1] {
+                Lavoro::Cerca => Ok(vec![r("Casa", false), r("Zia Ada", true)]),
+                Lavoro::Collega { nome, password } if nome == "Zia Ada" && password != "segreta99" => Err("password sbagliata"),
+                _ => Ok(Vec::new()),
+            })
+        },
+        ricorda: |_, _| {},
+        stato: || Some(Stato { rete: "Casa".into(), collegata: true, smesso: false }),
+    };
     let mut t = T::new();
-    assert_eq!(t.run("wifi"), "nessuna rete: serve una chiavetta Wi-Fi");
-    fn reti() -> Vec<Rete> {
-        let r = |nome: &str, protetta, collegata| Rete { nome: nome.into(), canale: 6, segnale: -40, protetta, ok: true, collegata };
-        vec![r("Casa", false, true), r("Zia Ada", true, false)]
-    }
-    fn collega(nome: &str, pw: &str) -> Result<(), &'static str> {
-        if nome == "Zia Ada" && pw != "segreta99" { Err("password sbagliata") } else { Ok(()) }
-    }
-    set_wifi(reti, collega);
+    assert!(t.run("wifi").contains("serve una chiavetta Wi-Fi"));
+    wifi::set(&RADIO);
     assert_eq!(t.run("wifi"), "* Casa  canale 6  -40 dBm  aperta\n  Zia Ada  canale 6  -40 dBm  con password");
+    assert_eq!(t.run("wifi | grep -c canale && echo poi"), "2\npoi");
     assert_eq!(t.run("wifi collega Casa"), "collegata a Casa");
-    assert_eq!(t.run("wifi collega 'Zia Ada' segreta99"), "collegata a Zia Ada");
-    assert!(t.run("wifi collega 'Zia Ada' boh").contains("password sbagliata"));
+    assert_eq!(wifi::scelta(), Some("Casa"));
+    assert_eq!(t.run("wifi collega 'Zia Ada' segreta99; echo $?"), "collegata a Zia Ada\n0");
+    assert_eq!(t.run("wifi collega 'Zia Ada' boh || echo no"), "wifi: password sbagliata\nno");
+    assert!(t.run("wifi collega 'Zia Ada'").contains("serve la password"));
     assert!(t.run("wifi collega Nessuna").contains("rete non trovata"));
+    assert!(t.run("echo $(wifi)").contains("solo dalla riga di comando"));
+    assert_eq!(wifi::scelta(), Some("Zia Ada"));
+    assert_eq!(t.run("wifi scollega"), "");
+    assert_eq!(wifi::scelta(), None);
+    // La radio lavora: la riga aspetta, un giro della scrivania non la finisce; Ctrl+C lascia perdere.
+    PRONTA.store(false, SeqCst);
+    assert_eq!(t.run("wifi && echo dopo"), "");
+    t.0.tick(2000);
+    t.0.key(Key::Char('x'), Mods::NONE);
+    t.0.key(Key::Char('c'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(t.run("echo libero"), "libero");
 }
