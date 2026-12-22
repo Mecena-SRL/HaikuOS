@@ -69,6 +69,7 @@ fn python() {
         "import tempfile, shutil, os; d = tempfile.mkdtemp(dir='.'); f = tempfile.TemporaryFile(dir=d); f.write(b'x' * 100000); f.seek(0); print(len(f.read())); shutil.rmtree(d); os.rename('a.txt', 'z'); print(os.path.exists('a.txt'), os.stat('z').st_size)",
         "import sqlite3; c = sqlite3.connect('db'); c.execute('create table t(a, b)'); c.executemany('insert into t values(?, ?)', [(i, i * i) for i in range(1000)]); c.commit(); print(c.execute('select sum(b), count(*) from t').fetchone())",
         "import multiprocessing as m; p = m.get_context('fork').Process(target=print, args=('figlio',), kwargs={'flush': True}); p.start(); p.join(); print(p.exitcode)",
+        "import mmap, os; f = open('a.txt', 'r+b'); f.truncate(9000); m = mmap.mmap(f.fileno(), 0); m[0:3] = b'ABC'; m[8999] = 90; m.flush(); print(os.pread(f.fileno(), 5, 0), os.pread(f.fileno(), 9, 8995)); m[1] = 33; m.close(); print(open('a.txt', 'rb').read()[:4]); m = mmap.mmap(f.fileno(), 0); m[2] = 63; os.execv('/usr/bin/od', ['od', '-c', 'a.txt'])",
         "raise SystemExit(7)",
     ] {
         same(&["/usr/bin/python3", "-c", c], "");
@@ -160,12 +161,12 @@ make && ./prog && make
 "#], "");
 }
 
-/// Un comando a scelta, per provare a mano: `PROVA='node -e 1' cargo test --test linux prova -- --ignored --nocapture`.
+/// Un comando a scelta (con `TTY=1` in un terminale), per provare a mano: `PROVA='node -e 1' cargo test --test linux prova -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn prova() {
     let d = std::env::var("CARTELLA").unwrap_or("/tmp".into());
-    let r = run(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", None, |_| {});
+    let r = run(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), |_| {});
     println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
 

@@ -7,7 +7,7 @@ use haiku_cushion::Machine;
 use haiku_desk::app::AppKind;
 use haiku_desk::apps::{installer::Installer, sh, terminal::Terminal};
 use haiku_desk::fs::Kind;
-use haiku_desk::input::{Key, Mods};
+use haiku_desk::input::{Event, Key, Mods};
 use haiku_desk::linux::{set_hooks, Hooks};
 use haiku_desk::Desk;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -21,10 +21,7 @@ use std::sync::Mutex;
 static PORTA: AtomicU16 = AtomicU16::new(0);
 static mut CPU: Option<host::Host> = None;
 
-fn mono() -> u64 {
-    static T: OnceLock<Instant> = OnceLock::new();
-    T.get_or_init(Instant::now).elapsed().as_nanos() as u64
-}
+use host::mono;
 
 struct T(Desk, u32, u32);
 
@@ -113,9 +110,9 @@ fn ganci(officina: &'static [u8]) {
         // SAFETY: una prova sola, un thread solo.
         machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
         mono,
-        real: || 1_797_876_000_000_000_000,
+        real: || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64,
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
-        free: || (65536, 64 << 20),
+        free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), 64 << 20),
         net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
     });
     disco();
@@ -173,7 +170,7 @@ fn programmi_dal_terminale() {
     assert!(t.0.app_of(t.1).is_none());
 }
 
-/// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre dice perché non parte.
+/// Un `.exe` nel Terminale: vede la cartella in cui si è, e uno con le finestre si apre come il suo file.
 #[test]
 fn programma_windows() {
     let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
@@ -194,8 +191,90 @@ fn programma_windows() {
     t.term().cd(docs);
     assert_eq!(t.run("./ciao.exe; echo $?"), "ciao da Windows\n3");
     assert_eq!(t.run("./ciao.exe | tr a-z A-Z"), "CIAO DA WINDOWS");
-    let r = t.run("./finestre.exe");
-    assert!(r.contains("con le finestre"), "{r}");
+    assert_eq!(t.run("./finestre.exe"), "");
+    let v = t.0.window_ids();
+    assert_eq!(v.iter().filter_map(|&i| t.0.app_of(i).map(|a| a.kind())).collect::<Vec<_>>(), [AppKind::Terminal, AppKind::Installer]);
+}
+
+/// Un programma con le finestre (`apps/win/finestra.c`): ognuna è un foglio, e chiusa l'ultima il programma finisce.
+/// Con `FOTO=cartella` salva quello che si vede.
+#[test]
+fn finestre() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    ganci(&[]);
+    let mut d = Desk::new(1280, 800, 256);
+    d.tick(1000);
+    let (docs, b) = (d.fs.docs, include_bytes!("../../apps/bin/win-finestra-x86_64.exe"));
+    let exe = d.fs.add(docs, "finestra.exe", Kind::Office(b.to_vec()), b.len() as u64, 0);
+    let a = haiku_desk::exe::leggi(&haiku_desk::exe::pacco(&d.fs, exe).unwrap()).unwrap().1;
+    let n = pacchetti::prova(&mut d.fs, exe, a).unwrap();
+    let id = d.open(AppKind::Pkg(n), None);
+    let mut t = T(d, id, 1000);
+    let (mut foto, mut px) = (0, vec![0u32; 1280 * 800]);
+    let mut disegna = |t: &mut T| {
+        t.wait(300);
+        t.0.frame(&mut px, 1280);
+        t.wait(100);
+        t.0.frame(&mut px, 1280);
+        foto += 1;
+        if let Ok(c) = std::env::var("FOTO") {
+            let mut b = b"P6 1280 800 255\n".to_vec();
+            px.iter().for_each(|p| b.extend(&p.to_be_bytes()[1..]));
+            std::fs::write(format!("{c}/scrivania-{foto}.ppm"), b).unwrap();
+        }
+    };
+    let nulla = haiku_desk::fs::Fs::default();
+    let titoli = |t: &mut T| t.0.window_ids().into_iter().map(|i| t.0.app_of(i).unwrap().title(&nulla)).collect::<Vec<_>>();
+    // Il punto (x, y) della finestra: sopra ha solo l'intestazione.
+    let punto = |t: &T, id: u32, h: i32, x: i32, y: i32| { let f = t.0.frame_of(id).unwrap(); (f.x + x, f.b() - h + y) };
+    let vai = |t: &mut T, (x, y): (i32, i32)| t.0.pointer(x, y);
+    let tasto = |t: &mut T, left: bool, right: bool| t.0.event(Event::Button { left, right, middle: false });
+    disegna(&mut t);
+    assert_eq!(titoli(&mut t), ["Prova delle finestre"]);
+    let f = t.0.frame_of(id).unwrap();
+    assert_eq!((f.w, f.h > 280 && f.h < 340), (440, true), "{f:?}");
+    // Tastiera, e un clic sul riquadro.
+    t.text("ciao");
+    let p = punto(&t, id, 280, 60, 245);
+    vai(&mut t, p);
+    tasto(&mut t, true, false);
+    disegna(&mut t);
+    tasto(&mut t, false, false);
+    // Tasto destro: un riquadro sopra la finestra; il clic è suo, e se ne va.
+    let p = punto(&t, id, 280, 300, 90);
+    vai(&mut t, p);
+    tasto(&mut t, false, true);
+    tasto(&mut t, false, false);
+    disegna(&mut t);
+    assert_eq!(titoli(&mut t), ["Cliccato"]);
+    vai(&mut t, (p.0 + 20, p.1 + 10));
+    tasto(&mut t, true, false);
+    tasto(&mut t, false, false);
+    // Tirata dall'angolo: il programma si ridisegna alla misura nuova.
+    let f = t.0.frame_of(id).unwrap();
+    vai(&mut t, (f.r() - 2, f.b() - 2));
+    tasto(&mut t, true, false);
+    vai(&mut t, (f.r() + 98, f.b() + 48));
+    tasto(&mut t, false, false);
+    // F2: un'altra finestra, un altro foglio, che non si tira.
+    t.0.key(Key::F(2), Mods::NONE);
+    disegna(&mut t);
+    assert_eq!(titoli(&mut t), ["Cliccato", "Seconda"]);
+    let due = t.0.window_ids()[1];
+    let g = t.0.frame_of(due).unwrap();
+    vai(&mut t, (g.r() - 2, g.b() - 2));
+    tasto(&mut t, true, false);
+    vai(&mut t, (g.r() + 50, g.b() + 50));
+    tasto(&mut t, false, false);
+    assert_eq!((t.0.frame_of(due).unwrap().w, t.0.frame_of(id).unwrap().w), (g.w, f.w + 100));
+    // La chiusura la decide il programma: chiusa la seconda la prima resta, chiusa la prima ha finito.
+    t.0.close(due);
+    t.wait(200);
+    assert_eq!(titoli(&mut t), ["Cliccato"]);
+    disegna(&mut t);
+    t.0.close(id);
+    t.wait(200);
+    assert!(t.0.window_ids().is_empty() && t.0.closed_rect().is_none());
 }
 
 /// Un `.exe` con la sua `.dll` accanto: si apre senza installarlo, o diventa un file solo in Applicazioni.
@@ -304,7 +383,7 @@ fn apt_install() {
     let t0 = Instant::now();
     let mut detto = String::new();
     while let Some(o) = &t.term().views[0].sh.officina {
-        assert!(t0.elapsed().as_secs() < 100, "troppo lenta: {detto}");
+        assert!(t0.elapsed().as_secs() < secondi(), "troppo lenta: {detto}");
         let chiede = o.stato == Stato::Chiede;
         if o.b.testo != detto {
             detto = o.b.testo.clone();
@@ -319,7 +398,7 @@ fn apt_install() {
     let n = pacchetti::comando(&t.0.fs, nome.rsplit('/').next().unwrap()).expect("non è installata").0;
     t.1 = t.0.open(AppKind::Pkg(n), None);
     t.disegna();
-    t.wait(1500);
+    t.wait(4000);
     let v = &t.term().views[0];
     let w = v.sh.wait.as_ref().map(|w| (w.run.vt.as_ref().map(|v| (0..v.rows).map(|y| v.row(y).0).collect::<Vec<_>>().join("\n")), w.run.missing()));
     println!("{:?} {:?}", v.sh.size, v.area);
@@ -327,8 +406,13 @@ fn apt_install() {
     println!("{}", w.and_then(|w| w.0).unwrap_or_default());
 }
 
+/// Quanto aspettare: con `SECONDI` di più, per i progetti da compilare (e `PAGINE=1200000`, che dà loro la memoria).
+fn secondi() -> u64 {
+    std::env::var("SECONDI").map_or(100, |s| s.parse().unwrap())
+}
+
 /// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
-/// le pagine (PPM). `NOME` può essere un file `.deb` di questo computer.
+/// le pagine (PPM). `NOME` può essere un file `.deb` o `.rpm` di questo computer.
 #[test]
 #[ignore = "scarica da archive.ubuntu.com"]
 fn finestra_installa() {
@@ -339,15 +423,16 @@ fn finestra_installa() {
     let nome = std::env::var("NOME").unwrap_or("htop".into());
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
-    let deb = nome.ends_with(".deb").then(|| {
+    let deb = haiku_desk::officina::pacchetto(&nome).then(|| {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });
     let id = d.open(AppKind::Installer, deb);
     let mut t = T(d, id, 1000);
     let n = std::cell::Cell::new(0);
-    let foto = |t: &mut T| {
-        let mut px = vec![0u32; 1280 * 800];
+    // La scrivania ridisegna solo ciò che cambia: lo schermo è sempre lo stesso.
+    let mut px = vec![0u32; 1280 * 800];
+    let mut foto = |t: &mut T| {
         t.0.frame(&mut px, 1280);
         n.set(n.get() + 1);
         if let Ok(c) = std::env::var("FOTO") {
@@ -357,7 +442,8 @@ fn finestra_installa() {
         }
     };
     t.wait(400);
-    let passo = |t: &mut T| unsafe { &*(t.0.app_of(t.1).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Installer) }.step;
+    let app = |t: &mut T| unsafe { &*(t.0.app_of(t.1).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Installer) };
+    let passo = |t: &mut T| app(t).step;
     if deb.is_none() {
         assert_eq!(passo(&mut t), Step::Cerca);
         foto(&mut t);
@@ -366,7 +452,7 @@ fn finestra_installa() {
     let t0 = Instant::now();
     for fine in [Step::Scheda, Step::Fatto] {
         while passo(&mut t) == Step::Lavora || passo(&mut t) == Step::Cerca {
-            assert!(t0.elapsed().as_secs() < 60);
+            assert!(t0.elapsed().as_secs() < secondi());
             t.wait(20);
             if fine == Step::Fatto && n.get() == 2 {
                 foto(&mut t);
@@ -374,12 +460,14 @@ fn finestra_installa() {
         }
         t.wait(1000);
         foto(&mut t);
-        assert_eq!(passo(&mut t), fine);
+        assert_eq!(passo(&mut t), fine, "{}", app(&mut t).msg);
         t.0.key(Key::Enter, Mods::NONE);
         t.wait(20);
     }
     // Dopo Fatto, Invio apre: la finestra è quella dell'app.
-    t.wait(1000);
-    foto(&mut t);
+    for ms in [300, 4000, 0] {
+        foto(&mut t);
+        t.wait(ms);
+    }
     assert!(t.0.app_of(t.1).is_none());
 }

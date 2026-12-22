@@ -5034,7 +5034,7 @@ fn i_pulsanti_si_accendono_da_soli() {
         buf[(y * 1280 + x) as usize] & 0xFF_FFFF
     };
     colore(&mut d, 0, 0);
-    let b = d.zona_calda(id, 128).expect("Svuota…");
+    let b = d.fascia_di(id).expect("Svuota…").1[0];
     let (x, y) = (b.x + 14, b.cy());
     let riposo = colore(&mut d, x, y);
     d.pointer(x + 30, y);

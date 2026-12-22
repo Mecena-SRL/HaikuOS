@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="it"><head><meta charset="utf-8"><title>Diapason blocco per blocco</title>
-<meta name="claude:search" content="Studio per Diapason, l'app musicale di HaikuOS. Mostra i disegni dei tre momenti (crea, registra, mixa) in Semplice e in Pro, le prove col testo e l'evidenziatore, i giri accanto al brano, gli strumenti da suonare, i blocchi dell'app in modalità Semplice, Avanzata e Pro, e un elenco di 154 funzioni di dieci programmi musicali da filtrare per programma, modalità e proposta. Confronto fra DAW, censimento di funzioni.">
+<meta name="claude:search" content="Studio per Diapason, l'app musicale di HaikuOS. Mostra i disegni dei tre momenti (crea, registra, mixa) in Semplice e in Pro, le prove col testo e l'evidenziatore, i giri accanto al brano, gli strumenti da suonare, il monitor video, il master e il disco, i blocchi dell'app in modalità Semplice, Avanzata e Pro, e un elenco di 154 funzioni di dieci programmi musicali da filtrare per programma, modalità e proposta. Confronto fra DAW, censimento di funzioni.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- La pagina legge docs/studio/diapason-censimento.md (accanto, col nome censimento.md): si cambia il documento, la pagina segue. -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap">
@@ -30,7 +30,7 @@ nav { position: sticky; top: 0; z-index: 20; background: var(--carta); border-bo
 <section id="liste"><h2>Le liste affiancate</h2><p class="apre">Un quadretto acceso vuol dire che quel programma ce l'ha; pieno di colore, che ce l'hanno solo in uno o due. S, A, P: in quale modalità si vede da noi.</p><div class="scelte" id="f"></div><p id="conto" style="color:var(--inchiostro-2)" aria-live="polite"></p><div id="l"></div></section>
 <footer>Pro Tools, Logic, REAPER e GarageBand vengono dalle pagine ufficiali che si sono potute leggere. Per gli altri sei è stata letta solo qualche pagina di guida: chi ha che cosa va ricontrollato prima di scrivere il comportamento di un blocco. Nomi e brani nei disegni sono inventati.</footer>
 </main>
-<script src="icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script>
+<script src="icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script><script src="diapason-video.js"></script><script src="diapason-master.js"></script>
 <script>{
 const $ = s => document.querySelector(s), scura = matchMedia('(prefers-color-scheme: dark)'), t = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const VISTE = [
@@ -46,6 +46,16 @@ const VISTE = [
   [t => [1, 2, 3, 4, 5].map(v => vistaSotto(t, v)).join('<div style="height:20px"></div>'), 'Il pannello sotto', 'Spartito, passi, suono, prove, mixer: stesso posto e stessa testata.'],
   [mixaS, 'Mixa, Semplice', 'Un cursore a testa, la sala e l\'eco; a destra quattro caratteri per tutto il brano.'],
   [mixaB, 'Mixa, Pro', 'Effetti e mandate nel loro vano, col posto per il prossimo sempre in vista. Sopra il volume del brano, a destra il canale scelto.'],
+  [videoF, 'Il video, flottante', 'Il filmato sopra il banco. I tagli diventano linee sulle tracce; la linea ambra arriva al prossimo punto da colpire.'],
+  [videoFisso, 'Il video, agganciato', 'La disposizione «Immagini»: il filmato, i punti da colpire e il tempo del brano che ne prende di più.'],
+  [videoPosti, 'Dove sta il video', 'Sei posti per la stessa finestra: vale per ogni pannello che si stacca.'],
+  [videoOpzioni, 'Le opzioni del video', 'Tutte, con quello che c\'è dentro ogni menu.'],
+  [videoSchermo, 'Il video per chi suona', 'Sul secondo schermo o al televisore: solo l\'immagine e i segnali, leggibili da lontano.'],
+  [videoS, 'Il video, Semplice', 'Trascini un filmato e compare nell\'angolo, col suo volume.'],
+  [masterB, 'Rifinire il brano', 'La fascia è un brano di riferimento, il pieno è il tuo: l\'ambra dice dove esci. A destra la larghezza, dai bassi all\'aria; sotto, come arriverà a chi ascolta.'],
+  [discoB, 'Il disco', 'I brani in fila coi loro silenzi. Se cambi il mix di uno, qui si rifà da solo.'],
+  [consegnaB, 'La consegna', 'Le parti in riga, i mix in colonna, un punto dove le vuoi. Il conto dei file si vede prima.'],
+  [condividiS, 'Condividi, Semplice', 'Prima e dopo a volume pari, poi quattro modi di mandare la canzone.'],
   [t => bancoPagine(t), 'Lo spartito a pagine', 'Un modo di vedere le stesse note, quando serve. La carta resta chiara anche di sera.']];
 const P10 = { PT: 'Pro Tools', LG: 'Logic', AB: 'Ableton', BW: 'Bitwig', FL: 'FL Studio', S1: 'Studio One', RS: 'Reason', CW: 'Cakewalk', RP: 'REAPER', GB: 'GarageBand' };
 let v = 0, chi = '', da = '', modo = '', aree = [];

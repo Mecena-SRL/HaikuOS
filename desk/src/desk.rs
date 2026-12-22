@@ -1186,6 +1186,7 @@ impl Desk {
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
+            AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi) => Box::new(apps::terminal::Terminal::app(fs, n, file.into_iter().collect())),
             AppKind::Pkg(n) => Box::new(apps::iso::Iso::pacchetto(n, fs)),
         }
@@ -1261,6 +1262,12 @@ impl Desk {
         if k == AppKind::Server {
             app.restore(&format!("[utenti]\n{}{}", self.acc.encode(), self.server_saved));
         }
+        self.foglio(app, file.filter(|_| !prop))
+    }
+
+    /// Un foglio nuovo con dentro `app`, davanti a tutti. Ritorna l'id.
+    fn foglio(&mut self, app: Box<dyn App>, file: Option<Id>) -> u32 {
+        let k = app.kind();
         let wk = self.work();
         let (mw, mh) = app.size();
         let (w, h) = (mw.min(wk.w - 16), mh.min(wk.h - 12));
@@ -1273,7 +1280,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file, doc: None, fascia: None, fascia_via: false, fascia_r: Default::default(), stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -1558,22 +1565,62 @@ impl Desk {
         }
     }
 
+    /// Il foglio `i` non c'è più: per un po' si può riaprire, se dentro c'è ancora qualcosa.
+    fn togli(&mut self, i: usize) {
+        let mut w = self.wins.remove(i);
+        self.closed = (!matches!(w.app.chiede(), Some(Chiede::Chiudi))).then_some((w, self.now));
+    }
+
+    /// Quello che un'app chiede per il suo foglio.
+    fn ascolta(&mut self, id: u32) {
+        while let Some(c) = self.index(id).filter(|&i| self.wins[i].anim.is_none_or(|a| a.kind != AnimKind::Close)).and_then(|i| self.wins[i].app.chiede()) {
+            match c {
+                Chiede::Misura(w, h, centra) => self.dai_misura(id, w, h, centra),
+                Chiede::Chiudi => self.leva(id),
+                Chiede::Apri(a) => {
+                    let id = self.foglio(a, None);
+                    self.ascolta(id);
+                }
+            }
+        }
+    }
+
+    /// Dà al contenuto del foglio la misura detta, fin dove ci sta. Se la misura la decide la forma, resta quella.
+    fn dai_misura(&mut self, id: u32, w: i32, h: i32, centra: bool) {
+        let Some(i) = self.index(id).filter(|&i| !self.forma.fissa() && !self.wins[i].full) else { return };
+        let (wk, f) = (self.work(), self.wins[i].frame);
+        let (w, h) = (w.min(wk.w), (h + self.top_h(i) + self.foot_h(i)).min(wk.h));
+        let (x, y) = if centra { (f.cx() - w / 2, f.cy() - h / 2) } else { (f.x, f.y) };
+        self.wins[i].frame = Rect::new(x.min(wk.r() - w).max(wk.x), y.min(wk.b() - h).max(wk.y), w, h);
+        (self.wins[i].saved, self.scene_ok) = (None, false);
+    }
+
     pub fn close(&mut self, id: u32) {
+        if self.index(id).is_some_and(|i| !self.wins[i].app.chiudi()) {
+            return;
+        }
         self.seal_on_close(id);
         self.unstack(id);
         if let Some(i) = self.index(id) {
             if self.cfg.anim_ms > 0 {
                 self.wins[i].anim = Some(WinAnim { kind: AnimKind::Close, t0: self.now, icon: Rect::default() });
             } else {
-                self.closed = Some((self.wins.remove(i), self.now));
+                self.togli(i);
             }
             self.mru.retain(|&x| x != id);
             self.scene_ok = false;
         }
     }
 
-    /// Termina: chiude subito il foglio, senza animazione e senza «Annulla».
+    /// Termina: chiude subito il foglio, senza animazione e senza «Annulla». Di un programma ospitato, tutti i suoi.
     pub fn terminate(&mut self, id: u32) {
+        let k = self.index(id).map(|i| self.wins[i].app.kind());
+        for w in self.wins.iter().filter(|w| w.id == id || matches!(k, Some(AppKind::Pkg(_))) && Some(w.app.kind()) == k).map(|w| w.id).collect::<Vec<_>>() {
+            self.leva(w);
+        }
+    }
+
+    fn leva(&mut self, id: u32) {
         self.unstack(id);
         if let Some(i) = self.index(id) {
             self.wins.remove(i);
@@ -1745,7 +1792,7 @@ impl Desk {
     }
 
     pub fn toggle_full(&mut self, id: u32) {
-        if let Some(i) = self.index(id) {
+        if let Some(i) = self.index(id).filter(|&i| self.wins[i].full || !self.wins[i].app.rigida()) {
             let full_space = self.cfg.full_space;
             // Con le isole sempre visibili il foglio comincia sotto la barra (i comandi sono lì).
             let top = if self.menu_alto() && self.cfg.barra_full && self.cfg.bar != Bar::TopAuto && !self.wins[i].app.bare() { self.th.bar_h } else { 0 };
@@ -1800,6 +1847,9 @@ impl Desk {
     pub fn zoom(&mut self, id: u32) {
         if self.forma.fissa() {
             return self.fit_forma();
+        }
+        if self.index(id).is_some_and(|i| self.wins[i].app.rigida()) {
+            return;
         }
         let wk = self.work().inset(4);
         if let Some(i) = self.index(id) {
@@ -2282,9 +2332,9 @@ impl Desk {
         }
         let n = Notif { app, title: title.into(), body: body.into(), at: self.now };
         // Carta quieta (docs/carta-e-luce.md §4): le persone e le risposte ai gesti (File,
-        // Impostazioni) subito con un biglietto; il resto aspetta l'appuntamento. Una raffica (3 in un
+        // Impostazioni) e un disco che si rompe subito con un biglietto; il resto aspetta l'appuntamento. Una raffica (3 in un
         // minuto) fa tacere la fonte per 2 minuti. Silenzio trattiene e non cancella mai.
-        let subito = matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone | AppKind::Calendar | AppKind::Files | AppKind::Settings | AppKind::Installer);
+        let subito = matches!(app, AppKind::Messages | AppKind::Mail | AppKind::Phone | AppKind::Calendar | AppKind::Files | AppKind::Settings | AppKind::Installer | AppKind::Disks);
         let now = self.now;
         self.burst.retain(|b| now.wrapping_sub(b.1) < if b.2 >= 3 { 180_000 } else { 60_000 });
         let raffica = match self.burst.iter_mut().find(|b| b.0 == app) {
@@ -2706,7 +2756,7 @@ impl Desk {
         }
         for id in gone {
             if let Some(i) = self.index(id) {
-                self.closed = Some((self.wins.remove(i), now));
+                self.togli(i);
             }
         }
         // Il foglio chiuso si riapre per 8 s; il sigillo tenuto 0,4 s apre il menu della finestra.
@@ -2791,6 +2841,9 @@ impl Desk {
                 w.app.background(w.min);
                 any |= w.app.tick(&mut cx);
             }
+        }
+        for id in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+            self.ascolta(id);
         }
         any &= !self.pagina_piena(); // sotto la pagina i fogli non si vedono
         self.ring_alarms();
@@ -3402,7 +3455,7 @@ impl Desk {
         if let Some(i) = self.win_at(x, y) {
             let f = self.wins[i].frame;
             let e = self.edge_at(&f, x, y);
-            if e != 0 && !self.wins[i].full {
+            if e != 0 && !self.wins[i].full && !self.wins[i].app.rigida() {
                 return match e {
                     1 | 2 => Cursor::ResizeH,
                     4 | 8 => Cursor::ResizeV,
@@ -4058,7 +4111,7 @@ impl Desk {
             let id = self.wins[i].id;
             let f = self.wins[i].frame;
             let e = self.edge_at(&f, x, y);
-            if e != 0 && !self.wins[i].full && !self.forma.fissa() {
+            if e != 0 && !self.wins[i].full && !self.forma.fissa() && !self.wins[i].app.rigida() {
                 self.drag = Drag::Resize { id, edge: e, start: f, mx: x, my: y };
                 return;
             }
@@ -7061,7 +7114,7 @@ impl Desk {
             p.circle(cx, cy, d / 2, c);
             ctl_sign(p, k, cx, cy, d, t, false, s);
         }
-        if !self.wins[i].full && !self.wins[i].app.buio() {
+        if !self.wins[i].full && !self.wins[i].app.buio() && !self.wins[i].app.rigida() {
             // Presa (sopra un video no: lì ci sono i tasti): sei puntini tondi a triangolo, il primo a 6 dalla curva dell'angolo.
             let (o, c) = (self.presa_o(), mix(th.window, th.text, 40));
             for a in 0..3 {

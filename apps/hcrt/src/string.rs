@@ -148,6 +148,9 @@ fn one(mut i: impl Iterator<Item = char>, c: u16) -> u16 {
 }
 
 c! {
+    // UTF-8: nessun byte è la metà di un carattere doppio.
+    fn _ismbblead(_c: u32) -> i32 { 0 }
+    fn _ismbbtrail(_c: u32) -> i32 { 0 }
     fn __pctype_func() -> *const u16 { CTYPE.as_ptr().add(1) }
     fn _isctype(c: i32, m: i32) -> i32 { class(c as u32) as i32 & m }
     fn iswctype(c: u16, m: u16) -> i32 { (wclass(c) & m) as i32 }

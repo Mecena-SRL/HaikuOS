@@ -23,20 +23,20 @@ fn days(y: i64, m: i64) -> i64 {
     let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * m + 2) / 5 - 719_468
 }
-fn split(t: i64) -> Tm {
+pub fn split(t: i64) -> Tm {
     let (d, s) = (t.div_euclid(86400), t.rem_euclid(86400));
     let mut y = 1970 + d.div_euclid(366);
     while days(y + 1, 0) <= d { y += 1; }
     let m = (1..12).take_while(|&m| days(y, m) <= d).count() as i64;
     [s % 60, s / 60 % 60, s / 3600, d - days(y, m) + 1, m, y - 1900, (d + 4).rem_euclid(7), d - days(y, 0), 0].map(|v| v as i32)
 }
-fn join(t: &Tm) -> i64 {
+pub fn join(t: &Tm) -> i64 {
     let [s, mi, h, d, m, y, ..] = t.map(|v| v as i64);
     (days(1900 + y + m.div_euclid(12), m.rem_euclid(12)) + d - 1) * 86400 + h * 3600 + mi * 60 + s
 }
 
-const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 fn show(f: &[u8], t: &Tm, o: &mut String) {
     let [s, mi, h, d, m, y, wd, yd, _] = *t;
