@@ -216,9 +216,10 @@ impl Core for Clean {
         let work = self.spectral() || self.v[7] > 0.5;
         s.run(l, r, |z| if work { self.look(z) });
         self.s = s;
-        if self.v[8] > 0.5 {
+        let even = self.v[8] > 0.5;
+        if even || self.level.g.abs() > 0.01 {
             let k = 1.0 / (0.8 * self.rate);
-            let calm = follow(self.rate, 700.0);
+            let calm = follow(self.rate, if even { 700.0 } else { 50.0 });
             for (l, r) in l.iter_mut().zip(r) {
                 let mut e = 0.0;
                 for (c, x) in [*l, *r].into_iter().enumerate() {
@@ -231,7 +232,7 @@ impl Core for Clean {
                     self.level.e += (self.level.now - self.level.e) * k;
                 }
                 let now = 3.0103 * log2(self.level.e + 1e-9) - 0.691;
-                let want = if now > -60.0 { (self.v[9] - now).clamp(-18.0, 18.0) } else { 0.0 };
+                let want = if even && now > -60.0 { (self.v[9] - now).clamp(-18.0, 18.0) } else { 0.0 };
                 self.level.g = want + (self.level.g - want) * calm;
                 let g = db(self.level.g);
                 (*l, *r) = (*l * g, *r * g);

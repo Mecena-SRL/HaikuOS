@@ -1,7 +1,7 @@
 //! Sibilanti: riconosce le esse da quanto pesano gli acuti sul resto della voce, non da quanto è forte chi
 //! canta, e abbassa solo quella fascia o tutto.
 use super::super::{dsp::*, math::*};
-use super::{follow, num, pick, Core, Ear, Family, Info, Late, Time};
+use super::{follow, gear, num, pick, Core, Ear, Family, Info, Late, Time};
 use alloc::boxed::Box;
 
 pub static INFO: Info = Info {
@@ -17,7 +17,7 @@ pub static INFO: Info = Info {
         num("soglia", "Soglia", "dB", -60.0, 0.0, -30.0),
         pick("cerca", "Che cosa cerca", &["Esse e zeta", "Anche effe e sci"]),
         num("prima", "Si accorge prima", "ms", 0.0, 10.0, 3.0),
-        pick("ascolta", "Ascolta", &["La voce", "Solo le esse"]),
+        gear("ascolta", "Ascolta", &["La voce", "Solo le esse"]),
     ],
     each: &[],
     n: 0,

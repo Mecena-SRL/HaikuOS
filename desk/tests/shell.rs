@@ -149,3 +149,24 @@ fn comando_vpn() {
     assert!(t.run("vpn boh").contains("non conosco «boh»"));
     assert_eq!(t.run("vpn togli"), "nessuna VPN: vpn importa file.conf");
 }
+
+/// Il comando `wifi`: reti vicine, collegamento, errori detti.
+#[test]
+fn comando_wifi() {
+    use haiku_desk::net::{set_wifi, Rete};
+    let mut t = T::new();
+    assert_eq!(t.run("wifi"), "nessuna rete: serve una chiavetta Wi-Fi");
+    fn reti() -> Vec<Rete> {
+        let r = |nome: &str, protetta, collegata| Rete { nome: nome.into(), canale: 6, segnale: -40, protetta, ok: true, collegata };
+        vec![r("Casa", false, true), r("Zia Ada", true, false)]
+    }
+    fn collega(nome: &str, pw: &str) -> Result<(), &'static str> {
+        if nome == "Zia Ada" && pw != "segreta99" { Err("password sbagliata") } else { Ok(()) }
+    }
+    set_wifi(reti, collega);
+    assert_eq!(t.run("wifi"), "* Casa  canale 6  -40 dBm  aperta\n  Zia Ada  canale 6  -40 dBm  con password");
+    assert_eq!(t.run("wifi collega Casa"), "collegata a Casa");
+    assert_eq!(t.run("wifi collega 'Zia Ada' segreta99"), "collegata a Zia Ada");
+    assert!(t.run("wifi collega 'Zia Ada' boh").contains("password sbagliata"));
+    assert!(t.run("wifi collega Nessuna").contains("rete non trovata"));
+}

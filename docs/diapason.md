@@ -44,6 +44,6 @@ Un cuore solo per effetto (`prisma::audio::fx`), che Diapason e Moviola chiamano
 ## 5. Che cosa manca, detto chiaro
 
 - Il motore gira ancora nel giro della finestra. Su un core dell'host «Vento di mare» si calcola in un nono della sua durata; in QEMU senza KVM non sta al passo e il suono ha dei vuoti. Va su un altro processore.
-- Cambiare un volume mentre suona si sente quando si lascia il cursore.
+- Cambiare il tempo mentre suona si sente quando si lascia il valore; volumi, panorami e tutto il resto subito.
 - Provato in QEMU, mai su un PC vero.
 - Diapason gira dentro la scrivania, non isolato come le app piccole: va spostato fuori prima di aprire plugin di altri.

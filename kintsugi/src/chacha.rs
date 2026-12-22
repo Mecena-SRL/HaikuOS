@@ -55,9 +55,74 @@ pub fn hchacha20(key: &[u8; 32], nonce: &[u8; 16]) -> [u8; 32] {
     out
 }
 
+/// Otto blocchi (512 byte) alla volta con AVX2; dà i byte fatti.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn xor8(st: &[u32; 16], data: &mut [u8]) -> usize {
+    use crate::blake3::avx2::transpose;
+    use core::arch::x86_64::*;
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn qr(s: &mut [__m256i; 16], a: usize, b: usize, c: usize, d: usize) {
+        let r16 = _mm256_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+        let r8 = _mm256_setr_epi8(3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14);
+        s[a] = _mm256_add_epi32(s[a], s[b]);
+        s[d] = _mm256_shuffle_epi8(_mm256_xor_si256(s[d], s[a]), r16);
+        s[c] = _mm256_add_epi32(s[c], s[d]);
+        let t = _mm256_xor_si256(s[b], s[c]);
+        s[b] = _mm256_or_si256(_mm256_slli_epi32(t, 12), _mm256_srli_epi32(t, 20));
+        s[a] = _mm256_add_epi32(s[a], s[b]);
+        s[d] = _mm256_shuffle_epi8(_mm256_xor_si256(s[d], s[a]), r8);
+        s[c] = _mm256_add_epi32(s[c], s[d]);
+        let t = _mm256_xor_si256(s[b], s[c]);
+        s[b] = _mm256_or_si256(_mm256_slli_epi32(t, 7), _mm256_srli_epi32(t, 25));
+    }
+    let mut base = [_mm256_setzero_si256(); 16];
+    for i in 0..16 {
+        base[i] = _mm256_set1_epi32(st[i] as i32);
+    }
+    base[12] = _mm256_add_epi32(base[12], _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    let (blocks, _) = data.as_chunks_mut::<512>();
+    let n = blocks.len();
+    for out in blocks {
+        let mut s = base;
+        for _ in 0..10 {
+            qr(&mut s, 0, 4, 8, 12);
+            qr(&mut s, 1, 5, 9, 13);
+            qr(&mut s, 2, 6, 10, 14);
+            qr(&mut s, 3, 7, 11, 15);
+            qr(&mut s, 0, 5, 10, 15);
+            qr(&mut s, 1, 6, 11, 12);
+            qr(&mut s, 2, 7, 8, 13);
+            qr(&mut s, 3, 4, 9, 14);
+        }
+        for i in 0..16 {
+            s[i] = _mm256_add_epi32(s[i], base[i]);
+        }
+        let mut half = [_mm256_setzero_si256(); 8];
+        for h in 0..2 {
+            half.copy_from_slice(&s[8 * h..8 * h + 8]);
+            for (b, x) in transpose(half).into_iter().enumerate() {
+                let p = out[64 * b + 32 * h..][..32].as_mut_ptr().cast::<__m256i>();
+                // SAFETY: 32 byte dentro `out` (la fetta qui sopra lo controlla), accesso non allineato.
+                unsafe { _mm256_storeu_si256(p, _mm256_xor_si256(_mm256_loadu_si256(p), x)) };
+            }
+        }
+        base[12] = _mm256_add_epi32(base[12], _mm256_set1_epi32(8));
+    }
+    n * 512
+}
+
 /// ChaCha20 IETF: XOR del flusso su `data`, contatore iniziale `counter`.
-pub fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], counter: u32, data: &mut [u8]) {
+pub fn chacha20_xor(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, mut data: &mut [u8]) {
     let n = [le(nonce), le(&nonce[4..]), le(&nonce[8..])];
+    #[cfg(target_arch = "x86_64")]
+    if data.len() >= 512 && crate::simd::avx2() {
+        // SAFETY: `simd::avx2` ha controllato la CPU e il sistema.
+        let done = unsafe { xor8(&init(key, counter, n), data) };
+        counter = counter.wrapping_add((done / 64) as u32);
+        data = &mut data[done..];
+    }
     for (bi, chunk) in data.chunks_mut(64).enumerate() {
         let st = init(key, counter.wrapping_add(bi as u32), n);
         let mut w = st;
