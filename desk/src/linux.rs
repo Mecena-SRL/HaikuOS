@@ -30,6 +30,8 @@ pub struct Hooks {
     pub net: fn() -> Box<dyn Net>,
     /// Il programma che prepara le app dai pacchetti (`apps/officina`), in gzip; vuoto se non c'è.
     pub officina: &'static [u8],
+    /// Un GitHub finto, solo per le prove (`x86/scripts/github-finto.py`); vuoto: quello vero.
+    pub github: &'static str,
 }
 
 static mut HOOKS: Option<Hooks> = None;

@@ -1,4 +1,4 @@
-//! `apt install nome` e i `.deb` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
+//! `apt install nome`, il link di un progetto GitHub e i `.deb` diventano app: le prepara l'officina (`apps/officina`), un programma Linux
 //! nostro che gira nel layer, isolato. Lei cerca, scarica, controlla e mette insieme; qui arrivano i pezzi,
 //! che vanno sul disco man mano, e alla fine il sistema firma (`pacchetti::coda`) e mette in Applicazioni.
 use crate::fs::Fs;
@@ -19,6 +19,8 @@ pub struct Scheda {
     /// Pacchetti, compreso lui, e byte da scaricare.
     pub pezzi: u32,
     pub byte: u64,
+    /// Il progetto, `github.com/chi/cosa`; vuoto se viene da Ubuntu.
+    pub da: String,
     pub cosa: String,
 }
 
@@ -62,9 +64,9 @@ impl Banco {
                     (self.percento, self.testo) = (n.parse().unwrap_or(0).min(100), t.into());
                 }
                 (Some('#'), r) => {
-                    let v: Vec<&str> = r.splitn(5, '\t').collect();
-                    if let [nome, versione, pezzi, byte, cosa] = v[..] {
-                        self.scheda = Some(Scheda { nome: nome.into(), versione: versione.into(), pezzi: pezzi.parse().unwrap_or(1), byte: byte.parse().unwrap_or(0), cosa: cosa.into() });
+                    let v: Vec<&str> = r.splitn(6, '\t').collect();
+                    if let [nome, versione, pezzi, byte, da, cosa] = v[..] {
+                        self.scheda = Some(Scheda { nome: nome.into(), versione: versione.into(), pezzi: pezzi.parse().unwrap_or(1), byte: byte.parse().unwrap_or(0), da: da.into(), cosa: cosa.into() });
                     }
                 }
                 (Some('!'), r) => self.motivo = Some(r.into()),
@@ -144,6 +146,12 @@ pub fn id(nome: &str) -> String {
     nome.chars().map(|c| match c { 'a'..='z' | '0'..='9' | '-' => c, '+' => 'p', _ => '-' }).collect()
 }
 
+/// Il link di un progetto GitHub? Il resto lo guarda l'officina.
+pub fn link(t: &str) -> bool {
+    let t = t.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
+    t.starts_with("github.com/") && t.len() < 300 && t.bytes().all(|c| c.is_ascii_graphic())
+}
+
 /// Un'installazione in corso. Buttarla la ferma.
 pub struct Officina {
     run: Run,
@@ -153,14 +161,14 @@ pub struct Officina {
 }
 
 impl Officina {
-    /// `cosa`: il nome di un programma di Ubuntu; o `deb`, un pacchetto della persona.
+    /// `cosa`: il nome di un programma di Ubuntu, o un link; o `deb`, un pacchetto della persona.
     pub fn nuova(fs: &mut Fs, cosa: &str, deb: Option<Vec<u8>>) -> Result<Officina, String> {
         let h = hooks().filter(|h| !h.officina.is_empty()).ok_or("Questo computer non può installare programmi Linux.")?;
         if pacchetti::coda(&[]).is_none() {
             return Err("Prima installa HaikuOS su un disco: qui non c'è dove tenere le app.".into());
         }
-        if deb.is_none() && (cosa.is_empty() || !cosa.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+-.".contains(&c)) || cosa.ends_with(".deb")) {
-            return Err(format!("«{cosa}» non è il nome di un programma."));
+        if deb.is_none() && !link(cosa) && (cosa.is_empty() || !cosa.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+-.".contains(&c)) || cosa.ends_with(".deb")) {
+            return Err(format!("«{cosa}» non è il nome di un programma, né il link di un progetto GitHub."));
         }
         let elf = web::inflate::gzip_decompress(h.officina, 8 << 20).map_err(|_| "L'officina è rovinata.")?;
         let mut root = Root::new("user", CASA);
@@ -171,7 +179,10 @@ impl Officina {
             put(&mut root, arg, b, false)?;
         }
         let nomi = pacchetti::nomi_del_sistema().collect::<Vec<_>>().join(";");
-        let env = [("HAIKU_NOMI".into(), nomi)];
+        let mut env = Vec::from([("HAIKU_NOMI".into(), nomi)]);
+        if !h.github.is_empty() {
+            env.push(("HAIKU_GITHUB".into(), h.github.into()));
+        }
         let args = ["officina", "--chiedi", arg].map(String::from);
         let mut run = Run::start(fs, root, "officina", "/usr/bin/officina", &args, &env, "/", None, None)?;
         run.di_sistema = true;

@@ -319,13 +319,17 @@ impl Files for Real {
 }
 
 /// Rete di prova: ogni indirizzo porta al server `port` di questa macchina; il solo nome che esiste è `prova.test`.
-/// Con `port` 0 è la rete vera, per le prove che si lanciano a mano.
+/// Con `port` 0 è la rete vera, per le prove che si lanciano a mano; lì `github.prova` è il GitHub finto
+/// (`x86/scripts/github-finto.py`), alla porta $GITHUB_FINTO di questa macchina.
 #[derive(Default)]
 pub struct Wire {
     port: u16,
     c: RefCell<BTreeMap<u32, TcpStream>>,
     next: Cell<u32>,
 }
+
+/// Un indirizzo che in rete non c'è (RFC 5737).
+const PROVA: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
 
 impl Wire {
     pub fn new(port: u16) -> Wire {
@@ -336,6 +340,7 @@ impl Wire {
 impl Net for Wire {
     fn connect(&self, to: SocketAddr) -> Result<u32, i64> {
         let (port, ip) = match to {
+            SocketAddr::V4(a) if self.port == 0 && *a.ip() == PROVA => (std::env::var("GITHUB_FINTO").map_or(1, |p| p.parse().unwrap()), [127, 0, 0, 1]),
             SocketAddr::V4(a) if self.port == 0 => (a.port(), a.ip().octets()),
             _ => (if to.port() == 80 { self.port } else { 1 }, [127, 0, 0, 1]),
         };
@@ -373,6 +378,9 @@ impl Net for Wire {
     }
     fn resolve(&self, name: &str, v6: bool) -> Option<Vec<IpAddr>> {
         if self.port == 0 {
+            if name == "github.prova" {
+                return Some(if v6 { vec![] } else { vec![PROVA.into()] });
+            }
             use std::net::ToSocketAddrs;
             return Some((name, 80).to_socket_addrs().ok()?.map(|a| a.ip()).filter(|a| a.is_ipv6() == v6).collect());
         }

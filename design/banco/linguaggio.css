@@ -1,0 +1,167 @@
+/* Il linguaggio delle app: proposta (Ivan, 21/12/2026 23:26). Gli elementi che mancano alle app con più parti, disegnati
+   coi gettoni di tokens.css e coi pezzi di componenti.css. Fatta la scelta, l'elemento passa in componenti.css e nella bibbia. */
+.app { width: 1312px; height: 790px; }
+.app .intestazione, .testa-l { gap: 15px; padding: 0 20px 0 10px; flex: none; }
+.o { width: 30px; height: 30px; border-radius: 15px; display: inline-grid; place-items: center; flex: none; background: var(--carta-incavo); color: var(--inchiostro); }
+.o.acceso { background: var(--accento-velo); color: var(--accento-testo); }
+.cap { display: inline-flex; gap: 2px; padding: 2px; border-radius: 15px; background: var(--carta-incavo); flex: none; }
+.cap > span { min-width: 30px; height: 26px; padding: 0 7px; border-radius: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+.cap > .si { background: var(--accento-velo); color: var(--accento-testo); }
+.lato .cap, .cap.chiara { background: var(--carta); }
+.mezzo { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; }
+.fine { margin-left: auto; display: flex; gap: 15px; align-items: center; }
+.app .intestazione .nome { margin: 0; } .nome b { font-weight: 600; }
+
+/* Quattro posti, sempre gli stessi: il materiale a sinistra, l'opera al centro, l'aspetto a destra, il tempo sotto.
+   Ai lati e sotto isole come la barra laterale (6 dai bordi, curva 14); l'opera sta sulla carta o su un'isola che fa da tavolo. */
+.banco { flex: 1; min-height: 0; display: grid; gap: 6px; padding: 6px; }
+.lato { background: var(--carta-incavo); border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.lato > .cima { display: flex; align-items: center; gap: 8px; padding: 6px 6px 4px; flex: none; }
+.lato > .cima .segmenti { flex: 1; } .lato > .cima .segmenti > span { flex: 1; justify-content: center; padding: 0 6px; }
+.lato .gruppo { display: flex; align-items: center; justify-content: space-between; }
+.lato .gruppo small { font: 400 11px/16px var(--font-testo); letter-spacing: 0; color: var(--inchiostro-3); text-transform: none; }
+
+/* Parametro: nome, cursore piatto, numero che si trascina, rombo del punto chiave. Il gruppo si piega. */
+.par { display: grid; grid-template-columns: 74px 1fr 42px 12px; gap: 10px; align-items: center; height: 28px; padding: 0 14px; }
+.par .val { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.lato .cursore::before { background: var(--carta); } .cursore.centro::after { content: ''; position: absolute; left: 50%; top: 4px; width: 1px; height: 8px; background: var(--linea-forte); } .cursore .pomo { z-index: 1; }
+.par .cursore { min-width: 0; } .par .cursore .pomo { box-shadow: 0 0 0 3px var(--carta-incavo); width: 12px; height: 12px; margin-left: -6px; top: 2px; }
+.chiave { width: 8px; height: 8px; margin: 2px; transform: rotate(45deg); border-radius: 1.5px; box-shadow: inset 0 0 0 1.3px var(--inchiostro-3); display: inline-block; flex: none; }
+.chiave.si { background: var(--accento); box-shadow: none; }
+.capo-g { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 14px 0 10px; font-weight: 600; }
+.capo-g .fine { gap: 8px; color: var(--inchiostro-3); font-weight: 400; }
+.capo-g > svg.s { width: 12px; height: 12px; color: var(--inchiostro-3); }
+
+/* Il tempo: righello, strisce di carta sul tavolo incavato, clip a velo di pigmento con la barra di 3, testina di luce. */
+.righello-t { position: relative; height: 24px; margin: 0 6px 0 calc(6px + var(--capo)); font-size: 11px; color: var(--inchiostro-3); font-variant-numeric: tabular-nums; }
+.righello-t > i { position: absolute; bottom: 2px; width: 1px; height: 5px; background: var(--linea-forte); } .righello-t > i.f { height: 9px; }
+.righello-t > span { position: absolute; bottom: 7px; padding-left: 4px; line-height: 14px; }
+.striscia { position: relative; display: flex; flex: none; margin: 0 6px 3px; border-radius: 8px; background: var(--carta); }
+.striscia > .capo { width: var(--capo); flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 10px; border-right: 1px solid var(--linea); white-space: nowrap; }
+.striscia > .capo svg.s { color: var(--inchiostro-2); } .striscia > .capo .fine { gap: 6px; }
+.striscia > .corsa { position: relative; flex: 1; }
+.clip { position: absolute; top: 2px; bottom: 2px; border-radius: 6px; overflow: hidden; background: color-mix(in srgb, var(--p) 20%, var(--carta)); color: var(--p); }
+.clip::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--p); z-index: 1; }
+.clip > b { position: absolute; left: 9px; top: 2px; z-index: 1; font: 600 11px/16px var(--font-testo); color: var(--inchiostro); white-space: nowrap; display: flex; gap: 4px; align-items: center; }
+.clip > svg { position: absolute; left: 3px; right: 0; bottom: 0; width: calc(100% - 3px); }
+.clip.film > .fot { position: absolute; left: 0; right: 0; top: 0; height: var(--fh); display: flex; overflow: hidden; } .clip.film > .fot svg { flex: none; height: 100%; width: calc(var(--fh) * 16 / 9); box-shadow: 1px 0 rgba(0,0,0,.25); }
+.clip.film > b { left: 6px; top: 4px; padding: 0 7px; border-radius: 8px; background: color-mix(in srgb, var(--carta) 84%, transparent); } .clip.film::before { display: none; }
+.clip.viva { overflow: visible; box-shadow: 0 0 0 2px var(--accento); } .clip.viva::before { border-radius: 6px 0 0 6px; } .clip.viva > .fot { border-radius: 6px 6px 0 0; }
+.clip > .mano { position: absolute; top: 50%; left: -3px; width: 5px; height: 20px; margin-top: -10px; border-radius: 3px; background: var(--accento); box-shadow: 0 0 0 1.5px var(--carta); z-index: 2; } .clip > .mano + .mano { left: auto; right: -3px; }
+.passaggio { position: absolute; width: 22px; height: 22px; margin-left: -11px; border-radius: 11px; display: grid; place-items: center; background: var(--carta); box-shadow: 0 0 0 1px var(--linea), var(--alone-tessera); color: var(--inchiostro); z-index: 3; }
+.passaggio svg.s { width: 14px; height: 14px; }
+.testina { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accento); z-index: 5; }
+.testina::before { content: ''; position: absolute; left: -4px; top: 0; width: 10px; height: 10px; border-radius: 5px; background: var(--accento); }
+.segnalibro { position: absolute; bottom: 3px; height: 16px; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 5px; border-radius: 8px; background: var(--carta); color: var(--inchiostro); font-size: 11px; z-index: 2; }
+.segnalibro::before { content: ''; width: 6px; height: 6px; border-radius: 3px; background: var(--p); }
+
+/* Visore delle app Pro: al buio a ogni ora, una riga sola da 32 (Ivan, 21/12/2026). */
+.visore { display: flex; flex-direction: column; border-radius: 14px; overflow: hidden; background: var(--carta); color: var(--inchiostro); min-width: 0; }
+.visore .img { flex: 1; min-height: 0; display: grid; place-items: center; padding: 10px; position: relative; }
+.visore .img > svg { border-radius: 4px; display: block; }
+.riga32 { display: flex; align-items: center; height: 32px; padding: 0 14px; color: var(--inchiostro-2); font: 500 12px/1 var(--font-codice); font-variant-numeric: tabular-nums; flex: none; }
+.riga32 .tc { color: var(--inchiostro); font-size: 13px; } .riga32 .segni { margin: 0 auto; display: flex; gap: 2px; align-items: center; }
+.riga32 .segni i { width: 28px; height: 28px; display: grid; place-items: center; } .riga32 .segni i.va { color: var(--accento); }
+
+/* Suono: manopola ad arco, canale, misura a due filetti, quadro dei numeri. */
+.manopola { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--inchiostro-2); line-height: 14px; width: 58px; }
+.manopola svg { width: 40px; height: 40px; } .manopola b { font-weight: 400; color: var(--inchiostro); font-variant-numeric: tabular-nums; }
+.quadro { display: flex; height: 30px; padding: 0 6px; border-radius: 15px; background: var(--carta-incavo); align-items: center; }
+.quadro > span { padding: 0 12px; display: flex; gap: 6px; align-items: baseline; font-variant-numeric: tabular-nums; white-space: nowrap; } .quadro > span + span { box-shadow: -1px 0 var(--linea); }
+.quadro b { font-weight: 600; } .quadro small { font-size: 11px; color: var(--inchiostro-3); }
+.misura { display: flex; gap: 2px; } .misura > i { width: 4px; border-radius: 2px; background: linear-gradient(0deg, var(--bene) 0 62%, var(--avviso) 62% 86%, var(--sigillo) 86%); position: relative; overflow: hidden; }
+.misura > i::after { content: ''; position: absolute; inset: 0 0 auto 0; height: var(--vuoto); background: color-mix(in srgb, var(--inchiostro) 14%, var(--carta-incavo)); }
+.canale { width: 84px; border-radius: 8px; background: var(--carta); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 6px 6px; position: relative; }
+.canale .fader { position: relative; flex: 1; width: 16px; } .canale .fader::before { content: ''; position: absolute; left: 6px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: var(--carta-incavo); box-shadow: inset 0 0 0 1px var(--linea); }
+.canale .fader i { position: absolute; left: 0; width: 16px; height: 16px; border-radius: 8px; background: var(--accento); box-shadow: 0 0 0 3px var(--carta); margin-top: -8px; }
+.ms { display: inline-flex; gap: 3px; } .ms > i { width: 20px; height: 20px; border-radius: 10px; display: grid; place-items: center; font: 600 11px/1 var(--font-testo); background: var(--velo); color: var(--inchiostro-2); }
+.ms > .m { background: var(--avviso); color: #0D1B2E; } .ms > .so { background: var(--accento); color: var(--su-accento); } .ms > .re { background: var(--sigillo); color: var(--carta); }
+
+/* Note: rullo coi tasti a sinistra, note a capsula, forza a steli. */
+.rullo { position: relative; flex: 1; margin: 0 6px 3px; border-radius: 8px; overflow: hidden; background: var(--carta); }
+.rullo svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+/* Pezzi delle quattro app disegnate */
+.strum { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 10px 0 6px; flex: none; position: relative; }
+.strum .mezzo { gap: 8px; } .strum .fine { font-size: 13px; }
+.capo-t { padding: 12px 14px 6px; line-height: 1.35; position: relative; } .capo-t .x { position: absolute; right: 8px; top: 8px; } .lato .x { width: 24px; flex: none; height: 24px; border-radius: 12px; display: grid; place-items: center; background: var(--velo); color: var(--inchiostro-2); } .lato .x svg.s { width: 12px; height: 12px; } .capo-t b { display: block; font-weight: 600; } .capo-t small { font-size: 11px; color: var(--inchiostro-2); }
+.mats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 2px 10px; font-size: 11px; line-height: 16px; color: var(--inchiostro-2); } .mat { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mat > div { position: relative; height: 60px; margin-bottom: 2px; } .mat svg { width: 100%; height: 100%; border-radius: 8px; display: block; }
+.mat > div span { position: absolute; right: 4px; bottom: 4px; padding: 0 6px; height: 15px; line-height: 15px; border-radius: 8px; background: rgba(13,27,46,.62); color: #fff; font-size: 10px; }
+.opera { min-width: 0; position: relative; overflow: hidden; }
+.opera .striscia { margin: 0 0 3px; background: var(--carta); } .opera .striscia > .corsa { border-radius: 0 8px 8px 0; background: color-mix(in srgb, var(--carta-incavo) 45%, var(--carta)); }
+.tr > .capo { border: 0; gap: 10px; padding: 0 10px 0 8px; border-radius: 8px 0 0 8px; } .tr.qui > .capo { background: var(--accento-velo); }
+.tr .chi { flex: 1; min-width: 0; } .tr .chi b { font-weight: 600; display: block; line-height: 18px; overflow: hidden; text-overflow: ellipsis; } .tr .chi .cursore { display: block; } .tr .cursore .pomo { width: 12px; height: 12px; top: 2px; margin-left: -6px; }
+.tess { width: 32px; height: 32px; border-radius: 26%; display: grid; place-items: center; color: var(--su-pigmento); flex: none; } .striscia > .capo .tess svg.s { color: inherit; }
+.righello-t > .parte { position: absolute; top: 3px; bottom: auto; height: 20px; padding: 0 9px; border-radius: 10px; font: 600 11px/20px var(--font-testo); color: var(--inchiostro); background: color-mix(in srgb, var(--p) 24%, var(--carta)); overflow: hidden; }
+.manopole { display: flex; justify-content: space-between; padding: 2px 12px 8px; } .manopole.col { flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 0; }
+.can { display: flex; gap: 20px; padding: 0 14px 4px 24px; height: 136px; } .can .canale { width: 92px; margin-left: auto; } .cifra { font-size: 11px; color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }
+.slot { display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 14px; } .slot .interruttore { transform: scale(.8); margin: 0 -3px; }
+.nuova { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px 0 16px; color: var(--inchiostro-3); }
+.tasti-r { font: 400 9px/1 var(--font-testo); fill: var(--inchiostro-3); }
+
+/* Albero: righe fitte da 28 nei banchi di lavoro, un filo per ogni livello aperto, lo stato in fondo. */
+.albero { padding: 0 6px; } .albero > div { position: relative; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 calc(6px + var(--l, 0) * 16px); border-radius: 14px; white-space: nowrap; }
+.albero > div > svg.s:first-child { width: 12px; height: 12px; color: var(--inchiostro-3); } .albero > .f { padding-left: calc(24px + var(--l, 0) * 16px); }
+.albero > div > em { margin-left: auto; font: 600 11px/1 var(--font-testo); } .albero > .qui { background: var(--accento-velo); color: var(--accento-testo); font-weight: 600; } .albero > .qui > s { display: none; }
+.albero > div > s { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--linea); }
+.piu-m { color: var(--bene-testo); } .cam-m { color: var(--accento-testo); }
+
+/* Codice: colonna incavata coi numeri, tacca della modifica, punto di sosta a capsula, errore sulla riga, mappa. */
+.schede-l { display: flex; align-items: center; gap: 4px; height: 36px; flex: none; padding: 0 4px; } .schede-l > span { height: 28px; padding: 0 12px; border-radius: 14px; display: inline-flex; align-items: center; gap: 8px; color: var(--inchiostro-2); }
+.schede-l > .si { background: var(--carta-incavo); color: var(--inchiostro); font-weight: 600; } .schede-l .nome { font: inherit; display: contents; }
+.percorso-l { display: flex; align-items: center; gap: 4px; height: 24px; flex: none; font-size: 11px; color: var(--inchiostro-3); padding: 0 14px 0 16px; } .percorso-l svg.s { width: 10px; height: 10px; } .percorso-l b { color: var(--inchiostro-2); font-weight: 400; }
+.codice { position: relative; flex: 1; min-height: 0; overflow: hidden; font: 400 13px/20px var(--font-codice); font-variant-ligatures: none; }
+.codice > .l { position: relative; height: 20px; padding-left: 60px; white-space: pre; } .codice > .l > u { position: absolute; left: 0; top: 0; width: 44px; height: 20px; text-align: right; text-decoration: none; color: var(--inchiostro-3); font-size: 11px; padding-right: 10px; box-sizing: border-box; }
+.codice::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 44px; background: var(--carta-incavo); border-radius: 8px; } .codice > .qui { background: var(--velo); } .codice > .qui > u { color: var(--inchiostro); }
+.codice > .sosta > u { background: var(--accento); color: var(--su-accento); border-radius: 10px; left: 6px; width: 38px; height: 18px; line-height: 18px; top: 1px; }
+.codice > .l > s { position: absolute; left: 44px; top: 0; bottom: 0; width: 3px; } .codice .k { font-weight: 600; } .codice .str { color: var(--bene-testo); } .codice .num { color: var(--sigillo-testo); } .codice .com { color: var(--inchiostro-3); } .codice .tip { color: var(--accento-testo); }
+.codice .err { text-decoration: underline wavy var(--sigillo) 1.2px; text-underline-offset: 4px; }
+.sullariga { position: absolute; right: 84px; top: 0; height: 20px; padding: 0 10px 0 8px; display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; font: 400 11px/20px var(--font-testo); background: color-mix(in srgb, var(--sigillo) 12%, var(--carta)); color: var(--sigillo-testo); } .sullariga svg.s { width: 12px; height: 12px; }
+.mappa { position: absolute; right: 6px; top: 4px; width: 60px; } .mappa i { display: block; height: 2px; margin-bottom: 2px; border-radius: 1px; background: color-mix(in srgb, var(--inchiostro) 22%, transparent); } .mappa::before { content: ''; position: absolute; inset: -4px -4px auto; height: 96px; border-radius: 6px; background: var(--velo); }
+.uscita-c { font: 400 12px/18px var(--font-codice); font-variant-ligatures: none; padding: 2px 14px; white-space: pre; color: var(--inchiostro-2); } .uscita-c b { font-weight: 400; color: var(--inchiostro); }
+.suggerisci { position: absolute; z-index: 4; min-width: 0; width: 300px; font: 400 13px/1 var(--font-codice); } .suggerisci .voce { height: 26px; padding: 0 10px; gap: 8px; } .suggerisci .voce small { margin-left: auto; font: 400 11px/1 var(--font-testo); color: var(--inchiostro-3); } .suggerisci .passa small { color: inherit; opacity: .85; }
+
+/* Elenco e dettaglio: caselle nell'isola, elenco e conversazione sulla carta con un filo in mezzo. */
+.elenco-l { border-right: 1px solid var(--linea); padding-right: 6px; overflow: hidden; display: flex; flex-direction: column; } .elenco-l .cima-l { display: flex; align-items: center; height: 36px; padding: 0 4px 0 16px; font-weight: 600; flex: none; } .elenco-l .cima-l .fine { gap: 4px; font-weight: 400; }
+.lettera-r { position: relative; display: grid; grid-template-columns: 32px 1fr; gap: 0 10px; padding: 8px 10px 8px 16px; border-radius: 8px; line-height: 18px; } .lettera-r > .avatar { grid-row: 1 / 4; margin-top: 2px; } .lettera-r > div { display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; overflow: hidden; }
+.lettera-r > div > span:first-child { overflow: hidden; text-overflow: ellipsis; } .lettera-r .ora { font-size: 11px; color: var(--inchiostro-3); display: flex; gap: 5px; align-items: center; flex: none; } .lettera-r .ora svg.s { width: 12px; height: 12px; } .lettera-r .ant { font-size: 11px; line-height: 16px; color: var(--inchiostro-2); }
+.lettera-r.nuovo b { font-weight: 600; } .lettera-r b { font-weight: 400; } .lettera-r.nuovo::before { content: ''; position: absolute; left: 5px; top: 22px; width: 6px; height: 6px; border-radius: 3px; background: var(--accento); } .lettera-r.qui { background: var(--accento); color: var(--su-accento); } .lettera-r.qui .ora, .lettera-r.qui .ant { color: inherit; opacity: .86; }
+.conv { padding: 8px 14px 6px 22px; display: flex; flex-direction: column; gap: 8px; min-width: 0; } .conv h3 { font: 600 19px/26px var(--font-titoli); margin: 2px 0 0; display: flex; align-items: center; gap: 10px; }
+.piega-l { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px 0 6px; border-radius: 18px; background: color-mix(in srgb, var(--carta-incavo) 55%, var(--carta)); white-space: nowrap; } .piega-l > span:nth-child(3) { overflow: hidden; text-overflow: ellipsis; color: var(--inchiostro-2); } .piega-l .ora { margin-left: auto; font-size: 11px; color: var(--inchiostro-3); }
+.avatar.p24 { width: 24px; height: 24px; font-size: 11px; } .messaggio-l { padding: 6px 0 0 4px; } .messaggio-l .chi { display: flex; gap: 10px; align-items: center; line-height: 18px; } .messaggio-l .chi small { display: block; font-size: 11px; color: var(--inchiostro-3); } .messaggio-l p { margin: 12px 0 0 42px; max-width: 560px; line-height: 21px; }
+.allegati { display: flex; gap: 8px; margin: 14px 0 0 42px; } .allegato { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px 0 8px; border-radius: 8px; border: 1px solid var(--linea); line-height: 16px; } .allegato small { display: block; font-size: 11px; color: var(--inchiostro-3); } .allegato .mini { width: 44px; height: 30px; border-radius: 4px; overflow: hidden; } .allegato .mini svg { width: 100%; height: 100%; display: block; }
+.citato { margin: 12px 0 0 42px; padding-left: 12px; border-left: 2px solid var(--linea-forte); color: var(--inchiostro-3); line-height: 21px; }
+.rispondi-l { margin-top: auto; border-radius: 14px; background: var(--carta-incavo); padding: 6px; } .rispondi-l > div:first-child { padding: 6px 10px 14px; color: var(--inchiostro); } .rispondi-l .fila { display: flex; align-items: center; gap: 8px; }
+.gettone { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 11px; background: var(--accento-velo); color: var(--accento-testo); font-size: 11px; white-space: nowrap; } .gettone svg.s { width: 10px; height: 10px; } .gettone .avatar { width: 16px; height: 16px; font-size: 9px; margin-left: -4px; }
+
+/* Pagina: il tavolo è un'isola, il foglio di carta sopra, i commenti a margine, gli strumenti accanto alla scelta. */
+.tavolo-l { background: var(--carta-incavo); border-radius: 14px; position: relative; overflow: hidden; } .pagina-l { position: absolute; left: 50%; top: 18px; width: 560px; height: 900px; margin-left: -316px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea), var(--alone-tessera); padding: 58px 64px; font: 400 14px/24px var(--font-lettura); }
+.pagina-l h1 { font: 600 28px/36px var(--font-lettura); margin: 0 0 6px; } .pagina-l h2 { font: 600 19px/28px var(--font-lettura); margin: 20px 0 4px; } .pagina-l p { margin: 0 0 10px; } .pagina-l mark { background: var(--selezione); color: inherit; } .pagina-l .notato { background: color-mix(in srgb, var(--avviso) 26%, transparent); }
+.accanto { position: absolute; z-index: 3; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 17px; background: var(--carta); border: 1px solid var(--linea); box-shadow: var(--alone-menu); font: 400 13px/1 var(--font-testo); } .accanto > span { height: 26px; min-width: 28px; padding: 0 8px; border-radius: 13px; display: inline-grid; place-items: center; } .accanto > .si { background: var(--accento-velo); color: var(--accento-testo); } .accanto > i { width: 1px; height: 16px; background: var(--linea); margin: 0 3px; }
+.commento { position: absolute; width: 176px; padding: 10px 12px; border-radius: 14px; background: var(--carta); border: 1px solid var(--linea); box-shadow: var(--alone-tessera); font: 400 13px/18px var(--font-testo); } .commento .chi { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; font-weight: 600; } .commento .chi small { margin-left: auto; font: 400 11px/1 var(--font-testo); color: var(--inchiostro-3); } .commento::before { content: ''; position: absolute; right: 100%; top: 21px; width: var(--filo, 26px); height: 1px; background: var(--avviso); }
+.campi-l { display: grid; gap: 8px; padding: 4px 12px 8px; } .campi-l .campo { justify-content: space-between; } .campi-l .cap > span { flex: 1; } .campi-l .due-c { display: grid; grid-template-columns: 1fr 84px; gap: 8px; } .campi-l .segmenti > span { flex: 1; justify-content: center; padding: 0; } .colori-l { display: flex; justify-content: space-between; } .colori-l i { width: 20px; height: 20px; border-radius: 10px; } .colori-l .si { box-shadow: 0 0 0 2px var(--carta-incavo), 0 0 0 4px var(--accento); }
+.contagiri { display: flex; align-items: center; justify-content: space-between; height: 28px; border-radius: 14px; background: var(--carta-viva); border: 1px solid var(--linea); padding: 0 2px; } .contagiri span { width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center; color: var(--inchiostro-2); } .contagiri svg.s { width: 12px; height: 12px; }
+
+/* Riga degli strumenti sotto il titolo */
+
+/* Oggi e domani: la foto vera accanto al disegno. */
+.coppia { display: grid; grid-template-columns: 646px 646px; gap: 0 20px; margin-bottom: 40px; } .coppia > h3 { grid-column: 1 / 3; margin: 0; } .coppia > p { grid-column: 1 / 3; margin: 2px 0 12px; font-size: 15px; line-height: 22px; color: var(--inchiostro-2); }
+.vera { background-repeat: no-repeat; border-radius: 10px; box-shadow: 0 0 0 1px var(--linea); }
+.meta { height: 389px; } .meta > div { width: 1312px; transform-origin: 0 0; }
+
+/* Tabella: titoli da toccare, gruppi che si piegano, totale in fondo. */
+.tab-l > div { display: grid; grid-template-columns: 1fr 70px 80px; align-items: center; height: 28px; padding: 0 12px; border-radius: 14px; } .tab-l > div > span + span { text-align: right; font-variant-numeric: tabular-nums; } .tab-l > .t { font-size: 11px; color: var(--inchiostro-3); border-radius: 0; border-bottom: 1px solid var(--linea); height: 26px; } .tab-l > .t span:first-child { display: flex; gap: 4px; align-items: center; color: var(--inchiostro); font-weight: 600; } .tab-l > .t > span:nth-child(2) { box-shadow: -1px 0 var(--linea-forte); line-height: 14px; }
+.tab-l > .g { display: flex; gap: 6px; font-weight: 600; } .tab-l > .g small { font-weight: 400; font-size: 11px; color: var(--inchiostro-3); } .tab-l > .qui { background: var(--accento); color: var(--su-accento); } .tab-l > .tot { border-top: 1px solid var(--linea); border-radius: 0; font-size: 11px; color: var(--inchiostro-2); }
+/* Verbi per più cose scelte: una capsula di carta in basso al centro. */
+.verbi-l { display: inline-flex; align-items: center; gap: 4px; height: 40px; padding: 0 6px 0 16px; border-radius: 20px; background: var(--carta); border: 1px solid var(--linea); box-shadow: var(--alone-menu); white-space: nowrap; } .verbi-l b { font-weight: 600; } .verbi-l > i { width: 1px; height: 18px; background: var(--linea); margin: 0 6px; } .verbi-l > span { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 14px; }
+/* Fascia: una cosa che riguarda tutto il foglio, sotto il titolo. */
+.fascia-l { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 8px 0 14px; border-radius: 14px; background: var(--accento-velo); } .fascia-l > .pulsante { margin-left: auto; } .fascia-l > svg.s { color: var(--accento-testo); } .fascia-l > .x { width: 24px; height: 24px; display: grid; place-items: center; color: var(--inchiostro-2); } .fascia-l.av { background: color-mix(in srgb, var(--avviso) 18%, var(--carta)); } .fascia-l.av > svg.s { color: var(--inchiostro); }
+/* Fumetti */
+.fum { justify-self: start; padding: 6px 14px; border-radius: 16px 16px 16px 6px; background: var(--carta-incavo); line-height: 20px; } .fum.mio { justify-self: end; border-radius: 16px 16px 6px 16px; background: var(--accento); color: var(--su-accento); }
+/* Confronto: tolto in corallo, aggiunto in verde, la parola cambiata più forte. */
+.cfr { position: relative; height: 24px; padding: 0 8px 0 34px; border-radius: 6px; font: 400 12px/24px var(--font-codice); font-variant-ligatures: none; white-space: pre; } .cfr u { position: absolute; left: 8px; color: var(--inchiostro-3); font-size: 11px; text-decoration: none; } .cfr b { font-weight: 400; border-radius: 4px; padding: 2px 1px; }
+.cfr.to { background: color-mix(in srgb, var(--sigillo) 9%, var(--carta)); } .cfr.to b { background: color-mix(in srgb, var(--sigillo) 26%, var(--carta)); } .cfr.ag { background: color-mix(in srgb, var(--bene) 9%, var(--carta)); } .cfr.ag b { background: color-mix(in srgb, var(--bene) 26%, var(--carta)); }
+/* Celle: teste incavate, scelta con la maniglia, celle della formula colorate. */
+.celle { display: grid; grid-template-columns: 32px 1.4fr 1fr 1fr 1fr; font-size: 13px; font-variant-numeric: tabular-nums; } .celle > i { font-style: normal; font-size: 11px; color: var(--inchiostro-3); display: grid; place-items: center; height: 26px; } .celle > .su { color: var(--accento-testo); font-weight: 600; } .celle > span { height: 26px; line-height: 26px; padding: 0 8px; box-shadow: inset -1px -1px 0 var(--linea); position: relative; } .celle > .n { text-align: right; }
+.celle > .uno { background: color-mix(in srgb, var(--pigmento-lago) 14%, var(--carta)); } .celle > .due { background: color-mix(in srgb, var(--pigmento-glicine) 18%, var(--carta)); } .celle > .viva { box-shadow: inset 0 0 0 2px var(--accento); border-radius: 4px; } .celle > .viva::after { content: ''; position: absolute; right: -4px; bottom: -4px; width: 8px; height: 8px; border-radius: 4px; background: var(--accento); box-shadow: 0 0 0 1.5px var(--carta); }

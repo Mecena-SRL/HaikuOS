@@ -109,6 +109,7 @@ static TURNO: Mutex<()> = Mutex::new(());
 fn ganci(officina: &'static [u8]) {
     set_hooks(Hooks {
         officina,
+        github: std::env::var("HAIKU_GITHUB").unwrap_or_default().leak(),
         // SAFETY: una prova sola, un thread solo.
         machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
         mono,
@@ -245,7 +246,7 @@ fn app_installata() {
 }
 
 /// Tutto vero, dalla rete: `apt install htop`, e htop parte. Serve l'officina (`apps/build.sh`):
-/// `cargo test --release --test linux -- --ignored`.
+/// `cargo test --release --test linux -- --ignored`. `NOME` può essere un link, con `HAIKU_GITHUB` un GitHub finto.
 #[test]
 #[ignore = "scarica da archive.ubuntu.com"]
 fn apt_install() {
@@ -273,7 +274,7 @@ fn apt_install() {
         t.wait(10);
     }
     println!("{} ms\n{}", t0.elapsed().as_millis(), t.term().views[0].lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join("\n"));
-    let n = pacchetti::comando(&t.0.fs, &nome).expect("non è installata").0;
+    let n = pacchetti::comando(&t.0.fs, nome.rsplit('/').next().unwrap()).expect("non è installata").0;
     t.1 = t.0.open(AppKind::Pkg(n), None);
     t.disegna();
     t.wait(1500);
