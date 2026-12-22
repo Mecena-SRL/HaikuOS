@@ -57,6 +57,8 @@ pub enum View {
 }
 
 /// Le prime tre stanno nella barra (Dolphin: Icone, Compatta, Dettagli).
+/// I pezzi della barra che si possono togliere dal titolo, nel loro ordine («Dividi» è la voce del menu Vista).
+const PEZZI: [(u16, &str, Sym); 4] = [(190, "Indietro e avanti", Sym::Back), (191, "Vista", Sym::Grid), (138, "Dividi la vista", Sym::Split), (192, "Percorso", Sym::Folder)];
 const VIEWS: [View; 4] = [View::Icons, View::Compact, View::List, View::Columns];
 
 /// Raggruppa per (Dolphin 26.08: indipendente dall'ordine).
@@ -188,6 +190,8 @@ pub struct Files {
     err: Option<(String, u32)>,
     /// Barra del percorso in modifica (Dolphin Ctrl+L, F6).
     loc_edit: Option<TextField>,
+    /// I pezzi della barra che la persona ha tolto dal titolo (`App::pezzi`).
+    tolti: Vec<u16>,
     /// Barra del filtro (Dolphin Ctrl+I) e rinomina multipla (F2 con più file).
     filter: Option<TextField>,
     brename: Option<TextField>,
@@ -272,6 +276,7 @@ impl Files {
             last_key: (0, String::new()),
             err: None,
             loc_edit: None,
+            tolti: Vec::new(),
             filter: None,
             brename: None,
             term: None,
@@ -315,6 +320,12 @@ impl Files {
     fn pane_mut(&mut self) -> &mut Pane {
         let t = &mut self.tab;
         &mut t.panes[t.active]
+    }
+
+    /// Quali pezzi della barra si vedono; il percorso torna mentre lo si scrive.
+    fn mostra(&self) -> [bool; 4] {
+        let m = PEZZI.map(|p| !self.tolti.contains(&p.0));
+        [m[0], m[1], m[2], m[3] || self.loc_edit.is_some()]
     }
 
     pub fn split(&self) -> bool {
@@ -1674,7 +1685,8 @@ impl App for Files {
         let y = r.y + (r.h - b) / 2;
         let mut x = r.x + 8;
         let pn = self.pane().clone();
-        for (s, id, on) in [(Sym::Back, 1u8, !pn.back.is_empty()), (Sym::Forward, 2, !pn.fwd.is_empty())] {
+        let [nav, viste, dividi, percorso] = self.mostra();
+        for (s, id, on) in [(Sym::Back, 1u8, !pn.back.is_empty()), (Sym::Forward, 2, !pn.fwd.is_empty())].into_iter().filter(|_| nav) {
             let br = Rect::new(x, y, b, b);
             if on {
                 ui::icon_button(p, cx.icons, br, s, false, &th);
@@ -1684,10 +1696,11 @@ impl App for Files {
             self.tool.push((br, id));
             x += b + 2;
         }
-        x += 8;
+        x += if nav { 8 } else { 0 };
         let rx = r.r() - if self.su { 4 } else { 6 };
         let segw = b * 3 + 6;
-        if rx - x > segw + 300 {
+        let resto = if percorso { 300 } else { 0 };
+        if viste && rx - x >= segw + resto {
             let seg = Rect::new(x, y, segw, b);
             ui::segmented(p, cx.icons, seg, &[Sym::Grid, Sym::Tabs, Sym::List], VIEWS.iter().position(|v| *v == pn.view).unwrap_or(0), &th);
             for i in 0..3 {
@@ -1696,11 +1709,14 @@ impl App for Files {
             x = seg.r() + 8;
         }
         // Dividi a sola icona, come gli altri tasti (Ivan 21/12/2026): la parola nel cartellino.
-        if rx - x > b + 240 {
+        if dividi && rx - x >= b + resto * 4 / 5 {
             let br = Rect::new(x, y, b, b);
             ui::icon_button(p, cx.icons, br, Sym::Split, self.split(), &th);
             self.tool.push((br, 12));
             x = br.r() + 8;
+        }
+        if !percorso {
+            return;
         }
         // Percorso: nella vista divisa uno per riquadro, allineati ai riquadri (Dolphin 22.08).
         let loc = Rect::new(x, y - 2, (rx - x).max(40), b + 4);
@@ -1734,7 +1750,26 @@ impl App for Files {
         // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
         // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
         let b = (th.title_h * 6 / 10).max(14);
-        Some([0, 0, 6 * b + 348, th.title_h.min(th.head_h - 8), th.title_h])
+        let largo = self.mostra().into_iter().zip([2 * b + 12, 3 * b + 14, b + 8, 306]).map(|(si, w)| if si { w } else { 0 }).sum::<i32>();
+        Some([0, 0, 8 + largo, th.title_h.min(th.head_h - 8), th.title_h])
+    }
+
+    fn pezzi(&self) -> Vec<MenuItem> {
+        PEZZI.iter().map(|&(id, l, s)| MenuItem::new(l, "", id).sym(s)).collect()
+    }
+    fn senza(&mut self, tolti: &[u16]) {
+        if self.tolti != tolti {
+            self.tolti = tolti.into();
+        }
+    }
+    fn pezzo_in(&self, x: i32, y: i32) -> Option<u16> {
+        let id = self.tool.iter().find(|(r, _)| r.contains(x, y))?.1;
+        Some(PEZZI[match id {
+            1 | 2 => 0,
+            20..=23 => 1,
+            12 => 2,
+            _ => 3,
+        }].0)
     }
 
     /// I tasti della barra sono a sola icona: nome e tasto nel cartellino.

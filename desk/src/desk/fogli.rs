@@ -236,7 +236,9 @@ impl Desk {
             return None;
         }
         let (hh, live) = (th.head_h, p.s >= 200);
-        let hot = |r: &Rect| live && r.contains(mx, my);
+        // Col cassetto «Personalizza la barra» i verbi si portano: niente passaggio né cartellini.
+        let modo = self.overlay == Overlay::Barra;
+        let hot = |r: &Rect| live && !modo && r.contains(mx, my);
         p.fill(Rect::new(f.x, f.y, f.w, hh), th.toolbar);
         // Comandi della finestra a sinistra, strumenti al centro, foglio (nome e tessera) a destra.
         let end = self.menu_button(&f).map_or(f.r(), |m| m.x) - 8;
@@ -249,13 +251,10 @@ impl Desk {
         // gruppi (Ivan 21/12/2026).
         let (mut verbs, mut altri): (Vec<MenuItem>, Vec<MenuItem>) = Default::default();
         let kind = self.wins[i].app.kind();
-        let testa = if self.wins[i].app.head_tool() { Vec::new() } else { self.wins[i].app.head() };
-        let quanti = 3 + testa.iter().any(|v| v.checked) as usize;
+        let tolti: Vec<u16> = self.nascosti.iter().filter(|n| n.0 == kind).map(|n| n.1).collect();
+        self.wins[i].app.senza(&tolti);
+        let (testa, quanti) = self.verbi_del_titolo(i);
         for v in testa {
-            // Quelli che la persona ha tolto dalla barra («Personalizza la barra»).
-            if v.id != 0 && self.nascosti.contains(&(kind, v.id)) {
-                continue;
-            }
             let dove = if verbs.iter().filter(|v| !v.is_sep()).count() == quanti { &mut altri } else { &mut verbs };
             if !v.is_sep() || dove.last().is_some_and(|l| !l.is_sep()) {
                 dove.push(v);
@@ -305,7 +304,7 @@ impl Desk {
         // Barra unica (Ivan 21/12/2026): la riga degli strumenti dell'app (`App::riga`) sale qui se ci
         // sta intera col titolo intero, e i verbi vanno accanto ai cerchi; il nome dell'app resta se ci
         // sta anche lui.
-        let short = verbs.iter().any(|v| v.sym.is_some());
+        let short = !self.con_parole(kind) && verbs.iter().any(|v| v.sym.is_some());
         // La capsula dei verbi, poi 15 punti come dai cerchi alla capsula.
         let vt = if verbs.is_empty() { 0 } else { sum(if short { &icon } else { &full }) + 23 + if altri.is_empty() { 0 } else { b + 16 } };
         let room = end - rb - start - base - tw0 - 8 - vt - lente;
@@ -510,6 +509,9 @@ impl Desk {
             vx += vw + gap;
             if v.is_sep() {
                 p.fill(Rect::new(r.x + r.w / 2, r.y + 5, 1, b - 10), mix(th.toolbar, th.text, 22));
+                if modo {
+                    hits.push((r, Head::Verb(v.clone())));
+                }
                 continue;
             }
             let c = if !v.enabled { th.spento } else if focus { th.text } else { th.text3 };
@@ -537,7 +539,7 @@ impl Desk {
             if !short || v.sym.is_none() {
                 p.text(tx, r.y + (b - fs * 5 / 4) / 2, fs, &v.label, c);
             }
-            if v.enabled {
+            if v.enabled || modo {
                 hits.push((r, Head::Verb(v.clone())));
             }
         }
