@@ -90,7 +90,14 @@ grub-mkimage -O i386-pc -d /usr/lib/grub/i386-pc -c build/bios/early.cfg -k buil
     chain reboot halt serial pgp gcry_rsa gcry_sha256 gcry_sha512
 python3 scripts/biosboot.py /usr/lib/grub/i386-pc/boot.img build/bios/core.img build/esp/BIOS
 tar --format=ustar --owner=0 --group=0 --numeric-owner --sort=name --mtime=@0 \
-    -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
+    --exclude=boot/nvfw.tar -cf build/iso/boot/inst.tar -C build/esp BIOS EFI boot
+# I firmware non si ripetono: la ISO li carica già da soli e l'installer li prende da lì. Oltre i limiti il
+# loader ignora il modulo senza dirlo, e la live si crederebbe un disco installato.
+for m in "inst IN_MAX" "nvfw FW_MAX"; do
+    read -r n k <<<"$m"
+    max=$(($(awk -v k="$k" '$1 == k && $2 == "equ" {print $3}' boot/loader.asm)))
+    [ "$(stat -c %s "build/iso/boot/$n.tar")" -le "$max" ] || { echo "$n.tar supera $max byte (loader.asm)"; exit 1; }
+done
 signall build/iso
 # Senza shim: la catena è firmware → GRUB (firma Secure Boot) → tutto il resto (firma GPG).
 grub-mkrescue -k build/boot.pub --disable-shim-lock --install-modules="" --fonts="" --locales="" --themes="" \

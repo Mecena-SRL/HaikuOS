@@ -50,7 +50,7 @@ caso niente "" & pids+=($!)
 aspetta
 caso uhci-hub "[ok] UHCI: 2 dispositivi, 2 tra tastiere e mouse, 2 hub" -device piix3-usb-uhci,id=u $HUB & pids+=($!)
 caso ohci-hub "[ok] OHCI: 2 dispositivi, 2 tra tastiere e mouse, 2 hub" -device pci-ohci,id=u $HUB & pids+=($!)
-caso xhci-hub "[usb] porta 5.2: hub a 8 porte" -device qemu-xhci,id=u $HUB & pids+=($!)
+caso xhci-hub "[ok] hub USB alla porta 5.2: 8 porte" -device qemu-xhci,id=u $HUB & pids+=($!)
 caso ehci "[ok] EHCI: 2 dispositivi, 2 tra tastiere e mouse" -device usb-ehci,id=u -device usb-kbd,bus=u.0,port=1 -device usb-mouse,bus=u.0,port=2 & pids+=($!)
 aspetta
 exit $fail

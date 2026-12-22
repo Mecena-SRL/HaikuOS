@@ -80,9 +80,9 @@ impl Ctx {
     fn new(job: Box<dyn FnOnce()>) -> Option<Box<Ctx>> {
         let stack = Dma::new(ORDER)?;
         let (low, top) = (stack.phys as usize, stack.phys as usize + stack.len());
-        let mut c = Box::new(Ctx { sp: top - 64, back: 0, since: 0, job: Some(job), done: false, stack });
+        let mut c = Box::new(Ctx { sp: top - 72, back: 0, since: 0, job: Some(job), done: false, stack });
         // Come se `fibra_scambia` avesse salvato: r15, r14, r13, r12, rbx, rbp, ritorno. Dopo il `ret` la pila
-        // è allineata a 16.
+        // è a `top - 16`: allineata a 16 prima della `call`, come vogliono le istruzioni SSE.
         // SAFETY: la pila è nostra e nessuno la usa ancora.
         unsafe {
             (low as *mut u64).write(MARK);
@@ -142,6 +142,11 @@ pub async fn run<T: 'static>(f: impl FnOnce() -> T + 'static) -> Option<T> {
 /// Prova (`radio-test`): conti in virgola mobile e memoria attraverso le pause. Ritorna quante pause.
 pub fn selftest() -> Option<u32> {
     let mut f = core::pin::pin!(run(|| {
+        // Come lo vuole una `movaps` nella pila.
+        #[repr(align(16))]
+        struct Wide([u8; 16]);
+        let w = Wide([1; 16]);
+        let even = core::hint::black_box(&w) as *const Wide as usize % 16 == 0 && w.0[0] == 1;
         let (end, mut x, mut v) = (now_us() + 20_000, 1.0f64, alloc::vec::Vec::new());
         while now_us() < end {
             x = x * 1.5 % 7.0 + 0.25;
@@ -153,7 +158,7 @@ pub fn selftest() -> Option<u32> {
             crate::blkdev::wait_until(50, || false);
         }
         let mut y = 1.0f64;
-        v.iter().all(|&a| {
+        even && v.iter().all(|&a| {
             y = y * 1.5 % 7.0 + 0.25;
             a == y
         })

@@ -84,14 +84,19 @@ impl Installer {
             Some(Cmd::Reboot) => crate::acpi::reboot(),
             Some(Cmd::Install(i, mode, user, take)) => {
                 self.paint(f);
-                let tar = mem::inst_module().unwrap_or(&[]);
+                let mut files = haiku_disks::install::untar(mem::inst_module().unwrap_or(&[]));
+                // I firmware non stanno nell'archivio: la ISO li ha già caricati come modulo a parte.
+                if let Some((at, len)) = mem::fw_module() {
+                    // SAFETY: zona copiata dal loader e tolta all'allocatore: nessuno ci scrive.
+                    files.push(("boot/nvfw.tar", unsafe { core::slice::from_raw_parts(at as *const u8, len) }));
+                }
                 let dev = self.w.disks[i].dev.clone();
                 let seed = timer::now_us().to_le_bytes();
                 let mut step = |k: u8| {
                     self.w.step = Step::Work(k);
                     self.paint(f);
                 };
-                let r = haiku_disks::install::install(&dev, tar, &seed, mode, &user, take, &mut step);
+                let r = haiku_disks::install::write(&dev, files, &seed, mode, &user, take, &mut step);
                 match &r {
                     Ok(()) => console::puts("[ok] installazione: fatto\n"),
                     Err(e) => console::puts(&format!("[ERRORE] installazione non riuscita: {e}\n")),
