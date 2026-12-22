@@ -4877,6 +4877,62 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!(d.overlay, Overlay::None);
 }
 
+/// Anche nelle app a comandi (qui Contatti e Posta) la casella è del sistema (`apps/caselle.rs`): cursore in
+/// mezzo, scelta, Copia e Incolla, Annulla. Il cuore, che scrive solo in fondo, arriva allo stesso testo.
+#[test]
+fn nelle_app_a_comandi_si_scrive_anche_in_mezzo() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    d.set_frame(id, Rect::new(60, 60, 1000, 600));
+    calma(&mut d);
+    // Posta: un messaggio nuovo, il primo campo è il destinatario.
+    d.key(Key::Char('n'), ctrl);
+    d.type_text("anna rossi");
+    render(&mut d);
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::mail::Mail>(d, id).p.compose.as_ref().unwrap().f[0].clone();
+    d.key(Key::Home, Mods::NONE);
+    d.type_text("Gi");
+    assert_eq!(testo(&mut d), "Gianna rossi");
+    // Doppio clic sulla seconda parola, tagliata e incollata davanti.
+    render(&mut d);
+    let (r, x) = {
+        let a = d.app_of(id).unwrap();
+        let c = a.campi().remove(0);
+        let v = c.vista.borrow();
+        (v.r, v.r.x + v.r.h * 2 / 5 + 70)
+    };
+    d.tick(5000);
+    d.pointer(x, r.cy());
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
+    d.key(Key::Char('x'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna ");
+    d.key(Key::Home, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d), "rossiGianna ");
+    // Annulla a passi, poi Tab: il campo dopo comincia vuoto.
+    for t in ["Gianna ", "Gianna rossi", "anna rossi"] {
+        d.key(Key::Char('z'), ctrl);
+        assert_eq!(testo(&mut d), t);
+    }
+    d.key(Key::Char('z'), Mods { shift: true, ..ctrl });
+    // Più parole incollate vanno via con un solo Annulla.
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::End, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna rossiGianna rossi");
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna rossi");
+    d.key(Key::Tab, Mods::NONE);
+    render(&mut d);
+    d.type_text("ciao");
+    assert_eq!((testo(&mut d).as_str(), app::<haiku_desk::apps::mail::Mail>(&mut d, id).p.compose.as_ref().unwrap().f[1].as_str()), ("Gianna rossi", "ciao"));
+}
+
 /// Sul telefono la riga del player ha due tasti da 44 punti; toccando il brano sale il riproduttore
 /// intero, che ha anche Casuale e Ripeti; Indietro, o il dito che tira giù, lo abbassa.
 #[test]

@@ -87,7 +87,7 @@ binder e il resto dentro la personalità Linux leggera: lavoro lungo, **da verif
 ## 6. Linux leggera: cosa fa oggi (21/12/2026)
 
 Una `Session` è un albero di processi Linux: `fork`/`vfork`/`exec`, thread, futex, segnali con gestore, pipe, socket fra
-processi, rete TCP e DNS (con permesso), `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono;
+processi (anche con un nome, coi descrittori che passano), rete TCP e DNS (con permesso), `epoll`, `eventfd`, `timerfd`, timer POSIX, `poll`, terminale (`termios`), `mmap` di file (caricati a pagine quando servono;
 quello condiviso in scrittura torna nel file a `msync`, `munmap`, `exec` o uscita), `inotify` che non segnala mai niente, memoria
 copiata solo alla scrittura, script `#!`, `/dev` e `/proc` essenziali (anche i processi, per `htop`). ELF fissi e PIE, statici e con `ld.so`.
 
@@ -99,9 +99,9 @@ ricompilati. Funzionano: una quarantina di comandi, `bash` con script e pipe, `p
 |---|---|
 | Porte in ascolto, UDP oltre al DNS | niente server, niente `ping` |
 | Pagine W+X | niente JIT (Node normale, Java, LuaJIT) |
-| Memoria condivisa fra processi, socket Unix con un nome | niente server grafici, alcuni database, `tmux` |
+| Memoria System V, pseudo-terminali (`/dev/ptmx`) | niente alcuni database, `tmux`, altri terminali |
 | Hard link, `signalfd` | errore pulito, quasi tutti ripiegano |
-| Schermo (X11, Wayland) | solo programmi da terminale |
+| X11, scheda video | partono le app che parlano Wayland, disegnate dal processore ([compat-layer.md](compat-layer.md) §0.3) |
 | ARM64 | la parte comune c'è, manca il `Machine` di quel kernel |
 
 **Dal Terminale:** `./programma` (anche in catena, con `>`, `<`, `&&`, `$(...)`). La finestra fa da xterm (`desk/src/vt.rs`:

@@ -3640,7 +3640,11 @@ impl Desk {
 
     /// Copia, Taglia e Incolla nel campo che ha il cursore.
     fn campo_appunti(&mut self, i: usize, c: char) -> bool {
-        let Some((testo, segreto)) = self.campo_acceso(i).map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
+        let Some((testo, segreto, prima)) = self.campo_acceso(i).map(|f| (f.scelto(), f.vista.borrow().segreto, (f.text.clone(), f.cur))) else { return false };
+        // In Cerca, senza niente di scelto, Copia è per la cosa trovata.
+        if c == 'c' && testo.is_none() && self.wins[i].cerca {
+            return false;
+        }
         let tasti: Vec<Key> = match c {
             'v' => self.clip.lines().next().unwrap_or("").trim().chars().take(500).map(Key::Char).collect(),
             _ => {
@@ -3649,7 +3653,15 @@ impl Desk {
                 if c == 'x' { vec![Key::Backspace] } else { Vec::new() }
             }
         };
+        // Incollare o tagliare è un passo solo di Annulla.
+        if let Some(f) = self.campo_acceso(i) {
+            f.ferma(true);
+        }
         self.campo_tasti(i, tasti.into_iter().map(|k| (k, Mods::NONE)));
+        if let Some(f) = self.campo_acceso(i) {
+            f.ferma(false);
+            f.segna(prima);
+        }
         true
     }
 
