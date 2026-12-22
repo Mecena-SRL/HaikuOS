@@ -1491,7 +1491,7 @@ impl Diapason {
         let mut prev = None;
         for x in (g.x..g.r()).step_by(2) {
             let f = 20.0 * prisma::audio::math::pow(10.0, (x - g.x) as f32 / g.w as f32 * 3.0);
-            let y = yd(e.response(f));
+            let y = yd(e.curve(None, f));
             p.fill(Rect::new(x, y.min(g.cy()), 2, (y - g.cy()).abs().max(1)), fade(col, 50));
             if let Some((px, py)) = prev {
                 p.line(px, py, x, y, 28, col);

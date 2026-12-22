@@ -108,6 +108,8 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 - **Che cosa dice di sé:** comandi con nome, unità e limiti (`Info::params`, `each`), ritardo (`delay`, uguale acceso o spento), quanto stringe adesso (`gain`; il Movimento dice a che punto del giro è), la curva da disegnare (`curve`), livelli (`meter`), colpi sentiti (`hits`).
 - **La cornice è una per tutti:** quanto effetto, Prima e Dopo (`hear`), Differenza, volume pari a orecchio. Il suono diretto è sempre in pari con quello lavorato.
 - **Per ascoltarli senza avviare niente:** `cargo run --release --example effetti -- entra.wav esce.wav "compressore soglia=-30" "riverbero tipo=1 mix=0.3"` dentro `prisma/`; senza argomenti elenca effetti e comandi.
+- **Dentro un mixer** (`audio::mix`): `fx::ready("compressore", 48_000.0, bpm, 1.0, &[("soglia", -20.0)])` è già un `dsp::Effect`. Montati gli effetti si chiama `Mixer::align()`: mette in pari le tracce i cui effetti guardano avanti e dice di quanto arriva tardi il mix. Chi tace da un pezzo non viene calcolato.
+- **Chi li usa:** Diapason (tracce, mandate, master: `suite/src/diapason/plugin.rs` traduce i comandi di prima, brani e preset vecchi si aprono), Moviola (bus e master), Musica (il limitatore dei brani d'esempio).
 - **Un effetto nuovo** è un file con la sua `Info` e il tratto `Core`, più una riga in `EFFECTS`; le prove comuni (`prisma/tests/fx.rs`) lo prendono da sole.
 
 | Effetto | Come lavora | Misurato |
@@ -128,6 +130,6 @@ Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né si
 | Pulizia | per ogni altezza stima quanto è sporco e quanto è voce; impara lo sporco da un silenzio (anche con `sound`); ronzio a 50 o 60 Hz trovato da solo; colpetti rifatti da ciò che hanno accanto | con una voce finta, nelle pause: fruscio -17 dB, ronzio -30, stanza -12, vento -32; un colpetto torna silenzioso in 68 posti su 70 dell'onda, nei 2 dove copre proprio il colpo di voce si dimezza soltanto; una voce già pulita non cambia (-57 dB di differenza); ritardo 43 ms, 63 con i colpetti |
 | Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | accordatore entro 1,5 centesimi da 31 a 1046 Hz |
 
-Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria.
+Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria. Un brano intero a quattro tracce, strumenti compresi, a 44,1 kHz: dal 2,6 al 5,8% di un processore, 10% con tre amplificatori per chitarra; coi vecchi effetti, più semplici, era fra il 2 e il 4%.
 
 **Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia vanno provate su voci vere; nessuno li ha ancora giudicati a orecchio. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

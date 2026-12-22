@@ -41,7 +41,7 @@ p.store(0, at, v);
 | CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
 | CPU (compilatore) | `hgpu/src/jit.rs`, `x86.rs` | Istruzioni vere SSE2, SSE4.1 o AVX2, tutte le operazioni, gli stessi bit dell'interprete. Per ora solo x86 a 64 bit (§4). |
 | virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Non accetta minimi e massimi atomici con e senza segno sulla stessa memoria (virglrenderer le dà un tipo solo). |
-| NVIDIA Maxwell 2 e Pascal | `hgpu/src/sm50.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §d). |
+| NVIDIA Maxwell 2 e Pascal | `hgpu/src/sm50.rs` | Codice macchina, tutte le operazioni. Provato in un simulatore, mai su una scheda vera ([gpu-nvidia.md](gpu-nvidia.md) §2). |
 | Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
 Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.

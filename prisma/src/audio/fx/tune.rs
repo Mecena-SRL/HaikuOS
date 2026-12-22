@@ -4,7 +4,7 @@ use super::super::{dsp::*, math::*};
 use super::{follow, num, pick, pitch::Pitch, Core, Family, Info, Time};
 use alloc::{boxed::Box, vec, vec::Vec};
 
-pub(super) static INFO: Info = Info {
+pub static INFO: Info = Info {
     id: "intonazione",
     name: "Intonazione",
     family: Family::Voice,

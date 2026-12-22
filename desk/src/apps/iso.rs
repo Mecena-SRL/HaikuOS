@@ -1503,6 +1503,8 @@ impl Decl {
     /// Gli strumenti accanto alla scelta `r` di un cuore: voci del suo ☰ per numero (0 = un filo), col segno.
     pub fn accanto(&self, at: (i32, i32), area: Rect, r: Option<[i32; 4]>, voci: &[(u16, Option<Sym>)]) -> Option<Scelti> {
         let [x, y, w, h] = r?;
+        // Mai sopra la riga degli strumenti, che può essere salita nell'intestazione.
+        let area = area.split_top(self.riga.map_or(0, |v| v[4])).1;
         Some(Scelti::accanto(area, Rect::new(at.0 + x, at.1 + y, w, h), voci.iter().map(|v| self.voce(v.0, v.1)).collect()))
     }
     /// La voce `id` del ☰, col segno `sym`; 0 è uno stacco.

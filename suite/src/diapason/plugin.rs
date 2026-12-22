@@ -20,8 +20,9 @@
 //! ```
 use super::{Note, Song, TPQ};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use prisma::audio::dsp::{self, Band, Effect, Filter, Shape};
-use prisma::audio::math::{db, exp, exp2, fract, sin};
+use prisma::audio::dsp::{self, Effect};
+use prisma::audio::fx;
+use prisma::audio::math::{db, exp, exp2, sin, to_db};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -33,20 +34,26 @@ pub enum Kind {
     Instrument,
 }
 
-/// Un parametro: identificatore (per il testo), nome, minimo, massimo, predefinito, unità.
-#[derive(Clone, Copy, Debug)]
-pub struct Param {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub min: f32,
-    pub max: f32,
-    pub def: f32,
-    pub unit: &'static str,
-}
+pub use fx::Param;
 
 const fn pr(id: &'static str, name: &'static str, min: f32, max: f32, def: f32, unit: &'static str) -> Param {
-    Param { id, name, min, max, def, unit }
+    Param { id, name, unit, min, max, def, pick: &[] }
 }
+
+/// I comandi di un effetto di sistema più «Quanto effetto».
+const fn whole<const N: usize>(p: &[Param]) -> [Param; N] {
+    let mut v = [pr("mix", "Quanto effetto", 0.0, 100.0, 100.0, "%"); N];
+    let mut i = 0;
+    while i + 1 < N {
+        v[i] = p[i];
+        i += 1;
+    }
+    v
+}
+static TRANSIENTS: [Param; 8] = whole(fx::TRANSIENTS.params);
+static TUNING: [Param; 12] = whole(fx::TUNING.params);
+static ESSES: [Param; 10] = whole(fx::ESSES.params);
+static CLEANING: [Param; 11] = whole(fx::CLEANING.params);
 
 /// Contesto delle note per i plugin MIDI.
 pub struct Ctx {
@@ -119,38 +126,6 @@ impl Effect for Wah {
     }
 }
 
-/// Filtro passa-basso risonante mosso da un LFO (AutoFilter).
-struct AutoFilter {
-    rate: f32,
-    ph: f32,
-    speed: f32,
-    cut: f32,
-    depth: f32,
-    q: f32,
-    s: [(f32, f32); 2],
-}
-
-impl Effect for AutoFilter {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        for (a, b) in l.iter_mut().zip(r.iter_mut()) {
-            self.ph = fract(self.ph + self.speed / self.rate);
-            let f = (self.cut * exp2(sin(core::f32::consts::TAU * self.ph) * self.depth * 3.0)).clamp(30.0, self.rate * 0.4);
-            let g = 2.0 * sin(core::f32::consts::PI * f / self.rate);
-            for (c, v) in [a, b].into_iter().enumerate() {
-                let (lp, bp) = self.s[c];
-                let hp = *v - lp - bp / self.q;
-                let bp = bp + g * hp;
-                let lp = lp + g * bp;
-                self.s[c] = (lp, bp);
-                *v = lp;
-            }
-        }
-    }
-    fn reset(&mut self) {
-        self.s = [(0.0, 0.0); 2];
-    }
-}
-
 /// Larghezza stereo (medio/laterale) e guadagno.
 struct Stereo {
     width: f32,
@@ -168,79 +143,120 @@ impl Effect for Stereo {
 
 // ------------------------------------------------------------ costruttori
 
+// I cuori sono quelli di sistema (`prisma::audio::fx`), gli stessi di Moviola: qui si traducono i comandi.
+
+fn with(f: fx::Fx, out: f32) -> Box<dyn Effect> {
+    if out == 0.0 { Box::new(f) } else { Box::new(Chain(vec![Box::new(f), Box::new(Stereo { width: 1.0, gain: db(out) })])) }
+}
+
+/// Un effetto di sistema con i suoi comandi così come sono, più «Quanto effetto» in fondo.
+fn own(id: &'static str, rate: f32, v: &[f32], bpm: f32) -> Box<dyn Effect> {
+    let mut f = fx::ready(id, rate, bpm, v.last().map_or(1.0, |m| m / 100.0), &[]);
+    let all: Vec<(usize, f32)> = v[..v.len() - 1].iter().copied().enumerate().collect();
+    f.load(&all);
+    Box::new(f)
+}
+fn transients(rate: f32, v: &[f32], bpm: f32) -> Box<dyn Effect> {
+    own("transitori", rate, v, bpm)
+}
+fn tuning(rate: f32, v: &[f32], bpm: f32) -> Box<dyn Effect> {
+    own("intonazione", rate, v, bpm)
+}
+fn esses(rate: f32, v: &[f32], bpm: f32) -> Box<dyn Effect> {
+    own("sibilanti", rate, v, bpm)
+}
+fn cleaning(rate: f32, v: &[f32], bpm: f32) -> Box<dyn Effect> {
+    own("pulizia", rate, v, bpm)
+}
+
+/// Punti dell'equalizzatore: forma, frequenza, dB, larghezza in ottave.
+pub(super) fn points(rate: f32, bands: &[(f32, f32, f32, f32)]) -> fx::Fx {
+    let mut f = fx::ready("equalizzatore", rate, 120.0, 1.0, &[]);
+    let each = f.info.each.len();
+    let all: Vec<(usize, f32)> = bands.iter().enumerate().flat_map(|(i, b)| [1.0, b.0, b.1, b.2, b.3].into_iter().enumerate().map(move |(k, v)| (i * each + k, v))).collect();
+    f.load(&all);
+    f
+}
 fn eq(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut b = vec![Band::new(Filter::HighPass, v[0].max(10.0), 0.7, 0.0)];
-    for (i, (f, k)) in [(100.0, Filter::LowShelf), (400.0, Filter::Peak), (2500.0, Filter::Peak), (8000.0, Filter::HighShelf)].into_iter().enumerate() {
-        b.push(Band::new(k, f, if i % 3 == 0 { 0.7 } else { 1.0 }, v[i + 1]));
+    let mut b = vec![(1.0, 100.0, v[1], 1.0), (0.0, 400.0, v[2], 1.4), (0.0, 2500.0, v[3], 1.4), (2.0, 8000.0, v[4], 1.0)];
+    if v[0] > 20.0 {
+        b.push((3.0, v[0], 0.0, 1.0));
     }
-    b.push(Band::new(Filter::HighShelf, 20.0, 0.7, v[5]));
-    Box::new(dsp::Eq::new(rate, &b))
+    with(points(rate, &b), v[5])
+}
+/// Soglia, rapporto, attacco, ritorno, recupero.
+pub(super) fn squeeze(rate: f32, v: [f32; 5]) -> fx::Fx {
+    fx::ready("compressore", rate, 120.0, 1.0, &[("soglia", v[0]), ("rapporto", v[1]), ("attacco", v[2]), ("ritorno", v[3]), ("recupera", v[4])])
 }
 fn comp(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut c = dsp::Compressor::new(rate);
-    (c.threshold, c.ratio, c.makeup) = (v[0], v[1], v[4]);
-    c.times(v[2], v[3]);
-    Box::new(c)
+    Box::new(squeeze(rate, [v[0], v[1], v[2], v[3], v[4]]))
+}
+/// Spinta, tetto e ritorno.
+pub(super) fn ceiling(rate: f32, push: f32, top: f32, release: f32) -> fx::Fx {
+    fx::ready("limitatore", rate, 120.0, 1.0, &[("spinta", push), ("tetto", top), ("ritorno_da", 1.0), ("ritorno", release)])
 }
 fn limiter(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut chain: Vec<Box<dyn Effect>> = vec![Box::new(Stereo { width: 1.0, gain: db(v[0]) })];
-    chain.push(Box::new(dsp::Limiter::new(rate, v[1], 1.5, v[2])));
-    Box::new(Chain(chain))
+    Box::new(ceiling(rate, v[0], v[1], v[2]))
 }
 fn gate(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(dsp::Gate::new(rate, v[0], v[1], 1.0, 20.0, v[2]))
+    Box::new(fx::ready("porta", rate, 120.0, 1.0, &[("apre", v[0]), ("chiude", v[0] - 6.0), ("lascia", v[1]), ("chiude_in", v[2])]))
+}
+/// Una sala: `room` e `damp` da 0 a 1, `mix` come in `Fx`.
+pub(super) fn hall(rate: f32, room: f32, damp: f32, mix: f32) -> fx::Fx {
+    let lasts = -1.86 / to_db(room * 0.28 + 0.7);
+    fx::ready("riverbero", rate, 120.0, mix, &[("tipo", 1.0), ("grande", 100.0 * exp2(room * 5.0)), ("dura", lasts), ("acuti", 100.0 - 90.0 * damp)])
 }
 fn reverb(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut r = dsp::Reverb::new(rate);
-    (r.room, r.damp, r.wet, r.dry) = (v[0] / 100.0, v[1] / 100.0, v[2] / 100.0, 1.0 - v[2] / 200.0);
-    Box::new(r)
+    Box::new(hall(rate, v[0] / 100.0, v[1] / 100.0, v[2] / 200.0))
+}
+/// Un'eco a tempo: sedicesimi, ripetizioni in %, taglio degli acuti, `mix` come in `Fx`.
+pub(super) fn echo(rate: f32, bpm: f32, every: f32, back: f32, tone: f32, mix: f32) -> fx::Fx {
+    fx::ready("eco", rate, bpm, mix, &[("carattere", 2.0), ("ogni", every), ("torna", back), ("acuti", tone), ("oscilla", 0.0)])
 }
 fn delay(rate: f32, v: &[f32], bpm: f32) -> Box<dyn Effect> {
-    let t = (v[0] * 15.0 / bpm.max(30.0)).min(2.0);
-    let mut d = dsp::Delay::new(rate, 2.0, t, v[1] / 100.0, v[2] / 100.0);
-    d.set_damp(v[3]);
-    Box::new(d)
+    Box::new(echo(rate, bpm, v[0], v[1], v[3], v[2] / 200.0))
+}
+/// Un movimento libero: moto, velocità, profondità in %, altro.
+pub(super) fn sway(rate: f32, kind: f32, hz: f32, deep: f32, mix: f32, more: &[(&str, f32)]) -> fx::Fx {
+    fx::ready("movimento", rate, 120.0, mix, &[&[("moto", kind), ("da", 1.0), ("hz", hz), ("profondo", deep)][..], more].concat())
 }
 fn chorus(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut c = dsp::Chorus::new(rate);
-    (c.speed, c.depth, c.mix) = (v[0], c.depth * v[1] / 50.0, v[2] / 100.0);
-    Box::new(c)
+    Box::new(sway(rate, 0.0, v[0], v[1], v[2] / 100.0, &[]))
 }
 fn flanger(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut c = dsp::Chorus::flanger(rate);
-    (c.speed, c.feedback, c.mix) = (v[0], v[1] / 100.0, v[2] / 100.0);
-    Box::new(c)
+    Box::new(sway(rate, 1.0, v[0], 50.0, v[2] / 100.0, &[("torna", v[1])]))
 }
 fn phaser(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut p = dsp::Phaser::new(rate);
-    (p.speed, p.feedback, p.mix) = (v[0], v[1] / 100.0, v[2] / 100.0);
-    Box::new(p)
+    Box::new(sway(rate, 2.0, v[0], 70.0, v[2] / 100.0, &[("torna", v[1])]))
 }
 fn tremolo(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(dsp::Tremolo::new(rate, v[0], v[1] / 100.0))
+    Box::new(sway(rate, 3.0, v[0], v[1], 1.0, &[("largo", 0.0)]))
+}
+fn autofilter(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
+    Box::new(sway(rate, 7.0, v[0], v[2], 1.0, &[("centro", v[1]), ("torna", v[3] * 0.9), ("largo", 0.0)]))
+}
+/// Saturazione: tipo, spinta in dB, tono da 0 a 100.
+pub(super) fn heat(rate: f32, kind: f32, push: f32, tone: f32) -> fx::Fx {
+    fx::ready("saturazione", rate, 120.0, 1.0, &[("tipo", kind), ("spinta", push), ("tono", tone * 2.0 - 100.0)])
 }
 fn drive(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(dsp::Drive::new(rate, Shape::Soft, v[0] * 0.36, 1500.0 * exp2(v[1] / 25.0), v[2] - v[0] * 0.2))
+    with(heat(rate, 1.0, v[0] * 0.36, v[1]), v[2])
 }
 fn fuzz(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(dsp::Drive::new(rate, Shape::Fuzz, 12.0 + v[0] * 0.3, 1200.0 * exp2(v[1] / 25.0), v[2] - 8.0 - v[0] * 0.2))
+    with(heat(rate, 2.0, 12.0 + v[0] * 0.24, v[1]), v[2] - 6.5)
 }
 fn crusher(_: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
     Box::new(dsp::Crusher::new(v[0], v[1]))
 }
+/// Testata (pulito, crunch, solista, basso) e le sei manopole da 0 a 100.
+pub(super) fn head(rate: f32, model: u8, v: [f32; 6]) -> Box<dyn Effect> {
+    let (testa, cassa) = [(0.0, 1.0), (1.0, 1.0), (2.0, 2.0), (4.0, 4.0)][model.min(3) as usize];
+    let v = v.map(|v| v / 10.0);
+    let f = fx::ready("ampli", rate, 120.0, 1.0, &[("testa", testa), ("cassa", cassa), ("guadagno", v[0]), ("bassi", v[1]), ("medi", v[2]), ("alti", v[3]), ("presenza", v[4]), ("volume", v[5])]);
+    with(f, -3.0)
+}
 fn amp(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    let mut m = match v[0] as u8 {
-        0 => dsp::Amp::clean(rate),
-        1 => dsp::Amp::crunch(rate),
-        2 => dsp::Amp::lead(rate),
-        _ => dsp::Amp::bass(rate),
-    };
-    let k = |x: f32| (x - 50.0) / 50.0 * 12.0;
-    m.drive.gain = db(v[1] * 0.4);
-    m.drive.level = db(-v[1] * 0.18);
-    m.tone(k(v[2]), k(v[3]), k(v[4]), k(v[5]));
-    m.master = db((v[6] - 60.0) * 0.3);
-    Box::new(m)
+    head(rate, v[0] as u8, [v[1], v[2], v[3], v[4], v[5], v[6]])
 }
 fn pitch(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
     let mut p = dsp::PitchShift::new(rate, v[0]);
@@ -250,9 +266,6 @@ fn pitch(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
 fn wah(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
     Box::new(Wah { rate, env: 0.0, s: [(0.0, 0.0); 2], sens: v[0] / 50.0, lo: v[1], q: 1.0 + v[2] / 10.0, mix: v[3] / 100.0 })
 }
-fn autofilter(rate: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
-    Box::new(AutoFilter { rate, ph: 0.0, speed: v[0], cut: v[1], depth: v[2] / 100.0, q: 0.7 + v[3] / 15.0, s: [(0.0, 0.0); 2] })
-}
 fn stereo(_: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
     Box::new(Stereo { width: v[0] / 100.0, gain: db(v[1]) })
 }
@@ -261,6 +274,12 @@ fn stereo(_: f32, v: &[f32], _: f32) -> Box<dyn Effect> {
 struct Chain(Vec<Box<dyn Effect>>);
 
 impl Effect for Chain {
+    fn delay(&self) -> usize {
+        self.0.iter().map(|e| e.delay()).sum()
+    }
+    fn at(&mut self, frame: u64) {
+        self.0.iter_mut().for_each(|e| e.at(frame));
+    }
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
         self.0.iter_mut().for_each(|e| e.process(l, r));
     }
@@ -377,11 +396,15 @@ fn humanize(v: &[f32], _: &Ctx, mut notes: Vec<Note>) -> Vec<Note> {
 use Build::{Fx, Midi};
 use Kind::{Effect as E, Midi as M, Pedal as P};
 
-pub static PLUGINS: [Info; 23] = [
+pub static PLUGINS: [Info; 27] = [
     Info { id: "eq", name: "EQ di canale", kind: E, cat: "EQ", desc: "Taglio dei bassi e quattro bande.", color: 0x64D2FF, build: Fx(eq), params: &[pr("lowcut", "Taglio bassi", 10.0, 400.0, 20.0, "Hz"), pr("low", "Bassi", -18.0, 18.0, 0.0, "dB"), pr("lowmid", "Medio-bassi", -18.0, 18.0, 0.0, "dB"), pr("highmid", "Medio-alti", -18.0, 18.0, 0.0, "dB"), pr("high", "Alti", -18.0, 18.0, 0.0, "dB"), pr("out", "Uscita", -12.0, 12.0, 0.0, "dB")] },
     Info { id: "comp", name: "Compressore", kind: E, cat: "Dinamica", desc: "Uniforma il volume e dà corpo.", color: 0xFFB340, build: Fx(comp), params: &[pr("threshold", "Soglia", -48.0, 0.0, -18.0, "dB"), pr("ratio", "Rapporto", 1.0, 20.0, 4.0, ":1"), pr("attack", "Attacco", 0.5, 100.0, 10.0, "ms"), pr("release", "Rilascio", 20.0, 800.0, 120.0, "ms"), pr("makeup", "Guadagno", 0.0, 24.0, 3.0, "dB")] },
     Info { id: "limiter", name: "Limitatore", kind: E, cat: "Dinamica", desc: "Più forte senza mai distorcere.", color: 0xFF6482, build: Fx(limiter), params: &[pr("gain", "Guadagno", 0.0, 18.0, 0.0, "dB"), pr("ceiling", "Tetto", -6.0, 0.0, -1.0, "dB"), pr("release", "Rilascio", 10.0, 500.0, 80.0, "ms")] },
     Info { id: "gate", name: "Noise gate", kind: E, cat: "Dinamica", desc: "Zittisce il fruscio fra le note.", color: 0x8E8E93, build: Fx(gate), params: &[pr("threshold", "Soglia", -80.0, -10.0, -50.0, "dB"), pr("range", "Riduzione", -80.0, 0.0, -40.0, "dB"), pr("release", "Rilascio", 10.0, 500.0, 100.0, "ms")] },
+    Info { id: "transitori", name: "Transitori", kind: E, cat: "Dinamica", desc: "Più colpo o più coda, a qualunque volume.", color: 0xFF9F0A, build: Fx(transients), params: &TRANSIENTS },
+    Info { id: "intonazione", name: "Intonazione", kind: E, cat: "Voce", desc: "Ogni nota al suo posto, senza cambiare chi canta.", color: 0xFF375F, build: Fx(tuning), params: &TUNING },
+    Info { id: "sibilanti", name: "Sibilanti", kind: E, cat: "Voce", desc: "Abbassa le esse che pungono.", color: 0x66D4CF, build: Fx(esses), params: &ESSES },
+    Info { id: "pulizia", name: "Pulizia", kind: E, cat: "Voce", desc: "Via fruscio, ronzio, stanza, colpetti e vento.", color: 0x8E8E93, build: Fx(cleaning), params: &CLEANING },
     Info { id: "reverb", name: "Riverbero", kind: E, cat: "Spazio", desc: "Una stanza, una sala o una cattedrale.", color: 0x5E5CE6, build: Fx(reverb), params: &[pr("room", "Stanza", 0.0, 100.0, 70.0, "%"), pr("damp", "Smorzamento", 0.0, 100.0, 45.0, "%"), pr("mix", "Mix", 0.0, 100.0, 25.0, "%")] },
     Info { id: "delay", name: "Eco stereo", kind: E, cat: "Spazio", desc: "Ripetizioni a tempo del brano.", color: 0x30D5C8, build: Fx(delay), params: &[pr("time", "Tempo", 1.0, 16.0, 3.0, "/16"), pr("feedback", "Ripetizioni", 0.0, 90.0, 35.0, "%"), pr("mix", "Mix", 0.0, 100.0, 30.0, "%"), pr("tone", "Tono", 800.0, 12000.0, 4500.0, "Hz")] },
     Info { id: "chorus", name: "Chorus", kind: P, cat: "Modulazione", desc: "Raddoppia e allarga il suono.", color: 0x5AC8FA, build: Fx(chorus), params: &[pr("speed", "Velocità", 0.1, 5.0, 0.8, "Hz"), pr("depth", "Profondità", 0.0, 100.0, 50.0, "%"), pr("mix", "Mix", 0.0, 100.0, 50.0, "%")] },
@@ -406,6 +429,9 @@ pub static PLUGINS: [Info; 23] = [
 /// Nomi leggibili dei valori a scelta (modo dell'arpeggiatore, modello dell'amp...).
 pub fn choice(id: &str, p: usize, v: f32) -> Option<&'static str> {
     let i = v as usize;
+    if let Some(pick) = find(id).and_then(|f| f.params.get(p)).map(|p| p.pick).filter(|p| !p.is_empty()) {
+        return pick.get(i).copied();
+    }
     let list: &[&str] = match (id, p) {
         ("arp", 0) => &["Su", "Giù", "Su e giù", "Casuale", "Accordo"],
         ("arp", 1) => &["1/4", "1/8", "1/16", "1/8T"],

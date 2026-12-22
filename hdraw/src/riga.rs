@@ -157,6 +157,22 @@ pub(crate) fn fondi(riga: &mut [u32], s: &[u32], a: u32) {
     resto.iter_mut().zip(s1).for_each(|(p, &s)| *p = verso(*p, s, a));
 }
 
+/// Somma i pixel di `s` a quelli di `o`, che hanno sedici bit per numero e sono un multiplo di quattro.
+pub(crate) fn somma(o: &mut [u64], s: &[u32]) {
+    let somma4 = |o: &mut [u64; 4], p: &[u32; 4]| {
+        // SAFETY: quattro pixel da otto byte.
+        let o: &mut [[i16; 8]; 2] = unsafe { &mut *o.as_mut_ptr().cast() };
+        o.iter_mut().zip(coppie(p)).for_each(|(o, p)| V::load(o).add(p).save(o));
+    };
+    let ((quattro, resto), o) = (s.as_chunks(), o.as_chunks_mut().0);
+    quattro.iter().zip(&mut *o).for_each(|(p, o)| somma4(o, p));
+    if !resto.is_empty() {
+        let mut p = [0; 4];
+        p[..resto.len()].copy_from_slice(resto);
+        somma4(&mut o[quattro.len()], &p);
+    }
+}
+
 /// L'alfa dei pixel di `s` per quanto dice `copre`.
 pub(crate) fn vela(s: &mut [u32], copre: &[u8]) {
     s.iter_mut().zip(copre).for_each(|(p, &k)| *p = *p & 0xFF_FFFF | su255((*p >> 24) * k as u32) << 24);

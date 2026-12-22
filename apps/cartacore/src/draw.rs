@@ -35,6 +35,7 @@ impl Carta {
         }
         self.paint_text(o, v);
         self.t.paint_bar(o, self.tb_h());
+        self.strumenti = o.len();
         self.paint_tools(o);
         self.t.paint_lato(o, [0, v[1], v[0], v[3]]);
     }

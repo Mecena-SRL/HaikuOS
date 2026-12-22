@@ -256,25 +256,19 @@ impl<'a> Painter<'a> {
         self.path_dev(&segs, c);
     }
 
-    fn immagine(&mut self, b: &Bitmap, r: Rect, rad: i32, come: Come, velo: Color) {
+    fn immagine(&mut self, b: &Bitmap, r: Rect, rad: i32, come: Come) {
         let (r, rad) = self.tondo(r, rad);
-        self.metti(Cosa::Immagine { b: b.clone(), r, rad, come, velo, opaca: false });
+        self.metti(Cosa::Immagine { b: b.clone(), r, rad, come, opaca: false });
     }
 
     /// Immagine scalata nel rettangolo `r` (bilineare), con raggio degli angoli `rad`.
     pub fn image(&mut self, b: &Bitmap, r: Rect, rad: i32) {
-        self.immagine(b, r, rad, Come::Stira, 0);
+        self.immagine(b, r, rad, Come::Stira);
     }
 
-    /// La parte di `b`, grande come lo schermo, che cade in `r`: un vetro si apre senza spostarsi.
-    pub fn finestra(&mut self, b: &Bitmap, r: Rect, rad: i32) {
-        self.immagine(b, r, rad, Come::Finestra, 0);
-    }
-
-    /// Foto di un foglio che si fa piccolo: larga quanto `r`, dall'alto, e quel che avanza sotto non si
-    /// vede; sopra, il velo `velo`. In HiDPI prende il pixel più vicino: in moto non si nota e costa poco.
-    pub fn foto(&mut self, b: &Bitmap, r: Rect, rad: i32, velo: Color) {
-        self.immagine(b, r, rad, if self.s > 256 { Come::Vicina } else { Come::Foto }, velo);
+    /// La parte di `b` che cade in `r`, col primo pixel in quel punto dello schermo: un vetro si apre senza spostarsi.
+    pub fn finestra(&mut self, b: &Bitmap, (x, y): (i32, i32), r: Rect, rad: i32) {
+        self.immagine(b, r, rad, Come::Da(x, y));
     }
 
     // ---- testo ----

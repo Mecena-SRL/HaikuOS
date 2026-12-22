@@ -181,6 +181,7 @@ pub fn suspend() -> bool {
 
 /// Riavvio: reset del chipset (0xCF9), poi controller della tastiera.
 pub fn reboot() {
+    crate::ar9271::halt();
     unsafe {
         outb(0xCF9, 0x06);
         outb(0x64, 0xFE);

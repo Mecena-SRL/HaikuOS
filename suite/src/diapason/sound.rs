@@ -6,7 +6,7 @@
 use super::{gen, plugin, Amp, Body, Fx, Kind, Song, Track, EQ_HZ, TPQ};
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use prisma::audio::dsp::{self, Band, Effect, Filter};
+use prisma::audio::dsp::{self, Effect};
 use prisma::audio::math::db;
 use prisma::audio::mix::{Clip, Mixer, Source};
 use prisma::audio::phys;
@@ -421,55 +421,36 @@ pub fn effects(t: &Track, rate: f32, bpm: f32) -> Vec<Box<dyn Effect>> {
             let x = t.knobs[i];
             let on = x > 0;
             match kn {
-                Tone if x != 50 => v.push(Box::new(dsp::Eq::new(rate, &[Band::new(Filter::HighShelf, 3000.0, 0.7, k(x) * 9.0), Band::new(Filter::LowShelf, 200.0, 0.7, -k(x) * 3.0)]))),
-                Tremolo if on => v.push(Box::new(dsp::Tremolo::new(rate, 4.5, x as f32 / 130.0))),
-                Chorus if on => {
-                    let mut c = dsp::Chorus::new(rate);
-                    c.mix = x as f32 / 200.0;
-                    v.push(Box::new(c));
-                }
-                Drive if on => v.push(Box::new(dsp::Drive::new(rate, dsp::Shape::Soft, x as f32 * 0.25, 7000.0, -(x as f32) * 0.12))),
+                Tone if x != 50 => v.push(Box::new(plugin::points(rate, &[(2.0, 3000.0, k(x) * 9.0, 1.0), (1.0, 200.0, -k(x) * 3.0, 1.0)]))),
+                Tremolo if on => v.push(Box::new(plugin::sway(rate, 3.0, 4.5, x as f32 / 1.3, 1.0, &[("largo", 0.0)]))),
+                Chorus if on => v.push(Box::new(plugin::sway(rate, 0.0, 0.8, 50.0, x as f32 / 200.0, &[]))),
+                // Spinge poco: basta il calcolo diretto, che pesa un terzo.
+                Drive if on => v.push(Box::new(prisma::audio::fx::ready("saturazione", rate, bpm, 1.0, &[("tipo", 1.0), ("spinta", x as f32 * 0.25), ("precisione", 1.0)]))),
                 Crush if x > 50 => v.push(Box::new(dsp::Crusher::new(16.0 - (x - 50) as f32 / 5.0, 1.0 + (x - 50) as f32 / 12.0))),
-                Comp if on => {
-                    let mut c = dsp::Compressor::new(rate);
-                    (c.threshold, c.ratio, c.makeup) = (-(x as f32) * 0.3, 1.5 + x as f32 / 25.0, x as f32 * 0.08);
-                    v.push(Box::new(c));
-                }
+                Comp if on => v.push(Box::new(plugin::squeeze(rate, [-(x as f32) * 0.3, 1.5 + x as f32 / 25.0, 10.0, 120.0, x as f32 * 0.08]))),
                 _ => {}
             }
         }
     }
     let f = &t.fx;
     if let Some(a) = f.amp {
-        let mut m = match a.model {
-            0 => dsp::Amp::clean(rate),
-            1 => dsp::Amp::crunch(rate),
-            2 => dsp::Amp::lead(rate),
-            _ => dsp::Amp::bass(rate),
-        };
-        m.drive.gain = db(a.gain as f32 * 0.4);
-        m.drive.level = db(-(a.gain as f32) * 0.18);
-        m.tone(k(a.bass) * 12.0, k(a.mid) * 12.0, k(a.treble) * 12.0, k(a.presence) * 12.0);
-        m.master = db((a.master as f32 - 60.0) * 0.3);
-        v.push(Box::new(m));
+        v.push(plugin::head(rate, a.model, [a.gain, a.bass, a.mid, a.treble, a.presence, a.master].map(|x| x as f32)));
     }
     if f.eq_on {
         v.push(Box::new(eq(f, rate)));
     }
     if f.comp > 0 {
-        let mut c = dsp::Compressor::new(rate);
-        (c.threshold, c.ratio, c.makeup) = (-(f.comp as f32) * 0.3, 1.5 + f.comp as f32 / 20.0, f.comp as f32 * 0.1);
-        v.push(Box::new(c));
+        v.push(Box::new(plugin::squeeze(rate, [-(f.comp as f32) * 0.3, 1.5 + f.comp as f32 / 20.0, 10.0, 120.0, f.comp as f32 * 0.1])));
     }
     v.extend(plugin::effects(&t.fxs, rate, bpm));
     v
 }
 
 /// EQ a quattro bande della traccia (anche per disegnare la curva).
-pub fn eq(f: &Fx, rate: f32) -> dsp::Eq {
-    let kinds = [Filter::LowShelf, Filter::Peak, Filter::Peak, Filter::HighShelf];
-    let bands: Vec<Band> = (0..4).map(|i| Band::new(kinds[i], EQ_HZ[i], if i % 3 == 0 { 0.7 } else { 1.0 }, f.eq[i] as f32)).collect();
-    dsp::Eq::new(rate, &bands)
+pub fn eq(f: &Fx, rate: f32) -> prisma::audio::fx::Fx {
+    let shape = [1.0, 0.0, 0.0, 2.0];
+    let bands: [_; 4] = core::array::from_fn(|i| (shape[i], EQ_HZ[i], f.eq[i] as f32, if i % 3 == 0 { 1.0 } else { 1.4 }));
+    plugin::points(rate, &bands)
 }
 
 /// Volume del fader (0..=100, 80 = 0 dB, 100 = +6 dB) in guadagno.
@@ -543,6 +524,8 @@ type Auto = (usize, Vec<(u64, f32, f32)>);
 pub struct Engine {
     pub rate: u32,
     mix: Mixer,
+    /// Di quanti fotogrammi il suono arriva dopo la testina, per gli effetti che guardano avanti.
+    late: u64,
     bpm: u32,
     /// Tick per battuta e per battito.
     bar: u32,
@@ -581,13 +564,9 @@ impl Engine {
         // bus 0: riverbero, bus 1: eco
         let _ = mix.add_bus();
         let _ = mix.add_bus();
-        let mut rev = dsp::Reverb::new(fr);
-        (rev.wet, rev.dry, rev.room, rev.damp) = (0.9, 0.0, 0.78, 0.45);
-        mix.buses[0].fx.push(Box::new(rev));
-        let echo_s = song.echo_time.max(1) as f32 * 15.0 / song.bpm.max(1) as f32;
-        let mut d = dsp::Delay::new(fr, 2.0, echo_s.min(2.0), song.echo_fb.min(90) as f32 / 100.0, 1.0);
-        d.set_damp(4500.0);
-        mix.buses[1].fx.push(Box::new(d));
+        mix.buses[0].fx.push(Box::new(plugin::hall(fr, 0.78, 0.45, 1.0)));
+        mix.buses[0].gain = 2.0;
+        mix.buses[1].fx.push(Box::new(plugin::echo(fr, bpm, song.echo_time.max(1) as f32, song.echo_fb.min(90) as f32, 4500.0, 1.0)));
         let mut map = Vec::new();
         let mut auto = Vec::new();
         let mut keys = None;
@@ -659,11 +638,12 @@ impl Engine {
         }
         let m = &song.master;
         mix.master.fx = effects(m, fr, bpm);
-        mix.master.fx.push(Box::new(dsp::Limiter::new(fr, -1.0, 1.5, 80.0)));
+        mix.master.fx.push(Box::new(plugin::ceiling(fr, 0.0, -1.0, 80.0)));
+        let late = mix.align() as u64;
         mix.master.gain = gain(m.vol);
         let master_auto = m.auto_vol.iter().map(|p| (to_f(p.0), gain(p.1))).collect();
         let cycle = song.cycle_on.then(|| (to_f(song.cycle.0 * song.bar()), to_f(song.cycle.1 * song.bar()))).filter(|c| c.1 > c.0);
-        Engine { rate, mix, bpm: song.bpm.max(1), bar: song.bar(), beat: song.beat(), map, auto, master_auto, master_gain: gain(m.vol), cycle, click: song.click, count: 0, keys, l: vec![0.0; BLOCK], r: vec![0.0; BLOCK], tick_ph: (u64::MAX, 0, 0.0) }
+        Engine { rate, mix, late, bpm: song.bpm.max(1), bar: song.bar(), beat: song.beat(), map, auto, master_auto, master_gain: gain(m.vol), cycle, click: song.click, count: 0, keys, l: vec![0.0; BLOCK], r: vec![0.0; BLOCK], tick_ph: (u64::MAX, 0, 0.0) }
     }
 
     fn frames(&self, t: u32) -> u64 {
@@ -717,7 +697,7 @@ impl Engine {
                         n = n.min((b - pos) as usize);
                     }
                 }
-                self.automate(self.mix.pos());
+                self.automate(self.mix.pos().saturating_sub(self.late));
                 let p = self.mix.pos();
                 self.mix.render(&mut self.l[..n], &mut self.r[..n]);
                 if self.click {
@@ -763,11 +743,11 @@ impl Engine {
     }
 
     /// Metronomo: un "tic" breve sui battiti, più acuto sul primo della battuta.
-    fn clicks(&mut self, from: u64, n: usize, counting: bool) {
+    fn clicks(&mut self, pos: u64, n: usize, counting: bool) {
         let beat = self.frames(self.beat).max(1);
         let len = self.rate as u64 / 40;
         for i in 0..n {
-            let f = from + i as u64;
+            let Some(f) = (pos + i as u64).checked_sub(self.late) else { continue };
             let (b, k) = (f / beat, f % beat);
             if k >= len {
                 continue;
@@ -803,8 +783,9 @@ pub fn render_at(song: &Song, rate: u32) -> Pcm {
 pub fn render_with(song: &Song, rate: u32, bank: &mut Bank) -> Pcm {
     let s = Song { cycle_on: false, click: false, ..song.clone() };
     let mut e = Engine::with(&s, rate, None, bank);
-    let mut data = vec![0i16; length(&s, rate) as usize * 2];
+    let mut data = vec![0i16; (length(&s, rate) + e.late) as usize * 2];
     e.render(&mut data);
+    data.drain(..e.late as usize * 2);
     Pcm { rate, channels: 2, data }
 }
 

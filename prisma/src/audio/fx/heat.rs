@@ -132,7 +132,7 @@ impl Core for Heat {
             let mut under = [0.0; 2];
             if v[1] > 20.0 {
                 let [a, b, c, d, _] = &mut self.cut;
-                let mut two = |f: &mut Biquad, g: &mut Biquad| [0, 1].map(|c| g.tick(c, f.tick(c, x[c])));
+                let two = |f: &mut Biquad, g: &mut Biquad| [0, 1].map(|c| g.tick(c, f.tick(c, x[c])));
                 let (low, high) = (two(a, b), two(c, d));
                 x = high;
                 under = self.late.tick(low);

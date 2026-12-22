@@ -206,6 +206,9 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if cfg!(feature = "usbnet-test") {
             crate::usbnet::test();
         }
+        if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
+            crate::ar9271::test();
+        }
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();

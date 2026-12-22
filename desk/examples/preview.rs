@@ -2149,7 +2149,7 @@ fn main() {
                 cpu_detail: "x86-64-v3 · AVX2 · cache 12 MB".into(),
                 cores: 8,
                 ram_mb: 15900,
-                gpus: vec!["Intel 8086:9a49".into()],
+                gpus: vec![("Intel 8086:9a49".into(), 412)],
                 audio: vec!["Realtek ALC256".into()],
                 arch: "x86-64",
             }
@@ -3011,6 +3011,12 @@ fn main() {
             d.key(Key::Enter, Mods::NONE);
             d.settle();
             shot(&mut d, &dir, &format!("inizio_{n}_modello"));
+            if k == AppKind::Documents {
+                // Tutto scelto: gli strumenti restano sotto l'intestazione, col testo che le scorre dietro.
+                d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+                d.settle();
+                shot(&mut d, &dir, "inizio_carta_tutto");
+            }
         }
     }
     if want("colore") {
@@ -3019,7 +3025,7 @@ fn main() {
         d.open(AppKind::Documents, None);
         d.settle();
         d.type_text("Il laboratorio apre alle nove. Le bobine rosse si preparano prima.");
-        (0..23).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
+        (0..20).for_each(|_| _ = d.key(Key::Left, Mods::NONE));
         (0..5).for_each(|_| _ = d.key(Key::Left, Mods { shift: true, ..Mods::NONE }));
         d.settle();
         shot(&mut d, &dir, "colore_accanto");
@@ -3064,10 +3070,12 @@ fn main() {
             d.key(Key::Esc, Mods::NONE);
         }
         d.settle();
+        // La scheda a destra scende accanto all'ultima nota: stessa altezza, e quanti punti in mezzo.
+        let (x, y) = if d.w > 1000 { (1000, 365) } else { (x, y) };
         d.pointer(x, y);
         tasto(&mut d, true);
         for k in 0..=17 {
-            d.pointer(x + k * 2, y + k * 5);
+            d.pointer(x + k / 8, y + k * 105 / 17);
         }
         shot(&mut d, &dir, "colore_guide");
         tasto(&mut d, false);

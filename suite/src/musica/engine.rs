@@ -436,7 +436,7 @@ impl<K: Clone> Engine<K> {
 /// Brano di esempio sintetizzato (per la libreria dimostrativa): tonalità, tempo, accordi e
 /// strumenti dipendono dal seme; `style` 0 calmo (piano e archi), 1 pop, 2 elettronico.
 pub fn demo(seed: u32, secs: u32, style: u8, rate: u32) -> Src {
-    use prisma::audio::dsp::Limiter;
+    use prisma::audio::fx;
     use prisma::audio::synth::*;
     let mut rng = prisma::audio::math::Rng(seed.wrapping_mul(2654435761) | 1);
     let bpm = [72u64, 104, 122][style as usize % 3] + (rng.bits() % 12) as u64;
@@ -499,7 +499,7 @@ pub fn demo(seed: u32, secs: u32, style: u8, rate: u32) -> Src {
             add(Box::new(Kit::new(fs)), drums, 0.55, 0.0);
         }
     }
-    m.master.fx.push(Box::new(Limiter::new(fs, -1.0, 1.5, 80.0)));
+    m.master.fx.push(Box::new(fx::ready("limitatore", fs, bpm as f32, 1.0, &[])));
     Src::Synth(Box::new(m), secs as u64 * rate as u64)
 }
 

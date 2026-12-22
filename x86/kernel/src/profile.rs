@@ -216,9 +216,14 @@ fn gpu(d: pci::Dev) -> Gpu {
     Gpu { vendor: d.vendor, device, bar_bytes, link_gen, link_width, chip }
 }
 
-/// Nome per il log e per «Informazioni», dal catalogo di tutte le famiglie (docs/gpu-famiglie.md).
+/// La scheda nel catalogo di tutte le famiglie (docs/gpu-famiglie.md).
+fn known(g: &Gpu) -> Option<catalog::Found> {
+    catalog::nvidia(g.chip).filter(|_| g.vendor == 0x10de).or_else(|| catalog::pci(g.vendor, g.device))
+}
+
+/// Nome per il log e per «Informazioni».
 fn gpu_name(g: &Gpu) -> alloc::string::String {
-    match catalog::nvidia(g.chip).filter(|_| g.vendor == 0x10de).or_else(|| catalog::pci(g.vendor, g.device)) {
+    match known(g) {
         Some(f) => alloc::format!("{f}"),
         None => alloc::format!("{} {:04x}:{:04x}", pcid::vendor_name(g.vendor), g.vendor, g.device),
     }
@@ -254,7 +259,7 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
             d += &alloc::format!(" · cache {c} KB");
         }
         out.cpu_detail = d;
-        out.gpus = hw.gpus().map(gpu_name).collect();
+        out.gpus = hw.gpus().map(|g| (gpu_name(g), known(g).map_or(0, |f| crate::gpus::speed(f.chip.unwrap_or(f.family.name))))).collect();
     }
     out
 }

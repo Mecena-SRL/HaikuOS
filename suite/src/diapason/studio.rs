@@ -519,11 +519,13 @@ fn lufs(p: &Pcm) -> (f32, f32) {
 
 /// Assistente di mastering: misura il mix, corregge l'equilibrio tonale (±4 dB),
 /// comprime con dolcezza e porta la loudness all'obiettivo con il limitatore a -1 dBTP.
-/// Scrive la catena sul master e ritorna il resoconto.
+/// Scrive la catena sul master, ne riporta il volume a 0 dB e ritorna il resoconto.
 pub fn master(song: &mut Song, bank: &mut Bank, style: usize) -> MasterReport {
     let (name, target) = MASTER_STYLES[style.min(MASTER_STYLES.len() - 1)];
     let rate = 22_050;
     song.master.fxs.retain(|s| !matches!(s.id.as_str(), "eq" | "comp" | "limiter"));
+    // Il volume del master sta dopo il limitatore: abbassato, costringerebbe a schiacciare il brano per arrivare all'obiettivo.
+    song.master.vol = 80;
     let dry = render_with(song, rate, bank);
     let (before, _) = lufs(&dry);
     let bal = balance(&dry);
@@ -544,13 +546,18 @@ pub fn master(song: &mut Song, bank: &mut Bank, style: usize) -> MasterReport {
     let mut gain = 0.0f32;
     let mut after = before;
     let mut peak = 0.0;
-    // tre passate: le successive correggono l'errore (il limitatore rende la risposta meno che lineare)
-    for k in 0..3 {
-        gain = (gain + (target - after) * if k == 0 { 1.0 } else { 1.4 }).clamp(0.0, 18.0);
+    // tre passate: ognuna impara quanto rende un dB in più, perché il limitatore ne mangia una parte
+    let mut yields = 1.0f32;
+    for _ in 0..3 {
+        let (was, had) = (gain, after);
+        gain = (gain + (target - after) / yields).clamp(0.0, 18.0);
         lim.vals = vec![gain, -1.0, 80.0];
         song.master.fxs = vec![e.clone(), c.clone(), lim.clone()];
         let wet = render_with(song, rate, bank);
         (after, peak) = lufs(&wet);
+        if gain - was > 0.1 {
+            yields = ((after - had) / (gain - was)).clamp(0.3, 1.0);
+        }
     }
     MasterReport { before, after, peak_db: peak, eq, gain }
 }
