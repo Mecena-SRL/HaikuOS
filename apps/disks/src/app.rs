@@ -154,7 +154,8 @@ pub enum Dialog {
     Unlock { name: String, pass: String },
     /// Aggiunta di un disco al pool: partizioni vuote candidate (disco, GUID, nome) e la scelta.
     /// `replace`: il disco mancante del pool di cui prende il posto.
-    AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize> },
+    /// `spare`: entra come disco di scorta.
+    AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize>, spare: bool },
     /// Nuova protezione (indice in `Protection::ALL`) di un volume esistente.
     Protect { name: String, prot: usize },
     /// Conferma della rimozione del disco `n` dal pool.
@@ -380,12 +381,12 @@ impl App {
         if choices.is_empty() {
             return self.err("Nessuna partizione vuota: in un disco crea una partizione con formato «Nessuno», poi torna qui");
         }
-        self.dialog = Dialog::AddDisk { choices, pick: 0, replace };
+        self.dialog = Dialog::AddDisk { choices, pick: 0, replace, spare: false };
     }
 
     /// Il disco del pool scelto, se manca: «Aggiungi» diventa «Sostituisci».
     pub fn replacing(&self) -> Option<usize> {
-        self.pool.devs.get(self.dev).is_some_and(|d| d.failed).then_some(self.dev)
+        self.pool.devs.get(self.dev).is_some_and(|d| d.failed && !d.spare).then_some(self.dev)
     }
 
     fn protect(&mut self) {
@@ -393,7 +394,7 @@ impl App {
         if self.pool.failed() > 0 {
             return self.err("Manca un disco: sostituiscilo prima di cambiare protezione");
         }
-        let prot = Protection::ALL.iter().position(|p| *p == v.protection).unwrap_or(0);
+        let prot = Protection::ALL.iter().position(|p| *p == v.to.unwrap_or(v.protection)).unwrap_or(0);
         self.dialog = Dialog::Protect { name: v.name.clone(), prot };
     }
 
@@ -413,7 +414,7 @@ impl App {
                 self.mode = Mode::Pool;
                 self.status = None;
                 // Se manca un disco si parte da quello: è la cosa da sistemare.
-                if let Some(i) = self.pool.devs.iter().position(|d| d.failed) {
+                if let Some(i) = self.pool.devs.iter().position(|d| d.failed && !d.spare) {
                     self.dev = i;
                 }
                 return;
@@ -430,8 +431,10 @@ impl App {
             (Tool::Delete, Mode::Pool) => {
                 match self.pool.devs.get(self.dev) {
                     None => self.err("Scegli un disco del pool"),
-                    Some(d) if d.failed => self.err("Questo disco manca: sostituiscilo con uno nuovo"),
-                    Some(_) if self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
+                    Some(d) if d.leaving => self.pool_reqs.push(PoolReq::KeepDisk),
+                    Some(_) if self.pool.leaving() => self.err("Un altro disco sta uscendo dal pool: aspetta che finisca"),
+                    Some(d) if d.spare => self.dialog = Dialog::RemoveDev(self.dev),
+                    Some(d) if !d.failed && self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
                     Some(_) => self.dialog = Dialog::RemoveDev(self.dev),
                 }
                 return;
@@ -609,7 +612,7 @@ impl App {
                 match self.pool.check_new(&n, p) {
                     _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
                     Ok(()) => {
-                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false });
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false, to: None });
                         self.vol = self.pool.vols.len() - 1;
                         let locked = if passphrase.is_some() { ", cifrato" } else { "" };
                         self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });
@@ -633,7 +636,8 @@ impl App {
             }
             (Dialog::AddDisk { choices, pick, .. }, Action::NextFormat | Action::Size(1)) => *pick = (*pick + 1) % choices.len().max(1),
             (Dialog::AddDisk { choices, pick, .. }, Action::Size(_)) => *pick = (*pick + choices.len().max(1) - 1) % choices.len().max(1),
-            (Dialog::AddDisk { choices, pick, replace }, Action::Ok) => {
+            (Dialog::AddDisk { replace: None, spare, .. }, Action::NextProtection) => *spare = !*spare,
+            (Dialog::AddDisk { choices, pick, replace, spare }, Action::Ok) => {
                 if let Some(&(di, g, ref label)) = choices.get(*pick) {
                     let label = label.clone();
                     let d = &mut self.disks[di];
@@ -644,6 +648,7 @@ impl App {
                         Ok(()) => {
                             self.pool_reqs.push(match *replace {
                                 Some(n) => PoolReq::ReplaceDisk { n, disk: di, guid: g },
+                                None if *spare => PoolReq::AddSpare { disk: di, guid: g },
                                 None => PoolReq::AddDisk { disk: di, guid: g },
                             });
                             self.info(format!("Aggiungo al pool: {label}"));
@@ -659,7 +664,7 @@ impl App {
                 if p.fit(disks) == Fit::Impossible {
                     self.err(p.explain(disks));
                 } else {
-                    if self.pool.vols.iter().any(|v| v.name == *name && v.protection != p) {
+                    if self.pool.vols.iter().any(|v| v.name == *name && v.to.unwrap_or(v.protection) != p) {
                         self.pool_reqs.push(PoolReq::Protect { name: name.clone(), protection: p });
                     }
                     keep = false;

@@ -123,8 +123,9 @@ pub struct DevSlot {
     pub tier: Tier,
     /// Dispositivo tolto dal pool: l'indice resta (i DVA vecchi passano dalla rilocazione).
     pub removed: bool,
-    /// Nessuna nuova allocazione (svuotamento in corso).
-    pub noalloc: bool,
+    /// Sta uscendo dal pool: si svuota, e niente di nuovo ci va sopra. Scritto nel superblocco: dopo un
+    /// riavvio lo svuotamento riprende.
+    pub leaving: bool,
     /// Guasto a sistema acceso: non si scrive più (né dati né superblocchi). Le letture si tentano
     /// ancora, per ciò che sta solo lì, finché non ne falliscono `READ_TRIES`.
     pub failed: bool,
@@ -133,6 +134,14 @@ pub struct DevSlot {
     sole: bool,
     /// Guastato nella transazione aperta.
     just_failed: bool,
+    /// Disco di scorta: collegato e controllato, ma vuoto finché non prende il posto di uno rotto.
+    pub spare: bool,
+    /// Gli mancano ancora blocchi (appena sostituito, o tornato dopo un'assenza). Scritto nel
+    /// superblocco: dopo un riavvio la ricostruzione ricomincia.
+    pub rebuilding: bool,
+    /// Mappa rifatta con dataset illeggibili per dischi che possono tornare: i loro blocchi
+    /// risultano liberi per sbaglio, quindi qui non si alloca.
+    pub partial: bool,
     /// Fine dell'area allocabile (riduzione in corso).
     pub limit: u64,
     /// Bitmap persistita (stato dell'ultimo commit più le modifiche della txg aperta).
@@ -157,11 +166,14 @@ impl DevSlot {
             guid,
             tier: Tier::Fast,
             removed: false,
-            noalloc: false,
+            leaving: false,
             failed: false,
             read_errs: 0,
             sole: false,
             just_failed: false,
+            spare: false,
+            rebuilding: false,
+            partial: false,
             limit: blocks - LABEL,
             persist: Bitmap::new(blocks),
             avail: Bitmap::new(blocks),
@@ -189,7 +201,11 @@ impl DevSlot {
         }
     }
     fn usable(&self) -> bool {
-        self.alive() && !self.noalloc
+        self.active() && !self.leaving && !self.partial
+    }
+    /// Vivo e con dati (non di scorta).
+    pub fn active(&self) -> bool {
+        self.alive() && !self.spare
     }
     /// Collegato, nel pool e non guasto.
     pub fn alive(&self) -> bool {
@@ -271,6 +287,9 @@ pub struct Io {
     pub heat: BTreeMap<u64, u32>,
     /// TRIM automatico dei blocchi liberati (dopo la quarantena).
     pub autotrim: bool,
+    /// Blocchi liberati da quando è cominciato il giro di verifica in corso (`Pool::pass_step`):
+    /// i loro indirizzi possono già contenere altro, il giro li salta.
+    pub dropped: Option<BTreeSet<(u64, u64)>>,
 }
 
 /// Blocco pronto da scrivere: contenuto memorizzato e puntatore senza indirizzi.
@@ -286,6 +305,10 @@ pub struct SbDev {
     pub top: (u64, [u8; 32]),
     pub tier: Tier,
     pub removed: bool,
+    pub spare: bool,
+    pub rebuilding: bool,
+    pub partial: bool,
+    pub leaving: bool,
 }
 
 pub struct SuperBlock {
@@ -412,6 +435,7 @@ impl Io {
             reshape_dirty: BTreeSet::new(),
             heat: BTreeMap::new(),
             autotrim: true,
+            dropped: None,
         }
     }
 
@@ -443,13 +467,13 @@ impl Io {
     }
 
     pub fn has_tiers(&self) -> bool {
-        let live = || self.devs.iter().filter(|s| s.alive());
+        let live = || self.devs.iter().filter(|s| s.active());
         live().any(|s| s.tier == Tier::Fast) && live().any(|s| s.tier == Tier::Slow)
     }
 
     /// Occupazione percentuale del livello veloce (100 se non ci sono dischi veloci).
     pub fn fast_used_pct(&self) -> u64 {
-        let (u, t) = self.devs.iter().filter(|s| s.alive() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
+        let (u, t) = self.devs.iter().filter(|s| s.active() && s.tier == Tier::Fast).fold((0, 0), |(u, t), s| (u + s.blocks - s.free, t + s.blocks));
         if t == 0 { 100 } else { u * 100 / t }
     }
 
@@ -492,7 +516,7 @@ impl Io {
         if self.devs[d].failed {
             return true;
         }
-        if !self.devs.iter().enumerate().any(|(i, s)| i != d && s.alive()) {
+        if !self.devs.iter().enumerate().any(|(i, s)| i != d && s.active()) {
             return false;
         }
         let s = &mut self.devs[d];
@@ -633,6 +657,9 @@ impl Io {
     /// mai spostato: subito riusabile. Altrimenti in quarantena per `QUARANTINE` transazioni.
     pub fn free(&mut self, p: &BlockPtr) {
         let key = (p.id(), p.birth);
+        if let Some(l) = self.dropped.as_mut() {
+            l.insert(key);
+        }
         if let Some(q) = self.reshape.remove(&key) {
             self.reshape_dirty.insert(key);
             for d in q.dvas() {
@@ -1239,12 +1266,17 @@ impl Io {
         let s = &mut self.devs[d];
         let guid = s.guid;
         let (tier, failed, sole, just) = (s.tier, s.failed, s.sole, s.just_failed);
+        let (leaving, spare, rebuilding, partial) = (s.leaving, s.spare, s.rebuilding, s.partial);
         let dev = s.dev.take();
         *s = DevSlot::new(dev, blocks, guid);
         s.tier = tier;
         s.failed = failed;
         s.sole = sole;
         s.just_failed = just;
+        s.leaving = leaving;
+        s.spare = spare;
+        s.rebuilding = rebuilding;
+        s.partial = partial;
         let lim = (used.0.len() as u64 * 64).min(blocks - LABEL);
         for i in LABEL..lim {
             if used.get(i) {
@@ -1267,7 +1299,9 @@ impl Io {
         w.bytes(MAGIC).u32(VERSION).u64(self.txg).bytes(&self.guid).u8(self.devs.len() as u8).u8(me as u8);
         meta.encode(&mut w);
         for s in &self.devs {
-            w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1).u8(s.tier as u8).u8(s.removed as u8);
+            w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1).u8(s.tier as u8);
+            // Un disco tolto vale sempre 1: così lo leggono anche le versioni senza gli altri segni.
+            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 });
         }
         w.0.resize(BS - 32, 0);
         let h = blake3::hash(&w.0);
@@ -1290,13 +1324,10 @@ impl Io {
         let meta = BlockPtr::decode(&mut r).ok()?;
         let mut devs = Vec::new();
         for _ in 0..n.min(MAX_DEVS) {
-            devs.push(SbDev {
-                blocks: r.u64().ok()?,
-                guid: r.arr::<16>().ok()?,
-                top: (r.u64().ok()?, r.arr::<32>().ok()?),
-                tier: if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast },
-                removed: r.u8().ok()? == 1,
-            });
+            let (blocks, guid, top) = (r.u64().ok()?, r.arr::<16>().ok()?, (r.u64().ok()?, r.arr::<32>().ok()?));
+            let tier = if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast };
+            let f = r.u8().ok()?;
+            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
         }
         Some((SuperBlock { txg, guid, meta, devs }, me))
     }
@@ -1337,7 +1368,8 @@ impl Io {
         for d in 0..self.devs.len() {
             if self.devs[d].alive() {
                 if self.devs[d].dev.as_mut().map_or(false, |dv| dv.flush().is_ok()) {
-                    ok += 1;
+                    // La scorta non ha dati: da sola non rende sicuro niente.
+                    ok += self.devs[d].active() as u32;
                 } else {
                     // Ciò che era nella sua cache può essere perso: non si ritenta (la seconda
                     // barriera può riuscire a vuoto), il disco va fuori.
@@ -1349,7 +1381,7 @@ impl Io {
             return Err(Error::Io);
         }
         // Due dischi usciti insieme possono superare la tolleranza di blocchi appena scritti.
-        let mut lost = self.devs.iter().filter(|s| s.just_failed).count() > 1;
+        let mut lost = self.devs.iter().filter(|s| s.just_failed && !s.spare).count() > 1;
         for s in self.devs.iter_mut() {
             lost |= core::mem::take(&mut s.sole) && s.just_failed;
             s.just_failed = false;
@@ -1372,7 +1404,7 @@ impl Io {
                     }
                 }
                 if w > 0 && dev.flush().is_ok() {
-                    durable += 1;
+                    durable += !s.spare as u32;
                 } else {
                     dead.push(d);
                 }
@@ -1409,7 +1441,12 @@ impl Io {
 
     /// Spazio (liberi, totali) in blocchi su tutti i dispositivi presenti.
     pub fn space(&self) -> (u64, u64) {
-        self.devs.iter().filter(|s| s.alive()).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+        self.devs.iter().filter(|s| s.active() && !s.leaving).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+    }
+
+    /// Dischi su cui si scrive.
+    pub fn targets(&self) -> usize {
+        self.devs.iter().filter(|d| d.active() && !d.leaving).count()
     }
 
     /// Blocchi occupati dalla space map (per la marcatura nel GC e nella verifica).
@@ -1498,6 +1535,16 @@ impl Io {
         let b = dev.blocks();
         let mut s = DevSlot::new(Some(dev), b, guid);
         s.tier = tier;
+        // Il posto di un disco tolto si riusa: nessun blocco vivo ci sta più, e i puntatori vecchi
+        // si distinguono dai nuovi per la nascita, come quando si riusa un indirizzo.
+        if let Some(i) = self.devs.iter().position(|d| d.removed) {
+            self.pending_free.retain(|x| x.0 as usize != i);
+            for (_, l) in self.quarantine.iter_mut() {
+                l.retain(|x| x.0 as usize != i);
+            }
+            self.devs[i] = s;
+            return i;
+        }
         self.devs.push(s);
         self.devs.len() - 1
     }

@@ -73,6 +73,7 @@ mod elastic;
 mod user;
 mod unimem;
 mod kpti;
+mod spectre;
 mod linux;
 mod linuxnet;
 mod mkbell;
@@ -144,6 +145,9 @@ pub extern "C" fn kmain() -> ! {
         // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
+    let s = spectre::init();
+    kprintln!(if s.direct { "[ok] Spectre: salti del kernel protetti dalla CPU" } else { "[ok] Spectre: salti del kernel protetti da retpoline" });
+    kprintln!(if s.ibpb { "[ok] Spectre: barriera tra un programma e l'altro" } else { "[avviso] Spectre: CPU o microcodice senza barriera tra programmi" });
     match paging::harden() {
         Ok(nx) => {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
@@ -276,6 +280,7 @@ pub extern "C" fn kmain() -> ! {
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
     }
+    console::puts(if user::spectre_selftest() { "[ok] Spectre: barriera a ogni cambio di programma\n" } else { "[ERRORE] Spectre: barriera a ogni cambio di programma\n" });
     if kpti::on() {
         match user::kpti_selftest() {
             Some((n, k)) => {
@@ -381,6 +386,8 @@ pub extern "C" fn kmain() -> ! {
             None => console::puts("[ERRORE] monolite dall'uso\n"),
         }
     }
+    // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
+    cpumk::flow_selftest();
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
@@ -476,8 +483,10 @@ pub extern "C" fn kmain() -> ! {
             #[cfg(feature = "prova-s3")]
             {
                 console::puts("[acpi] sospensione S3\n");
+                let before = cpumk::s3_begin();
                 console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();
@@ -557,6 +566,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                cpumk::organize();
                 unimem::idle();
                 if shell.fs_dirty {
                     shell.fs_dirty = false;

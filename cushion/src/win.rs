@@ -68,9 +68,9 @@ const STUBS: u64 = 4096 * STUB;
 /// disturbare il sistema; le serrature ci arrivano solo se occupate.
 fn fast(name: &str) -> &'static [u8] {
     match name {
-        // and ecx, 63 ; mov rax, gs:[rcx*8 + SLOTS] ; mov dword gs:[LAST], 0 ; ret
+        // and ecx, 63 ; mov rax, gs:[rcx*8 + 0x1480] ; mov dword gs:[LAST], 0 ; ret
         "TlsGetValue" | "FlsGetValue" => b"\x83\xE1\x3F\x65\x48\x8B\x04\xCD\x80\x14\0\0\x65\xC7\x04\x25\x68\0\0\0\0\0\0\0\xC3",
-        // and ecx, 63 ; mov gs:[rcx*8 + SLOTS], rdx ; mov eax, 1 ; ret
+        // and ecx, 63 ; mov gs:[rcx*8 + 0x1480], rdx ; mov eax, 1 ; ret
         "TlsSetValue" | "FlsSetValue" => b"\x83\xE1\x3F\x65\x48\x89\x14\xCD\x80\x14\0\0\xB8\x01\0\0\0\xC3",
         // mov eax, gs:[LAST] ; ret
         "GetLastError" => b"\x65\x8B\x04\x25\x68\0\0\0\xC3",
@@ -95,9 +95,8 @@ fn fast(name: &str) -> &'static [u8] {
 /// Maniglia sbagliata, e anche «questo processo»; `THIS` è «questo thread».
 const BAD: u64 = u64::MAX;
 const THIS: u64 = u64::MAX - 1;
-/// `TEB`: ultimo errore, dati per thread.
+/// `TEB`: ultimo errore.
 const LAST: u64 = 0x68;
-const SLOTS: u64 = 0x1480;
 /// Pagina che Windows mostra a tutti i programmi: ore e versione. Alcuni (Go) la leggono da soli.
 const SHARED: u64 = 0x7FFE_0000;
 /// Versione che si dichiara: Windows 10 22H2.

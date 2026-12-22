@@ -102,6 +102,7 @@ pub const CMDS: &[(&str, &str)] = &[
     ("unset", "unset NOME"),
     ("unzip", "unzip file.zip"),
     ("uptime", "uptime"),
+    ("vpn", "vpn [su | giù | tutto | scelte | importa file.conf | togli]"),
     ("wc", "wc [-lwcm] [file...]"),
     ("which", "which comando..."),
     ("whoami", "whoami"),
@@ -1198,6 +1199,29 @@ impl Sh {
                 }
                 for c in s {
                     io.say(&format!("{}  {}  router {}", c.nome, crate::net::ip(c.ip), c.router.map_or("-".into(), crate::net::ip)));
+                }
+            }
+            "vpn" => {
+                use crate::vpn;
+                match a.first().map(String::as_str) {
+                    Some("importa") => {
+                        let f = self.read(cx, &a[1..], io)?;
+                        let (nome, b) = f.first().ok_or("manca il file")?;
+                        let t = core::str::from_utf8(b).map_err(|_| "non è una configurazione WireGuard")?;
+                        vpn::importa(nome.rsplit('/').next().unwrap_or(nome), t)?;
+                    }
+                    Some("togli") => vpn::togli(),
+                    Some("su") => vpn::accendi(true),
+                    Some("giù" | "giu") => vpn::accendi(false),
+                    Some("tutto") if vpn::get().is_some_and(|v| !v.conf.intera()) => return Err("questa VPN non porta a tutta internet".into()),
+                    Some("tutto") => vpn::set_tutto(true),
+                    Some("scelte") => vpn::set_tutto(false),
+                    None => {}
+                    Some(x) => return Err(format!("non conosco «{x}»: su, giù, tutto, scelte, importa, togli")),
+                }
+                match vpn::get() {
+                    Some(v) => io.say(&format!("{}  {}:{}  {}\n{}\n{}", v.nome, v.conf.endpoint.0, v.conf.endpoint.1, vpn::descrivi(), vpn::dove(&v.conf), if vpn::tutto() { "per tutte le app" } else { "per le app che la scelgono e per le sue reti" })),
+                    None => io.say("nessuna VPN: vpn importa file.conf"),
                 }
             }
             "uptime" => {

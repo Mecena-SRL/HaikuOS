@@ -115,7 +115,7 @@ Su hardware vero tutto resta **da verificare**.
 
 Restano, in ordine:
 
-1. **Sicurezza:** Meltdown e MDS corretti (`x86/kernel/src/kpti.rs`, `docs/memory-security.md` §10). Restano Spectre v2 (IBRS/retpoline), L1TF e il microcodice, che il kernel non carica.
+1. **Sicurezza:** Meltdown, MDS, Spectre v1 (in parte) e v2, L1TF corretti (`x86/kernel/src/kpti.rs`, `spectre.rs`, `docs/memory-security.md` §10 e §11). Restano Retbleed e Inception, e il microcodice, che il kernel non carica.
 2. **Compatibilità, alta:** x86 a 32 bit al passo 1: `x86/kernel32` parte dalla stessa ISO su CPU con PAE e NX (decisione di Ivan del 9/12/2026, `docs/architecture.md` §8), con paging PAE e W^X, seriale e schermo. Mancano IDT, mappa memoria, `mk`/`sched`/`caps` e i driver.
 3. **Compatibilità, alta:** ARM64 legato a QEMU virt (indirizzi fissi di GIC, UART e RAM, solo GICv2, MPIDR Aff0 come indice dei core). Serve leggere il device tree: poi Raspberry Pi 4/5, telefoni e Apple Silicon (che vuole anche AIC, FIQ e m1n1).
 4. **Compatibilità, media:** firmware con x2APIC bloccato (Intel recenti): la discesa a xAPIC dà #GP. Serve l'x2APIC nativo (MSR).

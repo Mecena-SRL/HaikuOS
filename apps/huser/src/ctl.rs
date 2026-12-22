@@ -16,9 +16,12 @@ pub fn init() {
         return;
     }
     // 0xB: si ridisegnano quando cambiano misura e sentono il doppio clic.
-    let all: [(&str, Proc, u32, usize); 8] = [
+    let all: [(&str, Proc, u32, usize); 18] = [
         ("button", button, 0xB, 0), ("static", fixed, 0xB, 0), ("scrollbar", scroll::proc, 0xB, 0), ("edit", edit::proc, 0xB, 0),
         ("listbox", list::proc, 0xB, 0), ("combolbox", list::proc, 0xB, 0), ("combobox", combo::proc, 0xB, 0), ("#32770", dlg::DefDlgProcW, 8, 64),
+        ("msctls_statusbar32", bars::status, 0xB, 0), ("msctls_progress32", bars::progress, 0xB, 0), ("msctls_updown32", bars::updown, 0xB, 0), ("msctls_trackbar32", bars::track, 0xB, 0),
+        ("systabcontrol32", tabs::proc, 0xB, 0), ("toolbarwindow32", tools::proc, 0xB, 0), ("tooltips_class32", tips::proc, 0xB, 0),
+        ("sysheader32", header::proc, 0xB, 0), ("syslistview32", view::proc, 0xB, 0), ("systreeview32", tree::proc, 0xB, 0),
     ];
     for (name, proc, style, extra) in all {
         // SAFETY: solo numeri: la freccia, o la barretta del testo.
@@ -106,6 +109,16 @@ pub unsafe fn write(d: usize, t: &[u16], r: Rect, how: u32) -> i32 {
     // La lettera da premere non si sottolinea: su Windows compare solo con Alt.
     dc::SetBkMode(d, 1);
     text::draw(d, t, &mut { r }, how | 0x10_0000, 8)
+}
+/// Prende misure col carattere del controllo.
+pub unsafe fn sizing<T>(h: Hwnd, f: impl FnOnce(usize) -> T) -> T {
+    let d = paint::GetDC(h);
+    let font = st(|s| s.wnds.get(h).map_or(0, |w| w.font));
+    let old = if font != 0 { dc::SelectObject(d, font) } else { 0 };
+    let r = f(d);
+    if old != 0 { dc::SelectObject(d, old); }
+    paint::ReleaseDC(h, d);
+    r
 }
 pub unsafe fn measure(d: usize, t: &[u16], w: i32, how: u32) -> Rect {
     let mut r = Rect::size(w, 0);
@@ -196,6 +209,13 @@ pub fn is(h: Hwnd, class: &str) -> bool {
     st(|s| name(s, h).iter().copied().eq(class.encode_utf16()))
 }
 
+/// Un riquadro o una pagina di schede: non copre i controlli che ci stanno sopra, che sono suoi fratelli.
+pub unsafe fn around(h: Hwnd, d: usize) {
+    for r in st(|s| s.wnds.get(h).and_then(|w| s.wnds.get(w.parent).map(|p| p.kids.iter().filter(|&&k| k != h).filter_map(|&k| s.wnds.get(k)).filter(|k| k.style & WS_VISIBLE != 0).map(|k| k.r.at(-w.r.l, -w.r.t)).collect::<Vec<_>>())).unwrap_or_default()) {
+        dc::ExcludeClipRect(d, r.l, r.t, r.r, r.b);
+    }
+}
+
 unsafe fn click(h: Hwnd) {
     let on = send(h, 0xF0, 0, 0) as usize;
     match style(h) & 15 {
@@ -228,10 +248,7 @@ unsafe fn button_paint(h: Hwnd, d: usize, c: Rect) {
     let b = brush(h, if mark || kind == 7 { 0x138 } else { 0x135 }, d);
     let how = How { off, down: down || on != 0 && !mark, hot: false, focus, on, main: !mark && kind != 7 && dlg::is_main(h) };
     if kind == 7 {
-        // Un riquadro col suo nome: non copre i controlli che ci stanno dentro.
-        for r in st(|s| s.wnds.get(h).and_then(|w| s.wnds.get(w.parent).map(|p| p.kids.iter().filter(|&&k| k != h).filter_map(|&k| s.wnds.get(k)).filter(|k| k.style & WS_VISIBLE != 0).map(|k| k.r.at(-w.r.l, -w.r.t)).collect::<Vec<_>>())).unwrap_or_default()) {
-            dc::ExcludeClipRect(d, r.l, r.t, r.r, r.b);
-        }
+        around(h, d);
         let n = measure(d, &t, 0, 0x20);
         let r = Rect { t: if t.is_empty() { 0 } else { n.h() / 2 }, ..c };
         let ink = st(|s| s.ink(b));

@@ -589,6 +589,8 @@ pub enum Cursor {
     Cross,
     /// La freccia col più: portando con Ctrl si copia.
     Copy,
+    /// La freccia con l'anello che gira (a che punto è, 0..12): il foglio non risponde da 2 s.
+    Attesa(u8),
     ResizeH,
     ResizeV,
     ResizeD1,
@@ -822,6 +824,10 @@ pub trait App {
     fn carried(&self) -> Option<(Vec<Id>, Rect)> {
         None
     }
+    /// Vero se in (x, y) c'è un file che si può prendere.
+    fn si_porta(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
     /// Disegna in `r` la cosa presa, sollevata dentro il foglio: il sistema mette la carta sotto.
     fn paint_carried(&mut self, _cx: &mut Ctx, _p: &mut Painter, _r: Rect) {}
     /// La cartella in cui cadrebbe un file lasciato in (x, y), il riquadro da accendere, e vero se è
@@ -833,6 +839,10 @@ pub trait App {
     fn riceve(&mut self, _cx: &mut Ctx, _ids: &[Id], _dir: Id, _copia: bool) {}
     /// Un file o una cartella da aprire nella finestra già aperta (app a finestra unica, File). Falso se non lo prende.
     fn give(&mut self, _f: Id) -> bool {
+        false
+    }
+    /// Vero se l'app non risponde da 2 s: sul suo foglio il puntatore prende l'anello d'attesa.
+    fn attesa(&self) -> bool {
         false
     }
     /// Vero per le app che girano isolate (fuori dal kernel).

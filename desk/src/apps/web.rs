@@ -24,8 +24,9 @@ use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::Item;
 
-/// Apre una connessione (host, porta, tls). Fornita dal kernel.
-pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
+/// Apre una connessione (chi la chiede, host, porta, tls). Fornita dal kernel, che per `chi`
+/// segue la preferenza di rete (`crate::vie`).
+pub type NetFn = fn(&str, &str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
 
 static NET: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -34,7 +35,8 @@ pub fn set_net(f: NetFn) {
     NET.store(f as *mut (), Ordering::Relaxed);
 }
 
-pub struct Net;
+/// La rete per un'app: il nome con cui `crate::vie` tiene la sua preferenza.
+pub struct Net(pub &'static str);
 
 impl Connector for Net {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
@@ -44,14 +46,14 @@ impl Connector for Net {
         }
         // SAFETY: `p` arriva solo da `set_net`, che vi scrive un `NetFn`.
         let f: NetFn = unsafe { core::mem::transmute::<*mut (), NetFn>(p) };
-        f(host, port, tls)
+        f(self.0, host, port, tls)
     }
 }
 
 /// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
 pub fn fetch_text(url: &str) -> Option<String> {
     let u = web::url::Url::parse(url).ok()?;
-    let r = Client::new(Net).get(&u).ok()?;
+    let r = Client::new(Net(crate::vie::PASSWORD)).get(&u).ok()?;
     (r.status == 200).then(|| String::from_utf8_lossy(&r.body).into_owned())
 }
 
@@ -245,6 +247,8 @@ pub struct Web {
     nums: Vec<String>,
     side_r: [Rect; 4],
     client: Client<Net>,
+    /// Preferenza di rete con cui sono aperte le connessioni in attesa di `client`.
+    via: crate::vie::Via,
     bar: Bar,
     find: Option<Find>,
     /// Pagina disegnata una volta in pixel del dispositivo, con la firma (generazione,
@@ -327,7 +331,8 @@ impl Web {
         b.search_template = Some(SEARCH.into());
         let mut w = Web {
             b,
-            client: Client::new(Net).with_policies(),
+            client: Client::new(Net(crate::vie::BROWSER)).with_policies(),
+            via: crate::vie::get(crate::vie::BROWSER),
             shield: Shield::default(),
             side: None,
             slim: false,
@@ -1669,6 +1674,12 @@ impl App for Web {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         self.sync_store(cx);
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
+        // Cambiata la preferenza di rete: le connessioni tenute aperte sono su schede scelte prima.
+        let via = crate::vie::get(crate::vie::BROWSER);
+        if self.via != via {
+            self.via = via;
+            self.client.close_idle();
+        }
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
         // Animazioni CSS: un fotogramma ogni 50 ms finché durano, solo a scheda davanti.
