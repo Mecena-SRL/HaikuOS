@@ -27,6 +27,7 @@ pub mod part;
 pub mod par;
 pub mod ptr;
 pub mod rs;
+pub mod seal;
 pub mod send;
 pub mod simd;
 pub mod fold;
@@ -65,4 +66,6 @@ pub enum Error {
     TooBig,
     /// Una cartella non può finire dentro sé stessa.
     Loop,
+    /// Volume sigillato non ancora controllato, o diverso da ciò che è stato firmato.
+    BadSeal,
 }

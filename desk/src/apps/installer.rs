@@ -1,7 +1,7 @@
 //! Installa: la scheda di un'app `.hpk` (docs/package-format.md §5). Una pagina sola, come il disco di
 //! un'app sul Mac: l'icona si trascina su Applicazioni (o si preme Installa), oppure si apre
 //! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`. Senza un file si scrive il nome
-//! di un programma Linux o si incolla un link GitHub: loro, i `.deb`, i `.rpm` e i `.sh` li prepara l'`officina`, qui se ne vede il lavoro.
+//! di un programma Linux o si incolla un link GitHub: loro, i `.deb`, i `.rpm`, gli AppImage e i `.sh` li prepara l'`officina`, qui se ne vede il lavoro.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;

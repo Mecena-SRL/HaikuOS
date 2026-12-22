@@ -71,6 +71,7 @@ mod simd;
 mod smp;
 mod snd;
 mod synth;
+mod system;
 mod cpumk;
 mod elastic;
 mod user;
@@ -248,6 +249,7 @@ pub extern "C" fn kmain() -> ! {
     #[cfg(feature = "audio-test")]
     if cores > 1 {
         snd::cook_selftest();
+        snd::live_selftest();
     }
     // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
     let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
@@ -454,6 +456,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];

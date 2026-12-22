@@ -179,6 +179,7 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
     if r.left() != 0 {
         return Err(Error::Corrupt);
     }
+    pool.received_seal(fs)?;
     let s = pool.snapshot(fs, &snap)?;
     pool.set_guid(s, to_guid)?;
     pool.sync()?;

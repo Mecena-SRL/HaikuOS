@@ -16,7 +16,7 @@ use web::js::regex::Regex;
 /// Nome e uso. È anche l'elenco di `help`, `man`, `which` e del completamento con Tab.
 pub const CMDS: &[(&str, &str)] = &[
     ("alias", "alias [nome=comando]"),
-    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .sh) | apt remove programma..."),
+    ("apt", "apt install programma... | apt install https://github.com/chi/cosa | apt install ./file.deb (o .rpm, .AppImage, .sh) | apt remove programma..."),
     ("awk", "awk [-F sep] '[/re/] {print $1, $NF, NR, \"testo\"}' [file...]"),
     ("base64", "base64 [-d] [file]"),
     ("basename", "basename percorso [suffisso]"),
@@ -116,7 +116,7 @@ pub const CMDS: &[(&str, &str)] = &[
 
 /// Comandi noti che qui non ci sono: si dice perché.
 const NO: &[(&str, &str)] = &[
-    ("dpkg snap flatpak yum dnf pacman", "qui i programmi Linux si installano con «apt install nome», o aprendo un file .deb, .rpm o .sh"),
+    ("dpkg snap flatpak yum dnf pacman", "qui i programmi Linux si installano con «apt install nome», o aprendo un file .deb, .rpm, .AppImage o .sh"),
     ("chmod chown chgrp umask ln", "i file della scrivania non hanno permessi Unix né collegamenti"),
     ("sudo su", "qui sei già tu: le cartelle di sistema le cambia solo un amministratore, dalle Impostazioni"),
     ("ps top htop kill killall jobs bg fg nohup", "le app aperte si vedono e si chiudono con Ctrl+Alt+Canc"),
@@ -553,7 +553,7 @@ fn lines(b: &[u8]) -> Vec<String> {
 /// Le variabili che ogni programma trova.
 pub fn ambiente(fs: &Fs, home: &str, cwd: &str) -> Vec<(String, String)> {
     let user = &fs.node(fs.home).name;
-    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into())).into()
+    [("HOME", home), ("USER", user), ("PWD", cwd), ("PATH", "/usr/bin:/usr/sbin:/usr/games"), ("SHELL", "/bin/sh"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color"), ("PULSE_SERVER", "unix:/run/user/1000/pulse/native")].map(|(k, v)| (k.into(), v.into())).into()
 }
 
 impl Sh {

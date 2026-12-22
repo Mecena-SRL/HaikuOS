@@ -353,6 +353,7 @@ impl App {
                 None => self.err("Scegli un volume del pool"),
             },
             Action::Names => match self.pool.vols.get(self.vol) {
+                Some(v) if v.seal != crate::pool::Seal::No => self.err("Un volume sigillato non si cambia"),
                 Some(v) => self.dialog = Dialog::Names { name: v.name.clone(), on: !v.nocase },
                 None => self.err("Scegli un volume del pool"),
             },

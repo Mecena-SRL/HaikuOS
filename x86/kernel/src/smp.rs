@@ -161,15 +161,15 @@ extern "C" fn ap_main(id: u32) -> ! {
     }
 }
 
-/// Timer APIC di questo core: periodico a 1 ms sul vettore di prelazione (`on`), o mascherato.
-pub fn slice_timer(on: bool) {
+/// Timer APIC di questo core: `n` volte per millesimo sul vettore di prelazione, o mascherato (0).
+pub fn slice_timer(n: u32) {
     // SAFETY: APIC locale di questo core; LVT timer 0x320, conteggio iniziale 0x380, divisore 0x3E0.
     unsafe {
         let r = |o: u64| (APIC + o) as *mut u32;
-        if on {
+        if n > 0 {
             r(0x3E0).write_volatile(0b0011);
             r(0x320).write_volatile(PREEMPT_VEC as u32 | 1 << 17);
-            r(0x380).write_volatile(crate::apic::per_tick());
+            r(0x380).write_volatile((crate::apic::per_tick() / n).max(1));
         } else {
             r(0x320).write_volatile(1 << 16);
             r(0x380).write_volatile(0);
@@ -265,15 +265,10 @@ impl hvideo::Team for Squadra {
 /// ID APIC di ogni core logico (dal core stesso all'avvio).
 static APIC_IDS: [AtomicU32; MAX_AP + 1] = [const { AtomicU32::new(0) }; MAX_AP + 1];
 
-/// Sveglia solo il core logico `core`.
+/// Sveglia solo il core logico `core` (`idt::cpu`, non l'ID APIC di `corelock::core_id`: non coincidono
+/// se i core si accendono in un altro ordine, e sui PC con HT). Sicuro dentro un interrupt.
 pub fn wake_one(core: u32) {
     let Some(dest) = APIC_IDS.get(core as usize).map(|a| a.load(Ordering::Relaxed)) else { return };
-    wake_apic(dest);
-}
-
-/// Sveglia il core con ID APIC `dest` (`corelock::core_id`, non il numero logico: i due non coincidono
-/// se i core si accendono in un altro ordine, e sui PC con HT). Sicuro dentro un interrupt.
-pub fn wake_apic(dest: u32) {
     // SAFETY: APIC attivo se ci sono core secondari.
     let apic = unsafe { APIC };
     if apic == 0 {

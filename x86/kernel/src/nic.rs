@@ -626,7 +626,7 @@ pub fn kick_core() {
     static TICK: AtomicU32 = AtomicU32::new(0);
     let t = TICK.fetch_add(1, Ordering::Relaxed);
     if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
-        crate::smp::wake_apic(nc - 1);
+        crate::smp::wake_one(nc - 1);
     }
 }
 
