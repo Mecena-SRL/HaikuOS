@@ -204,8 +204,20 @@ impl<S: Side> Testo<S> {
         self.fermo = r.map(|r| (r, k & ERRORE == ERRORE));
         if let Some(r) = r {
             self.go(at(r, self.lines[r].chars().take_while(|c| c.is_whitespace()).count()), false);
-            self.follow();
+            self.segui();
         }
+    }
+
+    /// `follow`, ma dove il programma è fermo si vede anche che cosa viene dopo.
+    pub(crate) fn segui(&mut self) {
+        let c = self.cur;
+        if self.fermo.is_some_and(|f| f.0 == c.row) {
+            let giu = self.giu((c.row + (self.rows() / 3).min(3)).min(self.lines.len() - 1)).min(self.lines.len() - 1);
+            self.cur = at(self.su(giu), 0);
+            self.follow();
+            self.cur = c;
+        }
+        self.follow();
     }
 
     // ---- ciò che è cambiato

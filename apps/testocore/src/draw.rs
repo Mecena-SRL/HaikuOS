@@ -678,6 +678,9 @@ pub fn suggerito(o: &mut Vec<u8>, prima: u8, lettere: &str, testo: &str, coda: &
     [lettere, testo, coda].iter().for_each(|s| put_str(o, s));
 }
 
+/// La voce che fa partire il programma.
+pub const ESEGUI: u16 = 40;
+
 /// Un programma che il sistema può eseguire (record 21): quante volte la persona lo ha fatto partire e le righe (da 0)
 /// dove si ferma. L'app salva prima di contarne una in più; il sistema risponde con `FERMO` ed `ERRORE`.
 pub fn programma(o: &mut Vec<u8>, volte: u8, soste: &[usize]) {
@@ -1022,12 +1025,12 @@ impl<S: Side> Testo<S> {
         item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
         if self.js {
             menu(o, "Programma");
-            item(o, 40, 0, "F5", "Esegui");
+            item(o, ESEGUI, 0, "F5", "Esegui");
             o.push(3);
             item(o, 41, (self.soste.contains(&self.cur.row) as u8) << 1, "Ctrl B", "Punto di sosta");
             item(o, 42, self.soste.is_empty() as u8, "", "Togli i punti di sosta");
             programma(o, self.esegui, &self.soste);
-            verb(o, 40, 0, 12 + S_VIA, "F5", "Esegui");
+            verb(o, ESEGUI, 0, 12 + S_VIA, "F5", "Esegui");
         }
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");

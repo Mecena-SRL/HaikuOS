@@ -74,6 +74,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Ctrl+Alt+M (Carta) | Un **commento** sulla scelta o sulla parola |
 | Ctrl+Alt+D (Testo, Carta, Griglia) | **Divide** il foglio in due metà, o le riunisce; F6 passa all'altra metà |
 | Ctrl+Maiusc+P (Testo) | **Piega** la parte di codice intorno al cursore, o la riapre |
+| F5 (Testo, programmi JavaScript) | **Esegue** il programma, o continua se è fermo; Ctrl+B mette un punto di sosta, F10 la prossima riga, F11 e Maiusc+F11 dentro e fuori dalla funzione, Maiusc+F5 lo ferma |
 | Ctrl+Maiusc+S | Le sue **versioni** sul filo del tempo: com'era, che cosa cambia, tornare lì (manuale-design.md, «Versioni sul filo del tempo») |
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
 | × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **menu del foglio**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |

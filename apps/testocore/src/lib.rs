@@ -922,7 +922,7 @@ impl<S: Side> Testo<S> {
     pub fn resize(&mut self, m: Metrics) {
         if m != self.m {
             self.m = m;
-            self.follow();
+            self.segui();
         }
     }
 
@@ -1461,7 +1461,7 @@ impl<S: Side> Testo<S> {
                 return Some(false);
             }
             30 => c('d'),
-            40 => K_F1 + 4,
+            draw::ESEGUI => K_F1 + 4,
             41 => c('b'),
             42 => {
                 self.soste.clear();

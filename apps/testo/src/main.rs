@@ -7,6 +7,8 @@ extern crate alloc;
 
 #[path = "../../heap.rs"]
 mod heap;
+#[path = "../../pila.rs"]
+mod pila;
 #[path = "../../kit.rs"]
 mod kit;
 use alloc::string::String;
@@ -97,9 +99,7 @@ fn now(reply: &mut [u8; 16]) -> u32 {
     u32_at(reply, 1)
 }
 
-#[no_mangle]
-#[link_section = ".text._start"]
-extern "C" fn _start() -> ! {
+extern "C" fn vai() -> ! {
     // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
