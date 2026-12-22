@@ -1,7 +1,6 @@
 //! Video: codec e fotogrammi YUV 4:2:0.
 //!
-//! - `Vp8Decoder` ([`vp8`]): VP8 completo (RFC 6386), identico bit per bit a libvpx.
-//! - [`ivf`]: contenitore IVF (VP8 grezzo, come lo scrivono vpxenc e ffmpeg).
+//! - VP8 e VP9: il motore video di sistema (`hvideo`), identico bit per bit a libvpx.
 //! - [`mjpeg`]: Motion-JPEG, ogni fotogramma è un JPEG (anche senza tabelle DHT).
 //! - [`animation`]: GIF, APNG e WebP animati come sequenza di fotogrammi.
 //! - HKV ([`hkv`]): il nostro formato di esportazione, codifica e decodifica.
@@ -9,20 +8,17 @@
 //! - [`Decoder`]: il decoder giusto per una traccia di `container::demux`.
 //! - [`Movie`]: un file video (qualunque contenitore) come fotogrammi per tempo.
 //!
-//! Tutti i decoder restituiscono [`Frame`]; `to_image` lo porta in ARGB.
+//! Dai decoder esce uno [`Shot`]: diventa pixel solo quando si guarda, e nella misura in cui si vede.
 
 pub mod hkv;
-pub mod vp8;
-mod vp8tab;
 pub mod yuv;
 
 pub use hkv::{HkvDecoder, HkvEncoder};
-pub use vp8::Vp8Decoder;
 pub use yuv::{Colors, Matrix};
 
-use crate::container::{self, Codec, Packet, Track};
+use crate::container::{self, Codec, Demuxed, Packet, Track};
 use crate::{image, Error, Image, Result};
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 
 /// Fotogramma YUV 4:2:0 a piani compatti: `y` è w×h, `u` e `v` sono
 /// ⌈w/2⌉×⌈h/2⌉.
@@ -36,15 +32,13 @@ pub struct Frame {
     pub colors: Colors,
     /// Fotogramma chiave (decodificabile da solo).
     pub key: bool,
-    /// Da mostrare (falso per gli altref nascosti di VP8).
-    pub shown: bool,
 }
 
 impl Frame {
     /// Fotogramma nero.
     pub fn new(w: u32, h: u32) -> Frame {
         let (n, c) = (w as usize * h as usize, w.div_ceil(2) as usize * h.div_ceil(2) as usize);
-        Frame { w, h, y: alloc::vec![16; n], u: alloc::vec![128; c], v: alloc::vec![128; c], key: true, shown: true, ..Default::default() }
+        Frame { w, h, y: alloc::vec![16; n], u: alloc::vec![128; c], v: alloc::vec![128; c], key: true, ..Default::default() }
     }
 
     /// Larghezza e altezza dei piani di crominanza.
@@ -53,47 +47,70 @@ impl Frame {
     }
 
     pub fn to_image(&self) -> Image {
-        yuv::to_image(self)
+        paint(&self.view(), (self.w, self.h), [0, 0, self.w, self.h])
     }
 
     pub fn from_image(img: &Image, colors: Colors) -> Frame {
         yuv::from_image(img, colors)
     }
+
+    fn view(&self) -> hvideo::color::Yuv<'_> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        hvideo::color::Yuv { w, h, p: [&self.y, &self.u, &self.v], s: [w, w.div_ceil(2)], bt709: self.colors.matrix == Matrix::Bt709, full: self.colors.full }
+    }
 }
 
-/// File IVF: codec (fourcc), dimensioni, base dei tempi (rate/scale fotogrammi
-/// al secondo) e i pacchetti in ordine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ivf<'a> {
-    pub fourcc: [u8; 4],
-    pub w: u16,
-    pub h: u16,
-    pub rate: u32,
-    pub scale: u32,
-    pub frames: Vec<&'a [u8]>,
+/// La parte `r` (x, y, w, h) di `y` portato a `size` pixel; nera se i piani sono più corti di quanto dicono.
+fn paint(y: &hvideo::color::Yuv, size: (u32, u32), r: [u32; 4]) -> Image {
+    let mut i = Image { w: r[2], h: r[3], px: alloc::vec![0xFF00_0000; r[2] as usize * r[3] as usize] };
+    y.paint((size.0 as usize, size.1 as usize), r.map(|v| v as usize), &mut i.px, r[2] as usize, hvideo::team());
+    i
 }
 
-/// Legge un file IVF ("DKIF"). Un ultimo pacchetto troncato viene scartato.
-pub fn ivf(b: &[u8]) -> Result<Ivf<'_>> {
-    if b.get(..4) != Some(b"DKIF") {
-        return Err(Error::Format);
+/// Un fotogramma com'è uscito dal decoder.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shot {
+    Film(Arc<hvideo::Frame>),
+    Yuv(Frame),
+    Rgb(Image),
+}
+
+impl Shot {
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Shot::Film(f) => (f.w as u32, f.h as u32),
+            Shot::Yuv(f) => (f.w, f.h),
+            Shot::Rgb(i) => (i.w, i.h),
+        }
     }
-    let hl = image::u16le(b, 6)? as usize;
-    let mut i = hl.max(32);
-    let mut frames = Vec::new();
-    while let Ok(n) = image::u32le(b, i) {
-        let Some(f) = b.get(i + 12..).and_then(|r| r.get(..n as usize)) else { break };
-        frames.push(f);
-        i += 12 + f.len();
+
+    /// Portato a `w`×`h` pixel: costa quanto quelli, non quanto il fotogramma.
+    pub fn image(&self, w: u32, h: u32) -> Image {
+        self.part((w, h), [0, 0, w, h])
     }
-    Ok(Ivf {
-        fourcc: b.get(8..12).ok_or(Error::Eof)?.try_into().map_err(|_| Error::Eof)?,
-        w: image::u16le(b, 12)?,
-        h: image::u16le(b, 14)?,
-        rate: image::u32le(b, 16)?,
-        scale: image::u32le(b, 20)?,
-        frames,
-    })
+
+    /// Solo la parte `r` (x, y, w, h) del fotogramma portato a `size` pixel.
+    pub fn part(&self, size: (u32, u32), r: [u32; 4]) -> Image {
+        match self {
+            Shot::Film(f) => paint(&f.yuv(), size, r),
+            Shot::Yuv(f) => paint(&f.view(), size, r),
+            Shot::Rgb(i) if (i.w, i.h) == size => image::ops::crop(i, r[0], r[1], r[2], r[3]),
+            Shot::Rgb(i) => image::ops::crop(&image::ops::resize(i, size.0, size.1, image::ops::Filter::Bilinear), r[0], r[1], r[2], r[3]),
+        }
+    }
+
+    /// Lo stesso a piani compatti, per ricodificarlo.
+    pub fn frame(&self) -> Frame {
+        match self {
+            Shot::Film(f) => {
+                let pl = |k: usize| (0..f.size(k).1).flat_map(|y| f.row(k, y)).copied().collect();
+                let colors = Colors { matrix: if f.bt709 { Matrix::Bt709 } else { Matrix::Bt601 }, full: f.full };
+                Frame { w: f.w as u32, h: f.h as u32, y: pl(0), u: pl(1), v: pl(2), colors, key: false }
+            }
+            Shot::Yuv(f) => f.clone(),
+            Shot::Rgb(i) => Frame::from_image(i, Colors { matrix: Matrix::Bt601, full: true }),
+        }
+    }
 }
 
 /// Un fotogramma Motion-JPEG (AVI "MJPG", QuickTime "jpeg"): un JPEG intero,
@@ -110,10 +127,9 @@ pub fn animation(b: &[u8]) -> Result<Vec<image::Frame>> {
     }
 }
 
-/// Decoder di una traccia video: VP8, HKV, MJPEG/PNG (un'immagine per pacchetto)
-/// e grezzo I420.
+/// Decoder di una traccia video: VP8 e VP9, HKV, MJPEG/PNG (un'immagine per pacchetto) e grezzo I420.
 pub enum Decoder {
-    Vp8(alloc::boxed::Box<Vp8Decoder>),
+    Film(alloc::boxed::Box<hvideo::Decoder>),
     Hkv(alloc::boxed::Box<HkvDecoder>),
     Still,
     I420(u32, u32),
@@ -121,9 +137,11 @@ pub enum Decoder {
 
 impl Decoder {
     pub fn new(t: &Track) -> Result<Decoder> {
+        let film = |c| Decoder::Film(hvideo::Decoder::new(c, image::MAX_PX as usize).into());
         Ok(match t.codec {
-            Codec::Vp8 => Decoder::Vp8(Default::default()),
-            Codec::Hkv => Decoder::Hkv(alloc::boxed::Box::new(HkvDecoder::new())),
+            Codec::Vp8 => film(hvideo::Codec::Vp8),
+            Codec::Vp9 => film(hvideo::Codec::Vp9),
+            Codec::Hkv => Decoder::Hkv(HkvDecoder::new().into()),
             Codec::Mjpeg | Codec::Png => Decoder::Still,
             // 12 bit per pixel: 4:2:0 a 8 bit (p10/p12 hanno campioni da 2 byte)
             Codec::Raw if &t.tag == b"I420" && t.bits <= 12 => {
@@ -134,99 +152,109 @@ impl Decoder {
         })
     }
 
-    /// Fotogramma YUV del pacchetto; `None` se non va mostrato (altref di VP8).
-    pub fn frame(&mut self, p: &[u8]) -> Result<Option<Frame>> {
+    /// Fotogramma del pacchetto; `None` se non va mostrato (altref di VP8 e VP9).
+    pub fn decode(&mut self, p: &[u8]) -> Result<Option<Shot>> {
         Ok(match self {
-            Decoder::Vp8(d) => Some(d.decode(p)?).filter(|f| f.shown).cloned(),
-            Decoder::Hkv(d) => Some(d.decode(p)?.clone()),
-            Decoder::Still => Some(Frame::from_image(&image::decode(p)?, Colors { matrix: Matrix::Bt601, full: true })),
+            Decoder::Film(d) => d.decode(p, hvideo::team())?.map(Shot::Film),
+            Decoder::Hkv(d) => Some(Shot::Yuv(d.decode(p)?.clone())),
+            Decoder::Still => Some(Shot::Rgb(image::decode(p)?)),
             &mut Decoder::I420(w, h) => {
                 let (n, c) = (w as usize * h as usize, w.div_ceil(2) as usize * h.div_ceil(2) as usize);
                 let p = p.get(..n + 2 * c).ok_or(Error::Eof)?;
-                Some(Frame { w, h, y: p[..n].to_vec(), u: p[n..n + c].to_vec(), v: p[n + c..].to_vec(), colors: Colors::default(), key: true, shown: true })
+                Some(Shot::Yuv(Frame { w, h, y: p[..n].to_vec(), u: p[n..n + c].to_vec(), v: p[n + c..].to_vec(), colors: Colors::default(), key: true }))
             }
         })
     }
 
-    /// Decodifica un pacchetto solo per aggiornare i riferimenti (VP8, HKV); le immagini
-    /// isolate non servono finché non si mostrano.
-    pub fn skip(&mut self, p: &[u8]) {
-        match self {
-            Decoder::Vp8(d) => _ = d.decode(p),
-            Decoder::Hkv(d) => _ = d.decode(p),
-            _ => {}
-        }
-    }
-
-    /// Lo stesso in ARGB, senza passare per YUV quando il pacchetto è già un'immagine.
-    pub fn image(&mut self, p: &[u8]) -> Result<Option<Image>> {
-        match self {
-            Decoder::Still => image::decode(p).map(Some),
-            Decoder::Vp8(d) => d.decode(p).map(|f| f.shown.then(|| f.to_image())),
-            _ => Ok(self.frame(p)?.map(|f| f.to_image())),
-        }
+    /// Ogni pacchetto sta da sé: quelli che non si guardano si possono saltare.
+    fn alone(&self) -> bool {
+        matches!(self, Decoder::Still | Decoder::I420(..))
     }
 }
 
 /// Un file video come sequenza di immagini nel tempo: la prima traccia video che sappiamo
-/// decodificare. `frame(ms)` decodifica in avanti dal punto giusto (dal fotogramma chiave
-/// precedente se si salta indietro o lontano), così la riproduzione costa un pacchetto
-/// per fotogramma.
+/// decodificare. Si va avanti dal punto giusto (dal fotogramma chiave precedente se si salta
+/// indietro o lontano), così la riproduzione costa un pacchetto per fotogramma.
 pub struct Movie {
     pub w: u32,
     pub h: u32,
     /// Durata in millisecondi.
     pub ms: u64,
     pub track: Track,
+    /// Il fotogramma che si vede adesso.
+    pub shot: Option<Arc<Shot>>,
     packets: Vec<Packet>,
     /// Indici dei fotogrammi chiave (il primo pacchetto conta come chiave).
     keys: Vec<usize>,
     dec: Decoder,
-    /// Prossimo pacchetto da decodificare e ultima immagine uscita.
+    /// Prossimo pacchetto da decodificare.
     next: usize,
+    /// `shot` a grandezza naturale, se qualcuno l'ha chiesto.
     img: Option<Image>,
 }
 
 impl Movie {
     pub fn open(b: &[u8]) -> Result<Movie> {
-        let d = container::demux(b)?;
-        let (track, dec) = d.tracks.into_iter().filter(|t| t.video).find_map(|t| Decoder::new(&t).ok().map(|d| (t, d))).ok_or(Error::Unsupported)?;
-        let mut packets: Vec<Packet> = d.packets.into_iter().filter(|p| p.track == track.id).collect();
+        Movie::take(&mut container::demux(b)?)
+    }
+
+    /// Si prende i pacchetti del video; gli altri restano a chi suona.
+    pub fn take(d: &mut Demuxed) -> Result<Movie> {
+        let (track, dec) = d.tracks.iter().filter(|t| t.video).find_map(|t| Decoder::new(t).ok().map(|d| (t.clone(), d))).ok_or(Error::Unsupported)?;
+        let (mut packets, rest): (Vec<Packet>, _) = core::mem::take(&mut d.packets).into_iter().partition(|p| p.track == track.id);
+        d.packets = rest;
         packets.sort_by_key(|p| p.pts);
-        if packets.is_empty() {
-            return Err(Error::Eof);
-        }
-        let last = packets.iter().map(|p| p.pts).max().unwrap_or(0);
+        let last = packets.last().ok_or(Error::Eof)?.pts;
         let ms = track.duration_ms.max(Movie::at(&track, last));
         let keys = (0..packets.len()).filter(|&i| i == 0 || packets[i].key).collect();
-        Ok(Movie { w: track.w, h: track.h, ms, track, packets, keys, dec, next: 0, img: None })
+        Ok(Movie { w: track.w, h: track.h, ms, track, shot: None, packets, keys, dec, next: 0, img: None })
     }
 
     fn at(t: &Track, pts: i64) -> u64 {
         (pts.max(0) as u64).saturating_mul(1000) / t.timescale.max(1) as u64
     }
 
-    /// Immagine da mostrare all'istante `ms`; `None` se nessun fotogramma si decodifica.
-    /// I pacchetti intermedi si decodificano senza convertirli in ARGB.
-    pub fn frame(&mut self, ms: u64) -> Option<&Image> {
+    /// Porta `shot` all'istante `ms`, o meno avanti se servono più di `most` pacchetti: il resto alla prossima chiamata.
+    /// Vero se è cambiato.
+    pub fn seek(&mut self, ms: u64, most: usize) -> bool {
         let t = &self.track;
         let want = self.packets.partition_point(|p| Movie::at(t, p.pts) <= ms).saturating_sub(1);
         let key = self.keys[self.keys.partition_point(|&k| k <= want).saturating_sub(1)];
         if want + 1 < self.next || key >= self.next {
             self.next = key;
         }
-        while self.next <= want && self.next < self.packets.len() {
-            let d = &self.packets[self.next].data;
-            if self.next == want {
-                if let Ok(Some(i)) = self.dec.image(d) {
-                    self.img = Some(i);
-                }
-            } else {
-                self.dec.skip(d);
-            }
+        let end = (want + 1).min(self.next.saturating_add(most));
+        let mut new = false;
+        while self.next < end {
+            let p = &self.packets[self.next];
             self.next += 1;
+            if self.next < end && self.dec.alone() {
+                continue;
+            }
+            if let Ok(Some(s)) = self.dec.decode(&p.data) {
+                (self.shot, self.img, new) = (Some(Arc::new(s)), None, true);
+            }
         }
-        self.img.as_ref()
+        new
+    }
+
+    /// Non ci sono altri fotogrammi da decodificare.
+    pub fn done(&self) -> bool {
+        self.next >= self.packets.len()
+    }
+
+    /// L'immagine all'istante `ms`, a grandezza naturale; `None` se nessun fotogramma si decodifica.
+    pub fn frame(&mut self, ms: u64) -> Option<&Image> {
+        self.seek(ms, usize::MAX);
+        let s = self.shot.as_ref()?;
+        let (w, h) = s.size();
+        Some(self.img.get_or_insert_with(|| s.image(w, h)))
+    }
+
+    /// L'immagine all'istante `ms` portata a `w`×`h`: costa meno di `frame` e poi ridurla.
+    pub fn sized(&mut self, ms: u64, w: u32, h: u32) -> Option<Image> {
+        self.seek(ms, usize::MAX);
+        Some(self.shot.as_ref()?.image(w, h))
     }
 }
 

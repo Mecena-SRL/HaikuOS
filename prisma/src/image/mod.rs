@@ -1,5 +1,5 @@
 //! Codec immagine: riconoscimento dai magic byte, decodifica e codifica.
-//! PNG, GIF (anche animato), BMP, QOI, TGA, PNM/PAM, WebP lossless, ICO, JPEG.
+//! PNG, GIF e WebP (anche animati), BMP, QOI, TGA, PNM/PAM, ICO, JPEG.
 //! Le operazioni di fotoritocco stanno in `ops`.
 /// Nei test: (byte del file, fotogrammi attesi) da `tests/data/`.
 #[cfg(test)]
