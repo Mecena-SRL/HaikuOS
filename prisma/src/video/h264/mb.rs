@@ -1,10 +1,45 @@
-//! Dati di fetta di H.264: macroblocchi, predizione del moto, residui e ricostruzione.
-use super::dsp::{self, clip, Plane};
+//! Dati di fetta di H.264: lettura di macroblocchi, vettori di moto e residui. I pixel li fa `recon`.
 use super::entropy::{Cabac, Vlcs};
 use super::syntax::{Bits, Pps, SliceHeader, SliceType, Sps, ZIGZAG4};
 use super::tab::*;
 use crate::{Error, Result};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use hvideo::Hand;
+
+/// Moto di una riga di macroblocchi: un vettore ogni 4×4, un riferimento ogni 8×8, per lista.
+#[derive(Default)]
+pub struct Moves {
+    pub mv: [Vec<[i16; 2]>; 2],
+    pub refi: [Vec<i8>; 2],
+    pub refid: [Vec<i32>; 2],
+}
+
+/// Una riga di macroblocchi letta dal flusso e pronta da ricostruire.
+#[derive(Default)]
+pub struct Row {
+    pub mb: Vec<MbInfo>,
+    /// Coefficienti già dequantizzati (vedi `MbInfo::res`).
+    pub coef: Vec<i32>,
+    pub mo: Moves,
+}
+
+impl Row {
+    /// Vuota, larga `mbw`, riusando la memoria che c'è.
+    fn clear(&mut self, mbw: usize) {
+        self.mb.iter_mut().for_each(|m| m.slice = -1);
+        self.mb.resize(mbw, MbInfo::default());
+        self.coef.clear();
+        self.mo.mv.iter_mut().for_each(|v| v.resize(mbw * 16, [0; 2]));
+        for v in &mut self.mo.refi {
+            v.clear();
+            v.resize(mbw * 4, -1);
+        }
+        for v in &mut self.mo.refid {
+            v.clear();
+            v.resize(mbw * 4, -1);
+        }
+    }
+}
 
 /// Immagine decodificata con i dati di moto che servono alla predizione diretta.
 pub struct Pic {
@@ -13,28 +48,16 @@ pub struct Pic {
     pub y: Vec<u8>,
     pub u: Vec<u8>,
     pub v: Vec<u8>,
-    pub mv: [Vec<[i16; 2]>; 2],
-    pub refi: [Vec<i8>; 2],
-    pub refid: [Vec<i32>; 2],
+    /// Per riga di macroblocchi.
+    pub mo: Vec<Moves>,
     pub poc: i32,
     pub id: i32,
 }
 
 impl Pic {
-    pub fn new(mbw: usize, mbh: usize, id: i32, poc: i32) -> Pic {
+    pub fn new(mbw: usize, mbh: usize) -> Pic {
         let (w, h) = (mbw * 16, mbh * 16);
-        Pic {
-            w,
-            h,
-            y: alloc::vec![0; w * h],
-            u: alloc::vec![128; w * h / 4],
-            v: alloc::vec![128; w * h / 4],
-            mv: [alloc::vec![[0; 2]; mbw * mbh * 16], alloc::vec![[0; 2]; mbw * mbh * 16]],
-            refi: [alloc::vec![-1; mbw * mbh * 4], alloc::vec![-1; mbw * mbh * 4]],
-            refid: [alloc::vec![-1; mbw * mbh * 4], alloc::vec![-1; mbw * mbh * 4]],
-            poc,
-            id,
-        }
+        Pic { w, h, y: alloc::vec![0; w * h], u: alloc::vec![128; w * h / 4], v: alloc::vec![128; w * h / 4], mo: Vec::new(), poc: 0, id: 0 }
     }
 }
 
@@ -56,11 +79,20 @@ pub struct MbInfo {
     pub cf: u16,
     pub ipm: [i8; 16],
     pub mvd: [[[u8; 2]; 16]; 2],
+    /// Modo di predizione Intra16x16.
+    pub i16m: u8,
+    /// Tutto il macroblocco ha lo stesso moto.
+    pub one: bool,
+    /// Dove cominciano i suoi coefficienti in `Row::coef` (o i campioni PCM).
+    pub at: u32,
+    /// Quali blocchi ne hanno, un bit ciascuno e in quest'ordine: 16 luma nell'ordine di decodifica (con la
+    /// trasformata 8×8 uno ogni quattro), 4 Cb, 4 Cr.
+    pub res: u32,
 }
 
 impl Default for MbInfo {
     fn default() -> MbInfo {
-        MbInfo { slice: -1, kind: 0, skip: false, b_direct16: false, t8: false, qp: 0, cbp: 0, cmode: 0, direct: 0, nz: [0; 24], cbf: 0, cf: 0, ipm: [2; 16], mvd: [[[0; 2]; 16]; 2] }
+        MbInfo { slice: -1, kind: 0, skip: false, b_direct16: false, t8: false, qp: 0, cbp: 0, cmode: 0, direct: 0, nz: [0; 24], cbf: 0, cf: 0, ipm: [2; 16], mvd: [[[0; 2]; 16]; 2], i16m: 0, one: false, at: 0, res: 0 }
     }
 }
 
@@ -70,27 +102,60 @@ impl MbInfo {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+/// Una fetta: i suoi dati compressi e ciò che serve per leggerli, ricostruire e filtrare.
 pub struct SliceInfo {
-    pub idc: u32,
-    pub alpha: i32,
-    pub beta: i32,
-    pub cqo: [i32; 2],
+    pub hdr: SliceHeader,
+    pub sps: Sps,
+    pub pps: Pps,
+    pub data: Vec<u8>,
+    pub scale: Box<Scale>,
+    pub refs: [Vec<Arc<Pic>>; 2],
+    /// [lista][indice] = riferimento a lungo termine
+    pub long: [Vec<bool>; 2],
+    pub poc: i32,
 }
 
-/// Immagine in costruzione.
-pub struct Cur {
-    pub pic: Pic,
-    pub mb: Vec<MbInfo>,
-    pub slices: Vec<SliceInfo>,
+/// Legge le righe in ordine e le consegna.
+pub struct Reader<'a> {
     pub mbw: usize,
     pub mbh: usize,
+    pub out: &'a [Hand<Row>],
+    /// Memoria da riusare.
+    pub free: Vec<Row>,
+    row: Row,
+    r: usize,
+    /// Primo macroblocco che può ancora arrivare.
+    next: usize,
     pub decoded: usize,
 }
 
-impl Cur {
-    pub fn new(mbw: usize, mbh: usize, id: i32, poc: i32) -> Cur {
-        Cur { pic: Pic::new(mbw, mbh, id, poc), mb: alloc::vec![MbInfo::default(); mbw * mbh], slices: Vec::new(), mbw, mbh, decoded: 0 }
+impl<'a> Reader<'a> {
+    pub fn new(mbw: usize, out: &'a [Hand<Row>], mut free: Vec<Row>) -> Reader<'a> {
+        let mut row = free.pop().unwrap_or_default();
+        row.clear(mbw);
+        Reader { mbw, mbh: out.len(), out, free, row, r: 0, next: 0, decoded: 0 }
+    }
+
+    /// Passa alla riga `r`, consegnando quelle prima; `mbh` = finito.
+    pub fn go(&mut self, r: usize) {
+        while self.r < r {
+            let mut n = self.free.pop().unwrap_or_default();
+            n.clear(self.mbw);
+            self.out[self.r].give(core::mem::replace(&mut self.row, n));
+            self.r += 1;
+        }
+    }
+
+    /// La riga `r`: quella corrente o la precedente.
+    #[inline]
+    fn row(&self, r: usize) -> &Row {
+        if r == self.r { &self.row } else { self.out[r].get().unwrap() }
+    }
+
+    #[inline]
+    fn mb(&self, a: usize) -> &MbInfo {
+        let first = self.r * self.mbw;
+        if a >= first { &self.row.mb[a - first] } else { &self.row(self.r - 1).mb[a + self.mbw - first] }
     }
 }
 
@@ -114,54 +179,32 @@ fn norm8(m: usize, i: usize, j: usize) -> i32 {
     NORM8[m][k]
 }
 
+/// Tetto dei coefficienti: i flussi buoni stanno in 16 bit, quelli rovinati così non traboccano nelle trasformate.
+const MAX: i32 = 1 << 20;
+
+/// Un livello per il suo peso, `one` = bit che valgono 1 a QP 0.
+fn scale(v: i32, ls: i32, qp6: u32, one: u32) -> i32 {
+    let v = v.wrapping_mul(ls);
+    (if qp6 >= one { v.wrapping_shl(qp6 - one) } else { v.wrapping_add(1 << (one - 1 - qp6)) >> (one - qp6) }).clamp(-MAX, MAX)
+}
+
 /// Posizione (x, y) in 4×4 del blocco luma `b` nell'ordine di decodifica.
 pub fn blk_xy(b: usize) -> (usize, usize) {
     ((b & 1) + ((b >> 2) & 1) * 2, ((b >> 1) & 1) + ((b >> 3) & 1) * 2)
 }
 
-fn zidx(x: usize, y: usize) -> usize {
+pub fn zidx(x: usize, y: usize) -> usize {
     ((y >> 1) * 2 + (x >> 1)) * 4 + (y & 1) * 2 + (x & 1)
 }
 
-pub struct Slice<'a> {
-    pub cur: &'a mut Cur,
-    pub refs: [Vec<Rc<Pic>>; 2],
-    pub hdr: &'a SliceHeader,
-    pub sps: &'a Sps,
-    pub pps: &'a Pps,
-    pub vlc: &'a Vlcs,
-    pub sid: i32,
-    pub data: &'a [u8],
-    bits: Bits<'a>,
-    stop: usize,
-    cab: Option<Cabac<'a>>,
-    qp: i32,
-    last_dqp: bool,
+/// Pesi dei coefficienti: [matrice][QP % 6][posizione].
+pub struct Scale {
     ls4: [[[i32; 16]; 6]; 6],
     ls8: [[[i32; 64]; 6]; 2],
-    // macroblock corrente
-    mbx: usize,
-    mby: usize,
-    addr: usize,
-    done: u16,
-    w4: usize,
-    w8: usize,
-    // coefficienti del macroblocco corrente
-    luma: [[i32; 16]; 16],
-    luma8: [[i32; 64]; 4],
-    ldc: [i32; 16],
-    cdc: [[i32; 4]; 2],
-    cac: [[[i32; 16]; 4]; 2],
-    cur_poc: i32,
-    /// [lista][indice] = riferimento a lungo termine
-    pub long: [Vec<bool>; 2],
 }
 
-type Mv = [i32; 2];
-
-impl<'a> Slice<'a> {
-    pub fn new(cur: &'a mut Cur, refs: [Vec<Rc<Pic>>; 2], hdr: &'a SliceHeader, sps: &'a Sps, pps: &'a Pps, vlc: &'a Vlcs, data: &'a [u8], sid: i32, poc: i32) -> Slice<'a> {
-        let (w4, w8) = (cur.mbw * 4, cur.mbw * 2);
+impl Scale {
+    pub fn new(sps: &Sps, pps: &Pps) -> Box<Scale> {
         // matrici di scala
         let flat4 = [[16u8; 16]; 6];
         let flat8 = [[16u8; 64]; 2];
@@ -170,8 +213,7 @@ impl<'a> Slice<'a> {
             (None, Some(s)) => (s.0, s.1),
             _ => (flat4, flat8),
         };
-        let mut ls4 = [[[0i32; 16]; 6]; 6];
-        let mut ls8 = [[[0i32; 64]; 6]; 2];
+        let mut s = Box::new(Scale { ls4: [[[0; 16]; 6]; 6], ls8: [[[0; 64]; 6]; 2] });
         for m in 0..6 {
             for l in 0..6 {
                 for p in 0..16 {
@@ -183,15 +225,50 @@ impl<'a> Slice<'a> {
                     } else {
                         NORM4[m][2]
                     };
-                    ls4[l][m][p] = l4[l][p] as i32 * n;
+                    s.ls4[l][m][p] = l4[l][p] as i32 * n;
                 }
             }
             for l in 0..2 {
                 for p in 0..64 {
-                    ls8[l][m][p] = l8[l][p] as i32 * norm8(m, p / 8, p % 8);
+                    s.ls8[l][m][p] = l8[l][p] as i32 * norm8(m, p / 8, p % 8);
                 }
             }
         }
+        s
+    }
+}
+
+pub struct Slice<'a, 'b> {
+    cur: &'a mut Reader<'b>,
+    si: &'a SliceInfo,
+    hdr: &'a SliceHeader,
+    sps: &'a Sps,
+    pps: &'a Pps,
+    vlc: &'a Vlcs,
+    sid: i32,
+    data: &'a [u8],
+    bits: Bits<'a>,
+    stop: usize,
+    cab: Option<Cabac<'a>>,
+    qp: i32,
+    last_dqp: bool,
+    // macroblocco corrente
+    mbx: usize,
+    mby: usize,
+    addr: usize,
+    done: u16,
+    w4: usize,
+    w8: usize,
+    /// Il macroblocco corrente è cominciato e non finito.
+    open: bool,
+}
+
+type Mv = [i32; 2];
+
+impl<'a, 'b> Slice<'a, 'b> {
+    pub fn new(cur: &'a mut Reader<'b>, si: &'a SliceInfo, vlc: &'a Vlcs, sid: i32) -> Slice<'a, 'b> {
+        let (w4, w8) = (cur.mbw * 4, cur.mbw * 2);
+        let (hdr, pps, data) = (&si.hdr, &si.pps, &si.data[..]);
         // posizione dell'ultimo bit a 1 (bit di arresto)
         let mut stop = data.len() * 8;
         while stop > 0 && (data[(stop - 1) >> 3] >> (7 - ((stop - 1) & 7))) & 1 == 0 {
@@ -203,9 +280,9 @@ impl<'a> Slice<'a> {
         let qp = hdr.qp;
         let mut s = Slice {
             cur,
-            refs,
+            si,
             hdr,
-            sps,
+            sps: &si.sps,
             pps,
             vlc,
             sid,
@@ -215,21 +292,13 @@ impl<'a> Slice<'a> {
             cab: None,
             qp,
             last_dqp: false,
-            ls4,
-            ls8,
             mbx: 0,
             mby: 0,
             addr: 0,
             done: 0,
             w4,
             w8,
-            luma: [[0; 16]; 16],
-            luma8: [[0; 64]; 4],
-            ldc: [0; 16],
-            cdc: [[0; 4]; 2],
-            cac: [[[0; 16]; 4]; 2],
-            cur_poc: poc,
-            long: [Vec::new(), Vec::new()],
+            open: false,
         };
         if pps.cabac {
             let byte = (hdr.data_pos + 7) >> 3;
@@ -242,9 +311,21 @@ impl<'a> Slice<'a> {
     // ---------------------------------------------------------------- ciclo di fetta
 
     pub fn run(&mut self) -> Result<()> {
+        let r = self.mbs();
+        if self.open {
+            // Rotto a metà: vale come mai arrivato.
+            self.me().slice = -1;
+            for l in 0..2 {
+                self.set_ref(l, 0, 0, 4, 4, -1);
+            }
+        }
+        r
+    }
+
+    fn mbs(&mut self) -> Result<()> {
         let total = self.cur.mbw * self.cur.mbh;
         let mut addr = self.hdr.first_mb as usize;
-        if addr >= total {
+        if addr >= total || addr < self.cur.next {
             return Err(Error::Corrupt);
         }
         let kind = self.hdr.kind;
@@ -284,7 +365,7 @@ impl<'a> Slice<'a> {
                     if self.cab().decision(ctx) == 1 {
                         self.skip_mb(addr)?;
                         addr += 1;
-                        if self.cab().terminate() || addr >= total {
+                        if self.cab().e.terminate() || addr >= total {
                             break;
                         }
                         continue;
@@ -292,15 +373,20 @@ impl<'a> Slice<'a> {
                 }
                 self.decode_mb(addr)?;
                 addr += 1;
-                if self.cab().terminate() || addr >= total {
+                if self.cab().e.terminate() || addr >= total {
                     break;
                 }
-                if self.cab().overrun() {
+                if self.cab().e.overrun() {
                     return Err(Error::Eof);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Il macroblocco corrente.
+    fn me(&mut self) -> &mut MbInfo {
+        &mut self.cur.row.mb[self.mbx]
     }
 
     fn cab(&mut self) -> &mut Cabac<'a> {
@@ -311,12 +397,13 @@ impl<'a> Slice<'a> {
         self.addr = addr;
         self.mbx = addr % self.cur.mbw;
         self.mby = addr / self.cur.mbw;
+        self.cur.go(self.mby);
     }
 
     // ---------------------------------------------------------------- vicini
 
     fn avail(&self, a: usize) -> bool {
-        self.cur.mb[a].slice == self.sid
+        self.cur.mb(a).slice == self.sid
     }
     fn left(&self) -> Option<usize> {
         (self.mbx > 0 && self.avail(self.addr - 1)).then(|| self.addr - 1)
@@ -324,19 +411,9 @@ impl<'a> Slice<'a> {
     fn top(&self) -> Option<usize> {
         (self.mby > 0 && self.avail(self.addr - self.cur.mbw)).then(|| self.addr - self.cur.mbw)
     }
-    fn topright(&self) -> Option<usize> {
-        (self.mby > 0 && self.mbx + 1 < self.cur.mbw && self.avail(self.addr - self.cur.mbw + 1)).then(|| self.addr - self.cur.mbw + 1)
-    }
-    fn topleft(&self) -> Option<usize> {
-        (self.mby > 0 && self.mbx > 0 && self.avail(self.addr - self.cur.mbw - 1)).then(|| self.addr - self.cur.mbw - 1)
-    }
-    /// Vicino utilizzabile per la predizione intra.
-    fn iok(&self, n: Option<usize>) -> bool {
-        n.is_some_and(|a| !self.pps.constrained_intra || self.cur.mb[a].intra())
-    }
 
     fn skip_ctx(&self) -> usize {
-        let c = |n: Option<usize>| n.is_some_and(|a| !self.cur.mb[a].skip) as usize;
+        let c = |n: Option<usize>| n.is_some_and(|a| !self.cur.mb(a).skip) as usize;
         c(self.left()) + c(self.top())
     }
 
@@ -354,7 +431,7 @@ impl<'a> Slice<'a> {
         let t = self.top();
         match self.hdr.kind {
             SliceType::I => {
-                let c = |n: Option<usize>| n.is_some_and(|a| !matches!(self.cur.mb[a].kind, 1 | 2)) as usize;
+                let c = |n: Option<usize>| n.is_some_and(|a| !matches!(self.cur.mb(a).kind, 1 | 2)) as usize;
                 let inc = c(l) + c(t);
                 Ok(self.cabac_intra_type(3, true, inc))
             }
@@ -371,7 +448,7 @@ impl<'a> Slice<'a> {
                 }
             }
             SliceType::B => {
-                let cn = |n: Option<usize>| n.is_some_and(|a| !self.cur.mb[a].b_direct16) as usize;
+                let cn = |n: Option<usize>| n.is_some_and(|a| !self.cur.mb(a).b_direct16) as usize;
                 let inc = cn(l) + cn(t);
                 let c = self.cab();
                 if c.decision(27 + inc) == 0 {
@@ -415,7 +492,7 @@ impl<'a> Slice<'a> {
             }
             st = base;
         }
-        if c.terminate() {
+        if c.e.terminate() {
             return 25;
         }
         let mut t = 1;
@@ -478,14 +555,14 @@ impl<'a> Slice<'a> {
                 return 0;
             }
             let ma = (gy as usize >> 1) * s.cur.mbw + (gx as usize >> 1);
-            if ma != s.addr && s.cur.mb[ma].slice != s.sid {
+            if ma != s.addr && s.cur.mb(ma).slice != s.sid {
                 return 0;
             }
-            let m = &s.cur.mb[ma];
+            let m = &s.cur.mb(ma);
             if m.direct >> (((gy & 1) * 2 + (gx & 1)) as u8) & 1 == 1 {
                 return 0;
             }
-            (s.cur.pic.refi[l][gy as usize * s.w8 + gx as usize] > 0) as usize
+            (s.cur.row(gy as usize >> 1).mo.refi[l][(gy as usize & 1) * s.w8 + gx as usize] > 0) as usize
         };
         let (gx, gy) = ((self.mbx * 2 + b8x) as i32, (self.mby * 2 + b8y) as i32);
         let mut ctx = cond(self, gx - 1, gy) + 2 * cond(self, gx, gy - 1);
@@ -513,10 +590,10 @@ impl<'a> Slice<'a> {
                 return 0;
             }
             let ma = (y as usize >> 2) * s.cur.mbw + (x as usize >> 2);
-            if ma != s.addr && s.cur.mb[ma].slice != s.sid {
+            if ma != s.addr && s.cur.mb(ma).slice != s.sid {
                 return 0;
             }
-            s.cur.mb[ma].mvd[l][((y & 3) * 4 + (x & 3)) as usize][comp] as u32
+            s.cur.mb(ma).mvd[l][((y & 3) * 4 + (x & 3)) as usize][comp] as u32
         };
         let sum = get(self, gx as i32 - 1, gy as i32) + get(self, gx as i32, gy as i32 - 1);
         let base = if comp == 0 { 40 } else { 47 };
@@ -535,7 +612,7 @@ impl<'a> Slice<'a> {
         }
         if mvd >= 9 {
             let mut k = 3;
-            while c.bypass() == 1 {
+            while c.e.bypass() == 1 {
                 mvd += 1 << k;
                 k += 1;
                 if k > 24 {
@@ -544,10 +621,10 @@ impl<'a> Slice<'a> {
             }
             while k > 0 {
                 k -= 1;
-                mvd += (c.bypass() as i32) << k;
+                mvd += (c.e.bypass() as i32) << k;
             }
         }
-        Ok(if c.bypass() == 1 { -mvd } else { mvd })
+        Ok(if c.e.bypass() == 1 { -mvd } else { mvd })
     }
 
     fn rd_chroma_mode(&mut self) -> Result<u8> {
@@ -555,7 +632,7 @@ impl<'a> Slice<'a> {
             let v = self.ue()?;
             return if v > 3 { Err(Error::Corrupt) } else { Ok(v as u8) };
         }
-        let c = |n: Option<usize>| n.is_some_and(|a| self.cur.mb[a].intra() && self.cur.mb[a].kind != 4 && self.cur.mb[a].cmode != 0) as usize;
+        let c = |n: Option<usize>| n.is_some_and(|a| self.cur.mb(a).intra() && self.cur.mb(a).kind != 4 && self.cur.mb(a).cmode != 0) as usize;
         let inc = c(self.left()) + c(self.top());
         let c = self.cab();
         if c.decision(64 + inc) == 0 {
@@ -583,18 +660,18 @@ impl<'a> Slice<'a> {
             let a = if x > 0 {
                 (luma >> (b8 - 1)) & 1 == 0
             } else {
-                l.is_some_and(|m| (self.cur.mb[m].cbp >> (b8 + 1)) & 1 == 0)
+                l.is_some_and(|m| (self.cur.mb(m).cbp >> (b8 + 1)) & 1 == 0)
             };
             let b = if y > 0 {
                 (luma >> (b8 - 2)) & 1 == 0
             } else {
-                t.is_some_and(|m| (self.cur.mb[m].cbp >> (b8 + 2)) & 1 == 0)
+                t.is_some_and(|m| (self.cur.mb(m).cbp >> (b8 + 2)) & 1 == 0)
             };
             let inc = a as usize + 2 * b as usize;
             let bit = self.cab().decision(73 + inc);
             luma |= (bit as u8) << b8;
         }
-        let cc = |s: &Slice, n: Option<usize>, two: bool| n.is_some_and(|a| { let c = s.cur.mb[a].cbp >> 4; if two { c == 2 } else { c != 0 } }) as usize;
+        let cc = |s: &Slice, n: Option<usize>, two: bool| n.is_some_and(|a| { let c = s.cur.mb(a).cbp >> 4; if two { c == 2 } else { c != 0 } }) as usize;
         let inc0 = cc(self, l, false) + 2 * cc(self, t, false);
         let inc1 = cc(self, l, true) + 2 * cc(self, t, true);
         let mut chroma = 0u8;
@@ -629,7 +706,7 @@ impl<'a> Slice<'a> {
         if self.cab.is_none() {
             return self.bits.flag();
         }
-        let c = |n: Option<usize>| n.is_some_and(|a| self.cur.mb[a].t8) as usize;
+        let c = |n: Option<usize>| n.is_some_and(|a| self.cur.mb(a).t8) as usize;
         let inc = c(self.left()) + c(self.top());
         self.cab().decision(399 + inc) == 1
     }
@@ -639,39 +716,41 @@ impl<'a> Slice<'a> {
     fn new_mb(&mut self, addr: usize) {
         self.set_pos(addr);
         self.done = 0;
+        self.open = true;
         let mut m = MbInfo::default();
         m.slice = self.sid;
         m.qp = self.qp as i8;
-        self.cur.mb[addr] = m;
+        *self.me() = m;
         self.cur.decoded += 1;
+        self.cur.next = addr + 1;
     }
 
     fn skip_mb(&mut self, addr: usize) -> Result<()> {
         self.new_mb(addr);
         self.last_dqp = false;
-        self.cur.mb[addr].skip = true;
+        self.me().skip = true;
         if self.hdr.kind == SliceType::P {
             let mv = self.pskip_mv();
             self.set_part(0, 0, 0, 4, 4, 0, mv);
-            self.mc_region(0, 0, 4, 4)?;
+            self.me().one = true;
         } else {
-            self.cur.mb[addr].b_direct16 = true;
-            self.cur.mb[addr].direct = 15;
+            self.me().b_direct16 = true;
+            self.me().direct = 15;
             self.direct_pred(0xF)?;
-            self.mc_direct(0xF)?;
+            self.me().one = self.uniform();
         }
-        self.finish_mb(addr);
+        self.finish_mb();
         Ok(())
     }
 
-    fn finish_mb(&mut self, addr: usize) {
+    fn finish_mb(&mut self) {
+        self.open = false;
         // identificatori delle immagini di riferimento, per filtro e predizione diretta
-        let (mbw, w8) = (self.cur.mbw, self.w8);
+        let mo = &mut self.cur.row.mo;
         for l in 0..2 {
             for b in 0..4 {
-                let gi = ((addr / mbw) * 2 + (b >> 1)) * w8 + (addr % mbw) * 2 + (b & 1);
-                let r = self.cur.pic.refi[l][gi];
-                self.cur.pic.refid[l][gi] = if r >= 0 { self.refs[l].get(r as usize).map_or(-1, |p| p.id) } else { -1 };
+                let i = (b >> 1) * self.w8 + self.mbx * 2 + (b & 1);
+                mo.refid[l][i] = usize::try_from(mo.refi[l][i]).ok().and_then(|r| self.si.refs[l].get(r)).map_or(-1, |p| p.id);
             }
         }
     }
@@ -703,18 +782,18 @@ impl<'a> Slice<'a> {
 
     fn intra_mb(&mut self, addr: usize, it: u32) -> Result<()> {
         if it == 25 {
-            return self.pcm_mb(addr);
+            return self.pcm_mb();
         }
-        let mut cbp = 0u8;
+        let cbp;
         let mut i16mode = 0u8;
         let mut t8 = false;
         if it == 0 {
-            self.cur.mb[addr].kind = 1;
+            self.me().kind = 1;
             if self.pps.transform8x8 {
                 t8 = self.rd_t8();
                 if t8 {
-                    self.cur.mb[addr].kind = 2;
-                    self.cur.mb[addr].t8 = true;
+                    self.me().kind = 2;
+                    self.me().t8 = true;
                 }
             }
             // modi di predizione
@@ -737,7 +816,7 @@ impl<'a> Slice<'a> {
                 let (bx, by) = if t8 { ((b & 1) * 2, (b >> 1) * 2) } else { blk_xy(b) };
                 let pm = self.pred_ipm(bx, by);
                 let mode = if flag { pm } else if (rem as i32) < pm { rem as i32 } else { rem as i32 + 1 };
-                let m = &mut self.cur.mb[addr].ipm;
+                let m = &mut self.me().ipm;
                 if t8 {
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                         m[(by + dy) * 4 + bx + dx] = mode as i8;
@@ -746,17 +825,17 @@ impl<'a> Slice<'a> {
                     m[by * 4 + bx] = mode as i8;
                 }
             }
-            self.cur.mb[addr].cmode = self.rd_chroma_mode()?;
+            self.me().cmode = self.rd_chroma_mode()?;
             cbp = self.rd_cbp(true)?;
         } else {
             let k = it - 1;
-            self.cur.mb[addr].kind = 3;
+            self.me().kind = 3;
             i16mode = (k % 4) as u8;
             let cc = ((k / 4) % 3) as u8;
             cbp = (if k >= 12 { 15 } else { 0 }) | (cc << 4);
-            self.cur.mb[addr].cmode = self.rd_chroma_mode()?;
+            self.me().cmode = self.rd_chroma_mode()?;
         }
-        self.cur.mb[addr].cbp = cbp;
+        self.me().cbp = cbp;
         let i16 = it != 0;
         if cbp != 0 || i16 {
             let dq = self.rd_qp_delta()?;
@@ -765,22 +844,22 @@ impl<'a> Slice<'a> {
                 return Err(Error::Corrupt);
             }
             self.qp = (self.qp + dq + 52) % 52;
-            self.cur.mb[addr].qp = self.qp as i8;
+            self.me().qp = self.qp as i8;
         } else {
             self.last_dqp = false;
         }
+        self.me().i16m = i16mode;
         self.residual(addr, true, i16)?;
-        self.recon_intra(addr, i16mode)?;
-        self.finish_mb(addr);
+        self.finish_mb();
         Ok(())
     }
 
     fn pred_ipm(&self, bx: usize, by: usize) -> i32 {
-        let m = &self.cur.mb[self.addr];
+        let m = &self.cur.mb(self.addr);
         let nb = |ma: Option<usize>, idx: usize| -> Option<i32> {
             // None = non disponibile → predizione DC forzata
             let a = ma?;
-            let n = &self.cur.mb[a];
+            let n = &self.cur.mb(a);
             if !n.intra() && self.pps.constrained_intra {
                 return None;
             }
@@ -794,16 +873,16 @@ impl<'a> Slice<'a> {
         }
     }
 
-    fn pcm_mb(&mut self, addr: usize) -> Result<()> {
-        self.cur.mb[addr].kind = 4;
-        self.cur.mb[addr].cbp = 0x2f;
-        self.cur.mb[addr].cbf = 0xffff_ffff;
-        self.cur.mb[addr].nz = [16; 24];
-        self.cur.mb[addr].qp = 0;
+    fn pcm_mb(&mut self) -> Result<()> {
+        self.me().kind = 4;
+        self.me().cbp = 0x2f;
+        self.me().cbf = 0xffff_ffff;
+        self.me().nz = [16; 24];
+        self.me().qp = 0;
         self.last_dqp = false;
         let mut pos;
         if let Some(c) = self.cab.as_ref() {
-            pos = (c.pos + 7) >> 3;
+            pos = (c.e.pos() + 7) >> 3;
         } else {
             self.bits.align();
             pos = self.bits.pos >> 3;
@@ -812,30 +891,15 @@ impl<'a> Slice<'a> {
         if pos + need > self.data.len() {
             return Err(Error::Eof);
         }
-        let (px, py) = (self.mbx * 16, self.mby * 16);
-        let pw = self.cur.pic.w;
-        for y in 0..16 {
-            for x in 0..16 {
-                self.cur.pic.y[(py + y) * pw + px + x] = self.data[pos + y * 16 + x];
-            }
-        }
-        pos += 256;
-        for p in 0..2 {
-            for y in 0..8 {
-                for x in 0..8 {
-                    let v = self.data[pos + y * 8 + x];
-                    let i = (self.mby * 8 + y) * (pw / 2) + self.mbx * 8 + x;
-                    if p == 0 { self.cur.pic.u[i] = v } else { self.cur.pic.v[i] = v }
-                }
-            }
-            pos += 64;
-        }
+        self.me().at = self.cur.row.coef.len() as u32;
+        self.cur.row.coef.extend(self.data[pos..pos + need].iter().map(|&x| x as i32));
+        pos += need;
         if self.cab.is_some() {
-            self.cab().restart(pos);
+            self.cab().e.restart(pos);
         } else {
             self.bits.pos = pos * 8;
         }
-        self.finish_mb(addr);
+        self.finish_mb();
         Ok(())
     }
 
@@ -843,9 +907,9 @@ impl<'a> Slice<'a> {
 
     fn nz_n(&self, plane: usize, x: usize, y: usize) -> i32 {
         let (n, base) = if plane == 0 { (4usize, 0usize) } else { (2, 16 + (plane - 1) * 4) };
-        let m = &self.cur.mb[self.addr];
-        let a = if x > 0 { Some(m.nz[base + y * n + x - 1]) } else { self.left().map(|l| self.cur.mb[l].nz[base + y * n + n - 1]) };
-        let b = if y > 0 { Some(m.nz[base + (y - 1) * n + x]) } else { self.top().map(|t| self.cur.mb[t].nz[base + (n - 1) * n + x]) };
+        let m = &self.cur.mb(self.addr);
+        let a = if x > 0 { Some(m.nz[base + y * n + x - 1]) } else { self.left().map(|l| self.cur.mb(l).nz[base + y * n + n - 1]) };
+        let b = if y > 0 { Some(m.nz[base + (y - 1) * n + x]) } else { self.top().map(|t| self.cur.mb(t).nz[base + (n - 1) * n + x]) };
         match (a, b) {
             (Some(a), Some(b)) => (a as i32 + b as i32 + 1) >> 1,
             (Some(a), None) => a as i32,
@@ -856,14 +920,14 @@ impl<'a> Slice<'a> {
 
     /// Contesto di coded_block_flag per un blocco 4×4 (luma o croma) o DC.
     fn cbf_ctx(&self, cat: usize, plane: usize, x: usize, y: usize) -> usize {
-        let m = &self.cur.mb[self.addr];
+        let m = &self.cur.mb(self.addr);
         let intra = m.intra();
         let unav = intra as usize;
         match cat {
             0 | 3 => {
                 let bit = if cat == 0 { 24 } else { 24 + plane };
                 let f = |n: Option<usize>, ex: bool| match n {
-                    Some(a) => (self.cur.mb[a].cbf >> bit) & 1,
+                    Some(a) => (self.cur.mb(a).cbf >> bit) & 1,
                     None => ex as u32,
                 };
                 (f(self.left(), intra) + 2 * f(self.top(), intra)) as usize
@@ -872,13 +936,13 @@ impl<'a> Slice<'a> {
                 let (n, base) = if plane == 0 { (4usize, 0usize) } else { (2, 16 + (plane - 1) * 4) };
                 let a = if x > 0 { (m.cbf >> (base + y * n + x - 1)) & 1 } else {
                     match self.left() {
-                        Some(l) => (self.cur.mb[l].cbf >> (base + y * n + n - 1)) & 1,
+                        Some(l) => (self.cur.mb(l).cbf >> (base + y * n + n - 1)) & 1,
                         None => unav as u32,
                     }
                 };
                 let b = if y > 0 { (m.cbf >> (base + (y - 1) * n + x)) & 1 } else {
                     match self.top() {
-                        Some(t) => (self.cur.mb[t].cbf >> (base + (n - 1) * n + x)) & 1,
+                        Some(t) => (self.cur.mb(t).cbf >> (base + (n - 1) * n + x)) & 1,
                         None => unav as u32,
                     }
                 };
@@ -907,18 +971,19 @@ impl<'a> Slice<'a> {
         let (sig_b, last_b, abs_b) = if cat == 5 { (402, 417, 426) } else {
             (105 + [0, 15, 29, 44, 47][cat], 166 + [0, 15, 29, 44, 47][cat], 227 + [0, 10, 20, 30, 39][cat])
         };
-        let mut idx = [0usize; 64];
+        let mut idx = [0u8; 64];
         let mut n = 0;
         let last_i = count - 1;
-        let c = self.cab.as_mut().unwrap();
+        let cab = self.cab.as_mut().unwrap();
+        let (mut c, st) = (cab.e, &mut cab.st);
         let mut i = 0;
         let mut found_last = false;
         while i < last_i {
             let (si, li) = if cat == 5 { (SIG8[i] as usize, LAST8[i] as usize) } else if cat == 3 { (i.min(2), i.min(2)) } else { (i, i) };
-            if c.decision(sig_b + si) == 1 {
-                idx[n] = i;
+            if c.decision(st, sig_b + si) == 1 {
+                idx[n] = i as u8;
                 n += 1;
-                if c.decision(last_b + li) == 1 {
+                if c.decision(st, last_b + li) == 1 {
                     found_last = true;
                     break;
                 }
@@ -926,20 +991,20 @@ impl<'a> Slice<'a> {
             i += 1;
         }
         if !found_last {
-            idx[n] = last_i;
+            idx[n] = last_i as u8;
             n += 1;
         }
         let (mut eq1, mut gt1) = (0usize, 0usize);
         for k in (0..n).rev() {
             let inc0 = if gt1 != 0 { 0 } else { (1 + eq1).min(4) };
             let mut lvl;
-            if c.decision(abs_b + inc0) == 0 {
+            if c.decision(st, abs_b + inc0) == 0 {
                 lvl = 1;
                 eq1 += 1;
             } else {
                 let inc1 = 5 + gt1.min(4 - (cat == 3) as usize);
                 let mut v = 2;
-                while v < 15 && c.decision(abs_b + inc1) == 1 {
+                while v < 15 && c.decision(st, abs_b + inc1) == 1 {
                     v += 1;
                 }
                 if v >= 15 {
@@ -962,8 +1027,9 @@ impl<'a> Slice<'a> {
             if c.bypass() == 1 {
                 lvl = -lvl;
             }
-            out[start + idx[k]] = lvl;
+            out[start + idx[k] as usize] = lvl;
         }
+        cab.e = c;
         Ok(n)
     }
 
@@ -1065,403 +1131,165 @@ impl<'a> Slice<'a> {
 
     /// Legge tutti i residui del macroblocco nei vettori dei coefficienti (già dequantizzati).
     fn residual(&mut self, addr: usize, intra: bool, i16: bool) -> Result<()> {
-        self.luma = [[0; 16]; 16];
-        self.luma8 = [[0; 64]; 4];
-        self.ldc = [0; 16];
-        self.cdc = [[0; 4]; 2];
-        self.cac = [[[0; 16]; 4]; 2];
-        let cbp = self.cur.mb[addr].cbp;
-        let t8 = self.cur.mb[addr].t8;
+        let (cbp, t8) = (self.cur.mb(addr).cbp, self.cur.mb(addr).t8);
         let qp = self.qp;
         let (qp6, qpm) = ((qp / 6) as u32, (qp % 6) as usize);
         let list = if intra { 0 } else { 3 };
         let cabac = self.cab.is_some();
         let mut buf = [0i32; 64];
+        let mut res = 0u32;
+        self.me().at = self.cur.row.coef.len() as u32;
+        let mut dc = [0i32; 16];
         if i16 {
-            buf.fill(0);
-            let n = self.block(0, 0, 0, 0, &mut buf, 0, 16)?;
-            if n > 0 {
-                self.cur.mb[addr].cbf |= 1 << 24;
-            }
-            for k in 0..16 {
-                self.ldc[ZIGZAG4[k] as usize] = buf[k];
+            if self.block(0, 0, 0, 0, &mut buf, 0, 16)? > 0 {
+                self.me().cbf |= 1 << 24;
+                dc = self.luma_dc(&buf);
             }
         }
         for b8 in 0..4 {
-            if cbp >> b8 & 1 == 0 {
+            let coded = cbp >> b8 & 1 == 1;
+            if t8 && coded {
+                let o = self.grow(64);
+                let ls = if intra { 0 } else { 1 };
+                let (bx, by) = ((b8 & 1) * 2, (b8 >> 1) * 2);
+                let mut any = false;
+                // in CAVLC i coefficienti dei quattro blocchi 4×4 si intrecciano
+                for k4 in 0..if cabac { 1 } else { 4 } {
+                    let count = if cabac { 64 } else { 16 };
+                    let (dx, dy) = (k4 & 1, k4 >> 1);
+                    buf[..count].fill(0);
+                    let n = self.block(if cabac { 5 } else { 2 }, 0, bx + dx, by + dy, &mut buf, 0, count)?;
+                    any |= n > 0;
+                    let m = self.me();
+                    for b in if cabac { 0..4 } else { k4..k4 + 1 } {
+                        let i = (by + (b >> 1)) * 4 + bx + (b & 1);
+                        m.nz[i] = n as u8;
+                        m.cbf |= ((n > 0) as u32) << i;
+                    }
+                    for (k, &v) in buf[..count].iter().enumerate().filter(|x| *x.1 != 0) {
+                        let p = ZIGZAG8[if cabac { k } else { 4 * k + k4 }] as usize;
+                        self.cur.row.coef[o + p] = scale(v, self.si.scale.ls8[ls][qpm][p], qp6, 6);
+                    }
+                }
+                if any {
+                    res |= 1 << (b8 * 4);
+                } else {
+                    self.cur.row.coef.truncate(o);
+                }
                 continue;
             }
-            if t8 && cabac {
-                buf.fill(0);
-                let n = self.block(5, 0, 0, 0, &mut buf, 0, 64)?;
-                let (bx, by) = ((b8 & 1) * 2, (b8 >> 1) * 2);
-                let ls = &self.ls8[if intra { 0 } else { 1 }][qpm];
-                for k in 0..64 {
-                    if buf[k] != 0 {
-                        let p = ZIGZAG8[k] as usize;
-                        let v = buf[k] * ls[p];
-                        self.luma8[b8][p] = if qp6 >= 6 { v << (qp6 - 6) } else { (v + (1 << (5 - qp6))) >> (6 - qp6) };
-                    }
-                }
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let m = &mut self.cur.mb[addr];
-                    m.nz[(by + dy) * 4 + bx + dx] = n as u8;
-                    if n > 0 {
-                        m.cbf |= 1 << ((by + dy) * 4 + bx + dx);
-                    }
-                }
+            if !coded && !i16 {
                 continue;
             }
             for k4 in 0..4 {
                 let (bx, by) = ((b8 & 1) * 2 + (k4 & 1), (b8 >> 1) * 2 + (k4 >> 1));
-                buf.fill(0);
+                let bi = by * 4 + bx;
                 let (cat, start, count) = if i16 { (1, 1, 15) } else { (2, 0, 16) };
-                // in CAVLC con 8×8 i coefficienti dei quattro blocchi 4×4 si intrecciano
-                let n = self.block(cat, 0, bx, by, &mut buf, 0, count)?;
-                let n_total = n;
-                self.cur.mb[addr].nz[by * 4 + bx] = n as u8;
+                let mut n = 0;
+                if coded {
+                    buf[..16].fill(0);
+                    n = self.block(cat, 0, bx, by, &mut buf, 0, count)?;
+                    self.me().nz[bi] = n as u8;
+                    self.me().cbf |= ((n > 0) as u32) << bi;
+                }
+                if n == 0 && dc[bi] == 0 {
+                    continue;
+                }
+                let o = self.grow(16);
+                res |= 1 << (b8 * 4 + k4);
+                self.cur.row.coef[o] = dc[bi];
                 if n > 0 {
-                    self.cur.mb[addr].cbf |= 1 << (by * 4 + bx);
+                    self.scale4(o, &buf, start, count, list, qp);
                 }
-                if t8 {
-                    let ls = &self.ls8[if intra { 0 } else { 1 }][qpm];
-                    for k in 0..16 {
-                        if buf[k] != 0 {
-                            let p = ZIGZAG8[4 * k + k4] as usize;
-                            let v = buf[k] * ls[p];
-                            self.luma8[b8][p] = if qp6 >= 6 { v << (qp6 - 6) } else { (v + (1 << (5 - qp6))) >> (6 - qp6) };
-                        }
-                    }
-                } else {
-                    let ls = &self.ls4[list][qpm];
-                    let bi = by * 4 + bx;
-                    for k in 0..count {
-                        if buf[k] != 0 {
-                            let p = ZIGZAG4[k + start] as usize;
-                            let v = buf[k] * ls[p];
-                            self.luma[bi][p] = if qp6 >= 4 { v << (qp6 - 4) } else { (v + (1 << (3 - qp6))) >> (4 - qp6) };
-                        }
-                    }
-                }
-                let _ = n_total;
             }
         }
-        {
-            // per il filtro, un blocco 8×8 conta come non nullo se uno dei suoi 4×4 lo è
-            let m = &mut self.cur.mb[addr];
-            let mut cf = 0u16;
-            for b in 0..16 {
-                if m.nz[b] > 0 {
-                    cf |= 1 << b;
+        // per il filtro, un blocco 8×8 conta come non nullo se uno dei suoi 4×4 lo è
+        let m = self.me();
+        let mut cf = m.nz[..16].iter().enumerate().fold(0u16, |c, (b, &n)| c | ((n > 0) as u16) << b);
+        if t8 {
+            for sh in [0, 2, 8, 10] {
+                if (cf >> sh) & 0x33 != 0 {
+                    cf |= 0x33 << sh;
                 }
             }
-            if t8 {
-                for b8 in 0..4 {
-                    let sh = (b8 >> 1) * 8 + (b8 & 1) * 2;
-                    if (cf >> sh) & 0x33 != 0 {
-                        cf |= 0x33 << sh;
-                    }
-                }
-            }
-            m.cf = cf;
         }
+        m.cf = cf;
         // croma
         let cc = cbp >> 4;
         if cc != 0 {
+            let qpc = self.pps.chroma_qp_offset.map(|o| CHROMA_QP[(qp + o).clamp(0, 51) as usize] as i32);
+            let mut cdc = [[0i32; 4]; 2];
             for p in 0..2 {
-                buf.fill(0);
-                let n = self.block(3, p + 1, 0, 0, &mut buf, 0, 4)?;
-                if n > 0 {
-                    self.cur.mb[addr].cbf |= 1 << (25 + p);
+                buf[..4].fill(0);
+                if self.block(3, p + 1, 0, 0, &mut buf, 0, 4)? > 0 {
+                    self.me().cbf |= 1 << (25 + p);
+                    let ls0 = self.si.scale.ls4[list + 1 + p][(qpc[p] % 6) as usize][0];
+                    let (a, b, c, d) = (buf[0], buf[1], buf[2], buf[3]);
+                    cdc[p] = [a + b + c + d, a - b + c - d, a + b - c - d, a - b - c + d].map(|f| (f.wrapping_mul(ls0).wrapping_shl((qpc[p] / 6) as u32) >> 5).clamp(-MAX, MAX));
                 }
-                self.cdc[p].copy_from_slice(&buf[..4]);
             }
-        }
-        if cc == 2 {
             for p in 0..2 {
-                let qpc = CHROMA_QP[(qp + self.pps.chroma_qp_offset[p]).clamp(0, 51) as usize] as i32;
-                let (c6, cm) = ((qpc / 6) as u32, (qpc % 6) as usize);
-                let ls = self.ls4[list + 1 + p][cm];
                 for b in 0..4 {
-                    let (bx, by) = (b & 1, b >> 1);
-                    buf.fill(0);
-                    let n = self.block(4, p + 1, bx, by, &mut buf, 0, 15)?;
-                    let base = 16 + p * 4;
-                    self.cur.mb[addr].nz[base + b] = n as u8;
-                    if n > 0 {
-                        self.cur.mb[addr].cbf |= 1 << (base + b);
+                    let mut n = 0;
+                    if cc == 2 {
+                        buf[..16].fill(0);
+                        n = self.block(4, p + 1, b & 1, b >> 1, &mut buf, 0, 15)?;
+                        let i = 16 + p * 4 + b;
+                        self.me().nz[i] = n as u8;
+                        self.me().cbf |= ((n > 0) as u32) << i;
                     }
-                    for k in 0..15 {
-                        if buf[k] != 0 {
-                            let q = ZIGZAG4[k + 1] as usize;
-                            let v = buf[k] * ls[q];
-                            self.cac[p][b][q] = if c6 >= 4 { v << (c6 - 4) } else { (v + (1 << (3 - c6))) >> (4 - c6) };
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    // ---------------------------------------------------------------- ricostruzione
-
-    fn add4(plane: &mut [u8], stride: usize, x: usize, y: usize, c: &mut [i32; 16]) {
-        dsp::idct4(c);
-        for j in 0..4 {
-            for i in 0..4 {
-                let o = (y + j) * stride + x + i;
-                plane[o] = clip(plane[o] as i32 + c[j * 4 + i]);
-            }
-        }
-    }
-
-    fn add8(plane: &mut [u8], stride: usize, x: usize, y: usize, c: &mut [i32; 64]) {
-        dsp::idct8(c);
-        for j in 0..8 {
-            for i in 0..8 {
-                let o = (y + j) * stride + x + i;
-                plane[o] = clip(plane[o] as i32 + c[j * 8 + i]);
-            }
-        }
-    }
-
-    /// Dequantizza e trasforma il DC dei 16 blocchi luma di un Intra16x16 e li inserisce in `luma[..][0]`.
-    fn luma_dc(&mut self, intra: bool) {
-        let qp = self.qp;
-        let ls0 = self.ls4[if intra { 0 } else { 3 }][(qp % 6) as usize][0];
-        let c = self.ldc;
-        let mut t = [0i32; 16];
-        for i in 0..4 {
-            let (a, b, cc, d) = (c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]);
-            t[i * 4] = a + b + cc + d;
-            t[i * 4 + 1] = a + b - cc - d;
-            t[i * 4 + 2] = a - b - cc + d;
-            t[i * 4 + 3] = a - b + cc - d;
-        }
-        let mut f = [0i32; 16];
-        for j in 0..4 {
-            let (a, b, cc, d) = (t[j], t[4 + j], t[8 + j], t[12 + j]);
-            f[j] = a + b + cc + d;
-            f[4 + j] = a + b - cc - d;
-            f[8 + j] = a - b - cc + d;
-            f[12 + j] = a - b + cc - d;
-        }
-        let q6 = qp / 6;
-        for k in 0..16 {
-            let v = f[k] * ls0;
-            self.luma[k][0] = if q6 >= 6 { v << (q6 - 6) } else { (v + (1 << (5 - q6))) >> (6 - q6) };
-        }
-    }
-
-    fn chroma_recon(&mut self, addr: usize, intra: bool) {
-        let cbp = self.cur.mb[addr].cbp;
-        if cbp >> 4 == 0 {
-            return;
-        }
-        let list = if intra { 0 } else { 3 };
-        let (pw, cx, cy) = (self.cur.pic.w / 2, self.mbx * 8, self.mby * 8);
-        for p in 0..2 {
-            let qpc = CHROMA_QP[(self.qp + self.pps.chroma_qp_offset[p]).clamp(0, 51) as usize] as i32;
-            let ls0 = self.ls4[list + 1 + p][(qpc % 6) as usize][0];
-            let c = self.cdc[p];
-            let f = [c[0] + c[1] + c[2] + c[3], c[0] - c[1] + c[2] - c[3], c[0] + c[1] - c[2] - c[3], c[0] - c[1] - c[2] + c[3]];
-            for b in 0..4 {
-                let dc = ((f[b] * ls0) << (qpc / 6)) >> 5;
-                let mut blk = self.cac[p][b];
-                blk[0] = dc;
-                if blk.iter().all(|&v| v == 0) {
-                    continue;
-                }
-                let plane = if p == 0 { &mut self.cur.pic.u } else { &mut self.cur.pic.v };
-                Self::add4(plane, pw, cx + (b & 1) * 4, cy + (b >> 1) * 4, &mut blk);
-            }
-        }
-    }
-
-    fn recon_intra(&mut self, addr: usize, i16mode: u8) -> Result<()> {
-        let kind = self.cur.mb[addr].kind;
-        let pw = self.cur.pic.w;
-        let (px, py) = (self.mbx * 16, self.mby * 16);
-        let (l, t, tl, tr) = (self.left(), self.top(), self.topleft(), self.topright());
-        let (hl, ht, htl, htr) = (self.iok(l), self.iok(t), self.iok(tl), self.iok(tr));
-        match kind {
-            3 => {
-                self.luma_dc(true);
-                let mut top = [128i32; 17];
-                let mut left = [128i32; 16];
-                if ht {
-                    for x in 0..16 {
-                        top[x + 1] = self.cur.pic.y[(py - 1) * pw + px + x] as i32;
-                    }
-                }
-                if hl {
-                    for y in 0..16 {
-                        left[y] = self.cur.pic.y[(py + y) * pw + px - 1] as i32;
-                    }
-                }
-                if htl {
-                    top[0] = self.cur.pic.y[(py - 1) * pw + px - 1] as i32;
-                } else {
-                    top[0] = 128;
-                }
-                let mut out = [0u8; 256];
-                dsp::pred16(i16mode, &top, &left, ht, hl, &mut out);
-                for y in 0..16 {
-                    self.cur.pic.y[(py + y) * pw + px..(py + y) * pw + px + 16].copy_from_slice(&out[y * 16..y * 16 + 16]);
-                }
-                for b in 0..16 {
-                    let (bx, by) = (b % 4, b / 4);
-                    let mut blk = self.luma[b];
-                    if blk.iter().all(|&v| v == 0) {
+                    if n == 0 && cdc[p][b] == 0 {
                         continue;
                     }
-                    Self::add4(&mut self.cur.pic.y, pw, px + bx * 4, py + by * 4, &mut blk);
-                }
-            }
-            1 => {
-                for b in 0..16 {
-                    let (bx, by) = blk_xy(b);
-                    let mode = self.cur.mb[addr].ipm[by * 4 + bx] as u8;
-                    let (x0, y0) = (px + bx * 4, py + by * 4);
-                    let have_top = by > 0 || ht;
-                    let have_left = bx > 0 || hl;
-                    let have_tl = if bx > 0 && by > 0 { true } else if bx > 0 { ht } else if by > 0 { hl } else { htl };
-                    let have_tr = if by == 0 { if bx < 3 { ht } else { htr } } else { bx < 3 && zidx(bx + 1, by - 1) < zidx(bx, by) };
-                    let mut top = [128i32; 9];
-                    let mut left = [128i32; 4];
-                    let pl = &self.cur.pic.y;
-                    if have_top {
-                        for x in 0..4 {
-                            top[x + 1] = pl[(y0 - 1) * pw + x0 + x] as i32;
-                        }
-                        for x in 4..8 {
-                            top[x + 1] = if have_tr { pl[(y0 - 1) * pw + x0 + x] as i32 } else { top[4] };
-                        }
-                    }
-                    if have_left {
-                        for y in 0..4 {
-                            left[y] = pl[(y0 + y) * pw + x0 - 1] as i32;
-                        }
-                    }
-                    if have_tl {
-                        top[0] = pl[(y0 - 1) * pw + x0 - 1] as i32;
-                    }
-                    let mut out = [0u8; 16];
-                    dsp::pred_nxn(4, mode, &top, &left, have_top, have_left, &mut out);
-                    for y in 0..4 {
-                        self.cur.pic.y[(y0 + y) * pw + x0..(y0 + y) * pw + x0 + 4].copy_from_slice(&out[y * 4..y * 4 + 4]);
-                    }
-                    let mut blk = self.luma[by * 4 + bx];
-                    if blk.iter().any(|&v| v != 0) {
-                        Self::add4(&mut self.cur.pic.y, pw, x0, y0, &mut blk);
-                    }
-                }
-            }
-            _ => {
-                for b in 0..4 {
-                    let (bx, by) = ((b & 1) * 2, (b >> 1) * 2);
-                    let mode = self.cur.mb[addr].ipm[by * 4 + bx] as u8;
-                    let (x0, y0) = (px + bx * 4, py + by * 4);
-                    let have_top = by > 0 || ht;
-                    let have_left = bx > 0 || hl;
-                    let have_tl = if bx > 0 && by > 0 { true } else if bx > 0 { ht } else if by > 0 { hl } else { htl };
-                    let have_tr = match b {
-                        0 => ht,
-                        1 => htr,
-                        2 => true,
-                        _ => false,
-                    };
-                    let mut top = [128i32; 17];
-                    let mut left = [128i32; 8];
-                    let pl = &self.cur.pic.y;
-                    if have_top {
-                        for x in 0..8 {
-                            top[x + 1] = pl[(y0 - 1) * pw + x0 + x] as i32;
-                        }
-                        for x in 8..16 {
-                            top[x + 1] = if have_tr { pl[(y0 - 1) * pw + x0 + x] as i32 } else { top[8] };
-                        }
-                    }
-                    if have_left {
-                        for y in 0..8 {
-                            left[y] = pl[(y0 + y) * pw + x0 - 1] as i32;
-                        }
-                    }
-                    if have_tl {
-                        top[0] = pl[(y0 - 1) * pw + x0 - 1] as i32;
-                    }
-                    dsp::filter8(&mut top, &mut left, have_top, have_left, have_tl);
-                    let mut out = [0u8; 64];
-                    dsp::pred_nxn(8, mode, &top, &left, have_top, have_left, &mut out);
-                    for y in 0..8 {
-                        self.cur.pic.y[(y0 + y) * pw + x0..(y0 + y) * pw + x0 + 8].copy_from_slice(&out[y * 8..y * 8 + 8]);
-                    }
-                    let mut blk = self.luma8[b];
-                    if blk.iter().any(|&v| v != 0) {
-                        Self::add8(&mut self.cur.pic.y, pw, x0, y0, &mut blk);
+                    let o = self.grow(16);
+                    res |= 1 << (16 + p * 4 + b);
+                    self.cur.row.coef[o] = cdc[p][b];
+                    if n > 0 {
+                        self.scale4(o, &buf, 1, 15, list + 1 + p, qpc[p]);
                     }
                 }
             }
         }
-        // croma
-        let cmode = self.cur.mb[addr].cmode;
-        let cw = pw / 2;
-        let (cx, cy) = (self.mbx * 8, self.mby * 8);
-        for p in 0..2 {
-            let mut top = [128i32; 9];
-            let mut left = [128i32; 8];
-            let pl = if p == 0 { &self.cur.pic.u } else { &self.cur.pic.v };
-            if ht {
-                for x in 0..8 {
-                    top[x + 1] = pl[(cy - 1) * cw + cx + x] as i32;
-                }
-            }
-            if hl {
-                for y in 0..8 {
-                    left[y] = pl[(cy + y) * cw + cx - 1] as i32;
-                }
-            }
-            if htl {
-                top[0] = pl[(cy - 1) * cw + cx - 1] as i32;
-            }
-            let mut out = [0u8; 64];
-            dsp::pred_chroma(cmode, &top, &left, ht, hl, &mut out);
-            let pl = if p == 0 { &mut self.cur.pic.u } else { &mut self.cur.pic.v };
-            for y in 0..8 {
-                pl[(cy + y) * cw + cx..(cy + y) * cw + cx + 8].copy_from_slice(&out[y * 8..y * 8 + 8]);
-            }
-        }
-        self.chroma_recon(addr, true);
+        self.me().res = res;
         Ok(())
     }
 
-    fn recon_inter_residual(&mut self, addr: usize) {
-        let cbp = self.cur.mb[addr].cbp;
-        let t8 = self.cur.mb[addr].t8;
-        let pw = self.cur.pic.w;
-        let (px, py) = (self.mbx * 16, self.mby * 16);
-        for b8 in 0..4 {
-            if cbp >> b8 & 1 == 0 {
-                continue;
-            }
-            if t8 {
-                let (bx, by) = ((b8 & 1) * 8, (b8 >> 1) * 8);
-                let mut blk = self.luma8[b8];
-                if blk.iter().any(|&v| v != 0) {
-                    Self::add8(&mut self.cur.pic.y, pw, px + bx, py + by, &mut blk);
-                }
-            } else {
-                for k in 0..4 {
-                    let (bx, by) = ((b8 & 1) * 2 + (k & 1), (b8 >> 1) * 2 + (k >> 1));
-                    let mut blk = self.luma[by * 4 + bx];
-                    if blk.iter().any(|&v| v != 0) {
-                        Self::add4(&mut self.cur.pic.y, pw, px + bx * 4, py + by * 4, &mut blk);
-                    }
-                }
+    /// Posto per altri `n` coefficienti, a zero.
+    fn grow(&mut self, n: usize) -> usize {
+        let o = self.cur.row.coef.len();
+        self.cur.row.coef.resize(o + n, 0);
+        o
+    }
+
+    /// Dequantizza `count` livelli di un blocco 4×4 nel blocco che comincia a `o`.
+    fn scale4(&mut self, o: usize, buf: &[i32; 64], start: usize, count: usize, list: usize, qp: i32) {
+        let ls = &self.si.scale.ls4[list][(qp % 6) as usize];
+        let c = &mut self.cur.row.coef[o..o + 16];
+        for (k, &v) in buf[..count].iter().enumerate().filter(|x| *x.1 != 0) {
+            let p = ZIGZAG4[k + start] as usize;
+            c[p] = scale(v, ls[p], (qp / 6) as u32, 4);
+        }
+    }
+
+    /// Dequantizza e trasforma i DC dei 16 blocchi luma di un Intra16x16 (ordine per righe).
+    fn luma_dc(&self, buf: &[i32; 64]) -> [i32; 16] {
+        let ls0 = self.si.scale.ls4[0][(self.qp % 6) as usize][0];
+        let mut c = [0i32; 16];
+        for k in 0..16 {
+            c[ZIGZAG4[k] as usize] = buf[k];
+        }
+        let h = |a: i32, b: i32, c: i32, d: i32| [a + b + c + d, a + b - c - d, a - b - c + d, a - b + c - d];
+        let mut f = [0i32; 16];
+        for i in 0..4 {
+            f[i * 4..i * 4 + 4].copy_from_slice(&h(c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]));
+        }
+        for j in 0..4 {
+            let v = h(f[j], f[4 + j], f[8 + j], f[12 + j]);
+            for i in 0..4 {
+                f[i * 4 + j] = v[i];
             }
         }
-        self.chroma_recon(addr, false);
+        f.map(|v| scale(v, ls0, (self.qp / 6) as u32, 6))
     }
 
     // ---------------------------------------------------------------- moto
@@ -1476,14 +1304,16 @@ impl<'a> Slice<'a> {
             if (self.done >> (((gy & 3) * 4 + (gx & 3)) as u16)) & 1 == 0 {
                 return None;
             }
-        } else if self.cur.mb[ma].slice != self.sid {
+        } else if self.cur.mb(ma).slice != self.sid {
             return None;
         }
-        let r = self.cur.pic.refi[l][(gy as usize >> 1) * self.w8 + (gx as usize >> 1)] as i32;
+        let mo = &self.cur.row(gy as usize >> 2).mo;
+        let y = gy as usize & 3;
+        let r = mo.refi[l][(y >> 1) * self.w8 + (gx as usize >> 1)] as i32;
         if r < 0 {
             return Some((-1, [0, 0]));
         }
-        let m = self.cur.pic.mv[l][gy as usize * self.w4 + gx as usize];
+        let m = mo.mv[l][y * self.w4 + gx as usize];
         Some((r, [m[0] as i32, m[1] as i32]))
     }
 
@@ -1560,11 +1390,11 @@ impl<'a> Slice<'a> {
 
     /// Scrive riferimento e vettore sui blocchi della partizione (coordinate 4×4 locali al macroblocco).
     fn set_part(&mut self, l: usize, x4: usize, y4: usize, w4: usize, h4: usize, r: i32, mv: Mv) {
-        let (gx, gy) = (self.mbx * 4 + x4, self.mby * 4 + y4);
+        let gx = self.mbx * 4 + x4;
         let mvv = [mv[0].clamp(-32768, 32767) as i16, mv[1].clamp(-32768, 32767) as i16];
         for j in 0..h4 {
             for i in 0..w4 {
-                self.cur.pic.mv[l][(gy + j) * self.w4 + gx + i] = mvv;
+                self.cur.row.mo.mv[l][(y4 + j) * self.w4 + gx + i] = mvv;
                 self.done |= 1 << ((y4 + j) * 4 + x4 + i);
             }
         }
@@ -1572,20 +1402,19 @@ impl<'a> Slice<'a> {
     }
 
     fn set_ref(&mut self, l: usize, x4: usize, y4: usize, w4: usize, h4: usize, r: i32) {
-        let (g8x, g8y) = ((self.mbx * 4 + x4) / 2, (self.mby * 4 + y4) / 2);
+        let (g8x, g8y) = ((self.mbx * 4 + x4) / 2, y4 / 2);
         for j in 0..h4.div_ceil(2) {
             for i in 0..w4.div_ceil(2) {
-                self.cur.pic.refi[l][(g8y + j) * self.w8 + g8x + i] = r as i8;
+                self.cur.row.mo.refi[l][(g8y + j) * self.w8 + g8x + i] = r as i8;
             }
         }
     }
 
     fn set_mvd(&mut self, l: usize, x4: usize, y4: usize, w4: usize, h4: usize, d: [i32; 2]) {
         let v = [d[0].unsigned_abs().min(64) as u8, d[1].unsigned_abs().min(64) as u8];
-        let addr = self.addr;
         for j in 0..h4 {
             for i in 0..w4 {
-                self.cur.mb[addr].mvd[l][(y4 + j) * 4 + x4 + i] = v;
+                self.me().mvd[l][(y4 + j) * 4 + x4 + i] = v;
             }
         }
     }
@@ -1625,10 +1454,10 @@ impl<'a> Slice<'a> {
             }
         }
         if direct16 {
-            self.cur.mb[addr].b_direct16 = true;
-            self.cur.mb[addr].direct = 15;
+            self.me().b_direct16 = true;
+            self.me().direct = 15;
             self.direct_pred(0xF)?;
-            self.mc_direct(0xF)?;
+            self.me().one = self.uniform();
             let cbp = self.rd_cbp(false)?;
             return self.inter_tail(addr, cbp, self.sps.direct_8x8_inference, true);
         }
@@ -1667,17 +1496,17 @@ impl<'a> Slice<'a> {
                     allow8 = false;
                 }
             }
-            self.cur.mb[addr].direct = dmask;
+            self.me().direct = dmask;
             if dmask != 0 {
                 self.direct_pred(dmask)?;
             }
         }
         // indici di riferimento
-        let parts: Vec<(usize, usize, usize, usize)> = match shape {
-            0 => alloc::vec![(0, 0, 4, 4)],
-            1 => alloc::vec![(0, 0, 4, 2), (0, 2, 4, 2)],
-            2 => alloc::vec![(0, 0, 2, 4), (2, 0, 2, 4)],
-            _ => alloc::vec![(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)],
+        let parts: &[(usize, usize, usize, usize)] = match shape {
+            0 => &[(0, 0, 4, 4)],
+            1 => &[(0, 0, 4, 2), (0, 2, 4, 2)],
+            2 => &[(0, 0, 2, 4), (2, 0, 2, 4)],
+            _ => &[(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)],
         };
         let mut rf = [[-1i32; 4]; 2];
         for l in 0..2 {
@@ -1693,7 +1522,7 @@ impl<'a> Slice<'a> {
                 }
                 let max = nref[l].saturating_sub(1);
                 let r = if (kind == SliceType::P && ref0 && shape == 3) || nref[l] <= 1 { 0 } else { self.rd_ref(l, x4 / 2, y4 / 2, max)? };
-                if r as usize >= self.refs[l].len() {
+                if r as usize >= self.si.refs[l].len() {
                     return Err(Error::Corrupt);
                 }
                 rf[l][pi] = r;
@@ -1753,32 +1582,7 @@ impl<'a> Slice<'a> {
                 }
             }
         }
-        // moto compensato
-        if shape == 3 {
-            for pi in 0..4 {
-                let (x8, y8) = ((pi & 1) * 2, (pi >> 1) * 2);
-                if sub[pi].0 == 0 {
-                    continue;
-                }
-                let regs: &[(usize, usize, usize, usize)] = match sub[pi].1 {
-                    0 => &[(0, 0, 2, 2)],
-                    1 => &[(0, 0, 2, 1), (0, 1, 2, 1)],
-                    2 => &[(0, 0, 1, 2), (1, 0, 1, 2)],
-                    _ => &[(0, 0, 1, 1), (1, 0, 1, 1), (0, 1, 1, 1), (1, 1, 1, 1)],
-                };
-                for &(dx, dy, w4, h4) in regs {
-                    self.mc_region(x8 + dx, y8 + dy, w4, h4)?;
-                }
-            }
-            let dm = self.cur.mb[addr].direct;
-            if dm != 0 {
-                self.mc_direct(dm)?;
-            }
-        } else {
-            for &(x4, y4, w4, h4) in parts.iter() {
-                self.mc_region(x4, y4, w4, h4)?;
-            }
-        }
+        self.me().one = shape == 0;
         let mut cbp = self.rd_cbp(false)?;
         cbp &= 0x3f;
         self.inter_tail(addr, cbp, allow8, false)
@@ -1786,10 +1590,10 @@ impl<'a> Slice<'a> {
 
     fn inter_tail(&mut self, addr: usize, cbp: u8, allow8: bool, direct16: bool) -> Result<()> {
         let _ = direct16;
-        self.cur.mb[addr].cbp = cbp;
+        self.me().cbp = cbp;
         if cbp & 15 != 0 && self.pps.transform8x8 && allow8 {
             let t8 = self.rd_t8();
-            self.cur.mb[addr].t8 = t8;
+            self.me().t8 = t8;
         }
         if cbp != 0 {
             let dq = self.rd_qp_delta()?;
@@ -1798,15 +1602,12 @@ impl<'a> Slice<'a> {
                 return Err(Error::Corrupt);
             }
             self.qp = (self.qp + dq + 52) % 52;
-            self.cur.mb[addr].qp = self.qp as i8;
+            self.me().qp = self.qp as i8;
         } else {
             self.last_dqp = false;
         }
         self.residual(addr, false, false)?;
-        if cbp != 0 {
-            self.recon_inter_residual(addr);
-        }
-        self.finish_mb(addr);
+        self.finish_mb();
         Ok(())
     }
 
@@ -1814,12 +1615,15 @@ impl<'a> Slice<'a> {
 
     /// Calcola riferimenti e vettori per i blocchi 8×8 indicati dalla maschera (diretto spaziale o temporale).
     fn direct_pred(&mut self, mask: u8) -> Result<()> {
-        if self.refs[1].is_empty() || self.refs[0].is_empty() {
+        if self.si.refs[1].is_empty() || self.si.refs[0].is_empty() {
             return Err(Error::Corrupt);
         }
-        let col = self.refs[1][0].clone();
+        let (cp, si) = (&self.si.refs[1][0], self.si);
+        let col = cp.mo.get(self.mby).ok_or(Error::Corrupt)?;
         let inf = self.sps.direct_8x8_inference;
         let (mbx, mby, w4, w8) = (self.mbx, self.mby, self.w4, self.w8);
+        // Con l'inferenza 8×8 il co-locato, quindi il moto, è uno per 8×8.
+        let (parts, side) = if inf { (1, 2) } else { (4, 1) };
         // blocco co-locato per un 4×4 (x4, y4 locali)
         let colblk = |x4: usize, y4: usize| -> (usize, usize) {
             if inf { ((x4 >> 1) * 3, (y4 >> 1) * 3) } else { (x4, y4) }
@@ -1854,21 +1658,15 @@ impl<'a> Slice<'a> {
                     continue;
                 }
                 let (x8, y8) = ((b8 & 1) * 2, (b8 >> 1) * 2);
-                for k in 0..4 {
+                for k in 0..parts {
                     let (x4, y4) = (x8 + (k & 1), y8 + (k >> 1));
                     let (cx, cy) = colblk(x4, y4);
-                    let (cgx, cgy) = (mbx * 4 + cx, mby * 4 + cy);
+                    let (cgx, cgy) = (mbx * 4 + cx, cy);
                     // colZeroFlag
-                    let mut colzero = false;
                     let c8 = (cgy / 2) * w8 + cgx / 2;
-                    if col.id >= 0 && self.refs[1][0].refi[0].len() > c8 {
-                        let (rc, mc) = if col.refi[0][c8] >= 0 {
-                            (col.refi[0][c8] as i32, col.mv[0][cgy * w4 + cgx])
-                        } else {
-                            (col.refi[1][c8] as i32, col.mv[1][cgy * w4 + cgx])
-                        };
-                        colzero = rc == 0 && (-1..=1).contains(&(mc[0] as i32)) && (-1..=1).contains(&(mc[1] as i32));
-                    }
+                    let l = (col.refi[0][c8] < 0) as usize;
+                    let mc = col.mv[l][cgy * w4 + cgx];
+                    let colzero = col.refi[l][c8] == 0 && (-1..=1).contains(&mc[0]) && (-1..=1).contains(&mc[1]);
                     for l in 0..2 {
                         let mut mv = mvp[l];
                         if r[l] < 0 || zero {
@@ -1877,23 +1675,23 @@ impl<'a> Slice<'a> {
                             mv = [0, 0];
                         }
                         let rr = if zero { 0 } else { r[l] };
-                        self.set_part(l, x4, y4, 1, 1, rr, mv);
+                        self.set_part(l, x4, y4, side, side, rr, mv);
                     }
                 }
             }
             // il blocco 8×8 non ha lo stato "done" fino al suo turno (vedi sotto)
         } else {
             // temporale
-            let poc_cur = self.cur_poc;
+            let poc_cur = self.si.poc;
             for b8 in 0..4 {
                 if mask >> b8 & 1 == 0 {
                     continue;
                 }
                 let (x8, y8) = ((b8 & 1) * 2, (b8 >> 1) * 2);
-                for k in 0..4 {
+                for k in 0..parts {
                     let (x4, y4) = (x8 + (k & 1), y8 + (k >> 1));
                     let (cx, cy) = colblk(x4, y4);
-                    let (cgx, cgy) = (mbx * 4 + cx, mby * 4 + cy);
+                    let (cgx, cgy) = (mbx * 4 + cx, cy);
                     let c8 = (cgy / 2) * w8 + cgx / 2;
                     let (rc, mc, idc) = if col.refi[0][c8] >= 0 {
                         (col.refi[0][c8], col.mv[0][cgy * w4 + cgx], col.refid[0][c8])
@@ -1908,10 +1706,10 @@ impl<'a> Slice<'a> {
                         mv0 = [0, 0];
                         mv1 = [0, 0];
                     } else {
-                        r0 = self.refs[0].iter().position(|p| p.id == idc).unwrap_or(0) as i32;
-                        let p0 = &self.refs[0][r0 as usize];
+                        r0 = self.si.refs[0].iter().position(|p| p.id == idc).unwrap_or(0) as i32;
+                        let p0 = &si.refs[0][r0 as usize];
                         let tb = (poc_cur - p0.poc).clamp(-128, 127);
-                        let td = (col.poc - p0.poc).clamp(-128, 127);
+                        let td = (cp.poc - p0.poc).clamp(-128, 127);
                         let mc = [mc[0] as i32, mc[1] as i32];
                         if td == 0 || self.is_long(0, r0 as usize) {
                             mv0 = mc;
@@ -1923,154 +1721,44 @@ impl<'a> Slice<'a> {
                             mv1 = [mv0[0] - mc[0], mv0[1] - mc[1]];
                         }
                     }
-                    self.set_part(0, x4, y4, 1, 1, r0, mv0);
-                    self.set_part(1, x4, y4, 1, 1, 0, mv1);
+                    self.set_part(0, x4, y4, side, side, r0, mv0);
+                    self.set_part(1, x4, y4, side, side, 0, mv1);
                 }
             }
         }
         // `done` non va lasciato a tutti 1: ogni sub-macroblocco lo aggiorna al suo turno
-        if self.cur.mb[self.addr].direct != 0 && !self.cur.mb[self.addr].b_direct16 && !self.cur.mb[self.addr].skip {
+        if self.cur.mb(self.addr).direct != 0 && !self.cur.mb(self.addr).b_direct16 && !self.cur.mb(self.addr).skip {
             self.done = 0;
         }
         Ok(())
     }
 
     fn is_long(&self, l: usize, i: usize) -> bool {
-        self.long[l].get(i).copied().unwrap_or(false)
+        self.si.long[l].get(i).copied().unwrap_or(false)
     }
 
-    /// Moto compensato dei blocchi diretti, accorpando le aree uguali.
-    fn mc_direct(&mut self, mask: u8) -> Result<()> {
-        let (gx0, gy0) = (self.mbx * 4, self.mby * 4);
-        if mask == 0xF {
-            // tutto uguale?
-            let (r0, r1) = (self.cur.pic.refi[0][(self.mby * 2) * self.w8 + self.mbx * 2], self.cur.pic.refi[1][(self.mby * 2) * self.w8 + self.mbx * 2]);
-            let first = (self.cur.pic.mv[0][gy0 * self.w4 + gx0], self.cur.pic.mv[1][gy0 * self.w4 + gx0]);
-            let mut same = true;
-            for b in 0..16 {
-                let (x, y) = (b % 4, b / 4);
-                let i = (gy0 + y) * self.w4 + gx0 + x;
-                let i8 = (self.mby * 2 + y / 2) * self.w8 + self.mbx * 2 + x / 2;
-                if self.cur.pic.mv[0][i] != first.0 || self.cur.pic.mv[1][i] != first.1 || self.cur.pic.refi[0][i8] != r0 || self.cur.pic.refi[1][i8] != r1 {
-                    same = false;
-                    break;
-                }
-            }
-            if same {
-                return self.mc_region(0, 0, 4, 4);
-            }
-        }
-        for b8 in 0..4 {
-            if mask >> b8 & 1 == 0 {
-                continue;
-            }
-            let (x8, y8) = ((b8 & 1) * 2, (b8 >> 1) * 2);
-            let i0 = (gy0 + y8) * self.w4 + gx0 + x8;
-            let mut same = true;
-            for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
-                let i = i0 + dy * self.w4 + dx;
-                if self.cur.pic.mv[0][i] != self.cur.pic.mv[0][i0] || self.cur.pic.mv[1][i] != self.cur.pic.mv[1][i0] {
-                    same = false;
-                }
-            }
-            if same {
-                self.mc_region(x8, y8, 2, 2)?;
-            } else {
-                for k in 0..4 {
-                    self.mc_region(x8 + (k & 1), y8 + (k >> 1), 1, 1)?;
-                }
-            }
-        }
-        Ok(())
+    /// Tutto il macroblocco (diretto) ha gli stessi riferimenti e vettori.
+    fn uniform(&self) -> bool {
+        let (i4, i8, p) = (self.mbx * 4, self.mbx * 2, &self.cur.row.mo);
+        (0..2).all(|l| {
+            let (mv, rf) = (&p.mv[l], &p.refi[l]);
+            (0..4).all(|y| mv[i4 + y * self.w4..][..4].iter().all(|m| *m == mv[i4])) && (0..2).all(|y| rf[i8 + y * self.w8..][..2].iter().all(|r| *r == rf[i8]))
+        })
     }
+}
 
-    // ---------------------------------------------------------------- compensazione del moto
-
-    /// Predice la regione (coordinate 4×4 locali) con i riferimenti e i vettori già scritti.
-    fn mc_region(&mut self, x4: usize, y4: usize, w4: usize, h4: usize) -> Result<()> {
-        let (gx, gy) = (self.mbx * 4 + x4, self.mby * 4 + y4);
-        let i8 = (gy / 2) * self.w8 + gx / 2;
-        let r = [self.cur.pic.refi[0][i8] as i32, self.cur.pic.refi[1][i8] as i32];
-        let mv = [self.cur.pic.mv[0][gy * self.w4 + gx], self.cur.pic.mv[1][gy * self.w4 + gx]];
-        let (w, h) = (w4 * 4, h4 * 4);
-        let (px, py) = (gx * 4, gy * 4);
-        let pw = self.cur.pic.w;
-        let mut ly: [[u8; 256]; 2] = [[0; 256]; 2];
-        let mut lc: [[[u8; 64]; 2]; 2] = [[[0; 64]; 2]; 2];
-        let mut used = [false; 2];
-        for l in 0..2 {
-            if r[l] < 0 {
-                continue;
-            }
-            let rp = self.refs[l].get(r[l] as usize).ok_or(Error::Corrupt)?.clone();
-            used[l] = true;
-            let (mx, my) = (mv[l][0] as i32, mv[l][1] as i32);
-            let pl = Plane { d: &rp.y, stride: rp.w, w: rp.w as i32, h: rp.h as i32 };
-            dsp::mc_luma(&pl, px as i32 + (mx >> 2), py as i32 + (my >> 2), mx & 3, my & 3, w, h, &mut ly[l]);
-            let (cw, ch) = (w / 2, h / 2);
-            let (cx, cy) = ((px / 2) as i32 + (mx >> 3), (py / 2) as i32 + (my >> 3));
-            let pu = Plane { d: &rp.u, stride: rp.w / 2, w: (rp.w / 2) as i32, h: (rp.h / 2) as i32 };
-            dsp::mc_chroma(&pu, cx, cy, mx & 7, my & 7, cw, ch, &mut lc[l][0]);
-            let pv = Plane { d: &rp.v, stride: rp.w / 2, w: (rp.w / 2) as i32, h: (rp.h / 2) as i32 };
-            dsp::mc_chroma(&pv, cx, cy, mx & 7, my & 7, cw, ch, &mut lc[l][1]);
-        }
-        if !used[0] && !used[1] {
-            return Err(Error::Corrupt);
-        }
-        // pesi
-        let wp = self.weight_mode(r[0], r[1]);
-        let blend = |a: &[u8], b: &[u8], n: usize, comp: usize, out: &mut [u8]| {
-            for i in 0..n {
-                out[i] = match &wp {
-                    None => {
-                        if used[0] && used[1] { ((a[i] as i32 + b[i] as i32 + 1) >> 1) as u8 } else if used[0] { a[i] } else { b[i] }
-                    }
-                    Some(wt) => {
-                        let (lwd, ws) = (wt.0[comp], &wt.1);
-                        if used[0] && used[1] {
-                            let (w0, o0) = ws[0][comp];
-                            let (w1, o1) = ws[1][comp];
-                            clip(((a[i] as i32 * w0 + b[i] as i32 * w1 + (1 << lwd)) >> (lwd + 1)) + ((o0 + o1 + 1) >> 1))
-                        } else {
-                            let (idx, v) = if used[0] { (0, a[i] as i32) } else { (1, b[i] as i32) };
-                            let (w, o) = ws[idx][comp];
-                            if lwd >= 1 { clip(((v * w + (1 << (lwd - 1))) >> lwd) + o) } else { clip(v * w + o) }
-                        }
-                    }
-                };
-            }
-        };
-        let mut out = [0u8; 256];
-        blend(&ly[0], &ly[1], w * h, 0, &mut out);
-        for j in 0..h {
-            let o = (py + j) * pw + px;
-            self.cur.pic.y[o..o + w].copy_from_slice(&out[j * w..j * w + w]);
-        }
-        let (cw, ch) = (w / 2, h / 2);
-        for c in 0..2 {
-            let mut o2 = [0u8; 64];
-            blend(&lc[0][c], &lc[1][c], cw * ch, 1 + c, &mut o2);
-            let pl = if c == 0 { &mut self.cur.pic.u } else { &mut self.cur.pic.v };
-            for j in 0..ch {
-                let o = (py / 2 + j) * (pw / 2) + px / 2;
-                pl[o..o + cw].copy_from_slice(&o2[j * cw..j * cw + cw]);
-            }
-        }
-        Ok(())
-    }
-
+impl SliceInfo {
     /// Pesi di predizione per la coppia di riferimenti: (log2 denominatore per Y/Cb/Cr, [lista][componente] = (peso, scarto)).
-    fn weight_mode(&self, r0: i32, r1: i32) -> Option<([u32; 3], [[(i32, i32); 3]; 2])> {
-        let h = self.hdr;
-        if h.kind == SliceType::B && self.pps.weighted_bipred == 2 {
+    pub fn weight_mode(&self, r0: i32, r1: i32) -> Option<([u32; 3], [[(i32, i32); 3]; 2])> {
+        if self.hdr.kind == SliceType::B && self.pps.weighted_bipred == 2 {
             if r0 < 0 || r1 < 0 {
                 return None;
             }
             let (p0, p1) = (self.refs[0].get(r0 as usize)?, self.refs[1].get(r1 as usize)?);
-            let tb = (self.cur_poc - p0.poc).clamp(-128, 127);
+            let tb = (self.poc - p0.poc).clamp(-128, 127);
             let td = (p1.poc - p0.poc).clamp(-128, 127);
             let (mut w0, mut w1) = (32, 32);
-            if td != 0 && !self.is_long(0, r0 as usize) && !self.is_long(1, r1 as usize) {
+            if td != 0 && !self.long[0].get(r0 as usize).is_some_and(|x| *x) && !self.long[1].get(r1 as usize).is_some_and(|x| *x) {
                 let tx = (16384 + (td / 2).abs()) / td;
                 let dsf = ((tb * tx + 32) >> 6).clamp(-1024, 1023);
                 let w = dsf >> 2;
@@ -2079,9 +1767,12 @@ impl<'a> Slice<'a> {
                     w0 = 64 - w;
                 }
             }
+            if w0 == w1 {
+                return None; // la media semplice
+            }
             return Some(([5, 5, 5], [[(w0, 0); 3], [(w1, 0); 3]]));
         }
-        let w = h.weights.as_ref()?;
+        let w = self.hdr.weights.as_ref()?;
         let mut ws = [[(1, 0); 3]; 2];
         for l in 0..2 {
             let r = if l == 0 { r0 } else { r1 };

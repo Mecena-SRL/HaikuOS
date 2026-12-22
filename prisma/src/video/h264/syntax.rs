@@ -39,16 +39,21 @@ impl<'a> Bits<'a> {
         self.pos += 1;
         b as u32
     }
+    #[inline]
     pub fn bits(&mut self, n: u32) -> u32 {
-        let mut v = 0;
-        for _ in 0..n {
-            v = v << 1 | self.bit();
-        }
+        let v = self.peek(n);
+        self.pos += n as usize;
         v
     }
+    /// I prossimi `n` bit (fino a 32), senza consumarli. Oltre la fine arrivano zeri.
+    #[inline]
     pub fn peek(&self, n: u32) -> u32 {
-        let mut b = Bits { d: self.d, pos: self.pos };
-        b.bits(n)
+        let a = self.pos >> 3;
+        let w = match self.d.get(a..a + 8) {
+            Some(b) => u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]),
+            None => (0..8).fold(0, |v, i| v << 8 | self.d.get(a + i).map_or(0, |x| *x as u64)),
+        };
+        ((w << (self.pos & 7)) >> 32 >> (32 - n.min(32))) as u32
     }
     pub fn flag(&mut self) -> bool {
         self.bit() != 0

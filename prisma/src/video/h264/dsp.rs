@@ -323,101 +323,187 @@ pub struct Plane<'a> {
     pub h: i32,
 }
 
-impl Plane<'_> {
-    #[inline]
-    fn at(&self, x: i32, y: i32) -> i32 {
-        self.d[(y.clamp(0, self.h - 1) as usize) * self.stride + x.clamp(0, self.w - 1) as usize] as i32
+/// Lato della copia di un'area che esce dal piano: 21 pixel al più, con margine.
+const PAD: usize = 24;
+
+impl<'a> Plane<'a> {
+    /// L'area `w`×`h` che parte da (`x`, `y`) e il suo passo. Se esce dal piano è una copia in `pad`, coi bordi ripetuti.
+    fn area<'b>(&self, x: i32, y: i32, w: usize, h: usize, pad: &'b mut [u8; PAD * 21]) -> (&'b [u8], usize)
+    where
+        'a: 'b,
+    {
+        if x >= 0 && y >= 0 && x + w as i32 <= self.w && y + h as i32 <= self.h {
+            return (&self.d[y as usize * self.stride + x as usize..], self.stride);
+        }
+        for (j, o) in pad.chunks_exact_mut(PAD).take(h).enumerate() {
+            let r = &self.d[(y + j as i32).clamp(0, self.h - 1) as usize * self.stride..][..self.w as usize];
+            for (i, o) in o[..w].iter_mut().enumerate() {
+                *o = r[(x + i as i32).clamp(0, self.w - 1) as usize];
+            }
+        }
+        (pad, PAD)
     }
 }
 
 /// Luma a quarto di pixel: blocco `w`×`h` che parte da (`x`, `y`) in unità intere con frazione (`fx`, `fy`).
-pub fn mc_luma(pl: &Plane, x: i32, y: i32, fx: i32, fy: i32, w: usize, h: usize, out: &mut [u8]) {
-    // origine del blocco recuperato: (x-2, y-2), (w+5)×(h+5) campioni
-    let (bw, bh) = (w + 5, h + 5);
-    let mut s = [0i32; 21 * 21];
-    if x >= 2 && y >= 2 && x + w as i32 + 3 <= pl.w && y + h as i32 + 3 <= pl.h {
-        for j in 0..bh {
-            let o = (y - 2 + j as i32) as usize * pl.stride + (x - 2) as usize;
-            for (d, &v) in s[j * bw..j * bw + bw].iter_mut().zip(&pl.d[o..o + bw]) {
-                *d = v as i32;
-            }
-        }
-    } else {
-        for j in 0..bh as i32 {
-            for i in 0..bw as i32 {
-                s[j as usize * bw + i as usize] = pl.at(x - 2 + i, y - 2 + j);
-            }
-        }
+#[allow(clippy::too_many_arguments)]
+pub fn mc_luma(pl: &Plane, x: i32, y: i32, fx: usize, fy: usize, w: usize, h: usize, out: &mut [u8], os: usize) {
+    let mut pad = [0; PAD * 21];
+    // L'origine dell'area è (x-2, y-2), per i sei campioni del filtro.
+    let (s, st) = pl.area(x - 2, y - 2, w + 5, h + 5, &mut pad);
+    match w {
+        16 => luma::<16>(s, st, fx, fy, h, out, os),
+        8 => luma::<8>(s, st, fx, fy, h, out, os),
+        _ => luma::<4>(s, st, fx, fy, h, out, os),
     }
-    if fx == 0 && fy == 0 {
-        for j in 0..h {
-            for i in 0..w {
-                out[j * w + i] = s[(j + 2) * bw + i + 2] as u8;
-            }
-        }
-        return;
-    }
-    let g = |i: usize, j: usize| s[(j + 2) * bw + i + 2];
-    let tap = |a: i32, b: i32, c: i32, d: i32, e: i32, f: i32| a - 5 * b + 20 * c + 20 * d - 5 * e + f;
-    // metà orizzontali non arrotondate b1(i, j) per le righe j = 0..bh (colonne 0..w)
-    let mut b1 = [0i32; 21 * 16];
-    if fx != 0 {
-        for j in 0..bh {
-            let r = &s[j * bw..j * bw + bw];
-            for i in 0..w {
-                b1[j * w + i] = tap(r[i], r[i + 1], r[i + 2], r[i + 3], r[i + 4], r[i + 5]);
-            }
-        }
-    }
-    // metà verticali non arrotondate h1(i, j) per le colonne 0..=w
-    let mut h1 = [0i32; 16 * 17];
-    let hw = w + 1;
-    if fy != 0 && fx != 2 {
-        for j in 0..h {
-            for i in 0..hw {
-                let c = i + 2;
-                h1[j * hw + i] = tap(s[j * bw + c], s[(j + 1) * bw + c], s[(j + 2) * bw + c], s[(j + 3) * bw + c], s[(j + 4) * bw + c], s[(j + 5) * bw + c]);
-            }
-        }
-    }
-    let bq = |i: usize, j: usize| clip((b1[(j + 2) * w + i] + 16) >> 5) as i32; // metà orizzontale in (i+½, j)
-    let hq = |i: usize, j: usize| clip((h1[j * hw + i] + 16) >> 5) as i32; // metà verticale in (i, j+½)
-    let jq = |i: usize, j: usize| {
-        let t = tap(b1[j * w + i], b1[(j + 1) * w + i], b1[(j + 2) * w + i], b1[(j + 3) * w + i], b1[(j + 4) * w + i], b1[(j + 5) * w + i]);
-        clip((t + 512) >> 10) as i32
+}
+
+#[inline(always)]
+fn tap(a: i16, b: i16, c: i16, d: i16, e: i16, f: i16) -> i16 {
+    (a + f) - 5 * (b + e) + 20 * (c + d)
+}
+
+fn luma<const W: usize>(s: &[u8], st: usize, fx: usize, fy: usize, h: usize, out: &mut [u8], os: usize) {
+    // Righe contate dal blocco: 0 è la prima, da -2 in su quelle del filtro.
+    let full = |j: usize, dx: usize| -> [u8; W] {
+        let r = &s[(j + 2) * st + 2 + dx..][..W];
+        core::array::from_fn(|i| r[i])
     };
-    for j in 0..h {
-        for i in 0..w {
-            let v = match (fx, fy) {
-                (0, 0) => g(i, j),
-                (1, 0) => (g(i, j) + bq(i, j) + 1) >> 1,
-                (2, 0) => bq(i, j),
-                (3, 0) => (g(i + 1, j) + bq(i, j) + 1) >> 1,
-                (0, 1) => (g(i, j) + hq(i, j) + 1) >> 1,
-                (0, 2) => hq(i, j),
-                (0, 3) => (g(i, j + 1) + hq(i, j) + 1) >> 1,
-                (1, 1) => (bq(i, j) + hq(i, j) + 1) >> 1,
-                (2, 1) => (bq(i, j) + jq(i, j) + 1) >> 1,
-                (3, 1) => (bq(i, j) + hq(i + 1, j) + 1) >> 1,
-                (1, 2) => (hq(i, j) + jq(i, j) + 1) >> 1,
-                (2, 2) => jq(i, j),
-                (3, 2) => (jq(i, j) + hq(i + 1, j) + 1) >> 1,
-                (1, 3) => (hq(i, j) + bq(i, j + 1) + 1) >> 1,
-                (2, 3) => (jq(i, j) + bq(i, j + 1) + 1) >> 1,
-                _ => (hq(i + 1, j) + bq(i, j + 1) + 1) >> 1,
-            };
-            out[j * w + i] = v as u8;
+    let wide = |r: &[u8]| -> [i16; W] {
+        let (a, b, c, d, e, f) = (&r[..W], &r[1..W + 1], &r[2..W + 2], &r[3..W + 3], &r[4..W + 4], &r[5..W + 5]);
+        core::array::from_fn(|i| tap(a[i] as i16, b[i] as i16, c[i] as i16, d[i] as i16, e[i] as i16, f[i] as i16))
+    };
+    let round = |t: [i16; W]| -> [u8; W] { core::array::from_fn(|i| ((t[i] + 16) >> 5).clamp(0, 255) as u8) };
+    let hor = |j: usize| round(wide(&s[(j + 2) * st..][..W + 5]));
+    let ver = |j: usize, dx: usize| -> [u8; W] {
+        let r: [&[u8]; 6] = core::array::from_fn(|k| &s[(j + k) * st + 2 + dx..][..W]);
+        round(core::array::from_fn(|i| tap(r[0][i] as i16, r[1][i] as i16, r[2][i] as i16, r[3][i] as i16, r[4][i] as i16, r[5][i] as i16)))
+    };
+    let avg = |a: [u8; W], b: [u8; W]| -> [u8; W] { core::array::from_fn(|i| ((a[i] as u16 + b[i] as u16 + 1) >> 1) as u8) };
+    let mut put = |j: usize, v: [u8; W]| out[j * os..][..W].copy_from_slice(&v);
+    // Verso destra o verso il basso: il vicino intero o mezzo è quello dopo.
+    let (dx, dy) = ((fx == 3) as usize, (fy == 3) as usize);
+    match (fx, fy) {
+        (0, 0) => (0..h).for_each(|j| put(j, full(j, 0))),
+        (2, 0) => (0..h).for_each(|j| put(j, hor(j))),
+        (_, 0) => (0..h).for_each(|j| put(j, avg(full(j, dx), hor(j)))),
+        (0, 2) => (0..h).for_each(|j| put(j, ver(j, 0))),
+        (0, _) => (0..h).for_each(|j| put(j, avg(full(j + dy, 0), ver(j, 0)))),
+        (2, _) | (_, 2) => {
+            // Il centro: prima in orizzontale senza arrotondare, poi in verticale.
+            let mut t = [[0i16; W]; 21];
+            for (j, t) in t[..h + 5].iter_mut().enumerate() {
+                *t = wide(&s[j * st..][..W + 5]);
+            }
+            for j in 0..h {
+                let r: &[[i16; W]; 6] = t[j..j + 6].try_into().unwrap();
+                let v: [u8; W] = core::array::from_fn(|i| {
+                    let t = |k: usize| r[k][i] as i32;
+                    ((t(0) + t(5) - 5 * (t(1) + t(4)) + 20 * (t(2) + t(3)) + 512) >> 10).clamp(0, 255) as u8
+                });
+                put(j, match (fx, fy) {
+                    (2, 2) => v,
+                    (2, _) => avg(v, round(t[j + 2 + dy])),
+                    _ => avg(v, ver(j, dx)),
+                });
+            }
         }
+        _ => (0..h).for_each(|j| put(j, avg(hor(j + dy), ver(j, dx)))),
     }
 }
 
 /// Croma a ottavi di pixel (bilineare).
-pub fn mc_chroma(pl: &Plane, x: i32, y: i32, fx: i32, fy: i32, w: usize, h: usize, out: &mut [u8]) {
-    for j in 0..h as i32 {
-        for i in 0..w as i32 {
-            let (a, b, c, d) = (pl.at(x + i, y + j), pl.at(x + i + 1, y + j), pl.at(x + i, y + j + 1), pl.at(x + i + 1, y + j + 1));
-            out[j as usize * w + i as usize] = (((8 - fx) * (8 - fy) * a + fx * (8 - fy) * b + (8 - fx) * fy * c + fx * fy * d + 32) >> 6) as u8;
+#[allow(clippy::too_many_arguments)]
+pub fn mc_chroma(pl: &Plane, x: i32, y: i32, fx: u16, fy: u16, w: usize, h: usize, out: &mut [u8], os: usize) {
+    let mut pad = [0; PAD * 21];
+    let (s, st) = pl.area(x, y, w + 1, h + 1, &mut pad);
+    match w {
+        8 => chroma::<8>(s, st, fx, fy, h, out, os),
+        4 => chroma::<4>(s, st, fx, fy, h, out, os),
+        _ => chroma::<2>(s, st, fx, fy, h, out, os),
+    }
+}
+
+fn chroma<const W: usize>(s: &[u8], st: usize, fx: u16, fy: u16, h: usize, out: &mut [u8], os: usize) {
+    let (ka, kb, kc, kd) = ((8 - fx) * (8 - fy), fx * (8 - fy), (8 - fx) * fy, fx * fy);
+    for j in 0..h {
+        let o = &mut out[j * os..][..W];
+        let r = &s[j * st..][..W + 1];
+        if fx | fy == 0 {
+            o.copy_from_slice(&r[..W]);
+            continue;
         }
+        let q = &s[(j + 1) * st..][..W + 1];
+        let (a, b, c, d) = (&r[..W], &r[1..], &q[..W], &q[1..]);
+        for i in 0..W {
+            o[i] = ((ka * a[i] as u16 + kb * b[i] as u16 + kc * c[i] as u16 + kd * d[i] as u16 + 32) >> 6) as u8;
+        }
+    }
+}
+
+/// Media di due predizioni (passo 16).
+pub fn average(out: &mut [u8], os: usize, t: &[[u8; 256]; 2], w: usize, h: usize) {
+    fn go<const W: usize>(out: &mut [u8], os: usize, t: &[[u8; 256]; 2], h: usize) {
+        for ((o, a), b) in out.chunks_mut(os).zip(t[0].chunks_exact(16)).zip(t[1].chunks_exact(16)).take(h) {
+            for ((o, &a), &b) in o[..W].iter_mut().zip(&a[..W]).zip(&b[..W]) {
+                *o = ((a as u16 + b as u16 + 1) >> 1) as u8;
+            }
+        }
+    }
+    match w {
+        16 => go::<16>(out, os, t, h),
+        8 => go::<8>(out, os, t, h),
+        4 => go::<4>(out, os, t, h),
+        _ => go::<2>(out, os, t, h),
+    }
+}
+
+/// Due predizioni coi loro pesi: `k` = (peso, scarto), `lg` = log2 del denominatore.
+pub fn weigh2(out: &mut [u8], os: usize, t: &[[u8; 256]; 2], w: usize, h: usize, lg: u32, k: [(i32, i32); 2]) {
+    let [(w0, o0), (w1, o1)] = k;
+    let off = (o0 + o1 + 1) >> 1;
+    for ((o, a), b) in out.chunks_mut(os).zip(t[0].chunks_exact(16)).zip(t[1].chunks_exact(16)).take(h) {
+        for ((o, &a), &b) in o[..w].iter_mut().zip(&a[..w]).zip(&b[..w]) {
+            *o = clip(((a as i32 * w0 + b as i32 * w1 + (1 << lg)) >> (lg + 1)) + off);
+        }
+    }
+}
+
+/// Il peso di una predizione sola, sul posto.
+pub fn weigh1(out: &mut [u8], os: usize, w: usize, h: usize, lg: u32, (k, off): (i32, i32)) {
+    let half = if lg > 0 { 1 << (lg - 1) } else { 0 };
+    for o in out.chunks_mut(os).take(h) {
+        for o in &mut o[..w] {
+            *o = clip(((*o as i32 * k + half) >> lg) + off);
+        }
+    }
+}
+
+/// Somma a 4×4 pixel il residuo dai suoi coefficienti.
+pub fn add4(o: &mut [u8], st: usize, c: &[i32]) {
+    let mut b = [0i32; 16];
+    b.copy_from_slice(&c[..16]);
+    if b[1..].iter().fold(0, |a, x| a | x) == 0 {
+        b = [(b[0] + 32) >> 6; 16];
+    } else {
+        idct4(&mut b);
+    }
+    for (o, b) in o.chunks_mut(st).zip(b.chunks_exact(4)) {
+        o[..4].iter_mut().zip(b).for_each(|(o, b)| *o = clip(*o as i32 + b));
+    }
+}
+
+/// Come `add4`, 8×8.
+pub fn add8(o: &mut [u8], st: usize, c: &[i32]) {
+    let mut b = [0i32; 64];
+    b.copy_from_slice(&c[..64]);
+    if b[1..].iter().fold(0, |a, x| a | x) == 0 {
+        b = [(b[0] + 32) >> 6; 64];
+    } else {
+        idct8(&mut b);
+    }
+    for (o, b) in o.chunks_mut(st).zip(b.chunks_exact(8)) {
+        o[..8].iter_mut().zip(b).for_each(|(o, b)| *o = clip(*o as i32 + b));
     }
 }
 
@@ -444,11 +530,11 @@ mod tests {
         let mut o = [0u8; 16 * 16];
         for fy in 0..4 {
             for fx in 0..4 {
-                mc_luma(&pl, 5, 6, fx, fy, 16, 16, &mut o);
+                mc_luma(&pl, 5, 6, fx, fy, 16, 16, &mut o, 16);
                 assert!(o.iter().all(|&v| v == 77), "{fx},{fy}");
             }
         }
-        mc_chroma(&pl, -3, 40, 3, 5, 8, 8, &mut o);
+        mc_chroma(&pl, -3, 40, 3, 5, 8, 8, &mut o, 8);
         assert!(o[..64].iter().all(|&v| v == 77));
     }
 }

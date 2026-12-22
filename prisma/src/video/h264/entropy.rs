@@ -2,83 +2,131 @@
 use super::tab::*;
 use alloc::vec::Vec;
 
-pub struct Cabac<'a> {
+/// Le tabelle del motore per lo stato di un contesto, che è `pStateIdx * 2 + valMPS`.
+struct Next {
+    /// Ampiezza del simbolo meno probabile.
+    lps: [[u8; 4]; 128],
+    /// Stato dopo il simbolo più probabile e dopo l'altro.
+    after: [[u8; 2]; 128],
+}
+
+static NEXT: Next = {
+    let mut n = Next { lps: [[0; 4]; 128], after: [[0; 2]; 128] };
+    let mut s = 0;
+    while s < 128 {
+        let (p, mps) = (s / 2, (s & 1) as u8);
+        n.lps[s] = RANGE_LPS[p];
+        n.after[s] = [STATE_TRANS[p][1] << 1 | mps, STATE_TRANS[p][0] << 1 | if p == 0 { 1 - mps } else { mps }];
+        s += 1;
+    }
+    n
+};
+
+/// Il motore senza i contesti. `val` è l'offset con altri `have` bit già letti in coda: si ricarica 32 bit alla volta.
+#[derive(Clone, Copy)]
+pub struct Engine<'a> {
     d: &'a [u8],
-    pub pos: usize,
+    /// Prossimo byte da caricare.
+    at: usize,
+    val: u64,
+    have: i32,
     range: u32,
-    offset: u32,
-    st: [u8; 460],
+}
+
+pub type Contexts = [u8; 512];
+
+pub struct Cabac<'a> {
+    /// Chi legge molti simboli di fila ne tiene una copia locale (nei registri) e alla fine la rimette qui.
+    pub e: Engine<'a>,
+    pub st: Contexts,
 }
 
 impl<'a> Cabac<'a> {
     /// Avvia il motore a partire dal byte `byte` di `d` con i contesti inizializzati per `qp`.
     /// `model` è 0 per le fette I, `cabac_init_idc + 1` per le altre.
     pub fn new(d: &'a [u8], byte: usize, qp: i32, model: usize) -> Cabac<'a> {
-        let mut st = [0u8; 460];
+        let mut st = [0u8; 512];
         let q = qp.clamp(0, 51);
-        for (i, s) in st.iter_mut().enumerate() {
-            let [m, n] = CABAC_INIT[i][model];
+        for (s, init) in st.iter_mut().zip(&CABAC_INIT) {
+            let [m, n] = init[model];
             let pre = (((m as i32 * q) >> 4) + n as i32).clamp(1, 126);
             *s = if pre <= 63 { ((63 - pre) as u8) << 1 } else { (((pre - 64) as u8) << 1) | 1 };
         }
-        let mut c = Cabac { d, pos: byte * 8, range: 510, offset: 0, st };
-        c.offset = c.bits(9);
+        let mut c = Cabac { e: Engine { d, at: 0, val: 0, have: 0, range: 510 }, st };
+        c.e.restart(byte);
         c
-    }
-
-    /// Riavvia il motore (dopo i campioni PCM) dalla posizione in byte.
-    pub fn restart(&mut self, byte: usize) {
-        self.pos = byte * 8;
-        self.range = 510;
-        self.offset = self.bits(9);
-    }
-
-    #[inline]
-    fn bits(&mut self, n: u32) -> u32 {
-        let mut v = 0;
-        for _ in 0..n {
-            let b = self.d.get(self.pos >> 3).map_or(0, |x| (x >> (7 - (self.pos & 7))) & 1);
-            self.pos += 1;
-            v = v << 1 | b as u32;
-        }
-        v
-    }
-
-    /// I dati sono finiti molto oltre la fine (flusso troncato).
-    pub fn overrun(&self) -> bool {
-        self.pos > self.d.len() * 8 + 64
     }
 
     #[inline]
     pub fn decision(&mut self, ctx: usize) -> u32 {
-        let s = self.st[ctx];
-        let (p, mps) = ((s >> 1) as usize, (s & 1) as u32);
-        let lps = RANGE_LPS[p][((self.range >> 6) & 3) as usize] as u32;
+        self.e.decision(&mut self.st, ctx)
+    }
+}
+
+impl Engine<'_> {
+    /// Riavvia il motore (dopo i campioni PCM) dalla posizione in byte.
+    pub fn restart(&mut self, byte: usize) {
+        (self.at, self.val, self.have, self.range) = (byte, 0, -9, 510);
+        self.fill();
+    }
+
+    #[inline]
+    fn fill(&mut self) {
+        // Oltre la fine arrivano zeri.
+        let w = match self.d.get(self.at..self.at + 4) {
+            Some(b) => u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+            None => (0..4).fold(0, |v, i| v << 8 | self.d.get(self.at + i).map_or(0, |x| *x as u32)),
+        };
+        self.at += 4;
+        self.val = self.val << 32 | w as u64;
+        self.have += 32;
+    }
+
+    /// Bit letti finora.
+    pub fn pos(&self) -> usize {
+        (self.at * 8).saturating_sub(self.have.max(0) as usize)
+    }
+
+    /// I dati sono finiti molto oltre la fine (flusso troncato).
+    pub fn overrun(&self) -> bool {
+        self.pos() > self.d.len() * 8 + 64
+    }
+
+    #[inline]
+    pub fn decision(&mut self, st: &mut Contexts, ctx: usize) -> u32 {
+        let st = &mut st[ctx & 511];
+        let s = (*st & 127) as usize;
+        let lps = NEXT.lps[s][((self.range >> 6) & 3) as usize] as u32;
         self.range -= lps;
+        let top = (self.range as u64) << self.have;
         let bin;
-        if self.offset >= self.range {
-            bin = 1 - mps;
-            self.offset -= self.range;
+        if self.val >= top {
+            bin = !s & 1;
+            self.val -= top;
             self.range = lps;
-            let m = if p == 0 { 1 - mps } else { mps };
-            self.st[ctx] = (STATE_TRANS[p][0] << 1) | m as u8;
+            *st = NEXT.after[s][1];
         } else {
-            bin = mps;
-            self.st[ctx] = (STATE_TRANS[p][1] << 1) | mps as u8;
+            bin = s & 1;
+            *st = NEXT.after[s][0];
         }
-        if self.range < 256 {
-            let sh = self.range.leading_zeros() - 23;
-            self.range <<= sh;
-            self.offset = (self.offset << sh) | self.bits(sh);
+        let sh = self.range.leading_zeros() - 23;
+        self.range <<= sh;
+        self.have -= sh as i32;
+        if self.have < 0 {
+            self.fill();
         }
-        bin
+        bin as u32
     }
 
     #[inline]
     pub fn bypass(&mut self) -> u32 {
-        self.offset = (self.offset << 1) | self.bits(1);
-        if self.offset >= self.range {
-            self.offset -= self.range;
+        self.have -= 1;
+        if self.have < 0 {
+            self.fill();
+        }
+        let top = (self.range as u64) << self.have;
+        if self.val >= top {
+            self.val -= top;
             1
         } else {
             0
@@ -87,15 +135,17 @@ impl<'a> Cabac<'a> {
 
     pub fn terminate(&mut self) -> bool {
         self.range -= 2;
-        if self.offset >= self.range {
-            true
-        } else {
-            if self.range < 256 {
-                self.range <<= 1;
-                self.offset = (self.offset << 1) | self.bits(1);
-            }
-            false
+        if self.val >= (self.range as u64) << self.have {
+            return true;
         }
+        if self.range < 256 {
+            self.range <<= 1;
+            self.have -= 1;
+            if self.have < 0 {
+                self.fill();
+            }
+        }
+        false
     }
 }
 
