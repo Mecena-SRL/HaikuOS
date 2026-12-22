@@ -6395,8 +6395,8 @@ fn strumenti_accanto_alla_scelta() {
     calma(&mut d);
     let v = d.scelti_di(id);
     let (capsula, scelta) = (v.last().unwrap().0, app::<Documents>(&mut d, id).c.accanto().unwrap());
-    assert_eq!((v.len(), v.last().unwrap().1), (7, 0), "tre lettere, colore, elenco, copia e la capsula");
-    assert!(scelta[2] > 20 && capsula.w < 260);
+    assert_eq!((v.len(), v.last().unwrap().1), (8, 0), "tre lettere, colore, commento, elenco, copia e la capsula");
+    assert!(scelta[2] > 20 && capsula.w < 290);
     // Il primo è Grassetto: la scelta resta, la capsula anche.
     d.click(v[0].0.cx(), v[0].0.cy());
     calma(&mut d);

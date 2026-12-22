@@ -11,7 +11,7 @@ use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui;
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
-use haiku_carta::rich::{self, HEAD, RUN_B, RUN_C, RUN_U};
+use haiku_carta::rich::{self, Segno, HEAD, RUN_B, RUN_C, RUN_U};
 
 /// Righe uguali che restano intorno a un pezzo; da `PIEGA` in su le altre si piegano.
 const INTORNO: usize = 3;
@@ -72,7 +72,7 @@ fn intero(v: &[String], come: &Kind) -> Option<Kind> {
 #[derive(Default)]
 struct Vista {
     s: String,
-    segni: Vec<u8>,
+    segni: Vec<Segno>,
     colori: Vec<u32>,
 }
 
@@ -80,7 +80,7 @@ fn vista(s: &str, tipo: Tipo) -> Vista {
     let s = s.trim_end_matches('\r');
     match tipo {
         Tipo::Carta => {
-            let (l, t, mut r, colori) = rich::decode(s);
+            let (l, rich::Rich { tags: t, runs: mut r, colori, .. }) = rich::decode(s);
             if t[0] & HEAD != 0 {
                 r[0].iter_mut().for_each(|k| *k |= RUN_B);
             }
@@ -371,7 +371,7 @@ impl Confronto {
                 }
                 let v = vista(&t[*i], self.tipo);
                 let st = self.misura(p, fs, &v);
-                let ink = |k: u8| v.colori.get((k as usize >> 3).wrapping_sub(1)).map_or(th.text, |&c| crate::geom::rgb(c));
+                let ink = |k: Segno| v.colori.get((k as usize >> 3).wrapping_sub(1)).map_or(th.text, |&c| crate::geom::rgb(c));
                 for (n, &da) in capi.iter().enumerate() {
                     let (a, x0) = (capi.get(n + 1).copied().unwrap_or(st.len() - 1), x + nw);
                     let ry = y + aria / 2 + n as i32 * lh;
@@ -474,14 +474,14 @@ fn colonna(w: i32, due: bool) -> i32 {
     if due { (w - SEGNI - CANALE) / 2 } else { w - SEGNI }
 }
 
-fn peso(k: u8) -> Weight {
+fn peso(k: Segno) -> Weight {
     if k & RUN_B != 0 { Weight::Bold } else { Weight::Regular }
 }
 
 /// I tratti con lo stesso segno: da, a, segno. Senza segni è un tratto solo.
-fn tratti(segni: &[u8], n: usize) -> Vec<(usize, usize, u8)> {
+fn tratti(segni: &[Segno], n: usize) -> Vec<(usize, usize, Segno)> {
     let k = |i: usize| segni.get(i).copied().unwrap_or(0) & (RUN_B | RUN_U | RUN_C);
-    let mut v: Vec<(usize, usize, u8)> = Vec::new();
+    let mut v: Vec<(usize, usize, Segno)> = Vec::new();
     for i in 0..n {
         match v.last_mut() {
             Some(t) if t.2 == k(i) => t.1 = i + 1,
