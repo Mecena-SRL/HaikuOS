@@ -334,6 +334,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-blk"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
@@ -416,6 +420,7 @@ name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-blk",
  "haiku-gui",
  "kintsugi",
 ]

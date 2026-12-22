@@ -163,6 +163,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-blk"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-caps"
 version = "0.1.0"
 
@@ -172,6 +176,7 @@ version = "0.1.0"
 dependencies = [
  "haiku-accounts",
  "haiku-alloc-sim",
+ "haiku-blk",
  "haiku-gui",
  "kintsugi",
 ]

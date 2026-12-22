@@ -289,6 +289,8 @@ pub struct TierReport {
 pub struct ScrubReport {
     pub blocks: u64,
     pub repaired: u64,
+    /// Copie o colonne che mancano e non si possono rifare ora (il loro disco non c'è).
+    pub weak: u64,
     pub lost: u64,
 }
 
@@ -2144,8 +2146,9 @@ impl Pool {
                     continue;
                 }
                 rep.blocks += 1;
-                let (fixed, lost) = self.io.scrub_block(&p);
+                let (fixed, weak, lost) = self.io.scrub_block(&p);
                 rep.repaired += fixed;
+                rep.weak += weak;
                 if lost {
                     rep.lost += 1;
                     continue;

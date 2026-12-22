@@ -808,13 +808,16 @@ fn a_disk_that_dies_while_running_does_not_stop_the_pool() {
             }
         };
         all(&mut p);
-        assert_eq!(p.scrub().unwrap().lost, 0);
+        // Su un disco morto non si ripara niente: il rapporto non deve vantarsene.
+        let r = p.scrub().unwrap();
+        assert!(r.lost == 0 && r.repaired == 0 && r.weak > 0, "{r:?}");
         drop(p);
         let mut p = mount(&(0..n).map(|i| (i != 1).then(|| &disks[i])).collect::<Vec<_>>());
         all(&mut p);
         // Si sostituisce a caldo.
         assert_eq!(p.replace_device(1, boxed(&Shared::new(32 * 256))).unwrap().lost, 0);
         assert!(p.missing().is_empty());
+        assert_eq!(p.scrub().unwrap().weak, 0);
         all(&mut p);
         clean(&mut p);
     }

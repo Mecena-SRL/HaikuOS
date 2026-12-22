@@ -748,10 +748,11 @@ impl Io {
         None
     }
 
-    fn heal(&mut self, l: Dva, buf: &[u8]) {
-        if (l.dev as usize) < self.devs.len() && self.write_at(l.dev as usize, l.addr, buf) {
-            self.stats.healed += 1;
-        }
+    /// Riscrive una copia o colonna. Falso se il suo disco non c'è o non scrive.
+    fn heal(&mut self, l: Dva, buf: &[u8]) -> bool {
+        let ok = (l.dev as usize) < self.devs.len() && self.write_at(l.dev as usize, l.addr, buf);
+        self.stats.healed += ok as u64;
+        ok
     }
 
     /// Ordine di lettura delle copie di un mirror: prima i dischi veloci.
@@ -892,20 +893,18 @@ impl Io {
     }
 
     /// Verifica tutte le copie o colonne (scrub) e ripara quelle danneggiate.
-    /// Ritorna (riparate, perso).
-    pub fn scrub_block(&mut self, p: &BlockPtr) -> (u64, bool) {
+    /// Ritorna (riparate, rimaste senza riparazione, perso).
+    pub fn scrub_block(&mut self, p: &BlockPtr) -> (u64, u64, bool) {
         let p = &self.eff(p);
         if p.parity > 0 {
             return match self.stripe(p, true) {
                 None => {
                     self.stats.lost += 1;
-                    (0, true)
+                    (0, 0, true)
                 }
                 Some((cols, bad)) => {
-                    for &i in &bad {
-                        self.heal(p.dvas[i], &cols[i]);
-                    }
-                    (bad.len() as u64, false)
+                    let ok = bad.iter().filter(|&&i| self.heal(p.dvas[i], &cols[i])).count();
+                    (ok as u64, (bad.len() - ok) as u64, false)
                 }
             };
         }
@@ -924,14 +923,11 @@ impl Io {
         match good {
             None => {
                 self.stats.lost += 1;
-                (0, true)
+                (0, 0, true)
             }
             Some(buf) => {
-                let n = bad.len() as u64;
-                for d in bad {
-                    self.heal(d, &buf);
-                }
-                (n, false)
+                let ok = bad.iter().filter(|&&d| self.heal(d, &buf)).count();
+                (ok as u64, (bad.len() - ok) as u64, false)
             }
         }
     }

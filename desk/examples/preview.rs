@@ -1832,7 +1832,7 @@ fn main() {
         d.open(AppKind::Disks, None);
         shot(&mut d, &dir, "dischi_vuoto");
     }
-    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_pagina"].iter().any(|n| want(n)) {
+    if ["dischi", "dischi_coda", "dischi_nuova", "dischi_pool", "dischi_sblocca", "dischi_protezione", "dischi_salute", "dischi_pagina"].iter().any(|n| want(n)) {
         use haiku_desk::apps::dischi::{set_host, Host, DISK, POOL, ROW, TOOL, VOLR};
         let host = Host { disks: haiku_disks::demo::disks, pool: haiku_disks::demo::pool, new_volume: |_, _, _, _| true, unlock: |_, p| p == "segreto", add_disk: |_, _| Ok(()), replace_disk: |_, _, _| Ok("0 persi".into()), protect: |_, _, _| Ok(()), remove_disk: |_| Ok(()), check: || Ok("0 errori".into()) };
         set_host(host);
@@ -1899,6 +1899,18 @@ fn main() {
             dclick(&mut d, id, haiku_desk::apps::dischi::PROT);
             shot(&mut d, &dir, "dischi_protezione");
             set_host(host);
+        }
+        if want("dischi_salute") {
+            // HDD con qualche errore: il riquadro della salute, in fondo alla pagina.
+            let mut d = new(10);
+            let id = d.open(AppKind::Disks, None);
+            warm(&mut d);
+            dclick(&mut d, id, DISK + 1);
+            // Il puntatore resta sul disco: si porta sulla pagina, poi si scorre.
+            d.event(haiku_desk::input::Event::Motion(d.dw / 4, d.dh / 8));
+            d.event(haiku_desk::input::Event::Wheel(-20));
+            warm(&mut d);
+            shot(&mut d, &dir, "dischi_salute");
         }
         if want("dischi_pagina") {
             // Finestra stretta (PSP, telefono): l'elenco dei dispositivi, poi la pagina del disco.
