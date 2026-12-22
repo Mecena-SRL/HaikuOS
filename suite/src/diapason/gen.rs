@@ -2,7 +2,7 @@
 //! dei loop (per genere, strumento, tonalità e tempo; verdi MIDI o blu audio) e i modelli di
 //! progetto del selettore iniziale. Tutto deterministico: stessi parametri, stesse note.
 use super::sound::{patch, render_at, Voice, PATCHES};
-use super::{Body, Groove, Kind, Marker, Note, Region, Song, HATS, KICK, PERC, TOMS};
+use super::{Body, Groove, Kind, Marker, Note, Region, Song, BATTUTA, G, HATS, KICK, PERC, TOMS, TPQ};
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::Pcm;
 
@@ -67,14 +67,14 @@ pub fn hash(x: u32) -> u32 {
 pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
     let d = &DRUMMERS[g.who as usize % DRUMMERS.len()];
     let (x, y) = (g.x.min(100) as u32, g.y.min(100) as u32);
-    let steps = (bar / 6).max(1);
+    let steps = (bar / (6 * G)).max(1);
     let swing = (g.swing as u32).max(d.swing as u32);
     let mut v = Vec::new();
     let mut extra = Vec::new();
     let mut put = |b: u32, s: u32, key: u8, vel: u32| {
-        let sw = if s % 2 == 1 { swing * 3 / 100 } else { 0 };
+        let sw = if s % 2 == 1 { swing * 3 * G / 100 } else { 0 };
         let jitter = h(b * 977 + s * 31 + key as u32) % 7;
-        v.push(Note::new((b * bar + s * 6 + sw) as i64, 5, key as i64, (vel + jitter).clamp(8, 127) as i64));
+        v.push(Note::new((b * bar + s * 6 * G + sw) as i64, 5 * G as i64, key as i64, (vel + jitter).clamp(8, 127) as i64));
     };
     let base = 45 + y * 75 / 100;
     for b in 0..bars {
@@ -130,7 +130,7 @@ pub fn groove(g: &Groove, bar: u32, bars: u32, at0: u32) -> Vec<Note> {
                         }
                         if x > 40 && s % 8 == 6 && h(b * 13 + s) % 3 != 0 {
                             for k in 0..3 {
-                                extra.push(Note::new((b * bar + s * 6 + k * 4) as i64, 3, 42, (base * (55 + k * 12) / 100) as i64));
+                                extra.push(Note::new((b * bar + (s * 6 + k * 4) * G) as i64, 3 * G as i64, 42, (base * (55 + k * 12) / 100) as i64));
                             }
                         }
                     }
@@ -325,13 +325,24 @@ fn chord_in(g: usize, root: u8, minor: bool, deg: u8, base: u8, n: usize) -> Vec
     }).collect()
 }
 
+/// Le note di un accordo una dopo l'altra, nell'ordine in cui sono scritte: le corde sotto il
+/// plettro, le dita sul pianoforte. Otto millesimi di secondo l'una dall'altra, a tempo medio.
+pub fn sfasa(v: &mut [Note]) {
+    let (mut da, mut i) = (u32::MAX, 0);
+    for n in v {
+        i = if n.at == da { i + 1 } else { 0 };
+        da = n.at;
+        n.at += i * TPQ / 75;
+    }
+}
+
 /// Parte di uno strumento: genere, strumento, tonalità, battute (4/4), variante
 /// (complessità = variante % 3, energia = variante / 3).
 pub fn part(g: u8, inst: u8, root: u8, minor: bool, bars: u32, var: u8) -> Vec<Note> {
     let g = g as usize % 8;
     let (busy, hot) = (var % 3, var / 3);
     let mut v = Vec::new();
-    let mut n = |at: u32, len: u32, key: u8, vel: u32| v.push(Note::new(at as i64, len as i64, key as i64, (vel + hot as u32 * 12).min(127) as i64));
+    let mut n = |at: u32, len: u32, key: u8, vel: u32| v.push(Note::new((at * G) as i64, (len * G) as i64, key as i64, (vel + hot as u32 * 12).min(127) as i64));
     let jazzy = matches!(g, 4 | 6);
     for b in 0..bars {
         let deg = PROG[g][b as usize % 4];
@@ -373,8 +384,8 @@ pub fn part(g: u8, inst: u8, root: u8, minor: bool, bars: u32, var: u8) -> Vec<N
                 };
                 let top = if inst == 6 { 2 } else { ch.len() };
                 for &(at, len) in hits {
-                    for (i, &k) in ch.iter().take(top).enumerate() {
-                        n(t + at + i as u32 * (inst == 2) as u32, len, k + 12 * (inst != 2) as u8, if inst == 2 { 78 } else { 68 } + r % 16);
+                    for &k in ch.iter().take(top) {
+                        n(t + at, len, k + 12 * (inst != 2) as u8, if inst == 2 { 78 } else { 68 } + r % 16);
                     }
                 }
             }
@@ -429,8 +440,8 @@ pub fn part(g: u8, inst: u8, root: u8, minor: bool, bars: u32, var: u8) -> Vec<N
                     if c == b'U' {
                         notes.reverse();
                     }
-                    for (i, k) in notes.into_iter().enumerate() {
-                        n(t + s as u32 * 6 + i as u32, if g == 3 || g == 7 { 5 } else { 10 }, k, if c == b'D' { 92 } else { 70 });
+                    for k in notes {
+                        n(t + s as u32 * 6, if g == 3 || g == 7 { 5 } else { 10 }, k, if c == b'D' { 92 } else { 70 });
                     }
                 }
             }
@@ -452,6 +463,9 @@ pub fn part(g: u8, inst: u8, root: u8, minor: bool, bars: u32, var: u8) -> Vec<N
             _ => {}
         }
     }
+    if matches!(inst, 2 | 4) {
+        sfasa(&mut v);
+    }
     v.sort_by_key(|n| (n.at, n.key));
     v
 }
@@ -462,7 +476,7 @@ pub fn loop_notes(l: &Loop) -> Vec<Note> {
     if l.inst == 0 {
         let who = [3, 4, 0, 2, 6, 1, 11, 10][l.genre as usize];
         let g = Groove { who, x: 25 + var % 3 * 30, y: 45 + var / 3 * 30, parts: KICK | HATS | if var % 3 == 2 { PERC } else { 0 }, fill: 0, swing: 0 };
-        return groove(&g, 96, l.bars, 0);
+        return groove(&g, BATTUTA, l.bars, 0);
     }
     part(l.genre, l.inst, l.key.unwrap_or(0), l.minor, l.bars, var)
 }
@@ -493,7 +507,7 @@ fn intere(song: &Song, r: &Region) -> Vec<Note> {
         Body::Drums(g) => groove(g, song.bar(), r.len.div_ceil(song.bar()), r.at / song.bar()),
         Body::Loop(id) => {
             let l = loop_at(*id);
-            let (one, len) = (loop_notes(&l), l.bars * 96);
+            let (one, len) = (loop_notes(&l), l.bars * BATTUTA);
             let d = if l.inst == 0 { 0 } else { conform(&l, song) + r.shift as i32 };
             let mut v = Vec::new();
             for k in 0..r.len.div_ceil(len) {
@@ -514,12 +528,12 @@ pub fn loop_pcm(song: &Song, id: u16, shift: i8, rate: u32) -> Pcm {
     let kind = if l.inst == 0 { Kind::Drummer } else { Kind::Inst };
     let t = s.add_track(kind, Some(l.patch));
     s.tracks[t].fx.reverb = 0;
-    let mut r = Region::new(0, l.bars * 96, "", Body::Loop(id));
+    let mut r = Region::new(0, l.bars * BATTUTA, "", Body::Loop(id));
     r.shift = shift;
     let n = notes(song, &r);
-    s.tracks[t].regions.push(Region::new(0, l.bars * 96, "", Body::Midi(n)));
+    s.tracks[t].regions.push(Region::new(0, l.bars * BATTUTA, "", Body::Midi(n)));
     let mut p = render_at(&s, rate);
-    p.data.truncate((s.ms(l.bars * 96) * rate as u64 / 1000) as usize * 2);
+    p.data.truncate((s.ms(l.bars * BATTUTA) * rate as u64 / 1000) as usize * 2);
     p
 }
 
@@ -678,21 +692,21 @@ mod tests {
     #[test]
     fn drummer_xy_and_parts() {
         let g = Groove::default();
-        let a = groove(&g, 96, 4, 0);
+        let a = groove(&g, BATTUTA, 4, 0);
         assert!(a.iter().any(|n| n.key == 36) && a.iter().any(|n| n.key == 38));
-        assert_eq!(a, groove(&g, 96, 4, 0));
-        let busy = groove(&Groove { x: 95, ..g }, 96, 4, 0);
-        let calm = groove(&Groove { x: 5, ..g }, 96, 4, 0);
+        assert_eq!(a, groove(&g, BATTUTA, 4, 0));
+        let busy = groove(&Groove { x: 95, ..g }, BATTUTA, 4, 0);
+        let calm = groove(&Groove { x: 5, ..g }, BATTUTA, 4, 0);
         assert!(busy.len() > calm.len() + 16, "{} {}", busy.len(), calm.len());
-        let loud = groove(&Groove { y: 100, ..g }, 96, 1, 0);
-        let soft = groove(&Groove { y: 0, ..g }, 96, 1, 0);
+        let loud = groove(&Groove { y: 100, ..g }, BATTUTA, 1, 0);
+        let soft = groove(&Groove { y: 0, ..g }, BATTUTA, 1, 0);
         let avg = |v: &[Note]| v.iter().map(|n| n.vel as u32).sum::<u32>() / v.len() as u32;
         assert!(avg(&loud) > avg(&soft) + 20);
-        let only_hats = groove(&Groove { parts: HATS, fill: 0, ..g }, 96, 2, 1);
+        let only_hats = groove(&Groove { parts: HATS, fill: 0, ..g }, BATTUTA, 2, 1);
         assert!(only_hats.iter().all(|n| [42, 46, 51, 49].contains(&n.key)));
         // rullata alla fine della frase con i tom
-        let fill = groove(&Groove { fill: 100, ..g }, 96, 4, 0);
-        assert!(fill.iter().any(|n| n.at >= 3 * 96 && [41, 43, 45, 47, 48, 50].contains(&n.key)));
+        let fill = groove(&Groove { fill: 100, ..g }, BATTUTA, 4, 0);
+        assert!(fill.iter().any(|n| n.at >= 3 * BATTUTA && [41, 43, 45, 47, 48, 50].contains(&n.key)));
     }
 
     #[test]
@@ -706,7 +720,7 @@ mod tests {
         }
         let l = all.iter().find(|l| l.inst == 1 && !l.audio).unwrap();
         let mut s = Song { key: (l.key.unwrap() + 2) % 12, ..Song::default() };
-        let r = Region::new(0, l.bars * 96 * 2, "x", Body::Loop(l.id));
+        let r = Region::new(0, l.bars * BATTUTA * 2, "x", Body::Loop(l.id));
         let n = notes(&s, &r);
         assert_eq!(n.len(), loop_notes(l).len() * 2, "ripetuto sulla regione");
         assert_eq!(n[0].key as i32 - loop_notes(l)[0].key as i32, 2, "trasposto nella tonalità del brano");

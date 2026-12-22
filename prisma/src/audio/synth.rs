@@ -1064,9 +1064,28 @@ impl Sample {
     pub fn new(pcm: Arc<Pcm>, root: u8) -> Self {
         Sample { pcm, root, lo: 0, hi: 127, vlo: 0, vhi: 127, seq: (0, 0), tune: 0.0, gain: 1.0, pan: 0.0, looped: None, adsr: Adsr { a: 0.002, d: 0.1, s: 1.0, r: 0.2 } }
     }
-    fn fits(&self, pitch: u8, v: u8, rr: u32) -> bool {
-        (self.lo..=self.hi).contains(&pitch) && (self.vlo..=self.vhi).contains(&v) && (self.seq.1 <= 1 || rr % self.seq.1 as u32 + 1 == self.seq.0 as u32)
+    /// Dà l'audio a una zona che ne era senza; un giro che esce dal campione non vale.
+    pub fn fill(&mut self, pcm: Arc<Pcm>) {
+        let frames = (pcm.data.len() / pcm.channels.max(1) as usize) as u64;
+        self.looped = self.looped.map(|(a, b)| (a, if b == u64::MAX { frames } else { b })).filter(|&(a, b)| b > a + 1 && b <= frames);
+        self.pcm = pcm;
     }
+    pub fn empty(&self) -> bool {
+        self.pcm.data.is_empty()
+    }
+    /// Risponde a questa nota con questa forza (in uno dei giri).
+    pub fn covers(&self, pitch: u8, v: u8) -> bool {
+        (self.lo..=self.hi).contains(&pitch) && (self.vlo..=self.vhi).contains(&v)
+    }
+    fn fits(&self, pitch: u8, v: u8, rr: u32) -> bool {
+        !self.empty() && self.covers(pitch, v) && (self.seq.1 <= 1 || rr % self.seq.1 as u32 + 1 == self.seq.0 as u32)
+    }
+}
+
+/// La zona più vicina a una nota che nessuna copre, fra quelle che vanno bene a `ok`.
+pub fn nearest(zones: &[Sample], pitch: u8, v: u8, ok: impl Fn(&Sample) -> bool) -> Option<usize> {
+    let far = |s: &Sample| (s.root as i32 - pitch as i32).abs() * 256 + (s.vlo as i32 - v as i32).abs().min(s.vhi as i32 - v as i32).abs();
+    (0..zones.len()).filter(|&i| ok(&zones[i])).min_by_key(|&i| far(&zones[i]))
 }
 
 /// Una lettura di zona dentro la voce (due per le coppie stereo e gli strati).
@@ -1139,8 +1158,7 @@ impl Voice for SamplerVoice {
             }
         }
         if k == 0 {
-            let near = |s: &Sample| (s.root as i32 - pitch as i32).abs() * 256 + (s.vlo as i32 - v as i32).abs().min(s.vhi as i32 - v as i32).abs();
-            let Some(z) = (0..n).min_by_key(|&i| near(&self.zones[i])) else { return };
+            let Some(z) = nearest(&self.zones, pitch, v, |s| !s.empty()) else { return };
             found[0] = z;
             k = 1;
         }
