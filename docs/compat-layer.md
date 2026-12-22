@@ -34,7 +34,7 @@ La rete c'è solo per scaricare (`cargo fetch`, `go mod download`, impronte cont
 compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatrix, htop, nnn, jq (C), hexyl (Rust), glow (Go).
 
 **Non si compila (e lo dice):** librerie, siti e servizi, app per telefono, moduli del kernel, Docker,
-progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: gli serve uno pseudo-terminale (`/dev/ptmx`).
+progetti Python, TypeScript, Java e simili senza un programma pronto.
 
 **Pacchetti Fedora** (`apps/officina/src/rpm.rs`): intestazione e archivio cpio letti da noi, impronta controllata, script non eseguiti.
 Le librerie che mancano sono quelle di **Ubuntu**, trovate dal loro nome (`DT_NEEDED`): un archivio solo per tutte le app. Provati con
@@ -255,7 +255,8 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 4. **Nella scrivania**, `Run::app`: i caratteri del sistema (Inter, Source Serif, JetBrains Mono) e un tema di puntatori finto
    (`haiku_cushion::pointers`), dove la punta di ognuno dice che forma è: così anche GTK 3 e Qt 5 cambiano il nostro.
 
-5. **Finestre di tipo vecchio** (`cushion/src/xwm.rs`): chi sa solo X11 si porta dietro `Xwayland`, che gira nella sua sandbox e fa di ogni
+5. **Finestre di tipo vecchio** (`cushion/src/xwm.rs`): chi può volere X11 (anche solo ogni tanto, come Krita) si porta dietro `Xwayland`, che parte
+   quando qualcuno lo cerca (`Session::wake_x11`), gira nella sua sandbox e fa di ogni
    finestra una superficie Wayland. Il gestore delle finestre è il nostro: misura, posto, menu, tastiera, titolo, chiudere, appunti.
 6. **Suono** (`cushion/src/pulse.rs`): il protocollo di PulseAudio verso il motore audio del sistema (`World::audio`); chi usa ALSA ci passa
    con un pezzo di `libasound2-plugins`. Provato campione per campione.
@@ -268,18 +269,20 @@ in italiano, coi caratteri del sistema. Lo schermo è quello delle finestre Wind
 |---|---|
 | Ufficio e testo | LibreOffice Writer (in italiano: scritto e salvato nei Documenti), AbiWord, Gnumeric, Mousepad, editor di testo di GNOME, FeatherPad, TeXstudio |
 | PDF e appunti | Evince, Okular (senza le icone della barra), Xournal++ |
-| Immagini e disegno | Inkscape, darktable, gThumb, Drawing |
-| Giochi | OpenTTD, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
+| Immagini e disegno | Inkscape, darktable, gThumb, Drawing, Blender (col suo 3D), Krita (il caricamento è lungo), Scribus |
+| Video e musica | Kdenlive, Shotcut, OBS, HandBrake, Audacity, LMMS |
+| Per chi programma | Godot 3, Kate, OpenSCAD, xterm, Konsole, Console di GNOME, tmux |
+| Giochi | OpenTTD, Battle for Wesnoth, Blob Wars, scacchi e Mine di GNOME, solitari di KDE, Tux Paint, Frozen Bubble |
 | Giochi 3D (col processore) | OpenArena, Neverball, SuperTuxKart, Extreme Tux Racer, Minetest, SuperTux, Teeworlds, Hedgewars, Warzone 2100: si arriva al menu, non misurati in gioco |
 | Catalogo di GNOME | 51 su 55, fra cui Musica, Mappe, Meteo, Lollypop, Secrets, Epiphany. No: Dischi (vuole i servizi), Geary (vuole un portachiavi), Amberol (si ferma) |
 | X11 | Xfig, Xpdf, IDLE (Tk), X-Moto |
-| Strumenti | Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
+| Strumenti | Dolphin, Gwenview, Calibre, Galculator, calcolatrice di GNOME, KCalc, KeePassXC, qBittorrent, QDirStat, analizzatore del disco di GNOME |
 
 Partire vuol dire finestra giusta, italiano, mouse e tastiera; non ogni funzione è stata provata. Usate più a fondo (scrivere, menu, salvare):
 Galculator, Mousepad, calcolatrice di GNOME, KCalc, LibreOffice Writer. **Nel kernel**, in QEMU: Galculator, Mousepad e Drawing (Python). Mai su un PC vero.
 
-**Cosa non parte:** i programmi a 32 bit (Steam); chi vuole un altro terminale dentro (`/dev/ptmx`); Audacity (memoria condivisa di System V);
-Firefox e Chromium, che in Ubuntu sono solo `snap`. **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
+**Cosa non parte:** i programmi a 32 bit (Steam); Firefox, Chromium e Thunderbird, che in Ubuntu sono solo `snap`; chi pesa più di 1 GB in un pacchetto
+solo (0 A.D.). **Mancano a tutte:** accelerazione video, trascinamento fra app, notifiche; un tipo di file detto a parole (`image/*`) mostra tutti i file.
 
 Pezzi scritti per loro, che servono a tante altre:
 - **Pagine gemelle** (`Mem::twin`): lo stesso file visto due volte, per scriverci e per eseguirlo, è la stessa memoria. Ci contano Python con le

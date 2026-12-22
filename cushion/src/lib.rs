@@ -14,12 +14,14 @@ pub mod mem;
 pub mod net;
 pub mod screen;
 mod dbus;
+mod ipc;
 mod link;
 mod pulse;
 mod unix;
 mod wayland;
 mod sys;
 mod win;
+pub mod tty;
 mod xwm;
 pub use pulse::{Audio, Voice};
 pub use wayland::pointers;
@@ -34,11 +36,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use files::{Files, What};
+use tty::Term;
 use mem::{Mem, Page, HIGH, LOW, PAGE, R, W, X};
 
 macro_rules! errno { ($($n:ident $v:literal)*) => { $(pub const $n: i64 = $v;)* } }
 errno! { EPERM 1 ENOENT 2 ESRCH 3 EINTR 4 EIO 5 ENXIO 6 E2BIG 7 ENOEXEC 8 EBADF 9 ECHILD 10 EAGAIN 11 ENOMEM 12 EACCES 13 EFAULT 14 EEXIST 17 EXDEV 18 ENODEV 19
-ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40
+ENOTDIR 20 EISDIR 21 EINVAL 22 EMFILE 24 ENOTTY 25 EFBIG 27 ENOSPC 28 ESPIPE 29 EROFS 30 EPIPE 32 ERANGE 34 ENAMETOOLONG 36 ENOSYS 38 ENOTEMPTY 39 ELOOP 40 EIDRM 43
 ENOTSOCK 88 EOPNOTSUPP 95 EAFNOSUPPORT 97 ENETUNREACH 101 ETIMEDOUT 110 }
 
 /// Registri nell'ordine in cui il kernel li salva: r15..r8, rbp, rdi, rsi, rdx, rcx, rbx, rax, rip, cs,
@@ -177,6 +180,8 @@ pub(crate) enum Obj {
     Proc(String),
     /// Il terminale della sessione; vero per gli errori (`stderr`).
     Tty(bool),
+    /// Un terminale aperto da un programma, e quale capo: vero per chi lo mostra.
+    Pty(Rc<tty::Pty>, Rc<()>, bool),
     Null,
     Zero,
     Random,
@@ -237,6 +242,8 @@ pub(crate) struct Proc {
     pid: i32,
     parent: i32,
     group: i32,
+    /// Dopo `setsid`, il terminale che ha preso (`tty.rs`); `None`: quello della finestra.
+    own: Option<alloc::rc::Weak<tty::Pty>>,
     space: u32,
     mem: Mem,
     fds: Vec<Option<Fd>>,
@@ -336,22 +343,12 @@ pub struct Session {
     /// La pagina dell'ora e i numeri che ha dentro.
     vdso: Option<Rc<Page>>,
     now: [u64; 3],
-    /// Scritto sul terminale e non ancora letto da chi mostra.
-    pub out: Vec<u8>,
-    /// Gli errori, quando il terminale non c'è (con il terminale stanno in `out`).
+    /// Il terminale di chi l'ha aperta.
+    pub term: Term,
+    /// Quelli che i programmi si sono aperti (`/dev/ptmx`).
+    ptys: Vec<alloc::rc::Weak<tty::Pty>>,
+    /// Gli errori, quando il terminale non c'è (con il terminale stanno in `term.out`).
     pub err: Vec<u8>,
-    /// Scritto dalla persona e pronto da leggere; `eof` = Ctrl+D.
-    pub input: VecDeque<u8>,
-    pub eof: bool,
-    /// Riga ancora da finire; `push`: Ctrl+D l'ha consegnata senza a capo.
-    line: Vec<u8>,
-    push: bool,
-    /// Il terminale c'è davvero: colonne e righe. `None`: l'uscita va in un file o in una pipe.
-    pub tty: Option<(u16, u16)>,
-    /// `struct termios`: come il programma vuole il terminale.
-    termios: [u8; 36],
-    /// Gruppo in primo piano: riceve Ctrl+C.
-    fg: i32,
     /// Memoria al massimo per tutti i processi, in pagine.
     max_pages: usize,
     /// Tabelle da liberare.
@@ -373,6 +370,7 @@ pub struct Session {
     pub screen: screen::Screen,
     way: wayland::Way,
     bus: dbus::Bus,
+    ipc: ipc::Ipc,
     pulse: pulse::Pulse,
     xwm: xwm::Wm,
     /// L'ambiente del primo programma, per i servizi che partono dopo.
@@ -387,7 +385,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), maps: BTreeMap::new(), flying: Vec::new(), cache_max: 8192, vdso: None, now: [0; 3], term: Term::new(tty, 100), ptys: Vec::new(), err: Vec::new(), max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), ipc: Default::default(), pulse: Default::default(), xwm: Default::default(), env: env.clone(), last_port: 0, names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -403,7 +401,7 @@ impl Session {
     pub(crate) fn born(&mut self, img: Loaded, from: Option<i32>, fds: Vec<Option<Fd>>, cwd: u64, now: u64) -> i32 {
         let pid = self.pid();
         let (group, alone) = from.and_then(|f| self.procs.get(&f)).map_or((pid, false), |p| (p.group, p.alone));
-        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, born: now, ran: 0, alone, root: false });
+        self.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group, own: None, space: u32::MAX, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), done: Rc::default(), zombie: None, vfork: None, lent: false, born: now, ran: 0, alone, root: false });
         self.tasks.push(Task::new(pid, pid, img.cpu));
         pid
     }
@@ -451,7 +449,7 @@ impl Session {
             self.gone.drain(..).for_each(|s| m.drop_space(s));
             self.settle(w);
             // Chi lo fa girare porta via quello che ha scritto, un po' alla volta.
-            if (w.mono)() >= end || self.out.len() > OUT_STEP {
+            if (w.mono)() >= end || self.term.out.len() > OUT_STEP {
                 break;
             }
         }
@@ -505,7 +503,7 @@ impl Session {
         }
         let mut did = false;
         for k in 0..2000 {
-            if self.out.len() > OUT_STEP {
+            if self.term.out.len() > OUT_STEP {
                 return true;
             }
             // Con poca memoria si riparte da capo: lì si decide chi si ferma.
@@ -609,7 +607,7 @@ impl Session {
 
     fn say(&mut self, pid: i32, what: &str) {
         let n = self.procs.get(&pid).map_or("", |p| &p.name);
-        let (v, end) = if self.tty.is_some() { (&mut self.out, "\r\n") } else { (&mut self.err, "\n") };
+        let (v, end) = if self.term.tty.is_some() { (&mut self.term.out, "\r\n") } else { (&mut self.err, "\n") };
         v.extend(format!("{n}: {what}{end}").into_bytes());
     }
 
@@ -692,72 +690,27 @@ impl Session {
     }
 
     /// Segnale ai processi in primo piano.
-    fn front(&mut self, sig: u64) {
-        let v: Vec<i32> = self.procs.values().filter(|p| p.group == self.fg).map(|p| p.pid).collect();
+    pub(crate) fn front(&mut self, fg: i32, sig: u64) {
+        let v: Vec<i32> = self.procs.values().filter(|p| p.group == fg).map(|p| p.pid).collect();
         v.into_iter().for_each(|p| self.post(p, sig));
     }
 
-    /// Quello che la persona scrive, trattato come fa il terminale di Linux: riga da correggere, eco,
-    /// Ctrl+C e Ctrl+D; tasto per tasto se il programma vuole così (editor, `less`).
+    /// Quello che la persona scrive sulla tastiera.
     pub fn type_in(&mut self, b: &[u8]) {
-        for &c in b {
-            let (input, local, key) = (self.termios[1], self.termios[12], |i: usize| self.termios[17 + i] == c && c != 0);
-            let c = if c == 13 && input & 1 != 0 { 10 } else { c };
-            let echo = local & 8 != 0 && self.tty.is_some();
-            if local & 1 != 0 && (key(0) || key(1)) {
-                self.line.clear();
-                if echo {
-                    self.out.extend([b'^', c + 64, 13, 10]);
-                }
-                self.front(if key(0) { 2 } else { 3 });
-            } else if local & 1 != 0 && key(10) {
-                // Ctrl+Z: qui non si sospende niente.
-            } else if local & 2 == 0 {
-                self.input.push_back(c);
-                if echo {
-                    self.out.push(c);
-                }
-            } else if key(2) || c == 8 || key(3) || key(14) {
-                // Un carattere, tutta la riga (Ctrl+U) o una parola (Ctrl+W).
-                let (all, word) = (key(3), key(14));
-                let mut seen = false;
-                while let Some(&l) = self.line.last() {
-                    if word && seen && l == b' ' {
-                        break;
-                    }
-                    seen |= l != b' ';
-                    self.line.pop();
-                    if l & 0xC0 != 0x80 {
-                        if echo {
-                            self.out.extend(b"\x08 \x08");
-                        }
-                        if !all && !word {
-                            break;
-                        }
-                    }
-                }
-            } else if key(4) {
-                self.eof |= self.line.is_empty();
-                self.input.extend(self.line.drain(..));
-                // Ctrl+D dopo del testo: lo consegna senza a capo.
-                self.push = true;
-            } else {
-                self.line.push(c);
-                if echo {
-                    self.out.extend((c == 10).then_some(13).into_iter().chain([c]));
-                }
-                if c == 10 {
-                    self.input.extend(self.line.drain(..));
-                }
+        for c in b {
+            for g in self.term.type_in(&[*c]) {
+                // A capo dopo `^C`: qui sotto non c'è una shell Linux che lo faccia.
+                self.term.out.extend(if self.term.tty.is_some() { &b"\r\n"[..] } else { b"" });
+                self.front(self.term.fg, g);
             }
         }
     }
 
     /// La finestra ha cambiato misura.
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        if self.tty.is_some_and(|t| t != (cols, rows)) {
-            self.tty = Some((cols, rows));
-            self.front(28);
+        if self.term.tty.is_some_and(|t| t != (cols, rows)) {
+            self.term.tty = Some((cols, rows));
+            self.front(self.term.fg, 28);
         }
     }
 
@@ -1045,16 +998,4 @@ pub(crate) struct Loaded {
     args: Vec<Vec<u8>>,
     win: Option<Box<win::Win>>,
 }
-
-/// Terminale di fabbrica: a righe, con l'eco, Ctrl+C attivo.
-const TERMIOS: [u8; 36] = {
-    let mut t = [0; 36];
-    let v = [0, 0x45, 0, 0, 5, 0, 0, 0, 0xBF, 0, 0, 0, 0x3B, 0x8A, 0, 0, 0, 3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22];
-    let mut i = 0;
-    while i < v.len() {
-        t[i] = v[i];
-        i += 1;
-    }
-    t
-};
 

@@ -315,7 +315,7 @@ fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, m
     while s.code.is_none() && mono() < end {
         s.step(m, &mut w, 100_000_000);
     }
-    let r = (core::mem::take(&mut s.out), core::mem::take(&mut s.err), s.code.unwrap_or(999));
+    let r = (core::mem::take(&mut s.term.out), core::mem::take(&mut s.err), s.code.unwrap_or(999));
     s.close(m);
     Ok(r)
 }
