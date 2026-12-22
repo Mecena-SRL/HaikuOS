@@ -7,6 +7,9 @@ pub const ISOLA: i32 = 6;
 /// Colonna della barra laterale e dell'ispettore.
 pub const LATO: i32 = 220;
 pub const ISPETTORE: i32 = 280;
+/// Il posto sotto non è mai più basso di così; `INTERO` = a tutta altezza.
+pub const SOTTO_MIN: i32 = 120;
+pub const INTERO: i32 = 4095;
 /// Foglio più stretto di così: la barra laterale non sta a fianco (si apre sopra il contenuto, F9).
 pub const LATO_MIN: i32 = 560;
 /// Contenuto minimo che deve restare accanto all'ispettore.
