@@ -5,7 +5,7 @@
 mod caso;
 mod sim;
 
-use caso::{Caso, Taste};
+use caso::{Caso, TASTES};
 use haiku_gpu::eu::{emit, Chip, Kernel, HEAD};
 use haiku_gpu::{cpu, kernels, resize, rgba32, Error, Program};
 use sim::{read, Arg, Ins, Ram, Thread, Ty, NAMES};
@@ -124,12 +124,6 @@ fn launch(k: &Kernel, ver: u32, block: u32, params: &[u32], bufs: &mut [Vec<u32>
     }
 }
 
-const TASTES: [Taste; 3] = [
-    Taste { wild: true, loose: true, group: false, rows: false },
-    Taste { wild: true, loose: true, group: true, rows: false },
-    Taste { wild: true, loose: true, group: false, rows: true },
-];
-
 fn cases(n: u64) -> impl Iterator<Item = (u64, Chip, Caso)> {
     let n = std::env::var("SEMI").ok().and_then(|s| s.parse().ok()).unwrap_or(n);
     // Una su cinque a 8 corsie, come i programmi che non stanno nei registri.
@@ -152,6 +146,20 @@ fn programmi_a_caso() {
             panic!("seme {seed}, {chip:?}, {} corsie: {e}\n{}", k.lanes, list.join("\n"));
         }
     }
+}
+
+#[test]
+fn angoli() {
+    let mut chips = CHIPS.iter().cycle();
+    caso::angoli(|p, params, bufs, threads| {
+        let chip = *chips.next().unwrap();
+        launch(&emit(p.code().unwrap(), chip).unwrap(), chip.ver, p.block, params, bufs, 0, threads);
+    });
+}
+
+#[test]
+fn memoria_del_blocco_pulita() {
+    caso::pulita(|p, bufs| launch(&emit(p.code().unwrap(), CHIPS[0]).unwrap(), CHIPS[0].ver, p.block, &[], bufs, 0, 64));
 }
 
 /// Tanti valori vivi insieme: finché bastano 16 corsie, poi 8, poi basta.
