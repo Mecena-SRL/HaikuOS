@@ -105,7 +105,7 @@ Su hardware vero tutto resta **da verificare**.
 | Intestazione senza logo Nintendo né complemento: la console vera rifiuta la cartuccia | `gba/src/main.rs` | critica | corretto |
 | Core secondari lasciati in x2APIC dal firmware: SVR spento, nessun IPI, il primo lavoro sui core blocca l'avvio | `x86/kernel/src/smp.rs` | alta | corretto (come il core 0) |
 | `map` ripartiva sempre dalla prima tabella libera: due zone MMIO in GB diversi (schermo, BAR del T2 o della GPU) finivano una sopra l'altra | `x86/kernel/src/paging.rs` | alta | corretto |
-| BAR tra 1 e 3 GB o sopra 4 GB irraggiungibili: rete, USB e dischi non partono su PC con molta RAM o "Above 4G decoding" | `paging.rs`, `blkdev.rs` | alta | corretto: 0..4 GB in identità (1..3 GB a cache spenta), `blkdev::reach` fino a 512 GB |
+| BAR tra 1 e 3 GB o sopra 4 GB irraggiungibili: rete, USB e dischi non partono su PC con molta RAM o "Above 4G decoding" | `paging.rs`, `blkdev.rs` | alta | corretto: 0..4 GB in identità (1..3 GB a cache spenta); più in alto `blkdev::window` apre una finestra (PML4[508], 1 GB in tutto) a qualunque indirizzo |
 | ARM64 partiva solo da EL1: si fermava sui firmware veri che entrano a EL2 (U-Boot, TF-A, m1n1) | `arm64/src/main.rs`, `smp.rs` | alta | corretto: discesa a EL1 anche sui core secondari, PSCI con `smc` |
 | ARM64 con timer fisico: sotto hypervisor (UTM/HVF, KVM) è emulato o assente | `arm64/src/timer.rs` | media | corretto: timer virtuale (PPI 27) |
 | RAM del kernel ARM64 scrivibile ed eseguibile | `arm64/src/mmu.rs` | media | corretto: W^X come su x86-64 (scrittura sul testo = abort di permesso, provato) |
@@ -115,10 +115,10 @@ Su hardware vero tutto resta **da verificare**.
 
 Restano, in ordine:
 
-1. **Sicurezza, alta:** niente KPTI né mitigazioni Meltdown/MDS. Su Intel prima del 2019 un'app può leggere la memoria del kernel. Piano: KPTI solo sulle CPU vulnerabili (MSR `ARCH_CAPABILITIES`), `verw` all'uscita verso il ring 3.
+1. **Sicurezza:** Meltdown, MDS, Spectre v1 (in parte) e v2, L1TF corretti (`x86/kernel/src/kpti.rs`, `spectre.rs`, `docs/memory-security.md` §10 e §11). Restano Retbleed e Inception, e il microcodice, che il kernel non carica.
 2. **Compatibilità, alta:** x86 a 32 bit al passo 1: `x86/kernel32` parte dalla stessa ISO su CPU con PAE e NX (decisione di Ivan del 9/12/2026, `docs/architecture.md` §8), con paging PAE e W^X, seriale e schermo. Mancano IDT, mappa memoria, `mk`/`sched`/`caps` e i driver.
 3. **Compatibilità, alta:** ARM64 legato a QEMU virt (indirizzi fissi di GIC, UART e RAM, solo GICv2, MPIDR Aff0 come indice dei core). Serve leggere il device tree: poi Raspberry Pi 4/5, telefoni e Apple Silicon (che vuole anche AIC, FIQ e m1n1).
 4. **Compatibilità, media:** firmware con x2APIC bloccato (Intel recenti): la discesa a xAPIC dà #GP. Serve l'x2APIC nativo (MSR).
-5. **Sicurezza, media:** la zona delle app x86 (PML4[1]) coincide con l'MMIO del kernel sopra 512 GB: per questo `reach` si ferma a 512 GB. Spostarla libera quel limite. ARM64 senza PAN; SMAP x86 senza `clac` all'ingresso (un'app che alza AC lo spegne per la sua trappola).
+5. **Sicurezza, media:** ARM64 senza PAN; SMAP x86 senza `clac` all'ingresso (un'app che alza AC lo spegne per la sua trappola).
 6. **Prestazioni, media:** ogni cambio di app svuota il TLB (niente PCID/ASID); IOAPIC e MSI-X mancano (tastiera, mouse e rete in polling).
 7. **Bassa:** `Ledger::handle` accetta `Usage` da chiunque (oggi solo nella prova); concessioni oltre 64 KB riportano 65535 byte; isolamento GBA solo cooperativo (niente MMU).

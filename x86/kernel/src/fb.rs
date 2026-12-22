@@ -78,6 +78,20 @@ pub fn span() -> Option<(u64, u64)> {
     init().filter(|f| f.base != 0).map(|f| (f.base as u64, (f.pitch * f.h as usize) as u64))
 }
 
+/// Zona da mappare per lo schermo: tutta la VRAM se la scheda ne dichiara la misura (serve alla
+/// memoria unificata), se no solo la parte visibile.
+pub fn map_span() -> Option<(u64, u64)> {
+    let (b, n) = span()?;
+    Some((b, n.max(vram_kb().map_or(0, |k| (k as u64) << 10))))
+}
+
+/// VRAM che lo schermo non usa: (indirizzo, byte). `None` se la scheda non dice quanta ne ha.
+pub fn spare_vram() -> Option<(u64, u64)> {
+    let ((b, n), total) = (span()?, (vram_kb()? as u64) << 10);
+    let from = n.next_multiple_of(2 << 20);
+    (total > from).then(|| (b + from, total - from))
+}
+
 impl Fb {
     /// Schermo senza VRAM (solo virtio-gpu): si disegna nel buffer di lavoro e il driver lo manda
     /// all'host. 32 bit, canali standard.
@@ -130,7 +144,7 @@ impl Fb {
     pub fn back_px(&self) -> &mut [u32] {
         // virtio-gpu può ancora leggere l'ultimo flush: si aspetta prima di ridisegnare.
         if self.back == BACK {
-            crate::vgpu::sync();
+            crate::gpus::sync();
         }
         // SAFETY: area di lavoro riservata al framebuffer, w*h pixel da 32 bit.
         unsafe { core::slice::from_raw_parts_mut(self.back as *mut u32, self.w as usize * self.h as usize) }
@@ -182,34 +196,13 @@ impl Fb {
         }
     }
 
-    /// Mostra solo il rettangolo (x, y, w, h) del buffer di lavoro: virtio-gpu se attivo, poi il
-    /// motore di copia NVIDIA, altrimenti copia la CPU nella VRAM VBE.
+    /// Mostra solo il rettangolo (x, y, w, h) del buffer di lavoro: lo copia la scheda dello schermo, se
+    /// no la CPU nella VRAM VBE.
     pub fn flush_rect(&self, x: i32, y: i32, w: i32, h: i32) {
-        if self.back == BACK && crate::vgpu::flush(x, y, w, h) || self.nv_rect(x, y, w, h) {
+        if self.back == BACK && crate::gpus::flush(x, y, w, h) {
             return;
         }
         self.vram_rect(x, y, w, h);
-    }
-
-    /// Rettangolo copiato dal motore di copia NVIDIA (`nvgpu`), se lo schermo GOP sta su quella
-    /// scheda: la CPU non tocca i pixel. Falso = copia la CPU.
-    fn nv_rect(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
-        let Some(off) = crate::nvgpu::screen() else { return false };
-        let (x0, x1) = (x.clamp(0, self.w) as usize, (x + w).clamp(0, self.w) as usize);
-        let (y0, y1) = (y.clamp(0, self.h) as usize, (y + h).clamp(0, self.h) as usize);
-        if x0 >= x1 || y0 >= y1 {
-            return true;
-        }
-        if self.back != BACK || !self.std32() {
-            return false;
-        }
-        let (fw, p, line) = (self.w as usize * 4, self.pitch, (x1 - x0) * 4);
-        let (src, dst) = ((BACK + y0 * fw + x0 * 4) as u64, off + (y0 * p + x0 * 4) as u64);
-        if line == fw && fw == p {
-            crate::nvgpu::copy(src, dst, (line * (y1 - y0)) as u32)
-        } else {
-            crate::nvgpu::copy_rect(src, fw as u32, dst, p as u32, line as u32, (y1 - y0) as u32)
-        }
     }
 
     /// Copia il rettangolo nella VRAM VBE.
@@ -251,7 +244,7 @@ impl Fb {
     /// Copia il buffer di lavoro sulla scheda video in un solo passo (niente sfarfallio).
     /// La variante di copia la sceglie il profilo macchina, che riceve il costo misurato.
     pub fn flush(&self) {
-        if self.back == BACK && crate::vgpu::flush(0, 0, self.w, self.h) || self.nv_rect(0, 0, self.w, self.h) {
+        if self.back == BACK && crate::gpus::flush(0, 0, self.w, self.h) {
             return;
         }
         match crate::profile::blit_pick() {

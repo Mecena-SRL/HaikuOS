@@ -19,10 +19,12 @@ mod boot;
 mod docs;
 mod fs;
 mod mem;
+#[cfg(feature = "win-test")]
+mod fwcfg;
 mod io;
 mod pci;
+mod agpu;
 mod ahci;
-mod ac97;
 mod timer;
 mod storage;
 mod desk;
@@ -32,7 +34,10 @@ mod drivers;
 mod profile;
 mod blkdev;
 mod nvme;
+mod gpus;
+mod pittore;
 mod vgpu;
+mod igpu;
 mod nvgpu;
 mod fwbox;
 mod ar9271;
@@ -48,8 +53,10 @@ mod vpn;
 mod vpns;
 mod trama_net;
 mod usbnet;
+mod usbradio;
 mod usbhid;
 mod usbptp;
+mod usbsnd;
 mod usbatom;
 mod uart;
 mod uvc;
@@ -61,10 +68,20 @@ mod tlsio;
 mod netio;
 mod paging;
 mod apic;
+mod fpu;
+mod simd;
 mod smp;
+mod snd;
+mod synth;
+mod system;
 mod cpumk;
 mod elastic;
 mod user;
+mod unimem;
+mod kpti;
+mod spectre;
+mod linux;
+mod linuxnet;
 mod mkbell;
 mod acpi;
 mod battery;
@@ -98,7 +115,7 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
-/// Righe dei driver T2 e NVIDIA sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
+/// Righe del T2 ed errori delle schede video sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
 fn hw_lines(f: &fb::Fb) {
     use haiku_gui::layout::Rect;
     use haiku_gui::palette::Tok::{T0, T3};
@@ -121,6 +138,7 @@ fn hw_lines(f: &fb::Fb) {
 
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
+    fpu::init();
     console::init();
     idt::init();
     if idt::self_test() {
@@ -133,11 +151,26 @@ pub extern "C" fn kmain() -> ! {
         // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
+    let s = spectre::init();
+    kprintln!(if s.direct { "[ok] Spectre: salti del kernel protetti dalla CPU" } else { "[ok] Spectre: salti del kernel protetti da retpoline" });
+    kprintln!(if s.ibpb { "[ok] Spectre: barriera tra un programma e l'altro" } else { "[avviso] Spectre: CPU o microcodice senza barriera tra programmi" });
     match paging::harden() {
         Ok(nx) => {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
-            if let Some((b, n)) = fb::span() {
+            if let Some((b, n)) = fb::map_span() {
                 kprintln!(if paging::map_fb(b, n) { "[ok] schermo: mappato in write-combining" } else { "[avviso] schermo fuori mappa" });
+            }
+            if !linux::init() {
+                kprintln!("[avviso] programmi Linux non attivi (serve NX)");
+            }
+            let v = kpti::vulnerable();
+            kprintln!(match (v.meltdown, kpti::init()) {
+                (false, _) => "[ok] Meltdown: CPU non vulnerabile",
+                (true, true) => "[ok] Meltdown: CPU vulnerabile, kernel fuori dalle tabelle delle app",
+                (true, false) => "[ERRORE] Meltdown: CPU vulnerabile e protezione spenta",
+            });
+            if v.mds {
+                kprintln!(if v.old_microcode { "[avviso] MDS: CPU vulnerabile col microcodice vecchio, buffer non svuotabili" } else { "[ok] MDS: buffer della CPU svuotati a ogni ritorno alle app" });
             }
         }
         Err(e) => {
@@ -170,6 +203,11 @@ pub extern "C" fn kmain() -> ! {
     // Dopo il TSC (calibrazione del timer APIC): da qui la CPU può riposare con `hlt`.
     if apic::init() {
         kprintln!("[ok] APIC: timer 1000 Hz, CPU a riposo quando non c'e' lavoro");
+        console::puts(match (fpu::keep(3), fpu::avx()) {
+            (false, _) => "[ERRORE] registri vettoriali persi nelle interruzioni\n",
+            (_, true) => "[ok] registri vettoriali AVX: salvi attraverso eccezioni e timer\n",
+            _ => "[ok] registri vettoriali SSE: salvi attraverso eccezioni e timer\n",
+        });
     } else {
         kprintln!("[avviso] APIC assente: ciclo in attesa attiva");
     }
@@ -185,15 +223,39 @@ pub extern "C" fn kmain() -> ! {
     if let Some(on) = battery::ac() {
         console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
+    snd::init();
     let cores = smp::start();
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
     console::puts("\n");
     console::puts(if smp::selftest(cores) { "[ok] core secondari: GDT, TSS e IDT propri\n" } else { "[ERRORE] core secondari: GDT/TSS\n" });
     console::puts(if smp::heap_selftest(cores) { "[ok] heap e pagine fisiche: allocazioni da tutti i core insieme\n" } else { "[ERRORE] heap tra i core\n" });
+    // Memoria unificata (docs/fusion-memory.md): prima delle app, che la usano.
+    if unimem::init() {
+        console::puts(match unimem::selftest(cores) {
+            Some(true) => "[ok] memoria unificata: 3 MB in 768 KB di RAM con tutti i core, ogni byte al suo posto\n",
+            Some(false) => "[ok] memoria unificata: 3 MB in RAM, niente VRAM libera ne' disco di scambio dove mandarne\n",
+            None => "[ERRORE] memoria unificata\n",
+        });
+        #[cfg(feature = "prova-nmi")]
+        for _ in 0..10 {
+            // Oltre 8 core QEMU ne ha più di quanti ne abbia il PC che lo ospita: bastano meno giri.
+            let (n, ms) = unimem::storm(cores, if cores <= 8 { 10_000 } else { 2048 / cores as usize });
+            console::puts(&alloc::format!("[ok] avvisi tra core: {n} in {ms} ms\n"));
+        }
+    } else {
+        kprintln!("[avviso] memoria unificata spenta: le app stanno nel heap");
+    }
     nic::start_core(cores);
-    // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
-    let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
+    // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
+    cpumk::init(cores);
+    #[cfg(feature = "audio-test")]
+    if cores > 1 {
+        snd::cook_selftest();
+        snd::live_selftest();
+    }
+    // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
+    let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
             console::puts("[ok] VRAM misurata: ");
             console::put_dec(k >> 10);
@@ -235,6 +297,19 @@ pub extern "C" fn kmain() -> ! {
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
     }
+    console::puts(if user::spectre_selftest() { "[ok] Spectre: barriera a ogni cambio di programma\n" } else { "[ERRORE] Spectre: barriera a ogni cambio di programma\n" });
+    if kpti::on() {
+        match user::kpti_selftest() {
+            Some((n, k)) => {
+                console::puts("[ok] tabelle di un'app: ");
+                console::put_dec(n as u32);
+                console::puts(" pagine sue, del kernel solo le ");
+                console::put_dec(k as u32);
+                console::puts(" della finestra\n");
+            }
+            None => console::puts("[ERRORE] tabelle di un'app: kernel raggiungibile\n"),
+        }
+    }
     match user::preempt_selftest() {
         Some(n) => {
             console::puts("[ok] prelazione: 2 app infinite a turni sul core 0, ");
@@ -253,27 +328,52 @@ pub extern "C" fn kmain() -> ! {
     } else {
         "[ERRORE] app grande\n"
     });
+    if unimem::stats().is_some() {
+        match user::strettezza_selftest() {
+            Some(0) => console::puts("[avviso] app con poca RAM: niente VRAM libera ne' disco di scambio, prova saltata\n"),
+            Some(n) => {
+                console::puts("[ok] app con un quarto della RAM che le serve: ");
+                console::put_dec(n as u32);
+                console::puts(" pagine tornate da fuori, risultato giusto\n");
+            }
+            None => console::puts("[ERRORE] app con poca RAM\n"),
+        }
+    }
+    match unimem::under_fire(linux::selftest) {
+        Some((true, n)) if n > 0 => {
+            console::puts("[ok] programmi Linux e memoria unificata insieme: ");
+            console::put_dec(n);
+            console::puts(" avvisi tra core, nessun danno\n");
+        }
+        Some(_) => console::puts("[ERRORE] programmi Linux e memoria unificata insieme\n"),
+        None => console::puts("[avviso] programmi Linux e memoria unificata insieme: prova saltata\n"),
+    }
     console::puts(if user::pixel_selftest() {
         "[ok] superficie di pixel in ring 3: due bitmap, l'ultima finita letta sul posto, consegne sbagliate rifiutate\n"
     } else {
         "[ERRORE] superficie di pixel\n"
     });
-    console::puts(if user::linux_selftest() {
-        "[ok] programma Linux in ring 3: cuscinetto, write e exit_group, syscall sconosciuta rifiutata\n"
+    console::puts(if linux::selftest() {
+        "[ok] programma Linux in ring 3, e uno Windows: processi, thread, registri vettoriali, memoria copiata alla scrittura, kernel fuori dalle loro tabelle\n"
     } else {
-        "[ERRORE] programma Linux nel cuscinetto\n"
+        "[ERRORE] programma Linux o Windows nel cuscinetto\n"
     });
     if cores >= 3 {
-        // Due core del dominio pesante: quelli di sistema possono avere lavori fissi (rete).
-        let heavy = haiku_sched::governor::split(cores as usize).1.mask & !1;
-        let a = heavy.trailing_zeros() as usize;
-        let b = (heavy & !(1 << a)).trailing_zeros() as usize;
-        match user::migrate_selftest(a, b) {
-            Some((a, b)) => {
-                console::puts("[ok] prelazione tra core: app fermata sul core 1 dopo ");
+        // Due core per l'app 1 dalla federazione: quelli di sistema restano fuori (rete).
+        let two = cpumk::app_cores(1, 2, cores as usize);
+        let (a, b) = (two.cpu[0].unwrap_or(1) as usize, two.cpu[1].unwrap_or(2) as usize);
+        let moved = user::migrate_selftest(a, b);
+        cpumk::release(1);
+        match moved {
+            Some((na, nb)) => {
+                console::puts("[ok] prelazione tra core: app fermata sul core ");
                 console::put_dec(a as u32);
-                console::puts(" passi, ripresa sul core 2 per altri ");
+                console::puts(" dopo ");
+                console::put_dec(na as u32);
+                console::puts(" passi, ripresa sul core ");
                 console::put_dec(b as u32);
+                console::puts(" per altri ");
+                console::put_dec(nb as u32);
                 console::puts("\n");
             }
             None => console::puts("[ERRORE] prelazione tra core\n"),
@@ -303,6 +403,22 @@ pub extern "C" fn kmain() -> ! {
             None => console::puts("[ERRORE] monolite dall'uso\n"),
         }
     }
+    // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
+    cpumk::flow_selftest();
+    // Un'app della scrivania, dalla stessa strada: gira dove dice l'organizzatore, non più qui.
+    match user::ready().then(user::iso_selftest) {
+        Some(Ok(((p, c), to))) => {
+            console::puts(&alloc::format!("[cpu] ok: app isolata della scrivania sul core {c}, ferma lascia il core"));
+            console::puts(&to.map_or(alloc::string::String::from("\n"), |(_, n)| alloc::format!("; processore {p} guasto, riprende sul core {n}\n")));
+        }
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: app isolata della scrivania, {e}\n")),
+        None => {}
+    }
+    match user::ready().then(user::fili_selftest) {
+        Some(Ok((n, one, all))) => console::puts(&alloc::format!("[cpu] ok: thread chiesti da un'app: {n} hanno lavorato, {} ms invece di {}, chiusi con lei\n", all / 1000, one / 1000)),
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: thread chiesti da un'app, {e}\n")),
+        None => {}
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
@@ -315,26 +431,24 @@ pub extern "C" fn kmain() -> ! {
     // Profilo macchina: scoperta, poi profilo salvato o calibrazione (docs/machine-profile.md).
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
-    smp::sync_simd(cores);
-    cpumk::init(cores);
+    #[cfg(feature = "win-test")]
+    linux::prova_win();
     if cores >= 2 {
-        console::puts(match user::guard_selftest() {
-            Some(true) => "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n",
-            Some(false) => "[ERRORE] sicurezza app in ring 3\n",
-            None => "[avviso] SSE spento: prova dei registri delle app saltata\n",
+        console::puts(if user::guard_selftest() {
+            "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n"
+        } else {
+            "[ERRORE] sicurezza app in ring 3\n"
         });
     }
-    // virtio-gpu (docs/virtio-gpu.md): misure del flush contro VBE e prova del backend fusion.
-    if let Some(f) = &fbo {
-        vgpu::bench(f);
+    // Tutte le schede video e il processore come una sola (docs/fusion-gpu.md), per la scrivania.
+    if mem::big_heap() {
+        gpus::start(cores);
     }
-    vgpu::fusion_selftest();
-    #[cfg(feature = "virgl-resize-test")]
-    vgpu::resize_selftest();
-    #[cfg(feature = "virgl-resize-test")]
-    vgpu::fp32_selftest();
-    vgpu::wallpaper_selftest();
-    vgpu::report();
+    // Schermo dietro una GPU (docs/virtio-gpu.md): misure del flush contro VBE.
+    if let Some(f) = &fbo {
+        gpus::bench(f);
+    }
+    gpus::report();
     // Dischi (docs/storage-atoms.md): prova nell'area riservata, se marcata, e velocità misurata.
     blkdev::selftest();
     #[cfg(feature = "iommu")]
@@ -345,6 +459,8 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    system::check();
+    unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
     let storage_ok = {
@@ -398,9 +514,22 @@ pub extern "C" fn kmain() -> ! {
             kprintln!("[ok] framebuffer VBE con desktop");
             #[cfg(feature = "prova-s3")]
             {
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
-                console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                let before = cpumk::s3_begin();
+                let sleep = || console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                #[cfg(feature = "audio-test")]
+                snd::across_s3(sleep);
+                #[cfg(not(feature = "audio-test"))]
+                sleep();
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
+                console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
+                #[cfg(feature = "radio-test")]
+                ar9271::test_s3(false);
+                #[cfg(feature = "audio-test")]
+                snd::selftest();
                 acpi::poweroff();
             }
             #[cfg(feature = "prova-spegni")]
@@ -478,6 +607,8 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                cpumk::organize();
+                unimem::idle();
                 if shell.fs_dirty {
                     shell.fs_dirty = false;
                     kfs::save_docs(&shell.fs);
@@ -741,20 +872,22 @@ fn content_only(shell: &haiku_gui::Shell, before: u64, dmg: &mut haiku_gui::dama
 }
 
 /// Monolite → scheduler → core: un'app pesante chiede 4 thread, il registro ne concede quanti ne
-/// entrano, lo scheduler li prende dal dominio pesante e divide il lavoro. Misura contro 1 core.
+/// entrano, la federazione (`cpumk`) sceglie i core e si divide il lavoro. Misura contro 1 core.
 fn sched_bench(cores: u32) {
     use haiku_mk::ledger::{Ledger, Quota, Res};
-    use haiku_sched::{cores::{mix_work, pick}, governor::split};
+    use haiku_sched::cores::mix_work;
     const N: usize = 16_000_000;
     let mut l: Ledger<2> = Ledger::new(Res { cpu_threads: cores as u16, gpu_pct: 100, ram_kb: 1024, vram_kb: 0 }, 10, Res::default());
     let _ = l.admit(1, Res { cpu_threads: 1, ..Res::default() });
     let grant = l.request(1, Res { cpu_threads: 4, ..Res::default() }).map_or(1, |g| g.cpu_threads as usize);
-    let mask = pick(&split(cores as usize).1, cores as usize, grant);
+    let mask = cpumk::app_cores(1, grant, cores as usize).mask();
     let t0 = timer::now_us();
     let one = mix_work(N);
     let t1 = timer::now_us();
     let many = smp::run(mask, mix_work, N);
     let t2 = timer::now_us();
+    cpumk::report(1);
+    cpumk::release(1);
     console::puts(if one == many { "[ok] scheduler: " } else { "[ERRORE] scheduler: " });
     console::put_dec(mask.count_ones());
     console::puts(" core pesanti (quota ");

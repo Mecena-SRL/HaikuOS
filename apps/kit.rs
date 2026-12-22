@@ -12,6 +12,9 @@ pub const INPUT: [u8; 12] = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 pub const TIME: [u8; 12] = [9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 /// Clic nella finestra: `CLICK | x << 12 | y` (come `haiku_mk::sandbox::KEY_CLICK`).
 pub const CLICK: u32 = 0x2000_0000;
+/// Su un clic: il puntatore si sposta tenuto premuto (o c'è Maiusc).
+#[allow(dead_code)]
+pub const K_SHIFT: u32 = 1 << 26;
 /// Colori della scrivania: 0 sfondo, 1 testo, 2 tasto, 3 accento.
 pub const BG: u8 = 0;
 pub const FG: u8 = 1;
@@ -149,6 +152,51 @@ impl Cmds<'_> {
     }
     /// Testo lungo a capo per parole in `w`x`h` (lo va a capo la scrivania, coi suoi font);
     /// `size` 0 normale. Non tradotto: è contenuto dell'utente.
+    /// Selettore a parole del sistema (comando 13): parti uguali, `sel` è la scelta.
+    #[allow(dead_code)]
+    pub fn segments(&mut self, x: u16, y: u16, w: u16, h: u16, sel: usize, words: &[&[u8]]) {
+        let [x, y, w, h] = [x, y, w, h].map(u16::to_le_bytes);
+        self.put(&[13, x[0], x[1], y[0], y[1], w[0], w[1], h[0], h[1], sel as u8, words.len() as u8]);
+        for t in words {
+            self.put(&[t.len() as u8]);
+            self.put(t);
+        }
+    }
+    /// Un pezzo del sistema (comando 14) senza parole: 3 fondo di una riga del contenuto (`st` 1 scelta),
+    /// 4 isola dell'ispettore con la ×, 6 cursore (`v` 0-1000, `st` 1 col fuoco), 7 anello attorno a ciò
+    /// che è scelto (`v` il raggio dell'oggetto).
+    #[allow(dead_code)]
+    pub fn pezzo(&mut self, k: u8, r: [u16; 4], v: u16, st: u8) {
+        self.put(&[14, k]);
+        for v in [r[0], r[1], r[2], r[3], v] {
+            self.put(&v.to_le_bytes());
+        }
+        self.put(&[st, 0, 0]);
+    }
+    /// Campo di testo del sistema (comando 12), col fuoco; `hint` a campo vuoto.
+    #[allow(dead_code)]
+    /// Testata di una cosa (comando 21): la figura la disegna l'app (120 in mezzo, o 44 a sinistra se `bassa`), qui
+    /// nome, nota e i tondi (segno, parola); le misure sono di `haiku_testo::draw::posa`.
+    #[allow(dead_code)]
+    pub fn testata(&mut self, x: u16, y: u16, w: u16, bassa: bool, nome: &[u8], nota: &[u8], comandi: &[(u8, &[u8])]) {
+        self.xy(21, x, y, w);
+        self.put(&[2 | bassa as u8, 255, nome.len() as u8]);
+        self.put(nome);
+        self.put(&[nota.len() as u8]);
+        self.put(nota);
+        self.put(&[comandi.len() as u8]);
+        for (s, t) in comandi {
+            self.put(&[*s, 0, t.len() as u8]);
+            self.put(t);
+        }
+    }
+    pub fn field(&mut self, x: u16, y: u16, w: u16, h: u16, s: &[u8], hint: &[u8]) {
+        let [x, y, w, h] = [x, y, w, h].map(u16::to_le_bytes);
+        self.put(&[12, x[0], x[1], y[0], y[1], w[0], w[1], h[0], h[1], 1, s.len() as u8]);
+        self.put(s);
+        self.put(&[hint.len() as u8]);
+        self.put(hint);
+    }
     pub fn para(&mut self, x: u16, y: u16, w: u16, h: u16, size: u8, c: u8, s: &[u8]) {
         if self.n + 13 + s.len() <= self.b.len() {
             self.xy(5, x, y, w);
@@ -186,6 +234,17 @@ impl Cmds<'_> {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[7, x[0], x[1], y[0], y[1], size, seg, c]);
     }
+    /// Niente da mostrare (record 16, `ui::vuoto`): segno, che cosa manca, una frase; in mezzo alla zona.
+    #[allow(dead_code)]
+    pub fn vuoto(&mut self, r: [u16; 4], seg: u8, titolo: &str, frase: &str) {
+        self.put(&[16]);
+        for v in r {
+            self.put(&v.to_le_bytes());
+        }
+        self.put(&[seg, 0, titolo.len() as u8, frase.len() as u8]);
+        self.put(titolo.as_bytes());
+        self.put(frase.as_bytes());
+    }
     pub fn circle(&mut self, x: u16, y: u16, r: u8, c: u8) {
         let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
         self.put(&[4, x[0], x[1], y[0], y[1], r, c]);
@@ -216,6 +275,55 @@ impl Cmds<'_> {
     /// Chiede le misure dell'area (tasti `K_SYS | w << 12 | h` a ogni cambio).
     pub fn sys(&mut self) {
         self.put(&[6]);
+    }
+    /// L'app suona (record 12): il player in fondo lo disegna il sistema.
+    #[allow(dead_code)]
+    pub fn player(&mut self) {
+        self.put(&[12]);
+    }
+    /// Si guarda il video che suona (record 13): lo mostra il sistema, al buio; l'app non disegna.
+    #[allow(dead_code)]
+    pub fn watch(&mut self) {
+        self.put(&[13]);
+    }
+    /// Verbo o vista nel titolo (record 5): `st` come `item`, `seg` il segno (12 + k = segno k di `SEGNI`).
+    #[allow(dead_code)]
+    pub fn verb(&mut self, id: u16, st: u8, seg: u8, key: &[u8], label: &[u8]) {
+        let i = id.to_le_bytes();
+        self.put(&[5, i[0], i[1], st, seg, key.len() as u8]);
+        self.put(key);
+        self.put(&[label.len() as u8]);
+        self.put(label);
+    }
+    /// Più cose scelte (record 15): quante, la voce che le lascia e la zona dove il sistema mette la capsula coi
+    /// comandi, che seguono con `della_scelta` (record 16, come `verb`).
+    #[allow(dead_code)]
+    pub fn scelti(&mut self, n: usize, lascia: u16, r: [u16; 4]) {
+        self.put(&[15]);
+        for v in [n as u16, lascia, r[0], r[1], r[2], r[3]] {
+            self.put(&v.to_le_bytes());
+        }
+    }
+    #[allow(dead_code)]
+    pub fn della_scelta(&mut self, id: u16, seg: u8, key: &[u8], label: &[u8]) {
+        let da = self.n;
+        self.verb(id, 0, seg, key, label);
+        self.b[da] = 16;
+    }
+    /// Cerca del titolo (record 10): se ha i tasti, la parola e quante ne trova; la disegna il sistema.
+    #[allow(dead_code)]
+    pub fn cerca(&mut self, fuoco: bool, q: &[u8], stato: &[u8]) {
+        self.put(&[10, fuoco as u8, q.len() as u8]);
+        self.put(q);
+        self.put(&[stato.len() as u8]);
+        self.put(stato);
+    }
+    /// Un filtro della ricerca (record 11): segno di `SEGNI`, quante cose lascia, parola («tipo:video»).
+    #[allow(dead_code)]
+    pub fn filtro(&mut self, seg: u8, n: usize, parola: &[u8]) {
+        let k = (n as u16).to_le_bytes();
+        self.put(&[11, seg, k[0], k[1], parola.len() as u8]);
+        self.put(parola);
     }
     pub fn sep(&mut self) {
         self.put(&[3]);

@@ -1,7 +1,5 @@
-//! Prove dei codec video. Con ffmpeg (e libvpx) installati si generano clip VP8
-//! con impostazioni diverse e si confrontano i nostri fotogrammi con quelli di
-//! ffmpeg, che per VP8 è identico a libvpx; senza ffmpeg restano le prove sulle
-//! fixture in tests/data.
+//! Prove dei codec video. VP8 e VP9 hanno le loro in `hvideo/`; qui passano per i contenitori. Con
+//! ffmpeg installato l'HKV si prova anche su sorgenti sue; senza restano le fixture in tests/data.
 extern crate std;
 
 use super::*;
@@ -10,40 +8,40 @@ use std::process::Command;
 use std::string::String;
 use std::{format, vec};
 
+/// Una squadra di thread, per provare i decoder su più processori.
+pub struct Threads(usize);
+impl hvideo::Team for Threads {
+    fn cores(&self) -> usize {
+        self.0
+    }
+    fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || while let Some(i) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).filter(|&i| i < n) {
+            f(i)
+        };
+        std::thread::scope(|s| {
+            (1..self.0.min(n)).for_each(|_| _ = s.spawn(work));
+            work();
+        });
+    }
+}
+
+pub static TEAMS: [&dyn hvideo::Team; 3] = [&Threads(2), &Threads(3), &Threads(7)];
+
 fn fixture(n: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// Tutti i fotogrammi mostrati di un IVF VP8, come YUV 4:2:0 concatenato.
-fn decode_ivf(b: &[u8]) -> (Vec<Vec<u8>>, usize) {
-    let f = ivf(b).unwrap();
-    assert_eq!(&f.fourcc, b"VP80");
-    let mut d = Vp8Decoder::new();
-    let mut out = Vec::new();
-    let mut hidden = 0;
-    for p in &f.frames {
-        let fr = d.decode(p).unwrap();
-        assert_eq!((fr.w, fr.h), (f.w as u32, f.h as u32));
-        if fr.shown {
-            out.push([&fr.y[..], &fr.u, &fr.v].concat());
-        } else {
-            hidden += 1;
-        }
-    }
-    (out, hidden)
+/// Tutti i fotogrammi mostrati di un file con una traccia sola.
+fn frames(b: &[u8]) -> Vec<Frame> {
+    let d = container::demux(b).unwrap();
+    let mut v = Decoder::new(&d.tracks[0]).unwrap();
+    d.packets.iter().filter_map(|p| Some(v.decode(&p.data).unwrap()?.frame())).collect()
 }
 
 fn psnr(a: &[u8], b: &[u8]) -> f64 {
     let se: f64 = a.iter().zip(b).map(|(&x, &y)| (x as f64 - y as f64).powi(2)).sum();
     if se == 0.0 { 99.0 } else { 10.0 * (255.0f64 * 255.0 * a.len() as f64 / se).log10() }
-}
-
-fn has_libvpx() -> bool {
-    Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("libvpx "))
-        .unwrap_or(false)
 }
 
 fn ffmpeg(args: &[&str]) {
@@ -55,65 +53,13 @@ fn ffmpeg(args: &[&str]) {
 /// decodificati da ffmpeg: vale anche dove ffmpeg non c'è.
 #[test]
 fn vp8_fixture_matches_libvpx() {
-    let (frames, _) = decode_ivf(&fixture("vp8_clip.ivf"));
-    let crc: Vec<u32> = frames.iter().map(|f| crate::image::zlib::crc32(0, f)).collect();
+    let crc: Vec<u32> = frames(&fixture("vp8_clip.ivf")).iter().map(|f| crate::image::zlib::crc32(0, &planes(f))).collect();
     let want: Vec<u32> = std::str::from_utf8(&fixture("vp8_clip.crc"))
         .unwrap()
         .split_whitespace()
         .map(|s| u32::from_str_radix(s, 16).unwrap())
         .collect();
     assert_eq!(crc, want);
-}
-
-/// Clip generate al volo con libvpx, una per funzione del formato.
-#[test]
-fn vp8_libvpx_clips_bit_exact() {
-    if !has_libvpx() {
-        std::eprintln!("ffmpeg con libvpx assente: prova saltata");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("prisma_vp8_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let cases: &[(&str, &str, &[&str])] = &[
-        ("base", "testsrc2=size=176x144:rate=25:duration=2", &["-b:v", "300k"]),
-        ("dispari", "testsrc2=size=99x67:rate=25:duration=1", &["-b:v", "200k"]),
-        ("partizioni", "testsrc2=size=320x240:rate=25:duration=1", &["-b:v", "500k", "-slices", "8"]),
-        ("altref", "testsrc2=size=160x120:rate=25:duration=4", &["-b:v", "150k", "-auto-alt-ref", "1", "-lag-in-frames", "25", "-pass", "2"]),
-        ("profilo1", "testsrc2=size=128x96:rate=25:duration=1", &["-b:v", "200k", "-profile:v", "1"]),
-        ("profilo2", "testsrc2=size=128x96:rate=25:duration=1", &["-b:v", "200k", "-profile:v", "2"]),
-        ("profilo3", "testsrc2=size=128x96:rate=25:duration=1", &["-b:v", "200k", "-profile:v", "3"]),
-        ("nitidezza", "mandelbrot=size=160x120:rate=25", &["-frames:v", "20", "-b:v", "100k", "-sharpness", "6"]),
-        ("altissima", "testsrc2=size=96x64:rate=25:duration=1", &["-qmin", "0", "-qmax", "0", "-b:v", "20M"]),
-        ("bassissima", "testsrc2=size=160x120:rate=25:duration=2", &["-qmin", "63", "-qmax", "63", "-b:v", "10k"]),
-        ("tempo_reale", "testsrc2=size=176x144:rate=30:duration=2", &["-deadline", "realtime", "-cpu-used", "8", "-b:v", "150k", "-error-resilient", "1", "-noise-sensitivity", "1"]),
-        ("rumore", "testsrc2=size=128x96:rate=25:duration=1,noise=alls=40:allf=t", &["-b:v", "400k", "-g", "10"]),
-    ];
-    for (name, src, opts) in cases {
-        let ivf_p = dir.join(format!("{name}.ivf"));
-        let yuv_p = dir.join(format!("{name}.yuv"));
-        let log = dir.join(name);
-        let mut a = vec!["-f", "lavfi", "-i", src, "-c:v", "libvpx", "-pix_fmt", "yuv420p", "-passlogfile", log.to_str().unwrap()];
-        a.extend_from_slice(opts);
-        if opts.contains(&"-pass") {
-            // primo passo per gli altref nascosti (libvpx li fa solo in due passi)
-            let mut p1 = a.clone();
-            *p1.last_mut().unwrap() = "1";
-            ffmpeg(&[&p1[..], &["-f", "null", "-"]].concat());
-        }
-        a.push(ivf_p.to_str().unwrap());
-        ffmpeg(&a);
-        ffmpeg(&["-i", ivf_p.to_str().unwrap(), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuv420p", yuv_p.to_str().unwrap()]);
-        let (ours, hidden) = decode_ivf(&std::fs::read(&ivf_p).unwrap());
-        let want = std::fs::read(&yuv_p).unwrap();
-        let n = ours.first().map_or(1, |f| f.len());
-        assert_eq!(ours.len(), want.len() / n, "{name}: numero di fotogrammi ({hidden} nascosti)");
-        for (k, (a, b)) in ours.iter().zip(want.chunks(n)).enumerate() {
-            assert!(a[..] == b[..], "{name}: fotogramma {k} diverso, PSNR {:.2} dB", psnr(a, b));
-        }
-        assert!(hidden > 0 || !opts.contains(&"-auto-alt-ref"), "{name}: nessun altref nascosto");
-        std::eprintln!("vp8 {name}: {} fotogrammi identici ({hidden} nascosti)", ours.len());
-    }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Sequenza di prova: sfondo sfumato che scorre, trama fine, un disco che si muove.
@@ -210,14 +156,14 @@ fn damaged_streams_do_not_panic() {
         s ^= s << 5;
         s as usize % n.max(1)
     };
-    let ivf_b = fixture("vp8_clip.ivf");
-    let packets: Vec<Vec<u8>> = ivf(&ivf_b).unwrap().frames.iter().map(|p| p.to_vec()).collect();
+    let d = container::demux(&fixture("vp8_clip.ivf")).unwrap();
+    let vp8: Vec<Vec<u8>> = d.packets.iter().map(|p| p.data.clone()).collect();
     let mut e = HkvEncoder::new(60);
     let hk: Vec<Vec<u8>> = clip(48, 32, 4).iter().map(|f| e.encode(f).unwrap()).collect();
+    let hkv = Track { codec: Codec::Hkv, ..d.tracks[0].clone() };
     for round in 0..300 {
-        for (set, vp8) in [(&packets, true), (&hk, false)] {
-            let mut v8 = Vp8Decoder::new();
-            let mut hd = HkvDecoder::new();
+        for (set, t) in [(&vp8, &d.tracks[0]), (&hk, &hkv)] {
+            let mut dec = Decoder::new(t).unwrap();
             for p in set.iter() {
                 let mut p = p.clone();
                 match round % 3 {
@@ -233,27 +179,16 @@ fn damaged_streams_do_not_panic() {
                         p[i] = rnd(256) as u8;
                     }
                 }
-                if vp8 {
-                    let _ = v8.decode(&p);
-                } else {
-                    let _ = hd.decode(&p);
-                }
+                let _ = dec.decode(&p);
             }
         }
     }
-    // vettori che escono molto dal quadro: VP8 senza clamping li limita, HKV ripete i bordi
-    assert!(Vp8Decoder::new().decode(&[0x10, 0, 0]).is_err());
+    assert!(Decoder::new(&d.tracks[0]).unwrap().decode(&[0x10, 0, 0]).is_err());
     assert!(HkvDecoder::new().decode(&[1, 50, 8, 0, 8, 0]).is_err());
 }
 
 #[test]
-fn ivf_and_animation() {
-    let b = fixture("vp8_clip.ivf");
-    let f = ivf(&b).unwrap();
-    assert_eq!((&f.fourcc, f.w, f.h, f.frames.len()), (b"VP80", 64, 48, 12));
-    assert!(ivf(b"RIFF").is_err());
-    // un ultimo pacchetto troncato viene scartato
-    assert_eq!(ivf(&b[..b.len() - 3]).unwrap().frames.len(), 11);
+fn animations() {
     let g = animation(&fixture("gif_anim.gif")).unwrap();
     assert!(g.len() > 1);
     assert_eq!(animation(&fixture("png_anim.png")).unwrap().len(), crate::image::decode_frames(&fixture("png_anim.png")).unwrap().len());
@@ -276,8 +211,7 @@ fn frame_to_image() {
 #[test]
 fn hkv_on_decoded_video() {
     let b = fixture("vp8_clip.ivf");
-    let mut d = Vp8Decoder::new();
-    let src: Vec<Frame> = ivf(&b).unwrap().frames.iter().map(|p| d.decode(p).unwrap().clone()).collect();
+    let src = frames(&b);
     let mut e = HkvEncoder::new(hkv::DEFAULT_QUALITY);
     let mut h = HkvDecoder::new();
     let (mut total, mut worst) = (0, 99.0f64);
@@ -324,20 +258,12 @@ fn hkv_on_ffmpeg_sources() {
 }
 
 /// `PRISMA_BENCH_VIDEO=dir cargo test --release -- --ignored bench_video --nocapture`:
-/// tempi di decodifica VP8 (dir/big.ivf) e codifica/decodifica HKV (dir/big.yuv, 1280×720).
+/// tempi di codifica/decodifica HKV (dir/big.yuv, 1280×720).
 #[test]
 #[ignore]
 fn bench_video() {
     use std::time::Instant;
     let dir = std::env::var("PRISMA_BENCH_VIDEO").unwrap();
-    let b = std::fs::read(format!("{dir}/big.ivf")).unwrap();
-    let f = ivf(&b).unwrap();
-    let mut d = Vp8Decoder::new();
-    let t = Instant::now();
-    for p in &f.frames {
-        d.decode(p).unwrap();
-    }
-    std::eprintln!("vp8 {}x{}: {} fotogrammi in {:?}", f.w, f.h, f.frames.len(), t.elapsed());
     let raw = std::fs::read(format!("{dir}/big.yuv")).unwrap();
     let (n, c) = (1280 * 720, 640 * 360);
     let frames: Vec<Frame> = raw
@@ -366,7 +292,7 @@ fn movie_any_order() {
         let mut enc = HkvEncoder::new(80);
         let ps: Vec<Packet> = (d.packets.iter())
             .filter_map(|p| {
-                let data = enc.encode(&dec.frame(&p.data).unwrap()?).unwrap();
+                let data = enc.encode(&dec.decode(&p.data).unwrap()?.frame()).unwrap();
                 Some(Packet { key: data[0] & 1 == 0, data, ..p.clone() })
             })
             .collect();
@@ -380,6 +306,67 @@ fn movie_any_order() {
         for t in [0, 100, 101, 300, 40, 0, 450, 200, 10_000] {
             assert!(m.frame(t) == Some(&fresh(t)), "{n} @{t}");
         }
+        // A piccoli passi si arriva allo stesso punto, e in piccolo è la stessa immagine.
+        m.seek(0, 9);
+        while m.next <= m.packets.partition_point(|p| Movie::at(&m.track, p.pts) <= 450).saturating_sub(1) {
+            m.seek(450, 1);
+        }
+        assert!(m.sized(450, 64, 48) == Some(fresh(450)), "{n}");
+        assert!(m.sized(450, 20, 15).unwrap().px.len() == 300);
         assert!(fresh(0) != fresh(m.ms), "{n}: fotogrammi tutti uguali");
     }
+}
+
+/// 24 clip VP9 codificate con libvpx: il motore di sistema dà gli stessi bit, passando dai contenitori.
+#[test]
+fn vp9_clips_match_libvpx() {
+    let fnv = |f: &Frame| planes(f).iter().fold(0xcbf29ce484222325u64, |h, &x| (h ^ x as u64).wrapping_mul(0x100000001b3));
+    for n in "key pb mandel odd lossless hiq loq rt err par aq1 aq2 aq3 sharp tilec tiler tiny tiny2 noise best arf layers resize intraonly".split(' ') {
+        let d = container::demux(&fixture(&format!("vp9_{n}.webm"))).unwrap();
+        let mut v = Decoder::new(&d.tracks[0]).unwrap();
+        // i pacchetti prima della prima chiave danno errore e basta
+        let got: Vec<u64> = d.packets.iter().filter_map(|p| Some(fnv(&v.decode(&p.data).ok()??.frame()))).collect();
+        let want = String::from_utf8(fixture(&format!("vp9_{n}.hash"))).unwrap();
+        let want: Vec<u64> = want.lines().map(|l| u64::from_str_radix(l, 16).unwrap()).collect();
+        assert_eq!(got.len(), want.len(), "{n}");
+        assert_eq!(got.iter().zip(&want).position(|(a, b)| a != b), None, "{n}");
+    }
+}
+
+/// Salti in ogni ordine, a VP9 con altref e a H.264 con B-frame: sempre il fotogramma giusto, anche a piccoli passi.
+#[test]
+fn movie_random_access_and_small_steps() {
+    for n in ["vp9_arf.webm", "h264_mainp.mp4"] {
+        let b = fixture(n);
+        let mut m = Movie::open(&b).unwrap();
+        let want: Vec<Image> = (0..m.frames()).map(|i| m.frame(m.frame_ms(i)).unwrap().clone()).collect();
+        assert!(m.done(), "{n}");
+        let last = want.len() - 1;
+        for i in [9, 2, last, 0, 5, 4, 3, 10, 1].map(|i| i.min(last)) {
+            assert!(m.frame(m.frame_ms(i)).unwrap() == &want[i], "{n}: fotogramma {i}");
+        }
+        m.seek(0, 1);
+        let ms = m.frame_ms(last);
+        let mut turns = 0;
+        while !m.done() {
+            m.seek(ms, 3);
+            turns += 1;
+            assert!(turns <= want.len(), "{n}: non arriva in fondo");
+        }
+        assert!(m.frame(ms).unwrap() == &want[last], "{n}: a piccoli passi");
+        // l'ultimo fotogramma rovinato: si resta sul precedente, e il filmato finisce lo stesso
+        let mut m = Movie::open(&b).unwrap();
+        m.packets[last].data = vec![0; 3];
+        m.seek(ms, usize::MAX);
+        assert!(m.done() && m.shot.is_some() && !m.seek(ms, 1), "{n}: rovinato");
+    }
+}
+
+/// Il flusso passa da 480×270 a una misura più piccola: chi chiede l'immagine naturale ha sempre 480×270.
+#[test]
+fn movie_keeps_its_size_when_the_stream_shrinks() {
+    let mut m = Movie::open(&fixture("vp9_resize.webm")).unwrap();
+    let i = m.frame(m.ms).unwrap();
+    assert_eq!((i.w, i.h), (480, 270));
+    assert!(m.shot.unwrap().size().0 < 480);
 }

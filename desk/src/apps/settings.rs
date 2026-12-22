@@ -9,12 +9,13 @@ use crate::app::*;
 use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
-use crate::icons::{draw_sym, Sym};
+use crate::gruppo::{self, Fine, Riga};
+use crate::icons::{draw_app, draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::tr;
 use crate::paint::Painter;
 use crate::text::Weight;
-use crate::lato::{self, Lato};
+use crate::lato::{self, Lato, Segno};
 use crate::ui;
 use crate::updates::{self, Status, Updates};
 use alloc::format;
@@ -75,7 +76,7 @@ pub const PANE_WORDS: [&str; 16] = [
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
-    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione",
+    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
@@ -138,7 +139,7 @@ voci! {
     Quick mode "Luce"; Quick accent "Accento"; Quick wallpaper "Sfondo"; Quick text_pct "Testo";
     Quick anim_ms "Movimento"; Quick spring "Movimento"; Quick left_hand "Mano"; Quick forma "Forma";
     Appearance mode "Luce"; Appearance accent "Colore d'accento"; Appearance radius_u "Raggio degli angoli";
-    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barre"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
+    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barre e isole"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
     Spaces spaces "Numero di tavoli"; Spaces dynamic_spaces "Tavoli dinamici";
     Spaces full_space "Schermo intero su un tavolo proprio"; Spaces hot_corner "Angolo attivo in alto a sinistra";
     Dock dock "Posizione"; Dock dock_start "Allinea all'inizio"; Dock dock_size "Dimensione"; Dock magnify "Ingrandimento";
@@ -193,8 +194,11 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
 const ALL: u16 = 1100;
 const DEFAULTS: u16 = 1101;
 const SEARCH: u16 = 1102;
+const SIDE: u16 = 1104;
 const MARK: u16 = 1103;
-const FOUND: u16 = 3000;
+const FOUND: u16 = 4000;
+/// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
+const LUCI: u16 = 2200;
 
 pub struct Settings {
     pub pane: Pane,
@@ -215,8 +219,11 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
-    /// Pagina d'apertura: Cerca e le caselle (Esc dal pannello la riapre).
+    /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
+    /// La barra laterale chiusa dal suo tasto, e se il foglio è largo abbastanza per averla.
+    chiusa: bool,
+    larga: bool,
     /// Casella o risultato scelto nell'apertura; riga col fuoco nel pannello.
     sel: usize,
     focus: Option<usize>,
@@ -226,6 +233,8 @@ pub struct Settings {
     /// Cerca: testo e risultati (pannello, voce; voce vuota = il pannello).
     pub q: ui::TextField,
     found: Vec<(Pane, &'static str)>,
+    /// Pannello da cui si è cominciato a cercare: Esc ci torna.
+    da: Option<Pane>,
     /// Voce scelta in Cerca: la riga prende il fuoco al disegno.
     mark: &'static str,
     /// Evidenzia le modifiche (KDE): le righe diverse dai predefiniti hanno il segno del sigillo.
@@ -238,10 +247,19 @@ pub struct Settings {
     pub wizard: usize,
     /// «Togli le versioni vecchie» aspetta la conferma (un secondo clic).
     prune: bool,
+    /// VPN: «Togli» aspetta la conferma; perché l'ultimo file non andava bene.
+    vpn_via: bool,
+    vpn_err: &'static str,
+    /// «Luce delle app» mostra tutte le app, per sceglierne un'altra.
+    luci: bool,
     /// Reti Wi-Fi trovate, quella scelta e l'ultimo esito.
-    reti: Vec<crate::net::Rete>,
+    reti: Vec<crate::wifi::Rete>,
     rete: Option<usize>,
     esito: String,
+    /// Lavoro della radio in corso; se è un collegamento, se la rete ha una password.
+    radio: Option<(u32, Option<bool>)>,
+    /// La rete collegata com'è disegnata.
+    wifi: Option<crate::wifi::Stato>,
 }
 
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
@@ -258,7 +276,68 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
     v
 }
 
+/// Prima scelta di «Rete per app»: un id per scelta e per riga, nell'ordine di `reti_app`.
+const VIE: u16 = 2400;
+const N_VIE: usize = crate::vie::SCELTE.len();
+/// VPN: accesa, per tutte le app, togli, incolla; da `VPN_FILE` i file trovati.
+const VPN: u16 = 630;
+const VPN_FILE: u16 = 640;
+
+/// I file `.conf` di WireGuard fra i documenti (non nel Cestino), al più sei.
+fn vpn_file(fs: &crate::fs::Fs) -> Vec<crate::fs::Id> {
+    use crate::fs::Kind;
+    let testo = |id: crate::fs::Id| match &fs.node(id).kind {
+        Kind::Text(t) | Kind::Code(t) => t.contains("PrivateKey"),
+        _ => false,
+    };
+    let mut v = fs.all_of(fs.home, |k| matches!(k, Kind::Text(_) | Kind::Code(_)));
+    v.retain(|&id| fs.node(id).name.ends_with(".conf") && testo(id) && !fs.nel_cestino(id));
+    v.truncate(6);
+    v
+}
+
+/// Chi esce in rete e si può legare a un tipo di scheda: nome, chiave di `crate::vie`, cosa fa.
+/// Le app isolate di HaikuOS non ci sono: per ora non aprono connessioni.
+fn reti_app(fs: &crate::fs::Fs, cfg: &Config) -> Vec<(&'static str, String, &'static str)> {
+    use crate::{pacchetti, vie};
+    let net = haiku_caps::Caps::NET.bits();
+    let mut v = vec![(vie::BROWSER, vie::BROWSER.into(), "Pagine e file scaricati"), (vie::AGGIORNAMENTI, vie::AGGIORNAMENTI.into(), "Scarica le versioni nuove")];
+    if cfg.pw_online {
+        v.push((vie::PASSWORD, vie::PASSWORD.into(), "Controllo in rete"));
+    }
+    // I programmi Linux e Windows, da quando chiedono la rete.
+    let chiede = |k: &str| crate::perms::get(k).0 & net != 0;
+    v.extend(pacchetti::elenco(fs).into_iter().filter(|&n| pacchetti::origine(n) != haiku_pkg::Origin::Haiku).map(|n| (pacchetti::nome(n), pacchetti::chiave(n), "App installata")).filter(|a| chiede(&a.1)));
+    if chiede(crate::linux::TERMINALE) {
+        v.push(("Terminale", crate::linux::TERMINALE.into(), "Programmi Linux scritti a mano"));
+    }
+    v
+}
+
+/// Una riga per ogni permesso chiesto, app di sistema e poi installate: nome, chiave, bit.
+fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
+    use crate::{apps::iso, pacchetti};
+    let mie = iso::PROGS[..iso::TESTO_BIS as usize].iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
+    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| {
+        // Un'app Linux non dichiara niente: c'è da quando ha chiesto qualcosa.
+        let k = pacchetti::chiave(n);
+        Some((pacchetti::nome(n), k.clone(), pacchetti::app(n)?.caps | crate::perms::get(&k).0))
+    });
+    // I programmi Linux del Terminale, da quando uno ha chiesto qualcosa.
+    let t = crate::linux::TERMINALE;
+    let linux = Some((t, t.into(), crate::perms::get(t).0)).filter(|x| x.2 != 0);
+    mie.chain(altre).chain(linux)
+        .flat_map(|(n, k, c): (_, String, u32)| (0..32).map(|b| 1u32 << b).filter(move |b| c & b & !haiku_caps::Caps::FREE.bits() != 0).map(move |b| (n, k.clone(), b)))
+        .collect()
+}
+
 impl Settings {
+    /// Le app con una luce loro e, scegliendone un'altra, tutte.
+    fn luci_righe(&self, luci: &[(AppKind, bool)]) -> Vec<(AppKind, Option<bool>)> {
+        let altre = ALL_APPS.iter().filter(|&&a| self.luci && a != AppKind::Isolata && !luci.iter().any(|l| l.0 == a));
+        luci.iter().map(|&(a, s)| (a, Some(s))).chain(altre.map(|&a| (a, None))).collect()
+    }
+
     /// Le scelte dello sfondo nella zona `c`; con «Immagine» la zona si allarga verso l'etichetta.
     fn scelte_sfondo(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, cfg: &Config) {
         let v = sfondi(cfg);
@@ -323,11 +402,32 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new(), radio: None, wifi: None }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
     /// cambio, così verbi e ☰ sono già giusti prima del disegno.
+    /// La radio ha finito, o la rete è cambiata da sola? Vero se c'è da ridisegnare.
+    fn radio_tick(&mut self) -> bool {
+        let Some((id, protetta)) = self.radio else { return !self.home && self.pane == Pane::Network && crate::wifi::stato() != self.wifi };
+        let Some(r) = crate::wifi::esito(id) else { return false };
+        self.radio = None;
+        if r.is_ok() {
+            self.rete = None;
+        }
+        self.esito = match (r, protetta) {
+            (Err(e), None) => format!("Non cerco: {e}"),
+            (Err(e), Some(_)) => format!("Non collegata: {e}"),
+            (Ok(v), None) => {
+                self.reti = v;
+                if self.reti.is_empty() { "Nessuna rete trovata".into() } else { String::new() }
+            }
+            (Ok(_), Some(true)) => "Collegata · password in Password".into(),
+            (Ok(_), Some(false)) => "Collegata".into(),
+        };
+        true
+    }
+
     fn sync(&mut self, cfg: &Config, def: &Config) {
         let d = diverse(cfg, def);
         self.busy = d.iter().map(|&i| VOCI[i].0).collect();
@@ -348,8 +448,12 @@ impl Settings {
     fn open(&mut self, pn: Pane, mark: &'static str) {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
         self.prune = false;
+        (self.vpn_via, self.vpn_err) = (false, "");
         self.rete = None;
         self.kbd |= !mark.is_empty();
+        self.da = None;
+        self.q.set("");
+        self.refind();
     }
 
     /// Risultati di Cerca: pannelli per nome o sinonimo, poi le voci per nome.
@@ -378,19 +482,21 @@ impl Settings {
     fn act(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
-            ALL | SEARCH => (self.home, self.scroll) = (true, 0),
+            ALL => (self.home, self.scroll) = (true, 0),
+            SEARCH => cx.reqs.push(Req::Cerca(true)),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
                 cx.reqs.push(Req::Restyle);
             }
             MARK => self.hl = !self.hl,
+            SIDE => self.chiusa = !self.chiusa,
             160 => {
                 self.wizard += 1;
                 if self.wizard == 5 {
                     crate::setup::finish();
                 }
             }
-            170 => cx.reqs.push(Req::Launch(AppKind::Disks)),
+            172 => cx.reqs.push(Req::Launch(AppKind::Disks)),
             180 => cx.reqs.push(Req::Silence(!cx.silence)),
             181 => {
                 if self.prune {
@@ -409,6 +515,15 @@ impl Settings {
             FOUND.. => {
                 if let Some(&(p, l)) = self.found.get((id - FOUND) as usize) {
                     self.open(p, l);
+                    cx.reqs.push(Req::Cerca(false));
+                }
+            }
+            LUCI => self.luci = !self.luci,
+            LUCI..=2399 => {
+                let k = (id - LUCI - 1) as usize;
+                if let Some(&(a, _)) = self.luci_righe(cx.luci).get(k / 3) {
+                    cx.reqs.push(Req::Luce(a, [Some(false), Some(true), None][k % 3]));
+                    self.luci = false;
                 }
             }
             700..=799 => {
@@ -441,11 +556,41 @@ impl Settings {
                 self.updates.rollback();
                 return;
             }
-            // Permessi delle app isolate: 200 + programma * 8 + bit.
-            200..=299 => {
-                let (prog, bit) = ((id - 200) / 8, 1u32 << ((id - 200) % 8));
-                if let Some(p) = crate::apps::iso::PROGS.get(prog as usize) {
-                    crate::perms::set(p.title, bit, crate::perms::get(p.title).1 & bit == 0);
+            // Permessi delle app: 3000 + riga di `permessi`.
+            3000..=3999 => {
+                if let Some((_, k, bit)) = permessi(cx.fs).get(id as usize - 3000) {
+                    crate::perms::set(k, *bit, crate::perms::get(k).1 & bit == 0);
+                }
+                return;
+            }
+            // Rete per app: `VIE` + `N_VIE` per riga + scelta.
+            VPN => return crate::vpn::accendi(crate::vpn::get().is_some_and(|v| !v.accesa)),
+            631 => return crate::vpn::set_tutto(!crate::vpn::tutto()),
+            // Togli: la prima volta chiede, la seconda toglie.
+            632 => {
+                if self.vpn_via {
+                    crate::vpn::togli();
+                }
+                self.vpn_via = !self.vpn_via;
+                return;
+            }
+            633 => {
+                self.vpn_err = crate::vpn::importa("Incollata", cx.clip).err().unwrap_or("");
+                return;
+            }
+            VPN_FILE..=645 => {
+                if let Some(&f) = vpn_file(cx.fs).get((id - VPN_FILE) as usize) {
+                    let n = cx.fs.node(f);
+                    if let crate::fs::Kind::Text(t) | crate::fs::Kind::Code(t) = &n.kind {
+                        self.vpn_err = crate::vpn::importa(&n.name, t).err().unwrap_or("");
+                    }
+                }
+                return;
+            }
+            VIE..=2999 => {
+                let k = (id - VIE) as usize;
+                if let Some((_, chi, _)) = reti_app(cx.fs, cx.cfg).get(k / N_VIE) {
+                    crate::vie::set(chi, crate::vie::SCELTE[k % N_VIE].0);
                 }
                 return;
             }
@@ -459,30 +604,30 @@ impl Settings {
                 cx.reqs.push(Req::Restyle);
                 return;
             }
-            600 => {
-                self.reti = crate::net::cerca();
-                self.rete = None;
-                self.esito = if self.reti.is_empty() { "Nessuna rete trovata: serve una chiavetta Wi-Fi".into() } else { String::new() };
+            600 if self.radio.is_none() => {
+                (self.rete, self.esito) = (None, "Cerco le reti vicine…".into());
+                self.radio = Some((crate::wifi::cerca(), None));
                 return;
             }
-            601 => {
+            601 if self.radio.is_none() => {
                 if let Some(r) = self.rete.and_then(|k| self.reti.get(k)) {
-                    // Senza password scritta si prova quella salvata in Password; collegati, si salva lì.
-                    let saved = crate::password_dati::wifi_password(&r.nome).filter(|_| r.protetta && self.pw.text.is_empty());
-                    let pw = saved.clone().unwrap_or_else(|| self.pw.text.clone());
-                    self.esito = match crate::net::collega(&r.nome, &pw) {
-                        Ok(()) => {
-                            if r.protetta && saved.is_none() {
-                                crate::password_dati::wifi_save(&r.nome, &pw, crate::apps::passwords::unix(cx.time) * 1000);
-                            }
-                            if saved.is_some() { "Collegata con la password salvata in Password".into() } else { "Collegata · password salvata in Password".into() }
+                    match crate::wifi::collega(r, &self.pw.text, crate::apps::passwords::unix(cx.time) * 1000) {
+                        Ok(id) => {
+                            self.esito = format!("Mi collego a {}…", r.nome);
+                            self.radio = Some((id, Some(r.protetta)));
+                            self.pw.set("");
                         }
-                        Err(e) => format!("Non collegata: {e}"),
-                    };
-                    self.pw.set("");
+                        Err(e) => self.esito = format!("Non collegata: {e}"),
+                    }
                 }
                 return;
             }
+            602 => {
+                crate::wifi::scollega();
+                self.esito.clear();
+                return;
+            }
+            600 | 601 => return,
             n if (2000..2100).contains(&n) => {
                 self.rete = Some((n - 2000) as usize);
                 self.pw.set("");
@@ -584,24 +729,37 @@ impl Settings {
 
     /// Una riga: etichetta e sotto la spiegazione; a destra la zona del controllo. Ha il segno del
     /// sigillo se è diversa dai predefiniti e prende il fuoco se è la voce cercata.
-    fn row(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, label: &'static str, sub: &str) -> Rect {
+    fn row(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, w: i32, label: &'static str, sub: &str) -> Rect {
         let th = cx.th;
+        self.voce(r, label);
+        if self.hl && self.changed.contains(&label) {
+            p.rrect(Rect::new(r.x + 4, r.y + 8, 3, r.h - 16), 1, th.seal);
+        }
+        gruppo::riga(p, cx.icons, r, &Riga::new(label, sub).fine(if w == 0 { Fine::No } else { Fine::Posto(w) }), th)
+    }
+
+    /// Le frecce passano da qui; prende il fuoco se è la voce cercata.
+    fn voce(&mut self, r: Rect, label: &str) {
         if self.mark == label {
             (self.focus, self.mark) = (Some(self.rows.len()), "");
         }
         self.rows.push(r);
-        if self.hl && self.changed.contains(&label) {
-            p.rrect(Rect::new(r.x + 4, r.y + 8, 3, r.h - 16), 1, th.seal);
-        }
-        let cw = 206.min(r.w / 2);
-        let lw = r.w - cw - 28;
-        if sub.is_empty() {
-            p.text_fit(r.x + 14, r.y + (r.h - th.fs * 5 / 4) / 2, th.fs, label, th.text, lw, Weight::Regular);
+    }
+
+    /// Riga col campo della password e il suo pulsante; dove è stretta il nome sta nel campo.
+    #[allow(clippy::too_many_arguments)]
+    fn segreto(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, label: &'static str, sub: &str, verbo: &str, id: u16) {
+        let stretta = r.w < 480;
+        let c = if stretta {
+            self.voce(r, label);
+            Rect::new(r.x + gruppo::M, r.y, r.w - 2 * gruppo::M, r.h)
         } else {
-            p.text_fit(r.x + 14, r.y + 6, th.fs, label, th.text, lw, Weight::Regular);
-            p.text_fit(r.x + 14, r.y + 8 + th.fs + 2, th.fs_small, sub, th.text2, lw, Weight::Regular);
-        }
-        Rect::new(r.r() - cw - 14, r.y, cw, r.h)
+            self.row(p, cx, r, 286, label, sub)
+        };
+        let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+        self.pw.campo(p, Rect::new(c.x, b.y, b.x - 8 - c.x, 26), if stretta { label } else { "" }, true, true, cx.th);
+        ui::button(p, b, verbo, !self.pw.text.is_empty() || id != 120, cx.th);
+        self.hit(b, id, false);
     }
 
     fn hit(&mut self, r: Rect, id: u16, on: bool) {
@@ -609,17 +767,11 @@ impl Settings {
     }
 
     fn choice(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, opts: &[(&str, u16, bool)]) {
-        let th = *cx.th;
-        let seg = Rect::new(r.x, r.y + (r.h - 26) / 2, r.w, 26);
-        p.rrect(seg, 6, th.sel_soft);
-        for (i, &(label, id, on)) in opts.iter().enumerate() {
-            let sr = ui::seg_rect(seg, opts.len(), i);
-            if on {
-                p.rrect(sr.inset(2), 5, th.window);
-                p.stroke(sr.inset(2), 5, 1, th.sep);
-            }
-            p.text_center(sr, th.fs_small, label, th.text, if on { Weight::Medium } else { Weight::Regular });
-            self.hit(sr, id, on);
+        let q = Rect::new(r.x, r.y + (r.h - 28) / 2, r.w, 28);
+        let parole: Vec<&str> = opts.iter().map(|o| o.0).collect();
+        let sel = opts.iter().position(|o| o.2).unwrap_or(opts.len());
+        for (z, o) in ui::segmenti(p, q, &parole, sel, cx.mouse, cx.th).into_iter().zip(opts) {
+            self.hit(z, o.1, o.2);
         }
     }
 
@@ -629,9 +781,9 @@ impl Settings {
         self.hit(tr, id, on);
     }
 
-    fn slider(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, v: i32, id: u16) {
-        let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
-        ui::slider(p, sr, v, cx.th);
+    /// Cursore col valore in numeri a destra (bibbia, «Controlli»).
+    fn slider(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, v: i32, n: &str, id: u16) {
+        let sr = ui::slider_num(p, cx.icons, c, v, None, n, false, cx.th);
         self.sliders.push((sr, id, v, self.rows.len().saturating_sub(1)));
     }
 
@@ -639,19 +791,19 @@ impl Settings {
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, (bg, sheet, acc): (u32, u32, u32), night: bool, on: bool, label: &str, id: u16) {
         let th = *cx.th;
-        p.rrect(r, 6, rgb(bg));
+        p.rrect(r, 8, rgb(bg));
         if night {
             let oc = p.clip_to(Rect::new(r.x + r.w / 2, r.y, r.w - r.w / 2, r.h));
-            p.rrect(r, 6, rgb(0x0B1426));
+            p.rrect(r, 8, rgb(0x0B1426));
             p.restore(oc);
         }
         let s = Rect::new(r.x + r.w / 6, r.y + r.h / 5, r.w * 2 / 3, r.h * 3 / 5);
         p.rrect(s, 4, rgb(sheet));
         p.rrect(Rect::new(s.x, s.y, s.w, (s.h / 6).max(4)), 3, rgb(acc));
         if on {
-            p.stroke(r.inset(-3), 8, 2, th.accent);
+            p.stroke(r.inset(-3), 11, 2, th.accent);
         }
-        p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 8), th.fs_small, label, th.text, if on { Weight::Medium } else { Weight::Regular });
+        p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 8), th.fs_small, label, th.text, if on { Weight::Bold } else { Weight::Regular });
         self.hit(r, id, on);
     }
 
@@ -714,35 +866,35 @@ impl Settings {
         let cfg = *cx.cfg;
         match k {
             0 => {
-                let c = self.row(p, cx, r, "Luce", "Segue l'ora, o sempre uguale");
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Luce", "Segue l'ora, o sempre uguale");
                 self.choice(p, cx, c, &[("Segue l'ora", 3, cfg.mode == Mode::Auto), ("Chiara", 1, cfg.mode == Mode::Light), ("Scura", 2, cfg.mode == Mode::Dark)]);
             }
             1 => {
-                let c = self.row(p, cx, r, "Accento", "");
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Accento", "");
                 self.accents(p, c, &cfg);
             }
             2 => {
-                let c = self.row(p, cx, r, "Sfondo", "");
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Sfondo", "");
                 self.scelte_sfondo(p, cx, c, &cfg);
             }
             3 => {
-                let c = self.row(p, cx, r, "Testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Testo", "");
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
             }
             4 => {
-                let c = self.row(p, cx, r, "Movimento", "Aperture, chiusure e tavoli");
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Movimento", "Aperture, chiusure e tavoli");
                 self.motion(p, cx, c, &cfg);
             }
             5 => {
-                let c = self.row(p, cx, r, "Mano", "Con la sinistra i tasti del mouse si scambiano");
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Mano", "Con la sinistra i tasti del mouse si scambiano");
                 self.choice(p, cx, c, &[("Destra", 143, !cfg.left_hand), ("Sinistra", 144, cfg.left_hand)]);
             }
             6 => {
-                let c = self.row(p, cx, r, "Forma", cx.forma.nome());
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Forma", cx.forma.nome());
                 self.forma(p, cx, c, &cfg);
             }
             _ => {
-                let c = self.row(p, cx, r, "Lingua", "");
+                let c = self.row(p, cx, r, 206.min(r.w / 2), "Lingua", "");
                 self.lingua(p, cx, c);
             }
         }
@@ -768,8 +920,7 @@ impl Settings {
                 self.hit(b, 162, false);
             }
             k => {
-                let r = Rect::new(a.x, y, a.w, th.row_h + 18);
-                ui::group(p, r, &th);
+                let r = gruppo::riquadro(p, a.x, y, a.w, 1, gruppo::alta(&th), &th);
                 self.quick(p, cx, r, [7, 0, 5][k]);
             }
         }
@@ -778,37 +929,27 @@ impl Settings {
 }
 
 impl Settings {
-    /// Apertura: Cerca in alto, poi le caselle delle categorie (1a) o i risultati.
+    /// Apertura: le caselle delle categorie (1a), o i risultati della Cerca nel titolo.
     fn draw_home(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect) {
         let th = *cx.th;
         let small = area.h < 400;
-        let fh = th.row_h + 6;
         let mut y = area.y + 6 - self.scroll;
-        let q = self.q.text.clone();
-        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &q, true, tr("Cerca un'impostazione"), &th);
-        y += fh + 14;
-        if !q.is_empty() {
+        if !self.q.text.is_empty() {
             if self.found.is_empty() {
                 p.text(area.x + 4, y, th.fs, "Nessuna impostazione trovata", th.text2);
             }
+            let mut v = Vec::new();
             for i in 0..self.found.len() {
                 let (pn, l) = self.found[i];
                 let (_, s, name, _) = PANES[pn as usize];
-                let rr = Rect::new(area.x, y, area.w, th.row_h + 8);
-                self.rows.push(rr);
-                if i == self.sel {
-                    p.rrect(rr, 6, th.sel_soft);
-                }
-                let k = th.row_h - 8;
-                draw_sym(p, cx.icons, s, Rect::new(rr.x + 10, rr.y + (rr.h - k) / 2, k, k), th.text2);
-                let ty = rr.y + (rr.h - th.fs * 5 / 4) / 2;
-                let w = p.text_fit(rr.x + k + 22, ty, th.fs, if l.is_empty() { name } else { l }, th.text, rr.w / 2, Weight::Regular);
-                if !l.is_empty() {
-                    p.text_fit(rr.x + k + 30 + w, ty, th.fs, name, th.text2, rr.w / 3, Weight::Regular);
-                }
-                self.hit(rr, FOUND + i as u16, false);
-                y += rr.h + 2;
+                v.push(if l.is_empty() { Riga::new(name, "") } else { Riga::dato(l, name) }.segno(Segno::Sym(s)).scelta(i == self.sel));
             }
+            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+            for (i, z) in zone.iter().enumerate() {
+                self.rows.push(z.0);
+                self.hit(z.0, FOUND + i as u16, false);
+            }
+            y = sotto;
         } else {
             let (tw_min, h) = if small { (180, th.row_h + 18) } else { (200, 40 + th.fs + th.fs_small + 28) };
             let cols = ((area.w + 14) / (tw_min + 14)).max(1);
@@ -829,10 +970,10 @@ impl Settings {
                 if small {
                     let k = th.row_h - 6;
                     tile(p, cx, Rect::new(tr.x + 12, tr.y + (tr.h - k) / 2, k, k));
-                    p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Medium);
+                    p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Regular);
                 } else {
                     tile(p, cx, Rect::new(tr.x + 14, tr.y + 14, 32, 32));
-                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Medium);
+                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Regular);
                     p.text_fit(tr.x + 14, tr.y + 58 + th.fs, th.fs_small, sub, ink2, tr.w - 28, Weight::Regular);
                 }
                 if self.hl && self.busy.contains(&pn) {
@@ -849,23 +990,21 @@ impl Settings {
     fn draw_pane(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect) {
         let th = *cx.th;
         let mut y = area.y + 6 - self.scroll;
-        let rh = th.row_h + 18;
+        let rh = gruppo::alta(&th);
         let cfg = *cx.cfg;
         macro_rules! group {
             ($n:expr) => {{
                 let n: i32 = $n;
-                let g = Rect::new(area.x, y, area.w, rh * n);
-                ui::group(p, g, &th);
-                for k in 1..n {
-                    p.fill(Rect::new(g.x + 14, g.y + k * rh, g.w - 28, 1), th.sep);
-                }
-                y += rh * n + 18;
+                let g = gruppo::riquadro(p, area.x, y, area.w, n, rh, &th);
+                y = g.b() + 18;
                 g.y
             }};
         }
+        // Quanto posto vuole il controllo: 0 nessuno, 40 un interruttore; se non è detto, una scelta.
         macro_rules! line {
-            ($g:expr, $k:expr, $l:expr, $s:expr) => {
-                self.row(p, cx, Rect::new(area.x, $g + $k * rh, area.w, rh), $l, $s)
+            ($g:expr, $k:expr, $l:expr, $s:expr) => { line!($g, $k, $l, $s, 206.min(area.w / 2)) };
+            ($g:expr, $k:expr, $l:expr, $s:expr, $w:expr) => {
+                self.row(p, cx, Rect::new(area.x, $g + $k * rh, area.w, rh), $w, $l, $s)
             };
         }
         // Anteprime in fila (atmosfere o luci): una riga sola per le frecce.
@@ -907,26 +1046,45 @@ impl Settings {
                     self.card(p, cx, Rect::new(area.x + i as i32 * (w + 16), y, w, h), (bg, sheet, cfg.accent_rgb()), i == 2, cfg.mode == m, label, id);
                 }
                 y += h + th.fs + 24;
+                // Le app che non seguono la luce del sistema: chiara, scura, o × e tornano con le altre.
+                // «Un'altra app» apre l'elenco di tutte.
+                let v = self.luci_righe(cx.luci);
+                let g = group!(v.len() as i32 + 1);
+                for (k, &(a, luce)) in v.iter().enumerate() {
+                    let r = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                    self.rows.push(r);
+                    draw_app(p, cx.icons, a.icon(), Rect::new(r.x + 14, r.y + (rh - 24) / 2, 24, 24));
+                    let cw = 150.min(r.w / 2);
+                    p.text_fit(r.x + 48, r.y + (rh - th.fs * 5 / 4) / 2, th.fs, a.name(), th.text, r.w - cw - 100, Weight::Regular);
+                    let id = LUCI + 1 + k as u16 * 3;
+                    self.choice(p, cx, Rect::new(r.r() - cw - 44, r.y, cw, r.h), &[("Chiara", id, luce == Some(false)), ("Scura", id + 1, luce == Some(true))]);
+                    if luce.is_some() {
+                        let x = ui::chiudi(p, cx.icons, Rect::new(r.r() - 36, r.y + (rh - 22) / 2 - 10, 34, 40), &th);
+                        self.hit(x, id + 2, false);
+                    }
+                }
+                let c = line!(g, v.len() as i32, "Luce delle app", "Sempre chiara o sempre scura");
+                self.choice(p, cx, Rect::new(c.r() - 120.min(c.w), c.y, 120.min(c.w), c.h), &[(if self.luci { "Meno" } else { "Un'altra app" }, LUCI, self.luci)]);
                 let g = group!(4);
                 let c = line!(g, 0, "Colore d'accento", "");
                 self.accents(p, c, &cfg);
                 let c = line!(g, 1, "Raggio degli angoli", "Fogli e pannelli");
-                self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, 100);
-                let c = line!(g, 2, "Materiale sfocato", "Barra, menu e pannelli");
+                self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, &format!("{}", cfg.radius_u), 100);
+                let c = line!(g, 2, "Materiale sfocato", "Barra, menu e pannelli", 40);
                 self.toggle_at(p, cx, c, cfg.blur, 20);
-                let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno");
+                let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno", 40);
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(3);
-                let c = line!(g, 0, "Barre", "In alto e in basso");
-                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
-                let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto");
+                let c = line!(g, 0, "Barre e isole", "In alto e in basso");
+                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
+                let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto", 40);
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
-                let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto");
+                let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto", 40);
                 self.toggle_at(p, cx, c, cfg.barra_full, 90);
                 let g = group!(2);
                 let c = line!(g, 0, "Sfondo", "");
                 self.scelte_sfondo(p, cx, c, &cfg);
-                let c = line!(g, 1, "Icone sulla scrivania", "");
+                let c = line!(g, 1, "Icone sulla scrivania", "", 40);
                 self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
             }
             Pane::Dock => {
@@ -934,30 +1092,30 @@ impl Settings {
                 let c = line!(g, 0, "Posizione", "");
                 let bottom = matches!(cfg.dock, DockPos::Floating | DockPos::Bottom);
                 self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Orizzonte", 28, cfg.dock == DockPos::Horizon), ("Sinistra", 32, cfg.dock == DockPos::Left), ("In basso", 30, bottom), ("Destra", 33, cfg.dock == DockPos::Right), ("Pannello", 29, cfg.dock == DockPos::Panel)]);
-                let c = line!(g, 1, "Staccato dai bordi", "Barra fluttuante con margine");
+                let c = line!(g, 1, "Staccato dai bordi", "Barra fluttuante con margine", 40);
                 self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
-                let c = line!(g, 2, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro");
+                let c = line!(g, 2, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro", 40);
                 self.toggle_at(p, cx, c, cfg.dock_start, 71);
-                let c = line!(g, 3, "Dimensione", &format!("{} {}", cfg.dock_size, tr("punti")));
-                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, 101);
+                let c = line!(g, 3, "Dimensione", "");
+                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
                 let g = group!(2);
-                let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore");
+                let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore", 40);
                 self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
-                let c = line!(g, 1, "Quanto ingrandire", &format!("{}%", cfg.magnify.max(100)));
-                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, 103);
+                let c = line!(g, 1, "Quanto ingrandire", "");
+                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
                 let g = group!(1);
                 let c = line!(g, 0, "Nascondi", "");
                 self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
                 let g = group!(5);
-                let c = line!(g, 4, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app");
+                let c = line!(g, 4, "Nomi dei fogli", "Nell'isola al centro; spenti, una tessera per app", 40);
                 self.toggle_at(p, cx, c, cfg.nomi, 92);
                 let c = line!(g, 0, "Indicatore dei fogli aperti", "");
                 self.choice(p, cx, c, &[("Punto", 76, !cfg.task_line), ("Linea", 77, cfg.task_line)]);
-                let c = line!(g, 1, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento");
+                let c = line!(g, 1, "Rimbalzo all'avvio", "Altrimenti barra di avanzamento", 40);
                 self.toggle_at(p, cx, c, cfg.launch == crate::config::Launch::Bounce, 80);
-                let c = line!(g, 2, "Fogli ridotti nella barra", "Altrimenti nell'icona dell'app");
+                let c = line!(g, 2, "Fogli ridotti nella barra", "Altrimenti nell'icona dell'app", 40);
                 self.toggle_at(p, cx, c, cfg.dock_minimized, 79);
-                let c = line!(g, 3, "Cestino nella barra", "");
+                let c = line!(g, 3, "Cestino nella barra", "", 40);
                 self.toggle_at(p, cx, c, cfg.dock_trash, 78);
                 p.text_fit(area.x + 4, y, th.fs_small, "Trascina un'icona della barra per riordinarla, fuori per toglierla", th.text2, area.w - 8, Weight::Regular);
                 y += th.fs + 12;
@@ -972,11 +1130,11 @@ impl Settings {
                 self.choice(p, cx, c, &[("Nella barra", 44, cfg.title == TitleAlign::Toolbar), ("Centrato", 45, cfg.title == TitleAlign::Center), ("A sinistra", 46, cfg.title == TitleAlign::Left)]);
                 let c = line!(g, 3, "Movimento", "Aperture, chiusure e tavoli");
                 self.motion(p, cx, c, &cfg);
-                let c = line!(g, 4, "Affianca trascinando ai bordi", "Metà sinistra, destra o tutto lo schermo");
+                let c = line!(g, 4, "Affianca trascinando ai bordi", "Metà sinistra, destra o tutto lo schermo", 40);
                 self.toggle_at(p, cx, c, cfg.tiling, 49);
-                let c = line!(g, 5, "Simboli sui pulsanti", "Al passaggio del puntatore");
+                let c = line!(g, 5, "Simboli sui pulsanti", "Al passaggio del puntatore", 40);
                 self.toggle_at(p, cx, c, cfg.hover_symbols, 50);
-                let c = line!(g, 6, "Icona dell'app", "Nell'isola in alto e nel titolo del foglio");
+                let c = line!(g, 6, "Icona dell'app", "Nell'isola in alto e nel titolo del foglio", 40);
                 self.toggle_at(p, cx, c, cfg.icone_titolo, 91);
             }
             Pane::Spaces => {
@@ -988,11 +1146,11 @@ impl Settings {
                 ui::button(p, b2, "+", false, &th);
                 self.hit(b1, 61, false);
                 self.hit(b2, 60, false);
-                let c = line!(g, 1, "Tavoli dinamici", "Sempre uno vuoto in fondo; quelli vuoti si chiudono");
+                let c = line!(g, 1, "Tavoli dinamici", "Sempre uno vuoto in fondo; quelli vuoti si chiudono", 40);
                 self.toggle_at(p, cx, c, cfg.dynamic_spaces, 81);
-                let c = line!(g, 2, "Schermo intero su un tavolo proprio", "");
+                let c = line!(g, 2, "Schermo intero su un tavolo proprio", "", 40);
                 self.toggle_at(p, cx, c, cfg.full_space, 83);
-                let c = line!(g, 3, "Angolo attivo in alto a sinistra", "Apre i Tavoli");
+                let c = line!(g, 3, "Angolo attivo in alto a sinistra", "Apre i Tavoli", 40);
                 self.toggle_at(p, cx, c, cfg.hot_corner, 82);
                 p.text_fit(area.x + 4, y, th.fs_small, "Super+Tab i Tavoli, Super+Ctrl+← → il tavolo vicino", th.text2, area.w - 8, Weight::Regular);
                 y += th.fs + 12;
@@ -1006,8 +1164,7 @@ impl Settings {
                     if *c2 != cat {
                         cat = c2;
                         y += 8;
-                        p.text_b(area.x, y, th.fs, c2, th.text);
-                        y += th.fs + 10;
+                        y = gruppo::titolo(p, area.x, y, area.w, c2, &th);
                     }
                     if y > area.y - 30 && y < area.b() + 20 {
                         let kw = p.text_w(th.fs_small, k);
@@ -1028,10 +1185,10 @@ impl Settings {
                 // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
                 let c = line!(g, 1, "Forma", cx.forma.nome());
                 self.forma(p, cx, c, &cfg);
-                let c = line!(g, 2, "Dimensione del testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
-                line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
-                let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti");
+                let c = line!(g, 2, "Dimensione del testo", "");
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
+                line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata", 0);
+                let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti", 40);
                 self.toggle_at(p, cx, c, cfg.barra, 84);
             }
             Pane::Updates => {
@@ -1047,7 +1204,7 @@ impl Settings {
                 let sw = p.text_w(th.fs, &s);
                 p.text(c.r() - sw, c.y + (c.h - th.fs * 5 / 4) / 2, th.fs, &s, th.text2);
                 let st = updates::describe(&self.updates.status);
-                line!(g, 1, "Stato", &st);
+                line!(g, 1, "Stato", &st, 0);
                 let c = line!(g, 2, "Cerca aggiornamenti", if cfg.upd_anteprima { "Canale Anteprima" } else { "Canale Stabile" });
                 let ri = Rect::new(c.r() - 140, c.cy() - 13, 140, 26);
                 let (verbo, id) = match self.updates.status {
@@ -1065,52 +1222,43 @@ impl Settings {
                     self.hit(rb, 114, false);
                 }
                 let g = group!(2);
-                let c = line!(g, 0, "Aggiornamento automatico", "Controlla ogni giorno e avvisa; non riavvia mai da solo");
+                let c = line!(g, 0, "Aggiornamento automatico", "Controlla ogni giorno e avvisa; non riavvia mai da solo", 40);
                 self.toggle_at(p, cx, c, cfg.upd_auto, 112);
-                let c = line!(g, 1, "Canale Anteprima", "Versioni nuove prima, meno provate");
+                let c = line!(g, 1, "Canale Anteprima", "Versioni nuove prima, meno provate", 40);
                 self.toggle_at(p, cx, c, cfg.upd_anteprima, 115);
             }
             Pane::Security => {
                 let g = group!(2);
                 let st = if cx.has_password { "Impostata: serve per sbloccare lo schermo" } else { "Nessuna: lo schermo si sblocca con Invio" };
-                line!(g, 0, "Password di accesso", st);
-                let c = line!(g, 1, "Nuova password", "Scrivi e premi Invio o Imposta");
-                let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
-                p.rrect(fr, 6, th.sep);
-                let dots: String = self.pw.text.chars().map(|_| '•').collect();
-                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
-                let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
-                ui::button(p, ri, "Imposta", !self.pw.text.is_empty(), &th);
-                self.hit(ri, 120, false);
+                line!(g, 0, "Password di accesso", st, 0);
+                self.segreto(p, cx, Rect::new(area.x, g + rh, area.w, rh), "Nuova password", "Scrivi e premi Invio", "Imposta", 120);
                 if cx.has_password {
                     let g = group!(1);
-                    let c = line!(g, 0, "Togli la password", "Sconsigliato");
+                    let c = line!(g, 0, "Togli la password", "Sconsigliato", 96);
                     let rr = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                     ui::button(p, rr, "Togli", false, &th);
                     self.hit(rr, 121, false);
                 }
-                p.text_fit(area.x, y, th.fs_small, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", th.text2, area.w, Weight::Regular);
-                y += th.fs + 22;
+                y = gruppo::nota(p, area.x, y, area.w, "Solo l'hash Argon2id va su disco. Dopo 3 errori l'attesa raddoppia (fino a 5 minuti).", &th);
                 let g = group!(1);
-                let c = line!(g, 0, "Password trapelate: controlla anche in rete", "Spento: solo l'elenco sul dispositivo");
+                let c = line!(g, 0, "Password trapelate: controlla anche in rete", "Spento: solo l'elenco sul dispositivo", 40);
                 self.toggle_at(p, cx, c, cfg.pw_online, 620);
-                p.text_fit(area.x, y, th.fs_small, "Acceso: escono solo i primi 5 caratteri dell'impronta di ogni password (mai la password) verso api.pwnedpasswords.com.", th.text2, area.w, Weight::Regular);
-                y += th.fs + 12;
+                y = gruppo::nota(p, area.x, y, area.w, "Acceso: escono solo i primi 5 caratteri dell'impronta di ogni password (mai la password) verso api.pwnedpasswords.com.", &th);
             }
             Pane::Alerts => {
                 let g = group!(3);
-                let c = line!(g, 0, "Silenzio", "Gli avvisi restano nell'elenco, senza biglietto");
+                let c = line!(g, 0, "Silenzio", "Gli avvisi restano nell'elenco, senza biglietto", 40);
                 self.toggle_at(p, cx, c, cx.silence, 180);
                 let c = line!(g, 1, "Silenzio di notte", "Ogni giorno, in questa fascia");
                 let q = cfg.quiet;
                 self.choice(p, cx, c, &[("No", 190, q == 0), ("22-7", 191, q == 1), ("21-8", 192, q == 2), ("23-6", 193, q == 3)]);
-                line!(g, 2, "Avvisi nell'elenco", &format!("{}", cx.notifs));
+                line!(g, 2, "Avvisi nell'elenco", &format!("{}", cx.notifs), 0);
             }
             Pane::Network => {
                 let schede = crate::net::schede();
                 if schede.is_empty() {
                     let g = group!(1);
-                    line!(g, 0, "Nessuna rete collegata", "Collega un cavo o scegli una rete Wi-Fi");
+                    line!(g, 0, "Nessuna rete collegata", "Collega un cavo o scegli una rete Wi-Fi", 0);
                 } else {
                     let g = group!(schede.len() as i32);
                     for (k, sc) in schede.iter().enumerate() {
@@ -1121,7 +1269,7 @@ impl Settings {
                         if let Some(d) = sc.dns {
                             sub = format!("{sub} · DNS {}", crate::net::ip(d));
                         }
-                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Scheda", &format!("{} · {sub}", sc.nome));
+                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Scheda", &format!("{} · {sub}", sc.nome));
                     }
                 }
                 // Rete unica: le schede lavorano insieme, il traffico lo divide il kernel.
@@ -1129,54 +1277,120 @@ impl Settings {
                 if !vie.is_empty() {
                     let g = group!(vie.len() as i32 + 1);
                     let rie = crate::net::riepilogo(&vie).unwrap_or_else(|| String::from("Una scheda attiva: le altre subentrano se cade"));
-                    line!(g, 0, "Rete unica", &rie);
+                    line!(g, 0, "Rete unica", &rie, 0);
                     for (k, v) in vie.iter().enumerate() {
-                        self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), "Via", &crate::net::descrivi(v));
+                        self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), 0, "Via", &crate::net::descrivi(v));
                     }
                 }
-                let senza = crate::net::senza_driver();
-                if !senza.is_empty() {
-                    let n = senza.len().min(6) as i32;
-                    let g = group!(n);
-                    for (k, t) in senza.iter().take(n as usize).enumerate() {
-                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Senza driver", t);
-                    }
-                }
-                if crate::net::ha_wifi() {
+                let bottone = |c: Rect| Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                if crate::wifi::c_e() {
+                    y = gruppo::titolo(p, area.x, y, area.w, "Wi-Fi", &th);
                     let reti = core::mem::take(&mut self.reti);
+                    self.wifi = crate::wifi::stato();
+                    if let Some(s) = &self.wifi {
+                        let testo = format!("{} · {}", s.rete, crate::lang::tr(s.testo()));
+                        let g = group!(1);
+                        let c = line!(g, 0, "Rete scelta", &testo, 96);
+                        let b = bottone(c);
+                        ui::button(p, b, "Scollega", false, &th);
+                        self.hit(b, 602, false);
+                    }
+                    let ora = self.wifi.as_ref().filter(|s| s.collegata).map(|s| s.rete.clone());
                     let esito = self.esito.clone();
                     let g = group!(1);
-                    let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() });
-                    let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
-                    ui::button(p, b, "Cerca", reti.is_empty(), &th);
-                    self.hit(b, 600, false);
+                    let c = line!(g, 0, "Reti Wi-Fi", if esito.is_empty() { "Cerca le reti vicine" } else { esito.as_str() }, 96);
+                    if self.radio.is_none() {
+                        let b = bottone(c);
+                        ui::button(p, b, "Cerca", reti.is_empty(), &th);
+                        self.hit(b, 600, false);
+                    }
                     if !reti.is_empty() {
                         let n = reti.len().min(8) as i32;
                         let g = group!(n);
                         for k in 0..n as usize {
                             let r = &reti[k];
-                            let sub = format!("{} · canale {} · {} dBm{}{}", r.nome, r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
+                            let sub = format!("{}canale {} · {} dBm{}{}", if ora.as_ref() == Some(&r.nome) { "collegata · " } else { "" }, r.canale, r.segnale, if r.protetta { " · con password" } else { "" }, if r.ok { "" } else { " · non supportata" });
                             let row = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
-                            self.row(p, cx, row, "Rete", &sub);
+                            self.rows.push(row);
+                            let v = Riga::new(&r.nome, sub).vera().segno(Segno::Sym(Sym::Wifi));
+                            gruppo::riga(p, cx.icons, row, &if r.ok { v.scelta(self.rete == Some(k)) } else { v }, &th);
                             if r.ok {
                                 self.hit(row, 2000 + k as u16, self.rete == Some(k));
                             }
                         }
-                        if let Some(r) = self.rete.and_then(|k| reti.get(k)) {
+                        if let Some(r) = self.rete.filter(|_| self.radio.is_none()).and_then(|k| reti.get(k)) {
                             let g = group!(1);
-                            let c = line!(g, 0, "Collegati a questa rete", &format!("{} · {}", r.nome, if !r.protetta { "rete aperta" } else if crate::password_dati::wifi_password(&r.nome).is_some() { "password salvata: premi Invio" } else { "scrivi la password e premi Invio" }));
+                            let row = Rect::new(area.x, g, area.w, rh);
                             if r.protetta {
-                                let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
-                                p.rrect(fr, 6, th.sep);
-                                let dots: String = self.pw.text.chars().map(|_| '•').collect();
-                                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                                let nota = if crate::password_dati::wifi_password(&r.nome).is_some() { "Password salvata: premi Invio" } else { "Scrivi la password e premi Invio" };
+                                self.segreto(p, cx, row, "Password della rete", nota, "Collega", 601);
+                            } else {
+                                let c = self.row(p, cx, row, 96, "Collegati a questa rete", "Rete aperta");
+                                let b = bottone(c);
+                                ui::button(p, b, "Collega", true, &th);
+                                self.hit(b, 601, false);
                             }
-                            let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
-                            ui::button(p, b, "Collega", true, &th);
-                            self.hit(b, 601, false);
                         }
                     }
                     self.reti = reti;
+                }
+                y = gruppo::titolo(p, area.x, y, area.w, "VPN", &th);
+                if let Some(v) = crate::vpn::get() {
+                    let g = group!(3);
+                    let c = line!(g, 0, "VPN WireGuard", &format!("{} · {}", v.nome, crate::vpn::descrivi()), 40);
+                    self.toggle_at(p, cx, c, v.accesa, VPN);
+                    if v.conf.intera() {
+                        let c = line!(g, 1, "Per tutte le app", "Anche quelle su «Tutte»; se cade, restano senza rete", 40);
+                        self.toggle_at(p, cx, c, v.tutto, 631);
+                    } else {
+                        line!(g, 1, "Solo per queste reti", &crate::vpn::dove(&v.conf), 0);
+                    }
+                    let c = line!(g, 2, "Togli la VPN", if self.vpn_via { "Sicuro? La chiave si cancella" } else { "Per metterne un'altra" }, 96);
+                    let b = bottone(c);
+                    ui::button(p, b, if self.vpn_via { "Sì, togli" } else { "Togli" }, self.vpn_via, &th);
+                    self.hit(b, 632, false);
+                } else {
+                    let file = vpn_file(cx.fs);
+                    let g = group!(file.len() as i32 + 1);
+                    let c = line!(g, 0, "Nessuna VPN", if self.vpn_err.is_empty() { "Il file .conf va nei Documenti, o incollato qui" } else { self.vpn_err }, 96);
+                    let b = bottone(c);
+                    ui::button(p, b, "Incolla", false, &th);
+                    self.hit(b, 633, false);
+                    for (k, &f) in file.iter().enumerate() {
+                        let c = line!(g, k as i32 + 1, "File trovato", &cx.fs.node(f).name.clone(), 96);
+                        let b = bottone(c);
+                        ui::button(p, b, "Usa", true, &th);
+                        self.hit(b, VPN_FILE + k as u16, false);
+                    }
+                }
+                // Rete per app: su quali schede può uscire ognuna.
+                let app = reti_app(cx.fs, &cfg);
+                y = gruppo::titolo(p, area.x, y, area.w, "Rete per app", &th);
+                let g = group!(app.len() as i32);
+                for (k, (nome, chi, cosa)) in app.iter().enumerate() {
+                    let c = line!(g, k as i32, nome, cosa);
+                    let ora = crate::vie::get(chi);
+                    let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * N_VIE + i) as u16, s.0 == ora)).collect();
+                    // Cinque scelte: la zona si allarga verso l'etichetta, se c'è posto.
+                    let largo = (area.w - c.w - 200).clamp(0, 134);
+                    // Finestra stretta (480×272, telefono): un pulsante con la scelta di adesso, che passa alla dopo.
+                    if c.w + largo < 300 {
+                        let i = ora as usize;
+                        let b = Rect::new(c.r() - 110.min(c.w), c.cy() - 13, 110.min(c.w), 26);
+                        ui::button(p, b, crate::vie::SCELTE[i].1, false, &th);
+                        self.hit(b, VIE + (k * N_VIE + (i + 1) % N_VIE) as u16, false);
+                        continue;
+                    }
+                    self.choice(p, cx, Rect::new(c.x - largo, c.y, c.w + largo, c.h), &v);
+                }
+                y = gruppo::nota(p, area.x, y, area.w, "Vale per le connessioni nuove. Con Cavo, Wi-Fi e VPN l'app usa solo quella: se manca, resta senza rete.", &th);
+                let senza = crate::net::senza_driver();
+                if !senza.is_empty() {
+                    let n = senza.len().min(6) as i32;
+                    let g = group!(n);
+                    for (k, t) in senza.iter().take(n as usize).enumerate() {
+                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), 0, "Senza driver", t);
+                    }
                 }
             }
             Pane::Messages => {
@@ -1187,15 +1401,15 @@ impl Settings {
                 let opts: Vec<(String, u16, bool)> = v.iter().enumerate().map(|(i, &n)| (format!("{n}"), 610 + i as u16, n == m)).collect();
                 let o: Vec<(&str, u16, bool)> = opts.iter().map(|(a, b, c)| (a.as_str(), *b, *c)).collect();
                 self.choice(p, cx, c, &o);
-                line!(g, 1, "Più corto = più rapido, più lungo = meno rumore", "Tra intervalli diversi ci si incontra a quello più lungo");
+                line!(g, 1, "Più corto = più rapido, più lungo = meno rumore", "Tra intervalli diversi ci si incontra a quello più lungo", 0);
                 let g = group!(4);
                 let nodes = crate::messaggi_dati::nodes().len();
-                let c = line!(g, 0, "Modo Fantasma", if nodes < 3 { "Servono almeno 3 nodi: nessuno è elencato" } else { "Le buste e i ritiri passano da 3 nodi, con ritardi" });
+                let c = line!(g, 0, "Modo Fantasma", if nodes < 3 { "Servono almeno 3 nodi: nessuno è elencato" } else { "Le buste e i ritiri passano da 3 nodi, con ritardi" }, 40);
                 self.toggle_at(p, cx, c, crate::messaggi_dati::ghost(), 621);
                 let relay = crate::messaggi_dati::relay().map_or(String::from("nessuno"), |(i, port)| format!("{}.{}.{}.{}:{port}", i[0], i[1], i[2], i[3]));
-                line!(g, 1, "Relay", &relay);
-                line!(g, 2, "Nodi Fantasma", &format!("{nodes} in /Library/MessagesNodes"));
-                line!(g, 3, "Dispositivi collegati", &format!("{} (si collegano da Messaggi con /collega)", crate::messaggi_dati::devices()));
+                line!(g, 1, "Relay", &relay, 0);
+                line!(g, 2, "Nodi Fantasma", &format!("{nodes} in /Library/MessagesNodes"), 0);
+                line!(g, 3, "Dispositivi collegati", &format!("{} (si collegano da Messaggi con /collega)", crate::messaggi_dati::devices()), 0);
             }
             Pane::Disks => {
                 let ids = cx.fs.all_of(cx.fs.home, |_| true);
@@ -1204,70 +1418,63 @@ impl Settings {
                 let versioni: usize = files.iter().map(|&i| cx.fs.seals_of(i).len()).sum();
                 let vecchie = cx.fs.prunable();
                 let g = group!(4);
-                line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
-                line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
-                line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
-                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 170, false);
+                line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)), 0);
+                line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"), 0);
+                line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi", 0);
+                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 172, false);
                 let (l, sub) = if self.prune {
                     ("Premi ancora per togliere", format!("{vecchie} versioni: resta l'ultima di ogni foglio"))
                 } else {
                     ("Togli le versioni vecchie", format!("{vecchie} da togliere: resta l'ultima di ogni foglio"))
                 };
-                line!(g, 3, l, &sub);
+                line!(g, 3, l, &sub, 0);
                 if vecchie > 0 || self.prune {
                     self.hit(Rect::new(area.x, g + 3 * rh, area.w, rh), 181, false);
                 }
             }
             Pane::Privacy => {
-                let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
-                    .flat_map(|i| (0..9).map(move |b| (i, 1u32 << b)))
-                    .filter(|&(i, b)| crate::apps::iso::wants(i as u8) & b & !haiku_caps::Caps::FREE.bits() != 0)
-                    .collect();
+                let rows = permessi(cx.fs);
                 if rows.is_empty() {
                     let g = group!(1);
-                    line!(g, 0, "Nessuna app ha chiesto permessi", "Schermo e tastiera sono liberi per ogni app");
+                    line!(g, 0, "Nessuna app ha chiesto permessi", "Schermo e tastiera sono liberi per ogni app", 0);
                 } else {
                     let g = group!(rows.len() as i32);
-                    for (k, &(i, b)) in rows.iter().enumerate() {
-                        let name = crate::apps::iso::PROGS[i].title;
-                        let c = line!(g, k as i32, name, crate::perms::names(b)[0]);
-                        self.toggle_at(p, cx, c, crate::perms::get(name).1 & b != 0, 200 + i as u16 * 8 + b.trailing_zeros() as u16);
+                    for (k, (name, chiave, b)) in rows.iter().enumerate() {
+                        let c = line!(g, k as i32, name, crate::perms::names(*b)[0], 40);
+                        self.toggle_at(p, cx, c, crate::perms::get(chiave).1 & b != 0, 3000 + k as u16);
                     }
                 }
-                p.text_fit(area.x, y, th.fs_small, "Un permesso tolto vale subito; senza background l'app ridotta si ferma.", th.text2, area.w, Weight::Regular);
-                y += th.fs + 12;
+                y = gruppo::nota(p, area.x, y, area.w, "Un permesso tolto vale subito; senza background l'app ridotta si ferma.", &th);
             }
             // Le scelte fatte con «Apri con ›» e «Usa sempre»: si vedono e si tolgono qui.
             Pane::Apps => {
                 let v = cx.predefinite.to_vec();
                 let g = group!(v.len().max(1) as i32);
                 if v.is_empty() {
-                    line!(g, 0, "Ogni file si apre con l'app del sistema", "Si cambia col tasto destro sul file: Apri con › Usa sempre");
+                    line!(g, 0, "Ogni file si apre con l'app del sistema", "Si cambia col tasto destro sul file: Apri con › Usa sempre", 0);
                 }
                 let say = crate::lang::say;
                 for (k, (e, a)) in v.iter().enumerate() {
                     let r = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
-                    self.rows.push(r);
                     let (cw, t) = (206.min(r.w / 2), if e.is_empty() { say("File senza estensione", "Files without an extension").into() } else { say("File .%", ".% files").replace('%', e) });
-                    p.text_fit(r.x + 14, r.y + 6, th.fs, &t, th.text, r.w - cw - 28, Weight::Regular);
-                    p.text_fit(r.x + 14, r.y + 10 + th.fs, th.fs_small, &say("Si aprono con %", "Open with %").replace('%', crate::lang::tr(a.name())), th.text2, r.w - cw - 28, Weight::Regular);
-                    self.choice(p, cx, Rect::new(r.r() - cw - 14, r.y, cw, r.h), &[("Usa quella del sistema", 700 + k as u16, false)]);
+                    self.rows.push(r);
+                    let con = say("Si aprono con %", "Open with %").replace('%', crate::lang::tr(a.name()));
+                    let c = gruppo::riga(p, cx.icons, r, &Riga::new(t, con).fine(Fine::Posto(cw)), &th);
+                    self.choice(p, cx, c, &[("Usa quella del sistema", 700 + k as u16, false)]);
                 }
             }
             Pane::Configurator => {
-                p.text_fit(area.x, y, th.fs_small, "Scelte del configuratore incorporate (design/configurator/defaults.json)", th.text2, area.w, Weight::Regular);
-                y += th.fs + 12;
+                y = gruppo::nota(p, area.x, y, area.w, "Scelte del configuratore incorporate (design/configurator/defaults.json)", &th);
                 let mut cat = "";
                 for (_, c, q, a) in QUESTIONS.iter() {
                     if *c != cat {
                         cat = c;
                         y += 6;
-                        p.text_b(area.x, y, th.fs, c, th.text);
-                        y += th.fs + 8;
+                        y = gruppo::titolo(p, area.x, y, area.w, c, &th);
                     }
                     if y > area.y - 40 && y < area.b() + 20 {
                         p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
-                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Medium);
+                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Regular);
                     }
                     y += th.fs_small + 8;
                 }
@@ -1289,16 +1496,16 @@ impl Settings {
             (_, Some(i)) => h[(i as i32 + d).clamp(0, h.len() as i32 - 1) as usize].0,
             _ => h[if d < 0 { 0 } else { h.len() - 1 }].0,
         };
-        self.apply(cx, id);
+        self.act(cx, id);
     }
 
     /// Invio o Spazio sulla riga col fuoco: interruttore e pulsante, o la scelta dopo (col giro).
     fn press(&mut self, cx: &mut Ctx, f: usize) {
         let h: Vec<(u16, bool)> = self.hits.iter().filter(|h| h.3 == f).map(|h| (h.1, h.2)).collect();
         if let Some(i) = h.iter().position(|h| h.1).filter(|_| h.len() > 1) {
-            self.apply(cx, h[(i + 1) % h.len()].0);
+            self.act(cx, h[(i + 1) % h.len()].0);
         } else if let Some(&(id, _)) = h.last() {
-            self.apply(cx, id);
+            self.act(cx, id);
         }
     }
     /// Tasti: nell'apertura Cerca, frecce tra le caselle o i risultati, Invio apre; nel pannello
@@ -1330,16 +1537,13 @@ impl Settings {
                 Key::Up => self.sel = self.sel.saturating_sub(cols),
                 Key::Enter if typed => self.act(cx, FOUND + self.sel as u16),
                 Key::Enter => self.act(cx, 1000 + self.sel as u16),
-                Key::Esc if typed => {
-                    self.q.set("");
-                    self.refind();
+                Key::Esc if typed => self.cerca_key(cx, k, m),
+                // Scrivere accende la Cerca del titolo.
+                Key::Char(c) if !m.cmd() && !m.alt && c != ' ' => {
+                    cx.reqs.push(Req::Cerca(true));
+                    self.cerca_key(cx, k, m);
                 }
-                _ => {
-                    if !self.q.key(k, m) {
-                        return false;
-                    }
-                    self.refind();
-                }
+                _ => return false,
             }
             return true;
         }
@@ -1417,7 +1621,8 @@ impl App for Settings {
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
         }
-        let sb = if self.home || !crate::stile::lato_a_fianco(r.w) { 0 } else { ui::LATO };
+        self.larga = crate::stile::lato_a_fianco(r.w);
+        let sb = ui::larghi(p, r.w, [!self.home && self.larga && !self.chiusa, false])[0];
         self.hits.clear();
         self.lato.togli();
         if sb > 0 {
@@ -1466,6 +1671,9 @@ impl App for Settings {
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
     }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [(!self.home && self.larga).then_some((SIDE, !self.chiusa)), None, None]
+    }
     fn head(&self) -> Vec<MenuItem> {
         if self.home {
             if self.wizard < 5 {
@@ -1477,8 +1685,44 @@ impl App for Settings {
         vec![
             MenuItem::new("Indietro", "Esc", ALL).sym(Sym::Back),
             MenuItem::new("Predefiniti", "", DEFAULTS).sym(Sym::Undo).enabled(!self.changed.is_empty()),
-            MenuItem::new("Cerca", "Ctrl F", SEARCH).sym(Sym::Search),
         ]
+    }
+    fn campi(&mut self) -> Vec<&mut ui::TextField> {
+        alloc::vec![&mut self.pw]
+    }
+    fn cerca(&self) -> Option<(ui::TextField, String)> {
+        let stato = match self.found.len() {
+            _ if self.q.text.is_empty() => String::new(),
+            0 => crate::lang::say("Nessun risultato", "No results").into(),
+            n => format!("{n} {}", crate::lang::say(if n == 1 { "trovata" } else { "trovate" }, "found")),
+        };
+        (!self.home || self.wizard == 5).then(|| (self.q.clone(), stato))
+    }
+    fn cerca_mut(&mut self) -> Option<&mut ui::TextField> {
+        Some(&mut self.q)
+    }
+    /// I risultati prendono il posto del pannello; Esc rimette quello di prima.
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        match k {
+            Key::Esc => {
+                self.q.set("");
+                self.refind();
+                if let Some(pn) = self.da.take() {
+                    self.open(pn, "");
+                }
+            }
+            Key::Down | Key::Up | Key::Enter => {
+                self.keys(cx, k, m);
+            }
+            _ if self.q.key(k, m) => {
+                if !self.home {
+                    (self.da, self.home) = (Some(self.pane), true);
+                }
+                self.scroll = 0;
+                self.refind();
+            }
+            _ => {}
+        }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         self.kbd = false;
@@ -1513,12 +1757,13 @@ impl App for Settings {
         self.scroll = (self.scroll - d * 16).clamp(0, max);
     }
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let radio = self.radio_tick();
         match self.updates.status {
             Status::Working(false) => self.updates.status = Status::Working(true),
             Status::Working(true) => {
                 self.updates.install(cx.cfg.upd_anteprima);
             }
-            _ => return false,
+            _ => return radio,
         }
         true
     }
@@ -1551,12 +1796,18 @@ impl App for Settings {
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let panes = PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(!self.home && p.0 == self.pane));
-        let tail = [MenuItem::sep(), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
-        vec![("Vista", core::iter::once(MenuItem::new("Tutte le impostazioni", "Esc", ALL)).chain(panes).chain(tail).collect())]
+        let tail = [MenuItem::sep(), MenuItem::new("Barra laterale", "F9", SIDE).on(!self.chiusa).enabled(!self.home && self.larga), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
+        let su = [MenuItem::new("Cerca", "Ctrl F", SEARCH), MenuItem::new("Tutte le impostazioni", "Esc", ALL)];
+        vec![("Vista", su.into_iter().chain(panes).chain(tail).collect())]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         self.act(cx, id);
     }
+}
+
+/// Dove si preme il comando `id`, dopo un disegno (anteprime e prove).
+pub fn dove(s: &Settings, id: u16) -> Option<(i32, i32)> {
+    s.hits.iter().find(|h| h.1 == id).map(|h| (h.0.cx(), h.0.cy()))
 }
 
 /// Per i test: apre un pannello.

@@ -1,6 +1,6 @@
 //! Haiku Studio a schermo intero (`studio/`): editor di giochi e gioco, si apre e chiude con F6.
 //! La sessione (editor, gioco, ritmo, musica) è `haiku_studio::shell::Shell`; qui solo ciò che è
-//! del kernel: tastiera e mouse PS/2, schermo, scheda audio AC97 e file system Kintsugi.
+//! del kernel: tastiera e mouse PS/2, schermo, suono e file system Kintsugi.
 //! Parte con il gioco demo "Il Faro di Sale"; Ctrl+O passa all'altro demo ("Terre del Fiume",
 //! strategia e città in vista isometrica). F5 gioca dal cursore, F9 dall'inizio; in gioco F5 o F4
 //! tornano all'editor. Il salvataggio va in `/documenti` (senza disco, sulla seriale).
@@ -33,15 +33,15 @@ pub struct Studio {
     my: i32,
     w: i32,
     h: i32,
-    card: Option<crate::ac97::MkAudio>,
+    card: Option<crate::snd::Out>,
     /// Gioco demo caricato (indice in `DEMOS`).
     demo: usize,
 }
 
 impl Studio {
     pub fn new(w: i32, h: i32) -> Box<Studio> {
-        let card = crate::ac97::probe().map(crate::ac97::MkAudio::new);
-        let mut sh = Shell::new(project(0), w, h, crate::ac97::RATE, timer::now_us());
+        let card = crate::snd::Out::new();
+        let mut sh = Shell::new(project(0), w, h, crate::snd::RATE, timer::now_us());
         // Ogni passo di annulla è una copia del progetto: nel heap da 2 MB ne teniamo pochi.
         sh.set_undo(6);
         sh.cursor = true;

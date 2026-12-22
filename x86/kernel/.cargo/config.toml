@@ -1,7 +1,13 @@
+# Il bersaglio è quello dei kernel di serie (`x86_64-unknown-none`), ma con SSE2: virgola mobile e registri
+# vettoriali del processore (src/fpu.rs). `core` e `alloc` si compilano insieme al kernel con le stesse
+# regole: serve `RUSTC_BOOTSTRAP=1` (lo mette `x86/scripts/build.sh`, docs/build-kernel.md).
 [build]
-target = "x86_64-unknown-none"
+target = "x86_64-haikuos.json"
 
-[target.x86_64-unknown-none]
-# Il kernel non usa SSE: le librerie di crittografia vanno nella versione software
-# (con le istruzioni vettoriali il compilatore si blocca su questo target).
-rustflags = ["-C", "relocation-model=static", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft", "--cfg", "poly1305_force_soft", "--cfg", "chacha20_force_soft", "--cfg", 'curve25519_dalek_backend="serial"']
+[unstable]
+json-target-spec = true
+build-std = ["core", "alloc"]
+
+[target.x86_64-haikuos]
+# Ogni salto indiretto passa da `__x86_indirect_thunk_r11` (src/spectre.rs).
+rustflags = ["--cfg", 'curve25519_dalek_backend="serial"', "-Zretpoline-external-thunk"]

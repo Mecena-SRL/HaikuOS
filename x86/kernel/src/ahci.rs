@@ -309,14 +309,14 @@ pub fn probe() -> u32 {
         return 0;
     };
     // BAR5 (ABAR): registri del controller, in memoria.
-    let abar = (pci::read(d.bus, d.dev, d.func, 0x24) & 0xFFFF_FFF0) as usize;
+    let abar = (pci::read(d.bus, d.dev, d.func, 0x24) & 0xFFFF_FFF0) as u64;
     // Abilita memoria (bit 1) e bus master (bit 2); interrupt INTx spenti (bit 10).
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
     pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | 0b110 | 1 << 10);
-    if abar == 0 || !blkdev::reach(abar as u64, 0x1100) {
+    let Some(abar) = blkdev::window(abar, 0x1100) else {
         console::puts("[ahci] BAR5 non valido\n");
         return 0;
-    }
+    };
     let hba = Mmio(abar);
     let mut dischi = 0;
     // GHC.AE: abilita la modalità AHCI.

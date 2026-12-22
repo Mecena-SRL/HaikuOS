@@ -12,6 +12,7 @@
 //! testabile sull'host. Ciò che non è provato su hardware vero è **da verificare**.
 #![cfg_attr(not(test), no_std)]
 
+pub mod apps;
 pub mod boot;
 pub mod catalog;
 #[rustfmt::skip]
@@ -23,7 +24,9 @@ pub mod feat;
 pub mod ident;
 pub mod numa;
 pub mod pkg;
+pub mod run;
 pub mod topo;
+pub mod vuln;
 
 /// Architettura dell'insieme di istruzioni.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

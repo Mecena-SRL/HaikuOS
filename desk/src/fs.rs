@@ -5,6 +5,7 @@ use crate::art::Scene;
 use crate::icons::Sym;
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 pub type Id = usize;
@@ -34,7 +35,8 @@ pub enum Kind {
     Folder,
     /// `cap` > 0: istantanea dello schermo (`Fs::captures[cap - 1]`), altrimenti foto generata.
     Image { scene: Scene, seed: u32, w: u32, h: u32, cap: u32 },
-    Audio { title: String, artist: String, album: String, secs: u32, seed: u32 },
+    /// `dati`: i byte del file. Vuoto: un brano d'esempio, che il sistema compone da sé (`brani`).
+    Audio { title: String, artist: String, album: String, secs: u32, seed: u32, dati: Arc<[u8]> },
     /// `cap` > 0: registrazione dello schermo, `frames` fotogrammi da `Fs::captures[cap - 1]`.
     Video { scene: Scene, seed: u32, secs: u32, cap: u32, frames: u32 },
     Text(String),
@@ -82,6 +84,7 @@ impl Node {
             Kind::Code(_) => "Codice sorgente",
             Kind::Rich(_) => "Documento",
             Kind::Office(_) if self.name.ends_with(".pdf") => "Documento PDF",
+            Kind::Office(_) if crate::pacchetti::est(&self.name).is_some() => "Applicazione",
             Kind::Office(_) if self.name.rsplit_once('.').is_some_and(|x| x.1.eq_ignore_ascii_case("zip")) => "Archivio ZIP",
             Kind::Office(_) => "Documento Office",
             Kind::Doc => "Documento",
@@ -127,10 +130,26 @@ pub struct Fs {
     pub meta: BTreeMap<Id, crate::importa::PhotoMeta>,
     /// Ultimi file aperti (più recenti in fondo).
     pub recents: Vec<Id>,
+    /// Quando si è aperto un file (minuti dal 1/1/2026).
+    visti: BTreeMap<Id, u32>,
     /// Contatore di modifiche: le viste lo confrontano per aggiornarsi.
     pub gen: u32,
-    /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 8 per file.
+    /// Sigilli: versioni fissate dei documenti (Ctrl+S, chiusura), al massimo 16 per file; come restano dopo lo
+    /// spegnimento lo sa `sigilli.rs`.
     pub seals: Vec<(Id, u32, Kind)>,
+    /// L'impronta dei sigilli com'erano quando si sono scritti sul disco.
+    pub(crate) seals_scritti: u64,
+    /// App installate, aperte senza installarle, e pacchetti in Applicazioni che la verifica ha
+    /// rifiutato (`pacchetti`).
+    pub installate: Vec<crate::pacchetti::Installata>,
+    /// App appena messe da `pacchetti::metti`, da dire alla scrivania.
+    pub messe: Vec<u8>,
+    pub prove: Vec<(u8, Id)>,
+    pub rifiutate: Vec<(Id, u32)>,
+    /// Chi usa il computer non è un amministratore: Applicazioni si guarda e basta.
+    pub sola_lettura: bool,
+    /// Messa dall'installer (`pacchetti::installa`), che ha già chiesto a un amministratore.
+    pub approvata: Option<Id>,
 }
 
 /// Formatta una dimensione in byte ("1,2 MB").
@@ -218,7 +237,7 @@ impl Default for Fs {
 impl Fs {
     pub fn empty() -> Fs {
         let root = Node { name: "HaikuOS".into(), kind: Kind::Folder, parent: ROOT, size: 0, mtime: 0, tags: 0, rating: 0, note: String::new(), fav: false, from: None };
-        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new() }
+        Fs { nodes: alloc::vec![Some(root)], home: 0, desktop: 0, docs: 0, downloads: 0, pictures: 0, music: 0, movies: 0, apps: 0, trash: 0, recents: Vec::new(), visti: BTreeMap::new(), captures: Vec::new(), meta: BTreeMap::new(), gen: 0, seals: Vec::new(), seals_scritti: 0, installate: Vec::new(), messe: Vec::new(), prove: Vec::new(), rifiutate: Vec::new(), sola_lettura: false, approvata: None }
     }
 
     /// File system di esempio: cartelle dell'utente con foto, musica, filmati e documenti.
@@ -240,8 +259,9 @@ impl Fs {
         fs.music = fs.mk(h, "Music", now - 5 * 1440);
         fs.movies = fs.mk(h, "Movies", now - 9 * 1440);
         fs.trash = fs.mk(h, ".Trash", now - 1440);
-        for (i, n) in ["File", "Foto", "Musica", "Anteprima", "Terminale", "Impostazioni", "Testo", "Calcolatrice"].iter().enumerate() {
-            fs.add(fs.apps, n, Kind::App(i as u8), 2_400_000 + i as u64 * 310_000, now - 30 * 1440);
+        // Il posto unico delle app: quelle del sistema qui, quelle installate accanto (`pacchetti`).
+        for (i, a) in crate::app::ALL_APPS.iter().enumerate() {
+            fs.add(fs.apps, a.name(), Kind::App(i as u8), 0, now - 30 * 1440);
         }
         fs.add(sys, "kernel.bin", Kind::Archive, 1_079_264, now - 2 * 1440);
         let prefs = fs.mk(lib, "Preferences", now - 60 * 1440);
@@ -297,9 +317,9 @@ impl Fs {
             let secs = 150 + (i as u32 * 37) % 140;
             fs.add(
                 album,
-                &alloc::format!("{:02} {}.flac", i % 4 + 1, t),
-                Kind::Audio { title: t.to_string(), artist: a.to_string(), album: al.to_string(), secs, seed: (i % 7) as u32 },
-                secs as u64 * 110_000,
+                &alloc::format!("{:02} {}.mid", i % 4 + 1, t),
+                Kind::Audio { title: t.to_string(), artist: a.to_string(), album: al.to_string(), secs, seed: (i % 7) as u32, dati: Arc::default() },
+                secs as u64 * 110,
                 now - (40 + i as u32) * 1440,
             );
         }
@@ -314,6 +334,7 @@ impl Fs {
         fs.add(fs.docs, "Bilancio 2026.ods", Kind::Doc, 48_210, now - 6 * 1440);
         fs.add(fs.docs, "Presentazione.odp", Kind::Doc, 1_820_000, now - 12 * 1440);
         fs.add(progetti, "main.rs", Kind::Code(MAIN_RS.into()), MAIN_RS.len() as u64, now - 8 * 1440);
+        fs.add(progetti, "haiku.js", Kind::Code(HAIKU_JS.into()), HAIKU_JS.len() as u64, now - 8 * 1440);
         fs.add(progetti, "note.md", Kind::Text("# Note\n\nIl monolite fa solo quattro cose:\nconta, verifica, smista, concede.\n".into()), 92, now - 9 * 1440);
         // Appunti (docs/appunti.md): note Markdown d'esempio.
         for (dir, n, t) in [(fs.docs, "Benvenuto in Appunti.md", APPUNTI_BENVENUTO), (progetti, "Progetto Alba.md", APPUNTI_ALBA), (progetti, "Sito nuovo.md", APPUNTI_SITO), (progetti, "Mostra di primavera.md", APPUNTI_MOSTRA), (fs.docs, "Lavagna dei progetti.md", APPUNTI_BACHECA), (fs.docs, "Idee per Alba.canvas", APPUNTI_IDEE), (fs.docs, "Negozio.hbase", NEGOZIO)] {
@@ -345,6 +366,8 @@ impl Fs {
     }
 
     pub fn add(&mut self, parent: Id, name: &str, kind: Kind, size: u64, mtime: u32) -> Id {
+        // Un brano che arriva a byte (scaricato, estratto da un archivio) è subito un brano.
+        let kind = if let Kind::Office(b) = kind { crate::suono::riconosci(name, b) } else { kind };
         self.nodes.push(Some(Node { name: name.into(), kind, parent, size, mtime, tags: 0, rating: 0, note: String::new(), fav: false, from: None }));
         self.gen += 1;
         self.nodes.len() - 1
@@ -352,6 +375,14 @@ impl Fs {
 
     pub fn get(&self, id: Id) -> Option<&Node> {
         self.nodes.get(id).and_then(|n| n.as_ref())
+    }
+    /// I byte di un documento; niente per le altre cose.
+    pub fn testo(&self, id: Id) -> &[u8] {
+        match self.get(id).map(|n| &n.kind) {
+            Some(Kind::Text(t) | Kind::Code(t) | Kind::Rich(t)) => t.as_bytes(),
+            Some(Kind::Office(b)) => b,
+            _ => &[],
+        }
     }
     pub fn node(&self, id: Id) -> &Node {
         self.get(id).expect("nodo")
@@ -403,6 +434,11 @@ impl Fs {
 
     pub fn trash_items(&self) -> Vec<Id> {
         self.nodes.iter().enumerate().filter(|(_, n)| n.as_ref().map_or(false, |n| n.parent == self.trash && self.trash != 0)).map(|(i, _)| i).collect()
+    }
+
+    /// Buttato: si può rimettere dov'era.
+    pub fn nel_cestino(&self, id: Id) -> bool {
+        self.trash != 0 && self.node(id).parent == self.trash
     }
 
     /// Dimensione (somma per le cartelle).
@@ -504,9 +540,29 @@ impl Fs {
         self.known(id).map(|k| k.2)
     }
 
-    /// Nome visibile: tradotto per le cartelle di sistema.
+    /// Nome visibile: tradotto per le cartelle di sistema, senza estensione per le app installate.
     pub fn label(&self, id: Id) -> &str {
-        self.known(id).map_or(&self.node(id).name, |k| k.1)
+        let n = &self.node(id).name;
+        match self.node(id).kind {
+            Kind::App(i) => crate::app::AppKind::from_index(i).name(),
+            Kind::Office(_) if crate::pacchetti::di(self, id).is_some() => n.rsplit_once('.').map_or(n, |x| x.0),
+            _ => self.known(id).map_or(n, |k| k.1),
+        }
+    }
+
+    /// Perché `id` non si può togliere, spostare o rinominare, se non si può: le cartelle di
+    /// sistema, le app del sistema e, per chi non è amministratore, quelle installate.
+    pub fn bloccato(&self, id: Id) -> Option<&'static str> {
+        let n = self.get(id)?;
+        if id == ROOT || self.glyph(id).is_some() {
+            Some("Cartella di sistema")
+        } else if n.parent == self.apps && matches!(n.kind, Kind::App(_)) {
+            Some("Fa parte di HaikuOS: non si toglie")
+        } else if self.sola_lettura && (n.parent == self.apps || crate::pacchetti::di(self, id).is_some()) {
+            Some("Serve un amministratore")
+        } else {
+            None
+        }
     }
 
     pub fn display_name(&self, id: Id) -> String {
@@ -560,8 +616,11 @@ impl Fs {
         if name.is_empty() || name.contains('/') {
             return Err("Nome non valido");
         }
-        if self.glyph(id).is_some() {
-            return Err("Cartella di sistema");
+        if let Some(e) = self.bloccato(id) {
+            return Err(e);
+        }
+        if crate::pacchetti::di(self, id).is_some() {
+            return Err("Il nome lo dà l'app");
         }
         let p = self.node(id).parent;
         if let Some(o) = self.lookup(p, name) {
@@ -573,10 +632,13 @@ impl Fs {
         Ok(())
     }
 
-    /// Sposta nel cestino ricordando l'origine.
-    pub fn trash_it(&mut self, id: Id) {
-        if id == ROOT || self.glyph(id).is_some() || self.node(id).parent == self.trash {
-            return;
+    /// Sposta nel cestino ricordando l'origine; un'app così si disinstalla.
+    pub fn trash_it(&mut self, id: Id) -> Result<(), &'static str> {
+        if let Some(e) = self.bloccato(id) {
+            return Err(e);
+        }
+        if self.node(id).parent == self.trash {
+            return Err("È già nel Cestino");
         }
         let from = self.node(id).parent;
         let n = self.free_name(self.trash, &self.node(id).name.clone());
@@ -585,9 +647,13 @@ impl Fs {
         node.from = Some(from);
         node.parent = t;
         node.name = n;
+        Ok(())
     }
 
     pub fn restore(&mut self, id: Id) {
+        if self.bloccato(id).is_some() {
+            return;
+        }
         if let Some(from) = self.node(id).from {
             let dir = if self.exists(from) { from } else { self.home };
             let n = self.free_name(dir, &self.node(id).name.clone());
@@ -599,7 +665,7 @@ impl Fs {
     }
 
     pub fn empty_trash(&mut self) -> usize {
-        let items = self.trash_items();
+        let items: Vec<Id> = self.trash_items().into_iter().filter(|&i| self.bloccato(i).is_none()).collect();
         let k = items.len();
         for id in items {
             self.remove(id);
@@ -614,6 +680,7 @@ impl Fs {
         }
         self.nodes[id] = None;
         self.recents.retain(|&r| r != id);
+        self.visti.remove(&id);
         self.seals.retain(|s| s.0 != id);
         self.gen += 1;
     }
@@ -626,11 +693,17 @@ impl Fs {
         if id == ROOT || self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
-        if self.glyph(id).is_some() {
-            return Err("Cartella di sistema");
+        if let Some(e) = self.bloccato(id) {
+            return Err(e);
         }
         if !self.node(dir).is_dir() {
             return Err("La destinazione non è una cartella");
+        }
+        if dir != self.trash && crate::pacchetti::di(self, id).is_some() {
+            return Err("Le app stanno in Applicazioni: per toglierla portala nel Cestino");
+        }
+        if dir == self.apps && self.sola_lettura {
+            return Err("Serve un amministratore");
         }
         let n = self.free_name(dir, &self.node(id).name.clone());
         let node = self.node_mut(id);
@@ -643,9 +716,17 @@ impl Fs {
         if self.is_within(dir, id) {
             return Err("Una cartella non può finire dentro se stessa");
         }
-        let src = self.node(id).clone();
+        if dir == self.apps && self.sola_lettura {
+            return Err("Serve un amministratore");
+        }
+        let mut src = self.node(id).clone();
+        match crate::pacchetti::byte(self, id) {
+            Some(b) if !matches!(src.kind, Kind::Audio { .. }) => src.kind = Kind::Office(b.into_owned()), // un'app installata sta solo su disco
+            None if crate::pacchetti::di(self, id).is_some() => return Err("Quest'app è fatta per questo computer: su un altro si installa da lì"),
+            _ => {}
+        }
         let n = self.free_name(dir, &src.name);
-        let new = self.add(dir, &n, src.kind.clone(), src.size, now);
+        let new = self.add(dir, &n, src.kind, src.size, now);
         let n = self.node_mut(new);
         (n.tags, n.rating, n.note) = (src.tags, src.rating, src.note);
         for c in self.all_children(id) {
@@ -662,9 +743,11 @@ impl Fs {
         }
         let k = n.kind.clone();
         self.seals.push((f, now, k));
-        if self.seals.iter().filter(|s| s.0 == f).count() > 8 {
-            let i = self.seals.iter().position(|s| s.0 == f).unwrap_or(0);
-            self.seals.remove(i);
+        let suoi: Vec<usize> = (0..self.seals.len()).filter(|&i| self.seals[i].0 == f).collect();
+        if suoi.len() > 16 {
+            // Ne va via una di mezzo, la più vicina nel tempo a quella dopo: restano la prima e le ultime quattro.
+            let i = (1..suoi.len() - 4).min_by_key(|&i| self.seals[suoi[i + 1]].1.saturating_sub(self.seals[suoi[i - 1]].1)).unwrap_or(0);
+            self.seals.remove(suoi[i]);
         }
         true
     }
@@ -691,10 +774,18 @@ impl Fs {
         self.seals.iter().enumerate().rev().filter(|(_, s)| s.0 == f).map(|(i, s)| (i, s.1)).collect()
     }
 
-    /// Riporta il file al sigillo `i`, dopo aver sigillato com'era: si può tornare indietro.
-    pub fn unseal(&mut self, i: usize, now: u32) -> Option<Id> {
-        let (f, _, k) = self.seals.get(i)?.clone();
-        self.seal(f, now);
+    /// Guarda `f` com'era al sigillo `i`: per il tempo di `g` il contenuto è quello.
+    pub fn com_era<R>(&mut self, i: usize, g: impl FnOnce(&Fs) -> R) -> Option<R> {
+        let f = self.seals.get(i)?.0;
+        let scambia = |s: &mut Fs| s.nodes.get_mut(f).and_then(|n| n.as_mut()).map(|n| core::mem::swap(&mut n.kind, &mut s.seals[i].2));
+        scambia(self)?;
+        let r = g(self);
+        scambia(self);
+        Some(r)
+    }
+
+    /// Mette in `f` un altro contenuto.
+    pub fn metti(&mut self, f: Id, k: Kind, now: u32) {
         let n = self.node_mut(f);
         n.size = match &k {
             Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.len() as u64,
@@ -702,10 +793,23 @@ impl Fs {
             _ => n.size,
         };
         (n.kind, n.mtime) = (k, now);
+    }
+
+    /// Riporta il file al sigillo `i`, dopo aver sigillato com'era: si può tornare indietro.
+    pub fn unseal(&mut self, i: usize, now: u32) -> Option<Id> {
+        let (f, _, k) = self.seals.get(i)?.clone();
+        self.seal(f, now);
+        self.metti(f, k, now);
         Some(f)
     }
 
-    pub fn touch_recent(&mut self, id: Id) {
+    /// Quando si è aperto `id`, o se non si sa quando è cambiato.
+    pub fn visto(&self, id: Id) -> u32 {
+        self.visti.get(&id).copied().unwrap_or_else(|| self.get(id).map_or(0, |n| n.mtime))
+    }
+
+    pub fn touch_recent(&mut self, id: Id, ora: u32) {
+        self.visti.insert(id, ora);
         self.recents.retain(|&r| r != id);
         self.recents.push(id);
         if self.recents.len() > 20 {
@@ -783,6 +887,10 @@ impl Fs {
 }
 
 pub fn lower(s: &str) -> String {
+    // Quasi sempre basta: chi cerca passa di qui per ogni nome a ogni lettera.
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.chars().flat_map(|c| c.to_lowercase()).collect()
 }
 
@@ -827,6 +935,33 @@ const CONCERTI: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Comune//Conc
 BEGIN:VEVENT\r\nUID:concerto-1@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:20261219T210000\r\nDTEND:20261219T230000\r\nSUMMARY:Concerto di Natale\r\nLOCATION:Duomo\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:concerto-2@comune\r\nDTSTAMP:20261201T090000Z\r\nDTSTART:20261223T180000\r\nDTEND:20261223T193000\r\nSUMMARY:Coro dei bambini\r\nLOCATION:Teatro Comunale\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
+/// Un programma da eseguire in Testo (`desk/prova.rs`).
+const HAIKU_JS: &str = "// Conta le sillabe di un haiku, un gruppo di vocali alla volta.
+const versi = [
+    \"L'antico stagno\",
+    \"una rana si tuffa\",
+    \"rumore d'acqua\",
+];
+
+function nuclei(parola) {
+    const gruppi = parola.match(/[aeiou]+/gi) || [];
+    return gruppi.length;
+}
+
+function sillabe(verso) {
+    let conta = 0;
+    for (const parola of verso.split(\" \")) {
+        const n = nuclei(parola);
+        conta += n;
+    }
+    return conta;
+}
+
+const metro = versi.map(sillabe);
+console.log(\"Sillabe:\", metro);
+console.log(metro.join(\"-\") === \"5-7-5\" ? \"È un haiku\" : \"Non torna\");
+";
+
 const BENVENUTO: &str = "Benvenuto in HaikuOS.\n\nTre righe, cinque-sette-cinque:\nil sistema fa poco,\nma lo fa bene, sempre.\n";
 const MAIN_RS: &str = "fn main() {\n    let verso = [5, 7, 5];\n    for (i, n) in verso.iter().enumerate() {\n        println!(\"riga {}: {} sillabe\", i + 1, n);\n    }\n}\n";
 
@@ -865,10 +1000,10 @@ const APPUNTI_SITO: &str = "---\nstato: fatto\nscadenza: 2026-12-10\nbudget: 350
 const APPUNTI_MOSTRA: &str = "---\nstato: da fare\nscadenza: 2027-03-21\nbudget: 8200\nspeso: 1200\ntags: [arte]\n---\n# Mostra di primavera\n\nTrenta stampe, la sala è quella grande. Dopo il [[Sito nuovo]].\n\n- [ ] Scegliere le foto\n- [ ] Cornici\n- [ ] Inviti\n";
 const APPUNTI_BACHECA: &str = "# Lavagna dei progetti\n\nLe viste leggono i campi in cima alle note: cambi lo stato di una nota e la carta si sposta da sola. Scrivi / per aggiungerne una. Si comincia da [[Benvenuto in Appunti]].\n\n```view\nfrom: Progetti/\ngroup: stato: da fare, in corso, fatto\nshow: scadenza\nas: board\n```\n\n## Conti, in ordine di scadenza\n\n```view\nfrom: Progetti/\nwhere: budget > 0\nsort: scadenza\nformula: resta = budget - speso\nshow: scadenza, budget, speso, resta\ncalc: sum(budget), sum(speso), sum(resta), count\nas: table\n```\n";
 const APPUNTI_IDEE: &str = r###"{"nodes":[
-{"id":"g1","type":"group","label":"Rilascio di gennaio","x":-40,"y":-60,"width":980,"height":420},
-{"id":"t1","type":"text","text":"## Perché\nUn sistema che sta anche sul **telefono vecchio**.","x":0,"y":0,"width":260,"height":120,"color":"5"},
+{"id":"g1","type":"group","label":"Rilascio di gennaio","x":-40,"y":-60,"width":980,"height":470},
+{"id":"t1","type":"text","text":"## Perché\nUn sistema che sta anche sul **telefono vecchio**.","x":0,"y":-10,"width":260,"height":170,"color":"5"},
 {"id":"f1","type":"file","file":"Progetti/Progetto Alba.md","x":340,"y":0,"width":280,"height":150},
-{"id":"t2","type":"text","text":"## Da chiedere\n- [ ] immagini a Marta\n- [x] prezzi","x":700,"y":0,"width":220,"height":130,"color":"3"},
+{"id":"t2","type":"text","text":"## Da chiedere\n- [ ] immagini a Marta\n- [x] prezzi","x":700,"y":-10,"width":220,"height":170,"color":"3"},
 {"id":"f2","type":"file","file":"Progetti/Mostra di primavera.md","x":340,"y":200,"width":280,"height":140},
 {"id":"t3","type":"text","text":"Il ==prezzo== decide tutto.","x":0,"y":200,"width":260,"height":80,"color":"1"}
 ],"edges":[

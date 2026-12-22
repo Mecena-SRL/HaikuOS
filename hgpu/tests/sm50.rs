@@ -1,294 +1,405 @@
-//! Traduttore Maxwell/Pascal: parole note (dai listati `cuobjdump` e da Mesa), divisione di
-//! `nir_lower_idiv` provata sulla CPU, e programmi tradotti eseguiti da un piccolo simulatore
-//! SM50 (un filo alla volta) confrontati con l'interprete `cpu`.
-use haiku_gpu::{cpu, kernels, sm50::*, Program, R};
+//! Traduttore NVIDIA. I programmi tradotti girano in un piccolo simulatore dei gruppi di fili, che
+//! legge istruzioni e attese dai bit, e devono dare gli stessi risultati dell'interprete `cpu`.
+mod caso;
+mod warp;
 
-#[test]
-fn parole_note() {
-    assert_eq!(exit(), 0xe300_0000_0007_000f);
-    assert_eq!(nop(), 0x50b0_0000_0007_0f00);
-    assert_eq!(mov_c(1, 0x20), 0x4c98_0780_0087_0001); // MOV R1, c[0x0][0x20]
-    assert_eq!(s2r(0, 0x21), 0xf0c8_0000_0217_0000); // S2R R0, SR_TID.X
-    assert_eq!(mov32i(1, 0), 0x0100_0000_0007_f001);
-    // BRA su se stesso: offset -8.
-    let bra = flow(BRA) | (0xff_fff8u64 << 20);
-    assert_eq!(bra, 0xe240_0fff_ff87_000f);
+use caso::{Caso, Rng, TASTES};
+use haiku_gpu::sm50::{buffer, emit, Kernel};
+use haiku_gpu::{cpu, kernels, resize, rgba32, AtomOp, BinOp, Error, Mem, Program, R};
+use warp::{Ram, Warp};
+
+/// I bit `lo..lo + n` del descrittore di un lancio.
+fn field(q: &[u32; 64], lo: usize, n: u32) -> u32 {
+    q[lo / 32] >> (lo % 32) & ((1u64 << n) - 1) as u32
 }
 
-/// `emit_udiv` sulla CPU, col reciproco IEEE al posto di MUFU.RCP.
-fn udiv(n: u32, d: u32) -> u32 {
-    let f2u = |x: f32| if x.is_nan() || x <= 0.0 { 0 } else if x >= 4294967296.0 { !0 } else { x as u32 };
-    let mut r = f2u((1.0 / d as f32) * f32::from_bits(0x4f7f_fffe));
-    let neg = r.wrapping_mul(d.wrapping_neg());
-    r = r.wrapping_add(((r as u64 * neg as u64) >> 32) as u32);
-    let mut q = ((n as u64 * r as u64) >> 32) as u32;
-    let mut rem = n.wrapping_sub(q.wrapping_mul(d));
-    if rem >= d {
-        q = q.wrapping_add(1);
-        rem -= d;
+/// Un lancio come lo fa il driver, letto dal suo descrittore.
+fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: u32, threads: u32, ulp: i32) -> usize {
+    let code = warp::decode(&k.code);
+    let threads = threads.next_multiple_of(block);
+    let va = |b: usize| (b as u64 + 1) << 36 | 0xffff_f000; // a cavallo dei 32 bit
+    let mut args = vec![first, first / block];
+    args.extend(params);
+    args.resize(k.words as usize, 0);
+    args.push(threads);
+    for b in 0..k.bufs as usize {
+        // Una parola a metà in fondo non conta.
+        args.extend(bufs.get(b).map_or([0; 3], |v| buffer(va(b), 4 * v.len() as u32 + b as u32 % 4)));
     }
-    if rem >= d {
-        q = q.wrapping_add(1);
+    let q = k.launch(0x1234_5678, 0x7_ffff_ff00, threads.div_ceil(k.width));
+    // Il programma, gli argomenti, i gruppi in fila, una pila sola.
+    assert_eq!((field(&q, 256, 32), field(&q, 1024, 32), field(&q, 1056, 17), field(&q, 640, 8)), (0x1234_5678, 0xffff_ff00, 7, 1));
+    assert_eq!((field(&q, 416, 32), field(&q, 448, 16), field(&q, 608, 32), field(&q, 576, 8)), (1, 1, 1 << 16 | 1, 0x21));
+    let (groups, width, shared, regs) = (field(&q, 384, 32), field(&q, 592, 16), field(&q, 544, 18), field(&q, 984, 8));
+    // Un pezzo da quattro parole per volta: ciò che resta del pezzo non è degli argomenti.
+    args.truncate(4 * field(&q, 1075, 13) as usize);
+    assert!(width == k.width && groups * width >= threads && shared % 256 == 0);
+    assert_eq!(field(&q, 955, 5), code.iter().any(|i| i.name == "bar") as u32);
+    assert!(regs * width.next_multiple_of(128) <= 65536, "i fili di un gruppo non ci stanno");
+    let mut count = 0;
+    for group in 0..groups {
+        let mut far: Vec<_> = bufs.iter_mut().enumerate().map(|(b, v)| (va(b), &mut v[..])).collect();
+        let mut m = Ram {
+            args: args.clone(),
+            far: &mut far,
+            shared: vec![0xbad0_bad0; shared as usize / 4],
+            ulp,
+            fresh: Default::default(),
+        };
+        let mut all: Vec<Warp> = (0..width.div_ceil(32))
+            .map(|w| {
+                let on = (0..32).filter(|l| w * 32 + l < width).fold(0, |m, l| m | 1 << l);
+                Warp::new(regs as usize, on, [w, group], field(&q, 992, 24) as usize / 16 - 32)
+            })
+            .collect();
+        warp::group(&code, &mut all, &mut m);
+        count += all.iter().map(|w| w.count).sum::<usize>();
     }
-    if d == 0 { !0 } else { q }
+    count
+}
+
+fn cases(n: u64) -> impl Iterator<Item = (u64, Caso)> {
+    let n = std::env::var("SEMI").ok().and_then(|s| s.parse().ok()).unwrap_or(n);
+    (0..n).map(|s| (s, caso::caso(s, TASTES[s as usize % 3])))
 }
 
 #[test]
-fn divisione() {
-    let mut x = 0x1234_5678_9abc_def1u64;
-    let mut next = || {
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        x as u32 >> (x >> 59)
+fn programmi_a_caso() {
+    for (seed, c) in cases(400) {
+        let k = emit(c.p.code().unwrap()).unwrap();
+        // Anche lanci che non riempiono l'ultimo gruppo.
+        let threads = [64u32, 100, 128][seed as usize % 3].next_multiple_of(c.p.block);
+        let want = c.want(threads);
+        let [out, all] = c.start(threads);
+        let mut bufs = [c.input.clone(), out, all];
+        // Il driver taglia i lanci lunghi: ogni tanto in due pezzi.
+        let cut = if seed % 4 == 1 { (threads / 2).next_multiple_of(c.p.block) } else { threads };
+        launch(&k, c.p.block, &c.params(threads), &mut bufs, 0, cut, 0);
+        if cut < threads {
+            launch(&k, c.p.block, &c.params(threads), &mut bufs, cut, threads - cut, 0);
+        }
+        let [_, out, all] = bufs;
+        if let Some(e) = c.differ(&want, &[out, all], 0.0) {
+            let list: Vec<String> = warp::decode(&k.code).iter().enumerate().map(|(at, i)| format!("{at:5} {i}")).collect();
+            panic!("seme {seed}: {e}\n{}", list.join("\n"));
+        }
+    }
+}
+
+#[test]
+fn angoli() {
+    caso::angoli(true, |p, params, bufs, threads| {
+        launch(&emit(p.code().unwrap()).unwrap(), p.block, params, bufs, 0, threads, 0);
+    });
+}
+
+/// Le divisioni partono da un reciproco che la scheda arrotonda a modo suo: quella tra interi viene
+/// giusta sempre, quella tra float al peggio sbaglia l'ultimo bit, meno di una volta su cento.
+#[test]
+fn divisioni() {
+    let mut p = Program::<64>::new();
+    let (g, two) = (p.gid(), p.konst(2));
+    let at = p.shl(g, two);
+    let (a, b) = (p.load(0, at), p.load(1, at));
+    for (buf, o) in [(2, BinOp::FDiv), (3, BinOp::Div)] {
+        let q = p.bin(o, a, b);
+        p.store(buf, at, q);
+    }
+    let k = emit(p.code().unwrap()).unwrap();
+    let mut rng = Rng(7);
+    let mut hard = || match rng.below(4) {
+        0 => rng.int(),
+        1 => rng.float(true).to_bits(),
+        // Esponenti ovunque, mantisse piene o vuote.
+        2 => rng.next(),
+        _ => rng.next() & 0xff80_0000 | [0, 1, 0x7f_ffff, 0x40_0000][rng.below(4)],
     };
-    let edge = [0, 1, 2, 3, 7, 0xffff, 0x1_0000, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, 0xffff_ffff];
-    for &n in &edge {
-        for &d in &edge {
-            assert_eq!(udiv(n, d), n.checked_div(d).unwrap_or(!0), "{n} / {d}");
+    const N: usize = 1 << 14;
+    let (a, b): (Vec<u32>, Vec<u32>) = (0..N).map(|_| (hard(), hard())).unzip();
+    for ulp in [0, 1, -1] {
+        let mut bufs = [a.clone(), b.clone(), vec![0; N], vec![0; N]];
+        launch(&k, p.block, &[], &mut bufs, 0, N as u32, ulp);
+        let mut off = 0;
+        for i in 0..N {
+            let (want, got) = (BinOp::FDiv.eval(a[i], b[i]), bufs[2][i]);
+            let nan = f32::from_bits(want).is_nan() && f32::from_bits(got).is_nan();
+            assert!(nan || want.abs_diff(got) <= 1, "{ulp}: {:#x} / {:#x} = {want:#x}, non {got:#x}", a[i], b[i]);
+            off += (!nan && want != got) as usize;
+            assert_eq!(bufs[3][i], BinOp::Div.eval(a[i], b[i]), "{ulp}: {} / {}", a[i], b[i]);
         }
-    }
-    for _ in 0..200_000 {
-        let (n, d) = (next(), next());
-        assert_eq!(udiv(n, d), n.checked_div(d).unwrap_or(!0), "{n} / {d}");
+        assert!(off < N / 100, "{ulp}: {off} quozienti con l'ultimo bit sbagliato");
     }
 }
 
-/// Simulatore SM50 per un filo: decodifica i campi usati dal traduttore.
-fn sim(code: &[u32], cb: &[u32], mem: &mut [Vec<u32>], tid: u32, ctaid: u32) {
-    let mut r = [0u32; 256];
-    let mut p = [false; 8];
-    p[7] = true;
-    let mut carry = false;
-    let mut stack: Vec<(u64, usize)> = Vec::new();
-    let mut pc = 8usize;
-    for _ in 0..1_000_000 {
-        assert!(pc % 32 != 0 && pc / 4 + 1 < code.len(), "pc {pc:#x}");
-        let i = code[pc / 4] as u64 | (code[pc / 4 + 1] as u64) << 32;
-        let bits = |lo: u32, n: u32| (i >> lo) & ((1 << n) - 1);
-        let g = |x: u64| if x == 255 { 0 } else { r[x as usize] };
-        let (d, a, b) = (bits(0, 8), g(bits(8, 8)), g(bits(20, 8)));
-        let guard = p[bits(16, 3) as usize] ^ (bits(19, 1) == 1);
-        let target = || (pc as i64 + 8 + ((bits(20, 24) as i64) << 40 >> 40)) as usize;
-        let mut next = pc + 8;
-        if next % 32 == 0 {
-            next += 8;
-        }
-        let mut w = None;
-        if guard {
-            // Le forme con costante a 32 bit hanno 12 bit di codice.
-            // e alcuni campi (tipo, confronto, segno) cadono nei 4 bit bassi del codice.
-            const KNOWN: [u64; 33] = [
-                0xe300, 0x50b0, 0x0100, 0x5c98, 0x4c98, 0xf0c8, 0x5c10, 0x1c00, 0x4c10, 0x5b60, 0x5ca0, 0x5c20, 0x5c40, 0x5c48, 0x5c28, 0x5c38, 0x5a00,
-                0x3400, 0x5c58, 0x5c68, 0x1e00, 0x5080, 0x5cb8, 0x5cb0, 0xeed0, 0xeed8, 0xe290, 0xe2a0, 0xe2b0, 0xf0f8, 0xe340, 0xe350, 0xe240,
-            ];
-            let x = i >> 48;
-            let code = match i >> 52 {
-                0x010 | 0x1c0 | 0x1e0 => i >> 52 << 4,
-                _ => [x, x & !7, x & !0xf].into_iter().find(|c| KNOWN.contains(c)).unwrap_or(x),
-            };
-            match code {
-                0xe300 => return,
-                0x50b0 => {}
-                0x0100 => w = Some(bits(20, 32) as u32),
-                0x5c98 => w = Some(b),
-                0x4c98 => w = Some(cb[bits(20, 14) as usize]),
-                0xf0c8 => w = Some(if bits(20, 8) == 0x21 { tid } else { ctaid }),
-                0x5c10 => w = Some(a.wrapping_add(if bits(48, 1) == 1 { b.wrapping_neg() } else { b })),
-                0x1c00 => w = Some(a.wrapping_add(bits(20, 32) as u32)),
-                0x4c10 => {
-                    let c = cb[bits(20, 14) as usize] as u64;
-                    let s = a as u64 + c + if bits(43, 1) == 1 { carry as u64 } else { 0 };
-                    if bits(47, 1) == 1 {
-                        carry = s >> 32 != 0;
-                    }
-                    w = Some(s as u32);
-                }
-                0x5b60 => {
-                    let (x, y) = if bits(48, 1) == 1 { (a as i32 as i64, b as i32 as i64) } else { (a as i64, b as i64) };
-                    let v = match bits(49, 3) {
-                        1 => x < y,
-                        2 => x == y,
-                        5 => x != y,
-                        6 => x >= y,
-                        c => panic!("isetp {c}"),
-                    };
-                    p[bits(3, 3) as usize] = v;
-                }
-                0x5ca0 => w = Some(if p[bits(39, 3) as usize] ^ (bits(42, 1) == 1) { a } else { b }),
-                0x5c20 => {
-                    let min = p[bits(39, 3) as usize] ^ (bits(42, 1) == 1);
-                    let (x, y) = (a as i32, b as i32);
-                    w = Some(if min { x.min(y) } else { x.max(y) } as u32);
-                }
-                0x5c40 => w = Some(match bits(41, 2) {
-                    0 => a & b,
-                    1 => a | b,
-                    _ => a ^ b,
-                }),
-                0x5c48 => w = Some(a << (b & 31)),
-                0x5c28 => w = Some(a >> (b & 31)),
-                0x5c38 => w = Some(if bits(39, 1) == 1 { ((a as u64 * b as u64) >> 32) as u32 } else { a.wrapping_mul(b) }),
-                0x5a00 => w = Some(a.wrapping_mul(b).wrapping_add(g(bits(39, 8)))),
-                0x3400 => w = Some(a.wrapping_mul(bits(20, 19) as u32).wrapping_add(g(bits(39, 8)))),
-                0x5c58 => w = Some((f32::from_bits(a) + f32::from_bits(b)).to_bits()),
-                0x5c68 => w = Some((f32::from_bits(a) * f32::from_bits(b)).to_bits()),
-                0x1e00 => w = Some((f32::from_bits(a) * f32::from_bits(bits(20, 32) as u32)).to_bits()),
-                0x5080 => w = Some((1.0 / f32::from_bits(a)).to_bits()),
-                0x5cb8 => w = Some((b as f32).to_bits()),
-                0x5cb0 => {
-                    let x = f32::from_bits(b);
-                    w = Some(if x.is_nan() || x <= 0.0 { 0 } else if x >= 4294967296.0 { !0 } else { x as u32 });
-                }
-                0xeed0 | 0xeed8 => {
-                    let at = a as u64 | (g(bits(8, 8) + 1) as u64) << 32;
-                    let (buf, off) = ((at >> 32) as usize - 1, (at as u32 / 4) as usize);
-                    if code == 0xeed0 {
-                        w = Some(mem[buf][off]);
-                    } else {
-                        mem[buf][off] = g(d);
-                    }
-                }
-                0xe290 => stack.push((0xe290, target())),
-                0xe2a0 => stack.push((0xe2a0, target())),
-                0xe2b0 => stack.push((0xe2b0, target())),
-                0xf0f8 | 0xe340 | 0xe350 => {
-                    let want = match code {
-                        0xf0f8 => 0xe290,
-                        0xe340 => 0xe2a0,
-                        _ => 0xe2b0,
-                    };
-                    loop {
-                        let (k, t) = stack.pop().expect("pila vuota");
-                        if k == want {
-                            next = t;
-                            break;
-                        }
-                    }
-                }
-                c => panic!("istruzione {c:#x} a {pc:#x}"),
-            }
-        }
-        if let (Some(v), true) = (w, d != 255) {
-            r[d as usize] = v;
-        }
-        pc = next;
-    }
-    panic!("troppi passi");
-}
-
-/// Traduce, poi confronta simulatore e interprete su `threads` fili.
-fn same<const N: usize>(p: &Program<N>, params: &[u32], bufs: &[Vec<u32>], threads: u32) {
-    let mut code = [0u32; 8192];
-    let n = emit(p, &mut code).unwrap();
-    let code = &code[..n];
-    for g in code.chunks(8) {
-        let c = g[0] as u64 | (g[1] as u64) << 32;
-        for s in 0..3 {
-            assert_eq!((c >> (21 * s)) & 15, 15);
-        }
-    }
-    let mut want: Vec<Vec<u32>> = bufs.to_vec();
-    {
-        let mut refs: Vec<&mut [u32]> = want.iter_mut().map(|b| b.as_mut_slice()).collect();
-        cpu::run(p, params, &mut refs, threads).unwrap();
-    }
-    let mut cb = vec![0u32; (CB_SIZE / 4) as usize];
-    cb[..params.len()].copy_from_slice(params);
-    for b in 0..4 {
-        cb[(CB_BUFS / 4) as usize + 2 * b + 1] = b as u32 + 1; // buffer b a (b+1) << 32
-    }
-    let mut got: Vec<Vec<u32>> = bufs.to_vec();
-    got.resize(4, Vec::new());
-    for gid in 0..threads.div_ceil(p.block) * p.block {
-        sim(code, &cb, &mut got, gid % p.block, gid / p.block);
-    }
-    assert_eq!(&got[..bufs.len()], &want[..]);
-}
-
+/// Tanti valori vivi insieme, finché bastano i registri di un filo; di meno se il gruppo è grande,
+/// perché i suoi fili devono starci tutti.
 #[test]
-fn splitmix() {
-    let mut p = Program::<256>::new();
-    kernels::splitmix_sum(&mut p);
-    let params = [0x1234_5678, 0x9abc_def0, 100, 7, 600];
-    same(&p, &params, &[vec![0; 2 * 128]], 128);
+fn registri_finiti() {
+    let make = |n: u32, block: u32| {
+        let mut p = Box::new(Program::<2048>::new());
+        (p.block, p.group) = (block, (block > 64) as u32);
+        let g = p.gid();
+        let two = p.konst(2);
+        let at = p.shl(g, two);
+        let all: Vec<_> = (0..n)
+            .map(|k| {
+                let k = p.konst(4 * k);
+                let a = p.add(at, k);
+                p.load(0, a)
+            })
+            .collect();
+        let sum = all.iter().rev().copied().reduce(|a, b| p.xor(a, b)).unwrap();
+        p.store(1, at, sum);
+        p
+    };
+    for (n, block) in [(40, 64), (230, 64), (40, 1024)] {
+        let p = make(n, block);
+        let threads = 1024;
+        let mut bufs = [(0..2048u32).map(|k| k.wrapping_mul(0x9e37_79b9)).collect(), vec![0; 1024]];
+        let mut want = bufs.clone();
+        let [a, b] = &mut want;
+        cpu::run(&p, &[], &mut [a, b], threads).unwrap();
+        launch(&emit(p.code().unwrap()).unwrap(), p.block, &[], &mut bufs, 0, threads, 0);
+        assert_eq!(bufs, want);
+    }
+    for (n, block) in [(245, 64), (50, 1024)] {
+        assert_eq!(emit(make(n, block).code().unwrap()).err(), Some(Error::TooBig));
+    }
 }
 
+/// Rami e cicli uno dentro l'altro fino in fondo, con chi esce, chi salta il resto del giro e chi fa
+/// l'altra strada; un ciclo lungo, e rami di ogni lunghezza.
 #[test]
-fn controllo_e_divisioni() {
-    // Per ogni filo: cicli con uscite, condizioni annidate, divisioni, confronti.
-    let mut p = Program::<128>::new();
-    p.block = 32;
-    let g = p.gid();
-    let four = p.konst(4);
-    let at = p.mul(g, four);
-    let x = p.load(0, at);
-    let y = p.load(1, at);
-    let acc = p.konst(0);
-    let i = p.konst(0);
-    let one = p.konst(1);
-    let ten = p.konst(10);
+fn salti() {
+    fn nest(p: &mut Program<4096>, deep: u32, v: R, g: R) {
+        if deep == 16 {
+            return;
+        }
+        let k = p.konst(deep);
+        let bits = p.shr(g, k);
+        let one = p.konst(1);
+        let odd = p.and(bits, one);
+        let step = |p: &mut Program<4096>, by: u32| {
+            let (by, three) = (p.konst(by), p.konst(3));
+            let w = p.mad(v, three, by);
+            p.set(v, w);
+        };
+        if deep % 3 == 0 {
+            p.begin_if(odd);
+            nest(p, deep + 1, v, g);
+            p.begin_else();
+            step(p, 7 + deep);
+            p.end_if();
+        } else {
+            let (n, zero) = (p.reg(), p.konst(0));
+            p.set(n, zero);
+            p.begin_loop();
+            let end = p.konst(2 + deep % 2);
+            let out = p.ge(n, end);
+            p.break_if(out);
+            let next = p.add(n, one);
+            p.set(n, next);
+            step(p, deep);
+            let two = p.konst(2);
+            let same = p.eq(next, two);
+            let skip = p.xor(same, odd);
+            p.next_if(skip);
+            nest(p, deep + 1, v, g);
+            p.end_loop();
+        }
+        step(p, 100 + deep);
+    }
+    let mut p = Box::new(Program::<4096>::new());
+    let (g, two) = (p.gid(), p.konst(2));
+    let (at, v) = (p.shl(g, two), p.reg());
+    p.set(v, g);
+    nest(&mut p, 0, v, g);
+    p.store(0, at, v);
+    let (mut got, mut want) = ([vec![0; 256]], vec![0; 256]);
+    cpu::run(&p, &[], &mut [&mut want], 256).unwrap();
+    launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 256, 0);
+    assert_eq!(got[0], want);
+
+    // Chi salta il resto del giro non deve lasciare segni sulla pila.
+    let mut p = Program::<64>::new();
+    let (g, two, one, three) = (p.gid(), p.konst(2), p.konst(1), p.konst(3));
+    let (at, i, v) = (p.shl(g, two), p.reg(), p.reg());
+    p.set(i, g);
+    p.set(v, g);
     p.begin_loop();
-    let stop = p.ge(i, ten);
+    let next = p.add(i, one);
+    p.set(i, next);
+    let end = p.konst(300);
+    let stop = p.ge(next, end);
     p.break_if(stop);
-    let lt = p.ilt(x, y);
-    p.begin_if(lt);
-    let q = p.idiv(y, x);
-    let s = p.add(acc, q);
-    p.set(acc, s);
-    let big = p.ge(acc, ten);
-    p.begin_if(big);
-    let m = p.imax(acc, x);
-    p.set(acc, m);
-    p.break_if(big);
-    p.end_if();
-    p.end_if();
-    let d = p.div(x, y);
-    let s = p.xor(acc, d);
-    p.set(acc, s);
-    let n = p.add(i, one);
-    p.set(i, n);
+    let odd = p.and(next, one);
+    p.next_if(odd);
+    let w = p.mad(v, three, next);
+    p.set(v, w);
     p.end_loop();
-    let f = p.mul(x, y);
-    let f = p.add(f, x);
-    let m = p.imin(acc, f);
-    let s = p.shl(m, one);
-    let s = p.shr(s, one);
-    let h = p.mul_hi(s, y);
-    let o = p.or(h, acc);
-    let o = p.and(o, s);
-    let o = p.sub(o, x);
-    p.store(2, at, o);
-    let xs: Vec<u32> = (0..64u32).map(|k| (k.wrapping_mul(0x9e37_79b9) >> (k % 29)) ^ if k % 3 == 0 { 0x8000_0000 } else { 0 }).collect();
-    let ys: Vec<u32> = (0..64u32).map(|k| if k % 7 == 0 { 0 } else { k.wrapping_mul(0x85eb_ca6b) >> (k % 31) }).collect();
-    same(&p, &[], &[xs, ys, vec![0; 64]], 64);
+    p.store(0, at, v);
+    let (mut got, mut want) = ([vec![0; 64]], vec![0; 64]);
+    cpu::run(&p, &[], &mut [&mut want], 64).unwrap();
+    launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 64, 0);
+    assert_eq!(got[0], want);
+
+    let make = |n: u32| {
+        let mut p = Box::new(Program::<40000>::new());
+        let (g, two, one) = (p.gid(), p.konst(2), p.konst(1));
+        let (at, odd) = (p.shl(g, two), p.and(g, one));
+        let v = p.reg();
+        p.set(v, g);
+        p.begin_if(odd);
+        for _ in 0..n {
+            let w = p.xor(v, at);
+            let w = p.add(w, one);
+            p.set(v, w);
+        }
+        p.end_if();
+        p.store(0, at, v);
+        p
+    };
+    for n in (0..12).chain([12000]) {
+        let p = make(n);
+        let (mut got, mut want) = ([vec![0; 64]], vec![0; 64]);
+        cpu::run(&p, &[], &mut [&mut want], 64).unwrap();
+        launch(&emit(p.code().unwrap()).unwrap(), 64, &[], &mut got, 0, 64, 0);
+        assert_eq!(got[0], want, "{n}");
+    }
 }
 
+/// Dopo una barriera un filo legge ciò che ha scritto un altro lontano da lui, anche dove aveva già
+/// guardato: nei buffer, nella memoria del blocco, e con un numero composto da blocco e posto.
+#[test]
+fn barriere() {
+    for (block, group, whole) in [(256, 0, true), (128, 128, true), (128, 128, false)] {
+        let mut p = Program::<128>::new();
+        (p.block, p.group) = (block, group);
+        let (two, half, all) = (p.konst(2), p.konst(2 * block), p.konst(508));
+        let g = if whole {
+            p.gid()
+        } else {
+            let (b, l, n) = (p.group(), p.lid(), p.konst(128));
+            p.mad(b, n, l)
+        };
+        let mine = p.shl(g, two);
+        let yours = p.xor(mine, half);
+        let old = p.load(0, yours);
+        p.barrier();
+        let new = p.mad(old, g, two);
+        p.store(0, mine, new);
+        if group > 0 {
+            let here = p.and(mine, all);
+            p.gstore(here, new);
+        }
+        p.barrier();
+        let mut v = p.load(0, yours);
+        if group > 0 {
+            let there = p.and(yours, all);
+            let w = p.gload(there);
+            v = p.mad(v, two, w);
+        }
+        p.store(1, mine, v);
+        let start: [Vec<u32>; 2] = [(0..256u32).map(|k| k.wrapping_mul(0x9e37_79b9)).collect(), vec![0; 256]];
+        let (mut got, mut want) = (start.clone(), start);
+        let [a, b] = &mut want;
+        cpu::run(&p, &[], &mut [a, b], 256).unwrap();
+        launch(&emit(p.code().unwrap()).unwrap(), block, &[], &mut got, 0, 256, 0);
+        assert!(got == want, "{block} {group} {whole}");
+    }
+}
+
+/// Un indirizzo qualunque: fuori dai limiti si legge zero e non si scrive, uno storto vale per la
+/// parola in cui cade. Il resto della memoria, che è delle altre app, non si tocca mai.
 #[test]
 fn limiti() {
-    let mut p = Program::<4>::new();
-    let a = p.konst(1);
-    p.store(0, a, a);
-    let mut small = [0u32; 4];
-    assert!(emit(&p, &mut small).is_err());
-    let _ = R(0);
-    // I programmi della libreria si traducono tutti.
-    let mut code = [0u32; 8192];
-    assert!(emit(&haiku_gpu::rgba32::program(), &mut code).is_ok());
-    assert!(emit(&haiku_gpu::resize::program(), &mut code).is_ok());
+    let mut rng = Rng(11);
+    let at: Vec<u32> = (0..64u32)
+        .map(|i| match i % 4 {
+            0 => 4 * (i * 5 % 64),
+            1 => 4 * (i * 5 % 64) + 1 + i % 3,
+            2 => 256 + i / 4 * (i % 3),
+            _ => rng.next() | 1 << (8 + i % 24),
+        })
+        .collect();
+    // Sei accessi, a due memorie, con un indirizzo di cui non si sa niente o che è di certo intero.
+    for (m, what) in (0..24).map(|k| ([Mem::Buf(1), Mem::Group][k / 12], k % 12)) {
+        let (what, whole) = (what % 6, what > 5);
+        let mut p = Program::<128>::new();
+        p.group = if m == Mem::Group { 64 } else { 0 };
+        let (g, two) = (p.gid(), p.konst(2));
+        let mine = p.shl(g, two);
+        let v = p.param(0);
+        if m == Mem::Group {
+            p.gstore(mine, g);
+            p.barrier();
+        }
+        let mut a = p.load(0, mine);
+        if whole {
+            let words = p.konst(!3);
+            a = p.and(a, words);
+        }
+        let d = match what {
+            0 => match m {
+                Mem::Buf(b) => p.load(b, a),
+                Mem::Group => p.gload(a),
+            },
+            1 | 2 => p.atom([AtomOp::Add, AtomOp::Swap][what - 1], m, a, v),
+            3 => {
+                let was = p.shr(a, two);
+                p.cas(m, a, was, v)
+            }
+            // Senza il valore di prima.
+            _ => {
+                p.atom([AtomOp::Add, AtomOp::Swap][what - 4], m, a, v);
+                g
+            }
+        };
+        p.store(2, mine, d);
+        if m == Mem::Group {
+            p.barrier();
+            let v = p.gload(mine);
+            p.store(1, mine, v);
+        }
+        let mut words: Vec<u32> = (0..64).collect();
+        let back: Vec<u32> = at.iter().enumerate().map(|(i, a)| {
+            let old = words.get_mut(*a as usize / 4).map_or(0, |w| std::mem::replace(w, match what {
+                0 => *w,
+                1 | 4 => *w + 1000,
+                _ => 1000,
+            }));
+            if what < 4 { old } else { i as u32 }
+        }).collect();
+        let mut bufs = [at.clone(), (0..64).collect(), vec![0; 64]];
+        launch(&emit(p.code().unwrap()).unwrap(), 64, &[1000], &mut bufs, 0, 64, 0);
+        assert_eq!(bufs[1..], [words, back], "{m:?} {what} {whole}");
+    }
 }
 
 #[test]
-fn qmd_come_nvc0() {
-    // Attesi dal C: `gp100_compute_setup_launch_desc` con le macro di `drf.h` e `clc0c0qmd.h`.
-    let c = |prog, regs, block, groups, cbuf| Launch { prog, regs, block, groups, cbuf }.qmd();
-    let mut a = [0u32; 64];
-    for (i, v) in [(4, 0x40), (11, 0x0401_4000), (12, 2), (13, 1), (14, 1), (18, 0x40_0021), (19, 0x1_0001), (20, 1), (30, 0x1800_0000), (31, 0x800), (32, 0xfff_ff00), (33, 0x30_0000)] {
-        a[i] = v;
+fn memoria_del_blocco_pulita() {
+    caso::pulita(|p, bufs| {
+        launch(&emit(p.code().unwrap()).unwrap(), p.block, &[], bufs, 0, 64, 0);
+    });
+}
+
+#[test]
+fn programmi_del_sistema() {
+    fn see<const N: usize>(name: &str, p: &Program<N>) {
+        let k = emit(p.code().unwrap()).unwrap();
+        let code = warp::decode(&k.code);
+        let regs = field(&k.launch(0, 0, 1), 984, 8);
+        println!("{name}: {} istruzioni, {} cicli, {regs} registri", code.len(), code.iter().map(|i| i.delay).sum::<u32>());
     }
-    assert_eq!(c(0, 24, 64, 2, 0xfff_ff00), a);
-    for (i, v) in [(8, 0x1000), (12, 0xffff), (18, 0x400_0021), (30, 0x2800_0000), (32, 0x71fb_04cb), (33, 0x30_011f)] {
-        a[i] = v;
+    fn made(f: fn(&mut Program<128>)) -> Program<128> {
+        let mut p = Program::new();
+        f(&mut p);
+        p
     }
-    assert_eq!(c(0x1000, 40, 1024, 0xffff, 1_234_567_890_123), a);
+    see("riempire", &made(kernels::fill));
+    see("copiare", &made(kernels::copy));
+    see("copiare a righe", &made(kernels::copy_rect));
+    see("sommare", &made(kernels::splitmix_sum));
+    see("mescolare", &rgba32::program());
+    see("ingrandire", &resize::program());
 }

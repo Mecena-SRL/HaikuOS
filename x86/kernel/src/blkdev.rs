@@ -57,11 +57,10 @@ pub fn mapped(phys: u64, len: u64) -> bool {
     end <= 1 << 30 || (end <= 4 << 30 && (phys >= 3 << 30 || crate::paging::low4g()))
 }
 
-/// Come `mapped`, ma una BAR a 64 bit tra 4 e 512 GB (firmware con "Above 4G decoding") si mappa
-/// a cache disattivata. Non oltre 512 GB: lì c'è la zona delle app, e i driver lavorano anche
-/// negli interrupt con le tabelle di un'app. Solo all'avvio, prima di `smp::start`.
-pub fn reach(phys: u64, len: u64) -> bool {
-    mapped(phys, len) || (phys.saturating_add(len) <= 1 << 39 && crate::paging::map_mmio(phys, len))
+/// Dove il kernel vede una BAR: al suo indirizzo se è sotto 4 GB, se no (firmware con "Above 4G
+/// decoding") in `paging::map_mmio`. Zero = BAR assente. Solo all'avvio, prima di `smp::start`.
+pub fn window(phys: u64, len: u64) -> Option<usize> {
+    if mapped(phys, len) { (phys != 0).then_some(phys as usize) } else { crate::paging::map_mmio(phys, len) }
 }
 
 /// Pagine fisiche contigue azzerate per il DMA (2^order pagine). Indirizzo fisico = virtuale.
@@ -260,7 +259,6 @@ fn e2u(e: Error) -> u32 {
         Error::Full => 4,
         Error::Controller => 5,
         Error::BadTag => 6,
-        Error::ReadOnly => 7,
         Error::Device(c) => 0x1_0000 | c as u32,
     }
 }
@@ -272,7 +270,6 @@ fn u2e(u: u32) -> Error {
         3 => Error::Misaligned,
         4 => Error::Full,
         6 => Error::BadTag,
-        7 => Error::ReadOnly,
         c if c >> 16 == 1 => Error::Device(c as u16),
         _ => Error::Controller,
     }
@@ -395,8 +392,7 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     let mut out = Vec::new();
     let mut keep = Vec::new();
     for mut d in r.disks.drain(..) {
-        // USB: rimovibile e in sola lettura, mai al file system di sistema (che formatta i vuoti).
-        if !matches!(d.dev.info().kind, Kind::Ide | Kind::Usb) && test_area(&mut *d.dev).is_none() {
+        if d.dev.info().kind != Kind::Ide && test_area(&mut *d.dev).is_none() {
             out.push((alloc::string::String::from(d.name()), d.dev));
         } else {
             keep.push(d);
@@ -404,6 +400,34 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     }
     r.disks = keep;
     out
+}
+
+/// Disco di scambio della memoria unificata: un NVMe o AHCI con il marcatore `area::SWAP_MAGIC`
+/// nell'ultimo settore. Esce dal registro: da qui lo usa solo `unimem.rs`. L'IDE no: un errore di
+/// pagina potrebbe arrivare a metà di un trasferimento dell'altro disco sullo stesso canale.
+/// Torna (disco, primo settore, settori per pagina, pagine).
+pub fn take_swap() -> Option<(Box<dyn Block>, u64, u64, u64)> {
+    let r = reg();
+    for i in 0..r.disks.len() {
+        let d = &mut r.disks[i].dev;
+        let info = *d.info();
+        let ss = info.sector_size as usize;
+        if info.kind == Kind::Ide || info.sectors < 2 || !matches!(ss, 512 | 4096) {
+            continue;
+        }
+        let Some(mut b) = Dma::new(0) else { continue };
+        if d.read(info.sectors - 1, &mut b.bytes()[..ss]).is_err() {
+            continue;
+        }
+        let Some(a) = area::parse_as(area::SWAP_MAGIC, &b.bytes()[..ss], info.sectors) else { continue };
+        let per = 4096 / ss as u64;
+        let start = a.start.next_multiple_of(per);
+        let n = (a.start + a.count).saturating_sub(start) / per;
+        if n > 0 {
+            return Some((r.disks.remove(i).dev, start, per, n));
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------- profilo macchina
@@ -423,8 +447,7 @@ pub fn knobs(t: &mut Tuner) {
 
 /// Mescola nell'impronta del profilo l'identità dei dischi con manopole (modello, serie, taglia).
 pub fn fingerprint(mut fp: u32) -> u32 {
-    // Senza i dischi USB: inserire una chiavetta non è un cambio di macchina.
-    for d in reg().disks.iter().filter(|d| !matches!(d.dev.info().kind, Kind::Ide | Kind::Usb)) {
+    for d in reg().disks.iter().filter(|d| d.dev.info().kind != Kind::Ide) {
         let i = d.dev.info();
         fp = haiku_blk::fnv1a(fp, i.model.as_bytes());
         fp = haiku_blk::fnv1a(fp, i.serial.as_bytes());
@@ -542,7 +565,6 @@ pub fn calibrate(t: &mut Tuner, budget_us: u64) {
 fn test_bytes(kind: Kind) -> u64 {
     match kind {
         Kind::Ide => 256 * 1024,
-        Kind::Usb => 1 << 20,
         _ => 8 << 20,
     }
 }

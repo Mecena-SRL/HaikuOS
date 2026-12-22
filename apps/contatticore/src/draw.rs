@@ -1,39 +1,14 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{cut, ritratto, scorre, scorsa, testata, S_FUMETTO, S_NIENTE, vuoto, S_CERCA, button, campo, cerca, filtro, item, label, occhiello, menu, nums, put_str, rect, scelta, verb, ACCENT, FIELD, MAX_PAINT, SEP, TEXT, TEXT2, TEXT3, WINDOW};
 
-/// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
-const INK: u8 = 15;
-const TERRA: u8 = 16;
-const SAND: u8 = 17;
+/// Colore fisso di Carta e luce (`paint_cmds` 18): carta.
 const PAPER: u8 = 18;
-const GREEN: u8 = 7;
-/// Fondo e lettere delle iniziali, scelti dal nome: ognuno ha sempre il suo colore. L'accento
-/// è l'inchiostro dell'ora, o quello scelto dalla persona.
-const TINT: [(u8, u8); 4] = [(ACCENT, PAPER), (TERRA, INK), (SAND, INK), (GREEN, PAPER)];
-
-/// Primi `n` byte di `s` senza spezzare una lettera.
-pub fn cut(s: &str, n: usize) -> &str {
-    let mut n = n.min(s.len());
-    while !s.is_char_boundary(n) {
-        n -= 1;
-    }
-    &s[..n]
-}
 
 /// Testo dell'utente in `w` coi puntini (`label`: bit 0 grassetto, 2 non tradotto, 3 adattato).
 pub fn fit(o: &mut Vec<u8>, [x, y, w]: [i32; 3], fs: u8, c: u8, bold: bool, s: &str) {
     label(o, x, y, w.max(1), fs, c, 4 | 8 | bold as u8, cut(s, 255));
-}
-
-/// Un segno del comando 7 (`iso::SEGNI`): 0 cornetta, 9 fumetto, 29 busta.
-pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
-    if o.len() + 8 <= MAX_PAINT {
-        o.push(7);
-        nums(o, &[x, y]);
-        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
-    }
 }
 
 pub fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {
@@ -55,14 +30,9 @@ pub fn para(o: &mut Vec<u8>, r: [i32; 4], fs: u8, c: u8, s: &str) {
     }
 }
 
-/// Le iniziali in un cerchio del colore della persona.
+/// Il ritratto di una persona, dal centro e dal raggio: lo disegna il sistema.
 pub fn avatar(o: &mut Vec<u8>, x: i32, y: i32, r: i32, name: &str) {
-    // FNV-1a, bit alti: colori ben sparsi anche fra nomi simili.
-    let h = name.bytes().fold(0x811c_9dc5u32, |a, b| (a ^ b as u32).wrapping_mul(0x0100_0193));
-    let (bg, fg) = TINT[(h >> 16) as usize % 4];
-    dot(o, x, y, r, bg);
-    let s = (r * 4 / 5).clamp(6, 200);
-    label(o, x - r, y - s * 5 / 8, 2 * r, s as u8, fg, 1 | 4, &initials(name));
+    ritratto(o, x - r, y - r, 2 * r, name, S_NIENTE);
 }
 
 impl Rubrica {
@@ -75,17 +45,6 @@ impl Rubrica {
         y + (h - self.m.fs * 5 / 4) / 2
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        match (t.is_empty() && !on, on) {
-            (true, _) => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint),
-            (_, true) => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, &format!("{t}|")),
-            _ => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, t),
-        }
-    }
-
     /// Cerca in cima, poi i preferiti e le lettere, ogni persona con le sue iniziali; scorre
     /// per mostrare la scelta.
     fn list(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
@@ -94,7 +53,7 @@ impl Rubrica {
             y + 10
         } else {
             let fr = [x + 10, y + 10, w - 20, lh + 8];
-            self.field(o, fr, &self.find, "Cerca contatti", self.finding);
+            campo(o, fr, self.finding, false, &self.find, "Cerca contatti");
             self.hits.push((fr, Hit::Find));
             fr[1] + fr[3] + 8
         };
@@ -141,7 +100,12 @@ impl Rubrica {
         }
         self.top = self.top.min(self.rows.len().saturating_sub(1));
         if self.rows.is_empty() {
-            label(o, x + 16, y0 + 8, 0, 0, TEXT3, 0, if self.find.trim().is_empty() { "Nessun contatto" } else { "Nessun risultato" });
+            let z = [x, y0, w, y + h - y0];
+            if !self.find.trim().is_empty() {
+                vuoto(o, &self.m, z, S_CERCA, "Nessun risultato", "Prova con un'altra parola.", "");
+            } else if self.narrow() {
+                self.empty(o, z); // Dove c'è posto lo dice già la scheda accanto.
+            }
         }
         let (mut yy, mut vis) = (y0, 0);
         for (i, row) in self.rows.iter().enumerate().skip(self.top) {
@@ -151,20 +115,20 @@ impl Rubrica {
                 break;
             }
             match *row {
-                Row::Fav => label(o, x + 16, yy + hh - lh, 0, sm, ACCENT, 1, "Preferiti"),
+                Row::Fav => occhiello(o, [x + 14, yy + hh - lh, w - 28, lh], "Preferiti"),
                 Row::Letter(c) => label(o, x + 16, yy + hh - lh, 0, sm, ACCENT, 1 | 4, c.encode_utf8(&mut [0; 4])),
                 Row::C(id) => {
                     let Some(c) = self.book.get(id) else { continue };
-                    if self.sel == Some(id) {
-                        rect(o, [x + 6, yy + 1, w - 12, rh - 2], 6, SOFT);
-                    }
+                    scelta(o, [x + 6, yy + 1, w - 12, rh - 2], self.sel == Some(id));
                     let ar = if two { lh - 2 } else { lh / 2 + 2 };
                     avatar(o, x + 14 + ar, yy + rh / 2, ar, &c.name);
                     let (tx, tw) = (x + 24 + 2 * ar, x + w - 34 - 2 * ar);
-                    if two {
-                        fit(o, [tx, yy + 4, tw], 0, TEXT, false, &c.name);
-                        let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
-                        fit(o, [tx, yy + 4 + lh, tw], sm, TEXT2, false, &sub);
+                    let sub = c.phones.first().map_or_else(|| c.emails.first().unwrap_or(&c.org).clone(), |p| tel(p));
+                    // Senza una seconda riga il nome sta in mezzo.
+                    if two && !sub.is_empty() {
+                        let ty = yy + (rh - lh - sm as i32 * 5 / 4) / 2;
+                        fit(o, [tx, ty, tw], 0, TEXT, false, &c.name);
+                        fit(o, [tx, ty + lh, tw], sm, TEXT2, false, &sub);
                     } else {
                         fit(o, [tx, self.ty(yy, rh), tw], 0, TEXT, false, &c.name);
                     }
@@ -179,18 +143,11 @@ impl Rubrica {
 
     /// Niente da mostrare: rubrica vuota (con «Nuovo contatto») o nessuna scelta.
     fn empty(&mut self, o: &mut Vec<u8>, [x, y, w, h]: [i32; 4]) {
-        let (fs, lh) = (self.m.fs, self.m.lh);
-        let r = lh * 2;
-        let cy = y + h / 2 - r - lh;
-        dot(o, x + w / 2, cy, r, SOFT);
-        label(o, x + w / 2 - r, cy - fs * 2 * 5 / 8, 2 * r, (fs * 2) as u8, TEXT3, 4, "+");
-        let none = self.book.is_empty();
-        label(o, x, cy + r + 12, w, (fs * 6 / 5) as u8, TEXT, 1, if none { "Nessun contatto" } else { "Scegli un contatto" });
-        if none {
-            label(o, x + 12, cy + r + 14 + lh * 3 / 2, w - 24, self.small(), TEXT2, 0, "Aggiungi una persona, o apri un file .vcf con Contatti");
-            let b = [x + w / 2 - fs * 5, cy + r + 18 + lh * 3, fs * 10, lh + 8];
-            button(o, b, true, "Nuovo contatto");
+        if self.book.is_empty() {
+            let b = vuoto(o, &self.m, [x, y, w, h], 15, "Nessun contatto", "Aggiungi una persona, o apri un file .vcf con Contatti", "Nuovo contatto");
             self.hits.push((b, Hit::New));
+        } else {
+            vuoto(o, &self.m, [x, y, w, h], 15, "Scegli un contatto", "", "");
         }
     }
 
@@ -204,46 +161,21 @@ impl Rubrica {
         let pad = if narrow { 12 } else { 24 };
         let cw = (w - 2 * pad).min(fs * 40);
         let cx = x + (w - cw) / 2;
-        let show = |yy: i32, hh: i32| yy >= y && yy + hh <= y + h;
-        let mut yy = y + pad - self.stop;
-            let r = if narrow { lh * 2 + 4 } else { (lh * 2).clamp(28, 44) };
-            avatar(o, x + w / 2, yy + r, r, &c.name);
-            yy += 2 * r + 10;
-            label(o, cx, yy, cw, (fs * 8 / 5) as u8, TEXT, 1 | 4, cut(&c.name, 255));
-            yy += fs * 2 + 6;
-            let sub = [c.org.as_str(), &c.groups.join(", ")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-            if !sub.is_empty() {
-                label(o, cx, yy, cw, 0, TEXT2, 4, cut(&sub, 255));
-                yy += lh;
-            }
-            yy += 12;
-        // Tre verbi in tessere: chiama e scrive a chi ha un numero, la mail a chi ha un indirizzo.
-        let verbs: Vec<(u8, u8, &str)> = [(0u8, 0u8, "Chiama", !c.phones.is_empty()), (1, 9, "Messaggio", !c.phones.is_empty()), (2, 29, "Posta", !c.emails.is_empty())].into_iter().filter(|v| v.3).map(|v| (v.0, v.1, v.2)).collect();
-        if !verbs.is_empty() {
-            let (gap, th) = (8, lh * 2 + 12);
-            let tw = ((cw - gap * 2) / 3).min(fs * 8);
-            let x0 = x + (w - (tw * verbs.len() as i32 + gap * (verbs.len() as i32 - 1))) / 2;
-            if show(yy, th) {
-                for (i, (k, sym, name)) in verbs.iter().enumerate() {
-                    let tx = x0 + i as i32 * (tw + gap);
-                    rect(o, [tx, yy, tw, th], 10, PICK);
-                    segno(o, tx + tw / 2 - fs * 3 / 4, yy + 8, fs * 3 / 2, *sym, ACCENT);
-                    label(o, tx, yy + th - lh - 4, tw, sm, ACCENT, 1 | 4, name);
-                    self.hits.push(([tx, yy, tw, th], Hit::Go(*k)));
-                }
-            }
-            yy += th + 12;
-        }
-        if c.fav {
-            // «Preferito» in un bollino dell'accento.
-            let pw = fs * 6;
-            let px = x + (w - pw) / 2;
-            if show(yy, lh + 2) {
-                rect(o, [px, yy, pw, lh + 2], (lh / 2 + 1) as u8, PICK);
-                label(o, px, yy + 1 + (lh + 2 - fs * 5 / 4) / 2, pw, sm, ACCENT, 1, "Preferito");
-            }
-            yy += lh + 14;
-        }
+        // Il contenuto scorre tutto insieme: lo taglia il sistema.
+        let (area, n) = ([x, y, w, h], self.hits.len());
+        scorre(o, area, self.stop);
+        let mut yy = y + pad;
+        let sotto = if c.org.is_empty() { c.groups.join(", ") } else { c.org.clone() };
+        // Chiama e scrive a chi ha un numero, la posta a chi ha un indirizzo.
+        let verbi: Vec<(Hit, (u8, &str, bool))> = [
+            (Hit::Go(0), (S_CHIAMA, "Chiama", false), !c.phones.is_empty()),
+            (Hit::Go(1), (S_FUMETTO, "Messaggio", false), !c.phones.is_empty()),
+            (Hit::Go(2), (S_POSTA, "Posta", false), !c.emails.is_empty()),
+            (Hit::Fav, (S_STELLA, "Preferito", c.fav), true),
+        ].into_iter().filter(|v| v.2).map(|v| (v.0, v.1)).collect();
+        let (alta, zone) = testata(o, &self.m, [cx, yy, cw], S_NIENTE, &c.name, &sotto, &verbi.iter().map(|v| v.1).collect::<Vec<_>>());
+        self.hits.extend(zone.into_iter().zip(verbi.iter().map(|v| v.0)));
+        yy += alta + 16;
         let mut props: Vec<(&str, String)> = Vec::new();
         props.extend(c.phones.iter().map(|p| ("Telefono", tel(p))));
         props.extend(c.emails.iter().map(|e| ("Email", e.clone())));
@@ -256,22 +188,18 @@ impl Rubrica {
         if !c.web.is_empty() {
             props.push(("Sito web", c.web.clone()));
         }
-        if !c.groups.is_empty() {
+        if !c.groups.is_empty() && !c.org.is_empty() {
             props.push(("Gruppi", c.groups.join(", ")));
         }
         // Le righe in un riquadro, come le liste di GNOME; l'etichetta a sinistra.
         let (rh, lw) = (lh + 14, (fs * 7).min(cw / 3));
         let bh = props.len() as i32 * rh;
-        let (b0, b1) = (yy.max(y), (yy + bh).min(y + h));
-        if !props.is_empty() && b1 > b0 {
-            rect(o, [cx, b0, cw, b1 - b0], 8, SEP);
-            rect(o, [cx + 1, b0 + 1, cw - 2, b1 - b0 - 2], 7, FIELD);
+        if !props.is_empty() {
+            rect(o, [cx, yy, cw, bh], 8, SEP);
+            rect(o, [cx + 1, yy + 1, cw - 2, bh - 2], 7, FIELD);
         }
         for (k, (l, v)) in props.iter().enumerate() {
             let ry = yy + k as i32 * rh;
-            if !show(ry, rh) {
-                continue;
-            }
             if k > 0 {
                 rect(o, [cx + 12, ry, cw - 24, 1], 0, SEP);
             }
@@ -283,16 +211,14 @@ impl Rubrica {
             // Righe che servono, a occhio: lettere per riga dalla larghezza.
             let per = (cw / (fs * 11 / 20).max(1)).max(10) as usize;
             let nh = fs * 3 / 2 * (c.note.chars().count() / per + 1 + c.note.matches('\n').count()).min(8) as i32 + 4;
-            if show(yy, lh) {
-                label(o, cx + 2, yy, 0, sm, TEXT2, 0, "Note");
-            }
-            if show(yy + lh + 2, nh) {
-                para(o, [cx + 2, yy + lh + 2, cw - 4, nh], 0, TEXT, cut(&c.note, 1024));
-            }
+            label(o, cx + 2, yy, 0, sm, TEXT2, 0, "Note");
+            para(o, [cx + 2, yy + lh + 2, cw - 4, nh], 0, TEXT, cut(&c.note, 1024));
             yy += lh + 2 + nh;
         }
         // Quanto si può scorrere.
-        self.tall = (yy + self.stop - y - h + pad).max(0);
+        let alta = yy - y + pad;
+        scorsa(o, area, self.stop, alta, &mut self.hits[n..]);
+        self.tall = (alta - h).max(0);
         self.stop = self.stop.min(self.tall);
     }
 
@@ -326,11 +252,11 @@ impl Rubrica {
             }
             let fr = [cx + lw, ry, cw - lw, fh];
             self.hits.push((fr, Hit::Field(k)));
-            self.field(o, fr, t, HINTS[*kind as usize], at == k);
+            campo(o, fr, at == k, false, t, HINTS[*kind as usize]);
         }
         if foot > 0 {
             let (by, bw) = (y + h - fh - 16, fs * 6);
-            for (bx, l, main, hit) in [(cx + cw - bw, "Fatto", true, Hit::Done), (cx + cw - 2 * bw - 8, "Annulla", false, Hit::Cancel)] {
+            for (bx, l, main, hit) in [(cx + cw - bw, "Salva", true, Hit::Done), (cx + cw - 2 * bw - 8, "Annulla", false, Hit::Cancel)] {
                 button(o, [bx, by, bw, fh], main, l);
                 self.hits.push(([bx, by, bw, fh], hit));
             }
@@ -402,10 +328,9 @@ impl Rubrica {
             self.page = false;
             return self.list(o, [0, 0, w, h]);
         }
-        let lw = (w * 34 / 100).clamp(220, 300);
-        rect(o, [0, 0, lw, h], 0, SIDEBAR);
-        rect(o, [lw, 0, 1, h], 0, SEP);
+        let lw = Metrics::elenco(w);
         self.list(o, [0, 0, lw, h]);
+        rect(o, [lw, 0, 1, h], 0, SEP);
         let r = [lw + 1, 0, w - lw - 1, h];
         if self.ed.is_some() {
             self.editor(o, r)
@@ -424,7 +349,7 @@ impl Rubrica {
         menu(o, "Contatto");
         if let Some(ed) = &self.ed {
             let (new, fav) = ((ed.id == 0) as u8, ed.fav);
-            item(o, 30, 0, "Invio", "Fatto");
+            item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             item(o, 5, 0, "Ctrl D", if fav { "Togli dai preferiti" } else { "Aggiungi ai preferiti" });
             o.push(3);
@@ -432,11 +357,11 @@ impl Rubrica {
             if self.narrow() {
                 // Riga del titolo del sistema (docs/telefono.md §5.1): ‹ Indietro, «Fatto» senza segno.
                 verb(o, 31, 0, 4, "Esc", "Indietro");
-                verb(o, 30, 0, 255, "Invio", "Fatto");
+                verb(o, 30, 0, 255, "Invio", "Salva");
                 o.push(8);
                 put_str(o, if new == 1 { "Nuovo contatto" } else { "Modifica" });
             } else {
-                verb(o, 30, 0, 10, "Invio", "Fatto");
+                verb(o, 30, 0, 10, "Invio", "Salva");
                 verb(o, 3, new, 5, "Ctrl Canc", "Elimina");
             }
         } else {
@@ -464,7 +389,6 @@ impl Rubrica {
             if self.narrow() && (self.dup || sheet) {
                 verb(o, 33, 0, 4, "Esc", "Indietro");
                 if sheet && !self.dup {
-                    verb(o, 5, none | (fav as u8) << 1, 6, "Ctrl D", "Preferito");
                     verb(o, 2, none, 11, "Invio", "Modifica");
                 }
                 o.push(8);
@@ -473,12 +397,14 @@ impl Rubrica {
                 verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
                 if !self.narrow() {
                     verb(o, 2, none, 11, "Invio", "Modifica");
-                    verb(o, 5, none | (fav as u8) << 1, 6, "Ctrl D", "Preferito");
                 }
             }
             if !self.dup && !(self.narrow() && sheet) {
                 let n = if self.find.trim().is_empty() { 0 } else { self.ids().count() };
                 cerca(o, self.finding, &self.find, 0, n);
+                for (s, n, f) in if self.finding || !self.find.is_empty() { self.filtri() } else { Vec::new() } {
+                    filtro(o, s, n, &f);
+                }
             }
         }
         o.push(4);

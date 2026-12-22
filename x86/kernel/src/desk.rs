@@ -78,6 +78,17 @@ pub fn splash(f: &Fb, pct: i32) {
     f.flush();
 }
 
+/// Nanosecondi del 1970 all'accensione. Una volta sola: l'orologio di sistema va a secondi, e leggerlo
+/// ogni volta farebbe saltare l'ora dei programmi.
+fn linux_real() -> u64 {
+    static AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    let o = core::sync::atomic::Ordering::Relaxed;
+    if AT.load(o) == 0 {
+        AT.store((rtc::unix() * 1_000_000).saturating_sub(timer::now_us()) * 1000, o);
+    }
+    AT.load(o)
+}
+
 /// Con `fo` sullo schermo; senza, la scrivania intera in caratteri sulla seriale (80×24, forma
 /// Terminale, docs/forme.md): tasti dalla seriale, solo le celle cambiate in uscita.
 pub fn run(fo: Option<&Fb>) -> ! {
@@ -91,19 +102,23 @@ pub fn run(fo: Option<&Fb>) -> ! {
     dec.wheel = wheel;
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
+    hvideo::set_team(&CORES);
+    web::video::set_room(crate::mem::heap_room);
     if cfg!(feature = "web-test") {
         // Una riga sulla seriale per risposta: protocollo, codifica, byte (docs/internet.md).
-        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{s}")));
+        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{} MB liberi, {s}", crate::mem::heap_room() >> 20)));
     }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
+    haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
     if let Some(f) = fo {
         crate::update::set_fb(f);
     }
-    haiku_desk::net::set_wifi(crate::ar9271::reti, crate::ar9271::collega);
+    haiku_desk::wifi::set(&crate::ar9271::HOOKS);
     let mut d = Desk::new(w, h, scale);
     if crate::mem::inst_module().is_some() {
         d.set_live();
@@ -112,17 +127,37 @@ pub fn run(fo: Option<&Fb>) -> ! {
         d.set_inputs(haiku_desk::config::Ingressi { tocco: false, pad: false, puntatore: false, celle: true, tasti: false });
     }
     d.office_store = Some(crate::kfs::carta_write);
+    d.seals_store = Some(|v| {
+        let ok = crate::kfs::library_write("Seals", v);
+        console::puts(if ok { "[versioni] salvate\n" } else { "[avviso] versioni non salvate\n" });
+        ok
+    });
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
-    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { load: crate::user::iso_load, frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer, sorda: crate::user::iso_deaf });
+    haiku_desk::suono::set_apri(crate::snd::open);
+    haiku_desk::apps::diapason::suoni::set_disco(&crate::kfs::SUONI);
+    haiku_desk::linux::set_hooks(haiku_desk::linux::Hooks {
+        machine: || crate::linux::machine().map(|m| m as &mut dyn haiku_cushion::Machine),
+        mono: || timer::now_us() * 1000,
+        real: linux_real,
+        random: crate::rng::u64,
+        free: || (crate::mem::frames_free(), crate::mem::heap_free()),
+        net: crate::linuxnet::new,
+        officina: include_bytes!("../../../apps/bin/officina-x86_64.gz"),
+        github: if cfg!(feature = "web-test") { "http://github.prova" } else { "" },
+    });
+    static REGOLE: haiku_desk::apps::server::Regole = haiku_desk::apps::server::Regole { cartelle: crate::kfs::folder_rules, cambia: crate::kfs::set_folder_rules };
+    haiku_desk::apps::server::set_regole(&REGOLE);
     // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
-    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, remove_disk: crate::kfs::remove_disk, check: crate::kfs::check });
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, add_spare: crate::kfs::add_spare, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, limits: crate::kfs::limits, names: crate::kfs::names, remove_disk: crate::kfs::remove_disk, keep_disk: crate::kfs::keep_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
-        crate::kfs::tables_write(t.as_bytes());
+        crate::kfs::library_write("Tables", t.as_bytes());
         if r { crate::acpi::reboot() } else { crate::acpi::poweroff() }
     });
-    d.set_wall_gen(Some(crate::vgpu::wallpaper));
+    d.set_wall_gen(Some(crate::gpus::wallpaper));
+    d.set_pittore(crate::pittore::scegli());
     d.set_time(now_time());
     // Dopo l'ora: il cambio d'ora ricalcola il tema e scarta lo sfondo in memoria.
     let mut saved = cache_load(&mut d);
@@ -130,6 +165,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut last_tables = 0u64;
     accounts_load(&mut d);
     crate::nasd::load();
+    apps_load(&mut d);
     // Chiavetta live: prima la proposta di installazione (come Ubuntu), poi la scrivania.
     if let (Some(f), Some(_)) = (fo, crate::mem::inst_module()) {
         install(f, &mut dec);
@@ -162,20 +198,39 @@ pub fn run(fo: Option<&Fb>) -> ! {
         console::puts("[ok] scrivania in caratteri sulla seriale (80x24)\n");
         console::quiet(true);
     }
-    // Voce del lettore di schermo: la scheda si apre alla prima frase (senza scheda, muto).
-    let mut voce: Option<crate::ac97::MkAudio> = None;
-    let (mut voce_provata, mut voce_coda) = (false, false);
+    // L'altro schermo, se all'avvio ce n'erano due: ci va solo ciò che un'app mostra a chi guarda (`App::fuori`).
+    let altro = crate::gpus::other().filter(|_| fo.is_some());
+    let mut di_la = altro.is_some();
+    d.set_altro(altro);
+    if let Some((w, h)) = altro {
+        console::puts(&alloc::format!("[ok] altro schermo: {w}x{h}\n"));
+    }
+    // Voce del lettore di schermo e suono delle app: l'uscita c'è solo finché serve (senza scheda, muto).
+    let mut voce: Option<crate::snd::Out> = None;
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
     // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
     let mut last_in = 0u64;
-    // Foto da fotocamere e telefoni USB: partono dopo l'accesso, a sistema fermo da un secondo.
+    // Foto da fotocamere e telefoni USB: dopo l'accesso, a sistema fermo da un secondo.
     let mut foto: Option<crate::usbptp::Import> = None;
     loop {
         let now_in = timer::now_us();
         crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
+        for (t, b) in crate::kfs::alerts() {
+            d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
+        }
         crate::nic::poll_all();
+        crate::vpn::poll();
+        if cfg!(feature = "usbnet-test") {
+            crate::usbnet::test();
+        }
+        if cfg!(all(feature = "radio-test", not(feature = "prova-s3"))) {
+            crate::ar9271::test();
+        }
         crate::nasd::poll();
+        crate::cpumk::organize();
+        crate::snd::poll();
+        crate::snd::volume(d.media.volume);
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
             if upd_t == 0 {
                 if let Some(b) = crate::update::confirm() {
@@ -192,16 +247,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
             }
         }
         if d.voce_attiva() {
-            if !voce_provata {
-                voce_provata = true;
-                voce = crate::ac97::probe().map(crate::ac97::MkAudio::new);
-            }
+            voce = voce.or_else(crate::snd::Out::new);
             if let Some(c) = voce.as_mut() {
                 c.pump(d.voce_da_capo(), |b| d.voce_pcm(b));
-                voce_coda = true;
             }
-        } else if voce_coda {
-            voce_coda = voce.as_mut().is_some_and(|c| c.drain());
+        } else if voce.as_ref().is_some_and(|c| !c.busy()) {
+            voce = None;
         }
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
@@ -255,7 +306,6 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         match (d.take_external(), fo) {
             (Some(haiku_desk::app::AppKind::Studio), Some(f)) => {
-                (voce, voce_provata) = (None, false); // lo studio apre la scheda per sé
                 studio(f, &mut dec);
                 moved = true;
             }
@@ -273,6 +323,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         }
         let now = timer::now_us();
         if now < next {
+            crate::unimem::idle();
             // Niente da disegnare: CPU ferma fino al prossimo tick (1 ms), poi si rilegge l'input.
             crate::apic::idle();
             continue;
@@ -302,7 +353,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 // Utente nuovo: i documenti della sua casa al posto di quelli di prima.
                 if name != who {
                     for id in (base..d.fs.len()).rev() {
-                        if d.fs.exists(id) {
+                        // Le app installate sono di tutti, non della persona.
+                        if d.fs.exists(id) && haiku_desk::pacchetti::di(&d.fs, id).is_none() {
                             d.fs.remove(id);
                         }
                     }
@@ -313,11 +365,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                     }
                     d.fs.seals.clear();
                     load_docs(&mut d);
+                    d.fs.rimetti_sigilli(&crate::kfs::library_read("Seals").unwrap_or_default());
                     load_photos(&mut d);
                     foto = Some(crate::usbptp::Import::new());
                     who = name;
                     // I suoi tavoli (nomi e fogli aperti) prendono il posto della sessione di prima.
-                    let t = crate::kfs::tables_read().and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
+                    let t = crate::kfs::library_read("Tables").and_then(|v| String::from_utf8(v).ok()).unwrap_or_default();
                     d.load_tables(&t);
                     console::puts(if t.is_empty() { "[tavoli] nuovi\n" } else { "[tavoli] ritrovati\n" });
                 }
@@ -340,18 +393,18 @@ pub fn run(fo: Option<&Fb>) -> ! {
         if !locked && now > last_tables + 5_000_000 {
             last_tables = now;
             if let Some(t) = d.take_tables_change() {
-                console::puts(if crate::kfs::tables_write(t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
+                console::puts(if crate::kfs::library_write("Tables", t.as_bytes()) { "[tavoli] salvati\n" } else { "[avviso] tavoli non salvati\n" });
             }
         }
         if dirty || moved {
             let t0 = timer::now_us();
-            let r = match fo {
+            let zone = match fo {
                 Some(f) => d.frame(f.back_px(), f.w as usize),
                 None => d.frame(&mut px, w as usize),
             };
             let t1 = timer::now_us();
             match (fo, d.celle()) {
-                (Some(f), _) => f.flush_rect(r.x, r.y, r.w, r.h),
+                (Some(f), _) => zone.iter().for_each(|r| f.flush_rect(r.x, r.y, r.w, r.h)),
                 (None, Some(g)) => {
                     console::serial(&g.ansi(sent_grid.as_ref()));
                     sent_grid = Some(g.clone());
@@ -359,6 +412,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 _ => {}
             }
             let sent = timer::now_us() - t1;
+            if di_la && !crate::gpus::show_other(|px| d.altro(px)) {
+                di_la = false;
+                d.set_altro(None);
+            }
             moved = false;
             frames += 1;
             if frames == 1 {
@@ -382,7 +439,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 console::put_dec(((timer::now_us() - t0) / 1000) as u32);
                 console::puts(" ms, flush ");
                 console::put_dec(sent as u32);
-                console::puts(" us\n");
+                console::puts(" us");
+                if let n @ 1.. = crate::pittore::fatti() {
+                    console::puts(", dalla scheda ");
+                    console::put_dec(n);
+                }
+                console::puts("\n");
             }
         }
     }
@@ -434,6 +496,11 @@ const PASSWORD: &str = "/sistema/password";
 const SERVER: &str = "/sistema/server";
 /// Permessi concessi alle app isolate (`haiku_desk::perms`).
 const PERMS: &str = "/Library/Permissions";
+/// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
+const VPN: &str = "/Library/Vpn";
+const WIFI: &str = "/Library/Wifi";
+/// Preferenze di rete per app (`haiku_desk::vie`).
+const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
 /// Lingua dell'interfaccia (`haiku_desk::lang`).
 const LANG: &str = "/Library/Language";
@@ -448,6 +515,63 @@ fn salt() -> [u8; 16] {
 
 fn read_text(path: &str) -> Option<String> {
     crate::kfs::read(path).and_then(|v| String::from_utf8(v).ok()).filter(|t| !t.is_empty())
+}
+
+/// App installate (`/Applications/<id>.hpk`): la scrivania ne tiene la descrizione, i byte restano su disco.
+fn apps_load(d: &mut Desk) {
+    haiku_desk::pacchetti::set_disco(haiku_desk::pacchetti::Disco { fai: crate::kfs::app_op, leggi: crate::kfs::app_read, casa: crate::kfs::app_home, seme: crate::kfs::app_seed });
+    let mut n = [0; 2];
+    for (id, len, cestino) in crate::kfs::apps() {
+        n[cestino as usize] += d.carica_app(&id, len, cestino) as u32;
+    }
+    console::puts("[hpk] app installate: ");
+    console::put_dec(n[0]);
+    console::puts(", nel Cestino: ");
+    console::put_dec(n[1]);
+    console::puts("\n");
+    #[cfg(feature = "hpk-test")]
+    hpk_test(d);
+    // Programmi Windows veri con le finestre, che non stanno nel repo: li dà chi prova.
+    #[cfg(feature = "win-test")]
+    for (nome, b) in crate::fwcfg::file("scaricati/") {
+        let (dl, n) = (d.fs.downloads, b.len() as u64);
+        d.fs.add(dl, &nome, haiku_desk::fs::Kind::Office(b), n, 0);
+    }
+    if cfg!(feature = "audio-test") {
+        // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, AAC a 44,1 kHz.
+        let b = include_bytes!("../../../prisma/tests/data/nota.m4a");
+        d.fs.add(d.fs.downloads, "Collaudo.m4a", haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
+        let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
+        let pcm = prisma::Pcm { rate: 44_100, channels: 1, data: one.iter().cycle().take(44_100 * 12).copied().collect() };
+        if let Ok(b) = prisma::audio::encode(&pcm, prisma::audio::Format::Flac) {
+            let (dl, n) = (d.fs.downloads, b.len() as u64);
+            d.fs.add(dl, "Riprova.flac", haiku_desk::fs::Kind::Office(b), n, 0);
+        }
+    }
+}
+
+/// In Download un `.exe` e due pacchetti firmati con una radice di prova: un'app vera e una che dice di venire da Linux.
+#[cfg(feature = "hpk-test")]
+fn hpk_test(d: &mut Desk) {
+    use haiku_pkg::{pack, public_key, sign_dev_key, EXEC};
+    let (radice, dev) = ([1u8; 32], [2u8; 32]);
+    haiku_desk::pacchetti::set_test_root(public_key(&radice));
+    // Solo per vedere il segno sull'icona: dentro c'è un programma di HaikuOS.
+    haiku_desk::pacchetti::set_strato(haiku_pkg::Origin::Linux);
+    let chain = sign_dev_key(&radice, &public_key(&dev));
+    let elf = include_bytes!("../../../apps/bin/calendario-x86_64.elf");
+    for (id, name, ext, extra) in [("org.esempio.agenda", "Agenda", "hpk", "caps = [\"net\"]"), ("org.esempio.tratto", "Tratto", "hlw", "origin = \"linux\"")] {
+        let m = alloc::format!("id = \"{id}\"\nname = \"{name}\"\nversion = \"1.0.0\"\narch = \"x86_64\"\nentry = \"bin/app\"\nwindow = \"760x560\"\n{extra}\n");
+        if let Ok(b) = pack(&m, &[("bin/app", elf, EXEC)], &dev, &chain) {
+            let (dl, n) = (d.fs.downloads, b.len() as u64);
+            d.fs.add(dl, &alloc::format!("{}.{ext}", name.to_lowercase()), haiku_desk::fs::Kind::Office(b), n, 0);
+        }
+    }
+    // E due programmi Windows com'è, da installare in un file solo: uno da terminale e uno con le finestre.
+    let dl = d.fs.downloads;
+    for (n, b) in [("ciao.exe", &include_bytes!("../../../apps/bin/win-ciao-x86_64.exe")[..]), ("finestra.exe", include_bytes!("../../../apps/bin/win-finestra-x86_64.exe"))] {
+        d.fs.add(dl, n, haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
+    }
 }
 
 fn accounts_load(d: &mut Desk) {
@@ -470,6 +594,17 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(PERMS) {
         haiku_desk::perms::load(&t);
+    }
+    if let Some(t) = read_text(VPN) {
+        haiku_desk::vpn::load(&t);
+        console::puts("[ok] vpn: configurazione caricata\n");
+    }
+    if let Some(t) = read_text(WIFI) {
+        haiku_desk::wifi::load(&t);
+    }
+    if let Some(t) = read_text(VIE) {
+        haiku_desk::vie::load(&t);
+        console::puts("[ok] preferenze di rete per app caricate\n");
     }
     if let Some(t) = read_text(PASSWORD) {
         d.load_password(&t);
@@ -568,13 +703,68 @@ fn setup_save() {
     }
 }
 
+/// Un file dell'utente entrato, nella sua casa cifrata (`/Users/<nome>/Library`); prima degli utenti con
+/// password in `/Library`.
+struct Suo {
+    nome: &'static str,
+    /// Per i messaggi sulla seriale.
+    cosa: &'static str,
+    /// Di chi è quello caricato (vuoto = del sistema).
+    di: String,
+    load: fn(&str),
+    take: fn() -> Option<String>,
+    file: fn() -> String,
+}
+
+/// La VPN ha dentro la chiave privata; la rete Wi-Fi dice dove si è stati.
+static mut SUOI: [Suo; 2] = [
+    Suo { nome: "Vpn", cosa: "vpn: configurazione", di: String::new(), load: haiku_desk::vpn::load, take: haiku_desk::vpn::take_change, file: haiku_desk::vpn::file },
+    Suo { nome: "Wifi", cosa: "wifi: rete", di: String::new(), load: haiku_desk::wifi::load, take: haiku_desk::wifi::take_change, file: haiku_desk::wifi::file },
+];
+
+/// Segue l'utente che entra e salva i cambi.
+fn suoi_save() {
+    // SAFETY: la scrivania gira su un solo thread.
+    for s in unsafe { &mut *core::ptr::addr_of_mut!(SUOI) } {
+        let u = haiku_desk::password_dati::user();
+        let path = |u: &str| if u.is_empty() { alloc::format!("/Library/{}", s.nome) } else { alloc::format!("/Users/{u}/Library/{}", s.nome) };
+        let mut migrata = false;
+        if s.di != u {
+            let nuovo = read_text(&path(u));
+            // Primo utente con password e niente di suo: quello del sistema diventa il suo.
+            migrata = s.di.is_empty() && nuovo.is_none() && !(s.file)().is_empty();
+            s.di = u.into();
+            if !migrata {
+                let _ = (s.take)();
+                (s.load)(nuovo.as_deref().unwrap_or(""));
+            }
+        }
+        let Some(t) = (s.take)().or_else(|| migrata.then(s.file)) else { continue };
+        let ok = crate::kfs::ready()
+            && match (t.is_empty(), u.is_empty()) {
+                (true, _) => crate::kfs::unlink(&path(u)),
+                (_, true) => crate::kfs::write(&path(u), t.as_bytes()),
+                _ => crate::kfs::write_in(&alloc::format!("/Users/{u}/Library"), &path(u), t.as_bytes()),
+            };
+        if ok && migrata {
+            crate::kfs::unlink(&path(""));
+        }
+        console::puts(&if ok { alloc::format!("[ok] {} salvata\n", s.cosa) } else { alloc::format!("[avviso] {} non salvata\n", s.cosa) });
+    }
+}
+
 fn server_save(d: &mut Desk) {
+    suoi_save();
     if let Some(t) = haiku_desk::lang::take_change() {
         if !(crate::kfs::ready() && crate::kfs::write(LANG, t.as_bytes())) {
             console::puts("[avviso] lingua non salvata: disco non pronto\n");
         } else {
             console::puts("[ok] lingua salvata\n");
         }
+    }
+    if let Some(t) = haiku_desk::vie::take_change() {
+        let ok = crate::kfs::ready() && crate::kfs::write(VIE, t.as_bytes());
+        console::puts(if ok { "[ok] preferenze di rete per app salvate\n" } else { "[avviso] preferenze di rete non salvate: disco non pronto\n" });
     }
     if let Some(t) = haiku_desk::perms::take_change() {
         let ok = crate::kfs::ready() && crate::kfs::write(PERMS, t.as_bytes());
@@ -653,8 +843,7 @@ fn tour(f: &Fb, d: &mut Desk) {
             settle(d, 600);
             let t0 = timer::now_us();
             d.invalidate();
-            let r = d.frame(f.back_px(), f.w as usize);
-            f.flush_rect(r.x, r.y, r.w, r.h);
+            d.frame(f.back_px(), f.w as usize).iter().for_each(|r| f.flush_rect(r.x, r.y, r.w, r.h));
             let ms = (timer::now_us() - t0) / 1000;
             total += ms;
             console::puts("[giro] ");
@@ -726,6 +915,7 @@ fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
 
 /// Legge gli eventi PS/2 in attesa e li passa a `f` già tradotti; `f` ritorna vero per chiudere.
 fn pump(dec: &mut Ps2, left: &mut bool, f: &mut dyn FnMut(crate::input::Input) -> bool) -> bool {
+    crate::cpumk::organize();
     for _ in 0..64 {
         let Some((b, mouse)) = crate::input::byte() else { break };
         let mut evs: [Option<Event>; 3] = [None; 3];

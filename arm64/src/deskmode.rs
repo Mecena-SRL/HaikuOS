@@ -18,13 +18,15 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
     haiku_desk::sysinfo::set(crate::sysinfo);
     let mut d = Desk::new(fb::W as i32, fb::H as i32, 256);
     d.set_time(clock(0));
-    let screen = fb::pixels();
+    // Si dipinge in RAM: sullo schermo si vedrebbero i disegni a metà.
+    let (screen, mut px) = (fb::pixels(), alloc::vec![0u32; fb::W * fb::H]);
     let freq = timer::freq().max(1);
     let t0 = timer::count();
     let mut next = 0u32;
     let mut last_sec = u64::MAX;
     let mut moved = true;
     loop {
+        crate::cpumk::organize();
         tablet.poll(&mut |c| {
             moved = true;
             match *c {
@@ -49,7 +51,11 @@ pub fn run(mut tablet: vinput::VInput) -> ! {
         }
         let dirty = d.tick(ms);
         if dirty || moved {
-            d.frame(screen, fb::W);
+            for r in d.frame(&mut px, fb::W) {
+                for a in (r.y..r.b()).map(|y| y as usize * fb::W + r.x as usize) {
+                    screen[a..a + r.w as usize].copy_from_slice(&px[a..a + r.w as usize]);
+                }
+            }
             moved = false;
         }
     }

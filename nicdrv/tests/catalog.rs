@@ -14,7 +14,7 @@ fn tabelle_grandi_e_ordinate() {
 #[test]
 fn schede_madri_e_wifi_comuni() {
     let r = catalog::pci(0x10EC, 0x8168).unwrap(); // RTL8111/8168
-    assert_eq!((r.linux, r.kind, r.lic, r.ours), ("ethernet/realtek/r8169", Kind::Ethernet, Lic::Gpl, None));
+    assert_eq!((r.linux, r.kind, r.lic, r.ours), ("ethernet/realtek/r8169", Kind::Ethernet, Lic::Gpl, Some("r8169")));
     let r = catalog::pci(0x10EC, 0x8125).unwrap(); // RTL8125 2,5 GbE
     assert_eq!(r.linux, "ethernet/realtek/r8169");
     let i = catalog::pci(0x8086, 0x15F3).unwrap(); // I225-V
@@ -53,6 +53,9 @@ fn usb_wifi_modem_e_classi() {
     assert!(q.kind == Kind::Wwan || q.kind == Kind::Modem, "{}", q.linux);
     let e = catalog::usb_class(2, 6, 0).unwrap();
     assert_eq!((e.linux, e.ours), ("usb/cdc_ether", Some("usb-net")));
+    // Un chip Realtek sta anche in `cdc_ether`, che lo nomina solo per lasciarlo a `r8152`.
+    assert!(catalog::usb_all(0x0BDA, 0x8153).any(|f| f.linux == "usb/r8152"));
+    assert!(catalog::usb_all(0x18D1, 0xFFFF).next().is_none());
     assert_eq!(catalog::usb_class(2, 13, 0).unwrap().linux, "usb/cdc_ncm");
     let acm = catalog::usb_class(2, 2, 1).unwrap(); // modem AT (V.250)
     assert_eq!((acm.linux, acm.kind), ("modem/cdc-acm", Kind::Modem));
@@ -66,8 +69,10 @@ fn sconosciute_e_classi_pci() {
     assert_eq!(catalog::pci_class(0x02, 0x80), Some(Kind::Wifi));
     assert_eq!(catalog::pci_class(0x07, 0x03), Some(Kind::Modem));
     assert_eq!(catalog::pci_class(0x01, 0x06), None);
-    let r = catalog::pci(0x10EC, 0x8168).unwrap();
-    assert!(catalog::advice(r).contains("firmware") || catalog::advice(r).contains("datasheet"));
+    let r = catalog::pci(0x10EC, 0x8127).unwrap();
+    assert!(catalog::advice(r).contains("non ancora per questo modello"));
+    let i = catalog::pci(0x1011, 0x0019).unwrap(); // tulip
+    assert!(catalog::advice(i).contains("datasheet"));
 }
 
 #[test]

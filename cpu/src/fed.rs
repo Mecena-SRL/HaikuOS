@@ -7,10 +7,13 @@
 //!    a carico leggero si **raccoglie** su un pacchetto e lascia l'altro a riposo profondo, a carico
 //!    alto si **distribuisce** sul pacchetto più libero.
 //! 2. **Bilanciamento** (`balance`): se un pacchetto supera l'altro di `GAP` punti per due giri di
-//!    fila, sposta un lavoro (uno solo per giro: niente ping-pong). Prima i lavori "ospiti" (memoria
-//!    sull'altro nodo), che così tornano a casa (come i bucket "foreign" di XNU).
+//!    fila, sposta un lavoro (uno solo per giro, e solo se lo squilibrio cala: niente ping-pong). Prima
+//!    i lavori "ospiti" (memoria sull'altro nodo), che così tornano a casa (come i bucket "foreign" di XNU).
 //! 3. **Guasti** (`check`): un pacchetto che non risponde (canale fermo dal supervisore, `DEAD`) perde
 //!    i suoi lavori, che ripartono sugli altri pacchetti. Anche i core spenti uno per uno (`EVICT`).
+//!    Un pacchetto ripartito torna con `rejoin`, un core con `online`.
+//!
+//! Chi chiama questi passi mentre le app girano è `run::Organizer`.
 //!
 //! Il monolite resta l'unico che decide le quote (`ledger`): la federazione gli dà l'uso in thread
 //! (`usage`) come per ogni altro microkernel.
@@ -26,6 +29,10 @@ pub trait Link {
     fn stopped(&self) -> bool;
     /// Solo per le prove: il microkernel smette di rispondere (guasto simulato).
     fn kill(&mut self) {}
+    /// Fa ripartire il microkernel da capo dopo un guasto. Falso se non si può.
+    fn restart(&mut self) -> bool {
+        false
+    }
 }
 
 impl<const S: usize, const N: usize> Link for haiku_mk::chan::Chan<pkg::CpuMk, S, N> {
@@ -40,6 +47,11 @@ impl<const S: usize, const N: usize> Link for haiku_mk::chan::Chan<pkg::CpuMk, S
     }
     fn kill(&mut self) {
         self.dev.fail();
+    }
+    fn restart(&mut self) -> bool {
+        self.dev.restart();
+        haiku_mk::chan::Chan::restart(self);
+        true
     }
 }
 
@@ -220,22 +232,30 @@ impl Federation {
                 cost += (self.distance(t.node, p.hello.node) - 10) * 20;
             }
             let in_group = self.group_on(t.group, i);
+            // Thread che riempiono un core: il gruppo conta solo a parità di carico, altrimenti il
+            // bilanciamento li rispargerebbe subito dopo.
+            let (near, far) = if t.work == Work::Whole { (40, 30) } else { (150, 100) };
             if in_group {
-                cost -= 150;
+                cost -= near;
             } else if t.group != 0 && (0..self.n).any(|j| self.group_on(t.group, j)) {
-                cost += 100;
+                cost += far;
             }
             let after = ((p.load.used + t.load as u32) * 100).checked_div(p.load.capacity).unwrap_or(100);
             // Raccogli solo i lavori leggeri e finché il pacchetto resta sotto il 70%: un pacchetto vuoto
             // o a riposo si sveglia solo se serve. I lavori pesanti si distribuiscono sempre (core interi,
             // più cache e banda di memoria: due socket rendono il doppio).
-            if light && t.work != Work::Heavy && after <= 70 {
+            if light && !t.work.is_heavy() && after <= 70 {
                 if p.load.tasks == 0 || p.load.asleep {
                     cost += 300;
                 }
                 cost += after;
             } else {
                 cost += after * 5;
+            }
+            // Core fisici già tutti presi: qui un lavoro pesante finirebbe su un fratello SMT, meglio
+            // un core intero su un altro processore.
+            if t.work.is_heavy() && p.load.tasks >= p.hello.physical {
+                cost += 300;
             }
             c[k] = (cost, i as u8);
             k += 1;
@@ -288,7 +308,7 @@ impl Federation {
 
     /// Mette `t` sul pacchetto e sul core migliori. Restituisce (pacchetto, CPU logica).
     pub fn place<L: Link>(&mut self, links: &mut [L], t: Task) -> Result<(u8, u16), FedError> {
-        if self.tasks.iter().flatten().any(|(o, _, _)| o.id == t.id) {
+        if self.tasks.iter().flatten().any(|(o, _, _)| o.id == t.id) || self.pending.iter().flatten().any(|o| o.id == t.id) {
             return Err(FedError::Dup);
         }
         let slot = self.tasks.iter().position(|s| s.is_none()).ok_or(FedError::Busy)?;
@@ -298,7 +318,12 @@ impl Federation {
         Ok((p, cpu))
     }
 
+    /// Il lavoro è finito (o non serve più), anche se stava aspettando un core.
     pub fn end<L: Link>(&mut self, links: &mut [L], id: u32) -> Result<(), FedError> {
+        if let Some(w) = self.pending.iter_mut().find(|w| w.is_some_and(|t| t.id == id)) {
+            *w = None;
+            return Ok(());
+        }
         let s = self.tasks.iter().position(|x| x.is_some_and(|(t, _, _)| t.id == id)).ok_or(FedError::NoTask)?;
         let (_, p, _) = self.tasks[s].take().unwrap();
         if self.pkgs[p as usize].alive {
@@ -318,43 +343,68 @@ impl Federation {
         self.pkgs[p].load.pct()
     }
 
+    /// Pacchetti (più carico, meno carico) tra cui conviene spostare un lavoro.
+    fn uneven(&self) -> Option<(usize, usize)> {
+        // Un pacchetto con tutti i core spenti o riservati non c'entra.
+        let on = |i: &usize| self.pkgs[*i].alive && self.pkgs[*i].load.capacity > 0;
+        let pct = |i: usize| self.pkgs[i].load.pct();
+        let hi = (0..self.n).filter(on).max_by_key(|&i| (pct(i), core::cmp::Reverse(i)))?;
+        // Un pacchetto a riposo si sveglia solo se l'altro è davvero stretto: quasi pieno, o con più
+        // lavori che core fisici.
+        let p = &self.pkgs[hi];
+        let tight = p.load.pct() > 70 || p.load.tasks > p.hello.physical;
+        let lo = (0..self.n).filter(on).filter(|&i| tight || !self.pkgs[i].load.asleep).min_by_key(|&i| (pct(i), i))?;
+        (hi != lo && pct(hi) >= pct(lo) + GAP).then_some((hi, lo))
+    }
+
+    /// Niente da spostare tra i pacchetti. Pochi thread su processori grandi restano insieme, dove
+    /// condividono cache e memoria.
+    pub fn even<L: Link>(&mut self, links: &mut [L]) -> bool {
+        self.refresh(links);
+        self.uneven().is_none()
+    }
+
     /// Un giro di bilanciamento. Vero se ha spostato un lavoro.
     pub fn balance<L: Link>(&mut self, links: &mut [L]) -> bool {
         self.refresh(links);
-        let alive = |i: &usize| self.pkgs[*i].alive && !self.pkgs[*i].load.asleep;
-        let Some(hi) = (0..self.n).filter(alive).max_by_key(|&i| (self.pkgs[i].load.pct(), core::cmp::Reverse(i))) else { return false };
-        let Some(lo) = (0..self.n).filter(alive).min_by_key(|&i| (self.pkgs[i].load.pct(), i)) else { return false };
-        if hi == lo || self.pkgs[hi].load.pct() < self.pkgs[lo].load.pct() + GAP {
+        let Some((hi, lo)) = self.uneven() else {
             self.streak = 0;
             return false;
-        }
+        };
+        // Quale lavoro: non di sistema, con le istruzioni del pacchetto di arrivo, e solo se là lo
+        // squilibrio non si ripresenta rovesciato. Prima gli ospiti, poi il più piccolo.
+        let (from, to) = (&self.pkgs[hi], &self.pkgs[lo]);
+        let gains = |t: &Task| (to.load.used + t.load as u32) * 100 / to.load.capacity < from.load.pct();
+        let guest = |t: &Task| t.node != ANY_NODE && t.node != from.hello.node;
+        let Some(s) = (0..MAX_TASKS)
+            .filter_map(|s| self.tasks[s].filter(|(_, p, _)| *p as usize == hi).map(|(t, _, _)| (s, t)))
+            .filter(|(_, t)| t.work != Work::System && (t.need == 0 || t.need == to.hello.isa_fp) && gains(t))
+            .min_by_key(|(_, t)| (!guest(t), t.load))
+            .map(|(s, _)| s)
+        else {
+            self.streak = 0;
+            return false;
+        };
         self.streak += 1;
         if self.streak < 2 {
             return false;
         }
         self.streak = 0;
-        let mut b = [0u8; pkg::MSG];
-        let Some(t) = links[hi].call(pkg::GIVE, 1, &[], &mut b).ok().and_then(|n| Task::decode(&b[..n])) else { return false };
+        // Prima il posto nuovo, poi si lascia il vecchio: il lavoro non resta mai senza.
+        let Some((t, _, _)) = self.tasks[s] else { return false };
+        if self.pkgs[lo].load.asleep {
+            let _ = links[lo].call(pkg::WAKE, 0, &[], &mut []);
+        }
+        let (mut b, mut out) = ([0u8; pkg::MSG], [0u8; pkg::MSG]);
         let n = t.encode(&mut b);
-        let mut out = [0u8; pkg::MSG];
-        let slot = self.tasks.iter().position(|x| x.is_some_and(|(o, _, _)| o.id == t.id));
-        // Prova sul più scarico; se non entra, torna dov'era.
-        let dest = match links[lo].call(pkg::PLACE, 0, &b[..n], &mut out) {
-            Ok(2) => lo,
-            _ => {
-                let _ = links[hi].call(pkg::PLACE, 0, &b[..n], &mut out);
-                hi
-            }
-        };
-        let cpu = u16::from_le_bytes([out[0], out[1]]);
-        if let Some(s) = slot {
-            self.tasks[s] = Some((t, dest as u8, cpu));
+        if links[lo].call(pkg::PLACE, 0, &b[..n], &mut out) != Ok(2) {
+            return false;
         }
+        let _ = links[hi].call(pkg::END, t.id as u64, &[], &mut []);
+        self.tasks[s] = Some((t, lo as u8, u16::from_le_bytes([out[0], out[1]])));
         self.refresh(links);
-        if dest != hi {
-            self.migrations += 1;
-        }
-        dest != hi
+        self.migrations += 1;
+        true
     }
 
     /// Guasti: pacchetti fermi o che rispondono `DEAD` perdono i lavori, che ripartono altrove;
@@ -437,6 +487,56 @@ impl Federation {
             return 0;
         }
         self.check(links)
+    }
+
+    /// Spegne la CPU logica `cpu`, qualunque sia il suo pacchetto (chi non la possiede risponde `BAD`).
+    pub fn core_off<L: Link>(&mut self, links: &mut [L], cpu: u16) {
+        for p in 0..self.n {
+            self.offline(links, p, cpu);
+        }
+    }
+
+    /// La CPU logica `cpu` torna disponibile.
+    pub fn core_on<L: Link>(&mut self, links: &mut [L], cpu: u16) {
+        for l in links[..self.n].iter_mut() {
+            let _ = l.call(pkg::ONLINE, cpu as u64, &[], &mut []);
+        }
+        self.refresh(links);
+    }
+
+    /// Il microkernel del pacchetto `p` è ripartito: si ripresenta (`HELLO`) e torna a ricevere lavori.
+    /// Prima `check` deve aver dato i suoi lavori agli altri.
+    pub fn rejoin<L: Link>(&mut self, links: &mut [L], p: usize) -> bool {
+        if p >= self.n || self.pkgs[p].alive {
+            return false;
+        }
+        let mut b = [0u8; pkg::MSG];
+        let Some(h) = links[p].call(pkg::HELLO, 0, &[], &mut b).ok().and_then(|n| Hello::decode(&b[..n])) else { return false };
+        self.pkgs[p] = Pkg { hello: h, load: Load::default(), alive: true };
+        self.refresh_one(links, p);
+        self.pkgs[p].alive
+    }
+
+    pub fn packages(&self) -> usize {
+        self.n
+    }
+
+    /// Dentro ogni pacchetto, un lavoro su un core intero che si è liberato (`IMPROVE`). Vero se
+    /// qualcosa si è spostato.
+    pub fn improve<L: Link>(&mut self, links: &mut [L]) -> bool {
+        let mut any = false;
+        for i in 0..self.n {
+            let mut b = [0u8; pkg::MSG];
+            if !self.pkgs[i].alive || links[i].call(pkg::IMPROVE, 0, &[], &mut b) != Ok(6) {
+                continue;
+            }
+            let (id, cpu) = (u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u16::from_le_bytes([b[4], b[5]]));
+            if let Some(x) = self.tasks.iter_mut().flatten().find(|(t, _, _)| t.id == id) {
+                x.2 = cpu;
+                any = true;
+            }
+        }
+        any
     }
 
     /// Giro del governatore su ogni pacchetto, poi riposo profondo dei pacchetti vuoti quando il

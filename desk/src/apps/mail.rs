@@ -10,13 +10,13 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_posta::{stamp, Posta, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_posta::{stamp, Posta, K_MENU, K_SYS, SYS_CERCA};
 
 pub struct Mail {
     pub p: Posta,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
 }
@@ -29,7 +29,7 @@ impl Default for Mail {
 
 impl Mail {
     pub fn new() -> Mail {
-        let mut m = Mail { p: Posta::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Mail { p: Posta::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         m.p.key(K_SYS | SYS_CERCA);
         m.sync();
         m
@@ -71,15 +71,12 @@ impl App for Mail {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.p.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.p.key(k));
         let t = cx.time;
         self.p.now = stamp(t.year, t.month, t.day, t.hour, t.min);
         self.at = (r.x, r.y);
         self.p.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
     }
     fn status(&self) -> Option<&str> {
@@ -88,12 +85,11 @@ impl App for Mail {
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
-        self.send(K_CLICK | x << 12 | y);
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
+        self.send(iso::clic((x - self.at.0, y - self.at.1), m));
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (Ctrl+N scrive, come KMail) e tasti F prima del sistema; Ctrl+W, Q e S
     /// restano al sistema.
@@ -102,18 +98,48 @@ impl App for Mail {
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let f = self.d.fuoco();
-        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.d.segui(f, cx.reqs);
         r
     }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
+    }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn filtri(&self, _fs: &Fs) -> Vec<Filtro> {
+        self.d.filtri.clone()
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);
+    }
+    fn scelti(&self) -> Option<Scelti> {
+        self.d.scelti(self.at)
+    }
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        self.d.suggeriti(self.at)
+    }
+    fn fatto(&self) -> Option<Fatto> {
+        self.d.fatto.clone()
+    }
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        Some(&mut self.sent.3.righe)
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, x: i32, y: i32, destra: bool) {
+        self.send(iso::di_lato((x - self.at.0, y - self.at.1), destra));
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()

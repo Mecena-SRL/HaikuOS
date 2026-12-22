@@ -115,7 +115,7 @@ fn var_names1(s: &Stmt, out: &mut Vec<String>) {
                 pat_names(p, out);
             }
         }
-        Stmt::Labeled(_, b) | Stmt::While(_, b) | Stmt::DoWhile(b, _) => var_names1(b, out),
+        Stmt::Labeled(_, b) | Stmt::While(_, b) | Stmt::With(_, b) | Stmt::DoWhile(b, _) => var_names1(b, out),
         Stmt::If(_, a, b) => {
             var_names1(a, out);
             if let Some(b) = b {
@@ -199,6 +199,8 @@ pub enum Stmt {
     /// `of` (true) o `in` (false)
     ForEach(&'static str, Pat, bool, Expr, Box<Stmt>),
     While(Expr, Box<Stmt>),
+    /// `with (oggetto) corpo` (i modelli compilati di Vue lo usano).
+    With(Expr, Box<Stmt>),
     DoWhile(Box<Stmt>, Expr),
     Return(Option<Expr>),
     Break(Option<String>),
@@ -210,6 +212,8 @@ pub enum Stmt {
     Decl(String, Rc<Func>),
     ClassDecl(String, Rc<ClassDef>),
     Empty,
+    /// Da qui comincia la riga (`sosta`): solo nei programmi letti con `parse_righe`.
+    Riga(u32),
 }
 
 pub struct Parser {
@@ -220,6 +224,10 @@ pub struct Parser {
     pending_gen: bool,
     /// Codice in modalità strict (direttiva o classe).
     strict: bool,
+    /// La riga di ogni parola, se servono (`parse_righe`).
+    righe: Vec<u32>,
+    /// Le righe dove ci si può fermare.
+    ferme: Vec<u32>,
 }
 
 type R<X> = Result<X, String>;
@@ -249,16 +257,46 @@ fn prec(op: &str) -> u8 {
 }
 
 pub fn parse_program(src: &str) -> R<Vec<Stmt>> {
-    let mut p = Parser { toks: lex(src)?, p: 0, pending_async: false, pending_gen: false, strict: false };
-    p.strict = matches!(p.peek(), T::Str(s) if s == "use strict");
-    let mut v = Vec::new();
-    while p.peek() != &T::Eof {
-        v.push(p.stmt()?);
-    }
-    Ok(v)
+    Parser { toks: lex(src)?, p: 0, pending_async: false, pending_gen: false, strict: false, righe: Vec::new(), ferme: Vec::new() }.program()
+}
+
+/// Come `parse_program`, con la riga prima di ogni istruzione, se è strict e tutte quelle righe. Un errore dice a che
+/// riga (da 1).
+pub fn parse_righe(src: &str) -> Result<(Vec<Stmt>, bool, Vec<u32>), (u32, String)> {
+    let mut righe = Vec::new();
+    let (mut lettere, mut i, mut r) = (src.chars(), 0, 1);
+    let toks = super::lex::lex_da(src, &mut |da| {
+        while i < da {
+            r += (lettere.next() == Some('\n')) as u32;
+            i += 1;
+        }
+        righe.push(r);
+    });
+    let toks = toks.map_err(|e| (righe.last().copied().unwrap_or(1), e))?;
+    let mut p = Parser { toks, p: 0, pending_async: false, pending_gen: false, strict: false, righe, ferme: Vec::new() };
+    let v = p.program().map_err(|e| (p.righe[p.p.saturating_sub(1)], e))?;
+    Ok((v, p.strict, p.ferme))
 }
 
 impl Parser {
+    fn program(&mut self) -> R<Vec<Stmt>> {
+        self.strict = matches!(self.peek(), T::Str(s) if s == "use strict");
+        let mut v = Vec::new();
+        while self.peek() != &T::Eof {
+            self.stmt_in(&mut v)?;
+        }
+        Ok(v)
+    }
+    /// L'istruzione che comincia qui, in fila con le altre. Una funzione dichiarata è già lì: non è una riga.
+    fn stmt_in(&mut self, v: &mut Vec<Stmt>) -> R<()> {
+        if let Some(&r) = self.righe.get(self.p).filter(|_| !self.is_id("function") && !self.is_id("async")) {
+            v.push(Stmt::Riga(r));
+            self.ferme.push(r);
+        }
+        let s = self.stmt()?;
+        v.push(s);
+        Ok(())
+    }
     fn peek(&self) -> &T {
         &self.toks[self.p].t
     }
@@ -326,7 +364,7 @@ impl Parser {
             if self.peek() == &T::Eof {
                 return Err("blocco non chiuso".to_string());
             }
-            v.push(self.stmt()?);
+            self.stmt_in(&mut v)?;
         }
         self.p += 1;
         Ok(v)
@@ -404,12 +442,13 @@ impl Parser {
                 let e = if self.eat_id("else") { Some(Box::new(self.stmt()?)) } else { None };
                 Ok(Stmt::If(c, t, e))
             }
-            "while" => {
+            "while" | "with" => {
                 self.p += 1;
                 self.expect("(")?;
                 let c = self.expr()?;
                 self.expect(")")?;
-                Ok(Stmt::While(c, Box::new(self.stmt()?)))
+                let b = Box::new(self.stmt()?);
+                Ok(if kw == "with" { Stmt::With(c, b) } else { Stmt::While(c, b) })
             }
             "do" => {
                 self.p += 1;
@@ -487,7 +526,7 @@ impl Parser {
                     self.expect(":")?;
                     let mut body = Vec::new();
                     while !self.is_id("case") && !self.is_id("default") && !self.is("}") {
-                        body.push(self.stmt()?);
+                        self.stmt_in(&mut body)?;
                     }
                     cases.push((test, body));
                 }
@@ -959,7 +998,7 @@ impl Parser {
     fn tpl_exprs(srcs: Vec<String>, strict: bool) -> R<Vec<Expr>> {
         let mut es = Vec::new();
         for s in srcs {
-            let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false, strict };
+            let mut p = Parser { toks: lex(&s)?, p: 0, pending_async: false, pending_gen: false, strict, righe: Vec::new(), ferme: Vec::new() };
             es.push(p.expr()?);
         }
         Ok(es)

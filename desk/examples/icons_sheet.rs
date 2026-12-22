@@ -10,7 +10,7 @@ fn main() {
     let wp = art::wallpaper(w as i32, h as i32, 18 * 16);
     let mut p = Painter::new(&mut buf, w as i32, h as i32, w, 256, Some(&mut fonts));
     p.image(&wp, Rect::new(0, 0, w as i32, h as i32), 0);
-    let apps = [AppIcon::Logo, AppIcon::Files, AppIcon::Photos, AppIcon::Music, AppIcon::Video, AppIcon::Terminal, AppIcon::Settings, AppIcon::Calculator, AppIcon::Editor, AppIcon::Launchpad, AppIcon::Trash, AppIcon::Preview, AppIcon::Browser, AppIcon::Clock, AppIcon::Calendar, AppIcon::Mail, AppIcon::Book, AppIcon::Chess, AppIcon::Folder, AppIcon::Doc, AppIcon::Image, AppIcon::Audio, AppIcon::Movie, AppIcon::Code, AppIcon::Archive, AppIcon::Disk];
+    let apps = [AppIcon::Logo, AppIcon::Files, AppIcon::Photos, AppIcon::Music, AppIcon::Video, AppIcon::Terminal, AppIcon::Settings, AppIcon::Calculator, AppIcon::Editor, AppIcon::Launchpad, AppIcon::Trash, AppIcon::Preview, AppIcon::Browser, AppIcon::Clock, AppIcon::Calendar, AppIcon::Mail, AppIcon::Book, AppIcon::Chess, AppIcon::Documents, AppIcon::Fonts, AppIcon::Tools, AppIcon::Disks, AppIcon::Server, AppIcon::Package, AppIcon::Punto, AppIcon::Folder, AppIcon::Doc, AppIcon::Image, AppIcon::Audio, AppIcon::Movie, AppIcon::Code, AppIcon::Archive, AppIcon::Disk];
     for (i, a) in apps.iter().enumerate() {
         let x = 20 + (i as i32 % 12) * 96;
         let y = 20 + (i as i32 / 12) * 100;
@@ -28,7 +28,7 @@ fn main() {
     p.rrect(Rect::new(40, 420, 500, 240), 12, rgb(0xFFFFFF));
     p.text_b(60, 440, 22, "HaikuOS — Scrivania configurata", rgb(0x1D1D1F));
     p.text(60, 476, 13, "Àà èé ìò ù — «Più è semplice, più è sicuro.» 0123456789", rgb(0x6E6E73));
-    p.text_m(60, 500, 13, "Medio: Finder, Dolphin, Nautilus", rgb(0x1D1D1F));
+    p.text(60, 500, 13, "Medio: Finder, Dolphin, Nautilus", rgb(0x1D1D1F));
     let wd = p.text_w(13, "larghezza");
     p.text(60, 524, 13, &format!("larghezza misurata = {wd}"), rgb(0x0A84FF));
     p.text_ex(60, 550, 13, "fn main() { println!(\"ciao\"); }", rgb(0x1D1D1F), haiku_desk::text::Face::Mono, haiku_desk::text::Weight::Regular);

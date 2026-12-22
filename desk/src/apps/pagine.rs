@@ -68,6 +68,9 @@ pub struct Doc {
     pan: i32,
     go: Option<Go>,
     hits: Vec<(Rect, Result<u8, Go>)>,
+    /// I titoli del sommario piegati (le loro righe) e le frecce che li piegano.
+    piegati: Vec<usize>,
+    frecce: Vec<(Rect, usize)>,
     narrow: bool,
     grab: Option<(i32, i32, i32, i32)>,
     copied: Option<u32>,
@@ -226,6 +229,8 @@ impl Doc {
             pan: 0,
             go: None,
             hits: Vec::new(),
+            piegati: Vec::new(),
+            frecce: Vec::new(),
             narrow: false,
             grab: None,
             copied: None,
@@ -311,6 +316,7 @@ impl Doc {
     pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.hits.clear();
+        self.frecce.clear();
         if self.present {
             p.fill(r, rgb(0x000000));
             let pw = (r.w - 2 * GAP).min((r.h - 2 * GAP) * A4.0 / A4.1);
@@ -336,7 +342,7 @@ impl Doc {
         self.narrow = body.w < 560;
         let (side, v) = match self.side {
             Some(_) if self.narrow => (body, Rect::default()),
-            Some(_) => body.split_left(ui::LATO),
+            Some(_) => body.split_left(ui::larghi(p, body.w, [true, false])[0]),
             None => (Rect::default(), body),
         };
         let vw = if v.is_empty() { body.w } else { v.w };
@@ -380,19 +386,13 @@ impl Doc {
         };
     }
 
-    /// Pannello di Okular: linguette, poi miniature, sommario o segnalibri.
+    /// Pannello di Okular: le pagine in cima, poi miniature, sommario o segnalibri.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, s: Rect) {
         let th = *cx.th;
-        // Isola di sistema; le linguette sono una fila di pillole, quella scelta di carta.
-        let s = ui::isola(p, s, &th);
+        let s = if self.narrow { ui::isola(p, s, &th) } else { ui::posto(p, 0, s, &th) };
         let tab = self.side.unwrap_or(0);
-        let w = (s.w - 12) / 3;
-        for (i, n) in ["Miniature", say("Sommario", "Contents"), "Segnalibri"].iter().enumerate() {
-            let r = Rect::new(s.x + 6 + i as i32 * w, s.y + 6, w, th.row_h);
-            if tab == i as u8 {
-                p.rrect(r, r.h / 2, th.window);
-            }
-            p.text_center(r, th.fs_small, n, th.text, Weight::Medium);
+        let voci = [(Sym::Grid, "Miniature"), (Sym::List, say("Sommario", "Contents")), (Sym::Star, "Segnalibri")];
+        for (i, r) in ui::segmenti_segni(p, Some(cx.icons), Rect::new(s.x + 6, s.y + 6, s.w - 12, th.row_h), &voci, tab as usize, &th).into_iter().enumerate() {
             self.hits.push((r, Ok(i as u8)));
         }
         let l = Rect::new(s.x, s.y + th.row_h + 12, s.w, s.h - th.row_h - 12);
@@ -403,6 +403,20 @@ impl Doc {
         let (mh, step) = (mw * A4.1 / A4.0, mw * A4.1 / A4.0 + th.fs_small + 18);
         let cols = ((l.w - 16) / (mw + 24)).max(1);
         let heads: Vec<(usize, u8, usize)> = self.rows.iter().filter(|r| r.a == 0 && (1..MONO).contains(&self.lines[r.line].1)).map(|r| (r.line, self.lines[r.line].1, r.page)).collect();
+        // Quello che sta sotto un titolo piegato non si vede; chi ha titoli sotto di sé ha la freccia.
+        let padre: Vec<bool> = (0..heads.len()).map(|i| heads.get(i + 1).is_some_and(|h| h.1 > heads[i].1)).collect();
+        let (mut sotto, mut k) = (u8::MAX, 0..);
+        let heads: Vec<(usize, u8, usize, bool)> = heads
+            .into_iter()
+            .filter_map(|h| {
+                let padre = padre[k.next()?];
+                if h.1 > sotto {
+                    return None;
+                }
+                sotto = if self.piegati.contains(&h.0) { h.1 } else { u8::MAX };
+                Some((h.0, h.1, h.2, padre))
+            })
+            .collect();
         let cur = heads.iter().rposition(|h| h.2 <= self.page);
         let mut marks = self.marks.clone();
         marks.sort_unstable();
@@ -456,18 +470,22 @@ impl Doc {
             }
             1 => {
                 // Sommario: i titoli rientrati per livello, la pagina a destra; acceso quello in corso.
-                for (i, &(line, lv, pg)) in heads.iter().enumerate() {
+                for (i, &(line, lv, pg, padre)) in heads.iter().enumerate() {
                     let r = row(i as i32);
                     if r.y > l.b() || r.b() < l.y {
                         continue;
                     }
                     let fg = ui::riga(p, r, cur == Some(i), false, &th);
-                    let ind = (lv as i32 - 1) * 12;
+                    let aperto = padre.then(|| !self.piegati.contains(&line));
+                    let (freccia, x) = crate::elenco::ramo(p, cx.icons, r, lv as i32 - 1, aperto, cur == Some(i), if cur == Some(i) { fg } else { th.text2 }, &th);
                     let n = format!("{}", pg + 1);
                     let nw = p.text_w(th.fs_small, &n);
-                    p.text_fit(r.x + 12 + ind, ty(r), th.fs, &self.lines[line].0, fg, r.w - 32 - ind - nw, if lv == 1 { Weight::Medium } else { Weight::Regular });
+                    p.text_fit(x, ty(r), th.fs, &self.lines[line].0, fg, r.r() - x - 20 - nw, if lv == 1 { Weight::Bold } else { Weight::Regular });
                     p.text(r.r() - 12 - nw, ty(r), th.fs_small, &n, if cur == Some(i) { fg } else { th.text3 });
                     self.hits.push((r.intersect(&l), Err(Go::At(line, 0))));
+                    if padre {
+                        self.frecce.push((freccia.intersect(&l), line));
+                    }
                 }
                 if heads.is_empty() {
                     p.text_fit(l.x + 16, l.y + 12, th.fs_small, say("Il documento non ha titoli", "The document has no headings"), th.text3, l.w - 32, Weight::Regular);
@@ -478,7 +496,7 @@ impl Doc {
                     let r = row(i as i32);
                     let first = self.rows.iter().find(|r| r.page == k && r.b > r.a).map_or("", |r| &self.lines[r.line].0[r.a..r.b]);
                     let t = format!("{} {}", say("Pagina", "Page"), k + 1);
-                    let x = r.x + 8 + p.text_ex(r.x + 8, ty(r), th.fs, &t, th.text, Face::Ui, Weight::Medium) + 8;
+                    let x = r.x + 8 + p.text_ex(r.x + 8, ty(r), th.fs, &t, th.text, Face::Ui, Weight::Regular) + 8;
                     p.text_fit(x, ty(r), th.fs_small, first, th.text3, r.r() - x - 8, Weight::Regular);
                     self.hits.push((r.intersect(&l), Err(Go::Page(k))));
                 }
@@ -668,6 +686,13 @@ impl Doc {
     pub fn down(&mut self, x: i32, y: i32) {
         if self.present {
             self.page = (self.page + 1).min(self.pages - 1);
+            return;
+        }
+        if let Some(&(_, l)) = self.frecce.iter().find(|h| h.0.contains(x, y)) {
+            match self.piegati.iter().position(|&p| p == l) {
+                Some(i) => _ = self.piegati.remove(i),
+                None => self.piegati.push(l),
+            }
             return;
         }
         match self.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1) {

@@ -1,0 +1,86 @@
+# Video
+
+Motore unico dei video e delle immagini WebP: `hvideo/`, crate puro (`no_std` + alloc, nessuna dipendenza). Lo usano `prisma` (filmati e
+WebP di ogni app) e, attraverso `prisma`, il Browser. Prima c'erano due decodificatori VP8 e uno VP9 diversi in `web` e `prisma`: sono stati tolti.
+
+## Il contratto
+
+| Pezzo | Dove | Cosa fa |
+|---|---|---|
+| `Decoder::{new, decode}` | `lib.rs` | Un pacchetto compresso dentro, `Option<Arc<Frame>>` fuori. VP8 (`vp8.rs`) e VP9 profilo 0 (`vp9/`). |
+| `Frame`, `Yuv` | `lib.rs`, `color.rs` | Fotogramma YUV 4:2:0. Diventa pixel solo in `Yuv::paint(misura, parte, …)`: il costo segue i pixel che si vedono. |
+| `Team` | `lib.rs` | Chi divide il lavoro fra i processori. Il kernel dà i suoi all'avvio (`hvideo::set_team`, `smp::Squadra`), chi non dice niente ne usa uno. |
+| `share` | `lib.rs` | Divide una lista di pezzi fra i processori della squadra senza `unsafe` per chi la usa: tile e filtri di AV1. |
+| `Hand` | `lib.rs` | Una consegna fra processori: uno la scrive una volta, gli altri la aspettano e la leggono. Le righe di H.264 passano così. |
+| `V`, `simd.rs` | `simd.rs` | Vettori da 8 numeri a 16 bit: SSE2 sempre, AVX2 se c'è, NEON su ARM, numeri normali altrove. |
+| `prisma::video::{Movie, Shot}` | `prisma/src/video/mod.rs` | Un file (WebM, MP4, …) come fotogrammi per tempo, e il fotogramma dipinto nella misura che serve. |
+| `prisma::codec` | `prisma/src/codec.rs` | Registro dei codec di sistema: dice cosa si decodifica e con quale decoder. Dietro ci sono anche AV1, H.264 e H.265 (`prisma/src/video/`). |
+| `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo e giro da capo. Il suono è una traccia (`audio`) che suona il sistema; `segui` porta le immagini dov'è lui (`docs/audio.md`). |
+| `films()` | `apps/browser/src/view.rs` | Quando cambia solo il filmato si ridipinge solo il suo riquadro. |
+
+Regole per chi ci lavora:
+
+- **Stessi bit di libvpx**, su ogni processore. Un ciclo più veloce che cambia un pixel è un errore: le prove lo vedono.
+- Il filmato arriva da internet: niente `unwrap` sui dati, ogni scrittura passa da `Planes::area` (controllata), mai oltre `max` pixel.
+- Chi mostra un filmato chiede a `Shot::part` solo la parte e la misura visibili, e non tiene copie a grandezza piena.
+- Lo stack dei processori secondari è 16 KB: i dati grandi stanno nell'heap (oggi VP9 ne usa 6,6, AV1 6, H.264 5 e H.265 4).
+- Un formato nuovo è una variante di `Codec` e `Decoder` con le sue clip in `testdata/`, oppure un `VideoDecoder` in `prisma::codec`; la decodifica fatta dalla scheda video starà dietro
+  lo stesso `Decoder` (`Work::VIDEO` in `hgpu::hal`, ancora da scrivere).
+
+## Quanto costa
+
+Filmati veri a 24 fotogrammi al secondo, Xeon a 2,1 GHz con AVX2, millisecondi per fotogramma (a 24 al secondo ce ne sono 41):
+
+| Filmato | Decodifica prima | 1 processore | 4 processori | Dentro la scrivania, prima | dopo |
+|---|---|---|---|---|---|
+| VP9 1080 righe | 109 | 6,0 | 3,5 | 93 | 7,1 |
+| VP9 720 righe | 47 | 3,0 | 2,2 | 44 | 4,6 |
+| VP9 360 righe | | 0,9 | 0,9 | 17 | 3,1 |
+| VP8 720 righe | 28 | 2,6 | | 30 | 5,1 |
+
+Dipingere il fotogramma a 1080 righe in 800×450 costa 1,6 ms. Le ultime due colonne sono il giro intero: decodifica e disegno della scrivania.
+
+Nel kernel in QEMU **senza accelerazione** (tutto emulato, 4 processori, solo SSE2; prima e dopo, tempo di un giro della scrivania):
+
+| Filmato | Prima | Dopo |
+|---|---|---|
+| VP9 360 righe | 356 ms | 33 ms (fluido) |
+| VP9 720 righe | 1.350 ms | 69 ms (14 al secondo) |
+| VP9 1080 righe | non si apre in 30 secondi | circa 225 ms (4-5 al secondo) |
+
+Gli altri formati, stessa prova (4 processori emulati, letti dal contatore dentro il filmato): H.264, H.265 e AV1 a 360 righe scorrono a 24
+al secondo; a 720 righe H.265 resta a 24, H.264 ne fa circa 23 e AV1 circa 10; a 1080 righe H.265 circa 14,
+H.264 circa 11 e AV1 circa 6. Per misurare servono scatti fitti: chi resta indietro salta al fotogramma chiave, e due scatti soli contano il salto.
+
+Su un computer vero, con questi numeri, 1080 righe dovrebbero bastare anche a un processore solo: **non ancora provato**.
+Nel browser i filmati di una pagina si chiudono quando la si lascia e si riscaricano tornando, al punto in cui erano; una scheda nascosta spegne i decoder.
+I decoder accesi, di tutte le schede insieme, stanno in 96 MB (un AV1 a 1080 righe ne prende 75): chi non ci sta aspetta fermo sull'ultimo fotogramma. Oltre
+32 MB di file, o con meno di 64 MB liberi nel sistema (`web::video::set_room`), le schede nascoste lasciano anche quelli e un video nuovo mostra solo la locandina. Prima quattro filmati grandi di fila finivano i 160 MB dello heap e il kernel si fermava.
+In un giro si decodificano al più 4 fotogrammi (`MOST`): a 1080 righe i 225 ms ne contengono 4. Un processore che non ce la fa resta indietro e salta al fotogramma chiave dopo, senza fermare la scrivania.
+
+## Come si prova
+
+```sh
+cd hvideo && cargo test                                   # 17 clip, dati rovinati, tile su più processori, colori
+GIRI=250 cargo test --release dati_guasti                 # molti più dati rovinati
+cargo run --release --example misura -- film.ivf 4        # tempi; SSE2=1 come una CPU vecchia, MISURA=800x450 dipinge anche
+cd ../x86 && GITHUB_FINTO=8099 bash scripts/test-web.sh http://github.prova/film.html 30 film   # nel kernel
+```
+
+Per l'ultima serve una pagina `film.html` con un `<video autoplay muted>` in una cartella servita da `python3 -m http.server 8099`.
+Le stesse prove girano su i686, ARM a 64 e a 32 bit con `qemu-user`: l'impronta dei colori deve essere la stessa ovunque.
+Oltre alle clip nel repo il motore è stato confrontato con libvpx su più di 2.000 filmati fatti a caso e le WebP con libwebp su 750 immagini.
+
+## Cosa manca
+
+- AV1, H.264 e H.265 si decodificano (in `prisma`), ma senza i vettori di `hvideo`.
+  H.264 e H.265 leggono i simboli su un processore, che consegna ogni riga appena pronta (`Hand`), mentre gli altri ricostruiscono e filtrano dietro di
+  lui: a 1080 righe con 4 processori, secondo il peso del filmato, H.264 fa da 45 a 90 fotogrammi al secondo e H.265 da 57 a 135.
+  Le tile di H.265 sono provate con filmati fatti da un generatore nostro: ffmpeg 6.1 sbaglia qualche pixel del SAO accanto ai blocchi PCM,
+  e lì il confronto è con le formule della norma.
+  AV1 divide fra i processori i tile e i filtri finali: con 4 processori va 2 volte più veloce se il filmato ha più tile, 1,3 se ne ha uno solo.
+  Per fare meglio con un tile solo bisogna separare la lettura dei simboli dalla ricostruzione. H.264 e H.265 hanno brevetti: si è scelto di
+  tenerli attivi (22/12/2026, PR #999); per toglierli basta levare la loro riga da `prisma::codec`.
+- VP9 a 10 bit (profilo 2) e 4:4:4.
+- Decodifica fatta dalla scheda video, e colori come programma `hgpu` quando gli strati li comporrà lei.
+- Filmati veri in Musica e Moviola: oggi le loro scene di prova sono disegnate, manca il tipo di file nella scrivania.

@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, S_OROLOGIO, button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, segmenti, verb, S_CASELLA, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -40,21 +40,12 @@ impl Cal {
         y + (h - self.m.fs * 5 / 4) / 2
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        match (t.is_empty() && !on, on) {
-            (true, _) => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint),
-            (_, true) => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, &format!("{t}|")),
-            _ => fit(o, [r[0] + 10, y, r[2] - 20], 0, TEXT, false, t),
-        }
-    }
-
     /// Valore a scelta con ‹ e › ai lati (clic o frecce); `c` = quadratino del calendario.
     fn stepper(&self, o: &mut Vec<u8>, r: [i32; 4], v: &str, on: bool, dim: bool, c: Option<u8>) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
+        // Capsula come i campi: filo leggero, doppio e di luce col fuoco.
+        let k = 1 + on as i32;
+        rect(o, r, (r[3] / 2) as u8, if on { ACCENT } else { SEP });
+        rect(o, [r[0] + k, r[1] + k, r[2] - 2 * k, r[3] - 2 * k], (r[3] / 2 - k) as u8, FIELD);
         let (y, s) = (self.ty(r[1], r[3]), r[3]);
         label(o, r[0], y, s, 0, TEXT2, 4, "‹");
         label(o, r[0] + r[2] - s, y, s, 0, TEXT2, 4, "›");
@@ -66,22 +57,11 @@ impl Cal {
         label(o, x, y, r[0] + r[2] - s - x, 0, if dim { TEXT3 } else { TEXT }, 8, v);
     }
 
-    /// Indietro sugli schermi stretti: «← dove si torna» e il titolo del foglio.
-    fn bar(&mut self, o: &mut Vec<u8>, back: &str, title: &str) -> i32 {
-        let (w, h) = (self.m.w, self.m.lh + 16);
-        rect(o, [0, h - 1, w, 1], 0, SEP);
-        label(o, 12, self.ty(0, h), 0, 0, ACCENT, 0, &format!("← {back}"));
-        label(o, w / 3, self.ty(0, h), w / 3, 0, TEXT, 1 | 8, title);
-        label(o, w - 12, self.ty(0, h), 0, 0, ACCENT, 1 | 2, "Fatto");
-        self.hits.push(([0, 0, w / 3, h], Hit::Back));
-        self.hits.push(([w - w / 4, 0, w / 4, h], Hit::Done));
-        h
-    }
-
     /// Barra del periodo: ‹ Oggi ›, il titolo, le viste (sullo stretto il nome della vista, che
     /// al clic passa alla dopo).
     fn head(&mut self, o: &mut Vec<u8>, x: i32, w: i32) -> i32 {
-        let (fs, h, narrow) = (self.m.fs, self.m.lh + 16, self.narrow());
+        // Accanto all'evento aperto resta poco posto, come sullo stretto.
+        let (fs, h, narrow) = (self.m.fs, self.m.lh + 16, self.narrow() || w < self.m.fs * 40);
         rect(o, [x, h - 1, w, 1], 0, SEP);
         let (bh, bw) = (h - 12, fs * 2 + 4);
         let mut bx = x + 10;
@@ -101,15 +81,9 @@ impl Cal {
             self.hits.push((r, Hit::View((self.view + 1) % 4)));
             right = r[0];
         } else {
-            let vw = fs * 5 + 12;
-            for v in (0..4u8).rev() {
-                let r = [right - vw, 6, vw, bh];
-                if v == self.view {
-                    rect(o, r, 6, SOFT);
-                }
-                label(o, r[0], self.ty(r[1], r[3]), r[2], 0, if v == self.view { TEXT } else { TEXT2 }, (v == self.view) as u8, VIEWS[v as usize]);
-                self.hits.push((r, Hit::View(v)));
-                right -= vw + 2;
+            right -= 4 * (fs * 5 + 16);
+            for (v, r) in segmenti(o, [right, 6, 4 * (fs * 5 + 16), bh], self.view as usize, &VIEWS).into_iter().enumerate() {
+                self.hits.push((r, Hit::View(v as u8)));
             }
         }
         fit(o, [bx + 8, self.ty(0, h) - 1, right - bx - 16], (fs * 6 / 5) as u8, TEXT, true, &self.period());
@@ -117,8 +91,10 @@ impl Cal {
     }
 
     /// Mese a lato (giorni con eventi in grassetto) e calendari da accendere e spegnere.
-    fn side(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
-        rect(o, r, 0, SIDEBAR);
+    fn side(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
+        let r = l.r;
         let sm = self.small();
         let (x, w) = (r[0] + 10, r[2] - 20);
         let (yy, mm, _) = ymd(self.sel);
@@ -141,21 +117,14 @@ impl Cal {
             label(o, c[0], c[1] + (ch - sm * 5 / 4) / 2, cw, sm as u8, col, 4 | (!self.of(n).is_empty()) as u8, &format!("{d}"));
             self.hits.push((c, Hit::Mini(n)));
         }
-        y += rows * ch + 18;
-        label(o, x, y, 0, sm as u8, TEXT3, 0, "Calendari");
-        y += sm * 2;
-        let rh = self.m.lh + 6;
+        l.y = y + rows * ch + 6;
+        l.occhiello("Calendari");
         for (k, n) in CALS.iter().enumerate() {
             let on = self.hide >> k & 1 == 0;
-            let b = [x, y + (rh - 12) / 2, 12, 12];
-            rect(o, b, 3, if on { COL[k] } else { TEXT3 });
-            if !on {
-                rect(o, [b[0] + 2, b[1] + 2, 8, 8], 2, SIDEBAR);
-            }
-            label(o, x + 20, self.ty(y, rh), 0, 0, if on { TEXT } else { TEXT3 }, 0, n);
-            self.hits.push(([r[0], y, r[2], rh], Hit::Cal(k as u8)));
-            y += rh;
+            let r = l.voce(o, (S_CASELLA + on as u8, COL[k]), n, "", 0);
+            self.hits.push((r, Hit::Cal(k as u8)));
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Mese: caselle con gli eventi (pieni quelli di tutto il giorno, col pallino quelli a
@@ -379,14 +348,14 @@ impl Cal {
         let mut y = r[1] + 8;
         if let Some(f) = self.find.clone().filter(|_| !self.cerca) {
             let fr = [r[0] + 10, y, r[2] - 20, self.m.lh + 8];
-            self.field(o, fr, &f, "Cerca negli eventi", self.finding);
+            campo(o, fr, self.finding, false, &f, "Cerca negli eventi");
             self.hits.push((fr, Hit::Find));
             y += fr[3] + 8;
         }
         let rows = self.agenda();
         if rows.is_empty() {
-            let none = if self.find.as_deref().is_some_and(|f| !f.is_empty()) { "Nessun risultato" } else { "Nessun evento" };
-            label(o, r[0], y + 24, r[2], 0, TEXT3, 0, none);
+            let (k, t, f) = if self.find.as_deref().is_some_and(|f| !f.is_empty()) { (S_CERCA, "Nessun risultato", "Prova con un'altra parola.") } else { (S_OROLOGIO, "Nessun evento", "I prossimi impegni stanno qui, giorno per giorno.") };
+            vuoto(o, &self.m, [r[0], y, r[2], r[1] + r[3] - y], k, t, f, "");
             return;
         }
         self.row = self.row.min(rows.len() - 1);
@@ -431,7 +400,7 @@ impl Cal {
             label(o, x, y, 0, (fs * 6 / 5) as u8, TEXT, 1, if new { "Nuovo evento" } else { "Evento" });
             y += self.m.lh + 14;
         }
-        let lw = (fs * 9).min(w / 3);
+        let lw = (fs * 9).min(w * 2 / 5);
         let per = fh + 6;
         // Sullo stretto «Fatto» sta nella barra ed «Elimina» nei verbi: tutto lo spazio ai campi.
         let foot = if self.narrow() { 0 } else { fh + 24 };
@@ -444,8 +413,8 @@ impl Cal {
             let fr = [x + lw, ry, w - lw, fh];
             self.hits.push((fr, Hit::Field(k)));
             match k {
-                0 => self.field(o, fr, &e.title, "Che cosa", at == k),
-                1 => self.field(o, fr, &e.place, "Dove (facoltativo)", at == k),
+                0 => campo(o, fr, at == k, false, &e.title, "Che cosa"),
+                1 => campo(o, fr, at == k, false, &e.place, "Dove (facoltativo)"),
                 _ => {
                     let year = ymd(self.today).0;
                     let v = match k {
@@ -467,11 +436,11 @@ impl Cal {
         }
         let (by, bw) = (r[1] + r[3] - fh - 12, fs * 6);
         let d = [x + w - bw, by, bw, fh];
-        button(o, d, true, "Fatto");
+        button(o, d, true, "Salva");
         self.hits.push((d, Hit::Done));
         if !new {
-            let d = [x + w - 2 * bw - 8, by, bw, fh];
-            button(o, d, false, "Elimina");
+            let d = [x, by, bw, fh];
+            tasto(o, d, GRAVE, "Elimina");
             self.hits.push((d, Hit::Delete));
         }
     }
@@ -483,17 +452,16 @@ impl Cal {
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.narrow() && self.ed.is_some() {
             // Un foglio alla volta: l'evento prende tutto.
-            let new = self.ed.as_ref().is_some_and(|e| e.i.is_none());
-            let y = self.bar(o, "Annulla", if new { "Nuovo evento" } else { "Evento" });
-            return self.editor(o, [0, y, w, h - y]);
+            return self.editor(o, [0, 0, w, h]);
         }
-        let sw = if w >= 760 { (w / 5).clamp(180, 230) } else { 0 };
+        let sw = self.posti().larghi(&self.m)[0];
         if sw > 0 {
             self.side(o, [0, 0, sw, h]);
-            rect(o, [sw, 0, 1, h], 0, SEP);
         }
-        let x = sw + (sw > 0) as i32;
-        let y = self.head(o, x, w - x);
+        let x = sw;
+        // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
+        let ew = if self.ed.is_some() { (w / 3).clamp(300, 400) } else { 0 };
+        let y = self.head(o, x, w - x - ew);
         let r = [x, y, w - x, h - y];
         match self.view {
             MESE => self.month(o, r),
@@ -501,27 +469,34 @@ impl Cal {
             v => self.hours(o, r, if v == SETTIMANA { 7 } else { 1 }),
         }
         if self.ed.is_some() {
-            // Largo: l'evento in un pannello a destra, la vista resta sotto gli occhi.
-            let ew = (w / 3).clamp(300, 400);
             rect(o, [w - ew, 0, ew, h], 0, WINDOW);
             rect(o, [w - ew, 0, 1, h], 0, SEP);
             self.editor(o, [w - ew, 0, ew, h]);
         }
+        if let Some((_, col)) = self.posti().sopra(&self.m) {
+            self.posti.velo(o, &self.m);
+            self.hits.clear();
+            self.side(o, col);
+        }
     }
 
     /// Dichiarazione: misure (record 6), il ☰ (Evento, Vista, Calendari), i verbi, Cerca del titolo
-    /// (record 10) e la riga in fondo.
+    /// (record 10), la riga in fondo e gli eventi in arrivo (record 7).
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
         menu(o, "Evento");
         if let Some(ed) = &self.ed {
             let old = ed.i.is_none() as u8;
-            item(o, 30, 0, "Invio", "Fatto");
+            item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             o.push(3);
             item(o, 3, old, "Ctrl Canc", "Elimina");
-            verb(o, 30, 0, 10, "Invio", "Fatto");
+            let stretto = self.narrow();
+            if stretto {
+                pagina(o, 31, if old != 0 { "Nuovo evento" } else { "Evento" });
+            }
+            verb(o, 30, 0, if stretto { 255 } else { 10 }, "Invio", "Salva");
             verb(o, 3, old, 5, "Ctrl Canc", "Elimina");
         } else {
             let none = (self.pick.is_none() && self.view != AGENDA) as u8;
@@ -539,6 +514,8 @@ impl Cal {
             item(o, 16, 0, "PagGiù", "Periodo successivo");
             o.push(3);
             item(o, 17, 0, "Ctrl F", "Cerca negli eventi");
+            o.push(3);
+            self.posti().declare(o, &self.m);
             menu(o, "Calendari");
             for (k, c) in CALS.iter().enumerate() {
                 item(o, 20 + k as u16, (self.hide >> k & 1 == 0) as u8 * 2, "", c);
@@ -554,5 +531,10 @@ impl Cal {
         }
         o.push(4);
         put_str(o, &self.status());
+        for (t, s) in self.in_arrivo() {
+            o.push(7);
+            o.extend_from_slice(&t.to_le_bytes());
+            put_str(o, &s);
+        }
     }
 }

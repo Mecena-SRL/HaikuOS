@@ -48,9 +48,11 @@ pub enum AppKind {
     Biblioteca,
     /// Lumen: sviluppo fotografico professionale. In fondo: i numeri salvati non cambiano.
     Lumen,
+    /// Proiettore: lettore e registratore di filmati (come QuickTime). In fondo: i numeri salvati non cambiano.
+    Proiettore,
 }
 
-pub const ALL_APPS: [AppKind; 23] = [
+pub const ALL_APPS: [AppKind; 24] = [
     AppKind::Browser,
     AppKind::Mail,
     AppKind::Calendar,
@@ -74,6 +76,7 @@ pub const ALL_APPS: [AppKind; 23] = [
     AppKind::Moviola,
     AppKind::Biblioteca,
     AppKind::Lumen,
+    AppKind::Proiettore,
 ];
 
 impl AppKind {
@@ -104,6 +107,7 @@ impl AppKind {
             AppKind::Moviola => "Moviola",
             AppKind::Biblioteca => "Biblioteca",
             AppKind::Lumen => "Lumen",
+            AppKind::Proiettore => "Proiettore",
         }
     }
     pub fn icon(self) -> AppIcon {
@@ -133,6 +137,7 @@ impl AppKind {
             AppKind::Moviola => AppIcon::Moviola,
             AppKind::Biblioteca => AppIcon::Biblioteca,
             AppKind::Lumen => AppIcon::Lumen,
+            AppKind::Proiettore => AppIcon::Proiettore,
         }
     }
     pub fn from_index(i: u8) -> AppKind {
@@ -165,6 +170,7 @@ impl AppKind {
             AppKind::Diapason => "diapason musica comporre brani tracce strumenti chitarra pianoforte tastiera registrare mixer",
             AppKind::Moviola => "moviola video montaggio filmati clip film effetti transizioni",
             AppKind::Biblioteca => "biblioteca libri lettura ebook epub pdf markdown documenti segnalibri manuali",
+            AppKind::Proiettore => "proiettore lettore video filmati film quicktime vlc riproduci registra schermo schermata taglia ruota sottotitoli mp4 mkv webm avi mov",
             AppKind::Lumen => "lumen foto sviluppo modifica fotoritocco ritocco raw esposizione colore regolazioni aperture lightroom",
         }
     }
@@ -176,7 +182,8 @@ pub fn app_for(k: &Kind, name: &str) -> AppKind {
     match k {
         Kind::Blob(_) => match genre(name) {
             Genre::Image => AppKind::Lumen,
-            Genre::Audio | Genre::Video => AppKind::Music,
+            Genre::Audio => AppKind::Music,
+            Genre::Video => AppKind::Proiettore,
             Genre::Song => AppKind::Diapason,
             Genre::Movie => AppKind::Moviola,
             Genre::Book => AppKind::Biblioteca,
@@ -238,6 +245,8 @@ pub enum Req {
     NowPlaying,
     /// Nuova password della schermata di blocco (`None` = toglierla).
     SetPassword(Option<String>),
+    /// Avvia la registrazione dello schermo intero (come Cmd Maiusc 5).
+    ScreenRecord,
 }
 
 /// Filmato vero in riproduzione: file, decodifica in avanti, ultima richiesta (w, h, t)
@@ -308,8 +317,8 @@ impl Thumbs {
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
             Some(Kind::Blob(b)) => {
-                let m = prisma::image::decode(b).ok().or_else(|| prisma::video::Movie::open(b).ok()?.frame(0).cloned());
-                m.map_or_else(|| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h))
+                let film = || Some(bitmap(prisma::video::Movie::open(b).ok()?.sized(0, w as u32, h as u32)?));
+                prisma::image::decode(b).ok().map(|m| bitmap(m).downscale(w, h)).or_else(film).unwrap_or_else(|| Bitmap::new(w, h, 0xFF808080))
             }
             _ => Bitmap::new(w, h, 0xFF808080),
         })
@@ -324,8 +333,8 @@ impl Thumbs {
         let m = self.movie.as_mut().unwrap();
         if m.2 != (w, h, t) {
             m.2 = (w, h, t);
-            if let Some(i) = m.1.as_mut().and_then(|v| v.frame(t as u64 * 40)) {
-                m.3 = Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.clone() }.downscale(w, h);
+            if let Some(i) = m.1.as_mut().and_then(|v| v.sized(t as u64 * 40, w as u32, h as u32)) {
+                m.3 = bitmap(i);
             }
         }
         &m.3
@@ -355,6 +364,10 @@ impl Thumbs {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+}
+
+fn bitmap(i: prisma::Image) -> Bitmap {
+    Bitmap { w: i.w as i32, h: i.h as i32, px: i.px }
 }
 
 /// Proporzioni (larghezza, altezza) di un file immagine o video.
@@ -467,6 +480,15 @@ pub trait App {
     /// L'app disegna la propria barra degli strumenti nella barra del titolo.
     fn has_toolbar(&self) -> bool {
         false
+    }
+    /// Il contenuto riempie tutta la finestra (come il lettore di QuickTime): la barra del
+    /// titolo non occupa spazio, compare sopra l'immagine solo quando `chrome_visible`.
+    fn immersive(&self) -> bool {
+        false
+    }
+    /// Solo con `immersive`: la barra del titolo e i semafori sono visibili adesso.
+    fn chrome_visible(&self) -> bool {
+        true
     }
     /// Colore della barra del titolo, se l'app la vuole diversa dalla finestra
     /// (presentazione nera, In riproduzione tinta).

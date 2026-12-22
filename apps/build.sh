@@ -22,7 +22,48 @@ cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
+# App di prova per i thread chiesti dall'app (`thread.rs`): solo x86-64.
+(cd fili && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
+cp fili/target/x86_64-unknown-none/release/fili bin/fili-x86_64.elf
+# La finestra File del sistema nelle app GTK 3: una libreria Linux senza libc.
+(cd hgtk && cargo build -q --release --target x86_64-unknown-linux-gnu)
+cp hgtk/target/x86_64-unknown-linux-gnu/release/libhgtk.so bin/hgtk-x86_64.so
+# L'officina delle app Linux: un programma Linux nostro (`rustup target add x86_64-unknown-linux-musl`).
+(cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
+gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
-as linux/ciao.s -o linux/ciao.o
-ld -T linux/linux.ld --build-id=none -z noexecstack linux/ciao.o -o bin/linux-ciao-x86_64.elf
-rm linux/ciao.o
+for p in "ciao -T linux/linux.ld" muro eco vettori; do
+    set -- $p
+    as "linux/$1.s" -o linux/p.o
+    ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"
+done
+# La pagina dell'ora che ogni programma Linux trova in memoria (`Session::clock`): 4096 byte giusti.
+as linux/vdso.s -o linux/p.o
+ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
+objcopy --strip-section-headers bin/linux-vdso-x86_64.elf
+rm linux/p.o
+# La libreria C dei programmi Windows e quella delle finestre (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+for l in hcrt huser; do
+    (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
+    cp $l/target/x86_64-pc-windows-gnu/release/$l.dll bin/$l-x86_64.dll
+done
+# Caricatore e libreria di sistema dei programmi del Mac: un programma Linux nostro senza libc.
+(cd hmac && RUSTFLAGS="-C relocation-model=pie -C target-feature=+crt-static -C link-args=-nostartfiles -C link-args=-nostdlib -C link-args=-static-pie" cargo build -q --release --target x86_64-unknown-linux-gnu)
+cp hmac/target/x86_64-unknown-linux-gnu/release/hmac bin/hmac-x86_64.elf
+# I programmi di prova del Mac (pacchetti `clang` e `lld`): gli header sono nostri (`mac/mac.h`), uno solo con tutti i nomi.
+h=$(mktemp -d)
+for n in ctype errno locale math setjmp signal stdio stdlib string time wchar; do echo '#include "mac.h"' > "$h/$n.h"; done
+for p in "libc win/libc.c" "sistema mac/sistema.c -fixup_chains" "apple mac/apple.c"; do
+    set -- $p
+    clang -target x86_64-apple-macos11 -Os -ffreestanding -fno-builtin -nostdlibinc -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x $3 "$h/p.o" -o "bin/mac-$1-x86_64"
+done
+# Il C++: le eccezioni con la stessa prova di Windows, il resto con la nostra. Al linker basta sapere come si chiama `libc++`.
+for n in cstdio cstring exception typeinfo windows.h; do echo '#include "cpp.h"' > "$h/$n"; done
+printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libc++.1.dylib\n...\n' > "$h/libc++.tbd"
+for p in "eccezioni win/cpp.cpp" "cpp mac/cpp.cpp"; do
+    set -- $p
+    clang++ -target x86_64-apple-macos11 -std=c++17 -Os -fno-builtin -nostdlibinc -nostdinc++ -I "$h" -I mac -w -c "$2" -o "$h/p.o"
+    ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -x -fixup_chains "$h/p.o" "$h/libc++.tbd" -o "bin/mac-$1-x86_64"
+done
+rm -r "$h"

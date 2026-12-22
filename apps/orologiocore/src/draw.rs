@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, riga, verb, ACCENT, FIELD, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, button, campo, item, label, menu, nums, put_str, rect, riga, segmenti, verb, ACCENT, FIELD, tasto, GRAVE, MAX_PAINT, SEP, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Colori fissi di Carta e luce (`paint_cmds` 15-18): inchiostro, sigillo, sabbia, carta.
 const INK: u8 = 15;
@@ -73,17 +73,6 @@ impl Orologio {
         ((self.m.w - w) / 2, w)
     }
 
-    fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
-        let y = self.ty(r[1], r[3]);
-        match (t.is_empty() && !on, on) {
-            (true, _) => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT3, 8, hint),
-            (_, true) => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT, 4 | 8, &format!("{t}|")),
-            _ => label(o, r[0] + 10, y, r[2] - 20, 0, TEXT, 4 | 8, t),
-        }
-    }
-
     /// Riquadro della lista `v` da `y` al fondo, righe alte `rh`: la prima riga e quante si vedono.
     fn frame(&mut self, o: &mut Vec<u8>, v: usize, y: i32, rh: i32) -> (usize, usize) {
         let n = self.count(v);
@@ -133,17 +122,12 @@ impl Orologio {
         }
     }
 
-    /// Le quattro viste in alto, come in GNOME Orologi: la scelta su fondo tenue.
+    /// Le quattro viste in alto, col selettore del sistema.
     fn tabs(&mut self, o: &mut Vec<u8>) -> i32 {
         let (pad, bh) = self.tab_hw();
         let vw = (self.m.fs * 7).min((self.m.w - 16) / 4);
         let x0 = (self.m.w - 4 * vw) / 2;
-        for (v, l) in VIEWS.iter().enumerate() {
-            let (r, on) = ([x0 + v as i32 * vw, pad, vw, bh], v == self.view);
-            if on {
-                rect(o, r, 6, SOFT);
-            }
-            label(o, r[0], self.ty(r[1], r[3]), r[2], 0, if on { TEXT } else { TEXT2 }, on as u8, l);
+        for (v, r) in segmenti(o, [x0, pad, 4 * vw, bh], self.view, &VIEWS).into_iter().enumerate() {
             self.hits.push((r, Hit::View(v)));
         }
         rect(o, [0, 2 * pad + bh, self.m.w, 1], 0, SEP);
@@ -201,29 +185,15 @@ impl Orologio {
         }
     }
 
-    /// Vista vuota: un cerchio tenue col più, la frase e il pulsante per cominciare.
-    fn empty(&mut self, o: &mut Vec<u8>, mut y: i32, what: &str, act: &str) {
-        let (x, w) = self.col();
-        let c = self.m.w / 2;
-        if !self.short() {
-            dot(o, c, y + 44, 34, SOFT);
-            label(o, c - 34, y + 44 - 18, 68, 28, TEXT2, 0, "+");
-            y += 96;
-        }
-        label(o, x, y, w, 0, TEXT2, 0, what);
-        let bw = self.m.fs * 10;
-        let r = [c - bw / 2, y + self.m.lh + 10, bw, self.m.lh + 12];
-        button(o, r, true, act);
-        self.hits.push((r, Hit::Add));
-    }
-
     /// Sveglie: l'ora grande, nome e giorni, l'interruttore.
     fn alarm_list(&mut self, o: &mut Vec<u8>, y: i32) {
         let (x, w) = self.col();
         let (fs, lh) = (self.m.fs, self.m.lh);
         let y = y + if self.short() { 6 } else { 16 };
         if self.alarms.is_empty() {
-            return self.empty(o, y, "Nessuna sveglia", "Nuova sveglia");
+            let b = vuoto(o, &self.m, [x, y, w, self.m.h - y - 8], 14, "Nessuna sveglia", "", "Nuova sveglia");
+            self.hits.push((b, Hit::Add));
+            return;
         }
         let rh = if self.short() { fs * 2 + 16 } else { lh * 2 + 28 };
         let size = if self.short() { fs * 3 / 2 } else { fs * 2 + 6 };
@@ -309,7 +279,7 @@ impl Orologio {
         }
         y += 3 * (gh + gap) + if short { 2 } else { 12 };
         let r = [gx, y, 3 * gw + 2 * gap, lh + if short { 6 } else { 12 }];
-        self.field(o, r, &self.custom, "Altra durata, come 7 o 1:30", self.pre == 9);
+        campo(o, r, self.pre == 9, false, &self.custom, "Altra durata, come 7 o 1:30");
         self.hits.push((r, Hit::Custom));
     }
 
@@ -350,7 +320,7 @@ impl Orologio {
         y += if short { 6 } else { 14 };
         let r = [x, y, w, lh + if short { 6 } else { 12 }];
         let q = self.pick.clone().unwrap_or_default();
-        self.field(o, r, &q, "Cerca una città", true);
+        campo(o, r, true, false, &q, "Cerca una città");
         y += r[3] + if short { 6 } else { 12 };
         let list = self.picks();
         if list.is_empty() {
@@ -387,7 +357,7 @@ impl Orologio {
         for (f, name) in FIELDS.iter().enumerate() {
             label(o, x, self.ty(y, fh), lw - 8, 0, if e.at == f { TEXT } else { TEXT2 }, 0, name);
             match f {
-                0 => self.field(o, [fx, y, fw.min(fs * 8), fh], &e.time, "07:30", e.at == 0),
+                0 => campo(o, [fx, y, fw.min(fs * 8), fh], e.at == 0, false, &e.time, "07:30"),
                 1 => {
                     let pw = ((fw - 24) / 7).min(fs * 4);
                     for (d, l) in DAYS.iter().enumerate() {
@@ -404,7 +374,7 @@ impl Orologio {
                         self.hits.push((r, Hit::Day(d)));
                     }
                 }
-                2 => self.field(o, [fx, y, fw, fh], &e.name, "Per esempio Lavoro", e.at == 2),
+                2 => campo(o, [fx, y, fw, fh], e.at == 2, false, &e.name, "Per esempio Lavoro"),
                 _ => {
                     let r = [fx, y, fs * 8, fh];
                     button(o, r, e.at == 3, &format!("{} minuti", e.snooze));
@@ -419,12 +389,12 @@ impl Orologio {
         if !short {
             let (bw, bh) = (fs * 7, lh + 12);
             y += 10;
-            for (r, l, main, h) in [([x + w - bw, y, bw, bh], "Fatto", true, Hit::Done), ([x + w - 2 * bw - 8, y, bw, bh], "Annulla", false, Hit::Cancel)] {
+            for (r, l, main, h) in [([x + w - bw, y, bw, bh], "Salva", true, Hit::Done), ([x + w - 2 * bw - 8, y, bw, bh], "Annulla", false, Hit::Cancel)] {
                 button(o, r, main, l);
                 self.hits.push((r, h));
             }
             if e.i.is_some() {
-                button(o, [x, y, bw, bh], false, "Elimina");
+                tasto(o, [x, y, bw, bh], GRAVE, "Elimina");
                 self.hits.push(([x, y, bw, bh], Hit::Delete));
             }
         }
@@ -474,11 +444,11 @@ impl Orologio {
         } else if let Some(e) = &self.ed {
             let new = e.i.is_none() as u8;
             menu(o, "Sveglia");
-            item(o, 30, 0, "Invio", "Fatto");
+            item(o, 30, 0, "Invio", "Salva");
             item(o, 31, 0, "Esc", "Annulla");
             o.push(3);
             item(o, 12, new, "Ctrl Canc", "Elimina");
-            verb(o, 30, 0, 10, "Invio", "Fatto");
+            verb(o, 30, 0, 10, "Invio", "Salva");
             verb(o, 12, new, 5, "Ctrl Canc", "Elimina");
         } else if self.pick.is_some() {
             verb(o, 32, 0, 4, "Esc", "Indietro");

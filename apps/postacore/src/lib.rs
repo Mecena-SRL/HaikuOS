@@ -1,8 +1,8 @@
-//! Cuore di Posta come KMail (KDE): cartelle locali coi messaggi da leggere, elenco a discussioni
-//! con colonne, il messaggio sotto con intestazione e citazioni, risposta, risposta a tutti e
-//! inoltro, Bozze che si salvano da sole, Cestino con Ctrl+Z, Cerca veloce sopra l'elenco
-//! (o nella casella del titolo, se il sistema la disegna: `SYS_CERCA`).
-//! Sugli schermi stretti un foglio alla volta (cartelle, elenco, messaggio) con Indietro.
+//! Cuore di Posta come KMail (KDE) e Mail: tre colonne (cartelle, elenco con anteprima a discussioni, il
+//! messaggio con intestazione e citazioni) che stringendo diventano due e poi una, con Indietro. Risposta,
+//! risposta a tutti e inoltro, Bozze che si salvano da sole, Archivio e Cestino con Annulla (anche di molti
+//! insieme, o tirando la riga di lato), Cerca veloce sopra l'elenco (o nella casella del titolo, se il
+//! sistema la disegna: `SYS_CERCA`).
 //! Disegno a comandi come `haiku-testo`; no_std + alloc, usato da `apps/posta` (isolata) e dalla
 //! scrivania (`desk/src/apps/mail.rs`). Nessun account ancora: i messaggi restano «In uscita».
 #![no_std]
@@ -15,14 +15,19 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
+use haiku_testo::draw::{SUGG, S_OROLOGIO, S_PERSONA, S_POSTA, S_STELLA};
+use haiku_testo::{canc, filtri, filtro, persone, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
+pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
-pub const FOLDERS: [&str; 4] = ["Arrivo", "In uscita", "Bozze", "Cestino"];
+pub const FOLDERS: [&str; 5] = ["Arrivo", "In uscita", "Bozze", "Cestino", "Archivio"];
+/// Come stanno in fila nella barra laterale e in Alt+1…5.
+pub const IN_FILA: [u8; 5] = [ARRIVO, USCITA, BOZZE, ARCHIVIO, CESTINO];
 pub const ARRIVO: u8 = 0;
 pub const USCITA: u8 = 1;
 pub const BOZZE: u8 = 2;
 pub const CESTINO: u8 = 3;
+pub const ARCHIVIO: u8 = 4;
 /// Segni del messaggio: letto, importante.
 pub const READ: u8 = 1;
 pub const STAR: u8 = 2;
@@ -50,16 +55,19 @@ pub struct Compose {
     pub at: usize,
     pub draft: Option<usize>,
     pub how: u8,
+    /// Dove si scrive nel testo, in byte (`haiku_testo::scrivi`).
+    pub punto: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
     Folder(u8),
     Row(usize),
+    /// Il ritratto di una riga: mette il messaggio nella scelta, o lo toglie.
+    Volto(usize),
     Find,
     Field(usize),
     Send,
-    Back,
 }
 
 pub struct Posta {
@@ -67,23 +75,33 @@ pub struct Posta {
     pub folder: u8,
     /// Messaggio scelto (indice in `msgs`).
     pub open: Option<usize>,
-    /// Schermi stretti: 0 cartelle, 1 elenco, 2 messaggio.
-    pub level: u8,
+    /// Foglio stretto: il messaggio a tutta pagina sopra l'elenco.
+    pub page: bool,
     /// Cerca veloce: parola, e se ha il fuoco.
     pub find: Option<String>,
     pub finding: bool,
     /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'elenco.
     pub cerca: bool,
     pub compose: Option<Compose>,
+    /// Dove sta il campo «A» nell'ultimo disegno.
+    pub(crate) campo_a: [i32; 4],
     pub m: Metrics,
+    posti: Posti,
     /// Adesso (`stamp`): l'ora per i messaggi di oggi e per quelli nuovi.
     pub now: u32,
     /// Prima riga dell'elenco a schermo, righe che ci stanno, righe del messaggio saltate.
     top: usize,
     vis: usize,
     skip: usize,
-    /// Ultimo spostamento nel Cestino (messaggio, cartella di prima), per Ctrl+Z.
-    undo: Option<(usize, u8)>,
+    /// Più messaggi scelti insieme (indici in `msgs`).
+    pub scelti: Vec<usize>,
+    /// Da dove si allunga la scelta (Maiusc).
+    ancora: Option<usize>,
+    /// Ultimo spostamento (messaggio, cartella di prima), per Annulla e Ctrl+Z; quanti ne sono stati fatti,
+    /// e che cosa dice il biglietto.
+    undo: Vec<(usize, u8)>,
+    fatti: u8,
+    fatto: String,
     note: &'static str,
     dirty: bool,
     hits: Vec<([i32; 4], Hit)>,
@@ -141,7 +159,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, level: 1, find: None, finding: false, cerca: false, compose: None, m: Metrics::default(), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, undo: None, note: "", dirty: false, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, hits: Vec::new() }
     }
 
     /// Cartelle salvate (`save`): campi separati da 0x1F, messaggi da 0x1E.
@@ -152,11 +170,12 @@ impl Posta {
             .map(|r| {
                 let f: Vec<&str> = r.split('\x1f').collect();
                 let g = |i: usize| f.get(i).copied().unwrap_or("");
-                Msg { folder: g(0).parse::<u8>().unwrap_or(0).min(CESTINO), flags: g(1).parse().unwrap_or(0), t: g(2).parse().unwrap_or(0), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into() }
+                Msg { folder: g(0).parse::<u8>().unwrap_or(0).min(ARCHIVIO), flags: g(1).parse().unwrap_or(0), t: g(2).parse().unwrap_or(0), from: g(3).into(), to: g(4).into(), subj: g(5).into(), body: g(6).into() }
             })
             .collect();
         if !v.is_empty() {
-            (self.msgs, self.open, self.undo) = (v, None, None);
+            (self.msgs, self.open) = (v, None);
+            self.dimentica();
         }
     }
 
@@ -164,8 +183,20 @@ impl Posta {
         self.msgs.iter().map(|m| format!("{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1e", m.folder, m.flags, m.t, m.from, m.to, m.subj, m.body)).collect()
     }
 
+    /// Una colonna sola: elenco e messaggio sono due pagine.
     pub fn narrow(&self) -> bool {
-        self.m.w < 600
+        Metrics::elenco(self.m.w) == 0
+    }
+
+    /// Larghezza delle cartelle a fianco e dell'elenco (0 = una cosa sola per volta).
+    pub(crate) fn colonne(&self) -> (i32, i32) {
+        let fw = self.posti().larghi(&self.m)[0];
+        (fw, if self.narrow() { 0 } else { Metrics::elenco(self.m.w - fw).max(230) })
+    }
+
+    /// Le cartelle: a fianco, o sopra l'elenco sul foglio stretto; non sopra un messaggio a tutta pagina.
+    pub(crate) fn posti(&self) -> Posti {
+        self.posti.se(!self.narrow() || !self.page && self.compose.is_none())
     }
 
     pub fn unread(&self, f: u8) -> usize {
@@ -175,11 +206,12 @@ impl Posta {
     /// Righe dell'elenco: messaggio, e se segue nella discussione di quello sopra. Discussioni
     /// dalla più recente; dentro, in ordine di arrivo. Cerca guarda chi, oggetto e testo.
     pub fn rows(&self) -> Vec<(usize, bool)> {
-        let needle = self.find.as_deref().unwrap_or("").to_lowercase();
+        let (filtri, needle) = filtri(self.find.as_deref().unwrap_or(""));
+        let needle = needle.to_lowercase();
         let mut v: Vec<(u32, String, u32, usize)> = (0..self.msgs.len())
             .filter(|&i| {
                 let m = &self.msgs[i];
-                m.folder == self.folder && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)))
+                m.folder == self.folder && filtri.iter().all(|f| self.passa(m, f)) && (needle.is_empty() || [&m.from, &m.to, &m.subj, &m.body].iter().any(|s| s.to_lowercase().contains(&needle)))
             })
             .map(|i| (0, thread(&self.msgs[i].subj).to_lowercase(), self.msgs[i].t, i))
             .collect();
@@ -190,62 +222,168 @@ impl Posta {
         (0..v.len()).map(|k| (v[k].3, k > 0 && v[k - 1].1 == v[k].1)).collect()
     }
 
+    /// Il messaggio risponde al filtro della ricerca?
+    fn passa(&self, m: &Msg, f: &str) -> bool {
+        match filtro(f) {
+            ("da", v) => m.from.to_lowercase().contains(&v),
+            ("a", v) => m.to.to_lowercase().contains(&v),
+            ("non", v) if v == "letti" => m.flags & READ == 0,
+            ("con", v) if v == "stella" => m.flags & STAR != 0,
+            ("ultima", v) if v == "settimana" => self.now.saturating_sub(m.t) < 7 * 1440,
+            _ => false,
+        }
+    }
+
+    /// I filtri da proporre, con quanti messaggi lasciano: i tre di sempre, poi chi scrive di più (prima chi
+    /// comincia come la parola che si sta scrivendo).
+    pub fn filtri(&self) -> Vec<(u8, usize, String)> {
+        let q = self.find.as_deref().unwrap_or("").to_lowercase();
+        let ultima = q.rsplit(' ').next().unwrap_or("");
+        let (gia, _) = filtri(self.find.as_deref().unwrap_or(""));
+        let v: Vec<&Msg> = self.msgs.iter().filter(|m| m.folder == self.folder && gia.iter().all(|f| self.passa(m, f))).collect();
+        let quanti = |f: &str| v.iter().filter(|m| self.passa(m, f)).count();
+        let mut o: Vec<_> = [(S_POSTA, "non:letti"), (S_STELLA, "con:stella"), (S_OROLOGIO, "ultima:settimana")].iter().map(|&(s, f)| (s, quanti(f), f.into())).collect();
+        let mut chi: Vec<(bool, usize, &str)> = Vec::new();
+        for n in v.iter().map(|m| name(&m.from)) {
+            match chi.iter_mut().find(|c| c.2 == n) {
+                Some(c) => c.1 += 1,
+                None => chi.push((ultima.is_empty() || !n.to_lowercase().split(' ').any(|p| p.starts_with(ultima)), 1, n)),
+            }
+        }
+        chi.sort_by_key(|c| (c.0, usize::MAX - c.1));
+        o.extend(chi.into_iter().take(6).map(|(_, k, n)| (S_PERSONA, k, format!("da:{n}"))));
+        o
+    }
+
     /// Sceglie il messaggio e lo segna letto.
     fn pick(&mut self, i: usize) {
         self.dirty |= self.msgs[i].flags & READ == 0;
-        (self.open, self.skip) = (Some(i), 0);
+        (self.open, self.skip, self.ancora) = (Some(i), 0, Some(i));
+        self.scelti.clear();
         self.msgs[i].flags |= READ;
     }
 
-    /// Su o giù di `d` righe nell'elenco, tenendo in vista quella scelta.
-    fn step(&mut self, d: i32) {
+    /// Mette `i` nella scelta o lo toglie; `insieme`: con quello aperto, se è il primo.
+    fn prende(&mut self, i: usize, insieme: bool) {
+        if self.scelti.is_empty() && insieme {
+            self.scelti.extend(self.open.filter(|&o| o != i));
+        }
+        match self.scelti.iter().position(|&k| k == i) {
+            Some(k) => _ = self.scelti.remove(k),
+            None => self.scelti.push(i),
+        }
+        self.ancora = Some(i);
+    }
+
+    /// Allunga la scelta fino a `i` (Maiusc): uno solo non è una scelta.
+    fn fino(&mut self, i: usize) {
+        let rows = self.rows();
+        let k = |i: usize| rows.iter().position(|r| r.0 == i);
+        if let (Some(a), Some(b)) = (self.ancora.or(self.open).and_then(k).or(Some(0)), k(i)) {
+            self.scelti = rows[a.min(b)..=a.max(b)].iter().map(|r| r.0).collect();
+            if a == b {
+                self.scelti.clear();
+            }
+        }
+    }
+
+    /// I messaggi su cui lavorano i comandi: quelli scelti, o quello aperto.
+    fn quali(&self) -> Vec<usize> {
+        if self.scelti.is_empty() { self.open.into_iter().collect() } else { self.scelti.clone() }
+    }
+
+    /// Su o giù di `d` righe nell'elenco, tenendo in vista quella scelta; `allunga`: scelte tutte fin lì.
+    fn step(&mut self, d: i32, allunga: bool) {
         let rows = self.rows();
         if rows.is_empty() {
             return;
         }
         let at = rows.iter().position(|r| Some(r.0) == self.open).map_or(if d > 0 { -1 } else { rows.len() as i32 }, |p| p as i32);
         let k = (at + d).clamp(0, rows.len() as i32 - 1) as usize;
-        self.pick(rows[k].0);
+        if allunga {
+            self.open = Some(rows[k].0);
+            self.fino(rows[k].0);
+        } else {
+            self.pick(rows[k].0);
+        }
         self.top = self.top.clamp(k.saturating_sub(self.vis.max(1) - 1), k);
     }
 
     fn go_folder(&mut self, f: u8) {
-        (self.folder, self.open, self.top, self.skip, self.find, self.finding, self.level) = (f.min(CESTINO), None, 0, 0, None, false, 1);
+        (self.folder, self.open, self.top, self.skip, self.find, self.finding, self.page) = (f.min(ARCHIVIO), None, 0, 0, None, false, false);
+        self.scelti.clear();
+        self.posti.scelto();
     }
 
+    /// Segno `bit` ai messaggi scelti: se ce l'hanno tutti lo toglie.
     fn flag(&mut self, bit: u8) {
-        if let Some(i) = self.open {
-            self.msgs[i].flags ^= bit;
-            self.dirty = true;
+        let v = self.quali();
+        let tutti = v.iter().all(|&i| self.msgs[i].flags & bit != 0);
+        for &i in &v {
+            self.msgs[i].flags = self.msgs[i].flags & !bit | if tutti { 0 } else { bit };
         }
+        self.dirty |= !v.is_empty();
     }
 
-    /// Canc: nel Cestino (Ctrl+Z lo riporta), dal Cestino per sempre; si passa al seguente.
-    fn trash(&mut self) {
-        let Some(i) = self.open else { return };
-        let rows = self.rows();
-        let at = rows.iter().position(|r| r.0 == i).unwrap_or(0);
-        if self.msgs[i].folder == CESTINO {
-            self.msgs.remove(i);
-            (self.open, self.undo, self.note) = (None, None, "Eliminato per sempre");
+    fn dimentica(&mut self) {
+        self.scelti.clear();
+        self.undo.clear();
+        self.fatto.clear();
+    }
+
+    /// Porta i messaggi `v` in `f`; Annulla li rimette dov'erano. Dal Cestino al Cestino è per sempre. Se
+    /// c'era quello aperto si passa al seguente.
+    fn sposta(&mut self, mut v: Vec<usize>, f: u8) {
+        let Some(&primo) = v.first() else { return };
+        let at = self.rows().iter().position(|r| r.0 == primo).unwrap_or(0);
+        let aperto = self.open.is_some_and(|i| v.contains(&i));
+        let tanti = v.len() > 1;
+        if f == CESTINO && self.folder == CESTINO {
+            v.sort();
+            for i in v.into_iter().rev() {
+                self.msgs.remove(i);
+                self.open = self.open.filter(|&o| o != i).map(|o| o - (o > i) as usize);
+            }
+            self.dimentica();
+            (self.note, self.page) = ("Eliminato per sempre", self.page && !aperto);
         } else {
-            (self.undo, self.note) = (Some((i, self.msgs[i].folder)), "Spostato nel Cestino: Ctrl+Z lo riporta");
-            self.msgs[i].folder = CESTINO;
-            let rows = self.rows();
-            self.open = None;
-            if let Some(&(j, _)) = rows.get(at.min(rows.len().saturating_sub(1))) {
-                self.pick(j);
+            self.undo = v.iter().map(|&i| (i, self.msgs[i].folder)).collect();
+            v.iter().for_each(|&i| self.msgs[i].folder = f);
+            self.scelti.clear();
+            self.fatti = self.fatti.wrapping_add(1);
+            self.fatto = match (f, tanti) {
+                (CESTINO, false) => "Spostato nel Cestino",
+                (CESTINO, _) => "Messaggi spostati nel Cestino",
+                (ARCHIVIO, false) => "Messaggio archiviato",
+                (ARCHIVIO, _) => "Messaggi archiviati",
+                (_, false) => "Riportato in Arrivo",
+                _ => "Messaggi riportati in Arrivo",
+            }
+            .into();
+            if aperto {
+                self.open = None;
+                let rows = self.rows();
+                match rows.get(at.min(rows.len().saturating_sub(1))).filter(|_| !tanti) {
+                    Some(&(j, _)) => self.pick(j),
+                    None => self.page = false,
+                }
             }
         }
         self.dirty = true;
     }
 
+    /// Dove manda «Archivia»: dall'Archivio e dal Cestino si torna in Arrivo.
+    fn archivia(&self) -> u8 {
+        if matches!(self.folder, ARCHIVIO | CESTINO) { ARRIVO } else { ARCHIVIO }
+    }
+
     fn restore(&mut self) {
-        if let Some((i, f)) = self.undo.take().filter(|u| u.0 < self.msgs.len()) {
-            self.msgs[i].folder = f;
-            self.go_folder(f);
-            (self.open, self.note, self.dirty) = (Some(i), "Riportato dal Cestino", true);
-        }
+        let v = core::mem::take(&mut self.undo);
+        let Some(&(i, f)) = v.first() else { return };
+        v.iter().for_each(|&(i, f)| self.msgs[i].folder = f);
+        self.go_folder(f);
+        self.fatto.clear();
+        (self.open, self.note, self.dirty) = (Some(i).filter(|_| v.len() == 1), "Rimesso dov'era", true);
     }
 
     /// Messaggio nuovo già indirizzato a `to`, col cursore sull'oggetto.
@@ -258,7 +396,7 @@ impl Posta {
 
     /// Scrive: 0 nuovo, 1 risponde, 2 a tutti, 3 inoltra il messaggio scelto.
     fn write(&mut self, how: u8) {
-        let mut c = Compose { how, ..Compose::default() };
+        let mut c = Compose { how, punto: usize::MAX, ..Compose::default() };
         if how > 0 {
             let Some(m) = self.open.map(|i| self.msgs[i].clone()) else { return };
             let quote: String = m.body.lines().map(|l| format!(">{}{l}\n", if l.starts_with('>') { "" } else { " " })).collect();
@@ -283,10 +421,38 @@ impl Posta {
     /// Bozza da riprendere (Invio su un messaggio delle Bozze).
     fn edit(&mut self, i: usize) {
         let m = &self.msgs[i];
-        self.compose = Some(Compose { f: [m.to.clone(), m.subj.clone(), m.body.clone()], at: 2, draft: Some(i), how: 0 });
+        self.compose = Some(Compose { f: [m.to.clone(), m.subj.clone(), m.body.clone()], at: 2, draft: Some(i), how: 0, punto: usize::MAX });
     }
 
     /// Mette in uscita: serve un indirizzo con @.
+    /// Chi può essere quello che si sta scrivendo in «A»: le persone dei messaggi, dalle più recenti.
+    pub(crate) fn chi(&self) -> Vec<&str> {
+        let Some(c) = self.compose.as_ref().filter(|c| c.at == 0) else { return Vec::new() };
+        let (gia, q) = persone(&c.f[0]);
+        let q = q.trim().to_lowercase();
+        let mut m: Vec<&Msg> = self.msgs.iter().filter(|_| !q.is_empty() && !q.ends_with('>')).collect();
+        m.sort_by_key(|m| u32::MAX - m.t);
+        let mut v = Vec::new();
+        for p in m.iter().flat_map(|m| [&m.from, &m.to]).flat_map(|s| s.split(',')).map(str::trim) {
+            let l = p.to_lowercase();
+            if p.contains('@') && l != q && !v.contains(&p) && !gia.contains(&p) && l.split([' ', '<', '@']).any(|w| w.starts_with(&q)) {
+                v.push(p);
+            }
+        }
+        v.truncate(6);
+        v
+    }
+
+    /// Mette la persona `k` di `chi` al posto di quel che si era scritto.
+    fn metti(&mut self, k: usize) {
+        let Some(p) = self.chi().get(k).map(|p| String::from(*p)) else { return };
+        if let Some(c) = &mut self.compose {
+            let n = c.f[0].len() - persone(&c.f[0]).1.len();
+            c.f[0].truncate(n);
+            c.f[0] += &format!("{p}, ");
+        }
+    }
+
     fn send(&mut self) {
         let Some(c) = &mut self.compose else { return };
         if !c.f[0].contains('@') {
@@ -309,6 +475,7 @@ impl Posta {
 
     fn put(&mut self, c: Compose, folder: u8) {
         let [to, subj, body] = c.f;
+        let to = to.trim_end_matches([',', ' ']).into();
         let m = Msg { folder, flags: READ, t: self.now, from: ME.into(), to, subj, body };
         match c.draft.filter(|&d| d < self.msgs.len()) {
             Some(d) => self.msgs[d] = m,
@@ -319,24 +486,24 @@ impl Posta {
 
     fn start_find(&mut self) {
         self.find.get_or_insert_with(String::new);
-        (self.finding, self.level) = (true, self.level.max(1));
+        (self.finding, self.page) = (true, false);
     }
 
-    /// Invio: apre la cartella, il messaggio (stretto) o la bozza.
+    /// Invio: apre il messaggio (stretto) o la bozza.
     fn enter(&mut self) {
-        match (self.narrow(), self.level, self.open) {
-            (true, 0, _) => self.level = 1,
-            (_, _, None) => self.step(1),
-            (_, _, Some(i)) if self.msgs[i].folder == BOZZE => self.edit(i),
-            (true, _, Some(_)) => self.level = 2,
-            _ => {}
+        match self.open {
+            None => self.step(1, false),
+            Some(i) if self.msgs[i].folder == BOZZE => self.edit(i),
+            _ => self.page = self.narrow(),
         }
     }
 
     /// Indietro (Esc, ←): un foglio indietro sugli schermi stretti, se no chiude Cerca.
     fn back(&mut self) -> bool {
-        if self.narrow() && self.level > 0 {
-            self.level -= 1;
+        if !self.scelti.is_empty() {
+            self.scelti.clear();
+        } else if self.narrow() && self.page {
+            self.page = false;
         } else if self.find.is_some() {
             (self.find, self.finding) = (None, false);
         } else {
@@ -345,24 +512,34 @@ impl Posta {
         true
     }
 
-    pub fn wheel(&mut self, d: i32) {
-        if self.narrow() && self.level == 2 {
+    /// La rotella sulla colonna `x`: scorre il messaggio o l'elenco.
+    pub fn wheel(&mut self, d: i32, x: i32) {
+        let (fw, ew) = self.colonne();
+        if if self.narrow() { self.page } else { x > fw + ew } {
             self.skip = (self.skip as i32 - d * 2).max(0) as usize;
         } else {
             self.top = (self.top as i32 - d).clamp(0, self.rows().len().saturating_sub(1) as i32) as usize;
         }
     }
 
-    fn click(&mut self, x: i32, y: i32) {
+    /// Un clic coi suoi modificatori (`K_SHIFT`, `K_CTRL`); con `K_ALT` è una riga tirata di lato.
+    fn click(&mut self, x: i32, y: i32, k: u32) {
         let Some(&(_, h)) = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]) else {
             self.finding = false;
             return;
         };
         match h {
             Hit::Folder(f) => self.go_folder(f),
+            Hit::Row(i) | Hit::Volto(i) if k & K_ALT != 0 => {
+                let v = if self.scelti.contains(&i) { self.scelti.clone() } else { [i].into() };
+                self.sposta(v, if k & K_CTRL != 0 { CESTINO } else { self.archivia() });
+            }
+            Hit::Row(i) | Hit::Volto(i) if k & K_SHIFT != 0 => self.fino(i),
+            Hit::Row(i) if k & K_CTRL != 0 || self.m.dito && !self.scelti.is_empty() => self.prende(i, true),
+            Hit::Volto(i) => self.prende(i, k & K_CTRL != 0),
             Hit::Row(i) => {
                 self.pick(i);
-                (self.finding, self.level) = (false, if self.narrow() { 2 } else { self.level });
+                (self.finding, self.page) = (false, self.narrow());
             }
             Hit::Find => self.start_find(),
             Hit::Field(k) => {
@@ -371,17 +548,22 @@ impl Posta {
                 }
             }
             Hit::Send => self.send(),
-            Hit::Back if self.compose.is_some() => self.keep(),
-            Hit::Back => _ = self.back(),
         }
     }
 
     /// Un messaggio dalla scrivania o dal kernel: `None` se non lo usa, `Some(true)` se i
     /// messaggi sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
+        self.posti = self.posti();
+        if self.posti.key(k, &self.m) {
+            return Some(false);
+        }
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_CERCA != 0 {
+            if k & SYS_TESTO == SYS_TESTO {
+                if let Some(c) = &mut self.compose {
+                    scrivi(&mut c.f[2], &mut c.punto, k);
+                }
+            } else if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.cerca = true;
                 if k & 1 != 0 {
@@ -391,18 +573,16 @@ impl Posta {
                     self.find = self.find.take().filter(|f| !f.is_empty());
                 }
             } else if k & SYS_WHEEL != 0 {
-                self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
+                self.wheel(k as u8 as i8 as i32, (k >> 12 & 0xFFF) as i32);
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else if k & K_MENU != 0 {
             return self.menu(k as u16);
         } else if k & K_CLICK != 0 {
             self.note = "";
-            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+            self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k);
             true
         } else {
             self.note = "";
@@ -421,8 +601,9 @@ impl Posta {
                 (27, _) => self.keep(),
                 (9, _) => c.at = (c.at + if shift { 2 } else { 1 }) % 3,
                 (13, _) if c.at < 2 => c.at += 1,
-                (13, _) => c.f[2].push('\n'),
-                (8, _) => _ = c.f[c.at].pop(),
+                (13 | 8 | K_PAROLA | K_TUTTO, _) if c.at == 2 => _ = scrivi(&mut c.f[2], &mut c.punto, b),
+                (_, Some(_)) if c.at == 2 && !ctrl && !alt => _ = scrivi(&mut c.f[2], &mut c.punto, b),
+                (8 | K_PAROLA | K_TUTTO, _) => canc(&mut c.f[c.at], b),
                 (_, Some(x)) if !ctrl && !alt => c.f[c.at].push(x),
                 _ => return false,
             }
@@ -436,10 +617,10 @@ impl Posta {
                     // Ai risultati: il primo si apre.
                     self.finding = false;
                     if self.open.is_none() {
-                        self.step(1);
+                        self.step(1, false);
                     }
                 }
-                (8, _) => _ = f.pop(),
+                (8 | K_PAROLA | K_TUTTO, _) => canc(f, b),
                 (_, Some(x)) => f.push(x),
                 _ => return false,
             }
@@ -451,26 +632,25 @@ impl Posta {
             (_, Some('n')) if ctrl => self.write(0),
             (_, Some('f')) if ctrl => self.start_find(),
             (_, Some('z')) if ctrl => self.restore(),
-            (_, Some(d @ '1'..='4')) if alt => self.go_folder(d as u8 - b'1'),
+            (_, Some('a')) if ctrl => self.scelti = self.rows().iter().map(|r| r.0).collect(),
+            (_, Some(d @ '1'..='5')) if alt => self.go_folder(IN_FILA[(d as u8 - b'1') as usize]),
             _ if ctrl || alt => return false,
             (_, Some('r')) => self.write(1),
             (_, Some('a')) => self.write(2),
             (_, Some('f')) => self.write(3),
             (_, Some('s')) => self.flag(STAR),
             (_, Some('m')) => self.flag(READ),
+            (_, Some('e')) => self.sposta(self.quali(), self.archivia()),
             (_, Some(' ')) => self.skip += 4,
-            (K_DEL, _) => self.trash(),
+            (K_DEL, _) => self.sposta(self.quali(), CESTINO),
             (13, _) => self.enter(),
             (27 | 8, _) => return self.back(),
-            (K_UP | K_DOWN, _) if self.narrow() && self.level == 0 => {
-                self.folder = (self.folder as i32 + if b == K_UP { -1 } else { 1 }).clamp(0, CESTINO as i32) as u8;
-            }
-            (K_UP, _) => self.step(-1),
-            (K_DOWN, _) => self.step(1),
-            (K_PGUP, _) => self.step(-(self.vis.max(1) as i32)),
-            (K_PGDN, _) => self.step(self.vis.max(1) as i32),
-            (K_HOME, _) => self.step(-100_000),
-            (K_END, _) => self.step(100_000),
+            (K_UP, _) => self.step(-1, shift),
+            (K_DOWN, _) => self.step(1, shift),
+            (K_PGUP, _) => self.step(-(self.vis.max(1) as i32), shift),
+            (K_PGDN, _) => self.step(self.vis.max(1) as i32, shift),
+            (K_HOME, _) => self.step(-100_000, shift),
+            (K_END, _) => self.step(100_000, shift),
             _ => return false,
         }
         true
@@ -482,16 +662,21 @@ impl Posta {
             1..=4 => self.write(id as u8 - 1),
             5 => self.flag(READ),
             6 => self.flag(STAR),
-            7 => self.trash(),
+            7 => self.sposta(self.quali(), CESTINO),
             8 => self.restore(),
-            10..=13 => self.go_folder(id as u8 - 10),
-            14 => {
+            9 => self.sposta(self.quali(), self.archivia()),
+            10..=14 => self.go_folder(id as u8 - 10),
+            15 => self.scelti.clear(),
+            16 => {
                 self.msgs.retain(|m| m.folder != CESTINO);
-                (self.open, self.undo, self.dirty) = (None, None, true);
+                self.dimentica();
+                (self.open, self.dirty) = (None, true);
             }
             20 => self.start_find(),
             30 => self.send(),
             31 => self.keep(),
+            33 => _ = self.back(),
+            SUGG..=999 => self.metti((id - SUGG) as usize),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))

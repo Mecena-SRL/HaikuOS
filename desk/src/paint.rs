@@ -1,97 +1,19 @@
-//! Il pittore: primitive con antialiasing su un buffer 32 bit. Tutte le coordinate sono in
-//! punti logici; `s` (1/256) li porta in pixel del dispositivo. Le miniature di Mission Control
-//! sono lo stesso disegno con `s` più piccolo: nessun codice duplicato per scalare.
+//! Il pittore delle app. Tutte le coordinate sono in punti logici; `s` (1/256) li porta in pixel del dispositivo. Le
+//! miniature di Mission Control sono lo stesso disegno con `s` più piccolo: nessun codice duplicato per scalare.
+//! I pixel li fa `hdraw` (docs/disegno.md): qui ogni primitiva diventa una voce del suo elenco.
+use crate::celle::{CH, CW};
 use crate::geom::*;
-use crate::raster::{path_mask, Mask, Seg};
+use crate::raster::{Mask, Seg};
 use crate::text::{Face, Fonts, Weight};
-use alloc::vec;
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
+pub use hdraw::Bitmap;
+use hdraw::{Come, Cosa, Dove};
 
-/// Immagine ARGB (alfa non premoltiplicato).
-#[derive(Clone, Debug, Default)]
-pub struct Bitmap {
-    pub w: i32,
-    pub h: i32,
-    pub px: Vec<u32>,
-}
-
-impl Bitmap {
-    pub fn new(w: i32, h: i32, fill: u32) -> Bitmap {
-        Bitmap { w, h, px: vec![fill; (w.max(0) * h.max(0)) as usize] }
-    }
-
-    /// Riduzione di qualità (media d'area) a `w`×`h`: per le miniature.
-    pub fn downscale(&self, w: i32, h: i32) -> Bitmap {
-        let (w, h) = (w.max(1), h.max(1));
-        if w >= self.w || h >= self.h {
-            return self.resample(w, h);
-        }
-        let mut out = Bitmap::new(w, h, 0);
-        for y in 0..h {
-            let sy0 = y * self.h / h;
-            let sy1 = ((y + 1) * self.h / h).max(sy0 + 1);
-            for x in 0..w {
-                let sx0 = x * self.w / w;
-                let sx1 = ((x + 1) * self.w / w).max(sx0 + 1);
-                let (mut a, mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
-                for sy in sy0..sy1 {
-                    for sx in sx0..sx1 {
-                        let p = self.px[(sy * self.w + sx) as usize];
-                        a += p >> 24;
-                        r += (p >> 16) & 255;
-                        g += (p >> 8) & 255;
-                        b += p & 255;
-                        n += 1;
-                    }
-                }
-                out.px[(y * w + x) as usize] = ((a / n) << 24) | ((r / n) << 16) | ((g / n) << 8) | (b / n);
-            }
-        }
-        out
-    }
-
-    /// Riempie `w`×`h` senza deformare: ritaglio al centro con quelle proporzioni, poi ridotto o ingrandito.
-    pub fn cover(&self, w: i32, h: i32) -> Bitmap {
-        let (w, h) = (w.max(1), h.max(1));
-        let (cw, ch) = if self.w as i64 * h as i64 > self.h as i64 * w as i64 { (self.h * w / h, self.h) } else { (self.w, self.w * h / w) };
-        let (x0, y0) = ((self.w - cw) / 2, (self.h - ch) / 2);
-        let mut c = Bitmap::new(cw.max(1), ch.max(1), 0);
-        for y in 0..c.h {
-            let s = ((y + y0) * self.w + x0) as usize;
-            c.px[(y * c.w) as usize..][..c.w as usize].copy_from_slice(&self.px[s..s + c.w as usize]);
-        }
-        c.downscale(w, h)
-    }
-
-    /// Ricampionamento bilineare.
-    pub fn resample(&self, w: i32, h: i32) -> Bitmap {
-        let mut out = Bitmap::new(w, h, 0);
-        for y in 0..h {
-            for x in 0..w {
-                out.px[(y * w + x) as usize] = self.sample(((x * 2 + 1) * self.w * 128) / w - 128, ((y * 2 + 1) * self.h * 128) / h - 128);
-            }
-        }
-        out
-    }
-
-    /// Campione bilineare in coordinate 24.8.
-    pub fn sample(&self, fx: i32, fy: i32) -> u32 {
-        let x0 = (fx >> 8).clamp(0, self.w - 1);
-        let y0 = (fy >> 8).clamp(0, self.h - 1);
-        let x1 = (x0 + 1).min(self.w - 1);
-        let y1 = (y0 + 1).min(self.h - 1);
-        let tx = (fx & 255) as u32;
-        let ty = (fy & 255) as u32;
-        let p = |x: i32, y: i32| self.px[(y * self.w + x) as usize];
-        let top = mix(p(x0, y0), p(x1, y0), tx);
-        let bot = mix(p(x0, y1), p(x1, y1), tx);
-        mix(top, bot, ty)
-    }
-}
+/// Il puntatore e, se è premuto, dove lo è stato.
+pub type Mano = Option<((i32, i32), Option<(i32, i32)>)>;
 
 pub struct Painter<'a> {
-    pub buf: &'a mut [u32],
-    pub stride: usize,
+    su: Dove<'a>,
     /// Dimensioni del dispositivo in pixel.
     pub w: i32,
     pub h: i32,
@@ -104,16 +26,72 @@ pub struct Painter<'a> {
     pub opacity: u32,
     /// Il foglio che si disegna sta dietro: le righe scelte sono morbide (`ui::riga`).
     pub dietro: bool,
-    /// Destinazione con alfa (cache di icone): composizione completa.
-    pub alpha_dst: bool,
+    /// Il puntatore in pixel, e dove è stato premuto: solo mentre si disegna ciò che gli sta sotto.
+    pub mano: Mano,
+    /// I controlli disegnati dentro il foglio `strato`: il sistema ridisegna quando il puntatore ci passa.
+    pub caldi: Vec<(u32, Rect, bool)>,
+    /// Il nome dei tasti a solo segno, per il cartellino.
+    pub nomi: Vec<(u32, Rect, alloc::string::String)>,
+    pub strato: u32,
+    /// I bordi che si trascinano (`ui::bordo`): foglio, quale posto (0 barra laterale, 1 ispettore, 2 sotto,
+    /// 3 la testa di quello sotto), dove, quanto è largo o alto.
+    pub bordi: Vec<(u32, u8, Rect, i32)>,
+    /// Le misure dei posti scelte dalla persona per l'app che disegna (0 = di partenza), e il bordo che tira ora.
+    pub posti: [i32; 3],
+    pub tira: Option<u8>,
     /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
     pub slant: i32,
     pub fonts: Option<&'a mut Fonts>,
 }
 
 impl<'a> Painter<'a> {
+    /// Disegna subito nei pixel di `buf`.
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, alpha_dst: false, slant: 0, fonts }
+        Painter::su(Dove::pixel(buf, w, h, stride), w, h, s, fonts)
+    }
+
+    /// Lo stesso con una destinazione che ha la sua alfa (cache di icone): composizione completa.
+    pub fn con_alfa(buf: &'a mut [u32], w: i32, h: i32) -> Painter<'a> {
+        let mut p = Painter::new(buf, w, h, w as usize, 256, None);
+        if let Dove::Pixel(t, ..) = &mut p.su {
+            t.alfa = true;
+        }
+        p
+    }
+
+    pub fn su(su: Dove<'a>, w: i32, h: i32, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
+        Painter { su, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, mano: None, caldi: Vec::new(), nomi: Vec::new(), strato: 0, bordi: Vec::new(), posti: [0; 3], tira: None, slant: 0, fonts }
+    }
+
+    #[inline]
+    fn metti(&mut self, cosa: Cosa) {
+        self.su.metti(self.clip, self.opacity, cosa);
+    }
+
+    /// Un controllo in `r`: 0 a riposo, 1 sotto il puntatore, 2 premuto. L'app non sa e non dice nulla.
+    pub fn tocco(&mut self, r: Rect) -> u8 {
+        let d = self.dev(r);
+        if self.strato != 0 {
+            self.caldi.push((self.strato, d, false));
+        }
+        match self.mano {
+            Some((m, giu)) if d.contains(m.0, m.1) => giu.map_or(1, |g| if d.contains(g.0, g.1) { 2 } else { 0 }),
+            _ => 0,
+        }
+    }
+
+    /// In `r` c'è un tasto a solo segno: come si chiama, per il cartellino.
+    pub fn nome(&mut self, r: Rect, s: &str) {
+        if self.strato != 0 {
+            self.nomi.push((self.strato, self.dev(r), s.into()));
+        }
+    }
+
+    /// In `r` si scrive: il puntatore diventa la barra a I.
+    pub fn scrivibile(&mut self, r: Rect) {
+        if self.strato != 0 {
+            self.caldi.push((self.strato, self.dev(r), true));
+        }
     }
 
     // ---- trasformazione ----
@@ -155,89 +133,20 @@ impl<'a> Painter<'a> {
         self.clip = r.intersect(&Rect::new(0, 0, self.w, self.h));
     }
 
-    #[inline]
-    fn put(&mut self, i: usize, c: Color, cov: u32) {
-        let cov = if self.opacity < 255 { cov * self.opacity / 255 } else { cov };
-        if self.alpha_dst {
-            let d = self.buf[i];
-            let sa = (c >> 24) * cov / 255;
-            if sa == 0 {
-                return;
-            }
-            let da = d >> 24;
-            let oa = sa + da * (255 - sa) / 255;
-            if oa == 0 {
-                return;
-            }
-            let ch = |s: u32, dd: u32| (s * sa + dd * da * (255 - sa) / 255) / oa;
-            let r = ch((c >> 16) & 255, (d >> 16) & 255);
-            let g = ch((c >> 8) & 255, (d >> 8) & 255);
-            let b = ch(c & 255, d & 255);
-            self.buf[i] = (oa << 24) | (r << 16) | (g << 8) | b;
-        } else {
-            self.buf[i] = over(self.buf[i], c, cov);
-        }
-    }
-
-    /// Riga piena (dispositivo, già ritagliata).
-    #[inline]
-    fn span(&mut self, x0: i32, x1: i32, y: i32, c: Color) {
-        if x1 <= x0 {
-            return;
-        }
-        let o = y as usize * self.stride;
-        if alpha(c) == 255 && self.opacity == 255 && !self.alpha_dst {
-            self.buf[o + x0 as usize..o + x1 as usize].fill(c);
-        } else {
-            for x in x0..x1 {
-                self.put(o + x as usize, c, 255);
-            }
-        }
+    /// `r` in pixel, e il raggio `rad` che ci sta.
+    fn tondo(&self, r: Rect, rad: i32) -> (Rect, i32) {
+        let d = self.dev(r);
+        (d, self.d(rad).min(d.w / 2).min(d.h / 2).max(0))
     }
 
     // ---- primitive ----
     pub fn fill(&mut self, r: Rect, c: Color) {
-        let d = self.dev(r).intersect(&self.clip);
-        for y in d.y..d.b() {
-            self.span(d.x, d.r(), y, c);
-        }
+        self.metti(Cosa::Piena { r: self.dev(r), rad: 0, c: [c; 2] });
     }
 
     /// Riempie tutto il ritaglio corrente.
     pub fn clear(&mut self, c: Color) {
-        let d = self.clip;
-        for y in d.y..d.b() {
-            self.span(d.x, d.r(), y, c);
-        }
-    }
-
-    /// Copertura 0..=255 del pixel (x, y) per il rettangolo arrotondato `r` (dispositivo) di raggio `rad`.
-    #[inline]
-    pub(crate) fn rr_cov(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
-        if x < r.x || y < r.y || x >= r.r() || y >= r.b() {
-            return 0;
-        }
-        if rad <= 0 {
-            return 255;
-        }
-        let cx = if x < r.x + rad {
-            r.x + rad
-        } else if x >= r.r() - rad {
-            r.r() - rad
-        } else {
-            return 255;
-        };
-        let cy = if y < r.y + rad {
-            r.y + rad
-        } else if y >= r.b() - rad {
-            r.b() - rad
-        } else {
-            return 255;
-        };
-        let dx = cx * 16 - (x * 16 + 8);
-        let dy = cy * 16 - (y * 16 + 8);
-        let d = isqrt((dx * dx + dy * dy) as u32) as i32;
-        ((rad * 16 - d + 8).clamp(0, 16) * 255 / 16) as u32
+        self.metti(Cosa::Piena { r: self.clip, rad: 0, c: [c; 2] });
     }
 
     pub fn rrect(&mut self, r: Rect, rad: i32, c: Color) {
@@ -246,81 +155,14 @@ impl<'a> Painter<'a> {
 
     /// Rettangolo arrotondato con gradiente verticale da `c0` (alto) a `c1` (basso).
     pub fn rrect_grad(&mut self, r: Rect, rad: i32, c0: Color, c1: Color) {
-        let d = self.dev(r);
-        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
-        let cl = d.intersect(&self.clip);
-        for y in cl.y..cl.b() {
-            let c = if c0 == c1 { c0 } else { mix(c0, c1, ((y - d.y) * 255 / d.h.max(1)) as u32) };
-            let corner = y < d.y + rad || y >= d.b() - rad;
-            if !corner {
-                self.span(cl.x, cl.r(), y, c);
-                continue;
-            }
-            let o = y as usize * self.stride;
-            let x_in0 = (d.x + rad).max(cl.x);
-            let x_in1 = (d.r() - rad).min(cl.r());
-            for x in cl.x..x_in0.min(cl.r()) {
-                let cov = Self::rr_cov(x, y, &d, rad);
-                if cov > 0 {
-                    self.put(o + x as usize, c, cov);
-                }
-            }
-            self.span(x_in0, x_in1, y, c);
-            for x in x_in1.max(cl.x)..cl.r() {
-                let cov = Self::rr_cov(x, y, &d, rad);
-                if cov > 0 {
-                    self.put(o + x as usize, c, cov);
-                }
-            }
-        }
+        let (r, rad) = self.tondo(r, rad);
+        self.metti(Cosa::Piena { r, rad, c: [c0, c1] });
     }
 
     /// Bordo di spessore `w` (logico, minimo un pixel) di un rettangolo arrotondato.
     pub fn stroke(&mut self, r: Rect, rad: i32, w: i32, c: Color) {
-        let d = self.dev(r);
-        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
-        let wd = self.d(w).max(1);
-        let inner = d.inset(wd);
-        let irad = (rad - wd).max(0);
-        let cl = d.intersect(&self.clip);
-        let band = rad.max(wd) + 1;
-        for y in cl.y..cl.b() {
-            let o = y as usize * self.stride;
-            let full = y < d.y + band || y >= d.b() - band;
-            let mut x = cl.x;
-            while x < cl.r() {
-                if !full && x >= d.x + band && x < d.r() - band {
-                    x = d.r() - band;
-                    continue;
-                }
-                let a = Self::rr_cov(x, y, &d, rad);
-                let b = Self::rr_cov(x, y, &inner, irad);
-                if a > b {
-                    self.put(o + x as usize, c, a - b);
-                }
-                x += 1;
-            }
-        }
-    }
-
-    /// Angolo piegato in alto a sinistra di `d` (pixel del dispositivo), lato `a`, solo interi
-    /// (il kernel non ha la virgola mobile): sopra la diagonale tornano i pixel `under`
-    /// (riquadro e pixel salvati prima di disegnare il foglio), sotto c'è il lembo `flap`.
-    pub fn fold(&mut self, d: Rect, a: i32, under: Option<(Rect, &[u32])>, flap: Color, line: Color) {
-        let cl = Rect::new(d.x, d.y, a, a).intersect(&self.clip);
-        for y in cl.y..cl.b() {
-            let o = y as usize * self.stride;
-            for x in cl.x..cl.r() {
-                let s = (x - d.x) + (y - d.y);
-                if s >= a {
-                    self.put(o + x as usize, flap, 255);
-                } else if s == a - 1 {
-                    self.put(o + x as usize, line, 255);
-                } else if let Some((r, px)) = under.filter(|u| u.0.contains(x, y)) {
-                    self.buf[o + x as usize] = px[((y - r.y) * r.w + (x - r.x)) as usize];
-                }
-            }
-        }
+        let (r, rad) = self.tondo(r, rad);
+        self.metti(Cosa::Filo { r, rad, w: self.d(w).max(1), c });
     }
 
     pub fn circle(&mut self, cx: i32, cy: i32, rad: i32, c: Color) {
@@ -334,134 +176,53 @@ impl<'a> Painter<'a> {
     /// Ombra morbida di un rettangolo arrotondato: sfocatura `blur`, spostata di `dy` in basso.
     /// L'interno del rettangolo (coperto dalla finestra) è saltato.
     pub fn shadow(&mut self, r: Rect, rad: i32, blur: i32, dy: i32, c: Color) {
-        let d = self.dev(r.offset(0, dy));
-        let skip = self.dev(r).inset(self.d(rad) + 1);
-        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
-        let b = self.d(blur).max(1);
-        let area = Rect::new(d.x - b, d.y - b, d.w + 2 * b, d.h + 2 * b).intersect(&self.clip);
-        let (hx, hy) = (d.w * 8 - rad * 16, d.h * 8 - rad * 16); // semiassi interni in 1/16
-        let (cx, cy) = (d.x * 16 + d.w * 8, d.y * 16 + d.h * 8);
-        let a0 = alpha(c);
-        let col = c & 0xFF_FFFF;
-        for y in area.y..area.b() {
-            let o = y as usize * self.stride;
-            let qy = ((y * 16 + 8 - cy).abs() - hy).max(0);
-            let mut x = area.x;
-            while x < area.r() {
-                if y >= skip.y && y < skip.b() && x >= skip.x && x < skip.r() {
-                    x = skip.r();
-                    continue;
-                }
-                let qx = ((x * 16 + 8 - cx).abs() - hx).max(0);
-                let dist = isqrt((qx * qx + qy * qy) as u32) as i32 - rad * 16; // 1/16 px, >0 fuori
-                let t = (dist + b * 8).clamp(0, b * 16); // centro dell'ombra sul bordo
-                let k = (b * 16 - t) as u32 * 255 / (b * 16) as u32; // 255 dentro, 0 fuori
-                let a = a0 * k * k / (255 * 255);
-                if a > 0 {
-                    self.put(o + x as usize, col | (a << 24), 255);
-                }
-                x += 1;
-            }
-        }
+        let buco = self.dev(r).inset(self.d(rad) + 1);
+        let (r, rad) = self.tondo(r.offset(0, dy), rad);
+        self.metti(Cosa::Ombra { r, rad, b: self.d(blur).max(1), buco, c });
     }
 
     /// Materiale sfocato: sfoca ciò che c'è sotto `r` e lo tinge con `tint` (alfa = forza).
     pub fn frost(&mut self, r: Rect, rad: i32, tint: Color) {
-        let d = self.dev(r);
-        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
-        let cl = d.intersect(&self.clip);
-        if cl.is_empty() || self.alpha_dst {
-            self.rrect(r, rad, tint);
-            return;
-        }
-        let f = (8 * self.s / 256).clamp(3, 16);
-        // Griglia ridotta con un margine di una cella.
-        let gx0 = cl.x - f;
-        let gy0 = cl.y - f;
-        let gw = (cl.w + 2 * f) / f + 2;
-        let gh = (cl.h + 2 * f) / f + 2;
-        let mut g = vec![0u32; (gw * gh) as usize];
-        for j in 0..gh {
-            for i in 0..gw {
-                let (mut r_, mut g_, mut b_, mut n) = (0u32, 0u32, 0u32, 0u32);
-                let mut yy = gy0 + j * f;
-                while yy < gy0 + (j + 1) * f {
-                    let mut xx = gx0 + i * f;
-                    if yy >= 0 && yy < self.h {
-                        while xx < gx0 + (i + 1) * f {
-                            if xx >= 0 && xx < self.w {
-                                let p = self.buf[yy as usize * self.stride + xx as usize];
-                                r_ += (p >> 16) & 255;
-                                g_ += (p >> 8) & 255;
-                                b_ += p & 255;
-                                n += 1;
-                            }
-                            xx += 2;
-                        }
-                    }
-                    yy += 2;
-                }
-                let n = n.max(1);
-                g[(j * gw + i) as usize] = 0xFF00_0000 | ((r_ / n) << 16) | ((g_ / n) << 8) | (b_ / n);
-            }
-        }
-        // Due passate di sfocatura 3×3 sulla griglia.
-        for _ in 0..2 {
-            let src = g.clone();
-            for j in 0..gh {
-                for i in 0..gw {
-                    let (mut r_, mut g_, mut b_) = (0u32, 0u32, 0u32);
-                    for (dj, di) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 0), (0, 1), (1, -1), (1, 0), (1, 1)] {
-                        let p = src[((j + dj).clamp(0, gh - 1) * gw + (i + di).clamp(0, gw - 1)) as usize];
-                        r_ += (p >> 16) & 255;
-                        g_ += (p >> 8) & 255;
-                        b_ += p & 255;
-                    }
-                    g[(j * gw + i) as usize] = 0xFF00_0000 | ((r_ / 9) << 16) | ((g_ / 9) << 8) | (b_ / 9);
-                }
-            }
-        }
-        let bmp = Bitmap { w: gw, h: gh, px: g };
-        let ta = alpha(tint);
-        for y in cl.y..cl.b() {
-            let o = y as usize * self.stride;
-            let fy = ((y - gy0) * 256 - 128 * f) / f;
-            for x in cl.x..cl.r() {
-                let cov = Self::rr_cov(x, y, &d, rad);
-                if cov == 0 {
-                    continue;
-                }
-                let fx = ((x - gx0) * 256 - 128 * f) / f;
-                let blurred = bmp.sample(fx, fy);
-                let tinted = mix(blurred, tint | 0xFF00_0000, ta);
-                self.put(o + x as usize, tinted, cov);
-            }
-        }
+        self.sfoca(r, rad, tint, 2);
+    }
+
+    /// Come `frost`, con quante passate di sfocatura servono.
+    pub fn sfoca(&mut self, r: Rect, rad: i32, tinta: Color, passate: u32) {
+        let (r, rad) = self.tondo(r, rad);
+        self.metti(Cosa::Vetro { r, rad, tinta, f: (8 * self.s / 256).clamp(3, 16), passate, n: 0 });
+    }
+
+    /// Mette via ciò che c'è sotto gli angoli di `r`: quel che si disegna poi può essere rettangolare, e
+    /// [`Painter::rendi`] gli rifà gli angoli, esatti anche sopra altri fogli.
+    pub fn prendi(&mut self, r: Rect, rad: i32) {
+        let (r, rad) = self.tondo(r, rad);
+        self.su.prendi(self.clip, r, rad);
+    }
+
+    pub fn rendi(&mut self) {
+        self.su.rendi(self.clip);
+    }
+
+    /// La luce media (0..=255) sotto `r`, se è tutto nel ritaglio.
+    pub fn luce(&mut self, r: Rect) -> Option<u32> {
+        let d = self.dev(r).intersect(&Rect::new(0, 0, self.w, self.h));
+        if d.intersect(&self.clip) == d { self.su.luce(d) } else { None }
     }
 
     /// Maschera alfa in pixel del dispositivo, colore `c`.
-    pub fn mask_dev(&mut self, m: &Mask, x: i32, y: i32, c: Color) {
-        let r = Rect::new(x + m.ox, y + m.oy, m.w, m.h).intersect(&self.clip);
-        for yy in r.y..r.b() {
-            let my = (yy - y - m.oy) as usize;
-            let o = yy as usize * self.stride;
-            for xx in r.x..r.r() {
-                let a = m.a[my * m.w as usize + (xx - x - m.ox) as usize] as u32;
-                if a > 0 {
-                    self.put(o + xx as usize, c, a);
-                }
-            }
-        }
+    pub fn mask_dev(&mut self, m: &Arc<Mask>, x: i32, y: i32, c: Color) {
+        self.metti(Cosa::Maschera { m: m.clone(), x, y, c });
     }
 
     /// Tracciato in un riquadro unitario `unit`×`unit`, disegnato dentro `r` (logico).
     pub fn path(&mut self, r: Rect, unit: f32, segs: &[Seg], c: Color) {
         let d = self.dev(r);
-        let sx = d.w as f32 / unit;
-        let sy = d.h as f32 / unit;
-        if let Some(m) = path_mask(segs, sx, sy, d.x as f32, d.y as f32) {
-            self.mask_dev(&m, 0, 0, c);
-        }
+        self.su.tracciato(self.clip, self.opacity, segs, [d.w as f32 / unit, d.h as f32 / unit, d.x as f32, d.y as f32], c);
+    }
+
+    /// Tracciato in pixel.
+    pub fn path_dev(&mut self, segs: &[Seg], c: Color) {
+        self.su.tracciato(self.clip, self.opacity, segs, [1.0, 1.0, 0.0, 0.0], c);
     }
 
     /// Segmento con estremi arrotondati, spessore `w` (logico, frazioni con `w16` in 1/16).
@@ -472,27 +233,12 @@ impl<'a> Painter<'a> {
         self.line_dev(ax, ay, bx, by, (w16 as f32 / 16.0 * s).max(1.0), c);
     }
 
-    /// Segmento con estremi tondi, solo interi (il kernel non ha la virgola mobile, `line` sì):
+    /// Segmento con estremi tondi, solo interi (`line` usa la virgola mobile):
     /// estremi e spessore in 1/16 di punto logico; copertura dalla distanza col pixel in 16.
     pub fn seg(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, w16: i32, c: Color) {
         let s = self.s;
-        let (ax, ay) = (self.ox * 16 + x0 * s / 256, self.oy * 16 + y0 * s / 256);
-        let (dx, dy) = ((x1 - x0) * s / 256, (y1 - y0) * s / 256);
-        let r = (w16 * s / 256).max(16) / 2;
-        let (ll, e) = ((dx as i64 * dx as i64 + dy as i64 * dy as i64).max(1), (r + 8) as i64);
-        let b = Rect::new((ax.min(ax + dx) - r) >> 4, (ay.min(ay + dy) - r) >> 4, ((dx.abs() + 2 * r) >> 4) + 2, ((dy.abs() + 2 * r) >> 4) + 2).intersect(&self.clip);
-        for y in b.y..b.b() {
-            let o = y as usize * self.stride;
-            for x in b.x..b.r() {
-                let (px, py) = ((x * 16 + 8 - ax) as i64, (y * 16 + 8 - ay) as i64);
-                let t = (px * dx as i64 + py * dy as i64).clamp(0, ll);
-                let (qx, qy) = (px - dx as i64 * t / ll, py - dy as i64 * t / ll);
-                let q2 = qx * qx + qy * qy;
-                if q2 < e * e {
-                    self.put(o + x as usize, c, ((e - isqrt(q2 as u32) as i64).min(16) * 255 / 16) as u32);
-                }
-            }
-        }
+        let a = (self.ox * 16 + x0 * s / 256, self.oy * 16 + y0 * s / 256);
+        self.metti(Cosa::Segmento { a, d: ((x1 - x0) * s / 256, (y1 - y0) * s / 256), rag: (w16 * s / 256).max(16) / 2, c });
     }
 
     pub fn line_dev(&mut self, ax: f32, ay: f32, bx: f32, by: f32, w: f32, c: Color) {
@@ -507,36 +253,22 @@ impl<'a> Painter<'a> {
             Seg::L(ax - nx - ex, ay - ny - ey),
             Seg::Z,
         ];
-        if let Some(m) = path_mask(&segs, 1.0, 1.0, 0.0, 0.0) {
-            self.mask_dev(&m, 0, 0, c);
-        }
+        self.path_dev(&segs, c);
+    }
+
+    fn immagine(&mut self, b: &Bitmap, r: Rect, rad: i32, come: Come) {
+        let (r, rad) = self.tondo(r, rad);
+        self.metti(Cosa::Immagine { b: b.clone(), r, rad, come, opaca: false });
     }
 
     /// Immagine scalata nel rettangolo `r` (bilineare), con raggio degli angoli `rad`.
     pub fn image(&mut self, b: &Bitmap, r: Rect, rad: i32) {
-        if b.w <= 0 || b.h <= 0 {
-            return;
-        }
-        let d = self.dev(r);
-        let rad = self.d(rad).min(d.w / 2).min(d.h / 2).max(0);
-        let cl = d.intersect(&self.clip);
-        let one_to_one = d.w == b.w && d.h == b.h;
-        for y in cl.y..cl.b() {
-            let o = y as usize * self.stride;
-            let fy = ((y - d.y) * 2 + 1) * b.h * 128 / d.h.max(1) - 128;
-            for x in cl.x..cl.r() {
-                let p = if one_to_one {
-                    b.px[((y - d.y) * b.w + (x - d.x)) as usize]
-                } else {
-                    let fx = ((x - d.x) * 2 + 1) * b.w * 128 / d.w.max(1) - 128;
-                    b.sample(fx, fy)
-                };
-                let cov = if rad > 0 { Self::rr_cov(x, y, &d, rad) } else { 255 };
-                if cov > 0 {
-                    self.put(o + x as usize, p, cov);
-                }
-            }
-        }
+        self.immagine(b, r, rad, Come::Stira);
+    }
+
+    /// La parte di `b` che cade in `r`, col primo pixel in quel punto dello schermo: un vetro si apre senza spostarsi.
+    pub fn finestra(&mut self, b: &Bitmap, (x, y): (i32, i32), r: Rect, rad: i32) {
+        self.immagine(b, r, rad, Come::Da(x, y));
     }
 
     // ---- testo ----
@@ -551,9 +283,6 @@ impl<'a> Painter<'a> {
     pub fn text_b(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
         self.text_ex(x, y, size, s, c, Face::Ui, Weight::Bold)
     }
-    pub fn text_m(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color) -> i32 {
-        self.text_ex(x, y, size, s, c, Face::Ui, Weight::Medium)
-    }
 
     /// Testo con il bordo alto della riga in `y`. Ritorna la larghezza in punti logici.
     /// Il testo dell'interfaccia (`Face::Ui`) passa da `lang::tr`: basta la voce nella tabella.
@@ -566,60 +295,22 @@ impl<'a> Painter<'a> {
     pub fn text_raw(&mut self, x: i32, y: i32, size: i32, s: &str, c: Color, face: Face, wt: Weight) -> i32 {
         let px = self.tpx(size);
         let x0 = self.dx(x);
-        let y0 = self.dy(y) + (px / 10).max(0);
-        let clip = self.clip;
-        let mut pen = x0 * 64;
-        let Some(fonts) = self.fonts.take() else { return 0 };
+        let y0 = self.dy(y) + px / 10;
         // Terminale: una lettera per cella, niente pixel (`celle.rs`).
-        if let Some(g) = fonts.celle.as_mut() {
-            let n = g.text(x0, self.dy(y) + px * 5 / 8, s, c, clip, self.buf, self.stride);
-            self.fonts = Some(fonts);
-            return self.logical(n * crate::celle::CW);
+        if self.fonts.as_ref().is_some_and(|f| f.celle.is_some()) {
+            let n = self.lettere(x0, self.dy(y) + px * 5 / 8, s, c);
+            return self.logical(n * CW);
         }
-        for ch in s.chars() {
-            if pen / 64 > clip.r() {
-                // Il resto non si vede: conta solo l'avanzo.
-                if let Some(g) = fonts.glyph(face, ch, px, wt) {
-                    pen += g.adv64;
-                }
-                continue;
-            }
-            if let Some(g) = fonts.glyph(face, ch, px, wt) {
-                let adv = g.adv64;
-                if !g.mask.a.is_empty() {
-                    let gx = (pen + 32) / 64;
-                    // Disegno diretto (evita di prendere in prestito `self` due volte).
-                    let m = &g.mask;
-                    let r = Rect::new(gx + m.ox, y0 + m.oy, m.w, m.h).intersect(&clip);
-                    for yy in r.y..r.b() {
-                        let my = (yy - y0 - m.oy) as usize;
-                        let o = yy as usize * self.stride;
-                        for xx in r.x..r.r() {
-                            // Corsivo: la riga più alta si sposta a destra, quella di base resta ferma.
-                            let shift = (y0 + px - yy) * self.slant / 1000;
-                            let sx = xx - gx - m.ox - shift;
-                            if sx < 0 || sx >= m.w {
-                                continue;
-                            }
-                            let a = m.a[my * m.w as usize + sx as usize] as u32;
-                            if a > 0 {
-                                let cov = if self.opacity < 255 { a * self.opacity / 255 } else { a };
-                                if self.alpha_dst {
-                                    let d = self.buf[o + xx as usize];
-                                    let sa = (c >> 24) * cov / 255;
-                                    let na = sa + (d >> 24) * (255 - sa) / 255;
-                                    self.buf[o + xx as usize] = (na << 24) | (c & 0xFF_FFFF);
-                                } else {
-                                    self.buf[o + xx as usize] = over(self.buf[o + xx as usize], c, cov);
-                                }
-                            }
-                        }
-                    }
-                }
-                pen += adv;
-            }
-        }
-        self.fonts = Some(fonts);
+        let Some(fonts) = self.fonts.as_deref_mut() else { return 0 };
+        let (mut pen, fine) = (x0 * 64, self.clip.r());
+        let lettere = s.chars().filter_map(|ch| {
+            let g = fonts.glyph(face, ch, px, wt)?;
+            let qui = pen;
+            pen += g.adv64;
+            // Oltre il ritaglio conta solo l'avanzo.
+            (qui / 64 <= fine && !g.mask.a.is_empty()).then(|| (g.mask.clone(), (qui + 32) / 64))
+        });
+        self.su.scritta(self.clip, self.opacity, lettere, y0, y0 + px, self.slant, c);
         self.logical((pen - x0 * 64 + 32) / 64)
     }
 
@@ -627,10 +318,20 @@ impl<'a> Painter<'a> {
     /// Falso fuori dal terminale.
     pub fn cell(&mut self, r: Rect, ch: char, c: Color) -> bool {
         let d = self.dev(r);
-        let Some(g) = self.fonts.as_mut().and_then(|f| f.celle.as_mut()) else { return false };
-        let x = d.cx() - d.cx().rem_euclid(crate::celle::CW);
-        g.text(x, d.cy(), ch.encode_utf8(&mut [0; 4]), c, self.clip, self.buf, self.stride);
-        true
+        self.fonts.as_ref().is_some_and(|f| f.celle.is_some()) && self.lettere(d.cx() - d.cx().rem_euclid(CW), d.cy(), ch.encode_utf8(&mut [0; 4]), c) > 0
+    }
+
+    /// `s` nelle celle del terminale da `x`, sulla riga che contiene `cy`: quante ne occupa.
+    fn lettere(&mut self, x: i32, cy: i32, s: &str, c: Color) -> i32 {
+        match &mut self.su {
+            Dove::Elenco(l) => {
+                let n = s.chars().count() as i32;
+                let r = Rect::new((x + CW / 2).div_euclid(CW) * CW, cy.div_euclid(CH) * CH, n * CW, CH);
+                l.segna(r.intersect(&self.clip), s.chars().fold(trita(c as u64, &[r.x]), |h, ch| trita(h, &[ch as i32])));
+                n
+            }
+            Dove::Pixel(t, ..) => self.fonts.as_mut().and_then(|f| f.celle.as_mut()).map_or(0, |g| g.text(x, cy, s, c, self.clip, t.buf, t.passo)),
+        }
     }
 
     /// Larghezza del testo in punti logici.
@@ -659,7 +360,7 @@ impl<'a> Painter<'a> {
         let mut pen = 0;
         for ch in s.chars() {
             pen += match self.fonts.as_mut() {
-                Some(f) if f.celle.is_some() => crate::celle::CW * 64,
+                Some(f) if f.celle.is_some() => CW * 64,
                 Some(f) => f.glyph(face, ch, px, wt).map_or(0, |g| g.adv64),
                 None => 0,
             };

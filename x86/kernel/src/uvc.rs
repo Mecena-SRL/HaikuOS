@@ -84,7 +84,7 @@ impl Cam {
         let Some(alt) = self.info.alt_per(a.max_payload) else { return false };
         let Some(bufs) = Dma::new(8) else { return false };
         let ring = Ring::new(self.d.at(EP_RING[0]));
-        let hs = unsafe { core::ptr::read_volatile(self.d.at(0) as *const u32) } >> 20 & 0xF >= 3;
+        let hs = self.d.high();
         let (kind, int) = if alt.iso { (5, crate::xhci::interval(hs, alt.intervallo)) } else { (6, 0) };
         let ep = (alt.ep, kind, alt.mps as u32, int, ring.base() as u64);
         if !hc.endpoints(&mut self.d, &[ep], &[]) || req(hc, &mut self.d, haiku_uvc::set_interfaccia(self.info.vs, alt.alt)).is_none() {

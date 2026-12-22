@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Name="Prova Uno" Id="6A7F3C0E-3B0B-4F7E-9A53-0E3B7C1D2A10" UpgradeCode="6A7F3C0E-3B0B-4F7E-9A53-0E3B7C1D2A11" Language="1040" Codepage="1252" Version="1.2.3" Manufacturer="Noi">
+    <Package InstallerVersion="200" Compressed="yes"/>
+    <Media Id="1" Cabinet="a.cab" EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="Prova Uno">
+          <Component Id="A" Guid="6A7F3C0E-3B0B-4F7E-9A53-0E3B7C1D2A12" Win64="yes">
+            <File Id="fa" Name="finestra.exe" Source="../../apps/bin/win-ciao-x86_64.exe" KeyPath="yes">
+              <Shortcut Id="s" Directory="ProgramMenuFolder" Name="La finestra" WorkingDirectory="INSTALLDIR"/>
+            </File>
+            <File Id="fb" Name="System.txt" Source="prova.wxs"/>
+          </Component>
+          <Directory Id="B1" Name="bin">
+            <Component Id="B" Guid="6A7F3C0E-3B0B-4F7E-9A53-0E3B7C1D2A13" Win64="yes">
+              <File Id="fc" Name="ciao.exe" Source="../../apps/bin/win-ciao-x86_64.exe" KeyPath="yes"/>
+            </Component>
+          </Directory>
+          <Directory Id="Templates" Name="dati">
+            <Component Id="C" Guid="6A7F3C0E-3B0B-4F7E-9A53-0E3B7C1D2A14" Win64="yes">
+              <File Id="fd" Name="Appunti.txt" Source="prova.wxs" KeyPath="yes"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="System64Folder">
+        <Component Id="D" Guid="6A7F3C0E-3B0B-4F7E-9A53-0E3B7C1D2A15" Win64="yes">
+          <File Id="fe" Name="mia.dll" Source="prova.wxs" KeyPath="yes"/>
+        </Component>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+    </Directory>
+    <Feature Id="Tutto" Level="1">
+      <ComponentRef Id="A"/><ComponentRef Id="B"/><ComponentRef Id="C"/><ComponentRef Id="D"/>
+    </Feature>
+  </Product>
+</Wix>

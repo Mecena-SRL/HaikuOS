@@ -131,9 +131,8 @@ fn menu_slash_viste_e_focus() {
     a.t.go(a.t_end(), false);
     typ(&mut a, "\n/la");
     assert!(a.slash.is_some());
-    let items = a.slash_items();
-    assert_eq!(SLASH[items[0]].0, "Lavagna");
-    a.key(13);
+    assert_eq!(a.slash_items()[0].1, "Lavagna");
+    a.key(K_MENU | SUGG as u32);
     assert!(a.slash.is_none());
     assert!(a.notes[1].1.contains("```view\nfrom: \ngroup: stato: da fare, in corso, fatto\nas: board\n```"), "{}", a.notes[1].1);
     // Il cursore resta dopo «from: ».
@@ -141,6 +140,16 @@ fn menu_slash_viste_e_focus() {
     // Una / in mezzo a una parola non apre niente; Esc lascia il testo.
     typ(&mut a, "e/o");
     assert!(a.slash.is_none());
+    // «[[» elenca le altre note, prima quelle che cominciano così; un collegamento già chiuso non si chiude due volte.
+    typ(&mut a, " [[al]]");
+    a.key(haiku_testo::K_LEFT);
+    a.key(haiku_testo::K_LEFT);
+    typ(&mut a, "b");
+    assert!(a.slash.is_none());
+    typ(&mut a, "]] [[al");
+    assert_eq!(a.slash_items()[0].1, "Progetto Alba");
+    a.key(K_MENU | SUGG as u32);
+    assert!(a.t.lines[a.t.cur.row].contains(" [[Progetto Alba]]") && a.slash.is_none());
     // La vista disegna le carte: un clic apre la nota.
     a.t.go(at(0, 0), false);
     let mut o = Vec::new();
@@ -150,7 +159,7 @@ fn menu_slash_viste_e_focus() {
     a.key(K_CTRL | '.' as u32);
     assert!(a.focus);
     a.paint(&mut o);
-    assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Today | Hit::NewNote)));
+    assert!(!a.hits.iter().any(|h| matches!(h.1, Hit::Today)));
     a.key(27);
     assert!(!a.focus);
 }
@@ -299,4 +308,36 @@ fn tante_note() {
     let t = std::time::Instant::now();
     a.paint(&mut Vec::new());
     std::println!("cerca+disegna {:?} {}", t.elapsed(), a.list().len());
+}
+
+#[test]
+fn guide_e_colore_della_lavagna() {
+    use crate::board::guide;
+    // Quasi in fila a sinistra, 60 sotto: si allinea e dice quanto spazio c'è.
+    let (d, g) = guide([103, 260, 200, 80], &[[100, 100, 200, 100], [900, 700, 50, 50]], 6);
+    assert_eq!(d, (-3, 0));
+    assert_eq!((g.len(), g[0].ritta, g[0].dove, g[0].tratto, g[0].vuoto), (1, true, 100, (100, 340), Some((200, 260))));
+    // In tutti e due i versi le misure seguono lo spostamento.
+    let (d, g) = guide([403, 102, 200, 100], &[[0, 100, 200, 100], [400, 500, 200, 100]], 6);
+    assert_eq!((d, g.len()), ((-3, -2), 2));
+    assert_eq!((g[1].dove, g[1].tratto, g[1].vuoto), (100, (0, 600), Some((200, 400))));
+    // Con una scheda in mezzo lo spazio non è vuoto.
+    let (_, g) = guide([700, 102, 200, 80], &[[0, 100, 200, 100], [400, 60, 200, 150]], 6);
+    assert_eq!((g[0].dove, g[0].vuoto), (100, None));
+    assert_eq!(guide([50, 50, 10, 10], &[[500, 500, 10, 10]], 6), ((0, 0), Vec::new()));
+
+    let mut a = app(1000);
+    a.new_board();
+    a.board.as_mut().unwrap().sel = Some(0);
+    a.dai_colore(Some(0x2B6FD8));
+    assert!(a.notes[a.cur.unwrap()].1.contains("\"color\":\"5\""));
+    a.dai_colore(Some(0x123456));
+    assert!(a.notes[a.cur.unwrap()].1.contains("\"color\":\"#123456\""));
+    assert_eq!(a.colore(), (Some(0x123456), vec![0x123456]));
+    // Con le frecce un punto alla volta, con Maiusc venti.
+    a.key(haiku_testo::K_LEFT + 1);
+    a.key(K_SHIFT | haiku_testo::K_LEFT + 1);
+    assert_eq!(a.board.as_ref().unwrap().c.nodes[0].x, 21);
+    a.dai_colore(None);
+    assert!(!a.notes[a.cur.unwrap()].1.contains("color"));
 }

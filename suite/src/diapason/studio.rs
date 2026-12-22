@@ -4,7 +4,7 @@
 //! nell'arrangiamento), gruppi di tracce, campionatori da file (SF2, SFZ, Quick
 //! Sampler), quantizzazione alla scala, assistente di mastering e suoneria.
 use super::sound::{render_with, Bank};
-use super::{gen, plugin, Body, Kind, Note, Region, Song, Track, TPQ};
+use super::{gen, plugin, Body, Kind, Note, Region, Song, Track, G, TPQ};
 use alloc::{format, string::String, vec, vec::Vec};
 use prisma::audio::dsp::Loudness;
 use prisma::Pcm;
@@ -148,7 +148,7 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
     let mut v = Vec::new();
     let mut put = |at: u32, len: u32, key: u8, vel: u32| {
         if at < r.len {
-            let h = gen::hash(at * 7 + key as u32);
+            let h = gen::hash(at / G * 7 + key as u32);
             v.push(Note::new(at as i64, len.min(r.len - at) as i64, key as i64, (vel + h % 9).min(127) as i64));
         }
     };
@@ -163,14 +163,14 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
         match (p.kind, st) {
             (0, "Tonico") => {
                 for k in (0..span).step_by(if busy { beat as usize } else { 2 * beat as usize }) {
-                    put(t + k, beat * if busy { 1 } else { 2 } - 2, b, base);
+                    put(t + k, beat * if busy { 1 } else { 2 } - 2 * G, b, base);
                 }
             }
             (0, "Groove") => {
                 for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate() {
                     let key = if i % 4 == 3 { b + 12 } else if busy && i % 8 == 6 { b + 7 } else { b };
                     if i % 2 == 0 || busy || i % 8 == 3 {
-                        put(t + k, TPQ / 2 - 2, key, base - 10 * (i % 2) as u32);
+                        put(t + k, TPQ / 2 - 2 * G, key, base - 10 * (i % 2) as u32);
                     }
                 }
             }
@@ -180,15 +180,15 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
                     // l'ultima nota della battuta si avvicina all'accordo dopo
                     let nx = chord_at(song, r.at + end).bass(40) as i32;
                     let key = if k + beat >= span { nx - 1 } else { b as i32 + tones[i % 4] };
-                    put(t + k, beat - 3, key.clamp(28, 60) as u8, base);
+                    put(t + k, beat - 3 * G, key.clamp(28, 60) as u8, base);
                 }
             }
             (0, _) => {
                 let pat = b"X..xX.x.X..xx.X.";
                 for (i, k) in (0..span).step_by(TPQ as usize / 4).enumerate() {
                     match pat[i % 16] {
-                        b'X' => put(t + k, 5, b, base + 10),
-                        b'x' if busy || i % 3 == 0 => put(t + k, 3, b + 12, base - 15),
+                        b'X' => put(t + k, 5 * G, b, base + 10),
+                        b'x' if busy || i % 3 == 0 => put(t + k, 3 * G, b + 12, base - 15),
                         _ => {}
                     }
                 }
@@ -196,13 +196,13 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
             (1, "Accordi") => {
                 for k in (0..span).step_by(if busy { 2 * beat as usize } else { bar as usize }) {
                     for key in c.voicing(55, 4) {
-                        put(t + k, if busy { 2 * beat } else { span } - 3, key, base - 8);
+                        put(t + k, if busy { 2 * beat } else { span } - 3 * G, key, base - 8);
                     }
-                    put(t + k, span.min(bar) - 3, c.bass(43), base - 12);
+                    put(t + k, span.min(bar) - 3 * G, c.bass(43), base - 12);
                 }
             }
             (1, "Ballata") => {
-                put(t, span - 2, c.bass(40), base - 5);
+                put(t, span - 2 * G, c.bass(40), base - 5);
                 let up = c.voicing(60, 3);
                 for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate().skip(1) {
                     if i % 2 == 0 || busy {
@@ -215,7 +215,7 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
                 for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate() {
                     if pat[i % 8] != b'.' && (busy || pat[i % 8] == b'X' || i % 4 == 2) {
                         for key in c.voicing(57, 3) {
-                            put(t + k, TPQ / 2 - 2, key, base - if pat[i % 8] == b'X' { 0 } else { 15 });
+                            put(t + k, TPQ / 2 - 2 * G, key, base - if pat[i % 8] == b'X' { 0 } else { 15 });
                         }
                     }
                 }
@@ -240,8 +240,10 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
                         keys.reverse();
                         keys.truncate(3);
                     }
-                    for (j, key) in keys.into_iter().enumerate() {
-                        put(t + k + j as u32, 10, key, base - if ch == b'U' { 18 } else { 0 });
+                    // Le corde suonano fino alla pennata dopo.
+                    let dura = (1..).find(|d| pat[(i + d) % 16] != b'.').unwrap_or(1) as u32 * TPQ / 4;
+                    for key in keys {
+                        put(t + k, dura, key, base - if ch == b'U' { 18 } else { 0 });
                     }
                 }
             }
@@ -249,7 +251,7 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
                 for (i, k) in (0..span).step_by(TPQ as usize / 2).enumerate() {
                     let r0 = c.bass(45);
                     for key in [r0, r0 + 7, r0 + 12] {
-                        put(t + k, TPQ / 2 - 3, key, base + (i % 2 == 0) as u32 * 10);
+                        put(t + k, TPQ / 2 - 3 * G, key, base + (i % 2 == 0) as u32 * 10);
                     }
                 }
             }
@@ -263,13 +265,22 @@ pub fn session_notes(song: &Song, r: &Region, p: &Player) -> Vec<Note> {
         }
         t = end;
     }
+    if p.kind > 0 {
+        // Al pianoforte prima il basso; la chitarra ha già l'ordine della pennata.
+        if p.kind == 1 {
+            v.sort_by_key(|n| (n.at, n.key));
+        }
+        gen::sfasa(&mut v);
+        v.retain(|n| n.at < r.len);
+        v.iter_mut().for_each(|n| n.len = n.len.min(r.len - n.at));
+    }
     v.sort_by_key(|n| (n.at, n.key));
     v
 }
 
 // ------------------------------------------------------------ sequencer a passi
 
-/// Sequencer a passi: griglia in tick per passo, numero di passi, righe (nota, intensità
+/// Sequencer a passi: ventiquattresimi di movimento per passo (6 = sedicesimo), numero di passi, righe (nota, intensità
 /// per passo; 0 = spento).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Steps {
@@ -289,15 +300,16 @@ impl Steps {
         Steps { grid: 6, len: 16, rows: vec![row(36, b"X......xX.x....."), row(38, b"....X.......X..x"), row(42, b"x.x.x.x.x.x.x.xX"), row(46, b"..............x."), row(39, b"................")] }
     }
     pub fn notes(&self, len: u32) -> Vec<Note> {
-        let cycle = self.grid as u32 * self.len as u32;
+        let passo = self.grid as u32 * G;
+        let cycle = passo * self.len as u32;
         let mut v = Vec::new();
         let mut at = 0;
         while at < len && cycle > 0 {
             for (key, vels) in &self.rows {
                 for (i, &vel) in vels.iter().enumerate() {
-                    let t = at + i as u32 * self.grid as u32;
+                    let t = at + i as u32 * passo;
                     if vel > 0 && t < len {
-                        v.push(Note::new(t as i64, (self.grid as i64 - 1).max(1), *key as i64, vel as i64));
+                        v.push(Note::new(t as i64, ((passo - G) as i64).max(1), *key as i64, vel as i64));
                     }
                 }
             }
@@ -519,11 +531,13 @@ fn lufs(p: &Pcm) -> (f32, f32) {
 
 /// Assistente di mastering: misura il mix, corregge l'equilibrio tonale (±4 dB),
 /// comprime con dolcezza e porta la loudness all'obiettivo con il limitatore a -1 dBTP.
-/// Scrive la catena sul master e ritorna il resoconto.
+/// Scrive la catena sul master, ne riporta il volume a 0 dB e ritorna il resoconto.
 pub fn master(song: &mut Song, bank: &mut Bank, style: usize) -> MasterReport {
     let (name, target) = MASTER_STYLES[style.min(MASTER_STYLES.len() - 1)];
     let rate = 22_050;
     song.master.fxs.retain(|s| !matches!(s.id.as_str(), "eq" | "comp" | "limiter"));
+    // Il volume del master sta dopo il limitatore: abbassato, costringerebbe a schiacciare il brano per arrivare all'obiettivo.
+    song.master.vol = 80;
     let dry = render_with(song, rate, bank);
     let (before, _) = lufs(&dry);
     let bal = balance(&dry);
@@ -544,13 +558,18 @@ pub fn master(song: &mut Song, bank: &mut Bank, style: usize) -> MasterReport {
     let mut gain = 0.0f32;
     let mut after = before;
     let mut peak = 0.0;
-    // tre passate: le successive correggono l'errore (il limitatore rende la risposta meno che lineare)
-    for k in 0..3 {
-        gain = (gain + (target - after) * if k == 0 { 1.0 } else { 1.4 }).clamp(0.0, 18.0);
+    // tre passate: ognuna impara quanto rende un dB in più, perché il limitatore ne mangia una parte
+    let mut yields = 1.0f32;
+    for _ in 0..3 {
+        let (was, had) = (gain, after);
+        gain = (gain + (target - after) / yields).clamp(0.0, 18.0);
         lim.vals = vec![gain, -1.0, 80.0];
         song.master.fxs = vec![e.clone(), c.clone(), lim.clone()];
         let wet = render_with(song, rate, bank);
         (after, peak) = lufs(&wet);
+        if gain - was > 0.1 {
+            yields = ((after - had) / (gain - was)).clamp(0.3, 1.0);
+        }
     }
     MasterReport { before, after, peak_db: peak, eq, gain }
 }
@@ -620,7 +639,7 @@ mod tests {
         assert_eq!(parse_chord("Xyz"), None);
         let s = Song::default();
         let c = parse_chords(&s, "Do Lam 4:Fa").unwrap();
-        assert_eq!((c[1].at, c[2].at, c[2].root), (96, 288, 5));
+        assert_eq!((c[1].at, c[2].at, c[2].root), (4 * TPQ, 12 * TPQ, 5));
         assert_eq!(Chord { at: 0, root: 7, q: 2 }.voicing(48, 4), [55, 59, 62, 65]);
         assert_eq!(roman(0, false, &c[1]).as_deref(), Some("vi"));
     }
@@ -631,13 +650,13 @@ mod tests {
         s.chords = parse_chords(&s, "Do Fa Sol Do").unwrap();
         for (i, st) in STYLES.iter().enumerate() {
             let p = Player { kind: st.0, style: i as u8, x: 70, y: 60 };
-            let r = Region::new(0, 4 * 96, "s", Body::Session(p));
+            let r = Region::new(0, 16 * TPQ, "s", Body::Session(p));
             let n = session_notes(&s, &r, &p);
             assert!(n.len() >= 4, "{}", st.1);
-            assert!(n.iter().all(|n| n.end() <= 4 * 96), "{}", st.1);
+            assert!(n.iter().all(|n| n.end() <= 16 * TPQ), "{}", st.1);
             // nella seconda battuta (Fa) la nota più grave è un Fa (tranne il walking)
             if st.1 != "Walking" {
-                let low = n.iter().filter(|n| (96..192).contains(&n.at)).map(|n| n.key).min().unwrap();
+                let low = n.iter().filter(|n| (4 * TPQ..8 * TPQ).contains(&n.at)).map(|n| n.key).min().unwrap();
                 assert!([5, 9, 0].contains(&(low % 12)), "{}: {low}", st.1);
             }
         }
@@ -646,16 +665,16 @@ mod tests {
     #[test]
     fn steps_live_and_perform() {
         let st = Steps::drums();
-        let n = st.notes(192);
+        let n = st.notes(8 * TPQ);
         assert_eq!(n.iter().filter(|n| n.key == 36).count(), 8);
         let mut s = (TEMPLATES[6].make)();
         s.live = Live::from_song(&s);
         assert!(s.live.cells.len() >= 6);
-        let ls = live_song(&s, &[Some(1), None, Some(1)], 96 * 3, 4);
+        let ls = live_song(&s, &[Some(1), None, Some(1)], 12 * TPQ, 4);
         assert!(!ls.tracks[0].regions.is_empty() && ls.tracks[1].regions.is_empty());
-        assert_eq!(s.live.launch_at(&s, 100), 192);
+        assert_eq!(s.live.launch_at(&s, 100 * G), 8 * TPQ);
         s.live.quant = 1;
-        assert_eq!(s.live.launch_at(&s, 100), 120);
+        assert_eq!(s.live.launch_at(&s, 100 * G), 5 * TPQ);
         perform(&mut s, &[(0, 4), (1, 8), (2, 8)]);
         assert_eq!(s.markers.len(), 3);
         assert_eq!(s.bars(), 20);
@@ -667,8 +686,8 @@ mod tests {
     fn mastering_reaches_the_target_without_clipping() {
         let mut s = (TEMPLATES[4].make)();
         for t in s.tracks.iter_mut() {
-            t.regions.retain(|r| r.at < 8 * 96);
-            t.regions.iter_mut().for_each(|r| r.len = r.len.min(8 * 96 - r.at));
+            t.regions.retain(|r| r.at < 32 * TPQ);
+            t.regions.iter_mut().for_each(|r| r.len = r.len.min(32 * TPQ - r.at));
         }
         s.master.vol = 50;
         let mut bank = Bank::new();

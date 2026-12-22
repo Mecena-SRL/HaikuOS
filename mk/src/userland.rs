@@ -12,7 +12,7 @@ pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
 pub const APP: u8 = 1;
 /// App insieme (slot `1..MAX_APPS`; lo slot 0 è il monolite).
-pub const MAX_APPS: usize = 6;
+pub const MAX_APPS: usize = 12;
 /// Thread per app: uno stack a testa.
 pub const MAX_THREADS: usize = 4;
 /// Pagine di codice (sola lettura, eseguibili): 16 KB.
@@ -29,6 +29,9 @@ pub const EFAULT: u64 = u64::MAX;
 pub const SYS_MSG: u64 = 0;
 /// Fine del thread: l'app resta viva con le sue quote, il core torna al kernel.
 pub const SYS_THREAD_END: u64 = 1;
+/// Nuovo thread dell'app dall'indirizzo nel primo argomento (nel suo codice), che riceve il suo numero.
+/// Esito: il numero (da 1), o `EFAULT` se l'indirizzo è sbagliato o l'app ne ha già quanti ne può avere.
+pub const SYS_THREAD_START: u64 = 2;
 
 #[repr(C, align(4096))]
 pub struct Page(pub [u8; PAGE]);
@@ -69,12 +72,15 @@ pub struct Space<'a> {
     pub pages: &'a mut [Page],
     pub code: usize,
     pub data: usize,
+    /// Le pagine sono già a zero (memoria unificata appena data): il caricamento non le riscrive,
+    /// così quelle mai usate non occupano RAM.
+    pub zeroed: bool,
 }
 
 impl<'a> Space<'a> {
     /// Spazio con le misure di sempre (`CODE_PAGES`, `DATA_PAGES`): app di prova e ELF piccoli.
     pub fn new(base: u64, pages: &'a mut [Page]) -> Space<'a> {
-        Space { base, pages, code: CODE_PAGES, data: DATA_PAGES }
+        Space { base, pages, code: CODE_PAGES, data: DATA_PAGES, zeroed: false }
     }
 
     /// Zona di una pagina: codice, dati o lo stack di un thread. Un accesso non attraversa zone.
@@ -102,14 +108,19 @@ impl<'a> Space<'a> {
         }
         // SAFETY: `pages` è un array contiguo di pagine; l'intervallo è dentro.
         let all = unsafe { core::slice::from_raw_parts_mut(self.pages.as_mut_ptr() as *mut u8, self.pages.len() * PAGE) };
-        Some(&mut all[off..end])
+        // Limiti validi anche per ciò che la CPU esegue in anticipo (Spectre v1).
+        let off = haiku_caps::nospec(off, all.len() + 1);
+        let len = haiku_caps::nospec(len, all.len() - off + 1);
+        all.get_mut(off..off + len)
     }
 
     /// Carica il programma (resto della pagina = `fill`, istruzione che fa guasto) e azzera il resto.
     pub fn load(&mut self, prog: &[u8], fill: &[u8]) {
         let code = self.code;
         for (k, p) in self.pages.iter_mut().enumerate() {
-            p.0 = [0; PAGE];
+            if !self.zeroed {
+                p.0 = [0; PAGE];
+            }
             if k < code {
                 for (i, b) in p.0.iter_mut().enumerate() {
                     *b = fill[i % fill.len()];
@@ -149,7 +160,9 @@ impl<'a> Space<'a> {
             let dst = &mut all[off..end];
             let n = seg.file.len();
             dst[..n].copy_from_slice(seg.file);
-            dst[n..].fill(0);
+            if !self.zeroed || z == 0 {
+                dst[n..].fill(0);
+            }
         }
         img.relocs(|at, add| {
             let v = slide.checked_add(add).ok_or(haiku_elfload::Error::OutOfRange)?;
@@ -196,6 +209,11 @@ impl Life {
 
     pub fn dying(&self, app: u8) -> bool {
         self.0[app as usize].load(Ordering::Acquire) & DYING != 0
+    }
+
+    /// App chiusa e a zero thread vivi: la sua memoria si può restituire.
+    pub fn gone(&self, app: u8) -> bool {
+        self.0[app as usize].load(Ordering::Acquire) == DYING
     }
 
     /// Prepara lo slot per una nuova app. Falso se un thread della vecchia è ancora vivo.
@@ -273,6 +291,14 @@ impl KeyQueue {
         *w = w.wrapping_add(1);
         true
     }
+    /// Vero se l'app ha tasti che non ha ancora letto.
+    pub fn pending(&self, app: u8) -> bool {
+        self.0.get(app as usize).is_some_and(|(_, r, w)| r != w)
+    }
+    /// Un tasto della persona: due posti restano liberi per le risposte dei file. Falso se deve aspettare.
+    pub fn push_user(&mut self, app: u8, k: u32) -> bool {
+        self.0.get(app as usize).is_some_and(|(_, r, w)| w.wrapping_sub(*r) < 14) && self.push(app, k)
+    }
     /// Svuota la coda (app chiusa o nuova).
     pub fn clear(&mut self, app: u8) {
         if let Some(e) = self.0.get_mut(app as usize) {
@@ -324,11 +350,15 @@ pub struct Monolith {
     pub files: [FileBox; MAX_APPS],
     /// Ultima bitmap finita di ogni app a pixel (`Call::Pixels`).
     pub front: [Front; MAX_APPS],
+    /// Per `cpu_threads`: thread concessi l'ultima volta, e se la quota è stata abbassata apposta.
+    cpu: [(u16, bool); MAX_APPS],
+    /// Thread chiesti dall'app (`SYS_THREAD_START`) e non ancora finiti, un bit a testa.
+    extra: [u32; MAX_APPS],
 }
 
 impl Monolith {
     pub fn new(total: Res) -> Self {
-        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS] }
+        Self { q: Ledger::new(total, 10, Res::default()), sb: Sandboxes::default(), bus: Bus::new(4), win: Windows([[0; WIN_W * WIN_H]; MAX_APPS]), keys: KeyQueue([([0; 16], 0, 0); MAX_APPS]), clock: (0, 0, [0; 3]), files: core::array::from_fn(|_| FileBox { req: (0, 0, 0), n: 0, data: [0; MAX_FILE as usize], out_n: 0, out: [0; MAX_FILE as usize] }), front: [Front { va: 0, stride: 0, sw: 0, sh: 0, seq: 0 }; MAX_APPS], cpu: [(0, false); MAX_APPS], extra: [0; MAX_APPS] }
     }
 
     /// Come `new`, ma scritto direttamente in `*p`: le finestre (~150 KB) non passano dallo stack,
@@ -346,6 +376,8 @@ impl Monolith {
         addr_of_mut!((*p).clock).write((0, 0, [0; 3]));
         addr_of_mut!((*p).files).write_bytes(0, 1);
         addr_of_mut!((*p).front).write_bytes(0, 1);
+        addr_of_mut!((*p).cpu).write_bytes(0, 1);
+        addr_of_mut!((*p).extra).write_bytes(0, 1);
     }
 
     /// Avvia l'app `app` col minimo. Falso se il registro o il manifest la rifiutano.
@@ -357,12 +389,66 @@ impl Monolith {
         if let Some(f) = self.front.get_mut(app as usize) {
             *f = Front::default();
         }
+        if let Some(c) = self.cpu.get_mut(app as usize) {
+            *c = (0, false);
+        }
+        if let Some(x) = self.extra.get_mut(app as usize) {
+            *x = 0;
+        }
+        // La finestra dell'app di prima (disegno e dichiarazione) non passa a questa.
+        if let Some(w) = self.win.0.get_mut(app as usize) {
+            w.fill(0);
+        }
         self.sb.launch(&mut self.q, &mut self.bus, app, m).is_ok()
     }
 
     /// Quota in vigore dell'app.
     pub fn grant(&self, app: u8) -> Option<Res> {
         self.sb.grant(app)
+    }
+
+    /// Thread che l'app può far girare adesso, avendone `live` non finiti (lo chiede l'organizzatore
+    /// della CPU a ogni passo). La quota segue l'uso, dalla stessa strada delle richieste dell'app
+    /// (permessi e tetto del manifest): quella dei thread finiti torna subito alle altre app, quella
+    /// che manca arriva appena si libera. Se l'app o il monolite l'hanno abbassata apposta, resta così
+    /// finché non la rialzano. Almeno uno, zero solo se l'app non può girare in sottofondo.
+    pub fn cpu_threads(&mut self, app: u8, live: usize) -> usize {
+        let Some(g) = self.sb.grant(app) else { return live }; // app chiusa: i thread si fermano da soli
+        if !self.sb.may_run(app) {
+            return 0;
+        }
+        let (seen, held) = &mut self.cpu[app as usize];
+        if g.cpu_threads != *seen {
+            *held = g.cpu_threads < *seen;
+        }
+        let want = live.min(u16::MAX as usize) as u16;
+        let mut have = g.cpu_threads;
+        if want < have || (want > have && !*held) {
+            self.sb.handle(&mut self.q, app, Call::Want(Res { cpu_threads: want, ..g }));
+            have = self.sb.grant(app).map_or(0, |g| g.cpu_threads);
+        }
+        *seen = have;
+        (have as usize).clamp(1, live.max(1))
+    }
+
+    /// `SYS_THREAD_START`: un thread in più dell'app da `entry`. Il numero, se l'indirizzo è nel suo codice
+    /// e il manifest ne permette ancora uno. Il core glielo dà poi `cpu_threads`, come agli altri.
+    pub fn thread_start(&mut self, app: u8, sp: &Space, entry: u64) -> Option<usize> {
+        let max = (self.sb.max(app)?.cpu_threads as usize).min(MAX_THREADS);
+        entry.checked_sub(sp.base).filter(|&o| o < (sp.code * PAGE) as u64)?;
+        let x = self.extra.get_mut(app as usize)?;
+        let t = (1..max).find(|t| *x & 1 << t == 0)?;
+        *x |= 1 << t;
+        // Una quota abbassata da `Idle` non vale più: c'è di nuovo da fare.
+        self.cpu[app as usize] = (0, false);
+        Some(t)
+    }
+
+    /// Il thread `t` chiesto dall'app è finito: il suo numero si può riusare.
+    pub fn thread_end(&mut self, app: u8, t: usize) {
+        if let Some(x) = self.extra.get_mut(app as usize) {
+            *x &= !(1 << t);
+        }
     }
 
     /// Chiamata di sistema: `msg` e `reply` sono indirizzi dell'app. Restituisce l'esito per l'app
@@ -399,7 +485,7 @@ impl Monolith {
                         }
                         None => Reply::Denied(Deny::BadCall),
                     },
-                    1..=16 => match page.get(..len as usize) {
+                    1..=16 => match crate::sandbox::first(page, len as usize) {
                         Some(d) => {
                             f.data[..d.len()].copy_from_slice(d);
                             (f.req, f.n) = ((op, h, off), len);
@@ -411,6 +497,8 @@ impl Monolith {
                 }
             }
             Some(Call::Time) if self.sb.caps(app).is_some() => Reply::Time { ms: self.clock.0, day_s: self.clock.1, date: self.clock.2 },
+            // Aspetta un thread solo: la quota dell'app serve ancora agli altri.
+            Some(Call::Idle) if self.extra[app as usize] != 0 => self.sb.grant(app).map_or(Reply::Denied(Deny::UnknownApp), Reply::Granted),
             Some(c) => self.sb.handle(&mut self.q, app, c),
             None => Reply::Denied(Deny::BadCall),
         };
@@ -533,6 +621,9 @@ pub fn ciao_ok(m: &Monolith, app: u8, sp: &mut Space) -> bool {
 /// App di prova `apps/grande`: pagine di dati scritte, e dove lascia la somma nella pagina dati.
 pub const GRANDE_PAGES: usize = 256;
 pub const GRANDE_SUM_AT: u64 = 32;
+/// Pagina dati di `apps/fili`, a parole da 8 byte: fase, somma da sola, somma insieme, thread visti (bit),
+/// rifiuti giusti, conti dei tre thread senza fine.
+pub const FILI: [u64; 8] = [0, 8, 16, 24, 32, 40, 48, 56];
 
 /// Somma attesa di `apps/grande`: per ogni pagina `k`, byte 7 per `k + 1` più byte 4095.
 pub fn grande_sum() -> u64 {
@@ -551,7 +642,16 @@ pub fn pixel_pattern(b: u32, x: u32, y: u32) -> u32 {
 }
 
 pub fn data_u64(sp: &mut Space, off: u64) -> u64 {
-    sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()))
+    sp.bytes(sp.data_va() + off, 8, false).map_or(0, |b| {
+        let p = b.as_ptr() as *const u64;
+        if p as usize % 8 == 0 {
+            // SAFETY: 8 byte validi e allineati. Una lettura sola: l'app può scriverli intanto da un
+            // altro core, e byte per byte (ARM64) si leggerebbe metà valore vecchio e metà nuovo.
+            u64::from_le(unsafe { p.read_volatile() })
+        } else {
+            u64::from_le_bytes(b.try_into().unwrap())
+        }
+    })
 }
 
 /// Lavoro dei thread di prova: somma di splitmix64 su `WORK_LEN` numeri da `t * WORK_LEN`.
@@ -573,6 +673,7 @@ pub fn work(t: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
 
     #[test]
@@ -646,6 +747,14 @@ mod tests {
         m.call(APP, &mut sp, 0x1000_0010, 0x1000_4800);
         assert_eq!(reply(&mut sp), Some(Reply::Denied(Deny::BadCall)), "fuori dalla finestra");
         assert!(!m.win.draw(APP, 0, 0, 0, 1, &[]) && !m.win.draw(APP, 0, 0, 2, 2, &[1]), "misure sbagliate");
+    }
+
+    #[test]
+    fn la_finestra_di_prima_non_passa_alla_nuova_app() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        m.win.0[APP as usize].fill(7);
+        assert!(m.launch(APP, &TEST_APP));
+        assert!(m.win.0[APP as usize].iter().all(|&b| b == 0));
     }
 
     #[test]
@@ -740,5 +849,111 @@ mod tests {
         let data = (0..8).map(|i| ph + 56 * i).find(|&o| bad[o] == 1 && bad[o + 4] & 2 != 0).unwrap(); // PT_LOAD RW
         bad[data + 16..data + 24].copy_from_slice(&0x100u64.to_le_bytes());
         assert_eq!(sp.load_elf(&bad, EM_AARCH64, &[0]), None);
+    }
+
+    #[test]
+    fn quota_dei_thread_segue_l_uso() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(1, &TEST_APP) && m.launch(2, &TEST_APP));
+        // 8 thread meno la riserva: la prima app ne prende 4, la seconda i 3 rimasti.
+        assert_eq!((m.cpu_threads(1, 4), m.cpu_threads(2, 4)), (4, 3));
+        // Due thread della prima finiscono: la loro quota passa alla seconda (tetto 4).
+        assert_eq!((m.cpu_threads(1, 2), m.cpu_threads(2, 4)), (2, 4));
+        assert_eq!(m.grant(1).unwrap().cpu_threads, 2);
+        // L'app si dice ferma: la quota non risale da sola, solo se la richiede.
+        m.sb.handle(&mut m.q, 2, Call::Idle);
+        assert_eq!((m.cpu_threads(2, 4), m.cpu_threads(2, 4)), (1, 1));
+        m.sb.handle(&mut m.q, 2, Call::Want(Res { cpu_threads: 3, ram_kb: 64, ..Res::default() }));
+        assert_eq!(m.cpu_threads(2, 4), 4);
+        // In sottofondo senza permesso: ferma. Chiusa: i thread devono poter uscire.
+        m.sb.set_background(&mut m.q, 1, true);
+        assert_eq!(m.cpu_threads(1, 2), 0);
+        m.fault(2);
+        assert_eq!(m.cpu_threads(2, 4), 4);
+    }
+
+    #[test]
+    fn thread_chiesti_dall_app() {
+        let mut m = Monolith::new(Res { cpu_threads: 8, gpu_pct: 100, ram_kb: 1 << 20, vram_kb: 0 });
+        assert!(m.launch(1, &TEST_APP));
+        assert!(m.launch(2, &AppManifest { max: Res { cpu_threads: 2, ..TEST_APP.max }, ..TEST_APP }));
+        let mut pages: std::vec::Vec<Page> = (0..PAGES).map(|_| Page::ZERO).collect();
+        let mut sp = Space::new(0x8000_0000, &mut pages);
+        let (msg, reply) = (sp.data_va(), sp.data_va() + 16);
+        let mut idle = |m: &mut Monolith| {
+            sp.bytes(msg, CALL_BYTES, true).unwrap().copy_from_slice(&Call::Idle.encode());
+            m.call(1, &mut sp, msg, reply);
+        };
+        // L'app ferma ha la quota minima; un thread nuovo gliela ridà, e non la perde se un altro aspetta.
+        assert_eq!(m.cpu_threads(1, 1), 1);
+        idle(&mut m);
+        assert_eq!(m.cpu_threads(1, 1), 1);
+        let mut p2: std::vec::Vec<Page> = (0..PAGES).map(|_| Page::ZERO).collect();
+        let s2 = Space::new(0x8000_0000, &mut p2);
+        let (code, end) = (s2.base, s2.data_va());
+        assert_eq!((1..=4).map(|_| m.thread_start(1, &s2, end - 1)).collect::<std::vec::Vec<_>>(), [Some(1), Some(2), Some(3), None]);
+        assert_eq!(m.cpu_threads(1, 4), 4);
+        idle(&mut m);
+        assert_eq!(m.cpu_threads(1, 4), 4);
+        m.thread_end(1, 2);
+        assert_eq!((m.thread_start(1, &s2, code), m.thread_start(1, &s2, code)), (Some(2), None));
+        (1..4).for_each(|t| m.thread_end(1, t));
+        idle(&mut m);
+        assert_eq!(m.cpu_threads(1, 1), 1);
+        // Fuori dal codice, manifest da due thread, app che non c'è.
+        assert_eq!([0, code - 1, end, u64::MAX].map(|e| m.thread_start(1, &s2, e)), [None; 4]);
+        assert_eq!((m.thread_start(2, &s2, code), m.thread_start(2, &s2, code)), (Some(1), None));
+        assert_eq!((m.thread_start(3, &s2, code), m.thread_start(200, &s2, code)), (None, None));
+        // Lo slot riusato non eredita i thread.
+        m.fault(1);
+        assert!(m.launch(1, &TEST_APP));
+        assert_eq!(m.thread_start(1, &s2, code), Some(1));
+    }
+
+    /// Un pacchetto firmato può comunque portare un programma rovinato: il kernel lo rifiuta o lo
+    /// carica nelle sue pagine, ma non si ferma mai.
+    #[test]
+    fn programmi_rovinati_non_fermano_il_kernel() {
+        use haiku_elfload::{EM_AARCH64, EM_X86_64};
+        let mut n = 0x9E37_79B9_7F4A_7C15u64;
+        let mut caso = move || {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n
+        };
+        for (sano, m) in [(&include_bytes!("../../apps/bin/punto-x86_64.elf")[..], EM_X86_64), (&include_bytes!("../../apps/bin/punto-aarch64.elf")[..], EM_AARCH64)] {
+            let mut pages = [const { Page::ZERO }; 64];
+            let (mut entrati, mut fuori) = (0, 0);
+            for _ in 0..20_000 {
+                let mut e = sano.to_vec();
+                for _ in 0..1 + caso() % 4 {
+                    // Metà dei colpi sulle intestazioni, dove fanno più danno; valori al limite o a caso.
+                    let i = (caso() % if caso() & 1 == 0 { 512 } else { e.len() as u64 - 8 }) as usize;
+                    match caso() % 4 {
+                        0 => e[i] ^= 1 << (caso() % 8),
+                        1 => e[i..i + 8].copy_from_slice(&u64::MAX.to_le_bytes()),
+                        2 => e[i & !7..(i & !7) + 8].copy_from_slice(&(caso() >> (caso() % 64)).to_le_bytes()),
+                        _ => e[i] = caso() as u8,
+                    }
+                }
+                e.truncate(if caso() % 8 == 0 { (caso() % e.len() as u64) as usize } else { e.len() });
+                let Some((code, data)) = layout(&e, m).filter(|(c, d)| c + d + MAX_THREADS <= pages.len()) else {
+                    fuori += 1;
+                    continue;
+                };
+                let k = code + data + MAX_THREADS;
+                pages[k..].iter_mut().for_each(|p| p.0[0] = 0xA5);
+                let mut sp = Space { base: 0x80_0000_0000, pages: &mut pages[..k], code, data, zeroed: false };
+                if let Some(pc) = sp.load_elf(&e, m, &[0xCC]) {
+                    assert!(pc >= sp.base && pc < sp.data_va(), "si parte dal codice");
+                    entrati += 1;
+                } else {
+                    fuori += 1;
+                }
+                assert!(pages[k..].iter().all(|p| p.0[0] == 0xA5), "scritto fuori dall'app");
+            }
+            assert!(entrati > 500 && fuori > 500, "{entrati} {fuori}: la prova deve toccare tutte e due le strade");
+        }
     }
 }

@@ -14,6 +14,20 @@ pub struct Entry {
     pub size: u64,
 }
 
+/// Cosa si vuole fare con un percorso, per le regole di accesso della cartella.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Op {
+    /// Leggere il file, elencare la cartella.
+    Read,
+    /// Cambiare un file che c'è già.
+    Write,
+    /// Creare qui un file.
+    AddFile,
+    /// Creare qui una cartella.
+    AddDir,
+    Delete,
+}
+
 /// File veri (Kintsugi nel kernel, una mappa nei test). I percorsi sono assoluti e già puliti.
 pub trait Store {
     fn stat(&mut self, path: &str) -> Option<Entry>;
@@ -23,6 +37,9 @@ pub trait Store {
     fn mkdir(&mut self, path: &str) -> bool;
     fn remove(&mut self, path: &str) -> bool;
     fn rename(&mut self, from: &str, to: &str) -> bool;
+    /// Le regole di accesso del file system lo permettono a `who` (`None` = ospite)? Per `AddFile` e
+    /// `AddDir` il percorso è la cartella. Chi non ha regole lascia decidere alla condivisione.
+    fn may(&mut self, path: &str, acc: &Accounts, who: Option<Uid>, op: Op) -> bool;
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -89,6 +106,24 @@ impl<'a, S: Store> Gate<'a, S> {
         Ok((sh.name.clone(), abs, parts.len() - 1))
     }
 
+    /// Le regole della cartella possono solo restringere ciò che la condivisione concede. A chi non può
+    /// leggere non si dice nemmeno che il file esiste.
+    fn check(&mut self, abs: &str, op: Op) -> Result<(), FsError> {
+        if !self.store.may(abs, self.acc, self.who, Op::Read) {
+            return Err(FsError::NotFound);
+        }
+        if op != Op::Read && !self.store.may(abs, self.acc, self.who, op) {
+            return Err(FsError::Forbidden);
+        }
+        Ok(())
+    }
+
+    /// Creare `abs`: decide la cartella che lo conterrà.
+    fn check_new(&mut self, abs: &str, op: Op) -> Result<(), FsError> {
+        let dir = abs.rsplit_once('/').map_or("/", |x| x.0);
+        self.check(if dir.is_empty() { "/" } else { dir }, op)
+    }
+
     /// Informazioni su un percorso; "/" è la radice con l'elenco delle condivisioni.
     pub fn stat(&mut self, path: &str) -> Result<Entry, FsError> {
         if split(path)?.is_empty() {
@@ -98,6 +133,7 @@ impl<'a, S: Store> Gate<'a, S> {
         if depth == 0 {
             return Ok(Entry { name, dir: true, size: 0 });
         }
+        self.check(&abs, Op::Read)?;
         self.store.stat(&abs).ok_or(FsError::NotFound)
     }
 
@@ -106,7 +142,10 @@ impl<'a, S: Store> Gate<'a, S> {
             return Ok(self.visible().into_iter().map(|n| Entry { name: n.into(), dir: true, size: 0 }).collect());
         }
         let (_, abs, _) = self.locate(path, Access::Read)?;
-        self.store.list(&abs).ok_or(FsError::NotFound)
+        self.check(&abs, Op::Read)?;
+        let mut v = self.store.list(&abs).ok_or(FsError::NotFound)?;
+        v.retain(|e| self.store.may(&alloc::format!("{}/{}", abs.trim_end_matches('/'), e.name), self.acc, self.who, Op::Read));
+        Ok(v)
     }
 
     pub fn read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
@@ -114,19 +153,36 @@ impl<'a, S: Store> Gate<'a, S> {
         if depth == 0 {
             return Err(FsError::BadPath);
         }
+        self.check(&abs, Op::Read)?;
         self.store.read(&abs).ok_or(FsError::NotFound)
     }
 
     pub fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FsError> {
         let (_, abs, depth) = self.locate(path, Access::ReadWrite)?;
-        if depth == 0 || self.store.stat(&abs).is_some_and(|e| e.dir) {
+        if depth == 0 {
             return Err(FsError::BadPath);
+        }
+        self.check_new(&abs, Op::Read)?;
+        match self.store.stat(&abs) {
+            // Un file che c'è ma non si vede: non si dice che c'è, ma non si tocca.
+            Some(e) => {
+                if self.check(&abs, Op::Write).is_err() {
+                    return Err(FsError::Forbidden);
+                }
+                if e.dir {
+                    return Err(FsError::BadPath);
+                }
+            }
+            None => self.check_new(&abs, Op::AddFile)?,
         }
         if self.store.write(&abs, data) { Ok(()) } else { Err(FsError::Failed) }
     }
 
     pub fn mkdir(&mut self, path: &str) -> Result<(), FsError> {
         let (_, abs, depth) = self.locate(path, Access::ReadWrite)?;
+        if depth > 0 {
+            self.check_new(&abs, Op::AddDir)?;
+        }
         if depth == 0 || self.store.stat(&abs).is_some() {
             return Err(FsError::Exists);
         }
@@ -139,6 +195,7 @@ impl<'a, S: Store> Gate<'a, S> {
         if depth == 0 {
             return Err(FsError::BadPath);
         }
+        self.check(&abs, Op::Delete)?;
         self.store.stat(&abs).ok_or(FsError::NotFound)?;
         if self.store.remove(&abs) { Ok(()) } else { Err(FsError::Failed) }
     }
@@ -150,7 +207,9 @@ impl<'a, S: Store> Gate<'a, S> {
         if da == 0 || db == 0 {
             return Err(FsError::BadPath);
         }
-        self.store.stat(&a).ok_or(FsError::NotFound)?;
+        self.check(&a, Op::Delete)?;
+        let dir = self.store.stat(&a).ok_or(FsError::NotFound)?.dir;
+        self.check_new(&b, if dir { Op::AddDir } else { Op::AddFile })?;
         if self.store.stat(&b).is_some() {
             return Err(FsError::Exists);
         }
@@ -166,8 +225,9 @@ pub mod tests {
     use haiku_setup::password::SALT_LEN;
 
     /// File in memoria: `None` = cartella.
+    /// Il secondo campo sono le regole: chi non può fare cosa sotto quel percorso (`None` = nemmeno leggere).
     #[derive(Default)]
-    pub struct Mem(pub BTreeMap<String, Option<Vec<u8>>>);
+    pub struct Mem(pub BTreeMap<String, Option<Vec<u8>>>, pub Vec<(&'static str, Option<Uid>, Option<Op>)>);
 
     impl Store for Mem {
         fn stat(&mut self, p: &str) -> Option<Entry> {
@@ -197,6 +257,9 @@ pub mod tests {
         }
         fn rename(&mut self, a: &str, b: &str) -> bool {
             self.0.remove(a).map(|v| self.0.insert(b.into(), v)).is_some()
+        }
+        fn may(&mut self, p: &str, _: &Accounts, who: Option<Uid>, op: Op) -> bool {
+            !self.1.iter().any(|(at, w, o)| *w == who && o.map_or(true, |o| o == op) && (p == *at || p.strip_prefix(at).is_some_and(|r| r.starts_with('/'))))
         }
     }
 
@@ -254,6 +317,37 @@ pub mod tests {
         assert_eq!(g.rename("/Foto/b.txt", "/Segreti/b.txt"), Err(FsError::NotFound), "senza accesso all'altra condivisione");
         g.remove("/Foto/b.txt").unwrap();
         assert_eq!(g.stat("/Foto/b.txt"), Err(FsError::NotFound));
+    }
+
+    /// Le regole di una cartella restringono la condivisione: chi non può leggere non ne vede l'esistenza.
+    #[test]
+    fn cartella_riservata() {
+        let (a, sh, mut m, _, mamma, figlio) = setup();
+        for (f, d) in [("priv", None), ("priv/x.txt", Some(b"x".to_vec())), ("sola", None), ("sola/y.txt", Some(b"y".to_vec()))] {
+            m.0.insert(alloc::format!("/dischi/foto/{f}"), d);
+        }
+        m.1 = alloc::vec![("/dischi/foto/priv", Some(figlio), None)];
+        for op in [Op::Write, Op::AddFile, Op::AddDir, Op::Delete] {
+            m.1.push(("/dischi/foto/sola", Some(mamma), Some(op)));
+        }
+        let mut g = Gate::new(&a, &sh, &mut m, Some(figlio));
+        assert!(g.list("/Foto").unwrap().iter().all(|e| e.name != "priv"));
+        assert_eq!((g.stat("/Foto/priv"), g.list("/Foto/priv")), (Err(FsError::NotFound), Err(FsError::NotFound)));
+        assert_eq!(g.read("/Foto/priv/x.txt"), Err(FsError::NotFound));
+        let mut g = Gate::new(&a, &sh, &mut m, Some(mamma));
+        assert_eq!(g.read("/Foto/priv/x.txt").unwrap(), b"x");
+        assert_eq!(g.read("/Foto/sola/y.txt").unwrap(), b"y");
+        for r in [
+            g.write("/Foto/sola/y.txt", b"z"),
+            g.write("/Foto/sola/nuovo", b"z"),
+            g.mkdir("/Foto/sola/d"),
+            g.remove("/Foto/sola/y.txt"),
+            g.rename("/Foto/sola/y.txt", "/Foto/y.txt"),
+            g.rename("/Foto/mare.jpg", "/Foto/sola/m.jpg"),
+        ] {
+            assert_eq!(r, Err(FsError::Forbidden));
+        }
+        g.write("/Foto/altro.txt", b"ok").unwrap();
     }
 
     #[test]

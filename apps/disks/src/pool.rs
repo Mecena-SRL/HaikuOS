@@ -6,9 +6,10 @@ use crate::prelude::*;
 use crate::gpt::Guid;
 
 /// Protezione di un volume, dalla più leggera alla più forte.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Protection {
     /// Una sola copia: se il disco si rompe, il volume è perso. Per cache e file temporanei.
+    #[default]
     None,
     /// Due copie su dischi diversi (specchio).
     Copies2,
@@ -71,16 +72,38 @@ impl Protection {
         }
     }
 
-    /// Capacità utile su `raw` byte grezzi di `disks` dischi uguali.
-    pub fn usable(self, raw: u64, disks: usize) -> u64 {
-        match (self, self.fit(disks)) {
-            (_, Fit::Impossible) => 0,
-            (Protection::None, _) => raw,
-            (Protection::Copies2, _) => raw / 2,
-            (Protection::Copies3, _) => raw / 3,
-            (Protection::Parity(k), Fit::Mirror) => raw / (k as u64 + 1),
-            (Protection::Parity(k), Fit::Ok) => raw / disks as u64 * (disks as u64 - k as u64),
+    /// Capacità utile sui dischi sani, anche di misure diverse (`sizes` in byte).
+    pub fn usable(self, sizes: &[u64]) -> u64 {
+        if self.fit(sizes.len()) == Fit::Impossible {
+            return 0;
         }
+        let mut v = sizes.to_vec();
+        v.sort_unstable();
+        if let Protection::Parity(k) = self {
+            // A strati, dal disco più piccolo: ogni strato è una stripe larga quanto i dischi che ci
+            // arrivano, a specchio se ne restano solo k + 1; il resto non si può proteggere.
+            let (k, mut low, mut tot) = (k.min(3) as u64, 0, 0);
+            for (i, &s) in v.iter().enumerate() {
+                let n = (v.len() - i) as u64;
+                if n > k {
+                    tot += (s - low) * (n - k);
+                }
+                low = s;
+            }
+            return tot;
+        }
+        // Copie: un disco più grande della sua parte contiene al massimo una copia di tutto.
+        let (mut c, mut sum) = (self.tolerates() as u64 + 1, v.iter().sum::<u64>());
+        while c > 1 {
+            match v.pop() {
+                Some(m) if m > sum / c => {
+                    sum -= m;
+                    c -= 1;
+                }
+                _ => break,
+            }
+        }
+        sum / c
     }
 
     /// Valori per Kintsugi: (`copies`, `parity`).
@@ -134,23 +157,80 @@ pub fn at_risk(volumes: &[(String, Protection)]) -> Vec<&str> {
 }
 
 /// Un disco del pool.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolDev {
     pub name: String,
     pub bytes: u64,
     pub failed: bool,
+    /// Di scorta: vuoto, entra da solo al posto di un disco rotto.
+    pub spare: bool,
+    /// Appena entrato (o tornato): i suoi blocchi si stanno ricostruendo.
+    pub rebuilding: bool,
+    /// Sta uscendo dal pool: i suoi dati passano sugli altri.
+    pub leaving: bool,
+}
+
+/// Lavoro sul pool in corso in sottofondo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub kind: WorkKind,
+    pub percent: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkKind {
+    /// Verifica.
+    Check,
+    /// Ricostruzione di un disco.
+    Rebuild,
+    /// Un disco sta uscendo dal pool.
+    Leave,
+    /// Un volume cambia protezione (`PoolVol::to`).
+    Protect,
 }
 
 /// Un volume del pool con la sua protezione.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PoolVol {
     pub name: String,
     pub protection: Protection,
-    /// Byte usati, se noti.
+    /// Byte usati, se noti (copie, parità e snapshot esclusi).
     pub used: Option<u64>,
     /// Volume cifrato la cui chiave non è caricata: si apre con la passphrase.
     pub locked: bool,
+    /// Protezione d'arrivo, se sta cambiando in sottofondo.
+    pub to: Option<Protection>,
+    /// Byte oltre i quali il volume non cresce, e byte che nessun altro volume può prendere. 0: nessuno.
+    pub quota: u64,
+    pub reserve: u64,
+    /// I nomi dei file non distinguono maiuscole e minuscole.
+    pub nocase: bool,
+    pub seal: Seal,
 }
+
+/// Volume sigillato: si legge soltanto, e solo se la firma è buona.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Seal {
+    #[default]
+    No,
+    /// Firma e contenuto a posto; numero di build firmato.
+    Good(u32),
+    /// Firma non valida o contenuto diverso: resta chiuso.
+    Bad,
+}
+
+impl Seal {
+    pub fn text(self) -> Option<String> {
+        match self {
+            Seal::No => None,
+            Seal::Good(b) => Some(format!("Sigillato: build {b}, firma valida. Si legge soltanto")),
+            Seal::Bad => Some("Il sigillo non torna: il volume resta chiuso".into()),
+        }
+    }
+}
+
+/// Nome mostrato del volume di sistema: non ha un limite, perché senza spazio il sistema non lavora.
+pub const SYSTEM: &str = "Sistema";
 
 /// Richiesta dell'app al sistema (il pool vero lo tocca chi ospita l'app).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,9 +240,21 @@ pub enum PoolReq {
     /// Aggiunge al pool, a caldo, la partizione vuota `guid` del disco `disk` (indice nella lista dei
     /// dischi dell'app, la stessa di chi la ospita). Il tipo GPT è già Kintsugi.
     AddDisk { disk: usize, guid: Guid },
-    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
+    /// Come `AddDisk`, ma di scorta: non dà spazio, sostituisce da solo un disco rotto.
+    AddSpare { disk: usize, guid: Guid },
+    /// Mette la partizione vuota `guid` del disco `disk` al posto del disco `n` del pool, che manca.
+    ReplaceDisk { n: usize, disk: usize, guid: Guid },
+    /// Cambia la protezione di un volume esistente, dati già scritti compresi, in sottofondo.
+    Protect { name: String, protection: Protection },
+    /// Limite e spazio garantito di un volume, in byte (0: nessuno).
+    Limits { name: String, quota: u64, reserve: u64 },
+    /// Il volume non distingue più le maiuscole nei nomi dei file, o torna a distinguerle.
+    Names { name: String, nocase: bool },
+    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri, in sottofondo.
     RemoveDisk(usize),
-    /// Verifica (scrub) e TRIM del pool: chi ospita l'app risponde col rapporto.
+    /// Ripensamento: il disco che sta uscendo resta nel pool.
+    KeepDisk,
+    /// Verifica (scrub) e TRIM del pool. Va avanti in sottofondo (`PoolInfo::work`).
     Check,
 }
 
@@ -171,18 +263,35 @@ pub enum PoolReq {
 pub struct PoolInfo {
     pub devs: Vec<PoolDev>,
     pub vols: Vec<PoolVol>,
+    pub work: Option<Work>,
 }
 
 impl PoolInfo {
+    /// Dischi con dati: le scorte non contano finché non entrano.
+    pub fn members(&self) -> impl Iterator<Item = &PoolDev> {
+        self.devs.iter().filter(|d| !d.spare)
+    }
     pub fn working(&self) -> usize {
-        self.devs.iter().filter(|d| !d.failed).count()
+        self.members().filter(|d| !d.failed).count()
     }
     pub fn failed(&self) -> usize {
-        self.devs.len() - self.working()
+        self.members().filter(|d| d.failed).count()
     }
-    /// Spazio grezzo dei dischi sani.
+    /// Un disco non ha ancora tutti i suoi blocchi: la protezione non è piena.
+    pub fn rebuilding(&self) -> bool {
+        self.members().any(|d| d.rebuilding)
+    }
+    /// Scorte pronte.
+    pub fn spares(&self) -> usize {
+        self.devs.iter().filter(|d| d.spare && !d.failed).count()
+    }
+    /// Un disco sta uscendo dal pool.
+    pub fn leaving(&self) -> bool {
+        self.members().any(|d| d.leaving)
+    }
+    /// Spazio grezzo dei dischi sani, senza quello che sta uscendo.
     pub fn raw(&self) -> u64 {
-        self.devs.iter().filter(|d| !d.failed).map(|d| d.bytes).sum()
+        self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).sum()
     }
     pub fn health(&self) -> Health {
         let p: Vec<Protection> = self.vols.iter().map(|v| v.protection).collect();
@@ -190,10 +299,19 @@ impl PoolInfo {
     }
     /// Spazio utile approssimato per un volume con la protezione `p` sui dischi sani.
     pub fn usable(&self, p: Protection) -> u64 {
-        p.usable(self.raw(), self.working())
+        let v: Vec<u64> = self.members().filter(|d| !d.failed && !d.leaving).map(|d| d.bytes).collect();
+        p.usable(&v)
     }
+    /// Taglie da proporre per limite e spazio garantito di un volume con la protezione `p`: nessuna, poi
+    /// 1, 2, 5, 10… da un millesimo dello spazio utile in su.
+    pub fn sizes(&self, p: Protection) -> Vec<u64> {
+        let max = self.usable(p);
+        let steps = (20..60).step_by(10).flat_map(|k| [1, 2, 5, 10, 20, 50, 100, 200, 500].map(|n: u64| n << k));
+        core::iter::once(0).chain(steps.filter(|s| *s >= max / 1000 && *s <= max)).collect()
+    }
+    /// Un volume sigillato non conta: se si perde, il sistema lo rifà.
     pub fn at_risk(&self) -> Vec<&str> {
-        self.vols.iter().filter(|v| v.protection.tolerates() == 0).map(|v| v.name.as_str()).collect()
+        self.vols.iter().filter(|v| v.protection.tolerates() == 0 && v.seal == Seal::No).map(|v| v.name.as_str()).collect()
     }
     /// Controlla un nuovo volume: `Err` col motivo in italiano.
     pub fn check_new(&self, name: &str, p: Protection) -> Result<(), String> {
@@ -255,23 +373,30 @@ mod tests {
 
     #[test]
     fn capacita_utile() {
-        assert_eq!(Protection::None.usable(4 * TB, 4), 4 * TB);
-        assert_eq!(Protection::Copies2.usable(4 * TB, 4), 2 * TB);
-        assert_eq!(Protection::Parity(1).usable(4 * TB, 4), 3 * TB);
-        assert_eq!(Protection::Parity(2).usable(4 * TB, 4), 2 * TB);
-        assert_eq!(Protection::Parity(2).usable(6 * TB, 6), 4 * TB);
+        assert_eq!(Protection::None.usable(&[TB; 4]), 4 * TB);
+        assert_eq!(Protection::Copies2.usable(&[TB; 4]), 2 * TB);
+        assert_eq!(Protection::Parity(1).usable(&[TB; 4]), 3 * TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB; 4]), 2 * TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB; 6]), 4 * TB);
     }
 
     #[test]
     fn pochi_dischi() {
         // Parità 2 su 3 dischi: ripiega sulle copie (3 copie = regge 2).
         assert_eq!(Protection::Parity(2).fit(3), Fit::Mirror);
-        assert_eq!(Protection::Parity(2).usable(3 * TB, 3), TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB; 3]), TB);
         // Su 2 dischi la parità 2 non regge nemmeno così.
         assert_eq!(Protection::Parity(2).fit(2), Fit::Impossible);
         assert_eq!(Protection::Copies2.fit(1), Fit::Impossible);
         assert_eq!(Protection::None.fit(1), Fit::Ok);
-        assert_eq!(Protection::Copies3.usable(TB, 2), 0);
+        assert_eq!(Protection::Copies3.usable(&[TB / 2; 2]), 0);
+        // Misure diverse: lo spazio in più di un disco solo non si può proteggere.
+        assert_eq!(Protection::Copies2.usable(&[9 * TB, 6 * TB]), 6 * TB);
+        assert_eq!(Protection::Copies2.usable(&[2 * TB, 3 * TB, 4 * TB]), 9 * TB / 2);
+        assert_eq!(Protection::Copies3.usable(&[TB, 2 * TB, 9 * TB]), TB);
+        assert_eq!(Protection::None.usable(&[TB, 2 * TB]), 3 * TB);
+        assert_eq!(Protection::Parity(1).usable(&[2 * TB, 4 * TB, 4 * TB]), 6 * TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB, 2 * TB, 2 * TB, 9 * TB]), 3 * TB);
         assert_eq!(Protection::None.fit(0), Fit::Impossible);
     }
 
@@ -299,16 +424,18 @@ mod tests {
 
     #[test]
     fn pool_info_e_nuovo_volume() {
-        let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed };
-        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false }] };
+        let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 2 * TB, failed, ..Default::default() };
+        let mut p = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false), dev("d", true)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Parity(1), used: Some(TB / 2), locked: false, to: None, ..Default::default() }], work: None };
         assert_eq!((p.working(), p.failed(), p.raw()), (3, 1, 6 * TB));
         assert_eq!(p.health(), Health::Degraded);
         assert_eq!(p.usable(Protection::Parity(1)), 4 * TB);
+        let s = p.sizes(Protection::Parity(1));
+        assert!(s[0] == 0 && s.len() > 8 && s.len() < 14 && s.windows(2).all(|w| w[0] < w[1]) && *s.last().unwrap() <= 4 * TB, "{s:?}");
         assert!(p.check_new("foto", Protection::None).is_err(), "nome duplicato senza badare alle maiuscole");
         assert!(p.check_new("  ", Protection::None).is_err());
         assert!(p.check_new("Film", Protection::Parity(2)).is_ok(), "su 3 dischi ripiega sulle copie");
         assert!(p.check_new("Film", Protection::Parity(3)).is_err());
-        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false });
+        p.vols.push(PoolVol { name: "cache".into(), protection: Protection::None, used: None, locked: false, to: None, ..Default::default() });
         assert_eq!(p.health(), Health::Faulted);
         assert_eq!(p.at_risk(), ["cache"]);
     }

@@ -152,7 +152,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             disk_icon(c, ic, false, false);
             let tx = ic.x + ic.w + m.pad / 2;
             text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, &d.name, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
-            let sub = format!("{} · {}", human(d.bytes), if d.failed { "guasto" } else { "sano" });
+            let sub = format!("{} · {}", human(d.bytes), if d.leaving { "sta uscendo" } else if d.failed { "guasto" } else if d.spare { "di scorta" } else if d.rebuilding { "si ricostruisce" } else { "sano" });
             text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
         }
     }
@@ -166,7 +166,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         text(c, h.x, y, m.big, "Pool Kintsugi", h.w / 2, INK);
         let dot = Rect::new(h.x, y + m.big + m.pad / 2, m.font, m.font);
         c.rect_rounded(dot, m.font / 2, health_color(hl));
-        let line = format!("{} · {} dischi su {} · {} grezzi", health_name(hl), p.working(), p.devs.len(), human(p.raw()));
+        let line = format!("{} · {} {} su {} · {} grezzi", health_name(hl), p.working(), if p.working() == 1 { "disco" } else { "dischi" }, p.members().count(), human(p.raw()));
         text(c, dot.x + dot.w + m.pad / 2, y + m.big + m.pad / 2, m.font, &line, h.w - m.font - m.pad, INK);
     }
     // Volumi.
@@ -201,7 +201,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         if let Some(v) = p.vols.get(app.vol) {
             text(c, x, y, m.big, &v.name, dt.w - 2 * m.pad, INK);
             y += m.big + m.pad / 2;
-            for l in [v.protection.explain(p.working()), format!("Spazio utile circa {} · usato {}", human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "non noto".into()))] {
+            for l in [v.protection.explain(p.working()), format!("Spazio utile circa {} · usato {}", human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "non noto".into()))].into_iter().chain(v.seal.text()) {
                 text(c, x, y, m.font, &l, dt.w - 2 * m.pad, INK);
                 y += m.font + m.pad / 2;
             }
@@ -282,6 +282,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         let h = layout::header(s);
         text(c, h.x, h.y + m.pad / 2, m.big, &d.info.model, h.w, INK);
         let table = match (&d.view.table, d.health) {
+            _ if d.dead => "non risponde più".to_string(),
             _ if d.boot => "disco di avvio del sistema: in sola lettura".to_string(),
             (None, _) if d.view.busy => "in uso per intero dal pool di sistema".to_string(),
             (None, _) => "nessuna tabella delle partizioni".to_string(),
@@ -290,7 +291,9 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         };
         let kind = if d.info.bus.external() { "esterno" } else if d.rotational() { "disco rotante (HDD)" } else { "SSD" };
         let line = format!("{} · {} · {} · {}", human(d.bytes()), d.info.bus.name(), kind, table);
-        let bad = d.health.map(|h| !h.ok()).unwrap_or(d.view.table.is_none() && !d.view.busy);
+        let sick = d.smart.as_ref().map(crate::smart::verdict).filter(|v| v.0 > crate::smart::Level::Good);
+        let line = sick.map_or(line.clone(), |v| format!("{line} · {}", v.1));
+        let bad = d.dead || sick.is_some() || d.health.map(|h| !h.ok()).unwrap_or(d.view.table.is_none() && !d.view.busy);
         text(c, h.x, h.y + m.pad / 2 + m.big + m.pad / 2, m.font, &line, h.w, if bad { Tok::A(11) } else { INK });
     }
     // Mappa delle partizioni.
@@ -298,7 +301,7 @@ pub fn draw<C: Canvas>(c: &mut C, app: &App, s: Screen) {
     c.fill(mp, BG);
     let rows = crate::app::rows(&pv);
     if rows.is_empty() {
-        let t = if d.boot { "Disco di avvio di HaikuOS" } else if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
+        let t = if d.dead { "Non risponde più" } else if d.boot { "Disco di avvio di HaikuOS" } else if pv.busy { "Pool di sistema Kintsugi (disco intero)" } else if pv.table.is_none() { "Disco non inizializzato" } else { "Vuoto" };
         if pv.busy {
             c.fill(mp, Tok::A(9));
         }
@@ -554,17 +557,41 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.ok.y - m.small - m.pad / 2, m.small, "Le operazioni partono nell'ordine mostrato.", dl.body.w, MUTED);
             ("Applicare le operazioni?", "Applica")
         }
-        Dialog::AddDisk { choices, pick } => {
+        Dialog::AddDisk { choices, pick, replace, .. } => {
             label(c, dl.kind, "Partizione");
             button(c, dl.kind, choices.get(*pick).map(|x| x.2.as_str()).unwrap_or("—"), m.font, INK, BG);
             text(c, dl.body.x, dl.format.y, m.small, "Entra nel pool di sistema a caldo: lo spazio cresce subito.", dl.body.w, INK);
             text(c, dl.body.x, dl.name.y, m.small, "La partizione diventa di tipo Kintsugi e resta protetta finché è nel pool.", dl.body.w, MUTED);
-            ("Aggiungere al pool?", "Aggiungi")
+            if replace.is_some() { ("Sostituire il disco che manca?", "Sostituisci") } else { ("Aggiungere al pool?", "Aggiungi") }
+        }
+        Dialog::Protect { name, prot } => {
+            let pr = Protection::ALL[*prot];
+            label(c, dl.kind, "Protezione");
+            button(c, dl.kind, &pr.name(), m.font, INK, BG);
+            text(c, dl.body.x, dl.format.y, m.small, &pr.explain(app.pool.working()), dl.body.w, INK);
+            text(c, dl.body.x, dl.name.y, m.small, &format!("Vale per tutto «{name}», file già scritti compresi."), dl.body.w, MUTED);
+            ("Cambiare la protezione?", "Cambia")
+        }
+        Dialog::Limits { name, quota, reserve } => {
+            let v = |b: u64| if b == 0 { String::from("Nessuno") } else { human(b) };
+            label(c, dl.kind, "Garantito");
+            button(c, dl.kind, &v(*reserve), m.font, INK, BG);
+            if name != crate::pool::SYSTEM {
+                label(c, dl.format, "Limite");
+                button(c, dl.format, &v(*quota), m.font, INK, BG);
+            }
+            ("Spazio del volume", "Cambia")
+        }
+        Dialog::Names { name, on } => {
+            text(c, dl.body.x, dl.body.y, m.font, &format!("Volume «{name}»"), dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, if *on { "«Foto» e «foto» diventano lo stesso nome, come su Windows e Mac." } else { "«Foto» e «foto» tornano a essere due nomi diversi." }, dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad + m.small * 3 / 2, m.small, "Vale anche per i file già scritti, che restano scritti come sono.", dl.body.w, MUTED);
+            if *on { ("Ignorare le maiuscole?", "Ignora") } else { ("Distinguere le maiuscole?", "Distingui") }
         }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();
             text(c, dl.body.x, dl.body.y, m.font, &format!("Togliere «{name}» dal pool?"), dl.body.w, INK);
-            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, "I suoi dati passano prima sugli altri dischi; può volerci un po'.", dl.body.w, MUTED);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, if app.pool.devs.get(*n).is_some_and(|d| d.failed) { "I suoi dati si ricostruiscono prima sugli altri; può volerci un po'." } else { "I suoi dati passano prima sugli altri dischi; può volerci un po'." }, dl.body.w, MUTED);
             ("Togli dal pool", "Togli")
         }
         Dialog::ConfirmInit => {

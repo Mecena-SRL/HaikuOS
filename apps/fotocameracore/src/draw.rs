@@ -14,7 +14,7 @@ const CIELO: u8 = 30;
 const SABBIA: u8 = 31;
 const MARE: u8 = 32;
 const SOLE: u8 = 33;
-const BIANCO: u8 = 34;
+const BIANCO: u8 = 9;
 const MONO: u8 = 1;
 
 fn dot(o: &mut Vec<u8>, x: i32, y: i32, r: i32, c: u8) {

@@ -6,8 +6,19 @@ edition = "2021"
 # Prisma: motore media di HaikuOS. Codec immagine/audio/video e contenitori
 # in Rust puro, lettura e scrittura. no_std + alloc; testabile sull'host.
 [dependencies]
+# Video VP8/VP9 e colori: il motore di sistema.
+hvideo = { path = "../hvideo" }
+
+# La voce del lettore di schermo: materiale per provare gli effetti per la voce.
+[dev-dependencies]
+haiku-voce = { path = "../voce" }
 
 [workspace]
 
 [profile.release]
 opt-level = 3
+
+# I test decodificano video veri: senza ottimizzazioni il limite di tempo di tests/robust.rs
+# misurerebbe la lentezza del debug. I controlli di overflow e le asserzioni restano attivi.
+[profile.test]
+opt-level = 1

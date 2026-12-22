@@ -55,9 +55,11 @@ pub struct Gpu {
     pub link_gen: u8,
     /// Numero di linee PCIe; 0 se non è PCIe.
     pub link_width: u8,
+    /// Registro d'identità della scheda, se il kernel lo ha letto (NVIDIA PMC_BOOT_0); 0 altrimenti.
+    pub chip: u32,
 }
 
-pub const MAX_GPU: usize = 4;
+pub const MAX_GPU: usize = 8;
 
 /// Ciò che il sistema sa della macchina dopo la scoperta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

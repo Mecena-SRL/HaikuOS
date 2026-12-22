@@ -135,6 +135,7 @@ fn scena_come_impress_sposta_annulla_presenta_ed_esporta() {
     d.key(Key::Home, Mods::NONE);
     type_into(&mut d, "3");
     d.key(Key::Enter, Mods::NONE);
+    d.invalidate(); // un altro buffer
     d.frame(&mut b, 1080);
     assert!(a == b, "3 e Invio portano alla terza");
     assert_eq!(a[540], 0xFF000000, "sopra la diapositiva il nero, non la barra del titolo");

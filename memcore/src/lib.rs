@@ -3,6 +3,8 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod buddy;
+#[cfg(target_feature = "sse2")]
+pub mod bytes;
 pub mod heap;
 pub mod pool;
 pub mod prot;

@@ -8,10 +8,11 @@
 //! l'elenco dei pannelli, poi la pagina con «Indietro». Tutto si fa anche con la tastiera: frecce,
 //! Invio, Esc, Tab sui campi.
 use super::about::{mem, since};
-use super::mini::{self, Hits};
+use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
@@ -23,7 +24,9 @@ use crate::ui::{self, TextField};
 use crate::{net, sysinfo};
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, Ordering};
 use haiku_server::services::{self, Cat, SvcError, Who};
 use haiku_server::shares::{Access, ShareError};
 use haiku_server::users::Error;
@@ -53,11 +56,15 @@ const HN_OK: u16 = 45;
 const HN_NO: u16 = 46;
 const ONLY: u16 = 1200; // 1200..=1299: utente da aggiungere o togliere da «chi può usare»
 const HN_RM: u16 = 1100; // 1100..=1119: NAS abbinato da togliere
+pub const DIR: u16 = 1300; // 1300..=1399: cartella della condivisione
+pub const RIS: u16 = 1400;
+pub const DACC: u16 = 1410; // 1410..=1599: utente * 3 + livello nella cartella
 const ACC: u16 = 300; // 300..=599: utente * 3 + livello
 const SHR: u16 = 600; // 600..=999
 const PICK: u16 = 1000; // 1000..=1099: il servizio di cui si vede la scheda
 /// Voci di menu e verbi: fuori da 1-52 e 900-999, che sono del sistema.
 const M_GO: u16 = 1600; // 1600..=1608
+const M_SIDE: u16 = 1609;
 const M_NEWU: u16 = 1620;
 const M_NEWS: u16 = 1621;
 const M_ADDR: u16 = 1622;
@@ -70,6 +77,27 @@ const NAMES: [&str; PANES] = ["Panoramica", "Condivisioni", "Condivisione file",
 const SYMS: [Sym; PANES] = [Sym::Home, Sym::Share, Sym::Folder, Sym::Wifi, Sym::Disk, Sym::Film, Sym::Share, Sym::Display, Sym::User];
 const TILE: [u32; PANES] = [0x7A7F8C, 0x5E9B62, 0x3F5FA8, 0x30B0C7, 0xD9813B, 0xC8553D, 0x8A6BB8, 0x5E9B62, 0x4B4E9A];
 
+/// Chi può usare una cartella riservata; `None` = chi può usare la condivisione.
+pub type Riservata = Option<Vec<(Uid, Access)>>;
+
+/// Le regole di accesso delle cartelle, che stanno nel file system.
+pub struct Regole {
+    /// Le cartelle dentro un percorso, con chi può usarle.
+    pub cartelle: fn(&str) -> Vec<(String, Riservata)>,
+    pub cambia: fn(&str, Riservata) -> bool,
+}
+
+static REGOLE: AtomicPtr<Regole> = AtomicPtr::new(core::ptr::null_mut());
+
+pub fn set_regole(r: &'static Regole) {
+    REGOLE.store(r as *const Regole as *mut Regole, Ordering::Relaxed);
+}
+
+fn regole() -> Option<&'static Regole> {
+    // SAFETY: il puntatore arriva solo da `set_regole`, che vi mette un riferimento `'static`.
+    unsafe { REGOLE.load(Ordering::Relaxed).as_ref() }
+}
+
 pub struct Server {
     pub acc: Accounts,
     pub reg: Registry,
@@ -79,6 +107,8 @@ pub struct Server {
     /// Finestra stretta: si vede l'elenco dei pannelli invece di un pannello.
     list: bool,
     wide: bool,
+    /// La barra laterale chiusa dal suo tasto (foglio largo).
+    chiusa: bool,
     lato: Lato,
     sel: Option<Uid>,
     /// Il servizio di cui si vede la scheda (indice in `CATALOG`).
@@ -92,6 +122,9 @@ pub struct Server {
     pub fields: [TextField; 5],
     pub shares: Shares,
     share_sel: Option<String>,
+    /// Le cartelle della condivisione scelta e quella aperta.
+    dirs: Vec<(String, Riservata)>,
+    dir_sel: Option<usize>,
     new_disk: bool,
     /// Il pulsante che aspetta una seconda pressione (Elimina, Rimuovi condivisione).
     confirm: Option<u16>,
@@ -129,6 +162,7 @@ impl Server {
             actor,
             pane: 0,
             list: true,
+            chiusa: false,
             wide: true,
             lato: Lato::default(),
             sel: Some(actor),
@@ -139,6 +173,8 @@ impl Server {
             fields: Default::default(),
             shares: Shares::default(),
             share_sel: None,
+            dirs: Vec::new(),
+            dir_sel: None,
             new_disk: false,
             confirm: None,
             note: String::new(),
@@ -167,7 +203,7 @@ impl Server {
             let _ = self.shares.add(&self.acc, adm, "Disco Film", "/dischi/media", true);
             let m = self.acc.by_name("mamma").map(|u| u.uid).unwrap_or(0);
             let _ = self.shares.set_access(&self.acc, adm, "Foto di famiglia", Who::User(m), Access::Read);
-            self.share_sel = Some("Foto di famiglia".into());
+            self.pick_share(Some("Foto di famiglia".into()));
         } else if demo {
             let _ = self.acc.add_user_with("mamma", "x", &[1; 16], false, 1);
             let _ = self.acc.add_user_with("ospite", "x", &[2; 16], false, 1);
@@ -266,7 +302,7 @@ impl Server {
         let (n, p) = (self.fields[2].text.clone(), self.fields[3].text.clone());
         self.note = match self.shares.add(&self.acc, self.actor, &n, &p, self.new_disk) {
             Ok(()) => {
-                self.share_sel = Some(n.trim().into());
+                self.pick_share(Some(n.trim().into()));
                 self.fields[2].set("");
                 self.fields[3].set("");
                 "Condivisione creata (privata: aggiungi chi può usarla)".into()
@@ -276,6 +312,51 @@ impl Server {
             Err(ShareError::Exists) => "Esiste già una condivisione con questo nome".into(),
             Err(_) => "Non riuscito".into(),
         };
+    }
+
+    /// Dove sta un elemento nell'ultimo disegno, se si vede tutto (prove).
+    pub fn hit(&self, id: u16) -> Option<Rect> {
+        self.hits.0.iter().find(|(r, h)| *h == id && r.y >= self.view.y && r.b() <= self.view.b()).map(|x| x.0)
+    }
+
+    fn pick_share(&mut self, name: Option<String>) {
+        self.share_sel = name;
+        self.dir_sel = None;
+        self.read_dirs();
+    }
+
+    /// Apre una cartella della condivisione scelta (anteprime).
+    pub fn apri_cartella(&mut self, i: usize) {
+        self.dir_sel = Some(i);
+    }
+
+    /// Rilegge le cartelle della condivisione scelta.
+    fn read_dirs(&mut self) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        self.dirs = sh.zip(regole()).map_or(Vec::new(), |(s, r)| (r.cartelle)(&s.path));
+        self.dirs.truncate(100);
+    }
+
+    fn set_dir(&mut self, who: Riservata) {
+        let sh = self.share_sel.as_ref().and_then(|n| self.shares.get(n));
+        let (Some(r), Some(s), Some(d)) = (regole(), sh, self.dir_sel.and_then(|i| self.dirs.get(i))) else { return };
+        if !self.acc.user(self.actor).is_some_and(|u| u.admin && !u.disabled) {
+            self.note = "Serve un amministratore".into();
+            return;
+        }
+        let ok = (r.cambia)(&format!("{}/{}", s.path.trim_end_matches('/'), d.0), who);
+        self.note = if ok { "Accesso alla cartella cambiato" } else { "Non riuscito" }.into();
+        let name = d.0.clone();
+        self.read_dirs();
+        self.dir_sel = self.dirs.iter().position(|d| d.0 == name);
+    }
+
+    fn set_dir_level(&mut self, idx: usize, level: usize) {
+        let Some(uid) = self.acc.users().get(idx).map(|u| u.uid) else { return };
+        let Some(mut v) = self.dir_sel.and_then(|i| self.dirs.get(i)).and_then(|d| d.1.clone()) else { return };
+        v.retain(|x| x.0 != uid);
+        v.push((uid, [Access::None, Access::Read, Access::ReadWrite][level]));
+        self.set_dir(Some(v));
     }
 
     /// Cicla l'accesso di un utente sulla condivisione scelta: dato il livello cliccato.
@@ -434,7 +515,16 @@ impl Server {
                 }
             }
             a @ 300..=599 => self.set_level(((a - ACC) / 3) as usize, ((a - ACC) % 3) as usize),
-            h @ 600..=999 => self.share_sel = self.shares.list().get((h - SHR) as usize).map(|s| s.name.clone()),
+            h @ 600..=999 => self.pick_share(self.shares.list().get((h - SHR) as usize).map(|s| s.name.clone())),
+            c @ 1300..=1399 => {
+                let c = (c - DIR) as usize;
+                self.dir_sel = (self.dir_sel != Some(c)).then_some(c);
+            }
+            RIS => {
+                let was = self.dir_sel.and_then(|i| self.dirs.get(i)).is_some_and(|d| d.1.is_some());
+                self.set_dir(if was { None } else { Some(vec![(self.actor, Access::ReadWrite)]) });
+            }
+            a @ 1410..=1599 => self.set_dir_level(((a - DACC) / 3) as usize, ((a - DACC) % 3) as usize),
             s @ 100..=199 => self.toggle_service((s - SVC) as usize),
             u @ 200..=299 => self.sel = Some(1000 + (u - USR) as u32),
             s @ 1000..=1099 => self.pick_service((s - PICK) as usize),
@@ -506,13 +596,7 @@ fn button(p: &mut Painter, th: &Theme, h: &mut Hits, r: Rect, label: &str, prima
 
 /// Campo di testo: il segnaposto, il cursore, i puntini per le password.
 fn field(p: &mut Painter, th: &Theme, h: &mut Hits, r: Rect, f: &TextField, hint: &str, active: bool, mask: bool, id: u16) {
-    let shown: String = if mask { "•".repeat(f.text.chars().count()) } else { f.text.clone() };
-    mini::field(p, th, r, &shown, hint, active);
-    if active {
-        let pre: String = shown.chars().take(f.cur).collect();
-        let w = p.text_w(th.fs, &pre);
-        p.fill(Rect::new(r.x + 8 + w, r.y + 6, 1, r.h - 12), th.accent);
-    }
+    f.campo(p, r, hint, mask, active, th);
     h.area(r, id);
 }
 
@@ -546,21 +630,8 @@ fn empty(p: &mut Painter, th: &Theme, g: Rect, msg: &str) {
     }
 }
 
-/// Una pillola a destra della riga `r`.
-fn pill(p: &mut Painter, th: &Theme, r: Rect, text: &str, col: Color) -> i32 {
-    let w = p.text_w(th.fs_small, text) + 16;
-    let b = Rect::new(r.r() - w, r.cy() - (th.fs_small + 8) / 2, w, th.fs_small + 8);
-    p.rrect(b, b.h / 2, rgba(col & 0xFFFFFF, 46));
-    p.text_center(b, th.fs_small, text, col, Weight::Medium);
-    w
-}
-
-fn initial(s: &str) -> String {
-    s.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or('?').to_string()
-}
-
-fn sep(p: &mut Painter, th: &Theme, g: Rect, y: i32) {
-    p.fill(Rect::new(g.x + 14, y, g.w - 28, 1), th.sep);
+fn initial(s: &str) -> char {
+    s.chars().next().map_or('?', |c| c.to_ascii_uppercase())
 }
 
 impl Server {
@@ -569,16 +640,21 @@ impl Server {
         let th = *cx.th;
         let me = self.acc.user(self.actor).map(|u| u.name.clone()).unwrap_or_default();
         p.circle(x + 16, y + 18, 16, rgb(COLORS[0]));
-        p.text_center(Rect::new(x, y + 2, 32, 32), th.fs, &initial(&me), rgb(0xFFFFFF), Weight::Bold);
-        p.text_m(x + 40, y + 6, th.fs, &me, th.text);
+        p.text_center(Rect::new(x, y + 2, 32, 32), th.fs, initial(&me).encode_utf8(&mut [0; 4]), rgb(0xFFFFFF), Weight::Bold);
+        p.text(x + 40, y + 6, th.fs, &me, th.text);
         p.text(x + 40, y + 8 + th.fs, th.fs_small, "Amministratore", th.text2);
+    }
+
+    /// L'elenco dei pannelli si vede: a fianco, o da solo nel foglio stretto.
+    fn barra_su(&self) -> bool {
+        if self.wide { !self.chiusa } else { self.list }
     }
 
     /// Barra laterale di sistema (isola): chi sono, poi i pannelli con la tessera tonda, concentrica
     /// alla riga.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let th = *cx.th;
-        let l = self.lato.isola(p, Rect::new(r.x, r.y, ui::LATO, r.h), &th);
+        let l = self.lato.isola(p, r, &th);
         let oc = p.clip_to(l);
         self.who_am_i(cx, p, l.x + 10, l.y + 8);
         p.restore(oc);
@@ -603,26 +679,12 @@ impl Server {
         let th = *cx.th;
         self.who_am_i(cx, p, area.x, y);
         y += 52;
-        let rh = th.row_h + 22;
-        let g = Rect::new(area.x, y, area.w, rh * PANES as i32);
-        ui::group(p, g, &th);
-        for i in 0..PANES {
-            let rr = Rect::new(g.x, g.y + i as i32 * rh, g.w, rh);
-            if i > 0 {
-                sep(p, &th, g, rr.y);
-            }
-            let k = rh - 22;
-            let t = Rect::new(rr.x + 12, rr.cy() - k / 2, k, k);
-            p.rrect(t, 7, rgb(TILE[i]));
-            draw_sym(p, cx.icons, SYMS[i], t.inset(k / 5), rgb(0xFFFFFF));
-            p.text_fit(t.r() + 12, rr.cy() - th.fs * 5 / 8, th.fs, NAMES[i], th.text, rr.w - k - 70, Weight::Regular);
-            if self.has_on(i) {
-                p.circle(rr.r() - 38, rr.cy(), 4, th.green);
-            }
-            draw_sym(p, cx.icons, Sym::Forward, Rect::new(rr.r() - 30, rr.cy() - 9, 18, 18), th.text3);
-            self.hits.area(rr, PANE + i as u16);
+        let v: Vec<Riga> = (0..PANES).map(|i| Riga::new(NAMES[i], "").segno(Segno::Tessera(SYMS[i], rgb(TILE[i]))).punto(self.has_on(i).then_some(th.green)).fine(Fine::Freccia).scelta(false)).collect();
+        let (zone, y) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, PANE + i as u16);
         }
-        y + g.h + 12
+        y
     }
 
     fn draw_page(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
@@ -631,7 +693,7 @@ impl Server {
             // Finestra stretta: si torna all'elenco dei pannelli (Esc fa lo stesso).
             let b = Rect::new(area.x - 4, y - 6, 120.min(area.w), 30);
             draw_sym(p, cx.icons, Sym::Back, Rect::new(b.x, b.y + 5, 20, 20), th.accent);
-            p.text_fit(b.x + 24, b.y + 7, th.fs, "Server", th.accent, b.w - 24, Weight::Medium);
+            p.text_fit(b.x + 24, b.y + 7, th.fs, "Server", th.accent, b.w - 24, Weight::Regular);
             self.hits.area(b, BACK);
             y += 30;
         }
@@ -647,7 +709,6 @@ impl Server {
 
     fn page_overview(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
         let th = *cx.th;
-        let rh = th.row_h + 22;
         let on = self.reg.count_on();
         let users = self.acc.users().len();
         let admins = self.acc.users().iter().filter(|u| u.admin).count();
@@ -663,51 +724,29 @@ impl Server {
             }
             y += 84 + 18;
         } else {
-            let g = Rect::new(area.x, y, area.w, rh * 3);
-            ui::group(p, g, &th);
-            for (i, (n, l, col)) in stats.iter().enumerate() {
-                let rr = Rect::new(g.x, g.y + i as i32 * rh, g.w, rh);
-                if i > 0 {
-                    sep(p, &th, g, rr.y);
-                }
-                p.rrect(Rect::new(rr.x + 14, rr.cy() - 10, 4, 20), 2, *col);
-                p.text_fit(rr.x + 28, rr.cy() - th.fs * 5 / 8, th.fs, l, th.text, rr.w - 80, Weight::Regular);
-                let v = n.to_string();
-                let w = p.text_w(th.fs, &v);
-                p.text_m(rr.r() - w - 14, rr.cy() - th.fs * 5 / 8, th.fs, &v, th.text);
-            }
-            y += g.h + 18;
+            let v: Vec<Riga> = stats.iter().map(|(n, l, c)| Riga::dato(*l, n.to_string()).segno(Segno::Punto(*c))).collect();
+            y = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th).1;
         }
-        p.text_m(area.x + 4, y, th.fs_small, "ATTIVI ORA", th.text2);
-        y += th.fs_small + 10;
+        y = gruppo::titolo(p, area.x, y, area.w, "Attivi ora", &th);
         let active: Vec<usize> = (0..services::CATALOG.len()).filter(|&i| self.reg.is_on(services::CATALOG[i].id)).collect();
         if active.is_empty() {
-            let g = Rect::new(area.x, y, area.w, rh * 2);
-            ui::group(p, g, &th);
+            let g = gruppo::riquadro(p, area.x, y, area.w, 1, 2 * gruppo::alta(&th), &th);
             empty(p, &th, g, "Nessun servizio acceso. Accendili dai pannelli.");
             y += g.h + 18;
         } else {
-            let g = Rect::new(area.x, y, area.w, rh * active.len() as i32);
-            ui::group(p, g, &th);
-            for (k, &i) in active.iter().enumerate() {
-                let s = &services::CATALOG[i];
-                let rr = Rect::new(g.x, g.y + k as i32 * rh, g.w, rh);
-                if k > 0 {
-                    sep(p, &th, g, rr.y);
-                }
-                p.circle(rr.x + 20, rr.cy(), 5, th.green);
-                let port = self.reg.port(s.id);
-                let pw = if port != 0 && self.wide_enough(area) { pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 14, rr.h), &format!("{} {port}", say("porta", "port")), th.text2) + 20 } else { 0 };
-                p.text_fit(rr.x + 36, rr.y + 8, th.fs, s.name, th.text, rr.w - 50 - pw, Weight::Medium);
-                let sub = if port != 0 && pw == 0 { format!("{} {port}", say("porta", "port")) } else { String::from(s.about) };
-                p.text_fit(rr.x + 36, rr.y + 10 + th.fs, th.fs_small, &sub, th.text2, rr.w - 50 - pw, Weight::Regular);
-                self.hits.area(rr, PANE + 2 + Cat::ALL.iter().position(|c| *c == s.cat).unwrap_or(0) as u16);
+            let porta = |i: usize| self.reg.port(services::CATALOG[i].id);
+            let v: Vec<Riga> = active.iter().map(|&i| (&services::CATALOG[i], porta(i))).map(|(s, n)| {
+                let fine = if n != 0 { Fine::Pillole(vec![(format!("{} {n}", say("porta", "port")).into(), th.text2)]) } else { Fine::No };
+                Riga::new(s.name, s.about).segno(Segno::Punto(th.green)).fine(fine).scelta(false)
+            }).collect();
+            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+            for (z, &i) in zone.iter().zip(&active) {
+                self.hits.area(z.0, PANE + 2 + Cat::ALL.iter().position(|c| *c == services::CATALOG[i].cat).unwrap_or(0) as u16);
             }
-            y += g.h + 18;
+            y = sotto;
         }
         // Che cosa c'è di vero sulla macchina.
-        p.text_m(area.x + 4, y, th.fs_small, "QUESTO SERVER", th.text2);
-        y += th.fs_small + 10;
+        y = gruppo::titolo(p, area.x, y, area.w, "Questo server", &th);
         let mut rows: Vec<(String, String)> = Vec::new();
         if self.nets.is_empty() {
             rows.push((tr("Indirizzo").into(), tr("Nessuna rete").into()));
@@ -719,27 +758,13 @@ impl Server {
             rows.push((tr("Memoria").into(), self.ram.clone()));
         }
         rows.push((tr("In funzione da").into(), since(cx.now_ms)));
-        let g = Rect::new(area.x, y, area.w, (rh - 8) * rows.len() as i32);
-        ui::group(p, g, &th);
-        for (k, (l, v)) in rows.iter().enumerate() {
-            let rr = Rect::new(g.x, g.y + k as i32 * (rh - 8), g.w, rh - 8);
-            if k > 0 {
-                sep(p, &th, g, rr.y);
-            }
-            let vw = p.width_raw(th.fs, v, Face::Ui, Weight::Regular).min(rr.w / 2);
-            p.fit_raw(rr.x + 14, rr.cy() - th.fs * 5 / 8, th.fs, l, th.text, rr.w - vw - 40, Face::Ui, Weight::Regular);
-            p.fit_raw(rr.r() - vw - 14, rr.cy() - th.fs * 5 / 8, th.fs, v, th.text2, vw + 2, Face::Ui, Weight::Regular);
-        }
-        y += g.h + 14;
+        let v: Vec<Riga> = rows.iter().map(|(l, v)| Riga::dato(l, v)).collect();
+        y = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th).1;
         if self.acc.users().iter().any(|u| u.admin && !u.has_password()) {
-            let g = Rect::new(area.x, y, area.w, rh);
-            ui::group(p, g, &th);
-            p.rrect(Rect::new(g.x + 14, g.cy() - 10, 20, 20), 10, rgb(0xD9813B));
-            p.text_center(Rect::new(g.x + 14, g.cy() - 10, 20, 20), th.fs, "!", rgb(0xFFFFFF), Weight::Bold);
-            p.text_fit(g.x + 46, g.y + 8, th.fs, "L'amministratore non ha password", th.text, g.w - 60, Weight::Medium);
-            p.text_fit(g.x + 46, g.y + 10 + th.fs, th.fs_small, "Impostala in Utenti e gruppi prima di accendere i servizi.", th.text2, g.w - 60, Weight::Regular);
-            self.hits.area(g, WARN);
-            y += g.h + 14;
+            let v = [Riga::new("L'amministratore non ha password", "Impostala in Utenti e gruppi prima di accendere i servizi.").segno(Segno::Sigla('!', rgb(0xD9813B))).scelta(false)];
+            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+            self.hits.area(zone[0].0, WARN);
+            y = sotto;
         }
         y
     }
@@ -751,89 +776,50 @@ impl Server {
 
     fn page_shares(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
         let th = *cx.th;
-        let rh = th.row_h + 22;
-        let n = self.shares.list().len() as i32;
-        if n == 0 {
-            let g = Rect::new(area.x, y, area.w, rh * 2);
-            ui::group(p, g, &th);
+        let two = !self.wide_enough(area);
+        if self.shares.list().is_empty() {
+            let g = gruppo::riquadro(p, area.x, y, area.w, 1, 2 * gruppo::alta(&th), &th);
             empty(p, &th, g, "Nessuna condivisione. Creane una qui sotto: un disco o una cartella.");
             y += g.h + 16;
         } else {
-            let g = Rect::new(area.x, y, area.w, rh * n);
-            ui::group(p, g, &th);
-            for (k, sh) in self.shares.list().iter().enumerate() {
-                let rr = Rect::new(g.x, g.y + k as i32 * rh, g.w, rh);
-                if k > 0 {
-                    sep(p, &th, g, rr.y);
-                }
-                if self.share_sel.as_deref() == Some(sh.name.as_str()) {
-                    p.rrect(rr.inset(3), 8, th.sel_soft);
-                }
-                let t = Rect::new(rr.x + 14, rr.cy() - 16, 32, 32);
-                p.rrect(t, 8, rgb(if sh.disk { 0xD9813B } else { 0x3F5FA8 }));
-                draw_sym(p, cx.icons, if sh.disk { Sym::Disk } else { Sym::Folder }, t.inset(7), rgb(0xFFFFFF));
+            let v: Vec<Riga> = self.shares.list().iter().map(|sh| {
                 let people = sh.entries.iter().filter(|e| e.1 != Access::None).count();
-                let txt = if sh.guest { format!("{people} + {}", say("ospiti", "guests")) } else { format!("{people} {}", say("con accesso", "with access")) };
-                let col = if sh.guest { rgb(0xD9813B) } else { th.text2 };
-                let (pw, sub) = if self.wide_enough(area) { (pill(p, &th, Rect::new(rr.x, rr.y, rr.w - 14, rr.h), &txt, col) + 20, sh.path.clone()) } else { (0, txt) };
-                p.text_fit(rr.x + 58, rr.y + 8, th.fs, &sh.name, th.text, rr.w - 72 - pw, Weight::Medium);
-                p.text_fit(rr.x + 58, rr.y + 10 + th.fs, th.fs_small, &sub, th.text2, rr.w - 72 - pw, Weight::Regular);
-                self.hits.area(rr, SHR + k as u16);
+                let (txt, col) = if sh.guest { (format!("{people} + {}", say("ospiti", "guests")), rgb(0xD9813B)) } else { (format!("{people} {}", say("con accesso", "with access")), th.text2) };
+                let segno = if sh.disk { Segno::Tessera(Sym::Disk, rgb(0xD9813B)) } else { Segno::Tessera(Sym::Folder, rgb(0x3F5FA8)) };
+                Riga::new(&sh.name, &sh.path).vera().segno(segno).fine(Fine::Pillole(vec![(txt.into(), col)])).scelta(self.share_sel.as_deref() == Some(sh.name.as_str()))
+            }).collect();
+            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+            for (k, z) in zone.iter().enumerate() {
+                self.hits.area(z.0, SHR + k as u16);
             }
-            y += g.h + 14;
+            y = sotto;
         }
         // Chi può usare la condivisione scelta.
         if let Some(name) = self.share_sel.clone().filter(|n| self.shares.get(n).is_some()) {
             let users: Vec<(String, u32)> = self.acc.users().iter().map(|u| (u.name.clone(), u.uid)).collect();
-            let two = area.w < 420;
-            let rh2 = if two { 78 } else { 38 };
-            let g = Rect::new(area.x, y, area.w, 30 + rh2 * users.len() as i32 + 38);
-            ui::group(p, g, &th);
-            p.text_fit(g.x + 14, g.y + 10, th.fs_small, &format!("{} «{}»", tr("CHI PUÒ USARE"), name.to_uppercase()), th.text2, g.w - 28, Weight::Medium);
-            for (k, (un, uid)) in users.iter().enumerate() {
-                let rr = Rect::new(g.x, g.y + 30 + k as i32 * rh2, g.w, rh2);
-                let ry = if two { rr.y + 20 } else { rr.cy() };
-                p.circle(rr.x + 28, ry, 11, rgb(COLORS[(*uid % 6) as usize]));
-                p.text_center(Rect::new(rr.x + 17, ry - 11, 22, 22), th.fs_small, &initial(un), rgb(0xFFFFFF), Weight::Bold);
-                p.text_fit(rr.x + 48, ry - th.fs * 5 / 8, th.fs, un, th.text, rr.w - 60, Weight::Regular);
-                let cur = self.shares.explicit(&name, *uid);
-                let (w, bx, by) = if two { ((rr.w - 28 - 8) / 3, rr.x + 14, rr.y + 40) } else { (92, rr.r() - 14 - 3 * 96 + 4, rr.cy() - 13) };
-                for (l, lab) in ["Nessuno", "Lettura", "Scrittura"].iter().enumerate() {
-                    let b = Rect::new(bx + l as i32 * (w + 4), by, w, 26);
-                    let on = cur == Some([Access::None, Access::Read, Access::ReadWrite][l]);
-                    p.rrect(b, 6, if on { if l == 0 { th.red } else { th.accent } } else { th.control });
-                    p.text_center(b, th.fs_small, lab, if on { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
-                    self.hits.area(b, ACC + (k * 3 + l) as u16);
-                }
-            }
-            let rr = Rect::new(g.x, g.y + 30 + users.len() as i32 * rh2, g.w, 38);
-            sep(p, &th, g, rr.y);
-            p.text_fit(rr.x + 14, rr.cy() - th.fs * 5 / 8, th.fs, "Ospiti senza password (sola lettura)", th.text, rr.w - 80, Weight::Regular);
-            let on = self.shares.get(&name).is_some_and(|s| s.guest);
-            let tg = Rect::new(rr.r() - 52, rr.y, 38, rr.h);
-            ui::toggle(p, tg, on, &th);
-            self.hits.area(tg, GUEST);
-            y += g.h + 10;
+            y = gruppo::titolo(p, area.x, y, area.w, &format!("{} «{name}»", tr("Chi può usare")), &th);
+            let levels: Vec<Option<Access>> = users.iter().map(|u| self.shares.explicit(&name, u.1)).collect();
+            y = self.levels(cx, p, area, y, &users, &levels, ACC) + 12;
+            let v = [Riga::new("Ospiti senza password", "Sola lettura").fine(Fine::Posto(38))];
+            let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+            ui::toggle(p, zone[0].1, self.shares.get(&name).is_some_and(|s| s.guest), &th);
+            self.hits.area(zone[0].1, GUEST);
+            y = sotto - 6;
+            y = self.page_dirs(cx, p, area, y, &users);
             let label = if self.confirm == Some(SH_DEL) { "Premi di nuovo: rimuovi" } else { "Rimuovi condivisione" };
             let bw = if two { area.w } else { 190 };
             let b = Rect::new(area.r() - bw, y, bw, 28);
-            if self.confirm == Some(SH_DEL) {
-                p.rrect(b, 6, th.red);
-                p.text_center(b, th.fs, label, rgb(0xFFFFFF), Weight::Medium);
-                self.hits.area(b, SH_DEL);
-            } else {
-                button(p, &th, &mut self.hits, b, label, false, SH_DEL);
-            }
+            ui::tasto(p, b, label, if self.confirm == Some(SH_DEL) { ui::Peso::Grave } else { ui::Peso::Normale }, false, &th);
+            self.hits.area(b, SH_DEL);
             y += 40;
         }
         // Nuova condivisione.
-        let two = area.w < 420;
-        let g = Rect::new(area.x, y, area.w, if two { 150 } else { 116 });
+        y = gruppo::titolo(p, area.x, y, area.w, "Nuova condivisione", &th);
+        let g = Rect::new(area.x, y, area.w, if two { 130 } else { 96 });
         ui::group(p, g, &th);
-        p.text_m(g.x + 14, g.y + 10, th.fs_small, "NUOVA CONDIVISIONE", th.text2);
         let fw = if two { g.w - 28 } else { (g.w - 28 - 12) / 2 };
         for (k, hint) in [(2u8, "Nome"), (3, "Percorso, es. /dischi/dati")] {
-            let fr = if two { Rect::new(g.x + 14, g.y + 34 + (k as i32 - 2) * 36, fw, 30) } else { Rect::new(g.x + 14 + (k as i32 - 2) * (fw + 12), g.y + 34, fw, 30) };
+            let fr = if two { Rect::new(g.x + 14, g.y + 14 + (k as i32 - 2) * 36, fw, 30) } else { Rect::new(g.x + 14 + (k as i32 - 2) * (fw + 12), g.y + 14, fw, 30) };
             field(p, &th, &mut self.hits, fr, &self.fields[k as usize], tr(hint), self.focus == Some(k), false, F_BASE + k as u16);
         }
         let by = g.b() - 40;
@@ -843,62 +829,99 @@ impl Server {
         y + g.h + 14
     }
 
+    /// Una riga per utente con Nessuno, Lettura, Scrittura; `base` è il primo tasto. Dà il fondo.
+    fn levels(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, y: i32, users: &[(String, u32)], now: &[Option<Access>], base: u16) -> i32 {
+        let th = *cx.th;
+        let two = !self.wide_enough(area);
+        // Dove non sta accanto al nome, la scelta va sotto.
+        let h = gruppo::alta(&th);
+        let hh = if two { h + 34 } else { h };
+        let g = gruppo::riquadro(p, area.x, y, area.w, users.len() as i32, hh, &th);
+        for (k, (un, uid)) in users.iter().enumerate() {
+            let rr = Rect::new(g.x, g.y + k as i32 * hh, g.w, h);
+            let v = Riga::new(un, "").vera().segno(Segno::Sigla(initial(un), rgb(COLORS[(*uid % 6) as usize]))).fine(if two { Fine::No } else { Fine::Posto(270) });
+            let c = gruppo::riga(p, cx.icons, rr, &v, &th);
+            let q = if two { Rect::new(g.x + gruppo::M, rr.b() - 4, g.w - 2 * gruppo::M, 28) } else { Rect::new(c.x, c.cy() - 14, c.w, 28) };
+            let sel = [Access::None, Access::Read, Access::ReadWrite].iter().position(|a| now[k] == Some(*a)).unwrap_or(3);
+            for (l, z) in ui::segmenti(p, q, &["Nessuno", "Lettura", "Scrittura"], sel, cx.mouse, &th).into_iter().enumerate() {
+                self.hits.area(z, base + (k * 3 + l) as u16);
+            }
+        }
+        g.b()
+    }
+
+    /// Le cartelle della condivisione: ognuna si può riservare ad alcuni.
+    fn page_dirs(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32, users: &[(String, u32)]) -> i32 {
+        if self.dirs.is_empty() {
+            return y;
+        }
+        let th = *cx.th;
+        y = gruppo::titolo(p, area.x, y + 6, area.w, "Cartelle riservate", &th);
+        let v: Vec<Riga> = self.dirs.iter().enumerate().map(|(i, (n, r))| {
+            let (txt, col) = match r {
+                Some(l) => (format!("{} {}", say("riservata a", "only for"), l.iter().filter(|x| x.1 != Access::None).count()), rgb(0xD9813B)),
+                None => (say("come la condivisione", "like the share").into(), th.text2),
+            };
+            Riga::new(n, "").vera().segno(Segno::Tessera(Sym::Folder, rgb(0x3F5FA8))).fine(Fine::Pillole(vec![(txt.into(), col)])).scelta(self.dir_sel == Some(i))
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (k, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, DIR + k as u16);
+        }
+        y = sotto;
+        let Some((n, r)) = self.dir_sel.and_then(|i| self.dirs.get(i)).cloned() else { return y };
+        y = gruppo::titolo(p, area.x, y, area.w, &format!("{} «{n}»", tr("Chi può usare")), &th);
+        let v = [Riga::new("Solo per chi scelgo io", "Con tutto ciò che c'è dentro. Gli altri non la vedono.").fine(Fine::Posto(38))];
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        ui::toggle(p, zone[0].1, r.is_some(), &th);
+        self.hits.area(zone[0].1, RIS);
+        y = sotto - 6;
+        if let Some(l) = r {
+            let now: Vec<Option<Access>> = users.iter().map(|u| Some(l.iter().find(|x| x.0 == u.1).map_or(Access::None, |x| x.1))).collect();
+            y = self.levels(cx, p, area, y, users, &now, DACC) + 12;
+        }
+        y
+    }
+
     fn page_services(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
         let th = *cx.th;
-        let rh = th.row_h + 22;
         let cat = Cat::ALL[self.pane - 2];
         let list: Vec<usize> = (0..services::CATALOG.len()).filter(|&i| services::CATALOG[i].cat == cat).collect();
-        let g = Rect::new(area.x, y, area.w, rh * list.len() as i32);
-        ui::group(p, g, &th);
         let roomy = self.wide_enough(area);
-        for (k, &i) in list.iter().enumerate() {
+        let v: Vec<Riga> = list.iter().map(|&i| {
             let s = &services::CATALOG[i];
-            let rr = Rect::new(g.x, g.y + k as i32 * rh, g.w, rh);
-            if k > 0 {
-                sep(p, &th, g, rr.y);
+            let (on, port) = (self.reg.is_on(s.id), self.reg.port(s.id));
+            let (dot, label) = if !s.ready { (th.text3, "In arrivo") } else if on { (th.green, "Attivo") } else { (th.text3, "Non attivo") };
+            let mut st = String::from(tr(label));
+            if on && port != 0 {
+                st = if roomy { format!("{st} · {} {port}", say("porta", "port")) } else { format!("{st} · {port}") };
             }
-            if self.svc == Some(i) {
-                p.rrect(rr.inset(3), 8, th.sel_soft);
-            }
-            let t = Rect::new(rr.x + 14, rr.cy() - 16, 32, 32);
-            p.rrect(t, 8, rgb(if s.ready { TILE[self.pane] } else { 0xAEAEB2 }));
-            p.text_center(t, th.fs, &initial(s.name), rgb(0xFFFFFF), Weight::Bold);
-            let on = self.reg.is_on(s.id);
-            let port = self.reg.port(s.id);
-            let right = (if s.ready { 14 + 38 + 8 } else { 14 }) + if roomy { 28 } else { 0 };
-            p.text_fit(rr.x + 58, rr.y + 8, th.fs, s.name, th.text, rr.w - 58 - right, Weight::Medium);
-            let (dot, label) = if !s.ready { (th.text3, "In arrivo") } else if on { (th.green, "Attivo") } else { (th.red, "Non attivo") };
-            p.circle(rr.x + 63, rr.y + 10 + th.fs + th.fs_small / 2 + 1, 4, dot);
-            let st = if roomy {
-                if on && port != 0 { format!("{} · {} {port} · {}", tr(label), say("porta", "port"), s.about) } else { format!("{} · {}", tr(label), s.about) }
-            } else if on && port != 0 {
-                format!("{} · {port}", tr(label))
-            } else {
-                String::from(tr(label))
-            };
-            p.text_fit(rr.x + 74, rr.y + 10 + th.fs, th.fs_small, &st, th.text2, rr.w - 74 - right, Weight::Regular);
-            self.hits.area(rr, PICK + i as u16);
-            let mut x = rr.r() - 14;
             if roomy {
-                // «i» a destra: apre la scheda del servizio.
-                let ic = Rect::new(x - 20, rr.cy() - 10, 20, 20);
+                st = format!("{st} · {}", tr(s.about));
+            }
+            // «i» apre la scheda del servizio, l'interruttore lo accende.
+            let fine = Fine::Posto(if s.ready { 38 } else { 0 } + if roomy { 28 } else { 0 });
+            Riga::new(s.name, st).segno(Segno::Sigla(initial(s.name), rgb(if s.ready { TILE[self.pane] } else { 0xAEAEB2 }))).punto(Some(dot)).fine(fine).scelta(self.svc == Some(i))
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (&(r, c), &i) in zone.iter().zip(&list) {
+            let s = &services::CATALOG[i];
+            self.hits.area(r, PICK + i as u16);
+            if roomy {
+                let ic = Rect::new(c.r() - 20, c.cy() - 10, 20, 20);
                 p.ring(ic.cx(), ic.cy(), 9, 1, th.text3);
-                p.text_center(ic, th.fs_small, "i", th.text3, Weight::Medium);
-                x = ic.x - 8;
+                p.text_center(ic, th.fs_small, "i", th.text3, Weight::Regular);
             }
             if s.ready {
-                let tg = Rect::new(x - 38, rr.y, 38, rr.h);
-                ui::toggle(p, tg, on, &th);
+                let tg = Rect::new(c.x, c.y, 38, c.h);
+                ui::toggle(p, tg, self.reg.is_on(s.id), &th);
                 self.hits.area(tg, SVC + i as u16);
             }
         }
-        y += g.h + 12;
+        y = sotto - 4;
         match self.svc.filter(|&i| services::CATALOG[i].cat == cat) {
             Some(i) => self.service_card(cx, p, area, y, i),
-            None => {
-                p.text_fit(area.x + 4, y, th.fs_small, "Scegli un servizio per vedere i dettagli.", th.text3, area.w - 8, Weight::Regular);
-                y + th.fs_small * 2
-            }
+            None => gruppo::nota(p, area.x, y, area.w, "Scegli un servizio per vedere i dettagli.", &th),
         }
     }
 
@@ -941,13 +964,13 @@ impl Server {
             let msg = if s.ready { "Non ancora collegato: questo interruttore non accende il servizio." } else { "Non ancora disponibile: il servizio è in lavorazione e non si può accendere." };
             let msg = wrap(p, g.w - 28, th.fs_small, tr(msg));
             for l in &msg {
-                p.text_raw(g.x + 14, yy, th.fs_small, l, rgb(0xD9813B), Face::Ui, Weight::Medium);
+                p.text_raw(g.x + 14, yy, th.fs_small, l, rgb(0xD9813B), Face::Ui, Weight::Regular);
                 yy += lh;
             }
             return g.b() + 12;
         }
         if s.port != 0 {
-            p.text_m(g.x + 14, yy, th.fs_small, "PORTA", th.text2);
+            ui::occhiello(p, g.x + 14, yy, g.w - 28, "Porta", &th);
             yy += th.fs_small + 8;
             let fr = Rect::new(g.x + 14, yy, 90, 30);
             field(p, &th, &mut self.hits, fr, &self.fields[4], "Porta", self.focus == Some(4), false, F_BASE + 4);
@@ -957,6 +980,7 @@ impl Server {
                 let (bx, by) = if two { (g.x + 14, yy + 38) } else { (fr.r() + 8 + 96 + 8, yy + 1) };
                 button(p, &th, &mut self.hits, Rect::new(bx, by, 140, 28), &lab, false, PORT_DEF);
             }
+            yy += 42 + if two && port != s.port { 36 } else { 0 };
         }
         for l in &vpn_msg {
             p.text_raw(g.x + 14, yy, th.fs_small, l, th.text2, Face::Ui, Weight::Regular);
@@ -966,7 +990,7 @@ impl Server {
             yy += 8;
         }
         if enforced(s.id) {
-            p.text_m(g.x + 14, yy, th.fs_small, "CHI PUÒ USARLO", th.text2);
+            ui::occhiello(p, g.x + 14, yy, g.w - 28, "Chi può usarlo", &th);
             yy += th.fs_small + 8;
             p.text_fit(g.x + 14, yy, th.fs_small, tr("Nessuno scelto: lo possono usare tutti."), th.text2, g.w - 28, Weight::Regular);
             yy += lh + 6;
@@ -981,13 +1005,13 @@ impl Server {
             }
             yy += 8;
         }
-        if let Some(n) = hn {
-            p.text_m(g.x + 14, yy, th.fs_small, "ABBINAMENTO", th.text2);
+        if hn.is_some() {
+            ui::occhiello(p, g.x + 14, yy, g.w - 28, "Abbinamento", &th);
             yy += th.fs_small + 8;
             if let Some((name, code)) = pend {
                 let msg = format!("«{}» {} {:06}. {}", name, tr("chiede di abbinarsi. Codice:"), code, tr("Se è lo stesso sullo schermo dell'altro NAS, abbina."));
                 for l in wrap(p, g.w - 28, th.fs_small, &msg) {
-                    p.text_raw(g.x + 14, yy, th.fs_small, &l, th.text, Face::Ui, Weight::Medium);
+                    p.text_raw(g.x + 14, yy, th.fs_small, &l, th.text, Face::Ui, Weight::Regular);
                     yy += lh;
                 }
                 yy += 6;
@@ -1013,82 +1037,43 @@ impl Server {
 
     fn page_users(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32) -> i32 {
         let th = *cx.th;
-        let rh = th.row_h + 22;
         let roomy = self.wide_enough(area);
-        let n = self.acc.users().len() as i32;
-        let g = Rect::new(area.x, y, area.w, rh * n);
-        ui::group(p, g, &th);
-        for (k, u) in self.acc.users().iter().enumerate() {
-            let rr = Rect::new(g.x, g.y + k as i32 * rh, g.w, rh);
-            if k > 0 {
-                sep(p, &th, g, rr.y);
-            }
-            if self.sel == Some(u.uid) {
-                p.rrect(rr.inset(3), 8, th.sel_soft);
-            }
-            let c = rgb(COLORS[(u.uid % 6) as usize]);
-            p.circle(rr.x + 30, rr.cy(), 15, if u.disabled { th.text3 } else { c });
-            p.text_center(Rect::new(rr.x + 15, rr.cy() - 15, 30, 30), th.fs, &initial(&u.name), rgb(0xFFFFFF), Weight::Bold);
-            let mut right = rr.r() - 14;
-            let mut pills = 0;
-            if roomy {
-                for (txt, col, on) in [("Disattivato", th.red, u.disabled), ("Amministratore", th.accent, u.admin)] {
-                    if on {
-                        let w = pill(p, &th, Rect::new(rr.x, rr.y, right - rr.x, rr.h), tr(txt), col);
-                        right -= w + 6;
-                        pills += w + 6;
-                    }
-                }
-            }
-            p.text_fit(rr.x + 58, rr.y + 8, th.fs, &u.name, th.text, rr.w - 72 - pills, Weight::Medium);
-            let mut sub: Vec<&str> = Vec::new();
-            if !roomy && u.admin {
-                sub.push(tr("Amministratore"));
-            }
-            if !roomy && u.disabled {
-                sub.push(tr("Disattivato"));
-            }
-            sub.push(tr(if u.has_password() { "Password impostata" } else { "Senza password" }));
-            p.text_fit(rr.x + 58, rr.y + 10 + th.fs, th.fs_small, &sub.join(" · "), th.text2, rr.w - 72 - pills, Weight::Regular);
-            self.hits.area(rr, USR + (u.uid - 1000).min(90) as u16);
+        let v: Vec<Riga> = self.acc.users().iter().map(|u| {
+            let pillole = [("Disattivato", th.red, u.disabled), ("Amministratore", th.accent, u.admin)].into_iter().filter(|q| q.2).map(|q| (q.0.into(), q.1)).collect();
+            let c = if u.disabled { th.text3 } else { rgb(COLORS[(u.uid % 6) as usize]) };
+            Riga::new(&u.name, if u.has_password() { "Password impostata" } else { "Senza password" }).vera().segno(Segno::Sigla(initial(&u.name), c)).fine(Fine::Pillole(pillole)).scelta(self.sel == Some(u.uid))
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (z, u) in zone.iter().zip(self.acc.users()) {
+            self.hits.area(z.0, USR + (u.uid - 1000).min(90) as u16);
         }
-        y += g.h + 10;
         // Utente ospite: accesso senza password (qui: sola lettura nelle condivisioni).
-        let gr = Rect::new(area.x, y, area.w, rh);
-        ui::group(p, gr, &th);
-        p.circle(gr.x + 30, gr.cy(), 15, th.text3);
-        draw_sym(p, cx.icons, Sym::User, Rect::new(gr.x + 20, gr.cy() - 10, 20, 20), rgb(0xFFFFFF));
-        p.text_fit(gr.x + 58, gr.y + 8, th.fs, "Utente ospite", th.text, gr.w - 72, Weight::Medium);
-        p.text_fit(gr.x + 58, gr.y + 10 + th.fs, th.fs_small, "Non può entrare nel sistema: vede solo le condivisioni aperte agli ospiti", th.text2, gr.w - 72, Weight::Regular);
-        y += gr.h + 14;
+        let v = [Riga::new("Utente ospite", "Non può entrare nel sistema: vede solo le condivisioni aperte agli ospiti").segno(Segno::Tessera(Sym::User, th.text3))];
+        y = gruppo::righe(p, cx.icons, (area.x, sotto - 6, area.w), &v, &th).1;
         // Azioni sull'utente scelto.
         if let Some((adm, off)) = self.sel.and_then(|u| self.acc.user(u)).map(|u| (u.admin, u.disabled)) {
             let acts = [(if adm { "Togli amministratore" } else { "Rendi amministratore" }, ADMIN), (if off { "Riattiva" } else { "Disattiva" }, OFF), ("Elimina", DEL)];
             let bw = (area.w - 24) / 3;
             for (k, (l, id)) in acts.iter().enumerate() {
                 let b = if roomy { Rect::new(area.x + k as i32 * (bw + 12), y, bw, 30) } else { Rect::new(area.x, y + k as i32 * 38, area.w, 30) };
-                if *id == DEL && self.confirm == Some(DEL) {
-                    p.rrect(b, 6, th.red);
-                    p.text_center(b, th.fs, "Premi di nuovo: elimina", rgb(0xFFFFFF), Weight::Medium);
-                    self.hits.area(b, DEL);
-                } else {
-                    button(p, &th, &mut self.hits, b, l, false, *id);
-                }
+                let sicuro = *id == DEL && self.confirm == Some(DEL);
+                ui::tasto(p, b, if sicuro { "Premi di nuovo: elimina" } else { l }, if sicuro { ui::Peso::Grave } else { ui::Peso::Normale }, false, &th);
+                self.hits.area(b, *id);
             }
             y += if roomy { 46 } else { 38 * 3 + 8 };
         }
         // Nuovo utente / nuova password.
-        let g = Rect::new(area.x, y, area.w, if roomy { 116 } else { 150 });
+        y = gruppo::titolo(p, area.x, y, area.w, "Nuovo utente o nuova password", &th);
+        let g = Rect::new(area.x, y, area.w, if roomy { 96 } else { 130 });
         ui::group(p, g, &th);
-        p.text_fit(g.x + 14, g.y + 10, th.fs_small, "NUOVO UTENTE O NUOVA PASSWORD", th.text2, g.w - 28, Weight::Medium);
         let fw = if roomy { (g.w - 28 - 12) / 2 } else { g.w - 28 };
         for (k, hint) in [(0u8, "Nome"), (1, "Password")] {
-            let fr = if roomy { Rect::new(g.x + 14 + k as i32 * (fw + 12), g.y + 34, fw, 30) } else { Rect::new(g.x + 14, g.y + 34 + k as i32 * 36, fw, 30) };
+            let fr = if roomy { Rect::new(g.x + 14 + k as i32 * (fw + 12), g.y + 14, fw, 30) } else { Rect::new(g.x + 14, g.y + 14 + k as i32 * 36, fw, 30) };
             field(p, &th, &mut self.hits, fr, &self.fields[k as usize], tr(hint), self.focus == Some(k), k == 1, F_BASE + k as u16);
         }
         if roomy {
-            button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - 150, g.y + 76, 150, 28), "Crea utente", true, ADD);
-            button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - 150 - 160, g.y + 76, 150, 28), "Cambia password", false, NEWPW);
+            button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - 150, g.b() - 40, 150, 28), "Crea utente", true, ADD);
+            button(p, &th, &mut self.hits, Rect::new(g.r() - 14 - 150 - 160, g.b() - 40, 150, 28), "Cambia password", false, NEWPW);
         } else {
             let bw = (g.w - 28 - 8) / 2;
             button(p, &th, &mut self.hits, Rect::new(g.x + 14, g.b() - 40, bw, 28), "Cambia password", false, NEWPW);
@@ -1114,6 +1099,9 @@ impl App for Server {
     fn typing(&self) -> bool {
         self.focus.is_some()
     }
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        self.fields.iter_mut().collect()
+    }
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && k == Key::Char('n')
     }
@@ -1126,11 +1114,11 @@ impl App for Server {
             self.nets = net::schede().iter().map(|s| (s.nome.clone(), net::ip(s.ip))).collect();
             self.nets_t = cx.now_ms.max(1);
         }
-        let sb = if self.wide { ui::LATO } else { 0 };
+        let sb = ui::larghi(p, r.w, [self.wide && !self.chiusa, false])[0];
         let x0 = r.x + sb;
         let area0 = Rect::new(x0, r.y, r.r() - x0, r.h);
-        if self.wide {
-            self.draw_side(cx, p, r);
+        if sb > 0 {
+            self.draw_side(cx, p, Rect { w: sb, ..r });
         }
         self.side = self.hits.0.len();
         let area = area0.inset_xy(if self.wide { 20 } else { 12 }, 12);
@@ -1148,7 +1136,7 @@ impl App for Server {
         if !self.note.is_empty() {
             let t = *self.said.get_or_insert(cx.now_ms);
             if cx.now_ms.wrapping_sub(t) < SAID {
-                ui::notice(p, r, &self.note, &th);
+                ui::biglietto(p, r, &self.note, false, &th);
             } else {
                 self.note.clear();
                 self.said = None;
@@ -1240,7 +1228,11 @@ impl App for Server {
         for (i, n) in NAMES.iter().enumerate() {
             v.push(MenuItem::new(n, "", M_GO + i as u16).on(self.pane == i && (self.wide || !self.list)));
         }
+        v.extend([MenuItem::sep(), MenuItem::new("Barra laterale", "F9", M_SIDE).on(self.barra_su())]);
         alloc::vec![("Server", v)]
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [Some((M_SIDE, self.barra_su())), None, None]
     }
     fn head(&self) -> Vec<MenuItem> {
         // Non dipende dalla larghezza: l'intestazione si disegna prima della pagina.
@@ -1253,6 +1245,8 @@ impl App for Server {
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         self.touched = true;
         match id {
+            M_SIDE if self.wide => self.chiusa = !self.chiusa,
+            M_SIDE => self.list = !self.list,
             M_NEWU => {
                 self.go_pane(8);
                 self.focus = Some(0);

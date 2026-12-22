@@ -30,13 +30,16 @@ if [[ ${VIRGL:-0} == 1 ]]; then
 fi
 
 rm -f -- "$LOG" "$ERR"
-rc=0
 timeout "$LIMIT" "${WRAPPER[@]}" qemu-system-x86_64 \
     -machine q35 -m 512M -vga none -device "$GPU" "${DISPLAY_ARGS[@]}" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$CODE" \
     -drive "if=pflash,format=raw,unit=1,file=$VARS_COPY" \
-    -boot order=d -cdrom "$ISO" -no-reboot -serial "file:$LOG" >"$ERR" 2>&1 || rc=$?
-if (( rc != 0 && rc != 124 )); then cat "$ERR" >&2; exit "$rc"; fi
+    -boot order=d -cdrom "$ISO" -no-reboot -serial "file:$LOG" >"$ERR" 2>&1 &
+PID=$!
+# Senza dischi la ISO apre l'installazione: da lì in poi non c'è altro da guardare.
+while kill -0 "$PID" 2>/dev/null && ! grep -Eqs '\[ok\] installazione aperta|\[PANIC\]|\[ECCEZIONE\]' "$LOG"; do sleep 1; done
+kill "$PID" 2>/dev/null || true
+wait "$PID" 2>/dev/null || true
 if [[ ! -s "$LOG" ]]; then cat "$ERR" >&2; echo "Log seriale vuoto: $LOG" >&2; exit 1; fi
 
 fail=0
@@ -45,8 +48,8 @@ check() {
     else printf 'FALLITO %s\n' "$1"; fail=1; fi
 }
 check "[ok] virtio-gpu: schermo legato al buffer di lavoro"
-check "[mk] gpu-virtio pronto"
-check "[ok] scrivania configurata"
+check "[mk] schermo pronto"
+check "[ok] installazione aperta"
 if [[ ${VIRGL:-0} == 1 ]]; then check "[ok] virtio-gpu 3D: contesto virgl"; fi
 if grep -Eq '\[PANIC\]|\[ECCEZIONE\]' "$LOG"; then echo "FALLITO: panic o eccezione"; fail=1; fi
 printf 'Seriale: %s\nMessaggi QEMU: %s\n' "$LOG" "$ERR"

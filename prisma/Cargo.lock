@@ -3,5 +3,17 @@
 version = 4
 
 [[package]]
+name = "haiku-voce"
+version = "0.1.0"
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
+
+[[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "haiku-voce",
+ "hvideo",
+]

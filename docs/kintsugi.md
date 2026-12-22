@@ -72,7 +72,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Lettura preferita dalla copia veloce | md RAID "write-mostly" | Il mirror HDD + SSD va alla velocità dell'SSD |
 | Argon2id | RFC 9106, vincitore della Password Hashing Competition | Attacchi a dizionario costosi in memoria |
 | Cassaforte: chiave per file (madre + nonce), nomi cifrati, regola dei 'rename' tra chiavi diverse | fscrypt v2 (Linux), APFS (chiavi per file) | Cartelle e singoli file con passphrase propria, anche in un volume non cifrato |
-| BLAKE3 a 4 corsie SIMD, lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
+| BLAKE3, XChaCha20 e parità con AVX2 (o SSE2), lavoro dei record su più thread | Progetto BLAKE3 | Throughput che scala con i core |
 
 ### Cosa abbiamo scartato e perché
 
@@ -97,7 +97,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
   - txg e GUID del pool;
   - l'indice del dispositivo nel pool;
   - il puntatore all'albero meta;
-  - per ogni dispositivo: la taglia e la radice della space map;
+  - per ogni dispositivo: la taglia, la radice della space map e lo stato (tolto, di scorta, in ricostruzione, mappa incompleta, in uscita);
   - un BLAKE3 di sé stesso.
 - **Puntatore di blocco (da 95 a 158 byte).**
   - Indirizzi: da 1 a 8 DVA (dispositivo, blocco): le copie di un mirror o le colonne di una stripe; numero di colonne di parità.
@@ -150,6 +150,21 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Mirror 1-3 copie su dischi di taglie diverse, montaggio degradato | Fatto | `mixed_sizes_failed_disk_degraded_and_resilver` |
 | Auto-riparazione in lettura e scrub | Fatto | `bitrot_on_mirror_is_healed` |
 | Sostituzione del disco con ricostruzione (resilver) | Fatto | come sopra |
+| Disco di scorta che entra al posto di quello rotto | Fatto | `a_spare_takes_the_place_of_a_dead_disk`, `power_loss_while_a_spare_goes_in` |
+| Togliere un disco che manca senza metterne uno nuovo (`remove_missing`) | Fatto | `a_missing_disk_can_go_without_a_new_one`, `a_missing_disk_with_the_only_copy_stays` |
+| Uscita di un disco a passi (`start_remove`), ripresa dopo un riavvio, con ripensamento (`cancel_remove`) | Fatto | `a_disk_leaves_in_steps_while_the_pool_is_used`, `a_leaving_disk_can_stay`, `power_loss_while_a_disk_leaves` |
+| Verifica e ricostruzione a passi (`start_pass`, `pass_step`), alberi compresi, con il pool in uso; la ricostruzione riparte dopo un riavvio | Fatto | `random_ops_raid_tiering_resize`, `trees_are_read_in_steps_while_files_change`, `a_map_is_rebuilt_in_steps` |
+| Sostituzione di un disco che manca: ricostruzione, copie finite sullo stesso disco separate di nuovo, spazio in più del disco nuovo usato subito | Fatto | `replacing_a_missing_disk_restores_full_redundancy`, `x86/scripts/test-kfs-sostituisci.sh` |
+| Cambio di protezione di un volume esistente (copie o parità), file e snapshot già scritti compresi | Fatto | `protection_of_an_existing_volume_can_change`, `changing_protection_without_space_keeps_the_data` |
+| Cambio di protezione a passi (`start_protection`), ripresa dopo un riavvio, con ripensamento; il volume dichiara sempre e solo ciò che regge davvero | Fatto | `protection_changes_in_steps_and_never_lies`, `protection_can_change_its_mind`, `power_loss_while_protection_changes` |
+| Recupero da un disco che cede: dopo la sostituzione il vecchio si legge ancora, solo per i blocchi che non stanno altrove, anche dopo un riavvio | Fatto | `a_replaced_disk_still_gives_what_it_can`, `a_dead_replaced_disk_is_dropped` |
+| Disco che si rompe a sistema acceso: il pool continua a leggere e salvare senza di lui | Fatto | `a_disk_that_dies_while_running_does_not_stop_the_pool`, `a_disk_can_die_at_any_write` (il disco muore a ogni scrittura possibile) |
+| Disco che torna dopo un guasto passeggero (cavo): mappa rifatta, blocchi e copie rimessi in pari | Fatto | `a_disk_that_comes_back_is_caught_up` |
+| Limite e spazio garantito per volume (`set_limits`), uso contato blocco per blocco | Fatto | `a_volume_stops_at_its_limit`, `a_volume_keeps_its_guaranteed_space` |
+| Pool pieno: ciò che non ci sta si rifiuta prima di accettarlo, e cancellare funziona sempre | Fatto | `a_full_pool_still_deletes`, `random_ops_on_a_full_pool` |
+| Nomi che non distinguono maiuscole né accenti composti o staccati, per volume, anche su uno già pieno (`set_nocase`, in Dischi «Ignora le maiuscole») | Fatto | `names_that_ignore_case`, `a_volume_starts_and_stops_ignoring_case`, `random_names_that_ignore_case`, `tests/fold.rs` |
+| Volume di sistema sigillato: impronta di tutto il contenuto uguale su ogni computer, firmata una volta nella release; si legge soltanto, e solo se la firma è buona (`seal_volume`, `check_seal`) | Fatto | `kintsugi/tests/seal.rs` (1500 volumi contraffatti), `volume_sigillato_dallo_slot`, `x86/scripts/test-sigillo.sh` |
+| Regole di accesso (ACL, diritti di NFSv4) su file e cartelle, ereditate da ciò che c'è, che nasce e che arriva | Fatto | `access_rules_inherit_and_persist`, `random_access_rules_follow_the_folders`, in rete `x86/scripts/test-nas.sh` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
 | Riavvolgimento automatico alla transazione precedente | Fatto | `rewind_to_previous_transaction` |
@@ -183,6 +198,13 @@ La verifica completa riporta sempre 0 blocchi persi e 0 errori.
 - **Chiave di rilocazione.** Era solo l'indirizzo originale: un blocco nuovo nello stesso posto veniva rediretto. Ora è indirizzo + nascita. L'albero di Merkle l'aveva rilevato (`Corrupt`), mai restituendo dati sbagliati.
 - **TRIM dopo la ricostruzione della space map.** Poteva cancellare un blocco riallocato. Ora il TRIM tocca solo blocchi ancora liberi e la ricostruzione svuota la quarantena del disco.
 - **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
+- **Perdita di dati con blocchi condivisi e spostati.** I contatori dei blocchi condivisi (deduplica, reflink) usavano solo l'indirizzo. Un blocco condiviso spostato (rimozione, riduzione, tiering) libera il suo vecchio posto; se lì nasceva un file nuovo, cancellarlo poteva distruggere il blocco dell'altro, e verifica e rimozione saltavano uno dei due. Ora un blocco si riconosce da **indirizzo + nascita** ovunque (`BlockPtr::key`, test `shared_blocks_survive_reuse_of_their_old_address`). I contatori scritti dalle versioni precedenti si leggono ancora.
+- **Copie sullo stesso disco dopo una sostituzione.** Con un disco mancante, un volume a due copie le scriveva entrambe su quello rimasto e nessuno le separava più: sembrava protetto e non lo era. Ora la sostituzione e l'aggiunta di un disco le separano (`respread`).
+- **Un disco rotto a sistema acceso bloccava tutti i salvataggi.** La sua mappa dello spazio non si scriveva e la transazione falliva per tutto il pool, anche con uno specchio. Ora due scritture fallite di fila, o una barriera fallita, mettono il disco fuori e gli altri vanno avanti; l'ultimo disco non si butta mai fuori. Se nella transazione c'erano blocchi solo su quel disco (volumi senza protezione), `sync` lo dice con un errore: mai un salvataggio perso dato per buono.
+- **Verifica che contava riparazioni mai fatte.** I blocchi di un disco assente risultavano «riparati». Ora il rapporto distingue `repaired` da `weak` (copie che mancano finché non si sostituisce il disco).
+- **Blocchi riusati con una mappa incompleta.** Con un disco assente per un po' e una space map rovinata, i blocchi dei volumi non leggibili in quel momento risultavano liberi e si potevano sovrascrivere. Ora il disco resta segnato e lì non si alloca finché tutto non torna leggibile (`an_incomplete_map_never_reuses_blocks_that_may_come_back`).
+- **Ricostruzione interrotta e dimenticata.** Dopo uno spegnimento a metà sostituzione, le copie mancanti non si rifacevano. Ora lo stato è nel superblocco e il lavoro ricomincia al montaggio.
+- **Posti finiti.** Ogni disco tolto occupava per sempre uno dei 16 posti del pool. Ora il posto si riusa (`slots_of_removed_disks_are_reused`).
 - **Commit senza superblocco persistente.** Prima era considerato riuscito.
 - **Parità mai ricontrollata nello scrub.** Ora la stripe si ricostruisce in forma canonica e ogni colonna diversa si riscrive.
 - **Un dataset senza ridondanza bloccava tutto il pool.** Il montaggio pretendeva leggibile la radice di ogni dataset. Così, con due dischi mancanti su quattro, il dataset "root" a copia singola rendeva illeggibile anche un dataset RAID6 intatto; peggio, il pool tornava a una transazione vecchia in cui quella radice si leggeva ancora, perdendo le scritture successive. Ora, se mancano dischi, si monta l'ultima transazione e i dataset illeggibili finiscono in `Pool::damaged()` (rispondono `Corrupt`; il kernel li elenca nel registro). Senza dischi mancanti resta il ritorno indietro per le transazioni interrotte. Le space map ricostruite in questo stato possono non conoscere i blocchi dei dataset danneggiati: su quei dischi non si scrive per tutto il montaggio. Gc e rimozione dei dischi si rifiutano finché ci sono dataset danneggiati. Test: `raid6_survives_two_missing_disks_even_if_another_dataset_does_not`.
@@ -193,20 +215,32 @@ Host Xeon a 2,3 GHz con 4 core, disco in RAM, sei dischi da 512 MB (`cargo run -
 
 | Configurazione | 1 thread: scrittura / lettura | 4 thread: scrittura / lettura | File piccoli creati |
 |---|---|---|---|
-| Semplice | 318 / 342 MB/s | 688 / 590 MB/s | 257.000/s |
-| Compresso | 240 / 306 MB/s | 578 / 611 MB/s | 253.000/s |
-| Cifrato + compresso | 152 / 184 MB/s | 465 / 392 MB/s | 203.000/s |
-| Mirror 2 copie | 299 / 358 MB/s | 399 / 564 MB/s | 249.000/s |
-| RAID6 (4+2) | 269 / 383 MB/s | 356 / 539 MB/s | 253.000/s |
+| Semplice | 414 / 579 MB/s | 819 / 917 MB/s | 223.000/s |
+| Compresso | 411 / 673 MB/s | 752 / 1007 MB/s | 219.000/s |
+| Cifrato + compresso | 317 / 483 MB/s | 779 / 932 MB/s | 216.000/s |
+| Mirror 2 copie | 370 / 560 MB/s | 447 / 943 MB/s | 215.000/s |
+| RAID6 (4+2) | 399 / 639 MB/s | 494 / 929 MB/s | 213.000/s |
 
-- BLAKE3 con SSE2 a 4 corsie: 1024 MB/s per core (660 MB/s senza SIMD).
+Migliore di tre esecuzioni; tra l'una e l'altra i valori ballano anche del 20-30% (macchina virtuale condivisa).
+
+Le primitive da sole, su un core (stesso esempio, record da 64 KB):
+
+| | Via di base (SSE2 o portabile) | AVX2 |
+|---|---|---|
+| BLAKE3 | 1,0-1,4 GB/s | 2,5-3,0 GB/s |
+| BLAKE3 a pezzi di 4 KB | 0,5-0,6 GB/s | 1,1-1,5 GB/s |
+| XChaCha20 | 0,4 GB/s | 2,3-2,6 GB/s |
+| Doppia parità (4+2) | 1,1-1,3 GB/s | 10-15 GB/s |
+
+- **Scelta all'avvio** (`kintsugi/src/simd.rs`): AVX2 si usa se la CPU l'ha e il sistema l'ha acceso; altrimenti resta la via di base. I byte sono identici, quindi un disco passa da un PC all'altro. La riga del pool nel registro d'avvio dice quale è in uso.
+- **LZ**: dopo molte ricerche a vuoto il passo si allunga e le copie si confrontano otto byte alla volta. Formato invariato; su sorgenti, documenti e programmi comprime un po' meglio di prima (0,4-1,2 punti) ed è più veloce del 10-35%.
 - Argon2id predefinito (19 MiB, 2 passate): 30-40 ms per tentativo.
-- Sono costi della CPU, non del disco. Restano sequenziali: allocazione, codifica Reed-Solomon, inserimento nell'albero, copia nel disco in RAM.
+- Sono costi della CPU, non del disco. Restano sequenziali: allocazione, parità, inserimento nell'albero, copia nel disco in RAM.
 
 Margini noti:
 
-- AVX2/AVX-512 per BLAKE3 (serve rilevare la CPU all'avvio);
-- Reed-Solomon con tabelle SIMD;
+- copie in memoria: sono ormai più di metà del tempo dei file grandi non cifrati;
+- AVX-512, che il kernel oggi non accende;
 - commit concorrente di più dataset;
 - cache dei nodi con politica di sostituzione.
 
@@ -260,28 +294,64 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: dischi NVMe e AHCI (registro `blkdev`, #402) collegati tramite l'adattatore `BlkDisk` (`haiku_blk::Block` → `kintsugi::BlockDevice`, TRIM se dichiarato, classe SSD/HDD da IDENTIFY). Il pool di sistema si trova anche **dentro una partizione GPT** di tipo Kintsugi (`kintsugi::part`, lettore GPT `no_std` con CRC e copia di riserva). Regole all'avvio: si montano i pool trovati; se non ce ne sono, se ne crea uno su **un solo** dispositivo vuoto (partizione Kintsugi vuota o disco intero vuoto); dischi con dati sconosciuti non si toccano mai. Provato in QEMU con NVMe, AHCI con GPT creata da `sgdisk` (tabella intatta dopo) e disco SATA casuale (md5 invariato);
    - tabella GPT con partizioni Kintsugi;
    - fatto: dall'app Dischi (vista Pool) si aggiungono e tolgono dischi al pool di sistema montato, a caldo, e si fa verifica più TRIM (`kfs::add_disk`, `kfs::remove_disk`, `kfs::check`); `part::slot` dà il posto di un disco nel pool dal suo superblocco. Provato in QEMU, anche col riavvio;
+   - fatto: un disco che manca all'avvio si segnala nel registro e si sostituisce da Dischi (`kfs::replace_disk`); da lì si cambia anche la protezione di un volume (`kfs::protect`). Provato in QEMU con `x86/scripts/test-kfs-sostituisci.sh`: specchio con un disco solo, sostituzione col mouse, riavvio col solo disco nuovo senza blocchi persi;
+   - fatto: un disco che si rompe a sistema acceso esce dal pool, si segnala con un avviso sulla scrivania e si sostituisce da Dischi senza riavviare (stesso script, avvii 3 e 4). Salute SMART letta ogni ora, con avviso quando peggiora (`kfs::watch_health`);
+   - fatto: disco di scorta (`kfs::add_spare`): se un disco si rompe, all'avvio o a sistema acceso, la scorta prende il suo posto da sola e i dati si ricostruiscono (stesso script, avvii 5 e 6);
+   - fatto: verifica e ricostruzione vanno avanti in sottofondo, dal ciclo della scrivania: circa 4 ms per volta mentre si lavora, 40 ms a sistema fermo. Dopo l'avvio si controllano solo gli alberi dei metadati, anche loro in sottofondo: il tempo di avvio non cresce con i file (`Pool::start_trees`);
+   - fatto: un vecchio disco del pool che ricompare si riconosce dal GUID e non si scambia più per un membro;
+   - fatto: un disco che manca si toglie anche senza metterne uno nuovo (`kfs::remove_disk`): i dati si ricostruiscono sui dischi rimasti. Se qualche file era solo lì si rifiuta (stesso script, avvii 6 e 7);
+   - fatto: un disco sostituito resta riservato e si legge finché la ricostruzione non finisce, poi torna libero (`Pool::retired`; stesso script, avvii 13 e 14: volume senza copie, disco che non scrive più, nessun blocco perso);
+   - fatto: la protezione di un volume cambia in sottofondo, riprende dopo un riavvio e finché dura se ne può scegliere un'altra (`kfs::protect`; stesso script, avvii 10-12);
+   - fatto: un disco, sano o mancante, esce dal pool in sottofondo e l'uscita riprende dopo un riavvio; finché dura si può tenere (`kfs::keep_disk`). Stesso script, avvii 8 e 9;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
    - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
    - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
 2. **Parallelismo nel kernel**:
    - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
-   - da fare: AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset (il kernel oggi si compila senza istruzioni vettoriali).
+   - fatto: AVX2 per impronte, cifratura e parità, se la CPU lo ha (paragrafo 6);
+   - da fare: commit concorrente dei dataset.
 3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
-4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
+4. fatto: quote e spazio garantito per volume; regole di accesso (ACL); nomi senza maiuscole per volume; volume di sistema sigillato.
 5. **FDP/stream e ZNS** (allocazione per zone con append).
 6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
 7. **Deframmentazione in background** per HDD.
 
 ## 9. Limiti attuali, dichiarati
 
+- **Volumi sigillati (`src/seal.rs`):**
+  - la radice Merkle del pool non si può firmare una volta per tutti: contiene le posizioni dei blocchi, diverse su ogni disco. Il sigillo è quindi un elenco a parte: nome, tipo, permessi, regole, attributi e taglia di ogni voce, e un'impronta BLAKE3 per ogni record da 64 KB. Dipende solo dal contenuto. Le date non sono coperte;
+  - all'apertura si controllano la firma e l'elenco contro l'albero. I contenuti si controllano a ogni lettura (come fs-verity e l'SSV di APFS), quindi l'avvio non rilegge tutto. Finché il controllo non riesce il volume non si legge;
+  - chi ha il disco in mano può rifare tutte le impronte del pool ma non la firma: può solo far sparire il volume o renderlo illeggibile;
+  - il kernel copia nel volume `System` i file dello slot avviato (`/Kernel`, `/Firmware`), a pezzi e a sistema fermo, dopo un avvio sano. La copia nuova prende il posto della vecchia in una sola transazione (`replace_fs`). Se il sigillo non torna avvisa e la rifà;
+  - la firma (`boot/system.sig`) la fa `x86/scripts/mkseal.sh` con la chiave degli aggiornamenti. Un sistema compilato in casa, senza chiave, non ha il volume;
+  - volumi cifrati e cartelle protette non si sigillano;
+  - **limite:** il sistema si avvia ancora dallo slot FAT, che controlla GRUB (docs/secure-boot.md). Il volume è una copia verificata, non ancora ciò che si esegue.
+- **Nomi senza maiuscole (`src/fold.rs`):**
+  - la chiave di un nome nella cartella viene dalla sua forma ripiegata (confronto canonico senza maiuscole di Unicode), quindi una ricerca costa quanto prima. Il nome resta scritto come l'ha dato chi l'ha creato, e rinominare «foto» in «Foto» funziona;
+  - le tabelle sono quelle di Unicode 15.1 e fanno parte del formato su disco: non si rigenerano con un'altra versione. Un carattere nato dopo vale solo sé stesso;
+  - il cambio su un volume già pieno riscrive le cartelle in una sola transazione. Se due nomi si scontrano dice quali e non cambia niente. Le cartelle protette devono essere aperte. Gli snapshot tengono la regola che avevano;
+  - un kernel nato prima di questa funzione non la riconosce: su quel volume non troverebbe i file coi nomi giusti. L'invio (`send`) da un volume così usa un'altra firma, che un ricevente vecchio rifiuta.
+- **Regole di accesso (`src/acl.rs`):** una lista ordinata di «consenti» e «nega» per utente, gruppo o tutti; per ogni diritto vale la prima regola che corrisponde, e le proprie vengono prima delle ereditate. Stanno in una voce a parte dell'albero, e un bit nell'inode dice se ci sono: chi non le usa non paga letture in più.
+  - Oggi le applica solo l'accesso in rete (`Gate`: WebDAV e SFTP), dove possono solo restringere ciò che la condivisione concede. Sulla scrivania le app girano senza un utente finché manca ring 3 (docs/users.md).
+  - Cambiare le regole di una cartella riscrive quelle di tutto ciò che contiene. Si parte dall'alto: se ci si ferma a metà la cartella è già protetta, ma sotto restano regole vecchie finché non si ripete.
+  - Non ci sono le voci «proprietario» e «gruppo del file» di NFSv4, né i segni «solo file» o «un livello solo». Un file con più nomi (hard link) in cartelle diverse tiene le regole dell'ultima che le ha cambiate.
+  - Le regole restringono chi passa dal sistema: non cifrano. Chi porta via il disco legge tutto ciò che non sta in un volume o in una cassaforte cifrati.
+- **Limiti dei volumi:** contano i file e l'albero di adesso, compressi; copie, parità e ciò che tengono solo gli snapshot restano fuori (come `refquota` di ZFS). Gli snapshot di un volume quindi possono occupare il pool oltre il suo limite. Un volume nato prima di questa funzione si conta quando riceve il primo limite, in un colpo solo. Lo spazio garantito si controlla quando lo si chiede e a ogni scrittura degli altri volumi, non quando si toglie o si riduce un disco. Un flusso ricevuto (`receive`) non si ferma al limite.
+- **Pool quasi pieno:** ogni record vuole un posto contiguo (fino a 68 KB). Se lo spazio libero è a pezzetti la scrittura si rifiuta anche se la somma basterebbe; manca la compattazione. Un sessantaquattresimo del pool (al massimo 64 MB) resta sempre libero per poter chiudere le transazioni.
 - **Errori di I/O durante il commit:** lo stato in memoria non è più affidabile. Si rimonta, e il disco è sempre coerente.
 - **Rename:** controlla i cicli risalendo i genitori.
 - **Symlink:** `lookup` non li segue (`readlink` sì).
 - **Concorrenza:** le operazioni sul pool sono di un thread alla volta (il pool non è `Sync`). Al loro interno il lavoro pesante si divide sull'esecutore.
 - **Rimozione di un disco da un RAID largo quanto il pool:** si fa; i blocchi toccati diventano più stretti e restano così anche se poi si aggiunge un disco. Si riallargano solo con una riscrittura dei file. Rifiutata solo se lo spazio non basta (`NoSpace`).
 - **Tabella di rilocazione:** sta in memoria (circa 24 byte per blocco spostato). Si svuota da sola quando i blocchi spostati vengono riscritti o liberati.
+- **Cambio di protezione:** i blocchi già scritti non cambiano indirizzo logico (così le snapshot restano intatte): la nuova disposizione sta in una tabella tenuta in memoria, che cresce con i blocchi convertiti e cala quando i file si riscrivono. Va avanti in sottofondo. Un volume per volta, e non mentre un disco esce o si ricostruisce. Se lo spazio finisce a metà (si tiene da parte 1/64 del pool, al massimo 64 MB) i dati restano leggibili e il volume dichiara ancora la protezione di prima; i blocchi già convertiti restano convertiti. Con un disco mancante Dischi lo rifiuta.
 - **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
+- **Verifica e ricostruzione:** la coda dei record da controllare sta in memoria (circa 100 byte per record). Dopo un riavvio la ricostruzione ricomincia da capo, ma riscrive solo ciò che manca. Anche i metadati si leggono a passi: ciò che cambia nel frattempo si riguarda alla fine. Restano in un colpo solo la riscrittura dell'albero del pool alla fine di una ricostruzione e la lettura della mappa di ogni disco (32 MB per TB).
+- **Disco nuovo o tornato:** la sua mappa la fa la visita degli alberi. Fino ad allora i blocchi nuovi vanno solo sugli altri dischi (come quando il disco mancava) e si separano subito dopo; se dei metadati sono persi il disco aspetta il giro dopo. La mappa si fa ancora tutta in una volta quando non c'è un altro disco su cui scrivere, quando un volume è illeggibile e quando si ridimensiona un disco.
+- **Togliere un disco (sano o mancante):** va avanti in sottofondo; prima di uscire gli alberi si riguardano, sempre a passi, finché sul disco non resta niente. Uno per volta. Con meno dischi delle copie, le copie in più finiscono sullo stesso disco: tornano separate aggiungendone uno.
+- **Disco di scorta:** entra solo se è grande almeno quanto il disco rotto; con nessuna copia o parità si salva solo ciò che il disco rotto fa ancora leggere.
+- **Recupero da un disco che cede:** il disco vecchio va lasciato collegato fino alla fine della ricostruzione. Dopo 8 letture fallite di fila si considera morto. I blocchi nelle zone illeggibili, senza altre copie, restano persi.
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
 - **Sale dei nomi dei dataset cifrati:** è sigillato con la chiave. I separatori dei nodi interni rivelano le impronte di alcuni nomi, che sono però indovinabili solo con la chiave.
 - **Prestazioni su hardware reale:** non misurate.
@@ -300,7 +370,7 @@ Richiesta di Ivan: file system all'avanguardia per NAS, uso personale e professi
 |---|---|---|
 | Integrità, snapshot, RAID, auto-riparazione, backup (NAS) | Fatto | §3-§5 |
 | Dischi aggiunti, tolti, ridotti, ingranditi a caldo | Fatto | `add_device`, `remove_device`, `resize_device`, app Dischi |
-| Volumi senza taglia fissa | In parte | I dataset condividono il pool e crescono da soli. Mancano quota e riserva per volume |
+| Volumi senza taglia fissa | Fatto | I dataset condividono il pool e crescono da soli, con limite e spazio garantito a scelta (`set_limits`, in Dischi «Spazio») |
 | Cifratura per volume | Fatto | passphrase per dataset, Argon2id |
 | Cifratura per cartella e per file | Fatto (questa PR) | cassaforti, `tests/vault.rs` |
 | Cifratura di tutto | Da fare | chiave di pool che avvolge le chiavi dei volumi e cifra l'albero meta. **Decisione di Ivan (09/12/2026): cifratura a scelta**, il disco nasce in chiaro e l'utente cifra pool, volumi, cartelle o file quando vuole |
@@ -338,4 +408,5 @@ KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience cra
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
 cargo run --release -p kintsugi --features std --example bench
 cd x86 && bash scripts/build.sh && bash scripts/test-qemu.sh   # nel kernel, con disco dati
+cd x86 && bash scripts/test-kfs-sostituisci.sh   # disco mancante sostituito dall'app Dischi (30 s)
 ```

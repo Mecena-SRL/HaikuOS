@@ -1,21 +1,24 @@
 //! Fotocamere e telefoni USB (PTP/MTP, classe 6) sul kernel x86-64. Il protocollo è nel crate
 //! `haiku-ptp`; qui ci sono il dispositivo acceso (`Ptp`, tenuto dall'host in `usbhid.rs`) e
 //! l'arrivo delle ultime foto nella scrivania (`Import`). **Mai scritture sul dispositivo.**
-//! Limiti: dispositivi presenti all'avvio, niente hub; un telefono va sbloccato e messo in
-//! "trasferimento file" prima, altrimenti non mostra memorie.
+//! Vanno bene all'avvio, a macchina accesa e dietro un hub. Un telefono va sbloccato e messo in
+//! "trasferimento file": finché non mostra memorie si riprova ogni tanto.
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use haiku_ptp::client::{Client, Error};
 use haiku_ptp::{PtpStr, FMT_EXIF_JPEG};
 use haiku_usb::atom::AtomId;
 use haiku_usb::compose::Unit;
 use haiku_usb::discover::Found;
+use haiku_usb::pipe::{Pipes, XferError};
+use haiku_usb::setup::Setup;
 
 use crate::blkdev::Dma;
-use crate::usbatom::{Out, Port};
-use crate::xhci::{Dev, Hc, Ring, EP_RING};
+use crate::usbatom::Port;
+use crate::xhci::{Dev, Hc, Ring, EP_RING, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Foto da portare nella scrivania: le più recenti. Ognuna decodificata pesa circa 5 MB.
 const PHOTOS: usize = 12;
@@ -26,14 +29,82 @@ const MAX_INFOS: usize = 400;
 const MAX_IDS: usize = 4096;
 /// Un telefono con migliaia di file può metterci qualche secondo a rispondere.
 const WAIT_US: u64 = 8_000_000;
+/// All'apertura, che ferma chi collega: un dispositivo sano risponde subito.
+const OPEN_US: u64 = 2_000_000;
+/// Nessuna memoria (telefono bloccato): quando riprovare.
+const RETRY_US: u64 = 5_000_000;
 /// Buffer DMA: 64 KB allineati (ordine 4), un TRB non attraversa il confine.
 const DMA_ORDER: usize = 4;
 /// Memoria che deve restare libera dopo ogni passo.
 const SPARE: usize = 16 << 20;
 
+struct Out;
+
+impl Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        crate::console::puts(s);
+        Ok(())
+    }
+}
+
+/// I tubi di una fotocamera: EP0 e i due bulk, con i loro anelli e il buffer DMA.
+struct Tubes<'a> {
+    hc: &'a mut Hc,
+    d: &'a mut Dev,
+    eps: [u8; 2],
+    rings: &'a mut [Ring; 2],
+    buf: &'a mut Dma,
+    wait: u64,
+}
+
+fn dci(ep: u8) -> u32 {
+    2 * (ep & 0xF) as u32 + (ep >> 7) as u32
+}
+
+impl Tubes<'_> {
+    fn bulk(&mut self, ep: u8, len: usize) -> Result<usize, XferError> {
+        let k = self.eps.iter().position(|&e| e == ep).ok_or(XferError::Io)?;
+        let (slot, target) = (self.d.slot, dci(ep));
+        self.rings[k].push(self.buf.phys, len as u32, TRB_NORMAL << 10 | ISP | IOC);
+        self.hc.ring_db(slot, target);
+        let mine = |e: &crate::xhci::Event| e.kind() == EVT_TRANSFER && e.slot() == slot && e.ep() == target;
+        let e = self.hc.wait(self.wait, mine).ok_or(XferError::Timeout)?;
+        match e.code() {
+            1 | 13 => Ok(len.saturating_sub((e.status & 0xFF_FFFF) as usize)),
+            6 => Err(XferError::Stall),
+            _ => Err(XferError::Io),
+        }
+    }
+}
+
+impl Pipes for Tubes<'_> {
+    fn control(&mut self, s: Setup, data: &mut [u8]) -> Result<usize, XferError> {
+        Port::control(self.hc, self.d).control(s, data)
+    }
+    fn bulk_in(&mut self, ep: u8, data: &mut [u8]) -> Result<usize, XferError> {
+        let len = data.len().min(self.buf.len());
+        let n = self.bulk(ep, len)?.min(len);
+        data[..n].copy_from_slice(&self.buf.bytes()[..n]);
+        Ok(n)
+    }
+    fn bulk_out(&mut self, ep: u8, data: &[u8]) -> Result<usize, XferError> {
+        let len = data.len().min(self.buf.len());
+        self.buf.bytes()[..len].copy_from_slice(&data[..len]);
+        self.bulk(ep, len)
+    }
+    fn reset_endpoint(&mut self, ep: u8) -> Result<(), XferError> {
+        let k = self.eps.iter().position(|&e| e == ep).ok_or(XferError::Io)?;
+        if self.hc.reset_endpoint(self.d, dci(ep), &self.rings[k]) { Ok(()) } else { Err(XferError::Io) }
+    }
+}
+
 /// Una fotocamera accesa, con la sessione aperta.
 pub struct Ptp {
-    d: Dev,
+    pub d: Dev,
+    /// Numero progressivo: un dispositivo ricollegato è un altro.
+    pub id: u32,
+    /// Le sue foto sono già state elencate in questa sessione.
+    listed: bool,
     rings: [Ring; 2],
     eps: [u8; 2],
     buf: Dma,
@@ -94,9 +165,11 @@ pub fn open(hc: &mut Hc, mut d: Dev, f: &Found, u: &Unit) -> Result<Ptp, Dev> {
         return Err(d);
     };
     let work = alloc::vec![0u8; buf.len()];
-    let mut c = Ptp { d, rings, eps: [i.addr, o.addr], buf, work, client: Client::new(i.addr, o.addr, i.packet()), name: String::new() };
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let id = NEXT.fetch_add(1, Relaxed);
+    let mut c = Ptp { d, id, listed: false, rings, eps: [i.addr, o.addr], buf, work, client: Client::new(i.addr, o.addr, i.packet()), name: String::new() };
     let mut b = alloc::vec![0u8; 8192];
-    let r = c.with(hc, |k, p, w| {
+    let r = c.with(hc, OPEN_US, |k, p, w| {
         k.open(p, w)?;
         let i = k.device_info(p, w, &mut b)?;
         Ok((clean(i.model), i.is_mtp(), i.operations.len()))
@@ -115,20 +188,24 @@ pub fn open(hc: &mut Hc, mut d: Dev, f: &Found, u: &Unit) -> Result<Ptp, Dev> {
 }
 
 impl Ptp {
-    fn with<R>(&mut self, hc: &mut Hc, f: impl FnOnce(&mut Client, &mut Port, &mut [u8]) -> Result<R, Error>) -> Result<R, Error> {
+    fn with<R>(&mut self, hc: &mut Hc, wait: u64, f: impl FnOnce(&mut Client, &mut Tubes, &mut [u8]) -> Result<R, Error>) -> Result<R, Error> {
         let Ptp { d, rings, eps, buf, work, client, .. } = self;
-        let mut p = Port::new(hc, d, Some((*eps, rings)), (buf.phys, buf.len()), WAIT_US);
+        let mut p = Tubes { hc, d, eps: *eps, rings, buf, wait };
         f(client, &mut p, work)
     }
 
     /// Le foto più recenti. Si scende solo in `DCIM` e `Pictures` (lo standard delle fotocamere,
     /// DCF, e i telefoni Android), fino a tre livelli: il resto del telefono non si guarda.
-    fn photos(&mut self, hc: &mut Hc) -> Result<Vec<Photo>, Error> {
-        self.with(hc, |k, p, w| {
+    /// None: nessuna memoria, per ora.
+    fn photos(&mut self, hc: &mut Hc) -> Result<Option<Vec<Photo>>, Error> {
+        self.with(hc, WAIT_US, |k, p, w| {
             let mut ids = alloc::vec![0u32; MAX_IDS];
             let mut b = [0u8; 4096];
             let mut st = [0u32; 8];
             let n = k.storages(p, w, &mut st)?;
+            if n == 0 {
+                return Ok(None);
+            }
             let _ = writeln!(Out, "[ptp] memorie: {}", n);
             let mut out = Vec::new();
             let mut left = MAX_INFOS;
@@ -161,14 +238,14 @@ impl Ptp {
                     }
                 }
             }
-            Ok(out)
+            Ok(Some(out))
         })
     }
 
     fn read(&mut self, hc: &mut Hc, f: &Photo) -> Result<Vec<u8>, Error> {
         let mut v: Vec<u8> = Vec::new();
         v.try_reserve_exact(f.size as usize).map_err(|_| Error::TooBig)?;
-        self.with(hc, |k, p, w| {
+        self.with(hc, WAIT_US, |k, p, w| {
             k.read_object(p, f.handle, w, &mut |b| {
                 // La dimensione dichiarata è il limite: oltre, il dispositivo mente.
                 let ok = v.len() + b.len() <= f.size as usize;
@@ -185,56 +262,55 @@ impl Ptp {
 /// Arrivo delle foto nella scrivania, un passo per volta e solo a sistema fermo. Vale per una
 /// sessione: al cambio di persona si ricomincia (la cartella di prima è già stata tolta).
 pub struct Import {
-    /// Dispositivo (host e posto) in lavorazione, e i prossimi.
-    dev: Option<(usize, usize)>,
-    todo: Vec<(usize, usize)>,
+    /// Dispositivo in lavorazione, con il nome della sua cartella.
+    dev: Option<(u32, String)>,
     queue: Vec<Photo>,
     done: usize,
+    /// Non prima di questo momento (telefono che non mostra memorie).
+    at: u64,
 }
 
 impl Import {
     pub fn new() -> Import {
-        Import { dev: None, todo: crate::usbhid::ptp_list(), queue: Vec::new(), done: 0 }
+        crate::usbhid::ptps(|_, c| c.listed = false);
+        Import { dev: None, queue: Vec::new(), done: 0, at: 0 }
     }
 
     /// Un passo: elenco di un dispositivo, o una foto. Ritorna il modello e il numero di foto
     /// quando un dispositivo è finito.
     pub fn step(&mut self, fs: &mut haiku_desk::fs::Fs, now_min: u32) -> Option<(String, usize)> {
-        let Some((h, k)) = self.dev else {
-            let (h, k) = self.todo.pop()?;
-            match crate::usbhid::with_ptp(h, k, |hc, c| c.photos(hc))? {
-                Ok(mut v) => {
-                    let _ = writeln!(Out, "[ptp] foto trovate: {}", v.len());
-                    // La più recente per ultima: si prende dal fondo.
-                    v.sort_by(|a, b| (a.mtime, a.handle).cmp(&(b.mtime, b.handle)));
-                    v.drain(..v.len().saturating_sub(PHOTOS));
-                    (self.dev, self.queue, self.done) = (Some((h, k)), v, 0);
-                }
-                Err(e) => {
-                    let _ = writeln!(Out, "[ptp] elenco fallito ({:?})", e);
-                }
-            }
+        let Some((id, name)) = self.dev.clone() else {
+            self.list();
             return None;
         };
-        let name = crate::usbhid::with_ptp(h, k, |_, c| c.name.clone())?;
         let Some(f) = self.queue.pop() else {
             self.dev = None;
             return (self.done > 0).then_some((name, self.done));
         };
+        // Dispositivo ricollegato: le foto che ci sono già non si rileggono.
+        let dir = fs.mkdirs(fs.pictures, &name, now_min);
+        if fs.lookup(dir, &f.name).is_some() {
+            return None;
+        }
         if crate::mem::heap_free() < f.size as usize + SPARE {
             let _ = writeln!(Out, "[ptp] memoria insufficiente, mi fermo a {} foto", self.done);
             self.queue.clear();
             return None;
         }
         let t = crate::timer::now_us();
-        let data = match crate::usbhid::with_ptp(h, k, |hc, c| c.read(hc, &f))? {
-            Ok(v) => v,
-            Err(e) => {
+        let data = match crate::usbhid::with_ptp(id, |hc, c| c.read(hc, &f)) {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => {
                 let _ = writeln!(Out, "[ptp] {}: lettura fallita ({:?})", f.name, e);
-                // Conversazione persa (cavo staccato, stallo): le altre fallirebbero uguale.
+                // Conversazione persa (stallo, silenzio): le altre fallirebbero uguale.
                 if !matches!(e, Error::TooBig | Error::Ptp(haiku_ptp::Error::Response(_))) {
                     self.queue.clear();
                 }
+                return None;
+            }
+            // Staccato a metà: restano le foto già arrivate.
+            None => {
+                self.queue.clear();
                 return None;
             }
         };
@@ -243,10 +319,6 @@ impl Import {
         let need = prisma::probe::probe(&data).map_or(0, |i| i.w as usize * i.h as usize * 8);
         if crate::mem::heap_free() < need + SPARE {
             let _ = writeln!(Out, "[ptp] {}: troppo grande per la memoria libera", f.name);
-            return None;
-        }
-        let dir = fs.mkdirs(fs.pictures, &name, now_min);
-        if fs.lookup(dir, &f.name).is_some() {
             return None;
         }
         match haiku_desk::importa::import_photo(fs, dir, &f.name, &data, f.mtime) {
@@ -259,5 +331,35 @@ impl Import {
             }
         }
         None
+    }
+
+    /// Elenca le foto del prossimo dispositivo non ancora guardato.
+    fn list(&mut self) {
+        let now = crate::timer::now_us();
+        if now < self.at {
+            return;
+        }
+        let mut next = None;
+        crate::usbhid::ptps(|_, c| {
+            if !c.listed && next.is_none() {
+                next = Some(c.id);
+            }
+        });
+        let Some(id) = next else { return };
+        crate::usbhid::with_ptp(id, |hc, c| match c.photos(hc) {
+            Ok(Some(mut v)) => {
+                let _ = writeln!(Out, "[ptp] foto trovate: {}", v.len());
+                // La più recente per ultima: si prende dal fondo.
+                v.sort_by(|a, b| (a.mtime, a.handle).cmp(&(b.mtime, b.handle)));
+                v.drain(..v.len().saturating_sub(PHOTOS));
+                c.listed = true;
+                (self.dev, self.queue, self.done) = (Some((id, c.name.clone())), v, 0);
+            }
+            Ok(None) => self.at = now + RETRY_US,
+            Err(e) => {
+                let _ = writeln!(Out, "[ptp] elenco fallito ({:?})", e);
+                c.listed = true;
+            }
+        });
     }
 }

@@ -1,12 +1,16 @@
 //! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
 //! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP1/MP2/MP3 e Ogg Vorbis in lettura,
-//! con i tag (`tags`); pacchetti Opus (da WebM/Ogg) con `opus::OpusDecoder`.
+//! con i tag (`tags`); pacchetti Opus, AAC e ALAC da qualsiasi contenitore. `Stream` li suona tutti
+//! a pezzi, a 16 bit o alla profondità del file.
 //! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
 //! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
 //! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.
+pub mod aac;
 pub mod aiff;
+pub mod alac;
 pub mod dsp;
 pub mod flac;
+pub mod fx;
 pub mod math;
 pub mod mix;
 pub mod mp3;
@@ -15,13 +19,16 @@ pub mod phys;
 pub mod resample;
 pub mod sf2;
 pub mod sfz;
+mod stream;
 pub mod synth;
 pub mod tune;
 pub mod vorbis;
 pub mod wav;
 
+pub use stream::Stream;
+
 use crate::{Error, Pcm, Result};
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 
 /// Formati audio noti.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +39,8 @@ pub enum Format {
     Mp3,
     /// Ogg (Vorbis, Opus o FLAC dentro).
     Ogg,
+    /// Solo suono in un altro contenitore: M4A (AAC, Apple Lossless), MKA, AAC con ADTS.
+    Track,
 }
 
 /// Caratteristiche lette dall'intestazione, senza decodificare.
@@ -61,18 +70,20 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
         [b'O', b'g', b'g', b'S', ..] => Format::Ogg,
         [b'I', b'D', b'3', ..] => Format::Mp3,
         [0xFF, x, ..] if x & 0xE0 == 0xE0 && x & 0x06 != 0 => Format::Mp3,
+        _ if stream::only_sound(b) => Format::Track,
         _ => return None,
     })
 }
 
-/// Decodifica tutto il file in PCM i16.
+/// Decodifica tutto il file in PCM i16; di un filmato, il suono.
 pub fn decode(b: &[u8]) -> Result<Pcm> {
-    match sniff(b).ok_or(Error::Format)? {
-        Format::Wav => wav::decode(b),
-        Format::Aiff => aiff::decode(b),
-        Format::Flac => flac::decode(b),
-        Format::Mp3 => mp3::decode(b),
-        Format::Ogg => vorbis::decode(b),
+    match sniff(b) {
+        Some(Format::Wav) => wav::decode(b),
+        Some(Format::Aiff) => aiff::decode(b),
+        Some(Format::Flac) => flac::decode(b),
+        Some(Format::Mp3) => mp3::decode(b),
+        Some(Format::Ogg) if !stream::not_vorbis(b) => vorbis::decode(b),
+        _ => stream::decode(b),
     }
 }
 
@@ -83,7 +94,9 @@ pub fn meta(b: &[u8]) -> Result<Meta> {
         Format::Aiff => aiff::meta(b),
         Format::Flac => flac::meta(b),
         Format::Mp3 => mp3::meta(b),
+        Format::Ogg if stream::not_vorbis(b) => stream::ogg_meta(b),
         Format::Ogg => vorbis::meta(b),
+        Format::Track => stream::track_meta(b),
     }
 }
 
@@ -106,7 +119,10 @@ pub struct Tags {
 pub fn tags(b: &[u8]) -> Tags {
     match sniff(b) {
         Some(Format::Mp3) => mp3::tags(b),
+        Some(Format::Ogg) if stream::not_vorbis(b) => stream::ogg_tags(b),
         Some(Format::Ogg) => vorbis::tags(b),
+        Some(Format::Flac) => flac::tags(b),
+        Some(Format::Track) => stream::track_tags(b),
         _ => Tags::default(),
     }
 }
@@ -120,66 +136,7 @@ pub fn encode(p: &Pcm, f: Format) -> Result<Vec<u8>> {
         Format::Wav => Ok(wav::encode(p)),
         Format::Aiff => Ok(aiff::encode(p)),
         Format::Flac => flac::encode(p),
-        Format::Mp3 | Format::Ogg => Err(Error::Unsupported),
-    }
-}
-
-/// Lettura a pezzi per suonare senza decodificare tutto: MP3 e Vorbis un fotogramma
-/// alla volta, gli altri formati decodificati all'apertura e dati a blocchi.
-/// `B` tiene i byte del file (`&[u8]`, oppure `Vec<u8>` per un flusso indipendente).
-pub struct Stream<B: AsRef<[u8]>> {
-    pub rate: u32,
-    pub channels: u16,
-    /// Fotogrammi in tutto (0 se ignoti).
-    pub frames: u64,
-    src: Src<B>,
-}
-
-enum Src<B: AsRef<[u8]>> {
-    Mp3(Box<mp3::Mp3Decoder<B>>),
-    Vorbis(Box<vorbis::VorbisDecoder<B>>),
-    /// PCM già decodificato e prossimo fotogramma.
-    Pcm(Vec<i16>, usize),
-}
-
-impl<B: AsRef<[u8]>> Stream<B> {
-    pub fn open(b: B) -> Result<Stream<B>> {
-        let m = meta(b.as_ref())?;
-        let src = match sniff(b.as_ref()) {
-            Some(Format::Mp3) => Src::Mp3(Box::new(mp3::Mp3Decoder::new(b)?)),
-            Some(Format::Ogg) => Src::Vorbis(Box::new(vorbis::VorbisDecoder::new(b)?)),
-            _ => return Ok(Stream::pcm(decode(b.as_ref())?)),
-        };
-        Ok(Stream { rate: m.rate, channels: m.channels, frames: m.frames, src })
-    }
-
-    /// Flusso da PCM già in memoria.
-    pub fn pcm(p: Pcm) -> Stream<B> {
-        Stream { rate: p.rate, channels: p.channels, frames: p.frames() as u64, src: Src::Pcm(p.data, 0) }
-    }
-
-    /// Prossimi campioni interlacciati; `None` alla fine.
-    pub fn next_frame(&mut self) -> Option<&[i16]> {
-        let ch = self.channels.max(1) as usize;
-        match &mut self.src {
-            Src::Mp3(d) => d.next_frame(),
-            Src::Vorbis(d) => d.next_frame(),
-            Src::Pcm(d, i) => {
-                let a = (*i * ch).min(d.len());
-                let b = (a + 4096 * ch).min(d.len());
-                *i += 4096;
-                (a < b).then(|| &d[a..b])
-            }
-        }
-    }
-
-    /// Riparte dal fotogramma `t`.
-    pub fn seek(&mut self, t: u64) {
-        match &mut self.src {
-            Src::Mp3(d) => d.seek(t),
-            Src::Vorbis(d) => d.seek(t),
-            Src::Pcm(d, i) => *i = t.min((d.len() / self.channels.max(1) as usize) as u64) as usize,
-        }
+        Format::Mp3 | Format::Ogg | Format::Track => Err(Error::Unsupported),
     }
 }
 

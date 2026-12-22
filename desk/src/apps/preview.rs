@@ -5,7 +5,7 @@
 use crate::app::*;
 use crate::fs::{human_size, Fs, Id, Kind};
 use crate::geom::*;
-use crate::icons::{draw_app, draw_sym, Sym};
+use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
@@ -74,12 +74,15 @@ impl App for Preview {
     }
 
     /// Il pannello di Okular è la barra laterale: il suo tasto lo mette il sistema accanto ai cerchi.
-    fn lati(&self) -> [Option<(u16, bool)>; 2] {
-        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None]
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [self.doc.as_ref().map(|d| (624, d.side.is_some())), None, None]
     }
     /// Nei documenti Cerca sta nella casella del titolo (Ctrl+F).
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
         self.doc.as_ref().map(|d| d.cerca())
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.doc.as_mut()?.find.as_mut().map(|f| &mut f.text)
     }
     fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
         if let Some(d) = &mut self.doc {
@@ -133,7 +136,7 @@ impl App for Preview {
             }
         }
         let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) else {
-            p.text_center(main, th.fs_title, "Nessun documento", th.text3, Weight::Medium);
+            crate::ui::vuoto(p, cx.icons, main, Sym::Photo, "Nessun documento", "Apri una foto o un documento da File, o trascinalo qui.", None, &th);
             return;
         };
         let n = cx.fs.node(f).clone();
@@ -175,7 +178,7 @@ impl App for Preview {
             }
             _ => {
                 let k = 128.min(main.h / 2);
-                draw_app(p, cx.icons, file_icon(&n.kind, &n.name), Rect::new(main.cx() - k / 2, main.cy() - k, k, k));
+                draw_app(p, cx.icons, self.file.map_or(AppIcon::Doc, |f| icona_di(cx.fs, f)), Rect::new(main.cx() - k / 2, main.cy() - k, k, k));
                 p.text_center(Rect::new(main.x, main.cy() + 10, main.w, th.fs + 8), th.fs_title, &n.name, th.text, Weight::Bold);
                 let s = format!("{} — {}", n.type_name(), human_size(n.size));
                 p.text_center(Rect::new(main.x, main.cy() + 36, main.w, th.fs + 8), th.fs, &s, th.text2, Weight::Regular);
@@ -306,6 +309,7 @@ fn rot(b: &crate::paint::Bitmap, q: u8) -> crate::paint::Bitmap {
     let (w, h) = (b.w, b.h);
     let (nw, nh) = if q % 2 == 1 { (h, w) } else { (w, h) };
     let mut o = crate::paint::Bitmap::new(nw, nh, 0);
+    let px = &mut o.px[..];
     for y in 0..h {
         for x in 0..w {
             let (nx, ny) = match q % 4 {
@@ -314,7 +318,7 @@ fn rot(b: &crate::paint::Bitmap, q: u8) -> crate::paint::Bitmap {
                 3 => (y, w - 1 - x),
                 _ => (x, y),
             };
-            o.px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
+            px[(ny * nw + nx) as usize] = b.px[(y * w + x) as usize];
         }
     }
     o

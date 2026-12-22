@@ -14,7 +14,7 @@ torna da solo alla copia di prima. I dati delle persone (Kintsugi) non si toccan
 | GPT | Contenuto | Dimensione |
 |---|---|---|
 | 1 `EFI` | GRUB, `grub.cfg`, tema, `grubenv` (1 KB) | 256 MiB |
-| 2 `HAIKU-A` | FAT32: `boot/loader.elf`, `kernel.bin`, `kernel32.bin` | 128 MiB |
+| 2 `HAIKU-A` | FAT32: `boot/loader.elf`, `kernel.bin`, `kernel32.bin`, `nvfw.tar` (firmware delle schede) | 128 MiB |
 | 3 `HAIKU-B` | come A | 128 MiB |
 | 4 `HaikuOS` | Kintsugi: utenti, app, impostazioni | resto |
 
@@ -60,6 +60,9 @@ riuscito: la build N non è partita, sei sulla build M».
    file: `slot.tar` porta anche i `.sig`, firmati con la chiave ricavata dalla frase segreta (secure-boot.md). Coerente con [secure-boot.md](secure-boot.md) e con
    [firmware-sandbox.md](firmware-sandbox.md): il firmware chiuso resta nel suo modulo, firmato come il resto.
 
+5. `slot.tar` porta anche `boot/system.sig`: la firma, con la stessa chiave, del volume sigillato che il kernel fa
+   su Kintsugi con quei file (docs/kintsugi.md, «Volumi sigillati»). La build è dentro ciò che si firma.
+
 Trasporto: HTTPS del kernel (`tlsio.rs`, radici Mozilla). Il TLS protegge il canale, la firma
 protegge il contenuto: un mirror o una cache non fidata non può cambiare nulla.
 
@@ -71,7 +74,7 @@ protegge il contenuto: un mirror o una cache non fidata non può cambiare nulla.
 | Anteprima | `releases/download/anteprima/manifest.txt` (release fissa, sostituita a ogni build) |
 
 Differenziali: **v2**. Il manifest elencherà lo SHA-256 di ogni file; i file uguali si copiano
-dallo slot in uso e si scaricano solo gli altri. Con tre file da pochi MB oggi non conviene.
+dallo slot in uso e si scaricano solo gli altri. Con quattro file da pochi MB oggi non conviene.
 
 ## 6. Quando si scarica
 

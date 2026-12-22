@@ -588,10 +588,15 @@ dependencies = [
 
 [[package]]
 name = "haiku-cushion"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "haiku-mk",
+ "haiku-caps",
+ "hdraw",
 ]
+
+[[package]]
+name = "haiku-debpkg"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-desk"
@@ -606,6 +611,8 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-cushion",
+ "haiku-debpkg",
  "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
@@ -620,13 +627,20 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-scarta",
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haiku-wg",
+ "haudio",
+ "hdraw",
+ "hvideo",
  "prisma",
+ "sha2 0.10.9",
+ "suite",
  "web",
 ]
 
@@ -635,6 +649,7 @@ name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-blk",
  "haiku-gui",
  "kintsugi",
 ]
@@ -658,8 +673,7 @@ dependencies = [
 name = "haiku-fusion"
 version = "0.1.0"
 dependencies = [
- "haiku-mk",
- "haiku-profile",
+ "haiku-gpu",
 ]
 
 [[package]]
@@ -674,6 +688,15 @@ dependencies = [
 [[package]]
 name = "haiku-gpu"
 version = "0.1.0"
+
+[[package]]
+name = "haiku-gpudrv"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "haiku-nvgr",
+ "haiku-virtio",
+]
 
 [[package]]
 name = "haiku-gui"
@@ -718,6 +741,7 @@ dependencies = [
  "haiku-engine",
  "haiku-fusion",
  "haiku-gpu",
+ "haiku-gpudrv",
  "haiku-gui",
  "haiku-hnet",
  "haiku-memcore",
@@ -725,8 +749,8 @@ dependencies = [
  "haiku-mk",
  "haiku-net",
  "haiku-nicdrv",
- "haiku-nvgr",
  "haiku-office",
+ "haiku-pkg",
  "haiku-profile",
  "haiku-ps2",
  "haiku-ptp",
@@ -738,6 +762,8 @@ dependencies = [
  "haiku-sshd",
  "haiku-studio",
  "haiku-trama",
+ "haiku-uac",
+ "haiku-unimem",
  "haiku-updfetch",
  "haiku-usb",
  "haiku-uvc",
@@ -745,6 +771,9 @@ dependencies = [
  "haiku-vram",
  "haiku-wg",
  "haiku-wifi",
+ "haudio",
+ "hdraw",
+ "hvideo",
  "kintsugi",
  "napoletane",
  "prisma",
@@ -869,6 +898,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-scarta"
+version = "0.1.0"
+dependencies = [
+ "haiku-cushion",
+ "haiku-pkg",
+ "sha2 0.10.9",
+ "web",
+]
+
+[[package]]
 name = "haiku-sched"
 version = "0.1.0"
 
@@ -958,6 +997,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-uac"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
+name = "haiku-unimem"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+]
+
+[[package]]
 name = "haiku-updfetch"
 version = "0.1.0"
 dependencies = [
@@ -1024,6 +1077,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "haudio"
+version = "0.1.0"
+dependencies = [
+ "haiku-uac",
+ "haiku-usb",
+ "prisma",
+]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
+]
+
+[[package]]
 name = "heapless"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1059,6 +1129,10 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "hybrid-array"
@@ -1348,6 +1422,9 @@ dependencies = [
 [[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "hvideo",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -1679,6 +1756,14 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suite"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+ "prisma",
+]
 
 [[package]]
 name = "syn"

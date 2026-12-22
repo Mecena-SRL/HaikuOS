@@ -214,3 +214,56 @@ fn sceglie_il_windows_da_restringere() {
     v.vols.get_mut(&a).unwrap().used = Some(99 << 30);
     assert!(install::shrink_plan(&v).is_none(), "NTFS non leggibile o pieno: niente");
 }
+
+/// Dallo slot al volume sigillato: stessa impronta di chi firma, sostituzione in un colpo, file contraffatti
+/// rifiutati.
+#[test]
+fn volume_sigillato_dallo_slot() {
+    use haiku_disks::system::{self, Job, NAME, NEW};
+    use kintsugi::{Error, Pool};
+    let d: Dev = sector::share(Box::new(MemDev::new(900 * 256)));
+    let big: Vec<u8> = (0..700_001u32).map(|i| (i * 7 / 5) as u8).collect();
+    let fw = tar(&[("ath9k/fw.bin", &big[..70_000]), ("ath9k/LICENCE.txt", b"licenza")]);
+    let mut p = Pool::format(vec![Box::new(MemDev::new(4096))], b"p").unwrap();
+    let sign = |sum: &[u8; 32]| kintsugi::blake3::keyed(&[3; 32], sum).to_vec();
+    let ok = |sum: &[u8; 32], sig: &[u8]| sig == kintsugi::blake3::keyed(&[3; 32], sum);
+    install::install(&d, &tar(&[("EFI/BOOT/BOOTX64.EFI", b"efi"), ("boot/kernel.bin", b"k")]), b"seme", install::Mode::Auto, &Default::default(), 0, &mut |_| {}).unwrap();
+    let part = slots::parts(&d).unwrap()[2].clone();
+    let mut run = |p: &mut Pool, files: &[(&str, &[u8])]| -> Result<bool, Error> {
+        slots::stage(&d, b'b', files, 2, 7).unwrap();
+        let Some(mut j) = Job::start(p, &d, &part, 1, 0)? else { return Ok(false) };
+        while !j.step(p, &d)? {}
+        j.finish(p, &ok).map(|_| true)
+    };
+    let one: [(&str, &[u8]); 5] = [("boot/loader.elf", b""), ("boot/kernel.bin", &big), ("boot/kernel.bin.sig", b"gpg"), ("boot/kernel32.bin", &big[..262_144]), ("boot/nvfw.tar", &fw)];
+    let sig = sign(&system::digest(&one).unwrap());
+    // Senza firma nello slot non si fa niente.
+    assert_eq!(run(&mut p, &one), Ok(false));
+    assert!(p.find(NAME).is_none() && p.find(NEW).is_none());
+    let mut with = one.to_vec();
+    with.push((system::SIG, &sig));
+    assert_eq!(run(&mut p, &with), Ok(true));
+    let s = p.find(NAME).unwrap();
+    assert_eq!(p.read_file(s, "/Kernel/kernel.bin").unwrap(), big);
+    assert_eq!(p.read_file(s, "/Kernel/kernel32.bin").unwrap(), &big[..262_144]);
+    assert_eq!(p.read_file(s, "/Firmware/ath9k/fw.bin").unwrap(), &big[..70_000]);
+    assert_eq!(p.write_file(s, "/Kernel/kernel.bin", b"x"), Err(Error::ReadOnly));
+    // Un kernel cambiato nello slot con la firma di prima: il volume buono resta.
+    let mut bad = big.clone();
+    bad[400_000] ^= 1;
+    let mut f = with.clone();
+    f[1].1 = &bad;
+    assert_eq!(run(&mut p, &f), Err(Error::BadSeal));
+    assert_eq!(p.find(NAME), Some(s));
+    assert_eq!(p.read_file(s, "/Kernel/kernel.bin").unwrap(), big);
+    // Firmato di nuovo prende il posto (e ripulisce la copia rimasta a metà).
+    assert!(p.find(NEW).is_some());
+    let sig2 = sign(&system::digest(&f[..5]).unwrap());
+    f[5].1 = &sig2;
+    assert_eq!(run(&mut p, &f), Ok(true));
+    let s = p.find(NAME).unwrap();
+    assert!(p.find(NEW).is_none());
+    assert_eq!(p.read_file(s, "/Kernel/kernel.bin").unwrap(), bad);
+    let v = p.verify().unwrap();
+    assert!(v.errors.is_empty() && v.leaked == 0 && v.free_but_used == 0, "{v:?}");
+}

@@ -110,8 +110,8 @@ Prossimi passi:
 2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi. Fatto: motore dei calcoli (`apps/disks/src/pool.rs`: protezione per volume, capacità utile, dischi sopportabili, salute) e vista **Pool** (pulsante Pool: dischi del pool, volumi con protezione, nuovo volume con Nessuna / Copia doppia / Copia tripla / Parità 1-3; schermate `design/screens/disks/pool_*`). Nel kernel x86-64 legge il pool vero (`kfs::pool_info`) e crea i volumi (`kfs::create_volume`).
    Fatto anche: **dischi del pool a caldo dalla vista Pool**.
    - «Aggiungi un disco»: sceglie una partizione vuota (formato «Nessuno») di un altro disco. La partizione diventa di tipo Kintsugi ed entra nel pool (`PoolReq::AddDisk` → `kfs::add_disk`), poi resta protetta.
-   - «Togli dal pool»: toglie il disco scelto nell'elenco; i suoi dati passano prima sugli altri (`PoolReq::RemoveDisk` → `kfs::remove_disk`), poi la partizione torna libera. L'ultimo disco non si toglie.
-   - «Verifica»: scrub con riparazione dalle copie e TRIM dello spazio libero (`PoolReq::Check` → `kfs::check`).
+   - «Togli dal pool»: toglie il disco scelto nell'elenco; i suoi dati passano prima sugli altri (`PoolReq::RemoveDisk` → `kfs::remove_disk`), poi la partizione torna libera. Va avanti in sottofondo con la percentuale; finché dura il pulsante diventa «Tieni nel pool» (`PoolReq::KeepDisk`), e un avviso dice quando il disco è fuori. L'ultimo disco non si toglie.
+   - «Verifica»: scrub con riparazione dalle copie e TRIM dello spazio libero (`PoolReq::Check` → `kfs::check`). Va avanti in sottofondo, con la percentuale nella pagina del pool e un avviso alla fine.
 
    Provato nel kernel vero in QEMU, col mouse:
    - pool su NVMe allargato a una partizione SATA (da 256 a 406 MB);
@@ -123,8 +123,18 @@ Prossimi passi:
 
    Verifica programmata: il kernel rifà da solo verifica e TRIM ogni 7 giorni, dopo 2 minuti senza input (`kfs::housekeeping`, data in `/sistema/ultima-verifica`); il tiering SSD/HDD gira ogni minuto a sistema fermo.
 
-   Mancano: sostituzione di un disco guasto, disco di scorta, SMART, cambio di protezione su un volume esistente. Per il Server: volumi con protezione, disco di scorta, SMART.
-3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
+   Disco mancante: la pagina del pool lo sceglie da sola e il pulsante diventa «Sostituisci il disco»; si propongono solo partizioni vuote abbastanza grandi. «Protezione» cambia copie o parità di un volume esistente, file già scritti compresi; con un disco mancante è spento. Lo spazio utile tiene conto dei dischi di misure diverse (90 + 60 MB a specchio: 60 MB). Prova: `x86/scripts/test-kfs-sostituisci.sh`.
+
+   Disco che si rompe a sistema acceso: la finestra aperta si aggiorna da sola (ogni 2 secondi confronta il pool, senza toccare i dischi), il disco resta nell'elenco come «Non risponde» e non si interroga più, perché ogni tentativo può bloccare per secondi. La scrivania mostra un avviso.
+
+   Salute del disco (SMART, `apps/disks/src/smart.rs`): un giudizio in una frase (in buona salute, da tenere d'occhio, guasto annunciato) e i numeri che il disco dà davvero (temperatura, vita usata, ore, errori). NVMe e SATA; i dischi IDE non la danno. Provata solo con i dischi finti di QEMU.
+
+   Disco di scorta: in «Aggiungi un disco» la voce «Uso» sceglie fra «Più spazio» e «Di scorta» (`PoolReq::AddSpare` → `kfs::add_spare`). La scorta resta vuota e non conta nello spazio. Se un disco si rompe entra da sola, la pagina mostra l'avanzamento e un avviso dice quando il pool è di nuovo protetto. Si toglie in ogni momento. Schermate: `design/screens/disks/dischi_scorta_*`.
+
+   Togliere un disco che manca: «Togli dal pool» vale anche per lui. I suoi dati si ricostruiscono sui dischi rimasti e il pool torna senza avvisi; se alcuni file erano solo lì, si rifiuta e lo dice.
+
+   Per il Server mancano: volumi con protezione, disco di scorta, SMART.
+3. Altri formati: exFAT in scrittura, immagini disco, clonazione.
 
 ## Limiti
 

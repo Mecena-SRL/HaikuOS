@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fotocamera USB (PTP/MTP) in QEMU: `usb-mtp` in sola lettura su una cartella con DCIM, poi le foto
-# in Immagini dopo l'accesso (docs/peripheral-classes.md, §8). Usa build/haikuos.img (scripts/build.sh).
+# Fotocamera USB (PTP/MTP) in QEMU, collegata a macchina accesa dietro un hub: `usb-mtp` in sola lettura
+# su una cartella con DCIM, e le foto in Immagini. Poi si stacca e si ricollega (docs/peripheral-classes.md, §8). Usa build/haikuos.img (scripts/build.sh).
 # Requisiti: qemu-system-x86_64, python3 con PIL. Schermate: build/ptp-1.png (Foto).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -26,28 +26,34 @@ open("build/ptp/note.txt", "w").write("ciao")
 P
 impronta() { (cd build/ptp && find . -type f -exec sha256sum {} + | sort); }
 prima=$(impronta)
-timeout 150 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
+timeout 170 qemu-system-x86_64 -snapshot -drive file=build/haikuos.img,format=raw,if=ide,index=0,media=disk \
   -smp 2 -m 512M -display none -no-reboot -serial file:build/ptp.log -qmp unix:build/ptp-qmp.sock,server,nowait \
   -vga none -device virtio-gpu-pci,id=vgpu,xres=1280,yres=800 \
-  -device qemu-xhci,id=xhci -device usb-mtp,bus=xhci.0,rootdir="$PWD/build/ptp" >/dev/null 2>build/ptp-qemu.err &
+  -device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1 >/dev/null 2>build/ptp-qemu.err &
 pid=$!
 sleep 1; kill -0 $pid 2>/dev/null || { echo "FALLITO avvio di QEMU:"; cat build/ptp-qemu.err; exit 1; }
-aspetta() { for _ in $(seq 1 "$2"); do grep -aqF -e "$1" -e "[PANIC]" build/ptp.log 2>/dev/null && return; sleep 0.5; done; }
-aspetta "[desk] scrivania pronta" 120
+for _ in $(seq 1 200); do grep -aqF -e "[desk] scrivania pronta" -e "[PANIC]" build/ptp.log 2>/dev/null && break; sleep 0.5; done
 python3 - <<'P'
-import json, socket, time
+import json, os, socket, time
 s = socket.socket(socket.AF_UNIX); s.connect("build/ptp-qmp.sock"); f = s.makefile("rw"); f.readline()
 def cmd(c, a=None):
     f.write(json.dumps({"execute": c, **({"arguments": a} if a else {})}) + "\n"); f.flush()
     while "return" not in (r := json.loads(f.readline())) and "error" not in r: pass
+    if "error" in r: print("QMP:", r["error"]["desc"])
 def keys(*k): cmd("send-key", {"keys": [{"type": "qcode", "data": x} for x in k]}); time.sleep(0.3)
+def aspetta(t, volte=1, secondi=30):
+    for _ in range(secondi * 5):
+        if open("build/ptp.log", errors="replace").read().count(t) >= volte: return
+        time.sleep(0.2)
+    print("mai visto:", t)
+def collega(): cmd("device_add", {"driver": "usb-mtp", "id": "foto", "bus": "xhci.0", "port": "1.3", "rootdir": os.path.abspath("build/ptp")})
 cmd("qmp_capabilities")
-keys("ret")
-for _ in range(120):
-    if "IMG_0001.JPG:" in open("build/ptp.log", errors="replace").read(): break
-    time.sleep(0.5)
-time.sleep(2)
-keys("meta_l"); [keys(c) for c in "foto"]; keys("ret"); time.sleep(2); keys("ret"); time.sleep(3)  # il secondo Invio è il consenso
+# Prima l'accesso, poi il dispositivo: come succede davvero.
+keys("ret"); aspetta("[ok] accesso"); time.sleep(1)
+collega(); aspetta("IMG_0003.JPG:"); time.sleep(1.5)
+cmd("device_del", {"id": "foto"}); aspetta("staccato un dispositivo"); time.sleep(1)
+collega(); aspetta("[ptp] foto trovate", 2); time.sleep(4)
+keys("meta_l"); [keys(c) for c in "foto"]; keys("ret"); time.sleep(3); keys("ret"); time.sleep(4)  # il secondo Invio è il consenso
 cmd("screendump", {"filename": "build/ptp-1.ppm", "device": "vgpu"})
 P
 kill $pid 2>/dev/null; wait $pid 2>/dev/null
@@ -62,6 +68,11 @@ check "sessione aperta, MTP"
 check "[ptp] foto trovate: 4"
 for n in 1 2 3; do check "[ptp] IMG_000$n.JPG: $(stat -c %s build/ptp/DCIM/100HAIKU/IMG_000$n.JPG) byte"; done
 check "[ptp] ROTTA.JPG: formato non letto"
+check "[usb] staccato un dispositivo"
+for n in 1 2 3; do
+  c=$(grep -acF "[ptp] IMG_000$n.JPG:" build/ptp.log)
+  if [ "$c" = 1 ]; then echo "OK    IMG_000$n.JPG letta una volta sola"; else echo "FALLITO IMG_000$n.JPG letta $c volte"; fail=1; fi
+done
 manca "SEGRETA"
 manca "[PANIC]"
 if [ "$prima" = "$(impronta)" ]; then echo "OK    dispositivo non modificato"; else echo "FALLITO dispositivo modificato"; fail=1; fi

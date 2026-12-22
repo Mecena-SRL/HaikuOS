@@ -1,7 +1,7 @@
 //! Testo come Kate: lo stesso cuore dell'app isolata (`haiku_testo`, `apps/testocore`), che
 //! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
 //! Il lavoro si salva da solo (`App::autosave`); i file in Documenti vanno anche su disco
-//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10): resta solo Sostituisci.
+//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10), Sostituisci scende lì sotto.
 use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -12,7 +12,7 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_CODICE, SYS_DORME};
 
 pub struct Editor {
     pub file: Option<Id>,
@@ -24,7 +24,7 @@ pub struct Editor {
     code: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
 }
@@ -39,7 +39,9 @@ impl Editor {
         };
         let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
         t.key(K_SYS | SYS_CERCA);
-        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        t.segna(text.into());
+        (t.suggerisce, t.rivede) = (true, true);
+        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
         e
     }
@@ -109,13 +111,15 @@ impl App for Editor {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.t.key(k));
+        if self.sent.di(p, &th, r, &self.d, |k| _ = self.t.key(k)) {
+            self.sync();
         }
         self.at = (r.x, r.y);
         self.t.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
+        if self.d.propone() {
+            self.sync();
+        }
     }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)
@@ -132,8 +136,11 @@ impl App for Editor {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.click(x, y, true);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
     }
     /// Ctrl+lettera e tasti F prima del sistema (come Kate); Ctrl+N, W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -143,7 +150,7 @@ impl App for Editor {
         // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
         self.t.clip_in(cx.clip);
         let f = self.d.fuoco();
-        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         if self.t.clip != *cx.clip {
             *cx.clip = self.t.clip.clone();
         }
@@ -151,13 +158,48 @@ impl App for Editor {
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
     }
+    fn cerca_ferma(&self) -> bool {
+        self.d.ferma
+    }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);
+    }
+    fn dorme(&mut self, si: bool) {
+        self.send(K_SYS | SYS_DORME | si as u32);
+    }
+    fn codice(&mut self, k: u32) {
+        self.send(K_SYS | SYS_CODICE | k);
+    }
+    fn esegue(&mut self) -> bool {
+        core::mem::take(&mut self.t.esegui) > 0
+    }
+    fn soste(&self) -> Vec<u32> {
+        self.d.soste.clone()
+    }
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        self.file = Some(f);
+        if let Some(Kind::Text(t) | Kind::Code(t)) = fs.get(f).map(|n| &n.kind) {
+            self.t.riprendi(&Testo::new(t, ""), None);
+            self.sync();
+        }
+    }
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        self.d.suggeriti(self.at)
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];
