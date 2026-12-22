@@ -385,10 +385,25 @@ fn fuse_sync(now: i64) {
 }
 
 /// Scheda per una connessione nuova della classe `class`: la rete unica sceglie tra tutte le
-/// schede sane (capacità, ritardo, consumo). Se nessuna è sana, come `uplink`. I tunnel si
-/// usano solo se chiesti (`uplink_prefer`), perché portano a reti precise.
+/// schede sane (capacità, ritardo, consumo), con la preferenza dell'app che la apre (`con`). Se
+/// nessuna è sana, come `uplink`; con «solo questo tipo» invece niente rete.
 pub fn uplink_for(class: Class) -> Option<usize> {
-    uplink_prefer(class, Prefer::Avoid(Medium::Tunnel))
+    // SAFETY: core 0, dal ciclo della scrivania, come `con`.
+    uplink_prefer(class, unsafe { PREFER })
+}
+
+/// Preferenza dell'app per cui si sta aprendo una connessione.
+static mut PREFER: Prefer = Prefer::Any;
+
+/// Esegue `f` con la preferenza `p`: vale anche per i nomi che `f` chiede al DNS, così non escono
+/// da una scheda che l'app non può usare.
+pub fn con<R>(p: Prefer, f: impl FnOnce() -> R) -> R {
+    // SAFETY: core 0, dal ciclo della scrivania; gli interrupt non aprono connessioni.
+    let old = unsafe { core::mem::replace(&mut *core::ptr::addr_of_mut!(PREFER), p) };
+    let r = f();
+    // SAFETY: come sopra.
+    unsafe { PREFER = old };
+    r
 }
 
 pub fn uplink_prefer(class: Class, prefer: Prefer) -> Option<usize> {

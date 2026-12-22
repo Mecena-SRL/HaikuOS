@@ -115,6 +115,8 @@ trama-test = []
 relay-test = []
 # Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
 uplink-test = []
+# Preferenze di rete per app: connessioni vere per ogni scelta (scripts/test-rete-app.sh).
+vie-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
 dns-test = ["net-test"]
 # Prova in QEMU: indirizzo SLAAC (fec0::/64 di QEMU), pagina dall'host per IPv6 e per IPv4, preferenza e ripiego (scripts/test-ipv6.sh).

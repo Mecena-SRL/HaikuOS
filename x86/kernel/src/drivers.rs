@@ -193,6 +193,9 @@ pub fn boot() -> Boot {
     if up > 0 && cfg!(feature = "uplink-test") {
         crate::nic::uplink_test();
     }
+    if up > 0 && cfg!(feature = "vie-test") {
+        crate::netio::vie_test();
+    }
     if up > 0 && cfg!(feature = "vpn-test") {
         crate::vpn::test();
     }

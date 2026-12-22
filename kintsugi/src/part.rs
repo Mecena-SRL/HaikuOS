@@ -171,7 +171,10 @@ pub fn has_pool(d: &mut dyn BlockDevice) -> bool {
 }
 
 /// Posto del dispositivo nel suo pool (indice in `Pool::devices`), dal suo superblocco più recente.
-/// `Pool::mount` mette ogni disco a questo posto, qualunque sia l'ordine in cui lo riceve.
-pub fn slot(d: &mut dyn BlockDevice) -> Option<usize> {
-    crate::io::Io::scan_sbs(d).into_iter().max_by_key(|(sb, _)| sb.txg).map(|(_, me)| me)
+/// `Pool::mount` mette ogni disco a questo posto, qualunque sia l'ordine in cui lo riceve, ma solo se
+/// il GUID (il secondo valore) è ancora quello di `Pool::device_guid`: se no è un disco sostituito
+/// o tolto, che conserva la vecchia etichetta.
+pub fn slot(d: &mut dyn BlockDevice) -> Option<(usize, [u8; 16])> {
+    let (sb, me) = crate::io::Io::scan_sbs(d).into_iter().max_by_key(|(sb, _)| sb.txg)?;
+    Some((me, sb.devs.get(me)?.guid))
 }

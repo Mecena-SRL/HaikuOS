@@ -439,10 +439,10 @@ fn human_sizes() {
 fn pool_view_new_volume_and_clicks() {
     use haiku_disks::app::Mode;
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
-    let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed };
+    let dev = |n: &str, failed| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed, ..Default::default() };
     for s in [PSP, LAPTOP, HD] {
         let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false }] };
+        app.pool = PoolInfo { devs: vec![dev("a", false), dev("b", false), dev("c", false)], vols: vec![PoolVol { name: "Foto".into(), protection: Protection::Copies2, used: None, locked: false }], work: None };
         // Un clic sul pulsante Pool cambia vista; il pulsante Dischi torna indietro.
         let (r, _) = layout::tools(s).into_iter().find(|(_, t)| *t == Tool::Pool).unwrap();
         click(&mut app, s, |_, _| center(r));
@@ -493,9 +493,9 @@ fn pool_view_new_volume_and_clicks() {
 fn new_encrypted_volume_needs_a_long_passphrase() {
     use haiku_disks::app::Field;
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, Protection};
-    let dev = |n: &str| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed: false };
+    let dev = |n: &str| PoolDev { name: n.into(), bytes: 4_000_000_000_000, failed: false, ..Default::default() };
     let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-    app.pool = PoolInfo { devs: vec![dev("a"), dev("b")], vols: vec![] };
+    app.pool = PoolInfo { devs: vec![dev("a"), dev("b")], vols: vec![], work: None };
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::Tool(Tool::New));
     for c in "Segreti".chars() {
@@ -520,8 +520,8 @@ fn new_encrypted_volume_needs_a_long_passphrase() {
 fn locked_volume_asks_for_its_passphrase() {
     use haiku_disks::pool::{PoolDev, PoolInfo, PoolReq, PoolVol, Protection};
     let mut app = app_with(vec![(DiskInfo { model: "Disco".into(), bus: Bus::Sata }, mem(8))]);
-    let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false };
-    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true }] };
+    let dev = PoolDev { name: "a".into(), bytes: 1_000_000_000_000, failed: false, ..Default::default() };
+    app.pool = PoolInfo { devs: vec![dev], vols: vec![PoolVol { name: "Segreti".into(), protection: Protection::None, used: None, locked: true }], work: None };
     app.handle(Action::Tool(Tool::Pool));
     app.handle(Action::SelectVol(0));
     assert!(matches!(app.dialog, Dialog::Unlock { .. }));
@@ -545,10 +545,10 @@ struct Host {
 impl Host {
     fn info(&self) -> haiku_disks::pool::PoolInfo {
         use haiku_disks::pool::{PoolDev, PoolInfo, PoolVol, Protection};
-        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i) }).collect();
+        let devs = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).map(|(i, (_, t, _))| PoolDev { name: format!("Disco {}", i + 1), bytes: *t, failed: self.pool.missing().contains(&i), spare: self.pool.spares().iter().any(|s| s.0 == i), rebuilding: self.pool.rebuilding(i) }).collect();
         let pr = self.pool.info(self.pool.find("root").unwrap()).unwrap().props;
         let protection = *Protection::ALL.iter().find(|p| p.props().1 == pr.parity && (pr.parity > 0 || p.props().0 == pr.copies)).unwrap();
-        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false }] }
+        PoolInfo { devs, vols: vec![PoolVol { name: "Sistema".into(), protection, used: None, locked: false }], work: None }
     }
     fn disks(&self) -> Vec<Disk> {
         let removed: Vec<bool> = self.pool.devices().iter().map(|d| d.2).collect();
@@ -573,6 +573,14 @@ impl Host {
                     self.pool.add_device(Box::new(s)).unwrap();
                     self.members.push((disk, guid));
                 }
+                haiku_disks::pool::PoolReq::AddSpare { disk, guid } => {
+                    let (t, _) = Table::read(&self.devs[disk]).unwrap();
+                    let p = t.parts.iter().find(|p| p.guid == guid).unwrap();
+                    assert_eq!(p.kind, Kind::Kintsugi);
+                    let s = haiku_disks::probe::part_dev(&self.devs[disk], p).unwrap();
+                    self.pool.add_spare(Box::new(s)).unwrap();
+                    self.members.push((disk, guid));
+                }
                 haiku_disks::pool::PoolReq::ReplaceDisk { n, disk, guid } => {
                     let (t, _) = Table::read(&self.devs[disk]).unwrap();
                     let p = t.parts.iter().find(|p| p.guid == guid).unwrap();
@@ -588,7 +596,11 @@ impl Host {
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(shown) => {
                     let n = self.pool.devices().iter().enumerate().filter(|d| !d.1 .2).nth(shown).unwrap().0;
-                    self.pool.remove_device(n).unwrap();
+                    if self.pool.missing().contains(&n) {
+                        self.pool.remove_missing(n).unwrap();
+                    } else {
+                        self.pool.remove_device(n).unwrap();
+                    }
                 }
                 haiku_disks::pool::PoolReq::Check => {
                     let s = self.pool.scrub().unwrap();
@@ -681,7 +693,7 @@ fn boot_disk_is_read_only() {
     sample(512 * MB).write(&d).unwrap();
     let before = image(&d);
     let mut app = App::new(vec![Disk::new(DiskInfo { model: "Avvio".into(), bus: Bus::Ide }, d.clone(), BTreeSet::new()).boot()], b"x");
-    app.pool = haiku_disks::pool::PoolInfo { devs: vec![haiku_disks::pool::PoolDev { name: "x".into(), bytes: 1 << 30, failed: false }], vols: vec![] };
+    app.pool = haiku_disks::pool::PoolInfo { devs: vec![haiku_disks::pool::PoolDev { name: "x".into(), bytes: 1 << 30, failed: false, ..Default::default() }], vols: vec![], work: None };
     for t in [Tool::New, Tool::Delete, Tool::Resize, Tool::Format, Tool::Init] {
         app.handle(Action::SelectRow(0));
         app.handle(Action::Tool(t));
@@ -765,4 +777,53 @@ fn a_missing_pool_disk_is_replaced_from_the_app() {
     for i in 0..5 {
         assert_eq!(pool.read_file(fs, &format!("/f{i}")).unwrap(), pat(1_000_000, i));
     }
+}
+
+/// Il disco di scorta dalla vista Pool: non dà spazio, si toglie anche se resta un disco solo, e
+/// quando un altro si rompe è lui a mancare all'appello delle scorte, non il pool.
+#[test]
+fn a_spare_disk_from_the_app() {
+    let devs: Vec<Dev> = (0..3).map(|_| mem(64)).collect();
+    let id = |i: u8| g(&format!("F0000000-0000-4000-8000-00000000000{i}"));
+    for (i, d) in devs.iter().enumerate() {
+        let (v, _) = View::load(d, BTreeSet::new());
+        let kind = if i < 2 { Kind::Kintsugi } else { Kind::BasicData };
+        ops::apply(d, &v, &[Op::NewTable { disk_guid: Guid::ZERO }, Op::Create { guid: id(i as u8), first: 2048, sectors: 50 * MB, kind, name: "Dati".into(), format: Format::Wipe }], b"a").unwrap();
+    }
+    let part = |i: usize| {
+        let (v, _) = View::load(&devs[i], BTreeSet::new());
+        Box::new(haiku_disks::probe::part_dev(&devs[i], v.part(id(i as u8)).unwrap()).unwrap()) as Box<dyn BlockDevice>
+    };
+    let pool = Pool::format(vec![part(0), part(1)], b"t").unwrap();
+    let mut host = Host { pool, members: vec![(0, id(0)), (1, id(1))], devs: devs.clone() };
+    let mut app = App::new(host.disks(), b"p");
+    app.pool = host.info();
+    let (raw, use2) = (app.pool.raw(), app.pool.usable(haiku_disks::pool::Protection::Copies2));
+    app.handle(Action::Tool(Tool::Pool));
+    app.handle(Action::AddDisk);
+    app.handle(Action::NextProtection);
+    assert!(matches!(app.dialog, Dialog::AddDisk { spare: true, .. }));
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!((app.pool.working(), app.pool.spares(), app.pool.devs.len()), (2, 1, 3));
+    assert_eq!((app.pool.raw(), app.pool.usable(haiku_disks::pool::Protection::Copies2)), (raw, use2), "la scorta non è spazio");
+    // Un disco se ne va: la scorta prende il suo posto.
+    drop(host.pool.detach_device(1).unwrap());
+    assert_eq!(host.info().failed(), 1);
+    assert_eq!(host.pool.use_spare(1), Ok(2));
+    let i = host.info();
+    assert!((i.working(), i.failed(), i.spares()) == (2, 0, 0) && i.devs[1].rebuilding);
+    while host.pool.progress().is_some() {
+        host.pool.pass_step(8).unwrap();
+    }
+    assert!(!host.info().devs[1].rebuilding);
+    // Se ne rompe un altro e non c'è niente da mettere: si toglie e si va avanti con uno.
+    drop(host.pool.detach_device(0).unwrap());
+    app.reload(host.disks(), host.info());
+    app.dev = 0;
+    app.handle(Action::Tool(Tool::Delete));
+    assert!(matches!(app.dialog, Dialog::RemoveDev(0)), "{:?}", app.status);
+    app.handle(Action::Ok);
+    host.serve(&mut app);
+    assert_eq!((app.pool.working(), app.pool.failed(), app.pool.devs.len()), (1, 0, 1));
 }
