@@ -1,6 +1,6 @@
 //! Il disegno di Diapason: titolo, righello, teste, pezzi, pannello di lato. Ogni cosa disegnata
 //! dice anche dove si preme (`Zona`).
-use super::{Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, SUONA};
+use super::{suoni::Stato, Diapason, Gesto, Zona, AGGANCI, CICLO, INIZIO, METRONOMO, REGISTRATI, SUONA};
 use crate::app::Ctx;
 use crate::banco::{in_db, Banco, CAPO, FAMIGLIE, LATO, RIGHELLO, TESTA};
 use crate::geom::{fade, rgb, Color, Rect};
@@ -449,6 +449,24 @@ impl Diapason {
         b.testo(p, Rect::new(x, y, w, 26), 1, if tr.kind == Kind::Drummer { "Batteria" } else { "Suono" }, b.ink2, false);
         zone.push((b.tendina(p, cx.icons, Rect::new(x + 60, y, w - 60, 26), tr.patch().name), Zona::Suono));
         y += 26;
+        // Lo stesso strumento registrato dal vero: si scarica, arriva, si apre, suona.
+        if tr.patch().recorded().is_some() && tr.sampler.is_none() {
+            let q = Rect::new(x + 60, y, w - 60, 24);
+            match self.suoni.stato() {
+                Stato::Senza => {}
+                Stato::Manca => {
+                    b.destra(p, q, 0, if self.suoni.guasto { "Non arriva. Riprova" } else { "Scarica quello vero, 27 MB" }, b.accento);
+                    zone.push((q, Zona::Voce(REGISTRATI)));
+                }
+                Stato::Arriva(m) => crate::ui::avanza(p, Rect::new(q.x, q.y + 10, q.w, 4), m, b.accento, cx.th),
+                Stato::Pronti if self.motore.manca(tr) => {
+                    b.destra(p, q, 0, "Poca memoria. Riprova", b.accento);
+                    zone.push((q, Zona::Voce(REGISTRATI)));
+                }
+                Stato::Pronti => drop(b.destra(p, q, 0, if self.motore.registrata(tr) { "Registrato dal vero" } else { "Apro le registrazioni…" }, b.ink3)),
+            }
+            y += 24;
+        }
         voce(p, y, "Va a", "Uscita");
         y += 26;
         // Il volume in grande, in fondo.
