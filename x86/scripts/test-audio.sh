@@ -19,15 +19,15 @@ one() { # nome, dispositivi
 one hda -device ich9-intel-hda -device hda-output,audiodev=snd0 -device hda-micro,audiodev=muta &
 one ac97 -device AC97,audiodev=snd0 -device AC97,audiodev=muta &
 one niente -device ES1370,audiodev=muta & # senza driver: il motore non parte, il registro ne dice il nome
-wait
 one usb -device qemu-xhci -device usb-audio,audiodev=snd0 &
-usb=$!
+wait
+# Da sola: se l'emulatore resta indietro, il suo controller USB salta dei pacchetti.
 rm -f build/finta.sock
 python3 scripts/usb-finta.py build/finta.sock build/audio-studio-usb.wav >build/audio-finta.log 2>&1 &
 finta=$!
 for _ in $(seq 50); do [ -S build/finta.sock ] && break; sleep 0.1; done
 one studio -device qemu-xhci -chardev socket,id=f,path=build/finta.sock -device usb-redir,chardev=f
-wait $usb $finta
+wait $finta
 cp build/audio-studio-usb.wav build/audio-studio.wav
 bad=0
 for n in hda ac97 usb studio; do
