@@ -285,12 +285,15 @@ impl Appunti {
         label(o, x + 12, y + fs * 2 + 12, 0, fs as u8, WINDOW, 1, "Diario di oggi");
         self.hits.push((card, Hit::Today));
         y += card[3] + 8;
-        let f = [x, y, w, fs * 2 + 4];
-        rect(o, f, (fs + 2) as u8, WINDOW);
-        label(o, x + 12, y + fs / 2 + 1, 0, fs as u8, TEXT3, 0, "Cerca");
-        label(o, x + w - fs * 4 - 10, y + fs / 2 + 2, fs * 4, (fs - 2) as u8, TEXT3, 2 | 4, "Ctrl K");
-        self.hits.push((f, Hit::Filter(Filter::Search(String::new()))));
-        y += f[3] + 8;
+        // La Cerca è quella del titolo; qui solo dove il titolo non ce l'ha.
+        if !self.cerca {
+            let f = [x, y, w, fs * 2 + 4];
+            rect(o, f, (fs + 2) as u8, WINDOW);
+            label(o, x + 12, y + fs / 2 + 1, 0, fs as u8, TEXT3, 0, "Cerca");
+            label(o, x + w - fs * 4 - 10, y + fs / 2 + 2, fs * 4, (fs - 2) as u8, TEXT3, 2 | 4, "Ctrl K");
+            self.hits.push((f, Hit::Filter(Filter::Search(String::new()))));
+            y += f[3] + 8;
+        }
         let rh = fs * 2 + 2;
         let tasks = self.vault.notes.iter().filter(|e| e.open > 0).count();
         let row = |o: &mut Vec<u8>, hits: &mut Vec<([i32; 4], Hit)>, y: &mut i32, t: &str, n: usize, f: Filter, on: bool, dot: u8| {
