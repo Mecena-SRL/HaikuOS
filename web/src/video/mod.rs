@@ -1,9 +1,8 @@
-//! Video (`<video>`): WebM, MP4 e gli altri contenitori di `prisma`, coi codec di `prisma`; il suono in `audio`.
+//! Video (`<video>`): WebM, MP4 e gli altri contenitori di `prisma`, coi codec di `prisma`. Il suono lo legge chi ha una scheda
+//! (`Browser::suona`), che riporta `pos` dov'è davvero ciò che si sente.
 
-pub mod audio;
-
-use alloc::string::String;
-use prisma::{container::demux, video::Movie};
+use alloc::{string::String, vec::Vec};
+use prisma::{audio::Stream, container::demux, video::Movie};
 
 /// Fotogrammi decodificati al più a ogni passo: un processore lento resta indietro e poi salta al prossimo
 /// fotogramma chiave, invece di fermare la scrivania.
@@ -18,7 +17,7 @@ pub struct Player {
     pub playing: bool,
     pub looped: bool,
     /// Traccia audio, se c'è; suona solo se `sound` (avviato dalla persona e non `muted`).
-    pub audio: Option<audio::Audio>,
+    pub audio: Option<Stream<Vec<u8>>>,
     pub sound: bool,
 }
 
@@ -27,7 +26,7 @@ impl Player {
     pub fn open(src: String, data: &[u8]) -> Option<Player> {
         let mut d = demux(data).ok()?;
         let mut movie = Movie::take(&mut d).ok()?;
-        movie.seek(0, 1).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio: audio::Audio::open(d), sound: false })
+        movie.seek(0, 1).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio: Stream::track(&mut d), sound: false })
     }
 
     /// Fa avanzare il tempo di `dt` ms; vero se il fotogramma (`movie.shot`) è cambiato.
@@ -35,15 +34,11 @@ impl Player {
         if self.playing && self.movie.done() && self.pos as u64 >= self.movie.ms {
             // In fondo: da capo, o fermo sull'ultimo fotogramma.
             (self.pos, self.playing) = (0, self.looped);
-            self.audio.as_mut().map(audio::Audio::restart);
         }
         if !self.playing {
             return false;
         }
         self.pos = self.pos.saturating_add(dt);
-        if let Some(a) = self.audio.as_mut().filter(|_| self.sound) {
-            a.fill(self.pos);
-        }
         self.movie.seek(self.pos as u64, MOST)
     }
 }
