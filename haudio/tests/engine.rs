@@ -1,10 +1,10 @@
 //! Il motore sopra la scheda di riferimento: tempo finto, un giro ogni millisecondo.
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use haudio::engine::*;
 use haudio::fmt::{Dither, Fmt};
-use haudio::hal::{Config, Error};
+use haudio::hal::{Card, Config, Error, Port};
 use haudio::pipe::Pipe;
 use haudio::soft::{Soft, Wired};
 
@@ -59,7 +59,7 @@ fn intatto_bit_per_bit() {
         let raw = bytes(fmt, &noise(20_000));
         let p = Pipe::new(raw.len());
         p.write(&raw);
-        b.e.attach(1, OUT, Config::new(hz, 2, fmt), Source::Pipe(p), false).unwrap();
+        b.e.attach(1, To::Port(OUT), Config::new(hz, 2, fmt), Source::Pipe(p), false).unwrap();
         while b.heard.lock().unwrap().len() < raw.len() + 4000 * fmt.bytes() {
             b.tick(1000);
         }
@@ -74,7 +74,7 @@ fn intatto_bit_per_bit() {
 fn latenza_sotto_i_tre_millisecondi() {
     let mut b = Bench::new(0, 16, |_, _| ());
     let p = Pipe::new(4096);
-    b.e.attach(1, OUT, Config::new(48_000, 2, Fmt::S16), Source::Pipe(p.clone()), false).unwrap();
+    b.e.attach(1, To::Port(OUT), Config::new(48_000, 2, Fmt::S16), Source::Pipe(p.clone()), false).unwrap();
     // L'anticipo parte largo e si stringe: si dà il tempo che serve (tempo finto).
     (0..60_000).for_each(|_| b.tick(1000));
     b.heard(Fmt::S16);
@@ -97,7 +97,7 @@ fn dopo_una_pausa_si_allarga() {
             true
         }
     }
-    b.e.attach(1, OUT, Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Dc)), false).unwrap();
+    b.e.attach(1, To::Port(OUT), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Dc)), false).unwrap();
     (0..30_000).for_each(|_| b.tick(1000));
     assert_eq!(b.e.health(OUT).unwrap().xruns, 0);
     b.tick(12_000);
@@ -120,11 +120,11 @@ fn mescola_e_instrada() {
         (Config::new(hz, ch, fmt), Source::Pipe(p))
     };
     let (c, s) = dc(1 << 24, 2, Fmt::S32, 48_000);
-    let a = b.e.attach(1, OUT, c, s, false).unwrap();
+    let a = b.e.attach(1, To::Port(OUT), c, s, false).unwrap();
     let (c, s) = dc(1 << 25, 1, Fmt::F32, 44_100);
-    b.e.attach(2, OUT, c, s, false).unwrap();
+    b.e.attach(2, To::Port(OUT), c, s, false).unwrap();
     let (c, s) = dc(1 << 26, 2, Fmt::S16, 48_000);
-    let r = b.e.attach(3, OUT, c, s, false).unwrap();
+    let r = b.e.attach(3, To::Port(OUT), c, s, false).unwrap();
     b.e.volume(a, UNITY / 2);
     b.e.route(r, &[Link { from: 0, to: 1, gain: UNITY }]);
     (0..60).for_each(|_| b.tick(1000));
@@ -179,9 +179,9 @@ fn due_orologi_diversi() {
 fn registra() {
     let mut b = Bench::new(0, 1, |_, f| f.chunks_exact_mut(f.len()).for_each(|f| f[1] = 0x40));
     let hold = Pipe::new(1 << 16);
-    b.e.attach(1, IN, Config::new(48_000, 1, Fmt::S16), Source::Pipe(hold), false).unwrap();
+    b.e.attach(1, To::Port(IN), Config::new(48_000, 1, Fmt::S16), Source::Pipe(hold), false).unwrap();
     let p = Pipe::new(1 << 16);
-    b.e.attach(2, IN, Config::new(16_000, 2, Fmt::F32), Source::Pipe(p.clone()), false).unwrap();
+    b.e.attach(2, To::Port(IN), Config::new(16_000, 2, Fmt::F32), Source::Pipe(p.clone()), false).unwrap();
     (0..100).for_each(|_| b.tick(1000));
     let mut raw = vec![0; p.len()];
     p.read(&mut raw);
@@ -197,10 +197,10 @@ fn quote_e_riposo() {
     let mut b = Bench::new(0, 1, |_, _| ());
     b.e.grant(7, Quota { streams: 1, bytes: 4096 });
     let c = Config::new(48_000, 2, Fmt::S16);
-    let id = b.e.attach(7, OUT, c, Source::Pipe(Pipe::new(4096)), false).unwrap();
-    assert_eq!(b.e.attach(7, OUT, c, Source::Pipe(Pipe::new(4096)), false), Err(Error::NoSpace));
+    let id = b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(4096)), false).unwrap();
+    assert_eq!(b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(4096)), false), Err(Error::NoSpace));
     b.e.detach(id);
-    assert_eq!(b.e.attach(7, OUT, c, Source::Pipe(Pipe::new(8192)), false), Err(Error::NoSpace));
+    assert_eq!(b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(8192)), false), Err(Error::NoSpace));
     (0..10).for_each(|_| b.tick(1000));
     b.e.rest();
     assert!(b.e.status(id).is_none() && b.e.busy());
@@ -219,4 +219,71 @@ fn conformita() {
     assert_eq!((f.tried, f.jump), (16, 32));
     let bad = haudio::conform::run(&mut Soft::new(now, 20_000, 32), 0, 50, &clock);
     assert_eq!(bad, Err(("frequenza", None)));
+}
+
+/// Una scheda con la spina: `on` dice se è collegata.
+struct Plug(Wired, Arc<AtomicBool>, [Port; 2]);
+
+impl Card for Plug {
+    fn name(&self) -> &str {
+        "cuffie"
+    }
+    fn ports(&self) -> &[Port] {
+        &self.2
+    }
+    fn open(&mut self, port: usize, c: Config) -> Result<(), Error> {
+        self.0.open(port, c)
+    }
+    fn close(&mut self, port: usize) {
+        self.0.close(port)
+    }
+    fn ring(&mut self, port: usize) -> &mut [u8] {
+        self.0.ring(port)
+    }
+    fn pos(&mut self, port: usize) -> Result<u64, Error> {
+        self.0.pos(port)
+    }
+    fn poll(&mut self) -> bool {
+        let on = self.1.load(Relaxed);
+        core::mem::replace(&mut self.2[0].plugged, on) != on
+    }
+}
+
+#[test]
+fn segue_le_cuffie_e_il_risveglio() {
+    let mut b = Bench::new(0, 1, |_, _| ());
+    let (on, heard) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(0)));
+    let h = heard.clone();
+    let ear = Box::new(move |f: &[u8]| *h.lock().unwrap() += f.iter().any(|&x| x != 0) as u32);
+    let soft = Soft::new(b.now.clone(), 0, 1);
+    let mut ports = [soft.ports()[0], soft.ports()[1]];
+    (ports[0].kind, ports[0].plugged) = (haudio::hal::Kind::Headphones, false);
+    b.e.add_card(Box::new(Plug(Wired { soft, ear, mouth: Box::new(|_, _| ()) }, on.clone(), ports)));
+    let c = Config::new(48_000, 2, Fmt::S16);
+    let p = Pipe::new(1 << 20);
+    p.write(&bytes(Fmt::S16, &vec![1 << 29; 2 * 48_000]));
+    let id = b.e.attach(1, To::Out, c, Source::Pipe(p), false).unwrap();
+    let run = |b: &mut Bench, ms| (0..ms).for_each(|_| b.tick(1000));
+    let loud = |b: &Bench| b.heard(Fmt::S16).iter().filter(|x| **x != 0).count();
+    run(&mut b, 200);
+    assert!(loud(&b) > 9_000 && *heard.lock().unwrap() == 0);
+    // Cuffie messe: il suono si sposta lì.
+    on.store(true, Relaxed);
+    assert!(b.e.rest());
+    loud(&b);
+    run(&mut b, 200);
+    assert!(loud(&b) < 3_000 && *heard.lock().unwrap() > 9_000);
+    // Sospensione: al risveglio riprende dov'era.
+    b.e.sleep();
+    b.now.fetch_add(5_000_000, Relaxed);
+    b.e.wake();
+    *heard.lock().unwrap() = 0;
+    run(&mut b, 200);
+    assert!(*heard.lock().unwrap() > 9_000);
+    // Svuotato, tace.
+    b.e.flush(id);
+    run(&mut b, 100);
+    *heard.lock().unwrap() = 0;
+    run(&mut b, 100);
+    assert_eq!(*heard.lock().unwrap(), 0);
 }

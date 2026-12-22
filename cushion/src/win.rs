@@ -1,11 +1,15 @@
 //! Programmi Windows x86-64 (PE) da riga di comando, senza Wine e senza passare dalle chiamate di Linux:
-//! il caricatore mette al posto di ogni funzione importata da una DLL un passaggio di quattro istruzioni,
+//! il caricatore (`win/pe.rs`) mette al posto di ogni funzione importata da una DLL di sistema un passaggio di quattro istruzioni,
 //! e la funzione è scritta qui, sopra gli stessi processi, memoria, file e terminale del cuscinetto.
 //! Comportamento preso dalla documentazione pubblica di Windows: nessun codice di Wine o di Microsoft.
 //!
-//! Non ci sono: finestre, 32 bit, libreria C (`msvcrt`, `ucrtbase`), eccezioni (SEH), registro, rete,
-//! `CreateProcess`, DLL del programma, distruttori dei dati per thread.
+//! La libreria C (`msvcrt`, `ucrtbase`) è una DLL nostra, `apps/hcrt`, e gira nel programma.
+//!
+//! Non ci sono: finestre, 32 bit, eccezioni (SEH), registro, rete, `CreateProcess`, DLL aperte a programma
+//! avviato, distruttori dei dati per thread.
 //! Una funzione che manca ferma il programma e dice il suo nome.
+mod pe;
+
 use super::*;
 use crate::sys::{le, pack};
 use alloc::collections::BTreeSet;
@@ -19,8 +23,12 @@ pub(crate) struct Win {
     stubs: u64,
     base: u64,
     peb: u64,
-    /// Modello dei dati per thread: indirizzo dei byte, quanti, zeri dopo.
-    tls: (u64, u64, u64),
+    /// Il programma e le sue librerie.
+    modules: Vec<pe::Module>,
+    /// Funzioni collegate finora: c'è un tetto.
+    links: usize,
+    /// Modelli dei dati per thread, uno per modulo che ne ha: indirizzo dei byte, quanti, zeri dopo.
+    tls: Vec<(u64, u64, u64)>,
     cmd: u64,
     /// La stessa in UTF-8, fatta alla prima richiesta.
     cmd_a: u64,
@@ -33,19 +41,53 @@ pub(crate) struct Win {
     /// Zone di `VirtualAlloc` e viste di file: inizio e lunghezza.
     areas: BTreeMap<u64, u64>,
     slots: u64,
+    /// Thread nati fermi (`CREATE_SUSPENDED`), con ingresso e argomento: aspettano `ResumeThread`.
+    frozen: BTreeMap<i32, (u64, u64)>,
 }
 
 /// Le funzioni che ci sono, in ordine (`build.rs`).
 static NAMES: &[&str] = include!(concat!(env!("OUT_DIR"), "/win_names.rs"));
 /// Funzione che il passaggio di uscita chiama quando un thread ritorna.
 const EXIT: usize = 0;
+/// Passaggio in cui aspetta un thread nato fermo.
+const HOLD: usize = 1;
 /// Byte davanti a ogni pezzo di heap: misura, e un segno che dipende dal posto.
 const HEAD: u64 = 16;
 const MARK: u64 = 0x6861_696B_7520_6865;
 /// Pezzi liberi che si ricordano al massimo: stanno nella memoria del sistema, non del programma.
 const HOLES: usize = 1 << 19;
-/// Byte di un passaggio.
-const STUB: u64 = 16;
+/// Byte di un passaggio, e di tutti.
+const STUB: u64 = 64;
+const STUBS: u64 = 4096 * STUB;
+
+/// Istruzioni che un passaggio esegue prima di fermarsi da noi. Le funzioni più chiamate finiscono qui (`ret`), senza
+/// disturbare il sistema; le serrature ci arrivano solo se occupate.
+fn fast(name: &str) -> &'static [u8] {
+    match name {
+        // and ecx, 63 ; mov rax, gs:[rcx*8 + SLOTS] ; mov dword gs:[LAST], 0 ; ret
+        "TlsGetValue" | "FlsGetValue" => b"\x83\xE1\x3F\x65\x48\x8B\x04\xCD\x80\x14\0\0\x65\xC7\x04\x25\x68\0\0\0\0\0\0\0\xC3",
+        // and ecx, 63 ; mov gs:[rcx*8 + SLOTS], rdx ; mov eax, 1 ; ret
+        "TlsSetValue" | "FlsSetValue" => b"\x83\xE1\x3F\x65\x48\x89\x14\xCD\x80\x14\0\0\xB8\x01\0\0\0\xC3",
+        // mov eax, gs:[LAST] ; ret
+        "GetLastError" => b"\x65\x8B\x04\x25\x68\0\0\0\xC3",
+        // mov gs:[LAST], ecx ; ret
+        "SetLastError" => b"\x65\x89\x0C\x25\x68\0\0\0\xC3",
+        // mov eax, gs:[0x48] ; ret
+        "GetCurrentThreadId" => b"\x65\x8B\x04\x25\x48\0\0\0\xC3",
+        // mov eax, HEAP ; ret
+        "GetProcessHeap" => b"\xB8\0\0\0\x10\xC3",
+        // mov eax, gs:[0x48] ; cmp [rcx+16], rax ; je mia ; mov rdx, rax ; xor eax, eax ; lock cmpxchg [rcx+16], rdx ;
+        // jne fuori ; mia: inc dword [rcx+12] ; ret ; fuori:
+        "EnterCriticalSection" => b"\x65\x8B\x04\x25\x48\0\0\0\x48\x39\x41\x10\x74\x0D\x48\x89\xC2\x31\xC0\xF0\x48\x0F\xB1\x51\x10\x75\x04\xFF\x41\x0C\xC3",
+        // dec dword [rcx+12] ; jne fine ; mov qword [rcx+16], 0 ; fine: ret
+        "LeaveCriticalSection" => b"\xFF\x49\x0C\x75\x08\x48\xC7\x41\x10\0\0\0\0\xC3",
+        // xor eax, eax ; mov edx, 1 ; lock cmpxchg [rcx], rdx ; jne fuori ; ret ; fuori:
+        "AcquireSRWLockExclusive" => b"\x31\xC0\xBA\x01\0\0\0\xF0\x48\x0F\xB1\x11\x75\x01\xC3",
+        // mov qword [rcx], 0 ; ret
+        "ReleaseSRWLockExclusive" => b"\x48\xC7\x01\0\0\0\0\xC3",
+        _ => b"",
+    }
+}
 /// Maniglia sbagliata, e anche «questo processo»; `THIS` è «questo thread».
 const BAD: u64 = u64::MAX;
 const THIS: u64 = u64::MAX - 1;
@@ -60,7 +102,7 @@ const BUILD: u64 = 19045;
 const EPOCH: u64 = 116_444_736_000_000_000;
 
 /// Gli errori che `code` può dare, a parole.
-const MESSAGES: [(u32, &str); 15] = [
+const MESSAGES: [(u32, &str); 16] = [
     (2, "The system cannot find the file specified."),
     (3, "The system cannot find the path specified."),
     (4, "The system cannot open the file."),
@@ -75,6 +117,7 @@ const MESSAGES: [(u32, &str); 15] = [
     (145, "The directory is not empty."),
     (183, "Cannot create a file when that file already exists."),
     (10050, "A socket operation encountered a dead network."),
+    (126, "The specified module could not be found."),
     (127, "The specified procedure could not be found."),
 ];
 
@@ -217,13 +260,17 @@ impl Win {
     }
 
     fn stub(&mut self, mem: &mut Mem, name: &str) -> Result<u64, i64> {
+        if let Some(i) = self.names.iter().position(|x| x == name) {
+            return Ok(self.stubs + i as u64 * STUB);
+        }
         let n = self.names.len();
         let at = self.stubs + n as u64 * STUB;
-        if n >= 4096 {
+        if n as u64 >= STUBS / STUB {
             return Err(ENOEXEC);
         }
         // mov r10, rcx | rax (al ritorno di un thread) ; mov eax, n ; syscall ; ret
-        let mut b = vec![0x49, 0x89, if n == EXIT { 0xC2 } else { 0xCA }, 0xB8];
+        let mut b = fast(name).to_vec();
+        b.extend([0x49, 0x89, if n == EXIT { 0xC2 } else { 0xCA }, 0xB8]);
         b.extend((n as u32).to_le_bytes());
         b.extend([0x0F, 0x05, 0xC3]);
         mem.write(at, &b)?;
@@ -292,19 +339,26 @@ impl Win {
         true
     }
 
+    fn tls_len(&self) -> u64 {
+        mem::up(self.tls.iter().map(|t| (t.1 + t.2 + 63) & !63).sum::<u64>().max(1)).unwrap_or(PAGE)
+    }
+
     /// Stack, `TEB` e dati per thread; dà la CPU pronta a chiamare `entry(arg)`.
     fn thread(&mut self, mem: &mut Mem, pid: i32, tid: i32, entry: u64, arg: u64, stack: u64) -> Result<Cpu, i64> {
         let stack = mem::up(stack.clamp(1 << 20, 64 << 20)).ok_or(ENOMEM)?;
-        let tls = mem::up((self.tls.1 + self.tls.2).max(1)).ok_or(ENOMEM)?;
-        let len = stack + 3 * PAGE + tls;
+        let len = stack + 3 * PAGE + self.tls_len();
         let low = mem.free(len + PAGE, mem.top)? + PAGE;
         mem.map(low, len, R | W)?;
-        let (top, teb, data) = (low + stack, low + stack, low + stack + 3 * PAGE);
-        let (at, n, _) = self.tls;
-        let bytes = mem.get(at, n)?;
-        mem.write(data, &bytes)?;
+        let (top, teb, mut data) = (low + stack, low + stack, low + stack + 3 * PAGE);
         let slot0 = teb + 2 * PAGE;
-        mem.write(slot0, &data.to_le_bytes())?;
+        for (i, &(at, n, zeros)) in self.tls.iter().enumerate() {
+            for o in (0..n).step_by(CHUNK as usize) {
+                let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
+                mem.write(data + o, &bytes)?;
+            }
+            mem.write(slot0 + 8 * i as u64, &data.to_le_bytes())?;
+            data += (n + zeros + 63) & !63;
+        }
         for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, slot0), (0x60, self.peb)] {
             mem.write(teb + o, &v.to_le_bytes())?;
         }
@@ -319,131 +373,6 @@ impl Win {
 }
 
 impl Session {
-    /// Mette in memoria un `.exe`, coi passaggi al posto delle funzioni che importa.
-    pub(crate) fn load_pe(&mut self, w: &mut World, exe: u64, path: &str, mut args: Vec<Vec<u8>>, env: Vec<Vec<u8>>) -> Result<Loaded, i64> {
-        let size = w.files.stat(exe).ok_or(ENOENT)?.size;
-        let read = |w: &World, at: u64, n: usize| -> Result<Vec<u8>, i64> {
-            let mut v = vec![0; n];
-            (w.files.read(exe, at, &mut v) == n).then_some(v).ok_or(ENOEXEC)
-        };
-        let h = read(w, 0, size.min(4096) as usize)?;
-        let get = |o: usize, n: usize| h.get(o..o + n).map(|b| le(b, 0, n)).ok_or(ENOEXEC);
-        let pe = get(0x3C, 4)? as usize;
-        let opt = pe + 24;
-        // PE32+, AMD64.
-        if get(pe, 4)? != 0x4550 || get(pe + 4, 2)? != 0x8664 || get(opt, 2)? != 0x20B {
-            return Err(ENOEXEC);
-        }
-        // Solo la console: le finestre non ci sono ancora.
-        if get(opt + 68, 2)? != 3 {
-            return Err(ENOSYS);
-        }
-        let (entry, base, len) = (get(opt + 16, 4)?, get(opt + 24, 8)?, get(opt + 56, 4)?);
-        let (stack, heads) = (get(opt + 72, 8)?, get(opt + 60, 4)?);
-        let dir = |i: usize| get(opt + 112 + 8 * i, 4);
-        let mut mem = Mem::default();
-        (mem.stack, mem.top, mem.max) = (mem::TOP - PAGE, mem::TOP - (1 << 30), self.max_pages);
-        if base % PAGE != 0 || base < LOW || len > 1 << 30 || base.checked_add(len).is_none_or(|e| e > 1 << 39) {
-            return Err(ENOEXEC);
-        }
-        mem.map(base, mem::up(len).ok_or(ENOEXEC)?, R)?;
-        let sections = opt + get(pe + 20, 2)? as usize;
-        let mut segs = vec![(0, heads.min(PAGE), 0, heads.min(PAGE), R)];
-        for i in 0..get(pe + 6, 2)? as usize {
-            let s = sections + i * 40;
-            let c = get(s + 36, 4)?;
-            let p = (c >> 29 & 1) as u8 * X | R | (c >> 31) as u8 * W;
-            segs.push((get(s + 12, 4)?, get(s + 8, 4)?, get(s + 20, 4)?, get(s + 16, 4)?, Mem::prot(p as u64)?));
-        }
-        for &(va, vlen, off, raw, p) in &segs {
-            if vlen == 0 {
-                continue;
-            }
-            if va % PAGE != 0 || va + vlen > mem::up(len).ok_or(ENOEXEC)? {
-                return Err(ENOEXEC);
-            }
-            let n = mem::up(vlen).ok_or(ENOEXEC)?;
-            mem.protect(base + va, n, R | W)?;
-            let b = read(w, off, raw.min(vlen).min(size.saturating_sub(off)) as usize)?;
-            mem.write(base + va, &b)?;
-            mem.protect(base + va, n, p)?;
-        }
-        let mut win = Win { base, exe: to_win(&Self::full(w, exe)), ..Win::default() };
-        win.stubs = mem.free(16 * PAGE, mem.top)?;
-        mem.map(win.stubs, 16 * PAGE, R | W)?;
-        win.stub(&mut mem, "ExitThread")?;
-        // Le funzioni importate. La tabella sta di solito in pagine a sola lettura.
-        let mut d = dir(1)?;
-        while d != 0 {
-            let e = mem.get(base + d, 20)?;
-            let (names, first) = (le(&e, 0, 4), le(&e, 16, 4));
-            if first == 0 {
-                break;
-            }
-            for i in 0.. {
-                let t = mem.u64(base + if names != 0 { names } else { first } + i * 8)?;
-                if t == 0 {
-                    break;
-                }
-                let name = if t >> 63 != 0 { format!("#{}", t & 0xFFFF) } else { String::from_utf8_lossy(&mem.cstr(base + (t & 0x7FFF_FFFF) + 2, 256)?).into_owned() };
-                let stub = win.stub(&mut mem, &name)?;
-                let at = base + first + i * 8;
-                let was = segs.iter().rev().find(|s| at >= base + s.0 && at < base + s.0 + s.1).ok_or(ENOEXEC)?.4;
-                mem.protect(at & !(PAGE - 1), PAGE, R | W)?;
-                mem.write(at, &stub.to_le_bytes())?;
-                mem.protect(at & !(PAGE - 1), PAGE, was)?;
-            }
-            d += 20;
-        }
-        mem.protect(win.stubs, 16 * PAGE, R | X)?;
-        // Dati per thread (`__declspec(thread)`, `thread_local!`): il nostro unico modulo ha il posto 0.
-        let tls = dir(9)?;
-        if tls != 0 {
-            let t = mem.get(base + tls, 40)?;
-            let (start, end, index, zeros) = (le(&t, 0, 8), le(&t, 8, 8), le(&t, 16, 8), le(&t, 32, 4));
-            win.tls = (start, end.checked_sub(start).filter(|&n| n < 1 << 24).ok_or(ENOEXEC)?, zeros.min(1 << 24));
-            let at = index & !(PAGE - 1);
-            let was = segs.iter().rev().find(|s| index >= base + s.0 && index < base + s.0 + s.1).ok_or(ENOEXEC)?.4;
-            mem.protect(at, PAGE, R | W)?;
-            mem.write(index, &[0; 4])?;
-            mem.protect(at, PAGE, was)?;
-        }
-        mem.map(SHARED, PAGE, R)?;
-        mem.poke(SHARED + 0x260, &pack(&[(BUILD, 4), (1, 4), (1, 4), (10, 4), (0, 4)]));
-        // PEB, parametri, riga di comando e ambiente.
-        win.env = env.iter().filter_map(|e| core::str::from_utf8(e).ok()?.split_once('=')).map(|(k, v)| (k.into(), if v.starts_with('/') && k != "PATH" { to_win(v) } else { v.into() })).collect();
-        let home = win.env.iter().find(|e| e.0 == "HOME").map_or("C:\\tmp".into(), |e| e.1.clone());
-        win.env.extend([("USERPROFILE".into(), home), ("TEMP".into(), "C:\\tmp".into()), ("TMP".into(), "C:\\tmp".into())]);
-        if let Some(a) = args.first_mut() {
-            *a = win.exe.clone().into_bytes();
-        }
-        let cmd = wide(&command_line(&args));
-        let mut envs: Vec<u8> = win.env.iter().flat_map(|(k, v)| wide(&format!("{k}={v}"))).collect();
-        envs.extend([0, 0]);
-        let image = wide(&win.exe);
-        let n = mem::up(3 * PAGE + (cmd.len() + envs.len() + image.len()) as u64).ok_or(E2BIG)?;
-        let at = mem.free(n, mem.top)?;
-        mem.map(at, n, R | W)?;
-        let params = at + PAGE;
-        (win.peb, win.cmd) = (at, at + 3 * PAGE);
-        win.envs = win.cmd + cmd.len() as u64;
-        let img = win.envs + envs.len() as u64;
-        mem.write(win.cmd, &cmd)?;
-        mem.write(win.envs, &envs)?;
-        mem.write(img, &image)?;
-        for (o, v) in [(0x10, base), (0x20, params), (0x30, 0x1000_0000), (0x118, 10), (0x120, BUILD | 2 << 32)] {
-            mem.write(at + o, &v.to_le_bytes())?;
-        }
-        let text = |b: &[u8]| (b.len() as u64 - 2) | (b.len().min(0xFFFF) as u64) << 16;
-        for (o, v) in [(0x20, 4u64), (0x28, 8), (0x30, 12), (0x60, text(&image)), (0x68, img), (0x70, text(&cmd)), (0x78, win.cmd), (0x80, win.envs)] {
-            mem.write(params + o, &v.to_le_bytes())?;
-        }
-        let pid = self.next;
-        let cpu = win.thread(&mut mem, pid, pid, base + entry, at, stack)?;
-        let name = path.rsplit('/').next().unwrap_or(path).into();
-        Ok(Loaded { mem, cpu, exe, name, args, win: Some(Box::new(win)) })
-    }
-
     /// La funzione Windows chiamata dal thread `t`: argomenti in r10, rdx, r8, r9 e poi sullo stack.
     pub(crate) fn win_call(&mut self, w: &mut World, t: usize) -> Out {
         let pid = self.tasks[t].pid;
@@ -462,6 +391,44 @@ impl Session {
             p.win = Some(win);
         }
         out
+    }
+
+    /// Apre o crea un file (`how` come in `CreateFileW`): la maniglia, o l'errore di Windows. `dirs`: vanno bene le cartelle.
+    fn open_win(&mut self, w: &mut World, t: usize, cwd: u64, raw: &str, access: u32, how: u32, dirs: bool) -> Result<u64, u64> {
+        let write = access & 0x5000_0006 != 0;
+        let flags = if write { 2 } else { 0 } | if access & 0xC000_0007 == 4 { 0x400 } else { 0 };
+        let obj = match raw.to_ascii_uppercase().as_str() {
+            "NUL" | "\\\\.\\NUL" => Obj::Null,
+            "CONOUT$" | "CONIN$" => Obj::Tty(false),
+            _ => {
+                let path = to_unix(w, cwd, raw);
+                let id = match Self::walk(w, cwd, &path, true, 0) {
+                    Ok(_) if how == 1 => return Err(80),
+                    Err(ENOENT) if matches!(how, 1 | 2 | 4) => {
+                        let (d, n) = Self::place(w, cwd, &path).map_err(code)?;
+                        let i = w.files.create(d, &n, What::File).map_err(code)?;
+                        self.changed(w, i);
+                        i
+                    }
+                    r => r.map_err(code)?,
+                };
+                match w.files.stat(id).map(|s| s.what) {
+                    Some(What::Dir) if dirs => Obj::Dir(id),
+                    Some(What::Dir) => return Err(5),
+                    _ => {
+                        if (write || how == 2 || how == 5) && !w.files.writable(id) {
+                            return Err(5);
+                        }
+                        if how == 2 || how == 5 {
+                            w.files.resize(id, 0).map_err(code)?;
+                            self.changed(w, id);
+                        }
+                        Obj::File(id)
+                    }
+                }
+            }
+        };
+        self.add(t, obj, flags).map(|fd| (fd + 1) * 4).map_err(|_| code(EMFILE))
     }
 
     fn win_fn(&mut self, w: &mut World, t: usize, win: &mut Win) -> Out {
@@ -570,7 +537,7 @@ impl Session {
             "ExitThread" => {
                 // Stack, `TEB` e dati del thread tornano liberi (gli ultimi li libera la fine del processo).
                 let low = self.m(t)?.u64(teb + 0x10)?;
-                let end = teb + 3 * PAGE + mem::up((win.tls.1 + win.tls.2).max(1)).unwrap_or(PAGE);
+                let end = teb + 3 * PAGE + win.tls_len();
                 let _ = self.m(t)?.unmap(low, end.saturating_sub(low));
                 return self.leave(t, a[0]);
             }
@@ -584,16 +551,17 @@ impl Session {
                 self.end(pid, 3 << 8);
                 return Err(Halt::Gone);
             }
-            "GetLastError" => self.m(t)?.u32(teb + LAST)? as u64,
-            "SetLastError" => fail!(a[0], 0),
-            "RtlNtStatusToDosError" => if a[0] as u32 == 0xC000_0011 { 38 } else { 317 },
+            "RtlNtStatusToDosError" => match a[0] as u32 {
+                0 => 0,
+                0xC000_0011 => 38,
+                s if s >> 16 == 0xC007 => s as u64 & 0xFFFF,
+                _ => 317,
+            },
             "GetCurrentProcess" => BAD,
             "GetCurrentThread" => THIS,
             "GetCurrentProcessId" => pid as u64,
-            "GetCurrentThreadId" => tid as u64,
 
             // ---- Memoria ----
-            "GetProcessHeap" => 0x1000_0000,
             "HeapAlloc" => win.alloc(self.m(t)?, a[2], a[1] & 8 != 0).unwrap_or(0),
             "HeapFree" => win.release(self.m(t)?, a[2]) as u64,
             "HeapSize" => Win::size(self.m(t)?, a[2]).unwrap_or(BAD),
@@ -676,17 +644,59 @@ impl Session {
 
             // ---- Thread, attese, serrature ----
             "CreateThread" => {
-                if a[4] & 4 != 0 {
-                    fail!(87, 0); // CREATE_SUSPENDED
-                }
                 let id = self.pid();
                 let p = self.p(t)?;
-                let cpu = or!(win.thread(&mut p.mem, pid, id, a[2], a[3], a[1]), 0);
+                let mut cpu = or!(win.thread(&mut p.mem, pid, id, a[2], a[3], a[1]), 0);
+                if a[4] & 4 != 0 {
+                    win.frozen.insert(id, (a[2], a[3]));
+                    cpu.regs[RIP] = win.stubs + HOLD as u64 * STUB;
+                }
                 self.tasks.push(Task::new(id, pid, cpu));
                 put32!(a[5], id);
                 handle(or!(self.add(t, Obj::Thread(id), 0).map_err(|_| EMFILE), 0))
             }
+            "ResumeThread" => {
+                let Some(Obj::Thread(id)) = obj!(a[0]) else { fail!(6, 0xFFFF_FFFF) };
+                let (Some((entry, arg)), Some(x)) = (win.frozen.remove(&id), self.tasks.iter_mut().find(|x| x.tid == id)) else { return Ok(0) };
+                (x.cpu.regs[RIP], x.cpu.regs[RCX], x.waiting) = (entry, arg, false);
+                1
+            }
+            "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
+            "CreateSemaphoreA" | "CreateSemaphoreW" | "CreateSemaphoreExW" => {
+                handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), 2).map_err(|_| EMFILE), 0))
+            }
+            "ReleaseSemaphore" => {
+                let Some(Obj::Event(c, _)) = obj!(a[0]) else { fail!(6, 0) };
+                let n = c.get() + a[1] as u32 as u64;
+                if n > i32::MAX as u64 {
+                    fail!(298, 0);
+                }
+                put32!(a[2], c.get());
+                c.set(n);
+                1
+            }
             "CreateEventW" | "CreateEventA" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), 2).map_err(|_| EMFILE), 0)),
+            "GetHandleInformation" => {
+                put32!(a[1], 0);
+                obj!(a[0]).is_some() as u64
+            }
+            "OpenProcess" | "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
+            // Inizializzazione una volta sola: 0 da fare, 1 in corso, 2 fatta (col dato negli altri bit).
+            "InitOnceBeginInitialize" => {
+                let v = self.m(t)?.u64(a[0])?;
+                match v & 3 {
+                    2 => put64!(a[3], v & !3),
+                    _ if a[1] & 1 != 0 => fail!(31, 0),
+                    1 => return Err(Halt::Wait),
+                    _ => put64!(a[0], 1),
+                }
+                put32!(a[2], v & 3 == 0);
+                1
+            }
+            "InitOnceComplete" => {
+                put64!(a[0], if a[1] & 4 != 0 { 0 } else { a[2] | 2 });
+                1
+            }
             // I processi degli altri non si vedono.
             "CreateToolhelp32Snapshot" => fail!(5, BAD),
             // La rete non c'è ancora: si apre la libreria (Go la vuole anche per i file), poi ogni collegamento dice «rete giù».
@@ -757,7 +767,7 @@ impl Session {
                 }
                 for &i in if all { &ready[..] } else { &ready[..1] } {
                     if let Some(Obj::Event(c, true)) = obj!(list[i]) {
-                        c.set(0);
+                        c.set(c.get().saturating_sub(1));
                     }
                 }
                 ready[0] as u64
@@ -799,15 +809,7 @@ impl Session {
                 put64!(a[0] + 16, tid);
                 1
             }
-            "LeaveCriticalSection" => {
-                let n = self.m(t)?.u32(a[0] + 12)?.saturating_sub(1);
-                put32!(a[0] + 12, n);
-                if n == 0 {
-                    put64!(a[0] + 16, 0);
-                }
-                0
-            }
-            "InitializeSRWLock" | "ReleaseSRWLockExclusive" => {
+            "InitializeSRWLock" => {
                 put64!(a[0], 0);
                 0
             }
@@ -836,14 +838,8 @@ impl Session {
                 win.slots - 1
             }
             "TlsFree" | "FlsFree" => 1,
-            "TlsGetValue" | "FlsGetValue" => {
-                put32!(teb + LAST, 0);
-                self.m(t)?.u64(teb + SLOTS + 8 * (a[0] & 63))?
-            }
-            "TlsSetValue" | "FlsSetValue" => {
-                put64!(teb + SLOTS + 8 * (a[0] & 63), a[1]);
-                1
-            }
+            // Qui arriva solo chi le cerca per nome: le esegue `fast`.
+            "TlsGetValue" | "FlsGetValue" | "TlsSetValue" | "FlsSetValue" | "GetLastError" | "SetLastError" | "GetCurrentThreadId" | "GetProcessHeap" | "LeaveCriticalSection" | "ReleaseSRWLockExclusive" => 0,
 
             // ---- Console e file ----
             "GetStdHandle" => match a[0] as i32 {
@@ -894,7 +890,7 @@ impl Session {
                 put32!(a[1], if fd(a[0]) == 0 { 0x1F7 } else { 7 });
                 1
             }
-            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "FreeLibrary" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" => 1,
+            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "FreeLibrary" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
             "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
             "GetConsoleScreenBufferInfo" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };
@@ -983,43 +979,34 @@ impl Session {
             }
             "CreateFileW" => {
                 let raw = wstr!(a[0]);
-                let (access, how) = (a[1] as u32, a[4] as u32);
-                let write = access & 0x5000_0006 != 0;
-                let flags = if write { 2 } else { 0 } | if access & 0xC000_0007 == 4 { 0x400 } else { 0 };
-                let obj = match raw.to_ascii_uppercase().as_str() {
-                    "NUL" | "\\\\.\\NUL" => Obj::Null,
-                    "CONOUT$" | "CONIN$" => Obj::Tty(false),
-                    _ => {
-                        let cwd = self.p(t)?.cwd;
-                        let path = to_unix(w, cwd, &raw);
-                        let id = match Self::walk(w, cwd, &path, true, 0) {
-                            Ok(_) if how == 1 => fail!(80, BAD),
-                            Err(ENOENT) if matches!(how, 1 | 2 | 4) => {
-                                let (d, n) = or!(Self::place(w, cwd, &path), BAD);
-                                let i = or!(w.files.create(d, &n, What::File), BAD);
-                                self.changed(w, i);
-                                i
-                            }
-                            r => or!(r, BAD),
-                        };
-                        match w.files.stat(id).map(|s| s.what) {
-                            Some(What::Dir) if a[5] & 0x0200_0000 != 0 => Obj::Dir(id),
-                            Some(What::Dir) => fail!(5, BAD),
-                            _ => {
-                                if (write || how == 2 || how == 5) && !w.files.writable(id) {
-                                    fail!(5, BAD);
-                                }
-                                if how == 2 || how == 5 {
-                                    or!(w.files.resize(id, 0), BAD);
-                                    self.changed(w, id);
-                                }
-                                Obj::File(id)
-                            }
-                        }
+                let cwd = self.p(t)?.cwd;
+                match self.open_win(w, t, cwd, &raw, a[1] as u32, a[4] as u32, a[5] & 0x0200_0000 != 0) {
+                    Ok(h) => {
+                        put32!(teb + LAST, 0);
+                        h
                     }
+                    Err(e) => fail!(e, BAD),
+                }
+            }
+            // La forma interna: il nome può partire da una cartella aperta. L'esito è uno `NTSTATUS`.
+            "NtCreateFile" | "NtOpenFile" => {
+                let (o, new) = (self.m(t)?.get(a[2], 24)?, name == "NtCreateFile");
+                let text = self.m(t)?.get(le(&o, 16, 8), 16)?;
+                let raw = utf16(&self.m(t)?.get(le(&text, 8, 8), le(&text, 0, 2))?);
+                let from = match obj!(le(&o, 8, 8)) {
+                    Some(Obj::Dir(d)) => d,
+                    _ => self.p(t)?.cwd,
                 };
-                put32!(teb + LAST, 0);
-                handle(or!(self.add(t, obj, flags).map_err(|_| EMFILE), BAD))
+                let how = if new { [2, 3, 1, 4, 5, 2].get(a[7] as usize).copied().unwrap_or(3) } else { 3 };
+                let options = if new { a[8] } else { a[5] };
+                match self.open_win(w, t, from, raw.strip_prefix("\\??\\").unwrap_or(&raw), a[1] as u32, how, options & 0x40 == 0) {
+                    Ok(h) => {
+                        put64!(a[0], h);
+                        put!(a[3], &pack(&[(0, 8), (1, 8)]));
+                        0
+                    }
+                    Err(e) => 0xC007_0000 | e,
+                }
             }
             "GetFileAttributesW" => {
                 let p = unix!(a[0]);
@@ -1213,6 +1200,10 @@ impl Session {
                 }
                 n
             }
+            "PathIsRelativeA" | "PathIsRelativeW" => {
+                let s = if name.ends_with('W') { wstr!(a[0]).into_bytes() } else { self.m(t)?.cstr(a[0], 4096)? };
+                !(matches!(s.first(), Some(b'\\' | b'/')) || s.get(1) == Some(&b':')) as u64
+            }
             "GetFinalPathNameByHandleW" => {
                 let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
                 wput!(a[1], a[2], format!("\\\\?\\{}", to_win(&Self::full(w, id))))
@@ -1273,7 +1264,16 @@ impl Session {
                 }
                 1
             }
-            "GetModuleHandleW" | "GetModuleHandleA" | "LoadLibraryExW" | "LoadLibraryExA" | "LoadLibraryW" | "LoadLibraryA" => win.base,
+            "GetModuleHandleW" | "GetModuleHandleA" | "LoadLibraryExW" | "LoadLibraryExA" | "LoadLibraryW" | "LoadLibraryA" => {
+                if a[0] == 0 {
+                    return Ok(win.base);
+                }
+                let n = if name.ends_with('W') { wstr!(a[0]) } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[0], 4096)?).into_owned() };
+                match win.handle(&n) {
+                    Some(h) => h,
+                    None => fail!(126, 0),
+                }
+            }
             "GetModuleHandleExW" => {
                 put64!(a[2], win.base);
                 1
@@ -1281,18 +1281,17 @@ impl Session {
             "GetProcAddress" => {
                 // Un indirizzo piccolo è un numero (ordinale), non un nome.
                 let n = if a[1] < LOW { String::new() } else { String::from_utf8_lossy(&self.m(t)?.cstr(a[1], 256)?).into_owned() };
-                if NAMES.binary_search(&n.as_str()).is_err() {
-                    fail!(127, 0);
-                }
-                match win.names.iter().position(|x| *x == n) {
-                    Some(i) => win.stubs + i as u64 * STUB,
-                    None => {
-                        let (mem, at) = (self.m(t)?, win.stubs);
-                        mem.protect(at, 16 * PAGE, R | W)?;
-                        let r = win.stub(mem, &n);
-                        mem.protect(at, 16 * PAGE, R | X)?;
-                        or!(r, 0)
-                    }
+                let (mem, at) = (self.m(t)?, win.stubs);
+                mem.protect(at, STUBS, R | W)?;
+                let r = match win.modules.iter().position(|m| m.base == a[0] && m.base != win.base) {
+                    Some(m) => win.export(mem, m, &n, a[1], 0),
+                    None if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
+                    None => Ok(None),
+                };
+                mem.protect(at, STUBS, R | X)?;
+                match or!(r, 0) {
+                    Some(f) => f,
+                    None => fail!(127, 0),
                 }
             }
             "GetStartupInfoW" => {
@@ -1350,7 +1349,7 @@ impl Session {
                 put!(a[0], &b);
                 0
             }
-            "GetErrorMode" | "SetErrorMode" | "WerGetFlags" | "WerSetFlags" | "timeBeginPeriod" | "timeEndPeriod" | "IsDebuggerPresent" | "AddVectoredContinueHandler" | "SetUnhandledExceptionFilter" | "RtlLookupFunctionEntry" | "RtlPcToFileHeader" | "CreateWaitableTimerExW" => 0,
+            "GetErrorMode" | "SetErrorMode" | "WerGetFlags" | "WerSetFlags" | "timeBeginPeriod" | "timeEndPeriod" | "IsDebuggerPresent" | "AddVectoredContinueHandler" | "SetUnhandledExceptionFilter" | "RtlLookupFunctionEntry" | "RtlPcToFileHeader" | "CreateWaitableTimerExW" | "GetThreadPriority" | "IsDBCSLeadByteEx" | "IsDBCSLeadByte" => 0,
             "AddVectoredExceptionHandler" => 1,
             "IsProcessorFeaturePresent" => matches!(a[0] as u32, 6 | 10 | 12) as u64,
             "EncodePointer" | "DecodePointer" => a[0],

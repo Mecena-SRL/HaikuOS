@@ -14,6 +14,7 @@ pub mod commands;
 pub mod composite;
 pub mod conform;
 pub mod cpu;
+pub mod eu;
 pub mod hal;
 pub mod host;
 #[cfg(target_arch = "x86_64")]

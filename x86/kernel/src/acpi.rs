@@ -135,6 +135,7 @@ pub fn suspend() -> bool {
     if facs == 0 || rd(facs, 4) != b"FACS" || sx(u32at(f + 40), b"_S3_").is_none() {
         return false;
     }
+    crate::snd::sleep();
     crate::smp::arm();
     let osxsave = unsafe {
         let cr4: u64;
@@ -169,6 +170,7 @@ pub fn suspend() -> bool {
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
+    crate::snd::wake();
     crate::smp::sync_simd(crate::smp::restart());
     true
 }

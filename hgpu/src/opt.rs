@@ -19,7 +19,7 @@ use alloc::{vec, vec::Vec};
 pub struct CodeBuf {
     ops: Vec<Op>,
     regs: u16,
-    /// Registri da tenere davvero: con `Target::imm` quelli da qui in su sono costanti.
+    /// Registri da tenere davvero: quelli da qui in su sono i valori di `Target::imm`.
     pub temps: u16,
     block: u32,
     group: u32,
@@ -36,10 +36,15 @@ impl CodeBuf {
 pub struct Target {
     /// Operazione che ha: le altre si scrivono con quelle di base.
     pub native: fn(&Op) -> bool,
-    /// Le costanti si scrivono dentro le istruzioni: non occupano registri.
-    pub imm: bool,
+    /// Valori che stanno dentro le istruzioni e non occupano registri: di solito le costanti.
+    pub imm: fn(&Op) -> bool,
     /// I fili non vanno a blocchi: blocco e posto nel blocco si ricavano dal numero del filo.
     pub flat: bool,
+}
+
+/// Per `Target::imm`: solo le costanti.
+pub fn consts(o: &Op) -> bool {
+    matches!(o, Op::Const(..))
 }
 
 pub fn tune(p: Code<'_>, t: Target) -> Result<CodeBuf, Error> {
@@ -645,7 +650,7 @@ pub(crate) struct Assigned {
 
 /// Registri veri: ognuno torna libero dopo l'ultima lettura. Un valore nato prima di un ciclo e
 /// letto dentro serve fino alla fine del ciclo.
-pub(crate) fn assign(ops: &[Op], imm: bool) -> Assigned {
+pub(crate) fn assign(ops: &[Op], imm: fn(&Op) -> bool) -> Assigned {
     let writes = writes(ops);
     let n = writes.len();
     let mut from = vec![usize::MAX; n];
@@ -662,8 +667,11 @@ pub(crate) fn assign(ops: &[Op], imm: bool) -> Assigned {
         match *op {
             Op::Loop => open.push(i),
             Op::EndLoop => loops.push((open.pop().unwrap_or(0), i)), // prima i cicli interni
-            Op::Const(d, _) if imm && writes[d.0 as usize] == 1 => constant[d.0 as usize] = true,
-            _ => {}
+            _ => {
+                if let Some(d) = op.dst().filter(|d| imm(op) && writes[d.0 as usize] == 1) {
+                    constant[d.0 as usize] = true;
+                }
+            }
         }
     }
     for r in 0..n {

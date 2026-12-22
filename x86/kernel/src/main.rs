@@ -22,7 +22,6 @@ mod mem;
 mod io;
 mod pci;
 mod ahci;
-mod ac97;
 mod timer;
 mod storage;
 mod desk;
@@ -63,6 +62,7 @@ mod paging;
 mod apic;
 mod simd;
 mod smp;
+mod snd;
 mod cpumk;
 mod elastic;
 mod user;
@@ -191,6 +191,7 @@ pub extern "C" fn kmain() -> ! {
     if let Some(on) = battery::ac() {
         console::puts(if on { "[ok] alimentatore collegato\n" } else { "[ok] alimentatore scollegato\n" });
     }
+    snd::init();
     let cores = smp::start();
     console::puts("[ok] core attivi: ");
     console::put_dec(cores);
@@ -329,6 +330,8 @@ pub extern "C" fn kmain() -> ! {
     // La calibrazione delle copie serve solo con una VRAM VBE.
     profile::init(fbo.as_ref().filter(|f| f.has_vram()), cpu_mhz);
     smp::sync_simd(cores);
+    #[cfg(feature = "win-test")]
+    linux::prova_win();
     if cores >= 2 {
         console::puts(match user::guard_selftest() {
             Some(true) => "[ok] app sicure in ring 3: registri a zero all'ingresso, app infinita sul core 1 fermata alla chiusura\n",
@@ -411,6 +414,8 @@ pub extern "C" fn kmain() -> ! {
                 console::puts("[acpi] sospensione S3\n");
                 console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                #[cfg(feature = "audio-test")]
+                snd::selftest();
                 acpi::poweroff();
             }
             #[cfg(feature = "prova-spegni")]
