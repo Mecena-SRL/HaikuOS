@@ -13,6 +13,8 @@ pub struct Hw {
     pub ram_mb: u32,
     /// Una voce per scheda grafica.
     pub gpus: Vec<String>,
+    /// Una voce per scheda audio che suona.
+    pub audio: Vec<String>,
     /// «x86-64», «ARM64»; vuoto se il kernel non lo dice.
     pub arch: &'static str,
 }

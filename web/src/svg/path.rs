@@ -415,6 +415,49 @@ impl Path {
         }).collect())
     }
 
+    /// Figure piene più grasse di `by` per lato: ogni punto si sposta lungo la bisettrice dei suoi
+    /// due lati.
+    pub fn swell(&self, by: f32) -> Path {
+        let mut out = self.clone();
+        let mut figs: Vec<Vec<&mut P>> = Vec::new();
+        for s in &mut out.0 {
+            let pts = match s {
+                Seg::Move(p) => {
+                    figs.push(Vec::new());
+                    [Some(p), None, None]
+                }
+                Seg::Line(p) => [Some(p), None, None],
+                Seg::Quad(a, p) => [Some(a), Some(p), None],
+                Seg::Cubic(a, b, p) => [Some(a), Some(b), Some(p)],
+                Seg::Close => continue,
+            };
+            if let Some(f) = figs.last_mut() {
+                f.extend(pts.into_iter().flatten());
+            }
+        }
+        let area = |f: &Vec<&mut P>| (0..f.len()).map(|i| (*f[i], *f[(i + 1) % f.len()])).fold(0.0, |s, (a, b)| s + a.0 * b.1 - b.0 * a.1);
+        // Il verso delle figure piene dice da che parte è il fuori; i buchi girano al contrario.
+        let by = if figs.iter().map(area).sum::<f32>() < 0.0 { -by } else { by };
+        for f in &mut figs {
+            let q: Vec<P> = f.iter().map(|p| **p).collect();
+            let n = q.len();
+            // Direzione verso il primo punto diverso, andando avanti o indietro.
+            let dir = |i: usize, step: usize| (1..n).map(|k| q[(i + k * step) % n]).map(|p| (p.0 - q[i].0, p.1 - q[i].1)).find(|v| hypot(v.0, v.1) > 1e-5).map(|v| {
+                let l = hypot(v.0, v.1);
+                (v.0 / l, v.1 / l)
+            });
+            for (i, p) in f.iter_mut().enumerate() {
+                let (Some(a), Some(b)) = (dir(i, n - 1), dir(i, 1)) else { continue };
+                // `a` guarda indietro: il lato che arriva va nel verso opposto.
+                let d = 1.0 - a.0 * b.0 - a.1 * b.1;
+                if d > 0.06 {
+                    (p.0, p.1) = (p.0 + (b.1 - a.1) * by / d, p.1 - (b.0 - a.0) * by / d);
+                }
+            }
+        }
+        out
+    }
+
     /// Versa il contorno, visto da `m`, nel foglio `r`; le figure aperte si chiudono da sole.
     pub fn pour(&self, r: &mut Raster, m: &M) {
         let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));

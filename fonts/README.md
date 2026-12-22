@@ -1,6 +1,7 @@
 # Font di sistema
 
-Tutti sotto licenza SIL Open Font License 1.1 (`OFL.txt` in ogni cartella). Una cartella per famiglia.
+Una cartella per famiglia, con la sua licenza accanto: quasi tutti SIL Open Font License 1.1 (`OFL.txt`);
+DejaVu e Twemoji ne hanno una propria (`LICENSE.txt`), libera come le altre.
 
 | Font | File | Licenza | Uso |
 |---|---|---|---|
@@ -17,6 +18,12 @@ Tutti sotto licenza SIL Open Font License 1.1 (`OFL.txt` in ogni cartella). Una 
 | Courier Prime | CourierPrime/CourierPrime-Regular.ttf | OFL | macchina da scrivere (al posto di Courier) |
 | Comic Neue | ComicNeue/ComicNeue-Regular.ttf | OFL | fumetto, stile Comic Sans (originale, non è Comic Sans) |
 | Caveat | Caveat/Caveat-Variable.ttf | OFL | corsivo a mano (variabile, peso regolare) |
+| HaikuOS Sans, HaikuOS Serif | Liberation/{Sans,Serif}-{Regular,Bold,Italic,BoldItalic}.ttf | OFL | pagine web: Arial, Helvetica, Times (Liberation ridotto; la licenza vuole un altro nome) |
+| Gelasio | Gelasio/Gelasio-{Roman,Italic}.ttf | OFL | pagine web: Georgia (variabile, 400-700) |
+| Inter per le pagine | Inter/Inter-Pagine.ttf | OFL | pagine web: `system-ui` (variabile, 100-900) |
+| HaikuOS Segni | DejaVu/Segni.ttf | Bitstream Vera | pagine web: Verdana, simboli, frecce, matematica e gli altri alfabeti (DejaVu Sans ridotto) |
+| Twemoji | Twemoji/Twemoji.ttf | CC-BY 4.0 (disegni), OFL (file) | emoji a colori delle pagine web |
 
 Tutti i file sono TrueType (contorni vettoriali). Default scelti in `gui/src/vfont.rs` (`default_font`); i file sono incorporati in `gui/src/fonts.rs` e letti da `gui/src/ttf.rs`.
+I caratteri delle pagine web sono copie ridotte: le rifà `fonts/riduci.py`, l'elenco dei nomi sta in `apps/browser/src/faces.rs` (`SYSTEM`).
 La scrivania (`desk/src/text.rs`) segue `docs/carta-e-luce.md`: Atkinson per il testo, Source Serif 4 per i titoli, JetBrains Mono per il codice.

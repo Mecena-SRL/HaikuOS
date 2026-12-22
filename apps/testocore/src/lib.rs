@@ -7,6 +7,8 @@
 extern crate alloc;
 
 pub mod draw;
+mod posti;
+pub use posti::Posti;
 mod syntax;
 #[cfg(test)]
 mod tests;

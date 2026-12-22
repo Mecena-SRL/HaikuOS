@@ -2,7 +2,6 @@
 
 mod comune;
 
-use comune::Squares;
 use std::rc::Rc;
 use web::css::selector::MatchState;
 use web::image::Pic;
@@ -10,7 +9,7 @@ use web::layout::{ApproxMeasure, Item};
 use web::svg::Svg;
 
 fn pixels(svg: &Svg, w: i32, h: i32) -> impl Fn(i32, i32) -> u32 {
-    let px = svg.paint((w as f32, h as f32), (0, 0), w, h, &Squares, 0.0);
+    let px = svg.paint((w as f32, h as f32), (0, 0), w, h, 0.0);
     move |x, y| px[(y * w + x) as usize]
 }
 
@@ -129,14 +128,14 @@ fn view_box_keeps_the_ratio() {
 
 #[test]
 fn files_are_pictures() {
-    let Some(Pic::Vector(svg)) = Pic::load(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/img/forme.svg")).unwrap()) else { panic!("disegno") };
+    let Some(Pic::Vector(svg)) = Pic::load(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/img/forme.svg")).unwrap(), &ApproxMeasure) else { panic!("disegno") };
     let p = pixels(&svg, 120, 80);
     // Il cerchio blu, la carta, l'esterno dell'angolo arrotondato e il bordo scuro.
     assert!((p(28, 28) >> 16 & 255) < 0x60 && (p(28, 28) & 255) > 0xC0, "{:x}", p(28, 28));
     assert_eq!((p(110, 6), p(0, 0)), (0xfffffcf7, 0));
     assert!((p(60, 2) & 255) < 0x80);
-    assert!(Pic::load(b"<html><svg></svg></html>").is_none());
+    assert!(Pic::load(b"<html><svg></svg></html>", &ApproxMeasure).is_none());
     // Come immagine di una pagina, anche scritta nell'indirizzo.
     let (_, data) = web::url::data("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 2'%3E%3Cpath d='M0 0h4v2H0z'/%3E%3C/svg%3E").unwrap();
-    assert_eq!(Pic::load(&data).unwrap().natural(300.0, 150.0), (300.0, 150.0));
+    assert_eq!(Pic::load(&data, &ApproxMeasure).unwrap().natural(300.0, 150.0), (300.0, 150.0));
 }

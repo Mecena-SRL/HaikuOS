@@ -560,6 +560,9 @@ impl Desk {
         let (cy, ink, b) = (f.y + self.head_h() / 2, if focus { th.text } else { th.text3 }, 44);
         let mut verbs = self.wins[i].app.head();
         verbs.retain(|v| !v.is_sep());
+        // Barra laterale e ispettore, che qui si aprono sopra: i primi segni dopo Indietro.
+        let lati = self.wins[i].app.lati();
+        let mut posti = [(Sym::Lato, "Barra laterale"), (Sym::Ispettore, "Ispettore")].into_iter().zip(lati).filter_map(|((s, t), l)| l.map(|(id, on)| MenuItem::new(t, "", id).sym(s).on(on))).collect::<Vec<_>>();
         let mut hits = Vec::new();
         let mut x = f.x + 16;
         if let Some(v) = verbs.iter().position(|v| matches!(v.sym, Some(Sym::Back | Sym::Close))).map(|k| verbs.remove(k)) {
@@ -568,6 +571,8 @@ impl Desk {
             hits.push((r, Head::Verb(v)));
             x = r.r() + 2;
         }
+        posti.append(&mut verbs);
+        let mut verbs = posti;
         let m = self.menu_button(&f).unwrap_or_default();
         draw_sym(p, &mut self.icons, Sym::List, m.inset(11), ink);
         // Ricerca: accesa, la casella prende la riga al posto di titolo e verbi; se no una lente.
