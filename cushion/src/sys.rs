@@ -159,7 +159,7 @@ impl Session {
         self.p(t)?.fds.get(fd as u32 as usize).and_then(|f| f.as_ref()).map(|f| f.open.clone()).ok_or(EBADF)
     }
 
-    fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
+    pub(crate) fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
         let v = &mut self.p(t)?.fds;
         let i = (from..FOPEN).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
         if v.len() <= i {
@@ -189,7 +189,7 @@ impl Session {
     }
 
     /// Cartella e nome di qualcosa da creare o togliere.
-    fn place(w: &World, from: u64, path: &str) -> Result<(u64, String), i64> {
+    pub(crate) fn place(w: &World, from: u64, path: &str) -> Result<(u64, String), i64> {
         let p = path.trim_end_matches('/');
         let (d, n) = p.rsplit_once('/').map_or((".", p), |(d, n)| (if d.is_empty() { "/" } else { d }, n));
         match n {
@@ -375,7 +375,7 @@ impl Session {
             Obj::Text(_) => dev(0o100444, 0),
             Obj::Proc(_) => dev(0o40555, 0),
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
-            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Pipe(..) => dev(0o600, 0),
+            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
     }
 
@@ -399,13 +399,13 @@ impl Session {
     }
 
     /// Il contenuto di `id` è cambiato: le pagine già lette non valgono più.
-    fn changed(&mut self, w: &mut World, id: u64) {
+    pub(crate) fn changed(&mut self, w: &mut World, id: u64) {
         let old: Vec<_> = self.cache.range((id, 0)..=(id, u64::MAX)).map(|x| *x.0).collect();
         old.iter().for_each(|k| drop(self.cache.remove(k)));
         w.files.touch(id, w.real + (w.mono)());
     }
 
-    fn open(&mut self, w: &mut World, t: usize, dir: u64, path: u64, flags: u64, mode: u64) -> Out {
+    pub(crate) fn open(&mut self, w: &mut World, t: usize, dir: u64, path: u64, flags: u64, mode: u64) -> Out {
         let path = self.text(t, path)?;
         if flags & 0x410000 == 0x410000 {
             return Err(Halt::E(EOPNOTSUPP));
@@ -456,7 +456,7 @@ impl Session {
     }
 
     /// Fino a `n` byte, da `off` se dato (senza spostare la posizione).
-    fn read(&mut self, w: &mut World, o: &Rc<RefCell<Open>>, n: u64, off: Option<u64>) -> Result<Vec<u8>, Halt> {
+    pub(crate) fn read(&mut self, w: &mut World, o: &Rc<RefCell<Open>>, n: u64, off: Option<u64>) -> Result<Vec<u8>, Halt> {
         let mut o = o.borrow_mut();
         let n = n.min(crate::CHUNK) as usize;
         let at = off.unwrap_or(o.pos);
@@ -521,7 +521,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -529,7 +529,7 @@ impl Session {
         Ok(v)
     }
 
-    fn write(&mut self, w: &mut World, t: usize, o: &Rc<RefCell<Open>>, b: &[u8], off: Option<u64>) -> Out {
+    pub(crate) fn write(&mut self, w: &mut World, t: usize, o: &Rc<RefCell<Open>>, b: &[u8], off: Option<u64>) -> Out {
         let mut o = o.borrow_mut();
         let wait = o.dry();
         if o.flags & 3 == 0 {
@@ -667,7 +667,7 @@ impl Session {
         Ok(b.len() as u64)
     }
 
-    fn seek(&mut self, w: &World, t: usize, fd: u64, off: i64, how: u64) -> Out {
+    pub(crate) fn seek(&mut self, w: &World, t: usize, fd: u64, off: i64, how: u64) -> Out {
         let o = self.open_of(t, fd)?;
         let mut o = o.borrow_mut();
         let size = match &o.obj {
@@ -1000,7 +1000,7 @@ impl Session {
                 p.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
         } else {
-            let mut q = Proc { pid: tid, parent: me, group: p.group, space: u32::MAX, mem: p.mem.fork(), fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), born: now, ran: 0 };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space: u32::MAX, mem: p.mem.fork(), fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), born: now, ran: 0 };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -1037,7 +1037,7 @@ impl Session {
         // Le tabelle hanno ancora le pagine di prima: anche quelle vanno tolte.
         img.mem.dirty.extend(p.mem.mapped());
         img.mem.dirty.append(&mut p.mem.dirty);
-        (p.mem, p.exe, p.name, p.args, p.vfork) = (img.mem, img.exe, img.name, img.args, None);
+        (p.mem, p.exe, p.name, p.args, p.vfork, p.win) = (img.mem, img.exe, img.name, img.args, None, img.win);
         p.fds.iter_mut().for_each(|f| if f.as_ref().is_some_and(|f| f.cloexec) { *f = None });
         p.actions.retain(|_, a| a[0] == 1);
         p.timers.clear();
@@ -1062,7 +1062,7 @@ impl Session {
     }
 
     /// Sveglia fino a `n` thread fermi su `a`.
-    fn wake(&mut self, pid: i32, a: u64, n: u64) -> u64 {
+    pub(crate) fn wake(&mut self, pid: i32, a: u64, n: u64) -> u64 {
         self.tasks.iter_mut().filter(|x| x.pid == pid && x.futex == Some(a)).take(n as usize).map(|x| x.futex = None).count() as u64
     }
 
@@ -1116,7 +1116,7 @@ impl Session {
     }
 
     /// Un thread finisce: chi lo aspetta (`pthread_join`) si sveglia. L'ultimo chiude il processo.
-    fn leave(&mut self, t: usize, code: u64) -> Out {
+    pub(crate) fn leave(&mut self, t: usize, code: u64) -> Out {
         let x = self.tasks.remove(t);
         if !self.tasks.iter().any(|y| y.pid == x.pid) {
             self.end(x.pid, (code as i32 & 0xff) << 8);

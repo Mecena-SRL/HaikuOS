@@ -1,6 +1,6 @@
 # Layer di compatibilità: .deb, .rpm, sorgenti Linux, .exe, .dmg
 
-Stato: le app Linux da terminale si installano e partono (§0). Il resto è proposta; ipotesi non misurate: **da verificare**.
+Stato: le app Linux da terminale si installano e partono (§0); i programmi Windows da terminale partono (§0.1). Il resto è proposta; ipotesi non misurate: **da verificare**.
 Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, qui resa concreta).
 
 ## 0. Installare un'app Linux (22/12/2026)
@@ -33,6 +33,28 @@ normale, Java), pacchetti solo per altri processori.
 
 Prova nel sistema vero: `x86/scripts/test-app-linux.sh htop`.
 
+## 0.1 Programmi Windows (22/12/2026)
+
+`./programma.exe` nel Terminale, anche in catena con quelli Linux. **Layer nativo** (decisione di Ivan): niente Wine, niente
+passaggio da Linux. `cushion/src/win.rs` carica il PE a 64 bit e al posto di ogni funzione importata da una DLL mette quattro
+istruzioni che si fermano nel nostro codice: la funzione è scritta lì, in Rust sicuro, sopra gli stessi processi, memoria,
+file e terminale del cuscinetto. Stessa sandbox: il programma vede solo la cartella in cui si è (`C:\` è la sua radice finta).
+
+| Programma vero | Banco di prova | Note |
+|---|---|---|
+| ripgrep 14.1.1 (Rust) | funziona | ricerca, cartelle, thread, pipe, JSON |
+| yq 4.44.6 (Go) | funziona | legge, converte e modifica file |
+| jq 1.7.1 (C) | non parte | usa la libreria C di Windows, che manca |
+
+Nel kernel (QEMU) è provato `apps/win/ciao.c`: heap, thread, serrature, file. I programmi veri lì non sono ancora stati provati.
+
+**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, libreria C (`msvcrt`, `ucrtbase`), eccezioni
+(C++, SEH), DLL proprie, registro, rete, avviare altri programmi, codice generato al volo. Prossimi passi in quest'ordine:
+libreria C, `.hwin` (un file solo in Applicazioni), poi le finestre.
+
+Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
+Prove: `cushion/tests/win.rs`, `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux (`PROVA=`).
+
 ## 1. Proposta raccomandata
 
 Compatibilità **a strati, dal più realistico al meno**, sempre come **programmi utente** sopra la sandbox esistente
@@ -45,7 +67,7 @@ Nessun isolamento nuovo, nessuna logica Linux/Windows/Mac nel monolite. Niente e
 | 2 | Decompressione | gz (deflate), poi xz/zstd: servono a quasi tutti i pacchetti reali | Alto, lavoro puro (`no_std`) |
 | 3 | Sorgenti Linux | Ricompilatore C→Rust ([recompiler.md](recompiler.md)): nativo, niente ABI Linux | Medio: la traduzione reale non è mai girata (rete dell'ambiente cloud bloccata per `api.deepseek.com`) |
 | 4 | ABI Linux (ELF) | Loader (`elfload`, già ELF64) + traduttore di syscall x86-64 in programma utente; sono `int 0x80`/`syscall` → `Call` della sandbox | **Fatto** su x86-64, statici e dinamici (sotto) |
-| 5 | Windows `.exe` (PE) | Loader PE + sottoinsieme Win32 console | Basso. GUI/DirectX = Wine (milioni di righe): non realistico |
+| 5 | Windows `.exe` (PE) | Loader PE + Win32 scritto da noi | **Fatto** per la riga di comando a 64 bit (§0.1). Finestre semplici: medio. DirectX: molto dopo |
 | 6 | macOS `.dmg` / Mach-O | `.dmg` = disco (HFS+/APFS) compresso; poi Mach-O + librerie Apple chiuse | Molto basso. Darling è enorme e dipende da framework proprietari |
 
 **Aggiornamento 21/12/2026:** lo strato 4 gira su x86-64 anche coi programmi dinamici (bash, python, gcc, cargo di Ubuntu): cosa c'è e cosa manca in [process-cushion.md](process-cushion.md) §6. Windows avrà un layer **nativo** (decisione di Ivan), non Wine sopra quello Linux.
@@ -90,7 +112,7 @@ Regola: scrivere da zero dalla specifica, nessun file GPL/LGPL nel repo. Firmwar
 3. `.rpm` (header + cpio), sempre sola lettura.
 4. **Fatta:** layer Linux ([process-cushion.md](process-cushion.md) §6).
 5. Esecuzione di una sorgente reale col ricompilatore, quando la rete di `api.deepseek.com` è raggiungibile.
-6. Windows PE console, solo se serve davvero: decisione di Ivan.
+6. **Fatta:** Windows da riga di comando (§0.1). Poi libreria C, `.hwin`, finestre.
 
 ## 6. Da verificare
 

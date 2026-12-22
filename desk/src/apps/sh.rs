@@ -751,12 +751,12 @@ impl Sh {
         io.name = outer;
     }
 
-    /// `./programma`, se è un programma Linux, o il comando di un'app installata. I comandi del Terminale
+    /// `./programma`, se è un programma Linux o Windows, o il comando di un'app installata. I comandi del Terminale
     /// vengono prima, a meno che l'app si chiami proprio così.
     fn program(&self, cx: &Ctx, name: &str) -> Option<Prog> {
         if name.contains('/') {
             let i = cx.fs.resolve(self.cwd, name)?;
-            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF")).then_some(Prog::File(i));
+            return matches!(&cx.fs.node(i).kind, Kind::Office(b) if b.starts_with(b"\x7fELF") || b.starts_with(b"MZ")).then_some(Prog::File(i));
         }
         let (n, p) = crate::pacchetti::comando(cx.fs, name)?;
         let suo = || crate::pacchetti::app(n).is_some_and(|a| a.entry == p);

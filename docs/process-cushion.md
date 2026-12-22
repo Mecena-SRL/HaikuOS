@@ -114,7 +114,8 @@ creati in memoria hanno un tetto (metà del heap libero) e quelli cancellati lo 
 Test: `cd cushion && cargo test --release` (usa i programmi del PC); `cargo test --release --test linux` in `desk/`. Nel kernel: riga `[ok] programma Linux in ring 3` di
 `x86/scripts/test-qemu.sh` (`apps/linux/ciao.s`, `apps/linux/muro.s`: processi, copia alla scrittura, kernel fuori dalle tabelle).
 
-Memoria, file, thread e caricamento (`mem.rs`, `files.rs`) non sanno niente di Linux: servono uguali al layer Windows.
+Memoria, file, thread e terminale servono uguali ai programmi Windows (`win.rs`, [compat-layer.md](compat-layer.md) §0.1): un processo
+con `Proc::win` ha le funzioni di Windows al posto delle chiamate di Linux.
 
 ## 7. Fasi
 
@@ -125,7 +126,7 @@ Memoria, file, thread e caricamento (`mem.rs`, `files.rs`) non sanno niente di L
 5. VM x86-64: VMX + EPT minimi nel kernel, VMM in ring 3 con virtio-console; un Linux minimo (kernel + initramfs) scrive sulla console.
 6. VM ARM64 (EL2, stage 2), poi virtio disco/rete/schermo.
 7. Android: AOSP x86_64/arm64 nella VM, binder nel kernel ospite.
-8. Windows nella VM: solo su richiesta di Ivan.
+8. Windows: layer nativo, non VM (decisione di Ivan, 21/12/2026).
 
 ## 8. Da verificare
 
