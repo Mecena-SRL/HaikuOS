@@ -4,7 +4,7 @@ use std::vec::Vec;
 
 fn cam(c: Capacita) -> Fotocamera {
     let mut f = Fotocamera::new(c);
-    f.m = Metrics { w: 640, h: 300, adv64: 8 * 64, lh: 20, fs: 13, cells: false };
+    f.m = Metrics { w: 640, h: 300, adv64: 8 * 64, lh: 20, fs: 13, cells: false, dito: false };
     f
 }
 

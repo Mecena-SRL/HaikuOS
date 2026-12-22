@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Il linguaggio delle app</title>
+<!-- Che cosa manca alle app con più parti (Ivan, 21/12/2026 23:26): i quattro posti, gli elementi standard, quelli speciali.
+     PAGINA=design/banco/linguaggio.html OUT=cartella node design/manuale/foto.js 2 [ossature standard speciali] -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css">
+<link rel="stylesheet" href="elementi.css">
+</head><body>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="elementi.js"></script>
+<script>
+const TAVOLE = [['ossature', 'Quattro posti, sempre gli stessi', 'Sotto nomi diversi i programmi migliori hanno le stesse quattro parti. Noi diamo a ognuna un posto fisso, uguale in ogni app: chi ne impara una le sa usare tutte.', OSSATURE],
+  ['standard', 'Gli elementi standard', 'Quelli che ogni app può chiedere al sistema. «Manca» vuol dire da fare; «a metà» che c\'è solo dentro un\'app, o solo in parte; accanto, chi li aspetta.', '<div class="atl">' + STANDARD.map(scheda).join('') + '</div>'],
+  ['speciali', 'Gli elementi speciali', 'Quelli di mestiere: servono a poche app, ma il sistema li tiene uguali per tutte. Quasi tutti esistono già in Moviola, Diapason e Lumen, ancora nel vecchio aspetto: qui sono ridisegnati.', SPECIALI.map(([t, v]) => '<h3 class="sez">' + t + '</h3><div class="atl">' + v.map(scheda).join('') + '</div>').join('')]];
+document.body.insertAdjacentHTML('beforeend', TAVOLE.map(([id, t, d, h]) => '<section class="tavola" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
+document.documentElement.dataset.pronto = '1';
+</script>
+</body></html>

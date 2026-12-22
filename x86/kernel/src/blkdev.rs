@@ -403,6 +403,34 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     out
 }
 
+/// Disco di scambio della memoria unificata: un NVMe o AHCI con il marcatore `area::SWAP_MAGIC`
+/// nell'ultimo settore. Esce dal registro: da qui lo usa solo `unimem.rs`. L'IDE no: un errore di
+/// pagina potrebbe arrivare a metà di un trasferimento dell'altro disco sullo stesso canale.
+/// Torna (disco, primo settore, settori per pagina, pagine).
+pub fn take_swap() -> Option<(Box<dyn Block>, u64, u64, u64)> {
+    let r = reg();
+    for i in 0..r.disks.len() {
+        let d = &mut r.disks[i].dev;
+        let info = *d.info();
+        let ss = info.sector_size as usize;
+        if info.kind == Kind::Ide || info.sectors < 2 || !matches!(ss, 512 | 4096) {
+            continue;
+        }
+        let Some(mut b) = Dma::new(0) else { continue };
+        if d.read(info.sectors - 1, &mut b.bytes()[..ss]).is_err() {
+            continue;
+        }
+        let Some(a) = area::parse_as(area::SWAP_MAGIC, &b.bytes()[..ss], info.sectors) else { continue };
+        let per = 4096 / ss as u64;
+        let start = a.start.next_multiple_of(per);
+        let n = (a.start + a.count).saturating_sub(start) / per;
+        if n > 0 {
+            return Some((r.disks.remove(i).dev, start, per, n));
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------- profilo macchina
 
 /// Registra le manopole per le famiglie presenti (prima di caricare il profilo).

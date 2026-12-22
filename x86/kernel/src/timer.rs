@@ -18,6 +18,11 @@ fn rdtsc() -> u64 {
     (((hi as u64) << 32) | lo as u64).wrapping_add(unsafe { TSC_OFF })
 }
 
+/// Cicli da aggiungere al TSC, e cicli al secondo: per chi l'ora se la calcola da solo (`apps/linux/vdso.s`).
+pub fn tsc() -> (u64, u64) {
+    unsafe { (TSC_OFF, TSC_HZ) }
+}
+
 /// Dopo il risveglio: il tempo riprende da `before` (= `cycles()` prima di dormire) se il TSC è tornato indietro.
 pub fn resume(before: u64) {
     let now = rdtsc();
@@ -62,7 +67,8 @@ fn cpuid_hz() -> Option<u64> {
     (mhz != 0).then_some(mhz as u64 * 1_000_000)
 }
 
-/// Calibra il TSC sul PIT (10 ms); se il PIT è fermo usa la CPU, al peggio 2 GHz. Ritorna MHz.
+/// Calibra il TSC sul PIT (tre giri da 10 ms, e vale quello di mezzo: in una macchina virtuale un
+/// singhiozzo ne allunga uno e accorcia il vicino); se il PIT è fermo usa la CPU, al peggio 2 GHz. Ritorna MHz.
 pub fn init() -> u32 {
     unsafe {
         outb(0x43, 0x34); // canale 0, lo/hi, modo 2 (rigenerazione), binario
@@ -73,8 +79,17 @@ pub fn init() -> u32 {
         if !wait_reload() {
             return None;
         }
-        let t0 = rdtsc();
-        wait_reload().then(|| (rdtsc() - t0) * PIT_HZ / CAL_COUNT as u64)
+        let mut t = rdtsc();
+        let mut n = [0; 3];
+        for d in &mut n {
+            if !wait_reload() {
+                return None;
+            }
+            let now = rdtsc();
+            (*d, t) = (now - t, now);
+        }
+        n.sort_unstable();
+        Some(n[1] * PIT_HZ / CAL_COUNT as u64)
     };
     let hz = pit().or_else(cpuid_hz).unwrap_or(2_000_000_000);
     unsafe { TSC_HZ = hz.max(1) };

@@ -1,8 +1,9 @@
-//! WebP lossless (VP8L, RFC 9649): tutte le trasformazioni (predittore, colore,
+//! WebP. Lossless (VP8L, RFC 9649): tutte le trasformazioni (predittore, colore,
 //! sottrazione del verde, palette con impacchettamento), cache colori, codici
-//! prefisso multipli e animazioni lossless. Il VP8 lossy non è supportato.
-use super::{check_dims, check_frames, png::over, u32le, zlib::{Bits, Huff}, Frame};
-use crate::{Error, Image, Result};
+//! prefisso multipli. Lossy: il VP8 di `hvideo`, coi colori di libwebp, e il canale
+//! alfa (ALPH). Animazioni di tutti e due.
+use super::{check_dims, check_frames, png::over, u32le, zlib::{Bits, Huff}, Frame, MAX_PX};
+use crate::{video::Shot, Error, Image, Result};
 use alloc::{vec, vec::Vec};
 
 /// Primo (o unico) fotogramma.
@@ -30,16 +31,73 @@ fn u24(d: &[u8], i: usize) -> Result<u32> {
     d.get(i..i + 3).map(|s| s[0] as u32 | (s[1] as u32) << 8 | (s[2] as u32) << 16).ok_or(Error::Eof)
 }
 
+/// L'immagine fra i sotto-chunk `d`, se c'è.
+fn still(d: &[u8]) -> Result<Option<Image>> {
+    let mut alph = None;
+    for (id, c) in chunks(d) {
+        match id {
+            b"ALPH" => alph = Some(c),
+            b"VP8L" => return vp8l(c).map(Some),
+            b"VP8 " => return lossy(c, alph).map(Some),
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+fn lossy(d: &[u8], alph: Option<&[u8]>) -> Result<Image> {
+    // solo fotogrammi chiave
+    if d.first().ok_or(Error::Eof)? & 1 != 0 {
+        return Err(Error::Unsupported);
+    }
+    let f = hvideo::vp8::Decoder::new(MAX_PX as usize).decode(d)?.ok_or(Error::Corrupt)?;
+    let (w, h) = (f.w, f.h);
+    let mut img = Shot::Film(f).image(w as u32, h as u32);
+    if let Some(a) = alph {
+        img.px.iter_mut().zip(alpha(a, w, h)?).for_each(|(p, a)| *p = *p & 0xFF_FFFF | (a as u32) << 24);
+    }
+    Ok(img)
+}
+
+/// Alfa: grezza o VP8L (canale verde), poi filtro inverso (orizzontale, verticale, gradiente).
+fn alpha(a: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
+    let (f, body) = (*a.first().ok_or(Error::Corrupt)?, &a[1..]);
+    let mut v: Vec<u8> = match f & 3 {
+        0 => body.get(..w * h).ok_or(Error::Eof)?.to_vec(),
+        1 => argb(&mut Bits::new(body), w, h)?.iter().map(|p| (p >> 8) as u8).collect(),
+        _ => return Err(Error::Unsupported),
+    };
+    let m = f >> 2 & 3;
+    for y in 0..h * (m > 0) as usize {
+        for x in 0..w {
+            let i = y * w + x;
+            let p = match (x, y) {
+                (0, 0) => 0,
+                (_, 0) => v[i - 1],
+                (0, _) => v[i - w],
+                _ => match m {
+                    1 => v[i - 1],
+                    2 => v[i - w],
+                    _ => (v[i - 1] as i32 + v[i - w] as i32 - v[i - w - 1] as i32).clamp(0, 255) as u8,
+                },
+            };
+            v[i] = v[i].wrapping_add(p);
+        }
+    }
+    Ok(v)
+}
+
 fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
     if b.get(..4) != Some(b"RIFF") || b.get(8..12) != Some(b"WEBP") {
         return Err(Error::Format);
     }
     let body = &b[12..b.len().min(8 + u32le(b, 4)? as usize).max(12)];
+    if let Some(img) = still(body)? {
+        return Ok(vec![Frame { img, delay_ms: 0 }]);
+    }
     let (mut canvas, mut out) = (None::<Image>, Vec::new());
     for (id, d) in chunks(body) {
         match id {
-            b"VP8L" => return Ok(vec![Frame { img: vp8l(d)?, delay_ms: 0 }]),
-            b"VP8 " => return Err(Error::Unsupported),
             b"VP8X" => {
                 let (w, h) = (u24(d, 4)? + 1, u24(d, 7)? + 1);
                 check_dims(w, h)?;
@@ -52,11 +110,7 @@ fn frames(b: &[u8], first_only: bool) -> Result<Vec<Frame>> {
                 }
                 let (fx, fy, fw, fh) = (u24(d, 0)? * 2, u24(d, 3)? * 2, u24(d, 6)? + 1, u24(d, 9)? + 1);
                 let (dur, flags) = (u24(d, 12)?, *d.get(15).ok_or(Error::Eof)?);
-                let (id, data) = chunks(&d[16..]).find(|(i, _)| matches!(*i, b"VP8L" | b"VP8 ")).ok_or(Error::Corrupt)?;
-                if id != b"VP8L" {
-                    return Err(Error::Unsupported);
-                }
-                let f = vp8l(data)?;
+                let f = still(&d[16..])?.ok_or(Error::Corrupt)?;
                 if fx + fw > c.w || fy + fh > c.h || (f.w, f.h) != (fw, fh) {
                     return Err(Error::Corrupt);
                 }
@@ -105,7 +159,12 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
         return Err(Error::Unsupported);
     }
     check_dims(w, h)?;
-    let (h_, mut xs) = (h as usize, w as usize);
+    Ok(Image { w, h, px: argb(&mut b, w as usize, h as usize)? })
+}
+
+/// I pixel di un flusso VP8L senza la sua intestazione.
+fn argb(b: &mut Bits, w: usize, h: usize) -> Result<Vec<u32>> {
+    let mut xs = w;
     let mut trs = Vec::new();
     let mut seen = 0u8;
     while b.get(1) == 1 {
@@ -117,13 +176,13 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
         trs.push(match t {
             0 | 1 => {
                 let bits = b.get(3) + 2;
-                let data = image(&mut b, div(xs, bits), div(h_, bits), false)?;
+                let data = image(b, div(xs, bits), div(h, bits), false)?;
                 if t == 0 { Tr::Predict { bits, data } } else { Tr::Color { bits, data } }
             }
             2 => Tr::SubGreen,
             _ => {
                 let n = b.get(8) as usize + 1;
-                let mut pal = image(&mut b, n, 1, false)?;
+                let mut pal = image(b, n, 1, false)?;
                 for i in 1..n {
                     pal[i] = add(pal[i], pal[i - 1]);
                 }
@@ -134,13 +193,13 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
             }
         });
     }
-    let mut px = image(&mut b, xs, h_, true)?;
+    let mut px = image(b, xs, h, true)?;
     for t in trs.iter().rev() {
         match t {
-            Tr::Predict { bits, data } => predict(&mut px, xs, h_, *bits, data),
+            Tr::Predict { bits, data } => predict(&mut px, xs, h, *bits, data),
             Tr::Color { bits, data } => {
                 let bw = div(xs, *bits);
-                for y in 0..h_ {
+                for y in 0..h {
                     for x in 0..xs {
                         let e = data[(y >> bits) * bw + (x >> bits)];
                         let p = &mut px[y * xs + x];
@@ -158,8 +217,8 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
             }),
             Tr::Index { pal, xbits, w } => {
                 let (bpp, ppb) = (8 >> xbits, 1usize << xbits);
-                let mut o = Vec::with_capacity(w * h_);
-                for y in 0..h_ {
+                let mut o = Vec::with_capacity(w * h);
+                for y in 0..h {
                     for x in 0..*w {
                         let v = (px[y * xs + x / ppb] >> 8) & 255;
                         let i = (v >> ((x % ppb) * bpp)) & ((1 << bpp) - 1);
@@ -171,7 +230,7 @@ pub fn vp8l(d: &[u8]) -> Result<Image> {
             }
         }
     }
-    Ok(Image { w, h, px })
+    Ok(px)
 }
 
 #[inline]
@@ -408,6 +467,15 @@ mod tests {
             fixture!("webp_two.webp"),
             fixture!("webp_gray.webp"),
             fixture!("webp_ff.webp"),
+            fixture!("webp_33.webp"),
+            fixture!("webp_33_alfa.webp"),
+            fixture!("webp_33_pal.webp"),
+            fixture!("webp_33_pal2.webp"),
+            // lossy: filtro normale e semplice, alfa VP8L e grezza
+            fixture!("webp_vp8.webp"),
+            fixture!("webp_vp8_semplice.webp"),
+            fixture!("webp_vp8_alfa.webp"),
+            fixture!("webp_vp8_alfa_grezza.webp"),
         ];
         for (i, (f, want)) in all.iter().enumerate() {
             assert_eq!(maxdiff(&decode(f).unwrap(), &want[0].img), 0, "fixture {i}");
@@ -416,21 +484,25 @@ mod tests {
 
     #[test]
     fn animation() {
-        let (f, want) = fixture!("webp_anim.webp");
-        let got = decode_frames(f).unwrap();
-        assert_eq!(got.len(), want.len());
-        for (g, w) in got.iter().zip(&want) {
-            assert_eq!(g.delay_ms, w.delay_ms);
-            assert_eq!(maxdiff(&g.img, &w.img), 0);
+        for (f, want) in [fixture!("webp_anim.webp"), fixture!("webp_vp8_anim.webp")] {
+            let got = decode_frames(f).unwrap();
+            assert_eq!(got.len(), want.len());
+            for (g, w) in got.iter().zip(&want) {
+                assert_eq!(g.delay_ms, w.delay_ms);
+                assert_eq!(maxdiff(&g.img, &w.img), 0);
+            }
         }
     }
 
     #[test]
-    fn lossy_unsupported() {
-        let (f, _) = fixture!("webp_rgba.webp");
-        let mut b = f.to_vec();
-        b[12..16].copy_from_slice(b"VP8 ");
-        assert_eq!(decode(&b), Err(Error::Unsupported));
-        assert!(decode(&f[..f.len() / 2]).is_err());
+    fn broken_files() {
+        for (f, _) in [fixture!("webp_rgba.webp"), fixture!("webp_vp8.webp"), fixture!("webp_vp8_alfa.webp")] {
+            for n in [0, 12, 20, f.len() / 2, f.len() - 3] {
+                assert!(decode(&f[..n]).is_err(), "{n}");
+            }
+            let mut b = f.to_vec();
+            b[30..].iter_mut().for_each(|b| *b ^= 0x5A);
+            let _ = decode(&b);
+        }
     }
 }

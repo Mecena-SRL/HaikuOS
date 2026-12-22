@@ -53,7 +53,7 @@ pub struct Documents {
     pub errore: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
@@ -67,9 +67,9 @@ impl Documents {
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
             _ => Carta::from_hdoc(""),
         };
-        // Cerca sta nel titolo (record 10): in fondo resta solo Sostituisci.
+        // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
         d.sync();
         d
     }
@@ -171,12 +171,7 @@ impl App for Documents {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        let mut fresh = false;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-            fresh = true;
-        }
+        let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         // Larghezze delle lettere a 64 punti, una volta: si misurano senza disegnarle.
         while let Some(i) = self.c.need() {
             let face = if i == 0 { Face::Ui } else { Face::Title };
@@ -187,7 +182,7 @@ impl App for Documents {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sent.disegna(p, &th, r, &self.buf, None);
         p.restore(old);
         if fresh {
             self.sync();
@@ -235,7 +230,7 @@ impl App for Documents {
         // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
         self.c.t.clip_in(cx.clip);
         let f = self.d.fuoco();
-        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         if self.c.t.clip != *cx.clip {
             *cx.clip = self.c.t.clip.clone();
         }
@@ -243,10 +238,19 @@ impl App for Documents {
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
+    }
+    fn cerca_ferma(&self) -> bool {
+        self.d.ferma
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);

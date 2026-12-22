@@ -1,5 +1,7 @@
 // Enumerazione PCI (bus 0 e i bus dietro i bridge) via porte di configurazione legacy 0xCF8/0xCFC.
 // Serve a rilevare le schede prima di caricare i driver: nessuna lista di modelli.
+use haiku_profile::hw::pci as pcid;
+
 use crate::console;
 use crate::io::{inl, outl};
 
@@ -39,6 +41,18 @@ pub struct Dev {
     pub prog_if: u8,
 }
 
+/// Ciò che S3 cancella: comando e primi due indirizzi.
+pub fn save(d: Dev) -> [u32; 3] {
+    [4, 0x10, 0x14].map(|r| read(d.bus, d.dev, d.func, r))
+}
+
+pub fn restore(d: Dev, r: [u32; 3]) {
+    // Prima gli indirizzi, poi il comando che li accende. I bit alti sono stato: scriverli lo cancella.
+    for (reg, v) in [(0x10, r[1]), (0x14, r[2]), (4, r[0] & 0xFFFF)] {
+        write(d.bus, d.dev, d.func, reg, v);
+    }
+}
+
 /// Scansiona il bus 0 e, dietro ogni bridge, il bus secondario (NVMe, USB Thunderbolt e schede
 /// sui PC veri non stanno sul bus 0). Chiama `f` per ogni funzione presente.
 pub fn scan(mut f: impl FnMut(Dev)) {
@@ -73,6 +87,25 @@ fn scan_bus(bus: u8, seen: &mut [u64; 4], f: &mut impl FnMut(Dev)) {
             }
         }
     }
+}
+
+/// Una BAR di memoria: indirizzo e byte. Per misurarla la scheda smette un momento di rispondere.
+pub fn bar(d: Dev, n: u8) -> (u64, u64) {
+    let reg = 0x10 + 4 * n;
+    let rd = |r| read(d.bus, d.dev, d.func, r);
+    let wr = |r, v| write(d.bus, d.dev, d.func, r, v);
+    let (cmd, lo) = (rd(0x04), rd(reg));
+    let hi = pcid::bar_is_64(lo).then(|| rd(reg + 4));
+    wr(0x04, cmd & !3);
+    let probe = |r, old| {
+        wr(r, !0);
+        let v = rd(r);
+        wr(r, old);
+        v
+    };
+    let len = pcid::bar_size(probe(reg, lo), hi.map(|h| probe(reg + 4, h)));
+    wr(0x04, cmd);
+    ((hi.unwrap_or(0) as u64) << 32 | (lo & !0xF) as u64, len)
 }
 
 /// Nome leggibile della classe, solo per il log di avvio.

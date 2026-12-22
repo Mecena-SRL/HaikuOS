@@ -26,7 +26,7 @@ pub mod layout;
 pub mod palette;
 pub mod render;
 pub mod vfont;
-mod fonts;
+pub mod fonts;
 pub mod ttf;
 pub mod engine_canvas;
 pub mod shell;

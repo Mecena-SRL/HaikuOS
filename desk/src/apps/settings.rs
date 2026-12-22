@@ -9,7 +9,7 @@ use crate::app::*;
 use crate::config::{Bar, ButtonStyle, Config, DockHide, DockPos, Forma, Mode, TitleAlign, Wallpaper, ACCENTS, QUESTIONS};
 use crate::fs::Fs;
 use crate::geom::*;
-use crate::icons::{draw_sym, Sym};
+use crate::icons::{draw_app, draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::tr;
 use crate::paint::Painter;
@@ -138,7 +138,7 @@ voci! {
     Quick mode "Luce"; Quick accent "Accento"; Quick wallpaper "Sfondo"; Quick text_pct "Testo";
     Quick anim_ms "Movimento"; Quick spring "Movimento"; Quick left_hand "Mano"; Quick forma "Forma";
     Appearance mode "Luce"; Appearance accent "Colore d'accento"; Appearance radius_u "Raggio degli angoli";
-    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barre"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
+    Appearance blur "Materiale sfocato"; Appearance batt_pct "Percentuale della batteria"; Appearance isole "Barre e isole"; Appearance bar "Nascondi la barra"; Appearance barra_full "Barra a tutto schermo"; Appearance wallpaper "Sfondo"; Appearance desktop_icons "Icone sulla scrivania";
     Spaces spaces "Numero di tavoli"; Spaces dynamic_spaces "Tavoli dinamici";
     Spaces full_space "Schermo intero su un tavolo proprio"; Spaces hot_corner "Angolo attivo in alto a sinistra";
     Dock dock "Posizione"; Dock dock_start "Allinea all'inizio"; Dock dock_size "Dimensione"; Dock magnify "Ingrandimento";
@@ -193,8 +193,11 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
 const ALL: u16 = 1100;
 const DEFAULTS: u16 = 1101;
 const SEARCH: u16 = 1102;
+const SIDE: u16 = 1104;
 const MARK: u16 = 1103;
-const FOUND: u16 = 3000;
+const FOUND: u16 = 4000;
+/// Aspetto, «Un'altra app»; poi chiara, scura e × di ogni riga di `luci_righe`.
+const LUCI: u16 = 2200;
 
 pub struct Settings {
     pub pane: Pane,
@@ -215,8 +218,11 @@ pub struct Settings {
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
-    /// Pagina d'apertura: Cerca e le caselle (Esc dal pannello la riapre).
+    /// Pagina d'apertura: le caselle, o i risultati di Cerca (Esc dal pannello la riapre).
     pub home: bool,
+    /// La barra laterale chiusa dal suo tasto, e se il foglio è largo abbastanza per averla.
+    chiusa: bool,
+    larga: bool,
     /// Casella o risultato scelto nell'apertura; riga col fuoco nel pannello.
     sel: usize,
     focus: Option<usize>,
@@ -226,6 +232,8 @@ pub struct Settings {
     /// Cerca: testo e risultati (pannello, voce; voce vuota = il pannello).
     pub q: ui::TextField,
     found: Vec<(Pane, &'static str)>,
+    /// Pannello da cui si è cominciato a cercare: Esc ci torna.
+    da: Option<Pane>,
     /// Voce scelta in Cerca: la riga prende il fuoco al disegno.
     mark: &'static str,
     /// Evidenzia le modifiche (KDE): le righe diverse dai predefiniti hanno il segno del sigillo.
@@ -238,6 +246,8 @@ pub struct Settings {
     pub wizard: usize,
     /// «Togli le versioni vecchie» aspetta la conferma (un secondo clic).
     prune: bool,
+    /// «Luce delle app» mostra tutte le app, per sceglierne un'altra.
+    luci: bool,
     /// Reti Wi-Fi trovate, quella scelta e l'ultimo esito.
     reti: Vec<crate::net::Rete>,
     rete: Option<usize>,
@@ -258,7 +268,30 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
     v
 }
 
+/// Una riga per ogni permesso chiesto, app di sistema e poi installate: nome, chiave, bit.
+fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
+    use crate::{apps::iso, pacchetti};
+    let mie = iso::PROGS.iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
+    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| {
+        // Un'app Linux non dichiara niente: c'è da quando ha chiesto qualcosa.
+        let k = pacchetti::chiave(n);
+        Some((pacchetti::nome(n), k.clone(), pacchetti::app(n)?.caps | crate::perms::get(&k).0))
+    });
+    // I programmi Linux del Terminale, da quando uno ha chiesto qualcosa.
+    let t = crate::linux::TERMINALE;
+    let linux = Some((t, t.into(), crate::perms::get(t).0)).filter(|x| x.2 != 0);
+    mie.chain(altre).chain(linux)
+        .flat_map(|(n, k, c): (_, String, u32)| (0..32).map(|b| 1u32 << b).filter(move |b| c & b & !haiku_caps::Caps::FREE.bits() != 0).map(move |b| (n, k.clone(), b)))
+        .collect()
+}
+
 impl Settings {
+    /// Le app con una luce loro e, scegliendone un'altra, tutte.
+    fn luci_righe(&self, luci: &[(AppKind, bool)]) -> Vec<(AppKind, Option<bool>)> {
+        let altre = ALL_APPS.iter().filter(|&&a| self.luci && a != AppKind::Isolata && !luci.iter().any(|l| l.0 == a));
+        luci.iter().map(|&(a, s)| (a, Some(s))).chain(altre.map(|&a| (a, None))).collect()
+    }
+
     /// Le scelte dello sfondo nella zona `c`; con «Immagine» la zona si allarga verso l'etichetta.
     fn scelte_sfondo(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, cfg: &Config) {
         let v = sfondi(cfg);
@@ -323,7 +356,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, luci: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -350,6 +383,9 @@ impl Settings {
         self.prune = false;
         self.rete = None;
         self.kbd |= !mark.is_empty();
+        self.da = None;
+        self.q.set("");
+        self.refind();
     }
 
     /// Risultati di Cerca: pannelli per nome o sinonimo, poi le voci per nome.
@@ -378,19 +414,21 @@ impl Settings {
     fn act(&mut self, cx: &mut Ctx, id: u16) {
         match id {
             n if (1000..1000 + PANES.len() as u16).contains(&n) => self.open(PANES[(n - 1000) as usize].0, ""),
-            ALL | SEARCH => (self.home, self.scroll) = (true, 0),
+            ALL => (self.home, self.scroll) = (true, 0),
+            SEARCH => cx.reqs.push(Req::Cerca(true)),
             DEFAULTS => {
                 predefiniti(cx.cfg, cx.def, self.pane);
                 cx.reqs.push(Req::Restyle);
             }
             MARK => self.hl = !self.hl,
+            SIDE => self.chiusa = !self.chiusa,
             160 => {
                 self.wizard += 1;
                 if self.wizard == 5 {
                     crate::setup::finish();
                 }
             }
-            170 => cx.reqs.push(Req::Launch(AppKind::Disks)),
+            172 => cx.reqs.push(Req::Launch(AppKind::Disks)),
             180 => cx.reqs.push(Req::Silence(!cx.silence)),
             181 => {
                 if self.prune {
@@ -409,6 +447,15 @@ impl Settings {
             FOUND.. => {
                 if let Some(&(p, l)) = self.found.get((id - FOUND) as usize) {
                     self.open(p, l);
+                    cx.reqs.push(Req::Cerca(false));
+                }
+            }
+            LUCI => self.luci = !self.luci,
+            LUCI..=2399 => {
+                let k = (id - LUCI - 1) as usize;
+                if let Some(&(a, _)) = self.luci_righe(cx.luci).get(k / 3) {
+                    cx.reqs.push(Req::Luce(a, [Some(false), Some(true), None][k % 3]));
+                    self.luci = false;
                 }
             }
             700..=799 => {
@@ -441,11 +488,10 @@ impl Settings {
                 self.updates.rollback();
                 return;
             }
-            // Permessi delle app isolate: 200 + programma * 8 + bit.
-            200..=299 => {
-                let (prog, bit) = ((id - 200) / 8, 1u32 << ((id - 200) % 8));
-                if let Some(p) = crate::apps::iso::PROGS.get(prog as usize) {
-                    crate::perms::set(p.title, bit, crate::perms::get(p.title).1 & bit == 0);
+            // Permessi delle app: 3000 + riga di `permessi`.
+            3000..=3999 => {
+                if let Some((_, k, bit)) = permessi(cx.fs).get(id as usize - 3000) {
+                    crate::perms::set(k, *bit, crate::perms::get(k).1 & bit == 0);
                 }
                 return;
             }
@@ -609,17 +655,11 @@ impl Settings {
     }
 
     fn choice(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, opts: &[(&str, u16, bool)]) {
-        let th = *cx.th;
-        let seg = Rect::new(r.x, r.y + (r.h - 26) / 2, r.w, 26);
-        p.rrect(seg, 6, th.sel_soft);
-        for (i, &(label, id, on)) in opts.iter().enumerate() {
-            let sr = ui::seg_rect(seg, opts.len(), i);
-            if on {
-                p.rrect(sr.inset(2), 5, th.window);
-                p.stroke(sr.inset(2), 5, 1, th.sep);
-            }
-            p.text_center(sr, th.fs_small, label, th.text, if on { Weight::Medium } else { Weight::Regular });
-            self.hit(sr, id, on);
+        let q = Rect::new(r.x, r.y + (r.h - 28) / 2, r.w, 28);
+        let parole: Vec<&str> = opts.iter().map(|o| o.0).collect();
+        let sel = opts.iter().position(|o| o.2).unwrap_or(opts.len());
+        for (z, o) in ui::segmenti(p, q, &parole, sel, cx.mouse, cx.th).into_iter().zip(opts) {
+            self.hit(z, o.1, o.2);
         }
     }
 
@@ -629,9 +669,9 @@ impl Settings {
         self.hit(tr, id, on);
     }
 
-    fn slider(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, v: i32, id: u16) {
-        let sr = Rect::new(c.x + 10, c.y, c.w - 10, c.h);
-        ui::slider(p, sr, v, cx.th);
+    /// Cursore col valore in numeri a destra (bibbia, «Controlli»).
+    fn slider(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, v: i32, n: &str, id: u16) {
+        let sr = ui::slider_num(p, cx.icons, c, v, None, n, false, cx.th);
         self.sliders.push((sr, id, v, self.rows.len().saturating_sub(1)));
     }
 
@@ -639,19 +679,19 @@ impl Settings {
     #[allow(clippy::too_many_arguments)]
     fn card(&mut self, p: &mut Painter, cx: &mut Ctx, r: Rect, (bg, sheet, acc): (u32, u32, u32), night: bool, on: bool, label: &str, id: u16) {
         let th = *cx.th;
-        p.rrect(r, 6, rgb(bg));
+        p.rrect(r, 8, rgb(bg));
         if night {
             let oc = p.clip_to(Rect::new(r.x + r.w / 2, r.y, r.w - r.w / 2, r.h));
-            p.rrect(r, 6, rgb(0x0B1426));
+            p.rrect(r, 8, rgb(0x0B1426));
             p.restore(oc);
         }
         let s = Rect::new(r.x + r.w / 6, r.y + r.h / 5, r.w * 2 / 3, r.h * 3 / 5);
         p.rrect(s, 4, rgb(sheet));
         p.rrect(Rect::new(s.x, s.y, s.w, (s.h / 6).max(4)), 3, rgb(acc));
         if on {
-            p.stroke(r.inset(-3), 8, 2, th.accent);
+            p.stroke(r.inset(-3), 11, 2, th.accent);
         }
-        p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 8), th.fs_small, label, th.text, if on { Weight::Medium } else { Weight::Regular });
+        p.text_center(Rect::new(r.x, r.b() + 4, r.w, th.fs + 8), th.fs_small, label, th.text, if on { Weight::Bold } else { Weight::Regular });
         self.hit(r, id, on);
     }
 
@@ -726,8 +766,8 @@ impl Settings {
                 self.scelte_sfondo(p, cx, c, &cfg);
             }
             3 => {
-                let c = self.row(p, cx, r, "Testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
+                let c = self.row(p, cx, r, "Testo", "");
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
             }
             4 => {
                 let c = self.row(p, cx, r, "Movimento", "Aperture, chiusure e tavoli");
@@ -778,16 +818,12 @@ impl Settings {
 }
 
 impl Settings {
-    /// Apertura: Cerca in alto, poi le caselle delle categorie (1a) o i risultati.
+    /// Apertura: le caselle delle categorie (1a), o i risultati della Cerca nel titolo.
     fn draw_home(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect) {
         let th = *cx.th;
         let small = area.h < 400;
-        let fh = th.row_h + 6;
         let mut y = area.y + 6 - self.scroll;
-        let q = self.q.text.clone();
-        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &self.q, true, tr("Cerca un'impostazione"), "", cx.mouse, &th);
-        y += fh + 14;
-        if !q.is_empty() {
+        if !self.q.text.is_empty() {
             if self.found.is_empty() {
                 p.text(area.x + 4, y, th.fs, "Nessuna impostazione trovata", th.text2);
             }
@@ -829,10 +865,10 @@ impl Settings {
                 if small {
                     let k = th.row_h - 6;
                     tile(p, cx, Rect::new(tr.x + 12, tr.y + (tr.h - k) / 2, k, k));
-                    p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Medium);
+                    p.text_fit(tr.x + k + 22, tr.y + (tr.h - th.fs * 5 / 4) / 2, th.fs, name, ink, tr.w - k - 30, Weight::Regular);
                 } else {
                     tile(p, cx, Rect::new(tr.x + 14, tr.y + 14, 32, 32));
-                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Medium);
+                    p.text_fit(tr.x + 14, tr.y + 54, th.fs, name, ink, tr.w - 28, Weight::Regular);
                     p.text_fit(tr.x + 14, tr.y + 58 + th.fs, th.fs_small, sub, ink2, tr.w - 28, Weight::Regular);
                 }
                 if self.hl && self.busy.contains(&pn) {
@@ -907,18 +943,37 @@ impl Settings {
                     self.card(p, cx, Rect::new(area.x + i as i32 * (w + 16), y, w, h), (bg, sheet, cfg.accent_rgb()), i == 2, cfg.mode == m, label, id);
                 }
                 y += h + th.fs + 24;
+                // Le app che non seguono la luce del sistema: chiara, scura, o × e tornano con le altre.
+                // «Un'altra app» apre l'elenco di tutte.
+                let v = self.luci_righe(cx.luci);
+                let g = group!(v.len() as i32 + 1);
+                for (k, &(a, luce)) in v.iter().enumerate() {
+                    let r = Rect::new(area.x, g + k as i32 * rh, area.w, rh);
+                    self.rows.push(r);
+                    draw_app(p, cx.icons, a.icon(), Rect::new(r.x + 14, r.y + (rh - 24) / 2, 24, 24));
+                    let cw = 150.min(r.w / 2);
+                    p.text_fit(r.x + 48, r.y + (rh - th.fs * 5 / 4) / 2, th.fs, a.name(), th.text, r.w - cw - 100, Weight::Regular);
+                    let id = LUCI + 1 + k as u16 * 3;
+                    self.choice(p, cx, Rect::new(r.r() - cw - 44, r.y, cw, r.h), &[("Chiara", id, luce == Some(false)), ("Scura", id + 1, luce == Some(true))]);
+                    if luce.is_some() {
+                        let x = ui::chiudi(p, cx.icons, Rect::new(r.r() - 36, r.y + (rh - 22) / 2 - 10, 34, 40), &th);
+                        self.hit(x, id + 2, false);
+                    }
+                }
+                let c = line!(g, v.len() as i32, "Luce delle app", "Sempre chiara o sempre scura");
+                self.choice(p, cx, Rect::new(c.r() - 120.min(c.w), c.y, 120.min(c.w), c.h), &[(if self.luci { "Meno" } else { "Un'altra app" }, LUCI, self.luci)]);
                 let g = group!(4);
                 let c = line!(g, 0, "Colore d'accento", "");
                 self.accents(p, c, &cfg);
                 let c = line!(g, 1, "Raggio degli angoli", "Fogli e pannelli");
-                self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, 100);
+                self.slider(p, cx, c, (cfg.radius_u - 1) * 1000 / 4, &format!("{}", cfg.radius_u), 100);
                 let c = line!(g, 2, "Materiale sfocato", "Barra, menu e pannelli");
                 self.toggle_at(p, cx, c, cfg.blur, 20);
                 let c = line!(g, 3, "Percentuale della batteria", "Nella barra in alto, accanto al segno");
                 self.toggle_at(p, cx, c, cfg.batt_pct, 85);
                 let g = group!(3);
-                let c = line!(g, 0, "Barre", "In alto e in basso");
-                self.choice(p, cx, Rect::new(c.x - 200, c.y, c.w + 200, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
+                let c = line!(g, 0, "Barre e isole", "In alto e in basso");
+                self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Isole", 86, cfg.isole == 0), ("Unica", 87, cfg.isole == 1), ("Trasparente", 88, cfg.isole == 2)]);
                 let c = line!(g, 1, "Nascondi la barra", "Ricompare portando il puntatore in alto");
                 self.toggle_at(p, cx, c, cfg.bar == Bar::TopAuto, 89);
                 let c = line!(g, 2, "Barra a tutto schermo", "Sempre visibile; spenta ricompare col puntatore in alto");
@@ -938,13 +993,13 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.dock == DockPos::Floating, 70);
                 let c = line!(g, 2, "Allinea all'inizio", "Icone a sinistra (o in alto) invece che al centro");
                 self.toggle_at(p, cx, c, cfg.dock_start, 71);
-                let c = line!(g, 3, "Dimensione", &format!("{} {}", cfg.dock_size, tr("punti")));
-                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, 101);
+                let c = line!(g, 3, "Dimensione", "");
+                self.slider(p, cx, c, (cfg.dock_size - 32) * 1000 / 48, &format!("{} pt", cfg.dock_size), 101);
                 let g = group!(2);
                 let c = line!(g, 0, "Ingrandimento", "Le icone crescono sotto il puntatore");
                 self.toggle_at(p, cx, c, cfg.magnify > 100, 34);
-                let c = line!(g, 1, "Quanto ingrandire", &format!("{}%", cfg.magnify.max(100)));
-                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, 103);
+                let c = line!(g, 1, "Quanto ingrandire", "");
+                self.slider(p, cx, c, (cfg.magnify - 100).clamp(0, 100) * 10, &format!("{}%", cfg.magnify.max(100)), 103);
                 let g = group!(1);
                 let c = line!(g, 0, "Nascondi", "");
                 self.choice(p, cx, Rect::new(c.x - 180, c.y, c.w + 180, c.h), &[("Mai", 72, cfg.dock_hide == DockHide::Never), ("Sempre", 73, cfg.dock_hide == DockHide::Auto), ("Evita finestre", 74, cfg.dock_hide == DockHide::Dodge), ("Schermo intero", 75, cfg.dock_hide == DockHide::Fullscreen)]);
@@ -1028,8 +1083,8 @@ impl Settings {
                 // Forma (docs/forme.md): sotto il nome quella in uso, a destra la scelta.
                 let c = line!(g, 1, "Forma", cx.forma.nome());
                 self.forma(p, cx, c, &cfg);
-                let c = line!(g, 2, "Dimensione del testo", &format!("{}%", cfg.text_pct));
-                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, 102);
+                let c = line!(g, 2, "Dimensione del testo", "");
+                self.slider(p, cx, c, (cfg.text_pct - 100) * 10, &format!("{}%", cfg.text_pct), 102);
                 line!(g, 3, "Accelerazione grafica", "Compositore software con cache; GPU non ancora supportata");
                 let c = line!(g, 4, "Barra dei fogli sul telefono", "Spenta: in fondo resta la lineetta dei gesti");
                 self.toggle_at(p, cx, c, cfg.barra, 84);
@@ -1203,7 +1258,7 @@ impl Settings {
                 line!(g, 0, "Casa di questo utente", &format!("{} file, {}", files.len(), crate::fs::human_size(bytes)));
                 line!(g, 1, "Versioni sigillate", &format!("{versioni}, con Ctrl+S sul foglio"));
                 line!(g, 2, "Dischi e partizioni", "Clic per aprire l'app Dischi");
-                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 170, false);
+                self.hit(Rect::new(area.x, g + 2 * rh, area.w, rh), 172, false);
                 let (l, sub) = if self.prune {
                     ("Premi ancora per togliere", format!("{vecchie} versioni: resta l'ultima di ogni foglio"))
                 } else {
@@ -1215,19 +1270,15 @@ impl Settings {
                 }
             }
             Pane::Privacy => {
-                let rows: Vec<(usize, u32)> = (0..crate::apps::iso::PROGS.len())
-                    .flat_map(|i| (0..9).map(move |b| (i, 1u32 << b)))
-                    .filter(|&(i, b)| crate::apps::iso::wants(i as u8) & b & !haiku_caps::Caps::FREE.bits() != 0)
-                    .collect();
+                let rows = permessi(cx.fs);
                 if rows.is_empty() {
                     let g = group!(1);
                     line!(g, 0, "Nessuna app ha chiesto permessi", "Schermo e tastiera sono liberi per ogni app");
                 } else {
                     let g = group!(rows.len() as i32);
-                    for (k, &(i, b)) in rows.iter().enumerate() {
-                        let name = crate::apps::iso::PROGS[i].title;
-                        let c = line!(g, k as i32, name, crate::perms::names(b)[0]);
-                        self.toggle_at(p, cx, c, crate::perms::get(name).1 & b != 0, 200 + i as u16 * 8 + b.trailing_zeros() as u16);
+                    for (k, (name, chiave, b)) in rows.iter().enumerate() {
+                        let c = line!(g, k as i32, name, crate::perms::names(*b)[0]);
+                        self.toggle_at(p, cx, c, crate::perms::get(chiave).1 & b != 0, 3000 + k as u16);
                     }
                 }
                 p.text_fit(area.x, y, th.fs_small, "Un permesso tolto vale subito; senza background l'app ridotta si ferma.", th.text2, area.w, Weight::Regular);
@@ -1263,7 +1314,7 @@ impl Settings {
                     }
                     if y > area.y - 40 && y < area.b() + 20 {
                         p.text_fit(area.x + 8, y, th.fs_small, q, th.text2, area.w * 55 / 100, Weight::Regular);
-                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Medium);
+                        p.text_fit(area.x + area.w * 58 / 100, y, th.fs_small, a, th.text, area.w * 42 / 100, Weight::Regular);
                     }
                     y += th.fs_small + 8;
                 }
@@ -1285,16 +1336,16 @@ impl Settings {
             (_, Some(i)) => h[(i as i32 + d).clamp(0, h.len() as i32 - 1) as usize].0,
             _ => h[if d < 0 { 0 } else { h.len() - 1 }].0,
         };
-        self.apply(cx, id);
+        self.act(cx, id);
     }
 
     /// Invio o Spazio sulla riga col fuoco: interruttore e pulsante, o la scelta dopo (col giro).
     fn press(&mut self, cx: &mut Ctx, f: usize) {
         let h: Vec<(u16, bool)> = self.hits.iter().filter(|h| h.3 == f).map(|h| (h.1, h.2)).collect();
         if let Some(i) = h.iter().position(|h| h.1).filter(|_| h.len() > 1) {
-            self.apply(cx, h[(i + 1) % h.len()].0);
+            self.act(cx, h[(i + 1) % h.len()].0);
         } else if let Some(&(id, _)) = h.last() {
-            self.apply(cx, id);
+            self.act(cx, id);
         }
     }
     /// Tasti: nell'apertura Cerca, frecce tra le caselle o i risultati, Invio apre; nel pannello
@@ -1326,16 +1377,13 @@ impl Settings {
                 Key::Up => self.sel = self.sel.saturating_sub(cols),
                 Key::Enter if typed => self.act(cx, FOUND + self.sel as u16),
                 Key::Enter => self.act(cx, 1000 + self.sel as u16),
-                Key::Esc if typed => {
-                    self.q.set("");
-                    self.refind();
+                Key::Esc if typed => self.cerca_key(cx, k, m),
+                // Scrivere accende la Cerca del titolo.
+                Key::Char(c) if !m.cmd() && !m.alt && c != ' ' => {
+                    cx.reqs.push(Req::Cerca(true));
+                    self.cerca_key(cx, k, m);
                 }
-                _ => {
-                    if !self.q.key(k, m) {
-                        return false;
-                    }
-                    self.refind();
-                }
+                _ => return false,
             }
             return true;
         }
@@ -1413,7 +1461,8 @@ impl App for Settings {
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
         }
-        let sb = if self.home || !crate::stile::lato_a_fianco(r.w) { 0 } else { ui::LATO };
+        self.larga = crate::stile::lato_a_fianco(r.w);
+        let sb = ui::larghi(p, r.w, [!self.home && self.larga && !self.chiusa, false])[0];
         self.hits.clear();
         self.lato.togli();
         if sb > 0 {
@@ -1462,6 +1511,9 @@ impl App for Settings {
     fn status(&self) -> Option<&str> {
         Some(&self.stat)
     }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [(!self.home && self.larga).then_some((SIDE, !self.chiusa)), None, None]
+    }
     fn head(&self) -> Vec<MenuItem> {
         if self.home {
             if self.wizard < 5 {
@@ -1473,11 +1525,44 @@ impl App for Settings {
         vec![
             MenuItem::new("Indietro", "Esc", ALL).sym(Sym::Back),
             MenuItem::new("Predefiniti", "", DEFAULTS).sym(Sym::Undo).enabled(!self.changed.is_empty()),
-            MenuItem::new("Cerca", "Ctrl F", SEARCH).sym(Sym::Search),
         ]
     }
     fn campi(&mut self) -> Vec<&mut ui::TextField> {
-        alloc::vec![&mut self.q, &mut self.pw]
+        alloc::vec![&mut self.pw]
+    }
+    fn cerca(&self) -> Option<(ui::TextField, String)> {
+        let stato = match self.found.len() {
+            _ if self.q.text.is_empty() => String::new(),
+            0 => crate::lang::say("Nessun risultato", "No results").into(),
+            n => format!("{n} {}", crate::lang::say(if n == 1 { "trovata" } else { "trovate" }, "found")),
+        };
+        (!self.home || self.wizard == 5).then(|| (self.q.clone(), stato))
+    }
+    fn cerca_mut(&mut self) -> Option<&mut ui::TextField> {
+        Some(&mut self.q)
+    }
+    /// I risultati prendono il posto del pannello; Esc rimette quello di prima.
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        match k {
+            Key::Esc => {
+                self.q.set("");
+                self.refind();
+                if let Some(pn) = self.da.take() {
+                    self.open(pn, "");
+                }
+            }
+            Key::Down | Key::Up | Key::Enter => {
+                self.keys(cx, k, m);
+            }
+            _ if self.q.key(k, m) => {
+                if !self.home {
+                    (self.da, self.home) = (Some(self.pane), true);
+                }
+                self.scroll = 0;
+                self.refind();
+            }
+            _ => {}
+        }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         self.kbd = false;
@@ -1550,8 +1635,9 @@ impl App for Settings {
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let panes = PANES.iter().enumerate().map(|(i, p)| MenuItem::new(p.2, "", 1000 + i as u16).on(!self.home && p.0 == self.pane));
-        let tail = [MenuItem::sep(), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
-        vec![("Vista", core::iter::once(MenuItem::new("Tutte le impostazioni", "Esc", ALL)).chain(panes).chain(tail).collect())]
+        let tail = [MenuItem::sep(), MenuItem::new("Barra laterale", "F9", SIDE).on(!self.chiusa).enabled(!self.home && self.larga), MenuItem::new("Evidenzia le modifiche", "", MARK).on(self.hl), MenuItem::new("Predefiniti", "", DEFAULTS).enabled(!self.home && !self.changed.is_empty())];
+        let su = [MenuItem::new("Cerca", "Ctrl F", SEARCH), MenuItem::new("Tutte le impostazioni", "Esc", ALL)];
+        vec![("Vista", su.into_iter().chain(panes).chain(tail).collect())]
     }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
         self.act(cx, id);

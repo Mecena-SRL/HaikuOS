@@ -74,8 +74,8 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
 | × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **menu del foglio**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
 | Doppio clic sul titolo | Ingrandisce |
-| Tasto Super | **Indice**: app, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
-| Ricerca | **Cerca** trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
+| Tasto Super | **Indice** (pagina a tutto schermo dal 21/12/2026): app su scaffali, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
+| Ricerca | **Cerca** (una sola, nell'Indice) trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
 | Barra delle app | **Orizzonte**: una linguetta di carta per ogni foglio aperto nel tavolo, con nome e piccola icona dell'app; a sinistra i pochi preferiti fissati. Niente ingrandimento, rimbalzi o pallini; uno per schermo. Le app si aprono dall'Indice |
 | Stamp | Verbo **Cattura**: schermo, finestra o zona |
 | Finestra trascinata | Al bordo affianca; su un'altra finestra crea un fascicolo a schede |
@@ -85,7 +85,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Notifiche | **Carta quieta**, tre livelli scelti dal sistema dalle categorie dichiarate. **Allarme**: del sistema; un'app solo con un permesso esplicito, all'inizio nessuna. **Persone**: subito, un **biglietto** sotto la barra a destra per 9 s, senza suono. **Tutto il resto**: alla prima pausa dopo gli appuntamenti delle 9, delle 16 e delle 19. Una raffica (3 in un minuto) diventa un biglietto solo e la fonte tace 2 minuti; una valanga (10 in 10 minuti) una riga sola. Il **Silenzio** trattiene e non cancella mai; **Rimanda**; tutto nel diario |
 | Widget | **Ritagli**: solo dati, 8 modelli, 4 taglie, al massimo un aggiornamento ogni 30 minuti, 4 KB (256 byte sul GBA). Stanno nel **Foglio del giorno** (orologio o Super+N) e, se la persona vuole, sul tavolo; non girano mai da soli |
 | Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
-| Attività in corso | **Cartellini**: solo per ciò che la persona ha avviato (timer, copia, consegna), pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
+| Attività in corso | Copie, installazioni ed esportazioni: l'isola delle **attività** nella barra in alto (manuale-design §7, 22/12/2026). **Cartellini**: i timer che la persona ha avviato, pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
 | Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
@@ -133,9 +133,9 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 |---|---|---|
 | Barra | Titolo e strumenti sopra la barra laterale | Da bordo a bordo: indietro, avanti, viste, Dividi, percorso, Cerca, ☰; i pannelli sotto |
 | Luoghi | Preferiti, Posizioni, 7 etichette fisse | Luoghi, Recenti (file e posizioni), Cerca (documenti, immagini, audio, video), Dispositivi con spazio usato, Etichette in uso; aggiungi e togli; F9 |
-| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) |
+| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) nel posto sotto, col bordo che si tira |
 | Viste | Icone, Elenco, Colonne, Galleria | Icone, Compatta, Dettagli ad albero (Ctrl+1…3), Colonne (Ctrl+4); ricordate per cartella; gruppi per nome, tipo, data, dimensione |
-| Schede e vista divisa | Schede semplici | Schede con chiusura, Ctrl+Maiusc+T riapre; F3 divide con un percorso per riquadro; Maiusc+F5/F6 copia o sposta nell'altra vista |
+| Schede e vista divisa | Schede semplici | Schede del sistema in una riga propria (×, «+», trascinare per ordinare, fissare o staccare), Ctrl+Maiusc+T riapre; F3 divide con un percorso per riquadro; Maiusc+F5/F6 copia o sposta nell'altra vista |
 | Percorso | Briciole | Briciole con freccia che apre le sottocartelle; F6 o Ctrl+L per scrivere |
 | Trascinare | Sposta sempre | Menu al rilascio: Sposta qui, Copia qui, Annulla |
 | Annulla | Un passo | Annulla e Ripeti a più livelli (Ctrl+Z, Ctrl+Maiusc+Z) per cestino, copie, spostamenti, nomi |
@@ -158,7 +158,7 @@ Ivan (14/12/2026): «vai con A», le app una per una. Testo segue Kate (le app d
 | Selezione | Niente | Maiusc+frecce, Maiusc+clic, trascinare, Ctrl+A; Ctrl+frecce per parole; Home al primo carattere, poi a inizio riga |
 | Annulla | Niente | Ctrl+Z, Ctrl+Maiusc+Z (o Ctrl+Y); le lettere di fila sono un passo solo; verbi Annulla, Ripeti, Cerca nella zona libera |
 | Appunti | Niente | Taglia, Copia, Incolla (dentro Testo, per ora) |
-| Cerca | Niente | Barra in fondo come Kate: Ctrl+F cerca mentre scrivi con «n/tot», ↑ ↓ e F3, Aa per le maiuscole; Ctrl+R sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
+| Cerca | Niente | Nel titolo: Ctrl+F cerca mentre scrivi con «2 di 7», F3, maiuscole nel ☰; l'occorrenza dove sei è ambra piena. Ctrl+R fa scendere sotto il titolo la riga Sostituisci (Ivan, 21/12/2026), e la Cerca resta aperta: Sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
 | Righe | Niente | Invio tiene il rientro; Tab e Maiusc+Tab rientrano il blocco; Ctrl+D commenta e scommenta |
 | A capo | Mai | Automatico per testo e Markdown, spento per il codice (☰ › Visualizza) |
 | Terminale | Testo senza cursore | Cursore a cella con la lettera al rovescio; campo della barra col cursore |
@@ -226,6 +226,7 @@ Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus
 | Testo | Fisso | Ctrl + e − più grande e più piccolo, Ctrl+0 normale; carattere misurato in 64esimi di punto (niente deriva tra righe e cursore) |
 | Intestazione | Solo il titolo | «Cartella — Terminale»; verbi Nuova scheda, Dividi (acceso se divisa), Cerca |
 | Clic destro | Niente | Copia e Incolla, Apri la cartella, Cerca, Dividi, Pulisci |
+| Comandi | 18, senza catene | Oltre 90 in Rust (`apps/sh.rs`: grep, sed, awk, find, sort, tar, gzip...), uguali su ogni macchina; `\|`, `>`, `>>`, `<`, `2>`, `&&`, `\|\|`, `;`, `$(...)`, `$((...))`, `* ? [a-z]`, alias, script in fila (senza `if` e `for`). Un'opzione che manca dà errore; `rm` va nel Cestino; `help` e `man` li elencano |
 | Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
 
 Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
@@ -261,7 +262,7 @@ Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio 
 | Cerca | No | Ctrl+F: campo sopra l'elenco, filtra la cartella per oggetto, persone e testo |
 | Intestazione | Titolo; ☰ con Nuovo e Invia | Verbi Scrivi, Rispondi, Cestino; scrivendo Metti in uscita e Bozze; ☰ Messaggio e Cartella; Alt+1..4 le cartelle |
 
-Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, Cartelle › Arrivo › messaggio con «← Cartelle» e «← Arrivo» in alto; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
+Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, l'elenco e il messaggio («‹» nel titolo torna all'elenco), le cartelle nella barra laterale che si apre sopra; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
 
 ### Calendario come Merkuro
 

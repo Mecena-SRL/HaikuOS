@@ -26,7 +26,6 @@ fn configurator_answers_drive_the_config() {
     assert_eq!(c.switcher, Switcher::CmdTab); // q026
     assert_eq!(c.magnify, 100, "niente ingrandimento");
     assert!(c.global_menu && c.clock_center && c.status_pill && c.activities, "Ivan 20/12/2026: menu dell'app in alto come il Mac, ora al centro come GNOME");
-    assert!(c.search_preview, "Spotlight con anteprima (q045)");
     assert!(!c.blur && c.tiling && c.spring, "Carta e luce: niente vetro sfocato");
     let mut k = c;
     k.preset(3);
@@ -131,7 +130,7 @@ fn cmd_tab_switches_apps() {
 fn files_trash_restore_and_names() {
     let mut fs = Fs::new();
     let doc = fs.lookup(fs.docs, "Leggimi.txt").unwrap();
-    fs.trash_it(doc);
+    fs.trash_it(doc).unwrap();
     assert!(fs.lookup(fs.docs, "Leggimi.txt").is_none());
     assert_eq!(fs.trash_items(), vec![doc]);
     fs.restore(doc);
@@ -181,7 +180,7 @@ fn renders_every_overlay_at_every_size() {
         d.open(AppKind::Files, None);
         d.open(AppKind::Photos, None);
         let mut buf = vec![0u32; (w * h) as usize];
-        for o in [Overlay::None, Overlay::Mission, Overlay::Spotlight, Overlay::Control, Overlay::Notifications, Overlay::Launchpad, Overlay::Switcher, Overlay::Lock] {
+        for o in [Overlay::None, Overlay::Mission, Overlay::Control, Overlay::Notifications, Overlay::Indice, Overlay::Launcher, Overlay::Switcher, Overlay::Lock] {
             d.show(o);
             d.settle();
             let r = d.frame(&mut buf, w as usize);
@@ -202,7 +201,7 @@ fn super_alone_opens_the_index_and_typing_searches() {
     let mut d = desk(1280, 800);
     d.event(Event::ModsDown(Mods::CMD));
     d.event(Event::ModsUp(Mods::NONE));
-    assert!(matches!(d.overlay, Overlay::Launchpad | Overlay::Launcher), "Super da solo: Indice");
+    assert_eq!(d.overlay, Overlay::Indice, "Super da solo: Indice");
     d.type_text("terminale");
     d.key(Key::Enter, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
@@ -211,7 +210,7 @@ fn super_alone_opens_the_index_and_typing_searches() {
     d.event(Event::ModsDown(Mods::CMD));
     d.event(Event::Key(Key::Char('m'), Mods::CMD));
     d.event(Event::ModsUp(Mods::NONE));
-    assert!(!matches!(d.overlay, Overlay::Launchpad | Overlay::Launcher));
+    assert!(!matches!(d.overlay, Overlay::Indice | Overlay::Launcher));
 }
 
 #[test]
@@ -298,9 +297,9 @@ fn space_bar_quick_look_follows_the_selection() {
     d.key(Key::Right, Mods::NONE);
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.overlay, Overlay::QuickLook);
-    let first = d.ql;
+    let first = d.ql_file();
     d.key(Key::Right, Mods::NONE);
-    assert!(d.ql.is_some() && d.ql != first, "le frecce cambiano il file in anteprima");
+    assert!(d.ql_file().is_some() && d.ql_file() != first, "le frecce cambiano il file in anteprima");
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
 }
@@ -314,15 +313,223 @@ fn spotlight_searches_inside_documents() {
     assert_eq!(d.active_app(), Some(AppKind::Notes), "«monolite» è solo dentro note.md, che si apre con Appunti");
 }
 
+/// Uno scaffale come «Nome: App App [Cartella: App App]».
+fn scaffali(d: &Desk) -> Vec<String> {
+    use haiku_desk::desk::Voce;
+    let voce = |v: &Voce| match v { Voce::App(a) => format!("{a:?}"), Voce::Cartella(n, w) => format!("[{n}: {w:?}]") };
+    d.scaffali.iter().map(|s| format!("{}: {}", s.nome, s.voci.iter().map(voce).collect::<Vec<_>>().join(" "))).collect()
+}
+
 #[test]
-fn launchpad_folders_by_dragging_one_app_onto_another() {
+fn le_app_dell_indice_stanno_dove_le_mette_la_persona() {
     let mut d = desk(1280, 800);
-    d.show(Overlay::Launchpad);
-    let n = d.lp.len();
-    let (a, b) = (d.lp_cell(1), d.lp_cell(2));
-    d.drag_mouse(a.cx(), a.cy() - 10, b.cx(), b.cy() - 10);
-    assert_eq!(d.lp.len(), n - 1);
-    assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::Folder { apps, .. } if apps.len() == 2)));
+    let prima = scaffali(&d);
+    let tutte = |d: &Desk| d.scaffali.iter().flat_map(|s| &s.voci).map(|v| match v { haiku_desk::desk::Voce::App(_) => 1, haiku_desk::desk::Voce::Cartella(_, w) => w.len() }).sum::<usize>();
+    let n = tutte(&d);
+    d.show(Overlay::Indice);
+    d.settle();
+    // Tra due app: passa lì. Annulla la riporta.
+    let (a, b) = (d.app_rect(AppKind::Camera).unwrap(), d.app_rect(AppKind::Mail).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.x + 6, b.cy());
+    assert!(scaffali(&d)[1].starts_with("Parlare: Camera Mail"), "{:?}", scaffali(&d));
+    d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(scaffali(&d), prima);
+    // Sopra un'altra: una cartella col nome da scrivere.
+    let (a, b) = (d.app_rect(AppKind::Mail).unwrap(), d.app_rect(AppKind::Phone).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.cx(), b.y + 30);
+    d.type_text("Le mie");
+    d.key(Key::Enter, Mods::NONE);
+    assert!(scaffali(&d)[1].contains("Messages [Le mie: [Phone, Mail]] Browser"), "{:?}", scaffali(&d));
+    // La cartella è aperta: un'app portata fuori la scioglie.
+    let a = d.app_rect(AppKind::Mail).unwrap();
+    d.drag_mouse(a.cx(), a.cy(), 640, d.h - 80);
+    d.key(Key::Esc, Mods::NONE);
+    let v = scaffali(&d);
+    assert_eq!(v.last().unwrap(), "Nuovo scaffale: Mail");
+    assert!(v[1].starts_with("Parlare: Messages Phone Browser"), "{v:?}");
+    assert_eq!(tutte(&d), n, "nessuna app si perde");
+    // Lo scaffale nuovo sta in una pagina nuova, e ci si va.
+    assert_eq!(d.app_rect(AppKind::Mail).unwrap().x, 304);
+    d.key(Key::PgUp, Mods::NONE);
+    d.settle();
+    // Sull'Orizzonte: fissa in basso, e resta nell'Indice.
+    let a = d.app_rect(AppKind::Clock).unwrap();
+    d.drag_mouse(a.cx(), a.cy(), 50, d.h - 28);
+    assert!(d.pinned.contains(&AppKind::Clock) && d.app_rect(AppKind::Clock).is_some());
+    // Tutto resta salvato con i tavoli, e torna alla persona che entra.
+    let (t, giu) = (d.tables_text(), d.pinned.clone());
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!((scaffali(&e), &e.pinned), (v, &giu));
+    e.load_tables("");
+    assert_eq!(scaffali(&e), prima, "un'altra persona parte dalle famiglie");
+}
+
+#[test]
+fn app_installate_nell_indice_e_nel_cestino() {
+    use haiku_desk::{fs::Kind, pacchetti};
+    let mut d = desk(1280, 800);
+    pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+    let metti = |d: &mut Desk, nome: &str| {
+        let m = format!("id = \"org.indice.{}\"\nname = \"{nome}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"bin/x\"\n", nome.to_lowercase());
+        let b = haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap();
+        let f = pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+        d.settle();
+        assert!(matches!(d.fs.node(f).kind, Kind::Office(_)));
+        (f, AppKind::Pkg(pacchetti::di(&d.fs, f).unwrap()))
+    };
+    let prima = scaffali(&d);
+    let ((_, zeta), (f, alfa)) = (metti(&mut d, "Zeta"), metti(&mut d, "Alfa"));
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {zeta:?} {alfa:?}"));
+    // Una fissata in basso, l'altra spostata fra quelle per scrivere: si ritrova per id, non per numero.
+    d.show(Overlay::Indice);
+    d.settle();
+    let a = d.app_rect(zeta).unwrap();
+    d.drag_mouse(a.cx(), a.cy(), 50, d.h - 28);
+    let (a, b) = (d.app_rect(alfa).unwrap(), d.app_rect(AppKind::Files).unwrap());
+    d.drag_mouse(a.cx(), a.cy(), b.x + 6, b.cy());
+    assert!(d.pinned.contains(&zeta) && scaffali(&d)[0].contains(&format!(": {alfa:?} Files")), "{:?}", scaffali(&d));
+    let (t, v, giu) = (d.tables_text(), scaffali(&d), d.pinned.clone());
+    assert!(t.contains("|@org.indice.alfa|") && t.contains(" @org.indice.zeta") && !t.contains("Pkg("), "{t}");
+    d.load_tables("");
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?} {zeta:?}"));
+    d.load_tables(&t);
+    assert_eq!((scaffali(&d), &d.pinned), (v, &giu));
+    // Portata sul Cestino si disinstalla; un'app del sistema resta dov'è.
+    d.show(Overlay::Indice);
+    d.settle();
+    let c = d.cestino_rect().unwrap();
+    for k in [alfa, AppKind::Mail] {
+        let a = d.app_rect(k).unwrap();
+        d.drag_mouse(a.cx(), a.cy(), c.cx(), c.cy());
+        d.settle();
+    }
+    assert_eq!((d.fs.node(f).parent, d.app_rect(alfa), d.app_rect(AppKind::Mail).is_some()), (d.fs.trash, None, true));
+    // Dal menu, l'altra: sparisce anche da quelle fisse e lo scaffale vuoto se ne va.
+    let a = d.app_rect(zeta).unwrap();
+    d.right(a.cx(), a.cy());
+    let it = d.menu_items.iter().find(|m| m.label == "Sposta nel Cestino").unwrap().id;
+    d.key(Key::Esc, Mods::NONE);
+    d.menu_action(it);
+    d.settle();
+    assert!(!d.pinned.contains(&zeta));
+    assert_eq!(scaffali(&d), prima);
+    // Ripristinata torna fra le installate.
+    d.fs.restore(f);
+    d.settle();
+    assert_eq!(&scaffali(&d)[4], &format!("Installate: {alfa:?}"));
+}
+
+#[test]
+fn tante_app_stanno_in_piu_pagine() {
+    use haiku_desk::pacchetti;
+    let mut d = desk(1280, 800);
+    pacchetti::set_test_root(haiku_pkg::public_key(&[1; 32]));
+    let visto = |d: &Desk, a: AppKind| d.app_rect(a).is_some_and(|r| r.x >= 304 && r.r() <= 976);
+    d.show(Overlay::Indice);
+    d.settle();
+    d.event(Event::Wheel(-1));
+    d.settle();
+    assert!(visto(&d, AppKind::Files) && visto(&d, AppKind::Terminal), "una pagina sola non si volta");
+    for k in 0..45 {
+        let m = format!("id = \"org.pagine.a{k}\"\nname = \"Pagina {k}\"\nversion = \"1.0.0\"\narch = \"any\"\nentry = \"bin/x\"\n");
+        let b = haiku_pkg::pack(&m, &[("bin/x", b"\x7fELF", haiku_pkg::EXEC)], &[2; 32], &haiku_pkg::sign_dev_key(&[1; 32], &haiku_pkg::public_key(&[2; 32]))).unwrap();
+        pacchetti::installa(&mut d.fs, &b, 0).unwrap();
+    }
+    d.settle();
+    // Le installate vanno alla pagina dopo, le ultime a quella ancora dopo; «Sistema» in fondo.
+    let (prima, ultima) = {
+        let v = &d.scaffali[4].voci;
+        let a = |v: &haiku_desk::desk::Voce| match v { haiku_desk::desk::Voce::App(a) => *a, _ => unreachable!() };
+        (a(&v[0]), a(&v[44]))
+    };
+    let dove = |d: &Desk| [AppKind::Files, prima, ultima, AppKind::Terminal].map(|a| visto(d, a));
+    assert_eq!(dove(&d), [true, false, false, false]);
+    // La rotella volta una pagina per gesto.
+    d.event(Event::Wheel(-1));
+    d.event(Event::Wheel(-1));
+    d.settle();
+    assert_eq!(dove(&d), [false, true, false, false]);
+    d.key(Key::PgDn, Mods::NONE);
+    d.settle();
+    assert_eq!(dove(&d), [false, false, true, true]);
+    d.key(Key::PgDn, Mods::NONE);
+    d.settle();
+    assert_eq!(dove(&d), [false, false, true, true], "in fondo si ferma");
+    // Trascinando la pagina torna indietro; le frecce passano dall'una all'altra.
+    d.drag_mouse(700, 700, 990, 700);
+    d.settle();
+    assert_eq!(dove(&d), [false, true, false, false]);
+    d.key(Key::PgUp, Mods::NONE);
+    for _ in 0..5 {
+        d.key(Key::Down, Mods::NONE);
+    }
+    d.settle();
+    assert_eq!(dove(&d), [false, true, false, false], "giù dall'ultima riga");
+    d.key(Key::Up, Mods::NONE);
+    d.settle();
+    assert_eq!(dove(&d), [true, false, false, false], "su dalla prima");
+    // Un pallino porta alla sua pagina, al posto dei tavoli.
+    d.click(640 + 15, d.h - 59);
+    d.settle();
+    assert_eq!((d.overlay, dove(&d)), (Overlay::Indice, [false, false, true, true]));
+    d.key(Key::PgUp, Mods::NONE);
+    d.key(Key::PgUp, Mods::NONE);
+    d.settle();
+    // Un'app ferma sul bordo della colonna volta pagina, e si lascia lì.
+    let a = d.app_rect(AppKind::Files).unwrap();
+    d.event(Event::Motion(a.cx() - d.mx, a.cy() - d.my));
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.event(Event::Motion(980 - a.cx(), 0));
+    d.tick(d.now + 10);
+    d.tick(d.now + 700);
+    assert!(visto(&d, AppKind::Music), "non ancora");
+    d.tick(d.now + 200);
+    d.tick(d.now + 300);
+    assert!(visto(&d, prima));
+    let b = d.app_rect(prima).unwrap();
+    d.event(Event::Motion(b.x + 6 - d.mx, b.cy() - d.my));
+    d.event(Event::Button { left: false, right: false, middle: false });
+    assert_eq!(d.scaffali[4].voci[0], haiku_desk::desk::Voce::App(AppKind::Files));
+    // Riaprendo si riparte dalla prima; scrivendo si cerca in tutte.
+    d.show(Overlay::None);
+    d.settle();
+    d.show(Overlay::Indice);
+    assert!(visto(&d, AppKind::Music));
+}
+
+#[test]
+fn l_indice_aperto_dalla_tastiera() {
+    let mut d = desk(1280, 800);
+    d.show(Overlay::Indice);
+    d.settle();
+    let k = |d: &mut Desk, v: &[Key]| v.iter().for_each(|&k| d.key(k, Mods::NONE));
+    // La prima freccia sceglie la prima app; giù va allo scaffale sotto; Invio apre.
+    k(&mut d, &[Key::Down, Key::Down, Key::Enter]);
+    assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Mail)));
+    // Menu › Sposta, frecce, Esc torna com'era, Invio lo tiene.
+    let prima = scaffali(&d);
+    for (fine, resta) in [(Key::Esc, false), (Key::Enter, true)] {
+        d.show(Overlay::Indice);
+        k(&mut d, &[Key::Down, Key::Down]);
+        d.key(Key::F(10), Mods { shift: true, ..Mods::NONE });
+        assert_eq!(d.overlay, Overlay::Context);
+        let it = d.menu_items.iter().find(|m| m.label == "Sposta").unwrap().id;
+        d.key(Key::Esc, Mods::NONE);
+        assert_eq!(d.overlay, Overlay::Indice, "chiuso il menu resta la pagina");
+        d.menu_action(it);
+        k(&mut d, &[Key::Right, Key::Up, fine]);
+        assert_eq!(scaffali(&d) != prima, resta);
+        d.show(Overlay::None);
+    }
+    assert!(scaffali(&d)[0].starts_with("Scrivere e file: Files Mail"), "{:?}", scaffali(&d));
+    // Il segno in alto torna al piccolo, e la scelta resta.
+    d.show(Overlay::Indice);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    let x = (16..120).find(|&x| { d.show(Overlay::None); d.show(Overlay::Indice); d.click(x, 14); d.overlay == Overlay::Launcher });
+    assert!(x.is_some() && d.cfg.launcher_menu);
 }
 
 #[test]
@@ -364,6 +571,30 @@ fn dock_icons_reorder_and_drag_out() {
     let r = d.dock_icon(first).unwrap();
     d.drag_mouse(r.cx(), r.cy(), r.cx(), 200);
     assert!(!d.pinned.contains(&first), "trascinato fuori: tolto dal dock");
+}
+
+#[test]
+fn le_tessere_fanno_posto_mentre_si_trascina() {
+    // L'ordine cambia già trascinando, fuori dalla barra il posto si chiude, Esc rimette tutto com'era.
+    let mut d = desk(1280, 800);
+    let premuto = |left| Event::Button { left, right: false, middle: false };
+    let prima = d.pinned.clone();
+    let r = |d: &Desk, k: usize| d.dock_icon(prima[k]).unwrap();
+    let (a, c) = (r(&d, 0), r(&d, 2));
+    d.pointer(a.cx(), a.cy());
+    d.event(premuto(true));
+    d.pointer(a.cx() + 12, a.cy());
+    assert_eq!(d.pinned, prima, "vicino al suo posto non cambia niente");
+    d.pointer(c.cx(), c.cy());
+    assert_eq!(d.pinned, [prima[1], prima[2], prima[0], prima[3]]);
+    d.pointer(c.cx() + 3, c.cy());
+    assert_eq!(d.pinned, [prima[1], prima[2], prima[0], prima[3]], "fermo lì non balla");
+    d.pointer(c.cx(), 300);
+    assert_eq!(d.pinned, prima[1..], "fuori il vuoto si chiude");
+    d.key(Key::Esc, Mods::NONE);
+    assert_eq!(d.pinned, prima);
+    d.event(premuto(false));
+    assert_eq!(d.pinned, prima, "dopo Esc lasciare non fa niente");
 }
 
 #[test]
@@ -763,6 +994,13 @@ fn settings_like_kde() {
     let hot = d.cfg.hot_corner;
     d.key(Key::Char(' '), Mods::NONE);
     assert_eq!(d.cfg.hot_corner, !hot);
+    // La Cerca è quella del titolo anche da un pannello: Esc rimette il pannello di prima.
+    d.key(Key::Char('f'), Mods { ctrl: true, ..Mods::NONE });
+    d.type_text("accento");
+    draw(&mut d);
+    assert!(st(&mut d).home && !st(&mut d).cerca().unwrap().1.is_empty());
+    d.key(Key::Esc, Mods::NONE);
+    assert!(!st(&mut d).home && st(&mut d).pane == Pane::Spaces && st(&mut d).q.text.is_empty());
 }
 
 #[test]
@@ -880,6 +1118,19 @@ fn files_hidden_trash_undo_and_enter_opens() {
     assert_eq!(unsafe { haiku_desk::apps::files::current_dir(&*f) }, viaggi);
 }
 
+/// Tutto fermo: anche le righe delle schede, che partono quando l'intestazione si è disegnata.
+fn calma(d: &mut Desk) {
+    for _ in 0..2 {
+        d.settle();
+        render(d);
+    }
+}
+
+/// L'app di un foglio, col suo tipo vero.
+fn app<T>(d: &mut Desk, id: u32) -> &mut T {
+    unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+}
+
 #[test]
 fn files_dolphin_split_undo_rename_drop() {
     use haiku_desk::apps::files::{Files, Group, View};
@@ -931,17 +1182,43 @@ fn files_dolphin_split_undo_rename_drop() {
     assert!(["Nota 01.txt", "Nota 02.txt", "Nota 03.txt"].iter().all(|x| here(&d, t, x)));
     d.key(Key::Char('z'), ctrl);
     assert!(["a.txt", "b.txt", "c.txt"].iter().all(|x| here(&d, t, x)));
-    // Trascinare su una cartella apre il menu: «Copia qui» con Giù e Invio.
+    // Portato su una cartella con Ctrl si copia, senza domande.
     f!().go(pics);
     f!().set_view(View::Icons);
     render(&mut d);
     let viaggi = d.fs.lookup(pics, "Viaggi").unwrap();
     let bosco = d.fs.lookup(pics, "Bosco 12.jpg").unwrap();
     let (a, b) = (f!().cell(bosco).unwrap(), f!().cell(viaggi).unwrap());
+    d.event(Event::ModsDown(ctrl));
     d.drag_mouse(a.cx(), a.cy(), b.cx(), b.cy());
-    d.key(Key::Down, Mods::NONE);
-    d.key(Key::Enter, Mods::NONE);
+    d.event(Event::ModsUp(Mods::NONE));
     assert!(here(&d, viaggi, "Bosco 12.jpg") && here(&d, pics, "Bosco 12.jpg"));
+    // Portato col tasto destro: lasciandolo si sceglie, e finché non si sceglie non succede niente.
+    let porta = |d: &mut Desk, voce: &str| {
+        let n = "Bosco 12.jpg";
+        let destro = |right| Event::Button { left: false, right, middle: false };
+        let bosco = d.fs.lookup(pics, n).unwrap();
+        let (a, b) = (app::<Files>(d, id).cell(bosco).unwrap(), app::<Files>(d, id).cell(viaggi).unwrap());
+        d.pointer(a.cx(), a.cy());
+        d.event(destro(true));
+        d.pointer(a.cx() + 9, a.cy());
+        d.event(destro(true));
+        d.pointer(b.cx(), b.cy());
+        d.event(destro(false));
+        assert!(d.overlay == Overlay::Context && here(d, pics, n));
+        let r = d.menu_view().into_iter().find(|r| r.1 == voce).unwrap().0;
+        d.click(r.cx(), r.cy());
+        d.settle();
+        render(d);
+    };
+    let copie = |d: &Desk| d.fs.children(viaggi).len();
+    let prima = copie(&d);
+    porta(&mut d, "Copia qui");
+    assert!(here(&d, pics, "Bosco 12.jpg") && copie(&d) == prima + 1);
+    porta(&mut d, "Sposta qui");
+    assert!(!here(&d, pics, "Bosco 12.jpg") && copie(&d) == prima + 2);
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(d.fs.node(bosco).parent, pics, "si annulla come sempre");
     // Raggruppa per tipo: prima le cartelle, poi i tipi in ordine.
     f!().go(docs);
     f!().group = Group::Kind;
@@ -951,11 +1228,17 @@ fn files_dolphin_split_undo_rename_drop() {
     d.key(Key::F(7), Mods::NONE);
     f!().info = true;
     f!().group = Group::Date;
-    d.key(Key::Char('t'), ctrl);
-    f!().search_for("a", Some(1));
     d.settle();
-    render(&mut d);
-    assert_eq!((f!().tabs(), f!().folders), (2, true));
+    let prima = d.window_ids().len();
+    d.key(Key::Char('t'), ctrl);
+    let id = *d.window_ids().last().unwrap();
+    app::<Files>(&mut d, id).search_for("a", Some(1));
+    calma(&mut d);
+    // La scheda nuova è un foglio dello stesso fascicolo, con gli stessi pannelli.
+    let f = app::<Files>(&mut d, id);
+    assert!(f.folders && f.info && f.pane().dir == docs);
+    assert_eq!(d.window_ids().len(), prima + 1);
+    assert_eq!(d.head_view(id).iter().filter(|h| h.1 == "Documenti").count(), 2);
 }
 
 #[test]
@@ -1204,7 +1487,7 @@ fn orologio_come_gnome() {
     d.key(Key::Char('2'), alt);
     d.key(Key::Char('n'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.head().iter().any(|v| v.label == "Fatto"));
+    assert!(c.head().iter().any(|v| v.label == "Salva"));
     (0..5).for_each(|_| d.key(Key::Backspace, Mods::NONE));
     d.type_text("730");
     d.key(Key::Enter, Mods::NONE);
@@ -1272,7 +1555,7 @@ fn informazioni_come_gnome() {
     use haiku_desk::apps::settings::{Pane, Settings};
     use haiku_desk::sysinfo::{self, Hw};
     fn macchina() -> Hw {
-        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], arch: "x86-64" }
+        Hw { cpu: sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), cpu_detail: "x86-64-v3 · avx2".into(), cores: 8, ram_mb: 15900, gpus: vec!["Intel 8086:9a49".into()], audio: vec!["Realtek ALC256".into()], arch: "x86-64" }
     }
     // Il nome del processore perde marchi, frequenza e parole inutili.
     assert_eq!(sysinfo::tidy("Intel(R) Core(TM) i7-1165G7 CPU @ 2.80GHz"), "Intel Core i7-1165G7");
@@ -1384,7 +1667,7 @@ fn contatti_come_gnome() {
     // Ctrl+N, nome, Invio: nuova persona scelta; Ctrl+D preferita.
     d.key(Key::Char('n'), ctrl);
     d.frame(&mut buf, 1280);
-    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Fatto"));
+    assert!(c.c.ed.is_some() && c.head().iter().any(|v| v.label == "Salva"));
     d.type_text("Zoe Galli");
     d.key(Key::Enter, Mods::NONE);
     d.key(Key::Char('d'), ctrl);
@@ -2168,7 +2451,7 @@ fn system_tree_like_macos() {
     assert_eq!((fs.path(docs).as_str(), fs.label(docs)), ("/Users/utente/Documents", "Documenti"));
     // Le cartelle di sistema non si rinominano, non si spostano, non vanno nel cestino.
     assert!(fs.rename(docs, "x").is_err() && fs.move_to(docs, 0).is_err());
-    fs.trash_it(docs);
+    assert!(fs.trash_it(docs).is_err());
     assert_eq!(fs.node(docs).parent, fs.home);
     // Fuori posto il nome non si traduce.
     let m = fs.mkdir(docs, "Music", 0);
@@ -2296,6 +2579,7 @@ fn server_and_disks_need_admin_confirmation() {
 #[test]
 fn indice_categories_arrows_and_one_search() {
     let mut d = desk(1280, 800);
+    d.cfg.launcher_menu = true;
     let indice = |d: &mut Desk| {
         d.event(Event::ModsDown(Mods::CMD));
         d.event(Event::ModsUp(Mods::NONE));
@@ -2458,17 +2742,23 @@ fn menu_contestuale_verbi_al_loro_posto() {
     let rows = d.menu_view();
     assert!(rows.iter().any(|r| r.1 == "Copia") && rows.windows(2).all(|w| w[0].0.x == w[1].0.x), "☰ senza fila");
     d.key(Key::Esc, Mods::NONE);
-    // Tasto destro tenuto e trascinato: la lista e basta, nessun verbo parte da solo.
+    // Tasto destro tenuto fermo (la mano può tremare): lasciandolo c'è la lista, nessun verbo parte da solo.
     let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
     d.pointer(x, y);
     d.event(Event::Button { left: false, right: true, middle: false });
     let t = d.now + 350;
     d.tick(t);
-    d.pointer(x, y + 70);
+    d.pointer(x + 6, y + 6);
     d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::Context, pics));
+    d.key(Key::Esc, Mods::NONE);
+    // Tenuto e lasciato su una voce: è scelta, in un gesto solo.
+    d.pointer(x, y);
+    d.event(Event::Button { left: false, right: true, middle: false });
+    d.tick(d.now + 350);
     let r = d.menu_view().into_iter().find(|r| r.1 == "Sposta nel Cestino").unwrap().0;
-    d.click(r.cx(), r.cy());
+    d.pointer(r.cx(), r.cy());
+    d.event(Event::Button { left: false, right: false, middle: false });
     assert_eq!((d.overlay, d.fs.node(sel).parent), (Overlay::None, d.fs.trash));
     // Menu della finestra dal sigillo tenuto: forma in cima, Termina per ultimo; Chiudi si annulla.
     d.settle();
@@ -2702,7 +2992,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
     render(&mut d);
     assert_eq!((d.active_app(), d.frame_of(b)), (Some(AppKind::Calculator), Some(fa)));
     assert_eq!(d.head_view(b).len(), 1, "solo il glifo: il fascicolo si è sciolto");
-    // Oltre 6 fogli: «+N» con l'elenco; «Separa dal fascicolo» lo stacca.
+    // Oltre 6 fogli le schede vanno in una riga loro; «Separa dal fascicolo» (tasto destro) ne stacca una.
     for k in 0..7 {
         let c = d.open(AppKind::Terminal, None);
         d.settle();
@@ -2712,24 +3002,25 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
         let v = d.head_view(c)[1].0;
         d.drag_mouse(v.x - 6, v.cy(), 530, 120 + hh / 2);
     }
-    render(&mut d);
+    calma(&mut d);
     let top = *d.window_ids().last().unwrap();
-    let head = d.head_view(top);
-    let more = head.iter().find(|h| h.1 == "+N").expect("+N").0;
-    d.click(more.cx(), more.cy());
-    let rows = d.menu_view();
-    assert_eq!((rows.len(), rows.last().unwrap().1.as_str()), (9, "Separa dal fascicolo"));
-    let r = rows.last().unwrap().0;
+    let riga = |d: &Desk| d.head_view(top).into_iter().filter(|h| h.0.y >= 120 + hh).collect::<Vec<_>>();
+    let v = riga(&d);
+    // Otto non ci stanno: la riga scorre fino a quella davanti, poi c'è il «+» del Terminale.
+    assert_eq!((v.len() < 9, v.last().unwrap().1.as_str(), d.window_ids().iter().filter(|&&w| d.frame_of(w) == Some(fa)).count()), (true, "+", 8));
+    let t = v[v.len() - 2].0;
+    d.right(t.cx(), t.cy());
+    let r = d.menu_view().into_iter().find(|r| r.1 == "Separa dal fascicolo").expect("voce").0;
     d.click(r.cx(), r.cy());
     assert_eq!(d.frame_of(top), Some(Rect::new(fa.x + hh, fa.y + hh, fa.w, fa.h)));
-    render(&mut d);
+    calma(&mut d);
     assert_eq!(d.head_view(top).len(), 4, "glifo e i tre verbi del Terminale, niente linguette");
     // Da tastiera: Alt+Spazio › «Unisci al foglio dietro» lo rimette nel fascicolo.
     d.key(Key::Char(' '), Mods { alt: true, ..Mods::NONE });
     let r = d.menu_view().into_iter().find(|r| r.1 == "Unisci al foglio dietro").expect("voce").0;
     d.click(r.cx(), r.cy());
-    render(&mut d);
-    assert_eq!((d.frame_of(top), d.head_view(top).iter().filter(|h| h.1 == "+N").count()), (Some(fa), 1));
+    calma(&mut d);
+    assert_eq!((d.frame_of(top), riga(&d).len()), (Some(fa), v.len()));
 }
 
 #[test]
@@ -2876,7 +3167,12 @@ fn l_indice_entra_fino_in_fondo() {
     render(&mut d);
     assert!(d.tick(1100));
     render(&mut d);
-    assert!(!d.tick(1500));
+    // Arrivato si ferma: ancora un paio di fotogrammi per l'ultimo cambiamento, poi niente.
+    for t in 1500..1503 {
+        d.tick(t);
+        render(&mut d);
+    }
+    assert!(!d.tick(1503));
 }
 
 #[test]
@@ -3736,9 +4032,9 @@ fn senza_nomi_una_tessera_per_app_e_anteprime_al_passaggio() {
 #[test]
 fn installa_haikuos_solo_dalla_chiavetta() {
     let mut d = Desk::new(1280, 800, 256);
-    assert!(!d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
+    assert!(d.app_rect(AppKind::Setup).is_none());
     d.set_live();
-    assert!(d.lp.iter().any(|i| matches!(i, haiku_desk::desk::LpItem::App(AppKind::Setup))));
+    assert!(d.app_rect(AppKind::Setup).is_some());
     d.open(AppKind::Setup, None);
     assert_eq!(d.take_external(), Some(AppKind::Setup), "lo apre il kernel, non una finestra");
 }
@@ -3897,7 +4193,7 @@ fn la_ricerca_sta_al_centro_del_titolo_e_diventa_lente() {
 #[test]
 fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
     // Ivan 21/12/2026: la ricerca è la casella del titolo per tutte; Testo e Carta (cuore di Testo,
-    // `SYS_CERCA` e record 10) tengono in fondo solo «Sostituisci con», File solo nome, dove e tipo.
+    // `SYS_CERCA` e record 10) tengono sotto il titolo solo «Sostituisci con», File solo nome, dove e tipo.
     use haiku_desk::apps::{documents::Documents, editor::Editor};
     use haiku_testo::Bar;
     let ctrl = Mods { ctrl: true, ..Mods::NONE };
@@ -3926,14 +4222,14 @@ fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
     d.key(Key::Char('x'), Mods::NONE);
     assert!(app::<Editor>(&mut d, id).t.text().contains('x'));
     d.key(Key::Char('z'), ctrl);
-    // Sostituisci: il testo nella casella, in fondo una riga sola; Tab passa a «Sostituisci con».
+    // Sostituisci: il testo nella casella, lì sotto una riga sola; Tab passa a «Sostituisci con».
     d.key(Key::Char('r'), ctrl);
     d.type_text("tre");
     d.key(Key::Tab, Mods::NONE);
     d.type_text("3");
     d.key(Key::Enter, ctrl);
     let t = &app::<Editor>(&mut d, id).t;
-    assert_eq!((t.text(), t.bar, t.bar_h()), ("uno due\nDue 3\ndue".into(), Bar::Replace, t.m.lh + 12));
+    assert_eq!((t.text(), t.bar, t.bar_h(), t.riga_h()), ("uno due\nDue 3\ndue".into(), Bar::Replace, 0, t.m.lh + 20));
     // Carta usa lo stesso cuore.
     let c = d.open(AppKind::Documents, None);
     d.settle();
@@ -3942,6 +4238,17 @@ fn la_ricerca_del_titolo_vale_per_le_app_a_cuore_e_per_file() {
     d.type_text("una");
     assert_eq!(d.app_of(c).unwrap().cerca().unwrap().1, "1 di 2");
     assert_eq!(app::<Documents>(&mut d, c).c.t.lines[0], "Una prova, una sola");
+    // Finché si sostituisce la casella non torna lente, anche coi tasti all'altro campo.
+    let lente = |d: &mut Desk| {
+        render(d);
+        d.head_view(c).iter().any(|e| e.1 == "lente")
+    };
+    assert!(!lente(&mut d));
+    d.key(Key::Char('h'), ctrl);
+    d.type_text("due");
+    assert!(!lente(&mut d) && app::<Documents>(&mut d, c).c.t.fields[1] == "due");
+    d.key(Key::Esc, Mods::NONE);
+    assert!(lente(&mut d), "chiusa: torna lente");
     // File: la lente di sistema al posto della sua; aperta sopra gli strumenti saliti, li spegne.
     let fi = d.open(AppKind::Files, None);
     d.set_frame(fi, Rect::new(60, 60, 1100, 600));
@@ -4298,7 +4605,7 @@ fn comprimi_estrai_e_sfondo() {
     let md = "# Ciao\n".repeat(50);
     d.fs.add(dir, "Leggimi.md", Kind::Text(md.clone()), md.len() as u64, 60);
     d.fs.add(src, "main.rs", Kind::Code("fn main() {}\n".into()), 13, 60);
-    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4 };
+    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4, dati: Default::default() };
     d.fs.add(dir, "Brano.mp3", brano.clone(), 4_000_000, 60);
     let z = comprimi(&mut d.fs, &[dir], 99).unwrap();
     assert_eq!(d.fs.node(z).name, "Progetto.zip");
@@ -4376,19 +4683,118 @@ fn comprimi_estrai_e_sfondo() {
 #[test]
 fn la_barra_si_personalizza_e_si_ricorda() {
     let mut d = desk(1280, 800);
-    d.open(AppKind::Editor, None);
-    d.settle();
-    render(&mut d);
-    d.menu_action(3000); // toglie il primo verbo del titolo
-    d.menu_action(3012); // due righe sotto
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    let nomi = |d: &Desk| d.head_view(id).into_iter().map(|h| h.1).filter(|n| !["glifo", "Cerca", "lente"].contains(&&**n)).collect::<Vec<_>>();
+    let nel_titolo = |d: &Desk, n: &str| d.head_view(id).into_iter().find(|h| h.1 == n).unwrap().0;
+    let nel_cassetto = |d: &Desk, n: &str| d.cassetto_view().into_iter().find(|h| h.1 == n).unwrap().0;
+    // Col tasto destro sul titolo si apre il cassetto.
+    let t = d.frame_of(id).unwrap();
+    d.right(t.cx() + 160, t.y + 18);
+    let v = d.menu_view().into_iter().find(|v| v.1 == "Personalizza la barra…").unwrap().0;
+    d.click(v.cx(), v.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Annulla", "Ripeti"]);
+    // Un clic mette, un altro toglie.
+    for (v, dopo) in [("Copia", &["Annulla", "Ripeti", "Copia"][..]), ("Ripeti", &["Annulla", "Copia"]), ("Filo", &["Annulla", "", "Copia"])] {
+        let r = nel_cassetto(&d, v);
+        d.click(r.cx(), r.cy());
+        calma(&mut d);
+        assert_eq!(nomi(&d), dopo);
+    }
+    // Trascinando: dal cassetto in testa, nel titolo di posto, fuori si toglie.
+    let (r, a) = (nel_cassetto(&d, "Incolla"), nel_titolo(&d, "Annulla"));
+    d.drag_mouse(r.cx(), r.cy(), a.x + 2, a.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Incolla", "Annulla", "", "Copia"]);
+    let (r, a) = (nel_titolo(&d, "Copia"), nel_titolo(&d, "Annulla"));
+    d.drag_mouse(r.cx(), r.cy(), a.x + 2, a.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Incolla", "Copia", "Annulla"], "il filo in coda non serve");
+    let r = nel_titolo(&d, "Incolla");
+    d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 400);
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Copia", "Annulla"]);
+    // Con le parole i verbi si allargano; due righe in fondo.
+    let stretto = nel_titolo(&d, "Copia").w;
+    for v in ["Segni e parole", "Due righe"] {
+        let r = nel_cassetto(&d, v);
+        d.click(r.cx(), r.cy());
+        calma(&mut d);
+    }
+    assert!(nel_titolo(&d, "Copia").w > stretto + 20);
+    // I tavoli lo ricordano.
     let t = d.tables_text();
-    assert!(t.lines().any(|l| l.starts_with("barra ")), "il verbo tolto si salva");
-    assert!(t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "le righe sotto si salvano per app");
-    render(&mut d);
-    d.menu_action(3000); // lo rimette
-    assert!(!d.tables_text().lines().any(|l| l.starts_with("barra ")));
-    d.load_tables(&t);
-    assert!(d.tables_text().lines().any(|l| l.starts_with("barra ")), "si riprende dai tavoli");
+    assert!(t.lines().any(|l| l.starts_with("titolo ")) && t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "{t}");
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    let id2 = *e.window_ids().last().unwrap();
+    e.apri_cassetto(id2);
+    calma(&mut e);
+    assert_eq!(e.head_view(id2), d.head_view(id));
+    // Col tasto destro su un verbo si toglie subito; sulla barra in fondo si riapre il cassetto.
+    e.key(Key::Esc, Mods::NONE);
+    e.key(Key::Char('a'), Mods::NONE);
+    calma(&mut e);
+    let r = e.head_view(id2).into_iter().find(|h| h.1 == "Annulla").unwrap().0;
+    e.right(r.cx(), r.cy());
+    let v = e.menu_view().into_iter().find(|v| v.1 == "Togli dal titolo").unwrap().0;
+    e.click(v.cx(), v.cy());
+    let f = e.frame_of(id2).unwrap();
+    e.right(f.cx(), f.b() - 8);
+    let v = e.menu_view()[0].0;
+    e.click(v.cx(), v.cy());
+    calma(&mut e);
+    assert!(!e.head_view(id2).iter().any(|h| h.1 == "Annulla") && !e.cassetto_view().is_empty());
+    // «Come all'inizio», poi un clic fuori chiude.
+    let r = nel_cassetto(&d, "Come all'inizio");
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Annulla", "Ripeti"]);
+    assert!(!d.tables_text().lines().any(|l| ["barra ", "titolo ", "sotto "].iter().any(|p| l.starts_with(p))));
+    let f = d.frame_of(id).unwrap();
+    d.click(f.cx(), f.b() - 60);
+    assert!(d.cassetto_view().is_empty());
+}
+
+#[test]
+fn la_barra_di_file_perde_pezzi_e_si_sceglie_coi_tasti() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    calma(&mut d);
+    let riga = |d: &mut Desk, x: i32| d.riga_salita(id).filter(|r| x < r.w).map(|r| (r.x + x, r.cy()));
+    d.apri_cassetto(id);
+    calma(&mut d);
+    // Le viste si portano fuori dal titolo: il percorso prende il loro posto.
+    let vista = |d: &mut Desk| d.cassetto_view().into_iter().find(|h| h.1 == "Vista").unwrap().0;
+    let (r, (x, y)) = (vista(&mut d), riga(&mut d, 90).unwrap());
+    assert_eq!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    d.drag_mouse(x, y, x, y + 420);
+    calma(&mut d);
+    assert_ne!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    // E si rimettono con un clic.
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    // Coi tasti: Tab sulla prima voce, Invio la toglie, il lettore lo dice; Esc chiude.
+    d.key(Key::Tab, Mods::NONE);
+    assert_eq!(d.focus_text(), "Indietro e avanti. Nel titolo");
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    assert_eq!(d.focus_text(), "Indietro e avanti. Non nel titolo");
+    for v in ["Copia", "Incolla"] {
+        while !d.focus_text().starts_with(v) {
+            d.key(Key::Tab, Mods::NONE);
+        }
+        d.key(Key::Char(' '), Mods::NONE);
+        calma(&mut d);
+    }
+    d.key(Key::Left, Mods { shift: true, ..Mods::NONE });
+    calma(&mut d);
+    let v: Vec<String> = d.head_view(id).into_iter().map(|h| h.1).filter(|n| n == "Copia" || n == "Incolla").collect();
+    assert_eq!(v, ["Incolla", "Copia"]);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.cassetto_view().is_empty());
 }
 
 #[test]
@@ -4508,6 +4914,15 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!(testo(&mut d, id).scelto().as_deref(), Some("cane gattocane"));
     d.type_text("x");
     assert_eq!(testo(&mut d, id).text, "x");
+    // Ctrl+Z annulla nel campo, a passi, e l'app cerca di nuovo; Ctrl+Maiusc+Z ripete.
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d, id).text, "cane gattocane");
+    for _ in 0..3 {
+        d.key(Key::Char('z'), ctrl);
+    }
+    assert_eq!((testo(&mut d, id).text.as_str(), testo(&mut d, id).cur), ("cane", 4));
+    d.key(Key::Char('z'), Mods { ctrl: true, shift: true, ..Mods::NONE });
+    assert_eq!(testo(&mut d, id).text, "cane ");
     // L'Indice: Esc toglie le lettere, a casella vuota chiude.
     d.show(Overlay::Launcher);
     d.type_text("cal");
@@ -4516,4 +4931,909 @@ fn i_campi_di_testo_li_muove_il_sistema() {
     assert_eq!((d.query.text.as_str(), d.overlay), ("", Overlay::Launcher));
     d.key(Key::Esc, Mods::NONE);
     assert_eq!(d.overlay, Overlay::None);
+}
+
+/// Anche nelle app a comandi (qui Contatti e Posta) la casella è del sistema (`apps/caselle.rs`): cursore in
+/// mezzo, scelta, Copia e Incolla, Annulla. Il cuore, che scrive solo in fondo, arriva allo stesso testo.
+#[test]
+fn nelle_app_a_comandi_si_scrive_anche_in_mezzo() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Mail, None);
+    d.set_frame(id, Rect::new(60, 60, 1000, 600));
+    calma(&mut d);
+    // Posta: un messaggio nuovo, il primo campo è il destinatario.
+    d.key(Key::Char('n'), ctrl);
+    d.type_text("anna rossi");
+    render(&mut d);
+    let testo = |d: &mut Desk| app::<haiku_desk::apps::mail::Mail>(d, id).p.compose.as_ref().unwrap().f[0].clone();
+    d.key(Key::Home, Mods::NONE);
+    d.type_text("Gi");
+    assert_eq!(testo(&mut d), "Gianna rossi");
+    // Doppio clic sulla seconda parola, tagliata e incollata davanti.
+    render(&mut d);
+    let (r, x) = {
+        let a = d.app_of(id).unwrap();
+        let c = a.campi().remove(0);
+        let v = c.vista.borrow();
+        (v.r, v.r.x + v.r.h * 2 / 5 + 70)
+    };
+    d.tick(5000);
+    d.pointer(x, r.cy());
+    for _ in 0..2 {
+        d.event(Event::Button { left: true, right: false, middle: false });
+        d.event(Event::Button { left: false, right: false, middle: false });
+    }
+    d.key(Key::Char('x'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna ");
+    d.key(Key::Home, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d), "rossiGianna ");
+    // Annulla a passi, poi Tab: il campo dopo comincia vuoto.
+    for t in ["Gianna ", "Gianna rossi", "anna rossi"] {
+        d.key(Key::Char('z'), ctrl);
+        assert_eq!(testo(&mut d), t);
+    }
+    d.key(Key::Char('z'), Mods { shift: true, ..ctrl });
+    // Più parole incollate vanno via con un solo Annulla.
+    d.key(Key::Char('a'), ctrl);
+    d.key(Key::Char('c'), ctrl);
+    d.key(Key::End, Mods::NONE);
+    d.key(Key::Char('v'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna rossiGianna rossi");
+    d.key(Key::Char('z'), ctrl);
+    assert_eq!(testo(&mut d), "Gianna rossi");
+    d.key(Key::Tab, Mods::NONE);
+    render(&mut d);
+    d.type_text("ciao");
+    assert_eq!((testo(&mut d).as_str(), app::<haiku_desk::apps::mail::Mail>(&mut d, id).p.compose.as_ref().unwrap().f[1].as_str()), ("Gianna rossi", "ciao"));
+}
+
+/// Sul telefono la riga del player ha due tasti da 44 punti; toccando il brano sale il riproduttore
+/// intero, che ha anche Casuale e Ripeti; Indietro, o il dito che tira giù, lo abbassa.
+#[test]
+fn sul_telefono_sale_il_riproduttore_intero() {
+    use haiku_desk::config::Ingressi;
+    use haiku_desk::geom::Rect;
+    use haiku_desk::player::{zone, Misura, Tasto};
+    let mut d = desk(360, 780);
+    d.set_inputs(Ingressi { tocco: true, pad: false, puntatore: false, celle: false, tasti: false });
+    let id = d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    let r = Rect::new(12, 0, 336, 64);
+    for (q, t) in zone(Misura::Dito, r, &d.media, &d.th) {
+        assert!(matches!(t, Tasto::Brano | Tasto::Tempo) || q.w == 44, "{t:?} {q:?}");
+    }
+    let f = d.frame_of(id).unwrap();
+    let titolo = d.wins.last().unwrap().app.title(&d.fs);
+    d.click(f.x + 60, f.b() - 32);
+    d.tick(d.now + 400);
+    render(&mut d);
+    let album = d.wins.last().unwrap().app.title(&d.fs);
+    assert_ne!(titolo, album, "il titolo del brano sta sotto la copertina");
+    // Casuale: in fondo a sinistra, sotto la copertina.
+    let c = f.w - 48;
+    let y = (f.y..f.b()).step_by(20).find(|&y| {
+        d.click(f.x + 24 + 22, y);
+        d.tick(d.now + 600);
+        d.media.casuale
+    });
+    assert!(y.is_some_and(|y| y > f.y + c), "Casuale sotto la copertina");
+    d.key(Key::Esc, Mods::NONE);
+    d.tick(d.now + 400);
+    assert_eq!(d.wins.last().unwrap().app.title(&d.fs), titolo);
+}
+
+/// Il player di sistema è uno: dalle Regolazioni si ferma Musica, si sposta il brano, si mescola; il
+/// segno del volume è muto e poi com'era.
+#[test]
+fn il_player_di_sistema_comanda_chi_suona() {
+    use haiku_desk::player::Tasto;
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    assert!(d.media.playing && d.media.track.is_some());
+    d.key(Key::Char('a'), Mods { sup: true, ..Mods::NONE });
+    let qui = |d: &Desk, t: Tasto| d.player_rect(t).unwrap();
+    let r = qui(&d, Tasto::Suona);
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(!d.media.playing, "Pausa dalle Regolazioni");
+    let r = qui(&d, Tasto::Tempo);
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    let meta = d.media.dur / 2;
+    assert!(d.media.pos.abs_diff(meta) < d.media.dur / 50, "il brano va a metà: {} di {}", d.media.pos, d.media.dur);
+    let r = qui(&d, Tasto::Casuale);
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(d.media.casuale);
+    // Coi tasti: Invio sul volume è muto, e poi com'era.
+    let v = d.media.volume;
+    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+        d.key(k, Mods::NONE);
+    }
+    assert_eq!(d.media.volume, 0);
+    d.key(Key::Enter, Mods::NONE);
+    assert_eq!(d.media.volume, v);
+}
+
+/// Il Foglio del giorno: un avviso per app, la × lo toglie, i mesi si sfogliano, gli eventi del
+/// Calendario arrivano da soli e quelli di un giorno intero non suonano.
+#[test]
+fn il_foglio_del_giorno_ha_avvisi_mesi_ed_eventi() {
+    let mut d = desk(1280, 800);
+    let at = |hour, min| haiku_desk::Time { year: 2026, month: 12, day: 14, hour, min, sec: 0 };
+    d.set_time(at(9, 0));
+    let oggi = haiku_orologio::days(2026, 12, 14);
+    d.open(AppKind::Calendar, None);
+    render(&mut d);
+    d.settle();
+    let cal = |d: &Desk| d.alarms.iter().filter(|a| a.0 == AppKind::Calendar).count();
+    assert!(cal(&d) > 3 && d.alarms.iter().any(|a| a.2 == "Revisione di HaikuOS: Sala piccola"), "{:?}", d.alarms);
+    for (a, t) in [(AppKind::Mail, "Biblioteca"), (AppKind::Messages, "Luca"), (AppKind::Messages, "Marta")] {
+        d.notify(a, t, "ciao");
+    }
+    let premi = |d: &mut Desk, n: &str| {
+        let r = d.giorno_rect(n).unwrap_or_else(|| panic!("manca {n}"));
+        d.click(r.cx(), r.cy());
+        render(d);
+    };
+    d.key(Key::Char('n'), Mods { sup: true, ..Mods::NONE });
+    render(&mut d);
+    // Luca e Marta stanno insieme: la prima × toglie tutti e due.
+    assert!(d.giorno_rect("Avviso(1)").is_some() && d.giorno_rect("Avviso(2)").is_none());
+    premi(&mut d, "Togli(0)");
+    assert_eq!(d.notifs.len(), 1);
+    assert_eq!(d.overlay, Overlay::Notifications);
+    premi(&mut d, "Silenzio");
+    assert!(d.focus_mode);
+    premi(&mut d, "Cancella");
+    assert!(d.notifs.is_empty() && d.giorno_rect("Cancella").is_none(), "senza avvisi resta il giorno");
+    // Avanti di un mese col tasto e indietro col cerchio.
+    let gennaio = format!("Di({})", haiku_orologio::days(2027, 1, 31));
+    d.key(Key::PgDn, Mods::NONE);
+    assert!(d.giorno_rect(&gennaio).is_some());
+    premi(&mut d, "Mese(-1)");
+    assert!(d.giorno_rect(&gennaio).is_none() && d.giorno_rect(&format!("Di({oggi})")).is_some());
+    premi(&mut d, "Programma(0)");
+    assert!(d.overlay == Overlay::None && d.wins.iter().any(|w| w.app.kind() == AppKind::Calendar));
+    // Un giorno intero resta fino a sera e non suona; un evento avvisa quando comincia.
+    d.settle();
+    d.wins.clear();
+    let g = oggi as u32 * 86_400;
+    d.alarms = vec![(AppKind::Calendar, g, "Natale".into()), (AppKind::Calendar, g + 10 * 3600, "Riunione: Sala".into())];
+    d.set_time(at(10, 0));
+    d.tick(d.now + 100);
+    assert_eq!((d.notifs.len(), d.notifs[0].title.as_str(), d.notifs[0].body.as_str(), d.alarms.len()), (1, "Riunione", "Sala", 1));
+}
+
+/// Lo schermo bloccato: i tasti della musica vanno, il tondo entra come Invio.
+#[test]
+fn lo_schermo_bloccato_ha_la_musica_e_si_entra_col_dito() {
+    use haiku_desk::player::Tasto;
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Music, None);
+    d.key(Key::Char(' '), Mods::NONE);
+    d.tick(100);
+    render(&mut d);
+    assert!(d.media.playing);
+    d.lock();
+    render(&mut d);
+    let r = d.blocco_rect(Some(Tasto::Suona)).unwrap();
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(!d.media.playing, "Pausa a schermo bloccato");
+    // In pausa il player resta: lo stesso tasto riprende.
+    let r = d.blocco_rect(Some(Tasto::Suona)).unwrap();
+    d.click(r.cx(), r.cy());
+    d.tick(d.now + 50);
+    render(&mut d);
+    assert!(d.media.playing, "Riprendi a schermo bloccato");
+    assert_eq!(d.overlay, Overlay::Lock);
+    let r = d.blocco_rect(None).unwrap();
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::None);
+    // Con la password il tondo non basta: serve quella giusta.
+    d.set_entropy([9; 16]);
+    d.set_password_with(Some("fudino"), 10);
+    d.lock();
+    render(&mut d);
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::Lock);
+    "fudino".chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+    render(&mut d);
+    d.click(r.cx(), r.cy());
+    assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn scrivere_sulla_scrivania_cerca() {
+    let mut d = desk(1280, 800);
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!((d.overlay, d.query.text.as_str()), (Overlay::Launcher, "f"));
+    d.key(Key::Esc, Mods::NONE);
+    d.key(Key::Esc, Mods::NONE);
+    // Con un foglio davanti le lettere sono sue.
+    d.open(AppKind::Editor, None);
+    d.settle();
+    d.key(Key::Char('f'), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+}
+
+#[test]
+fn mirino_solo_dove_si_prende_una_zona() {
+    use haiku_desk::app::Cursor;
+    let mut d = desk(1280, 800);
+    d.event(Event::Key(Key::Print, Mods::NONE));
+    d.pointer(300, 300);
+    assert_eq!(d.cursor, Cursor::Cross);
+    // La forma si rivede anche col puntatore fermo, quando cambia quello che c'è sotto.
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.cursor, Cursor::Arrow);
+}
+
+#[test]
+fn portare_file_senza_domande() {
+    use haiku_desk::app::Cursor;
+    let mut d = desk(1280, 800);
+    let (scr, pics) = (d.fs.desktop, d.fs.pictures);
+    let (foto, viaggi) = (d.fs.lookup(scr, "Cartolina.jpg").unwrap(), d.fs.lookup(pics, "Viaggi").unwrap());
+    let id = d.open(AppKind::Files, Some(pics));
+    d.set_frame(id, haiku_desk::geom::Rect::new(300, 60, 800, 560));
+    d.settle();
+    render(&mut d);
+    let giu = Event::Button { left: true, right: false, middle: false };
+    let su = Event::Button { left: false, right: false, middle: false };
+    let prendi = |d: &mut Desk| {
+        d.now += 1000;
+        let r = d.desk_icon_rect(foto).unwrap();
+        d.pointer(r.cx(), r.cy());
+        d.event(giu);
+        d.pointer(r.cx() + 3, r.cy());
+        d.pointer(r.cx() + 40, r.cy());
+    };
+    let cella = |d: &Desk| d.wins.iter().find(|w| w.id == id).unwrap().app.posa(&d.fs, 900, 500).unwrap();
+    // Dalla scrivania dentro la cartella mostrata: si sposta e lo dice; «Annulla» in File la riporta.
+    prendi(&mut d);
+    d.pointer(900, 500);
+    render(&mut d);
+    assert_eq!((cella(&d).1, cella(&d).2), (pics, true));
+    d.event(su);
+    assert_eq!(d.fs.node(foto).parent, pics);
+    d.key(Key::Char('z'), Mods { ctrl: true, ..Mods::NONE });
+    assert_eq!(d.fs.node(foto).parent, scr);
+    // Con Ctrl la freccia ha il più e si copia; lasciato Ctrl si sposta.
+    prendi(&mut d);
+    d.pointer(900, 500);
+    d.event(Event::ModsDown(Mods { ctrl: true, ..Mods::NONE }));
+    assert_eq!(d.cursor, Cursor::Copy);
+    d.event(Event::ModsUp(Mods::NONE));
+    assert_eq!(d.cursor, Cursor::Arrow);
+    // Esc: niente succede, nemmeno lasciando dopo.
+    d.key(Key::Esc, Mods::NONE);
+    d.event(su);
+    d.settle();
+    assert_eq!(d.fs.node(foto).parent, scr);
+    // Fermi 0,8 s su «Viaggi» si entra, e si lascia lì dentro.
+    prendi(&mut d);
+    let (vx, vy) = (0..60).flat_map(|k| (0..40).map(move |j| (520 + k * 10, 110 + j * 12))).find(|&(x, y)| d.wins.iter().find(|w| w.id == id).unwrap().app.posa(&d.fs, x, y).is_some_and(|p| p.1 == viaggi)).expect("la cartella Viaggi");
+    d.pointer(vx, vy);
+    d.tick(d.now + 100);
+    d.tick(d.now + 900);
+    render(&mut d);
+    assert_eq!(cella(&d).1, viaggi);
+    d.pointer(900, 500);
+    d.event(su);
+    assert_eq!(d.fs.node(foto).parent, viaggi);
+    // Da File alla scrivania, e «Annulla» del sistema.
+    render(&mut d);
+    let (x, y) = d.wins.iter().find(|w| w.id == id).unwrap().app.anchor().unwrap();
+    d.drag_mouse(x, y, 200, 500);
+    assert_eq!(d.fs.node(foto).parent, scr);
+    let a = d.annulla_rect();
+    d.click(a.cx(), a.cy());
+    assert_eq!(d.fs.node(foto).parent, viaggi);
+}
+
+#[test]
+fn i_pulsanti_si_accendono_da_soli() {
+    // L'app disegna `ui::button` e basta: passaggio e pressione li mette il sistema.
+    let mut d = desk(1280, 800);
+    let (cestino, casa) = (d.fs.trash, d.fs.home);
+    let f = d.fs.lookup(d.fs.desktop, "Cartolina.jpg").unwrap();
+    d.fs.trash_it(f).unwrap(); // «Svuota…» c'è solo se c'è qualcosa.
+    let id = d.open(AppKind::Files, Some(casa));
+    d.set_frame(id, haiku_desk::geom::Rect::new(100, 60, 900, 560));
+    d.settle();
+    let a = d.app_of(id).unwrap();
+    unsafe { (*(a.as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files)).go(cestino) };
+    d.pointer(1200, 400);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut colore = |d: &mut Desk, x: i32, y: i32| {
+        d.frame(&mut buf, 1280);
+        buf[(y * 1280 + x) as usize] & 0xFF_FFFF
+    };
+    colore(&mut d, 0, 0);
+    let b = d.fascia_di(id).expect("Svuota…").1[0];
+    let (x, y) = (b.x + 14, b.cy());
+    let riposo = colore(&mut d, x, y);
+    d.pointer(x + 30, y);
+    let sopra = colore(&mut d, x, y);
+    assert_ne!(riposo, sopra, "il passaggio si vede");
+    // Un altro foglio davanti copre il pulsante: sotto non si accende niente.
+    d.pointer(1200, 400);
+    assert_eq!(colore(&mut d, x, y), riposo, "andando via torna com'era");
+    let e = d.open(AppKind::Editor, None);
+    d.set_frame(e, haiku_desk::geom::Rect::new(b.x + 20, b.y - 100, 400, 300));
+    d.settle();
+    let ombra = colore(&mut d, x, y);
+    d.pointer(x + 30, y);
+    assert_eq!(colore(&mut d, x, y), ombra, "coperto non sente il puntatore");
+}
+
+#[test]
+fn l_anteprima_rapida_suona_e_si_ferma_chiudendo() {
+    let mut d = desk(1280, 800);
+    let brani = d.fs.all_of(d.fs.music, |k| matches!(k, haiku_desk::fs::Kind::Audio { .. }));
+    d.quick_look(Some(brani[0]));
+    d.tick(d.now + 400);
+    render(&mut d);
+    assert!(d.ql_media().playing && d.ql_media().pos == 400, "un brano parte da solo");
+    // Il tondo in fondo mette in pausa, il segno accanto passa al brano dopo della cartella.
+    let r = d.ql_rect();
+    d.click(r.cx(), r.b() - 46);
+    d.tick(d.now + 100);
+    assert!(!d.ql_media().playing);
+    d.click(r.cx() + 48, r.b() - 46);
+    d.tick(d.now + 100);
+    assert!(d.ql_media().playing && d.ql_media().track != Some(brani[0]));
+    d.key(Key::Char(' '), Mods::NONE);
+    assert_eq!(d.overlay, Overlay::None);
+    assert!(!d.ql_media().playing, "chiudendo si ferma");
+    // Il cerchio corallo chiude, il segno accanto apre con l'app giusta.
+    d.quick_look(Some(brani[0]));
+    let r = d.ql_rect();
+    d.click(r.x + 60, r.y + 20);
+    assert_eq!(d.overlay, Overlay::None);
+    assert_eq!(d.active_app(), Some(AppKind::Music));
+}
+
+#[test]
+fn il_video_di_musica_riempie_il_foglio_al_buio() {
+    let mut d = desk(1280, 800);
+    let v = d.fs.all_of(d.fs.home, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[0];
+    let id = d.open(AppKind::Music, Some(v));
+    for _ in 0..3 {
+        d.tick(d.now + 400);
+        render(&mut d);
+    }
+    let f = d.frame_of(id).unwrap();
+    // I tasti: dopo due secondi se ne vanno, e tornano muovendo il puntatore.
+    let tondo = |d: &mut Desk| {
+        d.tick(d.now + 50);
+        render(d);
+        d.app_of(id).unwrap().cartellino(f.x + 28, f.b() - 28).is_some()
+    };
+    d.pointer(f.x + 26, f.b() - 28);
+    assert!(tondo(&mut d));
+    for _ in 0..6 {
+        d.tick(d.now + 450);
+        render(&mut d);
+    }
+    assert!(!tondo(&mut d), "i tasti restano sopra il video");
+    d.pointer(f.x + 30, f.b() - 28);
+    assert!(tondo(&mut d));
+    // F a schermo intero: niente intestazione; Esc torna al foglio, poi all'elenco dei video.
+    d.key(Key::Char('f'), Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.frame_of(id).unwrap(), Rect::new(0, 0, 1280, 800));
+    d.key(Key::Esc, Mods::NONE);
+    render(&mut d);
+    assert_eq!(d.frame_of(id).unwrap(), f);
+    assert!(d.media.playing);
+    d.key(Key::Esc, Mods::NONE);
+    d.tick(d.now + 100);
+    assert!(!d.media.playing, "tornando all'elenco il video si ferma");
+}
+
+#[test]
+fn i_campi_delle_app_a_comandi_sono_quelli_del_sistema() {
+    // Password disegna `campo`: la barra a I e l'altezza vera le mette il sistema.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Passwords, None);
+    d.settle();
+    render(&mut d);
+    d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
+    render(&mut d);
+    let f = d.frame_of(id).unwrap();
+    let y = (f.y..f.b()).find(|&y| {
+        d.pointer(f.r() - 200, y);
+        d.cursor == haiku_desk::app::Cursor::Text
+    });
+    assert!(y.is_some(), "sui campi c'è la barra a I");
+}
+
+/// Il bordo di barra laterale e ispettore si trascina in ogni app allo stesso modo: ognuna ricorda la
+/// sua misura, due clic rimettono quella di partenza, e al contenuto restano sempre 320 punti.
+#[test]
+fn il_bordo_dei_posti_si_trascina() {
+    let mut d = desk(1280, 800);
+    for (k, base) in [(AppKind::Files, 220), (AppKind::Fonts, 220), (AppKind::Notes, 220), (AppKind::Mail, 220)] {
+        let id = d.open(k, None);
+        d.settle();
+        d.set_frame(id, Rect::new(100, 60, 1000, 640));
+        render(&mut d);
+        let (b, w) = d.bordo_di(id, 0).unwrap();
+        assert_eq!(w, base, "{k:?}");
+        // Premere e basta non cambia niente; tirare sì, fino ai suoi estremi.
+        let t = d.tables_text();
+        d.click(b.cx(), b.cy());
+        render(&mut d);
+        assert_eq!(t, d.tables_text(), "{k:?}");
+        d.drag_mouse(b.cx(), b.cy(), b.cx() + 80, b.cy());
+        render(&mut d);
+        let (b, w) = d.bordo_di(id, 0).unwrap();
+        assert_eq!((w, t == d.tables_text()), (300, false), "{k:?}");
+        d.drag_mouse(b.cx(), b.cy(), 1050, b.cy());
+        render(&mut d);
+        assert_eq!(d.bordo_di(id, 0).unwrap().1, 400);
+        // Resta scelta per quell'app, anche dopo un nuovo avvio.
+        let mut e = desk(1280, 800);
+        e.load_tables(&d.tables_text());
+        let i2 = e.open(k, None);
+        e.settle();
+        e.set_frame(i2, Rect::new(100, 60, 1000, 640));
+        render(&mut e);
+        render(&mut e);
+        assert_eq!(e.bordo_di(i2, 0).unwrap().1, 400, "{k:?} dopo il riavvio");
+        let b = d.bordo_di(id, 0).unwrap().0;
+        d.double_click(b.cx(), b.cy());
+        render(&mut d);
+        assert_eq!((d.bordo_di(id, 0).unwrap().1, d.tables_text().contains("posti ")), (base, false));
+        d.close(id);
+        d.settle();
+    }
+}
+
+/// Un'app con due lavori lunghi, che vanno avanti da fuori.
+struct Lavora(std::rc::Rc<std::cell::RefCell<Vec<haiku_desk::app::Lavoro>>>);
+impl haiku_desk::app::App for Lavora {
+    fn kind(&self) -> AppKind {
+        AppKind::Photos
+    }
+    fn title(&self, _: &Fs) -> String {
+        "Lavora".into()
+    }
+    fn size(&self) -> (i32, i32) {
+        (400, 300)
+    }
+    fn draw(&mut self, _: &mut haiku_desk::app::Ctx, _: &mut haiku_desk::paint::Painter, _: Rect, _: bool) {}
+    fn lavori(&self) -> Vec<haiku_desk::app::Lavoro> {
+        self.0.borrow().clone()
+    }
+    fn ferma(&mut self, n: usize) {
+        self.0.borrow_mut().remove(n);
+    }
+}
+
+#[test]
+fn attivita_lunghe_nella_barra_in_alto() {
+    use haiku_desk::app::Lavoro;
+    for (w, h) in [(1280, 800), (480, 272)] {
+        let v = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut d = desk(w, h);
+        let id = d.open(AppKind::Photos, None);
+        *d.app_of(id).unwrap() = Box::new(Lavora(v.clone()));
+        d.settle();
+        assert_eq!((d.attivita().0.len(), d.attivita().1.w), (0, 0), "niente da fare, niente isola");
+        let l = |n: &str, t: &str, p| Lavoro { nome: n.into(), testo: t.into(), percento: p };
+        *v.borrow_mut() = vec![l("Esporta", "", 10), l("Copia", "4 di 31", 10)];
+        d.tick(d.now + 300);
+        assert_eq!(d.attivita().0[0].1, "10%");
+        // 20 punti in 40 secondi: per gli altri 70 ne servono 140.
+        v.borrow_mut()[0].percento = 30;
+        d.tick(d.now + 40_000);
+        let (a, r) = d.attivita();
+        assert_eq!((a[0].1.as_str(), a[1].1.as_str()), ("restano 3 min", "4 di 31"));
+        assert!(r.w > 0 && r.x > w / 2 && d.isole().iter().all(|i| w == 480 || i.intersect(&r).w <= 0), "un'isola sua {r:?}");
+        d.open(AppKind::Files, None);
+        d.settle();
+        d.click(r.cx(), r.cy());
+        assert_eq!(d.overlay, Overlay::Lavori);
+        // Giù, Canc: si ferma la prima; giù, Invio: davanti il foglio che fa la seconda.
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        assert_eq!((v.borrow().len(), d.attivita().0.len()), (1, 1));
+        d.key(Key::Enter, Mods::NONE);
+        assert_eq!((d.overlay, d.active_app()), (Overlay::None, Some(AppKind::Photos)));
+        d.show(Overlay::Lavori);
+        v.borrow_mut().clear();
+        d.tick(d.now + 300);
+        assert_eq!((d.overlay, d.attivita().1.w), (Overlay::None, 0), "finito tutto, il foglietto se ne va");
+    }
+}
+
+#[test]
+fn verbi_che_non_ci_stanno_sotto_i_tre_puntini() {
+    let mut d = desk(1280, 800);
+    let mut visti = 0;
+    for k in haiku_desk::app::ALL_APPS {
+        let id = d.open(k, None);
+        if id == 0 {
+            continue;
+        }
+        d.settle();
+        let mut px = vec![0u32; 1280 * 800];
+        let f = d.frame_of(id).unwrap();
+        let stretto = d.app_of(id).unwrap().min_size().0;
+        for w in [f.w, f.w * 3 / 4, 440, 360].map(|w| w.max(stretto)) {
+            d.set_frame(id, Rect::new(f.x, f.y, w, f.h));
+            d.settle();
+            d.frame(&mut px, 1280);
+            // Ogni verbo si vede o sta sotto i puntini, e niente si copre.
+            let mut v: Vec<(Rect, String)> = d.head_view(id).into_iter().filter(|h| h.1 != "glifo" && h.0.y < f.y + 40).collect();
+            v.sort_by_key(|h| h.0.x);
+            assert!(v.windows(2).all(|c| c[0].0.r() <= c[1].0.x || c[0].1 == "Cancella" || c[1].1 == "Cancella"), "{k:?} a {w}: {v:?}");
+            let mut n: Vec<String> = v.iter().map(|h| h.1.clone()).collect();
+            if let Some((r, _)) = v.iter().find(|h| h.1 == "…") {
+                visti += 1;
+                d.click(r.cx(), r.cy());
+                assert_eq!(d.overlay, Overlay::Context, "{k:?} a {w}");
+                n.extend(d.menu_view().into_iter().map(|v| v.1).filter(|v| !v.is_empty() && v != "-"));
+                d.key(Key::Esc, Mods::NONE);
+            }
+            for v in d.app_of(id).unwrap().head().iter().filter(|v| v.enabled && !v.is_sep()) {
+                assert!(n.contains(&v.label), "{k:?} a {w}: «{}» sparisce, restano {n:?}", v.label);
+            }
+        }
+        d.close(id);
+        d.settle();
+    }
+    assert!(visti > 1, "a {visti} finestre strette servono i puntini");
+}
+
+/// Il posto sotto: il suo tasto e la × lo aprono e lo chiudono, il bordo lo alza, due clic sulla testa lo
+/// portano a tutta altezza e ritorno. F9 è del sistema: vale anche nelle app che non lo ascoltano.
+#[test]
+fn il_posto_sotto_si_alza_e_si_chiude() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    d.set_frame(id, Rect::new(100, 60, 1000, 640));
+    render(&mut d);
+    assert!(d.bordo_di(id, 2).is_none());
+    d.key(Key::F(4), Mods::NONE);
+    render(&mut d);
+    let (b, h) = d.bordo_di(id, 2).unwrap();
+    d.drag_mouse(b.cx(), b.cy(), b.cx(), b.cy() - 60);
+    render(&mut d);
+    let (t, alto) = d.bordo_di(id, 3).unwrap();
+    assert_eq!(alto, h + 60);
+    d.double_click(t.x + 200, t.cy());
+    render(&mut d);
+    let (t, tutto) = d.bordo_di(id, 3).unwrap();
+    assert!(tutto > 480 && d.tables_text().contains("posti Files 0 0 4095"));
+    d.now += 500;
+    d.double_click(t.x + 200, t.cy());
+    render(&mut d);
+    let (t, di_nuovo) = d.bordo_di(id, 3).unwrap();
+    assert_eq!(di_nuovo, h);
+    d.click(t.r() - 21, t.y + 21);
+    render(&mut d);
+    assert!(d.bordo_di(id, 2).is_none(), "la × lo chiude");
+    // Caratteri non ascolta F9: la sua barra si chiude lo stesso.
+    let id = d.open(AppKind::Fonts, None);
+    d.settle();
+    render(&mut d);
+    assert!(d.bordo_di(id, 0).is_some());
+    d.key(Key::F(9), Mods::NONE);
+    render(&mut d);
+    assert!(d.bordo_di(id, 0).is_none());
+}
+
+/// La fascia sotto il titolo: un documento buttato lo dice in ogni app, il verbo lo rimette dov'era, la × la
+/// toglie; quella del Cestino pieno è di File. Il contenuto scende, non resta coperto.
+#[test]
+fn fascia_sotto_il_titolo() {
+    let mut d = desk(1280, 800);
+    let f = d.fs.children(d.fs.desktop)[0];
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    render(&mut d);
+    assert!(d.fascia_di(id).is_none());
+    d.fs.trash_it(f).unwrap();
+    d.settle();
+    render(&mut d);
+    let (t, [b, x]) = d.fascia_di(id).unwrap();
+    let w = d.frame_of(id).unwrap();
+    assert!(t.contains("Cestino") && b.w > 40 && x.x >= b.r() && b.y > w.y + 36 && w.contains(x.r(), x.b()));
+    d.click(x.cx(), x.cy());
+    assert!(d.fascia_di(id).is_none(), "la × la toglie");
+    assert!(d.fs.nel_cestino(f));
+    d.close(id);
+    d.settle();
+    // Nel Cestino pieno la fascia svuota; vuoto, non c'è niente da dire.
+    let c = d.fs.trash;
+    let id = d.open(AppKind::Files, Some(c));
+    d.settle();
+    render(&mut d);
+    let (_, [b, x]) = d.fascia_di(id).unwrap();
+    assert_eq!(x.w, 0);
+    d.click(b.cx(), b.cy());
+    d.settle();
+    assert!(d.fs.trash_items().is_empty() && d.fascia_di(id).is_none());
+}
+
+#[test]
+fn documento_buttato_si_rimette_a_posto_dalla_fascia() {
+    let mut d = desk(480, 272);
+    let f = d.fs.children(d.fs.desktop)[0];
+    let id = d.open(AppKind::Editor, Some(f));
+    d.settle();
+    d.fs.trash_it(f).unwrap();
+    d.settle();
+    render(&mut d);
+    let b = d.fascia_di(id).unwrap().1[0];
+    d.click(b.cx(), b.cy());
+    d.settle();
+    assert!(!d.fs.nel_cestino(f) && d.fs.node(f).parent == d.fs.desktop && d.fascia_di(id).is_none());
+}
+
+#[test]
+fn il_cartellino_diventa_spiegazione() {
+    // Fermo un secondo di più sul comando: nome, frase e tasto; un clic o andare via lo toglie.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    let (r, _) = d.head_view(id).into_iter().find(|v| v.1.starts_with("Barra laterale")).expect("il tasto della barra laterale");
+    d.pointer(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.tick(d.now + 900);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None, "prima c'è solo il nome");
+    d.tick(d.now + 700);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), Some(("Barra laterale".into(), "F9".into())));
+    d.pointer(640, 500);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None, "andando via si chiude");
+    // Chi fa clic sa già che cosa fa: non torna finché resta lì.
+    d.pointer(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.click(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.tick(d.now + 2000);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None);
+}
+
+/// Le schede: in una riga propria quando il titolo ha gli strumenti; giù si fissano, di lato cambiano
+/// ordine, lontano si staccano; × e Ctrl+W le chiudono (le fissate no), Ctrl+Maiusc+T le riapre, e i
+/// tavoli ritrovano ordine e fissate.
+#[test]
+fn le_schede_hanno_la_loro_riga_e_si_fissano() {
+    use haiku_desk::apps::files::Files;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let nomi = |d: &Desk| {
+        let id = *d.window_ids().last().unwrap();
+        let hh = d.frame_of(id).unwrap().y + d.th.head_h;
+        d.head_view(id).into_iter().filter(|h| h.0.y >= hh && !h.1.starts_with('×')).map(|h| h.1).collect::<Vec<_>>()
+    };
+    let dove = |d: &Desk, n: &str| d.head_view(*d.window_ids().last().unwrap()).into_iter().rfind(|h| h.1 == n).unwrap().0;
+    let mut d = desk(1280, 800);
+    let casa = d.open(AppKind::Files, None);
+    d.settle();
+    d.set_frame(casa, Rect::new(100, 80, 1000, 600));
+    render(&mut d);
+    assert!(nomi(&d).is_empty());
+    for n in ["Pictures", "Documents", "Music"] {
+        let r = nomi(&d).len();
+        if r > 0 {
+            // Anche dal «+».
+            let p = dove(&d, "+");
+            d.click(p.cx(), p.cy());
+        } else {
+            d.key(Key::Char('t'), ctrl);
+        }
+        let (id, f) = (*d.window_ids().last().unwrap(), d.fs.lookup(d.fs.home, n).unwrap());
+        app::<Files>(&mut d, id).go(f);
+        calma(&mut d);
+    }
+    assert_eq!(nomi(&d), ["Casa", "Immagini", "Documenti", "Musica", "+"]);
+    // Giù: fissata, e la riga sotto compare.
+    let r = dove(&d, "Documenti");
+    d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 40);
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Casa", "Immagini", "Musica", "+", "Documenti"]);
+    d.key(Key::Char('w'), ctrl);
+    render(&mut d);
+    assert_eq!(nomi(&d).len(), 5, "una fissata non si chiude");
+    // Di lato: Musica prima di Casa.
+    let (r, c) = (dove(&d, "Musica"), dove(&d, "Casa"));
+    d.drag_mouse(r.cx(), r.cy(), c.x + 4, r.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Musica", "Casa", "Immagini", "+", "Documenti"]);
+    // I tavoli ritrovano ordine, fissate e cartelle.
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    calma(&mut e);
+    assert_eq!(nomi(&e), nomi(&d));
+    // La × di una che non è davanti; poi si riapre.
+    let r = dove(&d, "Immagini");
+    d.pointer(r.cx(), r.cy());
+    render(&mut d);
+    let x = dove(&d, "× Immagini");
+    d.click(x.cx(), x.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Musica", "Casa", "+", "Documenti"]);
+    d.key(Key::Char('t'), Mods { shift: true, ..ctrl });
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Musica", "Casa", "Immagini", "+", "Documenti"]);
+    // Ctrl+Tab gira: dopo l'ultima c'è la prima, la fissata.
+    d.key(Key::Tab, ctrl);
+    let top = *d.window_ids().last().unwrap();
+    assert!(app::<Files>(&mut d, top).pane().dir == d.fs.docs);
+    render(&mut d);
+    // Lontano: un foglio a sé.
+    let (r, n) = (dove(&d, "Casa"), d.window_ids().len());
+    d.drag_mouse(r.cx(), r.cy(), r.cx() + 40, r.cy() + 300);
+    calma(&mut d);
+    assert_eq!((nomi(&d).len(), d.window_ids().len()), (0, n));
+    assert_ne!(d.frame_of(casa), Some(Rect::new(100, 80, 1000, 600)));
+}
+
+#[test]
+fn luce_app_per_app() {
+    let mut d = desk(1280, 800);
+    let mut buf = vec![0u32; 1280 * 800];
+    let mut chiaro = |d: &mut Desk, id: u32| {
+        d.settle();
+        d.frame(&mut buf, 1280);
+        let f = d.frame_of(id).unwrap();
+        haiku_desk::geom::luma(buf[((f.b() - 8) * 1280 + f.cx()) as usize]) > 140
+    };
+    // La Fotocamera nasce al buio, File segue l'ora.
+    let foto = d.open(AppKind::Camera, None);
+    assert!(!chiaro(&mut d, foto));
+    let file = d.open(AppKind::Files, None);
+    assert!(chiaro(&mut d, file));
+    // Dal menu del titolo: sempre scura; un'altra volta e torna a seguire l'ora.
+    let scura = |d: &mut Desk| d.menu_action(haiku_desk::desk::LUCE + 1);
+    scura(&mut d);
+    assert!(!chiaro(&mut d, file));
+    // Resta con le scelte della persona, anche quando toglie la luce di base della Fotocamera.
+    d.luci.retain(|l| l.0 != AppKind::Camera);
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    assert_eq!(e.luci, [(AppKind::Files, true)]);
+    e.load_tables("");
+    assert_eq!(e.luci, [(AppKind::Camera, true)]);
+    scura(&mut d);
+    assert!(chiaro(&mut d, file));
+    // In Impostazioni la × la riporta con le altre.
+    let id = d.open(AppKind::Settings, None);
+    d.app_of(id).unwrap().goto("aspetto");
+    d.luci = vec![(AppKind::Files, true)];
+    chiaro(&mut d, id);
+    let f = d.frame_of(id).unwrap();
+    let preso = (f.y + 200..f.b() - 40).step_by(8).any(|y| {
+        d.click(f.r() - 44, y);
+        d.tick(d.now + 20);
+        d.luci.is_empty()
+    });
+    assert!(preso, "la × toglie la luce propria");
+    // E dalla tastiera: ← sulla riga dell'app la mette chiara.
+    d.luci = vec![(AppKind::Files, true)];
+    chiaro(&mut d, id);
+    for _ in 0..12 {
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Left, Mods::NONE);
+        d.tick(d.now + 20);
+        chiaro(&mut d, id);
+        if d.luci == [(AppKind::Files, false)] {
+            return;
+        }
+    }
+    panic!("con le frecce non si cambia: {:?}", d.luci);
+}
+
+/// La casella di Cerca trova anche i comandi: se l'app non ha trovato niente il primo è già scelto e
+/// Invio lo esegue; se ha trovato, Invio resta suo e ai comandi si scende con la freccia.
+#[test]
+fn la_cerca_trova_i_comandi() {
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let vedi = |d: &mut Desk| {
+        d.settle();
+        d.frame(&mut vec![0u32; 1280 * 800], 1280);
+    };
+    let cerca = |d: &mut Desk, q: &str| {
+        vedi(d);
+        d.key(Key::Char('f'), ctrl);
+        d.settle();
+        q.chars().for_each(|c| d.key(Key::Char(c), Mods::NONE));
+        vedi(d);
+        d.comandi_view().into_iter().map(|c| (c.1, c.2)).collect::<Vec<_>>()
+    };
+    // File ha trovato «Sito nuovo.md»: nessun comando è scelto finché non si scende.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    assert!(cerca(&mut d, "nu").is_empty(), "due lettere sono poche");
+    d.key(Key::Esc, Mods::NONE);
+    let v = cerca(&mut d, "nuova ca");
+    assert_eq!(v.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["Nuova cartella…"]);
+    d.key(Key::Esc, Mods::NONE);
+    let v = cerca(&mut d, "nuo");
+    assert!(v.len() == 4 && v.iter().all(|c| !c.1), "{v:?}");
+    d.key(Key::Down, Mods::NONE);
+    d.key(Key::Down, Mods::NONE);
+    assert_eq!(d.comandi_view().iter().position(|c| c.2), Some(1));
+    d.key(Key::Up, Mods::NONE);
+    d.key(Key::Up, Mods::NONE);
+    assert_eq!(d.comandi_view().iter().position(|c| c.2), None, "si torna nella casella");
+    // Oltre l'ultimo il foglietto si chiude, e cambiando parole torna.
+    (0..5).for_each(|_| d.key(Key::Down, Mods::NONE));
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+    d.key(Key::Backspace, Mods::NONE);
+    d.key(Key::Char('o'), Mods::NONE);
+    // Un clic esegue: «Nuova finestra» ne apre un'altra, e la casella si è chiusa.
+    vedi(&mut d);
+    let r = d.comandi_view()[0].0;
+    let n = d.window_ids().len();
+    d.click(r.cx(), r.cy());
+    d.settle();
+    assert_eq!(d.window_ids().len(), n + 1);
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+    d.close(id);
+    // Testo vuoto: «vai» non c'è, quindi Invio apre «Vai alla riga…».
+    let mut d = desk(1280, 800);
+    d.open(AppKind::Editor, None);
+    assert_eq!(cerca(&mut d, "vai"), [("Vai alla riga…".to_string(), true)]);
+    d.key(Key::Enter, Mods::NONE);
+    vedi(&mut d);
+    assert!(d.comandi_view().is_empty());
+}
+
+/// Portando un file, fermarsi 0,8 s sopra una linguetta la porta davanti (bibbia §7).
+#[test]
+fn fermi_su_una_linguetta_con_un_file_si_apre() {
+    use haiku_desk::apps::files::Files;
+    let mut d = desk(1280, 800);
+    let (pics, docs) = (d.fs.pictures, d.fs.docs);
+    let a = d.open(AppKind::Files, Some(docs));
+    calma(&mut d);
+    d.key(Key::Char('t'), Mods { ctrl: true, ..Mods::NONE });
+    calma(&mut d);
+    let b = *d.window_ids().iter().max().unwrap();
+    app::<Files>(&mut d, b).go(pics);
+    calma(&mut d);
+    let davanti = |d: &Desk| *d.window_ids().last().unwrap();
+    assert!(a != b && davanti(&d) == b);
+    let f = d.fs.lookup(pics, "Bosco 12.jpg").unwrap();
+    let da = app::<Files>(&mut d, b).cell(f).unwrap();
+    let su = d.head_view(b).into_iter().find(|h| h.1 == "Documenti").unwrap().0;
+    d.pointer(da.cx(), da.cy());
+    d.event(Event::Button { left: true, right: false, middle: false });
+    d.pointer(da.cx() + 9, da.cy());
+    d.pointer(su.cx() - 10, su.cy());
+    d.tick(d.now + 20);
+    assert_eq!(davanti(&d), b, "passarci non basta");
+    d.tick(d.now + 850);
+    assert_eq!(davanti(&d), a);
 }

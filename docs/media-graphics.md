@@ -32,7 +32,7 @@ validati per il suo motore video dedicato quando esisterà quel backend.
 |---|---|---|
 | Immagini | PNG/APNG, GIF, JPEG, BMP, QOI, TGA, PNM, ICO e profili WebP supportati | PNG/APNG, GIF, JPEG, BMP, QOI, TGA, PNM, ICO; non WebP |
 | Audio | WAV, AIFF, FLAC, MPEG audio, Ogg Vorbis / Ogg FLAC, AAC-LC | WAV, AIFF, FLAC; non encoder MP3/Opus/Vorbis |
-| Video | H.264 (Baseline/Main/High 8 bit 4:2:0 progressivo), H.265 (Main 8 bit 4:2:0), VP9 (profilo 0), AV1 (8/10/12 bit, uscita a 8 bit 4:2:0), VP8, Motion JPEG/PNG, I420 a 8 bit, HKV | HKV; non H.264, HEVC, VP9, AV1 o ProRes |
+| Video | H.264 (Baseline/Main/High 8 bit 4:2:0 progressivo), H.265 (Main 8 bit 4:2:0), VP8 e VP9 ([video.md](video.md)), AV1 (8/10/12 bit, uscita a 8 bit 4:2:0), Motion JPEG/PNG, I420 a 8 bit, HKV | HKV; non H.264, HEVC, VP9, AV1 o ProRes |
 | Contenitori | Ogg, AVI, MP4/MOV, Matroska/WebM, IVF, Y4M, MPEG-TS nei profili implementati | Remux supportato per più formati, con limiti per codec/contenitore. Remux non è transcodifica. |
 
 Un file MP4 con MPEG-4 parte 2 può essere riconosciuto o rimultiplexato senza che
@@ -168,8 +168,6 @@ codec di test. Non aggiunge FFmpeg come dipendenza di HaikuOS:
 
 ```sh
 bash media-gpu/scripts/test-reference.sh
-KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
-bash x86/scripts/test-virgl-resize.sh
 ```
 
 
@@ -191,8 +189,7 @@ miglior qualità a pari bitrate o un file più piccolo a pari qualità.
 Denoise/deblocking/super-resolution sono pass di restauro opzionali: non
 sono decodifica fedele e non ricostruiscono con certezza i dati perduti.
 
-`haiku_media` riespone `rgba32` e `rgba32_hybrid` per far elaborare
-superfici premoltiplicate già in luce lineare senza passare per 8 bit.
-L'entry point ibrido è condiviso col servizio grafico interno x86,
-non ancora un'ABI userland: su host e nelle app senza backend, il
-percorso resta CPU. Dettagli e limiti in [API grafica](gpu-api.md).
+`haiku_media` riespone `rgba32` per far elaborare superfici
+premoltiplicate già in luce lineare senza passare per 8 bit. Nelle app il
+percorso è CPU: non c'è ancora un'ABI userland per le GPU. Dettagli e
+limiti in [API grafica](gpu-api.md).

@@ -1,0 +1,1906 @@
+//! Le chiamate di sistema di Linux x86-64. Numeri e strutture vengono dalla documentazione pubblica
+//! (`man 2`), nessun codice copiato. Chi deve aspettare risponde `Halt::Wait` e viene richiamato.
+use super::*;
+
+/// La persona: un solo utente, mai amministratore.
+const UID: u64 = 1000;
+const FOPEN: usize = 1024;
+/// Segnali che senza gestore non fanno niente: CHLD, CONT, STOP, TSTP, TTIN, TTOU, URG, WINCH.
+const QUIET: u64 = 0b111111 << 16 | 1 << 22 | 1 << 27;
+const NEVER: u64 = 1 << 8 | 1 << 18;
+/// Ordine dei registri nel `sigcontext`.
+const ORDER: [usize; 18] = [7, 6, 5, 4, 3, 2, 1, 0, 9, 10, 8, 13, 11, 14, 12, 18, 15, 17];
+const USER: u64 = 1 << 47;
+
+struct Meta {
+    mode: u64,
+    size: u64,
+    ino: u64,
+    dev: u64,
+    time: u64,
+}
+
+/// Numeri di larghezza diversa uno dopo l'altro, come le strutture del C.
+pub(crate) fn pack(v: &[(u64, usize)]) -> Vec<u8> {
+    v.iter().flat_map(|&(x, n)| x.to_le_bytes().into_iter().take(n)).collect()
+}
+
+fn words(v: &[u64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+pub(crate) fn le(b: &[u8], o: usize, n: usize) -> u64 {
+    b[o..o + n].iter().rev().fold(0, |a, &x| a << 8 | x as u64)
+}
+
+/// `[secondi, frazione]` in nanosecondi; `unit` è quanto vale la frazione. Indirizzo 0: niente.
+pub(crate) fn time(m: &mut Mem, a: u64, unit: u64) -> Result<Option<u64>, i64> {
+    if a == 0 {
+        return Ok(None);
+    }
+    let (s, f) = (m.u64(a)?, m.u64(a + 8)?);
+    if s >> 63 != 0 || f >= 1_000_000_000 / unit { Err(EINVAL) } else { Ok(Some(s.saturating_mul(1_000_000_000).saturating_add(f * unit))) }
+}
+
+impl Session {
+    pub(crate) fn p(&mut self, t: usize) -> Result<&mut Proc, i64> {
+        self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)
+    }
+
+    pub(crate) fn m(&mut self, t: usize) -> Result<&mut Mem, i64> {
+        Ok(&mut self.p(t)?.mem)
+    }
+
+    // ---- Segnali ----
+
+    /// Segnala un processo. Quelli che non farebbero niente si perdono, come su Linux.
+    pub(crate) fn post(&mut self, pid: i32, sig: u64) {
+        let blocked = self.tasks.iter().filter(|t| t.pid == pid).all(|t| t.mask >> (sig - 1) & 1 != 0);
+        let Some(p) = self.procs.get_mut(&pid).filter(|p| p.zombie.is_none()) else { return };
+        let h = p.act(sig)[0];
+        if blocked || !(h == 1 || h == 0 && QUIET >> (sig - 1) & 1 != 0) {
+            p.pending |= 1 << (sig - 1);
+        }
+    }
+
+    /// Prima di ogni passo: sveglie e segnali in attesa. Vero se il processo è finito.
+    pub(crate) fn signals(&mut self, w: &World, t: usize) -> bool {
+        let Some(p) = self.procs.get_mut(&self.tasks[t].pid) else { return true };
+        if let Some((at, every)) = p.alarm.filter(|a| (w.mono)() >= a.0) {
+            p.alarm = (every > 0).then_some((at + every, every));
+            p.pending |= 1 << 13;
+        }
+        let mut suoi = 0;
+        for ([sig, tid, val, at, every], _) in p.timers.values_mut().filter(|x| x.0[3] != 0 && (w.mono)() >= x.0[3] && (x.0[1] == 0 || x.0[1] == self.tasks[t].tid as u64)) {
+            *at = if *every > 0 { *at + every.saturating_mul(1 + ((w.mono)() - *at) / *every) } else { 0 };
+            // Senza segnale (`SIGEV_NONE`) scatta e basta.
+            if *sig != 0 {
+                *(if *tid == 0 { &mut p.pending } else { &mut suoi }) |= 1u64 << (*sig - 1);
+                p.fired.retain(|f| *f != (*sig, *val));
+                p.fired.push((*sig, *val));
+            }
+        }
+        let x = &mut self.tasks[t];
+        x.pending |= suoi;
+        let set = (x.pending | p.pending) & !x.mask;
+        if set == 0 {
+            return false;
+        }
+        let bit = set & set.wrapping_neg();
+        (x.pending, p.pending) = (x.pending & !bit, p.pending & !bit);
+        p.fired.retain(|f| 1 << (f.0 - 1) != bit);
+        self.deliver(t, bit.trailing_zeros() as u64 + 1, 0, 0)
+    }
+
+    /// Fa partire il gestore di `sig`, o quello che Linux fa senza. Vero se il processo è finito.
+    pub(crate) fn deliver(&mut self, t: usize, sig: u64, code: u64, addr: u64) -> bool {
+        let pid = self.tasks[t].pid;
+        let Some(p) = self.procs.get_mut(&pid) else { return true };
+        let [h, flags, back, mask] = p.act(sig);
+        if h == 1 || h == 0 && QUIET >> (sig - 1) & 1 != 0 {
+            return false;
+        }
+        if h == 0 {
+            self.kill(pid, sig as i32);
+            return true;
+        }
+        let x = &mut self.tasks[t];
+        let r = &mut x.cpu.regs;
+        if x.waiting {
+            // SA_RESTART rifà la chiamata; attese e poll tornano sempre con EINTR.
+            if flags & 0x1000_0000 == 0 || [7, 23, 34, 35, 128, 130, 230, 232, 270, 271, 281, 441].contains(&r[RAX]) {
+                (r[RAX], r[RIP]) = (-EINTR as u64, r[RIP] + 2);
+            }
+            (x.waiting, x.until, x.futex) = (false, None, None);
+        }
+        let alt = x.alt;
+        let on = alt[2] > 0 && r[RSP].wrapping_sub(alt[0]) < alt[2];
+        let top = if flags & 0x0800_0000 != 0 && alt[2] > 0 && !on { alt[0] + alt[2] } else { r[RSP].wrapping_sub(128) };
+        let sp = (top.wrapping_sub(440) & !15).wrapping_sub(8);
+        let mut f = alloc::vec![back, 0, 0, alt[0], if alt[2] == 0 { 2 } else { on as u64 }, alt[2]];
+        f.extend(ORDER.map(|i| r[i]));
+        f.extend([0x33, 0, 0, 0, addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, x.held.take().unwrap_or(x.mask)]);
+        f.extend([sig, code, addr]);
+        f.resize(55, 0);
+        // Lo stato della FPU resta qui: il programma non può guastarlo e farlo ricaricare al kernel.
+        x.saved.push((sp, Box::new(x.cpu.fpu.clone())));
+        if x.saved.len() > 16 {
+            x.saved.remove(0);
+        }
+        (r[RDI], r[RSI], r[RDX], r[RAX], r[RSP], r[RIP], r[RFLAGS]) = (sig, sp + 312, sp + 8, 0, sp, h, 0x202);
+        x.mask = (x.mask | mask | if flags & 0x4000_0000 == 0 { 1 << (sig - 1) } else { 0 }) & !NEVER;
+        if flags & 0x8000_0000 != 0 {
+            p.actions.remove(&sig);
+        }
+        if p.mem.write(sp, &words(&f)).is_err() {
+            self.kill(pid, 11);
+            return true;
+        }
+        false
+    }
+
+    fn sigreturn(&mut self, t: usize) -> Out {
+        let sp = self.tasks[t].cpu.regs[RSP].wrapping_sub(8);
+        let b = self.m(t)?.get(sp, 312)?;
+        let x = &mut self.tasks[t];
+        ORDER.iter().enumerate().for_each(|(k, &i)| x.cpu.regs[i] = le(&b, 48 + k * 8, 8));
+        x.cpu.regs[RFLAGS] = x.cpu.regs[RFLAGS] & 0xCD5 | 0x202;
+        x.mask = le(&b, 304, 8) & !NEVER;
+        if let Some(i) = x.saved.iter().rposition(|s| s.0 == sp) {
+            x.cpu.fpu = (*x.saved[i].1).clone();
+            x.saved.truncate(i);
+        }
+        Err(Halt::Gone)
+    }
+
+    // ---- File ----
+
+    pub(crate) fn open_of(&mut self, t: usize, fd: u64) -> Result<Rc<RefCell<Open>>, i64> {
+        self.p(t)?.fds.get(fd as u32 as usize).and_then(|f| f.as_ref()).map(|f| f.open.clone()).ok_or(EBADF)
+    }
+
+    pub(crate) fn put_fd(&mut self, t: usize, open: Rc<RefCell<Open>>, cloexec: bool, from: usize) -> Out {
+        let v = &mut self.p(t)?.fds;
+        let i = (from..FOPEN).find(|&i| v.get(i).is_none_or(|f| f.is_none())).ok_or(EMFILE)?;
+        if v.len() <= i {
+            v.resize(i + 1, None);
+        }
+        v[i] = Some(Fd { open, cloexec });
+        Ok(i as u64)
+    }
+
+    pub(crate) fn add(&mut self, t: usize, obj: Obj, flags: u64) -> Out {
+        self.put_fd(t, Rc::new(RefCell::new(Open { obj, pos: 0, flags, list: Vec::new(), tries: 0 })), flags & 0x80000 != 0, 0)
+    }
+
+    fn text(&mut self, t: usize, a: u64) -> Result<String, i64> {
+        String::from_utf8(self.m(t)?.cstr(a, 4096)?).map_err(|_| EINVAL)
+    }
+
+    /// Cartella da cui parte un percorso relativo (`AT_FDCWD` o un descrittore).
+    fn base(&mut self, t: usize, dir: u64, path: &str) -> Result<u64, i64> {
+        if path.starts_with('/') || dir as i32 == -100 {
+            return Ok(self.p(t)?.cwd);
+        }
+        match self.open_of(t, dir)?.borrow().obj {
+            Obj::Dir(d) => Ok(d),
+            _ => Err(ENOTDIR),
+        }
+    }
+
+    /// Cartella e nome di qualcosa da creare o togliere.
+    pub(crate) fn place(w: &World, from: u64, path: &str) -> Result<(u64, String), i64> {
+        let p = path.trim_end_matches('/');
+        let (d, n) = p.rsplit_once('/').map_or((".", p), |(d, n)| (if d.is_empty() { "/" } else { d }, n));
+        match n {
+            _ if path.is_empty() => Err(ENOENT),
+            "" | "." | ".." => Err(EEXIST),
+            _ if n.len() > 255 => Err(ENAMETOOLONG),
+            _ => Ok((Self::walk(w, from, d, true, 0)?, n.into())),
+        }
+    }
+
+    pub(crate) fn full(w: &World, mut id: u64) -> String {
+        let mut s = String::new();
+        while id != w.files.root() {
+            s = format!("/{}{s}", w.files.name(id));
+            id = w.files.parent(id);
+        }
+        if s.is_empty() { "/".into() } else { s }
+    }
+
+    fn node(w: &World, id: u64) -> Result<Obj, i64> {
+        Ok(if w.files.stat(id).ok_or(ENOENT)?.what == What::Dir { Obj::Dir(id) } else { Obj::File(id) })
+    }
+
+    /// I file che non stanno in nessun disco: `/dev` e `/proc`.
+    fn special(&mut self, w: &World, t: usize, path: &str) -> Result<Option<Obj>, i64> {
+        let txt = |s: String| Ok(Some(Obj::Text(Rc::new(s.into_bytes()))));
+        let fd = |n: &str| n.parse::<u64>().map_err(|_| ENOENT);
+        if let Some(d) = path.strip_prefix("/dev/") {
+            return Ok(Some(match d {
+                "null" => Obj::Null,
+                "zero" => Obj::Zero,
+                "random" | "urandom" => Obj::Random,
+                "tty" if self.tty.is_some() => Obj::Tty(false),
+                "stdin" => self.open_of(t, 0)?.borrow().obj.clone(),
+                "stdout" => self.open_of(t, 1)?.borrow().obj.clone(),
+                "stderr" => self.open_of(t, 2)?.borrow().obj.clone(),
+                _ => match d.strip_prefix("fd/") {
+                    Some(n) => self.open_of(t, fd(n)?)?.borrow().obj.clone(),
+                    None => return Ok(None),
+                },
+            }));
+        }
+        let Some(q) = path.strip_prefix("/proc").filter(|q| q.is_empty() || q.starts_with('/')) else { return Ok(None) };
+        let q = &q.split('/').filter(|p| !p.is_empty() && *p != ".").collect::<Vec<_>>().join("/")[..];
+        let now = (w.mono)();
+        let up = now / 1_000_000_000;
+        // Centesimi di secondo, l'unità di `/proc`.
+        const TICK: u64 = 10_000_000;
+        let ran: u64 = self.procs.values().map(|p| p.ran).sum();
+        match q {
+            "meminfo" => {
+                let (all, used) = (w.ram_mb as usize * 1024, self.ram_kb());
+                let free = all.saturating_sub(used);
+                return txt(format!("MemTotal: {all:>15} kB\nMemFree: {free:>16} kB\nMemAvailable: {free:>11} kB\nBuffers: {0:>16} kB\nCached: {0:>17} kB\nSwapTotal: {0:>14} kB\nSwapFree: {0:>15} kB\n", 0));
+            }
+            "cpuinfo" => return txt((0..w.cores).map(|c| format!("processor\t: {c}\nvendor_id\t: HaikuOS\nmodel name\t: HaikuOS\ncpu cores\t: {}\nflags\t\t: fpu sse sse2\n\n", w.cores)).collect()),
+            "" => return Ok(Some(Obj::Proc(String::new()))),
+            "stat" => {
+                let c = |n: &str| format!("cpu{n} {} 0 0 {} 0 0 0 0 0 0\n", ran / TICK, now.saturating_sub(ran) / TICK);
+                return txt(format!("{}{}ctxt 0\nbtime {}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n", c(" "), c("0"), w.real / 1_000_000_000, self.next - 100));
+            }
+            "mounts" => return txt("haiku / haiku rw 0 0\n".into()),
+            "filesystems" => return txt("nodev\tproc\n\thaiku\n".into()),
+            "uptime" => return txt(format!("{up}.00 0.00\n")),
+            "loadavg" => return txt(format!("0.00 0.00 0.00 1/{} {}\n", self.tasks.len(), self.next)),
+            "version" => return txt("Linux version 6.1.0 (HaikuOS)\n".into()),
+            _ => {}
+        }
+        let (who, what) = q.split_once('/').unwrap_or((q, ""));
+        let p = match who.parse::<i32>() {
+            Ok(n) => n,
+            Err(_) if who == "self" || who == "thread-self" => self.tasks[t].pid,
+            Err(_) => return Err(ENOENT),
+        };
+        let p = self.procs.get(&p).ok_or(ENOENT)?;
+        let n = self.tasks.iter().filter(|x| x.pid == p.pid).count();
+        // `task/N/...` è come il processo: i thread si contano, non si distinguono.
+        let (tid, what) = match what.strip_prefix("task/").map(|x| x.split_once('/').unwrap_or((x, ""))) {
+            Some((i, x)) => (i.parse::<i32>().ok().filter(|i| self.tasks.iter().any(|x| x.tid == *i && x.pid == p.pid)).ok_or(ENOENT)?, x),
+            None => (p.pid, what),
+        };
+        let fermo = self.tasks.iter().filter(|x| x.pid == p.pid).all(|x| x.waiting);
+        let st = if p.zombie.is_some() { 'Z' } else if fermo { 'S' } else { 'R' };
+        match what {
+            "" | "fd" | "task" => Ok(Some(Obj::Proc(if tid == p.pid { format!("{}/{what}", p.pid) } else { format!("{}/task/{tid}/{what}", p.pid) }.trim_end_matches('/').into()))),
+            "stat" => {
+                let tty = if self.tty.is_some() { 0x8800 } else { 0 };
+                txt(format!("{tid} ({}) {st} {} {} {} {tty} {} 0 0 0 0 0 {} 0 0 0 20 0 {n} 0 {} {} {} {}{}\n", p.name, p.parent, p.group, p.group, self.fg, p.ran / TICK, p.born / TICK, p.mem.used() as u64 * PAGE, p.mem.used(), u64::MAX, " 0".repeat(27)))
+            }
+            "statm" => txt(format!("{0} {0} 0 0 0 {0} 0\n", p.mem.used())),
+            "exe" => Self::node(w, p.exe).map(Some),
+            "cwd" => Ok(Some(Obj::Dir(p.cwd))),
+            "comm" => txt(format!("{}\n", p.name)),
+            "cmdline" => Ok(Some(Obj::Text(Rc::new(p.args.iter().flat_map(|a| a.iter().copied().chain([0])).collect())))),
+            "status" => txt(format!("Name:\t{}\nState:\t{st}\nTgid:\t{}\nPid:\t{tid}\nPPid:\t{}\nUid:\t{UID}\t{UID}\t{UID}\t{UID}\nGid:\t{UID}\t{UID}\t{UID}\t{UID}\nVmSize:\t{3} kB\nVmRSS:\t{3} kB\nThreads:\t{n}\n", p.name, p.pid, p.parent, p.mem.used() * 4)),
+            "maps" => {
+                let top = p.mem.stack;
+                txt(p.mem.list().map(|(s, e, r)| format!("{s:x}-{e:x} {}{}{}p 00000000 00:00 0 {}\n", if r & R != 0 { 'r' } else { '-' }, if r & W != 0 { 'w' } else { '-' }, if r & X != 0 { 'x' } else { '-' }, if e == top { "[stack]" } else { "" })).collect())
+            }
+            _ => match what.strip_prefix("fd/") {
+                Some(n) => Ok(Some(p.fds.get(fd(n)? as usize).and_then(|f| f.as_ref()).ok_or(ENOENT)?.open.borrow().obj.clone())),
+                None => Err(ENOENT),
+            },
+        }
+    }
+
+    /// Un percorso che parte da una cartella di `/proc`, o dalla radice, intero.
+    fn whole(&mut self, t: usize, dir: u64, path: &str) -> String {
+        if dir as i32 == -100 && self.p(t).is_ok_and(|p| p.cwd == 0) && path.starts_with("proc") {
+            return format!("/{path}");
+        }
+        match self.open_of(t, dir).as_ref().map(|o| o.borrow()) {
+            Ok(o) if !path.starts_with('/') => match &o.obj {
+                Obj::Proc(d) => format!("/proc/{d}/{path}"),
+                _ => path.into(),
+            },
+            _ => path.into(),
+        }
+    }
+
+    /// Quello che c'è in una cartella di `/proc`: nome, numero, tipo.
+    fn proc_list(&self, d: &str) -> Vec<(String, u64, u64)> {
+        let v = |n: &[&str], ty| n.iter().map(|n| (String::from(*n), 1u64 << 41, ty)).collect::<Vec<_>>();
+        let (who, what) = d.split_once('/').unwrap_or((d, ""));
+        let mut out = v(&[".", ".."], 4);
+        let pid = who.parse::<i32>().unwrap_or(0);
+        match (who, what) {
+            ("", _) => {
+                out.extend(v(&["cpuinfo", "filesystems", "loadavg", "meminfo", "mounts", "stat", "uptime", "version"], 8));
+                out.extend(self.procs.keys().map(|p| (format!("{p}"), 1 << 41 | *p as u64, 4)));
+            }
+            (_, "task") => out.extend(self.tasks.iter().filter(|x| x.pid == pid).map(|x| (format!("{}", x.tid), 1 << 41 | x.tid as u64, 4))),
+            (_, "fd") => out.extend(self.procs.get(&pid).into_iter().flat_map(|p| p.fds.iter().enumerate().filter(|f| f.1.is_some())).map(|(i, _)| (format!("{i}"), 1 << 42 | i as u64, 10))),
+            _ => {
+                out.extend(v(&["fd"], 4));
+                out.extend(v(&["task"], if what.is_empty() { 4 } else { 0 }).into_iter().filter(|x| x.2 != 0));
+                out.extend(v(&["cmdline", "comm", "maps", "stat", "statm", "status"], 8));
+                out.extend(v(&["cwd", "exe"], 10));
+            }
+        }
+        out
+    }
+
+    /// Quello che c'è a `path`. Con `empty`, un percorso vuoto è il descrittore stesso.
+    fn find(&mut self, w: &World, t: usize, dir: u64, path: &str, follow: bool, empty: bool) -> Result<Obj, i64> {
+        if path.is_empty() && empty {
+            return if dir as i32 == -100 { Ok(Obj::Dir(self.p(t)?.cwd)) } else { Ok(self.open_of(t, dir)?.borrow().obj.clone()) };
+        }
+        let path = &self.whole(t, dir, path);
+        if let Some(o) = self.special(w, t, path)? {
+            return Ok(o);
+        }
+        let from = self.base(t, dir, path)?;
+        Self::node(w, Self::walk(w, from, path, follow, 0)?)
+    }
+
+    pub(crate) fn id(&mut self, w: &World, t: usize, dir: u64, path: &str, follow: bool) -> Result<u64, i64> {
+        match self.find(w, t, dir, path, follow, false)? {
+            Obj::File(i) | Obj::Dir(i) => Ok(i),
+            _ => Err(EACCES),
+        }
+    }
+
+    fn meta(&self, w: &World, o: &Obj) -> Result<Meta, i64> {
+        let dev = |mode, dev| Meta { mode, size: 0, ino: 1 << 40 | dev, dev, time: 0 };
+        Ok(match o {
+            Obj::File(i) | Obj::Dir(i) => {
+                let s = w.files.stat(*i).ok_or(ENOENT)?;
+                let mode = match s.what {
+                    // Le cartelle della persona sono solo sue: chi ci tiene chiavi o canali privati (ssh, tmux) lo controlla.
+                    What::Dir => if w.files.writable(*i) { 0o40700 } else { 0o40755 },
+                    What::Link => 0o120777,
+                    What::File if self.is_name(*i) => 0o140755,
+                    What::File => 0o100644 | if s.exec { 0o111 } else { 0 },
+                };
+                Meta { mode: if w.files.writable(*i) { mode } else { mode & !0o222 }, size: if s.what == What::Dir { PAGE } else { s.size }, ino: i + 1, dev: 0, time: s.mtime }
+            }
+            Obj::Tty(_) if self.tty.is_some() => dev(0o20620, 0x8800),
+            Obj::Tty(_) => dev(0o10600, 0),
+            // Ogni pipe ha il suo numero: `diff` lo usa per capire se sono lo stesso file.
+            Obj::Pipe(Some(End(p, _)), _) | Obj::Pipe(_, Some(End(p, _))) => Meta { ino: Rc::as_ptr(p) as *const u8 as u64, ..dev(0o10600, 0) },
+            Obj::Null => dev(0o20666, 0x103),
+            Obj::Zero => dev(0o20666, 0x105),
+            Obj::Random => dev(0o20666, 0x109),
+            Obj::Text(_) => dev(0o100444, 0),
+            Obj::Proc(_) => dev(0o40555, 0),
+            Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
+            Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
+            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
+        })
+    }
+
+    fn stat(&mut self, w: &World, t: usize, o: &Obj, a: u64) -> Out {
+        let s = self.meta(w, o)?;
+        let (sec, ns) = (s.time / 1_000_000_000, s.time % 1_000_000_000);
+        let b = pack(&[(1, 8), (s.ino, 8), (1, 8), (s.mode, 4), (UID, 4), (UID, 4), (0, 4), (s.dev, 8), (s.size, 8), (4096, 8), (s.size.div_ceil(PAGE) * 8, 8), (sec, 8), (ns, 8), (sec, 8), (ns, 8), (sec, 8), (ns, 8), (0, 8), (0, 8), (0, 8)]);
+        self.m(t)?.write(a, &b)?;
+        Ok(0)
+    }
+
+    fn statx(&mut self, w: &World, t: usize, o: &Obj, a: u64) -> Out {
+        let s = self.meta(w, o)?;
+        let when = [(s.time / 1_000_000_000, 8), (s.time % 1_000_000_000, 8)];
+        let mut b = pack(&[(0xFFF, 4), (4096, 4), (0, 8), (1, 4), (UID, 4), (UID, 4), (s.mode, 4), (s.ino, 8), (s.size, 8), (s.size.div_ceil(PAGE) * 8, 8), (0, 8)]);
+        (0..4).for_each(|_| b.extend(pack(&when)));
+        b.extend(pack(&[(s.dev >> 8, 4), (s.dev & 0xff, 4), (0, 4), (1, 4)]));
+        b.resize(256, 0);
+        self.m(t)?.write(a, &b)?;
+        Ok(0)
+    }
+
+    /// Il contenuto di `id` è cambiato: le pagine già lette non valgono più.
+    pub(crate) fn changed(&mut self, w: &mut World, id: u64) {
+        let old: Vec<_> = self.cache.range((id, 0)..=(id, u64::MAX)).map(|x| *x.0).collect();
+        old.iter().for_each(|k| drop(self.cache.remove(k)));
+        w.files.touch(id, w.real + (w.mono)());
+    }
+
+    pub(crate) fn open(&mut self, w: &mut World, t: usize, dir: u64, path: u64, flags: u64, mode: u64) -> Out {
+        let path = self.text(t, path)?;
+        if flags & 0x410000 == 0x410000 {
+            return Err(Halt::E(EOPNOTSUPP));
+        }
+        let path = self.whole(t, dir, &path);
+        if let Some(o) = self.special(w, t, &path)? {
+            return self.add(t, o, flags);
+        }
+        let from = self.base(t, dir, &path)?;
+        let id = match Self::walk(w, from, &path, flags & 0x20000 == 0, 0) {
+            Ok(_) if flags & 0xC0 == 0xC0 => return Err(Halt::E(EEXIST)),
+            Err(ENOENT) if flags & 0x40 != 0 => {
+                let (d, n) = Self::place(w, from, &path)?;
+                let i = w.files.create(d, &n, What::File)?;
+                w.files.set_exec(i, mode & !self.p(t)?.umask & 0o111 != 0);
+                self.changed(w, i);
+                i
+            }
+            r => r?,
+        };
+        let (what, write) = (w.files.stat(id).ok_or(ENOENT)?.what, flags & 3 != 0);
+        let obj = match what {
+            What::Dir if write || flags & 0x40 != 0 => return Err(Halt::E(EISDIR)),
+            What::Dir => Obj::Dir(id),
+            _ if flags & 0x10000 != 0 => return Err(Halt::E(ENOTDIR)),
+            What::Link if flags & 0x200000 == 0 => return Err(Halt::E(ELOOP)),
+            _ => {
+                if write && !w.files.writable(id) {
+                    return Err(Halt::E(EACCES));
+                }
+                if write && flags & 0x200 != 0 {
+                    w.files.resize(id, 0)?;
+                    self.changed(w, id);
+                }
+                Obj::File(id)
+            }
+        };
+        self.add(t, obj, flags)
+    }
+
+    /// Modalità a righe del terminale (`ICANON`): si legge solo quando la riga è finita.
+    fn lines(&self) -> bool {
+        self.tty.is_some() && self.termios[12] & 2 != 0
+    }
+
+    fn typed(&self) -> bool {
+        self.eof || if self.lines() { self.input.contains(&b'\n') || self.push && !self.input.is_empty() } else { !self.input.is_empty() }
+    }
+
+    /// Fino a `n` byte, da `off` se dato (senza spostare la posizione).
+    pub(crate) fn read(&mut self, w: &mut World, o: &Rc<RefCell<Open>>, n: u64, off: Option<u64>) -> Result<Vec<u8>, Halt> {
+        let mut o = o.borrow_mut();
+        let n = n.min(crate::CHUNK) as usize;
+        let at = off.unwrap_or(o.pos);
+        let wait = o.dry();
+        if o.flags & 3 == 1 {
+            return Err(Halt::E(EBADF));
+        }
+        if off.is_some() && !matches!(o.obj, Obj::File(_) | Obj::Text(_)) {
+            return Err(Halt::E(ESPIPE));
+        }
+        let v = match &o.obj {
+            Obj::File(i) => {
+                let size = w.files.stat(*i).ok_or(EIO)?.size;
+                let mut v = alloc::vec![0; n.min(size.saturating_sub(at) as usize)];
+                let k = w.files.read(*i, at, &mut v);
+                v.truncate(k);
+                v
+            }
+            Obj::Text(x) => x.iter().skip(at as usize).take(n).copied().collect(),
+            Obj::Dir(_) | Obj::Proc(_) => return Err(Halt::E(EISDIR)),
+            Obj::Null => Vec::new(),
+            Obj::Zero => alloc::vec![0; n],
+            Obj::Random => random(w, n),
+            Obj::Tty(_) => {
+                if !self.typed() {
+                    // VMIN 0: chi guarda senza aspettare.
+                    return if !self.lines() && self.tty.is_some() && self.termios[23] == 0 { Ok(Vec::new()) } else { Err(wait) };
+                }
+                let line = self.input.iter().position(|&c| c == b'\n').filter(|_| self.lines()).map_or(self.input.len(), |i| i + 1);
+                if self.input.is_empty() && self.tty.is_some() {
+                    self.eof = false;
+                }
+                let v: Vec<u8> = self.input.drain(..line.min(n)).collect();
+                self.push &= !self.input.is_empty();
+                v
+            }
+            Obj::Pipe(Some(End(p, _)), _) => {
+                let mut p = p.borrow_mut();
+                if p.buf.is_empty() && p.writers.strong_count() > 0 && n > 0 {
+                    return Err(wait);
+                }
+                let k = n.min(p.buf.len());
+                p.buf.drain(..k).collect()
+            }
+            Obj::Event(_, _) if n < 8 => return Err(Halt::E(EINVAL)),
+            Obj::Event(c, _) if c.get() == 0 => return Err(wait),
+            Obj::Event(c, one) => {
+                let v = if *one { 1 } else { c.get() };
+                c.set(c.get() - v);
+                v.to_le_bytes().to_vec()
+            }
+            Obj::Timer(c) => {
+                let ((at, every, real), now) = (c.get(), (w.mono)());
+                if at == 0 || now < at {
+                    return Err(wait);
+                }
+                let k = if every > 0 { 1 + (now - at) / every } else { 1 };
+                c.set((if every > 0 { at + k * every } else { 0 }, every, real));
+                k.to_le_bytes().to_vec()
+            }
+            Obj::Sock(s) => match s.borrow_mut().recv(w, n, false)? {
+                Some((b, _)) => b,
+                None => return Err(wait),
+            },
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
+        };
+        if off.is_none() {
+            o.pos += v.len() as u64;
+        }
+        Ok(v)
+    }
+
+    pub(crate) fn write(&mut self, w: &mut World, t: usize, o: &Rc<RefCell<Open>>, b: &[u8], off: Option<u64>) -> Out {
+        let mut o = o.borrow_mut();
+        let wait = o.dry();
+        if o.flags & 3 == 0 {
+            return Err(Halt::E(EBADF));
+        }
+        match &o.obj {
+            Obj::File(i) => {
+                let i = *i;
+                let end = w.files.stat(i).ok_or(EIO)?.size;
+                let at = off.unwrap_or(if o.flags & 0x400 != 0 { end } else { o.pos });
+                w.files.write(i, at, b)?;
+                if off.is_none() {
+                    o.pos = at + b.len() as u64;
+                }
+                self.changed(w, i);
+            }
+            Obj::Tty(err) => {
+                let v = if *err && self.tty.is_none() { &mut self.err } else { &mut self.out };
+                if v.len() > 1 << 20 {
+                    return Err(wait);
+                }
+                // `OPOST` e `ONLCR`: sul terminale l'a capo torna anche a inizio riga.
+                if self.tty.is_some() && self.termios[4] & 5 == 5 {
+                    b.iter().for_each(|&c| if c == 10 { v.extend([13, 10]) } else { v.push(c) });
+                } else {
+                    v.extend(b);
+                }
+            }
+            Obj::Pipe(_, Some(End(p, _))) => {
+                let mut p = p.borrow_mut();
+                if p.readers.strong_count() == 0 {
+                    self.tasks[t].pending |= 1 << 12;
+                    return Err(Halt::E(EPIPE));
+                }
+                if p.buf.len() >= 65536 {
+                    return Err(wait);
+                }
+                p.buf.extend(b);
+            }
+            Obj::Sock(s) => {
+                let r = s.borrow_mut().send(w, b, None);
+                self.tasks[t].pending |= (r == Err(EPIPE)) as u64 * (1 << 12);
+                return r?.map(|k| k as u64).ok_or(wait);
+            }
+            Obj::Null | Obj::Zero | Obj::Random => {}
+            Obj::Event(c, _) if b.len() == 8 => c.set(c.get().saturating_add(le(b, 0, 8))),
+            _ => return Err(Halt::E(EBADF)),
+        }
+        Ok(b.len() as u64)
+    }
+
+    /// Pezzi di `readv`/`writev`.
+    pub(crate) fn iov(&mut self, t: usize, a: u64, n: u64) -> Result<Vec<(u64, u64)>, i64> {
+        if n > 1024 {
+            return Err(EINVAL);
+        }
+        Ok(self.m(t)?.get(a, n * 16)?.chunks(16).map(|c| (le(c, 0, 8), le(c, 8, 8))).collect())
+    }
+
+    /// I byte letti, sparsi nei pezzi chiesti.
+    pub(crate) fn scatter(&mut self, t: usize, v: &[(u64, u64)], b: &[u8]) -> Result<(), i64> {
+        let mut rest = b;
+        for &(a, n) in v {
+            let (x, y) = rest.split_at(rest.len().min(n as usize));
+            self.m(t)?.write(a, x)?;
+            rest = y;
+        }
+        Ok(())
+    }
+
+    /// I pezzi da scrivere, uniti. Scritture enormi si fermano a `CHUNK`: chi scrive riprova con quello che resta.
+    pub(crate) fn gather(&mut self, t: usize, v: &[(u64, u64)]) -> Result<Vec<u8>, i64> {
+        let mut b = Vec::new();
+        for &(a, n) in v {
+            let k = n.min(crate::CHUNK - b.len() as u64);
+            b.extend(self.m(t)?.get(a, k)?);
+            if k < n {
+                break;
+            }
+        }
+        Ok(b)
+    }
+
+    /// Un socket può avere una pazienza sua (`SO_RCVTIMEO`).
+    fn patient(&mut self, w: &World, t: usize, fd: u64, side: usize, e: Halt) -> Halt {
+        let Ok(o) = self.open_of(t, fd) else { return e };
+        let ns = match &o.borrow().obj { Obj::Sock(s) => s.borrow().wait[side], _ => None };
+        if matches!(e, Halt::Wait) && ns.is_some() { self.nap(w, t, ns).map_or_else(|e| e, |_| Halt::E(EAGAIN)) } else { e }
+    }
+
+    pub(crate) fn readv(&mut self, w: &mut World, t: usize, fd: u64, v: &[(u64, u64)], off: Option<u64>) -> Out {
+        let o = self.open_of(t, fd)?;
+        let b = self.read(w, &o, v.iter().fold(0u64, |a, x| a.saturating_add(x.1)), off).map_err(|e| self.patient(w, t, fd, 0, e))?;
+        self.scatter(t, v, &b)?;
+        Ok(b.len() as u64)
+    }
+
+    pub(crate) fn writev(&mut self, w: &mut World, t: usize, fd: u64, v: &[(u64, u64)], off: Option<u64>) -> Out {
+        let o = self.open_of(t, fd)?;
+        let b = self.gather(t, v)?;
+        self.write(w, t, &o, &b, off).map_err(|e| self.patient(w, t, fd, 1, e))
+    }
+
+    fn dents(&mut self, w: &World, t: usize, fd: u64, a: u64, n: u64) -> Out {
+        let o = self.open_of(t, fd)?;
+        let mut o = o.borrow_mut();
+        // La lista si fotografa all'inizio: chi cancella mentre legge non salta niente.
+        if let Obj::Proc(d) = &o.obj {
+            if o.pos == 0 {
+                o.list = self.proc_list(d);
+            }
+        } else {
+            let Obj::Dir(d) = o.obj else { return Err(Halt::E(ENOTDIR)) };
+            if o.pos == 0 {
+                o.list = alloc::vec![(".".into(), d, 4), ("..".into(), w.files.parent(d), 4)];
+                o.list.extend(w.files.list(d).into_iter().map(|(n, i)| (n, i, w.files.stat(i).map_or(0, |s| match s.what { What::Dir => 4, What::File => 8, What::Link => 10 }))));
+            }
+        }
+        let mut b = Vec::new();
+        while let Some((name, i, ty)) = o.list.get(o.pos as usize) {
+            let len = (19 + name.len() + 1).next_multiple_of(8);
+            if b.len() + len > n as usize {
+                if b.is_empty() {
+                    return Err(Halt::E(EINVAL));
+                }
+                break;
+            }
+            let s = b.len();
+            b.extend(pack(&[(i + 1, 8), (o.pos + 1, 8), (len as u64, 2), (*ty, 1)]));
+            b.extend(name.as_bytes());
+            b.resize(s + len, 0);
+            o.pos += 1;
+        }
+        self.m(t)?.write(a, &b)?;
+        Ok(b.len() as u64)
+    }
+
+    pub(crate) fn seek(&mut self, w: &World, t: usize, fd: u64, off: i64, how: u64) -> Out {
+        let o = self.open_of(t, fd)?;
+        let mut o = o.borrow_mut();
+        let size = match &o.obj {
+            Obj::File(i) => w.files.stat(*i).ok_or(EIO)?.size as i64,
+            Obj::Text(x) => x.len() as i64,
+            Obj::Dir(_) | Obj::Proc(_) => o.list.len() as i64,
+            Obj::Null | Obj::Zero | Obj::Random => return Ok(0),
+            _ => return Err(Halt::E(ESPIPE)),
+        };
+        let to = match how {
+            0 => Some(off),
+            1 => off.checked_add(o.pos as i64),
+            2 => off.checked_add(size),
+            3 | 4 if off >= size => return Err(Halt::E(ENXIO)),
+            3 => Some(off),
+            4 => Some(size),
+            _ => None,
+        };
+        o.pos = to.filter(|&x| x >= 0).ok_or(EINVAL)? as u64;
+        Ok(o.pos)
+    }
+
+    fn rename(&mut self, w: &mut World, t: usize, a: [u64; 5]) -> Out {
+        let (old, new) = (self.text(t, a[1])?, self.text(t, a[3])?);
+        if a[4] & !1 != 0 {
+            return Err(Halt::E(EINVAL));
+        }
+        let (f, g) = (self.base(t, a[0], &old)?, self.base(t, a[2], &new)?);
+        let (d, n) = Self::place(w, f, &old)?;
+        let id = w.files.child(d, &n).ok_or(ENOENT)?;
+        let (d, n) = Self::place(w, g, &new)?;
+        let dir = w.files.stat(id).ok_or(ENOENT)?.what == What::Dir;
+        let (mut up, root) = (d, w.files.root());
+        while dir && up != root {
+            if up == id {
+                return Err(Halt::E(EINVAL));
+            }
+            up = w.files.parent(up);
+        }
+        if let Some(o) = w.files.child(d, &n) {
+            if o == id {
+                return Ok(0);
+            }
+            match (dir, w.files.stat(o).is_some_and(|s| s.what == What::Dir)) {
+                _ if a[4] & 1 != 0 => return Err(Halt::E(EEXIST)),
+                (true, false) => return Err(Halt::E(ENOTDIR)),
+                (false, true) => return Err(Halt::E(EISDIR)),
+                _ => w.files.remove(o)?,
+            }
+            self.orphans.push(o);
+        }
+        w.files.rename(id, d, &n)?;
+        self.moved(w, id, d, &n);
+        Ok(0)
+    }
+
+    /// Spostato in un altro mondo un file cambia numero: quello di prima resta solo per chi l'ha aperto.
+    pub(crate) fn moved(&mut self, w: &World, id: u64, d: u64, n: &str) {
+        if w.files.child(d, n) != Some(id) {
+            self.orphans.push(id);
+        }
+    }
+
+    fn unlink(&mut self, w: &mut World, t: usize, dir: u64, path: u64, rmdir: bool) -> Out {
+        let path = self.text(t, path)?;
+        let from = self.base(t, dir, &path)?;
+        let (d, n) = Self::place(w, from, &path).map_err(|e| if e == EEXIST { EINVAL } else { e })?;
+        let id = w.files.child(d, &n).ok_or(ENOENT)?;
+        match (rmdir, w.files.stat(id).ok_or(ENOENT)?.what == What::Dir) {
+            (true, false) => Err(Halt::E(ENOTDIR)),
+            (false, true) => Err(Halt::E(EISDIR)),
+            _ => {
+                w.files.remove(id)?;
+                self.orphans.push(id);
+                Ok(0)
+            }
+        }
+    }
+
+    fn make(&mut self, w: &mut World, t: usize, dir: u64, path: u64, what: What, to: &str) -> Out {
+        let path = self.text(t, path)?;
+        let from = self.base(t, dir, &path)?;
+        let (d, n) = Self::place(w, from, &path)?;
+        let i = w.files.create(d, &n, what)?;
+        if what == What::Link {
+            w.files.write(i, 0, to.as_bytes())?;
+        }
+        self.changed(w, i);
+        Ok(0)
+    }
+
+    fn readlink(&mut self, w: &World, t: usize, dir: u64, path: u64, a: u64, n: u64) -> Out {
+        let path = self.text(t, path)?;
+        let to = if let Some(o) = self.special(w, t, &path)? {
+            // `/proc/self/exe` e simili portano al file vero.
+            match o {
+                Obj::File(i) | Obj::Dir(i) if path.starts_with("/proc/") => Self::full(w, i),
+                Obj::Tty(_) if path.starts_with("/proc/") => "/dev/tty".into(),
+                _ => return Err(Halt::E(EINVAL)),
+            }
+        } else {
+            let from = self.base(t, dir, &path)?;
+            w.files.link(Self::walk(w, from, &path, false, 0)?).ok_or(EINVAL)?
+        };
+        let k = to.len().min(n as usize);
+        self.m(t)?.write(a, &to.as_bytes()[..k])?;
+        Ok(k as u64)
+    }
+
+    /// Eventi pronti: 1 si legge, 4 si scrive, 8 errore, 16 l'altro capo ha chiuso.
+    pub(crate) fn ready(&self, w: &World, o: &Open) -> u64 {
+        match &o.obj {
+            Obj::Tty(_) => 4 | self.typed() as u64,
+            Obj::Pipe(i, o) => {
+                let i = i.as_ref().map_or(0, |End(p, _)| !p.borrow().buf.is_empty() as u64 | if p.borrow().writers.strong_count() == 0 { 1 | 16 } else { 0 });
+                i | o.as_ref().map_or(0, |End(p, _)| if p.borrow().readers.strong_count() == 0 { 4 | 8 } else if p.borrow().buf.len() < 65536 { 4 } else { 0 })
+            }
+            Obj::Event(c, _) => 4 | (c.get() > 0) as u64,
+            Obj::Timer(c) => (c.get().0 != 0 && (w.mono)() >= c.get().0) as u64,
+            Obj::Sock(s) => s.borrow().ready(w),
+            Obj::Unix(n) => n.borrow().ready(),
+            Obj::Watch(v) => v.borrow().values().any(|x| x.open.upgrade().is_some_and(|o| o.try_borrow().is_ok_and(|o| self.ready(w, &o) & (x.events | 0x18) != 0))) as u64,
+            _ => 5,
+        }
+    }
+
+    fn epoll_ctl(&mut self, t: usize, a: [u64; 6]) -> Out {
+        let (e, o) = (self.open_of(t, a[0])?, self.open_of(t, a[2])?);
+        let (e, fd) = (e.borrow(), a[2] as u32 as u64);
+        let Obj::Watch(v) = &e.obj else { return Err(Halt::E(EINVAL)) };
+        // I file veri sono sempre pronti: Linux li rifiuta e i programmi se lo aspettano.
+        if matches!(o.try_borrow().map_err(|_| EINVAL)?.obj, Obj::File(_) | Obj::Dir(_)) {
+            return Err(Halt::E(EPERM));
+        }
+        let mut v = v.borrow_mut();
+        v.retain(|_, x| x.open.strong_count() > 0);
+        let there = v.get(&fd).is_some_and(|x| x.open.as_ptr() == Rc::as_ptr(&o));
+        match a[1] {
+            1 if there => Err(Halt::E(EEXIST)),
+            2 | 3 if !there => Err(Halt::E(ENOENT)),
+            2 => {
+                v.remove(&fd);
+                Ok(0)
+            }
+            1 | 3 => {
+                let b = self.m(t)?.get(a[3], 12)?;
+                v.insert(fd, Watch { open: Rc::downgrade(&o), events: le(&b, 0, 4), data: le(&b, 4, 8), seen: (0, 0) });
+                Ok(0)
+            }
+            _ => Err(Halt::E(EINVAL)),
+        }
+    }
+
+    fn epoll_wait(&mut self, w: &World, t: usize, fd: u64, a: u64, max: u64, ns: Option<u64>) -> Out {
+        let e = self.open_of(t, fd)?;
+        let e = e.borrow();
+        let Obj::Watch(v) = &e.obj else { return Err(Halt::E(EINVAL)) };
+        let mut b = Vec::new();
+        for x in v.borrow_mut().values_mut() {
+            let Some(o) = x.open.upgrade() else { continue };
+            let Ok(o) = o.try_borrow() else { continue };
+            let now = (self.ready(w, &o) & (x.events | 0x18), o.tries);
+            let edge = x.events >> 31 & 1 != 0;
+            if now.0 != 0 && !(edge && x.seen == now) && b.len() < max as usize * 12 {
+                b.extend(pack(&[(now.0, 4), (x.data, 8)]));
+                x.seen = now;
+                if x.events >> 30 & 1 != 0 {
+                    // EPOLLONESHOT: muto finché non lo si riarma.
+                    (x.events, x.seen) = (1 << 31, (0x18, now.1));
+                }
+            } else if now.0 == 0 {
+                x.seen = now;
+            }
+        }
+        if b.is_empty() {
+            self.nap(w, t, ns)?;
+        }
+        self.m(t)?.write(a, &b)?;
+        Ok(b.len() as u64 / 12)
+    }
+
+    /// Aspetta fino a `ns` da adesso (sempre, se manca); poi torna.
+    /// `itimerspec` ad `a`: quando scatta (0: mai) e ogni quanto.
+    fn spec(&mut self, w: &World, t: usize, a: u64, abs: bool, real: bool) -> Result<(u64, u64), i64> {
+        let (every, first) = (time(self.m(t)?, a, 1)?.ok_or(EFAULT)?, time(self.m(t)?, a + 16, 1)?.unwrap_or(0));
+        let now = (w.mono)();
+        Ok((if first == 0 { 0 } else if abs { first.saturating_sub(if real { w.real } else { 0 }).max(1) } else { now + first }, every))
+    }
+
+    /// Il contrario: quanto manca.
+    fn put_spec(&mut self, w: &World, t: usize, a: u64, (at, every): (u64, u64)) -> Result<(), i64> {
+        let left = if at == 0 { 0 } else { at.saturating_sub((w.mono)()).max(1) };
+        if a == 0 { Ok(()) } else { self.m(t)?.write(a, &words(&[every / 1_000_000_000, every % 1_000_000_000, left / 1_000_000_000, left % 1_000_000_000])) }
+    }
+
+    pub(crate) fn nap(&mut self, w: &World, t: usize, ns: Option<u64>) -> Result<(), Halt> {
+        let now = (w.mono)();
+        let x = &mut self.tasks[t];
+        if x.until.is_none() {
+            x.until = ns.map(|n| now.saturating_add(n));
+        }
+        if x.until.is_some_and(|u| now >= u) { Ok(()) } else { Err(Halt::Wait) }
+    }
+
+    /// `ppoll` e `pselect` cambiano i segnali bloccati solo mentre aspettano.
+    fn hold(&mut self, t: usize, a: u64) -> Result<(), i64> {
+        if a != 0 && self.tasks[t].held.is_none() {
+            let m = self.m(t)?.u64(a)?;
+            let x = &mut self.tasks[t];
+            x.held = Some(core::mem::replace(&mut x.mask, m & !NEVER));
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self, w: &World, t: usize, a: u64, n: u64, ns: Option<u64>) -> Out {
+        if n > FOPEN as u64 {
+            return Err(Halt::E(EINVAL));
+        }
+        let mut b = self.m(t)?.get(a, n * 8)?;
+        let mut count = 0;
+        for c in b.chunks_mut(8) {
+            let fd = le(c, 0, 4) as i32;
+            let r = match self.open_of(t, fd as u64) {
+                _ if fd < 0 => 0,
+                Ok(o) => self.ready(w, &o.borrow()) & (le(c, 4, 2) | 0x18),
+                Err(_) => 0x20,
+            };
+            c[6..].copy_from_slice(&(r as u16).to_le_bytes());
+            count += (r != 0) as u64;
+        }
+        if count == 0 {
+            self.nap(w, t, ns)?;
+        }
+        self.m(t)?.write(a, &b)?;
+        Ok(count)
+    }
+
+    fn select(&mut self, w: &World, t: usize, n: u64, sets: [u64; 3], ns: Option<u64>) -> Out {
+        if n > FOPEN as u64 {
+            return Err(Halt::E(EINVAL));
+        }
+        let len = n.div_ceil(64) * 8;
+        let mut out = Vec::new();
+        let mut count = 0;
+        for (a, want) in sets.into_iter().zip([1 | 16 | 8, 4 | 8, 0]).filter(|x| x.0 != 0) {
+            let mut b = self.m(t)?.get(a, len)?;
+            for fd in 0..n as usize {
+                if b[fd / 8] >> (fd % 8) & 1 != 0 {
+                    let o = self.open_of(t, fd as u64)?;
+                    if self.ready(w, &o.borrow()) & want != 0 {
+                        count += 1;
+                    } else {
+                        b[fd / 8] &= !(1 << (fd % 8));
+                    }
+                }
+            }
+            out.push((a, b));
+        }
+        if count == 0 {
+            self.nap(w, t, ns)?;
+        }
+        for (a, b) in out {
+            self.m(t)?.write(a, &b)?;
+        }
+        Ok(count)
+    }
+
+    // ---- Memoria ----
+
+    fn mmap(&mut self, w: &mut World, t: usize, a: [u64; 6]) -> Out {
+        let [at, len, prot, flags, fd, off] = a;
+        let prot = Mem::prot(prot)?;
+        let file = if flags & 0x20 != 0 {
+            None
+        } else {
+            let o = self.open_of(t, fd)?;
+            let o = o.borrow();
+            match o.obj {
+                Obj::File(i) if o.flags & 3 != 1 && off % PAGE == 0 => Some(i),
+                Obj::Zero => None,
+                Obj::File(_) => return Err(Halt::E(EACCES)),
+                _ => return Err(Halt::E(ENODEV)),
+            }
+        };
+        // Scrivere in un file attraverso la memoria: ognuno scrive nelle sue pagine, che tornano nel file con
+        // `msync`, `munmap` o la fine del programma. Due programmi insieme non si vedono fino ad allora.
+        let shared = file.filter(|_| flags & 3 != 2 && prot & W != 0);
+        if shared.is_some() && self.open_of(t, fd)?.borrow().flags & 3 != 2 {
+            return Err(Halt::E(EACCES));
+        }
+        if flags & 0x10 != 0 {
+            self.flush(w, t, at, at.saturating_add(len), true)?;
+        }
+        let m = &mut self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?.mem;
+        let at = if flags & 0x100000 != 0 {
+            if !m.is_free(at, len) {
+                return Err(Halt::E(EEXIST));
+            }
+            at
+        } else if flags & 0x10 != 0 || at != 0 && at % PAGE == 0 && m.is_free(at, len) {
+            at
+        } else {
+            m.free(len, m.top)?
+        };
+        m.map(at, len, prot)?;
+        match file {
+            // Quello che si legge soltanto arriva dal file quando serve; il resto subito.
+            Some(f) if prot & W == 0 => m.back(at, f, off),
+            Some(f) => Self::map_file(&mut self.cache, w, m, at, len, f, off)?,
+            None => {}
+        }
+        if let Some(f) = shared {
+            self.p(t)?.shared.push([at, at + len, f, off]);
+        }
+        Ok(at)
+    }
+
+    /// Le pagine cambiate delle zone condivise in `[a, e)` tornano nei loro file; con `end` la zona finisce lì.
+    fn flush(&mut self, w: &mut World, t: usize, a: u64, e: u64, end: bool) -> Out {
+        let p = self.p(t)?;
+        let mut out = Vec::new();
+        for z @ [s, x, f, off] in core::mem::take(&mut p.shared) {
+            let (from, to) = (s.max(a), x.min(e));
+            if from >= to || !end {
+                p.shared.push(z);
+            } else {
+                p.shared.extend([[s, from, f, off], [to, x, f, off + (to - s)]].into_iter().filter(|z| z[0] < z[1]));
+            }
+            if from < to {
+                out.extend(p.mem.pages_in(from, to).map(|(k, g)| (f, off + (k - s), g.clone())));
+            }
+        }
+        for (f, o, g) in out {
+            let left = w.files.stat(f).map_or(0, |s| s.size).saturating_sub(o).min(PAGE) as usize;
+            let same = |q: &Rc<Page>| Rc::ptr_eq(q, &g);
+            if left > 0 && !w.files.page(f, o / PAGE).is_some_and(|q| same(&q)) && !self.cache.get(&(f, o / PAGE)).is_some_and(same) {
+                w.files.write(f, o, &g.0 .0[..left])?;
+                self.changed(w, f);
+            }
+        }
+        Ok(0)
+    }
+
+    // ---- Processi ----
+
+    fn clone_task(&mut self, now: u64, t: usize, flags: u64, stack: u64, ptid: u64, ctid: u64, tls: u64) -> Out {
+        let thread = flags & 0x10000 != 0;
+        if thread && flags & 0x100 == 0 || flags & 0x80000 != 0 && tls >= USER {
+            return Err(Halt::E(EINVAL));
+        }
+        if self.tasks.len() >= 256 {
+            return Err(Halt::E(EAGAIN));
+        }
+        let tid = self.pid();
+        let mut x = self.tasks[t].clone();
+        (x.tid, x.pending, x.clear_tid) = (tid, 0, if flags & 0x200000 != 0 { ctid } else { 0 });
+        let c = &mut x.cpu.regs;
+        (c[RAX], c[RIP]) = (0, c[RIP] + 2);
+        if stack != 0 {
+            c[RSP] = stack;
+        }
+        if flags & 0x80000 != 0 {
+            x.cpu.fs = tls;
+        }
+        let p = self.p(t)?;
+        if flags & 0x100000 != 0 {
+            p.mem.write(ptid, &(tid as u32).to_le_bytes())?;
+        }
+        let me = p.pid;
+        if thread {
+            x.alt = [0; 3];
+            if flags & 0x1000000 != 0 {
+                p.mem.write(ctid, &(tid as u32).to_le_bytes())?;
+            }
+        } else {
+            // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
+            let lent = flags & 0x4100 == 0x4100;
+            let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
+            if flags & 0x1000000 != 0 {
+                q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
+            }
+            x.pid = tid;
+            self.procs.insert(tid, q);
+        }
+        self.tasks.push(x);
+        Ok(tid as u64)
+    }
+
+    fn exec(&mut self, w: &mut World, t: usize, path: u64, argv: u64, envp: u64) -> Out {
+        let path = self.text(t, path)?;
+        let mut lists = [Vec::new(), Vec::new()];
+        for (v, a) in lists.iter_mut().zip([argv, envp]) {
+            let m = self.m(t)?;
+            while a != 0 && v.len() < 4096 {
+                match m.u64(a + v.len() as u64 * 8)? {
+                    0 => break,
+                    s => v.push(m.cstr(s, 128 << 10)?),
+                }
+            }
+        }
+        let [args, env] = lists;
+        let path = match self.special(w, t, &path)? {
+            Some(Obj::File(i)) => Self::full(w, i),
+            Some(_) => return Err(Halt::E(EACCES)),
+            None => path,
+        };
+        let cwd = self.p(t)?.cwd;
+        let img = self.load(w, cwd, &path, args, env, 0)?;
+        let _ = self.flush(w, t, 0, u64::MAX, true);
+        let mut x = self.tasks.remove(t);
+        self.tasks.retain(|y| y.pid != x.pid);
+        self.give_back(x.pid);
+        let p = self.procs.get_mut(&x.pid).ok_or(ESRCH)?;
+        // Le tabelle con le pagine di prima si buttano: farne di nuove costa meno che svuotarle.
+        if p.space != u32::MAX {
+            self.gone.push(core::mem::replace(&mut p.space, u32::MAX));
+        }
+        (p.mem, p.exe, p.name, p.args, p.win) = (img.mem, img.exe, img.name, img.args, img.win);
+        p.fds.iter_mut().for_each(|f| if f.as_ref().is_some_and(|f| f.cloexec) { *f = None });
+        p.actions.retain(|_, a| a[0] == 1);
+        p.timers.clear();
+        (x.tid, x.cpu, x.clear_tid, x.alt) = (x.pid, img.cpu, 0, [0; 3]);
+        x.saved.clear();
+        self.tasks.insert(t.min(self.tasks.len()), x);
+        Err(Halt::Gone)
+    }
+
+    fn wait(&mut self, t: usize, who: i32, status: u64, opts: u64) -> Out {
+        let (me, group) = { let p = self.p(t)?; (p.pid, p.group) };
+        let mut kids = self.procs.values().filter(|c| c.parent == me && match who { -1 => true, 0 => c.group == group, p if p > 0 => c.pid == p, g => c.group == -g }).peekable();
+        if kids.peek().is_none() {
+            return Err(Halt::E(ECHILD));
+        }
+        let Some((pid, z)) = kids.find_map(|c| Some((c.pid, c.zombie?))) else { return if opts & 1 != 0 { Ok(0) } else { Err(Halt::Wait) } };
+        if status != 0 {
+            self.m(t)?.write(status, &z.to_le_bytes())?;
+        }
+        self.procs.remove(&pid);
+        Ok(pid as u64)
+    }
+
+    /// Sveglia fino a `n` thread fermi su `a`.
+    pub(crate) fn wake(&mut self, pid: i32, a: u64, n: u64) -> u64 {
+        self.tasks.iter_mut().filter(|x| x.pid == pid && x.futex == Some(a)).take(n as usize).map(|x| x.futex = None).count() as u64
+    }
+
+    fn futex(&mut self, w: &World, t: usize, a: [u64; 6]) -> Out {
+        let [at, op, val, tm, to, val3] = a;
+        let pid = self.tasks[t].pid;
+        let val = val as u32;
+        match op & 0x7f {
+            0 | 9 => {
+                if !self.tasks[t].waiting {
+                    if self.m(t)?.u32(at)? != val {
+                        return Err(Halt::E(EAGAIN));
+                    }
+                    // WAIT dà un tempo da adesso, WAIT_BITSET un'ora precisa.
+                    let mut end = time(self.m(t)?, tm, 1)?;
+                    if op & 0x7f == 9 {
+                        let now = (w.mono)() + if op & 256 != 0 { w.real } else { 0 };
+                        end = end.map(|e| e.saturating_sub(now));
+                    }
+                    self.tasks[t].futex = Some(at);
+                    return self.nap(w, t, end).map_or_else(Err, |_| Err(Halt::E(ETIMEDOUT)));
+                }
+                if self.tasks[t].futex.is_none() {
+                    return Ok(0);
+                }
+                self.nap(w, t, None).map_or_else(Err, |_| Err(Halt::E(ETIMEDOUT)))
+            }
+            1 | 10 => Ok(self.wake(pid, at, val as u64)),
+            k @ (3 | 4) => {
+                if k == 4 && self.m(t)?.u32(at)? != val3 as u32 {
+                    return Err(Halt::E(EAGAIN));
+                }
+                let n = self.wake(pid, at, val as u64);
+                let moved = self.tasks.iter_mut().filter(|x| x.pid == pid && x.futex == Some(at)).take(tm as usize).map(|x| x.futex = Some(to)).count();
+                Ok(n + moved as u64)
+            }
+            5 => {
+                // WAKE_OP: cambia `to` e sveglia anche lì se il confronto riesce.
+                let old = self.m(t)?.u32(to)?;
+                let e = val3 as u32;
+                let arg = |s: u32| ((e >> s & 0xfff) << 20) as i32 >> 20;
+                let b = arg(12) as u32;
+                let new = match e >> 28 & 7 { 0 => b, 1 => old.wrapping_add(b), 2 => old | b, 3 => old & !b, 4 => old ^ b, _ => return Err(Halt::E(ENOSYS)) };
+                self.m(t)?.write(to, &new.to_le_bytes())?;
+                let (x, y) = (old as i32, arg(0));
+                let hit = match e >> 24 & 15 { 0 => x == y, 1 => x != y, 2 => x < y, 3 => x <= y, 4 => x > y, 5 => x >= y, _ => false };
+                Ok(self.wake(pid, at, val as u64) + if hit { self.wake(pid, to, tm) } else { 0 })
+            }
+            _ => Err(Halt::E(ENOSYS)),
+        }
+    }
+
+    /// Un thread finisce: chi lo aspetta (`pthread_join`) si sveglia. L'ultimo chiude il processo.
+    pub(crate) fn leave(&mut self, t: usize, code: u64) -> Out {
+        let x = self.tasks.remove(t);
+        if !self.tasks.iter().any(|y| y.pid == x.pid) {
+            self.end(x.pid, (code as i32 & 0xff) << 8);
+        } else if x.clear_tid != 0 {
+            if let Some(p) = self.procs.get_mut(&x.pid) {
+                let _ = p.mem.write(x.clear_tid, &[0; 4]);
+            }
+            self.wake(x.pid, x.clear_tid, 1);
+        }
+        Err(Halt::Gone)
+    }
+
+    fn send(&mut self, t: usize, who: i32, sig: u64) -> Out {
+        let (me, group) = { let p = self.p(t)?; (p.pid, p.group) };
+        if sig > 64 {
+            return Err(Halt::E(EINVAL));
+        }
+        let to: Vec<i32> = self.procs.values().filter(|p| match who { -1 => p.pid != me, 0 => p.group == group, n if n > 0 => p.pid == n, g => p.group == -g }).map(|p| p.pid).collect();
+        if to.is_empty() {
+            return Err(Halt::E(ESRCH));
+        }
+        if sig != 0 {
+            to.into_iter().for_each(|p| self.post(p, sig));
+        }
+        Ok(0)
+    }
+
+    fn send_task(&mut self, tid: i32, sig: u64) -> Out {
+        if sig > 64 {
+            return Err(Halt::E(EINVAL));
+        }
+        let x = self.tasks.iter_mut().find(|x| x.tid == tid).ok_or(ESRCH)?;
+        if sig != 0 {
+            x.pending |= 1 << (sig - 1);
+        }
+        Ok(0)
+    }
+
+    fn ioctl(&mut self, w: &World, t: usize, fd: u64, req: u64, a: u64) -> Out {
+        let o = self.open_of(t, fd)?;
+        let req = req as u32;
+        match (req, &o.borrow().obj) {
+            (0x5421, _) => {}
+            (0x5450 | 0x5451, _) => {
+                if let Some(Some(f)) = self.p(t)?.fds.get_mut(fd as usize) {
+                    f.cloexec = req == 0x5451;
+                }
+                return Ok(0);
+            }
+            (0x541B, Obj::Pipe(Some(End(p, _)), _)) => {
+                let n = p.borrow().buf.len() as u32;
+                return Ok(self.m(t)?.write(a, &n.to_le_bytes()).map(|_| 0)?);
+            }
+            (0x541B, Obj::Sock(s)) => {
+                let n = s.borrow_mut().have(w) as u32;
+                return Ok(self.m(t)?.write(a, &n.to_le_bytes()).map(|_| 0)?);
+            }
+            (_, Obj::Tty(_)) if self.tty.is_some() => {}
+            _ => return Err(Halt::E(ENOTTY)),
+        }
+        let (cols, rows) = self.tty.unwrap_or_default();
+        let b = match req {
+            0x5421 => {
+                let on = self.m(t)?.u32(a)? != 0;
+                let mut o = o.borrow_mut();
+                o.flags = o.flags & !0x800 | if on { 0x800 } else { 0 };
+                return Ok(0);
+            }
+            0x5401 => self.termios.to_vec(),
+            // `termios2`: come sopra più le velocità.
+            0x802C_542A => [&self.termios[..], &pack(&[(38400, 4), (38400, 4)])].concat(),
+            0x5402..=0x5404 | 0x402C_542B..=0x402C_542D => {
+                let mut b = [0; 36];
+                self.m(t)?.read(a, &mut b)?;
+                self.termios = b;
+                // Fine della modalità a righe: quello già scritto si legge subito.
+                if !self.lines() {
+                    self.input.extend(self.line.drain(..));
+                }
+                return Ok(0);
+            }
+            0x5413 => pack(&[(rows as u64, 2), (cols as u64, 2), (0, 4)]),
+            0x540F => self.fg.to_le_bytes().to_vec(),
+            0x5410 => {
+                self.fg = self.m(t)?.u32(a)? as i32;
+                return Ok(0);
+            }
+            0x5429 => self.root.to_le_bytes().to_vec(),
+            0x541B => (self.input.len() as u32).to_le_bytes().to_vec(),
+            0x540B | 0x540E | 0x5414 | 0x5409 => return Ok(0),
+            _ => return Err(Halt::E(EINVAL)),
+        };
+        self.m(t)?.write(a, &b)?;
+        Ok(0)
+    }
+
+    fn fcntl(&mut self, t: usize, fd: u64, cmd: u64, a: u64) -> Out {
+        let o = self.open_of(t, fd)?;
+        let i = fd as u32 as usize;
+        match cmd {
+            0 | 1030 if a as usize >= FOPEN => Err(Halt::E(EINVAL)),
+            0 | 1030 => self.put_fd(t, o, cmd == 1030, a as usize),
+            1 => Ok(self.p(t)?.fds[i].as_ref().is_some_and(|f| f.cloexec) as u64),
+            2 => {
+                self.p(t)?.fds[i].iter_mut().for_each(|f| f.cloexec = a & 1 != 0);
+                Ok(0)
+            }
+            3 => Ok(o.borrow().flags & !0x800C0 | 0x8000),
+            4 => {
+                let mut o = o.borrow_mut();
+                o.flags = o.flags & !0xC00 | a & 0xC00;
+                Ok(0)
+            }
+            // Blocchi sui file: nessun altro li usa, sono sempre liberi.
+            5 => Ok(self.m(t)?.write(a, &2u16.to_le_bytes()).map(|_| 0)?),
+            6 | 7 | 8 | 9 => Ok(0),
+            1031 | 1032 => Ok(65536),
+            // Sigilli di un `memfd`: chi li mette si fida, qui non servono.
+            1033 | 1034 => Ok(0),
+            _ => Err(Halt::E(EINVAL)),
+        }
+    }
+
+    fn dup_to(&mut self, t: usize, from: u64, to: u64, cloexec: bool) -> Out {
+        let open = self.open_of(t, from)?;
+        let i = to as u32 as usize;
+        if i >= FOPEN {
+            return Err(Halt::E(EBADF));
+        }
+        let v = &mut self.p(t)?.fds;
+        if v.len() <= i {
+            v.resize(i + 1, None);
+        }
+        v[i] = Some(Fd { open, cloexec });
+        Ok(to)
+    }
+
+    fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+        let (r, x) = tube();
+        let i = self.add(t, Obj::Pipe(Some(r), None), flags & 0x80800)?;
+        let o = self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?;
+        self.m(t)?.write(a, &pack(&[(i, 4), (o, 4)]))?;
+        Ok(0)
+    }
+
+    fn socketpair(&mut self, t: usize, a: [u64; 6]) -> Out {
+        if a[0] != 1 {
+            return Err(Halt::E(EAFNOSUPPORT));
+        }
+        let ((r, x), (s, y)) = (tube(), tube());
+        let i = self.add(t, Obj::Pipe(Some(r), Some(y)), a[1] & 0x80800 | 2)?;
+        let o = self.add(t, Obj::Pipe(Some(s), Some(x)), a[1] & 0x80800 | 2)?;
+        self.m(t)?.write(a[3], &pack(&[(i, 4), (o, 4)]))?;
+        Ok(0)
+    }
+
+    fn uname(&mut self, t: usize, a: u64) -> Out {
+        let mut b = [0u8; 390];
+        for (c, s) in b.chunks_mut(65).zip(["Linux", "haiku", "6.1.0", "#1 HaikuOS", "x86_64", "(none)"]) {
+            c[..s.len()].copy_from_slice(s.as_bytes());
+        }
+        self.m(t)?.write(a, &b)?;
+        Ok(0)
+    }
+
+    pub(crate) fn syscall(&mut self, w: &mut World, t: usize, nr: u64, a: [u64; 6]) -> Out {
+        const HERE: u64 = -100i64 as u64;
+        let now = (w.mono)();
+        let zero = |r: Result<(), i64>| r.map(|_| 0).map_err(Halt::E);
+        match nr {
+            0 => self.readv(w, t, a[0], &[(a[1], a[2])], None),
+            1 => self.writev(w, t, a[0], &[(a[1], a[2])], None),
+            17 => self.readv(w, t, a[0], &[(a[1], a[2])], Some(a[3])),
+            18 => self.writev(w, t, a[0], &[(a[1], a[2])], Some(a[3])),
+            19 | 295 => {
+                let v = self.iov(t, a[1], a[2])?;
+                self.readv(w, t, a[0], &v, (nr == 295).then_some(a[3]))
+            }
+            20 | 296 => {
+                let v = self.iov(t, a[1], a[2])?;
+                self.writev(w, t, a[0], &v, (nr == 296).then_some(a[3]))
+            }
+            2 => self.open(w, t, HERE, a[0], a[1], a[2]),
+            85 => self.open(w, t, HERE, a[0], 0x241, a[1]),
+            257 => self.open(w, t, a[0], a[1], a[2], a[3]),
+            3 => {
+                self.open_of(t, a[0])?;
+                self.p(t)?.fds[a[0] as u32 as usize] = None;
+                Ok(0)
+            }
+            436 => {
+                let v = &mut self.p(t)?.fds;
+                let (s, e) = (a[0] as u32 as usize, (a[1] as u32 as usize).saturating_add(1).min(v.len()));
+                for f in v.iter_mut().take(e).skip(s) {
+                    if a[2] & 4 == 0 { *f = None } else { f.iter_mut().for_each(|f| f.cloexec = true) }
+                }
+                Ok(0)
+            }
+            4 | 6 => {
+                let p = self.text(t, a[0])?;
+                let o = self.find(w, t, HERE, &p, nr == 4, false)?;
+                self.stat(w, t, &o, a[1])
+            }
+            5 => {
+                let o = self.open_of(t, a[0])?.borrow().obj.clone();
+                self.stat(w, t, &o, a[1])
+            }
+            262 | 332 => {
+                let p = if a[1] == 0 { String::new() } else { self.text(t, a[1])? };
+                let flags = if nr == 262 { a[3] } else { a[2] };
+                let o = self.find(w, t, a[0], &p, flags & 0x100 == 0, flags & 0x1000 != 0)?;
+                if nr == 262 { self.stat(w, t, &o, a[2]) } else { self.statx(w, t, &o, a[4]) }
+            }
+            21 | 269 | 439 => {
+                let (d, p, m) = if nr == 21 { (HERE, a[0], a[1]) } else { (a[0], a[1], a[2]) };
+                let p = self.text(t, p)?;
+                let o = self.find(w, t, d, &p, true, false)?;
+                let mode = self.meta(w, &o)?.mode;
+                if m & 1 != 0 && mode & 0o111 == 0 || m & 2 != 0 && mode & 0o222 == 0 { Err(Halt::E(EACCES)) } else { Ok(0) }
+            }
+            7 | 271 => {
+                let ns = if nr == 7 { (a[2] as i32 >= 0).then_some(a[2] as u32 as u64 * 1_000_000) } else { time(self.m(t)?, a[2], 1)? };
+                if nr == 271 {
+                    self.hold(t, a[3])?;
+                }
+                self.poll(w, t, a[0], a[1], ns)
+            }
+            23 | 270 => {
+                let ns = time(self.m(t)?, a[4], if nr == 23 { 1000 } else { 1 })?;
+                if nr == 270 && a[5] != 0 {
+                    let m = self.m(t)?.u64(a[5])?;
+                    self.hold(t, m)?;
+                }
+                self.select(w, t, a[0], [a[1], a[2], a[3]], ns)
+            }
+            8 => self.seek(w, t, a[0], a[1] as i64, a[2]),
+            9 => self.mmap(w, t, a),
+            10 => {
+                let p = Mem::prot(a[2])?;
+                if p & W != 0 && a[0] % PAGE == 0 {
+                    let m = &mut self.procs.get_mut(&self.tasks[t].pid).ok_or(ESRCH)?.mem;
+                    for x in m.missing(a[0], a[1]) {
+                        Self::fetch(&mut self.cache, w, m, x);
+                    }
+                }
+                zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.protect(a[0], a[1], p) })
+            }
+            11 => {
+                self.flush(w, t, a[0], a[0].saturating_add(a[1]), true)?;
+                zero(self.m(t)?.unmap(a[0], a[1]))
+            }
+            12 => Ok(self.m(t)?.set_brk(a[0])),
+            25 if self.p(t)?.shared.iter().any(|z| (z[0]..z[1]).contains(&a[0])) => Err(Halt::E(EINVAL)),
+            25 => Ok(self.m(t)?.remap(a[0], a[1], a[2], a[3], a[4])?),
+            26 => self.flush(w, t, a[0], a[0].saturating_add(a[1]), false),
+            149..=152 => Ok(0),
+            28 => {
+                if a[2] == 4 && a[1] > 0 {
+                    self.m(t)?.discard(a[0], a[1])?;
+                }
+                Ok(0)
+            }
+            13 => {
+                if !(1..=64).contains(&a[0]) || a[1] != 0 && NEVER >> (a[0] - 1) & 1 != 0 {
+                    return Err(Halt::E(EINVAL));
+                }
+                let p = self.p(t)?;
+                let old = p.act(a[0]);
+                if a[1] != 0 {
+                    let b = p.mem.get(a[1], 32)?;
+                    p.actions.insert(a[0], [0, 8, 16, 24].map(|o| le(&b, o, 8)));
+                }
+                if a[2] != 0 {
+                    p.mem.write(a[2], &words(&old))?;
+                }
+                Ok(0)
+            }
+            14 => {
+                let old = self.tasks[t].mask;
+                if a[1] != 0 {
+                    let s = self.m(t)?.u64(a[1])?;
+                    self.tasks[t].mask = match a[0] { 0 => old | s, 1 => old & !s, 2 => s, _ => return Err(Halt::E(EINVAL)) } & !NEVER;
+                }
+                if a[2] != 0 {
+                    self.m(t)?.write(a[2], &old.to_le_bytes())?;
+                }
+                Ok(0)
+            }
+            15 => self.sigreturn(t),
+            127 => {
+                let v = self.p(t)?.pending | self.tasks[t].pending;
+                zero(self.m(t)?.write(a[0], &v.to_le_bytes()))
+            }
+            34 => Err(Halt::Wait),
+            // Aspetta uno di questi segnali e lo prende, senza il suo gestore.
+            128 => {
+                let (set, ns) = (self.m(t)?.u64(a[0])?, time(self.m(t)?, a[2], 1)?);
+                let (mine, p) = (self.tasks[t].pending, self.p(t)?);
+                let got = set & (mine | p.pending);
+                if got == 0 {
+                    self.nap(w, t, ns)?;
+                    return Err(Halt::E(EAGAIN));
+                }
+                let sig = got.trailing_zeros() as u64 + 1;
+                let val = p.fired.iter().position(|f| f.0 == sig).map(|i| p.fired.remove(i).1);
+                if !p.fired.iter().any(|f| f.0 == sig) {
+                    p.pending &= !(1 << (sig - 1));
+                    self.tasks[t].pending &= !(1 << (sig - 1));
+                }
+                if a[1] != 0 {
+                    // Il codice dice se viene da un timer, che porta il suo valore.
+                    let mut b = words(&[sig, val.map_or(0, |_| -2i32 as u32 as u64), 0, val.unwrap_or(0)]);
+                    b.resize(128, 0);
+                    self.m(t)?.write(a[1], &b)?;
+                }
+                Ok(sig)
+            }
+            222 => {
+                let (mut sig, mut to, mut val) = (14, 0, 0);
+                if a[1] != 0 {
+                    let b = self.m(t)?.get(a[1], 24)?;
+                    let how = le(&b, 12, 4);
+                    (val, sig) = (le(&b, 0, 8), if how == 1 { 0 } else { le(&b, 8, 4) });
+                    to = if how == 4 { le(&b, 16, 4) } else { 0 };
+                }
+                if sig > 64 {
+                    return Err(Halt::E(EINVAL));
+                }
+                let p = self.p(t)?;
+                let id = (0..256).find(|i| !p.timers.contains_key(i)).ok_or(EAGAIN)?;
+                p.timers.insert(id, ([sig, to, if a[1] == 0 { id } else { val }, 0, 0], a[0] == 0));
+                zero(self.m(t)?.write(a[2], &(id as u32).to_le_bytes()))
+            }
+            223 | 224 => {
+                let old = *self.p(t)?.timers.get(&a[0]).ok_or(EINVAL)?;
+                if nr == 224 {
+                    return zero(self.put_spec(w, t, a[1], (old.0[3], old.0[4])));
+                }
+                let new = self.spec(w, t, a[2], a[1] & 1 != 0, old.1)?;
+                self.put_spec(w, t, a[3], (old.0[3], old.0[4]))?;
+                if let Some(x) = self.p(t)?.timers.get_mut(&a[0]) {
+                    (x.0[3], x.0[4]) = new;
+                }
+                Ok(0)
+            }
+            225 => Ok(0),
+            226 => self.p(t)?.timers.remove(&a[0]).map(|_| 0).ok_or(Halt::E(EINVAL)),
+            283 => self.add(t, Obj::Timer(Rc::new(Cell::new((0, 0, a[0] == 0)))), 2 | a[1] & 0x80800),
+            286 | 287 => {
+                let o = self.open_of(t, a[0])?;
+                let Obj::Timer(c) = o.borrow().obj.clone() else { return Err(Halt::E(EINVAL)) };
+                let (at, every, real) = c.get();
+                if nr == 287 {
+                    return zero(self.put_spec(w, t, a[1], (at, every)));
+                }
+                let new = self.spec(w, t, a[2], a[1] & 1 != 0, real)?;
+                self.put_spec(w, t, a[3], (at, every))?;
+                c.set((new.0, new.1, real));
+                Ok(0)
+            }
+            130 => {
+                self.hold(t, a[0])?;
+                Err(Halt::Wait)
+            }
+            213 | 291 => self.add(t, Obj::Watch(Rc::default()), 2 | if nr == 291 { a[0] & 0x80000 } else { 0 }),
+            233 => self.epoll_ctl(t, a),
+            232 | 281 | 441 => {
+                let ns = if nr == 441 { time(self.m(t)?, a[3], 1)? } else { (a[3] as i32 >= 0).then_some(a[3] as u32 as u64 * 1_000_000) };
+                if nr != 232 {
+                    self.hold(t, a[4])?;
+                }
+                self.epoll_wait(w, t, a[0], a[1], a[2].min(1024), ns)
+            }
+            284 | 290 => {
+                let f = if nr == 290 { a[1] } else { 0 };
+                self.add(t, Obj::Event(Rc::new(Cell::new(a[0] as u32 as u64)), f & 1 != 0), 2 | f & 0x80800)
+            }
+            131 => {
+                let old = self.tasks[t].alt;
+                let new = if a[0] != 0 { Some(self.m(t)?.get(a[0], 24)?) } else { None };
+                if a[1] != 0 {
+                    self.m(t)?.write(a[1], &words(&[old[0], if old[2] == 0 { 2 } else { 0 }, old[2]]))?;
+                }
+                if let Some(b) = new {
+                    let v = [le(&b, 0, 8), 0, le(&b, 16, 8)];
+                    self.tasks[t].alt = if b[8] & 2 != 0 || v[0].checked_add(v[2]).is_none() { [0; 3] } else { v };
+                }
+                Ok(0)
+            }
+            16 => self.ioctl(w, t, a[0], a[1], a[2]),
+            22 => self.pipe(t, a[0], 0),
+            293 => self.pipe(t, a[0], a[1]),
+            32 => {
+                let o = self.open_of(t, a[0])?;
+                self.put_fd(t, o, false, 0)
+            }
+            33 if a[0] as u32 == a[1] as u32 => self.open_of(t, a[0]).map(|_| a[1]).map_err(Halt::E),
+            33 | 292 => self.dup_to(t, a[0], a[1], a[2] & 0x80000 != 0 && nr == 292),
+            72 => self.fcntl(t, a[0], a[1], a[2]),
+            24 | 73..=75 | 162 | 306 | 221 | 277 => Ok(0),
+            35 | 230 => {
+                let (clk, req, abs) = if nr == 35 { (1, a[0], false) } else { (a[0], a[2], a[1] & 1 != 0) };
+                let mut d = time(self.m(t)?, req, 1)?.ok_or(EFAULT)?;
+                if abs {
+                    d = d.saturating_sub(now + if clk == 0 { w.real } else { 0 });
+                }
+                self.nap(w, t, Some(d)).map(|_| 0)
+            }
+            36 => zero(self.m(t)?.write(a[1], &[0; 32])),
+            37 | 38 => {
+                let p = self.p(t)?;
+                let left = p.alarm.map_or(0, |x| x.0.saturating_sub(now).max(1));
+                let (every, first) = if nr == 37 {
+                    (0, a[0] as u32 as u64 * 1_000_000_000)
+                } else if a[0] != 0 {
+                    return Err(Halt::E(EINVAL));
+                } else {
+                    (time(&mut p.mem, a[1], 1000)?.unwrap_or(0), time(&mut p.mem, a[1] + 16, 1000)?.unwrap_or(0))
+                };
+                p.alarm = (first > 0).then_some((now + first, every));
+                if nr == 37 {
+                    return Ok(left.div_ceil(1_000_000_000));
+                }
+                if a[2] != 0 {
+                    p.mem.write(a[2], &words(&[0, 0, left / 1_000_000_000, left % 1_000_000_000 / 1000]))?;
+                }
+                Ok(0)
+            }
+            39 => Ok(self.tasks[t].pid as u64),
+            186 => Ok(self.tasks[t].tid as u64),
+            // Il primo processo ha per padre chi lo ha avviato, che non è `init` (1): chi legge 1 si crede orfano e si chiude.
+            110 => Ok(if self.tasks[t].pid == self.root { self.root - 1 } else { self.p(t)?.parent } as u64),
+            102 | 104 | 107 | 108 | 122 | 123 => Ok(if self.p(t)?.root { 0 } else { UID }),
+            118 | 120 => {
+                let u = if self.p(t)?.root { 0 } else { UID as u32 };
+                for x in &a[..3] {
+                    self.m(t)?.write(*x, &u.to_le_bytes())?;
+                }
+                Ok(0)
+            }
+            105 | 106 | 113 | 114 | 117 | 119 => Ok(0),
+            115 => Ok(0),
+            // Nessun privilegio.
+            125 => zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &[0; 24]) }),
+            // `capset`: non c'è niente da togliere.
+            126 => Ok(0),
+            // `inotify`: si accetta tutto ma non arriva niente, e chi guarda una cartella si aggiorna quando glielo dicono.
+            253 | 294 => self.add(t, Obj::Event(Rc::new(Cell::new(0)), false), if nr == 294 { a[0] & 0x80800 } else { 0 }),
+            254 => {
+                let p = self.text(t, a[1])?;
+                Ok(self.id(w, t, HERE, &p, true)? & 0x7FFF_FFFF)
+            }
+            255 => Ok(0),
+            // Niente rete: chi la chiede sa che il tipo di socket non c'è.
+            53 => self.socketpair(t, a),
+            41..=55 | 288 | 299 | 307 => self.net(w, t, nr, a),
+            // `sendfile`, `splice`: chi le prova ripiega su `read` e `write`.
+            40 | 275 => Err(Halt::E(EINVAL)),
+            56 => self.clone_task(now, t, a[0], a[1], a[2], a[3], a[4]),
+            57 => self.clone_task(now, t, 0, 0, 0, 0, 0),
+            58 => self.clone_task(now, t, 0x4100, 0, 0, 0, 0),
+            59 => self.exec(w, t, a[0], a[1], a[2]),
+            60 => {
+                let _ = self.flush(w, t, 0, u64::MAX, false);
+                self.leave(t, a[0])
+            }
+            231 => {
+                let _ = self.flush(w, t, 0, u64::MAX, false);
+                let p = self.tasks[t].pid;
+                self.end(p, (a[0] as i32 & 0xff) << 8);
+                Err(Halt::Gone)
+            }
+            61 => self.wait(t, a[0] as i32, a[1], a[2]),
+            62 => self.send(t, a[0] as i32, a[1]),
+            200 => self.send_task(a[0] as i32, a[1]),
+            234 => self.send_task(a[1] as i32, a[2]),
+            63 => self.uname(t, a[0]),
+            76 | 77 => {
+                let id = if nr == 76 {
+                    let p = self.text(t, a[0])?;
+                    self.id(w, t, HERE, &p, true)?
+                } else {
+                    match self.open_of(t, a[0])?.borrow().obj { Obj::File(i) => i, _ => return Err(Halt::E(EINVAL)) }
+                };
+                w.files.resize(id, a[1])?;
+                self.changed(w, id);
+                Ok(0)
+            }
+            217 => self.dents(w, t, a[0], a[1], a[2]),
+            79 => {
+                let mut b = Self::full(w, self.p(t)?.cwd).into_bytes();
+                b.push(0);
+                if b.len() > a[1] as usize {
+                    return Err(Halt::E(ERANGE));
+                }
+                self.m(t)?.write(a[0], &b)?;
+                Ok(b.len() as u64)
+            }
+            80 | 81 => {
+                let o = if nr == 80 {
+                    let p = self.text(t, a[0])?;
+                    self.find(w, t, HERE, &p, true, false)?
+                } else {
+                    self.open_of(t, a[0])?.borrow().obj.clone()
+                };
+                let Obj::Dir(d) = o else { return Err(Halt::E(ENOTDIR)) };
+                self.p(t)?.cwd = d;
+                Ok(0)
+            }
+            82 => self.rename(w, t, [HERE, a[0], HERE, a[1], 0]),
+            264 => self.rename(w, t, [a[0], a[1], a[2], a[3], 0]),
+            316 => self.rename(w, t, [a[0], a[1], a[2], a[3], a[4]]),
+            83 => self.make(w, t, HERE, a[0], What::Dir, ""),
+            258 => self.make(w, t, a[0], a[1], What::Dir, ""),
+            88 | 266 => {
+                let to = self.text(t, a[0])?;
+                let (d, p) = if nr == 88 { (HERE, a[1]) } else { (a[1], a[2]) };
+                self.make(w, t, d, p, What::Link, &to)
+            }
+            84 => self.unlink(w, t, HERE, a[0], true),
+            87 => self.unlink(w, t, HERE, a[0], false),
+            263 => self.unlink(w, t, a[0], a[1], a[2] & 0x200 != 0),
+            // Niente collegamenti fisici.
+            86 | 265 => Err(Halt::E(EPERM)),
+            89 => self.readlink(w, t, HERE, a[0], a[1], a[2]),
+            267 => self.readlink(w, t, a[0], a[1], a[2], a[3]),
+            90 | 268 | 452 => {
+                let (d, p, m) = if nr == 90 { (HERE, a[0], a[1]) } else { (a[0], a[1], a[2]) };
+                let p = self.text(t, p)?;
+                let i = self.id(w, t, d, &p, true)?;
+                w.files.set_exec(i, m & 0o111 != 0);
+                Ok(0)
+            }
+            91 => {
+                if let Obj::File(i) = self.open_of(t, a[0])?.borrow().obj {
+                    w.files.set_exec(i, a[1] & 0o111 != 0);
+                }
+                Ok(0)
+            }
+            92..=94 | 260 => Ok(0),
+            95 => Ok(core::mem::replace(&mut self.p(t)?.umask, a[0] & 0o777)),
+            // `unshare`: una rete tutta sua, cioè nessuna, e utenti suoi, dove è l'amministratore.
+            272 => {
+                let p = self.p(t)?;
+                (p.alone, p.root) = (p.alone || a[0] & 0x4000_0000 != 0, p.root || a[0] & 0x1000_0000 != 0);
+                if a[0] & !0x5000_0000 == 0 { Ok(0) } else { Err(Halt::E(EPERM)) }
+            }
+            96 => {
+                let n = w.real + now;
+                zero(if a[0] == 0 { Ok(()) } else { self.m(t)?.write(a[0], &words(&[n / 1_000_000_000, n % 1_000_000_000 / 1000])) })
+            }
+            201 => {
+                let s = (w.real + now) / 1_000_000_000;
+                if a[0] != 0 {
+                    self.m(t)?.write(a[0], &s.to_le_bytes())?;
+                }
+                Ok(s)
+            }
+            228 => {
+                let n = match a[0] { 0 | 5 => w.real + now, 2 | 3 => self.p(t)?.ran, 1..=11 => now, _ if a[0] as i32 >= 0 => return Err(Halt::E(EINVAL)), _ => now };
+                zero(self.m(t)?.write(a[1], &words(&[n / 1_000_000_000, n % 1_000_000_000])))
+            }
+            229 => zero(if a[1] == 0 { Ok(()) } else { self.m(t)?.write(a[1], &words(&[0, 1])) }),
+            97 | 302 => {
+                let (res, old) = if nr == 97 { (a[0], a[1]) } else { (a[1], a[3]) };
+                let v = match res { 3 => [STACK, u64::MAX], 7 => [FOPEN as u64; 2], 4 => [0, 0], _ => [u64::MAX; 2] };
+                zero(if old == 0 { Ok(()) } else { self.m(t)?.write(old, &words(&v)) })
+            }
+            160 => Ok(0),
+            98 => {
+                let ran = self.p(t)?.ran;
+                let mut b = words(&[ran / 1_000_000_000, ran % 1_000_000_000 / 1000]);
+                b.resize(144, 0);
+                zero(self.m(t)?.write(a[1], &b))
+            }
+            99 => {
+                let (all, used) = ((w.ram_mb as u64) << 20, self.ram_kb() as u64 * 1024);
+                let b = [words(&[now / 1_000_000_000, 0, 0, 0, all, all.saturating_sub(used), 0, 0, 0, 0, self.procs.len() as u64, 0, 0]), pack(&[(1, 8)])].concat();
+                zero(self.m(t)?.write(a[0], &b))
+            }
+            100 => {
+                let n = now / 10_000_000;
+                if a[0] != 0 {
+                    let ran = self.p(t)?.ran / 10_000_000;
+                    self.m(t)?.write(a[0], &words(&[ran, 0, 0, 0]))?;
+                }
+                Ok(n)
+            }
+            109 => {
+                let me = self.tasks[t].pid;
+                let pid = if a[0] == 0 { me } else { a[0] as i32 };
+                let p = self.procs.get_mut(&pid).filter(|p| p.pid == me || p.parent == me).ok_or(ESRCH)?;
+                p.group = if a[1] == 0 { pid } else { a[1] as i32 };
+                Ok(0)
+            }
+            111 => Ok(self.p(t)?.group as u64),
+            121 => {
+                let pid = if a[0] == 0 { self.tasks[t].pid } else { a[0] as i32 };
+                Ok(self.procs.get(&pid).ok_or(ESRCH)?.group as u64)
+            }
+            112 => {
+                let p = self.p(t)?;
+                p.group = p.pid;
+                Ok(p.pid as u64)
+            }
+            124 => Ok(self.root as u64),
+            137 | 138 => zero(self.m(t)?.write(a[1], &words(&[0xEF53, 4096, 1 << 18, 1 << 17, 1 << 17, 1 << 16, 1 << 15, 1, 255, 4096, 0, 0, 0, 0, 0]))),
+            140 => Ok(20),
+            141 | 144 | 145 | 203 => Ok(0),
+            157 => match a[0] {
+                15 => {
+                    let n = self.m(t)?.cstr(a[1], 4096)?;
+                    self.p(t)?.name = String::from_utf8_lossy(&n[..n.len().min(15)]).into_owned();
+                    Ok(0)
+                }
+                16 => {
+                    let mut n = self.p(t)?.name.clone().into_bytes();
+                    n.resize(16, 0);
+                    n[15] = 0;
+                    zero(self.m(t)?.write(a[1], &n))
+                }
+                1 | 3 | 4 | 23 | 38 | 39 => Ok(0),
+                _ => Err(Halt::E(EINVAL)),
+            },
+            158 => match a[0] {
+                0x1002 if a[1] < USER => {
+                    self.tasks[t].cpu.fs = a[1];
+                    Ok(0)
+                }
+                0x1003 => {
+                    let f = self.tasks[t].cpu.fs;
+                    zero(self.m(t)?.write(a[1], &f.to_le_bytes()))
+                }
+                _ => Err(Halt::E(EINVAL)),
+            },
+            202 => self.futex(w, t, a),
+            204 => {
+                let mask = (1u64 << w.cores.clamp(1, 63)) - 1;
+                self.m(t)?.write(a[2], &mask.to_le_bytes())?;
+                Ok(8)
+            }
+            218 => {
+                self.tasks[t].clear_tid = a[0];
+                Ok(self.tasks[t].tid as u64)
+            }
+            273 => Ok(0),
+            280 | 235 | 132 | 261 => {
+                let (d, p) = match nr { 280 | 261 => (a[0], a[1]), _ => (HERE, a[0]) };
+                let id = if p == 0 {
+                    match self.open_of(t, d)?.borrow().obj { Obj::File(i) | Obj::Dir(i) => i, _ => return Ok(0) }
+                } else {
+                    let p = self.text(t, p)?;
+                    match self.find(w, t, d, &p, nr != 280 || a[3] & 0x100 == 0, false)? { Obj::File(i) | Obj::Dir(i) => i, _ => return Ok(0) }
+                };
+                // Conta solo l'ora di modifica; UTIME_NOW e UTIME_OMIT hanno frazioni speciali.
+                let at = match (nr, a[2]) { (280, x) if x != 0 => Some((self.m(t)?.u64(x + 16)?, self.m(t)?.u64(x + 24)?)), _ => None };
+                match at {
+                    Some((_, 0x3FFF_FFFE)) => {}
+                    Some((s, n)) if n < 1_000_000_000 => w.files.touch(id, s.saturating_mul(1_000_000_000).saturating_add(n)),
+                    _ => w.files.touch(id, w.real + now),
+                }
+                Ok(0)
+            }
+            319 => {
+                let o = self.memfd(w)?;
+                self.put_fd(t, o, a[1] & 1 != 0, 0)
+            }
+            285 => {
+                let Obj::File(i) = self.open_of(t, a[0])?.borrow().obj else { return Err(Halt::E(ESPIPE)) };
+                if a[1] != 0 {
+                    return Err(Halt::E(EOPNOTSUPP));
+                }
+                let end = a[2].checked_add(a[3]).ok_or(EINVAL)?;
+                if end > w.files.stat(i).ok_or(EIO)?.size {
+                    w.files.resize(i, end)?;
+                    self.changed(w, i);
+                }
+                Ok(0)
+            }
+            318 => {
+                let n = a[1].min(1 << 20) as usize;
+                let b = random(w, n);
+                self.m(t)?.write(a[0], &b)?;
+                Ok(n as u64)
+            }
+            // Attributi estesi: non ce ne sono.
+            188..=199 => Err(Halt::E(EOPNOTSUPP)),
+            _ => {
+                *self.unknown.entry(nr).or_default() += 1;
+                Err(Halt::E(ENOSYS))
+            }
+        }
+    }
+
+    /// Processi e thread, con la chiamata in cui ognuno aspetta: per capire chi si è fermato.
+    pub fn state(&self) -> String {
+        self.tasks.iter().map(|t| format!("{} {} {} {:x?}\n", t.pid, t.tid, self.procs.get(&t.pid).map_or("", |p| &p.name), t.waiting.then_some([RAX, RDI, RSI, RDX].map(|r| t.cpu.regs[r])))).collect()
+    }
+
+    /// Le chiamate che mancavano al programma, da dire a chi lo ha avviato.
+    pub fn missing(&self) -> String {
+        self.unknown.iter().map(|(n, k)| format!("{n}×{k}")).collect::<Vec<_>>().join(" ").to_string()
+    }
+}
+
+/// Una pipe nuova: capo che legge e capo che scrive.
+pub(crate) fn tube() -> (End, End) {
+    let (r, x) = (Rc::new(()), Rc::new(()));
+    let p = Rc::new(RefCell::new(Pipe { buf: VecDeque::new(), readers: Rc::downgrade(&r), writers: Rc::downgrade(&x), fds: VecDeque::new() }));
+    (End(p.clone(), r), End(p, x))
+}
+
+impl Open {
+    /// Conta il tentativo; dà la risposta per quando non c'è niente da fare: `EAGAIN` a chi non vuole aspettare.
+    pub(crate) fn dry(&mut self) -> Halt {
+        self.tries = self.tries.wrapping_add(1);
+        if self.flags & 0x800 != 0 { Halt::E(EAGAIN) } else { Halt::Wait }
+    }
+}
+
+fn random(w: &mut World, n: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(n + 8);
+    while v.len() < n {
+        v.extend((w.random)().to_le_bytes());
+    }
+    v.truncate(n);
+    v
+}
+
+impl Proc {
+    /// Gestore di un segnale: `[funzione, opzioni, ritorno, segnali bloccati]`; funzione 0 = di fabbrica, 1 = ignora.
+    fn act(&self, sig: u64) -> [u64; 4] {
+        self.actions.get(&sig).copied().unwrap_or_default()
+    }
+}

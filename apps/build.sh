@@ -22,7 +22,22 @@ cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
+# L'officina delle app Linux: un programma Linux nostro (`rustup target add x86_64-unknown-linux-musl`).
+(cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
+gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
-as linux/ciao.s -o linux/ciao.o
-ld -T linux/linux.ld --build-id=none -z noexecstack linux/ciao.o -o bin/linux-ciao-x86_64.elf
-rm linux/ciao.o
+for p in "ciao -T linux/linux.ld" muro eco vettori; do
+    set -- $p
+    as "linux/$1.s" -o linux/p.o
+    ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"
+done
+# La pagina dell'ora che ogni programma Linux trova in memoria (`Session::clock`): 4096 byte giusti.
+as linux/vdso.s -o linux/p.o
+ld -shared -soname linux-vdso.so.1 --hash-style=both -T linux/vdso.ld --build-id=none -z noexecstack -z max-page-size=4096 linux/p.o -o bin/linux-vdso-x86_64.elf
+objcopy --strip-section-headers bin/linux-vdso-x86_64.elf
+rm linux/p.o
+# La libreria C dei programmi Windows e quella delle finestre (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+for l in hcrt huser; do
+    (cd $l && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
+    cp $l/target/x86_64-pc-windows-gnu/release/$l.dll bin/$l-x86_64.dll
+done

@@ -6,6 +6,8 @@ edition = "2021"
 # Prisma: motore media di HaikuOS. Codec immagine/audio/video e contenitori
 # in Rust puro, lettura e scrittura. no_std + alloc; testabile sull'host.
 [dependencies]
+# Video VP8/VP9 e colori: il motore di sistema.
+hvideo = { path = "../hvideo" }
 
 [workspace]
 

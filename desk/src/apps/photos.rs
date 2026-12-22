@@ -268,7 +268,7 @@ impl Photos {
             self.open = Some(id);
             self.load();
             self.prev_slide = None;
-            cx.fs.touch_recent(id);
+            cx.fs.touch_recent(id, cx.now_min);
         }
     }
 
@@ -308,8 +308,7 @@ impl Photos {
     fn trash(&mut self, cx: &mut Ctx) {
         let Some(id) = self.open else { return };
         let (list, name) = (self.photos(cx.fs), String::from(cx.fs.label(id)));
-        cx.fs.trash_it(id);
-        if cx.fs.node(id).parent != cx.fs.trash {
+        if cx.fs.trash_it(id).is_err() {
             return;
         }
         let k = list.iter().position(|&x| x == id).unwrap_or(0);
@@ -421,7 +420,7 @@ impl Photos {
                         Some(c) => on(Source::Cat(c)),
                     };
                     p.rrect(cr, 13, if sel { th.accent } else { th.sel_soft });
-                    p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
+                    p.text_center(cr, th.fs_small, &name, if sel { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
                     self.chips.push((cr, c));
                     x += w + 6;
                 }
@@ -480,7 +479,7 @@ impl Photos {
                         p.circle(cell.x + 22, cell.y + 22, 14, rgba(0, 120));
                         draw_sym(p, cx.icons, tile(id).2, Rect::new(cell.x + 14, cell.y + 14, 16, 16), rgb(0xFFFFFF));
                     }
-                    p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Medium);
+                    p.text_fit(cell.x, cell.b() + 8, th.fs, &name, th.text, cw, Weight::Regular);
                     p.text(cell.x, cell.b() + 10 + th.fs * 5 / 4, th.fs_small, &if locked { String::from(say("Chiusa con la password", "Locked with your password")) } else { format!("{} {}", v.len(), if id == CAT_BASE + 1 { "video" } else { say("foto", "photos") }) }, th.text2);
                     if self.kb == Some(k) {
                         p.stroke(cell.inset(-3), 12, 2, th.accent);
@@ -605,7 +604,7 @@ impl Photos {
                 _ => (Sym::Photo, "Nessuna foto"),
             };
             draw_sym(p, cx.icons, s, r.centered(56, 56).offset(0, -30), th.text3);
-            p.text_center(Rect::new(r.x, r.cy() + 10, r.w, th.fs_title * 2), th.fs_title, t, th.text2, Weight::Medium);
+            p.text_center(Rect::new(r.x, r.cy() + 10, r.w, th.fs_title * 2), th.fs_title, t, th.text2, Weight::Regular);
         }
         ui::scrollbar(p, r.inset(2), self.content_h, r.h, self.scroll, &th);
         p.restore(old);
@@ -639,7 +638,7 @@ impl Photos {
         if cap > 0 {
             let n = cx.fs.node(id);
             let (yy, m, dd, _, _) = crate::apps::fotocat::taken(cx.fs, id);
-            p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Medium);
+            p.text_fit(main.x + 22, main.y + 14, th.fs, &n.name, rgb(0xFFFFFF), main.w / 2, Weight::Regular);
             let d = format!("{} {} {}", dd, MONTHS_LONG[m as usize], yy);
             let dw = p.text_w(th.fs_small, &d);
             p.text(main.r() - dw - 22, main.y + 16, th.fs_small, &d, rgba(0xFFFFFF, 170));
@@ -692,7 +691,7 @@ impl Photos {
             }
         }
         if self.slideshow.is_some() {
-            p.text_center(Rect::new(main.x, main.b() - 30 - strip_h, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Medium);
+            p.text_center(Rect::new(main.x, main.b() - 30 - strip_h, main.w, 24), th.fs_small, "Presentazione — Esc per uscire", rgba(0xFFFFFF, 200), Weight::Regular);
         }
         self.sliders.clear();
         if !side.is_empty() {
@@ -719,12 +718,12 @@ impl Photos {
             for (i, l) in LOOKS.iter().enumerate() {
                 let c = Rect::new(x + i as i32 * (cw + 4), y, cw, ch);
                 p.rrect(c, 6, if self.look as usize == i { th.accent } else { th.sel_soft });
-                p.text_center(c, th.fs_small, l, if self.look as usize == i { rgb(0xFFFFFF) } else { th.text }, Weight::Medium);
+                p.text_center(c, th.fs_small, l, if self.look as usize == i { rgb(0xFFFFFF) } else { th.text }, Weight::Regular);
                 self.sliders.push((c, 10 + i as u8));
             }
             y += ch + if self.sheet { 8 } else { 14 };
             for (k, label, v) in [(1u8, "Esposizione", self.exposure), (4, "Contrasto", self.contrast), (2, "Saturazione", self.saturation), (3, "Calore", self.warmth)] {
-                p.text_m(x, y, th.fs_small, label, th.text);
+                p.text(x, y, th.fs_small, label, th.text);
                 let sr = if sw > 0 { Rect::new(x + sw, y - 3, w - sw, 20) } else { Rect::new(x + 4, y + th.fs + 4, w - 8, 20) };
                 ui::slider(p, sr, (v + 500).clamp(0, 1000), &th);
                 self.sliders.push((sr, k));
@@ -916,7 +915,7 @@ impl App for Photos {
         }
         self.toast_r = Rect::default();
         if let Some((t, _)) = &self.toast {
-            self.toast_r = ui::toast(p, r, t, &th);
+            self.toast_r = ui::biglietto(p, r, t, true, &th);
         }
     }
 

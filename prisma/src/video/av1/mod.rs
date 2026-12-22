@@ -382,7 +382,7 @@ fn to_frame(p: &Pic, s: &Seq, key: bool) -> super::Frame {
     if s.matrix == 0 && !p.mono && p.ss == (0, 0) {
         return from_gbr(&plane(0), &plane(1), &plane(2), s, p.w, p.h, key);
     }
-    super::Frame { w: p.w as u32, h: p.h as u32, y: plane(0), u: chroma(1), v: chroma(2), colors: colors(s, p.w, p.h), key, shown: true }
+    super::Frame { w: p.w as u32, h: p.h as u32, y: plane(0), u: chroma(1), v: chroma(2), colors: colors(s, p.w, p.h), key }
 }
 
 /// Matrice identità: i piani sono verde, blu e rosso. Li porta in YUV a gamma piena.
@@ -412,7 +412,7 @@ fn from_gbr(g: &[u8], b: &[u8], r: &[u8], s: &Seq, w: usize, h: usize, key: bool
             v.push(c(m[0] - l, kr));
         }
     }
-    super::Frame { w: w as u32, h: h as u32, y, u, v, colors, key, shown: true }
+    super::Frame { w: w as u32, h: h as u32, y, u, v, colors, key }
 }
 
 /// Misura scritta nel primo fotogramma, senza decodificarlo.

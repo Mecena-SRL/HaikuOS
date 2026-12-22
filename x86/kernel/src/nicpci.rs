@@ -1,4 +1,5 @@
-//! Schede di rete PCI dei driver sans-io (`nicdrv/`): RTL8139, PCnet, igb. Ogni scheda parte
+//! Schede di rete PCI dei driver sans-io (`nicdrv/`): RTL8139, PCnet, igb,
+//! igc, e1000e, r8169, r8125. Ogni scheda parte
 //! dentro la sua corazza (`haiku_nicdrv::cage`): il driver tocca solo i registri del suo elenco e la
 //! sua zona DMA. Le schede di rete che nessun driver prende vengono riconosciute col catalogo
 //! (ID da Linux) e il registro dice quale famiglia serve e cosa manca. docs/rete-driver-linux.md.
@@ -12,7 +13,7 @@ use core::sync::atomic::{fence, Ordering};
 use haiku_net::MTU as FRAME_MAX;
 use haiku_nicdrv::cage::{Cage, Policy};
 use haiku_nicdrv::catalog;
-use haiku_nicdrv::{igb, pcnet, rtl8139, Error, Hw, Nic, W};
+use haiku_nicdrv::{e1000e, igb, pcnet, r8169, rtl8139, Error, Hw, Nic, W};
 
 use crate::blkdev::{reach, Dma};
 use crate::console::{put_dec, puts};
@@ -127,7 +128,7 @@ impl<N: Nic + 'static> Port for CagedNic<N> {
 }
 
 /// Schede che altri driver del kernel prendono già (vnet.rs, e1000.rs).
-const ELSEWHERE: &[(u16, u16)] = &[(0x1AF4, 0x1000), (0x1AF4, 0x1041), (0x8086, 0x100E), (0x8086, 0x100F), (0x8086, 0x1004), (0x8086, 0x10D3)];
+const ELSEWHERE: &[(u16, u16)] = &[(0x1AF4, 0x1000), (0x1AF4, 0x1041), (0x8086, 0x100E), (0x8086, 0x100F), (0x8086, 0x1004)];
 
 /// BAR `n`: porta I/O o indirizzo fisico di memoria (32 o 64 bit).
 fn bar(d: pci::Dev, n: u8) -> (bool, u64) {
@@ -148,9 +149,21 @@ fn order_for(len: usize) -> usize {
     o
 }
 
+/// Prima BAR di memoria della scheda (le Realtek PCIe hanno l'I/O in BAR0 e la memoria in BAR2).
+fn mem_bar(d: pci::Dev) -> Option<u8> {
+    (0..6).find(|&n| {
+        let (io, base) = bar(d, n);
+        !io && base != 0
+    })
+}
+
 /// Registri e DMA per la scheda: `io` vuole la BAR0 di I/O, altrimenti BAR0 di memoria lunga `len`.
 fn machine(d: pci::Dev, io: bool, len: u64, dma: usize) -> Option<KHw> {
-    let (is_io, base) = bar(d, 0);
+    machine_bar(d, 0, io, len, dma)
+}
+
+fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw> {
+    let (is_io, base) = bar(d, n);
     if is_io != io || base == 0 {
         return None;
     }
@@ -179,7 +192,7 @@ fn report(name: &str, e: Error) {
 fn start<N: Nic + 'static>(
     hw: Option<KHw>,
     policy: Policy,
-    init: fn(Caged) -> Result<N, Error>,
+    init: impl FnOnce(Caged) -> Result<N, Error>,
     cage: fn(&mut N) -> &mut Caged,
     name: &str,
 ) -> Option<Box<dyn Port>> {
@@ -209,6 +222,17 @@ fn put_id(v: u16, d: u16) {
     put_hex16(d);
 }
 
+/// Avviso per i modelli mai provati su hardware vero o in QEMU.
+fn unverified(name: &str, ok: &[(u16, u16)], key: (u16, u16)) {
+    if !ok.contains(&key) {
+        puts("[rete] ");
+        puts(name);
+        puts(" ");
+        put_id(key.0, key.1);
+        puts(": modello da verificare su hardware vero\n");
+    }
+}
+
 /// Cerca le schede dei driver sans-io e le avvia; per ogni altra scheda di rete o modem PCI
 /// scrive cosa è e cosa manca.
 pub fn probe() -> Vec<Box<dyn Port>> {
@@ -220,17 +244,30 @@ pub fn probe() -> Vec<Box<dyn Port>> {
     let mut ports = Vec::new();
     for (d, v, id) in found {
         let key = (v, id);
+        let family = catalog::pci(v, id).map(|f| f.linux);
         let p = if rtl8139::IDS.contains(&key) {
             start(machine(d, true, 0x100, rtl8139::DMA_LEN), rtl8139::POLICY, rtl8139::Rtl8139::init, rtl8139::Rtl8139::hw, "rtl8139")
         } else if pcnet::IDS.contains(&key) {
             start(machine(d, true, 0x20, pcnet::DMA_LEN), pcnet::POLICY, pcnet::Pcnet::init, pcnet::Pcnet::hw, "pcnet")
         } else if igb::IDS.contains(&key) {
-            if !igb::VERIFIED.contains(&key) {
-                puts("[rete] igb ");
-                put_id(v, id);
-                puts(": modello da verificare su hardware vero\n");
-            }
+            unverified("igb", igb::VERIFIED, key);
             start(machine(d, false, 0x2_0000, igb::DMA_LEN), igb::POLICY, igb::Igb::init, igb::Igb::hw, "igb")
+        } else if igb::IDS_IGC.contains(&key) {
+            unverified("igc", &[], key);
+            start(machine(d, false, 0x2_0000, igb::DMA_LEN), igb::POLICY_IGC, igb::Igb::init_igc, igb::Igb::hw, "igc")
+        } else if family == Some("ethernet/intel/e1000e") {
+            unverified("e1000e", e1000e::VERIFIED, key);
+            let kind = e1000e::variant(id);
+            start(machine(d, false, 0x2_0000, e1000e::DMA_LEN), e1000e::POLICY, |hw| e1000e::E1000e::init(hw, kind), e1000e::E1000e::hw, "e1000e")
+        } else if family == Some("ethernet/realtek/r8169") && !r8169::EXCLUDED.contains(&key) {
+            unverified("r8169", r8169::VERIFIED, key);
+            let mem = |len| machine_bar(d, mem_bar(d)?, false, len, r8169::DMA_LEN);
+            if r8169::MULTI.contains(&key) {
+                start(mem(0x1_0000), r8169::POLICY_MULTI, |hw| r8169::R8169::init(hw, true), r8169::R8169::hw, "r8125")
+            } else {
+                let hw = machine(d, true, 0x100, r8169::DMA_LEN).or_else(|| mem(0x100));
+                start(hw, r8169::POLICY, |hw| r8169::R8169::init(hw, false), r8169::R8169::hw, "r8169")
+            }
         } else {
             if !ELSEWHERE.contains(&key) {
                 tell(v, id, d.class, d.sub);

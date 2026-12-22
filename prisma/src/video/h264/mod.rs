@@ -419,7 +419,7 @@ impl H264Decoder {
             v.extend_from_slice(&pic.v[o..o + cw]);
         }
         let matrix = if w >= 1280 || hh >= 720 { Matrix::Bt709 } else { Matrix::Bt601 };
-        self.out = Some(Frame { w: w as u32, h: hh as u32, y, u, v, colors: Colors { matrix, full: false }, key: h.idr, shown: true });
+        self.out = Some(Frame { w: w as u32, h: hh as u32, y, u, v, colors: Colors { matrix, full: false }, key: h.idr });
         // marcatura dei riferimenti
         let max_fn = 1i32 << sps.log2_max_frame_num;
         let mut frame_num = h.frame_num;

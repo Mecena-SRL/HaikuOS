@@ -1,6 +1,6 @@
-//! Comandi virtio-gpu 2D (virtio 1.x §5.7): codifica in byte little-endian, lettura risposte.
+//! Comandi virtio-gpu (virtio 1.x §5.7): codifica in byte little-endian, lettura risposte.
 //!
-//! Solo 2D: niente contesti 3D, niente virgl o venus (piano in docs/virtio-gpu.md).
+//! Schermi 2D e contesti 3D virgl (docs/virtio-gpu.md); niente venus.
 
 use crate::Error;
 
@@ -11,6 +11,7 @@ pub const SET_SCANOUT: u32 = 0x0103;
 pub const RESOURCE_FLUSH: u32 = 0x0104;
 pub const TRANSFER_TO_HOST_2D: u32 = 0x0105;
 pub const RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+pub const RESOURCE_DETACH_BACKING: u32 = 0x0107;
 pub const CTX_CREATE: u32 = 0x0200;
 pub const CTX_ATTACH_RESOURCE: u32 = 0x0202;
 pub const RESOURCE_CREATE_3D: u32 = 0x0204;
@@ -54,13 +55,14 @@ impl Rect {
     }
 }
 
-/// Un comando 2D.
+/// Un comando.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
     DisplayInfo,
     Create2d { id: u32, w: u32, h: u32 },
     /// Memoria di appoggio contigua: un solo pezzo.
     Attach { id: u32, addr: u64, len: u32 },
+    Detach { id: u32 },
     Scanout { scanout: u32, id: u32, r: Rect },
     Transfer { id: u32, r: Rect, offset: u64 },
     Flush { id: u32, r: Rect },
@@ -70,10 +72,10 @@ pub enum Cmd {
     CtxAttach { ctx: u32, id: u32 },
     /// Buffer 3D di `bytes` byte, usabile come buffer di shader (SSBO).
     Buffer3d { id: u32, bytes: u32 },
-    /// Carica dalla memoria di appoggio i primi `bytes` byte di un buffer 3D.
-    ToHost3d { ctx: u32, id: u32, bytes: u32 },
-    /// Copia dall'host alla memoria di appoggio i primi `bytes` byte di un buffer 3D.
-    FromHost3d { ctx: u32, id: u32, bytes: u32 },
+    /// Porta sull'host `bytes` byte di un buffer 3D, da `off` della memoria di appoggio.
+    ToHost3d { ctx: u32, id: u32, off: u32, bytes: u32 },
+    /// Il contrario: dall'host alla memoria di appoggio.
+    FromHost3d { ctx: u32, id: u32, off: u32, bytes: u32 },
     /// Esegue `bytes` byte di comandi virgl (in un pezzo a parte della catena).
     Submit { ctx: u32, bytes: u32 },
 }
@@ -105,6 +107,7 @@ impl Cmd {
             Cmd::DisplayInfo => GET_DISPLAY_INFO,
             Cmd::Create2d { .. } => RESOURCE_CREATE_2D,
             Cmd::Attach { .. } => RESOURCE_ATTACH_BACKING,
+            Cmd::Detach { .. } => RESOURCE_DETACH_BACKING,
             Cmd::Scanout { .. } => SET_SCANOUT,
             Cmd::Transfer { .. } => TRANSFER_TO_HOST_2D,
             Cmd::Flush { .. } => RESOURCE_FLUSH,
@@ -165,7 +168,7 @@ impl Cmd {
                 w.u32(id);
                 w.u32(0);
             }
-            Cmd::Unref { id } | Cmd::CtxAttach { id, .. } => {
+            Cmd::Unref { id } | Cmd::Detach { id } | Cmd::CtxAttach { id, .. } => {
                 w.u32(id);
                 w.u32(0);
             }
@@ -181,11 +184,11 @@ impl Cmd {
                     w.u32(v);
                 }
             }
-            Cmd::ToHost3d { id, bytes, .. } | Cmd::FromHost3d { id, bytes, .. } => {
-                for v in [0, 0, 0, bytes, 1, 1] {
+            Cmd::ToHost3d { id, off, bytes, .. } | Cmd::FromHost3d { id, off, bytes, .. } => {
+                for v in [off, 0, 0, bytes, 1, 1] {
                     w.u32(v); // box x, y, z, w, h, d
                 }
-                w.u64(0);
+                w.u64(off as u64);
                 for v in [id, 0, 0, 0] {
                     w.u32(v); // risorsa, livello, stride, layer_stride
                 }
@@ -225,14 +228,12 @@ impl Cmd {
     }
 }
 
-/// Primo schermo attivo nella risposta di GET_DISPLAY_INFO: (indice, rettangolo).
-pub fn first_display(reply: &[u8]) -> Option<(u32, Rect)> {
-    let rd = |o: usize| u32::from_le_bytes([reply[o], reply[o + 1], reply[o + 2], reply[o + 3]]);
-    if reply.len() < DISPLAY_INFO_LEN {
-        return None;
-    }
-    (0..16).map(|i| (i, HDR + i * 24)).find(|&(_, o)| rd(o + 16) != 0 && rd(o + 8) != 0 && rd(o + 12) != 0).map(
-        |(i, o)| (i as u32, Rect { x: rd(o), y: rd(o + 4), w: rd(o + 8), h: rd(o + 12) }),
+/// Schermi attivi nella risposta di GET_DISPLAY_INFO: (indice, rettangolo).
+pub fn displays(reply: &[u8]) -> impl Iterator<Item = (u32, Rect)> + '_ {
+    let rd = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let modes = reply.get(HDR..DISPLAY_INFO_LEN).unwrap_or(&[]).chunks_exact(24).enumerate();
+    modes.filter(move |(_, b)| rd(b, 16) != 0 && rd(b, 8) != 0 && rd(b, 12) != 0).map(
+        move |(i, b)| (i as u32, Rect { x: rd(b, 0), y: rd(b, 4), w: rd(b, 8), h: rd(b, 12) }),
     )
 }
 
@@ -263,7 +264,8 @@ mod tests {
         assert_eq!(enc(Cmd::CtxCreate { ctx: 1 }, 0).len(), 96);
         assert_eq!(enc(Cmd::CtxAttach { ctx: 1, id: 2 }, 0).len(), 32);
         assert_eq!(enc(Cmd::Buffer3d { id: 1, bytes: 8 }, 0).len(), 72);
-        assert_eq!(enc(Cmd::FromHost3d { ctx: 1, id: 1, bytes: 8 }, 0).len(), 72);
+        assert_eq!(enc(Cmd::Detach { id: 1 }, 0).len(), 32);
+        assert_eq!(enc(Cmd::FromHost3d { ctx: 1, id: 1, off: 0, bytes: 8 }, 0).len(), 72);
         assert_eq!(enc(Cmd::Submit { ctx: 1, bytes: 8 }, 0).len(), 32);
         let b = enc(Cmd::Submit { ctx: 3, bytes: 40 }, 0);
         assert_eq!([u32_at(&b, 0), u32_at(&b, 16), u32_at(&b, 24)], [SUBMIT_3D, 3, 40]);
@@ -286,14 +288,14 @@ mod tests {
 
     #[test]
     fn upload_3d_mantiene_contesto_fence_box_e_risorsa() {
-        let c = Cmd::ToHost3d { ctx: 5, id: 9, bytes: 0x200 };
+        let c = Cmd::ToHost3d { ctx: 5, id: 9, off: 0x40, bytes: 0x200 };
         let b = enc(c, 17);
         assert_eq!(b.len(), 72);
         assert_eq!([u32_at(&b, 0), u32_at(&b, 4), u32_at(&b, 8), u32_at(&b, 16)],
                    [TRANSFER_TO_HOST_3D, FLAG_FENCE, 17, 5]);
         assert_eq!((24..72).step_by(4).map(|i| u32_at(&b, i)).collect::<Vec<_>>(),
-                   [0, 0, 0, 0x200, 1, 1, 0, 0, 9, 0, 0, 0]);
-        let back = enc(Cmd::FromHost3d { ctx: 5, id: 9, bytes: 0x200 }, 17);
+                   [0x40, 0, 0, 0x200, 1, 1, 0x40, 0, 9, 0, 0, 0]);
+        let back = enc(Cmd::FromHost3d { ctx: 5, id: 9, off: 0x40, bytes: 0x200 }, 17);
         assert_eq!(u32_at(&back, 0), TRANSFER_FROM_HOST_3D);
         assert_eq!(&b[4..], &back[4..]);
     }
@@ -313,15 +315,15 @@ mod tests {
     }
 
     #[test]
-    fn schermo_attivo() {
+    fn schermi_attivi() {
         let mut r = [0u8; DISPLAY_INFO_LEN];
-        assert_eq!(first_display(&r), None);
+        assert_eq!(displays(&r).count(), 0);
         let o = HDR + 2 * 24;
         for (k, v) in [0u32, 0, 1280, 800, 1].iter().enumerate() {
             r[o + 4 * k..o + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
         }
-        assert_eq!(first_display(&r), Some((2, Rect { x: 0, y: 0, w: 1280, h: 800 })));
-        assert_eq!(first_display(&r[..100]), None);
+        assert!(displays(&r).eq([(2, Rect { x: 0, y: 0, w: 1280, h: 800 })]));
+        assert_eq!(displays(&r[..100]).count(), 0);
     }
 
     #[test]

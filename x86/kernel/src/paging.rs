@@ -6,6 +6,8 @@
 use core::arch::asm;
 use core::ptr::addr_of_mut;
 
+use haiku_gpu::hal::Space;
+
 const P: u64 = 1;
 const W: u64 = 2;
 const PS: u64 = 0x80;
@@ -41,6 +43,13 @@ static mut AUPD: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 /// da una pagina a caso della prima tabella (ASLR): dunque `PTS` copre `MAX_SPACE + 511` pagine.
 pub const PTS: usize = (haiku_mk::userland::MAX_SPACE + 511).div_ceil(512);
 static mut AUPT: [[Table; PTS]; MAX_APPS] = [const { [EMPTY; PTS] }; MAX_APPS];
+/// Pagina di partenza dell'app nella sua prima tabella e pagine di codice (`app_pte`, `app_flags`).
+static mut APP_AT: [(usize, usize); MAX_APPS] = [(0, 0); MAX_APPS];
+/// Codice scritto dal kernel (`code`): PDPT, PD e una tabella da 2 MB. Voce 509 della PML4.
+static mut CODE: [Table; 3] = [EMPTY; 3];
+/// Pagine di `CODE` prese.
+static mut CODE_USED: Space<64> = Space::new(512);
+const CODE_BASE: u64 = 0xFFFF_FE80_0000_0000;
 static mut ACTIVE_NX: Option<u64> = None;
 const U: u64 = 4;
 /// Inizio della zona delle app.
@@ -97,6 +106,10 @@ pub fn harden() -> Result<bool, &'static str> {
         pdpt.0[0] = pd0 as *const Table as u64 | P | W;
         pdpt.0[3] = pd3 as *const Table as u64 | P | W;
         pml4.0[0] = pdpt as *const Table as u64 | P | W;
+        let code = &mut *addr_of_mut!(CODE);
+        pml4.0[509] = &code[0] as *const Table as u64 | P | W;
+        code[0].0[0] = &code[1] as *const Table as u64 | P | W;
+        code[1].0[0] = &code[2] as *const Table as u64 | P | W;
         if has_nx {
             // EFER.NXE (bit 11), prima di usare tabelle con il bit 63.
             let (lo, hi): (u32, u32);
@@ -138,13 +151,14 @@ pub fn aslr_base(n: usize) -> u64 {
     USER_BASE + (r & 511) * (1 << 30) + ((r >> 9) as usize % (513 - pts)) as u64 * (1 << 21) + o as u64 * 4096
 }
 
-pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u64, &'static str> {
+/// `phys(i)`: indirizzo fisico della pagina `i`; `None` = arriverà al primo uso (`unimem.rs`).
+pub fn app_space(app: usize, n: usize, base: u64, code: usize, phys: impl Fn(usize) -> Option<u64>) -> Result<u64, &'static str> {
     // SAFETY: tabelle dell'app `app`, mai in uso mentre si riscrivono (l'app non gira).
     unsafe {
         let nx = (*addr_of_mut!(ACTIVE_NX)).ok_or("W^X non attivo")?;
         let (j, k, o) = ((base >> 30) as usize & 511, (base >> 21) as usize & 511, (base >> 12) as usize & 511);
-        let pts = (o + pages.len()).div_ceil(512); // tabelle da 2 MB che l'app attraversa
-        if app >= MAX_APPS || base >> 39 != 1 || base & 0xfff != 0 || pages.is_empty() || pts > PTS || k + pts > 512 || pages.iter().any(|&a| a & 0xfff != 0) {
+        let pts = (o + n).div_ceil(512); // tabelle da 2 MB che l'app attraversa
+        if app >= MAX_APPS || base >> 39 != 1 || base & 0xfff != 0 || n == 0 || pts > PTS || k + pts > 512 || (0..n).any(|i| phys(i).is_some_and(|a| a & 0xfff != 0)) {
             return Err("spazio utente non valido");
         }
         let (pml4, updpt, upd, upts) = (
@@ -156,9 +170,11 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u6
         for upt in &mut upts[..pts] {
             upt.0 = [0; 512];
         }
-        for (i, &a) in pages.iter().enumerate() {
-            let at = o + i;
-            upts[at / 512].0[at % 512] = a | P | U | if i < code { 0 } else { W | nx };
+        (*addr_of_mut!(APP_AT))[app] = (o, code);
+        for i in 0..n {
+            if let Some(a) = phys(i) {
+                upts[(o + i) / 512].0[(o + i) % 512] = a | app_flags(app, i);
+            }
         }
         upd.0 = [0; 512];
         for (t, upt) in upts[..pts].iter().enumerate() {
@@ -166,10 +182,122 @@ pub fn app_space(app: usize, pages: &[u64], base: u64, code: usize) -> Result<u6
         }
         updpt.0 = [0; 512];
         updpt.0[j] = upd as *const Table as u64 | P | W | U;
-        pml4.0 = (*addr_of_mut!(PML4)).0;
+        if crate::kpti::on() {
+            // CPU vulnerabile a Meltdown: del kernel resta solo la finestra d'ingresso.
+            pml4.0 = [0; 512];
+            pml4.0[510] = (*addr_of_mut!(PML4)).0[510];
+        } else {
+            pml4.0 = (*addr_of_mut!(PML4)).0;
+        }
         pml4.0[1] = updpt as *const Table as u64 | P | W | U;
         Ok(pml4 as *const Table as u64)
     }
+}
+
+/// Voce della pagina `i` dell'app `app`, nelle tabelle preparate da `app_space`.
+pub fn app_pte(app: usize, i: usize) -> &'static core::sync::atomic::AtomicU64 {
+    // SAFETY: tabelle statiche; le voci si toccano solo in modo atomico mentre l'app gira.
+    unsafe {
+        let at = (*addr_of_mut!(APP_AT))[app].0 + i;
+        core::sync::atomic::AtomicU64::from_ptr(addr_of_mut!((*addr_of_mut!(AUPT))[app][at / 512].0[at % 512]))
+    }
+}
+
+/// Permessi della pagina `i` dell'app: codice in sola lettura, il resto scrivibile e non eseguibile.
+pub fn app_flags(app: usize, i: usize) -> u64 {
+    // SAFETY: scritti da `app_space` con l'app ferma.
+    let (code, nx) = unsafe { ((*addr_of_mut!(APP_AT))[app].1, (*addr_of_mut!(ACTIVE_NX)).unwrap_or(0)) };
+    P | U | if i < code { 0 } else { W | nx }
+}
+
+/// Bit "non eseguibile" (0 su CPU senza NX). `None` se `harden` non è riuscita.
+pub fn nx() -> Option<u64> {
+    // SAFETY: scritta una volta da `harden`.
+    unsafe { *addr_of_mut!(ACTIVE_NX) }
+}
+
+/// Collega la tabella `pdpt` alla voce `i` (2 o 3) del PML4 del kernel, visibile a tutti i core e,
+/// senza bit utente, dalle tabelle delle app caricate dopo.
+///
+/// # Safety
+/// `pdpt` è una tabella valida che resta per sempre.
+pub unsafe fn set_top(i: usize, pdpt: u64) {
+    assert!(matches!(i, 2 | 3));
+    (*addr_of_mut!(PML4)).0[i] = pdpt | P | W;
+    asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+}
+
+static mut WINDOW: [Table; 3] = [EMPTY; 3];
+
+/// Mette `pages` nella finestra dalla pagina `first` in poi. Falso su CPU senza NX.
+pub fn window_add(first: usize, pages: &[(u64, bool)]) -> bool {
+    // SAFETY: un solo core all'avvio; tabelle solo della finestra.
+    unsafe {
+        let Some(nx) = (*addr_of_mut!(ACTIVE_NX)).filter(|&n| n != 0) else { return false };
+        let pt = &mut (*addr_of_mut!(WINDOW))[2].0;
+        for (e, &(a, w)) in pt[first..].iter_mut().zip(pages) {
+            *e = a | P | if w { W | nx } else { 0 };
+        }
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+    }
+    true
+}
+
+/// Indirizzi fisici delle pagine della finestra.
+pub fn window_pages() -> alloc::vec::Vec<u64> {
+    // SAFETY: tabella scritta solo all'avvio.
+    unsafe { (*addr_of_mut!(WINDOW))[2].0.iter().filter(|e| **e & P != 0).map(|e| e & 0x000F_FFFF_FFFF_F000).collect() }
+}
+
+/// Finestra del kernel nella parte alta degli indirizzi, per le trappole dei programmi Linux: pagina `i`
+/// = fisica `pages[i].0`, scrivibile o eseguibile. Dà la voce 510 della PML4. Dopo `harden`, prima che
+/// parta un'app.
+pub fn window(pages: &[(u64, bool)]) -> Option<u64> {
+    if !window_add(0, pages) {
+        return None;
+    }
+    // SAFETY: un solo core all'avvio; tabelle solo della finestra.
+    unsafe {
+        let [pdpt, pd, pt] = &mut *addr_of_mut!(WINDOW);
+        pd.0[0] = pt as *const Table as u64 | P | W;
+        pdpt.0[0] = pd as *const Table as u64 | P | W;
+        let e = pdpt as *const Table as u64 | P | W;
+        (*addr_of_mut!(PML4)).0[510] = e;
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+        Some(e)
+    }
+}
+
+/// Copia istruzioni scritte dal kernel (`simd`) in pagine che si possono eseguire e non scrivere, e
+/// dà il loro indirizzo: al massimo 2 MB. Solo dal core di avvio, dopo `harden`.
+pub fn code(bytes: &[u8]) -> Option<*const u8> {
+    if !low4g() {
+        return None;
+    }
+    // SAFETY: tabelle solo di questa funzione. Una pagina nata qui resta al suo posto, quindi nessun
+    // core ne ha in cache un'altra; si riscrive solo dopo `uncode`, dalla mappa in identità.
+    unsafe {
+        let (pt, used) = (&mut (*addr_of_mut!(CODE))[2].0, &mut *addr_of_mut!(CODE_USED));
+        let at = used.alloc(bytes.len().div_ceil(4096) as u64, 1)?;
+        for (e, part) in pt[at as usize..].iter_mut().zip(bytes.chunks(4096)) {
+            if *e == 0 {
+                let Some(page) = crate::mem::alloc_pages(0) else {
+                    used.free(at);
+                    return None;
+                };
+                *e = page | P;
+            }
+            // Senza i bit bassi: la CPU ci segna le pagine già usate.
+            core::ptr::copy_nonoverlapping(part.as_ptr(), (*e & !0xFFF) as *mut u8, part.len());
+        }
+        Some((CODE_BASE + at * 4096) as *const u8)
+    }
+}
+
+/// Restituisce le pagine date da `code`: nessun core le sta eseguendo. Solo dal core di avvio.
+pub fn uncode(at: *const u8) {
+    // SAFETY: come `code`.
+    unsafe { (*addr_of_mut!(CODE_USED)).free((at as u64 - CODE_BASE) / 4096) }
 }
 
 /// PAT con la voce 1 = write-combining (PWT=1 sulle pagine la sceglie). Le altre restano come

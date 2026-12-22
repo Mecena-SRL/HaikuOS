@@ -1,35 +1,42 @@
 //! Misura i tempi di una pagina salvata: `cargo run --release --example pagina -- pagina.html [foglio.css…]`.
+//! `DUMP=1` stampa i testi disposti, `DUMP=2` ogni comando di disegno; `W=390` cambia la larghezza.
+use std::rc::Rc;
 use std::time::Instant;
-use web::css::selector::MatchState;
-use web::layout::ApproxMeasure;
+use web::css::cascade::{document_stylesheets, Origin, StyleEngine, Stylesheet, Viewport, UA_CSS};
+use web::layout::{layout_document, ApproxMeasure, Input, Item};
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let html = std::fs::read_to_string(&a[0]).unwrap();
     let css: Vec<String> = a[1..].iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    let css: Vec<&str> = css.iter().map(String::as_str).collect();
+    let vp = (std::env::var("W").ok().and_then(|w| w.parse().ok()).unwrap_or(1200.0), 800.0);
+    let ms = |t: Instant| t.elapsed().as_micros() as f32 / 1000.0;
     let t = Instant::now();
-    let doc = web::html::parse(&html);
-    eprintln!("html: {} ms, {} nodi", t.elapsed().as_millis(), doc.nodes.len());
+    let mut doc = web::html::parse(&html);
+    eprint!("html {:.1} ms ({} nodi)", ms(t), doc.nodes.len());
     let t = Instant::now();
-    let (_, p) = web::render_html(&html, None, &css, (1200.0, 800.0), &ApproxMeasure, &MatchState::default());
-    eprintln!("cascata+layout: {} ms, {} disegni, alta {}", t.elapsed().as_millis(), p.items.len(), p.height);
-    pins(&p);
-    if std::env::var("DUMP").is_ok() {
-        for i in &p.items {
-            match i {
-                web::layout::Item::Text { text, x, y, color, .. } => eprintln!("{x:7.1} {y:7.1} {text} {color:?}"),
-                other if std::env::var("DUMP").as_deref() == Ok("2") => eprintln!("{:.600}", format!("{other:?}")),
-                _ => {}
-            }
-        }
+    let mut sheets = vec![Rc::new(Stylesheet::parse(UA_CSS, Origin::UserAgent))];
+    sheets.extend(css.iter().map(|c| Rc::new(Stylesheet::parse(c, Origin::Author))));
+    sheets.extend(document_stylesheets(&doc));
+    eprint!(", fogli {:.1}", ms(t));
+    let t = Instant::now();
+    let mut engine = StyleEngine::new(sheets, Viewport { width: vp.0, height: vp.1 });
+    let mut styles = engine.compute(&doc, &Default::default());
+    engine.pseudos(&mut doc, &Default::default(), &mut styles);
+    eprint!(", stili {:.1}", ms(t));
+    let (mut page, images) = Default::default();
+    for _ in 0..2 {
+        let t = Instant::now();
+        page = layout_document(Input { doc: &doc, styles: &styles, measure: &ApproxMeasure, base: None, images: &images, viewport: vp }, None);
+        eprint!(", layout {:.1}", ms(t));
     }
-}
-
-#[allow(dead_code)]
-fn pins(p: &web::layout::Page) {
-    for pin in &p.pins {
-        let t: Vec<String> = pin.items.iter().filter_map(|i| match i { web::layout::Item::Text { text, .. } => Some(text.clone()), web::layout::Item::Image { alt, .. } => Some(format!("[img {alt}]")), _ => None }).take(6).collect();
-        eprintln!("pin fixed={} top={} h={} items={} {:?}", pin.fixed, pin.top, pin.h, pin.items.len(), t);
+    eprintln!(": {} disegni, {} riquadri, {}x{}", page.items.len(), page.boxes.len(), page.width, page.height);
+    let dump = std::env::var("DUMP").unwrap_or_default();
+    for i in page.items.iter().filter(|_| !dump.is_empty()) {
+        match i {
+            Item::Text { text, x, y, color, .. } => eprintln!("{x:7.1} {y:7.1} {text} {color:?}"),
+            other if dump == "2" => eprintln!("{:.600}", format!("{other:?}")),
+            _ => {}
+        }
     }
 }

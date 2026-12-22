@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -48,11 +48,16 @@ impl Posta {
     }
 
     fn field(&self, o: &mut Vec<u8>, r: [i32; 4], t: &str, hint: &str, on: bool) {
-        rect(o, r, 6, if on { ACCENT } else { SEP });
-        rect(o, [r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 5, FIELD);
+        if r[3] < self.m.lh * 3 {
+            return campo(o, r, on, false, t, hint);
+        }
+        // A più righe: lo stesso campo, con gli angoli del riquadro.
+        let k = 1 + on as i32;
+        rect(o, r, 14, if on { ACCENT } else { SEP });
+        rect(o, [r[0] + k, r[1] + k, r[2] - 2 * k, r[3] - 2 * k], 14 - k as u8, FIELD);
         let lh = self.m.fs * 3 / 2;
         if t.is_empty() && !on {
-            label(o, r[0] + 10, self.ty(r[1], self.m.lh + 8), 0, 0, TEXT3, 0, hint);
+            label(o, r[0] + 14, self.ty(r[1], self.m.lh + 8), 0, 0, TEXT3, 0, hint);
         } else {
             // Il cursore in fondo resta in vista: del testo lungo si mostrano le ultime righe.
             let fits = ((r[3] - 8) / lh).max(1) as usize;
@@ -61,36 +66,21 @@ impl Posta {
             if on {
                 s.push('|');
             }
-            para(o, [r[0] + 10, self.ty(r[1], self.m.lh + 8), r[2] - 20, r[3] - 8], TEXT, &s);
+            para(o, [r[0] + 14, self.ty(r[1], self.m.lh + 8), r[2] - 28, r[3] - 8], TEXT, &s);
         }
     }
 
-    /// Indietro sugli schermi stretti: «← dove si torna» e il titolo del foglio.
-    fn bar(&mut self, o: &mut Vec<u8>, back: &str, title: &str) -> i32 {
-        let (w, h) = (self.m.w, self.m.lh + 16);
-        rect(o, [0, h - 1, w, 1], 0, SEP);
-        label(o, 12, self.ty(0, h), 0, 0, ACCENT, 0, &format!("← {back}"));
-        fit(o, [w / 3, self.ty(0, h), w / 3], 0, TEXT, true, title);
-        self.hits.push(([0, 0, w / 3, h], Hit::Back));
-        h
-    }
-
-    fn folders(&mut self, o: &mut Vec<u8>, r: [i32; 4], rh: i32) {
-        rect(o, r, 0, SIDEBAR);
-        let y0 = r[1] + 10 + self.small() as i32 * 2;
-        label(o, r[0] + 14, r[1] + 12, 0, self.small(), TEXT3, 0, "Cartelle locali");
-        for (k, n) in FOLDERS.iter().enumerate() {
-            let row = [r[0] + 6, y0 + k as i32 * rh, r[2] - 12, rh - 2];
-            if k as u8 == self.folder {
-                rect(o, row, 6, SOFT);
-            }
+    fn folders(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let n = self.hits.len();
+        let mut l = self.posti.barra(o, col, &self.m);
+        l.occhiello(o, "Cartelle locali");
+        for (k, (n, s)) in FOLDERS.iter().zip([S_VASSOIO, S_INVIA, S_MATITA, S_CESTINO]).enumerate() {
             let u = self.unread(k as u8);
-            label(o, row[0] + 10, self.ty(row[1], row[3]), 0, 0, TEXT, (u > 0) as u8, n);
-            if u > 0 {
-                label(o, row[0], self.ty(row[1], row[3]), row[2] - 10, 0, ACCENT, 1 | 2 | 4, &format!("{u}"));
-            }
+            let u = if u > 0 { format!("{u}") } else { String::new() };
+            let row = l.voce(o, (s, 0), n, &u, (k as u8 == self.folder) as u8);
             self.hits.push((row, Hit::Folder(k as u8)));
         }
+        self.posti.fine(o, l, &mut self.hits[n..]);
     }
 
     /// Cerca veloce, colonne ed elenco a discussioni in `r`.
@@ -119,15 +109,14 @@ impl Posta {
         self.vis = ((r[1] + r[3] - y) / rh).max(1) as usize;
         self.top = self.top.min(rows.len().saturating_sub(self.vis));
         if rows.is_empty() {
-            label(o, x, y + 16, w, 0, TEXT3, 0, if find.is_empty() { "Nessun messaggio" } else { "Nessun risultato" });
+            let (k, t, f) = if !find.is_empty() { (S_CERCA, "Nessun risultato", "Prova con un'altra parola.") } else { (S_VASSOIO, "Nessun messaggio", "In questa cartella non c'è niente.") };
+            vuoto(o, &self.m, [x, y, w, r[1] + r[3] - y], k, t, f, "");
         }
         for (k, &(i, re)) in rows.iter().enumerate().skip(self.top).take(self.vis) {
             let m = &self.msgs[i];
             let row = [x + 4, y + (k - self.top) as i32 * rh, w - 8, rh - 2];
             let (ty, unread) = (self.ty(row[1], row[3]), m.flags & READ == 0);
-            if Some(i) == self.open {
-                rect(o, row, 6, SOFT);
-            }
+            scelta(o, row, Some(i) == self.open);
             // Importante: nastro a sinistra; da leggere: punto e grassetto.
             if m.flags & STAR != 0 {
                 rect(o, [row[0], row[1] + 3, 3, row[3] - 6], 1, ACCENT);
@@ -147,7 +136,7 @@ impl Posta {
     fn reader(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
         let (fs, sm) = (self.m.fs, self.small());
         let Some(m) = self.open.and_then(|i| self.msgs.get(i)) else {
-            label(o, r[0], r[1] + r[3] / 2 - fs, r[2], 0, TEXT3, 0, "Scegli un messaggio");
+            vuoto(o, &self.m, r, 29, "Scegli un messaggio", "", "");
             return;
         };
         let (x, w, dw) = (r[0] + 16, r[2] - 32, fs * 8);
@@ -196,30 +185,27 @@ impl Posta {
         let (w, h) = (self.m.w, self.m.h);
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.narrow() {
-            // Un foglio alla volta, con Indietro in alto.
-            let rh = (self.m.lh + 14).max(self.m.fs * 3);
-            match (self.compose.is_some(), self.level) {
-                (true, _) => {
-                    let how = self.compose.as_ref().map_or(0, |c| c.how as usize);
-                    let y = self.bar(o, "Bozze", ["Nuovo messaggio", "Rispondi", "Rispondi a tutti", "Inoltra"][how]);
-                    self.composer(o, [0, y, w, h - y]);
-                }
-                (_, 0) => self.folders(o, [0, 0, w, h], rh),
-                (_, 1) => {
-                    let y = self.bar(o, "Cartelle", FOLDERS[self.folder as usize]);
-                    self.list(o, [0, y, w, h - y], rh);
-                }
-                _ => {
-                    let y = self.bar(o, FOLDERS[self.folder as usize], "");
-                    self.reader(o, [0, y, w, h - y]);
-                }
+            // Una pagina alla volta; le cartelle si aprono sopra l'elenco.
+            let r = [0, 0, w, h];
+            if self.compose.is_some() {
+                self.composer(o, r);
+            } else if self.page {
+                self.reader(o, r);
+            } else {
+                self.list(o, r, (self.m.lh + 14).max(self.m.fs * 3));
+            }
+            if let Some((_, col)) = self.posti().sopra(&self.m) {
+                self.posti.velo(o, &self.m);
+                self.hits.clear();
+                self.folders(o, col);
             }
             return;
         }
-        let fw = (w / 5).clamp(130, 190);
-        self.folders(o, [0, 0, fw, h], self.m.lh + 12);
-        rect(o, [fw, 0, 1, h], 0, SEP);
-        let r = [fw + 1, 0, w - fw - 1, h];
+        let fw = self.posti().larghi(&self.m)[0];
+        if fw > 0 {
+            self.folders(o, [0, 0, fw, h]);
+        }
+        let r = [fw, 0, w - fw, h];
         if self.compose.is_some() {
             return self.composer(o, r);
         }
@@ -240,8 +226,14 @@ impl Posta {
             menu(o, "Messaggio");
             item(o, 30, 0, "Ctrl Invio", "Metti in uscita");
             item(o, 31, 0, "Esc", "Tieni nelle Bozze");
-            verb(o, 30, 0, 7, "Ctrl Invio", "Metti in uscita");
-            verb(o, 31, 0, 8, "Esc", "Bozze");
+            if self.narrow() {
+                let how = self.compose.as_ref().map_or(0, |c| c.how as usize);
+                pagina(o, 31, ["Nuovo messaggio", "Rispondi", "Rispondi a tutti", "Inoltra"][how]);
+            }
+            verb(o, 30, 0, 12 + S_INVIA, "Ctrl Invio", "Metti in uscita");
+            if !self.narrow() {
+                verb(o, 31, 0, 8, "Esc", "Bozze");
+            }
         } else {
             menu(o, "Messaggio");
             item(o, 1, 0, "Ctrl N", "Nuovo messaggio");
@@ -261,14 +253,23 @@ impl Posta {
             o.push(3);
             item(o, 20, 0, "Ctrl F", "Cerca nei messaggi");
             item(o, 14, (!self.msgs.iter().any(|m| m.folder == CESTINO)) as u8, "", "Svuota il cestino");
-            verb(o, 1, 0, 3, "Ctrl N", "Scrivi");
-            verb(o, 2, none, 4, "R", "Rispondi");
-            verb(o, 7, none, 5, "Canc", "Cestino");
-            if !self.narrow() || self.level == 1 {
+            // Sul foglio stretto l'elenco ha solo Scrivi, il messaggio i suoi.
+            let (stretto, page) = (self.narrow(), self.narrow() && self.page);
+            if page {
+                pagina(o, 33, "");
+            } else {
+                verb(o, 1, 0, 3, "Ctrl N", "Scrivi");
+            }
+            if page || !stretto {
+                verb(o, 2, none, 12 + S_RISPONDI, "R", "Rispondi");
+                verb(o, 7, none, 5, "Canc", "Cestino");
+            }
+            if !page {
                 let q = self.find.as_deref().unwrap_or("");
                 cerca(o, self.finding, q, 0, if q.is_empty() { 0 } else { self.rows().len() });
             }
         }
+        self.posti().vista(o, &self.m);
         o.push(4);
         put_str(o, &self.status());
     }

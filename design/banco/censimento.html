@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8"><title>Diapason blocco per blocco</title>
+<meta name="claude:search" content="Studio per Diapason, l'app musicale di HaikuOS. Mostra i disegni dei tre momenti (crea, registra, mixa) in Semplice e in Pro, le prove col testo e l'evidenziatore, i giri accanto al brano, gli strumenti da suonare, il monitor video, il master e il disco, i blocchi dell'app in modalità Semplice, Avanzata e Pro, e un elenco di 154 funzioni di dieci programmi musicali da filtrare per programma, modalità e proposta. Confronto fra DAW, censimento di funzioni.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- La pagina legge docs/studio/diapason-censimento.md (accanto, col nome censimento.md): si cambia il documento, la pagina segue. -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap">
+<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="tavole.css"><link rel="stylesheet" href="componenti.css"><link rel="stylesheet" href="linguaggio.css"><link rel="stylesheet" href="diapason-banco.css">
+<style>
+html { scroll-padding-top: 64px; } body { margin: 0; background: var(--carta); color: var(--inchiostro); font: 16px/1.5 var(--font-testo); overflow-x: clip; -webkit-font-smoothing: antialiased; }
+.dentro { max-width: 1440px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 64px); }
+h1 { font: 600 clamp(32px, 5vw, 48px)/1.05 var(--font-titoli); letter-spacing: -.02em; margin: clamp(28px, 5vw, 52px) 0 10px; text-wrap: balance; }
+h2 { font: 600 clamp(26px, 3.4vw, 34px)/1.12 var(--font-titoli); letter-spacing: -.02em; margin: 0 0 8px; } h3 { font: 600 19px/1.3 var(--font-titoli); margin: 34px 0 6px; }
+.apre { max-width: 66ch; margin: 0 0 20px; color: var(--inchiostro-2); } main > section { padding: clamp(36px, 5vw, 64px) 0 0; } footer { padding: 48px 0 64px; color: var(--inchiostro-2); font-size: 14px; max-width: 80ch; }
+nav { position: sticky; top: 0; z-index: 20; background: var(--carta); border-bottom: 1px solid var(--linea); } nav .dentro { display: flex; gap: 4px; overflow-x: auto; } nav a { flex: none; padding: 13px 12px; color: var(--inchiostro-2); text-decoration: none; font-size: 15px; }
+.scelte { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; } .scelte button { font: 400 14px/1 var(--font-testo); height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--linea); background: var(--carta-viva); color: var(--inchiostro); cursor: pointer; }
+.scelte button[aria-pressed=true] { background: var(--accento); border-color: var(--accento); color: var(--su-accento); } button:focus-visible, nav a:focus-visible { outline: 2px solid var(--fuoco); outline-offset: 2px; }
+.palco { overflow: auto hidden; margin: 0 -8px; padding: 0 8px; } .palco > div { transform-origin: 0 0; width: max-content; }
+.fz { display: grid; grid-template-columns: minmax(0, 5fr) 236px minmax(0, 3fr) 64px; gap: 4px 20px; padding: 11px 0; border-top: 1px solid var(--linea); font-size: 15px; align-items: center; }
+.fz b { font-weight: 600; } .fz small { display: block; font-size: 14px; color: var(--inchiostro-2); } .prog { display: flex; gap: 2px; } .prog i { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; font: 600 10px/1 var(--font-testo); color: var(--inchiostro-3); }
+.prog .si { background: var(--accento-velo); color: var(--accento-testo); } .uno .prog .si { background: var(--accento); color: var(--su-accento); } .fuori b, .fuori .da { color: var(--inchiostro-3); text-decoration: line-through; text-decoration-thickness: 1px; }
+.modi { display: flex; gap: 3px; } .modi i { width: 19px; height: 19px; border-radius: 10px; display: grid; place-items: center; font: 600 10px/1 var(--font-testo); color: var(--inchiostro-3); } .modi .si { background: var(--inchiostro); color: var(--carta); }
+.blocco { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(3, minmax(0, 1fr)); gap: 6px 24px; padding: 14px 0; border-top: 1px solid var(--linea); font-size: 15px; } .blocco.due { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); } .blocco b { font-weight: 600; } .blocco small { display: block; font-size: 14px; color: var(--inchiostro-2); } .blocco.capo { border: 0; font-weight: 600; padding-bottom: 6px; } .blocco em { display: none; }
+@media (max-width: 860px) { .fz { grid-template-columns: minmax(0, 1fr) auto; } .fz > :first-child, .fz > .da { grid-column: 1 / -1; } .blocco, .blocco.due { grid-template-columns: minmax(0, 1fr); } .blocco.capo { display: none; } .blocco em { display: block; font: 600 13px/1.4 var(--font-testo); } .scelte button { height: 44px; border-radius: 22px; } }
+</style></head><body>
+<header class="dentro"><h1>Diapason blocco per blocco</h1><p class="apre">Dieci programmi di musica guardati funzione per funzione, e che cosa ne facciamo noi. È una proposta del 22 dicembre 2026: ogni riga si può spostare da «tieni» a «fuori» e viceversa.</p></header>
+<nav><div class="dentro"><a href="#disegni">I disegni</a><a href="#blocchi">I nostri blocchi</a><a href="#liste">Le liste affiancate</a></div></nav>
+<main class="dentro">
+<section id="disegni" style="padding-top:26px"><div class="scelte" id="quale"></div><p class="apre" id="che"></p><div class="palco"><div id="scena"></div></div></section>
+<section id="blocchi"><h2>I nostri blocchi</h2><p class="apre">Ogni blocco è scritto nella versione completa; Semplice e Avanzata ne mostrano meno. Il brano è lo stesso in tutte e tre le modalità.</p><div id="b"></div></section>
+<section id="liste"><h2>Le liste affiancate</h2><p class="apre">Un quadretto acceso vuol dire che quel programma ce l'ha; pieno di colore, che ce l'hanno solo in uno o due. S, A, P: in quale modalità si vede da noi.</p><div class="scelte" id="f"></div><p id="conto" style="color:var(--inchiostro-2)" aria-live="polite"></p><div id="l"></div></section>
+<footer>Pro Tools, Logic, REAPER e GarageBand vengono dalle pagine ufficiali che si sono potute leggere. Per gli altri sei è stata letta solo qualche pagina di guida: chi ha che cosa va ricontrollato prima di scrivere il comportamento di un blocco. Nomi e brani nei disegni sono inventati.</footer>
+</main>
+<script src="icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script><script src="diapason-video.js"></script><script src="diapason-master.js"></script>
+<script>{
+const $ = s => document.querySelector(s), scura = matchMedia('(prefers-color-scheme: dark)'), t = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const VISTE = [
+  [registraS, 'Registra, Semplice', 'Il testo da cantare e sotto le prove. Si passa l\'evidenziatore sulle parole: verde piace, giallo così così, rosso no. Sopra, il brano intero in piccolo.'],
+  [proveSopra, 'Le prove sopra il banco', 'Le stesse prove si alzano sopra tutta l\'interfaccia; dietro le tracce restano dove sono. Da qui si abbassano nel pannello sotto o si allargano a finestra intera.'],
+  [cartellaP, 'Le prove, una cartella', 'Chiusa è una traccia sola. Tenendo premuto un blocco si sfogliano le prove di quella frase; aperta, si scelgono i blocchi che formano la voce unica.'],
+  [registraB, 'Registra, Pro', 'Gli ingressi a sinistra, le prove aperte sotto la voce, la cuffia di ognuno a destra. Il corallo è solo ciò che si registra adesso.'],
+  [t => creaS(t), 'Crea, Semplice', 'Le tracce del brano e, sotto, lo strumento da suonare col suo disegno.'],
+  [t => sottoS(t, ['piano', 'basso', 'archi', 'batteria', 'note', 'passi']), 'Gli strumenti, Semplice', 'Tasti, corde a distanze vere, tamburi visti dall\'alto; poi le note della sola scala e i passi col batterista.'],
+  [bancoPro, 'Crea, Pro', 'Ogni cosa detta una volta sola: le tracce sono nome e livello, i numeri stanno tutti a destra.'],
+  [giriB, 'I giri accanto al brano', 'Stesse tracce, stesse altezze. La freccia riporta al brano la traccia che sta suonando un giro.'],
+  [bancoMontato, 'Montare', 'Effetti e mandate dentro le tracce, la voce da vicino, il mixer sotto.'],
+  [t => [1, 2, 3, 4, 5].map(v => vistaSotto(t, v)).join('<div style="height:20px"></div>'), 'Il pannello sotto', 'Spartito, passi, suono, prove, mixer: stesso posto e stessa testata.'],
+  [mixaS, 'Mixa, Semplice', 'Un cursore a testa, la sala e l\'eco; a destra quattro caratteri per tutto il brano.'],
+  [mixaB, 'Mixa, Pro', 'Effetti e mandate nel loro vano, col posto per il prossimo sempre in vista. Sopra il volume del brano, a destra il canale scelto.'],
+  [videoF, 'Il video, flottante', 'Il filmato sopra il banco. I tagli diventano linee sulle tracce; la linea ambra arriva al prossimo punto da colpire.'],
+  [videoFisso, 'Il video, agganciato', 'La disposizione «Immagini»: il filmato, i punti da colpire e il tempo del brano che ne prende di più.'],
+  [videoPosti, 'Dove sta il video', 'Sei posti per la stessa finestra: vale per ogni pannello che si stacca.'],
+  [videoOpzioni, 'Le opzioni del video', 'Tutte, con quello che c\'è dentro ogni menu.'],
+  [videoSchermo, 'Il video per chi suona', 'Sul secondo schermo o al televisore: solo l\'immagine e i segnali, leggibili da lontano.'],
+  [videoS, 'Il video, Semplice', 'Trascini un filmato e compare nell\'angolo, col suo volume.'],
+  [masterB, 'Rifinire il brano', 'La fascia è un brano di riferimento, il pieno è il tuo: l\'ambra dice dove esci. A destra la larghezza, dai bassi all\'aria; sotto, come arriverà a chi ascolta.'],
+  [discoB, 'Il disco', 'I brani in fila coi loro silenzi. Se cambi il mix di uno, qui si rifà da solo.'],
+  [consegnaB, 'La consegna', 'Le parti in riga, i mix in colonna, un punto dove le vuoi. Il conto dei file si vede prima.'],
+  [condividiS, 'Condividi, Semplice', 'Prima e dopo a volume pari, poi quattro modi di mandare la canzone.'],
+  [t => bancoPagine(t), 'Lo spartito a pagine', 'Un modo di vedere le stesse note, quando serve. La carta resta chiara anche di sera.']];
+const P10 = { PT: 'Pro Tools', LG: 'Logic', AB: 'Ableton', BW: 'Bitwig', FL: 'FL Studio', S1: 'Studio One', RS: 'Reason', CW: 'Cakewalk', RP: 'REAPER', GB: 'GarageBand' };
+let v = 0, chi = '', da = '', modo = '', aree = [];
+const bot = (k, x, n, si) => '<button data-' + k + '="' + x + '" aria-pressed="' + !!si + '">' + n + '</button>';
+const misura = () => { const p = $('.palco'), q = $('#scena'), k = Math.max(.42, Math.min(1, (p.clientWidth - 16) / q.offsetWidth)); q.style.transform = 'scale(' + k + ')'; p.style.height = q.offsetHeight * k + 40 + 'px'; };
+const disegno = () => { $('#quale').innerHTML = VISTE.map(([, n], i) => bot('v', i, n, i === v)).join(''); $('#che').textContent = VISTE[v][2]; $('#scena').innerHTML = VISTE[v][0](document.body.dataset.theme === 'giorno' ? 'giorno' : 'notte'); misura(); };
+const tema = () => { const d = document.documentElement.dataset.theme; document.body.dataset.theme = (d === 'dark' || d !== 'light' && scura.matches) ? 'sera' : 'giorno'; disegno(); };
+const lista = () => {
+  $('#f').innerHTML = Object.entries(P10).map(([k, n]) => bot('chi', k, n, chi === k)).join('') + '<span style="flex-basis:100%"></span>' + [['speciale', 'Solo di uno o due'], ['tieni', 'Tieni'], ['unisci', 'Unisci'], ['fuori', 'Fuori']].map(([k, n]) => bot('da', k, n, da === k)).join('') + [['S', 'Semplice'], ['A', 'Avanzata'], ['P', 'Pro']].map(([k, n]) => bot('modo', k, n, modo === k)).join('');
+  let n = 0; const h = aree.map(([nome, righe]) => { const r = righe.filter(x => (!chi || x.p.includes(chi)) && (!da || x.k === da || x.da.startsWith(da)) && (!modo || x.m.includes(modo))); n += r.length;
+    return r.length ? '<h3>' + t(nome) + '</h3>' + r.map(x => '<div class="fz' + (x.k === 'speciale' ? ' uno' : '') + (x.da.startsWith('fuori') ? ' fuori' : '') + '"><div><b>' + t(x.f) + '</b><small>' + t(x.s) + '</small></div><div class="prog">' + Object.entries(P10).map(([k, y]) => '<i title="' + y + '"' + (x.p.includes(k) ? ' class="si"' : '') + '>' + k + '</i>').join('') + '</div><div class="da">' + t(x.b) + '<small>' + t(x.da) + '</small></div><div class="modi">' + [...'SAP'].map(k => '<i' + (x.m.includes(k) ? ' class="si"' : '') + '>' + k + '</i>').join('') + '</div></div>').join('') : ''; }).join('');
+  $('#l').innerHTML = h || '<p>Niente, con questi filtri.</p>'; $('#conto').textContent = n + ' funzioni'; };
+const celle = r => r.split('|').slice(1, -1).map(x => x.trim()), corpo = s => s.split('\n').filter(r => r.startsWith('|')).slice(2).map(celle);
+fetch('censimento.md').then(r => r.text()).then(md => {
+  const parti = md.split(/^## /m).slice(1), noi = parti.find(p => p.startsWith('I nostri blocchi')).split('**Comuni con Moviola**');
+  aree = parti.filter(p => /^\d/.test(p)).map(p => [p.split('\n')[0], corpo(p).map(([f, s, d, k, b, dn, m]) => ({ f, s, p: d === 'tutti' ? Object.keys(P10) : d.split(' '), k, b, da: dn, m }))]);
+  $('#b').innerHTML = '<div class="blocco capo"><span>Di Diapason</span><span>Semplice</span><span>Avanzata</span><span>Pro</span></div>' + corpo(noi[0]).map(([n, c, ...m]) => '<div class="blocco"><div><b>' + t(n) + '</b><small>' + t(c) + '</small></div>' + m.map((x, i) => '<div><em>' + ['Semplice', 'Avanzata', 'Pro'][i] + '</em>' + (x === '—' ? '<span style="color:var(--inchiostro-3)">Non c\'è</span>' : t(x)) + '</div>').join('') + '</div>').join('') +
+    '<h3>Comuni con Moviola: che cosa serve in più qui</h3>' + corpo(noi[1]).map(([n, c]) => '<div class="blocco due"><b>' + t(n) + '</b><div>' + t(c) + '</div></div>').join('');
+  lista(); document.documentElement.dataset.pronto = '1'; }).catch(e => { $('#l').textContent = 'L\'elenco non si è caricato: ricarica la pagina.'; });
+document.addEventListener('click', e => { const b = e.target.closest('.scelte button'); if (!b) return; const d = b.dataset; if (d.v) { v = +d.v; return disegno(); } if (d.chi) chi = chi === d.chi ? '' : d.chi; if (d.da) da = da === d.da ? '' : d.da; if (d.modo) modo = modo === d.modo ? '' : d.modo; lista(); });
+tema(); scura.addEventListener('change', tema); new MutationObserver(tema).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); const ro = new ResizeObserver(misura); ro.observe($('.palco'));
+}</script></body></html>

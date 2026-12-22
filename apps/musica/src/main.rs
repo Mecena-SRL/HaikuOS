@@ -1,6 +1,7 @@
 //! Musica isolata (ring 3 / EL0): album, artisti, brani e filmati della raccolta Musica (permesso
 //! «Musica», `File` op 6). L'app tiene la coda e la posizione; copertine e fotogrammi li disegna
-//! il sistema per handle e il brano in corso lo dice al Centro di controllo (`File` op 14).
+//! il sistema per handle; il player in fondo è del sistema (record 12): l'app gli dice cosa suona
+//! (`File` op 14) e riceve i suoi tasti.
 #![no_std]
 #![no_main]
 
@@ -19,18 +20,21 @@ fn wh() -> u16 {
     unsafe { (*core::ptr::addr_of!(AREA)).1 }
 }
 const K_SYS: u32 = 0x8000_0000;
-const TOP: u16 = 52;
-const BAR: u16 = 72;
+/// `K_SYS | SYS_VAI | centesimi`: il punto del brano scelto sul player.
+const SYS_VAI: u32 = 1 << 29;
 const ROW: u16 = 40;
+/// Altezza dell'intestazione dell'album: copertina, nome, artista, durata e «Riproduci».
+const ALBUM: u16 = 156;
 const MAX: usize = 512;
-/// Viste: Album, Artisti, Brani, Video.
-const VIEWS: [&str; 4] = ["Album", "Artisti", "Brani", "Video"];
+/// Viste: Album, Artisti, Brani, Video, nel titolo coi loro segni (`SEGNI` del sistema, più 12).
+const VIEWS: [(&str, u8); 4] = [("Album", 42), ("Artisti", 27), ("Brani", 43), ("Video", 44)];
 const M_PLAY: u32 = 20;
 const M_NEXT: u32 = 21;
 const M_PREV: u32 = 22;
 const M_SHUF: u32 = 23;
 const M_REP: u32 = 24;
-// Comandi del Centro di controllo: `KEY_MENU | 0xFD00 | cmd` (1 play/pausa, 2 avanti, 3 indietro).
+const M_BACK: u32 = 25;
+// Tasti del player del sistema: `KEY_MENU | 0xFD00 | cmd` (1 play/pausa, 2 avanti, 3 indietro, 4 casuale, 5 ripeti).
 
 #[repr(C)]
 struct Out {
@@ -92,8 +96,12 @@ struct App {
     repeat: bool,
     /// Il sistema va avvisato del brano.
     tell: bool,
-    /// Un video aperto occupa tutta l'area sopra il player.
+    /// Un video aperto: lo mostra il sistema (record 13).
     watching: bool,
+    /// Le frecce hanno scelto: la voce si vede.
+    kbd: bool,
+    /// Un file appena dato, da cercare nella raccolta riletta (0 = nessuno).
+    open: u16,
 }
 
 static mut APP: App = App {
@@ -116,6 +124,8 @@ static mut APP: App = App {
     repeat: false,
     tell: false,
     watching: false,
+    kbd: false,
+    open: 0,
 };
 
 /// Legge la raccolta a pezzi da 4 KB finché il sistema ne dà.
@@ -229,9 +239,13 @@ impl App {
     fn cols(&self) -> usize {
         ((ww().saturating_sub(24)) / (self.cell() + 16)).max(1) as usize
     }
+    /// Dove cominciano le voci: sotto l'intestazione dell'album, se è aperto.
+    fn y0(&self) -> u16 {
+        if self.cards() { 12 } else if self.album.is_some() && wh() > 2 * ALBUM { ALBUM } else { 6 }
+    }
     /// Quante voci stanno in vista (righe o file di copertine).
     fn fit(&self) -> usize {
-        let h = wh() - TOP - BAR;
+        let h = wh() - self.y0();
         if self.cards() {
             (h / (self.cell() + 48)).max(1) as usize * self.cols()
         } else {
@@ -270,48 +284,58 @@ impl App {
         }
         (self.playing, self.tell) = (!self.playing && self.nq > 0, true);
     }
+    /// Ascolta (o guarda) il file dato dal sistema.
+    fn listen(&mut self, h: u16) {
+        if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
+            (self.view, self.album) = (if tracks()[i].video { 3 } else { 2 }, None);
+            self.filter();
+            if let Some(p) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
+                self.sel = p;
+                self.play(p);
+            }
+        }
+    }
     /// Un tasto o un comando del sistema.
     fn key(&mut self, k: u32) {
         if k & K_SYS != 0 {
-            if k & 0x0F00_0000 == 0 {
+            if k & SYS_VAI != 0 {
+                (self.pos, self.tell) = ((k & 0xFF_FFFF) * 10, true);
+            } else if k & 0x0F00_0000 == 0 {
                 // SAFETY: un solo thread per app.
                 unsafe { *core::ptr::addr_of_mut!(AREA) = (((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16) };
             }
             return;
         }
         if k & 0xF800_0000 == K_OPEN {
-            // File dato dal sistema: si ascolta, se è nella raccolta.
-            let h = (k & 0xFFFF) as u16;
-            if let Some(i) = tracks()[..self.n].iter().position(|t| t.h == h) {
-                (self.view, self.album) = (if tracks()[i].video { 3 } else { 2 }, None);
-                self.filter();
-                if let Some(p) = self.list[..self.shown].iter().position(|&j| j as usize == i) {
-                    (self.sel, self.top) = (p, p);
-                    self.play(p);
-                }
-            }
+            self.open = (k & 0xFFFF) as u16;
             return;
         }
         let k = match k {
             0x4000_FD01 => K_MENU | M_PLAY,
             0x4000_FD02 => K_MENU | M_NEXT,
             0x4000_FD03 => K_MENU | M_PREV,
+            0x4000_FD04 => K_MENU | M_SHUF,
+            0x4000_FD05 => K_MENU | M_REP,
             32 => K_MENU | M_PLAY,
             110 => K_MENU | M_NEXT,
             112 => K_MENU | M_PREV,
             115 => K_MENU | M_SHUF,
             114 => K_MENU | M_REP,
+            // Alt+1..4: le viste.
+            0x0200_0031..=0x0200_0034 => K_MENU | (k & 0xF),
             _ => k,
         };
         let last = self.items().saturating_sub(1);
+        self.kbd |= matches!(k, K_LEFT | K_RIGHT | K_UP | K_DOWN | K_PGUP | K_PGDN | K_HOME | K_END);
         match k {
             _ if k == K_MENU | M_PLAY => self.toggle(),
             _ if k == K_MENU | M_NEXT => self.step(1),
             _ if k == K_MENU | M_PREV => self.step(-1),
             _ if k == K_MENU | M_SHUF => (self.shuffle, self.tell) = (!self.shuffle, true),
             _ if k == K_MENU | M_REP => (self.repeat, self.tell) = (!self.repeat, true),
+            _ if k == K_MENU | M_BACK => self.back(),
             _ if k & K_MENU != 0 && (k & 0xFF) as usize <= VIEWS.len() && k & 0xFF > 0 => {
-                (self.view, self.album) = ((k & 0xFF) as usize - 1, None);
+                (self.view, self.album, self.watching) = ((k & 0xFF) as usize - 1, None, false);
                 self.filter();
             }
             9 => {
@@ -319,14 +343,7 @@ impl App {
                 self.filter();
             }
             13 if self.items() > 0 => self.pick(self.sel),
-            27 => {
-                if self.watching {
-                    (self.watching, self.playing, self.tell) = (false, false, true);
-                } else if self.album.is_some() {
-                    self.album = None;
-                    self.filter();
-                }
-            }
+            27 => self.back(),
             K_LEFT => self.sel = self.sel.saturating_sub(1),
             K_RIGHT => self.sel = (self.sel + 1).min(last),
             K_UP => self.sel = self.sel.saturating_sub(if self.cards() { self.cols() } else { 1 }),
@@ -336,6 +353,15 @@ impl App {
             K_HOME => self.sel = 0,
             K_END => self.sel = last,
             _ => {}
+        }
+    }
+    /// Chiude il video, o torna agli album.
+    fn back(&mut self) {
+        if self.watching {
+            (self.watching, self.playing, self.tell) = (false, false, true);
+        } else if self.album.is_some() {
+            self.album = None;
+            self.filter();
         }
     }
     /// Invio o clic: apre l'album, o suona il brano.
@@ -349,46 +375,25 @@ impl App {
         }
     }
     fn click(&mut self, x: u16, y: u16) {
-        if y < TOP {
-            if let Some(v) = (x >= 12).then(|| ((x - 12) / 112) as usize).filter(|&v| v < VIEWS.len()) {
-                (self.view, self.album, self.watching) = (v, None, false);
-                self.filter();
+        self.kbd = false;
+        let y0 = self.y0();
+        if y < y0 {
+            // «Riproduci» nell'intestazione dell'album.
+            if y0 == ALBUM && (152..272).contains(&x) && (102..136).contains(&y) && self.shown > 0 {
+                self.play(0);
             }
-            return;
-        }
-        if y >= wh() - BAR {
-            // Player: indietro, suona, avanti; la barra sposta la posizione.
-            let (cx, w) = (ww() / 2, ww().saturating_sub(48));
-            if y < wh() - BAR + 44 {
-                match (x as i32 - cx as i32) / 48 {
-                    -2 | -1 if x < cx - 24 => self.step(-1),
-                    0 if x >= cx - 24 && x < cx + 24 => self.toggle(),
-                    _ if x >= cx + 24 && x < cx + 72 => self.step(1),
-                    _ => {}
-                }
-            } else if let Some(t) = self.now() {
-                let f = (x.saturating_sub(24)).min(w) as u32;
-                self.pos = (t.secs as u32 * 1000) / w.max(1) as u32 * f;
-                self.tell = true;
-            }
-            return;
-        }
-        if self.watching {
             return;
         }
         let (n, fit) = (self.items(), self.fit());
         let i = if self.cards() {
             let c = self.cell() + 16;
-            self.top + ((y - TOP) / (self.cell() + 48)) as usize * self.cols() + (x.saturating_sub(16) / c) as usize
+            self.top + ((y - y0) / (self.cell() + 48)) as usize * self.cols() + (x.saturating_sub(16) / c) as usize
         } else {
-            self.top + ((y - TOP) / ROW) as usize
+            self.top + ((y - y0) / ROW) as usize
         };
         if i < n && i < self.top + fit {
-            let again = self.sel == i;
             self.sel = i;
-            if again || !self.cards() {
-                self.pick(i);
-            }
+            self.pick(i);
         }
     }
 }
@@ -402,32 +407,37 @@ fn mmss(b: &mut [u8], ms: u32) -> usize {
 }
 
 fn paint(d: &mut Cmds, a: &App) {
-    for (i, v) in VIEWS.iter().enumerate() {
-        d.button_h(12 + i as u16 * 112, 8, 104, 32, v.as_bytes(), i == a.view);
+    if a.watching && a.now().is_some() {
+        return; // Il video lo mostra il sistema.
     }
-    if let (Some(al), true) = (a.album, a.view == 0) {
-        d.text_st(0, 16, ww() - 16, 0, T_TEXT, 2 | 4, txt(al));
+    let y0 = a.y0();
+    if y0 == ALBUM && a.shown > 0 {
+        let t = a.tr(0);
+        d.image(16, 16, 120, 120, t.h, 10, false);
+        d.text_st(152, 18, ww() - 168, 20, T_TEXT, 1 | 4 | 8, txt(t.album));
+        d.text_st(152, 48, ww() - 168, 0, T_TEXT2, 4 | 8, txt(t.artist));
+        let secs: u32 = (0..a.shown).map(|k| a.tr(k).secs as u32).sum();
+        let mut b = [0u8; 40];
+        let mut i = num(&mut b, 0, a.shown as u32, 1);
+        b[i..i + 10].copy_from_slice(" brani · ".as_bytes());
+        i = num(&mut b, i + 10, (secs + 30) / 60, 1);
+        b[i..i + 4].copy_from_slice(b" min");
+        d.text_st(152, 70, 0, 12, T_TEXT3, 0, &b[..i + 4]);
+        d.button_h(152, 104, 120, 32, b"Riproduci", true);
     }
-    let h = wh() - TOP - BAR;
     if a.denied {
-        d.text(0, 200, ww(), 1, T_TEXT, true, b"Musica non vede la tua musica");
-        d.text(0, 240, ww(), 0, T_TEXT2, false, "Concedi «Musica» in Impostazioni › Privacy e permessi.".as_bytes());
-    } else if a.watching && a.now().is_some() {
-        let t = a.now().unwrap_or(&NONE);
-        let (vw, vh) = (ww() - 32, h - 16);
-        let k = (vw as u32 * 9).min(vh as u32 * 16) / 16;
-        let (w, hh) = ((k * 16 / 9) as u16, k as u16);
-        d.rect((ww() - w) / 2 - 1, TOP + 7, w + 2, hh + 2, 8, T_TEXT);
-        d.frame((ww() - w) / 2, TOP + 8, w, hh, t.h, 8, a.pos);
+        d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 25, "Musica non vede la tua musica", "Concedi «Musica» in Impostazioni › Privacy e permessi.");
     } else if a.items() == 0 {
-        d.text(0, 200, ww(), 1, T_TEXT2, false, b"Niente qui");
+        d.vuoto([0, y0, ww(), wh().saturating_sub(y0)], 31, "Niente qui", "");
     } else if a.cards() {
         let (c, cols) = (a.cell(), a.cols());
         for i in a.top..(a.top + a.fit()).min(a.items()) {
             let (r, col) = ((i - a.top) / cols, (i - a.top) % cols);
-            let (x, y, t) = (16 + col as u16 * (c + 16), TOP + r as u16 * (c + 48), a.tr(a.item(i)));
-            if i == a.sel {
-                d.rect(x - 4, y - 4, c + 8, c + 8, 12, T_ACCENT);
+            let (x, y, t) = (16 + col as u16 * (c + 16), y0 + r as u16 * (c + 48), a.tr(a.item(i)));
+            if i == a.sel && a.kbd {
+                // L'anello del fuoco: 2 di luce, staccato di 2.
+                d.rect(x - 4, y - 4, c + 8, c + 8, 10, T_ACCENT);
+                d.rect(x - 2, y - 2, c + 4, c + 4, 8, T_WINDOW);
             }
             d.image(x, y, c, c, t.h, 6, false);
             d.text_st(x, y + c + 6, c, 0, T_TEXT, 1 | 4 | 8, txt(t.album));
@@ -435,54 +445,53 @@ fn paint(d: &mut Cmds, a: &App) {
         }
     } else {
         for i in a.top..(a.top + a.fit()).min(a.shown) {
-            let (y, t) = (TOP + (i - a.top) as u16 * ROW, a.tr(i));
+            let (y, t) = (y0 + (i - a.top) as u16 * ROW, a.tr(i));
             let on = a.now().is_some_and(|n| n.h == t.h);
-            if i == a.sel {
+            if i == a.sel && a.kbd {
                 d.rect(6, y, ww() - 12, ROW - 2, 6, T_SEL);
             }
-            d.image(14, y + 3, ROW - 8, ROW - 8, t.h, 3, false);
             let tc = if on { T_ACCENT } else { T_TEXT };
-            d.text_st(ROW + 20, y + 10, ww() * 45 / 100 - ROW, 0, tc, 1 | 4 | 8, txt(t.title));
-            d.text_st(ww() * 45 / 100 + 20, y + 11, ww() * 25 / 100, 12, T_TEXT2, 4 | 8, txt(t.artist));
-            d.text_st(ww() * 70 / 100 + 20, y + 11, ww() * 20 / 100, 12, T_TEXT2, 4 | 8, txt(t.album));
             let mut b = [0u8; 8];
+            if a.album.is_some() {
+                // Nella scheda dell'album copertina e artista sono già in alto: qui il numero.
+                let e = num(&mut b, 0, i as u32 + 1, 1);
+                d.text_st(14, y + 11, ROW - 8, 12, T_TEXT3, 4, &b[..e]);
+                d.text_st(ROW + 20, y + 10, ww() - ROW - 100, 0, tc, 4 | 8, txt(t.title));
+            } else {
+                d.image(14, y + 3, ROW - 8, ROW - 8, t.h, 6, false);
+                d.text_st(ROW + 20, y + 10, ww() * 45 / 100 - ROW, 0, tc, 4 | 8, txt(t.title));
+                d.text_st(ww() * 45 / 100 + 20, y + 11, ww() * 25 / 100, 12, T_TEXT2, 4 | 8, txt(t.artist));
+                d.text_st(ww() * 70 / 100 + 20, y + 11, ww() * 20 / 100, 12, T_TEXT2, 4 | 8, txt(t.album));
+            }
             let e = mmss(&mut b, t.secs as u32 * 1000);
             d.text_st(ww() - 60, y + 11, 0, 12, T_TEXT2, 0, &b[..e]);
         }
     }
-    player(d, a);
-}
-
-/// Barra in fondo: copertina, titolo, comandi, posizione.
-fn player(d: &mut Cmds, a: &App) {
-    let y = wh() - BAR;
-    d.rect(0, y, ww(), 1, 0, T_SEP);
-    let Some(t) = a.now() else {
-        return d.text(0, y + 28, ww(), 0, T_TEXT2, false, "Scegli un brano".as_bytes());
-    };
-    d.image(14, y + 6, 40, 40, t.h, 4, false);
-    d.text_st(64, y + 8, ww() / 2 - 130, 0, T_TEXT, 1 | 4 | 8, txt(t.title));
-    d.text_st(64, y + 28, ww() / 2 - 130, 12, T_TEXT2, 4 | 8, txt(t.artist));
-    let cx = ww() / 2;
-    d.sym(cx - 72, y + 8, 28, 18, T_TEXT);
-    d.sym(cx - 14, y + 8, 28, if a.playing { 13 } else { 26 }, T_ACCENT);
-    d.sym(cx + 44, y + 8, 28, 23, T_TEXT);
-    let w = ww() - 48;
-    d.rect(24, y + 52, w, 4, 2, T_SEP);
-    let dur = (t.secs as u32 * 1000).max(1);
-    d.rect(24, y + 52, (w as u32 * a.pos.min(dur) / dur) as u16, 4, 2, T_ACCENT);
-    let mut b = [0u8; 8];
-    let e = mmss(&mut b, a.pos);
-    d.text(24, y + 58, 0, 12, T_TEXT3, false, &b[..e]);
-    let e = mmss(&mut b, dur);
-    d.text_st(ww() - 24 - 40, y + 58, 0, 12, T_TEXT3, 0, &b[..e]);
 }
 
 fn declare(d: &mut Cmds, a: &App) {
     d.sys();
+    d.player();
+    if a.watching {
+        d.watch();
+    }
+    // Nel titolo quel che suona, o l'album aperto.
+    if let Some(t) = a.now().filter(|_| a.playing || a.watching) {
+        d.page(txt(t.title));
+    } else if let Some(al) = a.album {
+        d.page(txt(al));
+    }
+    // Nel titolo le viste; dentro un album o un video, «Indietro».
+    if a.watching || a.album.is_some() {
+        d.verb(M_BACK as u16, 0, 4, b"Esc", b"Indietro");
+    } else {
+        for (i, v) in VIEWS.iter().enumerate() {
+            d.verb(i as u16 + 1, if i == a.view { 2 } else { 0 }, v.1, &[b'A', b'l', b't', b' ', b'1' + i as u8], v.0.as_bytes());
+        }
+    }
     d.menu(b"Vista");
     for (i, v) in VIEWS.iter().enumerate() {
-        d.item(i as u16 + 1, if i == a.view { 2 } else { 0 }, b"", v.as_bytes());
+        d.item(i as u16 + 1, if i == a.view { 2 } else { 0 }, &[b'A', b'l', b't', b' ', b'1' + i as u8], v.0.as_bytes());
     }
     d.sep();
     d.item(M_PLAY as u16, (a.shown == 0 && a.nq == 0) as u8, b"Spazio", if a.playing { b"Pausa" } else { b"Riproduci" });
@@ -519,7 +528,7 @@ extern "C" fn _start() -> ! {
         if a.tell {
             // Brano e stato al Centro di controllo (`File` op 14): h 0 = nessuno.
             a.tell = false;
-            let (h, p) = (a.now().map_or(0, |t| t.h), a.playing as u8);
+            let (h, p) = (a.now().map_or(0, |t| t.h), a.playing as u8 | (a.shuffle as u8) << 1 | (a.repeat as u8) << 2);
             let mut d = Cmds { b: &mut out.cmds, n: 0 };
             d.req16(14, h, b"", a.pos, &[p], &mut out.reply);
             d.file_wait(&mut out.reply);
@@ -543,18 +552,24 @@ extern "C" fn _start() -> ! {
                         (a.playing, a.pos, a.tell) = (false, 0, true);
                     }
                 }
-                // Si ridisegna ogni quarto di secondo (barra e barrette), il sistema lo sa ogni secondo.
-                dirty = a.pos / 250 != (a.pos - dt) / 250 || a.watching;
+                // Il tempo e il video li disegna il sistema, che lo sa ogni secondo.
                 if ms.wrapping_sub(a.told) >= 1000 {
                     a.tell = true;
                 }
             }
             continue;
         };
-        if k & CLICK != 0 {
+        if k & (K_SYS | CLICK) == CLICK {
             a.click(((k >> 12) & 0xFFF) as u16, (k & 0xFFF) as u16);
         } else {
             a.key(k);
+        }
+        if a.open != 0 {
+            // Può stare fuori dalla cartella Musica: la raccolta si rilegge con lui dentro.
+            a.n = 0;
+            load(a, out);
+            let h = core::mem::take(&mut a.open);
+            a.listen(h);
         }
         dirty = true;
     }

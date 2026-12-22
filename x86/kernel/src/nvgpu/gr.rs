@@ -265,7 +265,8 @@ fn launch(c: &super::Ce, g: &mut super::Ring, t: &Topo) -> Result<String, String
     kernels::splitmix_sum(&mut p);
     let (threads, params) = (128u32, [0x1234_5678, 0x9abc_def0, 100, 7, 600]);
     let mut code = alloc::vec![0u32; 8192];
-    let n = sm50::emit(&p, &mut code).map_err(|e| format!("traduzione: {:?}", e))?;
+    let prog = p.code().map_err(|e| format!("programma: {:?}", e))?;
+    let n = sm50::emit(prog, &mut code).map_err(|e| format!("traduzione: {:?}", e))?;
     // Memoria locale per la pila dei salti: 64 warp per SM, uno SM per TPC (`nvk_slm_area_ensure`).
     let per_tpc = (sm50::CRS as u64 * 64).next_multiple_of(0x8000);
     let tls = (per_tpc * t.tpc_total as u64).next_multiple_of(0x2_0000);
@@ -278,7 +279,7 @@ fn launch(c: &super::Ce, g: &mut super::Ring, t: &Topo) -> Result<String, String
     cb[(sm50::CB_BUFS / 4) as usize] = OUT as u32;
     cb[(sm50::CB_BUFS / 4) as usize + 1] = (OUT >> 32) as u32;
     let groups = threads.div_ceil(p.block);
-    let qmd = sm50::Launch { prog: 0, regs: sm50::regs(&p), block: p.block, groups, cbuf: CB }.qmd();
+    let qmd = sm50::Launch { prog: 0, regs: sm50::regs(prog), block: p.block, groups, cbuf: CB }.qmd();
     vram(r, CMP, OUT - CMP + out * 4, |a, o| {
         let o = CMP + o;
         let w = |s: &[u32], b: u64| s.get(((o - b) / 4) as usize).copied().unwrap_or(0);

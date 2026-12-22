@@ -363,7 +363,7 @@ impl H265Decoder {
                         }
                     }
                 };
-                self.out = Some(super::Frame { w: w as u32, h: h as u32, y, u, v, colors: Colors { matrix, full: sps.full_range }, key: cur.key, shown: true });
+                self.out = Some(super::Frame { w: w as u32, h: h as u32, y, u, v, colors: Colors { matrix, full: sps.full_range }, key: cur.key });
             }
         }
         self.dpb.push(DpbEntry { pic: Rc::new(cur.f.pic) });

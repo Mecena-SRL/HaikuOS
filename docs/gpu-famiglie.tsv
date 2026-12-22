@@ -1,0 +1,86 @@
+famiglia	marca	nome	anni	driver aperto (albero:percorso)	righe	licenza	firmware	traguardo	chip o ID
+Virtio	QEMU	virtio-gpu	2015-	linux:drivers/gpu/drm/virtio, mesa:src/gallium/drivers/virgl	17969	MIT 98%, GPL 1%	no	tutto	1
+Vmware	VMware	SVGA II e 3	1999-	linux:drivers/gpu/drm/vmwgfx, mesa:src/gallium/drivers/svga	136332	MIT 59%, GPL o MIT 40%	no	tutto	2
+Qxl	Red Hat	QXL	2009-	linux:drivers/gpu/drm/qxl	6589	MIT 86%, GPL 13%	no	schermo	1
+Vbox	Oracle	VirtualBox VBoxVGA	2007-	linux:drivers/gpu/drm/vboxvideo	2967	MIT 100%	no	schermo	1
+Bochs	QEMU	Bochs e VGA standard	2002-	linux:drivers/gpu/drm/tiny/bochs.c	838	GPL 100%	no	schermo	1
+Hyperv	Microsoft	Hyper-V	2008-	linux:drivers/gpu/drm/hyperv	1272	GPL 100%	no	schermo	1
+I810	Intel	i740, i810 e i815	1998-2001	linux:drivers/video/fbdev/i810, linux:drivers/video/fbdev/i740fb.c	5412	GPL 100%	no	schermo	8
+IntelGen2	Intel	Gen2, i830-i865	2002-2004	linux:drivers/gpu/drm/i915	425821	MIT 99%, GPL 0%	no	schermo	5
+IntelGen3	Intel	Gen3, GMA 900-3150	2004-2010	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/i915	439162	MIT 99%, GPL 0%	no	schermo	11
+IntelGen4	Intel	Gen4, GMA X3000-X4500	2006-2009	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/crocus, mesa:src/intel	1819277	MIT 99%, GPL 0%	no	tutto	13
+IntelGen5	Intel	Gen5, Ironlake	2010	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/crocus, mesa:src/intel	1819277	MIT 99%, GPL 0%	no	tutto	2
+IntelGen6	Intel	Gen6, HD 2000/3000	2011	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/crocus, mesa:src/intel	1819277	MIT 99%, GPL 0%	no	tutto	7
+IntelGen7	Intel	Gen7, HD 2500-5200	2012-2014	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/crocus, mesa:src/intel	1819277	MIT 99%, GPL 0%	no	tutto	70
+IntelGen8	Intel	Gen8, HD 5300-6200	2014-2016	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/iris, mesa:src/intel	1830371	MIT 99%, GPL 0%	no	tutto	28
+IntelGen9	Intel	Gen9, HD 500-UHD 630	2015-2021	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/iris, mesa:src/intel	1830371	MIT 99%, GPL 0%	no	tutto	93
+IntelGen11	Intel	Gen11, Iris Plus	2019-2021	linux:drivers/gpu/drm/i915, mesa:src/gallium/drivers/iris, mesa:src/intel	1830371	MIT 99%, GPL 0%	no	tutto	41
+IntelXe	Intel	Xe LP, Iris Xe	2020-2024	linux:drivers/gpu/drm/i915, linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1982596	MIT 99%, GPL 0%, GPL o MIT 0%	chiuso	tutto	71
+IntelXeHpg	Intel	Xe HPG e LPG, Arc A e Core Ultra 1	2022-2025	linux:drivers/gpu/drm/i915, linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1982596	MIT 99%, GPL 0%, GPL o MIT 0%	chiuso	tutto	51
+IntelXe2	Intel	Xe2 e Xe3, Arc B e Core Ultra 2-3	2024-	linux:drivers/gpu/drm/xe, mesa:src/gallium/drivers/iris, mesa:src/intel	1556775	MIT 99%, GPL o MIT 0%, GPL 0%	chiuso	tutto	48
+IntelSgx	Intel	Atom con PowerVR SGX	2008-2012	linux:drivers/gpu/drm/gma500	23323	GPL 63%, MIT 36%	no	schermo	32
+Mach64	ATI	Mach64 e 3D Rage	1994-2000	linux:drivers/video/fbdev/aty/atyfb_base.c, linux:drivers/video/fbdev/aty/mach64_accel.c	4441	GPL 100%	no	schermo	35
+Rage128	ATI	Rage 128	1998-2001	linux:drivers/video/fbdev/aty/aty128fb.c	2467	GPL 100%	no	schermo	47
+R100	ATI	R100 e R200, Radeon 7000-9250	2000-2004	linux:drivers/gpu/drm/radeon	195283	MIT 99%, GPL 0%, GPL o MIT 0%	no	schermo	40
+R300	ATI	R300-R500, Radeon 9500-X1950	2002-2007	linux:drivers/gpu/drm/radeon, mesa:src/gallium/drivers/r300	233178	MIT 99%, GPL 0%, GPL o MIT 0%	no	schermo	205
+R600	AMD	TeraScale, HD 2000-4000	2007-2009	linux:drivers/gpu/drm/radeon, mesa:src/gallium/drivers/r600	284998	MIT 99%, GPL 0%, GPL o MIT 0%	chiuso	tutto	132
+Evergreen	AMD	TeraScale 2 e 3, HD 5000-6000	2009-2012	linux:drivers/gpu/drm/radeon, mesa:src/gallium/drivers/r600	284998	MIT 99%, GPL 0%, GPL o MIT 0%	chiuso	tutto	172
+Gfx6	AMD	GCN 1, HD 7000	2012-2013	linux:drivers/gpu/drm/amd, linux:drivers/gpu/drm/radeon, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2245492	MIT 94%, GPL o MIT 4%, GPL 0%	chiuso	tutto	73
+Gfx7	AMD	GCN 2, R9 290	2013-2015	linux:drivers/gpu/drm/amd, linux:drivers/gpu/drm/radeon, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2245492	MIT 94%, GPL o MIT 4%, GPL 0%	chiuso	tutto	82
+Gfx8	AMD	GCN 3 e 4, RX 400-500	2014-2018	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	chiuso	tutto	58
+Gfx9	AMD	Vega e Ryzen	2017-2021	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	33
+Cdna	AMD	CDNA, Instinct MI	2020-	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	19
+Gfx10	AMD	RDNA 1, RX 5000	2019-2020	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	21
+Gfx103	AMD	RDNA 2, RX 6000 e Steam Deck	2020-2023	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	47
+Gfx11	AMD	RDNA 3, RX 7000	2022-	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	29
+Gfx12	AMD	RDNA 4, RX 9000	2025-	linux:drivers/gpu/drm/amd, mesa:src/gallium/drivers/radeonsi, mesa:src/amd	2050209	MIT 94%, GPL o MIT 5%, GPL 0%	firmato	tutto	3
+Riva	NVIDIA	Riva 128 e TNT	1997-1999	linux:drivers/video/fbdev/riva	6878	GPL 91%, MIT 8%	no	schermo	4
+Celsius	NVIDIA	GeForce 256-4	1999-2003	linux:drivers/gpu/drm/nouveau	226876	MIT 98%, GPL 1%, GPL o MIT 0%	no	schermo	11
+Rankine	NVIDIA	GeForce FX	2003-2004	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	no	schermo	5
+Curie	NVIDIA	GeForce 6 e 7	2004-2006	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	no	schermo	16
+Tesla	NVIDIA	Tesla, GeForce 8-300	2006-2010	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	no	tutto	14
+Fermi	NVIDIA	Fermi, GeForce 400-500	2010-2012	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	aperto	tutto	9
+Kepler	NVIDIA	Kepler, GeForce 600-700	2012-2014	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	aperto	tutto	8
+Maxwell1	NVIDIA	Maxwell 1, GTX 750	2014	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	aperto	tutto	2
+Maxwell	NVIDIA	Maxwell 2, GTX 900 e Tegra X1	2014-2016	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	firmato	tutto	4
+Pascal	NVIDIA	Pascal, GTX 1000	2016-2018	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	firmato	tutto	7
+Volta	NVIDIA	Volta	2017	linux:drivers/gpu/drm/nouveau, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	619715	MIT 99%, GPL 0%, GPL o MIT 0%	firmato	tutto	1
+Turing	NVIDIA	Turing, GTX 1600 e RTX 2000	2018-2020	linux:drivers/gpu/drm/nouveau, linux:drivers/gpu/nova-core, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	638953	MIT 96%, GPL 3%, GPL o MIT 0%	firmato	tutto	5
+Ampere	NVIDIA	Ampere e Ada, RTX 3000-4000	2020-2024	linux:drivers/gpu/drm/nouveau, linux:drivers/gpu/nova-core, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	638953	MIT 96%, GPL 3%, GPL o MIT 0%	firmato	tutto	11
+Blackwell	NVIDIA	Hopper e Blackwell, RTX 5000	2022-	linux:drivers/gpu/drm/nouveau, linux:drivers/gpu/nova-core, mesa:src/gallium/drivers/nouveau, mesa:src/nouveau	638953	MIT 96%, GPL 3%, GPL o MIT 0%	firmato	tutto	8
+TegraUlp	NVIDIA	GeForce ULP, Tegra 2-4	2010-2013	linux:drivers/gpu/drm/tegra	25987	GPL 95%, MIT 4%	no	schermo	0
+Adreno2	Qualcomm	Adreno 200-225	2008-2012	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	chiuso	tutto	0
+Adreno3	Qualcomm	Adreno 305-330	2012-2014	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	chiuso	tutto	0
+Adreno4	Qualcomm	Adreno 405-430	2014-2015	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	chiuso	tutto	0
+Adreno5	Qualcomm	Adreno 505-540	2016-2018	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	firmato	tutto	0
+Adreno6	Qualcomm	Adreno 605-690	2018-2023	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	firmato	tutto	0
+Adreno7	Qualcomm	Adreno 702-750 e X1	2022-	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	firmato	tutto	0
+Adreno8	Qualcomm	Adreno 810-840 e X2	2024-	linux:drivers/gpu/drm/msm/adreno, mesa:src/gallium/drivers/freedreno, mesa:src/freedreno	208470	MIT 85%, GPL 14%	firmato	tutto	0
+Utgard	ARM	Mali 300-470	2008-2016	linux:drivers/gpu/drm/lima, mesa:src/gallium/drivers/lima	31896	MIT 83%, GPL o MIT 14%, GPL 1%	no	schermo	0
+Midgard	ARM	Mali T600-T880	2012-2017	linux:drivers/gpu/drm/panfrost, mesa:src/gallium/drivers/panfrost, mesa:src/panfrost	354645	MIT 97%, GPL 2%	no	tutto	0
+Bifrost	ARM	Mali G31-G76	2016-2020	linux:drivers/gpu/drm/panfrost, mesa:src/gallium/drivers/panfrost, mesa:src/panfrost	354645	MIT 97%, GPL 2%	no	tutto	0
+Valhall	ARM	Mali G57-G78	2019-2022	linux:drivers/gpu/drm/panfrost, mesa:src/gallium/drivers/panfrost, mesa:src/panfrost	354645	MIT 97%, GPL 2%	no	tutto	0
+ValhallCsf	ARM	Mali G310-G925 e G1	2021-	linux:drivers/gpu/drm/panthor, linux:drivers/gpu/drm/tyr, mesa:src/gallium/drivers/panfrost, mesa:src/panfrost	370577	MIT 93%, GPL o MIT 6%	chiuso	tutto	0
+Rogue	Imagination	PowerVR Rogue, A e B	2014-	linux:drivers/gpu/drm/imagination, mesa:src/imagination	170593	MIT 80%, GPL o MIT 19%	chiuso	tutto	0
+Agx	Apple	AGX, M1 e M2	2020-2023	asahi:drivers/gpu/drm/asahi, mesa:src/gallium/drivers/asahi, mesa:src/asahi	92215	MIT 77%, GPL o MIT 22%	interno	tutto	0
+Agx3	Apple	AGX, M3 e dopo	2023-		0		interno	nome	0
+Vc4	Broadcom	VideoCore IV, Raspberry Pi 0-3	2012-2018	linux:drivers/gpu/drm/vc4, mesa:src/gallium/drivers/vc4	54352	MIT 56%, GPL 43%	no	tutto	0
+V3d	Broadcom	VideoCore VI e VII, Raspberry Pi 4-5	2019-	linux:drivers/gpu/drm/v3d, mesa:src/gallium/drivers/v3d, mesa:src/broadcom	103357	MIT 93%, GPL 6%	no	tutto	0
+Vivante	VeriSilicon	Vivante GC	2008-	linux:drivers/gpu/drm/etnaviv, mesa:src/gallium/drivers/etnaviv, mesa:src/etnaviv	104592	MIT 91%, GPL 8%	no	tutto	0
+Arise	Glenfly	Arise e Zhaoxin	2021-	deepin:drivers/gpu/drm/arise	167130	MIT 99%, GPL 0%	no	schermo	9
+Jingjia	Jingjia Micro	JM7200 e JM9	2018-	deepin:drivers/gpu/drm/mwv207	9900	GPL 100%	chiuso	schermo	2
+Loongson	Loongson	7A1000 e 7A2000	2017-	linux:drivers/gpu/drm/loongson	6431	GPL 100%	no	schermo	2
+Phytium	Phytium	X100 e E2000	2020-	deepin:drivers/gpu/drm/phytium	10975	GPL 100%	no	schermo	2
+Moore	Moore Threads	MTT S	2022-		0		chiuso	nome	0
+Cinesi	Lisuan, Sietium, Innosilicon	7G100, GenBu, Fantasy	2021-		0		chiuso	nome	0
+Maleoon	Huawei	Maleoon	2023-		0		chiuso	nome	0
+Xclipse	Samsung	Xclipse (RDNA)	2022-		0		firmato	nome	0
+Sm750	Silicon Motion	SM750-SM770	2011-	deepin:drivers/gpu/drm/smidrm	75600	GPL 100%	no	schermo	3
+Bmc	ASPEED e altri	schede dei server (BMC)	2002-	linux:drivers/gpu/drm/ast, linux:drivers/gpu/drm/mgag200, linux:drivers/gpu/drm/hisilicon/hibmc, deepin:drivers/gpu/drm/inspur	18476	GPL 60%, MIT 39%	no	schermo	15
+Matrox	Matrox	Millennium-G550	1995-2001	linux:drivers/video/fbdev/matrox	10258	GPL 100%	no	schermo	9
+Voodoo	3dfx	Voodoo	1996-2000	linux:drivers/video/fbdev/tdfxfb.c, linux:drivers/video/fbdev/sstfb.c	3375	GPL 100%	no	schermo	5
+S3	S3	Trio, ViRGE e Savage	1994-2003	linux:drivers/video/fbdev/s3fb.c, linux:drivers/video/fbdev/savage	5022	GPL 100%	no	schermo	38
+Sis	SiS	SiS 300-660 e XGI	1999-2005	linux:drivers/video/fbdev/sis	30832	GPL 100%	no	schermo	10
+Via	VIA	UniChrome e Chrome9	2002-2011	linux:drivers/video/fbdev/via, linux:drivers/video/fbdev/vt8623fb.c	12770	GPL 100%	no	schermo	13
+Trident	Trident	Blade e CyberBlade	1995-2002	linux:drivers/video/fbdev/tridentfb.c	1841	GPL 100%	no	schermo	21
+Vecchie	varie	altre schede PCI degli anni 90	1992-2003	linux:drivers/video/fbdev/cirrusfb.c, linux:drivers/video/fbdev/neofb.c, linux:drivers/video/fbdev/pm2fb.c, linux:drivers/video/fbdev/pm3fb.c, linux:drivers/video/fbdev/kyro, linux:drivers/video/fbdev/cyber2000fb.c, linux:drivers/video/fbdev/arkfb.c, linux:drivers/video/fbdev/chipsfb.c, linux:drivers/video/fbdev/asiliantfb.c, linux:drivers/video/fbdev/imsttfb.c, linux:drivers/video/fbdev/sm712fb.c, linux:drivers/video/fbdev/gxt4500.c, linux:drivers/video/fbdev/geode	24296	GPL 100%	no	schermo	44

@@ -534,8 +534,7 @@ fn isqrt(v: i64) -> i64 {
 }
 
 impl Vault {
-    /// Posizioni del grafo (molle sugli archi, repulsione fra tutte), solo interi: nessun float
-    /// (il kernel non ha SSE). Coordinate in un quadrato di circa ±1000; sempre le stesse per gli stessi dati.
+    /// Posizioni del grafo (molle sugli archi, repulsione fra tutte), solo interi. Coordinate in un quadrato di circa ±1000; sempre le stesse per gli stessi dati.
     pub fn layout(&self, iters: u32) -> Vec<(i32, i32)> {
         let n = self.notes.len();
         let edges = self.edges();

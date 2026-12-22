@@ -158,8 +158,7 @@ cargo run --release -- shot out.ppm 1280 800 start   # scene: start select check
   nell'heap. "Salva" scrive il PGN sulla seriale; "Carica" non è ancora possibile (manca il file
   system utente). Provato in QEMU: `x86/scripts/shots-chess.py` apre SCACCHI, gioca 1. e4 da
   tastiera, il motore risponde e il consiglio mostra la freccia (`screens/scacchi-qemu-1920x1080.png`).
-- **Lento in QEMU**: a 3840×2160 un fotogramma costa circa 0,3 s (emulazione senza accelerazione e
-  virgola mobile software del target `x86_64-unknown-none`). Su hardware reale **da verificare**.
+- **Lento in QEMU**: a 3840×2160 un fotogramma costa circa 0,3 s (emulazione senza accelerazione). Su hardware reale **da verificare**.
 - Il prototipo `gba/src/chess.rs` resta in `gui` (vecchia finestra SCACCHI e GBA); `sim/src/chess.rs`
   resta il prototipo del simulatore.
 - Il motore pensa in modo sincrono (fino al limite del livello): l'interfaccia è ferma in quel

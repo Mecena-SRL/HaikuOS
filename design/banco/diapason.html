@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Diapason: giri e brano</title>
+<!-- Proposta (Ivan 22/12/2026): dove stanno i giri rispetto al brano, dallo studio di docs/studio/diapason-censimento.md.
+     PAGINA=design/banco/diapason.html OUT=cartella node design/manuale/foto.js 2 [insieme giri motivi] -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css"><link rel="stylesheet" href="diapason-banco.css">
+</head><body>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script><script src="diapason-musica.js"></script><script src="diapason-banco.js"></script><script src="diapason-tre.js"></script><script src="diapason-video.js"></script><script src="diapason-master.js"></script>
+<script>
+document.body.insertAdjacentHTML('beforeend', [
+  ['momenti', 'Tre momenti, un brano solo', 'Creare, registrare, mixare: tre parole nel titolo, sempre lo stesso brano. A sinistra in Semplice, a destra in Pro.', '<div class="due-l">' + [['Crea', diapason('giorno', 'linea', 'semplice', 0), diapason('giorno', 'insieme', 'avanzata', 0)], ['Registra', registraSemplice('giorno'), registraPro('giorno')], ['Mixa', mixaSemplice('giorno'), mixaPro('giorno')]].map(([n, a, b]) => '<b>' + n + ', Semplice</b><b>' + n + ', Pro</b><div>' + a + '</div><div>' + b + '</div>').join('') + '</div>'],
+  ['insieme', 'Giri accanto al brano', 'Le stesse tracce: a sinistra le idee che si ripetono, a destra il brano. La freccia fra i due dice, traccia per traccia, chi sta suonando; un giro si porta nel brano trascinandolo.', diapason('giorno', 'insieme')],
+  ['giri', 'Solo i giri', 'La stessa finestra col brano chiuso: ogni colonna è una scena e parte a tempo.', diapason('giorno', 'giri')],
+  ['motivi', 'Motivi nel brano', 'Niente griglia: i motivi stanno in un elenco e si posano nel brano. Cambiandone uno cambia dovunque torna.', diapason('giorno', 'motivi')],
+  ['note-pro', 'Le note, Pro', 'L\'editor a tutta altezza: gli accordi del brano sopra, il basso in trasparenza, la forza e il tono sotto. A destra le note scelte: il caso, le ripetizioni e una trasformazione che si vede prima di applicarla.', diapasonNote('giorno')],
+  ['note-avanzata', 'Le note, Avanzata', 'Lo stesso editor sotto il brano, con gli attrezzi, la scala e una corsia sola.', diapason('giorno')],
+  ['crea-semplice', 'Crea, Semplice', 'Le stesse tracce con le note sotto. Solo le note della scala del brano, coi loro nomi: non se ne può scrivere una stonata. La forza è l\'intensità del colore.', diapason('giorno', 'linea', 'semplice', 0)],
+  ['crea-pro', 'Crea, Pro', 'Le idee a sinistra, il brano a destra, le note sotto.', diapason('giorno', 'insieme', 'avanzata', 0)],
+  ['registra-semplice', 'Registra, Semplice', 'Un pulsante, il testo, il volume. Gira finché canti e ogni giro è una prova.', registraSemplice('giorno')],
+  ['registra-pro', 'Registra, Pro', 'Le stesse tracce, con gli ingressi armati a sinistra, le prove aperte sotto la voce e la cuffia di ognuno a destra.', registraPro('giorno')],
+  ['mixa-semplice', 'Mixa, Semplice', 'Un cursore a testa, la sala e l\'eco; a destra quattro caratteri per tutto il brano.', mixaSemplice('giorno')],
+  ['mixa-pro', 'Mixa, Pro', 'Il mixer intero: effetti, mandate, ritorni, uscita. Sopra il volume del brano, a destra il canale scelto.', mixaPro('giorno')],
+  ['ritmo-pro', 'Il ritmo, Pro', 'Ogni riga un suono, lunga quanto vuole: oltre la sua fine torna da capo, in trasparenza. L\'altezza è la forza, le tacche sono ripetizioni, il tratteggio vuol dire forse. Una riga può muovere una manopola.', ritmoPro('giorno')],
+  ['ritmo-semplice', 'Il ritmo, Semplice', 'Il batterista suona da solo: sposti il pallino e i passi cambiano. Se ne tocchi uno diventa tuo, col punto, e lui lo lascia lì.', diapason('giorno', 'linea', RITMO_SEMPLICE, 0)],
+  ['suono-pro', 'Il suono, Pro', 'Sorgente, filtro, volume; sotto chi li muove, col suo colore attorno alla manopola; in fondo gli strati sulla tastiera.', suonoPro('giorno')],
+  ['suono-disegnato', 'Il suono, Semplice: ogni strumento col suo disegno', 'La batteria vista dall\'alto: tocchi il pezzo e suona. Scelto da Ivan il 22 dicembre 2026.', diapason('giorno', 'linea', suonoSemplice(1), 0)],
+  ['suono-uguale', 'Il suono, Semplice: gli strumenti fatti da altri', 'Finché non hanno un disegno restano coi riquadri.', diapason('giorno', 'linea', suonoSemplice(0), 0)],
+  ['strumenti', 'Tasti, chitarra, basso, archi', 'Ognuno come lo vede chi lo suona. Le note della scala portano il nome, così non se ne sbaglia una.', strumenti('giorno')],
+  ['accordi-pro', 'Gli accordi del brano, Pro', 'Una riga sopra le tracce. Si cambia un accordo, si sente e si vede che cosa cambia, poi si applica.', diapason('giorno', 'linea', ACCORDI_PRO, 0)],
+  ['accordi-semplice', 'Gli accordi del brano, Semplice', 'Sei accordi della tonalità e due a sorpresa: un tocco e il ritornello cambia.', diapason('giorno', 'linea', ACCORDI_SEMPLICE, 0)],
+  ['spartito', 'Lo spartito', 'Le stesse note del rullo, scritte. Quello che cambi qui è come si legge, non come suona.', spartito('giorno')],
+  ['banco', 'Il banco professionale', 'Ogni cosa detta una volta sola. Le tracce sono nome e livello, i numeri stanno tutti a destra, i comandi compaiono dove passi. Scelto da Ivan il 22 dicembre 2026, poi rifinito pannello per pannello.', bancoPro('notte'), 1],
+  ['banco-giorno', 'Lo stesso banco, di giorno', 'Segue l\'ora, oppure resta come lo fissi tu.', bancoPro('giorno'), 1],
+  ['banco-montato', 'La disposizione Montaggio', 'Effetti e mandate dentro le tracce, la voce da vicino con le prove incrociate, il mixer sotto.', bancoMontato('notte'), 1],
+  ['banco-componi', 'Comporre il banco', 'Un modo a parte: il lavoro si vela, i pannelli si trascinano, si allargano, si tolgono; dalla scatola se ne aggiungono. Fatto, e la disposizione è salvata.', bancoComponi('notte'), 1],
+  ['banco-mixer', 'Il mixer', 'Etichette e scala una volta sola a sinistra: sono anche gli interruttori delle righe. I livelli sono neutri, il colore arriva solo quando si sta per esagerare.', mixerPro('notte'), 1],
+  ['banco-viste', 'Il pannello sotto, vista per vista', 'Spartito, passi, suono, prove, mixer: stesso posto, stessa testata, un comando o due.', [1, 2, 3, 4, 5].map(v => vistaSotto('notte', v)).join('<div style="height:18px"></div>'), 1],
+  ['banco-lati', 'I pannelli di lato', 'Un livello per volta, una riga di testata, sotto quello che hai scelto.', fogliLato('notte'), 1],
+  ['banco-riposo', 'A riposo e quando ci passi', 'Fermo si vede lo stato, sotto il puntatore arrivano i comandi.', riposo('notte'), 1],
+  ['banco-registra', 'Registra', 'Gli ingressi coi loro livelli, chi suona al centro con le prove aperte sotto, che cosa sente in cuffia a destra. Il corallo è solo ciò che si registra adesso.', registraB('notte'), 1],
+  ['banco-mixa', 'Mixa', 'Sopra il volume del brano con l\'obiettivo, al centro il mixer coi gruppi chiusi, a destra il canale scelto con un effetto aperto per volta.', mixaB('notte'), 1],
+  ['banco-semplice', 'Semplice: Crea', 'La stessa finestra e lo stesso brano: sopra le tracce, sotto lo strumento da suonare, col suo disegno.', creaS('giorno'), 1],
+  ['banco-semplice-registra', 'Semplice: Registra', 'Il testo da cantare, il pulsante, le prove da evidenziare.', registraS('notte'), 1],
+  ['prove-cartella', 'Le prove, una cartella', 'Chiusa è una traccia sola, premendo un blocco si sfogliano le prove di quella frase, aperta si scelgono i blocchi.', cartellaP('notte'), 1],
+  ['prove-testo', 'Le prove col testo, sopra il banco', 'L\'evidenziatore sulle parole, il brano in piccolo per sapere dove sei. Dietro il lavoro resta.', proveSopra('giorno'), 1],
+  ['banco-giri', 'I giri accanto al brano', 'Stesse tracce, stesse altezze: a sinistra i giri da lanciare, a destra il brano.', giriB('notte'), 1],
+  ['banco-semplice-mixa', 'Semplice: Mixa', 'Un cursore a testa, sala ed eco; a destra il carattere di tutto il brano.', mixaS('notte'), 1],
+  ['banco-semplice-sotto', 'Semplice: il pannello sotto', 'La batteria da toccare, le note della scala coi nomi, i passi col batterista.', sottoS('notte'), 1],
+  ['banco-strumenti', 'Semplice: pianoforte, basso, archi', 'Ogni strumento col suo disegno: tasti, corde a distanze vere, tastiera senza tasti coi nomi delle note.', sottoS('notte', ['piano', 'basso', 'archi']), 1],
+  ['video-flottante', 'Il video, flottante', 'Una finestra sopra il banco. I tagli del filmato diventano linee sulle tracce, le opzioni stanno nell\'aspetto.', videoF('notte'), 1],
+  ['video-agganciato', 'Il video, agganciato', 'La disposizione «Immagini»: il filmato, i punti da colpire, il tempo che ne prende di più.', videoFisso('giorno'), 1],
+  ['video-posti', 'Il video, dove può stare', 'Sei posti, la stessa finestra.', videoPosti('notte'), 1],
+  ['video-opzioni', 'Il video, tutte le opzioni', 'Con quello che c\'è dentro ogni menu.', videoOpzioni('notte'), 1],
+  ['video-schermo', 'Il video, sull\'altro schermo', 'Solo l\'immagine e quello che serve a chi suona, leggibile da lontano.', videoSchermo('notte'), 1],
+  ['video-semplice', 'Il video, in Semplice', 'Trascini un filmato e compare nell\'angolo.', videoS('notte'), 1],
+  ['master', 'Rifinire il brano', 'Il tono contro un brano di riferimento, la larghezza dal basso all\'acuto, il volume, e come arriverà a chi ascolta.', masterB('notte'), 1],
+  ['disco', 'Il disco', 'I brani in fila, i silenzi, il volume pari a orecchio. Il passaggio fra due brani si vede da vicino.', discoB('giorno'), 1],
+  ['consegna', 'La consegna', 'Le parti in riga, i mix in colonna: il conto dei file si vede prima.', consegnaB('notte'), 1],
+  ['condividi', 'Condividi, in Semplice', 'Prima e dopo a volume pari, quattro modi di mandare la canzone.', condividiS('giorno'), 1],
+  ['banco-pagine', 'Lo spartito a pagine', 'La carta resta carta anche di sera: è quella che si stampa.', bancoPagine('giorno'), 1],
+].map(([id, t, d, h, l]) => '<section class="tavola' + (l ? ' larga' : '') + '" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
+document.documentElement.dataset.pronto = '1';
+</script></body></html>

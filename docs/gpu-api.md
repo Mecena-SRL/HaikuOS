@@ -10,13 +10,18 @@
 
 ## 2. La lingua
 
-- Registri a 32 bit (`R`), al massimo 255 per programma. Ogni operazione crea un registro nuovo. `set` ricopia un valore (variabili che cambiano in un ciclo). `mark`/`release` rendono di nuovo liberi i registri temporanei di un calcolo.
-- Interi senza segno a 32 bit, con avvolgimento. Confronti: `!0` vero, `0` falso.
-- Operazioni: `konst`, `param` (16 costanti del lancio), `gid` (indice globale del filo), `add`, `sub`, `mul`, `mul_hi`, `mad`, `and`, `or`, `xor`, `shl`, `shr` (conteggio mascherato a 31), `lt`, `ge`. Con segno: `idiv`, `ilt`, `ige`, `imin`, `imax`. Divisione senza segno: `div`. La divisione per zero nell'interprete dà `!0`, sulla GPU non è definita: i programmi la evitano.
-- Memoria: 4 buffer, `load`/`store` a indirizzi in byte allineati a 4.
-- Controllo: `begin_loop`/`break_if`/`end_loop`, `begin_if`/`end_if`, annidamento fino a 8.
-- Fili per blocco: `block` (64 di base). Il lancio arrotonda i fili al blocco intero.
+- **Registri** a 32 bit (`R`), virtuali: ogni traduttore li porta su quelli veri. Ogni operazione ne crea uno nuovo; `set` ricopia un valore (variabili che cambiano in un ciclo). Non si risparmiano: li riusa l'ottimizzatore.
+- **Operazioni** (`hgpu/src/op.rs`): `Un(op, d, a)`, `Bin(op, d, a, b)`, `Tri(op, d, a, b, c)`. Il tipo sta nell'operazione: quelle con `F` sono in virgola mobile a 32 bit, quelle con `I` interi con segno, le altre interi senza segno o bit. Ci sono aritmetica, resti, confronti (`!0` vero, `0` falso), scelta (`sel`), minimi e massimi, bit, conversioni, arrotondamenti, radice, reciproco, 2^x, log₂, seno, coseno, mezzi float.
+- **Un solo significato.** Ogni operazione è scritta una volta in `eval`: la usano l'interprete e le prove dei traduttori. La matematica (`hgpu/src/math.rs`) è scritta sopra il tratto `Calc`: la stessa funzione fa il conto sulla CPU o scrive le operazioni in un programma, per le schede che non hanno l'istruzione. I bit sono gli stessi.
+- **Precisione.** Somma, differenza e prodotto in virgola mobile sono esatti (arrotondati al più vicino) ovunque. Divisione, radice, `fmad` e le funzioni possono cambiare negli ultimi bit da una scheda all'altra.
+- **Valori del filo**: `gid` (indice nel lavoro intero), `lid` (posto nel blocco), `group` (indice del blocco). Fili per blocco: `block`, 64 di base, al massimo 1024. Il lancio arrotonda i fili al blocco intero e può cominciare da un filo qualsiasi multiplo del blocco (`cpu::range`).
+- **Memoria**: 8 buffer (`load`/`store`) e la memoria del blocco (`gload`/`gstore`, `Program::group` parole, a zero all'inizio di ogni blocco). Indirizzi in byte allineati a 4. Atomiche: `atom` (somma, bit, minimi, massimi, scambio) e `cas`. `barrier` fa incontrare tutti i fili del blocco.
+- **Parametri** del lancio: 32 parole (128 byte, il minimo di Vulkan).
+- **Controllo**: `begin_loop`/`break_if`/`next_if`/`end_loop`, `begin_if`/`begin_else`/`end_if`, annidamento fino a 16.
+- **`Program::code`** controlla tutto e dà un `Code`, l'unica forma che interprete, traduttori e driver accettano: registri, buffer e parametri nei limiti, rami chiusi, barriere solo dove tutto il blocco fa la stessa strada (anche dentro un ciclo, se la condizione è uguale per il blocco), e **nessun registro letto prima di essere scritto** (su una scheda vera ci troverebbe i dati di un altro programma).
 - Interi a 64 bit: coppie di registri, con aiuti pronti (`kernels::mul64`, `xorshr64`, `add64`).
+
+- Due buffer legati alla stessa memoria: attraverso l'uno non è detto che si veda ciò che si è scritto attraverso l'altro. I bit di un NaN cambiano da un processore all'altro.
 
 Esempio: `out[gid] = gid * 2`.
 
@@ -33,46 +38,74 @@ p.store(0, at, v);
 
 | Backend | Dove | Stato |
 |---|---|---|
-| CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
-| virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer fisso, niente heap. Usato dal driver virtio-gpu. |
-| GPU native | — | Da fare: un traduttore per famiglia (Intel, AMD). **Da verificare** su hardware vero. |
+| CPU (interprete) | `hgpu/src/cpu.rs` | Riferimento, tutte le operazioni. Budget di 16 M operazioni per filo: un ciclo infinito dà errore, non blocca. |
+| CPU (compilatore) | `hgpu/src/jit.rs`, `x86.rs` | Istruzioni vere SSE2, SSE4.1 o AVX2, tutte le operazioni, gli stessi bit dell'interprete. Per ora solo x86 a 64 bit (§4). |
+| virgl (TGSI) | `hgpu/src/tgsi.rs` | Testo TGSI in un buffer dato dal chiamante. Usato dal driver virtio-gpu. Non accetta minimi e massimi atomici con e senza segno sulla stessa memoria (virglrenderer le dà un tipo solo). |
+| NVIDIA Maxwell e Pascal | `hgpu/src/sm50.rs` | Interi, confronti, somma e prodotto in virgola mobile, buffer, cicli e condizioni. Il resto risponde `Unsupported`. |
+| Altre GPU native | — | Un traduttore per famiglia, nel lavoro sui driver (`docs/gpu-driver.md`). |
 
-Regole: `no_std`, niente heap, dimensioni fisse. Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
+Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
-## 4. Primo uso: il calcolo di prova di fusion
+**Ottimizzatore** (`hgpu/src/opt.rs`, `tune`): ogni traduttore gli dice che cosa sa fare la sua scheda (`Target`) e riceve un programma con gli stessi risultati, circa metà delle operazioni e pochi registri. Conta subito le costanti, toglie doppioni e rami mai presi, cambia le divisioni per una costante in prodotti, porta fuori dai cicli ciò che non cambia, scrive con le operazioni di base quelle che la scheda non ha. Lo sfondo della scrivania passa da 38 a 24 KB di TGSI.
 
-`kernels::splitmix_sum` è il lavoro di prova di fusion (splitmix64) scritto nella lingua: 76 operazioni, 66 registri, circa 3,9 KB di TGSI. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
+**Forme dei valori** (`hgpu/src/shape.rs`): senza eseguire il programma si sa quali valori sono uguali per tutti i fili, quali crescono di un passo fisso e tra quali limiti stanno. `uses` dice per ogni buffer se il programma lo legge, se il filo `g` scrive solo il suo pezzo (`Uso::Suo { passo }`: più schede possono dividersi il lancio) o se scrive ovunque.
 
-- Sull'host, l'interprete dà le stesse somme di `haiku_fusion::unit_value` (test `splitmix_come_fusion`).
-- In QEMU con virgl, il driver traduce il programma all'avvio e la GPU dà la somma corretta (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
+`fills` dice quali buffer il programma riscrive per intero: ciò che c'era prima non va copiato.
 
-## 5. Secondo uso: lo sfondo della scrivania sulla GPU
+**Prove**: `hgpu/tests/caso` genera programmi sempre validi (tutte le operazioni, rami, cicli, barriere, atomiche, righe). 600 passano dall'ottimizzatore con gli stessi bit, 900 dal compilatore per la CPU a ognuno dei tre livelli; 340 danno gli stessi risultati anche su virglrenderer 1.0 con llvmpipe. Da lì tre trappole di virgl, risolte nel traduttore: ignora `CONT`, numera i buffer da quello più basso dichiarato, lascia nella memoria del blocco i dati di prima.
+
+## 4. Il compilatore per la CPU
+
+Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi programmi in fretta, con le istruzioni migliori che la CPU ha.
+
+- **4 o 8 fili per volta** (SSE, AVX2). Ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga (`plan`).
+- **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
+- **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
+- **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
+- **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto, restituite con `uncode`); `run` divide i fili tra i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
+
+Misurato sull'host, un core solo:
+
+| Lavoro | Interprete | Rust scritto a mano | SSE2 | SSE4.1 | AVX2 |
+|---|---|---|---|---|---|
+| Sfondo 1280×800 | 5409 ms | 101 ms | 85 ms | 61 ms | **31 ms** |
+| Ridimensionare 1920×1080 → 1280×800 | 82 ms | — | 7,7 ms | 4,3 ms | **2,1 ms** |
+
+Compilare lo sfondo costa 1 ms e dà 14–20 KB. In un emulatore senza virtualizzazione (QEMU TCG) le istruzioni vettoriali costano più di quelle semplici: lo sfondo 2560×1600 passa da 2–3 s a 10,7. Perciò il kernel la prima volta mette in gara le due strade su 160×100 pixel e tiene la più veloce (righe `[gpu] sfondo` del log).
+
+## 5. Primo uso: il calcolo di prova di fusion
+
+`kernels::splitmix_sum` (splitmix64) è il lavoro di prova delle schede, scritto nella lingua: 76 operazioni. Ha sostituito lo shader TGSI scritto a mano in `virtio/src/virgl.rs`.
+
+- Sull'host, l'interprete dà le stesse somme del Rust (test `splitmix_somma_le_unita`).
+- `Team` lo usa per misurare quanto va ogni scheda.
+- È il lavoro della prova di conformità di ogni driver (`hgpu/src/conform.rs`): in QEMU con virgl la GPU dà gli stessi bit dell'interprete (`x86/scripts/test-virtio-gpu.sh`, quarto avvio).
+
+## 6. Secondo uso: lo sfondo della scrivania sulla GPU
 
 Profilo della scrivania (host, 2560×1600, due finestre aperte): lo **sfondo dinamico** è il 78% delle istruzioni del disegno, le finestre il 16% (vetro smerigliato e ombre). Lo sfondo si rigenera ogni mezz'ora e a ogni cambio di risoluzione.
 
-`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 750 operazioni, 132 registri, circa 38 KB di TGSI. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `vgpu::wallpaper`, che usa la GPU se c'è il 3D virgl, altrimenti la CPU.
+`desk/src/art_gpu.rs` è lo stesso sfondo (`art::wallpaper`) scritto nella lingua: un filo per pixel, 720 operazioni, circa 24 KB di TGSI dopo l'ottimizzatore. La scrivania riceve un generatore esterno (`Desk::set_wall_gen`); il kernel le dà `gpus::wallpaper`, che lo manda a tutte le schede insieme, processore compreso ([fusion-gpu.md](fusion-gpu.md)).
 
 - I pixel sono **uguali** a quelli della CPU: test sull'host (5 misure, giorno e notte) e prova all'avvio in QEMU (160×100, giorno e notte).
-- La GPU scrive direttamente nei pixel dello sfondo: una risorsa temporanea appoggiata su quella memoria, lanci da al massimo 65 535 blocchi, una copia indietro.
+- La GPU scrive direttamente nei pixel dello sfondo, mostrati alla scheda con `import`: un lancio solo.
 
 Misurato in QEMU (TCG; GPU dell'host = Mesa llvmpipe sulla CPU dell'host):
 
 | Sfondo 2560×1600 | Tempo |
 |---|---|
 | CPU (emulata) | 2,2–3,0 s |
-| GPU virgl | 0,10–0,11 s |
+| GPU virgl | 0,06 s (0,10–0,11 finché si portavano alla scheda anche i pixel da riscrivere) |
 
 Il primo fotogramma della scrivania scende da 3,1–4,2 s a 1,2 s. **Da verificare** con KVM e con una GPU vera: qui la CPU è emulata e la GPU è llvmpipe.
 
-## 6. Prossimi passi (**da verificare**)
+## 7. Prossimi passi (**da verificare**)
 
-- Risorse dell'API: dispositivi, buffer, code con fence, sopra virtio-gpu e la CPU.
 - Il resto del disegno della scrivania: vetro smerigliato e ombre delle finestre (il 16% che resta), poi riempimenti, copie e fusioni.
 - Calcolo generale: ordinamenti, compressione, ricerca.
-- Tipi nuovi nella lingua quando servono: virgola mobile a 32 bit, vettori.
 - Traduttore SPIR-V → lingua nostra, se servirà portare programmi esistenti.
 
-## 7. Come provarlo
+## 8. Come provarlo
 
 ```
 cd hgpu && cargo test
@@ -80,7 +113,7 @@ cd desk && cargo test --lib art_gpu
 cd x86 && ./scripts/build.sh && ./scripts/test-virtio-gpu.sh
 ```
 
-## 8. Primo pass grafico (backend CPU di riferimento)
+## 9. Primo pass grafico (backend CPU di riferimento)
 
 `haiku_gpu::render` è il primo contratto minimo per un **draw**, distinto dal linguaggio di
 calcolo descritto sopra. `CpuPass` riceve dal chiamante i buffer colore RGBA8 e profondità
@@ -96,7 +129,7 @@ questo pass non aggiunge draw hardware, un driver nativo o una prova su GPU fisi
 Test: `cargo test --manifest-path hgpu/Cargo.toml --test render`.
 Anteprima host: `cargo run --release --manifest-path hgpu/Cargo.toml --example render_ppm > triangle.ppm`.
 
-## 9. Registrazione e invio di un pass
+## 10. Registrazione e invio di un pass
 
 `haiku_gpu::commands` introduce tre fasi separate, senza heap:
 
@@ -147,49 +180,8 @@ accetta stride e non alloca. Le primarie comuni e la linearizzazione sono
 responsabilità del chiamante. Il profilo di contratto non richiede parità
 bit per bit fra driver per subnormali, eccezioni o contrazione FMA.
 
-L'immagine opzionale `virgl-resize-test` verifica anche upload dei due
-ingressi, compute, fence e readback FP32. Il caso con frazioni binarie
-ha confronto esatto CPU, inclusi HDR numerico e alpha; non è una
-misura di throughput né la prova di un driver fisico.
-
-### Percorso ibrido per RGBA32F
-
-`rgba32_hybrid::source_over` è il punto di ingresso condiviso fra la
-libreria e il servizio grafico interno x86. Riceve superfici strided già
-lineari; aggrega le superfici dense senza copie nel router e rispetta il
-padding delle altre. Le policy sono CPU, GPU richiesta e selezione per
-costo. Auto confronta il tempo stimato della CPU con il tempo critico di
-GPU + CPU, includendo il costo fisso e per pixel di staging, trasferimenti
-e fence. Senza dispositivo, o se la stima non giustifica il lancio, esegue
-su CPU. Le stime sono del chiamante: non c'è ancora autotuning di questo
-pass in produzione.
-
-Il backend virgl x86 accoda upload dei due ingressi, compute e readback
-con una fence per comando. Fra l'invio e l'attesa, la CPU elabora la
-parte disgiunta. Si riusano lo shader e tre buffer di staging da 64 KiB
-(fino a 4.096 pixel per batch). Nessun DMA su memoria dell'app; su errore
-Auto ricalcola il batch fallito sulla CPU, senza usare un readback
-parziale e senza inviare altri batch di quel lavoro al dispositivo.
-Su timeout il driver ferma la coda e conserva i buffer ancora esposti
-al dispositivo. Input finiti; non si promette parità IEEE bit a bit
-per tutte le GPU, subnormali o contrazione FMA.
-
-L'immagine di verifica alterna nel kernel policy CPU, mista e GPU, con
-una soglia sintetica solo per esercitare entrambi i percorsi. In QEMU il
-pass misto confronta 9.514 pixel contro la CPU, poi riusa gli stessi
-buffer per un secondo fotogramma. La modalità CPU senza virgl verifica
-la degradazione automatica quando la capacità compute manca:
-
-```sh
-KERNEL_FEATURES=virgl-resize-test bash x86/scripts/build.sh
-bash x86/scripts/test-virgl-resize.sh
-VIRGL_CPU_ONLY=1 bash x86/scripts/test-virgl-resize.sh
-```
-
-Questo collegamento non è un'ABI GPU per processi non fidati: manca un
-servizio applicativo con quote/handle e import/export di risorse. Non
-aggiunge un backend compute fisico, superfici residenti fra più pass,
-distribuzione su più GPU o accelerazione dei codec.
+Chi lo manda alle GPU usa il contratto comune ([gpu-driver.md](gpu-driver.md)): a scegliere e a
+dividere tra schede e processore pensa `Team` ([fusion-gpu.md](fusion-gpu.md)), coi tempi misurati.
 
 ## Backend NVIDIA Maxwell/Pascal (`sm50.rs`)
 

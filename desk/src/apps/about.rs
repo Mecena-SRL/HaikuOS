@@ -107,6 +107,7 @@ fn groups(cx: &Ctx, hw: &Option<Hw>, slot: Option<char>) -> Vec<(&'static str, V
         Some(h) => pc.extend(h.gpus.iter().map(|g| Row::new("Grafica", g.clone()))),
         None => pc.push(Row::new("Grafica", tr("Compositore software").into())),
     }
+    pc.extend(hw.iter().flat_map(|h| &h.audio).map(|a| Row::new("Audio", a.clone())));
     pc.push(Row::new("Schermo", format!("{} × {} {} · {}", cx.screen.0, cx.screen.1, say("punti", "points"), tr(cx.forma.nome()))));
     let mut sys = vec![Row::new("Kernel", format!("{}, {}", arch(hw), say("monolite orizzontale", "horizontal monolith")))];
     if let Some(s) = slot {
@@ -222,7 +223,7 @@ impl App for About {
         self.scroll = self.scroll.clamp(0, (self.total - r.h).max(0));
         ui::scrollbar(p, r, self.total, r.h, self.scroll, &th);
         if self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID) {
-            ui::notice(p, r, tr("Dettagli copiati"), &th);
+            ui::biglietto(p, r, tr("Dettagli copiati"), false, &th);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {

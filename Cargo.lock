@@ -458,9 +458,9 @@ dependencies = [
 
 [[package]]
 name = "haiku-cushion"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "haiku-mk",
+ "libc",
 ]
 
 [[package]]
@@ -580,6 +580,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "hvideo"
+version = "0.1.0"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -695,6 +699,9 @@ dependencies = [
 [[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "hvideo",
+]
 
 [[package]]
 name = "proc-macro2"

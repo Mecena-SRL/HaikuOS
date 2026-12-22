@@ -45,7 +45,7 @@ ethernet/hisilicon/hns3	Ethernet	GPL-2.0+	None	10	0	0	47649		linux,android,steam
 ethernet/huawei/hinic	Ethernet	GPL-2.0-only	None	5	0	0	22502		linux,android,steamos,openharmony,asahi
 ethernet/huawei/hinic3	Ethernet	GPL-2.0	None	2	0	0	14533		linux,android,steamos,asahi
 ethernet/intel/e1000	Ethernet	GPL-2.0	None	37	0	0	17099	e1000	linux,android,steamos,openharmony,asahi
-ethernet/intel/e1000e	Ethernet	GPL-2.0	None	115	0	0	30471	e1000	linux,android,steamos,openharmony,asahi
+ethernet/intel/e1000e	Ethernet	GPL-2.0	None	115	0	0	30471	e1000e	linux,android,steamos,openharmony,asahi
 ethernet/intel/fm10k	Ethernet	GPL-2.0	None	4	0	0	16191		linux,android,steamos,openharmony,asahi
 ethernet/intel/i40e	Ethernet	GPL-2.0	Closed	26	0	0	58592		linux,android,steamos,openharmony,asahi
 ethernet/intel/iavf	Ethernet	GPL-2.0	None	4	0	0	19154		linux,android,steamos,openharmony,asahi
@@ -53,7 +53,7 @@ ethernet/intel/ice	Ethernet	GPL-2.0	Closed	49	0	0	127965		linux,android,steamos,
 ethernet/intel/idpf	Ethernet	GPL-2.0-only	None	2	0	0	22410		linux,android,steamos,asahi
 ethernet/intel/igb	Ethernet	GPL-2.0	None	35	0	0	29167	igb	linux,android,steamos,openharmony,asahi
 ethernet/intel/igbvf	Ethernet	GPL-2.0	None	2	0	0	4970		linux,android,steamos,openharmony,asahi
-ethernet/intel/igc	Ethernet	GPL-2.0	None	16	0	0	18797		linux,android,steamos,openharmony,asahi
+ethernet/intel/igc	Ethernet	GPL-2.0	None	16	0	0	18797	igc	linux,android,steamos,openharmony,asahi
 ethernet/intel/ixd	Ethernet	GPL-2.0-only	None	1	0	0	1067		linux,steamos,asahi
 ethernet/intel/ixgbe	Ethernet	GPL-2.0	None	52	0	0	55773		linux,android,steamos,openharmony,asahi
 ethernet/intel/ixgbevf	Ethernet	GPL-2.0	None	10	0	0	9636		linux,android,steamos,openharmony,asahi
@@ -84,7 +84,7 @@ ethernet/qlogic/qlcnic	Ethernet	GPL-2.0-only	Closed	7	0	0	32891		linux,android,s
 ethernet/rdc/r6040	Ethernet	GPL-2.0-or-later	None	1	0	0	1215		linux,android,steamos,openharmony,asahi
 ethernet/realtek/8139cp	Ethernet	GPL-2.0 (predefinita del kernel)	None	2	0	0	2121	rtl8139	linux,android,steamos,openharmony,asahi
 ethernet/realtek/8139too	Ethernet	GPL-2.0 (predefinita del kernel)	None	21	0	0	2642	rtl8139	linux,android,steamos,openharmony,asahi
-ethernet/realtek/r8169	Ethernet	GPL-2.0-only	Closed	22	0	0	9112		linux,android,steamos,openharmony,asahi
+ethernet/realtek/r8169	Ethernet	GPL-2.0-only	Closed	22	0	0	9112	r8169	linux,android,steamos,openharmony,asahi
 ethernet/realtek/rtase	Ethernet	GPL-2.0 OR BSD-3-Clause	None	1	0	0	2980		linux,android,steamos,asahi
 ethernet/rocker/rocker	Ethernet	GPL-2.0-or-later	None	1	0	0	6863		linux,android,steamos,openharmony,asahi
 ethernet/sfc/ef100	Ethernet	GPL-2.0-only	None	2	0	0	4880		linux,android,steamos,openharmony,asahi

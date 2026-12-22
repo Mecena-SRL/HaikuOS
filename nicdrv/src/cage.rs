@@ -25,6 +25,9 @@ pub enum Acc {
     Bits(u32),
     /// Indirizzo DMA a 32 bit: tutto `[v, v+span)` dentro la zona concessa (0 = disattivato).
     Dma32 { span: u32 },
+    /// Finestra Realtek sui registri interni (OCP): bit 31 = scrittura, registro (pari) nei bit
+    /// 16-30, dato nei bit 0-15. Passano solo i registri interni di questo elenco, anche in lettura.
+    Ocp(&'static [u16]),
     /// Metà alta di un indirizzo DMA a 64 bit: deve essere quella della zona concessa.
     DmaHi,
 }
@@ -117,6 +120,7 @@ impl<H: Hw> Cage<H> {
             Acc::Values(vs) => vs.contains(&v),
             Acc::Bits(m) => v & !m == 0,
             Acc::Dma32 { span } => v == 0 || self.in_zone(v as u64, span as u64),
+            Acc::Ocp(regs) => regs.contains(&((v >> 15) as u16 & 0xFFFE)),
             Acc::DmaHi => v == (self.hw.dma_base() >> 32) as u32,
         }
     }

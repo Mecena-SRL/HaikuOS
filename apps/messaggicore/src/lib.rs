@@ -29,7 +29,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Separatore dei campi di un messaggio di gruppo (dentro il testo cifrato).
 const GTAG: char = '\u{2}';
@@ -125,7 +125,6 @@ pub struct Chat {
 enum Hit {
     Row(usize),
     Folder(usize),
-    Find,
     Head,
     Send,
     New,
@@ -752,7 +751,7 @@ impl Messaggi {
 
     fn click(&mut self, x: i32, y: i32) {
         let h = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).map_or(Hit::Nothing, |h| h.1);
-        self.finding = h == Hit::Find;
+        self.finding = false;
         match h {
             Hit::Row(i) => {
                 if let Some(&r) = self.rows.get(i) {
@@ -766,7 +765,7 @@ impl Messaggi {
             Hit::Requests => self.req_open = !self.req_open,
             Hit::Accept => self.accept(),
             Hit::Refuse => self.refuse(),
-            Hit::Find | Hit::Nothing => {}
+            Hit::Nothing => {}
         }
         self.refresh();
     }
@@ -778,7 +777,7 @@ impl Messaggi {
             self.find.clear();
             self.go(&p);
         } else {
-            (self.finding, self.note) = (true, "Scrivi il nome o il numero e premi Invio".into());
+            (self.finding, self.page, self.note) = (true, false, "Scrivi il nome o il numero e premi Invio".into());
         }
     }
 
@@ -786,13 +785,14 @@ impl Messaggi {
     /// `Some(true)` se i dati sono cambiati (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                self.finding = k & 1 != 0;
+                self.page &= !self.finding;
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             return Some(false);
         }
@@ -818,7 +818,7 @@ impl Messaggi {
         let ch = char::from_u32(b).filter(|c| b < K_UP && !c.is_control());
         match (b, ch.map(|c| c.to_ascii_lowercase())) {
             (_, Some('n')) if ctrl => self.new_chat(),
-            (_, Some('f')) if ctrl => self.finding = true,
+            (_, Some('f')) if ctrl => (self.finding, self.page) = (true, false),
             (_, Some('i')) if ctrl => self.head_open = !self.head_open,
             _ if ctrl || alt => return false,
             (_, Some(c)) if self.typing() => {
@@ -872,7 +872,7 @@ impl Messaggi {
         let nf = self.folders.len() as u8;
         match id {
             1 => self.new_chat(),
-            2 => self.finding = true,
+            2 => (self.finding, self.page) = (true, false),
             3 => self.sel.and_then(|i| self.chat_mut(i)).iter_mut().for_each(|c| c.pinned = !c.pinned),
             4 => self.delete(),
             5 => self.head_open = !self.head_open,

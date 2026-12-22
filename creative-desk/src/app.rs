@@ -317,8 +317,8 @@ impl Thumbs {
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
             Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
             Some(Kind::Blob(b)) => {
-                let m = prisma::image::decode(b).ok().or_else(|| prisma::video::Movie::open(b).ok()?.frame(0).cloned());
-                m.map_or_else(|| Bitmap::new(w, h, 0xFF808080), |m| Bitmap { w: m.w as i32, h: m.h as i32, px: m.px }.downscale(w, h))
+                let film = || Some(bitmap(prisma::video::Movie::open(b).ok()?.sized(0, w as u32, h as u32)?));
+                prisma::image::decode(b).ok().map(|m| bitmap(m).downscale(w, h)).or_else(film).unwrap_or_else(|| Bitmap::new(w, h, 0xFF808080))
             }
             _ => Bitmap::new(w, h, 0xFF808080),
         })
@@ -333,8 +333,8 @@ impl Thumbs {
         let m = self.movie.as_mut().unwrap();
         if m.2 != (w, h, t) {
             m.2 = (w, h, t);
-            if let Some(i) = m.1.as_mut().and_then(|v| v.frame(t as u64 * 40)) {
-                m.3 = Bitmap { w: i.w as i32, h: i.h as i32, px: i.px.clone() }.downscale(w, h);
+            if let Some(i) = m.1.as_mut().and_then(|v| v.sized(t as u64 * 40, w as u32, h as u32)) {
+                m.3 = bitmap(i);
             }
         }
         &m.3
@@ -364,6 +364,10 @@ impl Thumbs {
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
+}
+
+fn bitmap(i: prisma::Image) -> Bitmap {
+    Bitmap { w: i.w as i32, h: i.h as i32, px: i.px }
 }
 
 /// Proporzioni (larghezza, altezza) di un file immagine o video.

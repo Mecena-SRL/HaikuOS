@@ -163,8 +163,13 @@ pub fn disk_list() -> Vec<Disk> {
                 kfs::Bus::Ahci => Bus::Sata,
                 kfs::Bus::Ide => Bus::Ide,
             };
+            let info = DiskInfo { model: e.model.clone(), bus };
+            if e.dead {
+                return Disk::dead(info, e.dev.borrow().blocks());
+            }
             let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
-            let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
+            let mut d = Disk::new(info, e.dev.clone(), protected);
+            d.smart = e.smart;
             if e.boot {
                 d.boot()
             } else if e.busy {

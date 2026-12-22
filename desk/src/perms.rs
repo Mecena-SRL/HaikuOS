@@ -2,6 +2,7 @@
 //! Schermo e tastiera sono liberi (`Caps::FREE`); gli altri si chiedono una volta all'apertura e
 //! si possono togliere dopo. Una riga per app: `nome<TAB>decisi<TAB>concessi` (bit esadecimali).
 use alloc::{format, string::String, vec::Vec};
+#[cfg(not(test))]
 use core::ptr::addr_of_mut;
 use haiku_caps::Caps;
 
@@ -9,11 +10,20 @@ struct Store {
     apps: Vec<(String, u32, u32)>,
     dirty: bool,
 }
-static mut STORE: Store = Store { apps: Vec::new(), dirty: false };
 
+#[cfg(not(test))]
 fn store() -> &'static mut Store {
+    static mut STORE: Store = Store { apps: Vec::new(), dirty: false };
     // SAFETY: la scrivania gira su un solo thread.
     unsafe { &mut *addr_of_mut!(STORE) }
+}
+
+/// Le prove girano su più thread: a ognuna il suo.
+#[cfg(test)]
+fn store() -> &'static mut Store {
+    std::thread_local!(static S: *mut Store = Box::into_raw(Box::new(Store { apps: Vec::new(), dirty: false })));
+    // SAFETY: il puntatore è di questo thread e non si libera mai.
+    unsafe { &mut *S.with(|s| *s) }
 }
 
 /// (decisi, concessi) per `app`.
@@ -38,6 +48,14 @@ pub fn set(app: &str, bits: u32, allow: bool) {
     e.1 |= bits;
     e.2 = if allow { e.2 | bits } else { e.2 & !bits };
     s.dirty = true;
+}
+
+/// App cancellata, o aperta senza installarla e poi chiusa: le sue scelte non restano.
+pub fn forget(app: &str) {
+    let s = store();
+    let n = s.apps.len();
+    s.apps.retain(|a| a.0 != app);
+    s.dirty |= s.apps.len() != n;
 }
 
 /// Testo di `/Library/Permissions`; le righe rovinate si saltano.

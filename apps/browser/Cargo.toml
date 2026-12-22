@@ -9,5 +9,8 @@ description = "App browser di HaikuOS: chrome (schede, barra indirizzi) e disegn
 web = { path = "../../web" }
 haiku-gui = { path = "../../gui" }
 
+[dev-dependencies]
+prisma = { path = "../../prisma" }
+
 # Crate a sé (come gui): dipende da gui, che non fa parte del workspace principale.
 [workspace]

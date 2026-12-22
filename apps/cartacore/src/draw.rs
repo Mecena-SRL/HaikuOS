@@ -37,15 +37,16 @@ impl Carta {
         if self.nav {
             self.paint_nav(o);
         }
+        self.t.paint_bar(o, self.tb_h());
         self.paint_tools(o);
-        self.t.paint_bar(o);
     }
 
     fn paint_text(&mut self, o: &mut Vec<u8>, v: [i32; 4]) {
         let tx = self.text_x();
         let sel = self.t.sel();
         let k = chars(&self.t.fields[0]);
-        let find = matches!(self.t.bar, Bar::Find | Bar::Replace) && k > 0;
+        let find = self.t.finding() && k > 0;
+        let qui = if find && self.t.on_hit() { sel.map(|s| s.0) } else { None };
         let cv = (self.t.focus.is_none()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
@@ -71,15 +72,15 @@ impl Carta {
                     hits = (vi.row, self.t.hits(vi.row));
                 }
                 for &c in &hits.1 {
-                    band(self, o, c.max(vi.a), (c + k).min(vi.b), MARK);
+                    band(self, o, c.max(vi.a), (c + k).min(vi.b), if qui == Some(at(vi.row, c)) { QUI } else { MARK });
                 }
             }
-            if let Some((sa, sb)) = sel.filter(|(sa, sb)| sa.row <= vi.row && vi.row <= sb.row) {
+            if let Some((sa, sb)) = sel.filter(|(sa, sb)| qui.is_none() && sa.row <= vi.row && vi.row <= sb.row) {
                 let c0 = if vi.row == sa.row { sa.col } else { 0 };
                 let c1 = if vi.row == sb.row { sb.col } else { len + 1 };
                 band(self, o, c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }), PICK);
             }
-            self.paint_line(o, &vi, tx, y);
+            self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
             if cv == Some(i) {
                 let x = tx + self.x_in(&vi, self.t.cur.col);
                 let th = vi.size * 5 / 4;
@@ -96,8 +97,9 @@ impl Carta {
         }
     }
 
-    /// Testo di una riga a video, a pezzi con lo stesso segno (e a parole se giustificata).
-    fn paint_line(&self, o: &mut Vec<u8>, vi: &Vis, tx: i32, y: i32) {
+    /// Testo di una riga a video, a pezzi con lo stesso segno (e a parole se giustificata); `qui` è
+    /// l'occorrenza dove sei, d'inchiostro.
+    fn paint_line(&self, o: &mut Vec<u8>, vi: &Vis, tx: i32, y: i32, qui: core::ops::Range<usize>) {
         let l: Vec<char> = self.t.lines[vi.row].chars().collect();
         let runs = &self.t.side.runs[vi.row];
         let ty = y + (vi.h - vi.size * 5 / 4) / 2;
@@ -106,13 +108,13 @@ impl Carta {
         while a < vi.b {
             let k = if vi.head { RUN_B } else { runs.get(a).copied().unwrap_or(0) };
             let mut b = a + 1;
-            while b < vi.b && (vi.head || runs.get(b).copied().unwrap_or(0) == k) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
+            while b < vi.b && qui.contains(&b) == qui.contains(&a) && (vi.head || runs.get(b).copied().unwrap_or(0) == k) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                 b += 1;
             }
             let s: String = l[a..b].iter().collect();
             if !s.trim().is_empty() || k & RUN_U != 0 {
                 let st = (k & 7) << 2 | (vi.head as u8) << 5;
-                line(o, tx + self.x_in(vi, a), ty, size, TEXT, st, u16::MAX, &s);
+                line(o, tx + self.x_in(vi, a), ty, size, if qui.contains(&a) { INCHIOSTRO } else { TEXT }, st, u16::MAX, &s);
             }
             a = b;
         }
@@ -126,7 +128,7 @@ impl Carta {
 
     /// Pannello Struttura: i titoli, rientrati per livello; il clic porta lì.
     fn paint_nav(&mut self, o: &mut Vec<u8>) {
-        let (m, w, top) = (self.t.m, self.nav_w(), self.tb_h());
+        let (m, w, top) = (self.t.m, self.nav_w(), self.tb_h() + self.t.riga_h());
         let h = m.h - top - self.t.bar_h();
         rect(o, [0, top, w, h], 0, SIDEBAR);
         rect(o, [w - 1, top, 1, h], 0, SEP);

@@ -65,9 +65,10 @@ fn run(b: &[u8]) -> (Duration, usize) {
             let _ = m.frame(t);
         }
     }
-    let _ = video::ivf(b);
     let _ = video::hkv::demux(b);
-    let _ = video::Vp8Decoder::new().decode(b);
+    for c in [container::Codec::Vp8, container::Codec::Vp9] {
+        let _ = video::Decoder::new(&container::Track { codec: c, ..Default::default() }).unwrap().decode(b);
+    }
     let _ = video::HkvDecoder::new().decode(b);
     (t.elapsed(), TOP.load(Relaxed) - base)
 }

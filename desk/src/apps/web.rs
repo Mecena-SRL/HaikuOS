@@ -18,11 +18,11 @@ use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use haiku_browser::{chrome::display_url, rnd, surface::RgbSurface, view::paint_page, VfontMeasure};
+use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
-use web::layout::{Item, TextMeasure};
+use web::layout::Item;
 
 /// Apre una connessione (host, porta, tls). Fornita dal kernel.
 pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
@@ -251,11 +251,13 @@ pub struct Web {
     /// scorrimento, misure): si ridisegna solo se cambia.
     shot: Bitmap,
     sig: (u32, u32, i32, i32, u32),
+    /// Chi disegna le pagine: tiene pronti lettere, ombre e immagini ridimensionate.
+    pages: Pages,
     gen: u32,
     /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
     anim: (u32, u32, f32),
-    /// Video: ultimo istante del tick (ms) e fotogrammi mostrati (entra nella firma del disegno).
-    vid: (u32, u32),
+    /// Video: ultimo istante del tick (ms), e se c'è un fotogramma ancora da disegnare.
+    vid: (u32, bool),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -336,9 +338,10 @@ impl Web {
             find: None,
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0, 0),
+            pages: Pages::default(),
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
-            vid: (0, 0),
+            vid: (0, false),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -397,7 +400,7 @@ impl Web {
         self.slim = false;
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
-        self.b.submit_address(&mut self.client, &VfontMeasure);
+        self.b.submit_address(&mut self.client, &SYSTEM);
         self.moved(true);
     }
 
@@ -415,7 +418,7 @@ impl Web {
     fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
         let before = String::from(self.url());
         if f(self) {
-            self.b.pump(&mut self.client, &VfontMeasure);
+            self.b.pump(&mut self.client, &SYSTEM);
             if self.url() != before {
                 self.moved(true);
             } else {
@@ -439,15 +442,20 @@ impl Web {
         (ZOOMS[self.zoom] as i32 * self.fs) as f32 / 1300.0
     }
 
+    /// Punto dello schermo nella finestra della pagina (px CSS).
+    fn at_page(&self, x: i32, y: i32) -> (f32, f32) {
+        let (r, z) = (self.page_r, self.zoom_f());
+        ((x - r.x) as f32 / z, (y - r.y) as f32 / z)
+    }
+
     /// Collegamento sotto il punto, nella pagina.
     fn link_at(&self, x: i32, y: i32) -> Option<String> {
-        let r = self.page_r;
-        if self.view() != View::Page || !r.contains(x, y) {
+        if self.view() != View::Page || !self.page_r.contains(x, y) {
             return None;
         }
-        let z = self.zoom_f();
-        let page = self.b.tab().page.as_ref()?;
-        page.link_at_scrolled((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll(), self.b.scroll()).map(String::from)
+        let (px, py) = self.at_page(x, y);
+        let v = self.b.view();
+        self.b.tab().page.as_ref()?.link_in(px, py + v.scroll, &v).map(String::from)
     }
 
     /// Cerca il testo di Trova (senza maiuscole) negli elementi di testo impaginati.
@@ -456,9 +464,9 @@ impl Web {
         f.hits.clear();
         let q = f.text.text.to_lowercase();
         let Some(page) = self.b.tab().page.as_ref().filter(|_| !q.is_empty()) else { return };
-        let m = &VfontMeasure;
         for it in &page.items {
-            let Item::Text { x, y, text, size, bold, mono, .. } = it else { continue };
+            let Item::Text { x, y, text, size, face, gap, .. } = it else { continue };
+            let width = |t: &str| face.width(t, *size, *gap);
             let low = text.to_lowercase();
             // Le misure si prendono sul testo vero quando ha le stesse lettere.
             let src = if low.len() == text.len() { text.as_str() } else { low.as_str() };
@@ -467,7 +475,7 @@ impl Web {
                 let a = from + i;
                 from = a + q.len();
                 if let (Some(pre), Some(mid)) = (src.get(..a), src.get(a..from)) {
-                    f.hits.push([x + m.width(pre, *size, *bold, *mono), *y, m.width(mid, *size, *bold, *mono), *size + 2.0]);
+                    f.hits.push([x + width(pre), *y, width(mid), *size * 1.25]);
                 }
             }
         }
@@ -633,9 +641,14 @@ impl Web {
         }
     }
 
+    /// L'indirizzo sotto il puntatore: campi, pulsanti e filmati hanno solo un nome interno.
+    fn over(&self) -> Option<&str> {
+        self.hover.as_deref().filter(|u| !u.starts_with("hk:") && !u.starts_with("video:"))
+    }
+
     /// Riga in fondo: il collegamento sotto il puntatore, l'attesa, le occorrenze, la sicurezza.
     fn restat(&mut self) {
-        self.stat = if let Some(u) = self.hover.as_ref().filter(|u| !u.starts_with("hk:")) {
+        self.stat = if let Some(u) = self.over() {
             display_url(u).into()
         } else if let Some((t, _)) = &self.pending {
             format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
@@ -705,7 +718,7 @@ impl Web {
                 ui::button(p, self.keys.r[i], l, i == 1, th);
             }
         }
-        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Medium);
+        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Regular);
         Rect::new(body.x, row.b(), body.w, body.b() - row.b())
     }
 
@@ -751,9 +764,11 @@ impl Web {
 
     /// Rettangolo sullo schermo della zona cliccabile `href` della pagina (scorrimento compreso).
     fn link_rect(&self, href: &str) -> Option<Rect> {
-        let (z, scroll, r) = (self.zoom_f(), self.b.scroll(), self.page_r);
-        let l = self.b.tab().page.as_ref()?.links.iter().find(|l| l.href == href)?.rect;
-        Some(Rect::new(r.x + rnd(l.x * z), r.y + rnd((l.y - scroll) * z), rnd(l.w * z), rnd(l.h * z)))
+        let (z, v, r) = (self.zoom_f(), self.b.view(), self.page_r);
+        let page = self.b.tab().page.as_ref()?;
+        let l = page.links.iter().find(|l| l.href == href)?;
+        let d = page.shift(l.place, &v);
+        Some(Rect::new(r.x + rnd((l.rect.x + d.0) * z), r.y + rnd((l.rect.y + d.1 - v.scroll) * z), rnd(l.rect.w * z), rnd(l.rect.h * z)))
     }
 
     /// Sceglie la riga `k` del menu a tendina aperto e lo chiude.
@@ -765,17 +780,17 @@ impl Web {
                 let n = cx.fs.node(f);
                 let data = match &n.kind {
                     Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
-                    Kind::Office(b) => b.clone(),
+                    Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
                     _ => Vec::new(),
                 };
                 let name = n.name.clone();
                 self.live(|w| {
-                    w.b.attach(&VfontMeasure, id, &name, data);
+                    w.b.attach(&SYSTEM, id, &name, data);
                     true
                 });
             }
             None if files.is_empty() => self.live(|w| {
-                w.b.choose(&VfontMeasure, id, k);
+                w.b.choose(&SYSTEM, id, k);
                 true
             }),
             None => {}
@@ -868,7 +883,7 @@ impl Web {
         for (k, v) in self.nav().into_iter().take(2).enumerate() {
             let c = Rect::new(r.x + k as i32 * b, r.y + (r.h - b) / 2, b, b);
             self.bar.nav[k] = if v.enabled { c } else { Rect::default() };
-            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { fade(th.text3, 110) });
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { th.spento });
         }
     }
 
@@ -931,7 +946,7 @@ impl Web {
                 // Il sito in evidenza, il resto più chiaro (il lucchetto dice già https).
                 let d = display_url(u.strip_prefix("http://").unwrap_or(u));
                 let cut = d.find('/').unwrap_or(d.len());
-                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Medium);
+                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Regular);
                 p.text_raw(tx + w, ty, th.fs, &d[cut..], th.text3, Face::Ui, Weight::Regular);
             }
         }
@@ -974,11 +989,11 @@ impl Web {
     /// WAP numerate); il tasto con quel numero li apre.
     fn draw_nums(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
         self.nums.clear();
-        let (z, scroll) = (self.zoom_f(), self.b.scroll());
+        let (z, v) = (self.zoom_f(), self.b.view());
         let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
-        let pinned = page.pins.iter().flat_map(|p| p.links.iter().map(move |l| (l, p.dy(scroll))));
-        for (l, d) in pinned.chain(page.links.iter().map(|l| (l, 0.0))) {
-            let y = r.y + rnd((l.rect.y + d - scroll) * z);
+        for l in &page.links {
+            let d = page.shift(l.place, &v);
+            let y = r.y + rnd((l.rect.y + d.1 - v.scroll) * z);
             if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
                 continue;
             }
@@ -987,7 +1002,7 @@ impl Web {
             }
             self.nums.push(l.href.clone());
             let k = th.fs_small + 4;
-            let c = Rect::new((r.x + rnd(l.rect.x * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
+            let c = Rect::new((r.x + rnd((l.rect.x + d.0) * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
             p.rrect(c, k / 2, th.accent);
             p.text_center(c, th.fs_small - 1, &format!("{}", self.nums.len()), 0xFFFF_FFFF, Weight::Bold);
         }
@@ -998,7 +1013,7 @@ impl Web {
         let z = self.zoom_f();
         if (r.w, r.h, self.zoom, self.fs) != self.vp {
             self.vp = (r.w, r.h, self.zoom, self.fs);
-            self.b.resize((r.w as f32 / z, r.h as f32 / z), &VfontMeasure);
+            self.b.resize((r.w as f32 / z, r.h as f32 / z), &SYSTEM);
             self.gen += 1;
             self.found();
             self.reveal();
@@ -1006,15 +1021,18 @@ impl Web {
         let d = p.dev(r);
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
-        let sig = (self.gen ^ self.vid.1.rotate_left(16), scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
-        if sig != self.sig {
+        let inner = self.b.view().inner.iter().fold(0u32, |h, i| (h ^ i.0 as u32 ^ i.1.to_bits().rotate_left(8) ^ i.2.to_bits()).wrapping_mul(0x0100_0193));
+        let sig = (self.gen ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
+        let film = core::mem::take(&mut self.vid.1);
+        if sig != self.sig || film {
+            // Solo un fotogramma nuovo: il resto della pagina è già lì.
+            let draw = if sig == self.sig { Pages::films } else { Pages::page };
             self.sig = sig;
             self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
             (self.shot.w, self.shot.h) = (d.w, d.h);
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd, self.anim.2);
-            self.shot.px.iter_mut().for_each(|px| *px |= 0xFF00_0000);
+            draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
         }
         p.image(&self.shot, r, 0);
         ui::scrollbar(p, r, rnd(page.height * z), r.h, rnd(scroll * z), th);
@@ -1112,7 +1130,7 @@ impl Web {
             }
             let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
             let mw = rr.r() - tx - 8;
-            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
+            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Regular);
             let sub = if tag == 'v' { format!("{} · {}", crate::fs::human_size(row.n as u64), host(&row.url)) } else { String::from(host(&row.url)) };
             p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, &sub, th.text3, mw, Face::Ui, Weight::Regular);
             // Un file scaricato si apre dalla cartella Download, non dalla rete.
@@ -1278,7 +1296,7 @@ impl Web {
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
                 let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
                 if !self.open_pick(cx, id, at) {
-                    self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                    self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
                 }
             } else {
                 self.ask(&u);
@@ -1288,13 +1306,13 @@ impl Web {
         // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
         if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
             match k {
-                Key::Char(c) => self.live(|w| w.b.type_text(&VfontMeasure, c.encode_utf8(&mut [0; 4]))),
-                Key::Backspace => self.live(|w| w.b.type_text(&VfontMeasure, "\u{8}")),
-                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &VfontMeasure)),
+                Key::Char(c) => self.live(|w| w.b.type_text(&SYSTEM, c.encode_utf8(&mut [0; 4]))),
+                Key::Backspace => self.live(|w| w.b.type_text(&SYSTEM, "\u{8}")),
+                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &SYSTEM)),
                 Key::Esc | Key::Tab => {
                     self.b.tabs[self.b.active].focus = None;
                     self.live(|w| {
-                        w.b.refresh_live(&VfontMeasure);
+                        w.b.refresh_live(&SYSTEM);
                         true
                     });
                 }
@@ -1505,15 +1523,15 @@ impl App for Web {
         self.draw_sugg(cx, p);
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
-        if !self.stat.is_empty() && (self.hover.as_ref().is_some_and(|u| !u.starts_with("hk:")) || self.pending.is_some() || self.find.is_some()) {
+        if !self.stat.is_empty() && (self.over().is_some() || self.pending.is_some() || self.find.is_some()) {
             let fs = th.fs_small;
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
             p.rrect(c, c.h / 2, th.text);
-            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Medium);
+            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Regular);
         }
         if let Some(t) = &self.toast {
-            self.toast_r = ui::toast(p, body, t.0, th);
+            self.toast_r = ui::biglietto(p, body, t.0, true, th);
         }
         self.draw_shield(cx, p, th);
         self.draw_pick(p, th);
@@ -1605,7 +1623,7 @@ impl App for Web {
                 if self.open_pick(cx, id, at) {
                     return;
                 }
-                return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                return self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
             }
             self.b.tabs[self.b.active].focus = None;
             open(self, cx, u);
@@ -1620,17 +1638,19 @@ impl App for Web {
         }
         if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) {
             Cursor::Text
-        } else if self.hover.is_some() || self.bar.star.contains(x, y) || self.cells.iter().any(|c| c.0.contains(x, y)) {
+        } else if self.hover.is_some() {
             Cursor::Hand
         } else {
             Cursor::Arrow
         }
     }
 
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        if self.view() == View::Page && !self.side_r[0].contains(_x, _y) {
-            self.b.scroll_by(-d as f32 * SCROLL_LINE);
-            self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.view() == View::Page && !self.side_r[0].contains(x, y) {
+            let (px, py) = self.at_page(x, y);
+            if !self.b.wheel(px, py, 0.0, -d as f32 * SCROLL_LINE) {
+                self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+            }
         } else {
             self.top = (self.top - d * 40).clamp(0, (self.total - self.view_r.h).max(0));
         }
@@ -1668,7 +1688,7 @@ impl App for Web {
         let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
         self.vid.0 = cx.now_ms;
         if !self.bg.0 && dt > 0 && self.b.play(dt) {
-            self.vid.1 = self.vid.1.wrapping_add(1);
+            self.vid.1 = true;
             redraw = true;
         }
         // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
@@ -1706,7 +1726,7 @@ impl App for Web {
             Some(2) => {
                 match self.pending.take().map(|p| p.0).unwrap_or_default() {
                     t if t.is_empty() => {
-                        self.b.reload(&mut self.client, &VfontMeasure);
+                        self.b.reload(&mut self.client, &SYSTEM);
                         self.moved(false);
                     }
                     t => self.go(&t),
@@ -1874,7 +1894,7 @@ impl App for Web {
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        let m = &VfontMeasure;
+        let m = &SYSTEM;
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {

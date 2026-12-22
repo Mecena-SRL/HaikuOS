@@ -1,15 +1,7 @@
-VP9 (prisma/src/video/vp9)
+VP9 (prisma/tests/data/vp9_*)
 
-1. Tabelle numeriche (tab.rs): probabilità iniziali, quantizzatori, scansioni, vicini di contesto,
-distribuzione di Pareto, filtri di interpolazione. Sono i numeri normativi del formato, estratti in
-modo programmatico dalle tabelle di FFmpeg 6.1 (libavcodec/vp9data.c, vp9dsp.c), distribuito con
-licenza LGPL-2.1-or-later. Del codice di FFmpeg non è copiato altro che questi dati numerici.
-
-2. Trasformate (txfm.rs, tradotte in modo programmatico da vpx_dsp/inv_txfm.c) e regole di
-decodifica (contesti, vettori di moto candidati, predizione, scala dei riferimenti, maschere del
-filtro di deblocking) portate in Rust da libvpx 1.13.1. Il decoder è verificato bit per bit contro
-libvpx, anche con i suoi vettori di prova ufficiali; tests/data/vp9_intraonly.webm è uno di questi
-(vp90-2-16-intra-only.webm). Licenza di libvpx:
+Il decoder è in hvideo/. Qui restano le clip di prova, codificate con libvpx da immagini sintetiche;
+vp9_intraonly.webm è un vettore di prova ufficiale di libvpx (vp90-2-16-intra-only.webm). Licenza di libvpx:
 
 Copyright (c) 2010, The WebM Project authors. All rights reserved.
 
