@@ -68,6 +68,9 @@ pub struct Doc {
     pan: i32,
     go: Option<Go>,
     hits: Vec<(Rect, Result<u8, Go>)>,
+    /// I titoli del sommario piegati (le loro righe) e le frecce che li piegano.
+    piegati: Vec<usize>,
+    frecce: Vec<(Rect, usize)>,
     narrow: bool,
     grab: Option<(i32, i32, i32, i32)>,
     copied: Option<u32>,
@@ -226,6 +229,8 @@ impl Doc {
             pan: 0,
             go: None,
             hits: Vec::new(),
+            piegati: Vec::new(),
+            frecce: Vec::new(),
             narrow: false,
             grab: None,
             copied: None,
@@ -311,6 +316,7 @@ impl Doc {
     pub fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
         self.hits.clear();
+        self.frecce.clear();
         if self.present {
             p.fill(r, rgb(0x000000));
             let pw = (r.w - 2 * GAP).min((r.h - 2 * GAP) * A4.0 / A4.1);
@@ -403,6 +409,20 @@ impl Doc {
         let (mh, step) = (mw * A4.1 / A4.0, mw * A4.1 / A4.0 + th.fs_small + 18);
         let cols = ((l.w - 16) / (mw + 24)).max(1);
         let heads: Vec<(usize, u8, usize)> = self.rows.iter().filter(|r| r.a == 0 && (1..MONO).contains(&self.lines[r.line].1)).map(|r| (r.line, self.lines[r.line].1, r.page)).collect();
+        // Quello che sta sotto un titolo piegato non si vede; chi ha titoli sotto di sé ha la freccia.
+        let padre: Vec<bool> = (0..heads.len()).map(|i| heads.get(i + 1).is_some_and(|h| h.1 > heads[i].1)).collect();
+        let (mut sotto, mut k) = (u8::MAX, 0..);
+        let heads: Vec<(usize, u8, usize, bool)> = heads
+            .into_iter()
+            .filter_map(|h| {
+                let padre = padre[k.next()?];
+                if h.1 > sotto {
+                    return None;
+                }
+                sotto = if self.piegati.contains(&h.0) { h.1 } else { u8::MAX };
+                Some((h.0, h.1, h.2, padre))
+            })
+            .collect();
         let cur = heads.iter().rposition(|h| h.2 <= self.page);
         let mut marks = self.marks.clone();
         marks.sort_unstable();
@@ -456,18 +476,22 @@ impl Doc {
             }
             1 => {
                 // Sommario: i titoli rientrati per livello, la pagina a destra; acceso quello in corso.
-                for (i, &(line, lv, pg)) in heads.iter().enumerate() {
+                for (i, &(line, lv, pg, padre)) in heads.iter().enumerate() {
                     let r = row(i as i32);
                     if r.y > l.b() || r.b() < l.y {
                         continue;
                     }
                     let fg = ui::riga(p, r, cur == Some(i), false, &th);
-                    let ind = (lv as i32 - 1) * 12;
+                    let aperto = padre.then(|| !self.piegati.contains(&line));
+                    let (freccia, x) = crate::elenco::ramo(p, cx.icons, r, lv as i32 - 1, aperto, cur == Some(i), if cur == Some(i) { fg } else { th.text2 }, &th);
                     let n = format!("{}", pg + 1);
                     let nw = p.text_w(th.fs_small, &n);
-                    p.text_fit(r.x + 12 + ind, ty(r), th.fs, &self.lines[line].0, fg, r.w - 32 - ind - nw, if lv == 1 { Weight::Bold } else { Weight::Regular });
+                    p.text_fit(x, ty(r), th.fs, &self.lines[line].0, fg, r.r() - x - 20 - nw, if lv == 1 { Weight::Bold } else { Weight::Regular });
                     p.text(r.r() - 12 - nw, ty(r), th.fs_small, &n, if cur == Some(i) { fg } else { th.text3 });
                     self.hits.push((r.intersect(&l), Err(Go::At(line, 0))));
+                    if padre {
+                        self.frecce.push((freccia.intersect(&l), line));
+                    }
                 }
                 if heads.is_empty() {
                     p.text_fit(l.x + 16, l.y + 12, th.fs_small, say("Il documento non ha titoli", "The document has no headings"), th.text3, l.w - 32, Weight::Regular);
@@ -668,6 +692,13 @@ impl Doc {
     pub fn down(&mut self, x: i32, y: i32) {
         if self.present {
             self.page = (self.page + 1).min(self.pages - 1);
+            return;
+        }
+        if let Some(&(_, l)) = self.frecce.iter().find(|h| h.0.contains(x, y)) {
+            match self.piegati.iter().position(|&p| p == l) {
+                Some(i) => _ = self.piegati.remove(i),
+                None => self.piegati.push(l),
+            }
             return;
         }
         match self.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1) {

@@ -57,11 +57,10 @@ pub fn mapped(phys: u64, len: u64) -> bool {
     end <= 1 << 30 || (end <= 4 << 30 && (phys >= 3 << 30 || crate::paging::low4g()))
 }
 
-/// Come `mapped`, ma una BAR a 64 bit tra 4 e 512 GB (firmware con "Above 4G decoding") si mappa
-/// a cache disattivata. Non oltre 512 GB: lì c'è la zona delle app, e i driver lavorano anche
-/// negli interrupt con le tabelle di un'app. Solo all'avvio, prima di `smp::start`.
-pub fn reach(phys: u64, len: u64) -> bool {
-    mapped(phys, len) || (phys.saturating_add(len) <= 1 << 39 && crate::paging::map_mmio(phys, len))
+/// Dove il kernel vede una BAR: al suo indirizzo se è sotto 4 GB, se no (firmware con "Above 4G
+/// decoding") in `paging::map_mmio`. Zero = BAR assente. Solo all'avvio, prima di `smp::start`.
+pub fn window(phys: u64, len: u64) -> Option<usize> {
+    if mapped(phys, len) { (phys != 0).then_some(phys as usize) } else { crate::paging::map_mmio(phys, len) }
 }
 
 /// Pagine fisiche contigue azzerate per il DMA (2^order pagine). Indirizzo fisico = virtuale.

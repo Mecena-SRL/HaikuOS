@@ -381,7 +381,7 @@ impl Session {
             Obj::Proc(_) => dev(0o40555, 0),
             Obj::Unix(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
             Obj::Sock(s) => Meta { ino: Rc::as_ptr(s) as *const u8 as u64, ..dev(0o140777, 0) },
-            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
+            Obj::Event(..) | Obj::Timer(_) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Pipe(..) => dev(0o600, 0),
         })
     }
 
@@ -527,7 +527,7 @@ impl Session {
                 Some((b, _)) => b,
                 None => return Err(wait),
             },
-            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
+            Obj::Pipe(..) | Obj::Watch(_) | Obj::Thread(_) | Obj::Area(..) | Obj::Port(_) | Obj::Unix(_) => return Err(Halt::E(EBADF)),
         };
         if off.is_none() {
             o.pos += v.len() as u64;
@@ -1309,7 +1309,7 @@ impl Session {
         Ok(to)
     }
 
-    fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
+    pub(crate) fn pipe(&mut self, t: usize, a: u64, flags: u64) -> Out {
         let (r, x) = tube();
         let i = self.add(t, Obj::Pipe(Some(r), None), flags & 0x80800)?;
         let o = self.add(t, Obj::Pipe(None, Some(x)), flags & 0x80800 | 1)?;

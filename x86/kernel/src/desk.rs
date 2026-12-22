@@ -482,6 +482,8 @@ fn apps_load(d: &mut Desk) {
     console::puts("\n");
     #[cfg(feature = "hpk-test")]
     hpk_test(d);
+    #[cfg(feature = "win-app")]
+    win_app(d);
     if cfg!(feature = "audio-test") {
         // Un brano vero da aprire (`test-musica.sh`): 12 secondi di nota a 1 kHz, FLAC a 44,1 kHz.
         let one: [i16; 441] = core::array::from_fn(|i| (haiku_desk::geom::sin1024((i as i32 * 10 % 441) * 1024 / 441) * 8) as i16);
@@ -515,6 +517,14 @@ fn hpk_test(d: &mut Desk) {
     for (n, b) in [("ciao.exe", &include_bytes!("../../../apps/bin/win-ciao-x86_64.exe")[..]), ("finestra.exe", include_bytes!("../../../apps/bin/win-finestra-x86_64.exe"))] {
         d.fs.add(dl, n, haiku_desk::fs::Kind::Office(b.to_vec()), b.len() as u64, 0);
     }
+}
+
+/// Un programma Windows vero con le finestre, che non sta nel repo: lo dà chi prova.
+#[cfg(feature = "win-app")]
+fn win_app(d: &mut Desk) {
+    let b = web::inflate::gzip_decompress(include_bytes!(env!("WIN_APP")), 32 << 20).unwrap_or_default();
+    let (dl, n) = (d.fs.downloads, b.len() as u64);
+    d.fs.add(dl, "prova.exe", haiku_desk::fs::Kind::Office(b), n, 0);
 }
 
 fn accounts_load(d: &mut Desk) {

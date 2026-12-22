@@ -18,17 +18,50 @@ unsafe extern "C" fn begin(peb: usize, list: *const usize) -> usize {
     for i in 0..*list.add(1) { seh::module(*list.add(2 + 2 * i)); }
     seh::module(*((peb + 0x10) as *const usize));
     HaikuFault(seh::haiku_fault as *const () as usize);
-    type Main = unsafe extern "C" fn(usize, u32, usize) -> i32;
-    for i in 0..*list.add(1) {
-        let (base, main) = (*list.add(2 + 2 * i), *list.add(3 + 2 * i));
-        callbacks(base);
-        if main != 0 && core::mem::transmute::<usize, Main>(main)(base, 1, 0) == 0 {
-            fmt::complain(format_args!("Una libreria del programma non è partita.\n"));
-            ExitProcess(1);
-        }
+    if attach(list.add(1), 1) != 0 {
+        fmt::complain(format_args!("Una libreria del programma non è partita.\n"));
+        ExitProcess(1);
     }
     callbacks(*((peb + 0x10) as *const usize));
     *list
+}
+/// Avvia le librerie di `list` (quante, poi base e avvio di ognuna). `early`: col programma, non dopo. Dà la base di quella
+/// che non ne vuole sapere, o zero.
+unsafe fn attach(list: *const usize, early: usize) -> usize {
+    type Main = unsafe extern "C" fn(usize, u32, usize) -> i32;
+    for i in 0..*list {
+        let (base, main) = (*list.add(1 + 2 * i), *list.add(2 + 2 * i));
+        callbacks(base);
+        if main != 0 && core::mem::transmute::<usize, Main>(main)(base, 1, early) == 0 { return base; }
+    }
+    0
+}
+/// Una libreria alla volta, e chi la chiede aspetta che sia partita.
+static mut LOADER: Lock = Lock::new();
+k! {
+    fn LoadLibraryExW(name: *const u16, _file: usize, how: u32) -> usize {
+        if name.is_null() { SetLastError(87); return 0; }
+        let lock = &mut *&raw mut LOADER;
+        lock.take();
+        // Quante, e due numeri per ognuna: al massimo sono 256 (`pe.rs`).
+        let mut list = alloc::vec![0usize; 513];
+        let mut h = HaikuLoad(name, how as usize, list.as_mut_ptr());
+        for i in 0..list[0] { seh::module(list[1 + 2 * i]); }
+        // `DONT_RESOLVE_DLL_REFERENCES`: non si avvia.
+        let bad = if how & 1 == 0 { attach(list.as_ptr(), 0) } else { 0 };
+        if bad != 0 {
+            HaikuLoad(core::ptr::null(), bad, null_mut());
+            if h != bad { HaikuLoad(core::ptr::null(), h, null_mut()); }
+            SetLastError(1114);
+            h = 0;
+        }
+        lock.leave();
+        h
+    }
+    fn LoadLibraryW(name: *const u16) -> usize { LoadLibraryExW(name, 0, 0) }
+    fn LoadLibraryExA(name: *const u8, file: usize, how: u32) -> usize { if name.is_null() { return LoadLibraryExW(core::ptr::null(), file, how); } LoadLibraryExW(wide(bytes(name)).as_ptr(), file, how) }
+    fn LoadLibraryA(name: *const u8) -> usize { LoadLibraryExA(name, 0, 0) }
+    fn FreeLibraryAndExitThread(m: usize, c: u32) -> ! { FreeLibrary(m); ExitThread(c) }
 }
 /// Funzioni che un modulo vuole chiamate prima di tutto (cartella TLS).
 unsafe fn callbacks(base: usize) {
@@ -60,7 +93,7 @@ pub static mut _acmdln: *mut u8 = null_mut();
 pub static mut _wcmdln: *const u16 = core::ptr::null();
 
 /// Divide la riga di comando con le regole documentate: `\"` è una virgoletta, `""` fra virgolette pure.
-fn split(s: &[u16]) -> Vec<Vec<u16>> {
+pub fn split(s: &[u16]) -> Vec<Vec<u16>> {
     const Q: u16 = b'"' as u16;
     let (mut o, mut i, mut quoted) = (Vec::new(), 0, false);
     let space = |c: u16| c == 32 || c == 9;

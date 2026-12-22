@@ -132,7 +132,12 @@ impl Desk {
                 via.map(|_| crate::app::Fascia { sym: Sym::Trash, testo: "Questo documento è nel Cestino.".into(), avviso: true, verbo: Some(("Rimettilo a posto".into(), 0, ui::Peso::Normale)), chiudi: Some(0) })
             });
             if f != self.wins[i].fascia {
+                let prima = self.fascia_h(i);
                 (self.wins[i].fascia, self.wins[i].fascia_via, self.scene_ok) = (f, false, false);
+                // Un contenuto che non cambia misura non cede il posto: cresce il foglio.
+                if self.wins[i].app.rigida() && !self.wins[i].full {
+                    self.wins[i].frame.h += self.fascia_h(i) - prima;
+                }
             }
         }
     }
@@ -163,6 +168,35 @@ impl Desk {
         let mut cx = ctx!(self);
         self.wins[i].app.menu(&mut cx, id);
         self.process_reqs();
+    }
+
+    /// Un clic sui comandi della scelta multipla del foglio `i`; vero se la capsula sta lì sotto.
+    pub(super) fn scelti_premi(&mut self, i: usize, x: i32, y: i32) -> bool {
+        let Some(&(r, id)) = self.wins[i].scelti_r.iter().find(|c| c.0.contains(x, y)) else { return false };
+        if id != 0 {
+            // Un comando che apre un menu lo apre qui.
+            self.wins[i].app.hover(r.x, r.y);
+            let mut cx = ctx!(self);
+            self.wins[i].app.menu(&mut cx, id);
+            self.process_reqs();
+            self.scene_ok = false;
+        }
+        true
+    }
+
+    /// Il cartellino di un comando della scelta multipla.
+    pub(super) fn scelti_nome(&self, i: usize, x: i32, y: i32) -> Option<(Rect, String)> {
+        let &(r, id) = self.wins[i].scelti_r.iter().find(|c| c.0.contains(x, y)).filter(|c| c.1 != 0)?;
+        let s = self.wins[i].app.scelti()?;
+        let Some(m) = s.verbi.iter().find(|m| m.id == id) else { return Some((r, crate::lang::tr("Lascia la scelta").into())) };
+        let n = crate::lang::tr(&m.label);
+        let n = n.trim_end_matches('…');
+        Some((r, if m.key.is_empty() { n.into() } else { alloc::format!("{n} · {}", m.key) }))
+    }
+
+    /// I comandi della scelta multipla del foglio `id`, per le prove.
+    pub fn scelti_di(&self, id: u32) -> Vec<(Rect, u16)> {
+        self.index(id).map_or(Vec::new(), |i| self.wins[i].scelti_r.clone())
     }
 
     /// La fascia in vista del foglio `id`: frase, pulsante e ×, per le prove.
@@ -789,7 +823,7 @@ impl Desk {
                 self.cerca_su(i, !chiudi);
                 // Il clic mette il cursore dov'è (le app a cuore scrivono sempre in fondo).
                 if let Some(c) = self.wins[i].app.cerca_mut().filter(|c| !lente && c.sotto(self.mx, self.my)) {
-                    c.premi(self.mx, self.mods.shift, self.last_click.3);
+                    c.premi(self.mx, self.my, self.mods.shift, self.last_click.3);
                     self.drag = Drag::Campo { id, x: self.mx, y: self.my };
                 }
                 self.process_reqs();

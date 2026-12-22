@@ -16,9 +16,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use haiku_gpudrv::catalog::{self, Fam};
 use haiku_mk::{Arch, Kind, Manifest};
 
-use crate::blkdev::{mapped, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::puts;
-use crate::{fb, paging, pci, timer};
+use crate::{fb, pci, timer};
 
 #[cfg(feature = "nv-ce")]
 mod acr;
@@ -164,10 +164,7 @@ fn bar0(d: pci::Dev) -> Result<Bar0, String> {
     if raw & 1 != 0 || base == 0 {
         return Err(format!("BAR0 non valido ({:#x})", raw));
     }
-    if !mapped(base, BAR0_LEN) && !paging::map_mmio(base, BAR0_LEN) {
-        return Err(format!("BAR0 {:#x} non mappabile", base));
-    }
-    Ok(Bar0(base as usize))
+    window(base, BAR0_LEN).map(Bar0).ok_or_else(|| format!("BAR0 {:#x} non mappabile", base))
 }
 
 /// Registro d'identità (PMC_BOOT_0) per il catalogo delle GPU; 0 se la scheda non risponde.
@@ -314,8 +311,9 @@ struct Ce {
     d: pci::Dev,
     cmd: u32,
     old: [u32; 6],
-    /// Base fisica di BAR1 (VRAM vista dalla CPU).
+    /// Base fisica di BAR1 (VRAM vista dalla CPU), e dove si vede la zona privata.
     bar1: u64,
+    area: usize,
     runl: u32,
     pbdma: u32,
     sys: Dma,
@@ -429,7 +427,7 @@ impl Ce {
     }
     /// USERD del canale `chid` in BAR1 (0x200 byte per canale, `gk104_fifo_userd`).
     fn userd(&self, chid: usize, o: u64) -> *mut u32 {
-        (self.bar1 + AREA + USERD + chid as u64 * 0x200 + o) as *mut u32
+        (self.area + (USERD + chid as u64 * 0x200 + o) as usize) as *mut u32
     }
 
     /// Guasti e stato del canale, per la riga di errore (`gk104_fifo_intr` e seguenti).
@@ -574,7 +572,7 @@ impl Ce {
         self.pw(RUNL + 0x800, mark);
         let _ = r.rd(PRAMIN + (RUNL + 0x800) as usize);
         // SAFETY: zona privata in BAR1, mappata da `start`.
-        let back = unsafe { read_volatile((self.bar1 + AREA + RUNL + 0x800) as *const u32) };
+        let back = unsafe { read_volatile((self.area + RUNL as usize + 0x800) as *const u32) };
         if back != mark {
             return Err(format!("BAR1: mappa identita' non letta ({:#010x} invece di {:#010x})", back, mark));
         }
@@ -711,14 +709,14 @@ fn start(d: pci::Dev, r: Bar0, vram_mb: u32) {
         return log(&format!("[nv] framebuffer GOP a {:#x}+{:#x} in BAR1, oltre la zona privata: motore di copia non avviato", o, n));
     }
     let screen = on.filter(|_| fb::init().is_some_and(|f| f.std32())).map(|s| s.0);
-    if bar1 == 0 || (!mapped(bar1 + AREA, MB2) && !paging::map_mmio(bar1 + AREA, MB2)) {
+    let Some(area) = window(bar1 + AREA, MB2).filter(|_| bar1 != 0) else {
         return log(&format!("[nv] BAR1 {:#x} non mappabile: motore di copia non avviato", bar1));
-    }
+    };
     let Some(sys) = Dma::new(9) else { return log("[nv] RAM: 2 MB contigui per il canale non disponibili") };
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04) & 0xffff;
     // Bus master per il DMA in RAM; INTx spento: si lavora in polling.
     pci::write(d.bus, d.dev, d.func, 0x04, cmd | 1 << 2 | 1 << 10);
-    let mut c = Ce { r, d, cmd, old: SAVED.map(|o| r.rd(o)), bar1, runl: 0, pbdma: 0, sys, screen, bound: false, ring: CE_RING };
+    let mut c = Ce { r, d, cmd, old: SAVED.map(|o| r.rd(o)), bar1, area, runl: 0, pbdma: 0, sys, screen, bound: false, ring: CE_RING };
     match c.up(vram_mb).and_then(|_| c.selftest()) {
         Ok(mbs) => {
             log(&format!("[ok] NVIDIA: motore di copia, {} MB/s", mbs));

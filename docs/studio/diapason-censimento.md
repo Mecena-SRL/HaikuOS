@@ -249,7 +249,7 @@ Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modula
 4. I numeri stanno in un posto solo, l'aspetto a destra: note scelte, pezzo, traccia, dall'alto in basso. I pannelli non hanno colonne di valori loro.
 5. Una testata per pannello: le viste a sinistra, al massimo due comandi a destra. La riga di luce sta solo sotto la vista che riceve i tasti.
 6. Il colore dice la famiglia della traccia; la luce ciò che è scelto o acceso; il corallo ciò che registra. I livelli sono neutri, ambra sopra −6, corallo sopra 0.
-7. Comporre i pannelli è un modo a parte, non una maniglia su ogni bordo.
+7. Un pannello si sposta prendendolo dal nome, sempre e senza un modo a parte (Ivan, 22/12/2026, scelta che vale anche per Moviola). A riposo non c'è nessuna maniglia: il bordo che si tira si accende quando ci passi.
 
 **Pannello per pannello.**
 
@@ -268,9 +268,9 @@ Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modula
 
 **Dove è andato quello che non si vede più.** Griglia, Libero, Scorri e Incastra stanno nel menu di Aggancio. Gli accordi del brano sono nelle note e nello spartito, e tornano come riga sopra le tracce dal tasto destro sul righello. Volume del brano in LUFS: in Mixa. Motore, disco e ritardo: nel pannello Misuratori, e nel titolo solo se manca poco al limite. Curve: una riga sotto la traccia, dal suo menu.
 
-**Disposizioni.** Nove, dal titolo o con Ctrl e il numero. Ricordano pannelli, larghezze, righe del mixer, colonne delle tracce, ingrandimento, tracce visibili e schermo. **Componi** (dal menu della disposizione) vela il lavoro: i pannelli si trascinano, si allargano, si tolgono, se ne aggiungono dalla scatola; il posto si accende prima di lasciare; portato fuori, un pannello si stacca. Con Fatto si salva, con Annulla torna com'era. Se manca il secondo schermo i pannelli rientrano.
+**Disposizioni.** Nove, dal titolo o con Ctrl e il numero. Ricordano pannelli, larghezze, righe del mixer, colonne delle tracce, ingrandimento, tracce visibili e schermo. **Un pannello si prende dal nome** e il lavoro continua: si accende il posto dove va, sul bordo divide, sopra un nome si impila, in mezzo resta una finestra libera (le regole sono in «Il video, come si comporta»). Se ne aggiunge o se ne toglie uno dal menu della disposizione. La disposizione si salva da sola quando la lasci, «Com'era» la rimette in ordine, Ctrl+Alt+Z annulla l'ultimo spostamento. Se manca il secondo schermo i pannelli rientrano.
 
-**Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li compone e li stacca.
+**Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11, 12, 13. **Quanto vedi:** Semplice tiene la stessa finestra coi pannelli fermi; Avanzata li chiude e li allarga; Pro li sposta dal nome e li stacca.
 
 ## Registra, Mixa e Semplice, con l'aspetto del banco
 

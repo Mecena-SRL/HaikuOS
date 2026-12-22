@@ -19,9 +19,10 @@ use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::soft::{Run, Soft};
 use haiku_gpu::{surface::Rect, Code, Program};
+use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, simd, timer};
+use crate::{blkdev, fb, mem, pci, simd, timer};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
@@ -238,6 +239,38 @@ pub fn add(gpu: Box<dyn Gpu>) -> Result<(), Failure> {
         ),
     });
     r
+}
+
+/// Accende con `start` le schede di una marca che il catalogo conosce, e le fa lavorare con le altre.
+/// Vero = almeno una lavora.
+pub fn each(vendor: u16, tag: &str, start: impl Fn(pci::Dev, &'static str) -> Result<Box<dyn Gpu>, Error>) -> bool {
+    let mut found = Vec::new();
+    pci::scan(|d| {
+        if d.vendor == vendor && d.class == 3 {
+            found.push(d);
+        }
+    });
+    let mut up = false;
+    for d in found {
+        let Some(name) = catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16).and_then(|f| f.chip) else { continue };
+        match start(d, name) {
+            Ok(g) => match add(g) {
+                Ok(()) => up = true,
+                Err((what, e)) => kprintln!(&format!("[{tag}] prova fallita: {what}, {e:?}")),
+            },
+            Err(Error::Unsupported) => {} // un'altra generazione
+            Err(e) => kprintln!(&format!("[{tag}] {name}: errore {e:?}")),
+        }
+    }
+    up
+}
+
+/// Lo schermo del firmware, se sta nella finestra di una scheda sulla sua memoria: indirizzo e byte.
+pub fn screen((window, span): (u64, u64)) -> Option<Frame> {
+    fb::init().filter(|f| f.std32()).zip(fb::span()).and_then(|(f, (at, len))| {
+        let at = at.checked_sub(window).filter(|at| at + len <= span)?;
+        Some(Frame { at, pitch: f.pitch() as u32, w: f.w as u16, h: f.h as u16 })
+    })
 }
 
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati

@@ -7,8 +7,10 @@ use core::ptr::{copy_nonoverlapping as copy, null, null_mut};
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn SetLastError(e: u32);
     fn GetModuleHandleW(p: *const u16) -> usize;
+    fn GetModuleHandleExW(f: u32, p: *const u16, o: *mut usize) -> i32;
+    fn SetDllDirectoryW(p: *const u16) -> i32;
+    fn CreateFileMappingW(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u16) -> Handle;
     fn GetModuleFileNameW(m: usize, o: *mut u16, n: u32) -> u32;
     fn GetEnvironmentVariableW(k: *const u16, o: *mut u16, n: u32) -> u32;
     fn GetTempPathW(n: u32, o: *mut u16) -> u32;
@@ -33,11 +35,14 @@ extern "system" {
 #[link(name = "ntdll", kind = "raw-dylib")]
 extern "system" {
     // In realtà sono di `kernelbase`.
+    fn SystemFunction036(o: *mut u8, n: u32) -> u8;
     fn WaitOnAddress(a: *const AtomicU32, v: *const u32, n: usize, ms: u32) -> i32;
     fn WakeByAddressSingle(a: *const AtomicU32);
     fn WakeByAddressAll(a: *const AtomicU32);
     fn HaikuMessage(id: u32, o: *mut u16, n: u32) -> u32;
 }
+
+static mut BORN: Option<u64> = None;
 
 /// Testo stretto del programma come largo, con lo zero; nullo resta nullo.
 struct Wide(Vec<u16>);
@@ -637,6 +642,25 @@ k! {
     fn GetComputerNameA(o: *mut u8, n: *mut u32) -> i32 { let (mut b, mut k) = ([0; 256], 256); GetComputerNameExW(0, b.as_mut_ptr(), &mut k); let r = narrow(&b[..k as usize]); let ok = (r.len() as u32) < *n; *n = if ok { put(&r, o, *n) } else { r.len() as u32 + 1 }; ok as i32 }
     fn GetUserNameW(o: *mut u16, n: *mut u32) -> i32 { let r: Vec<u16> = "utente".encode_utf16().collect(); let ok = (r.len() as u32) < *n; if ok { put(&r, o, *n); } *n = r.len() as u32 + 1; ok as i32 }
     fn GetUserNameA(o: *mut u8, n: *mut u32) -> i32 { let ok = 6 < *n; if ok { put(b"utente", o, *n); } *n = 7; ok as i32 }
+    fn GetUserNameExW(_f: u32, _o: *mut u16, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
+    fn GetUserNameExA(_f: u32, _o: *mut u8, n: *mut u32) -> u8 { *n = 0; err(1332) as u8 }
+    // Numeri a caso per chi li chiede alla vecchia maniera; chiavi e certificati di Windows non ce ne sono.
+    fn CryptAcquireContextW(o: *mut usize, _c: *const u16, _p: *const u16, _t: u32, _f: u32) -> i32 { *o = 1; 1 }
+    fn CryptAcquireContextA(o: *mut usize, _c: *const u8, _p: *const u8, _t: u32, _f: u32) -> i32 { *o = 1; 1 }
+    fn CryptGenRandom(_h: usize, n: u32, o: *mut u8) -> i32 { SystemFunction036(o, n) as i32 }
+    fn CryptReleaseContext(_h: usize, _f: u32) -> i32 { 1 }
+    // Entrare in rete con l'utente di un dominio (SSPI): qui un dominio non c'è, e i programmi provano in un altro modo.
+    fn AcquireCredentialsHandleW() -> u32 { 0x8009_030E }
+    fn AcquireCredentialsHandleA() -> u32 { 0x8009_030E }
+    fn InitializeSecurityContextW() -> u32 { 0x8009_0302 }
+    fn InitializeSecurityContextA() -> u32 { 0x8009_0302 }
+    fn QueryContextAttributesW() -> u32 { 0x8009_0301 }
+    fn QueryContextAttributesA() -> u32 { 0x8009_0301 }
+    fn MakeSignature() -> u32 { 0x8009_0301 }
+    fn VerifySignature() -> u32 { 0x8009_0301 }
+    fn DeleteSecurityContext() -> u32 { 0 }
+    fn FreeCredentialsHandle() -> u32 { 0 }
+    fn FreeContextBuffer() -> u32 { 0 }
     fn GetSystemPowerStatus(o: *mut u8) -> i32 { copy([1, 128, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255].as_ptr(), o, 12); 1 }
     fn GetPriorityClass(_h: Handle) -> u32 { 0x20 }
     fn SetPriorityClass(_h: Handle, _c: u32) -> i32 { 1 }
@@ -647,11 +671,38 @@ k! {
     fn SetThreadIdealProcessor(_h: Handle, _n: u32) -> u32 { 0 }
     fn SetProcessDEPPolicy(_f: u32) -> i32 { 1 }
     fn SetSearchPathMode(_f: u32) -> i32 { 1 }
-    fn SetDllDirectoryW(_p: usize) -> i32 { 1 }
-    fn SetDllDirectoryA(_p: usize) -> i32 { 1 }
+    fn SetDllDirectoryA(p: *const u8) -> i32 { SetDllDirectoryW(w(p).p()) }
+    fn GetModuleHandleExA(f: u32, p: *const u8, o: *mut usize) -> i32 { if f & 4 != 0 { GetModuleHandleExW(f, p as _, o) } else { GetModuleHandleExW(f, w(p).p(), o) } }
+    fn RemoveDllDirectory(_c: usize) -> i32 { 1 }
     fn SetDefaultDllDirectories(_f: u32) -> i32 { 1 }
     fn DisableThreadLibraryCalls(_m: usize) -> i32 { 1 }
     fn RegisterApplicationRestart(_p: usize, _f: u32) -> i32 { 0 }
+    // Processi figli, pipe con un nome e porte seriali: ancora no, e i programmi lo sanno chiedere.
+    fn CreateProcessW(_a: usize, _b: usize, _c: usize, _d: usize, _i: i32, _f: u32, _e: usize, _g: usize, _s: usize, o: *mut [u64; 3]) -> i32 { *o = [0; 3]; err(5) as i32 }
+    fn CreateProcessA(_a: usize, _b: usize, _c: usize, _d: usize, _i: i32, _f: u32, _e: usize, _g: usize, _s: usize, o: *mut [u64; 3]) -> i32 { *o = [0; 3]; err(5) as i32 }
+    fn CreateNamedPipeW(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
+    fn CreateNamedPipeA(_n: usize, _a: u32, _b: u32, _c: u32, _d: u32, _e: u32, _f: u32, _s: usize) -> usize { err(5); usize::MAX }
+    fn ConnectNamedPipe(_h: Handle, _o: usize) -> i32 { err(6) as i32 }
+    fn DisconnectNamedPipe(_h: Handle) -> i32 { err(6) as i32 }
+    fn WaitNamedPipeW(_n: usize, _ms: u32) -> i32 { err(2) as i32 }
+    fn WaitNamedPipeA(_n: usize, _ms: u32) -> i32 { err(2) as i32 }
+    fn GetCommState(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
+    fn SetCommState(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
+    fn SetCommTimeouts(_h: Handle, _d: usize) -> i32 { err(6) as i32 }
+    fn SetCommBreak(_h: Handle) -> i32 { err(6) as i32 }
+    fn ClearCommBreak(_h: Handle) -> i32 { err(6) as i32 }
+    /// `OVERLAPPED`: da noi leggere e scrivere finisce subito, l'esito è già lì.
+    fn GetOverlappedResult(_h: Handle, o: *const usize, n: *mut u32, _wait: i32) -> i32 { *n = *o.add(1) as u32; (*o as i32 == 0) as i32 }
+    fn CreateFileMappingA(h: Handle, s: usize, p: u32, hi: u32, lo: u32, n: *const u8) -> Handle { CreateFileMappingW(h, s, p, hi, lo, w(n).p()) }
+    /// Nato, morto, tempo nel sistema e nel programma (da noi tutto il tempo passato), in decimi di microsecondo.
+    fn GetProcessTimes(_h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 {
+        let mut now = 0;
+        GetSystemTimeAsFileTime(&mut now);
+        let first = *(*&raw mut BORN).get_or_insert(now);
+        (*born, *end, *k, *u) = (first, 0, 0, now - first.min(now));
+        1
+    }
+    fn GetThreadTimes(h: Handle, born: *mut u64, end: *mut u64, k: *mut u64, u: *mut u64) -> i32 { GetProcessTimes(h, born, end, k, u) }
     fn Beep(_f: u32, _ms: u32) -> i32 { 1 }
     fn AllocConsole() -> i32 { 0 }
     fn FreeConsole() -> i32 { 1 }

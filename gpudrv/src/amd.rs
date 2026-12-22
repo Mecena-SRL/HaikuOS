@@ -1,0 +1,323 @@
+//! Le GPU AMD Navi 10, 12 e 14 dietro il contratto `hal` (docs/gpu-amd.md): Radeon RX 5500, 5600 e 5700,
+//! e quelle del MacBook Pro 16" del 2019.
+//!
+//! Una coda sola, che calcola e copia. I comandi di un invio stanno in uno slot in RAM; nella coda vanno
+//! l'attesa dell'invio prima, il ricambio delle cache e il salto allo slot, che finisce scrivendo in RAM il
+//! numero dell'invio. Niente interruzioni: guarda `poll`. I programmi e le tabelle delle pagine stanno
+//! nella memoria della scheda.
+//!
+//! Registri, comandi e ordine da amdgpu (Linux) e da Mesa (`src/amd`), Copyright © Advanced Micro
+//! Devices, Inc., licenza MIT. Mai provato su una scheda vera: `tests/amd.rs` ne imita una.
+
+mod chip;
+mod pages;
+mod psp;
+
+use core::fmt::Arguments;
+use core::mem::take;
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{fence, Ordering};
+
+use haiku_gpu::hal::{Class, Error, Info, Isa, Lines, Space, Work, ALIGN};
+use haiku_gpu::host::{Dma, Host};
+use haiku_gpu::{rdna, Code};
+
+use crate::board::{dma, Board, Engine, Frame, Pen, Sheet, View, MAX, MEMS, PAGE, PIPES, SLOTS};
+use chip::{Hw, Model, Queue, Roots};
+use pages::{Pages, BIG, BLOCK, CODE, END, LOAD, OWN, TALK, TOP};
+use psp::{Desk, MB};
+
+const QUEUE: [Work; 1] = [Work::COPY.or(Work::COMPUTE)];
+
+/// La RAM della coda, in parole: fin dove è arrivata la scheda (invii finiti, parole lette) e il driver
+/// (parole scritte), la coda, la sua descrizione, gli eventi, una pagina a perdere, gli slot.
+const COUNT: usize = 0;
+const READ: usize = 16;
+const WRITE: usize = 32;
+const RING: usize = 1024;
+const COPY: usize = 2 * 1024;
+const EVENTS: usize = COPY + 512;
+const BLANK: usize = 3 * 1024;
+const SLOTTED: usize = 4 * 1024;
+/// Parole di uno slot: i comandi dall'inizio, gli argomenti dalla fine.
+const SLOT: usize = 8 << 10;
+/// Parole di un giro della coda, e di una richiesta.
+const TURN: u64 = 1024;
+const REQUEST: usize = 16;
+
+/// Un comando con `n` parole dopo la prima.
+const fn cmd(op: u32, n: u32) -> u32 {
+    3 << 30 | (n - 1) << 16 | op << 8
+}
+const NOP: u32 = 0xffff_1000;
+/// Scrivere registri di un lancio.
+const SET: u32 = 0x76;
+/// Aspettare che i lanci prima siano finiti.
+const WAIT: [u32; 2] = [cmd(0x46, 1), 4 << 8 | 7];
+/// Dimenticare ciò che dicono le cache di chi calcola (`L0`), di tutti, o anche riportarlo in memoria.
+const NEAR: u32 = 1 << 9 | 1 << 8;
+const ALL: u32 = 1 << 15 | 1 << 14 | 1 << 9 | 1 << 8 | 1 << 7 | 1 << 5 | 1 << 4 | 1;
+const fn forget(what: u32) -> [u32; 8] {
+    [cmd(0x58, 7), 0, !0, 0xff_ffff, 0, 0, 10, what]
+}
+
+/// La scheda vista dalla CPU.
+pub trait Regs {
+    /// I registri (BAR 5), contati a parole.
+    fn r32(&self, at: u32) -> u32;
+    fn w32(&mut self, at: u32, v: u32);
+    /// Apre alla CPU `len` byte della memoria della scheda (BAR 0), da `at`. Falso = non ci arriva.
+    fn reach(&mut self, at: u64, len: u64) -> bool;
+    /// Quella parte di memoria, a byte dal suo inizio, sempre a multipli di 8.
+    fn r64(&self, at: u64) -> u64;
+    fn w64(&mut self, at: u64, v: u64);
+    /// Il campanello a questo byte del BAR 2.
+    fn ring(&mut self, at: u32, v: u64);
+    /// Una riga nel registro di avvio.
+    fn note(&self, line: Arguments);
+}
+
+/// Ciò che il kernel sa già della scheda.
+#[derive(Clone, Copy)]
+pub struct Card<'f> {
+    /// Nome nel catalogo.
+    pub name: &'static str,
+    /// Dalla configurazione PCI.
+    pub device: u16,
+    pub revision: u8,
+    /// Lo schermo acceso dal firmware, se passa da questa scheda.
+    pub screen: Option<Frame>,
+    /// I firmware di AMD, per nome («navi14_sos.bin»).
+    pub firmware: &'f dyn Fn(&str) -> Option<&'f [u8]>,
+}
+
+/// Un programma: dove sta fra i programmi e come si lancia (`k`, senza più il codice).
+pub struct Prog {
+    at: u64,
+    va: u64,
+    k: rdna::Kernel,
+}
+
+impl Pen<Prog> for Sheet<'_> {
+    /// L'ultimo gruppo può essere a metà.
+    fn launch(&mut self, p: &Prog, args: &[u32], bufs: &[View], threads: u64) -> Result<(), Error> {
+        let k = &p.k;
+        let (w, at) = self.state((k.words + 4 * k.bufs) as usize)?;
+        let (head, table) = w.split_at_mut(k.words as usize);
+        for (w, v) in head.iter_mut().zip(args) {
+            *w = *v;
+        }
+        for (i, w) in table.chunks_exact_mut(4).enumerate() {
+            let b = bufs.get(i).copied().unwrap_or_default();
+            w.copy_from_slice(&rdna::buffer(b.va, b.len as u32));
+        }
+        let (groups, rest) = (threads.div_ceil(k.width as u64) as u32, (threads % k.width as u64) as u32);
+        let how = 1 | (rest > 0) as u32 * 2 | 1 << 2 | 1 << 6 | 1 << 15;
+        let (code, one) = (p.va >> 8, 1 << 16 | 1);
+        self.put(&[cmd(SET, 4), 0x207, rest << 16 | k.width, one, one])?;
+        self.put(&[cmd(SET, 3), 0x20c, code as u32, (code >> 32) as u32])?;
+        self.put(&[cmd(SET, 3), 0x212, k.rsrc[0], k.rsrc[1]])?;
+        self.put(&[cmd(SET, 3), 0x240, at as u32, (at >> 32) as u32])?;
+        self.put(&[cmd(0x15, 4) | 1 << 1, groups, 1, 1, how])
+    }
+
+    fn barrier(&mut self) -> Result<(), Error> {
+        self.put(&WAIT)?;
+        self.put(&forget(NEAR))
+    }
+
+    /// Passa dalla cache della scheda, come ciò che scrivono i lanci.
+    fn clock(&mut self, va: u64) -> Result<(), Error> {
+        self.put(&[cmd(0x49, 7), 5 << 8 | 0x28, 3 << 29 | 1 << 16, va as u32, (va >> 32) as u32, 0, 0, 0])
+    }
+}
+
+/// È una scheda di questo driver? Col nome nel catalogo.
+pub fn knows(name: &str) -> bool {
+    Model::find(name).is_some()
+}
+
+pub type Amd<'a, H, R> = Board<'a, Compute<H, R>>;
+
+/// Il motore di calcolo.
+pub struct Compute<H: Host, R: Regs> {
+    hw: Hw<H, R>,
+    pages: Pages,
+    /// La RAM della coda, e dove la vede la scheda.
+    room: Dma,
+    va: u64,
+    /// I programmi, e dove comincia il loro posto nella memoria della scheda.
+    code: Space<{ PIPES + 3 }>,
+    text: u64,
+    /// La memoria libera della scheda, e dove comincia.
+    free: Space<MEMS>,
+    from: u64,
+    /// Parole date alla coda, e parole di comandi di ogni slot.
+    tail: u64,
+    size: [u32; SLOTS],
+}
+
+impl<'a, H: Host, R: Regs> Amd<'a, H, R> {
+    /// Accende la scheda. Se non va, la sua memoria resta persa: potrebbe ancora usarla.
+    pub fn new(host: H, io: R, lines: &'a Lines, card: Card) -> Result<Self, Error> {
+        let model = Model::find(card.name).ok_or(Error::Unsupported)?;
+        let mut hw = Hw { host, io, model, size: 0, base: 0, real: 0 };
+        hw.look()?;
+        // Il blocco del driver sta subito dopo lo schermo, dove la CPU arriva.
+        let at = card.screen.map_or(0, |f| f.at + f.pitch as u64 * f.h as u64).next_multiple_of(BIG);
+        // In cima alla memoria ci sono cose del suo firmware.
+        let top = hw.size - BIG;
+        if at + BLOCK > top / 2 || hw.base < END || hw.size > END - OWN || !hw.io.reach(at, BLOCK) {
+            hw.io.note(format_args!("memoria in un posto inatteso ({} MB, da {:#x}, blocco a {} MB)", hw.size / MB, hw.base, at / MB));
+            return Err(Error::Unsupported);
+        }
+        let files = hw.files(card.firmware, model.work(card.device, card.revision))?;
+        // Da qui la scheda cambia.
+        let room = dma(&mut hw.host, 4 * (SLOTTED + SLOTS * SLOT) as u64)?;
+        hw.open();
+        let mut pages = Pages::new(&mut hw, at);
+        let roots = Roots { top: hw.real + at + TOP, scratch: hw.real + at, blank: room.bus + 4 * BLANK as u64 };
+        hw.tables(&roots, true)?;
+        let mut desk = Desk { talk: at + TALK, load: at + LOAD, n: 0 };
+        let end = hw.boot(&files, &mut desk, top)? / BIG * BIG;
+        pages.show(&mut hw, end);
+        let units = hw.engine(&roots)?;
+        let bus = room.bus;
+        let va = pages.map(&mut hw, room.len() as u64 / PAGE, &|k| bus + k * PAGE)?;
+        let from = at + BLOCK;
+        let info = Info {
+            name: card.name,
+            class: Class::Discrete,
+            isa: Isa::Rdna,
+            units: units as u16,
+            local: end - from,
+            shared: MAX,
+            queues: &QUEUE,
+            waits: false,
+            tick_ps: 10_000,
+            video: &[],
+        };
+        let screen = card.screen.filter(|f| f.at % 4 == 0 && f.pitch % 4 == 0).map(|f| (OWN + f.at, f));
+        let (code, free) = (Space::new(BLOCK - CODE), Space::new(end - from));
+        let engine = Compute { hw, pages, room, va, code, text: at + CODE, free, from: OWN + from, tail: 0, size: [0; SLOTS] };
+        Board::power(engine, lines, info, screen)
+    }
+}
+
+impl<H: Host, R: Regs> Compute<H, R> {
+    /// Dove la scheda vede una parola della RAM della coda.
+    fn seen(&self, word: usize) -> u64 {
+        self.va + 4 * word as u64
+    }
+
+    fn word(&self, i: usize) -> *mut u64 {
+        (self.room.at() + 4 * i) as *mut u64
+    }
+}
+
+impl<H: Host, R: Regs> Engine for Compute<H, R> {
+    type Host = H;
+    type Prog = Prog;
+
+    fn host(&mut self) -> &mut H {
+        &mut self.hw.host
+    }
+
+    fn map(&mut self, n: u64, bus: &dyn Fn(u64) -> u64) -> Result<u64, Error> {
+        self.pages.map(&mut self.hw, n, bus)
+    }
+
+    fn unmap(&mut self, va: u64, n: u64) {
+        self.pages.unmap(&mut self.hw, va, n)
+    }
+
+    fn local(&mut self, len: u64) -> Result<u64, Error> {
+        self.free.alloc(len, ALIGN).map(|a| self.from + a).ok_or(Error::NoSpace)
+    }
+
+    fn free(&mut self, va: u64) {
+        self.free.free(va - self.from)
+    }
+
+    fn build(&mut self, code: Code<'_>) -> Result<Prog, Error> {
+        let mut k = rdna::emit(code).map_err(Error::Program)?;
+        let text = take(&mut k.code);
+        let at = self.code.alloc(4 * text.len() as u64, 256).ok_or(Error::NoSpace)?;
+        for (i, w) in (0..).zip(text.chunks(2)) {
+            self.hw.io.w64(self.text + at + 8 * i, w[0] as u64 | (w.get(1).copied().unwrap_or(0) as u64) << 32);
+        }
+        self.hw.land();
+        Ok(Prog { at, va: OWN + self.text + at, k })
+    }
+
+    fn discard(&mut self, p: Prog) {
+        self.code.free(p.at)
+    }
+
+    fn reset(&mut self, _: u64) -> Result<(), Error> {
+        if !self.hw.cut() {
+            return Err(Error::Lost);
+        }
+        self.tail = 0;
+        let q = Queue { ring: self.seen(RING), read: self.seen(READ), write: self.seen(WRITE), copy: self.seen(COPY), events: self.seen(EVENTS) };
+        let w = self.room.words();
+        w[..SLOTTED].fill(0);
+        self.hw.queue(&q, &mut w[COPY..EVENTS]);
+        Ok(())
+    }
+
+    fn write(&mut self, n: u64, f: &mut dyn FnMut(&mut dyn Pen<Prog>) -> Result<(), Error>) -> Result<(), Error> {
+        let slot = n as usize % SLOTS;
+        let (at, count) = (SLOTTED + slot * SLOT, self.seen(COUNT));
+        let seen = self.seen(at);
+        let mut s = Sheet::new(&mut self.room.words()[at..][..SLOT], seen);
+        // Ciò che è uguale per ogni lancio: tutte le unità, nessuna memoria d'appoggio, si parte da zero.
+        s.put(&[cmd(0x79, 2), 0x7b, 0x20])?;
+        s.put(&[cmd(SET, 4), 0x204, 0, 0, 0])?;
+        s.put(&[cmd(SET, 7), 0x215, 0, !0, !0, 0, !0, !0])?;
+        s.put(&[cmd(SET, 6), 0x224, 0, 0, 0, 0, 0])?;
+        s.put(&[cmd(SET, 2), 0x27d, 0])?;
+        f(&mut s)?;
+        // Quando tutto è finito e scritto in memoria, il numero dell'invio.
+        s.put(&[cmd(0x49, 7), 3 << 25 | 1 << 22 | 1 << 21 | 1 << 13 | 1 << 12 | 5 << 8 | 0x14, 2 << 29])?;
+        s.put(&[count as u32, (count >> 32) as u32, n as u32, (n >> 32) as u32, 0])?;
+        while s.n % 8 != 0 {
+            s.put(&[NOP])?;
+        }
+        self.size[slot] = s.n as u32;
+        Ok(())
+    }
+
+    fn send(&mut self, n: u64) -> Result<(), Error> {
+        let slot = n as usize % SLOTS;
+        let at = self.seen(SLOTTED + slot * SLOT);
+        let w = &mut self.room.words()[RING + (self.tail % TURN) as usize..][..REQUEST];
+        w.fill(NOP);
+        w[..2].copy_from_slice(&WAIT);
+        w[2..10].copy_from_slice(&forget(ALL));
+        w[10..14].copy_from_slice(&[cmd(0x3f, 3), at as u32, (at >> 32) as u32, 1 << 24 | 1 << 23 | self.size[slot]]);
+        self.tail += REQUEST as u64;
+        fence(Ordering::SeqCst);
+        // SAFETY: una parola nostra, che la scheda legge quando vuole.
+        unsafe { write_volatile(self.word(WRITE), self.tail) };
+        fence(Ordering::SeqCst);
+        self.hw.io.ring(4 * chip::BELL, self.tail);
+        Ok(())
+    }
+
+    fn done(&mut self) -> u64 {
+        // SAFETY: una parola nostra, che la scheda scrive quando vuole.
+        unsafe { read_volatile(self.word(COUNT)) }
+    }
+
+    /// Senza tabelle nessun lancio rimasto a metà arriva più in RAM.
+    fn stop(&mut self) {
+        self.hw.halt();
+        self.pages.hide(&mut self.hw);
+    }
+
+    fn tell(&mut self, n: u64) {
+        self.hw.io.note(format_args!("ferma all'invio {n}"));
+        self.hw.tell();
+    }
+}

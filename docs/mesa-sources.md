@@ -28,7 +28,16 @@ Per le GPU AMD ([gpu-amd.md](gpu-amd.md)) si legge la stessa Mesa, file MIT di V
 - `compiler/README-ISA.md`, `compiler/aco_insert_NOPs.cpp`, `aco_insert_waitcnt.cpp` (Copyright © 2018-2019 Valve Corporation): difetti di ogni generazione e attese della memoria.
 - `common/ac_descriptors.c`, `ac_shader_util.h`, `ac_gpu_info.c`, `registers/gfx10.json` (Copyright 2012-2017 Advanced Micro Devices, Inc.): descrittori dei buffer, registri di lancio, misure.
 
-## Licenza MIT (testo di Mesa e di i915)
+Per accendere la scheda (`gpudrv/src/amd.rs`, `amd/`) si legge amdgpu, il driver di Linux, allo stesso commit di i915: anche qui ogni file porta la licenza MIT, Copyright © 2008-2024 Advanced Micro Devices, Inc. Da `drivers/gpu/drm/amd/`:
+
+- `amdgpu/psp_v11_0.c`, `amdgpu_psp.c`, `psp_gfx_if.h`, `amdgpu_ucode.h`: processore di sicurezza, ordine e forma dei firmware.
+- `amdgpu/gmc_v10_0.c`, `gfxhub_v2_0.c`, `mmhub_v2_0.c`, `amdgpu_vm.h`: tabelle delle pagine.
+- `amdgpu/gfx_v10_0.c`, `amdgpu_amdkfd_gfx_v10.c`, `nvd.h`, `include/v10_structs.h`: regolazioni di fabbrica, coda di calcolo, comandi.
+- `amdgpu/nv.c`, `nbio_v2_3.c`, `hdp_v5_0.c`, `include/asic_reg/`, `include/navi1*_ip_offset.h`: strade fra CPU e scheda, indirizzi dei registri.
+
+L'ordine dei passi si è confrontato con quello di tinygrad (`tinygrad/runtime/support/am/`, commit `f64436c1ae771061a627044ef627453bfdc6f78d`, MIT, Copyright © 2024 the tiny corp).
+
+## Licenza MIT (testo di Mesa, i915, amdgpu e tinygrad)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 

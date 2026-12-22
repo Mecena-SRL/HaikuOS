@@ -37,6 +37,8 @@ mod paint;
 mod region;
 mod res;
 mod scroll;
+mod pick;
+mod shell;
 mod tabs;
 mod text;
 mod tips;
@@ -82,6 +84,7 @@ extern "system" {
     pub fn CreateFileW(p: *const u16, access: u32, share: u32, sa: usize, how: u32, attr: u32, t: usize) -> usize;
     pub fn ReadFile(h: usize, b: *mut u8, n: u32, got: *mut u32, o: usize) -> i32;
     pub fn CloseHandle(h: usize) -> i32;
+    pub fn GetFileAttributesW(p: *const u16) -> u32;
 }
 // La libreria C (la nostra): copie di memoria.
 #[link(name = "msvcrt")]

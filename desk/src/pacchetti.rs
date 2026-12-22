@@ -117,20 +117,30 @@ struct Stato {
     radice: Option<[u8; 32]>,
 }
 
-struct Chiuso(AtomicBool, UnsafeCell<Stato>);
-// SAFETY: allo stato si arriva solo da `con_stato`, col lucchetto.
-unsafe impl Sync for Chiuso {}
-static STATO: Chiuso = Chiuso(AtomicBool::new(false), UnsafeCell::new(Stato { voci: Vec::new(), disco: None, radice: None }));
-
-/// `f` non deve richiamare questo modulo: il lucchetto non è rientrante.
-fn con_stato<R>(f: impl FnOnce(&mut Stato) -> R) -> R {
-    while STATO.0.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
-        core::hint::spin_loop();
+/// Un valore di tutti con un lucchetto: nel kernel la scrivania ha un thread solo, le prove ne hanno tanti.
+pub(crate) struct Chiuso<T>(AtomicBool, UnsafeCell<T>);
+// SAFETY: al valore si arriva solo da `con`, col lucchetto.
+unsafe impl<T: Send> Sync for Chiuso<T> {}
+impl<T> Chiuso<T> {
+    pub(crate) const fn new(t: T) -> Self {
+        Chiuso(AtomicBool::new(false), UnsafeCell::new(t))
     }
-    // SAFETY: accesso esclusivo grazie al lucchetto.
-    let r = f(unsafe { &mut *STATO.1.get() });
-    STATO.0.store(false, Ordering::Release);
-    r
+    /// `f` non deve tornare qui: il lucchetto non è rientrante.
+    pub(crate) fn con<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        while self.0.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            core::hint::spin_loop();
+        }
+        // SAFETY: accesso esclusivo grazie al lucchetto.
+        let r = f(unsafe { &mut *self.1.get() });
+        self.0.store(false, Ordering::Release);
+        r
+    }
+}
+static STATO: Chiuso<Stato> = Chiuso::new(Stato { voci: Vec::new(), disco: None, radice: None });
+
+/// `f` non deve richiamare questo modulo.
+fn con_stato<R>(f: impl FnOnce(&mut Stato) -> R) -> R {
+    STATO.con(f)
 }
 
 /// Dal kernel: chi scrive le app su disco e chi le rilegge.
