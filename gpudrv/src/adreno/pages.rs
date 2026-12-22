@@ -86,23 +86,22 @@ impl Pages {
     pub fn guard<H: Host, R: Regs>(&mut self, hw: &mut Hw<H, R>, va: u64, bus: u64) -> Result<(), Error> {
         self.on = true;
         for u in UNITS {
-            // Niente prove, niente filtri, niente errori vecchi, niente voci vecchie; e quelle fissate si
-            // possono cambiare.
-            for (at, v) in [(0xf_ff80, 0), (0xf_ff8c, 0), (0xf_fe8c, 0), (0xf_fe00, 0), (0xf_ff00, 0), (0xf_fffc, 0), (0xf_ff80, 1 << 6)] {
+            // Niente prove né filtri, e le voci fissate si possono cambiare; il contesto 0 si spegne e riparte
+            // vuoto; le voci vecchie si dimenticano tutte.
+            for (at, v) in [(0xf_ff80, 1 << 6), (0xf_ff8c, 0), (0xf_fe8c, 0), (0xf_fe00, 0), (0xf_fffc, 0)] {
                 hw.io.w32(u + at, v);
             }
-            // Tutti usano il contesto 0, che riparte vuoto.
-            for at in [ENABLE, HOW, 0x08, TABLES, 0x14, 0x18, ANSWER, 0x24, AT, 0x3c, 0x44, 0x48, AHEAD, FORGET, 0xf_f800] {
+            for at in [ENABLE, 0x08, 0x14, 0x18, ANSWER, 0x24, 0x3c, 0x44, 0x48, 0xf_f800, 0xf_ff00] {
                 hw.io.w32(u + at, 0);
             }
+            // Tutti usano quel contesto.
             (0..32).for_each(|who| hw.io.w32(u + WHO + 4 * who, 3 << 22));
             // Ciò che non sa lo cerca nelle tabelle, anche per una prova. Un indirizzo sbagliato non ferma
             // nessuno: si legge un numero qualsiasi, e una scrittura si perde.
-            hw.io.w32(u + HOW, 3 << 12 | 3 << 16);
-            hw.io.w32(u + TABLES, self.tables.bus as u32 + 4 * self.skip as u32);
-            hw.io.w32(u + AHEAD, 1);
-            hw.io.w32(u + ENABLE, 1);
-            hw.io.w32(u + TRY, va as u32);
+            let top = self.tables.bus as u32 + 4 * self.skip as u32;
+            for (at, v) in [(HOW, 3 << 12 | 3 << 16), (TABLES, top), (AHEAD, 1), (ENABLE, 1), (TRY, va as u32)] {
+                hw.io.w32(u + at, v);
+            }
             if !hw.until(1000, |h| h.io.r32(u + ANSWER) & 0xffff_f001 == bus as u32) {
                 let got = hw.io.r32(u + ANSWER);
                 hw.io.note(format_args!("la protezione della memoria non risponde: {got:#x}, non {bus:#x}"));

@@ -88,13 +88,15 @@ pub struct Hw<H, R> {
 impl<H: Host, R: Regs> Hw<H, R> {
     pub fn until(&mut self, us: u64, mut ok: impl FnMut(&mut Self) -> bool) -> bool {
         let end = self.host.now_us() + us;
-        while !ok(self) {
-            if self.host.now_us() > end {
-                return ok(self);
+        loop {
+            // Prima l'ora: chi guarda tardi guarda ancora una volta.
+            let late = self.host.now_us() > end;
+            let fine = ok(self);
+            if fine || late {
+                return fine;
             }
             core::hint::spin_loop();
         }
-        true
     }
 
     pub fn pause(&mut self, us: u64) {
@@ -138,9 +140,9 @@ impl<H: Host, R: Regs> Hw<H, R> {
         self.wr(PUT, (put % RING) as u32);
     }
 
-    /// Ha letto tutto e non fa più niente.
-    pub fn idle(&mut self, us: u64) -> bool {
-        self.until(us, |h| h.rd(GET) == h.rd(PUT) && h.rd(BUSY) >> 31 == 0)
+    /// Se ha letto tutta la fila, entro `us`.
+    pub fn reads(&mut self, us: u64) -> bool {
+        self.until(us, |h| h.rd(GET) == h.rd(PUT))
     }
 
     /// Chiude la porta sulla RAM: niente resta a metà.

@@ -300,6 +300,12 @@ impl<H: Host, R: Regs> Compute<H, R> {
     }
 }
 
+/// Il numero intero, dall'ultimo che si sapeva e dalla metà bassa di quello nuovo.
+const fn whole(known: u64, low: u32) -> u64 {
+    known + low.wrapping_sub(known as u32) as u64
+}
+const _: () = assert!(whole(5, 7) == 7 && whole(0x2_ffff_fffe, 1) == 0x3_0000_0001);
+
 impl<H: Host, R: Regs> Engine for Compute<H, R> {
     type Host = H;
     type Prog = Prog;
@@ -354,7 +360,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
         self.hw.start(self.seen(QUEUED), self.codes[0], self.codes[1]);
         self.tail = 0;
         self.queue(&[op(0x48, 17), 0x3f7, 0, 0, 0, 0x80, 0x100, 0x180, 0x6600, 0x150, 0x14e, 0x154, 1, 0, 0, 0, 0, 0]);
-        if self.hw.idle(100_000) {
+        if self.hw.reads(100_000) {
             return Ok(());
         }
         self.tell(0);
@@ -384,7 +390,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     fn done(&mut self) -> u64 {
         // SAFETY: una parola nostra, che la GPU scrive quando vuole.
         let v = unsafe { read_volatile(self.room.at() as *const u32) };
-        self.done += v.wrapping_sub(self.done as u32) as u64;
+        self.done = whole(self.done, v);
         self.done
     }
 
@@ -393,7 +399,7 @@ impl<H: Host, R: Regs> Engine for Compute<H, R> {
     }
 
     fn speed(&mut self, fast: bool) {
-        if self.on && self.fast != fast {
+        if self.fast != fast {
             self.fast = fast;
             self.hw.speed(fast);
         }

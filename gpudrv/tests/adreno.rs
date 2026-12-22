@@ -76,13 +76,15 @@ struct Kind {
     ram: u32,
 }
 
-const KINDS: [Kind; 3] = [
+const KINDS: [Kind; 4] = [
     // Tutto spento e tenuto fermo, uscite bloccate.
     Kind { chip: [1 << 5, 0, 0x77, 0x55, 0, 1, 1 << 27 | 1 << 12 | 1, 1 << 24, 1 << 17 | 1, 1 << 31 | 1 << 10, 1 << 12 | 1 << 2, 0], pll: false, wave: 16, ram: 0x8a00_1000 },
     // Lasciato acceso da chi avvia il tablet, sul secondo banco: metà di 384 MHz.
     Kind { chip: [1 << 9 | 1 << 8 | 3, 1 << 11 | 5 << 5 | 5, 0, 0x1d, 14 << 14 | 2, 1 << 15 | 1 << 6 | 1 << 3 | 1, 1 << 27, 3 << 24, 0, 1 << 3, 0, 1 << 8], pll: true, wave: 8, ram: 0x9000_4000 },
-    // Con la corrente ma senza orologi, sul secondo banco; la RAM è quella più in alto.
-    Kind { chip: [1 << 8, 1 << 11, 0x1c, 0, 1 << 23, 0, 0, 0, 0, 0, 0, 1], pll: true, wave: 16, ram: 0xd000_3000 },
+    // Con la corrente, ma l'orologio aspetta una sorgente spenta; la RAM è quella più in alto.
+    Kind { chip: [1 << 8, 1 << 29 | 1 << 11 | 1 << 4 | 1 << 2 | 1, 0x1c, 0, 1 << 23 | 3, 0, 0, 0, 0, 0, 0, 1], pll: true, wave: 16, ram: 0xd000_3000 },
+    // Senza corrente; la sorgente serve già a qualcun altro.
+    Kind { chip: [0, 1 << 11, 0, 0, 0, 0, 0, 0, 0, 0, 1 << 12, 0], pll: true, wave: 8, ram: 0x8800_0000 },
 ];
 
 /// I registri con cui la GPU deve partire: i numeri della 320 in Linux, più quelli di questo driver.
@@ -165,6 +167,8 @@ enum Broken {
 struct Unit {
     regs: HashMap<u32, u32>,
     tlb: HashMap<u32, u32>,
+    /// Ricorda ancora voci di chi c'era prima, che si dimenticano solo tutte insieme.
+    old: bool,
     answer: Option<(u64, u32)>,
 }
 
@@ -257,6 +261,8 @@ struct Dev {
     source: Option<u64>,
     turning: [Option<u64>; 5],
     held: [Option<u64>; 4],
+    /// Quando è ripartita l'ultima.
+    loose: u64,
     units: [Unit; 2],
     core: Core,
     /// Quando si chiude la porta sulla RAM, che resta com'è anche se la GPU riparte.
@@ -291,7 +297,7 @@ impl Dev {
     fn new(k: &'static Kind, broken: Option<Broken>) -> Dev {
         let junk = |r: u32| (r, r.wrapping_mul(0x9e37_79b9) | 3);
         // Ciò che c'era in un'unità prima: tutto a caso.
-        let unit = || Unit { regs: GUARD.iter().map(|r| r.0).chain([0x20]).chain((0..32).map(|w| 0xf_f000 + 4 * w)).map(junk).collect(), tlb: (0..1 << 18).step_by(97).map(junk).collect(), answer: None };
+        let unit = || Unit { regs: GUARD.iter().map(|r| r.0).chain([0x20]).chain((0..32).map(|w| 0xf_f000 + 4 * w)).map(junk).collect(), tlb: (0..1 << 18).step_by(97).map(junk).collect(), old: true, answer: None };
         let mut d = Dev {
             k,
             broken,
@@ -305,6 +311,7 @@ impl Dev {
             source: k.pll.then_some(0),
             turning: [None; 5],
             held: [None; 4],
+            loose: 0,
             units: [unit(), unit()],
             core: Core::new(),
             door: Some(0),
@@ -322,6 +329,10 @@ impl Dev {
             d.turning[i] = d.wants(i).then_some(0);
         }
         d.held = RESETS.map(|(r, b)| (d.chip[&r] >> b & 1 == 1).then_some(0));
+        if d.held[2].is_none() {
+            // Chi l'ha lasciata accesa l'ha anche avviata.
+            d.core.regs.insert(0x1f6, 0);
+        }
         d
     }
 
@@ -342,7 +353,7 @@ impl Dev {
             5 => {
                 let (m, not) = (md >> 4 & 15, md & 15);
                 let n = m + (!(ns >> less) & 15);
-                assert_eq!(not, !n & 15, "metà giro");
+                assert!(n > m && not == !n & 15, "uno su uno, o metà giro");
                 mhz * m as f32 / n as f32
             }
             how => panic!("il contatore del banco {bank} va in un modo strano: {how}"),
@@ -396,11 +407,13 @@ impl Dev {
         // Un orologio che gira si cambia solo passando all'altro banco, già pronto.
         let after = engine(self);
         if before.0 > 0 && after.0 > 0 {
-            assert!(before == after || before.1 != after.1 && after.2 > 0.0 && after.2 <= 128.0, "l'orologio cambia mentre gira: {before:?} {after:?}");
+            let good = before.1 != after.1 && before.2 != after.2 && before.2 > 0.0 && after.2 > 0.0 && after.2 <= 128.0;
+            assert!(before == after || good, "l'orologio cambia mentre gira: {before:?} {after:?}");
         }
         assert!(before.0 > 0 || after.0 == 0 || after.2 > 0.0, "l'orologio parte senza passo");
         for i in 0..5 {
             self.turning[i] = if self.wants(i) { self.turning[i].or(Some(now)) } else { None };
+            assert!(self.turning[i] != Some(now) || self.power.is_some_and(|t| now > t), "un orologio parte prima della corrente");
         }
         assert!(!works || (0..5).all(|i| self.turning[i].is_some()), "un orologio si ferma mentre la GPU lavora");
         match at {
@@ -430,7 +443,7 @@ impl Dev {
                     // Chi è tenuto fermo deve accorgersene, con gli orologi che vanno piano.
                     let sure = now >= t + 10 && (0..5).all(|i| self.turns(i, 10)) && after.2 < 28.0;
                     assert!(sure && self.chip[&SWITCH] & 1 << 5 == 0 && self.power.is_some(), "la parte {i} riparte troppo presto");
-                    self.held[i] = None;
+                    (self.held[i], self.loose) = (None, now);
                 }
                 _ => {}
             }
@@ -442,22 +455,28 @@ impl Dev {
         assert!(self.power.is_some() && self.chip[&SWITCH] & (1 << 9 | 1 << 8 | 1 << 5 | 31) == 1 << 8 | 31, "registri senza corrente");
         assert_eq!(self.chip[&CORE] & 0xe0ff_0010, 0xc0ff_0000, "la memoria interna si perde");
         assert!(clocks.iter().all(|i| self.turns(*i, 2)), "registri senza orologio");
-        assert!(parts.iter().all(|i| self.held[*i].is_none()), "registri di una parte ferma");
+        assert!(parts.iter().all(|i| self.held[*i].is_none()) && self.now > self.loose + 30, "registri di una parte ferma, o appena ripartita");
     }
 
     // La protezione della memoria.
 
     fn unit_set(&mut self, u: usize, at: u32, v: u32) {
         match at {
-            0x800 | 0xf_ff00 => return self.units[u].tlb.clear(),
+            0x800 | 0xf_ff00 => {
+                self.units[u].old &= at == 0x800;
+                return self.units[u].tlb.clear();
+            }
             0x810 => {
                 assert_eq!(v % PAGE, 0);
-                let bus = if self.broken == Some(Broken::Unit(u)) { None } else { self.look(u, v) };
-                // In mezzo, di che tipo di memoria si tratta.
-                self.units[u].answer = Some((self.now + 3, bus.map_or(1, |b| b | 0x2e8)));
+                // Nel primo bit se è andata male; in mezzo, di che tipo di memoria si tratta.
+                let bad = (self.broken == Some(Broken::Unit(u))) as u32;
+                let bus = self.look(u, v);
+                self.units[u].answer = Some((self.now + 3, bus.map_or(1, |b| b | 0x2e8 | bad)));
                 return;
             }
-            _ => {}
+            0 => {}
+            0x3c => assert_eq!(self.units[u].regs[&0xf_ff80], 1 << 6, "le voci fissate non si cambiano"),
+            _ => assert!(at > 0x800 || self.units[u].regs[&0] & 1 == 0, "{at:#x} cambia con la protezione accesa"),
         }
         *self.units[u].regs.get_mut(&at).unwrap_or_else(|| panic!("registro {at:#x} che non c'è")) = v;
     }
@@ -477,6 +496,7 @@ impl Dev {
         let page = va / PAGE;
         if !self.units[u].tlb.contains_key(&page) {
             let r = &self.units[u].regs;
+            assert!(!self.units[u].old, "voci di chi c'era prima");
             assert!(GUARD.iter().filter(|g| !matches!(g.0, 0x10 | 0x1c | 0x28)).all(|(at, v)| r[at] == *v), "protezione a metà: {r:x?}");
             assert!((0..32).all(|w| r[&(0xf_f000 + 4 * w)] == 3 << 22), "qualcuno sta altrove");
             let top = r[&0x10];
@@ -647,7 +667,13 @@ impl Dev {
 
     /// Il tempo passa: ogni volta un piccolo passo, e ogni tanto un comando.
     fn step(&mut self) {
-        let us = if self.hung { 5000 } else { 1 + self.dice.next() as u64 % 3 };
+        let us = match self.dice.next() % 64 {
+            _ if self.hung => 5000,
+            // Ogni tanto il processore è via per un po'; se no fa in tempo a guardare più volte nello stesso
+            // microsecondo.
+            0 => 2000,
+            n => (n % 8 == 1) as u64,
+        };
         self.now += us;
         if self.core.runs() {
             self.core.ticks += (us as f32 * self.mhz(self.bank())) as u64;
@@ -710,12 +736,14 @@ impl Dev {
             (0x46, &[7], true) => self.core.settle = true,
             (0x46, &[6], true) => {
                 self.still(op);
+                assert!(!self.core.settle, "la cache prima che sia tutto fermo");
                 self.core.flush = true;
             }
             (0x46, &[4, at, n], true) => {
                 self.still(op);
                 assert!(!self.core.flush && self.clean(), "finito con scritture ancora in cache");
                 assert!(!self.core.lazy && self.core.late.is_empty(), "finito con qualcosa in arrivo");
+                assert_ne!(self.fetch(at), n, "chi aspetta lo crede già finito");
                 self.under(at, n);
                 (self.count, self.core.after) = ((at, n), true);
             }
@@ -1024,8 +1052,8 @@ impl banco::Fake for Fake {
     fn power(&self, lines: &'static Lines) -> Result<G, Error> {
         let px = self.lend((PITCH as usize * HIGH as usize + 4096) / 4);
         px.fill(7);
-        // Lo schermo comincia in mezzo a una pagina.
-        let screen = Some(Frame { at: self.bus(px.as_ptr() as usize, 4).unwrap() + 256, pitch: PITCH, w: WIDE, h: HIGH });
+        // Lo schermo comincia in mezzo a una pagina, e finisce poco dopo l'inizio di un'altra.
+        let screen = Some(Frame { at: self.bus(px.as_ptr() as usize, 4).unwrap() + 2816, pitch: PITCH, w: WIDE, h: HIGH });
         let wave = self.0.borrow().k.wave;
         self.0.borrow_mut().px = px;
         let g = G::new(self.clone(), self.clone(), lines, Card { screen, wave, firmware: &firmware })?;
@@ -1044,7 +1072,7 @@ impl banco::Fake for Fake {
     }
 
     fn pixels(&self) -> Vec<u32> {
-        self.0.borrow().px[..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
+        self.0.borrow().px[(2816 - 256) / 4..][..PITCH as usize / 4 * HIGH as usize + 128].to_vec()
     }
 
     fn fuse(&self, n: u32) {
@@ -1096,7 +1124,21 @@ fn tablet_rotti() {
             assert_eq!(banco::Fake::power(&f, lines()).err(), Some(Error::Lost), "{what:?}");
             let d = f.0.borrow();
             assert!(d.notes[0].starts_with(says), "{what:?}: {:?}", d.notes);
-            assert!(!d.core.runs() && d.launches == 0);
+            assert!((d.starts == 0 || !d.core.runs()) && d.launches == 0 && d.now < 1_000_000);
+        }
+        // Si rompe dopo, e la GPU che si ferma non riparte più.
+        for what in (0..5).map(Broken::Clock).chain((0..2).map(Broken::Unit)).chain([Broken::Reader]) {
+            let (f, lines) = (Fake::new(k, None), lines());
+            let mut g = banco::Fake::power(&f, lines).unwrap();
+            let (m, p) = (g.alloc(4096, Heap::Local).unwrap(), lines.next(0));
+            banco::Fake::fuse(&f, 1);
+            g.submit(0, &[Cmd::Fill { dst: all(m, 1024), value: 1 }], &[], p).unwrap();
+            while !f.0.borrow().hung {
+                g.poll().unwrap();
+            }
+            f.0.borrow_mut().broken = Some(what);
+            assert_eq!(until(&mut g, lines, p), [Error::Lost], "{what:?}");
+            g.free(m).unwrap();
         }
         // La porta sulla RAM non si chiude: si dice, e si riparte lo stesso.
         let (f, lines) = (Fake::new(k, Some(Broken::Door)), lines());
@@ -1111,7 +1153,8 @@ fn tablet_rotti() {
     // Senza i microcodici giusti non si comincia nemmeno.
     let short = |name: &str| firmware(name).map(|f| &f[4..]);
     let half = |name: &str| firmware(name).filter(|_| name == "a300_pm4.fw");
-    for firmware in [&short as &dyn Fn(&str) -> _, &half] {
+    let long = |name: &str| firmware(name).map(|f| &*[f, &[0; 4]].concat().leak());
+    for firmware in [&short as &dyn Fn(&str) -> _, &half, &long] {
         let f = Fake::new(&KINDS[0], None);
         assert_eq!(G::new(f.clone(), f.clone(), lines(), Card { screen: None, wave: 16, firmware }).err(), Some(Error::Unsupported));
         let d = f.0.borrow();
@@ -1141,6 +1184,36 @@ fn riposo() {
         f.0.borrow_mut().core.ticks = 7 << 32;
         run(&mut g, lines, &[Cmd::Timestamp { dst: Span { mem: m, off: 40, len: 8 } }]);
         assert_eq!(words(&mut g, lines, m, 13)[9..], [1, words(&mut g, lines, m, 11)[10], 7, 1]);
+    }
+}
+
+/// Quando la GPU non ha più indirizzi non si prende niente, e si usa fino all'ultimo.
+#[test]
+fn finestra_piena() {
+    for k in &KINDS[..2] {
+        let (f, lines) = (Fake::new(k, None), lines());
+        let mut g = banco::Fake::power(&f, lines).unwrap();
+        let mut p = Program::<64>::new();
+        haiku_gpu::kernels::copy(&mut p);
+        let mut size = 256 << 20;
+        let mut last = None;
+        while size >= 4096 {
+            match g.alloc(size, Heap::Shared) {
+                Ok(m) => last = Some((m, size)),
+                Err(e) => {
+                    assert_eq!(e, Error::NoSpace);
+                    size /= 2;
+                }
+            }
+        }
+        let before = banco::Fake::held(&f);
+        assert_eq!(g.pipeline(p.code().unwrap()).err(), Some(Error::NoSpace));
+        assert_eq!(banco::Fake::held(&f), before);
+        let (m, size) = last.unwrap();
+        run(&mut g, lines, &[Cmd::Fill { dst: all(m, size as usize / 4), value: 3 }]);
+        assert_eq!(words(&mut g, lines, m, 1024), [3; 1024]);
+        g.free(m).unwrap();
+        g.pipeline(p.code().unwrap()).unwrap();
     }
 }
 
