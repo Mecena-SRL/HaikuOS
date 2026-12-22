@@ -1,6 +1,6 @@
 # Audio: motore e driver
 
-> Ordine di Ivan (22/12/2026): lo stesso lavoro delle GPU per il suono. Schede interne ed esterne, MIDI, ogni formato e frequenza, più canali, ingressi e uscite, sintetizzatori, la latenza più bassa possibile.
+> Ordine di Ivan (22/12/2026): lo stesso lavoro delle GPU per il suono. Schede interne ed esterne, MIDI, ogni formato e frequenza, più canali, ingressi e uscite, sintetizzatori, la latenza più bassa possibile. Tutte le famiglie di schede, con fonti e licenze: [audio-famiglie.md](audio-famiglie.md).
 
 ## 1. Chi fa che cosa
 

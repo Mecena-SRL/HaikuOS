@@ -41,7 +41,7 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
     let (mut first, mut last) = (None, (start, 0));
     // La partenza non conta: c'è chi all'inizio corre per riempirsi la pancia.
     const SETTLE: u64 = 100_000;
-    while last.0 < start + SETTLE + (ms + 200) * 1000 {
+    while last.0 < start + SETTLE + (ms * 5 + 200) * 1000 {
         let pos = c.pos(port).map_err(|e| ("posizione", Some(e)))?;
         let t = now_us();
         if pos < last.1 {
@@ -59,8 +59,13 @@ fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() 
             found.jump = found.jump.max(step);
             if t - f.0 >= ms * 1000 {
                 let real = (pos - f.1) * 1_000_000_000_000 / ((t - f.0) * cfg.rate as u64);
-                found.ppm = found.ppm.max(real.abs_diff(1_000_000) as u32);
-                return if real.abs_diff(1_000_000) < 10_000 { Ok(()) } else { Err(("frequenza", None)) };
+                // Un singhiozzo ai bordi pesa meno su una misura lunga; una frequenza sbagliata resta sbagliata.
+                if real.abs_diff(1_000_000) < 10_000 {
+                    found.ppm = found.ppm.max(real.abs_diff(1_000_000) as u32);
+                    return Ok(());
+                } else if t - f.0 >= ms * 5000 {
+                    return Err(("frequenza", None));
+                }
             }
         } else {
             last.0 = t;

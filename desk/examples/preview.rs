@@ -1937,6 +1937,7 @@ fn main() {
                 cores: 8,
                 ram_mb: 15900,
                 gpus: vec!["Intel 8086:9a49".into()],
+                audio: vec!["Realtek ALC256".into()],
                 arch: "x86-64",
             }
         }
