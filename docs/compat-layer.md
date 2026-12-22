@@ -44,20 +44,28 @@ passaggio da Linux. `cushion/src/win.rs` carica il PE a 64 bit e al posto di ogn
 istruzioni che si fermano nel nostro codice: la funzione è scritta lì, in Rust sicuro, sopra gli stessi processi, memoria,
 file e terminale del cuscinetto. Stessa sandbox: il programma vede solo la cartella in cui si è (`C:\` è la sua radice finta).
 
-| Programma vero | Banco di prova | Note |
-|---|---|---|
-| ripgrep 14.1.1 (Rust) | funziona | ricerca, cartelle, thread, pipe, JSON |
-| yq 4.44.6 (Go) | funziona | legge, converte e modifica file |
-| jq 1.7.1 (C) | non parte | usa la libreria C di Windows, che manca |
+**Le librerie** (`cushion/src/win/pe.rs`): una `.dll` accanto al programma si carica come su Windows. La libreria C di Microsoft
+(`msvcrt`, `ucrtbase`, `vcruntime`) è sostituita dalla nostra, `apps/hcrt`: una DLL in Rust da 210 KB e 686 funzioni che gira
+**dentro il programma**, quindi un suo difetto non tocca il sistema. Le funzioni di sistema più chiamate (ultimo errore, dati
+per thread, serrature libere) si fermano nel passaggio stesso, senza disturbare il kernel (`fast` in `win.rs`): jq su 200 000
+numeri è sceso da 20 s a 0,4 s sul banco di prova.
 
-Nel kernel (QEMU) è provato `apps/win/ciao.c`: heap, thread, serrature, file. I programmi veri lì non sono ancora stati provati.
+| Programma vero | Banco di prova | Nel kernel (QEMU) | Note |
+|---|---|---|---|
+| ripgrep 14.1.1 (Rust) | funziona | funziona | ricerca, cartelle, thread, pipe, JSON |
+| yq 4.44.6 (Go) | funziona | YQ_KERNEL | legge, converte e modifica file |
+| jq 1.7.1 (C, UCRT) | funziona | funziona | filtri, date, espressioni regolari, matematica |
 
-**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, libreria C (`msvcrt`, `ucrtbase`), eccezioni
-(C++, SEH), DLL proprie, registro, rete, avviare altri programmi, codice generato al volo. Prossimi passi in quest'ordine:
-libreria C, `.hwin` (un file solo in Applicazioni), poi le finestre.
+Nessuno è ancora stato provato su un PC vero. Anche i programmi C e Rust compilati da noi con MinGW partono, con thread e DLL.
+
+**Non c'è, e il programma lo dice col nome della funzione:** finestre, 32 bit, eccezioni (C++, SEH, `catch_unwind`), libreria
+C++ di Microsoft (`msvcp140`, se il programma non la porta con sé), `LoadLibrary` di una DLL non ancora caricata, registro,
+rete, avviare altri programmi, codice generato al volo. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+scrive, l'ora è UTC. Prossimi passi: eccezioni, `.hwin` (un file solo in Applicazioni), poi le finestre.
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
-Prove: `cushion/tests/win.rs`, `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux (`PROVA=`).
+Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
+(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`.
 
 ## 1. Proposta raccomandata
 

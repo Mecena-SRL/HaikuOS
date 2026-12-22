@@ -32,3 +32,6 @@ for p in "ciao -T linux/linux.ld" muro eco; do
     ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"
 done
 rm linux/p.o
+# La libreria C dei programmi Windows (`rustup target add x86_64-pc-windows-gnu`, pacchetto `gcc-mingw-w64-x86-64`).
+(cd hcrt && RUSTC_BOOTSTRAP=1 RUSTFLAGS="-C link-args=-nostartfiles -C link-self-contained=no" cargo build -q --release --target x86_64-pc-windows-gnu)
+cp hcrt/target/x86_64-pc-windows-gnu/release/hcrt.dll bin/hcrt-x86_64.dll
