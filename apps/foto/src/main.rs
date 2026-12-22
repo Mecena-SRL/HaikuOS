@@ -856,7 +856,7 @@ fn paint(d: &mut Cmds, a: &App) {
                     // Mentre si sceglie, il tondo su ogni foto: vuoto o con la spunta.
                     let x = x + cell() - 17;
                     d.circle(x, y + 17, 11, T_WHITE);
-                    d.circle(x, y + 17, 9, if p.su { T_ACCENT } else { T_BUIO });
+                    d.circle(x, y + 17, 9, if p.su { T_ACCENT } else { T_SEP });
                     if p.su {
                         d.sym(x - 6, y + 11, 12, 22, 34);
                     }
