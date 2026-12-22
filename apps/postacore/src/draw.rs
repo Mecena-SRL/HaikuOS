@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, put_str, rect, scelta, verb, Lato, S_CESTINO, S_INVIA, S_MATITA, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -80,20 +80,13 @@ impl Posta {
         h
     }
 
-    fn folders(&mut self, o: &mut Vec<u8>, r: [i32; 4], rh: i32) {
-        rect(o, r, 0, SIDEBAR);
-        let y0 = r[1] + 10 + self.small() as i32 * 2;
-        label(o, r[0] + 14, r[1] + 12, 0, self.small(), TEXT3, 0, "Cartelle locali");
-        for (k, n) in FOLDERS.iter().enumerate() {
-            let row = [r[0] + 6, y0 + k as i32 * rh, r[2] - 12, rh - 2];
-            if k as u8 == self.folder {
-                rect(o, row, 6, SOFT);
-            }
+    fn folders(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        let mut l = Lato::new(o, col, &self.m);
+        l.occhiello(o, "Cartelle locali");
+        for (k, (n, s)) in FOLDERS.iter().zip([S_VASSOIO, S_INVIA, S_MATITA, S_CESTINO]).enumerate() {
             let u = self.unread(k as u8);
-            label(o, row[0] + 10, self.ty(row[1], row[3]), 0, 0, TEXT, (u > 0) as u8, n);
-            if u > 0 {
-                label(o, row[0], self.ty(row[1], row[3]), row[2] - 10, 0, ACCENT, 1 | 2 | 4, &format!("{u}"));
-            }
+            let u = if u > 0 { format!("{u}") } else { String::new() };
+            let row = l.voce(o, (s, 0), n, &u, (k as u8 == self.folder) as u8);
             self.hits.push((row, Hit::Folder(k as u8)));
         }
     }
@@ -130,9 +123,7 @@ impl Posta {
             let m = &self.msgs[i];
             let row = [x + 4, y + (k - self.top) as i32 * rh, w - 8, rh - 2];
             let (ty, unread) = (self.ty(row[1], row[3]), m.flags & READ == 0);
-            if Some(i) == self.open {
-                rect(o, row, 6, SOFT);
-            }
+            scelta(o, row, Some(i) == self.open);
             // Importante: nastro a sinistra; da leggere: punto e grassetto.
             if m.flags & STAR != 0 {
                 rect(o, [row[0], row[1] + 3, 3, row[3] - 6], 1, ACCENT);
@@ -209,7 +200,7 @@ impl Posta {
                     let y = self.bar(o, "Bozze", ["Nuovo messaggio", "Rispondi", "Rispondi a tutti", "Inoltra"][how]);
                     self.composer(o, [0, y, w, h - y]);
                 }
-                (_, 0) => self.folders(o, [0, 0, w, h], rh),
+                (_, 0) => self.folders(o, [0, 0, w, h]),
                 (_, 1) => {
                     let y = self.bar(o, "Cartelle", FOLDERS[self.folder as usize]);
                     self.list(o, [0, y, w, h - y], rh);
@@ -221,10 +212,9 @@ impl Posta {
             }
             return;
         }
-        let fw = (w / 5).clamp(130, 190);
-        self.folders(o, [0, 0, fw, h], self.m.lh + 12);
-        rect(o, [fw, 0, 1, h], 0, SEP);
-        let r = [fw + 1, 0, w - fw - 1, h];
+        let fw = Lato::largo(w);
+        self.folders(o, [0, 0, fw, h]);
+        let r = [fw, 0, w - fw, h];
         if self.compose.is_some() {
             return self.composer(o, r);
         }

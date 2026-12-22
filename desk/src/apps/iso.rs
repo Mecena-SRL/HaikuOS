@@ -65,6 +65,8 @@ const KEY_SYS: u32 = 0x8000_0000;
 const SYS_FONT: u32 = 1 << 24;
 const SYS_WHEEL: u32 = 1 << 25;
 const SYS_CELLS: u32 = 1 << 26;
+/// Col carattere: si tocca col dito, righe da almeno 44 punti.
+const SYS_DITO: u32 = 1 << 30;
 /// `KEY_SYS | SYS_CERCA | su`: la casella di Cerca del titolo prende (1) o lascia i tasti (record 10).
 pub const SYS_CERCA: u32 = 1 << 28;
 /// `KEY_SYS | SYS_VAI | centesimi di secondo`: il punto del brano scelto sul player (record 12).
@@ -117,7 +119,8 @@ pub fn metrics(p: &mut Painter, th: &crate::theme::Theme, r: Rect) -> [u32; 2] {
     let cells = if f.as_ref().is_some_and(|f| f.celle.is_some()) { SYS_CELLS } else { 0 };
     let adv = f.map_or(8 * 64, |f| f.width(crate::text::Face::Mono, th.fs, crate::text::Weight::Regular, &"0".repeat(64))) as u32;
     let lh = (th.fs * 3 / 2 + 1).min(th.row_h) as u32;
-    [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
+    let dito = if th.row_h >= 44 { SYS_DITO } else { 0 };
+    [KEY_SYS | (r.w as u32 & 0xFFF) << 12 | r.h as u32 & 0xFFF, KEY_SYS | SYS_FONT | cells | dito | (adv & 0xFFF) << 12 | (lh & 63) << 6 | th.fs as u32 & 63]
 }
 
 /// Programma di un pacchetto `.hpk` da far partire nella sandbox (firma già controllata).
@@ -834,6 +837,10 @@ impl App for Iso {
 ///   2 a passo fisso), n u8, testo, n u8, segnaposto.
 /// - `13` selettore a parole del sistema (le viste): x, y, w, h (u16), scelta u8, quante u8, poi per
 ///   ognuna n u8 e la parola. Le zone sono parti uguali.
+/// - `14` barra laterale del sistema: pezzo u8 (0 isola nella colonna, 1 occhiello, 2 riga,
+///   3 fondo di una riga del contenuto, col passaggio), x, y, w, h
+///   (u16), segno u8 (`SEGNI`; 252 e 253 casella vuota e piena, 254 pallino, 255 niente), colore u8,
+///   stato u8 (bit 0 scelta, 1 nome dell'utente, 2 coda d'allarme), n u8, nome, n u8, coda.
 /// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
 ///   file u16, raggio u8, modo u8 (bit 0 adatta, se no riempie ritagliando), 0. La disegna il
 ///   sistema: l'app non riceve pixel.
@@ -853,11 +860,14 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 33] = [
+const SEGNI: [Sym; 48] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
     Sym::Gallery, Sym::Music, Sym::Film,
+    // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
+    Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
+    Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
 ];
 
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
@@ -996,6 +1006,33 @@ pub fn paint_media(p: &mut Painter, th: &crate::theme::Theme, r: Rect, mut c: &[
                 let peso = [Peso::Normale, Peso::Principale, Peso::Grave, Peso::Quieto, Peso::Spento, Peso::Cifra, Peso::Incavato][(c[9] as usize).min(6)];
                 crate::ui::tasto(p, rc, crate::lang::tr(s), peso, false, th);
                 c = &c[11 + c[10] as usize..];
+            }
+            (14, 15..) => {
+                // Barra laterale del sistema (`lato.rs`): isola, occhiello o riga.
+                use crate::lato::{Segno, Voce};
+                let rc = Rect::new(r.x + u(c, 2), r.y + u(c, 4), u(c, 6), u(c, 8));
+                let n = 14 + c[13] as usize;
+                let Some(e) = c.get(n).map(|&m| n + 1 + m as usize).filter(|&e| e <= c.len()) else { break };
+                let (t, st) = (text(&c[14..n]), c[12]);
+                let t = if st & 2 != 0 { t } else { crate::lang::tr(t) };
+                match c[1] {
+                    0 => _ = crate::ui::isola(p, rc, th),
+                    1 => crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
+                    3 => {
+                        let (sopra, davanti) = (p.tocco(rc) > 0, !p.dietro);
+                        crate::ui::scelta(p, rc, th, st & 1 != 0, davanti, sopra);
+                    }
+                    _ => {
+                        let segno = match c[10] {
+                            255 => Segno::No,
+                            254 => Segno::Punto(col(c[11])),
+                            k @ 252..=253 => Segno::Casella(col(c[11]), k == 253),
+                            k => SEGNI.get(k as usize).map_or(Segno::No, |&s| Segno::Sym(s)),
+                        };
+                        Voce::new((), segno, t, st & 1 != 0).coda(text(&c[n + 1..e]), st & 4 != 0).disegna(p, icons.as_deref_mut(), rc, false, th);
+                    }
+                }
+                c = &c[e..];
             }
             (13, 11..) => {
                 // Selettore a parole del sistema: zona, scelta, quante; poi le parole. Parti uguali.

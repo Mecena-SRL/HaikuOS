@@ -502,7 +502,7 @@ impl App for Appunti {
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         // Le immagini nei riquadri lasciati dal cuore (miniature dalla cache del sistema).
         for (b, name) in core::mem::take(&mut self.c.images) {
             if let Some(f) = find(&cx.fs, &name) {

@@ -79,7 +79,7 @@ impl App for Mail {
         self.p.now = stamp(t.year, t.month, t.day, t.hour, t.min);
         self.at = (r.x, r.y);
         self.p.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
     }
     fn status(&self) -> Option<&str> {

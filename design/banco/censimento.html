@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="it"><head><meta charset="utf-8"><title>Diapason blocco per blocco</title>
-<meta name="claude:search" content="Studio per Diapason, l'app musicale di HaikuOS. Mostra tre disegni di come possono stare insieme i giri e il brano, i blocchi dell'app in modalità Semplice, Avanzata e Pro, e un elenco di 154 funzioni di dieci programmi musicali da filtrare per programma, modalità e proposta. Confronto fra DAW, censimento di funzioni.">
+<meta name="claude:search" content="Studio per Diapason, l'app musicale di HaikuOS. Mostra i disegni dei tre momenti (crea, registra, mixa) in Semplice e in Pro, le note, il ritmo a passi e il suono degli strumenti, i blocchi dell'app in modalità Semplice, Avanzata e Pro, e un elenco di 154 funzioni di dieci programmi musicali da filtrare per programma, modalità e proposta. Confronto fra DAW, censimento di funzioni.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- La pagina legge docs/studio/diapason-censimento.md (accanto, col nome censimento.md): si cambia il documento, la pagina segue. -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap">
@@ -30,15 +30,26 @@ nav { position: sticky; top: 0; z-index: 20; background: var(--carta); border-bo
 <section id="liste"><h2>Le liste affiancate</h2><p class="apre">Un quadretto acceso vuol dire che quel programma ce l'ha; pieno di colore, che ce l'hanno solo in uno o due. S, A, P: in quale modalità si vede da noi.</p><div class="scelte" id="f"></div><p id="conto" style="color:var(--inchiostro-2)" aria-live="polite"></p><div id="l"></div></section>
 <footer>Pro Tools, Logic, REAPER e GarageBand vengono dalle pagine ufficiali che si sono potute leggere. Per gli altri sei è stata letta solo qualche pagina di guida: chi ha che cosa va ricontrollato prima di scrivere il comportamento di un blocco. Nomi e brani nei disegni sono inventati.</footer>
 </main>
-<script src="icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script>
+<script src="icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script>
 <script>{
 const $ = s => document.querySelector(s), scura = matchMedia('(prefers-color-scheme: dark)'), t = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-const VISTE = [['insieme', 'Giri accanto al brano', 'Le stesse tracce: a sinistra le idee che si ripetono, a destra il brano. La freccia fra i due dice, traccia per traccia, chi sta suonando.'], ['giri', 'Giri e brano, uno per volta', 'Tutta la finestra ai giri: ogni colonna è una scena e parte a tempo. Un clic e si passa al brano.'], ['motivi', 'Motivi nel brano', 'Niente griglia: i motivi stanno in un elenco e si posano nel brano. Cambiandone uno cambia dovunque torna.'], ['linea', 'Solo il brano', 'Il disegno che c\'era già: le tracce, il canale scelto a destra, le note sotto.']];
+const VISTE = [
+  [t => diapason(t, 'linea', 'semplice', 0), 'Crea, Semplice', 'Le tracce del brano e, sotto, solo le note della scala, col loro nome: non se ne può scrivere una stonata.'],
+  [t => diapason(t, 'insieme', 'avanzata', 0), 'Crea, Pro', 'A sinistra le idee che si ripetono, a destra il brano. La freccia fra i due dice, traccia per traccia, chi sta suonando.'],
+  [registraSemplice, 'Registra, Semplice', 'Un pulsante, il testo, il volume. Gira finché canti e ogni giro è una prova.'],
+  [registraPro, 'Registra, Pro', 'Le stesse tracce: gli ingressi a sinistra, le prove aperte sotto la voce, la cuffia di ognuno a destra.'],
+  [mixaSemplice, 'Mixa, Semplice', 'Un cursore a testa, la sala e l\'eco; a destra quattro caratteri per tutto il brano.'],
+  [mixaPro, 'Mixa, Pro', 'Il mixer intero: effetti, mandate, ritorni, uscita. Sopra il volume del brano, a destra il canale scelto.'],
+  [diapasonNote, 'Le note, Pro', 'L\'editor a tutta altezza: accordi sopra, basso in trasparenza, forza e tono sotto. Una trasformazione si vede prima di applicarla.'],
+  [t => diapason(t, 'linea', RITMO_SEMPLICE, 0), 'Il ritmo, Semplice', 'Il batterista suona da solo: sposti il pallino e i passi cambiano. Quelli toccati da te portano un punto e restano.'],
+  [ritmoPro, 'Il ritmo, Pro', 'Ogni riga un suono, lunga quanto vuole. L\'altezza è la forza, le tacche sono ripetizioni, il tratteggio vuol dire forse.'],
+  [t => diapason(t, 'linea', suonoSemplice(1), 0), 'Il suono, Semplice', 'Lo strumento da toccare, quattro manopole, quattro varianti.'],
+  [suonoPro, 'Il suono, Pro', 'Sorgente, filtro, volume; sotto chi li muove, col suo colore attorno alla manopola; in fondo gli strati sulla tastiera.']];
 const P10 = { PT: 'Pro Tools', LG: 'Logic', AB: 'Ableton', BW: 'Bitwig', FL: 'FL Studio', S1: 'Studio One', RS: 'Reason', CW: 'Cakewalk', RP: 'REAPER', GB: 'GarageBand' };
 let v = 0, chi = '', da = '', modo = '', aree = [];
 const bot = (k, x, n, si) => '<button data-' + k + '="' + x + '" aria-pressed="' + !!si + '">' + n + '</button>';
 const misura = () => { const p = $('.palco'), k = Math.max(.52, Math.min(1, (p.clientWidth - 16) / 1312)); $('#scena').style.transform = 'scale(' + k + ')'; $('#scena').style.height = 790 * k + 'px'; };
-const disegno = () => { $('#quale').innerHTML = VISTE.map(([, n], i) => bot('v', i, n, i === v)).join(''); $('#che').textContent = VISTE[v][2]; $('#scena').innerHTML = diapason(document.body.dataset.theme, VISTE[v][0]); misura(); };
+const disegno = () => { $('#quale').innerHTML = VISTE.map(([, n], i) => bot('v', i, n, i === v)).join(''); $('#che').textContent = VISTE[v][2]; $('#scena').innerHTML = VISTE[v][0](document.body.dataset.theme); misura(); };
 const tema = () => { const d = document.documentElement.dataset.theme; document.body.dataset.theme = (d === 'dark' || d !== 'light' && scura.matches) ? 'sera' : 'giorno'; disegno(); };
 const lista = () => {
   $('#f').innerHTML = Object.entries(P10).map(([k, n]) => bot('chi', k, n, chi === k)).join('') + '<span style="flex-basis:100%"></span>' + [['speciale', 'Solo di uno o due'], ['tieni', 'Tieni'], ['unisci', 'Unisci'], ['fuori', 'Fuori']].map(([k, n]) => bot('da', k, n, da === k)).join('') + [['S', 'Semplice'], ['A', 'Avanzata'], ['P', 'Pro']].map(([k, n]) => bot('modo', k, n, modo === k)).join('');

@@ -60,7 +60,7 @@ Programmi: PT Pro Tools, LG Logic Pro, AB Ableton Live, BW Bitwig Studio, FL FL 
 |---|---|---|---|---|---|---|
 | Linea del tempo con tracce e pezzi | Il brano dall'inizio alla fine | tutti | comune | Tempo | tieni | S A P |
 | Griglia di giri da far partire a tempo | Provare idee senza decidere l'ordine | PT LG AB BW FL S1 CW | comune | Giri | tieni | S A P |
-| Giri e linea del tempo affiancati, stesse tracce | Passare un'idea dal giro al brano con un gesto | LG BW S1 | comune | Giri + Tempo | tieni: da scegliere con Ivan | A P |
+| Giri e linea del tempo affiancati, stesse tracce | Passare un'idea dal giro al brano con un gesto | LG BW S1 | comune | Giri + Tempo | tieni: scelto da Ivan il 22/12/2026 | A P |
 | Giri e linea in due viste scambiate da un tasto | Una cosa sola in vista | AB | speciale | Giri + Tempo | tieni per Semplice | S |
 | Registrare nella linea quello che lanci dai giri | Suonare l'arrangiamento | LG AB BW S1 | comune | Giri + Tempo | tieni | S A P |
 | Che cosa parte dopo, con che probabilità | Giri che si inseguono da soli | AB BW | speciale | Giri | tieni | P |
@@ -142,7 +142,7 @@ Programmi: PT Pro Tools, LG Logic Pro, AB Ableton Live, BW Bitwig Studio, FL FL 
 | Effetti sulle note (arpeggi, accordi, scala) | Da una nota a una frase | LG AB BW FL S1 RS CW RP | comune | Catena | tieni | A P |
 | Gestore dei plugin con stato, preferiti, scansione | Ordine fra centinaia di plugin | LG AB BW FL S1 CW RP | comune | Gestore plugin | tieni | A P |
 | Plugin chiuso in una stanza sua: se cade, il brano resta | Non perdere il lavoro | BW RP | speciale | Gestore plugin | tieni | S A P |
-| Formati CLAP, VST3, LV2 (AU e AAX) | Usare i plugin che hai | tutti | comune | Gestore plugin | tieni CLAP, VST3, LV2; fuori AU e AAX | A P |
+| Formati CLAP, VST3, LV2 (AU e AAX) | Usare i plugin che hai | tutti | comune | Gestore plugin | tieni i nostri e CLAP; VST3 e LV2 quando ci sono gli strati di compatibilità; fuori AU e AAX | A P |
 | Elaborare il file e non la traccia | Una pulizia definitiva | PT LG FL CW RP | comune | Pezzo | unisci: effetto sul pezzo, poi «stampa» | P |
 | Catena laterale fra tracce | La cassa fa respirare il basso | PT LG AB BW FL S1 RS CW RP | comune | Catena | tieni | A P |
 | Congelare e stampare la traccia | Liberare il processore | PT LG AB BW FL S1 RS CW RP | comune | Testa di traccia | tieni; in Semplice lo fa da solo | S A P |
@@ -184,9 +184,9 @@ Programmi: PT Pro Tools, LG Logic Pro, AB Ableton Live, BW Bitwig Studio, FL FL 
 | Ascoltarsi senza ritardo | Suonare a tempo | PT LG AB BW FL S1 CW RP | comune | Registrazione | tieni, al motore | S A P |
 | Mix di cuffia per ogni musicista | Ognuno sente quello che gli serve | PT LG S1 CW RP | comune | Ascolto | tieni | P |
 | Tastiera del computer che suona | Provare senza strumenti | LG AB BW FL S1 RS GB | comune | Tastiera | tieni | S A P |
-| Dal suono alle note | Fischi una melodia, la suona il piano | PT LG AB BW FL S1 CW | comune | Audio elastico | tieni | A P |
+| Dal suono alle note | Fischi una melodia, la suona il piano | PT LG AB BW FL S1 CW | comune | Audio elastico | tieni, una nota alla volta | A P |
 | Accordatore | Prima di registrare | LG AB BW S1 RS CW GB | comune | Registrazione | tieni | S A P |
-| Tempo e intonazione dell'audio, nota per nota | Raddrizzare una voce | PT LG FL S1 RS CW | comune | Audio elastico | tieni | A P |
+| Tempo e intonazione dell'audio, nota per nota | Raddrizzare una voce | PT LG FL S1 RS CW | comune | Audio elastico | tieni, per una voce o uno strumento che fa una nota alla volta | A P |
 | Tempo ricavato da chi suona libero | Il metronomo segue te | PT LG AB BW S1 CW | comune | Tempo e tonalità | tieni | A P |
 | Allineare batterie registrate con molti microfoni | Batteria vera a tempo | PT LG S1 CW RP | comune | Audio elastico | tieni | P |
 | Separare voce, batteria, basso da un brano | Remix e studio | PT LG AB FL S1 | comune | Separa | tieni, quando il motore lo permette | A P |
@@ -222,6 +222,56 @@ Programmi: PT Pro Tools, LG Logic Pro, AB Ableton Live, BW Bitwig Studio, FL FL 
 | Lavorare in più persone sullo stesso brano | Collaborare a distanza | PT FL S1 | comune | Progetto | fuori per ora | — |
 | Aiutante che risponde e fa | Chiedere «alza la voce nel ritornello» | PT LG FL | comune | Comandi nella Cerca | unisci: gli strumenti MCP che ci sono già | S A P |
 
+## Tre momenti, un brano solo
+
+Ivan, 22/12/2026: Diapason serve a creare, a registrare e a mixare, e deve «poter essere garage band e pro tools allo stesso tempo». Quindi due scelte separate: **che cosa fai** (il momento) e **quanto vuoi vedere** (Semplice, Avanzata, Pro). Il progetto è sempre lo stesso. Disegni: `design/banco/diapason.html`, tavola «Tre momenti». Si passa dall'uno all'altro con **tre parole nel titolo**, scelte da Ivan il 22/12/2026.
+
+| Momento | Al centro | Materiale | Aspetto | Sotto | Semplice | Pro |
+|---|---|---|---|---|---|---|
+| Crea | Giri e brano | Suoni e motivi | Il suono scelto | Note, passi, manopole, spartito | Il brano e le note della scala | Giri accanto al brano, note a tutta altezza |
+| Registra | Le stesse tracce, con le prove aperte sotto quella scelta | Ingressi coi livelli | Ingresso, ascolto, cuffie | Chiuso | Un pulsante, il testo, il volume, le prove | Più ingressi armati, prove da comporre, una cuffia per ognuno |
+| Mixa | Il mixer | Chiuso | Il canale scelto | Chiuso | Un cursore a testa, sala, eco, quattro caratteri per tutto il brano | Effetti, mandate, ritorni, uscita, volume del brano istante per istante |
+
+- Un momento è una **disposizione** (§7 della bibbia): decide quali posti sono aperti e che cosa c'è dentro, non che cosa puoi fare. Si registra anche da Crea, si alza un canale anche da Registra.
+- Cambiare momento non ferma il suono, non sposta la testina e tiene la traccia scelta. Ogni momento ricorda com'era: larghezze, traccia, zoom.
+- Il corallo solo per ciò che si sta registrando: il pulsante, la R armata, la presa viva.
+- Il ritardo si mostra solo come numero letto dalla scheda: sui PC veri è ancora da misurare (motore audio, `docs/audio.md`).
+
+## Le note, come si comportano
+
+- **Un rullo solo.** Semplice, Avanzata e Pro sono lo stesso disegno con righe, corsie e scritte in più o in meno (`note()` in `design/banco/diapason.js`).
+- **Semplice**: una riga per ogni nota della scala, quindi non si scrive una nota stonata. Se il pezzo ne contiene già una fuori scala, la sua riga si apre da sola fra le altre. Clic su una casella mette la nota, trascinando si allunga, portandola fuori si toglie; Maiusc con su e giù cambia la forza.
+- **Accordi in alto** in tutte e tre: la riga degli accordi del brano, qui di sola lettura.
+- **Altre tracce in trasparenza**: filo e velo del loro pigmento, dietro le note. Due clic su una di loro passano a quella traccia.
+- **Trasforma** mostra il risultato prima di applicarlo: le note nuove piene, il posto di prima tratteggiato. Applica, o Annulla e tutto torna.
+- **Caso**: probabilità sotto il 100% = nota tratteggiata col numero dentro; ripetizioni = tacche dentro la nota. «Suona» dice in quali giri (ogni giro, uno sì e uno no, solo il primo).
+
+Letto per questo blocco: FL Studio (Piano roll), Ableton Live 12 (Editing MIDI, MIDI Tools), Bitwig (eventi di nota, funzioni degli operatori; non il capitolo che li spiega uno per uno), Logic (Piano Roll), Studio One, oggi Fender Studio Pro (Note Editor).
+
+## Il ritmo, come si comporta
+
+- **La stessa griglia ovunque.** Semplice mostra 16 passi e cinque suoni accanto al batterista; Pro la apre a tutta altezza (`design/banco/diapason-suoni.js`). I passi sono note: si vedono e si toccano anche nel rullo.
+- **Il passo**: clic lo mette o lo toglie, trascinando se ne mettono in fila. L'altezza del pieno è la forza; più caselle unite = dura di più; tacche = ripetizioni; tratteggio col numero = probabilità.
+- **Le parole in alto** (Forza, Durata, Caso, Ripeti, Sposta, Tono) dicono che cosa cambia trascinando su e giù dentro un passo. La griglia non cambia mai forma.
+- **La riga** ha la sua lunghezza, da 1 a 64 passi: oltre la fine torna da capo in trasparenza. Ha anche la sua velocità e il suo giro. Una riga può muovere una manopola invece di suonare.
+- **Riempi**: ogni 2, 4, 8, o un numero di colpi sparsi in parti uguali. Mostra i passi tratteggiati prima di metterli.
+- **Il batterista** (Semplice e Avanzata): un quadrato, semplice-ricco e piano-forte. Spostare il pallino riscrive i suoi passi, mai i tuoi: quelli toccati da te portano un punto e restano. «Un'altra idea» cambia i suoi e si annulla.
+- Quello che Semplice non sa cambiare (ripetizioni, probabilità, righe di lunghezza diversa) resta e si vede col suo segno; un clic apre Pro su quel passo.
+
+Letto per questo blocco: Logic (Step Sequencer), FL Studio (Channel Rack, Graph Editor).
+
+## Il suono, come si comporta
+
+- **Semplice**: lo strumento da suonare, quattro manopole grandi, quattro varianti. **Pro**: Sorgente, Filtro, Volume, chi li muove, gli strati. Le quattro manopole di Semplice sono le prime quattro «Manopole grandi» di Pro: girarle muove i valori veri.
+- **Manopole grandi**: otto, ognuna ne muove quante si vuole, con la sua corsa. Le decide chi fa il suono.
+- **Chi li muove** (onda lenta, colpo, passi, dito, caso): si trascina la mossa su una manopola e l'arco colorato attorno dice fin dove la porta. Il colore è quello della mossa. Clic sull'arco cambia la quantità, portandolo fuori si stacca.
+- **Strati**: ogni strato è una striscia sopra la tastiera, larga quanto i tasti su cui suona; accanto, con che forza entra. I bordi si trascinano.
+- **Sintesi, Campione, Nodi** sono tre pagine dello stesso riquadro. Campione: inizio, fine, ripetizione, affetta sui tasti. Nodi: solo Pro.
+- **Varianti**: fotografie di tutte le manopole. Il dado ne propone una nuova e lascia ferme quelle bloccate.
+- Uno strumento di altri si apre nella sua finestra; nel riquadro restano le sue manopole grandi e gli effetti.
+
+Letto per questo blocco: Logic (Quick Sampler), Ableton Live (Racks, Macro), Bitwig (Modulatori).
+
 ## I nostri blocchi
 
 Un blocco solo, scritto nella versione completa; Semplice e Avanzata ne mostrano meno. Il progetto è lo stesso: passando da una modalità all'altra non si perde niente, e quello che non si vede continua a suonare. In Semplice ciò che c'è ma non si può aprire ha un punto sulla testa della traccia («qui c'è altro: apri in Avanzata»).
@@ -233,7 +283,7 @@ Un blocco solo, scritto nella versione completa; Semplice e Avanzata ne mostrano
 | Giri | Caselle che si ripetono, partono a tempo; una colonna è una scena | Una vista per volta: Giri o Brano | Giri, Insieme, Brano; si registra nel brano quello che si lancia | Che cosa parte dopo, probabilità, lancio diverso per ogni casella |
 | Sezioni e fogli di prova | Strofa e ritornello si spostano interi; un altro finale si prova accanto | Sezioni | Più fogli di prova e più arrangiamenti | Un brano dentro un altro |
 | Pezzo legato | Il motivo ripetuto: ne cambi uno e cambiano tutti | Si propone da solo quando duplichi; si stacca con un clic | Elenco dei motivi | Legato solo nelle note, o solo nel suono |
-| Rullo | Le note, la forza, la scala | Note, forza, scala bloccata | Note delle altre tracce in trasparenza, pennelli, trasformazioni, più pezzi insieme | Probabilità, ripetizioni, espressione per nota, articolazioni, elenco eventi |
+| Rullo | Le note, la forza, la scala | Solo le note della scala, col nome; la forza è l'intensità del colore; «A tempo» più o meno | Tutti i tasti, attrezzi, forza a steli, note delle altre tracce in trasparenza, pennelli, più pezzi insieme | A tutta altezza: trasformazioni con anteprima, probabilità, ripetizioni, espressione per nota, articolazioni, elenco eventi |
 | Passi | Ritmi a quadretti | 16 passi | 8, 16, 32 passi, forza, spostamento | Lunghezza diversa per riga, passi che muovono manopole |
 | Spartito | Leggere e stampare | — | Righi, testo, accordi, stampa | Impaginazione e parti staccate |
 | Accordi | Una traccia che guida gli altri strumenti | Otto accordi della tonalità, un tocco | Scrivere, riconoscere da un suono, sostituire | Regole per traccia: segue, segue solo il basso, no |

@@ -4,12 +4,26 @@
      PAGINA=design/banco/diapason.html OUT=cartella node design/manuale/foto.js 2 [insieme giri motivi] -->
 <link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css"><link rel="stylesheet" href="linguaggio.css">
 </head><body>
-<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script>
+<script src="../manuale/icone.js"></script><script src="linguaggio.js"></script><script src="diapason.js"></script><script src="diapason-momenti.js"></script><script src="diapason-suoni.js"></script>
 <script>
 document.body.insertAdjacentHTML('beforeend', [
+  ['momenti', 'Tre momenti, un brano solo', 'Creare, registrare, mixare: tre parole nel titolo, sempre lo stesso brano. A sinistra in Semplice, a destra in Pro.', '<div class="due-l">' + [['Crea', diapason('giorno', 'linea', 'semplice', 0), diapason('giorno', 'insieme', 'avanzata', 0)], ['Registra', registraSemplice('giorno'), registraPro('giorno')], ['Mixa', mixaSemplice('giorno'), mixaPro('giorno')]].map(([n, a, b]) => '<b>' + n + ', Semplice</b><b>' + n + ', Pro</b><div>' + a + '</div><div>' + b + '</div>').join('') + '</div>'],
   ['insieme', 'Giri accanto al brano', 'Le stesse tracce: a sinistra le idee che si ripetono, a destra il brano. La freccia fra i due dice, traccia per traccia, chi sta suonando; un giro si porta nel brano trascinandolo.', diapason('giorno', 'insieme')],
   ['giri', 'Solo i giri', 'La stessa finestra col brano chiuso: ogni colonna è una scena e parte a tempo.', diapason('giorno', 'giri')],
   ['motivi', 'Motivi nel brano', 'Niente griglia: i motivi stanno in un elenco e si posano nel brano. Cambiandone uno cambia dovunque torna.', diapason('giorno', 'motivi')],
+  ['note-pro', 'Le note, Pro', 'L\'editor a tutta altezza: gli accordi del brano sopra, il basso in trasparenza, la forza e il tono sotto. A destra le note scelte: il caso, le ripetizioni e una trasformazione che si vede prima di applicarla.', diapasonNote('giorno')],
+  ['note-avanzata', 'Le note, Avanzata', 'Lo stesso editor sotto il brano, con gli attrezzi, la scala e una corsia sola.', diapason('giorno')],
+  ['crea-semplice', 'Crea, Semplice', 'Le stesse tracce con le note sotto. Solo le note della scala del brano, coi loro nomi: non se ne può scrivere una stonata. La forza è l\'intensità del colore.', diapason('giorno', 'linea', 'semplice', 0)],
+  ['crea-pro', 'Crea, Pro', 'Le idee a sinistra, il brano a destra, le note sotto.', diapason('giorno', 'insieme', 'avanzata', 0)],
+  ['registra-semplice', 'Registra, Semplice', 'Un pulsante, il testo, il volume. Gira finché canti e ogni giro è una prova.', registraSemplice('giorno')],
+  ['registra-pro', 'Registra, Pro', 'Le stesse tracce, con gli ingressi armati a sinistra, le prove aperte sotto la voce e la cuffia di ognuno a destra.', registraPro('giorno')],
+  ['mixa-semplice', 'Mixa, Semplice', 'Un cursore a testa, la sala e l\'eco; a destra quattro caratteri per tutto il brano.', mixaSemplice('giorno')],
+  ['mixa-pro', 'Mixa, Pro', 'Il mixer intero: effetti, mandate, ritorni, uscita. Sopra il volume del brano, a destra il canale scelto.', mixaPro('giorno')],
+  ['ritmo-pro', 'Il ritmo, Pro', 'Ogni riga un suono, lunga quanto vuole: oltre la sua fine torna da capo, in trasparenza. L\'altezza è la forza, le tacche sono ripetizioni, il tratteggio vuol dire forse. Una riga può muovere una manopola.', ritmoPro('giorno')],
+  ['ritmo-semplice', 'Il ritmo, Semplice', 'Il batterista suona da solo: sposti il pallino e i passi cambiano. Se ne tocchi uno diventa tuo, col punto, e lui lo lascia lì.', diapason('giorno', 'linea', RITMO_SEMPLICE, 0)],
+  ['suono-pro', 'Il suono, Pro', 'Sorgente, filtro, volume; sotto chi li muove, col suo colore attorno alla manopola; in fondo gli strati sulla tastiera.', suonoPro('giorno')],
+  ['suono-disegnato', 'Il suono, Semplice: ogni strumento col suo disegno', 'La batteria vista dall\'alto: tocchi il pezzo e suona.', diapason('giorno', 'linea', suonoSemplice(1), 0)],
+  ['suono-uguale', 'Il suono, Semplice: tutti gli strumenti uguali', 'Gli stessi riquadri per ogni strumento, cambiano i nomi.', diapason('giorno', 'linea', suonoSemplice(0), 0)],
 ].map(([id, t, d, h]) => '<section class="tavola" id="' + id + '"><header class="tt"><span class="num"></span><h2>' + t + '</h2><p>' + d + '</p></header>' + h + '</section>').join(''));
 document.documentElement.dataset.pronto = '1';
 </script></body></html>
