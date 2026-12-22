@@ -117,7 +117,65 @@ impl Bitmap {
         }
         None
     }
+
+    /// Primo posto per `n` blocchi (fino a `SMALL`) in un gruppo di 16 già cominciato.
+    fn find_hole(&self, n: u64, from: u64, end: u64) -> Option<u64> {
+        let mut g = from / 16 * 16;
+        while g < end {
+            let w = self.0[(g / 64) as usize];
+            if g % 64 == 0 && (w == 0 || w == u64::MAX) {
+                g += 64;
+                continue;
+            }
+            let used = (w >> (g % 64)) as u16;
+            if used != 0 && used != u16::MAX {
+                if let Some(a) = self.find(n, g.max(from), (g + 16).min(end)) {
+                    return Some(a);
+                }
+            }
+            g += 16;
+        }
+        None
+    }
+
+    /// Quanti pezzi separati di `n` blocchi si possono allocare, contando fino a `max`.
+    fn runs(&self, n: u64, from: u64, end: u64, max: u64) -> u64 {
+        let (mut i, mut run, mut got) = (from, 0, 0);
+        while i < end && got < max {
+            if i % 64 == 0 && i + 64 <= end {
+                match self.0[(i / 64) as usize] {
+                    u64::MAX => {
+                        got += run / n;
+                        run = 0;
+                        i += 64;
+                        continue;
+                    }
+                    0 => {
+                        run += 64;
+                        got += run / n;
+                        run %= n;
+                        i += 64;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if self.get(i) {
+                got += run / n;
+                run = 0;
+            } else {
+                run += 1;
+            }
+            i += 1;
+        }
+        (got + run / n).min(max)
+    }
 }
+
+/// Blocchi piccoli: un nodo intero o meno.
+const SMALL: u64 = 4;
+/// Fin dove si cerca un buco per un blocco piccolo prima di cominciare un gruppo nuovo (256 MB).
+const HOLE_REACH: u64 = 65_536;
 
 /// Disco che stava in un posto prima di quello nuovo. Si legge soltanto, e solo ciò che nessun altro
 /// disco ha: ogni blocco si controlla con la sua impronta, quindi un contenuto vecchio non passa mai.
@@ -167,6 +225,9 @@ pub struct DevSlot {
     avail: Bitmap,
     pub free: u64,
     cursor: u64,
+    /// Come `cursor`, per i blocchi piccoli: riempiono i gruppi già cominciati, così gli spazi grandi
+    /// restano interi.
+    small: u64,
     dirty: BTreeSet<u64>,
     chunks: Vec<(u64, [u8; 32])>,
     idx: Vec<(u64, [u8; 32])>,
@@ -198,6 +259,7 @@ impl DevSlot {
             avail: Bitmap::new(blocks),
             free: blocks,
             cursor: LABEL,
+            small: LABEL,
             dirty: BTreeSet::new(),
             chunks: alloc::vec![(0, [0; 32]); nch],
             idx: alloc::vec![(0, [0; 32]); nidx],
@@ -233,10 +295,25 @@ impl DevSlot {
     }
     fn alloc(&mut self, n: u64) -> Option<u64> {
         let end = self.limit;
+        if n <= SMALL {
+            let from = if self.small < end { self.small } else { LABEL };
+            let a = self.avail.find_hole(n, from, end.min(from + HOLE_REACH)).or_else(|| self.avail.find_hole(n, LABEL, end.min(LABEL + HOLE_REACH)));
+            if let Some(a) = a {
+                self.mark_used(a, n);
+                self.small = a;
+                return Some(a);
+            }
+        }
         let from = self.cursor.min(end);
         let a = self.avail.find(n, from, end).or_else(|| self.avail.find(n, LABEL, end))?;
         self.mark_used(a, n);
-        self.cursor = a + n;
+        if n <= SMALL {
+            self.small = a;
+            // I dati ripartono dal gruppo dopo.
+            self.cursor = (a + n + 15) / 16 * 16;
+        } else {
+            self.cursor = a + n;
+        }
         Some(a)
     }
     fn persist_free(&mut self, a: u64, n: u64) {
@@ -257,6 +334,12 @@ impl DevSlot {
     }
     pub fn is_used(&self, a: u64) -> bool {
         self.persist.get(a)
+    }
+    /// Quanti pezzi di `n` blocchi contigui ci stanno, contando fino a `max`.
+    fn runs(&self, n: u64, max: u64) -> u64 {
+        let from = if self.cursor < self.limit { self.cursor } else { LABEL };
+        let got = self.avail.runs(n, from, self.limit, max);
+        if got < max { got + self.avail.runs(n, LABEL, from, max - got) } else { got }
     }
     /// Occupazione in percentuale.
     pub fn used_pct(&self) -> u64 {
@@ -289,6 +372,11 @@ pub struct Io {
     /// Transazione aperta.
     pub txg: u64,
     pub guid: [u8; 16],
+    /// Blocchi scritti finora, contati una volta sola qualunque sia la protezione.
+    pub placed: u64,
+    /// Memoria di [`Io::runs`]: a quale stato delle mappe si riferisce, e per ogni taglia fin dove si è
+    /// contato e quanto.
+    runs: core::cell::RefCell<((u64, u64), BTreeMap<u64, (u64, Vec<u64>)>)>,
     pending_free: Vec<(u8, u64, u64)>,
     quarantine: VecDeque<(u64, Vec<(u8, u64, u64)>)>,
     pub stats: Stats,
@@ -448,6 +536,8 @@ impl Io {
             devs,
             txg,
             guid,
+            placed: 0,
+            runs: Default::default(),
             pending_free: Vec::new(),
             quarantine: VecDeque::new(),
             stats: Stats::default(),
@@ -612,6 +702,7 @@ impl Io {
     }
 
     fn account(&mut self, p: &BlockPtr, ncols: u64) {
+        self.placed += p.psize as u64;
         self.stats.writes += 1;
         self.stats.bytes_logical += p.lsize as u64;
         self.stats.bytes_stored += p.dva_blocks() * BS as u64 * ncols;
@@ -1522,6 +1613,28 @@ impl Io {
             m.entry(*d).or_default().push((*a, *n));
         }
         m
+    }
+
+    /// Per ogni disco su cui si scrive, quanti pezzi di `n` blocchi contigui ci stanno (almeno
+    /// fino a `max`). Finché le mappe non cambiano non si riguardano.
+    pub fn runs<T>(&self, n: u64, max: u64, f: impl Fn(&[u64]) -> T) -> T {
+        let now = (self.txg, self.space().0);
+        let mut c = self.runs.borrow_mut();
+        if c.0 != now {
+            *c = (now, BTreeMap::new());
+        }
+        let e = c.1.entry(n).or_default();
+        if e.0 < max {
+            // Il tetto cresce un po' a ogni scrittura: si conta più in là, per non rifarlo ogni volta.
+            let max = max.next_power_of_two().max(1024);
+            *e = (max, self.devs.iter().filter(|s| s.usable()).map(|s| s.runs(n, max)).collect());
+        }
+        f(&e.1)
+    }
+
+    /// Quanti blocchi tornano liberi chiudendo qualche transazione.
+    pub fn in_flight(&self) -> u64 {
+        self.pending_free.iter().chain(self.quarantine.iter().flat_map(|q| q.1.iter())).map(|f| f.2).sum()
     }
 
     /// Comincia (o ricomincia) a rifare la mappa del disco `d` dalla visita degli alberi.

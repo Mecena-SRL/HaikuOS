@@ -8,12 +8,12 @@
 //! solo per i blocchi condivisi esplicitamente (reflink e deduplica, come ReFS).
 
 use crate::blake3;
-use crate::btree::{self, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
+use crate::btree::{self, NODE_SIZE, ptr_val, raw_val, val_ptr, Cfg, Key, Tree, VAL_RAW};
 use crate::crypto::{self, Keys, Rng};
 use crate::dev::{BlockDevice, BS};
 use crate::enc::{R, W};
 use crate::io::{Bitmap, Io, Red, Stats, Tier, LABEL};
-use crate::ptr::{BlockPtr, Dva, KIND_DATA, MAX_COPIES, MAX_PARITY};
+use crate::ptr::{BlockPtr, Dva, KIND_DATA, MAX_COPIES, MAX_DVAS, MAX_PARITY};
 use crate::Error;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -186,9 +186,48 @@ pub struct DsInfo {
     dedup_gen: u64,
     /// Cambio di protezione in corso: (copie, parità) d'arrivo. `props` dice solo ciò che è già vero.
     target: Option<(u8, u8)>,
+    /// Blocchi dei file e dell'albero di adesso, senza contare copie e parità né ciò che tengono solo
+    /// gli snapshot. `None`: volume nato prima del conto (lo fa [`Pool::set_limits`]).
+    used: Option<u64>,
+    /// Limite e spazio garantito in byte, contati come `used`. 0: nessuno.
+    pub quota: u64,
+    pub reserve: u64,
+}
+
+/// Blocchi di pool per scrivere `n` blocchi con la protezione `p` su `disks` dischi.
+fn raw_blocks(p: &Props, n: u64, disks: usize) -> u64 {
+    let m = p.parity as usize;
+    if m == 0 {
+        return n * p.copies as u64;
+    }
+    if disks <= m {
+        return n * (m as u64 + 1);
+    }
+    // Una stripe per record: le colonne si arrotondano al blocco.
+    let stripe = |n: u64| {
+        let k = ((disks - m).min(MAX_DVAS - m) as u64).min(n.max(1));
+        (n + k - 1) / k * (k + m as u64)
+    };
+    let rec = (REC / BS) as u64;
+    n / rec * stripe(rec) + stripe(n % rec)
+}
+
+fn blocks(bytes: u64) -> u64 {
+    (bytes + BS as u64 - 1) / BS as u64
 }
 
 impl DsInfo {
+    /// Byte occupati dal volume all'ultima transazione (copie, parità e snapshot esclusi), se si sanno.
+    pub fn used(&self) -> Option<u64> {
+        self.used.map(|b| b * BS as u64)
+    }
+    /// Blocchi di pool da non dare agli altri volumi: ciò che è garantito e non ancora usato, con un
+    /// po' di più per l'albero (ha una copia in più) e i record piccoli.
+    fn held(&self, disks: usize) -> u64 {
+        let n = blocks(self.reserve).saturating_sub(self.used.unwrap_or(0));
+        raw_blocks(&self.goal(), n + n / 16, disks)
+    }
+
     fn enc(&self) -> Vec<u8> {
         let mut w = W::new();
         w.u8(VAL_RAW).u64(self.id).blob(self.name.as_bytes()).u8(self.kind as u8);
@@ -213,8 +252,14 @@ impl DsInfo {
         }
         w.u64(self.dedup_gen);
         // In coda e solo se serve: chi non lo conosce lo ignora.
-        if let Some((c, p)) = self.target {
-            w.u8(c).u8(p);
+        let tail = self.used.is_some() || self.quota > 0 || self.reserve > 0;
+        if self.target.is_some() || tail {
+            let g = self.goal();
+            w.u8(g.copies).u8(g.parity);
+        }
+        if tail {
+            w.u8(self.target.is_some() as u8 | (self.used.is_some() as u8) << 1);
+            w.u64(self.used.unwrap_or(0)).u64(self.quota).u64(self.reserve);
         }
         w.0
     }
@@ -236,8 +281,18 @@ impl DsInfo {
             None
         };
         let dedup_gen = r.u64()?;
-        let target = if r.left() >= 2 { Some((r.u8()?.clamp(1, MAX_COPIES as u8), r.u8()?.min(MAX_PARITY as u8))) } else { None };
-        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target })
+        let mut target = if r.left() >= 2 { Some((r.u8()?.clamp(1, MAX_COPIES as u8), r.u8()?.min(MAX_PARITY as u8))) } else { None };
+        let (mut used, mut quota, mut reserve) = (None, 0, 0);
+        if r.left() >= 25 {
+            let f = r.u8()?;
+            if f & 1 == 0 {
+                target = None;
+            }
+            let u = r.u64()?;
+            used = (f & 2 != 0).then_some(u);
+            (quota, reserve) = (r.u64()?, r.u64()?);
+        }
+        Ok(DsInfo { id, name, kind, root, origin, created_txg, prev_snap, guid, salt, props, crypt, dedup_gen, target, used, quota, reserve })
     }
     /// Come si scrivono i blocchi nuovi: con la protezione d'arrivo, se sta cambiando.
     fn goal(&self) -> Props {
@@ -270,6 +325,10 @@ struct Head {
     salt: Option<[u8; 16]>,
     dirty: BTreeMap<(Ino, u64), Vec<u8>>,
     dirty_bytes: usize,
+    /// Byte che il volume può crescere scrivendo ciò che è in attesa (per eccesso).
+    grow: u64,
+    /// Byte di nomi e attributi in attesa.
+    names: u64,
     info_dirty: bool,
     v: Vaults,
     /// File scritto con la deduplica anche se il dataset non la usa (`Pool::share`).
@@ -292,6 +351,13 @@ impl Head {
             return Err(Error::ReadOnly);
         }
         self.t()
+    }
+    /// Il volume ha `n` blocchi in più.
+    fn charge(&mut self, n: u64) {
+        if n > 0 {
+            self.info.used = self.info.used.map(|u| u + n);
+            self.info_dirty = true;
+        }
     }
     fn name_hash(&self, name: &[u8]) -> u64 {
         let h = blake3::keyed(&self.name_key, name);
@@ -438,6 +504,22 @@ enum NewDisk {
     Dev(Box<dyn BlockDevice>),
     Spare(usize),
 }
+
+/// Blocchi di pool sempre liberi, per chiudere le transazioni.
+fn margin(total: u64) -> u64 {
+    (total / 64).clamp(64, 16_384)
+}
+
+/// Record di un file di `size` byte.
+fn blocks_of(size: u64) -> u64 {
+    (size + REC as u64 - 1) / REC as u64
+}
+
+/// Oltre questa taglia un record vuole un posto suo; fino a qui sta dove sta un nodo, sigillo compreso.
+const BIG: usize = NODE_SIZE - BS;
+
+/// Byte di albero per un file o una cartella nuovi, circa.
+const INODE_COST: u64 = 256;
 
 fn ds_cfg(props: &Props, keys: Option<Keys>, ndevs: usize) -> Cfg {
     let _ = ndevs;
@@ -890,7 +972,7 @@ impl Pool {
         let id = self.new_ds_id();
         let guid = self.rng.bytes::<16>();
         let salt = self.rng.bytes::<16>();
-        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None };
+        let mut info = DsInfo { id, name: name.into(), kind: DsKind::Fs, root: None, origin: 0, created_txg: self.io.txg, prev_snap: 0, guid, salt, props, crypt: None, dedup_gen: self.gc_gen, target: None, used: Some(0), quota: 0, reserve: 0 };
         let mut keys = None;
         if let Some(pass) = opts.passphrase {
             let master = self.rng.bytes::<32>();
@@ -906,7 +988,7 @@ impl Pool {
             keys = Some((Keys::from_master(&master), salt));
         }
         let cfg = ds_cfg(&props, keys.as_ref().map(|k| k.0.clone()), self.io.ndevs());
-        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default(), share: None };
+        let mut head = Head { name_key: name_key(&salt), salt: Some(salt), info, tree: Some(Tree::empty(cfg)), keys: keys.map(|k| k.0), dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None };
         let now = self.now;
         let txg = self.io.txg;
         let t = head.tree.as_mut().unwrap();
@@ -935,7 +1017,7 @@ impl Pool {
             let tree = if enc { None } else { Some(Tree::open(info.root.ok_or(Error::Corrupt)?, ds_cfg(&info.goal(), None, self.io.ndevs()))) };
             let nk = name_key(&info.salt);
             let salt = if enc { None } else { Some(info.salt) };
-            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default(), share: None });
+            self.heads.insert(ds, Head { info, tree, keys: None, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None });
         }
         Ok(self.heads.get_mut(&ds).unwrap())
     }
@@ -1015,9 +1097,10 @@ impl Pool {
     /// Chiude la transazione: tutto ciò che è stato fatto finora diventa persistente in modo
     /// atomico (o tutto o niente) con un solo superblocco.
     pub fn sync(&mut self) -> Result<(), Error> {
+        self.flush_data()?;
         let ids: Vec<DsId> = self.heads.keys().copied().collect();
         for id in ids {
-            self.flush_head(id)?;
+            self.flush_tree(id)?;
         }
         let rec = {
             let mut w = W::new();
@@ -1061,44 +1144,79 @@ impl Pool {
     }
 
     fn flush_head(&mut self, id: DsId) -> Result<(), Error> {
-        let h = self.heads.get_mut(&id).unwrap();
-        if h.tree.is_none() {
-            return Ok(());
-        }
-        let recs = core::mem::take(&mut h.dirty);
-        h.dirty_bytes = 0;
-        let mut jobs: Vec<(Ino, u64, Vec<u8>)> = Vec::new();
-        for ((ino, rec), buf) in recs {
-            if let Some(b) = self.plan_record(id, ino, rec, buf)? {
-                jobs.push((ino, rec, b));
+        self.flush_data()?;
+        self.flush_tree(id)
+    }
+
+    /// Scrive i record in attesa di tutti i volumi, prima i più grandi e sempre prima degli alberi: chi ha
+    /// bisogno di posti contigui sceglie per primo, e trova quelli contati da [`Pool::fits`]. Ciò che non
+    /// si riesce a scrivere resta in attesa.
+    fn flush_data(&mut self) -> Result<(), Error> {
+        let mut jobs: Vec<(DsId, Ino, u64, Vec<u8>)> = Vec::new();
+        let ids: Vec<DsId> = self.heads.iter().filter(|(_, h)| h.tree.is_some() && !h.dirty.is_empty()).map(|(i, _)| *i).collect();
+        for &id in &ids {
+            let h = self.heads.get_mut(&id).unwrap();
+            let recs = core::mem::take(&mut h.dirty);
+            h.dirty_bytes = 0;
+            for ((ino, rec), buf) in recs {
+                if let Some(b) = self.plan_record(id, ino, rec, buf)? {
+                    jobs.push((id, ino, rec, b));
+                }
             }
         }
         // Compressione, cifratura e impronta dei record: indipendenti, quindi in parallelo.
-        let h = self.heads.get(&id).unwrap();
-        let (keys, compress, txg) = (h.keys.clone(), h.info.props.compress, self.io.txg);
+        let cfg: BTreeMap<DsId, (Option<Keys>, bool)> = ids.iter().map(|i| (*i, { let h = &self.heads[i]; (h.keys.clone(), h.info.props.compress) })).collect();
+        let txg = self.io.txg;
         let mut out: Vec<Option<crate::io::Prepared>> = (0..jobs.len()).map(|_| None).collect();
         {
             let tasks: Vec<crate::par::Job> = jobs
                 .iter()
                 .zip(out.iter_mut())
-                .map(|((_, _, b), o)| {
-                    let k = keys.as_ref();
-                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k, compress))) as crate::par::Job
+                .map(|((id, _, _, b), o)| {
+                    let (k, compress) = &cfg[id];
+                    Box::new(move || *o = Some(crate::io::prepare(txg, b, 0, KIND_DATA, 0, k.as_ref(), *compress))) as crate::par::Job
                 })
                 .collect();
             self.exec.run(tasks);
         }
-        for ((ino, rec, b), pr) in jobs.into_iter().zip(out) {
-            self.place_record(id, ino, rec, b.len(), pr.unwrap())?;
+        let mut all: Vec<_> = jobs.into_iter().zip(out).map(|(j, o)| (j, o.unwrap())).collect();
+        all.sort_by_key(|(_, pr)| core::cmp::Reverse(pr.ptr.psize));
+        let mut res = Ok(());
+        for ((id, ino, rec, b), pr) in all {
+            if res.is_ok() {
+                res = self.place_record(id, ino, rec, b.len(), pr);
+                if res.is_ok() {
+                    continue;
+                }
+            }
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&id).unwrap();
+            let k = Self::fkeys(io, h, ino)?;
+            let b = vopen(k.as_ref(), rec, b)?;
+            h.dirty_bytes += b.len();
+            h.dirty.insert((ino, rec), b);
+        }
+        res
+    }
+
+    /// Scrive l'albero di un volume, quando i suoi record sono già al loro posto.
+    fn flush_tree(&mut self, id: DsId) -> Result<(), Error> {
+        if self.heads.get(&id).ok_or(Error::NotFound)?.tree.is_none() {
+            return Ok(());
         }
         self.process_drops(id)?;
-        let h = self.heads.get_mut(&id).unwrap();
+        // I nodi che nascono qui sono del volume, anche se ci si ferma a metà.
+        let before = self.io.placed;
+        let Pool { io, heads, .. } = self;
+        let h = heads.get_mut(&id).unwrap();
         let t = h.tree.as_mut().unwrap();
-        if t.is_dirty() || h.info.root.is_none() {
-            let root = t.commit(&mut self.io)?;
-            h.info.root = Some(root);
+        let root = if t.is_dirty() || h.info.root.is_none() { Some(t.commit(io)) } else { None };
+        h.charge(self.io.placed - before);
+        if let Some(r) = root {
+            h.info.root = Some(r?);
             h.info_dirty = true;
         }
+        (h.grow, h.names) = (0, 0);
         if h.info_dirty {
             h.info_dirty = false;
             let v = h.info.enc();
@@ -1143,12 +1261,177 @@ impl Pool {
                         }
                     }
                 }
+                h.info.used = h.info.used.map(|u| u.saturating_sub(p.psize as u64));
                 if p.birth > prev {
                     self.io.free(&p);
                 }
                 // Altrimenti il blocco appartiene anche a uno snapshot: lo recupera il GC.
             }
         }
+    }
+
+    /// Limite e spazio garantito di un volume, in byte dei suoi file (copie, parità e snapshot non
+    /// contano). 0: nessuno. Un limite più basso di ciò che c'è già non toglie niente: si può solo
+    /// cancellare. Lo spazio garantito non lo può prendere nessun altro volume.
+    pub fn set_limits(&mut self, ds: DsId, quota: u64, reserve: u64) -> Result<(), Error> {
+        if self.infos.get(&ds).ok_or(Error::NotFound)?.kind != DsKind::Fs || (quota > 0 && reserve > quota) {
+            return Err(Error::Invalid);
+        }
+        self.sync()?;
+        let mut i = self.infos[&ds].clone();
+        if i.used.is_none() && (quota > 0 || reserve > 0) {
+            i.used = Some(self.count_used(i.root)?);
+        }
+        let more = reserve > i.reserve;
+        (i.quota, i.reserve) = (quota, reserve);
+        if more && self.headroom(ds) < i.held(self.io.targets()) {
+            return Err(Error::NoSpace);
+        }
+        self.meta.insert(&mut self.io, Key::new(ds, M_DS, 0), i.enc())?;
+        if let Some(h) = self.heads.get_mut(&ds) {
+            (h.info.used, h.info.quota, h.info.reserve) = (i.used, quota, reserve);
+        }
+        self.infos.insert(ds, i);
+        self.sync()
+    }
+
+    /// Byte di file che si possono ancora scrivere nel volume, circa.
+    pub fn available(&self, ds: DsId) -> Result<u64, Error> {
+        let i = self.info(ds)?;
+        let one = raw_blocks(&i.goal(), 1024, self.io.targets());
+        let pool = self.headroom(ds).saturating_mul(1024) / one * BS as u64;
+        Ok(match (i.quota, i.used()) {
+            (0, _) | (_, None) => pool,
+            (q, Some(u)) => pool.min(q.saturating_sub(u)),
+        })
+    }
+
+    /// Blocchi raggiungibili da una radice, ognuno una volta.
+    fn count_used(&mut self, root: Option<BlockPtr>) -> Result<u64, Error> {
+        let (mut seen, mut n) = (BTreeSet::new(), 0);
+        if let Some(r) = root {
+            btree::walk(&mut self.io, &r, &mut |p: &BlockPtr| {
+                let new = seen.insert(p.key());
+                n += if new { p.psize as u64 } else { 0 };
+                new
+            })?;
+        }
+        Ok(n)
+    }
+
+    /// Blocchi che il volume `ds` può occupare: liberi, meno il margine per chiudere le transazioni,
+    /// ciò che è garantito agli altri e ciò che aspetta di essere scritto.
+    fn headroom(&self, ds: DsId) -> u64 {
+        let disks = self.io.targets();
+        let (free, total) = self.io.space();
+        let held: u64 = self.infos.values().filter(|i| i.id != ds && i.reserve > 0).map(|i| i.held(disks)).sum();
+        free.saturating_sub(margin(total) + held + self.waiting())
+    }
+
+    /// Blocchi che servono (per eccesso) per ciò che aspetta di essere scritto.
+    fn waiting(&self) -> u64 {
+        let disks = self.io.targets();
+        let one = |h: &Head| raw_blocks(&h.info.goal(), blocks(h.dirty_bytes as u64) + h.dirty.len() as u64, disks) + blocks(h.names) * MAX_COPIES as u64;
+        self.heads.values().filter(|h| h.dirty_bytes > 0 || h.names > 0).map(one).sum()
+    }
+
+    /// I liberi bastano anche come forma: `big` record grandi in più (e quelli in attesa) vogliono posti
+    /// contigui, uno per colonna, e gli alberi ne vogliono di piccoli. `need`: blocchi in più.
+    fn fits(&self, goal: &Props, big: u64, need: u64) -> bool {
+        // Un record grande passa i `BIG` byte, quindi quelli in attesa non sono più di così.
+        let wait = |h: &Head| (h.dirty_bytes / BIG).min(h.dirty.len()) as u64;
+        let mut all: Vec<(Props, u64)> = self.heads.values().map(|h| (h.info.goal(), wait(h))).filter(|x| x.1 > 0).collect();
+        all.push((*goal, big));
+        // In una cassaforte il record ha anche il sigillo: un blocco in più.
+        let rec = (REC / BS) as u64 + 1;
+        let copies = |p: &Props| p.copies.max(p.parity + 1) as u64;
+        // Posti che servono, come se fossero tutti copie intere: se ci sono non serve altro.
+        let whole: u64 = all.iter().map(|(p, n)| n * copies(p)).sum();
+        if whole > 0 && self.io.runs(rec, whole, |r| r.iter().sum::<u64>()) < whole {
+            // Un volume con la parità può avere stripe più strette dei suoi record.
+            let n: u64 = all.iter().map(|x| x.1).sum();
+            let (m, c) = all.iter().filter(|x| x.1 > 0).fold((0, 0), |(m, c), (p, _)| (m.max(p.parity as u64), c.max(if p.parity == 0 { p.copies as u64 } else { 0 })));
+            let disks = self.io.targets() as u64;
+            let ok = m > 0 && c == 0 && (1..=disks.saturating_sub(m).min(MAX_DVAS as u64 - m)).rev().any(|k| {
+                let col = (rec + k - 1) / k;
+                self.io.runs(col, n, |r| r.iter().map(|r| (*r).min(n)).sum::<u64>()) >= n * (k + m)
+            });
+            if !ok {
+                return false;
+            }
+        }
+        let node = (NODE_SIZE / BS) as u64;
+        // Un record grande porta via un posto da nodo in più di quelli che riempie.
+        let nodes = (margin(self.io.space().1) / 2 + self.waiting() + need) / node + whole;
+        self.io.runs(node, nodes, |r| r.iter().sum::<u64>()) >= nodes
+    }
+
+    /// Una modifica entra solo se ci starà quando si scrive: scoprirlo dopo vorrebbe dire perderla, e un
+    /// pool pieno fino in fondo non riuscirebbe più nemmeno a cancellare. `cost` dà i byte di cui
+    /// cresce il volume, quelli da scrivere e i record grandi; cambia dopo un `sync`.
+    fn admit(&mut self, ds: DsId, cost: &dyn Fn(&mut Io, &mut Head) -> Result<(u64, u64, u64), Error>) -> Result<(), Error> {
+        let mut tries = 0;
+        loop {
+            self.head(ds)?;
+            let Pool { io, heads, .. } = self;
+            let h = heads.get_mut(&ds).unwrap();
+            h.rw()?;
+            let (grow, raw, big) = cost(io, h)?;
+            // Ciò che aspetta è contato per eccesso (non è ancora compresso): scritto, si sa quanto è.
+            let over = grow > 0 && h.info.quota > 0 && h.info.used().unwrap_or(0) + h.grow + grow > h.info.quota;
+            if over && (h.grow == 0 || tries > 0) {
+                return Err(Error::Quota);
+            }
+            let goal = h.info.goal();
+            let need = raw_blocks(&goal, blocks(raw), io.targets());
+            let room = self.headroom(ds);
+            if !over && room >= need && self.fits(&goal, big, need) {
+                self.heads.get_mut(&ds).unwrap().grow += grow;
+                return Ok(());
+            }
+            // Lo spazio appena lasciato torna libero dopo la quarantena.
+            if tries == 3 || (!over && self.io.in_flight() + self.waiting() == 0) || (!over && room + self.io.in_flight() + self.waiting() < need) {
+                return Err(Error::NoSpace);
+            }
+            self.sync()?;
+            tries += 1;
+        }
+    }
+
+    /// Come [`Pool::admit`] per nomi e attributi: `n` byte.
+    fn admit_names(&mut self, ds: DsId, n: u64) -> Result<(), Error> {
+        self.admit(ds, &|_, _| Ok((n, n, 0)))?;
+        self.heads.get_mut(&ds).unwrap().names += n;
+        Ok(())
+    }
+
+    /// Quanto cresce il volume e quanto si scrive mettendo `len` byte a `off`.
+    fn write_cost(io: &mut Io, h: &mut Head, ino: Ino, off: u64, len: usize) -> Result<(u64, u64, u64), Error> {
+        let (mut grow, mut raw, mut big) = (0, 0, 0);
+        let end = off.checked_add(len as u64).ok_or(Error::TooBig)?;
+        let up = |n: usize| blocks(n as u64) * BS as u64;
+        for rec in off / REC as u64..blocks_of(end) {
+            let need = (end - rec * REC as u64).min(REC as u64) as usize;
+            if let Some(b) = h.dirty.get(&(ino, rec)) {
+                let more = up(b.len().max(need)) - up(b.len());
+                (grow, raw) = (grow + more, raw + more);
+                big += (b.len() <= BIG && need > BIG) as u64;
+                continue;
+            }
+            let v = h.t()?.get(io, &Key::new(ino, K_EXTENT, rec))?;
+            let old = v.as_deref().and_then(val_ptr);
+            let had = old.map_or(v.map_or(0, |v| v.len() - 1), |p| p.lsize as usize);
+            let new = up(had.max(need));
+            raw += new;
+            big += (new > BIG as u64) as u64;
+            // Il blocco di prima si libera, se non serve anche a un altro file.
+            let back = match old {
+                Some(p) if h.info.quota > 0 && h.t()?.get(io, &Key::new(0, K_REFCNT, p.id()))?.is_none() => p.psize as u64 * BS as u64,
+                _ => 0,
+            };
+            grow += new.saturating_sub(back);
+        }
+        Ok((grow, raw, big))
     }
 
     fn maybe_sync(&mut self) -> Result<(), Error> {
@@ -1289,10 +1572,9 @@ impl Pool {
         let (parts, name) = parent_and_name(path)?;
         let now = self.now;
         let txg = self.io.txg;
-        self.head(ds)?;
+        self.admit_names(ds, INODE_COST + name.len() as u64)?;
         let Pool { io, heads, rng, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
-        h.rw()?;
         let dir = Self::resolve(io, h, &parts)?;
         let mut dst = Self::stat_in(io, h, dir)?;
         if dst.ftype != FileType::Dir {
@@ -1367,6 +1649,7 @@ impl Pool {
     pub fn link(&mut self, ds: DsId, existing: &str, new: &str) -> Result<(), Error> {
         let ino = self.lookup(ds, existing)?;
         let (parts, name) = parent_and_name(new)?;
+        self.admit_names(ds, name.len() as u64)?;
         let Pool { io, heads, now, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let mut st = Self::stat_in(io, h, ino)?;
@@ -1560,6 +1843,7 @@ impl Pool {
             return Err(Error::TooBig);
         }
         let ino = self.lookup(ds, path)?;
+        self.admit_names(ds, (name.len() + value.len()) as u64)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let k = Key::new(ino, K_XATTR, h.name_hash(name.as_bytes()));
@@ -1659,7 +1943,12 @@ impl Pool {
     }
 
     pub fn write(&mut self, ds: DsId, ino: Ino, off: u64, data: &[u8]) -> Result<usize, Error> {
-        self.head(ds)?;
+        self.admit(ds, &|io, h| Self::write_cost(io, h, ino, off, data.len()))?;
+        self.write_in(ds, ino, off, data)
+    }
+
+    /// `write` quando lo spazio è già controllato.
+    fn write_in(&mut self, ds: DsId, ino: Ino, off: u64, data: &[u8]) -> Result<usize, Error> {
         {
             let Pool { io, heads, now, .. } = self;
             let h = heads.get_mut(&ds).unwrap();
@@ -1884,12 +2173,14 @@ impl Pool {
                 }
             }
             let p = io.place(pr, data_red(&props, len))?;
+            h.charge(p.psize as u64);
             let t = h.t()?;
             t.insert(io, dk, raw_ptr(&p))?;
             t.insert(io, k, ptr_val(&p, &[]))?;
             return Ok(());
         }
         let p = io.place(pr, data_red(&props, len))?;
+        h.charge(p.psize as u64);
         h.t()?.insert(io, k, ptr_val(&p, &[]))?;
         Ok(())
     }
@@ -1932,6 +2223,9 @@ impl Pool {
         };
         self.truncate(ds, dino, 0)?;
         self.flush_head(ds)?;
+        // I dati sono condivisi: si scrivono solo i puntatori.
+        let n = blocks_of(self.stat(ds, sino)?.size);
+        self.admit_names(ds, n * 128)?;
         let Pool { io, heads, .. } = self;
         let h = heads.get_mut(&ds).unwrap();
         let sst = Self::stat_in(io, h, sino)?;
@@ -1956,17 +2250,21 @@ impl Pool {
 
     // ---------- comodità per percorso ----------
 
-    /// Crea o sostituisce un file con `data`.
+    /// Crea o sostituisce un file con `data`. Se non ci sta, il contenuto di prima resta.
     pub fn write_file(&mut self, ds: DsId, path: &str, data: &[u8]) -> Result<Ino, Error> {
-        let ino = match self.lookup(ds, path) {
-            Ok(i) => {
-                self.truncate(ds, i, 0)?;
-                i
-            }
-            Err(Error::NotFound) => self.create(ds, path)?,
+        let (ino, new) = match self.lookup(ds, path) {
+            Ok(i) => (i, false),
+            Err(Error::NotFound) => (self.create(ds, path)?, true),
             Err(e) => return Err(e),
         };
-        self.write(ds, ino, 0, data)?;
+        if let Err(e) = self.admit(ds, &|io, h| Self::write_cost(io, h, ino, 0, data.len())) {
+            if new {
+                self.unlink(ds, path)?;
+            }
+            return Err(e);
+        }
+        self.truncate(ds, ino, 0)?;
+        self.write_in(ds, ino, 0, data)?;
         Ok(ino)
     }
 
@@ -2091,7 +2389,7 @@ impl Pool {
         let committed = self.io.txg - 1;
         let src = self.infos[&ds].clone();
         let id = self.new_ds_id();
-        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, ..src };
+        let snap = DsInfo { id, name: full, kind: DsKind::Snapshot, origin: ds, created_txg: committed, guid: self.rng.bytes(), target: None, quota: 0, reserve: 0, ..src };
         self.infos.insert(id, snap.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), snap.enc())?;
         let h = self.head(ds)?;
@@ -2114,7 +2412,7 @@ impl Pool {
             return Err(Error::Exists);
         }
         let id = self.new_ds_id();
-        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, ..s };
+        let c = DsInfo { id, name: name.into(), kind: DsKind::Fs, origin: snap, created_txg: self.io.txg, prev_snap: s.created_txg, guid: self.rng.bytes(), dedup_gen: self.gc_gen, target: None, quota: 0, reserve: 0, ..s };
         self.infos.insert(id, c.clone());
         self.meta.insert(&mut self.io, Key::new(id, M_DS, 0), c.enc())?;
         // La chiave caricata dello snapshot vale anche per il clone.
@@ -2123,7 +2421,7 @@ impl Pool {
                 let nk = h.name_key;
                 let salt = h.salt;
                 let cfg = ds_cfg(&c.props, Some(k.clone()), self.io.ndevs());
-                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: false, v: Vaults::default(), share: None });
+                self.heads.insert(id, Head { info: c, tree: Some(Tree::open(s.root.unwrap(), cfg)), keys: Some(k), name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: false, v: Vaults::default(), share: None });
             }
         }
         self.sync()?;
@@ -2143,13 +2441,17 @@ impl Pool {
         self.sync()?;
         let mut info = self.infos[&ds].clone();
         info.root = s.root;
+        info.used = match s.used {
+            None if info.quota > 0 || info.reserve > 0 => Some(self.count_used(s.root)?),
+            u => u,
+        };
         let keys = self.heads.get(&ds).and_then(|h| h.keys.clone());
         let nk = self.heads.get(&ds).map(|h| h.name_key).unwrap_or(name_key(&info.salt));
         let salt = self.heads.get(&ds).and_then(|h| h.salt);
         let locked = info.crypt.is_some() && keys.is_none();
         let cfg = ds_cfg(&info.goal(), keys.clone(), self.io.ndevs());
         let tree = if locked { None } else { Some(Tree::open(info.root.unwrap(), cfg)) };
-        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, info_dirty: true, v: Vaults::default(), share: None });
+        self.heads.insert(ds, Head { info: info.clone(), tree, keys, name_key: nk, salt, dirty: BTreeMap::new(), dirty_bytes: 0, grow: 0, names: 0, info_dirty: true, v: Vaults::default(), share: None });
         self.infos.insert(ds, info);
         self.sync()?;
         self.gc()?;
@@ -2629,6 +2931,11 @@ impl Pool {
             if self.infos[&id].crypt.is_some() && self.heads.get(&id).map(|h| h.tree.is_none()).unwrap_or(true) {
                 continue;
             }
+            let i = self.infos[&id].clone();
+            let n = self.count_used(i.root)?;
+            if i.used.is_some_and(|u| u != n) {
+                rep.errors.push(alloc::format!("{}: {} blocchi contati, {} veri", i.name, i.used.unwrap(), n));
+            }
             self.head(id)?;
             let Pool { io, heads, .. } = self;
             let h = heads.get_mut(&id).unwrap();
@@ -2851,11 +3158,9 @@ impl Pool {
         Ok(p.psize as u64)
     }
 
-    /// Spazio per un altro blocco di `n`, tenendo da parte quello per chiudere le transazioni: un pool
-    /// riempito fino in fondo non riuscirebbe più nemmeno a cancellare.
+    /// Spazio per altri `n` blocchi di pool, senza toccare quello garantito ai volumi.
     fn room(&self, n: u64) -> Result<(), Error> {
-        let (free, total) = self.io.space();
-        if free < n + (total / 64).clamp(64, 16_384) { Err(Error::NoSpace) } else { Ok(()) }
+        if self.headroom(0) < n { Err(Error::NoSpace) } else { Ok(()) }
     }
 
     /// Riprova `f` se manca lo spazio: quello appena lasciato torna libero dopo la quarantena.
@@ -3297,6 +3602,17 @@ impl Pool {
         self.head(ds)?.salt.ok_or(Error::Locked)
     }
 
+    pub(crate) fn placed(&self) -> u64 {
+        self.io.placed
+    }
+
+    /// Mette in conto al volume i blocchi scritti da quando `placed` valeva `before`.
+    pub(crate) fn charge(&mut self, ds: DsId, before: u64) -> Result<(), Error> {
+        let n = self.io.placed - before;
+        self.head(ds)?.charge(n);
+        Ok(())
+    }
+
     pub(crate) fn new_received(&mut self, name: &str, salt: [u8; 16], guid: [u8; 16], props: Props) -> Result<DsId, Error> {
         let id = self.create_fs(name, FsOpts { props, ..Default::default() })?;
         let h = self.heads.get_mut(&id).unwrap();
@@ -3313,5 +3629,38 @@ impl Pool {
         h.info_dirty = true;
         self.infos.get_mut(&ds).unwrap().guid = guid;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// I volumi scritti prima dei limiti si leggono, e chi non ha niente in coda resta com'era.
+    #[test]
+    fn dataset_records_keep_their_old_shape() {
+        let mut p = Pool::format(alloc::vec![Box::new(crate::dev::MemDev::new(8 * 256))], b"s").unwrap();
+        let id = p.create_fs("v", FsOpts::default()).unwrap();
+        p.sync().unwrap();
+        let old = DsInfo { used: None, ..p.info(id).unwrap().clone() };
+        let v = old.enc();
+        let i = DsInfo::dec(&v).unwrap();
+        assert_eq!((i.used, i.quota, i.reserve, i.target), (None, 0, 0, None));
+        let half = DsInfo { target: Some((2, 0)), ..old.clone() };
+        assert_eq!(half.enc().len(), v.len() + 2);
+        assert_eq!(DsInfo::dec(&half.enc()).unwrap().target, Some((2, 0)));
+        for target in [None, Some((1, 0)), Some((1, 2))] {
+            let i = DsInfo::dec(&DsInfo { target, used: Some(7), quota: 9, reserve: 8, ..old.clone() }.enc()).unwrap();
+            assert_eq!((i.used, i.quota, i.reserve, i.target), (Some(7), 9, 8, target));
+        }
+        // Un volume vecchio si conta quando riceve il primo limite.
+        p.write_file(id, "/f", &alloc::vec![7; 300_000]).unwrap();
+        p.sync().unwrap();
+        let real = p.info(id).unwrap().used;
+        p.infos.get_mut(&id).unwrap().used = None;
+        p.heads.get_mut(&id).unwrap().info.used = None;
+        p.set_limits(id, 1 << 20, 0).unwrap();
+        assert_eq!(p.info(id).unwrap().used, real);
+        assert!(p.verify().unwrap().errors.is_empty());
     }
 }
