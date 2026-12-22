@@ -10,6 +10,7 @@ const read = (o, all) => {
   for (const k of keys(all)) defineProperty(o, k, { get: typeof all[k] === "function" ? all[k] : () => all[k], enumerable: true, configurable: true });
   return o;
 };
+$.read = read;
 
 // ── Fermarsi a metà ─────────────────────────────────────────────────────────────────────────────
 
@@ -365,6 +366,24 @@ class MessageChannel {
     join(this.port1, this.port2);
   }
 }
+/** Posta verso un altro interprete: un testo. Le porte che passano restano qui, legate per numero a quelle di là. */
+const far = new Map(), bind = (id, port, mail) => {
+  far.set(id, port);
+  port.onmessage = (e) => mail(JSON.stringify({ i: id, d: e.data }));
+  return id;
+};
+$.letter = (data, o, mail) => JSON.stringify({ d: data, p: (Array.isArray(o) ? o : o?.transfer ?? []).filter((x) => x instanceof MessagePort).map((p) => bind($.uuid(), p, mail)) });
+/** Apre una lettera: dati e porte; niente = era per una porta, e l'ha già avuta. */
+$.unseal = (text, mail) => {
+  const m = JSON.parse(text);
+  if (m.i) return far.get(m.i)?.postMessage(m.d);
+  const ports = m.p.map((id) => {
+    const c = new MessageChannel();
+    bind(id, c.port1, mail);
+    return c.port2;
+  });
+  return { data: m.d, ports };
+};
 const rooms = new Map();
 class BroadcastChannel extends EventTarget {
   constructor(name) {

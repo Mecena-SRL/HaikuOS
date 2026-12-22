@@ -2,7 +2,7 @@
 //! costruisce la Cache API e i service worker. I dati stanno nel Browser (`crate::storage`): qui c'è solo il blocco
 //! dell'origine della pagina.
 use super::*;
-use crate::storage::{secure_origin, Cached, Origin, Shared, Worker, QUOTA_CACHE, QUOTA_LOCAL};
+use crate::storage::{secure_origin, Cached, Origin, Shared, Worker, ACTIVE, QUOTA_CACHE, QUOTA_LOCAL};
 use crate::url::Url;
 use alloc::format;
 
@@ -161,8 +161,8 @@ pub static TOOLS: &[Def] = &[
         let v = s.borrow().caches.iter().filter(|c| c.0 == n.as_str()).flat_map(|c| c.1.iter().map(|e| Value::from(&*e.url))).collect();
         Ok(it.new_array(v))
     }),
-    // un worker nuovo: indirizzo dello script, ambito, testo. Torna l'ambito
-    Def("workerAdd", 3, |it, _, a| {
+    // un worker nuovo: indirizzo dello script, ambito, testo, e se è un modulo. Torna l'ambito
+    Def("workerAdd", 4, |it, _, a| {
         let (s, url, text) = (store(it)?, it.arg_str(a, 0)?, it.arg_str(a, 2)?);
         let own = it.host.origin();
         let script = Url::parse(url.as_str()).ok().filter(|u| u.origin() == own && secure_origin(&own));
@@ -178,10 +178,11 @@ pub static TOOLS: &[Def] = &[
             v => { let v = it.to_str(v)?; it.host.resolve(v.as_str()).filter(|u| u.origin() == own).map(|u| u.path()) }
         };
         let Some(scope) = scope.filter(|s| s.starts_with(dir)) else { return it.dom_error("SecurityError", "Failed to register a ServiceWorker: The path of the provided scope is not under the max scope allowed.") };
+        // quello che risponde adesso resta finché il nuovo non è pronto
         let mut o = s.borrow_mut();
-        if !o.workers.iter().any(|w| w.scope == scope && w.script == text.as_str()) {
-            o.workers.retain(|w| w.scope != scope);
-            o.workers.push(Worker { scope: scope.clone(), script: text.as_str().into(), url: url.as_str().into(), ready: false });
+        if !o.workers.iter().any(|w| w.scope == scope && w.script == text.as_str() && w.url == url.as_str()) {
+            o.workers.retain(|w| w.scope != scope || w.state == ACTIVE);
+            o.enrol(Worker { scope: scope.clone(), script: text.as_str().into(), url: url.as_str().into(), module: truthy(arg(a, 3)), ..Worker::default() });
         }
         Ok(scope.into())
     }),
@@ -192,13 +193,27 @@ pub static TOOLS: &[Def] = &[
         o.workers.retain(|w| w.scope != scope.as_str());
         Ok((o.workers.len() != had).into())
     }),
-    // ogni worker: ambito, indirizzo, e se ha finito di installarsi
+    // ogni worker: numero, ambito, indirizzo, stato, e se è un modulo
     Def("workersNow", 0, |it, _, _| {
         let s = store(it)?;
-        let v = s.borrow().workers.iter().flat_map(|w| [Value::from(&*w.scope), Value::from(&*w.url), w.ready.into()]).collect();
+        let v = s.borrow().workers.iter().flat_map(|w| [Value::Int(w.id as i32), Value::from(&*w.scope), Value::from(&*w.url), Value::Int(w.state as i32), w.module.into()]).collect();
         Ok(it.new_array(v))
     }),
     Def("controlled", 0, |it, _, _| Ok(it.host.ruled.into())),
+    // posta: dalla pagina a un worker (il suo numero), o da un worker alle pagine
+    Def("mail", 2, |it, _, a| { let (n, s) = (it.to_num(arg(a, 0))?, it.arg_str(a, 1)?); it.host.mail.push((n as u32, s.as_str().into())); Ok(Value::Undef) }),
+    // dentro un worker: chi è, non vuole aspettare, gli script che importa
+    Def("me", 0, |it, _, _| Ok(Value::Int(it.host.worker as i32))),
+    Def("skip", 0, |it, _, _| { it.host.skip = true; Ok(Value::Undef) }),
+    Def("imported", 1, |it, _, a| {
+        let (s, u, me) = (store(it)?, it.arg_str(a, 0)?, it.host.worker);
+        let t = s.borrow().workers.iter().find(|w| w.id == me).and_then(|w| w.imports.iter().find(|i| i.0 == u.as_str())).map(|i| Value::from(&*i.1));
+        if t.is_none() {
+            it.host.missing = Some(u.as_str().into());
+        }
+        Ok(t.unwrap_or(Value::Undef))
+    }),
+    Def("runText", 2, |it, _, a| { let (t, u) = (it.arg_str(a, 0)?, it.arg_str(a, 1)?); it.run_source(&outside(t.as_str().into()), u.as_str(), false) }),
 ];
 
 /// Il manifest di una web app; gli indirizzi diventano interi.

@@ -24,6 +24,12 @@ pub struct Fetch {
     /// I cookie partono anche verso un altro sito.
     pub creds: bool,
 }
+impl Fetch {
+    /// Una richiesta semplice, di qualcosa che la pagina mostra e non legge.
+    pub fn get(url: &str, sort: Sort) -> Self {
+        Self { id: 0, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors: false, creds: true }
+    }
+}
 #[derive(Default)]
 pub struct Answer {
     pub status: u16,
@@ -191,7 +197,7 @@ impl Host {
         let l = &mut self.load;
         l.next += 1;
         l.open.insert(l.next, what);
-        l.queue.push(Fetch { id: l.next, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors, creds: !cors });
+        l.queue.push(Fetch { id: l.next, cors, creds: !cors, ..Fetch::get(url, sort) });
         l.next
     }
     fn ask_image(&mut self, url: String) {
@@ -225,18 +231,18 @@ impl Host {
         }
     }
     /// Una risposta che non passa dalla rete: indirizzi `data:` e `blob:`.
-    fn local(&self, f: &Fetch) -> Option<Result<Answer, String>> {
-        let (kind, body) = if f.url.starts_with("data:") {
-            let Some((kind, body)) = crate::url::data(&f.url) else { return Some(Err("Invalid URL".into())) };
+    pub fn local(&self, url: &str) -> Option<Result<Answer, String>> {
+        let (kind, body) = if url.starts_with("data:") {
+            let Some((kind, body)) = crate::url::data(url) else { return Some(Err("Invalid URL".into())) };
             (kind.to_string(), body)
-        } else if f.url.starts_with("blob:") {
-            let Some((kind, body)) = self.blobs.get(f.url.split('#').next().unwrap_or("")) else { return Some(Err("Not found".into())) };
+        } else if url.starts_with("blob:") {
+            let Some((kind, body)) = self.blobs.get(url.split('#').next().unwrap_or("")) else { return Some(Err("Not found".into())) };
             (kind.clone(), body.clone())
         } else {
             return None;
         };
         let headers = alloc::vec![("content-type".to_string(), kind), ("content-length".to_string(), body.len().to_string())];
-        Some(Ok(Answer { status: 200, reason: "OK".into(), url: f.url.clone(), headers, body }))
+        Some(Ok(Answer { status: 200, reason: "OK".into(), url: url.into(), headers, body }))
     }
 }
 
@@ -253,7 +259,7 @@ impl Interp {
                 _ => 4,
             })?;
             let f = q.remove(i);
-            match self.host.local(&f) {
+            match self.host.local(&f.url) {
                 Some(r) => self.arrived(f.id, r),
                 None => return Some(f),
             }
@@ -359,7 +365,7 @@ impl Interp {
     /// Uno script è entrato nel documento: parte adesso, o si mette in coda. `read` = l'ha scritto la pagina.
     pub fn start_script(&mut self, n: NodeId, read: bool) {
         let h = &self.host;
-        let Some(e) = h.doc.element(n).filter(|_| h.mark_of(n) & RAN == 0) else { return };
+        let Some(e) = h.doc.element(n).filter(|_| h.mark_of(n) & RAN == 0 && !h.mute) else { return };
         let (src, own) = (e.attr("src").or_else(|| e.attr("href").filter(|_| e.ns == crate::dom::Namespace::Svg)).map(|s| s.trim().to_string()), h.doc.text_content(n));
         if src.is_none() && own.trim().is_empty() {
             return;
@@ -412,7 +418,7 @@ impl Interp {
         v.insert(at, s);
     }
     /// I moduli che servono e non ci sono ancora.
-    fn ask_modules(&mut self) {
+    pub fn ask_modules(&mut self) {
         for u in core::mem::take(&mut self.loader.wants) {
             if !self.host.load.open.values().any(|w| matches!(w, What::Module(m) if *m == u)) {
                 self.host.ask(&u.clone(), Sort::Script, true, What::Module(u));
@@ -508,16 +514,24 @@ impl Interp {
             1 => {
                 self.host.ready = 2;
                 self.tell(Document::ROOT, "DOMContentLoaded", BUBBLES);
+                self.first_target();
             }
             2 if all && v.is_empty() && !styling && !self.host.load.open.values().any(|w| matches!(w, What::Script(_) | What::Module(_) | What::Image(_))) => {
                 self.host.ready = 3;
                 self.tell(Document::ROOT, "readystatechange", 0);
                 self.tell_page("Event", "load", 0);
                 self.tell_page("PageTransitionEvent", "pageshow", 0);
+                self.first_target();
             }
             _ => return false,
         }
         true
+    }
+    /// La pagina si apre sul punto indicato dall'indirizzo, se chi guarda non l'ha già mossa.
+    fn first_target(&mut self) {
+        if !self.host.acted {
+            self.show_target();
+        }
     }
 
     // ── Fogli e immagini ──────────────────────────────────────────────────────────────────

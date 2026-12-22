@@ -436,7 +436,7 @@ class Request extends Body {
     const [b, type] = o.body !== undefined ? pack(o.body) : [none || !old ? null : old._twin(), null];
     if (type && !headers.has("content-type")) headers.set("content-type", type);
     super(b);
-    this.#r = { url, method: m, headers, mode: o.mode ?? old?.mode ?? "cors", credentials: o.credentials ?? old?.credentials ?? "same-origin", cache: o.cache ?? old?.cache ?? "default", redirect: o.redirect ?? old?.redirect ?? "follow", referrer: o.referrer ?? "about:client", referrerPolicy: o.referrerPolicy ?? "", integrity: o.integrity ?? "", keepalive: !!o.keepalive, destination: "" };
+    this.#r = { url, method: m, headers, mode: o.mode ?? old?.mode ?? "cors", credentials: o.credentials ?? old?.credentials ?? "same-origin", cache: o.cache ?? old?.cache ?? "default", redirect: o.redirect ?? old?.redirect ?? "follow", referrer: o.referrer ?? "about:client", referrerPolicy: o.referrerPolicy ?? "", integrity: o.integrity ?? "", keepalive: !!o.keepalive, destination: "", ...o._net };
     this.#signal = o.signal !== undefined ? o.signal : old?.signal;
   }
   static {
@@ -451,6 +451,7 @@ class Request extends Body {
     return new Request(this);
   }
 }
+let real;
 class Response extends Body {
   #r;
   constructor(body = null, o = {}) {
@@ -461,6 +462,7 @@ class Response extends Body {
     this.#r = { status: +status, statusText: `${o?.statusText ?? ""}`, headers, url: "", type: "default", redirected: false, ...o?._net };
   }
   static {
+    real = (r) => r.#r.real;
     for (const k of ["status", "statusText", "headers", "url", "type", "redirected"]) {
       defineProperty(this.prototype, k, { get() { return this.#r[k]; }, enumerable: true, configurable: true });
     }
@@ -469,8 +471,8 @@ class Response extends Body {
     return this.#r.status >= 200 && this.#r.status < 300;
   }
   clone() {
-    const { status, statusText, headers, url, type, redirected } = this.#r;
-    return new Response(this._twin(), { status: 200, statusText, headers, _net: { status, url, type, redirected } });
+    const { status, statusText, headers, url, type, redirected, real } = this.#r;
+    return new Response(this._twin(), { status: 200, statusText, headers, _net: { status, url, type, redirected, real } });
   }
   static error() {
     return new Response(null, { _net: { status: 0, type: "error" } });
@@ -490,23 +492,27 @@ $.answer = (status, statusText, url, h, b, more = {}) => {
   for (let i = 0; i < h.length; i += 2) headers.append(h[i], h[i + 1].replace(/[\0\r\n]/g, " "));
   return new Response(b, { statusText, headers, _net: { status, url, type: "basic", ...more } });
 };
-/** I pezzi di una risposta, per chi la salva. */
-$.parts = async (r) => ({ status: r.status, headers: flat(r.headers), body: await r.clone().bytes() });
+/** Una risposta di un altro sito che non ha dato il permesso: la pagina può mostrarla o salvarla, non leggerla. */
+$.sealed = (v) => new Response(null, { _net: { status: 0, type: "opaque", real: v } });
+/** Codice, motivo, indirizzo, intestazioni e byte veri, per chi la salva o la passa. */
+$.whole = async (r) => real(r) ?? [r.status, r.statusText, r.url, flat(r.headers), await r.bytes()];
 
 const fetch = async (input, init) => {
   const r = new Request(input, init), signal = init?.signal ?? (input instanceof Request ? input.signal : null);
   if (signal?.aborted) throw signal.reason;
   const body = r.method === "GET" || r.method === "HEAD" ? null : await r.bytes(), cors = r.mode !== "no-cors", other = $.originOf(r.url) !== location.origin;
   if (other && r.mode === "same-origin") throw new T("Failed to fetch");
+  const h = flat(r.headers);
+  if (/^(no-store|no-cache|reload)$/.test(r.cache)) h.push("x-hk-fresh", "1");
   return new P((ok, no) => {
     const stop = () => {
       $.abort(id);
       no(signal.reason);
     };
-    const id = $.send(r.method, r.url, flat(r.headers), body, cors, r.credentials === "include", (why, status, text, url, headers, bytes) => {
+    const id = $.send(r.method, r.url, h, body, cors, r.credentials === "include", (why, status, text, url, headers, bytes) => {
       signal?.removeEventListener("abort", stop);
       if (why !== null) return no(new T("Failed to fetch"));
-      if (other && !cors) return ok(new Response(null, { _net: { status: 0, type: "opaque" } }));
+      if (other && !cors) return ok($.sealed([status, text, url, headers, bytes]));
       const moved = url.split("#")[0] !== r.url.split("#")[0];
       if (moved && r.redirect === "error") return no(new T("Failed to fetch"));
       ok($.answer(status, text, url, headers, [101, 204, 205, 304].includes(status) ? null : bytes, { type: other ? "cors" : "basic", redirected: moved }));

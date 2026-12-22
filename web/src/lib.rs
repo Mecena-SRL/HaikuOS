@@ -10,7 +10,7 @@ extern crate std;
 
 pub mod adblock;
 pub mod brotli;
-// pub mod browser;
+pub mod browser;
 pub mod charset;
 pub mod css;
 pub mod dom;
@@ -30,7 +30,7 @@ pub mod raster;
 pub mod reader;
 pub mod storage;
 pub mod svg;
-// pub mod sw;
+pub mod sw;
 pub mod url;
 pub mod video;
 

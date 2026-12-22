@@ -11,7 +11,9 @@ use alloc::format;
 pub const JS_NET: usize = 0;
 pub const JS_WINDOW: usize = 1;
 pub const JS_DOM: usize = 2;
+pub const JS_STORAGE: usize = 3;
 pub const JS_STREAM: usize = 4;
+pub const JS_WORKER: usize = 5;
 
 /// Dove la pagina ha chiesto di andare.
 pub enum Go {
@@ -46,6 +48,16 @@ pub fn install(it: &mut Interp) {
     open_table(it, g, OWN);
     open_table(it, g, WINDOW);
     it.put_ons(g, true);
+}
+/// Toglie dalla finestra quello che un worker non ha: la pagina, gli elementi, le misure.
+pub fn bare(it: &mut Interp) -> Result<(), Value> {
+    const KEEP: &[&str] = &["self", "origin", "isSecureContext", "crossOriginIsolated", "location", "name", "close", "fetch"];
+    for k in OWN.iter().chain(WINDOW).map(|d| d.0.rsplit(' ').next().unwrap_or("")).chain(["Window"]).filter(|k| !KEEP.contains(k)) {
+        let k = it.key(k);
+        it.del_k(it.global, &k)?;
+    }
+    it.host.lazy.retain(|x| !matches!(x.1, Lazy::Face(_)) || matches!(x.0, "EventTarget" | "URL"));
+    Ok(())
 }
 
 /// Valori della finestra che la pagina può coprire con uno suo (`var parent = …`).
@@ -183,6 +195,10 @@ impl Host {
     pub fn origin(&self) -> String {
         Url::parse(&self.url).map_or("null".into(), |u| u.origin())
     }
+    /// La voce di questa pagina a `d` posti da dove siamo.
+    pub fn spot(&self, d: i32) -> Option<usize> {
+        self.here.checked_add_signed(d as isize).filter(|i| *i < self.past.len())
+    }
     /// Uno script ha scritto `document.cookie`.
     pub fn set_cookie(&mut self, s: &str) {
         let mut parts = s.split(';').map(|p| p.trim());
@@ -216,6 +232,9 @@ impl Interp {
         let Some(u) = self.host.resolve(to.trim()) else { return self.dom_error("SyntaxError", &format!("'{to}' is not a valid URL.")) };
         let to = u.as_string();
         if let Some(code) = to.strip_prefix("javascript:") {
+            if self.host.mute {
+                return Ok(());
+            }
             let code = String::from_utf8_lossy(&percent_decode(code)).into_owned();
             self.soon(|it, _, _| {
                 let code = it.bound(0);
@@ -287,8 +306,8 @@ impl Interp {
     }
     /// Avanti o indietro fra le voci di questa pagina; falso = la voce è di un altro documento.
     pub fn travel(&mut self, d: i32) -> bool {
+        let Some(i) = self.host.spot(d) else { return false };
         let h = &mut self.host;
-        let Some(i) = h.here.checked_add_signed(d as isize).filter(|i| *i < h.past.len()) else { return false };
         h.past[h.here].scroll = h.show.scroll;
         h.here = i;
         let Spot { url, state, scroll } = &h.past[i];
@@ -406,10 +425,8 @@ pub static TOOLS: &[Def] = &[
         Ok(Value::Undef)
     }),
     Def("blobPut", 2, |it, _, a| {
-        let (kind, b) = (it.arg_str(a, 0)?, bytes(it, a, 1));
-        let url = format!("blob:{}/{}", it.host.origin(), uuid(it));
-        it.host.blobs.insert(url.clone(), (kind.as_str().into(), b));
-        Ok(url.into())
+        let (kind, b, own) = (it.arg_str(a, 0)?, bytes(it, a, 1), it.host.origin());
+        Ok(it.keep_blob(&own, kind.as_str(), b).into())
     }),
     Def("blobGet", 1, |it, _, a| {
         let s = it.arg_str(a, 0)?;
@@ -590,6 +607,12 @@ pub static TOOLS: &[Def] = &[
 ];
 
 impl Interp {
+    /// Tiene dei byte sotto un indirizzo `blob:` di quell'origine.
+    pub fn keep_blob(&mut self, origin: &str, kind: &str, b: Vec<u8>) -> String {
+        let url = format!("blob:{origin}/{}", uuid(self));
+        self.host.blobs.insert(url.clone(), (kind.into(), b));
+        url
+    }
     /// Un frammento o un documento con questi figli, che si presenta come `face`.
     fn loose(&mut self, v: Vec<NodeId>, kind: NodeData, face: &str) -> Value {
         let f = self.host.doc.create(kind);

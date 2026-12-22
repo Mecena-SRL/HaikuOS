@@ -185,6 +185,9 @@ impl Interp {
     }
     /// La funzione di `on…`, compilata adesso se è ancora testo.
     fn handler(&mut self, t: O, ty: &str) -> Value {
+        if self.host.mute {
+            return Value::Null;
+        }
         let Some(e) = self.ears(t, matches!(self.heap[t].kind, Kind::Node(_))) else { return Value::Null };
         match self.ear_list(e).iter().find(|e| e.fl & SLOT != 0 && e.ty.as_str() == ty).map(|e| e.f.clone()) {
             None => Value::Null,
@@ -262,7 +265,7 @@ impl Interp {
         self.dispatch_as(ev, target, target)
     }
     /// `seen` = da chi dice di venire.
-    fn dispatch_as(&mut self, ev: O, target: O, seen: O) -> bool {
+    pub fn dispatch_as(&mut self, ev: O, target: O, seen: O) -> bool {
         self.hold(&ev.into());
         self.hold(&target.into());
         let mut path = Vec::new();

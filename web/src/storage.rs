@@ -28,13 +28,24 @@ impl Cached {
     }
 }
 
-/// Service worker registrato: ambito (prefisso di percorso), indirizzo e testo dello script, e se ha già fatto `install`.
-#[derive(Clone)]
+/// A che punto è un service worker: da installare; risponde alle pagine; pronto, ma aspetta che quello di prima finisca.
+pub const NEW: u8 = 0;
+pub const ACTIVE: u8 = 1;
+pub const WAITING: u8 = 2;
+
+/// Service worker registrato: ambito (prefisso di percorso), indirizzo e testo dello script.
+#[derive(Clone, Default)]
 pub struct Worker {
+    /// Numero, diverso per ogni versione dello script.
+    pub id: u32,
     pub scope: String,
     pub url: String,
     pub script: String,
-    pub ready: bool,
+    /// Lo script è un modulo ES.
+    pub module: bool,
+    pub state: u8,
+    /// Gli script che ha importato mentre si installava: indirizzo e testo.
+    pub imports: Vec<(String, String)>,
 }
 
 #[derive(Default)]
@@ -43,6 +54,8 @@ pub struct Origin {
     pub local: Vec<(String, String)>,
     pub caches: Vec<(String, Vec<Cached>)>,
     pub workers: Vec<Worker>,
+    /// L'ultimo numero dato a un worker.
+    last: u32,
     /// Specchio di `Browser::online`, per `navigator.onLine` dentro i worker.
     pub online: bool,
 }
@@ -66,9 +79,16 @@ impl Origin {
         self.local.is_empty() && self.caches.is_empty() && self.workers.is_empty()
     }
 
+    /// Registra un worker e gli dà un numero.
+    pub fn enrol(&mut self, w: Worker) -> u32 {
+        self.last += 1;
+        self.workers.push(Worker { id: self.last, ..w });
+        self.last
+    }
+
     /// Worker il cui ambito copre `path` (il più specifico).
     pub fn worker_for(&self, path: &str) -> Option<&Worker> {
-        self.workers.iter().filter(|w| w.ready && path.starts_with(w.scope.as_str())).max_by_key(|w| w.scope.len())
+        self.workers.iter().filter(|w| w.state == ACTIVE && path.starts_with(w.scope.as_str())).max_by_key(|w| w.scope.len())
     }
 }
 
@@ -96,7 +116,8 @@ impl Storage {
     }
 
     /// Testo semplice, una riga per voce, campi separati da spazio con `% \n \r \t` e i byte che non sono testo in
-    /// `%XX`: `O origine`, `L chiave valore`, `W ambito pronto sorgente indirizzo`, `C nome`, `R url stato corpo [k v]…`.
+    /// `%XX`: `O origine`, `L chiave valore`, `W ambito stato sorgente indirizzo [url testo]…` (stato con `m` davanti = un
+    /// modulo), `C nome`, `R url stato corpo [k v]…`.
     pub fn export(&self) -> String {
         let mut s = String::from("haiku-storage 1\n");
         for (name, o) in &self.origins {
@@ -109,7 +130,11 @@ impl Storage {
                 s += &alloc::format!("L {} {}\n", esc(k), esc(v));
             }
             for w in &o.workers {
-                s += &alloc::format!("W {} {} {} {}\n", esc(&w.scope), w.ready as u8, esc(&w.script), esc(&w.url));
+                s += &alloc::format!("W {} {}{} {} {}", esc(&w.scope), if w.module { "m" } else { "" }, w.state, esc(&w.script), esc(&w.url));
+                for (u, t) in &w.imports {
+                    s += &alloc::format!(" {} {}", esc(u), esc(t));
+                }
+                s.push('\n');
             }
             for (cn, es) in &o.caches {
                 s += &alloc::format!("C {}\n", esc(cn));
@@ -147,12 +172,14 @@ impl Storage {
                         }
                     }
                 }
-                ("W", 4 | 5) => {
+                ("W", n) if n == 4 || n > 4 && n % 2 == 1 => {
                     if let Some(o) = &cur {
                         // lo stesso controllo del `register`: ambito sul percorso e origine sicura
                         let name = o.borrow().name.clone();
                         if secure_origin(&name) {
-                            o.borrow_mut().workers.push(Worker { scope: text(f[1]), ready: f[2] == "1", script: text(f[3]), url: f.get(4).map_or(String::new(), |u| text(u)) });
+                            let imports = f.get(5..).unwrap_or(&[]).chunks(2).map(|p| (text(p[0]), text(p[1]))).collect();
+                            let state = f[2].trim_start_matches('m').parse().unwrap_or(NEW);
+                            o.borrow_mut().enrol(Worker { id: 0, scope: text(f[1]), module: f[2].starts_with('m'), state, script: text(f[3]), url: f.get(4).map_or(String::new(), |u| text(u)), imports });
                         }
                     }
                 }

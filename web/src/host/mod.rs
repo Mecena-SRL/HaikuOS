@@ -206,6 +206,16 @@ pub struct Host {
     pub session: Option<crate::storage::Shared>,
     /// Quando si è aperta, un service worker copriva già la pagina.
     pub ruled: bool,
+    /// Il numero del service worker che gira qui; 0 = una pagina.
+    pub worker: u32,
+    /// Lettere da spedire, col numero del worker a cui vanno, e lettere arrivate.
+    pub mail: Vec<(u32, String)>,
+    pub inbox: Vec<String>,
+    /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
+    pub skip: bool,
+    pub missing: Option<String>,
+    /// Niente script: né quelli della pagina né gli `on…`.
+    pub mute: bool,
     /// I cookie che gli script possono leggere, e quelli che hanno scritto.
     pub cookies: String,
     pub baked: Vec<String>,
@@ -360,6 +370,8 @@ static JS: &[(&str, &str)] = &[
     ("Cache CacheStorage ServiceWorker ServiceWorkerRegistration ServiceWorkerContainer caches", include_str!("storage.js")),
     ("ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController TextEncoderStream TextDecoderStream \
       CountQueuingStrategy ByteLengthQueuingStrategy", include_str!("stream.js")),
+    // solo dentro un worker
+    ("", include_str!("worker.js")),
 ];
 
 impl Interp {
@@ -671,5 +683,11 @@ impl Interp {
         for n in self.join(Document::ROOT) {
             self.start_script(n, true);
         }
+    }
+    /// Dà al motore l'ambito di un worker: niente pagina né elementi.
+    pub fn open_worker(&mut self, url: &str) -> Result<(), Value> {
+        self.open_page(Document::new(), url);
+        window::bare(self)?;
+        self.load_js(window::JS_WORKER)
     }
 }

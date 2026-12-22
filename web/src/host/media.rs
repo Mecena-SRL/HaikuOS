@@ -233,7 +233,11 @@ impl Interp {
     }
     /// Chi guarda ha cliccato un filmato coi comandi: parte o si ferma.
     pub fn toggle_media(&mut self, n: NodeId) {
-        if self.media(n).going { self.pause_media(n) } else { drop(self.play_media(n)) }
+        if self.media(n).going {
+            self.pause_media(n);
+        } else {
+            self.play_media(n);
+        }
     }
     fn seek(&mut self, n: NodeId, secs: f64) {
         let m = self.media(n);
