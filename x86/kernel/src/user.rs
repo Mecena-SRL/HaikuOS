@@ -1136,6 +1136,10 @@ pub fn iso_close(prog: u8) {
 }
 
 /// Tasto per l'app isolata `prog` (coda nel monolite, 16 al massimo).
+pub fn iso_deaf(prog: u8) -> bool {
+    iso_slot(prog).is_some_and(|app| with_mono(|m| m.keys.pending(app)))
+}
+
 pub fn iso_key(prog: u8, k: u32) {
     if let Some(app) = iso_slot(prog) {
         with_mono(|m| m.keys.push(app, k));

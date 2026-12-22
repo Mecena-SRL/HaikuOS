@@ -560,6 +560,10 @@ pub struct Desk {
     aiuto: aiuto::Aiuto,
     fogli: fogli::Fogli,
     right: bool,
+    /// Dove il tasto destro ha premuto su un file: il menu aspetta che lo si lasci, perché si può portare.
+    destro: Option<(i32, i32)>,
+    /// Si porta col destro: lasciando si sceglie se spostare o copiare.
+    scegli: bool,
     ctx_target: Option<AppKind>,
     /// `Fs::gen` dell'ultimo sguardo ad Applicazioni (`segui_app`).
     app_gen: u32,
@@ -612,6 +616,8 @@ pub struct Desk {
     /// Quello che si sta portando, e quello che torna al suo posto (da dove e da quando).
     porta: Option<porta::Porta>,
     torna: Option<(porta::Porta, (i32, i32), u32)>,
+    /// Portata col destro e lasciata: il menu chiede se spostarla o copiarla, e dove.
+    lasciata: Option<(porta::Porta, Option<(Rect, porta::Posa)>)>,
     /// «3 file spostati · Annulla», per 8 s: vale per l'ultimo passo del diario.
     avviso: Option<(String, u32)>,
     desk_sel: Option<Id>,
@@ -642,6 +648,8 @@ pub struct Desk {
     spiega: Option<spiega::Spiega>,
     /// I comandi proposti sotto la casella di Cerca del titolo.
     comandi: comandi::Comandi,
+    /// Le tessere in basso che fanno posto a quella che si trascina.
+    posto: posto::Posto,
     /// I bordi dei posti che si trascinano (`ui::bordo`), e le misure scelte app per app.
     bordi: Vec<(u32, u8, Rect, i32)>,
     posti: Vec<(AppKind, [i32; 3])>,
@@ -744,6 +752,7 @@ mod porta;
 mod rapida;
 mod spiega;
 mod comandi;
+mod posto;
 mod schede;
 pub use porta::spostati;
 
@@ -860,6 +869,8 @@ impl Desk {
             aiuto: Default::default(),
             fogli: Default::default(),
             right: false,
+            destro: None,
+            scegli: false,
             ctx_target: None,
             app_gen: u32::MAX,
             query: ui::TextField::default(),
@@ -891,6 +902,7 @@ impl Desk {
             brightness: 1000,
             snap_preview: None,
             porta: None,
+            lasciata: None,
             torna: None,
             avviso: None,
             desk_sel: None,
@@ -911,6 +923,7 @@ impl Desk {
             caldi: Vec::new(),
             spiega: None,
             comandi: Default::default(),
+            posto: Default::default(),
             bordi: Vec::new(),
             posti: Vec::new(),
             cursor: Cursor::Arrow,
@@ -2849,6 +2862,12 @@ impl Desk {
         busy |= self.ia_passo();
         busy |= self.pagina() && self.ia_tick();
         busy |= self.spiega_tick();
+        busy |= self.posto_tick();
+        // Il foglio sotto il puntatore non risponde: l'anello gira finché l'app non torna.
+        if self.sorda_qui(self.mx, self.my) || matches!(self.cursor, Cursor::Attesa(_)) {
+            self.cursor = self.cursor_at(self.mx, self.my);
+            busy = true;
+        }
         if let Some((d, t0, false)) = self.anteprima {
             if now.wrapping_sub(t0) >= 400 {
                 self.anteprima = Some((d, t0, true));
@@ -3367,12 +3386,17 @@ impl Desk {
                 let (left, right) = if self.cfg.left_hand { (right, left) } else { (left, right) };
                 self.lone = 0;
                 if right && !self.right {
-                    self.right_click(self.mx, self.my);
+                    self.destro = Some((self.mx, self.my)).filter(|&(x, y)| !self.left && self.si_porta(x, y));
+                    if self.destro.is_none() {
+                        self.right_click(self.mx, self.my);
+                    }
+                } else if let Some((x, y)) = self.destro.take_if(|_| !right) {
+                    self.right_click(x, y);
                 }
                 self.right = right;
                 if left && !self.left {
                     self.press(self.mx, self.my);
-                } else if !left && self.left {
+                } else if !left && self.left && !(right && self.scegli) {
                     self.release(self.mx, self.my);
                 }
             }
@@ -3419,6 +3443,11 @@ impl Desk {
             } else if x > 10 || y > 10 {
                 self.corner_armed = false;
             }
+        }
+        // Un file preso col tasto destro: da qui è come portarlo col sinistro.
+        if let Some((sx, sy)) = self.destro.take_if(|d| crate::stile::mosso(x - d.0, y - d.1)) {
+            self.press(sx, sy);
+            self.scegli = true;
         }
         if self.left {
             self.drag_to(x, y);
@@ -3511,7 +3540,15 @@ impl Desk {
         self.scene_ok = false;
     }
 
+    /// Il foglio sotto (x, y) è di un'app che non risponde.
+    fn sorda_qui(&self, x: i32, y: i32) -> bool {
+        self.overlay == Overlay::None && matches!(self.drag, Drag::None) && self.win_at(x, y).is_some_and(|i| self.wins[i].app.attesa())
+    }
+
     fn cursor_at(&mut self, x: i32, y: i32) -> Cursor {
+        if self.sorda_qui(x, y) {
+            return Cursor::Attesa((self.now / 80 % 12) as u8);
+        }
         if self.overlay == Overlay::Capture && matches!(self.cap_mode, CapMode::Area | CapMode::RecArea) && !(self.cap_bar && self.capture_bar_rect().contains(x, y)) {
             return Cursor::Cross;
         }
@@ -4444,8 +4481,9 @@ impl Desk {
                 }
             }
             Drag::Dock { k, x: sx, y: sy, moving } => {
-                if !moving && crate::stile::mosso(x - sx, y - sy) {
+                if moving || crate::stile::mosso(x - sx, y - sy) {
                     self.drag = Drag::Dock { k, x: sx, y: sy, moving: true };
+                    self.posto_segui(k);
                 }
             }
             Drag::Indice { che, x: sx, y: sy, moving: false } if crate::stile::mosso(x - sx, y - sy) => {
@@ -4525,25 +4563,10 @@ impl Desk {
                 self.ia_release(che, moving, x, y);
             }
             Drag::Dock { k, moving, .. } => {
-                if !moving {
-                    self.dock_click(DockItem::App(k));
+                if moving {
+                    self.posto_lascia(k);
                 } else {
-                    let (items, dock) = self.dock_layout_raw(false);
-                    if !dock.inset(-50).contains(x, y) {
-                        // Trascinata fuori: tolta dal dock (resta se l'app è aperta).
-                        self.pinned.retain(|&p| p != k);
-                    } else {
-                        let vertical = matches!(self.cfg.dock, DockPos::Left | DockPos::Right);
-                        let along = if vertical { y } else { x };
-                        let mut order: Vec<AppKind> = self.pinned.iter().copied().filter(|&p| p != k).collect();
-                        let pos = items
-                            .iter()
-                            .filter_map(|(d, r)| if let DockItem::App(a) = d { if *a != k && order.contains(a) { Some((*a, if vertical { r.cy() } else { r.cx() })) } else { None } } else { None })
-                            .filter(|(_, c)| *c < along)
-                            .count();
-                        order.insert(pos.min(order.len()), k);
-                        self.pinned = order;
-                    }
+                    self.dock_click(DockItem::App(k));
                 }
             }
             Drag::Icon { .. } => self.porta_lascia(),
@@ -4803,7 +4826,7 @@ impl Desk {
             }
             return;
         }
-        if k == Key::Esc && self.porta_rinuncia() {
+        if k == Key::Esc && (self.porta_rinuncia() || self.posto_rinuncia()) {
             return;
         }
         let cmd = m.cmd();
@@ -5927,6 +5950,7 @@ impl Desk {
                     self.gira((self.wins[i].app.kind(), RIGA_SCHEDE));
                 }
             }
+            porta::SPOSTA_QUI | porta::COPIA_QUI => self.porta_scelta(id == porta::COPIA_QUI),
             LUCE | 3023 => {
                 if let Some(k) = tgt.and_then(|t| self.index(t)).map(|i| self.wins[i].app.kind()) {
                     let v = (k, id != LUCE);
@@ -7533,6 +7557,7 @@ impl Desk {
             p.rrect(dock, rad, th.glass | 0xFF00_0000);
         }
         p.stroke(dock, rad, 1, th.glass_border);
+        let items = self.con_posto(p, items);
         let mut hover_label: Option<(Rect, String)> = None;
         let mut sep_drawn = false;
         let mut prev_app = true;
@@ -7593,15 +7618,7 @@ impl Desk {
             }
         }
         if let Some((r, label)) = hover_label {
-            let tw = p.text_w(th.fs, &label);
-            let lr = match self.cfg.dock {
-                DockPos::Left => Rect::new(r.r() + 12, r.cy() - 12, tw + 20, 24),
-                DockPos::Top => Rect::new(r.cx() - tw / 2 - 10, r.b() + 10, tw + 20, 24),
-                _ => Rect::new(r.cx() - tw / 2 - 10, r.y - 34, tw + 20, 24),
-            };
-            p.shadow(lr, 6, 8, 2, rgba(0, 60));
-            p.rrect(lr, 6, if th.dark { rgba(0x22355A, 245) } else { rgba(0xF6F6F8, 245) });
-            p.text(lr.x + 10, lr.y + (24 - th.fs * 5 / 4) / 2, th.fs, &label, th.text);
+            self.paint_tip(p, (r, crate::lang::tr(&label).into()));
         }
     }
 
@@ -7683,6 +7700,7 @@ impl Desk {
             p.rrect(bar, rad, if th.dark { rgb(0x1E2128) } else { rgb(0xF2F3F5) });
         }
         p.stroke(bar, rad, 1, th.glass_border);
+        let items = self.con_posto(p, items);
         let active = self.active_app();
         let mut tip: Option<(Rect, String)> = None;
         for (it, r) in items.iter() {
@@ -7754,10 +7772,7 @@ impl Desk {
             }
         }
         if let Some((r, label)) = tip {
-            let tw = p.text_w(th.fs_small, &label);
-            let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 30, tw + 16, 22);
-            self.panel(p, lr, 6);
-            p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
+            self.paint_tip(p, (r, crate::lang::tr(&label).into()));
         }
     }
 
@@ -7771,6 +7786,7 @@ impl Desk {
         let (items, bar) = self.horizon_layout();
         p.fill(bar, th.glass | 0xFF00_0000);
         p.fill(Rect::new(bar.x, bar.y, bar.w, 1), th.sep);
+        let items = self.con_posto(p, items);
         let top = self.top_index().map(|i| self.wins[i].id);
         let mut tip: Option<(Rect, String)> = None;
         for (it, r) in items.iter() {
@@ -7826,10 +7842,7 @@ impl Desk {
             }
         }
         if let Some((r, label)) = tip {
-            let tw = p.text_w(th.fs_small, &label);
-            let lr = Rect::new((r.cx() - tw / 2 - 8).clamp(4, self.w - tw - 20), bar.y - 28, tw + 16, 22);
-            self.panel(p, lr, 6);
-            p.text(lr.x + 8, lr.y + (22 - th.fs_small * 5 / 4) / 2, th.fs_small, &label, th.text);
+            self.paint_tip(p, (r, crate::lang::tr(&label).into()));
         }
     }
 
@@ -7840,7 +7853,8 @@ impl Desk {
     fn paint_isole_basso(&mut self, p: &mut Painter) {
         let th = self.th;
         self.nomi_w = self.wins.iter().map(|w| (w.id, p.text_w_ex(th.fs, &w.app.title(&self.fs), crate::text::Face::Ui, Weight::Bold))).collect();
-        let (items, isole) = self.horizon_isole();
+        let (items, mut isole) = self.horizon_isole();
+        isole[0].w = self.isola_fisse(isole[0].w);
         // Sulla pagina dell'Indice niente isole: la carta sotto è già quella. Le voci prendono i suoi colori.
         let pagina = self.ia_vista();
         let apre = pagina.then(|| self.ia_apre());
@@ -7859,6 +7873,7 @@ impl Desk {
             p.rrect(q, 22, th.window);
             p.stroke(q, 22, 1, th.sep);
         }
+        let items = self.con_posto(p, items);
         let top = self.top_index().map(|i| self.wins[i].id);
         let top_k = self.top_index().map(|i| self.wins[i].app.kind());
         // Il velo del foglio davanti; aprendo l'Indice si spegne e si accende il tondo dell'Indice.
@@ -8449,8 +8464,8 @@ impl Desk {
                     draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
                 }
             }
-            Cursor::Hand | Cursor::Copy => {
-                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca; per la
+            Cursor::Hand | Cursor::Copy | Cursor::Attesa(_) => {
+                // Attesa, collegamento e copia: la freccia col suo tondo. Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca; per la
                 // copia, nello stesso tondo, il più.
                 let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
@@ -8458,8 +8473,18 @@ impl Desk {
                 draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
                 let (cx, cy) = pt(15.0, 19.0);
                 p.circle(cx as i32, cy as i32, (7.2 * k) as i32, rgb(0xFFFFFF));
-                p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
                 let m = |a: f32, b: f32| (15.0 + a, 19.0 + b);
+                if let Cursor::Attesa(n) = self.cursor {
+                    // Tre quarti d'anello di luce sulla sua traccia: un giro al secondo.
+                    let punto = |r: f32, t: i32| m(r * sin1024(t) as f32 / 1024.0, -r * sin1024(t + 256) as f32 / 1024.0);
+                    for (da, a, c) in [(0, 32, mix(rgb(0xFFFFFF), self.th.accent, 60)), (0, 23, self.th.accent)] {
+                        let arco = |r: f32| (da..=a).map(move |i| (r, i * 32 + n as i32 * 1024 / 12));
+                        let pts: Vec<(f32, f32)> = arco(5.6).chain(arco(3.4).rev()).map(|(r, t)| punto(r, t)).collect();
+                        draw(&mut p, &pts, c, rgba(0, 0));
+                    }
+                    return b;
+                }
+                p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
                 if self.cursor == Cursor::Copy {
                     for (w, h) in [(3.2f32, 0.7f32), (0.7, 3.2)] {
                         draw(&mut p, &[m(-w, -h), m(w, -h), m(w, h), m(-w, h)], rgb(0xFFFFFF), rgba(0, 0));

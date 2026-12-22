@@ -482,6 +482,58 @@ fn main() {
             }
         }
     }
+    if want("posto") {
+        // Una tessera in basso trascinata: le altre fanno posto, fuori dalla barra il vuoto si chiude.
+        let mut d = new(10);
+        d.open(AppKind::Files, None);
+        d.settle();
+        let ks = d.pinned.clone();
+        let (a, b) = (d.dock_icon(ks[0]).unwrap_or_default(), d.dock_icon(ks[ks.len() - 2]).unwrap_or_default());
+        d.pointer(a.cx(), a.cy());
+        d.event(haiku_desk::input::Event::Button { left: true, right: false, middle: false });
+        d.pointer(a.cx() + 12, a.cy() - 8);
+        d.pointer(b.cx(), b.cy());
+        d.tick(d.now + 60);
+        snap(&mut d, &dir, "posto_scivola");
+        d.tick(d.now + 200);
+        snap(&mut d, &dir, "posto_fatto");
+        d.pointer(b.cx(), b.cy() - 160);
+        d.tick(d.now + 200);
+        snap(&mut d, &dir, "posto_fuori");
+        d.key(Key::Esc, Mods::NONE);
+        d.tick(d.now + 60);
+        snap(&mut d, &dir, "posto_esc");
+        // L'anello d'attesa, quattro momenti del giro: la figura ingrandita otto volte.
+        for n in [0, 3, 6, 9] {
+            d.pointer(d.w / 2, d.h / 3);
+            let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+            d.frame(&mut buf, d.dw as usize);
+            d.cursor = haiku_desk::app::Cursor::Attesa(n);
+            d.frame(&mut buf, d.dw as usize);
+            std::fs::write(format!("{dir}/attesa_{n}_{}.raw", d.dw), buf.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).ok();
+        }
+        // Un file portato col tasto destro: il cartellino, poi il menu quando lo si lascia.
+        let mut d = new(10);
+        let pics = d.fs.pictures;
+        let id = d.open(AppKind::Files, Some(pics));
+        d.settle();
+        let mut buf = vec![0u32; (d.dw * d.dh) as usize];
+        d.frame(&mut buf, d.dw as usize);
+        let cella = |d: &mut Desk, n: &str| {
+            let f = d.fs.lookup(pics, n).unwrap();
+            let a = d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut haiku_desk::apps::files::Files;
+            unsafe { &*a }.cell(f).unwrap_or_default()
+        };
+        let (a, b) = (cella(&mut d, "Bosco 12.jpg"), cella(&mut d, "Viaggi"));
+        let destro = |right| haiku_desk::input::Event::Button { left: false, right, middle: false };
+        d.pointer(a.cx(), a.cy());
+        d.event(destro(true));
+        d.pointer(a.cx() + 9, a.cy());
+        d.pointer(b.cx(), b.cy());
+        snap(&mut d, &dir, "posto_destro_porta");
+        d.event(destro(false));
+        snap(&mut d, &dir, "posto_destro_menu");
+    }
     if want("comandi") {
         let ctrl = Mods { ctrl: true, ..Mods::NONE };
         // I comandi nella casella di Cerca del titolo.
