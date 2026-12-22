@@ -57,11 +57,10 @@ pub fn mapped(phys: u64, len: u64) -> bool {
     end <= 1 << 30 || (end <= 4 << 30 && (phys >= 3 << 30 || crate::paging::low4g()))
 }
 
-/// Come `mapped`, ma una BAR a 64 bit tra 4 e 512 GB (firmware con "Above 4G decoding") si mappa
-/// a cache disattivata. Non oltre 512 GB: lì c'è la zona delle app, e i driver lavorano anche
-/// negli interrupt con le tabelle di un'app. Solo all'avvio, prima di `smp::start`.
-pub fn reach(phys: u64, len: u64) -> bool {
-    mapped(phys, len) || (phys.saturating_add(len) <= 1 << 39 && crate::paging::map_mmio(phys, len))
+/// Dove il kernel vede una BAR: al suo indirizzo se è sotto 4 GB, se no (firmware con "Above 4G
+/// decoding") in `paging::map_mmio`. Zero = BAR assente. Solo all'avvio, prima di `smp::start`.
+pub fn window(phys: u64, len: u64) -> Option<usize> {
+    if mapped(phys, len) { (phys != 0).then_some(phys as usize) } else { crate::paging::map_mmio(phys, len) }
 }
 
 /// Pagine fisiche contigue azzerate per il DMA (2^order pagine). Indirizzo fisico = virtuale.
@@ -401,6 +400,34 @@ pub fn take_for_fs() -> Vec<(alloc::string::String, Box<dyn Block>)> {
     }
     r.disks = keep;
     out
+}
+
+/// Disco di scambio della memoria unificata: un NVMe o AHCI con il marcatore `area::SWAP_MAGIC`
+/// nell'ultimo settore. Esce dal registro: da qui lo usa solo `unimem.rs`. L'IDE no: un errore di
+/// pagina potrebbe arrivare a metà di un trasferimento dell'altro disco sullo stesso canale.
+/// Torna (disco, primo settore, settori per pagina, pagine).
+pub fn take_swap() -> Option<(Box<dyn Block>, u64, u64, u64)> {
+    let r = reg();
+    for i in 0..r.disks.len() {
+        let d = &mut r.disks[i].dev;
+        let info = *d.info();
+        let ss = info.sector_size as usize;
+        if info.kind == Kind::Ide || info.sectors < 2 || !matches!(ss, 512 | 4096) {
+            continue;
+        }
+        let Some(mut b) = Dma::new(0) else { continue };
+        if d.read(info.sectors - 1, &mut b.bytes()[..ss]).is_err() {
+            continue;
+        }
+        let Some(a) = area::parse_as(area::SWAP_MAGIC, &b.bytes()[..ss], info.sectors) else { continue };
+        let per = 4096 / ss as u64;
+        let start = a.start.next_multiple_of(per);
+        let n = (a.start + a.count).saturating_sub(start) / per;
+        if n > 0 {
+            return Some((r.disks.remove(i).dev, start, per, n));
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------- profilo macchina

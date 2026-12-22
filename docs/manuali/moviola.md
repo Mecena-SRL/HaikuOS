@@ -203,7 +203,7 @@ A destra gli **strumenti di misura**, calcolati dal fotogramma vero: **forma d'o
 
 In alto le tracce, in basso il **mixer** con quattro bus (Dialoghi, Musica, Effetti,
 Voce) e il Master. Ogni bus ha **equalizzatore** (bassi, medi, alti), **compressore**,
-**riduzione del rumore** (un gate morbido), **pan**, fader con misuratore, **M** (muto) e
+**riduzione del rumore** (la Pulizia di sistema), **pan**, fader con misuratore, **M** (muto) e
 **S** (solo). I suoni vanno nel bus del loro tipo.
 
 A destra la **loudness** misurata come in TV (ITU BS.1770): LUFS integrati e picco.
@@ -353,7 +353,6 @@ Moviola legge anche i formati vecchi: `moviola 2` e `file⇥inizio⇥fine`.
   cambiano di formato.
 - I misuratori del mixer sono a blocchi di 50 ms: bastano per il livello, non per i
   picchi del singolo campione (quello lo dà la loudness).
-- La riduzione del rumore è un gate morbido, non un filtro spettrale.
 - La multicamera si crea dal server MCP; nella finestra si taglia tra gli angoli.
 - La nota dei marcatori non si scrive ancora dalla finestra: si cambia con
   `moviola_marker`.

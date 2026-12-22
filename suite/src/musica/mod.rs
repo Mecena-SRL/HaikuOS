@@ -72,10 +72,12 @@ impl Song {
         self.year = if t.year > 0 { t.year } else { self.year };
         self.track = if t.track > 0 { t.track } else { self.track };
         self.disc = if t.disc > 0 { t.disc } else { self.disc };
-        if self.video {
+        if self.video || prisma::audio::sniff(b).is_none() {
+            // video e M4A: i tag stanno nel contenitore
             if let Ok(d) = prisma::container::demux(b) {
                 set(&mut self.title, &d.meta.title);
                 set(&mut self.artist, &d.meta.artist);
+                set(&mut self.album, &d.meta.album);
                 set(&mut self.genre, &d.meta.genre);
             }
         }
@@ -785,7 +787,7 @@ pub fn convert(b: &[u8], to: &str) -> Result<Vec<u8>, String> {
     use prisma::{audio, container as c};
     let err = |e: prisma::Error| format!("conversione non riuscita / conversion failed: {e:?}");
     if let Some(f) = [("flac", audio::Format::Flac), ("wav", audio::Format::Wav), ("aiff", audio::Format::Aiff)].iter().find(|x| x.0 == to) {
-        let p = audio::decode(b).or_else(|_| engine::video_pcm(b).ok_or(prisma::Error::Unsupported)).map_err(err)?;
+        let p = audio::decode(b).map_err(err)?;
         return audio::encode(&p, f.1).map_err(err);
     }
     let d = c::demux(b).map_err(err)?;

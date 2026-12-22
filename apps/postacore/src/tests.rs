@@ -80,15 +80,41 @@ fn stretto_un_foglio_alla_volta() {
     let mut p = ready();
     p.key(K_SYS | 470 << 12 | 200);
     p.paint(&mut Vec::new());
+    p.key(13);
+    assert!(p.open.is_some() && !p.page);
+    p.key(13);
+    assert!(p.page, "il messaggio a tutta pagina");
     p.key(27);
-    assert_eq!(p.level, 0);
-    p.key(13);
-    p.key(13);
-    assert_eq!((p.level, p.open.is_some()), (1, true));
-    p.key(13);
-    assert_eq!(p.level, 2);
+    assert!(!p.page);
+    // Le cartelle si aprono sopra l'elenco; sceglierne una le chiude.
+    p.key(haiku_testo::K_F1 + 8);
+    p.paint(&mut Vec::new());
+    let r = p.hits.iter().find(|h| h.1 == Hit::Folder(BOZZE)).unwrap().0;
+    p.key(K_CLICK | (r[0] as u32 + 9) << 12 | (r[1] as u32 + 9));
+    assert!(p.folder == BOZZE && p.posti().sopra(&p.m).is_none());
     let mut o = Vec::new();
     p.paint(&mut o);
     p.declare(&mut o);
     assert_eq!(o[0], 6);
+}
+
+/// Filtri a gettone: le parole in testa coi due punti restringono l'elenco, il resto si cerca come sempre.
+#[test]
+fn filtri_della_ricerca() {
+    let mut p = Posta::new();
+    let n = |p: &mut Posta, q: &str| {
+        p.find = Some(q.into());
+        p.rows().len()
+    };
+    let tutti = n(&mut p, "");
+    let nuovi = n(&mut p, "non:letti ");
+    assert!(nuovi > 0 && nuovi < tutti);
+    // Senza lo spazio è ancora una parola che si sta scrivendo.
+    assert_eq!(n(&mut p, "non:letti"), 0);
+    let di_giulia = n(&mut p, "da:Giulia\u{a0}Rossi ");
+    assert!(di_giulia > 0 && n(&mut p, "da:Giulia\u{a0}Rossi non:letti ") <= di_giulia);
+    // Chi scrive la parola in corso viene prima; il conto è quello che il filtro lascia.
+    n(&mut p, "non:letti giu");
+    let f = p.filtri().into_iter().find(|f| f.2.starts_with("da:")).unwrap();
+    assert_eq!((f.2.as_str(), f.1), ("da:Giulia Rossi", n(&mut p, "non:letti da:Giulia\u{a0}Rossi ")));
 }

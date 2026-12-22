@@ -20,7 +20,7 @@
 ## 3. Menu di avvio (`x86/scripts/grub.cfg`)
 
 Sfondo a sfumatura, titolo, voce scelta evidenziata, conto alla rovescia (5 s), aiuto sui tasti.
-Voci: **HaikuOS**, **Windows** (chainload `bootmgfw.efi`), **Altro disco (BIOS)**, **Riavvia**, **Spegni**.
+Voci: **HaikuOS**, **HaikuOS (grafica di base)** (niente driver delle schede vere, solo lo schermo acceso dal firmware: per quando una scheda dà problemi), **Windows** (chainload `bootmgfw.efi`), **Altro disco (BIOS)**, **Riavvia**, **Spegni**.
 
 ![menu](screenshots/boot-menu.png)
 

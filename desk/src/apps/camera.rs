@@ -76,7 +76,7 @@ pub struct Camera {
     /// Ultime regole mandate alla webcam.
     regole: [i32; 4],
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
 }
@@ -105,7 +105,7 @@ impl Camera {
             ACCESA.store(true, Ordering::Relaxed);
             Vivo { s, ultimo: None, vista: Bitmap::default(), modo: (640, 480, 30), video: None }
         });
-        Camera { c, vivo, regole: [-1; 4], at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() }
+        Camera { c, vivo, regole: [-1; 4], at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default() }
     }
 
     fn sync(&mut self) {
@@ -149,7 +149,7 @@ impl Camera {
         }
         let mut px = f.px.clone();
         self.c.istogramma = immagine::elabora(&mut px, f.w as usize, f.h as usize, self.c.strumenti());
-        v.vista = Bitmap { w: f.w as i32, h: f.h as i32, px };
+        v.vista = Bitmap { w: f.w as i32, h: f.h as i32, px: px.into() };
         v.ultimo = Some(f);
         true
     }
@@ -239,10 +239,7 @@ impl App for Camera {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         // Sotto l'immagine viva lo sfondo, sopra gli strumenti e i comandi (`Fotocamera::taglio`).

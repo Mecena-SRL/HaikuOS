@@ -7,6 +7,9 @@ pub const ISOLA: i32 = 6;
 /// Colonna della barra laterale e dell'ispettore.
 pub const LATO: i32 = 220;
 pub const ISPETTORE: i32 = 280;
+/// Il posto sotto non è mai più basso di così; `INTERO` = a tutta altezza.
+pub const SOTTO_MIN: i32 = 120;
+pub const INTERO: i32 = 4095;
 /// Foglio più stretto di così: la barra laterale non sta a fianco (si apre sopra il contenuto, F9).
 pub const LATO_MIN: i32 = 560;
 /// Contenuto minimo che deve restare accanto all'ispettore.
@@ -19,6 +22,11 @@ pub const SPAZIO_RIGHE: i32 = 2;
 pub const FILO: i32 = 8;
 /// Il segno nudo e la tessera dentro una riga.
 pub const SEGNO_MARGINE: i32 = 8;
+
+/// Premendo e spostandosi di 4 punti si comincia a portare (o a scegliere una zona), non prima.
+pub fn mosso(dx: i32, dy: i32) -> bool {
+    dx.abs().max(dy.abs()) >= 4
+}
 
 /// La barra laterale sta a fianco in un foglio largo `w`.
 pub fn lato_a_fianco(w: i32) -> bool {

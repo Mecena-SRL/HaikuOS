@@ -13,6 +13,14 @@ pub fn manifest(build: u32, image: &[u8], seed: &[u8; 32]) -> String {
     format!("build = {build}\nsha256 = {sha}\nsig = {}\n", hex(&kp.sk.sign(msg, None)[..]))
 }
 
+/// Firma del volume sigillato del sistema (`updfetch::verify_system`): build in 4 byte, poi Ed25519.
+pub fn seal(build: u32, digest: &[u8; 32], seed: &[u8; 32]) -> Vec<u8> {
+    let kp = KeyPair::from_seed(Seed::new(*seed));
+    // Stesso testo di `updfetch::system_message`.
+    let msg = format!("haiku-system v1\nbuild = {build}\nblake3 = {}\n", hex(digest));
+    [&build.to_le_bytes()[..], &kp.sk.sign(msg, None)[..]].concat()
+}
+
 /// Chiave pubblica (esadecimale) del seme: va in `HAIKU_RELEASE_PUBKEY` alla build del sistema.
 pub fn public_key(seed: &[u8; 32]) -> String {
     hex(&KeyPair::from_seed(Seed::new(*seed)).pk[..])
@@ -58,6 +66,15 @@ mod tests {
         }
         assert!(kp.pk.verify(msg, &ed25519_compact::Signature::new(s)).is_ok());
         assert_eq!(public_key(&seed), hex(&kp.pk[..]));
+    }
+
+    #[test]
+    fn sigillo_firmato() {
+        let s = seal(9, &[0xAB; 32], &[7; 32]);
+        assert_eq!((s.len(), &s[..4]), (68, &[9, 0, 0, 0][..]));
+        let msg = format!("haiku-system v1\nbuild = 9\nblake3 = {}\n", "ab".repeat(32));
+        let kp = KeyPair::from_seed(Seed::new([7; 32]));
+        assert!(kp.pk.verify(msg, &ed25519_compact::Signature::from_slice(&s[4..]).unwrap()).is_ok());
     }
 
     #[test]

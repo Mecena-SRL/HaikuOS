@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_messaggi::{Chan, Messaggi, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 use haiku_phonecore::phone::Phone;
 use haiku_phonecore::telephony::SimModem;
 
@@ -31,7 +31,7 @@ pub struct Messages {
     now_s: u64,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     pronto: bool,
     /// Miniature degli allegati (chiave di `haiku_messaggi::att_key`, immagine ridotta).
     thumbs: Vec<(u32, crate::paint::Bitmap)>,
@@ -64,7 +64,7 @@ impl Messages {
     }
 
     pub fn new() -> Messages {
-        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: (Rect::default(), 0), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
+        let mut m = Messages { phone: Phone::new(SimModem::new()), c: Messaggi::new(), seen: 0, changed: false, pending: Vec::new(), relay: Default::default(), tokens: Vec::new(), opened: Vec::new(), now_s: 0, at: (0, 0), sent: Default::default(), pronto: false, thumbs: Vec::new(), buf: Vec::new(), d: iso::Decl::default() };
         // Chiavi e conversazioni salvate; senza, un seme nuovo del kernel (se c'è) accende Trama.
         if !crate::messaggi_dati::text().is_empty() {
             m.c.load(crate::messaggi_dati::text());
@@ -96,7 +96,7 @@ impl Messages {
     /// Tiene una miniatura dell'allegato (se è un'immagine) per disegnarla nella bolla.
     pub fn thumb(&mut self, name: &str, data: &[u8]) {
         let Ok(img) = prisma::image::decode(data) else { return };
-        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px };
+        let mut b = crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() };
         let k = 340 * 1000 / b.w.max(b.h).max(1);
         if k < 1000 {
             b = b.downscale((b.w * k / 1000).max(1), (b.h * k / 1000).max(1));
@@ -109,7 +109,7 @@ impl Messages {
             let row = ((oy + y) * b.w + ox) as usize;
             px.extend_from_slice(&b.px[row..row + cw as usize]);
         }
-        b = crate::paint::Bitmap { w: cw, h: ch, px };
+        b = crate::paint::Bitmap { w: cw, h: ch, px: px.into() };
         let key = haiku_messaggi::att_key(name, data.len());
         self.thumbs.retain(|t| t.0 != key);
         if self.thumbs.len() >= 24 {
@@ -125,7 +125,7 @@ impl Messages {
         for (k, b) in self.thumbs.iter().rev().take(12) {
             let (w, h) = (170.min(b.w), 170.min(b.w) * b.h / b.w.max(1));
             let b = b.downscale(w.max(1), h.max(1));
-            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.clone() };
+            let img = prisma::Image { w: b.w as u32, h: b.h as u32, px: b.px.into_vec() };
             if let Ok(j) = prisma::image::jpeg::encode(&img, 70) {
                 o += &alloc::format!("T\t{k}\t{}\n", haiku_messaggi::cifra::hex(&j));
             }
@@ -139,7 +139,7 @@ impl Messages {
             let (Some(k), Some(h)) = (f.next().and_then(|k| k.parse::<u32>().ok()), f.next()) else { continue };
             let Some(j) = haiku_messaggi::cifra::unhex(h) else { continue };
             if let Ok(img) = prisma::image::decode(&j) {
-                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px }));
+                self.thumbs.insert(0, (k, crate::paint::Bitmap { w: img.w as i32, h: img.h as i32, px: img.px.into() }));
             }
         }
         self.c.have = self.thumbs.iter().map(|t| t.0).collect();
@@ -276,13 +276,10 @@ impl App for Messages {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
-        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         for (k, [x, y, w, h]) in &self.c.slots {
             if let Some((_, b)) = self.thumbs.iter().find(|t| t.0 == *k) {
                 p.image(b, Rect::new(r.x + x, r.y + y, *w, *h), 6);
@@ -294,6 +291,7 @@ impl App for Messages {
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         if !self.pronto {
             (self.pronto, self.c.m.w) = (true, if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) });
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
         }
         let now_s = cx.now_min as u64 * 60 + cx.time.sec as u64;
         let mut changed = self.c.tick(cx.now_min);
@@ -415,27 +413,62 @@ impl App for Messages {
     fn pagina(&self) -> Option<String> {
         self.d.pagina.clone()
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
+        if core::mem::take(&mut self.c.foto) {
+            cx.reqs.push(Req::Launch(AppKind::Photos));
+        }
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (Ctrl+N nuovo, Ctrl+F cerca, Ctrl+D preferito, Ctrl+Z) prima del sistema;
     /// Ctrl+W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        let f = self.d.fuoco();
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
+        self.d.segui(f, cx.reqs);
+        r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
+    }
+    fn scelti(&self) -> Option<Scelti> {
+        self.d.scelti(self.at)
+    }
+    fn fatto(&self) -> Option<Fatto> {
+        self.d.fatto.clone()
+    }
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        Some(&mut self.sent.3.righe)
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, x: i32, y: i32, destra: bool) {
+        self.send(iso::di_lato((x - self.at.0, y - self.at.1), destra));
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.d.segui(f, cx.reqs);
         }
     }
 }

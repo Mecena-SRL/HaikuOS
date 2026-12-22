@@ -10,7 +10,7 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_calendario::{days, Cal, K_CLICK, K_MENU, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_calendario::{days, Cal, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 
 pub struct Calendar {
     pub c: Cal,
@@ -18,14 +18,16 @@ pub struct Calendar {
     pending: Vec<Id>,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
+    /// Eventi in arrivo già dati al sistema (`Req::Alarms`).
+    told: Option<Vec<(u32, String)>>,
 }
 
 impl Calendar {
     pub fn new(file: Option<Id>) -> Calendar {
-        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None };
         c.c.key(K_SYS | SYS_CERCA);
         c.sync();
         c
@@ -66,10 +68,7 @@ impl App for Calendar {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         let t = cx.time;
         self.c.set_now(days(t.year as i32, t.month, t.day), (t.hour * 60 + t.min) as u16);
         for f in core::mem::take(&mut self.pending) {
@@ -79,8 +78,13 @@ impl App for Calendar {
         }
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
+        // Gli eventi in arrivo vanno al sistema: Foglio del giorno e avviso quando cominciano.
+        if self.told.as_ref() != Some(&self.d.alarms) {
+            self.told = Some(self.d.alarms.clone());
+            cx.reqs.push(Req::Alarms(AppKind::Calendar, self.d.alarms.clone()));
+        }
     }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)
@@ -92,8 +96,8 @@ impl App for Calendar {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (Ctrl+N nuovo, Ctrl+T oggi), Alt+1..4 (le viste) e tasti F prima del
     /// sistema; Ctrl+W, Q e S restano al sistema.
@@ -102,12 +106,24 @@ impl App for Calendar {
     }
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         let f = self.d.fuoco();
-        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         self.d.segui(f, cx.reqs);
         r
     }
+    fn pagina(&self) -> Option<String> {
+        self.d.pagina.clone()
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
+    }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);

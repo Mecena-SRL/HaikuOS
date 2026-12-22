@@ -7,6 +7,8 @@ extern crate alloc;
 
 #[path = "../../heap.rs"]
 mod heap;
+#[path = "../../pila.rs"]
+mod pila;
 #[path = "../../kit.rs"]
 mod kit;
 use alloc::vec::Vec;
@@ -71,9 +73,7 @@ fn now(r: &mut [u8; 16]) -> u32 {
     stamp(2000 + r[9] as u32, r[10] as u32, r[11] as u32, s / 3600 % 24, s / 60 % 60)
 }
 
-#[no_mangle]
-#[link_section = ".text._start"]
-extern "C" fn _start() -> ! {
+extern "C" fn vai() -> ! {
     // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
@@ -90,15 +90,17 @@ extern "C" fn _start() -> ! {
             p.declare(&mut v);
             send(out, &v, true);
         }
-        let Some(k) = next_key(&mut out.reply) else {
-            call(&IDLE, &mut out.reply);
-            redraw = false;
-            continue;
-        };
-        if k & 0xF000_0000 != K_FILE && p.key(k) == Some(true) {
-            save(out, &p.save());
+        // Tutti i tasti in coda (un testo incollato), poi un disegno solo.
+        redraw = false;
+        while let Some(k) = next_key(&mut out.reply) {
+            if k & 0xF000_0000 != K_FILE && p.key(k) == Some(true) {
+                save(out, &p.save());
+            }
+            redraw = true;
         }
-        redraw = true;
+        if !redraw {
+            call(&IDLE, &mut out.reply);
+        }
     }
 }
 

@@ -38,7 +38,7 @@ pub fn row(p: &mut Painter, th: &Theme, r: Rect, title: &str, sub: &str, sel: bo
     if sel {
         p.rrect(r, 6, th.sel_soft);
     }
-    p.text_fit(r.x + 10, r.y + 5, th.fs, title, th.text, r.w - 20, Weight::Medium);
+    p.text_fit(r.x + 10, r.y + 5, th.fs, title, th.text, r.w - 20, Weight::Regular);
     if !sub.is_empty() {
         p.text_fit(r.x + 10, r.y + 7 + th.fs + 2, th.fs_small, sub, th.text2, r.w - 20, Weight::Regular);
     }

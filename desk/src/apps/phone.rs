@@ -11,13 +11,13 @@ use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_telefono::{minuti, Telefono, K_CLICK, K_MENU, K_SYS, SYS_WHEEL};
+use haiku_telefono::{minuti, Telefono, K_CLICK, K_MENU, K_SYS, SYS_CERCA};
 
 pub struct PhoneApp {
     pub t: Telefono,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Promemoria già dati al sistema (`Req::Alarms`).
@@ -33,7 +33,7 @@ impl Default for PhoneApp {
 
 impl PhoneApp {
     pub fn new() -> PhoneApp {
-        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
+        let mut a = PhoneApp { t: Telefono::new(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None, pronto: false };
         a.sync();
         a
     }
@@ -72,13 +72,10 @@ impl App for PhoneApp {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.t.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.t.key(k));
         self.at = (r.x, r.y);
         self.t.paint(&mut self.buf);
-        iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
         self.sync();
     }
     /// L'ora che passa (il tempo della chiamata, gli squilli, la tessera accesa), gli eventi del
@@ -91,6 +88,7 @@ impl App for PhoneApp {
             self.t.esempio();
             // L'intestazione si disegna prima del primo `draw`: la larghezza giusta per la forma già ora.
             self.t.m.w = if cx.forma == crate::config::Forma::Tastierino { 240 } else { cx.screen.0.min(1040) };
+            self.sent.1 = 0; // Se si è già disegnata, la misura vera torna al prossimo disegno.
             self.sync();
         }
         let r = self.t.tick(now * 60 + t.sec, now);
@@ -116,16 +114,37 @@ impl App for PhoneApp {
         let (x, y) = ((x - self.at.0).clamp(0, 0xFFF) as u32, (y - self.at.1).clamp(0, 0xFFF) as u32);
         self.send(K_CLICK | x << 12 | y);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
     }
     /// Ctrl+lettera (M muto, R registra, T tastiera, B blocca…) prima del sistema; Ctrl+W, Q e S
     /// restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's'))
     }
-    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        iso::code(k, m).is_some_and(|c| self.send(c))
+    fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        let f = self.d.fuoco();
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
+        self.d.segui(f, cx.reqs);
+        r
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn rosso(&mut self, _cx: &mut Ctx) -> bool {
         if self.t.cur.is_none() {
@@ -135,12 +154,23 @@ impl App for PhoneApp {
         self.sync();
         true
     }
+    fn fatto(&self) -> Option<Fatto> {
+        self.d.fatto.clone()
+    }
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        Some(&mut self.sent.3.righe)
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, x: i32, y: i32, destra: bool) {
+        self.send(iso::di_lato((x - self.at.0, y - self.at.1), destra));
+    }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         self.d.menus.clone()
     }
-    fn menu(&mut self, _cx: &mut Ctx, id: u16) {
+    fn menu(&mut self, cx: &mut Ctx, id: u16) {
         if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.send(K_MENU | id as u32);
+            self.d.segui(f, cx.reqs);
         }
     }
 }

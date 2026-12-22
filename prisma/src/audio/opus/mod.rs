@@ -9,7 +9,7 @@ mod rc;
 mod silk;
 mod tab;
 
-use crate::audio::math::{exp2, round};
+use crate::audio::math::exp2;
 use crate::{Error, Result};
 use alloc::{vec, vec::Vec};
 use celt::Celt;
@@ -151,26 +151,39 @@ impl OpusDecoder {
             _ => return Err(Error::Unsupported),
         }
         let g = i16::from_le_bytes([head[16], head[17]]);
-        Ok(OpusDecoder {
-            channels: ch as u16,
-            pre_skip: u16::from_le_bytes([head[10], head[11]]),
-            gain: exp2(g as f32 * 6.488_140_8e-4),
+        Ok(OpusDecoder::with(ch as u16, u16::from_le_bytes([head[10], head[11]]), exp2(g as f32 * 6.488_140_8e-4)))
+    }
+
+    /// Dalla traccia di un contenitore. Qualcuno non porta l'OpusHead: mono o stereo, senza pre-skip né guadagno.
+    pub(crate) fn of(t: &crate::container::Track) -> Result<OpusDecoder> {
+        match t.channels {
+            ch @ 1..=2 if t.codec_private.is_empty() => Ok(OpusDecoder::with(ch, 0, 1.0)),
+            _ => OpusDecoder::new(&t.codec_private),
+        }
+    }
+
+    fn with(channels: u16, pre_skip: u16, gain: f32) -> OpusDecoder {
+        let ch = channels as usize;
+        OpusDecoder {
+            channels,
+            pre_skip,
+            gain,
             silk: Silk::new(),
-            celt: Celt::new(ch as usize),
+            celt: Celt::new(ch),
             mode: 0,
             bw: 0,
             frame: 0,
-            stream_ch: ch as usize,
+            stream_ch: ch,
             prev_mode: 0,
             prev_redundancy: false,
             last: 960,
             clip: [0.0; 2],
-        })
+        }
     }
 
-    /// Decodifica un pacchetto in i16 interlacciati a 48 kHz, aggiunti a `out`; dà i campioni
+    /// Decodifica un pacchetto in Q31 interlacciati a 48 kHz, aggiunti a `out`; dà i campioni
     /// per canale. Pacchetto vuoto: occultamento lungo quanto l'ultimo pacchetto.
-    pub fn decode(&mut self, pk: &[u8], out: &mut Vec<i16>) -> Result<usize> {
+    pub fn decode(&mut self, pk: &[u8], out: &mut Vec<i32>) -> Result<usize> {
         let ch = self.channels as usize;
         let mut pcm;
         let n;
@@ -202,7 +215,7 @@ impl OpusDecoder {
             self.last = n;
         }
         self.soft_clip(&mut pcm, n);
-        out.extend(pcm.iter().map(|&x| round(x * 32768.0).clamp(-32768.0, 32767.0) as i16));
+        out.extend(pcm.iter().map(|&x| (x * 2_147_483_648.0) as i32)); // la conversione satura
         Ok(n)
     }
 
@@ -398,4 +411,149 @@ impl OpusDecoder {
             self.clip[ch] = a;
         }
     }
+}
+
+impl crate::codec::AudioDecoder for OpusDecoder {
+    fn rate(&self) -> u32 {
+        48_000
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn samples(&self, p: &[u8]) -> usize {
+        crate::container::opus_samples(p) as usize
+    }
+    fn delay(&self) -> usize {
+        self.pre_skip as usize
+    }
+    /// 80 ms per assestarsi.
+    fn warm(&self) -> (usize, usize) {
+        (3840, 0)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        OpusDecoder::decode(self, p, out).map(drop)
+    }
+    fn reset(&mut self) {
+        *self = OpusDecoder::with(self.channels, self.pre_skip, self.gain);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    /// Codificati con libopus: (nome, differenza massima ammessa per campione).
+    const FIXTURES: &[(&str, i32)] = &[
+        ("celt_st20", 2),
+        ("celt_mono10", 2),
+        ("celt_st5", 2),
+        ("celt_st25", 2),
+        ("celt_noise", 2),
+        ("silk_nb", 2),
+        ("silk_mb", 2),
+        ("silk_wb40", 2),
+        ("silk_st", 2),
+        ("hybrid", 2),
+    ];
+
+    fn load(name: &str) -> (crate::container::Demuxed, crate::Pcm) {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        let b = std::fs::read(alloc::format!("{dir}opus_{name}.ogg")).unwrap();
+        let r = std::fs::read(alloc::format!("{dir}opus_{name}.flac")).unwrap();
+        (crate::container::demux(&b).unwrap(), crate::audio::decode(&r).unwrap())
+    }
+
+    /// Confronto con l'uscita di libopus (via ffmpeg): stesso allineamento al campione.
+    #[test]
+    fn fixtures_match_libopus() {
+        for &(name, tol) in FIXTURES {
+            let (d, want) = load(name);
+            let t = d.tracks.iter().find(|t| !t.video).unwrap();
+            let mut dec = OpusDecoder::of(t).unwrap();
+            assert_eq!(want.channels, dec.channels, "{name}");
+            let mut got = Vec::new();
+            for p in d.packets.iter().filter(|p| p.track == t.id) {
+                dec.decode(&p.data, &mut got).unwrap();
+            }
+            assert!(got.len() + 2000 > want.data.len(), "{name}: {} {}", got.len(), want.data.len());
+            let got = &got[dec.pre_skip as usize * dec.channels as usize..];
+            let worst = got.iter().zip(&want.data).map(|(a, b)| ((a.saturating_add(1 << 15) >> 16) - *b as i32).abs()).max().unwrap();
+            std::println!("{name}: differenza massima {worst}");
+            assert!(worst <= tol, "{name}: {worst}");
+        }
+    }
+
+    /// Pacchetti rovinati non devono mandare in panico il decoder.
+    #[test]
+    fn corrupted_streams_do_not_panic() {
+        let mut seed = std::env::var("OPUS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1u64);
+        let rounds: usize = std::env::var("OPUS_FUZZ").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for &(name, _) in FIXTURES {
+            let (d, _) = load(name);
+            let t = d.tracks.iter().find(|t| !t.video).unwrap();
+            let pk: Vec<_> = d.packets.iter().filter(|p| p.track == t.id).collect();
+            for _ in 0..rounds {
+                let mut dec = OpusDecoder::of(t).unwrap();
+                let mut out = Vec::new();
+                for p in pk.iter().take(30) {
+                    let mut data = p.data.clone();
+                    match rnd() % 5 {
+                        0 => {}
+                        1 => {
+                            let n = (rnd() % 4 + 1) as usize;
+                            for _ in 0..n {
+                                let i = rnd() as usize % data.len();
+                                data[i] ^= 1 << (rnd() % 8);
+                            }
+                        }
+                        2 => {
+                            let k = (rnd() as usize % data.len()).max(1);
+                            data.truncate(k);
+                        }
+                        3 => {
+                            let i = rnd() as usize % data.len();
+                            data[i] = rnd() as u8;
+                        }
+                        _ => {
+                            data[0] = rnd() as u8;
+                        }
+                    }
+                    out.clear();
+                    let _ = dec.decode(&data, &mut out);
+                }
+            }
+        }
+    }
+    /// Il registro di sistema fornisce Opus e `Stream` lo suona, anche dopo un salto.
+    #[test]
+    fn stream_opens_the_registry_codec() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+        let b = std::fs::read(alloc::format!("{dir}opus_celt_st20.ogg")).unwrap();
+        assert!(crate::codec::can_decode(crate::container::Codec::Opus));
+        let mut s = crate::audio::Stream::open(b).unwrap();
+        assert_eq!((s.rate, s.channels), (48000, 2));
+        let mut all = Vec::new();
+        while let Some(x) = s.next_frame() {
+            all.extend_from_slice(x);
+        }
+        // 1,2 s a 48 kHz stereo, tolto il pre-skip
+        assert!(all.len() / 2 >= 57000 && all.len() / 2 <= 59000, "{}", all.len() / 2);
+        assert!(all.iter().any(|&v| v.abs() > 1000));
+        s.seek(30000);
+        let mut g = Vec::new();
+        while g.len() < 4000 {
+            let Some(x) = s.next_frame() else { break };
+            g.extend_from_slice(x);
+        }
+        assert!(g.len() >= 4000);
+        assert!(g.iter().any(|&v| v.abs() > 100));
+    }
+
 }

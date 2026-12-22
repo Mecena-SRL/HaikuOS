@@ -10,6 +10,7 @@ haiku-gui = { path = "../../gui", features = ["wide-font"] }
 haiku-office = { path = "../../office" }
 haiku-memcore = { path = "../../memcore" }
 haiku-vram = { path = "../../vram" }
+haiku-unimem = { path = "../../unimem" }
 haiku-mk = { path = "../../mk" }
 haiku-pcie = { path = "../../pcie" }
 haiku-discovery = { path = "../../discovery" }
@@ -34,6 +35,9 @@ haiku-messaggi = { path = "../../apps/messaggicore" }
 haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
+haiku-gpudrv = { path = "../../gpudrv" }
+haudio = { path = "../../haudio", features = ["gm"] }
+haiku-uac = { path = "../../uac" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
 napoletane = { path = "../../games/napoletane" }
@@ -53,7 +57,6 @@ haiku-cpu = { path = "../../cpu" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
 haiku-nicdrv = { path = "../../nicdrv" }
-haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
@@ -61,24 +64,35 @@ haiku-uvc = { path = "../../uvc" }
 haiku-usb = { path = "../../usb" }
 haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
+hvideo = { path = "../../hvideo" }
+hdraw = { path = "../../hdraw" }
+haiku-pkg = { path = "../../pkg", features = ["alloc"], optional = true }
 
 [features]
 # Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
 prova-kfs-par = []
+# Prova del suono all'avvio: conformità di ogni porta, nota e registrazione, misure del giro (scripts/test-audio.sh).
+audio-test = []
 # Prova USB e seriali in QEMU: primi rapporti HID sulla seriale, una riga su COM2-4 via `Serial` (scripts/test-usb.sh).
 usb-test = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
 nas-test = []
-# Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.
-virgl-resize-test = []
-# GTX 1060 (Pascal): motore di copia senza firmware e flush dello schermo (immagine di prova).
-nv-ce = []
 # IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
 iommu = []
 # Prova in QEMU: aspetta un dispositivo `edu` a caldo e prova il blocco del DMA (scripts/test-pcie.sh).
 pcie-test = []
+# Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
+prova-fpu = []
+# Prova degli avvisi tra core della memoria unificata: tutti avvisano tutti senza sosta (scripts/test-nmi.sh).
+prova-nmi = []
+# Prova delle difese da Spectre: finge una CPU che le ha tutte (scripts/test-spectre.sh).
+prova-spectre = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
+# Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).
+hpk-test = ["dep:haiku-pkg"]
+# Prova in QEMU: programmi Windows veri, dati da fuori con `-fw_cfg` (scripts/test-win.sh, scripts/test-win-app.sh).
+win-test = []
 # Prova di spegnimento ACPI (S5) prima della scrivania: QEMU deve chiudersi da solo.
 prova-spegni = []
 # Prova di sospensione S3: dorme, lo script la sveglia (system_wakeup), poi si spegne da sola.
@@ -92,11 +106,17 @@ hotspot = []
 # Prova in QEMU: dopo l'avvio fa solo da router per 120 s (in QEMU la scrivania rallenta il ciclo).
 # Prova in QEMU: tunnel WireGuard verso il peer di prova sull'host (10.0.2.2:51820) e ping.
 vpn-test = []
+# Schede di rete USB: 2 MB da ognuna, RNDIS prima di ECM (scripts/test-usb-rete.sh).
+usbnet-test = []
+# Wi-Fi AR9271 e Bluetooth USB finti: scansione e collegamento, col firmware dentro il kernel (scripts/test-usb-radio.sh).
+radio-test = []
 # Prova in QEMU: Trama, primo incontro e tunnel diretto nella finestra verso il peer sull'host (10.0.2.2:4650).
 trama-test = []
 relay-test = []
 # Prova in QEMU: riserva automatica fra due reti (lo script stacca la prima).
 uplink-test = []
+# Preferenze di rete per app: connessioni vere per ogni scelta (scripts/test-rete-app.sh).
+vie-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
 dns-test = ["net-test"]
 # Prova in QEMU: indirizzo SLAAC (fec0::/64 di QEMU), pagina dall'host per IPv6 e per IPv4, preferenza e ripiego (scripts/test-ipv6.sh).
@@ -123,3 +143,9 @@ debug = false
 # Lo studio è grande: ottimizzato per dimensione (il kernel deve stare sotto i 3 MB).
 [profile.release.package.haiku-studio]
 opt-level = "z"
+
+# Video e disegno: due o tre volte più veloci che a "s", per poche decine di KB.
+[profile.release.package.hvideo]
+opt-level = 3
+[profile.release.package.hdraw]
+opt-level = 3

@@ -334,6 +334,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-blk"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-browser"
 version = "0.1.0"
 dependencies = [
@@ -375,6 +379,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-cushion"
+version = "0.2.0"
+dependencies = [
+ "haiku-caps",
+ "hdraw",
+]
+
+[[package]]
+name = "haiku-debpkg"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-desk"
 version = "0.1.0"
 dependencies = [
@@ -387,6 +403,8 @@ dependencies = [
  "haiku-caps",
  "haiku-carta",
  "haiku-contatti",
+ "haiku-cushion",
+ "haiku-debpkg",
  "haiku-disks",
  "haiku-fotocamera",
  "haiku-gestionale",
@@ -401,13 +419,21 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-scarta",
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haiku-wg",
+ "haudio",
+ "hdraw",
+ "hvideo",
+ "libc",
  "prisma",
+ "sha2 0.10.9",
+ "suite",
  "web",
 ]
 
@@ -416,6 +442,7 @@ name = "haiku-disks"
 version = "0.1.0"
 dependencies = [
  "haiku-accounts",
+ "haiku-blk",
  "haiku-gui",
  "kintsugi",
 ]
@@ -451,6 +478,10 @@ dependencies = [
  "haiku-engine",
  "sysapps",
 ]
+
+[[package]]
+name = "haiku-hid"
+version = "0.1.0"
 
 [[package]]
 name = "haiku-md"
@@ -516,6 +547,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-scarta"
+version = "0.1.0"
+dependencies = [
+ "haiku-cushion",
+ "haiku-pkg",
+ "sha2 0.10.9",
+ "web",
+]
+
+[[package]]
+name = "haiku-serial"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-server"
 version = "0.1.0"
 dependencies = [
@@ -566,6 +611,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "haiku-uac"
+version = "0.1.0"
+dependencies = [
+ "haiku-usb",
+]
+
+[[package]]
+name = "haiku-usb"
+version = "0.1.0"
+dependencies = [
+ "haiku-hid",
+ "haiku-serial",
+]
+
+[[package]]
 name = "haiku-voce"
 version = "0.1.0"
 
@@ -576,6 +636,22 @@ dependencies = [
  "blake2",
  "chacha20poly1305",
  "curve25519-dalek",
+]
+
+[[package]]
+name = "haudio"
+version = "0.1.0"
+dependencies = [
+ "haiku-uac",
+ "haiku-usb",
+]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
 ]
 
 [[package]]
@@ -595,6 +671,10 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "hybrid-array"
@@ -715,6 +795,9 @@ dependencies = [
 [[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "hvideo",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -836,6 +919,14 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suite"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+ "prisma",
+]
 
 [[package]]
 name = "syn"

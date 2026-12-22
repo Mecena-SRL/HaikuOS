@@ -119,6 +119,38 @@ fn hexval(b: u8) -> Option<u8> {
     }
 }
 
+/// Contenuto di un URL `data:`: tipo dichiarato e byte.
+pub fn data(url: &str) -> Option<(&str, Vec<u8>)> {
+    let (head, body) = url.trim().strip_prefix("data:")?.split_once(',')?;
+    let body = percent_decode(body);
+    Some(match head.rsplit_once(';') {
+        Some((kind, b)) if b.trim().eq_ignore_ascii_case("base64") => (kind, base64(&body)),
+        _ => (head, body),
+    })
+}
+
+/// Base64, normale o per gli URL; i caratteri che non ne fanno parte si saltano.
+pub fn base64(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in text {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => continue,
+        };
+        (acc, bits) = (acc << 6 | v as u32, bits + 6);
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
 /// Percent-decoding di byte (§1.3): `%XX` valido diventa un byte, il resto resta com'è.
 pub fn percent_decode(input: &str) -> Vec<u8> {
     let b = input.as_bytes();
@@ -1285,5 +1317,7 @@ mod tests {
         form_urlencode(&mut s, "a b&c=d/é*");
         assert_eq!(s, "a+b%26c%3Dd%2F%C3%A9*");
         assert_eq!(percent_decode("a%20b%zz%4"), b"a b%zz%4".to_vec());
+        assert_eq!(data("data:image/svg+xml;charset=utf8,%3Csvg/>"), Some(("image/svg+xml;charset=utf8", b"<svg/>".to_vec())));
+        assert_eq!(data("data:image/png;base64,iVBO Rw0="), Some(("image/png", b"\x89PNG\r".to_vec())));
     }
 }

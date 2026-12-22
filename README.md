@@ -24,7 +24,7 @@ arm64/scripts/test-qemu.sh       # kernel ARM64 in QEMU virt
 sh tools/build-pkgs.sh gba <dir>...   # pacchetti (haiku.toml) con hdev
 ```
 
-Requisiti: Rust con target `x86_64-unknown-none` e `aarch64-unknown-none`, `nasm`, `qemu-system-x86`, `qemu-system-arm`, per la ISO `grub-mkrescue` (con `xorriso`, `mtools`, `grub-efi-amd64-bin`).
+Requisiti: Rust con rustup e il target `aarch64-unknown-none` (per x86 il resto si scarica da sé), `nasm`, `qemu-system-x86`, `qemu-system-arm`, per la ISO `grub-mkrescue` (con `xorriso`, `mtools`, `grub-efi-amd64-bin`).
 
 ## Note
 

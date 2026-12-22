@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod audio;
+pub mod codec;
 pub mod container;
 pub mod face;
 pub mod image;
@@ -21,6 +22,16 @@ pub enum Error {
     Corrupt,
     Unsupported,
     Eof,
+}
+
+impl From<hvideo::Error> for Error {
+    fn from(e: hvideo::Error) -> Error {
+        match e {
+            hvideo::Error::Truncated => Error::Eof,
+            hvideo::Error::Corrupt => Error::Corrupt,
+            hvideo::Error::Unsupported | hvideo::Error::TooLarge => Error::Unsupported,
+        }
+    }
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

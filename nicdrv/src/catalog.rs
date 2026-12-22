@@ -77,6 +77,12 @@ pub fn usb(vendor: u16, product: u16) -> Option<&'static Family> {
     find(&USB, vendor, product)
 }
 
+/// Tutte le famiglie che dichiarano un ID USB: certe solo per lasciarlo a un'altra (`cdc_ether`).
+pub fn usb_all(vendor: u16, product: u16) -> impl Iterator<Item = &'static Family> {
+    let i = USB.partition_point(|e| (e.0, e.1) < (vendor, product));
+    USB[i..].iter().take_while(move |e| (e.0, e.1) == (vendor, product)).map(|e| &FAMILIES[e.2 as usize])
+}
+
 /// Famiglia per classe d'interfaccia USB (CDC-ECM, NCM, MBIM, RNDIS, ACM...).
 pub fn usb_class(class: u8, sub: u8, proto: u8) -> Option<&'static Family> {
     USB_CLASS
@@ -109,7 +115,7 @@ pub fn pci_class(class: u8, sub: u8) -> Option<Kind> {
 /// Cosa manca per far funzionare una scheda di questa famiglia, in una frase per l'utente.
 pub fn advice(f: &Family) -> &'static str {
     match (f.ours, f.fw, f.lic) {
-        (Some(_), _, _) => "driver HaikuOS per la famiglia; questo modello: da verificare",
+        (Some(_), _, _) => "driver HaikuOS per la famiglia, non ancora per questo modello",
         (None, Fw::Closed, _) => "da fare: serve il firmware del produttore, si carica solo nella corazza",
         (None, _, Lic::Permissive) => "da fare: driver Linux con licenza aperta, si porta in Rust",
         (None, _, _) => "da fare: driver Linux solo GPL, si riscrive dal datasheet",

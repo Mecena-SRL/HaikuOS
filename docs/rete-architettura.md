@@ -19,17 +19,17 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | Livello | Pezzo | Stato |
 |---|---|---|
 | Schede | virtio-net (QEMU, cloud), e1000/82574L (VirtualBox, QEMU) | provati in QEMU |
-| Schede | USB CDC-ECM (chiavette, tethering) su xHCI: `usbnet.rs` | provato in QEMU (`qemu-xhci` + `usb-net`); NCM/RNDIS e chip ASIX/Realtek: da fare |
+| Schede | USB: CDC-ECM, CDC-NCM e RNDIS (adattatori, tethering) su xHCI, anche a macchina accesa: `usb/src/eth.rs`, `usbnet.rs` | provati in QEMU (`test-usb-rete.sh`); protocolli privati Realtek/ASIX e iPhone: da fare |
 | Schede | RTL8139, PCnet (VirtualBox), Intel igb (82576/I210/I211/I350): driver sans-io nella corazza dei registri (`nicdrv/`, `nicpci.rs`); catalogo di 1.483 ID PCI e 2.836 USB da Linux v7.4 che riconosce ogni scheda senza driver. Inventario e priorità: `docs/rete-driver-linux.md` | provati in QEMU (`test-nic-compat.sh`); I210/I211/I350 e VirtualBox: **da verificare** |
 | Schede | Realtek RTL8111/8125, Intel I219/I225/I226 (schede madri) | da fare, solo hardware vero (priorità 1-3 in `rete-driver-linux.md`) |
-| Schede | Wi-Fi: sicurezza WPA2 e WPA3-Personal (SAE con H2E e hunting-and-pecking, 4-way AKM 8, IGTK) e CCMP pronta (`wifi/`, vettori IEEE 802.11-2020 J.10); driver Atheros AR9271 (firmware aperto) per primo | driver: serve una chiavetta vera per provarlo; verifica BIP dei frame di gestione e uniformità dei tempi di P-256: **da verificare** |
+| Schede | Wi-Fi: sicurezza WPA2 e WPA3-Personal (SAE con H2E e hunting-and-pecking, 4-way AKM 8, IGTK) e CCMP pronta (`wifi/`, vettori IEEE 802.11-2020 J.10); driver Atheros AR9271 (firmware aperto) per primo, coi dati nella rete unica (`wifi/src/traffic.rs`: trame, chiavi rinnovate, SA Query) | driver: serve una chiavetta vera per provarlo; verifica BIP dei frame di gestione a tutti (oggi un addio a tutti si controlla con una SA Query) e uniformità dei tempi di P-256: **da verificare** |
 | Schede | Bluetooth PAN | ultimo: poco utile per la rete (1-2 Mbit/s, molto codice) |
 | Registro | `nic.rs`: tutte le schede, DHCP per ognuna, interfaccia predefinita | fatto |
 | Esecuzione | da 8 core in su la rete gira su un core di sistema dedicato (`nic::start_core`, lavoro di `smp::POOL`); sotto, nel ciclo principale e, se questo resta fermo oltre 10 ms, dall'interrupt del timer. Interfacce e console protette da un lock tra core (`corelock.rs`) | provato in QEMU a 1 e 8 core (`test-hotspot.sh`); il core di rete dorme senza traffico e lo sveglia la scheda (MSI-X di virtio-net, passando dal canale mk) o il timer (ogni 1 ms, ogni 10 ms se tutte le schede hanno MSI-X): a riposo il 98% in QEMU con hotspot attivo; MSI per e1000e/xHCI: da fare |
 | Nucleo | IPv4/IPv6, TCP (CUBIC), UDP, ICMP, DHCP, DNS: `smoltcp` | nel kernel, crate `net/`; DHCP provato in QEMU su 2 schede |
 | Sicurezza | casualità RDRAND + BLAKE2s (`rng.rs`), ISN e porte casuali (smoltcp), anti-spoofing e limiti per dispositivo nel NAT | SYN cookie, virtio-rng: da fare |
 | Router | hotspot: NAT44 con firewall a stato, server DHCP, ARP (`router/`, `hotspot.rs`) | provato in QEMU con due macchine; DNS con cache e IPv6: da fare |
-| VPN | WireGuard nel kernel (`wg/`, `vpn.rs`): tunnel IP su UDP, provato in QEMU contro boringtun | aggancio PSK post-quantum: da fare |
+| VPN | WireGuard nel kernel (`wg/`): client come scheda della rete unica (`vpn.rs`, file `.conf`), server per i dispositivi abbinati (`vpns.rs`); client provato in QEMU contro boringtun | aggancio PSK post-quantum: da fare |
 | Multi-rete | rete in uscita scelta per salute (sonda ARP al gateway ogni 2 s), riserva automatica e ritorno; connessioni aperte restano sulla loro scheda; la VPN segue la rete | provato in QEMU (`test-uplink.sh`); bilanciamento per flusso: da fare |
 | IPv6 | RA/SLAAC/RDNSS, indirizzi privati RFC 7217 e RFC 8981 | da fare |
 | DNS | risoluzione nel kernel (smoltcp) con cache di 5 minuti; netio accetta nomi | provato in QEMU (`test-dns.sh`, server di prova sull'host) |

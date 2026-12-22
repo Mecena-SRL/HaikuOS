@@ -24,7 +24,9 @@ pub mod feat;
 pub mod ident;
 pub mod numa;
 pub mod pkg;
+pub mod run;
 pub mod topo;
+pub mod vuln;
 
 /// Architettura dell'insieme di istruzioni.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

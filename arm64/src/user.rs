@@ -50,7 +50,7 @@ fn with_mono<R>(f: impl FnOnce(&mut Monolith) -> R) -> R {
 fn space(app: u8) -> Space<'static> {
     // SAFETY: vedi sopra; `app < MAX_APPS` garantito dai chiamanti.
     let (pages, (code, data)) = unsafe { (&mut (*addr_of_mut!(APAGES))[app as usize], (*addr_of!(LAYOUT))[app as usize]) };
-    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages, code, data }
+    Space { base: BASES[app as usize].load(Ordering::Relaxed), pages, code, data, zeroed: false }
 }
 
 /// Pagine di codice e di dati di ogni app, dentro le `PAGES` della sua statica.
@@ -218,6 +218,13 @@ global_asm!(
     "mov x8, #1", "svc #0",
     "brk #1",
     "app_par_end:",
+    // Ogni thread conta senza fine in un registro e copia il conto in dati + 8*t: un contesto perso
+    // nel passaggio tra due core farebbe ripartire il conto da zero.
+    ".global app_count", ".global app_count_end",
+    "app_count:",
+    "mov x1, #0x4000", "movk x1, #0x8000, lsl #16", "add x1, x1, x0, lsl #3", "mov x2, #0",
+    "3: add x2, x2, #1", "str x2, [x1]", "b 3b",
+    "app_count_end:",
     // Gira per sempre contando in dati + 0: si ferma solo col timer.
     ".global app_spin", ".global app_spin_end",
     "app_spin:",
@@ -275,6 +282,8 @@ extern "C" {
     static app_badptr_end: u8;
     static app_par: u8;
     static app_par_end: u8;
+    static app_count: u8;
+    static app_count_end: u8;
     static app_spin: u8;
     static app_spin_end: u8;
     static app_vec: u8;
@@ -317,6 +326,7 @@ static LIFE: Life = Life::new();
 
 /// Chiude l'app; se nessun suo thread è vivo, la libera subito.
 fn close(app: u8) {
+    crate::cpumk::closed(app);
     if LIFE.kill(app) {
         free(app);
     }
@@ -456,6 +466,31 @@ pub fn run_thread(app: u8, t: usize, pc: u64) -> u64 {
     r
 }
 
+/// Come `run_thread`, ma lascia il core anche quando il monolite lo rivuole (`smp::preempt`): torna
+/// `PREEMPTED` col contesto salvato, e il thread riprende da lì su qualunque core. Sul core 0 fa un
+/// turno solo.
+pub fn run_until_asked(app: u8, t: usize, pc: u64) -> u64 {
+    /// Ogni quanto un core secondario guarda se glielo richiedono (ms).
+    const LOOK_MS: u64 = 2;
+    let c = crate::core_id() as usize;
+    if c == 0 {
+        return run_slice(app, t, pc);
+    }
+    let asked = &crate::smp::PREEMPT[c];
+    let r = loop {
+        crate::timer::arm_tick(LOOK_MS);
+        match enter(app, t, pc) {
+            PREEMPTED if !asked.swap(false, Ordering::SeqCst) => continue,
+            r => break r,
+        }
+    };
+    crate::timer::stop();
+    if r != PREEMPTED {
+        asked.store(false, Ordering::SeqCst); // finito prima: richiesta vecchia
+    }
+    r
+}
+
 /// Un turno del thread (core 0): fino al prossimo tick del timer, poi `PREEMPTED`; il turno dopo
 /// riprende da dove era. Esito: `EXITED`, guasto (`1 + EC`), `KILLED` o `PREEMPTED`.
 pub fn run_slice(app: u8, t: usize, pc: u64) -> u64 {
@@ -491,8 +526,33 @@ pub fn preempt_selftest() -> Option<u32> {
 /// Base di ogni app: `USER_BASE` per le app di prova in assembly, casuale per gli ELF (ASLR).
 static BASES: [core::sync::atomic::AtomicU64; MAX_APPS] = [const { core::sync::atomic::AtomicU64::new(USER_BASE) }; MAX_APPS];
 
+/// Codice dell'app coi thread che contano ognuno per sé, e il conto del thread `t`.
+pub fn count_code() -> (&'static u8, &'static u8) {
+    // SAFETY: simboli dell'app definiti sopra.
+    unsafe { (&app_count, &app_count_end) }
+}
+
+pub fn count_of(app: u8, t: usize) -> u64 {
+    userland::data_u64(&mut space(app), 8 * t as u64)
+}
+
+/// Thread che il monolite concede adesso all'app, che ne ha `live` non finiti.
+pub fn cpu_threads(app: u8, live: usize) -> usize {
+    with_mono(|m| m.cpu_threads(app, live))
+}
+
+/// Nessuna quota concessa ad app.
+pub fn idle() -> bool {
+    with_mono(|m| m.idle())
+}
+
+/// Chiude l'app: i suoi thread si fermano, le quote tornano al sistema.
+pub fn kill(app: u8) {
+    close(app);
+}
+
 /// Carica il programma nell'app `app`, prepara il suo spazio e la avvia col minimo.
-fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
+pub fn load(app: u8, m: &AppManifest, code: (&u8, &u8)) -> bool {
     load_at(app, m, code, USER_BASE, (userland::CODE_PAGES, userland::DATA_PAGES))
 }
 
@@ -578,7 +638,7 @@ fn worker_job(t: usize) -> usize {
 
 /// App a più thread sui core del dominio pesante, quanti ne concede il monolite (almeno 1).
 /// Restituisce (thread, maschera dei core), se i risultati tornano.
-fn parallel(online: usize) -> Option<(usize, u32)> {
+fn parallel(online: usize) -> Option<(usize, u64)> {
     use crate::smp::POOL;
     // SAFETY: simboli dell'app definiti sopra.
     let code = unsafe { (&app_par, &app_par_end) };
@@ -621,7 +681,7 @@ fn parallel(online: usize) -> Option<(usize, u32)> {
 
 /// Prova all'avvio: quattro app in EL0, poi un'app a più thread. Dopo `mmu::enable` e `smp::start`.
 /// Restituisce l'esito, i thread e la maschera dei core.
-pub fn selftest(total: Res) -> (bool, usize, u32) {
+pub fn selftest(total: Res) -> (bool, usize, u64) {
     // SAFETY: un solo core, prima di qualsiasi app.
     unsafe { Monolith::init_at((*addr_of_mut!(MONO)).as_mut_ptr(), total) };
     MONO_READY.store(true, Ordering::Release);

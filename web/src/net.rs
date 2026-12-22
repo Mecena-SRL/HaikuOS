@@ -362,6 +362,10 @@ impl HttpCache {
         if !matches!(resp.status, 200 | 203 | 204 | 300 | 301 | 404 | 410) || resp.headers.get("vary").map_or(false, |v| v.trim() != "") {
             return;
         }
+        // Un file grande (un video) da solo manderebbe via tutto il resto.
+        if resp.body.len() > self.budget / 4 {
+            return;
+        }
         let cc = cc_directives(&resp.headers);
         let has = |k: &str| cc.iter().any(|(d, _)| d == k);
         let val = |k: &str| cc.iter().find(|(d, _)| d == k).and_then(|(_, v)| v.as_ref());

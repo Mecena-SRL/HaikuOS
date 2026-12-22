@@ -1,15 +1,48 @@
 # Compilare e provare il kernel x86
 
-Nell'ambiente cloud (Ubuntu, Rust stable) il kernel compila e parte in QEMU con questi passi.
-Il solo pezzo che mancava era il target Rust `x86_64-unknown-none` (errore «can't find crate for `core`»).
+Nell'ambiente cloud (Ubuntu, Rust stable) il kernel compila e parte in QEMU con questi passi:
 
 ```sh
-rustup target add x86_64-unknown-none
 apt-get update && apt-get install -y qemu-system-x86   # nasm, objcopy, python3 ci sono già
 cd x86
-bash scripts/build.sh          # ~1,5 min, crea build/haikuos.img
+bash scripts/build.sh          # ~3 min, crea build/haikuos.img
 bash scripts/test-qemu.sh      # avvia in QEMU headless e verifica le righe [ok]
 ```
 
+Mentre si lavora, `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 bash scripts/build.sh` ci mette 1 minuto.
 Gli altri `x86/scripts/test-*.sh` si lanciano allo stesso modo dopo `build.sh`.
 Senza `apt-get update` prima, `apt-get install` non trova `qemu-system-x86`.
+
+## Quanto può essere grande
+
+- **In memoria** codice, dati, bss e stack devono finire entro 44 MB (`linker.ld` si ferma prima di fare un kernel più grande): fin lì arrivano le
+  pagine da 4 KB della protezione W^X (`NPT` in `paging.rs`), e nella ISO più in su c'è il loader. Il 22/12/2026 si arriva a 33 MB.
+- **Sul disco di prova** il file ha 30 MB (`mkimage.py`), e oggi ne usa 27.
+
+## Virgola mobile e registri vettoriali
+
+Dal 22/12/2026 il kernel usa SSE2 come ogni programma a 64 bit. Prima ogni conto con la virgola era una chiamata di funzione.
+Stesso codice e stesso livello di ottimizzazione, un core Xeon a 2,1 GHz, prima e dopo:
+
+| Lavoro | Prima | Dopo |
+|---|---|---|
+| 5 s di MP3 | 674 ms | 22 ms |
+| 5 s di Opus | 138 ms | 6 ms |
+| JavaScript, conti con la virgola | 226 ms | 138 ms |
+| Pagina di Wikipedia, da zero | 39 ms | 26 ms |
+| Scrivania: aprire un'app | 6,9 ms | 4,9 ms |
+| Copiare 64 byte | 72 cicli | 4 cicli |
+| Copiare 5 KB non allineati | 366 cicli | 119 cicli |
+| Peso del kernel | 20,2 MB | 19,7 MB |
+
+- **Bersaglio nostro**: `x86/kernel/x86_64-haikuos.json`. È quello di serie dei kernel, che però vieta SSE anche a `core`: perciò `core` e
+  `alloc` si compilano insieme al kernel (`kernel/.cargo/config.toml`). Servono `rust-src`, che rustup scarica da solo
+  (`kernel/rust-toolchain.toml`), e `RUSTC_BOOTSTRAP=1`, che mette `build.sh`: per un `cargo check` a mano va scritto davanti.
+- **La regola**: ogni ingresso in assembly che chiama Rust salva i registri vettoriali con `fpu_in!` e li rimette con `fpu_out!`
+  (`kernel/src/fpu.rs`). Vale per eccezioni, interruzioni, chiamate delle app e dei programmi Linux e Windows. Chi incrementa un
+  contatore e basta, senza Rust, non ne ha bisogno. Un blocco `asm!` che usa `xmm` lo deve dichiarare (`out("xmm0") _`).
+- **AVX** è acceso su ogni core se la CPU lo ha (`fpu::avx()`): una funzione può usarlo con `#[target_feature(enable = "avx2")]`
+  dopo averlo chiesto a `profile::simd()`.
+- **Copie di memoria**: `memcore/src/bytes.rs` al posto di quelle del compilatore, che avviavano `rep movs` anche per 8 byte.
+- **Prova**: `scripts/test-fpu.sh`. Con la feature `prova-fpu` il kernel sporca apposta i registri a ogni ingresso; tolto un ripristino alla
+  volta, in otto punti, la prova fallisce sempre.

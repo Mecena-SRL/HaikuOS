@@ -1,0 +1,32 @@
+#include <windows.h>
+#pragma code_page(65001)
+1 MENU
+{
+    POPUP "&File"
+    {
+        MENUITEM "&Nuovo\tCtrl+N", 100
+        MENUITEM "Uno && due", 101, GRAYED
+        MENUITEM SEPARATOR
+        POPUP "&Esporta"
+        {
+            MENUITEM "PNG", 110
+            MENUITEM "PDF\tCtrl+Shift+P", 111
+        }
+        MENUITEM "&Esci", 199
+    }
+    MENUITEM "&Subito", 200
+}
+2 MENUEX
+{
+    POPUP "x"
+    {
+        MENUITEM "&Copia", 300
+        MENUITEM "", -1, MFT_SEPARATOR
+        POPUP "&Zoom"
+        {
+            MENUITEM "Piccolo", 310, MFT_RADIOCHECK
+            MENUITEM "Grande", 311, MFT_RADIOCHECK, MFS_CHECKED
+        }
+    }
+}
+1 ACCELERATORS { "^N", 100 }

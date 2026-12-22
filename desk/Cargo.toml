@@ -9,6 +9,9 @@ build = "build.rs"
 [dependencies]
 haiku-gui = { path = "../gui", features = ["wide-font"] }
 haiku-gpu = { path = "../hgpu" }
+# Il motore 2D (docs/disegno.md), e i processori fra cui divide il lavoro.
+hdraw = { path = "../hdraw" }
+hvideo = { path = "../hvideo" }
 haiku-browser = { path = "../apps/browser" }
 web = { path = "../web" }
 haiku-setup = { path = "../setup" }
@@ -42,8 +45,25 @@ haiku-password = { path = "../password" }
 haiku-fotocamera = { path = "../apps/fotocameracore" }
 haiku-carta = { path = "../apps/cartacore" }
 haiku-office = { path = "../office" }
+# Terminale: tar e sha256sum.
+haiku-debpkg = { path = "../debpkg" }
+# I programmi di installazione di Windows (src/exe.rs).
+haiku-scarta = { path = "../scarta" }
+sha2 = { version = "0.10", default-features = false }
+# VPN: lettura dei file .conf di WireGuard (src/vpn.rs).
+haiku-wg = { path = "../wg" }
+# Programmi Linux (src/linux.rs, docs/process-cushion.md).
+haiku-cushion = { path = "../cushion" }
 # Foto vere: decodifica ed EXIF (src/importa.rs).
 prisma = { path = "../prisma" }
+# Diapason: il brano e il motore che lo suona (docs/diapason.md).
+suite = { path = "../suite" }
+# File MIDI: durata e note (src/suono.rs); il motore sta nel kernel.
+haudio = { path = "../haudio" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# La CPU delle prove (`cushion/tests/host`).
+libc = "0.2"
 
 [features]
 default = ["disks"]

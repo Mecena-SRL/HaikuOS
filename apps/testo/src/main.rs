@@ -7,6 +7,8 @@ extern crate alloc;
 
 #[path = "../../heap.rs"]
 mod heap;
+#[path = "../../pila.rs"]
+mod pila;
 #[path = "../../kit.rs"]
 mod kit;
 use alloc::string::String;
@@ -30,6 +32,8 @@ struct Doc {
     h: u8,
     dirty: bool,
     at: u32,
+    /// Com'era l'ultima volta sul disco, da quando il foglio è diviso: serve a unire quel che scrive l'altra metà.
+    base: Option<String>,
 }
 
 /// Comandi di disegno (`Paint`) o dichiarazione (`Declare`) scritti dal cuore.
@@ -85,6 +89,9 @@ fn save(out: &mut Out, t: &Testo, doc: &mut Doc) {
         off += part.len() as u32;
     }
     doc.dirty = false;
+    if doc.base.is_some() {
+        doc.base = Some(t);
+    }
 }
 
 fn now(reply: &mut [u8; 16]) -> u32 {
@@ -92,13 +99,12 @@ fn now(reply: &mut [u8; 16]) -> u32 {
     u32_at(reply, 1)
 }
 
-#[no_mangle]
-#[link_section = ".text._start"]
-extern "C" fn _start() -> ! {
+extern "C" fn vai() -> ! {
     // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
-    let (mut t, mut doc, mut v) = (Testo::new("", "Senza titolo.txt"), Doc { h: 0, dirty: false, at: 0 }, Vec::new());
+    let (mut t, mut doc, mut v) = (Testo::new("", "Senza titolo.txt"), Doc { h: 0, dirty: false, at: 0, base: None }, Vec::new());
+    (t.suggerisce, t.rivede) = (true, true);
     let mut redraw = true;
     loop {
         if redraw {
@@ -115,7 +121,15 @@ extern "C" fn _start() -> ! {
             redraw = false;
             continue;
         };
-        if k & 0xFF00_0000 == K_OPEN {
+        let volte = t.esegui;
+        if k == K_OPEN | doc.h as u32 && doc.base.is_some() {
+            // L'altra metà del foglio diviso ha salvato lo stesso documento.
+            if let Some(text) = load(out, doc.h) {
+                let base = doc.base.take().filter(|_| doc.dirty).map(|b| Testo::new(&b, ""));
+                t.riprendi(&Testo::new(&text, ""), base.as_ref());
+                doc.base = Some(text);
+            }
+        } else if k & 0xFF00_0000 == K_OPEN {
             // Il file scelto dall'utente (anche mentre ne ha già uno: prima salva quello); il
             // nome dice la lingua del codice.
             if doc.dirty {
@@ -123,12 +137,26 @@ extern "C" fn _start() -> ! {
             }
             doc.h = k as u8;
             let text = load(out, doc.h).unwrap_or_default();
+            doc.base = doc.base.map(|_| text.clone());
             let name = ask(out, 3, doc.h, 0).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
             let m = t.m;
+            let (suggerisce, rivede, dorme) = (t.suggerisce, t.rivede, t.dorme);
             t = Testo::new(&text, &name);
+            t.segna(text);
+            (t.suggerisce, t.rivede, t.dorme, t.esegui) = (suggerisce, rivede, dorme, volte);
             t.resize(m);
         } else if k & 0xF000_0000 != K_FILE && t.key(k) == Some(true) {
             (doc.dirty, doc.at) = (true, now(&mut out.reply));
+        } else if k & !1 == haiku_testo::K_SYS | haiku_testo::SYS_DORME {
+            // Si va a scrivere altrove, o si chiude: si salva subito.
+            if doc.dirty {
+                save(out, &t, &mut doc);
+            }
+            doc.base.get_or_insert_with(|| t.text());
+        }
+        if t.esegui != volte && doc.dirty {
+            // Il sistema esegue quel che trova nel file.
+            save(out, &t, &mut doc);
         }
         redraw = true;
     }

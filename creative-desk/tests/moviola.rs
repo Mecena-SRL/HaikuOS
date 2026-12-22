@@ -98,7 +98,7 @@ fn moviola_split_undo_and_export() {
     let mut m = prisma::video::Movie::open(b).expect("video HKV");
     let fr = m.frame(600).expect("fotogramma");
     assert_eq!((fr.w, fr.h), (640, 360));
-    let pcm = suite::moviola::render::track_audio(b).expect("audio FLAC nel MKV");
+    let pcm = prisma::audio::decode(b).expect("audio FLAC nel MKV");
     assert!(pcm.data.iter().any(|&s| s.unsigned_abs() > 500), "si sente qualcosa");
     d.key(Key::Esc, Mods::NONE);
 }

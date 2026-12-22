@@ -58,6 +58,6 @@ pub fn selftest(cores: u32) -> bool {
         sum
     }
     let before = free();
-    let mask = if cores >= 32 { u32::MAX } else { (1u32 << cores) - 1 };
+    let mask = haiku_sched::cores::first(cores as usize);
     crate::smp::run(mask, churn, 0) == churn(0).wrapping_mul(cores as usize) && free() == before
 }

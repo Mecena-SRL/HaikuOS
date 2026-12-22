@@ -14,6 +14,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 const MAGIC: &[u8; 8] = b"KTSUSEND";
+/// Lo stesso, da un volume che non distingue le maiuscole: chi non lo sa fare lo rifiuta.
+const MAGIC_NOCASE: &[u8; 8] = b"KTSUSENI";
 const OP_PUT_RAW: u8 = 1;
 const OP_PUT_DATA: u8 = 2;
 const OP_DEL: u8 = 3;
@@ -89,7 +91,7 @@ pub fn send(pool: &mut Pool, from: Option<DsId>, to: DsId) -> Result<Vec<u8>, Er
     let salt = pool.salt_of(to)?;
     let snap = ti.name.rsplit('@').next().unwrap_or("").as_bytes().to_vec();
     let mut w = W::new();
-    w.bytes(MAGIC).bytes(&from_guid).bytes(&ti.guid).bytes(&salt).blob(&snap);
+    w.bytes(if ti.nocase { MAGIC_NOCASE } else { MAGIC }).bytes(&from_guid).bytes(&ti.guid).bytes(&salt).blob(&snap);
     w.u8(ti.props.compress as u8).u8(ti.props.dedup as u8).u8(ti.props.copies).u8(ti.props.parity);
     let mut ops = W::new();
     let mut count = 0u64;
@@ -130,7 +132,9 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
         return Err(Error::Corrupt);
     }
     let mut r = R::new(&stream[..stream.len() - 32]);
-    if r.take(8)? != MAGIC {
+    let magic = r.take(8)?;
+    let nocase = magic == MAGIC_NOCASE;
+    if magic != MAGIC && !nocase {
         return Err(Error::Invalid);
     }
     let from_guid: [u8; 16] = r.arr()?;
@@ -146,7 +150,9 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
         pool.rollback(fs, base)?;
         fs
     };
+    pool.received_nocase(fs, nocase)?;
     let count = r.u64()?;
+    let before = pool.placed();
     for _ in 0..count {
         let k = Key::new(r.u64()?, r.u8()?, r.u64()?);
         let op = r.u8()?;
@@ -169,9 +175,11 @@ pub fn receive(pool: &mut Pool, fs_name: &str, stream: &[u8]) -> Result<DsId, Er
             _ => return Err(Error::Corrupt),
         }
     }
+    pool.charge(fs, before)?;
     if r.left() != 0 {
         return Err(Error::Corrupt);
     }
+    pool.received_seal(fs)?;
     let s = pool.snapshot(fs, &snap)?;
     pool.set_guid(s, to_guid)?;
     pool.sync()?;

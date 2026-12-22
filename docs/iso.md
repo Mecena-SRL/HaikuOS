@@ -10,7 +10,7 @@ Stato: avvio verificato in QEMU 8.2 con BIOS e con firmware UEFI (OVMF), seriale
 - Suite documenti: DOCUMENTI (DOC), sola lettura. Con ←/→ scegli tra quattro documenti inclusi (`office/tests/fixtures/`): `sample.docx`, `sample.pdf` (testo), `sample.pptx` (diapositive separate da `---`), `sample.xlsx` (come CSV). Scorrimento con ↑/↓.
 - Giochi: SCACCHI (gioco a due, cursore con le frecce, Invio per muovere). Regole da `gba/src/chess.rs`: niente arrocco né en passant, promozione automatica a donna.
 - Non incluso: modifica dei documenti, scrittura nei formati office, apertura di file scelti dall'utente (nella ISO non c'è un disco).
-- Kernel: circa 7,4 MB. Nella ISO GRUB lo carica come modulo e il loader (a 24 MB) lo copia a 1 MB: nessun limite pratico. Nel disco di prova (`build.sh`) il limite è circa 14 MB (`mkimage.py`, `FS_LBA`).
+- Kernel: circa 7,4 MB. Nella ISO GRUB lo carica come modulo e il loader (a 44 MB, sotto i firmware) lo copia a 1 MB: fino a 43 MB. Nel disco di prova (`build.sh`) il limite è circa 30 MB (`mkimage.py`, `FS_LBA`).
 
 ## Come si crea
 
@@ -18,7 +18,6 @@ Requisiti (Debian/Ubuntu):
 
 ```sh
 sudo apt-get install -y qemu-system-x86 nasm binutils grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools ovmf
-rustup target add x86_64-unknown-none
 ```
 
 Comando (da `x86/`):
@@ -69,7 +68,7 @@ Per aggiungere file: copiali in `x86/disk/`, poi `./x86/scripts/build.sh` e avvi
 
 ## Prova di avvio su main (sessione del 28 nov)
 
-- Build: `x86/scripts/mkiso.sh` compila senza errori (Rust `x86_64-unknown-none`, grub-mkrescue, xorriso). ISO prodotta in `x86/build/haikuos.iso` (non in git).
+- Build: `x86/scripts/mkiso.sh` compila senza errori (Rust, grub-mkrescue, xorriso). ISO prodotta in `x86/build/haikuos.iso` (non in git).
 - QEMU BIOS, `-vga std`, 256 MB: GRUB ha scelto **800x600x24**, non 1280x800. Il desktop parte (`framebuffer VBE con desktop`). Screenshot: `design/screens/x86-boot-desktop-800x600.png`, log seriale: `design/screens/x86-boot-serial.log`.
 - Senza disco collegato il kernel usa i dati incorporati (ATA settore 0 non letto).
 - **Non verificato:** 1920x1080 e 3840x2160. Con `gfxmode` a 1920x1080 e 3840x2160 (ISO di test, non committata) GRUB resta a 800x600. Il desktop non cambia risoluzione: la richiesta da GRUB non arriva. Da indagare: VBE in QEMU con 64 MB di VRAM, e perché la prova precedente diceva 1280x800.

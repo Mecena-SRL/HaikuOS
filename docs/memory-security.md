@@ -95,3 +95,24 @@ Per macchine potenti:
 - Documentazione GBA (ARM7TDMI, memoria): https://rust-console.github.io/gbatek-gbaonly
 
 Nota: le cifre di velocità e memoria per ARM7TDMI non sono ancora misurate. Sono **da verificare**.
+
+## 10. Meltdown e MDS (kernel x86-64)
+
+- **Chi è vulnerabile:** `cpu/src/vuln.rs`, con la regola di Linux: sicuri solo AMD, Hygon e gli Intel che lo dichiarano in `IA32_ARCH_CAPABILITIES`; tutti gli altri no.
+- **Meltdown:** su una CPU vulnerabile le tabelle di un'app contengono solo le sue pagine e la finestra d'ingresso (PML4 510, 39 pagine): GDT, TSS e stack d'ingresso di ogni core, IDT, codice di ingresso e uscita. Il resto del kernel non c'è, quindi non si può leggere. Dettagli in `x86/kernel/src/kpti.rs`.
+- **MDS:** `verw` prima di ogni ritorno a un'app o a un programma Linux, su ogni CPU. Serve il microcodice aggiornato dal firmware: se manca, l'avvio lo dice.
+- **Cosa resta leggibile:** gli indirizzi dei gestori (il kernel non ha KASLR) e, per pochi istanti, i registri che un'app di un altro core lascia nel suo stack d'ingresso. Anche Linux mostra questa zona.
+- **Costo:** due cambi di CR3 per trappola, solo sulle CPU vulnerabili, e il TLB si svuota ogni volta (niente PCID). Da misurare su hardware vero.
+- **Con l'hyper-threading acceso** due app sullo stesso core fisico possono ancora spiarsi con MDS: servirebbe non affiancarle.
+- **Prove:** all'avvio il kernel percorre le tabelle di un'app che ha già girato e controlla ogni pagina presente. `x86/scripts/test-meltdown.sh` rilancia le suite su una CPU Intel vulnerabile. QEMU non riproduce la falla: l'attacco vero non è stato provato.
+
+## 11. Spectre e L1TF (kernel x86-64)
+
+- **v2, dentro il kernel:** ogni salto indiretto passa da un punto solo che la CPU non può indovinare (retpoline, `-Zretpoline-external-thunk`, anche per `core` e `alloc`). In assembly si usano `retpoline_jmp!` e `retpoline_call!` di `x86/kernel/src/spectre.rs`, mai `jmp reg` o `call reg`.
+- **CPU che si proteggono da sé:** all'avvio il punto unico diventa un salto semplice. Vale per AMD con IBRS automatico (Zen 4 e dopo) e per gli Intel con eIBRS che coprono anche BHI. Decide `cpu/src/vuln.rs`; nel dubbio restano i retpoline.
+- **v2, tra programmi:** quando un core passa a un'altra app o a un altro programma Linux o Windows, la CPU dimentica i salti imparati (IBPB) e i ritorni. STIBP è acceso dove c'è. Servono CPU o microcodice aggiornati: se manca l'IBPB, l'avvio lo dice.
+- **v1:** `haiku_caps::nospec` azzera un indice fuori limite anche mentre la CPU esegue in anticipo. È sugli indirizzi e sulle lunghezze che le app passano al kernel (`Space::bytes`, `sandbox::first`) e sui numeri di file dei programmi Linux (`open_of`). Gli altri indici dentro cuscinetto e finestre non sono stati passati in rassegna uno per uno.
+- **L1TF:** una voce di pagina assente è sempre zero, quindi non indica memoria di nessuno. Regola da tenere: mai lasciare un indirizzo in una voce senza il bit di presenza.
+- **Costo dei retpoline**, misurato su uno Xeon a 2,1 GHz con lo stesso codice compilato con e senza: file grandi circa 5% in meno, file piccoli 15-20% in meno, ridisegno intero della scrivania 2-4% in più, disegno delle singole superfici circa 20% in più. Il costo di IBPB e STIBP non è misurato.
+- **Restano:** Retbleed (Skylake e simili, Zen 1-2), Inception (Zen 1-4), Spectre v4 dentro uno stesso programma, il caricamento del microcodice, e il kernel ARM64.
+- **Prove:** `x86/scripts/test-spectre.sh` cerca salti nudi nel binario e avvia il kernel come se la CPU avesse tutte le difese. QEMU non riproduce la falla: l'attacco vero non è stato provato.

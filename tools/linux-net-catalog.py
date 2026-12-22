@@ -229,12 +229,17 @@ OPEN_FW = {"wireless/ath/ath9k", "wireless/ath/carl9170"}
 OURS = {
     "core/virtio_net": "virtio-net",
     "ethernet/intel/e1000": "e1000",
-    "ethernet/intel/e1000e": "e1000",
+    "ethernet/intel/e1000e": "e1000e",
+    "ethernet/realtek/r8169": "r8169",
     "ethernet/realtek/8139too": "rtl8139",
     "ethernet/realtek/8139cp": "rtl8139",
     "ethernet/amd/pcnet32": "pcnet",
     "ethernet/intel/igb": "igb",
+    "ethernet/intel/igc": "igc",
     "usb/cdc_ether": "usb-net",
+    "usb/cdc_ncm": "usb-net",
+    "usb/rndis_host": "usb-net",
+    "usb/r8153_ecm": "usb-lan",
     "wireless/ath/ath9k": "ar9271",
     "bluetooth/btusb": "btusb",
 }

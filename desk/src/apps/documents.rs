@@ -5,44 +5,106 @@
 //! Word e ODT si aprono e si esportano (`haiku_office::rich`).
 use super::iso;
 use crate::app::*;
-use crate::fs::{Fs, Id, Kind};
+use crate::fs::{date_of, Fs, Id, Kind, MONTHS_LONG};
 use crate::geom::*;
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
+use crate::lang::say;
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
+use crate::theme::Theme;
+use crate::ui;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_carta::{rich, slot_char, Carta, SLOTS};
-use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt};
+use haiku_carta::{note, rich, slot_char, Carta, SLOTS};
+use haiku_office::rich::{read_comments, read_docx_notes, read_odt_colors, write_comment, write_docx_notes, write_odt_colors, Comments};
 use haiku_office::zip;
-use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_RIGA, SYS_WHEEL};
+use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_DORME, SYS_RIGA};
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
-    let (text, runs) = rich::flat(&c.t.lines, &c.t.side.runs);
-    let tags = &c.t.side.tags;
+    let (text, segni) = rich::flat(&c.t.lines, &c.t.side.runs);
+    let runs: Vec<u8> = segni.iter().map(|&k| k as u8).collect();
+    let (tags, col) = (&c.t.side.tags, &c.t.side.colori);
+    let com = if odt { None } else { commenti(&c.t.side.note, &text, &segni) };
     let turns = runs.windows(2).filter(|w| w[0] != w[1]).count();
-    let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024;
+    let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024 + com.as_ref().map_or(0, |c| c.2.len() + 4096);
     let (mut xml, mut z) = (vec![0u8; cap], vec![0u8; cap]);
-    let n = if odt { write_odt_fmt(text.as_bytes(), tags, &runs, &mut xml, &mut z) } else { write_docx_fmt(text.as_bytes(), tags, &runs, &mut xml, &mut z) }.ok()?;
+    let n = if odt { write_odt_colors(text.as_bytes(), tags, &runs, col, &mut xml, &mut z) } else {
+        let com = com.as_ref().map_or(Comments::default(), |c| Comments { at: &c.0, ids: &c.1, xml: &c.2 });
+        write_docx_notes(text.as_bytes(), tags, &runs, col, &com, &mut xml, &mut z)
+    }
+    .ok()?;
     z.truncate(n);
     Some(z)
+}
+
+/// I commenti per Word: quale per ogni byte del testo, i numeri delle loro frasi e `comments.xml`.
+fn commenti(note: &[Vec<note::Voce>], text: &str, segni: &[rich::Segno]) -> Option<(Vec<u8>, Vec<(u16, u16)>, Vec<u8>)> {
+    let mut di: Vec<u8> = segni.iter().map(|&k| rich::nota(k) as u8).collect();
+    // L'a capo fra due parole dello stesso commento è suo.
+    for i in (1..di.len().saturating_sub(1)).filter(|&i| text.as_bytes()[i] == b'\n') {
+        let dopo = di[i + 1..].iter().zip(&text.as_bytes()[i + 1..]).find(|x| *x.1 != b'\n').map_or(0, |x| *x.0);
+        di[i] = if di[i - 1] == dopo { dopo } else { 0 };
+    }
+    let (mut ids, mut n, mut o) = (Vec::new(), 0, 0);
+    let mut xml = vec![0u8; 1024 + note.iter().flatten().map(|v| (v.testo.len() + v.chi.len()) * 6 + 400 + v.testo.matches('\n').count() * 64).sum::<usize>()];
+    for (k, voci) in note.iter().enumerate() {
+        let quante = if di.contains(&(k as u8 + 1)) { voci.len() as u16 } else { 0 };
+        ids.push((n, quante));
+        for v in &voci[..quante as usize] {
+            let (d, m, y, h, mi) = date_of(v.quando);
+            o = write_comment(&mut xml, o, n, &v.chi, &format!("{y:04}-{:02}-{d:02}T{h:02}:{mi:02}:00", m + 1), Some(&v.testo))?;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    let o = write_comment(&mut xml, o, 0, "", "", None)?;
+    xml.truncate(o);
+    Some((di, ids, xml))
+}
+
+/// I commenti di un docx: le frasi di ognuno, coi numeri che `di` e `of` dicono (`read_docx_notes`).
+fn rileggi(data: &[u8], di: &mut [u8], of: &[u8; 256]) -> Option<Vec<Vec<note::Voce>>> {
+    let (mut xml, mut buf) = (vec![0u8; 256 * 1024], vec![0u8; 64 * 1024]);
+    let d = zip::extract(data, b"word/comments.xml", &mut xml).ok()?;
+    let mut v: Vec<(u8, Vec<note::Voce>)> = Vec::new();
+    read_comments(&xml[..d], &mut buf, |id, chi, quando, s| {
+        let Some(&k) = of.get(id as usize + 1).filter(|&&k| k > 0) else { return };
+        // «2026-12-22T10:30:00Z»
+        let n: Vec<u32> = quando.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+        let quando = if let (true, [y, m, d, h, mi, ..]) = (n.first() >= Some(&2026), &n[..]) { crate::fs::mins_of(*d, m.saturating_sub(1), *y, *h, *mi) } else { 0 };
+        let voce = note::Voce { chi: chi.into(), quando, testo: s.into() };
+        match v.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1.push(voce),
+            None => v.push((k, vec![voce])),
+        }
+    })?;
+    di.iter_mut().for_each(|k| *k = v.iter().position(|x| x.0 == *k).map_or(0, |i| i as u8 + 1));
+    Some(v.into_iter().map(|x| x.1).collect())
 }
 
 /// Legge un docx o un odt. None se il file non è leggibile.
 pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     const CAP: usize = 256 * 1024;
     let (mut xml, mut out, mut fm, mut runs) = (vec![0u8; CAP], vec![0u8; CAP], vec![0u8; CAP / 4], vec![0u8; CAP]);
+    let (mut col, mut di, mut of) = ([0u32; 31], vec![0u8; if odt { 0 } else { CAP }], [0u8; 256]);
     let d = zip::extract(data, if odt { &b"content.xml"[..] } else { b"word/document.xml" }, &mut xml).ok()?;
-    let (k, n) = if odt { read_odt_fmt(&xml[..d], &mut out, &mut fm, &mut runs) } else { read_docx_fmt(&xml[..d], &mut out, &mut fm, &mut runs) }.ok()?;
-    let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &runs[..k]);
+    let (k, n) = if odt { read_odt_colors(&xml[..d], &mut out, &mut fm, &mut runs, &mut col) } else { read_docx_notes(&xml[..d], &mut out, &mut fm, &mut runs, &mut col, &mut di, &mut of) }.ok()?;
+    let note = if odt { None } else { rileggi(data, &mut di[..k], &of) }.unwrap_or_default();
+    let segni: Vec<rich::Segno> = (0..k).map(|i| runs[i] as u16 | if note.is_empty() { 0 } else { (di[i] as u16) << 8 }).collect();
+    let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &segni);
     lines.truncate(n.max(1));
     r.truncate(lines.len());
     let tags = fm.iter().copied().take(lines.len()).collect();
-    Some(Carta::new(lines, tags, r))
+    let mut c = Carta::new(lines, tags, r);
+    c.t.side.note = note;
+    c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
+    Some(c)
 }
 
 pub struct Documents {
@@ -53,23 +115,60 @@ pub struct Documents {
     pub errore: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
     su: u32,
+    area: Rect,
+    /// Millisecondi dell'ultimo giro.
+    ora: u32,
+    /// Come si chiama finché non ha un file.
+    nome: &'static str,
+}
+
+/// I modelli (`.hdoc`: il primo carattere di ogni riga è lo stile), nell'ordine di `MODELLI`; «{}» è la data di oggi.
+fn modelli() -> [&'static str; 3] {
+    [
+        say(
+            "@Nome Cognome\n@Via e numero, CAP Città\n@\nHSpettabile Destinatario\nHVia e numero, CAP Città\n@\n@Città, {}\n@\nPOggetto: di che cosa si tratta\n@\n@Gentile Destinatario,\n@le scrivo per dirle in poche righe di che cosa si tratta e che cosa le chiedo.\n@Qui i particolari che servono per rispondere: date, numeri, nomi.\n@Resto a disposizione per qualunque chiarimento.\n@\n@Cordiali saluti,\n@\n@Nome Cognome",
+            "@Full Name\n@Street and number, City, Postcode\n@\nHRecipient\nHStreet and number, City, Postcode\n@\n@City, {}\n@\nPSubject: what this is about\n@\n@Dear Recipient,\n@I am writing to say in a few lines what this is about and what I am asking.\n@Here the details needed to reply: dates, numbers, names.\n@Please get in touch with any questions.\n@\n@Kind regards,\n@\n@Full Name",
+        ),
+        say(
+            "ATitolo della relazione\n`Nome Cognome, {}\n@\nB\u{E101}2B6FD8\u{E008}In breve\n@Tre righe per chi ha poco tempo: che cosa si è fatto, che cosa si è trovato, che cosa si propone.\n@\nB\u{E008}Che cosa si è fatto\n@Da dove si è partiti, in quanto tempo, con chi.\n@\nB\u{E008}Che cosa si è trovato\n@• Il primo risultato, con il suo numero.\n@• Il secondo risultato.\n@• Quel che ancora non si sa.\n@\nB\u{E008}Che cosa si propone\n@1. Il primo passo, chi lo fa, entro quando.\n@2. Il secondo passo.",
+            "AReport title\n`Full Name, {}\n@\nB\u{E101}2B6FD8\u{E008}In short\n@Three lines for busy readers: what was done, what was found, what is proposed.\n@\nB\u{E008}What was done\n@Where it started, how long it took, who took part.\n@\nB\u{E008}What was found\n@• The first result, with its number.\n@• The second result.\n@• What is still unknown.\n@\nB\u{E008}What is proposed\n@1. The first step, who does it, by when.\n@2. The second step.",
+        ),
+        say(
+            "AVerbale della riunione\n`{}, ora e luogo\n@\n@\u{E001}Presenti:\u{E000} i nomi di chi c'era\n@\u{E001}Assenti:\u{E000} i nomi di chi mancava\n@\nB\u{E101}208F5A\u{E008}Di che cosa si è parlato\n@1. Il primo punto, in una riga.\n@2. Il secondo punto.\n@3. Il terzo punto.\n@\nB\u{E008}Che cosa si è deciso\n@• La prima decisione.\n@• La seconda decisione.\n@\nB\u{E008}Chi fa che cosa\n@• Nome: che cosa, entro quando.\n@• Nome: che cosa, entro quando.\n@\n`La prossima riunione: giorno e ora.",
+            "AMeeting minutes\n`{}, time and place\n@\n@\u{E001}Present:\u{E000} who was there\n@\u{E001}Absent:\u{E000} who was missing\n@\nB\u{E101}208F5A\u{E008}What was discussed\n@1. The first item, in one line.\n@2. The second item.\n@3. The third item.\n@\nB\u{E008}What was decided\n@• The first decision.\n@• The second decision.\n@\nB\u{E008}Who does what\n@• Name: what, by when.\n@• Name: what, by when.\n@\n`Next meeting: day and time.",
+        ),
+    ]
+}
+
+/// Da quanto è stato scritto un commento (0 = non si sa: prima del 2026).
+fn quanto_fa(m: u32, ora: u32) -> String {
+    match ora.saturating_sub(m) {
+        _ if m == 0 => String::new(),
+        0 => crate::lang::tr("Adesso").into(),
+        n @ 1..=59 => format!("{n} min"),
+        _ => crate::fs::date_str(m, ora),
+    }
 }
 
 impl Documents {
-    pub fn new(fs: &Fs, file: Option<Id>) -> Documents {
-        let mut c = match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
+    fn leggi(fs: &Fs, file: Option<Id>) -> Carta {
+        match file.and_then(|f| fs.get(f)).map(|n| (&n.kind, n.name.as_str())) {
             Some((Kind::Rich(t), _)) => Carta::from_hdoc(t),
             Some((Kind::Office(d), name)) => unpack(d, name.ends_with(".odt")).unwrap_or_else(|| Carta::from_hdoc("")),
             _ => Carta::from_hdoc(""),
-        };
-        // Cerca sta nel titolo (record 10): in fondo resta solo Sostituisci.
+        }
+    }
+
+    pub fn new(fs: &Fs, file: Option<Id>) -> Documents {
+        let mut c = Self::leggi(fs, file);
+        // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default(), ora: 0, nome: "Senza titolo" };
         d.sync();
         d
     }
@@ -86,7 +185,7 @@ impl Documents {
 
     /// Nome del file senza estensione.
     fn base(&self, fs: &Fs) -> String {
-        let n = self.file.filter(|&f| fs.exists(f)).map_or("Senza titolo", |f| fs.node(f).name.as_str());
+        let n = self.file.filter(|&f| fs.exists(f)).map_or(crate::lang::tr(self.nome), |f| fs.node(f).name.as_str());
         String::from(n.rsplit_once('.').map_or(n, |(s, _)| s))
     }
 
@@ -122,6 +221,9 @@ impl Documents {
         if odt && self.c.t.side.tags.iter().any(|&t| (t & rich::BREAK) >= rich::SECT_NEXT) {
             Self::fail(cx, "ODT non conserva ancora le sezioni: salva in .hdoc o esporta in DOCX.");
             return;
+        }
+        if odt && !self.c.commenti().is_empty() {
+            cx.reqs.push(Req::Eco(crate::lang::tr("I commenti restano in questo documento: per portarli con te esporta in Word").into()));
         }
         let Some(data) = package(&self.c, odt) else {
             Self::fail(cx, "Esportazione non riuscita. Il documento originale è invariato.");
@@ -161,22 +263,54 @@ impl App for Documents {
         AppKind::Documents
     }
     fn title(&self, fs: &Fs) -> String {
-        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| "Senza titolo".into())
+        self.file.filter(|&f| fs.exists(f)).map(|f| fs.node(f).name.clone()).unwrap_or_else(|| self.nome.into())
     }
     fn size(&self) -> (i32, i32) {
         (920, 600)
+    }
+    fn modelli(&self) -> (&'static [&'static str], (i32, i32)) {
+        (&["Vuoto", "Lettera", "Relazione", "Verbale"], (104, 136))
+    }
+    fn modello(&mut self, k: usize, ora: u32) {
+        let (d, m, y, ..) = date_of(ora);
+        let oggi = format!("{d} {} {y}", crate::fs::lower(crate::lang::tr(MONTHS_LONG[m as usize % 12])));
+        self.c = Carta::from_hdoc(&modelli()[k - 1].replace("{}", &oggi));
+        self.c.key(K_SYS | SYS_CERCA);
+        self.nome = self.modelli().0[k];
+        self.sync();
+    }
+    /// Ogni riga di testo è un tratto lungo quanto le sue parole, col colore delle sue lettere.
+    fn in_piccolo(&self, p: &mut Painter, r: Rect, th: &Theme) {
+        let (s, q) = (&self.c.t.side, r.inset(12));
+        let mut y = q.y;
+        for ((l, &t), k) in self.c.t.lines.iter().zip(&s.tags).zip(&s.runs) {
+            let titolo = (t & rich::HEAD) as i32;
+            // Punti per lettera, spessore e passo.
+            let (a, h, passo) = match titolo { 1 => (9, 4, 9), 2 => (6, 3, 7), 3 => (5, 3, 6), _ => (4, 2, 5) };
+            let c = k.first().and_then(|&k| s.tinta(k)).map(|c| ui::leggibile(0xFF << 24 | c, th));
+            let c = c.unwrap_or(if titolo > 0 { th.text } else { mix(th.window, th.text, 110) });
+            let mut n = l.chars().count() as i32 * a / 3;
+            loop {
+                if y + h > q.b() {
+                    return;
+                }
+                let w = n.min(q.w);
+                let x = match t >> 2 & 3 { 1 => q.cx() - w / 2, 2 => q.r() - w, _ => q.x };
+                p.fill(Rect::new(x, y, w, h), c);
+                y += passo;
+                n -= q.w;
+                if n <= 0 {
+                    break;
+                }
+            }
+        }
     }
     fn typing(&self) -> bool {
         true
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        let mut fresh = false;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-            fresh = true;
-        }
+        let mut fresh = self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         // Larghezze delle lettere a 64 punti, una volta: si misurano senza disegnarle.
         while let Some(i) = self.c.need() {
             let face = if i == 0 { Face::Ui } else { Face::Title };
@@ -184,22 +318,26 @@ impl App for Documents {
             self.c.give(i, &w);
             fresh = true;
         }
-        self.at = (r.x, r.y);
+        (self.at, self.area) = ((r.x, r.y), r);
+        (self.c.ora, self.c.quando) = (cx.now_min, quanto_fa);
+        if self.c.chi != cx.user.0 {
+            self.c.chi = cx.user.0.into();
+        }
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
-        iso::paint_cmds(p, &th, r, &self.buf);
+        self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
         p.restore(old);
         if fresh {
             self.sync();
         }
     }
-    fn riga(&self, _p: &mut Painter, _th: &crate::theme::Theme) -> Option<[i32; 5]> {
+    fn riga(&self, _p: &mut Painter, _th: &Theme) -> Option<[i32; 5]> {
         self.d.riga
     }
     fn draw_riga(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         if let Some(v) = self.d.riga {
             self.c.paint(&mut self.buf);
-            iso::paint_riga(p, cx.th, r, self.sent.0, v, &self.buf);
+            iso::paint_riga(p, cx.th, r, self.sent.0, v, &self.buf[self.c.strumenti..]);
         }
     }
     fn riga_su(&mut self, su: bool, dx: i32) {
@@ -209,14 +347,47 @@ impl App for Documents {
             self.send(K_SYS | SYS_RIGA | k);
         }
     }
+    fn dorme(&mut self, si: bool) {
+        self.send(K_SYS | SYS_DORME | si as u32);
+    }
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        self.file = Some(f);
+        self.c.riprendi(Self::leggi(fs, Some(f)));
+        self.sync();
+    }
     fn status(&self) -> Option<&str> {
         Some(&self.d.status)
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
     }
-    fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
-        Cursor::Text
+    fn scelti(&self) -> Option<crate::app::Scelti> {
+        self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (haiku_carta::COLORE, Some(Sym::Tinta)), (0, None), (note::COMMENTA, Some(Sym::Bubble)), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
+    }
+    fn chiede(&mut self) -> Option<Chiede> {
+        if let Some((x, y)) = self.c.puntini.take() {
+            return Some(Chiede::Menu(self.c.altri.iter().map(|&id| self.d.voce(id, None)).collect(), self.at.0 + x, self.at.1 + y));
+        }
+        let [x, y, w, h] = self.c.colora.take()?;
+        Some(Chiede::Colore(Colore { sotto: Rect::new(self.at.0 + x, self.at.1 + y, w, h), ora: self.c.colore(), usati: self.c.colori(), niente: Some("Colore del testo"), id: 0 }))
+    }
+    fn colore(&mut self, _cx: &mut Ctx, _id: u16, c: Option<u32>) {
+        let v = self.c.t.ver;
+        self.c.dai_colore(c);
+        self.dirty |= self.c.t.ver != v;
+        self.sync();
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.c.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
+    }
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.c.sulla_nota(x - self.at.0, y - self.at.1) { Cursor::Arrow } else { Cursor::Text }
+    }
+    /// La linea di un commento esce e rientra.
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let ms = cx.now_ms.wrapping_sub(core::mem::replace(&mut self.ora, cx.now_ms)).min(50);
+        self.c.anima(ms, cx.cfg.anim_ms)
     }
     fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, m: Mods) {
         self.click(x, y, m.shift);
@@ -224,8 +395,11 @@ impl App for Documents {
     fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
         self.click(x, y, true);
     }
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        self.send(K_SYS | SYS_WHEEL | d.clamp(-127, 127) as i8 as u8 as u32);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, _y: i32, d: i32) {
+        self.send(iso::rotella(x - self.at.0, d));
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        self.d.lati
     }
     /// Ctrl+tasto e tasti F prima del sistema (come Writer); Ctrl+N, W, Q e S restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -235,7 +409,7 @@ impl App for Documents {
         // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
         self.c.t.clip_in(cx.clip);
         let f = self.d.fuoco();
-        let r = iso::code(k, m).is_some_and(|c| self.send(c));
+        let r = self.sent.3.tasto(&self.d, k, m).is_some_and(|v| v.into_iter().fold(true, |_, c| self.send(c)));
         if self.c.t.clip != *cx.clip {
             *cx.clip = self.c.t.clip.clone();
         }
@@ -243,10 +417,19 @@ impl App for Documents {
         r
     }
     fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
-        self.d.casella()
+        self.sent.3.casella(&self.d)
+    }
+    fn cerca_mut(&mut self) -> Option<&mut crate::ui::TextField> {
+        self.sent.3.titolo(&self.d)
+    }
+    fn campi(&mut self) -> Vec<&mut crate::ui::TextField> {
+        self.sent.3.campi()
     }
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
+    }
+    fn cerca_ferma(&self) -> bool {
+        self.d.ferma
     }
     fn cerca_su(&mut self, su: bool) {
         self.send(K_SYS | SYS_CERCA | su as u32);
@@ -344,7 +527,7 @@ mod tests {
     #[test]
     fn esporta_e_rileggi_docx_e_odt() {
         let lines = ["Titolo", "Centro con parola forte", "Riga & <fine> corsiva"].map(String::from).to_vec();
-        let mut runs: Vec<Vec<u8>> = lines.iter().map(|l| vec![0; l.chars().count()]).collect();
+        let mut runs: Vec<Vec<rich::Segno>> = lines.iter().map(|l| vec![0; l.chars().count()]).collect();
         runs[1][17..].fill(RUN_B);
         runs[2][14..].fill(RUN_I);
         let c = Carta::new(lines.clone(), vec![1, 1 << 2, 0], runs.clone());
@@ -354,5 +537,38 @@ mod tests {
             assert_eq!(back.t.side.tags[..2], [1, 1 << 2]);
             assert_eq!(back.t.side.runs, runs);
         }
+    }
+
+    /// Un commento scritto dalla scrivania, salvato, portato in Word e riletto.
+    #[test]
+    fn i_commenti_dalla_scrivania_a_word() {
+        let mut d = crate::Desk::new(1080, 800, 256);
+        d.open(AppKind::Documents, None);
+        d.settle();
+        let scrivi = |d: &mut crate::Desk, s: &str| s.chars().for_each(|c| _ = d.key(if c == '\n' { Key::Enter } else { Key::Char(c) }, Mods::NONE));
+        scrivi(&mut d, "Le bobine\nsono sei");
+        d.key(Key::Char('a'), Mods { ctrl: true, ..Mods::NONE });
+        d.key(Key::Char('m'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+        d.settle();
+        // La casella è del sistema: in mezzo si corregge.
+        let (w, t) = (d.w as usize, d.now);
+        let mut frame = vec![0u32; w * d.h as usize];
+        (1..12).for_each(|i| _ = d.tick(t + i * 40));
+        scrivi(&mut d, "Set?");
+        d.frame(&mut frame, w);
+        d.key(Key::Left, Mods::NONE);
+        scrivi(&mut d, "te");
+        d.key(Key::Enter, Mods::NONE);
+        d.key(Key::Char('s'), Mods { ctrl: true, ..Mods::NONE });
+        let file = d.fs.lookup(d.fs.docs, "Senza titolo.hdoc").unwrap();
+        let mut a = Documents::new(&d.fs, Some(file)).c;
+        assert_eq!(a.t.lines, ["Le bobine", "sono sei"]);
+        assert_eq!((a.t.side.note.len(), a.t.side.note[0][0].testo.as_str(), a.commenti().len()), (1, "Sette?", 1));
+        a.t.side.note[0].push(note::Voce { chi: "Anna & C.".into(), quando: 400_000, testo: "Sei.\nContate.".into() });
+        let b = unpack(&package(&a, false).unwrap(), false).unwrap();
+        assert_eq!((&b.t.lines, &b.t.side.runs, &b.t.side.note), (&a.t.lines, &a.t.side.runs, &a.t.side.note));
+        // In OpenDocument le parole restano, i commenti no.
+        let o = unpack(&package(&a, true).unwrap(), true).unwrap();
+        assert!(o.t.lines == a.t.lines && o.commenti().is_empty());
     }
 }

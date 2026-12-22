@@ -102,7 +102,7 @@ global_asm!(
     "push rdi", // pila allineata a 16 per la chiamata
     "cli",
     "mov [rip + S3_RSP], rsp",
-    "call rdi",
+    crate::spectre::retpoline_call!("rdi"),
     "xor eax, eax",
     "jmp 2f",
     "s3_back:",
@@ -135,19 +135,23 @@ pub fn suspend() -> bool {
     if facs == 0 || rd(facs, 4) != b"FACS" || sx(u32at(f + 40), b"_S3_").is_none() {
         return false;
     }
+    // I thread delle app lasciano i core secondari (che si spengono) col contesto salvato.
+    // Poi la rete.
+    let ready = crate::cpumk::hold() && crate::nic::sleep();
+    if !ready {
+        crate::nic::start_core(crate::smp::count());
+        crate::cpumk::resume();
+        return false;
+    }
+    if !crate::unimem::sleep() {
+        crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");
+        crate::nic::start_core(crate::smp::count());
+        crate::cpumk::resume();
+        return false;
+    }
+    crate::usbhid::sleep();
+    crate::snd::sleep();
     crate::smp::arm();
-    let osxsave = unsafe {
-        let cr4: u64;
-        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
-        cr4 & 1 << 18 != 0
-    };
-    let xcr0 = if osxsave {
-        let (lo, hi): (u32, u32);
-        unsafe { asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
-        (lo, hi)
-    } else {
-        (0, 0)
-    };
     // SAFETY: FACS è RAM del firmware; il vettore a 32 bit porta in modo reale al trampolino.
     unsafe {
         ((facs + 12) as *mut u32).write_volatile(0x6000);
@@ -156,24 +160,36 @@ pub fn suspend() -> bool {
         }
     }
     let t = crate::timer::cycles();
-    if unsafe { s3_save(enter_s3) } == 0 {
+    // Il suono ha già lasciato i suoi core: restano al più lavori brevi già cominciati.
+    if !crate::smp::settle() || unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
+        crate::snd::wake();
+        crate::unimem::wake();
+        crate::nic::start_core(crate::smp::count());
+        crate::cpumk::resume();
         return false;
     }
-    if osxsave {
-        unsafe { asm!("xsetbv", in("ecx") 0u32, in("eax") xcr0.0, in("edx") xcr0.1, options(nostack)) };
-    }
+    crate::fpu::init();
     crate::idt::init();
+    crate::spectre::cpu_init();
+    crate::linux::init();
+    crate::kpti::cpu_init(0);
     crate::paging::pat_wc();
     crate::console::init();
     crate::timer::resume(t);
     crate::apic::init();
+    crate::snd::wake();
+    crate::usbhid::wake();
     crate::smp::restart();
+    crate::unimem::wake();
+    crate::nic::start_core(crate::smp::count());
+    crate::cpumk::resume();
     true
 }
 
 /// Riavvio: reset del chipset (0xCF9), poi controller della tastiera.
 pub fn reboot() {
+    crate::ar9271::halt();
     unsafe {
         outb(0xCF9, 0x06);
         outb(0x64, 0xFE);

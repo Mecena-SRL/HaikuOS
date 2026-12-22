@@ -8,13 +8,15 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, blkdev, fb, input, mem, nvgpu, nvme, pci, timer, vgpu};
+use crate::{agpu, ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 9] = [
+pub const MANIFESTS: [Manifest; 11] = [
     vgpu::MANIFEST,
+    igpu::MANIFEST,
+    agpu::MANIFEST,
     nvgpu::MANIFEST,
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
@@ -34,6 +36,12 @@ pub struct Boot {
     pub sata: u32,
     /// Stato per driver, nell'ordine di `MANIFESTS`.
     pub status: [Status; MANIFESTS.len()],
+}
+
+/// «Grafica di base» nel menu di avvio (`loader.asm`): le schede vere non si toccano.
+fn plain() -> bool {
+    // SAFETY: parola lasciata dal loader nella memoria bassa, in identità.
+    unsafe { core::ptr::read_volatile(0x690 as *const u32) == u32::from_le_bytes(*b"BASE") }
 }
 
 fn activate(name: &str, b: &mut Boot) -> bool {
@@ -72,10 +80,11 @@ fn activate(name: &str, b: &mut Boot) -> bool {
             }
             b.fb.is_some()
         }
-        // Si attiva prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
+        // Si attivano prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
         "gpu-virtio" => vgpu::init(),
-        // Prova in lettura, poi (solo Pascal) motore di copia per il flush; lo schermo resta GOP/VBE.
-        "gpu-nvidia" => nvgpu::init(),
+        "gpu-intel" => !plain() && igpu::init(),
+        "gpu-amd" => !plain() && agpu::init(),
+        "gpu-nvidia" => !plain() && nvgpu::init(),
         "storage-ata" => {
             let mut mbr = [0u8; 512];
             b.disk = ata::read_sector(0, &mut mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA;
@@ -151,20 +160,12 @@ pub fn boot() -> Boot {
             puts(": fermo, il sistema continua senza\n");
         }
     }
-    // virtio-gpu, se partito, prende lo schermo (stessa misura di VBE, o la sua se VBE manca).
-    let vi = MANIFESTS.iter().position(|m| m.name == vgpu::MANIFEST.name).unwrap_or(0);
-    if b.status[vi] == Status::Ready {
-        b.fb = vgpu::bind(b.fb.take());
-        if !vgpu::active() {
-            b.status[vi] = Status::Stopped;
-            ready -= 1;
-        } else {
-            puts("[ok] gpu-virtio: schermo dietro il canale mk\n");
-        }
-    } else {
-        puts("[mk] gpu-virtio non attivo: schermo VBE\n");
+    // Una scheda con uno schermo lo prende (stessa misura di VBE, o la sua se VBE manca).
+    b.fb = gpus::bind(b.fb.take());
+    if !gpus::active() {
+        puts("[mk] nessuna scheda prende lo schermo: resta VBE\n");
     }
-    // Tastiere e mouse USB: dopo la memoria, prima della rete USB (un controller ha un solo padrone).
+    // Tastiere, mouse, audio e rete USB: dopo la memoria. La rete entra nel registro con `nic::init`.
     let n = crate::usbhid::init();
     if n > 0 {
         puts("[ok] USB HID: ");
@@ -173,9 +174,8 @@ pub fn boot() -> Boot {
     }
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
     crate::uart::boot();
-    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
-    crate::ar9271::init();
-    crate::btusb::init();
+    // Chiavetta Wi-Fi AR9271 e Bluetooth USB trovati insieme al resto.
+    crate::usbhid::radios();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
@@ -185,6 +185,9 @@ pub fn boot() -> Boot {
     }
     if up > 0 && cfg!(feature = "uplink-test") {
         crate::nic::uplink_test();
+    }
+    if up > 0 && cfg!(feature = "vie-test") {
+        crate::netio::vie_test();
     }
     if up > 0 && cfg!(feature = "vpn-test") {
         crate::vpn::test();

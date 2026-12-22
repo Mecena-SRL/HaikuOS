@@ -31,3 +31,9 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 debug = false
+
+# Video e disegno: due o tre volte più veloci che a "s", per poche decine di KB.
+[profile.release.package.hvideo]
+opt-level = 3
+[profile.release.package.hdraw]
+opt-level = 3

@@ -1,5 +1,6 @@
 //! Trasmissione: strutture per il firmware uguali a quelle che riempie ath9k_htc (byte presi
 //! eseguendo il C con le strutture di `htc.h`) e trame pronte per la pipe TX.
+use haiku_wifi::attendi;
 use haiku_wifi::ar9271::{tx, Regs};
 use haiku_wifi::{htc, mac};
 
@@ -19,14 +20,14 @@ fn strutture_come_ath9k() {
 #[derive(Default)]
 struct Fw(Vec<(u16, Vec<u8>)>);
 impl Regs for Fw {
-    fn read(&mut self, _: u32) -> Option<u32> {
+    async fn read(&mut self, _: u32) -> Option<u32> {
         Some(0)
     }
-    fn write(&mut self, _: &[(u32, u32)]) -> Option<()> {
+    async fn write(&mut self, _: &[(u32, u32)]) -> Option<()> {
         Some(())
     }
-    fn delay_us(&mut self, _: u32) {}
-    fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
+    async fn delay_us(&mut self, _: u32) {}
+    async fn wmi(&mut self, cmd: u16, body: &[u8]) -> Option<()> {
         self.0.push((cmd, body.to_vec()));
         Some(())
     }
@@ -35,8 +36,8 @@ impl Regs for Fw {
 #[test]
 fn interfaccia_e_nodi() {
     let mut f = Fw::default();
-    tx::attach(&mut f, OWN).unwrap();
-    tx::add_ap(&mut f, AP).unwrap();
+    attendi(tx::attach(&mut f, OWN)).unwrap();
+    attendi(tx::add_ap(&mut f, AP)).unwrap();
     let ids: Vec<u16> = f.0.iter().map(|x| x.0).collect();
     assert_eq!(ids, [0x13, 0x10, 0x10, 0x17]);
     assert_eq!((f.0[0].1.len(), f.0[1].1.len(), f.0[3].1.len()), (12, 22, 72));
@@ -105,7 +106,7 @@ fn collegamento_attraverso_il_chip() {
     assert!(matches!(l.receive(rx::frame(&a).unwrap().data, &mut out), mac::Step::Up { .. }));
     let (b, aid) = l.bss();
     let mut fw = Fw::default();
-    tx::add_ap(&mut fw, b.bssid).unwrap();
-    chan::join(&mut fw, b.bssid, aid).unwrap();
+    attendi(tx::add_ap(&mut fw, b.bssid)).unwrap();
+    attendi(chan::join(&mut fw, b.bssid, aid)).unwrap();
     assert_eq!((aid, fw.0.len()), (5, 2));
 }

@@ -62,6 +62,14 @@ impl Disks {
                         Err(e) => (format!("Non aggiunto al pool: {e}"), true),
                     });
                 }
+                haiku_disks::pool::PoolReq::AddSpare { disk, guid } => {
+                    let r = kfs::add_spare(disk, guid);
+                    self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
+                    self.app.status = Some(match r {
+                        Ok(()) => ("Disco di scorta pronto".into(), false),
+                        Err(e) => (format!("Non aggiunto al pool: {e}"), true),
+                    });
+                }
                 haiku_disks::pool::PoolReq::ReplaceDisk { n, disk, guid } => {
                     let r = kfs::replace_disk(n, disk, guid);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
@@ -75,15 +83,40 @@ impl Disks {
                     let r = kfs::protect(&name, copies, parity);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
                     self.app.status = Some(match r {
-                        Ok(()) => (format!("«{name}»: {}", protection.name()), false),
+                        Ok(()) => (format!("«{name}» cambia in sottofondo: {}", protection.name()), false),
                         Err(e) => (format!("Protezione non cambiata: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::Limits { name, quota, reserve } => {
+                    let r = kfs::limits(&name, quota, reserve);
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("Spazio di «{name}» cambiato"), false),
+                        Err(e) => (format!("Spazio non cambiato: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::Names { name, nocase } => {
+                    let r = kfs::names(&name, nocase);
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => (format!("«{name}» ora {} le maiuscole", if nocase { "ignora" } else { "distingue" }), false),
+                        Err(e) => (format!("Nomi non cambiati: {e}"), true),
+                    });
+                }
+                haiku_disks::pool::PoolReq::KeepDisk => {
+                    let r = kfs::keep_disk();
+                    self.app.pool = kfs::pool_info().unwrap_or_default();
+                    self.app.status = Some(match r {
+                        Ok(()) => ("Il disco resta nel pool".into(), false),
+                        Err(e) => (e, true),
                     });
                 }
                 haiku_disks::pool::PoolReq::RemoveDisk(n) => {
                     let r = kfs::remove_disk(n);
                     self.app.reload(disk_list(), kfs::pool_info().unwrap_or_default());
                     self.app.status = Some(match r {
-                        Ok(()) => (format!("Disco tolto dal pool: ora {} dischi", self.app.pool.working()), false),
+                        Ok(()) if self.app.pool.leaving() => ("Il disco sta uscendo dal pool, puoi continuare a lavorare".into(), false),
+                        Ok(()) => (format!("Disco tolto dal pool: ora {}", if self.app.pool.working() == 1 { "1 disco".into() } else { format!("{} dischi", self.app.pool.working()) }), false),
                         Err(e) => (format!("Non tolto dal pool: {e}"), true),
                     });
                 }
@@ -163,8 +196,13 @@ pub fn disk_list() -> Vec<Disk> {
                 kfs::Bus::Ahci => Bus::Sata,
                 kfs::Bus::Ide => Bus::Ide,
             };
+            let info = DiskInfo { model: e.model.clone(), bus };
+            if e.dead {
+                return Disk::dead(info, e.dev.borrow().blocks());
+            }
             let protected: BTreeSet<Guid> = e.protected.iter().map(|g| Guid(*g)).collect();
-            let d = Disk::new(DiskInfo { model: e.model.clone(), bus }, e.dev.clone(), protected);
+            let mut d = Disk::new(info, e.dev.clone(), protected);
+            d.smart = e.smart;
             if e.boot {
                 d.boot()
             } else if e.busy {

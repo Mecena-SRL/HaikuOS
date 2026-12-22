@@ -8,8 +8,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 TARGETS=(x86_64-unknown-none i686-unknown-linux-gnu aarch64-unknown-none thumbv7em-none-eabi)
-# Kernel x86-64 senza SSE (soft-float): sha2 deve usare l'implementazione software.
-export CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS='--cfg sha2_backend="soft"'
+# Kernel x86-64 senza SSE (soft-float): la crittografia deve usare l'implementazione software, con le
+# stesse opzioni del kernel (x86/kernel/.cargo/config.toml).
+export CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS='--cfg sha2_backend="soft" --cfg aes_force_soft --cfg polyval_force_soft --cfg poly1305_force_soft --cfg chacha20_force_soft --cfg curve25519_dalek_backend="serial"'
 # Crate solo per l'host: dipendono da librerie che richiedono un sistema operativo.
 EXCLUDED=" tls "   # ring e getrandom
 # Opzioni per crate: il simulatore compila senza std solo i moduli puri.

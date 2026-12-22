@@ -1,0 +1,76 @@
+//! Prova di conformità a `hal`: la stessa per ogni driver, sull'host, in QEMU e sulla scheda vera.
+
+use crate::hal::{Card, Config, Error, RATES};
+
+pub type Failure = (&'static str, Option<Error>);
+
+/// Ciò che la prova misura su una porta.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// Configurazioni provate.
+    pub tried: u32,
+    /// Salto più lungo della posizione, in fotogrammi.
+    pub jump: u32,
+    /// Errore peggiore della frequenza misurata, in milionesimi.
+    pub ppm: u32,
+}
+
+/// Apre la porta a ogni frequenza che dichiara e guarda che la posizione vada avanti a quella
+/// velocità (entro l'1%), senza mai tornare indietro, per `ms` millisecondi l'una.
+pub fn run(c: &mut dyn Card, port: usize, ms: u64, now_us: &dyn Fn() -> u64) -> Result<Found, Failure> {
+    let p = *c.ports().get(port).ok_or(("porta", None))?;
+    let mut found = Found::default();
+    for (i, &hz) in RATES.iter().enumerate().filter(|(i, _)| p.rates >> i & 1 != 0) {
+        let fmt = crate::fmt::Fmt::ALL[i % 8];
+        let cfg = c.fit(port, Config::new(hz, 2, fmt)).filter(|c| c.rate == hz).ok_or(("configurazione", None))?;
+        c.open(port, cfg).map_err(|e| ("apertura", Some(e)))?;
+        let r = clock(c, port, cfg, ms, now_us, &mut found);
+        c.close(port);
+        r?;
+        found.tried += 1;
+    }
+    Ok(found)
+}
+
+fn clock(c: &mut dyn Card, port: usize, cfg: Config, ms: u64, now_us: &dyn Fn() -> u64, found: &mut Found) -> Result<(), Failure> {
+    let size = c.ring(port).len() / cfg.frame();
+    if size < cfg.rate as usize / 50 || !c.ring(port).len().is_multiple_of(cfg.frame()) {
+        return Err(("anello", None));
+    }
+    let start = now_us();
+    let (mut first, mut last) = (None, (start, 0));
+    // La partenza non conta: c'è chi all'inizio corre per riempirsi la pancia.
+    const SETTLE: u64 = 100_000;
+    while last.0 < start + SETTLE + (ms * 5 + 200) * 1000 {
+        let pos = c.pos(port).map_err(|e| ("posizione", Some(e)))?;
+        let t = now_us();
+        if pos < last.1 {
+            return Err(("posizione indietro", None));
+        }
+        // Chi va a pacchetti ha bisogno di avere sempre qualcosa davanti.
+        c.commit(port, if c.ports()[port].input { pos } else { pos + size as u64 / 2 });
+        if pos > last.1 {
+            let step = (pos - last.1) as u32;
+            last = (t, pos);
+            if t < start + SETTLE {
+                continue;
+            }
+            let f = *first.get_or_insert(last);
+            found.jump = found.jump.max(step);
+            if t - f.0 >= ms * 1000 {
+                let real = (pos - f.1) * 1_000_000_000_000 / ((t - f.0) * cfg.rate as u64);
+                // Un singhiozzo ai bordi pesa meno su una misura lunga; una frequenza sbagliata resta sbagliata.
+                if real.abs_diff(1_000_000) < 10_000 {
+                    found.ppm = found.ppm.max(real.abs_diff(1_000_000) as u32);
+                    return Ok(());
+                } else if t - f.0 >= ms * 5000 {
+                    return Err(("frequenza", None));
+                }
+            }
+        } else {
+            last.0 = t;
+        }
+        core::hint::spin_loop();
+    }
+    Err(("scheda ferma", None))
+}

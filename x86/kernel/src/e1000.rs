@@ -6,12 +6,12 @@ use core::sync::atomic::{fence, Ordering};
 
 use haiku_net::MTU as FRAME_MAX;
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::puts;
 use crate::{pci, timer};
 
 /// ID PCI supportati (vendor Intel 0x8086).
-const IDS: &[u16] = &[0x100E, 0x100F, 0x1004, 0x10D3];
+const IDS: &[u16] = &[0x100E, 0x100F, 0x1004];
 const N: usize = 32;
 const TN: usize = 8;
 const BUF: usize = 2048;
@@ -61,13 +61,12 @@ impl E1000 {
         self.mem.phys as usize + off
     }
 
-    fn eeprom(&self, word: u32, modern: bool) -> Option<u16> {
-        let (shift, done) = if modern { (2, 1 << 1) } else { (8, 1 << 4) };
-        self.w(EERD, word << shift | 1);
+    fn eeprom(&self, word: u32) -> Option<u16> {
+        self.w(EERD, word << 8 | 1);
         let end = timer::now_us() + 10_000;
         loop {
             let v = self.r(EERD);
-            if v & done != 0 {
+            if v & 1 << 4 != 0 {
                 return Some((v >> 16) as u16);
             }
             if timer::now_us() > end {
@@ -76,7 +75,7 @@ impl E1000 {
         }
     }
 
-    fn init(base: usize, modern: bool) -> Option<E1000> {
+    fn init(base: usize) -> Option<E1000> {
         let mem = Dma::new(5)?;
         let mut e = E1000 { base, mem, rx_next: 0, tx_next: 0, mac: [0; 6] };
         e.w(IMC, u32::MAX);
@@ -97,7 +96,7 @@ impl E1000 {
             e.mac[4..].copy_from_slice(&hi.to_le_bytes()[..2]);
         } else {
             for i in 0..3 {
-                let v = e.eeprom(i, modern)?.to_le_bytes();
+                let v = e.eeprom(i)?.to_le_bytes();
                 e.mac[2 * i as usize..2 * i as usize + 2].copy_from_slice(&v);
             }
             e.w(RAL, u32::from_le_bytes([e.mac[0], e.mac[1], e.mac[2], e.mac[3]]));
@@ -210,17 +209,16 @@ pub fn probe() -> Option<E1000> {
     pci::scan(|d| {
         let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
         if d.vendor == 0x8086 && IDS.contains(&id) {
-            found.get_or_insert((d, id));
+            found.get_or_insert(d);
         }
     });
-    let (d, id) = found?;
-    let base = bar0(d)?;
-    if base == 0 || !reach(base, 0x2_0000) {
+    let d = found?;
+    let Some(base) = window(bar0(d)?, 0x2_0000) else {
         puts("[e1000] BAR0 fuori dalla mappa: non avviato\n");
         return None;
-    }
+    };
     pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
-    let e = E1000::init(base as usize, id == 0x10D3);
+    let e = E1000::init(base);
     if e.is_none() {
         puts("[e1000] avvio fallito\n");
     }

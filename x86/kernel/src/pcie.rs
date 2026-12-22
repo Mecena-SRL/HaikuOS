@@ -24,8 +24,9 @@ use haiku_pcie::{bar, caps, msi, reg, Bdf, Config};
 use crate::console::puts;
 use crate::{drivers, mem, timer};
 
-/// Vettore degli eventi hotplug (32..50 sono di timer, core e rete).
-const VEC: usize = 0x58;
+/// Vettore degli eventi hotplug (32..50 sono di timer, core e rete). Sotto 64: oltre, un programma
+/// Linux in corso non avrebbe l'ingresso (`linux.rs`, `VECTORS`).
+const VEC: usize = 51;
 const POLL_US: u64 = 50_000;
 /// Attesa massima perché un dispositivo inserito risponda (specifica: 1 s dopo il reset).
 const ARRIVE_US: u64 = 1_000_000;
@@ -48,6 +49,8 @@ global_asm!(
     "mov rax, [rip + APIC_EOI_ADDR]",
     "mov dword ptr [rax], 0",
     "pop rax",
+    // Interrotta un'app: si torna solo da `to_user` (tabelle dell'app, buffer svuotati).
+    "test byte ptr [rsp + 8], 3", "jnz to_user",
     "iretq",
 );
 extern "C" {

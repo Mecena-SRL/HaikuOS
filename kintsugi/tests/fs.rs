@@ -192,6 +192,38 @@ fn reflink_and_dedup() {
     assert!(f4 >= f0 - 16 * 4096);
 }
 
+/// Un file solo con la deduplica, in un dataset che non la usa.
+#[test]
+fn share_one_file() {
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.find("root").unwrap();
+    // Dati che non si comprimono.
+    let mut x = 7u64;
+    let lib: Vec<u8> = (0..1 << 20).map(|_| { x = x.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1); (x >> 56) as u8 }).collect();
+    let mut used = |p: &mut Pool, n: &str, share: bool, head: u8| {
+        let (f0, _) = p.space();
+        let i = p.create(fs, n).unwrap();
+        if share {
+            p.share(fs, i).unwrap();
+        }
+        // Come un'app: cose sue, poi la libreria comune a un multiplo di 64 KB.
+        p.write(fs, i, 0, &pat(1000, head)).unwrap();
+        for (k, c) in lib.chunks(100_000).enumerate() {
+            p.write(fs, i, 65536 + k as u64 * 100_000, c).unwrap();
+        }
+        p.sync().unwrap();
+        f0 - p.space().0
+    };
+    assert!(used(&mut p, "/a", true, 1) >= 1 << 20);
+    assert!(used(&mut p, "/b", true, 2) < 40 * 4096, "la libreria non si riscrive");
+    assert!(used(&mut p, "/c", false, 4) >= 1 << 20, "gli altri file no");
+    p.unlink(fs, "/a").unwrap();
+    p.sync().unwrap();
+    assert_eq!(p.read_file(fs, "/b").unwrap()[65536..], lib[..]);
+    clean(&mut p);
+}
+
 #[test]
 fn compression_saves_space() {
     let d = disk(64);
@@ -283,4 +315,187 @@ fn send_receive_incremental() {
     bad[100] ^= 1;
     assert_eq!(kintsugi::send::receive(&mut pb, "copia", &bad), Err(Error::Corrupt));
     clean(&mut pb);
+}
+
+/// Regole di accesso: la prima che corrisponde vince, le proprie prima delle ereditate; valgono per ciò che
+/// c'è già, per i file nuovi e per quelli spostati; sopravvivono a rimontaggio, snapshot e invio.
+#[test]
+fn access_rules_inherit_and_persist() {
+    use kintsugi::acl::*;
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.find("root").unwrap();
+    p.mkdir_all(fs, "/casa/conti/2025").unwrap();
+    p.write_file(fs, "/casa/conti/2025/a.txt", b"a").unwrap();
+    p.write_file(fs, "/casa/b.txt", b"b").unwrap();
+    let (anna, luca) = (Subject { uid: Some(1000), groups: &[1] }, Subject { uid: Some(1001), groups: &[1, 50] });
+    let guest = Subject { uid: None, groups: &[] };
+    assert_eq!(p.rights(fs, "/casa/conti/2025/a.txt", &anna).unwrap(), Rights::default());
+
+    // Anna tutto, il gruppo 50 legge, gli altri niente.
+    let own = [Ace::new(true, Who::User(1000), ALL), Ace::new(true, Who::Group(50), ALL_READ), Ace::new(false, Who::Everyone, ALL)];
+    p.set_acl(fs, "/casa/conti", &own).unwrap();
+    clean(&mut p);
+    let f = "/casa/conti/2025/a.txt";
+    assert_eq!(p.rights(fs, f, &anna).unwrap(), Rights { allow: ALL, deny: 0 });
+    assert_eq!(p.rights(fs, f, &luca).unwrap(), Rights { allow: ALL_READ, deny: ALL & !ALL_READ });
+    assert_eq!(p.rights(fs, f, &guest), Err(Error::Denied));
+    assert_eq!(p.rights(fs, "/casa/conti/manca", &guest), Err(Error::Denied), "non si scopre cosa manca");
+    assert_eq!(p.rights(fs, "/casa/b.txt", &guest).unwrap(), Rights::default());
+    assert!(p.acl(fs, f).unwrap().iter().all(|a| a.inherited));
+
+    // I nuovi ereditano; le regole proprie vengono prima; quelle ereditate non si passano a mano.
+    p.mkdir(fs, "/casa/conti/nuova").unwrap();
+    p.write_file(fs, "/casa/conti/nuova/c.txt", b"c").unwrap();
+    p.clone_file(fs, "/casa/b.txt", "/casa/conti/nuova/copia").unwrap();
+    assert_eq!(p.rights(fs, "/casa/conti/nuova/copia", &luca).unwrap().deny & WRITE, WRITE);
+    p.set_acl(fs, "/casa/conti/nuova/c.txt", &[Ace::new(true, Who::User(1001), WRITE)]).unwrap();
+    assert_eq!(p.rights(fs, "/casa/conti/nuova/c.txt", &luca).unwrap().allow, ALL_READ | WRITE);
+    let l = p.acl(fs, "/casa/conti/nuova/c.txt").unwrap();
+    p.set_acl(fs, "/casa/conti/nuova/c.txt", &l).unwrap();
+    assert_eq!(p.acl(fs, "/casa/conti/nuova/c.txt").unwrap(), l);
+
+    // Un file spostato dentro prende le regole, uno spostato fuori le lascia (non le sue).
+    p.mkdir(fs, "/fuori").unwrap();
+    p.write_file(fs, "/fuori/x", b"x").unwrap();
+    p.rename(fs, "/fuori", "/casa/conti/fuori").unwrap();
+    assert_eq!(p.rights(fs, "/casa/conti/fuori/x", &luca).unwrap().deny & WRITE, WRITE);
+    p.rename(fs, "/casa/conti/fuori/x", "/x").unwrap();
+    assert!(p.acl(fs, "/x").unwrap().is_empty());
+    p.rename(fs, "/casa/conti/nuova/c.txt", "/c.txt").unwrap();
+    assert_eq!(p.acl(fs, "/c.txt").unwrap(), [Ace::new(true, Who::User(1001), WRITE)]);
+    p.rename(fs, "/c.txt", "/casa/conti/c.txt").unwrap();
+    assert_eq!(p.acl(fs, "/casa/conti/c.txt").unwrap(), l);
+    // Un file spostato prima e poi regolato guarda la cartella dove sta adesso, non quella dove è nato.
+    p.set_acl(fs, "/x", &[]).unwrap();
+    assert!(p.acl(fs, "/x").unwrap().is_empty());
+    clean(&mut p);
+
+    // Snapshot, invio e rimontaggio le portano con sé; chmod non le tocca.
+    p.chmod(fs, "/casa/conti", 0o700, 5, 6).unwrap();
+    let s = p.snapshot(fs, "s").unwrap();
+    let st = kintsugi::send::send(&mut p, None, s).unwrap();
+    let r = kintsugi::send::receive(&mut p, "copia", &st).unwrap();
+    assert_eq!(p.rights(r, f, &guest), Err(Error::Denied));
+    p.sync().unwrap();
+    drop(p);
+    let mut p = remount(&[&d]);
+    assert_eq!(p.rights(fs, f, &guest), Err(Error::Denied));
+    let ino = p.lookup(fs, "/casa/conti").unwrap();
+    let x = p.stat(fs, ino).unwrap();
+    assert_eq!((x.mode, x.uid, x.gid, x.acl), (0o700, 5, 6, true));
+
+    // Senza regole tutto torna come prima, anche sotto; i limiti rifiutano senza cambiare niente.
+    assert_eq!(p.set_acl(fs, "/casa/conti", &[own[0]; OWN_MAX + 1]), Err(Error::TooBig));
+    assert_eq!(p.set_acl(s, "/casa/conti", &[]), Err(Error::ReadOnly));
+    p.set_acl(fs, "/casa/conti", &[]).unwrap();
+    assert_eq!(p.rights(fs, f, &guest).unwrap(), Rights::default());
+    assert_eq!(p.acl(fs, "/casa/conti/c.txt").unwrap(), [Ace::new(true, Who::User(1001), WRITE)]);
+    p.unlink(fs, "/casa/conti/c.txt").unwrap();
+    p.set_acl(fs, "/", &own).unwrap();
+    assert_eq!(p.rights(fs, "/casa/b.txt", &guest), Err(Error::Denied));
+    clean(&mut p);
+}
+
+#[test]
+fn names_that_ignore_case() {
+    let d = disk(64);
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.create_fs("v", FsOpts { nocase: true, ..Default::default() }).unwrap();
+    p.mkdir_all(fs, "/Foto/Città").unwrap();
+    p.write_file(fs, "/Foto/Città/Mare.JPG", b"uno").unwrap();
+    // Si apre comunque lo si scriva, anche con l'accento staccato, e resta scritto com'era.
+    assert_eq!(p.read_file(fs, "/FOTO/citta\u{300}/mare.jpg").unwrap(), b"uno");
+    assert_eq!(p.create(fs, "/foto/CITTÀ/MARE.jpg"), Err(Error::Exists));
+    assert_eq!(p.mkdir(fs, "/foto"), Err(Error::Exists));
+    p.write_file(fs, "/foto/città/MARE.jpg", b"due").unwrap();
+    let names = |p: &mut Pool, fs, d: &str| p.readdir(fs, d).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+    assert_eq!(names(&mut p, fs, "/foto/città"), ["Mare.JPG"]);
+    // Cambiare solo le maiuscole è una rinomina vera.
+    p.rename(fs, "/foto/città/mare.jpg", "/foto/città/MARE.jpg").unwrap();
+    p.rename(fs, "/foto", "/FOTO").unwrap();
+    assert_eq!(names(&mut p, fs, "/foto/città"), ["MARE.jpg"]);
+    assert_eq!(names(&mut p, fs, "/"), ["FOTO"]);
+    assert_eq!(p.rename(fs, "/foto", "/Foto/città/x"), Err(Error::Loop));
+    clean(&mut p);
+    p.sync().unwrap();
+    drop(p);
+    let mut p = Pool::mount(vec![Some(boxed(&d))], b"m").unwrap();
+    assert!(p.info(fs).unwrap().nocase);
+    assert_eq!(p.read_file(fs, "/foto/CITTÀ/mare.JPG").unwrap(), b"due");
+    p.unlink(fs, "/foto/città/Mare.jpg").unwrap();
+    assert!(names(&mut p, fs, "/foto/città").is_empty());
+    clean(&mut p);
+}
+
+#[test]
+fn a_volume_starts_and_stops_ignoring_case() {
+    use kintsugi::send::{receive, send};
+    let (d, d2) = (disk(64), disk(64));
+    let mut p = Pool::format(vec![boxed(&d)], b"seed").unwrap();
+    let fs = p.create_fs("v", FsOpts::default()).unwrap();
+    p.mkdir_all(fs, "/Lavoro/Conti").unwrap();
+    for i in 0..500 {
+        p.write_file(fs, &format!("/Lavoro/Conti/File{i}"), &[i as u8]).unwrap();
+    }
+    p.write_file(fs, "/Lavoro/a", b"1").unwrap();
+    p.write_file(fs, "/Lavoro/A", b"2").unwrap();
+    p.mkdir(fs, "/Segreti").unwrap();
+    p.seal(fs, "/Segreti", b"pw", Some(argon2::Params { t: 1, m: 64, p: 1 })).unwrap();
+    p.write_file(fs, "/Segreti/Diario", b"caro").unwrap();
+    // Due nomi che si scontrerebbero: lo dice e non cambia niente.
+    let c = p.set_nocase(fs, true).unwrap().unwrap();
+    assert_eq!((c.dir.as_str(), c.a.to_lowercase(), c.b.to_lowercase()), ("/Lavoro", "a".into(), "a".into()));
+    assert!(!p.info(fs).unwrap().nocase);
+    assert_eq!(p.read_file(fs, "/Lavoro/A").unwrap(), b"2");
+    clean(&mut p);
+    let s1 = p.snapshot(fs, "prima").unwrap();
+    p.unlink(fs, "/Lavoro/A").unwrap();
+    // Una cassaforte chiusa non si può convertire.
+    p.lock(fs, "/Segreti").unwrap();
+    assert_eq!(p.set_nocase(fs, true), Err(Error::Locked));
+    p.unlock(fs, "/Segreti", b"pw").unwrap();
+    assert_eq!(p.set_nocase(fs, true).unwrap(), None);
+    clean(&mut p);
+    assert_eq!(p.read_file(fs, "/lavoro/CONTI/file77").unwrap(), [77]);
+    assert_eq!(p.read_file(fs, "/segreti/DIARIO").unwrap(), b"caro");
+    assert_eq!(p.create(fs, "/segreti/diario"), Err(Error::Exists));
+    p.rename(fs, "/segreti/diario", "/segreti/DIARIO").unwrap();
+    assert_eq!(p.readdir(fs, "/segreti").unwrap()[0].name, "DIARIO");
+    let s2 = p.snapshot(fs, "dopo").unwrap();
+    // Lo snapshot di prima distingue ancora, e un clone fa come il suo snapshot.
+    assert_eq!(p.read_file(s1, "/Lavoro/A").unwrap(), b"2");
+    assert_eq!(p.lookup(s1, "/lavoro"), Err(Error::NotFound));
+    let c = p.clone_snapshot(s2, "c").unwrap();
+    assert_eq!(p.read_file(c, "/LAVORO/A").unwrap(), b"1");
+    // Riapertura.
+    p.sync().unwrap();
+    drop(p);
+    let mut p = Pool::mount(vec![Some(boxed(&d))], b"m").unwrap();
+    assert_eq!(p.read_file(fs, "/LAVORO/a").unwrap(), b"1");
+    assert_eq!(p.read_file(fs, "/segreti/diario"), Err(Error::Locked));
+    clean(&mut p);
+    // Invio: prima lo snapshot che distingue, poi la differenza che non distingue più.
+    p.unlock(s1, "/Segreti", b"pw").unwrap();
+    let (full, inc) = (send(&mut p, None, s1).unwrap(), send(&mut p, Some(s1), s2).unwrap());
+    let mut q = Pool::format(vec![boxed(&d2)], b"altro").unwrap();
+    receive(&mut q, "r", &full).unwrap();
+    let r = q.find("r").unwrap();
+    assert_eq!(q.lookup(r, "/lavoro"), Err(Error::NotFound));
+    receive(&mut q, "r", &inc).unwrap();
+    assert!(q.info(r).unwrap().nocase);
+    assert_eq!(q.read_file(r, "/lavoro/conti/FILE499").unwrap(), [499u32 as u8]);
+    clean(&mut q);
+    // Tornare indietro: con lo snapshot, o togliendo la scelta.
+    p.unlock(fs, "/segreti", b"pw").unwrap();
+    assert_eq!(p.set_nocase(fs, false).unwrap(), None);
+    assert_eq!(p.lookup(fs, "/lavoro"), Err(Error::NotFound));
+    assert_eq!(p.read_file(fs, "/Segreti/DIARIO").unwrap(), b"caro");
+    clean(&mut p);
+    p.rollback(fs, s2).unwrap();
+    assert_eq!(p.read_file(fs, "/lavoro/a").unwrap(), b"1");
+    clean(&mut p);
+    p.rollback(fs, s1).unwrap();
+    assert_eq!(p.read_file(fs, "/Lavoro/A").unwrap(), b"2");
+    clean(&mut p);
 }

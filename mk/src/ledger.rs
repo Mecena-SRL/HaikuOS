@@ -17,6 +17,8 @@ pub struct Res {
 }
 
 const R: usize = 4;
+/// Posto della CPU in `Res::arr`.
+const CPU: usize = 0;
 
 impl Res {
     fn arr(self) -> [u32; R] {
@@ -69,10 +71,15 @@ pub struct Ledger<const N: usize> {
 impl<const N: usize> Ledger<N> {
     /// `reserve_pct` viene stretto in 5..=10. `os` è la quota fissa del sistema.
     /// Se OS + riserva superano il totale, l'OS viene ridotto: la riserva resta.
+    /// Con un solo thread la riserva di CPU è zero: sistema e app fanno a turno sullo stesso core (il timer
+    /// lo ridà al sistema), e tenerlo da parte vorrebbe dire nessuna app.
     pub fn new(total: Res, reserve_pct: u8, os: Res) -> Self {
         let p = reserve_pct.clamp(5, 10) as u64;
         let t = total.arr();
-        let reserve = t.map(|v| ((v as u64 * p + 99) / 100) as u32);
+        let mut reserve = t.map(|v| ((v as u64 * p + 99) / 100) as u32);
+        if t[CPU] == 1 {
+            reserve[CPU] = 0;
+        }
         let mut o = os.arr();
         for i in 0..R {
             o[i] = o[i].min(t[i] - reserve[i]);
@@ -262,7 +269,7 @@ pub fn selftest(total: Res) -> bool {
         }
     }
     let granted = matches!(bus.recv(1).map(|m| Msg::decode(m.payload())), Some(Ok(Msg::Grant { .. })));
-    let no_overdraw = l.free() == Res::default() && l.reserve().arr().iter().zip(total.arr()).all(|(r, t)| t == 0 || *r > 0);
+    let no_overdraw = l.free() == Res::default() && l.reserve().arr().iter().zip(total.arr()).enumerate().all(|(i, (r, t))| t == 0 || *r > 0 || (i == CPU && t == 1));
     // La prima app usa poco: dopo IDLE_TICKS il monolite restringe e libera.
     let _ = l.report(1, min);
     let mut revoked = false;

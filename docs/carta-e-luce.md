@@ -71,11 +71,16 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Barra di stato | **Riga in fondo** in tre zone: i tasti, l'**eco** del verbo appena usato dal menu («Grassetto · Ctrl+B», 3 s), lo stato dell'app. Su GBA e PSP i tasti si vedono sempre fuori dai giochi |
 | Aiuto | **«Che cos'è?»** (Maiusc+F1 o il verbo Info): si indica un elemento e il sistema lo spiega. Super tenuto mostra i tasti sopra i verbi visibili |
 | Ctrl+S | Il lavoro è già salvato da solo; Ctrl+S **sigilla** una versione (istantanea Kintsugi) |
+| Ctrl+Alt+M (Carta) | Un **commento** sulla scelta o sulla parola |
+| Ctrl+Alt+D (Testo, Carta, Griglia) | **Divide** il foglio in due metà, o le riunisce; F6 passa all'altra metà |
+| Ctrl+Maiusc+P (Testo) | **Piega** la parte di codice intorno al cursore, o la riapre |
+| F5 (Testo, programmi JavaScript) | **Esegue** il programma, o continua se è fermo; Ctrl+B mette un punto di sosta, F10 la prossima riga, F11 e Maiusc+F11 dentro e fuori dalla funzione, Maiusc+F5 lo ferma |
+| Ctrl+Maiusc+S | Le sue **versioni** sul filo del tempo: com'era, che cosa cambia, tornare lì (manuale-design.md, «Versioni sul filo del tempo») |
 | Ctrl+Z | Nell'app come sempre; sulla scrivania annulla dal **diario** anche file, installazioni, impostazioni, permessi |
 | × in alto a destra | È il **sigillo**: × al passaggio; un clic chiude **e sigilla** (il lavoro è salvato e la versione resta nel diario), e per 8 s «Foglio chiuso · Annulla» lo riapre com'era. Tenuto premuto 0,4 s apre il **menu del foglio**. Se l'app non risponde offre «Aspetta» o «Termina». L'**angolo piegato** in alto a sinistra posa il foglio sull'Orizzonte |
 | Doppio clic sul titolo | Ingrandisce |
-| Tasto Super | **Indice**: app, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
-| Ricerca | **Cerca** trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
+| Tasto Super | **Indice** (pagina a tutto schermo dal 21/12/2026): app su scaffali, fogli recenti, comandi, impostazioni, con ricerca. «Nuovo foglio» parte dal documento. Super+Tab mostra i Tavoli, Super+Ctrl+←/→ cambia tavolo |
+| Ricerca | **Cerca** (una sola, nell'Indice) trova app, file e comandi, anche per sinonimi; per un comando mostra il tasto e dove sta nel menu, per un file dove si trova |
 | Barra delle app | **Orizzonte**: una linguetta di carta per ogni foglio aperto nel tavolo, con nome e piccola icona dell'app; a sinistra i pochi preferiti fissati. Niente ingrandimento, rimbalzi o pallini; uno per schermo. Le app si aprono dall'Indice |
 | Stamp | Verbo **Cattura**: schermo, finestra o zona |
 | Finestra trascinata | Al bordo affianca; su un'altra finestra crea un fascicolo a schede |
@@ -85,7 +90,7 @@ La sera la carta si attenua e si scalda (`Luce::Sera`); la notte scura c'è solo
 | Notifiche | **Carta quieta**, tre livelli scelti dal sistema dalle categorie dichiarate. **Allarme**: del sistema; un'app solo con un permesso esplicito, all'inizio nessuna. **Persone**: subito, un **biglietto** sotto la barra a destra per 9 s, senza suono. **Tutto il resto**: alla prima pausa dopo gli appuntamenti delle 9, delle 16 e delle 19. Una raffica (3 in un minuto) diventa un biglietto solo e la fonte tace 2 minuti; una valanga (10 in 10 minuti) una riga sola. Il **Silenzio** trattiene e non cancella mai; **Rimanda**; tutto nel diario |
 | Widget | **Ritagli**: solo dati, 8 modelli, 4 taglie, al massimo un aggiornamento ogni 30 minuti, 4 KB (256 byte sul GBA). Stanno nel **Foglio del giorno** (orologio o Super+N) e, se la persona vuole, sul tavolo; non girano mai da soli |
 | Centro di controllo | **Pannello rapido** (Super+A o la zona di stato): Silenzio, comandi del sistema, cartellini, app in sottofondo, chi ha usato cosa nelle ultime 24 ore |
-| Attività in corso | **Cartellini**: solo per ciò che la persona ha avviato (timer, copia, consegna), pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
+| Attività in corso | Copie, installazioni ed esportazioni: l'isola delle **attività** nella barra in alto (manuale-design §7, 22/12/2026). **Cartellini**: i timer che la persona ha avviato, pendono dalla barra di sistema, al massimo 8 ore; in cima l'ultimo avviato |
 | Ctrl+Alt+Canc | Schermata di sistema: fogli aperti, Termina, Blocca, Cambia persona. Super arriva sempre al sistema |
 | Assistente | Un solo ingresso, in Cerca, spento all'inizio. Usa solo i verbi dichiarati, chiede il permesso verbo per verbo, mostra il comando prima di eseguirlo e scrive tutto nel diario |
 
@@ -133,9 +138,9 @@ Ivan: «il file manager di KDE è eccezionale». Funzioni e disposizione di Dolp
 |---|---|---|
 | Barra | Titolo e strumenti sopra la barra laterale | Da bordo a bordo: indietro, avanti, viste, Dividi, percorso, Cerca, ☰; i pannelli sotto |
 | Luoghi | Preferiti, Posizioni, 7 etichette fisse | Luoghi, Recenti (file e posizioni), Cerca (documenti, immagini, audio, video), Dispositivi con spazio usato, Etichette in uso; aggiungi e togli; F9 |
-| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) |
+| Pannelli | Nessuno | Cartelle ad albero (F7), Informazioni (F11) con etichette, valutazione a stelle e commento, Terminale (F4) nel posto sotto, col bordo che si tira |
 | Viste | Icone, Elenco, Colonne, Galleria | Icone, Compatta, Dettagli ad albero (Ctrl+1…3), Colonne (Ctrl+4); ricordate per cartella; gruppi per nome, tipo, data, dimensione |
-| Schede e vista divisa | Schede semplici | Schede con chiusura, Ctrl+Maiusc+T riapre; F3 divide con un percorso per riquadro; Maiusc+F5/F6 copia o sposta nell'altra vista |
+| Schede e vista divisa | Schede semplici | Schede del sistema in una riga propria (×, «+», trascinare per ordinare, fissare o staccare), Ctrl+Maiusc+T riapre; F3 divide con un percorso per riquadro; Maiusc+F5/F6 copia o sposta nell'altra vista |
 | Percorso | Briciole | Briciole con freccia che apre le sottocartelle; F6 o Ctrl+L per scrivere |
 | Trascinare | Sposta sempre | Menu al rilascio: Sposta qui, Copia qui, Annulla |
 | Annulla | Un passo | Annulla e Ripeti a più livelli (Ctrl+Z, Ctrl+Maiusc+Z) per cestino, copie, spostamenti, nomi |
@@ -158,7 +163,7 @@ Ivan (14/12/2026): «vai con A», le app una per una. Testo segue Kate (le app d
 | Selezione | Niente | Maiusc+frecce, Maiusc+clic, trascinare, Ctrl+A; Ctrl+frecce per parole; Home al primo carattere, poi a inizio riga |
 | Annulla | Niente | Ctrl+Z, Ctrl+Maiusc+Z (o Ctrl+Y); le lettere di fila sono un passo solo; verbi Annulla, Ripeti, Cerca nella zona libera |
 | Appunti | Niente | Taglia, Copia, Incolla (dentro Testo, per ora) |
-| Cerca | Niente | Barra in fondo come Kate: Ctrl+F cerca mentre scrivi con «n/tot», ↑ ↓ e F3, Aa per le maiuscole; Ctrl+R sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
+| Cerca | Niente | Nel titolo: Ctrl+F cerca mentre scrivi con «2 di 7», F3, maiuscole nel ☰; l'occorrenza dove sei è ambra piena. Ctrl+R fa scendere sotto il titolo la riga Sostituisci (Ivan, 21/12/2026), e la Cerca resta aperta: Sostituisci e Tutti (Ctrl+Invio, un passo solo da annullare); Ctrl+G vai alla riga |
 | Righe | Niente | Invio tiene il rientro; Tab e Maiusc+Tab rientrano il blocco; Ctrl+D commenta e scommenta |
 | A capo | Mai | Automatico per testo e Markdown, spento per il codice (☰ › Visualizza) |
 | Terminale | Testo senza cursore | Cursore a cella con la lettera al rovescio; campo della barra col cursore |
@@ -226,9 +231,10 @@ Parti comuni nuove: `ui::toast` (avviso con «Annulla», anche File), `ui::focus
 | Testo | Fisso | Ctrl + e − più grande e più piccolo, Ctrl+0 normale; carattere misurato in 64esimi di punto (niente deriva tra righe e cursore) |
 | Intestazione | Solo il titolo | «Cartella — Terminale»; verbi Nuova scheda, Dividi (acceso se divisa), Cerca |
 | Clic destro | Niente | Copia e Incolla, Apri la cartella, Cerca, Dividi, Pulisci |
+| Comandi | 18, senza catene | Oltre 90 in Rust (`apps/sh.rs`: grep, sed, awk, find, sort, tar, gzip...), uguali su ogni macchina; `\|`, `>`, `>>`, `<`, `2>`, `&&`, `\|\|`, `;`, `$(...)`, `$((...))`, `* ? [a-z]`, alias, script in fila (senza `if` e `for`). Un'opzione che manca dà errore; `rm` va nel Cestino; `help` e `man` li elencano |
 | Pannello di File (F4) | Lo stesso terminale | Niente schede né finestre nuove |
 
-Ctrl da solo resta alla shell (Ctrl+C, Ctrl+L), come in Konsole; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
+Ctrl e una lettera restano alla shell e ai suoi programmi (Ctrl+C, Ctrl+L), come in Konsole. La riga che si scrive è un campo del sistema: un clic ci mette il cursore, quel che si sceglie si sostituisce scrivendo, Ctrl+A ed E vanno ai capi, Ctrl+W, U e K tolgono la parola, l'inizio e la fine, Ctrl+Z annulla; prompt e `whoami` col nome della persona. Parti comuni nuove: `Req::Tab` (foglio nuovo nel fascicolo di chi lo chiede) e `Ctx::clip` (appunti di testo del sistema). Schermate: `design/screens/identity/konsole*.png`.
 
 ### Anteprima come Okular
 
@@ -261,7 +267,7 @@ Telefono e PSP: il pannello prende tutto il foglio e Cerca lo chiude (un foglio 
 | Cerca | No | Ctrl+F: campo sopra l'elenco, filtra la cartella per oggetto, persone e testo |
 | Intestazione | Titolo; ☰ con Nuovo e Invia | Verbi Scrivi, Rispondi, Cestino; scrivendo Metti in uscita e Bozze; ☰ Messaggio e Cartella; Alt+1..4 le cartelle |
 
-Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, Cartelle › Arrivo › messaggio con «← Cartelle» e «← Arrivo» in alto; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
+Un solo cuore `apps/postacore` per l'app isolata e per la scrivania; tutto si salva nella cartella dell'app (resta dopo il riavvio). Telefono e PSP: un foglio alla volta, l'elenco e il messaggio («‹» nel titolo torna all'elenco), le cartelle nella barra laterale che si apre sopra; scrivendo il titolo dice Rispondi, Inoltra o Nuovo messaggio. Parti comuni nuove nel protocollo: testo tagliato coi puntini (stile 8), citazioni tenui nel comando 5, segni dei verbi più, indietro, cestino, stella, avanti, foglio. Schermate: `design/screens/identity/kmail*.png`.
 
 ### Calendario come Merkuro
 
@@ -299,10 +305,10 @@ Codice: `desk/src/apps/settings.rs` (`PANES`, `ATMOSFERE`, tabella `voci!` → `
 
 | | Prima | Ora (LibreOffice Calc) |
 |---|---|---|
-| Barra della formula | Casella col contenuto e due pulsanti «XLSX» e «CSV» | Casella del nome (cella o area, es. B3:B6), Σ della somma automatica e riga d'immissione: il clic la apre col cursore, come F2 |
+| Barra della formula | Casella col contenuto e due pulsanti «XLSX» e «CSV» | Casella del nome (cella o area, es. B3:B6), Σ della somma automatica e riga d'immissione. La cella che si scrive è un campo del sistema, qui e nella tabella: il clic mette il cursore, doppio clic la parola, Copia, Incolla e Annulla nel testo |
 | Selezione | Una cella | Aree col mouse o con Maiusc+frecce, colonne e righe dalle intestazioni, Ctrl+A, Ctrl+Spazio la colonna, Maiusc+Spazio la riga, Ctrl+frecce al bordo dei dati; PagSu e PagGiù |
 | Celle | Numeri a sinistra col punto | Come Calc: Invio torna alla colonna da cui è partito il Tab; il testo lungo entra nelle celle vuote a destra; numeri a destra con la virgola, «###» se non entrano, errori in rosso |
-| Formule | In inglese col punto: =SUM(A1:A3) | In italiano: =SOMMA(B3:B6), MEDIA, CONTA.NUMERI, SE, con «;» e la virgola (nel file restano in inglese, come in Excel); riferimenti colorati mentre si scrive, un clic o un trascinamento su una cella li aggiunge; `$` per i riferimenti fissi |
+| Formule | In inglese col punto: =SUM(A1:A3) | In italiano: =SOMMA(B3:B6), MEDIA, CONTA.NUMERI, SE, con «;» e la virgola (nel file restano in inglese, come in Excel); riferimenti colorati mentre si scrive, un clic o un trascinamento su una cella li aggiunge dov'è il cursore, anche in mezzo; `$` per i riferimenti fissi |
 | Riempire | No | Maniglia nell'angolo della cella: in basso o a destra copia spostando i riferimenti o continua la serie (1, 2 → 3, 4, 5); Ctrl+D e Ctrl+R |
 | Somma automatica | No | Alt+= o Σ: la colonna sopra o la riga a sinistra; con un'area scelta i totali sotto ogni colonna |
 | Modifica | Canc svuota | Taglia, Copia, Incolla (riferimenti spostati; da altre app come testo a tabulazioni), Annulla e Ripeti fino a 100 passi, menu del tasto destro con la fila di segni |
@@ -322,6 +328,7 @@ Codice: `desk/src/apps/griglia.rs` (motore `office/src/sheet.rs`, ora con `$`). 
 | Testo | Casella semplice | Titolo e punti che vanno a capo come in presentazione; cursore, scelta col mouse o con Maiusc, doppio clic sulla parola; il testo lungo rimpicciolisce per stare nella diapositiva |
 | Ordine diapositive | No | Griglia come in Impress («Ordine» o ☰ Vista): frecce, Invio apre, trascinamento sposta; sulla PSP una diapositiva per riga |
 | Presentazione | Dentro la finestra | Tutto lo schermo senza intestazione, barra né dock; F5 dall'inizio, Maiusc+F5 da qui; avanti con → PagGiù Spazio Invio clic, indietro con ← PagSu Backspace clic destro; numero e Invio salta, B o «.» nero, W o «,» bianco, Esc o «-» esce; dopo l'ultima «Fine della presentazione»; la freccia sparisce coi tasti e torna col mouse |
+| Note di chi presenta (22/12/2026) | Nessuna | Un campo sotto la diapositiva, salvato nel `.pptx`; con un altro schermo, o con «Prova con le note» (Alt+F5), chi presenta vede adesso, la prossima, le note e il tempo, gli altri solo la diapositiva |
 | File | Copia `.pptx` di solo testo con Ctrl+S | 16:9 coi colori e i caratteri di Carta e luce (carta, filo e punti color sigillo, titoli Source Serif 4 poggiati sul filo), la prima è la copertina; salvataggio continuo al suo posto nei Documenti (un `.pptx` d'altri resta com'era: nasce «Nome 2.pptx»); Ctrl+S sigilla; ☰ «Esporta come PDF». LibreOffice lo apre uguale |
 | Annulla | No | Ctrl+Z e Ctrl+Y fino a 50 passi |
 | Riga in fondo | Suggerimento fisso | «Diapositiva 2 di 4 · Titolo, contenuto» come la barra di stato di Impress |

@@ -18,7 +18,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 pub use haiku_phonecore::contacts::{Book, Contact, ContactError, MAX_FIELDS};
-use haiku_testo::{canc, K_PAROLA, K_TUTTO};
+use haiku_testo::draw::{S_CAMPANA, S_CHIAMA, S_ETICHETTA, S_POSTA, S_STELLA};
+use haiku_testo::{canc, filtri, filtro, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Campi del modulo; telefoni ed email possono essere più d'uno (fino a `MAX_FIELDS`).
@@ -143,6 +144,7 @@ enum Hit {
     Merge,
     Skip,
     Go(u8),
+    Fav,
     Nothing,
 }
 
@@ -189,6 +191,21 @@ impl Edit {
 
     fn one(&self, k: u8) -> String {
         self.all(k).next().unwrap_or("").into()
+    }
+}
+
+/// La persona risponde al filtro della ricerca?
+fn passa(c: &Contact, f: &str) -> bool {
+    match filtro(f) {
+        ("solo", v) if v == "preferiti" => c.fav,
+        ("con", v) => match &*v {
+            "telefono" => !c.phones.is_empty(),
+            "email" => !c.emails.is_empty(),
+            "compleanno" => c.bday != 0,
+            _ => false,
+        },
+        ("gruppo", v) => c.groups.iter().any(|g| g.to_lowercase() == v),
+        _ => false,
     }
 }
 
@@ -271,7 +288,7 @@ impl Rubrica {
     }
 
     pub fn narrow(&self) -> bool {
-        self.m.w < 600
+        Metrics::elenco(self.m.w) == 0
     }
 
     /// La rubrica salvata (vCard).
@@ -301,15 +318,30 @@ impl Rubrica {
         self.sel.and_then(|id| self.book.get(id))
     }
 
+    /// I filtri da proporre alla ricerca, con quante persone lasciano.
+    pub fn filtri(&self) -> Vec<(u8, usize, String)> {
+        let (gia, _) = filtri(&self.find);
+        let v: Vec<&Contact> = self.book.all().iter().filter(|c| gia.iter().all(|f| passa(c, f))).collect();
+        let mut o: Vec<(u8, String)> = alloc::vec![(S_STELLA, "solo:preferiti".into()), (S_CHIAMA, "con:telefono".into()), (S_POSTA, "con:email".into()), (S_CAMPANA, "con:compleanno".into())];
+        for g in v.iter().flat_map(|c| &c.groups) {
+            let g = format!("gruppo:{g}");
+            if o.len() < 12 && !o.iter().any(|f| f.1 == g) {
+                o.push((S_ETICHETTA, g));
+            }
+        }
+        o.into_iter().map(|(s, f)| (s, v.iter().filter(|c| passa(c, &f)).count(), f)).collect()
+    }
+
     /// Elenco a schermo: senza Cerca prima i preferiti, poi gli altri sotto la loro lettera; con
     /// Cerca solo chi corrisponde, per nome, azienda, email o numero.
     pub fn refresh(&mut self) {
-        let q = fold(self.find.trim());
+        let (filtri, q) = filtri(&self.find);
+        let q = fold(q.trim());
         let digits: String = q.chars().filter(char::is_ascii_digit).collect();
         let num = !digits.is_empty() && q.chars().all(|c| c.is_ascii_digit() || " +-/.".contains(c));
         let g = self.group.clone();
         let hit = |c: &Contact| {
-            g.as_ref().is_none_or(|g| c.groups.contains(g)) && (q.is_empty() || fold(&c.name).contains(&q) || fold(&c.org).contains(&q) || c.emails.iter().any(|e| fold(e).contains(&q)) || num && c.phones.iter().any(|p| p.contains(&digits)))
+            g.as_ref().is_none_or(|g| c.groups.contains(g)) && filtri.iter().all(|f| passa(c, f)) && (q.is_empty() || fold(&c.name).contains(&q) || fold(&c.org).contains(&q) || c.emails.iter().any(|e| fold(e).contains(&q)) || num && c.phones.iter().any(|p| p.contains(&digits)))
         };
         let mut v: Vec<(bool, String, u32)> = self.book.all().iter().filter(|c| hit(c)).map(|c| (!(c.fav && q.is_empty() && self.group.is_none()), key(&c.name, self.surname), c.id)).collect();
         v.sort();
@@ -568,6 +600,7 @@ impl Rubrica {
             Hit::Merge => self.merge(),
             Hit::Skip => self.skip(),
             Hit::Go(k) => self.goto(k),
+            Hit::Fav => self.fav(),
             Hit::Find | Hit::Nothing => {}
         }
     }
@@ -576,7 +609,6 @@ impl Rubrica {
     /// rubrica è cambiata (da salvare).
     pub fn key(&mut self, k: u32) -> Option<bool> {
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
             if k & SYS_CERCA != 0 {
                 // La casella del titolo prende i tasti (bit 0) o li lascia.
                 self.cerca = true;
@@ -587,10 +619,8 @@ impl Rubrica {
                 }
             } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else {

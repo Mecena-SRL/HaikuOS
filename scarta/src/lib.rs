@@ -1,0 +1,98 @@
+//! I programmi di installazione di Windows letti **senza eseguirli** (docs/compat-layer.md §0.1): `.msi`, NSIS e Inno Setup. Se ne prendono
+//! i file, il nome e le voci del menu Start; Installa ne fa un'app in un file solo. Quello che farebbero in più al computer
+//! (servizi, driver, chiavi) non succede. In `mac` lo stesso per i pacchetti del Mac. Formati dai documenti pubblici, codice nostro.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+mod bit;
+mod bz;
+mod cab;
+mod inno;
+mod lzma;
+pub mod mac;
+mod msi;
+mod nsis;
+pub mod app;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub type Esito<T> = Result<T, &'static str>;
+pub const ROTTO: &str = "Il programma di installazione è rovinato.";
+pub const TROPPO: &str = "Dentro c'è troppa roba per la memoria di questo computer.";
+
+/// Quello che c'è in un programma di installazione, coi percorsi come li vorrebbe lui: cominciano con una cartella che si sa
+/// solo installando, col `$` davanti (`$INSTDIR`, `$ProgramFiles`, `$System`…, i nomi dei pacchetti `.msi`).
+#[derive(Default)]
+struct Voce {
+    nome: String,
+    versione: String,
+    file: Vec<(String, Vec<u8>)>,
+    menu: Vec<String>,
+}
+
+/// Il programma, coi percorsi dalla sua cartella.
+#[derive(Debug, Default)]
+pub struct Dentro {
+    pub nome: String,
+    pub versione: String,
+    pub file: Vec<(String, Vec<u8>)>,
+    /// I programmi del menu Start.
+    pub menu: Vec<String>,
+}
+
+/// È uno di quelli che si sanno aprire?
+pub fn riconosci(b: &[u8]) -> bool {
+    b.starts_with(msi::FIRMA) || nsis::inizio(b).is_some() || inno::riconosci(b)
+}
+
+/// `max`: quanti byte possono uscirne.
+pub fn apri(b: &[u8], max: usize) -> Esito<Dentro> {
+    let v = if b.starts_with(msi::FIRMA) { msi::apri(b, max)? } else if inno::riconosci(b) { inno::apri(b, max)? } else { nsis::apri(b, max)? };
+    let di_windows = |p: &str| !["$INSTDIR", "$TARGETDIR", "$ProgramFiles", "$LocalAppData"].iter().any(|s| p.starts_with(s));
+    // La cartella del programma: quella comune a tutto quello che non va in una di Windows.
+    let casa = |v: &[&str]| {
+        let mut c = v.first().map_or(0, |p| p.rfind('/').map_or(0, |i| i + 1));
+        for p in v {
+            while !p.starts_with(&v[0][..c]) { c = v[0][..c - 1].rfind('/').map_or(0, |i| i + 1); }
+        }
+        v.first().map_or(String::new(), |p| p[..c].into())
+    };
+    let radice = casa(&v.file.iter().map(|f| f.0.as_str()).filter(|p| !di_windows(p)).collect::<Vec<_>>());
+    // Una libreria che andrebbe in Windows sta bene accanto al programma.
+    let qui = |p: &str| match p.strip_prefix(&*radice) {
+        Some(r) if !di_windows(p) => Some(r.into()),
+        _ => p.rsplit('/').next().filter(|n| p.starts_with("$System") && n.to_lowercase().ends_with(".dll")).map(String::from),
+    };
+    let mut d = Dentro { nome: v.nome, versione: v.versione, ..Dentro::default() };
+    d.menu = v.menu.iter().filter_map(|p| qui(p)).collect();
+    for (p, b) in v.file {
+        let Some(p) = qui(&p) else { continue };
+        // Due versioni dello stesso file: quella a 64 bit.
+        match d.file.iter_mut().find(|f| f.0.eq_ignore_ascii_case(&p)) {
+            Some(f) if a_64(&b) || !a_64(&f.1) => f.1 = b,
+            Some(_) => {}
+            None => d.file.push((p, b)),
+        }
+    }
+    if d.file.is_empty() { return Err("Non contiene nessun programma: forse lo scarica da internet."); }
+    Ok(d)
+}
+
+fn a_64(b: &[u8]) -> bool {
+    b.starts_with(b"MZ") && n32(b, 0x3C).is_some_and(|p| n32(b, p) == Some(0x4550) && n16(b, p + 4) == Some(0x8664))
+}
+fn n16(b: &[u8], at: usize) -> Option<usize> {
+    b.get(at..at.checked_add(2)?).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize)
+}
+fn n32(b: &[u8], at: usize) -> Option<usize> {
+    b.get(at..at.checked_add(4)?).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize)
+}
+/// Testo UTF-8, o delle lingue dell'Europa occidentale.
+fn testo(b: &[u8]) -> String {
+    core::str::from_utf8(b).map_or_else(|_| b.iter().map(|&c| c as char).collect(), Into::into)
+}
+fn giunta(a: &str, b: &str) -> String {
+    [a, b].concat()
+}

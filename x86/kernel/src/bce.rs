@@ -4,16 +4,21 @@
 //! interrupt IN per interfaccia HID boot; i rapporti vanno a `usbhid::feed`. Niente MSI e niente
 //! interrupt: le code si registrano col vettore 4 come nel driver originale, ma nessuno lo ascolta
 //! (se il firmware non va avanti senza MSI attivo, il log si ferma al passo che aspetta: **da verificare**).
+//! Il suono (funzione 3, 106b:1803) usa altre due code dello stesso BCE: qui c'è solo il trasporto, il
+//! driver è `haudio::t2`.
 //! Protocollo dal driver FreeBSD apple_bce (BSD-2-Clause, Abdelkader Boudih, 2026); codice nostro.
 //! Hardware: **da verificare** (nessuna emulazione del T2).
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{fence, Ordering};
 
-use crate::blkdev::{mapped, Dma, Mmio};
+use haudio::bce::{qe, Bell, Cq, Mail, Sq};
+use haudio::hal::{Card, Mem};
+
+use crate::blkdev::{window, Dma, Mmio};
 use crate::console::puts;
-use crate::{paging, pci, timer, usbhid};
+use crate::{pci, timer, usbhid};
 
 // BAR4: mailbox e orologio del firmware. BAR2: doorbell delle code (uno ogni 4 byte per qid).
 const MBOX_OUT: usize = 0x820;
@@ -57,78 +62,6 @@ fn dma(bytes: usize) -> R<u64> {
     Ok(p)
 }
 
-/// Voce di una coda di invio a 32 byte: lunghezza e indirizzo (niente lista di segmenti).
-fn qe(len: u64, addr: u64) -> [u8; 32] {
-    let mut e = [0u8; 32];
-    e[..8].copy_from_slice(&len.to_le_bytes());
-    e[8..16].copy_from_slice(&addr.to_le_bytes());
-    e
-}
-
-/// Coda di completamento: voci da 24 byte, bit 15 dei flag = nuova.
-struct Cq {
-    qid: u16,
-    base: u64,
-    n: u16,
-    head: u16,
-}
-
-struct Cqe {
-    qid: u16,
-    index: u16,
-    status: u16,
-    size: u64,
-}
-
-impl Cq {
-    fn new(qid: u16, n: u16) -> R<Cq> {
-        Ok(Cq { qid, base: dma(n as usize * 24)?, n, head: 0 })
-    }
-
-    fn next(&mut self, b2: Mmio) -> Option<Cqe> {
-        let at = self.base + self.head as u64 * 24;
-        let w = rd64(at + 16);
-        if w >> 48 & 0x8000 == 0 {
-            return None;
-        }
-        let e = Cqe { qid: w as u16, index: (w >> 16) as u16, status: (w >> 32) as u16, size: rd64(at + 8) };
-        wr64(at + 16, w & 0xFFFF_FFFF_FFFF);
-        self.head = (self.head + 1) % self.n;
-        b2.w32(DOORBELL + 4 * self.qid as usize, self.head as u32);
-        Some(e)
-    }
-}
-
-/// Coda di invio: `el` byte per voce. Senza conto dei posti liberi: al massimo poche voci in volo.
-struct Sq {
-    qid: u16,
-    base: u64,
-    n: u16,
-    el: usize,
-    tail: u16,
-}
-
-impl Sq {
-    fn new(qid: u16, n: u16, el: usize) -> R<Sq> {
-        Ok(Sq { qid, base: dma(n as usize * el)?, n, el, tail: 0 })
-    }
-
-    /// Scrive la voce in coda e suona il doorbell; torna il posto usato.
-    fn push(&mut self, b2: Mmio, e: &[u8]) -> u16 {
-        let slot = self.tail;
-        let at = self.base + slot as u64 * self.el as u64;
-        for (i, w) in e.chunks(8).enumerate() {
-            let mut x = [0u8; 8];
-            x[..w.len()].copy_from_slice(w);
-            wr64(at + 8 * i as u64, u64::from_le_bytes(x));
-        }
-        self.tail = (slot + 1) % self.n;
-        fence(Ordering::SeqCst);
-        b2.w32(DOORBELL + 4 * self.qid as usize, self.tail as u32);
-        slot
-    }
-}
-
 /// Messaggio VHCI (16 byte). Le risposte hanno `cmd | 0x8000`, le cancellazioni `| 0x4000`.
 #[derive(Clone, Copy)]
 struct Msg {
@@ -154,7 +87,7 @@ impl Msg {
 
 /// Trasporto BCE: mailbox, orologio e coda comandi (CQ 0, SQ 1 da 64 byte).
 struct Bce {
-    b2: Mmio,
+    b2: Bell,
     b4: Mmio,
     cq: Cq,
     sq: Sq,
@@ -202,7 +135,7 @@ fn mailbox_queue(b4: Mmio, ty: u64, qid: u16, n: u16, link: u16, addr: u64, len:
 
 impl Bce {
     /// Orologio, handshake col firmware (protocollo 0x20001) e coda comandi.
-    fn start(b2: Mmio, b4: Mmio) -> R<Bce> {
+    fn start(b2: Bell, b4: Mmio) -> R<Bce> {
         b4.r32(TIMESTAMP);
         b4.w32(TIMESTAMP + 8, 0xFFFF_FFFC);
         b4.w32(TIMESTAMP, 0xFFFF_FFFF);
@@ -210,7 +143,7 @@ impl Bce {
         if r >> 58 != 0x0C || r & ((1 << 58) - 1) != 0x20001 {
             return Err(format!("handshake firmware: risposta {:#x}", r));
         }
-        let (cq, sq) = (Cq::new(0, 32)?, Sq::new(1, 32, 64)?);
+        let (cq, sq) = (Cq::new(0, dma(32 * Cq::EL)?, 32), Sq::new(1, dma(32 * 64)?, 32, 64));
         mailbox_queue(b4, 0x08, 0, 32, 0, cq.base, 32 * 24)?;
         mailbox_queue(b4, 0x07, 1, 32, 0, sq.base, 32 * 64)?;
         Ok(Bce { b2, b4, cq, sq, next_qid: 2, ts: timer::now_us() + 150_000 })
@@ -268,13 +201,13 @@ impl Bce {
     }
 
     fn new_cq(&mut self, n: u16) -> R<Cq> {
-        let cq = Cq::new(self.qid(), n)?;
+        let cq = Cq::new(self.qid(), dma(n as usize * Cq::EL)?, n);
         self.register(cq.qid, n, 4, cq.base, n as u64 * 24, None, false)?;
         Ok(cq)
     }
 
     fn new_sq(&mut self, n: u16, cq: u16, name: &str, out: bool) -> R<Sq> {
-        let sq = Sq::new(self.qid(), n, 32)?;
+        let sq = Sq::new(self.qid(), dma(n as usize * 32)?, n, 32);
         self.register(sq.qid, n, cq, sq.base, n as u64 * 32, Some(name), out)?;
         Ok(sq)
     }
@@ -294,7 +227,7 @@ struct MsgQ {
     data: u64,
 }
 
-fn send(b2: Mmio, q: &mut MsgQ, m: Msg) {
+fn send(b2: Bell, q: &mut MsgQ, m: Msg) {
     let at = q.data + q.sq.tail as u64 * 16;
     m.write(at);
     q.sq.push(b2, &qe(16, at));
@@ -307,7 +240,7 @@ struct EvQ {
 }
 
 impl EvQ {
-    fn post(&mut self, b2: Mmio) {
+    fn post(&mut self, b2: Bell) {
         let at = self.data + self.sq.tail as u64 * 16;
         self.sq.push(b2, &qe(16, at));
     }
@@ -370,6 +303,23 @@ impl T2 {
             ev.push(e);
         }
         Ok(T2 { bce, msg, ev_cq, ev, devs: Vec::new(), reply: None })
+    }
+
+    /// Accende il controller e le porte: quelle con un dispositivo.
+    fn connected(&mut self) -> R<Vec<u32>> {
+        let mask = self.exec("CONTROLLER_ENABLE", 0x01, 0x7101, 0, LONG)?.p2 as u16;
+        self.exec("CONTROLLER_START", 0x03, 0, 0, LONG)?;
+        let ports = (0..16u32).filter(|p| mask >> p & 1 != 0);
+        for p in ports.clone() {
+            if let Err(e) = self.exec("PORT_POWER_ON", 0x10, p, 0, SHORT) {
+                log(&format!("[bce] porta {}: {}", p, e));
+            }
+        }
+        // Un attimo perché i dispositivi interni risultino collegati (**da verificare** il tempo).
+        let _ = self.wait("", 300_000, |_| None::<()>);
+        let conn: Vec<u32> = ports.filter(|&p| self.exec("PORT_STATUS", 0x16, p, 0, SHORT).is_ok_and(|r| r.p2 & 4 != 0)).collect();
+        log(&format!("[bce] VHCI: porte {:#x}, collegate {:?}", mask, conn));
+        Ok(conn)
     }
 
     /// Legge tutti i completamenti: libera le code messaggi, raccoglie eventi e trasferimenti.
@@ -616,30 +566,18 @@ pub fn init() {
     let cmd0 = pci::read(d.bus, d.dev, 0, 0x04);
     pci::write(d.bus, d.dev, 0, 0x04, cmd0 & 0xFFFF | 0b110);
     let (b2, b4) = (bar(d, 0x18), bar(d, 0x20));
-    let ok = |b: u64, len: u64| b != 0 && (mapped(b, len) || paging::map_mmio(b, len));
-    if !ok(b2, 0x45000) || !ok(b4, 0xD000) {
+    let (Some(r2), Some(r4)) = (window(b2, 0x45000), window(b4, 0xD000)) else {
         log(&format!("[bce] BAR2 {:#x} / BAR4 {:#x}: non mappabili", b2, b4));
         return;
-    }
-    let t = Bce::start(Mmio(b2 as usize), Mmio(b4 as usize)).and_then(T2::start).and_then(|mut t| {
-        let mask = t.exec("CONTROLLER_ENABLE", 0x01, 0x7101, 0, LONG)?.p2 as u16;
-        t.exec("CONTROLLER_START", 0x03, 0, 0, LONG)?;
-        let ports = (0..16u32).filter(|p| mask >> p & 1 != 0);
-        for p in ports.clone() {
-            if let Err(e) = t.exec("PORT_POWER_ON", 0x10, p, 0, SHORT) {
-                log(&format!("[bce] porta {}: {}", p, e));
-            }
-        }
-        // Un attimo perché i dispositivi interni risultino collegati (**da verificare** il tempo).
-        let _ = t.wait("", 300_000, |_| None::<()>);
-        let conn: Vec<u32> = ports.filter(|&p| t.exec("PORT_STATUS", 0x16, p, 0, SHORT).is_ok_and(|r| r.p2 & 4 != 0)).collect();
-        log(&format!("[bce] VHCI: porte {:#x}, collegate {:?}", mask, conn));
-        Ok((t, conn))
-    });
-    let (mut t, conn) = match t {
-        Ok(x) => x,
+    };
+    let mut t = match Bce::start(Bell(r2 + DOORBELL), Mmio(r4)).and_then(T2::start) {
+        Ok(t) => t,
         Err(e) => return log(&format!("[bce] {}", e)),
     };
+    let conn = t.connected().unwrap_or_else(|e| {
+        log(&format!("[bce] {}", e));
+        Vec::new()
+    });
     let (mut kbd, mut mouse) = (0, 0);
     for p in conn {
         match t.attach(p) {
@@ -651,7 +589,7 @@ pub fn init() {
         }
     }
     match (kbd, mouse) {
-        (0, 0) => return log("[bce] nessuna tastiera o trackpad HID boot dietro il T2"),
+        (0, 0) => log("[bce] nessuna tastiera o trackpad HID boot dietro il T2"),
         (_, 0) => log("[ok] Apple T2: tastiera interna"),
         (0, _) => log("[ok] Apple T2: trackpad interno (senza tastiera)"),
         _ => log("[ok] Apple T2: tastiera e trackpad interni"),
@@ -684,4 +622,46 @@ pub fn poll() {
             }
         }
     }
+}
+
+/// La posta del suono e i registri della sua funzione. La tocca solo il motore audio, anche dal suo interrupt.
+struct Sound(Mail, Mmio);
+
+impl Sound {
+    fn new(bce: &mut Bce, regs: Mmio) -> R<Sound> {
+        let cq = bce.new_cq(Mail::DONE)?;
+        let out = bce.new_sq(Mail::SLOTS, cq.qid, "com.apple.BridgeAudio.IntelToARM", true)?;
+        let inn = bce.new_sq(Mail::SLOTS, cq.qid, "com.apple.BridgeAudio.ARMToIntel", false)?;
+        Ok(Sound(Mail::new(bce.b2, cq, out, inn, dma(Mail::BYTES)?, dma(Mail::BYTES)?), regs))
+    }
+}
+
+impl haudio::t2::Link for Sound {
+    fn reg(&self, n: usize) -> u32 {
+        self.1.r32(TIMESTAMP + n * 4)
+    }
+    fn send(&mut self, m: &[u8]) -> bool {
+        self.0.send(m)
+    }
+    fn recv(&mut self, m: &mut [u8]) -> Option<usize> {
+        self.0.recv(m)
+    }
+    fn dma(&mut self, bytes: usize) -> Option<Mem> {
+        crate::snd::dma(bytes)
+    }
+    /// La stessa ora di `keepalive`.
+    fn now(&self) -> u64 {
+        timer::now_us() * 1000
+    }
+}
+
+/// Il suono del T2, trovato da `snd::init` (106b:1803). Il BCE dev'essere già acceso.
+pub fn sound(d: pci::Dev) -> Option<Box<dyn Card>> {
+    // SAFETY: core 0, all'avvio.
+    let t = unsafe { (*core::ptr::addr_of_mut!(T2_STATE)).as_mut() }?;
+    let ((bus, len), (regs, _)) = (pci::bar(d, 0), pci::bar(d, 4));
+    let shared = Mem { at: window(bus, len)?, bus, len: len as usize };
+    let regs = Mmio(window(regs, 0xD000)?);
+    let card = Sound::new(&mut t.bce, regs).and_then(|s| haudio::t2::T2::new(Box::new(s), shared).map_err(String::from));
+    card.map_err(|e| log(&format!("[audio] Apple T2: {}", e))).ok().map(|c| Box::new(c) as _)
 }

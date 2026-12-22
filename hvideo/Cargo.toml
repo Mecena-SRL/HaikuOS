@@ -1,0 +1,15 @@
+[package]
+name = "hvideo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motore video di HaikuOS: VP8, VP9, colori e misura. Rust puro, no_std + alloc, nessuna dipendenza."
+
+# Crate puro, come `hgpu/` e `haudio/`: workspace proprio, prove sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+
+# Le prove decodificano filmati interi.
+[profile.test]
+opt-level = 3

@@ -210,14 +210,25 @@ pub fn tx_stream(out: &mut [u8], pkt: &[u8]) -> Option<usize> {
 }
 
 /// Flusso USB dalla chiavetta (pipe RX): più pacchetti per trasferimento, marca 0x4e00, allineati a 4.
-pub fn rx_stream(mut b: &[u8]) -> impl Iterator<Item = &[u8]> {
-    core::iter::from_fn(move || {
-        if b.len() < 4 || u16::from_le_bytes([b[2], b[3]]) != 0x4e00 {
-            return None;
-        }
-        let n = u16::from_le_bytes([b[0], b[1]]) as usize;
-        let p = b.get(4..4 + n)?;
-        b = b.get((4 + n + 3) & !3..).unwrap_or(&[]);
-        Some(p)
-    })
+pub fn rx_stream(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut at = 0;
+    core::iter::from_fn(move || rx_next(b, &mut at).map(|r| &b[r]))
 }
+
+/// Prossimo pacchetto del flusso RX `b` da `at`, che avanza. `None`: manca il resto, che arriva col
+/// trasferimento dopo (`at` resta lì o oltre la fine, sul riempimento); un flusso rotto si salta tutto.
+pub fn rx_next(b: &[u8], at: &mut usize) -> Option<core::ops::Range<usize>> {
+    let h = b.get(*at..*at + 4)?;
+    let n = u16::from_le_bytes([h[0], h[1]]) as usize;
+    if u16::from_le_bytes([h[2], h[3]]) != 0x4e00 || n > RX_PKT_MAX {
+        *at = b.len();
+        return None;
+    }
+    let p = *at + 4..*at + 4 + n;
+    b.get(p.clone())?;
+    *at = (p.end + 3) & !3;
+    Some(p)
+}
+
+/// Pacchetto più lungo creduto: oltre una trama 802.11 con le sue intestazioni il flusso è rotto.
+const RX_PKT_MAX: usize = 4096;

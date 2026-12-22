@@ -1,14 +1,14 @@
 ; Loader Multiboot2 per la ISO: GRUB carica questo ELF e il kernel come modulo.
 ; Copia il kernel a 0x100000, scrive le info grafiche a 0x600 (formato di fb.rs),
-; copia l'eventuale modulo firmware "nvfw" (solo ISO di prova nv-ce) a FW_DST con info a 0x630,
+; copia il modulo coi firmware delle schede, "nvfw", a FW_DST con info a 0x630,
 ; attiva paging identità (1 GB + 3..4 GB per il framebuffer) e long mode, salta al kernel.
 ; CPU senza long mode ma con PAE, NX e SSE2: copia il modulo "kernel32" e salta in modo protetto.
 bits 32
 
 FW_DST equ 0x03000000                              ; firmware a 48 MB (mem.rs non lo dà all'allocatore)
 FW_MAX equ 0x00400000
-IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB (tra framebuffer e heap grande)
-IN_MAX equ 0x01800000
+IN_DST equ 0x06400000                              ; archivio d'installazione a 100 MB, fino all'heap grande a 128
+IN_MAX equ 0x01c00000
 
 section .text
 align 8
@@ -73,6 +73,7 @@ _start:
     mov dword [0x630], 0                           ; niente firmware finché non copiato
     mov dword [0x640], 0                           ; niente RSDP finché non trovata
     mov dword [0x680], 0                           ; niente archivio d'installazione
+    mov dword [0x690], 0                           ; driver delle schede grafiche accesi
     mov dword [fw_start], 0
     mov dword [in_start], 0
     mov dword [in_end], 0
@@ -128,6 +129,13 @@ _start:
     mov ebp, 1
     jmp .next
 .not_mod:
+    cmp eax, 1                                     ; riga di comando "base": grafica di base (drivers.rs)
+    jne .not_cmd
+    cmp dword [esi + 8], 'base'
+    jne .next
+    mov dword [0x690], 'BASE'
+    jmp .next
+.not_cmd:
     cmp eax, 14                                    ; RSDP ACPI 1.0 (14) o 2.0 (15) da UEFI: copiata a 0x648
     je .rsdp
     cmp eax, 15

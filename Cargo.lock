@@ -458,9 +458,11 @@ dependencies = [
 
 [[package]]
 name = "haiku-cushion"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "haiku-mk",
+ "haiku-caps",
+ "hdraw",
+ "libc",
 ]
 
 [[package]]
@@ -480,6 +482,10 @@ name = "haiku-engine"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-gpu"
+version = "0.1.0"
+
+[[package]]
 name = "haiku-mk"
 version = "0.1.0"
 dependencies = [
@@ -495,6 +501,17 @@ dependencies = [
  "haiku-caps",
  "haiku-pkg",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "haiku-scarta"
+version = "0.1.0"
+dependencies = [
+ "haiku-cushion",
+ "haiku-pkg",
+ "prisma",
+ "sha2 0.10.9",
+ "web",
 ]
 
 [[package]]
@@ -529,6 +546,14 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
+]
 
 [[package]]
 name = "heapless"
@@ -578,6 +603,10 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
+
+[[package]]
+name = "hvideo"
+version = "0.1.0"
 
 [[package]]
 name = "hybrid-array"
@@ -695,6 +724,9 @@ dependencies = [
 [[package]]
 name = "prisma"
 version = "0.1.0"
+dependencies = [
+ "hvideo",
+]
 
 [[package]]
 name = "proc-macro2"

@@ -39,6 +39,8 @@ pub enum AppIcon {
     Biblioteca,
     /// Lumen: obiettivo col diaframma aperto sulla luce, su grafite.
     Lumen,
+    /// Proiettore: lente col segno di riproduzione, su azzurro.
+    Proiettore,
     // Tipi di file
     Folder,
     FolderSys,
@@ -426,6 +428,14 @@ fn render_app(ic: AppIcon, n: i32) -> Bitmap {
                 circ(&mut p, r, 82, 18, 3, white);
                 ln(&mut p, r, 82, 11, 82, 25, 1, white);
                 ln(&mut p, r, 75, 18, 89, 18, 1, white);
+            }
+            AppIcon::Proiettore => {
+                let r = plate(&mut p, n, 0x54C8FF, 0x1456C8);
+                // Lente: anello bianco, vetro scuro e il segno di riproduzione; un riflesso in alto a destra.
+                circ(&mut p, r, 50, 50, 36, white);
+                circ(&mut p, r, 50, 50, 30, rgb(0x0B2A66));
+                shape(&mut p, r, &[Seg::M(40.0, 33.0), Seg::L(70.0, 50.0), Seg::L(40.0, 67.0), Seg::Z], white);
+                circ(&mut p, r, 70, 28, 4, rgba(0xFFFFFF, 190));
             }
             AppIcon::Moviola => {
                 let r = plate(&mut p, n, 0x7D7AFF, 0x2E1F8F);

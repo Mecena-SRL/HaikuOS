@@ -81,12 +81,19 @@ I tre driver nuovi di questo passo (RTL8139, PCnet, igb) sono scritti dai datash
 | Driver | Schede | Dove | Prova |
 |---|---|---|---|
 | virtio-net | QEMU, KVM, cloud | `x86/kernel/src/vnet.rs` | QEMU (`test-virtio-net.sh`) |
-| e1000 | 82540EM, 82545EM, 82574L (VirtualBox, QEMU) | `x86/kernel/src/e1000.rs` | QEMU |
-| usb-net | CDC-ECM (chiavette, tethering) | `x86/kernel/src/usbnet.rs` | QEMU |
+| e1000 | 82540EM, 82545EM (VirtualBox, QEMU) | `x86/kernel/src/e1000.rs` | QEMU |
+| **usb-net** | telefoni in tethering (RNDIS, NCM) e ogni scheda USB standard (ECM, NCM) | `usb/src/eth.rs`, `x86/kernel/src/usbnet.rs` | 4 test host; QEMU (`test-usb-rete.sh`): RNDIS ed ECM della `usb-net`, NCM con un telefono finto; telefoni veri **da verificare** |
+| **usb-lan** | adattatori e dock col chip riconosciuto (Realtek RTL8152/8153/8156, ASIX) **che offrono anche una configurazione standard** | come sopra | QEMU con un RTL8156 finto; adattatori veri **da verificare** |
 | **rtl8139** | RTL8139/8139C/C+ e 20 cloni | `nicdrv/src/rtl8139.rs` | QEMU (`test-nic-compat.sh`), 7 test host |
 | **pcnet** | Am79C970A/Am79C973 (VirtualBox "PCnet-FAST III", QEMU) | `nicdrv/src/pcnet.rs` | QEMU, 6 test host; VirtualBox **da verificare** |
 | **igb** | 82576 (QEMU), I350, I210, I211 | `nicdrv/src/igb.rs` | QEMU 82576, 5 test host; I210/I211/I350 **da verificare** |
-| ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | serve la chiavetta vera |
+| **e1000e** | 82571-82574, 82583, 80003; chipset ICH8-10, 82577/82578/82579, I217, I218, I219 | `nicdrv/src/e1000e.rs` | QEMU 82574L (`test-nic-compat.sh`), 7 test host; tutti gli altri modelli **da verificare** |
+| **igc** | I225, I226, I220-V, I221-V (2,5 GbE) | `nicdrv/src/igb.rs` (`init_igc`) | code condivise con igb (QEMU), avvio solo nei test host (2): hardware **da verificare** |
+| **r8125** | RTL8125, RTL8126, Killer E3000/E5000; non RTL8127 | `nicdrv/src/r8169.rs` (`multi`) | solo test host contro il modello: hardware **da verificare** |
+| **r8169** | RTL8169/8110, RTL8168/8111 (b-h), RTL810x | `nicdrv/src/r8169.rs` | solo test host contro il modello (QEMU non la emula): hardware **da verificare** |
+| ar9271 | Atheros AR9271 USB (firmware aperto) | `wifi/`, `x86/kernel/src/ar9271.rs` | QEMU con una chiavetta finta (`test-usb-radio.sh`): firmware, scansione, reti aperte, WPA2 e WPA3 coi dati nella rete unica, chiavi rinnovate, ritorno da soli se la rete cade o si riavvia, senza fermare la scrivania. Solo 802.11b/g (al più 54 Mbit/s): niente 802.11n, ANI né risparmio energetico; chiavetta vera **da verificare** |
+
+Le schede USB stanno sui controller di `usbhid.rs` insieme a tastiera, mouse, webcam e audio, e si attaccano e staccano a macchina accesa. Il posto nella rete unica resta: chi riattacca la stessa la ritrova, le connessioni di prima si chiudono subito. Un adattatore col chip riconosciuto conta come **cavo** nelle preferenze per app; il resto (telefoni compresi) come USB, che «No modem» evita.
 
 ## 5. Priorità (dalla diffusione, non dal numero di ID)
 
@@ -94,11 +101,11 @@ Ordine proposto per i prossimi passi. "QEMU" = si può provare senza hardware.
 
 | # | Famiglia Linux | Perché | Licenza | Firmware | Come si prova |
 |---|---|---|---|---|---|
-| 1 | `ethernet/realtek/r8169` (RTL8111/8168/8125/8126) | la scheda madre più comune su PC desktop e portatili | GPL → datasheet | patch PHY opzionali | hardware vero |
-| 2 | `ethernet/intel/e1000e` (I217/I218/I219) | portatili e desktop Intel 2013-oggi | GPL → datasheet (Intel pubblica i datasheet) | no | QEMU 82574L già, I219 hardware |
-| 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE) | schede madri 2019-oggi | GPL → datasheet | no | hardware |
-| 4 | `usb/r8152` (RTL8152/8153/8156) | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
-| 5 | `usb/cdc_ncm`, `usb/rndis_host` | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
+| 1 | `ethernet/realtek/r8169`: **scritto** (gigabit, RTL8125/8126), da provare; resta RTL8127 (10 GbE) | la scheda madre più comune su PC desktop e portatili | GPL → datasheet | patch PHY opzionali | hardware vero |
+| 2 | `ethernet/intel/e1000e`: **scritto**, I217/I218/I219 da provare | portatili e desktop Intel 2013-oggi | GPL → datasheet (Intel pubblica i datasheet) | no | QEMU 82574L già, I219 hardware |
+| 3 | `ethernet/intel/igc` (I225/I226 2,5 GbE): **scritto**, da provare | schede madri 2019-oggi | GPL → datasheet | no | hardware |
+| 4 | `usb/r8152` (RTL8152/8153/8156): **coperti dalla configurazione standard**, da provare; il protocollo privato (più veloce, con stato del cavo) resta | quasi tutti gli adattatori USB-C Ethernet e i dock | GPL → datasheet | patch opzionali | hardware |
+| 5 | `usb/cdc_ncm`, `usb/rndis_host`: **scritti**; resta `ipheth` (iPhone, protocollo di Apple) | tethering Android e iPhone (ipheth), dock | GPL → specifica USB-IF (pubblica) | no | QEMU `usb-net` (RNDIS) |
 | 6 | `wireless/intel/iwlwifi` | Wi-Fi della maggior parte dei portatili x86 | **BSD** → si porta | chiuso, nella corazza | hardware |
 | 7 | `wireless/mediatek/mt76` (MT7921/7922/7925) | Wi-Fi 6/6E di AMD e molti portatili, chiavette USB | **BSD-3-Clause-Clear** → si porta | chiuso, nella corazza | hardware |
 | 8 | `wireless/realtek/rtw88`, `rtw89` | portatili economici, chiavette USB | **GPL/BSD** → si porta | chiuso, nella corazza | hardware |
@@ -117,12 +124,19 @@ Modem telefonico classico (linea fissa): un modem "vero" (con UART, classe PCI 0
 cargo test --manifest-path nicdrv/Cargo.toml    # driver contro modelli, corazza, catalogo (anche Bluetooth e kernel derivati)
 cargo test --manifest-path router/Cargo.toml --test fuse   # fusione delle schede
 x86/scripts/build.sh && x86/scripts/test-nic-compat.sh   # QEMU: rtl8139, pcnet, igb, tre reti insieme, schede ignote
+x86/scripts/test-usb-rete.sh   # QEMU: schede USB insieme alla tastiera, attaccate e staccate a macchina accesa
+x86/scripts/test-usb-radio.sh   # QEMU: Wi-Fi AR9271 (tre reti finte, coi dati) e Bluetooth insieme a tastiera e hub
 x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete (schermata x86/build/rete-unica.png)
 ```
 
 ## 7. Da verificare
 
 - PCnet su VirtualBox vero (Am79C973), igb su I210/I211/I350 veri (avvio dopo il reset, PHY interna), RTL8139 su schede vere.
+- Schede USB vere: telefoni Android, dock, adattatori. Le schede dietro un hub o un dock vanno, ma in QEMU l'hub è solo USB 1.1. Limiti: un frame per trasferimento in uscita, stato del cavo non letto (lo dice il DHCP), iPhone no.
+- r8169 su schede vere: revisioni 8168c-h, collegamento senza patch della PHY, correzioni per revisione non incluse (ERI, EPHY, ASPM). Si usa la BAR0 di I/O o, se manca, la BAR di memoria.
+- r8125 su schede vere: dei registri interni si toccano solo FIFO, formato dei descrittori e UPS; le altre regolazioni di Linux (code DMA, EEE, coalescenza) e la patch della PHY non ci sono.
+- igc su schede vere: la PHY non si tocca; se un altro sistema l'ha lasciata spenta il collegamento non sale fino a uno spegnimento completo.
+- e1000e: I219 dopo Windows o una sospensione (PHY in basso consumo profondo, ULP: lo sblocco completo richiede scritture nella PHY che la corazza vieta), convivenza col firmware ME (il semaforo EXTCNF_CTRL non è usato perché il driver non scrive nella PHY dei chipset).
 - Collegare l'IOMMU (dominio per scheda) ai driver di rete.
 - Interrupt MSI per i driver sans-io: oggi polling (come e1000).
 - Licenze "GPL-2.0 (predefinita del kernel)" nel TSV: file senza SPDX, vale `COPYING` di Linux.

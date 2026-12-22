@@ -249,3 +249,23 @@ fn numa_da_acpi() {
     bad[40] ^= 1;
     assert!(!Numa::default().parse_slit(&bad));
 }
+
+#[test]
+fn madt_conta_le_cpu_accese() {
+    use haiku_cpu::numa::madt_cpus;
+    let lapic = |id: u8, on: u32| [&[0, 8, id, id][..], &on.to_le_bytes()].concat();
+    let x2 = |id: u32, on: u32| [&[9, 16, 0, 0][..], &id.to_le_bytes(), &on.to_le_bytes(), &[0; 4]].concat();
+    let t = |e: &[Vec<u8>]| [vec![0; 44], e.concat()].concat();
+    // Spenta, solo «accendibile» e di un tipo che non interessa: non contano.
+    assert_eq!(madt_cpus(&t(&[lapic(0, 1), lapic(2, 1), lapic(4, 0), lapic(6, 2), vec![1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]])), 2);
+    // La stessa in tutte e due le forme vale una; da 255 in su l'APIC a 8 bit non la chiama.
+    assert_eq!(madt_cpus(&t(&[lapic(0, 1), x2(0, 1), x2(130, 1), x2(255, 1), x2(300, 1)])), 2);
+    // Tabella rovinata: ci si ferma.
+    assert_eq!((madt_cpus(&[]), madt_cpus(&t(&[lapic(0, 1), vec![0, 0, 9, 9]])), madt_cpus(&t(&[lapic(0, 1), vec![0, 80, 1]]))), (0, 1, 1));
+}
+#[test]
+fn core_delle_app_oltre_il_trentadue() {
+    use haiku_cpu::apps::Cores;
+    let m = 1 << 5 | 1 << 40 | 1 << 63;
+    assert_eq!(Cores::from_mask(m).mask(), m);
+}

@@ -1,55 +1,75 @@
-//! WebM: indice dei fotogrammi e riproduzione a tempo.
-use web::video::{vp8::Decoder, webm, Player};
+//! `<video>`: riproduzione a tempo, col suono. I codec si provano in `hvideo` e `prisma`.
+use prisma::container;
+use web::video::Player;
 
-const CLIP: &[u8] = include_bytes!("../testdata/video/prova.webm");
-
-#[test]
-fn webm_indice_dei_fotogrammi() {
-    let w = webm::parse(CLIP).unwrap();
-    assert_eq!((w.width, w.height, w.frames.len()), (64, 48, 10));
-    assert_eq!(w.frames.iter().map(|f| f.ms).collect::<Vec<_>>(), (0..10).map(|i| i * 100).collect::<Vec<_>>());
-    assert!(w.frames[0].key && !w.frames[1].key);
-    assert!(webm::parse(&CLIP[..40]).is_err());
+fn open(f: &str) -> Player {
+    Player::open("v".into(), &std::fs::read(format!("{}/testdata/video/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap()
 }
 
+/// Dieci fotogrammi da 100 ms, VP8 e VP9.
 #[test]
 fn player_segue_il_tempo() {
-    let (mut p, first) = Player::open("v".into(), CLIP.to_vec()).unwrap();
-    assert_eq!((first.width, first.height), (64, 48));
-    assert!(p.advance(100).is_none(), "fermo finché non parte");
-    p.playing = true;
-    let w = webm::parse(CLIP).unwrap();
-    let mut d = Decoder::new();
-    let all: Vec<_> = w.frames.iter().map(|f| d.decode(&CLIP[f.at..f.at + f.len]).unwrap().unwrap()).collect();
-    assert_eq!(p.advance(250).unwrap().pixels, all[2].pixels);
-    assert_eq!(p.advance(10_000).unwrap().pixels, all[9].pixels);
-    assert!(!p.playing || p.advance(10).is_none());
-    // In loop ricomincia dal primo.
-    p.looped = true;
-    p.playing = true;
-    assert_eq!(p.advance(10).unwrap().pixels, all[0].pixels);
+    for f in ["prova.webm", "vp9_prova.webm"] {
+        let mut p = open(f);
+        assert_eq!((p.movie.w, p.movie.h), (64, 48));
+        assert!(!p.advance(100) && p.pos == 0, "fermo finché non parte");
+        let mut m = open(f).movie;
+        let mut at = |ms| {
+            m.seek(ms, usize::MAX);
+            m.shot.clone()
+        };
+        let all: Vec<_> = (0..10).map(|i| at(i * 100)).collect();
+        assert_eq!(p.movie.shot, all[0]);
+        p.playing = true;
+        assert!(p.advance(250) && p.movie.shot == all[2]);
+        assert!(!p.advance(40), "{f}: lo stesso fotogramma non è una novità");
+        // Un salto lungo si recupera un po' per volta, senza fermare chi chiama.
+        assert!(p.advance(10_000) && p.movie.shot == all[6]);
+        assert!(p.advance(10) && p.movie.shot == all[9] && p.playing);
+        // In fondo si ferma sull'ultimo; ripartendo, o in giro, ricomincia dal primo.
+        assert!(!p.advance(10) && !p.playing && p.movie.shot == all[9]);
+        (p.playing, p.looped) = (true, true);
+        assert!(p.advance(10) && p.movie.shot == all[0]);
+        for _ in 0..11 {
+            p.advance(100);
+        }
+        assert!(p.playing && p.pos == 100 && p.movie.shot == all[1], "{f} {}", p.pos);
+    }
+    assert!(Player::open("v".into(), b"niente").is_none());
 }
 
-/// Audio del video (Opus a 48 kHz, Vorbis a 44,1 kHz): seno a 440 Hz, 1 s, portato a 48 kHz stereo.
+/// Audio del video alla sua frequenza (Opus a 48 kHz, Vorbis a 44,1): seno a 440 Hz, 1 s.
 #[test]
-fn audio_opus_e_vorbis_a_48k() {
-    for f in ["suono_opus.webm", "suono_vorbis.webm"] {
-        let data = std::fs::read(format!("{}/testdata/video/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let (mut p, _) = Player::open("v".into(), data).unwrap();
-        assert!(p.audio.is_some(), "{f}");
-        (p.playing, p.sound) = (true, true);
-        let mut pcm = Vec::new();
-        for _ in 0..12 {
-            p.advance(100);
-            pcm.extend(p.audio.as_mut().unwrap().out.drain(..));
+fn suono_alla_sua_frequenza() {
+    for (f, rate) in [("suono_opus.webm", 48_000), ("suono_vorbis.webm", 44_100)] {
+        let mut p = open(f);
+        let a = p.audio.as_mut().unwrap();
+        assert_eq!((a.rate, a.channels), (rate, 1), "{f}");
+        let mut l: Vec<i32> = Vec::new();
+        while let Some(x) = a.next_q31() {
+            l.extend(x);
         }
-        let n = pcm.len() / 2;
-        assert!((46_000..=50_000).contains(&n), "{f}: {n} campioni");
-        let l: Vec<i16> = pcm.iter().step_by(2).copied().collect();
-        assert_eq!(l, pcm.iter().skip(1).step_by(2).copied().collect::<Vec<_>>(), "mono su due canali");
-        // 440 Hz: ~880 passaggi per lo zero al secondo, e il seno si sente.
-        let z = l[4800..43_200].windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
-        assert!((680..=730).contains(&z), "{f}: {z} passaggi in 0,8 s");
-        assert!(l.iter().map(|&x| x.unsigned_abs()).max().unwrap() > 3000);
+        let r = rate as usize;
+        assert!(l.len().abs_diff(r) <= r / 20, "{f}: {} campioni", l.len());
+        // 440 Hz: 704 passaggi per lo zero in 0,8 s, e il seno si sente.
+        let z = l[r / 10..r * 9 / 10].windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+        assert!((702..=706).contains(&z), "{f}: {z} passaggi in 0,8 s");
+        assert!(l.iter().map(|x| x.unsigned_abs() >> 16).max().unwrap() > 3000);
     }
+}
+
+/// L'MP4 di quasi tutto il web: H.264 e AAC, dal registro dei codec di `prisma`.
+#[test]
+fn mp4_con_immagini_e_suono() {
+    let data = |f: &str| std::fs::read(format!("{}/../prisma/tests/data/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    // Il filmato di uno e il suono dell'altro nello stesso MP4.
+    let (mut d, a) = (container::demux(&data("h264_main.mp4")).unwrap(), container::demux(&data("aac_lc.m4a")).unwrap());
+    d.tracks.push(container::Track { id: 9, ..a.tracks[0].clone() });
+    d.packets.extend(a.packets.into_iter().map(|p| container::Packet { track: 9, ..p }));
+    let mut p = Player::open("v".into(), &container::mux_mp4(&d.tracks, &d.packets, &d.meta).unwrap()).unwrap();
+    assert_eq!((p.movie.w, p.movie.h), (128, 96));
+    let a = p.audio.as_mut().unwrap();
+    assert_eq!((a.rate, a.next_q31().unwrap().len()), (32_000, 2048));
+    let doc = web::html::parse("<video><source src=a.mov type=video/quicktime><source src=b.mp4 type='video/mp4; codecs=avc1'></video>");
+    assert_eq!(web::video_src(&doc, doc.find_all("video")[0]), Some("b.mp4"));
 }

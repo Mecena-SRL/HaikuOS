@@ -1,0 +1,68 @@
+//! Un programma per Windows: un programma di installazione, che non si esegue (`scarta` ne prende i file), uno `.zip` coi suoi
+//! file, o l'`.exe` da solo. Quello che si fa con loro è lo stesso della scrivania (`scarta/src/app.rs`): qui c'è più memoria.
+use crate::app::presenta;
+use crate::rete::Rete;
+use crate::{no, passo, Res};
+use haiku_scarta::{app, Dentro};
+use std::io::Write;
+
+/// Quanto può uscirne.
+const MAX: usize = 3 << 30;
+
+/// Un file, o un indirizzo, di un programma per Windows?
+pub fn suo(cosa: &str) -> bool {
+    let c = cosa.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    [".exe", ".msi", ".zip"].iter().any(|e| c.ends_with(e))
+}
+
+pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
+    let nome = cosa.split(['?', '#']).next().and_then(|c| c.rsplit('/').next()).unwrap_or(cosa);
+    let link = cosa.starts_with("https://");
+    let b = if link {
+        let mut fatti = 0u64;
+        passo(1, "Scarico il programma");
+        let r = Rete::default().prendi(cosa, None, |n| {
+            fatti = fatti.wrapping_add(n);
+            passo((fatti >> 21).min(48) + 1, "Scarico il programma");
+        });
+        r.map_err(|e| e.map_or_else(|e| e, |n| format!("Il sito dice di no (risposta {n}).")))?
+    } else {
+        std::fs::read(cosa).map_err(no("Il file non si legge."))?
+    };
+    passo(50, "Prendo i suoi file");
+    let d = if b.starts_with(b"PK") {
+        sciolto(&b, nome)?
+    } else if haiku_scarta::riconosci(&b) {
+        haiku_scarta::apri(&b, MAX)?
+    } else {
+        Dentro { file: vec![(nome.into(), b)], ..Dentro::default() }
+    };
+    passo(60, "Metto insieme l'app");
+    let p = app::da_installare(&d)?;
+    let v = p.versione.map(|n| n.to_string()).join(".");
+    let da = if link { cosa["https://".len()..].split('/').next().unwrap_or("") } else { "" };
+    if !presenta(chiedi, format!("{}\t{}\t0\t{}\t{da}\t\t", p.nome, if v == "0.0.0" { "" } else { &v }, p.lungo))? {
+        return Ok(());
+    }
+    let (mut o, mut qui) = (std::io::BufWriter::with_capacity(1 << 18, std::io::stdout().lock()), 0);
+    p.scrivi(|b| {
+        for b in b.chunks(1 << 20) {
+            o.write_all(b)?;
+            qui += b.len() as u64;
+            passo(70 + 30 * qui / p.lungo.max(1), "Metto insieme l'app");
+        }
+        Ok(())
+    }).and_then(|_| o.flush()).map_err(|_: std::io::Error| "L'app non si è potuta scrivere.".into())
+}
+
+/// Uno `.zip` col programma dentro, senza la cartella che tiene insieme tutto. Se ne ha più d'uno, quello che si chiama come lui.
+fn sciolto(b: &[u8], nome: &str) -> Res<Dentro> {
+    let mut file = crate::progetto::zip(b, |n| Some(n.replace('\\', "/"))).ok_or("L'archivio è rovinato.")?;
+    let cima = file.first().and_then(|f| f.0.split_once('/')).map(|x| format!("{}/", x.0)).filter(|c| file.iter().all(|f| f.0.starts_with(c.as_str())));
+    if let Some(c) = &cima {
+        file.iter_mut().for_each(|f| _ = f.0.drain(..c.len()));
+    }
+    let come = format!("{nome}{}", cima.unwrap_or_default()).to_lowercase();
+    let menu = file.iter().filter_map(|f| f.0.to_lowercase().strip_suffix(".exe").filter(|n| come.contains(n)).map(|_| f.0.clone())).collect();
+    Ok(Dentro { file, menu, ..Dentro::default() })
+}

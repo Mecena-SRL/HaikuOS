@@ -19,15 +19,27 @@ Cavo e due Wi-Fi collegati insieme: tre microkernel hardware (uno per scheda), i
 
 - **Per connessione, non per pacchetto.** Ogni connessione nuova esce dalla scheda scelta e ci resta (niente riordino, stesso indirizzo sorgente). La banda si somma sulle connessioni: pagine con molte risorse, download a pezzi, aggiornamenti e servizi usano tutte le schede insieme.
 - **Classi:** interattiva (DNS, chiamate, giochi, SSH) → la scheda con meno ritardo; normale → in proporzione alla capacità; massa (aggiornamenti, download) → la capacità libera, mai su una scheda a consumo (modem) se ce n'è un'altra.
-- **Preferenze per app:** `Prefer::Only(tipo)` e `Prefer::Avoid(tipo)` (es. "questo servizio solo sul tunnel", "evita il modem"). I tunnel si usano solo se chiesti: portano a reti precise (NAS, casa).
+- **Preferenze per app** (Impostazioni › Rete › Rete per app): Tutte, Cavo, Wi-Fi, No modem (evita modem e telefono via USB finché c'è altro), VPN. Un adattatore USB col chip riconosciuto conta come cavo. Valgono per Browser, aggiornamenti, controllo delle password e programmi Linux e Windows che hanno il permesso di rete, per le connessioni nuove; anche i nomi chiesti al DNS escono dalle schede ammesse. Con Cavo, Wi-Fi e VPN, se quella manca l'app resta senza rete e lo dice. Le app isolate di HaikuOS non aprono ancora connessioni e non ci sono.
+- **Wi-Fi** (Impostazioni › Rete, comando `wifi`): scelta la rete, la chiavetta diventa una scheda come le altre. La radio lavora in secondo piano (`x86/kernel/src/ar9271.rs`: funzioni `async`, al più 2 ms alla volta dal ciclo principale), quindi accendersi, cercare e collegarsi non ferma la scrivania. Se la rete cade, la chiavetta torna o si riavvia, ci si ricollega da soli e la si cerca finché non torna (al più ogni minuto); dopo tre password rifiutate si smette. Il nome della rete sta nella casa cifrata dell'utente (`Library/Wifi`), la password in Password: con un account protetto ci si collega dopo l'accesso. «Scollega» la dimentica, la password resta. A una rete aperta con lo stesso nome di una protetta non ci si collega. Durante una scansione (circa 2 s) l'access point tiene da parte le trame; una connessione che esce dal Wi-Fi aspetta la fine del lavoro.
+- **VPN client** (Impostazioni › Rete › VPN, comando `vpn`): una configurazione WireGuard dal file `.conf` del servizio (dai Documenti o incollata).
+  - Il tunnel è una scheda (`wireguard`) che cifra da sé sopra la rete in uscita e la segue quando cambia; la rete unica non la sceglie mai da sola.
+  - Le **reti precise** in `AllowedIPs` (prefisso da /8 in su: casa, ufficio) passano dal tunnel per le app su Tutte e No modem, tranne quelle che sono già la rete di una scheda.
+  - App su **VPN**: solo il tunnel. Nomi dal `DNS` del file, dentro il tunnel, senza ripiego; se la VPN è spenta o cade, niente rete.
+  - **Per tutte le app** (solo se il file porta a tutta internet): vale per le app su Tutte, anche mentre si ricollega.
+  - Dal tunnel entrano solo pacchetti che vengono dalle sue reti e sono per noi; i servizi del NAS non ci ascoltano. `PostUp` e simili si ignorano.
+  - La chiave privata sta nella casa cifrata dell'utente (`/Users/<nome>/Library/Vpn`); senza utenti con password in `/Library/Vpn`. Il file originale resta nei Documenti finché non lo si toglie.
+  - Limiti: un server solo, solo IPv4 (dentro e fuori). **Non passano dalla VPN** Messaggi (Trama), hotspot e servizi del NAS. Il server spento si nota solo se c'è traffico (circa 20 s).
+- **VPN server** (Server › VPN): porta i dispositivi abbinati ai servizi del NAS; non è una rete in uscita.
 - **Misure:** byte per scheda (velocità e capacità: la misura alza la stima del tipo, una scheda ferma non sembra lenta), ritardo dalla sonda ARP al gateway (ogni 2 s), salute (il gateway risponde da meno di 7 s). Una scheda che cade non riceve connessioni nuove; quando torna, sì.
 - **Impostazioni › Rete:** riga "Rete unica" (schede insieme, capacità, connessioni), una riga "Via" per scheda (tipo, ritardo, velocità di capacità, connessioni), le schede trovate **senza driver** con la famiglia Linux e cosa manca.
 
 | Pezzo | Dove | Prova |
 |---|---|---|
-| Scelta per connessione, classi, preferenze, misure | `router/src/fuse.rs` | 6 test host (`router/tests/fuse.rs`) |
+| Scelta per connessione, classi, preferenze, misure | `router/src/fuse.rs` | 7 test host (`router/tests/fuse.rs`) |
+| Preferenze per app, salvate in `/Library/NetworkPreferences` | `desk/src/vie.rs`, `nic::con`, `netio::prefer`, `linuxnet.rs` | test host; QEMU `test-rete-app.sh` (connessioni vere per ogni scelta), `test-rete-unica.sh` (scelta, salvataggio, riavvio) |
 | Registro schede: byte, ritardo ARP, salute, `uplink_for`, conto dei flussi | `x86/kernel/src/nic.rs` | QEMU `test-rete-unica.sh` |
 | Classi usate: browser normale, aggiornamenti massa, DNS interattivo | `x86/kernel/src/netio.rs`, `tlsio.rs` | QEMU |
+| VPN client | `wg/src/conf.rs`, `desk/src/vpn.rs`, `x86/kernel/src/vpn.rs` | test host; QEMU `test-vpn.sh` contro boringtun (13 controlli, secondo avvio compreso) |
 | Impostazioni | `desk/src/net.rs`, `desk/src/apps/settings.rs` | `desk/tests/rete_unica.rs`, schermata `x86/build/rete-unica.png` |
 
 ## Il limite onesto: una sola connessione
@@ -40,7 +52,7 @@ Una connessione TCP non va più veloce della sua scheda. Per sommare la banda **
 
 ## Mesh di dispositivi
 
-HaikuNet (`haikunet/`, Noise) collega già i dispositivi abbinati. Passi successivi (**da fare**): annunciare ai dispositivi abbinati le schede e la capacità di ognuno, usare un dispositivo vicino come via in più (il telefono col 5G come "scheda" del portatile via tunnel), preferenze per servizio nelle Impostazioni (oggi le preferenze esistono nel kernel, non ancora nel pannello).
+HaikuNet (`haikunet/`, Noise) collega già i dispositivi abbinati. Passi successivi (**da fare**): annunciare ai dispositivi abbinati le schede e la capacità di ognuno, usare un dispositivo vicino come via in più (il telefono col 5G come "scheda" del portatile via tunnel).
 
 ## Da verificare
 

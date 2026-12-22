@@ -6,26 +6,30 @@
 //! comuni a tutte le finestre; la pagina di ogni foglio torna dopo il riavvio (`App::keep`).
 //! Il motore è `web` (lo disegna `haiku-browser`); la rete arriva dal kernel con `set_net` e
 //! ferma la scrivania: prima si disegna l'attesa, poi si carica.
-use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
+use crate::app::{App, AppKind, Chiede, Ctx, Cursor, Menu, MenuItem, Prima, Req, Suggeriti, Suggerito};
 use crate::fs::{date_str, Fs, Id, Kind};
 use crate::geom::{fade, Color, Rect};
+use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
+use crate::lato::Segno;
 use crate::paint::{Bitmap, Painter};
+use crate::suono::{voce_di, Nastro, Stato};
 use crate::text::{Face, Weight};
 use crate::theme::Theme;
 use crate::ui::{self, TextField};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::sync::atomic::{AtomicPtr, Ordering};
-use haiku_browser::{chrome::display_url, rnd, surface::RgbSurface, view::paint_page, VfontMeasure};
+use haiku_browser::{chrome::display_url, faces::SYSTEM, rnd, surface::RgbSurface, view::Painter as Pages};
 use haiku_gui::layout::Rect as GRect;
 use web::browser::{Browser, Security, SCROLL_LINE};
 use web::http::{Client, Connector, HttpError, Stream};
-use web::layout::{Item, TextMeasure};
+use web::layout::Item;
 
-/// Apre una connessione (host, porta, tls). Fornita dal kernel.
-pub type NetFn = fn(&str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
+/// Apre una connessione (chi la chiede, host, porta, tls). Fornita dal kernel, che per `chi`
+/// segue la preferenza di rete (`crate::vie`).
+pub type NetFn = fn(&str, &str, u16, bool) -> Result<Box<dyn Stream>, HttpError>;
 
 static NET: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
 
@@ -34,7 +38,8 @@ pub fn set_net(f: NetFn) {
     NET.store(f as *mut (), Ordering::Relaxed);
 }
 
-pub struct Net;
+/// La rete per un'app: il nome con cui `crate::vie` tiene la sua preferenza.
+pub struct Net(pub &'static str);
 
 impl Connector for Net {
     fn connect(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
@@ -44,14 +49,14 @@ impl Connector for Net {
         }
         // SAFETY: `p` arriva solo da `set_net`, che vi scrive un `NetFn`.
         let f: NetFn = unsafe { core::mem::transmute::<*mut (), NetFn>(p) };
-        f(host, port, tls)
+        f(self.0, host, port, tls)
     }
 }
 
 /// Una pagina di testo dalla rete (Password, controllo delle trapelate): `None` se non arriva.
 pub fn fetch_text(url: &str) -> Option<String> {
     let u = web::url::Url::parse(url).ok()?;
-    let r = Client::new(Net).get(&u).ok()?;
+    let r = Client::new(Net(crate::vie::PASSWORD)).get(&u).ok()?;
     (r.status == 200).then(|| String::from_utf8_lossy(&r.body).into_owned())
 }
 
@@ -77,6 +82,11 @@ fn site_tile(site: &str) -> (String, u32, u32) {
     let name = site.rsplit('.').nth(1).unwrap_or(site);
     let ch = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
     (ch, bg, if hash == 2 { INK } else { PAPER })
+}
+/// La stessa, tonda, negli elenchi.
+fn sigla(site: &str) -> Segno {
+    let (ch, bg, _) = site_tile(site);
+    Segno::Sigla(ch.chars().next().unwrap_or('·'), bg)
 }
 // Voci dei menu: fuori dai numeri del sistema (1-52, 900-999).
 const BACK: u16 = 1400;
@@ -111,6 +121,10 @@ const COOKIES: u16 = 1425;
 const PRIV: &str = "privata:";
 /// Segnalibri (1440+k) e pagine recenti (1460+k) nel ☰.
 const MARK0: u16 = 1440;
+/// Le voci di un campo della pagina: tante quante ne ha.
+const PICK: u16 = 4096;
+/// Suggerimenti della barra degli indirizzi.
+const SUGG: u16 = 4080;
 const RECENT0: u16 = 1460;
 
 /// Riga del promemoria: `web* minuto visite indirizzo titolo` (segnalibro) o `web~ …` (visita).
@@ -200,10 +214,8 @@ struct Bar {
     text: TextField,
     on: bool,
     sugg: Vec<(String, String, bool)>,
-    pick: Option<usize>,
     r: Rect,
     star: Rect,
-    rows: Vec<Rect>,
     /// Zona dell'intestazione avuta dal sistema in questo fotogramma, ‹ › ↻ e ultimo fuoco.
     head: Rect,
     nav: [Rect; 3],
@@ -245,17 +257,23 @@ pub struct Web {
     nums: Vec<String>,
     side_r: [Rect; 4],
     client: Client<Net>,
+    /// Preferenza di rete con cui sono aperte le connessioni in attesa di `client`.
+    via: crate::vie::Via,
     bar: Bar,
     find: Option<Find>,
     /// Pagina disegnata una volta in pixel del dispositivo, con la firma (generazione,
     /// scorrimento, misure): si ridisegna solo se cambia.
     shot: Bitmap,
     sig: (u32, u32, i32, i32, u32),
+    /// Chi disegna le pagine: tiene pronti lettere, ombre e immagini ridimensionate.
+    pages: Pages,
     gen: u32,
     /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
     anim: (u32, u32, f32),
-    /// Video: ultimo istante del tick (ms) e fotogrammi mostrati (entra nella firma del disegno).
-    vid: (u32, u32),
+    /// Video: ultimo istante del tick (ms), e se c'è un fotogramma ancora da disegnare.
+    vid: (u32, bool),
+    /// Il suono del video che si sente: di quale, e la sua voce.
+    nastro: (String, Nastro),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -289,7 +307,8 @@ pub struct Web {
     /// Scaricati (righe 'v' del promemoria: `n` = byte, titolo = nome nella cartella Download).
     got: Vec<Row>,
     /// Menu a tendina aperto: select, opzioni, riga evidenziata, rettangolo.
-    pick: Option<(usize, Vec<String>, usize, Rect)>,
+    pick: Option<usize>,
+    voci: Option<Chiede>,
     /// Con un campo per file: i file offerti (Download e Documenti, i più recenti prima).
     pick_files: Vec<Id>,
     stat: String,
@@ -325,7 +344,8 @@ impl Web {
         b.search_template = Some(SEARCH.into());
         let mut w = Web {
             b,
-            client: Client::new(Net).with_policies(),
+            client: Client::new(Net(crate::vie::BROWSER)).with_policies(),
+            via: crate::vie::get(crate::vie::BROWSER),
             shield: Shield::default(),
             side: None,
             slim: false,
@@ -336,9 +356,11 @@ impl Web {
             find: None,
             shot: Bitmap::default(),
             sig: (0, 0, 0, 0, 0),
+            pages: Pages::default(),
             gen: 0,
             anim: (u32::MAX, 0, 0.0),
-            vid: (0, 0),
+            vid: (0, false),
+            nastro: Default::default(),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -361,6 +383,7 @@ impl Web {
             visits: Vec::new(),
             got: Vec::new(),
             pick: None,
+            voci: None,
             pick_files: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
@@ -397,7 +420,7 @@ impl Web {
         self.slim = false;
         let i = self.b.active;
         self.b.tabs[i].address = text.into();
-        self.b.submit_address(&mut self.client, &VfontMeasure);
+        self.b.submit_address(&mut self.client, &SYSTEM);
         self.moved(true);
     }
 
@@ -415,7 +438,7 @@ impl Web {
     fn live(&mut self, f: impl FnOnce(&mut Self) -> bool) {
         let before = String::from(self.url());
         if f(self) {
-            self.b.pump(&mut self.client, &VfontMeasure);
+            self.b.pump(&mut self.client, &SYSTEM);
             if self.url() != before {
                 self.moved(true);
             } else {
@@ -439,15 +462,20 @@ impl Web {
         (ZOOMS[self.zoom] as i32 * self.fs) as f32 / 1300.0
     }
 
+    /// Punto dello schermo nella finestra della pagina (px CSS).
+    fn at_page(&self, x: i32, y: i32) -> (f32, f32) {
+        let (r, z) = (self.page_r, self.zoom_f());
+        ((x - r.x) as f32 / z, (y - r.y) as f32 / z)
+    }
+
     /// Collegamento sotto il punto, nella pagina.
     fn link_at(&self, x: i32, y: i32) -> Option<String> {
-        let r = self.page_r;
-        if self.view() != View::Page || !r.contains(x, y) {
+        if self.view() != View::Page || !self.page_r.contains(x, y) {
             return None;
         }
-        let z = self.zoom_f();
-        let page = self.b.tab().page.as_ref()?;
-        page.link_at_scrolled((x - r.x) as f32 / z, (y - r.y) as f32 / z + self.b.scroll(), self.b.scroll()).map(String::from)
+        let (px, py) = self.at_page(x, y);
+        let v = self.b.view();
+        self.b.tab().page.as_ref()?.link_in(px, py + v.scroll, &v).map(String::from)
     }
 
     /// Cerca il testo di Trova (senza maiuscole) negli elementi di testo impaginati.
@@ -456,9 +484,9 @@ impl Web {
         f.hits.clear();
         let q = f.text.text.to_lowercase();
         let Some(page) = self.b.tab().page.as_ref().filter(|_| !q.is_empty()) else { return };
-        let m = &VfontMeasure;
         for it in &page.items {
-            let Item::Text { x, y, text, size, bold, mono, .. } = it else { continue };
+            let Item::Text { x, y, text, size, face, gap, .. } = it else { continue };
+            let width = |t: &str| face.width(t, *size, *gap);
             let low = text.to_lowercase();
             // Le misure si prendono sul testo vero quando ha le stesse lettere.
             let src = if low.len() == text.len() { text.as_str() } else { low.as_str() };
@@ -467,7 +495,7 @@ impl Web {
                 let a = from + i;
                 from = a + q.len();
                 if let (Some(pre), Some(mid)) = (src.get(..a), src.get(a..from)) {
-                    f.hits.push([x + m.width(pre, *size, *bold, *mono), *y, m.width(mid, *size, *bold, *mono), *size + 2.0]);
+                    f.hits.push([x + width(pre), *y, width(mid), *size * 1.25]);
                 }
             }
         }
@@ -496,7 +524,7 @@ impl Web {
         let u = if self.view() == View::Page { String::from(self.url()) } else { String::new() };
         self.bar.text.set(&u);
         self.bar.text.tutto();
-        (self.bar.on, self.bar.pick) = (true, None);
+        self.bar.on = true;
         self.bar.sugg.clear();
     }
 
@@ -515,7 +543,6 @@ impl Web {
 
     fn suggest(&mut self) {
         let q = self.bar.text.text.trim().to_lowercase();
-        self.bar.pick = None;
         self.bar.sugg = match q.is_empty() {
             true => Vec::new(),
             false => self.sites().into_iter().filter(|s| s.0.to_lowercase().contains(&q) || s.1.to_lowercase().contains(&q)).take(6).collect(),
@@ -633,9 +660,14 @@ impl Web {
         }
     }
 
+    /// L'indirizzo sotto il puntatore: campi, pulsanti e filmati hanno solo un nome interno.
+    fn over(&self) -> Option<&str> {
+        self.hover.as_deref().filter(|u| !u.starts_with("hk:") && !u.starts_with("video:"))
+    }
+
     /// Riga in fondo: il collegamento sotto il puntatore, l'attesa, le occorrenze, la sicurezza.
     fn restat(&mut self) {
-        self.stat = if let Some(u) = self.hover.as_ref().filter(|u| !u.starts_with("hk:")) {
+        self.stat = if let Some(u) = self.over() {
             display_url(u).into()
         } else if let Some((t, _)) = &self.pending {
             format!("{} {}…", say("Caricamento di", "Loading"), host(if t.is_empty() { self.url() } else { t }))
@@ -705,7 +737,7 @@ impl Web {
                 ui::button(p, self.keys.r[i], l, i == 1, th);
             }
         }
-        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Medium);
+        p.text_fit(row.x + 12, row.y + (row.h - fs * 5 / 4) / 2, fs, &msg, ink, x - row.x - 18, Weight::Regular);
         Rect::new(body.x, row.b(), body.w, body.b() - row.b())
     }
 
@@ -725,76 +757,58 @@ impl Web {
         self.keys.done = Some((i, cx.now_ms));
     }
 
-    /// Menu a tendina di un `<select>`: sotto il campo, una riga per opzione, quella scelta evidenziata.
-    fn draw_pick(&mut self, p: &mut Painter, th: &Theme) {
-        let Some((_, opts, hi, at)) = &mut self.pick else { return };
-        let rh = th.row_h;
-        let w = opts.iter().map(|o| p.text_w(th.fs, o)).max().unwrap_or(0).clamp(at.w.max(120), 360) + 40;
-        let pr = self.page_r;
-        let h = (opts.len() as i32 * rh + 8).min(pr.h - 16);
-        let y = if at.b() + h + 4 <= pr.b() { at.b() + 4 } else { (at.y - h - 4).max(pr.y + 8) };
-        let r = Rect::new(at.x.min(pr.r() - w - 8).max(pr.x + 8), y, w, h);
-        p.shadow(r, 10, 18, 6, fade(th.text, 60));
-        p.rrect(r, 10, th.window);
-        p.stroke(r, 10, 1, th.sep);
-        let old = p.clip_to(r);
-        for (i, o) in opts.iter().enumerate() {
-            let rr = Rect::new(r.x + 4, r.y + 4 + i as i32 * rh, r.w - 8, rh);
-            if i == *hi {
-                p.rrect(rr, 6, th.sel_soft);
-            }
-            p.fit_raw(rr.x + 28, rr.y + (rh - th.fs * 5 / 4) / 2, th.fs, o, th.text, rr.w - 36, Face::Ui, Weight::Regular);
-        }
-        p.restore(old);
-        *at = r;
-    }
-
     /// Rettangolo sullo schermo della zona cliccabile `href` della pagina (scorrimento compreso).
     fn link_rect(&self, href: &str) -> Option<Rect> {
-        let (z, scroll, r) = (self.zoom_f(), self.b.scroll(), self.page_r);
-        let l = self.b.tab().page.as_ref()?.links.iter().find(|l| l.href == href)?.rect;
-        Some(Rect::new(r.x + rnd(l.x * z), r.y + rnd((l.y - scroll) * z), rnd(l.w * z), rnd(l.h * z)))
+        let (z, v, r) = (self.zoom_f(), self.b.view(), self.page_r);
+        let page = self.b.tab().page.as_ref()?;
+        let l = page.links.iter().find(|l| l.href == href)?;
+        let d = page.shift(l.place, &v);
+        Some(Rect::new(r.x + rnd((l.rect.x + d.0) * z), r.y + rnd((l.rect.y + d.1 - v.scroll) * z), rnd(l.rect.w * z), rnd(l.rect.h * z)))
     }
 
-    /// Sceglie la riga `k` del menu a tendina aperto e lo chiude.
-    fn pick_done(&mut self, cx: &mut Ctx, k: Option<usize>) {
+    /// Scelta la voce `k` del menu del campo.
+    fn pick_done(&mut self, cx: &mut Ctx, k: usize) {
         let files = core::mem::take(&mut self.pick_files);
-        let (Some((id, ..)), Some(k)) = (self.pick.take(), k) else { return };
+        let Some(id) = self.pick.take() else { return };
         match files.get(k).filter(|&&f| cx.fs.exists(f)) {
             Some(&f) => {
                 let n = cx.fs.node(f);
                 let data = match &n.kind {
                     Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.clone().into_bytes(),
-                    Kind::Office(b) => b.clone(),
+                    Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(cx.fs, f).unwrap_or_default().into_owned(),
                     _ => Vec::new(),
                 };
                 let name = n.name.clone();
                 self.live(|w| {
-                    w.b.attach(&VfontMeasure, id, &name, data);
+                    w.b.attach(&SYSTEM, id, &name, data);
                     true
                 });
             }
             None if files.is_empty() => self.live(|w| {
-                w.b.choose(&VfontMeasure, id, k);
+                w.b.choose(&SYSTEM, id, k);
                 true
             }),
             None => {}
         }
     }
 
-    /// Apre il menu del campo `hk:id`: le opzioni di un select o i file da mandare.
+    /// Apre il menu del sistema sul campo `hk:id`: le opzioni di un select o i file da mandare.
     fn open_pick(&mut self, cx: &Ctx, id: usize, at: Rect) -> bool {
-        if let Some((opts, sel)) = self.b.options(id) {
-            self.pick = Some((id, opts, sel, at));
+        let (nomi, sel) = if let Some((opts, sel)) = self.b.options(id) {
+            self.pick_files.clear();
+            (opts, Some(sel))
         } else if self.b.is_file_input(id) {
             let mut files: Vec<Id> = [cx.fs.downloads, cx.fs.docs].iter().flat_map(|&d| cx.fs.children(d)).filter(|&f| cx.fs.node(f).kind != Kind::Folder).collect();
             files.sort_by_key(|&f| core::cmp::Reverse(cx.fs.node(f).mtime));
             files.truncate(12);
-            let names = files.iter().map(|&f| cx.fs.node(f).name.clone()).collect();
-            (self.pick, self.pick_files) = (Some((id, names, 0, at)), files);
+            self.pick_files = files;
+            (self.pick_files.iter().map(|&f| cx.fs.node(f).name.clone()).collect(), None)
         } else {
             return false;
-        }
+        };
+        self.pick = Some(id);
+        let voci: Vec<MenuItem> = nomi.into_iter().enumerate().map(|(k, s)| MenuItem::vera(s, PICK + k as u16).on(sel == Some(k))).collect();
+        self.voci = (!voci.is_empty()).then_some(Chiede::Menu(voci, at.x, at.b() + 2));
         true
     }
 
@@ -806,11 +820,9 @@ impl Web {
         // Sotto la pillola, largo quanto serve; sul telefono quasi tutta la larghezza della pagina.
         let (b, pr) = (self.bar.r, self.page_r);
         let w = 372.min(pr.w - 16);
-        let (rh, top) = (58, 84);
+        let (rh, top) = (gruppo::alta(th), 80);
         let r = Rect::new(b.x.min(pr.r() - 8 - w).max(pr.x + 8), b.b() + 8, w, top + 3 * rh + 14);
-        p.shadow(r, 14, 26, 8, fade(th.text, 70));
-        p.rrect(r, 14, th.window);
-        p.stroke(r, 14, 1, th.sep);
+        ui::foglietto(p, r, 14, th);
         let (sec, hst) = self.b.tab().current().map_or((Security::Internal, String::new()), |e| (e.security, String::from(host(&e.url))));
         let good = sec == Security::Secure;
         let seal = if good { th.green } else { th.red };
@@ -821,26 +833,18 @@ impl Web {
         p.text_fit(r.x + 78, r.y + 24 + (th.fs + 5) * 5 / 4, th.fs_small, &format!("{hst} · {}", tr(sec.label())), th.text3, w - 94, Weight::Regular);
         let n = self.b.blocker.as_ref().map_or(0, |b| b.blocked);
         let private = self.b.tab().private;
-        // (segno, colore della tessera, titolo, riga sotto, a destra: interruttore (Some) o testo)
-        let rows: [(Sym, Color, &str, String, Option<bool>); 3] = [
-            (Sym::Close, th.red, say("Pubblicità e traccianti", "Ads and trackers"), format!("{n} {}", say("fermati prima di partire", "stopped before loading")), Some(self.b.blocker.is_some())),
-            (Sym::Display, th.accent, say("Script delle pagine", "Page scripts"), String::from(if self.b.scripts { say("Accesi: la pagina può animarsi", "On: the page can animate") } else { say("Spenti: solo il testo", "Off: text only") }), Some(self.b.scripts)),
-            (Sym::Trash, th.text3, say("Cancella i dati dei siti", "Clear site data"), String::from(if private { say("Scheda privata: si cancellano da soli", "Private tab: cleared automatically") } else { say("Cookie e memoria locale", "Cookies and local storage") }), None),
+        let (blocca, script) = (self.b.blocker.is_some(), self.b.scripts);
+        let riga = |s: Sym, c: Color, nome, nota: String, posto: bool| Riga::new(nome, nota).segno(Segno::Tessera(s, c)).fine(if posto { Fine::Posto(38) } else { Fine::No }).scelta(false);
+        let v = [
+            riga(Sym::Close, th.red, say("Pubblicità e traccianti", "Ads and trackers"), format!("{n} {}", say("fermati prima di partire", "stopped before loading")), true),
+            riga(Sym::Display, th.accent, say("Script delle pagine", "Page scripts"), if script { say("Accesi: la pagina può animarsi", "On: the page can animate") } else { say("Spenti: solo il testo", "Off: text only") }.into(), true),
+            riga(Sym::Trash, th.text3, say("Cancella i dati dei siti", "Clear site data"), if private { say("Scheda privata: si cancellano da soli", "Private tab: cleared automatically") } else { say("Cookie e memoria locale", "Cookies and local storage") }.into(), false),
         ];
-        for (i, (sym, tint, t, sub, on)) in rows.iter().enumerate() {
-            let rr = Rect::new(r.x + 10, r.y + top + i as i32 * rh, r.w - 20, rh);
-            self.shield.rows[i] = rr;
-            if i == 0 {
-                p.fill(Rect::new(rr.x + 6, rr.y, rr.w - 12, 1), th.sep);
-            }
-            let tile = Rect::new(rr.x + 6, rr.y + (rh - 38) / 2, 38, 38);
-            p.rrect(tile, 10, *tint);
-            draw_sym(p, cx.icons, *sym, tile.inset(8), 0xFFFF_FFFF);
-            p.text_fit(rr.x + 56, rr.y + 10, th.fs, t, th.text, rr.w - 120, Weight::Bold);
-            p.text_fit(rr.x + 56, rr.y + 12 + th.fs * 5 / 4, th.fs_small, sub, th.text3, rr.w - 120, Weight::Regular);
-            if let Some(on) = on {
-                ui::toggle(p, Rect::new(rr.r() - 48, rr.y, 34, rr.h), *on, th);
-            }
+        let (zone, _) = gruppo::righe(p, cx.icons, (r.x + 14, r.y + top, r.w - 28), &v, th);
+        ui::toggle(p, zone[0].1, blocca, th);
+        ui::toggle(p, zone[1].1, script, th);
+        for (k, z) in zone.iter().enumerate() {
+            self.shield.rows[k] = z.0;
         }
         self.shield.r = r;
     }
@@ -868,7 +872,7 @@ impl Web {
         for (k, v) in self.nav().into_iter().take(2).enumerate() {
             let c = Rect::new(r.x + k as i32 * b, r.y + (r.h - b) / 2, b, b);
             self.bar.nav[k] = if v.enabled { c } else { Rect::default() };
-            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { fade(th.text3, 110) });
+            draw_sym(p, cx.icons, v.sym.unwrap_or(Sym::Back), c.centered(b / 2, b / 2), if v.enabled { th.text2 } else { th.spento });
         }
     }
 
@@ -931,7 +935,7 @@ impl Web {
                 // Il sito in evidenza, il resto più chiaro (il lucchetto dice già https).
                 let d = display_url(u.strip_prefix("http://").unwrap_or(u));
                 let cut = d.find('/').unwrap_or(d.len());
-                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Medium);
+                let w = p.text_raw(tx, ty, th.fs, &d[..cut], th.text, Face::Ui, Weight::Regular);
                 p.text_raw(tx + w, ty, th.fs, &d[cut..], th.text3, Face::Ui, Weight::Regular);
             }
         }
@@ -944,41 +948,15 @@ impl Web {
         }
     }
 
-    /// Suggerimenti sotto la barra: segnalibri con la stella, visite con l'orologio.
-    fn draw_sugg(&mut self, cx: &mut Ctx, p: &mut Painter) {
-        let (th, f, on) = (cx.th, self.bar.r, self.bar.on);
-        self.bar.rows.clear();
-        let n = self.bar.sugg.len().min(if f.h < 30 { 4 } else { 6 });
-        if !on || n == 0 {
-            return;
-        }
-        let rh = if f.h < 30 { 30 } else { 38 };
-        let bx = Rect::new(f.x, f.b() + 4, f.w, rh * n as i32 + 8);
-        p.rrect(bx, 8, th.window);
-        p.stroke(bx, 8, 1, th.sep);
-        for (i, (u, t, mark)) in self.bar.sugg.iter().take(n).enumerate() {
-            let r = Rect::new(bx.x + 4, bx.y + 4 + i as i32 * rh, bx.w - 8, rh);
-            if self.bar.pick == Some(i) {
-                p.rrect(r, 6, th.sel_soft);
-            }
-            let k = rh * 2 / 5;
-            draw_sym(p, cx.icons, if *mark { Sym::Star } else { Sym::Clock }, Rect::new(r.x + 8, r.y + (rh - k) / 2, k, k), th.text3);
-            let (x, ty) = (r.x + 18 + k, r.y + (rh - th.fs * 5 / 4) / 2);
-            let w = p.fit_raw(x, ty, th.fs, t, th.text, r.w / 2, Face::Ui, Weight::Regular);
-            p.fit_raw(x + w + 12, ty, th.fs, display_url(u), th.text3, r.r() - x - w - 20, Face::Ui, Weight::Regular);
-            self.bar.rows.push(r);
-        }
-    }
-
     /// Telefono a tasti: un numero d'inchiostro sui primi 9 collegamenti visibili (come le pagine
     /// WAP numerate); il tasto con quel numero li apre.
     fn draw_nums(&mut self, p: &mut Painter, r: Rect, th: &Theme) {
         self.nums.clear();
-        let (z, scroll) = (self.zoom_f(), self.b.scroll());
+        let (z, v) = (self.zoom_f(), self.b.view());
         let Some(page) = self.b.tab().page.as_ref().filter(|_| self.tasti) else { return };
-        let pinned = page.pins.iter().flat_map(|p| p.links.iter().map(move |l| (l, p.dy(scroll))));
-        for (l, d) in pinned.chain(page.links.iter().map(|l| (l, 0.0))) {
-            let y = r.y + rnd((l.rect.y + d - scroll) * z);
+        for l in &page.links {
+            let d = page.shift(l.place, &v);
+            let y = r.y + rnd((l.rect.y + d.1 - v.scroll) * z);
             if y < r.y || y > r.b() - 10 || self.nums.contains(&l.href) {
                 continue;
             }
@@ -987,7 +965,7 @@ impl Web {
             }
             self.nums.push(l.href.clone());
             let k = th.fs_small + 4;
-            let c = Rect::new((r.x + rnd(l.rect.x * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
+            let c = Rect::new((r.x + rnd((l.rect.x + d.0) * z) - k / 2).max(r.x + 1), y - k / 3, k, k);
             p.rrect(c, k / 2, th.accent);
             p.text_center(c, th.fs_small - 1, &format!("{}", self.nums.len()), 0xFFFF_FFFF, Weight::Bold);
         }
@@ -998,7 +976,7 @@ impl Web {
         let z = self.zoom_f();
         if (r.w, r.h, self.zoom, self.fs) != self.vp {
             self.vp = (r.w, r.h, self.zoom, self.fs);
-            self.b.resize((r.w as f32 / z, r.h as f32 / z), &VfontMeasure);
+            self.b.resize((r.w as f32 / z, r.h as f32 / z), &SYSTEM);
             self.gen += 1;
             self.found();
             self.reveal();
@@ -1006,15 +984,19 @@ impl Web {
         let d = p.dev(r);
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
-        let sig = (self.gen ^ self.vid.1.rotate_left(16), scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
-        if sig != self.sig {
+        let inner = self.b.view().inner.iter().fold(0u32, |h, i| (h ^ i.0 as u32 ^ i.1.to_bits().rotate_left(8) ^ i.2.to_bits()).wrapping_mul(0x0100_0193));
+        let sig = (self.gen ^ inner, scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
+        let film = core::mem::take(&mut self.vid.1);
+        if sig != self.sig || film {
+            // Solo un fotogramma nuovo: il resto della pagina è già lì.
+            let draw = if sig == self.sig { Pages::films } else { Pages::page };
             self.sig = sig;
-            self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
-            (self.shot.w, self.shot.h) = (d.w, d.h);
+            if (self.shot.w, self.shot.h) != (d.w, d.h) {
+                self.shot = Bitmap::new(d.w, d.h, 0);
+            }
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd, self.anim.2);
-            self.shot.px.iter_mut().for_each(|px| *px |= 0xFF00_0000);
+            draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
         }
         p.image(&self.shot, r, 0);
         ui::scrollbar(p, r, rnd(page.height * z), r.h, rnd(scroll * z), th);
@@ -1073,48 +1055,31 @@ impl Web {
     /// sito; un clic apre la riga nella pagina accanto.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, tag: char) {
         let th = cx.th;
-        p.fill(r, th.sidebar | 0xFF00_0000);
-        p.fill(Rect::new(r.r() - 1, r.y, 1, r.h), th.sep);
         self.side_r[0] = r;
-        let seg = Rect::new(r.x + 12, r.y + 12, r.w - 24, 34);
-        p.rrect(seg, 10, fade(th.text, 18));
-        for (k, (t, l)) in [('*', "Segnalibri"), ('~', "Cronologia"), ('v', "Scaricati")].into_iter().enumerate() {
-            let c = Rect::new(seg.x + 3 + k as i32 * (seg.w - 6) / 3, seg.y + 3, (seg.w - 6) / 3, seg.h - 6);
-            if t == tag {
-                p.rrect(c, 8, th.window);
-            }
-            p.text_center(c, th.fs_small, tr(l), if t == tag { th.text } else { th.text2 }, Weight::Bold);
-            self.side_r[k + 1] = c;
-        }
+        p.fill(r, th.window);
+        let r = ui::isola(p, r, th);
+        let seg = Rect::new(r.x + 10, r.y + 10, r.w - 20, 28);
+        let ora = ['*', '~', 'v'].iter().position(|&t| t == tag).unwrap_or(0);
+        self.side_r[1..].copy_from_slice(&ui::segmenti_segni(p, Some(cx.icons), seg, &[(Sym::Star, "Segnalibri"), (Sym::Clock, "Cronologia"), (Sym::Download, "Scaricati")], ora, th));
         let all = match tag { '~' => &self.visits, 'v' => &self.got, _ => &self.marks };
         let rows: Vec<Row> = all.iter().rev().cloned().collect();
         if rows.is_empty() {
             let none = match tag { '~' => "Nessuna pagina visitata", 'v' => "Nessun file scaricato", _ => "Nessun segnalibro" };
             p.text_center(Rect::new(r.x, seg.b() + 10, r.w, 52), th.fs_small, tr(none), th.text3, Weight::Regular);
         }
-        let (top, rh) = (seg.b() + 10, 52);
-        (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top), rows.len() as i32 * rh);
+        let (top, rh) = (seg.b() + 8, gruppo::alta(th));
+        (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top - 6), rows.len() as i32 * rh);
         let old = p.clip_to(self.view_r);
         for (i, row) in rows.into_iter().enumerate() {
-            let rr = Rect::new(r.x + 8, top + i as i32 * rh - self.top, r.w - 16, rh);
-            if row.url == self.url() {
-                p.rrect(rr, 10, th.sel_soft);
-            }
-            let (ch, bg, fg) = site_tile(host(&row.url));
-            let tile = Rect::new(rr.x + 8, rr.y + 10, rh - 20, rh - 20);
-            if tag == 'v' {
-                // Un file, non un sito: tessera dell'accento col segno di Download.
-                p.rrect(tile, 8, th.accent);
-                draw_sym(p, cx.icons, Sym::Download, tile.inset(8), 0xFFFF_FFFF);
+            let rr = Rect::new(r.x + 5, top + i as i32 * rh - self.top, r.w - 10, rh);
+            let sito = host(&row.url);
+            // Un file, non un sito: la tessera col segno di Download.
+            let v = if tag == 'v' {
+                Riga::new(row.name(), format!("{} · {sito}", crate::fs::human_size(row.n as u64))).segno(Segno::Tessera(Sym::Download, th.accent))
             } else {
-                p.rrect(tile, 8, bg);
-                p.text_center(tile, tile.h / 2, &ch, fg, Weight::Bold);
-            }
-            let (tx, ty) = (tile.r() + 12, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
-            let mw = rr.r() - tx - 8;
-            p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Medium);
-            let sub = if tag == 'v' { format!("{} · {}", crate::fs::human_size(row.n as u64), host(&row.url)) } else { String::from(host(&row.url)) };
-            p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, &sub, th.text3, mw, Face::Ui, Weight::Regular);
+                Riga::new(row.name(), sito).segno(sigla(sito))
+            };
+            gruppo::riga(p, cx.icons, rr, &v.vera().scelta(row.url == self.url()), th);
             // Un file scaricato si apre dalla cartella Download, non dalla rete.
             self.cells.push((rr, if tag == 'v' { format!("file:{}", row.title) } else { row.url }));
         }
@@ -1134,7 +1099,7 @@ impl Web {
         let q = self.filter.text.to_lowercase();
         let all = if tag == '~' { &self.visits } else { &self.marks };
         let list: Vec<Row> = all.iter().rev().filter(|r| r.url.to_lowercase().contains(&q) || r.title.to_lowercase().contains(&q)).cloned().collect();
-        let rh = if tight { 52 } else { 68 };
+        let rh = gruppo::alta(th);
         let top = y + fh + if tight { 8 } else { 16 };
         (self.view_r, self.total) = (Rect::new(r.x, top, r.w, r.b() - top), list.len() as i32 * rh);
         let old = p.clip_to(self.view_r);
@@ -1148,30 +1113,13 @@ impl Web {
             };
             p.text_center(Rect::new(r.x, top, r.w, rh), th.fs, none, th.text3, Weight::Regular);
         }
+        gruppo::riquadro(p, x0, top - self.top, w, list.len() as i32, rh, th);
         for (i, row) in list.into_iter().enumerate() {
             let rr = Rect::new(x0, top + i as i32 * rh - self.top, w, rh);
             if rr.b() > top && rr.y < r.b() {
-                if self.kb == Some(i) {
-                    p.rrect(rr, 12, th.sel_soft);
-                }
-                let date = if tag == '~' { date_str(row.min, cx.now_min) } else { String::new() };
-                let dw = if date.is_empty() { 0 } else { p.text_w(th.fs_small, &date) + 16 };
-                // Tessera piena col colore e l'iniziale del sito, poi nome e indirizzo.
-                let site = host(&row.url);
-                let k = rh - 16;
-                let (ch, bg, fg) = site_tile(site);
-                let tile = Rect::new(rr.x + 8, rr.y + 8, k, k);
-                p.rrect(tile, 10, bg);
-                let cw = p.width_raw(k / 2, &ch, Face::Ui, Weight::Bold);
-                p.text_raw(tile.x + (k - cw) / 2, tile.y + k / 4 - 1, k / 2, &ch, fg, Face::Ui, Weight::Bold);
-                let (tx, ty) = (tile.r() + 14, rr.y + rh / 2 - (th.fs + th.fs_small) * 5 / 8);
-                let mw = rr.r() - tx - 12 - dw;
-                p.fit_raw(tx, ty, th.fs, row.name(), th.text, mw, Face::Ui, Weight::Bold);
-                p.fit_raw(tx, ty + th.fs * 5 / 4, th.fs_small, display_url(&row.url), th.text3, mw, Face::Ui, Weight::Regular);
-                if dw > 0 {
-                    p.text(rr.r() - dw + 4, rr.y + (rh - th.fs_small * 5 / 4) / 2, th.fs_small, &date, th.text3);
-                }
-                }
+                let v = Riga::new(row.name(), display_url(&row.url)).segno(sigla(host(&row.url))).vera().scelta(self.kb == Some(i));
+                gruppo::riga(p, cx.icons, rr, &if tag == '~' { v.fine(Fine::Dato(date_str(row.min, cx.now_min).into())) } else { v }, th);
+            }
             self.cells.push((rr, row.url));
         }
         p.restore(old);
@@ -1179,11 +1127,10 @@ impl Web {
     }
 
     fn bar_key(&mut self, k: Key, m: Mods) -> bool {
-        let n = self.bar.sugg.len();
         let b = &mut self.bar;
         match k {
             Key::Enter => {
-                let t = b.pick.and_then(|i| b.sugg.get(i)).map_or_else(|| String::from(b.text.text.trim()), |s| s.0.clone());
+                let t = String::from(b.text.text.trim());
                 if !t.is_empty() {
                     self.ask(&t);
                 }
@@ -1192,8 +1139,6 @@ impl Web {
                 b.on = false;
                 b.sugg.clear();
             }
-            Key::Down if n > 0 => b.pick = Some(b.pick.map_or(0, |i| (i + 1) % n)),
-            Key::Up if n > 0 => b.pick = b.pick.and_then(|i| i.checked_sub(1)),
             _ => {
                 let prima = b.text.text.len();
                 if !b.text.key(k, m) {
@@ -1247,20 +1192,6 @@ impl Web {
 
     /// Tasti: prima quelli di GNOME Web, poi la barra, Trova, la pagina o le caselle.
     fn key_in(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
-        if let Some((_, opts, hi, _)) = &mut self.pick {
-            let n = opts.len().max(1);
-            match k {
-                Key::Up => *hi = (*hi + n - 1) % n,
-                Key::Down => *hi = (*hi + 1) % n,
-                Key::Enter => {
-                    let k = Some(*hi);
-                    self.pick_done(cx, k);
-                }
-                Key::Esc => self.pick_done(cx, None),
-                _ => {}
-            }
-            return true;
-        }
         if let Some(id) = shortcut(k, m) {
             self.menu(cx, id);
             return true;
@@ -1278,8 +1209,10 @@ impl Web {
             if let Some(id) = u.strip_prefix("hk:").and_then(|k| k.parse().ok()) {
                 let at = self.link_rect(&u).unwrap_or(Rect::new(self.page_r.x + 8, self.page_r.y + 8, 0, 0));
                 if !self.open_pick(cx, id, at) {
-                    self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                    self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
                 }
+            } else if let Some(v) = u.strip_prefix("video:") {
+                self.live(|w| w.b.toggle_video(v));
             } else {
                 self.ask(&u);
             }
@@ -1288,13 +1221,13 @@ impl Web {
         // Campo della pagina col fuoco: le lettere vanno lì, Invio invia il modulo.
         if self.b.tab().focus.is_some() && self.view() == View::Page && !m.ctrl && !m.alt {
             match k {
-                Key::Char(c) => self.live(|w| w.b.type_text(&VfontMeasure, c.encode_utf8(&mut [0; 4]))),
-                Key::Backspace => self.live(|w| w.b.type_text(&VfontMeasure, "\u{8}")),
-                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &VfontMeasure)),
+                Key::Char(c) => self.live(|w| w.b.type_text(&SYSTEM, c.encode_utf8(&mut [0; 4]))),
+                Key::Backspace => self.live(|w| w.b.type_text(&SYSTEM, "\u{8}")),
+                Key::Enter => self.live(|w| w.b.submit_focus(&mut w.client, &SYSTEM)),
                 Key::Esc | Key::Tab => {
                     self.b.tabs[self.b.active].focus = None;
                     self.live(|w| {
-                        w.b.refresh_live(&VfontMeasure);
+                        w.b.refresh_live(&SYSTEM);
                         true
                     });
                 }
@@ -1422,6 +1355,10 @@ impl App for Web {
         }
     }
 
+    fn go(&mut self, to: &str) {
+        self.restore(to);
+    }
+
     fn keep(&self) -> Option<String> {
         let u = match &self.pending {
             Some((t, _)) if !t.is_empty() => t.as_str(),
@@ -1502,21 +1439,19 @@ impl App for Web {
             p.fill(Rect::new(r.x, row.b() - 1, r.w, 1), th.sep);
             self.draw_row(cx, p, row.inset_xy(8, 0), focus);
         }
-        self.draw_sugg(cx, p);
         // Niente riga in fondo: il collegamento sotto il puntatore, il caricamento o il conto di
         // Trova in un cartellino sull'angolo della pagina, solo quando servono.
-        if !self.stat.is_empty() && (self.hover.as_ref().is_some_and(|u| !u.starts_with("hk:")) || self.pending.is_some() || self.find.is_some()) {
+        if !self.stat.is_empty() && (self.over().is_some() || self.pending.is_some() || self.find.is_some()) {
             let fs = th.fs_small;
             let w = (p.text_w(fs, &self.stat) + 20).min(body.w / 2);
             let c = Rect::new(body.x + 8, body.b() - fs * 2 - 8, w, fs * 2);
             p.rrect(c, c.h / 2, th.text);
-            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Medium);
+            p.text_fit(c.x + 10, c.y + (c.h - fs * 5 / 4) / 2, fs, &self.stat, th.window, w - 20, Weight::Regular);
         }
         if let Some(t) = &self.toast {
-            self.toast_r = ui::toast(p, body, t.0, th);
+            self.toast_r = ui::biglietto(p, body, t.0, true, th);
         }
         self.draw_shield(cx, p, th);
-        self.draw_pick(p, th);
         if let Some(pd) = self.pending.as_mut().filter(|pd| pd.1 == 1) {
             pd.1 = 2;
         }
@@ -1524,16 +1459,12 @@ impl App for Web {
     }
 
     fn campi(&mut self) -> Vec<&mut TextField> {
-        if self.pick.is_some() || self.shield.open {
+        if self.shield.open {
             return Vec::new();
         }
         [&mut self.bar.text, &mut self.filter].into_iter().chain(self.find.as_mut().map(|f| &mut f.text)).collect()
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
-        if let Some((_, opts, _, r)) = &self.pick {
-            let k = r.contains(x, y).then(|| ((y - r.y - 4) / cx.th.row_h).clamp(0, opts.len() as i32 - 1) as usize);
-            return self.pick_done(cx, k);
-        }
         if self.shield.open {
             let hit = self.shield.rows.iter().position(|r| r.contains(x, y));
             if let (true, Some(i)) = (self.shield.r.contains(x, y), hit) {
@@ -1574,10 +1505,6 @@ impl App for Web {
             return;
         }
         let open = |w: &mut Web, cx: &mut Ctx, u: String| if m.ctrl { cx.reqs.push(Req::Tab(AppKind::Browser, u)) } else { w.ask(&u) };
-        if let Some(i) = self.bar.rows.iter().position(|r| r.contains(x, y)).filter(|_| self.bar.on) {
-            let u = self.bar.sugg[i].0.clone();
-            return open(self, cx, u);
-        }
         if let Some(i) = self.find.as_ref().and_then(|f| f.r.iter().position(|r| r.contains(x, y))) {
             self.bar.on = false;
             match i {
@@ -1605,9 +1532,13 @@ impl App for Web {
                 if self.open_pick(cx, id, at) {
                     return;
                 }
-                return self.live(|w| w.b.activate(&mut w.client, &VfontMeasure, id));
+                return self.live(|w| w.b.activate(&mut w.client, &SYSTEM, id));
             }
             self.b.tabs[self.b.active].focus = None;
+            // Un filmato parte e si ferma, col suo suono.
+            if let Some(v) = u.strip_prefix("video:") {
+                return self.live(|w| w.b.toggle_video(v));
+            }
             open(self, cx, u);
         }
     }
@@ -1620,17 +1551,19 @@ impl App for Web {
         }
         if self.bar.r.contains(x, y) && !self.bar.star.contains(x, y) {
             Cursor::Text
-        } else if self.hover.is_some() || self.bar.star.contains(x, y) || self.cells.iter().any(|c| c.0.contains(x, y)) {
+        } else if self.hover.is_some() {
             Cursor::Hand
         } else {
             Cursor::Arrow
         }
     }
 
-    fn wheel(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, d: i32) {
-        if self.view() == View::Page && !self.side_r[0].contains(_x, _y) {
-            self.b.scroll_by(-d as f32 * SCROLL_LINE);
-            self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        if self.view() == View::Page && !self.side_r[0].contains(x, y) {
+            let (px, py) = self.at_page(x, y);
+            if !self.b.wheel(px, py, 0.0, -d as f32 * SCROLL_LINE) {
+                self.slim = d < 0 && self.b.scroll() > 0.0 || (self.slim && d == 0);
+            }
         } else {
             self.top = (self.top - d * 40).clamp(0, (self.total - self.view_r.h).max(0));
         }
@@ -1644,11 +1577,20 @@ impl App for Web {
 
     fn background(&mut self, bg: bool) {
         self.bg.0 = bg;
+        if bg {
+            self.b.rest_videos();
+        }
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
         self.sync_store(cx);
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
+        // Cambiata la preferenza di rete: le connessioni tenute aperte sono su schede scelte prima.
+        let via = crate::vie::get(crate::vie::BROWSER);
+        if self.via != via {
+            self.via = via;
+            self.client.close_idle();
+        }
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
         // Animazioni CSS: un fotogramma ogni 50 ms finché durano, solo a scheda davanti.
@@ -1667,13 +1609,27 @@ impl App for Web {
         // Video: fotogrammi nuovi solo a scheda davanti (al più un salto di 200 ms).
         let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
         self.vid.0 = cx.now_ms;
-        if !self.bg.0 && dt > 0 && self.b.play(dt) {
-            self.vid.1 = self.vid.1.wrapping_add(1);
+        // Tornando a una pagina coi filmati, che lasciandola si erano chiusi.
+        if !self.bg.0 && self.pending.is_none() && self.b.videos_left() {
+            self.b.wake_videos(&mut self.client, &SYSTEM);
             redraw = true;
         }
-        // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
-        if !self.bg.0 && cx.media.sound.len() < 96_000 {
-            self.b.sound(&mut cx.media.sound);
+        if !self.bg.0 && dt > 0 && self.b.play(dt) {
+            self.vid.1 = true;
+            redraw = true;
+        }
+        // Il suono del video lo fa il sistema, e le immagini vanno al tempo della scheda.
+        match self.b.suona().filter(|_| !self.bg.0) {
+            Some(v) => {
+                if self.nastro.0 != v.src {
+                    self.nastro = (v.src.clone(), Nastro::default());
+                }
+                if let Stato::Qui(ms) = self.nastro.1.passo(v.audio.as_mut(), v.pos, true, dt, |s| s.and_then(voce_di)) {
+                    v.segui(ms);
+                    self.nastro.1.a(v.pos);
+                }
+            }
+            None => self.nastro = Default::default(),
         }
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
@@ -1706,7 +1662,7 @@ impl App for Web {
             Some(2) => {
                 match self.pending.take().map(|p| p.0).unwrap_or_default() {
                     t if t.is_empty() => {
-                        self.b.reload(&mut self.client, &VfontMeasure);
+                        self.b.reload(&mut self.client, &SYSTEM);
                         self.moved(false);
                     }
                     t => self.go(&t),
@@ -1719,8 +1675,12 @@ impl App for Web {
         redraw
     }
 
+    fn chiede(&mut self) -> Option<Chiede> {
+        self.voci.take()
+    }
+
     fn typing(&self) -> bool {
-        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some() || self.pick.is_some()
+        self.bar.on || self.find.is_some() || self.view() != View::Page || self.b.tab().focus.is_some()
     }
 
     fn claims(&self, k: Key, m: Mods) -> bool {
@@ -1806,7 +1766,7 @@ impl App for Web {
         self.bar.on = false;
         let on = self.link_at(x, y).or_else(|| self.cells.iter().find(|c| c.0.contains(x, y)).map(|c| c.1.clone()));
         if let Some(u) = on {
-            self.target = u;
+            self.target = u.strip_prefix("video:").map(String::from).unwrap_or(u);
             let mut v = vec![
                 MenuItem::new("Apri il collegamento", "", LINK),
                 MenuItem::new("Apri in una nuova scheda", "Ctrl clic", LINK_TAB).sym(Sym::Tabs),
@@ -1824,6 +1784,11 @@ impl App for Web {
         Some(v)
     }
 
+    /// Sotto la barra: segnalibri con la stella, visite con l'orologio.
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        let voci = self.bar.sugg.iter().map(|(u, t, stella)| Suggerito { prima: Prima::Segno(if *stella { Sym::Star } else { Sym::Clock }), testo: t.clone(), coda: display_url(u).into() }).collect();
+        self.bar.on.then_some(Suggeriti { sotto: self.bar.r, id: SUGG, primo: false, voci })
+    }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut marks = vec![self.mark_item(), MenuItem::new("Mostra i segnalibri", "Ctrl Alt D", SHOW_MARKS)];
         let mut hist: Vec<MenuItem> = self.nav().into_iter().take(2).collect();
@@ -1874,12 +1839,18 @@ impl App for Web {
     }
 
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
-        let m = &VfontMeasure;
+        let m = &SYSTEM;
         let page = self.view() == View::Page;
         let pick = |rows: &[Row], base: u16| rows.iter().rev().nth(id.wrapping_sub(base) as usize).map(|r| r.url.clone());
         match id {
             BACK if self.b.back(m) => self.moved(false),
             FWD if self.b.forward(m) => self.moved(false),
+            PICK.. => self.pick_done(cx, (id - PICK) as usize),
+            SUGG.. => {
+                if let Some(s) = self.bar.sugg.get((id - SUGG) as usize).map(|s| s.0.clone()) {
+                    self.ask(&s);
+                }
+            }
             RELOAD if page => self.pending = Some((String::new(), 0)),
             GO_HOME => self.go(HOME),
             TAB => cx.reqs.push(Req::Tab(AppKind::Browser, String::new())),

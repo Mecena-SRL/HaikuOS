@@ -5,6 +5,7 @@ use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::gruppo::{self, Riga};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
@@ -46,10 +47,10 @@ const BIGGER: u16 = 1511;
 const SMALLER: u16 = 1512;
 const NORMAL: u16 = 1513;
 const CLEAR: u16 = 1514;
+const SIDE: u16 = 1515;
 /// Aree: 0-6 le famiglie, poi le frecce della finestra stretta e i pulsanti di misura.
 const PREV: u16 = 20;
 const NEXT: u16 = 21;
-const ROW_H: i32 = 52;
 const BAR_H: i32 = 44;
 const SAID: u32 = 2200;
 
@@ -66,6 +67,9 @@ pub struct FontsView {
     /// La famiglia scelta va resa visibile nell'elenco al prossimo disegno.
     reveal: bool,
     wide: bool,
+    /// Barra laterale: chiusa dal suo tasto; aperta sopra il contenuto, nel foglio stretto.
+    chiusa: bool,
+    sopra: bool,
     list: Rect,
     hits: Hits,
     said: Option<u32>,
@@ -73,7 +77,18 @@ pub struct FontsView {
 
 impl FontsView {
     pub fn new() -> FontsView {
-        FontsView { sel: 0, size: NORMAL_SIZE, test: String::new(), scroll: 0, total: 0, view: 0, barra: Lato::default(), reveal: false, wide: true, list: Rect::new(0, 0, 0, 0), hits: Hits::default(), said: None }
+        FontsView { sel: 0, size: NORMAL_SIZE, test: String::new(), scroll: 0, total: 0, view: 0, barra: Lato::default(), reveal: false, wide: true, chiusa: false, sopra: false, list: Rect::new(0, 0, 0, 0), hits: Hits::default(), said: None }
+    }
+
+    /// L'elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
+    fn elenco(&mut self, cx: &mut Ctx, p: &mut Painter, l: Rect) {
+        self.list = l;
+        if core::mem::take(&mut self.reveal) {
+            self.barra.mostra = Some(self.sel as u16);
+        }
+        let grande = cx.th.fs + 3;
+        let els: Vec<El> = FAMS.iter().enumerate().map(|(i, f)| El::Voce(Voce::new(i as u16, Segno::No, f.name, i == self.sel).sotto(f.role.into(), false).carattere(f.face, grande))).collect();
+        self.barra.righe(cx, p, l.y + 6, &els);
     }
 
     fn pick(&mut self, i: usize) {
@@ -145,23 +160,14 @@ impl App for FontsView {
         self.hits.clear();
         self.view = r.h;
         self.wide = crate::stile::lato_a_fianco(r.w);
-        let det = if self.wide {
-            let (l, d) = r.split_left(ui::LATO);
-            // Elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
+        self.sopra &= !self.wide;
+        self.list = Rect::default();
+        self.barra.togli();
+        let (l, det) = r.split_left(ui::larghi(p, r.w, [self.wide && !self.chiusa, false])[0]);
+        if !l.is_empty() {
             let l = self.barra.isola(p, l, &th);
-            self.list = l;
-            if self.reveal {
-                self.barra.mostra = Some(self.sel as u16);
-                self.reveal = false;
-            }
-            let els: Vec<El> = FAMS.iter().enumerate().map(|(i, f)| El::Voce(Voce::new(i as u16, Segno::No, f.name, i == self.sel).sotto(f.role.into(), false).carattere(f.face, th.fs + 3))).collect();
-            self.barra.righe(cx, p, l.y + 6, &els);
-            d
-        } else {
-            self.list = Rect::new(0, 0, 0, 0);
-            self.barra.togli();
-            r
-        };
+            self.elenco(cx, p, l);
+        }
         let top = det.y + if self.wide { 0 } else { BAR_H };
         let view = Rect::new(det.x, top, det.w, det.b() - top);
         self.scroll = self.scroll.clamp(0, (self.total - view.h).max(0));
@@ -181,7 +187,7 @@ impl App for FontsView {
         let pad = 14;
         let iw = colw - 2 * pad;
         // Prova: quel che si scrive, alla misura scelta; se nulla, una frase d'esempio.
-        p.text(x + 4, y, th.fs_small, tr("Prova"), th.text2);
+        let tw = ui::occhiello(p, x + 4, y, colw, "Prova", &th) + 12;
         let (bw, by) = (34, y - 6);
         let (minus, plus) = (Rect::new(x + colw - 2 * bw - 6, by, bw, 26), Rect::new(x + colw - bw, by, bw, 26));
         p.text_raw(minus.x - 52, y, th.fs_small, &format!("{} px", SIZES[self.size]), th.text3, Face::Ui, Weight::Regular);
@@ -192,7 +198,6 @@ impl App for FontsView {
         }
         if self.test.is_empty() {
             let hint = tr("scrivi per cambiare il testo");
-            let tw = p.text_w(th.fs_small, "Prova") + 12;
             p.text_fit(x + 4 + tw, y, th.fs_small, hint, th.text3, (minus.x - 60 - x - 4 - tw).max(0), Weight::Regular);
         }
         y += 28;
@@ -203,8 +208,7 @@ impl App for FontsView {
         lines(p, card.x + pad, card.y + pad - 3, iw, SIZES[self.size], txt, th.text, f.face, true);
         y = card.b() + 18;
         // Alfabeto e cifre.
-        p.text(x + 4, y, th.fs_small, tr("Alfabeto"), th.text2);
-        y += th.fs_small + 8;
+        y = gruppo::titolo(p, x, y, colw, "Alfabeto", &th);
         let px = if colw < 300 { 16 } else { 22 };
         let abc = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789 .,;:!?&@€%()"];
         let hh = abc.iter().fold(0, |y, s| lines(p, 0, y, iw, px, s, 0, f.face, false));
@@ -216,8 +220,7 @@ impl App for FontsView {
         }
         y = card.b() + 18;
         // Misure.
-        p.text(x + 4, y, th.fs_small, tr("Misure"), th.text2);
-        y += th.fs_small + 8;
+        y = gruppo::titolo(p, x, y, colw, "Misure", &th);
         let sample = say("Quel fez sghembo copre davanti.", "The quick brown fox jumps over the lazy dog.");
         let sizes: &[i32] = if colw < 300 { &[12, 18, 28] } else { &[12, 18, 24, 36] };
         let lw = 34;
@@ -232,21 +235,8 @@ impl App for FontsView {
         y = card.b() + 18;
         // Che contiene.
         let found: Vec<&str> = SCRIPTS.iter().filter(|s| p.fonts.as_ref().is_some_and(|fo| fo.covers(f.face, s.1))).map(|s| tr(s.0)).collect();
-        let rows = [("Si usa per", String::from(tr(f.uso))), ("Contiene", found.join(", ")), ("Licenza", String::from("SIL Open Font License 1.1"))];
-        let lw = (colw * 28 / 100).max(88);
-        let hs: Vec<i32> = rows.iter().map(|r| lines(p, 0, 0, iw - lw, th.fs, &r.1, 0, Face::Ui, false) + 14).collect();
-        let card = Rect::new(x, y, colw, hs.iter().sum());
-        ui::group(p, card, &th);
-        let mut ry = card.y;
-        for (i, (r, h)) in rows.iter().zip(&hs).enumerate() {
-            if i > 0 {
-                p.rrect(Rect::new(card.x + 12, ry, card.w - 24, 1), 0, th.sep);
-            }
-            p.text_fit(card.x + pad, ry + 7, th.fs_small.max(th.fs - 1), tr(r.0), th.text2, lw - 8, Weight::Regular);
-            lines(p, card.x + pad + lw, ry + 7, iw - lw, th.fs, &r.1, th.text, Face::Ui, true);
-            ry += h;
-        }
-        y = card.b() + 22;
+        let v = [Riga::dato("Si usa per", tr(f.uso)), Riga::dato("Contiene", found.join(", ")), Riga::dato("Licenza", "SIL Open Font License 1.1")];
+        y = gruppo::righe(p, cx.icons, (x, y, colw), &v, &th).1 + 4;
         self.total = y + self.scroll - top;
         p.restore(old);
         ui::scrollbar(p, view, self.total, view.h, self.scroll, &th);
@@ -260,17 +250,26 @@ impl App for FontsView {
                 let b = Rect::new(if i == 0 { bar.x + 4 } else { bar.r() - 44 }, bar.y, 40, BAR_H);
                 let on = if i == 0 { self.sel > 0 } else { self.sel + 1 < FAMS.len() };
                 let (cx0, cy, d) = (b.cx(), b.cy(), if i == 0 { -1 } else { 1 });
-                let c = if on { th.text } else { th.text3 };
+                let c = if on { th.text } else { th.spento };
                 p.line(cx0 - 3 * d, cy - 7, cx0 + 3 * d, cy, 36, c);
                 p.line(cx0 + 3 * d, cy, cx0 - 3 * d, cy + 7, 36, c);
                 self.hits.area(b, id);
             }
         }
+        if self.sopra {
+            let (_, l) = ui::sopra(p, r, 0, &th);
+            self.barra.sul(l);
+            self.elenco(cx, p, l);
+        }
         if self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID) {
-            ui::notice(p, r, tr("Nome copiato"), &th);
+            ui::biglietto(p, r, tr("Nome copiato"), false, &th);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+        // Aperta sopra: la riga sceglie, fuori si chiude.
+        if core::mem::take(&mut self.sopra) {
+            return self.pick(self.barra.hit(x, y).map_or(self.sel, usize::from));
+        }
         match self.hits.at(x, y).or(self.barra.hit(x, y)) {
             Some(i) if (i as usize) < FAMS.len() => self.pick(i as usize),
             Some(PREV) => self.pick(self.sel.saturating_sub(1)),
@@ -310,6 +309,7 @@ impl App for FontsView {
             Key::Backspace => {
                 self.test.pop();
             }
+            Key::Esc if self.sopra => self.sopra = false,
             Key::Esc if !self.test.is_empty() => self.test.clear(),
             Key::Left => self.pick(self.sel.saturating_sub(1)),
             Key::Right => self.pick(self.sel + 1),
@@ -340,8 +340,12 @@ impl App for FontsView {
                 MenuItem::new("Misura predefinita", "Ctrl 0", NORMAL).enabled(self.size != NORMAL_SIZE),
                 MenuItem::sep(),
                 MenuItem::new("Cancella la prova", "Esc", CLEAR).enabled(!self.test.is_empty()),
+                MenuItem::new("Barra laterale", "F9", SIDE).on(if self.wide { !self.chiusa } else { self.sopra }),
             ],
         )]
+    }
+    fn lati(&self) -> [Option<(u16, bool)>; 3] {
+        [Some((SIDE, if self.wide { !self.chiusa } else { self.sopra })), None, None]
     }
     fn head(&self) -> Vec<MenuItem> {
         vec![MenuItem::new("Copia il nome", "", COPY).sym(Sym::Copy)]
@@ -356,6 +360,8 @@ impl App for FontsView {
             SMALLER => self.size = self.size.saturating_sub(1),
             NORMAL => self.size = NORMAL_SIZE,
             CLEAR => self.test.clear(),
+            SIDE if self.wide => self.chiusa = !self.chiusa,
+            SIDE => self.sopra = !self.sopra,
             _ => {}
         }
     }

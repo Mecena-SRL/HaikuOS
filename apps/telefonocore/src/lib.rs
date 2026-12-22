@@ -24,7 +24,7 @@ pub use haiku_phonecore::contacts::{Book, Contact};
 pub use haiku_phonecore::phone::{CallState, Phone};
 pub use haiku_phonecore::telephony::{Event, Modem, SimModem};
 use haiku_testo::{canc, K_PAROLA, K_TUTTO};
-pub use haiku_testo::{Metrics, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_FONT, SYS_WHEEL};
+pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_LEFT, K_MENU, K_RIGHT, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Com'è andata: fatta, ricevuta, persa, filtrata dall'assistente, messaggio in segreteria, fermata
 /// (numero bloccato o spam: non ha squillato).
@@ -122,7 +122,6 @@ pub(crate) enum Hit {
     Pref(usize),
     Trovato(usize),
     Filtro(u8),
-    Cerca,
     Prot,
     Fab,
     Cifra(char),
@@ -301,10 +300,14 @@ pub fn quando(f: &str, now: u32) -> Option<u32> {
 pub struct Telefono {
     pub ph: Phone<SimModem>,
     pub m: Metrics,
+    posti: Posti,
     /// Minuti dal 2000 (ora del posto) e secondi che corrono: li dà chi ospita (`tick`).
     pub now: u32,
     pub sec: u32,
     pub log: Vec<Chiamata>,
+    /// Le chiamate appena tolte e il loro posto, finché si può annullare; e quante volte finora.
+    tolte: Vec<(usize, Chiamata)>,
+    fatti: u8,
     pub spam: Vec<Spam>,
     pub bloccati: Vec<String>,
     /// Protezione: filtra gli sconosciuti, blocca il sospetto spam, avvisa l'altra persona quando
@@ -351,9 +354,12 @@ impl Telefono {
         Telefono {
             ph: Phone::new(SimModem::new()),
             m: Metrics::default(),
+            posti: Posti::lato(1000),
             now: 0,
             sec: 0,
             log: Vec::new(),
+            tolte: Vec::new(),
+            fatti: 0,
             spam: Vec::new(),
             bloccati: Vec::new(),
             filtra: true,
@@ -390,6 +396,11 @@ impl Telefono {
             ..1000 => 2,
             _ => 3,
         }
+    }
+
+    /// Le viste a sinistra solo sulla scrivania; altrove i filtri stanno sopra l'elenco.
+    pub(crate) fn posti(&self) -> Posti {
+        self.posti.se(self.forma() == 3)
     }
 
     pub fn chi(&self, num: &str) -> Option<&Contact> {
@@ -745,10 +756,16 @@ impl Telefono {
         true
     }
 
+    fn cerca(&mut self, su: bool) {
+        self.finding = su;
+        if su {
+            self.pagina = Pagina::Chiamate;
+        }
+    }
+
     fn cancella(&mut self, b: u32) {
-        if self.finding || !self.find.is_empty() {
+        if self.finding {
             canc(&mut self.find, b);
-            self.finding = !self.find.is_empty();
             self.refresh();
         } else if self.cur.is_none() && !self.ph.dial_buf.is_empty() {
             self.ph.backspace();
@@ -814,9 +831,24 @@ impl Telefono {
     }
 
     pub fn elimina(&mut self) {
-        let Some(i) = self.sel.take().filter(|&i| i < self.log.len()) else { return };
-        self.log.remove(i);
-        self.pagina = Pagina::Chiamate;
+        if let Some(i) = self.sel.filter(|&i| i < self.log.len()) {
+            self.togli(i, 1);
+        }
+    }
+
+    /// Toglie dalla cronologia la chiamata `j` e le altre perse della sua riga (`n` in tutto); Annulla le rimette.
+    fn togli(&mut self, j: usize, n: u32) {
+        let num = self.log[j].num.clone();
+        let v: Vec<usize> = (0..=j).rev().filter(|&i| i == j || self.log[i].num == num && self.log[i].esito == Esito::Persa).take(n as usize).collect();
+        self.tolte = v.into_iter().map(|i| (i, self.log.remove(i))).collect();
+        (self.sel, self.pagina, self.fatti) = (None, Pagina::Chiamate, self.fatti.wrapping_add(1));
+        self.cambiato();
+    }
+
+    fn rimetti(&mut self) {
+        for (i, c) in core::mem::take(&mut self.tolte).into_iter().rev() {
+            self.log.insert(i.min(self.log.len()), c);
+        }
         self.cambiato();
     }
 
@@ -856,12 +888,21 @@ impl Telefono {
         self.dirty = true;
     }
 
-    fn click(&mut self, x: i32, y: i32) {
+    fn click(&mut self, x: i32, y: i32, k: u32) {
         let (r, h) = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).copied().unwrap_or(([0; 4], Hit::Nulla));
-        if h != Hit::Cerca {
-            self.finding = false;
-        }
+        self.finding = false;
         match h {
+            // Tirata di lato: a destra chiama, a sinistra se ne va.
+            Hit::Riga(i) if k & K_ALT != 0 => {
+                if let Some(&(j, n)) = self.rows.get(i) {
+                    if k & K_CTRL != 0 {
+                        self.togli(j, n);
+                    } else {
+                        let num = self.log[j].num.clone();
+                        self.chiama(&num);
+                    }
+                }
+            }
             Hit::Riga(i) => {
                 if let Some(&(j, _)) = self.rows.get(i) {
                     self.apri_scheda(j);
@@ -883,7 +924,6 @@ impl Telefono {
                 (self.filtro, self.pagina) = (f, Pagina::Chiamate);
                 self.refresh();
             }
-            Hit::Cerca => self.finding = true,
             Hit::Prot => self.pagina = Pagina::Protezione,
             Hit::Fab => self.apri_tastiera(),
             Hit::Cifra(c) => self.cifra(c),
@@ -924,14 +964,18 @@ impl Telefono {
 
     /// Un messaggio dalla scrivania o dal kernel: `None` se non lo usa, `Some(true)` se c'è da salvare.
     pub fn key(&mut self, k: u32) -> Option<bool> {
+        self.posti = self.posti();
+        if self.posti.key(k, &self.m) {
+            return Some(false);
+        }
         let used = if k & K_SYS != 0 {
-            let f = |s: u32, n: u32| (k >> s & n) as i32;
-            if k & SYS_WHEEL != 0 {
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                self.cerca(k & 1 != 0);
+            } else if k & SYS_WHEEL != 0 {
                 self.wheel(k as u8 as i8 as i32);
-            } else if k & SYS_FONT != 0 {
-                (self.m.adv64, self.m.lh, self.m.fs) = (f(12, 0xFFF), f(6, 63), f(0, 63));
             } else {
-                (self.m.w, self.m.h) = (f(12, 0xFFF), f(0, 0xFFF));
+                self.m.misura(k);
             }
             true
         } else {
@@ -940,7 +984,7 @@ impl Telefono {
                 return self.menu(k as u16);
             }
             if k & K_CLICK != 0 {
-                self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+                self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k);
                 true
             } else {
                 self.press(k)
@@ -964,11 +1008,12 @@ impl Telefono {
             (_, Some('l')) if ctrl => self.comando(2),
             (_, Some('r')) if ctrl => self.comando(3),
             (_, Some('h')) if ctrl => self.comando(4),
-            (_, Some('f')) if ctrl => self.finding = true,
+            (_, Some('f')) if ctrl => self.cerca(true),
             (_, Some('b')) if ctrl => self.blocca(),
+            (_, Some('z')) if ctrl => self.rimetti(),
             _ if ctrl || k & K_ALT != 0 => return false,
             (_, Some(c)) if (c.is_ascii_digit() || matches!(c, '*' | '#' | '+')) && !self.finding => self.cifra(c),
-            (_, Some(c)) if !call => {
+            (_, Some(c)) if !call || self.finding => {
                 (self.finding, self.pagina) = (true, Pagina::Chiamate);
                 self.find.push(c);
                 self.refresh();
@@ -998,12 +1043,13 @@ impl Telefono {
         match id {
             1 => self.apri_tastiera(),
             2 => self.verde(),
-            3 => self.finding = true,
+            3 => self.cerca(true),
             4 => self.pagina = Pagina::Protezione,
             5 => self.pagina = Pagina::Bloccati,
             6 => self.blocca(),
             7 => self.segnala(),
             8 => self.elimina(),
+            9 => self.rimetti(),
             10..=14 => {
                 (self.filtro, self.pagina) = ((id - 10) as u8, Pagina::Chiamate);
                 self.refresh();

@@ -125,7 +125,8 @@ fn puts_raw(s: &str) {
 }
 
 /// Righe dei driver che sullo schermo UEFI non si vedrebbero (niente VGA testo, niente seriale sui
-/// Mac, PC con UEFI): `[bce]`, `[ok] Apple`, `[nv]`, `[ok] NVIDIA`. `main` le mostra prima della scrivania.
+/// Mac, PC con UEFI): `[bce]`, `[ok] Apple`, e gli errori di `[intel]`, `[amd]`, `[nvidia]` e dello schermo.
+/// `main` le mostra prima della scrivania.
 static mut LINE: ([u8; 96], usize) = ([0; 96], 0);
 static mut KEPT: ([u8; 1536], usize) = ([0; 1536], 0);
 
@@ -140,7 +141,7 @@ fn keep(b: u8) {
         return;
     }
     let l = &line.0[..line.1];
-    if [&b"[bce]"[..], b"[ok] Apple", b"[nv]", b"[ok] NVIDIA"].iter().any(|p| l.starts_with(p)) && kept.1 + l.len() < kept.0.len() {
+    if [&b"[bce]"[..], b"[ok] Apple", b"[intel]", b"[amd]", b"[nvidia]", b"[mk] schermo: errore"].iter().any(|p| l.starts_with(p)) && kept.1 + l.len() < kept.0.len() {
         kept.0[kept.1..kept.1 + l.len()].copy_from_slice(l);
         kept.0[kept.1 + l.len()] = b'\n';
         kept.1 += l.len() + 1;
