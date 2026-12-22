@@ -5,7 +5,8 @@ Estende [recompiler-compat-layer.md](recompiler-compat-layer.md) (strade A/B/C, 
 
 ## 0. Installare un'app Linux (22/12/2026)
 
-`apt install htop` nel Terminale, il nome scritto nella finestra Installa, o un file `.deb` aperto. In ogni caso:
+`apt install htop` nel Terminale, il nome (o un link GitHub) scritto nella finestra Installa, o un file `.deb`, `.rpm` o `.sh` aperto
+(doppio clic, o `apt install ./file`). In ogni caso:
 
 1. **L'officina** (`apps/officina`, 800 KB, un nostro programma Linux) gira **nel layer, isolata come gli altri**. Legge
    l'elenco di Ubuntu 24.04, ne controlla la firma (chiave dell'archivio fissata dentro), trova le dipendenze, chiede,
@@ -34,6 +35,19 @@ compila senza rete**. Compilati, installati e avviati sul banco di prova: cmatri
 
 **Non si compila (e lo dice):** librerie, programmi con le finestre, siti e servizi, app per telefono, moduli del kernel, Docker,
 progetti Python, TypeScript, Java e simili senza un programma pronto. tmux si compila ma non parte: usa socket Unix con nome.
+
+**Pacchetti Fedora** (`apps/officina/src/rpm.rs`): intestazione e archivio cpio letti da noi, impronta controllata, script non eseguiti.
+Le librerie che mancano sono quelle di **Ubuntu**, trovate dal loro nome (`DT_NEEDED`): un archivio solo per tutte le app. Provati con
+pacchetti veri di Amazon Linux, che viene da Fedora: htop, nano, mc, lynx, zsh, jq, sqlite, cowsay diventano app. Si rifiuta, dicendo
+perché: chi vuole una glibc più nuova della 2.39, chi è scritto in Python (vuole quello di Fedora), chi è solo un pezzo di un
+programma (`vim-enhanced` senza `vim-common`), chi usa una libreria che Ubuntu non ha.
+
+**Installer `.sh`** (`cantiere.rs`, `installa`): lo script gira nel cantiere, un Ubuntu appena nato con gli attrezzi comuni, dove si crede
+amministratore (`unshare(CLONE_NEWUSER)`: `id -u` dà 0, fuori non cambia niente). Poi si guarda cosa c'è di nuovo sul disco e **solo
+quello** entra nell'app, coi comandi trovati nelle cartelle `bin`. `sudo` esegue e basta; `apt-get install x` segna `x`, che entra nell'app
+dall'archivio firmato. La scheda dice che siti nomina. Provati: uno che scarica, uno che si apre da solo (makeself), uno che
+chiede pacchetti. **Non va** chi fa domande senza un'opzione per saltarle, chi installa servizi, chi vuole poi scrivere nella sua
+stessa cartella (rustup, conda): l'app è in sola lettura.
 
 **Dipendenze:** ogni app porta dentro le sue, quindi non esistono versioni che si accumulano o si rompono a vicenda. Il
 doppione costa poco: le librerie stanno nel file a multipli di 64 KB e Kintsugi tiene una volta sola i blocchi uguali

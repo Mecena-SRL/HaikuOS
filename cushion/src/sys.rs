@@ -1038,7 +1038,7 @@ impl Session {
             // `vfork`: il padre è fermo, quindi la memoria si presta invece di copiarla.
             let lent = flags & 0x4100 == 0x4100;
             let (mem, space) = if lent { (core::mem::take(&mut p.mem), core::mem::replace(&mut p.space, u32::MAX)) } else { (p.mem.fork(), u32::MAX) };
-            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone };
+            let mut q = Proc { win: None, pid: tid, parent: me, group: p.group, space, mem, fds: p.fds.clone(), cwd: p.cwd, exe: p.exe, name: p.name.clone(), args: p.args.clone(), umask: p.umask, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: p.actions.clone(), zombie: None, vfork: (flags & 0x4000 != 0).then_some(me), lent, shared: Vec::new(), born: now, ran: 0, alone: p.alone, root: p.root };
             if flags & 0x1000000 != 0 {
                 q.mem.write(ctid, &(tid as u32).to_le_bytes())?;
             }
@@ -1588,10 +1588,11 @@ impl Session {
             186 => Ok(self.tasks[t].tid as u64),
             // Il primo processo ha per padre chi lo ha avviato, che non è `init` (1): chi legge 1 si crede orfano e si chiude.
             110 => Ok(if self.tasks[t].pid == self.root { self.root - 1 } else { self.p(t)?.parent } as u64),
-            102 | 104 | 107 | 108 | 122 | 123 => Ok(UID),
+            102 | 104 | 107 | 108 | 122 | 123 => Ok(if self.p(t)?.root { 0 } else { UID }),
             118 | 120 => {
+                let u = if self.p(t)?.root { 0 } else { UID as u32 };
                 for x in &a[..3] {
-                    self.m(t)?.write(*x, &(UID as u32).to_le_bytes())?;
+                    self.m(t)?.write(*x, &u.to_le_bytes())?;
                 }
                 Ok(0)
             }
@@ -1696,10 +1697,11 @@ impl Session {
             }
             92..=94 | 260 => Ok(0),
             95 => Ok(core::mem::replace(&mut self.p(t)?.umask, a[0] & 0o777)),
-            // `unshare`: solo una rete tutta sua, cioè nessuna.
+            // `unshare`: una rete tutta sua, cioè nessuna, e utenti suoi, dove è l'amministratore.
             272 => {
-                self.p(t)?.alone |= a[0] == 0x4000_0000;
-                if a[0] & !0x4000_0000 == 0 { Ok(0) } else { Err(Halt::E(EPERM)) }
+                let p = self.p(t)?;
+                (p.alone, p.root) = (p.alone || a[0] & 0x4000_0000 != 0, p.root || a[0] & 0x1000_0000 != 0);
+                if a[0] & !0x5000_0000 == 0 { Ok(0) } else { Err(Halt::E(EPERM)) }
             }
             96 => {
                 let n = w.real + now;

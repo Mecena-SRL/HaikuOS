@@ -225,6 +225,8 @@ pub(crate) struct Proc {
     ran: u64,
     /// Lui e i suoi figli non vedono la rete (`unshare`).
     alone: bool,
+    /// Si crede l'amministratore (`unshare(CLONE_NEWUSER)`): nel suo mondo lo è, fuori non cambia niente.
+    root: bool,
 }
 
 #[derive(Clone)]
@@ -329,7 +331,7 @@ impl Session {
         let io = term(false);
         let fds = [io.clone(), io, term(true)].map(|open| Some(Fd { open, cloexec: false })).into();
         let pid = s.pid();
-        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, lent: false, shared: Vec::new(), born: (w.mono)(), ran: 0, alone: false });
+        s.procs.insert(pid, Proc { win: img.win, pid, parent: 1, group: pid, space, mem: img.mem, fds, cwd, exe: img.exe, name: img.name, args: img.args, umask: 0o22, pending: 0, alarm: None, timers: BTreeMap::new(), fired: Vec::new(), actions: BTreeMap::new(), zombie: None, vfork: None, lent: false, shared: Vec::new(), born: (w.mono)(), ran: 0, alone: false, root: false });
         s.tasks.push(Task::new(pid, pid, img.cpu));
         Ok(s)
     }

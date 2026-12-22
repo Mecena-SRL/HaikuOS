@@ -143,6 +143,15 @@ fn punti(nome: &str) -> Option<i32> {
 pub struct Elf {
     pub serve: Vec<String>,
     pub programma: bool,
+    /// La glibc più nuova che chiede: 39 è la 2.39.
+    glibc: u32,
+}
+
+/// Quella di Ubuntu 24.04, che finisce nelle app.
+const GLIBC: u32 = 39;
+
+pub fn troppo_nuovo(e: &Elf) -> Res<()> {
+    if e.glibc > GLIBC { Err(format!("È fatto per un Linux più nuovo (glibc 2.{}): le librerie di qui arrivano alla 2.{GLIBC}.", e.glibc)) } else { Ok(()) }
 }
 
 pub fn elf(b: &[u8]) -> Option<Elf> {
@@ -157,7 +166,9 @@ pub fn elf(b: &[u8]) -> Option<Elf> {
     let str_ = din.iter().find(|d| d.0 == 5).and_then(|d| a_file(d.1));
     let testo = |o: usize| { let r = b.get(str_? + o..)?; Some(String::from_utf8_lossy(&r[..r.iter().take(256).position(|&c| c == 0)?]).into_owned()) };
     let pie = din.iter().any(|d| d.0 == 0x6fff_fffb && d.1 & 0x0800_0000 != 0);
-    Some(Elf { serve: din.iter().filter(|d| d.0 == 1).filter_map(|d| testo(d.1)).collect(), programma: n(16, 2)? == 2 || parti.iter().any(|p| p[0] == 3) || pie })
+    let nomi = str_.zip(din.iter().find(|d| d.0 == 10)).and_then(|(o, d)| b.get(o..o.checked_add(d.1)?)).unwrap_or(&[]);
+    let glibc = nomi.split(|&c| c == 0).filter_map(|s| std::str::from_utf8(s.strip_prefix(b"GLIBC_2.")?).ok()?.split('.').next()?.parse().ok()).max().unwrap_or(0);
+    Some(Elf { glibc, serve: din.iter().filter(|d| d.0 == 1).filter_map(|d| testo(d.1)).collect(), programma: n(16, 2)? == 2 || parti.iter().any(|p| p[0] == 3) || pie })
 }
 
 /// Il pacchetto Ubuntu che porta la libreria `so`: il nome lo decide la Debian Policy (`libfoo.so.3` sta in `libfoo3`).
@@ -173,6 +184,12 @@ pub fn di_ubuntu(so: &str) -> Vec<String> {
         "libpcre2-8" => return v(&["libpcre2-8-0"]),
         "libcurl" => return v(&["libcurl4t64"]),
         "libasound" => return v(&["libasound2t64"]),
+        "libglib-2.0" | "libgio-2.0" | "libgobject-2.0" | "libgmodule-2.0" | "libgthread-2.0" => return v(&["libglib2.0-0t64"]),
+        "libe2p" | "libext2fs" => return v(&["libext2fs2t64"]),
+        "libdb-5" => return v(&["libdb5.3t64"]),
+        "libhistory" => return v(&["libreadline8t64"]),
+        "libpanelw" | "libmenuw" | "libformw" => return v(&["libncursesw6"]),
+        "libpanel" | "libmenu" | "libform" => return v(&["libncurses6"]),
         _ => {}
     }
     let Some((n, ver)) = so.split_once(".so.") else { return Vec::new() };
@@ -184,7 +201,7 @@ pub fn di_ubuntu(so: &str) -> Vec<String> {
 }
 
 /// `fd-v10.2.0-x86_64-unknown-linux-musl` è `fd`.
-fn pulito(nome: &str) -> String {
+pub fn pulito(nome: &str) -> String {
     let n = nome.trim_end_matches(".gz").trim_end_matches(".xz").trim_end_matches(".zst");
     let di_troppo = |p: &str| {
         let p = p.to_ascii_lowercase();
@@ -216,6 +233,9 @@ pub struct Progetto {
     pub librerie: BTreeSet<String>,
     /// O un `.deb` fatto da loro, che dice tutto da sé.
     pub deb: Option<Vec<u8>>,
+    /// Script che il pacchetto vorrebbe eseguire dopo l'installazione, e altri pacchetti che chiede, se ci sono.
+    pub dopo: String,
+    pub anche: Vec<String>,
 }
 
 /// I file di un archivio (o il programma da solo), senza la cartella che li contiene tutti.
@@ -382,6 +402,7 @@ fn sistema(mut p: Progetto, v: Vec<Pezzo>) -> Res<Progetto> {
     if v.iter().any(|f| f.1.starts_with(b"\x7fELF")) && visti.iter().all(Option::is_none) {
         return Err("Il programma pubblicato è per un altro tipo di computer.".into());
     }
+    visti.iter().flatten().try_for_each(troppo_nuovo)?;
     let base = |f: &str| f.rsplit('/').next().unwrap_or(f).to_string();
     // Un collegamento nella stessa cartella: di solito è un secondo nome del programma.
     let bersaglio = |i: usize| { let to = format!("{}{}", v[i].0.rsplit_once('/').map_or(String::new(), |x| format!("{}/", x.0)), String::from_utf8_lossy(&v[i].1)); v.iter().position(|f| f.0 == to) };

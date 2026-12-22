@@ -21,6 +21,8 @@ pub enum Come {
     Meson,
     Configure,
     Make,
+    /// Un installer `.sh`: non si compila niente, si vede cosa installa.
+    Script,
 }
 
 const LAVORO: &str = "/var/tmp/cantiere";
@@ -29,6 +31,9 @@ const PACCO: &str = "/var/tmp/pacco";
 /// Quello che uno script di compilazione dà per scontato, e il compilatore C.
 const BASE: &str = "bash,dash,coreutils,sed,grep,mawk,findutils,diffutils,tar,gzip,xz-utils,patch,make,file,ca-certificates";
 const C: &str = "gcc,g++,libc6-dev,pkg-config";
+/// E quello che dà per scontato un installer, più gli attrezzi che nomina.
+const DI_SCRIPT: &str = "bash,dash,coreutils,sed,grep,mawk,findutils,diffutils,tar,gzip,xz-utils,bzip2,curl,file,hostname,ncurses-bin,ca-certificates";
+const NOMINATI: &[(&str, &str)] = &[("git clone", "git"), ("python3", "python3"), ("perl", "perl-base"), ("unzip", "unzip"), ("zstd", "zstd"), ("wget", "wget"), ("gpg", "gpg"), ("make ", "make,gcc,libc6-dev"), ("jq", "jq")];
 
 /// Pacchetti `-dev` che non si chiamano come la libreria.
 const DEV: &[(&str, &str)] = &[
@@ -117,9 +122,9 @@ impl Cantiere {
     /// Decide gli attrezzi. Legge i cataloghi, non scarica altro.
     pub fn nuovo(cat: &mut Catalogo, p: Progetto, src: Vec<Pezzo>, come: Come) -> Res<Cantiere> {
         let liberi = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().split(' ').next()?.parse::<u64>().ok())).unwrap_or(0) >> 10;
-        let servono = match come { Come::Rust => 3000, Come::Go => 2000, _ => 1000 };
+        let servono = match come { Come::Rust => 3000, Come::Go => 2000, Come::Script => 500, _ => 1000 };
         if liberi < servono {
-            return Err(format!("Va compilato qui, e per farlo servono {},{} GB di memoria liberi: adesso ce ne sono {},{}.", servono / 1000, servono % 1000 / 100, liberi / 1000, liberi % 1000 / 100));
+            return Err(format!("Va preparato qui, e per farlo servono {},{} GB di memoria liberi: adesso ce ne sono {},{}.", servono / 1000, servono % 1000 / 100, liberi / 1000, liberi % 1000 / 100));
         }
         let c = |n: &str| src.iter().any(|f| f.0 == n);
         let mut serve = BASE.to_string();
@@ -135,6 +140,9 @@ impl Cantiere {
             if src.iter().any(|f| f.0.ends_with(".go") && !f.0.ends_with("_test.go") && String::from_utf8_lossy(&f.1).contains("import \"C\"")) {
                 serve = format!("{serve},{C}");
             }
+        } else if come == Come::Script {
+            let t = testo(&src, INSTALLER);
+            serve = NOMINATI.iter().filter(|n| t.contains(n.0)).fold(DI_SCRIPT.into(), |s, n| format!("{s},{}", n.1));
         } else {
             serve = format!("{serve},{C}");
         }
@@ -160,7 +168,7 @@ impl Cantiere {
             _ => {}
         }
         cat.leggi("universe")?;
-        if !matches!(come, Come::Rust | Come::Go) {
+        if !matches!(come, Come::Rust | Come::Go | Come::Script) {
             // Attrezzi che i file nominano.
             let t: String = ["configure.ac", "meson.build", "CMakeLists.txt", "Makefile"].iter().map(|n| testo(&src, n)).collect();
             for (k, d) in [("BISON", "bison"), ("bison", "bison"), ("YACC", "bison"), ("AM_PROG_LEX", "flex"), ("flex", "flex"), ("FLEX", "flex"), ("python3", "python3"), ("Python3", "python3"), ("perl", "perl"), ("scdoc", "scdoc"), ("msgfmt", "gettext"), ("GETTEXT", "gettext"), ("ninja", "ninja-build"), ("help2man", "help2man")] {
@@ -243,6 +251,9 @@ impl Cantiere {
             if *f == LINK { lega(&n, &String::from_utf8_lossy(b))? } else { scrivi(&n, b, *f == EXEC)? }
         }
         std::fs::create_dir_all(format!("{PACCO}/usr/bin")).map_err(|e| e.to_string())?;
+        if self.come == Come::Script {
+            return installa(p, &testo(&self.src, INSTALLER), &librerie);
+        }
 
         let (prima, poi) = self.come.fa(&self.src);
         // Quanti pezzi si compileranno, più o meno: serve solo alla barra.
@@ -252,10 +263,10 @@ impl Cantiere {
             _ => self.src.iter().filter(|f| [".c", ".cc", ".cpp", ".cxx"].iter().any(|e| f.0.ends_with(e))).count().max(5) * 2,
         };
         if !prima.is_empty() {
-            esegui(&prima, true, |_| passo(31, "Scarico le librerie del progetto"))?;
+            esegui(&prima, true, None, |_| passo(31, "Scarico le librerie del progetto"))?;
         }
         let mut n = 0;
-        esegui(&poi, false, |l| {
+        esegui(&poi, false, None, |l| {
             if let Some(c) = cosa(l) {
                 n += 1;
                 passo(33 + (27 * n / quanti as u64).min(26), &format!("Compilo {c}"));
@@ -290,6 +301,7 @@ impl Come {
         match self {
             Come::Rust => "Rust",
             Come::Go => "Go",
+            Come::Script => "sh",
             _ => "C",
         }
     }
@@ -318,6 +330,7 @@ impl Come {
                 String::new(),
                 format!("{}./configure --prefix=/usr --sysconfdir=/etc\nmake\nmake install", if c("configure") { "" } else if c("autogen.sh") { "NOCONFIGURE=1 ./autogen.sh || autoreconf -fi\n[ -f configure ] || autoreconf -fi\n" } else { "autoreconf -fi\n" }),
             ),
+            Come::Script => Default::default(),
             Come::Make => (String::new(), "make PREFIX=/usr prefix=/usr\nmake install PREFIX=/usr prefix=/usr MANDIR=/usr/share/man || true".into()),
         }
     }
@@ -335,7 +348,8 @@ fn cosa(l: &str) -> Option<String> {
 }
 
 /// Fa girare `script` nella cartella dei sorgenti; con `rete` falso il progetto non può uscire. `vede` riceve ogni riga.
-fn esegui(script: &str, rete: bool, mut vede: impl FnMut(&str)) -> Res<()> {
+/// Con `casa` è un installer: gira lì dentro, da amministratore.
+fn esegui(script: &str, rete: bool, casa: Option<&str>, mut vede: impl FnMut(&str)) -> Res<()> {
     extern "C" {
         fn unshare(flags: i32) -> i32;
     }
@@ -345,21 +359,33 @@ fn esegui(script: &str, rete: bool, mut vede: impl FnMut(&str)) -> Res<()> {
         ("CARGO_HOME", "/var/tmp/cargo"), ("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_RELEASE_LTO", "off"), ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"), ("CARGO_PROFILE_RELEASE_DEBUG", "0"), ("CARGO_PROFILE_RELEASE_STRIP", "symbols"),
         ("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt"), ("GOTOOLCHAIN", "local"), ("GOPATH", "/var/tmp/go"), ("GOFLAGS", "-buildvcs=false"), ("CGO_ENABLED", if Path::new("/usr/bin/gcc").exists() { "1" } else { "0" }), ("LDFLAGS", "-s"),
     ]);
-    if !rete {
+    if let Some(casa) = casa {
+        c.current_dir(casa).env_remove("DESTDIR").envs([("HOME", casa), ("USER", "root"), ("LOGNAME", "root"), ("SHELL", "/bin/bash"), ("LANG", "C.UTF-8"), ("NONINTERACTIVE", "1"), ("DEBIAN_FRONTEND", "noninteractive")]);
+        c.env("PATH", format!("/usr/local/bin:/usr/bin:/usr/sbin:{casa}/.local/bin:{casa}/bin"));
+    }
+    // Utenti propri (dove si è amministratori), rete propria (cioè nessuna).
+    let mondo = if casa.is_some() { 0x1000_0000 } else { 0 } | if rete { 0 } else { 0x4000_0000 };
+    if mondo != 0 {
         // SAFETY: una sola chiamata di sistema fra `fork` ed `exec`.
-        unsafe { c.pre_exec(|| if unshare(0x4000_0000) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }) };
+        unsafe { c.pre_exec(move || if unshare(mondo) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }) };
     }
     let mut f = c.spawn().map_err(|e| format!("Il cantiere non parte ({e})."))?;
-    let (mut errore, mut ultima) = (None, String::new());
+    let (mut errore, mut ultima, mut viste) = (None, String::new(), BTreeMap::new());
     for l in BufReader::new(f.stdout.take().ok_or("Il cantiere non parte.")?).split(b'\n').map_while(Result::ok) {
         let l = String::from_utf8_lossy(&l).trim_end().to_string();
         eprintln!("|{l}");
         let basso = l.to_lowercase();
-        if errore.is_none() && (basso.starts_with("error") || basso.contains(" error:") || basso.contains("error: ") || basso.contains("*** ") || basso.contains("not found")) && !basso.contains("warning") {
+        if errore.is_none() && (["error", "curl: (", "wget: "].iter().any(|e| basso.starts_with(e)) || basso.contains(" error:") || basso.contains("error: ") || basso.contains("*** ") || basso.contains("not found")) && !basso.contains("warning") {
             errore = Some(l.clone());
         }
         vede(&l);
         if !l.is_empty() {
+            // Chi aspetta una risposta che non può arrivare ripete la domanda per sempre.
+            let n = viste.entry(ultima).and_modify(|n| *n += 1).or_insert(0);
+            if casa.is_some() && *n > 200 {
+                let _ = (f.kill(), f.wait());
+                return Err("L'installer fa delle domande, e qui non può rispondergli nessuno.".into());
+            }
             ultima = l;
         }
     }
@@ -367,7 +393,7 @@ fn esegui(script: &str, rete: bool, mut vede: impl FnMut(&str)) -> Res<()> {
         return Ok(());
     }
     let e: String = errore.unwrap_or(ultima).chars().take(160).collect();
-    Err(format!("La compilazione non è riuscita: {}", e.trim()))
+    Err(format!("{}: {}", if casa.is_some() { "L'installer si è fermato" } else { "La compilazione non è riuscita" }, e.trim()))
 }
 
 fn eseguibile(b: &[u8]) -> bool {
@@ -393,6 +419,108 @@ fn lega(n: &str, a: &str) -> Res<()> {
     symlink(a, p).map_err(|e| format!("{n}: {e}"))
 }
 
+pub const INSTALLER: &str = "installer.sh";
+/// Dove l'installer crede di essere amministratore. `sudo` non serve; `apt` segna cosa gli chiedono, e finisce nell'app.
+const FINTI: &[(&str, &str)] = &[
+    ("sudo", "while :; do case \"$1\" in -u|-g) shift 2;; -*) shift;; *=*) export \"$1\"; shift;; *) break;; esac; done\n[ $# = 0 ] || exec \"$@\""),
+    ("apt-get", "for a; do case \"$a\" in install) i=1;; -*|*/*) ;; *) [ -z \"$i\" ] || echo \"${a%%=*}\" >> /var/tmp/chiesti;; esac; done"),
+];
+
+/// L'opzione con cui un installer smette di fare domande, se la spiega o la riconosce.
+fn zitto(t: &str) -> &'static str {
+    let ha = |o: &str| t.lines().any(|l| l.trim().trim_start_matches('(').strip_prefix(o).is_some_and(|r| r.starts_with([')', '|', ',', ' ', '\t'])) || l.contains(&format!("|{o})")) || l.contains(&format!("| {o})")));
+    ["--unattended", "--batch", "--yes", "--accept", "-y"].into_iter().find(|o| ha(o)).unwrap_or(if ha("-b") && t.contains("batch") { "-b" } else { "" })
+}
+
+/// Tutto quello che c'è sul disco adesso, tranne ciò che non resta: quanto è lungo e quando è cambiato.
+fn adesso(d: &Path, v: &mut BTreeMap<String, (u64, i64, i64)>) {
+    use std::os::unix::fs::MetadataExt;
+    for f in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let p = f.path().to_string_lossy()[1..].to_string();
+        match f.metadata() {
+            Ok(m) if m.is_dir() => if !["proc", "dev", "sys", "tmp", "var", "run"].contains(&&p[..]) { adesso(&f.path(), v) },
+            Ok(m) => _ = v.insert(p, (m.len(), m.mtime(), m.mtime_nsec())),
+            _ => {}
+        }
+    }
+}
+
+/// Lancia l'installer in questo sistema vuoto e raccoglie quello che ha messo sul disco.
+fn installa(mut p: Progetto, script: &str, librerie: &BTreeMap<String, String>) -> Res<Progetto> {
+    let casa = format!("/opt/{}", if p.nome.is_empty() { "app" } else { &p.nome });
+    for (n, s) in FINTI {
+        scrivi(&format!("/usr/bin/{n}"), format!("#!/bin/sh\n{s}\n").as_bytes(), true)?;
+    }
+    lega("/usr/bin/apt", "apt-get")?;
+    // Gli attrezzi sono quelli di Ubuntu: chi guarda dove si trova deve trovare quella.
+    scrivi("/etc/os-release", b"NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"24.04\"\nVERSION_CODENAME=noble\nPRETTY_NAME=\"Ubuntu 24.04 LTS\"\n", false)?;
+    std::fs::create_dir_all(&casa).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all("/usr/local/bin").map_err(|e| e.to_string())?;
+    let (mut prima, mut poi) = (BTreeMap::new(), BTreeMap::new());
+    adesso(Path::new("/"), &mut prima);
+    let mut n = 0u64;
+    passo(33, "Eseguo l'installer");
+    esegui(&format!("exec {}{LAVORO}/{INSTALLER} {}", if script.starts_with("#!") { "" } else { "sh " }, zitto(script)), true, Some(&casa), |_| {
+        n += 1;
+        passo(33 + 26 * n / (n + 40), "Eseguo l'installer");
+    })?;
+    passo(60, "Raccolgo quello che ha installato");
+    adesso(Path::new("/"), &mut poi);
+    let di_casa = |n: &str| n.strip_prefix(&casa[1..]).is_some_and(|n| ["/.cache/", "/.npm/", "/.bash", "/.profile", "/.zsh", "/.config/fish/"].iter().any(|v| n.starts_with(v)));
+    for n in poi.iter().filter(|(n, x)| prima.get(*n) != Some(x) && !di_casa(n)).map(|x| x.0.clone()) {
+        let f = format!("/{n}");
+        let e = |e: std::io::Error| format!("{f}: {e}");
+        if let Ok(a) = std::fs::read_link(&f) {
+            p.pezzi.push((n, a.to_string_lossy().as_bytes().to_vec(), LINK));
+        } else {
+            let b = std::fs::read(&f).map_err(e)?;
+            let _ = std::fs::remove_file(&f);
+            let x = eseguibile(&b) as u32 * EXEC;
+            p.pezzi.push((n, b, x));
+        }
+    }
+    // I comandi: i programmi nelle cartelle `bin`, o se non ce ne sono quelli più in superficie.
+    let vero = |n: &str| p.pezzi.iter().find(|f| f.0 == n).is_some_and(|f| f.2 == EXEC && !n.contains(".so") && elf(&f.1).is_none_or(|e| e.programma));
+    let arriva = |n: &str| (0..5).try_fold(n.to_string(), |n, _| match p.pezzi.iter().find(|f| f.0 == n && f.2 == LINK) {
+        Some(f) => { let a = String::from_utf8_lossy(&f.1); if let Some(a) = a.strip_prefix('/') { Some(a.into()) } else { Some(format!("{}/{a}", n.rsplit_once('/')?.0)) } }
+        None => Some(n),
+    }).is_some_and(|n| vero(&n));
+    let cartella = |n: &str| n.rsplit('/').nth(1).unwrap_or("").to_string();
+    let mut k: Vec<&str> = p.pezzi.iter().map(|f| &f.0[..]).filter(|n| ["bin", "sbin"].contains(&&cartella(n)[..]) && arriva(n)).collect();
+    if k.is_empty() {
+        let su = p.pezzi.iter().filter(|f| vero(&f.0)).map(|f| f.0.matches('/').count()).min().unwrap_or(0);
+        k = p.pezzi.iter().filter(|f| vero(&f.0) && f.0.matches('/').count() == su).map(|f| &f.0[..]).collect();
+    }
+    // Prima quelli messi dove tutti li trovano.
+    k.sort_by_key(|n| !n.starts_with("usr/"));
+    let nome = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+    p.comandi = k.iter().filter(|n| !nome(n).contains("uninstall")).map(|n| (nome(n), n.to_string())).collect();
+    if p.nome.is_empty() {
+        p.nome = p.comandi.first().map_or(String::new(), |c| c.0.to_ascii_lowercase());
+    }
+    if p.comandi.is_empty() {
+        return Err("Questo script non installa un programma: aprilo con Testo, o avvialo dal Terminale.".into());
+    }
+    let sue: BTreeSet<String> = p.pezzi.iter().map(|f| nome(&f.0)).collect();
+    p.librerie = p.pezzi.iter().filter_map(|f| elf(&f.1)).flat_map(|e| e.serve).filter(|l| !sue.contains(l)).map(|l| librerie.get(&l).cloned().unwrap_or(l)).collect();
+    p.librerie.extend(std::fs::read_to_string("/var/tmp/chiesti").unwrap_or_default().lines().map(String::from));
+    let _ = (std::fs::remove_dir_all(LAVORO), std::fs::remove_dir_all("/opt"), std::fs::remove_dir_all("/usr/local"));
+    Ok(p)
+}
+
+/// Un installer dal suo nome e dal suo testo: che app è, se si capisce, e da dove dice di scaricare.
+pub fn installer(file: &str, b: Vec<u8>) -> (Progetto, Vec<Pezzo>) {
+    let t = String::from_utf8_lossy(&b[..b.len().min(1 << 20)]).into_owned();
+    let nome = crate::progetto::pulito(file.trim_end_matches(".sh")).to_ascii_lowercase();
+    let nome = nome.split(['-', '_', '.', ' ']).filter(|p| p.contains(char::is_alphabetic) && !["install", "installer", "setup", "get", "run", "bootstrap", "init", "latest", "script"].contains(p)).collect::<Vec<_>>().join("-");
+    let nome: String = nome.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let mut siti: Vec<&str> = t.split("https://").skip(1).filter_map(|r| r.split(|c: char| !c.is_ascii_alphanumeric() && !".-".contains(c)).next()).filter(|s| s.contains('.')).collect();
+    siti.sort_unstable();
+    siti.dedup();
+    let cosa = if siti.is_empty() { "Un installer con tutto dentro".into() } else { format!("Un installer che usa {}{}", siti[..siti.len().min(3)].join(", "), if siti.len() > 3 { "…" } else { "" }) };
+    (Progetto { nome, cosa, ..Progetto::default() }, vec![(INSTALLER.into(), b, EXEC)])
+}
+
 /// Tutti i file sotto `d`, tranne quelli che nell'app non vanno.
 fn raccogli(d: &Path, pre: &str, v: &mut Vec<Pezzo>) -> Res<()> {
     let e = |e: std::io::Error| format!("{pre}: {e}");
@@ -415,6 +543,25 @@ fn raccogli(d: &Path, pre: &str, v: &mut Vec<Pezzo>) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installer_sh() {
+        let i = |f: &str, t: &str| { let (p, s) = installer(f, t.into()); assert_eq!(s[0].0, INSTALLER); (p.nome, p.cosa) };
+        for (f, n) in [("install.sh", ""), ("get-docker.sh", "docker"), ("Miniconda3-latest-Linux-x86_64.sh", "miniconda3"), ("rustup-init.sh", "rustup"), ("a\"b..sh", "ab"), ("Figlet 2.2.5 (1).sh", "figlet")] {
+            assert_eq!(i(f, "").0, n, "{f}");
+        }
+        assert_eq!(i("x.sh", "curl https://b.org/y | sh; # https://a.com https://b.org/z https:// https://$v/").1, "Un installer che usa a.com, b.org");
+        for (t, o) in [
+            ("apt-get install -y curl", ""),
+            ("case $1 in\n  -y|--yes) y=1;;\nesac", "--yes"),
+            ("  --unattended   no questions", "--unattended"),
+            ("-b           run install in batch mode", "-b"),
+            ("-b dir", ""),
+            ("while getopts; do case a in q|--batch) ;; esac", "--batch"),
+        ] {
+            assert_eq!(zitto(t), o, "{t}");
+        }
+    }
 
     #[test]
     fn capisce_come_si_compila() {

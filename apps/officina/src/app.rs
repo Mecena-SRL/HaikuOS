@@ -2,8 +2,8 @@
 //! al loro posto di Linux (`usr/bin`, `usr/lib`...). Gli script d'installazione non si eseguono: quel che
 //! fanno di utile (nomi alternativi, certificati) si rifà qui.
 use crate::catalogo::{self, Catalogo, Pacchetto};
-use crate::cantiere::Cantiere;
-use crate::progetto::{self, Trovato};
+use crate::cantiere::{Cantiere, Come};
+use crate::progetto::{self, Progetto, Trovato};
 use crate::{no, passo, Res};
 use haiku_debpkg::{ar_find, tar_walk, Entry};
 use haiku_pkg::capo::{Capo, Voce};
@@ -22,7 +22,7 @@ const SEMPRE: &str = "busybox-static, ncurses-base";
 /// Di `libc-bin` serve solo questa cartella: senza, un programma non sa che i caratteri sono UTF-8.
 const LINGUA: &str = "usr/lib/locale/C.utf8/";
 /// Lo stesso, ma solo per chi ha degli script che li vogliono.
-const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base")];
+const INTERPRETI: &[(&str, &str)] = &[("bash", "bash"), ("perl", "perl-base"), ("python3", "python3")];
 const BASE: &str = "sh ash awk basename cat chmod cp cut date dirname echo env expr false find grep egrep gunzip gzip head hostname id kill less ln ls mkdir mktemp more mv nproc od printf ps pwd readlink realpath rm rmdir sed seq sleep sort stat stty tail tar tee test [ timeout touch tr true tty uname uniq wc which xargs yes";
 /// Chi disegna finestre: qui non c'è ancora niente che le mostri.
 const FINESTRE: &[&str] = &["libx11-6", "libxcb1", "libwayland-client0"];
@@ -92,6 +92,11 @@ fn posto(p: &str) -> Option<String> {
     Some(p)
 }
 
+/// Un file che dice com'è l'app: scheda o icona.
+fn da_scheda(n: &str, d: &[u8]) -> bool {
+    n.starts_with("usr/share/applications/") || n.ends_with(".png") && d.len() <= 1 << 20
+}
+
 #[derive(Default)]
 pub struct Fabbrica {
     file: BTreeMap<String, File>,
@@ -116,9 +121,9 @@ impl Fabbrica {
                 let Some(n) = s(p) else { return };
                 if let Some(n) = posto(&n) {
                     let exec = d.starts_with(b"\x7fELF") || d.starts_with(b"#!");
-                    self.interpreti(d);
+                    self.interpreti(d, 2); // chi vuole Python in un pacchetto Debian lo dichiara
                     self.file.insert(n, File { da: Da::Deb(k, p.into()), size: d.len() as u64, sha256: Sha256::digest(d).into(), flags: if exec { EXEC } else { 0 } });
-                } else if n.starts_with("usr/share/applications/") || n.ends_with(".png") && d.len() <= 1 << 20 {
+                } else if da_scheda(&n, d) {
                     fuori.push((n, d.to_vec()));
                 }
             }
@@ -145,16 +150,22 @@ impl Fabbrica {
         Ok(fuori)
     }
 
-    /// I file di un progetto: valgono come il primo pacchetto. I comandi sono collegamenti in `usr/bin`.
-    fn progetto(&mut self, pezzi: Vec<progetto::Pezzo>, comandi: &[(String, String)]) {
-        for (n, b, f) in pezzi {
+    /// I file di un progetto: valgono come il primo pacchetto. I comandi sono collegamenti in `usr/bin`. Dà quelli
+    /// lasciati fuori, come `metti`.
+    fn progetto(&mut self, p: Progetto) -> Vec<(String, Vec<u8>)> {
+        let mut fuori = Vec::new();
+        for (n, b, f) in p.pezzi {
             if let Some(n) = posto(&n) {
-                self.interpreti(&b);
+                self.interpreti(&b, 3);
                 self.file.insert(n, pronto(b, f));
+            } else if da_scheda(&n, &b) {
+                fuori.push((n, b));
             }
         }
-        comandi.iter().for_each(|(c, a)| self.link(&format!("usr/bin/{c}"), &format!("/{a}")));
+        p.comandi.iter().for_each(|(c, a)| self.link(&format!("usr/bin/{c}"), &format!("/{a}")));
+        self.alternative(&p.dopo);
         self.debs.push(Vec::new());
+        fuori
     }
 
     /// I file di un `.deb`, uno alla volta, per usarlo adesso (`cantiere`); in `alt` i nomi alternativi, in
@@ -181,11 +192,11 @@ impl Fabbrica {
         Ok(())
     }
 
-    /// Segna gli interpreti che servono allo script `d`.
-    fn interpreti(&mut self, d: &[u8]) {
+    /// Segna gli interpreti, fra i primi `n`, che servono allo script `d`.
+    fn interpreti(&mut self, d: &[u8], n: usize) {
         if d.starts_with(b"#!") {
             let riga = String::from_utf8_lossy(&d[..d.len().min(80)]).lines().next().unwrap_or("").to_string();
-            self.script.extend(INTERPRETI.iter().map(|i| i.0).filter(|i| riga.split(['/', ' ']).any(|w| w == *i)));
+            self.script.extend(INTERPRETI.iter().take(n).map(|i| i.0).filter(|i| riga.split(['/', ' ']).any(|w| w == *i)));
         }
     }
 
@@ -193,7 +204,7 @@ impl Fabbrica {
     fn alternative(&mut self, script: &str) {
         let script = script.replace("\\\n", " ");
         let var: Vec<(&str, &str)> = script.lines().filter_map(|l| l.trim().split_once('=')).filter(|(k, v)| !v.is_empty() && k.bytes().chain(v.bytes()).all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c))).collect();
-        for l in script.lines().filter(|l| l.contains("update-alternatives")) {
+        for l in script.lines().filter(|l| l.contains("alternatives")) {
             let l = var.iter().fold(l.to_string(), |l, (k, v)| l.replace(&format!("${{{k}}}"), v).replace(&format!("${k}"), v));
             let w: Vec<&str> = l.split_whitespace().collect();
             for (i, _) in w.iter().enumerate().filter(|x| matches!(*x.1, "--install" | "--slave")) {
@@ -329,16 +340,29 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     let mut cat = Catalogo::default();
     // Il link di un progetto, un file della persona, o un nome da cercare in Ubuntu.
     let link = progetto::link(cosa);
-    let da_dove = link.as_ref().map_or(String::new(), |l| format!("github.com/{}/{}", l.0, l.1));
+    let file = |est: &str| cosa.to_ascii_lowercase().ends_with(est);
+    let suo = link.is_none() && [".deb", ".rpm", ".sh"].iter().any(|e| file(e));
+    let base = cosa.rsplit('/').next().unwrap_or(cosa);
+    let da_dove = link.as_ref().map_or(if suo { base.into() } else { String::new() }, |l| format!("github.com/{}/{}", l.0, l.1));
     let mut presentata = false;
-    let mut prog = match link.map(|l| progetto::prendi(&mut cat.rete, l)).transpose()? {
+    let leggi = || std::fs::read(cosa).map_err(no("Il file non si legge."));
+    let trovato = match link {
+        Some(l) => Some(progetto::prendi(&mut cat.rete, l)?),
+        None if file(".rpm") => Some(Trovato::Pronto(crate::rpm::apri(&leggi()?)?)),
+        None if file(".sh") => {
+            let (p, src) = crate::cantiere::installer(base, leggi()?);
+            Some(Trovato::Sorgenti(p, src, Come::Script))
+        }
+        None => None,
+    };
+    let mut prog = match trovato {
         None => None,
         Some(Trovato::Pronto(p)) => Some(p),
         Some(Trovato::Sorgenti(p, src, come)) => {
             cat.leggi("main")?;
             let c = Cantiere::nuovo(&mut cat, p, src, come)?;
             let (pezzi, peso) = c.peso(&cat);
-            if !presenta(chiedi, format!("{}\t{}\t{pezzi}\t{peso}\t{da_dove}\t{}\t{}", c.p.nome, c.p.versione, come.nome(), c.p.cosa))? {
+            if !presenta(chiedi, format!("{}\t{}\t{pezzi}\t{peso}\t{da_dove}\t{}\t{}", if c.p.nome.is_empty() { base } else { &c.p.nome }, c.p.versione, come.nome(), c.p.cosa))? {
                 return Ok(());
             }
             presentata = true;
@@ -348,10 +372,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         }
     };
     let locale = match prog.as_mut().and_then(|p| p.deb.take()) {
-        None if prog.is_none() && cosa.ends_with(".deb") => Some(std::fs::read(cosa).map_err(no("Il pacchetto non si legge."))?),
+        None if prog.is_none() && file(".deb") => Some(leggi()?),
         d => d,
     };
-    let mut fab = Fabbrica::default();
+    let (mut fab, mut fuori, progetto) = (Fabbrica::default(), Vec::new(), prog.is_some());
     let (nome, p): (String, Pacchetto) = match (&locale, prog) {
         (None, Some(p)) => {
             cat.leggi("main")?;
@@ -365,8 +389,10 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
                 let n = v.iter().find(|n| cat.p.contains_key(*n)).ok_or_else(|| format!("Le serve la libreria {l}, che in Ubuntu 24.04 non c'è."))?;
                 serve += &format!("{n},");
             }
-            fab.progetto(p.pezzi, &p.comandi);
-            (p.nome, Pacchetto { versione: p.versione, serve, offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa: p.cosa })
+            p.anche.iter().filter(|n| cat.p.contains_key(*n)).for_each(|n| serve += &format!("{n},"));
+            let (nome, versione, cosa) = (p.nome.clone(), p.versione.clone(), p.cosa.clone());
+            fuori = fab.progetto(p);
+            (nome, Pacchetto { versione, serve, offre: String::new(), file: String::new(), byte: 0, sha: String::new(), cosa })
         }
         (Some(b), _) => {
             let t = membro(b, b"control.tar")?;
@@ -398,7 +424,7 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
     if resto.iter().any(|r| r == "libc6") {
         resto.push("libc-bin".into());
     }
-    if !da_dove.is_empty() {
+    if progetto {
         // Un progetto non dice se va in rete: i certificati ci vogliono (`openssl` serve solo a gestirli).
         resto.extend(cat.dipendenze(&[], "ca-certificates", &[gia(&resto), vec!["openssl".into()]].concat())?);
     }
@@ -415,10 +441,9 @@ pub fn fai(cosa: &str, chiedi: bool) -> Res<()> {
         return Ok(());
     }
 
-    let mut fuori = match locale {
-        Some(b) => fab.metti(b, "")?,
-        None => Vec::new(),
-    };
+    if let Some(b) = locale {
+        fuori = fab.metti(b, "")?;
+    }
     let mut fatti = 0u64;
     let mut k = 0;
     while let Some((file, byte, sha)) = da.get(k).cloned() {

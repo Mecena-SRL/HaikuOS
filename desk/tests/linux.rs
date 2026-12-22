@@ -110,7 +110,7 @@ fn ganci(officina: &'static [u8]) {
         // SAFETY: una prova sola, un thread solo.
         machine: || unsafe { (*std::ptr::addr_of_mut!(CPU)).get_or_insert_with(Default::default) as &mut dyn Machine }.into(),
         mono,
-        real: || 1_797_876_000_000_000_000,
+        real: || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64,
         random: || mono().wrapping_mul(0x9E37_79B9_7F4A_7C15),
         free: || (std::env::var("PAGINE").map_or(65536, |p| p.parse().unwrap()), 64 << 20),
         net: || Box::new(host::Wire::new(PORTA.load(Ordering::Relaxed))),
@@ -330,7 +330,7 @@ fn secondi() -> u64 {
 }
 
 /// Come `apt_install`, dalla finestra Installa: scrivere il nome, Invio, Installa. Con `FOTO=cartella` ne salva
-/// le pagine (PPM). `NOME` può essere un file `.deb` di questo computer.
+/// le pagine (PPM). `NOME` può essere un file `.deb` o `.rpm` di questo computer.
 #[test]
 #[ignore = "scarica da archive.ubuntu.com"]
 fn finestra_installa() {
@@ -341,15 +341,16 @@ fn finestra_installa() {
     let nome = std::env::var("NOME").unwrap_or("htop".into());
     let mut d = Desk::new(1280, 800, 256);
     d.tick(1000);
-    let deb = nome.ends_with(".deb").then(|| {
+    let deb = haiku_desk::officina::pacchetto(&nome).then(|| {
         let dl = d.fs.downloads;
         d.fs.add(dl, nome.rsplit('/').next().unwrap(), haiku_desk::fs::Kind::Office(std::fs::read(&nome).unwrap()), 0, 0)
     });
     let id = d.open(AppKind::Installer, deb);
     let mut t = T(d, id, 1000);
     let n = std::cell::Cell::new(0);
-    let foto = |t: &mut T| {
-        let mut px = vec![0u32; 1280 * 800];
+    // La scrivania ridisegna solo ciò che cambia: lo schermo è sempre lo stesso.
+    let mut px = vec![0u32; 1280 * 800];
+    let mut foto = |t: &mut T| {
         t.0.frame(&mut px, 1280);
         n.set(n.get() + 1);
         if let Ok(c) = std::env::var("FOTO") {
@@ -359,7 +360,8 @@ fn finestra_installa() {
         }
     };
     t.wait(400);
-    let passo = |t: &mut T| unsafe { &*(t.0.app_of(t.1).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Installer) }.step;
+    let app = |t: &mut T| unsafe { &*(t.0.app_of(t.1).unwrap().as_ref() as *const dyn haiku_desk::app::App as *const Installer) };
+    let passo = |t: &mut T| app(t).step;
     if deb.is_none() {
         assert_eq!(passo(&mut t), Step::Cerca);
         foto(&mut t);
@@ -376,12 +378,14 @@ fn finestra_installa() {
         }
         t.wait(1000);
         foto(&mut t);
-        assert_eq!(passo(&mut t), fine);
+        assert_eq!(passo(&mut t), fine, "{}", app(&mut t).msg);
         t.0.key(Key::Enter, Mods::NONE);
         t.wait(20);
     }
     // Dopo Fatto, Invio apre: la finestra è quella dell'app.
-    t.wait(1000);
-    foto(&mut t);
+    for ms in [300, 4000, 0] {
+        foto(&mut t);
+        t.wait(ms);
+    }
     assert!(t.0.app_of(t.1).is_none());
 }

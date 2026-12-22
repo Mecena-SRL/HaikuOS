@@ -707,6 +707,7 @@ const EN: &[(&str, &str)] = &[
     ("Lingua, versione, aggiornamenti", "Language, version, updates"),
     ("Linguetta del foglio: un clic lo porta davanti o lo posa.", "Sheet tab: a click brings it to the front or puts it down."),
     ("Lo schermo si sblocca con Invio.", "The screen unlocks with Return."),
+    ("Lo script gira qui, in un sistema vuoto", "The script runs here, in an empty system"),
     ("Lo sviluppatore non è autorizzato da HaikuOS.", "The developer is not authorised by HaikuOS."),
     ("Luce", "Light"),
     ("Luce di sera", "Evening light"),

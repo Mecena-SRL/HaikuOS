@@ -1,13 +1,13 @@
 //! Installa: la scheda di un'app `.hpk` (docs/package-format.md §5). Una pagina sola, come il disco di
 //! un'app sul Mac: l'icona si trascina su Applicazioni (o si preme Installa), oppure si apre
 //! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`. Senza un file si scrive il nome
-//! di un programma Linux o si incolla un link GitHub: loro e i `.deb` li prepara l'`officina`, qui se ne vede il lavoro.
+//! di un programma Linux o si incolla un link GitHub: loro, i `.deb`, i `.rpm` e i `.sh` li prepara l'`officina`, qui se ne vede il lavoro.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
-use crate::officina::{Banco, Officina, Stato, ATTREZZI};
+use crate::officina::{pacchetto, Banco, Officina, Stato, ATTREZZI};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
 use crate::text::Weight;
@@ -94,12 +94,13 @@ impl Installer {
     pub fn new(fs: &Fs, file: Option<Id>) -> Installer {
         let bytes = file.and_then(|f| match &fs.node(f).kind {
             Kind::Office(b) => Some(b.clone()),
+            Kind::Text(t) | Kind::Code(t) => Some(t.clone().into_bytes()),
             _ => None,
         });
-        let deb = file.is_some_and(|f| estensione(&fs.node(f).name) == "deb");
-        let step = if deb { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
+        let pacco = file.is_some_and(|f| pacchetto(&fs.node(f).name));
+        let step = if pacco { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
-            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: deb, officina: None, exe: false, nome: Default::default(),
+            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, nome: Default::default(),
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
         if step != Step::Scheda {
@@ -175,8 +176,9 @@ impl Installer {
     /// L'officina va avanti. Vero se c'è qualcosa di nuovo.
     fn prepara(&mut self, cx: &mut Ctx) -> bool {
         if core::mem::take(&mut self.parti) {
-            let deb = self.file.map(|_| core::mem::take(&mut self.bytes));
-            match Officina::nuova(cx.fs, self.nome.text.trim(), deb) {
+            let cosa = self.file.map_or(self.nome.text.trim().into(), |f| cx.fs.node(f).name.clone());
+            let file = self.file.map(|_| core::mem::take(&mut self.bytes));
+            match Officina::nuova(cx.fs, &cosa, file) {
                 Ok(o) => self.officina = Some(o),
                 Err(e) => self.fermo(e),
             }
@@ -317,7 +319,7 @@ impl Installer {
                 } else {
                     (tr("Dall'archivio di Ubuntu"), tr("Con le firme controllate"), th.green)
                 };
-                let (fare, pesa) = (s.fare(), format!("{} {} · {}", tr("Versione"), s.versione, s.pesa()));
+                let (fare, pesa) = (s.fare(), s.pesa());
                 let c = [
                     (Sym::User, col, di_chi, sotto),
                     (Sym::Shield, th.green, tr("Tutto in un file solo, nella sua sandbox"), &pesa[..]),

@@ -1,8 +1,8 @@
-//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome) o dal link di un progetto GitHub fa un'app HaikuOS in un file solo (`.hlw`), con
+//! L'officina: da un pacchetto Debian (`.deb`, o il suo nome), da uno Fedora (`.rpm`) dal link di un progetto GitHub o da un installer `.sh` fa un'app HaikuOS in un file solo (`.hlw`), con
 //! dentro tutte le librerie che le servono, prese da Ubuntu 24.04. È un programma Linux e gira nel layer
 //! `cushion`, isolato: i pacchetti arrivano da fuori, e se uno è fatto male si ferma lui, non il sistema.
 //!
-//! `officina [--chiedi] nome|file.deb|https://github.com/chi/cosa`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
+//! `officina [--chiedi] nome|file.deb|file.rpm|file.sh|https://github.com/chi/cosa`. Sull'uscita il pacchetto senza la coda (la firma è del sistema);
 //! sugli errori, una riga alla volta: `@percento testo` a che punto è, `#nome⇥versione⇥pezzi⇥byte⇥da dove⇥compilato in⇥descrizione`
 //! cosa installerebbe, `|riga` quello che dice chi compila, `!motivo` perché no. Con `--chiedi`, dopo `#` aspetta una riga: `s` per andare avanti.
 mod app;
@@ -10,6 +10,7 @@ mod cantiere;
 mod catalogo;
 mod progetto;
 mod rete;
+mod rpm;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
