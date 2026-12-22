@@ -17,7 +17,7 @@ one() { # nome, dispositivi
 }
 one hda -device ich9-intel-hda -device hda-output,audiodev=snd0 -device hda-micro,audiodev=muta &
 one ac97 -device AC97,audiodev=snd0 -device AC97,audiodev=muta &
-one niente &
+one niente -device ES1370,audiodev=muta & # senza driver: il motore non parte, il registro ne dice il nome
 wait
 bad=0
 for n in hda ac97; do

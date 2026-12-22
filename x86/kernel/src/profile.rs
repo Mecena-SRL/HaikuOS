@@ -304,7 +304,7 @@ pub fn sysinfo() -> haiku_desk::sysinfo::Hw {
     let s = st();
     let n = s.brand.iter().position(|&c| c == 0).unwrap_or(s.brand.len());
     let cpu = haiku_desk::sysinfo::tidy(core::str::from_utf8(&s.brand[..n]).unwrap_or(""));
-    let mut out = haiku_desk::sysinfo::Hw { arch: "x86-64", cpu, ..Default::default() };
+    let mut out = haiku_desk::sysinfo::Hw { arch: "x86-64", cpu, audio: crate::snd::names(), ..Default::default() };
     if let Some(hw) = s.hw {
         out.cores = hw.cores();
         out.ram_mb = hw.ram_mb;

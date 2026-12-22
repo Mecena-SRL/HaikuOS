@@ -117,7 +117,7 @@ impl Bus for Fake {
         m.now += 1;
         match off {
             0 => 0x4401,
-            2 => 0x100,
+            3 => 1,
             0x0E => 1,
             0x58 => m.rp as u32,
             o if o >= 0x80 && o % 0x20 == 4 => (m.moved(o - 4) % m.r(o + 4).max(1) as u64) as u32,

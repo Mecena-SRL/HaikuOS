@@ -5,7 +5,7 @@
 //! Il motore si tocca solo sul core 0: dal ciclo principale con `with`, dall'interrupt con `tick`,
 //! che se trova occupato lascia il giro a `with`.
 
-use alloc::{boxed::Box, format, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use haudio::ac97::{self, Ac97};
@@ -137,7 +137,9 @@ pub fn init() {
     let mut e = Engine::new();
     for d in found {
         let Some(mut c) = card(d) else {
-            kprintln!(&format!("[avviso] scheda audio {:04x} non riconosciuta o muta", d.vendor));
+            let id = (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16;
+            let what = haudio::catalog::card(d.vendor, id).unwrap_or("sconosciuta");
+            kprintln!(&format!("[avviso] scheda audio {:04x}:{id:04x} senza driver o muta: {what}", d.vendor));
             continue;
         };
         kprintln!(&format!("[ok] audio {}: {} porte", c.name(), c.ports().len()));
@@ -165,6 +167,13 @@ pub fn init() {
             selftest();
         }
     }
+}
+
+/// Le schede che suonano, per «Informazioni».
+pub fn names() -> Vec<String> {
+    let mut v: Vec<String> = with(|e| e.ports().map(|(_, n, _)| String::from(n)).collect()).unwrap_or_default();
+    v.dedup();
+    v
 }
 
 /// Il motore, dal ciclo principale. `None` se non ci sono schede.
