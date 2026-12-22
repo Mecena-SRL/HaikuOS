@@ -1,6 +1,7 @@
 //! Disegno a comandi e dichiarazione, nel formato di `desk/src/apps/iso.rs` (`paint_cmds`,
 //! `decl`): l'app dice cosa, la scrivania disegna con i suoi caratteri e colori.
 use super::*;
+use crate::syntax::FUNZIONE;
 
 /// Colori del tema (`paint_cmds`).
 pub const WINDOW: u8 = 0;
@@ -21,6 +22,8 @@ pub const VELO: u8 = 36;
 /// L'occorrenza dove sei (`avviso` pieno), con l'inchiostro sopra.
 pub const QUI: u8 = 35;
 pub const INCHIOSTRO: u8 = 15;
+/// Al più quanti punti trovati nella barra laterale: oltre, si cerca meglio.
+const TROVATI: usize = 100;
 /// Spazio dei comandi di disegno (`haiku_mk::userland`): oltre, il resto non si disegna.
 pub const MAX_PAINT: usize = 16384;
 
@@ -135,11 +138,20 @@ pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
 /// Un testo a più righe (comando 17): lo tiene il sistema, il cuore passa i tasti a `scrivi`. Falso se
 /// non ci sta nel disegno: allora lo mostra il cuore.
 pub fn riquadro(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, s: &str, cosa: &str) -> bool {
+    riquadro_con(o, r, fuoco as u8, s, cosa)
+}
+
+/// `riquadro` senza il suo filo, dentro un fondo dell'app (`T_NUDO`): margini `NUDO`, righe alte una volta e
+/// mezza il corpo. Con `T_MANDA` Invio è dell'app e va a capo Maiusc+Invio.
+pub const T_NUDO: u8 = 8;
+pub const T_MANDA: u8 = 16;
+pub const NUDO: [i32; 2] = [8, 4];
+pub fn riquadro_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) -> bool {
     let ci_sta = s.len() < 15_000 && o.len() + 13 + s.len() + cosa.len() <= MAX_PAINT;
     if ci_sta {
         o.push(17);
         nums(o, &r);
-        o.push(fuoco as u8);
+        o.push(st);
         o.extend_from_slice(&(s.len() as u16).to_le_bytes());
         o.extend_from_slice(s.as_bytes());
         put_str(o, cosa);
@@ -164,7 +176,13 @@ pub const S_COMANDI: u8 = 45;
 pub const S_TESSERA: u8 = 46;
 pub const S_TUTTO: u8 = 47;
 pub const S_RISPONDI: u8 = 48;
+pub const S_ARCHIVIO: u8 = 49;
+pub const S_ALLEGA: u8 = 50;
+pub const S_CASUALE: u8 = 51;
 pub const S_CHIAMA: u8 = 0;
+pub const S_SCUDO: u8 = 4;
+pub const S_BLOCCA: u8 = 8;
+pub const S_FUMETTO: u8 = 9;
 pub const S_CAMPANA: u8 = 14;
 pub const S_PERSONA: u8 = 15;
 pub const S_STELLA: u8 = 16;
@@ -193,6 +211,19 @@ pub struct Lato {
     nota: i32,
     /// Quanto è scorsa.
     pub(crate) giu: i32,
+    /// Le sezioni messe finora; le disegna `Posti::fine`, che sa quante righe hanno.
+    pub(crate) teste: Vec<Sezione>,
+    chiuse: [u32; super::posti::SEZIONI],
+}
+
+/// Titolo di una sezione: dove, nome, quante righe, se è piegata, se ha il «+».
+pub(crate) struct Sezione {
+    pub y: i32,
+    nome: String,
+    pub sigla: u32,
+    n: u32,
+    pub piegata: bool,
+    pub piu: bool,
 }
 
 impl Lato {
@@ -201,26 +232,54 @@ impl Lato {
         (w * 22 / 100).clamp(180, 220)
     }
 
-    pub(crate) fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics, giu: i32) -> Lato {
+    /// L'isola in `col`; le righe cominciano `testa` punti sotto (le pagine del lato, che non scorrono).
+    pub(crate) fn new(o: &mut Vec<u8>, col: [i32; 4], m: &super::Metrics, giu: i32, testa: i32, chiuse: [u32; super::posti::SEZIONI]) -> Lato {
         let r = isola(o, col);
+        let r = [r[0], r[1] + testa, r[2], r[3] - testa];
         scorre(o, [r[0], r[1] + 2, r[2], r[3] - 4], giu);
-        Lato { r, y: r[1] + 6, dx: 0, alta: m.riga(), nota: m.fs * 85 / 100, giu }
+        let alta = m.riga();
+        Lato { r, y: r[1] + 6, dx: 0, alta, nota: if m.dito { alta } else { m.fs * 85 / 100 * 2 }, giu, teste: Vec::new(), chiuse }
     }
 
     /// Una riga alta `h` che comincia a `y` si vede almeno in parte.
-    fn vede(&self, h: i32) -> bool {
-        self.y + h > self.r[1] + self.giu && self.y < self.r[1] + self.r[3] + self.giu
+    fn vede(&self, y: i32, h: i32) -> bool {
+        y + h > self.r[1] + self.giu && y < self.r[1] + self.r[3] + self.giu
     }
 
-    /// Titolo di un gruppo.
-    pub fn occhiello(&mut self, o: &mut Vec<u8>, t: &str) {
-        self.y += if self.y > self.r[1] + 6 { 10 } else { 4 };
-        if self.vede(2 * self.nota) {
-            occhiello(o, [self.r[0] + 14, self.y, self.r[2] - 28, self.nota * 2], t);
+    /// Titolo di una sezione: le righe che seguono sono sue. Se le sezioni sono più d'una si piegano
+    /// premendo il titolo, e lo fa il sistema: le righe di una piegata non si vedono e non si toccano.
+    pub fn occhiello(&mut self, t: &str) {
+        self.sezione(t, false);
+    }
+
+    /// Lo stesso, col «+» in fondo per aggiungerne: torna dove si preme.
+    pub fn occhiello_piu(&mut self, t: &str) -> [i32; 4] {
+        self.sezione(t, true);
+        let [x, y, w, h] = self.testa(self.teste.last().map_or(0, |t| t.y));
+        [x + w - PIU, y, PIU, h]
+    }
+
+    fn sezione(&mut self, nome: &str, piu: bool) {
+        self.y += if self.y > self.r[1] + 6 { 6 } else { 0 };
+        let sigla = nome.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193)) | 1;
+        self.teste.push(Sezione { y: self.y, nome: nome.into(), sigla, n: 0, piegata: self.chiuse.contains(&sigla), piu });
+        self.y += self.nota + 4;
+    }
+
+    pub(crate) fn testa(&self, y: i32) -> [i32; 4] {
+        [self.r[0] + 6, y, self.r[2] - 12, self.nota]
+    }
+
+    /// Disegna i titoli delle sezioni. Vero se si piegano.
+    pub(crate) fn titoli(&self, o: &mut Vec<u8>) -> bool {
+        let piega = self.teste.len() > 1 || self.teste.iter().any(|t| t.piegata);
+        for t in self.teste.iter().filter(|t| self.vede(t.y, self.nota)) {
+            pezzo(o, 1, self.testa(t.y), [S_NIENTE, 0, t.piegata as u8 | (piega as u8) << 3 | (t.piu as u8) << 4], &t.nome, &format!("{}", t.n));
         }
-        self.y += self.nota * 2;
+        piega
     }
 
+    /// Un filo chiude la sezione: quel che segue non si piega con lei.
     pub fn filo(&mut self, o: &mut Vec<u8>) {
         rect(o, [self.r[0] + 14, self.y + 3, self.r[2] - 28, 1], 0, SEP);
         self.y += 8;
@@ -229,8 +288,14 @@ impl Lato {
     /// Una riga: segno (`S_…`) e suo colore (per pallino e casella), nome, coda (quanti, o il tasto),
     /// stato (bit 0 scelta, 1 nome dell'utente, 2 coda d'allarme). Torna dove si clicca.
     pub fn voce(&mut self, o: &mut Vec<u8>, segno: (u8, u8), t: &str, coda: &str, st: u8) -> [i32; 4] {
+        if let Some(s) = self.teste.last_mut() {
+            s.n += 1;
+            if s.piegata {
+                return [0; 4];
+            }
+        }
         let r = [self.r[0] + 6 + self.dx, self.y, self.r[2] - 12 - self.dx, self.alta];
-        if self.vede(self.alta) {
+        if self.vede(self.y, self.alta) {
             pezzo(o, 2, r, [segno.0, segno.1, st], t, coda);
         }
         self.y += self.alta + 2;
@@ -238,10 +303,151 @@ impl Lato {
     }
 }
 
+/// Larghezza del «+» in fondo al titolo di una sezione.
+pub(crate) const PIU: i32 = 28;
+
 /// Fondo di una riga del contenuto (persone, messaggi, note): scelta o no, il sistema mette anche il
 /// passaggio del puntatore. Sopra l'app scrive coi colori di sempre.
 pub fn scelta(o: &mut Vec<u8>, r: [i32; 4], on: bool) {
     pezzo(o, 3, r, [S_NIENTE, 0, on as u8], "", "");
+}
+
+/// Una riga con anteprima (comando 18): chi, quando, che cosa (può mancare), un assaggio. La disegna il
+/// sistema (`desk/src/anteprima.rs`), alta `Metrics::anteprima`.
+pub struct Anteprima<'a> {
+    pub chi: &'a str,
+    pub quando: &'a str,
+    pub oggetto: &'a str,
+    pub assaggio: &'a str,
+    /// Gli `R_…` insieme.
+    pub st: u8,
+    /// Quante cose nuove, col numero (0 = nessuno).
+    pub conto: usize,
+    /// Segni (`S_…`): al posto delle iniziali, e davanti all'assaggio.
+    pub volto: u8,
+    pub segno: u8,
+}
+
+impl Default for Anteprima<'_> {
+    fn default() -> Self {
+        Anteprima { chi: "", quando: "", oggetto: "", assaggio: "", st: 0, conto: 0, volto: S_NIENTE, segno: S_NIENTE }
+    }
+}
+
+pub const R_SCELTA: u8 = 1;
+/// Da leggere: il punto e il grassetto.
+pub const R_NUOVA: u8 = 2;
+pub const R_STELLA: u8 = 4;
+/// Col dito scorre di lato (`azioni`): arriva come clic con `K_ALT`, verso sinistra anche `K_CTRL`.
+pub const R_LATO: u8 = 8;
+/// Il ritratto è anche la casella della scelta multipla; `R_PRESA` è dentro la scelta.
+pub const R_RITRATTO: u8 = 16;
+pub const R_PRESA: u8 = 32;
+/// Chi e segno nel colore dell'allarme (una chiamata persa).
+pub const R_ALLARME: u8 = 64;
+
+pub fn anteprima(o: &mut Vec<u8>, r: [i32; 4], a: &Anteprima) {
+    // Un assaggio lungo non serve: si vede una riga.
+    let t = [a.chi, a.quando, a.oggetto, a.assaggio].map(|s| cut(s, 120));
+    if o.len() + 17 + t.iter().map(|s| s.len()).sum::<usize>() <= MAX_PAINT {
+        o.push(18);
+        nums(o, &r);
+        o.extend([a.st, a.conto.min(255) as u8, a.volto, a.segno]);
+        t.iter().for_each(|s| put_str(o, s));
+    }
+}
+
+/// Che cosa fanno le righe tirate di lato (comando 19): verso destra riordina, verso sinistra toglie.
+/// Prima delle righe; una parola vuota: da quella parte niente.
+pub fn azioni(o: &mut Vec<u8>, destra: (u8, &str), sinistra: (u8, &str)) {
+    o.extend([19, destra.0, sinistra.0]);
+    put_str(o, destra.1);
+    put_str(o, sinistra.1);
+}
+
+/// Il ritratto di una persona (comando 20) nel tondo di diametro `d`: le iniziali, o il segno `volto`.
+pub fn ritratto(o: &mut Vec<u8>, x: i32, y: i32, d: i32, nome: &str, volto: u8) {
+    if o.len() + 8 + nome.len() <= MAX_PAINT {
+        o.push(20);
+        nums(o, &[x, y]);
+        o.extend([d.clamp(8, 255) as u8, volto]);
+        put_str(o, nome);
+    }
+}
+
+/// Un comando tondo a solo segno (comando 22) in `[x, y, d]`; `nome` va nel cartellino. Torna dove si preme.
+pub const TONDO_NUDO: u8 = 0;
+pub const TONDO_ACCESO: u8 = 1;
+pub const TONDO_PIENO: u8 = 2;
+pub const TONDO_SPENTO: u8 = 3;
+pub const TONDO: u8 = 4;
+pub fn tondo(o: &mut Vec<u8>, [x, y, d]: [i32; 3], segno: u8, st: u8, nome: &str) -> [i32; 4] {
+    if o.len() + 10 + nome.len() <= MAX_PAINT {
+        o.push(22);
+        nums(o, &[x, y, d]);
+        o.extend([segno, st]);
+        put_str(o, nome);
+    }
+    [x, y, d, d]
+}
+
+/// Dove stanno le parti della testata di una persona o di una cosa: ritratto, nome, nota, tondi dei comandi (con
+/// la parola sotto), e quanto è alta. In un foglio basso (`bassa`) va tutto su una riga.
+pub struct Posa {
+    pub volto: [i32; 4],
+    pub nome: [i32; 4],
+    pub nota: [i32; 4],
+    pub comandi: Vec<[i32; 4]>,
+    pub alta: i32,
+}
+
+/// Le misure della testata in `(x, y)` larga `w`: `d` il ritratto, `n` i comandi.
+pub fn posa(fs: i32, dito: bool, bassa: bool, [x, y, w]: [i32; 3], d: i32, nota: bool, n: usize) -> Posa {
+    let (n, grande, sotto) = (n as i32, fs * 3 / 2, fs * 85 / 100 * 5 / 4);
+    let (passo, tondo) = if bassa { (54, 28) } else if dito { (72, 44) } else { (64, 32) };
+    let passo = passo.min(if bassa { w / 2 } else { w } / n.max(1));
+    let alto = tondo + 3 + sotto;
+    let fila = |x: i32, y: i32| (0..n).map(|i| [x + i * passo, y, passo, alto]).collect::<Vec<_>>();
+    if bassa {
+        let d = d.min(44);
+        let (tx, tw) = (x + d + 12, (w - d - 16 - n * passo).max(1));
+        let ty = y + (d.max(alto) - fs * 5 / 4 - if nota { sotto + 2 } else { 0 }) / 2;
+        return Posa { volto: [x, y, d, d], nome: [tx, ty, tw, fs * 5 / 4], nota: [tx, ty + fs * 5 / 4 + 2, tw, sotto], comandi: fila(x + w - n * passo, y), alta: d.max(alto) };
+    }
+    let ny = y + d + 8;
+    let sy = ny + grande * 5 / 4 + 2;
+    let cy = sy + if nota { sotto + 10 } else { 8 };
+    Posa { volto: [x + (w - d) / 2, y, d, d], nome: [x, ny, w, grande * 5 / 4], nota: [x, sy, w, sotto], comandi: fila(x + (w - n * passo) / 2, cy), alta: cy - y + if n > 0 { alto } else { -8 } }
+}
+
+/// Testata di una persona o di una cosa (comando 21): il ritratto, il nome, una riga sola e i comandi più usati,
+/// al più cinque (segno, parola, acceso). Torna quanto è alta e dove si preme ogni comando.
+pub fn testata(o: &mut Vec<u8>, m: &super::Metrics, z: [i32; 3], volto: u8, nome: &str, nota: &str, comandi: &[(u8, &str, bool)]) -> (i32, Vec<[i32; 4]>) {
+    let bassa = m.h < 320;
+    let p = posa(m.fs, m.dito, bassa, z, 64, !nota.is_empty(), comandi.len());
+    let (nome, nota) = (cut(nome, 200), cut(nota, 200));
+    if o.len() + 14 + nome.len() + nota.len() + comandi.iter().map(|c| c.1.len() + 3).sum::<usize>() <= MAX_PAINT {
+        o.push(21);
+        nums(o, &z);
+        o.extend([bassa as u8, volto]);
+        put_str(o, nome);
+        put_str(o, nota);
+        o.push(comandi.len() as u8);
+        for c in comandi {
+            o.extend([c.0, c.2 as u8]);
+            put_str(o, c.1);
+        }
+    }
+    (p.alta, p.comandi)
+}
+
+/// Primi `n` byte di `s` senza spezzare una lettera.
+pub fn cut(s: &str, n: usize) -> &str {
+    let mut n = n.min(s.len());
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
 }
 
 /// Titolo di un gruppo, anche dentro il contenuto: maiuscolo e del colore della luce.
@@ -321,6 +527,12 @@ pub fn segmenti(o: &mut Vec<u8>, r: [i32; 4], sel: usize, parole: &[&str]) -> Ve
     (0..n).map(|i| [r[0] + r[2] * i / n, r[1], r[2] * (i + 1) / n - r[2] * i / n, r[3]]).collect()
 }
 
+/// Lo stesso coi soli segni (`S_…`): il nome lo dice il cartellino. Le pagine del lato (`Posti::con`).
+pub fn segmenti_segni(o: &mut Vec<u8>, r: [i32; 4], sel: usize, voci: &[(u8, &str)]) {
+    let v: Vec<String> = voci.iter().map(|v| format!("\u{1}{}{}", v.0 as char, v.1)).collect();
+    segmenti(o, r, sel, &v.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+}
+
 /// Pezzo di riga fra due caratteri con la sua tinta; le tabulazioni come spazi.
 fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u8, t: Tint) {
     let s = &l[byte(l, c0)..byte(l, c1)];
@@ -332,12 +544,9 @@ fn run(o: &mut Vec<u8>, l: &str, (c0, c1): (usize, usize), x: i32, y: i32, fs: u
 
 /// Record della dichiarazione: n u8 e testo (al più 255 byte, senza spezzare una lettera).
 pub fn put_str(o: &mut Vec<u8>, s: &str) {
-    let mut n = s.len().min(255);
-    while !s.is_char_boundary(n) {
-        n -= 1;
-    }
-    o.push(n as u8);
-    o.extend_from_slice(&s.as_bytes()[..n]);
+    let s = cut(s, 255);
+    o.push(s.len() as u8);
+    o.extend_from_slice(s.as_bytes());
 }
 
 pub fn item(o: &mut Vec<u8>, id: u16, st: u8, key: &str, l: &str) {
@@ -361,6 +570,29 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     o.extend_from_slice(&[st, sym]);
     put_str(o, key);
     put_str(o, l);
+}
+
+/// Più cose scelte (record 15): quante, la voce che lascia la scelta e la zona dove il sistema mette la capsula
+/// coi comandi; quelli seguono con `della_scelta`.
+pub fn scelti(o: &mut Vec<u8>, n: usize, lascia: u16, r: [i32; 4]) {
+    o.push(15);
+    nums(o, &[n as i32, lascia as i32, r[0], r[1], r[2], r[3]]);
+}
+
+/// Un comando per tutte le cose scelte (record 16), come `verb`.
+pub fn della_scelta(o: &mut Vec<u8>, id: u16, sym: u8, key: &str, l: &str) {
+    let n = o.len();
+    verb(o, id, 0, sym, key, l);
+    o[n] = 16;
+}
+
+/// Una cosa appena fatta che si può annullare (record 17): per 8 secondi il sistema la dice in un biglietto
+/// con «Annulla» (la voce `id`). `n` cambia a ogni cosa fatta, anche se la frase è la stessa.
+pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
+    o.push(17);
+    nums(o, &[id as i32]);
+    o.push(n);
+    put_str(o, frase);
 }
 
 /// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
@@ -404,9 +636,9 @@ impl<S: Side> Testo<S> {
         self.clamp_top();
         let m = self.m;
         let (adv, lh, fs) = (m.adv64, m.lh, m.fs as u8);
-        let (g, x0, h, su) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h());
+        let (g, x0, h, su, sx) = (self.gutter(), self.x0(), m.h - self.bar_h(), self.riga_h(), self.sx());
         let ty = (lh - m.fs * 5 / 4) / 2;
-        rect(o, [0, su, g, h - su], 0, SIDEBAR);
+        rect(o, [sx, su, g, h - su], 0, SIDEBAR);
         let sel = self.sel();
         let k = chars(&self.fields[0]);
         let find = self.finding() && k > 0;
@@ -425,11 +657,11 @@ impl<S: Side> Testo<S> {
                 }
             };
             if r == self.cur.row {
-                rect(o, [g, y, m.w - g, lh], 0, SIDEBAR);
+                rect(o, [sx + g, y, m.w - sx - g, lh], 0, SIDEBAR);
             }
             if s == 0 && g > 0 {
                 let c = if r == self.cur.row { TEXT2 } else { TEXT3 };
-                label(o, 0, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
+                label(o, sx, y + ty, g - adv / 64, fs, c, 6, &format!("{}", r + 1));
             }
             if find {
                 for c in self.hits(r) {
@@ -476,6 +708,54 @@ impl<S: Side> Testo<S> {
             }
         }
         self.paint_bar(o, 0);
+        self.paint_lato(o, [0, su, sx, h - su]);
+    }
+
+    /// La barra laterale di chi scrive, nella colonna `col` o sopra il foglio: l'indice (i titoli rientrati, o le
+    /// funzioni e i tipi del codice) e i punti trovati. Il clic porta lì (`voce_premi`).
+    pub fn paint_lato(&mut self, o: &mut Vec<u8>, col: [i32; 4]) {
+        self.voci.clear();
+        let m = self.m;
+        let col = match self.posti.sopra(&m) {
+            Some((_, c)) => {
+                self.posti.velo(o, &m);
+                c
+            }
+            None if col[2] > 0 => col,
+            None => return,
+        };
+        let mut l = self.posti.barra(o, col, &m);
+        let mut hits = Vec::new();
+        if self.posti.pagina == 0 {
+            let v = self.indice();
+            let qui = (0..v.len()).filter(|&i| v[i].0 <= self.cur.row).max_by_key(|&i| v[i].0);
+            for (i, (r, g, t)) in v.iter().enumerate() {
+                if *g >= FUNZIONE && (i == 0 || v[i - 1].1 != *g) {
+                    l.occhiello(if *g == FUNZIONE { "Funzioni" } else { "Tipi" });
+                }
+                l.dx = if *g < FUNZIONE { (*g as i32 - 1).min(5) * 14 } else { 0 };
+                hits.push((l.voce(o, (S_NIENTE, 0), cut(t, 80), "", 2 | (Some(i) == qui) as u8), (at(*r, 0), 0)));
+            }
+            if v.is_empty() {
+                vuoto(o, &m, l.r, S_ELENCO, "Nessun titolo", if self.lang.code() { "Qui compaiono le funzioni e i tipi." } else { "Qui compaiono i titoli del testo." }, "");
+            }
+        } else {
+            let k = chars(&self.fields[0]);
+            let qui = self.on_hit().then(|| self.sel().unwrap().0);
+            let trovati = (0..if k > 0 { self.lines.len() } else { 0 }).flat_map(|r| self.hits(r).into_iter().map(move |c| at(r, c)));
+            for p in trovati.take(TROVATI) {
+                // Qualche parola prima, così la si riconosce.
+                let t = &self.lines[p.row];
+                let t = &t[byte(t, p.col.saturating_sub(12))..];
+                hits.push((l.voce(o, (S_NIENTE, 0), cut(t.trim_start(), 80), &format!("{}", p.row + 1), 2 | (Some(p) == qui) as u8), (p, k)));
+            }
+            if hits.is_empty() {
+                let (t, f) = if k > 0 { ("Nessun risultato", "Prova con un'altra parola.") } else { ("Niente da cercare", "Quel che cerchi compare qui, un punto per riga.") };
+                vuoto(o, &m, l.r, S_CERCA, t, f, "");
+            }
+        }
+        self.posti.fine(o, l, &mut hits);
+        self.voci = hits;
     }
 
     /// Cerca (↑ ↓ Aa ×), sostituisci con (Sostituisci, Tutti ×), vai alla riga (Vai ×): in fondo come in
@@ -600,6 +880,8 @@ impl<S: Side> Testo<S> {
         menu(o, "Visualizza");
         item(o, 20, (self.numbers as u8) << 1, "F11", "Numeri di riga");
         item(o, 21, (self.wrap as u8) << 1, "", "A capo automatico");
+        o.push(3);
+        self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");

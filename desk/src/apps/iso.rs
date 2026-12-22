@@ -694,6 +694,18 @@ impl App for Iso {
     fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
         self.key(cx, k, m);
     }
+    fn scelti(&self) -> Option<Scelti> {
+        self.d.scelti((self.at.0, self.at.1))
+    }
+    fn fatto(&self) -> Option<Fatto> {
+        self.d.fatto.clone()
+    }
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        Some(&mut self.sent.3.righe)
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, x: i32, y: i32, destra: bool) {
+        self.send(di_lato((x - self.at.0, y - self.at.1), destra));
+    }
     fn filtri(&self, _fs: &Fs) -> alloc::vec::Vec<Filtro> {
         self.d.filtri.clone()
     }
@@ -718,7 +730,7 @@ impl App for Iso {
     /// Ctrl+lettera e tasti F all'app, come le app interne; Super, Ctrl+Alt, Ctrl+W, Ctrl+Q e
     /// Ctrl+S (chiudi, esci, sigilla) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
-        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='4')) || matches!(k, Key::F(_)))
+        self.info().vec && (m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('w' | 'q' | 's')) || m.alt && matches!(k, Key::Char('1'..='5')) || matches!(k, Key::F(_)))
     }
     fn status(&self) -> Option<&str> {
         (!self.d.status.is_empty() && !self.d.guarda).then_some(self.d.status.as_str())
@@ -788,8 +800,7 @@ impl App for Iso {
         let p = self.info();
         let lim = if self.d.sys { (0xFFF, 0xFFF) } else { (p.w, p.h) };
         if x >= ox && y >= oy && (px as usize) < lim.0 && (py as usize) < lim.1 {
-            let shift = if m.shift && self.d.sys { KEY_SHIFT } else { 0 };
-            self.send(KEY_CLICK | shift | (px as u32) << 12 | py as u32);
+            self.send(clic((px, py), if self.d.sys { m } else { Mods::NONE }));
         }
     }
     fn background(&mut self, bg: bool) {
@@ -908,6 +919,12 @@ impl App for Iso {
 /// - `15` zona che scorre: x, y, w, h (u16), scorrimento u16; fino al prossimo `15` tutto si disegna
 ///   lì dentro, spostato in su. Con w = 0 finisce, e l'ultimo u16 è l'altezza intera: se non ci sta il
 ///   sistema mostra dove si è.
+/// - `18` riga con anteprima (`anteprima.rs`): x, y, w, h (u16), stato u8 (`haiku_testo::draw::R_…`), quante
+///   nuove u8, segno al posto delle iniziali e segno davanti all'assaggio u8 (`SEGNI`, 255 niente), poi chi,
+///   quando, che cosa, assaggio (n u8 e testo dell'utente).
+/// - `19` che cosa fanno le righe `18` tirate di lato: segno u8 verso destra e verso sinistra, poi le due
+///   parole (n u8 e testo; vuota = niente). Arrivano all'app come clic con `KEY_ALT` (sinistra: e `KEY_CTRL`).
+/// - `20` ritratto di una persona: x, y (u16), diametro u8, segno u8 (255 = iniziali), n u8, nome.
 /// - `16` niente da mostrare (`ui::vuoto`): x, y, w, h (u16), segno u8 (`SEGNI`, 255 niente), stato u8
 ///   (bit 0 in fondo alla zona, sopra un pulsante dell'app), n u8, m u8, titolo, frase.
 /// - `9` immagine del file `h` (dato dall'utente o di una raccolta concessa): x, y, w, h (u16),
@@ -929,7 +946,7 @@ pub fn paint_riga(p: &mut Painter, th: &crate::theme::Theme, r: Rect, a: Rect, v
 }
 
 /// Segni del comando 7, nell'ordine dei codici (docs/app-sandbox.md): prima quelli del Telefono.
-const SEGNI: [Sym; 49] = [
+const SEGNI: [Sym; 54] = [
     Sym::Call, Sym::Hangup, Sym::MicOff, Sym::Dialpad, Sym::Shield, Sym::Rec, Sym::Voicemail, Sym::Erase, Sym::Block, Sym::Bubble,
     Sym::CallIn, Sym::CallOut, Sym::Volume, Sym::Pause, Sym::Bell, Sym::User, Sym::Star, Sym::Search, Sym::Back, Sym::Info,
     Sym::Clock, Sym::Plus, Sym::Check, Sym::Chevron, Sym::Close, Sym::Lock, Sym::Play, Sym::List, Sym::Trash, Sym::Mail,
@@ -937,12 +954,22 @@ const SEGNI: [Sym; 49] = [
     // Barre laterali: i nomi sono in `haiku_testo::draw` (`S_…`).
     Sym::Folder, Sym::Tag, Sym::Vassoio, Sym::Invia, Sym::Edit, Sym::Globo, Sym::Chiave, Sym::Wifi,
     Sym::Testo, Sym::Tabella, Sym::Legami, Sym::Window, Sym::Comandi, Sym::Rubrica, Sym::Grid,
-    Sym::Rispondi,
+    Sym::Rispondi, Sym::Archivio, Sym::Allega, Sym::Shuffle, Sym::Up, Sym::Down,
 ];
 
 /// La rotella per un'app a cuore: di quanto, e su quale colonna (`Posti` fa scorrere la barra laterale).
 pub fn rotella(x: i32, d: i32) -> u32 {
     KEY_SYS | SYS_WHEEL | (x.clamp(0, 0xFFF) as u32) << 12 | d.clamp(-127, 127) as i8 as u8 as u32
+}
+
+/// Un clic col suo modificatore: Maiusc fino a qui, Ctrl anche questa.
+pub fn clic((x, y): (i32, i32), m: Mods) -> u32 {
+    KEY_CLICK | (x.clamp(0, 0xFFF) as u32) << 12 | y.clamp(0, 0xFFF) as u32 | if m.shift { KEY_SHIFT } else { 0 } | if m.cmd() { KEY_CTRL } else { 0 }
+}
+
+/// La riga nel punto dato, tirata di lato fino in fondo (comando 19).
+pub fn di_lato(at: (i32, i32), destra: bool) -> u32 {
+    clic(at, Mods { ctrl: !destra, ..Mods::NONE }) | KEY_ALT
 }
 
 /// Come `paint_cmds`, coi segni del comando 7 se c'è la cache delle icone.
@@ -1049,6 +1076,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
         34 => crate::geom::rgb(if th.dark { 0x04121A } else { 0xFFFFFF }),
         35 => th.yellow,
         36 => crate::ui::velo(th),
+        37 => crate::ui::incavo(th),
         _ => crate::geom::rgb(0xFFFFFF),
     };
     let u = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as i32;
@@ -1120,9 +1148,14 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let (t, st) = (text(&c[14..n]), c[12]);
                 let t = if st & 2 != 0 { t } else { crate::lang::tr(t) };
                 match c[1] {
-                    0 => _ = crate::ui::isola(p, rc, th),
+                    0 => {
+                        // Sul fondo dell'isola il puntatore è la freccia, anche in un'app che scrive.
+                        let ir = crate::ui::isola(p, rc, th);
+                        p.tocco(ir);
+                    }
                     5 => crate::ui::bordo(p, c[10] & 1, rc, th),
-                    1 => crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
+                    1 if st & !2 != 0 || n + 1 < e => crate::ui::sezione(p, icons.as_deref_mut(), rc, t, text(&c[n + 1..e]), st, th),
+                    1 => _ = crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
                     4 => {
                         let ir = crate::ui::isola(p, rc, th);
                         if let Some(ic) = icons.as_deref_mut() {
@@ -1133,6 +1166,8 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                         let (sopra, davanti) = (p.tocco(rc) > 0, !p.dietro);
                         crate::ui::scelta(p, rc, th, st & 1 != 0, davanti, sopra);
                     }
+                    6 => crate::ui::slider_foc(p, rc, u(c, 10), st & 1 != 0, th),
+                    7 => crate::ui::anello(p, rc, u(c, 10), th),
                     _ => {
                         let segno = match c[10] {
                             255 => Segno::No,
@@ -1157,7 +1192,15 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                     break;
                 }
                 let zone: alloc::vec::Vec<Rect> = (0..n as i32).map(|i| Rect::new(rc.x + rc.w * i / n as i32, rc.y, rc.w * (i + 1) / n as i32 - rc.w * i / n as i32, rc.h)).collect();
-                crate::ui::segmenti_in(p, &zone, &parole, sel, th.fs, (-1, -1), th);
+                // Una parola che comincia col byte 1 è un segno, poi il suo nome.
+                let segni: alloc::vec::Vec<(Sym, &str)> = parole.iter().filter_map(|t| Some((*SEGNI.get(t.strip_prefix('\u{1}')?.bytes().next()? as usize)?, t.get(2..)?))).collect();
+                if segni.len() == n {
+                    crate::ui::segmenti_segni(p, icons.as_deref_mut(), rc, &segni, sel, th);
+                } else {
+                    // Se una parola non ci sta comoda, tutte in piccolo.
+                let fs = if parole.iter().zip(&zone).all(|(t, z)| p.text_w(th.fs, t) + 12 <= z.w) { th.fs } else { th.fs_small };
+                crate::ui::segmenti_in(p, &zone, &parole, sel, fs, (-1, -1), th);
+                }
                 c = &c[at..];
             }
             (12, 12..) if c.len() > 11 + c[10] as usize && c.len() >= 12 + c[10] as usize + c[11 + c[10] as usize] as usize => {
@@ -1184,6 +1227,74 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
                 crate::ui::vuoto_in(p, icons.as_deref_mut(), rc, SEGNI.get(c[9] as usize).copied(), text(&c[13..n]), text(&c[n..e]), c[10] & 1 != 0, th);
                 c = &c[e..];
+            }
+            (18, 17..) => {
+                let (mut at, mut t) = (13, [""; 4]);
+                for t in &mut t {
+                    let Some(s) = c.get(at).and_then(|&n| c.get(at + 1..at + 1 + n as usize)) else { return };
+                    (*t, at) = (text(s), at + 1 + s.len());
+                }
+                let rc = Rect::new(r.x + u(c, 1), r.y + u(c, 3), u(c, 5), u(c, 7));
+                let segno = |k: u8| SEGNI.get(k as usize).copied();
+                let a = crate::anteprima::Anteprima { chi: t[0], quando: t[1], oggetto: t[2], assaggio: t[3], st: c[9], conto: c[10], volto: segno(c[11]), segno: segno(c[12]) };
+                match caselle.as_deref_mut().filter(|_| a.st & haiku_testo::draw::R_LATO != 0) {
+                    Some(k) => k.righe.posa(p, icons.as_deref_mut(), rc, th, |p, ic, r| a.disegna(p, ic, r, th)),
+                    None => a.disegna(p, icons.as_deref_mut(), rc, th),
+                }
+                c = &c[at..];
+            }
+            (19, 5..) if c.len() > 4 + c[3] as usize && c.len() >= 5 + c[3] as usize + c[4 + c[3] as usize] as usize => {
+                let n = 4 + c[3] as usize;
+                let e = n + 1 + c[n] as usize;
+                if let Some(k) = caselle.as_deref_mut() {
+                    let una = |s: u8, t: &[u8]| SEGNI.get(s as usize).filter(|_| !t.is_empty()).map(|&s| (s, text(t).into()));
+                    k.righe.azioni = [una(c[1], &c[4..n]), una(c[2], &c[n + 1..e])];
+                }
+                c = &c[e..];
+            }
+            (20, 8..) if c.len() >= 8 + c[7] as usize => {
+                let e = 8 + c[7] as usize;
+                let q = Rect::new(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, c[5] as i32);
+                crate::anteprima::ritratto(p, icons.as_deref_mut(), q, text(&c[8..e]), SEGNI.get(c[6] as usize).copied(), th);
+                c = &c[e..];
+            }
+            (22, 10..) if c.len() >= 10 + c[9] as usize => {
+                // Un comando tondo a solo segno: dove, segno, stato, nome.
+                let (rc, e) = (Rect::new(r.x + i(c, 1), r.y + i(c, 3), u(c, 5), u(c, 5)), 10 + c[9] as usize);
+                let caldo = c[8] != haiku_testo::draw::TONDO_SPENTO && p.tocco(rc) > 0;
+                crate::ui::tondo(p, icons.as_deref_mut(), rc, SEGNI.get(c[7] as usize).copied().unwrap_or(Sym::Info), c[8], caldo, th);
+                p.nome(rc, crate::lang::tr(text(&c[10..e])));
+                c = &c[e..];
+            }
+            (21, 12..) => {
+                // Testata di una persona o di una cosa: dove, stato (1 foglio basso, 2 la figura la fa l'app), volto, nome, nota, comandi.
+                let mut at = 9;
+                let mut parola = || {
+                    let n = *c.get(at)? as usize;
+                    at += 1 + n;
+                    c.get(at - n..at)
+                };
+                let (Some(nome), Some(nota)) = (parola(), parola()) else { break };
+                let Some(&n) = c.get(at) else { break };
+                at += 1;
+                let mut v = alloc::vec::Vec::new();
+                while let Some(b) = c.get(at..at + 3).filter(|_| v.len() < n as usize) {
+                    let e = at + 3 + b[2] as usize;
+                    let Some(t) = c.get(at + 3..e) else { break };
+                    v.push((SEGNI.get(b[0] as usize).copied().unwrap_or(Sym::Info), crate::lang::tr(text(t)), b[1] != 0));
+                    at = e;
+                }
+                if v.len() < n as usize {
+                    break;
+                }
+                let (bassa, figura) = (c[7] & 1 != 0, c[7] & 2 != 0);
+                let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, bassa, [r.x + i(c, 1), r.y + i(c, 3), u(c, 5)], if figura { 120 } else { 64 }, !nota.is_empty(), v.len());
+                let [x, y, w, h] = posa.volto;
+                if !figura {
+                    crate::anteprima::ritratto(p, icons.as_deref_mut(), Rect::new(x, y, w, h), text(nome), SEGNI.get(c[8] as usize).copied(), th);
+                }
+                crate::anteprima::testata(p, icons.as_deref_mut(), &posa, bassa, text(nome), text(nota), &v, th);
+                c = &c[at..];
             }
             (4, 7..) => {
                 p.circle(r.x + u(c, 1), r.y + u(c, 3), c[5] as i32, col(c[6]));
@@ -1335,12 +1446,22 @@ pub struct Decl {
     pub player: bool,
     /// Si guarda il video che suona: lo mostra il sistema, al buio (record 13).
     pub guarda: bool,
+    /// Più cose scelte (record 15 e 16, `App::scelti`): quante, voce che le lascia, zona; e i comandi.
+    scelta: Option<(i32, u16, [i32; 4])>,
+    verbi: alloc::vec::Vec<MenuItem>,
+    /// Una cosa appena fatta che si annulla (record 17, `App::fatto`).
+    pub fatto: Option<crate::app::Fatto>,
 }
 
 impl Decl {
     /// L'app ha dato i tasti alla sua ricerca (Ctrl+F): il sistema accende la casella.
     pub fn fuoco(&self) -> bool {
         self.cerca.as_ref().is_some_and(|c| c.0)
+    }
+    /// La scelta multipla, con l'area dell'app che comincia in `at`.
+    pub fn scelti(&self, at: (i32, i32)) -> Option<Scelti> {
+        let (n, lascia, [x, y, w, h]) = self.scelta?;
+        Some(Scelti { area: Rect::new(at.0 + x, at.1 + y, w, h), conto: alloc::format!("{n} {}", crate::lang::tr(if n == 1 { "scelto" } else { "scelti" })), verbi: self.verbi.clone(), lascia })
     }
     /// Dopo un tasto o una voce: se l'app ha dato o tolto i tasti alla casella (il fuoco di
     /// `prima` è cambiato), lo dice al sistema.
@@ -1375,13 +1496,17 @@ impl Decl {
 ///   `File` op 14; i tasti arrivano come `KEY_MENU | 0xFD00 | 1..=5` e il tempo come `SYS_VAI`.
 /// - `13` si guarda il video che suona (`File` op 14): il foglio va al buio, il sistema ci mette il
 ///   video coi tasti sopra e prende i tasti del player (`player::Visione`); l'app non disegna niente.
+/// - `15` più cose scelte: quante u16, voce che lascia la scelta u16, x, y, w, h (u16) della zona dove il
+///   sistema mette la capsula; `16` un suo comando, come `5`.
+/// - `17` una cosa appena fatta: voce che la annulla u16, numero u8 (cambia ogni volta), n u8, frase. Il
+///   sistema la dice in un biglietto con «Annulla».
 /// Byte dell'app: ogni lettura è controllata, un record rotto ferma la lettura.
 pub fn decl(mut c: &[u8]) -> Decl {
     use crate::icons::Sym;
     let mut d = Decl::default();
     while let Some(&op) = c.first() {
         // Voce e verbo: id, stato, (segno), tasto, parola.
-        let at = 4 + (op == 5) as usize;
+        let at = 4 + matches!(op, 5 | 16) as usize;
         let item = |c: &[u8]| {
             let kn = *c.get(at)? as usize;
             let ln = *c.get(at + 1 + kn)? as usize;
@@ -1397,13 +1522,13 @@ pub fn decl(mut c: &[u8]) -> Decl {
                 d.menus.push((intern(crate::lang::tr(text(&c[2..2 + c[1] as usize]))), alloc::vec::Vec::new()));
                 c = &c[2 + c[1] as usize..];
             }
-            2 | 5 => {
+            2 | 5 | 16 => {
                 let Some((mut it, n)) = item(c) else { break };
-                if op == 5 {
+                if op != 2 {
                     // 0-11 i verbi di sempre, 12 + k il segno k del comando 7 (`SEGNI`).
                     let v = [Sym::Undo, Sym::Redo, Sym::Search, Sym::Plus, Sym::Back, Sym::Trash, Sym::Star, Sym::Forward, Sym::Doc, Sym::Clock, Sym::Check, Sym::Edit];
                     it.sym = v.get(c[4] as usize).or(SEGNI.get((c[4] as usize).wrapping_sub(12))).copied();
-                    d.head.push(it);
+                    if op == 5 { d.head.push(it) } else { d.verbi.push(it) }
                 } else if let Some(m) = d.menus.last_mut() {
                     m.1.push(it);
                 }
@@ -1450,6 +1575,15 @@ pub fn decl(mut c: &[u8]) -> Decl {
                     *l = Some((u16::from_le_bytes([c[2], c[3]]).saturating_add(APP_IDS), c[4] != 0));
                 }
                 c = &c[5..];
+            }
+            15 if c.len() >= 13 => {
+                let u = |k: usize| u16::from_le_bytes([c[k], c[k + 1]]);
+                d.scelta = Some((u(1) as i32, u(3).saturating_add(APP_IDS), [5, 7, 9, 11].map(|k| u(k) as i32)));
+                c = &c[13..];
+            }
+            17 if c.len() >= 5 && c.len() >= 5 + c[4] as usize => {
+                d.fatto = Some(crate::app::Fatto { frase: text(&c[5..5 + c[4] as usize]).into(), n: c[3], annulla: u16::from_le_bytes([c[1], c[2]]).saturating_add(APP_IDS) });
+                c = &c[5 + c[4] as usize..];
             }
             7 if c.len() >= 6 && c.len() >= 6 + c[5] as usize => {
                 d.alarms.push((u32::from_le_bytes([c[1], c[2], c[3], c[4]]), text(&c[6..6 + c[5] as usize]).into()));

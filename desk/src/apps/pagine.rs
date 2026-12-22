@@ -386,19 +386,13 @@ impl Doc {
         };
     }
 
-    /// Pannello di Okular: linguette, poi miniature, sommario o segnalibri.
+    /// Pannello di Okular: le pagine in cima, poi miniature, sommario o segnalibri.
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, s: Rect) {
         let th = *cx.th;
-        // Isola di sistema; le linguette sono una fila di pillole, quella scelta di carta.
         let s = if self.narrow { ui::isola(p, s, &th) } else { ui::posto(p, 0, s, &th) };
         let tab = self.side.unwrap_or(0);
-        let w = (s.w - 12) / 3;
-        for (i, n) in ["Miniature", say("Sommario", "Contents"), "Segnalibri"].iter().enumerate() {
-            let r = Rect::new(s.x + 6 + i as i32 * w, s.y + 6, w, th.row_h);
-            if tab == i as u8 {
-                p.rrect(r, r.h / 2, th.window);
-            }
-            p.text_center(r, th.fs_small, n, th.text, Weight::Regular);
+        let voci = [(Sym::Grid, "Miniature"), (Sym::List, say("Sommario", "Contents")), (Sym::Star, "Segnalibri")];
+        for (i, r) in ui::segmenti_segni(p, Some(cx.icons), Rect::new(s.x + 6, s.y + 6, s.w - 12, th.row_h), &voci, tab as usize, &th).into_iter().enumerate() {
             self.hits.push((r, Ok(i as u8)));
         }
         let l = Rect::new(s.x, s.y + th.row_h + 12, s.w, s.h - th.row_h - 12);

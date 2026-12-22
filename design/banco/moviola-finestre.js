@@ -30,6 +30,7 @@ function libera(k, i, r, da) { k = nudo(Array.isArray(k) ? T(k) : k); k.i = i; i
 function daDove(n, ids) { if (n.s.length > ids.length) return { ids: n.s.filter(k => !ids.includes(k)), lato: 'm' }; const [, pa] = trova(k => k === n); if (!pa || blocco(n)) return n.da; const v = figli(pa), j = v.indexOf(n), a = v[j + 1] || v[j - 1], o = pa.r ? 2 : 3; return { ids: idDi(a), lato: (v[j + 1] ? 'sa' : 'db')[o - 2], u: Math.round(100 * n.R[o] / (n.R[o] + a.R[o])) / 100 }; }
 function rientra(f, lato) {
   const D = ora(), da = !lato && prima1(f).da, conta1 = n => n ? idDi(n).filter(k => da.ids.includes(k)).length : 0, tot = da ? Math.max(0, ...D.a.map(conta1)) : 0, i = f.i; togli(f); nudo(f); delete prima1(f).da;
+  const casa = !tot && !lato && /^[am]-/.test(f.s?.[0]) && (f.s[0][0] === 'a' ? 'aspetto' : 'materiale'); if (casa && trova(k => k.s?.includes(casa))[0]) return; // una pagina o una cartella tirata fuori: il suo posto è lì dentro
   if (!tot) return porgi(f, { tutto: 1, i, lato: lato || 'd' }); let n = D.a.find(n => conta1(n) === tot), k; while ((k = (figli(n) || []).find(k => conta1(k) === tot))) n = k; porgi(f, da.lato === 'm' && n.s && f.s ? { n, lato: 'm' } : { n, lato: da.lato === 'm' ? 'd' : da.lato, u: da.u });
 }
 // Attaccate: ognuna tiene la sua misura, chi arriva prende solo il lato dell'altra. Il gruppo cresce di quanto porta.

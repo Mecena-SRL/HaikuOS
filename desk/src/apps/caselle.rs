@@ -8,7 +8,8 @@ use crate::paint::Painter;
 use crate::ui::{TextField, SCRITTO};
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_testo::{K_SYS, K_TUTTO, SYS_TESTO, SYS_VIA};
+use haiku_testo::draw::{T_MANDA, T_NUDO};
+use haiku_testo::{K_SHIFT, K_SYS, K_TUTTO, SYS_TESTO, SYS_VIA};
 
 #[derive(Default)]
 struct Casella {
@@ -37,6 +38,8 @@ pub struct Caselle {
     pub ora: u32,
     /// Ci sono ancora tasti da mandare.
     pub coda: bool,
+    /// Le righe che scorrono di lato (comando 18).
+    pub righe: crate::anteprima::Righe,
 }
 
 /// Quanto si aspetta il cuore prima di credere a quel che dichiara.
@@ -93,7 +96,7 @@ impl Casella {
         match k {
             Key::Char('a' | 'A') if m.cmd() => n > 0,
             Key::Char(_) => !m.cmd() && !m.alt,
-            Key::Enter => self.t.righe && !m.cmd(),
+            Key::Enter => self.t.righe && !m.cmd() && (m.shift || self.t.modo & T_MANDA == 0),
             Key::Up | Key::Down | Key::PgUp | Key::PgDn => self.t.righe && n > 0,
             Key::Backspace | Key::Delete | Key::Home | Key::End => n > 0,
             Key::Left => m.shift && n > 0 || self.t.scelta().is_some() || c > 0,
@@ -121,7 +124,8 @@ impl Casella {
             1 => o.push(8),
             n => o.push(K_SYS | SYS_TESTO | SYS_VIA | n as u32),
         }
-        o.extend(nuove.iter().map(|&c| if c == '\n' { 13 } else { c as u32 }));
+        let capo = if self.t.modo & T_MANDA != 0 { K_SHIFT | 13 } else { 13 };
+        o.extend(nuove.iter().map(|&c| if c == '\n' { capo } else { c as u32 }));
         let prima = core::mem::replace(&mut self.dato, self.t.text.clone());
         (self.punto, self.prima, self.da, self.lunga) = (Some(b.len() - f), Some((prima, self.t.cur)), ora, true);
         o
@@ -132,6 +136,7 @@ impl Caselle {
     /// Da chiamare prima e dopo il disegno dei comandi.
     pub fn inizio(&mut self) {
         self.n = 0;
+        self.righe.inizio();
     }
     pub fn fine(&mut self) {
         self.v.truncate(self.n);
@@ -153,6 +158,7 @@ impl Caselle {
             *c = Casella { cosa: cosa.into(), ..Default::default() };
             c.t.righe = righe;
         }
+        c.t.modo = st & (T_NUDO | T_MANDA);
         c.accorda(testo, st, self.ora, self.coda);
         c.vista()
     }

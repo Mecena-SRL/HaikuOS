@@ -1,11 +1,15 @@
 //! `shell32` e `ole32` dove serve la persona: scegliere una cartella, e Apri e Salva nella forma nuova (`IFileDialog`).
 //! Il programma riceve oggetti COM: un puntatore a una tabella di funzioni, il conto di chi li tiene, e il resto.
-use crate::comdlg::{ask, lines, Ask};
+use crate::comdlg::{ask, lines, text, Ask};
 use crate::*;
 
 #[link(name = "ole32")]
 extern "system" {
     fn CoTaskMemAlloc(n: usize) -> *mut u8;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalFree(p: usize) -> usize;
 }
 #[link(name = "shell32")]
 extern "system" {
@@ -186,6 +190,40 @@ unsafe fn browse(p: *const usize, wide: bool) -> *mut u8 {
     ILCreateFromPathW(d.as_ptr())
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetLastError() -> u32;
+    fn CreateProcessW(app: *const u16, cmd: *const u16, p: usize, t: usize, i: i32, how: u32, env: usize, dir: *const u16, si: *const u32, o: *mut [usize; 3]) -> i32;
+}
+
+/// Un indirizzo del web lo apre il Browser, se la persona vuole; un programma che sta con questo si avvia (in `h` il suo
+/// processo, se serve). Altri file non si aprono: il numero dell'errore, fino a 32.
+unsafe fn open([file, args, dir]: [usize; 3], wide: bool, h: Option<&mut usize>) -> usize {
+    let get = |p: usize| if p == 0 { Vec::new() } else { text(p, wide).0 };
+    let (t, args, mut dir) = (get(file), get(args), get(dir));
+    if HaikuWindow(0, 13, t.as_ptr() as usize, t.len()) != 0 { return 42; }
+    let (mut cmd, mut o) = (alloc::vec![34], [0; 3]);
+    cmd.extend(t);
+    cmd.extend([34, 32]);
+    cmd.extend(args);
+    cmd.push(0);
+    dir.push(0);
+    if CreateProcessW(core::ptr::null(), cmd.as_ptr(), 0, 0, 0, 0, 0, if dir.len() > 1 { dir.as_ptr() } else { core::ptr::null() }, [0; 26].as_ptr(), &mut o) == 0 {
+        return if GetLastError() == 2 { 2 } else { 5 };
+    }
+    CloseHandle(o[1]);
+    match h { Some(h) => *h = o[0], None => { CloseHandle(o[0]); } }
+    42
+}
+/// `SHELLEXECUTEINFO`: il processo lo vuole chi chiede `SEE_MASK_NOCLOSEPROCESS`.
+unsafe fn open_ex(p: *mut usize, wide: bool) -> i32 {
+    let keep = *(p as *const u32).add(1) & 0x40 != 0;
+    *p.add(13) = 0;
+    let r = open([*p.add(3), *p.add(4), *p.add(5)], wide, keep.then(|| &mut *p.add(13)));
+    *p.add(7) = r;
+    (r > 32) as i32
+}
+
 w! {
     fn SHBrowseForFolderW(p: *const usize) -> *mut u8 { browse(p, true) }
     fn SHBrowseForFolderA(p: *const usize) -> *mut u8 { browse(p, false) }
@@ -202,6 +240,13 @@ w! {
         let r = query(o, id, out);
         release(o);
         r
+    }
+    /// `STGMEDIUM`: che cos'è, il posto, e chi lo lascia al suo posto.
+    fn ReleaseStgMedium(m: *mut usize) {
+        let (kind, p, who) = (*m as u32, *m.add(1), *m.add(2));
+        let leave = |o: usize| { core::mem::transmute::<usize, unsafe extern "system" fn(usize) -> u32>(*(*(o as *const *const usize)).add(2))(o); };
+        match kind { _ if p == 0 => {} _ if who != 0 => leave(who), 1 => { GlobalFree(p); } 4 | 8 => leave(p), 16 => { dc::DeleteObject(p); } _ => {} }
+        *m = 0;
     }
     /// L'area delle notifiche non c'è: il programma lo sa, e non ci nasconde le sue finestre.
     fn Shell_NotifyIconW(_what: u32, _p: usize) -> i32 { 0 }
@@ -220,10 +265,9 @@ w! {
     fn ExtractIconExA(_p: usize, _i: i32, _a: usize, _b: usize, _n: u32) -> u32 { 0 }
     fn SHAppBarMessage(_m: u32, _d: usize) -> usize { 0 }
     fn SetCurrentProcessExplicitAppUserModelID(_p: usize) -> i32 { 0 }
-    /// Aprire altri file, programmi o indirizzi: per ora no (5: non si può).
-    fn ShellExecuteW(_h: Hwnd, _v: usize, _f: usize, _a: usize, _d: usize, _s: i32) -> usize { 5 }
-    fn ShellExecuteA(_h: Hwnd, _v: usize, _f: usize, _a: usize, _d: usize, _s: i32) -> usize { 5 }
-    fn ShellExecuteExW(p: *mut usize) -> i32 { *p.add(6) = 5; SetLastError(5); 0 }
-    fn ShellExecuteExA(p: *mut usize) -> i32 { *p.add(6) = 5; SetLastError(5); 0 }
+    fn ShellExecuteW(_h: Hwnd, _v: usize, f: usize, a: usize, d: usize, _s: i32) -> usize { open([f, a, d], true, None) }
+    fn ShellExecuteA(_h: Hwnd, _v: usize, f: usize, a: usize, d: usize, _s: i32) -> usize { open([f, a, d], false, None) }
+    fn ShellExecuteExW(p: *mut usize) -> i32 { open_ex(p, true) }
+    fn ShellExecuteExA(p: *mut usize) -> i32 { open_ex(p, false) }
     fn ShellAboutW(h: Hwnd, app: *const u16, more: *const u16, _i: usize) -> i32 { dlg::MessageBoxW(h, if more.is_null() { app } else { more }, app, 0); 1 }
 }

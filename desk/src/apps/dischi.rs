@@ -11,6 +11,7 @@ use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::gruppo::{self, Fine, Riga};
 use crate::elenco::Colonne;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
@@ -461,28 +462,6 @@ impl Dischi {
     }
 
     /// Una riga di dispositivo; `pill`: la scelta è una pillola d'accento (isola) e non un velo.
-    fn dev_row(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, row: &(String, String, u32, Sym, bool), sel: bool, id: u16, pill: bool) {
-        let th = *cx.th;
-        let fg = if pill { ui::riga(p, r, sel, false, &th) } else { th.text };
-        let k = r.h - 12;
-        let t = Rect::new(r.x + 8, r.y + 6, k, k);
-        p.rrect(t, k / 3, rgb(row.2));
-        draw_sym(p, cx.icons, row.3, t.inset(k / 5), rgb(0xFFFFFF));
-        let x = t.r() + 10;
-        let w = r.r() - x - if pill { 8 } else { 28 };
-        raw(p, x, r.y + 6, th.fs, &row.0, fg, w, Weight::Regular);
-        let sub = if sel && pill { fg } else if row.4 { th.red } else { th.text2 };
-        raw(p, x, r.y + 8 + th.fs * 5 / 4, th.fs_small, &row.1, sub, w, Weight::Regular);
-        if !pill {
-            draw_sym(p, cx.icons, Sym::Forward, Rect::new(r.r() - 24, r.cy() - 8, 16, 16), th.text3);
-        }
-        self.hits.area(r, id);
-    }
-
-    fn row_h(th: &Theme) -> i32 {
-        th.fs * 5 / 2 + 14
-    }
-
     /// Barra laterale (isola): i dischi e il pool.
     fn side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: &Model) {
         let th = *cx.th;
@@ -505,18 +484,13 @@ impl Dischi {
     fn draw_list(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32, m: &Model) -> i32 {
         let th = *cx.th;
         let rows = Self::devices(m);
-        let rh = Self::row_h(&th) + 4;
-        let g = Rect::new(area.x, y, area.w, rh * rows.len() as i32);
-        ui::group(p, g, &th);
         let last = rows.len() - 1;
-        for (i, row) in rows.iter().enumerate() {
-            let rr = Rect::new(g.x, g.y + i as i32 * rh, g.w, rh);
-            if i > 0 {
-                p.fill(Rect::new(rr.x + 14, rr.y, rr.w - 28, 1), th.sep);
-            }
-            self.dev_row(cx, p, rr, row, false, if i == last { POOL } else { DISK + i as u16 }, false);
+        let v: Vec<Riga> = rows.iter().map(|r| Riga::new(&r.0, &r.1).vera().segno(Segno::Tessera(r.3, rgb(r.2))).punto(r.4.then_some(th.red)).fine(Fine::Freccia).scelta(false)).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, if i == last { POOL } else { DISK + i as u16 });
         }
-        y += g.h + 12;
+        y = sotto - 6;
         if m.disks.is_empty() {
             let msg = say("Nessun disco: collega un disco o una chiavetta e compare qui.", "No disk: plug in a disk or a USB stick and it shows up here.");
             for l in ui::a_capo(p, th.fs_small, msg, area.w) {
@@ -643,53 +617,54 @@ impl Dischi {
         // Elenco (senza partizioni la mappa dice già tutto).
         if !rows.is_empty() {
             let narrow = area.w < 520;
-            let rh = if narrow { th.fs * 5 / 2 + 12 } else { th.row_h + 10 };
-            let g = Rect::new(area.x, y, area.w, rh * rows.len().max(1) as i32 + if narrow { 8 } else { th.fs_small * 2 + 8 });
-            ui::group(p, g, &th);
             let changed = |r: &Row| match r {
                 Row::Part(g) => d.view.part(*g) != pv.part(*g) || d.view.vols.get(g) != pv.vols.get(g),
                 Row::Free(..) => false,
             };
-            let mut ry = g.y + 4;
-            let mut celle = Vec::new();
-            if !narrow {
+            let colore = |f: &Info| rgb(f.fs.as_ref().map(fs_rgb).unwrap_or(0xC9CCD3));
+            let testi = |f: &Info| (f.fs.as_ref().map(|f| nm(f.name())).unwrap_or_else(|| "—".into()), f.used.map(human).unwrap_or_else(|| "—".into()));
+            if narrow {
+                let v: Vec<Riga> = rows.iter().enumerate().map(|(i, r)| {
+                    let inf = info(&pv, r);
+                    let (fsn, used) = testi(&inf);
+                    let nota = if inf.fs.is_some() { format!("{fsn} · {} · {used}", human(inf.bytes)) } else { human(inf.bytes) };
+                    Riga::new(inf.name.clone(), nota).vera().segno(Segno::Punto(colore(&inf))).punto(changed(r).then_some(th.accent)).scelta(i == m.row)
+                }).collect();
+                let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+                for (i, z) in zone.iter().enumerate() {
+                    self.hits.area(z.0, ROW + i as u16);
+                }
+                y = sotto - 4;
+            } else {
+                let rh = th.row_h + 10;
+                let g = Rect::new(area.x, y, area.w, rh * rows.len() as i32 + th.fs_small * 2 + 8);
+                ui::group(p, g, &th);
                 let testa = Rect::new(g.x + 4, g.y + 2, g.w - 8, th.fs_small * 2);
-                celle = self.colonne.testa(p, cx.icons, testa, &[("Nome", false), ("File system", false), ("Dimensione", true), ("Occupato", true), ("Tipo", false)], None, &th);
-                ry += th.fs_small * 2;
-            }
-            for (i, r) in rows.iter().enumerate() {
-                let rr = Rect::new(g.x + 4, ry, g.w - 8, rh);
-                let on = i == m.row;
-                let fg = ui::riga(p, rr, on, false, &th);
-                let inf = info(&pv, r);
-                let sw = (rr.h / 3).max(8);
-                p.rrect(Rect::new(rr.x + 10, rr.cy() - sw / 2, sw, sw), 3, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0xC9CCD3)));
-                let x = rr.x + 10 + sw + 10;
-                let sub = if on { fg } else { th.text2 };
-                let used = inf.used.map(human).unwrap_or_else(|| "—".into());
-                let fsn = inf.fs.as_ref().map(|f| nm(f.name())).unwrap_or_else(|| "—".into());
-                if narrow {
-                    raw(p, x, rr.y + 5, th.fs, &inf.name, fg, rr.r() - x - 8, Weight::Regular);
-                    let l = format!("{} · {} · {}", fsn, human(inf.bytes), used);
-                    raw(p, x, rr.y + 7 + th.fs * 5 / 4, th.fs_small, &l, sub, rr.r() - x - 8, Weight::Regular);
-                } else {
+                let celle = self.colonne.testa(p, cx.icons, testa, &[("Nome", false), ("File system", false), ("Dimensione", true), ("Occupato", true), ("Tipo", false)], None, &th);
+                let mut ry = g.y + 4 + th.fs_small * 2;
+                for (i, r) in rows.iter().enumerate() {
+                    let rr = Rect::new(g.x + 4, ry, g.w - 8, rh);
+                    let caldo = p.tocco(rr) > 0;
+                    ui::scelta(p, rr, &th, i == m.row, !p.dietro, caldo);
+                    let inf = info(&pv, r);
+                    let sw = (rr.h / 3).max(8);
+                    p.rrect(Rect::new(rr.x + 10, rr.cy() - sw / 2, sw, sw), 3, colore(&inf));
+                    let x = rr.x + 10 + sw + 10;
+                    let (fsn, used) = testi(&inf);
                     let fine = celle[0].r();
-                    raw(p, x, ty(rr, th.fs), th.fs, &inf.name, fg, fine - x - 20, Weight::Regular);
+                    raw(p, x, ty(rr, th.fs), th.fs, &inf.name, th.text, fine - x - 20, Weight::Regular);
                     if changed(r) {
                         let w = p.text_w(th.fs, &inf.name).min(fine - x - 20);
-                        dot(p, x + w + 10, rr.cy(), if on { fg } else { th.accent });
+                        dot(p, x + w + 10, rr.cy(), th.accent);
                     }
                     for (c, (t, destra)) in celle[1..].iter().zip([(fsn, false), (human(inf.bytes), true), (used, true), (inf.kind.clone(), false)]) {
-                        Colonne::dato(p, Rect { y: rr.y, h: rr.h, ..*c }, th.fs, &t, sub, destra);
+                        Colonne::dato(p, Rect { y: rr.y, h: rr.h, ..*c }, th.fs, &t, th.text2, destra);
                     }
+                    self.hits.area(rr, ROW + i as u16);
+                    ry += rh;
                 }
-                if narrow && changed(r) {
-                    dot(p, rr.r() - 14, rr.cy(), if on { fg } else { th.accent });
-                }
-                self.hits.area(rr, ROW + i as u16);
-                ry += rh;
+                y = g.b() + 14;
             }
-            y = g.b() + 14;
         }
         // Dettagli della scelta.
         if let Some(r) = sel {
@@ -779,9 +754,7 @@ impl Dischi {
         let mut cy = g.y + th.fs * 2 + 18;
         if let Some(u) = inf.used {
             let bar = Rect::new(g.x + 14, cy, g.w - 28, 6);
-            p.rrect(bar, 3, th.sep);
-            let w = (bar.w as u64 * u.min(inf.bytes) / inf.bytes.max(1)) as i32;
-            p.rrect(Rect::new(bar.x, bar.y, w.max(6), 6), 3, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0x7A7F8C)));
+            ui::avanza(p, bar, (u.min(inf.bytes) as u128 * 1000 / inf.bytes.max(1) as u128) as i32, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0x7A7F8C)), th);
             let t = format!("{} {} {} {} ({}%)", say("Occupato", "Used"), human(u), say("su", "of"), human(inf.bytes), u * 100 / inf.bytes.max(1));
             p.text(g.x + 14, cy + 10, th.fs_small, &t, th.text2);
             cy += th.fs_small * 2 + 6;
@@ -878,8 +851,7 @@ impl Dischi {
             let l = format!("{l} · {}%", w.percent);
             p.text_fit(area.x, y, th.fs, &l, th.text, area.w, Weight::Regular);
             y += th.fs * 3 / 2 + 4;
-            p.rrect(Rect::new(area.x, y, area.w, 6), 3, th.sep);
-            p.rrect(Rect::new(area.x, y, (area.w * w.percent as i32 / 100).max(6), 6), 3, th.accent);
+            ui::avanza(p, Rect::new(area.x, y, area.w, 6), w.percent as i32 * 10, th.accent, &th);
             y += 20;
         }
         let stays = pl.devs.get(m.dev).is_some_and(|d| d.leaving);
@@ -898,19 +870,8 @@ impl Dischi {
             ],
         );
         // Dischi del pool: si sceglie quello da togliere.
-        ui::occhiello(p, area.x + 4, y, area.w, say("Dischi del pool", "Pool disks"), &th);
-        y += th.fs_small * 2;
-        let rh = th.row_h + 10;
-        let g = Rect::new(area.x, y, area.w, rh * pl.devs.len() as i32 + 8);
-        ui::group(p, g, &th);
-        for (i, d) in pl.devs.iter().enumerate() {
-            let rr = Rect::new(g.x + 4, g.y + 4 + i as i32 * rh, g.w - 8, rh);
-            let on = i == m.dev && pl.devs.len() > 1;
-            let fg = ui::riga(p, rr, on, false, &th);
-            let t = Rect::new(rr.x + 8, rr.cy() - 11, 22, 22);
-            p.rrect(t, 7, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }));
-            draw_sym(p, cx.icons, Sym::Disk, t.inset(4), rgb(0xFFFFFF));
-            raw(p, t.r() + 10, ty(rr, th.fs), th.fs, &d.name, if on { fg } else if d.failed { th.red } else { th.text }, rr.w * 6 / 10, Weight::Regular);
+        y = gruppo::titolo(p, area.x, y, area.w, say("Dischi del pool", "Pool disks"), &th);
+        let v: Vec<Riga> = pl.devs.iter().enumerate().map(|(i, d)| {
             let st = format!("{} · {}", human(d.bytes), match d {
                 _ if d.leaving => say("sta uscendo", "leaving"),
                 _ if d.failed => say("manca", "missing"),
@@ -918,45 +879,28 @@ impl Dischi {
                 _ if d.rebuilding => say("si ricostruisce", "rebuilding"),
                 _ => say("sano", "healthy"),
             });
-            let w = p.text_w(th.fs_small, &st);
-            p.text(rr.r() - 12 - w, ty(rr, th.fs_small), th.fs_small, &st, if on { fg } else if d.failed { th.red } else { th.text2 });
-            self.hits.area(rr, DEVR + i as u16);
+            Riga::dato(&d.name, st).vera().segno(Segno::Tessera(Sym::Disk, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }))).tinta(d.failed.then_some(th.red)).scelta(i == m.dev && pl.devs.len() > 1)
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, DEVR + i as u16);
         }
-        y = g.b() + 14;
         // Volumi.
-        ui::occhiello(p, area.x + 4, y, area.w, say("Volumi", "Volumes"), &th);
-        y += th.fs_small * 2;
+        y = gruppo::titolo(p, area.x, sotto, area.w, say("Volumi", "Volumes"), &th);
         if pl.vols.is_empty() {
             p.text(area.x + 4, y, th.fs, say("Nessun volume: creane uno con «Nuovo volume».", "No volume: create one with “New volume”."), th.text3);
             return y + th.fs * 2;
         }
-        let g = Rect::new(area.x, y, area.w, rh * pl.vols.len() as i32 + 8);
-        ui::group(p, g, &th);
-        for (i, v) in pl.vols.iter().enumerate() {
-            let rr = Rect::new(g.x + 4, g.y + 4 + i as i32 * rh, g.w - 8, rh);
-            let on = i == m.vol;
-            let fg = ui::riga(p, rr, on, false, &th);
-            let warn = v.protection.tolerates() == 0;
-            let tx = ty(rr, th.fs);
-            let sw = (rr.w * 34 / 100).max(60);
-            raw(p, rr.x + 12, tx, th.fs, &v.name, fg, sw - 16, Weight::Regular);
-            let pc = if on { fg } else if warn { th.red } else { th.text2 };
-            if rr.w >= 400 {
-                raw(p, rr.x + 12 + sw, tx, th.fs, &nm(&v.protection.name()), pc, rr.w * 28 / 100, Weight::Regular);
-                let usable = human(pl.usable(v.protection));
-                raw(p, rr.x + 12 + sw + rr.w * 28 / 100, tx, th.fs, &usable, if on { fg } else { th.text2 }, rr.w * 16 / 100, Weight::Regular);
-            } else {
-                raw(p, rr.x + 12 + sw, tx, th.fs_small, &nm(&v.protection.name()), pc, rr.r() - rr.x - 24 - sw, Weight::Regular);
-            }
+        let v: Vec<Riga> = pl.vols.iter().enumerate().map(|(i, v)| {
             let used = if v.locked { say("Bloccato", "Locked").to_string() } else { v.used.map(human).unwrap_or_else(|| "—".into()) };
-            let w = p.text_w(th.fs, &used);
-            if v.locked {
-                draw_sym(p, cx.icons, Sym::Lock, Rect::new(rr.r() - 12 - w - 20, rr.cy() - 8, 16, 16), if on { fg } else { th.text3 });
-            }
-            p.text(rr.r() - 12 - w, tx, th.fs, &used, if on { fg } else { th.text2 });
-            self.hits.area(rr, VOLR + i as u16);
+            let nota = format!("{} · {}", nm(&v.protection.name()), human(pl.usable(v.protection)));
+            Riga::new(&v.name, nota).vera().punto((v.protection.tolerates() == 0).then_some(th.red)).fine(Fine::Dato(used.into())).scelta(i == m.vol)
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, VOLR + i as u16);
         }
-        y = g.b() + 14;
+        y = sotto - 4;
         if let Some(v) = pl.vols.get(m.vol) {
             let usado = v.used.map(human).unwrap_or_else(|| say("non noto", "unknown").to_string());
             let l1 = v.protection.explain(pl.working());
@@ -1118,9 +1062,7 @@ impl Dischi {
         }
         let h = (head + foot + body.iter().map(|(l, wr)| height(l, wr.len())).sum::<i32>()).min(r.h - 8);
         let sr = Rect::new(r.cx() - w / 2, r.cy() - h / 2, w, h);
-        p.shadow(sr, 12, 24, 6, rgba(0, 90));
-        p.rrect(sr, 12, th.window);
-        p.stroke(sr, 12, 1, th.sep);
+        ui::foglietto(p, sr, 14, &th);
         // Pulsanti: in fondo a destra, o in cima con il titolo in mezzo.
         let by = if top { sr.y + 8 } else { sr.b() - th.row_h - 16 };
         let mut left = sr.x + 18;

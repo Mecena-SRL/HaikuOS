@@ -144,6 +144,7 @@ enum Hit {
     Merge,
     Skip,
     Go(u8),
+    Fav,
     Nothing,
 }
 
@@ -287,7 +288,7 @@ impl Rubrica {
     }
 
     pub fn narrow(&self) -> bool {
-        self.m.w < 600
+        Metrics::elenco(self.m.w) == 0
     }
 
     /// La rubrica salvata (vCard).
@@ -599,6 +600,7 @@ impl Rubrica {
             Hit::Merge => self.merge(),
             Hit::Skip => self.skip(),
             Hit::Go(k) => self.goto(k),
+            Hit::Fav => self.fav(),
             Hit::Find | Hit::Nothing => {}
         }
     }

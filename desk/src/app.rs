@@ -453,8 +453,6 @@ pub struct Media {
     pub cmd: u8,
     /// Punto del brano scelto sul cursore del tempo (ms).
     pub vai: Option<u32>,
-    /// Suono delle app da far uscire (video del Browser): L,R a 48 kHz, mescolato alla voce.
-    pub sound: alloc::collections::VecDeque<i16>,
 }
 
 /// Save only after the platform has committed the document. For a new file
@@ -573,6 +571,10 @@ impl MenuItem {
     pub fn new(label: &str, key: &'static str, id: u16) -> MenuItem {
         MenuItem { label: crate::lang::tr(label).into(), key, id, enabled: true, checked: false, sym: None, verb: crate::verbs::find(label), dir: crate::verbs::dir(label) }
     }
+    /// Una voce scritta da qualcuno (una cartella, un'opzione di una pagina): com'è, senza tradurla.
+    pub fn vera(label: String, id: u16) -> MenuItem {
+        MenuItem { label, id, enabled: true, ..MenuItem::sep() }
+    }
     pub fn sep() -> MenuItem {
         MenuItem { label: String::new(), key: "", id: 0, enabled: false, checked: false, sym: None, verb: crate::verbs::NONE, dir: crate::verbs::NONE }
     }
@@ -690,6 +692,16 @@ pub struct Scelti {
     pub lascia: u16,
 }
 
+/// Una cosa appena fatta che si può annullare (`App::fatto`): il sistema la dice per 8 secondi in un biglietto.
+#[derive(Clone, PartialEq)]
+pub struct Fatto {
+    pub frase: String,
+    /// Cambia a ogni cosa fatta, anche se la frase è la stessa.
+    pub n: u8,
+    /// Il comando da dare all'app per tornare indietro.
+    pub annulla: u16,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
@@ -722,6 +734,14 @@ pub trait App {
     fn scelti(&self) -> Option<Scelti> {
         None
     }
+    fn fatto(&self) -> Option<Fatto> {
+        None
+    }
+    /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.
+    fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
+        None
+    }
+    fn di_lato(&mut self, _cx: &mut Ctx, _x: i32, _y: i32, _destra: bool) {}
     /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
     fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
         None

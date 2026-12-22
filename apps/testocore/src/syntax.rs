@@ -105,6 +105,48 @@ impl Lang {
     }
 }
 
+/// Generi dell'indice oltre ai livelli dei titoli (1-6).
+pub const FUNZIONE: u8 = 10;
+pub const TIPO: u8 = 11;
+
+/// La riga `l` è una voce dell'indice: un titolo di Markdown col suo livello, una funzione o un tipo del codice.
+pub fn voce(lang: Lang, l: &str) -> Option<(u8, &str)> {
+    if lang == Lang::Markdown {
+        let n = l.bytes().take_while(|&b| b == b'#').count();
+        return l[n..].strip_prefix(' ').filter(|_| (1..=6).contains(&n)).map(|t| (n as u8, t.trim()));
+    }
+    if matches!(lang, Lang::Plain | Lang::Conf | Lang::Json) {
+        return None;
+    }
+    let nome = |s: &'_ str| s.find(|c| !ident(c) && c != ':' && c != '~').unwrap_or(s.len());
+    let mut t = l.trim_start();
+    // Le parole prima del nome: visibilità e simili si saltano, la prima che dice che cos'è decide.
+    while let Some((w, dopo)) = t.split_once(' ') {
+        let g = match w.split('<').next().unwrap_or(w) {
+            "fn" | "def" | "function" | "func" => FUNZIONE,
+            "struct" | "enum" | "trait" | "class" | "interface" | "union" | "impl" | "protocol" => TIPO,
+            _ if w.starts_with("pub") || matches!(w, "async" | "const" | "unsafe" | "static" | "export" | "default" | "abstract" | "public" | "private" | "protected" | "final" | "inline" | "typedef" | "extern" | "\"C\"") => {
+                t = dopo.trim_start();
+                continue;
+            }
+            _ => break,
+        };
+        let dopo = dopo.trim_start();
+        // `impl X for Y` si legge intero; un `struct x y;` del C è una variabile.
+        let e = if w.starts_with("impl") { dopo.find('{').unwrap_or(dopo.len()) } else { nome(dopo) };
+        let resto = dopo[e..].trim_start();
+        return (e > 0 && !(lang == Lang::C && g == TIPO && !resto.is_empty() && !resto.starts_with(['{', ':', '<', 'e', 'i']))).then(|| (g, dopo[..e].trim_end()));
+    }
+    // Shell `nome() {` e C `tipo nome(…) {`, solo a inizio riga.
+    if matches!(lang, Lang::C | Lang::Shell) && l.starts_with(ident) && l.trim_end().ends_with('{') {
+        let p = l.find('(')?;
+        let a = l[..p].rfind(|c| !ident(c)).map_or(0, |i| i + l[i..].chars().next().map_or(1, char::len_utf8));
+        let n = &l[a..p];
+        return (!n.is_empty() && !lang.words().split(' ').any(|w| w == n)).then_some((FUNZIONE, n));
+    }
+    None
+}
+
 fn ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }

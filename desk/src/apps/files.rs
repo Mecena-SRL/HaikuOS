@@ -109,12 +109,8 @@ enum Act {
     Tipo(usize),
 }
 
-struct Popup {
-    at: (i32, i32),
-    items: Vec<(String, Act)>,
-    sel: usize,
-    r: Rect,
-}
+/// Le voci di un menu aperto da File (`Files::apri_menu`).
+const VOCE: u16 = 4096;
 
 #[derive(Clone, Debug)]
 pub struct Pane {
@@ -188,7 +184,7 @@ pub struct Files {
     mouse: (i32, i32),
     // Rettangoli per i clic (ultimo disegno).
     side: Vec<(Rect, Id)>,
-    lato: Lato<Id>,
+    pub lato: Lato<Id>,
     tree_r: Vec<(Rect, Id)>,
     tree_open: Vec<Id>,
     tool: Vec<(Rect, u8)>,
@@ -236,7 +232,8 @@ pub struct Files {
     info_rect: Rect,
     /// Barra unica: gli strumenti sono saliti nel titolo (il percorso arriva a 15 punti dalla lente).
     su: bool,
-    popup: Option<Popup>,
+    /// Il menu da aprire, e che cosa fanno le sue voci.
+    voci: (Option<Chiede>, Vec<Act>),
     /// Sotto il puntatore: (riquadro o `SIDE`, file); segno «+» del file sotto il puntatore.
     hot: Option<(usize, Id)>,
     mark_r: Option<(Rect, Id)>,
@@ -318,7 +315,7 @@ impl Files {
             side_over: false,
             info_sopra: false,
             info_rect: Rect::default(),
-            popup: None,
+            voci: (None, Vec::new()),
             hot: None,
             mark_r: None,
             dirty: false,
@@ -970,10 +967,16 @@ impl Files {
             .map(|c| (Self::dir_name(fs, c), Act::Go(c)))
             .collect();
         let cur = self.pane().dir;
-        let sel = items.iter().position(|it| matches!(it.1, Act::Go(c) if fs.is_within(cur, c))).unwrap_or(0);
+        let sel = items.iter().position(|it| matches!(it.1, Act::Go(c) if fs.is_within(cur, c)));
         if !items.is_empty() {
-            self.popup = Some(Popup { at: (at.x, at.b() + 2), items, sel, r: Rect::default() });
+            self.apri_menu(items, Some(Sym::Folder), sel, (at.x, at.b() + 2));
         }
+    }
+
+    /// Un menu del sistema sotto `at`; `sel` è la voce di adesso.
+    fn apri_menu(&mut self, items: Vec<(String, Act)>, segno: Option<Sym>, sel: Option<usize>, at: (i32, i32)) {
+        let v = items.iter().enumerate().map(|(k, it)| MenuItem { sym: segno, ..MenuItem::vera(it.0.clone(), VOCE + k as u16).on(sel == Some(k)) }).collect();
+        self.voci = (Some(Chiede::Menu(v, at.0, at.1)), items.into_iter().map(|it| it.1).collect());
     }
 
     /// Per le anteprime: menu delle sottocartelle della cartella corrente.
@@ -984,7 +987,6 @@ impl Files {
     }
 
     fn act(&mut self, cx: &mut Ctx, a: Act) {
-        self.popup = None;
         match a {
             Act::Go(d) => self.go(d),
             Act::Send(d) | Act::Move(d) => {
@@ -1598,7 +1600,7 @@ impl App for Files {
         matches!(self.drag, FDrag::Item { moving: true, .. }).then(|| self.preso.clone())
     }
     fn si_porta(&self, x: i32, y: i32) -> bool {
-        self.popup.is_none() && self.hit_any(x, y).is_some()
+        self.hit_any(x, y).is_some()
     }
     fn paint_carried(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect) {
         let (th, id) = (*cx.th, self.preso.0[0]);
@@ -1649,6 +1651,9 @@ impl App for Files {
         self.scelta.as_ref().map_or(AppKind::Files, |s| s.app)
     }
     fn chiede(&mut self) -> Option<Chiede> {
+        if let Some(m) = self.voci.0.take() {
+            return Some(m);
+        }
         let mut f = self.scelta.as_ref()?.filo.borrow_mut();
         // Scelto, o il programma non c'è più.
         if f.scelto.is_some() || alloc::rc::Rc::strong_count(&self.scelta.as_ref()?.filo) == 1 {
@@ -1728,7 +1733,7 @@ impl App for Files {
         Some(&mut self.search)
     }
     fn campi(&mut self) -> Vec<&mut TextField> {
-        if self.popup.is_some() || self.term_focus {
+        if self.term_focus {
             return Vec::new();
         }
         let t = &mut self.tab;
@@ -1765,7 +1770,7 @@ impl App for Files {
 
     fn scelti(&self) -> Option<Scelti> {
         let p = self.pane();
-        if p.sel.len() < 2 || self.scelta.is_some() || self.popup.is_some() {
+        if p.sel.len() < 2 || self.scelta.is_some() {
             return None;
         }
         let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
@@ -1900,7 +1905,6 @@ impl App for Files {
     }
 
     fn toolbar_down(&mut self, cx: &mut Ctx, x: i32, y: i32) -> bool {
-        self.popup = None;
         let Some(&(_, id)) = self.tool.iter().find(|(r, _)| r.contains(x, y)) else {
             return false;
         };
@@ -2052,40 +2056,11 @@ impl App for Files {
                 ui::biglietto(p, main, e, false, &th);
             }
         }
-        // Menu interno (sottocartelle) sopra a tutto, dentro la finestra.
-        if let Some(pp) = self.popup.as_mut() {
-            let (rh, mm) = (crate::stile::riga(&th), crate::stile::MARGINE_MENU);
-            let w = pp.items.iter().map(|it| p.text_w(th.fs, &it.0)).max().unwrap_or(0).clamp(120, 320) + 44;
-            let h = pp.items.len() as i32 * rh + 2 * mm;
-            let pr = Rect::new(pp.at.0.min(r.r() - w - 6).max(r.x + 6), pp.at.1.min(r.b() - h - 6).max(r.y), w, h);
-            p.shadow(pr, th.radius, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
-            p.rrect(pr, th.radius, th.window);
-            p.stroke(pr, th.radius, 1, th.sep);
-            for (i, (label, _)) in pp.items.iter().enumerate() {
-                let ir = Rect::new(pr.x + mm, pr.y + mm + i as i32 * rh, pr.w - 2 * mm, rh);
-                let fg = if i == pp.sel { rgb(0xFFFFFF) } else { th.text };
-                if i == pp.sel {
-                    p.rrect(ir, rh / 2, th.accent);
-                }
-                draw_sym(p, cx.icons, Sym::Folder, Rect::new(ir.x + 10, ir.cy() - 7, 14, 14), if i == pp.sel { fg } else { th.accent });
-                p.text_fit(ir.x + 32, ir.y + (rh - th.fs * 5 / 4) / 2, th.fs, label, fg, ir.w - 44, Weight::Regular);
-            }
-            pp.r = pr;
-        }
     }
 
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
         self.mouse = (x, y);
         self.now = cx.now_min;
-        // Menu interno aperto: si sceglie o si chiude.
-        if let Some(pp) = self.popup.take() {
-            if pp.r.contains(x, y) {
-                let i = ((y - pp.r.y - crate::stile::MARGINE_MENU) / crate::stile::riga(cx.th)).clamp(0, pp.items.len() as i32 - 1) as usize;
-                self.act(cx, pp.items[i].1);
-            } else {
-            }
-            return;
-        }
         if self.toast_r.contains(x, y) {
             self.undo(cx);
             return;
@@ -2104,6 +2079,9 @@ impl App for Files {
                 } else {
                     self.tree_open.push(d);
                 }
+                return;
+            }
+            if self.lato.piega(x, y) {
                 return;
             }
             self.side_over = false;
@@ -2163,6 +2141,9 @@ impl App for Files {
             } else {
                 self.tree_open.push(d);
             }
+            return;
+        }
+        if self.lato.piega(x, y) {
             return;
         }
         if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
@@ -2316,19 +2297,11 @@ impl App for Files {
         }
     }
 
-    /// Passaggio del puntatore (Dolphin): luogo o file sotto il puntatore, voce del menu interno.
+    /// Passaggio del puntatore (Dolphin): luogo o file sotto il puntatore.
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
         self.mouse = (x, y);
         let mut hot = None;
-        if let Some(pp) = self.popup.as_mut() {
-            if pp.r.contains(x, y) {
-                let n = pp.items.len() as i32;
-                let mm = crate::stile::MARGINE_MENU;
-                let i = ((y - pp.r.y - mm) / ((pp.r.h - 2 * mm) / n).max(1)).clamp(0, n - 1) as usize;
-                self.dirty |= pp.sel != i;
-                pp.sel = i;
-            }
-        } else if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
+        if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
             hot = Some((SIDE, id));
         } else {
             hot = self.hit_any(x, y);
@@ -2354,22 +2327,6 @@ impl App for Files {
         }
         if self.info_sopra && k == Key::Esc {
             self.info = false;
-            return true;
-        }
-        // Menu interno: frecce, Invio, Esc.
-        if let Some(pp) = self.popup.as_mut() {
-            match k {
-                Key::Up => pp.sel = pp.sel.saturating_sub(1),
-                Key::Down => pp.sel = (pp.sel + 1).min(pp.items.len() - 1),
-                Key::Enter => {
-                    let a = pp.items[pp.sel].1;
-                    self.act(cx, a);
-                }
-                Key::Esc => {
-                    self.popup = None;
-                    }
-                _ => {}
-            }
             return true;
         }
         if self.tasto_scelta(cx, k, m) {
@@ -2751,6 +2708,11 @@ impl App for Files {
         let first = sel.first().copied();
         let dir = self.pane().dir;
         match id {
+            VOCE.. => {
+                if let Some(a) = self.voci.1.get((id - VOCE) as usize).copied() {
+                    self.act(cx, a);
+                }
+            }
             scelta::FATTO => self.conferma(cx),
             scelta::NIENTE => self.rispondi(Scelto::Niente),
             100 => cx.reqs.push(Req::Launch(AppKind::Files)),
@@ -2877,7 +2839,7 @@ impl App for Files {
                 let mut items: Vec<(String, Act)> = other.map(|d| ("Altra vista".into(), atto(d))).into_iter().collect();
                 let fs = &*cx.fs;
                 items.extend([fs.desktop, fs.docs, fs.downloads, fs.pictures, fs.music, fs.movies].into_iter().filter(|&d| d != here).map(|d| (Self::dir_name(fs, d), atto(d))));
-                self.popup = Some(Popup { at: self.mouse, items, sel: 0, r: Rect::default() });
+                self.apri_menu(items, Some(Sym::Folder), None, self.mouse);
             }
             _ => {}
         }
@@ -2891,7 +2853,6 @@ impl App for Files {
     }
 
     fn context(&mut self, cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
-        self.popup = None;
         // Luoghi e Cartelle: apri, apri in una scheda, togli, svuota il Cestino (Dolphin).
         if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
             self.ctx_id = Some(id);

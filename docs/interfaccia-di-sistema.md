@@ -41,10 +41,10 @@ Contato sul codice (`desk/src/apps/*.rs`).
 | **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per Impostazioni, Server, Dischi, File (Luoghi) e Caratteri (§4.1); restano Anteprima (miniature) e l'albero Cartelle di File |
 | **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
 | **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
-| **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
+| **Pulsanti** | Tools ne ha uno suo; Server e Dischi ora danno a `ui::tasto` solo il peso | `ui::button` e `ui::tasto` |
 | **Campi di testo** | Server (`field`), File, Griglia, Impostazioni | `ui::TextField` comune, il fondo e il filo no. Cursore, scelta, Copia, Taglia, Incolla, Annulla e Ripeti (`Storia`, a parole; le password no) li fa il sistema per la casella del titolo, per i campi in `App::campi` e per quelli delle app a comandi (`apps/caselle.rs`) |
 | **Interruttori** | Impostazioni, Server, Installer, Browser | `ui::toggle` comune: bene |
-| **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | `ui::group` comune; le righe dentro (`pill`, `sep`) ognuna le sue |
+| **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | **fatti**: `desk/src/gruppo.rs` (§4.3) |
 | **Schede (tab)** | File, Browser, Terminale | `Req::Tab` + linguette del sistema; il contenuto è dell'app |
 | **Avvisi nell'app** | 8 app | `ui::toast`/`notice` comuni: bene |
 | **Scrollbar** | 9 app | `ui::scrollbar` comune: bene |
@@ -83,9 +83,24 @@ Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi 
 
 Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il sistema mette la × (`ui::chiudi`), l'etichetta piccola sopra il valore, il margine, lo scorrimento, e sulle forme strette lo porta sopra il contenuto. Primi: File (Proprietà), Foto, Anteprima.
 
-### 4.3 Elenco a riquadro — *poi*
+### 4.3 Elenco a riquadro — *fatto* (`desk/src/gruppo.rs`)
 
-`Gruppo { righe: [Riga] }` per le liste dentro il contenuto (Server, Dischi pagine, Impostazioni): riga con segno, testo, valore a destra, filo, freccia. Toglie `pill`/`sep`/`row` locali.
+Impostazioni, Server, Dischi, Informazioni, Caratteri e Installa danno le righe, il sistema le disegna e dice dove si toccano:
+
+```rust
+let v = [Riga::new("Foto di famiglia", "/dischi/dati").segno(Segno::Tessera(Sym::Folder, blu)).fine(Fine::Freccia).scelta(true)];
+let y = gruppo::titolo(p, x, y, w, "Condivisioni", th);
+let (zone, y) = gruppo::righe(p, icone, (x, y, w), &v, th); // per ogni riga: dove si tocca, il posto in fondo
+let y = gruppo::nota(p, x, y, w, "Che cosa comporta.", th);
+```
+
+- **Titolo**: l'occhiello di luce. **Segno**: tessera tonda, sigla, segno nudo o punto. **In fondo**: dato, pillole, freccia, o il posto per il controllo dell'app (`Fine::Posto`).
+- **Altezza**: una sola per gruppo, `row_h + 18` con note, segni o controlli, `row_h + 8` per i soli dati. Margine 14, fili da margine a margine.
+- **Dove è stretto** decide il sistema: il dato che non sta accanto al nome passa sotto; la nota lunga usa tutta la riga e il dato sale accanto al nome; le pillole passano nella nota, per tutte le righe insieme.
+- **Scelta**: `ui::scelta` (velo e filo di luce); la capsula piena resta alla barra laterale e ai menu. I fili accanto alla riga scelta spariscono.
+- L'app che disegna le righe a una a una (Impostazioni, che le ricorda per le frecce) usa `riquadro` e `riga`. Gli elenchi lunghi e le tabelle restano di `elenco.rs`.
+- **Le parole di altri** (titoli di pagine, reti, file) non si traducono: `Riga::vera`, e `MenuItem::vera` nei menu.
+- Il Browser lo usa per Protezione, cronologia, segnalibri e scaricati (22/12/2026).
 
 ### 4.4 Barra degli strumenti — *poi*
 
@@ -104,6 +119,8 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 **Il posto sotto** (22/12/2026, `ui::sotto`, prima app il terminale di File). Un'isola uguale agli altri posti, dalla barra laterale al bordo destro: nome in occhiello, × e il suo tasto nel titolo (`pannello-sotto`) prima di quello dell'ispettore. Parte da un terzo dell'opera (al più 260), il bordo la tira da 120 in su, due clic sulla testa la portano a tutta altezza e la rimettono com'era. `ui::alto(p, h)` dà l'altezza scelta, `ui::sotto(p, ic, col, nome, th)` disegna e dà il dentro e la ×, `ui::sopra(p, r, k, th)` è la barra o l'ispettore che passa sopra l'opera dove non ci stanno.
 
 **Chi ha un posto lo dichiara**: `App::lati` = barra, ispettore, sotto, ognuno col verbo di menu che lo apre e se è aperto. Da lì il sistema fa i tasti nel titolo, F9 e Ctrl+Alt+I, anche nelle app che non li ascoltano (Impostazioni, Server, Caratteri).
+
+**Pezzi senza parole** (comando 14, `Cmds::pezzo` in `apps/kit.rs`): 3 fondo di una riga, 4 isola dell'ispettore, 6 cursore (`ui::slider_foc`), 7 anello attorno a una figura scelta (`ui::anello`). Li usano Foto e Musica, che non hanno un cuore: i ritocchi e le Proprietà di Foto sono l'ispettore di tutti, e i cursori si tirano.
 
 **Zona che scorre** (comando 15, `draw::scorre` … `scorsa`): ritaglio, spostamento e barra di scorrimento li fa il sistema, i clic tornano al loro posto. La usano la barra laterale e le righe del Gestionale.
 
@@ -127,6 +144,8 @@ I thread «Ridisegnare barra del titolo e chiusura» e «Rivedere le app una per
 ## 8. Menu (Ivan 21/12/2026: coerenza profonda di misure e curve)
 
 Ogni menu (tasto destro, isola dell'app, ☰, «Apri con», popup delle sottocartelle di File) è carta con la **curva delle isole** (`Theme::radius`), `MARGINE_MENU` (6) di margine, righe `stile::riga`, la voce sotto il puntatore in una **capsula** di luce piena con parole bianche, il tasto a destra in inchiostro 3. Fatto in `paint_menu`, `paint_accanto` e nel popup di File. Resta: popup del Browser (select) e i menu di File per rilascio/path sul menu di sistema vero (oggi un disegno a parte con le stesse misure).
+
+**Un menu solo** (22/12/2026): un'app che vuole una tendina non la disegna, la chiede: `App::chiede` torna `Chiede::Menu(voci, x, y)`, il sistema apre il suo menu (tastiera, scorrimento, bordi dello schermo) e la voce scelta arriva a `App::menu`. Così le sottocartelle di File e i campi a scelta delle pagine web. Ciò che non è un menu ma sta sopra il foglio (Protezione, i suggerimenti dell'indirizzo, le domande di Dischi) è un `ui::foglietto`: ombra, carta e filo. Quanto manca o quanto è pieno è `ui::avanza`.
 
 ## 9. Testi (Ivan 21/12/2026: «coerenza profonda di dimensione, grassetti, colori»)
 
@@ -179,7 +198,7 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Fogli al buio** (`App::buio`). L'app dice che il foglio sta al buio e il sistema lo disegna tutto, testa compresa, coi colori della sera a ogni ora. Con `App::bare` a schermo intero resta solo il contenuto, e il puntatore fermo da 2 s se ne va.
 
-**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). Anche in un'app a comandi la casella la tiene il sistema (`desk/src/apps/caselle.rs`): cursore in mezzo, scelta col puntatore e coi tasti, doppio clic, Copia, Taglia, Incolla, Annulla. Il cuore continua a scrivere e cancellare solo in fondo: il sistema gli manda i soli tasti che portano allo stesso testo, e se una lettera non la vuole la toglie anche lui. Restano al cuore le frecce ai due capi e i testi oltre 250 byte. I cuori non cambiano. Un testo a più righe (il messaggio di Posta) è `haiku_testo::draw::riquadro` (comando 17), disegnato da `TextField::riquadro`: a capo per parole, frecce su e giù, triplo clic per il paragrafo, rotella. Il cuore passa i tasti a `haiku_testo::scrivi`, e il sistema gli dice dove scrivere (`SYS_TESTO`) e quanto togliere (`SYS_VIA`): così si corregge in cima a un testo lungo con due tasti. Oltre 15.000 byte lo mostra il cuore. Scena `riquadro` di preview. Le viste di un'app isolata sono i segmenti del sistema: `segmenti` in `haiku_testo::draw`, `Cmds::segments` in `apps/kit.rs` (comando 13). «Annulla» sta a sinistra, il verbo a destra.
+**Campi e pulsanti** (`ui::tasto`, `ui::Peso`, `ui::tendina`, `TextField::campo`). Il pulsante ha un peso: normale, principale, grave (rosso, per ciò che non si annulla), quieto, spento, e i due dei tastierini (cifra, incavato); col fuoco ha l'anello staccato di 2. Le app a comandi usano le stesse cose da `haiku_testo::draw`: `campo`, `campo_con` (comando 12), `button`, `tasto` (comando 3), `VELO` sotto una domanda. Un campo dà da sé la barra a I (`Painter::scrivibile`). Anche in un'app a comandi la casella la tiene il sistema (`desk/src/apps/caselle.rs`): cursore in mezzo, scelta col puntatore e coi tasti, doppio clic, Copia, Taglia, Incolla, Annulla. Il cuore continua a scrivere e cancellare solo in fondo: il sistema gli manda i soli tasti che portano allo stesso testo, e se una lettera non la vuole la toglie anche lui. Restano al cuore le frecce ai due capi e i testi oltre 250 byte. I cuori non cambiano. Un testo a più righe (il messaggio di Posta) è `haiku_testo::draw::riquadro` (comando 17), disegnato da `TextField::riquadro`: a capo per parole, frecce su e giù, triplo clic per il paragrafo, rotella. Il cuore passa i tasti a `haiku_testo::scrivi`, e il sistema gli dice dove scrivere (`SYS_TESTO`) e quanto togliere (`SYS_VIA`): così si corregge in cima a un testo lungo con due tasti. Oltre 15.000 byte lo mostra il cuore. Scena `riquadro` di preview. Un testo solo si può vedere in due posti, ognuno con la sua `Vista`: la cella di Griglia e la riga in alto; il cursore sta dove si è toccato. Le viste di un'app isolata sono i segmenti del sistema: `segmenti` in `haiku_testo::draw`, `Cmds::segments` in `apps/kit.rs` (comando 13). «Annulla» sta a sinistra, il verbo a destra.
 
 ## 14. Una ricerca sola e l'Indice aperto (Ivan 21/12/2026)
 
