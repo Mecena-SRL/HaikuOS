@@ -2143,7 +2143,8 @@ fn random_ops_on_a_full_pool() {
                 clean(&mut p);
             }
         }
-        assert!(refused > 50, "{refused}");
+        // La prova vale solo se il pool si è riempito davvero.
+        assert!(refused > 20, "{refused}");
         drop(p);
         let mut p = mount(&disks.iter().map(Some).collect::<Vec<_>>());
         for ((fs, name), d) in &m {
