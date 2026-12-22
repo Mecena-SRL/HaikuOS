@@ -233,3 +233,18 @@ fn verbi_della_scheda() {
     c.menu(21);
     assert_eq!(c.go.take().map(|g| g.0), Some(1));
 }
+
+#[test]
+fn filtri_della_ricerca() {
+    let mut c = rubrica(820, 560);
+    let mut n = |q: &str| {
+        c.find = q.into();
+        c.refresh();
+        c.ids().count()
+    };
+    let (tutti, tel) = (n(""), n("con:telefono "));
+    assert!(tel > 0 && tel < tutti && n("con:telefono solo:preferiti ") < tel);
+    assert_eq!((n("con:telefono anna"), n("con:telefono")), (1, 0), "senza lo spazio è ancora una parola");
+    c.find = "con:telefono ".into();
+    assert!(c.filtri().iter().any(|f| f.2 == "con:telefono" && f.1 == tel));
+}

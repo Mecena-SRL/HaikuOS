@@ -97,3 +97,24 @@ fn stretto_un_foglio_alla_volta() {
     p.declare(&mut o);
     assert_eq!(o[0], 6);
 }
+
+/// Filtri a gettone: le parole in testa coi due punti restringono l'elenco, il resto si cerca come sempre.
+#[test]
+fn filtri_della_ricerca() {
+    let mut p = Posta::new();
+    let n = |p: &mut Posta, q: &str| {
+        p.find = Some(q.into());
+        p.rows().len()
+    };
+    let tutti = n(&mut p, "");
+    let nuovi = n(&mut p, "non:letti ");
+    assert!(nuovi > 0 && nuovi < tutti);
+    // Senza lo spazio è ancora una parola che si sta scrivendo.
+    assert_eq!(n(&mut p, "non:letti"), 0);
+    let di_giulia = n(&mut p, "da:Giulia\u{a0}Rossi ");
+    assert!(di_giulia > 0 && n(&mut p, "da:Giulia\u{a0}Rossi non:letti ") <= di_giulia);
+    // Chi scrive la parola in corso viene prima; il conto è quello che il filtro lascia.
+    n(&mut p, "non:letti giu");
+    let f = p.filtri().into_iter().find(|f| f.2.starts_with("da:")).unwrap();
+    assert_eq!((f.2.as_str(), f.1), ("da:Giulia Rossi", n(&mut p, "non:letti da:Giulia\u{a0}Rossi ")));
+}
