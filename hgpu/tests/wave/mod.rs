@@ -3,7 +3,7 @@
 //! fare o inciampa in un difetto noto delle RDNA 1.
 #![allow(dead_code)]
 use haiku_gpu::{AtomOp, BinOp as B, UnOp as U};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -359,6 +359,10 @@ pub struct Ram<'a> {
     pub lds: Vec<u32>,
     /// Il reciproco dato dalla scheda: 0 il più vicino, 1 e -1 sempre quello sopra o quello sotto.
     pub ulp: i32,
+    /// Dove si è scritto nei buffer.
+    pub stores: Vec<u64>,
+    /// Parole che una cache vicina ai fili ricorda vecchie: le vede chi legge e basta.
+    pub stale: HashMap<u64, u32>,
 }
 
 /// Un'onda: registri, letture in viaggio, e ciò che serve a riconoscere i difetti della scheda.
@@ -564,14 +568,20 @@ impl Wave {
         for l in (0..32).filter(|l| on >> l & 1 == 1) {
             let at = self.v[i.s[0] as usize - 256][l];
             assert_eq!(at % 4, 0, "indirizzo storto");
+            let mut past = None;
             let word = if ds {
                 m.lds.get_mut(at as usize / 4)
             } else {
                 assert_eq!((desc[1] >> 16, desc[3]), (0, 0x3101_6fac), "descrittore");
                 let va = (desc[0] as u64 | (desc[1] as u64) << 32) + at as u64;
                 (at < desc[2]).then(|| {
-                    let (_, b) = m.bufs.iter_mut().find(|(b, w)| (*b..*b + 4 * w.len() as u64).contains(&va)).map(|(b, w)| (*b, &mut w[(va - *b) as usize / 4])).expect("fuori dalla memoria");
-                    b
+                    let (b, w) = m.bufs.iter_mut().find(|(b, w)| (*b..*b + 4 * w.len() as u64).contains(&va)).expect("fuori dalla memoria");
+                    if !load {
+                        m.stores.push(va);
+                        m.stale.remove(&va);
+                    }
+                    past = m.stale.get(&va).copied();
+                    &mut w[(va - *b) as usize / 4]
                 })
             };
             let v = |r: usize| self.v[r][l];
@@ -581,7 +591,7 @@ impl Wave {
             };
             // Fuori dai limiti si legge zero e non si scrive.
             let Some(w) = word else { continue };
-            data[l] = *w;
+            data[l] = past.unwrap_or(*w);
             if !load && (!cas || *w == old) {
                 *w = how.eval(*w, new);
             }

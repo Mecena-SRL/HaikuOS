@@ -127,8 +127,9 @@ impl Pen<Prog> for Sheet<'_> {
         self.put(&forget(NEAR))
     }
 
+    /// Passa dalla cache della scheda, come ciò che scrivono i lanci.
     fn clock(&mut self, va: u64) -> Result<(), Error> {
-        self.put(&[cmd(0x49, 7), 5 << 8 | 0x28, 3 << 29, va as u32, (va >> 32) as u32, 0, 0, 0])
+        self.put(&[cmd(0x49, 7), 5 << 8 | 0x28, 3 << 29 | 1 << 16, va as u32, (va >> 32) as u32, 0, 0, 0])
     }
 }
 
