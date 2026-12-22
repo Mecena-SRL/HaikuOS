@@ -19,6 +19,8 @@ pub struct Player {
     /// Traccia audio, se c'è; suona solo se `sound` (avviato dalla persona e non `muted`).
     pub audio: Option<Stream<Vec<u8>>>,
     pub sound: bool,
+    /// Millisecondi da aspettare, perché le immagini sono più avanti del suono.
+    attesa: u32,
 }
 
 impl Player {
@@ -26,7 +28,7 @@ impl Player {
     pub fn open(src: String, data: &[u8]) -> Option<Player> {
         let mut d = demux(data).ok()?;
         let mut movie = Movie::take(&mut d).ok()?;
-        movie.seek(0, 1).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio: Stream::track(&mut d), sound: false })
+        movie.seek(0, 1).then(|| Player { src, movie, pos: 0, playing: false, looped: false, audio: Stream::track(&mut d), sound: false, attesa: 0 })
     }
 
     /// Fa avanzare il tempo di `dt` ms; vero se il fotogramma (`movie.shot`) è cambiato.
@@ -38,7 +40,16 @@ impl Player {
         if !self.playing {
             return false;
         }
-        self.pos = self.pos.saturating_add(dt);
+        let fermo = self.attesa.min(dt);
+        self.attesa -= fermo;
+        self.pos = self.pos.saturating_add(dt - fermo);
         self.movie.seek(self.pos as u64, MOST)
+    }
+
+    /// Il suono è a `ms`: le immagini lo raggiungono o lo aspettano. Non tornano indietro, perché
+    /// vorrebbe dire decodificare da capo.
+    pub fn segui(&mut self, ms: u32) {
+        self.attesa = self.pos.saturating_sub(ms);
+        self.pos = self.pos.max(ms);
     }
 }

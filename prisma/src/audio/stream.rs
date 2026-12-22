@@ -160,7 +160,7 @@ impl Stream<Vec<u8>> {
             s.frames = at(last);
         }
         s.pad = s.lead;
-        s.frames += s.lead;
+        s.frames = s.frames.saturating_add(s.lead);
         Some(s)
     }
 }
@@ -296,7 +296,8 @@ impl Packs {
     /// A che campione comincia un pacchetto; l'avvio sta prima dello zero.
     fn at(&self, p: &Packet) -> i64 {
         let zero = self.pk.first().map_or(0, |p| p.pts);
-        (p.pts.saturating_sub(zero) as i128 * self.rate as i128 / self.ticks as i128) as i64 - self.pre as i64
+        // Tempi assurdi in un file rovinato: un tetto, così i conti dopo non traboccano.
+        (p.pts.saturating_sub(zero) as i128 * self.rate as i128 / self.ticks as i128).clamp(-(1 << 50), 1 << 50) as i64 - self.pre as i64
     }
 
     fn frames(&self) -> u64 {

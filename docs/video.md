@@ -12,7 +12,7 @@ WebP di ogni app) e, attraverso `prisma`, il Browser. Prima c'erano due decodifi
 | `Team` | `lib.rs` | Chi divide il lavoro fra i processori. Il kernel dà i suoi all'avvio (`hvideo::set_team`, `smp::Squadra`), chi non dice niente ne usa uno. |
 | `V`, `simd.rs` | `simd.rs` | Vettori da 8 numeri a 16 bit: SSE2 sempre, AVX2 se c'è, NEON su ARM, numeri normali altrove. |
 | `prisma::video::{Movie, Shot}` | `prisma/src/video/mod.rs` | Un file (WebM, MP4, …) come fotogrammi per tempo, e il fotogramma dipinto nella misura che serve. |
-| `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo, giro da capo, suono. |
+| `web::video::Player` | `web/src/video/mod.rs` | `<video>`: tempo e giro da capo. Il suono è una traccia (`audio`) che suona il sistema; `segui` porta le immagini dov'è lui (`docs/audio.md`). |
 | `films()` | `apps/browser/src/view.rs` | Quando cambia solo il filmato si ridipinge solo il suo riquadro. |
 
 Regole per chi ci lavora:
