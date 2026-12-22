@@ -57,7 +57,7 @@ Precedente reale: DirectX 12 *explicit multi-adapter*, con schede AMD e NVIDIA i
 | Una scheda 6 volte più lenta del previsto su un programma | dopo tre lanci riceve il giusto |
 | Scheda che muore a metà lavoro, memoria piena, permessi, schermo su un'altra scheda, programma sbagliato | come al punto 2 |
 
-**In QEMU** (`x86/scripts/test-virtio-gpu.sh`, avvio 4): scheda virtuale 3D, una seconda senza calcolo e il processore. Lo sfondo della scrivania è uguale al pixel su ognuna da sola e con metà immagine a testa. A 2560x1600 lo calcola la GPU in circa 60 ms (120 prima di questo passo): il processore emulato è troppo lento per aiutare, e `Team` se ne accorge. Rompendo apposta la scheda a metà sfondo, l'immagine l'ha finita il processore e la scrivania è partita lo stesso.
+**In QEMU** (`x86/scripts/test-virtio-gpu.sh`, avvio 4): scheda virtuale 3D, una seconda senza calcolo e il processore. Lo sfondo della scrivania è uguale al pixel su ognuna da sola e con metà immagine a testa. A 2560x1600 lo calcola la GPU in 57-72 ms (120 prima di questo passo): il processore emulato è troppo lento per aiutare, e `Team` se ne accorge. Rompendo apposta la scheda a metà sfondo, l'immagine l'ha finita il processore e la scrivania è partita lo stesso.
 
 **Da verificare:** tutto su schede vere. La prima prova utile è il MacBook Pro 2019 (Intel più AMD), quando ci saranno i due driver.
 
