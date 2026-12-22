@@ -1154,7 +1154,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                     }
                     5 => crate::ui::bordo(p, c[10] & 1, rc, th),
                     1 if st & !2 != 0 || n + 1 < e => crate::ui::sezione(p, icons.as_deref_mut(), rc, t, text(&c[n + 1..e]), st, th),
-                    1 => crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
+                    1 => _ = crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
                     4 => {
                         let ir = crate::ui::isola(p, rc, th);
                         if let Some(ic) = icons.as_deref_mut() {

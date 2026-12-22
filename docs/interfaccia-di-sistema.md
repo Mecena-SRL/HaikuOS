@@ -41,10 +41,10 @@ Contato sul codice (`desk/src/apps/*.rs`).
 | **Barra laterale** (isola, righe, scelta, scorrimento) | Impostazioni, Server, Dischi, File, Caratteri, Anteprima (pagine) | **fatta** per Impostazioni, Server, Dischi, File (Luoghi) e Caratteri (§4.1); restano Anteprima (miniature) e l'albero Cartelle di File |
 | **Barra degli strumenti** | File (`toolbar`), Browser (`toolbar`, `draw_bar`) | solo la riga si sposta nel titolo (barra unica); il disegno è dell'app |
 | **Ispettore** (etichetta sopra valore) | File, Foto, Anteprima | `ui::campo`/`ui::chiudi` comuni, ma l'impaginazione è a mano |
-| **Pulsanti** | Server e Dischi hanno un `button` proprio; Tools un altro | `ui::button` è usato da 9 app, 3 lo rifanno |
+| **Pulsanti** | Tools ne ha uno suo; Server e Dischi ora danno a `ui::tasto` solo il peso | `ui::button` e `ui::tasto` |
 | **Campi di testo** | Server (`field`), File, Griglia, Impostazioni | `ui::TextField` comune, il fondo e il filo no. Cursore, scelta, Copia, Taglia, Incolla, Annulla e Ripeti (`Storia`, a parole; le password no) li fa il sistema per la casella del titolo, per i campi in `App::campi` e per quelli delle app a comandi (`apps/caselle.rs`) |
 | **Interruttori** | Impostazioni, Server, Installer, Browser | `ui::toggle` comune: bene |
-| **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | `ui::group` comune; le righe dentro (`pill`, `sep`) ognuna le sue |
+| **Gruppi/elenchi a riquadro** | About, Dischi, Caratteri, Server, Impostazioni | **fatti**: `desk/src/gruppo.rs` (§4.3) |
 | **Schede (tab)** | File, Browser, Terminale | `Req::Tab` + linguette del sistema; il contenuto è dell'app |
 | **Avvisi nell'app** | 8 app | `ui::toast`/`notice` comuni: bene |
 | **Scrollbar** | 9 app | `ui::scrollbar` comune: bene |
@@ -83,9 +83,22 @@ Migrate: Impostazioni (pixel identico, salvo il punto di stato), Server, Dischi 
 
 Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il sistema mette la × (`ui::chiudi`), l'etichetta piccola sopra il valore, il margine, lo scorrimento, e sulle forme strette lo porta sopra il contenuto. Primi: File (Proprietà), Foto, Anteprima.
 
-### 4.3 Elenco a riquadro — *poi*
+### 4.3 Elenco a riquadro — *fatto* (`desk/src/gruppo.rs`)
 
-`Gruppo { righe: [Riga] }` per le liste dentro il contenuto (Server, Dischi pagine, Impostazioni): riga con segno, testo, valore a destra, filo, freccia. Toglie `pill`/`sep`/`row` locali.
+Impostazioni, Server, Dischi, Informazioni, Caratteri e Installa danno le righe, il sistema le disegna e dice dove si toccano:
+
+```rust
+let v = [Riga::new("Foto di famiglia", "/dischi/dati").segno(Segno::Tessera(Sym::Folder, blu)).fine(Fine::Freccia).scelta(true)];
+let y = gruppo::titolo(p, x, y, w, "Condivisioni", th);
+let (zone, y) = gruppo::righe(p, icone, (x, y, w), &v, th); // per ogni riga: dove si tocca, il posto in fondo
+let y = gruppo::nota(p, x, y, w, "Che cosa comporta.", th);
+```
+
+- **Titolo**: l'occhiello di luce. **Segno**: tessera tonda, sigla, segno nudo o punto. **In fondo**: dato, pillole, freccia, o il posto per il controllo dell'app (`Fine::Posto`).
+- **Altezza**: una sola per gruppo, `row_h + 18` con note, segni o controlli, `row_h + 8` per i soli dati. Margine 14, fili da margine a margine.
+- **Dove è stretto** decide il sistema: il dato che non sta accanto al nome passa sotto; la nota lunga usa tutta la riga e il dato sale accanto al nome; le pillole passano nella nota, per tutte le righe insieme.
+- **Scelta**: `ui::scelta` (velo e filo di luce); la capsula piena resta alla barra laterale e ai menu. I fili accanto alla riga scelta spariscono.
+- L'app che disegna le righe a una a una (Impostazioni, che le ricorda per le frecce) usa `riquadro` e `riga`. Gli elenchi lunghi e le tabelle restano di `elenco.rs`.
 
 ### 4.4 Barra degli strumenti — *poi*
 

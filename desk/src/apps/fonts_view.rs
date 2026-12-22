@@ -5,6 +5,7 @@ use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::gruppo::{self, Riga};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
@@ -186,7 +187,7 @@ impl App for FontsView {
         let pad = 14;
         let iw = colw - 2 * pad;
         // Prova: quel che si scrive, alla misura scelta; se nulla, una frase d'esempio.
-        p.text(x + 4, y, th.fs_small, tr("Prova"), th.text2);
+        let tw = ui::occhiello(p, x + 4, y, colw, "Prova", &th) + 12;
         let (bw, by) = (34, y - 6);
         let (minus, plus) = (Rect::new(x + colw - 2 * bw - 6, by, bw, 26), Rect::new(x + colw - bw, by, bw, 26));
         p.text_raw(minus.x - 52, y, th.fs_small, &format!("{} px", SIZES[self.size]), th.text3, Face::Ui, Weight::Regular);
@@ -197,7 +198,6 @@ impl App for FontsView {
         }
         if self.test.is_empty() {
             let hint = tr("scrivi per cambiare il testo");
-            let tw = p.text_w(th.fs_small, "Prova") + 12;
             p.text_fit(x + 4 + tw, y, th.fs_small, hint, th.text3, (minus.x - 60 - x - 4 - tw).max(0), Weight::Regular);
         }
         y += 28;
@@ -208,8 +208,7 @@ impl App for FontsView {
         lines(p, card.x + pad, card.y + pad - 3, iw, SIZES[self.size], txt, th.text, f.face, true);
         y = card.b() + 18;
         // Alfabeto e cifre.
-        p.text(x + 4, y, th.fs_small, tr("Alfabeto"), th.text2);
-        y += th.fs_small + 8;
+        y = gruppo::titolo(p, x, y, colw, "Alfabeto", &th);
         let px = if colw < 300 { 16 } else { 22 };
         let abc = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789 .,;:!?&@€%()"];
         let hh = abc.iter().fold(0, |y, s| lines(p, 0, y, iw, px, s, 0, f.face, false));
@@ -221,8 +220,7 @@ impl App for FontsView {
         }
         y = card.b() + 18;
         // Misure.
-        p.text(x + 4, y, th.fs_small, tr("Misure"), th.text2);
-        y += th.fs_small + 8;
+        y = gruppo::titolo(p, x, y, colw, "Misure", &th);
         let sample = say("Quel fez sghembo copre davanti.", "The quick brown fox jumps over the lazy dog.");
         let sizes: &[i32] = if colw < 300 { &[12, 18, 28] } else { &[12, 18, 24, 36] };
         let lw = 34;
@@ -237,21 +235,8 @@ impl App for FontsView {
         y = card.b() + 18;
         // Che contiene.
         let found: Vec<&str> = SCRIPTS.iter().filter(|s| p.fonts.as_ref().is_some_and(|fo| fo.covers(f.face, s.1))).map(|s| tr(s.0)).collect();
-        let rows = [("Si usa per", String::from(tr(f.uso))), ("Contiene", found.join(", ")), ("Licenza", String::from("SIL Open Font License 1.1"))];
-        let lw = (colw * 28 / 100).max(88);
-        let hs: Vec<i32> = rows.iter().map(|r| lines(p, 0, 0, iw - lw, th.fs, &r.1, 0, Face::Ui, false) + 14).collect();
-        let card = Rect::new(x, y, colw, hs.iter().sum());
-        ui::group(p, card, &th);
-        let mut ry = card.y;
-        for (i, (r, h)) in rows.iter().zip(&hs).enumerate() {
-            if i > 0 {
-                p.rrect(Rect::new(card.x + 12, ry, card.w - 24, 1), 0, th.sep);
-            }
-            p.text_fit(card.x + pad, ry + 7, th.fs_small.max(th.fs - 1), tr(r.0), th.text2, lw - 8, Weight::Regular);
-            lines(p, card.x + pad + lw, ry + 7, iw - lw, th.fs, &r.1, th.text, Face::Ui, true);
-            ry += h;
-        }
-        y = card.b() + 22;
+        let v = [Riga::dato("Si usa per", tr(f.uso)), Riga::dato("Contiene", found.join(", ")), Riga::dato("Licenza", "SIL Open Font License 1.1")];
+        y = gruppo::righe(p, cx.icons, (x, y, colw), &v, &th).1 + 4;
         self.total = y + self.scroll - top;
         p.restore(old);
         ui::scrollbar(p, view, self.total, view.h, self.scroll, &th);

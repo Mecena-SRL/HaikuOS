@@ -242,7 +242,7 @@ pub fn search_field(p: &mut Painter, ic: &mut Icons, r: Rect, q: &TextField, foc
 }
 
 pub fn toggle(p: &mut Painter, r: Rect, on: bool, th: &Theme) {
-    let r = Rect::new(r.x, r.y + (r.h - 20) / 2, 34, 20);
+    let r = Rect::new(r.r() - 34, r.y + (r.h - 20) / 2, 34, 20);
     // Piatto, senza ombre: spento carta col filo e pomo grigio, acceso luce piena e pomo bianco.
     p.rrect(r, 10, if on { th.accent } else { th.control });
     if !on {
@@ -391,8 +391,8 @@ pub fn bordo(p: &mut Painter, k: u8, col: Rect, th: &Theme) {
 }
 
 /// Titolo di un gruppo: occhiello maiuscolo del colore della luce (manuale §3).
-pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) {
-    p.text_fit(x, y, th.fs_small, &s.to_uppercase(), th.accent, w, Weight::Bold);
+pub fn occhiello(p: &mut Painter, x: i32, y: i32, w: i32, s: &str, th: &Theme) -> i32 {
+    p.text_fit(x, y, th.fs_small, &crate::lang::tr(s).to_uppercase(), th.accent, w, Weight::Bold)
 }
 
 /// Stato del titolo di una sezione: è piegata, si piega, ha il «+» in fondo (largo `PIU_W`).
