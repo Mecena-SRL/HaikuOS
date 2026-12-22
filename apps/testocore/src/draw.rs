@@ -89,6 +89,33 @@ pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
     }
 }
 
+/// Niente da mostrare, come `ui::vuoto` della scrivania: segno nel tondo, che cosa manca, una frase e, se
+/// `azione` non è vuota, un pulsante. Torna dov'è il pulsante.
+pub fn vuoto(o: &mut Vec<u8>, m: &Metrics, r: [i32; 4], k: u8, titolo: &str, frase: &str, azione: &str) -> [i32; 4] {
+    let (fs, lunga) = (m.fs, |t: &str| t.chars().count() as i32);
+    let (mut z, mut b) = (r, [0; 4]);
+    if !azione.is_empty() {
+        // Le lettere le misura il sistema: qui le righe si stimano, il pulsante sta sotto di loro.
+        let righe = if frase.is_empty() { 0 } else { lunga(frase) * fs / 2 / (r[2] - 32).clamp(fs, fs * 22) + 1 };
+        let (bw, bh) = ((lunga(azione) * fs * 6 / 10 + 36).min(r[2]), fs * 32 / 13);
+        let testo = fs * 3 / 2 + righe * fs * 4 / 3 + 12 + bh;
+        let alto = testo + if r[3] >= testo + 90 { fs * 4 + 10 } else { 0 };
+        b = [r[0] + (r[2] - bw) / 2, r[1] + ((r[3] + alto) / 2).min(r[3]) - bh, bw, bh];
+        z[3] = b[1] - 12 - r[1];
+    }
+    if o.len() + 13 + titolo.len() + frase.len() + 40 <= MAX_PAINT {
+        o.push(16);
+        nums(o, &z);
+        o.extend_from_slice(&[k, !azione.is_empty() as u8, titolo.len() as u8, frase.len() as u8]);
+        o.extend_from_slice(titolo.as_bytes());
+        o.extend_from_slice(frase.as_bytes());
+        if !azione.is_empty() {
+            tasto(o, b, 1, azione);
+        }
+    }
+    b
+}
+
 /// Campo di testo del sistema: `scelto` = tutto scelto, il primo tasto lo sostituisce; vuoto dice `cosa`.
 pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, cosa: &str) {
     campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);

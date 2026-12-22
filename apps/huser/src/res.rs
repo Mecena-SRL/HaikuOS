@@ -26,7 +26,7 @@ pub fn u32_at(b: &[u8], o: usize) -> u32 {
     u16_at(b, o) | u16_at(b, o + 2) << 16
 }
 /// Un nome stretto come largo; un numero resta un numero.
-unsafe fn wname(n: *const u8) -> (usize, Vec<u16>) {
+pub unsafe fn wname(n: *const u8) -> (usize, Vec<u16>) {
     if is_num(n as usize) {
         return (n as usize, Vec::new());
     }

@@ -586,7 +586,7 @@ impl<'a> Painter<'a> {
         self.line_dev(ax, ay, bx, by, (w16 as f32 / 16.0 * s).max(1.0), c);
     }
 
-    /// Segmento con estremi tondi, solo interi (il kernel non ha la virgola mobile, `line` sì):
+    /// Segmento con estremi tondi, solo interi (`line` usa la virgola mobile):
     /// estremi e spessore in 1/16 di punto logico; copertura dalla distanza col pixel in 16.
     pub fn seg(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, w16: i32, c: Color) {
         let s = self.s;

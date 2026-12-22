@@ -1,0 +1,4 @@
+# `rust-src` serve a compilare `core` per il nostro bersaglio: rustup lo scarica da solo.
+[toolchain]
+channel = "stable"
+components = ["rust-src"]

@@ -1094,6 +1094,19 @@ fn files_hidden_trash_undo_and_enter_opens() {
     assert_eq!(unsafe { haiku_desk::apps::files::current_dir(&*f) }, viaggi);
 }
 
+/// Tutto fermo: anche le righe delle schede, che partono quando l'intestazione si è disegnata.
+fn calma(d: &mut Desk) {
+    for _ in 0..2 {
+        d.settle();
+        render(d);
+    }
+}
+
+/// L'app di un foglio, col suo tipo vero.
+fn app<T>(d: &mut Desk, id: u32) -> &mut T {
+    unsafe { &mut *(d.app_of(id).unwrap().as_mut() as *mut dyn haiku_desk::app::App as *mut T) }
+}
+
 #[test]
 fn files_dolphin_split_undo_rename_drop() {
     use haiku_desk::apps::files::{Files, Group, View};
@@ -1165,11 +1178,17 @@ fn files_dolphin_split_undo_rename_drop() {
     d.key(Key::F(7), Mods::NONE);
     f!().info = true;
     f!().group = Group::Date;
-    d.key(Key::Char('t'), ctrl);
-    f!().search_for("a", Some(1));
     d.settle();
-    render(&mut d);
-    assert_eq!((f!().tabs(), f!().folders), (2, true));
+    let prima = d.window_ids().len();
+    d.key(Key::Char('t'), ctrl);
+    let id = *d.window_ids().last().unwrap();
+    app::<Files>(&mut d, id).search_for("a", Some(1));
+    calma(&mut d);
+    // La scheda nuova è un foglio dello stesso fascicolo, con gli stessi pannelli.
+    let f = app::<Files>(&mut d, id);
+    assert!(f.folders && f.info && f.pane().dir == docs);
+    assert_eq!(d.window_ids().len(), prima + 1);
+    assert_eq!(d.head_view(id).iter().filter(|h| h.1 == "Documenti").count(), 2);
 }
 
 #[test]
@@ -2917,7 +2936,7 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
     render(&mut d);
     assert_eq!((d.active_app(), d.frame_of(b)), (Some(AppKind::Calculator), Some(fa)));
     assert_eq!(d.head_view(b).len(), 1, "solo il glifo: il fascicolo si è sciolto");
-    // Oltre 6 fogli: «+N» con l'elenco; «Separa dal fascicolo» lo stacca.
+    // Oltre 6 fogli le schede vanno in una riga loro; «Separa dal fascicolo» (tasto destro) ne stacca una.
     for k in 0..7 {
         let c = d.open(AppKind::Terminal, None);
         d.settle();
@@ -2927,24 +2946,25 @@ fn trascinare_un_foglio_su_un_altro_fa_un_fascicolo_a_schede() {
         let v = d.head_view(c)[1].0;
         d.drag_mouse(v.x - 6, v.cy(), 530, 120 + hh / 2);
     }
-    render(&mut d);
+    calma(&mut d);
     let top = *d.window_ids().last().unwrap();
-    let head = d.head_view(top);
-    let more = head.iter().find(|h| h.1 == "+N").expect("+N").0;
-    d.click(more.cx(), more.cy());
-    let rows = d.menu_view();
-    assert_eq!((rows.len(), rows.last().unwrap().1.as_str()), (9, "Separa dal fascicolo"));
-    let r = rows.last().unwrap().0;
+    let riga = |d: &Desk| d.head_view(top).into_iter().filter(|h| h.0.y >= 120 + hh).collect::<Vec<_>>();
+    let v = riga(&d);
+    // Otto non ci stanno: la riga scorre fino a quella davanti, poi c'è il «+» del Terminale.
+    assert_eq!((v.len() < 9, v.last().unwrap().1.as_str(), d.window_ids().iter().filter(|&&w| d.frame_of(w) == Some(fa)).count()), (true, "+", 8));
+    let t = v[v.len() - 2].0;
+    d.right(t.cx(), t.cy());
+    let r = d.menu_view().into_iter().find(|r| r.1 == "Separa dal fascicolo").expect("voce").0;
     d.click(r.cx(), r.cy());
     assert_eq!(d.frame_of(top), Some(Rect::new(fa.x + hh, fa.y + hh, fa.w, fa.h)));
-    render(&mut d);
+    calma(&mut d);
     assert_eq!(d.head_view(top).len(), 4, "glifo e i tre verbi del Terminale, niente linguette");
     // Da tastiera: Alt+Spazio › «Unisci al foglio dietro» lo rimette nel fascicolo.
     d.key(Key::Char(' '), Mods { alt: true, ..Mods::NONE });
     let r = d.menu_view().into_iter().find(|r| r.1 == "Unisci al foglio dietro").expect("voce").0;
     d.click(r.cx(), r.cy());
-    render(&mut d);
-    assert_eq!((d.frame_of(top), d.head_view(top).iter().filter(|h| h.1 == "+N").count()), (Some(fa), 1));
+    calma(&mut d);
+    assert_eq!((d.frame_of(top), riga(&d).len()), (Some(fa), v.len()));
 }
 
 #[test]
@@ -5357,4 +5377,110 @@ fn documento_buttato_si_rimette_a_posto_dalla_fascia() {
     d.click(b.cx(), b.cy());
     d.settle();
     assert!(!d.fs.nel_cestino(f) && d.fs.node(f).parent == d.fs.desktop && d.fascia_di(id).is_none());
+}
+
+#[test]
+fn il_cartellino_diventa_spiegazione() {
+    // Fermo un secondo di più sul comando: nome, frase e tasto; un clic o andare via lo toglie.
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    d.settle();
+    let mut buf = vec![0u32; 1280 * 800];
+    d.frame(&mut buf, 1280);
+    let (r, _) = d.head_view(id).into_iter().find(|v| v.1.starts_with("Barra laterale")).expect("il tasto della barra laterale");
+    d.pointer(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.tick(d.now + 900);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None, "prima c'è solo il nome");
+    d.tick(d.now + 700);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), Some(("Barra laterale".into(), "F9".into())));
+    d.pointer(640, 500);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None, "andando via si chiude");
+    // Chi fa clic sa già che cosa fa: non torna finché resta lì.
+    d.pointer(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.click(r.cx(), r.cy());
+    d.frame(&mut buf, 1280);
+    d.tick(d.now + 2000);
+    d.frame(&mut buf, 1280);
+    assert_eq!(d.spiegato(), None);
+}
+
+/// Le schede: in una riga propria quando il titolo ha gli strumenti; giù si fissano, di lato cambiano
+/// ordine, lontano si staccano; × e Ctrl+W le chiudono (le fissate no), Ctrl+Maiusc+T le riapre, e i
+/// tavoli ritrovano ordine e fissate.
+#[test]
+fn le_schede_hanno_la_loro_riga_e_si_fissano() {
+    use haiku_desk::apps::files::Files;
+    let ctrl = Mods { ctrl: true, ..Mods::NONE };
+    let nomi = |d: &Desk| {
+        let id = *d.window_ids().last().unwrap();
+        let hh = d.frame_of(id).unwrap().y + d.th.head_h;
+        d.head_view(id).into_iter().filter(|h| h.0.y >= hh && !h.1.starts_with('×')).map(|h| h.1).collect::<Vec<_>>()
+    };
+    let dove = |d: &Desk, n: &str| d.head_view(*d.window_ids().last().unwrap()).into_iter().rfind(|h| h.1 == n).unwrap().0;
+    let mut d = desk(1280, 800);
+    let casa = d.open(AppKind::Files, None);
+    d.settle();
+    d.set_frame(casa, Rect::new(100, 80, 1000, 600));
+    render(&mut d);
+    assert!(nomi(&d).is_empty());
+    for n in ["Pictures", "Documents", "Music"] {
+        let r = nomi(&d).len();
+        if r > 0 {
+            // Anche dal «+».
+            let p = dove(&d, "+");
+            d.click(p.cx(), p.cy());
+        } else {
+            d.key(Key::Char('t'), ctrl);
+        }
+        let (id, f) = (*d.window_ids().last().unwrap(), d.fs.lookup(d.fs.home, n).unwrap());
+        app::<Files>(&mut d, id).go(f);
+        calma(&mut d);
+    }
+    assert_eq!(nomi(&d), ["Casa", "Immagini", "Documenti", "Musica", "+"]);
+    // Giù: fissata, e la riga sotto compare.
+    let r = dove(&d, "Documenti");
+    d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 40);
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Casa", "Immagini", "Musica", "+", "Documenti"]);
+    d.key(Key::Char('w'), ctrl);
+    render(&mut d);
+    assert_eq!(nomi(&d).len(), 5, "una fissata non si chiude");
+    // Di lato: Musica prima di Casa.
+    let (r, c) = (dove(&d, "Musica"), dove(&d, "Casa"));
+    d.drag_mouse(r.cx(), r.cy(), c.x + 4, r.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Musica", "Casa", "Immagini", "+", "Documenti"]);
+    // I tavoli ritrovano ordine, fissate e cartelle.
+    let t = d.tables_text();
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    calma(&mut e);
+    assert_eq!(nomi(&e), nomi(&d));
+    // La × di una che non è davanti; poi si riapre.
+    let r = dove(&d, "Immagini");
+    d.pointer(r.cx(), r.cy());
+    render(&mut d);
+    let x = dove(&d, "× Immagini");
+    d.click(x.cx(), x.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Musica", "Casa", "+", "Documenti"]);
+    d.key(Key::Char('t'), Mods { shift: true, ..ctrl });
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Musica", "Casa", "Immagini", "+", "Documenti"]);
+    // Ctrl+Tab gira: dopo l'ultima c'è la prima, la fissata.
+    d.key(Key::Tab, ctrl);
+    let top = *d.window_ids().last().unwrap();
+    assert!(app::<Files>(&mut d, top).pane().dir == d.fs.docs);
+    render(&mut d);
+    // Lontano: un foglio a sé.
+    let (r, n) = (dove(&d, "Casa"), d.window_ids().len());
+    d.drag_mouse(r.cx(), r.cy(), r.cx() + 40, r.cy() + 300);
+    calma(&mut d);
+    assert_eq!((nomi(&d).len(), d.window_ids().len()), (0, n));
+    assert_ne!(d.frame_of(casa), Some(Rect::new(100, 80, 1000, 600)));
 }

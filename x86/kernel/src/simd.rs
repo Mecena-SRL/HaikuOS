@@ -1,9 +1,6 @@
 //! I programmi della lingua grafica (docs/gpu-api.md) eseguiti dal processore: compilati in istruzioni
 //! SSE2, SSE4.1 o AVX2 (`haiku_gpu::jit`), messi in pagine eseguibili in sola lettura
 //! (`paging::code`) e divisi a tratti tra i core liberi. Serve a chi non ha una GPU riconosciuta.
-//!
-//! Solo dal ciclo principale: dentro una chiamata di sistema i registri vettoriali sono ancora
-//! dell'app, e in un interrupt sono di chi è stato interrotto.
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -17,9 +14,9 @@ pub struct Prog {
 }
 
 impl Prog {
-    /// `None` se la CPU non ha SSE o il codice non ci sta.
+    /// `None` se il codice non ci sta.
     pub fn new(code: Code<'_>) -> Option<Prog> {
-        let native = Native::new(code, crate::profile::simd()?).ok()?;
+        let native = Native::new(code, crate::profile::simd()).ok()?;
         let at = crate::paging::code(&native.code)? as usize;
         Some(Prog { native, at, block: code.block() })
     }
