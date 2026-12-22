@@ -27,6 +27,7 @@ pub const OTHER: u8 = 0x03;
 pub const GET_STATUS: u8 = 0;
 pub const CLEAR_FEATURE: u8 = 1;
 pub const SET_FEATURE: u8 = 3;
+const SET_HUB_DEPTH: u8 = 12;
 pub const SET_ADDRESS: u8 = 5;
 pub const GET_DESCRIPTOR: u8 = 6;
 pub const GET_CONFIGURATION: u8 = 8;
@@ -196,6 +197,15 @@ pub fn cdc_set_control_lines(iface: u8, dtr: bool, rts: bool) -> Setup {
 pub fn hub_get_descriptor(superspeed: bool, len: u16) -> Setup {
     let kind = if superspeed { desc::SS_HUB } else { desc::HUB };
     Setup::new(IN | CLASS | DEVICE, GET_DESCRIPTOR, (kind as u16) << 8, 0, len)
+}
+
+/// SuperSpeed: quanti hub ci sono prima di questo.
+pub fn hub_set_depth(depth: u8) -> Setup {
+    Setup::new(CLASS | DEVICE, SET_HUB_DEPTH, depth as u16, 0, 0)
+}
+
+pub fn hub_clear_feature(feature: u16) -> Setup {
+    Setup::new(CLASS | DEVICE, CLEAR_FEATURE, feature, 0, 0)
 }
 
 pub fn hub_get_port_status(port: u8) -> Setup {

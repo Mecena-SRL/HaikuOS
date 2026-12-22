@@ -470,6 +470,7 @@ pub struct Desk {
     /// Le app dell'Indice, scaffale per scaffale, nell'ordine della persona.
     pub scaffali: Vec<Scaffale>,
     ia: indice::Aperto,
+    sugg: suggeriti::Mostra,
     /// Dove finisce la parola «Indice» nella barra (dopo c'è il segno che lo rimpicciolisce).
     nomi_indice: i32,
     pub cap_mode: CapMode,
@@ -738,6 +739,7 @@ mod comandi;
 mod posto;
 mod schede;
 mod scorri;
+mod suggeriti;
 pub use porta::spostati;
 
 /// Curva di movimento: uscita morbida, con leggero rimbalzo se la molla è attiva (q090). 0..=1024.
@@ -813,6 +815,7 @@ impl Desk {
             live: false,
             scaffali: indice::famiglie(),
             ia: indice::Aperto::default(),
+            sugg: suggeriti::Mostra::default(),
             nomi_indice: 40,
             cap_mode: CapMode::Area,
             cap_bar: false,
@@ -4355,7 +4358,7 @@ impl Desk {
                 }
                 return self.touched(id);
             }
-            if self.campo_premi(i, x, y, clicks) || self.scelti_premi(i, x, y) || self.fatto_premi(i, x, y) || self.dito_premi(id, x, y) {
+            if self.suggeriti_premi(i, x, y) || self.campo_premi(i, x, y, clicks) || self.scelti_premi(i, x, y) || self.fatto_premi(i, x, y) || self.dito_premi(id, x, y) {
                 return self.touched(id);
             }
             // Con il sigillo la barra dei comandi dell'app sta sotto l'intestazione.
@@ -4991,6 +4994,9 @@ impl Desk {
             if nel_campo {
                 return self.touched(self.wins[i].id);
             }
+        }
+        if self.suggeriti_tasto(k, m) {
+            return self.wins.last().map(|w| w.id).into_iter().for_each(|id| self.touched(id));
         }
         // Barra laterale e ispettore: gli stessi tasti in ogni app che li ha.
         let posto = match k {
@@ -7257,7 +7263,7 @@ impl Desk {
             p.mano = mano.filter(|_| dentro);
             cx.th = vero;
             self.wins[i].app.draw(&mut cx, p, area, fa);
-            self.wins[i].scelti_r = self.wins[i].app.scelti().map_or(Vec::new(), |s| ui::scelti(p, cx.icons, &s, &th));
+            self.wins[i].scelti_r = self.wins[i].app.scelti().filter(|s| s.accanto.is_none() || fa && !matches!(self.drag, Drag::App { .. })).map_or(Vec::new(), |s| ui::scelti(p, cx.icons, &s, &th));
             self.wins[i].paint_fatto(p, content, self.now, &th);
             p.mano = mano.filter(|_| !dentro);
             p.restore(oc);
@@ -7278,6 +7284,9 @@ impl Desk {
                     self.wins[i].app.draw_riga(&mut cx, p, r);
                 }
                 p.opacity = o;
+            }
+            if fa {
+                self.paint_suggeriti(p, i, content, &th);
             }
             self.paint_foot(p, i);
             // Cartellino dei tasti a sola icona dell'app, come quello dei verbi.

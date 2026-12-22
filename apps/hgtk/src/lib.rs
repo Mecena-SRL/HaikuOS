@@ -1,7 +1,9 @@
-//! Molte app GTK 3 aprono e salvano con una finestra loro (`GtkFileChooserDialog`), che nella sandbox è vuota. Questo
-//! pezzo, caricato prima di GTK (`LD_PRELOAD`, lo mette `apps/officina`), al suo posto chiede il file al sistema
-//! (`GtkFileChooserNative`, che passa da `cushion/src/dbus.rs`) e risponde all'app come se l'avesse scelto lì.
-//! Gira nella sandbox dell'app. Le cartelle intere restano alla finestra di GTK.
+//! Quello che certe app Linux danno per scontato e qui non c'è. Si carica prima delle loro librerie (`LD_PRELOAD`, lo mette
+//! `apps/officina`) e gira nella sandbox dell'app. I giochi SDL 2 stanno in `sdl.rs`.
+//!
+//! Molte app GTK 3 aprono e salvano con una finestra loro (`GtkFileChooserDialog`), che nella sandbox è vuota. Al suo
+//! posto si chiede il file al sistema (`GtkFileChooserNative`, che passa da `cushion/src/dbus.rs`) e si risponde all'app
+//! come se l'avesse scelto lì.
 #![no_std]
 #![allow(clippy::missing_safety_doc)]
 use core::ffi::{c_char, c_int, c_void, CStr};
@@ -22,27 +24,32 @@ extern "C" {
     fn dlsym(lib: P, name: S) -> P;
 }
 
-/// La funzione vera, dalla GTK che l'app ha caricato (le altre app passano di qui e basta).
-unsafe fn vera(n: S) -> P {
+const GTK: &[&CStr] = &[c"libgtk-3.so.0", c"libgtk-4.so.1"];
+
+/// La funzione vera, dalla prima di queste librerie che l'app ha caricato (le altre app passano di qui e basta).
+unsafe fn vera(lib: &[&CStr], n: S) -> P {
     // RTLD_LAZY | RTLD_NOLOAD
-    let g = [c"libgtk-3.so.0", c"libgtk-4.so.1"].iter().map(|l| dlopen(l.as_ptr(), 5)).find(|g| !g.is_null());
+    let g = lib.iter().map(|l| dlopen(l.as_ptr(), 5)).find(|g| !g.is_null());
     dlsym(g.unwrap_or(-1isize as P), n)
 }
 
-macro_rules! gtk {
-    ($(fn $n:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
+macro_rules! vere {
+    ($m:ident $lib:expr; $(fn $n:ident($($a:ident: $t:ty),*) $(-> $r:ty)?;)*) => {
         /// Le funzioni vere.
-        mod gtk {
+        #[allow(non_snake_case, clippy::too_many_arguments)]
+        mod $m {
             use super::*;
             $(pub unsafe fn $n($($a: $t),*) $(-> $r)? {
-                let f: unsafe extern "C" fn($($t),*) $(-> $r)? = transmute(vera(concat!(stringify!($n), "\0").as_ptr() as S));
+                let f: unsafe extern "C" fn($($t),*) $(-> $r)? = core::mem::transmute($crate::vera($lib, concat!(stringify!($n), "\0").as_ptr() as S));
                 f($($a),*)
             })*
         }
     };
 }
 
-gtk! {
+mod sdl;
+
+vere! { gtk GTK;
     fn g_type_check_instance_is_a(o: P, t: usize) -> c_int;
     fn g_object_ref(o: P) -> P;
     fn g_object_unref(o: P);
@@ -104,7 +111,7 @@ const CANCEL: c_int = -6;
 
 /// La risposta che l'app si aspetta per un sì, se `d` è una finestra che sceglie file.
 unsafe fn si(d: P) -> Option<c_int> {
-    if d.is_null() || dlopen(c"libgtk-3.so.0".as_ptr(), 5).is_null() || gtk::g_type_check_instance_is_a(d, gtk::gtk_file_chooser_dialog_get_type()) == 0 || gtk::gtk_file_chooser_get_action(d) > 1 {
+    if d.is_null() || dlopen(c"libgtk-3.so.0".as_ptr(), 5).is_null() || gtk::g_type_check_instance_is_a(d, gtk::gtk_file_chooser_dialog_get_type()) == 0 || gtk::gtk_file_chooser_get_action(d) > 2 {
         return None;
     }
     // ACCEPT, OK, YES, APPLY, o un numero dell'app.
@@ -147,7 +154,7 @@ unsafe fn nostra(d: P) -> P {
 }
 
 unsafe extern "C" fn libera(l: P) {
-    gtk::g_slist_free_full(l, transmute::<P, unsafe extern "C" fn(P)>(vera(c"g_object_unref".as_ptr())));
+    gtk::g_slist_free_full(l, transmute::<P, unsafe extern "C" fn(P)>(vera(GTK, c"g_object_unref".as_ptr())));
 }
 
 /// La persona ha risposto `r` a `n`: i file scelti passano a `d`, e l'app sente la sua risposta.
@@ -236,12 +243,12 @@ unsafe fn scelti(c: P) -> *mut Lista {
 /// `f` del primo file scelto; `None` se l'app non ha chiesto a noi.
 unsafe fn uno(c: P, f: &CStr) -> Option<P> {
     let v = scelti(c).as_ref()?.v;
-    Some(transmute::<P, G>(vera(f.as_ptr()))(v))
+    Some(transmute::<P, G>(vera(GTK, f.as_ptr()))(v))
 }
 unsafe fn tutti(c: P, f: &CStr) -> Option<P> {
     let (mut l, mut o) = (scelti(c).as_ref()? as *const Lista, null_mut());
     while let Some(x) = l.as_ref() {
-        o = gtk::g_slist_append(o, transmute::<P, G>(vera(f.as_ptr()))(x.v));
+        o = gtk::g_slist_append(o, transmute::<P, G>(vera(GTK, f.as_ptr()))(x.v));
         l = x.poi;
     }
     Some(o)

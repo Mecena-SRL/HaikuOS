@@ -15,8 +15,8 @@ mod tests;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_testo::draw::{S_OROLOGIO, S_PERSONA, S_POSTA, S_STELLA};
-use haiku_testo::{canc, filtri, filtro, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
+use haiku_testo::draw::{SUGG, S_OROLOGIO, S_PERSONA, S_POSTA, S_STELLA};
+use haiku_testo::{canc, filtri, filtro, persone, scrivi, K_PAROLA, K_TUTTO, SYS_TESTO};
 pub use haiku_testo::{Metrics, Posti, K_ALT, K_CLICK, K_CTRL, K_DEL, K_DOWN, K_END, K_HOME, K_MENU, K_PGDN, K_PGUP, K_SHIFT, K_SYS, K_UP, SYS_CERCA, SYS_FONT, SYS_WHEEL};
 
 /// Cartelle locali: senza account i messaggi scritti aspettano in uscita.
@@ -83,6 +83,8 @@ pub struct Posta {
     /// Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'elenco.
     pub cerca: bool,
     pub compose: Option<Compose>,
+    /// Dove sta il campo «A» nell'ultimo disegno.
+    pub(crate) campo_a: [i32; 4],
     pub m: Metrics,
     posti: Posti,
     /// Adesso (`stamp`): l'ora per i messaggi di oggi e per quelli nuovi.
@@ -157,7 +159,7 @@ impl Default for Posta {
 
 impl Posta {
     pub fn new() -> Posta {
-        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, hits: Vec::new() }
+        Posta { msgs: sample(), folder: ARRIVO, open: None, page: false, find: None, finding: false, cerca: false, compose: None, campo_a: [0; 4], m: Metrics::default(), posti: Posti::lato(760), now: stamp(2026, 12, 14, 12, 0), top: 0, vis: 8, skip: 0, scelti: Vec::new(), ancora: None, undo: Vec::new(), fatti: 0, fatto: String::new(), note: "", dirty: false, hits: Vec::new() }
     }
 
     /// Cartelle salvate (`save`): campi separati da 0x1F, messaggi da 0x1E.
@@ -423,6 +425,34 @@ impl Posta {
     }
 
     /// Mette in uscita: serve un indirizzo con @.
+    /// Chi può essere quello che si sta scrivendo in «A»: le persone dei messaggi, dalle più recenti.
+    pub(crate) fn chi(&self) -> Vec<&str> {
+        let Some(c) = self.compose.as_ref().filter(|c| c.at == 0) else { return Vec::new() };
+        let (gia, q) = persone(&c.f[0]);
+        let q = q.trim().to_lowercase();
+        let mut m: Vec<&Msg> = self.msgs.iter().filter(|_| !q.is_empty() && !q.ends_with('>')).collect();
+        m.sort_by_key(|m| u32::MAX - m.t);
+        let mut v = Vec::new();
+        for p in m.iter().flat_map(|m| [&m.from, &m.to]).flat_map(|s| s.split(',')).map(str::trim) {
+            let l = p.to_lowercase();
+            if p.contains('@') && l != q && !v.contains(&p) && !gia.contains(&p) && l.split([' ', '<', '@']).any(|w| w.starts_with(&q)) {
+                v.push(p);
+            }
+        }
+        v.truncate(6);
+        v
+    }
+
+    /// Mette la persona `k` di `chi` al posto di quel che si era scritto.
+    fn metti(&mut self, k: usize) {
+        let Some(p) = self.chi().get(k).map(|p| String::from(*p)) else { return };
+        if let Some(c) = &mut self.compose {
+            let n = c.f[0].len() - persone(&c.f[0]).1.len();
+            c.f[0].truncate(n);
+            c.f[0] += &format!("{p}, ");
+        }
+    }
+
     fn send(&mut self) {
         let Some(c) = &mut self.compose else { return };
         if !c.f[0].contains('@') {
@@ -445,6 +475,7 @@ impl Posta {
 
     fn put(&mut self, c: Compose, folder: u8) {
         let [to, subj, body] = c.f;
+        let to = to.trim_end_matches([',', ' ']).into();
         let m = Msg { folder, flags: READ, t: self.now, from: ME.into(), to, subj, body };
         match c.draft.filter(|&d| d < self.msgs.len()) {
             Some(d) => self.msgs[d] = m,
@@ -645,6 +676,7 @@ impl Posta {
             30 => self.send(),
             31 => self.keep(),
             33 => _ = self.back(),
+            SUGG..=999 => self.metti((id - SUGG) as usize),
             _ => return None,
         }
         Some(core::mem::take(&mut self.dirty))

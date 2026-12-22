@@ -1046,6 +1046,16 @@ impl App for Scena {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's' | ' ') | Key::Tab | Key::PgUp | Key::PgDn) || matches!(k, Key::F(2 | 5))
     }
 
+    fn scelti(&self) -> Option<crate::app::Scelti> {
+        // Il testo scelto a video, riga per riga.
+        let (f, (a, b)) = self.edit.filter(|_| self.show.is_none() && !self.sorter).zip(self.sel())?;
+        let t = self.text(f);
+        let righe = self.lines.iter().filter(|l| l.f == f && a <= l.b && b > l.a);
+        let r = righe.map(|l| (l, x_at(l, t, a.max(l.a)))).map(|(l, x)| Rect::new(x, l.y, x_at(l, t, b.min(l.b)) - x, l.size * 5 / 4)).reduce(|x, y| x.union(&y))?;
+        let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
+        Some(crate::app::Scelti::accanto(self.slide_r, r, vec![v("Taglia", "Ctrl X", CUT, Sym::Cut), v("Copia", "Ctrl C", COPY, Sym::Copy), v("Incolla", "Ctrl V", PASTE, Sym::Paste)]))
+    }
+
     fn status(&self) -> Option<&str> {
         self.show.is_none().then_some(self.stat.as_str())
     }

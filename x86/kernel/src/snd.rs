@@ -348,7 +348,11 @@ pub fn open(c: Cosa) -> Option<Box<dyn Voce>> {
     let cfg = Config::new(hz, ch, Fmt::S32);
     let pipe = Pipe::new((hz as usize * cfg.frame()).min(1 << 19));
     let src = Source::Pipe(pipe.clone());
-    let id = with(|e| e.attach(SYSTEM, To::Out, cfg, src, false).ok())??;
+    let id = with(|e| {
+        let id = e.attach(SYSTEM, To::Out, cfg, src, false).ok()?;
+        e.calm(id);
+        Some(id)
+    })??;
     Some(Box::new(Tape { id, pipe, cfg, zero: 0, from: 0, last: 0 }))
 }
 

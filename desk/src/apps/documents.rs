@@ -58,6 +58,7 @@ pub struct Documents {
     d: iso::Decl,
     /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
     su: u32,
+    area: Rect,
 }
 
 impl Documents {
@@ -69,7 +70,7 @@ impl Documents {
         };
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default() };
         d.sync();
         d
     }
@@ -179,7 +180,7 @@ impl App for Documents {
             self.c.give(i, &w);
             fresh = true;
         }
-        self.at = (r.x, r.y);
+        (self.at, self.area) = ((r.x, r.y), r);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
         self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
@@ -209,6 +210,13 @@ impl App for Documents {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn scelti(&self) -> Option<crate::app::Scelti> {
+        self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (0, None), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.c.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
     }
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text

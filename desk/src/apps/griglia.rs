@@ -2,10 +2,10 @@
 //! selezioni, copia e incolla coi riferimenti che si spostano, riempimento (Ctrl+D, Ctrl+R e la
 //! maniglia), somma automatica, ordina, cerca. Si salva da sola in CSV nei Documenti; un xlsx
 //! aperto resta com'era. Celle e formule da haiku-office (64 righe, A-Z, 24 byte per cella).
-use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req, Stato};
+use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Prima, Req, Sbaglio, Stato, Suggeriti, Suggerito};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
-use crate::geom::Rect;
+use crate::geom::{rgb, Color, Rect};
 use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::lang::{say, Lang};
@@ -47,6 +47,10 @@ const DESC: u16 = 1214;
 const FIND: u16 = 1215;
 const NEXT: u16 = 1216;
 const PREV: u16 = 1217;
+/// Corregge la formula della cella (`rimedio`), Alt+Invio.
+const FIX: u16 = 1218;
+/// I suggerimenti (`finisci`), l'ultimo gruppo di voci.
+const SUGG: u16 = 1300;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
@@ -62,7 +66,7 @@ enum Drag {
 
 pub struct Griglia {
     pub file: Option<Id>,
-    sheet: Grid,
+    pub sheet: Grid,
     /// Cella attiva (riga, colonna) e ancora: la selezione è il rettangolo tra le due.
     pub cur: (usize, usize),
     anchor: (usize, usize),
@@ -81,6 +85,8 @@ pub struct Griglia {
     cell: (i32, i32),
     /// Cella in modifica; `caret`: le frecce restano nel testo (F2, doppio clic), se no la chiudono.
     edit: Option<TextField>,
+    /// L'errore della cella scelta e il suo rimedio (`rimedio`).
+    errore: Option<(String, Option<String>)>,
     caret: bool,
     /// Il testo in modifica si vede due volte, nella cella (0) e nella riga in alto (1); il cursore sta in `dove`.
     viste: [Rc<RefCell<Vista>>; 2],
@@ -156,6 +162,38 @@ fn fmt(v: f64, it: bool) -> String {
 
 /// Nomi delle funzioni: quelli del motore (e dei file) e quelli di Calc in italiano.
 const FN: [(&str, &str); 4] = [("SUM", "SOMMA"), ("AVERAGE", "MEDIA"), ("COUNT", "CONTA.NUMERI"), ("IF", "SE")];
+/// Che cosa fanno, nello stesso ordine.
+const FA: [(&str, &str); 4] = [("somma le celle", "adds the cells"), ("la media delle celle", "average of the cells"), ("quanti numeri ci sono", "how many numbers"), ("se è vero, se no", "if true, otherwise")];
+
+/// Quante lettere cambiano fra due nomi.
+fn distanza(a: &[u8], b: &[u8]) -> usize {
+    let mut riga: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut su = core::mem::replace(&mut riga[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let v = (su + (x != y) as usize).min(riga[j] + 1).min(riga[j + 1] + 1);
+            su = core::mem::replace(&mut riga[j + 1], v);
+        }
+    }
+    riga[b.len()]
+}
+
+/// Una formula che non torna, coi nomi di funzione più vicini e le parentesi pari.
+fn raddrizza(s: &str) -> String {
+    let nomi = || FN.iter().map(|n| if it() { n.1 } else { n.0 }).chain(["MIN", "MAX"]);
+    let (mut o, mut rest) = (String::new(), s);
+    while let Some(ch) = rest.chars().next() {
+        let n = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).unwrap_or(rest.len());
+        let (w, dopo) = rest.split_at(n.max(ch.len_utf8()));
+        let vicino = nomi().map(|n| (distanza(w.as_bytes(), n.as_bytes()), n)).min().filter(|v| dopo.starts_with('(') && v.0 <= 2 && v.0 < w.len());
+        o.push_str(vicino.map_or(w, |v| v.1));
+        rest = dopo;
+    }
+    let (a, c) = (o.matches('(').count(), o.matches(')').count());
+    (c..a).for_each(|_| o.push(')'));
+    (a..c).for_each(|_| if o.ends_with(')') { o.pop(); });
+    o
+}
 
 /// Formula dalla forma del motore a quella italiana (`to_it`) o ritorno: nomi, «;» e virgola.
 fn swap(f: &str, to_it: bool) -> String {
@@ -237,8 +275,25 @@ fn shift(s: &[u8], dr: isize, dc: isize) -> Vec<u8> {
     o
 }
 
+/// I riferimenti di una formula col loro colore, lo stesso nel testo e nella tabella; ripetuto, resta quello.
+fn tinti(s: &str, th: &crate::theme::Theme) -> Vec<(Area, usize, usize, Color)> {
+    let mut viste: Vec<Area> = Vec::new();
+    let tinte = [th.accent, th.green, th.red, rgb(if th.dark { 0xB68CFF } else { 0x6A45D0 })];
+    let r = if s.starts_with('=') { refs(s) } else { Vec::new() };
+    r.into_iter().map(|(a, da, z)| {
+        let k = viste.iter().position(|v| *v == a).unwrap_or_else(|| { viste.push(a); viste.len() - 1 });
+        (a, da, z, tinte[k % 4])
+    }).collect()
+}
+
+/// Come li vuole un campo: in caratteri.
+fn colora(s: &str, th: &crate::theme::Theme) -> Vec<(usize, usize, Color)> {
+    let n = |b: usize| s[..b].chars().count();
+    tinti(s, th).into_iter().map(|(_, a, z, c)| (n(a), n(z), c)).collect()
+}
+
 /// Celle e intervalli citati in una formula, per vederli mentre si scrive (come Calc).
-fn refs(s: &str) -> Vec<Area> {
+fn refs(s: &str) -> Vec<(Area, usize, usize)> {
     let b = s.as_bytes();
     let at = |k: usize| b.get(k).map_or(0, u8::to_ascii_uppercase);
     let one = |mut i: usize| -> Option<(usize, usize, usize)> {
@@ -259,9 +314,9 @@ fn refs(s: &str) -> Vec<Area> {
             i += 1;
             continue;
         };
-        let mut a = (r, c, r, c);
+        let (mut a, da) = ((r, c, r, c), i);
         if let Some((r2, c2, e2)) = (at(e) == b':').then(|| one(e + 1)).flatten() { (a, e) = ((r.min(r2), c.min(c2), r.max(r2), c.max(c2)), e2); }
-        out.push(a);
+        out.push((a, da, e));
         i = e;
     }
     out
@@ -305,6 +360,7 @@ impl Griglia {
             handle: Rect::default(),
             cell: (1, 1),
             edit: None,
+            errore: None,
             caret: false,
             viste: Default::default(),
             dove: 0,
@@ -376,6 +432,18 @@ impl Griglia {
             None if raw.first() == Some(&b'=') => (self.sheet.short(r, c).unwrap_or("#ERR!").into(), 2),
             None => (String::from_utf8_lossy(raw).into_owned(), 0),
         }
+    }
+
+    /// L'errore della cella scelta, e la formula raddrizzata se così dà un numero.
+    fn rimedio(&mut self) -> Option<(String, Option<String>)> {
+        let (r, c) = self.cur;
+        let m = crate::lang::tr(self.sheet.error(r, c)?.message());
+        let era = self.sheet.get(r, c).to_vec();
+        let t = raddrizza(&local(&era));
+        let va = self.sheet.set(r, c, norm(&t).as_bytes()).is_ok() && self.sheet.value(r, c).is_some();
+        let _ = self.sheet.set(r, c, &era);
+        // Col rimedio accanto basta dire che cos'è.
+        Some(if va { (m.split(':').next().unwrap_or(m).into(), Some(t)) } else { (m.into(), None) })
     }
 
     /// Ctrl+freccia: fino in fondo al blocco pieno, o alla prossima cella piena, o al bordo.
@@ -485,6 +553,35 @@ impl Griglia {
         }
         e.incolla(&range_of(a));
         self.refpos = Some(e.cur);
+    }
+
+    /// Che cosa può finire quello che si scrive in fondo alla cella: quante lettere se ne vanno, e per ognuno come si
+    /// legge, che cosa fa, che cosa si scrive. In una formula le funzioni, se no i testi già scritti nella colonna.
+    fn finisci(&self) -> (usize, Vec<[String; 3]>) {
+        let Some(e) = self.edit.as_ref().filter(|e| e.scelta().is_none() && e.cur == e.text.chars().count()) else { return Default::default() };
+        let q = if e.text.starts_with('=') { &e.text[e.text.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '.').len()..] } else { &e.text };
+        let (basso, mut v) = (q.to_lowercase(), Vec::new());
+        if e.text.starts_with('=') {
+            if !q.is_empty() && self.vuole_nome(e.text.len() - q.len()) {
+                v.extend(FN.iter().zip(FA).map(|(f, fa)| (if it() { f.1 } else { f.0 }, crate::lang::say(fa.0, fa.1))).filter(|f| f.0.to_lowercase().starts_with(&basso)).map(|(f, fa)| [f.into(), fa.into(), format!("{f}(")]));
+            }
+        } else if q.chars().count() > 1 {
+            let (r, c) = self.cur;
+            for d in 1..ROWS {
+                for r in [r.checked_sub(d), Some(r + d).filter(|&r| r < ROWS)].into_iter().flatten() {
+                    let t = local(self.sheet.get(r, c));
+                    if t.to_lowercase().starts_with(&basso) && t.len() > q.len() && !t.starts_with('=') && t.trim().replace(',', ".").parse::<f64>().is_err() && v.len() < 6 && !v.iter().any(|x| x[0] == t) {
+                        v.push([t.clone(), String::new(), t]);
+                    }
+                }
+            }
+        }
+        (q.chars().count(), v)
+    }
+
+    /// Alla lettera `k` della formula può cominciare una funzione: dopo l'uguale, un operatore o una parentesi.
+    fn vuole_nome(&self, k: usize) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.text[..k].ends_with(|c| "=(+-*/;,:<> ".contains(c)))
     }
 
     fn copy(&mut self, cx: &mut Ctx) {
@@ -797,6 +894,9 @@ impl App for Griglia {
         mid(p, self.sum_btn, fs, "Σ", th.text, Weight::Regular);
         let mut riga = self.edit.clone().unwrap_or_else(|| TextField::new(&local(self.sheet.get(self.cur.0, self.cur.1))));
         riga.vista = self.viste[1].clone();
+        if self.edit.is_some() {
+            riga.tinte = colora(&riga.text, th);
+        }
         riga.draw(p, self.bar, focus && self.edit.is_some() && self.dove == 1, th);
 
         // Tabella: intestazioni, selezione, linee, testo, cella attiva e maniglia.
@@ -834,6 +934,7 @@ impl App for Griglia {
                     let w = p.width_raw(fs, &s, Face::Ui, Weight::Regular);
                     let (s, w) = if w > cw - 8 { (String::from("###"), p.width_raw(fs, "###", Face::Ui, Weight::Regular)) } else { (s, w) };
                     p.text_raw(c.r() - 5 - w, y, fs, &s, if how == 2 { th.red } else { th.text }, Face::Ui, Weight::Regular);
+                    if how == 2 { crate::ui::onda(p, c.r() - 5 - w, y + fs * 5 / 4 + 1, w, th.red); }
                 }
             }
         }
@@ -842,16 +943,14 @@ impl App for Griglia {
         if let Drag::Fill(t) = self.drag { p.stroke(self.span((sel.0, sel.1, sel.2.max(t.0), sel.3.max(t.1))), 0, 1, th.accent); }
         if let Some(e) = &self.edit {
             // I riferimenti della formula si vedono nella tabella, a colori.
-            if e.text.starts_with('=') {
-                for (k, a) in refs(&e.text).into_iter().enumerate() { p.stroke(self.span(a), 0, 2, [th.accent, th.green, th.red][k % 3]); }
-            }
+            for (a, _, _, c) in tinti(&e.text, th) { p.stroke(self.span(a), 0, 2, c); }
             // La cella in modifica si allarga col testo.
             let w = p.width_raw(fs, &e.text, Face::Ui, Weight::Regular);
             let b = Rect::new(cur.x, cur.y, (w + 12).min(a.r() - cur.x).max(cur.w), cur.h);
             p.fill(b, th.field);
             p.stroke(b, 0, 2, th.accent);
             let mut c = e.clone();
-            c.vista = self.viste[0].clone();
+            (c.vista, c.tinte) = (self.viste[0].clone(), colora(&e.text, th));
             c.scrivi(p, b, (b.x + 4, b.w - 8), "", false, focus && self.dove == 0, th);
             // Scorrendo il foglio la cella può finire sotto le intestazioni: lì non si tocca.
             c.vista.borrow_mut().r = b.intersect(&self.cells);
@@ -882,8 +981,9 @@ impl App for Griglia {
         p.fill(Rect::new(a.x + rn - 1, a.y, 1, a.h), th.sep);
         p.restore(oc);
 
-        // Riga in fondo: avviso, modifica, errore della formula, o somma e media della selezione.
+        // Riga in fondo: avviso, modifica, o somma e media della selezione. L'errore si legge accanto alla cella.
         if self.sums.0 != sel || self.sums.1 != self.ver {
+            self.errore = self.rimedio();
             let (mut sum, mut n) = (0.0, 0);
             for r in sel.0..=sel.2 {
                 for c in sel.1..=sel.3 {
@@ -900,13 +1000,11 @@ impl App for Griglia {
             };
             self.sums = (sel, self.ver, t);
         }
-        let err = self.sheet.error(self.cur.0, self.cur.1).map(|e| crate::lang::tr(e.message()));
-        self.stat = match (&self.edit, err) {
+        self.stat = match &self.edit {
             _ if !self.note.is_empty() => self.note.clone(),
-            (Some(e), _) if e.text.starts_with('=') => say("Invio conferma, Esc annulla · un clic su una cella la aggiunge", "Enter confirms, Esc cancels · a click on a cell adds it").into(),
-            (Some(_), _) => say("Invio conferma, Esc annulla", "Enter confirms, Esc cancels").into(),
-            (None, Some(m)) => m.into(),
-            (None, None) => self.sums.2.clone(),
+            Some(e) if e.text.starts_with('=') => say("Invio conferma, Esc annulla · un clic su una cella la aggiunge", "Enter confirms, Esc cancels · a click on a cell adds it").into(),
+            Some(_) => say("Invio conferma, Esc annulla", "Enter confirms, Esc cancels").into(),
+            None => self.sums.2.clone(),
         };
     }
 
@@ -1028,6 +1126,7 @@ impl App for Griglia {
                 return true;
             }
             Key::F(2) => EDIT,
+            Key::Enter if m.alt => FIX,
             Key::F(3) if m.shift => PREV,
             Key::F(3) => NEXT,
             Key::Delete | Key::Backspace => CLEAR,
@@ -1052,7 +1151,7 @@ impl App for Griglia {
     /// Ctrl+Tab e Ctrl+PagSu/PagGiù (i fogli) restano al sistema.
     fn claims(&self, k: Key, m: Mods) -> bool {
         m.ctrl && !m.sup && !m.alt && !matches!(k, Key::Char('n' | 'w' | 'q' | 's' | ' ') | Key::Tab | Key::PgUp | Key::PgDn)
-            || m.alt && k == Key::Char('=')
+            || m.alt && matches!(k, Key::Char('=') | Key::Enter)
             || matches!(k, Key::F(_))
     }
 
@@ -1135,6 +1234,7 @@ impl App for Griglia {
                     MenuItem::new("Cancella il contenuto", "Canc", CLEAR).enabled(ok),
                     MenuItem::sep(),
                     MenuItem::new("Modifica la cella", "F2", EDIT).sym(Sym::Rename).enabled(ok),
+                    MenuItem::new("Correggi la formula", "Alt Invio", FIX).enabled(self.errore.as_ref().is_some_and(|e| e.1.is_some())),
                     MenuItem::new("Riempi in basso", "Ctrl D", DOWN).enabled(ok),
                     MenuItem::new("Riempi a destra", "Ctrl R", RIGHT).enabled(ok),
                     MenuItem::new("Seleziona tutto", "Ctrl A", ALL),
@@ -1155,7 +1255,26 @@ impl App for Griglia {
         ]
     }
 
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        let voci = self.finisci().1.into_iter().map(|[testo, coda, _]| Suggerito { prima: Prima::Niente, testo, coda }).collect();
+        let r = self.edit.as_ref()?.vista.borrow().r;
+        Some(Suggeriti { sotto: Rect { x: r.x + 4, w: self.cell.0 - 4, ..r }, id: SUGG, primo: false, voci })
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, c) = (self.cur.0.checked_sub(self.top)?, self.cur.1.checked_sub(self.left)?);
+        let (frase, giusto) = self.errore.clone().filter(|_| self.edit.is_none() && r < self.vis.0 && c < self.vis.1)?;
+        let dove = Rect::new(self.cells.x + c as i32 * self.cell.0, self.cells.y + r as i32 * self.cell.1, self.cell.0, self.cell.1);
+        Some(Sbaglio { dove, frase, giusto, id: FIX })
+    }
     fn menu(&mut self, cx: &mut Ctx, id: u16) {
+        if let Some(k) = id.checked_sub(SUGG) {
+            let (via, v) = self.finisci();
+            if let (Some(e), Some([.., t])) = (&mut self.edit, v.get(k as usize)) {
+                e.anc = Some(e.cur - via);
+                e.incolla(t);
+            }
+            return;
+        }
         if self.import_failed && id != NEW || id != EDIT && !self.commit() { return; }
         if !matches!(id, NEXT | PREV) { self.note.clear(); }
         let (r, c) = self.cur;
@@ -1188,6 +1307,10 @@ impl App for Griglia {
                 self.fill(a, id == DOWN, 1, false);
             }
             EDIT => self.begin(true),
+            FIX => if let Some((_, Some(t))) = self.errore.take() {
+                self.put(self.cur.0, self.cur.1, norm(&t).as_bytes());
+                self.done();
+            },
             SUM => self.autosum(),
             ASC | DESC => self.sort(id == DESC),
             FIND => cx.reqs.push(Req::Cerca(true)),
@@ -1286,7 +1409,7 @@ mod tests {
         assert_eq!(shift(b"=B2/B$6+$A1", 2, 0), b"=B4/B$6+$A3");
         assert_eq!(shift(b"=A1+1", -1, 0), b"=#REF!+1");
         assert_eq!(shift(b"Testo A1", 3, 3), b"Testo A1");
-        assert_eq!(refs("=SOMMA(b3:B6)*$C$1+ZZ9+A99"), [(2, 1, 5, 1), (0, 2, 0, 2)]);
+        assert_eq!(refs("=SOMMA(b3:B6)*$C$1+ZZ9+A99"), [((2, 1, 5, 1), 7, 12), ((0, 2, 0, 2), 14, 18)]);
         crate::lang::set(Lang::It);
         assert_eq!(norm("=somma(b2:b5;1,5)"), "=SUM(B2:B5,1.5)");
         assert_eq!(norm("=conta.numeri(A1:A3)"), "=COUNT(A1:A3)");

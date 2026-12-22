@@ -1,16 +1,19 @@
 //! Tastiere e mouse USB (classe HID, protocollo boot) sui controller xHCI (`xhci.rs`): servono
 //! sui PC e sui Mac senza PS/2. I rapporti diventano byte PS/2 (set 1 e pacchetti mouse), così
-//! la decodifica resta una sola (`input::byte`). Polling dal core 0. Niente hub: solo dispositivi
-//! sulle porte del controller, anche collegati a macchina accesa. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
+//! la decodifica resta una sola (`input::byte`). Polling dal core 0. Dispositivi sulle
+//! porte del controller o dietro hub (fino a cinque in fila), anche collegati a macchina accesa. Ripetizione dei tasti in software (500 ms, poi 30 al secondo).
 //! Accetta anche i rapporti della tastiera e del trackpad interni dei Mac col T2 (`feed`, `bce.rs`).
 //! Sugli stessi controller tiene le webcam (`uvc.rs`) e fa partire le schede audio (`usbsnd.rs`) e di rete (`usbnet.rs`): un
 //! controller ha un solo padrone.
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeSet, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use haiku_usb::hub::Hub;
+
 use crate::pci;
+use crate::usbatom::Port;
 use crate::xhci::{Dev, Hc, Ring, DEV_BUF, EP_RING, EVT_PORT, EVT_TRANSFER, IOC, ISP, TRB_NORMAL};
 
 /// Un'interfaccia HID boot: endpoint interrupt IN con il suo anello.
@@ -21,23 +24,48 @@ struct Ep {
     mouse: bool,
 }
 
+/// Un hub: le sue porte sono posti come quelle del controller (`place`).
+struct HubDev {
+    d: Dev,
+    hub: Hub,
+    dci: u32,
+    ring: Ring,
+    buf: u64,
+    /// Byte chiesti a ogni avviso (il pacchetto intero dell'endpoint).
+    len: u32,
+    /// Avviso arrivato: se ne chiede un altro quando le porte sono state guardate.
+    idle: bool,
+    /// L'avviso era un errore: l'endpoint è fermo.
+    halted: bool,
+    /// È cambiato qualcosa dell'hub intero.
+    own: bool,
+}
+
+/// Posto della porta `port` dell'hub con lo slot `slot`.
+fn place(slot: u8, port: usize) -> usize {
+    (slot as usize) << 8 | port
+}
+
 struct Host {
     // `hc` per primo: si ferma il controller prima di liberare la memoria dei dispositivi.
     hc: Hc,
     devs: Vec<(Dev, Vec<Ep>)>,
     cams: Vec<crate::uvc::Cam>,
-    /// Schede audio: porta, e il segno che dice al driver se è ancora attaccata.
+    hubs: Vec<HubDev>,
+    /// Schede audio: posto, e il segno che dice al driver se è ancora attaccata.
     sounds: Vec<(usize, Arc<AtomicBool>)>,
-    /// Schede di rete: porta, posto in `usbnet.rs`, segno di guasto.
+    /// Schede di rete: posto, numero in `usbnet.rs`, segno di guasto.
     nets: Vec<(usize, usize, Arc<AtomicBool>)>,
-    /// Porte (un bit l'una) con un dispositivo già guardato, e porte cambiate da guardare a `at`.
-    seen: u64,
-    moved: u64,
+    /// Posti con un dispositivo già guardato, e posti cambiati da guardare a `at`.
+    seen: BTreeSet<usize>,
+    moved: BTreeSet<usize>,
     at: u64,
 }
 
 struct State {
     hosts: Vec<Host>,
+    /// Hub senza niente di nostro sotto (controller, porta): `adopt` li riprende.
+    bare: Vec<(u64, usize)>,
     /// Schede audio trovate e non ancora date al motore: controller, dispositivo, configurazione.
     sounds: Vec<(usize, Dev, Vec<u8>, Arc<AtomicBool>)>,
     q: VecDeque<(u8, bool)>,
@@ -75,7 +103,7 @@ const MODS: [u8; 8] = [0x1D, 0x2A, 0x38, 0xDB, 0x9D, 0x36, 0xB8, 0xDC];
 
 impl State {
     fn new(hosts: Vec<Host>) -> State {
-        State { hosts, sounds: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
+        State { hosts, bare: Vec::new(), sounds: Vec::new(), q: VecDeque::with_capacity(64), held: 0, at: 0, wheel: false, last_kbd: [0; 8], kept: Vec::new() }
     }
 
     fn key(&mut self, code: u8, up: bool) {
@@ -130,41 +158,105 @@ impl State {
 
 impl Host {
     fn new(hc: Hc) -> Host {
-        Host { hc, devs: Vec::new(), cams: Vec::new(), sounds: Vec::new(), nets: Vec::new(), seen: 0, moved: 0, at: 0 }
+        Host { hc, devs: Vec::new(), cams: Vec::new(), hubs: Vec::new(), sounds: Vec::new(), nets: Vec::new(), seen: BTreeSet::new(), moved: BTreeSet::new(), at: 0 }
+    }
+
+    fn hub(&self, p: usize) -> Option<usize> {
+        self.hubs.iter().position(|h| h.d.slot as usize == p >> 8)
+    }
+
+    /// Il posto `p`: c'è qualcosa, e se da allora è stato staccato o collegato.
+    fn port(&mut self, p: usize) -> (bool, bool) {
+        if p >> 8 == 0 {
+            return self.hc.port(p);
+        }
+        let Some(k) = self.hub(p) else { return (false, false) };
+        let h = &mut self.hubs[k];
+        h.hub.port(&mut Port::control(&mut self.hc, &mut h.d), p as u8)
+    }
+
+    /// Reset e indirizzo del dispositivo al posto `p`.
+    fn open(&mut self, p: usize) -> Option<Dev> {
+        if p >> 8 == 0 {
+            return self.hc.address(p);
+        }
+        let k = self.hub(p)?;
+        let h = &mut self.hubs[k];
+        let speed = h.hub.reset(&mut Port::control(&mut self.hc, &mut h.d), p as u8, &mut |ms| {
+            crate::blkdev::wait_until(ms as u64 * 1000, || false);
+        })?;
+        let Some(path) = h.d.path.child(h.d.slot, p as u8, speed) else {
+            crate::kprintln!("[avviso] USB: troppi hub in fila");
+            return None;
+        };
+        self.hc.open(path, p)
+    }
+
+    /// Toglie ciò che c'era al posto `p`; per un hub, prima tutto quello che ha sotto.
+    fn drop_at(&mut self, p: usize) {
+        self.seen.remove(&p);
+        let hub = self.hubs.iter().position(|h| h.d.port == p).map(|k| self.hubs.remove(k));
+        if let Some(h) = &hub {
+            let below = place(h.d.slot, 0)..=place(h.d.slot, 255);
+            self.moved.retain(|p| !below.contains(p));
+            while let Some(&q) = self.seen.range(below.clone()).next() {
+                self.drop_at(q);
+            }
+        }
+        while let Some(k) = self.devs.iter().position(|d| d.0.port == p) {
+            let (d, _eps) = self.devs.remove(k);
+            self.hc.disable(d);
+        }
+        while let Some(k) = self.cams.iter().position(|c| c.d.port == p) {
+            let c = self.cams.remove(k);
+            self.hc.free_slot(c.d.slot);
+        }
+        while let Some(k) = self.nets.iter().position(|n| n.0 == p) {
+            let n = self.nets.remove(k);
+            crate::usbnet::stop(&mut self.hc, n.1);
+        }
+        // La scheda la toglie il motore, che poi libera lo slot.
+        self.sounds.retain(|x| x.0 != p || {
+            x.1.store(false, Relaxed);
+            false
+        });
+        crate::kprintln!(if hub.is_some() { "[usb] staccato un hub" } else { "[usb] staccato un dispositivo" });
+        if let Some(h) = hub {
+            self.hc.disable(h.d);
+        }
+    }
+
+    /// Gli hub con le porte già guardate possono avvisare di nuovo.
+    fn arm(&mut self) {
+        for h in self.hubs.iter_mut().filter(|h| h.idle) {
+            if core::mem::take(&mut h.halted) && !self.hc.reset_endpoint(&h.d, h.dci, &h.ring) {
+                h.halted = true;
+                self.at = crate::timer::now_us() + 1_000_000;
+                continue;
+            }
+            if core::mem::take(&mut h.own) {
+                h.hub.quiet(&mut Port::control(&mut self.hc, &mut h.d));
+            }
+            h.idle = false;
+            h.ring.push(h.buf, h.len, TRB_NORMAL << 10 | ISP | IOC);
+            self.hc.ring_db(h.d.slot, h.dci);
+        }
     }
 }
 
 impl State {
-    /// Guarda la porta `p` del controller `h`: chi se n'è andato lascia il posto, chi arriva si avvia.
+    /// Guarda il posto `p` del controller `h`: chi se n'è andato lascia il posto, chi arriva si avvia.
     fn change(&mut self, h: usize, p: usize) {
         let host = &mut self.hosts[h];
-        if p == 0 || p > host.hc.ports {
+        if p == 0 || p >> 8 == 0 && p > host.hc.ports {
             return;
         }
-        let (on, moved) = host.hc.port(p);
-        let seen = host.seen >> p & 1 != 0;
+        let (on, moved) = host.port(p);
+        let seen = host.seen.contains(&p);
         // Una scheda di rete ferma si spegne e si riaccende.
         let moved = moved || host.nets.iter().any(|n| n.0 == p && n.2.load(Relaxed));
         if seen && (!on || moved) {
-            host.seen &= !(1 << p);
-            while let Some(k) = host.devs.iter().position(|d| d.0.port == p) {
-                let (d, _eps) = host.devs.remove(k);
-                host.hc.disable(d);
-            }
-            while let Some(k) = host.cams.iter().position(|c| c.d.port == p) {
-                let c = host.cams.remove(k);
-                host.hc.free_slot(c.d.slot);
-            }
-            while let Some(k) = host.nets.iter().position(|n| n.0 == p) {
-                let n = host.nets.remove(k);
-                crate::usbnet::stop(&mut host.hc, n.1);
-            }
-            // La scheda la toglie il motore, che poi libera lo slot.
-            host.sounds.retain(|x| x.0 != p || {
-                x.1.store(false, Relaxed);
-                false
-            });
-            crate::kprintln!("[usb] staccato un dispositivo");
+            host.drop_at(p);
             // I tasti che aveva giù non restano premuti.
             self.keyboard([0; 8]);
         }
@@ -173,14 +265,18 @@ impl State {
         }
     }
 
-    /// Avvia ciò che c'è sulla porta `p`. Ritorna quanti tasti e mouse.
-    fn plug(&mut self, h: usize, p: usize) -> usize {
+    /// Avvia ciò che c'è al posto `p`. Le porte di un hub si guardano dopo, quando sono accese.
+    fn plug(&mut self, h: usize, p: usize) {
         let host = &mut self.hosts[h];
-        host.seen |= 1u64.checked_shl(p as u32).unwrap_or(0);
-        match attach(&mut host.hc, p) {
-            Some(Found::Hid(d, eps)) => {
-                host.devs.push((d, eps));
-                return host.devs.last().map_or(0, |d| d.1.len());
+        host.seen.insert(p);
+        // Al primo giro qualche dispositivo non risponde.
+        let Some(d) = host.open(p).or_else(|| host.open(p)) else { return };
+        match attach(&mut host.hc, d) {
+            Some(Found::Hid(d, eps)) => host.devs.push((d, eps)),
+            Some(Found::Hub(x)) => {
+                host.moved.extend((1..=x.hub.ports as usize).map(|q| place(x.d.slot, q)));
+                host.at = crate::timer::now_us() + (x.hub.wait_ms as u64 + 100) * 1000;
+                host.hubs.push(x);
             }
             Some(Found::Cam(c)) => host.cams.push(c),
             Some(Found::Net(k, broken)) => host.nets.push((p, k, broken)),
@@ -191,7 +287,14 @@ impl State {
             }
             None => {}
         }
-        0
+    }
+
+    /// I posti cambiati del controller `h`, se è ora.
+    fn look(&mut self, h: usize) {
+        while crate::timer::now_us() >= self.hosts[h].at {
+            let Some(p) = self.hosts[h].moved.pop_first() else { return self.hosts[h].arm() };
+            self.change(h, p);
+        }
     }
 }
 
@@ -223,6 +326,7 @@ pub fn boot_ifs(c: &[u8]) -> Vec<(u8, bool, u8, u32, u8)> {
 
 enum Found {
     Hid(Dev, Vec<Ep>),
+    Hub(HubDev),
     Cam(crate::uvc::Cam),
     /// Scheda di rete accesa: posto in `usbnet.rs` e segno di guasto.
     Net(usize, Arc<AtomicBool>),
@@ -230,9 +334,28 @@ enum Found {
     Sound(Dev, Vec<u8>),
 }
 
-/// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse) o una webcam.
-fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
-    let mut d = hc.address(p)?;
+/// Accende un hub, con l'endpoint che avvisa quando cambia una porta.
+fn hub(hc: &mut Hc, mut d: Dev, e: haiku_usb::desc::Endpoint, config: u8) -> Option<HubDev> {
+    let (ring, len) = (Ring::new(d.at(EP_RING[0])), (e.max_packet as u32 & 0x7FF).clamp(1, 64));
+    let ep = (e.addr, 7, len, crate::xhci::interval(d.high(), e.interval), ring.base() as u64);
+    let path = d.path;
+    let x = if hc.configure(&mut d, config, &[ep]) { Hub::open(&mut Port::control(hc, &mut d), &path).ok() } else { None };
+    // Il controller deve sapere che è un hub prima di parlare a chi ci sta sotto.
+    if let Some(x) = x {
+        d.hub = Some((x.ports, x.think));
+        if hc.endpoints(&mut d, &[], &[]) {
+            crate::kprintln!(&alloc::format!("[ok] hub USB alla porta {path}: {} porte", x.ports));
+            let (dci, buf) = (2 * (e.addr & 0xF) as u32 + 1, d.at(DEV_BUF) as u64);
+            return Some(HubDev { d, hub: x, dci, ring, buf, len, idle: true, halted: false, own: false });
+        }
+    }
+    crate::kprintln!(&alloc::format!("[avviso] hub USB alla porta {path}: non si accende"));
+    hc.disable(d);
+    None
+}
+
+/// Configura un dispositivo con interfacce HID boot (tastiera e/o mouse), un hub, una rete o una webcam.
+fn attach(hc: &mut Hc, mut d: Dev) -> Option<Found> {
     let Some(n) = hc.config_desc(&mut d, 0) else {
         hc.disable(d);
         return None;
@@ -240,7 +363,11 @@ fn attach(hc: &mut Hc, p: usize) -> Option<Found> {
     let c = hc.ctrl_buf(n).to_vec();
     // Scoperta in sola lettura e piano di atomi (`usbatom.rs`, docs/atomic-protocols.md): tastiera e
     // mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva `usbatom`.
-    let plan = crate::usbatom::plan(hc, &mut d, p);
+    let plan = crate::usbatom::plan(hc, &mut d);
+    if let Some((f, pl, e)) = plan.as_ref().and_then(|(f, pl)| Some((f, pl, crate::usbatom::hub(pl)?))) {
+        crate::usbatom::record(f, pl, &[]);
+        return hub(hc, d, e, c[5]).map(Found::Hub);
+    }
     let ifs = match &plan {
         Some((_, pl)) if crate::usbatom::has_boot_hid(pl) => boot_ifs(&c),
         _ => Vec::new(),
@@ -320,14 +447,22 @@ fn find(plug: bool, keep: bool) -> usize {
         s.hosts.push(Host::new(hc));
         for p in 1..=ports {
             let (on, _) = s.hosts[h].hc.port(p);
-            if on && plug {
-                n += s.plug(h, p);
+            if on && (plug || s.bare.contains(&(base, p))) {
+                s.plug(h, p);
             } else if on {
-                s.hosts[h].seen |= 1u64.checked_shl(p as u32).unwrap_or(0);
+                s.hosts[h].seen.insert(p);
             }
         }
+        // Gli hub, anche in fila: si guarda finché non ce n'è altri.
+        while !s.hosts[h].moved.is_empty() {
+            let at = s.hosts[h].at;
+            crate::blkdev::wait_until(at.saturating_sub(crate::timer::now_us()), || false);
+            s.look(h);
+        }
         let x = &s.hosts[h];
+        n += x.devs.iter().map(|d| d.1.len()).sum::<usize>();
         if !keep && x.devs.is_empty() && x.cams.is_empty() && x.sounds.is_empty() && x.nets.is_empty() {
+            s.bare.extend(x.hubs.iter().filter(|h| h.d.port >> 8 == 0).map(|h| (base, h.d.port)));
             s.hosts.pop();
         }
         false
@@ -415,7 +550,7 @@ fn poll(s: &mut State) {
             let host = &mut s.hosts[h];
             if e.kind() == EVT_PORT {
                 // Si guarda quando il contatto ha smesso di ballare.
-                host.moved |= 1u64.checked_shl(e.param as u32 >> 24).unwrap_or(0);
+                host.moved.insert(e.param as usize >> 24 & 0xFF);
                 host.at = crate::timer::now_us() + 150_000;
             }
             if e.kind() != EVT_TRANSFER {
@@ -423,6 +558,18 @@ fn poll(s: &mut State) {
             }
             if let Some(c) = host.cams.iter_mut().find(|c| c.d.slot == e.slot()) {
                 c.event(&mut host.hc, &e);
+                continue;
+            }
+            if let Some(x) = host.hubs.iter_mut().find(|x| x.d.slot == e.slot() && x.dci == e.ep()) {
+                x.idle = true;
+                x.halted = !matches!(e.code(), 1 | 13);
+                let got = x.len.saturating_sub(e.status & 0xFF_FFFF) as usize;
+                // SAFETY: buffer DMA dell'hub, `len` byte al massimo; il controller ha finito di scriverlo.
+                let bits = if x.halted { &[][..] } else { unsafe { core::slice::from_raw_parts(x.buf as *const u8, got) } };
+                let on = |q: usize| bits.get(q / 8).is_some_and(|b| b >> (q % 8) & 1 != 0);
+                x.own |= on(0);
+                host.moved.extend((1..=x.hub.ports as usize).filter(|&q| on(q)).map(|q| place(x.d.slot, q)));
+                host.at = crate::timer::now_us() + if x.halted { 1_000_000 } else { 150_000 };
                 continue;
             }
             let Some((d, eps)) = host.devs.iter_mut().find(|d| d.0.slot == e.slot()) else { continue };
@@ -447,19 +594,15 @@ fn poll(s: &mut State) {
     }
     let now = crate::timer::now_us();
     for h in &mut s.hosts {
-        let stuck = h.nets.iter().filter(|n| n.2.load(Relaxed)).fold(0, |m, n| m | 1u64 << n.0);
         // Una alla volta al secondo: un dispositivo guasto non ferma la scrivania.
-        if stuck & !h.moved != 0 {
-            h.moved |= stuck;
-            h.at = now + 1_000_000;
+        for n in h.nets.iter().filter(|n| n.2.load(Relaxed)) {
+            if h.moved.insert(n.0) {
+                h.at = now + 1_000_000;
+            }
         }
     }
     for h in 0..s.hosts.len() {
-        while s.hosts[h].moved != 0 && now >= s.hosts[h].at {
-            let p = s.hosts[h].moved.trailing_zeros() as usize;
-            s.hosts[h].moved &= !(1 << p);
-            s.change(h, p);
-        }
+        s.look(h);
     }
     if s.held != 0 && crate::timer::now_us() >= s.at {
         s.key(s.held, false);

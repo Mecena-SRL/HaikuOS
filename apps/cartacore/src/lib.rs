@@ -99,6 +99,8 @@ pub struct Carta {
     doc_h: i32,
     npages: usize,
     btns: Vec<([i32; 4], u16)>,
+    /// Il testo scelto com'è a video.
+    scelta: Option<[i32; 4]>,
 }
 
 impl Carta {
@@ -111,8 +113,14 @@ impl Carta {
             r.resize(chars(l), 0);
         }
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
+        t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None }
+    }
+
+    /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
+    pub fn accanto(&self) -> Option<[i32; 4]> {
+        self.scelta.filter(|_| self.t.focus.is_none() && !self.popup && !self.t.m.cells)
     }
 
     pub fn from_hdoc(s: &str) -> Carta {
@@ -548,7 +556,11 @@ impl Carta {
             11 => c('h'),
             12 => K_F1 + 2,
             13 => (K_F1 + 2) | K_SHIFT,
-            15 => return self.t.menu(15),
+            15 | 32 | haiku_testo::draw::CORREGGI => {
+                let r = self.t.menu(id);
+                self.follow();
+                return r;
+            }
             _ => 0,
         };
         if key != 0 {
@@ -680,6 +692,7 @@ impl Carta {
             _ if b == K_F1 + 4 => return act(self, 70),
             _ if b == K_F1 + 11 => return act(self, if shift { 51 } else { 52 }),
             _ if b == K_F1 + 10 => return true,
+            13 if k & K_ALT != 0 => return self.t.correggi(),
             13 if ctrl && doc => return act(self, if shift { 61 } else { 60 }),
             _ if ctrl && doc => match ch {
                 'b' => return act(self, 44),

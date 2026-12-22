@@ -10,6 +10,7 @@ pub mod geom;
 mod lista;
 mod px;
 pub mod raster;
+mod riga;
 mod tela;
 
 pub use dove::Dove;

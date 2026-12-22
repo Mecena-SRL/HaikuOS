@@ -45,7 +45,7 @@ desktop e si apre in Proiettore.
 | | Si guarda | Solo copia/taglio/unione |
 |---|---|---|
 | Video | **H.264** (Baseline/Main/High, 8 bit 4:2:0, CAVLC e CABAC, B-frame), **H.265/HEVC** (Main 8 bit 4:2:0), **VP9** (profilo 0, 8 bit 4:2:0), **AV1** (8, 10 e 12 bit, tutti i profili), VP8, HKV, MJPEG, PNG, I420 grezzo | MPEG-4 parte 2 (DivX/Xvid), MPEG-2, Theora e ogni altro |
-| Audio | **AAC-LC** (fino a 5.1), **Opus** (mono/stereo), MP3, MP2, Vorbis, FLAC, PCM | AC-3 e ogni altro |
+| Audio | **AAC-LC** (fino a 7.1), **Apple Lossless**, **Opus** (mono/stereo), MP3, MP2, Vorbis, FLAC, PCM | AC-3 e ogni altro |
 | Contenitori | MKV/WebM, MP4, AVI, Ogg, TS, IVF, Y4M | — |
 
 ## Strumenti MCP

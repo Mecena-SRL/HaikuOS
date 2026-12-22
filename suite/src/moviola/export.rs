@@ -297,7 +297,7 @@ mod tests {
             let err = f.px.iter().zip(&want.px).map(|(a, b)| ((a >> 8) & 255).abs_diff((b >> 8) & 255) as u64).sum::<u64>() / f.px.len() as u64;
             assert!(err < 12, "fotogramma {i}: errore medio {err}");
         }
-        let a = render::track_audio(&b).unwrap();
+        let a = prisma::audio::decode(&b).unwrap();
         let want = render::audio(&p, &mut No);
         assert_eq!((a.rate, a.channels), (48_000, 2));
         assert_eq!(a.data, want.data, "audio senza perdite");
@@ -325,7 +325,7 @@ mod tests {
         let b = export(&p, &mut No, o).unwrap();
         let d = container::demux(&b).unwrap();
         assert_eq!(d.packets.iter().filter(|q| q.track == 1).count(), 5);
-        assert_eq!(render::track_audio(&b).unwrap().data, want.data[500 * 96..1000 * 96]);
+        assert_eq!(prisma::audio::decode(&b).unwrap().data, want.data[500 * 96..1000 * 96]);
         assert!(PRESETS.iter().all(|p| preset(p.key).is_some()) && proxy_name("Gita.mp4") == "Gita.proxy.mkv");
     }
 
