@@ -105,9 +105,15 @@ da `by_number` in `pe.rs`.
 programma installato ritrova le sue impostazioni e non vede quelle degli altri. Parte vuoto: non racconta niente del computer.
 Cartelle speciali, permessi e testi di COM: `hcrt/src/shell.rs`.
 
+**La rete** (`hcrt/src/ws.rs`) è Winsock intero dentro il programma, sopra gli stessi collegamenti di Linux (`cushion/src/net.rs`, da
+`HaikuSock` in `win.rs`): nomi, TCP, IPv6, attese con `select`, `WSAPoll`, eventi e messaggi alle finestre. La prima volta il programma
+resta fermo e lo decide la persona: nel Terminale con s o n, in una finestra con la fascia «vuole usare la rete» (`Finestra::fascia`). Se è
+no, il programma riceve l'errore di Windows per «vietato». Niente porte in ascolto, UDP oltre ai nomi, operazioni sovrapposte
+(`WSARecv` con `OVERLAPPED`: le usano i programmi Go), né accesso con l'utente di un dominio.
+
 **Non c'è, e il programma lo dice col nome della funzione:** 32 bit, libreria
 C++ di Microsoft (`msvcp140`, se il programma non la porta con sé),
-rete, porte seriali, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
+porte seriali, avviare altri programmi, codice generato al volo, .NET. **Scelte nostre:** il testo stretto è UTF-8, «\n» resta «\n» quando si
 scrive, l'ora è UTC.
 
 **App in un file solo (`.hwin`).** Un `.exe` aperto con doppio clic mostra la scheda di Installa: «Apri senza installare»
@@ -118,7 +124,7 @@ o .NET, la scheda lo dice e non installa. Un `.hwin` fatto su un altro computer 
 
 Di Wine e Proton si usa solo ciò che dice la documentazione pubblica: nessun codice, né loro né di Microsoft.
 Prove: `cushion/tests/win.rs` (`apps/win/*.c`), `desk/tests/linux.rs` (`programma_windows`); una riga a scelta come per Linux
-(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`; un `.exe`
+(`PROVA=`); programmi veri nel kernel con `x86/scripts/test-win.sh CARTELLA`, con le finestre e la rete `test-win-app.sh PROGRAMMA PASSI…`; un `.exe`
 installato, ritrovato dopo il riavvio e lanciato: `x86/scripts/test-hpk.sh`.
 
 ## 0.2 Le finestre dei programmi Windows (22/12/2026)
@@ -157,15 +163,16 @@ giorno a ogni ora, perché molti programmi li danno per fissi; un punto del prog
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
 
-**Programmi veri**, compilati da noi dai sorgenti con MinGW, usati nella scrivania del banco di prova (non ancora nel kernel, né su un PC vero):
+**Programmi veri**, compilati da noi dai sorgenti con MinGW, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle e PuTTY anche nel kernel in
+QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 
 | Programma | Che cosa si è provato |
 |---|---|
 | Puzzle di Simon Tatham (una quarantina di giochi in un file) | 8 giochi: menu, mouse, tastiera, soluzione, finestra delle impostazioni |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
-| PuTTY 0.83 | pagine delle impostazioni, sessione salvata nel registro, carattere e colore; **non si collega**: manca la rete |
+| PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file e siti con altre app (`ShellExecute`). I file accanto a un `.exe` che non sono librerie importate (plugin, dati) non entrano ancora nel `.hwin`.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le finestre a schede già pronte
 (`PropertySheet`) e le figure di un trascinamento. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,

@@ -515,6 +515,63 @@ fn cartella_windows() {
     assert_eq!(testo(&mut t, copie, "nuovo.txt").as_deref(), Some("nuovo"));
 }
 
+/// La rete in un programma con le finestre (`apps/win/chiama.c`): la prima volta lo chiede una fascia, e il programma
+/// aspetta la risposta. Il contenuto resta della sua misura.
+#[test]
+fn rete_windows() {
+    use std::io::{Read, Write};
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    PORTA.store(server.local_addr().unwrap().port(), Ordering::Relaxed);
+    std::thread::spawn(move || {
+        for c in server.incoming() {
+            let mut c = c.unwrap();
+            let mut b = [0; 5];
+            c.read_exact(&mut b).unwrap();
+            c.write_all(&b[..4]).unwrap();
+            c.write_all(b" a te").unwrap();
+        }
+    });
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-chiama-x86_64.exe"));
+    let titolo = |t: &mut T, come: &str| {
+        for _ in 0..500 {
+            if titoli(t) == [come] {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            t.wait(20);
+        }
+        panic!("{:?} invece di {come}", titoli(t));
+    };
+    titolo(&mut t, "pronto");
+    schermo(&mut t);
+    let alto = t.0.frame_of(id).unwrap().h;
+    assert!(t.0.fascia_di(id).is_none());
+    // No: il programma lo sa, e non si chiede più.
+    t.0.key(Key::Char('c'), Mods::NONE);
+    schermo(&mut t);
+    let (testo, [_, no]) = t.0.fascia_di(id).unwrap();
+    assert!(testo.contains("vuole usare la rete"), "{testo}");
+    assert!(t.0.frame_of(id).unwrap().h > alto);
+    clic(&mut t, (no.cx(), no.cy()), false);
+    titolo(&mut t, "1: no 10013");
+    schermo(&mut t);
+    assert_eq!((t.0.fascia_di(id), t.0.frame_of(id).unwrap().h), (None, alto));
+    t.0.key(Key::Char('c'), Mods::NONE);
+    titolo(&mut t, "2: no 10013");
+    // Sì: la chiamata che aspettava parte.
+    let AppKind::Pkg(n) = t.0.app_of(id).unwrap().kind() else { panic!() };
+    haiku_desk::perms::forget(&pacchetti::chiave(n));
+    t.0.key(Key::Char('c'), Mods::NONE);
+    schermo(&mut t);
+    let (_, [si, _]) = t.0.fascia_di(id).unwrap();
+    clic(&mut t, (si.cx(), si.cy()), false);
+    titolo(&mut t, "3: ciao a te 9");
+    t.0.key(Key::Char('c'), Mods::NONE);
+    titolo(&mut t, "4: ciao a te 9");
+    PORTA.store(0, Ordering::Relaxed);
+}
+
 /// La scelta di un carattere e di un colore (`apps/win/scegli.c`).
 #[test]
 fn scegli_windows() {
@@ -813,7 +870,7 @@ fn finestra_installa() {
 }
 
 /// Un passo di `PASSI`: `x,y` clic, `x,y,d` tasto destro, `vai:x,y` solo il puntatore, `ctrl+n`, `F2`, `invio`, `testo:ciao`, `menu:Nome`,
-/// `agita`, `aspetta` (un secondo vero). I punti sono della finestra davanti.
+/// `agita`, `aspetta` (un secondo vero), `finestra:Titolo`. I punti sono della finestra davanti.
 fn passo(t: &mut T, p: &str) {
     let v: Vec<&str> = p.split(',').collect();
     if p == "invio" {
@@ -825,6 +882,15 @@ fn passo(t: &mut T, p: &str) {
         let f = t.0.frame_of(*t.0.window_ids().last().unwrap()).unwrap();
         for i in 0..900 {
             t.0.pointer(f.x + 60 + i * 11 % 400, f.y + 90 + i * 17 % 150);
+            t.wait(20);
+        }
+    } else if let Some(x) = p.strip_prefix("finestra:") {
+        // Finché non si apre (la rete ha i suoi tempi).
+        for _ in 0..1000 {
+            if titoli(t).last().is_some_and(|t| t.contains(x)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
             t.wait(20);
         }
     } else if let Some(x) = p.strip_prefix("testo:") {
