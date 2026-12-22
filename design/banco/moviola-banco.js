@@ -56,7 +56,7 @@ function posa() {
   }
   for (const id in N) if (!visti.has(id)) N[id].hidden = true; for (const [n, e] of telai) if (!teste.has(n)) { telai.delete(n); e.remove(); }
   banchi.forEach((B, i) => { const mie = tel || V.m === 'Semplice' ? [] : bordi.filter(b => b.i === i), g = qq(':scope > .bordo', B); mie.forEach((b, j) => { let e = g[j]; if (!e) { e = document.createElement('i'); B.append(e); } e.className = 'bordo ' + (b.oriz ? 'v' : 'o'); e._b = b; b.e = e; metti(e, ...b.R); }); g.slice(mie.length).forEach(e => e.remove()); });
-  for (const e of nuovi) disegnaP(e.dataset.p); if (nuovi.length) { valori(); gradi(); } misuraVisore(); if (!N.tempo.hidden) { if (!scorre || V.vistaT !== V.vista + V.m + tel) { V.vistaT = V.vista + V.m + tel; sotto(); } else { altezze(); disegna(1); } } titolo();
+  for (const e of nuovi) disegnaP(e.dataset.p); if (nuovi.length) { valori(); gradi(); } misuraVisore(); if (!N.tempo.hidden) { if (!scorre || V.vistaT !== V.vista + V.m + tel + V.suono) { V.vistaT = V.vista + V.m + tel + V.suono; sotto(); } else { altezze(); disegna(1); } } titolo();
 }
 function misuraVisore() { const e = N.visore; if (!e || e.hidden) return; const riga = V.m === 'Semplice' ? 48 : 32, bordo = V.tel ? 0 : 6, k = Math.min((e.R[2] - 2 * bordo) / 16, (e.R[3] - riga - 2 * bordo) / 9); V.q = [Math.max(16, Math.floor(k * 16)), Math.max(9, Math.floor(k * 9))]; quadro.style.width = V.q[0] + 'px'; quadro.style.height = V.q[1] + 'px'; const p = N.pulito; if (p && !p.hidden) { const k = Math.min(p.R[2] / 16, p.R[3] / 9); V.q2 = [Math.floor(k * 16), Math.floor(k * 9)]; } mostra(); }
 
