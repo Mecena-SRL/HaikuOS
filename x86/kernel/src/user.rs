@@ -78,10 +78,10 @@ fn alloc_pages(app: u8, key: u64, code: usize, data: usize) -> bool {
     true
 }
 static mut CR3S: [u64; MAX_APPS] = [0; MAX_APPS];
-const KSTACK: usize = 16 * 1024;
+pub const KSTACK: usize = 16 * 1024;
 /// Stack del kernel di un thread di app, allineato alla sua dimensione: dalla RSP si trova la cima.
-/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app, `[top-24]` thread. Sotto, le
-/// trappole dal ring 3.
+/// In cima: `[top-8]` RSP salvato da `user_enter`, `[top-16]` app, `[top-24]` thread, `[top-32]` stack
+/// d'ingresso del core o 0 (kpti.rs). Sotto, le trappole dal ring 3.
 #[repr(C, align(16384))]
 struct KStack([u8; KSTACK]);
 static mut KSTACKS: [[KStack; MAX_THREADS]; MAX_APPS] = [const { [const { KStack([0; KSTACK]) }; MAX_THREADS] }; MAX_APPS];
@@ -128,11 +128,13 @@ global_asm!(
     // RFLAGS del kernel (IF): l'uscita passa da un interrupt, che spegne IF.
     "pushfq", "sub rsp, 8",
     "mov [rcx - 8], rsp",
+    // Da qui sullo stack del thread: `to_user` trova in [ktop-32] come uscire.
+    "lea rsp, [rcx - 32]",
     "push {uds}", "push rsi", "push r8", "push {ucs}", "push rdi",
     "mov rdi, rdx",
     "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx", "xor esi, esi", "xor ebp, ebp",
     "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d", "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
-    "iretq",
+    "jmp to_user",
     // user_resume(ctx, ktop) -> esito. Come user_enter, ma riprende un thread interrotto: copia i
     // 20 registri salvati (`UFrame`) sotto [ktop-32] e torna in ring 3 con `iretq`.
     ".global user_resume",
@@ -144,7 +146,7 @@ global_asm!(
     "mov rax, rdi", "mov rdi, rsp", "mov rsi, rax", "mov ecx, 20", "cld", "rep movsq",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
-    "iretq",
+    "jmp to_user",
     // Dal timer APIC con un'app interrotta (rax già sulla pila): salva i registri come `UFrame`,
     // Rust decide se riprendere (ritorna) o fermare il thread per il suo turno (`user_leave`).
     ".global user_preempt",
@@ -157,7 +159,7 @@ global_asm!(
     "call user_timer",
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
-    "iretq",
+    "jmp to_user",
     // user_leave(esito): dallo stack del kernel del thread risale a [cima-8] e torna da `user_enter`.
     ".global user_leave",
     "user_leave:",
@@ -177,7 +179,7 @@ global_asm!(
     "call user_call",
     "add rsp, 8",
     "pop r11", "pop r10", "pop r9", "pop r8", "pop rdi", "pop rsi", "pop rdx", "pop rcx",
-    "iretq",
+    "jmp to_user",
     uds = const idt::USER_DS as u64,
     ucs = const idt::USER_CS as u64,
     kds = const idt::KERNEL_DS as u64,
@@ -529,9 +531,15 @@ pub fn run_slice(app: u8, t: usize, rip: u64) -> u64 {
         let top = addr_of!((*addr_of!(KSTACKS))[a][t]) as u64 + KSTACK as u64;
         *((top - 16) as *mut u64) = app as u64;
         *((top - 24) as *mut u64) = t as u64;
-        idt::set_rsp0(top - 32);
         *addr_of_mut!(SLICE_LEFT) = SLICE_TICKS;
-        asm!("mov cr3, {}", in(reg) (*addr_of!(CR3S))[a], options(nostack));
+        let cr3 = (*addr_of!(CR3S))[a];
+        *((top - 32) as *mut u64) = if crate::kpti::on() {
+            crate::kpti::arm(top - 32, cr3) // le tabelle dell'app si caricano solo all'uscita
+        } else {
+            idt::set_rsp0(top - 32);
+            asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+            0
+        };
         let r = match (*addr_of_mut!(CTX))[a][t].take() {
             Some(ctx) => {
                 fpu_load(&ctx.fpu);
@@ -825,6 +833,20 @@ pub fn selftest(total: Res) -> Option<(bool, usize, u32)> {
     let par = parallel(total.cpu_threads as usize);
     let (n, mask) = par.unwrap_or((0, 0));
     Some((ok_good && ok_peek && ok_cli && ok_bad && par.is_some(), n, mask))
+}
+
+/// Con la protezione da Meltdown accesa: nelle tabelle di un'app che ha già girato ci sono solo le sue
+/// pagine e la finestra d'ingresso. Restituisce quante, o `None` se spunta altro del kernel.
+pub fn kpti_selftest() -> Option<(usize, usize)> {
+    // SAFETY: simboli dell'app definiti sopra.
+    let code = unsafe { (&app_spin, &app_spin_end) };
+    if !load(userland::APP, &TEST_APP, code) || run_slice(userland::APP, 0, USER_BASE) != PREEMPTED {
+        return None;
+    }
+    // SAFETY: l'app è ferma.
+    let r = crate::kpti::audit(unsafe { (*addr_of!(CR3S))[userland::APP as usize] });
+    close(userland::APP);
+    r.filter(|r| r.0 > 0)
 }
 
 /// Prima app fuori dal kernel (`apps/ciao`, `apps/build.sh`): ELF64 caricato nel suo spazio.
