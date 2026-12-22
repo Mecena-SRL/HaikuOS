@@ -29,7 +29,7 @@ parallelo, VPN. Stato del lavoro già fatto: `docs/rete-aggiornamenti.md`.
 | Nucleo | IPv4/IPv6, TCP (CUBIC), UDP, ICMP, DHCP, DNS: `smoltcp` | nel kernel, crate `net/`; DHCP provato in QEMU su 2 schede |
 | Sicurezza | casualità RDRAND + BLAKE2s (`rng.rs`), ISN e porte casuali (smoltcp), anti-spoofing e limiti per dispositivo nel NAT | SYN cookie, virtio-rng: da fare |
 | Router | hotspot: NAT44 con firewall a stato, server DHCP, ARP (`router/`, `hotspot.rs`) | provato in QEMU con due macchine; DNS con cache e IPv6: da fare |
-| VPN | WireGuard nel kernel (`wg/`, `vpn.rs`): tunnel IP su UDP, provato in QEMU contro boringtun | aggancio PSK post-quantum: da fare |
+| VPN | WireGuard nel kernel (`wg/`): client come scheda della rete unica (`vpn.rs`, file `.conf`), server per i dispositivi abbinati (`vpns.rs`); client provato in QEMU contro boringtun | aggancio PSK post-quantum: da fare |
 | Multi-rete | rete in uscita scelta per salute (sonda ARP al gateway ogni 2 s), riserva automatica e ritorno; connessioni aperte restano sulla loro scheda; la VPN segue la rete | provato in QEMU (`test-uplink.sh`); bilanciamento per flusso: da fare |
 | IPv6 | RA/SLAAC/RDNSS, indirizzi privati RFC 7217 e RFC 8981 | da fare |
 | DNS | risoluzione nel kernel (smoltcp) con cache di 5 minuti; netio accetta nomi | provato in QEMU (`test-dns.sh`, server di prova sull'host) |

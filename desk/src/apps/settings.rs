@@ -75,7 +75,7 @@ pub const PANE_WORDS: [&str; 16] = [
     "permessi privacy fotocamera microfono",
     "password persone utenti sicurezza",
     "aggiornamenti sistema versione lingua",
-    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo",
+    "rete internet wifi wi-fi ethernet indirizzo ip router dns connessione preferenze app modem cavo vpn wireguard",
     "messaggi trama finestre intervallo minuti relay tunnel cifrati chat",
     "dischi archivio spazio versioni kintsugi cifratura disco",
     "app predefinite apri con associazioni file tipo estensione programma",
@@ -246,6 +246,9 @@ pub struct Settings {
     pub wizard: usize,
     /// «Togli le versioni vecchie» aspetta la conferma (un secondo clic).
     prune: bool,
+    /// VPN: «Togli» aspetta la conferma; perché l'ultimo file non andava bene.
+    vpn_via: bool,
+    vpn_err: &'static str,
     /// «Luce delle app» mostra tutte le app, per sceglierne un'altra.
     luci: bool,
     /// Reti Wi-Fi trovate, quella scelta e l'ultimo esito.
@@ -268,8 +271,25 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
     v
 }
 
-/// Prima scelta di «Rete per app»: quattro id per riga, nell'ordine di `reti_app`.
+/// Prima scelta di «Rete per app»: un id per scelta e per riga, nell'ordine di `reti_app`.
 const VIE: u16 = 2400;
+const N_VIE: usize = crate::vie::SCELTE.len();
+/// VPN: accesa, per tutte le app, togli, incolla; da `VPN_FILE` i file trovati.
+const VPN: u16 = 630;
+const VPN_FILE: u16 = 640;
+
+/// I file `.conf` di WireGuard fra i documenti (non nel Cestino), al più sei.
+fn vpn_file(fs: &crate::fs::Fs) -> Vec<crate::fs::Id> {
+    use crate::fs::Kind;
+    let testo = |id: crate::fs::Id| match &fs.node(id).kind {
+        Kind::Text(t) | Kind::Code(t) => t.contains("PrivateKey"),
+        _ => false,
+    };
+    let mut v = fs.all_of(fs.home, |k| matches!(k, Kind::Text(_) | Kind::Code(_)));
+    v.retain(|&id| fs.node(id).name.ends_with(".conf") && testo(id) && !fs.nel_cestino(id));
+    v.truncate(6);
+    v
+}
 
 /// Chi esce in rete e si può legare a un tipo di scheda: nome, chiave di `crate::vie`, cosa fa.
 /// Le app isolate di HaikuOS non ci sono: per ora non aprono connessioni.
@@ -284,7 +304,7 @@ fn reti_app(fs: &crate::fs::Fs, cfg: &Config) -> Vec<(&'static str, String, &'st
     let chiede = |k: &str| crate::perms::get(k).0 & net != 0;
     v.extend(pacchetti::elenco(fs).into_iter().filter(|&n| pacchetti::origine(n) != haiku_pkg::Origin::Haiku).map(|n| (pacchetti::nome(n), pacchetti::chiave(n), "App installata")).filter(|a| chiede(&a.1)));
     if chiede(crate::linux::TERMINALE) {
-        v.push((crate::linux::TERMINALE, crate::linux::TERMINALE.into(), "Comandi scritti a mano"));
+        v.push(("Terminale", crate::linux::TERMINALE.into(), "Programmi Linux scritti a mano"));
     }
     v
 }
@@ -377,7 +397,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, luci: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, chiusa: false, larga: false, sel: 0, focus: None, kbd: false, cols: 1, q, found, da: None, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, vpn_via: false, vpn_err: "", luci: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -402,6 +422,7 @@ impl Settings {
     fn open(&mut self, pn: Pane, mark: &'static str) {
         (self.pane, self.home, self.scroll, self.focus, self.mark) = (pn, false, 0, None, mark);
         self.prune = false;
+        (self.vpn_via, self.vpn_err) = (false, "");
         self.rete = None;
         self.kbd |= !mark.is_empty();
         self.da = None;
@@ -516,11 +537,34 @@ impl Settings {
                 }
                 return;
             }
-            // Rete per app: `VIE` + 4 per riga + scelta.
+            // Rete per app: `VIE` + `N_VIE` per riga + scelta.
+            VPN => return crate::vpn::accendi(crate::vpn::get().is_some_and(|v| !v.accesa)),
+            631 => return crate::vpn::set_tutto(!crate::vpn::tutto()),
+            // Togli: la prima volta chiede, la seconda toglie.
+            632 => {
+                if self.vpn_via {
+                    crate::vpn::togli();
+                }
+                self.vpn_via = !self.vpn_via;
+                return;
+            }
+            633 => {
+                self.vpn_err = crate::vpn::importa("Incollata", cx.clip).err().unwrap_or("");
+                return;
+            }
+            VPN_FILE..=645 => {
+                if let Some(&f) = vpn_file(cx.fs).get((id - VPN_FILE) as usize) {
+                    let n = cx.fs.node(f);
+                    if let crate::fs::Kind::Text(t) | crate::fs::Kind::Code(t) = &n.kind {
+                        self.vpn_err = crate::vpn::importa(&n.name, t).err().unwrap_or("");
+                    }
+                }
+                return;
+            }
             VIE..=2999 => {
                 let k = (id - VIE) as usize;
-                if let Some((_, chi, _)) = reti_app(cx.fs, cx.cfg).get(k / 4) {
-                    crate::vie::set(chi, crate::vie::SCELTE[k % 4].0);
+                if let Some((_, chi, _)) = reti_app(cx.fs, cx.cfg).get(k / N_VIE) {
+                    crate::vie::set(chi, crate::vie::SCELTE[k % N_VIE].0);
                 }
                 return;
             }
@@ -1216,6 +1260,37 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), "Via", &crate::net::descrivi(v));
                     }
                 }
+                p.text_b(area.x, y, th.fs, "VPN", th.text);
+                y += th.fs + 10;
+                let bottone = |c: Rect| Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
+                if let Some(v) = crate::vpn::get() {
+                    let g = group!(3);
+                    let c = line!(g, 0, "VPN WireGuard", &format!("{} · {}", v.nome, crate::vpn::descrivi()));
+                    self.toggle_at(p, cx, c, v.accesa, VPN);
+                    if v.conf.intera() {
+                        let c = line!(g, 1, "Per tutte le app", "Anche quelle su «Tutte»; se cade, restano senza rete");
+                        self.toggle_at(p, cx, c, v.tutto, 631);
+                    } else {
+                        line!(g, 1, "Solo per queste reti", &crate::vpn::dove(&v.conf));
+                    }
+                    let c = line!(g, 2, "Togli la VPN", if self.vpn_via { "Sicuro? La chiave si cancella" } else { "Per metterne un'altra" });
+                    let b = bottone(c);
+                    ui::button(p, b, if self.vpn_via { "Sì, togli" } else { "Togli" }, self.vpn_via, &th);
+                    self.hit(b, 632, false);
+                } else {
+                    let file = vpn_file(cx.fs);
+                    let g = group!(file.len() as i32 + 1);
+                    let c = line!(g, 0, "Nessuna VPN", if self.vpn_err.is_empty() { "Il file .conf va nei Documenti, o incollato qui" } else { self.vpn_err });
+                    let b = bottone(c);
+                    ui::button(p, b, "Incolla", false, &th);
+                    self.hit(b, 633, false);
+                    for (k, &f) in file.iter().enumerate() {
+                        let c = line!(g, k as i32 + 1, "File trovato", &cx.fs.node(f).name.clone());
+                        let b = bottone(c);
+                        ui::button(p, b, "Usa", true, &th);
+                        self.hit(b, VPN_FILE + k as u16, false);
+                    }
+                }
                 // Rete per app: su quali schede può uscire ognuna.
                 let app = reti_app(cx.fs, &cfg);
                 p.text_b(area.x, y, th.fs, "Rete per app", th.text);
@@ -1224,20 +1299,20 @@ impl Settings {
                 for (k, (nome, chi, cosa)) in app.iter().enumerate() {
                     let c = line!(g, k as i32, nome, cosa);
                     let ora = crate::vie::get(chi);
-                    let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * 4 + i) as u16, s.0 == ora)).collect();
-                    // Quattro scelte: la zona si allarga verso l'etichetta, se c'è posto.
+                    let v: Vec<(&str, u16, bool)> = crate::vie::SCELTE.iter().enumerate().map(|(i, s)| (s.1, VIE + (k * N_VIE + i) as u16, s.0 == ora)).collect();
+                    // Cinque scelte: la zona si allarga verso l'etichetta, se c'è posto.
                     let largo = (area.w - c.w - 200).clamp(0, 134);
                     // Finestra stretta (480×272, telefono): un pulsante con la scelta di adesso, che passa alla dopo.
                     if c.w + largo < 300 {
                         let i = ora as usize;
                         let b = Rect::new(c.r() - 110.min(c.w), c.cy() - 13, 110.min(c.w), 26);
                         ui::button(p, b, crate::vie::SCELTE[i].1, false, &th);
-                        self.hit(b, VIE + (k * 4 + (i + 1) % 4) as u16, false);
+                        self.hit(b, VIE + (k * N_VIE + (i + 1) % N_VIE) as u16, false);
                         continue;
                     }
                     self.choice(p, cx, Rect::new(c.x - largo, c.y, c.w + largo, c.h), &v);
                 }
-                for r in ui::a_capo(p, th.fs_small, tr("Vale per le connessioni nuove. Con «Solo», se quella scheda manca l'app resta senza rete."), area.w) {
+                for r in ui::a_capo(p, th.fs_small, tr("Vale per le connessioni nuove. Con Cavo, Wi-Fi e VPN l'app usa solo quella: se manca, resta senza rete."), area.w) {
                     p.text_fit(area.x, y, th.fs_small, &r, th.text2, area.w, Weight::Regular);
                     y += th.fs_small + 5;
                 }

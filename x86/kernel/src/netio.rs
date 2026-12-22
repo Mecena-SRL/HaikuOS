@@ -69,7 +69,10 @@ pub fn desk_connect(chi: &str, host: &str, port: u16, tls: bool) -> Result<Box<d
 pub fn prefer(chi: &str) -> Prefer {
     use haiku_desk::vie::{self, Via};
     match vie::get(chi) {
+        // VPN «per tutte le app»: se cade, niente rete (mai fuori di nascosto).
+        Via::Tutte if haiku_desk::vpn::tutto() => Prefer::Only(Medium::Tunnel),
         Via::Tutte => Prefer::Any,
+        Via::Vpn => Prefer::Only(Medium::Tunnel),
         Via::Cavo => Prefer::Only(Medium::Cable),
         Via::Wifi => Prefer::Only(Medium::Wifi),
         Via::NoModem => Prefer::NoModem,
@@ -133,11 +136,17 @@ impl KConnector {
     fn apri(&mut self, host: &str, port: u16, tls: bool) -> Result<Box<dyn Stream>, HttpError> {
         let n = nic::uplink_for(self.class).ok_or_else(|| match self.prefer {
             Prefer::Only(Medium::Cable) => HttpError::Transport(String::from("cavo non collegato, e questa app usa solo il cavo (Impostazioni › Rete)")),
+            Prefer::Only(Medium::Tunnel) => HttpError::Transport(String::from("VPN non collegata, e questa app usa solo la VPN (Impostazioni › Rete)")),
             Prefer::Only(_) => HttpError::Transport(String::from("Wi-Fi non collegato, e questa app usa solo il Wi-Fi (Impostazioni › Rete)")),
             _ => no_net(),
         })?;
         let lit6 = host.parse::<Ipv6Addr>().ok().map(|a| a.octets());
         let v4 = if lit6.is_some() { None } else { resolve(host) };
+        if self.prefer == Prefer::Only(Medium::Tunnel) && v4.is_some_and(|a| !crate::vpn::porta(a)) {
+            return Err(HttpError::Transport(format!("{host} non è nelle reti della VPN, e questa app usa solo quella (Impostazioni › Rete)")));
+        }
+        // Una rete precisa della VPN (casa, ufficio): passa dal tunnel, che è solo IPv4.
+        let n = v4.and_then(|a| crate::vpn::via(self.prefer, a)).unwrap_or(n);
         // AAAA solo se questa rete ha IPv6: senza, tutto come prima.
         let has6 = nic::with(n, |i| i.link.ipv6().is_some()).unwrap_or(false);
         let v6 = lit6.or_else(|| if has6 { resolve6(host) } else { None });
@@ -212,7 +221,8 @@ pub fn connector() -> impl Connector {
 /// DNS cifrato vale il TTL della risposta (tra 1 minuto e 1 ora); in chiaro smoltcp non lo
 /// espone: 5 minuti fissi. Per AAAA si ricorda anche l'assenza (`None`): i siti solo IPv4 non
 /// costano una domanda a ogni connessione.
-type Dns = (String, bool, Option<IpAddr>, i64);
+/// L'ultimo dice se la risposta è del DNS della VPN: i suoi nomi non valgono fuori, né quelli di fuori dentro.
+type Dns = (String, bool, Option<IpAddr>, i64, bool);
 static mut DNS_CACHE: alloc::vec::Vec<Dns> = alloc::vec::Vec::new();
 const DNS_TTL_MS: i64 = 300_000;
 /// Un nome che non esiste si ricorda un minuto: un refuso o una pagina rotta non rifanno la domanda a ogni clic.
@@ -227,7 +237,8 @@ fn cache() -> &'static mut alloc::vec::Vec<Dns> {
 }
 
 fn cache_get(host: &str, v6: bool) -> Option<Option<IpAddr>> {
-    cache().iter().find(|e| e.1 == v6 && e.0.eq_ignore_ascii_case(host)).map(|e| e.2)
+    let vpn = crate::vpn::dns().is_some();
+    cache().iter().find(|e| e.1 == v6 && e.4 == vpn && e.0.eq_ignore_ascii_case(host)).map(|e| e.2)
 }
 
 fn cache_put(host: &str, v6: bool, ip: Option<IpAddr>, ttl_ms: i64) {
@@ -235,7 +246,7 @@ fn cache_put(host: &str, v6: bool, ip: Option<IpAddr>, ttl_ms: i64) {
     if c.len() >= 64 {
         c.remove(0);
     }
-    c.push((String::from(host), v6, ip, clock() + ttl_ms));
+    c.push((String::from(host), v6, ip, clock() + ttl_ms, crate::vpn::dns().is_some()));
 }
 
 /// Strada che ha funzionato per l'ultimo A: le domande AAAA la seguono senza ripetere l'escalation.
@@ -302,6 +313,13 @@ pub fn resolve_info(host: &str) -> Option<([u8; 4], DnsPath)> {
     }
     if let Some(None) = cache_get(host, false) {
         return None; // nome inesistente, ricordato
+    }
+    // Chi esce solo dalla VPN chiede i nomi al DNS del suo file: la domanda viaggia nel tunnel, e se lui
+    // non risponde non la si ripete ad altri.
+    if let Some(n) = crate::vpn::dns() {
+        let ip = nic::with(n, |i| block::resolve(&mut i.link, host, &clock, 5000))?.ok()?;
+        cache_put(host, false, Some(IpAddr::from(ip)), DNS_TTL_MS);
+        return Some((ip, DnsPath::Plain));
     }
     let a = |(m, id): (alloc::vec::Vec<u8>, u16)| haiku_net::dnsmsg::answer_a_opt(&m, id);
     // Un server che risponde «non esiste» chiude la ricerca: niente altri server, niente chiaro.

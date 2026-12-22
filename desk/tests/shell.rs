@@ -132,3 +132,20 @@ fn tab_completa_comandi_e_percorsi() {
     assert_eq!(tab("ls | whoa"), "ls | whoami ");
     assert_eq!(tab("cat Do"), "cat Do", "Documents e Downloads: si sceglie");
 }
+
+/// Il comando `vpn`: importa un file, dice dove porta, accende, spegne e toglie.
+#[test]
+fn comando_vpn() {
+    let mut t = T::new();
+    assert_eq!(t.run("vpn"), "nessuna VPN: vpn importa file.conf");
+    t.run("printf '[Interface]\\nPrivateKey = AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\\nAddress = 10.9.0.2/24\\n[Peer]\\nPublicKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\\nAllowedIPs = 10.9.0.0/24\\nEndpoint = casa.it:51820\\n' > casa.conf");
+    let r = t.run("vpn importa casa.conf");
+    assert!(r.starts_with("casa  casa.it:51820") && r.contains("Porta a 10.9.0.0/24"), "{r}");
+    assert!(t.run("vpn tutto").contains("non porta a tutta internet"));
+    t.run("vpn giù");
+    assert!(!haiku_desk::vpn::get().unwrap().accesa);
+    t.run("vpn su");
+    assert!(haiku_desk::vpn::get().unwrap().accesa);
+    assert!(t.run("vpn boh").contains("non conosco «boh»"));
+    assert_eq!(t.run("vpn togli"), "nessuna VPN: vpn importa file.conf");
+}

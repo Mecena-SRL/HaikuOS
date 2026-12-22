@@ -110,6 +110,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
     }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
+    haiku_desk::vpn::set_stato(crate::vpn::stato);
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
@@ -200,6 +201,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
             d.notify(haiku_desk::app::AppKind::Disks, &t, &b);
         }
         crate::nic::poll_all();
+        crate::vpn::poll();
         crate::nasd::poll();
         crate::cpumk::organize();
         crate::snd::poll();
@@ -446,6 +448,8 @@ const PASSWORD: &str = "/sistema/password";
 const SERVER: &str = "/sistema/server";
 /// Permessi concessi alle app isolate (`haiku_desk::perms`).
 const PERMS: &str = "/Library/Permissions";
+/// VPN senza utenti con password; con loro sta nella casa cifrata (`vpn_file`).
+const VPN: &str = "/Library/Vpn";
 /// Preferenze di rete per app (`haiku_desk::vie`).
 const VIE: &str = "/Library/NetworkPreferences";
 const SETUP: &str = "/Library/Setup";
@@ -533,6 +537,10 @@ fn accounts_load(d: &mut Desk) {
     }
     if let Some(t) = read_text(PERMS) {
         haiku_desk::perms::load(&t);
+    }
+    if let Some(t) = read_text(VPN) {
+        haiku_desk::vpn::load(&t);
+        console::puts("[ok] vpn: configurazione caricata\n");
     }
     if let Some(t) = read_text(VIE) {
         haiku_desk::vie::load(&t);
@@ -635,7 +643,47 @@ fn setup_save() {
     }
 }
 
+/// Di chi è la VPN caricata (vuoto = del sistema).
+static mut VPN_USER: String = String::new();
+
+/// Il file della VPN dell'utente entrato: ha dentro la chiave privata, quindi sta nella sua casa cifrata.
+fn vpn_file(u: &str) -> String {
+    if u.is_empty() { VPN.into() } else { alloc::format!("/Users/{u}/Library/Vpn") }
+}
+
+/// Segue l'utente che entra e salva i cambi.
+fn vpn_save() {
+    // SAFETY: la scrivania gira su un solo thread.
+    let mio = unsafe { &mut *core::ptr::addr_of_mut!(VPN_USER) };
+    let u = haiku_desk::password_dati::user();
+    let mut migrata = false;
+    if mio != u {
+        let nuovo = read_text(&vpn_file(u));
+        // Primo utente con password e nessuna VPN sua: quella del sistema diventa la sua.
+        migrata = mio.is_empty() && nuovo.is_none() && haiku_desk::vpn::get().is_some();
+        *mio = u.into();
+        if !migrata {
+            let _ = haiku_desk::vpn::take_change();
+            haiku_desk::vpn::load(nuovo.as_deref().unwrap_or(""));
+        }
+    }
+    let t = haiku_desk::vpn::take_change().or_else(|| migrata.then(haiku_desk::vpn::file));
+    let Some(t) = t else { return };
+    let path = vpn_file(u);
+    let ok = crate::kfs::ready()
+        && match (t.is_empty(), u.is_empty()) {
+            (true, _) => crate::kfs::unlink(&path),
+            (_, true) => crate::kfs::write(&path, t.as_bytes()),
+            _ => crate::kfs::write_in(&alloc::format!("/Users/{u}/Library"), &path, t.as_bytes()),
+        };
+    if ok && migrata {
+        crate::kfs::unlink(VPN);
+    }
+    console::puts(if ok { "[ok] vpn: configurazione salvata\n" } else { "[avviso] vpn: configurazione non salvata\n" });
+}
+
 fn server_save(d: &mut Desk) {
+    vpn_save();
     if let Some(t) = haiku_desk::lang::take_change() {
         if !(crate::kfs::ready() && crate::kfs::write(LANG, t.as_bytes())) {
             console::puts("[avviso] lingua non salvata: disco non pronto\n");

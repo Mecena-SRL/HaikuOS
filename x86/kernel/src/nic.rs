@@ -26,6 +26,10 @@ pub trait Port {
         false
     }
     /// Pacchetti IP nudi, senza Ethernet (tunnel).
+    /// Tunnel: il server risponde.
+    fn ready(&self) -> bool {
+        true
+    }
     fn ip_only(&self) -> bool {
         false
     }
@@ -229,12 +233,16 @@ fn ifaces() -> &'static mut Vec<Iface> {
 }
 
 /// Aggiunge una scheda di tunnel (pacchetti IP nudi) con indirizzo fisso. Resta nel registro.
-pub fn add_tunnel(port: Box<dyn Port>, ip: [u8; 4], prefix: u8) -> usize {
+/// `esce`: porta fuori (VPN client) e la rete unica la può scegliere, se un'app la chiede.
+pub fn add_tunnel(name: &'static str, port: Box<dyn Port>, ip: [u8; 4], prefix: u8, esce: bool) -> usize {
+    let _g = NET.enter();
     let idx = ifaces().len();
     let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
     link.set_static(haiku_net::Lease { ip, prefix, router: None, dns: None });
-    ifaces().push(Iface { name: "vpn", link });
-    fuse().add(idx, Medium::Tunnel);
+    ifaces().push(Iface { name, link });
+    if esce {
+        fuse().add(idx, Medium::Tunnel);
+    }
     idx
 }
 
@@ -351,7 +359,7 @@ pub fn uplink() -> Option<usize> {
 fn fuse_sync(now: i64) {
     for (k, i) in ifaces().iter().enumerate() {
         let tunnel = i.link.nic.port.ip_only();
-        let healthy = tunnel || has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS;
+        let healthy = if tunnel { i.link.nic.port.ready() } else { has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS };
         if let Some(l) = fuse().link_mut(k) {
             l.up = i.link.lease.is_some() && (tunnel || has_route(i));
             l.healthy = healthy;
@@ -415,6 +423,18 @@ pub struct FuseInfo {
     pub flows: u32,
 }
 
+/// Preferenza in uso (`con`).
+pub fn preferito() -> Prefer {
+    // SAFETY: come `con`.
+    unsafe { PREFER }
+}
+
+/// `ip` sta nella rete di una scheda vera (è un vicino, non serve un gateway)?
+pub fn on_link(ip: [u8; 4]) -> bool {
+    let _g = NET.enter();
+    ifaces().iter().any(|i| !i.link.nic.port.ip_only() && i.link.lease.is_some_and(|l| haiku_wg::conf::dentro(ip, (l.ip, l.prefix))))
+}
+
 /// Stato della rete unica: una voce per scheda, nell'ordine del registro.
 pub fn fusion() -> Vec<FuseInfo> {
     let _g = NET.enter();
@@ -433,6 +453,25 @@ pub fn fusion() -> Vec<FuseInfo> {
 pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
     let _g = NET.enter();
     ifaces().get_mut(n).map(f)
+}
+
+/// Esegue `f` col lock della rete preso.
+pub fn locked<R>(f: impl FnOnce() -> R) -> R {
+    let _g = NET.enter();
+    f()
+}
+
+/// La scheda `n` sotto un tunnel, da dentro la scheda del tunnel: il lock è già di chi chiama, e il
+/// giro delle interfacce tiene solo quella del tunnel (`n` è un'altra).
+pub fn under<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
+    // SAFETY: sotto `NET`; l'elemento `n` non è in uso (vedi sopra) e il registro non si sposta.
+    unsafe {
+        let v = core::ptr::addr_of_mut!(IFACES);
+        if n >= (*v).len() {
+            return None;
+        }
+        Some(f(&mut *(*v).as_mut_ptr().add(n)))
+    }
 }
 
 /// Lock delle interfacce tra i core (rientrante sullo stesso core). L'interrupt del timer entra
@@ -475,6 +514,13 @@ static BACKGROUND: AtomicBool = AtomicBool::new(false);
 /// Giri fatti dall'interrupt: diagnostica.
 static BG_POLLS: AtomicU32 = AtomicU32::new(0);
 
+/// Il giro in corso viene dall'interrupt del timer.
+static IN_BG: AtomicBool = AtomicBool::new(false);
+
+pub fn in_background() -> bool {
+    IN_BG.load(Ordering::Relaxed)
+}
+
 /// Senza giri del ciclo principale per più di questo, la rete gira dall'interrupt del timer.
 const STALL_MS: i64 = 10;
 
@@ -490,7 +536,9 @@ pub fn background_tick() {
     }
     let Some(g) = NET.try_enter() else { return };
     BG_POLLS.fetch_add(1, Ordering::Relaxed);
+    IN_BG.store(true, Ordering::Relaxed);
     poll_locked();
+    IN_BG.store(false, Ordering::Relaxed);
     drop(g);
 }
 
