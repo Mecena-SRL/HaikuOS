@@ -1,6 +1,7 @@
 //! Il suono di un luogo vero: ogni campione lascia la sua coda (convoluzione), senza ritardo. I primi 256
 //! punti si fanno uno per uno, i pezzi corti con trasformate da 512, la coda lunga da 8192.
 use super::super::{math::*, vorbis::fft};
+use super::dot;
 use alloc::{vec, vec::Vec};
 use core::f32::consts::TAU;
 
@@ -129,14 +130,7 @@ impl Conv {
         for c in 0..2 {
             // Scritto due volte: la finestra è sempre un pezzo unico.
             (self.past[c][self.at], self.past[c][self.at + HEAD]) = (x[c], x[c]);
-            let line = &self.past[c][self.at + 1..self.at + 1 + HEAD];
-            let mut sum = [0f32; 8];
-            for (h, x) in self.head[c].chunks_exact(8).zip(line.chunks_exact(8)) {
-                for i in 0..8 {
-                    sum[i] += h[i] * x[i];
-                }
-            }
-            y[c] = sum.iter().sum();
+            y[c] = dot(&self.head[c], &self.past[c][self.at + 1..self.at + 1 + HEAD]);
         }
         self.at = (self.at + 1) % HEAD;
         for p in &mut self.parts {

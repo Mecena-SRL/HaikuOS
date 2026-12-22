@@ -8,17 +8,25 @@ use super::dsp::{kweight, Biquad, Coefs, Filter};
 use super::math::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 
+mod amp;
 mod comp;
 mod conv;
+mod deess;
 mod echo;
 mod eq;
 mod gate;
+mod heat;
 mod limit;
+mod measure;
 mod movement;
+mod over;
+mod pitch;
 mod reverb;
 mod stft;
+mod transient;
 mod width;
 pub use gate::learn as gate_learn;
+pub use measure::Measures;
 
 /// Un comando: `pick` sono le parole fra cui si sceglie, se il valore è una scelta (0, 1, 2…).
 #[derive(Debug)]
@@ -67,8 +75,12 @@ pub struct Info {
 
 pub static EFFECTS: &[&Info] = &[
     &eq::INFO,
+    &heat::INFO,
+    &amp::INFO,
     &comp::INFO,
+    &transient::INFO,
     &limit::INFO,
+    &deess::INFO,
     &reverb::INFO,
     &echo::INFO,
     &movement::INFO,
@@ -360,6 +372,20 @@ impl Loud {
         self.f.iter_mut().for_each(|f| *f = Biquad::new(f.c));
         self.e = 0.0;
     }
+}
+
+/// Somma dei prodotti, otto per volta.
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut s = [0f32; 8];
+    let (a8, b8) = (a.chunks_exact(8), b.chunks_exact(8));
+    let rest: f32 = a8.remainder().iter().zip(b8.remainder()).map(|(a, b)| a * b).sum();
+    for (a, b) in a8.zip(b8) {
+        for i in 0..8 {
+            s[i] += a[i] * b[i];
+        }
+    }
+    s.iter().sum::<f32>() + rest
 }
 
 /// Coefficiente di un inseguitore che copre i due terzi della strada in `ms`.

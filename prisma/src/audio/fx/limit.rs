@@ -33,14 +33,61 @@ pub(super) static INFO: Info = Info {
 /// Punti per ognuna delle tre posizioni fra due campioni.
 const TAPS: usize = 24;
 
-struct Limit {
-    rate: f32,
+/// Il picco vero di due canali: anche fra un campione e l'altro.
+pub(super) struct Peak {
     sinc: [[f32; TAPS]; 3],
     past: [[f32; TAPS]; 2],
     /// L'ultimo punto fra i due campioni di prima.
     last: [f32; 2],
     at: usize,
+    /// Se no guarda solo i campioni.
     exact: bool,
+}
+
+impl Peak {
+    pub fn new() -> Peak {
+        // Seno cardinale con finestra di Kaiser (β = 6), fra un campione e l'altro.
+        let bessel = |x: f32| (1..16).rev().fold(1.0, |s, k| 1.0 + s * x * x / (4 * k * k) as f32);
+        let sinc = core::array::from_fn(|p| {
+            let mut h: [f32; TAPS] = core::array::from_fn(|i| {
+                let x = i as f32 - (TAPS / 2 - 1) as f32 - (p + 1) as f32 / 4.0;
+                let u = x / (TAPS / 2) as f32;
+                sin(PI * x) / (PI * x) * bessel(6.0 * sqrt((1.0 - u * u).max(0.0))) / bessel(6.0)
+            });
+            let sum: f32 = h.iter().sum();
+            h.iter_mut().for_each(|h| *h /= sum);
+            h
+        });
+        Peak { sinc, past: [[0.0; TAPS]; 2], last: [0.0; 2], at: 0, exact: true }
+    }
+
+    /// Il punto più alto attorno a mezzo filtro fa.
+    pub fn tick(&mut self, x: [f32; 2]) -> [f32; 2] {
+        self.at = (self.at + TAPS - 1) % TAPS;
+        core::array::from_fn(|c| {
+            let p = &mut self.past[c];
+            p[self.at] = x[c];
+            let get = |i: usize| p[(self.at + i) % TAPS];
+            let (now, next) = (get(TAPS / 2), get(TAPS / 2 - 1));
+            if !self.exact {
+                return now.abs().max(next.abs());
+            }
+            let line: [f32; TAPS] = core::array::from_fn(get);
+            let [c3, c2, c1] = self.sinc.map(|h| h.iter().zip(&line).map(|(h, x)| h * x).sum::<f32>());
+            let y = [core::mem::replace(&mut self.last[c], c3), now, c1, c2, c3, next].map(f32::abs);
+            // La punta della parabola che passa per tre punti vicini.
+            y.windows(3).fold(y[5], |top, w| {
+                let bend = 2.0 * w[1] - w[0] - w[2];
+                let tip = if w[1] >= w[0] && w[1] >= w[2] && bend > 0.0 { (w[2] - w[0]) * (w[2] - w[0]) / (8.0 * bend) } else { 0.0 };
+                top.max(w[1] + tip)
+            })
+        })
+    }
+}
+
+struct Limit {
+    rate: f32,
+    peak: Peak,
     drive: [f32; 2],
     roof: f32,
     link: f32,
@@ -113,42 +160,7 @@ impl Side {
 
 impl Limit {
     fn new(rate: f32) -> Limit {
-        // Seno cardinale con finestra di Kaiser (β = 6), fra un campione e l'altro.
-        let bessel = |x: f32| (1..16).rev().fold(1.0, |s, k| 1.0 + s * x * x / (4 * k * k) as f32);
-        let sinc = core::array::from_fn(|p| {
-            let mut h: [f32; TAPS] = core::array::from_fn(|i| {
-                let x = i as f32 - (TAPS / 2 - 1) as f32 - (p + 1) as f32 / 4.0;
-                let u = x / (TAPS / 2) as f32;
-                sin(PI * x) / (PI * x) * bessel(6.0 * sqrt((1.0 - u * u).max(0.0))) / bessel(6.0)
-            });
-            let sum: f32 = h.iter().sum();
-            h.iter_mut().for_each(|h| *h /= sum);
-            h
-        });
-        Limit { rate, sinc, past: [[0.0; TAPS]; 2], last: [0.0; 2], at: 0, exact: true, drive: [1.0; 2], roof: 1.0, link: 1.0, rel: 0.0, slow: None, k: follow(rate, 5.0), side: [Side::new(1), Side::new(1)], hold: Late::new(0), grain: 0.0, rng: Rng(0x5EED), t: 0, w: 0 }
-    }
-
-    /// Il punto più alto attorno a mezzo filtro fa.
-    fn peak(&mut self, x: [f32; 2]) -> [f32; 2] {
-        self.at = (self.at + TAPS - 1) % TAPS;
-        core::array::from_fn(|c| {
-            let p = &mut self.past[c];
-            p[self.at] = x[c];
-            let get = |i: usize| p[(self.at + i) % TAPS];
-            let (now, next) = (get(TAPS / 2), get(TAPS / 2 - 1));
-            if !self.exact {
-                return now.abs().max(next.abs());
-            }
-            let line: [f32; TAPS] = core::array::from_fn(get);
-            let [c3, c2, c1] = self.sinc.map(|h| h.iter().zip(&line).map(|(h, x)| h * x).sum::<f32>());
-            let y = [core::mem::replace(&mut self.last[c], c3), now, c1, c2, c3, next].map(f32::abs);
-            // La punta della parabola che passa per tre punti vicini.
-            y.windows(3).fold(y[5], |top, w| {
-                let bend = 2.0 * w[1] - w[0] - w[2];
-                let tip = if w[1] >= w[0] && w[1] >= w[2] && bend > 0.0 { (w[2] - w[0]) * (w[2] - w[0]) / (8.0 * bend) } else { 0.0 };
-                top.max(w[1] + tip)
-            })
-        })
+        Limit { rate, peak: Peak::new(), drive: [1.0; 2], roof: 1.0, link: 1.0, rel: 0.0, slow: None, k: follow(rate, 5.0), side: [Side::new(1), Side::new(1)], hold: Late::new(0), grain: 0.0, rng: Rng(0x5EED), t: 0, w: 0 }
     }
 }
 
@@ -156,10 +168,10 @@ impl Core for Limit {
     fn set(&mut self, v: &[f32]) {
         let kind = v[2] as usize;
         self.drive[1] = db(v[0]);
-        self.exact = v[8] < 0.5;
+        self.peak.exact = v[8] < 0.5;
         self.grain = [0.0, 1.0 / 8_388_608.0, 1.0 / 32_768.0][v[9] as usize];
         // Il tetto lascia posto alla sfumatura finale e a quel poco che il filtro non vede.
-        self.roof = db(v[1] - if self.exact { 0.05 } else { 0.0 }) - self.grain * 1.5;
+        self.roof = db(v[1] - if self.peak.exact { 0.05 } else { 0.0 }) - self.grain * 1.5;
         self.link = v[7] / 100.0;
         let ahead = if v[3] > 0.5 { v[4] } else { [3.0, 6.0, 1.0][kind] };
         self.rel = follow(self.rate, if v[5] > 0.5 { v[6] } else { [60.0, 150.0, 25.0][kind] });
@@ -176,7 +188,7 @@ impl Core for Limit {
         for (l, r) in l.iter_mut().zip(r) {
             self.drive[0] = self.drive[1] + (self.drive[0] - self.drive[1]) * self.k;
             let x = [*l * self.drive[0], *r * self.drive[0]];
-            let need = self.peak(x).map(|p| if p > self.roof { to_db(p / self.roof) } else { 0.0 });
+            let need = self.peak.tick(x).map(|p| if p > self.roof { to_db(p / self.roof) } else { 0.0 });
             let top = need[0].max(need[1]);
             self.t = self.t.wrapping_add(1);
             let x = self.hold.tick(x);
@@ -211,7 +223,7 @@ impl Core for Limit {
     }
 
     fn reset(&mut self) {
-        self.past = [[0.0; TAPS]; 2];
+        self.peak = Peak { exact: self.peak.exact, ..Peak::new() };
         self.side = [Side::new(self.w), Side::new(self.w)];
         self.hold.reset();
     }

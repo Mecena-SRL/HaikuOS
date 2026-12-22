@@ -1,5 +1,5 @@
 //! Gli effetti di sistema, misurati da fuori: quello che promettono è quello che fanno.
-use prisma::audio::fx::{gate_learn, Fx, Hear, Time, EFFECTS};
+use prisma::audio::fx::{gate_learn, Fx, Hear, Measures, Time, EFFECTS};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -102,6 +102,12 @@ fn lively() -> Vec<Fx> {
         fx("movimento", &[("bassi", 100.0)]),
         fx("movimento", &[("moto", 5.0), ("da", 1.0), ("hz", 6.0)]),
         fx("larghezza", &[("largo", 150.0), ("bassi", 120.0), ("da_una", 1.0)]),
+        fx("saturazione", &[("spinta", 18.0), ("da", 150.0), ("oscilla", 30.0), ("soffio", 20.0)]),
+        fx("saturazione", &[("tipo", 3.0), ("spinta", 18.0), ("precisione", 1.0)]),
+        fx("transitori", &[("attacco", 60.0), ("coda", -40.0), ("da", 100.0)]),
+        fx("sibilanti", &[]),
+        fx("ampli", &[("testa", 3.0), ("secondo", 3.0), ("stanza", 20.0), ("fruscio", 1.0)]),
+        fx("ampli", &[("testa", 0.0)]),
     ]
 }
 
@@ -110,12 +116,12 @@ fn spento_e_differenza() {
     let x = noise(0.5, 24_000, 7);
     for mut f in lively() {
         let (id, d) = (f.info.id, f.delay());
-        let bands = id == "compressore" && f.values()[1] > 0.5;
+        // Chi divide il suono in bande ruota la fase anche a quello spento: cambia la forma, non il volume.
+        let bands = f.values()[1] > 20.0 && id == "saturazione" || id == "compressore" && f.values()[1] > 0.5;
         f.on = false;
         run(&mut f, &x[..4800]);
         let y = run(&mut f, &x[4800..]);
         if !bands {
-            // A bande il suono spento passa dagli stessi incroci: cambia la fase, non il volume.
             let e = (d..y.len()).map(|i| (y[i] - x[4800 + i - d]).abs()).fold(0.0, f32::max);
             assert!(e < 1e-6, "{id}: spento cambia il suono di {e}");
         }
@@ -536,6 +542,134 @@ fn larghezza_e_una_cassa_sola() {
     let (a, _) = run2(&mut fx("larghezza", &[("bassi", 160.0)]), &x, &y, None);
     assert!(rms_db(&a[48_000..]) < -50.0);
 }
+
+#[test]
+fn saturazione_scalda_e_non_stona() {
+    let set = |kind: usize, push: f32| [("tipo", kind as f32), ("spinta", push)];
+    for kind in 0..4 {
+        for push in [0.0, 6.0, 18.0, 36.0] {
+            // Quanto si spinge non cambia quanto è forte.
+            let y = run(&mut fx("saturazione", &set(kind, push)), &sine(500.0, 0.25, 48_000));
+            near(&format!("tipo {kind}, spinta {push}: forza"), rms_db(&y[24_000..]) + 15.05, 0.0, if kind == 3 { 4.5 } else { 1.5 });
+        }
+        // La quinta armonica di 7100 Hz tornerebbe giù a 12500: lì non deve esserci niente.
+        let y = run(&mut fx("saturazione", &set(kind, 24.0)), &sine(7100.0, 0.5, 48_000));
+        let bad = tone_db(&y[24_000..], 12_500.0) - tone_db(&y[24_000..], 7100.0);
+        assert!(bad < -72.0, "tipo {kind}: nota fuori posto a {bad} dB");
+    }
+    let second = |kind| {
+        let y = run(&mut fx("saturazione", &set(kind, 12.0)), &sine(500.0, 0.5, 48_000));
+        tone_db(&y[24_000..], 1000.0) - tone_db(&y[24_000..], 500.0)
+    };
+    assert!(second(1) > -30.0 && second(0) < -80.0, "valvola {}, nastro {}", second(1), second(0));
+    // Piano e senza spinta passa com'è, a ogni altezza.
+    for hz in [50.0, 300.0, 2000.0, 9000.0, 18_000.0] {
+        let y = run(&mut fx("saturazione", &set(0, 0.0)), &sine(hz, 0.01, 48_000));
+        near(&format!("intatto a {hz}"), tone_db(&y[24_000..], hz), -40.0, 0.25);
+    }
+    // Sotto la nota scelta i bassi non si toccano.
+    let y = run(&mut fx("saturazione", &[("tipo", 2.0), ("spinta", 30.0), ("da", 600.0)]), &sine(50.0, 0.7, 96_000));
+    assert!(tone_db(&y[48_000..], 150.0) < tone_db(&y[48_000..], 50.0) - 26.0);
+}
+
+#[test]
+fn transitori_e_sibilanti() {
+    // Colpi che sfumano, uno forte e uno piano.
+    let hits: Vec<f32> = sine(180.0, 1.0, 96_000).iter().zip(noise(1.0, 96_000, 2)).enumerate().map(|(i, (a, b))| (0.7 * a + 0.3 * b) * (-((i % 48_000) as f32) / 6000.0).exp() * if i < 48_000 { 0.5 } else { 0.05 }).collect();
+    let gain = |set: &[(&str, f32)], a: usize, b: usize| {
+        let y = run(&mut fx("transitori", &[&[("piano", 100.0), ("zero", 1.0)][..], set].concat()), &hits);
+        rms_db(&y[a..b]) - rms_db(&hits[a..b])
+    };
+    let hard = [("attacco", 100.0)];
+    let (loud, soft, late) = (gain(&hard, 48, 480), gain(&hard, 48_048, 48_480), gain(&hard, 9600, 14_400));
+    assert!(loud > 5.0 && (loud - soft).abs() < 1.0, "colpo forte {loud}, piano {soft}");
+    near("la coda resta", late, 0.0, 0.5);
+    let dry = [("coda", -100.0)];
+    assert!(gain(&dry, 9600, 14_400) < -6.0, "coda {}", gain(&dry, 9600, 14_400));
+    near("il colpo resta", gain(&dry, 48, 480), 0.0, 0.7);
+    let y = run(&mut fx("transitori", &[("attacco", 100.0), ("coda", 100.0)]), &sine(300.0, 0.3, 48_000));
+    near("una nota tenuta non cambia", tone_db(&y[24_000..], 300.0), -10.46, 0.3);
+
+    // Una vocale e una esse, forti e piano.
+    let vowel: Vec<f32> = (1..20).fold(vec![0.0; 48_000], |v, k| v.iter().zip(sine(200.0 * k as f32, 0.3 / (k * k) as f32, 48_000)).map(|(a, b)| a + b).collect());
+    let ess = band(&noise(0.5, 48_000, 6), 7000.0);
+    for (what, x, want, by) in [("vocale", &vowel, 0.0, 0.1), ("esse", &ess, -8.0, 0.8)] {
+        for amp in [1.0, 0.15] {
+            let x: Vec<f32> = x.iter().map(|x| x * amp).collect();
+            for all in [0.0, 1.0] {
+                let y = run(&mut fx("sibilanti", &[("abbassa", all)]), &x);
+                near(&format!("{what} a {amp}, modo {all}"), rms_db(&y[24_000..]) - rms_db(&x[24_000..]), if all == 0.0 { want * 0.78 } else { want }, by);
+            }
+        }
+    }
+}
+
+#[test]
+fn ampli_dai_componenti() {
+    // I toni contro il circuito risolto a parte, nodo per nodo.
+    let bare = |bass: f32, mid: f32, treble: f32| fx("ampli", &[("testa", 1.0), ("cassa", 5.0), ("bassi", bass), ("medi", mid), ("alti", treble)]);
+    for (knobs, want) in [((5.0, 5.0, 5.0), TONE_A), ((8.0, 2.0, 9.0), TONE_B)] {
+        let f = bare(knobs.0, knobs.1, knobs.2);
+        for (hz, db) in want {
+            near(&format!("toni {knobs:?} a {hz}"), f.curve(None, hz), db, 0.05);
+        }
+    }
+    // Il suono piccolo segue la curva disegnata; ogni testata esce a un volume sensato e sporca di più se spinta.
+    for head in 0..5 {
+        let at = |gain: f32, amp: f32| {
+            let mut f = fx("ampli", &[("testa", head as f32), ("guadagno", gain)]);
+            run(&mut f, &sine(220.0, amp, 48_000))[24_000..].to_vec()
+        };
+        let y = at(5.0, 0.2);
+        assert!(rms_db(&y) > -30.0 && rms_db(&y) < -8.0, "testata {head}: {}", rms_db(&y));
+        let dirt = |y: &[f32]| (2..12).map(|k| 10f32.powf(tone_db(y, 220.0 * k as f32) / 10.0)).sum::<f32>().sqrt() / 10f32.powf(tone_db(y, 220.0) / 20.0);
+        let (clean, dirty) = (dirt(&at(0.0, 0.05)), dirt(&at(10.0, 0.3)));
+        println!("testata {head}: {:.1} dB, sporco da {clean:.3} a {dirty:.3}", rms_db(&y));
+        assert!(dirty > 2.0 * clean && dirty > 0.1, "testata {head}: {clean} {dirty}");
+    }
+    // A corde ferme il fruscio sparisce.
+    let hum = noise(0.0005, 96_000, 4);
+    let quiet = |on: f32| rms_db(&run(&mut fx("ampli", &[("testa", 3.0), ("fruscio", on)]), &hum)[48_000..]);
+    assert!(quiet(1.0) < quiet(0.0) - 25.0, "{} {}", quiet(0.0), quiet(1.0));
+}
+
+#[test]
+fn misure_giuste() {
+    let mut m = Measures::new(RATE);
+    let x = sine(1000.0, 0.1, 480_000);
+    m.push(&x, &x);
+    near("LUFS", m.loud.integrated(), -20.0, 0.1);
+    near("picco", m.peak(), -20.0, 0.05);
+    near("fase", m.phase(), 1.0, 0.001);
+    let mut bars = [0.0; 96];
+    m.tone(&mut bars);
+    let at = (96.0 * (1000f32 / 20.0).log(1000.0)) as usize;
+    near("tono", bars[at], -20.0, 0.7);
+    assert!(bars[at - 8] < -80.0 && bars[at + 8] < -80.0);
+    let y: Vec<f32> = x.iter().map(|x| -x).collect();
+    m.push(&x, &y);
+    near("fase opposta", m.phase(), -1.0, 0.001);
+    // L'accordatore, dalla corda più grave del basso a un do acuto, con molte armoniche e un po' di rumore.
+    for (hz, key) in [(30.87f32, 23), (41.2, 28), (82.41, 40), (110.0, 45), (329.63, 64), (440.0, 69), (1046.5, 84)] {
+        for cents in [0.0f32, 23.0, -31.0] {
+            let f = hz * (cents / 1200.0).exp2();
+            let x = (1..6).fold(noise(0.01, 16_384, 3), |v, k| v.iter().zip(sine(f * k as f32, [0.1, 0.2, 0.15, 0.05, 0.05][k - 1], 16_384)).map(|(a, b)| a + b).collect());
+            let mut m = Measures::new(RATE);
+            m.push(&x, &x);
+            let (_, note, off) = m.note(440.0).unwrap_or_else(|| panic!("{f} Hz: nessuna nota"));
+            assert_eq!(note, key, "{f} Hz");
+            near(&format!("{f} Hz, centesimi"), off, cents, 1.5);
+        }
+    }
+    let mut m = Measures::new(RATE);
+    let n = noise(0.3, 16_384, 1);
+    m.push(&n, &n);
+    assert!(m.note(440.0).is_none(), "il rumore non è una nota");
+}
+
+/// Il circuito della testata «Crema» risolto nodo per nodo: Hz e dB, rispetto a 800 Hz con tutto a metà.
+const TONE_A: [(f32, f32); 5] = [(60.0, 6.02), (200.0, 5.22), (500.0, 1.05), (2000.0, 3.52), (8000.0, 7.01)];
+const TONE_B: [(f32, f32); 5] = [(60.0, 9.66), (200.0, 5.54), (500.0, -3.27), (2000.0, 6.11), (8000.0, 10.46)];
 
 /// `cargo test --release --test fx -- --ignored --nocapture`: quanto tempo prende ogni effetto.
 #[test]
