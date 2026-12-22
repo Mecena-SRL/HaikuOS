@@ -66,6 +66,8 @@ pub struct Wnd {
     pub row: Vec<u16>,
     pub asked: bool,
     pub look: bool,
+    /// La scrivania sa che vuole tutto lo schermo.
+    pub full: bool,
     /// Il carattere che un controllo ha ricevuto (`WM_SETFONT`), le sue barre, e quello che ricorda (`ctl.rs`).
     pub font: usize,
     pub bars: [scroll::Bar; 3],
@@ -187,6 +189,14 @@ fn moved(s: &mut State, h: Hwnd) {
         if w.open {
             // SAFETY: solo numeri.
             unsafe { HaikuWindow(h as u32, 3, (r.l as u32 as usize) | (r.t as u32 as usize) << 32, (r.w() as u32 as usize) | (r.h() as u32 as usize) << 32) };
+            // Senza titolo e grande come lo schermo: lo vuole tutto.
+            let (sw, sh) = msg::screen();
+            let full = w.style & 0xC0_0000 != 0xC0_0000 && w.owner == 0 && r.l <= 0 && r.t <= 0 && r.r >= sw && r.b >= sh;
+            if full != w.full {
+                w.full = full;
+                // SAFETY: solo numeri.
+                unsafe { HaikuWindow(h as u32, 16, full as usize, 0) };
+            }
         }
     }
 }

@@ -188,6 +188,15 @@ può scegliere l'uno o l'altra, e la fascia dice quale dei due (`Pick::any`). **
 giorno a ogni ora, perché molti programmi li danno per fissi; un punto del programma è un punto della scrivania (96 per pollice).
 Gli appunti (testo) un programma li legge e li cambia solo mentre una sua finestra è davanti: da dietro non può spiare quello che si copia.
 `./programma.exe` nel Terminale, se ha le finestre, si apre come il suo file. Niente finestre a 32 bit, DirectX e OpenGL.
+Nel titolo c'è solo quello che scrive il programma: il nome dell'app non si aggiunge (`App::solo_titolo`).
+
+**I giochi.** Il suono (`waveOut*` in `wave.rs`, DirectSound in `dsound.rs`) passa da un mescolatore solo per programma (`mix.rs`), che lo
+manda al motore audio con `HaikuSound`; ne tiene pronti 60 millesimi. Senza una scheda scorre muto, al suo tempo. Un tasto tenuto resta
+giù finché non lo si lascia (`Event::KeyUp`, `App::su`). Una finestra senza titolo grande come lo schermo lo prende tutto; **F11 la riporta
+sempre in un foglio**, rimpicciolita se non ci sta (`Window::full`). A chi chiede OpenGL la finestra si apre e il contesto no: chi ha un
+disegnatore suo usa quello (`play.rs`); quelli con SDL si avviano già così. Il 3D vero aspetta il Vulkan del motore grafico.
+Un file aperto come memoria (`MapViewOfFile`) torna nel file quando lo si chiude, si chiama `FlushViewOfFile` o il programma finisce:
+lì gli emulatori tengono i salvataggi.
 
 **Programmi veri**, i puzzle e PuTTY compilati da noi dai sorgenti con MinGW, 7-Zip e WinMerge come li danno i loro autori, usati nella scrivania del banco di prova (mai su un PC vero). I puzzle, PuTTY, 7-Zip e WinMerge anche nel kernel in
 QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
@@ -197,14 +206,16 @@ QEMU: installati e aperti, e PuTTY collegato e usato con la rete del kernel:
 | Puzzle di Simon Tatham (una quarantina di giochi in un file) | 8 giochi: menu, mouse, tastiera, soluzione, finestra delle impostazioni |
 | 7-Zip 24.09 (quello ufficiale, dal suo `.msi`) | dalla finestra: cartelle, archivio creato, aperto, estrazione, impostazioni; in italiano, coi suoi testi. Dal terminale: `.7z`, `.zip`, `.tar.gz`, password, prova di velocità |
 | WinMerge 2.16.44 (quello ufficiale, dal suo setup) | due file a confronto: differenze, dettaglio, copia da un lato all'altro, salva, annulla; due cartelle, anche della persona, scelte con «Sfoglia…»; finestra ingrandita e ridotta; in italiano |
+| LBreakoutHD 1.2 (gioco 2D, quello ufficiale) | menu, una partita coi tasti tenuti, suono, schermo intero e ritorno in un foglio |
+| mGBA 0.10.5 (la versione senza menu, `mgba-sdl.exe`) | il nostro `gba/haiku-gba.gba`: scrivania, icone, terminale, coi tasti |
 | PuTTYgen 0.83 | chiave Ed25519 creata muovendo il mouse, e salvata da Salva |
 | PuTTY 0.83 | impostazioni, sessione salvata nel registro, carattere e colore; SSH con un server di prova sullo stesso computer: impronta, password, comandi, colori, `top` a schermo intero, uscita |
 
-Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti}.c`. **Mancano** la stampa, l'area di notifica
+Gli altri sono programmi nostri: `apps/win/{finestra,controlli,menu,apri,barre,elenchi,cartella,scegli,chiama,portatile,schede,fasce,documenti,titolo,suono}.c`. **Mancano** la stampa, l'area di notifica
 e aprire file con altre app.
 Di `comctl32` mancano i gruppi negli elenchi, le colonne spostate col mouse, i calendari, le procedure guidate
 (`PropertySheet` a passi) e le figure di un trascinamento. Di GDI+ testo e sfumature. Elenchi (`LISTBOX`) a più colonne e trascinamento di file no. Prove: `finestra` e `controlli` in `cushion/tests/win.rs`,
-`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows` e `documenti_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`), `x86/scripts/test-hpk.sh` nel kernel.
+`finestre`, `dialogo_windows`, `menu_windows`, `apri_e_salva_windows`, `barre_windows`, `elenchi_windows`, `cartella_windows`, `scegli_windows`, `schede_windows`, `fasce_windows`, `documenti_windows`, `titolo_windows` e `suono_windows` in `desk/tests/linux.rs` (con `FOTO=cartella` salvano le immagini; un `.exe` a scelta con `prova_exe`, e `SUONO=file.wav` salva quello che si sente), `x86/scripts/test-hpk.sh` nel kernel.
 
 ## 0.3 App Linux con le finestre (22/12/2026)
 

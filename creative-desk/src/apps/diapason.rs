@@ -59,7 +59,7 @@ const RED: Color = rgb(0xFF453A);
 const CAT_COL: [(u32, u32); 11] = [(0x7D7AFF, 0x4B48D6), (0x64D2FF, 0x0A84FF), (0xFF6482, 0xD62E56), (0xFFB340, 0xE0780A), (0xC77DFF, 0x8E44C9), (0xC9A27A, 0x8C6A45), (0x63E06A, 0x248A3D), (0xFFD84D, 0xD9A400), (0x5AC8FA, 0x0A7AE0), (0xA0A0A8, 0x5E5E66), (0x9FA6B2, 0x5B6272)];
 const CAT_SYM: [Sym; 11] = [Sym::Piano, Sym::Piano, Sym::Synth, Sym::Guitar, Sym::Guitar, Sym::Strings, Sym::Music, Sym::Drum, Sym::Mic, Sym::Amp, Sym::Mixer];
 /// Griglie del rullo: tick e nomi.
-const GRIDS: [(u32, &str); 5] = [(24, "1/4"), (12, "1/8"), (6, "1/16"), (3, "1/32"), (8, "1/8T")];
+const GRIDS: [(u32, &str); 5] = [(960, "1/4"), (480, "1/8"), (240, "1/16"), (120, "1/32"), (320, "1/8T")];
 /// Tastiera musicale: tasto → semitono dal Do dell'ottava scelta.
 const TYPING: [(char, u8); 13] = [('a', 0), ('w', 1), ('s', 2), ('e', 3), ('d', 4), ('f', 5), ('t', 6), ('g', 7), ('y', 8), ('h', 9), ('u', 10), ('j', 11), ('k', 12)];
 
@@ -403,7 +403,7 @@ impl Diapason {
                 let l = loop_at(id);
                 let mut s = Song { bpm: self.doc.bpm, key: self.doc.key, minor: self.doc.minor, ..Song::default() };
                 let t = s.add_track(gen::loop_track(&l), Some(l.patch));
-                s.tracks[t].regions.push(Region::new(0, l.bars * 96 * 8, &l.name, Body::Loop(id)));
+                s.tracks[t].regions.push(Region::new(0, l.bars * suite::diapason::BATTUTA * 8, &l.name, Body::Loop(id)));
                 (s, None)
             }
             Mode::Monitor => {
@@ -513,7 +513,7 @@ impl Diapason {
             s.eng.play(key, if on { self.vel } else { 0 });
             if s.mode == Mode::Rec && on && !s.eng.counting() {
                 let grid = GRIDS[self.grid as usize].0;
-                self.rec.push(Note { at: pos, len: grid.max(6), key, vel: self.vel });
+                self.rec.push(Note { at: pos, len: grid.max(240), key, vel: self.vel });
             }
         }
         if on {

@@ -23,7 +23,7 @@ pub struct Prog {
     /// Vero: l'app manda comandi di disegno (`Paint`) e `w`x`h` sono punti della finestra.
     pub vec: bool,
 }
-pub const PROGS: [Prog; 13] = [
+pub const PROGS: [Prog; 14] = [
     Prog { title: "Punto (app isolata)", w: 64, h: 32, kind: AppKind::Isolata, vec: false },
     Prog { title: "Calcolatrice", w: 360, h: 500, kind: AppKind::Calculator, vec: true },
     Prog { title: "Orologio", w: 620, h: 560, kind: AppKind::Clock, vec: true },
@@ -38,7 +38,12 @@ pub const PROGS: [Prog; 13] = [
     Prog { title: "Foto", w: 880, h: 600, kind: AppKind::Photos, vec: true },
     Prog { title: "Musica", w: 880, h: 600, kind: AppKind::Music, vec: true },
     Prog { title: "Anteprima", w: 880, h: 600, kind: AppKind::Preview, vec: true },
+    // Ancora Testo: ogni programma gira una volta sola, e un foglio diviso ne vuole due.
+    Prog { title: "Testo", w: 680, h: 480, kind: AppKind::Editor, vec: true },
 ];
+pub const TESTO: u8 = 9;
+/// Il secondo Testo.
+pub const TESTO_BIS: u8 = 13;
 /// Anteprima isolata: solo per le immagini (i documenti a pagine restano all'Anteprima interna).
 pub fn preview_for(fs: &Fs, file: Option<Id>) -> bool {
     ready() && file.is_some_and(|f| fs.exists(f) && matches!(fs.node(f).kind, Kind::Image { .. }))
@@ -236,6 +241,9 @@ pub struct Iso {
     sent: Misure,
     /// File dati dall'utente (Apri con): l'app li vede come `h` = posizione + 1, solo questi.
     files: alloc::vec::Vec<Id>,
+    /// Quale di loro è il documento, e com'era l'ultima volta che l'app lo ha scritto o riletto.
+    doc: usize,
+    mio: u64,
     /// File dati ma non ancora annunciati all'app (`KEY_OPEN`).
     told: usize,
     /// Ultima immagine ritoccata (comando 10): chiave e pixel, per non rifarla a ogni fotogramma.
@@ -258,7 +266,7 @@ impl Iso {
         Iso::con(prog, ask, None)
     }
     fn con(prog: u8, ask: u32, ospite: Option<Ospite>) -> Iso {
-        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
+        Iso { prog, ospite, px: alloc::vec![0; W * H], alive: false, at: (0, 0, 1), ask, btn: [Rect::new(0, 0, 0, 0); 2], bg: false, d: Decl::default(), sent: Misure::default(), files: alloc::vec::Vec::new(), doc: 0, mio: 0, told: 0, edited: None, player: Default::default(), vis: Default::default(), ora: 0, coda: Default::default(), letto: 0, sorda: false }
     }
     /// L'app numero `n` di `pacchetti`. La firma si controlla **ora**, a ogni avvio: un pacchetto
     /// toccato dopo l'installazione non parte.
@@ -506,6 +514,7 @@ impl Iso {
                 let mut v = bytes[..off].to_vec();
                 v.extend_from_slice(&d[1 + d[0] as usize..]);
                 let (docs, name) = (node.parent == cx.fs.docs, node.name.clone());
+                self.mio = crate::desk::impronta(&v);
                 if docs && cx.office_store.is_some_and(|w| !w(&name, &v, true)) {
                     cx.reqs.push(Req::Notify { app: self.info().kind, title: self.title(cx.fs), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
                 }
@@ -569,7 +578,7 @@ impl App for Iso {
             return alloc::format!("{} ({})", self.info().title, crate::lang::tr("non installata"));
         }
         // Calendario e Contatti importano il file dato, Foto e Musica vedono una raccolta: il nome resta quello dell'app.
-        match self.files.first().filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
+        match self.files.get(self.doc).filter(|&&f| fs.exists(f) && !matches!(self.info().kind, AppKind::Calendar | AppKind::Contacts | AppKind::Photos | AppKind::Music)) {
             Some(&f) => fs.node(f).name.clone(),
             None => crate::lang::tr(self.info().title).into(),
         }
@@ -663,6 +672,9 @@ impl App for Iso {
         }
         let h = self.files.iter().position(|&x| x == f).unwrap_or(0) + 1;
         self.told = self.told.min(h - 1);
+        if self.info().kind == AppKind::Editor {
+            self.doc = h - 1;
+        }
         true
     }
     fn typing(&self) -> bool {
@@ -728,7 +740,27 @@ impl App for Iso {
     /// Il documento di Testo è il file dato dall'utente (o creato in Documenti): l'app lo salva
     /// da sola, il sistema lo sigilla (Ctrl+S, chiusura).
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {
-        self.files.first().copied().filter(|&f| self.info().kind == AppKind::Editor && cx.fs.exists(f))
+        self.files.get(self.doc).copied().filter(|&f| self.info().kind == AppKind::Editor && cx.fs.exists(f))
+    }
+    fn dorme(&mut self, si: bool) {
+        if self.info().kind == AppKind::Editor {
+            self.send(KEY_SYS | haiku_testo::SYS_DORME | si as u32);
+        }
+    }
+    /// Lo rilegge l'app, se non l'ha scritto lei: sa già che è lo stesso.
+    fn riprendi(&mut self, fs: &Fs, f: Id) {
+        let ora = crate::desk::impronta(fs.testo(f));
+        if core::mem::replace(&mut self.mio, ora) != ora {
+            self.give(f);
+        }
+    }
+    fn gemella(&self, _fs: &Fs, f: Option<Id>) -> Option<alloc::boxed::Box<dyn App>> {
+        let n = match self.prog {
+            TESTO => TESTO_BIS,
+            TESTO_BIS => TESTO,
+            _ => return None,
+        };
+        Some(alloc::boxed::Box::new(Iso::with_file(n, f)))
     }
     fn menu(&mut self, _cx: &mut Ctx, id: u16) {
         match id.checked_sub(APP_IDS) {

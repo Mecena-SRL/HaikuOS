@@ -71,7 +71,7 @@ impl Desk {
 
     /// Dal `tick`: salva il foglio toccato, passata la pausa.
     pub(super) fn save_due(&mut self) {
-        if let Some((id, _)) = self.fogli.due.filter(|d| self.now.wrapping_sub(d.1) >= PAUSE) {
+        if let Some((id, _)) = self.fogli.due.filter(|d| self.now.wrapping_sub(d.1) >= if self.index(d.0).is_some_and(|i| self.divide(i)) { divisa::PAUSA } else { PAUSE }) {
             self.fogli.due = None;
             self.autosave(id);
         }
@@ -86,6 +86,7 @@ impl Desk {
             self.wins[i].app.autosave(&mut cx)
         };
         self.scene_ok &= f.is_none(); // il segno del salvataggio nel titolo
+        self.divisa_salvata(i, self.wins[i].doc.or(self.wins[i].file), f);
         if let Some(n) = f.filter(|_| self.wins[i].doc != f) {
             // Un documento nato qui è fra gli ultimi come uno aperto.
             if self.wins[i].file != f {
@@ -122,9 +123,13 @@ impl Desk {
 
     /// Chiudere sigilla: il lavoro è salvato e la versione resta tra i sigilli del documento.
     pub(super) fn seal_on_close(&mut self, id: u32) {
-        if let Some(f) = self.autosave(id) {
-            self.fs.seal(f, self.now_min());
+        let ora = self.now_min();
+        let altra = self.index(id).and_then(|i| self.wins[i].divisa.as_ref()?.doc);
+        for f in self.autosave(id).into_iter().chain(altra).filter(|&f| self.fs.exists(f)).collect::<Vec<_>>() {
+            self.fs.seal(f, ora);
         }
+        // Chi si salva da sé lo fa adesso.
+        self.index(id).into_iter().for_each(|i| self.wins[i].app.dorme(true));
     }
 
     /// Glifo dell'app nell'intestazione: la maniglia del documento.
@@ -222,7 +227,6 @@ impl Desk {
         let Some(i) = self.index(id) else { return };
         let mut v = vec![MenuItem::new(&self.wins[i].app.title(&self.fs), "", 0).enabled(false)];
         if let Some(f) = f {
-            let now = self.now_min();
             let dir = self.fs.display_name(self.fs.node(f).parent);
             v.push(MenuItem::new(&format!("{} {}", crate::lang::tr("In"), crate::lang::tr(&dir)), "", 27));
             v.push(MenuItem::sep());
@@ -390,7 +394,7 @@ impl Desk {
             spazio -= 40;
         }
         let (riga, sale) = if tabs.len() == 1 { (riga, sale) } else { (None, None) };
-        let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
+        let (sub, sw) = if tabs.len() == 1 && title != name && !self.wins[i].app.solo_titolo() && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
         let fixed = base + sw;
         let mut hits = Vec::new();
         // Le schede che un programma avrebbe nel suo titolo: le stesse capsule. Tutte finché hanno un posto decente, sempre
@@ -501,9 +505,12 @@ impl Desk {
         let x = sale.map_or(0, |v| if tool { zone.x + vt } else { (f.cx() - v[2] / 2).min(zone.r() - v[2]).max(zone.x + vt) } - f.x);
         // L'app lo sa prima di disegnare: lassù le voci si fanno alte come i verbi, i menu le seguono.
         if riga.is_some() || old.is_some() {
-            self.wins[i].app.riga_su(su, sale.map_or(0, |v| x - v[0]));
+            let (diviso, v) = (self.divide(i), sale.or(riga).unwrap_or_default());
+            let da = self.area_app(i).x - f.x;
+            let x = if diviso && !su { (f.w - v[2]) / 2 } else { x };
+            self.wins[i].app.riga_su(su || diviso, if su || diviso { x - da - v[0] } else { 0 });
         }
-        let riga = if su { self.wins[i].app.riga(p, &th) } else { riga };
+        let riga = if su || self.divide(i) { self.wins[i].app.riga(p, &th) } else { riga };
         let band = riga.filter(|_| su).map(|v| Rect::new(x, (hh - v[3]) / 2, if tool { zone.r() - f.x - x } else { v[2] }, v[3]));
         self.wins[i].unica = riga.map(|v| match old {
             None => (su, now.wrapping_sub(200), band.unwrap_or_default(), v),

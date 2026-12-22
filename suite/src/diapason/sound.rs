@@ -249,6 +249,8 @@ pub fn instrument(t: &Track, rate: f32, bank: &mut Bank) -> Option<Box<dyn Instr
 pub struct Bank {
     gen: Vec<(u8, u32, Arc<[Sample]>)>,
     user: Vec<(String, Arc<[Sample]>)>,
+    /// Strumenti SFZ: il percorso del campione di ogni zona.
+    maps: Vec<(String, Vec<String>)>,
     files: Vec<(String, Arc<Pcm>)>,
     audio: Vec<(String, Arc<Pcm>)>,
     /// File che non si sono trovati o letti (per avvisare chi usa l'app).
@@ -299,6 +301,12 @@ impl Bank {
     /// percorso (sull'host il disco, nella scrivania il file system).
     pub fn prepare(&mut self, song: &Song, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) {
         for s in &song.samplers {
+            if s.path.to_lowercase().ends_with(".sfz") {
+                if !self.fill(song, s, read) {
+                    self.missing.push(s.path.clone());
+                }
+                continue;
+            }
             if self.sampler(&s.name).is_some() {
                 continue;
             }
@@ -316,6 +324,50 @@ impl Bank {
                 }
             }
         }
+    }
+
+    /// Uno strumento SFZ: la prima volta si legge la mappa, poi si aprono solo i campioni delle note
+    /// che il brano suona e che ancora mancano. Falso se qualcosa non si legge.
+    fn fill(&mut self, song: &Song, s: &super::Sampler, read: &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> bool {
+        let dir = s.path.rsplit_once('/').map_or("", |d| &s.path[..=d.0.len()]);
+        if self.sampler(&s.name).is_none() {
+            let Some(z) = read(&s.path).and_then(|b| String::from_utf8(b).ok()).and_then(|t| prisma::audio::sfz::zones(&t).ok()) else { return false };
+            let (z, p): (Vec<Sample>, Vec<String>) = z.into_iter().unzip();
+            self.maps.retain(|m| m.0 != s.name);
+            self.maps.push((s.name.clone(), p));
+            self.add_sampler(&s.name, z);
+        }
+        let (Some(u), Some(m)) = (self.user.iter_mut().find(|u| u.0 == s.name), self.maps.iter().find(|m| m.0 == s.name)) else { return true };
+        let mut on = [[false; 128]; 128];
+        for t in song.tracks.iter().filter(|t| t.sampler.as_deref() == Some(&s.name)) {
+            for n in t.regions.iter().flat_map(|r| plugin::midi(&t.fxs, song, gen::notes(song, r))) {
+                on[n.key as usize & 127][n.vel as usize & 127] = true;
+            }
+        }
+        let mut need = vec![false; u.1.len()];
+        for (k, v) in (0..128u8).flat_map(|k| (0..128u8).map(move |v| (k, v))).filter(|&(k, v)| on[k as usize][v as usize]) {
+            let mut any = false;
+            u.1.iter().zip(&mut need).filter(|(z, _)| z.covers(k, v)).for_each(|(z, n)| (any, *n) = (true, *n || z.empty()));
+            if let Some(i) = (!any).then(|| synth::nearest(&u.1, k, v, |_| true)).flatten() {
+                need[i] |= u.1[i].empty();
+            }
+        }
+        if !need.contains(&true) {
+            return true;
+        }
+        let (mut z, mut ok) = (u.1.to_vec(), true);
+        for i in 0..z.len() {
+            if need[i] {
+                // Più tasti possono usare lo stesso campione.
+                let twin = (0..z.len()).find(|&j| m.1[j] == m.1[i] && !z[j].empty()).map(|j| z[j].pcm.clone());
+                match twin.or_else(|| prisma::audio::decode(&read(&alloc::format!("{dir}{}", m.1[i].trim_start_matches("./")))?).ok().map(Arc::new)) {
+                    Some(p) => z[i].fill(p),
+                    None => ok = false,
+                }
+            }
+        }
+        u.1 = z.into();
+        ok
     }
 
     /// Il file di una regione audio pronto per il motore: alla frequenza `rate`, adattato
@@ -792,8 +844,8 @@ mod tests {
         let mut s = (TEMPLATES[1].make)();
         // prime due battute: basta per sentire tutto in un test veloce anche in debug
         for t in s.tracks.iter_mut() {
-            t.regions.retain(|r| r.at < 2 * 96);
-            t.regions.iter_mut().for_each(|r| r.len = r.len.min(2 * 96 - r.at));
+            t.regions.retain(|r| r.at < 2 * BATTUTA);
+            t.regions.iter_mut().for_each(|r| r.len = r.len.min(2 * BATTUTA - r.at));
         }
         s
     }
@@ -822,8 +874,8 @@ mod tests {
             let kind = if p.voice == Voice::Kit { Kind::Drummer } else { Kind::Inst };
             let t = s.add_track(kind, Some(i as u16));
             s.tracks[t].knobs = [90; 4];
-            let body = if p.voice == Voice::Audio { Body::Loop(gen::loops().iter().position(|l| l.audio).unwrap() as u16) } else if kind == Kind::Drummer { Body::Drums(Default::default()) } else { Body::Midi(vec![super::super::Note::new(0, 48, 48, 100), super::super::Note::new(0, 48, 55, 100)]) };
-            s.tracks[t].regions.push(Region::new(0, 96, "r", body));
+            let body = if p.voice == Voice::Audio { Body::Loop(gen::loops().iter().position(|l| l.audio).unwrap() as u16) } else if kind == Kind::Drummer { Body::Drums(Default::default()) } else { Body::Midi(vec![super::super::Note::new(0, 1920, 48, 100), super::super::Note::new(0, 1920, 55, 100)]) };
+            s.tracks[t].regions.push(Region::new(0, BATTUTA, "r", body));
             let pcm = render_at(&s, 16_000);
             let peak = pcm.data.iter().map(|x| x.unsigned_abs()).max().unwrap();
             assert!(peak > 300 && peak < 32000, "{}: {peak}", p.name);
@@ -837,7 +889,7 @@ mod tests {
         let mut e = Engine::new(&s, 8000, Some(1));
         let mut buf = vec![0i16; 8000 * 2 * 3];
         e.render(&mut buf);
-        assert!(e.tick() < 96, "il ciclo torna all'inizio: {}", e.tick());
+        assert!(e.tick() < BATTUTA, "il ciclo torna all'inizio: {}", e.tick());
         e.count_in();
         assert!(e.counting());
         let t = e.tick();
@@ -870,7 +922,7 @@ mod tests {
         assert_eq!(told(&|s| (s.tracks[1].pan, s.tracks[0].fx.reverb, s.master.vol) = (9, 77, 60)), (None, vec![], 0));
         assert_eq!(told(&|s| s.tracks[1].fx.comp = 44), (None, vec![], 1));
         assert_eq!(told(&|s| s.echo_fb = 60), (None, vec![], 1));
-        assert_eq!(told(&|s| s.tracks[2].regions[0].at += 24), (None, vec![2], 0));
+        assert_eq!(told(&|s| s.tracks[2].regions[0].at += TPQ), (None, vec![2], 0));
         assert_eq!(told(&|s| s.key = 5).1.len(), n, "un'altra tonalità: tutte le note");
         assert_eq!(told(&|s| s.tracks[1].mute = true), (None, vec![], 0));
         assert_eq!(told(&|s| drop(s.tracks.remove(0))), (Some((1..n).map(Some).collect()), vec![], 0));
@@ -887,7 +939,7 @@ mod tests {
         for key in [48, 54] {
             let t = s.add_track(Kind::Inst, Some(organ));
             s.tracks[t].fx = Fx::default();
-            s.tracks[t].regions.push(Region::new(0, 96 * 8, "r", Body::Midi(vec![super::super::Note::new(0, 96 * 8, key, 90)])));
+            s.tracks[t].regions.push(Region::new(0, BATTUTA * 8, "r", Body::Midi(vec![super::super::Note::new(0, BATTUTA as i64 * 8, key, 90)])));
         }
         type Edit = (&'static str, fn(&mut Song), bool);
         let edits: [Edit; 10] = [
@@ -1032,8 +1084,8 @@ mod tests {
                 continue;
             }
             for t in s.tracks.iter_mut() {
-                t.regions.retain(|r| r.at < 8 * 96);
-                t.regions.iter_mut().for_each(|r| r.len = r.len.min(8 * 96 - r.at));
+                t.regions.retain(|r| r.at < 8 * BATTUTA);
+                t.regions.iter_mut().for_each(|r| r.len = r.len.min(8 * BATTUTA - r.at));
             }
             let mut bank = Bank::new();
             let _ = render_with(&s, 44_100, &mut bank); // campioni generati la prima volta
@@ -1042,6 +1094,24 @@ mod tests {
             let dt = t0.elapsed().as_secs_f64();
             let secs = p.frames() as f64 / 44_100.0;
             std::println!("{}: {} — {:.2} s di audio in {:.3} s = {:.1}% di un core ({:.0}× tempo reale)", TEMPLATES[tpl].name, s.tracks.iter().map(|t| t.patch().name).collect::<Vec<_>>().join(", "), secs, dt, dt / secs * 100.0, secs / dt);
+        }
+    }
+
+    /// Di uno strumento registrato si aprono solo i campioni che il brano suona, una volta sola.
+    #[test]
+    fn a_big_sampler_loads_what_the_song_plays() {
+        let (mut s, mut bank, mut read) = (Song::default(), Bank::new(), Vec::new());
+        s.samplers.push(Sampler { name: "Tiny".into(), path: "sfz/tiny.sfz".into(), preset: 0, root: 0, looped: false });
+        let t = s.add_track(Kind::Inst, None);
+        s.tracks[t].sampler = Some("Tiny".into());
+        for (vel, want) in [(50, vec!["tiny.sfz", "low.wav"]), (100, vec!["tiny.sfz", "low.wav", "high.wav"]), (50, vec!["tiny.sfz", "low.wav", "high.wav"])] {
+            s.tracks[t].regions = vec![Region::new(0, BATTUTA, "r", Body::Midi(vec![super::super::Note::new(0, 960, 45, vel)]))];
+            bank.prepare(&s, &mut |p| {
+                read.push(String::from(p.rsplit('/').next().unwrap()));
+                std::fs::read(std::format!("../prisma/tests/{p}")).ok()
+            });
+            assert_eq!(read, want);
+            assert!(bank.missing.is_empty() && render_with(&s, 16_000, &mut bank).data.iter().any(|x| x.abs() > 300));
         }
     }
 }

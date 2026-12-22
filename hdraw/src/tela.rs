@@ -1,7 +1,7 @@
 //! Il pennello: i pixel di un disegno alla volta, dentro un ritaglio.
 use crate::geom::{isqrt, mix, parti, su255, verso, Color, Rect};
 use crate::px::Bitmap;
-use crate::raster::Mask;
+use crate::raster::{Casella, Mask};
 use crate::riga::{fondi, posa, stendi, tingi, tingi_tutte, vela, vicini, Passi};
 use alloc::{collections::BTreeMap, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -78,8 +78,9 @@ pub struct Scorte {
 /// Quanto copre una forma dagli angoli tondi: un angolo di `n`×`n` pixel, che si gira negli altri tre, e i lati dritti. Una riga
 /// di `a` è il lato sinistro, il tratto dritto (un numero solo) e il lato destro; l'ultima vale per tutte quelle fra gli angoli.
 pub(crate) struct Angolo {
-    n: i32,
-    a: Vec<u8>,
+    pub n: i32,
+    pub a: Vec<u8>,
+    pub casella: Casella,
     /// Fra gli angoli copre dappertutto lo stesso.
     piatto: bool,
 }
@@ -89,7 +90,7 @@ impl Angolo {
     fn di(n: i32, f: impl Fn(i32, i32) -> u32) -> Angolo {
         let a: Vec<u8> = (0..=n).flat_map(|j| (0..=n).chain((0..n).rev()).map(move |i| (i, j))).map(|(i, j)| f(i, j) as u8).collect();
         let piatto = a.iter().rev().take(2 * n as usize + 1).all(|k| *k == a[a.len() - 1]);
-        Angolo { n, a, piatto }
+        Angolo { n, a, casella: Casella::default(), piatto }
     }
 
     /// Le righe a `j` pixel dall'alto o dal basso.
@@ -159,6 +160,32 @@ fn copre(x: i32, y: i32, r: &Rect, rad: i32) -> u32 {
     (rad as u32 * 16 + 8).saturating_sub(((dx * dx + dy * dy) as u32).isqrt()).min(16) * 255 / 16
 }
 
+/// Un segmento con gli estremi tondi, dal suo inizio, in sedicesimi di pixel. Solo somme e prodotti: gli stessi bit anche su una
+/// scheda video.
+pub(crate) struct Asta {
+    pub dx: f32,
+    pub dy: f32,
+    /// L'inverso del quadrato della lunghezza.
+    pub inv: f32,
+    /// Oltre questa distanza non copre niente.
+    pub e: u32,
+}
+
+impl Asta {
+    pub fn di((dx, dy): (i32, i32), rag: i32) -> Asta {
+        let (dx, dy) = (dx as f32, dy as f32);
+        Asta { dx, dy, inv: 1.0 / (dx * dx + dy * dy).max(1.0), e: (rag + 8) as u32 }
+    }
+
+    /// Copertura (0..=255) in un punto.
+    fn copre(&self, x: i32, y: i32) -> u32 {
+        let (x, y) = (x as f32, y as f32);
+        let t = ((x * self.dx + y * self.dy) * self.inv).clamp(0.0, 1.0);
+        let (x, y) = (x - self.dx * t, y - self.dy * t);
+        self.e.saturating_sub(isqrt((x * x + y * y) as u32)).min(16) * 255 / 16
+    }
+}
+
 /// Quanto è coperto un pezzo di riga: tutto uguale, o ogni pixel per sé.
 #[derive(Clone, Copy)]
 enum Copre<'a> {
@@ -167,7 +194,7 @@ enum Copre<'a> {
 }
 
 /// `c` con l'alfa per `k` / 255.
-fn velata(c: Color, k: u32) -> Color {
+pub(crate) fn velata(c: Color, k: u32) -> Color {
     c & 0xFF_FFFF | su255((c >> 24) * k) << 24
 }
 
@@ -298,28 +325,19 @@ impl Tela<'_> {
                     self.forma(q, &r.inset(-b), &cl, |t, z, k| t.tinta(z, c, k));
                 }
             }
-            (&Cosa::Segmento { a: (ax, ay), d: (dx, dy), rag, c }, _) => {
-                let (c, dx, dy, e) = (velata(c, op), dx as i64, dy as i64, (rag + 8) as i64);
-                let ll = (dx * dx + dy * dy).max(1);
+            (&Cosa::Segmento { a: (ax, ay), d, rag, c }, _) => {
+                let (c, asta, dx, dy, e) = (velata(c, op), Asta::di(d, rag), d.0 as i64, d.1 as i64, (rag + 8) as i64);
                 for y in cl.y..cl.b() {
-                    let py = (y * 16 + 8 - ay) as i64;
+                    let py = y * 16 + 8 - ay;
                     // In questa riga si vede solo il tratto che le passa a meno di `e`.
-                    let at = |v: i64| (dx * v).checked_div(dy).unwrap_or(if v < py { 0 } else { dx }).clamp(dx.min(0), dx.max(0));
-                    let (a, b) = (at(py - e), at(py + e));
+                    let at = |v: i64| (dx * v).checked_div(dy).unwrap_or(if v < py as i64 { 0 } else { dx }).clamp(dx.min(0), dx.max(0));
+                    let (a, b) = (at(py as i64 - e), at(py as i64 + e));
                     let x0 = ((ax as i64 + a.min(b) - e - 9) >> 4) as i32;
                     let x1 = ((ax as i64 + a.max(b) + e + 9) >> 4) as i32;
                     let (x0, x1) = (x0.max(cl.x), x1.min(cl.r()));
                     for x in (x0..x1).step_by(64) {
                         let (mut k, n) = ([0; 64], (x1 - x).min(64));
-                        for (k, x) in k[..n as usize].iter_mut().zip(x..) {
-                            let px = (x * 16 + 8 - ax) as i64;
-                            let t = (px * dx + py * dy).clamp(0, ll);
-                            let (qx, qy) = (px - dx * t / ll, py - dy * t / ll);
-                            let q2 = qx * qx + qy * qy;
-                            if q2 < e * e {
-                                *k = ((e - isqrt(q2 as u32) as i64).min(16) * 255 / 16) as u8;
-                            }
-                        }
+                        k[..n as usize].iter_mut().zip(x..).for_each(|(k, x)| *k = asta.copre(x * 16 + 8 - ax, py) as u8);
                         self.tinta(Rect::new(x, y, n, 1), c, Copre::Uno(&k[..n as usize]));
                     }
                 }
@@ -335,7 +353,7 @@ impl Tela<'_> {
             }
             (&Cosa::Immagine { ref b, r, come, opaca, .. }, Some(q)) => self.immagine(q, b, r, come, opaca, op, &cl),
             (&Cosa::Vetro { r, rad, tinta, n, .. }, Some(q)) => {
-                let Some(g) = &s.vetri[n as usize] else {
+                let Some(g) = s.vetri[n as usize].as_ref().filter(|g| !g.px.is_empty()) else {
                     // Non si sa ancora che cosa c'è sotto: la tinta e basta.
                     return self.disegna(&Disegno { cosa: Cosa::Piena { r, rad, c: [tinta; 2] }, q: d.q.clone(), ..*d }, cl, s);
                 };
@@ -426,13 +444,15 @@ impl Tela<'_> {
 }
 
 /// Ciò che sta sotto un vetro, ridotto a celle di `f` pixel e sfocato: la prima inizia in (`x`, `y`).
+#[derive(Clone, Default)]
 pub(crate) struct Griglia {
-    x: i32,
-    y: i32,
-    f: i32,
-    w: i32,
-    h: i32,
-    px: Vec<u32>,
+    pub x: i32,
+    pub y: i32,
+    pub f: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Vuoto finché non li ridà la scheda video che le ha fatte.
+    pub px: Vec<u32>,
 }
 
 impl Griglia {
@@ -441,10 +461,15 @@ impl Griglia {
         Rect::new(cl.x - f, cl.y - f, cl.w + 4 * f, cl.h + 4 * f)
     }
 
+    /// Le celle per il vetro che si vede in `cl`, con un margine di una; i pixel dopo.
+    pub fn vuota(cl: Rect, f: i32) -> Griglia {
+        Griglia { x: cl.x - f, y: cl.y - f, f, w: (cl.w + 2 * f) / f + 2, h: (cl.h + 2 * f) / f + 2, ..Griglia::default() }
+    }
+
     /// Per il vetro che si vede in `cl`, dai pixel `buf` di uno schermo `lw`×`lh`.
     pub fn di(cl: Rect, f: i32, passate: u32, buf: &[u32], passo: usize, (lw, lh): (i32, i32)) -> Griglia {
-        // Un margine di una cella.
-        let (x, y, w, h) = (cl.x - f, cl.y - f, (cl.w + 2 * f) / f + 2, (cl.h + 2 * f) / f + 2);
+        let g = Griglia::vuota(cl, f);
+        let Griglia { x, y, w, h, .. } = g;
         let mut px = Vec::with_capacity((w * h) as usize);
         for j in 0..h {
             for i in 0..w {
@@ -481,6 +506,6 @@ impl Griglia {
                 }
             }
         }
-        Griglia { x, y, f, w, h, px }
+        Griglia { px, ..g }
     }
 }

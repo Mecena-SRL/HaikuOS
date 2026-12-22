@@ -297,6 +297,8 @@ pub struct Session {
     procs: BTreeMap<i32, Proc>,
     tasks: Vec<Task>,
     turn: usize,
+    /// Il thread che gira ha detto «tocca a un altro».
+    pass: bool,
     next: i32,
     root: i32,
     /// Pagine dei file già lette: (file, pagina).
@@ -352,7 +354,7 @@ pub struct Session {
 impl Session {
     /// Prepara `path` con `args` ed `env`. La cartella di partenza è `cwd`.
     pub fn start(m: &mut dyn Machine, w: &mut World, path: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, cwd: u64, tty: Option<(u16, u16)>) -> Result<Session, i64> {
-        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
+        let mut s = Session { procs: BTreeMap::new(), tasks: Vec::new(), turn: 0, pass: false, next: 100, root: 100, cache: BTreeMap::new(), cache_max: 8192, vdso: None, now: [0; 3], out: Vec::new(), err: Vec::new(), input: VecDeque::new(), eof: false, line: Vec::new(), push: false, tty, termios: TERMIOS, fg: 100, max_pages: mem::MAX_PAGES, gone: Vec::new(), orphans: Vec::new(), socks: Vec::new(), known: BTreeMap::new(), eyes: Vec::new(), code: None, may_ask: false, asks_net: false, screen: Default::default(), way: Default::default(), bus: Default::default(), names: Vec::new(), unknown: BTreeMap::new() };
         s.clock(m, w);
         let img = s.load(w, cwd, path, args, env, 0)?;
         let space = m.space().ok_or(ENOMEM)?;
@@ -548,7 +550,7 @@ impl Session {
             (c[RCX], c[R11]) = (c[RIP], c[RFLAGS]);
             did = true;
             // Dopo `clone` si riguarda chi può girare: una `vfork` ferma il padre.
-            if i != t || matches!(r[RAX], 24 | 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
+            if core::mem::take(&mut self.pass) || i != t || !win && matches!(r[RAX], 24 | 56 | 58) || (k & 15 == 15 && (w.mono)() >= end) {
                 return true;
             }
         }
