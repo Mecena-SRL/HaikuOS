@@ -724,6 +724,7 @@ macro_rules! ctx {
             silence: $s.focus_mode,
             notifs: $s.notifs.len(),
             clip: &mut $s.clip,
+            menu: $s.overlay == Overlay::Context,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
             mouse: ($s.mx, $s.my),
@@ -1615,6 +1616,8 @@ impl Desk {
             match c {
                 Chiede::Misura(w, h, centra) => self.dai_misura(id, w, h, centra),
                 Chiede::Davanti => self.focus_id(id),
+                Chiede::Menu(v, x, y) if self.overlay == Overlay::None && self.top_index() == self.index(id) => self.open_context(v, x, y, Some(id)),
+                Chiede::Menu(..) => {}
                 Chiede::Chiudi => self.leva(id),
                 Chiede::Apri(a) => {
                     let id = self.foglio(a, None);
@@ -2911,6 +2914,12 @@ impl Desk {
         }
         for id in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
             self.ascolta(id);
+        }
+        // Il programma ospitato rimette a posto le voci mentre il menu si vede.
+        if let (Overlay::Menu(k), true) = (self.overlay, any) {
+            if let Some((_, v)) = self.app_menus().into_iter().nth(k) {
+                self.menu_items = v;
+            }
         }
         any &= !self.pagina_piena(); // sotto la pagina i fogli non si vedono
         self.ring_alarms();
@@ -5436,6 +5445,9 @@ impl Desk {
     }
 
     fn open_bar_menu(&mut self, k: usize) {
+        if let Some(i) = self.top_index() {
+            self.wins[i].app.menu_apre();
+        }
         // Il nome dell'app e la freccia allungano o richiudono l'isola; i comandi tutti insieme
         // restano su Alt (☰).
         if k == 1 || k == FRECCIA {
