@@ -8,6 +8,7 @@ use haiku_cpu::apps::Cores;
 use crate::cpumk::{app_cores, finished, release};
 use crate::smp::{preempt, wake, POOL};
 use crate::user::{self, PREEMPTED};
+use haiku_sched::cores::each;
 
 const APP: u8 = 1;
 
@@ -16,18 +17,19 @@ fn thread_job(t: usize) -> usize {
 }
 
 /// Ogni thread sul suo core; partono solo quelli sui core di `only`.
-fn start(cores: &Cores, only: u32) {
+fn start(cores: &Cores, only: u64) {
     for (t, c) in cores.iter().filter(|(_, c)| only & (1 << c) != 0) {
         while !POOL.submit(c, thread_job, t) {}
     }
     wake();
 }
 
-/// Ferma i thread sui core di `mask`: vero se tutti tornano `PREEMPTED`.
-fn stop(mask: u32) -> bool {
-    (0..32).filter(|c| mask & (1 << c) != 0).all(|c| {
+/// Ferma i thread sui core di `mask`: vero se tutti tornano `PREEMPTED`. Si fermano tutti anche dopo
+/// un errore: un risultato non ritirato terrebbe il core occupato per sempre.
+fn stop(mask: u64) -> bool {
+    each(mask).fold(true, |ok, c| {
         preempt(c);
-        loop {
+        ok & loop {
             if let Some(v) = POOL.take(c) {
                 break v as u64 == PREEMPTED;
             }
@@ -39,6 +41,17 @@ fn stop(mask: u32) -> bool {
 fn wait_ms(ms: u64) {
     let t = crate::timer::now_us();
     while crate::timer::now_us() < t + ms * 1000 {}
+}
+
+/// Aspetta che il contatore lasci `from` (un core lento può metterci più di qualche ms).
+fn moved(from: u64) -> bool {
+    let t = crate::timer::now_us();
+    while user::spin_count(APP) == from {
+        if crate::timer::now_us() > t + 500_000 {
+            return false;
+        }
+    }
+    true
 }
 
 /// App con un thread per core concesso: parte larga, il monolite la restringe a 1 core mentre
@@ -57,26 +70,35 @@ pub fn selftest(cores: u32) -> Option<(u32, u32, u32)> {
     let grant = |r: Res| app_cores(APP, r.cpu_threads as usize, online);
     let wide = grant(l.request(APP, Res { cpu_threads: 4, ..Res::default() }).ok()?);
     start(&wide, wide.mask());
+    let mut ok = moved(0);
     wait_ms(2);
-    let c0 = user::spin_count(APP);
     // Il monolite restringe: resta solo il primo core, gli altri si fermano e tornano liberi.
     let narrow = grant(l.idle(APP));
     let (wide, narrow) = (wide.mask(), narrow.mask());
-    let mut ok = stop(wide & !narrow);
-    ok &= (0..32).filter(|c| (wide & !narrow) & (1 << c) != 0).all(|c| !POOL.busy(c));
+    ok &= stop(wide & !narrow);
+    ok &= each(wide & !narrow).all(|c| !POOL.busy(c));
+    // `inc` senza lock: un thread in ritardo può riportare indietro il conto. Da qui lo muove solo
+    // quello rimasto.
+    let c0 = user::spin_count(APP);
     wait_ms(2);
+    ok &= moved(c0);
     let c1 = user::spin_count(APP);
     // Di nuovo larga: i thread fermati riprendono da dove erano.
     let again = grant(l.request(APP, Res { cpu_threads: 4, ..Res::default() }).ok()?);
     start(&again, again.mask() & !narrow);
     let again = again.mask();
     wait_ms(2);
+    ok &= moved(c1);
     ok &= stop(again);
     let c2 = user::spin_count(APP);
     user::kill(APP);
     l.release(APP);
     release(APP);
-    (ok && c0 > 0 && c1 > c0 && c2 > c1 && l.granted() == Res::default())
+    let good = ok && l.granted() == Res::default();
+    if !good {
+        crate::console::puts(&alloc::format!("[quote] core {wide:#x} {narrow:#x} {again:#x}, fermati {ok}, passi {c0} {c1} {c2}\n"));
+    }
+    good
         .then_some((wide.count_ones(), narrow.count_ones(), again.count_ones()))
 }
 
@@ -97,11 +119,11 @@ pub fn auto_selftest(cores: u32) -> Option<(u32, u32, u32)> {
     start(&given, mask);
     let mut ok = true;
     let mut shrunk_at = 0;
-    for ms in 1..=50u32 {
+    for ms in 1..=500u32 {
         wait_ms(1);
         // Thread finiti: core di nuovo liberi.
         let cur = mask;
-        for c in (0..32).filter(|c| cur & (1 << c) != 0) {
+        for c in each(cur) {
             if let Some(v) = POOL.take(c) {
                 ok &= v as u64 == haiku_mk::userland::EXITED;
                 mask &= !(1 << c);
@@ -109,12 +131,10 @@ pub fn auto_selftest(cores: u32) -> Option<(u32, u32, u32)> {
             }
         }
         let _ = l.report(APP, Res { cpu_threads: mask.count_ones() as u16, ..Res::default() });
-        l.tick(|_, r| {
-            if shrunk_at == 0 && (r.cpu_threads as u32) < first {
-                shrunk_at = ms;
-            }
-        });
-        if shrunk_at != 0 {
+        l.tick(|_, _| shrunk_at = ms);
+        // Fino all'ultimo restringimento: se un thread finisce tardi (macchina lenta) la quota cala
+        // in due volte.
+        if shrunk_at != 0 && mask.count_ones() == 1 && l.held(APP).is_some_and(|h| h.cpu_threads == 1) {
             break;
         }
     }

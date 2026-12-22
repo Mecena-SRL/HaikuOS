@@ -26,6 +26,15 @@ unsafe impl GlobalAlloc for Peak {
 #[global_allocator]
 static A: Peak = Peak;
 
+fn listen<B: AsRef<[u8]>>(s: &mut audio::Stream<B>) {
+    for k in 0..6 {
+        if k == 3 {
+            s.seek(s.frames / 2);
+        }
+        let _ = s.next_frame();
+    }
+}
+
 /// Tutti i decodificatori su `b`: (tempo, memoria di picco in più).
 fn run(b: &[u8]) -> (Duration, usize) {
     let base = NOW.load(Relaxed);
@@ -39,12 +48,10 @@ fn run(b: &[u8]) -> (Duration, usize) {
     let _ = probe::probe(b);
     let _ = audio::tags(b);
     if let Ok(mut s) = audio::Stream::open(b) {
-        for k in 0..6 {
-            if k == 3 {
-                s.seek(s.frames / 2);
-            }
-            let _ = s.next_frame();
-        }
+        listen(&mut s);
+    }
+    if let Some(mut s) = container::demux(b).ok().and_then(|mut d| audio::Stream::track(&mut d)) {
+        listen(&mut s);
     }
     if let Ok(d) = container::demux(b) {
         for t in d.tracks.iter().filter(|t| t.codec_private.starts_with(b"OpusHead")) {
@@ -88,7 +95,11 @@ fn fixtures() {
         .filter(|p| !matches!(p.extension().and_then(|e| e.to_str()), Some("rgba" | "rgb" | "py" | "s16")))
         .collect();
     files.sort();
-    assert!(files.len() >= 70, "fixture mancanti: {}", files.len());
+    // sviluppo: ROBUST=vp9_ prova solo i file che cominciano così
+    if let Ok(pre) = std::env::var("ROBUST") {
+        files.retain(|p| p.file_name().unwrap().to_string_lossy().starts_with(&pre));
+    }
+    assert!(std::env::var("ROBUST").is_ok() || files.len() >= 70, "fixture mancanti: {}", files.len());
     let mut s = 0x2545_F491u32;
     let mut rnd = |n: usize| {
         s ^= s << 13;

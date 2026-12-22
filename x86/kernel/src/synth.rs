@@ -70,7 +70,7 @@ impl State {
         match self.house {
             None if keys => {
                 self.house = with(|e| {
-                    let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(Box::new(Synth::new())), false).ok()?;
+                    let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(Box::new(Synth::new()))).ok()?;
                     e.house(Some(id));
                     e.note(id, Msg::new(&[0xC0, 0]));
                     Some(id)
@@ -171,7 +171,7 @@ impl State {
             }
         };
         let arg = (key as usize) << 16 | n;
-        match (1..32).rev().filter(|&c| smp::online(c)).find(|&c| POOL.submit(c, bake, arg)) {
+        match (1..crate::idt::CPUS).rev().filter(|&c| smp::online(c)).find(|&c| POOL.submit(c, bake, arg)) {
             Some(c) => {
                 smp::wake_one(c as u32);
                 self.job = Some((key, n, c));
@@ -196,8 +196,9 @@ pub fn open(song: Song) -> Option<Box<dyn Voce>> {
     }
     p.run(want.is_empty());
     let id = with(|e| {
-        let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p), false).ok()?;
+        let id = e.attach(SYSTEM, To::Out, Config::new(RATE, 2, Fmt::S32), Source::Live(p)).ok()?;
         e.hold(id, true);
+        e.calm(id);
         Some(id)
     })??;
     s.songs.push((id, want));

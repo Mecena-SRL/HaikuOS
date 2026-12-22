@@ -56,7 +56,7 @@ Regole di flusso:
 | Dischi dietro il canale: IDE, AHCI, NVMe (`MkBlock`), letture/scritture per concessione | `x86/kernel/src/blkdev.rs` | `test-storage.sh` verde, prestazioni invariate **da verificare** su hardware |
 | Audio: motore unico nell'interrupt del timer, chi suona scrive in un tubo e non tocca la scheda | `haudio/`, `x86/kernel/src/snd.rs` | `test-audio.sh`, `test-voce.sh`: suono registrato |
 | Quota di banda per driver (`set_budget`, `new_period`, `QUOTA_ERR`) e contatori per `Usage` | `mk/src/chan.rs` | test host |
-| CPU dietro il canale: un microkernel per pacchetto (`CpuMk`), federazione nel monolite per due o più processori (NUMA, P/E, SMT, guasti) che sceglie anche i core delle app, catalogo da Linux v7.4 e XNU | `cpu/`, `x86/kernel/src/cpumk.rs`, `arm64/src/cpumk.rs`, [cpu-microkernel.md](cpu-microkernel.md) | 26 test host; `x86/scripts/test-cpu.sh` (5 macchine, fino a 4 socket) e `arm64/scripts/test-cpu.sh` (4 macchine) verdi in QEMU |
+| CPU dietro il canale: un microkernel per pacchetto (`CpuMk`), federazione nel monolite per due o più processori (NUMA, P/E, SMT, guasti) che sceglie i core delle app e un organizzatore che sposta i thread mentre girano, catalogo da Linux v7.4 e XNU | `cpu/`, `x86/kernel/src/cpumk.rs`, `arm64/src/cpumk.rs`, [cpu-microkernel.md](cpu-microkernel.md) | 36 test host; `x86/scripts/test-cpu.sh` (5 macchine, fino a 4 socket) e `arm64/scripts/test-cpu.sh` (4 macchine) verdi in QEMU |
 | Autoconfigurazione: RAM ARM64 dal device tree, VRAM x86 dal registro della scheda | `mk/src/fdt.rs`, `arm64/src/main.rs`, `x86/kernel/src/fb.rs` | QEMU: 128/512 MB, VRAM 64 MB |
 | Prova del canale all'avvio (code, guasti, watchdog, isolamento) | `mk/src/selftest.rs` | verde in QEMU x86-64 e ARM64 |
 | Monolite simulato: registro, quote, allowlist messaggi | `sim/src/lib.rs` (`Monolith`) | fatto, testato in simulatore |
@@ -64,6 +64,8 @@ Regole di flusso:
 | GPU: lingua dei programmi, contratto dei driver, scheda di riferimento | `hgpu/`, [gpu-api.md](gpu-api.md), [gpu-driver.md](gpu-driver.md) | fatto |
 | Driver virtio-gpu dietro il contratto | `gpudrv/src/virtio.rs`, [virtio-gpu.md](virtio-gpu.md) | QEMU 2D e virgl |
 | Driver Intel dall'8ª all'11ª generazione | `gpudrv/src/intel.rs`, `x86/kernel/src/igpu.rs`, [gpu-intel.md](gpu-intel.md) | scheda finta di 12 modelli. Mai su una scheda vera |
+| Driver AMD Navi 10, 12 e 14, firmware nella sandbox | `gpudrv/src/amd.rs`, `x86/kernel/src/agpu.rs`, [gpu-amd.md](gpu-amd.md) | scheda finta di 5 modelli, coi firmware veri. Mai su una scheda vera |
+| Driver NVIDIA GTX 1060, firmware nella sandbox | `gpudrv/src/nvidia.rs`, `x86/kernel/src/nvgpu.rs`, [gpu-nvidia.md](gpu-nvidia.md) | scheda finta di 3 modelli, coi firmware veri. Mai su una scheda vera |
 | Rete: schede (virtio-net, e1000, USB CDC-ECM), `smoltcp` nel kernel, NAT, WireGuard | `net/`, `nic.rs`, `router/`, `wg/`, `docs/rete-architettura.md` | provati in QEMU; **non ancora driver separati dal kernel** |
 | Processi: tabella fissa, messaggi a 64 byte solo tramite monolite | `docs/process-management.md`, `sim/src/process.rs` | simulato |
 

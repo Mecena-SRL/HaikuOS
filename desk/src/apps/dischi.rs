@@ -11,6 +11,8 @@ use super::mini::Hits;
 use crate::app::*;
 use crate::fs::Fs;
 use crate::geom::*;
+use crate::gruppo::{self, Fine, Riga};
+use crate::elenco::Colonne;
 use crate::icons::{draw_sym, Sym};
 use crate::input::{Key, Mods};
 use crate::lato::{El, Lato, Segno, Voce};
@@ -27,7 +29,7 @@ use haiku_disks::smart::{verdict, Level, Smart};
 use haiku_disks::app::{Action, App as Model, Dialog, Disk, Field, Mode, Row, Tool, FORMATS};
 use haiku_disks::gpt::Kind;
 use haiku_disks::ops::{self, human, View};
-use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection};
+use haiku_disks::pool::{Health, PoolInfo, PoolReq, Protection, Seal, WorkKind};
 use haiku_disks::probe::Fs as Kfs;
 use haiku_disks::sector::SECTOR;
 
@@ -47,8 +49,14 @@ pub struct Host {
     pub replace_disk: fn(usize, usize, haiku_disks::gpt::Guid) -> Result<String, String>,
     /// Cambia la protezione di un volume: nome, copie, parità.
     pub protect: fn(&str, u8, u8) -> Result<(), String>,
-    /// Toglie dal pool il disco `n` (i dati passano sugli altri).
+    /// Limite e spazio garantito di un volume, in byte: nome, limite, garantito.
+    pub limits: fn(&str, u64, u64) -> Result<(), String>,
+    /// Il volume ignora (vero) o distingue le maiuscole nei nomi dei file.
+    pub names: fn(&str, bool) -> Result<(), String>,
+    /// Toglie dal pool il disco `n` (i dati passano sugli altri, in sottofondo).
     pub remove_disk: fn(usize) -> Result<(), String>,
+    /// Il disco che sta uscendo resta nel pool.
+    pub keep_disk: fn() -> Result<(), String>,
     /// Comincia la verifica del pool, che va avanti in sottofondo.
     pub check: fn() -> Result<String, String>,
 }
@@ -80,6 +88,10 @@ pub const DEVR: u16 = 680; // 680..=743
 pub const ADDD: u16 = 172;
 /// Cambia la protezione del volume scelto.
 pub const PROT: u16 = 173;
+/// Limite e spazio garantito del volume scelto.
+pub const LIMS: u16 = 174;
+/// Ignora o distingue le maiuscole nel volume scelto.
+pub const NAMES: u16 = 175;
 /// Finestre di dialogo.
 pub const D_OK: u16 = 800;
 pub const D_NO: u16 = 801;
@@ -230,6 +242,8 @@ pub struct Dischi {
     /// Quando è comparso l'ultimo messaggio di riuscita (gli errori restano).
     said: Option<u32>,
     fascia: Option<Fascia>,
+    /// Le colonne delle partizioni.
+    colonne: Colonne,
     /// L'area da tenere in vista dopo una scelta con le frecce.
     reveal: Option<u16>,
     /// Nella finestra di dialogo: quale riga (taglia, scelta o campo) ha il fuoco, tra quelle che ne hanno.
@@ -246,7 +260,7 @@ impl Default for Dischi {
 
 impl Dischi {
     pub fn new() -> Dischi {
-        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, fascia: None, reveal: None, dfocus: 0, seen: 0 }
+        Dischi { m: None, list: true, wide: true, lato: true, scroll: 0, total: 0, view: Rect::new(0, 0, 0, 0), hits: Hits::default(), barra: Lato::default(), slider: None, sliding: false, said: None, fascia: None, colonne: Colonne::new(&[320, 150, 140, 140, 250]), reveal: None, dfocus: 0, seen: 0 }
     }
 
     /// Finestra stretta: si vede l'elenco dei dispositivi, non la pagina di uno.
@@ -327,14 +341,40 @@ impl Dischi {
                     let r = (h.protect)(&name, copies, parity);
                     m.reload((h.disks)(), (h.pool)());
                     m.status = Some(match r {
-                        Ok(()) => (format!("«{name}»: {}", nm(&protection.name())), false),
+                        Ok(()) => (format!("«{name}» {} {}", say("cambia in sottofondo e puoi continuare a lavorare:", "is changing in the background, you can keep working:"), nm(&protection.name())), false),
                         Err(e) => (format!("{}: {e}", say("Protezione non cambiata", "Protection not changed")), true),
+                    });
+                }
+                PoolReq::Limits { name, quota, reserve } => {
+                    let r = (h.limits)(&name, quota, reserve);
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(()) => (format!("«{name}»: {}", say("spazio cambiato", "space changed")), false),
+                        Err(e) => (format!("{}: {e}", say("Spazio non cambiato", "Space not changed")), true),
+                    });
+                }
+                PoolReq::Names { name, nocase } => {
+                    let r = (h.names)(&name, nocase);
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(()) if nocase => (format!("«{name}» {}", say("ora ignora le maiuscole nei nomi", "now ignores case in names")), false),
+                        Ok(()) => (format!("«{name}» {}", say("ora distingue le maiuscole nei nomi", "now tells case apart in names")), false),
+                        Err(e) => (format!("{}: {e}", say("Nomi non cambiati", "Names not changed")), true),
+                    });
+                }
+                PoolReq::KeepDisk => {
+                    let r = (h.keep_disk)();
+                    m.pool = (h.pool)();
+                    m.status = Some(match r {
+                        Ok(()) => (say("Il disco resta nel pool", "The disk stays in the pool").into(), false),
+                        Err(e) => (e, true),
                     });
                 }
                 PoolReq::RemoveDisk(n) => {
                     let r = (h.remove_disk)(n);
                     m.reload((h.disks)(), (h.pool)());
                     m.status = Some(match r {
+                        Ok(()) if m.pool.leaving() => (say("Il disco sta uscendo dal pool, puoi continuare a lavorare", "The disk is leaving the pool, you can keep working").into(), false),
                         Ok(()) => (format!("{} {} {}", say("Disco tolto dal pool: ora", "Disk removed from the pool: now"), m.pool.working(), if m.pool.working() == 1 { say("disco", "disk") } else { say("dischi", "disks") }), false),
                         Err(e) => (format!("{}: {e}", say("Non tolto dal pool", "Not removed from the pool")), true),
                     });
@@ -416,6 +456,8 @@ impl Dischi {
             DEVR..=743 => self.send(Action::SelectDev((id - DEVR) as usize)),
             ADDD => self.send(Action::AddDisk),
             PROT => self.send(Action::Protect),
+            LIMS => self.send(Action::Limits),
+            NAMES => self.send(Action::Names),
             D_OK => self.send(Action::Ok),
             D_NO => self.send(Action::Cancel),
             D_KIND => self.send(Action::NextKind),
@@ -447,28 +489,6 @@ impl Dischi {
     }
 
     /// Una riga di dispositivo; `pill`: la scelta è una pillola d'accento (isola) e non un velo.
-    fn dev_row(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, row: &(String, String, u32, Sym, bool), sel: bool, id: u16, pill: bool) {
-        let th = *cx.th;
-        let fg = if pill { ui::riga(p, r, sel, false, &th) } else { th.text };
-        let k = r.h - 12;
-        let t = Rect::new(r.x + 8, r.y + 6, k, k);
-        p.rrect(t, k / 3, rgb(row.2));
-        draw_sym(p, cx.icons, row.3, t.inset(k / 5), rgb(0xFFFFFF));
-        let x = t.r() + 10;
-        let w = r.r() - x - if pill { 8 } else { 28 };
-        raw(p, x, r.y + 6, th.fs, &row.0, fg, w, Weight::Regular);
-        let sub = if sel && pill { fg } else if row.4 { th.red } else { th.text2 };
-        raw(p, x, r.y + 8 + th.fs * 5 / 4, th.fs_small, &row.1, sub, w, Weight::Regular);
-        if !pill {
-            draw_sym(p, cx.icons, Sym::Forward, Rect::new(r.r() - 24, r.cy() - 8, 16, 16), th.text3);
-        }
-        self.hits.area(r, id);
-    }
-
-    fn row_h(th: &Theme) -> i32 {
-        th.fs * 5 / 2 + 14
-    }
-
     /// Barra laterale (isola): i dischi e il pool.
     fn side(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, m: &Model) {
         let th = *cx.th;
@@ -491,18 +511,13 @@ impl Dischi {
     fn draw_list(&mut self, cx: &mut Ctx, p: &mut Painter, area: Rect, mut y: i32, m: &Model) -> i32 {
         let th = *cx.th;
         let rows = Self::devices(m);
-        let rh = Self::row_h(&th) + 4;
-        let g = Rect::new(area.x, y, area.w, rh * rows.len() as i32);
-        ui::group(p, g, &th);
         let last = rows.len() - 1;
-        for (i, row) in rows.iter().enumerate() {
-            let rr = Rect::new(g.x, g.y + i as i32 * rh, g.w, rh);
-            if i > 0 {
-                p.fill(Rect::new(rr.x + 14, rr.y, rr.w - 28, 1), th.sep);
-            }
-            self.dev_row(cx, p, rr, row, false, if i == last { POOL } else { DISK + i as u16 }, false);
+        let v: Vec<Riga> = rows.iter().map(|r| Riga::new(&r.0, &r.1).vera().segno(Segno::Tessera(r.3, rgb(r.2))).punto(r.4.then_some(th.red)).fine(Fine::Freccia).scelta(false)).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, if i == last { POOL } else { DISK + i as u16 });
         }
-        y += g.h + 12;
+        y = sotto - 6;
         if m.disks.is_empty() {
             let msg = say("Nessun disco: collega un disco o una chiavetta e compare qui.", "No disk: plug in a disk or a USB stick and it shows up here.");
             for l in ui::a_capo(p, th.fs_small, msg, area.w) {
@@ -629,58 +644,54 @@ impl Dischi {
         // Elenco (senza partizioni la mappa dice già tutto).
         if !rows.is_empty() {
             let narrow = area.w < 520;
-            let rh = if narrow { th.fs * 5 / 2 + 12 } else { th.row_h + 10 };
-            let g = Rect::new(area.x, y, area.w, rh * rows.len().max(1) as i32 + if narrow { 8 } else { th.fs_small * 2 + 8 });
-            ui::group(p, g, &th);
             let changed = |r: &Row| match r {
                 Row::Part(g) => d.view.part(*g) != pv.part(*g) || d.view.vols.get(g) != pv.vols.get(g),
                 Row::Free(..) => false,
             };
-            // Colonne (finestra larga): nome, file system, dimensione, occupato, tipo.
-            let (cw, cf, cs, cu) = (g.w * 30 / 100, g.w * 14 / 100, g.w * 13 / 100, g.w * 13 / 100);
-            let mut ry = g.y + 4;
-            if !narrow {
-                let x = g.x + 36;
-                for (dx, name) in [(0, "Nome"), (cw, "File system"), (cw + cf, "Dimensione"), (cw + cf + cs, "Occupato"), (cw + cf + cs + cu, "Tipo")] {
-                    p.text_fit(x + dx, g.y + 8, th.fs_small, name, th.text3, g.w - 40 - dx, Weight::Regular);
+            let colore = |f: &Info| rgb(f.fs.as_ref().map(fs_rgb).unwrap_or(0xC9CCD3));
+            let testi = |f: &Info| (f.fs.as_ref().map(|f| nm(f.name())).unwrap_or_else(|| "—".into()), f.used.map(human).unwrap_or_else(|| "—".into()));
+            if narrow {
+                let v: Vec<Riga> = rows.iter().enumerate().map(|(i, r)| {
+                    let inf = info(&pv, r);
+                    let (fsn, used) = testi(&inf);
+                    let nota = if inf.fs.is_some() { format!("{fsn} · {} · {used}", human(inf.bytes)) } else { human(inf.bytes) };
+                    Riga::new(inf.name.clone(), nota).vera().segno(Segno::Punto(colore(&inf))).punto(changed(r).then_some(th.accent)).scelta(i == m.row)
+                }).collect();
+                let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+                for (i, z) in zone.iter().enumerate() {
+                    self.hits.area(z.0, ROW + i as u16);
                 }
-                ry += th.fs_small * 2;
-            }
-            for (i, r) in rows.iter().enumerate() {
-                let rr = Rect::new(g.x + 4, ry, g.w - 8, rh);
-                let on = i == m.row;
-                let fg = ui::riga(p, rr, on, false, &th);
-                let inf = info(&pv, r);
-                let sw = (rr.h / 3).max(8);
-                p.rrect(Rect::new(rr.x + 10, rr.cy() - sw / 2, sw, sw), 3, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0xC9CCD3)));
-                let x = rr.x + 10 + sw + 10;
-                let sub = if on { fg } else { th.text2 };
-                let used = inf.used.map(human).unwrap_or_else(|| "—".into());
-                let fsn = inf.fs.as_ref().map(|f| nm(f.name())).unwrap_or_else(|| "—".into());
-                if narrow {
-                    raw(p, x, rr.y + 5, th.fs, &inf.name, fg, rr.r() - x - 8, Weight::Regular);
-                    let l = format!("{} · {} · {}", fsn, human(inf.bytes), used);
-                    raw(p, x, rr.y + 7 + th.fs * 5 / 4, th.fs_small, &l, sub, rr.r() - x - 8, Weight::Regular);
-                } else {
-                    let tx = ty(rr, th.fs);
-                    raw(p, x, tx, th.fs, &inf.name, fg, cw - 40, Weight::Regular);
+                y = sotto - 4;
+            } else {
+                let rh = th.row_h + 10;
+                let g = Rect::new(area.x, y, area.w, rh * rows.len() as i32 + th.fs_small * 2 + 8);
+                ui::group(p, g, &th);
+                let testa = Rect::new(g.x + 4, g.y + 2, g.w - 8, th.fs_small * 2);
+                let celle = self.colonne.testa(p, cx.icons, testa, &[("Nome", false), ("File system", false), ("Dimensione", true), ("Occupato", true), ("Tipo", false)], None, &th);
+                let mut ry = g.y + 4 + th.fs_small * 2;
+                for (i, r) in rows.iter().enumerate() {
+                    let rr = Rect::new(g.x + 4, ry, g.w - 8, rh);
+                    let caldo = p.tocco(rr) > 0;
+                    ui::scelta(p, rr, &th, i == m.row, !p.dietro, caldo);
+                    let inf = info(&pv, r);
+                    let sw = (rr.h / 3).max(8);
+                    p.rrect(Rect::new(rr.x + 10, rr.cy() - sw / 2, sw, sw), 3, colore(&inf));
+                    let x = rr.x + 10 + sw + 10;
+                    let (fsn, used) = testi(&inf);
+                    let fine = celle[0].r();
+                    raw(p, x, ty(rr, th.fs), th.fs, &inf.name, th.text, fine - x - 20, Weight::Regular);
                     if changed(r) {
-                        let w = p.text_w(th.fs, &inf.name).min(cw - 52);
-                        dot(p, x + w + 10, rr.cy(), if on { fg } else { th.accent });
+                        let w = p.text_w(th.fs, &inf.name).min(fine - x - 20);
+                        dot(p, x + w + 10, rr.cy(), th.accent);
                     }
-                    let x0 = g.x + 36;
-                    raw(p, x0 + cw, tx, th.fs, &fsn, sub, cf - 6, Weight::Regular);
-                    raw(p, x0 + cw + cf, tx, th.fs, &human(inf.bytes), sub, cs - 6, Weight::Regular);
-                    raw(p, x0 + cw + cf + cs, tx, th.fs, &used, sub, cu - 6, Weight::Regular);
-                    raw(p, x0 + cw + cf + cs + cu, tx, th.fs, &inf.kind, sub, g.r() - (x0 + cw + cf + cs + cu) - 10, Weight::Regular);
+                    for (c, (t, destra)) in celle[1..].iter().zip([(fsn, false), (human(inf.bytes), true), (used, true), (inf.kind.clone(), false)]) {
+                        Colonne::dato(p, Rect { y: rr.y, h: rr.h, ..*c }, th.fs, &t, th.text2, destra);
+                    }
+                    self.hits.area(rr, ROW + i as u16);
+                    ry += rh;
                 }
-                if narrow && changed(r) {
-                    dot(p, rr.r() - 14, rr.cy(), if on { fg } else { th.accent });
-                }
-                self.hits.area(rr, ROW + i as u16);
-                ry += rh;
+                y = g.b() + 14;
             }
-            y = g.b() + 14;
         }
         // Dettagli della scelta.
         if let Some(r) = sel {
@@ -770,9 +781,7 @@ impl Dischi {
         let mut cy = g.y + th.fs * 2 + 18;
         if let Some(u) = inf.used {
             let bar = Rect::new(g.x + 14, cy, g.w - 28, 6);
-            p.rrect(bar, 3, th.sep);
-            let w = (bar.w as u64 * u.min(inf.bytes) / inf.bytes.max(1)) as i32;
-            p.rrect(Rect::new(bar.x, bar.y, w.max(6), 6), 3, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0x7A7F8C)));
+            ui::avanza(p, bar, (u.min(inf.bytes) as u128 * 1000 / inf.bytes.max(1) as u128) as i32, rgb(inf.fs.as_ref().map(fs_rgb).unwrap_or(0x7A7F8C)), th);
             let t = format!("{} {} {} {} ({}%)", say("Occupato", "Used"), human(u), say("su", "of"), human(inf.bytes), u * 100 / inf.bytes.max(1));
             p.text(g.x + 14, cy + 10, th.fs_small, &t, th.text2);
             cy += th.fs_small * 2 + 6;
@@ -857,13 +866,22 @@ impl Dischi {
         y += th.fs * 2 + 8;
         if let Some(w) = pl.work {
             // Lavoro in sottofondo: cosa fa e a che punto è.
-            let l = format!("{} · {}%", if w.rebuild { say("Un disco si ricostruisce, puoi continuare a lavorare", "A disk is being rebuilt, you can keep working") } else { say("Verifica in corso", "Check in progress") }, w.percent);
+            let l = match w.kind {
+                WorkKind::Leave => say("Un disco sta uscendo, puoi continuare a lavorare", "A disk is leaving, you can keep working").to_string(),
+                WorkKind::Rebuild => say("Un disco si ricostruisce, puoi continuare a lavorare", "A disk is being rebuilt, you can keep working").to_string(),
+                WorkKind::Check => say("Verifica in corso", "Check in progress").to_string(),
+                WorkKind::Protect => match pl.vols.iter().find_map(|v| v.to.map(|t| (v, t))) {
+                    Some((v, t)) => format!("«{}»: {} → {}", nm(&v.name), nm(&v.protection.name()), nm(&t.name())),
+                    None => say("La protezione di un volume sta cambiando", "A volume's protection is changing").to_string(),
+                },
+            };
+            let l = format!("{l} · {}%", w.percent);
             p.text_fit(area.x, y, th.fs, &l, th.text, area.w, Weight::Regular);
             y += th.fs * 3 / 2 + 4;
-            p.rrect(Rect::new(area.x, y, area.w, 6), 3, th.sep);
-            p.rrect(Rect::new(area.x, y, (area.w * w.percent as i32 / 100).max(6), 6), 3, th.accent);
+            ui::avanza(p, Rect::new(area.x, y, area.w, 6), w.percent as i32 * 10, th.accent, &th);
             y += 20;
         }
+        let stays = pl.devs.get(m.dev).is_some_and(|d| d.leaving);
         let two = pl.devs.get(m.dev).is_some_and(|d| d.spare || d.failed || pl.working() >= 2);
         y = self.buttons(
             p,
@@ -873,76 +891,69 @@ impl Dischi {
             &[
                 (say("Nuovo volume", "New volume"), true, false, TOOL + 1),
                 (if m.replacing().is_some() { say("Sostituisci il disco", "Replace the disk") } else { say("Aggiungi un disco", "Add a disk") }, !m.pool_candidates().is_empty(), false, ADDD),
-                (say("Togli dal pool", "Remove from pool"), two, true, TOOL + 2),
+                if stays { (say("Tieni nel pool", "Keep in pool"), true, false, TOOL + 2) } else { (say("Togli dal pool", "Remove from pool"), two && !pl.leaving(), true, TOOL + 2) },
                 (say("Protezione", "Protection"), pl.failed() == 0 && pl.vols.get(m.vol).is_some(), false, PROT),
                 (say("Verifica", "Check"), pl.work.is_none(), false, TOOL + 5),
             ],
         );
         // Dischi del pool: si sceglie quello da togliere.
-        ui::occhiello(p, area.x + 4, y, area.w, say("Dischi del pool", "Pool disks"), &th);
-        y += th.fs_small * 2;
-        let rh = th.row_h + 10;
-        let g = Rect::new(area.x, y, area.w, rh * pl.devs.len() as i32 + 8);
-        ui::group(p, g, &th);
-        for (i, d) in pl.devs.iter().enumerate() {
-            let rr = Rect::new(g.x + 4, g.y + 4 + i as i32 * rh, g.w - 8, rh);
-            let on = i == m.dev && pl.devs.len() > 1;
-            let fg = ui::riga(p, rr, on, false, &th);
-            let t = Rect::new(rr.x + 8, rr.cy() - 11, 22, 22);
-            p.rrect(t, 7, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }));
-            draw_sym(p, cx.icons, Sym::Disk, t.inset(4), rgb(0xFFFFFF));
-            raw(p, t.r() + 10, ty(rr, th.fs), th.fs, &d.name, if on { fg } else if d.failed { th.red } else { th.text }, rr.w * 6 / 10, Weight::Regular);
+        y = gruppo::titolo(p, area.x, y, area.w, say("Dischi del pool", "Pool disks"), &th);
+        let v: Vec<Riga> = pl.devs.iter().enumerate().map(|(i, d)| {
             let st = format!("{} · {}", human(d.bytes), match d {
+                _ if d.leaving => say("sta uscendo", "leaving"),
                 _ if d.failed => say("manca", "missing"),
                 _ if d.spare => say("di scorta", "spare"),
                 _ if d.rebuilding => say("si ricostruisce", "rebuilding"),
                 _ => say("sano", "healthy"),
             });
-            let w = p.text_w(th.fs_small, &st);
-            p.text(rr.r() - 12 - w, ty(rr, th.fs_small), th.fs_small, &st, if on { fg } else if d.failed { th.red } else { th.text2 });
-            self.hits.area(rr, DEVR + i as u16);
+            Riga::dato(&d.name, st).vera().segno(Segno::Tessera(Sym::Disk, rgb(if d.failed { 0xC03A20 } else { 0x7A7F8C }))).tinta(d.failed.then_some(th.red)).scelta(i == m.dev && pl.devs.len() > 1)
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, DEVR + i as u16);
         }
-        y = g.b() + 14;
         // Volumi.
-        ui::occhiello(p, area.x + 4, y, area.w, say("Volumi", "Volumes"), &th);
-        y += th.fs_small * 2;
+        y = gruppo::titolo(p, area.x, sotto, area.w, say("Volumi", "Volumes"), &th);
         if pl.vols.is_empty() {
             p.text(area.x + 4, y, th.fs, say("Nessun volume: creane uno con «Nuovo volume».", "No volume: create one with “New volume”."), th.text3);
             return y + th.fs * 2;
         }
-        let g = Rect::new(area.x, y, area.w, rh * pl.vols.len() as i32 + 8);
-        ui::group(p, g, &th);
-        for (i, v) in pl.vols.iter().enumerate() {
-            let rr = Rect::new(g.x + 4, g.y + 4 + i as i32 * rh, g.w - 8, rh);
-            let on = i == m.vol;
-            let fg = ui::riga(p, rr, on, false, &th);
-            let warn = v.protection.tolerates() == 0;
-            let tx = ty(rr, th.fs);
-            let sw = (rr.w * 34 / 100).max(60);
-            raw(p, rr.x + 12, tx, th.fs, &v.name, fg, sw - 16, Weight::Regular);
-            let pc = if on { fg } else if warn { th.red } else { th.text2 };
-            if rr.w >= 400 {
-                raw(p, rr.x + 12 + sw, tx, th.fs, &nm(&v.protection.name()), pc, rr.w * 28 / 100, Weight::Regular);
-                let usable = human(pl.usable(v.protection));
-                raw(p, rr.x + 12 + sw + rr.w * 28 / 100, tx, th.fs, &usable, if on { fg } else { th.text2 }, rr.w * 16 / 100, Weight::Regular);
-            } else {
-                raw(p, rr.x + 12 + sw, tx, th.fs_small, &nm(&v.protection.name()), pc, rr.r() - rr.x - 24 - sw, Weight::Regular);
-            }
+        let v: Vec<Riga> = pl.vols.iter().enumerate().map(|(i, v)| {
             let used = if v.locked { say("Bloccato", "Locked").to_string() } else { v.used.map(human).unwrap_or_else(|| "—".into()) };
-            let w = p.text_w(th.fs, &used);
-            if v.locked {
-                draw_sym(p, cx.icons, Sym::Lock, Rect::new(rr.r() - 12 - w - 20, rr.cy() - 8, 16, 16), if on { fg } else { th.text3 });
-            }
-            p.text(rr.r() - 12 - w, tx, th.fs, &used, if on { fg } else { th.text2 });
-            self.hits.area(rr, VOLR + i as u16);
+            let used = if v.quota > 0 && !v.locked { format!("{used} {} {}", say("di", "of"), human(v.quota)) } else { used };
+            let nota = format!("{} · {}", nm(&v.protection.name()), human(pl.usable(v.protection)));
+            Riga::new(&v.name, nota).vera().punto((v.protection.tolerates() == 0).then_some(th.red)).fine(Fine::Dato(used.into())).scelta(i == m.vol)
+        }).collect();
+        let (zone, sotto) = gruppo::righe(p, cx.icons, (area.x, y, area.w), &v, &th);
+        for (i, z) in zone.iter().enumerate() {
+            self.hits.area(z.0, VOLR + i as u16);
         }
-        y = g.b() + 14;
+        y = sotto - 4;
         if let Some(v) = pl.vols.get(m.vol) {
             let usado = v.used.map(human).unwrap_or_else(|| say("non noto", "unknown").to_string());
             let l1 = v.protection.explain(pl.working());
             let l2 = format!("{} {} · {} {}", say("Spazio utile circa", "Usable space about"), human(pl.usable(v.protection)), say("usato", "used"), usado);
+            let l3 = match (v.quota, v.reserve) {
+                (0, 0) => String::new(),
+                (q, 0) => format!("{} {}", say("Limite", "Limit"), human(q)),
+                (0, r) => format!("{} {}", say("Spazio garantito", "Guaranteed space"), human(r)),
+                (q, r) => format!("{} {} · {} {}", say("Limite", "Limit"), human(q), say("spazio garantito", "guaranteed space"), human(r)),
+            };
             let mut ls = ui::a_capo(p, th.fs, &l1, area.w - 28);
             ls.extend(ui::a_capo(p, th.fs, &l2, area.w - 28));
+            if !l3.is_empty() {
+                ls.extend(ui::a_capo(p, th.fs, &l3, area.w - 28));
+            }
+            if let Some(t) = match v.seal {
+                Seal::Good(b) if crate::lang::get() == crate::lang::Lang::En => Some(format!("Sealed: build {b}, valid signature. Read only")),
+                Seal::Bad => Some(say("Il sigillo non torna: il volume resta chiuso", "The seal does not match: the volume stays closed").into()),
+                s => s.text(),
+            } {
+                ls.extend(ui::a_capo(p, th.fs, &t, area.w - 28));
+            }
+            if v.nocase {
+                ls.extend(ui::a_capo(p, th.fs, say("I nomi dei file non distinguono le maiuscole", "File names ignore case"), area.w - 28));
+            }
             let h = ls.len() as i32 * th.fs * 3 / 2 + th.fs * 2 + 14;
             let g = Rect::new(area.x, y, area.w, h);
             ui::group(p, g, &th);
@@ -952,7 +963,7 @@ impl Dischi {
                 raw(p, g.x + 14, ly, th.fs, l, th.text2, g.w - 28, Weight::Regular);
                 ly += th.fs * 3 / 2;
             }
-            y = g.b() + 14;
+            y = self.buttons(p, &th, area, g.b() + 10, &[(say("Limite e spazio garantito", "Limit and guaranteed space"), !v.locked, false, LIMS), (if v.nocase { say("Distingui le maiuscole", "Tell case apart") } else { say("Ignora le maiuscole", "Ignore case") }, !v.locked && v.seal == Seal::No, false, NAMES)]);
         }
         let risk = pl.at_risk();
         if !risk.is_empty() {
@@ -1014,10 +1025,36 @@ impl Dischi {
                 alloc::vec![
                     Ln::Pick("Protezione", nm(&Protection::ALL[*prot].name()), D_PROT),
                     Ln::Note(Protection::ALL[*prot].explain(m.pool.working()), Protection::ALL[*prot].tolerates() == 0),
-                    Ln::Note(say("Vale per tutto il volume, file già scritti compresi. Può volerci un po'.", "It covers the whole volume, existing files included. It may take a while.").into(), false),
+                    Ln::Note(say("Vale per tutto il volume, file già scritti compresi. Va avanti in sottofondo.", "It covers the whole volume, existing files included. It runs in the background.").into(), false),
                 ],
                 "Cambia",
             ),
+            Dialog::Limits { name, quota, reserve } => {
+                let v = |b: u64| if b == 0 { say("Nessuno", "None").to_string() } else { human(b) };
+                let used = m.pool.vols.iter().find(|v| v.name == *name).and_then(|v| v.used).unwrap_or(0);
+                let mut l = alloc::vec![Ln::Pick("Spazio garantito", v(*reserve), D_PROT)];
+                if name == haiku_disks::pool::SYSTEM {
+                    l.push(Ln::Note(say("Gli altri volumi non possono prenderlo: il sistema lo trova sempre.", "Other volumes cannot take it: the system will always find it.").into(), false));
+                } else {
+                    l.insert(0, Ln::Pick("Limite", v(*quota), D_FMT));
+                    l.push(if *quota > 0 && *quota < used {
+                        Ln::Note(say("Il volume ha già di più: potrai solo cancellare finché non rientra. Non si perde niente.", "The volume already holds more: you can only delete until it fits. Nothing is lost.").into(), true)
+                    } else {
+                        Ln::Note(say("Oltre il limite il volume non cresce. Lo spazio garantito non lo prende nessun altro volume. Copie, parità e snapshot non contano.", "The volume does not grow past the limit. No other volume can take the guaranteed space. Copies, parity and snapshots do not count.").into(), false)
+                    });
+                }
+                (format!("{} «{name}»", say("Spazio di", "Space of")), l, "Cambia")
+            }
+            Dialog::Names { name, on } => {
+                let mut l = alloc::vec![
+                    Ln::Note(if *on { say("«Foto» e «foto» diventano lo stesso nome, come su Windows e Mac.", "“Photo” and “photo” become the same name, as on Windows and Mac.") } else { say("«Foto» e «foto» tornano a essere due nomi diversi.", "“Photo” and “photo” go back to being two different names.") }.into(), false),
+                    Ln::Note(say("Vale anche per i file già scritti. I nomi restano scritti come sono.", "It covers existing files too. Names stay written as they are.").into(), false),
+                ];
+                if *on {
+                    l.push(Ln::Note(say("Alcuni programmi Linux usano due nomi che cambiano solo per le maiuscole: qui non potranno.", "Some Linux programs use two names that differ only in case: they will not be able to here.").into(), false));
+                }
+                (format!("{} «{name}»", say("Nomi di", "Names of")), l, if *on { "Ignora" } else { "Distingui" })
+            }
             Dialog::AddDisk { choices, pick, replace: Some(n), .. } => (
                 format!("{} «{}»", say("Sostituisci", "Replace"), m.pool.devs.get(*n).map(|d| d.name.as_str()).unwrap_or("")),
                 alloc::vec![
@@ -1098,9 +1135,7 @@ impl Dischi {
         }
         let h = (head + foot + body.iter().map(|(l, wr)| height(l, wr.len())).sum::<i32>()).min(r.h - 8);
         let sr = Rect::new(r.cx() - w / 2, r.cy() - h / 2, w, h);
-        p.shadow(sr, 12, 24, 6, rgba(0, 90));
-        p.rrect(sr, 12, th.window);
-        p.stroke(sr, 12, 1, th.sep);
+        ui::foglietto(p, sr, 14, &th);
         // Pulsanti: in fondo a destra, o in cima con il titolo in mezzo.
         let by = if top { sr.y + 8 } else { sr.b() - th.row_h - 16 };
         let mut left = sr.x + 18;
@@ -1223,6 +1258,7 @@ impl App for Dischi {
         let th = *cx.th;
         self.hits.clear();
         self.barra.togli();
+        self.colonne.via();
         self.slider = None;
         self.wide = r.w >= WIDE;
         self.view = r;
@@ -1293,7 +1329,7 @@ impl App for Dischi {
         }
         self.scroll = (self.scroll - d * 24).clamp(0, (self.total - self.view.h).max(0));
     }
-    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, c: u8, _m: Mods) {
         if let (Some(s), Some(&(_, D_SIZE))) = (self.slider, self.hits.0.iter().rev().find(|(r, _)| r.contains(x, y))) {
             self.sliding = true;
             self.send(Action::SizeAt(ui::slider_value(s.inset_xy(8, 6), x) as u32));
@@ -1301,15 +1337,22 @@ impl App for Dischi {
         }
         if let Some(id) = self.hits.at(x, y).or(self.barra.hit(x, y)) {
             self.act(id);
+        } else if self.m.as_ref().is_some_and(|m| m.dialog == Dialog::None) {
+            self.colonne.premi(x, y, c);
         }
     }
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        if self.colonne.sul_bordo(x, y) { Cursor::ResizeH } else { Cursor::Arrow }
+    }
     fn drag(&mut self, _cx: &mut Ctx, x: i32, _y: i32) {
+        self.colonne.tira(x);
         if let (true, Some(s)) = (self.sliding, self.slider) {
             self.send(Action::SizeAt(ui::slider_value(s.inset_xy(8, 6), x) as u32));
         }
     }
     fn up(&mut self, _cx: &mut Ctx, _x: i32, _y: i32) {
         self.sliding = false;
+        self.colonne.lascia();
     }
     fn key(&mut self, _cx: &mut Ctx, k: Key, mods: Mods) -> bool {
         let Some(m) = self.m.as_ref() else { return false };

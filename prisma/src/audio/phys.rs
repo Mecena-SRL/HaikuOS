@@ -789,7 +789,7 @@ pub const KITS: [(KitKind, &str); 5] = [(KitKind::Studio, "Studio"), (KitKind::B
 
 /// Pezzi della batteria: nota GM di riferimento, note coperte, lunghezza (s),
 /// giri di variazione, strati d'intensità.
-const PIECES: [(u8, u8, u8, f32, u8, u8); 18] = [
+const PIECES: [(u8, u8, u8, f32, u8, u8); 19] = [
     (36, 35, 36, 0.9, 3, 2),
     (37, 37, 37, 0.2, 2, 1),
     (38, 38, 38, 0.55, 3, 2),
@@ -808,6 +808,7 @@ const PIECES: [(u8, u8, u8, f32, u8, u8); 18] = [
     (51, 51, 51, 2.4, 2, 1),
     (53, 52, 53, 2.0, 1, 1),
     (56, 54, 57, 0.4, 1, 1),
+    (70, 69, 70, 0.16, 2, 1),
 ];
 
 /// Modi di una membrana circolare (rapporti di Bessel) con calo d'altezza iniziale.
@@ -862,6 +863,8 @@ fn metal(o: &mut [f32], rate: f32, rng: &mut Rng, lo: f32, hi: f32, n: usize, t6
 /// Un colpo di batteria: pezzo GM, intensità 0..1, variazione (seme).
 pub fn drum_hit(kit: KitKind, piece: u8, v: f32, seed: u32, rate: f32, len: f32) -> Vec<f32> {
     use KitKind::*;
+    // Lo shaker è il charleston a pedale, senza il pedale: non zittisce quello aperto.
+    let piece = if piece == 70 { 44 } else { piece };
     let mut o = vec![0.0f32; (len * rate) as usize];
     let mut rng = Rng(seed.wrapping_mul(0x2545_F491).wrapping_add(piece as u32 * 7919) | 1);
     let j = |r: &mut Rng, a: f32| 1.0 + r.f() * a;
@@ -968,9 +971,11 @@ pub fn drum_hit(kit: KitKind, piece: u8, v: f32, seed: u32, rate: f32, len: f32)
             noise(&mut o, rate, &mut rng, 2, 4000.0, 0.6, a, 1.3, 0.35);
         }
         51 => {
-            metal(&mut o, rate, &mut rng, 2400.0, 9000.0, 26, 2.6, 0.45);
-            metal(&mut o, rate, &mut rng, 520.0, 1300.0, 5, 1.8, 0.25);
-            noise(&mut o, rate, &mut rng, 2, 6000.0, 0.7, if brush { 0.01 } else { 0.0003 }, if brush { 0.3 } else { 0.03 }, 0.4);
+            // Fitto e in gran parte fruscio: con pochi modi lunghi, colpi vicini diventano un accordo fisso.
+            metal(&mut o, rate, &mut rng, 2600.0, 13000.0, 72, 0.9, 0.4);
+            metal(&mut o, rate, &mut rng, 480.0, 1500.0, 9, 0.7, 0.07);
+            noise(&mut o, rate, &mut rng, 1, 5200.0, 0.5, 0.004, 1.1, 0.1);
+            noise(&mut o, rate, &mut rng, 2, 6000.0, 0.7, if brush { 0.01 } else { 0.0003 }, if brush { 0.3 } else { 0.03 }, 0.5);
         }
         53 => {
             metal(&mut o, rate, &mut rng, 700.0, 2400.0, 7, 2.0, 0.8);
@@ -1003,7 +1008,8 @@ pub fn kit_bank(kit: KitKind, rate: u32) -> Vec<Sample> {
             for k in 0..rr {
                 let v = if layers == 1 { 0.85 } else { [0.5, 1.0][layer as usize] };
                 let x = drum_hit(kit, root, v, k as u32 * 31 + layer as u32 * 7 + kit as u32 * 101, rate as f32, len);
-                let peak = 0.85 * if layers > 1 && layer == 0 { 0.7 } else { 1.0 };
+                // Il ride batte sempre e sta sotto agli altri.
+                let peak = 0.85 * if layers > 1 && layer == 0 { 0.7 } else { 1.0 } * if root == 51 { 0.5 } else { 1.0 };
                 let mut s = Sample::new(to_pcm(&x, rate, peak), root);
                 (s.lo, s.hi) = (lo, hi);
                 if layers > 1 {

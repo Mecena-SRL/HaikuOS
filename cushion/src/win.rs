@@ -16,6 +16,7 @@ use super::*;
 use crate::sys::{le, pack};
 use alloc::collections::BTreeSet;
 use alloc::vec;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Indirizzi e stato di un processo Windows.
 #[derive(Clone, Default)]
@@ -31,6 +32,8 @@ pub(crate) struct Win {
     links: usize,
     /// Modelli dei dati per thread, uno per modulo che ne ha: indirizzo dei byte, quanti, zeri dopo.
     tls: Vec<(u64, u64, u64)>,
+    /// Dove si cercano le librerie: la cartella del programma, e quelle che ha aggiunto lui.
+    dirs: Vec<u64>,
     cmd: u64,
     /// La stessa in UTF-8, fatta alla prima richiesta.
     cmd_a: u64,
@@ -47,6 +50,8 @@ pub(crate) struct Win {
     fault: u64,
     /// Thread nati fermi (`CREATE_SUSPENDED`), con ingresso e argomento: aspettano `ResumeThread`.
     frozen: BTreeMap<i32, (u64, u64)>,
+    /// Com'è finito ogni thread, finché si ricorda (`ENDED`).
+    ended: BTreeMap<i32, u32>,
 }
 
 /// Le funzioni che ci sono, in ordine (`build.rs`).
@@ -60,6 +65,9 @@ const HEAD: u64 = 16;
 const MARK: u64 = 0x6861_696B_7520_6865;
 /// Pezzi liberi che si ricordano al massimo: stanno nella memoria del sistema, non del programma.
 const HOLES: usize = 1 << 19;
+const ENDED: usize = 1 << 12;
+/// Un indirizzo del web da aprire.
+const LINK: u64 = 2048;
 /// Byte di un passaggio, e di tutti.
 const STUB: u64 = 64;
 const STUBS: u64 = 4096 * STUB;
@@ -97,6 +105,8 @@ const BAD: u64 = u64::MAX;
 const THIS: u64 = u64::MAX - 1;
 /// `TEB`: ultimo errore.
 const LAST: u64 = 0x68;
+/// Oltre la fine del `TEB`: dove finisce la memoria del thread.
+const END: u64 = 2 * PAGE - 8;
 /// Pagina che Windows mostra a tutti i programmi: ore e versione. Alcuni (Go) la leggono da soli.
 const SHARED: u64 = 0x7FFE_0000;
 /// Versione che si dichiara: Windows 10 22H2.
@@ -105,7 +115,7 @@ const BUILD: u64 = 19045;
 const EPOCH: u64 = 116_444_736_000_000_000;
 
 /// Gli errori che `code` può dare, a parole.
-const MESSAGES: [(u32, &str); 16] = [
+const MESSAGES: [(u32, &str); 23] = [
     (2, "The system cannot find the file specified."),
     (3, "The system cannot find the path specified."),
     (4, "The system cannot open the file."),
@@ -122,6 +132,13 @@ const MESSAGES: [(u32, &str); 16] = [
     (10050, "A socket operation encountered a dead network."),
     (126, "The specified module could not be found."),
     (127, "The specified procedure could not be found."),
+    (995, "The operation was cancelled."),
+    (1225, "The remote computer refused the connection."),
+    (10013, "Network access is not allowed."),
+    (10054, "The connection was closed by the remote computer."),
+    (10060, "The connection timed out."),
+    (10061, "The remote computer refused the connection."),
+    (11001, "The host was not found."),
 ];
 
 fn filetime(ns: u64) -> u64 {
@@ -346,6 +363,16 @@ impl Win {
         mem::up(self.tls.iter().map(|t| (t.1 + t.2 + 63) & !63).sum::<u64>().max(1)).unwrap_or(PAGE)
     }
 
+    /// I dati per thread del modulo numero `i`, in `to`, per il thread di `teb`.
+    fn tls_fill(&self, mem: &mut Mem, teb: u64, i: usize, to: u64) -> Result<(), i64> {
+        let (at, n, _) = self.tls[i];
+        for o in (0..n).step_by(CHUNK as usize) {
+            let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
+            mem.write(to + o, &bytes)?;
+        }
+        mem.write(teb + 2 * PAGE + 8 * i as u64, &to.to_le_bytes())
+    }
+
     /// Stack, `TEB` e dati per thread; dà la CPU pronta a chiamare `entry(arg)`.
     fn thread(&mut self, mem: &mut Mem, pid: i32, tid: i32, entry: u64, arg: u64, stack: u64) -> Result<Cpu, i64> {
         let stack = mem::up(stack.clamp(1 << 20, 64 << 20)).ok_or(ENOMEM)?;
@@ -353,16 +380,11 @@ impl Win {
         let low = mem.free(len + PAGE, mem.top)? + PAGE;
         mem.map(low, len, R | W)?;
         let (top, teb, mut data) = (low + stack, low + stack, low + stack + 3 * PAGE);
-        let slot0 = teb + 2 * PAGE;
-        for (i, &(at, n, zeros)) in self.tls.iter().enumerate() {
-            for o in (0..n).step_by(CHUNK as usize) {
-                let bytes = mem.get(at + o, (n - o).min(CHUNK))?;
-                mem.write(data + o, &bytes)?;
-            }
-            mem.write(slot0 + 8 * i as u64, &data.to_le_bytes())?;
-            data += (n + zeros + 63) & !63;
+        for i in 0..self.tls.len() {
+            self.tls_fill(mem, teb, i, data)?;
+            data += (self.tls[i].1 + self.tls[i].2 + 63) & !63;
         }
-        for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, slot0), (0x60, self.peb)] {
+        for (o, v) in [(8, top), (0x10, low), (0x30, teb), (0x40, pid as u64), (0x48, tid as u64), (0x58, teb + 2 * PAGE), (0x60, self.peb), (END, low + len)] {
             mem.write(teb + o, &v.to_le_bytes())?;
         }
         // All'ingresso di una funzione rsp + 8 è multiplo di 16.
@@ -375,7 +397,46 @@ impl Win {
     }
 }
 
+/// Un nome senza la parte che dice per chi vale: qui i programmi sono tutti della stessa persona.
+fn bare(n: &str) -> &str {
+    n.strip_prefix("Global\\").or(n.strip_prefix("Local\\")).unwrap_or(n)
+}
+
 impl Session {
+    /// Quello che ha questo nome, se qualcuno lo tiene ancora.
+    fn named(&self, n: &str) -> Option<Obj> {
+        match self.known.get(bare(n))? {
+            Named::Event(c, auto) => Some(Obj::Event(c.upgrade()?, *auto)),
+            Named::Area(z, n) => Some(Obj::Area(z.upgrade()?, *n)),
+        }
+    }
+    /// Nella cartella `dir` sono cambiati i nomi (3) o il contenuto (0x1C) dei file.
+    pub(crate) fn stirred(&mut self, w: &World, dir: u64, what: u32) {
+        self.eyes.retain(|e| {
+            let Some(c) = e.3.upgrade() else { return false };
+            let mut d = dir;
+            while e.1 && d != e.0 && d != w.files.root() {
+                d = w.files.parent(d);
+            }
+            if d == e.0 && e.2 & what != 0 {
+                c.set(1);
+            }
+            true
+        });
+    }
+    fn label(&mut self, n: &str, o: &Obj) {
+        self.known.retain(|_, x| match x {
+            Named::Event(c, _) => c.strong_count() > 0,
+            Named::Area(z, _) => z.strong_count() > 0,
+        });
+        let x = match o {
+            Obj::Event(c, auto) => Named::Event(Rc::downgrade(c), *auto),
+            Obj::Area(z, n) => Named::Area(Rc::downgrade(z), *n),
+            _ => return,
+        };
+        self.known.insert(bare(n).into(), x);
+    }
+
     /// Un errore della CPU in un programma Windows: lo riceve la sua libreria C (`haiku_fault`), coi registri di adesso
     /// e l'eccezione sullo stack. Vero se il programma finisce qui; `None` se non è pronto a riceverlo.
     pub(crate) fn win_fault(&mut self, t: usize, sig: u64, at: u64, need: u8) -> Option<bool> {
@@ -462,6 +523,7 @@ impl Session {
                         let (d, n) = Self::place(w, cwd, &path).map_err(code)?;
                         let i = w.files.create(d, &n, What::File).map_err(code)?;
                         self.changed(w, i);
+                        self.stirred(w, d, 3);
                         i
                     }
                     r => r.map_err(code)?,
@@ -546,6 +608,21 @@ impl Session {
                 utf16(&b)
             }};
         }
+        // Una cosa che può avere un nome: se c'è già si dà quella, e `GetLastError` lo dice.
+        macro_rules! made {
+            ($o:expr, $name:expr) => {{
+                let n = wstr!($name);
+                let (code, o) = match self.named(&n) {
+                    Some(o) => (183, o),
+                    None => (0, $o),
+                };
+                if code == 0 && !n.is_empty() {
+                    self.label(&n, &o);
+                }
+                let h = handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0));
+                fail!(code, h)
+            }};
+        }
         // Byte del programma con un tetto: finiscono nella memoria del sistema.
         macro_rules! bytes {
             ($at:expr, $n:expr) => {{
@@ -591,27 +668,45 @@ impl Session {
             "ExitThread" => {
                 // Stack, `TEB` e dati del thread tornano liberi (gli ultimi li libera la fine del processo).
                 let low = self.m(t)?.u64(teb + 0x10)?;
-                let end = teb + 3 * PAGE + win.tls_len();
+                let end = self.m(t)?.u64(teb + END)?;
                 let _ = self.m(t)?.unmap(low, end.saturating_sub(low));
+                if a[0] as u32 != 0 {
+                    win.ended.insert(tid, a[0] as u32);
+                }
+                if win.ended.len() > ENDED {
+                    win.ended.pop_first();
+                }
                 return self.leave(t, a[0]);
+            }
+            "TerminateProcess" if a[0] < THIS => {
+                let Some(Obj::Event(c, false)) = obj!(a[0]) else { fail!(6, 0) };
+                let who = self.procs.values().find(|p| Rc::ptr_eq(&p.done, &c)).map(|p| p.pid);
+                if let Some(q) = who.filter(|_| c.get() == 0) {
+                    c.set(1 << 32 | a[1] & 0xFFFF_FFFF);
+                    self.post(q, 9);
+                }
+                1
             }
             "ExitProcess" | "TerminateProcess" | "FatalExit" => {
                 let c = if name == "TerminateProcess" { a[1] } else { a[0] };
+                self.p(t)?.done.set(1 << 32 | c & 0xFFFF_FFFF);
                 self.end(pid, (c as i32 & 0xFF) << 8);
                 return Err(Halt::Gone);
             }
             // ---- Finestre (`apps/huser`) ----
             "HaikuWindow" => {
-                let id = a[0] as u32;
+                let id = self.screen.id_of(pid, a[0] as u32);
                 let two = |v: u64| (v as i32, (v >> 32) as i32);
                 if a[1] == 0 {
                     // Aperta: l'evento che sveglia il suo thread, a chi appartiene, com'è.
                     let wake = match obj!(a[2]) { Some(Obj::Event(c, _)) => Some(c), _ => None };
-                    if self.screen.full() || self.screen.get(id).is_some() {
+                    if self.screen.full() || id != 0 {
                         return Ok(0);
                     }
                     let f = (a[3] >> 32) as u32;
-                    self.screen.windows.push(screen::Window { id, pid, tid, owner: a[3] as u32, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
+                    self.screen.last += 1;
+                    let (id, owner) = (self.screen.last, self.screen.id_of(pid, a[3] as u32));
+                    self.screen.windows.push(screen::Window { id, own: a[0] as u32, pid, tid, owner, sizable: f & 1 != 0, popup: f & 2 != 0, cursor: 32512, wake, ..Default::default() });
                     return Ok(1);
                 }
                 if a[1] == 9 {
@@ -639,8 +734,17 @@ impl Session {
                     self.m(t)?.write(a[2], &v[..n])?;
                     return Ok(v.len() as u64 / 2);
                 }
+                if a[1] == 13 {
+                    let s = utf16(&self.m(t)?.get(a[2], a[3].min(LINK) * 2)?);
+                    let web = a[3] < LINK && ["http://", "https://"].iter().any(|p| s.get(..p.len()).is_some_and(|x| x.eq_ignore_ascii_case(p)));
+                    if !web || s.contains(|c: char| c.is_control() || c.is_whitespace()) {
+                        return Ok(0);
+                    }
+                    self.screen.link = Some(s);
+                    return Ok(1);
+                }
                 // Un titolo, le voci di un menu, o che file vuole.
-                let title = if matches!(a[1], 2 | 8 | 10 | 11) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
+                let title = if matches!(a[1], 2 | 8 | 10 | 11 | 15) { utf16(&self.m(t)?.get(a[2], a[3].min(if a[1] == 2 { 1024 } else { 1 << 17 }) * 2)?) } else { String::new() };
                 let room = self.screen.room(id);
                 let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
                 match a[1] {
@@ -671,14 +775,31 @@ impl Session {
                         (p.dir, p.name) = (if dir.is_empty() { String::new() } else { to_unix(w, cwd, dir) }, name.into());
                         self.screen.pick = Some((id, p));
                     }
+                    14 => self.screen.zoom = Some((id, a[2] != 0)),
+                    15 => (x.head, x.shown) = (screen::Head::new(&title), x.shown.wrapping_add(1)),
+                    16 => x.full = a[2] != 0,
                     _ => {}
                 }
                 1
             }
+            // Il suono: `a[1]` fotogrammi stereo da mettere in fila, e quanti ne mancano da sentire (`mix.rs` di `apps/huser`).
+            "HaikuSound" => {
+                let rate = a[2] as u32;
+                let s = self.screen.sound.get_or_insert_default();
+                if a[3] != 0 || s.rate != rate {
+                    *s = screen::Sound { rate, fresh: true, ..Default::default() };
+                }
+                // Mai più di un secondo in fila.
+                let n = a[1].min((rate as u64).saturating_sub(s.left()));
+                let b = if (4000..=192_000).contains(&rate) { bytes!(a[0], n * 8) } else { Vec::new() };
+                let Some(s) = &mut self.screen.sound else { return Ok(0) };
+                s.q.extend(b.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+                s.left()
+            }
             "HaikuShow" => {
                 let b = self.m(t)?.get(a[3], 16)?;
                 let [l, u, r, d] = [0, 4, 8, 12].map(|o| le(&b, o, 4) as i32);
-                let Some(i) = self.screen.windows.iter().position(|x| x.id == a[0] as u32 && x.pid == pid) else { return Ok(0) };
+                let Some(i) = self.screen.windows.iter().position(|x| x.own == a[0] as u32 && x.pid == pid) else { return Ok(0) };
                 let x = &mut self.screen.windows[i];
                 let (w, h) = (x.w, x.h);
                 let mut px = core::mem::take(&mut x.px);
@@ -771,18 +892,24 @@ impl Session {
                 }
             }
             "VirtualFree" | "UnmapViewOfFile" => {
-                let mem = self.m(t)?;
                 if name == "VirtualFree" && a[2] & 0x4000 != 0 {
-                    or!(mem.discard(a[0], a[1]), 0);
+                    or!(self.m(t)?.discard(a[0], a[1]), 0);
                 } else {
                     let Some(n) = win.areas.remove(&a[0]) else { fail!(487, 0) };
-                    or!(mem.unmap(a[0], n), 0);
+                    or!(self.m(t)?.unmap(a[0], n), 0);
                 }
                 1
             }
+            "FlushViewOfFile" => {
+                let _ = self.flush(w, t, a[0]);
+                1
+            }
             "VirtualProtect" => {
-                let Some(p) = prot(a[2]) else { fail!(87, 0) };
                 let at = a[0] & !(PAGE - 1);
+                // I programmi di MinGW aprono così i loro dati, per aggiustarli all'avvio: scrivibili sì, eseguibili no.
+                let data = a[2] & 0xFF == 0x40 && win.areas.range(..=at).next_back().is_none_or(|x| at >= x.0 + x.1)
+                    && self.m(t)?.list().any(|x| (x.0..x.1).contains(&at) && x.2 & X == 0);
+                let Some(p) = prot(if data { 4 } else { a[2] }) else { fail!(87, 0) };
                 or!(self.m(t)?.protect(at, (a[0] - at).saturating_add(a[1]), p), 0);
                 put32!(a[3], 4);
                 1
@@ -797,19 +924,57 @@ impl Session {
                 put!(a[1], &b);
                 48
             }
+            // Senza un file: memoria che possono vedere anche gli altri programmi, se ne sanno il nome.
+            "CreateFileMappingW" if a[0] as i32 == -1 => {
+                let n = or!(mem::up((a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF).filter(|&n| n > 0).ok_or(EINVAL), 0);
+                made!(Obj::Area(Rc::default(), n), a[5])
+            }
             "CreateFileMappingW" => {
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
-                handle(self.add(t, Obj::File(i), 0).map_err(|_| Halt::E(EMFILE))?)
+                // Per scriverci (`PAGE_READWRITE`) il file dev'essere aperto così, e diventa lungo quanto si chiede.
+                let (rw, n) = (a[2] & 0xFF == 4, (a[3] & 0xFFFF_FFFF) << 32 | a[4] & 0xFFFF_FFFF);
+                if rw && self.open_of(t, fd(a[0]))?.borrow().flags & 3 == 0 {
+                    fail!(5, 0);
+                }
+                if rw && n > w.files.stat(i).map_or(0, |s| s.size) {
+                    or!(w.files.resize(i, n), 0);
+                }
+                handle(self.add(t, Obj::File(i), 2 * rw as u64).map_err(|_| Halt::E(EMFILE))?)
             }
             "MapViewOfFile" => {
+                if let Some(Obj::Area(z, n)) = obj!(a[0]) {
+                    let off = a[2] << 32 | a[3] & 0xFFFF_FFFF;
+                    if off % PAGE != 0 || off >= n || a[4] > n - off {
+                        fail!(5, 0);
+                    }
+                    let n = or!(mem::up(if a[4] == 0 { n - off } else { a[4] }).ok_or(EINVAL), 0);
+                    let mem = self.m(t)?;
+                    let at = or!(mem.free(n, mem.top), 0);
+                    or!(mem.map(at, n, if a[1] & 2 != 0 { R | W } else { R }), 0);
+                    mem.share(at, z, off);
+                    win.areas.insert(at, n);
+                    return Ok(at);
+                }
                 let Some(Obj::File(i)) = obj!(a[0]) else { fail!(6, 0) };
                 let (off, size) = (a[2] << 32 | a[3] & 0xFFFF_FFFF, w.files.stat(i).map_or(0, |s| s.size));
                 let len = if a[4] != 0 { a[4] } else { size.saturating_sub(off) };
                 let n = or!(mem::up(len).filter(|&n| n > 0).ok_or(EINVAL), 0);
-                let mem = self.m(t)?;
-                let at = or!(mem.free(n, mem.top), 0);
-                or!(mem.map(at, n, R), 0);
-                mem.back(at, i, off);
+                // Una vista in cui si scrive è il file (`Session::maps`); se è una copia (1) no.
+                let (into, copy) = (a[1] & 2 != 0, a[1] & 7 == 1);
+                if into && self.open_of(t, fd(a[0]))?.borrow().flags & 3 != 2 {
+                    fail!(5, 0);
+                }
+                let p = self.procs.get_mut(&pid).ok_or(ESRCH)?;
+                let at = or!(p.mem.free(n, p.mem.top), 0);
+                or!(p.mem.map(at, n, if into || copy { R | W } else { R }), 0);
+                if copy {
+                    Self::map_file(&mut self.cache, &self.maps, w, &mut p.mem, at, n, i, off)?;
+                } else {
+                    p.mem.back(at, i, off);
+                }
+                if into {
+                    p.mem.share(at, self.maps.entry(i).or_default().clone(), off);
+                }
                 win.areas.insert(at, n);
                 at
             }
@@ -833,10 +998,18 @@ impl Session {
                 (x.cpu.regs[RIP], x.cpu.regs[RCX], x.waiting) = (entry, arg, false);
                 1
             }
-            "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
-            "CreateSemaphoreA" | "CreateSemaphoreW" | "CreateSemaphoreExW" => {
-                handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), 2).map_err(|_| EMFILE), 0))
+            "GetExitCodeThread" => {
+                let id = match (a[0], obj!(a[0])) {
+                    (THIS, _) => tid,
+                    (_, Some(Obj::Thread(id))) => id,
+                    _ => fail!(6, 0),
+                };
+                let code = if self.tasks.iter().any(|x| x.tid == id) { 259 } else { win.ended.get(&id).copied().unwrap_or(0) };
+                put32!(a[1], code);
+                1
             }
+            "HaikuHold" => return wait!(u32::MAX).map(|_| 0),
+            "CreateSemaphoreW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as i32).max(0) as u64)), true), a[3]),
             "ReleaseSemaphore" => {
                 let Some(Obj::Event(c, _)) = obj!(a[0]) else { fail!(6, 0) };
                 let n = c.get() + a[1] as u32 as u64;
@@ -847,12 +1020,86 @@ impl Session {
                 c.set(n);
                 1
             }
-            "CreateEventW" | "CreateEventA" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), 2).map_err(|_| EMFILE), 0)),
+            "CreateEventW" => made!(Obj::Event(Rc::new(Cell::new(a[2] & 1)), a[1] as u32 == 0), a[3]),
+            // `OpenEvent`, `OpenMutex`, `OpenSemaphore` (0) e `OpenFileMapping` (1).
+            // `FindFirstChangeNotification`: un evento che scatta quando la cartella cambia.
+            "HaikuEye" => {
+                let p = unix!(a[0]);
+                let cwd = self.p(t)?.cwd;
+                let d = or!(Self::walk(w, cwd, &p, true, 0), BAD);
+                let c = Rc::new(Cell::new(0));
+                self.eyes.push((d, a[1] as u32 != 0, a[2] as u32, Rc::downgrade(&c)));
+                handle(or!(self.add(t, Obj::Event(c, true), 2).map_err(|_| EMFILE), BAD))
+            }
+            "HaikuOpen" => {
+                let n = wstr!(a[1]);
+                match self.named(&n) {
+                    Some(o) if matches!(o, Obj::Area(..)) == (a[0] != 0) => handle(or!(self.add(t, o, 2).map_err(|_| EMFILE), 0)),
+                    Some(_) => fail!(6, 0),
+                    None => fail!(2, 0),
+                }
+            }
             "GetHandleInformation" => {
                 put32!(a[1], 0);
                 obj!(a[0]).is_some() as u64
             }
-            "OpenProcess" | "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
+            // ---- Altri programmi, nella stessa sandbox ----
+            // Percorso, riga di comando, ambiente (0: il suo), cartella (0: la sua), i tre canali; dove dire chi è.
+            "HaikuSpawn" => {
+                if self.tasks.len() >= 256 {
+                    fail!(8, 0);
+                }
+                let cwd = self.p(t)?.cwd;
+                let path = unix!(a[0]);
+                let exe = or!(Self::walk(w, cwd, &path, true, 0), 0);
+                let mut mz = [0; 2];
+                if w.files.read(exe, 0, &mut mz) < 2 || mz != *b"MZ" {
+                    fail!(193, 0);
+                }
+                let dir = if a[3] == 0 { cwd } else { let d = unix!(a[3]); or!(Self::walk(w, cwd, &d, true, 0), 0) };
+                if w.files.stat(dir).is_none_or(|s| s.what != What::Dir) {
+                    fail!(267, 0);
+                }
+                let (mut env, mut at) = (Vec::new(), a[2]);
+                while at != 0 && env.len() < 4096 {
+                    let s = wstr!(at);
+                    if s.is_empty() {
+                        break;
+                    }
+                    at += 2 * s.encode_utf16().count() as u64 + 2;
+                    env.push(s.into_bytes());
+                }
+                if a[2] == 0 {
+                    env = win.env.iter().map(|(k, v)| format!("{k}={v}").into_bytes()).collect();
+                }
+                let std = self.m(t)?.get(a[4], 24)?;
+                let std = [0, 8, 16].map(|o| self.open_of(t, fd(le(&std, o, 8))).unwrap_or_else(|_| Rc::new(RefCell::new(Open { obj: Obj::Null, pos: 0, flags: 2, list: Vec::new(), tries: 0 }))));
+                let cmd = wstr!(a[1]);
+                let path = Self::full(w, exe);
+                let img = or!(self.load_pe(w, exe, &path, Vec::new(), env, Some(&cmd)), 0);
+                let q = self.born(img, Some(pid), std.map(|open| Some(Fd { open, cloexec: false })).into(), dir, (w.mono)());
+                let done = self.procs.get(&q).map(|p| p.done.clone()).unwrap_or_default();
+                let (p, x) = (or!(self.add(t, Obj::Event(done, false), 0).map_err(|_| EMFILE), 0), or!(self.add(t, Obj::Thread(q), 0).map_err(|_| EMFILE), 0));
+                put!(a[5], &pack(&[(handle(p), 8), (handle(x), 8), (q as u64, 4), (q as u64, 4)]));
+                1
+            }
+            "OpenProcess" => {
+                let Some(d) = self.procs.get(&(a[2] as i32)).filter(|p| p.pid == pid || p.win.is_some()).map(|p| p.done.clone()) else { fail!(87, 0) };
+                handle(or!(self.add(t, Obj::Event(d, false), 0).map_err(|_| EMFILE), 0))
+            }
+            "GetProcessId" | "GetExitCodeProcess" => {
+                let done = match obj!(a[0]) {
+                    _ if a[0] >= THIS => self.p(t)?.done.clone(),
+                    Some(Obj::Event(c, false)) => c,
+                    _ => fail!(6, 0),
+                };
+                if name == "GetProcessId" {
+                    return Ok(self.procs.values().find(|p| Rc::ptr_eq(&p.done, &done)).map_or(0, |p| p.pid as u64));
+                }
+                put32!(a[1], if done.get() == 0 { 259 } else { done.get() });
+                1
+            }
+            "GetThreadContext" | "SetThreadContext" => fail!(5, 0),
             // Inizializzazione una volta sola: 0 da fare, 1 in corso, 2 fatta (col dato negli altri bit).
             "InitOnceBeginInitialize" => {
                 let v = self.m(t)?.u64(a[0])?;
@@ -871,23 +1118,60 @@ impl Session {
             }
             // I processi degli altri non si vedono.
             "CreateToolhelp32Snapshot" => fail!(5, BAD),
-            // La rete non c'è ancora: si apre la libreria (Go la vuole anche per i file), poi ogni collegamento dice «rete giù».
-            "WSAStartup" => {
-                put32!(a[1], 0x0202_0202);
-                0
+            // La rete è quella dei programmi Linux, coi suoi numeri: il resto di Winsock sta in `hcrt/src/ws.rs`.
+            "HaikuSock" => {
+                let v = [if a[0] == 41 { a[1] } else { fd(a[1]) }, a[2], a[3], a[4], a[5], a[6]];
+                let r = match a[0] {
+                    41 | 42 | 44 | 45 | 48..=52 | 54 | 55 => self.net(w, t, a[0], v),
+                    // Chi non vuole aspettare (`FIONBIO`).
+                    72 => self.open_of(t, v[0]).map_err(Halt::E).map(|o| { let mut o = o.borrow_mut(); o.flags = o.flags & !0x800 | if v[1] == 0 { 0x800 } else { 0 }; 0 }),
+                    _ => Err(Halt::E(EINVAL)),
+                };
+                match r {
+                    Ok(n) if a[0] == 41 => handle(n),
+                    Ok(n) => n,
+                    Err(Halt::E(e)) if e != mem::LATER => -e as u64,
+                    Err(h) => return Err(h),
+                }
             }
-            "GetAddrInfoW" | "GetAddrInfoExW" => 10050,
-            "WSASocketW" | "socket" => fail!(10050, BAD),
-            "WSAEnumProtocolsW" | "WSAIoctl" | "closesocket" => fail!(10050, 0xFFFF_FFFF),
-            "WSACleanup" => 0,
+            "HaikuPoll" => {
+                let n = a[1].min(4096);
+                let list = self.m(t)?.get(a[0], n * 16)?;
+                let mut had = 0;
+                for (i, c) in list.chunks(16).enumerate() {
+                    let e = match obj!(le(c, 0, 8)) {
+                        // 16: non è collegato a niente.
+                        Some(Obj::Sock(s)) => Some(s.borrow().ready(w)).map_or(0, |e| (e | (e & 16) >> 1) & (le(c, 8, 4) | 8)),
+                        Some(Obj::Event(c, _)) => (c.get() != 0) as u64,
+                        Some(_) => 0,
+                        None => 32,
+                    };
+                    had += (e != 0) as u64;
+                    put32!(a[0] + 16 * i as u64 + 12, e);
+                }
+                if had == 0 {
+                    wait!(a[2])?;
+                }
+                had
+            }
+            "HaikuName" => {
+                if let Err(h) = self.may_net(w, t) {
+                    return if matches!(h, Halt::E(_)) { Ok(-1i64 as u64) } else { Err(h) };
+                }
+                let name = self.m(t)?.get(a[0], a[1].min(255))?;
+                let (v6, name) = (a[2] as u32 != 0, String::from_utf8_lossy(&name).into_owned());
+                match if name == "localhost" { Some(vec![if v6 { IpAddr::from(Ipv6Addr::LOCALHOST) } else { IpAddr::from(Ipv4Addr::LOCALHOST) }]) } else { w.net.and_then(|n| n.resolve(&name, v6)) } {
+                    Some(v) => {
+                        let b: Vec<Vec<u8>> = v.into_iter().filter(|i| i.is_ipv6() == v6).take(8).map(|i| match i { IpAddr::V4(i) => i.octets().to_vec(), IpAddr::V6(i) => i.octets().to_vec() }).collect();
+                        put!(a[3], &b.concat());
+                        b.len() as u64
+                    }
+                    None => -1i64 as u64,
+                }
+            }
             // Serve solo a interrompere un altro thread a metà: chi lo chiede (Go) sa farne a meno.
             "SuspendThread" => fail!(5, 0xFFFF_FFFF),
-            "CreateIoCompletionPort" => {
-                if a[1] != 0 {
-                    return Ok(a[1]); // un file che finisce le sue operazioni subito
-                }
-                handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0))
-            }
+            "HaikuPort" => handle(or!(self.add(t, Obj::Port(Rc::default()), 2).map_err(|_| EMFILE), 0)),
             "PostQueuedCompletionStatus" => {
                 let Some(Obj::Port(q)) = obj!(a[0]) else { fail!(6, 0) };
                 if q.borrow().len() >= 4096 {
@@ -915,7 +1199,7 @@ impl Session {
                 1
             }
             // Una serratura è un evento che si consuma da solo: chi la prende due volte di fila si ferma.
-            "CreateMutexA" | "CreateMutexW" => handle(or!(self.add(t, Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), 2).map_err(|_| EMFILE), 0)),
+            "CreateMutexW" => made!(Obj::Event(Rc::new(Cell::new((a[1] as u32 == 0) as u64)), true), a[2]),
             "WaitForSingleObject" | "WaitForSingleObjectEx" | "WaitForMultipleObjects" | "WaitForMultipleObjectsEx" => {
                 let many = name.starts_with("WaitForM");
                 let (list, all, ms) = if many {
@@ -930,6 +1214,7 @@ impl Session {
                         _ if h >= THIS => {} // sé stesso: aspetta e basta
                         Some(Obj::Thread(id)) if self.tasks.iter().any(|x| x.tid == id) => {}
                         Some(Obj::Event(c, _)) if c.get() == 0 => {}
+                        Some(Obj::Tty(_)) if fd(h) == 0 && self.input.is_empty() && !self.eof => {}
                         Some(_) => ready.push(i),
                         None => fail!(6, 0xFFFF_FFFF),
                     }
@@ -944,8 +1229,11 @@ impl Session {
                 }
                 ready[0] as u64
             }
-            "Sleep" | "SleepEx" => wait!(a[0]).map(|_| 0)?,
-            "SwitchToThread" => 1,
+            "Sleep" | "SleepEx" if a[0] as u32 != 0 => wait!(a[0]).map(|_| 0)?,
+            "Sleep" | "SleepEx" | "SwitchToThread" => {
+                self.pass = true;
+                (name == "SwitchToThread") as u64
+            }
             "WaitOnAddress" => {
                 let n = a[2].min(8);
                 if !self.tasks[t].waiting {
@@ -1039,6 +1327,8 @@ impl Session {
             }
             "DuplicateHandle" => {
                 let h = match a[1] {
+                    // Senza un posto per quella nuova si vuole solo chiudere la vecchia.
+                    _ if a[3] == 0 => 0,
                     BAD => BAD,
                     THIS => handle(or!(self.add(t, Obj::Thread(tid), 0).map_err(|_| EMFILE), 0)),
                     h => {
@@ -1048,6 +1338,28 @@ impl Session {
                     }
                 };
                 put64!(a[3], h);
+                if a[6] & 1 != 0 && a[1] < THIS {
+                    self.p(t)?.fds.get_mut(fd(a[1]) as usize).map(Option::take);
+                }
+                1
+            }
+            "CreatePipe" => {
+                self.pipe(t, a[0], 0)?;
+                let b = self.m(t)?.get(a[0], 8)?;
+                put64!(a[0], handle(le(&b, 0, 4)));
+                put64!(a[1], handle(le(&b, 4, 4)));
+                1
+            }
+            "PeekNamedPipe" => {
+                let Some(Obj::Pipe(Some(End(p, _)), _)) = obj!(a[0]) else { fail!(6, 0) };
+                let (v, open) = { let p = p.borrow(); (p.buf.iter().copied().take(a[2] as u32 as usize).collect::<Vec<u8>>(), (p.buf.len() as u32, p.writers.strong_count())) };
+                if open.0 == 0 && open.1 == 0 {
+                    fail!(109, 0);
+                }
+                if a[1] != 0 { self.m(t)?.write(a[1], &v)?; }
+                for (to, n) in [(a[3], if a[1] != 0 { v.len() as u32 } else { 0 }), (a[4], open.0), (a[5], 0)] {
+                    if to != 0 { self.m(t)?.write(to, &n.to_le_bytes())?; }
+                }
                 1
             }
             "GetFileType" => match obj!(a[0]) {
@@ -1059,10 +1371,21 @@ impl Session {
             },
             "GetConsoleMode" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]).filter(|_| self.tty.is_some()) else { fail!(6, 0) };
-                put32!(a[1], if fd(a[0]) == 0 { 0x1F7 } else { 7 });
+                // A chi scrive: 7. A chi legge: Ctrl+C, a righe, con l'eco, e il resto acceso.
+                let l = self.termios[12] as u32;
+                put32!(a[1], if fd(a[0]) == 0 { 0x1F0 | l & 3 | l >> 1 & 4 } else { 7 });
                 1
             }
-            "SetConsoleMode" | "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "FreeLibrary" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileCompletionNotificationModes" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
+            "SetConsoleMode" => {
+                if fd(a[0]) == 0 && matches!(obj!(a[0]), Some(Obj::Tty(_))) {
+                    let m = a[1] as u8;
+                    self.termios[12] = self.termios[12] & !11 | m & 3 | (m & 4) << 1;
+                    // Invio è `\r` per chi prende i tasti, `\n` per chi legge le righe.
+                    self.termios[1] = self.termios[1] & !1 | m >> 1 & 1;
+                }
+                1
+            }
+            "SetConsoleCtrlHandler" | "SetConsoleOutputCP" | "SetConsoleCP" | "FlushFileBuffers" | "SetThreadStackGuarantee" | "FreeEnvironmentStringsW" | "SetThreadDescription" | "SetProcessPriorityBoost" | "SetHandleInformation" | "SetFileAttributesW" | "SetThreadPriority" | "SetProcessAffinityMask" | "OutputDebugStringA" | "OutputDebugStringW" | "AreFileApisANSI" => 1,
             "GetConsoleOutputCP" | "GetConsoleCP" | "GetACP" | "GetOEMCP" => 65001,
             "GetConsoleScreenBufferInfo" => {
                 let Some(Obj::Tty(_)) = obj!(a[0]) else { fail!(6, 0) };
@@ -1105,9 +1428,15 @@ impl Session {
             "ReadFile" | "WriteFile" => {
                 let v = [(a[1], a[2] & 0xFFFF_FFFF)];
                 // Con `OVERLAPPED` la posizione sta lì dentro (e l'operazione finisce subito).
-                let off = if a[4] != 0 { Some(self.m(t)?.u64(a[4] + 16)?) } else { None };
+                let pipe = matches!(obj!(a[0]), Some(Obj::Pipe(..) | Obj::Tty(_)));
+                let off = if a[4] != 0 && !pipe { Some(self.m(t)?.u64(a[4] + 16)?) } else { None };
                 let done = if name == "ReadFile" { self.readv(w, t, fd(a[0]), &v, off) } else { self.writev(w, t, fd(a[0]), &v, off) };
                 match done {
+                    // La fine: di una pipe (109), o oltre l'ultimo byte chiesto con la sua posizione (38).
+                    Ok(0) if name == "ReadFile" && v[0].1 > 0 && (matches!(obj!(a[0]), Some(Obj::Pipe(..))) || off.is_some()) => {
+                        put32!(a[3], 0);
+                        fail!(if off.is_some() { 38 } else { 109 }, 0)
+                    }
                     Ok(n) => {
                         put32!(a[3], n);
                         if a[4] != 0 {
@@ -1271,8 +1600,10 @@ impl Session {
                 let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
                 match a[1] & 0xFFFF_FFFF {
                     4 | 21 if self.m(t)?.get(a[2], 1)?[0] & 1 != 0 => {
+                        let d = w.files.parent(id);
                         or!(w.files.remove(id), 0);
                         self.orphans.push(id);
+                        self.stirred(w, d, 3);
                     }
                     6 => {
                         let n = self.m(t)?.u64(a[2])?;
@@ -1294,7 +1625,10 @@ impl Session {
                     let (dir, pat) = p.rsplit_once('/').unwrap_or(("", &p));
                     let d = or!(Self::walk(w, cwd, if dir.is_empty() { "/" } else { dir }, true, 0), BAD);
                     let mut list: Vec<(String, u64, u64)> = w.files.list(d).into_iter().filter(|e| glob(pat, &e.0)).map(|e| (e.0, e.1, 0)).collect();
-                    if pat == "*" && d != w.files.root() {
+                    if d == w.files.root() {
+                        // Le cartelle che servono solo alle app Linux.
+                        list.retain(|e| !["bin", "dev", "etc", "lib", "lib64", "proc", "run", "sbin", "sys", "usr", "var"].contains(&&*e.0));
+                    } else if pat == "*" {
                         list.splice(0..0, [(".".into(), d, 0), ("..".into(), w.files.parent(d), 0)]);
                     }
                     if list.is_empty() {
@@ -1327,8 +1661,10 @@ impl Session {
                 if dir != (name == "RemoveDirectoryW") {
                     fail!(5, 0);
                 }
+                let d = w.files.parent(id);
                 or!(w.files.remove(id), 0);
                 self.orphans.push(id);
+                self.stirred(w, d, 3);
                 1
             }
             "CreateDirectoryW" => {
@@ -1339,6 +1675,7 @@ impl Session {
                 }
                 let (d, n) = or!(Self::place(w, cwd, &p), 0);
                 or!(w.files.create(d, &n, What::Dir), 0);
+                self.stirred(w, d, 3);
                 1
             }
             "MoveFileExW" | "MoveFileW" => {
@@ -1353,8 +1690,11 @@ impl Session {
                     or!(w.files.remove(old), 0);
                     self.orphans.push(old);
                 }
+                let from = w.files.parent(id);
                 or!(w.files.rename(id, d, &n), 0);
                 self.moved(w, id, d, &n);
+                self.stirred(w, from, 3);
+                self.stirred(w, d, 3);
                 1
             }
 
@@ -1390,7 +1730,7 @@ impl Session {
                 let Some(Obj::File(id) | Obj::Dir(id)) = obj!(a[0]) else { fail!(6, 0) };
                 wput!(a[1], a[2], format!("\\\\?\\{}", to_win(&Self::full(w, id))))
             }
-            "GetModuleFileNameW" => wput!(a[1], a[2], win.exe.clone()),
+            "GetModuleFileNameW" => wput!(a[1], a[2], win.modules.iter().find(|m| m.base == a[0]).map_or(&win.exe, |m| &m.path).clone()),
             "GetTempPathW" => wput!(a[1], a[0], String::from("C:\\tmp\\")),
             "GetLongPathNameW" => wput!(a[1], a[2], to_win(&unix!(a[0]))),
             "GetWindowsDirectoryW" => wput!(a[0], a[1], String::from("C:\\Windows")),
@@ -1446,7 +1786,7 @@ impl Session {
                 }
                 1
             }
-            "GetModuleHandleW" | "GetModuleHandleA" | "LoadLibraryExW" | "LoadLibraryExA" | "LoadLibraryW" | "LoadLibraryA" => {
+            "GetModuleHandleW" | "GetModuleHandleA" => {
                 if a[0] == 0 {
                     return Ok(win.base);
                 }
@@ -1456,8 +1796,65 @@ impl Session {
                     None => fail!(126, 0),
                 }
             }
+            // Di chi è un indirizzo (4), o una libreria per nome.
             "GetModuleHandleExW" => {
-                put64!(a[2], win.base);
+                let h = match a[1] {
+                    0 => Some(win.base),
+                    p if a[0] & 4 != 0 => win.modules.iter().find(|m| (m.base..m.base + m.len).contains(&p)).map(|m| m.base),
+                    p => win.handle(&wstr!(p)),
+                };
+                put64!(a[2], h.unwrap_or(0));
+                if h.is_none() {
+                    fail!(126, 0);
+                }
+                1
+            }
+            // `LoadLibrary` (`apps/hcrt`): nome, modo, e dove scrivere quante librerie nuove ci sono, con base e avvio di ognuna.
+            // Senza nome: quella a `modo` non è partita, e chi la richiede non deve trovarla.
+            "HaikuLoad" => {
+                if a[0] == 0 {
+                    win.modules.iter_mut().filter(|m| m.base == a[1]).for_each(|m| (m.name, m.path) = Default::default());
+                    return Ok(0);
+                }
+                let (n, cwd, had, mut order) = (wstr!(a[0]), self.p(t)?.cwd, win.tls.len(), Vec::new());
+                let (mem, at) = (self.m(t)?, win.stubs);
+                mem.protect(at, STUBS, R | W)?;
+                let r = win.load(w, mem, cwd, &n, a[1] & 0x62 != 0, &mut order);
+                mem.protect(at, STUBS, R | X)?;
+                let h = match r {
+                    Ok(h) => h,
+                    Err(e) => fail!(e, 0),
+                };
+                // I thread che ci sono già non hanno ancora i dati per thread delle librerie nuove.
+                for i in had..win.tls.len() {
+                    for gs in self.tasks.iter().filter(|x| x.pid == pid).map(|x| x.cpu.gs).collect::<Vec<_>>() {
+                        let mem = self.m(t)?;
+                        let (_, n, zeros) = win.tls[i];
+                        let len = mem::up((n + zeros).max(1)).ok_or(ENOMEM)?;
+                        let to = mem.free(len, mem.top)?;
+                        mem.map(to, len, R | W)?;
+                        win.tls_fill(mem, gs, i, to)?;
+                    }
+                }
+                let mut b = pack(&[(order.len() as u64, 8)]);
+                b.extend(win.starts(&order));
+                put!(a[2], &b);
+                h
+            }
+            "FreeLibrary" => {
+                win.free_lib(self.m(t)?, a[0]);
+                1
+            }
+            // Cartelle in più dove cercare le librerie.
+            "SetDllDirectoryW" | "AddDllDirectory" => {
+                if a[0] != 0 {
+                    let path = unix!(a[0]);
+                    match Self::walk(w, self.p(t)?.cwd, &path, true, 0) {
+                        Ok(d) if win.dirs.contains(&d) => {}
+                        Ok(d) if win.dirs.len() < 64 => win.dirs.push(d),
+                        _ => fail!(2, 0),
+                    }
+                }
                 1
             }
             "GetProcAddress" => {
@@ -1466,9 +1863,17 @@ impl Session {
                 let (mem, at) = (self.m(t)?, win.stubs);
                 mem.protect(at, STUBS, R | W)?;
                 let r = match win.modules.iter().position(|m| m.base == a[0] && m.base != win.base) {
+                    Some(m) if n.is_empty() && win.modules[m].name == "huser.dll" => pe::by_number("comctl32", a[1]).map_or(Ok(None), |n| win.export(mem, m, n, 0, 0)),
                     Some(m) => win.export(mem, m, &n, a[1], 0),
                     None if NAMES.binary_search(&n.as_str()).is_ok() => win.stub(mem, &n).map(Some),
-                    None => win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(mem, m, &format!("k_{n}"), 0, 0)),
+                    None => match win.modules.iter().position(|m| m.name == "hcrt.dll").map_or(Ok(None), |m| win.export(mem, m, &format!("k_{n}"), 0, 0)) {
+                        // Le finestre, se ci sono; e quello che offre il programma stesso.
+                        Ok(None) => match win.modules.iter().position(|m| m.name == "huser.dll").map_or(Ok(None), |m| win.export(mem, m, &n, 0, 0)) {
+                            Ok(None) => win.export(mem, 0, &n, a[1], 0),
+                            r => r,
+                        },
+                        r => r,
+                    },
                 };
                 mem.protect(at, STUBS, R | X)?;
                 match or!(r, 0) {

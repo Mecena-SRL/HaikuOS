@@ -70,6 +70,10 @@ fn python() {
         "import sqlite3; c = sqlite3.connect('db'); c.execute('create table t(a, b)'); c.executemany('insert into t values(?, ?)', [(i, i * i) for i in range(1000)]); c.commit(); print(c.execute('select sum(b), count(*) from t').fetchone())",
         "import multiprocessing as m; p = m.get_context('fork').Process(target=print, args=('figlio',), kwargs={'flush': True}); p.start(); p.join(); print(p.exitcode)",
         "import mmap, os; f = open('a.txt', 'r+b'); f.truncate(9000); m = mmap.mmap(f.fileno(), 0); m[0:3] = b'ABC'; m[8999] = 90; m.flush(); print(os.pread(f.fileno(), 5, 0), os.pread(f.fileno(), 9, 8995)); m[1] = 33; m.close(); print(open('a.txt', 'rb').read()[:4]); m = mmap.mmap(f.fileno(), 0); m[2] = 63; os.execv('/usr/bin/od', ['od', '-c', 'a.txt'])",
+        // La stessa pagina vista due volte, per scriverci e per eseguirla: ci contano libffi e LibreOffice.
+        "import mmap as m, os; f = os.memfd_create('x'); os.ftruncate(f, 8192); w = m.mmap(f, 8192, prot=3); x = m.mmap(f, 8192, prot=5)\nfor i in range(3): w[i] = 65 + i; w[4096 + i] = 97 + i; print(x[:4], x[4096:4100]); w.flush(); print(os.pread(f, 4, 0) == w[:4])",
+        "import ctypes as c; T = c.CFUNCTYPE(c.c_int, c.POINTER(c.c_int), c.POINTER(c.c_int)); v = (c.c_int * 5)(3, 1, 4, 1, 5); c.CDLL(None).qsort(v, 5, 4, T(lambda a, b: a[0] - b[0])); print(list(v))",
+        "import os, signal\nfor i in range(2):\n  p = os.fork() or os._exit(i + 3)\n  r = [os.waitid(os.P_PID, p, os.WEXITED | f) for f in (os.WNOWAIT, 0)]; print([(x.si_pid == p, x.si_status, x.si_code, x.si_signo) for x in r])\nprint(os.waitstatus_to_exitcode(os.system('kill -9 $$')))\ntry: os.waitid(os.P_ALL, 0, os.WEXITED)\nexcept OSError as e: print(e.errno)",
         "raise SystemExit(7)",
     ] {
         same(&["/usr/bin/python3", "-c", c], "");
@@ -108,6 +112,29 @@ print(d, len(f), os.pread(f[0], 99, 0), c.recv(9), flush=True)
 os.write(f[1], b"alla pipe"); os.close(f[1]); c.sendall(b"ciao"); c.close(); os.wait()
 os.unlink("porta"); print(prova(socket.socket(socket.AF_UNIX).connect, "porta"))
 "#], "");
+}
+
+/// Un'app che si parla da sola in rete: ascolta su una porta, si collega, e sa con chi parla.
+#[test]
+fn porte() {
+    let py = r#"
+import errno, socket, threading
+s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(); h, p = s.getsockname()
+v = []
+def servi():
+    c, a = s.accept(); v.append((a, c.getpeername(), c.getsockname() == (h, p), c.family.name)); c.sendall(c.recv(99).upper()); c.close()
+t = threading.Thread(target=servi); t.start()
+c = socket.create_connection((h, p)); c.sendall(b"ciao"); print(h, c.recv(99), c.recv(99), c.getpeername() == (h, p)); t.join()
+print(v[0][0] == v[0][1] == c.getsockname(), *v[0][2:])
+s2 = socket.socket()
+try: s2.bind((h, p))
+except OSError as e: print(errno.errorcode[e.errno])
+s.close(); print(errno.errorcode[socket.socket().connect_ex((h, p))])
+a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in "ab"); a.bind(("127.0.0.1", 0)); b.sendto(b"posta", a.getsockname())
+d, da = a.recvfrom(99); print(d, da == ("127.0.0.1", b.getsockname()[1]))
+"#;
+    let r = run_net(&mut Real::new(), "/tmp", &["/usr/bin/python3", "-c", py], "", None, Some(&Wire::new(1)), |_| {});
+    assert_eq!(r.out, "127.0.0.1 b'CIAO' b'' True\nTrue True AF_INET\nEADDRINUSE\nECONNREFUSED\nb'posta' True\n", "{}", r.err);
 }
 
 #[test]
@@ -189,7 +216,9 @@ make && ./prog && make
 #[ignore]
 fn prova() {
     let d = std::env::var("CARTELLA").unwrap_or("/tmp".into());
-    let r = run(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), |_| {});
+    // Con `RETE=1` in rete davvero; 192.0.2.1 è questo computer, alla porta `GITHUB_FINTO`.
+    let net = std::env::var_os("RETE").map(|_| Wire::new(0));
+    let r = run_net(&mut Real::new(), &d, &[SH, "-c", &std::env::var("PROVA").unwrap()], "", std::env::var_os("TTY").map(|_| (80, 24)), net.as_ref().map(|n| n as _), |_| {});
     println!("{}\n--- errori\n{}\n--- stato {} in {} ms, mancanti: {}", r.out, r.err, r.code, r.ms, r.missing);
 }
 

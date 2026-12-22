@@ -152,7 +152,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             disk_icon(c, ic, false, false);
             let tx = ic.x + ic.w + m.pad / 2;
             text(c, tx, r.y + r.h / 2 - m.font - 1, m.font, &d.name, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
-            let sub = format!("{} · {}", human(d.bytes), if d.failed { "guasto" } else if d.spare { "di scorta" } else if d.rebuilding { "si ricostruisce" } else { "sano" });
+            let sub = format!("{} · {}", human(d.bytes), if d.leaving { "sta uscendo" } else if d.failed { "guasto" } else if d.spare { "di scorta" } else if d.rebuilding { "si ricostruisce" } else { "sano" });
             text(c, tx, r.y + r.h / 2 + 2, m.small, &sub, r.x + r.w - tx - 4, if d.failed { Tok::A(11) } else { BAR_INK });
         }
     }
@@ -201,7 +201,7 @@ fn draw_pool<C: Canvas>(c: &mut C, app: &App, s: Screen) {
         if let Some(v) = p.vols.get(app.vol) {
             text(c, x, y, m.big, &v.name, dt.w - 2 * m.pad, INK);
             y += m.big + m.pad / 2;
-            for l in [v.protection.explain(p.working()), format!("Spazio utile circa {} · usato {}", human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "non noto".into()))] {
+            for l in [v.protection.explain(p.working()), format!("Spazio utile circa {} · usato {}", human(p.usable(v.protection)), v.used.map(human).unwrap_or_else(|| "non noto".into()))].into_iter().chain(v.seal.text()) {
                 text(c, x, y, m.font, &l, dt.w - 2 * m.pad, INK);
                 y += m.font + m.pad / 2;
             }
@@ -571,6 +571,22 @@ fn dialog<C: Canvas>(c: &mut C, app: &App, s: Screen) {
             text(c, dl.body.x, dl.format.y, m.small, &pr.explain(app.pool.working()), dl.body.w, INK);
             text(c, dl.body.x, dl.name.y, m.small, &format!("Vale per tutto «{name}», file già scritti compresi."), dl.body.w, MUTED);
             ("Cambiare la protezione?", "Cambia")
+        }
+        Dialog::Limits { name, quota, reserve } => {
+            let v = |b: u64| if b == 0 { String::from("Nessuno") } else { human(b) };
+            label(c, dl.kind, "Garantito");
+            button(c, dl.kind, &v(*reserve), m.font, INK, BG);
+            if name != crate::pool::SYSTEM {
+                label(c, dl.format, "Limite");
+                button(c, dl.format, &v(*quota), m.font, INK, BG);
+            }
+            ("Spazio del volume", "Cambia")
+        }
+        Dialog::Names { name, on } => {
+            text(c, dl.body.x, dl.body.y, m.font, &format!("Volume «{name}»"), dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad, m.small, if *on { "«Foto» e «foto» diventano lo stesso nome, come su Windows e Mac." } else { "«Foto» e «foto» tornano a essere due nomi diversi." }, dl.body.w, INK);
+            text(c, dl.body.x, dl.body.y + m.font + m.pad + m.small * 3 / 2, m.small, "Vale anche per i file già scritti, che restano scritti come sono.", dl.body.w, MUTED);
+            if *on { ("Ignorare le maiuscole?", "Ignora") } else { ("Distinguere le maiuscole?", "Distingui") }
         }
         Dialog::RemoveDev(n) => {
             let name = app.pool.devs.get(*n).map(|d| d.name.clone()).unwrap_or_default();

@@ -84,6 +84,7 @@ Motore puro in `unimem/` (test con `cargo test`), aggancio in `x86/kernel/src/un
 - **Errore di pagina:** la CPU ferma chi tocca una pagina assente, il motore la porta in RAM e l'istruzione riparte. Vale per le app e per il kernel quando legge la memoria di un'app.
 - **Chi esce dalla RAM:** algoritmo dell'orologio sui bit "usata" scritti dalla CPU. Ordine: pagina a zero (non occupa nulla), RAM compressa (LZ, al massimo 3/4 di pagina), poi il più svelto tra VRAM e disco, misurati all'avvio.
 - **Più core:** tolta una pagina, gli altri core svuotano il TLB con un NMI. Arriva anche a interrupt spenti, quindi non si blocca con chi aspetta un lucchetto. Mentre il core 0 è in un programma Linux (altre tabelle, altra IDT) l'NMI non si manda: quel core svuota il TLB da sé quando torna (`away`, `back`).
+  QEMU 8.2 senza KVM a volte lascia gli NMI bloccati sul core 0 dopo l'`iretq` del gestore. Li sblocca il prossimo `iretq`, di solito quello del timer; chi aspetta a interrupt spenti (`with`, `away`) con un avviso in sospeso da 1 ms ne esegue uno a vuoto (`idt::unmask_nmi`). Prova: `x86/scripts/test-nmi.sh`.
 - **Letture in fila:** le pagine successive salgono in anticipo, fino a 8, se c'è RAM libera.
 - **A riposo:** ogni 16 ms la scrivania misura l'uso di 64 frame, tiene libera una scorta (1/32) e sposta la RAM compressa in eccesso.
 
@@ -105,7 +106,7 @@ Il kernel non tocca mai un disco che non sia stato marcato apposta: `python3 x86
 ### Limiti
 
 - **Un disco solo per tutto:** una partizione di scambio sul disco di sistema non si può ancora usare, perché un errore di pagina potrebbe arrivare a metà di una scrittura del file system sullo stesso disco. Serve un driver che accetti richieste annidate; poi una voce nell'app Dischi.
-- **VRAM delle GPU vere:** si usa solo se la scheda dichiara quanta ne ha (VBE: QEMU, Bochs, VirtualBox). Su NVIDIA, AMD e Intel deve darla il driver.
+- **VRAM delle GPU vere:** si usa solo se la scheda dichiara quanta ne ha (VBE: QEMU, Bochs, VirtualBox). Su NVIDIA, AMD e Intel la usa solo il driver della scheda ([gpu-driver.md](gpu-driver.md)).
 - **Senza VRAM libera né disco** la compressione non aggiunge spazio: si promette solo ciò che c'è di sicuro (sezione 1). Restano i vantaggi di usare tutta la RAM e di occupare solo le pagine toccate.
 - **CPU e GPU insieme:** nessun lavoro della GPU usa ancora queste pagine, quindi non si impara cosa conviene tenere in VRAM. È il passo che serve ai modelli linguistici grandi.
 - **App al massimo da 16 MB** (`MAX_SPACE`): il limite è nelle tabelle delle app, non qui.

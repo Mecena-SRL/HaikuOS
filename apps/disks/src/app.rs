@@ -158,6 +158,10 @@ pub enum Dialog {
     AddDisk { choices: Vec<(usize, Guid, String)>, pick: usize, replace: Option<usize>, spare: bool },
     /// Nuova protezione (indice in `Protection::ALL`) di un volume esistente.
     Protect { name: String, prot: usize },
+    /// Limite e spazio garantito di un volume, in byte (0: nessuno).
+    Limits { name: String, quota: u64, reserve: u64 },
+    /// Il volume smette (`on`) o ricomincia di distinguere le maiuscole nei nomi dei file.
+    Names { name: String, on: bool },
     /// Conferma della rimozione del disco `n` dal pool.
     RemoveDev(usize),
     ConfirmApply,
@@ -224,6 +228,10 @@ pub enum Action {
     AddDisk,
     /// Apre la finestra per cambiare la protezione del volume scelto.
     Protect,
+    /// Apre la finestra del limite e dello spazio garantito del volume scelto.
+    Limits,
+    /// Apre la finestra per ignorare o distinguere le maiuscole nel volume scelto.
+    Names,
     /// Cambia la protezione nella finestra del nuovo volume.
     NextProtection,
     Tool(Tool),
@@ -340,6 +348,15 @@ impl App {
             }
             Action::AddDisk => self.add_disk(),
             Action::Protect => self.protect(),
+            Action::Limits => match self.pool.vols.get(self.vol) {
+                Some(v) => self.dialog = Dialog::Limits { name: v.name.clone(), quota: v.quota, reserve: v.reserve },
+                None => self.err("Scegli un volume del pool"),
+            },
+            Action::Names => match self.pool.vols.get(self.vol) {
+                Some(v) if v.seal != crate::pool::Seal::No => self.err("Un volume sigillato non si cambia"),
+                Some(v) => self.dialog = Dialog::Names { name: v.name.clone(), on: !v.nocase },
+                None => self.err("Scegli un volume del pool"),
+            },
             Action::Tool(t) => self.tool(t),
             _ => {}
         }
@@ -394,7 +411,7 @@ impl App {
         if self.pool.failed() > 0 {
             return self.err("Manca un disco: sostituiscilo prima di cambiare protezione");
         }
-        let prot = Protection::ALL.iter().position(|p| *p == v.protection).unwrap_or(0);
+        let prot = Protection::ALL.iter().position(|p| *p == v.to.unwrap_or(v.protection)).unwrap_or(0);
         self.dialog = Dialog::Protect { name: v.name.clone(), prot };
     }
 
@@ -431,6 +448,8 @@ impl App {
             (Tool::Delete, Mode::Pool) => {
                 match self.pool.devs.get(self.dev) {
                     None => self.err("Scegli un disco del pool"),
+                    Some(d) if d.leaving => self.pool_reqs.push(PoolReq::KeepDisk),
+                    Some(_) if self.pool.leaving() => self.err("Un altro disco sta uscendo dal pool: aspetta che finisca"),
                     Some(d) if d.spare => self.dialog = Dialog::RemoveDev(self.dev),
                     Some(d) if !d.failed && self.pool.working() < 2 => self.err("È l'unico disco del pool: aggiungine un altro prima di toglierlo"),
                     Some(_) => self.dialog = Dialog::RemoveDev(self.dev),
@@ -610,7 +629,7 @@ impl App {
                 match self.pool.check_new(&n, p) {
                     _ if short => self.err("La passphrase deve avere almeno 8 caratteri"),
                     Ok(()) => {
-                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false });
+                        self.pool.vols.push(PoolVol { name: n.clone(), protection: p, used: Some(0), locked: false, to: None, ..Default::default() });
                         self.vol = self.pool.vols.len() - 1;
                         let locked = if passphrase.is_some() { ", cifrato" } else { "" };
                         self.pool_reqs.push(PoolReq::NewVolume { name: n.clone(), protection: p, passphrase });
@@ -662,11 +681,31 @@ impl App {
                 if p.fit(disks) == Fit::Impossible {
                     self.err(p.explain(disks));
                 } else {
-                    if self.pool.vols.iter().any(|v| v.name == *name && v.protection != p) {
+                    if self.pool.vols.iter().any(|v| v.name == *name && v.to.unwrap_or(v.protection) != p) {
                         self.pool_reqs.push(PoolReq::Protect { name: name.clone(), protection: p });
                     }
                     keep = false;
                 }
+            }
+            (Dialog::Limits { name, quota, reserve }, which @ (Action::NextFormat | Action::NextProtection)) => {
+                let prot = self.pool.vols.iter().find(|v| v.name == *name).map_or(Protection::None, |v| v.to.unwrap_or(v.protection));
+                let v = if which == Action::NextFormat { quota } else { reserve };
+                // La taglia dopo; dopo l'ultima si torna a «nessuno».
+                *v = self.pool.sizes(prot).into_iter().find(|s| *s > *v).unwrap_or(0);
+            }
+            (Dialog::Limits { name, quota, reserve }, Action::Ok) => {
+                if *quota > 0 && *reserve > *quota {
+                    self.err("Lo spazio garantito supera il limite");
+                } else {
+                    if self.pool.vols.iter().any(|v| v.name == *name && (v.quota, v.reserve) != (*quota, *reserve)) {
+                        self.pool_reqs.push(PoolReq::Limits { name: name.clone(), quota: *quota, reserve: *reserve });
+                    }
+                    keep = false;
+                }
+            }
+            (Dialog::Names { name, on }, Action::Ok) => {
+                self.pool_reqs.push(PoolReq::Names { name: name.clone(), nocase: *on });
+                keep = false;
             }
             (Dialog::RemoveDev(n), Action::Ok) => {
                 self.pool_reqs.push(PoolReq::RemoveDisk(*n));

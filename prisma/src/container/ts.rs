@@ -1,4 +1,4 @@
-//! MPEG-TS (anche M2TS a 192 byte), solo lettura: PAT, PMT, PES con PTS/DTS a 90 kHz.
+//! MPEG-TS (anche M2TS a 192 byte) e AAC con ADTS, solo lettura: PAT, PMT, PES con PTS/DTS a 90 kHz.
 //! H.264/H.265 passano da Annex B a lunghezze di 4 byte con avcC/hvcC costruiti dai
 //! parametri in banda; l'AAC perde l'ADTS (un pacchetto per frame, AudioSpecificConfig
 //! ricavata). MP2/MP3, AC-3 e MPEG-2 video restano un pacchetto per PES.
@@ -142,25 +142,7 @@ fn flush(e: &mut Es, out: &mut Vec<Packet>) {
     let t = &mut e.t;
     match t.codec {
         Codec::Aac => {
-            let mut p = 0;
-            let mut k = 0;
-            while p + 7 <= d.len() && d[p] == 0xFF && d[p + 1] & 0xF0 == 0xF0 {
-                let len = (be(&d, p + 3, 3) as usize >> 5) & 0x1FFF;
-                let hl = if d[p + 1] & 1 == 0 { 9 } else { 7 };
-                if len < hl || p + len > d.len() {
-                    break;
-                }
-                if t.codec_private.is_empty() {
-                    let (obj, sfi, ch) = ((d[p + 2] >> 6) + 1, d[p + 2] >> 2 & 15, (d[p + 2] & 1) << 2 | d[p + 3] >> 6);
-                    const RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
-                    t.rate = *RATES.get(sfi as usize).unwrap_or(&0);
-                    t.channels = ch as u16;
-                    t.codec_private = vec![obj << 3 | sfi >> 1, (sfi & 1) << 7 | ch << 3];
-                }
-                let at = pts + (k * 1024 * 90000) / t.rate.max(1) as i64;
-                out.push(Packet { track: id, pts: at, dts: at, key: true, data: d[p + hl..p + len].to_vec() });
-                (p, k) = (p + len, k + 1);
-            }
+            split(&d, t, pts, out);
         }
         Codec::H264 | Codec::H265 => {
             let (data, key) = nal::from_annexb(t, &mut e.ps, &d);
@@ -177,4 +159,36 @@ fn flush(e: &mut Es, out: &mut Vec<Packet>) {
             out.push(Packet { track: id, pts, dts, key, data: d });
         }
     }
+}
+
+/// Lunghezza dell'intestazione ADTS all'inizio di `d`, e del pacchetto con lei.
+pub(crate) fn adts(d: &[u8]) -> Option<(usize, usize)> {
+    let &[0xFF, x, ..] = d.get(..7)? else { return None };
+    let (h, n) = (if x & 1 == 0 { 9 } else { 7 }, (be(d, 3, 3) as usize >> 5) & 0x1FFF);
+    (x & 0xF6 == 0xF0 && n >= h).then_some((h, n))
+}
+
+/// I pacchetti AAC di `d`, senza ADTS, dal tempo `pts`.
+fn split(mut d: &[u8], t: &mut Track, pts: i64, out: &mut Vec<Packet>) {
+    let mut k = 0;
+    while let Some((h, data)) = adts(d).and_then(|(h, n)| Some((h, d.get(h..n)?))) {
+        if t.codec_private.is_empty() {
+            let (obj, sfi, ch) = ((d[2] >> 6) + 1, d[2] >> 2 & 15, (d[2] & 1) << 2 | d[3] >> 6);
+            t.rate = *crate::audio::aac::RATES.get(sfi as usize).unwrap_or(&0);
+            t.channels = ch as u16;
+            t.codec_private = vec![obj << 3 | sfi >> 1, (sfi & 1) << 7 | ch << 3];
+            if t.timescale == 0 {
+                t.timescale = t.rate;
+            }
+        }
+        let at = pts + (k * 1024 * t.timescale as i64) / t.rate.max(1) as i64;
+        out.push(Packet { track: t.id, pts: at, dts: at, key: true, data: data.to_vec() });
+        (d, k) = (&d[h + data.len()..], k + 1);
+    }
+}
+
+pub(crate) fn demux_adts(b: &[u8]) -> (Vec<Track>, Vec<Packet>, Meta) {
+    let (mut t, mut out) = (Track { id: 1, codec: Codec::Aac, ..Default::default() }, Vec::new());
+    split(b, &mut t, 0, &mut out);
+    (vec![t], out, Meta::default())
 }

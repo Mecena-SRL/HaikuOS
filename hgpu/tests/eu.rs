@@ -151,7 +151,7 @@ fn programmi_a_caso() {
 #[test]
 fn angoli() {
     let mut chips = CHIPS.iter().cycle();
-    caso::angoli(|p, params, bufs, threads| {
+    caso::angoli(true, |p, params, bufs, threads| {
         let chip = *chips.next().unwrap();
         launch(&emit(p.code().unwrap(), chip).unwrap(), chip.ver, p.block, params, bufs, 0, threads);
     });

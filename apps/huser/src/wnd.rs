@@ -61,6 +61,13 @@ pub struct Wnd {
     pub surf: Option<Surface>,
     pub dirty: Rect,
     pub open: bool,
+    /// Il titolo che il programma si disegna da sé, se lo fa (`msg::heads`); se di quello che deve ancora mostrare gli è già
+    /// stato chiesto, e se ha mostrato qualcosa senza che gli si chiedesse.
+    pub row: Vec<u16>,
+    pub asked: bool,
+    pub look: bool,
+    /// La scrivania sa che vuole tutto lo schermo.
+    pub full: bool,
     /// Il carattere che un controllo ha ricevuto (`WM_SETFONT`), le sue barre, e quello che ricorda (`ctl.rs`).
     pub font: usize,
     pub bars: [scroll::Bar; 3],
@@ -82,7 +89,7 @@ impl Wnd {
     /// Zona interna, dentro la finestra: tolti il bordo e le barre di scorrimento. Titolo e menu li mette la scrivania.
     pub fn client(&self) -> Rect {
         let b = match () {
-            _ if self.parent == 0 && self.style & 0xC0_0000 == 0xC0_0000 => 0,
+            _ if self.ex & mdi::CHILD != 0 || self.parent == 0 && self.style & 0xC0_0000 == 0xC0_0000 => 0,
             _ if self.ex & 0x200 != 0 => 2,
             _ if self.style & WS_BORDER != 0 || self.ex & 0x2_0000 != 0 => 1,
             _ => 0,
@@ -182,6 +189,14 @@ fn moved(s: &mut State, h: Hwnd) {
         if w.open {
             // SAFETY: solo numeri.
             unsafe { HaikuWindow(h as u32, 3, (r.l as u32 as usize) | (r.t as u32 as usize) << 32, (r.w() as u32 as usize) | (r.h() as u32 as usize) << 32) };
+            // Senza titolo e grande come lo schermo: lo vuole tutto.
+            let (sw, sh) = msg::screen();
+            let full = w.style & 0xC0_0000 != 0xC0_0000 && w.owner == 0 && r.l <= 0 && r.t <= 0 && r.r >= sw && r.b >= sh;
+            if full != w.full {
+                w.full = full;
+                // SAFETY: solo numeri.
+                unsafe { HaikuWindow(h as u32, 16, full as usize, 0) };
+            }
         }
     }
 }
@@ -191,9 +206,12 @@ unsafe fn screen(h: Hwnd) {
     let Some((on, open, owner, flags, text, wake)) = st(|s| {
         let wake = mine(s).wake;
         let w = s.wnds.get(h).filter(|w| w.parent == 0)?;
-        // 1 si può ridimensionare, 2 è un menu o simile: senza titolo.
-        let popup = w.style & 0xC0_0000 != 0xC0_0000 && w.owner != 0;
-        Some((w.style & WS_VISIBLE != 0, w.open, w.owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
+        // 1 si può ridimensionare, 2 è un menu o simile: senza titolo. Qt non dice di chi è un menu, solo che sta sopra
+        // a tutto: è della finestra attiva.
+        let (sw, sh) = msg::screen();
+        let owner = if w.owner == 0 && w.ex & 8 != 0 && (w.r.w() < sw || w.r.h() < sh) && s.active != h { s.active } else { w.owner };
+        let popup = w.style & 0xC0_0000 != 0xC0_0000 && owner != 0;
+        Some((w.style & WS_VISIBLE != 0, w.open, owner, (w.style >> 18 & 1) | (popup as u32) << 1, w.text.clone(), wake))
     }) else { return };
     if on == open {
         return;
@@ -213,6 +231,10 @@ unsafe fn screen(h: Hwnd) {
 /// La finestra attiva cambia: 1 dalla scrivania, 2 con un clic.
 pub unsafe fn activate(h: Hwnd, how: usize) {
     let h = st(|s| paint::top(s, h));
+    // `CBTACTIVATESTRUCT`
+    if h != 0 && GetActiveWindow() != h && hook::run(hook::CBT, 5, h, &C3((how == 2) as i32, GetActiveWindow(), 0usize) as *const _ as isize) != 0 {
+        return;
+    }
     let old = st(|s| core::mem::replace(&mut s.active, h));
     if old == h {
         return;
@@ -273,7 +295,7 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
             (c.x, c.y) = if child { (0, 0) } else { (40 + 24 * n, 40 + 24 * n) };
         }
         if c.w == DEFAULT {
-            (c.w, c.h) = if child { (0, 0) } else { (sw * 5 / 8, sh * 5 / 8) };
+            (c.w, c.h) = if child { (0, 0) } else { (sw * 3 / 4, sh * 3 / 4) };
         }
     }
     if !child && c.menu == 0 {
@@ -285,6 +307,8 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
         let (parent, owner) = if child || c.parent == ONLY_MESSAGES { (c.parent, 0) } else { (0, paint::top(s, c.parent)) };
         let w = Wnd { class: k, proc, wide: cw, parent, owner, r, style: c.style & !WS_VISIBLE | if child { 0 } else { WS_CLIPSIBLINGS }, ex, id: c.menu, inst: c.inst, extra: alloc::vec![0; extra], tid: GetCurrentThreadId(), fresh: true, ..Wnd::default() };
         let h = s.wnds.add(w);
+        // Chi la tocca mentre nasce senza cambiarne la misura non le fa arrivare `WM_SIZE` prima del tempo.
+        if let Some(w) = s.wnds.get_mut(h) { let c = w.client(); w.told = (c.w(), c.h()); }
         if h != 0 && parent == 0 {
             s.tops.insert(0, h);
             moved(s, h);
@@ -298,7 +322,10 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
     }
     (c.w, c.h) = (r.w(), r.h());
     let (menu, p) = (c.menu, &c as *const Create as isize);
-    let ok = call(proc, cw, h, 0x81, 0, p, wide) != 0 && call(st(|s| s.wnds.get(h).map_or(0, |w| w.proc)), cw, h, 1, 0, p, wide) != -1;
+    // Chi aspetta le finestre che nascono può mettere la sua procedura prima del primo messaggio (`CBT_CREATEWND`).
+    let no = hook::run(hook::CBT, 3, h, &[p as usize, 0] as *const _ as isize) != 0;
+    let (proc, cw) = st(|s| s.wnds.get(h).map_or((proc, cw), |w| (w.proc, w.wide)));
+    let ok = !no && call(proc, cw, h, 0x81, 0, p, wide) != 0 && call(st(|s| s.wnds.get(h).map_or(0, |w| w.proc)), cw, h, 1, 0, p, wide) != -1;
     if !ok || st(|s| s.wnds.get(h).is_none()) {
         kill(h);
         return 0;
@@ -307,6 +334,9 @@ unsafe fn create(ex: u32, class_name: Vec<u16>, c: Create, wide: bool) -> Hwnd {
         sized(h);
         if ex & 4 == 0 {
             send(c.parent, 0x210, 1 | (menu & 0xFFFF) << 16, h as isize);
+        }
+        if ex & mdi::CHILD != 0 {
+            mdi::born_in(c.parent, h);
         }
     }
     if c.style & WS_VISIBLE != 0 {
@@ -505,6 +535,9 @@ unsafe fn frame(h: Hwnd) {
 
 w! {
     // ---- Classi ----
+    /// Le scorciatoie da ogni programma: qui no, si dice che il posto è preso.
+    fn RegisterHotKey(_h: Hwnd, _i: i32, _m: u32, _k: u32) -> i32 { SetLastError(1409); 0 }
+    fn UnregisterHotKey(_h: Hwnd, _i: i32) -> i32 { 1 }
     fn RegisterClassExW(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); register(&c.get(), units(c.get().name as *const u16), *(p.add(18) as *const usize), true) }
     fn RegisterClassExA(p: *const u32) -> u16 { let c = &*(p.add(1) as *const ClassArgsAt4); let mut n = wide_ptr(c.get().name as *const u8); n.pop(); register(&c.get(), &n, *(p.add(18) as *const usize), false) }
     fn RegisterClassW(c: *const ClassArgs) -> u16 { register(&*c, units((*c).name as *const u16), 0, true) }
@@ -549,6 +582,7 @@ w! {
     }
     fn DestroyWindow(h: Hwnd) -> i32 {
         let Some((active, owner, tops)) = st(|s| { let w = s.wnds.get(h)?; Some((s.active == h, w.owner, s.tops.clone())) }) else { return 0 };
+        if hook::run(hook::CBT, 4, h, 0) != 0 { return 0; }
         ShowWindow(h, 0);
         for t in tops {
             if t != h && st(|s| s.wnds.get(t).is_some_and(|w| w.owner == h)) {
@@ -596,6 +630,8 @@ w! {
                 let to = st(|s| s.wnds.get(h).map(|w| w.owner).filter(|&o| o != 0).or_else(|| s.tops.iter().copied().find(|&t| t != h && visible(s, t))).unwrap_or(0));
                 activate(to, 1);
             }
+        } else if on && !matches!(how, 4 | 7 | 8) {
+            nested(h);
         }
         was as i32
     }
@@ -648,6 +684,8 @@ w! {
             ShowWindow(h, 0);
         } else if p.flags & 0x14 == 0 && st(|s| s.wnds.get(h).is_some_and(|w| w.parent == 0 && w.style & WS_VISIBLE != 0)) {
             activate(h, 1);
+        } else if p.flags & 0x14 == 0 {
+            nested(h);
         }
         (p.x, p.y, p.w, p.h) = (r.l, r.t, r.w(), r.h());
         if (r.l, r.t) == (old.l, old.t) {
@@ -692,7 +730,7 @@ w! {
     fn GetWindowPlacement(h: Hwnd, p: *mut [i32; 11]) -> i32 {
         let mut r = Rect::default();
         let ok = GetWindowRect(h, &mut r);
-        *p = [44, 0, if IsWindowVisible(h) != 0 { 1 } else { 0 }, -1, -1, -1, -1, r.l, r.t, r.r, r.b];
+        *p = [44, 0, if IsWindowVisible(h) == 0 { 0 } else { 1 + 2 * IsZoomed(h) }, -1, -1, -1, -1, r.l, r.t, r.r, r.b];
         ok
     }
     fn SetWindowPlacement(h: Hwnd, p: *const [i32; 11]) -> i32 {
@@ -702,7 +740,7 @@ w! {
         1
     }
     fn IsIconic(_h: Hwnd) -> i32 { 0 }
-    fn IsZoomed(_h: Hwnd) -> i32 { 0 }
+    fn IsZoomed(h: Hwnd) -> i32 { st(|s| s.wnds.get(h).is_some_and(|w| w.ex & mdi::CHILD != 0) as i32) }
     fn CloseWindow(_h: Hwnd) -> i32 { 1 }
     fn OpenIcon(h: Hwnd) -> i32 { ShowWindow(h, 1); 1 }
     fn FlashWindow(_h: Hwnd, _b: i32) -> i32 { 0 }
@@ -753,6 +791,17 @@ w! {
     }
     fn GetTopWindow(h: Hwnd) -> Hwnd { if h == 0 { st(|s| s.tops.first().copied().unwrap_or(0)) } else { GetWindow(h, 5) } }
     fn GetNextWindow(h: Hwnd, how: u32) -> Hwnd { GetWindow(h, how) }
+    fn ShowOwnedPopups(h: Hwnd, on: i32) -> i32 { st(|s| s.tops.iter().copied().filter(|&t| s.wnds.get(t).is_some_and(|w| w.owner == h)).collect::<Vec<_>>()).into_iter().for_each(|t| { ShowWindow(t, 8 * (on != 0) as i32); }); 1 }
+    fn GetThreadDesktop(_t: u32) -> usize { 1 }
+    fn GetProcessWindowStation() -> usize { 1 }
+    /// `UOI_FLAGS`: si vede; `UOI_NAME`.
+    fn GetUserObjectInformationW(_h: usize, k: i32, o: *mut u8, n: u32, need: *mut u32) -> i32 {
+        let v: Vec<u8> = if k == 1 { [0u32, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect() } else { wide(b"Default").iter().flat_map(|c| c.to_le_bytes()).collect() };
+        if !need.is_null() { *need = v.len() as u32; }
+        if o.is_null() || (n as usize) < v.len() { SetLastError(122); return 0; }
+        core::ptr::copy_nonoverlapping(v.as_ptr(), o, v.len());
+        1
+    }
     fn GetDesktopWindow() -> Hwnd { 0 }
     fn GetShellWindow() -> Hwnd { 0 }
     fn GetLastActivePopup(h: Hwnd) -> Hwnd { h }
@@ -790,6 +839,7 @@ w! {
         let (x, y) = (p as i32, (p >> 32) as i32);
         st(|s| s.wnds.get(h).map_or(0, |w| w.kids.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.r.has(x, y) && (f & 1 == 0 || w.style & WS_VISIBLE != 0) && (f & 2 == 0 || w.style & WS_DISABLED == 0))).unwrap_or(h)))
     }
+    fn RealChildWindowFromPoint(h: Hwnd, p: u64) -> Hwnd { ChildWindowFromPointEx(h, p, 1) }
     fn GetWindowThreadProcessId(h: Hwnd, p: *mut u32) -> u32 { if !p.is_null() { *p = 1; } st(|s| s.wnds.get(h).map_or(0, |w| w.tid)) }
     fn GetDlgCtrlID(h: Hwnd) -> i32 { st(|s| s.wnds.get(h).map_or(0, |w| w.id as i32)) }
     fn GetDlgItem(h: Hwnd, id: i32) -> Hwnd { st(|s| s.wnds.get(h).and_then(|w| w.kids.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.id as i32 == id))).unwrap_or(0)) }
@@ -843,7 +893,12 @@ w! {
     fn GetFocus() -> Hwnd { st(|s| s.focus) }
     fn SetActiveWindow(h: Hwnd) -> Hwnd { let o = GetActiveWindow(); activate(h, 1); o }
     fn GetActiveWindow() -> Hwnd { st(|s| s.active) }
-    fn SetForegroundWindow(h: Hwnd) -> i32 { activate(h, 1); 1 }
+    fn SetForegroundWindow(h: Hwnd) -> i32 {
+        activate(h, 1);
+        let t = st(|s| paint::top(s, h));
+        if t != 0 { HaikuWindow(t as u32, 4, 0, 0); }
+        1
+    }
     fn GetForegroundWindow() -> Hwnd { st(|s| s.active) }
     fn AllowSetForegroundWindow(_p: u32) -> i32 { 1 }
     fn SetCapture(h: Hwnd) -> Hwnd { let o = st(|s| core::mem::replace(&mut s.capture, h)); if o != 0 && o != h { send(o, 0x215, 0, h as isize); } o }
@@ -861,8 +916,8 @@ w! {
     fn GetCursor() -> usize { st(|s| s.cursor) }
     fn ShowCursor(on: i32) -> i32 { if on != 0 { 1 } else { -1 } }
     fn ClipCursor(_r: *const Rect) -> i32 { 1 }
-    fn TrackMouseEvent(p: *const (u32, u32, usize, u32)) -> i32 { st(|s| if (*p).1 & 2 != 0 { s.leave = if (*p).1 & 0x8000_0000 != 0 { 0 } else { (*p).2 } }); 1 }
-    fn _TrackMouseEvent(p: *const (u32, u32, usize, u32)) -> i32 { TrackMouseEvent(p) }
+    fn TrackMouseEvent(p: *const C4<u32, u32, usize, u32>) -> i32 { st(|s| if (*p).1 & 2 != 0 { s.leave = if (*p).1 & 0x8000_0000 != 0 { 0 } else { (*p).2 } }); 1 }
+    fn _TrackMouseEvent(p: *const C4<u32, u32, usize, u32>) -> i32 { TrackMouseEvent(p) }
     fn DragDetect(_h: Hwnd, _p: u64) -> i32 { 0 }
 
     // ---- Schermo ----
@@ -897,6 +952,8 @@ w! {
             0x6C => put(3),
             0x2000 | 0x200A | 0x4A => put(1),
             0x42 => 0,
+            // Il carattere delle icone e degli elenchi.
+            0x1F => (dc::GetObjectW(dc::GetStockObject(17), 92, p) != 0) as i32,
             // `NONCLIENTMETRICS`: misure e cinque volte lo stesso carattere.
             0x29 => {
                 let mut l = [0u8; 92];
@@ -917,8 +974,8 @@ w! {
     fn MonitorFromWindow(_h: Hwnd, _f: u32) -> usize { 1 }
     fn MonitorFromPoint(_p: u64, _f: u32) -> usize { 1 }
     fn MonitorFromRect(_r: *const Rect, _f: u32) -> usize { 1 }
-    fn GetMonitorInfoW(_m: usize, p: *mut (u32, Rect, Rect, u32)) -> i32 { let (w, h) = msg::screen(); ((*p).1, (*p).2, (*p).3) = (Rect::size(w, h), Rect::size(w, h), 1); 1 }
-    fn GetMonitorInfoA(m: usize, p: *mut (u32, Rect, Rect, u32)) -> i32 { GetMonitorInfoW(m, p) }
+    fn GetMonitorInfoW(_m: usize, p: *mut C4<u32, Rect, Rect, u32>) -> i32 { let (w, h) = msg::screen(); ((*p).1, (*p).2, (*p).3) = (Rect::size(w, h), Rect::size(w, h), 1); 1 }
+    fn GetMonitorInfoA(m: usize, p: *mut C4<u32, Rect, Rect, u32>) -> i32 { GetMonitorInfoW(m, p) }
     fn EnumDisplayMonitors(_d: usize, _r: *const Rect, f: extern "system" fn(usize, usize, *const Rect, isize) -> i32, arg: isize) -> i32 { let (w, h) = msg::screen(); f(1, 0, &Rect::size(w, h), arg); 1 }
     fn SetProcessDPIAware() -> i32 { 1 }
     fn SetProcessDpiAwarenessContext(_c: usize) -> i32 { 1 }
@@ -1020,7 +1077,15 @@ w! {
             // Rotella e tasto destro salgono a chi la contiene.
             0x20A | 0x20E | 0x7B => { let p = st(|s| s.wnds.get(h).map_or(0, |w| w.parent)); if p != 0 { send(p, m, w, l) } else { 0 } }
             0x205 => { let mut p = (l as i16 as i32, (l >> 16) as i16 as i32); ClientToScreen(h, &mut p); send(h, 0x7B, h, ((p.1 as u16 as u32) << 16 | p.0 as u16 as u32) as isize) }
-            0x112 => { if w & 0xFFF0 == 0xF060 { send(h, 0x10, 0, 0); } 0 }
+            0x112 => {
+                match w & 0xFFF0 {
+                    0xF060 => { send(h, 0x10, 0, 0); }
+                    // Riduci, Ingrandisci e Ripristina di chi si disegna i suoi tasti.
+                    c @ (0xF020 | 0xF030 | 0xF120) => { HaikuWindow(h as u32, 14, (c != 0xF020) as usize, 0); }
+                    _ => {}
+                }
+                0
+            }
             // Alt+F4.
             0x104 if w == 0x73 && l >> 29 & 1 != 0 => { let t = st(|s| paint::top(s, h)); st(|s| { let tid = s.wnds.get(t).map(|w| w.tid); if let Some(tid) = tid { post(s, tid, Msg { hwnd: t, msg: 0x112, w: 0xF060, ..Msg::default() }) } }); 0 }
             // Colori dei controlli (`WM_CTLCOLOR…`).
@@ -1057,6 +1122,13 @@ unsafe fn prop(n: usize) -> Vec<u16> {
     if is_num(n) { name_of(n) } else { lower(units(n as *const u16)) }
 }
 
+/// Una finestra dentro la finestra va davanti alle altre (`WM_CHILDACTIVATE`).
+unsafe fn nested(h: Hwnd) {
+    if st(|s| s.wnds.get(h).is_some_and(|w| w.ex & mdi::CHILD != 0)) {
+        send(h, 0x22, 0, 0);
+    }
+}
+
 fn child_at(s: &State, h: Hwnd, x: i32, y: i32) -> Hwnd {
     let o = on_screen(s, h);
     let hit = s.wnds.get(h).and_then(|w| w.kids.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.style & WS_VISIBLE != 0 && w.r.has(x - o.0, y - o.1))));
@@ -1065,6 +1137,10 @@ fn child_at(s: &State, h: Hwnd, x: i32, y: i32) -> Hwnd {
 
 /// Posto nella fila: 0 sopra a tutte, 1 sotto a tutte, o dopo un'altra.
 fn order(s: &mut State, h: Hwnd, after: Hwnd) {
+    // `HWND_TOPMOST`, `HWND_NOTOPMOST`: lo dice anche lo stile.
+    if let Some(w) = s.wnds.get_mut(h).filter(|_| after as u32 >= u32::MAX - 1) {
+        w.ex = w.ex & !8 | (after as u32 & 1) << 3;
+    }
     let p = s.wnds.get(h).map_or(0, |w| w.parent);
     let v = match s.wnds.get_mut(p) {
         Some(p) => &mut p.kids,
@@ -1075,8 +1151,6 @@ fn order(s: &mut State, h: Hwnd, after: Hwnd) {
     let at = match after {
         1 => v.len(),
         0 => 0,
-        // `HWND_TOPMOST`, `HWND_NOTOPMOST`
-        a if a >= usize::MAX - 1 || a as u32 >= u32::MAX - 1 => 0,
         a => v.iter().position(|&k| k == a).map_or(0, |i| i + 1),
     };
     v.insert(at, h);

@@ -20,6 +20,7 @@ pub enum Come {
     CMake,
     Meson,
     Configure,
+    Qmake,
     Make,
     /// Un installer `.sh`: non si compila niente, si vede cosa installa.
     Script,
@@ -42,6 +43,18 @@ const DEV: &[(&str, &str)] = &[
     ("sqlite", "libsqlite3-dev"), ("bz2", "libbz2-dev"), ("bzip2", "libbz2-dev"), ("lzma", "liblzma-dev"), ("liblzma", "liblzma-dev"), ("boost", "libboost-all-dev"), ("git2", "libgit2-dev"), ("ssh2", "libssh2-1-dev"), ("ssh", "libssh-dev"),
     ("event", "libevent-dev"), ("event_core", "libevent-dev"), ("uuid", "uuid-dev"), ("pcre", "libpcre3-dev"), ("yaml", "libyaml-dev"), ("dbus", "libdbus-1-dev"), ("udev", "libudev-dev"), ("asound", "libasound2-dev"), ("alsa", "libasound2-dev"),
     ("onig", "libonig-dev"), ("lua", "liblua5.4-dev"), ("magic", "libmagic-dev"), ("jansson", "libjansson-dev"), ("sensors", "libsensors-dev"), ("nl", "libnl-3-dev"), ("hwloc", "libhwloc-dev"), ("cap", "libcap-dev"), ("gettext", "gettext"),
+    ("gtk+-3.0", "libgtk-3-dev"), ("gtk3", "libgtk-3-dev"), ("gtk4", "libgtk-4-dev"), ("gobject-2.0", "libglib2.0-dev"), ("gio-2.0", "libglib2.0-dev"), ("gio-unix-2.0", "libglib2.0-dev"), ("gmodule-2.0", "libglib2.0-dev"), ("gmodule-export-2.0", "libglib2.0-dev"), ("gthread-2.0", "libglib2.0-dev"),
+    ("pango", "libpango1.0-dev"), ("pangocairo", "libpango1.0-dev"), ("wayland-client", "libwayland-dev"), ("wayland-cursor", "libwayland-dev"), ("wayland-scanner", "libwayland-dev"),
+];
+/// I moduli di Qt che un progetto nomina, col pacchetto per Qt 6 e per Qt 5.
+const QT: &[(&str, &str, &str)] = &[
+    ("", "qt6-base-dev", "qtbase5-dev"), ("svg", "qt6-svg-dev", "libqt5svg5-dev"), ("lrelease", "qt6-l10n-tools", "qttools5-dev-tools"), ("linguisttools", "qt6-tools-dev,qt6-tools-dev-tools,qt6-l10n-tools", "qttools5-dev,qttools5-dev-tools"),
+    ("qml", "qt6-declarative-dev", "qtdeclarative5-dev"), ("quick", "qt6-declarative-dev", "qtdeclarative5-dev"), ("multimedia", "qt6-multimedia-dev", "qtmultimedia5-dev"), ("x11extras", "", "libqt5x11extras5-dev"),
+];
+/// Attrezzi che i file nominano.
+const ATTREZZI: &[(&str, &str)] = &[
+    ("BISON", "bison"), ("bison", "bison"), ("YACC", "bison"), ("AM_PROG_LEX", "flex"), ("flex", "flex"), ("FLEX", "flex"), ("python3", "python3"), ("Python3", "python3"), ("import('python')", "python3"), ("perl", "perl"), ("scdoc", "scdoc"), ("msgfmt", "gettext"), ("GETTEXT", "gettext"), ("i18n", "gettext"), ("ninja", "ninja-build"), ("help2man", "help2man"),
+    ("intltool", "intltool"), ("INTLTOOL", "intltool"), ("vala", "valac"), ("yelp", "yelp-tools"), ("itstool", "itstool"), ("appstream-util", "appstream-util"), ("desktop-file-", "desktop-file-utils"), ("gtk-update-icon-cache", "gtk-update-icon-cache"), ("extra-cmake-modules", "extra-cmake-modules"), ("ECM", "extra-cmake-modules"), ("GLIB_", "libglib2.0-dev"), ("gtk+-3.0", "libgtk-3-dev"),
 ];
 /// Pezzi del C di base, o cose che un programma da terminale può perdere.
 const NON_SERVE: &[&str] = &["m", "c", "dl", "rt", "pthread", "threads", "util", "socket", "nsl", "resolv", "gcc", "stdc++", "git", "doxygen", "python3", "python", "perl", "pkgconfig", "check", "cmocka", "gtest", "systemd", "libsystemd", "bash-completion", "intl", "iconv", "openmp"];
@@ -65,34 +78,44 @@ pub fn guarda(src: &[Pezzo]) -> Option<Come> {
         _ if c("meson.build") => Come::Meson,
         _ if c("configure") || c("configure.ac") || c("autogen.sh") => Come::Configure,
         _ if c("CMakeLists.txt") => Come::CMake,
+        _ if src.iter().any(|f| f.0.ends_with(".pro") && !f.0.contains('/')) => Come::Qmake,
         _ if c("Makefile") || c("makefile") || c("GNUmakefile") => Come::Make,
         _ => return None,
     })
 }
 
-/// Le librerie che i file del progetto nominano: `pkg-config`, `find_package`, `AC_CHECK_LIB`, `-lx`.
-fn nominate(src: &[Pezzo]) -> BTreeSet<String> {
-    let mut v = BTreeSet::new();
-    for (n, b, _) in src {
+/// I file che dicono come si compila, uno dopo l'altro.
+fn ricette(src: &[Pezzo]) -> String {
+    let e = |n: &str| {
         let f = n.rsplit('/').next().unwrap_or("");
-        if n.split('/').count() > 3 || !(matches!(f, "configure.ac" | "configure.in" | "CMakeLists.txt" | "meson.build") || f.to_lowercase().contains("makefile") || f.ends_with(".mk") || f.ends_with(".cmake") || f.ends_with(".m4")) {
-            continue;
+        n.split('/').count() < 4 && (matches!(f, "configure.ac" | "configure.in" | "CMakeLists.txt" | "meson.build" | "autogen.sh") || f.to_lowercase().contains("makefile") || [".mk", ".cmake", ".m4", ".pro", ".pri"].iter().any(|x| f.ends_with(x)))
+    };
+    src.iter().filter(|f| e(&f.0)).map(|f| String::from_utf8_lossy(&f.1).replace(" (", "(") + "\n").collect()
+}
+
+/// Un progetto in Qt: se nomina il 6 e se nomina il 5 (chi non lo dice usa il 5).
+fn qt(t: &str) -> Option<(bool, bool)> {
+    let c = |n: &[&str]| n.iter().any(|n| t.contains(n));
+    let sei = c(&["Qt6", "qt6", "QT_MAJOR_VERSION, 5"]);
+    c(&["Qt6", "qt6", "Qt5", "qt5", "\nQT ", "\nQT\t", "\nQT+", "QtWidgets"]).then(|| (sei, !sei || c(&["Qt5", "qt5"])))
+}
+
+/// Le librerie che i file del progetto nominano: `pkg-config`, `find_package`, `AC_CHECK_LIB`, `-lx`.
+fn nominate(t: &str) -> BTreeSet<String> {
+    let mut v = BTreeSet::new();
+    // Gli argomenti di una chiamata, senza virgolette, versioni e opzioni.
+    let mut dopo = |chi: &str, salta: usize, quanti: usize| {
+        for (i, _) in t.match_indices(chi) {
+            let r = &t[i + chi.len()..];
+            let r = &r[..r.find(')').unwrap_or(r.len()).min(400)];
+            let w = r.split([' ', ',', '\n', '\t', '[', ']', '(', '\'', '"', '`']).filter(|w| !w.is_empty());
+            v.extend(w.skip(salta).take(quanti).filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()) && !w.contains(['$', '{', '/', '='])).filter(|w| !["REQUIRED", "QUIET", "IMPORTED_TARGET", "GLOBAL", "COMPONENTS", "CONFIG", "required", "version", "true", "false"].contains(w)).map(|w| w.to_ascii_lowercase()));
         }
-        let t = String::from_utf8_lossy(b);
-        // Gli argomenti di una chiamata, senza virgolette, versioni e opzioni.
-        let mut dopo = |chi: &str, salta: usize, quanti: usize| {
-            for (i, _) in t.match_indices(chi) {
-                let r = &t[i + chi.len()..];
-                let r = &r[..r.find(')').unwrap_or(r.len()).min(400)];
-                let w = r.split([' ', ',', '\n', '\t', '[', ']', '(', '\'', '"', '`']).filter(|w| !w.is_empty());
-                v.extend(w.skip(salta).take(quanti).filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()) && !w.contains(['$', '{', '/', '='])).filter(|w| !["REQUIRED", "QUIET", "IMPORTED_TARGET", "GLOBAL", "COMPONENTS", "CONFIG", "required", "version", "true", "false"].contains(w)).map(|w| w.to_ascii_lowercase()));
-            }
-        };
-        for (chi, salta, quanti) in [("PKG_CHECK_MODULES(", 1, 6), ("PKG_CHECK_EXISTS(", 0, 4), ("pkg_check_modules(", 1, 6), ("pkg_search_module(", 1, 6), ("find_package(", 0, 1), ("find_library(", 1, 3), ("dependency(", 0, 1), ("AC_CHECK_LIB(", 0, 1), ("AC_SEARCH_LIBS(", 1, 6), ("--libs ", 0, 1), ("--cflags ", 0, 1), ("pkg-config --exists ", 0, 1)] {
-            dopo(chi, salta, quanti);
-        }
-        v.extend(t.split_whitespace().filter_map(|w| w.trim_matches(['"', '\'']).strip_prefix("-l")).filter(|w| w.len() < 30 && w.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-+.".contains(&c))).map(|w| w.to_ascii_lowercase()));
+    };
+    for (chi, salta, quanti) in [("PKG_CHECK_MODULES(", 1, 6), ("PKG_CHECK_EXISTS(", 0, 4), ("pkg_check_modules(", 1, 6), ("pkg_search_module(", 1, 6), ("find_package(", 0, 1), ("find_library(", 1, 3), ("dependency(", 0, 1), ("AC_CHECK_LIB(", 0, 1), ("AC_SEARCH_LIBS(", 1, 6), ("--libs ", 0, 1), ("--cflags ", 0, 1), ("pkg-config --exists ", 0, 1)] {
+        dopo(chi, salta, quanti);
     }
+    v.extend(t.split_whitespace().filter_map(|w| w.trim_matches(['"', '\'']).strip_prefix("-l")).filter(|w| w.len() < 30 && w.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-+.".contains(&c))).map(|w| w.to_ascii_lowercase()));
     v
 }
 
@@ -108,7 +131,7 @@ fn dev(cat: &Catalogo, n: &str) -> Option<String> {
     let s = senza.replace('_', "-");
     // `glib-2.0` è `libglib2.0-dev`, `pcre2-8` è `libpcre2-dev`.
     let corto = s.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').trim_end_matches('-').to_string();
-    [format!("lib{s}-dev"), format!("{s}-dev"), format!("lib{}-dev", s.replacen('-', "", 1)), format!("lib{corto}-dev"), format!("lib{corto}3-dev"), format!("lib{corto}1-dev")].into_iter().find(|x| cat.p.contains_key(x))
+    [format!("lib{s}-dev"), format!("{s}-dev"), format!("lib{}-dev", s.replacen('-', "", 1)), format!("lib{corto}-dev"), format!("lib{corto}2-dev"), format!("lib{corto}3-dev"), format!("lib{corto}1-dev")].into_iter().find(|x| cat.p.contains_key(x))
 }
 
 /// Pacchetti di sistema che una libreria di Rust (`…-sys`) cerca, se il progetto non se la porta dentro.
@@ -121,8 +144,9 @@ fn testo<'a>(src: &'a [Pezzo], n: &str) -> std::borrow::Cow<'a, str> {
 impl Cantiere {
     /// Decide gli attrezzi. Legge i cataloghi, non scarica altro.
     pub fn nuovo(cat: &mut Catalogo, p: Progetto, src: Vec<Pezzo>, come: Come) -> Res<Cantiere> {
+        let t = ricette(&src);
         let liberi = std::fs::read_to_string("/proc/meminfo").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().split(' ').next()?.parse::<u64>().ok())).unwrap_or(0) >> 10;
-        let servono = match come { Come::Rust => 3000, Come::Go => 2000, Come::Script => 500, _ => 1000 };
+        let servono = match come { Come::Rust => 3000, Come::Go => 2000, Come::Script => 500, _ if qt(&t).is_some() || t.contains("gtk") => 2000, _ => 1000 };
         if liberi < servono {
             return Err(format!("Va preparato qui, e per farlo servono {},{} GB di memoria liberi: adesso ce ne sono {},{}.", servono / 1000, servono % 1000 / 100, liberi / 1000, liberi % 1000 / 100));
         }
@@ -169,18 +193,25 @@ impl Cantiere {
         }
         cat.leggi("universe")?;
         if !matches!(come, Come::Rust | Come::Go | Come::Script) {
-            // Attrezzi che i file nominano.
-            let t: String = ["configure.ac", "meson.build", "CMakeLists.txt", "Makefile"].iter().map(|n| testo(&src, n)).collect();
-            for (k, d) in [("BISON", "bison"), ("bison", "bison"), ("YACC", "bison"), ("AM_PROG_LEX", "flex"), ("flex", "flex"), ("FLEX", "flex"), ("python3", "python3"), ("Python3", "python3"), ("perl", "perl"), ("scdoc", "scdoc"), ("msgfmt", "gettext"), ("GETTEXT", "gettext"), ("ninja", "ninja-build"), ("help2man", "help2man")] {
+            for (k, d) in ATTREZZI {
                 if t.contains(k) && !serve.contains(d) {
                     serve += &format!(",{d}");
                 }
             }
-            for d in nominate(&src).iter().filter_map(|n| dev(cat, n)).collect::<BTreeSet<_>>() {
+            if let Some((sei, cinque)) = qt(&t) {
+                let t = t.to_lowercase();
+                for (_, a, b) in QT.iter().filter(|q| t.contains(q.0)) {
+                    for d in [(sei, a), (cinque, b)].into_iter().filter(|d| d.0 && !d.1.is_empty()) {
+                        serve += &format!(",{}", d.1);
+                    }
+                }
+            }
+            for d in nominate(&t).iter().filter_map(|n| dev(cat, n)).collect::<BTreeSet<_>>() {
                 serve += &format!(",{d}");
             }
         }
-        let debs = cat.dipendenze(&[], &serve, &["openssl".into()])?;
+        // Per compilare non servono né i driver della scheda video né le icone.
+        let debs = cat.dipendenze(&[], &serve, &["openssl", "libgl1-mesa-dri", "libegl-mesa0", "libglx-mesa0", "humanity-icon-theme"].map(String::from))?;
         Ok(Cantiere { p, come, src, debs, altro })
     }
 
@@ -328,8 +359,10 @@ impl Come {
             Come::Meson => (String::new(), "meson setup _b --prefix=/usr --buildtype=release --wrap-mode=nodownload\nmeson compile -C _b\nmeson install -C _b --no-rebuild".into()),
             Come::Configure => (
                 String::new(),
-                format!("{}./configure --prefix=/usr --sysconfdir=/etc\nmake\nmake install", if c("configure") { "" } else if c("autogen.sh") { "NOCONFIGURE=1 ./autogen.sh || autoreconf -fi\n[ -f configure ] || autoreconf -fi\n" } else { "autoreconf -fi\n" }),
+                // `-fcommon`: i progetti di prima del 2020 contano sul C di allora.
+                format!("{}CFLAGS='-O2 -fcommon' ./configure --prefix=/usr --sysconfdir=/etc\nmake\nmake install", if c("configure") { "" } else if c("autogen.sh") { "NOCONFIGURE=1 ./autogen.sh || autoreconf -fi\n[ -f configure ] || autoreconf -fi\n" } else { "autoreconf -fi\n" }),
             ),
+            Come::Qmake => (String::new(), format!("{} PREFIX=/usr\nmake\nmake install INSTALL_ROOT=$DESTDIR", if qt(&ricette(src)).is_some_and(|q| q.0) { "qmake6" } else { "qmake" })),
             Come::Script => Default::default(),
             Come::Make => (String::new(), "make PREFIX=/usr prefix=/usr\nmake install PREFIX=/usr prefix=/usr MANDIR=/usr/share/man || true".into()),
         }
@@ -575,7 +608,8 @@ mod tests {
             ("CMakeLists.txt".into(), b"find_package(OpenSSL 3 REQUIRED)\npkg_check_modules(GLIB REQUIRED glib-2.0)".to_vec(), 0),
             ("src/Makefile".into(), b"LIBS = -lz $(shell pkg-config --libs libpcre2-8)".to_vec(), 0),
         ];
-        let n = nominate(&v);
+        let n = nominate(&ricette(&v));
+        assert_eq!((qt("QT += widgets"), qt("\nQT += svg"), qt("find_package(Qt6 COMPONENTS Svg)"), qt("NAMES Qt6 Qt5")), (None, Some((false, true)), Some((true, false)), Some((true, true))));
         assert!(["ncursesw", "m", "libevent_core", "libevent", "openssl", "glib-2.0", "z", "libpcre2-8"].iter().all(|x| n.contains(*x)), "{n:?}");
         for (l, c) in [("   Compiling serde v1.0.2", Some("serde")), ("gcc -O2 -c -o src/a.o src/a.c", Some("a.c")), ("  CC       foo.o", Some("foo.o")), ("golang.org/x/sys/unix", Some("golang.org/x/sys/unix")), ("checking for gcc... yes", None), ("", None)] {
             assert_eq!(cosa(l).as_deref(), c, "{l}");

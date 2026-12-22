@@ -1,0 +1,240 @@
+//! Quello che i programmi chiedono al nucleo del Mac: com'è fatta la macchina (`sysctl`), memoria, e poche cose di Mach.
+use core::ptr::null_mut;
+use crate::sys::fail;
+use crate::*;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+const VERSION: &str = "26.0";
+const DARWIN: &str = "25.0.0";
+
+/// Chi prenota molto stack prima tocca le pagine in fila: qui ci sono già tutte. Non deve cambiare nessun registro.
+#[unsafe(naked)]
+unsafe extern "C" fn stack_ok() { core::arch::naked_asm!("ret") }
+export!("___chkstk_darwin" => stack_ok);
+
+unsafe fn cores() -> i32 {
+    let mut m = [0u64; 16];
+    let n = raw!(204, 0, 128, m.as_mut_ptr());
+    if n <= 0 { 1 } else { m.iter().map(|x| x.count_ones()).sum::<u32>().max(1) as i32 }
+}
+/// Memoria: tutta, e libera.
+unsafe fn ram() -> (u64, u64) {
+    let mut s = [0u64; 14];
+    raw!(99, s.as_mut_ptr());
+    let unit = (s[13] as u32).max(1) as u64;
+    (s[4] * unit, s[5] * unit)
+}
+unsafe fn uname_of() -> [[u8; 65]; 6] {
+    let mut u = [[0u8; 65]; 6];
+    raw!(63, u.as_mut_ptr());
+    u
+}
+unsafe fn host() -> String {
+    text(uname_of()[1].as_ptr())
+}
+/// Il nome del processore, come lo dice lui.
+fn brand() -> String {
+    let b: Vec<u8> = (0x8000_0002..=0x8000_0004u32).flat_map(|l| { let r = core::arch::x86_64::__cpuid(l); [r.eax, r.ebx, r.ecx, r.edx] }).flat_map(u32::to_le_bytes).take_while(|&c| c != 0).collect();
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+/// Una risposta di `sysctl`: un numero a 32 o 64 bit, un testo, byte già pronti.
+enum Say { I(i32), L(u64), T(String), B(Vec<u8>) }
+unsafe fn ask(name: &str) -> Option<Say> {
+    use Say::*;
+    Some(match name {
+        "hw.ncpu" | "hw.activecpu" | "hw.logicalcpu" | "hw.logicalcpu_max" | "hw.physicalcpu" | "hw.physicalcpu_max" | "hw.availcpu" | "machdep.cpu.core_count" | "machdep.cpu.thread_count" => I(cores()),
+        "hw.packages" | "hw.nperflevels" | "hw.optional.x86_64" | "hw.cpu64bit_capable" | "hw.optional.floatingpoint" | "hw.optional.sse2" | "hw.optional.sse3" => I(1),
+        "hw.optional.avx1_0" => I(is("avx")), "hw.optional.avx2_0" => I(is("avx2")), "hw.optional.sse4_1" => I(is("sse4.1")), "hw.optional.sse4_2" => I(is("sse4.2")), "hw.optional.supplementalsse3" => I(is("ssse3")),
+        "sysctl.proc_translated" | "hw.optional.arm64" => I(0),
+        "hw.byteorder" => I(1234), "hw.cputype" => I(7), "hw.cpusubtype" => I(8), "hw.cpufamily" => I(0x37FC219F), "kern.maxfilesperproc" | "kern.maxfiles" => I(10240), "kern.argmax" => I(1 << 20), "kern.maxproc" | "kern.maxprocperuid" => I(1000), "kern.ngroups" => I(16), "kern.osrevision" => I(199506), "kern.osreldate" => I(2600),
+        "hw.memsize" | "hw.memsize_usable" => L(ram().0), "hw.pagesize" => L(4096), "hw.cachelinesize" => L(64), "hw.l1dcachesize" | "hw.l1icachesize" => L(32 << 10), "hw.l2cachesize" => L(256 << 10), "hw.l3cachesize" => L(6 << 20), "hw.tbfrequency" => L(1_000_000_000), "hw.cpufrequency" | "hw.cpufrequency_max" => L(2_600_000_000),
+        "hw.model" => T("HaikuOS".into()), "hw.machine" => T("x86_64".into()), "machdep.cpu.brand_string" => T(brand()), "machdep.cpu.vendor" => T("GenuineIntel".into()),
+        "kern.ostype" => T("Darwin".into()), "kern.osrelease" => T(DARWIN.into()), "kern.osproductversion" => T(VERSION.into()), "kern.osversion" => T("25A354".into()), "kern.version" => T(version()), "kern.hostname" => T(host()), "kern.uuid" => return None,
+        "kern.boottime" => { let t = (time::nanos(0) - time::nanos(1)) / 1000; B([(t / 1_000_000).to_le_bytes(), (t % 1_000_000).to_le_bytes()].concat()) }
+        "vm.swapusage" => B(alloc::vec![0; 32]), "vm.loadavg" => B(alloc::vec![0; 24]),
+        _ => return None,
+    })
+}
+fn version() -> String {
+    alloc::format!("Darwin Kernel Version {DARWIN}: HaikuOS; root:hmac/RELEASE_X86_64")
+}
+fn is(f: &str) -> i32 {
+    // SAFETY: solo `cpuid`.
+    let (a, b) = (core::arch::x86_64::__cpuid(1).ecx, core::arch::x86_64::__cpuid_count(7, 0).ebx);
+    (match f { "avx" => a >> 28, "sse4.1" => a >> 19, "sse4.2" => a >> 20, "ssse3" => a >> 9, _ => b >> 5 } & 1) as i32
+}
+/// Le stesse chiamate per numero.
+const NUMBERS: [(i32, i32, &str); 27] = [(1, 1, "kern.ostype"), (1, 2, "kern.osrelease"), (1, 3, "kern.osrevision"), (1, 4, "kern.version"), (1, 6, "kern.maxproc"), (1, 7, "kern.maxfiles"), (1, 8, "kern.argmax"), (1, 10, "kern.hostname"), (1, 18, "kern.ngroups"), (1, 21, "kern.boottime"), (1, 29, "kern.maxfilesperproc"),
+    (1, 65, "kern.osversion"), (1, 134, "kern.osproductversion"), (2, 2, "vm.loadavg"), (2, 5, "vm.swapusage"), (6, 1, "hw.machine"), (6, 2, "hw.model"), (6, 3, "hw.ncpu"), (6, 4, "hw.byteorder"), (6, 7, "hw.pagesize"), (6, 15, "hw.cpufrequency"), (6, 16, "hw.cachelinesize"), (6, 17, "hw.l1icachesize"), (6, 21, "hw.l2cachesize"), (6, 24, "hw.memsize"), (6, 25, "hw.availcpu"), (6, 14, "hw.optional.floatingpoint")];
+
+unsafe fn answer(s: Option<Say>, o: *mut u8, n: *mut usize) -> i32 {
+    let Some(s) = s else { return fail(2) };
+    if n.is_null() { return 0; }
+    let b = match s {
+        Say::I(v) => if !o.is_null() && *n == 8 { (v as i64).to_le_bytes().to_vec() } else { v.to_le_bytes().to_vec() },
+        Say::L(v) => if !o.is_null() && *n == 4 { (v.min(i32::MAX as u64) as u32).to_le_bytes().to_vec() } else { v.to_le_bytes().to_vec() },
+        Say::T(t) => (t + "\0").into_bytes(),
+        Say::B(b) => b,
+    };
+    let room = core::mem::replace(&mut *n, b.len());
+    if o.is_null() { return 0; }
+    core::ptr::copy_nonoverlapping(b.as_ptr(), o, b.len().min(room));
+    if room < b.len() { *n = room; return fail(12); }
+    0
+}
+
+data! {
+    vm_page_size: usize = 4096;
+    vm_kernel_page_size: usize = 4096;
+    vm_page_mask: usize = 4095;
+    vm_page_shift: i32 = 12;
+    mach_task_self_: u32 = 0x103;
+    bootstrap_port: u32 = 0x707;
+    NDR_record: u64 = 0x1_0000_0000;
+}
+#[repr(C)]
+pub struct Names([[u8; 256]; 5]);
+
+c! {
+    fn sysctlbyname(k: *const u8, o: *mut u8, n: *mut usize, _new: usize, _m: usize) -> i32 { answer(ask(&text(k)), o, n) }
+    fn sysctl(k: *const i32, c: u32, o: *mut u8, n: *mut usize, _new: usize, _m: usize) -> i32 {
+        if c < 2 { return fail(22); }
+        // Per numero, la pagina è a 32 bit.
+        let s = NUMBERS.iter().find(|x| (x.0, x.1) == (*k, *k.add(1))).and_then(|x| ask(x.2));
+        answer(match s { Some(Say::L(v)) if *k == 6 && *k.add(1) != 24 => Some(Say::I(v as i32)), s => s }, o, n)
+    }
+    fn sysctlnametomib(k: *const u8, o: *mut i32, n: *mut usize) -> i32 {
+        let k = text(k);
+        let Some(x) = NUMBERS.iter().find(|x| x.2 == k) else { return fail(2) };
+        (*o, *o.add(1), *n) = (x.0, x.1, 2);
+        0
+    }
+    fn sysconf(k: i32) -> i64 {
+        match k {
+            1 => 1 << 20, 2 => 1000, 3 => 100, 4 => 16, 5 => proc::getdtablesize() as i64, 6 | 7 => 1, 8 => 200112, 29 => 4096, 56 => 1024, 57 | 58 => cores() as i64, 70 | 71 => 4096, 72 | 73 => 255, 93 => 16384, 101 => 128, 120 => 32,
+            200 => (ram().0 / 4096) as i64, 9..=28 | 74..=92 => 200112, _ => fail(22) as i64,
+        }
+    }
+    fn pathconf(_p: usize, k: i32) -> i64 { match k { 1 => 32767, 2 | 3 => 1024, 4 => 255, 5 => 1024, 6 => 512, 7 | 8 => 1, 18 => 64, 21 => 4096, _ => fail(22) as i64 } }
+    fn fpathconf(_f: i32, k: i32) -> i64 { pathconf(0, k) }
+    fn confstr(k: i32, b: *mut u8, n: usize) -> usize {
+        // Cartelle dell'utente per i file provvisori (65537) e la dispensa (65538).
+        let v: &[u8] = match k { 1 => b"/usr/bin:/bin:/usr/sbin:/sbin", 65536..=65538 => b"/tmp/", _ => { fail(22); return 0 } };
+        if !b.is_null() { put(b, n, v); }
+        v.len() + 1
+    }
+    fn uname(o: *mut Names) -> i32 {
+        let v = ["Darwin".into(), host(), DARWIN.into(), version(), "x86_64".into()];
+        for (i, s) in v.iter().enumerate() { put((*o).0[i].as_mut_ptr(), 256, s.as_bytes()); }
+        0
+    }
+    fn gethostname(b: *mut u8, n: usize) -> i32 { put(b, n, host().as_bytes()); 0 }
+    fn getdomainname(b: *mut u8, n: i32) -> i32 { put(b, n as usize, b""); 0 }
+    fn gethostuuid(b: *mut u8, _t: usize) -> i32 { core::ptr::write_bytes(b, 7, 16); 0 }
+    fn getpagesize() -> i32 { 4096 }
+
+    fn mach_host_self() -> u32 { 0x203 }
+    fn mach_task_self() -> u32 { 0x103 }
+    fn mach_thread_self() -> u32 { thread::me().tid as u32 }
+    fn mach_port_deallocate(_t: u32, _p: u32) -> i32 { 0 }
+    fn mach_error_string(_e: i32) -> *const u8 { c"(mach) error".as_ptr().cast() }
+    fn host_page_size(_h: u32, o: *mut usize) -> i32 { *o = 4096; 0 }
+    fn host_get_clock_service(_h: u32, _c: i32, o: *mut u32) -> i32 { *o = 1; 0 }
+    fn clock_get_time(_c: u32, o: *mut [i32; 2]) -> i32 { let n = time::nanos(1); *o = [(n / 1_000_000_000) as i32, (n % 1_000_000_000) as i32]; 0 }
+    fn host_statistics64(_h: u32, k: i32, o: *mut u32, n: *mut u32) -> i32 {
+        if k != 4 { return 5; }
+        core::ptr::write_bytes(o, 0, *n as usize);
+        *o = (ram().1 / 4096) as u32;
+        0
+    }
+    fn host_info(_h: u32, k: i32, o: *mut u32, n: *mut u32) -> i32 {
+        // 1: `HOST_BASIC_INFO`.
+        if k != 1 || *n < 12 { return 5; }
+        let (c, m) = (cores() as u32, ram().0);
+        let v = [c, c, m.min(u32::MAX as u64) as u32, 7, 8, 0, c, c, c, c, m as u32, (m >> 32) as u32];
+        core::ptr::copy_nonoverlapping(v.as_ptr(), o, 12);
+        *n = 12;
+        0
+    }
+    // Quanto lavora ogni processore: il layer non lo dice, e si risponde «tutti fermi».
+    fn host_processor_info(_h: u32, k: i32, c: *mut u32, o: *mut *mut u8, n: *mut u32) -> i32 {
+        if k != 2 { return 5; }
+        let cpus = cores() as u32;
+        (*c, *n, *o) = (cpus, cpus * 4, malloc::map(cpus as usize * 16));
+        0
+    }
+    // I semafori sono quelli di Grand Central Dispatch, con un numero al posto del puntatore.
+    fn mach_vm_read_overwrite(_t: u32, from: usize, n: usize, to: usize, got: *mut usize) -> i32 { core::ptr::copy(from as *const u8, to as *mut u8, n); *got = n; 0 }
+    fn mach_vm_write(_t: u32, to: usize, from: usize, n: u32) -> i32 { core::ptr::copy(from as *const u8, to as *mut u8, n as usize); 0 }
+    fn sethostname(_n: usize, _k: i32) -> i32 { fail(1) }
+    fn semaphore_create(_t: u32, o: *mut u32, _p: i32, n: i32) -> i32 {
+        SEMS_LOCK.take();
+        let l = &mut *&raw mut SEMS;
+        let s = thread::dispatch_semaphore_create(n as i64);
+        let i = l.iter().position(|s| s.is_null()).unwrap_or_else(|| { l.push(null_mut()); l.len() - 1 });
+        l[i] = s;
+        *o = SEM + i as u32;
+        SEMS_LOCK.leave();
+        0
+    }
+    fn semaphore_destroy(_t: u32, s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } SEMS_LOCK.take(); SEMS[(s - SEM) as usize] = null_mut(); SEMS_LOCK.leave(); thread::dispatch_release(p.cast()); 0 }
+    fn semaphore_signal(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_signal(p); 0 }
+    fn semaphore_wait(s: u32) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_wait(p, u64::MAX) as i32 }
+    fn semaphore_timedwait(s: u32, t: [u32; 2]) -> i32 { let p = sem(s); if p.is_null() { return 15; } thread::dispatch_semaphore_wait(p, thread::dispatch_time(0, t[0] as i64 * 1_000_000_000 + t[1] as i64)) as i32 }
+    fn thread_info(_t: u32, _k: i32, o: *mut u32, n: *mut u32) -> i32 { core::ptr::write_bytes(o, 0, *n as usize); 0 }
+    fn vm_allocate(_t: u32, a: *mut usize, n: usize, _f: i32) -> i32 { let p = malloc::map(n); if p.is_null() { return 3; } *a = p as usize; 0 }
+    fn vm_deallocate(_t: u32, a: usize, n: usize) -> i32 { raw!(11, a, n + 4095 & !4095); 0 }
+    fn vm_protect(_t: u32, a: usize, n: usize, _m: i32, p: i32) -> i32 { if raw!(10, a, n + 4095 & !4095, p & 7) < 0 { 2 } else { 0 } }
+    fn mach_vm_region(_t: u32, _a: usize, _n: usize, _f: i32, _i: usize, _c: usize, _o: usize) -> i32 { 1 }
+    fn task_info(_t: u32, k: i32, o: *mut u64, n: *mut u32) -> i32 {
+        // 20: `MACH_TASK_BASIC_INFO`, memoria virtuale, vera e massima.
+        if k != 20 { return 4; }
+        core::ptr::write_bytes(o as *mut u32, 0, *n as usize);
+        let mut r = [0i64; 18];
+        proc::getrusage(0, &mut r);
+        (*o, *o.add(1), *o.add(2)) = (r[4] as u64, r[4] as u64, r[4] as u64);
+        0
+    }
+    fn task_for_pid(_t: u32, _p: i32, _o: usize) -> i32 { 5 }
+    fn task_threads(_t: u32, _o: usize, _n: usize) -> i32 { 5 }
+    fn thread_policy_set(_t: u32, _k: i32, _p: usize, _n: u32) -> i32 { 0 }
+    fn proc_pidpath(p: i32, b: *mut u8, n: u32) -> i32 { if p != proc::getpid() { return fail(3).max(0); } let e = &*&raw const dyld::EXE; put(b, n as usize, e); e.len() as i32 }
+    fn proc_pidinfo(_p: i32, _k: i32, _a: u64, _b: usize, _n: i32) -> i32 { fail(1).max(0) }
+    fn proc_listpids(_k: u32, _t: u32, _b: usize, _n: i32) -> i32 { 0 }
+    fn proc_regionfilename(_p: i32, _a: u64, _b: usize, _n: u32) -> i32 { 0 }
+    fn proc_name(_p: i32, _b: usize, _n: u32) -> i32 { 0 }
+
+    // Avvisi e servizi di sistema del Mac: non ce ne sono, e si risponde nel modo più quieto.
+    fn notify_is_valid_token(_t: i32) -> bool { false }
+    fn notify_register_check(_n: usize, o: *mut i32) -> u32 { *o = -1; 1 }
+    fn notify_check(_t: i32, o: *mut i32) -> u32 { *o = 0; 1 }
+    fn notify_register_file_descriptor(_n: usize, fd: *mut i32, _f: i32, o: *mut i32) -> u32 { (*fd, *o) = (-1, -1); 1_000_000 }
+    fn notify_cancel(_t: i32) -> u32 { 0 }
+    fn notify_post(_n: usize) -> u32 { 0 }
+    fn xpc_date_create_from_current() -> usize { 0 }
+    fn os_log_type_enabled(_l: usize, _t: u8) -> bool { false }
+    fn os_log_create(_s: usize, _c: usize) -> usize { 1 }
+    fn _os_log_impl(_d: usize, _l: usize) {}
+    fn _os_log_default() {}
+    fn sandbox_init(_p: usize, _f: u64, e: *mut usize) -> i32 { if !e.is_null() { *e = 0; } 0 }
+    // Una pagina o si scrive o si esegue, sempre: qui non c'è il cambio al volo.
+    fn pthread_jit_write_protect_supported_np() -> i32 { 0 }
+    fn sys_icache_invalidate(_a: usize, _n: usize) {}
+    fn sys_dcache_flush(_a: usize, _n: usize) {}
+    fn _availability_version_check(_n: u32, v: *const [u32; 2]) -> bool { (*v)[1] <= 26 << 16 }
+    fn __isPlatformVersionAtLeast(_p: u32, a: u32, b: u32, _c: u32) -> i32 { ((a, b) <= (26, 0)) as i32 }
+    fn __isOSVersionAtLeast(a: i32, b: i32, _c: i32) -> i32 { ((a, b) <= (26, 0)) as i32 }
+}
+also! { "host_statistics" host_statistics64; "mach_vm_allocate" vm_allocate; "mach_vm_deallocate" vm_deallocate; "mach_vm_protect" vm_protect; }
+
+const SEM: u32 = 0x5000;
+static mut SEMS: Vec<*mut core::sync::atomic::AtomicU32> = Vec::new();
+static SEMS_LOCK: thread::Lock = thread::Lock::new();
+unsafe fn sem(s: u32) -> *mut core::sync::atomic::AtomicU32 {
+    SEMS_LOCK.take();
+    let p = (&*&raw const SEMS).get(s.wrapping_sub(SEM) as usize).copied().unwrap_or(null_mut());
+    SEMS_LOCK.leave();
+    p
+}

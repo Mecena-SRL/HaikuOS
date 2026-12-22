@@ -174,14 +174,33 @@ const REL_NS: &[u8] = b"<Relationships xmlns=\"http://schemas.openxmlformats.org
 const REL_LAYOUT: &[u8] = b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>";
 const THEME: &[u8] = b"<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Haiku\"><a:themeElements><a:clrScheme name=\"Haiku\"><a:dk1><a:srgbClr val=\"102139\"/></a:dk1><a:lt1><a:srgbClr val=\"F7EFE7\"/></a:lt1><a:dk2><a:srgbClr val=\"102139\"/></a:dk2><a:lt2><a:srgbClr val=\"EFCE8C\"/></a:lt2><a:accent1><a:srgbClr val=\"DE7B63\"/></a:accent1><a:accent2><a:srgbClr val=\"DC3912\"/></a:accent2><a:accent3><a:srgbClr val=\"FF9900\"/></a:accent3><a:accent4><a:srgbClr val=\"109618\"/></a:accent4><a:accent5><a:srgbClr val=\"990099\"/></a:accent5><a:accent6><a:srgbClr val=\"0099C6\"/></a:accent6><a:hlink><a:srgbClr val=\"0000FF\"/></a:hlink><a:folHlink><a:srgbClr val=\"800080\"/></a:folHlink></a:clrScheme><a:fontScheme name=\"Haiku\"><a:majorFont><a:latin typeface=\"Source Serif 4\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:majorFont><a:minorFont><a:latin typeface=\"Atkinson Hyperlegible\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme><a:fmtScheme name=\"Haiku\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"6350\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"12700\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>";
 
+const CLR_MAP: &[u8] = b"<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>";
+/// I due posti di un foglio delle note: la diapositiva in piccolo e il testo.
+const NOTE_PH: [&[u8]; 2] = [
+    b"<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Diapositiva\"/><p:cNvSpPr><a:spLocks noGrp=\"1\" noRot=\"1\" noChangeAspect=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"sldImg\"/></p:nvPr></p:nvSpPr>",
+    b"<p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Note\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"body\" idx=\"1\"/></p:nvPr></p:nvSpPr>",
+];
+
 pub const MAX_SLIDES: usize = 40;
+/// Parti del file, al massimo: nove di base, tre delle note, quattro per diapositiva.
+const PARTS: usize = 12 + MAX_SLIDES * 4;
 
 struct W<'a> {
     buf: &'a mut [u8],
     o: usize,
 }
 
+/// Il colore della presentazione se nessuno ne sceglie un altro.
+pub const SIGILLO: u32 = 0xDE7B63;
+
 impl W<'_> {
+    /// Come `s`, col colore della presentazione al posto del sigillo.
+    fn tinta(&mut self, b: &[u8], c: u32) -> Option<()> {
+        let i = b.windows(6).position(|w| w == b"DE7B63")?;
+        self.s(&b[..i])?;
+        self.s(&core::array::from_fn::<u8, 6, _>(|i| b"0123456789ABCDEF"[(c >> (20 - 4 * i) & 15) as usize]))?;
+        self.s(&b[i + 6..])
+    }
     fn s(&mut self, b: &[u8]) -> Option<()> {
         self.buf.get_mut(self.o..self.o + b.len())?.copy_from_slice(b);
         self.o += b.len();
@@ -219,36 +238,56 @@ pub fn write_pptx(src: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, E
     if count(src) > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(count(src), |i| slide(src, i), xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(count(src), |i| slide(src, i), |_| b"", SIGILLO, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Variante senza delimitatori testuali, per preservare le righe `---` nelle singole slide.
 pub fn write_pptx_slides(slides: &[&[u8]], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_pptx_color(slides, SIGILLO, xml, out)
+}
+
+/// Come sopra col colore scelto (`0xRRGGBB`) per fili e pallini, che è anche il primo del tema.
+pub fn write_pptx_color(slides: &[&[u8]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_pptx_notes(slides, &[], color, xml, out)
+}
+
+/// Come sopra con le note di chi presenta, una per diapositiva (vuota o assente: nessuna nota).
+pub fn write_pptx_notes(slides: &[&[u8]], notes: &[&[u8]], color: u32, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     if slides.is_empty() || slides.len() > MAX_SLIDES {
         return Err(Error::Full);
     }
-    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), xml, out).ok_or(Error::BufferTooSmall)
+    write_pptx_opt(slides.len(), |i| slides.get(i).copied(), |i| notes.get(i).copied().unwrap_or(b""), color, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 fn write_pptx_opt<'a>(
     n: usize,
     slide_at: impl Fn(usize) -> Option<&'a [u8]>,
+    note_at: impl Fn(usize) -> &'a [u8],
+    color: u32,
     xml: &mut [u8],
     out: &mut [u8],
 ) -> Option<usize> {
     let mut w = W { buf: xml, o: 0 };
-    let mut parts = [(0usize, 0usize); 9 + MAX_SLIDES * 2];
-    // Pezzo n: start..end nel buffer. Ordine fisso: vedi `names` sotto.
+    // Ogni parte nel buffer: il nome, poi il contenuto.
+    let mut parts = [(0usize, 0usize, 0usize); PARTS];
     let mut np = 0;
     macro_rules! part {
-        ($body:expr) => {{
+        ($name:expr, $k:expr, $ext:expr, $body:expr) => {{
             let st = w.o;
+            w.s($name)?;
+            if $k > 0 {
+                w.num($k)?;
+            }
+            w.s($ext)?;
+            let name = w.o;
             $body?;
-            parts[np] = (st, w.o);
+            parts[np] = (st, name, w.o);
             np += 1;
         }};
+        ($name:expr, $body:expr) => { part!($name, 0, b"", $body) };
     }
-    part!({
+    let noted = (0..n).any(|i| !note_at(i).is_empty());
+    part!(b"[Content_Types].xml", {
         w.s(HEAD)?;
         w.s(b"<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>")?;
         w.s(b"<Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/><Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/><Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/><Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>")?;
@@ -256,19 +295,31 @@ fn write_pptx_opt<'a>(
             w.s(b"<Override PartName=\"/ppt/slides/slide")?;
             w.num(k)?;
             w.s(b".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>")?;
+            if !note_at(k - 1).is_empty() {
+                w.s(b"<Override PartName=\"/ppt/notesSlides/notesSlide")?;
+                w.num(k)?;
+                w.s(b".xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml\"/>")?;
+            }
+        }
+        if noted {
+            w.s(b"<Override PartName=\"/ppt/notesMasters/notesMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml\"/><Override PartName=\"/ppt/theme/theme2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>")?;
         }
         w.s(b"</Types>")
     });
-    part!({
+    part!(b"_rels/.rels", {
         w.s(HEAD)?;
         w.s(REL_NS)?;
         w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/></Relationships>")
     });
-    part!({
+    part!(b"ppt/presentation.xml", {
         w.s(HEAD)?;
         w.s(b"<p:presentation ")?;
         w.s(NS)?;
-        w.s(b"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst><p:sldIdLst>")?;
+        w.s(b"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst>")?;
+        if noted {
+            w.s(b"<p:notesMasterIdLst><p:notesMasterId r:id=\"rId2\"/></p:notesMasterIdLst>")?;
+        }
+        w.s(b"<p:sldIdLst>")?;
         for k in 1..=n {
             w.s(b"<p:sldId id=\"")?;
             w.num(255 + k)?;
@@ -278,10 +329,13 @@ fn write_pptx_opt<'a>(
         }
         w.s(b"</p:sldIdLst><p:sldSz cx=\"12192000\" cy=\"6858000\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>")
     });
-    part!({
+    part!(b"ppt/_rels/presentation.xml.rels", {
         w.s(HEAD)?;
         w.s(REL_NS)?;
         w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>")?;
+        if noted {
+            w.s(b"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster\" Target=\"notesMasters/notesMaster1.xml\"/>")?;
+        }
         for k in 1..=n {
             w.s(b"<Relationship Id=\"rId")?;
             w.num(10 + k)?;
@@ -291,20 +345,22 @@ fn write_pptx_opt<'a>(
         }
         w.s(b"</Relationships>")
     });
-    part!({
+    part!(b"ppt/slideMasters/slideMaster1.xml", {
         w.s(HEAD)?;
         w.s(b"<p:sldMaster ")?;
         w.s(NS)?;
         w.s(b"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"F7EFE7\"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>")?;
         w.s(GRP)?;
-        w.s(b"</p:spTree></p:cSld><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/><p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>")
+        w.s(b"</p:spTree></p:cSld>")?;
+        w.s(CLR_MAP)?;
+        w.s(b"<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>")
     });
-    part!({
+    part!(b"ppt/slideMasters/_rels/slideMaster1.xml.rels", {
         w.s(HEAD)?;
         w.s(REL_NS)?;
         w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/></Relationships>")
     });
-    part!({
+    part!(b"ppt/slideLayouts/slideLayout1.xml", {
         w.s(HEAD)?;
         w.s(b"<p:sldLayout ")?;
         w.s(NS)?;
@@ -312,14 +368,14 @@ fn write_pptx_opt<'a>(
         w.s(GRP)?;
         w.s(b"</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>")
     });
-    part!({
+    part!(b"ppt/slideLayouts/_rels/slideLayout1.xml.rels", {
         w.s(HEAD)?;
         w.s(REL_NS)?;
         w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/></Relationships>")
     });
-    part!({ w.s(THEME) });
+    part!(b"ppt/theme/theme1.xml", { w.tinta(THEME, color) });
     for k in 1..=n {
-        part!({
+        part!(b"ppt/slides/slide", k, b".xml", {
             w.s(HEAD)?;
             w.s(b"<p:sld ")?;
             w.s(NS)?;
@@ -344,20 +400,20 @@ fn write_pptx_opt<'a>(
             }
             w.s(b"</a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Filo\"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
             w.s(pick(b"<a:off x=\"5486400\" y=\"3771900\"/>", b"<a:off x=\"609600\" y=\"1783080\"/>"))?;
-            w.s(b"<a:ext cx=\"1219200\" cy=\"38100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"DE7B63\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>")?;
+            w.tinta(b"<a:ext cx=\"1219200\" cy=\"38100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val=\"DE7B63\"/></a:solidFill><a:ln><a:noFill/></a:ln></p:spPr></p:sp>", color)?;
             if !body.is_empty() {
                 w.s(b"<p:sp><p:nvSpPr><p:cNvPr id=\"4\" name=\"Testo\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>")?;
                 w.s(pick(b"<a:off x=\"609600\" y=\"3977640\"/><a:ext cx=\"10972800\" cy=\"2057400\"/>", b"<a:off x=\"609600\" y=\"1988820\"/><a:ext cx=\"10972800\" cy=\"4457700\"/>"))?;
                 w.s(b"</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\"><a:normAutofit/></a:bodyPr><a:lstStyle/>")?;
                 for line in body.split(|&b| b == b'\n') {
                     w.s(b"<a:p>")?;
-                    w.s(if c {
-                        b"<a:pPr algn=\"ctr\"/>"
+                    if c {
+                        w.s(b"<a:pPr algn=\"ctr\"/>")
                     } else if line.is_empty() {
-                        b"<a:pPr><a:buNone/></a:pPr>"
+                        w.s(b"<a:pPr><a:buNone/></a:pPr>")
                     } else {
-                        b"<a:pPr marL=\"342900\" indent=\"-342900\"><a:buClr><a:srgbClr val=\"DE7B63\"/></a:buClr><a:buChar char=\"&#8226;\"/></a:pPr>"
-                    })?;
+                        w.tinta(b"<a:pPr marL=\"342900\" indent=\"-342900\"><a:buClr><a:srgbClr val=\"DE7B63\"/></a:buClr><a:buChar char=\"&#8226;\"/></a:pPr>", color)
+                    }?;
                     if line.is_empty() {
                         w.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
                     } else {
@@ -372,51 +428,89 @@ fn write_pptx_opt<'a>(
             }
             w.s(b"</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>")
         });
-        part!({
+        let note = note_at(k - 1);
+        part!(b"ppt/slides/_rels/slide", k, b".xml.rels", {
             w.s(HEAD)?;
             w.s(REL_NS)?;
             w.s(REL_LAYOUT)?;
+            if !note.is_empty() {
+                w.s(b"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide\" Target=\"../notesSlides/notesSlide")?;
+                w.num(k)?;
+                w.s(b".xml\"/>")?;
+            }
             w.s(b"</Relationships>")
         });
+        if note.is_empty() {
+            continue;
+        }
+        part!(b"ppt/notesSlides/notesSlide", k, b".xml", {
+            w.s(HEAD)?;
+            w.s(b"<p:notes ")?;
+            w.s(NS)?;
+            w.s(b"><p:cSld><p:spTree>")?;
+            w.s(GRP)?;
+            w.s(NOTE_PH[0])?;
+            w.s(b"<p:spPr/></p:sp>")?;
+            w.s(NOTE_PH[1])?;
+            w.s(b"<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>")?;
+            for line in note.split(|&b| b == b'\n') {
+                w.s(b"<a:p>")?;
+                if line.is_empty() {
+                    w.s(b"<a:endParaRPr lang=\"it-IT\"/>")?;
+                } else {
+                    w.s(b"<a:r><a:rPr lang=\"it-IT\"/><a:t xml:space=\"preserve\">")?;
+                    w.esc(line)?;
+                    w.s(b"</a:t></a:r>")?;
+                }
+                w.s(b"</a:p>")?;
+            }
+            w.s(b"</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>")
+        });
+        part!(b"ppt/notesSlides/_rels/notesSlide", k, b".xml.rels", {
+            w.s(HEAD)?;
+            w.s(REL_NS)?;
+            w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesMaster\" Target=\"../notesMasters/notesMaster1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"../slides/slide")?;
+            w.num(k)?;
+            w.s(b".xml\"/></Relationships>")
+        });
     }
-    // Nomi nello stesso ordine dei pezzi.
-    let mut names: [&[u8]; 9 + MAX_SLIDES * 2] = [b""; 9 + MAX_SLIDES * 2];
-    let fixed: [&[u8]; 9] = [
-        b"[Content_Types].xml",
-        b"_rels/.rels",
-        b"ppt/presentation.xml",
-        b"ppt/_rels/presentation.xml.rels",
-        b"ppt/slideMasters/slideMaster1.xml",
-        b"ppt/slideMasters/_rels/slideMaster1.xml.rels",
-        b"ppt/slideLayouts/slideLayout1.xml",
-        b"ppt/slideLayouts/_rels/slideLayout1.xml.rels",
-        b"ppt/theme/theme1.xml",
-    ];
-    names[..9].copy_from_slice(&fixed);
-    // «ppt/slides/slideK.xml» e «ppt/slides/_rels/slideK.xml.rels».
-    let mut nb = [[0u8; 40]; MAX_SLIDES * 2];
-    let mut nl = [0usize; MAX_SLIDES * 2];
-    for k in 0..n {
-        let mut p = [0u8; 32];
-        let len = slide_name(k + 1, &mut p)?;
-        nb[2 * k][..len].copy_from_slice(&p[..len]);
-        nl[2 * k] = len;
-        let r = &mut nb[2 * k + 1];
-        r[..17].copy_from_slice(b"ppt/slides/_rels/");
-        r[17..len + 6].copy_from_slice(&p[11..len]);
-        r[len + 6..len + 11].copy_from_slice(b".rels");
-        nl[2 * k + 1] = len + 11;
-    }
-    for k in 0..2 * n {
-        names[9 + k] = &nb[k][..nl[k]];
+    // Il foglio delle note, uno per tutte, solo se una nota c'è: PowerPoint non lo apre senza il suo tema.
+    if noted {
+        part!(b"ppt/notesMasters/notesMaster1.xml", {
+            w.s(HEAD)?;
+            w.s(b"<p:notesMaster ")?;
+            w.s(NS)?;
+            w.s(b"><p:cSld><p:spTree>")?;
+            w.s(GRP)?;
+            w.s(NOTE_PH[0])?;
+            w.s(b"<p:spPr><a:xfrm><a:off x=\"685800\" y=\"1143000\"/><a:ext cx=\"5486400\" cy=\"3086100\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:sp>")?;
+            w.s(NOTE_PH[1])?;
+            w.s(b"<p:spPr><a:xfrm><a:off x=\"685800\" y=\"4400550\"/><a:ext cx=\"5486400\" cy=\"3600450\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=\"it-IT\"/></a:p></p:txBody></p:sp></p:spTree></p:cSld>")?;
+            w.s(CLR_MAP)?;
+            w.s(b"</p:notesMaster>")
+        });
+        part!(b"ppt/notesMasters/_rels/notesMaster1.xml.rels", {
+            w.s(HEAD)?;
+            w.s(REL_NS)?;
+            w.s(b"<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme2.xml\"/></Relationships>")
+        });
+        part!(b"ppt/theme/theme2.xml", w.tinta(THEME, color));
     }
     let buf = w.buf;
-    let mut ents: [(&[u8], &[u8]); 9 + MAX_SLIDES * 2] = [(b"", b""); 9 + MAX_SLIDES * 2];
-    for i in 0..np {
-        let (s, e) = parts[i];
-        ents[i] = (names[i], &buf[s..e]);
+    let mut ents: [(&[u8], &[u8]); PARTS] = [(b"", b""); PARTS];
+    for (e, &(a, b, c)) in ents.iter_mut().zip(&parts[..np]) {
+        *e = (&buf[a..b], &buf[b..c]);
     }
     zip::write(&ents[..np], out).ok()
+}
+
+/// Il primo colore del tema (`0xRRGGBB`): quello della presentazione.
+pub fn pptx_color(pptx: &[u8], scratch: &mut [u8]) -> Option<u32> {
+    let n = zip::extract(pptx, b"ppt/theme/theme1.xml", scratch).ok()?;
+    let t = &scratch[..n];
+    let t = &t[t.windows(12).position(|w| w == b"<a:accent1><")?..];
+    let v = &t[t.windows(5).take(40).position(|w| w == b"val=\"")? + 5..];
+    u32::from_str_radix(core::str::from_utf8(v.get(..6)?).ok()?, 16).ok()
 }
 
 /// Sezioni testuali nell'ordine stabilito da presentation.xml e dalle sue relazioni.
@@ -426,6 +520,67 @@ fn write_pptx_opt<'a>(
 pub fn read_pptx_slides(
     pptx: &[u8], scratch: &mut [u8], out: &mut [u8], ends: &mut [usize],
 ) -> Result<usize, Error> {
+    let (ids, total) = order(pptx, scratch, ends.len())?;
+    let mut pos = 0;
+    for (i, &id) in ids[..total].iter().enumerate() {
+        let mut path = [0; 32];
+        let size = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
+        let len = zip::extract(pptx, &path[..size], scratch)?;
+        pos += read_slide_text(&scratch[..len], &mut out[pos..])?;
+        ends[i] = pos;
+    }
+    Ok(total)
+}
+
+/// Le note di chi presenta, nello stesso ordine e con gli stessi limiti di `read_pptx_slides`. Una nota che
+/// manca o non si legge è vuota: il testo delle diapositive resta buono.
+pub fn read_pptx_notes(
+    pptx: &[u8], scratch: &mut [u8], out: &mut [u8], ends: &mut [usize],
+) -> Result<usize, Error> {
+    let (ids, total) = order(pptx, scratch, ends.len())?;
+    let mut pos = 0;
+    for (i, &id) in ids[..total].iter().enumerate() {
+        pos += note(pptx, id, scratch, &mut out[pos..]).unwrap_or(0);
+        ends[i] = pos;
+    }
+    Ok(total)
+}
+
+fn note(pptx: &[u8], id: usize, scratch: &mut [u8], out: &mut [u8]) -> Option<usize> {
+    let mut w = W { buf: &mut [0; 48], o: 0 };
+    w.s(b"ppt/slides/_rels/slide")?;
+    w.num(id)?;
+    w.s(b".xml.rels")?;
+    let n = zip::extract(pptx, &w.buf[..w.o], scratch).ok()?;
+    let (mut path, mut len) = ([0u8; 64], 0);
+    for_tags(&scratch[..n], |name, close, raw| {
+        let is = name == b"Relationship" && !close && attr(raw, b"Type").is_some_and(|t| t.ends_with(b"/notesSlide"));
+        if let Some(t) = attr(raw, b"Target").filter(|_| is && len == 0) {
+            let t = t.strip_prefix(b"../").or(t.strip_prefix(b"/ppt/")).ok_or(Error::Corrupt)?;
+            path.get_mut(4..4 + t.len()).ok_or(Error::Full)?.copy_from_slice(t);
+            path[..4].copy_from_slice(b"ppt/");
+            len = 4 + t.len();
+        }
+        Ok(())
+    }).ok()?;
+    let n = zip::extract(pptx, path.get(..len).filter(|p| !p.is_empty())?, scratch).ok()?;
+    let xml = &scratch[..n];
+    // Solo il posto del testo: gli altri sono la diapositiva in piccolo, la data e il numero.
+    let mut at = xml.windows(6).enumerate().filter(|(_, w)| w == b"<p:sp>").map(|(i, _)| i);
+    let sp = at.find_map(|i| {
+        let e = i + xml[i..].windows(7).position(|w| w == b"</p:sp>")?;
+        let mut body = false;
+        for_tags(&xml[i..e], |name, _, raw| {
+            body |= name == b"p:ph" && attr(raw, b"type") == Some(b"body");
+            Ok(())
+        }).ok()?;
+        body.then_some(&xml[i..e])
+    })?;
+    read_text(sp, out).ok()
+}
+
+/// I numeri dei file delle diapositive, nell'ordine di presentation.xml.
+fn order(pptx: &[u8], scratch: &mut [u8], max: usize) -> Result<([usize; MAX_SLIDES], usize), Error> {
     let m = zip::extract(pptx, b"ppt/presentation.xml", scratch)?;
     let (pres, remaining) = scratch.split_at_mut(m);
     let rel_len = zip::extract(pptx, b"ppt/_rels/presentation.xml.rels", remaining)?;
@@ -436,24 +591,13 @@ pub fn read_pptx_slides(
         if name != b"p:sldId" || close {
             return Ok(());
         }
-        let slot = ids.get_mut(total).filter(|_| total < ends.len()).ok_or(Error::Full)?;
+        let slot = ids.get_mut(total).filter(|_| total < max).ok_or(Error::Full)?;
         let rid = attr(raw, b"r:id").ok_or(Error::Corrupt)?;
         *slot = slide_number(rels, rid)?;
         total += 1;
         Ok(())
     })?;
-    if total == 0 {
-        return Err(Error::Corrupt);
-    }
-    let mut pos = 0;
-    for (i, &id) in ids[..total].iter().enumerate() {
-        let mut path = [0; 32];
-        let size = slide_name(id, &mut path).ok_or(Error::Corrupt)?;
-        let len = zip::extract(pptx, &path[..size], scratch)?;
-        pos += read_slide_text(&scratch[..len], &mut out[pos..])?;
-        ends[i] = pos;
-    }
-    Ok(total)
+    if total == 0 { Err(Error::Corrupt) } else { Ok((ids, total)) }
 }
 
 fn slide_number(rels: &[u8], id: &[u8]) -> Result<usize, Error> {
@@ -517,8 +661,20 @@ fn attr<'a>(tag: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
 }
 
 fn read_slide_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-    let (mut o, mut i, mut para, mut in_t, mut slide_open, mut slide_closed) =
-        (0, 0, 0, false, false, false);
+    let (mut open, mut closed) = (false, false);
+    for_tags(xml, |name, close, raw| {
+        if name == b"p:sld" {
+            open |= !close;
+            closed |= close || raw.ends_with(b"/");
+        }
+        Ok(())
+    })?;
+    if open && closed { read_text(xml, out) } else { Err(Error::Corrupt) }
+}
+
+/// Il testo dei paragrafi, uno per riga.
+fn read_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let (mut o, mut i, mut para, mut in_t) = (0, 0, 0, false);
     while i < xml.len() {
         if xml[i] != b'<' {
             let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
@@ -530,8 +686,6 @@ fn read_slide_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         }
         let (name, close, selfclose, next) = tag(xml, i).ok_or(Error::Corrupt)?;
         match name {
-            b"p:sld" if !close => { slide_open = true; slide_closed = selfclose; }
-            b"p:sld" => slide_closed = true,
             b"a:p" if !close => {
                 if para > 0 {
                     crate::formats::push(out, &mut o, b'\n').ok_or(Error::BufferTooSmall)?;
@@ -546,8 +700,7 @@ fn read_slide_text(xml: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         }
         i = next;
     }
-    if !slide_open || !slide_closed || in_t { return Err(Error::Corrupt); }
-    Ok(o)
+    if in_t { Err(Error::Corrupt) } else { Ok(o) }
 }
 
 #[cfg(test)]
@@ -588,6 +741,10 @@ mod section_tests {
         assert_eq!(read_pptx_slides(&z[..n], &mut scratch, &mut out, &mut ends), Ok(MAX_SLIDES));
         assert_eq!(&out[ends[8]..ends[9]], texts[9].as_bytes());
         assert_eq!(&out[ends[38]..ends[39]], texts[39].as_bytes());
+        // Il colore scelto torna, quello di sempre se nessuno sceglie.
+        assert_eq!(pptx_color(&z[..n], &mut scratch), Some(SIGILLO));
+        let n = write_pptx_color(&refs, 0x208F5A, &mut xml, &mut z).unwrap();
+        assert_eq!(pptx_color(&z[..n], &mut scratch), Some(0x208F5A));
         assert!(write_pptx_slides(&[&b"x"[..]; MAX_SLIDES + 1], &mut xml, &mut z).is_err());
         // La prima è la copertina al centro, le altre hanno i punti; senza testo niente riquadro.
         let has = |h: &[u8], n: &[u8]| h.windows(n.len()).any(|w| w == n);
@@ -599,6 +756,32 @@ mod section_tests {
         assert_eq!(read_pptx_slides(&z[..n], &mut scratch, &mut out, &mut ends), Ok(2));
         assert_eq!(&out[..ends[1]], b"Solo\nSenza titolo");
         assert_eq!(ends[0], 4);
+    }
+
+    #[test]
+    fn le_note_di_chi_presenta_vanno_e_tornano() {
+        let (mut xml, mut z) = (vec![0u8; 256 * 1024], vec![0u8; 256 * 1024]);
+        let (mut scratch, mut out, mut ends) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024], [0usize; MAX_SLIDES]);
+        let slides = [&b"Uno"[..], b"Due\nPunto", b"Tre"];
+        let n = write_pptx_notes(&slides, &[b"", "Dire <tutto> & bene\n\npoi più piano".as_bytes()], SIGILLO, &mut xml, &mut z).unwrap();
+        assert_eq!(read_pptx_notes(&z[..n], &mut scratch, &mut out, &mut ends), Ok(3));
+        assert_eq!((ends[0], &out[..ends[1]], ends[2]), (0, "Dire <tutto> & bene\n\npoi più piano".as_bytes(), ends[1]));
+        assert_eq!(read_pptx_slides(&z[..n], &mut scratch, &mut out, &mut ends), Ok(3));
+        assert_eq!(&out[..ends[2]], b"UnoDue\nPuntoTre");
+        // Senza note il file resta com'era: niente foglio delle note.
+        let m = write_pptx_notes(&slides, &[b"", b""], SIGILLO, &mut xml, &mut z).unwrap();
+        let a = z[..m].to_vec();
+        let k = write_pptx_slides(&slides, &mut xml, &mut z).unwrap();
+        assert_eq!(a, z[..k]);
+        assert!(zip::extract(&a, b"ppt/notesMasters/notesMaster1.xml", &mut scratch).is_err());
+        // Quaranta diapositive, tutte con la loro nota.
+        let refs = [&b"Titolo\nTesto"[..]; MAX_SLIDES];
+        let n = write_pptx_notes(&refs, &[&b"Nota"[..]; MAX_SLIDES], SIGILLO, &mut xml, &mut z).unwrap();
+        assert_eq!(read_pptx_notes(&z[..n], &mut scratch, &mut out, &mut ends), Ok(MAX_SLIDES));
+        assert_eq!(ends[39], 160);
+        if let Ok(f) = std::env::var("PPTX_NOTE") {
+            std::fs::write(f, &z[..n]).unwrap();
+        }
     }
 
     #[test]

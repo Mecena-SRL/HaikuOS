@@ -2,7 +2,7 @@
 //! Carta e luce, seconda edizione: testo Inter (latino, 400; Atkinson di `haiku-gui` se manca), titoli Source Serif 4,
 //! spaziatura fissa JetBrains Mono.
 use crate::raster::{Mask, Raster};
-use alloc::collections::BTreeMap;
+use alloc::{sync::Arc, vec, vec::Vec};
 use haiku_browser::faces::{COMIC, MONO, SCRIPT, SERIF, TYPEWRITER};
 use haiku_gui::ttf::Font;
 
@@ -41,9 +41,45 @@ pub enum Weight {
 }
 
 pub struct Glyph {
-    pub mask: Mask,
+    pub mask: Arc<Mask>,
     /// Avanzo in 1/64 di pixel.
     pub adv64: i32,
+}
+
+/// I glifi già disegnati, in fila, e il posto di ognuno più uno in una tabella (sempre mezza vuota) dove la chiave dice da che
+/// punto cercare: ogni lettera sullo schermo passa di qui a ogni fotogramma.
+struct Cassa {
+    dove: Vec<u32>,
+    v: Vec<(u64, Glyph)>,
+}
+
+impl Cassa {
+    /// Il posto del glifo; se non c'è, quello libero della tabella.
+    fn cerca(&self, k: u64) -> Result<usize, usize> {
+        let mut i = (k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize;
+        loop {
+            i &= self.dove.len().wrapping_sub(1);
+            match self.dove.get(i) {
+                None | Some(0) => return Err(i),
+                Some(&n) if self.v[n as usize - 1].0 == k => return Ok(n as usize - 1),
+                _ => i += 1,
+            }
+        }
+    }
+
+    fn metti(&mut self, k: u64, g: Glyph) -> usize {
+        if self.v.len() * 2 >= self.dove.len() {
+            self.dove = vec![0; (self.dove.len() * 2).max(512)];
+            for n in 0..self.v.len() {
+                let i = self.cerca(self.v[n].0).unwrap_or_else(|i| i);
+                self.dove[i] = n as u32 + 1;
+            }
+        }
+        let i = self.cerca(k).unwrap_or_else(|i| i);
+        self.v.push((k, g));
+        self.dove[i] = self.v.len() as u32;
+        self.v.len() - 1
+    }
 }
 
 pub struct Fonts {
@@ -57,7 +93,7 @@ pub struct Fonts {
     script: Option<Font<'static>>,
     hyper: Option<Font<'static>>,
     cifre: Option<Font<'static>>,
-    cache: BTreeMap<u64, Glyph>,
+    cassa: Cassa,
     /// Terminale: il testo va nelle celle, una lettera per cella (`celle.rs`).
     pub celle: Option<crate::celle::Celle>,
 }
@@ -80,14 +116,13 @@ impl Fonts {
             script: Font::parse(SCRIPT),
             hyper: haiku_gui::fonts_test::ui_font(),
             cifre: Font::parse(CIFRE),
-            cache: BTreeMap::new(),
-            celle: None,
+            ..Self::empty()
         }
     }
 
     /// Senza caratteri: tiene il posto di quelli veri mentre la scrivania disegna.
     pub const fn empty() -> Fonts {
-        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cifre: None, cache: BTreeMap::new(), celle: None }
+        Fonts { ui: None, semi: None, title: None, mono: None, typewriter: None, comic: None, script: None, hyper: None, cifre: None, cassa: Cassa { dove: Vec::new(), v: Vec::new() }, celle: None }
     }
 
     fn font(&self, f: Face) -> Option<&Font> {
@@ -110,13 +145,13 @@ impl Fonts {
 
     /// Glifi in cache (per test e diagnostica).
     pub fn cached(&self) -> usize {
-        self.cache.len()
+        self.cassa.v.len()
     }
 
     /// Svuota la cache se cresce troppo (ogni glifo pesa pochi KB).
     pub fn trim(&mut self) {
-        if self.cache.len() > 3000 {
-            self.cache.clear();
+        if self.cassa.v.len() > 3000 {
+            self.cassa = Self::empty().cassa;
         }
     }
 
@@ -131,11 +166,14 @@ impl Fonts {
     pub fn glyph(&mut self, face: Face, ch: char, px: i32, weight: Weight) -> Option<&Glyph> {
         let px = px.clamp(4, 400);
         let key = ((ch as u64) << 24) | ((px as u64) << 6) | ((weight as u64) << 3) | (face as u64);
-        if !self.cache.contains_key(&key) {
-            let g = self.render(face, ch, px, weight)?;
-            self.cache.insert(key, g);
-        }
-        self.cache.get(&key)
+        let n = match self.cassa.cerca(key) {
+            Ok(n) => n,
+            Err(_) => {
+                let g = self.render(face, ch, px, weight)?;
+                self.cassa.metti(key, g)
+            }
+        };
+        Some(&self.cassa.v[n].1)
     }
 
     /// Carattere e glifo di `ch`. Frecce e simboli che il carattere non ha (tasti nei menu):
@@ -184,7 +222,7 @@ impl Fonts {
         let (f, gid) = self.pick(face, ch, weight)?;
         let (sc, embolden, adv64) = Self::advance(f, gid, px, weight, self.vero(face, weight));
         let Some(g) = f.glyph(gid) else {
-            return Some(Glyph { mask: Mask::default(), adv64 });
+            return Some(Glyph { mask: Arc::default(), adv64 });
         };
         let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for p in &g.pts[..g.n] {
@@ -265,8 +303,9 @@ impl Fonts {
                     row[x] = m as u8;
                 }
             }
+            mask = Mask::new(mask.ox, mask.oy, mask.w, mask.h, mask.a);
         }
-        Some(Glyph { mask, adv64 })
+        Some(Glyph { mask: Arc::new(mask), adv64 })
     }
 
     /// Larghezza in pixel di `s` a `px`.

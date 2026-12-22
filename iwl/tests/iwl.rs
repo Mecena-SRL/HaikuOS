@@ -209,7 +209,7 @@ fn rinnovo_chiave_di_gruppo() {
     assert_eq!(w.recv(&mut out), Some(16));
     // Due rinnovi: la seconda volta torna il numero 1, con una chiave nuova e i numeri da capo.
     for (i, (id, slot, flags)) in [(2, 2, 0x420a), (1, 1, 0x410a)].into_iter().enumerate() {
-        let new = Gtk { id, key: [0x55 + id; 16] };
+        let new = Gtk { id, key: [0x55 + id; 16], rsc: 3 };
         let f = fake(&mut w);
         let mut m = [0u8; 256];
         let k = ap::group1(&mut m, 9 + i as u64, f.ap.ptk.as_ref().unwrap(), &new);
@@ -219,8 +219,11 @@ fn rinnovo_chiave_di_gruppo() {
         let f = fake(&mut w);
         assert_eq!(f.keys.last(), Some(&(slot, flags, new.key)));
         assert_eq!(f.ap.got[0][1], 0x41, "conferma cifrata");
-        (f.ap.gtk, f.pn_group) = (new, 0);
+        // Il numero 3 l'AP dice di averlo già usato: chi lo ripete non passa.
+        (f.ap.gtk, f.pn_group) = (new, 2);
         f.data(all, [8; 6], &body);
+        assert_eq!(w.recv(&mut out), None);
+        fake(&mut w).data(all, [8; 6], &body);
         assert_eq!(w.recv(&mut out), Some(16));
     }
     clean(&mut w);

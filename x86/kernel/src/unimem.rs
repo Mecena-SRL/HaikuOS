@@ -168,7 +168,9 @@ fn with<R>(f: impl FnOnce(&mut Mem) -> R) -> Option<R> {
     let flags: u64;
     // SAFETY: si ripristinano sotto.
     unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+    let mut late = Late::default();
     while OWNER.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        late.check(1 << (me - 1));
         core::hint::spin_loop();
     }
     // SAFETY: accesso esclusivo grazie a OWNER; scritto da `init` prima di READY.
@@ -184,9 +186,30 @@ fn with<R>(f: impl FnOnce(&mut Mem) -> R) -> Option<R> {
 // ---- più core ----
 
 /// Core che devono ancora svuotare il TLB (un bit a testa).
-static PENDING: AtomicU32 = AtomicU32::new(0);
+static PENDING: AtomicU64 = AtomicU64::new(0);
 /// Avvisi mandati dall'avvio.
 static SHOTS: AtomicU32 = AtomicU32::new(0);
+
+/// Chi aspetta a interrupt spenti e ha un avviso in sospeso da 1 ms. QEMU 8.2 senza KVM a volte lascia gli NMI
+/// bloccati sul core 0 anche dopo l'`iretq` del gestore: li sblocca il prossimo `iretq`, cioè di solito il
+/// timer. Qui il timer non può arrivare: il core che avvisa e questo si aspetterebbero per sempre.
+#[derive(Default)]
+struct Late(Option<u64>);
+
+impl Late {
+    /// `bit`: questo core in `PENDING`.
+    fn check(&mut self, bit: u64) {
+        if PENDING.load(Ordering::Relaxed) & bit == 0 {
+            self.0 = None;
+            return;
+        }
+        let now = timer::now_us();
+        if now - *self.0.get_or_insert(now) >= 1000 {
+            self.0 = None;
+            idt::unmask_nmi();
+        }
+    }
+}
 
 /// Il core 0 è (o sta per essere) in un programma Linux: tabelle e IDT non sono quelle del kernel.
 static AWAY: AtomicBool = AtomicBool::new(false);
@@ -196,7 +219,9 @@ static AWAY: AtomicBool = AtomicBool::new(false);
 pub fn away() {
     AWAY.store(true, Ordering::SeqCst);
     // Un avviso già partito deve arrivare adesso: la IDT del programma non saprebbe gestirlo.
+    let mut late = Late::default();
     while PENDING.load(Ordering::SeqCst) & 1 != 0 {
+        late.check(1);
         core::hint::spin_loop();
     }
 }
@@ -218,7 +243,7 @@ fn shootdown() {
     fence(Ordering::SeqCst);
     flush_local();
     let me = idt::cpu();
-    let mask = (0..idt::CPUS).filter(|&c| c != me && smp::online(c)).fold(0u32, |m, c| m | 1 << c);
+    let mask = (0..idt::CPUS).filter(|&c| c != me && smp::online(c)).fold(0u64, |m, c| m | 1 << c);
     if mask == 0 {
         return;
     }
@@ -243,7 +268,7 @@ fn shootdown() {
 
 /// NMI ricevuto (`idt::exception_entry`). Vero se era per svuotare il TLB.
 pub fn on_nmi() -> bool {
-    let bit = 1u32 << idt::cpu();
+    let bit = 1u64 << idt::cpu();
     if PENDING.load(Ordering::SeqCst) & bit == 0 {
         return false;
     }
@@ -678,6 +703,22 @@ pub fn under_fire(f: impl FnOnce() -> bool) -> Option<(bool, u32)> {
     r
 }
 
+/// Prova lunga (`scripts/test-nmi.sh`): ogni core avvisa tutti gli altri senza sosta, col timer acceso sul
+/// core 0. Torna gli avvisi mandati e i ms; se un core non risponde, `shootdown` ferma il sistema.
+#[cfg(feature = "prova-nmi")]
+pub fn storm(cores: u32, each: usize) -> (u32, u64) {
+    fn job(n: usize) -> usize {
+        for _ in 0..n & 0xffff_ffff {
+            with(|_| shootdown());
+        }
+        0
+    }
+    let (before, t) = (SHOTS.load(Ordering::Relaxed), timer::now_us());
+    let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u64, |m, c| m | 1 << c);
+    smp::run(mask, job, each * mask.count_ones() as usize);
+    (SHOTS.load(Ordering::Relaxed) - before, (timer::now_us() - t) / 1000)
+}
+
 /// Prova all'avvio, con tutti i core insieme e un quarto della RAM che servirebbe: ogni pagina va e
 /// torna da RAM compressa, VRAM o disco, e deve tornare uguale. Senza VRAM né disco (`Some(false)`)
 /// la prova sta tutta in RAM. `None` se qualcosa non torna.
@@ -704,7 +745,7 @@ pub fn selftest(cores: u32) -> Option<bool> {
             }
         }
         // Un core per volta, non `smp::run`: quelli con un lavoro fisso (la rete) si saltano.
-        let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u32, |m, c| m | 1 << c);
+        let mask = (1..cores as usize).filter(|&c| !smp::POOL.busy(c)).fold(1u64, |m, c| m | 1 << c);
         let t0 = timer::now_us();
         let bad = smp::run(mask, test_job, TEST_PAGES - 16);
         let us = timer::now_us() - t0;

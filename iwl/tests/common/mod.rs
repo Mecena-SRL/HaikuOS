@@ -178,7 +178,7 @@ impl Fake {
             rb: None,
             queues: vec![],
             cmds: vec![],
-            ap: Ap { ssid: b"Casa", channel: 36, password: b"una password", gtk: Gtk { id: 1, key: [0x77; 16] }, ptk: None, wpa3: false, sae: None, pmk: [0; 32], repeat_m3: 1, mute: false, authed: false, got: vec![] },
+            ap: Ap { ssid: b"Casa", channel: 36, password: b"una password", gtk: Gtk { id: 1, key: [0x77; 16], rsc: 0 }, ptk: None, wpa3: false, sae: None, pmk: [0; 32], repeat_m3: 1, mute: false, authed: false, got: vec![] },
             keys: vec![],
             pn: 0,
             pn_group: 0,

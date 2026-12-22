@@ -161,18 +161,49 @@ impl<N: Nic> Link<N> {
         self.dhcp = Some(self.sockets.add(dhcpv4::Socket::new()));
     }
 
-    /// Rete cambiata sotto la scheda (Wi-Fi): si lascia l'indirizzo e se ne chiede uno nuovo.
-    pub fn restart_dhcp(&mut self) {
+    /// La scheda se n'è andata, o al suo posto ce n'è un'altra: niente indirizzo, connessioni chiuse (chi
+    /// le usa lo vede subito), DHCP da capo col MAC di adesso. I socket restano di chi li ha aperti.
+    pub fn restart(&mut self) {
+        for (_, s) in self.sockets.iter_mut() {
+            if let smoltcp::socket::Socket::Tcp(t) = s {
+                if t.state() != tcp::State::Listen {
+                    t.abort();
+                }
+            }
+        }
         self.apply(None);
-        match self.dhcp {
-            Some(h) => self.sockets.get_mut::<dhcpv4::Socket>(h).reset(),
-            None => self.start_dhcp(),
+        let hw = HardwareAddress::Ethernet(EthernetAddress(self.nic.mac()));
+        self.iface.set_hardware_addr(hw);
+        // IPv6: resta solo l'indirizzo locale, del MAC di adesso.
+        let ll = Ipv6Cidr::from_link_prefix(&Ipv6Cidr::new(Ipv6Address::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 64), hw);
+        self.iface.update_ip_addrs(|a| {
+            a.clear();
+            if let Some(ll) = ll {
+                let _ = a.push(IpCidr::Ipv6(ll));
+            }
+        });
+        if let Some(h) = self.dhcp {
+            self.sockets.get_mut::<dhcpv4::Socket>(h).reset();
         }
     }
 
     /// Indirizzo statico.
     pub fn set_static(&mut self, l: Lease) {
         self.apply(Some(l));
+    }
+
+    /// Tunnel di un client VPN: indirizzo, DNS e tutto il traffico della scheda dentro il tunnel.
+    /// `None` lo spegne. Il gateway non c'è (`Lease::router` vuoto): la scheda non è una rete in
+    /// uscita come le altre.
+    pub fn set_tunnel(&mut self, t: Option<([u8; 4], Option<[u8; 4]>)>) {
+        self.apply(t.map(|(ip, dns)| Lease { ip, prefix: 32, router: None, dns }));
+        if let Some((ip, dns)) = t {
+            // Senza Ethernet il gateway della rotta non si usa: conta solo che la rotta ci sia.
+            let _ = self.iface.routes_mut().add_default_ipv4_route(v4(ip));
+            if dns.is_none() {
+                self.set_dns(&[]);
+            }
+        }
     }
 
     fn apply(&mut self, l: Option<Lease>) {
@@ -309,8 +340,13 @@ impl<N: Nic> Link<N> {
 
     /// Socket UDP sulla porta locale `port`.
     pub fn udp_bind(&mut self, port: u16) -> Result<SocketHandle, NetError> {
-        let meta = || vec![udp::PacketMetadata::EMPTY; 16];
-        let s = udp::Socket::new(udp::PacketBuffer::new(meta(), vec![0; 16 * 1536]), udp::PacketBuffer::new(meta(), vec![0; 16 * 1536]));
+        self.udp_bind_n(port, 16)
+    }
+
+    /// Come `udp_bind`, con posto per `n` datagrammi per verso.
+    pub fn udp_bind_n(&mut self, port: u16, n: usize) -> Result<SocketHandle, NetError> {
+        let meta = || vec![udp::PacketMetadata::EMPTY; n];
+        let s = udp::Socket::new(udp::PacketBuffer::new(meta(), vec![0; n * 1536]), udp::PacketBuffer::new(meta(), vec![0; n * 1536]));
         let h = self.sockets.add(s);
         self.sockets.get_mut::<udp::Socket>(h).bind(port).map_err(|_| NetError::Invalid)?;
         Ok(h)

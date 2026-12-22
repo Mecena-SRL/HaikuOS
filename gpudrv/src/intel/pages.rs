@@ -9,9 +9,8 @@ use core::ptr::write_volatile;
 use haiku_gpu::hal::{Error, Space};
 use haiku_gpu::host::{Dma, Host};
 
-use super::{MEMS, PIPES};
+use crate::board::{MEMS, PAGE, PIPES};
 
-pub const PAGE: u64 = 4096;
 /// Voce di una pagina: presente, scrivibile, con la cache.
 pub const CACHED: u64 = 0x83;
 /// Senza cache: la legge lo schermo, che guarda solo la RAM.

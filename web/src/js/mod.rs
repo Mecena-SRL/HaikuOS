@@ -15,6 +15,7 @@ pub mod promise;
 pub mod props;
 pub mod proxy;
 pub mod regex;
+pub mod sosta;
 pub mod storage;
 pub mod webauthn;
 
@@ -232,6 +233,8 @@ pub struct Interp {
     pub url: String,
     /// Finestra della pagina in px (per `innerWidth` e `matchMedia`).
     pub viewport: (f32, f32),
+    /// Dove fermarsi, per chi prova un programma.
+    sosta: Option<Box<sosta::Sosta>>,
 }
 
 const GEN_MAX: usize = 10_000;
@@ -424,6 +427,7 @@ impl Interp {
             gobj: None,
             url: String::new(),
             viewport: (1280.0, 800.0),
+            sosta: None,
         };
         builtins::install(&mut it);
         promise::install(&mut it);
@@ -1818,6 +1822,7 @@ impl Interp {
                 }
             }
             Stmt::Decl(..) | Stmt::Empty => {}
+            Stmt::Riga(r) => self.riga(*r, env)?,
             Stmt::ClassDecl(n, c) => {
                 let v = self.eval_class(c, env)?;
                 env.declare(n, v, true);

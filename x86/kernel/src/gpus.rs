@@ -15,20 +15,23 @@ use haiku_desk::{art, art_gpu};
 use haiku_fusion::team::Speed;
 use haiku_fusion::{Grant, Team};
 use haiku_gpu::conform::Failure;
-use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Lines, Mem, Part, Pipe, Point, Span};
+use haiku_gpu::hal::{Class, Cmd, Error, Gpu, Info, Lines, Mem, Part, Pipe, Point, Span};
 use haiku_gpu::host::{Dma, Host};
 use haiku_gpu::soft::{Run, Soft};
-use haiku_gpu::{surface::Rect, Code, Program};
+use haiku_gpu::{surface::Rect, Code};
+use haiku_gpudrv::{catalog, Frame};
 use haiku_mk::chan::{Chan, Device};
 
-use crate::{blkdev, fb, mem, simd, timer};
+use crate::{blkdev, fb, mem, nvgpu, pci, simd, timer};
 
 /// Le linee del tempo di tutte le schede.
 pub static LINES: Lines = Lines::new();
-/// Una linea per lo schermo, due per i lavori del sistema, poi una per scheda.
+/// Una linea per lo schermo, due per i lavori del sistema, una per l'altro schermo e una per chi dipinge (`pittore`), poi una per scheda.
 const SHOW: u8 = 0;
 const WORK: u8 = 1;
 const WORK2: u8 = 2;
+const OTHER: u8 = 3;
+pub const PAINT: u8 = 4;
 const CARDS: u8 = 8;
 
 /// Ciò che il kernel dà ai driver. RAM in identità: l'indirizzo della CPU è quello della scheda.
@@ -84,6 +87,8 @@ impl Host for Kern {
 struct Gpus {
     /// Tutte le schede, come una sola.
     team: Team<'static, Kern>,
+    /// Le schede che calcolano bene.
+    good: Grant,
     /// Programma dello sfondo; `None` = nessuna scheda lo fa meglio della versione in Rust.
     wall: Option<Pipe>,
     /// Buffer di lavoro visto dalle schede, e la sua misura.
@@ -91,6 +96,8 @@ struct Gpus {
     /// Punto dell'ultimo flush.
     shown: Point,
     refused: u32,
+    /// I pixel dell'altro schermo, e la stessa memoria vista dalle schede.
+    other: (Vec<u32>, Option<Mem>),
 }
 
 fn gpus() -> &'static mut Gpus {
@@ -101,7 +108,7 @@ fn gpus() -> &'static mut Gpus {
 
 impl Gpus {
     fn new() -> Self {
-        Gpus { team: Team::new(Kern, &LINES), wall: None, screen: None, shown: LINES.next(SHOW), refused: 0 }
+        Gpus { team: Team::new(Kern, &LINES), good: Grant::NONE, wall: None, screen: None, shown: LINES.next(SHOW), refused: 0, other: (Vec::new(), None) }
     }
 
     /// Manda sullo schermo un rettangolo del buffer di lavoro, senza aspettare. Se quello di prima è
@@ -165,9 +172,7 @@ impl Gpus {
     /// Traduce il programma dello sfondo e lo prova su ogni scheda da sola, giorno e notte, contro la
     /// versione in Rust: chi sbaglia non calcola più. Poi due schede insieme sulla stessa immagine.
     fn learn_wall(&mut self) -> Result<(), Error> {
-        let mut prog = Box::new(Program::<{ art_gpu::OPS }>::new());
-        art_gpu::program(&mut prog);
-        self.wall = Some(self.team.pipeline(prog.code().map_err(Error::Program)?)?);
+        self.wall = Some(self.team.pipeline(art_gpu::program().code().map_err(Error::Program)?)?);
         let (w, h, times) = (160, 100, [12 * 16, 2 * 16]);
         let t0 = timer::now_us();
         let want = times.map(|t| art::wallpaper(w, h, t).px);
@@ -178,7 +183,7 @@ impl Gpus {
             let Some((name, cpu)) = self.team.cards().nth(k).filter(|c| c.1.ops_us > 0).map(|c| (c.0.name, c.0.class == Class::Cpu)) else { continue };
             self.team.grant(only(k));
             let t0 = timer::now_us();
-            let same = (0..2).all(|i| self.wall((w, h, times[i]), &mut px).is_ok() && px == want[i]);
+            let same = (0..2).all(|i| self.wall((w, h, times[i]), &mut px).is_ok() && px[..] == want[i][..]);
             let us = timer::now_us() - t0;
             kprintln!(&format!("[gpu] sfondo {w}x{h}, {name}: {} in {us} us, in Rust {rust}", if same { "uguale" } else { "DIVERSO" }));
             if same {
@@ -196,9 +201,10 @@ impl Gpus {
                 let two = g.paint(WORK2, (w, h, times[0]), s, half, (w * h) as u32 - half)?;
                 g.team.wait(one).and_then(|_| g.team.wait(two))
             });
-            kprintln!(&format!("[gpu] sfondo {w}x{h}, metà {x} e metà {y}: {}", if done.is_ok() && px == want[0] { "uguale" } else { "DIVERSO" }));
+            kprintln!(&format!("[gpu] sfondo {w}x{h}, metà {x} e metà {y}: {}", if done.is_ok() && px[..] == want[0][..] { "uguale" } else { "DIVERSO" }));
         }
-        self.team.grant(Grant { devices: good.iter().fold(0, |m, g| m | 1 << g.0), power_cap_mw: 0 });
+        self.good.devices = good.iter().fold(0, |m, g| m | 1 << g.0);
+        self.team.grant(self.good);
         if !worth {
             self.wall = None;
         }
@@ -216,6 +222,22 @@ const GONE: &str = "[gpu] una scheda si è fermata: il suo lavoro passa alle alt
 
 fn only(k: usize) -> Grant {
     Grant { devices: 1 << k, power_cap_mw: 0 }
+}
+
+/// Le schede che possono dipingere, posto e nome: il processore dipinge già da sé.
+pub fn painters() -> Vec<(usize, &'static str)> {
+    let g = gpus();
+    let card = |(k, c): (usize, (&Info, Speed, bool, u64))| (g.good.devices >> k & 1 != 0 && c.2 && c.0.class != Class::Cpu).then_some((k, c.0.name));
+    g.team.cards().enumerate().filter_map(card).collect()
+}
+
+/// `f` con la scheda `k` e nessun'altra.
+pub fn on<R>(k: usize, f: impl FnOnce(&mut dyn Gpu) -> R) -> R {
+    let g = gpus();
+    g.team.grant(only(k));
+    let r = f(&mut g.team);
+    g.team.grant(g.good);
+    r
 }
 
 /// Prende una scheda, che lavora con le altre. Se dice di saper calcolare, prima deve passare la
@@ -240,6 +262,45 @@ pub fn add(gpu: Box<dyn Gpu>) -> Result<(), Failure> {
     r
 }
 
+/// Accende con `start` le schede di una marca che il catalogo conosce, e le fa lavorare con le altre.
+/// Vero = almeno una lavora.
+pub fn each(vendor: u16, tag: &str, start: impl Fn(pci::Dev, &'static str) -> Result<Box<dyn Gpu>, Error>) -> bool {
+    let mut found = Vec::new();
+    pci::scan(|d| {
+        if d.vendor == vendor && d.class == 3 {
+            found.push(d);
+        }
+    });
+    let mut up = false;
+    for d in found {
+        let known = if vendor == 0x10de {
+            // Dice da sé che chip è, ma il firmware può averla lasciata muta: chi ha lo schermo altrove.
+            pci::wake(d);
+            catalog::nvidia(nvgpu::boot0(d))
+        } else {
+            catalog::pci(vendor, (pci::read(d.bus, d.dev, d.func, 0) >> 16) as u16)
+        };
+        let Some(name) = known.and_then(|f| f.chip) else { continue };
+        match start(d, name) {
+            Ok(g) => match add(g) {
+                Ok(()) => up = true,
+                Err((what, e)) => kprintln!(&format!("[{tag}] prova fallita: {what}, {e:?}")),
+            },
+            Err(Error::Unsupported) => {} // un'altra generazione
+            Err(e) => kprintln!(&format!("[{tag}] {name}: errore {e:?}")),
+        }
+    }
+    up
+}
+
+/// Lo schermo del firmware, se sta nella finestra di una scheda sulla sua memoria: indirizzo e byte.
+pub fn screen((window, span): (u64, u64)) -> Option<Frame> {
+    fb::init().filter(|f| f.std32()).zip(fb::span()).and_then(|(f, (at, len))| {
+        let at = at.checked_sub(window).filter(|at| at + len <= span)?;
+        Some(Frame { at, pitch: f.pitch() as u32, w: f.w as u16, h: f.h as u16 })
+    })
+}
+
 /// Dopo l'avvio dei core: il processore entra come scheda in più, coi programmi compilati
 /// (`simd`) sui core liberi, e tutte imparano lo sfondo.
 pub fn start(cores: u32) {
@@ -253,6 +314,16 @@ pub fn start(cores: u32) {
     if let Err(e) = gpus().learn_wall() {
         kprintln!(&format!("[ERRORE] sfondo delle schede: {e:?}"));
     }
+}
+
+/// La memoria delle schede che ne hanno di propria, in KB: la più grande.
+pub fn vram_kb() -> Option<u32> {
+    Some((gpus().team.info().local >> 10) as u32).filter(|kb| *kb > 0)
+}
+
+/// Quanto calcola la scheda con questo nome nel catalogo, in miliardi di operazioni al secondo: 0 se non lo fa.
+pub fn speed(name: &str) -> u64 {
+    gpus().team.cards().find(|c| c.0.name.starts_with(name) && c.1.ops_us > 0 && c.2).map_or(0, |c| (c.1.ops_us / 1000).max(1))
 }
 
 /// C'è almeno una scheda dietro il contratto.
@@ -301,6 +372,36 @@ pub fn bind(vbe: Option<fb::Fb>) -> Option<fb::Fb> {
             f.has_vram().then_some(f)
         }
     }
+}
+
+/// L'altro schermo, quello per chi guarda: la seconda uscita accesa, di questa scheda o di un'altra. Si sa solo
+/// all'avvio, e solo dove il driver sa mostrare su più uscite (oggi virtio-gpu).
+pub fn other() -> Option<(i32, i32)> {
+    gpus().team.screens().get(1).filter(|_| active()).map(|s| (s.w as i32, s.h as i32))
+}
+
+/// Ci mostra ciò che `draw` disegna; se `draw` dice falso non cambia niente. Falso = la scheda non ce la fa.
+pub fn show_other(draw: impl FnOnce(&mut Vec<u32>) -> bool) -> bool {
+    let (g, Some((w, h))) = (gpus(), other()) else { return false };
+    if !draw(&mut g.other.0) {
+        return true;
+    }
+    let len = g.other.0.len() * 4;
+    let mem = match g.other.1 {
+        Some(m) => Ok(m),
+        // SAFETY: il buffer nasce qui sopra alla prima volta e non si muove più.
+        None => unsafe { g.team.import(&[Part { addr: g.other.0.as_mut_ptr() as usize, len }]) },
+    };
+    let done = mem.and_then(|mem| {
+        g.other.1 = Some(mem);
+        let (p, src) = (LINES.next(OTHER), Span { mem, off: 0, len: len as u64 });
+        g.team.submit(0, &[Cmd::Present { screen: 1, src, pitch: w as u32 * 4, rect: Rect { x: 0, y: 0, w: w as u16, h: h as u16 } }], &[], p)?;
+        g.team.wait(p)
+    });
+    if let Err(e) = done {
+        kprintln!(&format!("[mk] altro schermo: errore {e:?}"));
+    }
+    done.is_ok()
 }
 
 /// La scheda del primo schermo.

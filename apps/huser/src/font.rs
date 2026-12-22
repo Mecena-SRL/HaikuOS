@@ -9,9 +9,47 @@ use alloc::collections::BTreeMap;
 /// File, e il suo grassetto se c'è.
 const FILES: [(&str, &str); 4] = [("inter.ttf", "interb.ttf"), ("mono.ttf", ""), ("serif.ttf", ""), ("hand.ttf", "")];
 
+/// Wingdings: un carattere di soli segni. I più usati, presi da quello a spaziatura fissa.
+const SIGNS: u8 = FILES.len() as u8;
+fn sign(c: u32) -> u32 {
+    let v = match c & 0xFF {
+        0x6C | 0x9F => '●', 0x6E | 0xA7 => '■', 0x6F | 0xA8 => '□', 0x75 => '◆', 0xD8 => '▸', 0xFB => '✗', 0xFC | 0xFE => '✓',
+        0xD5 | 0xDF | 0xE7 | 0xEF => '←', 0xE0 | 0xE8 | 0xF0 => '→', 0xE1 | 0xE9 | 0xF1 => '↑', 0xE2 | 0xEA | 0xF2 => '↓', 0xF3 => '↔', 0xF4 => '↕',
+        _ => return c,
+    };
+    v as u32
+}
+
 pub struct Glyph {
     pub mask: Mask,
     pub adv: i32,
+}
+
+type P = (f32, f32);
+/// I tratti di un disegno, ognuno coi suoi punti (due, e quello che lo piega) passati da `tp`; vero: comincia un giro nuovo.
+fn walk(o: &crate::ttf::Glyph, tp: impl Fn(i32, i32) -> P, mut f: impl FnMut(bool, P, Option<P>, P)) {
+    let mid = |a: P, b: P| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let mut from = 0;
+    for &end in &o.ends[..o.nc] {
+        if end < from || end >= o.n {
+            break;
+        }
+        let (pts, n) = (&o.pts[from..=end], end + 1 - from);
+        let at = |i: usize| (tp(pts[i % n].x, pts[i % n].y), pts[i % n].on);
+        let first = (0..n).find(|&i| at(i).1);
+        let start = first.map_or_else(|| mid(at(0).0, at(n - 1).0), |i| at(i).0);
+        let (mut now, mut ctrl, mut new) = (start, None::<P>, true);
+        let (from_i, to_i) = first.map_or((0, n), |i| (i + 1, i + n));
+        for (q, on) in (from_i..to_i).map(at).chain([(start, true)]) {
+            let to = if on { q } else { ctrl.map_or(now, |c| mid(c, q)) };
+            if on || ctrl.is_some() {
+                f(core::mem::take(&mut new), now, ctrl, to);
+            }
+            now = to;
+            ctrl = (!on).then_some(q);
+        }
+        from = end + 1;
+    }
 }
 
 /// Un carattere scelto (`LOGFONT`), con le sue misure in punti.
@@ -77,6 +115,7 @@ impl Fonts {
         let n = String::from_utf16_lossy(name).to_lowercase();
         let any = |l: &[&str]| l.iter().any(|x| n.contains(x));
         let file = match () {
+            _ if n == "wingdings" => SIGNS,
             _ if any(&["courier", "consol", "mono", "fixed", "terminal", "lucida c"]) => 1,
             _ if any(&["times", "georgia", "cambria", "garamond", "palatino", "roman", "serif"]) && !any(&["sans"]) => 2,
             _ if any(&["comic", "script", "segoe print"]) => 3,
@@ -119,9 +158,11 @@ impl Fonts {
     fn render(&mut self, f: &Face, c: u32) -> Glyph {
         let none = Glyph { mask: Mask::default(), adv: if c < 32 { 0 } else { f.px / 2 } };
         let Some((mut t, mut real)) = self.font(f) else { return none };
-        let mut g = t.glyph_id(c);
+        let c = if f.file == SIGNS { sign(c) } else { c };
+        let own = c & crate::glyph::GID != 0;
+        let mut g = if own { c as u16 } else { t.glyph_id(c) };
         // Un segno che il carattere non ha: quello a spaziatura fissa ne ha molti di più.
-        if g == 0 {
+        if g == 0 && !own {
             if let Some(m) = self.file(FILES[1].0).filter(|m| m.glyph_id(c) != 0) {
                 (t, g, real) = (m, m.glyph_id(c), false);
             } else if c == 0xA0 || c == 9 {
@@ -134,41 +175,21 @@ impl Fonts {
         let fat = if f.bold && !real { f.px as f32 / 22.0 } else { 0.0 };
         let adv = libm::roundf(t.advance(g) as f32 * sc + fat) as i32;
         let Some(o) = t.glyph(g).filter(|o| o.n > 0) else { return Glyph { mask: Mask::default(), adv } };
-        let pts = &o.pts[..o.n];
         let slant = if f.italic { 0.2 } else { 0.0 };
         let tp = |x: i32, y: i32| (x as f32 * sc + y as f32 * sc * slant, -y as f32 * sc);
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in pts {
+        for p in &o.pts[..o.n] {
             let (x, y) = tp(p.x, p.y);
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
         let (ox, oy) = (libm::floorf(x0) as i32 - 1, libm::floorf(y0) as i32 - 1);
         let (w, h) = ((libm::ceilf(x1 + fat) as i32 - ox + 2).clamp(1, 4096), (libm::ceilf(y1) as i32 - oy + 2).clamp(1, 4096));
         let mut r = Raster::new(w as usize, h as usize);
-        let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-        let mut from = 0;
-        for &end in &o.ends[..o.nc] {
-            if end < from || end >= o.n {
-                break;
-            }
-            let (pts, n) = (&pts[from..=end], end + 1 - from);
-            let at = |i: usize| { let p = pts[i % n]; let q = tp(p.x, p.y); ((q.0 - ox as f32, q.1 - oy as f32), p.on) };
-            let first = (0..n).find(|&i| at(i).1);
-            let start = first.map_or_else(|| mid(at(0).0, at(n - 1).0), |i| at(i).0);
-            let (mut now, mut ctrl) = (start, None::<(f32, f32)>);
-            let (from_i, to_i) = first.map_or((0, n), |i| (i + 1, i + n));
-            for (q, on) in (from_i..to_i).map(at).chain([(start, true)]) {
-                let to = if on { q } else { ctrl.map_or(now, |c| mid(c, q)) };
-                match ctrl {
-                    Some(c) => r.quad(now.0, now.1, c.0, c.1, to.0, to.1),
-                    None if on => r.line(now.0, now.1, to.0, to.1),
-                    None => {}
-                }
-                now = to;
-                ctrl = (!on).then_some(q);
-            }
-            from = end + 1;
-        }
+        let at = |p: (f32, f32)| (p.0 - ox as f32, p.1 - oy as f32);
+        walk(&o, tp, |_, a, c, b| {
+            let (a, b) = (at(a), at(b));
+            match c.map(at) { Some(c) => r.quad(a.0, a.1, c.0, c.1, b.0, b.1), None => r.line(a.0, a.1, b.0, b.1) }
+        });
         let mut m = r.mask(ox, oy);
         if fat > 0.2 {
             let k = libm::ceilf(fat) as usize;
@@ -179,6 +200,52 @@ impl Fonts {
             }
         }
         Glyph { mask: m, adv }
+    }
+
+    /// Una tabella del suo file, o tutto (0).
+    pub fn bytes(&mut self, f: &Face, tag: u32) -> Option<&'static [u8]> {
+        let d = self.font(f)?.0.d;
+        if tag == 0 {
+            return Some(d);
+        }
+        let at = crate::ttf::table(d, &tag.to_le_bytes())?;
+        // La lunghezza sta accanto al nome, in cima al file.
+        let n = d.get(12..)?.chunks_exact(16).find(|r| r[..4] == tag.to_le_bytes())?;
+        d.get(at..at + u32::from_be_bytes([n[12], n[13], n[14], n[15]]) as usize)
+    }
+
+    /// Il numero del disegno di una lettera, 0 se non c'è.
+    pub fn index(&mut self, f: &Face, c: u32) -> u16 {
+        self.font(f).map_or(0, |t| t.0.glyph_id(c))
+    }
+    pub fn upem(&mut self, f: &Face) -> i32 {
+        self.font(f).map_or(2048, |t| t.0.upem)
+    }
+
+    /// Le curve di una lettera come le vuole Windows: per ogni giro una testa (lunghezza, 24, da dove), poi i tratti (1 dritto,
+    /// 2 curvo, coi loro punti a 32 bit, 16 dopo la virgola).
+    pub fn curves(&mut self, f: &Face, c: u32) -> Vec<u8> {
+        let Some((t, _)) = self.font(f) else { return Vec::new() };
+        let g = if c & crate::glyph::GID != 0 { c as u16 } else { t.glyph_id(c) };
+        let (sc, slant) = (f.px as f32 / t.upem as f32, if f.italic { 0.2 } else { 0.0 });
+        let (mut v, mut head) = (Vec::<u8>::new(), 0);
+        let Some(o) = t.glyph(g) else { return v };
+        walk(&o, |x, y| (x as f32 * sc + y as f32 * sc * slant, y as f32 * sc), |new, a, c, b| {
+            let mut put = |p: P| [p.0, p.1].iter().for_each(|n| v.extend(((n * 65536.0) as i32).to_le_bytes()));
+            if new {
+                put((0.0, 0.0));
+                put(a);
+                head = v.len() - 16;
+                v[head + 4] = 24;
+            }
+            v.extend([1 + c.is_some() as u8, 0, 1 + c.is_some() as u8, 0]);
+            let mut put = |p: P| [p.0, p.1].iter().for_each(|n| v.extend(((n * 65536.0) as i32).to_le_bytes()));
+            if let Some(c) = c { put(c) }
+            put(b);
+            let n = (v.len() - head) as u32;
+            v[head..head + 4].copy_from_slice(&n.to_le_bytes());
+        });
+        v
     }
 
     /// Media delle larghezze delle lettere: la misura delle finestre di dialogo.

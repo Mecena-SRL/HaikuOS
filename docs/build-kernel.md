@@ -13,6 +13,12 @@ Mentre si lavora, `CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_
 Gli altri `x86/scripts/test-*.sh` si lanciano allo stesso modo dopo `build.sh`.
 Senza `apt-get update` prima, `apt-get install` non trova `qemu-system-x86`.
 
+## Quanto può essere grande
+
+- **In memoria** codice, dati, bss e stack devono finire entro 44 MB (`linker.ld` si ferma prima di fare un kernel più grande): fin lì arrivano le
+  pagine da 4 KB della protezione W^X (`NPT` in `paging.rs`), e nella ISO più in su c'è il loader. Il 22/12/2026 si arriva a 33 MB.
+- **Sul disco di prova** il file ha 30 MB (`mkimage.py`), e oggi ne usa 27.
+
 ## Virgola mobile e registri vettoriali
 
 Dal 22/12/2026 il kernel usa SSE2 come ogni programma a 64 bit. Prima ogni conto con la virgola era una chiamata di funzione.

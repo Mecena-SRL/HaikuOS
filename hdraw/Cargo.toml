@@ -1,0 +1,18 @@
+[package]
+name = "hdraw"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Motore 2D di HaikuOS: un elenco di disegni, dipinto da tutti i processori solo dove è cambiato. no_std + alloc."
+
+# Crate puro, come `hgpu/` e `hvideo/`: workspace proprio, prove sull'host con `cargo test`.
+[workspace]
+
+[dependencies]
+# La lingua dei programmi e il contratto delle schede video.
+haiku-gpu = { path = "../hgpu" }
+# `Team`: i processori fra cui dividere il lavoro.
+hvideo = { path = "../hvideo" }
+
+[profile.test]
+opt-level = 2

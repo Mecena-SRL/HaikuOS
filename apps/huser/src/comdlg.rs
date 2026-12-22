@@ -7,7 +7,7 @@ use core::sync::atomic::AtomicU32;
 static WHY: AtomicU32 = AtomicU32::new(0);
 
 /// Un testo del programma, largo o stretto: le lettere, e dove comincia quello dopo.
-unsafe fn text(p: usize, wide: bool) -> (Vec<u16>, usize) {
+pub unsafe fn text(p: usize, wide: bool) -> (Vec<u16>, usize) {
     if wide {
         let u = units(p as *const u16);
         (u.to_vec(), p + 2 * u.len() + 2)
@@ -17,37 +17,49 @@ unsafe fn text(p: usize, wide: bool) -> (Vec<u16>, usize) {
     }
 }
 /// Mette `s` e uno zero nel posto `p`, lungo `cap` pezzi; quanti pezzi ha messo.
-unsafe fn put(s: &[u16], p: usize, cap: usize, wide: bool) -> usize {
+pub unsafe fn put(s: &[u16], p: usize, cap: usize, wide: bool) -> usize {
     if wide { copy(s, p as *mut u16, cap) } else { copy(&narrow(s), p as *mut u8, cap) }
 }
 
-/// `OPENFILENAME`: chiede alla scrivania e aspetta, col programma fermo su `owner`.
-unsafe fn choose(p: *mut u8, save: bool, wide: bool) -> i32 {
-    let word = |o: usize| *(p.add(o) as *const usize);
-    let num = |o: usize| *(p.add(o) as *const u32);
-    WHY.store(0, Ordering::Relaxed);
-    let flags = num(96);
+/// Quello che si chiede alla persona. `kinds`: nome e modelli («*.txt;*.md») di ogni tipo; `kind` quello davanti.
+#[derive(Default)]
+pub struct Ask {
+    pub save: bool,
+    pub many: bool,
+    pub folder: bool,
+    /// Un file, o una cartella.
+    pub any: bool,
+    pub title: Vec<u16>,
+    pub dir: Vec<u16>,
+    pub name: Vec<u16>,
+    pub ext: Vec<u16>,
+    pub kinds: Vec<(Vec<u16>, Vec<u16>)>,
+    pub kind: u32,
+}
+pub unsafe fn lines(p: usize, wide: bool) -> Vec<u16> {
+    text(p, wide).0
+}
+/// Chiede alla scrivania e aspetta, col programma fermo su `owner`: i percorsi scelti e il tipo, niente se la persona ci ha
+/// ripensato. Un errore se non c'è una finestra a cui appartenere.
+pub unsafe fn ask(owner: Hwnd, q: &Ask) -> Result<Option<(Vec<Vec<u16>>, u32)>, ()> {
     let t = st(|s| {
-        let own = [word(8), s.active].into_iter().map(|h| paint::top(s, h)).chain(s.tops.iter().copied());
+        let own = [owner, s.active].into_iter().map(|h| paint::top(s, h)).chain(s.tops.iter().copied());
         let t = own.into_iter().find(|&h| s.wnds.get(h).is_some_and(|w| w.style & wnd::WS_VISIBLE != 0));
-        t.filter(|_| s.file.is_none()).inspect(|_| s.file = Some(None))
+        t.filter(|_| s.file.is_none()).inspect(|_| (s.file, s.asker) = (Some(None), GetCurrentThreadId()))
     });
-    let Some(t) = t else { WHY.store(0xFFFF, Ordering::Relaxed); return 0 };
-    let mut v: Vec<u16> = alloc::format!("{} {} {}\n", save as u8, flags >> 9 & 1, num(44).saturating_sub(1)).encode_utf16().collect();
-    // Titolo, cartella, nome, finale.
-    for o in [88, 80, 48, 104] {
-        let s = text(word(o), wide).0;
-        if o == 104 && !s.is_empty() { v.push('.' as u16); }
-        v.extend(s.into_iter().filter(|&c| c >= 32));
+    let t = t.ok_or(())?;
+    let mut v: Vec<u16> = alloc::format!("{} {} {} {}\n", q.save as u8, q.many as u8, q.kind, q.folder as u8 | (q.any as u8) << 1).encode_utf16().collect();
+    let dot = if q.ext.is_empty() { &[][..] } else { &[46] };
+    let line = |v: &mut Vec<u16>, s: &[u16]| v.extend(s.iter().filter(|&&c| c >= 32));
+    for s in [&q.title[..], &q.dir, &q.name, &[dot, &q.ext].concat()] {
+        line(&mut v, s);
         v.push(10);
     }
-    let mut f = word(24);
-    while f != 0 {
-        let (name, next) = text(f, wide);
-        if name.is_empty() { break; }
-        let (ends, next) = text(next, wide);
-        v.extend(name.into_iter().filter(|&c| c >= 32).chain([9]).chain(ends).chain([10]));
-        f = next;
+    for (name, ends) in &q.kinds {
+        line(&mut v, name);
+        v.push(9);
+        line(&mut v, ends);
+        v.push(10);
     }
     let stop = wnd::EnableWindow(t, 0) == 0;
     HaikuWindow(t as u32, 11, v.as_ptr() as usize, v.len());
@@ -60,25 +72,54 @@ unsafe fn choose(p: *mut u8, save: bool, wide: bool) -> i32 {
         msg::dispatch(&g, true);
     }
     if stop { wnd::EnableWindow(t, 1); }
-    let Some((n, kind)) = st(|s| s.file.take().flatten()).filter(|r| r.0 > 0) else { return 0 };
+    let Some((_, kind)) = st(|s| s.file.take().flatten()).filter(|r| r.0 > 0) else { return Ok(None) };
     let mut b = alloc::vec![0u16; HaikuWindow(t as u32, 12, v.as_ptr() as usize, 0)];
     HaikuWindow(t as u32, 12, b.as_mut_ptr() as usize, b.len());
     b.pop();
-    let mut all = b.split(|&c| c == 10);
-    let first = all.next().unwrap_or(&[]);
+    Ok(Some((b.split(|&c| c == 10).map(<[u16]>::to_vec).collect(), kind)))
+}
+
+/// `OPENFILENAME`.
+unsafe fn choose(p: *mut u8, save: bool, wide: bool) -> i32 {
+    let word = |o: usize| *(p.add(o) as *const usize);
+    let num = |o: usize| *(p.add(o) as *const u32);
+    WHY.store(0, Ordering::Relaxed);
+    let flags = num(96);
+    let t = |o: usize| lines(word(o), wide);
+    let mut q = Ask { save, many: flags & 0x200 != 0, title: t(88), dir: t(80), name: t(48), ext: t(104), kind: num(44).saturating_sub(1), ..Ask::default() };
+    // Un nome proposto che può non esserci (`OFN_NOVALIDATE`, `OFN_NOTESTFILECREATE`): così i programmi si fanno dare un file o
+    // una cartella.
+    q.any = !save && flags & 0x1000 == 0 && flags & 0x10100 != 0 && !q.name.is_empty();
+    let mut f = word(24);
+    while f != 0 {
+        let (name, next) = text(f, wide);
+        if name.is_empty() { break; }
+        let (ends, next) = text(next, wide);
+        q.kinds.push((name, ends));
+        f = next;
+    }
+    let Ok(r) = ask(word(8), &q) else { WHY.store(0xFFFF, Ordering::Relaxed); return 0 };
+    let Some((mut all, kind)) = r else { return 0 };
+    // Di una cartella si aspettano anche il nome proposto, che poi tolgono.
+    let dir: Vec<u16> = all[0].iter().copied().chain([0]).collect();
+    if q.any && GetFileAttributesW(dir.as_ptr()) & 0x8000_0010 == 0x10 {
+        all[0].push(92);
+        all[0].extend(&q.name);
+    }
+    let first = &all[0][..];
     let cut = first.iter().rposition(|&c| c == b'\\' as u16).map_or(0, |i| i + 1);
     let (dir, name) = first.split_at(cut);
     let len = |s: &[u16]| if wide { s.len() } else { narrow(s).len() };
     let mut out = first.to_vec();
     let mut at = len(dir);
-    if n > 1 {
+    if all.len() > 1 {
         // La cartella, poi i nomi: divisi da zeri, o da spazi come nei programmi più vecchi.
         let gap = if flags & 0x80000 != 0 { 0 } else { 32 };
         out = dir[..cut - (cut > 3) as usize].to_vec();
         at = len(&out) + 1;
-        for x in [name].into_iter().chain(all.map(|x| &x[cut.min(x.len())..])) {
+        for x in &all {
             out.push(gap);
-            out.extend(x);
+            out.extend(&x[cut.min(x.len())..]);
         }
         out.push(0);
     }
@@ -90,7 +131,7 @@ unsafe fn choose(p: *mut u8, save: bool, wide: bool) -> i32 {
     }
     put(&out, file, cap, wide);
     if word(64) != 0 { put(name, word(64), num(72) as usize, wide); }
-    let dot = name.iter().rposition(|&c| c == b'.' as u16).filter(|_| n == 1);
+    let dot = name.iter().rposition(|&c| c == b'.' as u16).filter(|_| all.len() == 1);
     *(p.add(44) as *mut u32) = kind + 1;
     *(p.add(96) as *mut u32) = flags & !1;
     *(p.add(100) as *mut [u16; 2]) = [at as u16, dot.map_or(0, |d| (at + len(&name[..d + 1])) as u16)];

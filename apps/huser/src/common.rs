@@ -120,7 +120,35 @@ unsafe extern "system" fn relay(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     r
 }
 
+const NO_THEME: i32 = 0x8007_0490u32 as i32;
 w! {
+    // I temi di Windows (`uxtheme`): spenti. I controlli hanno il nostro aspetto, e chi disegna i suoi usa i colori di sistema.
+    fn IsThemeActive() -> i32 { 0 }
+    fn IsAppThemed() -> i32 { 0 }
+    fn IsCompositionActive() -> i32 { 0 }
+    fn OpenThemeData(_h: Hwnd, _c: usize) -> usize { 0 }
+    fn CloseThemeData(_t: usize) -> i32 { 0 }
+    fn SetWindowTheme(_h: Hwnd, _a: usize, _b: usize) -> i32 { 0 }
+    fn EnableThemeDialogTexture(_h: Hwnd, _f: u32) -> i32 { 0 }
+    fn SetThemeAppProperties(_f: u32) {}
+    fn GetThemeAppProperties() -> u32 { 0 }
+    fn IsThemeBackgroundPartiallyTransparent(_t: usize, _p: i32, _s: i32) -> i32 { 0 }
+    fn IsThemePartDefined(_t: usize, _p: i32, _s: i32) -> i32 { 0 }
+    fn DrawThemeBackground() -> i32 { NO_THEME }
+    fn DrawThemeParentBackground() -> i32 { 0 }
+    fn DrawThemeText() -> i32 { NO_THEME }
+    fn DrawThemeTextEx() -> i32 { NO_THEME }
+    fn GetThemeBackgroundContentRect() -> i32 { NO_THEME }
+    fn GetThemeColor() -> i32 { NO_THEME }
+    fn GetThemeFont() -> i32 { NO_THEME }
+    fn GetThemeSysFont() -> i32 { NO_THEME }
+    fn GetThemeInt() -> i32 { NO_THEME }
+    fn GetThemeMargins() -> i32 { NO_THEME }
+    fn GetThemeMetric() -> i32 { NO_THEME }
+    fn GetThemePartSize() -> i32 { NO_THEME }
+    fn GetThemeTextExtent() -> i32 { NO_THEME }
+    fn GetCurrentThemeName() -> i32 { NO_THEME }
+
     fn InitCommonControls() {}
     fn InitCommonControlsEx(_p: *const u8) -> i32 { 1 }
 
@@ -211,6 +239,22 @@ w! {
         l
     }
     fn ImageList_LoadImageA(inst: usize, n: *const u8, w: i32, grow: i32, c: u32, kind: u32, f: u32) -> usize { let k = res::wname(n); ImageList_LoadImageW(inst, k.0, w, grow, c, kind, f) }
+    /// Solo la misura: le immagini non stanno in un disegno solo.
+    fn ImageList_GetImageInfo(l: usize, i: i32, o: *mut C4<usize, usize, [i32; 2], Rect>) -> i32 {
+        let Some((w, h)) = st(|s| s.lists.get(l).filter(|l| (i as usize) < l.v.len()).map(|l| (l.w, l.h))) else { return 0 };
+        *o = C4(0, 0, [0; 2], Rect::size(w, h));
+        1
+    }
+    fn ImageList_Copy(l: usize, to: i32, from: usize, i: i32, swap: u32) -> i32 {
+        let Some((a, b)) = st(|s| s.lists.get(l).filter(|_| l == from).and_then(|l| Some((*l.v.get(to as usize)?, *l.v.get(i as usize)?)))) else { return 0 };
+        let (a, b) = if swap & 1 != 0 { (b, a) } else { let c = res::CopyIcon(b); res::DestroyIcon(a); (c, b) };
+        st(|s| if let Some(l) = s.lists.get_mut(l) { (l.v[to as usize], l.v[i as usize]) = (a, b) });
+        1
+    }
+    fn ImageList_DrawIndirect(p: *const u8) -> i32 {
+        let (g, q) = (|o: usize| (p.add(o) as *const i32).read_unaligned(), |o: usize| (p.add(o) as *const usize).read_unaligned());
+        ImageList_DrawEx(q(8), g(16), q(24), g(32), g(36), g(40), g(44), g(56) as u32, g(60) as u32, g(64) as u32)
+    }
     fn ImageList_BeginDrag(_l: usize, _i: i32, _x: i32, _y: i32) -> i32 { 0 }
     fn ImageList_EndDrag() {}
     fn ImageList_DragEnter(_h: Hwnd, _x: i32, _y: i32) -> i32 { 0 }

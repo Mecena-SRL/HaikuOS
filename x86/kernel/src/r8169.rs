@@ -7,7 +7,7 @@ use core::ptr::{read_volatile, write_volatile};
 use haiku_net::MTU as FRAME_MAX;
 use haiku_rtl8169::{Error, Hw, Mem, Rtl, REGION};
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::puts;
 use crate::{pci, timer};
 
@@ -90,16 +90,16 @@ pub fn probe() -> Option<R8169> {
     });
     let d = found?;
     let base = mem_bar(d)?;
-    if !reach(base, 0x1000) {
+    let Some(at) = window(base, 0x1000) else {
         puts("[r8169] BAR di memoria fuori dalla mappa: non avviato\n");
         return None;
-    }
+    };
     // Bus master e memoria accesi.
     pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
     let mut mem = Dma::new(6)?;
     debug_assert!(mem.len() >= REGION);
     let m = Mem { virt: mem.bytes().as_mut_ptr(), phys: mem.phys };
-    match Rtl::init(Mmio(base as usize), m, d.func as u32) {
+    match Rtl::init(Mmio(at), m, d.func as u32) {
         Ok(mut rtl) => {
             let mac = rtl.mac;
             if !rtl.wait_link(3_000_000) {

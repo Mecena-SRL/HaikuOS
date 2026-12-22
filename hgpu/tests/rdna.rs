@@ -89,6 +89,8 @@ fn launch(k: &Kernel, block: u32, params: &[u32], bufs: &mut [Vec<u32>], first: 
             bufs: bufs.iter_mut().enumerate().map(|(b, v)| (va(b), &mut v[..])).collect(),
             lds: vec![0xbad0_bad0; 128 * (k.rsrc[1] >> 15) as usize],
             ulp,
+            stores: vec![],
+            stale: Default::default(),
         };
         let width = k.width.min(threads - group * k.width);
         let mut all: Vec<Wave> = (0..width.div_ceil(32))
@@ -131,7 +133,7 @@ fn programmi_a_caso() {
 
 #[test]
 fn angoli() {
-    caso::angoli(|p, params, bufs, threads| {
+    caso::angoli(true, |p, params, bufs, threads| {
         launch(&emit(p.code().unwrap()).unwrap(), p.block, params, bufs, 0, threads, 0);
     });
 }

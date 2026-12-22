@@ -1,12 +1,14 @@
 //! Installa: la scheda di un'app `.hpk` (docs/package-format.md §5). Una pagina sola, come il disco di
 //! un'app sul Mac: l'icona si trascina su Applicazioni (o si preme Installa), oppure si apre
 //! senza installarla. Firma, verifica e posto delle app sono in `pacchetti`. Senza un file si scrive il nome
-//! di un programma Linux o si incolla un link GitHub: loro, i `.deb`, i `.rpm` e i `.sh` li prepara l'`officina`, qui se ne vede il lavoro.
+//! di un programma Linux o si incolla un link GitHub: loro, i `.deb`, i `.rpm`, gli AppImage e i `.sh` li prepara l'`officina`, qui se ne vede il lavoro.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
+use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
+use crate::lato::Segno;
 use crate::officina::{pacchetto, Banco, Officina, Stato, ATTREZZI};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
@@ -48,6 +50,10 @@ pub struct Installer {
     officina: Option<Officina>,
     /// Un `.exe`: il pacchetto fatto qui, senza firma, è in `bytes`.
     exe: bool,
+    /// Dentro c'è tutta questa cartella, che è del programma: il nome e quanti file.
+    cartella: Option<String>,
+    /// È un programma di installazione, che non si esegue: quanti file se ne prendono sta in `cartella`.
+    aperto: bool,
     pub nome: ui::TextField,
     /// Il pacchetto scaricato è già nel Cestino.
     buttato: bool,
@@ -100,7 +106,7 @@ impl Installer {
         let pacco = file.is_some_and(|f| pacchetto(&fs.node(f).name));
         let step = if pacco { Step::Lavora } else if file.is_none() { Step::Cerca } else { Step::Scheda };
         let mut s = Installer {
-            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, nome: Default::default(),
+            bytes: bytes.unwrap_or_default(), file, step, app: None, n: 0, prima: None, note: 0, gia: None, asks: 0, allow: 0, msg: String::new(), buttato: false, parti: pacco, officina: None, exe: false, cartella: None, aperto: false, nome: Default::default(),
             shown: None, armed: false, confirmed: false, posti: Default::default(), porta: None, hits: Default::default(),
         };
         if step != Step::Scheda {
@@ -115,9 +121,14 @@ impl Installer {
                         if a.version != [0; 3] && a.version <= old.version { s.gia = pacchetti::di(fs, f) } else { s.prima = Some(old.versione()) }
                     }
                     s.n = pacchetti::registra(a.clone(), true).unwrap_or(0);
+                    let altri = a.files.saturating_sub(1 + a.icon.is_some() as usize);
+                    s.aperto = crate::exe::da_aprire(fs, f);
+                    s.cartella = if s.aperto { Some(format!("{} {}", crate::lang::tr("Se ne prendono solo i file:"), altri + 1)) } else { crate::exe::sua(fs, f).filter(|_| altri > 0).map(|d| format!("«{}» · {} {altri}", fs.node(d).name, crate::lang::tr("altri file:"))) };
                     (s.bytes, s.app) = (b, Some(a));
                 }
-                Err(e) => (s.step, s.msg) = (Step::Errore, e),
+                // Qui la memoria può non bastare: l'officina ne ha di più.
+                Err(e) if crate::exe::da_aprire(fs, f) && [haiku_scarta::TROPPO, haiku_scarta::ROTTO, crate::exe::PIENA].contains(&&*e) && crate::officina::pronta() => (s.exe, s.step, s.parti) = (false, Step::Lavora, true),
+                Err(e) => (s.step, s.msg) = (Step::Errore, crate::exe::dice(e)),
             }
             return s;
         }
@@ -211,7 +222,7 @@ impl Installer {
     /// Non si può: un nome si può riscrivere, un file no.
     fn fermo(&mut self, e: String) {
         self.officina = None;
-        (self.step, self.msg) = (if self.file.is_some() { Step::Errore } else { Step::Cerca }, e);
+        (self.step, self.msg) = (if self.file.is_some() { Step::Errore } else { Step::Cerca }, crate::exe::dice(e));
     }
 
     fn press(&mut self, cx: &mut Ctx, id: u16) {
@@ -244,6 +255,7 @@ impl Installer {
             }
             (Step::Fatto, BUTTA) => {
                 if let Some(f) = self.file.filter(|&f| cx.fs.exists(f)) {
+                    let f = self.cartella.as_ref().filter(|_| !self.aperto).and_then(|_| crate::exe::sua(cx.fs, f)).unwrap_or(f);
                     self.buttato = cx.fs.trash_it(f).is_ok();
                 }
             }
@@ -255,23 +267,8 @@ impl Installer {
 
     /// Riquadro con righe: simbolo, titolo, sottotitolo. Ritorna la y sotto.
     fn card(p: &mut Painter, cx: &mut Ctx, r: Rect, rows: &[(Sym, Color, &str, &str)]) -> i32 {
-        let th = cx.th;
-        let rh = th.fs * 2 + 20;
-        let box_ = Rect::new(r.x, r.y, r.w, rh * rows.len() as i32);
-        p.rrect(box_, 10, th.field);
-        for (i, (sy, c, a, b)) in rows.iter().enumerate() {
-            let y = r.y + rh * i as i32;
-            if i > 0 {
-                p.fill(Rect::new(r.x + 48, y, r.w - 60, 1), th.sep);
-            }
-            let k = 26;
-            let ic = Rect::new(r.x + 12, y + (rh - k) / 2, k, k);
-            p.circle(ic.cx(), ic.cy(), k / 2, fade(*c, 40));
-            draw_sym(p, cx.icons, *sy, ic.centered(15, 15), *c);
-            p.text_fit(r.x + 50, y + 8, th.fs, a, th.text, r.w - 62, Weight::Regular);
-            p.text_fit(r.x + 50, y + 12 + th.fs, th.fs_small, b, th.text2, r.w - 62, Weight::Regular);
-        }
-        box_.b()
+        let v: Vec<Riga> = rows.iter().map(|(sy, c, a, b)| Riga::new(*a, *b).segno(Segno::Tessera(*sy, *c))).collect();
+        gruppo::righe(p, cx.icons, (r.x, r.y, r.w), &v, cx.th).1 - 18
     }
 
     /// Le pagine di un programma Linux: il nome, il lavoro in corso, cosa si sta per installare.
@@ -284,7 +281,7 @@ impl Installer {
         let mut y = r.y + 32 + k;
         let titolo = match &scheda {
             Some(s) => s.nome.clone(),
-            None if self.step == Step::Cerca => tr("Un programma Linux").into(),
+            None if self.step == Step::Cerca => tr("Un programma per Linux o Windows").into(),
             None => self.file.filter(|&f| cx.fs.exists(f)).map_or(self.nome.text.trim(), |f| &cx.fs.node(f).name).into(),
         };
         p.center_ex(Rect::new(inner.x, y, inner.w, th.fs_title * 3 / 2), th.fs_title, &titolo, th.text, crate::text::Face::Title, Weight::Regular);
@@ -296,7 +293,7 @@ impl Installer {
         let mr = Rect::new(inner.r() - 130, by, 130, bh);
         match self.step {
             Step::Cerca => {
-                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub. Diventa un'app in un file solo."), th.text2) + 12;
+                y = righe(p, y, tr("Scrivi il nome di un programma di Ubuntu, o incolla il link di un progetto GitHub o di un programma per Windows. Diventa un'app in un file solo."), th.text2) + 12;
                 self.nome.campo(p, Rect::new(inner.x, y, inner.w, bh), tr("htop, vim, https://github.com/…"), false, true, th);
                 righe(p, y + bh + 12, tr(&self.msg), th.seal);
                 self.hits.button(p, th, mr, tr("Cerca"), true, CERCA);
@@ -401,8 +398,8 @@ impl App for Installer {
         }
     }
     fn size(&self) -> (i32, i32) {
-        // Alta quanto serve: una riga per permesso.
-        (480, (400 + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
+        // Alta quanto serve: una riga per permesso, e quella della cartella.
+        (480, (400 + self.cartella.as_ref().map_or(0, |_| 48) + 34 * self.asks.count_ones() as i32 + if self.asks != 0 { 20 } else { 0 }).min(700))
     }
     fn min_size(&self) -> (i32, i32) {
         (320, 380)
@@ -480,7 +477,12 @@ impl App for Installer {
             y += 10;
             // Il pacchetto scaricato non serve più.
             if self.file.is_some_and(|f| cx.fs.exists(f)) {
-                let t = tr(if self.buttato { "Il pacchetto scaricato è nel Cestino" } else { "Butta il pacchetto scaricato" });
+                let t = tr(match (self.cartella.is_some() && !self.aperto, self.buttato) {
+                    (false, true) => "Il pacchetto scaricato è nel Cestino",
+                    (false, false) => "Butta il pacchetto scaricato",
+                    (true, true) => "La cartella scaricata è nel Cestino",
+                    (true, false) => "Butta la cartella scaricata",
+                });
                 let w = p.text_w(th.fs_small, t) + 36;
                 let b = Rect::new(r.cx() - w / 2, y, w, th.fs_small + 14);
                 let c = if self.buttato { th.text3 } else { th.accent };
@@ -515,6 +517,9 @@ impl App for Installer {
             rows.push((Sym::User, th.seal, tr("Sviluppatore nuovo per te"), tr("Installa solo se ti fidi di chi te l'ha dato")));
         }
         if self.exe {
+            if let Some(c) = &self.cartella {
+                rows.push((Sym::Folder, th.accent, tr(if self.aperto { "Il programma di installazione non viene eseguito" } else { "Dentro c'è tutta la sua cartella" }), c.as_str()));
+            }
             rows.push((Sym::Shield, ok, tr("Tutto in un file solo, nella sua sandbox"), tr("Vede solo i file che gli dai tu")));
         } else {
             rows.push((Sym::Shield, ok, tr("Firmata, intera, nella sua sandbox"), dev.as_str()));
@@ -527,17 +532,13 @@ impl App for Installer {
             let n = self.asks.count_ones() as i32;
             // Se lo spazio è poco le righe si stringono, non spariscono.
             let rh = (th.fs + 20).min((by - 24 - y) / n).max(th.fs + 6);
-            p.rrect(Rect::new(inner.x, y, inner.w, rh * n), 10, th.field);
+            gruppo::riquadro(p, inner.x, y, inner.w, n, rh, th);
             for (i, b) in (0..32u16).filter(|b| self.asks >> b & 1 != 0).enumerate() {
                 let row = Rect::new(inner.x, y + rh * i as i32, inner.w, rh);
-                if i > 0 {
-                    p.fill(Rect::new(row.x + 44, row.y, row.w - 56, 1), th.sep);
-                }
                 let c = if 1 << b & DELICATI != 0 { th.seal } else { th.accent };
-                draw_sym(p, cx.icons, sym_of(1 << b), Rect::new(row.x + 14, row.cy() - 8, 16, 16), c);
-                let name = crate::perms::names(1 << b).first().copied().unwrap_or("");
-                p.text_fit(row.x + 44, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, name, th.text, row.w - 100, Weight::Regular);
-                ui::toggle(p, Rect::new(row.r() - 46, row.y, 34, row.h), self.allow >> b & 1 != 0, th);
+                let v = Riga::new(crate::perms::names(1 << b).first().copied().unwrap_or(""), "").segno(Segno::Tessera(sym_of(1 << b), c)).fine(Fine::Posto(38));
+                let c = gruppo::riga(p, cx.icons, row, &v, th);
+                ui::toggle(p, c, self.allow >> b & 1 != 0, th);
                 self.hits.area(row, PERMESSO + b);
             }
         }

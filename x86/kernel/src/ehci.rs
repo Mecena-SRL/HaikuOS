@@ -11,7 +11,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 use haiku_ehci::{Ehci, Hw, Mem, REGION};
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::puts;
 use crate::{pci, timer, usbbus};
 
@@ -61,15 +61,15 @@ pub fn init() {
         }
         let hi = if lo & 0x6 == 0x4 { pci::read(d.bus, d.dev, d.func, 0x14) } else { 0 };
         let base = (hi as u64) << 32 | (lo & 0xFFFF_FFF0) as u64;
-        if base == 0 || !reach(base, 0x1000) {
+        let Some(at) = window(base, 0x1000) else {
             puts("[ehci] BAR assente o fuori dalla mappa\n");
             continue;
-        }
+        };
         pci::write(d.bus, d.dev, d.func, 0x04, pci::read(d.bus, d.dev, d.func, 0x04) & 0xFFFF | 0x6);
         let Some(mut mem) = Dma::new(4) else { continue };
         debug_assert!(mem.len() >= REGION);
         let m = Mem { virt: mem.bytes().as_mut_ptr(), phys: mem.phys };
-        let hw = Mmio { base: base as usize, bus: d.bus, dev: d.dev, func: d.func };
+        let hw = Mmio { base: at, bus: d.bus, dev: d.dev, func: d.func };
         match Ehci::init(hw, m) {
             Ok(hc) => usbbus::start("EHCI", alloc::boxed::Box::new(hc), mem),
             Err(e) => usbbus::failed("EHCI", e, mem),

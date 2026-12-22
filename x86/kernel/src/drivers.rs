@@ -8,14 +8,15 @@
 use haiku_mk::{ordered, plan, Arch, Kind, Manifest, Status, Target};
 
 use crate::console::{put_dec, puts};
-use crate::{ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, timer, vgpu};
+use crate::{agpu, ahci, ata, blkdev, fb, gpus, igpu, input, mem, nvgpu, nvme, pci, timer, vgpu};
 
 const X86: &[Arch] = &[Arch::X86_64];
 
 /// Driver del kernel, in ordine di dichiarazione (non di attivazione: quello lo decide `plan`).
-pub const MANIFESTS: [Manifest; 10] = [
+pub const MANIFESTS: [Manifest; 11] = [
     vgpu::MANIFEST,
     igpu::MANIFEST,
+    agpu::MANIFEST,
     nvgpu::MANIFEST,
     Manifest { name: "gpu-vbe", kind: Kind::Gpu, archs: X86, required: false, bytes: 4096, queue_depth: 0, deps: &[Kind::Memory] },
     Manifest { name: "storage-ahci", kind: Kind::Storage, archs: X86, required: false, bytes: 8192, queue_depth: 32, deps: &[Kind::Memory] },
@@ -82,7 +83,7 @@ fn activate(name: &str, b: &mut Boot) -> bool {
         // Si attivano prima di gpu-vbe (ordine di dichiarazione); lo schermo si lega dopo, in `boot`.
         "gpu-virtio" => vgpu::init(),
         "gpu-intel" => !plain() && igpu::init(),
-        // Prova in lettura, poi (solo Pascal) motore di copia per il flush; lo schermo resta GOP/VBE.
+        "gpu-amd" => !plain() && agpu::init(),
         "gpu-nvidia" => !plain() && nvgpu::init(),
         "storage-ata" => {
             let mut mbr = [0u8; 512];
@@ -164,7 +165,7 @@ pub fn boot() -> Boot {
     if !gpus::active() {
         puts("[mk] nessuna scheda prende lo schermo: resta VBE\n");
     }
-    // Tastiere e mouse USB: dopo la memoria, prima della rete USB (un controller ha un solo padrone).
+    // Tastiere, mouse, audio e rete USB: dopo la memoria. La rete entra nel registro con `nic::init`.
     let n = crate::usbhid::init();
     if n > 0 {
         puts("[ok] USB HID: ");
@@ -177,16 +178,14 @@ pub fn boot() -> Boot {
     crate::usb11::init();
     // Porte seriali legacy COM1-4: scoperta, loopback, FIFO (`uart.rs`).
     crate::uart::boot();
-    // Chiavetta Wi-Fi AR9271 e Bluetooth USB: prima della rete USB, che prenderebbe il controller.
-    crate::ar9271::init();
-    // Wi-Fi Intel o Realtek su PCI: la sua porta entra nel registro delle schede qui sotto.
+    // Chiavetta Wi-Fi AR9271 e Bluetooth USB trovati insieme al resto.
+    crate::usbhid::radios();
+    // Wi-Fi Intel o Realtek su PCI, se non c'è già una chiavetta.
     crate::wifi::init();
-    crate::btusb::init();
     // Tastiera e trackpad interni dei Mac col T2 (non stanno sull'xHCI).
     crate::bce::init();
     // Rete: tutte le schede (virtio-net, e1000) e DHCP al boot, fuori dal registro dei microkernel.
     let up = crate::nic::init();
-    crate::usbhid::adopt();
     if up > 0 && cfg!(feature = "hotspot") {
         crate::hotspot::start();
     }

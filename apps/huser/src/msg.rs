@@ -49,6 +49,8 @@ pub struct Queue {
     char: u32,
     /// Il programma sta già rispondendo a un `SendMessage` di un altro thread.
     extra: isize,
+    /// Il gancio che si sta chiamando (`hook.rs`).
+    pub hook: (usize, i32),
 }
 
 /// Misura dello schermo, com'è adesso.
@@ -62,7 +64,7 @@ fn queue(s: &mut State, tid: u32) -> &mut Queue {
     let i = s.queues.iter().position(|q| q.tid == tid).unwrap_or_else(|| {
         // SAFETY: evento senza nome.
         let wake = unsafe { CreateEventW(0, 0, 0, 0) };
-        s.queues.push(Queue { tid, wake, posted: VecDeque::new(), raw: VecDeque::new(), sent: VecDeque::new(), quit: None, timers: Vec::new(), last: Msg::default(), click: (0, 0, 0, (0, 0)), char: 0, extra: 0 });
+        s.queues.push(Queue { tid, wake, posted: VecDeque::new(), raw: VecDeque::new(), sent: VecDeque::new(), quit: None, timers: Vec::new(), last: Msg::default(), click: (0, 0, 0, (0, 0)), char: 0, extra: 0, hook: (0, 0) });
         s.queues.len() - 1
     });
     &mut s.queues[i]
@@ -161,6 +163,53 @@ fn under(s: &State, t: Hwnd, x: i32, y: i32, skip: &[Hwnd]) -> Hwnd {
     hit.map_or(t, |&k| under(s, k, x + o.0, y + o.1, skip))
 }
 
+/// Di chi è il punto (x, y) della superficie di `t` e che parte della finestra è, chiesto al programma: chi risponde
+/// `HTTRANSPARENT` (-1) lo dà a quello che c'è sotto.
+unsafe fn part(t: Hwnd, x: i32, y: i32) -> (Hwnd, isize) {
+    let mut skip = Vec::new();
+    loop {
+        let (h, at) = st(|s| (under(s, t, x, y, &skip), s.wnds.get(t).map_or((0, 0), |w| (w.r.l + x, w.r.t + y))));
+        let p = send(h, 0x84, 0, xy(at.0, at.1));
+        if p != -1 || h == t {
+            return (h, p);
+        }
+        skip.push(h);
+    }
+}
+
+/// Chi si disegna il titolo da sé risponde a `WM_NCHITTEST` coi suoi tasti in alto a destra: la scrivania viene a sapere
+/// da dove a dove ha qualcosa da premere, dove cominciano i tasti, quanto è alta la riga, e come si chiamano le sue schede
+/// (`screen::Head`); così la barra resta una, la nostra. Si guarda quando la riga cambia; vero se ha chiesto qualcosa al
+/// programma.
+unsafe fn heads() -> bool {
+    let me = GetCurrentThreadId();
+    let v: Vec<(Hwnd, i32)> = st(|s| {
+        let new = |w: &&mut wnd::Wnd| w.tid == me && w.open && (w.look || !w.asked && !w.dirty.empty() && w.dirty.t < 16) && w.style & 0xC0_0000 == 0xC0_0000;
+        s.tops.clone().into_iter().filter_map(|t| s.wnds.get_mut(t).filter(new).map(|w| ((w.asked, w.look) = (true, false), (t, w.r.w())).1)).collect()
+    });
+    for &(t, w) in &v {
+        let own = |x, y| matches!(part(t, x, y).1, 8 | 9 | 20 | 21);
+        let high = if w > 100 && own(w - 16, 12) { (13..64).find(|&y| !own(w - 16, y)).unwrap_or(0) } else { 0 };
+        let mut row = Vec::new();
+        if high > 0 {
+            let keys = (1..w - 16).rev().find(|&x| !own(x, 12)).map_or(0, |x| x + 1);
+            let live: Vec<(i32, Hwnd)> = (0..keys).step_by(4).map(|x| (x, part(t, x, high / 2))).filter(|p| p.1 .1 == 1).map(|p| (p.0, p.1 .0)).collect();
+            let (from, to) = (live.first().map_or(0, |p| p.0), live.last().map_or(0, |p| (p.0 + 4).min(keys)));
+            // Tutto quello che si preme è un elenco di schede nostro: la scrivania le disegna coi loro nomi.
+            let tabs = live.first().filter(|f| live.iter().all(|p| p.1 == f.1)).and_then(|f| Some((tabs::names(f.1)?, st(|s| paint::origin(s, f.1).0))));
+            row.extend(alloc::format!("{from} {to} {keys} {high} {}", tabs.as_ref().map_or(0, |t| t.0 .1)).encode_utf16());
+            for (name, x) in tabs.iter().flat_map(|t| t.0 .0.iter().map(|n| (&n.0, n.1 + t.1))) {
+                row.extend(alloc::format!("\n{x} ").encode_utf16());
+                row.extend(name.iter().map(|&c| if c < 32 { 32 } else { c }));
+            }
+        }
+        if st(|s| s.wnds.get_mut(t).is_some_and(|w| w.row != row && { w.row.clone_from(&row); true })) {
+            HaikuWindow(t as u32, 15, row.as_ptr() as usize, row.len());
+        }
+    }
+    !v.is_empty()
+}
+
 /// Un evento del sistema diventa un messaggio, se ne esce uno.
 unsafe fn event(e: [i32; 6]) -> Option<Msg> {
     let [kind, id, a, b, c, d] = e;
@@ -192,16 +241,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             if !cap && ctl::style(t) & WS_DISABLED != 0 {
                 return None;
             }
-            // Che parte della finestra è; `HTTRANSPARENT` (-1) la dà a quello che c'è sotto.
-            let (mut h, mut part, mut skip) = (h, 1, Vec::new());
-            while !cap {
-                part = send(h, 0x84, 0, xy(at.0, at.1));
-                if part != -1 || h == t {
-                    break;
-                }
-                skip.push(h);
-                h = st(|s| under(s, t, a, b, &skip));
-            }
+            let (h, part) = if cap { (h, 1) } else { part(t, a, b) };
             let down = kind == 2 && d != 0;
             let m = match (kind, c) { (1, _) => 0x200, (_, 0) => 0x202 - down as u32, (_, 1) => 0x205 - down as u32, _ => 0x208 - down as u32 };
             if down && !cap {
@@ -240,7 +280,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
         4 => {
             // Un carattere senza tasto suo arriva come `VK_PACKET`.
             let vk = if a & 255 == 0 && b != 0 { 0xE7 } else { (a & 255) as usize };
-            let (focus, alt) = st(|s| {
+            let (focus, alt, was) = st(|s| {
                 for (k, bit) in [(0x10, 1), (0x11, 2), (0x12, 4)] {
                     if k != vk {
                         s.keys[k] = if d & bit != 0 { 0x80 } else { 0 };
@@ -248,26 +288,30 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
                 }
                 let was = s.keys[vk] & 0x80;
                 s.keys[vk] = if c != 0 { 0x80 | if was == 0 { (s.keys[vk] ^ 1) & 1 } else { s.keys[vk] & 1 } } else { s.keys[vk] & 1 };
+                // La tastiera non dice quale dei due: quello di sinistra.
+                for (k, left) in [(0x10, 0xA0), (0x11, 0xA2), (0x12, 0xA4)] { s.keys[left] = s.keys[k]; }
                 if c != 0 {
                     mine(s).char = b as u32;
                 }
-                (s.focus, d & 4 != 0 && d & 2 == 0)
+                (s.focus, d & 4 != 0 && d & 2 == 0, was != 0)
             });
             let h = if focus != 0 { focus } else { t };
             let sys = alt || vk == 0x79 || focus == 0;
             let m = match (c != 0, sys) { (true, false) => 0x100, (false, false) => 0x101, (true, true) => 0x104, _ => 0x105 };
-            let l = 1 | (scan(vk) as isize) << 16 | (alt as isize) << 29 | if c == 0 { 3 << 30 } else { 0 };
+            let l = 1 | (scan(vk) as isize) << 16 | (alt as isize) << 29 | if c == 0 { 3 << 30 } else { (was as isize) << 30 };
             Some(Msg { hwnd: h, msg: m, w: vk, l, ..Msg::default() })
         }
+        // Detto prima che la finestra prendesse tutto lo schermo.
+        5 | 9 if st(|s| s.wnds.get(t).is_some_and(|w| w.full)) => None,
         5 => {
             SetWindowPos(t, 0, 0, 0, a, b, 0x16);
             None
         }
         6 => Some(Msg { hwnd: t, msg: 0x112, w: 0xF060, ..Msg::default() }),
         7 => {
-            // Ferma perché ha un dialogo aperto: va davanti quello.
+            // Ferma perché ha un dialogo aperto: va davanti quello. Qt non dice di chi è, ma l'ha già attivato.
             if a != 0 && ctl::style(t) & WS_DISABLED != 0 {
-                let up = st(|s| s.tops.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.owner == t && w.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE)));
+                let up = st(|s| s.tops.iter().copied().find(|&k| s.wnds.get(k).is_some_and(|w| w.owner == t && w.style & (WS_VISIBLE | WS_DISABLED) == WS_VISIBLE)).or(Some(s.active).filter(|&k| k != 0 && k != t)));
                 if let Some(up) = up { HaikuWindow(up as u32, 4, 0, 0); }
                 return None;
             }
@@ -281,7 +325,7 @@ unsafe fn event(e: [i32; 6]) -> Option<Msg> {
             None
         }
         10 => {
-            st(|s| if s.file == Some(None) { s.file = Some(Some((a as usize, b as u32))) });
+            st(|s| if s.file == Some(None) { s.file = Some(Some((a as usize, b as u32))); let who = s.asker; post(s, who, Msg::default()); });
             // Un messaggio vuoto: chi aspetta si sveglia.
             Some(Msg { hwnd: t, ..Msg::default() })
         }
@@ -375,6 +419,9 @@ unsafe fn next(h: Hwnd, lo: u32, hi: u32, take: bool) -> Result<Msg, u32> {
         if let Some(m) = due {
             return Ok(m);
         }
+        if heads() {
+            continue;
+        }
         // Il cursore di testo lampeggia da solo.
         let wait = st(|s| {
             let mut wait = mine(s).timers.iter().map(|x| x.at - t.min(x.at)).min();
@@ -405,7 +452,10 @@ fn inside(s: &State, h: Hwnd, mut k: Hwnd) -> bool {
 pub unsafe fn get(out: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 {
     loop {
         match next(h, lo, hi, true) {
-            Ok(m) => {
+            Ok(mut m) => {
+                if !hook::taken(&mut m) {
+                    continue;
+                }
                 *out = m;
                 return (m.msg != 0x12) as i32;
             }
@@ -448,7 +498,15 @@ pub unsafe fn dispatch(m: *const Msg, wide: bool) -> isize {
 w! {
     fn GetMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 { get(m, h, lo, hi) }
     fn GetMessageA(m: *mut Msg, h: Hwnd, lo: u32, hi: u32) -> i32 { get(m, h, lo, hi) }
-    fn PeekMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 { next(h, lo, hi, how & 1 != 0).map_or(0, |x| { *m = x; 1 }) }
+    fn PeekMessageW(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 {
+        while let Ok(mut x) = next(h, lo, hi, how & 1 != 0) {
+            if how & 1 == 0 || hook::taken(&mut x) {
+                *m = x;
+                return 1;
+            }
+        }
+        0
+    }
     fn PeekMessageA(m: *mut Msg, h: Hwnd, lo: u32, hi: u32, how: u32) -> i32 { PeekMessageW(m, h, lo, hi, how) }
     fn DispatchMessageW(m: *const Msg) -> isize { dispatch(m, true) }
     fn DispatchMessageA(m: *const Msg) -> isize { dispatch(m, true) }
@@ -559,7 +617,8 @@ w! {
     }
 
     // ---- Stato ----
-    fn GetKeyState(k: i32) -> i16 { st(|s| { let v = s.keys[k as usize & 255]; ((v as i16) << 8) & -0x8000 | (v & 1) as i16 }) }
+    /// Giù: 0xFF80, come Windows; c'è chi guarda il bit 7 e chi il segno.
+    fn GetKeyState(k: i32) -> i16 { st(|s| (s.keys[k as usize & 255] & 0x81) as i8 as i16) }
     fn GetAsyncKeyState(k: i32) -> i16 { next(0, 0, 0, false).ok(); GetKeyState(k) & -0x8000 }
     fn GetKeyboardState(to: *mut u8) -> i32 { st(|s| core::ptr::copy_nonoverlapping(s.keys.as_ptr(), to, 256)); 1 }
     fn SetKeyboardState(_p: *const u8) -> i32 { 1 }
@@ -589,6 +648,53 @@ w! {
             _ => -1,
         }
     }
+    /// Il carattere di un tasto: se è l'ultimo premuto lo sa la scrivania, per qualunque tastiera; di un altro, lettere e cifre.
+    fn ToUnicodeEx(k: u32, scan: u32, keys: *const u8, to: *mut u16, n: i32, _how: u32, _l: usize) -> i32 {
+        if scan & 0x8000 != 0 { return 0; } // un tasto che torna su non scrive
+        let on = |i: usize| *keys.add(i) & 0x80 != 0;
+        // Il tasto appena premuto scrive quello che ha detto la tastiera; con altri modificatori si prova a indovinare.
+        let (now, same) = st(|s| (if mine(s).last.w as u32 == k { mine(s).char } else { 0 }, (0x10..0x13).all(|i| on(i) == (s.keys[i] & 0x80 != 0))));
+        let c = match k {
+            _ if now != 0 && same => now,
+            0x41..=0x5A if on(0x11) => k - 0x40,
+            0x41..=0x5A => k + if on(0x10) != (*keys.add(0x14) & 1 != 0) { 0 } else { 32 },
+            0x30..=0x39 | 0x20 | 0x0D | 8 | 9 | 27 if !on(0x11) => k,
+            _ if now != 0 && !on(0x11) => now,
+            _ => return 0,
+        };
+        let mut b = [0; 2];
+        let v = char::from_u32(c).map_or(&[][..], |c| c.encode_utf16(&mut b));
+        if v.len() as i32 > n { return 0; }
+        core::ptr::copy_nonoverlapping(v.as_ptr(), to, v.len());
+        v.len() as i32
+    }
+    fn ToUnicode(k: u32, scan: u32, keys: *const u8, to: *mut u16, n: i32, how: u32) -> i32 { ToUnicodeEx(k, scan, keys, to, n, how, 0) }
+    /// Due byte al massimo: quello che in UTF-8 è più lungo non ci sta.
+    fn ToAsciiEx(k: u32, scan: u32, keys: *const u8, to: *mut [u8; 2], how: u32, l: usize) -> i32 {
+        let mut b = [0u16; 2];
+        let n = ToUnicodeEx(k, scan, keys, b.as_mut_ptr(), 2, how, l);
+        let v = narrow(&b[..n.max(0) as usize]);
+        if v.len() > 2 { return 0; }
+        v.iter().enumerate().for_each(|(i, c)| (*to)[i] = *c);
+        v.len() as i32
+    }
+    fn ToAscii(k: u32, scan: u32, keys: *const u8, to: *mut [u8; 2], how: u32) -> i32 { ToAsciiEx(k, scan, keys, to, how, 0) }
+    // Scrivere una lettera in più tempi (`imm32`) lo fa la scrivania: al programma arriva già intera.
+    fn ImmGetContext(_h: Hwnd) -> usize { 0 }
+    fn ImmReleaseContext(_h: Hwnd, _c: usize) -> i32 { 1 }
+    fn ImmAssociateContext(_h: Hwnd, _c: usize) -> usize { 0 }
+    fn ImmAssociateContextEx(_h: Hwnd, _c: usize, _f: u32) -> i32 { 1 }
+    fn ImmGetCompositionStringW(_c: usize, _i: u32, _to: usize, _n: u32) -> i32 { 0 }
+    fn ImmSetCompositionFontA(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmSetCompositionFontW(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmSetCompositionWindow(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmSetCandidateWindow(_c: usize, _f: usize) -> i32 { 0 }
+    fn ImmNotifyIME(_c: usize, _a: u32, _i: u32, _v: u32) -> i32 { 0 }
+    fn ImmGetOpenStatus(_c: usize) -> i32 { 0 }
+    fn ImmSetOpenStatus(_c: usize, _on: i32) -> i32 { 0 }
+    fn ImmGetVirtualKey(_h: Hwnd) -> u32 { 0xE5 }
+    fn ImmIsIME(_l: usize) -> i32 { 0 }
+    fn ImmGetDefaultIMEWnd(_h: Hwnd) -> Hwnd { 0 }
     fn VkKeyScanA(c: u8) -> i16 { VkKeyScanW(c as u16) }
     fn GetDoubleClickTime() -> u32 { 500 }
 }

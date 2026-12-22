@@ -41,7 +41,7 @@ pub struct Icon {
     cursor: bool,
 }
 /// Icone e puntatori già pronti del sistema: il numero di Windows con davanti questi.
-const STOCK: usize = 0x8001_0000;
+pub const STOCK: usize = 0x8001_0000;
 const ARROWS: usize = 0x8000_0000;
 
 /// Un'icona da `w` per `h` punti 0xAARRGGBB.
@@ -59,61 +59,11 @@ fn pixels(w: i32, h: i32, px: &[u32], hot: (i32, i32), cursor: bool) -> Option<I
     }
     Some(Icon { b, hot, cursor })
 }
-/// PNG a 8 bit senza intreccio, come quelli delle icone grandi.
-fn png(d: &[u8]) -> Option<(i32, i32, Vec<u32>)> {
-    let be = |o: usize| d.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let (w, h, kind) = (be(16)? as usize, be(20)? as usize, (d[24], d[25], d[28]));
-    let n = match kind { (8, 6, 0) => 4, (8, 2, 0) => 3, (8, 3 | 0, 0) => 1, _ => return None };
-    if w == 0 || h == 0 || w > 1024 || h > 1024 {
-        return None;
-    }
-    let (mut z, mut pal, mut o) = (Vec::new(), (0..256u32).map(|i| 0xFF00_0000 | i * 0x01_0101).collect::<Vec<_>>(), 8);
-    while let Some(len) = be(o) {
-        let b = d.get(o + 8..o + 8 + len as usize)?;
-        match &d[o + 4..o + 8] {
-            b"IDAT" => z.extend_from_slice(b),
-            b"PLTE" => b.chunks_exact(3).zip(&mut pal).for_each(|(c, p)| *p = 0xFF00_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32),
-            b"tRNS" if n == 1 => b.iter().zip(&mut pal).for_each(|(a, p)| *p = *p & 0xFF_FFFF | (*a as u32) << 24),
-            b"IEND" => break,
-            _ => {}
-        }
-        o += 12 + len as usize;
-    }
-    let row = w * n;
-    let mut r = vec![0; (row + 1) * h];
-    inflate::inflate(z.get(2..)?, &mut r)?;
-    let mut prev = vec![0u8; row];
-    let mut px = Vec::with_capacity(w * h);
-    for l in r.chunks_exact_mut(row + 1) {
-        let (f, l) = l.split_first_mut()?;
-        for i in 0..row {
-            let (a, b, c) = (if i >= n { l[i - n] } else { 0 }, prev[i], if i >= n { prev[i - n] } else { 0 });
-            let add = match f {
-                1 => a,
-                2 => b,
-                3 => ((a as u32 + b as u32) / 2) as u8,
-                4 => {
-                    let p = a as i32 + b as i32 - c as i32;
-                    let [x, y, z] = [a, b, c].map(|v| (p - v as i32).abs());
-                    if x <= y && x <= z { a } else if y <= z { b } else { c }
-                }
-                _ => 0,
-            };
-            l[i] = l[i].wrapping_add(add);
-        }
-        prev.copy_from_slice(l);
-        px.extend(l.chunks_exact(n).map(|c| match n {
-            1 => pal[c[0] as usize],
-            _ => (if n == 4 { c[3] as u32 } else { 255 }) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32,
-        }));
-    }
-    Some((w as i32, h as i32, px))
-}
 /// Un'immagine di icona: PNG, o `BITMAPINFO` alto il doppio con la maschera in fondo.
 fn icon(d: &[u8], cursor: bool) -> Option<Icon> {
     let (hot, d) = if cursor { ((u16_at(d, 0) as i32, u16_at(d, 2) as i32), d.get(4..)?) } else { ((0, 0), d) };
     if d.starts_with(b"\x89PNG") {
-        let (w, h, px) = png(d)?;
+        let (w, h, px) = plus::read(d)?;
         return pixels(w, h, &px, if cursor { hot } else { (w / 2, h / 2) }, cursor);
     }
     let (w, h, bpp) = (u32_at(d, 4) as usize, u32_at(d, 8) as usize / 2, u16_at(d, 14) as usize);
@@ -190,8 +140,10 @@ unsafe fn picture(d: &[u8], at: Option<usize>, section: bool) -> usize {
     b
 }
 
+/// Le icone dei file (`files.rs`): un foglio, una cartella, un archivio, un disco. Un programma è quella di Windows.
+pub const KINDS: [usize; 5] = [STOCK | 0x7E00, STOCK | 0x7E01, STOCK | 32512, STOCK | 0x7E02, STOCK | 0x7E03];
 /// Le figure del sistema: avvisi, domande, errori, un programma qualunque.
-unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
+unsafe fn stock_icon(h: usize, r: Rect, n: usize, mask: bool) {
     let (c, t) = match n {
         32513 => (0xC7_362F, "×"),
         32514 => (0x2B_59E8, "?"),
@@ -199,20 +151,33 @@ unsafe fn stock_icon(h: usize, r: Rect, n: usize) {
         32516 => (0x2B_59E8, "i"),
         _ => (0x5C_6673, ""),
     };
+    // La maschera è la stessa figura, tutta nera.
+    let ink = |c: u32| Ink::Solid(if mask { 0 } else { c });
     let k = r.w() as f32 / 16.0;
     st(|s| s.draw(h, |j, d| {
         let o = d.r(r.l, r.t, r.r, r.b).at(j.org.0, j.org.1);
         let [x0, y0, x1, y1] = [o.l, o.t, o.r, o.b].map(|v| v as f32);
         let p = j.pen();
-        if t.is_empty() {
-            p.path(&round(x0 + k, y0 + 2.0 * k, x1 - k, y1 - 2.0 * k, 2.0 * k, 2.0 * k), &Ink::Solid(c));
-            p.path(&round(x0 + 2.0 * k, y0 + 5.0 * k, x1 - 2.0 * k, y1 - 3.0 * k, k, k), &Ink::Solid(0xFF_FFFF));
+        let part = |a: f32, b: f32, c: f32, d: f32, g: f32, v: u32| p.path(&round(x0 + a * k, y0 + b * k, x0 + c * k, y0 + d * k, g * k, g * k), &ink(v));
+        if n >= 0x7E00 && n < 0x7E04 {
+            match n & 3 {
+                1 => { part(1.0, 2.5, 8.0, 8.0, 1.5, 0xD9_9A2B); part(1.0, 4.5, 15.0, 13.5, 1.5, 0xF2_BC4B); }
+                3 => { part(1.0, 4.0, 15.0, 12.0, 2.0, 0x5C_6673); part(2.0, 5.0, 14.0, 8.5, 1.0, 0xC9_CBCF); part(11.0, 9.5, 13.0, 11.0, 0.5, 0x3F_B27F); }
+                _ => {
+                    part(2.5, 1.0, 13.5, 15.0, 1.5, 0x9F_A4AB);
+                    part(3.5, 2.0, 12.5, 14.0, 1.0, 0xFF_FFFF);
+                    if n & 3 == 2 { part(7.0, 2.0, 9.0, 9.0, 0.5, 0x5C_6673); part(6.0, 9.0, 10.0, 12.0, 0.5, 0x5C_6673); } else { (0..3).for_each(|i| part(5.0, 5.0 + 2.5 * i as f32, 11.0, 6.0 + 2.5 * i as f32, 0.0, 0xC9_CBCF)); }
+                }
+            }
+        } else if t.is_empty() {
+            p.path(&round(x0 + k, y0 + 2.0 * k, x1 - k, y1 - 2.0 * k, 2.0 * k, 2.0 * k), &ink(c));
+            p.path(&round(x0 + 2.0 * k, y0 + 5.0 * k, x1 - 2.0 * k, y1 - 3.0 * k, k, k), &ink(0xFF_FFFF));
         } else {
-            p.path(&ellipse(x0, y0, x1, y1), &Ink::Solid(c));
+            p.path(&ellipse(x0, y0, x1, y1), &ink(c));
         }
         r
     }));
-    if !t.is_empty() {
+    if !t.is_empty() && !mask {
         let name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
         let f = text::CreateFontW(-(r.h() * 11 / 16), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, name.as_ptr());
         let (old, fg, bk) = (dc::SelectObject(h, f), dc::SetTextColor(h, 0xFF_FFFF), dc::SetBkMode(h, 1));
@@ -272,9 +237,9 @@ w! {
         best(g, 14, if w == 0 { 32 } else { w }, is_icon == 0).map_or(0, |o| u16_at(g, o + 12) as i32)
     }
     fn LookupIconIdFromDirectory(d: *const u8, is_icon: i32) -> i32 { LookupIconIdFromDirectoryEx(d, is_icon, 32, 32, 0) }
-    fn CreateIconIndirect(p: *const (i32, i32, i32, usize, usize)) -> usize {
+    fn CreateIconIndirect(p: *const C5<i32, i32, i32, usize, usize>) -> usize {
         // `ICONINFO`: icona, punto che tocca, maschera, colori.
-        let (is_icon, x, y, m, c) = *p;
+        let C5(is_icon, x, y, m, c) = *p;
         let made = st(|s| {
             let mask = s.bitmap(m)?.surf();
             let color = s.bitmap(c).map(|b| b.surf());
@@ -292,7 +257,7 @@ w! {
     }
     fn CreateIcon(_i: usize, w: i32, h: i32, planes: u8, bpp: u8, and: *const u8, xor: *const u8) -> usize {
         let (m, c) = (dc::CreateBitmap(w, h, 1, 1, and), dc::CreateBitmap(w, h, 1, planes as u32 * bpp as u32, xor));
-        let r = CreateIconIndirect(&(1, w / 2, h / 2, m, c));
+        let r = CreateIconIndirect(&C5(1, w / 2, h / 2, m, c));
         dc::DeleteObject(m);
         dc::DeleteObject(c);
         r
@@ -320,14 +285,14 @@ w! {
         if f & 8 != 0 { dc::DeleteObject(h); }
         n
     }
-    fn GetIconInfo(h: usize, o: *mut (i32, i32, i32, usize, usize)) -> i32 {
+    fn GetIconInfo(h: usize, o: *mut C5<i32, i32, i32, usize, usize>) -> i32 {
         let made = st(|s| {
             let i = s.icons.get(h)?;
             let (is_icon, hot, (c, m)) = (!i.cursor as i32, i.hot, split(i));
-            Some((is_icon, hot.0, hot.1, s.gdi.add(Gdi::Bitmap(m)), s.gdi.add(Gdi::Bitmap(c))))
+            Some(C5(is_icon, hot.0, hot.1, s.gdi.add(Gdi::Bitmap(m)), s.gdi.add(Gdi::Bitmap(c))))
         });
         // Quelle del sistema non hanno punti: vuote, della misura solita.
-        *o = made.unwrap_or_else(|| { let m = dc::CreateBitmap(32, 32, 1, 1, core::ptr::null()); (((h & !0xFFFF) == STOCK) as i32, 16, 16, m, dc::CreateCompatibleBitmap(0, 32, 32)) });
+        *o = made.unwrap_or_else(|| { let m = dc::CreateBitmap(32, 32, 1, 1, core::ptr::null()); C5(((h & !0xFFFF) == STOCK) as i32, 16, 16, m, dc::CreateCompatibleBitmap(0, 32, 32)) });
         1
     }
     fn DrawIconEx(h: usize, x: i32, y: i32, i: usize, w: i32, t: i32, _step: u32, brush: usize, f: u32) -> i32 {
@@ -336,15 +301,20 @@ w! {
         let (w, t) = (if w != 0 { w } else if std { 32 } else { size.0 }, if t != 0 { t } else if std { 32 } else { size.1 });
         let r = Rect::size(w, t).at(x, y);
         if brush != 0 { dc::FillRect(h, &r, brush); }
+        // `DI_MASK` da solo: bianco dove si vede sotto, nero la figura.
+        let mask = f & 3 == 1;
+        if mask { dc::PatBlt(h, x, y, w, t, 0xFF_0062); }
         if i & !0xFFFF == STOCK {
-            stock_icon(h, r, i & 0xFFFF);
+            stock_icon(h, r, i & 0xFFFF, mask);
             return 1;
         }
         st(|s| {
             let Some(i) = s.icons.get(i) else { return 0 };
             let (from, sr) = (i.b.surf(), i.b.surf().rect());
+            let m = mask.then(|| split(i).1);
             s.draw(h, |j, d| {
                 let q = d.r(r.l, r.t, r.r, r.b);
+                if let Some(m) = &m { blit(&j.pen(), q.at(j.org.0, j.org.1), m.surf(), sr, false, Mix::Rop(0xCC, &Ink::Solid(0))); return q; }
                 blit(&j.pen(), q.at(j.org.0, j.org.1), from, sr, true, Mix::Alpha(255, true));
                 q
             })

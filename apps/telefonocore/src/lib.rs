@@ -305,6 +305,9 @@ pub struct Telefono {
     pub now: u32,
     pub sec: u32,
     pub log: Vec<Chiamata>,
+    /// Le chiamate appena tolte e il loro posto, finché si può annullare; e quante volte finora.
+    tolte: Vec<(usize, Chiamata)>,
+    fatti: u8,
     pub spam: Vec<Spam>,
     pub bloccati: Vec<String>,
     /// Protezione: filtra gli sconosciuti, blocca il sospetto spam, avvisa l'altra persona quando
@@ -355,6 +358,8 @@ impl Telefono {
             now: 0,
             sec: 0,
             log: Vec::new(),
+            tolte: Vec::new(),
+            fatti: 0,
             spam: Vec::new(),
             bloccati: Vec::new(),
             filtra: true,
@@ -826,9 +831,24 @@ impl Telefono {
     }
 
     pub fn elimina(&mut self) {
-        let Some(i) = self.sel.take().filter(|&i| i < self.log.len()) else { return };
-        self.log.remove(i);
-        self.pagina = Pagina::Chiamate;
+        if let Some(i) = self.sel.filter(|&i| i < self.log.len()) {
+            self.togli(i, 1);
+        }
+    }
+
+    /// Toglie dalla cronologia la chiamata `j` e le altre perse della sua riga (`n` in tutto); Annulla le rimette.
+    fn togli(&mut self, j: usize, n: u32) {
+        let num = self.log[j].num.clone();
+        let v: Vec<usize> = (0..=j).rev().filter(|&i| i == j || self.log[i].num == num && self.log[i].esito == Esito::Persa).take(n as usize).collect();
+        self.tolte = v.into_iter().map(|i| (i, self.log.remove(i))).collect();
+        (self.sel, self.pagina, self.fatti) = (None, Pagina::Chiamate, self.fatti.wrapping_add(1));
+        self.cambiato();
+    }
+
+    fn rimetti(&mut self) {
+        for (i, c) in core::mem::take(&mut self.tolte).into_iter().rev() {
+            self.log.insert(i.min(self.log.len()), c);
+        }
         self.cambiato();
     }
 
@@ -868,10 +888,21 @@ impl Telefono {
         self.dirty = true;
     }
 
-    fn click(&mut self, x: i32, y: i32) {
+    fn click(&mut self, x: i32, y: i32, k: u32) {
         let (r, h) = self.hits.iter().rev().find(|(r, _)| x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]).copied().unwrap_or(([0; 4], Hit::Nulla));
         self.finding = false;
         match h {
+            // Tirata di lato: a destra chiama, a sinistra se ne va.
+            Hit::Riga(i) if k & K_ALT != 0 => {
+                if let Some(&(j, n)) = self.rows.get(i) {
+                    if k & K_CTRL != 0 {
+                        self.togli(j, n);
+                    } else {
+                        let num = self.log[j].num.clone();
+                        self.chiama(&num);
+                    }
+                }
+            }
             Hit::Riga(i) => {
                 if let Some(&(j, _)) = self.rows.get(i) {
                     self.apri_scheda(j);
@@ -953,7 +984,7 @@ impl Telefono {
                 return self.menu(k as u16);
             }
             if k & K_CLICK != 0 {
-                self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32);
+                self.click((k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32, k);
                 true
             } else {
                 self.press(k)
@@ -979,6 +1010,7 @@ impl Telefono {
             (_, Some('h')) if ctrl => self.comando(4),
             (_, Some('f')) if ctrl => self.cerca(true),
             (_, Some('b')) if ctrl => self.blocca(),
+            (_, Some('z')) if ctrl => self.rimetti(),
             _ if ctrl || k & K_ALT != 0 => return false,
             (_, Some(c)) if (c.is_ascii_digit() || matches!(c, '*' | '#' | '+')) && !self.finding => self.cifra(c),
             (_, Some(c)) if !call || self.finding => {
@@ -1017,6 +1049,7 @@ impl Telefono {
             6 => self.blocca(),
             7 => self.segnala(),
             8 => self.elimina(),
+            9 => self.rimetti(),
             10..=14 => {
                 (self.filtro, self.pagina) = ((id - 10) as u8, Pagina::Chiamate);
                 self.refresh();

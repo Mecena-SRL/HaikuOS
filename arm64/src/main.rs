@@ -525,6 +525,8 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
     } else {
         "[ERRORE] sicurezza app in EL0\n"
     });
+    // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
+    cpumk::flow_selftest();
     puts(if user::elf_selftest() {
         "[ok] app da file ELF in EL0: apps/ciao, quota chiesta, finestra disegnata, calcolo, uscita\n"
     } else {
@@ -579,6 +581,7 @@ pub extern "C" fn kmain(boot_el: u64) -> ! {
             let mut touch = Chan::<mkdev::Touch, 8, 1>::new(mkdev::Touch(tablet));
             let mut ev = [0u8; 16 * mkdev::C_BYTES];
             loop {
+                cpumk::organize();
                 let t = now();
                 let n = touch.call_rw(POLL, 0, &mut ev).unwrap_or(0);
                 for c in ev[..n].chunks_exact(mkdev::C_BYTES).filter_map(|b| mkdev::contact(b, t)) {

@@ -20,34 +20,48 @@ mod chars;
 mod clip;
 mod combo;
 mod comdlg;
+mod band;
 mod bars;
+mod big;
 mod common;
 mod ctl;
 mod dc;
 mod dlg;
+mod files;
 mod draw;
+mod dsound;
 mod edit;
 mod font;
+mod glyph;
 mod header;
+mod hook;
 mod list;
 mod look;
+mod mdi;
+mod mix;
 mod menu;
 mod msg;
 mod paint;
 mod region;
 mod res;
 mod scroll;
+mod sheet;
+mod pick;
+mod play;
+mod plus;
+mod shell;
 mod tabs;
 mod text;
 mod tips;
 mod tools;
 mod tree;
 mod view;
+mod wave;
 mod wnd;
-#[path = "../../../desk/src/geom.rs"]
+#[path = "../../../hdraw/src/geom.rs"]
 #[allow(dead_code)]
 mod geom;
-#[path = "../../../desk/src/raster.rs"]
+#[path = "../../../hdraw/src/raster.rs"]
 #[allow(dead_code)]
 mod raster;
 #[path = "../../../gui/src/ttf.rs"]
@@ -82,6 +96,7 @@ extern "system" {
     pub fn CreateFileW(p: *const u16, access: u32, share: u32, sa: usize, how: u32, attr: u32, t: usize) -> usize;
     pub fn ReadFile(h: usize, b: *mut u8, n: u32, got: *mut u32, o: usize) -> i32;
     pub fn CloseHandle(h: usize) -> i32;
+    pub fn GetFileAttributesW(p: *const u16) -> u32;
 }
 // La libreria C (la nostra): copie di memoria.
 #[link(name = "msvcrt")]
@@ -123,6 +138,10 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     // SAFETY: non torna.
     unsafe { ExitProcess(3) }
 }
+
+macro_rules! row { ($($n:ident $($t:ident)*;)*) => { $(#[repr(C)] #[derive(Clone, Copy)] pub struct $n<$($t),*>($(pub $t),*);)* } }
+// Campi di misura diversa nell'ordine di Windows: una tupla di Rust li sposterebbe.
+row! { C3 A B C; C4 A B C D; C5 A B C D E; C6 A B C D E F; C7 A B C D E F G; }
 
 /// Cose con un numero: finestre, oggetti di disegno, menu. Il numero di una cosa tolta non vale per quella dopo.
 pub struct Table<T> {
@@ -198,11 +217,17 @@ pub struct State {
     pub pick: Option<usize>,
     /// Un file chiesto alla persona (`comdlg::choose`): quanti e di che tipo, quando ha scelto.
     pub file: Option<Option<(usize, u32)>>,
+    /// Il thread che l'ha chiesto.
+    pub asker: u32,
     /// Elenchi di immagini, e a che punto sono i messaggi che passano fra più procedure (`common.rs`).
     pub lists: Table<common::Images>,
     pub deep: Vec<(Hwnd, usize)>,
+    /// Gli elenchi con le icone dei file, piccole e grandi (`files.rs`).
+    pub kinds: [usize; 2],
     /// I cartellini (`tips.rs`).
     pub tips: Vec<Hwnd>,
+    /// Chi vuole sapere le cose prima degli altri, il più nuovo in fondo (`hook.rs`).
+    pub hooks: Vec<hook::Hook>,
 }
 
 static LOCK: AtomicU32 = AtomicU32::new(0);
@@ -230,9 +255,12 @@ static mut STATE: State = State {
     menus: Table::new(1),
     pick: None,
     file: None,
+    asker: 0,
     lists: Table::new(1),
     deep: Vec::new(),
+    kinds: [0; 2],
     tips: Vec::new(),
+    hooks: Vec::new(),
 };
 
 /// Lo stato di tutte le finestre, un thread alla volta. Dentro `f` non si chiama mai il programma, né si rientra qui.

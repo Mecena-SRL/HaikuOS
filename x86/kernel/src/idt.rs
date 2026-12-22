@@ -54,7 +54,8 @@ static mut HEAD: Head = Head::NEW;
 const GDT0: [u64; 7] = [0, 0x00af_9a00_0000_ffff, 0x00cf_9200_0000_ffff, 0, 0, 0x00cf_f200_0000_ffff, 0x00af_fa00_0000_ffff];
 
 /// Core logici con GDT e TSS propri (il TSS non si condivide: `ltr` lo segna occupato).
-pub const CPUS: usize = 8;
+/// Il limite è quello delle maschere di core (`haiku_sched::cores::Mask`).
+pub const CPUS: usize = haiku_sched::cores::MASK_BITS;
 #[repr(C, align(16))]
 struct SmallStack([u8; 4096]);
 static mut AP_TSS: [Tss; CPUS] = [TSS0; CPUS];
@@ -480,6 +481,15 @@ pub fn set_user_gate(v: usize, h: u64) {
         (*addr_of_mut!(IDT))[v] = Gate { off_lo: h as u16, sel: KERNEL_CS, ist: 0, attr: 0xEE, off_mid: (h >> 16) as u16, off_hi: (h >> 32) as u32, _r: 0 };
     }
     crate::kpti::sync();
+}
+
+/// `iretq` verso l'istruzione dopo: riaccende gli NMI su questo core. Mai dentro un gestore di NMI.
+pub fn unmask_nmi() {
+    // SAFETY: torna qui con gli stessi stack, selettori e flag.
+    unsafe {
+        asm!("mov {0}, rsp", "push {ds}", "push {0}", "pushfq", "push {cs}", "lea {0}, [rip + 2f]", "push {0}", "iretq", "2:",
+            out(reg) _, ds = const KERNEL_DS as u64, cs = const KERNEL_CS as u64);
+    }
 }
 
 /// Prova: un breakpoint deve passare dal gestore e tornare qui, coi registri vettoriali di prima.

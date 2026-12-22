@@ -3,7 +3,7 @@
 # Impostazioni › Rete mostra la rete unica e ogni scheda. Richiede build/haikuos.img.
 # Disco nuovo: sblocco, Super, «impostazioni», Invio; Esc salta il primo avvio;
 # cerca «rete» e Invio apre il pannello Rete. Schermata: build/rete-unica.png.
-# Poi Giù e → mettono il Browser su «Solo cavo» (Rete per app): la scelta deve salvarsi e tornare
+# Poi Giù tre volte (prima ci sono Wi-Fi e VPN) e → mettono il Browser su «Solo cavo» (Rete per app): la scelta deve salvarsi e tornare
 # al secondo avvio dallo stesso disco.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -39,7 +39,7 @@ for c in "rete": keys(c)
 time.sleep(1)
 keys("ret"); time.sleep(3)
 cmd("screendump", {"filename": "build/rete-unica.ppm", "device": "vgpu"}); time.sleep(0.5)
-keys("down"); keys("right"); time.sleep(3)
+keys("down"); keys("down"); keys("down"); keys("right"); time.sleep(3)
 cmd("screendump", {"filename": "build/rete-app.ppm", "device": "vgpu"}); time.sleep(0.5)
 P
 kill $pid 2>/dev/null; wait $pid 2>/dev/null

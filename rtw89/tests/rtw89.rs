@@ -359,19 +359,22 @@ fn rinnovo_della_chiave_di_gruppo() {
     let mut out = [0u8; 1514];
     let f = fake(&mut w);
     let p = f.aps[0].ptk.clone().unwrap();
-    f.aps[0].gtk = Gtk { id: 2, key: [0x99; 16] };
+    f.aps[0].gtk = Gtk { id: 2, key: [0x99; 16], rsc: 7 };
     f.aps[0].pn_group = 0;
     let mut m = [0u8; 256];
     let k = haiku_wifi::wpa::ap::group1(&mut m, 9, &p, &f.aps[0].gtk);
     f.data(0, OWN, f.aps[0].bssid, &[&IP[..6], &[0x88, 0x8e], &m[..k]].concat());
     let all = f.build(0, [8, 2], [0xff; 6], [8; 6], &[&IP[..], &[7; 28]].concat());
-    f.frame(&seal(&[0x99; 16], 2, 1, &all));
+    // Il numero 7 l'AP dice di averlo già usato: chi lo ripete non passa.
+    f.frame(&seal(&[0x99; 16], 2, 7, &all));
+    assert_eq!(w.recv(&mut out), None);
+    fake(&mut w).frame(&seal(&[0x99; 16], 2, 8, &all));
     assert_eq!(w.recv(&mut out), Some(42));
     // La stessa chiave un'altra volta: i numeri già visti restano bruciati.
     let f = fake(&mut w);
     let k = haiku_wifi::wpa::ap::group1(&mut m, 10, &p, &f.aps[0].gtk);
     f.data(0, OWN, f.aps[0].bssid, &[&IP[..6], &[0x88, 0x8e], &m[..k]].concat());
-    f.frame(&seal(&[0x99; 16], 2, 1, &all));
+    f.frame(&seal(&[0x99; 16], 2, 8, &all));
     assert_eq!(w.recv(&mut out), None);
     clean(&mut w);
 }

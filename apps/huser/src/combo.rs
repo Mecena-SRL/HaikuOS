@@ -24,6 +24,8 @@ struct Combo {
     /// La voce scelta quando si è aperto.
     before: isize,
     bar: u32,
+    /// Il posto di una figura prima della casella di testo (`ComboBoxEx32`).
+    left: i32,
     /// Il testo del campo lo sta cambiando il controllo, non la persona.
     quiet: bool,
 }
@@ -46,6 +48,11 @@ unsafe fn text_of(list: Hwnd, i: isize) -> Vec<u16> {
     let mut v = alloc::vec![0u16; n as usize + 1];
     send(list, 0x189, i as usize, v.as_mut_ptr() as isize);
     v
+}
+
+pub unsafe fn inset(h: Hwnd, n: i32) {
+    get(h, |c| c.left = n);
+    place(h);
 }
 
 /// Il campo mostra la voce scelta.
@@ -131,9 +138,9 @@ pub unsafe fn key(h: Hwnd, k: usize, l: isize) -> bool {
 
 unsafe fn place(h: Hwnd) {
     let c = area(h);
-    let (edit, list, tall) = get(h, |c| (c.edit, c.list, c.tall));
+    let (edit, list, tall, left) = get(h, |c| (c.edit, c.list, c.tall, c.left));
     let line = with(h, |s, _: &mut Combo| { let f = face(s, h); f.asc + f.desc }).unwrap_or(16);
-    if edit != 0 { MoveWindow(edit, 3, (tall - line) / 2, c.w() - 5 - if kind(h) == 1 { 0 } else { ARROW }, line, 1); }
+    if edit != 0 { MoveWindow(edit, 3 + left, (tall - line) / 2, c.w() - 5 - left - if kind(h) == 1 { 0 } else { ARROW }, line, 1); }
     if kind(h) < 2 { MoveWindow(list, 0, tall, c.w(), (c.h() - tall).max(0), 1); }
     repaint(h);
 }
@@ -148,13 +155,14 @@ unsafe fn draw(h: Hwnd, d: usize, all: Rect) {
     let how = How { off, focus: focus || open, ..How::default() };
     let ink = if off { look::GREY } else { look::INK };
     look(d, c, |j, o| { look::field(j, o, how); if st_ & 3 > 1 { look::arrow(j, Rect { l: o.r - ARROW, ..o }, 1, ink); } });
-    if edit != 0 {
+    let left = get(h, |c| c.left);
+    if edit != 0 && left == 0 {
         return;
     }
-    let r = Rect { r: c.r - ARROW, ..c }.grow(-2, -2);
+    let r = Rect { r: if edit != 0 { left } else { c.r - ARROW }, ..c }.grow(-2, -2);
     let i = current(h);
     if st_ & DRAWN != 0 {
-        if i >= 0 {
+        if i >= 0 || edit != 0 {
             let id = GetDlgCtrlID(h);
             let data = send(list, 0x199, i as usize, 0) as usize;
             dc::SetTextColor(d, dc::GetSysColor(8));
@@ -175,7 +183,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
     let st_ = style(h);
     match m {
         // La barra è dell'elenco, non sua.
-        0x81 => { born(h, Combo { bar: st_ & WS_VSCROLL, ..Combo::default() }); st(|s| if let Some(w) = s.wnds.get_mut(h) { w.style &= !WS_VSCROLL }); return base(h, m, w, l) }
+        0x81 => { born(h, Combo { bar: st_ & WS_VSCROLL, ..Combo::default() }); st(|s| if let Some(w) = s.wnds.get_mut(h) { (w.style, w.ex) = (w.style & !(WS_VSCROLL | WS_BORDER), w.ex & !0x200) }); return base(h, m, w, l) }
         1 => {
             let c = &*(l as *const Create);
             let of = |b: u32, to: u32| if st_ & b != 0 { to } else { 0 };
@@ -230,7 +238,8 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         0xC | 0xD | 0xE | 0x300..=0x304 if edit != 0 => return send(edit, m, w, l),
         0xD | 0xE => { let mut t = text_of(list, current(h)); t.pop(); return if m == 0xD { copy(&t, l as *mut u16, w) } else { t.len() } as isize }
         0xC => return -1,
-        7 => if edit != 0 { SetFocus(edit); } else { repaint(h); tell(h, 3); },
+        // Arrivando qui tutto il testo è scelto: scrivere lo sostituisce.
+        7 => if edit != 0 { SetFocus(edit); send(edit, 0xB1, 0, -1); } else { repaint(h); tell(h, 3); },
         8 => if edit == 0 || w != edit { close(h, false); repaint(h); if edit == 0 { tell(h, 4); } },
         0x111 if l as usize == edit && edit != 0 => {
             match w >> 16 {
@@ -247,7 +256,7 @@ pub unsafe extern "system" fn proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
         // L'elenco chiede i colori e i disegni a chi contiene il menu.
         0x133 | 0x134 | 0x138 if l != h as isize => return send(GetParent(h), m, w, l),
         0x201 | 0x203 if st_ & 3 > 1 => {
-            if edit == 0 { SetFocus(h); } else if GetFocus() != edit { SetFocus(edit); }
+            if edit == 0 { SetFocus(h); } else if GetFocus() != edit { SetFocus(h); }
             if get(h, |c| c.open) { close(h, false) } else { open(h) }
         }
         0x100 | 0x104 => if !key(h, w, l) { return DefWindowProcW(h, m, w, l) },

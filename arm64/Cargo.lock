@@ -398,6 +398,10 @@ dependencies = [
 [[package]]
 name = "haiku-cushion"
 version = "0.2.0"
+dependencies = [
+ "haiku-caps",
+ "hdraw",
+]
 
 [[package]]
 name = "haiku-debpkg"
@@ -431,15 +435,20 @@ dependencies = [
  "haiku-pkg",
  "haiku-portachiavi",
  "haiku-posta",
+ "haiku-scarta",
  "haiku-server",
  "haiku-setup",
  "haiku-strumenti",
  "haiku-telefono",
  "haiku-testo",
  "haiku-voce",
+ "haiku-wg",
  "haudio",
+ "hdraw",
+ "hvideo",
  "prisma",
  "sha2 0.10.9",
+ "suite",
  "web",
 ]
 
@@ -563,6 +572,16 @@ name = "haiku-profile"
 version = "0.1.0"
 
 [[package]]
+name = "haiku-scarta"
+version = "0.1.0"
+dependencies = [
+ "haiku-cushion",
+ "haiku-pkg",
+ "sha2 0.10.9",
+ "web",
+]
+
+[[package]]
 name = "haiku-sched"
 version = "0.1.0"
 
@@ -654,6 +673,14 @@ version = "0.1.0"
 dependencies = [
  "haiku-uac",
  "haiku-usb",
+]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "haiku-gpu",
+ "hvideo",
 ]
 
 [[package]]
@@ -921,6 +948,14 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suite"
+version = "0.1.0"
+dependencies = [
+ "haiku-md",
+ "prisma",
+]
 
 [[package]]
 name = "syn"

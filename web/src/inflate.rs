@@ -222,8 +222,13 @@ fn dynamic_tables(b: &mut Bits) -> R<(Huffman, Huffman)> {
 
 /// DEFLATE grezzo. Restituisce l'output e i byte di input consumati.
 pub fn inflate_raw(data: &[u8], limit: usize) -> R<(Vec<u8>, usize)> {
-    let mut b = Bits::new(data);
     let mut out = Vec::new();
+    let n = inflate_dopo(&mut out, data, limit)?;
+    Ok((out, n))
+}
+/// Lo stesso, in coda a `out`, che può richiamare quello che c'è già (gli archivi `.cab`): `limit` è la lunghezza finale.
+pub fn inflate_dopo(out: &mut Vec<u8>, data: &[u8], limit: usize) -> R<usize> {
+    let mut b = Bits::new(data);
     loop {
         let last = b.need(1)?;
         match b.need(2)? {
@@ -250,16 +255,16 @@ pub fn inflate_raw(data: &[u8], limit: usize) -> R<(Vec<u8>, usize)> {
             }
             1 => {
                 let (l, d) = fixed_tables()?;
-                codes(&mut b, &mut out, &l, &d, limit)?;
+                codes(&mut b, out, &l, &d, limit)?;
             }
             2 => {
                 let (l, d) = dynamic_tables(&mut b)?;
-                codes(&mut b, &mut out, &l, &d, limit)?;
+                codes(&mut b, out, &l, &d, limit)?;
             }
             _ => return Err(InflateError::BadBlockType),
         }
         if last == 1 {
-            return Ok((out, b.pos));
+            return Ok(b.pos);
         }
     }
 }

@@ -45,8 +45,13 @@ amplificatori, misura del volume (LUFS) e strumenti virtuali per Diapason.
 | MPEG-TS | sì | no |
 
 Le immagini dei filmati si decodificano se sono **VP8**, **Motion-JPEG**, **PNG**, **I420**
-grezzo o **HKV**, il codec di HaikuOS. H.264, H.265, VP9 e AV1 si riconoscono ma non si
-decodificano ancora; nemmeno l'audio Opus.
+grezzo, **H.264**, **H.265** (Main 8 bit 4:2:0), **VP9** (profilo 0, 8 bit 4:2:0), **AV1** (profili 0, 1 e 2:
+8, 10 e 12 bit, 4:2:0/4:2:2/4:4:4 e monocromo, con la grana di pellicola) o **HKV**, il codec di HaikuOS.
+Oltre gli 8 bit e il 4:2:0 l'immagine si riduce a 8 bit 4:2:0 alla fine. L'audio **AAC-LC** (fino a 7.1), **Apple Lossless** e **Opus** (mono/stereo) si decodifica a 32 bit.
+
+I decoder stanno nel **registro dei codec di sistema** (`prisma::codec`): `video::Movie` e
+`audio::Stream` scelgono da lì, quindi ogni app che apre un filmato ottiene i nuovi codec senza
+modifiche. Il registro dice anche, per ogni codec, cosa copre (`codec::DECODERS`).
 
 ## Il comando `prisma`
 
@@ -80,5 +85,7 @@ immagini per copertine e illustrazioni.
 ## Cosa manca
 
 - WebP con perdita (lettura) e scrittura di WebP, MP3 e Ogg Vorbis.
-- Decodifica di H.264, H.265, VP9, AV1 e Opus.
+- VP9 a 10/12 bit e 4:2:2/4:4:4 (profili 1-3); Opus multicanale; H.264 interlacciato e oltre 8 bit; H.265 a 10 bit e con estensioni RExt/SCC; AAC con SBR/PS.
+- AV1: i colori HDR (PQ, HLG) si mostrano senza mappatura dei toni; dei flussi a strati si vede il punto di lavoro 0. Moto globale affine generico, scelta breve dei riferimenti e riferimenti perduti sono scritti secondo la norma ma non provati con flussi veri.
+- H.265: tile, segmenti di fetta dipendenti, PCM e riferimenti a lungo termine sono scritti secondo la norma ma non provati con flussi veri (x265 non li produce); tutto il resto è confrontato bit per bit con ffmpeg.
 - Il comando gira solo sull'host (Linux, macOS, Windows), non ancora dentro HaikuOS.

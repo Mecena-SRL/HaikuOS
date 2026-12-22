@@ -10,11 +10,14 @@ const BLOCCHI = {
   'Le prove': [['Cartella chiusa, sfogliata, aperta', "cartellaP(t)"], ['Sopra il banco, col testo', "proveSopra(t)"]],
   'I giri': [['Accanto al brano', "giriB(t)"]],
   'Gli strumenti, Semplice': Object.keys(STRU).flatMap(k => [[STRU[k], `creaS(t, '${k}')`], [STRU[k] + ', da vicino', `sottoS(t, ['${k}'])`]]).slice(1),
+  "L'armonia e i musicisti": [['Gli accordi, provarne uno', "accordiB(t)"], ['Gli accordi, Semplice', "creaS(t, 'accordi')"], ['Tempo e tonalità', "tempoB(t)"], ['I musicisti', "musicistiB(t)"]],
   'Il pannello sotto, Pro': SOTTO.slice(1).flatMap((n, i) => [[n, `bancoPro(t, ${i + 1})`], [n + ', da vicino', `vistaSotto(t, ${i + 1})`]]),
   'Il video': [['Flottante', "videoF(t)"], ['Agganciato, disposizione Immagini', "videoFisso(t)"], ['Dove può stare', "videoPosti(t)"], ['Tutte le opzioni', "videoOpzioni(t)"], ["Sull'altro schermo, per chi suona", "videoSchermo(t)"], ['Semplice', "videoS(t)"]],
   'Il master e il disco': [['Rifinire il brano', "masterB(t)"], ['Il disco', "discoB(t)"], ['La consegna', "consegnaB(t)"], ['Condividi, Semplice', "condividiS(t)"]],
+  'Gli effetti': [['Scegliere un effetto', "scegliP(t)"], ['Aperti sul mixer', "inOperaP(t)"], ['Tutti, Semplice', "sempliciP(t)"], ...['Equalizzatore', 'Equalizzatore, solo dove fischia', 'Saturazione', 'Ampli', 'Compressore', 'Compressore a bande', 'Transitori', 'Limitatore', 'Intonazione', 'Sibilanti', 'Pulizia', 'Riverbero', 'Eco', 'Movimento', 'Porta', 'Larghezza', 'Misure'].map(n => [n, `PLUGIN_P['${n}'](t)`])],
+  'Il palco': [['Suonare dal vivo', "palcoB(t)"]],
   'Lo spartito': [['A pagine', "bancoPagine(t)"]],
-  'Comporre il banco': [['Componi', "bancoComponi(t)"], ['Pannelli di lato', "fogliLato(t)"], ['A riposo e quando ci passi', "riposo(t)"]],
+  'I pannelli': [['Spostarne uno dal nome', "bancoSposta(t)"], ['Pannelli di lato', "fogliLato(t)"], ['A riposo e quando ci passi', "riposo(t)"]],
 };
 const due = n => String(n).padStart(2, '0');
 (async () => {

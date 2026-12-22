@@ -1,4 +1,4 @@
-//! CCMP-128 (IEEE 802.11 §12.5.3): cifra e verifica i frame dati 802.11 sul posto.
+//! CCMP-128 (IEEE 802.11 §12.5.3): cifra e verifica sul posto i frame 802.11 di dati e di gestione.
 //! Il frame è: intestazione MAC, intestazione CCMP (8 byte), dati, MIC (8 byte).
 use aes::Aes128;
 use ccm::aead::generic_array::GenericArray;
@@ -20,17 +20,16 @@ pub enum CcmpError {
     Replay,
 }
 
-/// Lunghezza dell'intestazione MAC di un frame dati (con indirizzo 4 e QoS se presenti) o di
-/// gestione (protetto con WPA3).
+/// Lunghezza dell'intestazione MAC di un frame di gestione o dati (con indirizzo 4 e QoS se presenti).
 pub fn mac_header_len(f: &[u8]) -> Option<usize> {
     if f.len() < 24 {
         return None;
     }
     let (fc0, fc1) = (f[0], f[1]);
-    match fc0 >> 2 & 3 {
+    match (fc0 >> 2) & 3 {
         0 => return Some(24),
         2 => {}
-        _ => return None, // frame di controllo: mai cifrato
+        _ => return None,
     }
     let mut n = 24;
     if fc1 & 3 == 3 {
@@ -46,21 +45,21 @@ pub fn mac_header_len(f: &[u8]) -> Option<usize> {
 fn aad_nonce(h: &[u8], pn: u64) -> ([u8; 32], usize, [u8; 13]) {
     let mut a = [0u8; 32];
     // Campi che cambiano in transito azzerati: sottotipo, ritrasmissione, risparmio energetico, altri dati.
-    let mgmt = h[0] & 0x0c == 0;
-    a[0] = if mgmt { h[0] } else { h[0] & 0x8f };
+    let manage = h[0] & 0x0c == 0;
+    a[0] = if manage { h[0] } else { h[0] & 0x8f };
     a[1] = (h[1] & 0xc7) | 0x40;
     a[2..20].copy_from_slice(&h[4..22]);
     // Controllo di sequenza: solo il numero di frammento.
     a[20] = h[22] & 0x0f;
     a[21] = 0;
     let mut n = 22;
-    let four = !mgmt && h[1] & 3 == 3;
+    let four = !manage && h[1] & 3 == 3;
     if four {
         a[n..n + 6].copy_from_slice(&h[24..30]);
         n += 6;
     }
-    let mut prio = if mgmt { 0x10 } else { 0 };
-    if !mgmt && h[0] & 0x80 != 0 {
+    let mut prio = 0;
+    if !manage && h[0] & 0x80 != 0 {
         let q = if four { 30 } else { 24 };
         prio = h[q] & 0x0f;
         a[n] = prio;
@@ -68,7 +67,7 @@ fn aad_nonce(h: &[u8], pn: u64) -> ([u8; 32], usize, [u8; 13]) {
         n += 2;
     }
     let mut nonce = [0u8; 13];
-    nonce[0] = prio;
+    nonce[0] = prio | (manage as u8) << 4;
     nonce[1..7].copy_from_slice(&h[10..16]); // A2: mittente
     nonce[7..].copy_from_slice(&pn.to_be_bytes()[2..]);
     (a, n, nonce)

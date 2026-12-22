@@ -28,7 +28,7 @@ pub const FILTER_STA: u32 = 0x1 | 0x2 | 0x4 | 0x200;
 /// Registri della ricezione (`ath9k_hw_rxena`, `ath9k_htc_opmode_init`,
 /// `ath9k_hw_startpcureceive` senza ANI): ricezione accesa, filtro, nessun errore PHY, ogni
 /// multicast, contatori MIB, via il blocco della ricezione messo dal reset.
-pub fn start<R: Regs>(r: &mut R, filter: u32) -> Result<(), HwError> {
+pub async fn start<R: Regs>(r: &mut R, filter: u32) -> Result<(), HwError> {
     r.write(&[
         (0x0008, 0x4),       // AR_CR: RXE
         (0x803c, filter),    // AR_RX_FILTER
@@ -40,10 +40,10 @@ pub fn start<R: Regs>(r: &mut R, filter: u32) -> Result<(), HwError> {
         (0x0040, 0),         // AR_MIBC: contatori liberi
         (0x8130, 0x2_0000),  // AR_PHY_ERR_MASK_1: OFDM timing
         (0x8138, 0x200_0000), // AR_PHY_ERR_MASK_2: CCK timing
-    ])
+    ]).await
     .ok_or(HwError::Io)?;
-    rmw(r, 0x0034, 0, 0x10)?; // AR_RXCFG: niente DMA di lunghezza zero
-    rmw(r, 0x8048, 0, 0x0200_0020) // AR_DIAG_SW: via RX_DIS e RX_ABORT
+    rmw(r, 0x0034, 0, 0x10).await?; // AR_RXCFG: niente DMA di lunghezza zero
+    rmw(r, 0x8048, 0, 0x0200_0020).await // AR_DIAG_SW: via RX_DIS e RX_ABORT
 }
 
 /// Rumore di riferimento di ath9k per il segnale in dBm (`ATH_DEFAULT_NOISE_FLOOR`).
@@ -54,13 +54,35 @@ const NOISE: i16 = -95;
 pub struct Frame<'a> {
     /// Orologio TSF della ricezione in µs.
     pub tsf: u64,
-    /// 0 = buona; bit 0 CRC, 1 PHY, 2 FIFO, 3 decifratura, 4 MIC.
+    /// 0 = buona; bit 0 CRC, 1 PHY, 2 FIFO, 3 decifratura, 4 MIC, 5 chiave mancante.
     pub status: u8,
     /// Segnale in dBm.
     pub rssi: i8,
     /// Codice della velocità del chip (`rs_rate`).
     pub rate: u8,
     pub data: &'a [u8],
+}
+
+impl Frame<'_> {
+    /// La trama è arrivata intera. Decifratura, MIC e chiave (bit 3-5) non contano: il chip non ha chiavi e
+    /// può segnalarle a torto, la verifica è in software (`ath9k_cmn_rx_accept`).
+    pub fn good(&self) -> bool {
+        self.status & !0x38 == 0
+    }
+
+    /// Copia della trama in `out`, senza i 2 byte che il chip mette dopo un'intestazione di lunghezza non
+    /// multipla di 4 (`ath9k_cmn_rx_skb_postprocess`). Ritorna la lunghezza.
+    pub fn unpad(&self, out: &mut [u8]) -> Option<usize> {
+        let d = self.data;
+        let h = match crate::ccmp::mac_header_len(d) {
+            Some(h) if h % 4 != 0 && d.len() >= h + 2 => h,
+            _ => d.len(),
+        };
+        let rest = d.get(h + 2..).unwrap_or(&[]);
+        out.get_mut(..h)?.copy_from_slice(&d[..h]);
+        out.get_mut(h..h + rest.len())?.copy_from_slice(rest);
+        Some(h + rest.len())
+    }
 }
 
 /// Pacchetto della pipe RX (dopo `htc::rx_stream`): intestazione HTC, `struct

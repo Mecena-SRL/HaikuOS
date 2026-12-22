@@ -3,6 +3,7 @@
 //! Non sa niente di Windows: le stesse finestre servono a ogni sistema.
 use crate::*;
 use core::mem::discriminant;
+use hdraw::Px;
 
 /// Punti in tutto per le finestre di una sessione: 4 byte l'uno, nella memoria del sistema.
 const POINTS: usize = 12 << 20;
@@ -89,6 +90,10 @@ pub struct Pick {
     /// Un nome per salvare, invece di un file da aprire.
     pub save: bool,
     pub many: bool,
+    /// Una cartella, con tutto quello che c'è dentro.
+    pub folder: bool,
+    /// Un file, o la cartella in cui ci si trova.
+    pub any: bool,
     pub title: String,
     /// Da dove cominciare e il nome proposto, come li sa il programma. Possono non voler dire niente.
     pub dir: String,
@@ -101,18 +106,60 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// `salva`, `molti` e il numero del tipo; poi una riga per titolo, cartella, nome, finale e per ogni tipo.
+    /// `salva`, `molti`, il numero del tipo e `cartella` (2: un file o una cartella); poi una riga per titolo, cartella, nome, finale e per ogni tipo.
     pub(crate) fn new(s: &str) -> Pick {
         let mut l = s.lines();
         let mut n = l.next().unwrap_or("").split(' ').map(|n| n.parse().unwrap_or(0));
         let mut n = || n.next().unwrap_or(0);
-        let (save, many, kind) = (n() != 0, n() != 0, n());
+        let (save, many, kind, folder) = (n() != 0, n() != 0, n(), n());
         let mut t = || Screen::title(l.next().unwrap_or(""));
         let (title, dir, name, ext) = (t(), t(), t(), t());
         // Di un modello conta come finisce: «*.txt». Qualunque altra cosa vale tutto.
         let end = |p: &str| p.trim().strip_prefix('*').filter(|e| e.starts_with('.') && !e.contains(['*', '?'])).map(|e| e.to_lowercase());
         let kinds: Vec<_> = l.take(64).filter_map(|l| l.split_once('\t')).map(|(n, p)| (Screen::title(n), p.split(';').map(end).collect::<Option<_>>().unwrap_or_default())).collect();
-        Pick { save, many, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
+        Pick { save, many, folder: folder == 1, any: folder == 2, title, dir, name, ext, kind: kind.min(kinds.len().saturating_sub(1)), kinds }
+    }
+}
+
+/// I campioni di un programma in attesa di essere sentiti: stereo, a 32 bit.
+#[derive(Default)]
+pub struct Sound {
+    pub rate: u32,
+    pub q: Vec<i32>,
+    /// Fotogrammi già presi da `q` e non ancora usciti dalla scheda.
+    pub late: u64,
+    /// Ricomincia da capo: quello che la scheda ha ancora in mano non serve più.
+    pub fresh: bool,
+}
+
+impl Sound {
+    pub(crate) fn left(&self) -> u64 {
+        self.q.len() as u64 / 2 + self.late
+    }
+}
+
+/// La riga che un programma si disegna in cima al posto del titolo. La mostra la scrivania, nel suo.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Head {
+    /// Da dove a dove ha qualcosa da premere.
+    pub from: i32,
+    pub to: i32,
+    /// Dove cominciano i suoi tasti per chiudere e ingrandire, e quanto è alta la riga.
+    pub keys: i32,
+    pub high: i32,
+    /// Le schede, se se ne sanno i nomi, e dove premerle; `front` è quella davanti.
+    pub tabs: Vec<(String, i32)>,
+    pub front: usize,
+}
+
+impl Head {
+    /// I cinque numeri nella prima riga, poi una riga per scheda: dove, e il nome.
+    pub(crate) fn new(s: &str) -> Option<Head> {
+        let mut l = s.lines();
+        let mut n = l.next()?.split(' ').map(|n| n.parse::<u16>().map_or(-1, i32::from));
+        let [from, to, keys, high, front] = core::array::from_fn(|_| n.next().unwrap_or(-1));
+        let tabs = l.take(ITEMS).filter_map(|l| l.split_once(' ')).filter_map(|(x, t)| Some((Screen::title(t), x.parse().ok()?))).collect();
+        (high > 0 && 0 <= from && from <= to && to <= keys).then_some(Head { from, to, keys, high, tabs, front: front.max(0) as usize })
     }
 }
 
@@ -120,6 +167,8 @@ impl Pick {
 #[derive(Default)]
 pub struct Window {
     pub id: u32,
+    /// Il numero che le dà un programma Windows: due programmi insieme possono usare lo stesso.
+    pub(crate) own: u32,
     pub(crate) pid: i32,
     pub(crate) tid: i32,
     /// La finestra a cui appartiene (0: nessuna).
@@ -128,6 +177,8 @@ pub struct Window {
     pub sizable: bool,
     /// Un menu o simile: senza titolo, sopra a chi la possiede.
     pub popup: bool,
+    /// Vuole tutto lo schermo, senza niente intorno (i giochi, i video).
+    pub full: bool,
     pub title: String,
     /// Posto che il programma pensa di avere sullo schermo: per i menu conta la differenza con `owner`.
     pub x: i32,
@@ -135,11 +186,12 @@ pub struct Window {
     pub w: i32,
     pub h: i32,
     /// `w` per `h` colori 0xFFRRGGBB, dall'alto.
-    pub px: Vec<u32>,
+    pub px: Px,
     /// Il puntatore che vuole, col numero di Windows (32512 freccia, 32513 testo, 32649 mano…).
     pub cursor: u16,
     /// La sua barra dei menu.
     pub menu: Vec<Item>,
+    pub head: Option<Head>,
     /// Cambia ogni volta che mostra qualcosa.
     pub shown: u32,
     pub(crate) wake: Option<Rc<Cell<u64>>>,
@@ -149,12 +201,12 @@ impl Window {
     /// Alla misura nuova; falso se non c'è posto.
     pub(crate) fn resize(&mut self, w: i32, h: i32, room: usize) -> bool {
         let n = w.clamp(1, 1 << 14) as usize * h.clamp(1, 1 << 14) as usize;
-        if n > room || n > self.px.len() && self.px.try_reserve_exact(n - self.px.len()).is_err() {
+        let mut px = Vec::new();
+        if n > room || px.try_reserve_exact(n).is_err() {
             return false;
         }
-        self.px.clear();
-        self.px.resize(n, 0xFFF3_F1EE);
-        (self.w, self.h) = (w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
+        px.resize(n, 0xFFF3_F1EE);
+        (self.px, self.w, self.h) = (px.into(), w.clamp(1, 1 << 14), h.clamp(1, 1 << 14));
         true
     }
 }
@@ -172,14 +224,26 @@ pub struct Screen {
     pub front: u32,
     /// Un menu da aprire subito: di che finestra, dove (come `Window::x`), le voci. Il programma aspetta la risposta.
     pub ask: Option<(u32, i32, i32, Vec<Item>)>,
+    /// La finestra che ha chiesto coi suoi tasti di ingrandirsi (o tornare com'era), oppure di ridursi (falso).
+    pub zoom: Option<(u32, bool)>,
     /// Un file da scegliere, e la finestra che lo chiede. La risposta è `Event::Picked`, coi percorsi in `picked`.
     pub pick: Option<(u32, Pick)>,
     pub picked: Vec<String>,
+    /// Un indirizzo del web che il programma vuole aprire: lo decide la persona, e il programma non sa come va a finire.
+    pub link: Option<String>,
+    /// Quello che il programma fa sentire. Lo dà al motore del suono la scrivania.
+    pub sound: Option<Sound>,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
+    /// L'ultimo `Window::id` dato a un programma Windows.
+    pub(crate) last: u32,
 }
 
 impl Screen {
+    /// La finestra che il processo `pid` chiama `own`; 0: non c'è.
+    pub(crate) fn id_of(&self, pid: i32, own: u32) -> u32 {
+        self.windows.iter().find(|w| w.pid == pid && w.own == own).map_or(0, |w| w.id)
+    }
     pub fn get(&mut self, id: u32) -> Option<&mut Window> {
         self.windows.iter_mut().find(|w| w.id == id)
     }
@@ -214,7 +278,8 @@ impl Screen {
         let v = &self.windows;
         self.events.retain(|e| v.iter().any(|w| w.id == e.0));
         let i = self.events.iter().position(|e| v.iter().any(|w| w.id == e.0 && w.tid == tid))?;
-        self.events.remove(i).map(|(id, e)| e.pack(id))
+        let (id, e) = self.events.remove(i)?;
+        Some(e.pack(self.get(id)?.own))
     }
     /// Gli eventi delle finestre di `pid`, tolti dalla coda; restano le misure che `later` non può ancora dare.
     pub(crate) fn drain(&mut self, pid: i32, later: impl Fn(u32) -> bool) -> Vec<(u32, Event)> {

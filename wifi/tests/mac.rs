@@ -104,7 +104,7 @@ fn wpa2_completo() {
     let n = send(l.receive(&from_ap(11, &[0, 0, 2, 0, 0, 0]), &mut out));
     assert!(out[..n].ends_with(&wpa::RSN_IE), "associazione con RSN");
     assert_eq!(l.receive(&from_ap(1, &[0x11, 0, 0, 0, 1, 0xc0]), &mut out), Step::Nothing);
-    let (anonce, gtk) = ([0xa7; 32], Gtk { id: 1, key: [0x77; 16] });
+    let (anonce, gtk) = ([0xa7; 32], Gtk { id: 1, key: [0x77; 16], rsc: 0 });
     let mut m = [0u8; 256];
     let k = ap::msg1(&mut m, 1, &anonce);
     let n = send(l.receive(&eapol(&m[..k]), &mut out));
@@ -121,15 +121,22 @@ fn wpa2_completo() {
     }
     assert!(l.up());
     // Rinnovo della chiave di gruppo: la nuova arriva al driver, con la risposta da mandare.
-    let nuova = Gtk { id: 2, key: [0x78; 16] };
+    let nuova = Gtk { id: 2, key: [0x78; 16], rsc: 0 };
     let k = ap::group1(&mut m, 3, &p, &nuova);
     match l.receive(&eapol(&m[..k]), &mut out) {
-        Step::Rekey { send, gtk } => {
+        Step::Group { send, gtk } => {
             assert_eq!(gtk, nuova);
             assert!(ap::verify(&out[32..send], &p).is_some());
         }
         x => panic!("{x:?}"),
     }
+    // Password sbagliata, vista dall'AP: tace e poi ci stacca.
+    let (mut l, _) = Link::start(bss(&wpa::RSN_IE), STA, b"sbagliata!", [5; 96], &mut out).unwrap();
+    l.receive(&from_ap(11, &[0, 0, 2, 0, 0, 0]), &mut out);
+    assert!(!l.keying());
+    l.receive(&from_ap(1, &[0x11, 0, 0, 0, 1, 0xc0]), &mut out);
+    assert!(l.keying());
+    assert_eq!(l.receive(&from_ap(12, &[15, 0]), &mut out), Step::Down(Fail::Password));
     // Rifiuto dell'AP e password sbagliata.
     let (mut l, _) = Link::start(bss(&wpa::RSN_IE), STA, b"sbagliata!", [5; 96], &mut out).unwrap();
     assert_eq!(l.receive(&from_ap(11, &[0, 0, 2, 0, 17, 0]), &mut out), Step::Down(Fail::Refused(17)));
@@ -169,7 +176,7 @@ fn wpa3_completo() {
     let n = send(l.receive(&sae_from_ap(2, &a.confirm().unwrap()), &mut out));
     assert!(out[..n].ends_with(&wpa::RSN_IE_SAE), "associazione WPA3");
     l.receive(&from_ap(1, &[0x11, 0, 0, 0, 1, 0xc0]), &mut out);
-    let (anonce, gtk, igtk) = ([0x33; 32], Gtk { id: 1, key: [0x11; 16] }, Igtk { id: 4, ipn: 7, key: [0x22; 16] });
+    let (anonce, gtk, igtk) = ([0x33; 32], Gtk { id: 1, key: [0x11; 16], rsc: 0 }, Igtk { id: 4, ipn: 7, key: [0x22; 16] });
     let mut m = [0u8; 256];
     let k = ap::msg1_for(Akm::Sae, &mut m, 1, &anonce);
     send(l.receive(&eapol(&m[..k]), &mut out));

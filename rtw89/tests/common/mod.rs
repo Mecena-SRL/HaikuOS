@@ -42,7 +42,7 @@ impl Ap {
             bssid: [2, 0xaa, 0xbb, 0xcc, 0, last],
             channel,
             password: b"",
-            gtk: Gtk { id: 1, key: [0x77; 16] },
+            gtk: Gtk { id: 1, key: [0x77; 16], rsc: 0 },
             ptk: None,
             wpa3: false,
             sae: None,

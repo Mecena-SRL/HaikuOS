@@ -207,3 +207,130 @@ pub fn report(c: &Check, out: &mut dyn FnMut(&str)) {
     }
     out(if c.closed { "[cpu] ok: lavori chiusi, risorse libere\n" } else { "[cpu] ERRORE: lavori rimasti\n" });
 }
+
+/// Quello che la prova dei flussi chiede al kernel: un'app vera con `threads` thread senza fine, ognuno
+/// col suo contatore tenuto **in un registro** e copiato in memoria (se un passaggio di core perdesse
+/// il contesto, il contatore ripartirebbe da zero).
+pub trait Flow {
+    fn now_ms(&self) -> u64;
+    /// Un battito: `Organizer::step`.
+    fn beat(&mut self);
+    fn count(&self, t: usize) -> u64;
+    /// CPU su cui il thread gira davvero, e (pacchetto, CPU) dove la federazione lo vuole.
+    fn on(&self, t: usize) -> (Option<u16>, Option<(u8, u16)>);
+    fn alive(&self) -> u8;
+    /// `Federation::even`.
+    fn even(&self) -> bool;
+    fn kill(&mut self, pkg: u8);
+    fn stats(&self) -> crate::run::Stats;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moved {
+    pub threads: u8,
+    /// Processore guastato mentre i thread giravano (con almeno due), e ms per liberarne i core.
+    pub victim: Option<u8>,
+    pub ms: u32,
+    /// Il microkernel è ripartito e il carico è tornato anche là, se ce n'è abbastanza da dividere
+    /// (`shared`; altrimenti i thread restano insieme).
+    pub back: bool,
+    pub shared: bool,
+    pub stats: crate::run::Stats,
+    /// Tutti i thread sono sempre andati avanti, nessun contesto perso.
+    pub ok: bool,
+    /// Primo passo non riuscito, per la diagnosi.
+    pub why: &'static str,
+}
+
+/// Thread in corso che cambiano processore da soli: guasto, ripresa sugli altri, ritorno.
+pub fn flow(k: &mut dyn Flow, threads: usize) -> Moved {
+    const WAIT: u64 = 3000;
+    let threads = threads.min(crate::apps::THREADS);
+    let mut last = [0u64; crate::apps::THREADS];
+    let mut sane = true;
+    let mut until = |k: &mut dyn Flow, done: &mut dyn FnMut(&dyn Flow) -> bool| -> bool {
+        let t0 = k.now_ms();
+        loop {
+            k.beat();
+            for (t, l) in last.iter_mut().enumerate().take(threads) {
+                let c = k.count(t);
+                sane &= c >= *l;
+                *l = c;
+            }
+            if done(k) {
+                return true;
+            }
+            if k.now_ms() > t0 + WAIT {
+                return false;
+            }
+        }
+    };
+    let counts = |k: &dyn Flow| -> [u64; crate::apps::THREADS] { core::array::from_fn(|t| if t < threads { k.count(t) } else { 0 }) };
+    let ahead = |k: &dyn Flow, from: &[u64]| (0..threads).all(|t| k.count(t) > from[t]);
+    let mut m = Moved { threads: threads as u8, ..Moved::default() };
+    let mut why = "";
+    let mut must = |done: bool, step: &'static str| {
+        if !done && why.is_empty() {
+            why = step;
+        }
+    };
+    must(until(k, &mut |k| ahead(k, &[0; crate::apps::THREADS])), "partenza");
+    let all = k.alive();
+    if all >= 2 {
+        // Il processore con più thread smette di rispondere.
+        let mut n = [0u8; crate::fed::MAX_PKG];
+        for p in (0..threads).filter_map(|t| k.on(t).1.map(|x| x.0)) {
+            n[p as usize % n.len()] += 1;
+        }
+        let v = (0..n.len()).max_by_key(|&p| n[p]).unwrap_or(0) as u8;
+        // Chi è a metà di uno spostamento gira ancora altrove: quel core non è del processore `v`.
+        let cores = (0..threads).map(|t| k.on(t)).filter(|x| x.0.is_some_and(|c| x.1 == Some((v, c)))).filter_map(|x| x.0).fold(0u128, |a, c| a | 1 << (c & 127));
+        let t0 = k.now_ms();
+        k.kill(v);
+        m.victim = Some(v);
+        must(until(k, &mut |k| k.alive() < all && (0..threads).all(|t| k.on(t).0.is_none_or(|c| cores & 1 << (c & 127) == 0))), "core non liberati");
+        m.ms = (k.now_ms() - t0) as u32;
+        let from = counts(k);
+        must(until(k, &mut |k| ahead(k, &from)), "thread fermi dopo il guasto");
+        let shared = |k: &dyn Flow| (0..threads).any(|t| k.on(t).1.is_some_and(|x| x.0 == v) && k.on(t).0.is_some());
+        m.back = until(k, &mut |k| k.alive() == all && (shared(k) || k.even()));
+        m.shared = shared(k);
+        must(m.back, "carico non ridiviso");
+    }
+    let from = counts(k);
+    must(until(k, &mut |k| ahead(k, &from)), "thread fermi alla fine");
+    m.stats = k.stats();
+    must(sane, "contesto perso");
+    m.why = why;
+    m.ok = why.is_empty();
+    m
+}
+
+/// Riga `[cpu]` della prova dei flussi.
+pub fn flow_report(m: &Moved, out: &mut dyn FnMut(&str)) {
+    out(if m.ok { "[cpu] ok: organizzatore, " } else { "[cpu] ERRORE: organizzatore, " });
+    dec(m.threads as u32, out);
+    out(" thread in corso");
+    if let Some(v) = m.victim {
+        out("; processore ");
+        dec(v as u32, out);
+        out(" guasto, liberato in ");
+        dec(m.ms, out);
+        out(" ms e thread ripresi sugli altri");
+        out(match (m.back, m.shared) {
+            (true, true) => "; ripartito, carico diviso di nuovo",
+            (true, false) => "; ripartito, i thread restano insieme",
+            _ => "; NON ripartito",
+        });
+    }
+    out(" (");
+    dec(m.stats.moves, out);
+    out(" spostamenti, ");
+    dec(m.stats.turns, out);
+    out(" turni)");
+    if !m.ok {
+        out(": ");
+        out(if m.why.is_empty() { "chiusura" } else { m.why });
+    }
+    out("\n");
+}

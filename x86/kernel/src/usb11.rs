@@ -9,7 +9,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 use haiku_usb11::{ohci, uhci, Bus, Mem};
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{mapped, Dma};
 use crate::io::{inw, outb, outl, outw};
 use crate::usbbus::{self, delay};
 use crate::{pci, timer};
@@ -82,7 +82,7 @@ pub fn init() {
         let uh = d.prog_if == 0;
         let name = if uh { "UHCI" } else { "OHCI" };
         let bar = pci::read(d.bus, d.dev, d.func, if uh { 0x20 } else { 0x10 });
-        let usable = if uh { bar & 1 == 1 && bar & 0xFFE0 != 0 } else { bar & 1 == 0 && bar & !0xF != 0 && reach((bar & !0xF) as u64, 0x1000) };
+        let usable = if uh { bar & 1 == 1 && bar & 0xFFE0 != 0 } else { bar & 1 == 0 && mapped((bar & !0xF) as u64, 0x1000) && bar & !0xF != 0 };
         if !usable {
             continue;
         }

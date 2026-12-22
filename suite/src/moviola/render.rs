@@ -627,7 +627,7 @@ impl Media for Library {
         if src.ends_with(".diapason") {
             return super::super::diapason::Song::from_text(core::str::from_utf8(b).ok()?).ok().map(|s| super::super::diapason::render_at(&s, gen::RATE));
         }
-        prisma::audio::decode(b).ok().or_else(|| track_audio(b))
+        prisma::audio::decode(b).ok()
     }
     fn info(&mut self, src: &str) -> Option<u32> {
         if self.still(src).is_some() {
@@ -646,24 +646,6 @@ impl Media for Library {
         }
         self.luts[name].clone()
     }
-}
-
-/// Audio della prima traccia PCM o FLAC di un contenitore.
-pub fn track_audio(b: &[u8]) -> Option<Pcm> {
-    use prisma::container::Codec;
-    let d = prisma::container::demux(b).ok()?;
-    let t = d.tracks.iter().find(|t| !t.video && matches!(t.codec, Codec::Pcm | Codec::Flac))?;
-    let body = d.packets.iter().filter(|p| p.track == t.id);
-    if t.codec == Codec::Flac {
-        let mut f = t.codec_private.clone();
-        body.for_each(|p| f.extend_from_slice(&p.data));
-        return prisma::audio::flac::decode(&f).ok();
-    }
-    if t.bits != 16 {
-        return None;
-    }
-    let data = body.flat_map(|p| p.data.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]))).collect();
-    Some(Pcm { rate: t.rate, channels: t.channels, data })
 }
 
 #[cfg(test)]

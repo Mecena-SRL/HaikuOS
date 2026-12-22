@@ -9,20 +9,21 @@
 | Contratto | `haudio/src/hal.rs` | `Card`: una scheda è un gruppo di porte; una porta aperta è un anello di fotogrammi e una posizione che cresce. Uguale per tutte. |
 | Motore | `haudio/src/engine.rs` | Mescola, instrada, ricampiona, tiene il passo di ogni scheda, fa rispettare le quote. |
 | Formati | `haudio/src/fmt.rs` | 8, 16, 24 e 32 bit, 32 e 64 in virgola mobile. |
-| Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza, anche inseguendo un altro orologio. |
+| Ricampionamento | `haudio/src/rate.rs` | Da ogni frequenza a ogni frequenza. |
 | Tubo | `haudio/src/pipe.rs` | Memoria condivisa tra chi suona e il motore, senza lucchetti. |
 | Intel HDA | `haudio/src/hda.rs` | Le schede integrate dei PC dal 2004 e l'audio delle schede video: legge lo schema del codec e ne ricava porte e strade. |
 | AC97 | `haudio/src/ac97.rs` | PC dal 1999 al 2005 e macchine virtuali. |
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
+| Mac col T2 | `haudio/src/{t2,bce,speaker}.rs` | Altoparlanti, cuffie e microfoni dei MacBook dal 2018 al 2020, con un filtro per i sei altoparlanti del 16": [audio-t2.md](audio-t2.md). |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
-| Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer. `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
+| Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer, o su un core solo suo quando qualcuno suona dal vivo (§2 bis). `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
 | MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
 | Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
 | File MIDI | `haudio/src/smf.rs` | Legge i `.mid` e li suona al fotogramma esatto (`Player`). |
 | Sintetizzatore nel kernel | `x86/kernel/src/synth.rs` | Lo strumento di casa, e i suoni preparati quando servono su un core libero. |
 | Lettura dei file | `prisma/src/audio/stream.rs` | WAV e AIFF da 8 a 32 bit (WAV anche a 32 e 64 in virgola mobile), FLAC, MP3, Vorbis, Opus: a pezzi, con tutti i bit del file, e salti esatti. |
-| Player di sistema | `desk/src/suono.rs` | Suona ciò che Musica o l'anteprima rapida dicono di suonare. Nel kernel lo servono `snd::open` (campioni) e `synth::open` (note). |
+| Player di sistema | `desk/src/suono.rs` | Suona ciò che Musica o l'anteprima rapida dicono di suonare, e il suono dei video nel Browser. `Nastro` tiene una voce al passo con chi mostra le immagini: l'orologio è quello della scheda. Nel kernel lo servono `snd::open` (campioni) e `synth::open` (note). |
 | Brani d'esempio | `desk/src/brani.rs` | I dieci brani di Musica, composti dal sistema: ogni melodia è un haiku, versi di cinque, sette e cinque note. |
 | Prova dei driver | `haudio/src/conform.rs`, `soft.rs` | La stessa prova per ogni driver; una scheda finta con l'orologio storto. |
 
@@ -33,6 +34,7 @@
 - **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona (errore a -100 dB, banda fino a 20 kHz a 44,1).
 - **La rete non passa davanti.** Il lavoro della rete nello stesso interrupt gira con gli interrupt accesi: il giro del suono lo interrompe.
 - **L'anticipo sulla scheda si regola da solo:** una volta e mezza il salto più lungo visto di recente. Se la macchina balbetta si allarga, poi torna stretto.
+- **Un brano o un filmato ha 25 ms di scorta,** perché nessuno li suona dal vivo (`Engine::calm`): un ritardo della macchina non si sente. Appena sulla stessa uscita si suona dal vivo la scorta torna stretta.
 - **La partenza è larga:** per il primo decimo di secondo l'anticipo è di 25 ms, perché c'è chi parte di corsa; poi si stringe da sé.
 - **L'uscita segue le prese.** Un suono senza porta scelta (`To::Out`) va dove si sente: cuffie o USB se collegate, se no altoparlanti. Quando cambia, si sposta da solo.
 - **Sospensione:** prima di dormire le schede smettono di toccare la RAM, al risveglio riprendono da dove erano.
@@ -44,9 +46,31 @@
 - **Pausa** (`Engine::hold`): il suono resta dov'è e riparte dal campione dopo; una porta con soli suoni fermi si chiude.
 - **Il volume del computer** (`Engine::loud`) vale su ogni uscita, anche per il sintetizzatore. Sale al quadrato: a metà cursore il suono è a metà per l'orecchio, non per i numeri.
 - **Collegare e staccare.** Una scheda staccata non ferma i suoni: vanno su quella che resta, e quando torna ci tornano. Le note rimaste giù si spengono.
-- **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra corregge di continuo (`Engine::monitor`).
+- **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra si rimette in pari un fotogramma per volta, sfumando (`Engine::monitor`, §2 bis).
 - **Riduzione a 16 bit** con rumore triangolare, solo quando ci sono bit da perdere.
+- **Chi calcola il suono da sé ha un core suo** (`Cosa::Fonte`, per Diapason): un core lascia le app (`cpumk::lend`), riempie il tubo da 40 ms e dorme; l'interrupt del suono lo sveglia quando il tubo è a metà, quindi il passo lo dà la scheda. Il disegno può fermarsi quanto vuole. Con un processore solo, o finché non se ne libera uno, il suono si calcola nel giro della finestra. In pausa il core torna alle app.
 - **Quote** (`Engine::grant`): quanti suoni e quanta memoria per app, decisi dal monolite.
+
+## 2 bis. Dal vivo: la latenza più bassa
+
+Richiesta di Ivan (22/12/2026): nelle app professionali, in modalità dal vivo o di ascolto, la latenza minore possibile. L'idea è quella degli studi: **ciò che è già scritto si calcola in anticipo, ciò che si suona adesso no.**
+
+- **Il brano resta 40 ms avanti** su un core suo (`Cosa::Fonte`): così può pesare quanto vuole. La testina tiene conto dell'anticipo, quindi chi suona sopra è a tempo.
+- **La traccia che si suona o si canta ha un motore solo suo** che lavora dentro il giro della scheda (`Cosa::Viva`; in Diapason `Engine::direct`): stesso strumento, stessi effetti, stesse mandate, 12 fotogrammi per volta. Il suono non dipende da quanto è lungo il giro: esce identico, campione per campione.
+- **Gli effetti che fanno aspettare si arrangiano o si saltano.** Compressore, porta, sibilanti e saturazione rinunciano a guardare avanti (`Effect::hurry`) e non ritardano più. L'ampli resta (0,7 ms). Limitatore, Intonazione e Pulizia ritardano da 1 a 60 ms per come sono fatti: dal vivo si saltano, nel brano ci sono, e `Remote::slow` dice quali.
+- **Ciò che entra esce nello stesso giro.** Il giro legge prima i tasti, poi tutti gli ingressi, poi fa le uscite. L'ascolto (`Engine::monitor`) legge ciò che è appena arrivato (`Tap`), senza scorte fisse e senza filtri. Se manca qualcosa torna indietro di quel poco, se avanza salta avanti, sempre sfumando da un punto all'altro. Fra due schede con orologi diversi fa lo stesso, un fotogramma per volta. La registrazione non passa di lì: resta intatta.
+- **Quattro giri per millesimo, su un core che fa solo quelli** (`snd::hand`), quando qualcuno suona dal vivo: il disegno, la rete e le app non gli passano davanti, e l'anticipo sulla scheda, che segue il giro, scende da 1,7 a 0,5 ms. Finito, il core torna alle app. Con uno o due processori i giri restano nell'interrupt, uno per millesimo: l'altro core serve al brano.
+- **Niente fischi.** Dal microfono agli altoparlanti dello stesso computer l'ascolto tace (`Engine::howls`); con le cuffie si riaccende da solo.
+- **Il ritardo è misurato, non promesso:** `Voce::ritardo` dà i milionesimi di secondo da ciò che entra (o dal tasto) alla scheda, adesso. I convertitori della scheda aggiungono di solito mezzo millesimo per verso, che il computer non vede.
+
+| Dal microfono all'uscita, stessa scheda (scheda finta) | Prima | Adesso |
+|---|---|---|
+| un giro per millesimo | 6,4 ms | 1,9 ms |
+| quattro giri per millesimo | 5,5 ms | 0,85 ms |
+
+Un musicista comincia a sentire il ritardo verso i 10 ms, chi canta in cuffia verso i 3-5. Una traccia dal vivo, strumento ed effetti compresi, costa circa l'1% di un core a 2,1 GHz. **Mai provato su una scheda vera.** In QEMU si vede solo che il giro passa al core giusto e torna indietro (3.900 giri al secondo su 4.000): i 5-20 ms che escono sono dell'emulatore.
+
+**Un'altra app** apre `Cosa::Viva(frequenza, chi suona, vero se vuole l'ingresso)`: chi suona è un `haudio::engine::Play`, che riceve pochi fotogrammi già pieni di ciò che entra e li cambia sul posto, senza chiedere memoria.
 
 ## 3. Regole per un driver
 
@@ -61,7 +85,8 @@
 | Dove | Che cosa | Quanto |
 |---|---|---|
 | Scheda finta, tempo finto (`cargo test --manifest-path haudio/Cargo.toml`) | dal tubo dell'app alla scheda | 1,7 ms |
-| | ascolto diretto tra due schede con orologi diversi, senza perdere un campione | 2,3 ms più il filtro |
+| | dal microfono all'uscita, stessa scheda, con quattro giri per millesimo | 0,85 ms (1,9 con uno) |
+| | dal microfono all'uscita di un'altra scheda con pacchetti da un millesimo e l'orologio storto, senza un vuoto | 2,8 ms |
 | Un core a 2,1 GHz | costo del giro, un suono alla frequenza della scheda | 0,3 µs |
 | | costo del giro, un suono ricampionato | circa 10 µs |
 | | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
@@ -83,14 +108,55 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound ARM64 (`arm64/src/vsound.rs`) | solo un tono, da portare sul contratto | QEMU |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
+| Apple T2 | altoparlanti, cuffie, microfoni | T2 finto e severo sull'host; mai su un Mac vero |
 | USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 
 **Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
 
-**Musica, che cosa manca:** AAC e M4A, FLAC dentro Ogg, MP3 e Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
+**Musica, che cosa apre:** MP3, FLAC, WAV, AIFF, Ogg (Vorbis, Opus, FLAC), M4A con AAC o Apple Lossless, MKA, AAC con ADTS e MIDI, coi titoli e la copertina. AAC (`prisma/src/audio/aac.rs`) è solo Low Complexity, fino a 7.1: confrontato con ffmpeg su 26 file da 8 a 96 kHz, la differenza più grande è un cinquantesimo di gradino a 16 bit. Di un file HE-AAC suona la base, senza gli acuti ricostruiti. Apple Lossless (`alac.rs`, 16-32 bit) esce identico bit per bit, provato a 16 e 24 bit fino a 7 canali. I codec a pacchetti (AAC, Apple Lossless, Opus, Vorbis nei filmati) stanno nel registro di sistema `prisma::codec`, escono a 32 bit e li usano tutte le app; `audio::Stream::open` apre un brano o il suono di un filmato. Non provati: gli impulsi di AAC, la finestra Kaiser-Bessel sui blocchi corti, ALAC a 20 e 32 bit (nessun codificatore a portata li scrive).
+
+**Musica, che cosa manca:** MP3 e Ogg Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
+
+**Video nel Browser:** un clic fa partire il filmato col suono, un altro lo ferma. Il suono esce alla frequenza del file, da WebM, MP4, MKV, AVI e MOV (`prisma::audio::Stream::track`), e le immagini lo seguono: se restano indietro lo raggiungono, se sono avanti lo aspettano. Misurato in QEMU con `x86/scripts/test-film.sh`: scarto fra immagine e suono da 1 a 39 ms. Se nella pagina ne suonano più d'uno si sente il primo. Gli MP4 con immagini H.264, H.265 o AV1 e suono AAC si aprono dal 22/12/2026; se la pagina offre anche il WebM si prende quello. In QEMU è provato solo il WebM.
 
 **USB, che cosa manca:** hub (una scheda va attaccata a una porta del computer), il microfono delle webcam, USB Audio 3, MIDI 2.0, il mixer interno delle interfacce da studio.
 
 **HDMI:** la parte audio delle schede video è la stessa Intel HDA e si vede, ma il suono sul cavo parte solo quando la scheda video lo accende: serve il driver della GPU.
+
+## 6. Gli effetti di sistema
+
+Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né sistema attorno: Diapason e Moviola danno blocchi di suono e una fila di valori. Comandi e disegno: [diapason-censimento.md](studio/diapason-censimento.md), «Gli effetti di sistema».
+
+- **Come si usa:** `Fx::new(find("compressore").unwrap(), 48_000.0)`, `set(info.index("soglia").unwrap(), -20.0)`, `process(l, r, altra_traccia, tempo)`. La coda di un luogo vero (Riverbero) e la risposta di una cassa vera (Ampli) si danno con `sound(l, r)`. I punti e le bande si chiamano `2.soglia` (la terza).
+- **Che cosa dice di sé:** comandi con nome, unità e limiti (`Info::params`, `each`), ritardo (`delay`, uguale acceso o spento), quanto stringe adesso (`gain`; il Movimento dice a che punto del giro è), la curva da disegnare (`curve`), livelli (`meter`), colpi sentiti (`hits`).
+- **La cornice è una per tutti:** quanto effetto, Prima e Dopo (`hear`), Differenza, volume pari a orecchio. Il suono diretto è sempre in pari con quello lavorato.
+- **Per ascoltarli senza avviare niente:** `cargo run --release --example effetti -- entra.wav esce.wav "compressore soglia=-30" "riverbero tipo=1 mix=0.3"` dentro `prisma/`; senza argomenti elenca effetti e comandi.
+- **Dentro un mixer** (`audio::mix`): `fx::ready("compressore", 48_000.0, bpm, 1.0, &[("soglia", -20.0)])` è già un `dsp::Effect`. Montati gli effetti si chiama `Mixer::align()`: mette in pari le tracce i cui effetti guardano avanti e dice di quanto arriva tardi il mix. Chi tace da un pezzo non viene calcolato.
+- **Girare mentre suona:** `knobs()` dice i valori di un effetto, `turn(&altri)` li cambia scivolando in 20 ms, senza scrocchi e senza chiedere memoria; le code restano. Le scelte che cambiano il giro del suono (`gear` in `Info`: il tipo di riverbero, la testata dell'ampli) non si girano: l'effetto si sostituisce.
+- **Un brano che suona non si rimonta:** `suite::diapason::Engine::update(&brano, dal_vivo, &mut banca)` trova che cosa è cambiato e prepara solo quello (`Change`); chi suona (`Deck`, in `deck.rs`) scambia i pezzi fra un blocco e l'altro, abbassando per 3 ms solo le tracce a cui cambiano le note, lo strumento o il giro degli effetti. Solo un altro tempo o un'altra metrica rimontano tutto. `Engine::split` divide il motore: `Remote` resta alla finestra e manda le modifiche, `Stage` va al core che suona e rimanda indietro che cosa c'è in ogni pezzo (tick, livelli) e la memoria da buttare: non ne chiede e non ne libera. Chi arriva a metà di una nota tenuta la sente.
+- **Chi li usa:** Diapason (tracce, mandate, master: `suite/src/diapason/plugin.rs` traduce i comandi di prima, brani e preset vecchi si aprono), Moviola (bus e master), Musica (il limitatore dei brani d'esempio).
+- **Un effetto nuovo** è un file con la sua `Info` e il tratto `Core`, più una riga in `EFFECTS`; le prove comuni (`prisma/tests/fx.rs`) lo prendono da sole.
+
+| Effetto | Come lavora | Misurato |
+|---|---|---|
+| Equalizzatore | 16 punti; filtri con la curva analogica fino in cima (Vicanek); «solo dove fischia» lavora sulle righe dello spettro | la curva disegnata è quella che si sente entro 0,05 dB; un fischio scende di 12-20 dB e il rumore attorno cambia meno di un decimo; ritardo 0, o 43 ms se un punto cerca i fischi |
+| Compressore | sei caratteri, quattro bande che sommate ridanno il suono, ascolta da un'altra traccia, guarda avanti | soglia e rapporto entro 0,3 dB, attacco e ritorno entro il 10% circa |
+| Limitatore | picco vero a quattro punti per campione, guarda avanti 1-6 ms, bit finali sfumati | tetto rispettato; col rumore fino a 20 kHz sfugge meno di 0,1 dB |
+| Porta | due soglie, abbassa piano piano, fa posto a un'altra traccia, impara i colpi | apre entro 1 ms dal colpo, un colpo dà una nota sola |
+| Eco | due ritardi in anello: dondolo e passaggio da una parte all'altra sono lo stesso giro; nastro, pedale, pulito, al contrario | cade sulla griglia del brano; tenuto non cala in dieci secondi |
+| Riverbero | riflessioni dalla geometria della stanza, coda a sedici ritardi intrecciati con una durata per altezza; piastra; molla; luogo vero per convoluzione senza ritardo | dura quanto dice entro il 16%, da 40 a 10.000 m³; congelato resta com'è per venti secondi; la convoluzione è quella fatta a mano |
+| Movimento | otto moti, liberi o agganciati alla battuta | la fase è quella del brano; il vibrato arriva a un semitono |
+| Larghezza | centro e lati, ventaglio che gira, due lati da una traccia sola | in una cassa sola non cambia niente |
+| Saturazione | cinque tipi a quattro volte la frequenza | le armoniche fuori posto stanno sotto i -72 dB; spingere non cambia quanto è forte (entro 1,5 dB; il trasformatore 4,5) |
+| Transitori | guarda di quanto il suono sale, non quanto è forte | un colpo piano e uno forte cambiano uguale entro 1 dB |
+| Sibilanti | quanto pesano gli acuti sul resto della voce | una vocale non cambia, una esse scende di quanto si chiede |
+| Ampli | valvole in fila, circuito dei toni calcolato dai componenti, cinque casse, tre microfoni, stanza | i toni sono quelli del circuito risolto nodo per nodo, entro 0,05 dB |
+| Intonazione | trova la nota, taglia la voce onda per onda e la ricuce (PSOLA): cambia la nota, non chi canta; sette scale, vibrato, robot | con una voce finta: nota giusta entro 3 centesimi, timbro fermo entro 0,8 dB spostando di sette semitoni; sulla voce del lettore di schermo la nota va dove si chiede entro 3 centesimi da -7 a +12 semitoni, con 1-2 dB in meno verso l'acuto; consonanti e respiri passano identici; ritardo 42 ms (26 per la voce acuta) |
+| Pulizia | per ogni altezza stima quanto è sporco e quanto è voce; impara lo sporco da un silenzio (anche con `sound`); ronzio trovato da solo, a 50 o 60 Hz anche un po' storti: ne impara forza e fase e lo sottrae, così la voce resta intera; colpetti rifatti da ciò che hanno accanto | con una voce finta, nelle pause: fruscio -17 dB, ronzio -29, stanza -12, vento -32; un colpetto torna silenzioso in 68 posti su 70 dell'onda, nei 2 dove copre proprio il colpo di voce si dimezza soltanto; una voce già pulita non cambia (-62 dB di differenza); sulla voce del lettore di schermo il ronzio passa da 17 a 31 dB sotto la voce; ritardo 43 ms, 63 con i colpetti |
+| Misure (`Measures`) | LUFS, picco vero, tono, fase, accordatore | accordatore entro 1,5 centesimi da 31 a 1046 Hz |
+
+Costo su un core a 2,1 GHz a 48 kHz: quasi tutti fra 0,1% e 1,5%; il Riverbero 1-2%, l'Ampli fino a 5%, la Pulizia 4%. Mentre suonano non chiedono memoria. Un brano intero a quattro tracce, strumenti compresi, a 44,1 kHz: dal 2,6 al 5,8% di un processore, 10% con tre amplificatori per chitarra; coi vecchi effetti, più semplici, era fra il 2 e il 4%.
+
+**Che cosa manca:** «Somiglia a…» dell'Equalizzatore; Intonazione e Pulizia sono provate sulla voce del lettore di schermo (pezzi di parlato), non ancora su una persona che canta o parla in una stanza. All'ascolto prima e dopo (22/12/2026) per Ivan vanno tutti bene; il giudizio vero lo dà nel sistema, su registrazioni e non su note. I luoghi veri e le casse vere vanno portati da chi suona: nel sistema non ce ne sono.

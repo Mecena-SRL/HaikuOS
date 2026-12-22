@@ -92,7 +92,7 @@ global_asm!(
     "sub rax, rcx",
     "movabs rcx, {win}",
     "add rax, rcx",
-    "jmp rax",
+    crate::spectre::retpoline_jmp!("rax"),
     win = const WIN,
     data = const DATA,
 );
@@ -132,6 +132,8 @@ pub fn init() -> bool {
 struct Space {
     top: Box<Frame>,
     tables: Vec<Box<Frame>>,
+    /// Per la barriera tra programmi (`spectre::enter`).
+    id: u64,
 }
 
 fn entries(f: &Frame) -> *mut u64 {
@@ -150,7 +152,7 @@ impl Space {
                     if !make {
                         return None;
                     }
-                    let f = Box::new(Frame([0; 4096]));
+                    let f = Box::new(Frame([0; 4096].into()));
                     *e = phys(entries(&f) as u64) | P | RW | U;
                     self.tables.push(f);
                 }
@@ -191,7 +193,7 @@ unsafe fn redeliver(h: u64) {
         "push {ss}", "push {t}", "pushfq", "push {cs}",
         "lea {t}, [rip + 2f]",
         "push {t}",
-        "jmp {h}",
+        crate::spectre::retpoline_jmp!("{h}"),
         "2:",
         t = out(reg) _,
         h = in(reg) h,
@@ -205,10 +207,10 @@ impl Machine for Cpu3 {
         if crate::mem::frames_free() < 64 {
             return None;
         }
-        let top = Box::new(Frame([0; 4096]));
+        let top = Box::new(Frame([0; 4096].into()));
         // SAFETY: pagina appena creata; la voce 510 è la finestra, senza bit utente.
         unsafe { *entries(&top).add(510) = *addr_of!(SLOT) };
-        let s = Some(Space { top, tables: Vec::new() });
+        let s = Some(Space { top, tables: Vec::new(), id: crate::spectre::program() });
         let i = self.spaces.iter().position(|x| x.is_none()).unwrap_or(self.spaces.len());
         if i == self.spaces.len() { self.spaces.push(s) } else { self.spaces[i] = s }
         Some(i as u32)
@@ -254,6 +256,7 @@ impl Machine for Cpu3 {
             // GS è di Windows (`TEB`); il kernel non lo usa.
             asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
             idt::set_rsp0(DATA + 4096);
+            crate::spectre::enter(sp.id);
             crate::unimem::away();
             idt::load_table(TABLE);
             linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64), &mut cpu.fpu);
@@ -303,7 +306,7 @@ static PROVE: [(&[u8], &[u8], i32); 4] = [
 fn giro(m: &mut Cpu3, files: &mut Tree, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, max: usize) -> Result<(Vec<u8>, Vec<u8>, i32), i64> {
     let cwd = files.dirs("/x")?;
     let mono = || crate::timer::now_us() * 1000;
-    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None };
+    let mut w = World { files, mono: &mono, real: 1_700_000_001_000_000_000, random: &mut crate::rng::u64, cores: 1, ram_mb: 256, net: None, audio: None };
     let exe = alloc::string::String::from_utf8_lossy(&args[0]).into_owned();
     let mut s = Session::start(m, &mut w, &exe, args, env, cwd, None)?;
     s.limit(max);
@@ -343,19 +346,18 @@ pub fn selftest() -> bool {
     ok && after == before
 }
 
-/// Prova in QEMU con programmi Windows veri, che non stanno nel repo (`scripts/test-win.sh`): la cartella `WIN_PROVA`
-/// ha `a.exe.gz`, `b.exe.gz`, `c.exe.gz`, un file `dati` e `righe`, un comando per riga.
+/// Prova in QEMU con programmi Windows veri, che non stanno nel repo (`scripts/test-win.sh`): i file di una
+/// cartella, e `righe`, un comando per riga.
 #[cfg(feature = "win-test")]
 pub fn prova_win() {
-    macro_rules! file { ($n:literal) => { include_bytes!(concat!(env!("WIN_PROVA"), "/", $n)).as_slice() }; }
-    let Some(m) = machine() else { return };
+    let (Some(m), Some((_, righe))) = (machine(), crate::fwcfg::file("righe").pop()) else { return };
     let mut files = Tree::default();
-    let _ = (files.dirs("/tmp"), files.put("/x/dati", What::File, file!("dati").to_vec(), false));
-    for (n, b) in [("a", file!("a.exe.gz")), ("b", file!("b.exe.gz")), ("c", file!("c.exe.gz"))] {
-        let _ = files.put(&alloc::format!("/x/{n}.exe"), What::File, web::inflate::gzip_decompress(b, 32 << 20).unwrap_or_default(), true);
+    let _ = files.dirs("/tmp");
+    for (n, b) in crate::fwcfg::file("x/") {
+        let _ = files.put(&alloc::format!("/x/{n}"), What::File, b, true);
     }
     let (before, free) = (crate::mem::frames_out(), crate::mem::frames_free());
-    for l in core::str::from_utf8(file!("righe")).unwrap_or("").lines() {
+    for l in alloc::string::String::from_utf8_lossy(&righe).lines() {
         let t = crate::timer::now_us();
         let args = l.split(' ').enumerate().map(|(i, a)| if i == 0 { alloc::format!("/x/{a}").into_bytes() } else { a.replace('~', " ").into_bytes() }).collect();
         let r = giro(m, &mut files, args, alloc::vec![b"PATH=/bin".to_vec(), b"HOME=/tmp".to_vec()], free / 4 * 3);

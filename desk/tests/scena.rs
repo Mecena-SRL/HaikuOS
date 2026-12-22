@@ -19,7 +19,11 @@ impl Caso {
 const TASTI: [Key; 15] = [Key::Enter, Key::Esc, Key::Tab, Key::Backspace, Key::Delete, Key::Up, Key::Down, Key::Left, Key::Right, Key::Home, Key::End, Key::PgUp, Key::PgDn, Key::Menu, Key::F(9)];
 const VISTE: [Overlay; 7] = [Overlay::None, Overlay::Indice, Overlay::Control, Overlay::Notifications, Overlay::Mission, Overlay::Switcher, Overlay::Launcher];
 
+/// Una scrivania per volta: la lingua è una sola per tutte, e a caso si può arrivare a cambiarla.
+static UNA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn prova(semi: core::ops::Range<u64>, (w, h, s): (i32, i32, i32), ingressi: Ingressi) {
+    let _una = UNA.lock().unwrap_or_else(|e| e.into_inner());
     for seme in semi {
         let mut c = Caso(seme * 0x9E37_79B9 + 1);
         let mut d = Desk::new(w, h, s);
@@ -45,22 +49,38 @@ fn prova(semi: core::ops::Range<u64>, (w, h, s): (i32, i32, i32), ingressi: Ingr
                     d.event(Event::Key(k, Mods { shift: m == 1, alt: m == 2, ctrl: m == 3, sup: m == 4 }));
                 }
                 75..=90 => ora += [33, 400, 1500][c.n(3) as usize],
-                91..=97 => {
+                91..=95 => {
                     let k = ALL_APPS[c.n(ALL_APPS.len() as i32) as usize];
                     if k != AppKind::Camera {
                         d.open(k, None);
                     }
                 }
+                96 if c.n(2) == 0 => {
+                    // Sullo schermo ha disegnato qualcun altro.
+                    a.fill(passo | 0xFF00_0000);
+                    d.invalidate();
+                }
+                // Una memoria nuova.
+                96 => a.fill(0),
+                97 => {
+                    // La lente si accende e si spegne.
+                    d.lente = 8;
+                    d.frame(&mut a, w as usize);
+                    d.lente = 4;
+                }
                 _ => d.show(VISTE[c.n(7) as usize]),
             }
-            // Come fa il kernel: dopo gli eventi il tempo, poi il fotogramma.
-            ora += 16;
-            d.tick(ora);
-            d.frame(&mut a, w as usize);
+            // Come fa il kernel: dopo gli eventi il tempo, poi il fotogramma. Due giri, perché un'app può cambiare disegnandosi.
+            for _ in 0..2 {
+                ora += 16;
+                d.tick(ora);
+                d.frame(&mut a, w as usize);
+            }
             d.draw_scene(&mut b, w as usize);
             d.draw_pointer(&mut b, w as usize);
             let n = a.iter().zip(&b).filter(|(a, b)| a != b).count();
             assert_eq!(n, 0, "seme {seme} passo {passo} evento {e}: pixel rimasti indietro");
+            assert!(a.iter().all(|p| p >> 24 == 255), "seme {seme} passo {passo} evento {e}: pixel non opachi");
         }
     }
 }

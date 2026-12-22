@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Musica isolata: chiede «Musica», poi Album (build/musica-1.png), brani (2), un brano che suona (3), Video (4).
 # Il suono esce dalla scheda (build/musica.wav): il brano, due secondi di pausa, di nuovo il brano. Poi un
-# FLAC a 44,1 kHz aperto dalla ricerca: una nota a 1 kHz. Richiede KERNEL_FEATURES=audio-test.
+# M4A (AAC) a 44,1 kHz aperto dalla ricerca: una nota a 1 kHz. Richiede KERNEL_FEATURES=audio-test.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 rm -f build/musica-qmp.sock build/musica.log
@@ -50,7 +50,7 @@ a, z = runs[-1]
 seg = x[(a + 20) * w : (a + 60) * w]
 f = sum(1 for p, q in zip(seg, seg[1:]) if p < 0 <= q) * hz / len(seg)
 jump = max(abs(p - q) for p, q in zip(seg, seg[1:])) / max(seg)
-print(f"FLAC: {f:.1f} Hz, salto massimo {jump:.3f} del picco")
+print(f"M4A: {f:.1f} Hz, salto massimo {jump:.3f} del picco")
 sys.exit(not (len(runs) == 4 and all(z - a > 60 for a, z in runs[1:]) and abs(f - 1000) < 5 and jump < 0.2))
 P
 [ $? = 0 ] && echo "[ok] Musica suona" || { echo "[ERRORE] Musica"; exit 1; }

@@ -19,8 +19,11 @@ mod boot;
 mod docs;
 mod fs;
 mod mem;
+#[cfg(feature = "win-test")]
+mod fwcfg;
 mod io;
 mod pci;
+mod agpu;
 mod ahci;
 mod timer;
 mod storage;
@@ -32,6 +35,7 @@ mod profile;
 mod blkdev;
 mod nvme;
 mod gpus;
+mod pittore;
 mod vgpu;
 mod igpu;
 mod nvgpu;
@@ -39,6 +43,7 @@ mod fwbox;
 mod ar9271;
 mod iwlwifi;
 mod rtw89;
+mod fibra;
 mod wifi;
 mod btusb;
 mod vnet;
@@ -56,6 +61,7 @@ mod trama_net;
 mod usbnet;
 mod usb11;
 mod usbbus;
+mod usbradio;
 mod usbhid;
 mod usbsnd;
 mod usbatom;
@@ -74,11 +80,13 @@ mod simd;
 mod smp;
 mod snd;
 mod synth;
+mod system;
 mod cpumk;
 mod elastic;
 mod user;
 mod unimem;
 mod kpti;
+mod spectre;
 mod linux;
 mod linuxnet;
 mod mkbell;
@@ -114,7 +122,7 @@ fn splash(f: &fb::Fb, pct: i32, what: &str) {
     f.flush();
 }
 
-/// Righe dei driver T2 e NVIDIA sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
+/// Righe del T2 ed errori delle schede video sullo schermo per 10 s: con UEFI è l'unico modo di leggerle.
 fn hw_lines(f: &fb::Fb) {
     use haiku_gui::layout::Rect;
     use haiku_gui::palette::Tok::{T0, T3};
@@ -150,6 +158,9 @@ pub extern "C" fn kmain() -> ! {
         // Prova voluta: lettura da un indirizzo non mappato (oltre 4 GB), deve dare #PF leggibile.
         core::ptr::read_volatile(0x0000_7fff_dead_b000 as *const u64);
     }
+    let s = spectre::init();
+    kprintln!(if s.direct { "[ok] Spectre: salti del kernel protetti dalla CPU" } else { "[ok] Spectre: salti del kernel protetti da retpoline" });
+    kprintln!(if s.ibpb { "[ok] Spectre: barriera tra un programma e l'altro" } else { "[avviso] Spectre: CPU o microcodice senza barriera tra programmi" });
     match paging::harden() {
         Ok(nx) => {
             kprintln!(if nx { "[ok] W^X: codice in sola lettura, dati non eseguibili (NX)" } else { "[ok] W^X: codice in sola lettura (CPU senza NX: dati eseguibili)" });
@@ -233,14 +244,25 @@ pub extern "C" fn kmain() -> ! {
             Some(false) => "[ok] memoria unificata: 3 MB in RAM, niente VRAM libera ne' disco di scambio dove mandarne\n",
             None => "[ERRORE] memoria unificata\n",
         });
+        #[cfg(feature = "prova-nmi")]
+        for _ in 0..10 {
+            // Oltre 8 core QEMU ne ha più di quanti ne abbia il PC che lo ospita: bastano meno giri.
+            let (n, ms) = unimem::storm(cores, if cores <= 8 { 10_000 } else { 2048 / cores as usize });
+            console::puts(&alloc::format!("[ok] avvisi tra core: {n} in {ms} ms\n"));
+        }
     } else {
         kprintln!("[avviso] memoria unificata spenta: le app stanno nel heap");
     }
     nic::start_core(cores);
     // Microkernel CPU e federazione: prima delle app, che prendono i core da qui (docs/cpu-microkernel.md).
     cpumk::init(cores);
-    // Monolite: quote per app sulle risorse vere. VRAM: misurata dalla scheda (NVIDIA o VBE), se no il framebuffer.
-    let vram_kb = match nvgpu::vram_kb().or_else(fb::vram_kb) {
+    #[cfg(feature = "audio-test")]
+    if cores > 1 {
+        snd::cook_selftest();
+        snd::live_selftest();
+    }
+    // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
+    let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
         Some(k) => {
             console::puts("[ok] VRAM misurata: ");
             console::put_dec(k >> 10);
@@ -282,6 +304,7 @@ pub extern "C" fn kmain() -> ! {
         Some((false, ..)) => console::puts("[ERRORE] app in ring 3\n"),
         None => console::puts("[avviso] ring 3 non attivo (W^X spento)\n"),
     }
+    console::puts(if user::spectre_selftest() { "[ok] Spectre: barriera a ogni cambio di programma\n" } else { "[ERRORE] Spectre: barriera a ogni cambio di programma\n" });
     if kpti::on() {
         match user::kpti_selftest() {
             Some((n, k)) => {
@@ -387,6 +410,22 @@ pub extern "C" fn kmain() -> ! {
             None => console::puts("[ERRORE] monolite dall'uso\n"),
         }
     }
+    // I thread in corso cambiano processore da soli, a seconda di guasti e carichi.
+    cpumk::flow_selftest();
+    // Un'app della scrivania, dalla stessa strada: gira dove dice l'organizzatore, non più qui.
+    match user::ready().then(user::iso_selftest) {
+        Some(Ok(((p, c), to))) => {
+            console::puts(&alloc::format!("[cpu] ok: app isolata della scrivania sul core {c}, ferma lascia il core"));
+            console::puts(&to.map_or(alloc::string::String::from("\n"), |(_, n)| alloc::format!("; processore {p} guasto, riprende sul core {n}\n")));
+        }
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: app isolata della scrivania, {e}\n")),
+        None => {}
+    }
+    match user::ready().then(user::fili_selftest) {
+        Some(Ok((n, one, all))) => console::puts(&alloc::format!("[cpu] ok: thread chiesti da un'app: {n} hanno lavorato, {} ms invece di {}, chiusi con lei\n", all / 1000, one / 1000)),
+        Some(Err(e)) => console::puts(&alloc::format!("[cpu] ERRORE: thread chiesti da un'app, {e}\n")),
+        None => {}
+    }
     let cpu_mhz = boot.cpu_mhz;
     console::puts("[ok] frame ");
     console::put_dec(FRAME_US);
@@ -427,6 +466,7 @@ pub extern "C" fn kmain() -> ! {
     });
     // File system di sistema: dopo i driver, così i dischi AHCI/NVMe possono registrarsi.
     kfs::boot();
+    system::check();
     unimem::load();
     // Preferenze salvate (Impostazioni) con il contatore di avvii: lette, incrementate, riscritte.
     let mut prefs_buf = [0u8; PREFS_LEN];
@@ -481,9 +521,20 @@ pub extern "C" fn kmain() -> ! {
             kprintln!("[ok] framebuffer VBE con desktop");
             #[cfg(feature = "prova-s3")]
             {
+                #[cfg(feature = "radio-test")]
+                wifi::test_s3(true);
                 console::puts("[acpi] sospensione S3\n");
-                console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                let before = cpumk::s3_begin();
+                let sleep = || console::puts(if acpi::suspend() { "[acpi] risveglio da S3\n" } else { "[ERRORE] sospensione S3\n" });
+                #[cfg(feature = "audio-test")]
+                snd::across_s3(sleep);
+                #[cfg(not(feature = "audio-test"))]
+                sleep();
                 console::puts(if smp::selftest(cores) { "[acpi] core secondari ripartiti\n" } else { "[ERRORE] core secondari dopo S3\n" });
+                console::puts(if cpumk::s3_end(before) { "[acpi] thread di app in corso ripresi dopo S3\n" } else { "[ERRORE] thread di app dopo S3\n" });
+                console::puts(if nic::core_alive() { "[acpi] rete ripartita sul suo core\n" } else { "[ERRORE] rete dopo S3\n" });
+                #[cfg(feature = "radio-test")]
+                wifi::test_s3(false);
                 #[cfg(feature = "audio-test")]
                 snd::selftest();
                 acpi::poweroff();
@@ -563,6 +614,7 @@ pub extern "C" fn kmain() -> ! {
             loop {
                 shell.tick((timer::now_us() / 1000) as u32);
                 nic::poll_all();
+                cpumk::organize();
                 unimem::idle();
                 if shell.fs_dirty {
                     shell.fs_dirty = false;

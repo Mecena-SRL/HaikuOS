@@ -38,6 +38,7 @@ pub const MANUALS: &[(&str, &str)] = &[
     ("musica", include_str!("../../../docs/manuali/musica.md")),
     ("diapason", include_str!("../../../docs/manuali/diapason.md")),
     ("moviola", include_str!("../../../docs/manuali/moviola.md")),
+    ("proiettore", include_str!("../../../docs/manuali/proiettore.md")),
     ("prisma", include_str!("../../../docs/manuali/prisma.md")),
     ("mcp", include_str!("../../../docs/manuali/mcp.md")),
     ("README", include_str!("../../../docs/manuali/README.md")),

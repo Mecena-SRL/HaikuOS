@@ -2,7 +2,7 @@
 //! dispositivo xHCI (`Port`, che implementa `haiku_usb::pipe::Pipes`). Scoperta, piano, mass
 //! storage e registro sono nel crate `haiku-usb`. `usbhid.rs` chiama `plan` per ogni dispositivo:
 //! tastiera e mouse boot partono solo se il piano li dà completi; mass storage e grezzo li attiva
-//! `activate`. Gli hub li apre `usbhid.rs` prima del piano (`haiku-usbhost`).
+//! `activate`. Gli hub li tiene `usbhid.rs`.
 use alloc::boxed::Box;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +35,7 @@ pub const AVAILABLE: &[AtomId] = &[
     AtomId::Scsi,
     AtomId::Video,
     AtomId::Raw,
+    AtomId::Hub,
 ];
 
 /// Spazio per i dati bulk nella memoria del dispositivo (da `DEV_BUF` all'anello di EP0).
@@ -58,6 +59,13 @@ pub struct Port<'a> {
 
 fn dci(ep: u8) -> u32 {
     2 * (ep & 0xF) as u32 + (ep >> 7) as u32
+}
+
+impl<'a> Port<'a> {
+    /// Solo le richieste di controllo (schede di rete: i dati li muove `usbnet.rs`).
+    pub fn control(hc: &'a mut Hc, d: &'a mut Dev) -> Port<'a> {
+        Port { hc, d, eps: [None, None] }
+    }
 }
 
 impl Port<'_> {
@@ -157,6 +165,11 @@ pub fn plan(hc: &mut Hc, d: &mut Dev) -> Option<(Box<Found>, Plan)> {
 /// Il piano ha una tastiera o un mouse boot completi.
 pub fn has_boot_hid(plan: &Plan) -> bool {
     plan.ready().any(|u| matches!(u.class_atom(), Some(AtomId::HidBootKeyboard | AtomId::HidBootMouse)))
+}
+
+/// Il piano è di un hub: endpoint interrupt che dice quali porte sono cambiate.
+pub fn hub(plan: &Plan) -> Option<haiku_usb::desc::Endpoint> {
+    plan.ready().find(|u| u.class_atom() == Some(AtomId::Hub)).and_then(|u| u.ep(AtomId::InterruptIn))
 }
 
 /// Il piano ha una funzione video (la configura `uvc.rs`, con il suo parser).

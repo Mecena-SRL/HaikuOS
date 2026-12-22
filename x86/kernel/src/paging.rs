@@ -13,8 +13,9 @@ const W: u64 = 2;
 const PS: u64 = 0x80;
 const NX: u64 = 1 << 63;
 const MB2: u64 = 2 << 20;
-/// Pagine da 4 KB per i primi 32 MB: copre l'immagine del kernel con bss (oggi ~16 MB).
-const NPT: usize = 16;
+/// Pagine da 4 KB per i primi 44 MB: copre l'immagine del kernel con bss (oggi ~33 MB). Il file non passa i 30
+/// (`mkimage.py`), e da 44 in su la ISO tiene il suo caricatore.
+const NPT: usize = 22;
 
 #[repr(C, align(4096))]
 struct Table([u64; 512]);
@@ -22,7 +23,7 @@ struct Table([u64; 512]);
 const EMPTY: Table = Table([0; 512]);
 static mut PML4: Table = EMPTY;
 static mut PDPT: Table = EMPTY;
-/// Secondo blocco da 512 GB del kernel (PML4[1] nelle tabelle del kernel): BAR a 512 GB+ (GPU in QEMU/UTM).
+/// Secondo blocco da 512 GB del kernel (PML4[1] nelle tabelle del kernel): framebuffer a 512 GB+ (QEMU/UTM).
 static mut PDPT_HI: Table = EMPTY;
 static mut PD0: Table = EMPTY;
 /// 1..2 e 2..3 GB: finestra MMIO a 32 bit dei PC con tanta RAM (BAR di rete, USB, dischi, ACPI),
@@ -30,11 +31,11 @@ static mut PD0: Table = EMPTY;
 static mut PD12: [Table; 2] = [EMPTY; 2];
 static mut PD3: Table = EMPTY;
 static mut PT: [Table; NPT] = [EMPTY; NPT];
-/// Tabelle per framebuffer e MMIO sopra 4 GB (GPU, T2): 2 GB al massimo.
+/// Tabelle per il framebuffer sopra 4 GB: 2 GB al massimo.
 static mut FBPD: [Table; 2] = [EMPTY; 2];
 static mut FBPD_USED: usize = 0;
 /// Zona delle app (ring 3): PML4[1], 512 GB, solo nelle tabelle di ogni app. Le app sovrascrivono
-/// PML4[1] con la loro zona: il blocco alto del kernel (MMIO) non è visibile alle app.
+/// PML4[1] con la loro zona: il blocco alto del kernel non è visibile alle app.
 const MAX_APPS: usize = haiku_mk::userland::MAX_APPS;
 static mut APML4: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
 static mut AUPDPT: [Table; MAX_APPS] = [EMPTY; MAX_APPS];
@@ -50,6 +51,12 @@ static mut CODE: [Table; 3] = [EMPTY; 3];
 /// Pagine di `CODE` prese.
 static mut CODE_USED: Space<64> = Space::new(512);
 const CODE_BASE: u64 = 0xFFFF_FE80_0000_0000;
+/// Registri dei dispositivi sopra 4 GB (`map_mmio`): PDPT e una tabella da 1 GB. Voce 508 della PML4,
+/// uguale in quelle delle app: i driver lavorano anche negli interrupt.
+static mut REGS: [Table; 2] = [EMPTY; 2];
+/// Pagine da 2 MB di `REGS` prese.
+static mut REGS_USED: usize = 0;
+const REGS_BASE: u64 = 0xFFFF_FE00_0000_0000;
 static mut ACTIVE_NX: Option<u64> = None;
 const U: u64 = 4;
 /// Inizio della zona delle app.
@@ -75,7 +82,7 @@ pub fn harden() -> Result<bool, &'static str> {
     let (text_end, ro_end, img_end) =
         unsafe { (&__text_end as *const u8 as u64, &__rodata_end as *const u8 as u64, &__stack_top as *const u8 as u64) };
     if img_end > NPT as u64 * MB2 {
-        return Err("immagine del kernel oltre 32 MB");
+        return Err("immagine del kernel oltre 44 MB");
     }
     // CPUID 0x80000001, EDX bit 20: NX disponibile.
     let has_nx = core::arch::x86_64::__cpuid(0x8000_0001).edx & (1 << 20) != 0;
@@ -110,6 +117,9 @@ pub fn harden() -> Result<bool, &'static str> {
         pml4.0[509] = &code[0] as *const Table as u64 | P | W;
         code[0].0[0] = &code[1] as *const Table as u64 | P | W;
         code[1].0[0] = &code[2] as *const Table as u64 | P | W;
+        let regs = &mut *addr_of_mut!(REGS);
+        pml4.0[508] = &regs[0] as *const Table as u64 | P | W;
+        regs[0].0[0] = &regs[1] as *const Table as u64 | P | W;
         if has_nx {
             // EFER.NXE (bit 11), prima di usare tabelle con il bit 63.
             let (lo, hi): (u32, u32);
@@ -315,20 +325,36 @@ pub fn pat_wc() {
 /// verso lo schermo vanno 10-20 volte più veloci che non in cache disattivata (PC veri). Dopo `harden`.
 pub fn map_fb(base: u64, len: u64) -> bool {
     pat_wc();
-    map(base, len, PWT)
+    map(base, len)
 }
 
-/// Mappa registri MMIO sopra 4 GB (BAR del T2, della GPU) con cache disattivata. Dopo `harden`.
-pub fn map_mmio(base: u64, len: u64) -> bool {
-    map(base, len, PCD | PWT)
+/// Mappa registri che stanno sopra 4 GB, ovunque siano, a cache disattivata, e dice dove si vedono.
+/// Dopo `harden`, prima di `smp::start`.
+pub fn map_mmio(base: u64, len: u64) -> Option<usize> {
+    let start = base & !(MB2 - 1);
+    let n = (base.checked_add(len)? - start).div_ceil(MB2) as usize;
+    // SAFETY: un solo core; tabella del kernel, le voci già date non cambiano.
+    unsafe {
+        let bits = P | W | PS | PCD | PWT | nx()?;
+        let (pd, used) = (&mut (*addr_of_mut!(REGS))[1].0, &mut *addr_of_mut!(REGS_USED));
+        let page = |k: usize| start + k as u64 * MB2 | bits;
+        // Chi chiede di nuovo la stessa zona riceve lo stesso posto.
+        let at = (0..*used).find(|&i| (0..n).all(|k| pd.get(i + k).is_some_and(|e| *e & !(1 << 5 | 1 << 6) == page(k)))).unwrap_or(*used);
+        for (k, e) in pd.get_mut(at..at + n)?.iter_mut().enumerate() {
+            *e = page(k);
+        }
+        *used = (*used).max(at + n);
+        asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));
+        Some((REGS_BASE + at as u64 * MB2 + (base - start)) as usize)
+    }
 }
 
 const PWT: u64 = 1 << 3;
 const PCD: u64 = 1 << 4;
 
-/// Mappa `[base, base+len)` a pagine da 2 MB con i bit di cache `cache`, in uno dei due blocchi
-/// da 512 GB del kernel (0..512 GB, poi 512..1024 GB).
-fn map(base: u64, len: u64, cache: u64) -> bool {
+/// Mappa `[base, base+len)` a pagine da 2 MB in write-combining, in uno dei due blocchi da 512 GB del
+/// kernel (0..512 GB, poi 512..1024 GB).
+fn map(base: u64, len: u64) -> bool {
     // SAFETY: un solo core (prima di `smp::start`); tabelle del kernel, identità fisico = virtuale.
     unsafe {
         let Some(nx) = *addr_of_mut!(ACTIVE_NX) else { return false };
@@ -342,8 +368,6 @@ fn map(base: u64, len: u64, cache: u64) -> bool {
             (*addr_of_mut!(PML4)).0[1] = pdpt as *const Table as u64 | P | W;
         }
         let fbpd = &mut *addr_of_mut!(FBPD);
-        // Tabelle già date restano date: ogni chiamata ripartiva da 0 e due zone in GB diversi
-        // (schermo e BAR del T2 o della GPU) finivano nella stessa tabella, una sopra l'altra.
         let used = &mut *addr_of_mut!(FBPD_USED);
         let mut a = start;
         while a < end {
@@ -358,7 +382,7 @@ fn map(base: u64, len: u64, cache: u64) -> bool {
             if !hi && gb == 0 && i < NPT {
                 return false; // dentro l'immagine del kernel
             }
-            (*pd).0[i] = a | P | W | PS | cache | nx;
+            (*pd).0[i] = a | P | W | PS | PWT | nx;
             a += MB2;
         }
         asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack));

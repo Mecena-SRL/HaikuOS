@@ -1,0 +1,6 @@
+Tabelle numeriche di AAC (prisma/src/audio/aac.rs): codici Huffman dei dodici libri e larghezze
+delle bande dei fattori di scala (ISO/IEC 14496-3, prospetti 4.A.1-4.A.11 e 4.110). Sono i numeri
+normativi dello standard, ricavati in modo programmatico dalle tabelle del decoder
+symphonia-codec-aac 0.5.4 (Project Symphonia, MPL-2.0, https://github.com/pdeljanov/Symphonia):
+del crate si usano soltanto questi valori, non il codice. Il decoder è scritto da zero e
+confrontato con ffmpeg: al massimo un'unità di differenza a 16 bit.

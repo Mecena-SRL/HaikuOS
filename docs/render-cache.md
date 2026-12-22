@@ -19,8 +19,9 @@ Il primo disegno della scrivania è quasi tutto **sfondo** (procedurale, per pix
 - **In memoria**, come prima: sfondo, miniature, glifi e icone si generano una volta e restano in cache.
 - **Su disco**, nuovo (`desk/src/rcache.rs`): sfondo e miniature generate diventano il file `/sistema/cache-disegni` su Kintsugi. All'avvio il kernel lo ricarica; quando si genera qualcosa di nuovo lo riscrive (al massimo ogni 5 s).
 - **Compressione senza perdite:** righe RLE, con o senza differenza dalla riga sopra (si sceglie la più corta). Sfondo 1280×800: 4 MB grezzi, circa 200 KB nel file. Pixel identici, provato dai test.
-- **Validità:** il file porta l'impronta del codice di disegno (`art.rs`, `geom.rs`, `paint.rs`, calcolata da `build.rs`). Se il codice cambia, il file vecchio viene ignorato e i disegni si rigenerano. Una miniatura vale solo se il suo file genera ancora la stessa immagine.
-- Le istantanee dello schermo non vanno nella cache: non si possono rigenerare.
+- **Validità:** il file porta l'impronta del codice di disegno (`art.rs` e, in `hdraw/`, `geom.rs`, `px.rs`, `riga.rs`, `tela.rs`; la calcola `desk/build.rs`). Se il codice cambia, il file vecchio viene ignorato e i disegni si rigenerano. Una miniatura vale solo se il suo file genera ancora la stessa immagine.
+- Le istantanee dello schermo non vanno nella cache: non si possono rigenerare. Nemmeno le miniature ridotte da un'altra: si rifanno in un attimo.
+- **Quante:** in memoria restano quelle sullo schermo; le altre, oltre 32 MB, se ne vanno dalla più vecchia (`Thumbs` in `desk/src/app.rs`).
 
 ## 3. Misure in QEMU
 
@@ -54,33 +55,11 @@ Schermate PSP: `/mnt/project-files/render-cache/psp-1-scrivania.png`, `psp-1-fot
 
 ## 4. Solo ciò che cambia
 
-Prima la scrivania si ridisegnava tutta a ogni fotogramma, anche per una lettera. Ora si dipinge due volte, e la prima non tocca i pixel (22/12/2026):
+Le app disegnano sempre tutto da capo; il motore dipinge solo le tessere diverse da prima, su tutti i processori. Come funziona, le regole per chi
+disegna e i tempi stanno in `docs/disegno.md`. Le prove: `hdraw/tests/elenco.rs` (fotogrammi a caso) e `desk/tests/scena.rs` (la scrivania vera).
 
-1. **Impronte** (`desk/src/impronte.rs`). Il disegno parte come sempre, ma ogni primitiva di `Painter` lascia solo un numero nelle tessere da 64 pixel che coprirebbe. Una tessera col numero di prima ha i pixel di prima.
-2. **Pixel** (`Desk::ridisegna`). Si dipingono davvero solo le zone cambiate, al massimo quattro. Il vetro guarda ciò che ha sotto: se ne cambia un pezzo si rifà intero.
-
-Le app non dichiarano niente e disegnano sempre tutto da capo. Regole per chi tocca `Painter`:
-
-- una primitiva nuova chiama `nota` con tutto ciò che cambia i suoi pixel, e se risponde vero non disegna;
-- chi legge i pixel già disegnati chiama prima `guarda`;
-- `Desk::frame` vuole lo stesso buffer dell'altra volta: per un altro, o se ci ha disegnato qualcun altro, prima `invalidate`.
-
-Il foglio davanti copre ciò che ha dietro: lì non si dipinge (`Desk::coperto`). Il puntatore si disegna una volta per forma e poi si posa.
-
-Misure nel kernel in QEMU, CPU fissata a 250 milioni di istruzioni al secondo, millisecondi per fotogramma:
-
-| | 1280×800 prima | adesso | 480×272 prima | adesso |
-|---|---|---|---|---|
-| Finestra trascinata | 202 | 38 | a schermo intero | |
-| Puntatore che accende un controllo | 213 | 6 | 62 | 2 |
-| Una lettera in Cerca | 234 | 6-14 | 60 | 3-8 |
-| Riaprire un'app (media di 9) | 208 | 39 | 57 | 13 |
-
-Sull'host (un core): trascinare costa 1,4 ms a 1280×800 e 4,3 a 2560×1600 (prima 12 e 48), una lettera 0,5 e 0,7; se non è cambiato niente 0,2 ms.
-
-La prova è `desk/tests/scena.rs`: eventi a caso su computer, tablet, tastierino e terminale, e dopo ogni fotogramma lo schermo deve essere uguale a quello ridisegnato tutto da capo.
-
-Ogni finestra in un suo strato qui non serve più: il contenuto è il 10-15% del costo di un trascinamento. Tornerà utile quando gli strati li comporrà la scheda video.
+Prima della #1160 si ridisegnava tutto anche per una lettera: a 1280×800, con la CPU fissata a 250 milioni di istruzioni al secondo, trascinare una finestra
+costava 202 ms a fotogramma e una lettera 234. Adesso 36 e 11.
 
 ## 5. Cosa resta da fare
 

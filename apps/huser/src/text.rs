@@ -17,7 +17,7 @@ pub fn font(s: &mut State, l: &[u8; 92]) -> Gdi {
 }
 
 /// Il carattere scelto in un contesto, alla misura dei suoi punti.
-fn face(s: &mut State, h: usize) -> Option<(Face, i32)> {
+pub fn face(s: &mut State, h: usize) -> Option<(Face, i32)> {
     let d = s.dcs.get(h)?;
     let (k, extra) = (d.len(1024), d.a.extra);
     let f = match s.gdi.get(d.a.font) {
@@ -37,9 +37,9 @@ pub fn width(s: &mut State, f: &Face, t: &[u16], extra: i32) -> i32 {
 }
 
 /// Scrive `t` con la linea di base in (x, y), punti della superficie; `dx`: quanto avanza ogni pezzo di UTF-16.
-fn run(s: &mut State, j: &Job, f: &Face, c: u32, mut x: i32, y: i32, t: &[u16], extra: i32, dx: Option<&[i32]>) -> i32 {
+fn run(s: &mut State, j: &Job, f: &Face, c: u32, mut x: i32, y: i32, t: &[u32], extra: i32, dx: Option<&[i32]>) -> i32 {
     let (ink, from, mut i) = (Ink::Solid(c), x, 0);
-    for c in chars(t) {
+    for &c in t {
         let g = s.fonts.glyph(f, c);
         if g.mask.w > 0 {
             j.pen().mask(&g.mask, x, y, &ink);
@@ -169,7 +169,7 @@ pub unsafe fn draw(h: usize, text: &[u16], r: &mut Rect, how: u32, tab: i32) -> 
                 if k > 0 {
                     x += tab - (x - from) % tab;
                 }
-                x += run(s, &j, &f, fg, x, y + f.asc, part, 0, None);
+                x += run(s, &j, &f, fg, x, y + f.asc, &chars(part).collect::<Vec<u32>>(), 0, None);
             }
             if let Some(m) = mark.filter(|&m| m >= a && m < b && how & 0x10_0000 == 0) {
                 let at = from + width(s, &f, &t[a..m], 0);
@@ -190,6 +190,24 @@ fn metrics(s: &mut State, f: &Face) -> ([i32; 11], u8) {
     ([f.asc + f.desc, f.asc, f.desc, inner, 0, ave, max, if f.bold { 700 } else { 400 }, 0, 96, 96], if f.file == 1 { 0x36 } else { 0x27 })
 }
 
+unsafe fn outline(h: usize, n: u32, to: *mut u8, wide: bool) -> u32 {
+    // Le misure del testo, poi quelle del disegno: salita, discesa, altezza, spessore e posto delle righe.
+    let (size, base) = (232, if wide { 60 } else { 56 });
+    if to.is_null() || n < size { return if to.is_null() { size } else { 0 }; }
+    core::ptr::write_bytes(to, 0, size as usize);
+    *(to as *mut u32) = size;
+    if wide { GetTextMetricsW(h, to.add(4)) } else { GetTextMetricsA(h, to.add(4)) };
+    let m = |i: usize| *(to.add(4 + 4 * i) as *const i32);
+    let (tall, up, down) = (m(0), m(1), m(2));
+    let put = |i: usize, v: i32| *(to.add(4 + base + 4 * i) as *mut i32) = v;
+    // Pendenza, quadrato, salita, discesa, maiuscole, minuscole, riquadro, di nuovo salita e discesa, il più piccolo; barrato e
+    // sottolineato: spessore e posto.
+    let thin = (tall / 16).max(1);
+    let em = st(|s| face(s, h).map_or(tall, |(f, _)| s.fonts.upem(&f)));
+    for (i, v) in [(5, 1), (8, em), (9, up), (10, -down), (12, up * 7 / 10), (13, up / 2), (15, up), (16, m(6)), (17, -down), (18, up), (19, -down), (21, 8), (30, thin), (31, up / 3), (32, thin), (33, -(down / 2).max(1))] { put(i, v); }
+    size
+}
+
 unsafe fn text_metrics<C: Copy>(h: usize, to: *mut u8, cs: [C; 4]) -> i32 {
     st(|s| {
         let Some((f, _)) = face(s, h) else { return 0 };
@@ -203,7 +221,7 @@ unsafe fn text_metrics<C: Copy>(h: usize, to: *mut u8, cs: [C; 4]) -> i32 {
     })
 }
 
-unsafe fn log_a(p: *const u8) -> [u8; 92] {
+pub unsafe fn log_a(p: *const u8) -> [u8; 92] {
     let mut l = [0; 92];
     core::ptr::copy_nonoverlapping(p, l.as_mut_ptr(), 28);
     for (i, c) in wide_ptr(p.add(28)).into_iter().take(31).enumerate() {
@@ -225,7 +243,16 @@ unsafe fn text_a(p: *const u8, n: i32) -> Vec<u16> {
     v
 }
 
+/// I caratteri che si possono scegliere, coi nomi che i programmi conoscono, e che forma hanno (1: largo fisso).
+pub const FAMILIES: [(&str, u8); 6] = [("Segoe UI", 0x22), ("Arial", 0x22), ("Consolas", 0x31), ("Courier New", 0x31), ("Times New Roman", 0x12), ("Comic Sans MS", 0x42)];
+
 w! {
+    fn GrayStringW(d: usize, _b: usize, f: usize, p: isize, n: i32, x: i32, y: i32, w: i32, t: i32) -> i32 {
+        let old = dc::SetTextColor(d, dc::GetSysColor(17));
+        let r = if f != 0 { core::mem::transmute::<usize, extern "system" fn(usize, isize, i32) -> i32>(f)(d, p, n) } else { draw(d, if n == 0 { units(p as *const u16) } else { core::slice::from_raw_parts(p as *const u16, n as usize) }, &mut Rect::size(w.max(1), t.max(1)).at(x, y), 0x900, 8) };
+        dc::SetTextColor(d, old);
+        r
+    }
     fn CreateFontIndirectW(l: *const [u8; 92]) -> usize { let l = *l; st(|s| { let f = font(s, &l); s.gdi.add(f) }) }
     fn CreateFontIndirectA(l: *const u8) -> usize { CreateFontIndirectW(&log_a(l)) }
     fn CreateFontIndirectExW(l: *const [u8; 92]) -> usize { CreateFontIndirectW(l) }
@@ -299,9 +326,61 @@ w! {
         st(|s| face(s, h).map_or(0, |(f, _)| { (a..=b.min(a.saturating_add(0xFFFF))).for_each(|c| *to.add((c - a) as usize) = [0, s.fonts.adv(&f, c), 0]); 1 }))
     }
     fn GetCharABCWidthsA(h: usize, a: u32, b: u32, to: *mut [i32; 3]) -> i32 { GetCharABCWidthsW(h, a, b, to) }
+    fn GetCharABCWidthsFloatW(h: usize, a: u32, b: u32, to: *mut [f32; 3]) -> i32 {
+        st(|s| face(s, h).map_or(0, |(f, _)| { (a..=b.min(a.saturating_add(0xFFFF))).for_each(|c| *to.add((c - a) as usize) = [0.0, s.fonts.adv(&f, c) as f32, 0.0]); 1 }))
+    }
+    fn GetCharABCWidthsFloatA(h: usize, a: u32, b: u32, to: *mut [f32; 3]) -> i32 { GetCharABCWidthsFloatW(h, a, b, to) }
+    fn GetTextExtentExPointA(h: usize, t: *const u8, n: i32, max: i32, fit: *mut i32, dx: *mut i32, to: *mut (i32, i32)) -> i32 {
+        // Di un testo stretto contano i byte: ogni lettera li tiene tutti, il suo passo è sull'ultimo.
+        let b = slice(t, n);
+        let v = text_a(t, n.max(0));
+        let mut d = Vec::from_iter(core::iter::repeat_n(0, v.len()));
+        let mut k = 0;
+        let r = GetTextExtentExPointW(h, v.as_ptr(), v.len() as i32, max, if fit.is_null() { fit } else { &mut k }, d.as_mut_ptr(), to);
+        let (mut at, mut n) = (0, 0);
+        for c in String::from_utf8_lossy(b).chars() {
+            if !fit.is_null() && at >= k as usize { break; }
+            at += c.len_utf16();
+            for _ in 0..c.len_utf8().min(b.len() - n) {
+                if !dx.is_null() { *dx.add(n) = d[(at - 1).min(d.len() - 1)]; }
+                n += 1;
+            }
+        }
+        if !fit.is_null() { *fit = n as i32; }
+        r
+    }
+    /// `OUTLINETEXTMETRIC`: i numeri, senza i nomi in fondo.
+    fn GetOutlineTextMetricsW(h: usize, n: u32, to: *mut u8) -> u32 { outline(h, n, to, true) }
+    fn GetOutlineTextMetricsA(h: usize, n: u32, to: *mut u8) -> u32 { outline(h, n, to, false) }
+    /// `GCP_RESULTS`: ogni lettera al suo posto, nell'ordine in cui è scritta.
+    fn GetCharacterPlacementW(h: usize, t: *const u16, n: i32, _max: i32, r: *mut u8, _how: u32) -> u32 {
+        let t = slice(t, n);
+        let room = (*(r.add(56) as *const u32) as usize).min(t.len());
+        let field = |i: usize| *(r.add(8 * i) as *const *mut u8);
+        let (mut z, mut d) = ((0, 0), Vec::from_iter(core::iter::repeat_n(0i32, t.len())));
+        GetTextExtentExPointW(h, t.as_ptr(), t.len() as i32, 0, core::ptr::null_mut(), d.as_mut_ptr(), &mut z);
+        let mut x = 0;
+        for i in 0..room {
+            // Testo, ordine, passi, posti, genere, lettere: chi non serve è nullo.
+            if !field(1).is_null() { *(field(1) as *mut u16).add(i) = t[i]; }
+            if !field(2).is_null() { *(field(2) as *mut u32).add(i) = i as u32; }
+            if !field(3).is_null() { *(field(3) as *mut i32).add(i) = d[i] - x; }
+            if !field(4).is_null() { *(field(4) as *mut i32).add(i) = x; }
+            if !field(5).is_null() { *field(5).add(i) = 1; }
+            if !field(6).is_null() { *(field(6) as *mut u16).add(i) = t[i]; }
+            x = d[i];
+        }
+        *(r.add(56) as *mut u32) = room as u32;
+        *(r.add(60) as *mut i32) = room as i32;
+        z.0 as u32 & 0xFFFF | (z.1 as u32) << 16
+    }
+    /// `CHARSETINFO` di un insieme di lettere: da noi un testo stretto è sempre UTF-8.
+    fn TranslateCharsetInfo(what: usize, to: *mut [u32; 8], how: u32) -> i32 {
+        *to = [if how == 1 { what as u32 } else { 0 }, 65001, 0, 0, 0, 0, 1, 0];
+        1
+    }
     fn GetFontUnicodeRanges(_h: usize, _p: *mut u8) -> u32 { 0 }
     fn GetTextCharset(_h: usize) -> i32 { 0 }
-    fn GetFontData(_h: usize, _t: u32, _o: u32, _b: *mut u8, _n: u32) -> u32 { !0 }
     fn GetKerningPairsW(_h: usize, _n: u32, _p: *mut u8) -> u32 { 0 }
     fn AddFontResourceExW(_p: *const u16, _f: u32, _r: usize) -> i32 { 0 }
     fn RemoveFontResourceExW(_p: *const u16, _f: u32, _r: usize) -> i32 { 0 }
@@ -319,7 +398,9 @@ w! {
             let p = d.p(p.0, p.1);
             let q = r.as_ref().map(|r| d.r(r.l, r.t, r.r, r.b));
             let dx: Option<Vec<i32>> = dx.map(|v| v.into_iter().map(|v| v * k.abs() / 1024).collect());
-            let w = dx.as_ref().map_or_else(|| width(s, &f, t, e), |d| d.iter().sum());
+            // `ETO_GLYPH_INDEX`: non lettere, ma i numeri dei loro disegni.
+            let t: Vec<u32> = if how & 0x10 != 0 { t.iter().map(|&g| glyph::GID | g as u32).collect() } else { chars(t).collect() };
+            let w: i32 = dx.as_ref().map_or_else(|| t.iter().map(|&c| s.fonts.adv(&f, c) + e).sum(), |d| d.iter().sum());
             let x = match a.align & 6 { 2 => p.0 - w, 6 => p.0 - w / 2, _ => p.0 };
             let base = match a.align & 0x18 { 0x18 => p.1, 8 => p.1 - f.desc, _ => p.1 + f.asc };
             let line = Rect::new(x, base - f.asc, x + w, base + f.desc);
@@ -334,7 +415,7 @@ w! {
             if a.opaque && how & 2 == 0 {
                 j.pen().fill(line.at(j.org.0, j.org.1), &Ink::Solid(a.bg));
             }
-            run(s, &j, &f, a.fg, x + j.org.0, base + j.org.1, t, e, dx.as_deref());
+            run(s, &j, &f, a.fg, x + j.org.0, base + j.org.1, &t, e, dx.as_deref());
             if a.align & 1 != 0 {
                 if let Some(d) = s.dcs.get_mut(h) {
                     d.a.pos.0 += if k == 0 { w } else { w * 1024 / k.abs() };
@@ -367,10 +448,11 @@ w! {
     fn DrawTextExA(h: usize, t: *const u8, n: i32, r: *mut Rect, how: u32, _p: *mut u8) -> i32 { DrawTextA(h, t, n, r, how) }
 
     /// I caratteri che si possono scegliere: i nomi di Windows che hanno un nostro equivalente.
+    fn EnumFontFamiliesW(h: usize, face: *const u16, f: extern "system" fn(*const u8, *const u8, u32, isize) -> i32, arg: isize) -> i32 { let mut l = [0u8; 92]; copy(units(face), l.as_mut_ptr().add(28) as *mut u16, 32); EnumFontFamiliesExW(h, &l, f, arg, 0) }
     fn EnumFontFamiliesExW(_h: usize, l: *const [u8; 92], f: extern "system" fn(*const u8, *const u8, u32, isize) -> i32, arg: isize, _x: u32) -> i32 {
         let want = lower(units(l.cast::<u16>().add(14)));
         let mut r = 1;
-        for (name, pitch) in [("Segoe UI", 0x22u8), ("Arial", 0x22), ("Consolas", 0x31), ("Courier New", 0x31), ("Times New Roman", 0x12), ("Comic Sans MS", 0x42)] {
+        for (name, pitch) in FAMILIES {
             let n: Vec<u16> = name.encode_utf16().collect();
             if !want.is_empty() && want != lower(&n) {
                 continue;
@@ -390,6 +472,10 @@ w! {
             let mut m = [0u8; 104];
             for (k, v) in [16, 13, 3, 3, 0, 7, 14, 400, 0, 96, 96].into_iter().enumerate() {
                 m[4 * k..4 * k + 4].copy_from_slice(&i32::to_le_bytes(v));
+            }
+            // Com'è fatto (dritto, il suo quadrato), e che scritture sa: latino, greco, cirillico.
+            for (o, v) in [(60, 0x40), (64, 2048), (68, 2478), (72, 1000), (76, 0x2000_028F), (92, 0x1F)] {
+                m[o..o + 4].copy_from_slice(&i32::to_le_bytes(v));
             }
             m[55] = pitch & 0xF0 | 6 | (pitch & 3 == 2) as u8;
             r = f(e.as_ptr(), m.as_ptr(), 4, arg);

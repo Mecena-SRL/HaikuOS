@@ -1,10 +1,11 @@
 //! Memoria di un processo Linux: zone (`mmap`, `brk`, stack) e pagine vere solo dove servono. Le pagine
 //! dei file si dividono fra i processi e si copiano alla prima scrittura, come dopo una `fork`.
-use crate::{EACCES, EFAULT, EINVAL, ENOMEM};
+use crate::{EFAULT, EINVAL, ENOMEM};
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 
 pub const PAGE: u64 = 4096;
 pub const R: u8 = 1;
@@ -18,9 +19,10 @@ pub const TOP: u64 = 1 << 40;
 /// Pagine vere al massimo, se chi avvia non dice altro (256 MB).
 pub const MAX_PAGES: usize = 65536;
 
+/// `Cell`: mentre la guardiamo può cambiarla un programma, o più d'uno (`Zone`).
 #[derive(Clone)]
 #[repr(C, align(4096))]
-pub struct Frame(pub [u8; PAGE as usize]);
+pub struct Frame(pub Cell<[u8; PAGE as usize]>);
 
 /// Pagina vera: 4 KB allineati, senza niente attorno, così il sistema può prenderli da una riserva apposta.
 #[derive(Clone)]
@@ -31,7 +33,7 @@ impl Page {
         Self::new([0; PAGE as usize])
     }
     pub fn new(b: [u8; PAGE as usize]) -> Rc<Page> {
-        Rc::new(Page(Box::new(Frame(b))))
+        Rc::new(Page(Box::new(Frame(Cell::new(b)))))
     }
     /// Copia di `p`, se la memoria c'è.
     pub fn prova(p: &Page) -> Option<Rc<Page>> {
@@ -41,6 +43,40 @@ impl Page {
         drop(core::hint::black_box(v));
         Some(Rc::new(p.clone()))
     }
+    /// Copia da o verso la pagina, dal punto `o`: `b` deve starci.
+    pub fn read(&self, o: usize, b: &mut [u8]) {
+        let c: &Cell<[u8]> = &self.0 .0;
+        let c = &c.as_slice_of_cells()[o..o + b.len()];
+        b.iter_mut().zip(c).for_each(|(d, s)| *d = s.get());
+    }
+    pub fn write(&self, o: usize, b: &[u8]) {
+        let c: &Cell<[u8]> = &self.0 .0;
+        b.iter().zip(&c.as_slice_of_cells()[o..o + b.len()]).for_each(|(s, d)| d.set(*s));
+    }
+}
+
+/// Memoria che più programmi vedono insieme, o un file che tengono in memoria: le sue pagine, che nascono quando servono.
+#[derive(Default)]
+pub struct Zone {
+    pages: RefCell<BTreeMap<u64, Rc<Page>>>,
+    /// Le pagine che adesso si eseguono: nessuno può scriverle. Le altre si scrivono, e non si eseguono.
+    code: RefCell<BTreeSet<u64>>,
+    /// Qualcuno ha potuto scriverci.
+    pub wrote: Cell<bool>,
+}
+
+impl Zone {
+    pub fn page(&self, k: u64) -> Option<Rc<Page>> {
+        self.pages.borrow().get(&k).cloned()
+    }
+    /// La pagina `k`, fatta adesso se manca.
+    pub fn born(&self, k: u64, new: impl FnOnce() -> Rc<Page>) -> Rc<Page> {
+        self.pages.borrow_mut().entry(k).or_insert_with(new).clone()
+    }
+    /// Le pagine da `k` in poi.
+    pub fn from(&self, k: u64) -> Vec<(u64, Rc<Page>)> {
+        self.pages.borrow().range(k..).map(|(k, p)| (*k, p.clone())).collect()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +85,8 @@ struct Area {
     prot: u8,
     /// File da cui nascono le pagine che mancano, e quanto togliere all'indirizzo per avere il punto nel file.
     file: Option<(u64, u64)>,
+    /// Parte di una `Zone`: scriverci non fa una copia.
+    shared: bool,
 }
 
 #[derive(Clone, Default)]
@@ -56,8 +94,14 @@ pub struct Mem {
     /// Inizio della zona e fino a dove arriva. Mai sovrapposte.
     areas: BTreeMap<u64, Area>,
     pages: BTreeMap<u64, Rc<Page>>,
+    /// Le zone in comune: dove cominciano, e da che punto.
+    zones: BTreeMap<u64, (Rc<Zone>, u64)>,
     /// Indirizzi la cui pagina va rimessa nelle tabelle della CPU (`Machine::map`).
     pub dirty: Vec<u64>,
+    /// Pagine di zone scrivibili ed eseguibili che adesso si eseguono: le altre adesso si scrivono (`entry`).
+    code: BTreeSet<u64>,
+    /// Pagina in comune che l'ultimo guasto ha fatto passare da scrivibile a eseguibile, o viceversa (`stale`).
+    pub flip: Option<(Rc<Zone>, u64)>,
     pub brk: (u64, u64),
     /// Dove sta la pagina dell'ora (`Session::clock`), se c'è.
     pub vdso: u64,
@@ -66,6 +110,8 @@ pub struct Mem {
     pub top: u64,
     /// Pagine vere al massimo.
     pub max: usize,
+    /// Risposte per pagine ancora da leggere da un file: ci vanno appena arrivano.
+    pub late: Vec<(u64, Vec<u8>)>,
     /// Indirizzo che una chiamata ha toccato e che va letto da un file (vedi `LATER`).
     pub want: u64,
 }
@@ -84,6 +130,9 @@ impl Mem {
             let right = *a;
             a.end = at;
             self.areas.insert(at, right);
+            if let Some((z, k)) = self.zone(at).map(|(z, k)| (z.clone(), k)) {
+                self.zones.insert(at, (z, k));
+            }
         }
     }
 
@@ -92,18 +141,12 @@ impl Mem {
         if a % PAGE != 0 || len == 0 { Err(EINVAL) } else if a < LOW || e > HIGH { Err(ENOMEM) } else { Ok((a, e)) }
     }
 
-    /// Mai scrivibile ed eseguibile insieme (W^X).
-    pub fn prot(p: u64) -> Result<u8, i64> {
-        let p = p as u8 & 7;
-        if p & (W | X) == W | X { Err(EACCES) } else { Ok(p) }
-    }
-
     pub fn unmap(&mut self, a: u64, len: u64) -> Result<(), i64> {
         let (s, e) = Self::span(a, len)?;
         self.cut(s);
         self.cut(e);
         let gone: Vec<u64> = self.areas.range(s..e).map(|x| *x.0).collect();
-        gone.iter().for_each(|k| _ = self.areas.remove(k));
+        gone.iter().for_each(|k| _ = (self.areas.remove(k), self.zones.remove(k)));
         let gone = self.mapped_in(s, e);
         gone.iter().for_each(|k| drop(self.pages.remove(k)));
         self.dirty.extend(gone);
@@ -114,7 +157,7 @@ impl Mem {
     pub fn map(&mut self, a: u64, len: u64, prot: u8) -> Result<(), i64> {
         self.unmap(a, len)?;
         let (s, e) = Self::span(a, len)?;
-        self.areas.insert(s, Area { end: e, prot, file: None });
+        self.areas.insert(s, Area { end: e, prot, file: None, shared: false });
         Ok(())
     }
 
@@ -165,6 +208,32 @@ impl Mem {
         }
     }
 
+    /// La zona nata adesso ad `a` è un pezzo di `z`, dal punto `off`.
+    pub fn share(&mut self, a: u64, z: Rc<Zone>, off: u64) {
+        if let Some(x) = self.areas.get_mut(&a) {
+            x.shared = true;
+            self.zones.insert(a, (z, off));
+        }
+    }
+
+    /// La memoria in comune che si vede ad `a`, e il punto.
+    pub fn zone(&self, a: u64) -> Option<(&Rc<Zone>, u64)> {
+        self.area(a).filter(|x| x.shared)?;
+        self.zones.range(..=a).next_back().map(|(s, (z, off))| (z, a - s + off))
+    }
+
+    /// La pagina `k` di `z` ha cambiato permessi: dovunque la si veda qui, le tabelle vanno rifatte.
+    pub fn stale(&mut self, z: &Rc<Zone>, k: u64) {
+        let all = self.zones.iter().filter(|(_, (y, off))| Rc::ptr_eq(y, z) && *off <= k).map(|(s, (_, off))| s + (k - off));
+        let all: Vec<u64> = all.filter(|a| self.pages.contains_key(a) && self.zone(*a).is_some_and(|(y, i)| Rc::ptr_eq(y, z) && i == k)).collect();
+        self.dirty.extend(all);
+    }
+
+    /// Ad `a` c'è qualcosa.
+    pub fn has(&self, a: u64) -> bool {
+        self.area(a).is_some()
+    }
+
     /// File e punto da cui leggere la pagina `a`, se manca ancora.
     pub fn file(&self, a: u64) -> Option<(u64, u64)> {
         let (f, d) = self.area(a)?.file?;
@@ -189,18 +258,20 @@ impl Mem {
     /// La pagina di `a`, se la zona permette `need`; nata adesso se mancava. Per scrivere dev'essere sua.
     fn page(&mut self, a: u64, need: u8) -> Result<&mut Rc<Page>, i64> {
         let a = a & !(PAGE - 1);
-        if self.area(a).is_none_or(|x| x.prot & need != need) {
-            return Err(EFAULT);
-        }
+        let Some(area) = self.area(a).filter(|x| x.prot & need == need) else { return Err(EFAULT) };
         if !self.pages.contains_key(&a) {
             if self.file(a).is_some() {
                 self.want = a;
                 return Err(LATER);
             }
-            self.put(a, Page::zero())?;
+            let page = self.zone(a).map_or_else(Page::zero, |(z, k)| z.born(k, Page::zero));
+            self.put(a, page)?;
+        }
+        if let Some((z, _)) = self.zone(a).filter(|_| need & W != 0) {
+            z.wrote.set(true);
         }
         let p = self.pages.get_mut(&a).ok_or(EFAULT)?;
-        if need & W != 0 && Rc::strong_count(p) > 1 {
+        if need & W != 0 && !area.shared && Rc::strong_count(p) > 1 {
             *p = Rc::new((**p).clone());
             self.dirty.push(a);
         }
@@ -213,8 +284,8 @@ impl Mem {
         if self.page(at, R).is_err() {
             return;
         }
-        if let Some(d) = self.pages.get_mut(&at).and_then(Rc::get_mut).and_then(|p| p.0 .0.get_mut(o..o + b.len())) {
-            d.copy_from_slice(b);
+        if let Some(p) = self.pages.get(&at).filter(|p| Rc::strong_count(p) == 1 && o + b.len() <= PAGE as usize) {
+            p.write(o, b);
         }
     }
 
@@ -222,20 +293,30 @@ impl Mem {
     pub fn fault(&mut self, a: u64, need: u8) -> bool {
         let a = a & !(PAGE - 1);
         // La pagina c'era, ma la CPU non lo sapeva ancora: le si dicono anche le vicine.
-        let had = self.pages.get(&a).is_some_and(|p| need & W == 0 || Rc::strong_count(p) == 1);
+        let area = self.area(a);
+        let had = self.pages.get(&a).is_some_and(|p| need & W == 0 || Rc::strong_count(p) == 1 || area.is_some_and(|x| x.shared));
         let ok = self.page(a, need).is_ok();
         // Un indirizzo che non è di nessuno (anche fuori dallo spazio dei programmi) non tocca le tabelle.
         if !ok {
             return false;
         }
         self.dirty.push(a);
+        // Una zona può essere scrivibile ed eseguibile (chi si scrive il codice mentre gira), o vedersi in due posti; una
+        // sua pagina è solo una delle due cose, e cambia quando il programma lo chiede.
+        let turn = |c: &mut BTreeSet<u64>, k: u64| need & X != 0 && c.insert(k) || need & W != 0 && c.remove(&k);
+        if let Some((z, k)) = self.zone(a) {
+            let turned = turn(&mut z.code.borrow_mut(), k);
+            self.flip = turned.then(|| (z.clone(), k));
+        } else if area.is_some_and(|x| x.prot & (W | X) == W | X) {
+            turn(&mut self.code, a);
+        }
         if let (true, Some(x)) = (had, self.area(a)) {
             let from = a & !(16 * PAGE - 1);
             self.dirty.extend(self.pages.range(from..x.end.min(from + 16 * PAGE)).map(|x| *x.0));
         }
         // Chi riempie la memoria in fila avrà bisogno anche delle prossime: un guasto solo per tutte.
         if need & W != 0 && self.pages.contains_key(&a.wrapping_sub(PAGE)) {
-            let end = self.area(a).filter(|x| x.file.is_none()).map_or(a, |x| x.end.min(a + 16 * PAGE));
+            let end = self.area(a).filter(|x| x.file.is_none() && !x.shared).map_or(a, |x| x.end.min(a + 16 * PAGE));
             for b in (a + PAGE..end).step_by(PAGE as usize) {
                 if self.pages.contains_key(&b) || self.put(b, Page::zero()).is_err() {
                     break;
@@ -248,7 +329,16 @@ impl Mem {
     /// Cosa va nelle tabelle della CPU per la pagina `a`: scrivibile solo se è di questo processo solo.
     pub fn entry(&self, a: u64) -> Option<(&Page, u8)> {
         let (p, x) = (self.pages.get(&a)?, self.area(a)?);
-        (x.prot != 0).then(|| (&**p, if Rc::strong_count(p) > 1 { x.prot & !W } else { x.prot }))
+        let z = self.zone(a);
+        let no = match z {
+            None if x.prot & (W | X) != W | X => 0,
+            _ if z.map_or_else(|| self.code.contains(&a), |(z, k)| z.code.borrow().contains(&k)) => W,
+            _ => X,
+        };
+        if let Some((z, _)) = z.filter(|_| x.prot & !no & W != 0) {
+            z.wrote.set(true);
+        }
+        (x.prot != 0).then(|| (&**p, x.prot & !no & if Rc::strong_count(p) > 1 && !x.shared { !W } else { !0 }))
     }
 
     /// Copia per `fork`: stesse pagine, divise finché nessuno scrive. Il padre perde solo il permesso di scriverle; il
@@ -263,7 +353,7 @@ impl Mem {
         while !out.is_empty() {
             let o = (a % PAGE) as usize;
             let n = out.len().min(PAGE as usize - o);
-            out[..n].copy_from_slice(&self.page(a, R)?.0 .0[o..o + n]);
+            self.page(a, R)?.read(o, &mut out[..n]);
             (a, out) = (a.checked_add(n as u64).ok_or(EFAULT)?, &mut out[n..]);
         }
         Ok(())
@@ -273,8 +363,12 @@ impl Mem {
         while !b.is_empty() {
             let o = (a % PAGE) as usize;
             let n = b.len().min(PAGE as usize - o);
-            // `page` con W dà una pagina con un solo padrone.
-            Rc::get_mut(self.page(a, W)?).ok_or(EFAULT)?.0 .0[o..o + n].copy_from_slice(&b[..n]);
+            // `page` con W dà una pagina con un solo padrone, o in comune apposta.
+            match self.page(a, W) {
+                // Chi scrive una risposta ha già fatto il suo lavoro (ha letto dal file, dal socket): non lo rifà da capo.
+                Err(LATER) => self.late.push((a, b[..n].to_vec())),
+                p => p?.write(o, &b[..n]),
+            }
             (a, b) = (a.checked_add(n as u64).ok_or(EFAULT)?, &b[n..]);
         }
         Ok(())
@@ -316,12 +410,13 @@ impl Mem {
         let mut at = a;
         while v.len() < max {
             let o = (at % PAGE) as usize;
-            let p = &self.page(at, R)?.0 .0[o..];
-            if let Some(n) = p.iter().position(|&c| c == 0) {
-                v.extend(&p[..n]);
-                return Ok(v);
+            let p: &Cell<[u8]> = &self.page(at, R)?.0 .0;
+            for c in &p.as_slice_of_cells()[o..] {
+                match c.get() {
+                    0 => return Ok(v),
+                    c => v.push(c),
+                }
             }
-            v.extend(p);
             at = (at | (PAGE - 1)) + 1;
         }
         Err(crate::ENAMETOOLONG)
@@ -344,7 +439,7 @@ impl Mem {
             // L'heap resta una zona sola, se si può.
             match self.areas.range_mut(..old).next_back().filter(|(s, a)| **s >= base && a.end == old && a.prot == R | W && a.file.is_none()) {
                 Some((_, a)) => a.end = new,
-                None => _ = self.areas.insert(old, Area { end: new, prot: R | W, file: None }),
+                None => _ = self.areas.insert(old, Area { end: new, prot: R | W, file: None, shared: false }),
             }
         }
         self.brk.1 = to;
@@ -363,7 +458,7 @@ impl Mem {
                 }
                 return Ok(a);
             }
-            if self.is_free(e, len - (e - s)) && self.area(s).is_some_and(|x| x.file.is_none()) {
+            if self.is_free(e, len - (e - s)) && self.area(s).is_some_and(|x| x.file.is_none() && !x.shared) {
                 self.map(e, len - (e - s), prot)?;
                 return Ok(a);
             }
@@ -376,7 +471,11 @@ impl Mem {
             return Err(EINVAL);
         }
         let file = self.area(s).and_then(|x| x.file);
+        let zone = self.zone(s).map(|(z, k)| (z.clone(), k));
         self.map(to, len, prot)?;
+        if let Some((z, k)) = zone {
+            self.share(to, z, k);
+        }
         if let Some((f, d)) = file {
             self.back(to, f, s.wrapping_sub(d));
         }
@@ -398,7 +497,7 @@ impl Mem {
     /// Pagine di `[a, a+len)` che aspettano ancora il loro file.
     pub fn missing(&self, a: u64, len: u64) -> Vec<u64> {
         let e = a.saturating_add(len);
-        let all = self.areas.iter().filter(|(s, x)| x.file.is_some() && **s < e && x.end > a);
+        let all = self.areas.iter().filter(|(s, x)| x.file.is_some() && !x.shared && **s < e && x.end > a);
         all.flat_map(|(&s, x)| (s.max(a)..x.end.min(e)).step_by(PAGE as usize)).filter(|&b| self.file(b).is_some()).collect()
     }
 
@@ -436,5 +535,54 @@ mod tests {
     fn fuori_dallo_spazio() {
         let mut m = Mem::default();
         assert!(!m.fault(1 << 63, R) && !m.fault(0x10, R) && m.dirty.is_empty());
+    }
+
+    /// Chi si scrive il codice mentre gira: la zona è scrivibile ed eseguibile, la pagina una cosa per volta.
+    #[test]
+    fn scrivere_o_eseguire() {
+        let mut m = Mem { max: 9, ..Default::default() };
+        let a = 1 << 20;
+        m.map(a, 2 * PAGE, R | W | X).unwrap();
+        m.write(a, b"codice").unwrap();
+        let e = |m: &Mem| m.entry(a).unwrap().1;
+        assert_eq!(e(&m), R | W);
+        assert!(m.fault(a, X) && e(&m) == R | X);
+        assert!(m.fault(a, R) && e(&m) == R | X);
+        assert!(m.fault(a, W) && e(&m) == R | W);
+    }
+
+    /// La stessa memoria in due programmi: chi la esegue ferma chi la scrive, e viceversa. Un pezzo tolto lascia l'altro.
+    #[test]
+    fn in_comune() {
+        let mut m = Mem { max: 9, ..Default::default() };
+        let (mut n, z, a) = (m.fork(), Rc::new(Zone::default()), 1 << 20);
+        m.map(a, 4 * PAGE, R | W).unwrap();
+        m.share(a, z.clone(), 0);
+        n.map(a, 2 * PAGE, R | X).unwrap();
+        n.share(a, z.clone(), PAGE);
+        m.write(a + PAGE + 5, b"ciao").unwrap();
+        let mut b = [0; 4];
+        n.read(a + 5, &mut b).unwrap();
+        assert_eq!(&b, b"ciao");
+        assert!(z.wrote.get() && m.fault(a + PAGE, W) && m.flip.is_none());
+        assert!(n.fault(a, X));
+        let (y, k) = n.flip.take().unwrap();
+        m.dirty.clear();
+        m.stale(&y, k);
+        assert_eq!((k, &m.dirty[..], m.entry(a + PAGE).unwrap().1, n.entry(a).unwrap().1), (PAGE, &[a + PAGE][..], R, R | X));
+        assert!(m.fault(a + PAGE, W) && m.flip.is_some() && m.entry(a + PAGE).unwrap().1 == R | W && n.entry(a).unwrap().1 == R);
+        m.unmap(a, PAGE).unwrap();
+        m.read(a + PAGE + 5, &mut b).unwrap();
+        assert_eq!((&b, m.zone(a + 2 * PAGE).unwrap().1), (b"ciao", 2 * PAGE));
+    }
+    /// La risposta a una chiamata, per una pagina ancora nel file: si tiene da parte, e la chiamata non si rifà.
+    #[test]
+    fn risposta_in_ritardo() {
+        let (mut m, a) = (Mem { max: 9, ..Default::default() }, 1 << 20);
+        m.map(a, 2 * PAGE, R | W).unwrap();
+        m.back(a, 7, 0);
+        m.write(a + PAGE - 2, b"ciao").unwrap();
+        assert_eq!(m.late, [(a + PAGE - 2, b"ci".to_vec()), (a + PAGE, b"ao".to_vec())]);
+        assert_eq!(m.read(a, &mut [0]), Err(LATER));
     }
 }

@@ -15,7 +15,7 @@ use haiku_nicdrv::cage::{Cage, Policy};
 use haiku_nicdrv::catalog;
 use haiku_nicdrv::{e1000e, igb, pcnet, r8169, rtl8139, Error, Hw, Nic, W};
 
-use crate::blkdev::{reach, Dma};
+use crate::blkdev::{window, Dma};
 use crate::console::{put_dec, puts};
 use crate::io::{inb, inl, inw, outb, outl, outw};
 use crate::nic::Port;
@@ -23,9 +23,34 @@ use crate::{pci, timer};
 
 /// Registri della scheda (porte I/O o memoria) e zona DMA, come li vede un driver sans-io.
 pub struct KHw {
+    dev: pci::Dev,
     io: Option<u16>,
     mmio: usize,
     dma: Dma,
+    /// Chi aspetta può cedere il posto (`fibra.rs`).
+    calm: bool,
+}
+
+impl KHw {
+    /// Per i driver che aspettano a lungo su una fibra.
+    pub fn calm(mut self) -> KHw {
+        self.calm = true;
+        self
+    }
+}
+
+/// Toglie il bus master: da qui la scheda non scrive più in memoria, qualunque cosa stesse facendo.
+pub fn quiet(d: pci::Dev) {
+    pci::write(d.bus, d.dev, d.func, 4, pci::read(d.bus, d.dev, d.func, 4) & 0xffff & !4);
+    // La lettura aspetta che le scritture già partite siano arrivate.
+    pci::read(d.bus, d.dev, d.func, 4);
+}
+
+impl Drop for KHw {
+    /// La zona DMA torna a tutti (avvio fallito, scheda spenta): prima la scheda deve smettere di usarla.
+    fn drop(&mut self) {
+        quiet(self.dev);
+    }
 }
 
 impl Hw for KHw {
@@ -74,7 +99,12 @@ impl Hw for KHw {
         }
     }
     fn now_us(&mut self) -> u64 {
-        timer::now_us()
+        // L'ora di prima della pausa: chi aspetta guarda ancora una volta prima di dire che il tempo è finito.
+        let t = timer::now_us();
+        if self.calm {
+            crate::fibra::pass(t);
+        }
+        t
     }
 }
 
@@ -172,15 +202,15 @@ fn machine_bar(d: pci::Dev, n: u8, io: bool, len: u64, dma: usize) -> Option<KHw
     if is_io != io || base == 0 {
         return None;
     }
-    if !io && !reach(base, len) {
+    let Some(mmio) = (if io { Some(0) } else { window(base, len) }) else {
         puts("[rete] BAR fuori dalla mappa\n");
         return None;
-    }
+    };
     // I/O o memoria, più bus master per il DMA.
     let cmd = pci::read(d.bus, d.dev, d.func, 0x04);
     pci::write(d.bus, d.dev, d.func, 0x04, cmd & 0xFFFF | if io { 0x5 } else { 0x6 });
     let dma = Dma::new(order_for(dma))?;
-    Some(KHw { io: io.then_some(base as u16), mmio: base as usize, dma })
+    Some(KHw { dev: d, io: io.then_some(base as u16), mmio, dma, calm: false })
 }
 
 fn report(name: &str, e: Error) {

@@ -48,6 +48,7 @@ pub enum Codec {
     Vorbis,
     Opus,
     Flac,
+    Alac,
     Ac3,
     Pcm,
     PcmBe,
@@ -65,6 +66,8 @@ pub enum Format {
     Ivf,
     Y4m,
     Ts,
+    /// AAC da solo, un'intestazione ADTS davanti a ogni pacchetto.
+    Adts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -153,6 +156,7 @@ pub fn sniff(b: &[u8]) -> Option<Format> {
         [b'D', b'K', b'I', b'F', ..] => Format::Ivf,
         [b'Y', b'U', b'V', b'4', b'M', b'P', b'E', b'G', b'2', ..] => Format::Y4m,
         _ if ts::sync(b).is_some() => Format::Ts,
+        _ if ts::adts(b).and_then(|(_, n)| ts::adts(b.get(n..)?)).is_some() => Format::Adts,
         _ => return None,
     })
 }
@@ -180,6 +184,7 @@ pub fn demux(b: &[u8]) -> Result<Demuxed> {
         Format::Ivf => ivf::demux(b)?,
         Format::Y4m => y4m::demux(b)?,
         Format::Ts => ts::demux(b)?,
+        Format::Adts => ts::demux_adts(b),
     };
     Ok(Demuxed { format: f, tracks, packets, meta })
 }

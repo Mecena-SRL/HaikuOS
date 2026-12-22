@@ -6,6 +6,7 @@ use crate::raster::{Mask, Seg};
 use crate::text::Weight;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord)]
 pub enum AppIcon {
@@ -44,6 +45,8 @@ pub enum AppIcon {
     Base,
     /// Officina (squadra e matita su ambra).
     Officina,
+    /// Diapason (la forchetta che dà il La, su glicine).
+    Diapason,
     /// Carta (pagina con l'angolo piegato su ambra).
     Documents,
     /// Caratteri (Aa su ambra).
@@ -188,14 +191,23 @@ pub enum Sym {
     ExitFull,
     Alarm,
     /// Barre laterali.
-    Vassoio, Invia, Globo, Chiave, Testo, Tabella, Legami, Comandi, Rubrica, Rispondi,
+    Vassoio, Invia, Allega, Globo, Chiave, Testo, Tabella, Legami, Comandi, Rubrica, Rispondi,
+    /// Attenzione: il triangolo col punto esclamativo.
+    Avviso,
+    Contagocce,
+    /// La lettera col suo colore sotto.
+    Tinta,
+    /// Musica (Diapason): gli strumenti, i passi, il metronomo, la freccia per scegliere.
+    Tamburo, Chitarra, Basso, Arco, Tasti, Fiato, Voce, Coro, Passi, Metronomo, Scegli, Registra,
+    /// Un programma fermo: la prossima riga, dentro la funzione, fuori, basta.
+    Scavalca, Entra, Esci, Ferma,
 }
 
 pub struct Icons {
     /// Di sera i pigmenti delle tessere sono quelli da notte.
     dark: bool,
     apps: BTreeMap<(AppIcon, i32), Bitmap>,
-    syms: BTreeMap<(Sym, i32), Mask>,
+    syms: BTreeMap<(Sym, i32), Arc<Mask>>,
 }
 
 impl Default for Icons {
@@ -224,12 +236,8 @@ impl Icons {
                 n += 1;
             }
             let (t, o) = (render_app(ic, n, dark), (n - px) / 2);
-            let mut b = Bitmap::new(px, px, 0);
-            for y in 0..px {
-                let s = ((y + o) * n + o) as usize;
-                b.px[(y * px) as usize..((y + 1) * px) as usize].copy_from_slice(&t.px[s..s + px as usize]);
-            }
-            b
+            let righe = (0..px).flat_map(|y| &t.px[((y + o) * n + o) as usize..][..px as usize]);
+            Bitmap { w: px, h: px, px: righe.copied().collect::<alloc::vec::Vec<u32>>().into() }
         })
     }
 
@@ -246,9 +254,9 @@ impl Icons {
         self.apps.retain(|k, _| !matches!(k.0, AppIcon::Pkg(_)));
     }
 
-    pub fn sym(&mut self, s: Sym, px: i32) -> &Mask {
+    pub fn sym(&mut self, s: Sym, px: i32) -> &Arc<Mask> {
         let px = px.clamp(6, 256);
-        self.syms.entry((s, px)).or_insert_with(|| render_sym(s, px))
+        self.syms.entry((s, px)).or_insert_with(|| Arc::new(render_sym(s, px)))
     }
 
     pub fn trim(&mut self) {
@@ -344,7 +352,7 @@ pub fn draw_tonda(p: &mut Painter, icons: &mut Icons, ic: AppIcon, r: Rect) {
 /// Disegna un simbolo nel riquadro `r` con il colore `c`.
 /// I segni nel terminale, nell'ordine di `Sym`: lettere che hanno i caratteri a spaziatura fissa
 /// più comuni (JetBrains Mono, DejaVu Sans Mono).
-const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫↗◂▸⊏⊐⊡◷⇓▹◉⊓≡⊞∞⌨●";
+const GLIFI: &str = "←→↑↓⊞≡◫◩/+−×▶‖»«↔↩◂≋β▌●○⊟◇◆i↪⊠⌂▫¶⇓◪♯▷◶◉#▪↗◧⊓✓›▾!⇑□⌨@~▁⊡⋯*⍉⍟▹┌┆↕◎✕⊏⊐⌶✎↩↪☎⊗ø⠿◈●∞⌫⊘▭↙↗✉◙∅⊕◃◂*◘◧◨▫⊟↗◂▸⊏⊐⊡◷⇓▹&◉⊓≡⊞∞⌨●↩△∕A◍⌐╫∕▥⊲♀⚇▚△↖●↷↧↥■";
 
 pub fn draw_sym(p: &mut Painter, icons: &mut Icons, s: Sym, r: Rect, c: Color) {
     if p.cell(r, GLIFI.chars().nth(s as usize).unwrap_or('·'), c) {
@@ -409,8 +417,7 @@ pub fn draw_logo(p: &mut Painter, r: Rect, with_plate: bool) {
 fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
     let mut b = Bitmap::new(n, n, 0);
     {
-        let mut p = Painter::new(&mut b.px, n, n, n as usize, 256, None);
-        p.alpha_dst = true;
+        let mut p = Painter::con_alfa(&mut b.px, n, n);
         // Di giorno tessere piene nel pigmento col segno bianco; di sera i pigmenti da notte col segno scuro.
         let ink: u32 = if dark { 0x0A0D12 } else { 0xFFFFFF };
         let white = rgb(ink);
@@ -519,6 +526,18 @@ fn render_app(ic: AppIcon, n: i32, dark: bool) -> Bitmap {
                 for y in [34, 46] { rr(&mut p, r, 24, y, 34, 4, 2, rgba(SABBIA, 150)); }
                 ln(&mut p, r, 46, 80, 82, 44, 9, white);
                 ln(&mut p, r, 44, 82, 47, 77, 6, rgba(ink, 170));
+            }
+            AppIcon::Diapason => {
+                let r = plate(&mut p, n, GLICINE);
+                // Le onde attorno ai rebbi, poi la forchetta.
+                for (x, w) in [(20, 70), (80, 70)] {
+                    ln(&mut p, r, x, 30, x, 46, 5, rgba(ink, w));
+                }
+                for x in [36, 64] {
+                    ln(&mut p, r, x, 20, x, 46, 9, white);
+                }
+                shape(&mut p, r, &[Seg::M(31.5, 44.0), Seg::C(31.5, 70.0, 68.5, 70.0, 68.5, 44.0), Seg::L(59.5, 44.0), Seg::C(59.5, 58.0, 40.5, 58.0, 40.5, 44.0), Seg::Z], white);
+                ln(&mut p, r, 50, 62, 50, 82, 9, white);
             }
             AppIcon::Documents => {
                 let r = plate(&mut p, n, SABBIA);
@@ -862,8 +881,25 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Ispettore => "ispettore",
         Sym::Sotto => "pannello-sotto",
         Sym::Archivio => "archivio",
+        Sym::Tamburo => "tamburo",
+        Sym::Chitarra => "chitarra",
+        Sym::Basso => "basso",
+        Sym::Arco => "arco",
+        Sym::Tasti => "tasti",
+        Sym::Fiato => "fiato",
+        Sym::Voce => "microfono",
+        Sym::Coro => "persone",
+        Sym::Passi => "passi",
+        Sym::Metronomo => "metronomo",
+        Sym::Scegli => "scegli",
+        Sym::Registra => "registra",
+        Sym::Scavalca => "scavalca",
+        Sym::Entra => "entra",
+        Sym::Esci => "esci",
+        Sym::Ferma => "ferma",
         Sym::Vassoio => "vassoio",
         Sym::Invia => "invia",
+        Sym::Allega => "allega",
         Sym::Globo => "globo",
         Sym::Chiave => "chiave",
         Sym::Testo => "testo",
@@ -871,6 +907,9 @@ fn sym_id(s: Sym) -> Option<&'static str> {
         Sym::Legami => "collegamento",
         Sym::Comandi => "comandi",
         Sym::Rubrica => "contatti",
+        Sym::Avviso => "avviso",
+        Sym::Contagocce => "contagocce",
+        Sym::Tinta => "tinta",
         Sym::Rispondi => "rispondi",
         _ => return None,
     })
@@ -904,10 +943,9 @@ fn segni(p: &mut Painter, n: i32, d: &[i16]) {
 }
 
 fn render_sym(s: Sym, n: i32) -> Mask {
-    let mut b = Bitmap::new(n, n, 0);
+    let (mut b, mut via) = (Bitmap::new(n, n, 0), Bitmap::default());
     {
-        let mut p = Painter::new(&mut b.px, n, n, n as usize, 256, None);
-        p.alpha_dst = true;
+        let mut p = Painter::con_alfa(&mut b.px, n, n);
         let c = rgb(0xFFFFFF);
         let r = Rect::new(0, 0, n, n);
         let w = 8; // tratto in 1/100 del simbolo
@@ -936,16 +974,8 @@ fn render_sym(s: Sym, n: i32) -> Mask {
                 shape(&mut p, r, &segs, c);
                 if s == Sym::Heart {
                     let inner = [Seg::M(50.0, 76.0), Seg::C(18.0, 54.0, 18.0, 26.0, 33.0, 25.0), Seg::C(42.0, 24.0, 48.0, 32.0, 50.0, 40.0), Seg::C(52.0, 32.0, 58.0, 24.0, 67.0, 25.0), Seg::C(82.0, 26.0, 82.0, 54.0, 50.0, 76.0), Seg::Z];
-                    let mut m = Bitmap::new(n, n, 0);
-                    {
-                        let mut q = Painter::new(&mut m.px, n, n, n as usize, 256, None);
-                        q.alpha_dst = true;
-                        shape(&mut q, r, &inner, c);
-                    }
-                    for (d, s) in b_px_mut(&mut p).iter_mut().zip(m.px.iter()) {
-                        let a = (*d >> 24).saturating_sub(*s >> 24);
-                        *d = (a << 24) | (*d & 0xFF_FFFF);
-                    }
+                    via = Bitmap::new(n, n, 0);
+                    shape(&mut Painter::con_alfa(&mut via.px, n, n), r, &inner, c);
                 }
             }
             Sym::Brush => {
@@ -985,17 +1015,19 @@ fn render_sym(s: Sym, n: i32) -> Mask {
             _ => {}
         }
     }
-    // Alfa → maschera.
-    Mask { ox: 0, oy: 0, w: n, h: n, a: b.px.iter().map(|p| (p >> 24) as u8).collect() }
-}
-
-fn b_px_mut<'a, 'b>(p: &'a mut Painter<'b>) -> &'a mut [u32] {
-    &mut *p.buf
+    // Alfa → maschera, senza la parte da togliere.
+    let togli = via.px.iter().copied().chain(core::iter::repeat(0));
+    Mask::new(0, 0, n, n, b.px.iter().zip(togli).map(|(p, t)| (p >> 24).saturating_sub(t >> 24) as u8).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_glifo_per_segno() {
+        assert_eq!(GLIFI.chars().count(), Sym::Ferma as usize + 1);
+    }
 
     #[test]
     fn icone_telefono_messaggi_rubrica_disegnate() {

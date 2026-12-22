@@ -1,6 +1,7 @@
 //! Rete dei programmi Linux: TCP verso fuori, e i nomi. Le domande DNS (UDP, porta 53, verso chiunque) non
 //! escono: risponde il risolutore di HaikuOS, che le cifra e le ricorda. Chi non ha il permesso di rete
-//! (`World::net` assente) riceve `EACCES`. Non ci sono: porte in ascolto, UDP verso fuori, datagrammi Unix.
+//! (`World::net` assente) riceve `EACCES`. Su una porta si ascolta solo per la propria app: da fuori non si vede.
+//! Non ci sono: UDP verso fuori, datagrammi Unix.
 use super::sys::{le, pack};
 use super::*;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,9 +37,13 @@ pub trait Net {
 }
 
 pub(crate) struct Sock {
+    /// È un netlink (`link.rs`): di quale processo.
+    link: Option<u32>,
     v6: bool,
     udp: bool,
     to: Option<SocketAddr>,
+    /// La sua porta, se ne ha chiesta una.
+    at: u16,
     conn: Option<u32>,
     /// È stata collegata davvero: un errore dopo è una caduta, prima un rifiuto.
     up: bool,
@@ -95,9 +100,7 @@ impl Sock {
     /// Fino a `n` byte e chi li manda; `None` se bisogna aspettare.
     pub(crate) fn recv(&mut self, w: &World, n: usize, peek: bool) -> Result<Option<(Vec<u8>, Option<SocketAddr>)>, i64> {
         if self.udp {
-            let Some((mut b, from)) = (if peek { self.mail.front().cloned() } else { self.mail.pop_front() }) else { return Ok(None) };
-            b.truncate(n);
-            return Ok(Some((b, Some(from))));
+            return Ok(if peek { self.mail.front().cloned() } else { self.mail.pop_front() }.map(|(b, from)| (b, Some(from))));
         }
         if self.buf.is_empty() && !self.fill(w)? {
             return Ok(None);
@@ -109,6 +112,13 @@ impl Sock {
 
     /// Quanti byte sono partiti; `None` se bisogna aspettare.
     pub(crate) fn send(&mut self, w: &World, b: &[u8], to: Option<SocketAddr>) -> Result<Option<usize>, i64> {
+        if let Some(pid) = self.link {
+            let a = link::answer(b, pid, w.net.is_some());
+            if !a.is_empty() && self.mail.len() < 64 {
+                self.mail.push_back((a, SocketAddr::new(IpAddr::from([0; 4]), 0)));
+            }
+            return Ok(Some(b.len()));
+        }
         let net = w.net.ok_or(EACCES)?;
         if self.udp {
             let to = to.or(self.to).ok_or(ENOTCONN)?;
@@ -130,26 +140,48 @@ impl Sock {
     }
 
     fn addr(&self, a: SocketAddr) -> Vec<u8> {
-        let port = a.port().to_be() as u64;
-        match a.ip() {
-            IpAddr::V4(i) if !self.v6 => [pack(&[(2, 2), (port, 2)]), i.octets().to_vec(), alloc::vec![0; 8]].concat(),
-            i => {
-                let o = match i { IpAddr::V4(i) => i.to_ipv6_mapped(), IpAddr::V6(i) => i }.octets();
-                [pack(&[(10, 2), (port, 2), (0, 4)]), o.to_vec(), alloc::vec![0; 4]].concat()
-            }
+        if self.link.is_some() {
+            return pack(&[(16, 4), (0, 4), (0, 4)]);
+        }
+        write(self.v6, a)
+    }
+}
+
+fn write(v6: bool, a: SocketAddr) -> Vec<u8> {
+    let port = a.port().to_be() as u64;
+    match a.ip() {
+        IpAddr::V4(i) if !v6 => [pack(&[(2, 2), (port, 2)]), i.octets().to_vec(), alloc::vec![0; 8]].concat(),
+        i => {
+            let o = match i { IpAddr::V4(i) => i.to_ipv6_mapped(), IpAddr::V6(i) => i }.octets();
+            [pack(&[(10, 2), (port, 2), (0, 4)]), o.to_vec(), alloc::vec![0; 4]].concat()
         }
     }
 }
 
+/// Questa macchina, a una porta.
+fn local(v6: bool, port: u16) -> SocketAddr {
+    SocketAddr::new(if v6 { Ipv6Addr::LOCALHOST.into() } else { Ipv4Addr::LOCALHOST.into() }, port)
+}
+
+pub(crate) fn here(v6: bool, port: u16) -> Vec<u8> {
+    write(v6, local(v6, port))
+}
+
+/// Un indirizzo che resta dentro l'app.
+fn inside(to: &SocketAddr) -> bool {
+    to.ip().is_loopback() || to.ip().is_unspecified() || to.ip() == IpAddr::from(link::ME)
+}
+
 /// `struct sockaddr`: indirizzo e porta; gli IPv4 travestiti da IPv6 tornano IPv4.
 fn parse(b: &[u8]) -> Result<SocketAddr, i64> {
-    if b.len() < 16 {
+    if b.len() < 12 || b.len() < 16 && b[0] != 16 {
         return Err(EINVAL);
     }
     let port = u16::from_be_bytes([b[2], b[3]]);
     let ip = match le(b, 0, 2) {
         2 => IpAddr::from([b[4], b[5], b[6], b[7]]),
         10 => IpAddr::from(<[u8; 16]>::try_from(b.get(8..24).ok_or(EINVAL)?).map_err(|_| EINVAL)?).to_canonical(),
+        16 => IpAddr::from([0; 4]),
         _ => return Err(EAFNOSUPPORT),
     };
     Ok(SocketAddr::new(ip, port))
@@ -203,6 +235,18 @@ impl Session {
         }
     }
 
+    /// Il programma può andare in rete? Finché la persona non ha deciso aspetta la sua risposta.
+    pub(crate) fn may_net(&mut self, w: &World, t: usize) -> Result<(), Halt> {
+        if self.p(t)?.alone {
+            return Err(Halt::E(ENETUNREACH));
+        }
+        if w.net.is_none() {
+            self.asks_net |= self.may_ask;
+            return Err(if self.may_ask { Halt::Wait } else { Halt::E(EACCES) });
+        }
+        Ok(())
+    }
+
     fn pair(&mut self, t: usize, fd: u64) -> Result<bool, i64> {
         Ok(matches!(self.open_of(t, fd)?.borrow().obj, Obj::Pipe(Some(_), Some(_))))
     }
@@ -221,9 +265,23 @@ impl Session {
         Ok(0)
     }
 
+    /// Una porta che nessuno usa.
+    fn free_port(&mut self) -> u16 {
+        loop {
+            self.last_port = self.last_port.wrapping_add(1).max(32768);
+            let p = self.last_port;
+            if self.port(p).is_none() && self.socks.iter().all(|s| s.try_borrow().map_or(true, |s| s.at != p)) {
+                return p;
+            }
+        }
+    }
+
     fn connect(&mut self, w: &World, t: usize, a: [u64; 6]) -> Out {
         let s = self.sock(t, a[0])?;
         let mut s = s.borrow_mut();
+        if s.link.is_some() {
+            return Ok(0);
+        }
         let net = w.net.ok_or(EACCES)?;
         if s.udp {
             s.to = self.addr_at(t, a[1], a[2]).unwrap_or(None);
@@ -235,8 +293,12 @@ impl Session {
             Some(c) => c,
             None => {
                 let to = self.addr_at(t, a[1], a[2])?.ok_or(EFAULT)?;
-                if to.ip().is_loopback() || to.ip().is_unspecified() || to.port() == 0 {
-                    return Err(Halt::E(ECONNREFUSED));
+                if inside(&to) {
+                    let (v6, from) = (s.v6, s.at);
+                    let from = if from == 0 { self.free_port() } else { from };
+                    let o = self.call_port(self.tasks[t].pid, v6, from, to.port())?;
+                    self.open_of(t, a[0])?.borrow_mut().obj = o;
+                    return Ok(0);
                 }
                 let c = net.connect(to)?;
                 (s.conn, s.to) = (Some(c), Some(to));
@@ -264,14 +326,33 @@ impl Session {
         let n = v.iter().fold(0u64, |a, x| a.saturating_add(x.1)).min(crate::CHUNK) as usize;
         let got = s.borrow_mut().recv(w, n, flags & 2 != 0)?;
         let Some((b, from)) = got else { return Err(self.later(w, t, fd, 0, flags)?) };
-        self.scatter(t, v, &b)?;
+        let k = b.len().min(n);
+        self.scatter(t, v, &b[..k])?;
+        // MSG_TRUNC: quanto era lungo davvero.
+        let n = if flags & 0x20 != 0 { b.len() } else { k };
         let from = from.map_or(Vec::new(), |f| s.borrow().addr(f));
-        Ok((b.len() as u64, from))
+        Ok((n as u64, from))
     }
 
     fn give(&mut self, w: &World, t: usize, fd: u64, v: &[(u64, u64)], flags: u64, to: Option<SocketAddr>) -> Out {
         let s = self.sock(t, fd)?;
         let b = self.gather(t, v)?;
+        let dest = to.or(s.borrow().to).filter(|to| s.borrow().udp && s.borrow().link.is_none() && inside(to) && to.port() != 53);
+        if let Some(to) = dest {
+            if s.borrow().at == 0 {
+                let p = self.free_port();
+                s.borrow_mut().at = p;
+            }
+            let from = local(s.borrow().v6, s.borrow().at);
+            // A chi non c'è il messaggio si perde, come in rete.
+            if let Some(o) = self.socks.iter().find(|o| o.borrow().udp && o.borrow().at == to.port()) {
+                let mut o = o.borrow_mut();
+                if o.mail.len() < 256 {
+                    o.mail.push_back((b.clone(), from));
+                }
+            }
+            return Ok(b.len() as u64);
+        }
         let r = s.borrow_mut().send(w, &b, to);
         match r {
             Ok(Some(k)) => Ok(k as u64),
@@ -311,6 +392,24 @@ impl Session {
         }
     }
 
+    /// `MSG_PEEK` su una `socketpair`: i dati restano lì.
+    fn peek(&mut self, w: &World, t: usize, fd: u64, v: &[(u64, u64)]) -> Out {
+        let o = self.open_of(t, fd)?;
+        if self.ready(w, &o.borrow()) & 1 == 0 {
+            return Err(o.borrow_mut().dry());
+        }
+        let b: Vec<u8> = match &o.borrow().obj {
+            Obj::Pipe(Some(End(p, _)), _) => {
+                let p = p.borrow();
+                let n = p.cuts.as_ref().and_then(|c| c.front()).map_or(p.buf.len(), |c| c.0);
+                p.buf.iter().take(n.min(v.iter().map(|x| x.1 as usize).sum())).copied().collect()
+            }
+            _ => Vec::new(),
+        };
+        self.scatter(t, v, &b)?;
+        Ok(b.len() as u64)
+    }
+
     /// `sendmsg` e `recvmsg`: dati e indirizzo; i descrittori allegati solo fra socket Unix (`unix.rs`).
     fn message(&mut self, w: &mut World, t: usize, fd: u64, a: u64, flags: u64, send: bool) -> Out {
         let h = self.m(t)?.get(a, 56)?;
@@ -320,9 +419,10 @@ impl Session {
             (true, true) => {
                 let fds = self.attached(t, le(&h, 32, 8), le(&h, 40, 8))?;
                 let n = self.writev(w, t, fd, &v, None)?;
-                self.attach(t, fd, fds)?;
+                self.attach(t, fd, fds, n)?;
                 return Ok(n);
             }
+            (true, false) if flags & 2 != 0 => self.peek(w, t, fd, &v)?,
             (true, false) => {
                 let n = self.readv(w, t, fd, &v, None)?;
                 let k = self.detach(t, fd, le(&h, 32, 8), le(&h, 40, 8), flags & 0x4000_0000 != 0)?;
@@ -351,29 +451,32 @@ impl Session {
         match nr {
             41 => {
                 let (kind, v6) = (a[1] & 0xf, a[0] == 10);
-                if !matches!(a[0], 2 | 10) || !matches!(kind, 1 | 2) {
+                let link = (a[0] == 16 && matches!((kind, a[2]), (2 | 3, 0 | 15))).then_some(self.tasks[t].pid as u32);
+                if link.is_none() && !(matches!(a[0], 2 | 10) && matches!(kind, 1 | 2)) {
                     return Err(Halt::E(EAFNOSUPPORT));
                 }
-                if self.p(t)?.alone {
-                    return Err(Halt::E(ENETUNREACH));
+                if link.is_none() {
+                    self.may_net(w, t)?;
                 }
-                if w.net.is_none() {
-                    // La persona non ha ancora deciso: il programma aspetta la sua risposta.
-                    self.asks_net |= self.may_ask;
-                    return Err(if self.may_ask { Halt::Wait } else { Halt::E(EACCES) });
-                }
-                let s = Sock { v6, udp: kind == 2, to: None, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
+                let s = Sock { link, v6, udp: kind == 2 || link.is_some(), to: None, at: 0, conn: None, up: false, shut: false, buf: VecDeque::new(), mail: VecDeque::new(), wait: [None; 2] };
                 let s = Rc::new(RefCell::new(s));
                 self.socks.push(s.clone());
                 self.add(t, Obj::Sock(s), a[1] & 0x80800 | 2)
             }
             42 => self.connect(w, t, a),
             // Una `socketpair`: niente indirizzi.
-            51 | 52 if self.pair(t, a[0])? || matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) => self.addr_out(t, &[1, 0], a[1], a[2]),
+            51 | 52 if self.pair(t, a[0])? || matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) => {
+                let b = Self::addr_of(&self.open_of(t, a[0])?.borrow().obj, nr == 52);
+                self.addr_out(t, &b, a[1], a[2])
+            }
             44 | 45 if self.pair(t, a[0])? => {
                 let v = [(a[1], a[2])];
                 self.eager(w, t, a[0], a[3], nr == 44)?;
-                if nr == 44 { self.writev(w, t, a[0], &v, None) } else { self.readv(w, t, a[0], &v, None) }
+                match nr {
+                    44 => self.writev(w, t, a[0], &v, None),
+                    _ if a[3] & 2 != 0 => self.peek(w, t, a[0], &v),
+                    _ => self.readv(w, t, a[0], &v, None),
+                }
             }
             44 => {
                 let to = self.addr_at(t, a[4], a[5])?;
@@ -412,20 +515,47 @@ impl Session {
                     }
                     if a[1] != 0 {
                         *x = sys::tube().1;
+                        // L'ha chiuso lui: non è un guasto da segnalare a chi aspetta (`ready`).
+                        x.0.borrow_mut().who = -1;
                     }
                 }
                 Ok(0)
             }
-            // Solo per scegliere da dove si parte: qualsiasi scelta va bene.
-            49 => sock(self).map(|_| 0).map_err(Halt::E),
-            43 | 50 | 288 => Err(Halt::E(EOPNOTSUPP)),
+            49 => {
+                let (s, to) = (sock(self)?, self.addr_at(t, a[1], a[2])?.ok_or(EFAULT)?);
+                let udp = s.borrow().udp;
+                if s.borrow().link.is_none() {
+                    let used = |s: &Session, p| if udp { s.socks.iter().any(|s| s.borrow().udp && s.borrow().at == p) } else { s.port(p).is_some() };
+                    let p = match to.port() {
+                        0 => self.free_port(),
+                        p if used(self, p) => return Err(Halt::E(98)), // EADDRINUSE
+                        p => p,
+                    };
+                    s.borrow_mut().at = p;
+                }
+                Ok(0)
+            }
+            50 => {
+                let s = sock(self)?;
+                let (udp, v6, at) = (s.borrow().udp, s.borrow().v6, s.borrow().at);
+                if udp {
+                    return Err(Halt::E(EOPNOTSUPP));
+                }
+                let at = if at == 0 { self.free_port() } else { at };
+                let o = self.listen_port(v6, at);
+                self.open_of(t, a[0])?.borrow_mut().obj = o;
+                Ok(0)
+            }
+            43 | 288 => Err(Halt::E(EOPNOTSUPP)),
             51 | 52 => {
                 let s = sock(self)?;
                 let s = s.borrow();
                 let b = match (nr, s.to) {
+                    (51, _) if s.link.is_some() => pack(&[(16, 4), (s.link.unwrap_or(0) as u64, 4), (0, 4)]),
                     (52, None) => return Err(Halt::E(ENOTCONN)),
                     (52, Some(to)) => s.addr(to),
-                    (_, Some(to)) => s.addr(SocketAddr::new(if to.is_ipv4() { IpAddr::from([10, 0, 0, 1]) } else { IpAddr::from([0xfd00, 0, 0, 0, 0, 0, 0, 1]) }, 40000)),
+                    (_, Some(to)) => s.addr(SocketAddr::new(if to.is_ipv4() { IpAddr::from(link::ME) } else { IpAddr::from([0xfd00, 0, 0, 0, 0, 0, 0, 1]) }, 40000)),
+                    _ if s.at != 0 => here(s.v6, s.at),
                     _ => s.addr(SocketAddr::new(if s.v6 { IpAddr::from([0u16; 8]) } else { IpAddr::from([0u8; 4]) }, 0)),
                 };
                 self.addr_out(t, &b, a[1], a[2])
@@ -435,17 +565,35 @@ impl Session {
                     let ns = sys::time(self.m(t)?, a[3], 1000)?.filter(|&n| n > 0);
                     s.borrow_mut().wait[a[2] as usize - 20] = ns;
                 }
+                if a[1] == 1 && a[2] == 16 {
+                    let on = self.m(t)?.u32(a[3])? != 0;
+                    match &self.open_of(t, a[0])?.borrow().obj {
+                        Obj::Pipe(Some(End(p, _)), _) => p.borrow_mut().pass = on,
+                        Obj::Unix(n) => n.borrow_mut().pass(on),
+                        _ => {}
+                    }
+                }
                 Ok(0)
             }
             _ => {
                 let s = sock(self);
+                let (packet, who) = match &self.open_of(t, a[0])?.borrow().obj {
+                    Obj::Pipe(Some(End(p, _)), _) => (p.borrow().cuts.is_some(), p.borrow().who),
+                    _ => (false, 0),
+                };
+                if (a[1], a[2]) == (1, 17) {
+                    return self.addr_out(t, &sys::pack(&[(who as u64, 4), (sys::UID, 4), (sys::UID, 4)]), a[3], a[4]);
+                }
                 let v = match (a[1], a[2], &s) {
+                    (1, 39, Err(_)) => Self::addr_of(&self.open_of(t, a[0])?.borrow().obj, false)[0] as i64,
+                    (1, 30, _) => matches!(self.open_of(t, a[0])?.borrow().obj, Obj::Unix(_)) as i64,
+                    (1, 3, _) if packet => 5,
                     (1, 3, Ok(s)) if s.borrow().udp => 2,
+                    (1, 39, Ok(s)) if s.borrow().link.is_some() => 16,
                     (1, 3, _) => 1,
                     (1, 4, Ok(s)) => s.borrow().error(w),
                     (1, 7 | 8, _) => 65536,
                     (1, 39, Ok(s)) => if s.borrow().v6 { 10 } else { 2 },
-                    (1, 39, _) => 1,
                     (6, 11, _) => return Err(Halt::E(ENOPROTOOPT)),
                     _ => 0,
                 };

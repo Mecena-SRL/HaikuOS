@@ -121,6 +121,8 @@ else
   check $L "[gpu] sfondo 160x100, virtio-gpu 3D: uguale"
   check $L "[gpu] sfondo 160x100, metà virtio-gpu 3D e metà processore: uguale"
   check $L "calcolato da virtio-gpu 3D"
+  check $L "[gpu] scrivania, virtio-gpu 3D: stessi pixel"
+  absent $L "DIVERSI"
   absent $L "conformità fallita"
   absent $L "DIVERSO"
   absent $L ": errore"

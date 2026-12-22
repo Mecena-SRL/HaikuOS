@@ -189,7 +189,8 @@ pub unsafe fn present() {
             let Some(w) = s.wnds.get_mut(t).filter(|w| w.tid == me && w.open && !w.dirty.empty()) else { continue };
             let Some(f) = &mut w.surf else { continue };
             let r = w.dirty.and(&Rect::size(f.w, f.h));
-            w.dirty = Rect::default();
+            w.look |= !w.asked && r.t < 16;
+            (w.dirty, w.asked) = (Rect::default(), false);
             let flip = |f: &mut Surface| {
                 if let Some((_, c)) = caret.filter(|c| c.0 == t) {
                     let c = c.and(&Rect::size(f.w, f.h));
@@ -409,8 +410,10 @@ w! {
     }
 
     // ---- Cursore di testo ----
-    fn CreateCaret(h: Hwnd, _b: usize, w: i32, t: i32) -> i32 {
-        st(|s| { caret_dirty(s); s.caret = Some(Caret { wnd: h, size: (w.max(1), if t == 0 { 16 } else { t }), pos: (0, 0), shown: 0, on: true, at: GetTickCount64() }) });
+    /// Con un'immagine tutta nera non si vede: è di chi il cursore se lo disegna da sé.
+    fn CreateCaret(h: Hwnd, b: usize, w: i32, t: i32) -> i32 {
+        let own = st(|s| s.bitmap(b).map(|b| { let f = b.surf(); if (0..f.w * f.h).all(|i| f.raw(i % f.w, i / f.w) & 0xFF_FFFF == 0) { (0, 0) } else { (f.w, f.h) } }));
+        st(|s| { caret_dirty(s); s.caret = Some(Caret { wnd: h, size: own.unwrap_or((w.max(1), if t == 0 { 16 } else { t })), pos: (0, 0), shown: 0, on: true, at: GetTickCount64() }) });
         1
     }
     fn DestroyCaret() -> i32 { st(|s| { caret_dirty(s); s.caret.take().is_some() as i32 }) }

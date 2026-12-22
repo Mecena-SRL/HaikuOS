@@ -20,6 +20,9 @@ pub const LABEL: u64 = 16;
 pub const RING: u64 = 8;
 /// Letture fallite dopo cui un disco guasto non si interroga più.
 const READ_TRIES: u8 = 3;
+/// Letture fallite di fila dopo le quali un disco sostituito non si legge più: chi cede ha zone
+/// rovinate, chi è morto non risponde mai.
+const OLD_TRIES: u8 = 8;
 /// Transazioni per cui un blocco liberato non viene riusato (riavvolgimento sicuro).
 pub const QUARANTINE: u64 = 2;
 pub const MAX_DEVS: usize = 16;
@@ -114,6 +117,73 @@ impl Bitmap {
         }
         None
     }
+
+    /// Primo posto per `n` blocchi (fino a `SMALL`) in un gruppo di 16 già cominciato.
+    fn find_hole(&self, n: u64, from: u64, end: u64) -> Option<u64> {
+        let mut g = from / 16 * 16;
+        while g < end {
+            let w = self.0[(g / 64) as usize];
+            if g % 64 == 0 && (w == 0 || w == u64::MAX) {
+                g += 64;
+                continue;
+            }
+            let used = (w >> (g % 64)) as u16;
+            if used != 0 && used != u16::MAX {
+                if let Some(a) = self.find(n, g.max(from), (g + 16).min(end)) {
+                    return Some(a);
+                }
+            }
+            g += 16;
+        }
+        None
+    }
+
+    /// Quanti pezzi separati di `n` blocchi si possono allocare, contando fino a `max`.
+    fn runs(&self, n: u64, from: u64, end: u64, max: u64) -> u64 {
+        let (mut i, mut run, mut got) = (from, 0, 0);
+        while i < end && got < max {
+            if i % 64 == 0 && i + 64 <= end {
+                match self.0[(i / 64) as usize] {
+                    u64::MAX => {
+                        got += run / n;
+                        run = 0;
+                        i += 64;
+                        continue;
+                    }
+                    0 => {
+                        run += 64;
+                        got += run / n;
+                        run %= n;
+                        i += 64;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if self.get(i) {
+                got += run / n;
+                run = 0;
+            } else {
+                run += 1;
+            }
+            i += 1;
+        }
+        (got + run / n).min(max)
+    }
+}
+
+/// Blocchi piccoli: un nodo intero o meno.
+const SMALL: u64 = 4;
+/// Fin dove si cerca un buco per un blocco piccolo prima di cominciare un gruppo nuovo (256 MB).
+const HOLE_REACH: u64 = 65_536;
+
+/// Disco che stava in un posto prima di quello nuovo. Si legge soltanto, e solo ciò che nessun altro
+/// disco ha: ogni blocco si controlla con la sua impronta, quindi un contenuto vecchio non passa mai.
+pub struct OldDev {
+    pub dev: Box<dyn BlockDevice>,
+    pub guid: [u8; 16],
+    /// Letture fallite di fila.
+    errs: u8,
 }
 
 pub struct DevSlot {
@@ -123,12 +193,15 @@ pub struct DevSlot {
     pub tier: Tier,
     /// Dispositivo tolto dal pool: l'indice resta (i DVA vecchi passano dalla rilocazione).
     pub removed: bool,
-    /// Nessuna nuova allocazione (svuotamento in corso).
-    pub noalloc: bool,
+    /// Sta uscendo dal pool: si svuota, e niente di nuovo ci va sopra. Scritto nel superblocco: dopo un
+    /// riavvio lo svuotamento riprende.
+    pub leaving: bool,
     /// Guasto a sistema acceso: non si scrive più (né dati né superblocchi). Le letture si tentano
     /// ancora, per ciò che sta solo lì, finché non ne falliscono `READ_TRIES`.
     pub failed: bool,
     read_errs: u8,
+    /// Dischi sostituiti da questo, finché si ricostruisce.
+    pub old: Vec<OldDev>,
     /// Nella transazione aperta qualche blocco è finito solo su questo disco.
     sole: bool,
     /// Guastato nella transazione aperta.
@@ -141,6 +214,9 @@ pub struct DevSlot {
     /// Mappa rifatta con dataset illeggibili per dischi che possono tornare: i loro blocchi
     /// risultano liberi per sbaglio, quindi qui non si alloca.
     pub partial: bool,
+    /// La mappa non c'è ancora: la fa la visita degli alberi (`Pool::pass_step`). Fino ad allora ci si
+    /// scrivono solo i blocchi che ci stavano già, e nel superblocco la mappa non c'è.
+    pub mapping: bool,
     /// Fine dell'area allocabile (riduzione in corso).
     pub limit: u64,
     /// Bitmap persistita (stato dell'ultimo commit più le modifiche della txg aperta).
@@ -149,6 +225,9 @@ pub struct DevSlot {
     avail: Bitmap,
     pub free: u64,
     cursor: u64,
+    /// Come `cursor`, per i blocchi piccoli: riempiono i gruppi già cominciati, così gli spazi grandi
+    /// restano interi.
+    small: u64,
     dirty: BTreeSet<u64>,
     chunks: Vec<(u64, [u8; 32])>,
     idx: Vec<(u64, [u8; 32])>,
@@ -165,19 +244,22 @@ impl DevSlot {
             guid,
             tier: Tier::Fast,
             removed: false,
-            noalloc: false,
+            leaving: false,
             failed: false,
             read_errs: 0,
+            old: Vec::new(),
             sole: false,
             just_failed: false,
             spare: false,
             rebuilding: false,
             partial: false,
+            mapping: false,
             limit: blocks - LABEL,
             persist: Bitmap::new(blocks),
             avail: Bitmap::new(blocks),
             free: blocks,
             cursor: LABEL,
+            small: LABEL,
             dirty: BTreeSet::new(),
             chunks: alloc::vec![(0, [0; 32]); nch],
             idx: alloc::vec![(0, [0; 32]); nidx],
@@ -199,8 +281,9 @@ impl DevSlot {
             }
         }
     }
-    fn usable(&self) -> bool {
-        self.active() && !self.noalloc && !self.partial
+    /// Ci si può allocare.
+    pub fn usable(&self) -> bool {
+        self.active() && !self.leaving && !self.partial && !self.mapping
     }
     /// Vivo e con dati (non di scorta).
     pub fn active(&self) -> bool {
@@ -212,10 +295,25 @@ impl DevSlot {
     }
     fn alloc(&mut self, n: u64) -> Option<u64> {
         let end = self.limit;
+        if n <= SMALL {
+            let from = if self.small < end { self.small } else { LABEL };
+            let a = self.avail.find_hole(n, from, end.min(from + HOLE_REACH)).or_else(|| self.avail.find_hole(n, LABEL, end.min(LABEL + HOLE_REACH)));
+            if let Some(a) = a {
+                self.mark_used(a, n);
+                self.small = a;
+                return Some(a);
+            }
+        }
         let from = self.cursor.min(end);
         let a = self.avail.find(n, from, end).or_else(|| self.avail.find(n, LABEL, end))?;
         self.mark_used(a, n);
-        self.cursor = a + n;
+        if n <= SMALL {
+            self.small = a;
+            // I dati ripartono dal gruppo dopo.
+            self.cursor = (a + n + 15) / 16 * 16;
+        } else {
+            self.cursor = a + n;
+        }
         Some(a)
     }
     fn persist_free(&mut self, a: u64, n: u64) {
@@ -236,6 +334,12 @@ impl DevSlot {
     }
     pub fn is_used(&self, a: u64) -> bool {
         self.persist.get(a)
+    }
+    /// Quanti pezzi di `n` blocchi contigui ci stanno, contando fino a `max`.
+    fn runs(&self, n: u64, max: u64) -> u64 {
+        let from = if self.cursor < self.limit { self.cursor } else { LABEL };
+        let got = self.avail.runs(n, from, self.limit, max);
+        if got < max { got + self.avail.runs(n, LABEL, from, max - got) } else { got }
     }
     /// Occupazione in percentuale.
     pub fn used_pct(&self) -> u64 {
@@ -259,6 +363,8 @@ pub struct Stats {
     pub moved: u64,
     /// Letture servite dal livello veloce.
     pub fast_reads: u64,
+    /// Blocchi che si leggevano solo da un disco sostituito.
+    pub salvaged: u64,
 }
 
 pub struct Io {
@@ -266,6 +372,11 @@ pub struct Io {
     /// Transazione aperta.
     pub txg: u64,
     pub guid: [u8; 16],
+    /// Blocchi scritti finora, contati una volta sola qualunque sia la protezione.
+    pub placed: u64,
+    /// Memoria di [`Io::runs`]: a quale stato delle mappe si riferisce, e per ogni taglia fin dove si è
+    /// contato e quanto.
+    runs: core::cell::RefCell<((u64, u64), BTreeMap<u64, (u64, Vec<u64>)>)>,
     pending_free: Vec<(u8, u64, u64)>,
     quarantine: VecDeque<(u64, Vec<(u8, u64, u64)>)>,
     pub stats: Stats,
@@ -307,6 +418,7 @@ pub struct SbDev {
     pub spare: bool,
     pub rebuilding: bool,
     pub partial: bool,
+    pub leaving: bool,
 }
 
 pub struct SuperBlock {
@@ -343,16 +455,16 @@ pub fn prepare(txg: u64, payload: &[u8], clear: usize, kind: u8, level: u8, cryp
             body = Some(c);
         }
     }
-    let mut body = body.unwrap_or_else(|| secret.to_vec());
     let mut ptr = BlockPtr { kind, level, comp, lsize: payload.len() as u32, clear: clear as u32, birth: txg, ..Default::default() };
+    let body = body.as_deref().unwrap_or(secret);
+    let mut stored = Vec::with_capacity(clear + body.len());
+    stored.extend_from_slice(&payload[..clear]);
+    stored.extend_from_slice(body);
     if let Some(k) = crypt {
         ptr.enc = 1;
         ptr.siv = k.siv(&ctx(&ptr), payload);
-        k.xor(&ptr.siv, &mut body);
+        k.xor(&ptr.siv, &mut stored[clear..]);
     }
-    let mut stored = Vec::with_capacity(clear + body.len());
-    stored.extend_from_slice(&payload[..clear]);
-    stored.extend_from_slice(&body);
     ptr.csize = stored.len() as u32;
     ptr.psize = blocks_of(stored.len()).max(1) as u32;
     ptr.sum = blake3::hash(&stored);
@@ -367,15 +479,18 @@ pub fn decode(p: &BlockPtr, stored: &[u8], crypt: Option<&Keys>) -> Result<Vec<u
     if clear > csize || csize > stored.len() {
         return Err(Error::Corrupt);
     }
-    let mut body = stored[clear..csize].to_vec();
+    let mut plain = None;
     if p.enc != 0 {
         let k = crypt.ok_or(Error::Locked)?;
-        k.xor(&p.siv, &mut body);
+        k.xor(&p.siv, &mut plain.insert(stored[..csize].to_vec())[clear..]);
     }
-    let secret = if p.comp == COMP_LZ { lz::decompress(&body, p.lsize as usize - clear).ok_or(Error::Corrupt)? } else { body };
-    let mut out = Vec::with_capacity(p.lsize as usize);
-    out.extend_from_slice(&stored[..clear]);
-    out.extend_from_slice(&secret);
+    let out = if p.comp == COMP_LZ {
+        let body = &plain.as_deref().unwrap_or(stored)[clear..csize];
+        let n = (p.lsize as usize).checked_sub(clear).ok_or(Error::Corrupt)?;
+        lz::decompress_after(&stored[..clear], body, n).ok_or(Error::Corrupt)?
+    } else {
+        plain.unwrap_or_else(|| stored[..csize].to_vec())
+    };
     if out.len() != p.lsize as usize {
         return Err(Error::Corrupt);
     }
@@ -424,6 +539,8 @@ impl Io {
             devs,
             txg,
             guid,
+            placed: 0,
+            runs: Default::default(),
             pending_free: Vec::new(),
             quarantine: VecDeque::new(),
             stats: Stats::default(),
@@ -514,7 +631,7 @@ impl Io {
         if self.devs[d].failed {
             return true;
         }
-        if !self.devs.iter().enumerate().any(|(i, s)| i != d && s.active()) {
+        if !self.devs.iter().enumerate().any(|(i, s)| i != d && s.active() && !s.mapping) {
             return false;
         }
         let s = &mut self.devs[d];
@@ -588,6 +705,7 @@ impl Io {
     }
 
     fn account(&mut self, p: &BlockPtr, ncols: u64) {
+        self.placed += p.psize as u64;
         self.stats.writes += 1;
         self.stats.bytes_logical += p.lsize as u64;
         self.stats.bytes_stored += p.dva_blocks() * BS as u64 * ncols;
@@ -755,6 +873,9 @@ impl Io {
 
     fn read_at(&mut self, l: Dva, n: u64) -> Option<Vec<u8>> {
         let slot = self.devs.get_mut(l.dev as usize)?;
+        if slot.failed && slot.read_errs >= READ_TRIES {
+            return None;
+        }
         let dev = slot.dev.as_mut()?;
         if l.addr + n > slot.blocks {
             return None;
@@ -765,9 +886,49 @@ impl Io {
         }
         if slot.failed {
             // Ogni tentativo può costare secondi di attesa: dopo qualcuno si smette.
+            // Resta collegato: quando si sostituisce può ancora dare ciò che si legge.
             slot.read_errs += 1;
-            if slot.read_errs >= READ_TRIES {
-                slot.dev = None;
+        }
+        None
+    }
+
+    /// Mette da parte il disco del posto `d`, che si sta sostituendo.
+    pub fn retire(&mut self, d: usize) {
+        let s = &mut self.devs[d];
+        s.read_errs = 0;
+        if let Some(dev) = s.dev.take() {
+            s.old.push(OldDev { dev, guid: s.guid, errs: 0 });
+        }
+    }
+
+    /// Ricorda un disco sostituito nel posto `d` prima di un riavvio.
+    pub fn recall(&mut self, d: usize, dev: Box<dyn BlockDevice>, guid: [u8; 16]) {
+        self.devs[d].old.push(OldDev { dev, guid, errs: 0 });
+    }
+
+    /// Cosa c'è alla posizione `l` sui dischi sostituiti di quel posto.
+    fn old_at(&mut self, l: Dva, n: u64) -> Vec<Vec<u8>> {
+        let Some(slot) = self.devs.get_mut(l.dev as usize) else { return Vec::new() };
+        let mut out = Vec::new();
+        for o in slot.old.iter_mut().filter(|o| l.addr + n <= o.dev.blocks()) {
+            let mut buf = alloc::vec![0u8; n as usize * BS];
+            if o.dev.read(l.addr, &mut buf).is_ok() {
+                o.errs = 0;
+                out.push(buf);
+            } else {
+                o.errs += 1;
+            }
+        }
+        slot.old.retain(|o| o.errs < OLD_TRIES);
+        out
+    }
+
+    /// Una copia valida del blocco dai dischi sostituiti.
+    fn old_copy(&mut self, p: &BlockPtr) -> Option<Vec<u8>> {
+        for &d in p.dvas() {
+            if let Some(b) = self.old_at(d, p.psize as u64).into_iter().find(|b| verify(p, b)) {
+                self.stats.salvaged += 1;
+                return Some(b);
             }
         }
         None
@@ -793,26 +954,11 @@ impl Io {
         let k = p.data_cols();
         let m = p.parity as usize;
         let n = p.dva_blocks();
-        let csize = p.csize as usize;
         let mut cols: Vec<Option<Vec<u8>>> = (0..k + m).map(|_| None).collect();
         for i in 0..k {
             cols[i] = self.read_at(p.dvas[i], n);
         }
-        let data_ok = |cols: &[Option<Vec<u8>>]| -> bool {
-            if cols[..k].iter().any(|c| c.is_none()) {
-                return false;
-            }
-            let mut h = blake3::Hasher::new();
-            let mut left = csize;
-            for c in &cols[..k] {
-                let c = c.as_ref().unwrap();
-                let t = left.min(c.len());
-                h.update(&c[..t]);
-                left -= t;
-            }
-            h.finalize() == p.sum
-        };
-        if !all && data_ok(&cols) {
+        if !all && stripe_ok(p, &cols) {
             // Lettura normale: bastano le colonne di dati (la parità non si legge).
             let v = cols.into_iter().take(k).map(|c| c.unwrap()).collect::<Vec<_>>();
             return Some((v, Vec::new()));
@@ -820,33 +966,31 @@ impl Io {
         for i in k..k + m {
             cols[i] = self.read_at(p.dvas[i], n);
         }
-        let erased: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_none()).collect();
-        if erased.len() > m {
-            return None;
-        }
-        let present: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_some()).collect();
-        // Ricostruzione combinatoria: si prova a considerare guaste 0, 1, ... colonne in più
-        // finché l'impronta torna (la checksum dice quale colonna mente, come RAIDZ).
-        for extra in 0..=(m - erased.len()) {
-            let mut sets = Vec::new();
-            combos(&present, extra, &mut sets, &mut Vec::new(), 0);
-            for s in sets {
-                let mut t = cols.clone();
-                for &i in &s {
-                    t[i] = None;
-                }
-                if !rs::reconstruct(&mut t, k, m) || !data_ok(&t) {
-                    continue;
-                }
-                // Forma canonica: dati veri, riempimento a zero, parità ricalcolata. Ogni colonna
-                // letta che differisce (anche nel riempimento o nella parità) va riscritta.
-                let mut data: Vec<u8> = t[..k].iter().flat_map(|c| c.as_ref().unwrap().iter().copied()).collect();
-                data[csize..].fill(0);
-                let dcols: Vec<&[u8]> = data.chunks(n as usize * BS).collect();
-                let par = rs::encode(&dcols, m);
-                let full: Vec<Vec<u8>> = dcols.iter().map(|c| c.to_vec()).chain(par).collect();
-                let bad: Vec<usize> = (0..k + m).filter(|&i| cols[i].as_ref() != Some(&full[i])).collect();
-                return Some((full, bad));
+        let full = match solve(p, &cols) {
+            Some(f) => f,
+            None => {
+                let f = self.old_stripe(p, &cols)?;
+                self.stats.salvaged += 1;
+                f
+            }
+        };
+        // Ogni colonna letta che differisce (anche nel riempimento o nella parità) va riscritta.
+        let bad: Vec<usize> = (0..k + m).filter(|&i| cols[i].as_ref() != Some(&full[i])).collect();
+        Some((full, bad))
+    }
+
+    /// Ricompone una stripe usando anche le colonne dei dischi sostituiti, in ogni combinazione con
+    /// quelle di adesso.
+    fn old_stripe(&mut self, p: &BlockPtr, cols: &[Option<Vec<u8>>]) -> Option<Vec<Vec<u8>>> {
+        let n = p.dva_blocks();
+        let alt: Vec<(usize, Vec<u8>)> = (0..cols.len()).flat_map(|i| self.old_at(p.dvas[i], n).into_iter().map(move |b| (i, b))).take(6).collect();
+        for mask in 1u32..1 << alt.len() {
+            let mut t = cols.to_vec();
+            for (_, (i, b)) in alt.iter().enumerate().filter(|(j, _)| mask >> j & 1 == 1) {
+                t[*i] = Some(b.clone());
+            }
+            if let Some(f) = solve(p, &t) {
+                return Some(f);
             }
         }
         None
@@ -892,7 +1036,7 @@ impl Io {
                 _ => bad.push(d),
             }
         }
-        let Some(buf) = good else {
+        let Some(buf) = good.or_else(|| self.old_copy(p)) else {
             self.stats.lost += 1;
             return Err(Error::Corrupt);
         };
@@ -945,7 +1089,7 @@ impl Io {
                 _ => bad.push(d),
             }
         }
-        match good {
+        match good.or_else(|| self.old_copy(p)) {
             None => {
                 self.stats.lost += 1;
                 (0, 0, true)
@@ -1112,7 +1256,7 @@ impl Io {
     /// Riscrive in copy-on-write le parti della space map cambiate. Le nuove posizioni allocate
     /// cambiano a loro volta la bitmap: si itera fino al punto fisso, poi si scrive.
     fn commit_spacemap(&mut self, d: usize) -> Result<(), Error> {
-        if !self.devs[d].alive() {
+        if !self.devs[d].alive() || self.devs[d].mapping {
             return Ok(());
         }
         let mut moved_c: BTreeSet<usize> = BTreeSet::new();
@@ -1264,14 +1408,15 @@ impl Io {
         let s = &mut self.devs[d];
         let guid = s.guid;
         let (tier, failed, sole, just) = (s.tier, s.failed, s.sole, s.just_failed);
-        let (noalloc, spare, rebuilding, partial) = (s.noalloc, s.spare, s.rebuilding, s.partial);
-        let dev = s.dev.take();
+        let (leaving, spare, rebuilding, partial) = (s.leaving, s.spare, s.rebuilding, s.partial);
+        let (dev, old, errs) = (s.dev.take(), core::mem::take(&mut s.old), s.read_errs);
         *s = DevSlot::new(dev, blocks, guid);
+        (s.old, s.read_errs) = (old, errs);
         s.tier = tier;
         s.failed = failed;
         s.sole = sole;
         s.just_failed = just;
-        s.noalloc = noalloc;
+        s.leaving = leaving;
         s.spare = spare;
         s.rebuilding = rebuilding;
         s.partial = partial;
@@ -1299,7 +1444,7 @@ impl Io {
         for s in &self.devs {
             w.u64(s.blocks).bytes(&s.guid).u64(s.top.0).bytes(&s.top.1).u8(s.tier as u8);
             // Un disco tolto vale sempre 1: così lo leggono anche le versioni senza gli altri segni.
-            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 });
+            w.u8(if s.removed { 1 } else { (s.spare as u8) << 1 | (s.rebuilding as u8) << 2 | (s.partial as u8) << 3 | (s.leaving as u8) << 4 });
         }
         w.0.resize(BS - 32, 0);
         let h = blake3::hash(&w.0);
@@ -1325,7 +1470,7 @@ impl Io {
             let (blocks, guid, top) = (r.u64().ok()?, r.arr::<16>().ok()?, (r.u64().ok()?, r.arr::<32>().ok()?));
             let tier = if r.u8().ok()? == 1 { Tier::Slow } else { Tier::Fast };
             let f = r.u8().ok()?;
-            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0 });
+            devs.push(SbDev { blocks, guid, top, tier, removed: f & 1 != 0, spare: f & 2 != 0, rebuilding: f & 4 != 0, partial: f & 8 != 0, leaving: f & 16 != 0 });
         }
         Some((SuperBlock { txg, guid, meta, devs }, me))
     }
@@ -1366,8 +1511,9 @@ impl Io {
         for d in 0..self.devs.len() {
             if self.devs[d].alive() {
                 if self.devs[d].dev.as_mut().map_or(false, |dv| dv.flush().is_ok()) {
-                    // La scorta non ha dati: da sola non rende sicuro niente.
-                    ok += self.devs[d].active() as u32;
+                    // La scorta non ha dati, un disco senza mappa non ne ha di nuovi: da soli non
+                    // rendono sicuro niente.
+                    ok += (self.devs[d].active() && !self.devs[d].mapping) as u32;
                 } else {
                     // Ciò che era nella sua cache può essere perso: non si ritenta (la seconda
                     // barriera può riuscire a vuoto), il disco va fuori.
@@ -1402,7 +1548,7 @@ impl Io {
                     }
                 }
                 if w > 0 && dev.flush().is_ok() {
-                    durable += !s.spare as u32;
+                    durable += (!s.spare && !s.mapping) as u32;
                 } else {
                     dead.push(d);
                 }
@@ -1439,7 +1585,12 @@ impl Io {
 
     /// Spazio (liberi, totali) in blocchi su tutti i dispositivi presenti.
     pub fn space(&self) -> (u64, u64) {
-        self.devs.iter().filter(|s| s.active()).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+        self.devs.iter().filter(|s| s.active() && !s.leaving && !s.mapping).fold((0, 0), |(f, t), s| (f + s.free, t + s.blocks))
+    }
+
+    /// Dischi su cui si scrive.
+    pub fn targets(&self) -> usize {
+        self.devs.iter().filter(|d| d.active() && !d.leaving).count()
     }
 
     /// Blocchi occupati dalla space map (per la marcatura nel GC e nella verifica).
@@ -1465,6 +1616,71 @@ impl Io {
             m.entry(*d).or_default().push((*a, *n));
         }
         m
+    }
+
+    /// Per ogni disco su cui si scrive, quanti pezzi di `n` blocchi contigui ci stanno (almeno
+    /// fino a `max`). Finché le mappe non cambiano non si riguardano.
+    pub fn runs<T>(&self, n: u64, max: u64, f: impl Fn(&[u64]) -> T) -> T {
+        let now = (self.txg, self.space().0);
+        let mut c = self.runs.borrow_mut();
+        if c.0 != now {
+            *c = (now, BTreeMap::new());
+        }
+        let e = c.1.entry(n).or_default();
+        if e.0 < max {
+            // Il tetto cresce un po' a ogni scrittura: si conta più in là, per non rifarlo ogni volta.
+            let max = max.next_power_of_two().max(1024);
+            *e = (max, self.devs.iter().filter(|s| s.usable()).map(|s| s.runs(n, max)).collect());
+        }
+        f(&e.1)
+    }
+
+    /// Quanti blocchi tornano liberi chiudendo qualche transazione.
+    pub fn in_flight(&self) -> u64 {
+        self.pending_free.iter().chain(self.quarantine.iter().flat_map(|q| q.1.iter())).map(|f| f.2).sum()
+    }
+
+    /// Comincia (o ricomincia) a rifare la mappa del disco `d` dalla visita degli alberi.
+    pub fn start_map(&mut self, d: usize) {
+        self.mark_all_spacemap_dirty(d);
+        let s = &mut self.devs[d];
+        (s.persist, s.avail) = (Bitmap::new(s.blocks), Bitmap::new(s.blocks));
+        (s.free, s.cursor, s.partial, s.mapping) = (s.blocks, LABEL, false, true);
+        s.mark_used(0, LABEL);
+        s.mark_used(s.blocks - LABEL, LABEL);
+    }
+
+    /// Il blocco `p` è raggiungibile: i suoi posti entrano nelle mappe da rifare.
+    pub fn map(&mut self, p: &BlockPtr) {
+        if self.devs.iter().any(|s| s.mapping) {
+            let e = self.eff(p);
+            for l in e.dvas() {
+                if let Some(s) = self.devs.get_mut(l.dev as usize).filter(|s| s.mapping) {
+                    s.mark_used(l.addr, e.dva_blocks());
+                }
+            }
+        }
+    }
+
+    /// La visita ha visto tutto: le mappe sono complete e sui loro dischi si può scrivere.
+    pub fn finish_maps(&mut self) {
+        // I blocchi liberati da poco servono ancora alle transazioni precedenti.
+        let held: Vec<(u8, u64, u64)> = self.quarantine.iter().flat_map(|q| q.1.iter()).chain(&self.pending_free).copied().collect();
+        for (d, a, n) in held {
+            if let Some(s) = self.devs.get_mut(d as usize).filter(|s| s.mapping) {
+                for i in a..(a + n).min(s.blocks) {
+                    if !s.avail.get(i) {
+                        s.avail.set(i, true);
+                        s.free -= 1;
+                    }
+                }
+            }
+        }
+        for d in 0..self.devs.len() {
+            if core::mem::take(&mut self.devs[d].mapping) {
+                self.mark_all_spacemap_dirty(d);
+            }
+        }
     }
 
     pub fn mark_all_spacemap_dirty(&mut self, d: usize) {
@@ -1541,4 +1757,49 @@ impl Io {
         self.devs.push(s);
         self.devs.len() - 1
     }
+}
+
+/// Le colonne di dati ci sono tutte e l'impronta torna.
+fn stripe_ok(p: &BlockPtr, cols: &[Option<Vec<u8>>]) -> bool {
+    let mut h = blake3::Hasher::new();
+    let mut left = p.csize as usize;
+    for c in &cols[..p.data_cols()] {
+        let Some(c) = c else { return false };
+        let t = left.min(c.len());
+        h.update(&c[..t]);
+        left -= t;
+    }
+    h.finalize() == p.sum
+}
+
+/// Colonne corrette di una stripe da quelle lette, o `None` se non bastano.
+fn solve(p: &BlockPtr, cols: &[Option<Vec<u8>>]) -> Option<Vec<Vec<u8>>> {
+    let (k, m) = (p.data_cols(), p.parity as usize);
+    let erased: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_none()).collect();
+    if erased.len() > m {
+        return None;
+    }
+    let present: Vec<usize> = (0..k + m).filter(|&i| cols[i].is_some()).collect();
+    // Ricostruzione combinatoria: si prova a considerare guaste 0, 1, ... colonne in più
+    // finché l'impronta torna (la checksum dice quale colonna mente, come RAIDZ).
+    for extra in 0..=(m - erased.len()) {
+        let mut sets = Vec::new();
+        combos(&present, extra, &mut sets, &mut Vec::new(), 0);
+        for s in sets {
+            let mut t = cols.to_vec();
+            for &i in &s {
+                t[i] = None;
+            }
+            if !rs::reconstruct(&mut t, k, m) || !stripe_ok(p, &t) {
+                continue;
+            }
+            // Forma canonica: dati veri, riempimento a zero, parità ricalcolata.
+            let mut data: Vec<u8> = t[..k].iter().flat_map(|c| c.as_ref().unwrap().iter().copied()).collect();
+            data[p.csize as usize..].fill(0);
+            let dcols: Vec<&[u8]> = data.chunks(p.dva_blocks() as usize * BS).collect();
+            let par = rs::encode(&dcols, m);
+            return Some(dcols.iter().map(|c| c.to_vec()).chain(par).collect());
+        }
+    }
+    None
 }

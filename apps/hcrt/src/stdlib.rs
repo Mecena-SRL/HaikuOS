@@ -208,7 +208,8 @@ unsafe fn set(k: &[u8], v: &[u8]) -> i32 {
         (at, _) => { let x = (give(&e), give(&wide(&e[..e.len() - 1]))); match at { Some(i) => env[i] = x, None => env.push(x) } }
     }
     publish();
-    SetEnvironmentVariableW(wide(k).as_ptr(), if v.is_empty() { core::ptr::null() } else { wide(v).as_ptr() });
+    let w = wide(v);
+    SetEnvironmentVariableW(wide(k).as_ptr(), if v.is_empty() { core::ptr::null() } else { w.as_ptr() });
     0
 }
 
@@ -373,6 +374,11 @@ c! {
         *got = if v.is_null() { 0 } else { string::strlen(v) + 1 };
         if *got == 0 { if n > 0 { *b = 0; } 0 } else if n < *got { 34 } else { string::strcpy(b, v); 0 }
     }
+    fn _wgetenv_s(got: *mut usize, b: *mut u16, n: usize, k: *const u16) -> i32 {
+        let v = _wgetenv(k);
+        *got = if v.is_null() { 0 } else { string::wcslen(v) + 1 };
+        if *got == 0 { if n > 0 { *b = 0; } 0 } else if n < *got { 34 } else { string::wcscpy(b, v); 0 }
+    }
     fn _dupenv_s(o: *mut *mut u8, n: *mut usize, k: *const u8) -> i32 {
         *o = string::_strdup(getenv(k));
         if !n.is_null() { *n = if (*o).is_null() { 0 } else { string::strlen(*o) + 1 }; }
@@ -400,7 +406,6 @@ c! {
     fn __p___mb_cur_max() -> *const i32 { static N: i32 = 4; &N }
     fn _getmbcp() -> i32 { 65001 }
     fn _setmbcp(_c: i32) -> i32 { 0 }
-    fn system(c: *const u8) -> i32 { if c.is_null() { 0 } else { fail(2) } }
     fn _getpid() -> i32 { GetCurrentProcessId() as i32 }
     fn _sleep(ms: u32) { Sleep(ms); }
 }

@@ -207,6 +207,10 @@ pub enum Isa {
     Sm50,
     /// Intel dall'8ª all'11ª generazione.
     Eu,
+    /// AMD RDNA 1 e 2.
+    Rdna,
+    /// Qualcomm Adreno 3xx.
+    Ir3,
     /// Più schede insieme, ognuna con la sua.
     Mixed,
 }

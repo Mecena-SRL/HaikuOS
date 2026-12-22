@@ -112,7 +112,7 @@ pub fn famiglie() -> Vec<Scaffale> {
         s("Scrivere e file", &[Files, Notes, Editor, Base, Dictionary, Fonts]),
         s("Parlare", &[Mail, Messages, Phone, Browser, Contacts]),
         s("Tempo e strumenti", &[Calendar, Clock, Tools, Passwords]),
-        s("Guardare e giocare", &[Photos, Music, Camera, Preview, Studio, Isolata]),
+        s("Guardare e giocare", &[Photos, Music, Diapason, Camera, Preview, Studio, Isolata]),
         s("Sistema", &[Settings, About, Disks, Server, Terminal, Officina]),
     ];
     v[0].voci.insert(1, Voce::Cartella("Ufficio".into(), vec![Documents, Griglia, Scena, Calculator]));
@@ -155,7 +155,7 @@ fn pulisci(v: &mut Vec<Scaffale>) {
 }
 
 /// «10 min fa», «alle 9:40», «ieri», «lunedì», «3 dicembre».
-fn quando(t: u32, ora: u32) -> String {
+pub(crate) fn quando(t: u32, ora: u32) -> String {
     let tr = crate::lang::tr;
     let (g, og) = (t / 1440, ora / 1440);
     match ora.saturating_sub(t) {
@@ -1158,7 +1158,7 @@ impl Desk {
             let pad = if *k == 1 { 24 } else { 12 };
             match e {
                 El::Titolo(t) => _ = p.text_b(r.x + pad, r.y + 10, 15, t, th.text),
-                El::Gruppo(t) => ui::occhiello(p, r.x + pad, r.b() - 16, r.w - pad, crate::lang::tr(t), &tv),
+                El::Gruppo(t) => _ = ui::occhiello(p, r.x + pad, r.b() - 16, r.w - pad, t, &tv),
                 El::Nome(s) => match &self.ia.nome {
                     Some((Some(i), t)) if i == s => t.campo(p, Rect::new(r.x + 12, r.y - 2, 240, 28), "", false, true, &th),
                     _ => {

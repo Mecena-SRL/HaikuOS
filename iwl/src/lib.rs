@@ -443,7 +443,9 @@ impl<'f, H: Hw> Iwl<'f, H> {
         self.leave();
         self.fresh()?;
         let now = self.card.hw.now_us();
-        let find = |n: &Scan<NETS>| n.iter().find(|b| b.ssid() == ssid && b.security != Security::Other).copied();
+        // Con una password non si entra in una rete aperta con lo stesso nome: può averla messa chiunque.
+        let fits = |b: &&Bss| b.security != Security::Other && password.is_empty() == (b.security == Security::Open);
+        let find = |n: &Scan<NETS>| n.iter().find(|b| b.ssid() == ssid && fits(b)).copied();
         let recent = self.last.as_ref().filter(|l| now - l.0 < 60_000_000).and_then(|l| find(&l.1));
         let bss = match recent {
             Some(b) => b,
@@ -600,7 +602,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
                 gtk.map_or(Ok(()), |g| self.group(g))?;
                 Ok(None)
             }
-            Step::Rekey { send, gtk } => {
+            Step::Group { send, gtk } => {
                 self.answer(send, !f.secure);
                 self.group(gtk)?;
                 Ok(None)
@@ -624,7 +626,7 @@ impl<'f, H: Hw> Iwl<'f, H> {
         j.slot = 3 - slot;
         self.install(slot, g.id, true, &g.key)?;
         if let Some(j) = &mut self.join {
-            (j.gtk[i], j.pn[1 + i]) = (Some(g.key), 0);
+            (j.gtk[i], j.pn[1 + i]) = (Some(g.key), g.rsc);
         }
         Ok(())
     }

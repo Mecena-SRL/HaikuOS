@@ -78,14 +78,24 @@ extern "C" fn ap_main(id: u64) -> ! {
     }
 }
 
+/// Il monolite rivuole il core: lo legge il thread di app al suo prossimo tick (`user::run_until_asked`).
+pub static PREEMPT: [AtomicBool; MAX_AP + 1] = [const { AtomicBool::new(false) }; MAX_AP + 1];
+
+/// Chiede di fermare il thread di app sul core `c` al prossimo tick.
+pub fn preempt(c: usize) {
+    if let Some(f) = PREEMPT.get(c) {
+        f.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Divide `job` su `len` elementi tra i core di `mask`. Vedi x86/kernel/src/smp.rs `run`.
-pub fn run(mask: u32, job: haiku_sched::cores::Job, len: usize) -> usize {
+pub fn run(mask: haiku_sched::cores::Mask, job: haiku_sched::cores::Job, len: usize) -> usize {
     let n = mask.count_ones() as usize;
     if n == 0 {
         return job(len);
     }
     let (part, mut at, mut k) = (len / n, 0, 0);
-    for c in (0..32).filter(|c| mask & (1 << c) != 0) {
+    for c in haiku_sched::cores::each(mask) {
         k += 1;
         let l = if k == n { len - at } else { part };
         while !POOL.submit(c, job, at << 32 | l) {}
@@ -95,7 +105,7 @@ pub fn run(mask: u32, job: haiku_sched::cores::Job, len: usize) -> usize {
     unsafe { asm!("dsb ish", "sev", options(nostack)) };
     // Il core di avvio esegue da sé la sua parte (con 1 core il dominio pesante è il core 0).
     POOL.poll(0);
-    (0..32).filter(|c| mask & (1 << c) != 0).fold(0usize, |acc, c| loop {
+    haiku_sched::cores::each(mask).fold(0usize, |acc, c| loop {
         if let Some(v) = POOL.take(c) {
             break acc.wrapping_add(v);
         }

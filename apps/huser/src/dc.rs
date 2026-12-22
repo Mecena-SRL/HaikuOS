@@ -31,6 +31,9 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
+    pub fn bytes(&self) -> usize {
+        (self.step.unsigned_abs() as i64 * self.h as i64) as usize
+    }
     /// Righe lunghe multipli di 4 byte. `None` se è troppo grande.
     pub fn new(w: i32, h: i32, bpp: u32, up: bool, dib: bool) -> Option<Bitmap> {
         let bpp = match bpp { 1 | 4 | 8 | 16 | 24 | 32 => bpp, 2 => 4, _ => return None };
@@ -502,6 +505,10 @@ w! {
     fn SetBkColor(h: usize, c: u32) -> u32 { st(|s| s.dcs.get_mut(h).map_or(!0, |d| swap(core::mem::replace(&mut d.a.bg, swap(c))))) }
     fn GetTextColor(h: usize) -> u32 { st(|s| s.dcs.get(h).map_or(!0, |d| swap(d.a.fg))) }
     fn GetBkColor(h: usize) -> u32 { st(|s| s.dcs.get(h).map_or(!0, |d| swap(d.a.bg))) }
+    // Il pennello e la penna «del contesto» sono uno per tutti: chi li usa ci mette il colore ogni volta.
+    fn SetDCBrushColor(_h: usize, c: u32) -> u32 { st(|s| { let i = stock(s, 18); if let Some(Gdi::Brush(Ink::Solid(o))) = s.gdi.get_mut(i) { swap(core::mem::replace(o, swap(c))) } else { !0 } }) }
+    fn GetDCBrushColor(_h: usize) -> u32 { st(|s| { let i = stock(s, 18); if let Ink::Solid(c) = s.ink(i) { swap(c) } else { !0 } }) }
+    fn SetDCPenColor(_h: usize, c: u32) -> u32 { st(|s| { let i = stock(s, 19); if let Some(Gdi::Pen(.., o)) = s.gdi.get_mut(i) { swap(core::mem::replace(o, swap(c))) } else { !0 } }) }
     fn SetBkMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.opaque, m == 2) as i32 + 1)) }
     fn GetBkMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.opaque as i32 + 1)) }
     fn SetTextAlign(h: usize, m: u32) -> u32 { st(|s| s.dcs.get_mut(h).map_or(!0, |d| core::mem::replace(&mut d.a.align, m))) }
@@ -509,6 +516,11 @@ w! {
     fn SetTextCharacterExtra(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.extra, m))) }
     fn SetROP2(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).filter(|_| (1..=16).contains(&m)).map_or(0, |d| core::mem::replace(&mut d.a.rop, m))) }
     fn GetROP2(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.rop)) }
+    fn GetPolyFillMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.fill)) }
+    // La stampa non c'è: chi chiede che cosa sa fare la stampante riceve «niente».
+    fn Escape(_h: usize, _k: i32, _n: i32, _i: usize, _o: usize) -> i32 { 0 }
+    fn SetAbortProc(_h: usize, _f: usize) -> i32 { -1 }
+    fn CopyMetaFileW(_m: usize, _p: usize) -> usize { 0 }
     fn SetPolyFillMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.fill, m))) }
     fn SetStretchBltMode(h: usize, m: i32) -> i32 { st(|s| s.dcs.get_mut(h).map_or(0, |d| core::mem::replace(&mut d.a.stretch, m))) }
     fn GetStretchBltMode(h: usize) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| d.a.stretch)) }
@@ -537,6 +549,8 @@ w! {
         let p = st(|s| s.dcs.get(h).map_or((0, 0), |d| d.a.wo));
         origin(h, p.0 + x, p.1 + y, old, |a| &mut a.wo)
     }
+    fn ScaleWindowExtEx(h: usize, x: i32, dx: i32, y: i32, dy: i32, old: *mut (i32, i32)) -> i32 { let e = st(|s| s.dcs.get(h).map_or((1, 1), |d| d.a.we)); if dx == 0 || dy == 0 { 0 } else { extent(h, e.0 * x / dx, e.1 * y / dy, old, |a| &mut a.we) } }
+    fn ScaleViewportExtEx(h: usize, x: i32, dx: i32, y: i32, dy: i32, old: *mut (i32, i32)) -> i32 { let e = st(|s| s.dcs.get(h).map_or((1, 1), |d| d.a.ve)); if dx == 0 || dy == 0 { 0 } else { extent(h, e.0 * x / dx, e.1 * y / dy, old, |a| &mut a.ve) } }
     fn SetWindowExtEx(h: usize, x: i32, y: i32, old: *mut (i32, i32)) -> i32 { extent(h, x, y, old, |a| &mut a.we) }
     fn SetViewportExtEx(h: usize, x: i32, y: i32, old: *mut (i32, i32)) -> i32 { extent(h, x, y, old, |a| &mut a.ve) }
     fn GetWindowOrgEx(h: usize, p: *mut (i32, i32)) -> i32 { st(|s| s.dcs.get(h).map_or(0, |d| { *p = d.a.wo; 1 })) }
@@ -569,7 +583,7 @@ w! {
             s.gdi.add(Gdi::Brush(i))
         })
     }
-    fn CreateBrushIndirect(p: *const (u32, u32, usize)) -> usize {
+    fn CreateBrushIndirect(p: *const C3<u32, u32, usize>) -> usize {
         match (*p).0 { 0 => CreateSolidBrush((*p).1), 1 => GetStockObject(5), 2 => CreateHatchBrush((*p).2 as i32, (*p).1), 3 => CreatePatternBrush((*p).2), _ => 0 }
     }
     fn CreateCompatibleBitmap(h: usize, w: i32, t: i32) -> usize {
@@ -943,6 +957,9 @@ w! {
     }
     // Una tavolozza di sistema non c'è: i colori sono tutti.
     fn CreatePalette(_p: *const u8) -> usize { GetStockObject(0) }
+    fn SetPaletteEntries(_p: usize, _i: u32, n: u32, _e: *const u8) -> u32 { n }
+    fn UnrealizeObject(_p: usize) -> i32 { 1 }
+    fn UpdateColors(_h: usize) -> i32 { 1 }
     fn SelectPalette(_h: usize, p: usize, _b: i32) -> usize { p }
     fn RealizePalette(_h: usize) -> u32 { 0 }
     fn GetNearestColor(_h: usize, c: u32) -> u32 { c & 0xFF_FFFF }

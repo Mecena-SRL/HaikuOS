@@ -156,6 +156,12 @@ impl<'a> Key<'a> {
     pub fn nonce(&self) -> [u8; 32] {
         self.0[17..49].try_into().unwrap()
     }
+    /// Contatore della chiave di gruppo.
+    fn rsc(&self) -> u64 {
+        let mut b = [0u8; 8];
+        b[..6].copy_from_slice(&self.0[65..71]);
+        u64::from_le_bytes(b)
+    }
     fn data_len(&self) -> usize {
         u16::from_be_bytes([self.0[97], self.0[98]]) as usize
     }
@@ -176,7 +182,7 @@ impl<'a> Key<'a> {
 }
 
 /// Scrive un frame EAPOL-Key in `out` e lo firma con `kck`. Ritorna la lunghezza.
-fn build(out: &mut [u8], info: u16, replay: u64, nonce: &[u8; 32], data: &[u8], p: &Ptk) -> Result<usize, WpaError> {
+fn build(out: &mut [u8], info: u16, replay: u64, nonce: &[u8; 32], rsc: u64, data: &[u8], p: &Ptk) -> Result<usize, WpaError> {
     let info = info | p.akm.version();
     let n = HDR + data.len();
     if out.len() < n {
@@ -191,6 +197,7 @@ fn build(out: &mut [u8], info: u16, replay: u64, nonce: &[u8; 32], data: &[u8], 
     f[5..7].copy_from_slice(&info.to_be_bytes());
     f[9..17].copy_from_slice(&replay.to_be_bytes());
     f[17..49].copy_from_slice(nonce);
+    f[65..71].copy_from_slice(&rsc.to_le_bytes()[..6]);
     f[97..99].copy_from_slice(&(data.len() as u16).to_be_bytes());
     f[HDR..].copy_from_slice(data);
     let m = mic(p.akm, &p.kck, f);
@@ -203,6 +210,8 @@ fn build(out: &mut [u8], info: u16, replay: u64, nonce: &[u8; 32], data: &[u8], 
 pub struct Gtk {
     pub id: u8,
     pub key: [u8; 16],
+    /// Ultimo numero di pacchetto già usato dall'AP con questa chiave (contro il replay).
+    pub rsc: u64,
 }
 
 /// Chiave di integrità dei frame di gestione broadcast (BIP-CMAC-128, WPA3).
@@ -231,9 +240,9 @@ fn find_kde(d: &[u8], kind: u8) -> Option<&[u8]> {
     None
 }
 
-fn find_gtk(d: &[u8]) -> Option<Gtk> {
+fn find_gtk(d: &[u8], rsc: u64) -> Option<Gtk> {
     let v = find_kde(d, 1).filter(|v| v.len() >= 2 + 16)?;
-    Some(Gtk { id: v[0] & 3, key: v[2..18].try_into().ok()? })
+    Some(Gtk { id: v[0] & 3, key: v[2..18].try_into().ok()?, rsc })
 }
 
 fn find_igtk(d: &[u8]) -> Option<Igtk> {
@@ -298,7 +307,7 @@ impl Supplicant {
         }
         let n = d.len() - 8;
         KekAes128::from(ptk.kek).unwrap(d, &mut plain[..n]).map_err(|_| WpaError::KeyData)?;
-        let gtk = find_gtk(&plain[..n]).ok_or(WpaError::KeyData)?;
+        let gtk = find_gtk(&plain[..n], k.rsc()).ok_or(WpaError::KeyData)?;
         let igtk = find_igtk(&plain[..n]);
         if self.akm == Akm::Sae && igtk.is_none() {
             return Err(WpaError::KeyData);
@@ -325,7 +334,7 @@ impl Supplicant {
                 let p = ptk_for(self.akm, &self.pmk, self.ap, self.own, &anonce, &self.snonce);
                 self.anonce = Some(anonce);
                 self.ptk = Some(p);
-                let n = build(out, INFO_PAIRWISE | INFO_MIC, k.replay(), &self.snonce, self.akm.rsn_ie(), &p)?;
+                let n = build(out, INFO_PAIRWISE | INFO_MIC, k.replay(), &self.snonce, 0, self.akm.rsn_ie(), &p)?;
                 Ok(Install::Reply(n))
             }
             // Messaggio 3: firma, stesso ANonce, chiave di gruppo cifrata.
@@ -342,7 +351,7 @@ impl Supplicant {
                 // L'RSN dell'AP nel messaggio 3 andrebbe confrontato con quello del beacon: lo fa il chiamante.
                 let (gtk, igtk) = self.unwrap_gtk(&k, &p)?;
                 self.replay = Some(k.replay());
-                let reply = build(out, INFO_PAIRWISE | INFO_MIC | INFO_SECURE, k.replay(), &[0; 32], &[], &p)?;
+                let reply = build(out, INFO_PAIRWISE | INFO_MIC | INFO_SECURE, k.replay(), &[0; 32], 0, &[], &p)?;
                 self.done = true;
                 Ok(Install::Keys { reply, tk: p.tk, gtk, igtk })
             }
@@ -358,7 +367,7 @@ impl Supplicant {
                 }
                 let (gtk, igtk) = self.unwrap_gtk(&k, &p)?;
                 self.replay = Some(k.replay());
-                let reply = build(out, INFO_MIC | INFO_SECURE, k.replay(), &[0; 32], &[], &p)?;
+                let reply = build(out, INFO_MIC | INFO_SECURE, k.replay(), &[0; 32], 0, &[], &p)?;
                 Ok(Install::Group { reply, gtk, igtk })
             }
             (false, false) => Err(WpaError::State),
@@ -425,7 +434,7 @@ pub mod ap {
         let mut d = [0u8; 96];
         let n = key_data(ptk, gtk, igtk, true, &mut d);
         let info = INFO_PAIRWISE | INFO_INSTALL | INFO_ACK | INFO_MIC | INFO_SECURE | INFO_ENCRYPTED;
-        build(out, info, replay, anonce, &d[..n], ptk).expect("buffer")
+        build(out, info, replay, anonce, gtk.rsc, &d[..n], ptk).expect("buffer")
     }
 
     pub fn group1(out: &mut [u8], replay: u64, ptk: &Ptk, gtk: &Gtk) -> usize {
@@ -435,7 +444,7 @@ pub mod ap {
     pub fn group1_igtk(out: &mut [u8], replay: u64, ptk: &Ptk, gtk: &Gtk, igtk: Option<&Igtk>) -> usize {
         let mut d = [0u8; 96];
         let n = key_data(ptk, gtk, igtk, false, &mut d);
-        build(out, INFO_ACK | INFO_MIC | INFO_SECURE | INFO_ENCRYPTED, replay, &[0; 32], &d[..n], ptk).expect("buffer")
+        build(out, INFO_ACK | INFO_MIC | INFO_SECURE | INFO_ENCRYPTED, replay, &[0; 32], gtk.rsc, &d[..n], ptk).expect("buffer")
     }
 
     /// Verifica un messaggio del client (2 o 4) e ne restituisce lo SNonce.

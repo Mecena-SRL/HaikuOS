@@ -237,6 +237,9 @@ OURS = {
     "ethernet/intel/igb": "igb",
     "ethernet/intel/igc": "igc",
     "usb/cdc_ether": "usb-net",
+    "usb/cdc_ncm": "usb-net",
+    "usb/rndis_host": "usb-net",
+    "usb/r8153_ecm": "usb-lan",
     "wireless/ath/ath9k": "ar9271",
     "bluetooth/btusb": "btusb",
 }

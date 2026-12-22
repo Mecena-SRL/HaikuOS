@@ -1,25 +1,26 @@
 //! Ricezione: registri di avvio e trame dalla pipe RX fino alle reti viste.
+use haiku_wifi::attendi;
 use haiku_wifi::ar9271::{rx, Regs};
 use haiku_wifi::{htc, mac};
 use std::collections::BTreeMap;
 
 struct Mem(BTreeMap<u32, u32>);
 impl Regs for Mem {
-    fn read(&mut self, r: u32) -> Option<u32> {
+    async fn read(&mut self, r: u32) -> Option<u32> {
         Some(*self.0.get(&r).unwrap_or(&0))
     }
-    fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
+    async fn write(&mut self, w: &[(u32, u32)]) -> Option<()> {
         self.0.extend(w.iter().copied());
         Some(())
     }
-    fn delay_us(&mut self, _: u32) {}
+    async fn delay_us(&mut self, _: u32) {}
 }
 
 #[test]
 fn avvio() {
     // Dopo il reset: ricezione bloccata (DIAG_SW) e DMA di lunghezza zero acceso.
     let mut m = Mem(BTreeMap::from([(0x8048, 0x0200_0020 | 0x8), (0x0034, 0x15)]));
-    rx::start(&mut m, rx::FILTER_SCAN).unwrap();
+    attendi(rx::start(&mut m, rx::FILTER_SCAN)).unwrap();
     assert_eq!((m.0[&0x0008], m.0[&0x803c], m.0[&0x8048], m.0[&0x0034]), (4, 0x17, 0x8, 0x5));
 }
 

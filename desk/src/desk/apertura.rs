@@ -44,8 +44,6 @@ pub(super) struct Moto {
     apre: bool,
     /// L'istante dell'ultimo fotogramma.
     visto: i32,
-    /// I fogli fotografati per il viaggio.
-    foto: Vec<(u32, Bitmap)>,
 }
 
 /// L'apertura a un istante, con le isole da cui parte e le colonne dove arriva.
@@ -146,9 +144,6 @@ impl Desk {
         if t == 0 && !self.moto.apre {
             self.moto.da = 0;
         }
-        if t == 0 || t == TUTTA {
-            self.moto.foto = Vec::new();
-        }
         muove || t != if self.moto.apre { TUTTA } else { 0 }
     }
 
@@ -173,7 +168,7 @@ impl Desk {
             // Il vetro intero è già lo sfondo (`draw_scene_in`).
             match &vetro {
                 Some(_) if self.pagina_piena() => {}
-                Some(v) => p.finestra(&v.1, Rect::new(0, 0, self.w + 1, self.h + 1), 0),
+                Some(v) => p.finestra(&v.1, (0, 0), Rect::new(0, 0, self.w + 1, self.h + 1), 0),
                 None => p.fill(Rect::new(0, 0, self.w, self.h), self.th.window),
             }
         } else {
@@ -188,7 +183,7 @@ impl Desk {
                 match &vetro {
                     Some(v) => {
                         let o = core::mem::replace(&mut p.opacity, luce as u32);
-                        p.finestra(&v.1, r, rad);
+                        p.finestra(&v.1, (0, 0), r, rad);
                         p.opacity = o;
                     }
                     None => p.rrect(r, rad, th.window),
@@ -211,22 +206,18 @@ impl Desk {
             return;
         }
         let (id, f, th) = (self.wins[i].id, self.wins[i].frame, self.th);
-        if !self.moto.foto.iter().any(|x| x.0 == id) {
-            // Una foto sola: rimpicciolire le parole a ogni passo costerebbe troppo.
-            let (w, h) = (p.d(f.w), p.d(f.h));
-            let mut b = Bitmap::new(w, h, th.window);
-            let mut q = Painter::new(&mut b.px, w, h, w as usize, p.s, p.fonts.as_deref_mut());
-            (q.ox, q.oy) = (-q.d(f.x), -q.d(f.y));
-            self.paint_window(&mut q, i, focus);
-            self.moto.foto.push((id, b));
-        }
         let (r, rad) = (f.lerp(&self.dock_rect_of_window(id), e), 20 - 2 * e / 1024);
         let o = core::mem::replace(&mut p.opacity, ((1024 - e) * 3).min(255) as u32);
         p.shadow(r, rad, 16, 6, rgba(th.shadow, (90 * (1024 - e) / 1024) as u8));
         let velo = ((e - 635) * 255 / 338).clamp(0, 255);
-        if let Some((_, b)) = self.moto.foto.iter().find(|x| x.0 == id) {
-            p.foto(b, r, rad, fade(th.window, velo as u32));
+        if velo < 255 {
+            let oc = p.clip_to(r);
+            p.prendi(r, rad);
+            self.paint_in(p, i, focus, r);
+            p.rendi();
+            p.restore(oc);
         }
+        p.rrect(r, rad, fade(th.window, velo as u32));
         p.stroke(r, rad, 1, th.sep);
         p.opacity = o;
     }

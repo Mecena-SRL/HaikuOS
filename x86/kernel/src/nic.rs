@@ -25,6 +25,10 @@ pub trait Port {
     fn route_irq(&mut self, _apic: u32, _vec: u8) -> bool {
         false
     }
+    /// Tunnel: il server risponde.
+    fn ready(&self) -> bool {
+        true
+    }
     /// Pacchetti IP nudi, senza Ethernet (tunnel).
     fn ip_only(&self) -> bool {
         false
@@ -67,21 +71,6 @@ impl Port for e1000::E1000 {
 impl Port for r8169::R8169 {
     fn name(&self) -> &'static str {
         "rtl8168"
-    }
-    fn mac(&self) -> [u8; 6] {
-        self.mac
-    }
-    fn tx(&mut self, frame: &[u8]) -> bool {
-        self.send(frame)
-    }
-    fn rx(&mut self, out: &mut [u8; FRAME_MAX], us: u64) -> Option<usize> {
-        self.recv(out, us)
-    }
-}
-
-impl Port for usbnet::UsbNet {
-    fn name(&self) -> &'static str {
-        "usb-net"
     }
     fn mac(&self) -> [u8; 6] {
         self.mac
@@ -244,18 +233,74 @@ fn ifaces() -> &'static mut Vec<Iface> {
 }
 
 /// Aggiunge una scheda di tunnel (pacchetti IP nudi) con indirizzo fisso. Resta nel registro.
-pub fn add_tunnel(port: Box<dyn Port>, ip: [u8; 4], prefix: u8) -> usize {
+/// `esce`: porta fuori (VPN client) e la rete unica la può scegliere, se un'app la chiede.
+pub fn add_tunnel(name: &'static str, port: Box<dyn Port>, ip: [u8; 4], prefix: u8, esce: bool) -> usize {
+    let _g = NET.enter();
     let idx = ifaces().len();
     let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
     link.set_static(haiku_net::Lease { ip, prefix, router: None, dns: None });
-    ifaces().push(Iface { name: "vpn", link });
-    fuse().add(idx, Medium::Tunnel);
+    ifaces().push(Iface { name, link });
+    if esce {
+        fuse().add(idx, Medium::Tunnel);
+    }
     idx
 }
 
 /// Millisecondi dall'avvio: il tempo di smoltcp.
 pub fn now_ms() -> i64 {
     (timer::now_us() / 1000) as i64
+}
+
+/// Il registro ha già le schede fisse: quelle USB entrano appena si collegano.
+static READY: AtomicBool = AtomicBool::new(false);
+
+pub fn ready() -> bool {
+    READY.load(Ordering::Relaxed)
+}
+
+/// Mette la scheda dietro il canale mk.
+fn channel(p: Box<dyn Port>) -> Box<dyn Port> {
+    puts("[ok] ");
+    puts(p.name());
+    puts(": MAC ");
+    put_mac(p.mac());
+    puts("\n[ok] ");
+    puts(p.name());
+    puts(": dietro il canale mk\n");
+    Box::new(MkPort { name: p.name(), mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) })
+}
+
+/// Aggiunge una scheda in fondo al registro e chiede un indirizzo (DHCP).
+pub fn add(p: Box<dyn Port>) -> usize {
+    let name = p.name();
+    let port = channel(p);
+    let _g = NET.enter();
+    let idx = ifaces().len();
+    // Seme per ISN e porte (RFC 6528/6056).
+    let mut link = Link::new(PortNic { port, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
+    link.start_dhcp();
+    ifaces().push(Iface { name, link });
+    fuse().add(idx, medium(name));
+    // Può non avere interrupt suoi: il core di rete torna a svegliarsi col timer.
+    ALL_IRQ.store(false, Ordering::Relaxed);
+    idx
+}
+
+/// Al posto `n` torna una scheda, la stessa o un'altra dello stesso tipo.
+pub fn replace(n: usize, p: Box<dyn Port>) {
+    let port = channel(p);
+    with(n, |i| {
+        i.link.nic.port = port;
+        i.link.restart();
+    });
+}
+
+/// La scheda `n` è stata staccata: il posto resta, senza indirizzo.
+pub fn gone(n: usize) {
+    with(n, |i| {
+        i.link.restart();
+        i.link.nic.gw = None;
+    });
 }
 
 /// Avvio: cerca tutte le schede e chiede un indirizzo per ognuna (DHCP, 5 s al massimo).
@@ -274,33 +319,13 @@ pub fn init() -> usize {
     crate::nicpci::banner();
     let rtl8168 = ports.iter().any(|p| p.name() == "rtl8168");
     ports.extend(crate::nicpci::probe(rtl8168));
-    if let Some(u) = usbnet::probe() {
-        ports.push(Box::new(u));
-    }
-    ports.extend(crate::wifi::port());
     for p in ports {
-        puts("[ok] ");
-        puts(p.name());
-        puts(": MAC ");
-        put_mac(p.mac());
-        puts("\n");
-        let name = p.name();
-        let p: Box<dyn Port> = Box::new(MkPort { name, mac: p.mac(), ch: Box::new(haiku_mk::chan::Chan::new(PortDev(p))) });
-        puts("[ok] ");
-        puts(name);
-        puts(": dietro il canale mk\n");
-        // Seme per ISN e porte (RFC 6528/6056).
-        let idx = ifaces().len();
-        let mut link = Link::new(PortNic { port: p, idx, gw: None, gw_seen_ms: 0, probe_ms: 0 }, now_ms(), crate::rng::u64());
-        // Il Wi-Fi chiede l'indirizzo quando si collega (`renew`).
-        if name != crate::wifi::PORT {
-            link.start_dhcp();
-        }
-        ifaces().push(Iface { name, link });
-        fuse().add(idx, medium(name));
+        add(p);
     }
+    READY.store(true, Ordering::Relaxed);
+    usbnet::plug_all();
     let end = now_ms() + 5000;
-    while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none() && i.name != crate::wifi::PORT) {
+    while now_ms() < end && ifaces().iter().any(|i| i.link.lease.is_none()) {
         for i in ifaces().iter_mut() {
             i.link.poll(now_ms());
             // Il gateway si controlla già qui: una scheda pronta non deve sembrare guasta solo
@@ -326,7 +351,6 @@ pub fn init() -> usize {
                     puts(&alloc::format!("[ok] IPv6: {} ({})\n", core::net::Ipv6Addr::from(v6), i.name));
                 }
             }
-            None if i.name == crate::wifi::PORT => {}
             None => {
                 puts("[rete] ");
                 puts(i.name);
@@ -347,9 +371,9 @@ pub fn init() -> usize {
 }
 
 /// Da qui la rete gira anche dall'interrupt del timer. Dopo l'avvio di hotspot e prove, che
-/// toccano lo stato di rete senza guardie.
+/// toccano lo stato di rete senza guardie. Anche senza schede: USB e Wi-Fi arrivano dopo.
 pub fn start_background() {
-    BACKGROUND.store(!ifaces().is_empty(), Ordering::Relaxed);
+    BACKGROUND.store(true, Ordering::Relaxed);
 }
 
 /// Una scheda è sana se il suo gateway ha risposto all'ARP negli ultimi 7 s (sonda ogni 2 s).
@@ -375,7 +399,7 @@ pub fn uplink() -> Option<usize> {
 fn fuse_sync(now: i64) {
     for (k, i) in ifaces().iter().enumerate() {
         let tunnel = i.link.nic.port.ip_only();
-        let healthy = tunnel || has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS;
+        let healthy = if tunnel { i.link.nic.port.ready() } else { has_route(i) && now - i.link.nic.gw_seen_ms < HEALTHY_MS };
         if let Some(l) = fuse().link_mut(k) {
             l.up = i.link.lease.is_some() && (tunnel || has_route(i));
             l.healthy = healthy;
@@ -439,6 +463,18 @@ pub struct FuseInfo {
     pub flows: u32,
 }
 
+/// Preferenza in uso (`con`).
+pub fn preferito() -> Prefer {
+    // SAFETY: come `con`.
+    unsafe { PREFER }
+}
+
+/// `ip` sta nella rete di una scheda vera (è un vicino, non serve un gateway)?
+pub fn on_link(ip: [u8; 4]) -> bool {
+    let _g = NET.enter();
+    ifaces().iter().any(|i| !i.link.nic.port.ip_only() && i.link.lease.is_some_and(|l| haiku_wg::conf::dentro(ip, (l.ip, l.prefix))))
+}
+
 /// Stato della rete unica: una voce per scheda, nell'ordine del registro.
 pub fn fusion() -> Vec<FuseInfo> {
     let _g = NET.enter();
@@ -453,25 +489,35 @@ pub fn fusion() -> Vec<FuseInfo> {
         .collect()
 }
 
-/// La scheda `name` è entrata in un'altra rete: nuovo indirizzo.
-pub fn renew(name: &str) {
-    let _g = NET.enter();
-    if let Some(i) = ifaces().iter_mut().find(|i| i.name == name) {
-        i.link.nic.gw = None;
-        i.link.restart_dhcp();
-    }
-}
-
 /// Esegue `f` sulla scheda `n`.
 pub fn with<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
     let _g = NET.enter();
     ifaces().get_mut(n).map(f)
 }
 
+/// Esegue `f` col lock della rete preso.
+pub fn locked<R>(f: impl FnOnce() -> R) -> R {
+    let _g = NET.enter();
+    f()
+}
+
+/// La scheda `n` sotto un tunnel, da dentro la scheda del tunnel: il lock è già di chi chiama, e il
+/// giro delle interfacce tiene solo quella del tunnel (`n` è un'altra).
+pub fn under<R>(n: usize, f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
+    // SAFETY: sotto `NET`; l'elemento `n` non è in uso (vedi sopra) e il registro non si sposta.
+    unsafe {
+        let v = core::ptr::addr_of_mut!(IFACES);
+        if n >= (*v).len() {
+            return None;
+        }
+        Some(f(&mut *(*v).as_mut_ptr().add(n)))
+    }
+}
+
 /// Lock delle interfacce tra i core (rientrante sullo stesso core). L'interrupt del timer entra
 /// solo se è libero.
 static NET: CoreLock = CoreLock::new();
-/// Core di sistema dedicato alla rete (ID APIC + 1), 0 se la rete gira sul core di avvio.
+/// Core di sistema dedicato alla rete (numero logico + 1), 0 se la rete gira sul core di avvio.
 static NET_CORE: AtomicU32 = AtomicU32::new(0);
 /// Ultimo giro completo delle interfacce (ms), da qualunque parte.
 static LAST_POLL: AtomicI64 = AtomicI64::new(i64::MIN / 2);
@@ -508,6 +554,13 @@ static BACKGROUND: AtomicBool = AtomicBool::new(false);
 /// Giri fatti dall'interrupt: diagnostica.
 static BG_POLLS: AtomicU32 = AtomicU32::new(0);
 
+/// Il giro in corso viene dall'interrupt del timer.
+static IN_BG: AtomicBool = AtomicBool::new(false);
+
+pub fn in_background() -> bool {
+    IN_BG.load(Ordering::Relaxed)
+}
+
 /// Senza giri del ciclo principale per più di questo, la rete gira dall'interrupt del timer.
 const STALL_MS: i64 = 10;
 
@@ -523,25 +576,68 @@ pub fn background_tick() {
     }
     let Some(g) = NET.try_enter() else { return };
     BG_POLLS.fetch_add(1, Ordering::Relaxed);
+    IN_BG.store(true, Ordering::Relaxed);
     poll_locked();
+    IN_BG.store(false, Ordering::Relaxed);
     drop(g);
 }
 
 /// Se c'è un core di sistema oltre il core di avvio (da 8 core in su, vedi governor::split),
 /// la rete gira lì in un ciclo continuo e l'interrupt del timer smette di occuparsene.
 pub fn start_core(cores: u32) {
-    if !BACKGROUND.load(Ordering::Relaxed) {
+    if !BACKGROUND.load(Ordering::Relaxed) || ON.load(Ordering::Acquire) != 0 {
         return;
     }
     let sys = haiku_sched::governor::split(cores as usize).0.mask;
-    let Some(c) = (1..32).rev().find(|c| sys & (1 << c) != 0) else { return };
+    let Some(c) = haiku_sched::cores::each(sys & !1).last() else { return };
     crate::idt::set_irq(NET_VEC, net_irq_isr as usize as u64);
+    HALT.store(false, Ordering::Release);
+    ON.store(c as u32, Ordering::Release);
     if crate::smp::POOL.submit(c, net_loop, 0) {
         crate::smp::wake();
-        puts("[ok] rete: gira sul core di sistema ");
-        put_dec(c as u32);
-        puts("\n");
+        // In un colpo solo: il core della rete scrive già anche lui.
+        puts(&alloc::format!("[ok] rete: gira sul core di sistema {c}\n"));
+    } else {
+        ON.store(0, Ordering::Release);
     }
+}
+
+/// Core logico col lavoro della rete (0 = nessuno), e la richiesta di lasciarlo.
+static ON: AtomicU32 = AtomicU32::new(0);
+static HALT: AtomicBool = AtomicBool::new(false);
+
+/// Prima di spegnere i core (S3): quello della rete lascia il suo lavoro, che altrimenti andrebbe perso
+/// col core, magari col lock in mano. Falso se non lo lascia entro 1 s.
+pub fn sleep() -> bool {
+    let c = ON.load(Ordering::Acquire) as usize;
+    if c == 0 {
+        return true;
+    }
+    HALT.store(true, Ordering::Release);
+    let end = timer::now_us() + 1_000_000;
+    while crate::smp::POOL.take(c).is_none() {
+        if timer::now_us() > end {
+            HALT.store(false, Ordering::Release);
+            return false;
+        }
+        crate::smp::wake_one(c as u32);
+        core::hint::spin_loop();
+    }
+    ON.store(0, Ordering::Release);
+    true
+}
+
+/// Prova dopo S3: la rete gira di nuovo sul suo core (vero anche se non ne ha uno).
+#[cfg(feature = "prova-s3")]
+pub fn core_alive() -> bool {
+    let (t0, end) = (LAST_POLL.load(Ordering::Relaxed), timer::now_us() + 1_000_000);
+    while ON.load(Ordering::Acquire) != 0 && (NET_CORE.load(Ordering::Acquire) == 0 || LAST_POLL.load(Ordering::Relaxed) == t0) {
+        if timer::now_us() > end {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
+    true
 }
 
 /// Il lavoro del core di rete. Con traffico gira senza sosta; senza traffico dorme (`hlt`) fino
@@ -557,11 +653,11 @@ fn net_loop(_: usize) -> usize {
         ALL_IRQ.store(n == ifs.len(), Ordering::Relaxed);
         n
     };
-    NET_CORE.store(me + 1, Ordering::Release);
+    NET_CORE.store(crate::idt::cpu() as u32 + 1, Ordering::Release);
     puts(&alloc::format!("[ok] rete: schede che svegliano il core da sole: {routed}\n"));
     let start = timer::now_us();
     let mut reported = false;
-    loop {
+    while !HALT.load(Ordering::Acquire) {
         let before = FRAMES.load(Ordering::Relaxed);
         let changed = {
             let _g = NET.enter();
@@ -581,6 +677,8 @@ fn net_loop(_: usize) -> usize {
             puts(&alloc::format!("[ok] rete: core di rete a riposo il {pct}% del tempo nei primi 30 s, interrupt dalle schede: {irqs}\n"));
         }
     }
+    NET_CORE.store(0, Ordering::Release);
+    0
 }
 
 /// Dal timer del core di avvio: sveglia il core di rete (se c'è) una volta per tick.
@@ -590,7 +688,8 @@ pub fn kick_core() {
     static TICK: AtomicU32 = AtomicU32::new(0);
     let t = TICK.fetch_add(1, Ordering::Relaxed);
     if nc != 0 && (!ALL_IRQ.load(Ordering::Relaxed) || t % 10 == 0) {
-        crate::smp::wake_one(nc - 1);
+        // Numero logico, non `nc - 1`: l'ID APIC è un altro numero.
+        crate::smp::wake_one(ON.load(Ordering::Relaxed));
     }
 }
 
@@ -604,7 +703,7 @@ pub fn with_default<R>(f: impl FnOnce(&mut Iface) -> R) -> Option<R> {
 pub fn poll_all() {
     // Con il core di rete attivo ci pensa lui: gli altri non contendono il lock.
     let nc = NET_CORE.load(Ordering::Acquire);
-    if nc != 0 && nc != core_id() + 1 {
+    if nc != 0 && nc != crate::idt::cpu() as u32 + 1 {
         return;
     }
     let _g = NET.enter();

@@ -12,7 +12,8 @@
 //! - `PLACE` (buffer = `Task`) → core logico scelto (u16) o `FULL`.
 //! - `END` (arg = id del lavoro) → 0 o `NO_TASK`.
 //! - `LOAD` → `Load` (capacità, usato, libero, lavori, core parcheggiati).
-//! - `GIVE` (arg = 1 per preferire i lavori ospiti) → `Task` ceduto, per bilanciare tra pacchetti.
+//! - `IMPROVE` → [id (u32), CPU (u16)] di un lavoro pesante spostato su un core migliore dello stesso
+//!   pacchetto (un core intero invece di un fratello SMT, un core grande invece di uno piccolo), o niente.
 //! - `TICK` (arg = microsecondi) → parcheggi e livelli di clock aggiornati.
 //! - `OFFLINE` / `ONLINE` (arg = CPU logica): un core si spegne o torna; i lavori che non trovano
 //!   posto nel pacchetto escono come eventi `EVICT` (letti con `poll`).
@@ -27,7 +28,7 @@ pub const HELLO: u8 = 1;
 pub const PLACE: u8 = 2;
 pub const END: u8 = 3;
 pub const LOAD: u8 = 4;
-pub const GIVE: u8 = 5;
+pub const IMPROVE: u8 = 5;
 pub const TICK: u8 = 6;
 pub const OFFLINE: u8 = 7;
 pub const ONLINE: u8 = 8;
@@ -59,6 +60,9 @@ pub enum Work {
     Heavy = 2,
     /// In sottofondo: core di efficienza, clock basso.
     Background = 3,
+    /// Come `Heavy`, ma il thread non lascia mai il core da sé (thread di app in ring 3 / EL0): vuole
+    /// una CPU logica senza altri lavori pesanti sopra.
+    Whole = 4,
 }
 
 impl Work {
@@ -68,8 +72,13 @@ impl Work {
             1 => Work::Interactive,
             2 => Work::Heavy,
             3 => Work::Background,
+            4 => Work::Whole,
             _ => return None,
         })
+    }
+
+    pub fn is_heavy(self) -> bool {
+        matches!(self, Work::Heavy | Work::Whole)
     }
 }
 
@@ -258,6 +267,17 @@ impl CpuMk {
         self.dead = true;
     }
 
+    /// Riparte dopo un guasto: nessun lavoro (li ha già presi la federazione), i core spenti restano spenti.
+    pub fn restart(&mut self) {
+        self.dead = false;
+        self.asleep = false;
+        self.tasks = [None; MAX_TASKS];
+        self.evicted = [None; 8];
+        for c in self.cores.iter_mut().flatten() {
+            (c.load, c.tasks, c.level, c.parked) = (0, 0, 0, false);
+        }
+    }
+
     pub fn hello(&self) -> Hello {
         let mut seen = [0u16; MAX_CORES];
         let mut phys = 0;
@@ -287,44 +307,66 @@ impl CpuMk {
         self.cores().any(|c| c.online && c.class == Class::Efficiency)
     }
 
+    /// Costo di `t` sul core `i` (più basso = meglio), `None` se non ci può stare.
+    fn cost(&self, t: &Task, i: usize) -> Option<u32> {
+        let c = self.cores[i].as_ref().filter(|c| c.online)?;
+        let u = Self::util_after(c, t.load as u32);
+        if u > CEIL {
+            return None;
+        }
+        // Un thread che non lascia mai il core non lo divide con un altro lavoro pesante.
+        let heavy = |f: &dyn Fn(&Task) -> bool| self.tasks.iter().flatten().any(|(o, k)| *k as usize == i && f(o));
+        if (t.work == Work::Whole && heavy(&|o| o.work.is_heavy())) || (t.work == Work::Heavy && heavy(&|o| o.work == Work::Whole)) {
+            return None;
+        }
+        let mut cost = u;
+        // Classe: i lavori veloci sui core veloci, quelli di sistema e di sottofondo sui piccoli.
+        match (t.work, c.class) {
+            (Work::Heavy | Work::Whole | Work::Interactive, Class::Efficiency) => cost += 400,
+            (Work::System | Work::Background, Class::Performance) if self.has_eff() => cost += 150,
+            _ => {}
+        }
+        // SMT: un lavoro pesante evita il core fisico già usato da un altro thread.
+        if self.cores().any(|o| o.cpu != c.cpu && o.phys == c.phys && o.tasks > 0) {
+            cost += if t.work.is_heavy() { 300 } else { 60 };
+        }
+        // Gruppo: vicino ai suoi (stesso cluster = stessa cache).
+        if t.group != 0 && self.tasks.iter().flatten().any(|(o, k)| o.group == t.group && self.cores[*k as usize].is_some_and(|k| k.cluster == c.cluster)) {
+            cost = cost.saturating_sub(120);
+        }
+        // Un core parcheggiato si sveglia solo se serve davvero (costa energia e latenza): per un
+        // lavoro che lo riempie da solo la spesa conta poco.
+        if c.parked {
+            cost += if t.work == Work::Whole { 20 } else { 250 };
+        }
+        Some(cost)
+    }
+
     /// Sceglie il core per `t`. Costo più basso vince; a parità, l'indice più basso.
     fn choose(&self, t: &Task, skip: Option<u16>) -> Option<usize> {
-        let eff = self.has_eff();
-        let mut best: Option<(u32, usize)> = None;
-        for (i, c) in self.cores[..self.n].iter().enumerate() {
-            let Some(c) = c else { continue };
-            if !c.online || Some(c.cpu) == skip {
+        (0..self.n).filter(|&i| self.cores[i].is_some_and(|c| Some(c.cpu) != skip)).filter_map(|i| self.cost(t, i).map(|c| (c, i))).min().map(|(_, i)| i)
+    }
+
+    /// Sposta un lavoro `Whole` su un core del pacchetto nettamente migliore, se si è liberato: uno per
+    /// chiamata. Il guadagno minimo (`GAIN`) è più della vicinanza al gruppo: niente avanti e indietro.
+    pub fn improve(&mut self) -> Option<(u32, u16)> {
+        const GAIN: u32 = 150;
+        for s in 0..MAX_TASKS {
+            let Some((t, i)) = self.tasks[s] else { continue };
+            if t.work != Work::Whole {
                 continue;
             }
-            let u = Self::util_after(c, t.load as u32);
-            if u > CEIL {
-                continue;
-            }
-            let mut cost = u;
-            // Classe: i lavori veloci sui core veloci, quelli di sistema e di sottofondo sui piccoli.
-            match (t.work, c.class) {
-                (Work::Heavy | Work::Interactive, Class::Efficiency) => cost += 400,
-                (Work::System | Work::Background, Class::Performance) if eff => cost += 150,
-                _ => {}
-            }
-            // SMT: un lavoro pesante evita il core fisico già usato da un altro thread.
-            let sibling_busy = self.cores().any(|o| o.cpu != c.cpu && o.phys == c.phys && o.tasks > 0);
-            if sibling_busy {
-                cost += if t.work == Work::Heavy { 300 } else { 60 };
-            }
-            // Gruppo: vicino ai suoi (stesso cluster = stessa cache).
-            if t.group != 0 && self.tasks.iter().flatten().any(|(o, k)| o.group == t.group && self.cores[*k as usize].is_some_and(|k| k.cluster == c.cluster)) {
-                cost = cost.saturating_sub(120);
-            }
-            // Un core parcheggiato si sveglia solo se serve davvero (costa energia e latenza).
-            if c.parked {
-                cost += 250;
-            }
-            if best.is_none_or(|(b, _)| cost < b) {
-                best = Some((cost, i));
+            self.take(s);
+            let old = self.cost(&t, i as usize);
+            let to = self.choose(&t, None).filter(|&j| old.is_none_or(|o| self.cost(&t, j).is_some_and(|c| c + GAIN <= o)));
+            // `put` riusa il posto appena liberato: non può fallire.
+            let cpu = self.put(t, to.unwrap_or(i as usize)).ok()?;
+            if to.is_some() {
+                self.moved += 1;
+                return Some((t.id, cpu));
             }
         }
-        best.map(|(_, i)| i)
+        None
     }
 
     fn put(&mut self, t: Task, i: usize) -> Result<u16, u32> {
@@ -365,16 +407,6 @@ impl CpuMk {
         let s = self.tasks.iter().position(|s| s.is_some_and(|(t, _)| t.id == id)).ok_or(NO_TASK)?;
         self.take(s);
         Ok(())
-    }
-
-    /// Cede un lavoro alla federazione. Prima quelli ospiti (memoria su un altro nodo), poi il più
-    /// piccolo che non sia di sistema: spostare poco costa poco.
-    pub fn give(&mut self, guests_first: bool) -> Option<Task> {
-        let node = self.node;
-        let pick = |m: &CpuMk, f: &dyn Fn(&Task) -> bool| m.tasks.iter().enumerate().filter_map(|(s, x)| x.map(|(t, _)| (s, t))).filter(|(_, t)| f(t)).min_by_key(|(_, t)| t.load).map(|(s, _)| s);
-        let s = (if guests_first { pick(self, &|t| t.node != ANY_NODE && t.node != node && t.work != Work::System) } else { None })
-            .or_else(|| pick(self, &|t| t.work != Work::System))?;
-        Some(self.take(s))
     }
 
     pub fn load(&self) -> Load {
@@ -505,7 +537,11 @@ impl haiku_mk::chan::Device for CpuMk {
             }
             END => self.end(arg as u32).map(|_| 0),
             LOAD => Ok(self.load().encode(buf)),
-            GIVE => self.give(arg == 1).map(|t| t.encode(buf)).ok_or(NO_TASK),
+            IMPROVE => Ok(self.improve().map_or(0, |(id, cpu)| {
+                buf[..4].copy_from_slice(&id.to_le_bytes());
+                buf[4..6].copy_from_slice(&cpu.to_le_bytes());
+                6
+            })),
             TICK => {
                 let (p, c) = self.tick();
                 buf[..2].copy_from_slice(&[p, c]);

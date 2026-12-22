@@ -18,6 +18,8 @@ pub const JUSTIFY: u8 = 3;
 pub const RUN_B: u8 = 1;
 pub const RUN_I: u8 = 2;
 pub const RUN_U: u8 = 4;
+/// I cinque bit alti di un segno: il colore, contato da 1 nell'elenco del documento (0 = quello del testo).
+pub const RUN_C: u8 = 0xF8;
 
 const HEAD: u8 = 0b11;
 const MASK: u8 = 0x3F;
@@ -148,8 +150,147 @@ const DOCX_STYLES: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone
 /// Scrive `text` (righe LF) con `fmts` (uno per riga) e `runs` (uno per byte, anche vuoto) come docx.
 /// `xml` è un buffer di lavoro, `out` riceve lo ZIP.
 pub fn write_docx_fmt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_docx_colors(text, fmts, runs, &[], xml, out)
+}
+
+/// Come `write_docx_fmt`, coi colori (`0xRRGGBB`) che i segni dicono (`RUN_C`).
+pub fn write_docx_colors(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_docx_notes(text, fmts, runs, colors, &Comments::default(), xml, out)
+}
+
+/// I commenti di un documento Word.
+#[derive(Default)]
+pub struct Comments<'a> {
+    /// Per ogni byte del testo quale commento, da 1 (0 = nessuno); anche sugli a capo dentro le parole commentate.
+    pub at: &'a [u8],
+    /// Le frasi di ogni commento: il primo numero in `xml` e quante. Sulle stesse parole sono una conversazione.
+    pub ids: &'a [(u16, u16)],
+    /// `word/comments.xml`, da `write_comment`.
+    pub xml: &'a [u8],
+}
+
+/// Come `write_docx_colors`, coi commenti.
+pub fn write_docx_notes(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], c: &Comments, xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     check(text)?;
-    write_docx_opt(text, fmts, runs, xml, out).ok_or(Error::BufferTooSmall)
+    write_docx_opt(text, fmts, runs, colors, c, xml, out).ok_or(Error::BufferTooSmall)
+}
+
+const COMMENTS_HEAD: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">";
+const COMMENTS_CT: &[u8] = b"<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/></Types>";
+const COMMENTS_REL: &[u8] = b"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/></Relationships>";
+
+/// Aggiunge a `comments.xml` la frase numero `id` (da 0, di fila): chi, quando («2026-12-22T10:30:00»), che cosa.
+/// Vuota (`text` = `None`) chiude il file. Rende dove finisce.
+pub fn write_comment(xml: &mut [u8], mut o: usize, id: u16, who: &str, when: &str, text: Option<&str>) -> Option<usize> {
+    if o == 0 {
+        put(xml, &mut o, COMMENTS_HEAD)?;
+    }
+    let Some(text) = text else {
+        put(xml, &mut o, b"</w:comments>")?;
+        return Some(o);
+    };
+    put(xml, &mut o, b"<w:comment w:id=\"")?;
+    num16(xml, &mut o, id)?;
+    put(xml, &mut o, b"\" w:author=\"")?;
+    who.split('"').try_for_each(|p| esc(xml, &mut o, p.as_bytes()))?;
+    put(xml, &mut o, b"\" w:date=\"")?;
+    put(xml, &mut o, when.as_bytes())?;
+    put(xml, &mut o, b"\">")?;
+    for p in text.split('\n') {
+        put(xml, &mut o, b"<w:p><w:r><w:t xml:space=\"preserve\">")?;
+        esc(xml, &mut o, p.as_bytes())?;
+        put(xml, &mut o, b"</w:t></w:r></w:p>")?;
+    }
+    put(xml, &mut o, b"</w:comment>")?;
+    Some(o)
+}
+
+/// Le frasi di `word/comments.xml`: numero, chi, quando, che cosa (in `buf`, a capo fra i paragrafi).
+pub fn read_comments(xml: &[u8], buf: &mut [u8], mut f: impl FnMut(u16, &str, &str, &str)) -> Option<()> {
+    let (mut i, mut o, mut in_t, mut paras) = (0, 0, false, 0);
+    let mut di: (&[u8], &[u8], &[u8]) = (b"", b"", b"");
+    fn str(b: &[u8]) -> &str {
+        core::str::from_utf8(b).unwrap_or("")
+    }
+    while i < xml.len() {
+        if xml[i] != b'<' {
+            let next = i + xml[i..].iter().position(|&b| b == b'<').unwrap_or(xml.len() - i);
+            if in_t {
+                text(&xml[i..next], buf, &mut o)?;
+            }
+            i = next;
+            continue;
+        }
+        let (name, close, selfclose, next) = tag(xml, i)?;
+        let t = &xml[i..next];
+        match name {
+            b"w:comment" if !close => {
+                di = (attr(t, b"w:id=\"").unwrap_or(b""), attr(t, b"w:author=\"").unwrap_or(b""), attr(t, b"w:date=\"").unwrap_or(b""));
+                (o, paras) = (0, 0);
+            }
+            b"w:comment" => {
+                let fine = o;
+                text(di.1, buf, &mut o)?;
+                if let Ok(n) = str(di.0).parse() {
+                    f(n, str(&buf[fine..o]), str(di.2), str(&buf[..fine]));
+                }
+            }
+            b"w:p" if !close => {
+                if paras > 0 {
+                    push(buf, &mut o, b'\n')?;
+                }
+                paras += 1;
+            }
+            b"w:t" if !selfclose => in_t = !close,
+            _ => {}
+        }
+        i = next;
+    }
+    Some(())
+}
+
+fn num16(out: &mut [u8], o: &mut usize, n: u16) -> Option<()> {
+    if n >= 10 {
+        num16(out, o, n / 10)?;
+    }
+    push(out, o, b'0' + (n % 10) as u8)
+}
+
+/// Apre o chiude nel testo le frasi `ids` (numero della prima, quante).
+fn comment_range(xml: &mut [u8], o: &mut usize, ids: (u16, u16), open: bool) -> Option<()> {
+    for id in ids.0..ids.0 + ids.1 {
+        put(xml, o, if open { b"<w:commentRangeStart w:id=\"" } else { b"<w:commentRangeEnd w:id=\"" })?;
+        num16(xml, o, id)?;
+        put(xml, o, b"\"/>")?;
+        if !open {
+            put(xml, o, b"<w:r><w:commentReference w:id=\"")?;
+            num16(xml, o, id)?;
+            put(xml, o, b"\"/></w:r>")?;
+        }
+    }
+    Some(())
+}
+
+/// Il colore di un segno, in sei cifre.
+fn color_of(k: u8, colors: &[u32]) -> Option<[u8; 6]> {
+    let c = *colors.get((k >> 3).checked_sub(1)? as usize)?;
+    Some(core::array::from_fn(|i| b"0123456789ABCDEF"[(c >> (20 - 4 * i) & 15) as usize]))
+}
+
+/// Il segno di un colore letto («RRGGBB»): lo mette nell'elenco (`1 << 24` = posto preso) se c'è posto.
+/// Il nero e «auto» sono il colore del testo.
+fn color_run(s: Option<&[u8]>, colors: &mut [u32]) -> u8 {
+    let c = s.filter(|s| s.len() == 6).and_then(|s| u32::from_str_radix(core::str::from_utf8(s).ok()?, 16).ok()).unwrap_or(0) | 1 << 24;
+    if c == 1 << 24 {
+        return 0;
+    }
+    match colors.iter().take(31).position(|&x| x == c || x == 0) {
+        Some(i) => {
+            colors[i] = c;
+            (i as u8 + 1) << 3
+        }
+        None => 0,
+    }
 }
 
 /// Pezzi della riga che inizia al byte `at` del testo con lo stesso segno: (pezzo, segno).
@@ -177,8 +318,12 @@ fn write_section(xml: &mut [u8], o: &mut usize, kind: BreakBefore) -> Option<()>
     put(xml, o, b"\"/></w:sectPr>")
 }
 
-fn write_docx_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+fn write_docx_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], c: &Comments, xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let (mut o, mut at) = (0, 0);
+    // Il commento aperto, e quelli già detti: un commento ha un tratto solo.
+    let (mut aperto, mut detti) = (0u8, [false; 256]);
+    let di = |i: usize| c.at.get(i).copied().unwrap_or(0);
+    let ids = |n: u8| c.ids.get(n as usize - 1).copied().unwrap_or((0, 0));
     put(xml, &mut o, DOCX_HEAD)?;
     let mut section_start = BreakBefore::None;
     for (i, line) in text.split(|&b| b == b'\n').enumerate() {
@@ -210,7 +355,24 @@ fn write_docx_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &m
             put(xml, &mut o, b"</w:pPr>")?;
         }
         let para = (f.0 >> 4) & 3; // grassetto e corsivo della riga: RUN_B, RUN_I
-        for (piece, k) in pieces(line, at, runs, para) {
+        let mut da = at;
+        let interi = pieces(line, at, runs, para);
+        // Ogni pezzo si taglia anche dove comincia o finisce un commento.
+        for (piece, k) in interi.flat_map(|(p, k)| {
+            let i = p.as_ptr() as usize - line.as_ptr() as usize + at;
+            pieces(p, i, c.at, 0).map(move |(q, _)| (q, k))
+        }) {
+            let n = if piece.is_empty() { aperto } else { di(da) };
+            if n != aperto {
+                if aperto > 0 {
+                    comment_range(xml, &mut o, ids(aperto), false)?;
+                }
+                aperto = if n > 0 && !core::mem::replace(&mut detti[n as usize], true) { n } else { 0 };
+                if aperto > 0 {
+                    comment_range(xml, &mut o, ids(aperto), true)?;
+                }
+            }
+            da += piece.len();
             put(xml, &mut o, b"<w:r>")?;
             if k != 0 {
                 put(xml, &mut o, b"<w:rPr>")?;
@@ -219,28 +381,56 @@ fn write_docx_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &m
                         put(xml, &mut o, tag)?;
                     }
                 }
+                if let Some(c) = color_of(k, colors) {
+                    put(xml, &mut o, b"<w:color w:val=\"")?;
+                    put(xml, &mut o, &c)?;
+                    put(xml, &mut o, b"\"/>")?;
+                }
                 put(xml, &mut o, b"</w:rPr>")?;
             }
             put(xml, &mut o, b"<w:t xml:space=\"preserve\">")?;
             esc(xml, &mut o, piece)?;
             put(xml, &mut o, b"</w:t></w:r>")?;
         }
+        if aperto > 0 && di(at + line.len()) != aperto {
+            comment_range(xml, &mut o, ids(aperto), false)?;
+            aperto = 0;
+        }
         put(xml, &mut o, b"</w:p>")?;
         at += line.len() + 1;
     }
     write_section(xml, &mut o, section_start)?;
     put(xml, &mut o, b"</w:body></w:document>")?;
-    zip::write(
-        &[(b"[Content_Types].xml", DOCX_CT), (b"_rels/.rels", DOCX_RELS), (b"word/_rels/document.xml.rels", DOCX_DOC_RELS), (b"word/styles.xml", DOCX_STYLES), (b"word/document.xml", &xml[..o])],
-        out,
-    )
-    .ok()
+    let (doc, resto) = xml.split_at_mut(o);
+    let (mut ct, mut rel) = (DOCX_CT, DOCX_DOC_RELS);
+    if !c.xml.is_empty() {
+        let mut o = 0;
+        put(resto, &mut o, DOCX_CT.strip_suffix(b"</Types>")?)?;
+        put(resto, &mut o, COMMENTS_CT)?;
+        let k = o;
+        put(resto, &mut o, DOCX_DOC_RELS.strip_suffix(b"</Relationships>")?)?;
+        put(resto, &mut o, COMMENTS_REL)?;
+        (ct, rel) = (&resto[..k], &resto[k..o]);
+    }
+    let parti: [(&[u8], &[u8]); 6] = [(b"[Content_Types].xml", ct), (b"_rels/.rels", DOCX_RELS), (b"word/_rels/document.xml.rels", rel), (b"word/styles.xml", DOCX_STYLES), (b"word/document.xml", doc), (b"word/comments.xml", c.xml)];
+    zip::write(&parti[..5 + !c.xml.is_empty() as usize], out).ok()
 }
 
 /// Legge `word/document.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per
 /// riga, `runs` (se basta) un segno per byte del testo.
 pub fn read_docx_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Result<(usize, usize), Error> {
-    read_docx_opt(xml, out, fmts, runs).ok_or(Error::Corrupt)
+    read_docx_colors(xml, out, fmts, runs, &mut [])
+}
+
+/// Come `read_docx_fmt`; i colori delle parole vanno in `colors` (a zero prima), nel byte alto `1` se presi.
+pub fn read_docx_colors(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32]) -> Result<(usize, usize), Error> {
+    read_docx_notes(xml, out, fmts, runs, colors, &mut [], &mut [0; 256])
+}
+
+/// Come `read_docx_colors`; `at` riceve per ogni byte il commento (il numero della prima frase + 1) e `of`, per ogni
+/// frase, quello di cui fa parte: chi comincia sulle stesse parole risponde.
+pub fn read_docx_notes(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32], at: &mut [u8], of: &mut [u8; 256]) -> Result<(usize, usize), Error> {
+    read_docx_opt(xml, out, fmts, runs, colors, at, of).ok_or(Error::Corrupt)
 }
 
 /// Segna `k` sui byte `a..b` del testo letto.
@@ -249,7 +439,9 @@ fn mark(runs: &mut [u8], a: usize, b: usize, k: u8) {
     runs[a.min(n)..b.min(n)].fill(k);
 }
 
-fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Option<(usize, usize)> {
+fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32], at: &mut [u8], of: &mut [u8; 256]) -> Option<(usize, usize)> {
+    // Il commento aperto e da quale byte.
+    let (mut comment, mut from) = (0u8, 0);
     let (mut o, mut i, mut line, mut paras, mut run) = (0usize, 0usize, 0usize, 0usize, 0u8);
     let (mut in_t, mut in_run, mut in_paragraph, mut in_properties) = (false, false, false, false);
     let mut section_start = 0usize;
@@ -264,6 +456,7 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -
                 let a = o;
                 text(&xml[i..next], out, &mut o)?;
                 mark(runs, a, o, run);
+                mark(at, a, o, comment);
             }
             i = next;
             continue;
@@ -271,6 +464,17 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -
         let (name, close, selfclose, next) = tag(xml, i)?;
         let t = &xml[i..next];
         match name {
+            b"w:commentRangeStart" | b"w:commentRangeEnd" => {
+                let id = attr(t, b"w:id=\"").and_then(|s| core::str::from_utf8(s).ok()?.parse::<u8>().ok());
+                let Some(n) = id.and_then(|n| n.checked_add(1)) else { i = next; continue };
+                if name == b"w:commentRangeEnd" {
+                    if n == comment { comment = 0; }
+                } else if comment > 0 && from == o {
+                    of[n as usize] = comment;
+                } else {
+                    (comment, from, of[n as usize]) = (n, o, n);
+                }
+            }
             // `<w:p/>` (anche con attributi, come Word) è un paragrafo vuoto.
             b"w:p" if !close => {
                 if paras > 0 {
@@ -347,6 +551,7 @@ fn read_docx_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -
                 let f = fmts.get_mut(line)?;
                 *f = (*f & !(3 << 2)) | (a << 2);
             }
+            b"w:color" if in_run && !close => run = run & !RUN_C | color_run(attr(t, b"w:val=\""), colors),
             b"w:b" | b"w:i" | b"w:u" if in_run && !close => {
                 if !matches!(attr(t, b"w:val=\""), Some(b"0") | Some(b"false") | Some(b"none")) {
                     run |= match name {
@@ -381,25 +586,35 @@ const ODT_MANIFEST: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifes
 /// Scrive `text` con `fmts` e `runs` come odt. Ogni combinazione di stile diventa uno stile automatico
 /// `Haiku<n>`, ogni segno di carattere uno stile di testo `HaikuT<n>`.
 pub fn write_odt_fmt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    write_odt_colors(text, fmts, runs, &[], xml, out)
+}
+
+/// Come `write_odt_fmt`, coi colori dei segni.
+pub fn write_odt_colors(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     check(text)?;
     let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
     if fmts.iter().take(count).any(|&f| Fmt(f).break_before().section()) {
         return Err(Error::UnsupportedLayout);
     }
-    write_odt_opt(text, fmts, runs, xml, out).ok_or(Error::BufferTooSmall)
+    write_odt_opt(text, fmts, runs, colors, xml, out).ok_or(Error::BufferTooSmall)
 }
 
 /// Proprietà ODT di un segno di carattere.
-fn odt_run(xml: &mut [u8], o: &mut usize, k: u8) -> Option<()> {
+fn odt_run(xml: &mut [u8], o: &mut usize, k: u8, colors: &[u32]) -> Option<()> {
     for (bit, p) in [(RUN_B, b" fo:font-weight=\"bold\"".as_slice()), (RUN_I, b" fo:font-style=\"italic\""), (RUN_U, b" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"")] {
         if k & bit != 0 {
             put(xml, o, p)?;
         }
     }
+    if let Some(c) = color_of(k, colors) {
+        put(xml, o, b" fo:color=\"#")?;
+        put(xml, o, &c)?;
+        put(xml, o, b"\"")?;
+    }
     Some(())
 }
 
-fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
+fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], colors: &[u32], xml: &mut [u8], out: &mut [u8]) -> Option<usize> {
     let count = text.iter().filter(|&&b| b == b'\n').count() + 1;
     let mut used = [false; 128];
     for i in 0..count {
@@ -437,12 +652,14 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mu
         }
         put(xml, &mut o, b"/></style:style>")?;
     }
-    for k in 1..8u8 {
-        if runs.iter().take(text.len()).any(|&r| r & 7 == k) {
+    let mut segni = [false; 256];
+    runs.iter().take(text.len()).for_each(|&r| segni[r as usize] = true);
+    for k in 1..=255u8 {
+        if segni[k as usize] {
             put(xml, &mut o, b"<style:style style:name=\"HaikuT")?;
             num(xml, &mut o, k)?;
             put(xml, &mut o, b"\" style:family=\"text\"><style:text-properties")?;
-            odt_run(xml, &mut o, k)?;
+            odt_run(xml, &mut o, k, colors)?;
             put(xml, &mut o, b"/></style:style>")?;
         }
     }
@@ -479,12 +696,12 @@ fn write_odt_opt(text: &[u8], fmts: &[u8], runs: &[u8], xml: &mut [u8], out: &mu
 /// Testo di una riga con i pezzi segnati dentro `text:span`.
 fn spans(xml: &mut [u8], o: &mut usize, line: &[u8], at: usize, runs: &[u8]) -> Option<()> {
     for (piece, k) in pieces(line, at, runs, 0) {
-        if k & 7 == 0 {
+        if k == 0 {
             esc(xml, o, piece)?;
             continue;
         }
         put(xml, o, b"<text:span text:style-name=\"HaikuT")?;
-        num(xml, o, k & 7)?;
+        num(xml, o, k)?;
         put(xml, o, b"\">")?;
         esc(xml, o, piece)?;
         put(xml, o, b"</text:span>")?;
@@ -495,24 +712,30 @@ fn spans(xml: &mut [u8], o: &mut usize, line: &[u8], at: usize, runs: &[u8]) -> 
 /// Legge `content.xml`. Ritorna (byte di testo, numero di righe); `fmts` riceve uno stile per riga,
 /// `runs` (se basta) un segno per byte del testo.
 pub fn read_odt_fmt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Result<(usize, usize), Error> {
-    read_odt_opt(xml, out, fmts, runs).ok_or(Error::Corrupt)
+    read_odt_colors(xml, out, fmts, runs, &mut [])
 }
 
-/// Stili di testo automatici (nome, segno), di Writer o di questo modulo; al massimo 32.
-fn text_styles(xml: &[u8]) -> [(&[u8], u8); 32] {
-    let mut v: [(&[u8], u8); 32] = [(b"", 0); 32];
+/// Come `read_odt_fmt`, coi colori come in `read_docx_colors`.
+pub fn read_odt_colors(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32]) -> Result<(usize, usize), Error> {
+    read_odt_opt(xml, out, fmts, runs, colors).ok_or(Error::Corrupt)
+}
+
+/// Stili di testo automatici (nome, segno), di Writer o di questo modulo; al massimo 64.
+fn text_styles<'a>(xml: &'a [u8], colors: &mut [u32]) -> [(&'a [u8], u8); 64] {
+    let mut v: [(&[u8], u8); 64] = [(b"", 0); 64];
     let (mut n, mut i, mut cur) = (0, 0, None);
     while let Some(p) = xml[i..].iter().position(|&b| b == b'<') {
         let Some((name, close, _, next)) = tag(xml, i + p) else { break };
         let t = &xml[i + p..next];
         match name {
             b"style:style" if !close => cur = (attr(t, b"style:family=\"") == Some(b"text")).then(|| attr(t, b"style:name=\"")).flatten(),
-            b"style:text-properties" if n < 32 => {
+            b"style:text-properties" if n < 64 => {
                 if let Some(s) = cur.take() {
                     let on = |k: &[u8], no: &[u8]| attr(t, k).is_some_and(|x| x != no);
                     let k = on(b"fo:font-weight=\"", b"normal") as u8 * RUN_B
                         | on(b"fo:font-style=\"", b"normal") as u8 * RUN_I
-                        | on(b"style:text-underline-style=\"", b"none") as u8 * RUN_U;
+                        | on(b"style:text-underline-style=\"", b"none") as u8 * RUN_U
+                        | color_run(attr(t, b"fo:color=\"").and_then(|c| c.strip_prefix(b"#")), colors);
                     v[n] = (s, k);
                     n += 1;
                 }
@@ -525,9 +748,9 @@ fn text_styles(xml: &[u8]) -> [(&[u8], u8); 32] {
     v
 }
 
-fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) -> Option<(usize, usize)> {
+fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8], colors: &mut [u32]) -> Option<(usize, usize)> {
     let (mut o, mut i, mut line, mut paras, mut depth) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let styles = text_styles(xml);
+    let styles = text_styles(xml, colors);
     // Segni degli span aperti (al massimo 8 annidati).
     let (mut stack, mut sp) = ([0u8; 8], 0usize);
     while i < xml.len() {
@@ -547,7 +770,8 @@ fn read_odt_opt(xml: &[u8], out: &mut [u8], fmts: &mut [u8], runs: &mut [u8]) ->
             b"text:span" if !close && !selfclose && sp < 8 => {
                 let s = attr(t, b"text:style-name=\"").unwrap_or(b"");
                 let up = if sp > 0 { stack[sp - 1] } else { 0 };
-                stack[sp] = up | styles.iter().find(|(n, _)| !n.is_empty() && *n == s).map_or(0, |x| x.1);
+                let k = styles.iter().find(|(n, _)| !n.is_empty() && *n == s).map_or(0, |x| x.1);
+                stack[sp] = if k & RUN_C > 0 { up & !RUN_C } else { up } | k;
                 sp += 1;
             }
             b"text:span" if close => sp = sp.saturating_sub(1),
@@ -681,6 +905,23 @@ mod tests {
     }
 
     #[test]
+    fn colori_andata_e_ritorno() {
+        let t = b"uno due tre";
+        let mut r = [0u8; 11];
+        r[..3].fill(1 << 3);
+        r[4..7].fill(2 << 3 | RUN_B);
+        for odt in [false, true] {
+            let (mut xml, mut z, mut doc) = ([0u8; 8192], [0u8; 16384], [0u8; 8192]);
+            let c = [0xC03A20, 0x2B6FD8];
+            let n = if odt { write_odt_colors(t, &[], &r, &c, &mut xml, &mut z) } else { write_docx_colors(t, &[], &r, &c, &mut xml, &mut z) }.unwrap();
+            let d = zip::extract(&z[..n], if odt { b"content.xml".as_slice() } else { b"word/document.xml" }, &mut doc).unwrap();
+            let (mut out, mut fm, mut back, mut col) = ([0u8; 64], [0u8; 4], [0u8; 64], [0u32; 31]);
+            let (k, _) = if odt { read_odt_colors(&doc[..d], &mut out, &mut fm, &mut back, &mut col) } else { read_docx_colors(&doc[..d], &mut out, &mut fm, &mut back, &mut col) }.unwrap();
+            assert_eq!((&back[..k], &col[..3]), (&r[..], &[0x1C03A20, 0x12B6FD8, 0][..]), "odt {odt}");
+        }
+    }
+
+    #[test]
     fn parole_in_grassetto_corsivo_e_sottolineate_andata_e_ritorno() {
         let t = b"uno due tre\nquattro";
         let mut r = [0u8; 19];
@@ -740,5 +981,41 @@ mod tests_libreoffice {
         // Gli stili di testo automatici di Writer (T1, T2...) diventano segni sulle parole.
         assert_eq!(runs[7] & RUN_B, RUN_B);
         assert_eq!(runs[24] & RUN_I, RUN_I);
+    }
+
+    #[test]
+    fn i_commenti_vanno_in_word_e_tornano() {
+        let t = "La sala & il\nlaboratorio, poi basta".as_bytes();
+        // Il primo commento passa da un paragrafo all'altro e ha una risposta; il secondo è di una parola.
+        let mut at = [0u8; 64];
+        at[3..24].fill(1);
+        at[31..].fill(2);
+        let (mut c, mut o) = ([0u8; 4096], 0);
+        for (i, (chi, s)) in [("Anna \"B\"", "Più <grande>\nper due?"), ("Ivan", "Sì"), ("Ivan", "Fine")].into_iter().enumerate() {
+            o = write_comment(&mut c, o, i as u16, chi, "2026-12-22T10:30:00", Some(s)).unwrap();
+        }
+        o = write_comment(&mut c, o, 0, "", "", None).unwrap();
+        let com = Comments { at: &at[..t.len()], ids: &[(0, 2), (2, 1)], xml: &c[..o] };
+        let (mut xml, mut z) = ([0u8; 32768], [0u8; 32768]);
+        let n = write_docx_notes(t, &[], &[], &[], &com, &mut xml, &mut z).unwrap();
+        let (mut doc, mut out, mut fm, mut di, mut of) = ([0u8; 32768], [0u8; 256], [0u8; 8], [0u8; 256], [0u8; 256]);
+        let d = zip::extract(&z[..n], b"word/document.xml", &mut doc).unwrap();
+        let (k, _) = read_docx_notes(&doc[..d], &mut out, &mut fm, &mut [], &mut [], &mut di, &mut of).unwrap();
+        assert_eq!(&out[..k], t);
+        // L'a capo in mezzo non ha lettere: non si guarda.
+        for i in (0..k).filter(|&i| t[i] != b'\n') {
+            assert_eq!(di[i], [0, 1, 3][at[i] as usize], "{i}");
+        }
+        assert_eq!(&of[1..4], &[1, 1, 3], "la risposta sta col primo");
+        let d = zip::extract(&z[..n], b"word/comments.xml", &mut doc).unwrap();
+        let mut v = 0;
+        read_comments(&doc[..d], &mut out, |n, chi, quando, s| {
+            assert_eq!((n, quando), (v, "2026-12-22T10:30:00"));
+            assert_eq!((chi, s), [("Anna B", "Più <grande>\nper due?"), ("Ivan", "Sì"), ("Ivan", "Fine")][v as usize]);
+            v += 1;
+        }).unwrap();
+        assert_eq!(v, 3);
+        let ct = zip::extract(&z[..n], b"[Content_Types].xml", &mut doc).unwrap();
+        assert!(core::str::from_utf8(&doc[..ct]).unwrap().contains("/word/comments.xml"));
     }
 }
