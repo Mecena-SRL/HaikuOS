@@ -1,5 +1,6 @@
 //! Accanto al codice (bibbia, «Il linguaggio delle app»): le parti lunghe si piegano, e una barra segna ciò che è
-//! cambiato da quando il documento è stato aperto o sigillato.
+//! cambiato da quando il documento è stato aperto o sigillato. Di un programma si scelgono le righe dove fermarsi: lo
+//! esegue il sistema, che poi dice dov'è (`FERMO`).
 use super::*;
 use crate::diff::{diff, Pezzo};
 
@@ -171,6 +172,42 @@ impl<S: Side> Testo<S> {
         self.top = (self.su(self.top.0.min(self.lines.len() - 1)), 0);
     }
 
+    // ---- il programma
+
+    /// Mette o toglie il punto di sosta della riga `r`.
+    pub fn sosta(&mut self, r: usize) {
+        match self.soste.iter().position(|&s| s == r) {
+            Some(i) => _ = self.soste.remove(i),
+            None => self.soste.push(r),
+        }
+    }
+
+    /// Come `sposta_pieghe`; e il programma che si è fermato non è più questo.
+    pub(crate) fn sposta_soste(&mut self, a: Pos, b: Pos, n: usize) {
+        self.fermo = None;
+        self.soste.retain_mut(|r| {
+            let dopo = *r > b.row || *r == b.row && (b.row > a.row || b.col == 0);
+            let resta = dopo || *r <= a.row;
+            if dopo {
+                *r = *r + n + a.row - b.row - 1;
+            }
+            resta
+        });
+    }
+
+    /// Un messaggio `SYS_CODICE`.
+    pub(crate) fn codice(&mut self, k: u32) {
+        let r = ((k & (SIGILLATO - 1)) as usize).checked_sub(1).map(|r| r.min(self.lines.len() - 1));
+        if k & ERRORE == SIGILLATO {
+            return self.segna(self.text());
+        }
+        self.fermo = r.map(|r| (r, k & ERRORE == ERRORE));
+        if let Some(r) = r {
+            self.go(at(r, self.lines[r].chars().take_while(|c| c.is_whitespace()).count()), false);
+            self.follow();
+        }
+    }
+
     // ---- ciò che è cambiato
 
     /// Da qui si contano i cambiamenti. Un documento che era vuoto non ne ha: è tutto nuovo.
@@ -238,7 +275,13 @@ impl<S: Side> Testo<S> {
         let sotto = |q: &[i32; 4]| x >= q[0] && y >= q[1] && x < q[0] + q[2] && y < q[1] + q[3];
         match self.capsule.iter().find(|c| sotto(&c.0)) {
             Some(&(_, r)) => self.piega(r),
-            None => self.numbers && self.comincia(r) && x >= g - self.m.adv64 * 3 / 128 && x < g + self.m.adv64 / 128 && self.piega(r),
+            None if self.numbers && x >= g - self.m.adv64 * 3 / 128 => self.comincia(r) && x < g + self.m.adv64 / 128 && self.piega(r),
+            // Sul numero: il programma si ferma lì.
+            None if self.js && x < g => {
+                self.sosta(r);
+                true
+            }
+            None => false,
         }
     }
 

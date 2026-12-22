@@ -4549,7 +4549,7 @@ impl haiku_desk::app::App for Lavora {
 /// Un programma d'esempio per il codice e la console.
 const HAIKU_JS: &str = "// Conta le sillabe di un haiku, un gruppo di vocali alla volta.
 const versi = [
-    \"Vecchio stagno\",
+    \"L'antico stagno\",
     \"una rana si tuffa\",
     \"rumore d'acqua\",
 ];
