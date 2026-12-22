@@ -1,0 +1,384 @@
+//! Le finestre di un programma ospitato (`linux::Run`, oggi solo Windows): il programma è uno, e ogni sua finestra
+//! è un foglio della scrivania. Il contenuto lo disegna lui (`haiku_cushion::screen`); titolo, posto, misura e
+//! chiusura sono quelli di sempre. I menu e gli elenchi che si aprono stanno sopra la finestra che li ha aperti.
+use crate::app::*;
+use crate::fs::{Fs, Id};
+use crate::geom::*;
+use crate::input::{Key, Mods};
+use crate::linux::Run;
+use crate::paint::{Bitmap, Painter};
+use crate::text::Weight;
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use haiku_cushion::screen::{Event, Window};
+
+/// Misura di un foglio finché il programma non dice la sua.
+const PRIMA: (i32, i32) = (640, 480);
+
+/// Quello che scrivono i tasti di una tastiera italiana, col codice che Windows dà a ognuno.
+const TASTI: [(&str, u8); 22] = [
+    ("1!", 0x31), ("2\"", 0x32), ("3£", 0x33), ("4$", 0x34), ("5%€", 0x35), ("6&", 0x36), ("7/", 0x37), ("8(", 0x38), ("9)", 0x39), ("0=", 0x30), (" ", 0x20),
+    ("èé[{", 0xBA), ("+*]}", 0xBB), (",;", 0xBC), ("-_", 0xBD), (".:", 0xBE), ("ù§", 0xBF), ("òç@", 0xC0), ("'?", 0xDB), ("\\|", 0xDC), ("ì^", 0xDD), ("à°#", 0xDE),
+];
+
+struct Programma {
+    n: u8,
+    dati: Vec<Id>,
+    run: Option<Run>,
+    /// Le finestre che hanno già il loro foglio.
+    prese: Vec<u32>,
+    /// Il fotogramma dell'ultimo turno: i fogli sono tanti, il turno uno.
+    ora: Option<u32>,
+    /// Da quando non ha finestre.
+    senza: u32,
+    /// Ha finito: se qualcosa non va, che cosa.
+    fine: Option<String>,
+}
+
+impl Programma {
+    fn turno(&mut self, cx: &mut Ctx) {
+        if self.fine.is_some() || self.ora.replace(cx.now_ms) == Some(cx.now_ms) {
+            return;
+        }
+        if self.run.is_none() {
+            self.senza = cx.now_ms;
+            match self.avvia(cx) {
+                Ok(r) => self.run = Some(r),
+                Err(e) => self.fine = Some(e),
+            }
+        }
+        let Some(r) = &mut self.run else { return };
+        r.screen().size = (cx.screen.0 as u16, cx.screen.1 as u16);
+        r.step(cx.fs, 10_000_000);
+        // Quello che scrive non lo legge nessuno; degli errori si tiene il fondo, per dire com'è finita.
+        r.out.clear();
+        let via = r.err.len().saturating_sub(2000);
+        r.err.drain(..via);
+        let Some(c) = r.code() else { return };
+        let e = String::from_utf8_lossy(&r.err).trim().into();
+        self.fine = Some(match (c, self.prese.is_empty()) {
+            (0, _) => String::new(),
+            (_, true) if r.err.is_empty() => format!("{} ({c})", crate::lang::tr("È finito senza aprire finestre")),
+            _ => e,
+        });
+        self.run = None;
+    }
+
+    fn avvia(&self, cx: &mut Ctx) -> Result<Run, String> {
+        let a = crate::pacchetti::app(self.n).ok_or("L'app non c'è più.")?;
+        let args: Vec<String> = a.entry.rsplit('/').next().map(Into::into).into_iter().chain(self.dati.iter().map(|&i| cx.fs.path(i))).collect();
+        let casa = crate::linux::CASA;
+        let mut env = super::sh::ambiente(cx.fs, casa, casa);
+        env.retain(|e| e.0 != "LANG");
+        env.push(("LANG".into(), crate::lang::say("it_IT.UTF-8", "en_US.UTF-8").into()));
+        Run::app(cx.fs, self.n, &a.entry, &self.dati, &args, &env, casa, None, Some(Vec::new()))
+    }
+
+    fn finestra(&mut self, id: u32) -> Option<&mut Window> {
+        self.run.as_mut()?.screen().get(id)
+    }
+
+    fn manda(&mut self, id: u32, e: Event) {
+        if let Some(r) = &mut self.run {
+            r.screen().send(id, e);
+        }
+    }
+
+    /// Un evento come `e` che il programma non ha ancora preso.
+    fn aspetta(&mut self, id: u32, e: Event) -> bool {
+        self.run.as_mut().is_some_and(|r| r.screen().waiting(id, e))
+    }
+
+    /// Menu ed elenchi aperti sopra la finestra `id`, dal più vecchio, coi loro riquadri visti da lei.
+    fn sopra(&mut self, id: u32) -> Vec<(u32, Rect)> {
+        let Some(r) = &mut self.run else { return Vec::new() };
+        let v = &r.screen().windows;
+        let di = |i: u32| v.iter().find(|w| w.id == i);
+        let Some(io) = di(id) else { return Vec::new() };
+        // Un sottomenu è del menu che lo apre: si risale fino alla finestra.
+        let di_chi = |w: &Window| (0..8).fold(w.owner, |o, _| di(o).filter(|p| p.popup).map_or(o, |p| p.owner));
+        v.iter().filter(|w| w.popup && di_chi(w) == id).map(|w| (w.id, Rect::new(w.x - io.x, w.y - io.y, w.w, w.h))).collect()
+    }
+}
+
+pub struct Finestra {
+    g: Rc<RefCell<Programma>>,
+    /// La finestra del programma; 0 finché non ce n'è una.
+    id: u32,
+    /// Dove sta il contenuto, dall'ultimo disegno.
+    r: Rect,
+    /// La misura detta al programma, e quella che aveva all'ultimo giro.
+    detta: (i32, i32),
+    sua: (i32, i32),
+    fuoco: bool,
+    /// Il puntatore, com'è stato detto al programma: finestra e punto.
+    dove: (u32, i32, i32),
+    /// La finestra su cui è giù il tasto del mouse.
+    preso: Option<u32>,
+    /// Quante volte ha disegnato, all'ultimo giro.
+    visto: u32,
+    chiede: Vec<Chiede>,
+}
+
+impl Finestra {
+    /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
+    pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, fine: None })))
+    }
+
+    fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
+        Finestra { g, id: 0, r: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new() }
+    }
+
+    fn prendi(&mut self, w: (u32, i32, i32)) {
+        (self.id, self.sua, self.detta) = (w.0, (w.1, w.2), (w.1, w.2));
+        self.chiede.push(Chiede::Misura(w.1, w.2, true));
+    }
+
+    /// La finestra del programma in (x, y) della scrivania, col punto visto da lei.
+    fn sotto(&self, x: i32, y: i32) -> (u32, i32, i32) {
+        let (x, y) = (x - self.r.x, y - self.r.y);
+        let v = self.g.borrow_mut().sopra(self.id);
+        let su = match self.preso {
+            Some(p) => v.iter().find(|s| s.0 == p),
+            None => v.iter().rev().find(|s| s.1.contains(x, y)),
+        };
+        su.map_or((self.id, x, y), |s| (s.0, x - s.1.x, y - s.1.y))
+    }
+
+    fn muovi(&mut self, x: i32, y: i32) {
+        let d = self.sotto(x, y);
+        if core::mem::replace(&mut self.dove, d) != d {
+            self.g.borrow_mut().manda(d.0, Event::Move { x: d.1, y: d.2 });
+        }
+    }
+
+    fn clic(&mut self, x: i32, y: i32, which: u8, down: bool) {
+        self.muovi(x, y);
+        let (id, x, y) = self.dove;
+        self.g.borrow_mut().manda(id, Event::Button { x, y, which, down });
+    }
+
+    /// Che cosa dire quando non c'è niente da mostrare.
+    fn testo(&self, ora: u32) -> String {
+        let g = self.g.borrow();
+        let tr = crate::lang::tr;
+        match &g.fine {
+            Some(e) if !e.is_empty() => format!("{}\n{}", tr("Il programma si è fermato."), tr(e)),
+            None if g.run.is_some() && ora.wrapping_sub(g.senza) > 3000 => tr("È aperto, ma non ha finestre. Chiudendo questa si ferma.").into(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// Il codice di Windows e il carattere di un tasto.
+fn tasto(k: Key, m: Mods) -> (u8, u32) {
+    match k {
+        Key::Char(c) => {
+            let su = c.to_ascii_uppercase();
+            let code = if su.is_ascii_uppercase() { su as u8 } else { TASTI.iter().find(|t| t.0.contains(c)).map_or(0, |t| t.1) };
+            // Ctrl con una lettera scrive i caratteri da 1 a 26, con altro niente.
+            (code, if !m.ctrl { c as u32 } else if su.is_ascii_uppercase() { su as u32 & 31 } else { 0 })
+        }
+        Key::Enter => (13, 13),
+        Key::Esc => (27, 27),
+        Key::Tab => (9, 9),
+        Key::Backspace => (8, 8),
+        Key::Delete => (0x2E, 0),
+        Key::Up => (0x26, 0),
+        Key::Down => (0x28, 0),
+        Key::Left => (0x25, 0),
+        Key::Right => (0x27, 0),
+        Key::Home => (0x24, 0),
+        Key::End => (0x23, 0),
+        Key::PgUp => (0x21, 0),
+        Key::PgDn => (0x22, 0),
+        Key::F(n) => (0x6F + n, 0),
+        Key::Print => (0x2C, 0),
+        Key::Menu => (0x5D, 0),
+    }
+}
+
+impl App for Finestra {
+    fn kind(&self) -> AppKind {
+        AppKind::Pkg(self.g.borrow().n)
+    }
+    fn title(&self, _fs: &Fs) -> String {
+        let t = self.g.borrow_mut().finestra(self.id).map(|w| w.title.clone()).filter(|t| !t.is_empty());
+        t.unwrap_or_else(|| self.kind().name().into())
+    }
+    fn size(&self) -> (i32, i32) {
+        if self.id == 0 { PRIMA } else { self.sua }
+    }
+    fn min_size(&self) -> (i32, i32) {
+        (160, 80)
+    }
+    fn rigida(&self) -> bool {
+        self.g.borrow_mut().finestra(self.id).is_some_and(|w| !w.sizable)
+    }
+    fn typing(&self) -> bool {
+        true
+    }
+    /// Le scorciatoie sono sue, come su Windows; Super, Alt e F11 (schermo intero) restano al sistema.
+    fn claims(&self, k: Key, m: Mods) -> bool {
+        self.id != 0 && !m.sup && !m.alt && (m.ctrl || matches!(k, Key::F(n) if n != 11))
+    }
+    fn chiede(&mut self) -> Option<Chiede> {
+        if !self.chiede.is_empty() {
+            return Some(self.chiede.remove(0));
+        }
+        // Senza finestra il foglio se ne va, ma l'ultimo resta finché il programma gira (chiuderlo lo ferma) o se
+        // c'è da dire com'è finita.
+        (self.id == 0 && (Rc::strong_count(&self.g) > 1 || self.g.borrow().fine.as_ref().is_some_and(|f| f.is_empty()))).then_some(Chiede::Chiudi)
+    }
+    /// Decide il programma, che magari chiede di salvare. Se non risponde neanche alla seconda volta si ferma.
+    fn chiudi(&mut self) -> bool {
+        let mut g = self.g.borrow_mut();
+        if g.finestra(self.id).is_none() {
+            return true;
+        }
+        let muto = g.aspetta(self.id, Event::Close);
+        if muto {
+            (g.run, g.fine) = (None, Some(String::new()));
+        }
+        g.manda(self.id, Event::Close);
+        muto
+    }
+
+    fn tick(&mut self, cx: &mut Ctx) -> bool {
+        let mut g = self.g.borrow_mut();
+        g.turno(cx);
+        // Le finestre nuove: la prima in questo foglio, se è vuoto, le altre in fogli loro.
+        let nuove: Vec<_> = g.run.as_mut().map_or(Vec::new(), |r| r.screen().windows.iter().filter(|w| !w.popup).map(|w| (w.id, w.w, w.h)).collect());
+        g.prese.retain(|p| nuove.iter().any(|n| n.0 == *p));
+        let nuove: Vec<_> = nuove.into_iter().filter(|n| !g.prese.contains(&n.0)).collect();
+        g.prese.extend(nuove.iter().map(|n| n.0));
+        if self.id != 0 && g.finestra(self.id).is_none() {
+            (self.id, g.senza) = (0, cx.now_ms);
+        }
+        drop(g);
+        for n in nuove {
+            if self.id == 0 {
+                self.prendi(n);
+                continue;
+            }
+            let mut f = Finestra::nuova(self.g.clone());
+            f.prendi(n);
+            self.chiede.push(Chiede::Apri(Box::new(f)));
+        }
+        if self.id == 0 {
+            let t = self.testo(cx.now_ms).len() as u32;
+            return core::mem::replace(&mut self.visto, t) != t;
+        }
+        let mut g = self.g.borrow_mut();
+        let sopra: Vec<u32> = g.sopra(self.id).iter().map(|s| s.0).collect();
+        let visto = sopra.iter().filter_map(|&s| g.finestra(s).map(|w| w.shown.wrapping_mul(31).wrapping_add(s))).fold(0, u32::wrapping_add);
+        let ferma = !g.aspetta(self.id, Event::Size { w: 0, h: 0 });
+        let Some(w) = g.finestra(self.id) else { return false };
+        // Ha cambiato misura da sé: il foglio la segue, quando non ne ha una nostra ancora da prendere.
+        let misura = (w.w, w.h);
+        if core::mem::replace(&mut self.sua, misura) != misura && misura != self.detta && ferma {
+            self.detta = misura;
+            self.chiede.push(Chiede::Misura(w.w, w.h, false));
+        }
+        let visto = visto.wrapping_add(w.shown);
+        // Il puntatore se n'è andato.
+        if self.preso.is_none() && self.dove.0 != 0 && !self.r.contains(cx.mouse.0, cx.mouse.1) {
+            g.manda(self.dove.0, Event::Move { x: -1, y: -1 });
+            self.dove = (0, 0, 0);
+        }
+        core::mem::replace(&mut self.visto, visto) != visto
+    }
+
+    fn background(&mut self, giu: bool) {
+        if giu && core::mem::take(&mut self.fuoco) {
+            self.g.borrow_mut().manda(self.id, Event::Focus(false));
+        }
+    }
+
+    fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, focus: bool) {
+        let th = cx.th;
+        p.fill(r, th.window);
+        if self.id == 0 {
+            let t = self.testo(cx.now_ms);
+            let righe: Vec<String> = t.lines().flat_map(|l| crate::ui::a_capo(p, th.fs, l, r.w - 48)).collect();
+            for (i, l) in righe.iter().enumerate() {
+                let y = r.cy() + (i as i32 * 2 - righe.len() as i32) * th.fs * 3 / 4;
+                p.text_center(Rect::new(r.x, y, r.w, th.fs * 3 / 2), th.fs, l, if i == 0 { th.text } else { th.text2 }, Weight::Regular);
+            }
+            return;
+        }
+        let mut g = self.g.borrow_mut();
+        // In piccolo (si apre, si riduce, anteprime) la misura e il fuoco non contano.
+        if p.s >= 200 {
+            self.r = r;
+            if core::mem::replace(&mut self.fuoco, focus) != focus {
+                g.manda(self.id, Event::Focus(focus));
+            }
+            if self.detta != (r.w, r.h) && g.finestra(self.id).is_some_and(|w| w.sizable) {
+                self.detta = (r.w, r.h);
+                g.manda(self.id, Event::Size { w: r.w, h: r.h });
+            }
+        }
+        let sopra = g.sopra(self.id);
+        for (id, s) in core::iter::once((self.id, Rect::new(0, 0, self.sua.0, self.sua.1))).chain(sopra) {
+            let Some(w) = g.finestra(id) else { continue };
+            let b = Bitmap { w: w.w, h: w.h, px: core::mem::take(&mut w.px) };
+            p.image(&b, Rect::new(r.x + s.x, r.y + s.y, b.w, b.h), 0);
+            w.px = b.px;
+        }
+    }
+
+    fn hover(&mut self, x: i32, y: i32) -> Cursor {
+        self.muovi(x, y);
+        // I numeri sono quelli di Windows.
+        match self.g.borrow_mut().finestra(self.id).map_or(0, |w| w.cursor) {
+            32513 => Cursor::Text,
+            32515 => Cursor::Cross,
+            32642 => Cursor::ResizeD1,
+            32643 => Cursor::ResizeD2,
+            32644 => Cursor::ResizeH,
+            32645 => Cursor::ResizeV,
+            32649 => Cursor::Hand,
+            _ => Cursor::Arrow,
+        }
+    }
+    fn down(&mut self, _cx: &mut Ctx, x: i32, y: i32, _clicks: u8, _m: Mods) {
+        self.clic(x, y, 0, true);
+        self.preso = Some(self.dove.0);
+    }
+    fn drag(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        self.muovi(x, y);
+    }
+    fn up(&mut self, _cx: &mut Ctx, x: i32, y: i32) {
+        self.clic(x, y, 0, false);
+        self.preso = None;
+    }
+    /// Il tasto destro va al programma: il menu, se vuole, lo apre lui.
+    fn context(&mut self, _cx: &mut Ctx, x: i32, y: i32) -> Option<Vec<MenuItem>> {
+        self.clic(x, y, 1, true);
+        self.clic(x, y, 1, false);
+        None
+    }
+    fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
+        self.muovi(x, y);
+        let (id, x, y) = self.dove;
+        // Uno scatto è 3 per la scrivania, 120 per Windows.
+        self.g.borrow_mut().manda(id, Event::Wheel { x, y, by: d * 40, side: false });
+    }
+    fn key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) -> bool {
+        if self.id == 0 || m.sup || k == Key::F(11) {
+            return false;
+        }
+        let ((code, char), mods) = (tasto(k, m), m.shift as u8 | (m.ctrl as u8) << 1 | (m.alt as u8) << 2);
+        // La scrivania sa solo quando un tasto va giù.
+        let mut g = self.g.borrow_mut();
+        g.manda(self.id, Event::Key { code, char, down: true, mods });
+        g.manda(self.id, Event::Key { code, char: 0, down: false, mods });
+        true
+    }
+}

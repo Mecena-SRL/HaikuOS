@@ -1,0 +1,189 @@
+//! Caratteri: quelli del sistema, che il programma trova in `C:\Windows\Fonts`. I nomi di Windows diventano il
+//! carattere nostro più vicino. Avanzi in punti interi, come fa GDI: i programmi misurano lettera per lettera.
+use crate::raster::{Mask, Raster};
+use crate::ttf::Font;
+use crate::*;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+
+/// File, e il suo grassetto se c'è.
+const FILES: [(&str, &str); 4] = [("inter.ttf", "interb.ttf"), ("mono.ttf", ""), ("serif.ttf", ""), ("hand.ttf", "")];
+
+pub struct Glyph {
+    pub mask: Mask,
+    pub adv: i32,
+}
+
+/// Un carattere scelto (`LOGFONT`), con le sue misure in punti.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Face {
+    pub file: u8,
+    pub px: i32,
+    pub bold: bool,
+    pub italic: bool,
+    pub under: bool,
+    pub strike: bool,
+    pub asc: i32,
+    pub desc: i32,
+}
+
+type File = Option<Font<'static>>;
+
+pub struct Fonts {
+    files: BTreeMap<&'static str, File>,
+    glyphs: BTreeMap<u64, Glyph>,
+}
+
+impl Fonts {
+    pub const fn new() -> Fonts {
+        Fonts { files: BTreeMap::new(), glyphs: BTreeMap::new() }
+    }
+
+    fn file(&mut self, name: &'static str) -> File {
+        *self.files.entry(name).or_insert_with(|| {
+            // I byte restano per sempre: il programma usa pochi caratteri.
+            // SAFETY: percorso finito da zero, e il buffer è lungo quanto si chiede.
+            unsafe {
+                let p: Vec<u16> = "C:\\Windows\\Fonts\\".encode_utf16().chain(name.encode_utf16()).chain([0]).collect();
+                let h = CreateFileW(p.as_ptr(), 1 << 31, 1, 0, 3, 0, 0);
+                if name.is_empty() || h == usize::MAX {
+                    return None;
+                }
+                let (mut b, mut got) = (Vec::new(), 1);
+                while got > 0 {
+                    let n = b.len();
+                    b.resize(n + (1 << 16), 0u8);
+                    got = 0;
+                    ReadFile(h, b[n..].as_mut_ptr(), 1 << 16, &mut got, 0);
+                    b.truncate(n + got as usize);
+                }
+                CloseHandle(h);
+                Font::parse(Box::leak(b.into_boxed_slice()))
+            }
+        })
+    }
+
+    /// Il carattere di `f`, e se il grassetto è già il suo.
+    fn font(&mut self, f: &Face) -> Option<(Font<'static>, bool)> {
+        let (plain, bold) = FILES[f.file as usize % FILES.len()];
+        if let Some(b) = f.bold.then(|| self.file(bold)).flatten() {
+            return Some((b, true));
+        }
+        self.file(plain).or_else(|| self.file(FILES[0].0)).map(|x| (x, false))
+    }
+
+    /// Da un nome e un'altezza di Windows: negativa è il corpo, positiva la riga intera, zero quella solita.
+    pub fn choose(&mut self, name: &[u16], height: i32, weight: i32, pitch: u8) -> Face {
+        let n = String::from_utf16_lossy(name).to_lowercase();
+        let any = |l: &[&str]| l.iter().any(|x| n.contains(x));
+        let file = match () {
+            _ if any(&["courier", "consol", "mono", "fixed", "terminal", "lucida c"]) => 1,
+            _ if any(&["times", "georgia", "cambria", "garamond", "palatino", "roman", "serif"]) && !any(&["sans"]) => 2,
+            _ if any(&["comic", "script", "segoe print"]) => 3,
+            _ if n.is_empty() && pitch & 3 == 1 => 1,
+            _ if n.is_empty() && pitch >> 4 == 1 => 2,
+            _ => 0,
+        };
+        let mut f = Face { file, bold: weight >= 600, ..Face::default() };
+        let Some((t, _)) = self.font(&f) else {
+            return Face { px: 12, asc: 10, desc: 3, ..f };
+        };
+        let line = t.ascender - t.descender;
+        f.px = match height {
+            0 => 12,
+            h if h < 0 => h.saturating_neg(),
+            h => h.saturating_mul(t.upem) / line.max(1),
+        }
+        .clamp(2, 2000);
+        let up = |v: i32| (v * f.px + t.upem - 1) / t.upem.max(1);
+        (f.asc, f.desc) = (up(t.ascender), up(-t.descender));
+        f
+    }
+
+    pub fn glyph(&mut self, f: &Face, c: u32) -> &Glyph {
+        let k = c as u64 | (f.px as u64) << 24 | (f.file as u64) << 40 | (f.bold as u64) << 48 | (f.italic as u64) << 49;
+        if self.glyphs.len() > 4000 {
+            self.glyphs.clear();
+        }
+        if !self.glyphs.contains_key(&k) {
+            let g = self.render(f, c);
+            self.glyphs.insert(k, g);
+        }
+        &self.glyphs[&k]
+    }
+
+    pub fn adv(&mut self, f: &Face, c: u32) -> i32 {
+        self.glyph(f, c).adv
+    }
+
+    fn render(&mut self, f: &Face, c: u32) -> Glyph {
+        let none = Glyph { mask: Mask::default(), adv: if c < 32 { 0 } else { f.px / 2 } };
+        let Some((mut t, mut real)) = self.font(f) else { return none };
+        let mut g = t.glyph_id(c);
+        // Un segno che il carattere non ha: quello a spaziatura fissa ne ha molti di più.
+        if g == 0 {
+            if let Some(m) = self.file(FILES[1].0).filter(|m| m.glyph_id(c) != 0) {
+                (t, g, real) = (m, m.glyph_id(c), false);
+            } else if c == 0xA0 || c == 9 {
+                g = t.glyph_id(32);
+            } else if c < 32 || c == 0x200B {
+                return none;
+            }
+        }
+        let sc = f.px as f32 / t.upem as f32;
+        let fat = if f.bold && !real { f.px as f32 / 22.0 } else { 0.0 };
+        let adv = libm::roundf(t.advance(g) as f32 * sc + fat) as i32;
+        let Some(o) = t.glyph(g).filter(|o| o.n > 0) else { return Glyph { mask: Mask::default(), adv } };
+        let pts = &o.pts[..o.n];
+        let slant = if f.italic { 0.2 } else { 0.0 };
+        let tp = |x: i32, y: i32| (x as f32 * sc + y as f32 * sc * slant, -y as f32 * sc);
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in pts {
+            let (x, y) = tp(p.x, p.y);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let (ox, oy) = (libm::floorf(x0) as i32 - 1, libm::floorf(y0) as i32 - 1);
+        let (w, h) = ((libm::ceilf(x1 + fat) as i32 - ox + 2).clamp(1, 4096), (libm::ceilf(y1) as i32 - oy + 2).clamp(1, 4096));
+        let mut r = Raster::new(w as usize, h as usize);
+        let mid = |a: (f32, f32), b: (f32, f32)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+        let mut from = 0;
+        for &end in &o.ends[..o.nc] {
+            if end < from || end >= o.n {
+                break;
+            }
+            let (pts, n) = (&pts[from..=end], end + 1 - from);
+            let at = |i: usize| { let p = pts[i % n]; let q = tp(p.x, p.y); ((q.0 - ox as f32, q.1 - oy as f32), p.on) };
+            let first = (0..n).find(|&i| at(i).1);
+            let start = first.map_or_else(|| mid(at(0).0, at(n - 1).0), |i| at(i).0);
+            let (mut now, mut ctrl) = (start, None::<(f32, f32)>);
+            let (from_i, to_i) = first.map_or((0, n), |i| (i + 1, i + n));
+            for (q, on) in (from_i..to_i).map(at).chain([(start, true)]) {
+                let to = if on { q } else { ctrl.map_or(now, |c| mid(c, q)) };
+                match ctrl {
+                    Some(c) => r.quad(now.0, now.1, c.0, c.1, to.0, to.1),
+                    None if on => r.line(now.0, now.1, to.0, to.1),
+                    None => {}
+                }
+                now = to;
+                ctrl = (!on).then_some(q);
+            }
+            from = end + 1;
+        }
+        let mut m = r.mask(ox, oy);
+        if fat > 0.2 {
+            let k = libm::ceilf(fat) as usize;
+            for row in m.a.chunks_mut(w as usize) {
+                for x in (0..row.len()).rev() {
+                    row[x] = (0..=k.min(x)).map(|d| if d == k { (row[x - d] as f32 * (fat + 1.0 - k as f32).min(1.0)) as u8 } else { row[x - d] }).max().unwrap_or(0);
+                }
+            }
+        }
+        Glyph { mask: m, adv }
+    }
+
+    /// Media delle larghezze delle lettere: la misura delle finestre di dialogo.
+    pub fn average(&mut self, f: &Face) -> i32 {
+        let s: i32 = (b'A'..=b'Z').chain(b'a'..=b'z').map(|c| self.adv(f, c as u32)).sum();
+        (s / 26 + 1) / 2
+    }
+}
