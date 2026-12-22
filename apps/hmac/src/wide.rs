@@ -58,8 +58,9 @@ pub fn encode(c: u32) -> Option<([u8; 4], usize)> {
     Some((b, n))
 }
 pub unsafe fn wlen(s: *const u32) -> usize {
+    // `read_volatile`: se no il compilatore riconosce il ciclo e chiama `wcslen`, cioè noi stessi.
     let mut n = 0;
-    while *s.add(n) != 0 { n += 1; }
+    while s.add(n).read_volatile() != 0 { n += 1; }
     n
 }
 pub unsafe fn narrow(s: *const u32, n: usize) -> Vec<u8> {

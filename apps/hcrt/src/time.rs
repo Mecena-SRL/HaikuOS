@@ -77,7 +77,8 @@ unsafe fn put(v: &str) -> *const u8 {
     t.as_ptr()
 }
 
-static mut NAMES: [*const u8; 2] = [c"UTC".as_ptr().cast(), c"UTC".as_ptr().cast()];
+#[no_mangle]
+pub static mut _tzname: [*const u8; 2] = [c"UTC".as_ptr().cast(), c"UTC".as_ptr().cast()];
 #[no_mangle]
 pub static mut _timezone: i32 = 0;
 #[no_mangle]
@@ -128,7 +129,7 @@ c! {
     fn _tzset() {}
     fn __timezone() -> *mut i32 { &raw mut _timezone }
     fn __daylight() -> *mut i32 { &raw mut _daylight }
-    fn __tzname() -> *mut *const u8 { (&raw mut NAMES).cast() }
+    fn __tzname() -> *mut *const u8 { (&raw mut _tzname).cast() }
     fn _get_timezone(o: *mut i32) -> i32 { *o = 0; 0 }
     fn _get_daylight(o: *mut i32) -> i32 { *o = 0; 0 }
     fn _get_dstbias(o: *mut i32) -> i32 { *o = 0; 0 }

@@ -32,6 +32,9 @@ pub struct Thread {
     pub text: [u8; 256],
     pub token: *mut u8,
     pub tm: [u64; 7],
+    /// Le eccezioni del C++ prese e non ancora finite, e quante sono in volo (`__cxa_get_globals`).
+    pub caught: *mut cxx::Head,
+    pub flying: u32,
 }
 
 pub fn me() -> &'static mut Thread {
@@ -296,7 +299,7 @@ c! {
     fn pthread_rwlock_init(l: *mut Rw, _a: usize) -> i32 { *l = Rw { sig: 0x2DA8_B3B4, n: AtomicU32::new(0) }; 0 }
     fn pthread_rwlock_destroy(_l: *mut Rw) -> i32 { 0 }
     // `MAX`: uno scrive; se no, quanti leggono.
-    fn pthread_rwlock_tryrdlock(l: *mut Rw) -> i32 { if (*l).n.fetch_update(Acquire, Relaxed, |n| (n < u32::MAX - 1).then(|| n + 1)).is_ok() { 0 } else { 16 } }
+    fn pthread_rwlock_tryrdlock(l: *mut Rw) -> i32 { if (*l).n.try_update(Acquire, Relaxed, |n| (n < u32::MAX - 1).then(|| n + 1)).is_ok() { 0 } else { 16 } }
     fn pthread_rwlock_trywrlock(l: *mut Rw) -> i32 { if (*l).n.compare_exchange(0, u32::MAX, Acquire, Relaxed).is_ok() { 0 } else { 16 } }
     fn pthread_rwlock_rdlock(l: *mut Rw) -> i32 { while pthread_rwlock_tryrdlock(l) != 0 { wait(&(*l).n, u32::MAX, null()); } 0 }
     fn pthread_rwlock_wrlock(l: *mut Rw) -> i32 { while pthread_rwlock_trywrlock(l) != 0 { let n = (*l).n.load(Relaxed); if n != 0 { wait(&(*l).n, n, null()); } } 0 }
@@ -346,7 +349,7 @@ c! {
     fn dispatch_semaphore_signal(s: *mut AtomicU32) -> i64 { (*s).fetch_add(1, Release); (wake(s, 1) > 0) as i64 }
     fn dispatch_semaphore_wait(s: *mut AtomicU32, end: u64) -> i64 {
         loop {
-            if (*s).fetch_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { return 0; }
+            if (*s).try_update(Acquire, Relaxed, |n| n.checked_sub(1)).is_ok() { return 0; }
             let d = end.saturating_sub(time::nanos(1));
             if end != u64::MAX && d == 0 { return 49; }
             let t = [(d / 1_000_000_000) as i64, (d % 1_000_000_000) as i64];
@@ -372,3 +375,26 @@ c! {
     fn sem_open(_n: *const u8, _f: i32) -> *mut u8 { fail(78); null_mut::<u8>().wrapping_sub(1) }
 }
 also! { "os_unfair_lock_lock_with_options" os_unfair_lock_lock; }
+
+/// `ucontext.h`: più pile nello stesso thread. I registri stanno nel posto che la struttura del Mac lascia al processore (dal byte 56).
+#[unsafe(naked)]
+unsafe extern "C" fn getcontext() {
+    naked_asm!("mov [rdi+56], rbx", "mov [rdi+64], rbp", "mov [rdi+72], r12", "mov [rdi+80], r13", "mov [rdi+88], r14", "mov [rdi+96], r15",
+        "lea rax, [rsp+8]", "mov [rdi+104], rax", "mov rax, [rsp]", "mov [rdi+112], rax", "xor eax, eax", "ret")
+}
+#[unsafe(naked)]
+unsafe extern "C" fn setcontext() {
+    naked_asm!("mov rbx, [rdi+56]", "mov rbp, [rdi+64]", "mov r12, [rdi+72]", "mov r13, [rdi+80]", "mov r14, [rdi+88]", "mov r15, [rdi+96]", "mov rsp, [rdi+104]", "xor eax, eax", "jmp qword ptr [rdi+112]")
+}
+#[unsafe(naked)]
+unsafe extern "C" fn swapcontext() { naked_asm!("call {}", "add qword ptr [rdi+104], 8", "mov rax, [rsp]", "mov [rdi+112], rax", "mov rdi, rsi", "jmp {}", sym getcontext, sym setcontext) }
+/// Dove comincia una pila nuova: gli argomenti sono lì sopra, `r12` è il contesto e `r13` la funzione.
+#[unsafe(naked)]
+unsafe extern "C" fn begin() { naked_asm!("pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop r8", "pop r9", "call r13", "mov rdi, [r12+32]", "test rdi, rdi", "jnz {}", "xor edi, edi", "call {}", sym setcontext, sym pthread_exit) }
+unsafe extern "C" fn vmakecontext(u: *mut usize, f: usize, n: i32, va: *mut fmt::List) {
+    let top = (*u.add(1) + *u.add(2) & !15) - 48;
+    for i in 0..n.clamp(0, 6) as usize { *(top as *mut u64).add(i) = fmt::next(va); }
+    (*u.add(9), *u.add(10), *u.add(13), *u.add(14)) = (u as usize, f, top, begin as *const () as usize);
+}
+variadic! { makecontext 3 vmakecontext; }
+also! { "getcontext" getcontext; "setcontext" setcontext; "swapcontext" swapcontext; }
