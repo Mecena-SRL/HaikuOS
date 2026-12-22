@@ -454,6 +454,7 @@ pub struct Desk {
     pub office_store: Option<crate::app::OfficeStore>,
     pub thumbs: Thumbs,
     pub media: Media,
+    suono: crate::suono::Suono,
     pub wins: Vec<Win>,
     next_id: u32,
     pub space: usize,
@@ -799,6 +800,7 @@ impl Desk {
             office_store: None,
             thumbs: Thumbs::default(),
             media: Media { volume: 650, ..Media::default() },
+            suono: Default::default(),
             wins: Vec::new(),
             next_id: 1,
             space: 0,
@@ -2975,6 +2977,8 @@ impl Desk {
             }
         }
         busy |= self.ql_tick(dt);
+        let m = if self.overlay == Overlay::QuickLook && self.ql_media().track.is_some() { self.ql.suona() } else { &mut self.media };
+        self.suono.passo(&self.fs, m, dt);
         // I tre cerchi si muovono per 150 ms al passaggio, la barra unica sale o scende in 220.
         any |= self.ctl.iter().any(|c| c.1 > 0 && now.wrapping_sub(c.2) <= 170 && self.index(c.0).is_some());
         any |= self.wins.iter().any(|w| !w.min && w.space == self.space && w.unica.is_some_and(|u| now.wrapping_sub(u.1) <= 220));
@@ -8263,16 +8267,15 @@ impl Desk {
     }
 
     /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
-    /// retta: niente fruscio metallico) più il suono delle app, al volume del sistema.
+    /// retta: niente fruscio metallico) più il suono delle app. Il volume del sistema lo mette il motore.
     pub fn voce_pcm(&mut self, out: &mut [i16]) {
-        let vol = self.media.volume.clamp(0, 1000);
         let at = |i: usize| self.parla.get(i).map_or(0, |&x| x as i32);
         for lr in out.chunks_mut(2) {
             let (i, k) = (self.parla_pos / 3, (self.parla_pos % 3) as i32);
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
             for x in lr {
                 let app = self.media.sound.pop_front().unwrap_or(0) as i32;
-                *x = ((v + app).clamp(-32768, 32767) * vol / 1000) as i16;
+                *x = (v + app).clamp(-32768, 32767) as i16;
             }
             self.parla_pos += 1;
         }

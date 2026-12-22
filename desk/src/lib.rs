@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod art;
+pub mod brani;
 pub mod art_gpu;
 pub mod celle;
 pub mod segni;
@@ -41,6 +42,7 @@ pub mod figure;
 pub mod importa;
 pub mod lato;
 pub mod stile;
+pub mod suono;
 pub mod ui;
 pub mod updates;
 pub mod verbs;

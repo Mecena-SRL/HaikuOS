@@ -364,7 +364,7 @@ fn gen_tag(fs: &Fs, id: Id) -> Option<u32> {
     let (k, scene, seed) = match fs.get(id).map(|n| &n.kind)? {
         Kind::Image { scene, seed, cap: 0, .. } => (1u32, *scene as u32, *seed),
         Kind::Video { scene, seed, cap: 0, .. } => (2, *scene as u32, *seed),
-        Kind::Audio { seed, .. } => (3, 0, *seed),
+        Kind::Audio { seed, dati, .. } if dati.is_empty() => (3, 0, *seed),
         _ => return None,
     };
     Some(k | scene << 4 | seed.wrapping_mul(0x9E37_79B1) << 12)
@@ -392,7 +392,7 @@ impl Thumbs {
             }
             Some(Kind::Image { scene, seed, .. }) => art::photo(*scene, *seed, w, h, 0),
             Some(Kind::Video { scene, seed, .. }) => art::photo(*scene, *seed + 100, w, h, t),
-            Some(Kind::Audio { seed, .. }) => art::cover(*seed, w, h),
+            Some(Kind::Audio { seed, dati, .. }) => crate::suono::copertina(dati, w, h).unwrap_or_else(|| art::cover(*seed, w, h)),
             _ => Bitmap::new(w, h, 0xFF808080),
         })
     }

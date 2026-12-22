@@ -21,6 +21,9 @@
 | Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
 | File MIDI | `haudio/src/smf.rs` | Legge i `.mid` e li suona al fotogramma esatto (`Player`). |
 | Sintetizzatore nel kernel | `x86/kernel/src/synth.rs` | Lo strumento di casa, e i suoni preparati quando servono su un core libero. |
+| Lettura dei file | `prisma/src/audio/stream.rs` | WAV e AIFF da 8 a 32 bit (WAV anche a 32 e 64 in virgola mobile), FLAC, MP3, Vorbis, Opus: a pezzi, con tutti i bit del file, e salti esatti. |
+| Player di sistema | `desk/src/suono.rs` | Suona ciò che Musica o l'anteprima rapida dicono di suonare. Nel kernel lo servono `snd::open` (campioni) e `synth::open` (note). |
+| Brani d'esempio | `desk/src/brani.rs` | I dieci brani di Musica, composti dal sistema: ogni melodia è un haiku, versi di cinque, sette e cinque note. |
 | Prova dei driver | `haudio/src/conform.rs`, `soft.rs` | La stessa prova per ogni driver; una scheda finta con l'orologio storto. |
 
 ## 2. Come funziona
@@ -37,6 +40,9 @@
 - **Una nota suona nel giro in cui arriva.** Il giro legge prima i tasti e poi mescola: tra il tasto e lo strumento c'è al massimo un millesimo di secondo, più l'anticipo della scheda.
 - **Una tastiera suona da sé.** Appena si collega risponde il pianoforte di casa (`Engine::house`). Se un'app comincia ad ascoltare la tastiera, i tasti vanno solo a lei.
 - **I suoni si calcolano, non si caricano.** Ogni suono è fatto di 3-11 campioni (51 per una batteria), 0,1-2,3 MB, tenuti in memoria finché il computer è acceso. Si prepara solo quello che serve, una zona per volta dal centro della tastiera in fuori; intanto suona il più simile che c'è. Con meno di 24 MB liberi non se ne preparano altri.
+- **I file suonano com'è scritto nel file.** Il player passa al motore la frequenza e i bit originali, e tiene pronto un secondo: una finestra lenta non lo interrompe. Il tempo vero è quello della scheda: se l'orologio dell'app se ne allontana di un decimo di secondo, si corregge l'app.
+- **Pausa** (`Engine::hold`): il suono resta dov'è e riparte dal campione dopo; una porta con soli suoni fermi si chiude.
+- **Il volume del computer** (`Engine::loud`) vale su ogni uscita, anche per il sintetizzatore. Sale al quadrato: a metà cursore il suono è a metà per l'orecchio, non per i numeri.
 - **Collegare e staccare.** Una scheda staccata non ferma i suoni: vanno su quella che resta, e quando torna ci tornano. Le note rimaste giù si spengono.
 - **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra corregge di continuo (`Engine::monitor`).
 - **Riduzione a 16 bit** con rumore triangolare, solo quando ci sono bit da perdere.
@@ -82,6 +88,8 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 **Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
 
 **Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
+
+**Musica, che cosa manca:** AAC e M4A, FLAC dentro Ogg, MP3 e Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
 
 **USB, che cosa manca:** hub (una scheda va attaccata a una porta del computer), il microfono delle webcam, USB Audio 3, MIDI 2.0, il mixer interno delle interfacce da studio.
 

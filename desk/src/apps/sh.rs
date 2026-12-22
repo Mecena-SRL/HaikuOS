@@ -491,7 +491,7 @@ fn ranges(s: &str) -> Result<Vec<(usize, usize)>, String> {
 pub fn bytes(fs: &Fs, f: Id) -> Option<Vec<u8>> {
     match &fs.node(f).kind {
         Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Some(t.as_bytes().to_vec()),
-        Kind::Office(_) => crate::pacchetti::byte(fs, f).map(|b| b.into_owned()),
+        Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).map(|b| b.into_owned()),
         _ => None,
     }
 }

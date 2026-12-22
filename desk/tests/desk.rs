@@ -4605,7 +4605,7 @@ fn comprimi_estrai_e_sfondo() {
     let md = "# Ciao\n".repeat(50);
     d.fs.add(dir, "Leggimi.md", Kind::Text(md.clone()), md.len() as u64, 60);
     d.fs.add(src, "main.rs", Kind::Code("fn main() {}\n".into()), 13, 60);
-    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4 };
+    let brano = Kind::Audio { title: "Alba".into(), artist: "Coro".into(), album: "Inverno".into(), secs: 200, seed: 4, dati: Default::default() };
     d.fs.add(dir, "Brano.mp3", brano.clone(), 4_000_000, 60);
     let z = comprimi(&mut d.fs, &[dir], 99).unwrap();
     assert_eq!(d.fs.node(z).name, "Progetto.zip");

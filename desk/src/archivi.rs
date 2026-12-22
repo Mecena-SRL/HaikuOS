@@ -61,7 +61,7 @@ impl Zip {
                 return;
             }
             Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => t.as_bytes().to_vec(),
-            Kind::Office(_) => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
+            Kind::Office(_) | Kind::Audio { .. } => crate::pacchetti::byte(fs, f).unwrap_or_default().into_owned(),
             Kind::Image { .. } => {
                 let fmt = match estensione(&n.name).as_str() {
                     "png" => Format::Png,
@@ -118,7 +118,7 @@ fn ricetta(k: &Kind, size: u64) -> Option<String> {
     let r = match k {
         Kind::Image { scene, seed, w, h, cap: 0 } => format!("I {} {seed} {w} {h}", *scene as u8),
         Kind::Video { scene, seed, secs, cap, frames } => format!("V {} {seed} {secs} {cap} {frames}", *scene as u8),
-        Kind::Audio { title, artist, album, secs, seed } => format!("A {secs} {seed}\n{title}\n{artist}\n{album}"),
+        Kind::Audio { title, artist, album, secs, seed, dati } if dati.is_empty() => format!("A {secs} {seed}\n{title}\n{artist}\n{album}"),
         Kind::Doc => "D".into(),
         Kind::Archive => "R".into(),
         Kind::App(i) => format!("P {i}"),
@@ -141,7 +141,7 @@ fn da_ricetta(fs: &Fs, r: &str) -> Option<(Kind, u64)> {
             let cap = if cap > 0 && (cap - 1 + frames) as usize <= fs.captures.len() { cap } else { 0 };
             Kind::Video { scene: scena()?, seed, secs, cap, frames }
         }
-        ("A", &[secs, seed]) => Kind::Audio { secs, seed, title: l.next()?.into(), artist: l.next()?.into(), album: l.next()?.into() },
+        ("A", &[secs, seed]) => Kind::Audio { secs, seed, title: l.next()?.into(), artist: l.next()?.into(), album: l.next()?.into(), dati: Default::default() },
         ("D", _) => Kind::Doc,
         ("R", _) => Kind::Archive,
         ("P", &[i]) => Kind::App(i as u8),

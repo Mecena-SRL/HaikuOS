@@ -2,7 +2,7 @@
 //! nome) e Brani (tabella); un album si apre in una scheda con copertina, durata e «Riproduci»; un
 //! clic suona il brano con la vista come coda. Video dal ☰ (Alt+4). Barra di riproduzione in fondo,
 //! casuale, ripetizione, avanzamento trascinabile, volume; frecce e Invio con `ui::focus`.
-//! Limite onesto: nessun driver audio nel kernel, quindi il suono non esce (docs/desk.md).
+//! Il suono lo fa il sistema (`crate::suono`): qui si dice solo che cosa suona e a che punto.
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;

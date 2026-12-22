@@ -218,6 +218,7 @@ fn body(fs: &Fs, i: Id) -> Option<&[u8]> {
     match &fs.get(i)?.kind {
         Kind::Text(t) | Kind::Code(t) | Kind::Rich(t) => Some(t.as_bytes()),
         Kind::Office(b) if !b.is_empty() || fs.node(i).size == 0 => Some(b),
+        Kind::Audio { dati, .. } if !dati.is_empty() => Some(dati),
         _ => None,
     }
 }
