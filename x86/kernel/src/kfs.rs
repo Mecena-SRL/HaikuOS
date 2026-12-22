@@ -1116,17 +1116,18 @@ pub fn carta_write(name: &str, data: &[u8], replace: bool) -> bool {
     p.sync().is_ok()
 }
 
-/// Tavoli dell'utente della sessione (`~/Library/Tables`): nomi e fogli aperti, nella casa cifrata.
-pub fn tables_read() -> Option<Vec<u8>> {
+/// Un file di `~/Library` dell'utente della sessione, nella casa cifrata: `Tables` (i tavoli: nomi e fogli aperti),
+/// `Seals` (le versioni dei documenti).
+pub fn library_read(nome: &str) -> Option<Vec<u8>> {
     let s = st();
     let h = s.home.clone()?;
-    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/Tables", h)).ok()
+    s.pool.as_mut()?.read_file(s.fs, &format!("{}/Library/{}", h, nome)).ok()
 }
 
-pub fn tables_write(data: &[u8]) -> bool {
+pub fn library_write(nome: &str, data: &[u8]) -> bool {
     let s = st();
     let (Some(h), Some(p)) = (s.home.clone(), s.pool.as_mut()) else { return false };
-    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/Tables", h), data).and_then(|_| p.sync()).is_ok()
+    p.mkdir_all(s.fs, &format!("{}/Library", h)).is_ok() && p.write_file(s.fs, &format!("{}/Library/{}", h, nome), data).and_then(|_| p.sync()).is_ok()
 }
 
 /// Documenti con le sottocartelle (nome relativo, `Lavoro/Nota.md`): fino a 512 file e 16 MB.

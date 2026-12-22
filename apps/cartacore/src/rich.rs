@@ -204,6 +204,33 @@ pub fn decode(text: &str) -> (Vec<String>, Vec<u8>, Vec<Vec<u8>>, Vec<u32>) {
     (lines, tags, runs, colori)
 }
 
+/// Un testo nativo riga per riga, ognuna bastante a se stessa: i colori si dicono in ogni riga e si contano da lì,
+/// così due paragrafi uguali sono scritti uguali anche in due documenti.
+pub fn righe(text: &str) -> Vec<String> {
+    let (lines, tags, runs, colori) = decode(text);
+    let una = |((l, t), r): ((&String, &u8), &Vec<u8>)| {
+        let mut q = Rich { colori: Vec::new(), ..Default::default() };
+        let r: Vec<u8> = r.iter().map(|&k| k & !RUN_C | q.colore(colori.get((k as usize >> 3).wrapping_sub(1)).copied())).collect();
+        encode(core::slice::from_ref(l), &[*t], &[r], &q.colori)
+    };
+    lines.iter().zip(&tags).zip(&runs).map(una).collect()
+}
+
+/// Il testo nativo dalle righe di `righe`, anche prese da più documenti.
+pub fn da_righe(righe: &[String]) -> String {
+    let (mut lines, mut q) = (Vec::new(), Rich::default());
+    for r in righe {
+        let (l, t, mut k, colori) = decode(r);
+        for k in k.iter_mut().flatten() {
+            *k = *k & !RUN_C | q.colore(colori.get((*k as usize >> 3).wrapping_sub(1)).copied());
+        }
+        lines.extend(l);
+        q.tags.extend(t);
+        q.runs.extend(k);
+    }
+    encode(&lines, &q.tags, &q.runs, &q.colori)
+}
+
 /// Testo con gli a capo, stili e un segno per byte (per `haiku_office::rich`).
 pub fn flat(lines: &[String], runs: &[Vec<u8>]) -> (String, Vec<u8>) {
     let (mut s, mut b) = (String::new(), Vec::new());
