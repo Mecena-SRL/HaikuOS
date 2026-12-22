@@ -70,6 +70,10 @@ fn python() {
         "import sqlite3; c = sqlite3.connect('db'); c.execute('create table t(a, b)'); c.executemany('insert into t values(?, ?)', [(i, i * i) for i in range(1000)]); c.commit(); print(c.execute('select sum(b), count(*) from t').fetchone())",
         "import multiprocessing as m; p = m.get_context('fork').Process(target=print, args=('figlio',), kwargs={'flush': True}); p.start(); p.join(); print(p.exitcode)",
         "import mmap, os; f = open('a.txt', 'r+b'); f.truncate(9000); m = mmap.mmap(f.fileno(), 0); m[0:3] = b'ABC'; m[8999] = 90; m.flush(); print(os.pread(f.fileno(), 5, 0), os.pread(f.fileno(), 9, 8995)); m[1] = 33; m.close(); print(open('a.txt', 'rb').read()[:4]); m = mmap.mmap(f.fileno(), 0); m[2] = 63; os.execv('/usr/bin/od', ['od', '-c', 'a.txt'])",
+        // La stessa pagina vista due volte, per scriverci e per eseguirla: ci contano libffi e LibreOffice.
+        "import mmap as m, os; f = os.memfd_create('x'); os.ftruncate(f, 8192); w = m.mmap(f, 8192, prot=3); x = m.mmap(f, 8192, prot=5)\nfor i in range(3): w[i] = 65 + i; w[4096 + i] = 97 + i; print(x[:4], x[4096:4100]); w.flush(); print(os.pread(f, 4, 0) == w[:4])",
+        "import ctypes as c; T = c.CFUNCTYPE(c.c_int, c.POINTER(c.c_int), c.POINTER(c.c_int)); v = (c.c_int * 5)(3, 1, 4, 1, 5); c.CDLL(None).qsort(v, 5, 4, T(lambda a, b: a[0] - b[0])); print(list(v))",
+        "import os, signal\nfor i in range(2):\n  p = os.fork() or os._exit(i + 3)\n  r = [os.waitid(os.P_PID, p, os.WEXITED | f) for f in (os.WNOWAIT, 0)]; print([(x.si_pid == p, x.si_status, x.si_code, x.si_signo) for x in r])\nprint(os.waitstatus_to_exitcode(os.system('kill -9 $$')))\ntry: os.waitid(os.P_ALL, 0, os.WEXITED)\nexcept OSError as e: print(e.errno)",
         "raise SystemExit(7)",
     ] {
         same(&["/usr/bin/python3", "-c", c], "");

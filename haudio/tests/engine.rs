@@ -110,6 +110,27 @@ fn dopo_una_pausa_si_allarga() {
     assert!(b.heard(Fmt::S32).iter().all(|v| *v == 1 << 28));
 }
 
+/// Un brano ha 25 ms di scorta e la stessa pausa non lo buca; appena si suona dal vivo si torna stretti.
+#[test]
+fn un_brano_ha_piu_scorta() {
+    let mut b = Bench::new(0, 1, |_, _| ());
+    let c = Config::new(48_000, 2, Fmt::S32);
+    let p = Pipe::new(1 << 20);
+    p.write(&bytes(Fmt::S32, &[1 << 28; 48_000 * 2]));
+    let id = b.e.attach(1, To::Port(OUT), c, Source::Pipe(p), false).unwrap();
+    b.e.calm(id);
+    (0..400).for_each(|_| b.tick(1000));
+    assert_eq!(b.e.health(OUT).unwrap().lead, 1200);
+    b.heard(Fmt::S32);
+    b.tick(20_000);
+    (0..50).for_each(|_| b.tick(1000));
+    assert_eq!(b.e.health(OUT).unwrap().xruns, 0);
+    assert!(b.heard(Fmt::S32).iter().all(|v| *v == 1 << 28));
+    b.e.attach(1, To::Port(OUT), c, Source::Pipe(Pipe::new(4096)), false).unwrap();
+    (0..30_000).for_each(|_| b.tick(1000));
+    assert!(b.e.health(OUT).unwrap().lead < 3 * 48);
+}
+
 /// Tre app insieme, con formati, canali e frequenze diverse; volumi e instradamento.
 #[test]
 fn mescola_e_instrada() {
@@ -295,7 +316,7 @@ fn pausa_e_volume_del_computer() {
     let mut b = Bench::new(0, 1, |_, _| ());
     let p = Pipe::new(1 << 20);
     p.write(&bytes(Fmt::S32, &vec![1 << 30; 96_000 * 2]));
-    let id = b.e.attach(1, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Pipe(p), false).unwrap();
+    let id = b.e.attach(1, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Pipe(p.clone()), false).unwrap();
     (0..100).for_each(|_| b.tick(1000));
     b.e.hold(id, true);
     b.tick(1000);
@@ -313,6 +334,14 @@ fn pausa_e_volume_del_computer() {
     assert!((at..at + 7000).contains(&now) && now > at + 4000, "{at} {now}");
     let h = b.heard(Fmt::S32);
     assert_eq!(h[h.len() - 2000], 1 << 29);
+    // In pausa e svuotato: aspetta che la scorta sia piena, e non ne perde un campione.
+    b.e.hold(id, true);
+    b.e.flush(id);
+    let at = b.e.status(id).unwrap().frames;
+    p.write(&bytes(Fmt::S32, &[1 << 29; 960 * 2]));
+    (0..30).for_each(|_| b.tick(1000));
+    assert_eq!((b.e.status(id).unwrap().frames, p.is_empty()), (at, false));
+    b.e.hold(id, false);
     // Staccato mentre è in pausa: se ne va senza rumore.
     b.e.hold(id, true);
     (0..50).for_each(|_| b.tick(1000));

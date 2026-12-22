@@ -10,8 +10,8 @@ pub(crate) const PATH: &str = "/run/user/1000/bus";
 const BUS: &str = "org.freedesktop.DBus";
 const DESK: &str = "org.freedesktop.portal.Desktop";
 const FILES: &str = "org.freedesktop.portal.FileChooser";
-/// Dalla 3 si chiedono anche cartelle intere, che non si possono ancora dare.
-const VERSION: u32 = 2;
+/// Dalla 3 si chiedono anche cartelle intere.
+const VERSION: u32 = 3;
 /// Un messaggio più lungo non è per noi.
 const MESSAGE: usize = 128 << 10;
 
@@ -376,7 +376,7 @@ impl Client {
             (DESK | ":1.0", FILES, "OpenFile" | "SaveFile") => {
                 let (Some(opt), save) = (a.get(2), name == "SaveFile") else { return Err("InvalidArgs") };
                 let win = sc.windows.iter().rev().find(|w| w.pid == self.pid && !w.popup).map(|w| w.id);
-                let Some(win) = win.filter(|_| opt.get("directory").n() == 0 && sc.pick.is_none()) else { return Err("Failed") };
+                let Some(win) = win.filter(|_| sc.pick.is_none()) else { return Err("Failed") };
                 let token: String = opt.get("handle_token").s().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
                 let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", self.me[1..].replace('.', "_"), if token.is_empty() { "t" } else { &token });
                 sc.pick = Some((win, pick(save, s(1), opt)));

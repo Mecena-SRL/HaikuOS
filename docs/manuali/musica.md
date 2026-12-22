@@ -12,7 +12,7 @@ Funziona anche sullo schermo piccolo da 480×272.
 3. Musica legge da sola le cartelle **Musica** e **Filmati**. Basta copiarci un file e lo
    trovi nella libreria al giro dopo. Non c'è niente da importare a mano.
 
-Formati che suonano: **MP3, FLAC, WAV, AIFF, Ogg Vorbis**. Video: **MKV, WebM, MP4, AVI**
+Formati che suonano: **MP3, FLAC, WAV, AIFF, Ogg (Vorbis, Opus, FLAC), M4A (AAC e Apple Lossless), MKA, AAC, MIDI**. Video: **MKV, WebM, MP4, AVI**
 con immagini **VP8, MJPEG o HKV**. Titolo, artista, album, anno e copertina vengono dai tag
 del file. Se un file non ha copertina, Musica ne disegna una con i colori dell'album.
 
@@ -190,9 +190,8 @@ agente fa tutto quello che fa la finestra.
 
 ## Cosa manca
 
-- **Audio Opus**: suona (mono/stereo; niente multicanale), come l'**AAC** (file `.m4a`, anche dentro i video):
-  sono i decoder di sistema (`prisma::codec`) a farlo, quindi Musica ne trae vantaggio da sola.
-  Un `.m4a` con un altro codec (ALAC) non entra nella libreria: la pagina **Brani** dice quanti ne ha trovati.
+- **Opus multicanale**: Opus suona in mono e stereo. AAC e Apple Lossless (file `.m4a`, anche dentro i
+  video) suonano fino a 7.1; di un file HE-AAC si sente la base, senza gli acuti ricostruiti.
 - **Testi nei tag**: si leggono i file `.lrc`, non ancora i testi dentro i tag (USLT).
 - **Radio e podcast**: non ci sono, e non c'è un segnaposto finto.
 - **Video con codec vecchi** (MPEG-4 parte 2, MPEG-2): non si decodificano, quindi mostrano solo l'anteprima. H.264, H.265, VP9 (8 bit) e AV1 si guardano.
