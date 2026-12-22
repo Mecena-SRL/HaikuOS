@@ -18,7 +18,7 @@ pub struct Calendar {
     pending: Vec<Id>,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Eventi in arrivo già dati al sistema (`Req::Alarms`).
@@ -27,7 +27,7 @@ pub struct Calendar {
 
 impl Calendar {
     pub fn new(file: Option<Id>) -> Calendar {
-        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), told: None };
+        let mut c = Calendar { c: Cal::new(), pending: file.into_iter().collect(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), told: None };
         c.c.key(K_SYS | SYS_CERCA);
         c.sync();
         c
@@ -68,10 +68,7 @@ impl App for Calendar {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         let t = cx.time;
         self.c.set_now(days(t.year as i32, t.month, t.day), (t.hour * 60 + t.min) as u16);
         for f in core::mem::take(&mut self.pending) {

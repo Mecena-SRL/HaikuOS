@@ -8,6 +8,17 @@ use draw::{isola, item, menu, rect, Lato, VELO};
 const ID: u16 = 990;
 const LARGO: [i32; 2] = [220, 280];
 const OPERA_MIN: i32 = 320;
+/// Fin dove il bordo si tira: barra laterale, ispettore.
+pub const TIRA: [(i32, i32); 2] = [(160, 400), (220, 480)];
+
+/// Larghezza dei due posti a fianco in un foglio largo `w`: quella voluta dalla persona (0 = `base`),
+/// ma all'opera ne restano sempre 320. `su` = quali si vedono.
+pub fn larghezze(w: i32, base: [i32; 2], voluti: [i32; 2], su: [bool; 2]) -> [i32; 2] {
+    let v = |k: usize| if !su[k] { 0 } else if voluti[k] == 0 { base[k] } else { voluti[k].clamp(TIRA[k].0, TIRA[k].1) };
+    let (l, r) = (v(0), v(1));
+    let l = l.min((w - OPERA_MIN - r.min(base[1])).max(base[0]));
+    [l, r.min((w - OPERA_MIN - l).max(base[1]))]
+}
 
 #[derive(Clone, Copy)]
 pub struct Posti {
@@ -15,6 +26,8 @@ pub struct Posti {
     pub su: [bool; 2],
     /// Quali l'app ha.
     ha: [bool; 2],
+    /// Larghezze scelte tirando il bordo (`SYS_LATI`), 0 = di partenza.
+    voluti: [i32; 2],
     /// Da quale larghezza la barra laterale sta a fianco.
     da: i32,
     /// Aperto sopra l'opera, quando a fianco non ci sta (`k + 1`, 0 = nessuno).
@@ -26,14 +39,14 @@ pub struct Posti {
 
 impl Default for Posti {
     fn default() -> Self {
-        Posti { su: [true; 2], ha: [true; 2], da: 560, sopra: 0, giu: 0, fondo: 0 }
+        Posti { su: [true; 2], ha: [true; 2], voluti: [0; 2], da: 560, sopra: 0, giu: 0, fondo: 0 }
     }
 }
 
 impl Posti {
     /// Un'app con la sola barra laterale, a fianco da `da` punti in su.
     pub fn lato(da: i32) -> Posti {
-        Posti { su: [true, false], ha: [true, false], da, sopra: 0, giu: 0, fondo: 0 }
+        Posti { su: [true, false], ha: [true, false], da, ..Posti::default() }
     }
 
     /// Gli stessi, con la barra laterale solo se `c`: una pagina intera (telefono, Focus) non ce l'ha.
@@ -50,9 +63,8 @@ impl Posti {
 
     /// Larghezza delle due colonne a fianco (0 = chiusa, o non ci sta).
     pub fn larghi(&self, m: &Metrics) -> [i32; 2] {
-        let mut s = self.stanno(m);
-        s[0] &= self.ha[0];
-        [if self.su[0] && s[0] { Lato::largo(m.w) } else { 0 }, if self.su[1] && s[1] { LARGO[1] } else { 0 }]
+        let s = self.stanno(m);
+        larghezze(m.w, [Lato::largo(m.w), LARGO[1]], self.voluti, [self.su[0] && s[0] && self.ha[0], self.su[1] && s[1]])
     }
 
     /// Il posto aperto sopra l'opera: quale e la sua colonna.
@@ -70,7 +82,21 @@ impl Posti {
 
     /// La barra laterale in `col`: ci si mettono occhielli, righe e cose proprie, poi `fine`.
     pub fn barra(&self, o: &mut Vec<u8>, col: [i32; 4], m: &Metrics) -> Lato {
+        self.bordo(o, 0, col, m);
         Lato::new(o, col, m, self.giu)
+    }
+
+    /// L'ispettore in `col` (`draw::aspetto`): torna dove si scrive.
+    pub fn aspetto(&self, o: &mut Vec<u8>, col: [i32; 4], m: &Metrics) -> [i32; 4] {
+        self.bordo(o, 1, col, m);
+        draw::aspetto(o, col)
+    }
+
+    /// A fianco, il bordo si trascina: lo fa il sistema.
+    fn bordo(&self, o: &mut Vec<u8>, k: usize, col: [i32; 4], m: &Metrics) {
+        if self.sopra(m).is_none_or(|s| s.0 != k) {
+            draw::bordo(o, k as u8, col);
+        }
     }
 
     /// Finita la barra: `hits` sono le zone messe lì dentro, che qui prendono il loro posto sul foglio.
@@ -88,6 +114,10 @@ impl Posti {
     /// Tasti, voci e clic dei posti; vero se l'ha usato. Da chiamare prima di `Metrics::misura`.
     pub fn key(&mut self, k: u32, m: &Metrics) -> bool {
         if k & K_SYS != 0 {
+            if k & SYS_LATI == SYS_LATI {
+                self.voluti = [(k >> 12 & 0xFFF) as i32, (k & 0xFFF) as i32];
+                return true;
+            }
             let x = (k >> 12 & 0xFFF) as i32;
             if k & SYS_WHEEL != 0 {
                 // Sopra la barra laterale scorre lei, non l'opera.
@@ -193,6 +223,18 @@ mod tests {
         assert!(!l.key(K_MENU | 991, &largo) && l.larghi(&largo) == [220, 0] && l.se(false).larghi(&largo) == [0, 0]);
         let medio = Metrics { w: 700, h: 640, ..Metrics::default() };
         assert!(l.larghi(&medio) == [0, 0] && l.key(K_F1 + 8, &medio) && l.sopra(&medio).is_some() && l.se(false).se(true).sopra(&medio).is_none());
+    }
+
+    /// Il bordo tirato: ognuno la sua misura, all'opera restano 320 e la barra stretta non si schiaccia.
+    #[test]
+    fn il_bordo_si_tira() {
+        let m = |w| Metrics { w, h: 700, ..Metrics::default() };
+        let mut p = Posti::default();
+        assert!(p.key(K_SYS | SYS_LATI | 300 << 12 | 400, &m(1180)) && p.larghi(&m(1180)) == [300, 400]);
+        assert_eq!(p.larghi(&m(900)), [300, 280], "stringendo cede prima l'aspetto");
+        assert_eq!(p.larghi(&m(560)), [240, 0]);
+        assert!(p.key(K_SYS | SYS_LATI | 10 << 12, &m(1180)) && p.larghi(&m(1180)) == [160, 280]);
+        assert!(p.key(K_SYS | SYS_LATI, &m(1180)) && p.larghi(&m(1180)) == [220, 280]);
     }
 
     /// Una barra più lunga dell'isola scorre con la rotella, e i clic seguono quel che si vede.

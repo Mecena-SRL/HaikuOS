@@ -1419,7 +1419,7 @@ impl App for Settings {
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
         }
-        let sb = if self.home || !crate::stile::lato_a_fianco(r.w) { 0 } else { ui::LATO };
+        let sb = ui::larghi(p, r.w, [!self.home && crate::stile::lato_a_fianco(r.w), false])[0];
         self.hits.clear();
         self.lato.togli();
         if sb > 0 {

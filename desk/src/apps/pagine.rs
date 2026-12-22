@@ -336,7 +336,7 @@ impl Doc {
         self.narrow = body.w < 560;
         let (side, v) = match self.side {
             Some(_) if self.narrow => (body, Rect::default()),
-            Some(_) => body.split_left(ui::LATO),
+            Some(_) => body.split_left(ui::larghi(p, body.w, [true, false])[0]),
             None => (Rect::default(), body),
         };
         let vw = if v.is_empty() { body.w } else { v.w };
@@ -384,7 +384,7 @@ impl Doc {
     fn draw_side(&mut self, cx: &mut Ctx, p: &mut Painter, s: Rect) {
         let th = *cx.th;
         // Isola di sistema; le linguette sono una fila di pillole, quella scelta di carta.
-        let s = ui::isola(p, s, &th);
+        let s = if self.narrow { ui::isola(p, s, &th) } else { ui::posto(p, 0, s, &th) };
         let tab = self.side.unwrap_or(0);
         let w = (s.w - 12) / 3;
         for (i, n) in ["Miniature", say("Sommario", "Contents"), "Segnalibri"].iter().enumerate() {

@@ -142,7 +142,7 @@ impl App for Proprieta {
         self.hits.clear();
         let f = self.f;
         if !cx.fs.exists(f) {
-            ui::notice(p, r, tr("Il file non c'è più"), &th);
+            ui::biglietto(p, r, tr("Il file non c'è più"), false, &th);
             return;
         }
         if core::mem::take(&mut self.apri_nome) {

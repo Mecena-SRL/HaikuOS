@@ -402,6 +402,30 @@ fn main() {
         d.open(AppKind::Documents, None);
         shot(&mut d, &dir, "cartellini");
     }
+    if want("annulla") {
+        // Un solo biglietto «Annulla»: il foglio chiuso (scrivania) e il file nel Cestino (dentro File).
+        let mut d = new(10);
+        d.open(AppKind::Files, Some(d.fs.desktop));
+        let id = d.open(AppKind::Clock, None);
+        d.settle();
+        d.close(id);
+        d.tick(d.now + 1000);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_foglio");
+        // Il cartellino a capsula sotto il primo verbo del titolo.
+        let id = d.window_ids()[0];
+        if let Some((r, _)) = d.head_view(id).into_iter().find(|v| v.1 != "glifo") {
+            d.pointer(r.cx(), r.cy());
+            d.tick(d.now + 700);
+            shot(&mut d, &dir, "annulla_cartellino");
+        }
+        d.tick(d.now + 9000);
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Delete, Mods::NONE);
+        d.tick(d.now + 1000);
+        snap(&mut d, &dir, "annulla_file");
+    }
     if want("protetta") {
         // Barra di sistema protetta: a tutto schermo la scritta per uscire, poi la password che
         // pende dalla barra; sulla scrivania l'intestazione vera accende la sua linguetta
@@ -2013,6 +2037,29 @@ fn main() {
             if n == "posta" || n == "calendario" {
                 d.key(Key::Char('n'), Mods { ctrl: true, ..Mods::NONE });
                 shot(&mut d, &dir, &format!("lati_{n}_nuovo"));
+            }
+        }
+    }
+    if want("bordi") {
+        // Il bordo dei posti in ogni app: la maniglia sotto il puntatore, tirato tutto largo e tutto stretto.
+        for (n, k) in [("file", AppKind::Files), ("impostazioni", AppKind::Settings), ("server", AppKind::Server), ("dischi", AppKind::Disks), ("caratteri", AppKind::Fonts), ("telefono", AppKind::Phone), ("posta", AppKind::Mail), ("appunti", AppKind::Notes), ("password", AppKind::Passwords), ("calendario", AppKind::Calendar), ("gestionale", AppKind::Base)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            d.settle();
+            d.key(Key::Char('i'), Mods { ctrl: true, alt: true, ..Mods::NONE });
+            shot(&mut d, &dir, &format!("bordi_{n}"));
+            for (l, x) in [(0u8, 900), (0, 0), (1, 0), (1, 2000)] {
+                let Some((b, _)) = d.bordo_di(id, l) else { println!("{n}: niente bordo {l}"); continue };
+                d.pointer(b.cx(), b.cy());
+                if x == 900 {
+                    shot(&mut d, &dir, &format!("bordi_{n}_sopra"));
+                }
+                d.event(Event::Button { left: true, right: false, middle: false });
+                d.pointer(x, b.cy());
+                shot(&mut d, &dir, &format!("bordi_{n}_{l}_{x}"));
+                d.event(Event::Button { left: false, right: false, middle: false });
+                shot(&mut d, &dir, &format!("bordi_{n}_fine"));
+                println!("{n} {l} -> {:?}", d.bordo_di(id, l).map(|b| b.1));
             }
         }
     }

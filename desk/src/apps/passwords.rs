@@ -35,7 +35,7 @@ pub struct Passwords {
     /// Ultimo salvataggio visto della cassaforte: se un altro (Impostazioni › Wi-Fi) salva, si fonde.
     seen: u32,
     at: (i32, i32),
-    sent: (Rect, i32),
+    sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
     /// Controllo in rete già fatto in questa apertura.
@@ -55,7 +55,7 @@ impl Passwords {
             Some(v) => c.load(v),
             None => c.note = "La cassaforte non si apre con questa chiave: nulla è stato toccato".into(),
         }
-        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
+        let mut p = Passwords { c, rng, pending: file.into_iter().collect(), pronto: false, clip: None, seen: dati::generation(), at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), leaks: false, owner: dati::user().into() };
         p.sync();
         p
     }
@@ -102,10 +102,7 @@ impl App for Passwords {
     }
     fn draw(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, _focus: bool) {
         let th = *cx.th;
-        if self.sent != (r, th.fs) {
-            self.sent = (r, th.fs);
-            iso::metrics(p, &th, r).into_iter().for_each(|k| _ = self.c.key(k));
-        }
+        self.sent.di(p, &th, r, &self.d, |k| _ = self.c.key(k));
         self.at = (r.x, r.y);
         self.c.paint(&mut self.buf);
         iso::paint_icons(p, &th, r, &self.buf, Some(&mut *cx.icons));

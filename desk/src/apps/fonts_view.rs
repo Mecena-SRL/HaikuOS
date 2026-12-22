@@ -146,7 +146,7 @@ impl App for FontsView {
         self.view = r.h;
         self.wide = crate::stile::lato_a_fianco(r.w);
         let det = if self.wide {
-            let (l, d) = r.split_left(ui::LATO);
+            let (l, d) = r.split_left(ui::larghi(p, r.w, [true, false])[0]);
             // Elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
             let l = self.barra.isola(p, l, &th);
             self.list = l;
@@ -267,7 +267,7 @@ impl App for FontsView {
             }
         }
         if self.said.is_some_and(|t| cx.now_ms.wrapping_sub(t) < SAID) {
-            ui::notice(p, r, tr("Nome copiato"), &th);
+            ui::biglietto(p, r, tr("Nome copiato"), false, &th);
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {

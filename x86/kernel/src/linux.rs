@@ -240,6 +240,7 @@ impl Machine for Cpu3 {
             // GS è di Windows (`TEB`); il kernel non lo usa.
             asm!("wrmsr", in("ecx") 0xC000_0101u32, in("eax") cpu.gs as u32, in("edx") (cpu.gs >> 32) as u32, options(nostack));
             idt::set_rsp0(DATA + 4096);
+            crate::unimem::away();
             idt::load_table(TABLE);
             user::fpu_load(&cpu.fpu);
             linux_enter(cpu.regs.as_ptr(), entries(&sp.top) as u64);
@@ -248,6 +249,7 @@ impl Machine for Cpu3 {
             user::fpu_save(&mut cpu.fpu);
             user::fpu_load(&user::CLEAN);
             idt::load_idt();
+            crate::unimem::back();
             // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
             let f: [u64; 22] = addr_of!(SHARED).cast::<u64>().add(512 - 22).cast::<[u64; 22]>().read_volatile();
             cpu.regs[..15].copy_from_slice(&f[..15]);
