@@ -1039,10 +1039,12 @@ impl TextField {
         }
         // Ogni pezzo nel suo colore; il resto in inchiostro.
         let (mut da, fine) = (testa, bordi.len() - 1);
+        // Sulle lettere che si vedono: una parola segreta è fatta di punti.
+        let byte = |k: usize| t.char_indices().nth(k - testa).map_or(t.len(), |c| c.0);
         for &(a, b, c) in self.tinte.iter().chain([&(fine, fine, th.text)]) {
             for (a, b, c) in [(da, a, th.text), (a, b, c)] {
                 if a < b && b <= fine {
-                    p.text_raw(x0 + di(a), ty, th.fs, &t[self.byte(a) - self.byte(testa)..self.byte(b) - self.byte(testa)], c, face, Weight::Regular);
+                    p.text_raw(x0 + di(a), ty, th.fs, &t[byte(a)..byte(b)], c, face, Weight::Regular);
                 }
             }
             da = b;
