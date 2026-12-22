@@ -989,7 +989,6 @@ impl Files {
         let th = *cx.th;
         self.side.clear();
         self.tree_r.clear();
-        let row = th.row_h;
         let cur = self.pane().dir;
         let bottom = if self.folders { r.y + r.h * 11 / 20 } else { r.b() };
         let mut els: Vec<El<Id>> = Vec::new();
