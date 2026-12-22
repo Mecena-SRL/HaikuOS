@@ -787,16 +787,14 @@ mod tests {
     /// Le modifiche mentre suona non scrocchiano, la testina non si ferma e alla fine suona come montato da capo.
     #[test]
     fn modifiche_mentre_suona() {
-        let organ = PATCHES.iter().position(|p| matches!(p.voice, Voice::Wind(_))).unwrap() as u16;
+        let organ = PATCHES.iter().position(|p| matches!(p.voice, Voice::Organ(_))).unwrap() as u16;
         let mut s = Song::default();
-        for key in [48, 55] {
+        for key in [48, 54] {
             let t = s.add_track(Kind::Inst, Some(organ));
             s.tracks[t].fx = Fx::default();
             s.tracks[t].regions.push(Region::new(0, 96 * 8, "r", Body::Midi(vec![super::super::Note::new(0, 96 * 8, key, 90)])));
         }
-        let plug = |id: &str| plugin::Slot::new(id).unwrap();
         type Edit = (&'static str, fn(&mut Song), bool);
-        let _ = plug;
         let edits: [Edit; 10] = [
             ("volume", |s| s.tracks[0].vol = 55, true),
             ("panorama", |s| s.tracks[0].pan = 40, true),
@@ -826,7 +824,6 @@ mod tests {
         };
         play(&mut e);
         let (still, _) = play(&mut e);
-        extern crate std;
         for (name, edit, whole) in edits {
             edit(&mut s);
             let at = e.tick();

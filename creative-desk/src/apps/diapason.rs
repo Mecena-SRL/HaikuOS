@@ -338,7 +338,7 @@ impl Diapason {
         }
         self.redo.clear();
     }
-    /// Fine di una modifica: salva e rimonta il suono.
+    /// Fine di una modifica: salva, e chi suona la prende.
     fn done(&mut self, cx: &mut Ctx) {
         self.fix();
         self.save(cx.fs);
@@ -396,28 +396,28 @@ impl Diapason {
         (self.sel != MASTER && self.doc.tracks.get(self.sel).is_some_and(|t| t.kind != Kind::Audio)).then_some(self.sel)
     }
 
-    fn start(&mut self, cx: &mut Ctx, mode: Mode) {
-        let rate = Self::rate(cx);
-        let song = match mode {
+    /// Che cosa si sente in quel modo, e su quale traccia vanno le note suonate a mano.
+    fn heard(&self, mode: Mode) -> (Song, Option<usize>) {
+        match mode {
             Mode::Preview(id) => {
                 let l = loop_at(id);
                 let mut s = Song { bpm: self.doc.bpm, key: self.doc.key, minor: self.doc.minor, ..Song::default() };
                 let t = s.add_track(gen::loop_track(&l), Some(l.patch));
                 s.tracks[t].regions.push(Region::new(0, l.bars * 96 * 8, &l.name, Body::Loop(id)));
-                s
+                (s, None)
             }
             Mode::Monitor => {
                 let mut s = Song { tracks: self.track().filter(|_| self.sel != MASTER).cloned().into_iter().collect(), ..self.doc.clone() };
                 s.tracks.iter_mut().for_each(|t| t.regions.clear());
-                s
+                (s, Some(0))
             }
-            _ => self.playing_song(),
-        };
-        let live = match mode {
-            Mode::Monitor => Some(0),
-            Mode::Preview(_) => None,
-            _ => self.live_track(),
-        };
+            _ => (self.playing_song(), self.live_track()),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Ctx, mode: Mode) {
+        let rate = Self::rate(cx);
+        let (song, live) = self.heard(mode);
         let mut eng = self.engine(cx, &song, rate, live);
         if matches!(mode, Mode::Play | Mode::Rec) {
             eng.seek(self.head);
@@ -3041,19 +3041,16 @@ impl App for Diapason {
             }
         }
         self.live_tick();
-        // modifiche durante l'ascolto: si rimonta il motore (al massimo ogni 120 ms)
-        if self.stale && self.playing() && cx.now_ms.wrapping_sub(self.rebuilt) > 120 {
-            let (mode, pos) = (self.snd.as_ref().map_or(Mode::Play, |s| s.mode), self.pos());
-            let rec = core::mem::take(&mut self.rec);
-            self.snd = None;
-            self.head = pos;
-            self.start(cx, if mode == Mode::Rec { Mode::Play } else { mode });
-            if mode == Mode::Rec {
+        // Modifiche durante l'ascolto: il motore le prende mentre suona, a passi per chi trascina.
+        if self.stale && cx.now_ms.wrapping_sub(self.rebuilt) > 50 {
+            if let Some(mode) = self.snd.as_ref().map(|s| s.mode) {
+                let (song, live) = self.heard(mode);
+                self.prepare_bank(cx, &song);
                 if let Some(s) = self.snd.as_mut() {
-                    s.mode = Mode::Rec;
+                    s.eng.update(&song, live, &mut self.st.bank);
                 }
             }
-            self.rec = rec;
+            (self.stale, self.rebuilt) = (false, cx.now_ms);
         }
         let Some(s) = self.snd.as_mut() else { return false };
         let live = cx.media.out.live();

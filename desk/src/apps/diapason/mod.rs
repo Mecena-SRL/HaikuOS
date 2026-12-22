@@ -686,9 +686,9 @@ impl App for Diapason {
         if !self.motore.suona() {
             return false;
         }
-        // Mentre la mano tiene un volume il brano non si rimonta a ogni punto.
-        if matches!(self.gesto, Gesto::Volume(..) | Gesto::Tira(..)) {
-            self.motore.vecchio = false;
+        // Ciò che la mano gira si sente subito; il tempo, che rimonta tutto, quando lo lascia.
+        if let Gesto::Volume(..) | Gesto::Tira(..) = self.gesto {
+            self.motore.vecchio = !matches!(self.gesto, Gesto::Tira(Zona::Tempo, ..));
         }
         if let Some(t) = self.motore.passo(&self.song, dt) {
             self.testina = t;

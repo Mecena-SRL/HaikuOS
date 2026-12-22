@@ -20,7 +20,7 @@ pub struct Motore {
     eng: Option<Engine>,
     voce: Option<Box<dyn Voce>>,
     muto: bool,
-    /// Il brano è cambiato: si rimonta da dove si è arrivati.
+    /// Il brano è cambiato: il motore prende la modifica mentre suona.
     pub vecchio: bool,
     suona: bool,
     /// Fotogrammi dati alla voce; senza voce, quelli passati sull'orologio.
@@ -45,7 +45,7 @@ impl Motore {
         self.segni.clear();
         self.dati = 0;
         self.suona = true;
-        self.vecchio = true;
+        self.eng = None;
         self.segni.push_back((0, da, SILENZIO));
         if let Some(v) = &mut self.voce {
             v.suona(false);
@@ -77,11 +77,15 @@ impl Motore {
             let da = self.segni.front().map_or(0, |s| s.1);
             return Some(gira(song, da, da + song.tick_at(self.dati * 1000 / FREQ as u64)));
         };
-        if core::mem::take(&mut self.vecchio) || self.eng.is_none() {
-            let qui = self.eng.as_ref().map_or_else(|| self.segni.back().map_or(0, |s| s.1), Engine::tick);
-            let mut e = Engine::with(song, FREQ, None, &mut self.bank);
-            e.seek(gira(song, qui, qui));
-            self.eng = Some(e);
+        let nuovo = core::mem::take(&mut self.vecchio);
+        match &mut self.eng {
+            Some(e) if nuovo => e.update(song, None, &mut self.bank),
+            Some(_) => {}
+            None => {
+                let qui = self.segni.back().map_or(0, |s| s.1);
+                let e = self.eng.insert(Engine::with(song, FREQ, None, &mut self.bank));
+                e.seek(gira(song, qui, qui));
+            }
         }
         let e = self.eng.as_mut()?;
         let (mut pcm, mut q31) = (vec![0i16; BLOCCO * 2], Vec::with_capacity(BLOCCO * 2));
@@ -163,7 +167,7 @@ mod tests {
         assert!((70..80).contains(&giro), "mezza battuta a 100 è 1,2 secondi: {giro}");
         assert!(q.borrow().iter().any(|&x| x > 1 << 26), "si sente");
         assert!(m.livelli.1[0] > -40.0 && m.livelli.0.len() == s.tracks.len());
-        // Cambiando il brano si riparte da lì, non da capo.
+        // Cambiando il brano la testina non si ferma.
         let prima = *v.last().unwrap();
         s.tracks[2].mute = true;
         m.vecchio = true;
