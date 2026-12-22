@@ -7,6 +7,8 @@ extern crate alloc;
 
 #[path = "../../heap.rs"]
 mod heap;
+#[path = "../../pila.rs"]
+mod pila;
 #[path = "../../kit.rs"]
 mod kit;
 use alloc::string::String;
@@ -97,9 +99,7 @@ fn now(reply: &mut [u8; 16]) -> u32 {
     u32_at(reply, 1)
 }
 
-#[no_mangle]
-#[link_section = ".text._start"]
-extern "C" fn _start() -> ! {
+extern "C" fn vai() -> ! {
     // SAFETY: un solo thread; `OUT` è all'inizio della pagina dati dell'app.
     let out = unsafe { &mut *core::ptr::addr_of_mut!(OUT) };
     call(&WANT, &mut out.reply);
@@ -121,6 +121,7 @@ extern "C" fn _start() -> ! {
             redraw = false;
             continue;
         };
+        let volte = t.esegui;
         if k == K_OPEN | doc.h as u32 && doc.base.is_some() {
             // L'altra metà del foglio diviso ha salvato lo stesso documento.
             if let Some(text) = load(out, doc.h) {
@@ -142,7 +143,7 @@ extern "C" fn _start() -> ! {
             let (suggerisce, rivede, dorme) = (t.suggerisce, t.rivede, t.dorme);
             t = Testo::new(&text, &name);
             t.segna(text);
-            (t.suggerisce, t.rivede, t.dorme) = (suggerisce, rivede, dorme);
+            (t.suggerisce, t.rivede, t.dorme, t.esegui) = (suggerisce, rivede, dorme, volte);
             t.resize(m);
         } else if k & 0xF000_0000 != K_FILE && t.key(k) == Some(true) {
             (doc.dirty, doc.at) = (true, now(&mut out.reply));
@@ -152,6 +153,10 @@ extern "C" fn _start() -> ! {
                 save(out, &t, &mut doc);
             }
             doc.base.get_or_insert_with(|| t.text());
+        }
+        if t.esegui != volte && doc.dirty {
+            // Il sistema esegue quel che trova nel file.
+            save(out, &t, &mut doc);
         }
         redraw = true;
     }

@@ -3135,10 +3135,8 @@ fn main() {
     }
     if want("codice") {
         // Il margine del codice: che cosa è cambiato, le parti che si piegano, prima e dopo il passaggio.
-        use haiku_desk::fs::Kind;
         let mut d = new(12);
-        let (docs, ora) = (d.fs.docs, d.now_min());
-        let f = d.fs.add(docs, "haiku.js", Kind::Code(HAIKU_JS.into()), HAIKU_JS.len() as u64, ora);
+        let f = d.fs.search(0, "haiku.js", 1)[0];
         d.open(AppKind::Editor, Some(f));
         d.settle();
         (0..7).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
@@ -3153,6 +3151,43 @@ fn main() {
         d.menu_action(haiku_desk::apps::iso::APP_IDS + 23);
         d.settle();
         shot(&mut d, &dir, "codice2");
+    }
+    if want("prova") {
+        // Un programma fermo a un punto di sosta: console, valori, un'espressione provata; poi lo sbaglio.
+        let mut d = new(12);
+        let f = d.fs.search(0, "haiku.js", 1)[0];
+        let id = d.open(AppKind::Editor, Some(f));
+        d.settle();
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        (0..16).for_each(|_| _ = d.key(Key::Down, Mods::NONE));
+        d.key(Key::Char('b'), ctrl);
+        d.key(Key::F(5), Mods::NONE);
+        d.settle();
+        d.key(Key::F(5), Mods::NONE);
+        d.settle();
+        shot(&mut d, &dir, "prova1");
+        if let Some(r) = d.prova_zona(id, "1/versi") {
+            d.click(r.x + 12, r.cy());
+        }
+        d.key(Key::F(11), Mods::NONE);
+        if let Some(r) = d.prova_campo(id) {
+            d.click(r.cx(), r.cy());
+        }
+        for t in ["parola.length * 2", "versi.map(v => v.length)", "sillaba"] {
+            d.type_text(t);
+            d.key(Key::Enter, Mods::NONE);
+        }
+        d.settle();
+        shot(&mut d, &dir, "prova2");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Char('b'), ctrl);
+        d.menu_action(haiku_desk::apps::iso::APP_IDS + 42);
+        d.type_text("errore.qui();");
+        d.settle();
+        shot(&mut d, &dir, "prova3");
+        d.key(Key::F(5), Mods::NONE);
+        d.settle();
+        shot(&mut d, &dir, "prova4");
     }
     if want("divisa") {
         // L'opera divisa: due punti dello stesso codice, due documenti di Carta, i conti accanto e uno sotto l'altro.
@@ -4597,30 +4632,3 @@ impl haiku_desk::app::App for Lavora {
         self.0.borrow_mut().remove(n);
     }
 }
-
-/// Un programma d'esempio per il codice e la console.
-const HAIKU_JS: &str = "// Conta le sillabe di un haiku, un gruppo di vocali alla volta.
-const versi = [
-    \"Vecchio stagno\",
-    \"una rana si tuffa\",
-    \"rumore d'acqua\",
-];
-
-function nuclei(parola) {
-    const gruppi = parola.match(/[aeiou]+/gi) || [];
-    return gruppi.length;
-}
-
-function sillabe(verso) {
-    let conta = 0;
-    for (const parola of verso.split(\" \")) {
-        const n = nuclei(parola);
-        conta += n;
-    }
-    return conta;
-}
-
-const metro = versi.map(sillabe);
-console.log(\"Sillabe:\", metro);
-console.log(metro.join(\"-\") === \"5-7-5\" ? \"È un haiku\" : \"Non torna\");
-";
