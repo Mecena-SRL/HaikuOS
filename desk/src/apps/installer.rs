@@ -5,8 +5,10 @@
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
+use crate::gruppo::{self, Fine, Riga};
 use crate::icons::{draw_app, draw_sym, AppIcon, Sym};
 use crate::input::Mods;
+use crate::lato::Segno;
 use crate::officina::{pacchetto, Banco, Officina, Stato, ATTREZZI};
 use crate::pacchetti::{self, App as Pacchetto};
 use crate::paint::Painter;
@@ -260,23 +262,8 @@ impl Installer {
 
     /// Riquadro con righe: simbolo, titolo, sottotitolo. Ritorna la y sotto.
     fn card(p: &mut Painter, cx: &mut Ctx, r: Rect, rows: &[(Sym, Color, &str, &str)]) -> i32 {
-        let th = cx.th;
-        let rh = th.fs * 2 + 20;
-        let box_ = Rect::new(r.x, r.y, r.w, rh * rows.len() as i32);
-        p.rrect(box_, 10, th.field);
-        for (i, (sy, c, a, b)) in rows.iter().enumerate() {
-            let y = r.y + rh * i as i32;
-            if i > 0 {
-                p.fill(Rect::new(r.x + 48, y, r.w - 60, 1), th.sep);
-            }
-            let k = 26;
-            let ic = Rect::new(r.x + 12, y + (rh - k) / 2, k, k);
-            p.circle(ic.cx(), ic.cy(), k / 2, fade(*c, 40));
-            draw_sym(p, cx.icons, *sy, ic.centered(15, 15), *c);
-            p.text_fit(r.x + 50, y + 8, th.fs, a, th.text, r.w - 62, Weight::Regular);
-            p.text_fit(r.x + 50, y + 12 + th.fs, th.fs_small, b, th.text2, r.w - 62, Weight::Regular);
-        }
-        box_.b()
+        let v: Vec<Riga> = rows.iter().map(|(sy, c, a, b)| Riga::new(*a, *b).segno(Segno::Tessera(*sy, *c))).collect();
+        gruppo::righe(p, cx.icons, (r.x, r.y, r.w), &v, cx.th).1 - 18
     }
 
     /// Le pagine di un programma Linux: il nome, il lavoro in corso, cosa si sta per installare.
@@ -540,17 +527,13 @@ impl App for Installer {
             let n = self.asks.count_ones() as i32;
             // Se lo spazio è poco le righe si stringono, non spariscono.
             let rh = (th.fs + 20).min((by - 24 - y) / n).max(th.fs + 6);
-            p.rrect(Rect::new(inner.x, y, inner.w, rh * n), 10, th.field);
+            gruppo::riquadro(p, inner.x, y, inner.w, n, rh, th);
             for (i, b) in (0..32u16).filter(|b| self.asks >> b & 1 != 0).enumerate() {
                 let row = Rect::new(inner.x, y + rh * i as i32, inner.w, rh);
-                if i > 0 {
-                    p.fill(Rect::new(row.x + 44, row.y, row.w - 56, 1), th.sep);
-                }
                 let c = if 1 << b & DELICATI != 0 { th.seal } else { th.accent };
-                draw_sym(p, cx.icons, sym_of(1 << b), Rect::new(row.x + 14, row.cy() - 8, 16, 16), c);
-                let name = crate::perms::names(1 << b).first().copied().unwrap_or("");
-                p.text_fit(row.x + 44, row.y + (rh - th.fs * 5 / 4) / 2, th.fs, name, th.text, row.w - 100, Weight::Regular);
-                ui::toggle(p, Rect::new(row.r() - 46, row.y, 34, row.h), self.allow >> b & 1 != 0, th);
+                let v = Riga::new(crate::perms::names(1 << b).first().copied().unwrap_or(""), "").segno(Segno::Tessera(sym_of(1 << b), c)).fine(Fine::Posto(38));
+                let c = gruppo::riga(p, cx.icons, row, &v, th);
+                ui::toggle(p, c, self.allow >> b & 1 != 0, th);
                 self.hits.area(row, PERMESSO + b);
             }
         }

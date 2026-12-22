@@ -1149,7 +1149,7 @@ fn comandi(p: &mut Painter, th: &crate::theme::Theme, mut r: Rect, mut c: &[u8],
                 match c[1] {
                     0 => _ = crate::ui::isola(p, rc, th),
                     5 => crate::ui::bordo(p, c[10] & 1, rc, th),
-                    1 => crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
+                    1 => _ = crate::ui::occhiello(p, rc.x, rc.y, rc.w, t, th),
                     4 => {
                         let ir = crate::ui::isola(p, rc, th);
                         if let Some(ic) = icons.as_deref_mut() {
