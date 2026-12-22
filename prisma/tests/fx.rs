@@ -28,6 +28,14 @@ fn fx(id: &str, set: &[(&str, f32)]) -> Fx {
     f
 }
 
+/// Solo l'effetto, senza il suono diretto.
+fn wet(id: &str, set: &[(&str, f32)]) -> Fx {
+    let mut f = fx(id, set);
+    f.mix = 1.0;
+    run(&mut f, &[0.0; 960]);
+    f
+}
+
 fn sine(hz: f32, amp: f32, n: usize) -> Vec<f32> {
     (0..n).map(|i| amp * (std::f64::consts::TAU * hz as f64 * i as f64 / RATE as f64).sin() as f32).collect()
 }
@@ -87,6 +95,13 @@ fn lively() -> Vec<Fx> {
         fx("limitatore", &[("spinta", 12.0), ("insieme", 0.0), ("bit", 2.0), ("precisione", 1.0)]),
         fx("porta", &[("apre", -12.0), ("chiude", -18.0), ("prima", 2.0)]),
         fx("porta", &[("modo", 2.0), ("apre", -12.0)]),
+        fx("eco", &[("ms", 90.0), ("a_tempo", 1.0), ("torna", 60.0)]),
+        fx("eco", &[("carattere", 2.0), ("va", 1.0), ("scioglie", 40.0), ("ogni", 1.0), ("parte", 6.0)]),
+        fx("riverbero", &[]),
+        fx("riverbero", &[("tipo", 3.0), ("taglia", 100.0)]),
+        fx("movimento", &[("bassi", 100.0)]),
+        fx("movimento", &[("moto", 5.0), ("da", 1.0), ("hz", 6.0)]),
+        fx("larghezza", &[("largo", 150.0), ("bassi", 120.0), ("da_una", 1.0)]),
     ]
 }
 
@@ -360,8 +375,166 @@ fn robusti_e_senza_memoria_nuova() {
         // Dopo il suono, il silenzio torna silenzio.
         let mut f = Fx::new(info, RATE);
         run(&mut f, &noise(1.0, 9600, 3));
-        assert!(rms_db(&run(&mut f, &vec![0.0; 96_000])[48_000..]) < -100.0, "{}", info.id);
+        let wait = if info.adds { 480_000 } else { 48_000 };
+        run(&mut f, &vec![0.0; wait]);
+        assert!(rms_db(&run(&mut f, &vec![0.0; 48_000])) < -100.0, "{}", info.id);
     }
+}
+
+/// Solo le altezze attorno a una frequenza.
+fn band(y: &[f32], hz: f32) -> Vec<f32> {
+    run(&mut fx("equalizzatore", &[("0.acceso", 1.0), ("0.forma", 3.0), ("0.dove", hz / 1.3), ("0.pende", 2.0), ("1.acceso", 1.0), ("1.forma", 4.0), ("1.dove", hz * 1.3), ("1.pende", 2.0)]), y)
+}
+
+/// Quanto ci mette la coda a scendere di 60 dB, attorno a una frequenza (integrale di Schroeder).
+fn decay(y: &[f32], hz: f32) -> f32 {
+    let mut e: Vec<f64> = band(y, hz).iter().map(|x| (*x as f64).powi(2)).collect();
+    for i in (0..e.len() - 1).rev() {
+        e[i] += e[i + 1];
+    }
+    let at = |d: f64| e.iter().position(|x| *x < e[0] * 10f64.powf(d / 10.0)).unwrap_or(e.len()) as f32 / RATE;
+    2.0 * (at(-35.0) - at(-5.0))
+}
+
+#[test]
+fn riverbero_dura_quanto_dice() {
+    for kind in 0..4 {
+        for (vol, dura) in [(40.0, 0.5), (640.0, 2.2), (10_000.0, 5.0)] {
+            let set = [("tipo", kind as f32), ("grande", vol), ("dura", dura), ("bassi", 150.0), ("acuti", 50.0), ("muri", 1.0)];
+            let mut f = wet("riverbero", &set);
+            let mut x = vec![0.0; (dura * 1.5 * RATE) as usize];
+            x[0] = 1.0;
+            let y = run(&mut f, &x);
+            let name = format!("tipo {kind}, {vol} m³, {dura} s");
+            near(&format!("{name}: dura"), decay(&y, 1000.0) / dura, 1.0, 0.16);
+            near(&format!("{name}: forza"), rms_db(&band(&y, 1000.0)) - rms_db(&band(&x, 1000.0)), 0.0, 4.0);
+            if kind < 3 {
+                near(&format!("{name}: bassi"), decay(&y, 80.0) / dura, 1.6, 0.35);
+                near(&format!("{name}: acuti"), decay(&y, 8000.0) / dura, 0.5, 0.25);
+                // Passato il tempo dei primi rimbalzi la coda è fitta come un fruscio: niente colpetti separati (curtosi 3).
+                let from = (vol.sqrt() * 0.002f32).max(0.05);
+                let t = &y[(from * RATE) as usize..((from + 0.08) * RATE) as usize];
+                let (m2, m4) = t.iter().fold((0.0, 0.0), |(a, b), x| (a + x * x, b + x * x * x * x));
+                let k = m4 * t.len() as f32 / (m2 * m2);
+                println!("{name}: fitta {k:.1}");
+                assert!(k < 6.0, "{name}: coda rada, {k}");
+            }
+        }
+    }
+    // Congelato resta com'è.
+    let mut f = wet("riverbero", &[]);
+    run(&mut f, &noise(0.3, 48_000, 5));
+    f.set(f.info.index("congela").unwrap(), 1.0);
+    let a = rms_db(&run(&mut f, &noise(0.3, 48_000, 6))[24_000..]);
+    run(&mut f, &vec![0.0; 960_000]);
+    near("dopo venti secondi", rms_db(&run(&mut f, &vec![0.0; 24_000])), a, 1.0);
+}
+
+#[test]
+fn riverbero_di_un_luogo_vero() {
+    // La convoluzione a pezzi è quella fatta a mano, dal primo campione all'ultimo.
+    let (a, b) = (noise(1.0, 9000, 31), noise(1.0, 9000, 32));
+    let fade = |x: &[f32]| x.iter().enumerate().map(|(i, x)| x * (-(i as f32) / 2500.0).exp()).collect::<Vec<f32>>();
+    let (a, b) = (fade(&a), fade(&b));
+    let g = 1.0 / (a.iter().chain(&b).map(|x| x * x).sum::<f32>() * 0.5).sqrt();
+    let mut f = wet("riverbero", &[("tipo", 4.0), ("dopo", 0.0)]);
+    f.sound(&a, &b);
+    let (l, r) = (noise(0.3, 14_400, 1), noise(0.3, 14_400, 2));
+    let (y, z) = run2(&mut f, &l, &r, None);
+    for t in [0usize, 100, 255, 256, 700, 4095, 4096, 5000, 9100, 14_000] {
+        let by_hand = |x: &[f32], h: &[f32]| (0..=t.min(h.len() - 1)).map(|k| h[k] * x[t - k]).sum::<f32>() * g;
+        near(&format!("sinistra a {t}"), y[t], by_hand(&l, &a), 1e-4);
+        near(&format!("destra a {t}"), z[t], by_hand(&r, &b), 1e-4);
+    }
+}
+
+#[test]
+fn eco_sulla_griglia() {
+    let hit = |set: &[(&str, f32)]| {
+        let mut f = wet("eco", &[&[("carattere", 2.0), ("torna", 50.0), ("oscilla", 0.0), ("bassi", 20.0), ("acuti", 20_000.0)][..], set].concat());
+        let mut x = vec![0.0; 96_000];
+        x[0] = 1.0;
+        run2(&mut f, &x, &x, None)
+    };
+    let top = |x: &[f32], at: usize| x[at - 40..at + 40].iter().fold(0f32, |m, x| m.max(x.abs()));
+    // Tre sedicesimi a 120: 375 ms.
+    let (l, _) = hit(&[]);
+    let a = top(&l, 18_000);
+    assert!(a > 0.6 && top(&l, 12_000) < 1e-4);
+    near("la seconda è metà", top(&l, 36_000) / a, 0.5, 0.12);
+    let (l, r) = hit(&[("va", 1.0), ("dondola", 60.0)]);
+    assert!(top(&l, 21_600) > 0.6 && top(&r, 21_600) < 0.01, "la prima a sinistra, in ritardo");
+    assert!(top(&r, 36_000) > 0.25 && top(&l, 36_000) < 0.01, "la seconda a destra, sulla griglia");
+    // Al contrario: chi entra per ultimo esce per primo.
+    let mut f = wet("eco", &[("carattere", 3.0), ("torna", 0.0), ("bassi", 20.0), ("acuti", 20_000.0)]);
+    let ramp: Vec<f32> = sine(500.0, 1.0, 90_000).iter().enumerate().map(|(i, x)| x * (i % 18_000) as f32 / 18_000.0).collect();
+    let y = run(&mut f, &ramp);
+    let (early, late) = (rms_db(&y[73_000..77_000]), rms_db(&y[83_000..87_000]));
+    assert!(early > late + 6.0, "al contrario: {early} poi {late}");
+    // Tenuto, gira e non si spegne.
+    let mut f = wet("eco", &[("carattere", 2.0), ("oscilla", 0.0)]);
+    run(&mut f, &noise(0.2, 48_000, 4));
+    f.set(f.info.index("tieni").unwrap(), 1.0);
+    let a = rms_db(&run(&mut f, &vec![0.0; 72_000])[36_000..]);
+    run(&mut f, &vec![0.0; 480_000]);
+    near("tenuto", rms_db(&run(&mut f, &vec![0.0; 36_000])), a, 1.0);
+}
+
+#[test]
+fn movimento_a_tempo() {
+    // Un tremolo di un quarto a 120: due giri al secondo, e il punto più basso cade dove dice il brano.
+    let mut f = fx("movimento", &[("moto", 3.0), ("ogni", 1.0), ("profondo", 100.0), ("largo", 0.0)]);
+    let mut y = vec![1.0f32; 192_000];
+    let mut r = y.clone();
+    for (i, (l, r)) in y.chunks_mut(480).zip(r.chunks_mut(480)).enumerate() {
+        let beat = 0.4 + i as f64 * 480.0 / 24_000.0;
+        f.process(l, r, None, Time { bpm: 120.0, beat, rolling: true });
+    }
+    let low = (120_000..144_000).min_by(|a, b| y[*a].total_cmp(&y[*b])).unwrap();
+    // Il minimo è a un quarto di giro: battuta 0,25.
+    near("fase", ((low as f32 / 24_000.0 + 0.4) - 0.25 + 0.5).fract(), 0.5, 0.02);
+    assert!(y[low].abs() < 0.01 && y[low + 12_000] > 0.99);
+    // Il giro non cambia il volume totale; il vibrato arriva a un semitono.
+    let x = noise(0.3, 96_000, 8);
+    let (l, r) = run2(&mut fx("movimento", &[("moto", 6.0), ("profondo", 100.0), ("da", 1.0), ("hz", 2.0)]), &x, &x, None);
+    let e = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
+    near("giro", (e(&l) + e(&r)) / (2.0 * e(&x)), 1.0, 0.02);
+    let y = run(&mut fx("movimento", &[("moto", 4.0), ("profondo", 100.0), ("da", 1.0), ("hz", 5.0)]), &sine(1000.0, 0.5, 96_000));
+    let zero: Vec<f32> = (48_000..95_999).filter(|i| y[*i] <= 0.0 && y[i + 1] > 0.0).map(|i| i as f32 + y[i] / (y[i] - y[i + 1])).collect();
+    let high = zero.windows(2).map(|w| 12.0 * (48.0 / (w[1] - w[0])).log2()).fold(0f32, f32::max);
+    near("semitoni", high, 1.0, 0.1);
+    // Ogni moto lascia fermi i bassi se glielo si chiede, e nessuno alza il volume di più di 3 dB.
+    for kind in 0..8 {
+        let set = [("moto", kind as f32), ("da", 1.0), ("hz", 3.0), ("profondo", 100.0), ("bassi", 300.0)];
+        let y = run(&mut fx("movimento", &set), &sine(40.0, 0.5, 96_000));
+        near(&format!("bassi col moto {kind}"), tone_db(&y[48_000..], 40.0), -6.0, 1.0);
+        let g = rms_db(&run(&mut fx("movimento", &set[..4]), &x)) - rms_db(&x);
+        assert!(g < 3.0 && g > if kind == 7 { -14.0 } else { -8.0 }, "moto {kind}: {g} dB");
+    }
+}
+
+#[test]
+fn larghezza_e_una_cassa_sola() {
+    let (l, r) = (noise(0.3, 96_000, 1), noise(0.3, 96_000, 2));
+    let sum = |l: &[f32], r: &[f32]| l.iter().zip(r).map(|(l, r)| (l + r) * 0.5).collect::<Vec<f32>>();
+    let gap = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+    // Allargare, o fare due lati da uno, non cambia che cosa sente chi ha una cassa sola.
+    for set in [&[("largo", 180.0)][..], &[("da_una", 1.0), ("bassi", 150.0)]] {
+        let (a, b) = run2(&mut fx("larghezza", set), &l, &r, None);
+        assert!(gap(&sum(&a, &b)[9600..], &sum(&l, &r)[9600..]) < 1e-5);
+    }
+    let (a, b) = run2(&mut fx("larghezza", &[("largo", 0.0)]), &l, &r, None);
+    assert!(gap(&a[9600..], &b[9600..]) < 1e-6);
+    let (a, b) = run2(&mut fx("larghezza", &[("da_una", 1.0)]), &l, &l, None);
+    let side: Vec<f32> = a.iter().zip(&b).map(|(a, b)| (a - b) * 0.5).collect();
+    near("lati nati dal centro", rms_db(&side[9600..]) - rms_db(&l), -4.4, 0.3);
+    // Girare tutto di 45 gradi porta il centro da una parte sola.
+    let (a, b) = run2(&mut fx("larghezza", &[("gira", 45.0)]), &l, &l, None);
+    assert!(rms_db(&a[9600..]) < -80.0 && rms_db(&b[9600..]) > rms_db(&l) + 2.9);
+    // I bassi stanno al centro.
+    let (x, y) = (sine(40.0, 0.5, 96_000), sine(40.0, -0.5, 96_000));
+    let (a, _) = run2(&mut fx("larghezza", &[("bassi", 160.0)]), &x, &y, None);
+    assert!(rms_db(&a[48_000..]) < -50.0);
 }
 
 /// `cargo test --release --test fx -- --ignored --nocapture`: quanto tempo prende ogni effetto.

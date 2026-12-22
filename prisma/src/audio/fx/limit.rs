@@ -25,6 +25,8 @@ pub(super) static INFO: Info = Info {
     ],
     each: &[],
     n: 0,
+    mix: 1.0,
+    adds: false,
     make: |rate| Box::new(Limit::new(rate)),
 };
 

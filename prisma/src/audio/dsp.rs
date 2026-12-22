@@ -532,6 +532,12 @@ impl Line {
         x0 + (x1 - x0) * a
     }
 
+    /// Valore di `d` campioni fa, senza interpolare.
+    #[inline]
+    pub fn at(&self, d: usize) -> f32 {
+        self.b[self.w.wrapping_sub(d) & (self.b.len() - 1)]
+    }
+
     pub fn clear(&mut self) {
         self.b.fill(0.0);
     }
