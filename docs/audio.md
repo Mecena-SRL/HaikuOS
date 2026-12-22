@@ -33,6 +33,7 @@
 - **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona (errore a -100 dB, banda fino a 20 kHz a 44,1).
 - **La rete non passa davanti.** Il lavoro della rete nello stesso interrupt gira con gli interrupt accesi: il giro del suono lo interrompe.
 - **L'anticipo sulla scheda si regola da solo:** una volta e mezza il salto più lungo visto di recente. Se la macchina balbetta si allarga, poi torna stretto.
+- **Un brano o un filmato ha 25 ms di scorta,** perché nessuno li suona dal vivo (`Engine::calm`): un ritardo della macchina non si sente. Appena sulla stessa uscita si suona dal vivo la scorta torna stretta.
 - **La partenza è larga:** per il primo decimo di secondo l'anticipo è di 25 ms, perché c'è chi parte di corsa; poi si stringe da sé.
 - **L'uscita segue le prese.** Un suono senza porta scelta (`To::Out`) va dove si sente: cuffie o USB se collegate, se no altoparlanti. Quando cambia, si sposta da solo.
 - **Sospensione:** prima di dormire le schede smettono di toccare la RAM, al risveglio riprendono da dove erano.
@@ -89,10 +90,30 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 
 **Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
 
-**Musica, che cosa manca:** AAC e M4A, MP3 e Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
+**Musica, che cosa apre:** MP3, FLAC, WAV, AIFF, Ogg (Vorbis, Opus, FLAC), M4A con AAC o Apple Lossless, MKA, AAC con ADTS e MIDI, coi titoli e la copertina. AAC (`prisma/src/audio/aac.rs`) è solo Low Complexity, fino a 7.1: confrontato con ffmpeg su 26 file da 8 a 96 kHz, la differenza più grande è un cinquantesimo di gradino a 16 bit. Di un file HE-AAC suona la base, senza gli acuti ricostruiti. Apple Lossless (`alac.rs`, 16-32 bit) esce identico bit per bit, provato a 16 e 24 bit fino a 7 canali. I codec a pacchetti (AAC, Apple Lossless, Opus, Vorbis nei filmati) stanno nel registro di sistema `prisma::codec`, escono a 32 bit e li usano tutte le app; `audio::Stream::open` apre un brano o il suono di un filmato. Non provati: gli impulsi di AAC, la finestra Kaiser-Bessel sui blocchi corti, ALAC a 20 e 32 bit (nessun codificatore a portata li scrive).
 
-**Video nel Browser:** un clic fa partire il filmato col suono, un altro lo ferma. Il suono esce alla frequenza del file, da WebM, MP4, MKV, AVI e MOV (`prisma::audio::Stream::track`), e le immagini lo seguono: se restano indietro lo raggiungono, se sono avanti lo aspettano. Misurato in QEMU con `x86/scripts/test-film.sh`: scarto fra immagine e suono da 1 a 39 ms. Se nella pagina ne suonano più d'uno si sente il primo. Manca AAC, cioè il suono di quasi tutti gli MP4.
+**Musica, che cosa manca:** MP3 e Ogg Vorbis a più di 16 bit, il passaggio senza pausa da un brano all'altro. Con 128 MB di RAM non c'è posto per i suoni: i brani d'esempio e i file MIDI restano muti, gli altri file no.
+
+**Video nel Browser:** un clic fa partire il filmato col suono, un altro lo ferma. Il suono esce alla frequenza del file, da WebM, MP4, MKV, AVI e MOV (`prisma::audio::Stream::track`), e le immagini lo seguono: se restano indietro lo raggiungono, se sono avanti lo aspettano. Misurato in QEMU con `x86/scripts/test-film.sh`: scarto fra immagine e suono da 1 a 39 ms. Se nella pagina ne suonano più d'uno si sente il primo. Gli MP4 con immagini H.264, H.265 o AV1 e suono AAC si aprono dal 22/12/2026; se la pagina offre anche il WebM si prende quello. In QEMU è provato solo il WebM.
 
 **USB, che cosa manca:** hub (una scheda va attaccata a una porta del computer), il microfono delle webcam, USB Audio 3, MIDI 2.0, il mixer interno delle interfacce da studio.
 
 **HDMI:** la parte audio delle schede video è la stessa Intel HDA e si vede, ma il suono sul cavo parte solo quando la scheda video lo accende: serve il driver della GPU.
+
+## 6. Gli effetti di sistema
+
+Un cuore di calcolo per effetto in `prisma/src/audio/fx/`, senza finestra né sistema attorno: Diapason e Moviola danno blocchi di suono e una fila di valori. Comandi e disegno: [diapason-censimento.md](studio/diapason-censimento.md), «Gli effetti di sistema».
+
+- **Come si usa:** `Fx::new(find("compressore").unwrap(), 48_000.0)`, `set(info.index("soglia").unwrap(), -20.0)`, `process(l, r, altra_traccia, tempo)`. I punti e le bande si chiamano `2.soglia` (la terza).
+- **Che cosa dice di sé:** comandi con nome, unità e limiti (`Info::params`, `each`), ritardo (`delay`, uguale acceso o spento), quanto stringe adesso (`gain`), la curva da disegnare (`curve`), livelli (`meter`), colpi sentiti (`hits`).
+- **La cornice è una per tutti:** quanto effetto, Prima e Dopo (`hear`), Differenza, volume pari a orecchio. Il suono diretto è sempre in pari con quello lavorato.
+- **Un effetto nuovo** è un file con la sua `Info` e il tratto `Core`, più una riga in `EFFECTS`; le prove comuni (`prisma/tests/fx.rs`) lo prendono da sole.
+
+| Effetto | Come lavora | Misurato |
+|---|---|---|
+| Equalizzatore | 16 punti; filtri con la curva analogica fino in cima (Vicanek); «solo dove fischia» lavora sulle righe dello spettro | la curva disegnata è quella che si sente entro 0,05 dB; un fischio scende di 12-20 dB e il rumore attorno cambia meno di un decimo; ritardo 0, o 43 ms se un punto cerca i fischi |
+| Compressore | sei caratteri, quattro bande che sommate ridanno il suono, ascolta da un'altra traccia, guarda avanti | soglia e rapporto entro 0,3 dB, attacco e ritorno entro il 10% circa |
+| Limitatore | picco vero a quattro punti per campione, guarda avanti 1-6 ms, bit finali sfumati | tetto rispettato; col rumore fino a 20 kHz sfugge meno di 0,1 dB |
+| Porta | due soglie, abbassa piano piano, fa posto a un'altra traccia, impara i colpi | apre entro 1 ms dal colpo, un colpo dà una nota sola |
+
+Costo su un core a 2,1 GHz a 48 kHz: da 0,1% (Porta) a 1,7% (Compressore a quattro bande). Mentre suonano non chiedono memoria.

@@ -16,12 +16,12 @@ pub fn init() {
         return;
     }
     // 0xB: si ridisegnano quando cambiano misura e sentono il doppio clic.
-    let all: [(&str, Proc, u32, usize); 18] = [
+    let all: [(&str, Proc, u32, usize); 20] = [
         ("button", button, 0xB, 0), ("static", fixed, 0xB, 0), ("scrollbar", scroll::proc, 0xB, 0), ("edit", edit::proc, 0xB, 0),
         ("listbox", list::proc, 0xB, 0), ("combolbox", list::proc, 0xB, 0), ("combobox", combo::proc, 0xB, 0), ("#32770", dlg::DefDlgProcW, 8, 64),
         ("msctls_statusbar32", bars::status, 0xB, 0), ("msctls_progress32", bars::progress, 0xB, 0), ("msctls_updown32", bars::updown, 0xB, 0), ("msctls_trackbar32", bars::track, 0xB, 0),
         ("systabcontrol32", tabs::proc, 0xB, 0), ("toolbarwindow32", tools::proc, 0xB, 0), ("tooltips_class32", tips::proc, 0xB, 0),
-        ("sysheader32", header::proc, 0xB, 0), ("syslistview32", view::proc, 0xB, 0), ("systreeview32", tree::proc, 0xB, 0),
+        ("sysheader32", header::proc, 0xB, 0), ("syslistview32", view::proc, 0xB, 0), ("systreeview32", tree::proc, 0xB, 0), ("rebarwindow32", band::rebar, 0xB, 0), ("comboboxex32", band::comboex, 0xB, 0),
     ];
     for (name, proc, style, extra) in all {
         // SAFETY: solo numeri: la freccia, o la barretta del testo.
@@ -64,6 +64,14 @@ pub unsafe fn area(h: Hwnd) -> Rect {
     let mut r = Rect::default();
     GetClientRect(h, &mut r);
     r
+}
+
+/// Il posto di una barra con gli stili `CCS_…`: alta `tall` più il suo bordo, larga quanto chi la contiene, in cima o in fondo.
+pub unsafe fn stretch(h: Hwnd, tall: i32) {
+    let (f, p) = (style(h), area(GetParent(h)));
+    let (own, t) = st(|s| s.wnds.get(h).map_or((0, tall), |w| (w.r.w(), tall + 2 * w.client().l)));
+    let stay = f & 8 != 0;
+    SetWindowPos(h, 0, 0, if f & 3 == 3 { p.b - t } else { 0 }, if stay { own } else { p.r }, t, if stay || f & 3 == 2 { 0x16 } else { 0x14 });
 }
 
 /// Avvisa chi contiene il controllo (`WM_COMMAND`).

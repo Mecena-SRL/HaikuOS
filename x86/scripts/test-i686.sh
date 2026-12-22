@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 bash scripts/build32.sh || exit 1
-nasm -f elf32 boot/loader.asm -o build/loader.o && ld -m elf_i386 -Ttext 0x1800000 -e _start -o build/loader.elf build/loader.o || exit 1
+nasm -f elf32 boot/loader.asm -o build/loader.o && ld -m elf_i386 -Ttext 0x2c00000 -e _start -o build/loader.elf build/loader.o || exit 1
 rm -rf build/iso32 && mkdir -p build/iso32/boot/grub
 cp build/loader.elf build/kernel32.bin build/iso32/boot/
 sed '/kernel.bin kernel$/d; /nvfw/,/fi/d' scripts/grub.cfg > build/iso32/boot/grub/grub.cfg

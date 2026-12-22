@@ -8,7 +8,7 @@ use crate::paint::Painter;
 use crate::ui::{TextField, SCRITTO};
 use alloc::string::String;
 use alloc::vec::Vec;
-use haiku_testo::draw::{T_MANDA, T_NUDO};
+use haiku_testo::draw::{T_MANDA, T_NUDO, T_PERSONE};
 use haiku_testo::{K_SHIFT, K_SYS, K_TUTTO, SYS_TESTO, SYS_VIA};
 
 #[derive(Default)]
@@ -159,6 +159,7 @@ impl Caselle {
             c.t.righe = righe;
         }
         c.t.modo = st & (T_NUDO | T_MANDA);
+        c.t.persone = !righe && st & T_PERSONE != 0;
         c.accorda(testo, st, self.ora, self.coda);
         c.vista()
     }

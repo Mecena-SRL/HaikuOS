@@ -6,6 +6,8 @@ use core::sync::atomic::{fence, AtomicU64, Ordering};
 
 use alloc::collections::VecDeque;
 
+use haiku_usb::hub::Path;
+
 use crate::blkdev::{wait_until, window, Dma};
 use crate::pci;
 
@@ -189,8 +191,11 @@ impl Events {
 /// Un dispositivo con indirizzo: slot, memoria propria, EP0.
 pub struct Dev {
     pub slot: u8,
-    /// Porta del controller, da 1.
+    /// Posto: porta del controller da 1, o `slot << 8 | porta` dell'hub a cui è attaccato.
     pub port: usize,
+    pub path: Path,
+    /// È un hub: porte e tempo del traduttore, per il contesto di slot.
+    pub hub: Option<(u8, u8)>,
     pub mem: Dma,
     ep0: Ring,
 }
@@ -202,8 +207,7 @@ impl Dev {
 
     /// High speed o più: gli intervalli si contano in micro-frame.
     pub fn high(&self) -> bool {
-        // SAFETY: contesto di slot scritto dal controller.
-        unsafe { read_volatile(self.at(0) as *const u32) >> 20 & 0xF >= 3 }
+        self.path.speed >= haiku_usb::hub::HIGH
     }
 
     /// Accoda una richiesta di controllo con i dati a `buf`; gli eventi vanno all'interrupter `ir`.
@@ -339,7 +343,7 @@ impl Hc {
         if !wait_until(500_000, || u.opr(0) & 1 << 1 == 0 && u.opr(4) & 1 << 11 == 0) {
             return None;
         }
-        u.opw(0x38, (hcs1 & 0xFF).min(8));
+        u.opw(0x38, (hcs1 & 0xFF).min(64));
         // Pagine di appoggio chieste dal controller (scratchpad).
         let n_scratch = ((hcs2 >> 27) & 0x1F | ((hcs2 >> 21) & 0x1F) << 5) as usize;
         if n_scratch > 0 {
@@ -477,21 +481,28 @@ impl Hc {
         if sc & 1 == 0 {
             return None;
         }
-        if sc & 2 == 0 {
-            self.opw(at, (sc & !RW1C) | 1 << 4);
-            if !wait_until(500_000, || self.opr(at) & 1 << 21 != 0) {
-                return None;
-            }
+        // Sempre: un dispositivo che ha già un indirizzo (riavvio dopo un guasto) non risponde al nuovo.
+        self.opw(at, (sc & !RW1C) | 1 << 21);
+        self.opw(at, (sc & !RW1C) | 1 << 4);
+        if !wait_until(500_000, || self.opr(at) & 1 << 21 != 0) {
+            return None;
         }
         let sc = self.opr(at);
         self.opw(at, (sc & !RW1C) | CHANGES);
         if sc & 2 == 0 {
             return None;
         }
-        let speed = (sc >> 10) & 0xF;
+        self.open(Path::root(p as u8, (sc >> 10 & 0xF) as u8), p)
+    }
+
+    /// Slot, indirizzo e pacchetto di EP0 per il dispositivo appena resettato in fondo a `path`.
+    pub fn open(&mut self, path: Path, port: usize) -> Option<Dev> {
+        // Dopo il reset il dispositivo ha 10 ms per riprendersi.
+        wait_until(10_000, || false);
+        let speed = path.speed;
         let e = self.command(0, TRB_ENABLE_SLOT << 10)?;
         let mem = Dma::new(2)?;
-        let mut d = Dev { slot: e.slot(), port: p, ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
+        let mut d = Dev { slot: e.slot(), port, path, hub: None, ep0: Ring::new(mem.phys as usize + EP0_RING), mem };
         unsafe { write_volatile((self.at(DCBAA) + 8 * d.slot as usize) as *mut u64, d.mem.phys) };
         let mps0 = match speed {
             2 => 8,
@@ -500,7 +511,8 @@ impl Hc {
         };
         self.clear_in_ctx();
         self.in_ctx(0, [0, 0b11, 0, 0, 0, 0, 0, 0]);
-        self.in_ctx(1, [speed << 20 | 1 << 27, (p as u32) << 16, 0, 0, 0, 0, 0, 0]);
+        let [s0, s1, s2] = path.slot();
+        self.in_ctx(1, [s0, s1, s2, 0, 0, 0, 0, 0]);
         let deq = d.at(EP0_RING) as u64 | 1;
         self.in_ctx(2, [0, 3 << 1 | 4 << 3 | mps0 << 16, deq as u32, (deq >> 32) as u32, 8, 0, 0, 0]);
         if self.command(self.at(IN_CTX) as u64, TRB_ADDRESS << 10 | (d.slot as u32) << 24).is_none() {
@@ -580,9 +592,11 @@ impl Hc {
         self.in_ctx(0, [dr, a, 0, 0, 0, 0, 0, 0]);
         // Slot: copia dal contesto di uscita, con le voci che servono.
         let slot0 = unsafe { read_volatile(d.at(0) as *const u32) };
-        let slot1 = unsafe { read_volatile((d.at(0) + 4) as *const u32) };
+        // Le altre due (porta, traduttore dell'hub) non cambiano.
+        let [_, slot1, slot2] = d.path.slot();
+        let (hub, ports, think) = d.hub.map_or((0, 0, 0), |(n, t)| (1 << 26, (n as u32) << 24, (t as u32) << 16));
         let last = add.iter().map(|e| dci(e.0)).max().unwrap_or(1).max(slot0 >> 27);
-        self.in_ctx(1, [(slot0 & !(0x1F << 27)) | last << 27, slot1, 0, 0, 0, 0, 0, 0]);
+        self.in_ctx(1, [(slot0 & !(0x1F << 27)) | hub | last << 27, slot1 | ports, slot2 | think, 0, 0, 0, 0, 0]);
         for &(addr, kind, w, interval, ring) in add {
             let (mps, burst) = (w & 0x7FF, w >> 11 & 3);
             let iso = kind & 3 == 1;

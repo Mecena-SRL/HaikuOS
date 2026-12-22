@@ -925,7 +925,7 @@ impl App for Photos {
         let v = |n, k, id, s| MenuItem::new(n, k, id).sym(s);
         let nasc = if self.src == Source::Hidden { "Mostra di nuovo" } else { "Nascondi" };
         let conto = format!("{} {}", self.sel.len(), if self.sel.len() == 1 { say("scelta", "selected") } else { say("scelte", "selected") });
-        Some(Scelti { area: self.view, conto, verbi: vec![v("Preferito", ".", 401, Sym::Heart), v(nasc, "", 407, Sym::Eye), v("Sposta nel Cestino", "Canc", 405, Sym::Trash)], lascia: 442 })
+        Some(Scelti { area: self.view, conto, verbi: vec![v("Preferito", ".", 401, Sym::Heart), v(nasc, "", 407, Sym::Eye), v("Sposta nel Cestino", "Canc", 405, Sym::Trash)], lascia: 442, accanto: None })
     }
     fn cerca(&self) -> Option<(ui::TextField, String)> {
         let stato = match self.trovate {

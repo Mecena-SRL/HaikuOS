@@ -9,7 +9,7 @@ mod rc;
 mod silk;
 mod tab;
 
-use crate::audio::math::{exp2, round};
+use crate::audio::math::exp2;
 use crate::{Error, Result};
 use alloc::{vec, vec::Vec};
 use celt::Celt;
@@ -151,26 +151,39 @@ impl OpusDecoder {
             _ => return Err(Error::Unsupported),
         }
         let g = i16::from_le_bytes([head[16], head[17]]);
-        Ok(OpusDecoder {
-            channels: ch as u16,
-            pre_skip: u16::from_le_bytes([head[10], head[11]]),
-            gain: exp2(g as f32 * 6.488_140_8e-4),
+        Ok(OpusDecoder::with(ch as u16, u16::from_le_bytes([head[10], head[11]]), exp2(g as f32 * 6.488_140_8e-4)))
+    }
+
+    /// Dalla traccia di un contenitore. Qualcuno non porta l'OpusHead: mono o stereo, senza pre-skip né guadagno.
+    pub(crate) fn of(t: &crate::container::Track) -> Result<OpusDecoder> {
+        match t.channels {
+            ch @ 1..=2 if t.codec_private.is_empty() => Ok(OpusDecoder::with(ch, 0, 1.0)),
+            _ => OpusDecoder::new(&t.codec_private),
+        }
+    }
+
+    fn with(channels: u16, pre_skip: u16, gain: f32) -> OpusDecoder {
+        let ch = channels as usize;
+        OpusDecoder {
+            channels,
+            pre_skip,
+            gain,
             silk: Silk::new(),
-            celt: Celt::new(ch as usize),
+            celt: Celt::new(ch),
             mode: 0,
             bw: 0,
             frame: 0,
-            stream_ch: ch as usize,
+            stream_ch: ch,
             prev_mode: 0,
             prev_redundancy: false,
             last: 960,
             clip: [0.0; 2],
-        })
+        }
     }
 
-    /// Decodifica un pacchetto in i16 interlacciati a 48 kHz, aggiunti a `out`; dà i campioni
+    /// Decodifica un pacchetto in Q31 interlacciati a 48 kHz, aggiunti a `out`; dà i campioni
     /// per canale. Pacchetto vuoto: occultamento lungo quanto l'ultimo pacchetto.
-    pub fn decode(&mut self, pk: &[u8], out: &mut Vec<i16>) -> Result<usize> {
+    pub fn decode(&mut self, pk: &[u8], out: &mut Vec<i32>) -> Result<usize> {
         let ch = self.channels as usize;
         let mut pcm;
         let n;
@@ -202,7 +215,7 @@ impl OpusDecoder {
             self.last = n;
         }
         self.soft_clip(&mut pcm, n);
-        out.extend(pcm.iter().map(|&x| round(x * 32768.0).clamp(-32768.0, 32767.0) as i16));
+        out.extend(pcm.iter().map(|&x| (x * 2_147_483_648.0) as i32)); // la conversione satura
         Ok(n)
     }
 
@@ -400,70 +413,35 @@ impl OpusDecoder {
     }
 }
 
-/// Il decoder come lo vede il registro dei codec di sistema (`crate::codec`).
-struct Registered {
-    head: Vec<u8>,
-    dec: OpusDecoder,
-    /// Campioni per canale ancora da togliere all'inizio (pre-skip).
-    skip: usize,
-}
-
-impl Registered {
-    fn new(t: &crate::container::Track) -> Result<Registered> {
-        // Qualche contenitore non porta l'OpusHead: mono o stereo, senza pre-skip né guadagno.
-        let head = if t.codec_private.is_empty() {
-            if !(1..=2).contains(&t.channels) {
-                return Err(Error::Unsupported);
-            }
-            let mut h = b"OpusHead\x01".to_vec();
-            h.push(t.channels as u8);
-            h.extend([0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
-            h
-        } else {
-            t.codec_private.clone()
-        };
-        let dec = OpusDecoder::new(&head)?;
-        let skip = dec.pre_skip as usize;
-        Ok(Registered { head, dec, skip })
-    }
-}
-
-impl crate::codec::AudioDecoder for Registered {
+impl crate::codec::AudioDecoder for OpusDecoder {
     fn rate(&self) -> u32 {
-        48000
+        48_000
     }
     fn channels(&self) -> u16 {
-        self.dec.channels
+        self.channels
     }
-    fn frame_len(&self) -> usize {
-        960
+    fn samples(&self, p: &[u8]) -> usize {
+        crate::container::opus_samples(p) as usize
     }
-    fn decode(&mut self, p: &[u8], out: &mut Vec<i16>) -> Result<usize> {
-        let at = out.len();
-        let n = self.dec.decode(p, out)?;
-        let k = self.skip.min(n);
-        self.skip -= k;
-        out.drain(at..at + k * self.dec.channels as usize);
-        Ok(n - k)
+    fn delay(&self) -> usize {
+        self.pre_skip as usize
+    }
+    /// 80 ms per assestarsi.
+    fn warm(&self) -> (usize, usize) {
+        (3840, 0)
+    }
+    fn decode(&mut self, p: &[u8], out: &mut Vec<i32>) -> Result<()> {
+        OpusDecoder::decode(self, p, out).map(drop)
     }
     fn reset(&mut self) {
-        if let Ok(d) = OpusDecoder::new(&self.head) {
-            self.dec = d;
-        }
-        // Dopo un salto il flusso riparte da metà: niente pre-skip.
-        self.skip = 0;
+        *self = OpusDecoder::with(self.channels, self.pre_skip, self.gain);
     }
-}
-
-pub fn make(t: &crate::container::Track) -> Result<alloc::boxed::Box<dyn crate::codec::AudioDecoder>> {
-    Ok(alloc::boxed::Box::new(Registered::new(t)?))
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
-    use crate::codec::AudioDecoder;
 
     /// Codificati con libopus: (nome, differenza massima ammessa per campione).
     const FIXTURES: &[(&str, i32)] = &[
@@ -492,14 +470,15 @@ mod tests {
         for &(name, tol) in FIXTURES {
             let (d, want) = load(name);
             let t = d.tracks.iter().find(|t| !t.video).unwrap();
-            let mut dec = Registered::new(t).unwrap();
-            assert_eq!(want.channels, dec.channels(), "{name}");
+            let mut dec = OpusDecoder::of(t).unwrap();
+            assert_eq!(want.channels, dec.channels, "{name}");
             let mut got = Vec::new();
             for p in d.packets.iter().filter(|p| p.track == t.id) {
                 dec.decode(&p.data, &mut got).unwrap();
             }
             assert!(got.len() + 2000 > want.data.len(), "{name}: {} {}", got.len(), want.data.len());
-            let worst = got.iter().zip(&want.data).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            let got = &got[dec.pre_skip as usize * dec.channels as usize..];
+            let worst = got.iter().zip(&want.data).map(|(a, b)| ((a.saturating_add(1 << 15) >> 16) - *b as i32).abs()).max().unwrap();
             std::println!("{name}: differenza massima {worst}");
             assert!(worst <= tol, "{name}: {worst}");
         }
@@ -521,7 +500,7 @@ mod tests {
             let t = d.tracks.iter().find(|t| !t.video).unwrap();
             let pk: Vec<_> = d.packets.iter().filter(|p| p.track == t.id).collect();
             for _ in 0..rounds {
-                let mut dec = Registered::new(t).unwrap();
+                let mut dec = OpusDecoder::of(t).unwrap();
                 let mut out = Vec::new();
                 for p in pk.iter().take(30) {
                     let mut data = p.data.clone();
@@ -554,11 +533,11 @@ mod tests {
     }
     /// Il registro di sistema fornisce Opus e `Stream` lo suona, anche dopo un salto.
     #[test]
-    fn stream_from_container() {
+    fn stream_opens_the_registry_codec() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
         let b = std::fs::read(alloc::format!("{dir}opus_celt_st20.ogg")).unwrap();
         assert!(crate::codec::can_decode(crate::container::Codec::Opus));
-        let mut s = crate::audio::Stream::<Vec<u8>>::from_container(&b).unwrap();
+        let mut s = crate::audio::Stream::open(b).unwrap();
         assert_eq!((s.rate, s.channels), (48000, 2));
         let mut all = Vec::new();
         while let Some(x) = s.next_frame() {

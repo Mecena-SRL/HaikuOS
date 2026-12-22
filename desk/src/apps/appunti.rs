@@ -5,6 +5,7 @@ use super::{iso, office_files};
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::*;
+use crate::icons::Sym;
 use crate::input::{Key, Mods};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
@@ -20,6 +21,7 @@ pub struct Appunti {
     want: Option<Id>,
     dated: bool,
     at: (i32, i32),
+    area: Rect,
     sent: iso::Misure,
     buf: Vec<u8>,
     d: iso::Decl,
@@ -301,7 +303,7 @@ impl Appunti {
         collect(fs, fs.docs, "", &mut v);
         let files = v.iter().map(|x| Some(x.2)).collect();
         let c = Core::new(v.into_iter().map(|x| (x.0, x.1)).collect(), "");
-        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
+        let mut a = Appunti { c, files, want: file, dated: false, at: (0, 0), area: Rect::default(), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), keys: Vec::new(), n: 0 };
         a.c.key(K_SYS | SYS_CERCA); // la Cerca sta nel titolo
         a.sync();
         a
@@ -495,10 +497,11 @@ impl App for Appunti {
             self.c.give(i, &w);
             fresh = true;
         }
-        self.at = (r.x, r.y);
+        (self.at, self.area) = ((r.x, r.y), r);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
         self.sent.disegna(p, &th, r, &self.buf, Some(&mut *cx.icons));
+        fresh |= self.d.propone();
         // Le immagini nei riquadri lasciati dal cuore (miniature dalla cache del sistema).
         for (b, name) in core::mem::take(&mut self.c.images) {
             if let Some(f) = find(&cx.fs, &name) {
@@ -516,6 +519,21 @@ impl App for Appunti {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn chiede(&mut self) -> Option<crate::app::Chiede> {
+        let [x, y, w, h] = self.c.colora.take()?;
+        let (ora, usati) = self.c.colore();
+        Some(crate::app::Chiede::Colore(crate::app::Colore { sotto: Rect::new(self.at.0 + x, self.at.1 + y, w, h), ora, usati, niente: Some("Senza colore"), id: 0 }))
+    }
+    fn colore(&mut self, cx: &mut Ctx, _id: u16, c: Option<u32>) {
+        self.c.dai_colore(c);
+        self.save(cx);
+    }
+    fn suggeriti(&self) -> Option<crate::app::Suggeriti> {
+        self.d.suggeriti(self.at)
+    }
+    fn scelti(&self) -> Option<crate::app::Scelti> {
+        self.d.accanto(self.at, self.area, self.c.accanto(), &[(30, None), (31, None), (32, Some(Sym::Brush)), (0, None), (33, Some(Sym::Legami))])
     }
     fn hover(&mut self, x: i32, y: i32) -> Cursor {
         [Cursor::Arrow, Cursor::Text, Cursor::Hand][self.c.puntatore(x - self.at.0, y - self.at.1) as usize]

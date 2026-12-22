@@ -16,18 +16,18 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use haiku_carta::{rich, slot_char, Carta, SLOTS};
-use haiku_office::rich::{read_docx_fmt, read_odt_fmt, write_docx_fmt, write_odt_fmt};
+use haiku_office::rich::{read_docx_colors, read_odt_colors, write_docx_colors, write_odt_colors};
 use haiku_office::zip;
 use haiku_testo::{K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_RIGA};
 
 /// Pacchetto docx (o odt) del documento. None se non entra nei buffer.
 pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
     let (text, runs) = rich::flat(&c.t.lines, &c.t.side.runs);
-    let tags = &c.t.side.tags;
+    let (tags, col) = (&c.t.side.tags, &c.t.side.colori);
     let turns = runs.windows(2).filter(|w| w[0] != w[1]).count();
     let cap = text.len() * 8 + (tags.len() + turns) * 256 + 16 * 1024;
     let (mut xml, mut z) = (vec![0u8; cap], vec![0u8; cap]);
-    let n = if odt { write_odt_fmt(text.as_bytes(), tags, &runs, &mut xml, &mut z) } else { write_docx_fmt(text.as_bytes(), tags, &runs, &mut xml, &mut z) }.ok()?;
+    let n = if odt { write_odt_colors(text.as_bytes(), tags, &runs, col, &mut xml, &mut z) } else { write_docx_colors(text.as_bytes(), tags, &runs, col, &mut xml, &mut z) }.ok()?;
     z.truncate(n);
     Some(z)
 }
@@ -36,13 +36,16 @@ pub fn package(c: &Carta, odt: bool) -> Option<Vec<u8>> {
 pub fn unpack(data: &[u8], odt: bool) -> Option<Carta> {
     const CAP: usize = 256 * 1024;
     let (mut xml, mut out, mut fm, mut runs) = (vec![0u8; CAP], vec![0u8; CAP], vec![0u8; CAP / 4], vec![0u8; CAP]);
+    let mut col = [0u32; 31];
     let d = zip::extract(data, if odt { &b"content.xml"[..] } else { b"word/document.xml" }, &mut xml).ok()?;
-    let (k, n) = if odt { read_odt_fmt(&xml[..d], &mut out, &mut fm, &mut runs) } else { read_docx_fmt(&xml[..d], &mut out, &mut fm, &mut runs) }.ok()?;
+    let (k, n) = if odt { read_odt_colors(&xml[..d], &mut out, &mut fm, &mut runs, &mut col) } else { read_docx_colors(&xml[..d], &mut out, &mut fm, &mut runs, &mut col) }.ok()?;
     let (mut lines, mut r) = rich::unflat(core::str::from_utf8(&out[..k]).ok()?, &runs[..k]);
     lines.truncate(n.max(1));
     r.truncate(lines.len());
     let tags = fm.iter().copied().take(lines.len()).collect();
-    Some(Carta::new(lines, tags, r))
+    let mut c = Carta::new(lines, tags, r);
+    c.t.side.colori = col.iter().take_while(|&&c| c > 0).map(|c| c & 0xFF_FFFF).collect();
+    Some(c)
 }
 
 pub struct Documents {
@@ -58,6 +61,7 @@ pub struct Documents {
     d: iso::Decl,
     /// Barra unica: l'ultimo `SYS_RIGA` mandato (su, spostamento).
     su: u32,
+    area: Rect,
 }
 
 impl Documents {
@@ -69,7 +73,7 @@ impl Documents {
         };
         // Cerca sta nel titolo (record 10): sotto il titolo scende solo Sostituisci.
         c.key(K_SYS | SYS_CERCA);
-        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0 };
+        let mut d = Documents { file, c, dirty: false, errore: false, at: (0, 0), sent: Default::default(), buf: Vec::new(), d: iso::Decl::default(), su: 0, area: Rect::default() };
         d.sync();
         d
     }
@@ -179,7 +183,7 @@ impl App for Documents {
             self.c.give(i, &w);
             fresh = true;
         }
-        self.at = (r.x, r.y);
+        (self.at, self.area) = ((r.x, r.y), r);
         self.c.paint(&mut self.buf);
         let old = p.clip_to(r);
         self.sent.disegna(p, &th, r, &self.buf, Some(cx.icons));
@@ -209,6 +213,23 @@ impl App for Documents {
     }
     fn head(&self) -> Vec<MenuItem> {
         self.d.head.clone()
+    }
+    fn scelti(&self) -> Option<crate::app::Scelti> {
+        self.d.accanto(self.at, self.area, self.c.accanto(), &[(44, None), (45, None), (46, None), (haiku_carta::COLORE, Some(Sym::Tinta)), (0, None), (51, Some(Sym::List)), (4, Some(Sym::Copy))])
+    }
+    fn chiede(&mut self) -> Option<Chiede> {
+        let [x, y, w, h] = self.c.colora.take()?;
+        Some(Chiede::Colore(Colore { sotto: Rect::new(self.at.0 + x, self.at.1 + y, w, h), ora: self.c.colore(), usati: self.c.colori(), niente: Some("Colore del testo"), id: 0 }))
+    }
+    fn colore(&mut self, _cx: &mut Ctx, _id: u16, c: Option<u32>) {
+        let v = self.c.t.ver;
+        self.c.dai_colore(c);
+        self.dirty |= self.c.t.ver != v;
+        self.sync();
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        let (r, n) = self.c.t.sbaglio.as_ref()?;
+        Some(iso::sbaglio(self.at, *r, n.frase, &n.giusto))
     }
     fn hover(&mut self, _x: i32, _y: i32) -> Cursor {
         Cursor::Text

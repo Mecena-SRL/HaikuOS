@@ -690,6 +690,54 @@ pub struct Scelti {
     /// I primi due con la parola, se ci sta; gli altri solo il segno. Ognuno ha il suo segno.
     pub verbi: Vec<MenuItem>,
     pub lascia: u16,
+    /// Strumenti accanto alla scelta: i comandi stanno appena sopra questo pezzo di testo (o oggetto), senza conto e
+    /// senza ×. Un `MenuItem::sep` è un filo; Grassetto, Corsivo e Sottolineato si scrivono con la loro lettera.
+    pub accanto: Option<Rect>,
+}
+
+impl Scelti {
+    /// Pochi comandi accanto a `r`, dentro `area`.
+    pub fn accanto(area: Rect, r: Rect, verbi: Vec<MenuItem>) -> Scelti {
+        Scelti { area, conto: String::new(), verbi, lascia: 0, accanto: Some(r) }
+    }
+}
+
+/// Che cosa si può scrivere adesso (`App::suggeriti`): il sistema lo mostra sotto `sotto` mentre si scrive. Si sceglie
+/// con le frecce e Invio o col mouse; la scelta `k` arriva a `App::menu` come voce `id + k`.
+pub struct Suggeriti {
+    pub sotto: Rect,
+    pub id: u16,
+    /// Il primo è già scelto: solo quando l'elenco è stato chiesto (la «/» di Appunti), mai mentre si scrive.
+    pub primo: bool,
+    pub voci: Vec<Suggerito>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Suggerito {
+    pub prima: Prima,
+    pub testo: String,
+    /// In fondo a destra: l'indirizzo, che cosa vuole la funzione.
+    pub coda: String,
+}
+
+/// Che cosa sta prima del testo di un suggerimento.
+#[derive(Clone, PartialEq)]
+pub enum Prima {
+    Niente,
+    Segno(crate::icons::Sym),
+    /// Il ritratto di chi si chiama così.
+    Volto,
+    Lettere(String),
+}
+
+/// Lo sbaglio dove sta il cursore (`App::sbaglio`): l'app lo segna con un'onda (`ui::onda`), il sistema lo dice accanto
+/// a `dove`, col rimedio da premere (la voce `id`, che è anche Alt+Invio).
+pub struct Sbaglio {
+    pub dove: Rect,
+    pub frase: String,
+    /// Come si scrive; vuoto si toglie, `None` se un rimedio non c'è.
+    pub giusto: Option<String>,
+    pub id: u16,
 }
 
 /// Una cosa appena fatta che si può annullare (`App::fatto`): il sistema la dice per 8 secondi in un biglietto.
@@ -702,6 +750,19 @@ pub struct Fatto {
     pub annulla: u16,
 }
 
+/// La scelta di un colore (`Chiede::Colore`); i colori sono `0xRRGGBB`.
+pub struct Colore {
+    /// Quel che si sta colorando: il foglietto sta sotto, o sopra se non c'è posto.
+    pub sotto: Rect,
+    pub ora: Option<u32>,
+    /// Quelli che il documento ha già, dal primo che si incontra.
+    pub usati: Vec<u32>,
+    /// Come si chiama «senza colore», se si può.
+    pub niente: Option<&'static str>,
+    /// Torna uguale in `App::colore`.
+    pub id: u16,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
@@ -712,6 +773,8 @@ pub enum Chiede {
     Davanti,
     /// Un menu nel punto (x, y): la scelta arriva a `App::menu`.
     Menu(Vec<MenuItem>, i32, i32),
+    /// Un colore: quello scelto arriva a `App::colore`, anche più d'uno finché il foglietto è aperto.
+    Colore(Colore),
     Chiudi,
 }
 
@@ -737,6 +800,14 @@ pub trait App {
     fn fatto(&self) -> Option<Fatto> {
         None
     }
+    fn suggeriti(&self) -> Option<Suggeriti> {
+        None
+    }
+    fn sbaglio(&self) -> Option<Sbaglio> {
+        None
+    }
+    /// Il colore scelto (`Chiede::Colore`); `None` è «senza colore».
+    fn colore(&mut self, _cx: &mut Ctx, _id: u16, _c: Option<u32>) {}
     /// Le righe che col dito scorrono di lato, e quel che succede tirandone una fino in fondo.
     fn righe(&mut self) -> Option<&mut crate::anteprima::Righe> {
         None

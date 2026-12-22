@@ -99,11 +99,20 @@ pub struct Carta {
     doc_h: i32,
     npages: usize,
     btns: Vec<([i32; 4], u16)>,
+    /// Il testo scelto com'è a video.
+    scelta: Option<[i32; 4]>,
+    /// Accanto a che cosa si sceglie il colore: lo legge e lo toglie l'app (`Chiede::Colore`). `colora_qui`: il
+    /// pulsante della barra o il cursore.
+    pub colora: Option<[i32; 4]>,
+    colora_qui: [i32; 4],
 }
+
+/// La voce «Colore del testo…».
+pub const COLORE: u16 = 54;
 
 impl Carta {
     pub fn new(lines: Vec<String>, tags: Vec<u8>, runs: Vec<Vec<u8>>) -> Carta {
-        let mut side = rich::Rich { tags, runs, typing: None };
+        let mut side = rich::Rich { tags, runs, ..Default::default() };
         let lines = if lines.is_empty() { alloc::vec![String::new()] } else { lines };
         side.tags.resize(lines.len(), 0);
         side.runs.resize(lines.len(), Vec::new());
@@ -111,17 +120,25 @@ impl Carta {
             r.resize(chars(l), 0);
         }
         let mut t = Testo::with_side(&lines.join("\n"), "documento", side);
+        t.rivede = true;
         t.posti = haiku_testo::Posti::lato(560).con(haiku_testo::PAGINE);
-        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new() }
+        Carta { t, zoom: None, pages: None, popup: false, dx: 0, scroll: 0, want: None, press_doc: false, adv: [Vec::new(), Vec::new()], lay: Vec::new(), key: (u32::MAX, 0, 0, false, false, 0), doc_h: 0, npages: 1, btns: Vec::new(), scelta: None, colora: None, colora_qui: [0; 4] }
+    }
+
+    /// Dove stanno gli strumenti accanto alla scelta: il testo scelto a video, mai mentre si cerca.
+    pub fn accanto(&self) -> Option<[i32; 4]> {
+        self.scelta.filter(|_| self.t.focus.is_none() && !self.popup && !self.t.m.cells)
     }
 
     pub fn from_hdoc(s: &str) -> Carta {
-        let (l, t, r) = decode(s);
-        Carta::new(l, t, r)
+        let (l, t, r, colori) = decode(s);
+        let mut c = Carta::new(l, t, r);
+        c.t.side.colori = colori;
+        c
     }
 
     pub fn hdoc(&self) -> String {
-        encode(&self.t.lines, &self.t.side.tags, &self.t.side.runs)
+        encode(&self.t.lines, &self.t.side.tags, &self.t.side.runs, &self.t.side.colori)
     }
 
     /// Larghezze che mancano: 0 carattere dell'interfaccia, 1 titoli con le grazie.
@@ -442,6 +459,27 @@ impl Carta {
         self.restyle_chars(|k| if on { k | bit } else { k & !bit }, Some(bit));
     }
 
+    /// I colori del testo, dal primo che si incontra.
+    pub fn colori(&self) -> Vec<u32> {
+        let mut v = Vec::new();
+        for &k in self.t.side.runs.iter().flatten().filter(|&&k| k & RUN_C > 0) {
+            if let Some(c) = self.t.side.tinta(k).filter(|c| !v.contains(c)) {
+                v.push(c);
+            }
+        }
+        v
+    }
+
+    /// Il colore dove si scrive (o della scelta), e come cambiarlo: sulla scelta, sulla parola o su quel che si scrive.
+    pub fn colore(&self) -> Option<u32> {
+        self.t.side.tinta(self.attr())
+    }
+
+    pub fn dai_colore(&mut self, c: Option<u32>) {
+        let n = self.t.side.colore(c);
+        self.restyle_chars(|k| k & !RUN_C | n, Some(0));
+    }
+
     fn restyle_chars(&mut self, f: impl Fn(u8) -> u8, typing: Option<u8>) {
         match self.t.sel().or_else(|| self.word()) {
             Some((a, b)) => {
@@ -548,7 +586,11 @@ impl Carta {
             11 => c('h'),
             12 => K_F1 + 2,
             13 => (K_F1 + 2) | K_SHIFT,
-            15 => return self.t.menu(15),
+            15 | 32 | haiku_testo::draw::CORREGGI => {
+                let r = self.t.menu(id);
+                self.follow();
+                return r;
+            }
             _ => 0,
         };
         if key != 0 {
@@ -562,6 +604,7 @@ impl Carta {
             51 => self.list(false),
             52 => self.list(true),
             53 => self.restyle_chars(|_| 0, None),
+            COLORE => self.colora = Some(self.scelta.unwrap_or(self.colora_qui)),
             60 => self.split(PAGE),
             61 => self.split(SECT_NEXT),
             62 => self.split(SECT_CONT),
@@ -680,6 +723,7 @@ impl Carta {
             _ if b == K_F1 + 4 => return act(self, 70),
             _ if b == K_F1 + 11 => return act(self, if shift { 51 } else { 52 }),
             _ if b == K_F1 + 10 => return true,
+            13 if k & K_ALT != 0 => return self.t.correggi(),
             13 if ctrl && doc => return act(self, if shift { 61 } else { 60 }),
             _ if ctrl && doc => match ch {
                 'b' => return act(self, 44),

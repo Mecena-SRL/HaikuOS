@@ -83,6 +83,16 @@ pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, 
     }
 }
 
+/// Un colore qualunque (`0xRRGGBB`, comando 24): da qui in poi `TINTA` è quello. Di sera il sistema lo schiarisce
+/// quanto basta per leggerlo.
+pub fn tinta(o: &mut Vec<u8>, c: u32) {
+    if o.len() + 4 <= MAX_PAINT {
+        o.push(24);
+        o.extend_from_slice(&c.to_be_bytes()[1..]);
+    }
+}
+pub const TINTA: u8 = 38;
+
 /// Un segno del sistema (`iso::SEGNI`), lato `s`.
 pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
     if o.len() + 8 <= MAX_PAINT {
@@ -124,7 +134,10 @@ pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, c
     campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);
 }
 
-/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password).
+/// Nel campo ci sono persone (`persone`): quelle già messe si vedono come gettoni.
+pub const T_PERSONE: u8 = 8;
+
+/// Il campo col suo stato: bit 0 col fuoco, bit 1 tutto scelto, bit 2 lettere a passo fisso (password), `T_PERSONE`.
 pub fn campo_con(o: &mut Vec<u8>, r: [i32; 4], st: u8, s: &str, cosa: &str) {
     if o.len() + 12 + s.len() + cosa.len() <= MAX_PAINT {
         o.push(12);
@@ -572,6 +585,13 @@ pub fn verb(o: &mut Vec<u8>, id: u16, st: u8, sym: u8, key: &str, l: &str) {
     put_str(o, l);
 }
 
+/// Il rettangolo che tiene `a` e `b`: il testo scelto su più righe.
+pub fn unisci(a: Option<[i32; 4]>, b: [i32; 4]) -> [i32; 4] {
+    let Some(a) = a else { return b };
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
+}
+
 /// Più cose scelte (record 15): quante, la voce che lascia la scelta e la zona dove il sistema mette la capsula
 /// coi comandi; quelli seguono con `della_scelta`.
 pub fn scelti(o: &mut Vec<u8>, n: usize, lascia: u16, r: [i32; 4]) {
@@ -593,6 +613,48 @@ pub fn fatto(o: &mut Vec<u8>, id: u16, n: u8, frase: &str) {
     nums(o, &[id as i32]);
     o.push(n);
     put_str(o, frase);
+}
+
+/// La voce del primo suggerimento: il `k` è `SUGG + k`.
+pub const SUGG: u16 = 900;
+/// La voce «Correggi» (Alt+Invio): anche il tasto accanto a uno sbaglio la dà.
+pub const CORREGGI: u16 = 899;
+
+/// Uno sbaglio (comando 23): un'onda di corallo lunga `w` col centro a `y`.
+pub fn onda(o: &mut Vec<u8>, x: i32, y: i32, w: i32) {
+    if w > 0 && o.len() + 7 <= MAX_PAINT {
+        o.push(23);
+        nums(o, &[x, y, w]);
+    }
+}
+
+/// Lo sbaglio sotto il cursore (record 20): dove, che cos'è, come si scrive (vuoto = si toglie; `None` = nessun
+/// rimedio). Lo dice il sistema lì accanto, col rimedio da premere (`CORREGGI`).
+pub fn sbaglio(o: &mut Vec<u8>, r: [i32; 4], n: &super::rivedi::Nota) {
+    o.push(20);
+    nums(o, &r);
+    o.push(n.giusto.is_some() as u8);
+    put_str(o, n.frase);
+    put_str(o, n.giusto.as_deref().unwrap_or(""));
+}
+
+/// Prima di un suggerimento: niente, il ritratto di chi si chiama così, delle lettere; se no un segno `S_…`.
+pub const P_NIENTE: u8 = 255;
+pub const P_VOLTO: u8 = 254;
+pub const P_LETTERE: u8 = 253;
+
+/// Si può finire quel che si scrive in `r` (record 18): seguono i `suggerito`. `primo`: il primo è già scelto, solo
+/// se l'elenco è stato chiesto. Lo mostra il sistema, che prende frecce e Invio e torna `K_MENU | SUGG + k`.
+pub fn suggeriti(o: &mut Vec<u8>, r: [i32; 4], primo: bool) {
+    o.push(18);
+    nums(o, &[SUGG as i32, r[0], r[1], r[2], r[3]]);
+    o.push(primo as u8);
+}
+
+/// Un suggerimento (record 19): che cosa ha davanti (con le sue lettere, se `P_LETTERE`), il testo, la coda.
+pub fn suggerito(o: &mut Vec<u8>, prima: u8, lettere: &str, testo: &str, coda: &str) {
+    o.extend([19, prima]);
+    [lettere, testo, coda].iter().for_each(|s| put_str(o, s));
 }
 
 /// Cerca del titolo (record 10): se la casella ha i tasti, la parola e quanti ne trova, al
@@ -646,6 +708,7 @@ impl<S: Side> Testo<S> {
         let qui = if find && self.on_hit() { sel.map(|s| s.0) } else { None };
         let cv = (self.cur.row, self.vpos(self.cur).0);
         let (mut v, mut tints) = (Some(self.top), (usize::MAX, Vec::new()));
+        self.sbaglio = None;
         for i in 0..self.rows() as i32 {
             let Some((r, s)) = v else { break };
             v = self.next_v((r, s));
@@ -688,6 +751,16 @@ impl<S: Side> Testo<S> {
                 }
             }
             run(o, l, (c, e.max(c)), cx(c), y + ty, fs, Tint::Plain);
+            for n in self.sbagli(r) {
+                let (c0, c1) = (n.da.max(a), n.a.min(e));
+                if c0 < c1 {
+                    onda(o, cx(c0), y + lh - 2, cx(c1) - cx(c0));
+                    if self.tocca(r, &n) {
+                        self.sbaglio = Some(([cx(c0), y, cx(c1) - cx(c0), lh], n));
+                    }
+                }
+            }
+            let l = &self.lines[r];
             if let Some(q) = qui.filter(|q| q.row == r) {
                 let (c0, c1) = (q.col.max(a), (q.col + k).min(e));
                 if c0 < c1 {
@@ -697,6 +770,7 @@ impl<S: Side> Testo<S> {
             }
             if self.focus.is_none() && (r, s) == cv {
                 let x = cx(self.cur.col).max(x0);
+                self.punto = [x, y];
                 if m.cells {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
                     rect(o, [x, y, adv / 64, lh], 0, ACCENT);
@@ -884,6 +958,10 @@ impl<S: Side> Testo<S> {
         self.posti.declare(o, &self.m);
         menu(o, "Strumenti");
         item(o, 30, self.lang.comment().is_none() as u8, "Ctrl D", "Commenta");
+        o.push(3);
+        item(o, CORREGGI, !self.rivede as u8, "Alt Invio", "Correggi");
+        item(o, 32, (self.rivede as u8) << 1, "", "Segna gli sbagli");
+        item(o, 31, (self.suggerisce as u8) << 1, "", "Suggerisci le parole");
         verb(o, 1, undo, 0, "Ctrl Z", "Annulla");
         verb(o, 2, redo, 1, "Ctrl Maiusc Z", "Ripeti");
         if !self.cerca {
@@ -892,6 +970,13 @@ impl<S: Side> Testo<S> {
         self.declare_cerca(o);
         o.push(4);
         put_str(o, &self.status());
+        if !self.sugg.is_empty() {
+            let w = self.parola_a_meta().map_or(0, |p| chars(p) as i32 * self.m.adv64 / 64);
+            suggeriti(o, [self.punto[0] - w, self.punto[1], w, self.m.lh], false);
+            self.sugg.iter().for_each(|s| suggerito(o, P_NIENTE, "", s, ""));
+        } else if let Some((r, n)) = &self.sbaglio {
+            sbaglio(o, *r, n);
+        }
     }
 
     /// Casella di Cerca del titolo (record 10): se ha i tasti, il testo che si cerca mentre si cerca

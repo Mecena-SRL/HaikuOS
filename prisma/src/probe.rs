@@ -38,6 +38,7 @@ pub fn probe(b: &[u8]) -> Option<Info> {
             Flac => "flac",
             Mp3 => "mp3",
             Ogg => ogg_codec(b),
+            Track => "aac",
         };
         if let Some((r, c, ms)) = (f == Ogg).then(|| crate::container::ogg::info(b)).flatten() {
             (i.rate, i.channels, i.ms) = (r, c, ms);

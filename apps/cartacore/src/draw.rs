@@ -48,6 +48,7 @@ impl Carta {
         let cv = (self.t.focus.is_none()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
+        (self.scelta, self.t.sbaglio) = (None, None);
         for i in first..self.lay.len() {
             let vi = self.lay[i];
             let y = v[1] + vi.y - self.scroll;
@@ -76,12 +77,27 @@ impl Carta {
             if let Some((sa, sb)) = sel.filter(|(sa, sb)| qui.is_none() && sa.row <= vi.row && vi.row <= sb.row) {
                 let c0 = if vi.row == sa.row { sa.col } else { 0 };
                 let c1 = if vi.row == sb.row { sb.col } else { len + 1 };
-                band(self, o, c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }), PICK);
+                let (c0, c1) = (c0.max(vi.a), c1.min(if vi.b == len { vi.b + 1 } else { vi.b }));
+                band(self, o, c0, c1, PICK);
+                if c0 < c1 {
+                    let (x0, x1) = (tx + self.x_in(&vi, c0), tx + self.x_in(&vi, c1.min(vi.b)));
+                    self.scelta = Some(unisci(self.scelta, [x0, y, x1 - x0, vi.h]));
+                }
+            }
+            for n in self.t.sbagli(vi.row) {
+                let (x0, x1) = (tx + self.x_in(&vi, n.da.max(vi.a)), tx + self.x_in(&vi, n.a.min(vi.b)));
+                if n.da.max(vi.a) < n.a.min(vi.b) {
+                    onda(o, x0, y + (vi.h + vi.size * 5 / 4) / 2, x1 - x0);
+                    if self.t.tocca(vi.row, &n) {
+                        self.t.sbaglio = Some(([x0, y, x1 - x0, vi.h], n));
+                    }
+                }
             }
             self.paint_line(o, &vi, tx, y, qui.filter(|q| q.row == vi.row).map_or(0..0, |q| q.col..q.col + k));
             if cv == Some(i) {
                 let x = tx + self.x_in(&vi, self.t.cur.col);
                 let th = vi.size * 5 / 4;
+                self.colora_qui = [x, y, 1, vi.h];
                 if self.t.m.cells {
                     // Nel terminale il cursore è una cella, con la lettera al rovescio.
                     let c = self.t.cur.col;
@@ -104,15 +120,25 @@ impl Carta {
         let size = vi.size.min(255) as u8;
         let mut a = vi.a;
         while a < vi.b {
-            let k = if vi.head { RUN_B } else { runs.get(a).copied().unwrap_or(0) };
+            // Un titolo è già in grassetto: delle lettere conta solo il colore.
+            let segno = |j: usize| runs.get(j).map_or(0, |&k| if vi.head { k & RUN_C | RUN_B } else { k });
+            let k = segno(a);
             let mut b = a + 1;
-            while b < vi.b && qui.contains(&b) == qui.contains(&a) && (vi.head || runs.get(b).copied().unwrap_or(0) == k) && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
+            while b < vi.b && qui.contains(&b) == qui.contains(&a) && segno(b) == k && !(vi.gap > 0 && (l[b] == ' ') != (l[a] == ' ')) {
                 b += 1;
             }
             let s: String = l[a..b].iter().collect();
             if !s.trim().is_empty() || k & RUN_U != 0 {
                 let st = (k & 7) << 2 | (vi.head as u8) << 5;
-                line(o, tx + self.x_in(vi, a), ty, size, if qui.contains(&a) { INCHIOSTRO } else { TEXT }, st, u16::MAX, &s);
+                let c = match self.t.side.tinta(k) {
+                    _ if qui.contains(&a) => INCHIOSTRO,
+                    Some(c) => {
+                        tinta(o, c);
+                        TINTA
+                    }
+                    None => TEXT,
+                };
+                line(o, tx + self.x_in(vi, a), ty, size, c, st, u16::MAX, &s);
             }
             a = b;
         }
@@ -154,7 +180,7 @@ impl Carta {
         self.btns.push(([6, 4, sw, b], 80));
         let mut x = 6 + sw + 10;
         let (k, cy) = (self.attr(), 4 + (b - fs * 5 / 4) / 2);
-        for (i, s) in ["B", "I", "U"].iter().enumerate() {
+        for (i, s) in ["G", "C", "S"].iter().enumerate() {
             let st = [4u8, 8, 16][i];
             self.tool(o, &mut x, b, k & (1 << i) != 0, 44 + i as u16, |o, r| line(o, r[0] + r[2] / 2 - fs * 3 / 10, cy, fs as u8, TEXT, st, u16::MAX, s));
         }
@@ -162,6 +188,12 @@ impl Carta {
             // Nel terminale i segni disegnati non si leggono: allineamento ed elenchi restano nel ☰.
             return self.paint_popup(o, sw, tag);
         }
+        let colore = self.colore();
+        self.tool(o, &mut x, b, false, COLORE, |o, r| {
+            line(o, r[0] + r[2] / 2 - fs * 3 / 10, cy - 2, fs as u8, TEXT, 0, u16::MAX, "A");
+            colore.into_iter().for_each(|c| tinta(o, c));
+            rect(o, [r[0] + 6, r[1] + r[3] - 6, r[2] - 12, 3], 0, colore.map_or(TEXT, |_| TINTA));
+        });
         x += 8;
         let al = (tag >> 2) & 3;
         for i in 0..4u8 {
@@ -239,6 +271,9 @@ impl Carta {
         item(o, 12, 0, "F3", "Trova successivo");
         item(o, 13, 0, "Maiusc F3", "Trova precedente");
         item(o, 15, (self.t.case as u8) << 1, "", "Distingui maiuscole");
+        o.push(3);
+        item(o, CORREGGI, !self.t.rivede as u8, "Alt Invio", "Correggi");
+        item(o, 32, (self.t.rivede as u8) << 1, "", "Segna gli sbagli");
         menu(o, "Formato");
         for (i, s) in STYLES.iter().enumerate() {
             item(o, 40 + i as u16, on(tag & HEAD == i as u8), &format!("Ctrl {i}"), s);
@@ -254,6 +289,7 @@ impl Carta {
         o.push(3);
         item(o, 51, on(p > 0 && n.is_none()), "Maiusc F12", "Elenco puntato");
         item(o, 52, on(n.is_some()), "F12", "Elenco numerato");
+        item(o, COLORE, self.t.m.cells as u8, "", "Colore del testo…");
         item(o, 53, 0, "Ctrl M", "Cancella formattazione");
         menu(o, "Inserisci");
         item(o, 60, 0, "Ctrl Invio", "Interruzione di pagina");
@@ -276,9 +312,9 @@ impl Carta {
         }
         self.t.declare_cerca(o);
         if !self.t.m.cells {
-            // Stile, B I U, quattro allineamenti, due elenchi: come `paint_tools`.
+            // Stile, B I U, colore, quattro allineamenti, due elenchi: come `paint_tools`.
             let (h, fs) = (self.tb_h(), self.t.m.fs);
-            riga(o, 6, 4, fs * 9 + 24 + 9 * (h - 6), h - 8, h);
+            riga(o, 6, 4, fs * 9 + 24 + 10 * (h - 6), h - 8, h);
         }
         o.push(4);
         put_str(o, &self.status());

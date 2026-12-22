@@ -12,7 +12,7 @@ pub const PAGE: usize = 4096;
 /// Slot dell'app di prova a un solo thread.
 pub const APP: u8 = 1;
 /// App insieme (slot `1..MAX_APPS`; lo slot 0 è il monolite).
-pub const MAX_APPS: usize = 6;
+pub const MAX_APPS: usize = 12;
 /// Thread per app: uno stack a testa.
 pub const MAX_THREADS: usize = 4;
 /// Pagine di codice (sola lettura, eseguibili): 16 KB.

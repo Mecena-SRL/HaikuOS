@@ -131,7 +131,7 @@ x86/scripts/test-rete-unica.sh   # QEMU: tre schede fuse, Impostazioni › Rete 
 ## 7. Da verificare
 
 - PCnet su VirtualBox vero (Am79C973), igb su I210/I211/I350 veri (avvio dopo il reset, PHY interna), RTL8139 su schede vere.
-- Schede USB vere: telefoni Android, dock, adattatori. Limiti: niente hub USB (quindi molti dock no), un frame per trasferimento in uscita, stato del cavo non letto (lo dice il DHCP), iPhone no.
+- Schede USB vere: telefoni Android, dock, adattatori. Le schede dietro un hub o un dock vanno, ma in QEMU l'hub è solo USB 1.1. Limiti: un frame per trasferimento in uscita, stato del cavo non letto (lo dice il DHCP), iPhone no.
 - r8169 su schede vere: revisioni 8168c-h, collegamento senza patch della PHY, correzioni per revisione non incluse (ERI, EPHY, ASPM). Si usa la BAR0 di I/O o, se manca, la BAR di memoria.
 - r8125 su schede vere: dei registri interni si toccano solo FIFO, formato dei descrittori e UPS; le altre regolazioni di Linux (code DMA, EEE, coalescenza) e la patch della PHY non ci sono.
 - igc su schede vere: la PHY non si tocca; se un altro sistema l'ha lasciata spenta il collegamento non sale fino a uno spegnimento completo.
