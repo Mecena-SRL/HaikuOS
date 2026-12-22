@@ -1813,3 +1813,79 @@ fn a_dead_replaced_disk_is_dropped() {
     let r = rep.unwrap();
     assert!(r.lost > 0 && r.salvaged == 0, "{r:?}");
 }
+
+/// Anche gli alberi si leggono a passi: nessun passo costa quanto tutti i metadati, nemmeno se nel
+/// frattempo i file si riscrivono, e alla fine non è sfuggito niente.
+#[test]
+fn trees_are_read_in_steps_while_files_change() {
+    for job in ["disco nuovo", "disco che esce", "protezione", "alberi"] {
+        let disks: Vec<Shared> = (0..3).map(|_| Shared::new(64 * 256)).collect();
+        let mut p = Pool::format(disks.iter().map(boxed).collect(), b"s").unwrap();
+        let (from, to) = if job == "protezione" { ((1, 0), (1, 1)) } else { ((2, 0), (2, 0)) };
+        let fs = p.create_fs("dati", props(from.0, from.1)).unwrap();
+        for d in 0..40 {
+            p.mkdir_all(fs, &format!("/d{d}")).unwrap();
+        }
+        let name = |i: u64| format!("/d{}/un nome lungo per riempire i nodi {i}", i % 40);
+        let mut m = std::collections::BTreeMap::new();
+        for i in 0..4000 {
+            p.write_file(fs, &name(i), &pat(500, i)).unwrap();
+            m.insert(i, i);
+        }
+        // Un clone tiene in vita i nodi vecchi e li fa vedere da due volumi.
+        let snap = p.snapshot(fs, "prima").unwrap();
+        let clone = p.clone_snapshot(snap, "clone").unwrap();
+        p.sync().unwrap();
+        let nodes = p.check_trees().unwrap().blocks;
+        assert!(nodes > 200, "{nodes} nodi");
+        let new = Shared::new(64 * 256);
+        match job {
+            "disco nuovo" => p.start_replace(1, boxed(&new)).unwrap(),
+            "disco che esce" => p.start_remove(1).unwrap(),
+            "protezione" => p.start_protection(fs, to.0, to.1).unwrap(),
+            _ => p.start_trees().unwrap(),
+        }
+        let (mut n, mut most, mut steps) = (4000u64, 0, 0u64);
+        while p.progress().is_some() {
+            let before = p.stats().reads;
+            assert!(p.pass_step(2).unwrap().map_or(true, |r| r.lost == 0), "{job}");
+            most = most.max(p.stats().reads - before);
+            steps += 1;
+            if steps % 5 == 0 && steps < 4000 {
+                let i = steps * 7919 % n;
+                if steps % 3 == 0 && m.remove(&i).is_some() {
+                    p.unlink(fs, &name(i)).unwrap();
+                } else {
+                    p.write_file(fs, &name(i), &pat(500, steps + 9000)).unwrap();
+                    m.insert(i, steps + 9000);
+                    n += 1;
+                }
+                if steps % 50 == 0 {
+                    p.sync().unwrap();
+                }
+            }
+        }
+        assert!(steps > nodes / 4 && most < nodes / 2, "{job}: {steps} passi, al massimo {most} letture su {nodes} nodi");
+        p.sync().unwrap();
+        clean(&mut p);
+        drop(p);
+        // Ogni disco si può togliere: niente è rimasto indietro.
+        for gone in 0..3 {
+            let mut view: Vec<Option<&Shared>> = disks.iter().map(Some).collect();
+            match job {
+                "disco nuovo" => view[1] = Some(&new),
+                "disco che esce" => view[1] = None,
+                _ => {}
+            }
+            view[gone] = None;
+            let mut q = mount(&view);
+            for (i, s) in &m {
+                assert_eq!(q.read_file(fs, &name(*i)).unwrap(), pat(500, *s), "{job}: {i} senza {gone}");
+            }
+            assert_eq!(q.read_file(snap, &name(3)).unwrap(), pat(500, 3));
+            if job != "protezione" {
+                assert_eq!(q.read_file(clone, &name(5)).unwrap(), pat(500, 5));
+            }
+        }
+    }
+}

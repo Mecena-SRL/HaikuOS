@@ -152,7 +152,7 @@ impl Space {
                     if !make {
                         return None;
                     }
-                    let f = Box::new(Frame([0; 4096]));
+                    let f = Box::new(Frame([0; 4096].into()));
                     *e = phys(entries(&f) as u64) | P | RW | U;
                     self.tables.push(f);
                 }
@@ -207,7 +207,7 @@ impl Machine for Cpu3 {
         if crate::mem::frames_free() < 64 {
             return None;
         }
-        let top = Box::new(Frame([0; 4096]));
+        let top = Box::new(Frame([0; 4096].into()));
         // SAFETY: pagina appena creata; la voce 510 è la finestra, senza bit utente.
         unsafe { *entries(&top).add(510) = *addr_of!(SLOT) };
         let s = Some(Space { top, tables: Vec::new(), id: crate::spectre::program() });

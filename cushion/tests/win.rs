@@ -131,6 +131,16 @@ fn percorsi() {
     assert_eq!((r.out.as_str(), r.code), (attesa, 0), "{}", r.err);
 }
 
+/// Due programmi con una memoria in comune, che si avvisano con eventi che hanno un nome (`apps/win/insieme.c`).
+#[test]
+fn insieme() {
+    let r = run(&mut Real::new(), "/tmp", &[&bin("win-insieme-x86_64.exe")], "", None, |_| {});
+    let mut v: Vec<&str> = r.out.lines().collect();
+    // Quello che dice il figlio arriva quando finisce.
+    v.sort();
+    assert_eq!(v, ["cartella 1 1 1 1 1", "figlio: ancora dal padre", "figlio: dal padre", "finito con 7, viva 1, persa 0 2, secondo mutex 183 1", "nuova 0, già c'era 183, viste diverse 1", "padre: dal figlio, dal figlio, ciao"], "{}", r.err);
+}
+
 /// Un programma che ne avvia altri (`apps/win/figli.c`), e un tasto preso senza Invio.
 #[test]
 fn figli() {

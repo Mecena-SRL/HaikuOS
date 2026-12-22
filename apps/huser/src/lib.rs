@@ -20,6 +20,7 @@ mod chars;
 mod clip;
 mod combo;
 mod comdlg;
+mod band;
 mod bars;
 mod common;
 mod ctl;
