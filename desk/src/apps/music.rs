@@ -43,7 +43,7 @@ pub struct Music {
     rows: Vec<(Id, Rect)>,
     kb: Option<usize>,
     /// «Riproduci» della scheda dell'album.
-    tutto: Rect,
+    pub tondi: [Rect; 2],
     /// Il player di sistema in fondo.
     player: Striscia,
     /// Si sta guardando un video: riempie il foglio, al buio, coi tasti sopra.
@@ -118,7 +118,7 @@ impl Music {
             player: Striscia::default(),
             guarda: false,
             vis: Visione::default(),
-            tutto: Rect::default(),
+            tondi: Default::default(),
             view: Rect::default(),
             content_h: 0,
             colonne: Colonne::new(&[450, 250, 180, 120]),
@@ -287,23 +287,17 @@ impl Music {
         let (cur, detail, rh) = (self.current(), self.album.is_some(), th.row_h + 6);
         let mut celle = Vec::new();
         if detail && !list.is_empty() {
-            // Scheda dell'album: copertina, titolo, artista, durata e «Riproduci» (a destra se c'è
-            // poca altezza, come sulla PSP).
-            let k = 140.min(body.w / 3).min(body.h / 2);
-            let cover = Rect::new(body.x + 16, y, k, k);
-            art(cx, p, list[0], cover, 6);
+            // Testata dell'album: copertina, titolo, una riga (artista, brani, durata) e i comandi.
             let (_, ar, al) = meta(cx.fs, list[0]);
-            let (tx, ts, low) = (cover.r() + 20, th.fs_title * 3 / 2, k < 100);
-            let tw = body.r() - tx - 16 - if low { 136 } else { 0 };
-            p.title_fit(tx, y + 2, ts, &al, th.text, tw);
-            p.text_fit(tx, y + 8 + ts * 5 / 4, th.fs, &ar, th.text2, tw, Weight::Regular);
             let total: u32 = list.iter().map(|&i| secs(cx.fs, i)).sum();
-            let iy = y + 12 + ts * 5 / 4 + th.fs * 5 / 4;
-            p.text(tx, iy, th.fs_small, &format!("{} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60), th.text3);
-            let pb = if low { Rect::new(body.r() - 136, y + 2, 120, 30) } else { Rect::new(tx, cover.b() - 30, 120.min(tw), 30) };
-            ui::button(p, pb, "Riproduci", true, &th);
-            self.tutto = pb;
-            y = cover.b().max(iy + th.fs_small * 5 / 4) + 20;
+            let nota = format!("{ar} · {} {} · {} min", list.len(), say("brani", "songs"), (total + 30) / 60);
+            let (bassa, verbi) = (body.h < 320, [(Sym::Play, "Riproduci", false), (Sym::Shuffle, "Casuale", false)]);
+            let posa = haiku_testo::draw::posa(th.fs, th.row_h >= 44, bassa, [body.x + 16, y, body.w - 32], 120.min(body.h / 4), true, verbi.len());
+            let [vx, vy, vw, vh] = posa.volto;
+            art(cx, p, list[0], Rect::new(vx, vy, vw, vh), 6);
+            crate::anteprima::testata(p, Some(cx.icons), &posa, bassa, &al, &nota, &verbi, &th);
+            self.tondi = [0, 1].map(|i| Rect::new(posa.comandi[i][0], posa.comandi[i][1], posa.comandi[i][2], posa.comandi[i][3]));
+            y += posa.alta + 20;
         } else if self.section != Section::Artists {
             celle = self.colonne.testa(p, cx.icons, Rect::new(body.x + 6, y, body.w - 12, th.row_h), &[("Titolo", false), ("Artista", false), ("Album", false), ("Durata", true)], self.ordine, &th);
             y += th.row_h + 4;
@@ -412,7 +406,7 @@ impl App for Music {
         let old = p.clip_to(body);
         self.rows.clear();
         self.colonne.via();
-        self.tutto = Rect::default();
+        self.tondi = Default::default();
         let list = self.list(cx.fs);
         let y = body.y + 12 - self.scroll;
         let end = if self.section == Section::Albums && self.album.is_none() { self.draw_albums(cx, p, body, &list, y) } else { self.draw_rows(cx, p, body, &list, y) };
@@ -440,8 +434,14 @@ impl App for Music {
         if self.player.down(cx.media, x, y) {
             return;
         }
-        if self.tutto.contains(x, y) {
-            return self.menu(cx, 507);
+        if let Some(k) = self.tondi.iter().position(|r| r.contains(x, y)) {
+            // Casuale parte da un brano a caso e mescola, Riproduci dal primo e in ordine.
+            self.shuffle = k == 1;
+            let i = if k == 1 { (cx.now_ms as usize / 16) % self.rows.len().max(1) } else { 0 };
+            if let Some(&(f, _)) = self.rows.get(i) {
+                self.play(cx.fs, f);
+            }
+            return self.sync(cx);
         }
         match self.colonne.premi(x, y, clicks) {
             // Il terzo tocco torna all'ordine di partenza: per album.

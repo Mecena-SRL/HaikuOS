@@ -176,30 +176,51 @@ impl Messaggi {
             }
         }
         let trama = c.chan == Chan::Trama;
-        // Intestazione: una riga; con un tocco si allarga.
-        let hh = lh + 16;
-        rect(o, [x, y, w, hh], 0, SIDEBAR);
-        avatar(o, x + 12 + lh / 2 + 2, y + hh / 2, lh / 2 + 2, &c.name);
-        let tx = x + 24 + lh + 4;
-        fit(o, tx, y + 4, w - (tx - x) - 12, 0, TEXT, true, &c.name);
+        // In testa una riga; con un tocco si allarga nella testata della persona.
         let sub = if trama { if c.verified { "Trama · verificata" } else { "Trama · cifrata" } } else { "SMS · non cifrata" };
-        fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { TEXT2 }, false, sub);
-        hits.push(([x, y, w, hh], Hit::Head));
-        let mut top = y + hh;
+        let mut top = y;
         if self.head_open {
-            let lines = [
-                format!("Spariscono dopo: {}", timer_text(c.timer)),
-                if trama { format!("Finestra ogni {} min{}", self.window_of(c), if c.endpoint.is_empty() { "" } else { " · indirizzo noto" }) } else { String::new() },
-                format!("Bolle: {}", KINDS.iter().find(|k| k.0 == st.kind).map_or("", |k| k.1)),
-                format!("Cartella: {}", if c.folder == 0 { "nessuna" } else { self.folders.get(c.folder as usize - 1).map_or("", String::as_str) }),
-                if trama { format!("Numero di sicurezza: {}", if c.safety.is_empty() { "—" } else { &c.safety }) } else { "Gli SMS passano dall'operatore, in chiaro".into() },
-            ];
-            let ph = lines.len() as i32 * lh + 12;
-            rect(o, [x, top, w, ph], 0, SOFT);
-            for (i, l) in lines.iter().enumerate() {
-                fit(o, x + 14, top + 6 + i as i32 * lh, w - 28, sm, TEXT2, false, l);
+            let mut verbi = vec![(3, (S_STELLA, if c.pinned { "Fissata" } else { "Fissa" }, c.pinned)), (8, (S_OROLOGIO, "A tempo", c.timer > 0)), (4, (S_CESTINO, "Elimina", false))];
+            if trama {
+                verbi.insert(1, (6, (S_SCUDO, if c.verified { "Verificata" } else { "Verifica" }, c.verified)));
             }
-            top += ph;
+            let mut lines = Vec::new();
+            if c.timer > 0 {
+                lines.push(format!("Spariscono dopo {}", timer_text(c.timer)));
+            }
+            if trama {
+                lines.push(format!("Finestra ogni {} min{}", self.window_of(c), if c.endpoint.is_empty() { "" } else { " · indirizzo noto" }));
+            }
+            if let Some(f) = (c.folder as usize).checked_sub(1).and_then(|i| self.folders.get(i)) {
+                lines.push(format!("Cartella: {f}"));
+            }
+            lines.push(format!("Bolle: {}", KINDS.iter().find(|k| k.0 == st.kind).map_or("", |k| k.1)));
+            if !trama {
+                lines.push("Gli SMS passano dall'operatore, in chiaro".into());
+            } else if !c.safety.is_empty() {
+                lines.push(format!("Numero di sicurezza: {}", c.safety));
+            }
+            let lines = wrap(&lines.join(" · "), ((w - 28) * 64 / self.m.adv64.max(1)) as usize);
+            // Prima il fondo: quanto è alta lo dicono le misure comuni.
+            let ph = posa(fs, self.m.dito, self.m.h < 320, [x + 12, y + 12, w - 24], 64, true, verbi.len()).alta + 12;
+            let tutta = [x, y, w, ph + 10 + lines.len() as i32 * lh + 8];
+            rect(o, tutta, 0, SIDEBAR);
+            hits.push((tutta, Hit::Head));
+            let (_, zone) = testata(o, &self.m, [x + 12, y + 12, w - 24], S_NIENTE, &c.name, sub, &verbi.iter().map(|v| v.1).collect::<Vec<_>>());
+            hits.extend(zone.into_iter().zip(verbi.iter().map(|v| Hit::Voce(v.0))));
+            for (i, l) in lines.iter().enumerate() {
+                label(o, x + 14, y + ph + 10 + i as i32 * lh, w - 28, sm, TEXT2, 4, l);
+            }
+            top += tutta[3];
+        } else {
+            let hh = lh + 16;
+            rect(o, [x, y, w, hh], 0, SIDEBAR);
+            avatar(o, x + 12 + lh / 2 + 2, y + hh / 2, lh / 2 + 2, &c.name);
+            let tx = x + 24 + lh + 4;
+            fit(o, tx, y + 4, w - (tx - x) - 12, 0, TEXT, true, &c.name);
+            fit(o, tx, y + 4 + lh * 9 / 10, w - (tx - x) - 12, sm.saturating_sub(1), if trama { ACCENT } else { TEXT2 }, false, sub);
+            hits.push(([x, y, w, hh], Hit::Head));
+            top += hh;
         }
         // Scrittura in fondo.
         let ch = lh + 16;

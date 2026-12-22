@@ -2877,6 +2877,42 @@ fn main() {
             shot(&mut d, &dir, "anteprime_posta_una");
         }
     }
+    if want("testate") {
+        // Testata di una persona o di una cosa: Contatti, Telefono, Messaggi aperti in testa, l'album di Musica.
+        let mut d = new(12);
+        let f = d.fs.lookup(d.fs.downloads, "Amici.vcf");
+        d.open(AppKind::Contacts, f);
+        shot(&mut d, &dir, "testate_contatti");
+        if d.w < 500 {
+            // Foglio stretto: la prima riga apre la persona.
+            d.click(120, if d.h < 400 { 84 } else { 143 });
+        }
+        shot(&mut d, &dir, "testate_contatti");
+        let mut d = new(12);
+        let id = d.open(AppKind::Phone, None);
+        shot(&mut d, &dir, "testate_telefono1");
+        for k in [1, 0] {
+            if let Some(r) = d.righe_di_lato(id).get(k).copied() {
+                d.click(r.cx(), r.cy());
+            }
+            shot(&mut d, &dir, &format!("testate_telefono{k}"));
+        }
+        messaggi_di_prova();
+        let mut d = new(12);
+        d.open(AppKind::Messages, None);
+        d.settle();
+        d.key(Key::Down, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        d.settle();
+        d.key(Key::Char('i'), Mods { ctrl: true, ..Mods::NONE });
+        shot(&mut d, &dir, "testate_messaggi");
+        let mut d = new(12);
+        d.open(AppKind::Music, None);
+        shot(&mut d, &dir, "testate_musica");
+        d.key(Key::Right, Mods::NONE);
+        d.key(Key::Enter, Mods::NONE);
+        shot(&mut d, &dir, "testate_musica");
+    }
     if want("elenchi") {
         // Albero coi fili, gruppi che si piegano e tabella col totale, a cominciare da File.
         let mut d = new(12);
