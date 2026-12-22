@@ -172,6 +172,31 @@ pub trait Team: Sync {
     fn each(&self, n: usize, f: &(dyn Fn(usize) + Sync));
 }
 
+/// Divide `items` fra i processori di [`team`]: `f` riceve ogni elemento una volta sola.
+pub fn share<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
+    struct All<T>(*mut T);
+    // SAFETY: ogni elemento va a un lavoro solo (sotto), e `T` può passare di processore.
+    unsafe impl<T: Send> Sync for All<T> {}
+    impl<T> All<T> {
+        fn at(&self, i: usize) -> *mut T {
+            self.0.wrapping_add(i)
+        }
+    }
+    let n = items.len();
+    if n < 2 || team().cores() < 2 {
+        return items.iter_mut().for_each(f);
+    }
+    let all = All(items.as_mut_ptr());
+    let taken: Vec<core::sync::atomic::AtomicBool> = (0..n).map(|_| Default::default()).collect();
+    team().each(n, &|i| {
+        // Anche se una squadra sbagliata chiamasse due volte lo stesso numero, la seconda non fa niente.
+        if i < n && !taken[i].swap(true, Ordering::AcqRel) {
+            // SAFETY: dentro `items`, preso una volta sola, e `each` torna quando sono finiti tutti.
+            f(unsafe { &mut *all.at(i) });
+        }
+    });
+}
+
 /// Un processore solo.
 pub struct Solo;
 
@@ -232,5 +257,15 @@ pub(crate) fn avx2() -> bool {
     match HAVE.load(Relaxed) {
         0 => ask(),
         v => v == 2,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ognuno_una_volta_sola() {
+        let mut v = [0u32; 100];
+        super::share(&mut v, |x| *x += 1);
+        assert_eq!(v, [1; 100]);
     }
 }
