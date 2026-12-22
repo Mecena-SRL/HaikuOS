@@ -347,7 +347,10 @@ fn array_ctor(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(it.new_array(args.to_vec()))
 }
 fn array_is(_: &mut Interp, _t: &Value, args: &[Value]) -> Res {
-    Ok(Value::Bool(matches!(a(args, 0), Value::Obj(o) if matches!(o.borrow().kind, Kind::Array(_)))))
+    fn arr(v: &Value) -> bool {
+        matches!(v, Value::Obj(o) if match &o.borrow().kind { Kind::Array(_) => true, Kind::Proxy(t, _) => arr(t), _ => false })
+    }
+    Ok(Value::Bool(arr(&a(args, 0))))
 }
 fn array_of(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     Ok(it.new_array(args.to_vec()))
@@ -355,7 +358,8 @@ fn array_of(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
 fn array_from(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let src = a(args, 0);
     let mut v = match &src {
-        Value::Obj(o) if !matches!(o.borrow().kind, Kind::Array(_)) => {
+        // array-like senza iteratore ({length: n}); gli iterabili (Set, Map, generatori) per la via normale
+        Value::Obj(o) if !matches!(o.borrow().kind, Kind::Array(_) | Kind::Coll(..)) && matches!(it.get(&src, "@@iterator")?, Value::Undef | Value::Null) => {
             let n = it.get(&src, "length")?;
             let n = it.to_num(&n);
             let mut v = Vec::new();
@@ -1087,14 +1091,15 @@ fn set_timeout(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
         return Err(it.err("TypeError", "setTimeout richiede una funzione"));
     }
     let d = num_arg(it, args, 1);
-    it.timers.push((if d.is_nan() { 0.0 } else { d }, f, args.iter().skip(2).cloned().collect()));
-    Ok(Value::Num(it.timers.len() as f64))
+    let d = if d.is_nan() || d < 0.0 { 0.0 } else { d.min(1e12) };
+    it.next_timer += 1;
+    let id = it.next_timer;
+    it.timers.push((it.vclock + d, id, f, args.iter().skip(2).cloned().collect()));
+    Ok(Value::Num(id as f64))
 }
 fn clear_timeout(it: &mut Interp, _t: &Value, args: &[Value]) -> Res {
     let id = num_arg(it, args, 0);
-    if id >= 1.0 && (id as usize) <= it.timers.len() {
-        it.timers.remove(id as usize - 1);
-    }
+    it.timers.retain(|t| t.1 as f64 != id);
     Ok(Value::Undef)
 }
 macro_rules! errctor {

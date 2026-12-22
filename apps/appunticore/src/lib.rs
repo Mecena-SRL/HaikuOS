@@ -17,8 +17,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use haiku_md::{vault::Vault, Kind as BK};
-pub use haiku_testo::{at, Pos, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_WHEEL};
-use haiku_testo::{Testo, K_ALT, K_DOWN, K_UP};
+pub use haiku_testo::{at, Pos, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
+use haiku_testo::{canc, Testo, K_ALT, K_DOWN, K_PAROLA, K_TUTTO, K_UP};
 
 /// Voci delle larghezze: lettere 32..=255 e qualche segno.
 const EXTRA: [char; 8] = ['•', '’', '“', '”', '—', '–', '…', '€'];
@@ -135,6 +135,8 @@ pub struct Appunti {
     pub page_note: bool,
     /// Ricerca in corso (Ctrl+K): i tasti vanno alla domanda.
     pub searching: bool,
+    /// La Cerca la disegna il sistema nel titolo (`SYS_CERCA`): niente campo sopra l'elenco.
+    pub cerca: bool,
     pub(crate) adv: [Vec<u16>; 2],
     pub(crate) vault: Vault,
     pub(crate) note: haiku_md::Note,
@@ -219,6 +221,7 @@ impl Appunti {
             raw: false,
             page_note: false,
             searching: false,
+            cerca: false,
             adv: [Vec::new(), Vec::new()],
             vault: Vault::default(),
             note: haiku_md::Note::default(),
@@ -651,6 +654,23 @@ impl Appunti {
                 self.scroll[pane] = (self.scroll[pane] - d * 40).max(0);
                 return true;
             }
+            if k & SYS_CERCA != 0 {
+                // La casella del titolo prende i tasti (bit 0) o li lascia.
+                self.cerca = true;
+                if k & 1 != 0 {
+                    self.searching = true;
+                    if !matches!(self.filter, Filter::Search(_)) {
+                        self.filter = Filter::Search(String::new());
+                    }
+                    self.page_note = false;
+                } else {
+                    self.searching = false;
+                    if matches!(&self.filter, Filter::Search(q) if q.is_empty()) {
+                        self.filter = Filter::All;
+                    }
+                }
+                return true;
+            }
             return self.t.key(k).is_some();
         }
         if k & K_MENU != 0 {
@@ -682,7 +702,7 @@ impl Appunti {
                     self.searching = false;
                     self.filter = Filter::All;
                 }
-                8 => _ = q.pop(),
+                8 | K_PAROLA | K_TUTTO => canc(q, b),
                 13 => {
                     if let Some(&i) = self.list().get(self.sel_list) {
                         self.open(i);
@@ -721,7 +741,7 @@ impl Appunti {
                 27 if *mode == 1 => self.pw = None,
                 27 if narrow => self.page_note = false,
                 27 => s.clear(),
-                8 => _ = s.pop(),
+                8 | K_PAROLA | K_TUTTO => canc(s, b),
                 13 if !s.is_empty() => {
                     let (m, s) = self.pw.take().unwrap();
                     if let Some(i) = self.cur {

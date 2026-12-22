@@ -46,7 +46,16 @@ fn run(b: &[u8]) -> (Duration, usize) {
             let _ = s.next_frame();
         }
     }
-    let _ = container::demux(b);
+    if let Ok(d) = container::demux(b) {
+        for t in d.tracks.iter().filter(|t| t.codec_private.starts_with(b"OpusHead")) {
+            if let Ok(mut o) = audio::opus::OpusDecoder::new(&t.codec_private) {
+                let mut v = Vec::new();
+                d.packets.iter().filter(|p| p.track == t.id).take(200).for_each(|p| {
+                    let _ = o.decode(&p.data, &mut v);
+                });
+            }
+        }
+    }
     let mut read = container::from_slice(b);
     if let Ok(mut r) = container::Reader::open(b.len() as u64, &mut read) {
         (0..10_000).map_while(|_| r.next(&mut read).ok().flatten()).for_each(drop);

@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{button, cerca, item, label, menu, nums, put_str, rect, verb, ACCENT, FIELD, MAX_PAINT, RED, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const GREEN: u8 = 7;
 const WHITE: u8 = 9;
@@ -374,10 +374,10 @@ impl Cal {
         }
     }
 
-    /// Agenda: i giorni con eventi uno sotto l'altro; con Cerca il campo in cima.
+    /// Agenda: i giorni con eventi uno sotto l'altro; con Cerca il campo in cima (se non sta nel titolo).
     fn agenda_view(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
         let mut y = r[1] + 8;
-        if let Some(f) = self.find.clone() {
+        if let Some(f) = self.find.clone().filter(|_| !self.cerca) {
             let fr = [r[0] + 10, y, r[2] - 20, self.m.lh + 8];
             self.field(o, fr, &f, "Cerca negli eventi", self.finding);
             self.hits.push((fr, Hit::Find));
@@ -509,7 +509,8 @@ impl Cal {
         }
     }
 
-    /// Dichiarazione: misure (record 6), il ☰ (Evento, Vista, Calendari), i verbi e la riga in fondo.
+    /// Dichiarazione: misure (record 6), il ☰ (Evento, Vista, Calendari), i verbi, Cerca del titolo
+    /// (record 10) e la riga in fondo.
     pub fn declare(&mut self, o: &mut Vec<u8>) {
         o.clear();
         o.push(6);
@@ -544,7 +545,12 @@ impl Cal {
             }
             verb(o, 1, 0, 3, "Ctrl N", "Nuovo");
             verb(o, 14, 0, 9, "Ctrl T", "Oggi");
-            verb(o, 17, 0, 2, "Ctrl F", "Cerca");
+            // Il record 10 c'è sempre: l'app isolata aspetta di vederlo per dire che la casella è sua.
+            if !self.cerca {
+                verb(o, 17, 0, 2, "Ctrl F", "Cerca");
+            }
+            let q = self.find.as_deref().unwrap_or("");
+            cerca(o, self.finding, q, 0, if q.is_empty() { 0 } else { self.agenda().len() });
         }
         o.push(4);
         put_str(o, &self.status());

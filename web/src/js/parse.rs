@@ -70,6 +70,87 @@ pub struct Func {
     /// Il corpo nomina `arguments` (o `eval`): solo allora serve costruirlo.
     pub uses_args: bool,
     pub strict: bool,
+    /// Nomi dichiarati con `var` nel corpo (fuori dalle funzioni annidate), da sollevare alla chiamata.
+    pub vars: Vec<String>,
+}
+
+fn pat_names(p: &Pat, out: &mut Vec<String>) {
+    match p {
+        Pat::Id(n) => {
+            if !out.contains(n) {
+                out.push(n.clone())
+            }
+        }
+        Pat::Arr(items, rest) => {
+            for (q, _) in items.iter().flatten() {
+                pat_names(q, out);
+            }
+            if let Some(r) = rest {
+                pat_names(r, out);
+            }
+        }
+        Pat::Obj(items, rest) => {
+            for (_, q, _) in items {
+                pat_names(q, out);
+            }
+            if let Some(r) = rest {
+                pat_names(r, out);
+            }
+        }
+        Pat::Expr(_) => {}
+    }
+}
+
+/// Nomi dichiarati con `var` in `stmts` (anche nei blocchi, non nelle funzioni annidate).
+pub fn var_names(stmts: &[Stmt], out: &mut Vec<String>) {
+    for s in stmts {
+        var_names1(s, out);
+    }
+}
+
+fn var_names1(s: &Stmt, out: &mut Vec<String>) {
+    match s {
+        Stmt::Var("var", d) => {
+            for (p, _) in d {
+                pat_names(p, out);
+            }
+        }
+        Stmt::Labeled(_, b) | Stmt::While(_, b) | Stmt::With(_, b) | Stmt::DoWhile(b, _) => var_names1(b, out),
+        Stmt::If(_, a, b) => {
+            var_names1(a, out);
+            if let Some(b) = b {
+                var_names1(b, out);
+            }
+        }
+        Stmt::For(i, _, _, b) => {
+            if let Some(i) = i {
+                var_names1(i, out);
+            }
+            var_names1(b, out);
+        }
+        Stmt::ForEach(k, p, _, _, b) => {
+            if *k == "var" {
+                pat_names(p, out);
+            }
+            var_names1(b, out);
+        }
+        Stmt::Block(v) => var_names(v, out),
+        Stmt::Try(a, c, f) => {
+            var_names(a, out);
+            if let Some((_, c)) = c {
+                var_names(c, out);
+            }
+            if let Some(f) = f {
+                var_names(f, out);
+            }
+        }
+        Stmt::Switch(_, cases) => {
+            for (_, b) in cases {
+                var_names(b, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug)]
@@ -118,6 +199,8 @@ pub enum Stmt {
     /// `of` (true) o `in` (false)
     ForEach(&'static str, Pat, bool, Expr, Box<Stmt>),
     While(Expr, Box<Stmt>),
+    /// `with (oggetto) corpo` (i modelli compilati di Vue lo usano).
+    With(Expr, Box<Stmt>),
     DoWhile(Box<Stmt>, Expr),
     Return(Option<Expr>),
     Break(Option<String>),
@@ -323,12 +406,13 @@ impl Parser {
                 let e = if self.eat_id("else") { Some(Box::new(self.stmt()?)) } else { None };
                 Ok(Stmt::If(c, t, e))
             }
-            "while" => {
+            "while" | "with" => {
                 self.p += 1;
                 self.expect("(")?;
                 let c = self.expr()?;
                 self.expect(")")?;
-                Ok(Stmt::While(c, Box::new(self.stmt()?)))
+                let b = Box::new(self.stmt()?);
+                Ok(if kw == "with" { Stmt::With(c, b) } else { Stmt::While(c, b) })
             }
             "do" => {
                 self.p += 1;
@@ -578,7 +662,9 @@ impl Parser {
         let body = body?;
         let bind_self = _expr && !name.is_empty();
         let uses_args = self.toks[start..self.p].iter().any(|t| matches!(&t.t, T::Id(n) if n == "arguments" || n == "eval"));
-        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false, uses_args, strict }))
+        let mut vars = Vec::new();
+        var_names(&body, &mut vars);
+        Ok(Rc::new(Func { name, bind_self, is_async, is_gen, params, rest, body, arrow: false, uses_args, strict, vars }))
     }
 
     fn class_rest(&mut self, name: String) -> R<Rc<ClassDef>> {
@@ -647,7 +733,10 @@ impl Parser {
         let body = if self.is("{") { self.block() } else { self.assign().map(|e| alloc::vec![Stmt::Return(Some(e))]) };
         let strict = self.strict;
         self.strict = saved;
-        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body: body?, arrow: true, uses_args: false, strict })))
+        let body = body?;
+        let mut vars = Vec::new();
+        var_names(&body, &mut vars);
+        Ok(Expr::Func(Rc::new(Func { name: String::new(), bind_self: false, is_async, is_gen: false, params, rest, body, arrow: true, uses_args: false, strict, vars })))
     }
 
     fn paren_is_arrow(&self) -> bool {

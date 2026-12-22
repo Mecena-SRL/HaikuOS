@@ -2,7 +2,7 @@
 //! selezioni, copia e incolla coi riferimenti che si spostano, riempimento (Ctrl+D, Ctrl+R e la
 //! maniglia), somma automatica, ordina, cerca. Si salva da sola in CSV nei Documenti; un xlsx
 //! aperto resta com'era. Celle e formule da haiku-office (64 righe, A-Z, 24 byte per cella).
-use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req};
+use crate::app::{App, AppKind, Ctx, Cursor, Menu, MenuItem, Req, Stato};
 use crate::apps::office_files;
 use crate::fs::{Fs, Id, Kind};
 use crate::geom::Rect;
@@ -725,6 +725,9 @@ impl Griglia {
 }
 
 impl App for Griglia {
+    fn stato(&self) -> Stato {
+        Stato::da(self.file.is_some(), self.dirty)
+    }
     fn kind(&self) -> AppKind {
         AppKind::Griglia
     }
@@ -1059,6 +1062,9 @@ impl App for Griglia {
         };
         Some((f, stato))
     }
+    fn cerca_mut(&mut self) -> Option<&mut TextField> {
+        self.find.as_mut().map(|f| &mut f.0)
+    }
     fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
         let f = self.find.get_or_insert_with(Default::default);
         match k {
@@ -1162,7 +1168,7 @@ impl App for Griglia {
             EDIT => self.begin(true),
             SUM => self.autosum(),
             ASC | DESC => self.sort(id == DESC),
-            FIND => cx.reqs.push(Req::Cerca),
+            FIND => cx.reqs.push(Req::Cerca(true)),
             NEXT | PREV => self.find_step(id == PREV),
             _ => {}
         }

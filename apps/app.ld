@@ -1,7 +1,7 @@
 /* Comune a tutte le app (PIE, base 0: il kernel sceglie a caso dove metterle, ASLR).
    Codice e costanti dall'inizio (sola lettura), dati dalla pagina dopo il codice (non eseguibili):
    prima `.bss.app` (la pagina che il kernel legge), poi il resto. Gli zeri non stanno nel file.
-   Il kernel prende le misure dal file (`userland::layout`): fino a 1 MB di codice, 1,9 MB in tutto. */
+   Il kernel prende le misure dal file (`userland::layout`): fino a 4 MB di codice, 16 MB in tutto. */
 ENTRY(_start)
 /* Segmenti separati: il .bss non finisce nel file anche se dopo c'è .data (GOT compreso). */
 PHDRS { text PT_LOAD FLAGS(5); note PT_NOTE FLAGS(4); dyn PT_DYNAMIC FLAGS(6); bss PT_LOAD FLAGS(6); data PT_LOAD FLAGS(6); }

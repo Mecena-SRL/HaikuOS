@@ -398,8 +398,14 @@ impl Terminal {
             p.text_ex(area.x, y, size, &seg(0, pl), th.green, Face::Mono, Weight::Regular);
             p.text_ex(col(pl), y, size, &seg(pl, usize::MAX), th.text, Face::Mono, Weight::Regular);
             let cur = pl + v.input.cur;
-            if (c0..c0 + cols).contains(&cur) && (!live || (cx.now_ms / 530).is_multiple_of(2)) {
-                p.fill(Rect::new(col(cur), y + 1, (cw / 64).max(2), lh - 2), fade(th.text, if live { 170 } else { 60 }));
+            // Blocco fermo (niente lampeggio): di luce col fuoco, senza solo il contorno (bibbia §7).
+            if (c0..c0 + cols).contains(&cur) {
+                let blk = Rect::new(col(cur), y + 1, (cw / 64).max(4), lh - 2);
+                if live {
+                    p.fill(blk, fade(th.accent, 150));
+                } else {
+                    p.stroke(blk, 1, 1, th.text3);
+                }
             }
         }
     }
@@ -435,6 +441,9 @@ impl App for Terminal {
             None => crate::lang::say("Nessun risultato", "No results").into(),
         };
         Some((f, stato))
+    }
+    fn cerca_mut(&mut self) -> Option<&mut TextField> {
+        self.find.as_mut().map(|f| &mut f.0)
     }
     fn cerca_key(&mut self, _cx: &mut Ctx, k: Key, m: Mods) {
         let f = self.find.get_or_insert_with(Default::default);
@@ -593,7 +602,7 @@ impl App for Terminal {
                 (self.at, self.sel) = (0, None);
             }
             707 => self.at = (self.at + 1) % self.views.len(),
-            708 => cx.reqs.push(Req::Cerca),
+            708 => cx.reqs.push(Req::Cerca(true)),
             709 | 719 => self.find_step(id == 709),
             710 => {
                 if let Some(t) = self.chosen(fs) {

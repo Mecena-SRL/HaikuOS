@@ -1,405 +1,482 @@
-//! Decoder Opus (RFC 6716): CELT, SILK e ibrido. Scritto dalla specifica; le tabelle numeriche
-//! normative vengono da FFmpeg (vedi `prisma/data/NOTICE-opus.txt`).
-//! Uscita sempre a 48 kHz.
+//! Opus (RFC 6716 con le correzioni di RFC 8251): pacchetti con TOC e codici 0–3 (padding
+//! compreso), modi SILK, CELT e ibrido, cambi di modo con le transizioni e i frame di ridondanza
+//! CELT come libopus; uscita a 48 kHz in i16 interlacciati, con il guadagno dell'OpusHead e il
+//! soft clip di libopus. Il pre-skip lo toglie chi chiama. Pacchetto vuoto o frame di ≤ 1 byte:
+//! CELT con il rumore di occultamento, SILK con silenzio.
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop, clippy::excessive_precision)]
 mod celt;
-mod mdct;
-mod pvq;
 mod rc;
-mod resample;
 mod silk;
 mod tab;
 
+use crate::audio::math::{exp2, round};
 use crate::{Error, Result};
 use alloc::{vec, vec::Vec};
 use celt::Celt;
 use rc::Rc;
-use resample::Resampler;
 use silk::Silk;
 
+const SILK: u8 = 1;
+const HYBRID: u8 = 2;
+const CELT: u8 = 3;
+
 pub struct OpusDecoder {
-    channels: usize,
-    pre_skip: usize,
-    skip: usize,
-    celt: [Option<Celt>; 2],
+    pub channels: u16,
+    pub pre_skip: u16,
+    gain: f32,
     silk: Silk,
-    /// Righe di ritardo per canale: CELT e SILK (vedi `DELTA`).
-    dl_celt: [Vec<f32>; 2],
-    dl_silk: [Vec<f32>; 2],
-    /// Interpolatori SILK per canale, col fattore a cui sono stati costruiti.
-    rs: [Option<(usize, Resampler)>; 2],
-}
-
-/// Semi-ampiezza (in campioni SILK) del filtro d'interpolazione.
-const RS_HALF: usize = 8;
-/// Ritardo totale (campioni a 48 kHz) del cammino SILK di libopus per NB, MB, WB: servono a tenere
-/// SILK, ibrido e CELT allineati come nel decoder di riferimento.
-const SILK_DELAY: [usize; 3] = [20, 29, 31];
-/// Ritardo costante di tutta l'uscita rispetto a libopus (il filtro d'interpolazione non può avere
-/// meno ritardo di così in NB); si toglie dall'inizio insieme al pre-skip.
-const DELTA: usize = 28;
-
-/// Ritarda `x` di `n` campioni passando per `line`.
-fn delay(line: &mut Vec<f32>, n: usize, x: &mut Vec<f32>) {
-    if line.len() != n {
-        *line = vec![0.0; n];
-    }
-    let k = x.len();
-    line.extend_from_slice(x);
-    x.clear();
-    x.extend_from_slice(&line[..k]);
-    line.drain(..k);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mode {
-    Silk,
-    Hybrid,
-    Celt,
-}
-
-struct Toc {
-    mode: Mode,
-    /// 0 NB, 1 MB, 2 WB, 3 SWB, 4 FB
-    bw: usize,
-    /// durata del fotogramma in campioni a 48 kHz
+    celt: Celt,
+    /// Modo, banda (0 NB … 4 FB), durata e canali del pacchetto corrente.
+    mode: u8,
+    bw: u8,
     frame: usize,
-    stereo: bool,
+    stream_ch: usize,
+    prev_mode: u8,
+    prev_redundancy: bool,
+    last: usize,
+    clip: [f32; 2],
 }
 
-fn parse_toc(b: u8) -> Toc {
-    let config = (b >> 3) as usize;
-    let stereo = b & 4 != 0;
-    let (mode, bw, frame) = match config {
-        0..=11 => (Mode::Silk, config / 4, [480, 960, 1920, 2880][config % 4]),
-        12..=15 => (Mode::Hybrid, if config < 14 { 3 } else { 4 }, [480, 960][config % 2]),
-        _ => {
-            let c = config - 16;
-            (Mode::Celt, [0, 2, 3, 4][c / 4], [120, 240, 480, 960][c % 4])
-        }
+/// Durata di un frame a 48 kHz dal TOC.
+fn frame_len(toc: u8) -> usize {
+    let s = (toc >> 3) & 3;
+    if toc & 0x80 != 0 {
+        120 << s
+    } else if toc & 0x60 == 0x60 {
+        if toc & 8 != 0 { 960 } else { 480 }
+    } else if s == 3 {
+        2880
+    } else {
+        480 << s
+    }
+}
+
+fn size(d: &mut &[u8]) -> Result<usize> {
+    let (s, k) = match *d {
+        [a, ..] if *a < 252 => (*a as usize, 1),
+        [a, b, ..] => (4 * *b as usize + *a as usize, 2),
+        _ => return Err(Error::Corrupt),
     };
-    Toc { mode, bw, frame, stereo }
+    *d = &d[k..];
+    Ok(s)
 }
 
-/// Divide un pacchetto nei suoi fotogrammi (RFC 6716 §3).
-fn split_frames(p: &[u8]) -> Result<Vec<&[u8]>> {
-    if p.is_empty() {
+/// `n` byte (usize::MAX = il resto).
+fn take<'a>(d: &mut &'a [u8], mut n: usize) -> Result<&'a [u8]> {
+    if n == usize::MAX {
+        n = d.len();
+    }
+    if n > d.len() || n > 1275 {
         return Err(Error::Corrupt);
     }
-    let code = p[0] & 3;
-    let mut d = &p[1..];
-    fn len(d: &mut &[u8]) -> Result<usize> {
-        let a = *d.first().ok_or(Error::Corrupt)? as usize;
-        if a < 252 {
-            *d = &d[1..];
-            Ok(a)
-        } else {
-            let b = *d.get(1).ok_or(Error::Corrupt)? as usize;
-            *d = &d[2..];
-            Ok(a + 4 * b)
-        }
-    }
-    match code {
-        0 => Ok(vec![d]),
+    let (a, b) = d.split_at(n);
+    *d = b;
+    Ok(a)
+}
+
+/// Frame di un pacchetto (RFC 6716 §3.2).
+fn frames(p: &[u8]) -> Result<Vec<&[u8]>> {
+    let (&toc, mut d) = p.split_first().ok_or(Error::Corrupt)?;
+    let mut v = Vec::new();
+    match toc & 3 {
+        0 => v.push(take(&mut d, usize::MAX)?),
         1 => {
-            if d.len() % 2 != 0 {
-                return Err(Error::Corrupt);
-            }
+            if d.len() & 1 != 0 { return Err(Error::Corrupt) }
             let h = d.len() / 2;
-            Ok(vec![&d[..h], &d[h..]])
+            v.push(take(&mut d, h)?);
+            v.push(take(&mut d, h)?);
         }
         2 => {
-            let l = len(&mut d)?;
-            if l > d.len() {
-                return Err(Error::Corrupt);
-            }
-            Ok(vec![&d[..l], &d[l..]])
+            let s = size(&mut d)?;
+            v.push(take(&mut d, s)?);
+            v.push(take(&mut d, usize::MAX)?);
         }
         _ => {
-            let h = *d.first().ok_or(Error::Corrupt)?;
-            d = &d[1..];
-            let m = (h & 0x3f) as usize;
-            let vbr = h & 0x80 != 0;
-            let mut pad = 0usize;
-            if h & 0x40 != 0 {
+            let (&ch, r) = d.split_first().ok_or(Error::Corrupt)?;
+            d = r;
+            let n = (ch & 0x3F) as usize;
+            if n == 0 || n * frame_len(toc) > 5760 { return Err(Error::Corrupt) }
+            if ch & 0x40 != 0 {
+                let mut pad = 0;
                 loop {
-                    let v = *d.first().ok_or(Error::Corrupt)? as usize;
-                    d = &d[1..];
-                    if v == 255 {
-                        pad += 254;
-                    } else {
-                        pad += v;
-                        break;
-                    }
+                    let (&b, r) = d.split_first().ok_or(Error::Corrupt)?;
+                    d = r;
+                    pad += if b == 255 { 254 } else { b as usize };
+                    if b != 255 { break }
                 }
+                d = &d[..d.len().checked_sub(pad).ok_or(Error::Corrupt)?];
             }
-            if m == 0 || m > 48 || pad > d.len() {
-                return Err(Error::Corrupt);
-            }
-            d = &d[..d.len() - pad];
-            let mut lens = Vec::new();
-            if vbr {
-                for _ in 0..m - 1 {
-                    lens.push(len(&mut d)?);
+            if ch & 0x80 != 0 {
+                let mut s = Vec::new();
+                for _ in 1..n {
+                    s.push(size(&mut d)?);
                 }
-                let used: usize = lens.iter().sum();
-                if used > d.len() {
-                    return Err(Error::Corrupt);
+                for s in s {
+                    v.push(take(&mut d, s)?);
                 }
-                lens.push(d.len() - used);
+                v.push(take(&mut d, usize::MAX)?);
             } else {
-                if d.len() % m != 0 {
-                    return Err(Error::Corrupt);
+                if d.len() % n != 0 { return Err(Error::Corrupt) }
+                let s = d.len() / n;
+                for _ in 0..n {
+                    v.push(take(&mut d, s)?);
                 }
-                lens = vec![d.len() / m; m];
             }
-            let mut out = Vec::new();
-            for l in lens {
-                out.push(&d[..l]);
-                d = &d[l..];
-            }
-            Ok(out)
+        }
+    }
+    Ok(v)
+}
+
+/// Dissolvenza con la finestra CELT al quadrato da `a` a `b` su 2,5 ms, in `a`.
+fn fade(a: &mut [f32], b: &[f32], ch: usize) {
+    for i in 0..120 {
+        let w = tab::WINDOW[i] * tab::WINDOW[i];
+        for c in 0..ch {
+            let k = i * ch + c;
+            a[k] = w * b[k] + (1.0 - w) * a[k];
         }
     }
 }
 
 impl OpusDecoder {
-    /// `head`: l'intestazione `OpusHead` (pre-skip e canali).
-    pub fn new(head: &[u8], channels: u16) -> Result<OpusDecoder> {
-        let (mut ch, mut pre) = (channels.clamp(1, 2) as usize, 0usize);
-        if head.len() >= 19 && head.starts_with(b"OpusHead") {
-            ch = (head[9] as usize).clamp(1, 2);
-            pre = u16::from_le_bytes([head[10], head[11]]) as usize;
-            if head[18] != 0 {
-                return Err(Error::Unsupported); // famiglie di mapping multicanale
+    /// Dall'OpusHead (CodecPrivate di Matroska o primo pacchetto Ogg).
+    pub fn new(head: &[u8]) -> Result<OpusDecoder> {
+        if head.len() < 19 || !head.starts_with(b"OpusHead") || head[8] >> 4 != 0 {
+            return Err(Error::Format);
+        }
+        let ch = head[9];
+        match (head[18], ch) {
+            (0, 1 | 2) => {}
+            (1, 1 | 2) if head.len() >= 21 + ch as usize && head[19] == 1 && head[20] == ch - 1 && (0..ch).all(|i| head[21 + i as usize] == i) => {}
+            _ => return Err(Error::Unsupported),
+        }
+        let g = i16::from_le_bytes([head[16], head[17]]);
+        Ok(OpusDecoder {
+            channels: ch as u16,
+            pre_skip: u16::from_le_bytes([head[10], head[11]]),
+            gain: exp2(g as f32 * 6.488_140_8e-4),
+            silk: Silk::new(),
+            celt: Celt::new(ch as usize),
+            mode: 0,
+            bw: 0,
+            frame: 0,
+            stream_ch: ch as usize,
+            prev_mode: 0,
+            prev_redundancy: false,
+            last: 960,
+            clip: [0.0; 2],
+        })
+    }
+
+    /// Decodifica un pacchetto in i16 interlacciati a 48 kHz, aggiunti a `out`; dà i campioni
+    /// per canale. Pacchetto vuoto: occultamento lungo quanto l'ultimo pacchetto.
+    pub fn decode(&mut self, pk: &[u8], out: &mut Vec<i16>) -> Result<usize> {
+        let ch = self.channels as usize;
+        let mut pcm;
+        let n;
+        if pk.is_empty() {
+            n = self.last;
+            pcm = vec![0f32; n * ch];
+            let mut k = 0;
+            while k < n {
+                k += self.frame(None, n - k, &mut pcm[k * ch..]);
             }
+        } else {
+            let fr = frames(pk)?;
+            let (toc, fl) = (pk[0], frame_len(pk[0]));
+            self.mode = if toc & 0x80 != 0 { CELT } else if toc & 0x60 == 0x60 { HYBRID } else { SILK };
+            self.bw = if toc & 0x80 != 0 {
+                match (toc >> 5) & 3 { 0 => 0, b => b + 1 }
+            } else if self.mode == HYBRID {
+                3 + ((toc >> 4) & 1)
+            } else {
+                (toc >> 5) & 3
+            };
+            self.frame = fl;
+            self.stream_ch = 1 + ((toc >> 2) & 1) as usize;
+            n = fl * fr.len();
+            pcm = vec![0f32; n * ch];
+            for (i, f) in fr.iter().enumerate() {
+                self.frame(Some(f), fl, &mut pcm[i * fl * ch..]);
+            }
+            self.last = n;
         }
-        Ok(OpusDecoder { channels: ch, pre_skip: pre, skip: pre + DELTA, celt: [None, None], silk: Silk::new(), rs: [None, None], dl_celt: [Vec::new(), Vec::new()], dl_silk: [Vec::new(), Vec::new()] })
+        self.soft_clip(&mut pcm, n);
+        out.extend(pcm.iter().map(|&x| round(x * 32768.0).clamp(-32768.0, 32767.0) as i16));
+        Ok(n)
     }
 
-    pub fn channels(&self) -> usize {
-        self.channels
-    }
-
-    pub fn reset(&mut self) {
-        self.celt = [None, None];
-        self.silk = Silk::new();
-        self.rs = [None, None];
-        self.dl_celt = [Vec::new(), Vec::new()];
-        self.dl_silk = [Vec::new(), Vec::new()];
-        self.skip = 0;
-        let _ = self.pre_skip;
-    }
-
-    /// Decodifica un pacchetto; accoda i16 interlacciati a 48 kHz; ritorna i fotogrammi aggiunti.
-    pub fn decode(&mut self, p: &[u8], out: &mut Vec<i16>) -> Result<usize> {
-        if p.is_empty() {
-            return Err(Error::Corrupt);
-        }
-        let toc = parse_toc(p[0]);
-        let frames = split_frames(p)?;
-        let sch = if toc.stereo { 2 } else { 1 };
-        let mut added = 0;
-        let mut pcm = vec![Vec::<f32>::new(); sch];
-        for f in frames {
-            match toc.mode {
-                Mode::Celt => {
-                    let lm = match toc.frame {
-                        120 => 0,
-                        240 => 1,
-                        480 => 2,
-                        _ => 3,
-                    };
-                    let end = [13, 17, 17, 19, 21][toc.bw];
-                    let c = self.celt[sch - 1].get_or_insert_with(|| Celt::new(sch));
-                    let mut rc = Rc::new(f);
-                    c.decode(&mut rc, lm, 0, end, &mut pcm);
-                    for ch in 0..sch {
-                        delay(&mut self.dl_celt[ch], DELTA, &mut pcm[ch]);
-                    }
-                    self.silk.flush();
+    /// opus_decode_frame: un frame (o un tratto perso se `data` è None) in `pcm`.
+    fn frame(&mut self, data: Option<&[u8]>, mut size: usize, pcm: &mut [f32]) -> usize {
+        let ch = self.channels as usize;
+        let (f20, f10, f5, f25) = (960, 480, 240, 120);
+        size = size.min(2880);
+        let data = data.filter(|d| d.len() > 1);
+        let (mut audio, mode, bw);
+        if data.is_some() {
+            (audio, mode, bw) = (self.frame, self.mode, Some(self.bw));
+        } else {
+            size = size.min(self.frame.max(f25));
+            (audio, mode, bw) = (size, self.prev_mode, None);
+            if mode == 0 {
+                pcm[..audio * ch].fill(0.0);
+                return audio;
+            }
+            if audio > f20 {
+                let mut k = 0;
+                while k < audio {
+                    k += self.frame(None, (audio - k).min(f20), &mut pcm[k * ch..]);
                 }
-                Mode::Silk | Mode::Hybrid => {
-                    let sbw = toc.bw.min(2);
-                    let dur_ms = toc.frame / 48;
-                    let mut rc = Rc::new(f);
-                    let mut sout: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
-                    self.silk.decode(&mut rc, sbw, sch, dur_ms, &mut sout);
-                    let l = [6usize, 4, 3][sbw];
-                    for c in 0..sch {
-                        let rs = &mut self.rs[c];
-                        if rs.as_ref().map(|r| r.0) != Some(l) {
-                            *rs = Some((l, Resampler::new(l, RS_HALF)));
-                        }
-                        pcm[c].clear();
-                        rs.as_mut().unwrap().1.process(&sout[c], &mut pcm[c]);
-                        let extra = SILK_DELAY[sbw] + DELTA - RS_HALF * l;
-                        delay(&mut self.dl_silk[c], extra, &mut pcm[c]);
-                    }
-                    let mut redundancy = false;
-                    let size = f.len();
-                    let consumed = rc.tell();
-                    if toc.mode == Mode::Hybrid && consumed + 37 <= (size * 8) as i32 {
-                        redundancy = rc.bit_log(12);
-                    } else if toc.mode == Mode::Silk && consumed + 17 <= (size * 8) as i32 {
-                        redundancy = true;
-                    }
-                    let mut red_frame: Option<(usize, usize)> = None;
-                    if redundancy {
-                        let pos = rc.bit_log(1);
-                        let rsz = if toc.mode == Mode::Hybrid { rc.uint(256) as usize + 2 } else { size.saturating_sub(((consumed + 7) / 8) as usize) };
-                        if rsz > size {
-                            return Err(Error::Corrupt);
-                        }
-                        rc.shrink(size - rsz);
-                        if !pos {
-                            // SILK -> CELT: il fotogramma ridondante da 5 ms prepara lo stato di CELT
-                            red_frame = Some((size - rsz, size));
-                        }
-                    }
-                    if toc.mode == Mode::Hybrid {
-                        let lm = if toc.frame == 480 { 2 } else { 3 };
-                        let end = [13, 17, 17, 19, 21][toc.bw];
-                        let c = self.celt[sch - 1].get_or_insert_with(|| Celt::new(sch));
-                        let mut cp = vec![Vec::<f32>::new(); sch];
-                        c.decode(&mut rc, lm, 17, end, &mut cp);
-                        for ch in 0..sch {
-                            delay(&mut self.dl_celt[ch], DELTA, &mut cp[ch]);
-                            for (a, b) in pcm[ch].iter_mut().zip(cp[ch].iter()) {
-                                *a += *b;
-                            }
-                        }
-                    } else if let Some(c) = self.celt[sch - 1].as_mut() {
-                        c.reset();
-                    }
-                    if let Some((a, b)) = red_frame {
-                        let c = self.celt[sch - 1].get_or_insert_with(|| Celt::new(sch));
-                        c.reset();
-                        let mut rr = Rc::new(&f[a..b]);
-                        let mut scratch = vec![Vec::<f32>::new(); sch];
-                        c.decode(&mut rr, 1, 0, [13, 17, 17, 19, 21][toc.bw], &mut scratch);
-                    }
+                return audio;
+            } else if audio < f20 {
+                if audio > f10 {
+                    audio = f10;
+                } else if mode != SILK && audio > f5 && audio < f10 {
+                    audio = f5;
                 }
             }
-            let n = pcm[0].len();
+        }
+        let mut rc = data.map(Rc::new);
+        let mut len = data.map_or(0, |d| d.len() as i32);
+        let mut transition = data.is_some()
+            && self.prev_mode > 0
+            && ((mode == CELT && self.prev_mode != CELT && !self.prev_redundancy) || (mode != CELT && self.prev_mode == CELT));
+        let mut trans = vec![0f32; f5 * ch];
+        if transition && mode == CELT {
+            self.frame(None, f5.min(audio), &mut trans);
+        }
+        let size = audio;
+        let mut silk = vec![0i16; f10.max(size) * ch];
+        if mode != CELT {
+            if self.prev_mode == CELT {
+                self.silk = Silk::new();
+            }
+            if let Some(rc) = rc.as_mut() {
+                let fs = if mode == SILK { [8, 12, 16][self.bw.min(2) as usize] } else { 16 };
+                let ms = (1000 * audio / 48000).max(10);
+                let mut k = 0;
+                while k < size {
+                    k += self.silk.decode(rc, ch, self.stream_ch, fs, ms, k == 0, &mut silk[k * ch..]);
+                }
+            }
+        }
+        let (mut redundancy, mut to_silk, mut rbytes) = (false, false, 0i32);
+        if let Some(rc) = rc.as_mut().filter(|_| mode != CELT) {
+            if rc.tell() + 17 + 20 * (mode == HYBRID) as i32 <= 8 * len {
+                redundancy = mode != HYBRID || rc.bit_logp(12);
+                if redundancy {
+                    to_silk = rc.bit_logp(1);
+                    rbytes = if mode == HYBRID { rc.uint(256) as i32 + 2 } else { len - ((rc.tell() + 7) >> 3) };
+                    len -= rbytes;
+                    if len * 8 < rc.tell() {
+                        (len, rbytes, redundancy) = (0, 0, false);
+                    }
+                    rc.shrink(rbytes as usize);
+                }
+            }
+        }
+        let start = if mode != CELT { 17 } else { 0 };
+        if redundancy {
+            transition = false;
+        }
+        if transition && mode != CELT {
+            self.frame(None, f5.min(audio), &mut trans);
+        }
+        if let Some(bw) = bw {
+            self.celt.end = [13, 17, 17, 19, 21][bw as usize];
+        }
+        self.celt.c = self.stream_ch;
+        let red_data = data.map(|d| &d[len.max(0) as usize..(len + rbytes).max(0) as usize]);
+        let mut red = vec![0f32; f5 * ch];
+        if redundancy && to_silk {
+            self.celt.start = 0;
+            self.celt.decode(red_data.map(Rc::new).as_mut(), f5, &mut red);
+        }
+        self.celt.start = start;
+        if mode != SILK {
+            if mode != self.prev_mode && self.prev_mode > 0 && !self.prev_redundancy {
+                self.celt.reset();
+            }
+            let rc = rc.as_mut().filter(|_| len > 1);
+            self.celt.decode(rc, size.min(f20), pcm);
+        } else {
+            pcm[..size * ch].fill(0.0);
+            if self.prev_mode == HYBRID && !(redundancy && to_silk && self.prev_redundancy) {
+                self.celt.start = 0;
+                self.celt.decode(Some(&mut Rc::new(&[0xFF, 0xFF])), f25, pcm);
+            }
+        }
+        if mode != CELT {
+            for (p, s) in pcm[..size * ch].iter_mut().zip(&silk) {
+                *p += *s as f32 * (1.0 / 32768.0);
+            }
+        }
+        if redundancy && !to_silk {
+            self.celt.reset();
+            self.celt.start = 0;
+            self.celt.decode(red_data.map(Rc::new).as_mut(), f5, &mut red);
+            fade(&mut pcm[ch * (size - f25)..], &red[ch * f25..], ch);
+        }
+        if redundancy && to_silk {
+            pcm[..f25 * ch].copy_from_slice(&red[..f25 * ch]);
+            let mut r = red[ch * f25..].to_vec();
+            fade(&mut r, &pcm[ch * f25..], ch);
+            pcm[ch * f25..ch * 2 * f25].copy_from_slice(&r[..ch * f25]);
+        }
+        if transition {
+            if audio >= f5 {
+                pcm[..f25 * ch].copy_from_slice(&trans[..f25 * ch]);
+                let mut t = trans[ch * f25..].to_vec();
+                fade(&mut t, &pcm[ch * f25..], ch);
+                pcm[ch * f25..ch * 2 * f25].copy_from_slice(&t[..ch * f25]);
+            } else {
+                let mut t = trans.clone();
+                fade(&mut t, pcm, ch);
+                pcm[..ch * f25].copy_from_slice(&t[..ch * f25]);
+            }
+        }
+        if self.gain != 1.0 {
+            pcm[..size * ch].iter_mut().for_each(|x| *x *= self.gain);
+        }
+        self.prev_mode = mode;
+        self.prev_redundancy = redundancy && !to_silk;
+        audio
+    }
+
+    /// opus_pcm_soft_clip: limita a ±1 piegando dolcemente i picchi.
+    fn soft_clip(&mut self, x: &mut [f32], n: usize) {
+        let c = self.channels as usize;
+        x.iter_mut().for_each(|v| *v = v.clamp(-2.0, 2.0));
+        for ch in 0..c {
+            let at = |i: usize| i * c + ch;
+            let mut a = self.clip[ch];
             for i in 0..n {
-                let mut l = pcm[0][i];
-                let mut r = if sch == 2 { pcm[1][i] } else { l };
-                if self.channels == 1 {
-                    l = if sch == 2 { 0.5 * (l + r) } else { l };
-                    r = l;
-                }
-                let q = |v: f32| crate::audio::math::round(v * 32768.0).clamp(-32768.0, 32767.0) as i16;
-                if self.skip > 0 {
-                    self.skip -= 1;
-                    continue;
-                }
-                out.push(q(l));
-                if self.channels == 2 {
-                    out.push(q(r));
-                }
-                added += 1;
+                let v = x[at(i)];
+                if v * a >= 0.0 { break }
+                x[at(i)] = v + a * v * v;
             }
+            let (mut cur, x0) = (0, x[at(0)]);
+            loop {
+                let Some(i) = (cur..n).find(|&i| x[at(i)].abs() > 1.0) else {
+                    a = 0.0;
+                    break;
+                };
+                let (mut s, mut e, mut peak) = (i, i, i);
+                let mut mx = x[at(i)].abs();
+                while s > 0 && x[at(i)] * x[at(s - 1)] >= 0.0 {
+                    s -= 1;
+                }
+                while e < n && x[at(i)] * x[at(e)] >= 0.0 {
+                    if x[at(e)].abs() > mx {
+                        mx = x[at(e)].abs();
+                        peak = e;
+                    }
+                    e += 1;
+                }
+                let special = s == 0 && x[at(i)] * x[at(0)] >= 0.0;
+                a = (mx - 1.0) / (mx * mx);
+                a += a * 2.4e-7;
+                if x[at(i)] > 0.0 {
+                    a = -a;
+                }
+                for j in s..e {
+                    let v = x[at(j)];
+                    x[at(j)] = v + a * v * v;
+                }
+                if special && peak >= 2 {
+                    let mut off = x0 - x[at(0)];
+                    let d = off / peak as f32;
+                    for j in cur..peak {
+                        off -= d;
+                        let v = x[at(j)] + off;
+                        x[at(j)] = v.clamp(-1.0, 1.0);
+                    }
+                }
+                cur = e;
+                if cur == n { break }
+            }
+            self.clip[ch] = a;
         }
-        Ok(added)
     }
 }
 
-impl crate::codec::AudioDecoder for OpusDecoder {
+/// Il decoder come lo vede il registro dei codec di sistema (`crate::codec`).
+struct Registered {
+    head: Vec<u8>,
+    dec: OpusDecoder,
+    /// Campioni per canale ancora da togliere all'inizio (pre-skip).
+    skip: usize,
+}
+
+impl Registered {
+    fn new(t: &crate::container::Track) -> Result<Registered> {
+        // Qualche contenitore non porta l'OpusHead: mono o stereo, senza pre-skip né guadagno.
+        let head = if t.codec_private.is_empty() {
+            if !(1..=2).contains(&t.channels) {
+                return Err(Error::Unsupported);
+            }
+            let mut h = b"OpusHead\x01".to_vec();
+            h.push(t.channels as u8);
+            h.extend([0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]);
+            h
+        } else {
+            t.codec_private.clone()
+        };
+        let dec = OpusDecoder::new(&head)?;
+        let skip = dec.pre_skip as usize;
+        Ok(Registered { head, dec, skip })
+    }
+}
+
+impl crate::codec::AudioDecoder for Registered {
     fn rate(&self) -> u32 {
         48000
     }
     fn channels(&self) -> u16 {
-        self.channels as u16
+        self.dec.channels
     }
     fn frame_len(&self) -> usize {
         960
     }
     fn decode(&mut self, p: &[u8], out: &mut Vec<i16>) -> Result<usize> {
-        OpusDecoder::decode(self, p, out)
+        let at = out.len();
+        let n = self.dec.decode(p, out)?;
+        let k = self.skip.min(n);
+        self.skip -= k;
+        out.drain(at..at + k * self.dec.channels as usize);
+        Ok(n - k)
     }
     fn reset(&mut self) {
-        OpusDecoder::reset(self)
+        if let Ok(d) = OpusDecoder::new(&self.head) {
+            self.dec = d;
+        }
+        // Dopo un salto il flusso riparte da metà: niente pre-skip.
+        self.skip = 0;
     }
 }
 
 pub fn make(t: &crate::container::Track) -> Result<alloc::boxed::Box<dyn crate::codec::AudioDecoder>> {
-    Ok(alloc::boxed::Box::new(OpusDecoder::new(&t.codec_private, t.channels)?))
+    Ok(alloc::boxed::Box::new(Registered::new(t)?))
 }
 
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
+    use crate::codec::AudioDecoder;
 
-    /// Decodifica `OPUS_FILE` e lo confronta (SNR) con `OPUS_REF` (f32le interlacciato di ffmpeg).
-    #[test]
-    fn dev_file() {
-        let Ok(f) = std::env::var("OPUS_FILE") else { return };
-        let b = std::fs::read(&f).unwrap();
-        let d = crate::container::demux(&b).unwrap();
-        let t = d.tracks.iter().find(|t| !t.video).unwrap();
-        let mut dec = OpusDecoder::new(&t.codec_private, t.channels).unwrap();
-        let mut all = Vec::new();
-        let mut fails = 0;
-        let mut cfgs = std::collections::BTreeSet::new();
-        for p in d.packets.iter().filter(|p| p.track == t.id) {
-            cfgs.insert(p.data[0] >> 3);
-            if std::env::var("OPUS_VERBOSE").is_ok() {
-                std::println!("pkt {} cfg {}", all.len() / dec.channels, p.data[0] >> 3);
-            }
-            if dec.decode(&p.data, &mut all).is_err() {
-                fails += 1;
-            }
-        }
-        std::println!("{} campioni i16, {} pacchetti rifiutati, config {:?}, canali {}", all.len(), fails, cfgs, dec.channels);
-        if let Ok(o) = std::env::var("OPUS_OUT") {
-            let v: Vec<u8> = all.iter().flat_map(|x| x.to_le_bytes()).collect();
-            std::fs::write(o, v).unwrap();
-        }
-        if let Ok(r) = std::env::var("OPUS_REF") {
-            let rb = std::fs::read(&r).unwrap();
-            let rf: Vec<f32> = rb.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-            let n = rf.len().min(all.len());
-            std::println!("ref {} campioni, confronto su {}", rf.len(), n);
-            let (mut es, mut en, mut best) = (0f64, 0f64, (0f64, 0usize));
-            for lag in [0usize] {
-                let _ = lag;
-            }
-            for i in 0..n {
-                let a = all[i] as f64 / 32768.0;
-                let r = rf[i] as f64;
-                es += r * r;
-                en += (a - r) * (a - r);
-                let _ = &mut best;
-            }
-            let snr = 10.0 * (es / en.max(1e-30)).log10();
-            std::println!("SNR {:.1} dB (segnale {:.4} errore {:.6})", snr, es / n as f64, en / n as f64);
-            // gain stimato
-            let (mut num, mut den) = (0f64, 0f64);
-            for i in 0..n {
-                num += all[i] as f64 / 32768.0 * rf[i] as f64;
-                den += rf[i] as f64 * rf[i] as f64;
-            }
-            std::println!("guadagno stimato decoder/rif = {:.4}", num / den);
-            if let Ok(w) = std::env::var("OPUS_SNR_MIN") {
-                assert!(snr >= w.parse::<f64>().unwrap(), "SNR {snr}");
-            }
-        }
-    }
-
-    /// (nome, SNR minimo in dB per pacchetto, quota di pacchetti che devono raggiungerlo)
-    /// I pacchetti dove il flusso cambia modalità non hanno il raccordo di libopus e non contano.
-    const FIXTURES: &[(&str, f64, f64)] = &[
-        ("celt_st20", 70.0, 0.95),
-        ("celt_mono10", 70.0, 0.95),
-        ("celt_st5", 70.0, 0.95),
-        ("celt_st25", 70.0, 0.95),
-        ("celt_noise", 70.0, 0.95),
-        ("silk_nb", 25.0, 0.85),
-        ("silk_mb", 28.0, 0.85),
-        ("silk_wb40", 38.0, 0.85),
-        ("silk_st", 20.0, 0.80),
-        ("hybrid", 20.0, 0.60),
+    /// Codificati con libopus: (nome, differenza massima ammessa per campione).
+    const FIXTURES: &[(&str, i32)] = &[
+        ("celt_st20", 2),
+        ("celt_mono10", 2),
+        ("celt_st5", 2),
+        ("celt_st25", 2),
+        ("celt_noise", 2),
+        ("silk_nb", 2),
+        ("silk_mb", 2),
+        ("silk_wb40", 2),
+        ("silk_st", 2),
+        ("hybrid", 2),
     ];
 
     fn load(name: &str) -> (crate::container::Demuxed, crate::Pcm) {
@@ -412,38 +489,19 @@ mod tests {
     /// Confronto con l'uscita di libopus (via ffmpeg): stesso allineamento al campione.
     #[test]
     fn fixtures_match_libopus() {
-        for &(name, min_snr, share) in FIXTURES {
+        for &(name, tol) in FIXTURES {
             let (d, want) = load(name);
             let t = d.tracks.iter().find(|t| !t.video).unwrap();
-            let mut dec = OpusDecoder::new(&t.codec_private, t.channels).unwrap();
-            let ch = dec.channels();
-            assert_eq!(want.channels as usize, ch, "{name}");
-            let (mut ok, mut all, mut pos) = (0, 0, 0usize);
+            let mut dec = Registered::new(t).unwrap();
+            assert_eq!(want.channels, dec.channels(), "{name}");
+            let mut got = Vec::new();
             for p in d.packets.iter().filter(|p| p.track == t.id) {
-                let mut got = Vec::new();
                 dec.decode(&p.data, &mut got).unwrap();
-                let n = got.len().min(want.data.len().saturating_sub(pos * ch));
-                if n == 0 {
-                    pos += got.len() / ch;
-                    continue;
-                }
-                let refs = &want.data[pos * ch..pos * ch + n];
-                let (mut es, mut en) = (0f64, 0f64);
-                for (a, b) in got[..n].iter().zip(refs) {
-                    es += (*b as f64) * (*b as f64);
-                    en += (*a as f64 - *b as f64) * (*a as f64 - *b as f64);
-                }
-                pos += got.len() / ch;
-                if es < 1e3 {
-                    continue; // silenzio
-                }
-                all += 1;
-                if 10.0 * (es / en.max(1e-9)).log10() >= min_snr {
-                    ok += 1;
-                }
             }
-            std::println!("{name}: {ok}/{all} pacchetti >= {min_snr} dB");
-            assert!(all > 5 && ok as f64 >= share * all as f64, "{name}: {ok}/{all}");
+            assert!(got.len() + 2000 > want.data.len(), "{name}: {} {}", got.len(), want.data.len());
+            let worst = got.iter().zip(&want.data).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+            std::println!("{name}: differenza massima {worst}");
+            assert!(worst <= tol, "{name}: {worst}");
         }
     }
 
@@ -458,12 +516,12 @@ mod tests {
             seed ^= seed << 17;
             seed
         };
-        for &(name, _, _) in FIXTURES {
+        for &(name, _) in FIXTURES {
             let (d, _) = load(name);
             let t = d.tracks.iter().find(|t| !t.video).unwrap();
             let pk: Vec<_> = d.packets.iter().filter(|p| p.track == t.id).collect();
             for _ in 0..rounds {
-                let mut dec = OpusDecoder::new(&t.codec_private, t.channels).unwrap();
+                let mut dec = Registered::new(t).unwrap();
                 let mut out = Vec::new();
                 for p in pk.iter().take(30) {
                     let mut data = p.data.clone();

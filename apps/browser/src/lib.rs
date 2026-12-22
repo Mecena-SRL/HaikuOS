@@ -41,4 +41,11 @@ impl web::layout::TextMeasure for VfontMeasure {
             w
         }
     }
+
+    fn width_in(&self, font: &[u8], text: &str, size: f32, bold: bool) -> f32 {
+        match haiku_gui::ttf::Font::parse(font) {
+            Some(f) => haiku_gui::vfont::advance_with(&f, 128, text) as f32 * size / 128.0 + if bold { 1.0 } else { 0.0 },
+            None => self.width(text, size, bold, false),
+        }
+    }
 }

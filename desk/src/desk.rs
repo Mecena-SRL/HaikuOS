@@ -47,6 +47,8 @@ pub struct Win {
     pub frame: Rect,
     pub space: usize,
     pub min: bool,
+    /// Scheda fissata: prima delle altre, Ctrl+W non la chiude, resta tra un avvio e l'altro.
+    pub fissa: bool,
     pub full: bool,
     /// Cornice prima di tiling, zoom o schermo intero.
     pub saved: Option<Rect>,
@@ -69,6 +71,8 @@ pub struct Win {
     /// Casella di Cerca del titolo: ha il fuoco; è aperta sopra la zona (era una lente).
     cerca: bool,
     sopra: bool,
+    /// Ultimo stato del documento e quando è diventato salvato (il verde dura un attimo).
+    stato: (crate::app::Stato, u32),
     anim: Option<WinAnim>,
 }
 
@@ -120,6 +124,8 @@ enum Drag {
     Move { id: u32, dx: i32, dy: i32 },
     Resize { id: u32, edge: u8, start: Rect, mx: i32, my: i32 },
     App { id: u32 },
+    /// Scelta col puntatore nel campo di testo premuto in (x, y); `id` 0 = un campo del sistema.
+    Campo { id: u32, x: i32, y: i32 },
     /// Cursore delle Regolazioni; `true` se preso sul pomello (un clic lì spegne il suono).
     Slider(u8, bool),
     Mission { id: u32, x: i32, y: i32 },
@@ -134,6 +140,16 @@ enum Drag {
 
 /// Altezza della striscia in fondo con la lineetta (docs/telefono.md §2).
 const LINEETTA: i32 = 20;
+
+impl Win {
+    /// Il campo di testo sotto (x, y): quello di Cerca nel titolo o uno dell'app.
+    fn campo_in(&mut self, x: i32, y: i32) -> Option<&mut ui::TextField> {
+        if self.app.cerca_mut().is_some_and(|c| c.sotto(x, y)) {
+            return self.app.cerca_mut();
+        }
+        self.app.campi().into_iter().find(|c| c.sotto(x, y))
+    }
+}
 
 /// Un passo del diario della scrivania, con quel che serve per tornare indietro.
 #[derive(Clone, Copy, Debug)]
@@ -202,10 +218,20 @@ const GRIP: i32 = 16;
 /// Voci del sistema nel menu di un file (scrivania e File, il file è `del_menu`): «Apri con ›»
 /// apre accanto la lista delle app; le altre copiano il percorso, sigillano una versione, aprono
 /// il foglio Proprietà.
+/// Corpo del puntatore: l'inchiostro del giorno, uguale a ogni ora (token `puntatore`).
+const PUNTATORE: u32 = 0xFF0D_1B2E;
 pub const APRI_CON: u16 = 928;
+/// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
+pub const BARRA_VERBO: u16 = 3000;
+pub const BARRA_SOTTO: u16 = 3010;
+/// Fissa o libera la scheda del foglio (menu del titolo, solo nei fascicoli).
+pub const FISSA: u16 = 3020;
+const FISSA_BIT: i32 = 1 << 29;
 pub const COPIA_PERCORSO: u16 = 914;
-pub const SIGILLA: u16 = 916;
 pub const PROPRIETA: u16 = 917;
+pub const SFONDO: u16 = 907;
+pub const COMPRIMI: u16 = 909;
+pub const ESTRAI: u16 = 915;
 
 /// Lato della tessera dell'app in una riga alta `h` della lista accanto (0 a celle: niente tessera).
 fn tessera_accanto(h: i32) -> i32 {
@@ -340,7 +366,7 @@ fn vicino(rs: &[Rect], from: usize, k: Key) -> Option<usize> {
 }
 
 fn single(k: AppKind) -> bool {
-    matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music)
+    matches!(k, AppKind::Settings | AppKind::Calculator | AppKind::About | AppKind::Photos | AppKind::Music | AppKind::Disks)
         // Anteprima: isolata solo per le immagini (i documenti restano all'Anteprima interna).
         || apps::iso::ready() && apps::iso::PROGS.iter().any(|p| p.kind == k && k != AppKind::Preview)
 }
@@ -566,6 +592,12 @@ pub struct Desk {
     pub alarms: Vec<(AppKind, u32, String)>,
     /// App predefinite della persona (estensione, app), righe `apri` dei tavoli.
     pub predefinite: Vec<(String, AppKind)>,
+    /// Verbi (app, id) tolti dalla barra del titolo dalla persona, righe `barra` dei tavoli.
+    pub nascosti: Vec<(AppKind, u16)>,
+    /// Righe sotto il foglio scelte per app (0, 1, 2), righe `sotto` dei tavoli; senza scelta `Config::sotto`.
+    pub sotto_app: Vec<(AppKind, u8)>,
+    /// La foto dello sfondo con `Wallpaper::Photo` («Imposta come sfondo»), riga `sfondo` dei tavoli.
+    pub sfondo: Option<Id>,
     /// Il file (o la cartella) del menu aperto: icona della scrivania o `Req::MenuDi` di File.
     del_menu: Option<Id>,
     /// File tagliati o copiati, comuni alla scrivania e a File (`Ctx::file_clip`).
@@ -577,7 +609,7 @@ pub struct Desk {
     cart: Vec<(String, String)>,
     /// Ultimo frame durato (ms), per diagnostica.
     pub frame_ms: u32,
-    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, Dischi), da prendere con `take_external`.
+    /// App a schermo intero gestita fuori dalla scrivania (Haiku Studio, l'installer), da prendere con `take_external`.
     external: Option<AppKind>,
     /// Forma in uso (docs/forme.md), dagli ingressi o dalle Impostazioni; mai `Auto`.
     pub forma: Forma,
@@ -603,6 +635,7 @@ macro_rules! ctx {
             clip: &mut $s.clip,
             file_clip: &mut $s.file_clip,
             memo: &mut $s.memo,
+            mouse: ($s.mx, $s.my),
             now_ms: $s.now,
             now_min: crate::fs::mins_of($s.time.day, $s.time.month - 1, $s.time.year, $s.time.hour, $s.time.min),
             screen: ($s.w, $s.h),
@@ -777,6 +810,9 @@ impl Desk {
             memo: String::new(),
             alarms: Vec::new(),
             predefinite: Vec::new(),
+            nascosti: Vec::new(),
+            sotto_app: Vec::new(),
+            sfondo: None,
             del_menu: None,
             file_clip: (Vec::new(), false),
             accanto: None,
@@ -1027,8 +1063,12 @@ impl Desk {
             AppKind::Calculator => Box::new(apps::calc::Calc::new()),
             AppKind::Dictionary if apps::iso::ready() => Box::new(apps::iso::Iso::new(3)),
             AppKind::Dictionary => Box::new(apps::dict::Dict::new()),
-            // Lo studio non ha finestra: `open` lo passa al kernel.
-            AppKind::Studio | AppKind::Disks | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
+            #[cfg(feature = "disks")]
+            AppKind::Disks => Box::new(apps::dischi::Dischi::new()),
+            // Lo studio e l'installer non hanno finestra: `open` li passa al kernel (Dischi, senza la funzione, resta qui).
+            #[cfg(not(feature = "disks"))]
+            AppKind::Disks => Box::new(apps::about::About::new()),
+            AppKind::Studio | AppKind::Setup | AppKind::About => Box::new(apps::about::About::new()),
             AppKind::Proprieta => Box::new(apps::proprieta::Proprieta::new(file.unwrap_or(fs.home))),
             AppKind::Fonts => Box::new(apps::fonts_view::FontsView::new()),
             AppKind::Browser => Box::new(apps::web::Web::new()),
@@ -1077,7 +1117,8 @@ impl Desk {
             self.scene_ok = false;
             return 0;
         }
-        if matches!(k, AppKind::Studio | AppKind::Disks | AppKind::Setup) {
+        // Senza la funzione `disks` (ARM64) Dischi, come lo Studio e l'installer, lo prende il kernel.
+        if matches!(k, AppKind::Studio | AppKind::Setup) || (k == AppKind::Disks && !cfg!(feature = "disks")) {
             self.external = Some(k);
             return 0;
         }
@@ -1135,7 +1176,7 @@ impl Desk {
         let icon = self.dock_rect_of_app(k);
         let anim = if self.cfg.anim_ms > 0 { Some(WinAnim { kind: AnimKind::Open, t0: self.now, icon }) } else { None };
         let (frame, saved) = if self.forma.fissa() { (wk, Some(frame)) } else { (frame, None) };
-        self.wins.push(Win { id, app, frame, space: self.space, min: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, anim });
+        self.wins.push(Win { id, app, frame, space: self.space, min: false, fissa: false, full: false, saved, home_space: None, file: file.filter(|_| !prop), doc: None, stack: 0, head: Vec::new(), zone: Rect::default(), lead: Rect::default(), unica: None, cerca: false, sopra: false, stato: (crate::app::Stato::Nessuno, 0), anim });
         self.mru.push(id);
         self.autosave(id);
         if self.cfg.launch == Launch::Bounce && !self.running_before(k, id) {
@@ -1151,10 +1192,23 @@ impl Desk {
 
     /// Apre un file con l'app giusta.
     pub fn open_file(&mut self, f: Id) {
-        if self.fs.get(f).is_some() {
+        // Aprire un archivio lo estrae accanto a sé e apre quel che n'esce (come GNOME File e il Mac).
+        let f = if crate::archivi::zip(&self.fs, f) { self.estrai(f) } else { Some(f) };
+        if let Some(f) = f.filter(|&f| self.fs.exists(f)) {
             let k = self.app_per(f);
             self.open(k, Some(f));
         }
+    }
+
+    /// Estrae l'archivio `f` accanto a sé (Ctrl+Z lo toglie); se non si legge lo dice.
+    fn estrai(&mut self, f: Id) -> Option<Id> {
+        let now = self.now_min();
+        let n = crate::archivi::estrai(&mut self.fs, f, now);
+        match n {
+            Some(n) => self.segna(Passo::Nuovo(n), "Estrai qui"),
+            None => self.notify(AppKind::Files, "Archivio illeggibile", &self.fs.node(f).name.clone()),
+        }
+        n
     }
 
     /// Le app che sanno aprire `f`, la predefinita per prima: quella scelta dalla persona per la sua
@@ -1177,9 +1231,10 @@ impl Desk {
 
     /// Menu di un file della scrivania, con le voci di File (docs/carta-e-luce.md §4): «Apri» in
     /// cima, Taglia, Copia, Rinomina, Invia a e Cestino nella fila di segni, «Proprietà» in fondo;
-    /// al massimo 12 voci. «Mostra in File» sta nel foglio Proprietà (la posizione).
+    /// al massimo 12 voci. Duplica resta a Ctrl+D, «Sigilla ora» nelle Proprietà.
     fn menu_file(&self, f: Id) -> Vec<MenuItem> {
-        let dir = self.fs.node(f).is_dir();
+        let n = self.fs.node(f);
+        let dir = n.is_dir();
         let mut v = vec![MenuItem::new("Apri", "Invio", 927).sym(Sym::Folder)];
         if !dir {
             v.push(MenuItem::new("Apri con", "", APRI_CON).sym(Sym::Grid));
@@ -1192,13 +1247,12 @@ impl Desk {
             MenuItem::new("Rinomina…", "F2", 918).sym(Sym::Rename),
             MenuItem::new("Invia a…", "", 908).sym(Sym::Share),
             MenuItem::new("Sposta nel Cestino", "Canc", 929).sym(Sym::Trash),
-            MenuItem::new("Duplica", "Ctrl D", 913).sym(Sym::Plus),
-            MenuItem::new("Copia percorso", "", COPIA_PERCORSO).sym(Sym::Copy),
         ]);
-        if !dir {
-            v.push(MenuItem::new("Sigilla una versione", "", SIGILLA).sym(Sym::Lock));
+        if matches!(n.kind, Kind::Image { .. }) {
+            v.push(MenuItem::new("Imposta come sfondo", "", SFONDO).sym(Sym::Desktop));
         }
-        v.extend([MenuItem::sep(), MenuItem::new("Proprietà", "Alt Invio", PROPRIETA).sym(Sym::Info)]);
+        v.push(if crate::archivi::zip(&self.fs, f) { MenuItem::new("Estrai qui", "", ESTRAI) } else { MenuItem::new("Comprimi", "", COMPRIMI) }.sym(Sym::Archivio));
+        v.extend([MenuItem::new("Copia percorso", "", COPIA_PERCORSO).sym(Sym::Copy), MenuItem::sep(), MenuItem::new("Proprietà", "Alt Invio", PROPRIETA).sym(Sym::Info)]);
         v
     }
 
@@ -1219,10 +1273,10 @@ impl Desk {
         self.desk_sel.filter(|&f| self.fs.exists(f)).map(|_| id)
     }
 
-    /// Voci del menu del file su `del_menu` (scrivania; Copia percorso, Sigilla e Proprietà anche
-    /// da File). False se `id` non è una di loro.
+    /// Voci del menu del file su `del_menu` (scrivania; Imposta come sfondo, Copia percorso e
+    /// Proprietà anche da File). False se `id` non è una di loro.
     fn voce_file(&mut self, id: u16) -> bool {
-        if !matches!(id, 901 | 908 | 912..=914 | 916..=919 | 926 | 953..=957) {
+        if !matches!(id, 901 | 907..=909 | 912..=915 | 917..=919 | 926 | 953..=957) {
             return false;
         }
         let now = self.now_min();
@@ -1268,9 +1322,18 @@ impl Desk {
                 }
             }
             COPIA_PERCORSO => self.clip = self.fs.path(f),
-            SIGILLA => {
-                self.fs.seal(f, now);
+            SFONDO => {
+                self.segna(Passo::Scelte(self.cfg, self.focus_mode), "Imposta come sfondo");
+                (self.sfondo, self.cfg.wallpaper, self.wall) = (Some(f), Wallpaper::Photo, None);
+                self.scene_ok = false;
             }
+            COMPRIMI => {
+                if let Some(n) = crate::archivi::comprimi(&mut self.fs, &[f], now) {
+                    self.segna(Passo::Nuovo(n), "Comprimi");
+                    self.desk_sel = Some(n);
+                }
+            }
+            ESTRAI => self.desk_sel = self.estrai(f).or(self.desk_sel),
             PROPRIETA | 918 => self.proprieta(f, id == 918),
             _ => self.file_clip = (alloc::vec![f], id == 919),
         }
@@ -1711,12 +1774,15 @@ impl Desk {
                 None => w.app.keep().map_or("-".into(), |k| format!("@{k}")),
             };
             // Posato e fascicolo nello stesso numero (chi legge solo «posato» vede fogli posati).
-            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1, path);
+            t += &format!("foglio {} {} {} {} {} {} {} {}\n", w.home_space.unwrap_or(w.space), k, f.x, f.y, f.w, f.h, w.min as u32 | w.stack << 1 | if w.fissa { FISSA_BIT as u32 } else { 0 }, path);
         }
         let memo: String = self.memo.lines().map(|l| format!("memo {l}\n")).collect();
         let alarms: String = self.alarms.iter().filter_map(|a| Some(format!("avviso {} {} {}\n", ALL_APPS.iter().position(|&k| k == a.0)?, a.1, a.2))).collect();
         let apri: String = self.predefinite.iter().filter_map(|(e, a)| Some(format!("apri {e} {}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
-        t + &self.used_text() + &memo + &alarms + &apri + &self.cfg.text(&self.cfg_def)
+        let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
+        let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
+        let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
+        t + &barra + &self.used_text() + &memo + &alarms + &apri + &sfondo + &self.cfg.text(&self.cfg_def)
     }
 
     /// Tavoli e scelte dell'utente che entra: prendono il posto della sessione di prima (vuoto = da capo).
@@ -1734,6 +1800,9 @@ impl Desk {
         self.memo.clear();
         self.alarms.clear();
         self.predefinite.clear();
+        self.nascosti.clear();
+        self.sotto_app.clear();
+        let sfondo = self.sfondo.take();
         self.spaces = self.cfg.spaces.max(1);
         self.space = 0;
         self.load_used(None);
@@ -1755,9 +1824,19 @@ impl Desk {
             } else if let Some(r) = l.strip_prefix("memo ") {
                 self.memo += r;
                 self.memo.push('\n');
+            } else if let Some(r) = l.strip_prefix("sfondo ") {
+                self.sfondo = self.fs.resolve(crate::fs::ROOT, r);
             } else if let Some((e, k)) = l.strip_prefix("apri ").and_then(|r| r.rsplit_once(' ')) {
                 if let Some(&a) = k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)) {
                     self.predefinita(e.into(), Some(a));
+                }
+            } else if let Some((k, n)) = l.strip_prefix("sotto ").and_then(|r| r.split_once(' ')) {
+                if let (Some(&a), Ok(n)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), n.trim().parse::<u8>()) {
+                    self.sotto_app.push((a, n.min(2)));
+                }
+            } else if let Some((k, id)) = l.strip_prefix("barra ").and_then(|r| r.split_once(' ')) {
+                if let (Some(&a), Ok(id)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), id.trim().parse::<u16>()) {
+                    self.nascosti.push((a, id));
                 }
             } else if let Some(r) = l.strip_prefix("avviso ") {
                 let mut it = r.splitn(3, ' ');
@@ -1784,13 +1863,17 @@ impl Desk {
                     let r = Rect::new(x.clamp(wk.x, wk.r() - w), y.clamp(wk.y, wk.b() - h), w, h);
                     if self.forma.fissa() { self.wins[i].saved = Some(r) } else { self.wins[i].frame = r }
                     self.wins[i].min = min & 1 != 0;
-                    self.wins[i].stack = (min >> 1) as u32;
+                    self.wins[i].stack = ((min >> 1) & 0xF_FFFF) as u32;
+                    self.wins[i].fissa = min & FISSA_BIT != 0;
                     self.fogli.stacks = self.fogli.stacks.max(self.wins[i].stack);
                     self.wins[i].anim = None;
                 }
             }
         }
         self.space = back.min(self.spaces - 1);
+        if self.sfondo != sfondo {
+            self.wall = None;
+        }
         self.bounce.clear();
         self.tables_saved = self.tables_text();
         self.scene_ok = false;
@@ -1970,7 +2053,10 @@ impl Desk {
             },
             _ => match self.top_index() {
                 Some(i) if self.wins[i].cerca => format!("{}: {}", tr("Cerca"), self.wins[i].app.cerca().map(|c| c.0.text).unwrap_or_default()),
-                Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
+                Some(i) => match self.wins[i].app.stato().parole() {
+                    "" => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
+                    s => format!("{}, {}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name(), tr(s)),
+                },
                 None => match self.desk_sel.filter(|&f| self.fs.exists(f)) {
                     Some(f) => format!("{}, {}", self.fs.display_name(f), self.fs.node(f).type_name()),
                     None => format!("{}. {}", tr("Scrivania"), self.space_name(self.space)),
@@ -2381,9 +2467,9 @@ impl Desk {
                 }
                 Req::MenuDi(f) => self.del_menu = Some(f).filter(|&f| self.fs.exists(f)),
                 Req::Proprieta(f) => self.proprieta(f, false),
-                Req::Cerca => {
-                    if let Some(i) = self.top_index().filter(|&i| self.wins[i].app.cerca().is_some()) {
-                        self.wins[i].cerca = true;
+                Req::Cerca(su) => {
+                    if let Some(i) = self.top_index().filter(|&i| !su || self.wins[i].app.cerca().is_some()) {
+                        self.cerca_su(i, su);
                     }
                 }
                 Req::Predefinita(e, a) => self.predefinita(e, a),
@@ -2405,14 +2491,8 @@ impl Desk {
                     let body = if on { "Serve per sbloccare lo schermo." } else { "Lo schermo si sblocca con Invio." };
                     self.notify(AppKind::Settings, if on { "Password impostata" } else { "Password rimossa" }, body);
                 }
-                Req::NowPlaying => {
-                    if !self.media.title.is_empty() && self.media.playing {
-                        let (t, a) = (self.media.title.clone(), self.media.artist.clone());
-                        if self.active_app() != Some(AppKind::Music) {
-                            self.notify(AppKind::Music, "In riproduzione", &format!("{} — {}", t, a));
-                        }
-                    }
-                }
+                // Un solo avviso per volta (bibbia §7): il brano che suona sta nel Foglio del giorno, non in un biglietto.
+                Req::NowPlaying => {}
             }
         }
     }
@@ -3139,11 +3219,83 @@ impl Desk {
                     _ => Cursor::ResizeD2,
                 };
             }
+            if let Some(c) = self.wins[i].campo_in(x, y) {
+                return if c.vista.borrow().canc.contains(x, y) { Cursor::Arrow } else { Cursor::Text };
+            }
+            if matches!(self.head_at(i, x, y), Some(fogli::Head::Cerca(false))) {
+                return Cursor::Text;
+            }
             if y > f.y + self.top_h(i) && y < f.b() - self.foot_h(i) {
                 return self.wins[i].app.hover(x, y);
             }
         }
         Cursor::Arrow
+    }
+
+    /// Il campo di testo del sistema aperto adesso (Indice, Applicazioni, nome di un tavolo).
+    fn campo_di_sistema(&mut self) -> Option<&mut ui::TextField> {
+        match self.overlay {
+            Overlay::Launchpad if self.lp_open.is_some() => self.lp_rename.as_mut(),
+            Overlay::Launchpad => Some(&mut self.query),
+            Overlay::Launcher if self.forma != Forma::Tastierino => Some(&mut self.query),
+            Overlay::Mission => self.space_edit.as_mut().map(|e| &mut e.1),
+            _ => None,
+        }
+    }
+
+    /// Clic in un campo dichiarato dall'app (`App::campi`): lo fa il sistema. Falso se il clic è altrove,
+    /// o se il campo non aveva il fuoco: allora arriva anche all'app, che glielo dà.
+    fn campo_premi(&mut self, i: usize, x: i32, y: i32, clicks: u8) -> bool {
+        // Solo le app con la barra propria hanno campi dentro l'intestazione.
+        if y < self.wins[i].frame.y + self.top_h(i) && !self.wins[i].app.has_toolbar() {
+            return false;
+        }
+        let shift = self.mods.shift;
+        let Some(c) = self.wins[i].app.campi().into_iter().find(|c| c.sotto(x, y)) else { return false };
+        let (canc, fuoco) = { let v = c.vista.borrow(); (v.canc.contains(x, y), v.fuoco) };
+        if !canc {
+            c.premi(x, shift, clicks);
+            self.drag = Drag::Campo { id: self.wins[i].id, x, y };
+            if fuoco {
+                self.cerca_su(i, false);
+            }
+            return fuoco;
+        }
+        self.cerca_su(i, false);
+        let mut cx = ctx!(self);
+        if !fuoco {
+            self.wins[i].app.down(&mut cx, x, y, 1, Mods::NONE);
+        }
+        self.wins[i].app.key(&mut cx, Key::Backspace, ui::TUTTO);
+        self.process_reqs();
+        true
+    }
+
+    /// Copia, Taglia e Incolla nel campo che ha il cursore (casella del titolo o `App::campi`).
+    /// Incollare e tagliare sono tasti per l'app, che così si aggiorna come se si scrivesse.
+    fn campo_appunti(&mut self, i: usize, c: char) -> bool {
+        let titolo = self.wins[i].cerca;
+        let app = &mut self.wins[i].app;
+        let f = if titolo { app.cerca_mut() } else { app.campi().into_iter().find(|c| c.vista.borrow().fuoco) };
+        let Some((testo, segreto)) = f.map(|f| (f.scelto(), f.vista.borrow().segreto)) else { return false };
+        let tasti: Vec<Key> = match c {
+            'v' => self.clip.lines().next().unwrap_or("").trim().chars().take(500).map(Key::Char).collect(),
+            _ => {
+                let Some(t) = testo.filter(|_| !segreto) else { return true };
+                self.clip = t;
+                if c == 'x' { vec![Key::Backspace] } else { Vec::new() }
+            }
+        };
+        let mut cx = ctx!(self);
+        for k in tasti {
+            if titolo {
+                self.wins[i].app.cerca_key(&mut cx, k, Mods::NONE);
+            } else {
+                self.wins[i].app.key(&mut cx, k, Mods::NONE);
+            }
+        }
+        self.process_reqs();
+        true
     }
 
     /// Bordo sotto il puntatore: bit 1 sinistra, 2 destra, 4 alto, 8 basso (presa larga 2u, q016).
@@ -3283,6 +3435,14 @@ impl Desk {
 
     /// La riga salita del foglio `i` (solo tutta su) e lo scarto verso il suo posto nell'area
     /// dell'app, per darle il clic.
+    /// La casella di Cerca del foglio `i` prende o lascia i tasti; l'app lo sa (`App::cerca_su`).
+    fn cerca_su(&mut self, i: usize, su: bool) {
+        if self.wins[i].cerca != su {
+            self.wins[i].cerca = su;
+            self.wins[i].app.cerca_su(su);
+        }
+    }
+
     fn riga_alta(&self, i: usize) -> Option<(Rect, (i32, i32))> {
         let (f, hh) = (self.wins[i].frame, self.head_h());
         self.wins[i].unica.filter(|u| u.0 && self.su_e(i).0 == 1024 && !self.wins[i].sopra).map(|(_, _, b, v)| {
@@ -3426,6 +3586,11 @@ impl Desk {
 
     /// Menu della finestra (clic destro sull'intestazione o sulla linguetta, sigillo tenuto): forma,
     /// tavoli, poi Informazioni e Chiudi in fondo come in ogni menu di un oggetto, Termina per ultimo.
+    /// Righe sotto il foglio per l'app `k`: la sua scelta, o quella di base.
+    pub(crate) fn sotto_di(&self, k: AppKind) -> u32 {
+        self.sotto_app.iter().find(|s| s.0 == k).map_or(self.cfg.sotto, |s| s.1 as u32)
+    }
+
     fn window_menu(&self, i: usize) -> Vec<MenuItem> {
         let w = &self.wins[i];
         let mut v = vec![
@@ -3438,6 +3603,7 @@ impl Desk {
             MenuItem::new("Tavolo successivo", "", 25).sym(Sym::Spaces),
         ];
         if w.stack != 0 {
+            v.insert(5, MenuItem::new(if w.fissa { "Libera la scheda" } else { "Fissa la scheda" }, "", FISSA));
             v.insert(5, MenuItem::new("Separa dal fascicolo", "", 29).sym(Sym::Split));
         }
         if self.under(i).is_some() {
@@ -3445,6 +3611,16 @@ impl Desk {
         }
         for s in 0..self.spaces {
             v.push(MenuItem::new(&self.space_name(s), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
+        }
+        // Personalizza la barra: quali verbi nel titolo, quante righe sotto (Ivan 21/12/2026).
+        v.push(MenuItem::sep());
+        let kind = w.app.kind();
+        let verbi: Vec<MenuItem> = w.app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
+        for (k, m) in verbi.iter().enumerate() {
+            v.push(MenuItem::new(&alloc::format!("{} «{}»", crate::lang::tr("Barra"), m.label), "", BARRA_VERBO + k as u16).on(!self.nascosti.contains(&(kind, m.id))));
+        }
+        for (n, l) in ["Barra sotto: nessuna", "Barra sotto: una riga", "Barra sotto: due righe"].into_iter().enumerate() {
+            v.push(MenuItem::new(l, "", BARRA_SOTTO + n as u16).on(self.sotto_di(kind) == n as u32));
         }
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Informazioni", "", 26).sym(Sym::Info));
@@ -3469,6 +3645,16 @@ impl Desk {
         // Telefono a tocco: la striscia in fondo e il bordo sinistro sono dei gesti (`gesto`).
         if self.lineetta() && !matches!(self.overlay, Overlay::Lock | Overlay::Admin) && (y >= self.h - LINEETTA || x < 8 && y > self.th.bar_h) {
             self.drag = Drag::Gesto { x, y, su: y >= self.h - LINEETTA, fermo: self.now };
+            return;
+        }
+        if self.campo_di_sistema().is_some_and(|c| c.sotto(x, y)) && !self.aiuto.asking {
+            let shift = mods.shift;
+            let c = self.campo_di_sistema().unwrap();
+            if c.vista.borrow().canc.contains(x, y) {
+                return self.key(Key::Backspace, ui::TUTTO);
+            }
+            c.premi(x, shift, clicks);
+            self.drag = Drag::Campo { id: 0, x, y };
             return;
         }
         match self.overlay {
@@ -3658,6 +3844,9 @@ impl Desk {
                 self.drag = Drag::Resize { id, edge: e, start: f, mx: x, my: y };
                 return;
             }
+            if self.campo_premi(i, x, y, clicks) {
+                return self.touched(id);
+            }
             // Con il sigillo la barra dei comandi dell'app sta sotto l'intestazione.
             let head = y < f.y + self.head_h();
             if self.slim(i) && y < f.y + SLIM {
@@ -3727,7 +3916,7 @@ impl Desk {
             if y >= f.b() - self.foot_h(i) {
                 return;
             }
-            self.wins[i].cerca = false;
+            self.cerca_su(i, false);
             {
                 let mut cx = ctx!(self);
                 self.wins[i].app.down(&mut cx, x, y, clicks, mods);
@@ -3842,6 +4031,15 @@ impl Desk {
                 if let Some(i) = self.index(id) {
                     let mut cx = ctx!(self);
                     self.wins[i].app.drag(&mut cx, x, y);
+                }
+            }
+            Drag::Campo { id, x: px, y: py } => {
+                let c = match self.index(id) {
+                    Some(i) => self.wins[i].campo_in(px, py),
+                    None => self.campo_di_sistema(),
+                };
+                if let Some(c) = c {
+                    c.trascina(x);
                 }
             }
             Drag::Slider(k, _) => self.control_slider(k, x),
@@ -4156,7 +4354,8 @@ impl Desk {
 
     pub fn key(&mut self, k: Key, m: Mods) {
         self.scene_ok = false;
-        self.ptr_hide = true;
+        // La freccia sparisce mentre si scrive e torna al primo movimento (presentazione: con ogni tasto).
+        self.ptr_hide = self.bare_top() || matches!(k, Key::Char(_)) && !self.mods.cmd() && !self.mods.alt && !m.cmd() && !m.alt;
         // Telefono a tasti, schermata di inizio: il tasto destro è «Rubrica».
         if self.forma == Forma::Tastierino && k == Key::Esc && self.overlay == Overlay::None && self.top_index().is_none() {
             self.open(AppKind::Contacts, None);
@@ -4264,6 +4463,12 @@ impl Desk {
                 return self.toggle_full(self.wins[i].id);
             }
         }
+        if let (Some(i), Key::Char(c), Overlay::None) = (self.top_index(), k, self.overlay) {
+            let c = c.to_ascii_lowercase();
+            if m.cmd() && !m.shift && !m.alt && matches!(c, 'c' | 'x' | 'v') && self.campo_appunti(i, c) {
+                return self.touched(self.wins[i].id);
+            }
+        }
         // Tasti chiesti dall'app attiva (KDE, GNOME): prima l'app, poi il sistema.
         if let Some(i) = self.top_index().filter(|_| self.claims(k, m)) {
             let id = self.wins[i].id;
@@ -4317,7 +4522,8 @@ impl Desk {
         }
         // Scorciatoie globali.
         match k {
-            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Spotlight),
+            // Una ricerca sola (bibbia §7): Super+Spazio apre l'Indice, che cerca scrivendo.
+            Key::Char(' ') if sup && !m.shift => return self.show_overlay(Overlay::Launcher),
             // Super+Tab: Tavoli; Alt+Tab: cambia finestra.
             Key::Tab if sup => return self.show_overlay(Overlay::Mission),
             Key::Tab if m.alt => {
@@ -4388,9 +4594,14 @@ impl Desk {
                 return;
             }
             Overlay::Launcher => {
-                // Indice: ←/→ categoria, ↑/↓ voce, Invio apre, Esc torna indietro; scrivere cerca.
+                // Indice: ←/→ categoria, ↑/↓ voce, Invio apre, Esc toglie le lettere e poi chiude;
+                // scrivere cerca.
                 let n = self.indice_items().len();
                 match k {
+                    Key::Esc if !self.query.text.is_empty() => {
+                        self.query.set("");
+                        self.search_sel = 0;
+                    }
                     Key::Esc => self.overlay = Overlay::None,
                     Key::Enter => {
                         if let Some(&(_, _, _, hit)) = self.indice_items().get(self.search_sel) {
@@ -4472,6 +4683,13 @@ impl Desk {
                     Key::Up if !self.query.text.is_empty() => self.search_sel = self.search_sel.saturating_sub(1),
                     // Senza ricerca le frecce scelgono un foglio, Invio lo porta davanti.
                     Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter => return self.frecce_key(k),
+                    // Le lettere battute in Attività passano all'Indice: la ricerca è una sola.
+                    Key::Char(_) if !m.cmd() => {
+                        self.show_overlay(Overlay::Launcher);
+                        self.query.key(k, m);
+                        self.search_sel = 0;
+                        return;
+                    }
                     _ => {
                         if self.query.key(k, m) {
                             self.search_sel = 0;
@@ -4530,7 +4748,7 @@ impl Desk {
             }
             if cmd && !typing || cmd && matches!(k, Key::Char('w') | Key::Char('q') | Key::Char('n')) {
                 match k {
-                    Key::Char('w') => return self.close(id),
+                    Key::Char('w') => return if self.index(id).is_some_and(|i| self.wins[i].fissa) { self.scene_ok = false } else { self.close(id) },
                     Key::Char('q') => return self.quit(self.wins[i].app.kind()),
                     Key::Char('n') if self.wins[i].app.kind() != AppKind::Files || m.shift == false => {
                         let k2 = self.wins[i].app.kind();
@@ -4558,10 +4776,12 @@ impl Desk {
             }
             // Casella di Cerca del titolo accesa: i tasti vanno lì; Esc (o Tab) la spegne.
             if self.wins[i].cerca && self.wins[i].app.cerca().is_some() {
-                self.wins[i].cerca = !matches!(k, Key::Esc | Key::Tab);
                 if k != Key::Tab {
                     let mut cx = ctx!(self);
                     self.wins[i].app.cerca_key(&mut cx, k, m);
+                }
+                if matches!(k, Key::Esc | Key::Tab) {
+                    self.cerca_su(i, false);
                 }
                 self.process_reqs();
                 return self.touched(id);
@@ -4819,7 +5039,7 @@ impl Desk {
             }
             1000 => self.show_overlay(Overlay::Notifications), // orologio
             1001 => self.show_overlay(Overlay::Control),
-            1002 => self.show_overlay(Overlay::Spotlight),
+            1002 => self.show_overlay(Overlay::Launcher),
             1003 if self.menu_alto() => self.system_screen(), // spegni
             1003 => self.show_overlay(Overlay::Control), // wifi
             // Capsula ambra mentre si registra lo schermo: un clic la ferma.
@@ -4953,7 +5173,7 @@ impl Desk {
     /// lista sta nello schermo; al tocco alte un dito.
     fn menu_passo(&self) -> (i32, i32) {
         let fs = self.th.fs;
-        if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (fs + 12, 11) }
+        if self.ingressi.tocco { (44, 11) } else if self.ingressi.celle { (CH, CH) } else if self.h < 400 { (fs + 6, 7) } else { (crate::stile::riga(&self.th), 11) }
     }
 
     fn menu_layout(&self, p: &mut Painter) -> (Rect, Vec<(Rect, usize)>, usize) {
@@ -5290,14 +5510,38 @@ impl Desk {
                     self.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
                 }
             }
+            BARRA_VERBO..=3007 => {
+                let w = tgt.and_then(|t| self.index(t));
+                if let Some(i) = w {
+                    let kind = self.wins[i].app.kind();
+                    let verbi: Vec<MenuItem> = self.wins[i].app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
+                    if let Some(m) = verbi.get((id - BARRA_VERBO) as usize) {
+                        match self.nascosti.iter().position(|&x| x == (kind, m.id)) {
+                            Some(p) => drop(self.nascosti.remove(p)),
+                            None => self.nascosti.push((kind, m.id)),
+                        }
+                    }
+                }
+            }
+            BARRA_SOTTO..=3012 => {
+                if let Some(k) = tgt.and_then(|t| self.index(t)).map(|i| self.wins[i].app.kind()) {
+                    self.sotto_app.retain(|s| s.0 != k);
+                    self.sotto_app.push((k, (id - BARRA_SOTTO) as u8));
+                }
+            }
             980..=999 => {
                 let apps = self.switch_apps();
                 if let Some(&a) = apps.get((id - 980) as usize) {
                     self.quit(a);
                 }
             }
+            FISSA => {
+                if let Some(i) = tgt.and_then(|t| self.index(t)) {
+                    self.wins[i].fissa ^= true;
+                }
+            }
             950 => {
-                if let Some(o) = self.menu_owner.or(top) {
+                if let Some(o) = self.menu_owner.or(top).filter(|&o| !self.index(o).is_some_and(|i| self.wins[i].fissa)) {
                     self.close(o);
                 }
             }
@@ -6379,15 +6623,29 @@ impl Desk {
         let hour16 = match self.cfg.wallpaper {
             // Nel terminale tinta unita: poche sequenze sulla linea.
             _ if self.ingressi.celle => -1,
-            Wallpaper::Dynamic => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
+            // Senza più la sua foto, lo sfondo Foto torna dinamico.
+            Wallpaper::Dynamic | Wallpaper::Photo => (self.time.hour * 16 + self.time.min * 16 / 60) as i32,
             Wallpaper::Single | Wallpaper::Carousel => 17 * 16 + 8,
             Wallpaper::Solid => -1,
         };
-        let key = hour16 / 8; // si rigenera ogni mezz'ora
+        let foto = self.sfondo.filter(|&f| self.cfg.wallpaper == Wallpaper::Photo && hour16 >= 0 && matches!(self.fs.get(f).map(|n| &n.kind), Some(Kind::Image { .. })));
+        // Si rigenera ogni mezz'ora; la foto (chiave negativa: non va nella cache) quando cambia.
+        let key = foto.map_or(hour16 / 8, |f| -2 - f as i32);
         let stale = !matches!(&self.wall, Some((w, h, k, _)) if *w == self.dw && *h == self.dh && *k == key);
         if stale {
             self.walls_made = self.walls_made.wrapping_add(1);
-            let b = if hour16 < 0 {
+            let b = if let Some(f) = foto {
+                match self.fs.node(f).kind {
+                    Kind::Image { cap, .. } if cap > 0 => self.fs.captures.get(cap as usize - 1).map_or_else(|| Bitmap::new(self.dw, self.dh, 0xFF5D7FA6), |b| b.cover(self.dw, self.dh)),
+                    // Una foto generata si disegna con le sue proporzioni, grande quanto basta a coprire.
+                    Kind::Image { scene, seed, w, h, .. } => {
+                        let (w, h, dw, dh) = (w.max(1) as i64, h.max(1) as i64, self.dw as i64, self.dh as i64);
+                        let (pw, ph) = if w * dh > h * dw { (dh * w / h, dh) } else { (dw, dw * h / w) };
+                        crate::art::photo(scene, seed, pw as i32, ph as i32, 0).cover(self.dw, self.dh)
+                    }
+                    _ => Bitmap::default(),
+                }
+            } else if hour16 < 0 {
                 Bitmap::new(self.dw, self.dh, if self.th.dark { 0xFF1C2433 } else { 0xFF5D7FA6 })
             } else if let Some(gen) = self.wall_gen {
                 let mut b = Bitmap::new(self.dw, self.dh, 0);
@@ -6642,6 +6900,9 @@ impl Desk {
         p.rrect(f, rad, th.window);
         // L'intestazione per prima: decide se la riga degli strumenti sale (barra unica).
         let old = p.clip_to(f);
+        // I campi di testo ricordano dove sono: chi non si ridisegna non prende più clic.
+        self.wins[i].app.cerca_mut().into_iter().for_each(|c| drop(c.vista.take()));
+        self.wins[i].app.campi().into_iter().for_each(|c| drop(c.vista.take()));
         let tip = if seal { self.paint_head(p, i, focus) } else { None };
         let (e, t) = self.su_e(i);
         // Contenuto sotto la barra del titolo, o sotto intestazione e barra dei comandi.
@@ -6703,7 +6964,9 @@ impl Desk {
                 None => content,
             };
             let (oc, fa) = (p.clip_to(content), focus && !self.wins[i].cerca);
+            p.dietro = !focus;
             self.wins[i].app.draw(&mut cx, p, area, fa);
+            p.dietro = false;
             p.restore(oc);
             // Le voci con le misure vere (al primo disegno l'app non le aveva ancora), per il clic.
             let w = &mut self.wins[i];
@@ -7516,7 +7779,7 @@ impl Desk {
         if self.menu_veil {
             p.fill(Rect::new(0, 0, self.w, self.h), fade(th.window, 230));
         }
-        self.paper(p, r, 8);
+        self.paper(p, r, th.radius);
         let old = p.clip_to(r.inset(2));
         // Il primo verbo di un oggetto («Apri») è quello del doppio clic: in grassetto, come sempre.
         let lb = rows.len() - nb;
@@ -7539,9 +7802,9 @@ impl Desk {
             let fg = if !it.enabled { th.text3 } else if hot { rgb(0xFFFFFF) } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
-                p.rrect(rr, 6, th.accent);
+                p.rrect(rr, rr.h / 2, th.accent);
             } else if aperta && it.id == APRI_CON {
-                p.rrect(rr, 6, th.sel_soft);
+                p.rrect(rr, rr.h / 2, th.sel_soft);
             }
             // Fila di segni (come Windows 11): il nome e il tasto compaiono sopra il menu.
             if k >= lb {
@@ -7581,7 +7844,7 @@ impl Desk {
         let Some((r, v)) = self.accanto_layout(p) else { return };
         let (th, sempre) = (self.th, self.accanto.as_ref().is_some_and(|a| a.sempre));
         let apps = self.accanto.as_ref().map_or(Vec::new(), |a| a.apps.clone());
-        self.paper(p, r, 8);
+        self.paper(p, r, th.radius);
         let n = apps.len();
         p.fill(Rect::new(r.x + 16, (v[n - 1].b() + v[n].y) / 2, r.w - 32, 1), th.sep);
         let bianco = rgb(0xFFFFFF);
@@ -7590,7 +7853,7 @@ impl Desk {
             let fg = if hot { bianco } else { th.text };
             let y = rr.y + (rr.h - th.fs * 5 / 4) / 2;
             if hot {
-                p.rrect(rr, 6, th.accent);
+                p.rrect(rr, rr.h / 2, th.accent);
             }
             let s = tessera_accanto(rr.h);
             let tx = rr.x + if s > 0 { s + 16 } else { 22 };
@@ -8012,23 +8275,26 @@ impl Desk {
     /// Il lettore ha ancora voce da far uscire (il kernel accende la scheda audio solo allora), più
     /// 0,2 s di silenzio: una scheda che si ferma subito perde l'ultimo pezzo della frase.
     pub fn voce_attiva(&self) -> bool {
-        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200
+        !self.parla.is_empty() && self.parla_pos / 3 < self.parla.len() + 3200 || !self.media.sound.is_empty()
     }
 
     /// La frase è nuova e non ha ancora dato campioni: quella di prima, se suona ancora, si butta.
     pub fn voce_da_capo(&self) -> bool {
-        self.parla_pos == 0
+        !self.parla.is_empty() && self.parla_pos == 0
     }
 
     /// Riempie coppie L,R a 48 kHz con la voce del lettore (16 kHz, tra un campione e l'altro una
-    /// retta: niente fruscio metallico), al volume del sistema; dopo la frase, silenzio.
+    /// retta: niente fruscio metallico) più il suono delle app, al volume del sistema.
     pub fn voce_pcm(&mut self, out: &mut [i16]) {
         let vol = self.media.volume.clamp(0, 1000);
         let at = |i: usize| self.parla.get(i).map_or(0, |&x| x as i32);
         for lr in out.chunks_mut(2) {
             let (i, k) = (self.parla_pos / 3, (self.parla_pos % 3) as i32);
             let v = (at(i) * (3 - k) + at(i + 1) * k) / 3;
-            lr.fill((v * vol / 1000) as i16);
+            for x in lr {
+                let app = self.media.sound.pop_front().unwrap_or(0) as i32;
+                *x = ((v + app).clamp(-32768, 32767) * vol / 1000) as i16;
+            }
             self.parla_pos += 1;
         }
     }
@@ -8070,11 +8336,7 @@ impl Desk {
         }
         let cells = self.switcher_cells();
         let r = Rect::new(cells[0].x - 12, cells[0].y - 12, cells.last().unwrap().r() - cells[0].x + 24, cells[0].h + 24 + th.fs + 8);
-        if self.cfg.switcher == Switcher::Thumbnails {
-            self.panel(p, r, 18);
-        } else {
-            self.panel(p, r, 18);
-        }
+        self.panel(p, r, 18);
         for (i, (a, c)) in apps.iter().zip(cells.iter()).enumerate() {
             if i == self.switch_sel {
                 p.rrect(c.inset(2), 12, if th.dark { rgba(0xFFFFFF, 40) } else { rgba(0, 30) });
@@ -8127,7 +8389,7 @@ impl Desk {
         let full = Rect::new(0, 0, self.w, self.h);
         p.frost(full, 0, rgba(if th.dark { 0x101014 } else { 0x2A2F3A }, 90));
         let sr = Rect::new(self.w / 2 - 120, th.bar_h + 30.min(self.h / 12), 240, 28);
-        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), self.lp_open.is_none(), "Cerca", &th);
+        ui::search_field(p, &mut self.icons, sr, &self.query, self.lp_open.is_none(), "Cerca", "", (self.mx, self.my), &th);
         let nb = self.lp_new_folder_btn();
         p.circle(nb.cx(), nb.cy(), nb.w / 2, rgba(0xFFFFFF, if nb.contains(self.mx, self.my) { 90 } else { 50 }));
         draw_sym(p, &mut self.icons, Sym::Folder, nb.inset(7), rgb(0xFFFFFF));
@@ -8382,7 +8644,7 @@ impl Desk {
     /// Disegna il puntatore in pixel del dispositivo. Ritorna il rettangolo toccato.
     pub fn draw_pointer(&mut self, buf: &mut [u32], stride: usize) -> Rect {
         // Solo tocco o pad: nessuna freccia; in presentazione sparisce coi tasti, torna col mouse.
-        if !self.ingressi.puntatore || self.ptr_hide && self.bare_top() {
+        if !self.ingressi.puntatore || self.ptr_hide {
             return Rect::default();
         }
         let s = self.scale;
@@ -8418,9 +8680,9 @@ impl Desk {
         match self.cursor {
             Cursor::Text => {
                 let pts = [(-1.0, -9.0), (1.0, -9.0), (1.0, 9.0), (-1.0, 9.0)];
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
-                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], rgb(0x111111), rgb(0xFFFFFF));
-                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, -10.0), (4.0, -10.0), (4.0, -8.0), (-4.0, -8.0)], PUNTATORE, rgb(0xFFFFFF));
+                draw(&mut p, &[(-4.0, 8.0), (4.0, 8.0), (4.0, 10.0), (-4.0, 10.0)], PUNTATORE, rgb(0xFFFFFF));
             }
             Cursor::ResizeH | Cursor::ResizeV | Cursor::ResizeD1 | Cursor::ResizeD2 => {
                 let base: [(f32, f32); 10] = [(-10.0, 0.0), (-5.0, -5.0), (-5.0, -1.5), (5.0, -1.5), (5.0, -5.0), (10.0, 0.0), (5.0, 5.0), (5.0, 1.5), (-5.0, 1.5), (-5.0, 5.0)];
@@ -8431,13 +8693,29 @@ impl Desk {
                     _ => (0.707, -0.707),
                 };
                 let pts: Vec<(f32, f32)> = base.iter().map(|(a, b)| (a * c - b * s2, a * s2 + b * c)).collect();
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+            }
+            Cursor::Hand => {
+                // Collegamento (scelta di Ivan): la freccia col tondo di luce e la catena bianca.
+                let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
+                let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
+                draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
+                let (cx, cy) = pt(15.0, 19.0);
+                p.circle(cx as i32, cy as i32, (7.2 * k) as i32, rgb(0xFFFFFF));
+                p.circle(cx as i32, cy as i32, (5.8 * k) as i32, self.th.accent);
+                // La catena: due maglie inclinate, bianche.
+                let m = |a: f32, b: f32| (15.0 + a, 19.0 + b);
+                for (c, d) in [(-2.3f32, 2.3f32), (2.3, -2.3)] {
+                    let pts: Vec<(f32, f32)> = [(-1.5f32, -0.9f32), (1.5, -0.9), (1.5, 0.9), (-1.5, 0.9)].iter().map(|&(a, b)| m(c + (a - b) * 0.707, d - (a + b) * 0.707)).collect();
+                    draw(&mut p, &pts, rgb(0xFFFFFF), rgb(0xFFFFFF));
+                }
             }
             _ => {
                 let pts = [(0.0, 0.0), (0.0, 17.0), (4.2, 13.0), (7.0, 19.5), (9.6, 18.4), (6.9, 12.2), (12.5, 12.2)];
                 let sh: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (a + 1.0, b + 1.5)).collect();
                 draw(&mut p, &sh, rgba(0, 50), rgba(0, 0));
-                draw(&mut p, &pts, rgb(0x111111), rgb(0xFFFFFF));
+                draw(&mut p, &pts, PUNTATORE, rgb(0xFFFFFF));
             }
         }
         let r = (24.0 * k) as i32 + 4;
@@ -8689,41 +8967,45 @@ impl Desk {
         let r = r0.offset(0, dy);
         let old = p.opacity;
         p.opacity = (t * 255 / 1024).clamp(0, 255) as u32;
-        self.panel(p, r, 6);
+        self.panel(p, r, 14);
         let sr = Rect::new(r.x + 12, r.y + 10, r.w - 24, 30);
-        ui::search_field(p, &mut self.icons, sr, &self.query.text.clone(), true, "Cerca app, file e comandi", &th);
+        let x = ui::search_field(p, &mut self.icons, sr, &self.query, true, "Cerca app, file e comandi", "", (self.mx, self.my), &th);
         let searching = !self.query.text.trim().is_empty();
         if !searching {
             for (i, tr) in self.indice_tabs().into_iter().enumerate() {
                 let tr = tr.offset(0, dy);
                 let (label, sym) = INDICE[i];
                 let on = i == self.launcher_cat;
+                // I segmenti del sistema: la scelta è una capsula di luce con segno e parola bianchi.
+                let ink = th.on(th.accent);
                 if on {
-                    p.rrect(tr, 6, th.sel_soft);
-                    p.fill(Rect::new(tr.x + 10, tr.b() - 2, tr.w - 20, 2), th.accent);
+                    p.rrect(tr, 14, th.accent);
                 } else if tr.contains(self.mx, self.my) {
-                    p.rrect(tr, 6, th.hover);
+                    p.rrect(tr, 14, th.hover);
                 }
-                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { th.accent } else { th.text2 });
+                draw_sym(p, &mut self.icons, sym, Rect::new(tr.cx() - 8, tr.y + 5, 16, 16), if on { ink } else { th.text2 });
                 let wt = if on { Weight::Medium } else { Weight::Regular };
                 let lw = p.text_w_ex(th.fs_small, label, crate::text::Face::Ui, wt).min(tr.w - 4);
-                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { th.text } else { th.text2 }, tr.w - 4, wt);
+                p.text_fit(tr.cx() - lw / 2, tr.y + 23, th.fs_small, label, if on { ink } else { th.text2 }, tr.w - 4, wt);
             }
         }
         let items = self.indice_items();
         for (i, rr) in self.indice_rows() {
             let rr = rr.offset(0, dy);
             let (icon, title, sub, _) = &items[i];
-            if i == self.search_sel {
-                p.rrect(rr, 6, th.sel_soft);
+            // La riga scelta, anche cercando: capsula di luce dei menu con le parole bianche.
+            let sel = i == self.search_sel;
+            if sel {
+                p.rrect(rr, rr.h / 2, th.accent);
             } else if rr.contains(self.mx, self.my) {
-                p.rrect(rr, 6, th.hover);
+                p.rrect(rr, rr.h / 2, th.hover);
             }
+            let (c1, c2) = if sel { (th.on(th.accent), th.on(th.accent)) } else { (th.text, th.text2) };
             let k = rr.h - 10;
             let ir = Rect::new(rr.x + 8, rr.y + 5, k, k);
             draw_app(p, &mut self.icons, *icon, ir);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, th.text, rr.r() - ir.r() - 16, Weight::Medium);
-            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, th.text2, rr.r() - ir.r() - 16, Weight::Regular);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 - th.fs - 1, th.fs, title, c1, rr.r() - ir.r() - 16, Weight::Medium);
+            p.text_fit(ir.r() + 10, rr.y + rr.h / 2 + 1, th.fs_small, sub, c2, rr.r() - ir.r() - 16, Weight::Regular);
         }
         if items.is_empty() {
             let msg = if searching { "Nessun risultato" } else { "Nessun foglio recente" };
@@ -8743,6 +9025,9 @@ impl Desk {
                 }
                 draw_sym(p, &mut self.icons, s, br.inset(7), th.text);
             }
+        }
+        if let Some(x) = x.filter(|x| x.contains(self.mx, self.my)) {
+            self.paint_tip(p, (x, fogli::cancella()));
         }
         p.opacity = old;
     }

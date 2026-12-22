@@ -1,7 +1,7 @@
 //! Testo come Kate: lo stesso cuore dell'app isolata (`haiku_testo`, `apps/testocore`), che
 //! disegna a comandi (`iso::paint_cmds`) e dichiara ☰, verbi e riga in fondo (`iso::decl`).
 //! Il lavoro si salva da solo (`App::autosave`); i file in Documenti vanno anche su disco
-//! (`Ctx::office_store`).
+//! (`Ctx::office_store`). Cerca sta nel titolo (`SYS_CERCA`, record 10): resta solo Sostituisci.
 use super::iso;
 use crate::app::*;
 use crate::fs::{Fs, Id, Kind};
@@ -12,12 +12,14 @@ use crate::paint::Painter;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_WHEEL};
+use haiku_testo::{Testo, K_CLICK, K_MENU, K_SHIFT, K_SYS, SYS_CERCA, SYS_WHEEL};
 
 pub struct Editor {
     pub file: Option<Id>,
     pub t: Testo,
     pub dirty: bool,
+    /// L'ultimo salvataggio su disco è fallito: pallino corallo finché non riesce.
+    pub errore: bool,
     /// Codice (`Kind::Code`): lo era il file o lo dice il nome.
     code: bool,
     /// Angolo dell'area, misure mandate, comandi e dichiarazione dell'ultimo disegno.
@@ -35,8 +37,9 @@ impl Editor {
             Some(Kind::Code(t)) => (t.as_str(), true),
             _ => ("", false),
         };
-        let t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
-        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
+        let mut t = Testo::new(text, node.map_or("Senza titolo.txt", |n| &n.name));
+        t.key(K_SYS | SYS_CERCA);
+        let mut e = Editor { file, code: code || t.lang.code(), t, dirty: false, errore: false, at: (0, 0), sent: (Rect::default(), 0), buf: Vec::new(), d: iso::Decl::default() };
         e.sync();
         e
     }
@@ -60,7 +63,8 @@ impl Editor {
             }
         };
         let disk = cx.fs.node(f).parent == cx.fs.docs && cx.fs.node(f).name.ends_with(".txt");
-        if disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true)) {
+        self.errore = disk && cx.office_store.is_some_and(|write| !write(&cx.fs.node(f).name, text.as_bytes(), true));
+        if self.errore {
             cx.reqs.push(Req::Notify { app: AppKind::Editor, title: "Testo".into(), body: "Salvato solo in questa sessione: il disco non risponde.".into() });
         }
         let node = cx.fs.node_mut(f);
@@ -88,6 +92,9 @@ impl Editor {
 }
 
 impl App for Editor {
+    fn stato(&self) -> Stato {
+        if self.errore { Stato::Errore } else { Stato::da(self.file.is_some(), self.dirty) }
+    }
     fn kind(&self) -> AppKind {
         AppKind::Editor
     }
@@ -135,11 +142,22 @@ impl App for Editor {
     fn key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
         // Appunti condivisi con le altre app (docs/analisi-ui-ux.md): dentro e fuori dal cuore.
         self.t.clip_in(cx.clip);
+        let f = self.d.fuoco();
         let r = iso::code(k, m).is_some_and(|c| self.send(c));
         if self.t.clip != *cx.clip {
             *cx.clip = self.t.clip.clone();
         }
+        self.d.segui(f, cx.reqs);
         r
+    }
+    fn cerca(&self) -> Option<(crate::ui::TextField, String)> {
+        self.d.casella()
+    }
+    fn cerca_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) {
+        self.key(cx, k, m);
+    }
+    fn cerca_su(&mut self, su: bool) {
+        self.send(K_SYS | SYS_CERCA | su as u32);
     }
     fn menus(&self, _fs: &Fs) -> Vec<Menu> {
         let mut m = vec![("Archivio", vec![MenuItem::new("Nuovo foglio", "Ctrl N", 800).sym(Sym::Plus)])];
@@ -150,9 +168,11 @@ impl App for Editor {
         if id == 800 {
             cx.reqs.push(Req::Launch(AppKind::Editor));
         } else if let Some(id) = id.checked_sub(iso::APP_IDS) {
+            let f = self.d.fuoco();
             self.t.clip_in(cx.clip);
             self.send(K_MENU | id as u32);
             *cx.clip = self.t.clip.clone();
+            self.d.segui(f, cx.reqs);
         }
     }
     fn autosave(&mut self, cx: &mut Ctx) -> Option<Id> {

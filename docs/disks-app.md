@@ -1,6 +1,6 @@
 # Dischi: app per dischi, partizioni e volumi
 
-Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 11 test verdi; nel kernel x86-64 si apre dalla scrivania (Attività → Sistema, ricerca «dischi», «partizioni»…) o con **F7**, sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-02.
+Stato: `apps/disks/` (crate `haiku-disks`, `no_std` + `alloc`), 16 test d'integrazione verdi; nel kernel x86-64 si apre dalla scrivania (Attività → Sistema, ricerca «dischi», «partizioni»…) o con **F7**, sui dischi veri (IDE, AHCI, NVMe) del file system di sistema. Data: 2026-12-21.
 
 Prende il meglio di **Utility Disco** di Apple:
 - barra laterale dei dispositivi;
@@ -91,12 +91,13 @@ Fatto:
 - **Avvio:**
   - nella nuova scrivania (`haiku-desk`) Dischi è un'app di sistema: Attività → Sistema, oppure ricerca per «dischi», «partizioni», «formatta», «ssd» e simili;
   - F7 la apre da qualunque punto, ma non dalla schermata di blocco né quando l'app davanti usa F7 per sé (pannelli di File e Anteprima, `Desk::claims`);
-  - il kernel la esegue a schermo intero, a piena risoluzione (`x86/kernel/src/diskmode.rs`, `desk.rs`);
-  - F7 o Esc torna alla scrivania.
+  - dal 21/12/2026, nel kernel x86 con la nuova scrivania, è una finestra come le altre (`desk/src/apps/dischi.rs`: la vista sta nella scrivania, il modello resta qui; il kernel le dà i dischi con `dischi::set_host`): larga = isola dei dispositivi e pagina, stretta (PSP, telefono) = elenco poi pagina; F9 la barra, Ctrl+W chiude; vedi `docs/carta-e-luce.md` §6;
+  - lo schermo intero (`x86/kernel/src/diskmode.rs`, F7 o Esc per tornare) resta nella scrivania classica a heap piccolo, nell'installer grafico (`diskmode::disk_list`) e su ARM64.
 - **Comandi:**
   - mouse sui pulsanti, sulla mappa e sulla lista;
   - frecce per le righe, Tab per cambiare disco;
-  - nelle finestre: Invio conferma, Esc annulla, frecce cambiano la taglia, tastiera per i nomi.
+  - nelle finestre: Invio conferma, Esc annulla, frecce cambiano la taglia, tastiera per i nomi;
+  - solo nella finestra della scrivania: Ctrl+N nuova partizione, Canc elimina, Ctrl+Z annulla l'ultima, Ctrl+Invio applica; nei dialoghi Su, Giù e Tab passano da una riga all'altra.
 - **Dischi:** sono gli stessi dispositivi del file system di sistema (`kfs::disks()`), condivisi e non copiati, con il modello da IDENTIFY e il bus.
 - **Protezioni del pool di sistema montato:**
   - le sue partizioni sono protette: niente eliminazione, formattazione, cambio di tipo o ridimensionamento;
@@ -106,7 +107,25 @@ Fatto:
 Prossimi passi:
 
 1. Volumi montati: montaggio e smontaggio dei volumi Kintsugi e FAT32 nel file manager; espulsione sicura delle chiavette.
-2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi. Fatto: motore dei calcoli (`apps/disks/src/pool.rs`: protezione per volume, capacità utile, dischi sopportabili, salute) e vista **Pool** (pulsante Pool: dischi del pool, volumi con protezione, nuovo volume con Nessuna / Copia doppia / Copia tripla / Parità 1-3; schermate `design/screens/disks/pool_*`). Nel kernel x86-64 legge il pool vero (`kfs::pool_info`) e crea i volumi (`kfs::create_volume`). Mancano: sostituzione di un disco guasto, disco di scorta, scrub programmato, SMART, cambio di protezione su un volume esistente. Per il Server: volumi con protezione, disco di scorta, scrub programmato, SMART.
+2. Pool su più dischi: vista del pool (mirror, RAID, tiering) con aggiunta, rimozione e sostituzione dei dischi, usando le funzioni già pronte di Kintsugi. Fatto: motore dei calcoli (`apps/disks/src/pool.rs`: protezione per volume, capacità utile, dischi sopportabili, salute) e vista **Pool** (pulsante Pool: dischi del pool, volumi con protezione, nuovo volume con Nessuna / Copia doppia / Copia tripla / Parità 1-3; schermate `design/screens/disks/pool_*`). Nel kernel x86-64 legge il pool vero (`kfs::pool_info`) e crea i volumi (`kfs::create_volume`).
+   Fatto anche: **dischi del pool a caldo dalla vista Pool**.
+   - «Aggiungi un disco»: sceglie una partizione vuota (formato «Nessuno») di un altro disco. La partizione diventa di tipo Kintsugi ed entra nel pool (`PoolReq::AddDisk` → `kfs::add_disk`), poi resta protetta.
+   - «Togli dal pool»: toglie il disco scelto nell'elenco; i suoi dati passano prima sugli altri (`PoolReq::RemoveDisk` → `kfs::remove_disk`), poi la partizione torna libera. L'ultimo disco non si toglie.
+   - «Verifica»: scrub con riparazione dalle copie e TRIM dello spazio libero (`PoolReq::Check` → `kfs::check`).
+
+   Provato nel kernel vero in QEMU, col mouse:
+   - pool su NVMe allargato a una partizione SATA (da 256 a 406 MB);
+   - verifica senza errori;
+   - NVMe tolto, con i dati passati sul SATA;
+   - dopo il riavvio il pool si rimonta dal SATA e l'NVMe è di nuovo libero.
+
+   Schermate: `design/screens/disks/qemu_pool_*`. Ogni disco va al posto scritto nel suo superblocco (`kintsugi::part::slot`), qualunque sia l'ordine in cui il kernel lo trova.
+
+   Verifica programmata: il kernel rifà da solo verifica e TRIM ogni 7 giorni, dopo 2 minuti senza input (`kfs::housekeeping`, data in `/sistema/ultima-verifica`); il tiering SSD/HDD gira ogni minuto a sistema fermo.
+
+   Disco mancante: la pagina del pool lo sceglie da sola e il pulsante diventa «Sostituisci il disco»; si propongono solo partizioni vuote abbastanza grandi. «Protezione» cambia copie o parità di un volume esistente, file già scritti compresi; con un disco mancante è spento. Lo spazio utile tiene conto dei dischi di misure diverse (90 + 60 MB a specchio: 60 MB). Prova: `x86/scripts/test-kfs-sostituisci.sh`.
+
+   Mancano: guasto di un disco a sistema acceso, disco di scorta, SMART. Per il Server: volumi con protezione, disco di scorta, SMART.
 3. Altri formati: exFAT in scrittura, salute SMART (NVMe log page 02h, ATA SMART), immagini disco, clonazione.
 
 ## Limiti
@@ -114,4 +133,4 @@ Prossimi passi:
 - Ridimensiona solo Kintsugi. FAT32, NTFS, ext4 e gli altri si vedono e si possono eliminare o formattare, non ridimensionare.
 - Solo tabelle GPT: un disco MBR si vede come "non inizializzato" e si può solo inizializzare.
 - Un pool Kintsugi su più dischi non si ridimensiona da questa vista.
-- Il disco di avvio (IDE master) non compare: lo gestisce ancora il vecchio caricatore.
+- Il disco di avvio (IDE master fuori dalla chiavetta live) compare in **sola lettura**: nessuno strumento che scrive, primo soccorso solo di controllo, mai nel pool né tra i dischi dell'installer (`design/screens/disks/qemu_disco_avvio_1280x800.png`). Lo gestisce ancora il vecchio caricatore.

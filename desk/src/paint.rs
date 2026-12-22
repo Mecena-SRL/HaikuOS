@@ -50,6 +50,19 @@ impl Bitmap {
         out
     }
 
+    /// Riempie `w`×`h` senza deformare: ritaglio al centro con quelle proporzioni, poi ridotto o ingrandito.
+    pub fn cover(&self, w: i32, h: i32) -> Bitmap {
+        let (w, h) = (w.max(1), h.max(1));
+        let (cw, ch) = if self.w as i64 * h as i64 > self.h as i64 * w as i64 { (self.h * w / h, self.h) } else { (self.w, self.w * h / w) };
+        let (x0, y0) = ((self.w - cw) / 2, (self.h - ch) / 2);
+        let mut c = Bitmap::new(cw.max(1), ch.max(1), 0);
+        for y in 0..c.h {
+            let s = ((y + y0) * self.w + x0) as usize;
+            c.px[(y * c.w) as usize..][..c.w as usize].copy_from_slice(&self.px[s..s + c.w as usize]);
+        }
+        c.downscale(w, h)
+    }
+
     /// Ricampionamento bilineare.
     pub fn resample(&self, w: i32, h: i32) -> Bitmap {
         let mut out = Bitmap::new(w, h, 0);
@@ -89,6 +102,8 @@ pub struct Painter<'a> {
     pub oy: i32,
     /// Opacità globale 0..=255 (dissolvenze).
     pub opacity: u32,
+    /// Il foglio che si disegna sta dietro: le righe scelte sono morbide (`ui::riga`).
+    pub dietro: bool,
     /// Destinazione con alfa (cache di icone): composizione completa.
     pub alpha_dst: bool,
     /// Inclinazione del testo (corsivo sintetico) in 1/1000: 0 = dritto, 200 = circa 11°.
@@ -98,7 +113,7 @@ pub struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     pub fn new(buf: &'a mut [u32], w: i32, h: i32, stride: usize, s: i32, fonts: Option<&'a mut Fonts>) -> Painter<'a> {
-        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, alpha_dst: false, slant: 0, fonts }
+        Painter { buf, stride, w, h, clip: Rect::new(0, 0, w, h), s, ox: 0, oy: 0, opacity: 255, dietro: false, alpha_dst: false, slant: 0, fonts }
     }
 
     // ---- trasformazione ----

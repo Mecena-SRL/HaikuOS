@@ -25,6 +25,7 @@ pub(crate) mod prelude {
 }
 
 pub mod app;
+pub mod demo;
 pub mod draw;
 pub mod fat32;
 pub mod gpt;

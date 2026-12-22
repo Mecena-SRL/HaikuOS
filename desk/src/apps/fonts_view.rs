@@ -10,6 +10,7 @@ use crate::input::{Key, Mods};
 use crate::lang::{say, tr};
 use crate::paint::Painter;
 use crate::text::{Face, Weight};
+use crate::lato::{El, Lato, Segno, Voce};
 use crate::ui;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -61,7 +62,7 @@ pub struct FontsView {
     scroll: i32,
     total: i32,
     view: i32,
-    lscroll: i32,
+    barra: Lato,
     /// La famiglia scelta va resa visibile nell'elenco al prossimo disegno.
     reveal: bool,
     wide: bool,
@@ -72,7 +73,7 @@ pub struct FontsView {
 
 impl FontsView {
     pub fn new() -> FontsView {
-        FontsView { sel: 0, size: NORMAL_SIZE, test: String::new(), scroll: 0, total: 0, view: 0, lscroll: 0, reveal: false, wide: true, list: Rect::new(0, 0, 0, 0), hits: Hits::default(), said: None }
+        FontsView { sel: 0, size: NORMAL_SIZE, test: String::new(), scroll: 0, total: 0, view: 0, barra: Lato::default(), reveal: false, wide: true, list: Rect::new(0, 0, 0, 0), hits: Hits::default(), said: None }
     }
 
     fn pick(&mut self, i: usize) {
@@ -143,33 +144,22 @@ impl App for FontsView {
         let th = *cx.th;
         self.hits.clear();
         self.view = r.h;
-        self.wide = r.w >= 520;
+        self.wide = crate::stile::lato_a_fianco(r.w);
         let det = if self.wide {
             let (l, d) = r.split_left(ui::LATO);
             // Elenco nell'isola di sistema: ogni nome col suo disegno, sotto a che serve.
-            let l = ui::isola(p, l, &th);
+            let l = self.barra.isola(p, l, &th);
             self.list = l;
-            let total = ROW_H * FAMS.len() as i32 + 16;
             if self.reveal {
-                let (a, b) = (6 + self.sel as i32 * ROW_H, 6 + (self.sel as i32 + 1) * ROW_H);
-                self.lscroll = self.lscroll.clamp(b - l.h, a);
+                self.barra.mostra = Some(self.sel as u16);
                 self.reveal = false;
             }
-            self.lscroll = self.lscroll.clamp(0, (total - l.h).max(0));
-            let old = p.clip_to(l);
-            for (i, f) in FAMS.iter().enumerate() {
-                let row = Rect::new(l.x + 6, l.y + 6 + i as i32 * ROW_H - self.lscroll, l.w - 12, ROW_H - 4);
-                let fg = ui::riga(p, row, i == self.sel, false, &th);
-                p.fit_raw(row.x + 12, row.y + 7, th.fs + 3, f.name, fg, row.w - 20, f.face, Weight::Regular);
-                p.text_fit(row.x + 12, row.y + 9 + th.fs + 5, th.fs_small, f.role, if i == self.sel { fg } else { th.text2 }, row.w - 20, Weight::Regular);
-                if row.b() > l.y && row.y < l.b() {
-                    self.hits.area(row, i as u16);
-                }
-            }
-            p.restore(old);
+            let els: Vec<El> = FAMS.iter().enumerate().map(|(i, f)| El::Voce(Voce::new(i as u16, Segno::No, f.name, i == self.sel).sotto(f.role.into(), false).carattere(f.face, th.fs + 3))).collect();
+            self.barra.righe(cx, p, l.y + 6, &els);
             d
         } else {
             self.list = Rect::new(0, 0, 0, 0);
+            self.barra.togli();
             r
         };
         let top = det.y + if self.wide { 0 } else { BAR_H };
@@ -281,7 +271,7 @@ impl App for FontsView {
         }
     }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
-        match self.hits.at(x, y) {
+        match self.hits.at(x, y).or(self.barra.hit(x, y)) {
             Some(i) if (i as usize) < FAMS.len() => self.pick(i as usize),
             Some(PREV) => self.pick(self.sel.saturating_sub(1)),
             Some(NEXT) => self.pick(self.sel + 1),
@@ -291,9 +281,7 @@ impl App for FontsView {
         }
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
-        if self.list.contains(x, y) {
-            self.lscroll = (self.lscroll - d * 16).max(0);
-        } else {
+        if !self.barra.wheel(x, y, d) {
             self.scroll = (self.scroll - d * 16).clamp(0, (self.total - self.view).max(0));
         }
     }

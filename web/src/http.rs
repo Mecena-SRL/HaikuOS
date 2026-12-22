@@ -3,13 +3,15 @@
 //! - Richieste: serializzazione con `Host`, `Accept-Encoding`, `Connection: keep-alive`.
 //! - Risposte: parser incrementale (byte per byte va bene), `Content-Length`, `chunked` con
 //!   trailer, corpo fino a chiusura, risposte senza corpo (HEAD, 1xx, 204, 304), salto delle 1xx.
-//! - Decodifica `gzip`/`deflate` tramite [`crate::inflate`].
+//! - Decodifica `gzip`/`deflate` tramite [`crate::inflate`], `br` tramite [`crate::brotli`].
 //! - Keep-alive: una connessione riusabile per origine; si riprova una volta se il server l'ha chiusa.
 //! - Redirect 301/302/303/307/308 fino a [`MAX_REDIRECTS`], con metodo cambiato in GET dove previsto.
 //! - Sicurezza: ogni risposta dice se tutta la catena era cifrata (`secure`) e se c'è stato un
 //!   declassamento https→http (`downgraded`). La verifica dei certificati spetta al connettore TLS.
 //!
-//! Mancano: cookie, cache, HTTP/2 e 3, pipelining, proxy, autenticazione, `br`/`zstd`.
+//! HTTP/2 con [`crate::h2`] quando il TLS ha negoziato `h2` (ALPN, [`Stream::alpn`]).
+//!
+//! Mancano: HTTP/3, pipelining, proxy, autenticazione, `zstd`.
 
 use crate::inflate;
 use crate::url::Url;
@@ -41,6 +43,8 @@ pub enum HttpError {
     TooManyRedirects,
     BadRedirect,
     Decode(inflate::InflateError),
+    /// Corpo `br` non valido.
+    Brotli(&'static str),
     UnsupportedEncoding(String),
 }
 
@@ -90,25 +94,21 @@ impl Request {
         Self { method: String::from("GET"), url, headers: Headers::default(), body: Vec::new() }
     }
 
-    /// Byte da scrivere sul trasporto.
-    pub fn serialize(&self) -> Vec<u8> {
-        let mut s = String::new();
-        s.push_str(&self.method);
-        s.push(' ');
-        s.push_str(&self.url.request_target());
-        s.push_str(" HTTP/1.1\r\n");
+    /// Intestazioni come partono davvero: quelle della richiesta più i valori di base.
+    pub fn full_headers(&self) -> Headers {
         let mut h = self.headers.clone();
         if h.get("host").is_none() {
             h.0.insert(0, (String::from("Host"), self.url.authority()));
         }
         if h.get("user-agent").is_none() {
-            h.set("User-Agent", "HaikuOS-Web/0.1");
+            h.set("User-Agent", "Mozilla/5.0 (X11; HaikuOS x86_64) HaikuOS-Web/0.2");
         }
         if h.get("accept").is_none() {
-            h.set("Accept", "text/html,text/css,*/*;q=0.8");
+            h.set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+            h.set("Accept-Language", "it-IT,it;q=0.9,en;q=0.8");
         }
         if h.get("accept-encoding").is_none() {
-            h.set("Accept-Encoding", "gzip, deflate");
+            h.set("Accept-Encoding", "gzip, deflate, br");
         }
         if h.get("connection").is_none() {
             h.set("Connection", "keep-alive");
@@ -116,7 +116,17 @@ impl Request {
         if !self.body.is_empty() || matches!(self.method.as_str(), "POST" | "PUT") {
             h.set("Content-Length", &self.body.len().to_string());
         }
-        for (n, v) in &h.0 {
+        h
+    }
+
+    /// Byte da scrivere sul trasporto.
+    pub fn serialize(&self) -> Vec<u8> {
+        let mut s = String::new();
+        s.push_str(&self.method);
+        s.push(' ');
+        s.push_str(&self.url.request_target());
+        s.push_str(" HTTP/1.1\r\n");
+        for (n, v) in &self.full_headers().0 {
             s.push_str(n);
             s.push_str(": ");
             s.push_str(v);
@@ -439,6 +449,7 @@ pub fn decode_body(headers: &Headers, body: Vec<u8>) -> Result<Vec<u8>, HttpErro
                 Ok(d) => d,
                 Err(_) => inflate::inflate_raw(&data, MAX_BODY_BYTES).map_err(HttpError::Decode)?.0,
             },
+            "br" => crate::brotli::decompress(&data, MAX_BODY_BYTES).map_err(HttpError::Brotli)?,
             other => return Err(HttpError::UnsupportedEncoding(other.to_string())),
         };
     }
@@ -453,6 +464,28 @@ pub trait Stream {
     fn write_all(&mut self, data: &[u8]) -> Result<(), HttpError>;
     /// 0 = chiusura ordinata.
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, HttpError>;
+    /// Protocollo negoziato con ALPN (`b"h2"` per HTTP/2). Chi avvolge un flusso lo deve inoltrare.
+    fn alpn(&self) -> Option<&[u8]> {
+        None
+    }
+}
+
+static TRACE: core::sync::atomic::AtomicPtr<()> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Riga di diagnostica per ogni risposta finale (`web: h2 br 12345 byte URL`), per il seriale.
+pub fn set_trace(f: fn(&str)) {
+    TRACE.store(f as *mut (), core::sync::atomic::Ordering::Relaxed);
+}
+
+fn trace(r: &Response, enc: &str, raw: usize) {
+    let p = TRACE.load(core::sync::atomic::Ordering::Relaxed);
+    if !p.is_null() {
+        // SAFETY: `p` arriva solo da `set_trace`, che vi scrive un `fn(&str)`.
+        let f: fn(&str) = unsafe { core::mem::transmute::<*mut (), fn(&str)>(p) };
+        let v = if r.version.0 == 2 { "h2" } else { "http/1.1" };
+        let e = if enc.is_empty() { "identity" } else { enc };
+        f(&alloc::format!("web: {v} {e} {raw}->{} byte {} {}\n", r.body.len(), r.status, r.url.as_string()));
+    }
 }
 
 /// Apre connessioni. `tls == true` per https: il connettore deve verificare catena e nome host
@@ -472,6 +505,8 @@ struct Pooled {
     stream: Box<dyn Stream>,
     /// Byte già letti oltre la risposta precedente.
     leftover: Vec<u8>,
+    /// Stato HTTP/2 se il TLS ha negoziato `h2`.
+    h2: Option<crate::h2::Conn>,
 }
 
 /// Client con una connessione keep-alive per origine.
@@ -620,6 +655,8 @@ impl<C: Connector> Client<C> {
                     continue;
                 }
             }
+            let raw = p.body.len();
+            let enc = p.headers.get("content-encoding").unwrap_or("").to_string();
             let body = decode_body(&p.headers, p.body)?;
             let resp = Response {
                 status,
@@ -632,6 +669,7 @@ impl<C: Connector> Client<C> {
                 downgraded,
                 redirects,
             };
+            trace(&resp, &enc, raw);
             if req.method == "GET" && !downgraded {
                 if let Some(c) = self.cache.as_mut() {
                     c.store(&resp, now);
@@ -653,7 +691,7 @@ impl<C: Connector> Client<C> {
         // e non abbiamo ricevuto nulla, si riprova una volta con una connessione nuova.
         if let Some(i) = self.pool.iter().position(|p| p.key == key) {
             let conn = self.pool.swap_remove(i);
-            match self.run(conn, &bytes, head) {
+            match self.run(conn, req, &bytes, head) {
                 Ok(r) => return Ok(r),
                 Err((HttpError::UnexpectedEof | HttpError::Transport(_), false)) => {}
                 Err((e, _)) => return Err(e),
@@ -665,12 +703,24 @@ impl<C: Connector> Client<C> {
         };
         let stream = self.connector.connect_via(self.route, &host_for_connect, port, tls)?;
         self.connections_opened += 1;
-        let conn = Pooled { key, stream, leftover: Vec::new() };
-        self.run(conn, &bytes, head).map_err(|(e, _)| e)
+        let mut conn = Pooled { key, stream, leftover: Vec::new(), h2: None };
+        if tls && conn.stream.alpn() == Some(b"h2") {
+            conn.h2 = Some(crate::h2::Conn::start(&mut *conn.stream)?);
+        }
+        self.run(conn, req, &bytes, head).map_err(|(e, _)| e)
     }
 
     /// Errore con `true` se si erano già ricevuti byte della risposta (non si può riprovare).
-    fn run(&mut self, mut conn: Pooled, bytes: &[u8], head: bool) -> Result<ResponseParser, (HttpError, bool)> {
+    fn run(&mut self, mut conn: Pooled, req: &Request, bytes: &[u8], head: bool) -> Result<ResponseParser, (HttpError, bool)> {
+        if let Some(h) = conn.h2.as_mut() {
+            let (status, headers, body) = h.request(&mut *conn.stream, req, head)?;
+            if h.alive {
+                self.pool.push(conn);
+            }
+            let mut p = ResponseParser::new(head);
+            (p.status, p.version, p.headers, p.body, p.phase) = (status, (2, 0), headers, body, Phase::Done);
+            return Ok(p);
+        }
         conn.stream.write_all(bytes).map_err(|e| (e, false))?;
         let mut p = ResponseParser::new(head);
         let mut got_any = false;
@@ -819,7 +869,7 @@ mod tests {
         r.headers.set("X-Test", "1");
         let s = String::from_utf8(r.serialize()).unwrap();
         assert!(s.starts_with("GET /a%20b?q=1 HTTP/1.1\r\nHost: example.com:8080\r\n"), "{s}");
-        assert!(s.contains("Accept-Encoding: gzip, deflate\r\n"));
+        assert!(s.contains("Accept-Encoding: gzip, deflate, br\r\n"));
         assert!(s.contains("X-Test: 1\r\n"));
         assert!(s.ends_with("\r\n\r\n"));
     }
@@ -977,7 +1027,19 @@ mod tests {
         assert!(!r.secure);
         let w2 = world(&[("a.test:80", &[b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: 1\r\n\r\nx"])]);
         let e = Client::new(Fake(w2)).get(&Url::parse("http://a.test/").unwrap()).unwrap_err();
-        assert_eq!(e, HttpError::UnsupportedEncoding("br".into()));
+        assert!(matches!(e, HttpError::Brotli(_)), "{e:?}");
+        let br: &[u8] = &[
+            0x1b, 0x18, 0x00, 0xf8, 0x8d, 0x94, 0x6e, 0xde, 0xb4, 0x1a, 0x4b, 0x6b, 0x05, 0x90, 0xb0, 0x37, 0xa5,
+            0xc8, 0x3a, 0x51, 0xc0, 0x6c, 0x01,
+        ];
+        let mut resp = format!("HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {}\r\n\r\n", br.len()).into_bytes();
+        resp.extend_from_slice(br);
+        let w3 = world(&[("a.test:80", &[&resp])]);
+        let r = Client::new(Fake(w3)).get(&Url::parse("http://a.test/").unwrap()).unwrap();
+        assert_eq!(r.body, b"ciao ciao ciao ciao ciao\n");
+        let w4 = world(&[("a.test:80", &[b"HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 1\r\n\r\nx"])]);
+        let e = Client::new(Fake(w4)).get(&Url::parse("http://a.test/").unwrap()).unwrap_err();
+        assert_eq!(e, HttpError::UnsupportedEncoding("zstd".into()));
     }
 
     #[test]

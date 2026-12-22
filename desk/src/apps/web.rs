@@ -193,20 +193,17 @@ enum View {
     Page,
 }
 
-/// Barra degli indirizzi: testo, in scrittura, tutto scelto, suggerimenti (indirizzo, nome,
+/// Barra degli indirizzi: testo, in scrittura, suggerimenti (indirizzo, nome,
 /// segnalibro) e misure dell'ultimo disegno.
 #[derive(Default)]
 struct Bar {
     text: TextField,
     on: bool,
-    all: bool,
     sugg: Vec<(String, String, bool)>,
     pick: Option<usize>,
     r: Rect,
     star: Rect,
     rows: Vec<Rect>,
-    x: i32,
-    stops: Vec<i32>,
     /// Zona dell'intestazione avuta dal sistema in questo fotogramma, ‹ › ↻ e ultimo fuoco.
     head: Rect,
     nav: [Rect; 3],
@@ -253,8 +250,12 @@ pub struct Web {
     /// Pagina disegnata una volta in pixel del dispositivo, con la firma (generazione,
     /// scorrimento, misure): si ridisegna solo se cambia.
     shot: Bitmap,
-    sig: (u32, u32, i32, i32),
+    sig: (u32, u32, i32, i32, u32),
     gen: u32,
+    /// Animazioni CSS: generazione della pagina vista, inizio (ms) e tempo disegnato.
+    anim: (u32, u32, f32),
+    /// Video: ultimo istante del tick (ms) e fotogrammi mostrati (entra nella firma del disegno).
+    vid: (u32, u32),
     /// Misure, zoom e testo del sistema dell'ultima impaginazione.
     vp: (i32, i32, usize, i32),
     zoom: usize,
@@ -293,6 +294,9 @@ pub struct Web {
     pick_files: Vec<Id>,
     stat: String,
     keys: Keys,
+    /// Dati dei siti (localStorage, cache, worker): letti all'avvio da `~/Library/Web/dati-siti.txt`,
+    /// riscritti quando cambiano (ultimo controllo, testo salvato). Le schede private non vi entrano.
+    store: (Option<u32>, String),
 }
 
 /// Password (docs/password.md §7): sulla pagina di accesso di un sito salvato una riga offre di
@@ -331,8 +335,10 @@ impl Web {
             bar: Bar::default(),
             find: None,
             shot: Bitmap::default(),
-            sig: (0, 0, 0, 0),
+            sig: (0, 0, 0, 0, 0),
             gen: 0,
+            anim: (u32::MAX, 0, 0.0),
+            vid: (0, 0),
             vp: (0, 0, 0, 0),
             zoom: NORMAL,
             fs: 13,
@@ -358,6 +364,7 @@ impl Web {
             pick_files: Vec::new(),
             stat: String::new(),
             keys: Keys::default(),
+            store: (None, String::new()),
         };
         w.go(HOME);
         // Nuova scheda: si scrive subito l'indirizzo, come in GNOME Web.
@@ -488,7 +495,8 @@ impl Web {
     fn edit(&mut self) {
         let u = if self.view() == View::Page { String::from(self.url()) } else { String::new() };
         self.bar.text.set(&u);
-        (self.bar.all, self.bar.on, self.bar.pick) = (!u.is_empty(), true, None);
+        self.bar.text.tutto();
+        (self.bar.on, self.bar.pick) = (true, None);
         self.bar.sugg.clear();
     }
 
@@ -527,6 +535,39 @@ impl Web {
         self.seen.clone_from(cx.memo);
         (self.marks, self.visits, self.got) = (rows(cx.memo, '*'), rows(cx.memo, '~'), rows(cx.memo, 'v'));
         true
+    }
+
+    /// Dati dei siti: li legge la prima volta, poi ogni 5 secondi li riscrive se sono cambiati.
+    fn sync_store(&mut self, cx: &mut Ctx) {
+        const FILE: &str = "dati-siti.txt";
+        let dir = cx.fs.lookup(cx.fs.home, "Library").filter(|&d| cx.fs.node(d).is_dir()).and_then(|l| cx.fs.lookup(l, "Web"));
+        let file = dir.and_then(|d| cx.fs.lookup(d, FILE));
+        match self.store.0 {
+            None => {
+                if let Some(Kind::Text(t)) = file.map(|f| &cx.fs.node(f).kind) {
+                    self.b.import_storage(t);
+                }
+                self.store = (Some(cx.now_ms), self.b.export_storage());
+            }
+            Some(t) if cx.now_ms.wrapping_sub(t) >= 5000 => {
+                let now = self.b.export_storage();
+                if now != self.store.1 {
+                    let d = dir.unwrap_or_else(|| cx.fs.mkdirs(cx.fs.home, "Library/Web", cx.now_min));
+                    let size = now.len() as u64;
+                    match file {
+                        Some(f) => {
+                            let n = cx.fs.node_mut(f);
+                            (n.kind, n.size, n.mtime) = (Kind::Text(now.clone()), size, cx.now_min);
+                        }
+                        None => {
+                            cx.fs.add(d, FILE, Kind::Text(now.clone()), size, cx.now_min);
+                        }
+                    }
+                }
+                self.store = (Some(cx.now_ms), now);
+            }
+            _ => {}
+        }
     }
 
     /// File arrivati dal motore: nella cartella Download, nella lista Scaricati e in una notifica;
@@ -878,22 +919,7 @@ impl Web {
         let tw = if self.bar.star.w > 0 { self.bar.star.x } else { f.r() - 8 } - tx;
         let old = p.clip_to(Rect::new(tx, f.y, tw, f.h));
         if on {
-            let t = &self.bar.text;
-            self.bar.stops = p.stops(th.fs, &t.text, Face::Ui, Weight::Regular);
-            let s = &self.bar.stops;
-            let at = s[t.cur.min(s.len() - 1)];
-            let x = tx - (at - tw + 6).max(0);
-            self.bar.x = x;
-            if self.bar.all {
-                p.fill(Rect::new(x, f.y + 5, s[s.len() - 1], f.h - 10), fade(th.accent, 70));
-            }
-            if t.text.is_empty() {
-                p.text(tx, ty, th.fs, "Cerca o scrivi un indirizzo", th.text3);
-            }
-            p.text_raw(x, ty, th.fs, &t.text, th.text, Face::Ui, Weight::Regular);
-            if focus {
-                p.fill(Rect::new(x + at, f.y + 6, 2, f.h - 12), th.accent);
-            }
+            self.bar.text.scrivi(p, f, (tx, tw - 4), "Cerca o scrivi un indirizzo", false, focus, th);
         } else {
             let u = match &self.pending {
                 Some((t, _)) if !t.is_empty() => t.as_str(),
@@ -980,14 +1006,14 @@ impl Web {
         let d = p.dev(r);
         let scroll = self.b.scroll();
         let Some(page) = self.b.tab().page.as_ref() else { return p.fill(r, th.window) };
-        let sig = (self.gen, scroll.to_bits(), d.w, d.h);
+        let sig = (self.gen ^ self.vid.1.rotate_left(16), scroll.to_bits(), d.w, d.h, self.anim.2.to_bits());
         if sig != self.sig {
             self.sig = sig;
             self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
             (self.shot.w, self.shot.h) = (d.w, d.h);
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
-            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd);
+            paint_page(&mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), scroll, zd, self.anim.2);
             self.shot.px.iter_mut().for_each(|px| *px |= 0xFF00_0000);
         }
         p.image(&self.shot, r, 0);
@@ -1104,7 +1130,7 @@ impl Web {
         let fw = (w / 2).min(260);
         let title = if tag == '~' { "Cronologia" } else { "Segnalibri" };
         p.title_fit(x0, y + (fh - th.fs_title * 5 / 4) / 2, th.fs_title, title, th.text, w - fw - 12);
-        ui::search_field(p, cx.icons, Rect::new(x0 + w - fw, y, fw, fh), &self.filter.text, focus && !self.bar.on, "Cerca", th);
+        ui::search_field(p, cx.icons, Rect::new(x0 + w - fw, y, fw, fh), &self.filter, focus && !self.bar.on, "Cerca", "", cx.mouse, th);
         let q = self.filter.text.to_lowercase();
         let all = if tag == '~' { &self.visits } else { &self.marks };
         let list: Vec<Row> = all.iter().rev().filter(|r| r.url.to_lowercase().contains(&q) || r.title.to_lowercase().contains(&q)).cloned().collect();
@@ -1152,7 +1178,7 @@ impl Web {
         ui::scrollbar(p, self.view_r, self.total, self.view_r.h, self.top, th);
     }
 
-    fn bar_key(&mut self, cx: &mut Ctx, k: Key, m: Mods) -> bool {
+    fn bar_key(&mut self, k: Key, m: Mods) -> bool {
         let n = self.bar.sugg.len();
         let b = &mut self.bar;
         match k {
@@ -1168,38 +1194,12 @@ impl Web {
             }
             Key::Down if n > 0 => b.pick = Some(b.pick.map_or(0, |i| (i + 1) % n)),
             Key::Up if n > 0 => b.pick = b.pick.and_then(|i| i.checked_sub(1)),
-            Key::Char('a' | 'A') if m.ctrl => b.all = true,
-            Key::Char('c' | 'C' | 'x' | 'X') if m.ctrl => {
-                cx.clip.clone_from(&b.text.text);
-                if matches!(k, Key::Char('x' | 'X')) {
-                    b.text.set("");
-                    b.all = false;
-                    self.suggest();
-                }
-            }
-            Key::Char('v' | 'V') if m.ctrl => {
-                if core::mem::take(&mut b.all) {
-                    b.text.set("");
-                }
-                for c in cx.clip.lines().next().unwrap_or("").trim().chars() {
-                    b.text.key(Key::Char(c), Mods::NONE);
-                }
-                self.suggest();
-            }
             _ => {
-                // Con tutto scelto, la prima lettera prende il posto dell'indirizzo.
-                let edit = matches!(k, Key::Char(_) | Key::Backspace | Key::Delete) && !m.ctrl;
-                if core::mem::take(&mut b.all) && edit {
-                    b.text.set("");
-                    if !matches!(k, Key::Char(_)) {
-                        self.suggest();
-                        return true;
-                    }
-                }
+                let prima = b.text.text.len();
                 if !b.text.key(k, m) {
                     return false;
                 }
-                if edit {
+                if prima != b.text.text.len() || matches!(k, Key::Char(_)) && !m.ctrl {
                     self.suggest();
                 }
             }
@@ -1270,7 +1270,7 @@ impl Web {
             return true;
         }
         if self.bar.on {
-            return self.bar_key(cx, k, m);
+            return self.bar_key(k, m);
         }
         // Telefono a tasti: 1-9 aprono il collegamento con quel numero.
         if let (true, Key::Char(c @ '1'..='9')) = (self.tasti && self.view() == View::Page && self.b.tab().focus.is_none(), k) {
@@ -1309,8 +1309,9 @@ impl Web {
             match k {
                 Key::Esc => self.find = None,
                 Key::Enter => self.step(!m.shift),
-                Key::Char(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right if !m.ctrl => {
-                    if f.text.key(k, m) {
+                Key::Char(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right if !m.ctrl || !matches!(k, Key::Char(_)) || k == Key::Char('a') => {
+                    let prima = f.text.text.clone();
+                    if f.text.key(k, m) && prima != f.text.text {
                         f.hit = 0;
                         self.found();
                         self.reveal();
@@ -1356,7 +1357,7 @@ impl Web {
         }
         if matches!(k, Key::Char(_)) && !m.ctrl && !m.alt {
             self.edit();
-            return self.bar_key(cx, k, m);
+            return self.bar_key(k, m);
         }
         false
     }
@@ -1471,7 +1472,7 @@ impl App for Web {
             p.fill(Rect::new(r.x, row.b() - 1, r.w, 1), th.sep);
             let b = self.bar.r;
             let sr = Rect::new(b.x, row.y + 5, (b.w - 3 * (fh + 6)).min(360), fh);
-            ui::search_field(p, cx.icons, sr, &f.text.text, focus && !self.bar.on, "Trova nella pagina", th);
+            ui::search_field(p, cx.icons, sr, &f.text, focus && !self.bar.on, "Trova nella pagina", "", cx.mouse, th);
             f.r[0] = sr;
             for (i, s) in [Sym::Up, Sym::Down, Sym::Close].into_iter().enumerate() {
                 f.r[i + 1] = Rect::new(sr.r() + 6 + i as i32 * (fh + 6), sr.y, fh, fh);
@@ -1522,7 +1523,13 @@ impl App for Web {
         self.restat();
     }
 
-    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, clicks: u8, m: Mods) {
+    fn campi(&mut self) -> Vec<&mut TextField> {
+        if self.pick.is_some() || self.shield.open {
+            return Vec::new();
+        }
+        [&mut self.bar.text, &mut self.filter].into_iter().chain(self.find.as_mut().map(|f| &mut f.text)).collect()
+    }
+    fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _clicks: u8, m: Mods) {
         if let Some((_, opts, _, r)) = &self.pick {
             let k = r.contains(x, y).then(|| ((y - r.y - 4) / cx.th.row_h).clamp(0, opts.len() as i32 - 1) as usize);
             return self.pick_done(cx, k);
@@ -1563,12 +1570,6 @@ impl App for Web {
         if self.bar.r.contains(x, y) {
             if !self.bar.on {
                 self.edit();
-            } else if clicks >= 2 {
-                self.bar.all = true;
-            } else {
-                let (rel, s) = (x - self.bar.x, &self.bar.stops);
-                self.bar.text.cur = s.windows(2).position(|w| rel < (w[0] + w[1]) / 2).unwrap_or(s.len().saturating_sub(1));
-                self.bar.all = false;
             }
             return;
         }
@@ -1646,9 +1647,34 @@ impl App for Web {
     }
 
     fn tick(&mut self, cx: &mut Ctx) -> bool {
+        self.sync_store(cx);
         // Ora Unix per cookie e cache: i minuti del sistema contano dal 1/1/2026.
         self.client.now = 1_767_225_600 + cx.now_min as u64 * 60;
         let mut redraw = self.save_downloads(cx) | self.sync(cx);
+        // Animazioni CSS: un fotogramma ogni 50 ms finché durano, solo a scheda davanti.
+        if self.anim.0 != self.gen {
+            self.anim = (self.gen, cx.now_ms, 0.0);
+        }
+        if let Some(end) = self.b.tab().page.as_ref().and_then(|p| p.anim_end()).filter(|_| !self.bg.0) {
+            let t = cx.now_ms.wrapping_sub(self.anim.1) as f32;
+            if t - self.anim.2 >= 50.0 && self.anim.2 <= end {
+                self.anim.2 = t;
+                redraw = true;
+            }
+        }
+        // Le transizioni del prossimo layout partono da com'è disegnata ora la pagina.
+        self.b.clock = self.anim.2;
+        // Video: fotogrammi nuovi solo a scheda davanti (al più un salto di 200 ms).
+        let dt = cx.now_ms.wrapping_sub(self.vid.0).min(200);
+        self.vid.0 = cx.now_ms;
+        if !self.bg.0 && dt > 0 && self.b.play(dt) {
+            self.vid.1 = self.vid.1.wrapping_add(1);
+            redraw = true;
+        }
+        // Suono del video nel mixer di sistema (al più 1 s in coda: il resto si perde).
+        if !self.bg.0 && cx.media.sound.len() < 96_000 {
+            self.b.sound(&mut cx.media.sound);
+        }
         // Schede che dormono: posate da 10 minuti liberano la pagina; tornando davanti si ricaricano.
         if self.bg.0 {
             let t = *self.bg.1.get_or_insert(cx.now_ms);
@@ -1867,6 +1893,8 @@ impl App for Web {
                 if let Some(c) = self.client.cookies.as_mut() {
                     *c = web::net::CookieJar::new();
                 }
+                // anche memoria locale, cache e service worker dei siti
+                self.b.storage.clear("*");
             }
             BLOCK => {
                 self.b.blocker = if self.b.blocker.is_some() { None } else { Some(web::adblock::Blocker::with_defaults()) };

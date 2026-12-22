@@ -1,12 +1,12 @@
 /* Componenti di Carta e luce. Solo variabili di tokens.css: nessun colore scritto a mano.
    Misure della scrivania; .tocco (telefono e tablet), .tasti (tastierino), .tv (console) le cambiano.
    Regole: docs/manuale-design.md §7. */
-:root { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-6); }
-.hk { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-6);
+:root { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-pillola); }
+.hk { --riga: var(--misura-riga); --alto: 28px; --fs: 13px; --fs-nota: 11px; --pad: 12px; --segno: 16px; --r: var(--angolo-pillola);
   font-family: var(--font-testo); font-size: var(--fs); line-height: 1.5; color: var(--inchiostro); -webkit-font-smoothing: antialiased; }
 .hk.tocco, .tocco .hk { --riga: 44px; --alto: 44px; --fs: 16px; --fs-nota: 13px; --pad: 16px; --segno: 24px; }
-.hk.tasti, .tasti .hk { --riga: 22px; --alto: 22px; --fs: 13px; --fs-nota: 11px; --pad: 6px; --segno: 16px; --r: var(--angolo-3); }
-.hk.tv, .tv .hk { --riga: 48px; --alto: 48px; --fs: 20px; --fs-nota: 16px; --pad: 20px; --segno: 24px; --r: 8px; }
+.hk.tasti, .tasti .hk { --riga: 22px; --alto: 22px; --fs: 13px; --fs-nota: 11px; --pad: 6px; --segno: 16px; --r: var(--angolo-pillola); }
+.hk.tv, .tv .hk { --riga: 48px; --alto: 48px; --fs: 20px; --fs-nota: 16px; --pad: 20px; --segno: 24px; --r: var(--angolo-pillola); }
 .hk *, .hk *::before, .hk *::after { box-sizing: border-box; }
 .hk svg.s { width: var(--segno); height: var(--segno); flex: none; display: block; }
 .titoli { font-family: var(--font-titoli); font-weight: 600; letter-spacing: -.01em; }
@@ -20,7 +20,7 @@
 /* Pulsanti */
 .pulsante { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--alto); padding: 0 var(--pad);
   border-radius: var(--r); border: 1px solid var(--linea-forte); background: var(--carta-viva); color: var(--inchiostro);
-  font: inherit; font-size: var(--fs); font-weight: 500; white-space: nowrap; cursor: pointer; }
+  font: inherit; font-size: var(--fs); font-weight: 400; white-space: nowrap; cursor: pointer; }
 .pulsante:hover, .pulsante.passa { background: color-mix(in srgb, var(--carta-viva), var(--inchiostro) 7%); }
 .pulsante.preme { background: color-mix(in srgb, var(--carta-viva), var(--inchiostro) 14%); }
 .pulsante.principale { background: var(--accento); color: var(--su-accento); border-color: var(--accento); font-weight: 600; }
@@ -43,22 +43,25 @@
 .tasti .pulsante { padding: 0 8px; }
 
 /* Segmenti: poche viste di una cosa sola (Icone, Elenco, Colonne) */
-.segmenti { display: inline-flex; border: 1px solid var(--linea-forte); border-radius: var(--r); overflow: hidden; background: var(--carta-viva); }
-.segmenti > span { height: calc(var(--alto) - 2px); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-left: 1px solid var(--linea); color: var(--inchiostro-2); }
-.segmenti > span:first-child { border-left: 0; }
+/* Fuori una capsula, dentro capsule concentriche (Ivan, 21/12/2026: ciò che sta su una riga è una capsula). */
+.segmenti { display: inline-flex; padding: 2px; border: 1px solid var(--linea-forte); border-radius: var(--r); background: var(--carta-viva); }
+.segmenti > span { height: calc(var(--alto) - 6px); display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: var(--r); color: var(--inchiostro-2); }
 .segmenti > .si { background: var(--accento); color: var(--su-accento); }
 
 /* Campi */
-.campo { display: flex; align-items: center; gap: 6px; height: var(--alto); padding: 0 8px; border-radius: var(--r);
+.campo { display: flex; align-items: center; gap: 6px; height: var(--alto); padding: 0 12px; border-radius: var(--r);
   border: 1px solid var(--linea-forte); background: var(--carta-viva); color: var(--inchiostro); min-width: 0;
   white-space: nowrap; overflow: hidden; }
 .campo .vuoto { color: var(--inchiostro-3); overflow: hidden; text-overflow: ellipsis; }
-.campo.attivo { border: 2px solid var(--accento); padding: 0 7px; }
+.campo.attivo { border: 2px solid var(--accento); padding: 0 11px; }
 .campo.errato { border-color: var(--sigillo-testo); }
 .campo.spento { border-color: var(--linea); color: var(--inchiostro-spento); background: transparent; }
 .campo .cursore-testo { width: 1.5px; height: 1.2em; background: var(--accento); margin-left: -5px; }
 .cerca { border-radius: var(--angolo-pillola); border-color: transparent; background: var(--carta-incavo); padding: 0 12px; }
 .cerca.attivo { background: var(--carta-viva); padding: 0 11px; }
+/* La × di Cancella (Ivan, 21/12/2026): con del testo, in fondo alla casella di Cerca, tondo di 20 concentrico alla capsula. */
+.campo .cancella { width: 20px; height: 20px; flex: none; margin: 0 calc(var(--alto) / 2 - 23px) 0 auto; border-radius: 50%; display: grid; place-items: center; color: var(--inchiostro-3); }
+.campo .cancella.passa { background: var(--velo); color: var(--inchiostro); }
 .etichetta-campo { font-size: var(--fs-nota); color: var(--inchiostro-2); margin-bottom: 4px; display: block; }
 .aiuto-campo { font-size: var(--fs-nota); color: var(--inchiostro-3); margin-top: 4px; display: flex; gap: 4px; align-items: center; }
 .aiuto-campo.errato { color: var(--sigillo-testo); }
@@ -90,26 +93,26 @@
 /* Elenchi */
 .elenco { display: flex; flex-direction: column; }
 .riga { display: flex; align-items: center; gap: 8px; min-height: var(--riga); padding: 0 var(--pad); border-radius: var(--r); color: var(--inchiostro); }
-.riga.due { min-height: calc(var(--riga) + 14px); padding-top: 4px; padding-bottom: 4px; }
+.riga.due { min-height: calc(var(--riga) + 14px); padding-top: 4px; padding-bottom: 4px; border-radius: var(--angolo-8); }
 .tocco .riga.due { min-height: 64px; }
 .riga .testi { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.3; }
 .riga .testi small { font-size: var(--fs-nota); color: var(--inchiostro-2); }
 .riga .dopo { margin-left: auto; color: var(--inchiostro-3); font-size: var(--fs-nota); display: flex; align-items: center; gap: 6px; }
 .riga:hover, .riga.passa { background: var(--velo); }
 .riga.scelta-morbida { background: var(--accento-velo); color: var(--accento-testo); }
-.laterale .riga.scelta-morbida { position: relative; font-weight: 500; }
+.laterale .riga.scelta-morbida { position: relative; font-weight: 600; }
 .laterale .riga.scelta-morbida::before { content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 2px; background: var(--accento); }
 .riga.scelta-viva { background: var(--accento); color: var(--su-accento); }
 .riga.scelta-viva small, .riga.scelta-viva .dopo { color: var(--su-accento); opacity: .85; }
 .riga.spenta { color: var(--inchiostro-spento); }
-.gruppo { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); padding: 10px var(--pad) 4px; }
+.gruppo { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); padding: 10px var(--pad) 4px; }
 .lettera { font-family: var(--font-titoli); font-size: 15px; font-weight: 600; color: var(--accento-testo); padding: 8px var(--pad) 2px; }
 .filetto { height: 1px; background: var(--linea); margin: 4px 0; border: 0; }
 
 /* Menu (tasto destro e ☰): lista di parole, fila di segni in cima solo per un oggetto */
-.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); box-shadow: var(--alone-menu);
-  padding: 4px; min-width: 220px; display: inline-flex; flex-direction: column; }
-.menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 10px; border-radius: var(--angolo-6); }
+.menu { background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-menu);
+  padding: 6px; min-width: 220px; display: inline-flex; flex-direction: column; }
+.menu .voce { display: flex; align-items: center; gap: 10px; height: var(--riga); padding: 0 12px; border-radius: var(--angolo-pillola); }
 .menu .voce .tasto-menu { margin-left: auto; font-size: var(--fs-nota); color: var(--inchiostro-3); padding-left: 16px; }
 .menu .voce.passa { background: var(--accento); color: var(--su-accento); }
 .menu .voce.passa .tasto-menu, .menu .voce.passa::after { color: inherit; opacity: .8; }
@@ -120,13 +123,13 @@
 .menu .fila .segno-pulsante { height: 30px; width: 30px; }
 .menu .titolo-menu { font-size: var(--fs-nota); color: var(--inchiostro-3); padding: 6px 10px 2px; }
 .cartellino-aiuto { display: inline-flex; gap: 6px; align-items: center; background: var(--inchiostro); color: var(--carta); font-size: var(--fs-nota);
-  border-radius: var(--angolo-3); padding: 3px 8px; }
+  border-radius: var(--angolo-pillola); padding: 3px 10px; }
 .cartellino-aiuto .t { opacity: .75; }
 
 /* Tasti disegnati */
 .tasto { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; font-size: 11px;
   line-height: 1; border: 1px solid var(--linea-forte); border-bottom-width: 2px; border-radius: var(--angolo-3); background: var(--carta-viva); color: var(--inchiostro-2); }
-.tasto.pad { border-radius: 50%; width: 22px; height: 22px; min-width: 22px; padding: 0; font-weight: 700; color: var(--inchiostro); border-width: 1.5px; }
+.tasto.pad { border-radius: 50%; width: 22px; height: 22px; min-width: 22px; padding: 0; font-weight: 600; color: var(--inchiostro); border-width: 1.5px; }
 .tasto.pad.lungo { border-radius: 11px; width: auto; padding: 0 8px; font-weight: 400; }
 
 /* Il foglio (finestra) */
@@ -178,7 +181,7 @@
 /* Al centro gli strumenti dell'app, solo segni in una capsula; a destra il nome «Documento · App» */
 .intestazione .strumenti { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 2px; padding: 2px; border-radius: var(--angolo-pillola); background: var(--carta-incavo); }
 .intestazione .strumenti .pulsante { height: 26px; width: 32px; padding: 0; border-radius: var(--angolo-pillola); }
-.intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.intestazione .nome { margin-left: auto; font-family: var(--font-titoli); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .intestazione .nome small { font-size: inherit; font-weight: 400; color: var(--inchiostro-3); }
 .intestazione .nome small::before { content: '  ·  '; white-space: pre; }
 .intestazione .linguette { margin-left: auto; }
@@ -197,7 +200,7 @@
 .laterale { background: var(--carta-incavo); border-right: 1px solid var(--linea); padding: 6px; display: flex; flex-direction: column; }
 
 /* Domanda (dialogo) */
-.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); box-shadow: var(--alone-foglio); padding: 20px; }
+.domanda { width: 420px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); padding: 20px; }
 .domanda h3 { font-family: var(--font-titoli); font-weight: 600; font-size: 19px; line-height: 26px; margin: 0 0 8px; }
 .domanda p { margin: 0 0 18px; color: var(--inchiostro-2); }
 .domanda .verbi { display: flex; gap: 8px; justify-content: flex-end; }
@@ -210,11 +213,11 @@
 .biglietto .verbi { grid-column: 2; display: flex; gap: 6px; margin-top: 6px; }
 .biglietto.allarme { border: 2px solid var(--sigillo); }
 .biglietto.allarme .chi { color: var(--sigillo-testo); }
-.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-10); padding: 0 6px 0 14px; height: 36px; box-shadow: var(--alone-menu); }
-.annulla-toast b { font-weight: 700; padding: 6px 10px; border-radius: var(--angolo-6); color: var(--accento-inverso); text-transform: uppercase; letter-spacing: .08em; font-size: .92em; }
+.annulla-toast { display: inline-flex; align-items: center; gap: 14px; background: var(--inchiostro); color: var(--carta); border-radius: var(--angolo-pillola); padding: 0 6px 0 16px; height: 36px; box-shadow: var(--alone-menu); }
+.annulla-toast b { font-weight: 600; padding: 6px 12px; border-radius: var(--angolo-pillola); color: var(--accento-inverso); text-transform: uppercase; letter-spacing: .08em; font-size: .92em; }
 .cartellino { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px 0 8px; border: 1px solid var(--linea-forte); border-top: 0;
   border-radius: 0 0 var(--r) var(--r); background: var(--carta); font-size: var(--fs-nota); }
-.distintivo { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 700;
+.distintivo { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 600;
   background: var(--accento); color: var(--su-accento); line-height: 1; }
 .distintivo.attenzione { background: var(--distintivo); color: var(--su-distintivo); }
 .distintivo.punto { min-width: 8px; width: 8px; height: 8px; padding: 0; }
@@ -254,7 +257,7 @@
 .isola .sep { width: 1px; height: 13px; background: var(--linea); margin: 0 2px 0 1px; }
 .isola .freccia { width: 22px; color: var(--inchiostro-2); font-size: 15px; }
 .isola .comandi { margin-right: 7px; }
-.isole .ora { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.isole .ora { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 14px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .isole .ora.spinta { position: static; transform: none; margin-left: auto; }
 .isole .ora .punto { width: 6px; height: 6px; border-radius: 50%; background: var(--sigillo); margin: 0 -5px 0 7px; }
 .isola.stato { margin-left: auto; }
@@ -284,7 +287,7 @@
 .isola-b .v.n { width: auto; max-width: 176px; justify-content: flex-start; gap: 8px; padding: 0 14px 0 4px; }
 .isola-b .v.n > span { overflow: hidden; text-overflow: ellipsis; }
 .isola-b .v.passa { background: var(--velo); }
-.isola-b .v.davanti { background: var(--inchiostro); color: var(--carta); font-weight: 500; }
+.isola-b .v.davanti { background: var(--inchiostro); color: var(--carta); font-weight: 600; }
 .isola-b .v.ridotto { color: var(--inchiostro-3); }
 .isola-b .v.ridotto > i[data-tt] { opacity: .45; }
 .isola-b .v[data-n] { color: var(--inchiostro-3); }
@@ -296,7 +299,7 @@
 .isole-basso .tavoli { position: absolute; left: 50%; transform: translateX(-50%); top: 6px; display: flex; gap: 6px; }
 .isole-basso .tavoli i { width: 6px; height: 6px; border-radius: 3px; background: var(--inchiostro); opacity: .55; }
 .isole-basso .tavoli i.qui { width: 18px; opacity: 1; }
-.isola-b .cartellino { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); height: 22px; padding: 0 9px; display: flex; align-items: center; border-radius: 11px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 12px; font-weight: 400; color: var(--inchiostro); }
+.isola-b .cartellino { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); height: 22px; padding: 0 9px; display: flex; align-items: center; border-radius: 11px; background: var(--carta); box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); font-size: 11px; font-weight: 400; color: var(--inchiostro); }
 /* Trasparente: niente carta, voci chiare o scure secondo lo sfondo, il foglio davanti in una pillola di carta */
 .isole-basso.trasparente .isola-b { background: none; box-shadow: none; color: #FFFCF7; }
 .isole-basso.trasparente .isola-b .v.davanti { background: #FFFCF7; color: #0D1B2E; }
@@ -305,7 +308,7 @@
 .isole-basso.trasparente .tavoli i { background: #FFFCF7; }
 /* Anteprime al passaggio (come Windows): carta 22, una voce 216×165 (angolo 14) per foglio, miniatura 200×125 */
 .anteprime { display: inline-flex; gap: 4px; padding: 8px; background: var(--carta); border-radius: 22px; box-shadow: var(--alone-menu), 0 0 0 1px var(--linea); }
-.anteprime .voce { position: relative; width: 216px; height: 165px; box-sizing: border-box; padding: 0 8px; border-radius: 14px; font-size: 12px; color: var(--inchiostro); }
+.anteprime .voce { position: relative; width: 216px; height: 165px; box-sizing: border-box; padding: 0 8px; border-radius: 14px; font-size: 13px; color: var(--inchiostro); }
 .anteprime .voce.passa { background: var(--velo); }
 .anteprime .voce .tit { height: 32px; display: flex; align-items: center; gap: 8px; }
 .anteprime .voce .tit i[data-tt] { width: 16px; height: 16px; }
@@ -313,33 +316,43 @@
 .anteprime .voce .mini b { display: block; height: 14px; background: var(--carta-incavo); box-shadow: inset 0 -1px var(--linea); }
 .anteprime .voce .mini s { display: block; height: 4px; margin: 10px 14px 0; border-radius: 2px; background: var(--linea); }
 .anteprime .voce .mini s:last-child { width: 50%; }
-/* Le Regolazioni (pannello rapido) «Cinque, sette, cinque»: cerchi da 44, due cursori, la musica in evidenza */
+/* Le Regolazioni (pannello rapido) «Cinque, sette, cinque»: cerchi da 44, i due cursori del sistema col valore, la riga del player */
 .regolazioni { width: 330px; padding: 12px; background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-34); box-shadow: var(--alone-menu); display: flex; flex-direction: column; gap: 12px; }
 .regolazioni .cerchi { display: flex; justify-content: space-between; }
 .regolazioni .cerchi > span { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--inchiostro) 12%, var(--carta)); color: var(--inchiostro); }
 .regolazioni .cerchi > .si { background: var(--accento); color: var(--su-accento); }
 .regolazioni .cerchi > .fuoco { box-shadow: 0 0 0 3px var(--carta), 0 0 0 5px var(--fuoco); }
-.regolazioni .cerchi svg.s, .regolazioni .tasti-musica svg.s { width: 20px; height: 20px; }
-.regolazioni .regola { position: relative; height: 30px; margin: 0 15px; }
-.regolazioni .regola::before { content: ''; position: absolute; left: -15px; right: -15px; top: 12px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--inchiostro) 12%, var(--carta)); }
-.regolazioni .regola .pieno { position: absolute; left: -15px; top: 12px; height: 6px; border-radius: 3px; background: var(--accento); }
-.regolazioni .regola .pomo { position: absolute; top: 0; width: 30px; height: 30px; margin-left: -15px; border-radius: 50%; display: grid; place-items: center; background: var(--accento); color: var(--su-accento); box-shadow: 0 0 0 3px var(--carta); }
-.regolazioni .regola .pomo svg.s { width: 16px; height: 16px; }
-.regolazioni .regola .numero { position: absolute; top: -26px; margin-left: -18px; width: 36px; text-align: center; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.regolazioni .cerchi svg.s { width: 20px; height: 20px; }
+.regolazioni > .scelta-riga { padding: 0 6px; gap: 10px; }
 .regolazioni hr { border: 0; border-top: 1px solid var(--linea); margin: 0 6px; }
-.regolazioni .musica { display: grid; grid-template-columns: 48px 1fr auto; gap: 4px 10px; align-items: center; }
-.regolazioni .musica .copertina { width: 48px; height: 48px; border-radius: var(--angolo-10); background: linear-gradient(135deg, var(--pigmento-glicine), var(--sigillo)); }
-.regolazioni .musica b { display: block; font-size: 13px; }
-.regolazioni .musica small { display: block; font-size: 11px; color: var(--inchiostro-2); }
-.regolazioni .tasti-musica { display: flex; align-items: center; gap: 6px; }
-.regolazioni .tasti-musica > span { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--inchiostro) 12%, var(--carta)); }
-.regolazioni .tasti-musica > .si { width: 44px; height: 44px; background: var(--accento); color: var(--su-accento); }
-.regolazioni .tempo { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }
-.regolazioni .tempo i { flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--inchiostro) var(--fatto), color-mix(in srgb, var(--inchiostro) 15%, var(--carta)) var(--fatto)); }
-.regolazioni .batteria { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--inchiostro-2); padding: 0 6px; }
+.regolazioni .player { padding: 0 6px; }
+.regolazioni .batteria { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--inchiostro-2); padding: 0 6px; }
+
+/* Player (Ivan 21/12/2026, design/banco/player.html): uno solo, disegnato dal sistema; l'app dice cosa suona.
+   Riproduci/Pausa nel tondo di luce, gli altri segni d'inchiostro senza fondo; il tempo è il cursore del sistema,
+   Casuale e Ripeti ai suoi capi. Misure: la riga, il .player semplice (sotto 560, Regolazioni, telefono),
+   .barra (in fondo al foglio), .video (sopra l'immagine, al buio: data-theme="sera"). */
+.player { display: flex; flex-direction: column; gap: 6px; color: var(--inchiostro); font-size: var(--fs); }
+.player .fila { display: flex; align-items: center; gap: 10px; }
+.player .copertina { flex: none; width: 40px; height: 40px; border-radius: var(--angolo-8); background: linear-gradient(135deg, var(--pigmento-glicine), var(--sigillo)); }
+.player .titolo { flex: 1; min-width: 0; font-weight: 600; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.player .titolo small { display: block; font-size: var(--fs-nota); font-weight: 400; color: var(--inchiostro-2); }
+.player .comandi { display: flex; align-items: center; gap: 4px; }
+.player .comandi > span { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; }
+.player .comandi > .si { width: 36px; height: 36px; background: var(--accento); color: var(--su-accento); }
+.player .comandi svg.s { width: 18px; height: 18px; } .player .comandi > .si svg.s { width: 20px; height: 20px; }
+.player .tempo { display: flex; align-items: center; gap: 8px; font-size: var(--fs-nota); color: var(--inchiostro-3); font-variant-numeric: tabular-nums; }
+.player .tempo .capo { flex: none; display: grid; place-items: center; color: var(--inchiostro-3); } .player .tempo .capo.acceso { color: var(--accento); }
+/* Barra: copertina e titolo a sinistra, i tasti al centro col tempo sotto, il volume a destra. */
+.player.barra { display: grid; grid-template-columns: 1fr minmax(0, 440px) 1fr; align-items: center; gap: 0 16px; padding: 8px 12px; border-top: 1px solid var(--linea); }
+.player.barra .centro { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.player.barra .centro .tempo { align-self: stretch; }
+.player.barra .volume { justify-self: end; display: flex; align-items: center; gap: 8px; width: 150px; color: var(--inchiostro-2); }
+.player.video { padding: 26px 10px 10px; background: linear-gradient(transparent, color-mix(in srgb, var(--carta) 80%, transparent)); }
+.valore { min-width: 34px; text-align: right; font-size: var(--fs-nota); color: var(--inchiostro-2); font-variant-numeric: tabular-nums; }
 
 /* Superfici del sistema */
-.barra-sistema { height: var(--misura-barra); display: flex; align-items: center; padding: 0 12px; background: var(--carta); border-bottom: 1px solid var(--linea); font-size: 12px; gap: 10px; }
+.barra-sistema { height: var(--misura-barra); display: flex; align-items: center; padding: 0 12px; background: var(--carta); border-bottom: 1px solid var(--linea); font-size: 13px; gap: 10px; }
 .barra-sistema.sul-cielo { background: transparent; border-bottom: 0; }
 .barra-sistema .centro { margin: 0 auto; font-variant-numeric: tabular-nums; }
 .barra-sistema .stato { display: flex; gap: 10px; align-items: center; }
@@ -347,23 +360,23 @@
 .orizzonte { height: var(--misura-orizzonte); display: flex; align-items: center; gap: 6px; padding: 0 8px; background: var(--carta-incavo); border-top: 1px solid var(--linea); }
 .tocco .orizzonte, .orizzonte.tocco { height: 48px; }
 .orizzonte .fissi { display: flex; gap: 4px; align-items: center; height: 100%; padding-right: 6px; border-right: 1px solid var(--linea); margin-right: 2px; }
-.orizzonte .tab { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; min-width: 150px; max-width: 210px; border-radius: var(--angolo-6);
-  color: var(--inchiostro-2); font-size: 12px; font-weight: 500; position: relative; }
+.orizzonte .tab { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; min-width: 150px; max-width: 210px; border-radius: var(--angolo-pillola);
+  color: var(--inchiostro-2); font-size: 13px; font-weight: 400; position: relative; }
 .orizzonte .tab.attiva { background: var(--accento-velo); color: var(--inchiostro); }
 .orizzonte .tab.attiva::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: 0; height: 3px; border-radius: 2px; background: var(--accento); }
 .orizzonte .tab.posata { opacity: .7; }
 .orizzonte .tab svg.s { width: 16px; height: 16px; }
 .orizzonte .fine { margin-left: auto; display: flex; align-items: center; height: 100%; }
 .tessera-img { display: block; flex: none; }
-.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-10); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
+.indice { width: 560px; background: var(--carta); border: 1px solid var(--linea-forte); border-radius: var(--angolo-14); box-shadow: var(--alone-foglio); display: flex; flex-direction: column; }
 .indice .testa { padding: 12px 12px 0; }
-.indice .categorie { display: flex; gap: 2px; padding: 8px 8px 0; border-bottom: 1px solid var(--linea); }
-.indice .categorie span { display: flex; flex-direction: column; align-items: center; gap: 3px; flex: 1; font-size: 11px; color: var(--inchiostro-2); padding: 6px 0 7px; }
-.indice .categorie span.attiva { color: var(--accento-testo); font-weight: 600; box-shadow: inset 0 -3px 0 var(--accento); }
+/* Le categorie sono i segmenti del sistema (Ivan 21/12/2026); la riga scelta è la capsula di luce dei menu. */
+.indice > .segmenti { display: flex; margin: 8px 12px 0; }
+.indice > .segmenti > span { flex: 1; justify-content: center; padding: 0 6px; }
 .indice .corpo { padding: 6px; }
 .indice .piede { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--linea); }
 .ritaglio { background: var(--carta); border: 1px solid var(--linea); border-radius: var(--angolo-14); box-shadow: var(--alone-tessera); padding: 14px; display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
-.occhiello { font-size: 11px; line-height: 16px; letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); font-weight: 700; padding-bottom: 6px; border-bottom: 1px solid color-mix(in srgb, var(--accento) 45%, transparent); }
+.occhiello { font-size: 11px; line-height: 16px; letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); font-weight: 600; padding-bottom: 6px; border-bottom: 1px solid color-mix(in srgb, var(--accento) 45%, transparent); }
 .tasti-funzione { height: 22px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 6px; background: var(--carta); border-top: 1px solid var(--linea); font-size: 13px; }
 .tasti-funzione :last-child { text-align: right; }
 .tasti-funzione .ok { font-weight: 600; color: var(--accento-testo); }

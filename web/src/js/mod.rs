@@ -13,7 +13,9 @@ pub mod math;
 pub mod parse;
 pub mod promise;
 pub mod props;
+pub mod proxy;
 pub mod regex;
+pub mod storage;
 pub mod webauthn;
 
 use alloc::boxed::Box;
@@ -55,6 +57,10 @@ pub enum Kind {
     Regex(Rc<regex::Regex>),
     /// Map o Set (true): coppie chiave/valore in ordine di inserimento.
     Coll(Vec<(Value, Value)>, bool),
+    /// `localStorage` (false) o `sessionStorage` (true): le chiavi sono proprietà.
+    Storage(bool),
+    /// `new Proxy(bersaglio, gestore)`.
+    Proxy(Value, Value),
 }
 
 pub struct Obj {
@@ -69,13 +75,16 @@ pub struct Env {
     vars: RefCell<Vec<(Rc<str>, Value, bool)>>,
     parent: Option<Rc<Env>>,
     func: bool,
+    /// Dentro un `with` (questo o un ambiente sopra): i nomi si cercano anche nell'oggetto.
+    with: bool,
 }
 
 impl Env {
     fn new(parent: Option<Rc<Env>>, func: bool) -> Rc<Env> {
-        Rc::new(Env { vars: RefCell::new(Vec::new()), parent, func })
+        let with = parent.as_ref().is_some_and(|p| p.with);
+        Rc::new(Env { vars: RefCell::new(Vec::new()), parent, func, with })
     }
-    fn declare(&self, name: &str, v: Value, mutable: bool) {
+    pub(crate) fn declare(&self, name: &str, v: Value, mutable: bool) {
         let mut vars = self.vars.borrow_mut();
         match vars.iter_mut().find(|x| &*x.0 == name) {
             Some(x) => {
@@ -93,6 +102,18 @@ impl Env {
             }
             e = e.parent.as_deref()?;
         }
+    }
+    fn get_own(&self, name: &str) -> Option<Value> {
+        self.vars.borrow().iter().rev().find(|x| &*x.0 == name).map(|x| x.1.clone())
+    }
+    fn set_own(&self, name: &str, v: &Value) -> Option<bool> {
+        let mut vars = self.vars.borrow_mut();
+        let x = vars.iter_mut().rev().find(|x| &*x.0 == name)?;
+        if !x.2 {
+            return Some(false);
+        }
+        x.1 = v.clone();
+        Some(true)
     }
     /// Some(true) = assegnato, Some(false) = costante, None = non dichiarata.
     fn set(&self, name: &str, v: &Value) -> Option<bool> {
@@ -157,8 +178,11 @@ pub struct Interp {
     pub protos: Protos,
     /// Uscita di `console.*`, una riga per chiamata.
     pub log: Vec<String>,
-    /// Funzioni di `setTimeout`/`setInterval` in attesa: (ritardo, funzione, argomenti).
-    pub timers: Vec<(f64, Value, Vec<Value>)>,
+    /// Funzioni di `setTimeout` in attesa: (scadenza sull'orologio virtuale, id, funzione, argomenti).
+    pub timers: Vec<(f64, u32, Value, Vec<Value>)>,
+    /// Orologio virtuale dei timer in ms (avanza a ogni timer eseguito, e con lui `Date.now()`).
+    pub vclock: f64,
+    pub(crate) next_timer: u32,
     pub steps: u64,
     pub max_steps: u64,
     pub max_depth: u32,
@@ -168,8 +192,12 @@ pub struct Interp {
     /// Documento della pagina, modificato dagli script.
     pub doc: crate::dom::Document,
     pub listeners: Vec<dom::Listener>,
-    pub(crate) wrappers: Vec<(usize, ObjRef)>,
+    pub(crate) wrappers: alloc::collections::BTreeMap<usize, ObjRef>,
     pub(crate) dom_proto: Option<ObjRef>,
+    pub(crate) style_proto: Option<ObjRef>,
+    pub(crate) nodelist_proto: Option<ObjRef>,
+    /// `<script>` già partiti (dal parser o aggiunti dalla pagina): non ripartono.
+    pub(crate) started: alloc::collections::BTreeSet<usize>,
     /// Lavori in coda delle promesse (microtask).
     pub micro: alloc::collections::VecDeque<promise::Job>,
     pub promise_proto: Option<ObjRef>,
@@ -180,6 +208,11 @@ pub struct Interp {
     pub origin: String,
     /// Richieste di `fetch` in attesa: le esegue il browser con la sua rete (`fetch::respond`).
     pub requests: Vec<fetch::Fetch>,
+    /// Memoria dell'origine della pagina (localStorage, Cache API, worker) e quella della scheda (sessionStorage).
+    pub store: Option<crate::storage::Shared>,
+    pub session: Option<crate::storage::Shared>,
+    /// `navigator.onLine`.
+    pub online: bool,
     /// Rete del browser per un `await` che aspetta un `fetch`: la mette `with_net` solo per la durata
     /// di una chiamata (il puntatore non esce da lì).
     pub net: Option<*mut (dyn FnMut(&mut Interp) + 'static)>,
@@ -193,6 +226,12 @@ pub struct Interp {
     nt: Option<Value>,
     /// Il codice in esecuzione è strict.
     strict: bool,
+    /// L'oggetto globale (`window`/`globalThis`): le sue proprietà e i globali dichiarati sono la stessa cosa.
+    pub(crate) gobj: Option<ObjRef>,
+    /// Indirizzo della pagina (per `location`); vuoto = `about:blank`.
+    pub url: String,
+    /// Finestra della pagina in px (per `innerWidth` e `matchMedia`).
+    pub viewport: (f32, f32),
 }
 
 const GEN_MAX: usize = 10_000;
@@ -352,6 +391,8 @@ impl Interp {
             protos,
             log: Vec::new(),
             timers: Vec::new(),
+            vclock: 0.0,
+            next_timer: 0,
             steps: 0,
             max_steps: 5_000_000,
             max_depth: 80,
@@ -360,24 +401,34 @@ impl Interp {
             last: Value::Undef,
             doc: crate::dom::Document::new(),
             listeners: Vec::new(),
-            wrappers: Vec::new(),
+            wrappers: alloc::collections::BTreeMap::new(),
             dom_proto: None,
+            style_proto: None,
+            nodelist_proto: None,
+            started: alloc::collections::BTreeSet::new(),
             micro: alloc::collections::VecDeque::new(),
             promise_proto: None,
             regexp_proto: None,
             now_ms: 0.0,
             origin: String::new(),
             requests: Vec::new(),
+            store: None,
+            session: None,
+            online: true,
             net: None,
             gens: Vec::new(),
             syms: 0,
             labels: Vec::new(),
             nt: None,
             strict: false,
+            gobj: None,
+            url: String::new(),
+            viewport: (1280.0, 800.0),
         };
         builtins::install(&mut it);
         promise::install(&mut it);
         extras::install(&mut it);
+        proxy::install(&mut it);
         date::install(&mut it);
         math::install(&mut it);
         math::install_uri(&mut it);
@@ -387,7 +438,10 @@ impl Interp {
         let g = it.new_obj();
         let _ = it.put(&g, "globalThis", g.clone());
         it.global.declare("globalThis", g.clone(), true);
-        it.global.declare("this", g, true);
+        it.global.declare("this", g.clone(), true);
+        if let Value::Obj(o) = &g {
+            it.gobj = Some(o.clone());
+        }
         it.sync_global_obj();
         it.run_prelude();
         it.sync_global_obj();
@@ -485,6 +539,18 @@ impl Interp {
     pub fn get(&mut self, v: &Value, key: &str) -> Res {
         match v {
             Value::Obj(o) => {
+                if let Some((t, h)) = proxy::parts(o) {
+                    return proxy::get(self, t, h, key, v);
+                }
+                if self.gobj.as_ref().is_some_and(|g| Rc::ptr_eq(g, o)) && key != "this" {
+                    if let Some(x) = self.global.get_own(key) {
+                        return Ok(x);
+                    }
+                }
+                let st = if let Kind::Storage(s) = o.borrow().kind { Some(s) } else { None };
+                if let Some(r) = st.and_then(|s| storage::prop_get(self, s, key)) {
+                    return Ok(r);
+                }
                 let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
                 if let Some(n) = host {
                     if let Some(r) = dom::host_get(self, n, key) {
@@ -617,6 +683,25 @@ impl Interp {
     pub fn put(&mut self, t: &Value, key: &str, val: Value) -> Result<(), Value> {
         match t {
             Value::Obj(o) => {
+                if let Some((pt, h)) = proxy::parts(o) {
+                    return proxy::put(self, pt, h, key, val, t);
+                }
+                if self.gobj.as_ref().is_some_and(|g| Rc::ptr_eq(g, o)) && key != "this" {
+                    match self.global.set_own(key, &val) {
+                        Some(true) => {
+                            if let Some(p) = o.borrow_mut().props.iter_mut().find(|p| &*p.0 == key) {
+                                p.1 = val;
+                            }
+                            return Ok(());
+                        }
+                        Some(false) => return Ok(()),
+                        None => {}
+                    }
+                }
+                let st = if let Kind::Storage(s) = o.borrow().kind { Some(s) } else { None };
+                if let Some(r) = st.and_then(|s| storage::prop_put(self, s, key, &val)) {
+                    return r;
+                }
                 let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
                 if let Some(n) = host {
                     if let Some(r) = dom::host_put(self, n, key, &val) {
@@ -689,7 +774,15 @@ impl Interp {
     }
 
     pub fn own_keys(&self, o: &ObjRef) -> Vec<Rc<str>> {
+        if let Some((Value::Obj(t), _)) = proxy::parts(o) {
+            return self.own_keys(&t);
+        }
         let b = o.borrow();
+        if let Kind::Host(n) = b.kind {
+            if n & dom::DATASET != 0 && n != dom::WINDOW {
+                return dom::dataset_keys(&self.doc, n & !dom::DATASET).into_iter().map(|k| Rc::from(k.as_str())).collect();
+            }
+        }
         let mut v: Vec<Rc<str>> = Vec::new();
         if let Kind::Array(a) = &b.kind {
             v.extend((0..a.len()).map(|i| Rc::from(i.to_string().as_str())));
@@ -700,7 +793,7 @@ impl Interp {
 
     // ---- conversioni ----
     pub fn is_callable(v: &Value) -> bool {
-        matches!(v, Value::Obj(o) if matches!(o.borrow().kind, Kind::Func(..) | Kind::Native(_) | Kind::Bound(..)))
+        matches!(v, Value::Obj(o) if match &o.borrow().kind { Kind::Func(..) | Kind::Native(_) | Kind::Bound(..) => true, Kind::Proxy(t, _) => Interp::is_callable(t), _ => false })
     }
 
     pub fn truthy(v: &Value) -> bool {
@@ -939,8 +1032,25 @@ impl Interp {
                 let key = self.key_of(&a)?;
                 let mut cur = match &b {
                     Value::Obj(o) => Some(o.clone()),
-                    _ => return Err(self.err("TypeError", "`in` richiede un oggetto")),
+                    _ => {
+                        let t = Interp::type_of(&b);
+                        return Err(self.err("TypeError", &format!("Cannot use 'in' operator to search for '{key}' in {t}")));
+                    }
                 };
+                if let Value::Obj(o) = &b {
+                    if let Some((t, h)) = proxy::parts(o) {
+                        return proxy::has(self, t, h, &key).map(Value::Bool);
+                    }
+                    if self.gobj.as_ref().is_some_and(|g| Rc::ptr_eq(g, o)) && self.global.get_own(&key).is_some() {
+                        return Ok(Value::Bool(true));
+                    }
+                    let host = if let Kind::Host(n) = o.borrow().kind { Some(n) } else { None };
+                    if let Some(n) = host {
+                        if dom::host_get(self, n, &key).is_some() {
+                            return Ok(Value::Bool(true));
+                        }
+                    }
+                }
                 let mut found = false;
                 while let Some(c) = cur {
                     if props::has_own_prop(&c, &key) {
@@ -969,6 +1079,8 @@ impl Interp {
             Kind::Native(n) => C::N(*n),
             Kind::Func(d, e) => C::F(d.clone(), e.clone()),
             Kind::Bound(f, t, a) => C::B(f.clone(), t.clone(), a.clone()),
+            // Proxy di una funzione: si chiama il bersaglio (la trappola apply non c'è)
+            Kind::Proxy(t, _) => C::B(t.clone(), this.clone(), Vec::new()),
             _ => return Err(Value::Undef),
         };
         match c {
@@ -1043,6 +1155,11 @@ impl Interp {
         if let Some(r) = &def.rest {
             let rest = self.new_array(args.into_iter().skip(def.params.len()).collect());
             self.bind(r, rest, &env, None)?;
+        }
+        for n in &def.vars {
+            if env.get_own(n).is_none() {
+                env.declare(n, Value::Undef, true);
+            }
         }
         self.hoist(&def.body, &env);
         for s in &def.body {
@@ -1155,7 +1272,7 @@ impl Interp {
         }
         let def = c.ctor.clone().unwrap_or_else(|| {
             let body = if parent.is_some() { alloc::vec![Stmt::Expr(Expr::Call(Box::new(Expr::Id("super".into())), alloc::vec![Expr::Spread(Box::new(Expr::Id("args".into())))], false))] } else { Vec::new() };
-            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false, uses_args: false, strict: true })
+            Rc::new(Func { name: c.name.clone(), bind_self: false, is_async: false, is_gen: false, params: Vec::new(), rest: Some(Pat::Id("args".into())), body, arrow: false, uses_args: false, strict: true, vars: Vec::new() })
         });
         let fproto = match &parent {
             Some(Value::Obj(po)) => po.clone(),
@@ -1245,6 +1362,32 @@ impl Interp {
                 let f = self.closure(def, env);
                 env.declare(name, f, true);
             }
+        }
+    }
+
+    /// `var` di un programma: dichiarati `undefined` nel suo ambiente (un valore già messo
+    /// sull'oggetto globale passa nella variabile).
+    fn hoist_vars(&mut self, prog: &[Stmt], env: &Rc<Env>) {
+        let mut names = Vec::new();
+        parse::var_names(prog, &mut names);
+        let fs = env.func_scope();
+        let global = Rc::ptr_eq(&fs, &self.global);
+        for n in names {
+            if fs.get_own(&n).is_some() {
+                continue;
+            }
+            let mut v = Value::Undef;
+            if global {
+                if let Some(g) = &self.gobj {
+                    let mut b = g.borrow_mut();
+                    if let Some(i) = b.props.iter().position(|p| *p.0 == *n) {
+                        if !matches!(&b.props[i].1, Value::Obj(o) if matches!(o.borrow().kind, Kind::Accessor(..))) {
+                            v = b.props.remove(i).1;
+                        }
+                    }
+                }
+            }
+            fs.declare(&n, v, true);
         }
     }
 
@@ -1688,6 +1831,11 @@ impl Interp {
                 }
             }
             Stmt::Block(b) => return self.block(b, env),
+            Stmt::With(o, b) => {
+                let o = self.eval(o, env)?;
+                let e = Rc::new(Env { vars: RefCell::new(alloc::vec![("%with".into(), o, false)]), parent: Some(env.clone()), func: false, with: true });
+                return self.exec(b, &e);
+            }
             Stmt::Return(e) => {
                 let v = match e {
                     Some(e) => self.eval(e, env)?,
@@ -1786,8 +1934,36 @@ impl Interp {
         }
     }
 
+    /// L'oggetto di un `with` che ha `n`, se nessuna variabile più vicina lo nasconde.
+    fn with_obj(&mut self, env: &Rc<Env>, n: &str) -> Result<Option<Value>, Value> {
+        let mut e = env.clone();
+        loop {
+            if e.vars.borrow().iter().any(|x| &*x.0 == n) {
+                return Ok(None);
+            }
+            if let Some(Value::Obj(ob)) = e.get_own("%with") {
+                let o = Value::Obj(ob.clone());
+                let has = match proxy::parts(&ob) {
+                    Some((t, h)) => proxy::has(self, t, h, n)?,
+                    None => props::has_prop(&o, n),
+                };
+                if has {
+                    return Ok(Some(o));
+                }
+            }
+            match e.parent.clone() {
+                Some(p) if p.with => e = p,
+                _ => return Ok(None),
+            }
+        }
+    }
+
     fn assign_to(&mut self, target: &Expr, v: Value, env: &Rc<Env>) -> Result<(), Value> {
         match target {
+            Expr::Id(n) if env.with && self.with_obj(env, n)?.is_some() => {
+                let o = self.with_obj(env, n)?.unwrap_or(Value::Undef);
+                self.put(&o, n, v)
+            }
             Expr::Id(n) => match env.set(n, &v) {
                 Some(true) => Ok(()),
                 Some(false) => Err(self.err("TypeError", "Assignment to constant variable.")),
@@ -1893,6 +2069,54 @@ impl Interp {
         }
     }
 
+    /// Bersaglio `oggetto[chiave]`: si valuta una volta sola e prima del valore da scrivere
+    /// (`(b = {…}).x = b.y`, `a[i++] += 1`). `None` per nomi e modelli.
+    fn place(&mut self, t: &Expr, env: &Rc<Env>) -> Result<Option<(Value, Value)>, Value> {
+        let Expr::Member(o, k, _) = t else { return Ok(None) };
+        let ov = if matches!(&**o, Expr::Id(n) if n == "super") { env.get("this").unwrap_or(Value::Undef) } else { self.eval(o, env)? };
+        Ok(Some((ov, self.eval(k, env)?)))
+    }
+
+    fn read(&mut self, at: &Option<(Value, Value)>, t: &Expr, env: &Rc<Env>) -> Res {
+        match at {
+            Some((o, k)) => self.get_val(o, k),
+            None => self.eval(t, env),
+        }
+    }
+
+    fn write(&mut self, at: Option<(Value, Value)>, t: &Expr, v: Value, env: &Rc<Env>) -> Result<(), Value> {
+        match at {
+            Some((o, k)) => self.set_val(&o, &k, v),
+            None => self.assign_to(t, v, env),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_assign(&mut self, op: &str, t: &Expr, rhs: &Expr, env: &Rc<Env>) -> Res {
+        let at = self.place(t, env)?;
+        let v = if op == "=" {
+            let v = self.eval(rhs, env)?;
+            match t {
+                Expr::Id(n) => self.named(rhs, v, n),
+                _ => v,
+            }
+        } else {
+            let cur = self.read(&at, t, env)?;
+            match op {
+                "&&=" if !Interp::truthy(&cur) => return Ok(cur),
+                "||=" if Interp::truthy(&cur) => return Ok(cur),
+                "??=" if !matches!(cur, Value::Undef | Value::Null) => return Ok(cur),
+                "&&=" | "||=" | "??=" => self.eval(rhs, env)?,
+                _ => {
+                    let r = self.eval(rhs, env)?;
+                    self.binop(&op[..op.len() - 1], cur, r)?
+                }
+            }
+        };
+        self.write(at, t, v.clone(), env)?;
+        Ok(v)
+    }
+
     fn set_val(&mut self, o: &Value, k: &Value, v: Value) -> Result<(), Value> {
         let key = self.key_of(k)?;
         self.put(o, &key, v)
@@ -1906,6 +2130,10 @@ impl Interp {
             Expr::Null => Value::Null,
             Expr::This => env.get("this").unwrap_or(Value::Undef),
             Expr::NewTarget => env.get("%nt").unwrap_or(Value::Undef),
+            Expr::Id(n) if env.with && self.with_obj(env, n)?.is_some() => {
+                let o = self.with_obj(env, n)?.unwrap_or(Value::Undef);
+                self.get(&o, n)?
+            }
             Expr::Id(n) => match env.get(n) {
                 Some(v) => v,
                 None if n == "undefined" => Value::Undef,
@@ -2034,7 +2262,10 @@ impl Interp {
                         let kv = self.eval(k, env)?;
                         let key = self.key_of(&kv)?;
                         if let Value::Obj(ob) = &ov {
-                            let ok = props::delete(ob, &key);
+                            let ok = match proxy::parts(ob) {
+                                Some((t, h)) => proxy::delete(self, t, h, &key)?,
+                                None => props::delete(ob, &key),
+                            };
                             if !ok && self.strict {
                                 return Err(self.err("TypeError", &format!("Cannot delete property '{key}'")));
                             }
@@ -2054,42 +2285,14 @@ impl Interp {
                 }
             }
             Expr::Update(op, prefix, t) => {
-                let old = self.eval(t, env)?;
+                let at = self.place(t, env)?;
+                let old = self.read(&at, t, env)?;
                 let n = self.to_num(&old);
                 let new = if *op == "++" { n + 1.0 } else { n - 1.0 };
-                self.assign_to(t, Value::Num(new), env)?;
+                self.write(at, t, Value::Num(new), env)?;
                 Value::Num(if *prefix { new } else { n })
             }
-            Expr::Assign(op, t, rhs) => {
-                let v = if *op == "=" {
-                    let v = self.eval(rhs, env)?;
-                    match &**t {
-                        Expr::Id(n) => self.named(rhs, v, n),
-                        _ => v,
-                    }
-                } else {
-                    let cur = self.eval(t, env)?;
-                    match *op {
-                        "&&=" | "||=" | "??=" => {
-                            let short = match *op {
-                                "&&=" => !Interp::truthy(&cur),
-                                "||=" => Interp::truthy(&cur),
-                                _ => !matches!(cur, Value::Undef | Value::Null),
-                            };
-                            if short {
-                                return Ok(cur);
-                            }
-                            self.eval(rhs, env)?
-                        }
-                        _ => {
-                            let r = self.eval(rhs, env)?;
-                            self.binop(&op[..op.len() - 1], cur, r)?
-                        }
-                    }
-                };
-                self.assign_to(t, v.clone(), env)?;
-                v
-            }
+            Expr::Assign(op, t, rhs) => self.eval_assign(op, t, rhs, env)?,
             Expr::Member(o, k, _) if matches!(&**o, Expr::Id(n) if n == "super") => {
                 let parent = env.get("%parent").unwrap_or(Value::Undef);
                 let proto = self.get(&parent, "prototype")?;
@@ -2199,6 +2402,32 @@ impl Interp {
         res.map(|_| last)
     }
 
+    /// Esegue un'istruzione di primo livello (per i preludi scritti in JS).
+    pub(crate) fn exec_top(&mut self, s: &Stmt, env: &Rc<Env>) -> Result<(), Value> {
+        self.exec(s, env).map(|_| ())
+    }
+
+    /// Esegue uno script classico nell'ambito globale durante un altro script (salva e rimette
+    /// `strict` e l'ultimo valore); l'errore torna come testo.
+    pub(crate) fn run_script(&mut self, src: &str) -> Result<(), String> {
+        let prog = parse::parse_program(src).map_err(|e| format!("SyntaxError: {e}"))?;
+        let env = self.global.clone();
+        let (strict, last) = (self.strict, core::mem::replace(&mut self.last, Value::Undef));
+        self.strict = matches!(prog.first(), Some(Stmt::Expr(Expr::Str(s))) if s == "use strict");
+        self.hoist_vars(&prog, &env);
+        self.hoist(&prog, &env);
+        let mut r = Ok(());
+        for s in &prog {
+            if let Err(e) = self.exec(s, &env) {
+                r = Err(self.to_str(&e).unwrap_or_else(|_| "errore".to_string()));
+                break;
+            }
+        }
+        self.strict = strict;
+        self.last = last;
+        r
+    }
+
     // ---- uso dall'esterno ----
     /// Esegue un programma; restituisce il valore dell'ultima espressione.
     pub fn eval_source(&mut self, src: &str) -> Result<Value, String> {
@@ -2206,6 +2435,7 @@ impl Interp {
         let env = self.global.clone();
         self.last = Value::Undef;
         self.strict = matches!(prog.first(), Some(Stmt::Expr(Expr::Str(s))) if s == "use strict");
+        self.hoist_vars(&prog, &env);
         self.hoist(&prog, &env);
         for s in &prog {
             if let Err(e) = self.exec(s, &env) {
@@ -2218,17 +2448,37 @@ impl Interp {
     }
 
     /// Esegue i timer in attesa, dal più vicino, finché non ce ne sono più (al massimo `max`).
+    /// Un errore in un timer si scrive nella console e non ferma gli altri. Si fermano i timer
+    /// che scadono oltre 10 s di tempo virtuale da ora (restano in attesa per il giro dopo).
     pub fn run_timers(&mut self, max: usize) -> Result<(), Value> {
+        let limit = self.vclock + 10_000.0;
         for _ in 0..max {
-            if self.timers.is_empty() {
-                break;
+            let Some((f, a)) = self.pop_timer(limit) else { break };
+            if let Err(e) = self.call(&f, Value::Undef, a) {
+                let m = self.to_str(&e).unwrap_or_default();
+                self.log.push(format!("Uncaught {m}"));
             }
-            let i = (0..self.timers.len()).fold(0, |b, i| if self.timers[i].0 < self.timers[b].0 { i } else { b });
-            let (_, f, a) = self.timers.remove(i);
-            self.call(&f, Value::Undef, a)?;
             self.run_micro()?;
         }
         Ok(())
+    }
+
+    /// Toglie il timer che scade per primo (a pari scadenza, il più vecchio) se scade entro
+    /// `limit`, e porta avanti l'orologio virtuale fino alla sua scadenza.
+    pub(crate) fn pop_timer(&mut self, limit: f64) -> Option<(Value, Vec<Value>)> {
+        let i = (0..self.timers.len()).min_by(|&x, &y| {
+            let (a, b) = (&self.timers[x], &self.timers[y]);
+            a.0.partial_cmp(&b.0).unwrap_or(core::cmp::Ordering::Equal).then(a.1.cmp(&b.1))
+        })?;
+        if self.timers[i].0 > limit {
+            return None;
+        }
+        let (due, _, f, a) = self.timers.remove(i);
+        if due > self.vclock {
+            self.now_ms += due - self.vclock;
+            self.vclock = due;
+        }
+        Some((f, a))
     }
 
     /// Testo per `console.log` e per i risultati (stringhe senza virgolette al primo livello).

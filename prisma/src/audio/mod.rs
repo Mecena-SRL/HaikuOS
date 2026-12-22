@@ -1,6 +1,6 @@
 //! Codec audio: riconoscimento, decodifica in `Pcm` i16 e codifica.
 //! WAV, AIFF/AIFC e FLAC in lettura e scrittura; MP1/MP2/MP3 e Ogg Vorbis in lettura,
-//! con i tag (`tags`).
+//! con i tag (`tags`); pacchetti Opus (da WebM/Ogg) con `opus::OpusDecoder`.
 //! Sopra i codec il motore per DAW e lettore: `math` (funzioni f32 senza libm),
 //! `resample`, `dsp` (filtri ed effetti), `mix` (mixer in tempo reale) e
 //! `synth` (strumenti virtuali), tutti a blocchi e senza allocare mentre suonano.

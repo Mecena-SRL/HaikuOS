@@ -84,6 +84,6 @@ immagini per copertine e illustrazioni.
 ## Cosa manca
 
 - WebP con perdita (lettura) e scrittura di WebP, MP3 e Ogg Vorbis.
-- Decodifica di AV1; VP9 a 10/12 bit e 4:2:2/4:4:4 (profili 1-3); Opus multicanale e recupero perdite; H.264 interlacciato e oltre 8 bit; H.265 a 10 bit e con estensioni RExt/SCC; AAC con SBR/PS.
+- Decodifica di AV1; VP9 a 10/12 bit e 4:2:2/4:4:4 (profili 1-3); Opus multicanale; H.264 interlacciato e oltre 8 bit; H.265 a 10 bit e con estensioni RExt/SCC; AAC con SBR/PS.
 - H.265: tile, segmenti di fetta dipendenti, PCM e riferimenti a lungo termine sono scritti secondo la norma ma non provati con flussi veri (x265 non li produce); tutto il resto è confrontato bit per bit con ffmpeg.
 - Il comando gira solo sull'host (Linux, macOS, Windows), non ancora dentro HaikuOS.

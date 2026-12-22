@@ -1,6 +1,7 @@
 //! Firewall del dispositivo stesso (non del router): in ingresso passa solo ciò che serve.
-//! Passano: ARP e non-IPv4, risposte a ciò che il dispositivo ha iniziato (tracciamento delle
+//! Passano: ARP e non-IP, risposte a ciò che il dispositivo ha iniziato (tracciamento delle
 //! connessioni), DHCP, i pacchetti diretti a una porta di un servizio acceso e il multicast.
+//! IPv6 con le stesse regole; ICMPv6 passa tutto tranne la richiesta di eco (serve a NDP e SLAAC).
 //! Il resto è scartato. Sans-io: il chiamante passa frame (con Ethernet) e il tempo in ms.
 use alloc::vec::Vec;
 
@@ -14,7 +15,8 @@ pub struct Flow {
     proto: u8,
     /// Porta del dispositivo, indirizzo e porta dell'altro capo.
     lport: u16,
-    rip: [u8; 4],
+    /// IPv4 come IPv6 mappato (::ffff:a.b.c.d).
+    rip: [u8; 16],
     rport: u16,
     last: u64,
 }
@@ -27,17 +29,30 @@ pub struct HostFw {
     pub flows: Vec<Flow>,
 }
 
-/// (protocollo, sorgente, destinazione, porta sorgente, porta destinazione) di un frame IPv4.
-fn parse(f: &[u8]) -> Option<(u8, [u8; 4], [u8; 4], u16, u16, u8)> {
-    if f.len() < HDR + 20 || f[12] != 8 || f[13] != 0 {
-        return None;
-    }
-    let ip = &f[HDR..];
-    let ihl = (ip[0] & 15) as usize * 4;
-    let p = ip[9];
-    let (sp, dp) = if (p == 6 || p == 17) && ip.len() >= ihl + 4 { (u16::from_be_bytes([ip[ihl], ip[ihl + 1]]), u16::from_be_bytes([ip[ihl + 2], ip[ihl + 3]])) } else { (0, 0) };
-    let kind = if p == 1 && ip.len() > ihl { ip[ihl] } else { 0 };
-    Some((p, ip[12..16].try_into().ok()?, ip[16..20].try_into().ok()?, sp, dp, kind))
+fn mapped(a: &[u8]) -> [u8; 16] {
+    let mut m = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0, 0, 0];
+    m[12..].copy_from_slice(a);
+    m
+}
+
+/// Un frame IP: (protocollo, sorgente, destinazione, porta sorgente, porta destinazione, tipo
+/// ICMP, frammento successivo al primo, multicast). Indirizzi IPv4 mappati in IPv6.
+type Pkt = (u8, [u8; 16], [u8; 16], u16, u16, u8, bool, bool);
+fn parse(f: &[u8]) -> Option<Pkt> {
+    let ip = f.get(HDR..)?;
+    let (p, src, dst, l4, frag, mc) = match (f[12], f[13]) {
+        (8, 0) if ip.len() >= 20 => {
+            let ihl = (ip[0] & 15) as usize * 4;
+            let frag = u16::from_be_bytes([ip[6], ip[7]]) & 0x1FFF != 0;
+            (ip[9], mapped(&ip[12..16]), mapped(&ip[16..20]), ihl, frag, ip[16] >= 224)
+        }
+        // Le intestazioni di estensione non si seguono: next header diverso da TCP/UDP/ICMPv6 non passa.
+        (0x86, 0xdd) if ip.len() >= 40 => (ip[6], ip[8..24].try_into().ok()?, ip[24..40].try_into().ok()?, 40, false, ip[24] == 0xff),
+        _ => return None,
+    };
+    let (sp, dp) = if (p == 6 || p == 17) && ip.len() >= l4 + 4 { (u16::from_be_bytes([ip[l4], ip[l4 + 1]]), u16::from_be_bytes([ip[l4 + 2], ip[l4 + 3]])) } else { (0, 0) };
+    let kind = if (p == 1 || p == 58) && ip.len() > l4 { ip[l4] } else { 0 };
+    Some((p, src, dst, sp, dp, kind, frag, mc))
 }
 
 impl HostFw {
@@ -46,7 +61,7 @@ impl HostFw {
         if !self.on {
             return;
         }
-        let Some((p, _, dst, sp, dp, _)) = parse(f) else { return };
+        let Some((p, _, dst, sp, dp, ..)) = parse(f) else { return };
         if p != 6 && p != 17 {
             return;
         }
@@ -69,18 +84,18 @@ impl HostFw {
         if !self.on {
             return true;
         }
-        let Some((p, src, dst, sp, dp, kind)) = parse(f) else { return true };
-        let ip = &f[HDR..];
+        let Some((p, src, _, sp, dp, kind, frag, mc)) = parse(f) else { return true };
         // Frammenti dopo il primo: il kernel non li riassembla.
-        if u16::from_be_bytes([ip[6], ip[7]]) & 0x1FFF != 0 {
+        if frag {
             return false;
         }
-        if dst[0] >= 224 {
+        if mc {
             return true;
         }
         match p {
             // Risposta di eco e messaggi d'errore sì; richiesta di eco no.
             1 => matches!(kind, 0 | 3 | 11 | 12),
+            58 => kind != 128,
             6 | 17 => {
                 if p == 17 && sp == 67 && dp == 68 {
                     return true;
@@ -139,6 +154,40 @@ mod tests {
         assert!(!fw.inbound(&pkt(6, [9, 9, 9, 9], ME, 5555, 22), 0), "servizio spento");
         assert!(fw.inbound(&pkt(17, WEB, ME, 67, 68), 0), "DHCP");
         assert!(!fw.inbound(&pkt(17, WEB, ME, 1, 5353), 0), "UDP non richiesto");
+    }
+
+    /// Frame IPv6 con `p` (TCP, UDP o ICMPv6) e porte (o tipo ICMPv6 in `sp >> 8`).
+    fn pkt6(p: u8, src: u8, dst: u8, sp: u16, dp: u16) -> Vec<u8> {
+        let mut f = vec![0u8; HDR + 48];
+        f[12..14].copy_from_slice(&[0x86, 0xdd]);
+        f[HDR] = 0x60;
+        f[HDR + 6] = p;
+        f[HDR + 8] = 0x20;
+        f[HDR + 23] = src;
+        f[HDR + 24] = if dst == 0xff { 0xff } else { 0x20 };
+        f[HDR + 39] = dst;
+        f[HDR + 40..HDR + 42].copy_from_slice(&sp.to_be_bytes());
+        f[HDR + 42..HDR + 44].copy_from_slice(&dp.to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn ipv6_stesse_regole() {
+        let mut fw = HostFw { on: true, open: vec![(6, 443)], ..Default::default() };
+        assert!(!fw.inbound(&pkt6(6, 7, 2, 80, 40000), 0), "nessuno l'ha chiesto");
+        fw.out(&pkt6(6, 2, 7, 40000, 80), 0);
+        assert!(fw.inbound(&pkt6(6, 7, 2, 80, 40000), 10), "risposta");
+        assert!(!fw.inbound(&pkt6(6, 9, 2, 80, 40000), 10), "altro indirizzo");
+        assert!(fw.inbound(&pkt6(6, 9, 2, 5555, 443), 0), "servizio acceso");
+        assert!(!fw.inbound(&pkt6(6, 9, 2, 5555, 22), 0), "servizio spento");
+        assert!(!fw.inbound(&pkt6(17, 9, 2, 1, 5353), 0), "UDP non richiesto");
+        assert!(fw.inbound(&pkt6(58, 9, 2, 134 << 8, 0), 0), "annuncio del router");
+        assert!(fw.inbound(&pkt6(58, 9, 2, 135 << 8, 0), 0), "sollecitazione del vicino");
+        assert!(!fw.inbound(&pkt6(58, 9, 2, 128 << 8, 0), 0), "richiesta di eco");
+        assert!(fw.inbound(&pkt6(17, 9, 0xff, 1, 5353), 0), "multicast");
+        assert!(!fw.inbound(&pkt6(0, 9, 2, 0, 0), 0), "intestazione di estensione");
+        // Un IPv4 con la stessa coda dell'indirizzo non è lo stesso capo.
+        assert!(!fw.inbound(&pkt(6, [0, 0, 0, 7], ME, 80, 40000), 10));
     }
 
     #[test]

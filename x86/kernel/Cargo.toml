@@ -47,16 +47,24 @@ haiku-sshd = { path = "../../sshd" }
 haiku-hnet = { path = "../../haikunet" }
 sysapps = { path = "../../sysapps" }
 haiku-profile = { path = "../../profile" }
+haiku-cpu = { path = "../../cpu" }
 haiku-blk = { path = "../../blk" }
 haiku-wifi = { path = "../../wifi" }
+haiku-nicdrv = { path = "../../nicdrv" }
 haiku-nvgr = { path = "../../nvgr" }
 haiku-bt = { path = "../../bt" }
 haiku-disks = { path = "../../apps/disks" }
 haiku-aml = { path = "../../aml" }
 haiku-uvc = { path = "../../uvc" }
+haiku-usb = { path = "../../usb" }
+haiku-serial = { path = "../../serial" }
 prisma = { path = "../../prisma" }
 
 [features]
+# Misura in QEMU: scrittura su Kintsugi con un core e con tutti (registro «[ok] Kintsugi: parallelo»).
+prova-kfs-par = []
+# Prova USB e seriali in QEMU: primi rapporti HID sulla seriale, una riga su COM2-4 via `Serial` (scripts/test-usb.sh).
+usb-test = []
 # Prova in QEMU: utente anna/uno e una condivisione «Prova» con WebDAV e SFTP accesi (scripts/test-nas.sh).
 nas-test = []
 # Prova esplicita con upload, calcolo e readback, nessuna misura all’avvio normale.
@@ -87,10 +95,14 @@ relay-test = []
 uplink-test = []
 # Come net-test, ma l'indirizzo del server arriva dal DNS (server di prova sull'host).
 dns-test = ["net-test"]
+# Prova in QEMU: indirizzo SLAAC (fec0::/64 di QEMU), pagina dall'host per IPv6 e per IPv4, preferenza e ripiego (scripts/test-ipv6.sh).
+ipv6-test = []
 # Prova in QEMU: https verso openssl s_server sull'host, con una CA di prova in più.
 tls-test = ["dns-test"]
 # Prova in QEMU: il Browser carica siti veri attraverso web-bridge.py (DNS di prova + ponte TCP sull'host).
 web-test = ["tls-test"]
+# Prova in QEMU: tempi e comportamento del DNS (scripts/test-dns-qualita.sh).
+dns-bench = ["tls-test"]
 # Prova in QEMU: provoca un errore di pagina dopo l'avvio per vedere il messaggio dell'eccezione.
 prova-eccezione = []
 

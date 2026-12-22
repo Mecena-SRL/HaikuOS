@@ -398,3 +398,60 @@ static mut SIMD: [u64; 3] = [0; 3];
 pub fn online(c: usize) -> bool {
     c == 0 || c <= READY.load(Ordering::SeqCst) as usize
 }
+
+/// Esecutore di Kintsugi sui core liberi (compressione, cifratura e impronte dei record in
+/// parallelo). I lavori stanno in una tabella condivisa: ogni core prende il successivo con un
+/// indice atomico, finché non finiscono. Solo dal core di avvio, un `run` alla volta.
+pub struct FsExec;
+
+const FS_SCRATCH: usize = 256 << 10;
+
+static FS_JOBS: core::sync::atomic::AtomicPtr<Option<kintsugi::par::Job<'static>>> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+static FS_LEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static FS_NEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+fn fs_worker(_: usize) -> usize {
+    let (base, len) = (FS_JOBS.load(Ordering::Acquire), FS_LEN.load(Ordering::Acquire));
+    let mut done = 0;
+    loop {
+        let i = FS_NEXT.fetch_add(1, Ordering::AcqRel);
+        if i >= len {
+            break done;
+        }
+        // SAFETY: ogni indice è preso da un solo core (fetch_add); la tabella vive finché
+        // `FsExec::run` aspetta tutti i core.
+        if let Some(j) = unsafe { (*base.add(i)).take() } {
+            j();
+            done += 1;
+        }
+    }
+}
+
+impl kintsugi::par::Executor for FsExec {
+    fn run<'a>(&self, jobs: alloc::vec::Vec<kintsugi::par::Job<'a>>) {
+        // Core secondari accesi e senza un lavoro fisso (rete, thread di app).
+        // Ognuno tiene circa 200 KB di appoggio (tabella di lz, copia del record): al massimo un
+        // quarto dell'heap libero, così un heap piccolo con molti core non si esaurisce.
+        let room = (crate::mem::heap_free() / 4 / FS_SCRATCH).min(jobs.len().saturating_sub(1));
+        let mask = (1..=READY.load(Ordering::SeqCst).min(31)).filter(|&c| !POOL.busy(c as usize)).take(room).fold(0u32, |m, c| m | 1 << c);
+        if jobs.len() < 2 || mask == 0 || crate::corelock::core_id() != APIC_IDS[0].load(Ordering::Relaxed) {
+            return kintsugi::par::Serial.run(jobs);
+        }
+        let mut table: alloc::vec::Vec<Option<kintsugi::par::Job<'a>>> = jobs.into_iter().map(Some).collect();
+        // SAFETY: si cancella solo la durata; `run` qui sotto ritorna dopo che ogni core ha
+        // finito, quindi nessun lavoro sopravvive alla tabella.
+        let base = table.as_mut_ptr() as *mut Option<kintsugi::par::Job<'static>>;
+        FS_NEXT.store(0, Ordering::SeqCst);
+        FS_LEN.store(table.len(), Ordering::SeqCst);
+        FS_JOBS.store(base, Ordering::SeqCst);
+        let done = run(mask | 1, fs_worker, 0);
+        FS_JOBS.store(core::ptr::null_mut(), Ordering::SeqCst);
+        debug_assert_eq!(done, table.len());
+        drop(table);
+    }
+}
+
+/// ID APIC del core logico `c` (letto dal core stesso all'avvio).
+pub fn apic_id(c: usize) -> u32 {
+    APIC_IDS.get(c).map_or(0, |a| a.load(Ordering::Relaxed))
+}

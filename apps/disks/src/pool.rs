@@ -3,6 +3,7 @@
 //! Kintsugi sceglie la ridondanza per volume (`Props { copies, parity }`): un disco rotto
 //! non perde nulla se il volume ha abbastanza protezione.
 use crate::prelude::*;
+use crate::gpt::Guid;
 
 /// Protezione di un volume, dalla più leggera alla più forte.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -70,16 +71,38 @@ impl Protection {
         }
     }
 
-    /// Capacità utile su `raw` byte grezzi di `disks` dischi uguali.
-    pub fn usable(self, raw: u64, disks: usize) -> u64 {
-        match (self, self.fit(disks)) {
-            (_, Fit::Impossible) => 0,
-            (Protection::None, _) => raw,
-            (Protection::Copies2, _) => raw / 2,
-            (Protection::Copies3, _) => raw / 3,
-            (Protection::Parity(k), Fit::Mirror) => raw / (k as u64 + 1),
-            (Protection::Parity(k), Fit::Ok) => raw / disks as u64 * (disks as u64 - k as u64),
+    /// Capacità utile sui dischi sani, anche di misure diverse (`sizes` in byte).
+    pub fn usable(self, sizes: &[u64]) -> u64 {
+        if self.fit(sizes.len()) == Fit::Impossible {
+            return 0;
         }
+        let mut v = sizes.to_vec();
+        v.sort_unstable();
+        if let Protection::Parity(k) = self {
+            // A strati, dal disco più piccolo: ogni strato è una stripe larga quanto i dischi che ci
+            // arrivano, a specchio se ne restano solo k + 1; il resto non si può proteggere.
+            let (k, mut low, mut tot) = (k.min(3) as u64, 0, 0);
+            for (i, &s) in v.iter().enumerate() {
+                let n = (v.len() - i) as u64;
+                if n > k {
+                    tot += (s - low) * (n - k);
+                }
+                low = s;
+            }
+            return tot;
+        }
+        // Copie: un disco più grande della sua parte contiene al massimo una copia di tutto.
+        let (mut c, mut sum) = (self.tolerates() as u64 + 1, v.iter().sum::<u64>());
+        while c > 1 {
+            match v.pop() {
+                Some(m) if m > sum / c => {
+                    sum -= m;
+                    c -= 1;
+                }
+                _ => break,
+            }
+        }
+        sum / c
     }
 
     /// Valori per Kintsugi: (`copies`, `parity`).
@@ -156,6 +179,17 @@ pub struct PoolVol {
 pub enum PoolReq {
     NewVolume { name: String, protection: Protection, passphrase: Option<String> },
     Unlock { name: String, passphrase: String },
+    /// Aggiunge al pool, a caldo, la partizione vuota `guid` del disco `disk` (indice nella lista dei
+    /// dischi dell'app, la stessa di chi la ospita). Il tipo GPT è già Kintsugi.
+    AddDisk { disk: usize, guid: Guid },
+    /// Mette la partizione vuota `guid` del disco `disk` al posto del disco `n` del pool, che manca.
+    ReplaceDisk { n: usize, disk: usize, guid: Guid },
+    /// Cambia la protezione di un volume esistente, dati già scritti compresi.
+    Protect { name: String, protection: Protection },
+    /// Toglie il disco `n` del pool: i suoi blocchi passano prima sugli altri.
+    RemoveDisk(usize),
+    /// Verifica (scrub) e TRIM del pool: chi ospita l'app risponde col rapporto.
+    Check,
 }
 
 /// Il pool come lo vede la schermata: dischi e volumi.
@@ -182,7 +216,8 @@ impl PoolInfo {
     }
     /// Spazio utile approssimato per un volume con la protezione `p` sui dischi sani.
     pub fn usable(&self, p: Protection) -> u64 {
-        p.usable(self.raw(), self.working())
+        let v: Vec<u64> = self.devs.iter().filter(|d| !d.failed).map(|d| d.bytes).collect();
+        p.usable(&v)
     }
     pub fn at_risk(&self) -> Vec<&str> {
         self.vols.iter().filter(|v| v.protection.tolerates() == 0).map(|v| v.name.as_str()).collect()
@@ -203,30 +238,74 @@ impl PoolInfo {
     }
 }
 
+/// Giorni tra due verifiche complete del pool di sistema.
+pub const SCRUB_DAYS: u32 = 7;
+
+/// Giorni dal 1970-01-01 (calendario gregoriano), dalla data dell'orologio.
+pub fn days(y: u32, m: u32, d: u32) -> u32 {
+    let (y, m) = if m <= 2 { (y as i64 - 1, m as i64 + 9) } else { (y as i64, m as i64 - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468).max(0) as u32
+}
+
+/// La verifica programmata è dovuta: mai fatta, fatta da `SCRUB_DAYS` giorni o più, oppure
+/// l'orologio è tornato indietro (meglio una verifica in più che una in meno).
+pub fn scrub_due(last: Option<u32>, today: u32) -> bool {
+    match last {
+        None => true,
+        Some(l) => today < l || today - l >= SCRUB_DAYS,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn giorni_e_verifica_programmata() {
+        use super::{days, scrub_due};
+        assert_eq!(days(1970, 1, 1), 0);
+        assert_eq!(days(2000, 3, 1), 11_017);
+        assert_eq!(days(2026, 12, 21) - days(2026, 12, 14), 7);
+        assert_eq!(days(2025, 1, 1) - days(2024, 12, 31), 1);
+        assert_eq!(days(2024, 3, 1) - days(2024, 2, 28), 2, "anno bisestile");
+        let t = days(2026, 12, 21);
+        assert!(scrub_due(None, t));
+        assert!(!scrub_due(Some(t - 6), t));
+        assert!(scrub_due(Some(t - 7), t));
+        assert!(scrub_due(Some(t + 3), t), "orologio indietro");
+    }
+
     use super::*;
     const TB: u64 = 1_000_000_000_000;
 
     #[test]
     fn capacita_utile() {
-        assert_eq!(Protection::None.usable(4 * TB, 4), 4 * TB);
-        assert_eq!(Protection::Copies2.usable(4 * TB, 4), 2 * TB);
-        assert_eq!(Protection::Parity(1).usable(4 * TB, 4), 3 * TB);
-        assert_eq!(Protection::Parity(2).usable(4 * TB, 4), 2 * TB);
-        assert_eq!(Protection::Parity(2).usable(6 * TB, 6), 4 * TB);
+        assert_eq!(Protection::None.usable(&[TB; 4]), 4 * TB);
+        assert_eq!(Protection::Copies2.usable(&[TB; 4]), 2 * TB);
+        assert_eq!(Protection::Parity(1).usable(&[TB; 4]), 3 * TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB; 4]), 2 * TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB; 6]), 4 * TB);
     }
 
     #[test]
     fn pochi_dischi() {
         // Parità 2 su 3 dischi: ripiega sulle copie (3 copie = regge 2).
         assert_eq!(Protection::Parity(2).fit(3), Fit::Mirror);
-        assert_eq!(Protection::Parity(2).usable(3 * TB, 3), TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB; 3]), TB);
         // Su 2 dischi la parità 2 non regge nemmeno così.
         assert_eq!(Protection::Parity(2).fit(2), Fit::Impossible);
         assert_eq!(Protection::Copies2.fit(1), Fit::Impossible);
         assert_eq!(Protection::None.fit(1), Fit::Ok);
-        assert_eq!(Protection::Copies3.usable(TB, 2), 0);
+        assert_eq!(Protection::Copies3.usable(&[TB / 2; 2]), 0);
+        // Misure diverse: lo spazio in più di un disco solo non si può proteggere.
+        assert_eq!(Protection::Copies2.usable(&[9 * TB, 6 * TB]), 6 * TB);
+        assert_eq!(Protection::Copies2.usable(&[2 * TB, 3 * TB, 4 * TB]), 9 * TB / 2);
+        assert_eq!(Protection::Copies3.usable(&[TB, 2 * TB, 9 * TB]), TB);
+        assert_eq!(Protection::None.usable(&[TB, 2 * TB]), 3 * TB);
+        assert_eq!(Protection::Parity(1).usable(&[2 * TB, 4 * TB, 4 * TB]), 6 * TB);
+        assert_eq!(Protection::Parity(2).usable(&[TB, 2 * TB, 2 * TB, 9 * TB]), 3 * TB);
         assert_eq!(Protection::None.fit(0), Fit::Impossible);
     }
 

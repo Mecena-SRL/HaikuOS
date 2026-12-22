@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 pub use haiku_archivio::{Bad, Base, Kind};
 use haiku_md::vault::Layout;
 use haiku_md::Val;
+use haiku_testo::{canc, K_PAROLA, K_TUTTO};
 pub use haiku_testo::{Metrics, K_CLICK, K_CTRL, K_MENU, K_SHIFT, K_SYS, SYS_FONT, SYS_WHEEL};
 use haiku_testo::{K_DEL, K_DOWN, K_LEFT, K_RIGHT, K_UP};
 
@@ -477,7 +478,7 @@ impl Gestionale {
                     self.answer(a, s);
                     return true;
                 }
-                8 => _ = s.pop(),
+                8 | K_PAROLA | K_TUTTO => canc(&mut s, b),
                 _ => match (ch, &a) {
                     (Some(c), Ask::FieldKind(n)) => {
                         if let Some(d) = c.to_digit(10).filter(|d| (1..=7).contains(d)) {
@@ -528,7 +529,7 @@ impl Gestionale {
                         self.step(0, 1);
                     }
                 }
-                8 => _ = s.pop(),
+                8 | K_PAROLA | K_TUTTO => canc(s, b),
                 _ => match ch {
                     Some(c) => s.push(c),
                     None => return false,
@@ -761,7 +762,7 @@ impl Gestionale {
             return false;
         }
         match (b, ch) {
-            (8, _) => _ = self.draft.pop(),
+            (8 | K_PAROLA | K_TUTTO, _) => canc(&mut self.draft, b),
             (13, _) if !self.draft.trim().is_empty() => {
                 let (tn, of) = th.split_once(" of ").unwrap_or((th, ""));
                 let Some(t) = self.base.table(tn) else { return false };

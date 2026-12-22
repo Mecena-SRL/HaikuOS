@@ -1,0 +1,8 @@
+The history of the World Wide Web is a story of people, documents and links. In the beginning,
+THE WEB was a simple system for sharing information between researchers; today it is used by
+billions of people for work, education, entertainment and communication. Many of the most
+important services on the Internet are based on the same basic idea: a client requests a
+resource from a server, and the server sends back a response. The browser then renders the
+page, follows the links, and shows the result to the user. This is why the Web became so
+popular: it was open, it was free, and anyone could publish their own content without asking
+for permission from a central authority. Information wants to be free.

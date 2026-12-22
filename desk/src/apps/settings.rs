@@ -14,6 +14,7 @@ use crate::input::{Key, Mods};
 use crate::lang::tr;
 use crate::paint::Painter;
 use crate::text::Weight;
+use crate::lato::{self, Lato};
 use crate::ui;
 use crate::updates::{self, Status, Updates};
 use alloc::format;
@@ -210,7 +211,7 @@ pub struct Settings {
     view: Rect,
     content_h: i32,
     /// Isola della barra laterale e suo scorrimento (la rotella sopra l'isola).
-    lato: (Rect, i32),
+    lato: Lato,
     pub updates: Updates,
     /// Nuova password (mostrata a pallini).
     pub pw: ui::TextField,
@@ -246,14 +247,36 @@ pub struct Settings {
 /// Impostazioni di base del telefono a tasti (docs/tastierino.md): una riga per scelta, ◄ ► la cambiano.
 const BASE: [&str; 5] = ["Menu", "Luce", "Sfondo", "Testo", "Lingua"];
 
+/// Le scelte dello sfondo; «Immagine» c'è quando la persona ne ha scelta una («Imposta come sfondo» del
+/// menu del file, come Windows), e si torna alle altre con un clic.
+fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
+    let w = cfg.wallpaper;
+    let mut v = alloc::vec![("Dinamico", 37, w == Wallpaper::Dynamic), ("Tramonto", 38, w == Wallpaper::Single), ("Tinta", 39, w == Wallpaper::Solid)];
+    if w == Wallpaper::Photo {
+        v.push(("Immagine", 35, true));
+    }
+    v
+}
+
 impl Settings {
+    /// Le scelte dello sfondo nella zona `c`; con «Immagine» la zona si allarga verso l'etichetta.
+    fn scelte_sfondo(&mut self, p: &mut Painter, cx: &mut Ctx, c: Rect, cfg: &Config) {
+        let v = sfondi(cfg);
+        let k = 80 * (v.len() as i32 - 3);
+        self.choice(p, cx, Rect::new(c.x - k, c.y, c.w + k, c.h), &v);
+    }
+
     /// Valore a parole e id della scelta dopo/prima di quella di adesso (`dir` ±1).
     fn base(cfg: &Config, riga: usize, dir: i32) -> (&'static str, u16) {
         let giro = |v: &[(&'static str, u16)], i: usize| v[(i as i32 + dir).rem_euclid(v.len() as i32) as usize];
         match riga {
             0 => giro(&[("Icone", 170), ("Elenco", 171)], !cfg.menu_icone as usize),
             1 => giro(&[("Segue l'ora", 3), ("Chiara", 1), ("Scura", 2)], match cfg.mode { Mode::Auto => 0, Mode::Light => 1, _ => 2 }),
-            2 => giro(&[("Dinamico", 37), ("Tramonto", 38), ("Tinta", 39)], match cfg.wallpaper { Wallpaper::Dynamic => 0, Wallpaper::Single => 1, _ => 2 }),
+            2 => {
+                let v = sfondi(cfg);
+                let i = v.iter().position(|c| c.2).unwrap_or(0);
+                giro(&v.into_iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), i)
+            }
             3 => {
                 let t = if dir > 0 { (cfg.text_pct + 25).min(200) } else { (cfg.text_pct - 25).max(100) };
                 (["100%", "125%", "150%", "175%", "200%"][((t - 100) / 25) as usize], 200 + t as u16)
@@ -300,7 +323,7 @@ impl Settings {
     pub fn new() -> Settings {
         let (pw, q) = (ui::TextField::default(), ui::TextField::default());
         let (hits, sliders, rows, found, busy, changed) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: (Rect::default(), 0), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
+        Settings { pane: Pane::Quick, tsel: 0, hits, sliders, rows, drag: None, scroll: 0, view: Rect::default(), content_h: 0, lato: Lato::default(), updates: Updates::new(), pw, home: true, sel: 0, focus: None, kbd: false, cols: 1, q, found, mark: "", hl: false, busy, changed, stat: String::new(), wizard: if crate::setup::is_done() { 5 } else { 0 }, prune: false, reti: Vec::new(), rete: None, esito: String::new() }
     }
 
     /// Scelte diverse dai predefiniti (pannelli e voci del pannello) e riga in fondo: dopo ogni
@@ -700,7 +723,7 @@ impl Settings {
             }
             2 => {
                 let c = self.row(p, cx, r, "Sfondo", "");
-                self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+                self.scelte_sfondo(p, cx, c, &cfg);
             }
             3 => {
                 let c = self.row(p, cx, r, "Testo", &format!("{}%", cfg.text_pct));
@@ -762,7 +785,7 @@ impl Settings {
         let fh = th.row_h + 6;
         let mut y = area.y + 6 - self.scroll;
         let q = self.q.text.clone();
-        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &q, true, tr("Cerca un'impostazione"), &th);
+        ui::search_field(p, cx.icons, Rect::new(area.x, y, area.w.min(460), fh), &self.q, true, tr("Cerca un'impostazione"), "", cx.mouse, &th);
         y += fh + 14;
         if !q.is_empty() {
             if self.found.is_empty() {
@@ -902,7 +925,7 @@ impl Settings {
                 self.toggle_at(p, cx, c, cfg.barra_full, 90);
                 let g = group!(2);
                 let c = line!(g, 0, "Sfondo", "");
-                self.choice(p, cx, c, &[("Dinamico", 37, cfg.wallpaper == Wallpaper::Dynamic), ("Tramonto", 38, cfg.wallpaper == Wallpaper::Single), ("Tinta", 39, cfg.wallpaper == Wallpaper::Solid)]);
+                self.scelte_sfondo(p, cx, c, &cfg);
                 let c = line!(g, 1, "Icone sulla scrivania", "");
                 self.toggle_at(p, cx, c, cfg.desktop_icons, 36);
             }
@@ -1053,9 +1076,7 @@ impl Settings {
                 line!(g, 0, "Password di accesso", st);
                 let c = line!(g, 1, "Nuova password", "Scrivi e premi Invio o Imposta");
                 let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
-                p.rrect(fr, 6, th.sep);
-                let dots: String = self.pw.text.chars().map(|_| '•').collect();
-                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                self.pw.campo(p, fr, "", true, true, &th);
                 let ri = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                 ui::button(p, ri, "Imposta", !self.pw.text.is_empty(), &th);
                 self.hit(ri, 120, false);
@@ -1101,6 +1122,24 @@ impl Settings {
                         self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Scheda", &format!("{} · {sub}", sc.nome));
                     }
                 }
+                // Rete unica: le schede lavorano insieme, il traffico lo divide il kernel.
+                let vie = crate::net::fusione();
+                if !vie.is_empty() {
+                    let g = group!(vie.len() as i32 + 1);
+                    let rie = crate::net::riepilogo(&vie).unwrap_or_else(|| String::from("Una scheda attiva: le altre subentrano se cade"));
+                    line!(g, 0, "Rete unica", &rie);
+                    for (k, v) in vie.iter().enumerate() {
+                        self.row(p, cx, Rect::new(area.x, g + (k as i32 + 1) * rh, area.w, rh), "Via", &crate::net::descrivi(v));
+                    }
+                }
+                let senza = crate::net::senza_driver();
+                if !senza.is_empty() {
+                    let n = senza.len().min(6) as i32;
+                    let g = group!(n);
+                    for (k, t) in senza.iter().take(n as usize).enumerate() {
+                        self.row(p, cx, Rect::new(area.x, g + k as i32 * rh, area.w, rh), "Senza driver", t);
+                    }
+                }
                 if crate::net::ha_wifi() {
                     let reti = core::mem::take(&mut self.reti);
                     let esito = self.esito.clone();
@@ -1126,9 +1165,7 @@ impl Settings {
                             let c = line!(g, 0, "Collegati a questa rete", &format!("{} · {}", r.nome, if !r.protetta { "rete aperta" } else if crate::password_dati::wifi_password(&r.nome).is_some() { "password salvata: premi Invio" } else { "scrivi la password e premi Invio" }));
                             if r.protetta {
                                 let fr = Rect::new(c.x - 120, c.cy() - 13, 200, 26);
-                                p.rrect(fr, 6, th.sep);
-                                let dots: String = self.pw.text.chars().map(|_| '•').collect();
-                                p.text_fit(fr.x + 8, fr.y + (26 - th.fs * 5 / 4) / 2, th.fs, &dots, th.text, fr.w - 16, Weight::Regular);
+                                self.pw.campo(p, fr, "", true, true, &th);
                             }
                             let b = Rect::new(c.r() - 96, c.cy() - 13, 96, 26);
                             ui::button(p, b, "Collega", true, &th);
@@ -1376,33 +1413,18 @@ impl App for Settings {
         if cx.forma == Forma::Tastierino {
             return self.draw_tasti(cx, p, r);
         }
-        let sb = if self.home || r.w < 520 { 0 } else { ui::LATO };
+        let sb = if self.home || !crate::stile::lato_a_fianco(r.w) { 0 } else { ui::LATO };
         self.hits.clear();
-        self.lato.0 = Rect::default();
+        self.lato.togli();
         if sb > 0 {
-            // Elenco a sinistra come KDE, nell'isola di sistema: in cima si torna a tutte le categorie.
-            let l = ui::isola(p, Rect::new(r.x, r.y, sb, r.h), &th);
-            let tot = (PANES.len() as i32 + 1) * (th.row_h + 4) + 22;
-            self.lato = (l, self.lato.1.clamp(0, (tot - l.h).max(0)));
-            let oc = p.clip_to(l);
-            let mut y = l.y + 6 - self.lato.1;
-            for i in 0..=PANES.len() {
-                let ir = Rect::new(l.x + 6, y, l.w - 12, th.row_h + 2);
-                let (s, label, id, on) = match i.checked_sub(1) {
-                    None => (Sym::Back, "Tutte le impostazioni", ALL, false),
-                    Some(k) => (PANES[k].1, PANES[k].2, 1000 + k as u16, self.pane == PANES[k].0),
-                };
-                let ink = ui::riga(p, ir, on, false, &th);
-                let k = th.row_h - 10;
-                draw_sym(p, cx.icons, s, Rect::new(ir.x + 8, ir.y + (ir.h - k) / 2, k, k), if on { ink } else { th.text2 });
-                p.text_fit(ir.x + k + 18, ir.y + (ir.h - th.fs * 5 / 4) / 2, th.fs, label, ink, ir.w - k - 34, Weight::Regular);
-                if i > 0 && self.hl && self.busy.contains(&PANES[i - 1].0) {
-                    p.circle(ir.r() - 10, ir.cy(), 3, th.seal);
-                }
-                self.hits.push((ir.intersect(&l), id, on, usize::MAX));
-                y += th.row_h + if i == 0 { 14 } else { 4 };
+            // Elenco a sinistra come KDE: in cima si torna a tutte le categorie. Lo disegna il sistema (`lato`).
+            let l = self.lato.isola(p, Rect::new(r.x, r.y, sb, r.h), &th);
+            let mut els = vec![lato::El::Voce(lato::Voce::new(ALL, lato::Segno::Sym(Sym::Back), crate::lang::tr("Tutte le impostazioni"), false)), lato::El::Aria(10)];
+            for (k, pn) in PANES.iter().enumerate() {
+                let busy = self.hl && self.busy.contains(&pn.0);
+                els.push(lato::El::Voce(lato::Voce::new(1000 + k as u16, lato::Segno::Sym(pn.1), crate::lang::tr(pn.2), self.pane == pn.0).punto(busy.then_some(th.seal))));
             }
-            p.restore(oc);
+            self.lato.righe(cx, p, l.y + 6, &els);
         }
         let side = self.hits.len();
         let area = Rect::new(r.x + sb, r.y, r.w - sb, r.h).inset_xy(20, 8);
@@ -1454,11 +1476,18 @@ impl App for Settings {
             MenuItem::new("Cerca", "Ctrl F", SEARCH).sym(Sym::Search),
         ]
     }
+    fn campi(&mut self) -> Vec<&mut ui::TextField> {
+        alloc::vec![&mut self.q, &mut self.pw]
+    }
     fn down(&mut self, cx: &mut Ctx, x: i32, y: i32, _c: u8, _m: Mods) {
         self.kbd = false;
         if let Some(&(r, id, _, f)) = self.sliders.iter().find(|s| s.0.inset(-4).contains(x, y)) {
             (self.drag, self.focus) = (Some(id), Some(f));
             return self.slider_set(cx, id, ui::slider_value(r, x));
+        }
+        if let Some(id) = self.lato.hit(x, y) {
+            self.focus = None;
+            return self.act(cx, id);
         }
         if let Some(&(_, id, _, f)) = self.hits.iter().find(|h| h.0.contains(x, y)) {
             self.focus = (f != usize::MAX).then_some(f);
@@ -1476,8 +1505,7 @@ impl App for Settings {
         self.drag = None;
     }
     fn wheel(&mut self, _cx: &mut Ctx, x: i32, y: i32, d: i32) {
-        if self.lato.0.contains(x, y) {
-            self.lato.1 = (self.lato.1 - d * 16).max(0);
+        if self.lato.wheel(x, y, d) {
             return;
         }
         let max = (self.content_h - self.view.h).max(0);

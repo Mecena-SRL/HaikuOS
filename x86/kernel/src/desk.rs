@@ -91,7 +91,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
     dec.wheel = wheel;
     crate::usbhid::set_wheel(wheel);
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
+    if cfg!(feature = "web-test") {
+        // Una riga sulla seriale per risposta: protocollo, codifica, byte (docs/internet.md).
+        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{s}")));
+    }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
+    haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
     haiku_desk::net::set_hnet(&crate::hnet::HOOKS);
     haiku_desk::updates::set_hooks(&crate::update::HOOKS);
     haiku_desk::sysinfo::set(crate::profile::sysinfo);
@@ -110,6 +115,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     // Casa cifrata per utente: i documenti si leggono dopo l'accesso (`load_docs`).
     d.home = Some(crate::kfs::home);
     haiku_desk::apps::iso::set_hooks(haiku_desk::apps::iso::Hooks { frame: crate::user::iso_frame, wants: crate::user::iso_wants, key: crate::user::iso_key, close: crate::user::iso_close, req: crate::user::iso_req, answer: crate::user::iso_answer });
+    // Dischi è una finestra della scrivania: i dischi e il pool veri li dà il file system di sistema.
+    haiku_desk::apps::dischi::set_host(haiku_desk::apps::dischi::Host { disks: crate::diskmode::disk_list, pool: || crate::kfs::pool_info().unwrap_or_default(), new_volume: crate::kfs::create_volume, unlock: crate::kfs::unlock_volume, add_disk: crate::kfs::add_disk, replace_disk: crate::kfs::replace_disk, protect: crate::kfs::protect, remove_disk: crate::kfs::remove_disk, check: crate::kfs::check });
     haiku_desk::apps::camera::set_sorgente(haiku_desk::apps::camera::Sorgente { modo: crate::usbhid::cam_modo, archivio: crate::kfs::photo_write, frame: crate::usbhid::cam_frame, fps: crate::usbhid::cam_fps, regola: crate::usbhid::cam_regola });
     d.power = Some(|r, t| {
         crate::kfs::tables_write(t.as_bytes());
@@ -141,6 +148,8 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let mut moved = true;
     let mut frames = 0u32;
     let mut locked = true;
+    // Dischi è una finestra: la seriale dice quando compare e quando sparisce (prove in QEMU).
+    let mut dischi = false;
     // Persona della sessione. Al cambio di persona si toglie ciò che è nato dopo l'avvio (id da
     // `base` in su) e i documenti di esempio tornano com'erano: niente passa da una casa all'altra.
     let mut who = String::new();
@@ -158,7 +167,11 @@ pub fn run(fo: Option<&Fb>) -> ! {
     let (mut voce_provata, mut voce_coda) = (false, false);
     // Aggiornamenti: conferma dell'avvio sano dopo un minuto, poi controllo ogni 24 ore.
     let mut upd_t = 0u64;
+    // Ultimo input: la manutenzione di Kintsugi lavora solo a sistema fermo.
+    let mut last_in = 0u64;
     loop {
+        let now_in = timer::now_us();
+        crate::kfs::housekeeping(now_in, now_in.saturating_sub(last_in));
         crate::nic::poll_all();
         crate::nasd::poll();
         if crate::timer::now_us() >= upd_t.max(60_000_000) {
@@ -191,6 +204,7 @@ pub fn run(fo: Option<&Fb>) -> ! {
         // Tutti i byte in attesa, poi un solo fotogramma.
         for _ in 0..64 {
             let Some((b, mouse)) = crate::input::byte() else { break };
+            last_in = timer::now_us();
             if mouse {
                 let mut out = [None; 3];
                 dec.mouse(b, &mut out);
@@ -248,12 +262,12 @@ pub fn run(fo: Option<&Fb>) -> ! {
                 d.invalidate();
                 moved = true;
             }
-            (Some(haiku_desk::app::AppKind::Disks), Some(f)) => {
-                disks(f, &mut dec);
-                d.invalidate();
-                moved = true;
-            }
             _ => {}
+        }
+        let on = d.active_app() == Some(haiku_desk::app::AppKind::Disks);
+        if on != dischi {
+            dischi = on;
+            console::puts(if on { "[ok] dischi aperto dalla scrivania\n" } else { "[ok] dischi chiuso\n" });
         }
         let now = timer::now_us();
         if now < next {
@@ -656,7 +670,7 @@ fn settle(d: &mut Desk, ms: u64) {
     }
 }
 
-/// Traduce un evento della scrivania nell'input delle app a schermo intero (studio, Dischi).
+/// Traduce un evento della scrivania nell'input delle app a schermo intero (studio, installer).
 fn to_input(e: Event, left: &mut bool) -> Option<crate::input::Input> {
     use crate::input::Input;
     use haiku_desk::input::Key;
@@ -748,20 +762,5 @@ fn install(f: &Fb, dec: &mut Ps2) {
             console::puts("[ok] installazione chiusa\n");
             return;
         }
-    }
-}
-
-/// Dischi a schermo intero (dock, Attività, ricerca o F7). Si riapre ogni volta per rileggere
-/// dischi e partizioni; F7 o Esc tornano alla scrivania.
-fn disks(f: &Fb, dec: &mut Ps2) {
-    let mut app = crate::diskmode::Disks::new(f.w, f.h);
-    console::puts("[ok] dischi aperto dalla scrivania\n");
-    let mut left = false;
-    loop {
-        if pump(dec, &mut left, &mut |i| app.input(i)) {
-            console::puts("[ok] dischi chiuso\n");
-            return;
-        }
-        app.frame(f, 0);
     }
 }

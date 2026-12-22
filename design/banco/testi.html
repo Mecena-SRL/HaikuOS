@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Testi del sistema</title>
+<!-- I testi del sistema vero contro la scala della bibbia (Ivan 21/12/2026: «una coerenza profonda di dimensione,
+     grassetti, colori…»). Foto da design/banco/fai.sh; si fotografa con PAGINA=design/banco/testi.html node design/manuale/foto.js 2 -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css">
+<style>
+  .audit { display: grid; grid-template-columns: 400px 1fr 1fr 24px; gap: 16px 28px; align-items: center; }
+  .audit .h { font: 700 11px/16px var(--font-testo); letter-spacing: .12em; text-transform: uppercase; color: var(--accento-testo); }
+  .audit p { margin: 0; font-size: 14px; line-height: 20px; color: var(--inchiostro-2); }
+  .audit p b { color: var(--inchiostro); }
+  .si, .no { font: 700 18px/1 var(--font-testo); }
+  .si { color: var(--bene-testo); } .no { color: var(--sigillo-testo); }
+  .audit hr { grid-column: 1 / -1; border: 0; border-top: 1px solid var(--linea); margin: 0; }
+  .regola-t { display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 40px; margin-top: 44px; }
+  .regola-t .stile { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: baseline; }
+  .regola-t .stile .nota { margin: 0; font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
+  .regola-t .stile .nota b { color: var(--inchiostro); }
+  .scr-occhiello { color: var(--accento-testo); }
+  .i3 { color: var(--inchiostro-3); font-weight: 400; }
+  .inchiostri { display: grid; grid-template-columns: 22px 1fr; gap: 8px 12px; align-items: center; margin-bottom: 18px; }
+  .inchiostri i { width: 22px; height: 22px; border-radius: 11px; }
+  .inchiostri span { font-size: 13px; line-height: 18px; color: var(--inchiostro-2); }
+  .inchiostri b { color: var(--inchiostro); }
+  .distanze { display: grid; grid-template-columns: 28px 1fr; gap: 4px 10px; font-size: 13px; line-height: 18px; color: var(--inchiostro-2); margin: 0 0 18px; }
+  .distanze b { color: var(--inchiostro); font-variant-numeric: tabular-nums; text-align: right; }
+  .curve { display: flex; gap: 14px; align-items: flex-start; margin-top: 4px; }
+  .curve .f { width: 150px; padding: 6px; border-radius: 20px; background: var(--carta); box-shadow: 0 0 0 1px var(--linea), 0 6px 16px rgba(13,27,46,.10); }
+  .curve .i { padding: 6px; border-radius: 14px; background: var(--carta-incavo); height: 92px; }
+  .curve .q { height: 40px; border-radius: 8px; background: var(--carta-viva); }
+  .curve .c { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
+  .curve .c span { font-size: 13px; line-height: 28px; height: 28px; padding: 0 14px; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--linea); color: var(--inchiostro-3); background: var(--carta-viva); }
+  .curve .c span.si { background: var(--accento); color: #fff; box-shadow: none; }
+</style></head><body>
+<section class="tavola" id="testi">
+  <header class="tt"><span class="num">T</span><h2>Testi: come sono oggi</h2><p>Fino a stamattina il sistema non seguiva la scala della bibbia: 399 testi in 43 misure scritte in modi diversi, e 73 volte un «medio» finto, ingrossato a mano. Ora nome del foglio, Cerca, nomi dei file, percorso e barra laterale stanno su una scala sola (PR 1029). Qui le parti che si vedono in ogni foglio, fotografate dal sistema vero, contro la regola qui sotto: le ✗ sono quel che resta.</p></header>
+  <div class="audit">
+    <span class="h">Nel sistema vero</span><span class="h">Oggi</span><span class="h">La regola</span><span></span>
+    <div class="vera" style="--x:1128;--y:52;--w:124;--h:32;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Nome del foglio</b>: 13, peso 600; l'app 13, inchiostro 3 (prima 14).</p><p>Forte 13; l'app testo 13 in inchiostro 3.</p><span class="si">✓</span>
+    <div class="vera" style="--x:790;--y:50;--w:300;--h:36;--k:1"><div><img src="vere/giorno/foglio_cerca_2560x1600.png"></div></div>
+    <p><b>Casella di Cerca</b>: 13, peso 400; il conteggio 11, inchiostro 3.</p><p>Testo 13; nota 11.</p><span class="si">✓</span>
+    <div class="vera" style="--x:380;--y:52;--w:220;--h:32;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Percorso</b>: 13, la cartella dove sei 600 (prima 11).</p><p>Testo 13: è un elenco di nomi; la cartella dove sei forte.</p><span class="si">✓</span>
+    <div class="vera" style="--x:62;--y:96;--w:220;--h:96;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Barra laterale</b>: righe 13, peso 400; occhiello 11, 600, maiuscolo, luce.</p><p>Testo 13; occhiello 11, peso 600.</p><span class="si">✓</span>
+    <div class="vera" style="--x:300;--y:96;--w:330;--h:124;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Nomi dei file</b> nella griglia: 13, peso 400 (prima 11).</p><p>Testo 13, come i nomi della barra laterale.</p><span class="si">✓</span>
+    <div class="vera" style="--x:986;--y:302;--w:250;--h:66;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Ispettore</b>: nome 13, 600; etichetta 11, inchiostro 3; valore 13.</p><p>Forte 13; nota 11; testo 13.</p><span class="si">✓</span>
+    <div class="vera" style="--x:1060;--y:694;--w:200;--h:30;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Riga in fondo</b>: 11, inchiostro 2.</p><p>Nota 11.</p><span class="si">✓</span>
+    <div class="vera" style="--x:409;--y:201;--w:222;--h:96;--k:1"><div><img src="vere/giorno/desk_menu_2560x1600.png"></div></div>
+    <p><b>Menu</b>: voci 13; «Apri» 600; tasti 12, inchiostro 3.</p><p>Testo 13; forte 13; i tasti sono nota 11.</p><span class="no">✗</span>
+    <div class="vera" style="--x:410;--y:118;--w:140;--h:26;--k:1"><div><img src="vere/giorno/desk_menu_2560x1600.png"></div></div>
+    <p><b>Cartellino</b>: 11, «medio» finto.</p><p>Nota 11, peso 400 o 600.</p><span class="no">✗</span>
+    <div class="vera" style="--x:0;--y:0;--w:210;--h:30;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Isola dell'app</b> in alto: nome 13, 600; voci dei menu 13.</p><p>Forte 13; testo 13.</p><span class="si">✓</span>
+    <div class="vera" style="--x:560;--y:0;--w:160;--h:30;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Ora</b> nell'isola: 13, «medio» finto.</p><p>Testo 13, cifre a larghezza fissa.</p><span class="no">✗</span>
+    <div class="vera" style="--x:560;--y:756;--w:160;--h:40;--k:1"><div><img src="vere/giorno/foglio_1200_2560x1600.png"></div></div>
+    <p><b>Isole in basso</b>: nomi dei fogli 13, «medio» finto.</p><p>Testo 13 (forte per il foglio davanti).</p><span class="no">✗</span>
+  </div>
+  <h3 class="sez" style="margin-top:56px">La regola che propongo</h3>
+  <p class="regola" style="max-width:1100px">Una scala sola, due pesi, quattro inchiostri e la luce, poche distanze e due famiglie di curve. Le app non scelgono misure: chiedono «nota», «testo», «forte», «titolo» e il sistema dà misura, peso e colore. Così, cambiando la regola, cambiano tutte da sole.</p>
+  <div class="regola-t">
+    <div>
+      <h4 class="sez">Misure e pesi</h4>
+      <div class="stile"><span class="scr-nota">Ctrl C · 3 elementi</span><p class="nota"><b>Nota, 11.</b> Tasti, etichette sopra i valori, conteggi, cartellini, riga in fondo.</p></div>
+      <div class="stile"><span class="scr-occhiello">Luoghi</span><p class="nota"><b>Occhiello, 11, peso 600</b>, maiuscolo, luce: sopra un gruppo.</p></div>
+      <div class="stile"><span class="scr-testo">Aurora 8.jpg</span><p class="nota"><b>Testo, 13.</b> Tutto ciò che si legge: nomi dei file, della barra laterale e dei menu, la casella di Cerca, i valori, il percorso, l'ora, i fogli in basso.</p></div>
+      <div class="stile"><span class="scr-testo-forte">Senza titolo <span class="i3">· Carta</span></span><p class="nota"><b>Forte, 13, peso 600.</b> Una cosa per gruppo, quella davanti: il nome del foglio, la cartella dove sei, «Apri», il foglio davanti in basso.</p></div>
+      <div class="stile"><span class="scr-titolo-3">Impostazioni</span><p class="nota"><b>Titoli, 15, 19, 26.</b> Solo dentro il contenuto: gruppo, sezione, pagina.</p></div>
+      <div class="stile"><span class="scr-display" style="font-variant-numeric:tabular-nums">12:00</span><p class="nota"><b>Grande, 44, peso 200.</b> L'ora grande, i numeri della Calcolatrice. Le cifre sono a larghezza fissa a ogni misura.</p></div>
+      <p class="regola">Pesi: solo 400 e 600. Il «medio» finto sparisce. Il nome del foglio è 13 come tutto il resto: lo distingue il peso.</p>
+    </div>
+    <div>
+      <h4 class="sez">Colori, link, sezioni</h4>
+      <div class="inchiostri">
+        <i style="background:var(--inchiostro)"></i><span><b>Inchiostro</b>: quel che si legge. Nomi, valori, voci.</span>
+        <i style="background:var(--inchiostro-2)"></i><span><b>Inchiostro 2</b>: le frasi intorno. Stato, eco, spiegazioni.</span>
+        <i style="background:var(--inchiostro-3)"></i><span><b>Inchiostro 3</b>: gli aiuti. Segnaposto, l'app dopo il punto, tasti, etichette, conteggi.</span>
+        <i style="background:var(--inchiostro-spento)"></i><span><b>Spento</b>: ciò che ora non si può usare.</span>
+        <i style="background:var(--accento)"></i><span><b>Luce</b>: dove si va. Link, occhielli, la scelta; sopra la luce le parole sono bianche.</span>
+      </div>
+      <p class="regola"><b>Link</b>: luce, della misura del testo intorno. Dentro una frase hanno un filo sotto, così si vedono anche senza colori; da soli, come «Annulla» nell'eco, no.</p>
+      <p class="regola"><b>Sezioni</b>: l'occhiello sta sopra il gruppo, allineato alle parole delle righe; tra due gruppi un filo o 8 d'aria. Il titolo di una pagina è 26, di una sezione 19, di un gruppo 15.</p>
+    </div>
+    <div>
+      <h4 class="sez">Allineamenti, distanze, curve</h4>
+      <p class="regola" style="margin:0 0 14px">Parole a sinistra, numeri e tasti a destra. In una colonna le parole partono tutte dalla stessa verticale. In una riga il centro delle maiuscole sta al centro della riga, come nel titolo, dove sta al centro dei cerchi.</p>
+      <div class="distanze">
+        <b>2</b><span>tra due righe</span>
+        <b>6</b><span>dalle isole e dai menu al bordo</span>
+        <b>8</b><span>tra segno e parola</span>
+        <b>14</b><span>dal bordo dell'isola al testo</span>
+        <b>16</b><span>margine del contenuto</span>
+        <b>20</b><span>dal bordo del foglio a nome, tasti e presa: dove finisce la curva</span>
+      </div>
+      <div class="curve">
+        <div class="f"><div class="i"><div class="q"></div></div></div>
+        <div class="c"><span>Cerca</span><span class="si">Apri</span><span>Nome del file</span></div>
+      </div>
+      <p class="regola">Due famiglie. I contenitori sono concentrici: foglio 20, isole e menu 14 (20 meno 6), riquadri nelle isole 8 (14 meno 6). Ciò che sta su una riga è una capsula: casella, tasto, campo, selettore, voce scelta. Ivan ha scelto le capsule ovunque (prima tasti 6, campi 5, selettori 7).</p>
+    </div>
+  </div>
+</section>
+<script>
+Promise.all([...document.images].map(i => i.decode())).then(() => { document.documentElement.dataset.pronto = '1'; },
+  e => { document.documentElement.dataset.pronto = 'errore: prima design/banco/fai.sh'; });
+</script>
+</body></html>

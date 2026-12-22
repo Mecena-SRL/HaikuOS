@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "haiku-usb"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+haiku-hid = { path = "../hid" }
+haiku-serial = { path = "../serial" }

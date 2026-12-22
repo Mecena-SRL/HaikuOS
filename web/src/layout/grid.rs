@@ -88,7 +88,7 @@ impl<'a> Layout<'a> {
     pub(super) fn grid(&mut self, n: NodeId, s: &ComputedStyle, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
         let g = &s.grid;
         let (cgap, rgap) = (s.column_gap, s.row_gap);
-        let mut kids: Vec<NodeId> = self.flow_children(n).into_iter().filter(|&k| self.doc.element(k).is_some() && self.style(k).is_some()).collect();
+        let mut kids: Vec<NodeId> = self.item_children(n, x, y).into_iter().filter(|&k| self.doc.element(k).is_some() && self.style(k).is_some()).collect();
         kids.sort_by_key(|&k| self.style(k).map_or(0, |ks| ks.order));
 
         // Aree con nome → righe di inizio/fine (1-based).

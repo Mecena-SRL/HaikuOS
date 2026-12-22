@@ -13,7 +13,7 @@
 //! baseline tipografica vera, `overflow` con ritaglio, `z-index`.
 
 use crate::css::cascade::{
-    Align, ComputedStyle, Display, FlexDirection, Justify, ListStyle, Position, Size, Styles, TextAlign,
+    Align, ComputedStyle, Display, FlexDirection, Gradient, Justify, ListStyle, Position, Size, Styles, TextAlign,
     TextTransform, WhiteSpace,
 };
 use crate::css::values::{Color, Lp};
@@ -61,16 +61,136 @@ pub enum Item {
         mono: bool,
         underline: bool,
         strike: bool,
+        /// Carattere web (indice da 1 in `ImageCache::fonts`), 0 = di sistema.
+        font: u8,
     },
     Bullet { x: f32, y: f32, size: f32, kind: BulletKind, color: Color },
     /// Immagine non decodificata: rettangolo, sorgente risolta e testo alternativo.
     Image { rect: Rect, src: Option<String>, alt: String },
+    /// Ritaglio (`overflow` diverso da visible): `Some` apre, `None` chiude l'ultimo aperto.
+    Clip { rect: Option<Rect> },
+    /// Riempimento con angoli arrotondati (`radius` px), sfumatura o immagine di sfondo.
+    Fill { rect: Rect, radius: f32, paint: Paint },
+    /// Bordo arrotondato largo `width`; `side` 0 = tutto, 1-4 = solo lo spicchio alto, destro,
+    /// basso o sinistro (lati di colore diverso, come le rotelline di caricamento).
+    Ring { rect: Rect, radius: f32, width: f32, color: Color, side: u8 },
+    /// Ombra (`box-shadow`): rettangolo già spostato e allargato, sfocata di `blur` px.
+    Shadow { rect: Rect, radius: f32, blur: f32, color: Color },
+    /// Animazione CSS: `Some` apre il gruppo animato, `None` lo chiude (come `Clip`).
+    Anim { spec: Option<alloc::boxed::Box<AnimSpec>> },
+    /// Livello trasformato o filtrato: `Some` apre, `None` chiude.
+    Layer { spec: Option<alloc::boxed::Box<LayerSpec>> },
+}
+
+/// Animazione di opacità e spostamento, calcolata nel disegno senza rifare il layout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimSpec {
+    pub dur: f32,
+    pub delay: f32,
+    pub iter: f32,
+    pub alternate: bool,
+    pub ease: bool,
+    /// 1 forwards, 2 backwards (come `Anim::fill`).
+    pub fill: u8,
+    /// Fotogrammi: posizione 0..1, opacità, spostamento in px.
+    pub frames: Vec<(f32, f32, f32, f32)>,
+    /// Opacità e spostamento del box fuori dall'animazione (il layout non li applica).
+    pub base: (f32, f32, f32),
+    /// Rotazione (gradi) e scala per fotogramma, vuoto se l'animazione non gira né scala;
+    /// relative a `turn`, rotazione e scala proprie dell'elemento.
+    pub spin: Vec<(f32, f32)>,
+    pub turn: (f32, f32),
+    /// Elemento di una transizione (`usize::MAX` per `@keyframes`).
+    pub node: NodeId,
+}
+
+/// Gruppo disegnato a parte e poi trasformato (`transform` non solo spostamento, `filter`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerSpec {
+    /// Matrice 2×2 `[a, b, c, d]` attorno a `origin` (px della pagina).
+    pub m: [f32; 4],
+    pub origin: (f32, f32),
+    pub filter: Option<crate::css::cascade::Filter>,
+    /// Area che contiene il disegno del gruppo prima della trasformazione.
+    pub bounds: Rect,
+    /// Rotazione e scala prese dall'animazione che contiene il gruppo.
+    pub anim: bool,
+}
+
+impl AnimSpec {
+    /// Ms dopo l'inizio in cui l'animazione finisce (`INFINITY` se non finisce).
+    pub fn end(&self) -> f32 {
+        self.delay + self.dur * self.iter
+    }
+
+    /// Fotogramma (indice del successivo) e avanzamento al tempo `t`; `None` fuori dall'animazione.
+    fn pos(&self, t: f32) -> Option<(usize, f32)> {
+        let mut n = (t - self.delay) / self.dur;
+        let mut p;
+        if n < 0.0 {
+            if self.fill & 2 == 0 {
+                return None;
+            }
+            (n, p) = (0.0, 0.0);
+        } else if n >= self.iter {
+            if self.fill & 1 == 0 || !self.iter.is_finite() {
+                return None;
+            }
+            // Resta sull'ultimo fotogramma: fine dell'ultima ripetizione.
+            let f = self.iter - (self.iter as u64) as f32;
+            (n, p) = if f == 0.0 { ((self.iter - 1.0).max(0.0), 1.0) } else { (self.iter, f) };
+        } else {
+            p = n - (n as u64) as f32;
+        }
+        if self.alternate && (n as u64) % 2 == 1 {
+            p = 1.0 - p;
+        }
+        let f = &self.frames;
+        let i = f.iter().position(|x| x.0 >= p).unwrap_or(f.len() - 1);
+        let (a, b) = (f[i.saturating_sub(1)], f[i]);
+        let mut k = if b.0 > a.0 { ((p - a.0) / (b.0 - a.0)).clamp(0.0, 1.0) } else { 1.0 };
+        if self.ease {
+            k = k * k * (3.0 - 2.0 * k);
+        }
+        Some((i, k))
+    }
+
+    /// Opacità e spostamento al tempo `t` ms; `None` fuori dall'animazione (vale `base`).
+    pub fn at(&self, t: f32) -> Option<(f32, f32, f32)> {
+        let (i, k) = self.pos(t)?;
+        let (a, b) = (self.frames[i.saturating_sub(1)], self.frames[i]);
+        let l = |x: f32, y: f32| x + (y - x) * k;
+        Some((l(a.1, b.1), l(a.2, b.2), l(a.3, b.3)))
+    }
+
+    /// Rotazione e scala al tempo `t` (`None` fuori dall'animazione o se non ce ne sono).
+    pub fn spin_at(&self, t: f32) -> Option<(f32, f32)> {
+        let (i, k) = self.pos(t).filter(|_| !self.spin.is_empty())?;
+        let (a, b) = (self.spin[i.saturating_sub(1)], self.spin[i]);
+        Some((a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Paint {
+    Color(Color),
+    Gradient(Gradient),
+    /// `background-image`: sorgente risolta, `size` come in `ComputedStyle::background_size`,
+    /// `wh` in px (-1 = auto), `pos` frazioni più `off` px, `repeat`.
+    Image { src: String, size: u8, wh: (f32, f32), pos: (f32, f32), off: (f32, f32), repeat: bool },
 }
 
 impl Item {
-    fn translate(&mut self, dx: f32, dy: f32) {
+    fn rect(&self) -> Option<Rect> {
         match self {
-            Item::Rect { rect, .. } | Item::Image { rect, .. } => {
+            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } => Some(*rect),
+            _ => None,
+        }
+    }
+
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Fill { rect, .. } | Item::Ring { rect, .. } | Item::Shadow { rect, .. } | Item::Clip { rect: Some(rect) } => {
                 rect.x += dx;
                 rect.y += dy;
             }
@@ -78,14 +198,31 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
+            Item::Layer { spec: Some(l) } => {
+                l.bounds.x += dx;
+                l.bounds.y += dy;
+                l.origin.0 += dx;
+                l.origin.1 += dy;
+            }
+            Item::Clip { rect: None } | Item::Anim { .. } | Item::Layer { spec: None } => {}
+        }
+    }
+
+    /// `opacity`: moltiplica l'alfa di ogni colore.
+    pub fn fade(&mut self, f: f32) {
+        let m = |c: &mut Color| c.a = (c.a as f32 * f + 0.5) as u8;
+        match self {
+            Item::Rect { color, .. } | Item::Text { color, .. } | Item::Bullet { color, .. } | Item::Ring { color, .. } | Item::Shadow { color, .. } | Item::Fill { paint: Paint::Color(color), .. } => m(color),
+            Item::Fill { paint: Paint::Gradient(g), .. } => g.stops.iter_mut().for_each(|(_, c)| m(c)),
+            _ => {}
         }
     }
 
     fn right(&self) -> f32 {
         match self {
-            Item::Rect { rect, .. } | Item::Image { rect, .. } => rect.x + rect.w,
             Item::Text { x, w, .. } => x + w,
             Item::Bullet { x, size, .. } => x + size,
+            _ => self.rect().map_or(0.0, |r| r.x + r.w),
         }
     }
 }
@@ -109,6 +246,46 @@ pub struct Page {
     /// Box `position: fixed` e `sticky`, tolti dal flusso dei disegni: si spostano con lo
     /// scorrimento (`Pin::dy`) e si disegnano sopra il resto.
     pub pins: Vec<Pin>,
+}
+
+impl Page {
+    /// Transizioni CSS: dove un elemento ha cambiato opacità o trasformazione rispetto a `old`
+    /// (com'era disegnato al tempo `now`), la sua transizione parte dal valore vecchio.
+    pub fn carry_transitions(&mut self, old: &Page, now: f32) {
+        let specs = |p: &Page| p.items.iter().chain(p.pins.iter().flat_map(|p| p.items.iter())).filter_map(|i| match i {
+            Item::Anim { spec: Some(a) } if a.node != usize::MAX => Some(a.clone()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let was: Vec<(NodeId, [f32; 5])> = specs(old).into_iter().map(|a| {
+            let (o, x, y) = a.at(now).unwrap_or(a.base);
+            let (r, k) = a.spin_at(now).unwrap_or((0.0, 1.0));
+            (a.node, [o, x, y, a.turn.0 + r, a.turn.1 * k])
+        }).collect();
+        if was.is_empty() {
+            return;
+        }
+        let items = self.items.iter_mut().chain(self.pins.iter_mut().flat_map(|p| p.items.iter_mut()));
+        for i in items {
+            let Item::Anim { spec: Some(a) } = i else { continue };
+            let Some((_, v)) = was.iter().find(|w| w.0 == a.node) else { continue };
+            let now = [a.base.0, a.base.1, a.base.2, a.turn.0, a.turn.1];
+            if v.iter().zip(now).all(|(p, q)| (p - q).abs() < 0.01) {
+                continue;
+            }
+            a.frames[0] = (0.0, v[0], v[1], v[2]);
+            if let Some(f) = a.spin.first_mut() {
+                *f = (v[3] - a.turn.0, v[4] / a.turn.1.max(0.001));
+            }
+        }
+    }
+
+    /// Ms dopo il caricamento in cui finiscono le animazioni (`None` se non ce ne sono).
+    pub fn anim_end(&self) -> Option<f32> {
+        self.items.iter().chain(self.pins.iter().flat_map(|p| p.items.iter())).filter_map(|i| match i {
+            Item::Anim { spec: Some(a) } => Some(a.end()),
+            _ => None,
+        }).reduce(f32::max)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +355,10 @@ impl Page {
 /// Misura del testo: la fornisce il backend grafico (font vettoriale); [`ApproxMeasure`] per i test.
 pub trait TextMeasure {
     fn width(&self, text: &str, size: f32, bold: bool, mono: bool) -> f32;
+    /// Larghezza con un carattere web (byte sfnt); di base come il carattere di sistema.
+    fn width_in(&self, _font: &[u8], text: &str, size: f32, bold: bool) -> f32 {
+        self.width(text, size, bold, false)
+    }
 }
 
 /// Larghezza media: 0,5 em per carattere (0,6 monospazio), +5% in grassetto.
@@ -221,6 +402,8 @@ struct TextStyle {
     link: Option<String>,
     hidden: bool,
     letter_spacing: f32,
+    /// Carattere web (indice da 1 in `ImageCache::fonts`), 0 = di sistema.
+    font: u8,
 }
 
 enum AtomKind {
@@ -249,6 +432,8 @@ struct AbsPending {
     node: NodeId,
     sx: f32,
     sy: f32,
+    /// Posizione nei disegni quando il box era nel flusso (ordine dell'albero).
+    at: usize,
 }
 
 struct Atom {
@@ -332,9 +517,10 @@ pub fn layout_document_with_images(
                     l.layout_abs(a, icb);
                 }
                 let bottom = l.items.iter().filter_map(|i| match i {
-                    Item::Rect { rect, .. } | Item::Image { rect, .. } => Some(rect.y + rect.h),
                     Item::Text { y, size, .. } => Some(y + size * 1.3),
                     Item::Bullet { y, size, .. } => Some(y + size),
+                    Item::Shadow { .. } | Item::Anim { .. } => None,
+                    _ => i.rect().map(|r| r.y + r.h),
                 }).fold(0.0f32, f32::max);
                 height = height.max(bottom);
             }
@@ -429,6 +615,15 @@ impl<'a> Layout<'a> {
         (min, max.max(min))
     }
 
+    /// Larghezza dichiarata; mentre si misura il contenuto le percentuali valgono `auto`
+    /// (CSS Sizing 3 §5.2.1), altrimenti un campo largo il 100% riempirebbe lo spazio di prova.
+    fn def_width(&self, s: &ComputedStyle) -> Option<Lp> {
+        match s.width {
+            Size::Lp(w) if !(self.measuring && w.pct != 0.0) => Some(w),
+            _ => None,
+        }
+    }
+
     fn hbox(&self, s: &ComputedStyle, cb_w: f32) -> (f32, f32) {
         let pl = s.padding[3].resolve(cb_w);
         let pr = s.padding[1].resolve(cb_w);
@@ -465,7 +660,7 @@ impl<'a> Layout<'a> {
         let replaced = self.replaced_size(n, s, cb_w);
         let content_w = if let Some(bw) = o.width {
             (bw - hl - hr).max(0.0)
-        } else if let Size::Lp(w) = s.width {
+        } else if let Some(w) = self.def_width(s) {
             let mut cw = w.resolve(cb_w);
             if s.border_box {
                 cw -= hl + hr;
@@ -484,7 +679,7 @@ impl<'a> Layout<'a> {
         // Margini auto: centratura o spinta (solo in flusso a blocco, non per i box adattati).
         let left = if o.width.is_none() && !o.shrink {
             let free = cb_w - border_w - ml - mr;
-            match (ml_auto, mr_auto) {
+            match (ml_auto && !self.measuring, mr_auto) {
                 (true, true) => cb_x + (cb_w - border_w) / 2.0,
                 (true, false) => cb_x + free + ml,
                 _ => cb_x + ml,
@@ -529,6 +724,11 @@ impl<'a> Layout<'a> {
             content_h = content_h.max(fb - content_y);
             self.floats = saved;
         }
+        if self.doc.element(n).is_some_and(|e| e.name == "button") && fixed_h.is_some_and(|h| h > content_h + 0.5) {
+            // Il testo di un pulsante più alto del contenuto sta al centro (HTML, «button layout»).
+            let dy = (fixed_h.unwrap() - content_h) / 2.0;
+            self.items[bg_index..].iter_mut().for_each(|i| i.translate(0.0, dy));
+        }
         let mut h = fixed_h.unwrap_or(content_h);
         if let Some(mx) = s.max_height {
             if mx.pct == 0.0 {
@@ -541,18 +741,65 @@ impl<'a> Layout<'a> {
         let border_h = h + vt + vb;
         self.last_border_w = border_w;
         let rect = Rect { x: left, y, w: border_w, h: border_h };
-        if !s.visibility_hidden {
+        if self.measuring && self.def_width(s).is_none() && replaced.is_none() && o.width.is_none() {
+            // Misura della larghezza naturale: conta il contenuto più il padding destro, non lo
+            // sfondo (largo quanto lo spazio di prova).
+            let r = self.items[bg_index..].iter().map(|i| i.right()).fold(left + hl, f32::max);
+            self.items.push(Item::Rect { rect: Rect { x: r, y, w: hr + mr, h: 0.0 }, color: Color::TRANSPARENT });
+        } else if self.measuring {
+            self.items.push(Item::Rect { rect: Rect { x: left, y, w: border_w + mr, h: 0.0 }, color: Color::TRANSPARENT });
+        } else if !s.visibility_hidden {
             let mut deco = Vec::new();
-            if !s.background_color.is_transparent() {
-                deco.push(Item::Rect { rect, color: s.background_color });
-            }
-            border_items(s, rect, &mut deco);
+            self.backdrop(s, rect, &mut deco);
             if s.display == Display::ListItem && s.list_style != ListStyle::None {
                 self.marker(n, s, content_x, content_y, &mut deco);
             }
             let tail = self.items.split_off(bg_index);
             self.items.extend(deco);
-            self.items.extend(tail);
+            if s.overflow_hidden && !tail.is_empty() {
+                // Il contenuto non esce dal padding box (CSS Overflow §3).
+                let inner = Rect { x: left + s.border(3), y: y + s.border(0), w: border_w - s.border(3) - s.border(1), h: border_h - s.border(0) - s.border(2) };
+                self.items.push(Item::Clip { rect: Some(inner) });
+                self.items.extend(tail);
+                self.items.push(Item::Clip { rect: None });
+            } else {
+                self.items.extend(tail);
+            }
+            let spins = s.anim.as_ref().map_or(false, |a| a.trans || a.frames.iter().any(|f| f.rot != 0.0 || f.sc != 1.0));
+            if (s.xform != [1.0, 0.0, 0.0, 1.0] || s.filter.is_some() || spins) && bg_index < self.items.len() {
+                // Disegno del gruppo: unione dei rettangoli, più il margine della sfocatura.
+                let (mut x0, mut y0, mut x1, mut y1) = (rect.x, rect.y, rect.x + rect.w, rect.y + rect.h);
+                for i in &self.items[bg_index..] {
+                    let r = match i {
+                        Item::Text { x, y, w, size, .. } => Rect { x: *x, y: *y, w: *w, h: size * 1.3 },
+                        _ => match i.rect() { Some(r) => r, None => continue },
+                    };
+                    (x0, y0, x1, y1) = (x0.min(r.x), y0.min(r.y), x1.max(r.x + r.w), y1.max(r.y + r.h));
+                }
+                let b = s.filter.map_or(0.0, |f| f.blur * 2.0);
+                let bounds = Rect { x: x0 - b, y: y0 - b, w: x1 - x0 + 2.0 * b, h: y1 - y0 + 2.0 * b };
+                let origin = (rect.x + s.origin.0.resolve(border_w), rect.y + s.origin.1.resolve(border_h));
+                let spec = LayerSpec { m: s.xform, origin, filter: s.filter, bounds, anim: spins };
+                self.items.insert(bg_index, Item::Layer { spec: Some(alloc::boxed::Box::new(spec)) });
+                self.items.push(Item::Layer { spec: None });
+            }
+            if let Some(a) = &s.anim {
+                let frames = a.frames.iter().map(|f| (f.t, f.opacity, f.translate.0.resolve(border_w), f.translate.1.resolve(border_h))).collect();
+                let base = (s.opacity, s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
+                // La matrice statica resta nel livello: i fotogrammi la sostituiscono.
+                let spin = if spins { a.frames.iter().map(|f| (f.rot - s.rot, f.sc / s.sc.max(0.001))).collect() } else { Vec::new() };
+                let node = if a.trans { n } else { usize::MAX };
+                let spec = AnimSpec { dur: a.dur, delay: a.delay, iter: a.iter, alternate: a.alternate, ease: a.ease, fill: a.fill, frames, base, spin, turn: (s.rot, s.sc), node };
+                self.items.insert(bg_index, Item::Anim { spec: Some(alloc::boxed::Box::new(spec)) });
+                self.items.push(Item::Anim { spec: None });
+            }
+            if s.opacity < 1.0 && s.anim.is_none() {
+                self.items[bg_index..].iter_mut().for_each(|i| i.fade(s.opacity));
+            }
+            let (tx, ty) = (s.translate.0.resolve(border_w), s.translate.1.resolve(border_h));
+            if (tx != 0.0 || ty != 0.0) && s.anim.is_none() {
+                self.items[bg_index..].iter_mut().for_each(|i| i.translate(tx, ty));
+            }
         }
         // `display: block` dentro un <a href>: tutta l'area è cliccabile.
         if let Some(href) = self.link_of(n) {
@@ -616,10 +863,7 @@ impl<'a> Layout<'a> {
     /// Dimensioni intrinseche degli elementi sostituiti (immagini e controlli come segnaposto).
     fn replaced_size(&mut self, n: NodeId, s: &ComputedStyle, cb_w: f32) -> Option<(f32, f32)> {
         let e = self.doc.element(n)?;
-        let w = match s.width {
-            Size::Lp(l) => Some(l.resolve(cb_w)),
-            Size::Auto => None,
-        };
+        let w = self.def_width(s).map(|l| l.resolve(cb_w));
         let h = match s.height {
             Size::Lp(l) if l.pct == 0.0 => Some(l.px),
             _ => None,
@@ -628,8 +872,8 @@ impl<'a> Layout<'a> {
         match e.name.as_str() {
             "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
                 let (dw, dh) = match e.name.as_str() {
-                    "img" if e.attr("src").and_then(|src| self.images?.get(&self.resolve(src))).is_some() => {
-                        let img = self.images.unwrap().get(&self.resolve(e.attr("src").unwrap())).unwrap();
+                    "img" if crate::img_src(e).and_then(|src| self.images?.get(&self.resolve(src))).is_some() => {
+                        let img = self.images.unwrap().get(&self.resolve(crate::img_src(e).unwrap())).unwrap();
                         (img.width as f32, img.height as f32)
                     }
                     "img" => {
@@ -640,15 +884,28 @@ impl<'a> Layout<'a> {
                             (self.measure.width(alt, s.font_size, false, false) + 4.0, lh)
                         }
                     }
-                    "iframe" | "video" | "canvas" | "embed" | "object" => (300.0, 150.0),
-                    _ => (24.0, 24.0),
+                    "video" => match crate::video_src(self.doc, n).and_then(|v| self.images?.get(&self.resolve(v))) {
+                        Some(img) => (img.width as f32, img.height as f32),
+                        None => (300.0, 150.0),
+                    },
+                    "iframe" | "canvas" | "embed" | "object" => (300.0, 150.0),
+                    _ => match self.images.and_then(|c| c.get(&alloc::format!("svg:{n}"))) {
+                        Some(img) => (img.width as f32, img.height as f32),
+                        None => (24.0, 24.0),
+                    },
                 };
-                Some(match (w, h) {
+                let (mut rw, mut rh) = match (w, h) {
                     (Some(w), Some(h)) => (w, h),
                     (Some(w), None) => (w, w * dh / dw),
                     (None, Some(h)) => (h * dw / dh, h),
                     (None, None) => (dw, dh),
-                })
+                };
+                // `max-width` (`w-full max-w-sm`): l'altezza segue se non è imposta.
+                if let Some(mx) = s.max_width.map(|m| m.resolve(cb_w)).filter(|&m| rw > m) {
+                    rh = if h.is_none() { rh * mx / rw } else { rh };
+                    rw = mx;
+                }
+                Some((rw, rh))
             }
             "input" => {
                 let t = e.attr("type").unwrap_or("text").to_ascii_lowercase();
@@ -674,6 +931,28 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// Casella o pallino di sistema: bordo grigio, pieno di blu con la spunta quando è scelto.
+    fn tick(&mut self, r: Rect, round: bool, on: bool) {
+        let radius = if round { r.w / 2.0 } else { 2.5 };
+        let blue = Color::rgb(0x0b, 0x57, 0xd0);
+        if !on || round {
+            self.items.push(Item::Fill { rect: r, radius, paint: Paint::Color(Color::WHITE) });
+            self.items.push(Item::Ring { rect: r, radius, width: 1.0, color: if on { blue } else { Color::rgb(0x76, 0x76, 0x76) }, side: 0 });
+            if on {
+                let k = r.w * 0.24;
+                self.items.push(Item::Fill { rect: Rect { x: r.x + k, y: r.y + k, w: r.w - 2.0 * k, h: r.h - 2.0 * k }, radius, paint: Paint::Color(blue) });
+            }
+            return;
+        }
+        self.items.push(Item::Fill { rect: r, radius, paint: Paint::Color(blue) });
+        // Spunta: due tratti a gradini, un pixel per volta.
+        let u = r.w / 13.0;
+        for (i, (cx, cy)) in [(3.0, 6.0), (4.0, 7.0), (5.0, 8.0), (6.0, 7.0), (7.0, 6.0), (8.0, 5.0), (9.0, 4.0)].into_iter().enumerate() {
+            let _ = i;
+            self.items.push(Item::Rect { rect: Rect { x: r.x + cx * u, y: r.y + cy * u, w: u, h: 2.0 * u }, color: Color::WHITE });
+        }
+    }
+
     /// Contenuto di un box: flex, tabella, sostituito o flusso normale. Restituisce l'altezza.
     fn content(&mut self, n: NodeId, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
         let bfc = core::mem::take(&mut self.bfc_flag);
@@ -682,8 +961,20 @@ impl<'a> Layout<'a> {
             match e.name.as_str() {
                 "img" | "video" | "canvas" | "iframe" | "embed" | "object" | "svg" => {
                     let h = fixed_h.unwrap_or(0.0);
-                    if !s.visibility_hidden {
-                        let src = e.attr("src").map(|v| self.resolve(v));
+                    // SVG in linea: già disegnato dal browser con chiave `svg:<nodo>`; senza, niente segnaposto.
+                    let src = if e.name == "svg" {
+                        let k = alloc::format!("svg:{n}");
+                        self.images.and_then(|c| c.get(&k)).map(|_| k)
+                    } else {
+                        if e.name == "video" { crate::video_src(self.doc, n) } else { crate::img_src(e) }.map(|v| self.resolve(v))
+                    };
+                    if e.name == "video" {
+                        // Clic sul video: parte o si ferma (lo gestisce il browser).
+                        if let Some(v) = &src {
+                            self.links.push(Link { rect: Rect { x, y, w, h }, href: alloc::format!("video:{v}") });
+                        }
+                    }
+                    if !s.visibility_hidden && (src.is_some() || e.name != "svg") {
                         self.items.push(Item::Image {
                             rect: Rect { x, y, w, h },
                             src,
@@ -697,27 +988,41 @@ impl<'a> Layout<'a> {
                         Some("submit") => e.attr("value").unwrap_or("Invia").to_string(),
                         Some("reset") => e.attr("value").unwrap_or("Reset").to_string(),
                         Some("file") => e.attr("value").unwrap_or("Scegli un file…").to_string(),
-                        Some("checkbox" | "radio") => {
-                            if e.attr("checked").is_some() { "x".to_string() } else { String::new() }
+                        Some(t @ ("checkbox" | "radio")) => {
+                            if !s.visibility_hidden && !self.measuring && !s.no_appearance {
+                                self.tick(Rect { x, y, w, h: fixed_h.unwrap_or(w) }, t == "radio", e.attr("checked").is_some());
+                            }
+                            return fixed_h.unwrap_or(13.0);
                         }
+                        Some("password") => "•".repeat(e.attr("value").unwrap_or("").chars().count()),
                         _ if e.name == "textarea" => self.doc.text_content(n),
-                        _ => e.attr("value").or(e.attr("placeholder")).unwrap_or("").to_string(),
+                        _ => e.attr("value").unwrap_or("").to_string(),
                     };
+                    let guide = label.is_empty();
+                    let label = if guide { e.attr("placeholder").unwrap_or("").to_string() } else { label };
                     let label: String = label.lines().next().unwrap_or("").to_string();
                     if !label.is_empty() && !s.visibility_hidden && !self.measuring {
                         let tw = self.measure.width(&label, s.font_size, s.bold(), s.monospace);
+                        // Una riga sola: al centro del campo; i pulsanti anche in orizzontale.
+                        let h = if e.name == "textarea" { s.line_height_px() } else { fixed_h.unwrap_or(s.line_height_px()) };
+                        let button = matches!(e.attr("type").map(|t| t.to_ascii_lowercase()).as_deref(), Some("submit" | "reset" | "button"));
+                        let mut color = s.color;
+                        if guide {
+                            color.a = (color.a as u32 * 54 / 100) as u8;
+                        }
                         self.items.push(Item::Text {
-                            x,
-                            y: y + (s.line_height_px() - s.font_size) / 2.0,
+                            x: if button { x + (w - tw).max(0.0) / 2.0 } else { x },
+                            y: y + (h - s.font_size) / 2.0,
                             w: tw.min(w),
                             text: label,
-                            color: s.color,
+                            color,
                             size: s.font_size,
                             bold: s.bold(),
                             italic: s.italic,
                             mono: s.monospace,
                             underline: false,
                             strike: false,
+                            font: 0,
                         });
                     }
                     return fixed_h.unwrap_or(s.line_height_px());
@@ -737,7 +1042,7 @@ impl<'a> Layout<'a> {
                         let ax = x + tw + s.font_size * 0.4;
                         self.items.push(Item::Text {
                             x, y, w: tw, text: label, color: s.color, size: s.font_size, bold: false,
-                            italic: false, mono: s.monospace, underline: false, strike: false,
+                            italic: false, mono: s.monospace, underline: false, strike: false, font: 0,
                         });
                         let rows = k.max(2.0) as i32;
                         for i in 0..rows {
@@ -787,7 +1092,7 @@ impl<'a> Layout<'a> {
         for k in kids {
             if let Some(ks) = self.style(k).filter(|_| self.doc.element(k).is_some()) {
                 if matches!(ks.position, Position::Absolute | Position::Fixed) {
-                    self.abs.push(AbsPending { node: k, sx: x, sy: y + prev_mb.unwrap_or(0.0) });
+                    self.abs.push(AbsPending { node: k, sx: x, sy: y + prev_mb.unwrap_or(0.0), at: self.items.len() });
                     continue;
                 }
                 if ks.float {
@@ -968,6 +1273,11 @@ impl<'a> Layout<'a> {
         if s.position == Position::Fixed && self.buf_depth == 0 {
             let (items, links) = (self.items.split_off(start), self.links.split_off(lstart));
             self.pins.push(Pin { items, links, top: y, h: bh, stick: 0.0, until: f32::NAN, fixed: true, parent: None });
+        } else if s.z_index.is_none() && a.at < start && self.positioned_after(a.node) {
+            // Un fratello posizionato che viene dopo nell'albero si disegna sopra (CSS 2.1 App. E):
+            // l'assoluto torna al suo posto nell'ordine dei disegni.
+            let mine: Vec<Item> = self.items.split_off(start);
+            self.items.splice(a.at..a.at, mine);
         } else if let Some(z) = s.z_index {
             if self.buf_depth == 0 {
                 let layer = self.items.split_off(start);
@@ -975,6 +1285,13 @@ impl<'a> Layout<'a> {
                 self.zlayers.push((z, seq, layer));
             }
         }
+    }
+
+    fn positioned_after(&self, n: NodeId) -> bool {
+        let Some(p) = self.doc.parent(n) else { return false };
+        self.doc.children(p).iter().skip_while(|&&k| k != n).skip(1).any(|&k| {
+            self.style(k).is_some_and(|ks| ks.display != Display::None && matches!(ks.position, Position::Relative | Position::Absolute | Position::Sticky))
+        })
     }
 
     fn link_of(&self, n: NodeId) -> Option<String> {
@@ -994,6 +1311,43 @@ impl<'a> Layout<'a> {
             cur = self.doc.parent(c);
         }
         None
+    }
+
+    /// Ombra, sfondo (colore, sfumatura, immagine) e bordi del box `r`.
+    fn backdrop(&self, s: &ComputedStyle, r: Rect, out: &mut Vec<Item>) {
+        let rad = if s.border_radius < 0.0 { -s.border_radius / 100.0 * r.w.min(r.h) } else { s.border_radius };
+        let rad = rad.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        if let Some(sh) = s.box_shadow.filter(|sh| sh.color.a > 0) {
+            let sp = sh.spread;
+            let rect = Rect { x: r.x + sh.dx - sp, y: r.y + sh.dy - sp, w: r.w + 2.0 * sp, h: r.h + 2.0 * sp };
+            out.push(Item::Shadow { rect, radius: (rad + sp).max(0.0), blur: sh.blur, color: sh.color });
+        }
+        if !s.background_color.is_transparent() {
+            out.push(if rad > 0.0 { Item::Fill { rect: r, radius: rad, paint: Paint::Color(s.background_color) } } else { Item::Rect { rect: r, color: s.background_color } });
+        }
+        if let Some(g) = &s.background_gradient {
+            out.push(Item::Fill { rect: r, radius: rad, paint: Paint::Gradient(g.clone()) });
+        } else if let Some(u) = &s.background_image {
+            let (w, h) = s.background_wh;
+            let h = if h.px < 0.0 && h.pct == 0.0 { -1.0 } else { h.resolve(r.h) };
+            let paint = Paint::Image { src: self.resolve(u), size: s.background_size, wh: (w.resolve(r.w), h), pos: s.background_pos, off: s.background_off, repeat: s.background_repeat };
+            out.push(Item::Fill { rect: r, radius: rad, paint });
+        }
+        let w = s.border(0);
+        if rad > 0.0 && w > 0.0 && (0..4).all(|i| s.border(i) == w) {
+            let c = s.border_color;
+            if (0..4).all(|i| c[i] == c[0]) {
+                if !c[0].is_transparent() {
+                    out.push(Item::Ring { rect: r, radius: rad, width: w, color: c[0], side: 0 });
+                }
+            } else {
+                for i in (0..4).filter(|&i| !c[i].is_transparent()) {
+                    out.push(Item::Ring { rect: r, radius: rad, width: w, color: c[i], side: i as u8 + 1 });
+                }
+            }
+        } else {
+            border_items(s, r, out);
+        }
     }
 
     fn resolve(&self, href: &str) -> String {
@@ -1017,6 +1371,22 @@ impl<'a> Layout<'a> {
             link: inherited.link.clone(),
             hidden: s.visibility_hidden,
             letter_spacing: s.letter_spacing,
+            font: self.font_of(s),
+        }
+    }
+
+    fn font_of(&self, s: &ComputedStyle) -> u8 {
+        match self.images {
+            Some(c) if !c.fonts.is_empty() && !s.monospace => crate::font::choose(&c.fonts, &s.font_family, s.bold(), s.italic),
+            _ => 0,
+        }
+    }
+
+    /// Larghezza di un testo con lo stile `ts` (carattere web se c'è).
+    fn text_w(&self, t: &str, ts: &TextStyle) -> f32 {
+        match self.images.and_then(|c| c.fonts.get((ts.font as usize).wrapping_sub(1))) {
+            Some(f) => self.measure.width_in(&f.data, t, ts.size, ts.bold),
+            None => self.measure.width(t, ts.size, ts.bold, ts.mono),
         }
     }
 
@@ -1036,6 +1406,7 @@ impl<'a> Layout<'a> {
             link: self.link_of(container),
             hidden: cs.visibility_hidden,
             letter_spacing: cs.letter_spacing,
+            font: self.font_of(cs),
         };
         let mut atoms: Vec<Atom> = Vec::new();
         for &k in nodes {
@@ -1137,11 +1508,11 @@ impl<'a> Layout<'a> {
             }
             TextTransform::None => text.to_string(),
         };
-        let space_w = self.measure.width(" ", ts.size, ts.bold, ts.mono) + ts.letter_spacing;
+        let space_w = self.text_w(" ", &ts) + ts.letter_spacing;
         let mut word = String::new();
         let push_word = |word: &mut String, out: &mut Vec<Atom>| {
             if !word.is_empty() {
-                let w = self.measure.width(word, ts.size, ts.bold, ts.mono) + ts.letter_spacing * word.chars().count() as f32;
+                let w = self.text_w(word, &ts) + ts.letter_spacing * word.chars().count() as f32;
                 out.push(Atom { kind: AtomKind::Word(core::mem::take(word)), w, ts: ts.clone() });
             }
         };
@@ -1306,6 +1677,7 @@ impl<'a> Layout<'a> {
                             mono: a.ts.mono,
                             underline: a.ts.underline,
                             strike: a.ts.strike,
+                            font: a.ts.font,
                         });
                     }
                 }
@@ -1393,20 +1765,30 @@ impl<'a> Layout<'a> {
             mono: s.monospace,
             underline: false,
             strike: false,
+            font: 0,
         });
     }
 
     // --- Flexbox --------------------------------------------------------------------------------
 
+    /// Figli che partecipano a flex e griglia: senza testo vuoto; gli assoluti vanno in attesa
+    /// con la posizione statica all'inizio del contenitore.
+    fn item_children(&mut self, n: NodeId, x: f32, y: f32) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for k in self.flow_children(n) {
+            match &self.doc.node(k).data {
+                NodeData::Text(t) if t.trim().is_empty() => {}
+                NodeData::Element(_) if self.style(k).is_some_and(|ks| matches!(ks.position, Position::Absolute | Position::Fixed)) => {
+                    self.abs.push(AbsPending { node: k, sx: x, sy: y, at: self.items.len() });
+                }
+                _ => out.push(k),
+            }
+        }
+        out
+    }
+
     fn flex(&mut self, n: NodeId, s: &ComputedStyle, x: f32, y: f32, w: f32, fixed_h: Option<f32>) -> f32 {
-        let mut kids: Vec<NodeId> = self
-            .flow_children(n)
-            .into_iter()
-            .filter(|&k| match &self.doc.node(k).data {
-                NodeData::Text(t) => !t.trim().is_empty(),
-                _ => true,
-            })
-            .collect();
+        let mut kids = self.item_children(n, x, y);
         kids.sort_by_key(|&k| self.style(k).map_or(0, |ks| ks.order));
         let row = matches!(s.flex_direction, FlexDirection::Row | FlexDirection::RowReverse);
         let reverse = matches!(s.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
@@ -1447,7 +1829,9 @@ impl<'a> Layout<'a> {
                 (Size::Auto, Size::Lp(wd)) => wd.resolve(w) + if ks.border_box { 0.0 } else { hl + hr },
                 _ => replaced.unwrap_or(cmax) + hl + hr,
             };
-            let min_auto = replaced.unwrap_or(cmin).min(base) + hl + hr;
+            // Un elemento sostituito largo in percentuale si può stringere fino a zero (CSS Sizing 3 §5.2.2).
+            let squeeze = replaced.is_some() && matches!(ks.width, Size::Lp(l) if l.pct != 0.0);
+            let min_auto = if squeeze { 0.0 } else { replaced.unwrap_or(cmin).min(base) } + hl + hr;
             items.push(It {
                 node: k,
                 base,
@@ -1483,7 +1867,8 @@ impl<'a> Layout<'a> {
             let line = &mut items[r.clone()];
             let gaps = gap * (line.len().saturating_sub(1)) as f32;
             let sum: f32 = line.iter().map(|i| i.base + i.ml + i.mr).sum::<f32>() + gaps;
-            let free = w - sum;
+            // Mentre si misura non c'è spazio da distribuire: conta solo la larghezza naturale.
+            let free = if self.measuring { (w - sum).min(0.0) } else { w - sum };
             let total_grow: f32 = line.iter().map(|i| i.grow).sum();
             for it in line.iter_mut() {
                 it.size = it.base;
@@ -1527,7 +1912,7 @@ impl<'a> Layout<'a> {
                 _ => line.iter().zip(&heights).map(|(i, h)| h + i.mt + i.mb).fold(0.0, f32::max),
             };
             let used: f32 = line.iter().map(|i| i.size + i.ml + i.mr).sum::<f32>() + gaps;
-            let free = (w - used).max(0.0);
+            let free = if self.measuring { 0.0 } else { (w - used).max(0.0) };
             let k = line.len() as f32;
             let (mut cx, between) = match s.justify_content {
                 Justify::Start => (x, 0.0),
@@ -1597,12 +1982,13 @@ impl<'a> Layout<'a> {
                 Size::Lp(b) if b.pct == 0.0 => Some(b.px),
                 _ => None,
             };
+            // `min-height: auto`: una base più piccola del contenuto (`flex: 1` = base 0) non
+            // lo schiaccia, salvo `overflow` diverso da visible.
+            let content = |t: &mut Self| t.buffered(|t| t.block_box(k, 0.0, bw, 0.0, Opts { width: Some(bw), ..Opts::default() }, false)).2;
             let h = match base {
-                Some(b) => b,
-                None => {
-                    let (_, _, h) = self.buffered(|t| t.block_box(k, 0.0, bw, 0.0, Opts { width: Some(bw), ..Opts::default() }, false));
-                    h
-                }
+                Some(b) if ks.overflow_hidden => b,
+                Some(b) => b.max(content(self)),
+                None => content(self),
             };
             heights.push(h);
             widths.push(bw);
@@ -1612,6 +1998,10 @@ impl<'a> Layout<'a> {
             .map(|&k| self.style(k).filter(|_| self.doc.element(k).is_some()).map_or((0.0, 0.0), |ks| (self.margin(ks, 0, w), self.margin(ks, 2, w))))
             .collect();
         let used: f32 = heights.iter().sum::<f32>() + margins.iter().map(|m| m.0 + m.1).sum::<f32>() + gap * kids.len().saturating_sub(1) as f32;
+        // `min-height` più alta del contenuto (`min-h-screen`): lo spazio in più va a chi cresce,
+        // così il piè di pagina resta in fondo. Bordi e padding li toglie già il box.
+        let min = s.min_height.px - if s.border_box { let (t, b) = self.vbox(s, w); t + b } else { 0.0 };
+        let fixed_h = fixed_h.or_else(|| (s.min_height.pct == 0.0 && min > used).then_some(min));
         if let Some(fh) = fixed_h {
             let free = fh - used;
             let grows: Vec<f32> = kids.iter().map(|&k| self.style(k).filter(|_| self.doc.element(k).is_some()).map_or(0.0, |ks| ks.flex_grow)).collect();
@@ -1654,11 +2044,13 @@ impl<'a> Layout<'a> {
 
     fn text_width(&self, n: NodeId) -> f32 {
         let s = self.doc.parent(n).and_then(|p| self.style(p));
-        let t = match &self.doc.node(n).data {
-            NodeData::Text(t) => t.split_ascii_whitespace().collect::<Vec<_>>().join(" "),
-            _ => String::new(),
-        };
-        s.map_or(0.0, |s| self.measure.width(&t, s.font_size, s.bold(), s.monospace))
+        let (Some(s), NodeData::Text(t)) = (s, &self.doc.node(n).data) else { return 0.0 };
+        // Parola per parola come la riga inline: la misura intera può essere più stretta
+        // (arrotondamenti) e far andare a capo il testo diretto di un flex.
+        let m = |w: &str| self.measure.width(w, s.font_size, s.bold(), s.monospace);
+        let words = t.split_ascii_whitespace();
+        let n = words.clone().count();
+        words.map(m).sum::<f32>() + m(" ") * n.saturating_sub(1) as f32 + 0.5
     }
 
     // --- Tabelle --------------------------------------------------------------------------------

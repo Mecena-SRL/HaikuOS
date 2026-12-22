@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Barre personalizzabili</title>
+<!-- Proposta (Ivan 21/12/2026): barra del titolo personalizzabile, righe di schede e schede fissate, barra in fondo
+     a 0, 1 o 2 righe. Misure del sistema vero (intestazione 40, tondi 30, righe 32, capsule). Si fotografa con
+     PAGINA=design/banco/barre.html node design/manuale/foto.js 2 -->
+<link rel="stylesheet" href="../manuale/tokens.css"><link rel="stylesheet" href="../manuale/tavole.css"><link rel="stylesheet" href="../manuale/componenti.css">
+<style>
+  .p { display: grid; grid-template-columns: 900px 1fr; gap: 20px 36px; align-items: start; }
+  .p + .p { margin-top: 28px; }
+  .p .regola { margin: 0; }
+  .f { width: 900px; background: var(--carta); border-radius: 20px 20px 0 0; box-shadow: 0 0 0 1px var(--linea-forte); overflow: hidden; }
+  .f.basso { border-radius: 0 0 20px 20px; }
+  .t { height: 40px; display: flex; align-items: center; padding: 0 20px 0 10px; border-bottom: 1px solid var(--linea); position: relative; }
+  .t .comandi { margin-right: 15px; }
+  .o { width: 30px; height: 30px; border-radius: 15px; display: inline-grid; place-items: center; background: var(--carta-incavo); color: var(--inchiostro); flex: none; }
+  .o svg { width: 16px; height: 16px; }
+  .cap { display: flex; gap: 2px; padding: 2px; border-radius: 15px; background: var(--carta-incavo); }
+  .cap > span { height: 26px; min-width: 32px; padding: 0 9px; border-radius: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; color: var(--inchiostro-2); white-space: nowrap; }
+  .cap > span.si { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea-forte); }
+  .cap svg { width: 16px; height: 16px; }
+  .mezzo { position: absolute; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
+  .nome { font-size: 13px; font-weight: 600; white-space: nowrap; margin-left: 15px; display: flex; align-items: center; gap: 7px; }
+  .nome small { font-size: 13px; font-weight: 400; color: var(--inchiostro-3); }
+  .nome i { width: 4px; height: 4px; border-radius: 2px; background: var(--inchiostro-3); }
+  .dx { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .righe { display: flex; align-items: center; gap: 4px; padding: 0 20px; height: 36px; border-bottom: 1px solid var(--linea); }
+  .righe.fisse { background: var(--carta-incavo); height: 32px; }
+  .sch { height: 28px; max-width: 200px; padding: 0 14px; border-radius: 14px; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--inchiostro-2); white-space: nowrap; }
+  .sch.si { background: var(--carta-viva); color: var(--inchiostro); font-weight: 600; box-shadow: 0 0 0 1px var(--linea-forte); }
+  .sch.passa { background: var(--velo); }
+  .sch .x { width: 16px; height: 16px; border-radius: 8px; display: inline-grid; place-items: center; background: var(--velo-scelta); font-size: 11px; line-height: 1; margin-right: -8px; }
+  .sch svg { width: 16px; height: 16px; }
+  .righe.fisse .sch { height: 24px; padding: 0 10px; font-size: 13px; color: var(--inchiostro); }
+  .piu { width: 28px; height: 28px; border-radius: 14px; display: inline-grid; place-items: center; background: var(--carta-incavo); margin-left: 2px; }
+  .piu svg, .o.v svg { width: 14px; height: 14px; }
+  .dentro { height: 44px; background: var(--carta); position: relative; }
+  .dentro::after { content: ''; position: absolute; left: 20px; right: 20px; top: 16px; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--carta-incavo) 0 18%, transparent 18% 22%, var(--carta-incavo) 22% 40%, transparent 40%); }
+  .cassetto { background: var(--carta-incavo); padding: 16px 20px 14px; border-bottom: 1px solid var(--linea); }
+  .cassetto p { margin: 0 0 12px; font-size: 13px; color: var(--inchiostro-2); }
+  .voci { display: flex; flex-wrap: wrap; gap: 8px; }
+  .voci span { height: 28px; padding: 0 12px; border-radius: 14px; display: inline-flex; align-items: center; gap: 7px; font-size: 13px; background: var(--carta-viva); box-shadow: 0 0 0 1px var(--linea-forte); }
+  .voci span.vuota { background: transparent; box-shadow: inset 0 0 0 1px var(--linea-forte); color: var(--inchiostro-3); border: 0; }
+  .voci svg { width: 16px; height: 16px; }
+  .giu { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 13px; color: var(--inchiostro-2); }
+  .giu .pulsante { height: 28px; }
+  .trascina { outline: 1.5px dashed var(--accento); outline-offset: 3px; border-radius: 15px; }
+  .basso .dentro::after { top: 12px; }
+  .basso.mm .dentro { height: 250px; }
+  .rf { height: 28px; display: flex; align-items: center; gap: 12px; padding: 0 8.5px 0 20px; border-top: 1px solid var(--linea); font-size: 11px; color: var(--inchiostro-2); }
+  .rf .k { display: inline-flex; gap: 5px; align-items: center; color: var(--inchiostro-3); }
+  .rf .k b { font-weight: 400; font-size: 10px; padding: 0 4px; border: 1px solid var(--linea-forte); border-radius: 3px; line-height: 13px; color: var(--inchiostro-2); }
+  .rf .st { margin-left: auto; }
+  .rf .presa { margin: 0 0 0 7px; align-self: center; }
+  .rf.per { gap: 6px; }
+  .rf.per svg { width: 12px; height: 12px; }
+  .rf.per .sep { color: var(--inchiostro-3); }
+  .rf.per b { font-weight: 600; color: var(--inchiostro); }
+  .mm { position: relative; }
+  .menu.m { position: absolute; right: 24px; bottom: 50px; min-width: 210px; z-index: 2; font-size: 13px; }
+  .menu.m .voce { height: 32px; padding: 0 12px 0 28px; position: relative; }
+  .menu.m .voce.ok::before { content: '✓'; position: absolute; left: 10px; font-size: 12px; }
+  .menu.m .voce.passa.ok::before { color: var(--su-accento); }
+  h4.sez.su { margin-top: 44px; }
+</style></head><body>
+<section class="tavola" id="barre">
+  <header class="tt"><span class="num">B</span><h2>Barre personalizzabili: la proposta</h2><p>Come chiedi, ogni app sceglie e la persona sistema: cosa sta nella barra del titolo e come, dove stanno le schede, quante righe sotto il foglio e con cosa. L'app dichiara gli elementi che ha, il sistema li disegna e ricorda la scelta per persona e per app. I tre comandi, il nome col pallino, Cerca e i tasti della barra laterale e dell'ispettore sono del sistema e non si spostano.</p></header>
+
+  <h4 class="sez">Le schede</h4>
+  <div class="p">
+    <div class="f">
+      <div class="t"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="o"><i data-s="pannello"></i></span>
+        <span class="mezzo"><span class="cap"><span><i data-s="indietro"></i></span><span><i data-s="avanti"></i></span></span></span>
+        <span class="dx"><span class="o"><i data-s="cerca"></i></span><span class="o"><i data-s="ispettore"></i></span><span class="cap"><span class="si">Immagini</span><span>Documenti</span><span>Scaricati</span></span></span></div>
+      <div class="dentro"></div>
+    </div>
+    <p class="regola"><b>Nel titolo</b>, come oggi: le schede prendono il posto del nome, a capsule come i segmenti. Vanno bene finché sono poche: al più sei, poi «+N».</p>
+  </div>
+  <div class="p">
+    <div class="f">
+      <div class="t"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="o"><i data-s="pannello"></i></span>
+        <span class="mezzo"><span class="cap"><span><i data-s="indietro"></i></span><span><i data-s="avanti"></i></span></span><span class="cap"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span></span>
+        <span class="dx"><span class="o"><i data-s="cerca"></i></span><span class="o"><i data-s="ispettore"></i></span><span class="nome">Immagini<i></i><small>File</small></span></span></div>
+      <div class="righe"><span class="sch si">Immagini</span><span class="sch passa">Documenti<span class="x">×</span></span><span class="sch">Scaricati</span><span class="sch">Progetti 2026</span><span class="sch">Viaggi</span><span class="piu"><i data-s="aggiungi"></i></span></div>
+      <div class="dentro"></div>
+    </div>
+    <p class="regola"><b>In una riga propria</b> sotto il titolo, che si riprende il nome: capsule alte 28 in una riga da 36, la × al passaggio, «+» in fondo. Vista › Mostra la riga delle schede; compare da sola quando le schede non stanno più nel titolo. Troppe? Si stringono, poi scorrono.</p>
+  </div>
+  <div class="p">
+    <div class="f">
+      <div class="t"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="o"><i data-s="pannello"></i></span>
+        <span class="mezzo"><span class="cap"><span><i data-s="indietro"></i></span><span><i data-s="avanti"></i></span></span><span class="cap"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span></span>
+        <span class="dx"><span class="o"><i data-s="cerca"></i></span><span class="o"><i data-s="ispettore"></i></span><span class="nome">Viaggi<i></i><small>File</small></span></span></div>
+      <div class="righe"><span class="sch">Immagini</span><span class="sch si">Viaggi</span><span class="sch">Scaricati</span><span class="piu"><i data-s="aggiungi"></i></span></div>
+      <div class="righe fisse"><span class="sch"><i data-s="casa"></i>Casa</span><span class="sch"><i data-s="cartella"></i>Progetti 2026</span><span class="sch"><i data-s="cartella"></i>Fatture</span><span class="sch"><i data-s="immagini"></i>Foto di famiglia</span></div>
+      <div class="dentro"></div>
+    </div>
+    <p class="regola"><b>Due righe</b>: sotto le schede aperte, le <b>schede fissate</b>, quelle che vuoi sempre a portata ma non nel titolo (tasto destro su una scheda › Fissa, o trascinandola giù). Restano tra un avvio e l'altro e Ctrl+W non le chiude. Scelta di Ivan, 21/12/2026: nella seconda riga vanno le fissate.</p>
+  </div>
+
+  <h4 class="sez su">Personalizza la barra</h4>
+  <div class="p">
+    <div class="f">
+      <div class="t"><span class="comandi"><i class="comando chiudi"></i><i class="comando riduci"></i><i class="comando ingrandisci"></i></span><span class="o"><i data-s="pannello"></i></span>
+        <span class="mezzo trascina"><span class="cap"><span><i data-s="indietro"></i></span><span><i data-s="avanti"></i></span></span><span class="cap"><span class="si"><i data-s="vista-griglia"></i></span><span><i data-s="vista-elenco"></i></span><span><i data-s="vista-colonne"></i></span></span><span class="cap"><span><i data-s="nuova-cartella"></i></span></span></span>
+        <span class="dx"><span class="o"><i data-s="cerca"></i></span><span class="o"><i data-s="ispettore"></i></span><span class="nome">Immagini<i></i><small>File</small></span></span></div>
+      <div class="cassetto">
+        <p>Trascina nella barra quello che ti serve, e fuori quello che non usi.</p>
+        <div class="voci"><span><i data-s="indietro"></i>Indietro e avanti</span><span><i data-s="su"></i>Su</span><span><i data-s="vista-griglia"></i>Vista</span><span><i data-s="dividi"></i>Dividi</span><span><i data-s="nuova-cartella"></i>Nuova cartella</span><span><i data-s="ordina"></i>Ordina</span><span><i data-s="filtra"></i>Filtra</span><span><i data-s="invia-a"></i>Invia a</span><span><i data-s="etichetta"></i>Etichette</span><span><i data-s="cestino"></i>Cestino</span><span><i data-s="casa"></i>Percorso</span><span class="vuota">Spazio</span><span class="vuota">Spazio che si allarga</span><span class="vuota">Filo</span></div>
+        <div class="giu"><span class="pulsante quieto">Come all'inizio</span><span style="margin-left:12px">Mostra</span><span class="segmenti"><span class="si">Segni</span><span>Segni e parole</span></span><span class="pulsante principale" style="margin-left:auto">Fatto</span></div>
+      </div>
+      <div class="dentro"></div>
+    </div>
+    <div class="regole">
+      <p><b>Dove</b>: tasto destro sull'intestazione, dove non ci sono tasti, › Personalizza la barra…; oppure Vista › Personalizza la barra.</p>
+      <p><b>Come</b>: il cassetto scende sotto l'intestazione in 200 ms, senza aprire un'altra finestra; si trascina dal cassetto alla barra, nella barra per cambiare l'ordine, fuori per togliere. «Fatto», Invio o Esc chiudono.</p>
+      <p><b>Cosa</b>: solo gli strumenti che l'app dichiara, più spazio, spazio che si allarga e filo. Segni o segni e parole. Meno strumenti, più spesso salgono nel titolo (barra unica).</p>
+    </div>
+  </div>
+
+  <h4 class="sez su">La barra in fondo</h4>
+  <div class="p">
+    <div style="display:flex;flex-direction:column;gap:18px">
+      <div class="f basso"><div class="dentro"></div><div style="height:16px;display:flex;justify-content:flex-end;padding-right:8.5px"><span class="presa" style="margin:0"></span></div></div>
+      <div class="f basso"><div class="dentro"></div><div class="rf"><span class="k"><b>Invio</b> Apri</span><span class="k"><b>Spazio</b> Anteprima</span><span class="k"><b>Canc</b> Cestino</span><span class="st">1 di 22 selezionati (3,3 MB)</span><span class="presa"></span></div></div>
+      <div class="f basso mm"><div class="dentro"></div>
+        <div class="rf per"><i data-s="casa"></i>Casa<span class="sep">›</span>Immagini<span class="sep">›</span><b>Viaggi</b></div>
+        <div class="rf"><span class="k"><b>Invio</b> Apri</span><span class="k"><b>Spazio</b> Anteprima</span><span class="st">1 di 22 selezionati (3,3 MB) · 41 GB liberi</span><span class="presa"></span></div>
+        <div class="menu m"><div class="voce ok">Tasti usati</div><div class="voce ok passa">Stato</div><div class="voce ok">Percorso</div><div class="voce ok">Spazio libero</div><div class="voce">Dimensione delle icone</div><hr class="filetto"><div class="voce">Nessuna barra in fondo</div></div>
+      </div>
+    </div>
+    <div class="regole">
+      <p><b>Nessuna, una o due righe</b>, per app: niente sotto (Musica, Moviola a tutto schermo), una riga di stato (oggi), oppure due, con il percorso sopra lo stato (File).</p>
+      <p><b>Cosa mostrare</b>: tasto destro sulla barra in fondo, voce per voce, con la spunta. L'app dice cosa offre (File: tasti usati, stato, percorso, spazio libero, dimensione delle icone; Carta: pagina, parole, lingua, zoom).</p>
+      <p><b>Misure</b>: righe da 28 col filo sopra, tutto in nota 11; i tasti cominciano a 20, dove finisce la curva, lo stato finisce prima della presa. Se una riga resta vuota, sparisce.</p>
+    </div>
+  </div>
+</section>
+<script src="../manuale/icone.js"></script>
+<script>
+document.querySelectorAll('i[data-s]').forEach(i => i.innerHTML = SVG16(segno(i.dataset.s), ' class="s" width="16" height="16"'));
+document.documentElement.dataset.pronto = '1';
+</script>
+</body></html>

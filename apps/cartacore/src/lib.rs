@@ -554,6 +554,7 @@ impl Carta {
             11 => c('h'),
             12 => K_F1 + 2,
             13 => (K_F1 + 2) | K_SHIFT,
+            15 => return self.t.menu(15),
             _ => 0,
         };
         if key != 0 {
@@ -635,6 +636,8 @@ impl Carta {
             } else if k & SYS_WHEEL != 0 {
                 self.scroll -= (k as u8 as i8 as i32) * 3 * self.body() * 7 / 5;
                 self.clamp_scroll();
+            } else if k & SYS_CERCA != 0 {
+                self.t.key(k);
             } else {
                 self.t.key(k);
                 self.layout();

@@ -79,6 +79,13 @@ pub fn busy() -> bool {
     LOCK.held()
 }
 
+/// `f` con la console ferma (nessun altro core scrive): per provare COM1 in loopback (`uart.rs`).
+/// `f` non deve scrivere sulla console.
+pub fn exclusive<R>(f: impl FnOnce() -> R) -> R {
+    let _g = LOCK.enter();
+    f()
+}
+
 pub fn puts(s: &str) {
     let _g = LOCK.enter();
     puts_raw(s);

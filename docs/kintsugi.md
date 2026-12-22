@@ -67,6 +67,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Reed-Solomon con matrice di Cauchy su GF(2^8) | Codici MDS classici | Parità da 1 a 3 con lo stesso codice |
 | Ricostruzione combinatoria guidata dall'impronta | ZFS RAIDZ | Trova la colonna che mente anche senza errori di I/O |
 | Tabella di rilocazione (indirizzo + nascita → posizione nuova) | ZFS device removal (indirect vdev) | Spostare blocchi condivisi con snapshot senza riscriverli; la nascita nella chiave permette di riusare lo spazio liberato |
+| Tabella di rimodellamento (indirizzo + nascita → puntatore con un'altra disposizione) | Nessuno (ZFS rifiuta la rimozione da un RAIDZ) | Togliere un disco da un RAID largo quanto il pool: la stripe si restringe con la stessa parità, anche nei blocchi delle snapshot |
 | Classi di disco, cache di scrittura veloce, mover in background | bcachefs (foreground/background/promote target) | SSD e HDD insieme in un solo pool |
 | Lettura preferita dalla copia veloce | md RAID "write-mostly" | Il mirror HDD + SSD va alla velocità dell'SSD |
 | Argon2id | RFC 9106, vincitore della Password Hashing Competition | Attacchi a dizionario costosi in memoria |
@@ -121,6 +122,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | deduplica | `(0, 21, impronta)` |
 
 - **Albero meta, rilocazione.** Chiave `(2^63 | nascita, 3, DVA)`, valore: posizione attuale. Serve a spostare blocchi condivisi con snapshot immutabili senza riscriverli: rimozione e riduzione dei dischi, tiering.
+- **Albero meta, rimodellamento.** Chiave `(2^63 | nascita, 4, DVA)`, valore: puntatore completo con indirizzi fisici (stessi byte e stessa impronta, altra disposizione). Ha la precedenza sulla rilocazione. Un kernel più vecchio non lo conosce: legge i vecchi indirizzi e trova `Corrupt`, mai dati sbagliati.
 - **Superblocco v2.** Per ogni disco: taglia usata, GUID, radice della space map, classe (veloce/lento), stato (rimosso).
 
 ### Transazione
@@ -148,6 +150,8 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | Mirror 1-3 copie su dischi di taglie diverse, montaggio degradato | Fatto | `mixed_sizes_failed_disk_degraded_and_resilver` |
 | Auto-riparazione in lettura e scrub | Fatto | `bitrot_on_mirror_is_healed` |
 | Sostituzione del disco con ricostruzione (resilver) | Fatto | come sopra |
+| Sostituzione di un disco che manca: ricostruzione, copie finite sullo stesso disco separate di nuovo, spazio in più del disco nuovo usato subito | Fatto | `replacing_a_missing_disk_restores_full_redundancy`, `x86/scripts/test-kfs-sostituisci.sh` |
+| Cambio di protezione di un volume esistente (copie o parità), file e snapshot già scritti compresi | Fatto | `protection_of_an_existing_volume_can_change`, `changing_protection_without_space_keeps_the_data` |
 | Aggiunta di un disco a caldo | Fatto | `add_device_online` |
 | Atomicità dopo un crash in qualunque punto | Fatto | `crash_anywhere_is_atomic`: 1800 immagini di crash in release, tutte coerenti |
 | Riavvolgimento automatico alla transazione precedente | Fatto | `rewind_to_previous_transaction` |
@@ -158,6 +162,7 @@ Molte fonti sono state lette solo dai risultati di ricerca: le cifre di terzi va
 | RAID a stripe Reed-Solomon (parità 1, 2, 3) senza write hole, su dischi di taglie diverse | Fatto | `raid5_raid6_survive_failures_and_bitrot`, `raid_replace_failed_disk`, `reed_solomon_math` |
 | Ricostruzione combinatoria: la colonna che mente si trova con l'impronta e si ripara | Fatto | come sopra |
 | Rimozione di un disco a caldo (anche con snapshot) | Fatto | `remove_device_online_with_snapshots` |
+| Rimozione da un RAID largo quanto il pool (stripe ristrette) | Fatto | `remove_device_from_a_raid_as_wide_as_the_pool`, `raid5_on_three_disks_shrinks_to_two` |
 | Riduzione e ingrandimento di un disco a caldo | Fatto | `shrink_and_grow_device_online`, `failed_shrink_then_grow_keeps_data` |
 | Tiering SSD/HDD: metadati e file piccoli sul veloce, cache di scrittura, discesa dei dati freddi e salita di quelli caldi | Fatto | `tiering_ssd_hdd` |
 | Mirror HDD + SSD con letture dall'SSD | Fatto | `mirror_hdd_with_two_ssds_reads_from_ssd` |
@@ -180,8 +185,11 @@ La verifica completa riporta sempre 0 blocchi persi e 0 errori.
 - **Chiave di rilocazione.** Era solo l'indirizzo originale: un blocco nuovo nello stesso posto veniva rediretto. Ora è indirizzo + nascita. L'albero di Merkle l'aveva rilevato (`Corrupt`), mai restituendo dati sbagliati.
 - **TRIM dopo la ricostruzione della space map.** Poteva cancellare un blocco riallocato. Ora il TRIM tocca solo blocchi ancora liberi e la ricostruzione svuota la quarantena del disco.
 - **Montaggio multi-disco dopo un crash.** Un disco senza il superblocco dell'ultima transazione era trattato come mancante. Ora un disco si riconosce dal suo superblocco più recente.
+- **Perdita di dati con blocchi condivisi e spostati.** I contatori dei blocchi condivisi (deduplica, reflink) usavano solo l'indirizzo. Un blocco condiviso spostato (rimozione, riduzione, tiering) libera il suo vecchio posto; se lì nasceva un file nuovo, cancellarlo poteva distruggere il blocco dell'altro, e verifica e rimozione saltavano uno dei due. Ora un blocco si riconosce da **indirizzo + nascita** ovunque (`BlockPtr::key`, test `shared_blocks_survive_reuse_of_their_old_address`). I contatori scritti dalle versioni precedenti si leggono ancora.
+- **Copie sullo stesso disco dopo una sostituzione.** Con un disco mancante, un volume a due copie le scriveva entrambe su quello rimasto e nessuno le separava più: sembrava protetto e non lo era. Ora la sostituzione e l'aggiunta di un disco le separano (`respread`).
 - **Commit senza superblocco persistente.** Prima era considerato riuscito.
 - **Parità mai ricontrollata nello scrub.** Ora la stripe si ricostruisce in forma canonica e ogni colonna diversa si riscrive.
+- **Un dataset senza ridondanza bloccava tutto il pool.** Il montaggio pretendeva leggibile la radice di ogni dataset. Così, con due dischi mancanti su quattro, il dataset "root" a copia singola rendeva illeggibile anche un dataset RAID6 intatto; peggio, il pool tornava a una transazione vecchia in cui quella radice si leggeva ancora, perdendo le scritture successive. Ora, se mancano dischi, si monta l'ultima transazione e i dataset illeggibili finiscono in `Pool::damaged()` (rispondono `Corrupt`; il kernel li elenca nel registro). Senza dischi mancanti resta il ritorno indietro per le transazioni interrotte. Le space map ricostruite in questo stato possono non conoscere i blocchi dei dataset danneggiati: su quei dischi non si scrive per tutto il montaggio. Gc e rimozione dei dischi si rifiutano finché ci sono dataset danneggiati. Test: `raid6_survives_two_missing_disks_even_if_another_dataset_does_not`.
 
 ## 6. Prestazioni misurate
 
@@ -255,10 +263,16 @@ Prossimi, ordinati per beneficio diviso costo:
    - fatto: Kintsugi è il file system di sistema del kernel x86-64 (`x86/kernel/src/kfs.rs`). Monta tutti i dischi registrati come un pool unico e lo crea solo su dischi vuoti: un disco con dati sconosciuti non viene mai formattato (provato in QEMU con un disco casuale, rimasto identico). Impostazioni in `/sistema/impostazioni`, documenti della scrivania in `/documenti` (importati da HAIKUFS1 al primo avvio);
    - fatto: dischi NVMe e AHCI (registro `blkdev`, #402) collegati tramite l'adattatore `BlkDisk` (`haiku_blk::Block` → `kintsugi::BlockDevice`, TRIM se dichiarato, classe SSD/HDD da IDENTIFY). Il pool di sistema si trova anche **dentro una partizione GPT** di tipo Kintsugi (`kintsugi::part`, lettore GPT `no_std` con CRC e copia di riserva). Regole all'avvio: si montano i pool trovati; se non ce ne sono, se ne crea uno su **un solo** dispositivo vuoto (partizione Kintsugi vuota o disco intero vuoto); dischi con dati sconosciuti non si toccano mai. Provato in QEMU con NVMe, AHCI con GPT creata da `sgdisk` (tabella intatta dopo) e disco SATA casuale (md5 invariato);
    - tabella GPT con partizioni Kintsugi;
+   - fatto: dall'app Dischi (vista Pool) si aggiungono e tolgono dischi al pool di sistema montato, a caldo, e si fa verifica più TRIM (`kfs::add_disk`, `kfs::remove_disk`, `kfs::check`); `part::slot` dà il posto di un disco nel pool dal suo superblocco. Provato in QEMU, anche col riavvio;
+   - fatto: un disco che manca all'avvio si segnala nel registro e si sostituisce da Dischi (`kfs::replace_disk`); da lì si cambia anche la protezione di un volume (`kfs::protect`). Provato in QEMU con `x86/scripts/test-kfs-sostituisci.sh`: specchio con un disco solo, sostituzione col mouse, riavvio col solo disco nuovo senza blocchi persi;
+   - da fare: accorgersi di un disco che si rompe a sistema acceso (oggi conta solo chi manca all'avvio), disco di scorta, togliere un disco mancante senza metterne uno nuovo;
    - VFS della scrivania, con file manager, terminale e impostazioni sul file system vero;
-   - `maintain()` periodico in un microkernel di servizio.
-2. **Parallelismo nel kernel** (esecutore sui core secondari), AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset.
-3. **Restringere le stripe** riscrivendo i blocchi non condivisi, così che la rimozione di un disco da un RAID largo quanto il pool sia possibile (oggi è rifiutata se la ridondanza non si può mantenere).
+   - fatto: manutenzione periodica (`kfs::housekeeping`, dal ciclo della scrivania, solo a sistema fermo): tiering con `maintain()` ogni minuto dopo 10 s senza input, al massimo 256 blocchi per giro; verifica completa più TRIM ogni 7 giorni dopo 2 minuti di riposo, data in `/sistema/ultima-verifica` (scritta solo se nessun blocco è perso). Provato in QEMU: verifica in 29 ms al primo avvio, non ripetuta al successivo;
+   - spostare la manutenzione in un servizio sui core secondari (vedi punto 2).
+2. **Parallelismo nel kernel**:
+   - fatto: esecutore sui core secondari liberi (`smp::FsExec`), per compressione, cifratura, impronte e verifica dei record. I core con un lavoro fisso (rete, app) si saltano; il numero di core è limitato dall'heap libero. Misura in QEMU senza KVM, 4 MB su disco IDE, da 1 a 4 core: scrittura da 999 a 718 ms, lettura da 838 a 613 ms. Il resto è I/O del disco, ancora sequenziale. Si ripete con `x86/scripts/test-kfs-par.sh`;
+   - da fare: AVX2 per BLAKE3, Reed-Solomon SIMD, commit concorrente dei dataset (il kernel oggi si compila senza istruzioni vettoriali).
+3. fatto: **stripe ristrette** alla rimozione di un disco. Se una colonna non trova un disco libero (stripe larga quanto il pool), il blocco si riscrive con la disposizione che i dischi rimasti permettono: RAID6 2 + 2 su 4 dischi diventa 1 + 2, RAID5 2 + 1 diventa 1 + 1; con troppo pochi dischi diventa un mirror con la stessa tolleranza. Il nuovo puntatore va nella tabella di rimodellamento, così i genitori (e le snapshot) restano intatti. Lo stress test ora pretende che la rimozione riesca sempre.
 4. **Quote, ACL NFSv4, nomi insensibili alle maiuscole per dataset, volume di sistema sigillato** (radice Merkle firmata, come l'SSV di APFS).
 5. **FDP/stream e ZNS** (allocazione per zone con append).
 6. **Bε-tree** (buffer nei nodi interni, BetrFS) per carichi con milioni di piccole scritture casuali.
@@ -270,8 +284,9 @@ Prossimi, ordinati per beneficio diviso costo:
 - **Rename:** controlla i cicli risalendo i genitori.
 - **Symlink:** `lookup` non li segue (`readlink` sì).
 - **Concorrenza:** le operazioni sul pool sono di un thread alla volta (il pool non è `Sync`). Al loro interno il lavoro pesante si divide sull'esecutore.
-- **Rimozione di un disco da un RAID largo quanto il pool:** rifiutata (`NoSpace`), come in ZFS. Prima si aggiunge un disco, poi si toglie quello vecchio.
+- **Rimozione di un disco da un RAID largo quanto il pool:** si fa; i blocchi toccati diventano più stretti e restano così anche se poi si aggiunge un disco. Si riallargano solo con una riscrittura dei file. Rifiutata solo se lo spazio non basta (`NoSpace`).
 - **Tabella di rilocazione:** sta in memoria (circa 24 byte per blocco spostato). Si svuota da sola quando i blocchi spostati vengono riscritti o liberati.
+- **Cambio di protezione:** i blocchi già scritti non cambiano indirizzo logico (così le snapshot restano intatte): la nuova disposizione sta in una tabella tenuta in memoria, che cresce con i blocchi convertiti e cala quando i file si riscrivono. Se lo spazio finisce a metà i dati restano leggibili e il volume dichiara ancora la protezione di prima. Con un disco mancante si rifiuta.
 - **Manutenzione del tiering e riduzione dei dischi:** visitano tutti i puntatori (costo proporzionale ai metadati).
 - **Snapshot:** non si distrugge uno snapshot con cloni (`Busy`), né un file system con snapshot.
 - **Space map:** la bitmap in memoria costa 2 bit per blocco (64 MB di RAM per 1 TB di disco).
@@ -330,4 +345,5 @@ KINTSUGI_CRASH_ROUNDS=600 cargo test --release -p kintsugi --test resilience cra
 KINTSUGI_MODEL_STEPS=40000 cargo test --release -p kintsugi --test model
 cargo run --release -p kintsugi --features std --example bench
 cd x86 && bash scripts/build.sh && bash scripts/test-qemu.sh   # nel kernel, con disco dati
+cd x86 && bash scripts/test-kfs-sostituisci.sh   # disco mancante sostituito dall'app Dischi (30 s)
 ```

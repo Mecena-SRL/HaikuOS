@@ -88,6 +88,10 @@ enum Slot {
 
 fn own_slot(o: &ObjRef, key: &str) -> Option<(Slot, u8)> {
     let b = o.borrow();
+    // Proxy: le proprietà proprie sono del bersaglio (trappole getOwnPropertyDescriptor non supportate)
+    if let Kind::Proxy(Value::Obj(t), _) = &b.kind {
+        return own_slot(t, key);
+    }
     let at = b.attr(key);
     if let Kind::Array(a) = &b.kind {
         if key == "length" {
@@ -121,7 +125,7 @@ pub fn has_own_prop(o: &ObjRef, k: &str) -> bool {
     own_slot(o, k).is_some()
 }
 
-fn has_prop(o: &Value, k: &str) -> bool {
+pub(crate) fn has_prop(o: &Value, k: &str) -> bool {
     let Value::Obj(o) = o else { return false };
     let mut cur = o.clone();
     loop {
@@ -453,7 +457,8 @@ fn gops(it: &mut Interp, _t: &Value, a: &[Value]) -> Res {
 fn lock(o: &ObjRef, bits: u8, data_only_w: bool) {
     let mut b = o.borrow_mut();
     for k in all_keys_b(&b) {
-        let acc = matches!(b.props.iter().find(|p| p.0 == k), Some((_, Value::Obj(x))) if matches!(x.borrow().kind, Kind::Accessor(..)));
+        // `try_borrow`: il valore può essere l'oggetto stesso (`o.self = o`), già preso in scrittura.
+        let acc = matches!(b.props.iter().find(|p| p.0 == k), Some((_, Value::Obj(x))) if x.try_borrow().is_ok_and(|x| matches!(x.kind, Kind::Accessor(..))));
         let at = b.attr(&k) | NC | if data_only_w && !acc { bits } else { 0 };
         b.set_attr(&k, at);
     }

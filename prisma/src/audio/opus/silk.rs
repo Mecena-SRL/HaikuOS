@@ -1,692 +1,916 @@
-//! Strato SILK di Opus (RFC 6716 §4.2), scritto dalla specifica. La sintesi è in virgola mobile.
-use super::rc::{ilog, Rc};
+//! SILK (RFC 6716 §4.2) in virgola fissa come libopus, quindi esatto al bit: indici, impulsi
+//! (shell coder), NLSF → LPC con stabilizzazione, guadagni, pitch e LTP, sintesi, stereo
+//! medio/laterale con predizione, frame LBRR letti e scartati. Il ricampionamento a 48 kHz è
+//! quello di libopus (sovracampionamento ×2 IIR + interpolatore FIR a 12 fasi).
+//! Perdita di pacchetto: niente PLC, chi chiama mette silenzio.
+use super::rc::Rc;
 use super::tab::*;
-use alloc::{vec, vec::Vec};
 
-pub const HIST: usize = 328;
-const MAX_LAG: usize = 288 + 2;
-const LTP_ORDER: usize = 5;
-
-struct Frame {
-    coded: bool,
-    log_gain: i32,
-    nlsf: [i16; 16],
-    lpc: [f32; 16],
-    output: Vec<f32>,
-    lpc_hist: Vec<f32>,
-    primary_lag: i32,
-    prev_voiced: bool,
+fn smulwb(a: i32, b: i32) -> i32 {
+    ((a as i64 * (b as i16) as i64) >> 16) as i32
+}
+fn smlawb(a: i32, b: i32, c: i32) -> i32 {
+    a.wrapping_add(smulwb(b, c))
+}
+fn smulww(a: i32, b: i32) -> i32 {
+    ((a as i64 * b as i64) >> 16) as i32
+}
+fn smmul(a: i32, b: i32) -> i32 {
+    ((a as i64 * b as i64) >> 32) as i32
+}
+fn rround(a: i32, s: u32) -> i32 {
+    if s == 1 { (a >> 1) + (a & 1) } else { ((a >> (s - 1)) + 1) >> 1 }
+}
+fn rround64(a: i64, s: u32) -> i64 {
+    if s == 1 { (a >> 1) + (a & 1) } else { ((a >> (s - 1)) + 1) >> 1 }
+}
+fn sat16(a: i32) -> i16 {
+    a.clamp(-32768, 32767) as i16
+}
+fn lshift_sat(a: i32, s: u32) -> i32 {
+    a.clamp(i32::MIN >> s, i32::MAX >> s) << s
+}
+fn clz(a: i32) -> i32 {
+    a.unsigned_abs().leading_zeros() as i32
+}
+fn inverse_varq(b: i32, q: i32) -> i32 {
+    let h = clz(b) - 1;
+    let n = b << h;
+    let inv = (i32::MAX >> 2) / (n >> 16);
+    let r = inv << 16;
+    let err = ((1 << 29) - smulwb(n, inv)) << 3;
+    let r = r.wrapping_add(smulww(err, inv));
+    let sh = 61 - h - q;
+    if sh <= 0 { lshift_sat(r, -sh as u32) } else if sh < 32 { r >> sh } else { 0 }
+}
+fn div_varq(a: i32, b: i32, q: i32) -> i32 {
+    let (ha, hb) = (clz(a) - 1, clz(b) - 1);
+    let (an, bn) = (a << ha, b << hb);
+    let inv = (i32::MAX >> 2) / (bn >> 16);
+    let r = smulwb(an, inv);
+    let an = an.wrapping_sub(smmul(bn, r).wrapping_shl(3));
+    let r = smlawb(r, an, inv);
+    let sh = 29 + ha - hb - q;
+    if sh < 0 { lshift_sat(r, -sh as u32) } else if sh < 32 { r >> sh } else { 0 }
+}
+fn log2lin(x: i32) -> i32 {
+    if x < 0 {
+        return 0;
+    }
+    if x >= 3967 {
+        return i32::MAX;
+    }
+    let out = 1 << (x >> 7);
+    let f = x & 0x7F;
+    let p = smlawb(f, f * (128 - f), -174);
+    if x < 2048 { out + ((out * p) >> 7) } else { out + (out >> 7) * p }
 }
 
-impl Frame {
-    fn new() -> Frame {
-        Frame { coded: false, log_gain: 0, nlsf: [0; 16], lpc: [0.0; 16], output: vec![0.0; 2 * HIST], lpc_hist: vec![0.0; 2 * HIST], primary_lag: 0, prev_voiced: false }
-    }
-    fn flush(&mut self) {
-        if !self.coded {
-            return;
+/// Codebook NLSF (NB/MB o WB).
+struct Nlsf {
+    order: usize,
+    step_q16: i32,
+    cb1: &'static [u8],
+    wght: &'static [i16],
+    cb1_icdf: &'static [u8],
+    pred: &'static [u8],
+    sel: &'static [u8],
+    icdf: &'static [u8],
+    dmin: &'static [i16],
+}
+static NLSF_NB: Nlsf = Nlsf { order: 10, step_q16: 11796, cb1: &NB_CB1, wght: &NB_WGHT, cb1_icdf: &NB_CB1_ICDF, pred: &NB_PRED, sel: &NB_SEL, icdf: &NB_CB2_ICDF, dmin: &NB_DMIN };
+static NLSF_WB: Nlsf = Nlsf { order: 16, step_q16: 9830, cb1: &WB_CB1, wght: &WB_WGHT, cb1_icdf: &WB_CB1_ICDF, pred: &WB_PRED, sel: &WB_SEL, icdf: &WB_CB2_ICDF, dmin: &WB_DMIN };
+
+impl Nlsf {
+    fn unpack(&self, idx: usize, ec_ix: &mut [usize; 16], pred: &mut [u8; 16]) {
+        let o = self.order;
+        for i in (0..o).step_by(2) {
+            let e = self.sel[idx * o / 2 + i / 2] as usize;
+            ec_ix[i] = ((e >> 1) & 7) * 9;
+            pred[i] = self.pred[i + (e & 1) * (o - 1)];
+            ec_ix[i + 1] = ((e >> 5) & 7) * 9;
+            pred[i + 1] = self.pred[i + ((e >> 4) & 1) * (o - 1) + 1];
         }
-        *self = Frame::new();
     }
 }
 
-pub struct Silk {
-    frame: [Frame; 2],
-    prev_w: [f32; 2],
-    w: [f32; 2],
-    midonly: bool,
-    prev_coded: usize,
-    subframes: usize,
-    sflength: usize,
-    flength: usize,
+/// Ricampionatore SILK → 48 kHz (IIR_FIR di libopus).
+#[derive(Clone, Default)]
+struct Resampler {
+    iir: [i32; 6],
+    fir: [i16; 8],
+    delay: [i16; 16],
+    fs_in: usize,
+    delay_n: usize,
+    inv_q16: i32,
+}
+
+impl Resampler {
+    fn new(fs_khz: usize) -> Resampler {
+        let mut inv = (((fs_khz as i32 * 1000) << 15) / 48000) << 2;
+        while smulww(inv, 48000) < (fs_khz as i32 * 1000) << 1 {
+            inv += 1;
+        }
+        Resampler { fs_in: fs_khz, delay_n: match fs_khz { 8 => 0, 12 => 4, _ => 7 }, inv_q16: inv, ..Default::default() }
+    }
+
+    fn up2(&mut self, out: &mut [i16], inp: &[i16]) {
+        let s = &mut self.iir;
+        for (k, &x) in inp.iter().enumerate() {
+            let x = (x as i32) << 10;
+            for (h, c) in [(0, &UP2_0), (1, &UP2_1)] {
+                let o = 3 * h;
+                let y = x - s[o];
+                let d = smulwb(y, c[0] as i32);
+                let a = s[o] + d;
+                s[o] = x + d;
+                let y = a - s[o + 1];
+                let d = smulwb(y, c[1] as i32);
+                let b = s[o + 1] + d;
+                s[o + 1] = a + d;
+                let y = b - s[o + 2];
+                let d = smlawb(y, y, c[2] as i32);
+                let a = s[o + 2] + d;
+                s[o + 2] = b + d;
+                out[2 * k + h] = sat16(rround(a, 10));
+            }
+        }
+    }
+
+    fn iir_fir(&mut self, out: &mut [i16], mut inp: &[i16]) -> usize {
+        let batch = self.fs_in * 10;
+        let mut buf = [0i16; 2 * 160 + 8];
+        buf[..8].copy_from_slice(&self.fir);
+        let mut w = 0;
+        loop {
+            let n = inp.len().min(batch);
+            self.up2(&mut buf[8..8 + 2 * n], &inp[..n]);
+            let max = (n as i32) << 17;
+            let mut idx = 0;
+            while idx < max {
+                let t = smulwb(idx & 0xFFFF, 12) as usize;
+                let b = &buf[(idx >> 16) as usize..];
+                let (f, g) = (&FIR12[t * 4..t * 4 + 4], &FIR12[(11 - t) * 4..(11 - t) * 4 + 4]);
+                let mut r = 0i32;
+                for j in 0..4 {
+                    r += b[j] as i32 * f[j] as i32 + b[7 - j] as i32 * g[j] as i32;
+                }
+                out[w] = sat16(rround(r, 15));
+                w += 1;
+                idx += self.inv_q16;
+            }
+            inp = &inp[n..];
+            buf.copy_within(2 * n..2 * n + 8, 0);
+            if inp.is_empty() {
+                break;
+            }
+        }
+        self.fir.copy_from_slice(&buf[..8]);
+        w
+    }
+
+    fn run(&mut self, out: &mut [i16], inp: &[i16]) -> usize {
+        let (f, d) = (self.fs_in, self.delay_n);
+        self.delay[d..f].copy_from_slice(&inp[..f - d]);
+        let dl = self.delay;
+        let w = self.iir_fir(out, &dl[..f]);
+        let w = w + self.iir_fir(&mut out[w..], &inp[f - d..inp.len() - d]);
+        self.delay[..d].copy_from_slice(&inp[inp.len() - d..]);
+        w
+    }
+}
+
+const INDEP: u8 = 0;
+const INDEP_NO_LTP: u8 = 1;
+const COND: u8 = 2;
+
+#[derive(Default, Clone)]
+struct Indices {
+    signal: usize,
+    qoff: usize,
+    gains: [i32; 4],
+    nlsf: [i32; 17],
     interp: i32,
-    bw: usize,
-    wb: bool,
+    lag: i32,
+    contour: usize,
+    per: usize,
+    ltp: [usize; 4],
+    ltp_scale: usize,
+    seed: i32,
 }
 
-fn mulh(a: i64, b: i64) -> i64 {
-    (a * b) >> 32
-}
-fn round_mull(a: i64, b: i64, s: u32) -> i64 {
-    (((a * b) >> (s - 1)) + 1) >> 1
+/// Stato di un canale (silk_decoder_state, solo la parte che serve senza PLC/CNG).
+#[derive(Clone)]
+struct Chan {
+    fs_khz: usize,
+    nb_subfr: usize,
+    subfr: usize,
+    frame: usize,
+    ltp_mem: usize,
+    order: usize,
+    prev_nlsf: [i16; 16],
+    first: bool,
+    last_gain: i32,
+    prev_gain: i32,
+    lag_prev: i32,
+    prev_signal: usize,
+    ec_prev_signal: usize,
+    ec_prev_lag: i32,
+    out_buf: [i16; 480],
+    slpc: [i32; 16],
+    exc: [i32; 320],
+    vad: [bool; 3],
+    lbrr: [bool; 3],
+    per_packet: usize,
+    decoded: usize,
+    ix: Indices,
+    res: Resampler,
 }
 
-fn stabilize_lsf(nlsf: &mut [i16; 16], order: usize, min_delta: &[u16]) {
-    let md = |i: usize| min_delta[i] as i32;
-    for _pass in 0..20 {
-        let mut min_diff = 0;
-        let mut k = 0;
-        for i in 0..=order {
-            let low = if i != 0 { nlsf[i - 1] as i32 } else { 0 };
-            let high = if i != order { nlsf[i] as i32 } else { 32768 };
-            let diff = (high - low) - md(i);
-            if diff < min_diff {
-                min_diff = diff;
-                k = i;
+impl Chan {
+    fn new() -> Chan {
+        Chan {
+            fs_khz: 0, nb_subfr: 0, subfr: 0, frame: 0, ltp_mem: 0, order: 0, prev_nlsf: [0; 16], first: true, last_gain: 0,
+            prev_gain: 65536, lag_prev: 0, prev_signal: 0, ec_prev_signal: 0, ec_prev_lag: 0, out_buf: [0; 480], slpc: [0; 16],
+            exc: [0; 320], vad: [false; 3], lbrr: [false; 3], per_packet: 0, decoded: 0, ix: Indices::default(), res: Resampler::default(),
+        }
+    }
+
+    fn set_fs(&mut self, fs: usize) {
+        self.subfr = 5 * fs;
+        let frame = self.nb_subfr * self.subfr;
+        if self.fs_khz != fs {
+            self.res = Resampler::new(fs);
+            self.ltp_mem = 20 * fs;
+            self.order = if fs == 16 { 16 } else { 10 };
+            self.first = true;
+            self.lag_prev = 100;
+            self.last_gain = 10;
+            self.prev_signal = 0;
+            self.out_buf = [0; 480];
+            self.slpc = [0; 16];
+        }
+        self.fs_khz = fs;
+        self.frame = frame;
+    }
+
+    fn indices(&mut self, rc: &mut Rc, fi: usize, lbrr: bool, cond: u8) {
+        let ix = &mut self.ix;
+        let t = if lbrr || self.vad[fi] { rc.icdf(&TYPE_VAD, 8) + 2 } else { rc.icdf(&TYPE_NOVAD, 8) };
+        ix.signal = t >> 1;
+        ix.qoff = t & 1;
+        ix.gains[0] = if cond == COND {
+            rc.icdf(&DELTA_GAIN, 8) as i32
+        } else {
+            ((rc.icdf(&GAIN[ix.signal * 8..], 8) << 3) + rc.icdf(&[224, 192, 160, 128, 96, 64, 32, 0], 8)) as i32
+        };
+        for g in &mut ix.gains[1..self.nb_subfr] {
+            *g = rc.icdf(&DELTA_GAIN, 8) as i32;
+        }
+        let cb = if self.order == 16 { &NLSF_WB } else { &NLSF_NB };
+        ix.nlsf[0] = rc.icdf(&cb.cb1_icdf[(ix.signal >> 1) * 32..], 8) as i32;
+        let (mut ec_ix, mut pred) = ([0usize; 16], [0u8; 16]);
+        cb.unpack(ix.nlsf[0] as usize, &mut ec_ix, &mut pred);
+        for i in 0..cb.order {
+            let mut v = rc.icdf(&cb.icdf[ec_ix[i]..], 8) as i32;
+            if v == 0 {
+                v -= rc.icdf(&NLSF_EXT, 8) as i32;
+            } else if v == 8 {
+                v += rc.icdf(&NLSF_EXT, 8) as i32;
+            }
+            ix.nlsf[i + 1] = v - 4;
+        }
+        ix.interp = if self.nb_subfr == 4 { rc.icdf(&NLSF_INTERP, 8) as i32 } else { 4 };
+        if ix.signal == 2 {
+            let mut abs = true;
+            if cond == COND && self.ec_prev_signal == 2 {
+                let d = rc.icdf(&PITCH_DELTA, 8) as i32;
+                if d > 0 {
+                    ix.lag = self.ec_prev_lag + d - 9;
+                    abs = false;
+                }
+            }
+            if abs {
+                let low: &[u8] = match self.fs_khz { 16 => &[224, 192, 160, 128, 96, 64, 32, 0], 12 => &[213, 171, 128, 85, 43, 0], _ => &[192, 128, 64, 0] };
+                ix.lag = (rc.icdf(&PITCH_LAG, 8) * (self.fs_khz >> 1) + rc.icdf(low, 8)) as i32;
+            }
+            self.ec_prev_lag = ix.lag;
+            let contour: &[u8] = match (self.fs_khz == 8, self.nb_subfr == 4) {
+                (true, true) => &CONTOUR_NB,
+                (true, false) => &CONTOUR_10_NB,
+                (false, true) => &CONTOUR,
+                _ => &CONTOUR_10,
+            };
+            ix.contour = rc.icdf(contour, 8);
+            ix.per = rc.icdf(&LTP_PER, 8);
+            let g: &[u8] = [&LTP_GAIN0[..], &LTP_GAIN1, &LTP_GAIN2][ix.per];
+            for k in 0..self.nb_subfr {
+                ix.ltp[k] = rc.icdf(g, 8);
+            }
+            ix.ltp_scale = if cond == INDEP { rc.icdf(&[128, 64, 0], 8) } else { 0 };
+        }
+        self.ec_prev_signal = ix.signal;
+        ix.seed = rc.icdf(&[192, 128, 64, 0], 8) as i32;
+    }
+
+    fn pulses(rc: &mut Rc, p: &mut [i16; 320], signal: usize, qoff: usize, frame: usize) {
+        let rate = rc.icdf(&RATE_LEVELS[(signal >> 1) * 9..], 8);
+        let iter = frame.div_ceil(16);
+        let (mut sum, mut nls) = ([0usize; 20], [0usize; 20]);
+        for i in 0..iter {
+            sum[i] = rc.icdf(&PULSES_BLOCK[rate * 18..], 8);
+            while sum[i] == 17 {
+                nls[i] += 1;
+                sum[i] = rc.icdf(&PULSES_BLOCK[9 * 18 + (nls[i] == 10) as usize..], 8);
             }
         }
-        if min_diff == 0 {
+        for i in 0..iter {
+            let q = &mut p[16 * i..16 * i + 16];
+            if sum[i] == 0 {
+                q.fill(0);
+                continue;
+            }
+            // shell: albero binario di divisioni 16 → 8 → 4 → 2 → 1
+            let split = |rc: &mut Rc, n: usize, t: &[u8]| -> (usize, usize) {
+                if n == 0 { return (0, 0) }
+                let a = rc.icdf(&t[SHELL_OFFS[n] as usize..], 8);
+                (a, n - a)
+            };
+            let mut l3 = [0usize; 2];
+            let mut l2 = [0usize; 4];
+            let mut l1 = [0usize; 8];
+            (l3[0], l3[1]) = split(rc, sum[i], &SHELL3);
+            for a in 0..2 {
+                (l2[2 * a], l2[2 * a + 1]) = split(rc, l3[a], &SHELL2);
+                for b in 2 * a..2 * a + 2 {
+                    (l1[2 * b], l1[2 * b + 1]) = split(rc, l2[b], &SHELL1);
+                    for c in 2 * b..2 * b + 2 {
+                        let (x, y) = split(rc, l1[c], &SHELL0);
+                        (q[2 * c], q[2 * c + 1]) = (x as i16, y as i16);
+                    }
+                }
+            }
+        }
+        for i in 0..iter {
+            if nls[i] > 0 {
+                for v in &mut p[16 * i..16 * i + 16] {
+                    let mut a = *v as i32;
+                    for _ in 0..nls[i] {
+                        a = (a << 1) + rc.icdf(&[120, 0], 8) as i32;
+                    }
+                    *v = a as i16;
+                }
+                sum[i] |= nls[i] << 5;
+            }
+        }
+        // segni
+        let t = &SIGN[7 * (qoff + (signal << 1))..];
+        for i in 0..(frame + 8) >> 4 {
+            let s = sum[i];
+            if s > 0 {
+                let icdf = [t[(s & 0x1F).min(6)], 0];
+                for v in &mut p[16 * i..16 * i + 16] {
+                    if *v > 0 && rc.icdf(&icdf, 8) == 0 {
+                        *v = -*v;
+                    }
+                }
+            }
+        }
+    }
+
+    /// silk_decode_parameters: guadagni, LPC (interpolate) e LTP.
+    fn params(&mut self, cond: u8, gains: &mut [i32; 4], a: &mut [[i16; 16]; 2], pitch: &mut [i32; 4], ltp: &mut [i16; 20], ltp_scale: &mut i32) {
+        let ix = &mut self.ix;
+        for k in 0..self.nb_subfr {
+            if k == 0 && cond != COND {
+                self.last_gain = ix.gains[0].max(self.last_gain - 16);
+            } else {
+                let t = ix.gains[k] - 4;
+                let thr = 2 * 36 - 64 + self.last_gain;
+                self.last_gain += if t > thr { 2 * t - thr } else { t };
+            }
+            self.last_gain = self.last_gain.clamp(0, 63);
+            gains[k] = log2lin((smulwb(1907825, self.last_gain) + 2090).min(3967));
+        }
+        let cb = if self.order == 16 { &NLSF_WB } else { &NLSF_NB };
+        let o = cb.order;
+        let (mut ec_ix, mut pred) = ([0usize; 16], [0u8; 16]);
+        let i0 = ix.nlsf[0] as usize;
+        cb.unpack(i0, &mut ec_ix, &mut pred);
+        let mut res = [0i32; 16];
+        let mut out = 0i32;
+        for i in (0..o).rev() {
+            let p = ((out as i16 as i32) * pred[i] as i32) >> 8;
+            let mut v = ix.nlsf[i + 1] << 10;
+            if v > 0 { v -= 102 } else if v < 0 { v += 102 }
+            out = smlawb(p, v, cb.step_q16);
+            res[i] = out as i16 as i32;
+        }
+        let mut nlsf = [0i16; 16];
+        for i in 0..o {
+            let v = ((res[i] << 14) / cb.wght[i0 * o + i] as i32) + ((cb.cb1[i0 * o + i] as i32) << 7);
+            nlsf[i] = v.clamp(0, 32767) as i16;
+        }
+        stabilize(&mut nlsf[..o], cb.dmin);
+        nlsf2a(&mut a[1], &nlsf[..o]);
+        if self.first {
+            ix.interp = 4;
+        }
+        if ix.interp < 4 {
+            let mut n0 = [0i16; 16];
+            for i in 0..o {
+                n0[i] = self.prev_nlsf[i] + ((ix.interp * (nlsf[i] as i32 - self.prev_nlsf[i] as i32)) >> 2) as i16;
+            }
+            nlsf2a(&mut a[0], &n0[..o]);
+        } else {
+            a[0] = a[1];
+        }
+        self.prev_nlsf = nlsf;
+        if ix.signal == 2 {
+            // silk_decode_pitch
+            let (cbk, n): (&[i8], usize) = match (self.fs_khz == 8, self.nb_subfr == 4) {
+                (true, true) => (&LAGS2, 11),
+                (true, false) => (&LAGS2_10, 3),
+                (false, true) => (&LAGS3, 34),
+                _ => (&LAGS3_10, 12),
+            };
+            let (min, max) = (2 * self.fs_khz as i32, 18 * self.fs_khz as i32);
+            for k in 0..self.nb_subfr {
+                pitch[k] = (min + ix.lag + cbk[k * n + ix.contour] as i32).clamp(min, max);
+            }
+            let vq: &[i8] = [&LTP_VQ0[..], &LTP_VQ1, &LTP_VQ2][ix.per];
+            for k in 0..self.nb_subfr {
+                for i in 0..5 {
+                    ltp[k * 5 + i] = (vq[ix.ltp[k] * 5 + i] as i16) << 7;
+                }
+            }
+            *ltp_scale = [15565, 12288, 8192][ix.ltp_scale];
+        } else {
+            *pitch = [0; 4];
+            *ltp = [0; 20];
+            ix.per = 0;
+            *ltp_scale = 0;
+        }
+    }
+
+    /// silk_decode_core: eccitazione, LTP e sintesi LPC.
+    fn core(&mut self, xq: &mut [i16], pulses: &[i16; 320], gains: &[i32; 4], a: &[[i16; 16]; 2], pitch: &[i32; 4], ltp: &mut [i16; 20], ltp_scale: i32) {
+        let ix = &self.ix;
+        let (mem, fl, sl, ord) = (self.ltp_mem, self.frame, self.subfr, self.order);
+        let off = QUANT_OFFS[(ix.signal >> 1) * 2 + ix.qoff] as i32;
+        let interp = ix.interp < 4;
+        let mut seed = ix.seed;
+        for i in 0..fl {
+            seed = seed.wrapping_mul(196314165).wrapping_add(907633515);
+            let mut e = (pulses[i] as i32) << 14;
+            if e > 0 { e -= 80 << 4 } else if e < 0 { e += 80 << 4 }
+            e += off << 4;
+            self.exc[i] = if seed < 0 { -e } else { e };
+            seed = seed.wrapping_add(pulses[i] as i32);
+        }
+        let mut slpc = [0i32; 16 + 80];
+        slpc[..16].copy_from_slice(&self.slpc);
+        let mut s_ltp = [0i16; 320];
+        let mut s_ltp_q15 = [0i32; 640];
+        let mut res = [0i32; 80];
+        let mut idx = mem;
+        for k in 0..self.nb_subfr {
+            let aq = &a[k >> 1][..ord];
+            let b = &mut ltp[k * 5..k * 5 + 5];
+            let signal = ix.signal;
+            let gain_q10 = gains[k] >> 6;
+            let mut inv = inverse_varq(gains[k], 47);
+            let adj = if gains[k] != self.prev_gain {
+                let adj = div_varq(self.prev_gain, gains[k], 16);
+                for v in &mut slpc[..16] {
+                    *v = smulww(adj, *v);
+                }
+                adj
+            } else {
+                1 << 16
+            };
+            self.prev_gain = gains[k];
+            let exc = &self.exc[k * sl..(k + 1) * sl];
+            if signal == 2 {
+                let lag = pitch[k] as usize;
+                if k == 0 || (k == 2 && interp) {
+                    let start = mem - lag - ord - 2;
+                    if k == 2 {
+                        self.out_buf[mem..mem + 2 * sl].copy_from_slice(&xq[..2 * sl]);
+                    }
+                    // silk_LPC_analysis_filter
+                    let inp = &self.out_buf[start + k * sl..];
+                    for i in ord..mem - start {
+                        let mut acc = 0i32;
+                        for j in 0..ord {
+                            acc = acc.wrapping_add(inp[i - 1 - j] as i32 * aq[j] as i32);
+                        }
+                        s_ltp[start + i] = sat16(rround(((inp[i] as i32) << 12).wrapping_sub(acc), 12));
+                    }
+                    s_ltp[start..start + ord].fill(0);
+                    if k == 0 {
+                        inv = smulwb(inv, ltp_scale) << 2;
+                    }
+                    for i in 0..lag + 2 {
+                        s_ltp_q15[idx - i - 1] = smulwb(inv, s_ltp[mem - i - 1] as i32);
+                    }
+                } else if adj != 1 << 16 {
+                    for i in 0..lag + 2 {
+                        s_ltp_q15[idx - i - 1] = smulww(adj, s_ltp_q15[idx - i - 1]);
+                    }
+                }
+                for i in 0..sl {
+                    let p = idx - lag + 2;
+                    let mut pred = 2;
+                    for (j, &bj) in b.iter().enumerate() {
+                        pred = smlawb(pred, s_ltp_q15[p - j], bj as i32);
+                    }
+                    res[i] = exc[i].wrapping_add(pred << 1);
+                    s_ltp_q15[idx] = res[i] << 1;
+                    idx += 1;
+                }
+            } else {
+                res[..sl].copy_from_slice(exc);
+            }
+            for i in 0..sl {
+                let mut p = (ord >> 1) as i32;
+                for j in 0..ord {
+                    p = smlawb(p, slpc[16 + i - 1 - j], aq[j] as i32);
+                }
+                slpc[16 + i] = res[i].saturating_add(lshift_sat(p, 4));
+                xq[k * sl + i] = sat16(rround(smulww(slpc[16 + i], gain_q10), 8));
+            }
+            slpc.copy_within(sl..sl + 16, 0);
+        }
+        self.slpc.copy_from_slice(&slpc[..16]);
+    }
+
+    fn frame(&mut self, rc: &mut Rc, out: &mut [i16], cond: u8) {
+        let fl = self.frame;
+        self.indices(rc, self.decoded, false, cond);
+        let mut p = [0i16; 320];
+        Self::pulses(rc, &mut p, self.ix.signal, self.ix.qoff, fl);
+        let (mut g, mut a, mut pitch, mut ltp, mut scale) = ([0; 4], [[0; 16]; 2], [0; 4], [0; 20], 0);
+        self.params(cond, &mut g, &mut a, &mut pitch, &mut ltp, &mut scale);
+        self.core(&mut out[..fl], &p, &g, &a, &pitch, &mut ltp, scale);
+        self.prev_signal = self.ix.signal;
+        self.first = false;
+        let mv = self.ltp_mem - fl;
+        self.out_buf.copy_within(fl..self.ltp_mem, 0);
+        self.out_buf[mv..mv + fl].copy_from_slice(&out[..fl]);
+        self.lag_prev = pitch[self.nb_subfr - 1];
+    }
+}
+
+fn stabilize(n: &mut [i16], dmin: &[i16]) {
+    let l = n.len();
+    for _ in 0..20 {
+        let mut md = n[0] as i32 - dmin[0] as i32;
+        let mut im = 0;
+        for i in 1..l {
+            let d = n[i] as i32 - (n[i - 1] as i32 + dmin[i] as i32);
+            if d < md {
+                md = d;
+                im = i;
+            }
+        }
+        let d = (1 << 15) - (n[l - 1] as i32 + dmin[l] as i32);
+        if d < md {
+            md = d;
+            im = l;
+        }
+        if md >= 0 {
             return;
         }
-        if k == 0 {
-            nlsf[0] = md(0) as i16;
-        } else if k == order {
-            nlsf[order - 1] = (32768 - md(order)) as i16;
+        if im == 0 {
+            n[0] = dmin[0];
+        } else if im == l {
+            n[l - 1] = ((1 << 15) - dmin[l] as i32) as i16;
         } else {
-            let mut min_center = 0;
-            let mut max_center = 32768;
-            for i in 0..k {
-                min_center += md(i);
-            }
-            min_center += md(k) >> 1;
-            for i in (k + 1..=order).rev() {
-                max_center -= md(i);
-            }
-            max_center -= md(k) >> 1;
-            let mut center = nlsf[k - 1] as i32 + nlsf[k] as i32;
-            center = (center >> 1) + (center & 1);
-            center = max_center.min(min_center.max(center));
-            nlsf[k - 1] = (center - (md(k) >> 1)) as i16;
-            nlsf[k] = (nlsf[k - 1] as i32 + md(k)) as i16;
+            let mut minc: i32 = dmin[..im].iter().map(|&v| v as i32).sum();
+            minc += dmin[im] as i32 >> 1;
+            let mut maxc = 1 << 15;
+            maxc -= dmin[im + 1..=l].iter().map(|&v| v as i32).sum::<i32>();
+            maxc -= dmin[im] as i32 >> 1;
+            let c = rround(n[im - 1] as i32 + n[im] as i32, 1);
+            let c = if minc > maxc { c.clamp(maxc, minc) } else { c.clamp(minc, maxc) };
+            n[im - 1] = (c - (dmin[im] as i32 >> 1)) as i16;
+            n[im] = n[im - 1] + dmin[im];
         }
     }
-    for i in 1..order {
-        let v = nlsf[i];
-        let mut j = i as isize - 1;
-        while j >= 0 && nlsf[j as usize] > v {
-            nlsf[j as usize + 1] = nlsf[j as usize];
-            j -= 1;
-        }
-        nlsf[(j + 1) as usize] = v;
+    n.sort_unstable();
+    n[0] = n[0].max(dmin[0]);
+    for i in 1..l {
+        n[i] = n[i].max(sat16(n[i - 1] as i32 + dmin[i] as i32));
     }
-    if (nlsf[0] as i32) < md(0) {
-        nlsf[0] = md(0) as i16;
-    }
-    for i in 1..order {
-        nlsf[i] = (nlsf[i] as i32).max((nlsf[i - 1] as i32 + md(i)).min(32767)) as i16;
-    }
-    if nlsf[order - 1] as i32 > 32768 - md(order) {
-        nlsf[order - 1] = (32768 - md(order)) as i16;
-    }
-    for i in (0..order - 1).rev() {
-        if nlsf[i] as i32 > nlsf[i + 1] as i32 - md(i + 1) {
-            nlsf[i] = (nlsf[i + 1] as i32 - md(i + 1)) as i16;
-        }
+    n[l - 1] = n[l - 1].min(((1 << 15) - dmin[l] as i32) as i16);
+    for i in (0..l - 1).rev() {
+        n[i] = n[i].min(n[i + 1] - dmin[i + 1]);
     }
 }
 
-fn lpc_stable(lpc: &[i16; 16], order: usize) -> bool {
-    let mut rows = [[0i64; 16]; 2];
-    let mut dc = 0i32;
-    for k in 0..order {
-        dc += lpc[k] as i32;
-        rows[0][k] = lpc[k] as i64 * 4096;
+fn bwexpand32(a: &mut [i32], mut chirp: i32) {
+    let m1 = chirp - 65536;
+    let d = a.len();
+    for v in &mut a[..d - 1] {
+        *v = smulww(chirp, *v);
+        chirp += rround(chirp * m1, 16);
+    }
+    a[d - 1] = smulww(chirp, a[d - 1]);
+}
+
+/// Guadagno inverso di predizione: 0 se il filtro è instabile.
+fn inv_pred_gain(a: &[i16]) -> bool {
+    const LIM: i32 = 16773022;
+    let ord = a.len();
+    let mut q = [0i32; 16];
+    let mut dc = 0;
+    for k in 0..ord {
+        dc += a[k] as i32;
+        q[k] = (a[k] as i32) << 12;
     }
     if dc >= 4096 {
         return false;
     }
-    let mut total: i64 = 1 << 30;
-    let mut cur = 0usize;
-    let mut k = order - 1;
-    loop {
-        let row = rows[cur];
-        if row[k].abs() > 16773022 {
+    let mut inv = 1 << 30;
+    for k in (0..ord).rev() {
+        if q[k] > LIM || q[k] < -LIM {
             return false;
         }
-        let rc = -(row[k] * 128);
-        let gaindiv = (1i64 << 30) - mulh(rc, rc);
-        total = (mulh(total, gaindiv) << 2) & 0xFFFF_FFFF;
-        if total >= 1 << 31 {
-            total -= 1 << 32;
+        let rc = -(q[k] << 7);
+        let m1 = (1 << 30) - smmul(rc, rc);
+        inv = smmul(inv, m1) << 2;
+        if inv < 107374 {
+            return false;
         }
         if k == 0 {
-            return total >= 107374;
-        }
-        let fbits = ilog(gaindiv as u32);
-        let mut gain = ((1i64 << 29) - 1) / (gaindiv >> (fbits + 1 - 16));
-        let error = (1i64 << 29) - (((gaindiv << (15 + 16 - fbits)) * gain) >> 16);
-        gain = (gain << 16) + ((error * gain) >> 13);
-        let next = 1 - cur;
-        for j in 0..k {
-            let x = (row[j] - round_mull(row[k - j - 1], rc, 31)).clamp(i32::MIN as i64, i32::MAX as i64);
-            let tmp = round_mull(x, gain, fbits as u32);
-            if tmp < i32::MIN as i64 || tmp > i32::MAX as i64 {
-                return false;
-            }
-            rows[next][j] = tmp;
-        }
-        cur = next;
-        k -= 1;
-    }
-}
-
-fn lsp2poly(lsp: &[i32], pol: &mut [i32], half: usize, off: usize) {
-    // lsp[off + 2*i]
-    pol[0] = 65536;
-    pol[1] = -lsp[off];
-    for i in 1..half {
-        pol[i + 1] = pol[i - 1] * 2 - round_mull(lsp[off + 2 * i] as i64, pol[i] as i64, 16) as i32;
-        let mut j = i;
-        while j > 1 {
-            pol[j] += pol[j - 2] - round_mull(lsp[off + 2 * i] as i64, pol[j - 1] as i64, 16) as i32;
-            j -= 1;
-        }
-        pol[1] -= lsp[off + 2 * i];
-    }
-}
-
-fn lsf2lpc(nlsf: &[i16; 16], order: usize) -> [f32; 16] {
-    let mut lsp = [0i32; 16];
-    for k in 0..order {
-        let index = (nlsf[k] >> 8) as usize;
-        let offset = (nlsf[k] & 255) as i32;
-        let k2 = if order == 10 { SILK_LSF_ORDERING_NBMB[k] } else { SILK_LSF_ORDERING_WB[k] } as usize;
-        let mut v = SILK_COSINE[index] as i32 * 256;
-        v += (SILK_COSINE[index + 1] as i32 - SILK_COSINE[index] as i32) * offset;
-        lsp[k2] = (v + 4) >> 3;
-    }
-    let mut p = [0i32; 9];
-    let mut q = [0i32; 9];
-    lsp2poly(&lsp, &mut p, order >> 1, 0);
-    lsp2poly(&lsp, &mut q, order >> 1, 1);
-    let mut lpc32 = [0i32; 16];
-    for k in 0..order >> 1 {
-        let pt = p[k + 1] + p[k];
-        let qt = q[k + 1] - q[k];
-        lpc32[k] = -qt - pt;
-        lpc32[order - k - 1] = qt - pt;
-    }
-    let mut lpc = [0i16; 16];
-    let mut i = 0;
-    while i < 10 {
-        let mut maxabs = 0u32;
-        let mut kk = 0usize;
-        for j in 0..order {
-            let x = lpc32[j].unsigned_abs();
-            if x > maxabs {
-                maxabs = x;
-                kk = j;
-            }
-        }
-        maxabs = (maxabs + 16) >> 5;
-        if maxabs > 32767 {
-            maxabs = maxabs.min(163838);
-            let mut chirp_base = 65470 - ((((maxabs - 32767) as u64) << 14) / (((maxabs as u64) * (kk as u64 + 1)) >> 2)) as u32;
-            let mut chirp = chirp_base;
-            for k in 0..order {
-                lpc32[k] = round_mull(lpc32[k] as i64, chirp as i64, 16) as i32;
-                chirp = ((chirp_base as u64 * chirp as u64 + 32768) >> 16) as u32;
-            }
-            let _ = &mut chirp_base;
-        } else {
             break;
         }
+        let m2q = 32 - clz(m1);
+        let m2 = inverse_varq(m1, m2q + 30);
+        for n in 0..(k + 1) >> 1 {
+            let (t1, t2) = (q[n], q[k - n - 1]);
+            let f = |x: i32, y: i32| rround64(x.saturating_sub(rround64(y as i64 * rc as i64, 31) as i32) as i64 * m2 as i64, m2q as u32);
+            let (v1, v2) = (f(t1, t2), f(t2, t1));
+            if v1 > i32::MAX as i64 || v1 < i32::MIN as i64 || v2 > i32::MAX as i64 || v2 < i32::MIN as i64 {
+                return false;
+            }
+            q[n] = v1 as i32;
+            q[k - n - 1] = v2 as i32;
+        }
+    }
+    true
+}
+
+fn nlsf2a(out: &mut [i16; 16], nlsf: &[i16]) {
+    const O16: [usize; 16] = [0, 15, 8, 7, 4, 11, 12, 3, 2, 13, 10, 5, 6, 9, 14, 1];
+    const O10: [usize; 10] = [0, 9, 6, 3, 4, 5, 8, 1, 2, 7];
+    let d = nlsf.len();
+    let ord: &[usize] = if d == 16 { &O16 } else { &O10 };
+    let mut c = [0i32; 16];
+    for k in 0..d {
+        let fi = (nlsf[k] >> 8) as usize;
+        let ff = nlsf[k] as i32 - ((fi as i32) << 8);
+        let cv = LSF_COS[fi] as i32;
+        let dl = LSF_COS[fi + 1] as i32 - cv;
+        c[ord[k]] = rround((cv << 8) + dl * ff, 4);
+    }
+    let dd = d / 2;
+    let poly = |o: usize| {
+        let mut p = [0i32; 9];
+        p[0] = 1 << 16;
+        p[1] = -c[o];
+        for k in 1..dd {
+            let f = c[o + 2 * k] as i64;
+            p[k + 1] = (p[k - 1] << 1) - rround64(f * p[k] as i64, 16) as i32;
+            for n in (2..=k).rev() {
+                p[n] += p[n - 2] - rround64(f * p[n - 1] as i64, 16) as i32;
+            }
+            p[1] -= f as i32;
+        }
+        p
+    };
+    let (p, q) = (poly(0), poly(1));
+    let mut a = [0i32; 16];
+    for k in 0..dd {
+        let (pt, qt) = (p[k + 1] + p[k], q[k + 1] - q[k]);
+        a[k] = -qt - pt;
+        a[d - k - 1] = qt - pt;
+    }
+    // silk_LPC_fit
+    let mut i = 0;
+    while i < 10 {
+        let (mut mx, mut im) = (0i32, 0);
+        for (k, v) in a[..d].iter().enumerate() {
+            if v.abs() > mx {
+                mx = v.abs();
+                im = k;
+            }
+        }
+        mx = rround(mx, 5);
+        if mx <= 32767 {
+            break;
+        }
+        mx = mx.min(163838);
+        let chirp = 65470 - ((mx - 32767) << 14) / ((mx * (im as i32 + 1)) >> 2);
+        bwexpand32(&mut a[..d], chirp);
         i += 1;
     }
-    if i == 10 {
-        for k in 0..order {
-            let x = (lpc32[k] + 16) >> 5;
-            lpc[k] = x.clamp(-32768, 32767) as i16;
-            lpc32[k] = (lpc[k] as i32) << 5;
-        }
-    } else {
-        for k in 0..order {
-            lpc[k] = ((lpc32[k] + 16) >> 5) as i16;
+    for k in 0..d {
+        if i == 10 {
+            out[k] = sat16(rround(a[k], 5));
+            a[k] = (out[k] as i32) << 5;
+        } else {
+            out[k] = rround(a[k], 5) as i16;
         }
     }
-    let mut i = 1;
-    while i <= 16 && !lpc_stable(&lpc, order) {
-        let chirp_base = 65536u32 - (1 << i);
-        let mut chirp = chirp_base;
-        for k in 0..order {
-            lpc32[k] = round_mull(lpc32[k] as i64, chirp as i64, 16) as i32;
-            lpc[k] = ((lpc32[k] + 16) >> 5) as i16;
-            chirp = ((chirp_base as u64 * chirp as u64 + 32768) >> 16) as u32;
+    for i in 0..16 {
+        if inv_pred_gain(&out[..d]) {
+            break;
         }
-        i += 1;
+        bwexpand32(&mut a[..d], 65536 - (2 << i));
+        for k in 0..d {
+            out[k] = rround(a[k], 5) as i16;
+        }
     }
-    let mut out = [0f32; 16];
-    for k in 0..order {
-        out[k] = lpc[k] as f32 / 4096.0;
-    }
-    out
+}
+
+pub struct Silk {
+    ch: [Chan; 2],
+    pred_prev: [i32; 2],
+    s_mid: [i16; 2],
+    s_side: [i16; 2],
+    n_api: usize,
+    n_int: usize,
+    prev_mid_only: bool,
 }
 
 impl Silk {
     pub fn new() -> Silk {
-        Silk { frame: [Frame::new(), Frame::new()], prev_w: [0.0; 2], w: [0.0; 2], midonly: false, prev_coded: 0, subframes: 4, sflength: 0, flength: 0, interp: 4, bw: 0, wb: false }
+        Silk { ch: [Chan::new(), Chan::new()], pred_prev: [0; 2], s_mid: [0; 2], s_side: [0; 2], n_api: 0, n_int: 0, prev_mid_only: false }
     }
 
-    pub fn flush(&mut self) {
-        self.frame[0].flush();
-        self.frame[1].flush();
-        self.prev_w = [0.0; 2];
+    fn pred(rc: &mut Rc) -> [i32; 2] {
+        let n = rc.icdf(&STEREO_JOINT, 8);
+        let mut ix = [[0usize; 3]; 2];
+        ix[0][2] = n / 5;
+        ix[1][2] = n - 5 * ix[0][2];
+        for v in &mut ix {
+            v[0] = rc.icdf(&[171, 85, 0], 8);
+            v[1] = rc.icdf(&[205, 154, 102, 51, 0], 8);
+        }
+        let mut p = [0i32; 2];
+        for n in 0..2 {
+            let i = ix[n][0] + 3 * ix[n][2];
+            let lo = STEREO_PRED_Q13[i] as i32;
+            let step = smulwb(STEREO_PRED_Q13[i + 1] as i32 - lo, 6554);
+            p[n] = lo + step * (2 * ix[n][1] as i32 + 1);
+        }
+        p[0] -= p[1];
+        p
     }
 
-    fn decode_lpc(&mut self, ch: usize, rc: &mut Rc, voiced: bool) -> ([f32; 16], [f32; 16], bool, usize) {
-        let wb = self.wb;
-        let order = if wb { 16 } else { 10 };
-        let lsf_i1 = rc.cdf(&SILK_MODEL_LSF_S1[((wb as usize) * 2 + voiced as usize) * 33..]);
-        let mut i2 = [0i32; 16];
-        for i in 0..order {
-            let sel = if wb { SILK_LSF_S2_MODEL_SEL_WB[lsf_i1 * 16 + i] } else { SILK_LSF_S2_MODEL_SEL_NBMB[lsf_i1 * 10 + i] } as usize;
-            let mut v = rc.cdf(&SILK_MODEL_LSF_S2[sel * 10..]) as i32 - 4;
-            if v == -4 {
-                v -= rc.cdf(&SILK_MODEL_LSF_S2_EXT) as i32;
-            } else if v == 4 {
-                v += rc.cdf(&SILK_MODEL_LSF_S2_EXT) as i32;
-            }
-            i2[i] = v;
+    /// silk_Decode per un frame SILK (10 o 20 ms) di un pacchetto da `ms` ms; aggiunge a `out`
+    /// (interlacciato a `n_api` canali, 48 kHz) e dà i campioni per canale.
+    pub fn decode(&mut self, rc: &mut Rc, n_api: usize, n_int: usize, fs: usize, ms: usize, first: bool, out: &mut [i16]) -> usize {
+        if first {
+            self.ch.iter_mut().for_each(|c| c.decoded = 0);
         }
-        let mut res = [0i32; 16];
-        for i in (0..order).rev() {
-            let qstep = if wb { 9830 } else { 11796 };
-            let mut r = i2[i] * 1024;
-            if i2[i] < 0 {
-                r += 102;
-            } else if i2[i] > 0 {
-                r -= 102;
-            }
-            r = (r * qstep) >> 16;
-            if i + 1 < order {
-                let weight = if wb {
-                    SILK_LSF_PRED_WEIGHTS_WB[SILK_LSF_WEIGHT_SEL_WB[lsf_i1 * 15 + i] as usize * 15 + i]
-                } else {
-                    SILK_LSF_PRED_WEIGHTS_NBMB[SILK_LSF_WEIGHT_SEL_NBMB[lsf_i1 * 9 + i] as usize * 9 + i]
-                } as i32;
-                r += (res[i + 1] * weight) >> 8;
-            }
-            res[i] = r;
+        if n_int > self.n_int {
+            self.ch[1] = Chan::new();
         }
-        let mut nlsf = [0i16; 16];
-        for i in 0..order {
-            let cb = |j: usize| -> i32 { (if wb { SILK_LSF_CODEBOOK_WB[lsf_i1 * 16 + j] } else { SILK_LSF_CODEBOOK_NBMB[lsf_i1 * 10 + j] }) as i32 };
-            let cur = cb(i);
-            let prev = if i > 0 { cb(i - 1) } else { 0 };
-            let next = if i + 1 < order { cb(i + 1) } else { 256 };
-            let weight_sq = (1024 / (cur - prev) + 1024 / (next - cur)) << 16;
-            let ipart = ilog(weight_sq as u32);
-            let fpart = (weight_sq >> (ipart - 8)) & 127;
-            let y = (if ipart & 1 != 0 { 32768 } else { 46214 }) >> ((32 - ipart) >> 1);
-            let weight = y + ((213 * fpart * y) >> 16);
-            let value = cur * 128 + (res[i] * 16384) / weight;
-            nlsf[i] = value.clamp(0, 32767) as i16;
+        let to_mono = n_int == 1 && self.n_int == 2 && fs == self.ch[0].fs_khz;
+        if self.ch[0].decoded == 0 {
+            for c in &mut self.ch[..n_int] {
+                (c.per_packet, c.nb_subfr) = match ms { 10 => (1, 2), 20 => (1, 4), 40 => (2, 4), _ => (3, 4) };
+                c.set_fs(fs);
+            }
         }
-        stabilize_lsf(&mut nlsf, order, if wb { &SILK_LSF_MIN_SPACING_WB } else { &SILK_LSF_MIN_SPACING_NBMB });
-        let mut leadin = [0f32; 16];
-        let mut has_leadin = false;
-        let body;
-        let fr = &self.frame[ch];
-        if self.subframes == 4 {
-            let mut offset = rc.cdf(&SILK_MODEL_LSF_INTERPOLATION_OFFSET) as i32;
-            if offset != 4 && fr.coded {
-                if offset != 0 {
-                    let mut lead = [0i16; 16];
-                    for i in 0..order {
-                        lead[i] = (fr.nlsf[i] as i32 + (((nlsf[i] as i32 - fr.nlsf[i] as i32) * offset) >> 2)) as i16;
-                    }
-                    leadin = lsf2lpc(&lead, order);
-                } else {
-                    leadin = fr.lpc;
+        if n_api == 2 && n_int == 2 && (self.n_api == 1 || self.n_int == 1) {
+            self.pred_prev = [0; 2];
+            self.s_side = [0; 2];
+            self.ch[1].res = self.ch[0].res.clone();
+        }
+        self.n_api = n_api;
+        self.n_int = n_int;
+        if self.ch[0].decoded == 0 {
+            for c in &mut self.ch[..n_int] {
+                for i in 0..c.per_packet {
+                    c.vad[i] = rc.bit_logp(1);
                 }
-                has_leadin = true;
-            } else {
-                offset = 4;
+                c.lbrr[0] = rc.bit_logp(1);
             }
-            self.interp = offset;
-            body = lsf2lpc(&nlsf, order);
-        } else {
-            self.interp = 4;
-            body = lsf2lpc(&nlsf, order);
-        }
-        let fr = &mut self.frame[ch];
-        fr.nlsf = nlsf;
-        fr.lpc = body;
-        (leadin, body, has_leadin, order)
-    }
-
-    fn excitation(&mut self, rc: &mut Rc, out: &mut [f32], qoffset_high: usize, active: bool, voiced: bool) {
-        let mut seed = rc.cdf(&SILK_MODEL_LCG_SEED) as u32;
-        let blocks = SILK_SHELL_BLOCKS[self.bw * 2 + (self.subframes >> 2)] as usize;
-        let rate = rc.cdf(&SILK_MODEL_EXC_RATE[(voiced as usize) * 10..]);
-        let mut pulses = [0usize; 20];
-        let mut lsbs = [0usize; 20];
-        for i in 0..blocks {
-            pulses[i] = rc.cdf(&SILK_MODEL_PULSE_COUNT[rate * 19..]);
-            if pulses[i] == 17 {
-                loop {
-                    lsbs[i] += 1;
-                    if lsbs[i] == 10 {
-                        break;
-                    }
-                    pulses[i] = rc.cdf(&SILK_MODEL_PULSE_COUNT[9 * 19..]);
-                    if pulses[i] != 17 {
-                        break;
-                    }
-                }
-                if lsbs[i] == 10 {
-                    pulses[i] = rc.cdf(&SILK_MODEL_PULSE_COUNT[10 * 19..]);
-                }
-            }
-        }
-        let mut exc = [0i32; 320];
-        let count_children = |rc: &mut Rc, model: usize, total: i32, child: &mut [i32; 2]| {
-            if total != 0 {
-                let off = model * 168 + ((((total - 1 + 5) * (total - 1)) >> 1) as usize);
-                child[0] = rc.cdf(&SILK_MODEL_PULSE_LOCATION[off..]) as i32;
-                child[1] = total - child[0];
-            } else {
-                *child = [0, 0];
-            }
-        };
-        for i in 0..blocks {
-            if pulses[i] == 0 {
-                continue;
-            }
-            let loc = &mut exc[16 * i..16 * i + 16];
-            let mut b0 = [0i32; 2];
-            b0[0] = pulses[i] as i32;
-            let mut b1 = [0i32; 2];
-            count_children(rc, 0, b0[0], &mut b1);
-            let mut pos = 0;
-            for b in 0..2 {
-                let mut b2 = [0i32; 2];
-                count_children(rc, 1, b1[b], &mut b2);
-                for c in 0..2 {
-                    let mut b3 = [0i32; 2];
-                    count_children(rc, 2, b2[c], &mut b3);
-                    for d in 0..2 {
-                        let mut ch = [0i32; 2];
-                        count_children(rc, 3, b3[d], &mut ch);
-                        loc[pos] = ch[0];
-                        loc[pos + 1] = ch[1];
-                        pos += 2;
-                    }
-                }
-            }
-        }
-        for i in 0..blocks << 4 {
-            for _ in 0..lsbs[i >> 4] {
-                exc[i] = (exc[i] << 1) | rc.cdf(&SILK_MODEL_EXCITATION_LSB) as i32;
-            }
-        }
-        for i in 0..blocks << 4 {
-            if exc[i] != 0 {
-                let idx = (((active as usize + voiced as usize) * 2 + qoffset_high) * 7 + pulses[i >> 4].min(6)) * 3;
-                if rc.cdf(&SILK_MODEL_EXCITATION_SIGN[idx..]) == 0 {
-                    exc[i] = -exc[i];
-                }
-            }
-        }
-        for i in 0..blocks << 4 {
-            let value = exc[i];
-            let mut e = value * 256 | SILK_QUANT_OFFSET[voiced as usize * 2 + qoffset_high] as i32;
-            if value < 0 {
-                e += 20;
-            } else if value > 0 {
-                e -= 20;
-            }
-            seed = seed.wrapping_mul(196314165).wrapping_add(907633515);
-            if seed & 0x8000_0000 != 0 {
-                e = -e;
-            }
-            seed = seed.wrapping_add(value as u32);
-            out[i] = e as f32 / 8388608.0;
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn decode_frame(&mut self, rc: &mut Rc, frame_num: usize, ch: usize, coded_channels: usize, active: bool, active1: bool, redundant: bool, out_channels: usize) {
-        if coded_channels == 2 && ch == 0 {
-            let n = rc.cdf(&SILK_MODEL_STEREO_S1) as i32;
-            let wi0 = rc.cdf(&SILK_MODEL_STEREO_S2) as i32 + 3 * (n / 5);
-            let ws0 = rc.cdf(&SILK_MODEL_STEREO_S3) as i32;
-            let wi1 = rc.cdf(&SILK_MODEL_STEREO_S2) as i32 + 3 * (n % 5);
-            let ws1 = rc.cdf(&SILK_MODEL_STEREO_S3) as i32;
-            let mut w = [0i32; 2];
-            for (i, (wi, ws)) in [(wi0, ws0), (wi1, ws1)].into_iter().enumerate() {
-                let a = SILK_STEREO_WEIGHTS[wi as usize] as i32;
-                let b = SILK_STEREO_WEIGHTS[wi as usize + 1] as i32;
-                w[i] = a + (((b - a) * 6554) >> 16) * (ws * 2 + 1);
-            }
-            self.w[0] = (w[0] - w[1]) as f32 / 8192.0;
-            self.w[1] = w[1] as f32 / 8192.0;
-            self.midonly = if active1 { false } else { rc.cdf(&SILK_MODEL_MID_ONLY) != 0 };
-        }
-        let (qoffset_high, voiced);
-        if !active {
-            qoffset_high = rc.cdf(&SILK_MODEL_FRAME_TYPE_INACTIVE);
-            voiced = false;
-        } else {
-            let t = rc.cdf(&SILK_MODEL_FRAME_TYPE_ACTIVE);
-            qoffset_high = t & 1;
-            voiced = t >> 1 != 0;
-        }
-        let mut gain = [0f32; 4];
-        for i in 0..self.subframes {
-            let mut log_gain: i32;
-            let fr = &self.frame[ch];
-            if i == 0 && (frame_num == 0 || !fr.coded) {
-                let x = rc.cdf(&SILK_MODEL_GAIN_HIGHBITS[(active as usize + voiced as usize) * 9..]) as i32;
-                log_gain = (x << 3) | rc.cdf(&SILK_MODEL_GAIN_LOWBITS) as i32;
-                if fr.coded {
-                    log_gain = log_gain.max(fr.log_gain - 16);
-                }
-            } else {
-                let d = rc.cdf(&SILK_MODEL_GAIN_DELTA) as i32;
-                log_gain = ((d << 1) - 16).max(fr.log_gain + d - 4).clamp(0, 63);
-            }
-            self.frame[ch].log_gain = log_gain;
-            let lg = (log_gain * 0x1D1C71 >> 16) + 2090;
-            let ipart = lg >> 7;
-            let fpart = lg & 127;
-            let lin = (1i64 << ipart) + (((-174 * fpart * (128 - fpart)) >> 16) + fpart) as i64 * ((1i64 << ipart) >> 7);
-            gain[i] = lin as f32 / 65536.0;
-        }
-        let (leadin, body, has_leadin, order) = self.decode_lpc(ch, rc, voiced);
-
-        let mut lag = [0usize; 4];
-        let mut taps = [[0f32; 5]; 4];
-        let mut ltpscale = 15565.0 / 16384.0;
-        if voiced {
-            let mut absolute = frame_num == 0 || !self.frame[ch].prev_voiced;
-            let mut primary = 0i32;
-            if !absolute {
-                let delta = rc.cdf(&SILK_MODEL_PITCH_DELTA) as i32;
-                if delta != 0 {
-                    primary = self.frame[ch].primary_lag + delta - 9;
-                } else {
-                    absolute = true;
-                }
-            }
-            if absolute {
-                let high = rc.cdf(&SILK_MODEL_PITCH_HIGHBITS) as i32;
-                let low = match self.bw {
-                    0 => rc.cdf(&SILK_MODEL_PITCH_LOWBITS_NB),
-                    1 => rc.cdf(&SILK_MODEL_PITCH_LOWBITS_MB),
-                    _ => rc.cdf(&SILK_MODEL_PITCH_LOWBITS_WB),
-                } as i32;
-                primary = SILK_PITCH_MIN_LAG[self.bw] as i32 + high * SILK_PITCH_SCALE[self.bw] as i32 + low;
-            }
-            self.frame[ch].primary_lag = primary;
-            let mut offs = [0i32; 4];
-            if self.subframes == 2 {
-                if self.bw == 0 {
-                    let k = rc.cdf(&SILK_MODEL_PITCH_CONTOUR_NB10MS);
-                    for j in 0..2 {
-                        offs[j] = SILK_PITCH_OFFSET_NB10MS[k * 2 + j] as i32;
-                    }
-                } else {
-                    let k = rc.cdf(&SILK_MODEL_PITCH_CONTOUR_MBWB10MS);
-                    for j in 0..2 {
-                        offs[j] = SILK_PITCH_OFFSET_MBWB10MS[k * 2 + j] as i32;
-                    }
-                }
-            } else if self.bw == 0 {
-                let k = rc.cdf(&SILK_MODEL_PITCH_CONTOUR_NB20MS);
-                for j in 0..4 {
-                    offs[j] = SILK_PITCH_OFFSET_NB20MS[k * 4 + j] as i32;
-                }
-            } else {
-                let k = rc.cdf(&SILK_MODEL_PITCH_CONTOUR_MBWB20MS);
-                for j in 0..4 {
-                    offs[j] = SILK_PITCH_OFFSET_MBWB20MS[k * 4 + j] as i32;
-                }
-            }
-            for i in 0..self.subframes {
-                lag[i] = (primary + offs[i]).clamp(SILK_PITCH_MIN_LAG[self.bw] as i32, SILK_PITCH_MAX_LAG[self.bw] as i32) as usize;
-            }
-            let filt = rc.cdf(&SILK_MODEL_LTP_FILTER);
-            for i in 0..self.subframes {
-                let (idx, tp): (usize, &[i8]) = match filt {
-                    0 => (rc.cdf(&SILK_MODEL_LTP_FILTER0_SEL), &SILK_LTP_FILTER0_TAPS),
-                    1 => (rc.cdf(&SILK_MODEL_LTP_FILTER1_SEL), &SILK_LTP_FILTER1_TAPS),
-                    _ => (rc.cdf(&SILK_MODEL_LTP_FILTER2_SEL), &SILK_LTP_FILTER2_TAPS),
+            for c in &mut self.ch[..n_int] {
+                let s = match (c.lbrr[0], c.per_packet) {
+                    (false, _) => 0,
+                    (true, 1) => 1,
+                    (true, p) => rc.icdf(if p == 2 { &LBRR2 } else { &LBRR3 }, 8) + 1,
                 };
-                for j in 0..5 {
-                    taps[i][j] = tp[idx * 5 + j] as f32 / 128.0;
-                }
+                c.lbrr = core::array::from_fn(|i| (s >> i) & 1 != 0);
             }
-            if frame_num == 0 {
-                ltpscale = SILK_LTP_SCALE_FACTOR[rc.cdf(&SILK_MODEL_LTP_SCALE_INDEX)] as f32 / 16384.0;
-            }
-        }
-        let mut residual = vec![0f32; MAX_LAG + HIST];
-        self.excitation(rc, &mut residual[MAX_LAG..], qoffset_high, active, voiced);
-        if ch >= out_channels || redundant {
-            return;
-        }
-        let sfl = self.sflength;
-        let interp = self.interp;
-        let fr = &mut self.frame[ch];
-        for i in 0..self.subframes {
-            let coef = if i < 2 && has_leadin { &leadin } else { &body };
-            let dst_base = HIST + i * sfl;
-            let res_base = MAX_LAG + i * sfl;
-            if voiced {
-                let (out_end, scale): (isize, f32) = if i < 2 || interp == 4 { (-((i * sfl) as isize), ltpscale) } else { (-(((i - 2) * sfl) as isize), 1.0) };
-                let mut j = -(lag[i] as isize) - (LTP_ORDER / 2) as isize;
-                while j < out_end {
-                    let mut sum = fr.output[(dst_base as isize + j) as usize];
-                    for k in 0..order {
-                        sum -= coef[k] * fr.output[(dst_base as isize + j - k as isize - 1) as usize];
+            // frame LBRR (ridondanza per la FEC): letti e scartati
+            for i in 0..self.ch[0].per_packet {
+                for n in 0..n_int {
+                    if !self.ch[n].lbrr[i] {
+                        continue;
                     }
-                    residual[(res_base as isize + j) as usize] = sum.clamp(-1.0, 1.0) * scale / gain[i];
-                    j += 1;
-                }
-                if out_end != 0 {
-                    let rescale = gain[i - 1] / gain[i];
-                    for j in out_end..0 {
-                        residual[(res_base as isize + j) as usize] *= rescale;
+                    if n_int == 2 && n == 0 {
+                        Self::pred(rc);
+                        if !self.ch[1].lbrr[i] {
+                            rc.icdf(&[64, 0], 8);
+                        }
                     }
-                }
-                for j in 0..sfl {
-                    let mut sum = residual[res_base + j];
-                    for k in 0..LTP_ORDER {
-                        sum += taps[i][k] * residual[(res_base + j) + LTP_ORDER / 2 - lag[i] - k];
-                    }
-                    residual[res_base + j] = sum;
+                    let c = &mut self.ch[n];
+                    let cond = if i > 0 && c.lbrr[i - 1] { COND } else { INDEP };
+                    c.indices(rc, i, true, cond);
+                    let mut p = [0i16; 320];
+                    Chan::pulses(rc, &mut p, c.ix.signal, c.ix.qoff, c.frame);
                 }
             }
-            for j in 0..sfl {
-                let mut sum = residual[res_base + j] * gain[i];
-                for k in 1..=order {
-                    sum += coef[k - 1] * fr.lpc_hist[dst_base + j - k];
+        }
+        let fi = self.ch[0].decoded;
+        let (mut pred, mut mid_only) = (self.pred_prev, false);
+        if n_int == 2 {
+            pred = Self::pred(rc);
+            mid_only = !self.ch[1].vad[fi] && rc.icdf(&[64, 0], 8) == 1;
+        }
+        if n_int == 2 && !mid_only && self.prev_mid_only {
+            let c = &mut self.ch[1];
+            c.out_buf = [0; 480];
+            c.slpc = [0; 16];
+            c.lag_prev = 100;
+            c.last_gain = 10;
+            c.prev_signal = 0;
+            c.first = true;
+        }
+        let fl = self.ch[0].frame;
+        let mut tmp = [[0i16; 322]; 2];
+        for n in 0..n_int {
+            if n == 0 || !mid_only {
+                let f = fi as isize - n as isize;
+                let cond = if f <= 0 { INDEP } else if n > 0 && self.prev_mid_only { INDEP_NO_LTP } else { COND };
+                self.ch[n].frame(rc, &mut tmp[n][2..], cond);
+            }
+            self.ch[n].decoded += 1;
+        }
+        let [t0, t1] = &mut tmp;
+        if n_api == 2 && n_int == 2 {
+            self.ms_to_lr(t0, t1, pred, fl);
+        } else {
+            t0[..2].copy_from_slice(&self.s_mid);
+            self.s_mid.copy_from_slice(&t0[fl..fl + 2]);
+        }
+        let mut buf = [0i16; 960];
+        let mut w = 0;
+        for n in 0..n_api.min(n_int) {
+            w = self.ch[n].res.run(&mut buf, &tmp[n][1..fl + 1]);
+            for i in 0..w {
+                out[n + n_api * i] = buf[i];
+            }
+        }
+        if n_api == 2 && n_int == 1 {
+            if to_mono {
+                self.ch[1].res.run(&mut buf, &tmp[0][1..fl + 1]);
+                for i in 0..w {
+                    out[1 + 2 * i] = buf[i];
                 }
-                fr.lpc_hist[dst_base + j] = sum;
-                fr.output[dst_base + j] = sum.clamp(-1.0, 1.0);
-            }
-        }
-        fr.prev_voiced = voiced;
-        let fl = self.flength;
-        fr.lpc_hist.copy_within(fl..fl + HIST, 0);
-        fr.output.copy_within(fl..fl + HIST, 0);
-        fr.coded = true;
-    }
-
-    /// Decodifica un super-fotogramma SILK (10-60 ms) a 8/12/16 kHz in `out[0..coded_channels]`.
-    /// Stereo: uscita sinistra/destra; mono: solo `out[0]`. Ritorna i campioni per canale.
-    pub fn decode(&mut self, rc: &mut Rc, bw: usize, coded: usize, duration_ms: usize, out: &mut [Vec<f32>; 2]) -> usize {
-        let nb = 1 + (duration_ms > 20) as usize + (duration_ms > 40) as usize;
-        self.subframes = duration_ms / nb / 5;
-        self.sflength = 20 * (bw + 2);
-        self.flength = self.sflength * self.subframes;
-        self.bw = bw;
-        self.wb = bw == 2;
-        if coded > self.prev_coded {
-            self.frame[1].flush();
-        }
-        self.prev_coded = coded;
-        let mut active = [[false; 3]; 2];
-        let mut redundancy = [0usize; 2];
-        for i in 0..coded {
-            for j in 0..nb {
-                active[i][j] = rc.bit_log(1);
-            }
-            redundancy[i] = rc.bit_log(1) as usize;
-        }
-        for i in 0..coded {
-            if redundancy[i] != 0 && duration_ms > 20 {
-                redundancy[i] = rc.cdf(if duration_ms == 40 { &SILK_MODEL_LBRR_FLAGS_40[..] } else { &SILK_MODEL_LBRR_FLAGS_60[..] });
-            }
-        }
-        for i in 0..nb {
-            for j in 0..coded {
-                if redundancy[j] & (1 << i) != 0 {
-                    let active1 = !(j == 0 && redundancy[1] & (1 << i) == 0);
-                    self.decode_frame(rc, i, j, coded, true, active1, true, 2);
-                }
-            }
-            self.midonly = false;
-        }
-        for c in 0..2 {
-            out[c].clear();
-        }
-        let fl = self.flength;
-        for i in 0..nb {
-            for j in 0..coded {
-                if self.midonly {
-                    break;
-                }
-                let a1 = active[1][i];
-                self.decode_frame(rc, i, j, coded, active[j][i], a1, false, coded);
-            }
-            if self.midonly && self.frame[1].coded {
-                self.frame[1].flush();
-            }
-            if coded == 1 {
-                let m = &self.frame[0].output;
-                // il canale mono è la media pesata di SILK ritardata di due campioni
-                out[0].extend_from_slice(&m[HIST - fl - 2..HIST - 2]);
             } else {
-                let mut l = vec![0f32; fl];
-                let mut r = vec![0f32; fl];
-                self.unmix(&mut l, &mut r);
-                out[0].extend_from_slice(&l);
-                out[1].extend_from_slice(&r);
+                for i in 0..w {
+                    out[1 + 2 * i] = out[2 * i];
+                }
             }
-            self.midonly = false;
         }
-        nb * fl
+        self.prev_mid_only = mid_only;
+        w
     }
 
-    fn unmix(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let fl = self.flength;
-        let mid = &self.frame[0].output;
-        let side = &self.frame[1].output;
-        let base = HIST - fl;
-        let (w0p, w1p) = (self.prev_w[0], self.prev_w[1]);
-        let (w0, w1) = (self.w[0], self.w[1]);
-        let n1 = SILK_STEREO_INTERP_LEN[self.bw] as usize;
-        for i in 0..fl {
-            let (a0, a1) = if i < n1 { (w0p + i as f32 * (w0 - w0p) / n1 as f32, w1p + i as f32 * (w1 - w1p) / n1 as f32) } else { (w0, w1) };
-            // la coppia stereo esce ritardata di due campioni, come il mono
-            let m = |k: isize| mid[(base as isize + i as isize + k - 1) as usize];
-            let s1 = side[base + i - 2];
-            let p0 = 0.25 * (m(-2) + 2.0 * m(-1) + m(0));
-            l[i] = ((1.0 + a1) * m(-1) + s1 + a0 * p0).clamp(-1.0, 1.0);
-            r[i] = ((1.0 - a1) * m(-1) - s1 - a0 * p0).clamp(-1.0, 1.0);
+    fn ms_to_lr(&mut self, x1: &mut [i16], x2: &mut [i16], pred: [i32; 2], n: usize) {
+        x1[..2].copy_from_slice(&self.s_mid);
+        x2[..2].copy_from_slice(&self.s_side);
+        self.s_mid.copy_from_slice(&x1[n..n + 2]);
+        self.s_side.copy_from_slice(&x2[n..n + 2]);
+        let il = 8 * self.ch[0].fs_khz;
+        let denom = (1 << 16) / il as i32;
+        let d0 = rround((pred[0] - self.pred_prev[0]) as i16 as i32 * denom as i16 as i32, 16);
+        let d1 = rround((pred[1] - self.pred_prev[1]) as i16 as i32 * denom as i16 as i32, 16);
+        let (mut p0, mut p1) = (self.pred_prev[0], self.pred_prev[1]);
+        for k in 0..n {
+            if k < il {
+                p0 += d0;
+                p1 += d1;
+            } else {
+                (p0, p1) = (pred[0], pred[1]);
+            }
+            let s = ((x1[k] as i32 + x1[k + 2] as i32) + ((x1[k + 1] as i32) << 1)) << 9;
+            let s = smlawb((x2[k + 1] as i32) << 8, s, p0);
+            let s = smlawb(s, (x1[k + 1] as i32) << 11, p1);
+            x2[k + 1] = sat16(rround(s, 8));
         }
-        self.prev_w = self.w;
+        self.pred_prev = pred;
+        for k in 1..=n {
+            let (a, b) = (x1[k] as i32, x2[k] as i32);
+            x1[k] = sat16(a + b);
+            x2[k] = sat16(a - b);
+        }
     }
 }
