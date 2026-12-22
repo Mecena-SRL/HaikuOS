@@ -22,6 +22,9 @@ cp grande/target/x86_64-unknown-none/release/grande bin/grande-x86_64.elf
 # App di prova per la superficie di pixel: solo x86-64.
 (cd pixel && RUSTC_BOOTSTRAP=1 RUSTFLAGS="$x86" cargo build -q --release --target x86_64-unknown-none)
 cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
+# L'officina delle app Linux: un programma Linux nostro (`rustup target add x86_64-unknown-linux-musl`).
+(cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
+gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
 for p in "ciao -T linux/linux.ld" muro eco; do
     set -- $p

@@ -42,7 +42,6 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | giorno | `accento-testo` | `carta` | 6.32 | 4.5 | sì | testo color luce |
 | giorno | `accento-testo` | `carta-incavo` | 5.51 | 4.5 | sì | testo color luce |
 | giorno | `accento-testo` | `carta-viva` | 6.47 | 4.5 | sì | testo color luce |
-| giorno | `accento-inverso` | `inchiostro` | 7.00 | 4.5 | sì | verbo sul biglietto rovesciato |
 | giorno | `su-pigmento` | `pigmento-sabbia` | 3.29 | 3.0 | sì | segno sulla tessera |
 | giorno | `su-pigmento` | `pigmento-lago` | 4.81 | 3.0 | sì | segno sulla tessera |
 | giorno | `su-pigmento` | `pigmento-salvia` | 4.09 | 3.0 | sì | segno sulla tessera |
@@ -94,7 +93,6 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | alba | `accento-testo` | `carta` | 6.36 | 4.5 | sì | testo color luce |
 | alba | `accento-testo` | `carta-incavo` | 5.54 | 4.5 | sì | testo color luce |
 | alba | `accento-testo` | `carta-viva` | 6.60 | 4.5 | sì | testo color luce |
-| alba | `accento-inverso` | `inchiostro` | 7.00 | 4.5 | sì | verbo sul biglietto rovesciato |
 | alba | `su-pigmento` | `pigmento-sabbia` | 3.29 | 3.0 | sì | segno sulla tessera |
 | alba | `su-pigmento` | `pigmento-lago` | 4.81 | 3.0 | sì | segno sulla tessera |
 | alba | `su-pigmento` | `pigmento-salvia` | 4.09 | 3.0 | sì | segno sulla tessera |
@@ -146,7 +144,6 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | tramonto | `accento-testo` | `carta` | 6.33 | 4.5 | sì | testo color luce |
 | tramonto | `accento-testo` | `carta-incavo` | 5.52 | 4.5 | sì | testo color luce |
 | tramonto | `accento-testo` | `carta-viva` | 6.62 | 4.5 | sì | testo color luce |
-| tramonto | `accento-inverso` | `inchiostro` | 7.00 | 4.5 | sì | verbo sul biglietto rovesciato |
 | tramonto | `su-pigmento` | `pigmento-sabbia` | 3.29 | 3.0 | sì | segno sulla tessera |
 | tramonto | `su-pigmento` | `pigmento-lago` | 4.81 | 3.0 | sì | segno sulla tessera |
 | tramonto | `su-pigmento` | `pigmento-salvia` | 4.09 | 3.0 | sì | segno sulla tessera |
@@ -198,7 +195,6 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | sera | `accento-testo` | `carta` | 9.26 | 4.5 | sì | testo color luce |
 | sera | `accento-testo` | `carta-incavo` | 8.05 | 4.5 | sì | testo color luce |
 | sera | `accento-testo` | `carta-viva` | 7.16 | 4.5 | sì | testo color luce |
-| sera | `accento-inverso` | `inchiostro` | 7.05 | 4.5 | sì | verbo sul biglietto rovesciato |
 | sera | `su-pigmento` | `pigmento-sabbia` | 10.94 | 3.0 | sì | segno sulla tessera |
 | sera | `su-pigmento` | `pigmento-lago` | 9.93 | 3.0 | sì | segno sulla tessera |
 | sera | `su-pigmento` | `pigmento-salvia` | 11.01 | 3.0 | sì | segno sulla tessera |
@@ -250,7 +246,6 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | notte | `accento-testo` | `carta` | 9.87 | 4.5 | sì | testo color luce |
 | notte | `accento-testo` | `carta-incavo` | 8.72 | 4.5 | sì | testo color luce |
 | notte | `accento-testo` | `carta-viva` | 7.85 | 4.5 | sì | testo color luce |
-| notte | `accento-inverso` | `inchiostro` | 7.05 | 4.5 | sì | verbo sul biglietto rovesciato |
 | notte | `su-pigmento` | `pigmento-sabbia` | 10.94 | 3.0 | sì | segno sulla tessera |
 | notte | `su-pigmento` | `pigmento-lago` | 9.93 | 3.0 | sì | segno sulla tessera |
 | notte | `su-pigmento` | `pigmento-salvia` | 11.01 | 3.0 | sì | segno sulla tessera |
@@ -304,7 +299,6 @@ Generata da `colori.py`: ogni coppia usata dal manuale, in ogni luce. Testo alme
 | contrasto | `accento-testo` | `carta` | 8.10 | 7.0 | sì | testo color luce |
 | contrasto | `accento-testo` | `carta-incavo` | 7.03 | 7.0 | sì | testo color luce |
 | contrasto | `accento-testo` | `carta-viva` | 8.10 | 7.0 | sì | testo color luce |
-| contrasto | `accento-inverso` | `inchiostro` | 7.00 | 4.5 | sì | verbo sul biglietto rovesciato |
 | contrasto | `su-pigmento` | `pigmento-sabbia` | 3.29 | 3.0 | sì | segno sulla tessera |
 | contrasto | `su-pigmento` | `pigmento-lago` | 4.81 | 3.0 | sì | segno sulla tessera |
 | contrasto | `su-pigmento` | `pigmento-salvia` | 4.09 | 3.0 | sì | segno sulla tessera |

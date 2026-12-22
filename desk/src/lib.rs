@@ -17,6 +17,7 @@ pub mod lang;
 pub mod linux;
 pub mod vt;
 pub mod net;
+pub mod officina;
 pub mod pacchetti;
 pub mod paint;
 pub mod perms;

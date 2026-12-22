@@ -203,6 +203,22 @@ fn sample(d: &Desk, dir: &str, name: &str, out: &str) {
     std::fs::write(format!("{dir}/{out}"), data).expect("Copia fixture nell'anteprima");
 }
 
+/// Tre conversazioni finte (SMS, Trama, gruppo, carta, adesivo).
+fn messaggi_di_prova() {
+    let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
+    let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
+    let mut t = String::from("S\t0\t12\t1\t0\t0\t5\t0\n");
+    let parts = [
+        c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
+        m(0, 3, "\u{5}luogo\u{5}Trattoria da Nino\u{5}via Roma 12, ore 20"),
+        m(0, 4, "\u{5}adesivo\u{5}Bravo\u{5}"), m(1, 5, "\u{5}adesivo\u{5}Grazie\u{5}"),
+        c(2, 1, 0, 0, "Mamma", "+393331112233"), m(0, 1, "Hai mangiato?"), m(1, 2, "Sì, tranquilla"),
+        c(3, 0, 0, 0, "Condominio", "g:77"), m(0, 1, "Marco: assemblea giovedì"),
+    ];
+    t.push_str(&parts.concat());
+    haiku_desk::messaggi_dati::put(t);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let w: i32 = a.get(1).and_then(|s| s.parse().ok()).unwrap_or(1920);
@@ -672,6 +688,28 @@ fn main() {
             }
             d.tick(d.now + 3000);
             shot(&mut d, &dir, &format!("player_anteprima_{n}"));
+            if video {
+                // Il volume si allarga sul posto passandoci sopra; poi i tasti se ne vanno.
+                let r = d.ql_rect();
+                d.pointer(r.r() - 56, r.b() - 28);
+                for _ in 0..2 {
+                    snap(&mut d, &dir, "player_anteprima_volume");
+                    d.tick(d.now + 300);
+                }
+                snap(&mut d, &dir, "player_anteprima_volume");
+                d.pointer(r.cx(), r.cy());
+                snap(&mut d, &dir, "player_anteprima_senza");
+                d.tick(d.now + 2500);
+                snap(&mut d, &dir, "player_anteprima_senza");
+            }
+        }
+        // Le altre cose: una foto, un testo, una cartella.
+        for n in ["Cartolina.jpg", "Benvenuto.txt", ""] {
+            let mut d = new(12);
+            let f = d.fs.lookup(d.fs.desktop, n).unwrap_or(d.fs.pictures);
+            d.quick_look(Some(f));
+            d.tick(d.now + 500);
+            snap(&mut d, &dir, &format!("anteprima_{}", n.split('.').next().unwrap().to_lowercase()));
         }
         let mut d = new(12);
         let vid = d.fs.all_of(d.fs.movies, |k| matches!(k, haiku_desk::fs::Kind::Video { .. }))[1];
@@ -776,18 +814,7 @@ fn main() {
     if want("messaggi") {
         // Messaggi con conversazioni di prova (SMS, Trama, gruppo, carta, adesivo), nelle quattro forme:
         // `… 240 320` (tasti), `HAIKU_TOUCH=1 … 360 780`, `HAIKU_TOUCH=1 … 960 600`, `… 1280 800`.
-        let c = |id: u32, ch: u8, pin: u8, un: u32, name: &str, peer: &str| format!("C\t{id}\t{ch}\t{pin}\t0\t0\t{}\t{un}\t{name}\t{peer}\t-\t-\t-\t-\t\t0\t0\t\n", (ch == 0) as u8);
-        let m = |mine: u8, t: u32, text: &str| format!("M\t{mine}\t{t}\t1\t{text}\n");
-        let mut t = String::from("S\t0\t12\t1\t0\t0\t5\t0\n");
-        let parts = [
-            c(1, 0, 1, 2, "Giulia", "aa11bb22"), m(0, 1_000_000, "Ci vediamo alle otto?"), m(1, 2, "Sì, prenoto io"),
-            m(0, 3, "\u{5}luogo\u{5}Trattoria da Nino\u{5}via Roma 12, ore 20"),
-            m(0, 4, "\u{5}adesivo\u{5}Bravo\u{5}"), m(1, 5, "\u{5}adesivo\u{5}Grazie\u{5}"),
-            c(2, 1, 0, 0, "Mamma", "+393331112233"), m(0, 1, "Hai mangiato?"), m(1, 2, "Sì, tranquilla"),
-            c(3, 0, 0, 0, "Condominio", "g:77"), m(0, 1, "Marco: assemblea giovedì"),
-        ];
-        t.push_str(&parts.concat());
-        haiku_desk::messaggi_dati::put(t);
+        messaggi_di_prova();
         let mut d = new(10);
         d.open(AppKind::Messages, None);
         shot(&mut d, &dir, "messaggi_elenco");
@@ -1008,7 +1035,7 @@ fn main() {
             d.settle();
             d.frame(&mut vec![0u32; (d.dw * d.dh) as usize], d.dw as usize);
         };
-        for app in ["file", "carta", "officina", "musica"] {
+        for app in ["file", "carta", "officina", "musica", "posta", "messaggi", "telefono", "testo"] {
             let mut d = new(12);
             let id = match app {
                 "file" => {
@@ -1050,6 +1077,28 @@ fn main() {
                         c.c.key(13);
                     }
                     id
+                }
+                "posta" => {
+                    let id = d.open(AppKind::Mail, None);
+                    draw(&mut d);
+                    for k in [Key::Down, Key::Down, Key::Down, Key::Enter] {
+                        d.key(k, Mods::NONE);
+                    }
+                    id
+                }
+                "messaggi" => {
+                    messaggi_di_prova();
+                    let id = d.open(AppKind::Messages, None);
+                    draw(&mut d);
+                    d.key(Key::Down, Mods::NONE);
+                    d.key(Key::Enter, Mods::NONE);
+                    id
+                }
+                "telefono" => d.open(AppKind::Phone, None),
+                "testo" => {
+                    let pro = d.fs.lookup(d.fs.docs, "Progetti").unwrap();
+                    let main = d.fs.lookup(pro, "main.rs");
+                    d.open(AppKind::Editor, main)
                 }
                 _ => {
                     let id = d.open(AppKind::Music, None);
@@ -2217,6 +2266,13 @@ fn main() {
         d.tick(45000);
         d.tick(47000);
         shot(&mut d, &dir, "desk_video");
+        d.key(Key::Char(' '), Mods::NONE);
+        d.tick(d.now + 100);
+        d.key(Key::Char('f'), Mods::NONE);
+        shot(&mut d, &dir, "desk_video_pieno");
+        d.key(Key::Esc, Mods::NONE);
+        d.key(Key::Esc, Mods::NONE);
+        shot(&mut d, &dir, "desk_video_elenco");
     }
     if want("konsole") {
         // Konsole: vista divisa (Ctrl+( ), Cerca in fondo (Ctrl+Maiusc+F), schede nel fascicolo.

@@ -6,12 +6,19 @@
 //! per file: u16 len percorso, percorso, u64 dimensione, [32] sha256, u32 flag ·
 //! dati dei file in ordine · [64] firma dello sviluppatore sul SHA-256 di tutto ciò che precede ·
 //! [32] chiave dello sviluppatore · [64] firma della radice su `CHAIN_TAG ‖ chiave`.
+//!
+//! Versione 2 (`capo`, app di altri sistemi, con dentro tutte le loro librerie): i file si leggono dal disco
+//! uno per volta, quindi l'indice dice anche dove cominciano e la firma copre solo il capo.
 #![no_std]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
+pub mod capo;
 pub mod manifest;
+#[cfg(feature = "alloc")]
+pub use capo::Capo;
 pub use manifest::{Manifest, Origin};
 
 use ed25519_compact::{PublicKey, Signature};
@@ -26,7 +33,10 @@ pub const FILE_MAX: u64 = 64 * 1024 * 1024;
 pub const CHAIN_TAG: &[u8] = b"haiku-hpk-dev-key-v1";
 /// Il file è un programma da eseguire.
 pub const EXEC: u32 = 1;
-const TAIL: usize = 64 + 32 + 64;
+/// Il file è un collegamento: i suoi byte sono il percorso a cui porta.
+pub const LINK: u32 = 2;
+/// Coda di ogni pacchetto: firma, chiave dello sviluppatore, firma della radice.
+pub const TAIL: usize = 64 + 32 + 64;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Error {
@@ -168,15 +178,7 @@ impl<'a> Package<'a> {
 
     /// Catena (radice → sviluppatore), firma del pacchetto, digest di ogni file, manifest.
     pub fn verify(&self, root: &[u8; 32]) -> Result<Manifest<'a>, Error> {
-        let rk = PublicKey::new(*root);
-        let mut m = [0u8; CHAIN_TAG.len() + 32];
-        m[..CHAIN_TAG.len()].copy_from_slice(CHAIN_TAG);
-        m[CHAIN_TAG.len()..].copy_from_slice(self.dev_key);
-        rk.verify(m, &Signature::new(*self.chain)).map_err(|_| Error::Chain)?;
-        let h: [u8; 32] = Sha256::digest(self.signed).into();
-        PublicKey::new(*self.dev_key)
-            .verify(h, &Signature::new(*self.sig))
-            .map_err(|_| Error::Signature)?;
+        check(self.signed, self.sig, self.dev_key, self.chain, root)?;
         for f in self.files() {
             if Sha256::digest(f.data).as_slice() != f.sha256 {
                 return Err(Error::Digest);
@@ -184,6 +186,16 @@ impl<'a> Package<'a> {
         }
         Manifest::parse(self.manifest)
     }
+}
+
+/// Catena (radice → sviluppatore) e firma dello sviluppatore su `signed`.
+fn check(signed: &[u8], sig: &[u8; 64], dev_key: &[u8; 32], chain: &[u8; 64], root: &[u8; 32]) -> Result<(), Error> {
+    let mut m = [0u8; CHAIN_TAG.len() + 32];
+    m[..CHAIN_TAG.len()].copy_from_slice(CHAIN_TAG);
+    m[CHAIN_TAG.len()..].copy_from_slice(dev_key);
+    PublicKey::new(*root).verify(m, &Signature::new(*chain)).map_err(|_| Error::Chain)?;
+    let h: [u8; 32] = Sha256::digest(signed).into();
+    PublicKey::new(*dev_key).verify(h, &Signature::new(*sig)).map_err(|_| Error::Signature)
 }
 
 /// Firma della radice su una chiave di sviluppatore (`hpk sign-root`).
@@ -226,12 +238,20 @@ pub fn pack(manifest: &str, files: &[(&str, &[u8], u32)], dev_seed: &[u8; 32], c
     for (_, d, _) in files {
         o.extend_from_slice(d);
     }
-    let kp = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(*dev_seed));
-    let h: [u8; 32] = Sha256::digest(&o).into();
-    o.extend_from_slice(&*kp.sk.sign(h, None));
-    o.extend_from_slice(&*kp.pk);
-    o.extend_from_slice(chain);
+    let t = tail(&o, dev_seed, chain);
+    o.extend_from_slice(&t);
     Ok(o)
+}
+
+/// La coda firmata per `signed`: tutto il pacchetto (versione 1) o il suo capo (versione 2).
+pub fn tail(signed: &[u8], dev_seed: &[u8; 32], chain: &[u8; 64]) -> [u8; TAIL] {
+    let kp = ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(*dev_seed));
+    let h: [u8; 32] = Sha256::digest(signed).into();
+    let mut t = [0; TAIL];
+    t[..64].copy_from_slice(&*kp.sk.sign(h, None));
+    t[64..96].copy_from_slice(&*kp.pk);
+    t[96..].copy_from_slice(chain);
+    t
 }
 
 /// Chiave radice dei pacchetti fissata a compilazione (`HAIKU_PKG_ROOTKEY`, 64 cifre esadecimali).

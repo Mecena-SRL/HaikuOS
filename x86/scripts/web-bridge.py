@@ -57,6 +57,20 @@ def serve443(c):
         print("ponte: errore", e, flush=True)
         c.close()
 
+def serve80(c):
+    """In chiaro (l'archivio di Ubuntu, per le app Linux): il nome sta nella riga Host."""
+    try:
+        h = b""
+        while b"\r\n\r\n" not in h and (d := c.recv(4096)): h += d
+        host = next(l.split(b":")[1].strip().decode() for l in h.split(b"\r\n") if l.lower().startswith(b"host:"))
+        print("ponte:", host, flush=True)
+        up = socket.create_connection((host, 80), 15); up.sendall(h)
+        threading.Thread(target=pipe, args=(c, up), daemon=True).start()
+        pipe(up, c)
+    except Exception as e:
+        print("ponte: errore", e, flush=True)
+        c.close()
+
 def dns(conn, ctx):
     def answer(q):
         i = 12
@@ -79,4 +93,5 @@ def loop(s, fn, *a):
     while True:
         c, _ = s.accept(); threading.Thread(target=fn, args=(c, *a), daemon=True).start()
 threading.Thread(target=loop, args=(d, dns, ctx), daemon=True).start()
+threading.Thread(target=loop, args=(listen(80), serve80), daemon=True).start()
 loop(w, serve443)

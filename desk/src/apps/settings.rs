@@ -262,8 +262,15 @@ fn sfondi(cfg: &Config) -> Vec<(&'static str, u16, bool)> {
 fn permessi(fs: &crate::fs::Fs) -> Vec<(&'static str, String, u32)> {
     use crate::{apps::iso, pacchetti};
     let mie = iso::PROGS.iter().enumerate().map(|(i, p)| (p.title, p.title.into(), iso::wants(i as u8)));
-    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| Some((pacchetti::nome(n), pacchetti::chiave(n), pacchetti::app(n)?.caps)));
-    mie.chain(altre)
+    let altre = pacchetti::elenco(fs).into_iter().filter_map(|n| {
+        // Un'app Linux non dichiara niente: c'è da quando ha chiesto qualcosa.
+        let k = pacchetti::chiave(n);
+        Some((pacchetti::nome(n), k.clone(), pacchetti::app(n)?.caps | crate::perms::get(&k).0))
+    });
+    // I programmi Linux del Terminale, da quando uno ha chiesto qualcosa.
+    let t = crate::linux::TERMINALE;
+    let linux = Some((t, t.into(), crate::perms::get(t).0)).filter(|x| x.2 != 0);
+    mie.chain(altre).chain(linux)
         .flat_map(|(n, k, c): (_, String, u32)| (0..32).map(|b| 1u32 << b).filter(move |b| c & b & !haiku_caps::Caps::FREE.bits() != 0).map(move |b| (n, k.clone(), b)))
         .collect()
 }
