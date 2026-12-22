@@ -479,6 +479,15 @@ pub fn is_audio(r: &Region) -> bool {
 
 /// Note suonate da una regione, relative al suo inizio (ripetute fino alla sua fine).
 pub fn notes(song: &Song, r: &Region) -> Vec<Note> {
+    if r.skip == 0 {
+        return intere(song, r);
+    }
+    let q = Region { at: r.at.saturating_sub(r.skip), len: r.len + r.skip, skip: 0, ..r.clone() };
+    let v = intere(song, &q).into_iter().filter(|n| (r.skip..q.len).contains(&n.at));
+    v.map(|n| Note { at: n.at - r.skip, ..n }).collect()
+}
+
+fn intere(song: &Song, r: &Region) -> Vec<Note> {
     match &r.body {
         Body::Midi(n) => n.clone(),
         Body::Drums(g) => groove(g, song.bar(), r.len.div_ceil(song.bar()), r.at / song.bar()),

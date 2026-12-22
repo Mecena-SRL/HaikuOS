@@ -56,6 +56,8 @@ haiku-wg = { path = "../wg" }
 haiku-cushion = { path = "../cushion" }
 # Foto vere: decodifica ed EXIF (src/importa.rs).
 prisma = { path = "../prisma" }
+# Diapason: il brano e il motore che lo suona (docs/diapason.md).
+suite = { path = "../suite" }
 # File MIDI: durata e note (src/suono.rs); il motore sta nel kernel.
 haudio = { path = "../haudio" }
 

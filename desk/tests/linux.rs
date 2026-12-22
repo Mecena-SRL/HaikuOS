@@ -634,6 +634,54 @@ fn documenti_windows() {
     assert_ne!(t.0.top_index(), Some(0));
 }
 
+/// Chi si disegna il titolo da sé (`apps/win/titolo.c`) ne mostra uno solo, il nostro: le sue linguette ci salgono e i suoi
+/// tasti non si vedono, né quando sta su né quando resta sotto perché non ci sta.
+#[test]
+fn titolo_windows() {
+    let _t = TURNO.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut t, id) = apri(include_bytes!("../../apps/bin/win-titolo-x86_64.exe"));
+    let (rosso, blu) = (0xC8_0000, 0xC8);
+    let mut px = schermo(&mut t);
+    let f = t.0.frame_of(id).unwrap();
+    let r = t.0.riga_salita(id).expect("la riga non è salita");
+    assert_eq!((r.w, r.h), (180, 30));
+    let a = |px: &[u32], x: i32, y: i32| px[(y * 1280 + x) as usize] & 0xFF_FFFF;
+    let neri = |px: &[u32]| (f.y..f.y + 90).any(|y| (f.r() - 90..f.r() - 4).filter(|&x| a(px, x, y) == 0).count() > 30);
+    assert_eq!((a(&px, r.x + 40, r.cy()), a(&px, r.x + 130, r.cy()), a(&px, f.cx(), f.cy())), (rosso, blu, rosso));
+    assert!(!neri(&px));
+    // La seconda linguetta, premuta nel nostro titolo.
+    t.0.click(r.x + 130, r.cy());
+    px = schermo(&mut t);
+    assert_eq!(a(&px, f.cx(), f.cy()), blu);
+    assert_eq!(titoli(&mut t), ["programma"]);
+    // Dieci non ci stanno: la riga torna sotto, senza i tasti, e lì non si preme niente.
+    t.0.key(Key::Char('t'), Mods::NONE);
+    t.wait(400);
+    px = schermo(&mut t);
+    assert_eq!(t.0.riga_salita(id), None);
+    assert!(!neri(&px));
+    let giu = (f.y..f.cy()).find(|&y| a(&px, f.x + 60, y) == rosso).expect("le linguette non si vedono");
+    t.0.click(f.r() - 20, giu + 8);
+    // Senza linguette la riga sparisce, e il titolo è quello del documento.
+    t.0.key(Key::Char('n'), Mods::NONE);
+    t.0.key(Key::Char('x'), Mods::NONE);
+    t.wait(400);
+    px = schermo(&mut t);
+    assert!(!neri(&px));
+    assert_eq!(titoli(&mut t), ["niente"]);
+    // Le schede di Windows le mostra il sistema, a destra come le sue, e la riga del programma non c'è più.
+    t.0.key(Key::Char('s'), Mods::NONE);
+    t.wait(400);
+    px = schermo(&mut t);
+    assert_eq!(a(&px, f.cx(), f.cy()), rosso);
+    let v = t.0.head_view(id);
+    assert_eq!(v.iter().map(|x| &x.1[..]).collect::<Vec<_>>(), ["primo", "secondo", "terzo"]);
+    assert!(v[2].0.r() > f.r() - 30 && t.0.riga_salita(id).is_some_and(|r| r.w == 0));
+    t.0.click(v[1].0.cx(), v[1].0.cy());
+    px = schermo(&mut t);
+    assert_eq!(a(&px, f.cx(), f.cy()), blu);
+}
+
 /// Alberi ed elenchi a colonne (`apps/win/elenchi.c`): si aprono, si ordinano, si scelgono, cambiano nome, e centomila voci
 /// le tiene il programma.
 #[test]

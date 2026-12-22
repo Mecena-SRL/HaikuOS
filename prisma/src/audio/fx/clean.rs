@@ -131,7 +131,7 @@ impl Clean {
                 const XI: f32 = 31.6;
                 let p = 1.0 / (1.0 + (1.0 + XI) * exp(-(y / self.dirt[k]).min(80.0) * XI / (1.0 + XI)));
                 self.sure[k] = 0.9 * self.sure[k] + 0.1 * p;
-                let p = if self.sure[k] > 0.99 { p.min(0.99) } else { p };
+                let p = if self.sure[k] > 0.99 { p.min(0.997) } else { p };
                 self.dirt[k] = 0.8 * self.dirt[k] + 0.2 * ((1.0 - p) * y + p * self.dirt[k]);
                 self.dirt[k]
             };
@@ -259,7 +259,11 @@ impl Core for Clean {
     }
 }
 
-/// Il ronzio della corrente e le sue armoniche: buche strettissime, solo dove c'è davvero.
+/// Quante armoniche della corrente si seguono.
+const TONES: usize = 16;
+
+/// Il ronzio della corrente: di ogni armonica impara forza e fase, soprattutto nelle pause, e la sottrae.
+/// Una buca nello spettro mangerebbe anche la voce che ci passa sopra; una sottrazione no.
 struct Hum {
     rate: f32,
     amount: f32,
@@ -270,39 +274,42 @@ struct Hum {
     /// Voti per 50 e per 60.
     vote: f32,
     pick: usize,
-    cut: [Biquad; 16],
+    /// Frequenza vera e a che punto del giro è.
+    hz: f32,
+    phase: f32,
+    /// Forza e fase imparate, per lato e armonica.
+    w: [[(f32, f32); TONES]; 2],
+    /// Forza di ciò che resta, adesso e nelle pause.
+    now: f32,
+    calm: f32,
     k: f32,
 }
 
 impl Hum {
     fn new(rate: f32) -> Hum {
-        Hum { rate, amount: 0.0, net: 0, feel: [[(0.0, 0.0); 3]; 2], turn: [[0.0; 3]; 2], vote: 0.0, pick: 0, cut: [Biquad::default(); 16], k: 1.0 / (0.7 * rate) }
+        Hum { rate, amount: 0.0, net: 0, feel: [[(0.0, 0.0); 3]; 2], turn: [[0.0; 3]; 2], vote: 0.0, pick: 0, hz: 50.0, phase: 0.0, w: [[(0.0, 0.0); TONES]; 2], now: 0.0, calm: 1.0, k: 1.0 / (0.7 * rate) }
     }
 
     fn base(&self) -> f32 {
-        if self.amount > 0.0 { [50.0, 60.0][self.pick] } else { 0.0 }
+        if self.amount > 0.0 { self.hz } else { 0.0 }
     }
 
-    fn tune(&mut self) {
-        let base = [50.0, 60.0][self.pick];
-        for (i, f) in self.cut.iter_mut().enumerate() {
-            let hz = base * (i + 1) as f32;
-            // Larghe sei Hz: più strette risuonerebbero nelle pause, più larghe mangerebbero la voce.
-            f.c = Coefs::new(Filter::Notch, self.rate, hz, hz / 6.0, 0.0);
-        }
+    fn start(&mut self, pick: usize) {
+        (self.pick, self.hz) = (pick, [50.0, 60.0][pick]);
+        self.w = [[(0.0, 0.0); TONES]; 2];
+        self.calm = 1.0;
     }
 
     fn set(&mut self, amount: f32, net: usize) {
         if net != self.net || self.amount == 0.0 {
             self.net = net;
-            self.pick = if net == 2 { 1 } else { 0 };
-            self.tune();
+            self.start((net == 2) as usize);
         }
         self.amount = amount;
     }
 
     fn run(&mut self, l: &mut [f32], r: &mut [f32]) {
-        if self.amount <= 0.0 {
+        if self.amount <= 0.0 || l.is_empty() {
             return;
         }
         if self.net == 0 {
@@ -323,21 +330,51 @@ impl Hum {
             self.vote = (self.vote + if b > a * 2.0 { 1.0 } else if a > b * 2.0 { -1.0 } else { 0.0 } * l.len() as f32 / self.rate).clamp(-0.5, 0.5);
             let pick = if self.vote > 0.4 { 1 } else if self.vote < -0.4 { 0 } else { self.pick };
             if pick != self.pick {
-                self.pick = pick;
-                self.tune();
+                self.start(pick);
             }
         }
-        for (c, s) in [l, r].into_iter().enumerate() {
-            for x in s {
-                let y = self.cut.iter_mut().fold(*x, |x, f| f.tick(c, x));
-                *x += (y - *x) * self.amount;
+        let secs = l.len() as f32 / self.rate;
+        // Nelle pause impara in un quarto di secondo, mentre si parla quasi niente.
+        let known = self.w.iter().flatten().map(|w| w.0 * w.0 + w.1 * w.1).sum::<f32>() / 4.0;
+        let trust = (2.0 * (self.calm + 0.1 * known) / self.now.max(1e-12)).min(1.0);
+        let step = 2.0 * trust / (0.25 * self.rate);
+        let was = self.w;
+        let mut rest = 0.0;
+        for (l, r) in l.iter_mut().zip(r) {
+            self.phase = fract(self.phase + self.hz / self.rate);
+            let one = sincos(TAU * self.phase);
+            let mut turn = [(0.0, 0.0); TONES];
+            let mut z = (0.0f32, 1.0f32);
+            for t in &mut turn {
+                z = (z.0 * one.1 + z.1 * one.0, z.1 * one.1 - z.0 * one.0);
+                *t = z;
+            }
+            for (x, w) in [l, r].into_iter().zip(&mut self.w) {
+                let y: f32 = w.iter().zip(&turn).map(|(w, t)| w.0 * t.0 + w.1 * t.1).sum();
+                let e = *x - y;
+                w.iter_mut().zip(&turn).for_each(|(w, t)| *w = (w.0 + step * e * t.0, w.1 + step * e * t.1));
+                rest += e * e;
+                *x -= y * self.amount;
             }
         }
+        let e = rest / (2.0 * secs * self.rate);
+        self.now += (e - self.now) * (secs / 0.02).min(1.0);
+        self.calm = self.now.min(self.calm * (1.0 + 0.5 * secs)).max(1e-12);
+        // Se la fase imparata continua a girare, la corrente non è a 50 giusti: si segue.
+        let (mut spin, mut weight) = (0.0, 1e-12);
+        for (h, (a, b)) in was.iter().zip(&self.w).flat_map(|(a, b)| a.iter().zip(b).enumerate()) {
+            let h = (h + 1) as f32;
+            spin += h * (a.0 * b.1 - a.1 * b.0);
+            weight += h * h * (a.0 * a.0 + a.1 * a.1);
+        }
+        let mid = [50.0, 60.0][self.pick];
+        self.hz = (self.hz + 0.01 * trust * trust * spin / weight / (TAU * secs)).clamp(mid - 0.5, mid + 0.5);
     }
 
     fn reset(&mut self) {
-        self.cut.iter_mut().for_each(|f| *f = Biquad::new(f.c));
+        self.w = [[(0.0, 0.0); TONES]; 2];
         self.feel = [[(0.0, 0.0); 3]; 2];
+        (self.now, self.calm) = (0.0, 1.0);
     }
 }
 

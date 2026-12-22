@@ -1239,6 +1239,7 @@ impl Desk {
             AppKind::Notes => Box::new(apps::appunti::Appunti::new(fs, file)),
             AppKind::Base => Box::new(apps::gestionale::Gestionale::new(fs, file)),
             AppKind::Officina => Box::new(apps::gestionale::Gestionale::officina(fs, file)),
+            AppKind::Diapason => Box::new(apps::diapason::Diapason::new(fs, file)),
             AppKind::Server => Box::new(apps::server::Server::new()),
             AppKind::Installer => Box::new(apps::installer::Installer::new(fs, file)),
             AppKind::Pkg(n) if crate::pacchetti::app(n).is_some_and(|a| a.a_pezzi && a.window.is_some()) => Box::new(apps::finestre::Finestra::app(n, file.into_iter().collect())),
@@ -4781,6 +4782,12 @@ impl Desk {
             }
             let id = self.wins[i].id;
             if y < self.wins[i].frame.y + self.top_h(i) {
+                if let Some(fogli::Head::Sua(k)) = self.head_at(i, x, y) {
+                    let mut cx = ctx!(self);
+                    self.wins[i].app.scheda(&mut cx, k, true);
+                    self.process_reqs();
+                    return None;
+                }
                 if let Some(fogli::Head::Tab(t)) = self.head_at(i, x, y) {
                     return Some((self.menu_scheda(t), x, y, Some(t), false));
                 }
@@ -8743,6 +8750,7 @@ fn app_desc(k: AppKind) -> &'static str {
         AppKind::Notes => "Note, collegamenti e Diario",
         AppKind::Base => "Tabelle, schede e viste",
         AppKind::Officina => "Disegni il programma, il dietro si fa da sé",
+        AppKind::Diapason => "Scrivere, registrare e mixare musica",
         AppKind::Installer => "Installa e apre le app scaricate",
         AppKind::Setup => "Installa il sistema su un disco",
         AppKind::Proprieta => "Tipo, app, posizione e dettagli di un file",

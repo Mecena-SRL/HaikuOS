@@ -746,6 +746,66 @@ fn talk(n: usize) -> Vec<f32> {
     x.iter().enumerate().map(|(i, x)| x * (1.0 - ((i % 48_000) as f32 / 12_000.0 - 1.0).abs().powi(4)).max(0.0)).collect()
 }
 
+/// La voce del lettore di schermo, fatta con pezzi di parlato: respira, cambia nota e ha consonanti vere.
+fn reader() -> Vec<f32> {
+    use prisma::audio::resample::{resample, Quality};
+    let say = haiku_voce::di("Sessantasei scatole di sassi stanno sotto lo scaffale. Buonasera a tutti, questa è una prova.");
+    let p = resample(&prisma::Pcm { rate: haiku_voce::RATE, channels: 1, data: say }, RATE as u32, Quality::Best).unwrap();
+    p.data.iter().map(|x| *x as f32 / 32_768.0).collect()
+}
+
+#[test]
+fn una_voce_che_parla() {
+    let one = reader();
+    let v = one.repeat(3);
+    // Ronzio a una frequenza un po' storta, che la voce copre quasi sempre.
+    let hum: Vec<f32> = (0..v.len()).map(|i| [(1.0, 0.02), (3.0, 0.012), (5.0, 0.006)].iter().map(|(h, a)| a * (std::f32::consts::TAU * ((i as f64 * 49.93 * *h as f64 / RATE as f64).fract() as f32) + h).sin()).sum()).collect();
+    let x = add(&v, &hum);
+    let from = one.len();
+    let under = |y: &[f32], d: usize| rms_db(&v[from..v.len() - d]) - rms_db(&(from..v.len() - d).map(|i| y[i + d] - v[i]).collect::<Vec<f32>>());
+    let mut f = fx("pulizia", &[("fruscio", 0.0), ("ronzio", 100.0)]);
+    let d = f.delay();
+    let (was, now, own) = (under(&x, 0), under(&run(&mut f, &x), d), under(&run(&mut fx("pulizia", &[("fruscio", 0.0), ("ronzio", 100.0)]), &v), d));
+    println!("ronzio sotto la voce: da {was:.1} a {now:.1} dB; voce senza ronzio intatta entro {own:.1} dB");
+    assert!(now > was + 12.0 && own > 25.0);
+    // La nota va dove si chiede, in tutta la frase, e la voce non si spegne.
+    let note = |x: &[f32], at: usize| {
+        let s = &x[at..at + 3200];
+        let like = |k: usize| (0..2400).map(|i| s[i] * s[i + k]).sum::<f32>() / ((0..2400).map(|i| s[i] * s[i]).sum::<f32>() * (0..2400).map(|i| s[i + k] * s[i + k]).sum::<f32>()).sqrt().max(1e-9);
+        let a: Vec<f32> = (0..700).map(like).collect();
+        let tips: Vec<usize> = (45..699).filter(|&k| a[k] > 0.5 && a[k] > a[k - 1] && a[k] >= a[k + 1]).collect();
+        let top = tips.iter().fold(0f32, |m, &k| m.max(a[k]));
+        tips.into_iter().find(|&k| a[k] > 0.88 * top).filter(|_| rms_db(s) > -38.0).map(|k| 12.0 * (RATE / k as f32).log2())
+    };
+    for by in [-7.0, 7.0, 12.0] {
+        let mut f = fx("intonazione", &[("sposta", by), ("quanto", 0.0)]);
+        let d = f.delay();
+        let y = run(&mut f, &[&one[..], &vec![0.0; 4800]].concat());
+        let mut moved: Vec<f32> = (0..one.len() - 4000).step_by(1200).filter_map(|t| Some(note(&y, t + d)? - note(&one, t)?)).collect();
+        moved.sort_by(f32::total_cmp);
+        let (low, mid, high) = (moved[moved.len() / 7], moved[moved.len() / 2], moved[moved.len() * 6 / 7]);
+        let level = rms_db(&y[d..d + one.len()]) - rms_db(&one);
+        println!("sposta {by}: {mid:.2} (fra {low:.2} e {high:.2}), volume {level:.1} dB");
+        assert!((mid - by).abs() < 0.1 && (low - by).abs() < 0.5 && (high - by).abs() < 0.5 && level > -3.5);
+    }
+    // Le esse scendono, il resto della frase no.
+    let y = run(&mut fx("sibilanti", &[("quanto", 14.0)]), &one);
+    let d = fx("sibilanti", &[]).delay();
+    let top = band(&one, 6500.0);
+    let hiss = band(&y, 6500.0);
+    let (mut ess, mut rest) = (Vec::new(), Vec::new());
+    for t in (0..one.len() - 4800).step_by(960) {
+        let (h, all) = (rms_db(&top[t..t + 960]), rms_db(&one[t..t + 960]));
+        if all > -35.0 {
+            let cut = rms_db(&hiss[t + d..t + d + 960]) - h;
+            if h > all - 6.0 { ess.push(cut) } else if h < all - 20.0 { rest.push(rms_db(&y[t + d..t + d + 960]) - all) }
+        }
+    }
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    println!("esse: {} pezzi, {:.1} dB; vocali: {} pezzi, {:.2} dB", ess.len(), mean(&ess), rest.len(), mean(&rest));
+    assert!(ess.len() > 8 && mean(&ess) < -6.0 && rest.len() > 100 && mean(&rest) > -0.2);
+}
+
 fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
     a.iter().zip(b).map(|(a, b)| a + b).collect()
 }
@@ -788,7 +848,7 @@ fn pulizia_toglie_lo_sporco_e_non_la_voce() {
     let hum = (1..8).fold(vec![0.0; n], |s, k| add(&s, &sine(60.0 * k as f32, 0.03 / k as f32, n)));
     let mut f = only(&[("ronzio", 100.0)]);
     let y = run(&mut f, &add(&v, &hum));
-    near("corrente", f.gain(1), 60.0, 0.0);
+    near("corrente", f.gain(1), 60.0, 0.02);
     let gone = rest(&add(&v, &hum), 0) - rest(&y, 2048);
     println!("ronzio: -{gone:.1} dB");
     assert!(gone > 20.0);

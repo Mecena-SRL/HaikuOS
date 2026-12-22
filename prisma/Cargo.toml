@@ -9,6 +9,10 @@ edition = "2021"
 # Video VP8/VP9 e colori: il motore di sistema.
 hvideo = { path = "../hvideo" }
 
+# La voce del lettore di schermo: materiale per provare gli effetti per la voce.
+[dev-dependencies]
+haiku-voce = { path = "../voce" }
+
 [workspace]
 
 [profile.release]

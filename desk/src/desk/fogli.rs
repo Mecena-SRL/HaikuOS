@@ -50,6 +50,8 @@ pub(super) enum Head {
     /// Righe delle schede: la × di una, e il «+».
     Chiudi(u32),
     Nuova,
+    /// Una scheda del programma stesso (`App::schede`).
+    Sua(usize),
 }
 
 /// Cartellino della × di Cerca.
@@ -370,7 +372,8 @@ impl Desk {
         let vt = if verbs.is_empty() { 0 } else { sum(if short { &icon } else { &full }) + 23 + if altri.is_empty() { 0 } else { b + 16 } };
         let room = end - rb - start - base - tw0 - 8 - vt - lente;
         let riga = if self.unica_qui() { self.wins[i].app.riga(p, &th) } else { None };
-        let sale = riga.filter(|v| tw0 <= per && v[2] <= room);
+        // Una riga senza niente dentro (il titolo che un programma si disegna) sparisce comunque.
+        let sale = riga.filter(|v| v[2] == 0 || tw0 <= per && v[2] <= room);
         // Più schede: nel titolo finché ci stanno coi nomi interi e gli strumenti non salgono, se no in
         // una riga propria (bibbia §7); la persona può volerla sempre.
         let mut spazio = (end - rb - start - 24 - vt - lente).max(0);
@@ -390,12 +393,25 @@ impl Desk {
         let (sub, sw) = if tabs.len() == 1 && title != name && tw0 + sw <= per && sale.map_or(true, |v| v[2] + sw <= room) { (sub, sw) } else { (String::new(), 0) };
         let fixed = base + sw;
         let mut hits = Vec::new();
-        let tabs_x = if tabs.len() > 1 {
-            self.paint_nel_titolo(p, i, &tabs, end, spazio / tabs.len() as i32 - 24, n - tabs.len(), focus, &mut hits)
+        // Le schede che un programma avrebbe nel suo titolo: le stesse capsule. Tutte finché hanno un posto decente, sempre
+        // quella davanti, e le altre nel «+N».
+        let sue = if tabs.len() == 1 { self.wins[i].app.schede().filter(|s| s.0.len() > 1) } else { None };
+        let una = tabs.len() == 1 && sue.is_none();
+        let tabs_x = if let Some((nomi, qui)) = sue {
+            let max = (spazio / 84).max(1) as usize;
+            let (primi, tutte) = (if nomi.len() > max { (max - 1).max(1) } else { max }, nomi.len());
+            let dentro = |k: usize| k < primi && (qui < primi || k + 1 < primi) || k == qui;
+            let fuori: Vec<MenuItem> = nomi.iter().enumerate().filter(|x| !dentro(x.0)).map(|(k, t)| MenuItem::new(t, "", SUE + k as u16)).collect();
+            let voci: Vec<_> = nomi.into_iter().enumerate().filter(|x| dentro(x.0)).map(|(k, t)| (t, k == qui, Head::Sua(k))).collect();
+            let (per, piu) = ((spazio - 40 * (voci.len() < tutte) as i32) / voci.len() as i32 - 24, fuori.len());
+            self.paint_nel_titolo(p, i, voci, end, per, (piu, Head::Altri(fuori)), focus, &mut hits)
+        } else if tabs.len() > 1 {
+            let voci = tabs.iter().map(|&t| (self.wins[t].app.title(&self.fs), t == i, if t == i { Head::Glyph } else { Head::Tab(self.wins[t].id) })).collect();
+            self.paint_nel_titolo(p, i, voci, end, spazio / tabs.len() as i32 - 24, (n - tabs.len(), Head::More), focus, &mut hits)
         } else {
             end + 8 - fixed - tw0.min(per)
         };
-        if tabs.len() == 1 {
+        if una {
             let (t, tw) = (i, tw0.min(per));
             let r = Rect::new(tabs_x, f.y, gk + pad + tw + sw, hh);
             // Senza tessera il «glifo» è il titolo stesso: un clic apre il foglietto (posto, sigilli).
@@ -815,6 +831,7 @@ impl Desk {
             Head::Cancella => "Cancella".into(),
             Head::Chiudi(t) => format!("× {}", self.index(*t).map(|k| self.wins[k].app.title(&self.fs)).unwrap_or_default()),
             Head::Nuova => "+".into(),
+            Head::Sua(k) => self.wins[i].app.schede().and_then(|s| s.0.get(*k).cloned()).unwrap_or_default(),
         };
         self.wins[i].head.iter().map(|(r, h)| (*r, name(h))).collect()
     }
@@ -826,6 +843,13 @@ impl Desk {
             Head::Tab(t) => self.premi_scheda(id, t),
             Head::Chiudi(t) => self.close(t),
             Head::Nuova => self.apri_scheda(id),
+            Head::Sua(k) => {
+                let Some(i) = self.index(id) else { return };
+                let mut cx = ctx!(self);
+                self.wins[i].app.scheda(&mut cx, k, false);
+                self.process_reqs();
+                self.touched(id);
+            }
             Head::More => {
                 let Some(i) = self.index(id) else { return };
                 let r = self.head_rect(i, |h| matches!(h, Head::More)).unwrap_or(self.wins[i].frame);
