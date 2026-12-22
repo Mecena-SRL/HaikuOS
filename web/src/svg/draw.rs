@@ -3,18 +3,11 @@
 use super::path::{stroke, Path, Poly, P};
 use super::{bounds, fx, turned, Group, Ink, Motion, Node, Paint, Run, Svg, Text};
 use crate::image::Pic;
-use crate::layout::Face;
+use crate::font::Glyph;
 use crate::math::{atan2, ceil, floor, hypot, sincos};
 use crate::raster::{blend, invert, mul, over, premul, resize, scale, scale_of, Ramp, Raster, Sampler, ID, M};
 use alloc::vec;
 use alloc::vec::Vec;
-
-/// Chi conosce i caratteri: contorno di una lettera (em, y verso il basso, penna nell'origine) e
-/// quanto avanza; ascendente e discendente.
-pub trait Glyphs {
-    fn glyph(&self, c: char, face: Face) -> Option<(Path, f32)>;
-    fn metrics(&self, face: Face) -> (f32, f32);
-}
 
 /// Foglio largo `w` e alto `h`.
 struct Sheet {
@@ -40,17 +33,16 @@ enum Fill<'a> {
     Tile(Sampler<'a>, u32),
 }
 
-struct Draw<'a> {
-    glyphs: &'a dyn Glyphs,
+struct Draw {
     t: f32,
 }
 
 impl Svg {
     /// Pixel del riquadro largo `w` e alto `h` con l'angolo in `at`, del disegno grande `size` px.
-    pub fn paint(&self, size: (f32, f32), at: (i32, i32), w: i32, h: i32, glyphs: &dyn Glyphs, t: f32) -> Vec<u32> {
+    pub fn paint(&self, size: (f32, f32), at: (i32, i32), w: i32, h: i32, t: f32) -> Vec<u32> {
         let mut s = Sheet::new(w, h);
         let m = mul(&[1.0, 0.0, 0.0, 1.0, -at.0 as f32, -at.1 as f32], &self.view.place(size.0, size.1));
-        Draw { glyphs, t }.nodes(&mut s, &m, &self.kids);
+        Draw { t }.nodes(&mut s, &m, &self.kids);
         s.px
     }
 
@@ -63,14 +55,14 @@ impl Svg {
 
 /// Copertura (0..=255) delle forme di un ritaglio viste da `m`, su un foglio `w`×`h`; `None` se lo
 /// coprono tutto.
-pub fn cover(clip: &[Node], m: &M, w: i32, h: i32, glyphs: &dyn Glyphs) -> Option<Vec<u8>> {
+pub fn cover(clip: &[Node], m: &M, w: i32, h: i32) -> Option<Vec<u8>> {
     if let [Node::Shape(s)] = clip {
         if s.path.as_rect(&mul(m, &s.m)).is_some_and(|r| r[0] <= 0.02 && r[1] <= 0.02 && r[2] >= w as f32 - 0.02 && r[3] >= h as f32 - 0.02) {
             return None;
         }
     }
     let mut s = Sheet::new(w, h);
-    Draw { glyphs, t: 0.0 }.nodes(&mut s, m, clip);
+    Draw { t: 0.0 }.nodes(&mut s, m, clip);
     Some(s.px.iter().map(|p| (p >> 24) as u8).collect())
 }
 
@@ -121,7 +113,7 @@ fn moved(m: &M, x: i32, y: i32) -> M {
     [m[0], m[1], m[2], m[3], m[4] - x as f32, m[5] - y as f32]
 }
 
-impl Draw<'_> {
+impl Draw {
     fn nodes(&self, s: &mut Sheet, m: &M, nodes: &[Node]) {
         for n in nodes {
             match n {
@@ -205,7 +197,7 @@ impl Draw<'_> {
                 let px: Vec<u32> = i.pixels.iter().map(|p| scale(p | 0xff00_0000, p >> 24)).collect();
                 if (i.width as i32, i.height as i32) == (w, h) { px } else { resize(&px, i.width as usize, w as usize, h as usize) }
             }
-            Pic::Vector(v) => v.paint((w as f32, h as f32), (0, 0), w, h, self.glyphs, self.t),
+            Pic::Vector(v) => v.paint((w as f32, h as f32), (0, 0), w, h, self.t),
         };
         let Some(p) = Sampler::new(&px, w as usize, &mul(m, &[size.0 / w as f32, 0.0, 0.0, size.1 / h as f32, 0.0, 0.0]), false) else { return };
         for y in y0..y1 {
@@ -237,7 +229,7 @@ impl Draw<'_> {
         if let Some(f) = &g.filter {
             fx::css(f, &mut t.px, t.w as usize, k);
         }
-        if let Some(c) = g.clip.as_ref().and_then(|c| cover(c, &tm, t.w, t.h, self.glyphs)) {
+        if let Some(c) = g.clip.as_ref().and_then(|c| cover(c, &tm, t.w, t.h)) {
             t.px.iter_mut().zip(c).for_each(|(p, a)| *p = scale(*p, a as u32));
         }
         if let Some((n, alpha)) = &g.mask {
@@ -261,7 +253,7 @@ impl Draw<'_> {
 
     fn text(&self, s: &mut Sheet, m: &M, t: &Text) {
         struct Sign<'r> {
-            c: char,
+            g: Glyph,
             run: &'r Run,
             x: f32,
             y: f32,
@@ -272,8 +264,13 @@ impl Draw<'_> {
         // Pezzi che si allineano insieme: cominciano a ogni posizione assoluta.
         let mut chunks: Vec<(usize, f32, u8)> = Vec::new();
         let (mut x, mut y) = (0.0, 0.0);
+        let mut line = Vec::new();
         for r in &t.runs {
-            for (i, c) in r.text.chars().enumerate() {
+            // Con posizioni o giri lettera per lettera ogni lettera è a sé; altrimenti il pezzo intero.
+            let split = !r.turn.is_empty() || [&r.x, &r.y, &r.dx, &r.dy].iter().any(|v| v.len() > 1);
+            let ends = r.text.char_indices().map(|c| c.0).skip(1).filter(|_| split).chain([r.text.len()]);
+            let mut from = 0;
+            for (i, to) in ends.enumerate() {
                 let at = |v: &[f32]| v.get(i).copied();
                 if at(&r.x).is_some() || at(&r.y).is_some() || signs.is_empty() || (i == 0 && r.along.is_some()) {
                     x = at(&r.x).unwrap_or(if i == 0 && r.along.is_some() { 0.0 } else { x });
@@ -282,9 +279,15 @@ impl Draw<'_> {
                 }
                 x += at(&r.dx).unwrap_or(0.0);
                 y += at(&r.dy).unwrap_or(0.0);
-                let adv = self.glyphs.glyph(c, r.face).map_or(0.5, |g| g.1) * r.size + r.gap.0 + if c == ' ' { r.gap.1 } else { 0.0 };
-                signs.push(Sign { c, run: r, x, y, adv, turn: at(&r.turn).or(r.turn.last().copied()).unwrap_or(0.0) });
-                x += adv;
+                line.clear();
+                r.face.shape(&r.text[from..to], r.gap.0 != 0.0, &mut line);
+                from = to;
+                let k = r.size / 65536.0;
+                for g in &line {
+                    let adv = g.adv as f32 * k + if g.mark { 0.0 } else { r.gap.0 } + if g.space { r.gap.1 } else { 0.0 };
+                    signs.push(Sign { g: *g, run: r, x: x + g.dx as f32 * k, y: y - g.dy as f32 * k, adv, turn: at(&r.turn).or(r.turn.last().copied()).unwrap_or(0.0) });
+                    x += adv;
+                }
             }
         }
         let mut wide = 1.0;
@@ -307,7 +310,7 @@ impl Draw<'_> {
         }
         for g in &signs {
             let r = g.run;
-            let (asc, desc) = self.glyphs.metrics(r.face);
+            let (asc, desc, _) = r.face.line;
             // Dove cade la linea di base rispetto al punto chiesto.
             let base = r.size * match r.base {
                 1 => 0.26,
@@ -329,7 +332,16 @@ impl Draw<'_> {
             let (sn, cs) = sincos(turn);
             let k = r.size;
             let gm = mul(m, &[cs * k * wide, sn * k * wide, -sn * k, cs * k, at.0, at.1]);
-            if let Some((p, _)) = self.glyphs.glyph(g.c, r.face).filter(|g| !g.0 .0.is_empty()) {
+            // Un'emoji ha i suoi colori, strato per strato.
+            if let Some(l) = r.face.layers(&g.g) {
+                for (g, c) in l {
+                    let ink = c.map_or(r.ink.fill.clone(), Paint::Flat);
+                    self.pour(s, &gm, &r.face.outline(&g), false, &ink, m);
+                }
+                continue;
+            }
+            let p = r.face.outline(&g.g);
+            if !p.0.is_empty() {
                 if r.ink.stroke == Paint::None {
                     self.pour(s, &gm, &p, false, &r.ink.fill, m);
                 } else {

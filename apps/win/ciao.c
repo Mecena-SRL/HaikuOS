@@ -1,5 +1,6 @@
 // Prova del layer Windows (cushion/src/win.rs): solo kernel32, senza libreria C.
-// x86_64-w64-mingw32-gcc -Os -s -nostdlib -ffreestanding -mno-stack-arg-probe -Wl,-e,start,--build-id=none -o apps/bin/win-ciao-x86_64.exe apps/win/ciao.c -lkernel32 -lsynchronization
+// x86_64-w64-mingw32-windres -I apps/win apps/win/ciao.rc /tmp/ciao.o   (icona e versione)
+// x86_64-w64-mingw32-gcc -Os -s -nostdlib -ffreestanding -mno-stack-arg-probe -Wl,-e,start,--build-id=none -o apps/bin/win-ciao-x86_64.exe apps/win/ciao.c /tmp/ciao.o -lkernel32 -lsynchronization
 #include <windows.h>
 
 static HANDLE out;

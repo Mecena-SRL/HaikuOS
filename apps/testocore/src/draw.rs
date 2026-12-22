@@ -80,6 +80,15 @@ pub fn line(o: &mut Vec<u8>, x: i32, y: i32, fs: u8, c: u8, st: u8, caret: u16, 
     }
 }
 
+/// Un segno del sistema (`iso::SEGNI`), lato `s`.
+pub fn segno(o: &mut Vec<u8>, x: i32, y: i32, s: i32, k: u8, c: u8) {
+    if o.len() + 8 <= MAX_PAINT {
+        o.push(7);
+        nums(o, &[x, y]);
+        o.extend_from_slice(&[s.clamp(1, 255) as u8, k, c]);
+    }
+}
+
 /// Campo di testo del sistema: `scelto` = tutto scelto, il primo tasto lo sostituisce; vuoto dice `cosa`.
 pub fn campo(o: &mut Vec<u8>, r: [i32; 4], fuoco: bool, scelto: bool, s: &str, cosa: &str) {
     campo_con(o, r, fuoco as u8 | (scelto as u8) << 1, s, cosa);
@@ -189,6 +198,21 @@ pub fn occhiello(o: &mut Vec<u8>, r: [i32; 4], t: &str) {
 pub fn isola(o: &mut Vec<u8>, col: [i32; 4]) -> [i32; 4] {
     pezzo(o, 0, col, [S_NIENTE, 0, 0], "", "");
     [col[0] + 6, col[1] + 6, col[2] - 12, col[3] - 12]
+}
+
+/// L'isola dell'ispettore, con la × (la usa `Posti`): torna dove va il contenuto.
+pub fn aspetto(o: &mut Vec<u8>, col: [i32; 4]) -> [i32; 4] {
+    pezzo(o, 4, col, [S_NIENTE, 0, 0], "", "");
+    [col[0] + 22, col[1] + 22, col[2] - 44, col[3] - 44]
+}
+
+/// Il foglietto di una domanda, col velo su tutto il resto: largo `cw`, alto `ch`, un po' sopra la metà.
+pub fn domanda(o: &mut Vec<u8>, m: &super::Metrics, cw: i32, ch: i32) -> [i32; 4] {
+    rect(o, [0, 0, m.w, m.h], 0, VELO);
+    let r = [(m.w - cw) / 2, ((m.h - ch) * 2 / 5).max(8), cw, ch];
+    rect(o, [r[0] - 1, r[1] - 1, cw + 2, ch + 2], 15, SEP);
+    rect(o, r, 14, WINDOW);
+    r
 }
 
 fn pezzo(o: &mut Vec<u8>, tipo: u8, r: [i32; 4], b: [u8; 3], t: &str, coda: &str) {

@@ -7,13 +7,14 @@ pub mod fx;
 pub mod path;
 
 pub use build::{clip, filter, inline, Sprite};
-pub use draw::{cover, Glyphs};
+pub use draw::cover;
 
 use crate::css::style::Filter;
 use crate::css::values::Color;
 use crate::dom::Element;
 use crate::image::Pic;
-use crate::layout::{AnimSpec, Face};
+use crate::font::Face;
+use crate::layout::AnimSpec;
 use crate::raster::{mul, put, Gradient, M};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -178,7 +179,7 @@ pub struct Run {
     pub dx: Vec<f32>,
     pub dy: Vec<f32>,
     pub turn: Vec<f32>,
-    pub face: Face,
+    pub face: Rc<Face>,
     pub size: f32,
     /// Spazio in più dopo ogni lettera e dopo ogni spazio.
     pub gap: (f32, f32),

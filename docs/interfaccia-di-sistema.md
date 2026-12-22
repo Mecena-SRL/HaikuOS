@@ -97,7 +97,9 @@ Stessa forma: `Ispettore { titolo, campi: [(etichetta, valore)], azioni }`; il s
 
 **Riga scelta negli elenchi del contenuto**: `ui::scelta` (velo e filo di luce, curva 8, passaggio del puntatore), per i cuori `draw::scelta`. La capsula piena resta a barre laterali e menu.
 
-Manca l'ispettore, con lo stesso metodo.
+**I due posti: fatti** (22/12/2026, `haiku_testo::Posti`, `apps/testocore/src/posti.rs`). Il cuore tiene un `Posti` (`default` = barra laterale e ispettore, `lato()` = solo la prima), gli passa ogni tasto e chiede `larghi` (le colonne a fianco), `opera` (l'isola in mezzo), `sopra` (il posto aperto sopra, dove a fianco non ci sta). F9, Ctrl+Alt+I, la ×, Esc, il clic fuori e i tasti nel titolo (record 14 → `App::lati`) sono già fatti; sul telefono i due tasti stanno nella riga del titolo, anche per File. L'isola dell'ispettore è `draw::aspetto`. Usati da Officina e Gestionale.
+
+**Domande**: `draw::domanda` (velo, foglietto con curva 14), poi `campo` e i due pulsanti, «Annulla» a sinistra e il verbo a destra.
 
 ## 5. Come si migra un'app
 
@@ -152,7 +154,7 @@ Ivan (21/12/2026): come le app del Mac: la barra del titolo e la barra sotto la 
 
 **Portare col puntatore** (`desk/src/desk/porta.rs`, bibbia §7). L'app dice cosa porta (`App::carried`: i file e il riquadro da cui vengono), lo disegna sollevato (`paint_carried`), dice in che cartella cadrebbe (`posa`) e lo riceve (`riceve`). Il sistema fa figura, gettone, numero, anello, cartellino, Ctrl, Esc, le soste di 0,8 s, lo scorrimento ai bordi e «Annulla». Oggi lo dichiara File; restano le schede di Appunti e Gestionale, che si portano ancora da sé, e il menu col tasto destro.
 
-**Passaggio e pressione** (`Painter::tocco`). Un controllo del sistema (`ui::button`, `icon_button`, `segmented`, `segmenti`, `riga`) chiede al pittore se il puntatore è sopra o premuto: 0, 1, 2. Il pittore segna anche dov'è il controllo (`caldi`), così la scrivania ridisegna il foglio quando il puntatore passa da uno all'altro e mostra la freccia anche dentro una pagina che si scrive. L'app non fa nulla: chi usa i mattoni ha già tutto. Nel foglio dietro gli strumenti ricevono un tema grigio (`paint_foglio`) e la scelta è un velo (`Painter::dietro`).
+**Passaggio e pressione** (`Painter::tocco`). Un controllo del sistema (`ui::button`, `icon_button`, `segmented`, `segmenti`, `riga`) chiede al pittore se il puntatore è sopra o premuto: 0, 1, 2. Il pittore segna anche dov'è il controllo (`caldi`), così la scrivania mostra la freccia anche dentro una pagina che si scrive; a ridipingerlo quando si accende pensa da sé (`docs/render-cache.md` §4). L'app non fa nulla: chi usa i mattoni ha già tutto. Nel foglio dietro gli strumenti ricevono un tema grigio (`paint_foglio`) e la scelta è un velo (`Painter::dietro`).
 
 **Anteprima rapida e tasti sopra il video** (`desk/src/desk/rapida.rs`, `player::Velo`). L'anteprima è un foglio con la sua testa (cerchio corallo, «Apri con», nome); brani e video suonano coi tasti del player. `Velo` è il pezzo per chi mostra un video: tiene zone, trascinamento, il volume che si apre sul posto e i tasti che se ne vanno dopo 2 s; le misure nuove sono `Misura::Sopra` e `Misura::Scheda`. In Musica un video riempie il foglio allo stesso modo: è `player::Visione` (disegno, clic, tasti), usata dalla Musica della scrivania e dalle app isolate che dichiarano il record 13. Sul telefono la riga è `Misura::Dito`; chi vuole il riproduttore intero mette `Striscia::sale`, e toccando il brano sale `Misura::Intero` (`intero`, `chiudi`, `muove`).
 

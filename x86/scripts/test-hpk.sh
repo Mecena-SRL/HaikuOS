@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # App installate nel kernel vero (docs/package-format.md): un kernel con `hpk-test` porta due pacchetti di
 # prova in Download. Solo tastiera: Cerca «agenda» → Installa → riavvio (l'app c'è ancora) → dal
-# Terminale nel Cestino → riavvio (l'app non c'è più, il Cestino sì).
+# Terminale nel Cestino, e si installa «ciao.exe» → riavvio (l'app non c'è più, il Cestino sì, il programma
+# Windows è un'app: `build/hpk-3.ppm` lo mostra nel Terminale).
 # Uso: KERNEL_FEATURES=hpk-test bash scripts/build.sh && bash scripts/test-hpk.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -36,11 +37,11 @@ P
 ok=1
 vuole() { if grep -qF -- "$2" build/hpk-$1.log; then echo "[ok] $3"; else echo "[NO] $3"; ok=0; fi; }
 giro 1 k:meta_l "t:agenda.hpk" 1 k:ret 3 k:ret 4
-giro 2 k:meta_l t:terminale k:ret 3 "t:rm /Applications/Agenda.hpk" k:ret 3
-giro 3 1
+giro 2 k:meta_l t:terminale k:ret 3 "t:rm /Applications/Agenda.hpk" k:ret 3 k:meta_l t:ciao.exe 1 k:ret 3 k:ret 4
+giro 3 k:meta_l t:terminale k:ret 3 t:ciao k:ret 3
 vuole 1 "[hpk] app installate: 0" "disco nuovo: nessuna app"
 vuole 2 "[hpk] app installate: 1" "installata dall'installer, c'è dopo il riavvio"
-vuole 3 "[hpk] app installate: 0, nel Cestino: 1" "nel Cestino: disinstallata, si può ripristinare"
+vuole 3 "[hpk] app installate: 1, nel Cestino: 1" "nel Cestino: disinstallata, si può ripristinare; ciao.exe installato in un file solo"
 grep -hE "PANIC|ECCEZIONE" build/hpk-[123].log && ok=0
 rm -f "$disk" build/hpk-*.sock
 [ $ok = 1 ]

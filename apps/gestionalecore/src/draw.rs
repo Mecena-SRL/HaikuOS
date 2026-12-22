@@ -1,6 +1,7 @@
 //! Disegno a comandi (formato di `desk/src/apps/iso.rs`) e dichiarazione del ☰.
 use super::*;
-use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, verb, Lato, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use officina::quanti;
+use haiku_testo::draw::{item, label as lab, line as lin, menu, put_str, rect as rct, aspetto, button, campo, domanda, scelta, segno, verb, Lato, S_SPUNTA, S_COMANDI, S_ELENCO, S_FINESTRA, S_PIU, S_TABELLA, ACCENT, FIELD, PICK, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const SEAL: u8 = 20;
 
@@ -26,6 +27,12 @@ pub(crate) fn user(o: &mut Vec<u8>, x: i32, y: i32, w: i32, fs: i32, c: u8, st: 
     label(o, x, y, w, fs, c, st | 4 | 8, s);
 }
 
+/// Una scelta fra tante, col suo numero a destra.
+fn pulsante(o: &mut Vec<u8>, b: [i32; 4], n: &str, k: usize) {
+    button(o, b, false, n);
+    label(o, b[0] + 12, b[1] + (b[3] - 14) / 2, b[2] - 24, 11, TEXT3, 2 | 4, &format!("{}", k + 1));
+}
+
 impl Gestionale {
     pub fn paint(&mut self, o: &mut Vec<u8>) {
         o.clear();
@@ -33,7 +40,7 @@ impl Gestionale {
         let (w, h, fs) = (self.m.w, self.m.h, self.m.fs.max(8));
         rect(o, [0, 0, w, h], 0, WINDOW);
         if self.officina {
-            self.paint_officina(o, w, h, fs);
+            self.paint_officina(o, h, fs);
         } else if self.narrow() {
             if self.page && self.sel.is_some() {
                 self.card(o, [0, 0, w, h], fs, true);
@@ -41,19 +48,24 @@ impl Gestionale {
                 self.list(o, [0, 0, w, h], fs);
             }
         } else {
-            let side = if w >= 760 { Lato::largo(w) } else { 0 };
+            let side = self.posti.larghi(&self.m)[0];
             if side > 0 {
                 self.side(o, [0, 0, side, h]);
             }
-            let panel = if w >= 1000 && self.sel.is_some() { fs * 20 } else { 0 };
+            let panel = if w - side >= 600 && self.sel.is_some() { 280 } else { 0 };
             self.main(o, [side, 0, w - side - panel, h], fs);
             // La scheda sopra la griglia che esce a destra (e i clic sul suo fondo non vanno sotto).
             if panel > 0 {
                 rect(o, [w - panel, 0, panel, h], 0, WINDOW);
-                rect(o, [w - panel, 0, 1, h], 0, SEP);
                 self.hits.push(([w - panel, 0, panel, h], Hit::Head(self.col)));
-                self.card(o, [w - panel + 1, 0, panel - 1, h], fs, false);
+                let r = aspetto(o, [w - panel, 0, panel, h]);
+                self.card(o, r, fs, false);
             }
+        }
+        if let Some((_, col)) = self.posti.sopra(&self.m).filter(|_| !self.officina) {
+            self.posti.velo(o, &self.m);
+            self.hits.clear();
+            self.side(o, col);
         }
         if self.ask.is_some() {
             self.ask_card(o, fs);
@@ -352,15 +364,14 @@ impl Gestionale {
     /// Scheda della riga scelta: un campo per riga, poi chi la collega.
     fn card(&mut self, o: &mut Vec<u8>, r: [i32; 4], fs: i32, page: bool) {
         let Some(ri) = self.sel.filter(|&s| s < self.base.tables[self.t].rows.len()) else { return };
-        let (x, w) = (r[0] + 20, r[2] - 40);
-        let mut y = 16;
+        let (x, w) = if page { (r[0] + 20, r[2] - 40) } else { (r[0], r[2]) };
+        let mut y = if page { 16 } else { r[1] - 6 };
         if page {
             label(o, x, y, 0, fs + 1, ACCENT, 1, "‹ Righe");
             self.hits.push(([r[0], 0, fs * 8, fs * 2 + 16], Hit::Back));
             y += fs * 2 + 6;
         } else {
-            label(o, x, y, w, fs + 4, TEXT3, 2 | 4, "×");
-            self.hits.push(([r[0] + r[2] - fs * 3, 0, fs * 3, fs * 3], Hit::Close));
+            self.hits.push(([x + w - 22, r[1] - 14, 38, 36], Hit::Close));
         }
         let tb = &self.base.tables[self.t];
         user(o, x, y, w - fs * 2, fs + 6, TEXT, 1, if tb.title(ri).is_empty() { "Senza nome" } else { tb.title(ri) });
@@ -426,75 +437,100 @@ impl Gestionale {
             Ask::Element(7) => ("Riga ripetuta", "Nome e colonne: Righe: Descrizione, Quantità, Prezzo."),
             Ask::Element(_) => ("Come si chiama?", "Il nome dice il tipo: Scadenza è una data, Totale un numero, Pagata un sì o no."),
         };
-        let (w, h) = (self.m.w, self.m.h);
-        let cw = (w - 40).min(fs * 34);
         let lines: Vec<&str> = s.split('\n').collect();
-        let extra = match &a {
-            Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (fs * 2 + 10) - fs * 5,
-            Ask::Model => haiku_archivio::MODELLI.len() as i32 * (fs * 3 + 20) - fs * 5,
-            Ask::LinkTable(_) => self.base.tables.len() as i32 * (fs * 2 + 6),
-            Ask::Confirm => self.plan.len() as i32 * (fs * 2 + 6) - fs * 3,
-            Ask::ViewRules(_) => (lines.len() as i32 - 1) * (fs + 8),
-            _ => 0,
+        let (rh, bh, nota) = (self.m.riga(), self.m.riga() - 2, fs * 85 / 100);
+        // Il verbo a destra; le scelte da un elenco non ne hanno, ci si clicca sopra.
+        let verbo = match &a {
+            Ask::FieldKind(_) | Ask::Model => "",
+            Ask::NewTable | Ask::ViewName | Ask::NewScreen => "Crea",
+            Ask::RenameTable | Ask::RenameField(_) => "Rinomina",
+            Ask::ViewRules(_) => "Salva",
+            Ask::Find => "Cerca",
+            Ask::Confirm => "Costruisci",
+            Ask::Note => "Annota",
+            Ask::Element(_) => "Posa",
+            _ => "Avanti",
         };
-        let ch = fs * 9 + 30 + extra;
-        let (x, y) = ((w - cw) / 2, ((h - ch) / 3).max(8));
-        rect(o, [x - 1, y - 1, cw + 2, ch + 2], 14, SEP);
-        rect(o, [x, y, cw, ch], 13, WINDOW);
+        let campi = |n: i32| if n > 1 { n * (fs + 8) + 14 } else { rh };
+        let corpo = match &a {
+            Ask::FieldKind(_) => (KINDS.len() as i32 + 1) / 2 * (rh + 6) - 6,
+            Ask::Model => haiku_archivio::MODELLI.len() as i32 * (rh + nota * 2) - 6,
+            Ask::LinkTable(_) => self.base.tables.len() as i32 * (rh + 2) + 8 + rh,
+            Ask::Confirm => self.plan.len() as i32 * (rh + 2),
+            _ => campi(lines.len() as i32),
+        };
+        let ch = 18 + fs * 2 + if help.is_empty() { 0 } else { fs * 2 } + 6 + corpo + 16 + bh + 18;
+        self.hits.clear();
+        let [x, y, cw, _] = domanda(o, &self.m, (self.m.w - 40).min(fs * 34), ch);
         let (ix, iw) = (x + 20, cw - 40);
-        let mut yy = y + 16;
+        let mut yy = y + 18;
         label(o, ix, yy, iw, fs + 3, TEXT, 1, q);
-        yy += fs * 2 + 6;
-        label(o, ix, yy, iw, fs - 1, TEXT2, 0, help);
-        yy += fs * 2 + 4;
+        yy += fs * 2;
+        if !help.is_empty() {
+            label(o, ix, yy, iw, fs, TEXT2, 0, help);
+            yy += fs * 2;
+        }
+        yy += 6;
+        let by = y + ch - bh - 18;
+        let bw = (iw - 8).min(fs * 20) / 2;
+        let no = [if verbo.is_empty() { ix + iw - bw } else { ix + iw - bw * 2 - 8 }, by, bw, bh];
+        button(o, no, false, "Annulla");
+        self.hits.push((no, Hit::No));
+        if !verbo.is_empty() {
+            let si = [ix + iw - bw, by, bw, bh];
+            button(o, si, true, verbo);
+            self.hits.push((si, Hit::Yes));
+        }
         match &a {
             Ask::FieldKind(_) => {
-                let bw = (iw - 10) / 2;
+                let bw = (iw - 8) / 2;
                 for (k, n) in KINDS.iter().enumerate() {
-                    let (bx, by) = (ix + (k as i32 % 2) * (bw + 10), yy + (k as i32 / 2) * (fs * 2 + 10));
-                    rect(o, [bx, by, bw, fs * 2 + 4], 8, SOFT);
-                    label(o, bx + 12, by + (fs * 2 + 4 - fs * 5 / 4) / 2, bw - 24, fs, TEXT, 0, n);
-                    label(o, bx + 12, by + (fs * 2 + 4 - fs * 5 / 4) / 2, bw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
-                    self.hits.push(([bx, by, bw, fs * 2 + 4], Hit::Kind(k)));
+                    let b = [ix + (k as i32 % 2) * (bw + 8), yy + (k as i32 / 2) * (rh + 6), bw, rh];
+                    pulsante(o, b, n, k);
+                    self.hits.push((b, Hit::Kind(k)));
                 }
-                return;
             }
             Ask::Model => {
                 for (k, (n, src)) in haiku_archivio::MODELLI.iter().enumerate() {
                     let tabs: Vec<String> = Base::parse(src).tables.into_iter().map(|t| t.name).collect();
-                    rect(o, [ix, yy, iw, fs * 3 + 10], 8, SOFT);
-                    label(o, ix + 12, yy + 6, iw - 24, fs, TEXT, 1, n);
-                    user(o, ix + 12, yy + fs + 12, iw - 24, fs - 2, TEXT2, 0, &tabs.join(" · "));
-                    label(o, ix + 12, yy + 6, iw - 24, fs - 1, TEXT3, 2 | 4, &format!("{}", k + 1));
-                    self.hits.push(([ix, yy, iw, fs * 3 + 10], Hit::Model(k)));
-                    yy += fs * 3 + 20;
+                    let b = [ix - 8, yy, iw + 16, rh + nota * 2 - 6];
+                    scelta(o, b, false);
+                    label(o, ix + 4, yy + 6, iw - 24, fs, TEXT, 1, n);
+                    user(o, ix + 4, yy + fs + 12, iw - 24, nota, TEXT2, 0, &tabs.join(" · "));
+                    label(o, ix + 4, yy + 6, iw - 8, nota, TEXT3, 2 | 4, &format!("{}", k + 1));
+                    self.hits.push((b, Hit::Model(k)));
+                    yy += rh + nota * 2;
                 }
-                return;
             }
             Ask::Confirm => {
                 for p in &self.plan {
-                    rect(o, [ix, yy, iw, fs * 2 + 2], 8, SOFT);
-                    user(o, ix + 12, yy + 4, iw - 24, fs, TEXT, 1, &p.titolo());
-                    yy += fs * 2 + 6;
-                }
-                return;
-            }
-            Ask::LinkTable(_) => {
-                for (t, tb) in self.base.tables.iter().enumerate() {
-                    user(o, ix + 4, yy + 4, iw, fs, ACCENT, 1, &tb.name);
-                    self.hits.push(([ix, yy, iw, fs * 2 + 2], Hit::Pick(t)));
-                    yy += fs * 2 + 6;
+                    segno(o, ix, yy + (rh - fs) / 2, fs, S_SPUNTA, ACCENT);
+                    user(o, ix + fs + 10, yy + (rh - fs * 5 / 4) / 2, iw - fs - 10, fs, TEXT, 0, &p.titolo());
+                    yy += rh + 2;
                 }
             }
-            _ => {}
-        }
-        let lh = fs + 8;
-        let fh = lines.len() as i32 * lh + 14;
-        rect(o, [ix, yy, iw, fh], 8, ACCENT);
-        rect(o, [ix + 2, yy + 2, iw - 4, fh - 4], 6, FIELD);
-        for (k, l) in lines.iter().enumerate() {
-            let caret = if k + 1 == lines.len() { l.chars().count() as u16 } else { u16::MAX };
-            lin(o, ix + 12, yy + 8 + k as i32 * lh, fs as u8, TEXT, 0, caret, l);
+            _ => {
+                if let Ask::LinkTable(_) = &a {
+                    for (t, tb) in self.base.tables.iter().enumerate() {
+                        let b = [ix - 8, yy, iw + 16, rh];
+                        scelta(o, b, false);
+                        user(o, ix + 4, yy + (rh - fs * 5 / 4) / 2, iw - 8, fs, TEXT, 0, &tb.name);
+                        self.hits.push((b, Hit::Pick(t)));
+                        yy += rh + 2;
+                    }
+                    yy += 8;
+                }
+                if lines.len() == 1 {
+                    return campo(o, [ix, yy, iw, rh], true, false, &s, "");
+                }
+                let lh = fs + 8;
+                rect(o, [ix, yy, iw, campi(lines.len() as i32)], 8, ACCENT);
+                rect(o, [ix + 2, yy + 2, iw - 4, campi(lines.len() as i32) - 4], 6, FIELD);
+                for (k, l) in lines.iter().enumerate() {
+                    let caret = if k + 1 == lines.len() { l.chars().count() as u16 } else { u16::MAX };
+                    lin(o, ix + 12, yy + 8 + k as i32 * lh, fs as u8, TEXT, 0, caret, l);
+                }
+            }
         }
     }
 
@@ -511,6 +547,22 @@ impl Gestionale {
             }
             o.push(3);
             item(o, 10, !self.can_undo() as u8, "Ctrl Z", "Annulla");
+            menu(o, "Vista");
+            self.posti.declare(o, &self.m);
+            verb(o, 30, 0, 3, "", "Nuova schermata");
+            verb(o, 10, !self.can_undo() as u8, 0, "Ctrl Z", "Annulla");
+            if self.map {
+                let b = &self.base;
+                o.push(4);
+                return put_str(o, &format!("{} · {} · {}", quanti(b.screens.len(), "schermata", "schermate"), quanti(b.tables.len(), "tabella", "tabelle"), quanti(b.rules.len(), "regola", "regole")));
+            }
+            let (n, t) = self.screen.and_then(|k| self.base.screens.get(k)).map_or((0, None), |s| officina::form_of(&s.1).map_or((s.1.split(['\t', '\n']).filter(|e| !e.is_empty()).count(), None), |(t, f)| (f.len(), Some(t))));
+            o.push(4);
+            put_str(o, &match t {
+                Some(t) => format!("{} · {t}", quanti(n, "elemento", "elementi")),
+                None if n > 0 => quanti(n, "pezzo", "pezzi"),
+                None => String::new(),
+            });
             return;
         }
         let tb = &self.base.tables[self.t];
@@ -543,6 +595,8 @@ impl Gestionale {
         item(o, 4, 0, "", "Nuova vista");
         item(o, 9, self.view.is_none() as u8, "", "Regole della vista");
         item(o, 11, self.view.is_none() as u8, "", "Togli la vista");
+        o.push(3);
+        self.posti.declare(o, &self.m);
         menu(o, "Esporta");
         item(o, 15, 0, "", "La vista in PDF");
         item(o, 16, 0, "", "La vista in CSV");
