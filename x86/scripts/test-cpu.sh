@@ -13,8 +13,13 @@ boot() { # $1 = nome, poi gli argomenti di QEMU
   local name=$1 log=build/cpu-$1.log
   shift
   rm -f "$log"
-  timeout 25 qemu-system-x86_64 "$@" -drive file=build/haikuos.img,format=raw,if=ide,snapshot=on \
-    -display none -device VGA,vgamem_mb=64 -no-reboot -serial file:"$log" >/dev/null 2>&1
+  timeout 90 qemu-system-x86_64 "$@" -drive file=build/haikuos.img,format=raw,if=ide,snapshot=on \
+    -display none -device VGA,vgamem_mb=64 -no-reboot -serial file:"$log" >/dev/null 2>&1 &
+  local pid=$!
+  # Il primo fotogramma arriva dopo tutte le prove d'avvio.
+  while kill -0 "$pid" 2>/dev/null && ! grep -qsF "[desk] fotogramma" "$log"; do sleep 0.5; done
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
   echo "--- $name ---"
   grep -F "[cpu]" "$log"
 }
@@ -37,6 +42,7 @@ common() { # $1 = nome: righe che ogni avvio deve avere
   else
     check "$1" "ok: app isolata della scrivania sul core [0-9], ferma lascia il core"
   fi
+  check "$1" "\[cpu\] ok: thread chiesti da un'app: [2-4] hanno lavorato, .*chiusi con lei"
   if grep -qF "[cpu] ERRORE" "build/cpu-$1.log"; then echo "FALLITO $1: [cpu] ERRORE"; fail=1; fi
 }
 

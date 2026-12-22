@@ -1,6 +1,7 @@
 //! Heap per le app che usano `alloc` (crate condivisi con la scrivania, es. `haiku-phonecore`):
 //! regione fissa nelle pagine dati, `haiku_memcore::heap`. Si include con
-//! `#[path = "../../heap.rs"] mod heap;`. Un solo thread per app.
+//! `#[path = "../../heap.rs"] mod heap;`. Un solo thread per app; con la funzione `heap-thread` anche più
+//! d'uno (`apps/thread.rs`).
 use core::alloc::{GlobalAlloc, Layout};
 use haiku_memcore::heap::Heap;
 
@@ -11,10 +12,33 @@ static mut ARENA: [u8; SIZE] = [0; SIZE];
 static mut H: Heap = Heap::new();
 static mut READY: bool = false;
 
+/// Un thread alla volta nel heap (solo con `heap-thread`).
+#[allow(unexpected_cfgs)]
+const FILI: bool = cfg!(feature = "heap-thread");
+static CHIUSO: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+struct Dentro;
+
+fn entra() -> Dentro {
+    while FILI && CHIUSO.swap(true, core::sync::atomic::Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    Dentro
+}
+
+impl Drop for Dentro {
+    fn drop(&mut self) {
+        if FILI {
+            CHIUSO.store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 struct A;
 
 unsafe impl GlobalAlloc for A {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let _d = entra();
         let h = &mut *core::ptr::addr_of_mut!(H);
         if !READY {
             h.init(core::ptr::addr_of_mut!(ARENA) as usize, SIZE);
@@ -23,6 +47,7 @@ unsafe impl GlobalAlloc for A {
         h.alloc(l.size(), l.align()).map_or(core::ptr::null_mut(), |a| a as *mut u8)
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        let _d = entra();
         (*core::ptr::addr_of_mut!(H)).dealloc(p as usize, l.size());
     }
 }

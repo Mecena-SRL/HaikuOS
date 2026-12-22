@@ -104,9 +104,10 @@ pub fn run(fo: Option<&Fb>) -> ! {
     haiku_desk::apps::web::set_net(crate::netio::desk_connect);
     static CORES: &dyn hvideo::Team = &crate::smp::Squadra;
     hvideo::set_team(&CORES);
+    web::video::set_room(crate::mem::heap_room);
     if cfg!(feature = "web-test") {
         // Una riga sulla seriale per risposta: protocollo, codifica, byte (docs/internet.md).
-        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{s}")));
+        web::http::set_trace(|s| crate::console::serial(&alloc::format!("\r\n{} MB liberi, {s}", crate::mem::heap_room() >> 20)));
     }
     haiku_desk::net::set_stato(crate::netio::desk_stato);
     haiku_desk::net::set_fusione(crate::netio::desk_fusione, crate::nicpci::senza_driver);
