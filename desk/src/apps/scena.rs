@@ -1519,9 +1519,9 @@ mod tests {
     #[test]
     fn testo_unicode_diapositive_vuote_e_separatori_tornano_uguali() {
         let slides = vec![
-            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into() },
+            Slide { title: "È scena & luce".into(), body: "caffè\n---\n\n≤ & <".into(), note: "piano, poi & < forte\n\nfine".into() },
             Slide::default(),
-            Slide { title: " fine ".into(), body: " Corpo  ".into() },
+            Slide { title: " fine ".into(), body: " Corpo  ".into(), note: String::new() },
         ];
         let bytes = package(&slides, 0x208F5A).unwrap();
         assert!(unpack(&bytes).unwrap() == (slides, 0x208F5A));
