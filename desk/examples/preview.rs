@@ -2254,6 +2254,35 @@ fn main() {
         }
         shot(&mut d, &dir, "schede_browser");
     }
+    if want("barra") {
+        // «Personalizza la barra…»: il cassetto aperto in sei app, una voce portata nel titolo, e com'è dopo.
+        for (n, k) in [("file", AppKind::Files), ("testo", AppKind::Editor), ("documenti", AppKind::Documents), ("musica", AppKind::Music), ("browser", AppKind::Browser), ("griglia", AppKind::Griglia)] {
+            let mut d = new(10);
+            let id = d.open(k, None);
+            d.settle();
+            d.apri_cassetto(id);
+            d.settle();
+            shot(&mut d, &dir, &format!("barra_{n}"));
+            let v = d.cassetto_view();
+            let Some(a) = v.iter().find(|v| ["Copia", "Annulla", "Nuova finestra"].contains(&&*v.1)).map(|v| v.0) else { continue };
+            d.pointer(a.cx(), a.cy());
+            d.event(Event::Button { left: true, right: false, middle: false });
+            let t = d.frame_of(id).unwrap();
+            d.pointer(t.cx(), t.y + 60);
+            d.pointer(t.x + 250, t.y + 20);
+            shot(&mut d, &dir, &format!("barra_{n}_porta"));
+            d.event(Event::Button { left: false, right: false, middle: false });
+            d.settle();
+            shot(&mut d, &dir, &format!("barra_{n}_posata"));
+            if let Some(p) = d.cassetto_view().iter().find(|v| v.1 == "Segni e parole").map(|v| v.0) {
+                d.click(p.cx(), p.cy());
+            }
+            shot(&mut d, &dir, &format!("barra_{n}_parole"));
+            d.key(Key::Esc, Mods::NONE);
+            d.settle();
+            shot(&mut d, &dir, &format!("barra_{n}_dopo"));
+        }
+    }
     if want("sotto") {
         // Il posto sotto (il terminale di File): com'è, col bordo tirato, a tutta altezza; con l'ispettore.
         let mut d = new(10);

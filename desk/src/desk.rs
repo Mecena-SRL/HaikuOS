@@ -26,6 +26,7 @@ use haiku_accounts::{Accounts, Uid};
 
 mod aiuto;
 mod apertura;
+mod barra;
 mod blocco;
 mod giorno;
 mod indice;
@@ -102,6 +103,8 @@ pub enum Overlay {
     Notifications,
     /// Il foglietto delle attività lunghe (`desk/lavori.rs`).
     Lavori,
+    /// Il cassetto «Personalizza la barra» (`desk/barra.rs`).
+    Barra,
     Mission,
     Switcher,
     Menu(usize),
@@ -145,6 +148,8 @@ enum Drag {
     App { id: u32 },
     /// Scheda di un fascicolo: clic, oppure si riordina, si fissa o si stacca.
     Scheda(schede::Presa),
+    /// Uno strumento portato fra il titolo e il cassetto «Personalizza la barra».
+    Voce(barra::Portata),
     /// Bordo della barra laterale (`k` 0), dell'ispettore (1) o del posto sotto (2): `da` è il lato fermo.
     Bordo { id: u32, k: u8, da: i32 },
     /// Scelta col puntatore nel campo di testo premuto in (x, y); `id` 0 = un campo del sistema.
@@ -252,8 +257,6 @@ const GRIP: i32 = 16;
 const PUNTATORE: u32 = 0xFF0D_1B2E;
 pub const APRI_CON: u16 = 928;
 /// Voci di «Personalizza la barra» nel menu del titolo: verbi (8) e righe sotto (3).
-pub const BARRA_VERBO: u16 = 3000;
-pub const BARRA_SOTTO: u16 = 3010;
 /// I pezzi del player nelle Regolazioni, da 12 in su.
 const TASTI_PLAYER: [Tasto; 7] = [Tasto::Brano, Tasto::Prec, Tasto::Suona, Tasto::Succ, Tasto::Tempo, Tasto::Casuale, Tasto::Ripeti];
 /// La luce più bassa dello schermo: sotto non si leggerebbe più niente.
@@ -678,6 +681,9 @@ pub struct Desk {
     pub nascosti: Vec<(AppKind, u16)>,
     /// Le app che non seguono l'ora: sempre scure (vero) o sempre chiare; righe `luce` dei tavoli.
     pub luci: Vec<(AppKind, bool)>,
+    /// I verbi del titolo scelti dalla persona, app per app, nel suo ordine (0 = filo).
+    pub titoli: Vec<(AppKind, Vec<u16>)>,
+    cassetto: barra::Cassetto,
     /// Righe sotto il foglio scelte per app (0, 1, 2), righe `sotto` dei tavoli; senza scelta `Config::sotto`.
     pub sotto_app: Vec<(AppKind, u8)>,
     /// La foto dello sfondo con `Wallpaper::Photo` («Imposta come sfondo»), riga `sfondo` dei tavoli.
@@ -927,6 +933,8 @@ impl Desk {
             predefinite: Vec::new(),
             nascosti: Vec::new(),
             luci: AL_BUIO.into(),
+            titoli: Vec::new(),
+            cassetto: Default::default(),
             sotto_app: Vec::new(),
             sfondo: None,
             del_menu: None,
@@ -2025,6 +2033,7 @@ impl Desk {
         let sfondo = self.sfondo.filter(|&f| self.fs.exists(f)).map_or(String::new(), |f| format!("sfondo {}\n", self.fs.path(f)));
         let barra: String = self.nascosti.iter().filter_map(|(a, id)| Some(format!("barra {} {id}\n", ALL_APPS.iter().position(|k| k == a)?))).collect();
         let barra = barra + &self.sotto_app.iter().filter_map(|(a, n)| Some(format!("sotto {} {n}\n", ALL_APPS.iter().position(|k| k == a)?))).collect::<String>();
+        let barra = barra + &self.titoli.iter().filter_map(|(a, v)| Some(format!("titolo {}{}\n", ALL_APPS.iter().position(|k| k == a)?, v.iter().map(|i| format!(" {i}")).collect::<String>()))).collect::<String>();
         let fisse = if self.pinned == FISSE { String::new() } else { format!("fisse{}\n", self.pinned.iter().map(|&a| format!(" {}", indice::segno(a))).collect::<String>()) };
         let posti: String = self.posti.iter().map(|(a, v)| format!("posti {} {} {} {}\n", indice::segno(*a), v[0], v[1], v[2])).collect();
         let luci = if self.luci == AL_BUIO { String::new() } else { format!("luce{}\n", self.luci.iter().map(|&(a, s)| format!(" {}{}", if s { '-' } else { '+' }, indice::segno(a))).collect::<String>()) };
@@ -2048,6 +2057,7 @@ impl Desk {
         self.predefinite.clear();
         self.nascosti.clear();
         self.luci = AL_BUIO.into();
+        self.titoli.clear();
         self.sotto_app.clear();
         self.posti.clear();
         self.ia_leggi(text);
@@ -2094,6 +2104,11 @@ impl Desk {
             } else if let Some((k, n)) = l.strip_prefix("sotto ").and_then(|r| r.split_once(' ')) {
                 if let (Some(&a), Ok(n)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), n.trim().parse::<u8>()) {
                     self.sotto_app.push((a, n.min(2)));
+                }
+            } else if let Some(r) = l.strip_prefix("titolo ") {
+                let mut v = r.split(' ').filter_map(|n| n.parse::<u16>().ok());
+                if let Some(&a) = v.next().and_then(|k| ALL_APPS.get(k as usize)) {
+                    self.titoli.push((a, v.collect()));
                 }
             } else if let Some((k, id)) = l.strip_prefix("barra ").and_then(|r| r.split_once(' ')) {
                 if let (Some(&a), Ok(id)) = (k.parse::<usize>().ok().and_then(|k| ALL_APPS.get(k)), id.trim().parse::<u16>()) {
@@ -2290,6 +2305,7 @@ impl Desk {
                 None => format!("{}. {}", tr("Avvisi e calendario"), self.ritagli().join(". ")),
             },
             Overlay::Lavori => self.lavori_parla(),
+            Overlay::Barra => self.cassetto_parla(),
             Overlay::Mission => match self.mission_layout().get(self.ksel.wrapping_sub(1)).and_then(|e| self.index(e.0)) {
                 Some(i) => format!("{}, {}", self.wins[i].app.title(&self.fs), self.wins[i].app.kind().name()),
                 None => format!("{}. {}", tr("Tavoli"), self.space_name(self.space)),
@@ -2880,7 +2896,7 @@ impl Desk {
         self.toasts.retain(|t| now.wrapping_sub(t.1) < 9000);
         // Fino a un secondo: anche con fotogrammi lenti uno intero cade a scivolata finita.
         busy |= before != self.toasts.len() || self.toasts.iter().any(|t| now.wrapping_sub(t.1) < 1000 || now.wrapping_sub(t.1) > 8600);
-        if matches!(self.overlay, Overlay::Launcher | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::Lavori | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
+        if matches!(self.overlay, Overlay::Launcher | Overlay::Mission | Overlay::Control | Overlay::Notifications | Overlay::Lavori | Overlay::Barra | Overlay::QuickLook) && now.wrapping_sub(self.overlay_t0) < 400 {
             busy = true;
         }
         // Le sezioni dell'isola dell'app che escono o rientrano, e il velo che scorre.
@@ -3948,18 +3964,15 @@ impl Desk {
         for s in 0..self.spaces {
             v.push(MenuItem::new(&self.space_name(s), "", 960 + s as u16).sym(Sym::Spaces).on(w.space == s));
         }
-        // Personalizza la barra: quali verbi nel titolo, quante righe sotto (Ivan 21/12/2026).
         v.push(MenuItem::sep());
         let kind = w.app.kind();
-        let verbi: Vec<MenuItem> = w.app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
-        for (k, m) in verbi.iter().enumerate() {
-            v.push(MenuItem::new(&alloc::format!("{} «{}»", crate::lang::tr("Barra"), m.label), "", BARRA_VERBO + k as u16).on(!self.nascosti.contains(&(kind, m.id))));
-        }
         for (n, l) in ["Sempre chiara", "Sempre scura"].into_iter().enumerate() {
             v.push(MenuItem::new(l, "", LUCE + n as u16).sym([Sym::Sun, Sym::Moon][n]).on(self.luci.contains(&(kind, n == 1))));
         }
-        for (n, l) in ["Barra sotto: nessuna", "Barra sotto: una riga", "Barra sotto: due righe"].into_iter().enumerate() {
-            v.push(MenuItem::new(l, "", BARRA_SOTTO + n as u16).on(self.sotto_di(kind) == n as u32));
+        // Quali strumenti nel titolo, quante righe in fondo (Ivan 21/12/2026).
+        if !self.pollice() {
+            v.push(MenuItem::sep());
+            v.push(MenuItem::new("Personalizza la barra…", "", barra::PERSONALIZZA).sym(Sym::Sliders));
         }
         v.push(MenuItem::sep());
         v.push(MenuItem::new("Informazioni", "", 26).sym(Sym::Info));
@@ -4088,6 +4101,12 @@ impl Desk {
                 if y < self.th.bar_h {
                     return;
                 }
+            }
+            Overlay::Barra => {
+                if self.cassetto_press(x, y) {
+                    return;
+                }
+                self.overlay = Overlay::None;
             }
             Overlay::Notifications => {
                 if self.giorno_layout().r.contains(x, y) {
@@ -4313,6 +4332,7 @@ impl Desk {
         match self.drag {
             Drag::Gesto { ref mut fermo, .. } => *fermo = self.now,
             Drag::Scheda(q) => self.porta_scheda(q, x, y),
+            Drag::Voce(q) => self.porta_voce(q, x, y),
             Drag::Move { id, dx, dy } => {
                 if let Some(i) = self.index(id) {
                     let wk = self.work();
@@ -4499,6 +4519,7 @@ impl Desk {
                     self.ia_lascia(da, t0);
                 }
             }
+            Drag::Voce(q) => self.posa_voce(q, x, y),
             Drag::Indice { che, moving, .. } => {
                 self.drag = Drag::None;
                 self.ia_release(che, moving, x, y);
@@ -4585,10 +4606,12 @@ impl Desk {
                 if let Some(fogli::Head::Tab(t)) = self.head_at(i, x, y) {
                     return Some((self.menu_scheda(t), x, y, Some(t), false));
                 }
-                return Some((self.window_menu(i), x, y, Some(id), false));
+                let v = if self.pollice() { None } else { self.menu_verbo(i, x, y) };
+                return Some((v.unwrap_or_else(|| self.window_menu(i)), x, y, Some(id), false));
             }
             if y >= self.wins[i].frame.b() - self.foot_h(i) {
-                return None;
+                let v = vec![MenuItem::new("Personalizza la barra…", "", barra::PERSONALIZZA).sym(Sym::Sliders)];
+                return (!self.pollice()).then_some((v, x, y, Some(id), false));
             }
             let v = {
                 let mut cx = ctx!(self);
@@ -5062,6 +5085,9 @@ impl Desk {
                 if self.overlay == Overlay::Lavori {
                     return self.lavori_key(k);
                 }
+                if self.overlay == Overlay::Barra {
+                    return self.cassetto_key(k, m);
+                }
                 // Il Foglio del giorno sfoglia i mesi.
                 if self.overlay == Overlay::Notifications && matches!(k, Key::PgUp | Key::PgDn) {
                     return self.giorno_premi(giorno::Pezzo::Mese(if k == Key::PgUp { -1 } else { 1 }));
@@ -5231,6 +5257,8 @@ impl Desk {
                 MenuItem::sep(),
                 MenuItem::new("Sposta sulla scrivania successiva", "", 25),
                 MenuItem::new("Tavoli", "Super Tab", 922),
+                MenuItem::sep(),
+                MenuItem::new("Personalizza la barra…", "", barra::PERSONALIZZA).enabled(!self.pollice()),
             ],
         ));
         v.push(("Aiuto", vec![MenuItem::new("Che cos'è?", "Maiusc F1", 42), MenuItem::new("Scorciatoie da tastiera", "", 40), MenuItem::new("Leggimi", "", 41)]));
@@ -5878,23 +5906,14 @@ impl Desk {
                     self.key(Key::Char('v'), Mods { ctrl: true, ..Mods::NONE });
                 }
             }
-            BARRA_VERBO..=3007 => {
-                let w = tgt.and_then(|t| self.index(t));
-                if let Some(i) = w {
-                    let kind = self.wins[i].app.kind();
-                    let verbi: Vec<MenuItem> = self.wins[i].app.head().into_iter().filter(|m| !m.is_sep() && m.id != 0).take(8).collect();
-                    if let Some(m) = verbi.get((id - BARRA_VERBO) as usize) {
-                        match self.nascosti.iter().position(|&x| x == (kind, m.id)) {
-                            Some(p) => drop(self.nascosti.remove(p)),
-                            None => self.nascosti.push((kind, m.id)),
-                        }
-                    }
+            barra::PERSONALIZZA => {
+                if let Some(t) = tgt.or(top) {
+                    self.apri_cassetto(t);
                 }
             }
-            BARRA_SOTTO..=3012 => {
-                if let Some(k) = tgt.and_then(|t| self.index(t)).map(|i| self.wins[i].app.kind()) {
-                    self.sotto_app.retain(|s| s.0 != k);
-                    self.sotto_app.push((k, (id - BARRA_SOTTO) as u8));
+            barra::TOGLI => {
+                if let Some(i) = tgt.and_then(|t| self.index(t)) {
+                    self.togli_verbo(i);
                 }
             }
             980..=999 => {
@@ -5904,11 +5923,8 @@ impl Desk {
                 }
             }
             RIGA_SCHEDE => {
-                if let Some(k) = tgt.and_then(|t| self.index(t)).map(|i| (self.wins[i].app.kind(), RIGA_SCHEDE)) {
-                    match self.nascosti.iter().position(|&x| x == k) {
-                        Some(p) => drop(self.nascosti.remove(p)),
-                        None => self.nascosti.push(k),
-                    }
+                if let Some(i) = tgt.and_then(|t| self.index(t)) {
+                    self.gira((self.wins[i].app.kind(), RIGA_SCHEDE));
                 }
             }
             LUCE | 3023 => {
@@ -6871,6 +6887,7 @@ impl Desk {
             Overlay::Control => self.paint_control(p),
             Overlay::Notifications => self.paint_notifications(p),
             Overlay::Lavori => self.paint_lavori(p),
+            Overlay::Barra => self.paint_cassetto(p),
             Overlay::Switcher => self.paint_switcher(p),
             Overlay::Launcher => self.paint_launcher(p),
             Overlay::Capture => self.paint_capture(p),

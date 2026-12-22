@@ -4627,19 +4627,118 @@ fn comprimi_estrai_e_sfondo() {
 #[test]
 fn la_barra_si_personalizza_e_si_ricorda() {
     let mut d = desk(1280, 800);
-    d.open(AppKind::Editor, None);
-    d.settle();
-    render(&mut d);
-    d.menu_action(3000); // toglie il primo verbo del titolo
-    d.menu_action(3012); // due righe sotto
+    let id = d.open(AppKind::Editor, None);
+    calma(&mut d);
+    let nomi = |d: &Desk| d.head_view(id).into_iter().map(|h| h.1).filter(|n| !["glifo", "Cerca", "lente"].contains(&&**n)).collect::<Vec<_>>();
+    let nel_titolo = |d: &Desk, n: &str| d.head_view(id).into_iter().find(|h| h.1 == n).unwrap().0;
+    let nel_cassetto = |d: &Desk, n: &str| d.cassetto_view().into_iter().find(|h| h.1 == n).unwrap().0;
+    // Col tasto destro sul titolo si apre il cassetto.
+    let t = d.frame_of(id).unwrap();
+    d.right(t.cx() + 160, t.y + 18);
+    let v = d.menu_view().into_iter().find(|v| v.1 == "Personalizza la barra…").unwrap().0;
+    d.click(v.cx(), v.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Annulla", "Ripeti"]);
+    // Un clic mette, un altro toglie.
+    for (v, dopo) in [("Copia", &["Annulla", "Ripeti", "Copia"][..]), ("Ripeti", &["Annulla", "Copia"]), ("Filo", &["Annulla", "", "Copia"])] {
+        let r = nel_cassetto(&d, v);
+        d.click(r.cx(), r.cy());
+        calma(&mut d);
+        assert_eq!(nomi(&d), dopo);
+    }
+    // Trascinando: dal cassetto in testa, nel titolo di posto, fuori si toglie.
+    let (r, a) = (nel_cassetto(&d, "Incolla"), nel_titolo(&d, "Annulla"));
+    d.drag_mouse(r.cx(), r.cy(), a.x + 2, a.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Incolla", "Annulla", "", "Copia"]);
+    let (r, a) = (nel_titolo(&d, "Copia"), nel_titolo(&d, "Annulla"));
+    d.drag_mouse(r.cx(), r.cy(), a.x + 2, a.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Incolla", "Copia", "Annulla"], "il filo in coda non serve");
+    let r = nel_titolo(&d, "Incolla");
+    d.drag_mouse(r.cx(), r.cy(), r.cx(), r.cy() + 400);
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Copia", "Annulla"]);
+    // Con le parole i verbi si allargano; due righe in fondo.
+    let stretto = nel_titolo(&d, "Copia").w;
+    for v in ["Segni e parole", "Due righe"] {
+        let r = nel_cassetto(&d, v);
+        d.click(r.cx(), r.cy());
+        calma(&mut d);
+    }
+    assert!(nel_titolo(&d, "Copia").w > stretto + 20);
+    // I tavoli lo ricordano.
     let t = d.tables_text();
-    assert!(t.lines().any(|l| l.starts_with("barra ")), "il verbo tolto si salva");
-    assert!(t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "le righe sotto si salvano per app");
-    render(&mut d);
-    d.menu_action(3000); // lo rimette
-    assert!(!d.tables_text().lines().any(|l| l.starts_with("barra ")));
-    d.load_tables(&t);
-    assert!(d.tables_text().lines().any(|l| l.starts_with("barra ")), "si riprende dai tavoli");
+    assert!(t.lines().any(|l| l.starts_with("titolo ")) && t.lines().any(|l| l.starts_with("sotto ") && l.ends_with(" 2")), "{t}");
+    let mut e = desk(1280, 800);
+    e.load_tables(&t);
+    let id2 = *e.window_ids().last().unwrap();
+    e.apri_cassetto(id2);
+    calma(&mut e);
+    assert_eq!(e.head_view(id2), d.head_view(id));
+    // Col tasto destro su un verbo si toglie subito; sulla barra in fondo si riapre il cassetto.
+    e.key(Key::Esc, Mods::NONE);
+    e.key(Key::Char('a'), Mods::NONE);
+    calma(&mut e);
+    let r = e.head_view(id2).into_iter().find(|h| h.1 == "Annulla").unwrap().0;
+    e.right(r.cx(), r.cy());
+    let v = e.menu_view().into_iter().find(|v| v.1 == "Togli dal titolo").unwrap().0;
+    e.click(v.cx(), v.cy());
+    let f = e.frame_of(id2).unwrap();
+    e.right(f.cx(), f.b() - 8);
+    let v = e.menu_view()[0].0;
+    e.click(v.cx(), v.cy());
+    calma(&mut e);
+    assert!(!e.head_view(id2).iter().any(|h| h.1 == "Annulla") && !e.cassetto_view().is_empty());
+    // «Come all'inizio», poi un clic fuori chiude.
+    let r = nel_cassetto(&d, "Come all'inizio");
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(nomi(&d), ["Annulla", "Ripeti"]);
+    assert!(!d.tables_text().lines().any(|l| ["barra ", "titolo ", "sotto "].iter().any(|p| l.starts_with(p))));
+    let f = d.frame_of(id).unwrap();
+    d.click(f.cx(), f.b() - 60);
+    assert!(d.cassetto_view().is_empty());
+}
+
+#[test]
+fn la_barra_di_file_perde_pezzi_e_si_sceglie_coi_tasti() {
+    let mut d = desk(1280, 800);
+    let id = d.open(AppKind::Files, None);
+    calma(&mut d);
+    let riga = |d: &mut Desk, x: i32| d.riga_salita(id).filter(|r| x < r.w).map(|r| (r.x + x, r.cy()));
+    d.apri_cassetto(id);
+    calma(&mut d);
+    // Le viste si portano fuori dal titolo: il percorso prende il loro posto.
+    let vista = |d: &mut Desk| d.cassetto_view().into_iter().find(|h| h.1 == "Vista").unwrap().0;
+    let (r, (x, y)) = (vista(&mut d), riga(&mut d, 90).unwrap());
+    assert_eq!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    d.drag_mouse(x, y, x, y + 420);
+    calma(&mut d);
+    assert_ne!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    // E si rimettono con un clic.
+    d.click(r.cx(), r.cy());
+    calma(&mut d);
+    assert_eq!(d.app_of(id).unwrap().pezzo_in(x, y), Some(191));
+    // Coi tasti: Tab sulla prima voce, Invio la toglie, il lettore lo dice; Esc chiude.
+    d.key(Key::Tab, Mods::NONE);
+    assert_eq!(d.focus_text(), "Indietro e avanti. Nel titolo");
+    d.key(Key::Enter, Mods::NONE);
+    calma(&mut d);
+    assert_eq!(d.focus_text(), "Indietro e avanti. Non nel titolo");
+    for v in ["Copia", "Incolla"] {
+        while !d.focus_text().starts_with(v) {
+            d.key(Key::Tab, Mods::NONE);
+        }
+        d.key(Key::Char(' '), Mods::NONE);
+        calma(&mut d);
+    }
+    d.key(Key::Left, Mods { shift: true, ..Mods::NONE });
+    calma(&mut d);
+    let v: Vec<String> = d.head_view(id).into_iter().map(|h| h.1).filter(|n| n == "Copia" || n == "Incolla").collect();
+    assert_eq!(v, ["Incolla", "Copia"]);
+    d.key(Key::Esc, Mods::NONE);
+    assert!(d.cassetto_view().is_empty());
 }
 
 #[test]

@@ -862,6 +862,17 @@ pub trait App {
     fn head(&self) -> Vec<MenuItem> {
         Vec::new()
     }
+    /// I pezzi della riga degli strumenti (`toolbar`) che la persona può togliere dal titolo («Personalizza
+    /// la barra…»): nome e segno. Il loro posto lo sa l'app.
+    fn pezzi(&self) -> Vec<MenuItem> {
+        Vec::new()
+    }
+    /// Quelli tolti: la riga si misura e si disegna senza.
+    fn senza(&mut self, _tolti: &[u16]) {}
+    /// Il pezzo sotto (x, y), per portarlo via.
+    fn pezzo_in(&self, _x: i32, _y: i32) -> Option<u16> {
+        None
+    }
     /// Barra laterale e ispettore, parti di sistema (Ivan 21/12/2026): per ciascuno la voce del ☰ che
     /// lo apre e lo chiude e se ora si vede; `None` se l'app non ce l'ha. Il sistema ne mette i tasti
     /// nell'intestazione, come Mac, Windows e GNOME: la barra laterale dopo i cerchi, l'ispettore
