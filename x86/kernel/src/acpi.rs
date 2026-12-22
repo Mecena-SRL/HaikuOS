@@ -136,12 +136,16 @@ pub fn suspend() -> bool {
         return false;
     }
     // I thread delle app lasciano i core secondari (che si spengono) col contesto salvato.
-    if !crate::cpumk::hold() {
+    // Poi la rete, e i lavori brevi già cominciati.
+    let ready = crate::cpumk::hold() && crate::nic::sleep() && crate::smp::settle();
+    if !ready {
+        crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
         return false;
     }
     if !crate::unimem::sleep() {
         crate::console::puts("[acpi] sospensione rifiutata: la VRAM non si può svuotare\n");
+        crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
         return false;
     }
@@ -159,6 +163,7 @@ pub fn suspend() -> bool {
     if unsafe { s3_save(enter_s3) } == 0 {
         unsafe { asm!("sti", options(nomem, nostack)) };
         crate::unimem::wake();
+        crate::nic::start_core(crate::smp::count());
         crate::cpumk::resume();
         return false;
     }
@@ -175,6 +180,7 @@ pub fn suspend() -> bool {
     crate::usbhid::wake();
     crate::smp::restart();
     crate::unimem::wake();
+    crate::nic::start_core(crate::smp::count());
     crate::cpumk::resume();
     true
 }

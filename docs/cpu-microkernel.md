@@ -62,9 +62,22 @@ Il monolite chiama `cpumk::organize` dai cicli del kernel, al massimo una volta 
 
 Su x86-64 un core secondario lascia il thread entro 1 ms, su ARM64 entro 2 ms (`smp::preempt`, nuovo su ARM64). Con troppo pochi core per riservarne uno alle app, i thread fanno turni sul core 0.
 
-La prova d'avvio (`boot::flow`) fa girare un'app vera in ring 3 / EL0 con 4 thread che contano senza fine **in un registro**, guasta il microkernel del processore che ne ha di più, aspetta che i thread vadano avanti sugli altri, poi che il carico torni a dividersi. Se un contesto andasse perso il conto ripartirebbe da zero e la prova fallirebbe. Riga: `[cpu] ok: organizzatore, 4 thread in corso; processore 1 guasto, liberato in 2 ms e thread ripresi sugli altri; ripartito, carico diviso di nuovo (13 spostamenti, 11 turni)`.
+La prova d'avvio (`boot::flow`) fa girare un'app vera in ring 3 / EL0 con 4 thread che contano senza fine **in un registro**, guasta il microkernel del processore che ne ha di più, aspetta che i thread vadano avanti sugli altri, poi che il carico torni a dividersi (se ce n'è abbastanza). Se un contesto andasse perso il conto ripartirebbe da zero e la prova fallirebbe. Riga: `[cpu] ok: organizzatore, 4 thread in corso; processore 1 guasto, liberato in 2 ms e thread ripresi sugli altri; ripartito, carico diviso di nuovo (13 spostamenti, 11 turni)`.
 
 Correzioni fatte lungo la strada su ARM64: la pila del core di avvio era di 16 KB subito dopo la `.bss` (ora 64 KB, `linker.ld`), e `smp::start` aspettava un numero fisso di giri, troppo pochi sotto emulazione con 8 core (ora fino a 1 s di timer).
+
+## Fino a 64 CPU logiche (x86-64)
+
+Il limite è uno solo, `haiku_sched::cores::MASK_BITS`: gli insiemi di core sono maschere a 64 bit (`Mask`) nello scheduler, nella federazione e nei kernel, e `idt::CPUS` lo segue. Ogni core ha pila, IDT, GDT, TSS, pila dei guasti e pagine della finestra (Meltdown) sue: circa 45 KB, 2,5 MB in più in tutto rispetto a 8 core.
+
+- **Quanti sono**: `smp::start` conta le CPU accese nella MADT (`numa::madt_cpus`) e smette di aspettare appena ci sono tutte. Poi chiude la porta: chi arriva in ritardo, o è di troppo (oltre 64), resta spento e il sistema va avanti con gli altri.
+- **Core di sistema**: un quarto fino a 16 core, poi sempre 4 (`governor::SYSTEM_MAX`). Con 64 CPU le app ne hanno 60.
+- **Dopo il guasto di un processore** i thread tornano a dividersi solo se conviene: quattro thread su un processore da 16 core restano insieme e l'altro può riposare (`Federation::even`, la stessa scelta di `balance`).
+
+Due difetti che c'erano già da 8 core in su, trovati qui:
+
+- Il timer svegliava il core della rete col suo ID APIC al posto del numero logico: se i due non coincidono (sui PC veri con SMT, o quando i core arrivano in altro ordine) si svegliava un altro core e la rete restava ferma (`nic::kick_core`).
+- Dopo S3 il core della rete ripartiva senza il suo lavoro e la rete non girava più. Ora lo lascia prima di dormire e lo riprende al risveglio (`nic::sleep`, `nic::start_core`); la sospensione aspetta anche i lavori brevi già cominciati (`smp::settle`).
 
 ## Le app isolate della scrivania (x86-64)
 
@@ -91,15 +104,18 @@ Prova d'avvio `user::fili_selftest` con `apps/fili`: stesso risultato da sola e 
 
 ## Prove
 
-- Host: `cargo test -p haiku-cpu` (42 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
-- QEMU x86-64: `x86/scripts/test-cpu.sh` (dopo `scripts/build.sh`): Xeon Skylake 2 socket con SMT e NUMA da SRAT/SLIT (distanza 21), EPYC Genoa Zen 4 2 socket, Hygon Dhyana 2 socket, Granite Rapids 4 socket, qemu64 (x86-64-v1) 1 socket, e la stessa con un core solo (nessun `ERRORE` all'avvio).
+- Host: `cargo test -p haiku-cpu` (45 prove: identità, istruzioni, topologia, NUMA, device tree, federazione attraverso il vero `Chan`, prova d'avvio, core delle app, organizzatore su core simulati). Il crate compila anche per `x86_64-unknown-none`, `aarch64-unknown-none`, `i686-unknown-linux-gnu`, `armv7a-none-eabi`.
+- QEMU x86-64: `x86/scripts/test-cpu.sh` (dopo `scripts/build.sh`): Xeon Skylake 2 socket con SMT e NUMA da SRAT/SLIT (distanza 21), EPYC Genoa Zen 4 2 socket, Hygon Dhyana 2 socket, Granite Rapids 4 socket, qemu64 (x86-64-v1) 1 socket, la stessa con un core solo, EPYC Genoa con 64 CPU logiche su 2 socket, e 96 CPU con Meltdown, di cui il kernel ne usa 64 (nessun `ERRORE` all'avvio negli ultimi tre).
 - Scrivania: `x86/scripts/test-app-core.sh`, tre app isolate aperte insieme su due processori (nessuna sul core 0) e su un core solo; rispondono ai tasti e si chiudono.
-- Sospensione: `x86/scripts/test-s3.sh`, due thread in corso prima di S3 riprendono al risveglio dal punto in cui erano (pc e q35, 2 core).
+- Sospensione: `x86/scripts/test-s3.sh`, due thread in corso prima di S3 riprendono al risveglio dal punto in cui erano, e la rete riprende il suo core (pc e q35 con 2 core, q35 con 12).
+- Avvisi tra core (NMI): `x86/scripts/test-nmi.sh`, anche con 24 e 64 core.
 - QEMU ARM64: `arm64/scripts/test-cpu.sh`: Cortex-A72 2 socket con thread e 2 nodi NUMA, Neoverse N2 (Armv9) 4 socket, Fujitsu A64FX 2 socket, Cortex-A55 da solo.
 
 ## Limiti (da fare)
 
-- **Massimo 8 CPU logiche** nei kernel (`idt::CPUS`, `smp::MAX_AP`): il crate arriva a 128 CPU e 8 pacchetti; i kernel vanno allargati (pile, IDT e TSS per core) per i server veri.
+- **Massimo 64 CPU logiche** su x86-64 (vedi sopra) e 8 su ARM64 (`arm64/src/smp.rs`): il crate arriva a 128 CPU e 8 pacchetti.
+- Su x86-64 l'APIC si usa a 8 bit: i core con numero da 255 in su restano spenti (serve l'x2APIC).
+- Oltre 8 core è provato solo in QEMU, mai su un server o una workstation veri.
 - QEMU non emula CPU ibride (P+E) né pacchetti con istruzioni diverse: quei casi sono provati solo sull'host. Capacità dei core piccoli: stima 512 finché il device tree o una misura non la danno (**da verificare** per ogni CPU).
 - Al massimo 4 thread per app isolata, e solo su x86-64; nessuna app di sistema li usa ancora. Le app interne girano ancora nel kernel, sul core di avvio.
 - La finestra di un'app si aggiorna al fotogramma della scrivania (16 ms) e l'ora che l'app legge (`Time`) avanza con quello, non più spesso.

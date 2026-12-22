@@ -494,7 +494,7 @@ fn par_bench(p: &mut Pool, fs: DsId) {
     let one = once(p);
     p.set_executor(Box::new(crate::smp::FsExec));
     let all = once(p);
-    let cores = 1 + (1..32).filter(|&c| crate::smp::online(c)).count();
+    let cores = 1 + (1..crate::idt::CPUS).filter(|&c| crate::smp::online(c)).count();
     kprintln!(&format!(
         "{} Kintsugi: parallelo su 4 MB, 1 core: scrittura {} ms, lettura {} ms; {} core: scrittura {} ms, lettura {} ms",
         if one.2 && all.2 { "[ok]" } else { "[ERRORE]" }, one.0, one.1, cores, all.0, all.1

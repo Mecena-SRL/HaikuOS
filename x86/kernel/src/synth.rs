@@ -171,7 +171,7 @@ impl State {
             }
         };
         let arg = (key as usize) << 16 | n;
-        match (1..32).rev().filter(|&c| smp::online(c)).find(|&c| POOL.submit(c, bake, arg)) {
+        match (1..crate::idt::CPUS).rev().filter(|&c| smp::online(c)).find(|&c| POOL.submit(c, bake, arg)) {
             Some(c) => {
                 smp::wake_one(c as u32);
                 self.job = Some((key, n, c));
