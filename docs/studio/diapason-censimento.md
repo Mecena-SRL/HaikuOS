@@ -237,6 +237,31 @@ Ivan, 22/12/2026: Diapason serve a creare, a registrare e a mixare, e deve «pot
 - Il corallo solo per ciò che si sta registrando: il pulsante, la R armata, la presa viva.
 - Il ritardo si mostra solo come numero letto dalla scheda: sui PC veri è ancora da misurare (motore audio, `docs/audio.md`).
 
+## Il banco, come si comporta
+
+Ivan, 22/12/2026, dopo tre caratteri scartati: gli piace Logic, ma con la modularità di Pro Tools, «un sistema professionale, elegante ma professionale». Disegni: `design/banco/diapason-banco.js`, tavole `banco*` di `design/banco/diapason.html` (proposta mostrata a Ivan). Le tavole precedenti restano valide per struttura e comportamenti, non per l'aspetto.
+
+- **Aspetto.** Grafite neutra di sera, grigio chiaro di giorno, giunti di un punto, testo 11 e 12, niente schede né ombre. Il colore è solo di tre cose: la famiglia della traccia (smorzato), la luce per ciò che è scelto o acceso, il corallo per ciò che registra. La cosa scelta è piena, il resto è velato.
+- **Tessere.** Tutto è una tessera: una riga di 28 con presa, viste e strumenti, poi il contenuto. Si prende dalla presa e si posa su un bordo (divide) o su una riga di titolo (diventa una vista in più); il posto si accende prima di lasciare. Fuori dalla finestra si stacca; «Rimetti nella finestra» la riporta dov'era.
+- **Disposizioni.** Nove, richiamate con Ctrl e il numero o dal titolo. Ricordano tessere, larghezze, colonne, ingrandimento, tracce visibili e schermo. Cambiarne una non la riscrive finché non dici «Salva com'è adesso». Se manca il secondo schermo le tessere rientrano. I tre momenti sono le tre di fabbrica.
+- **Colonne.** Inserti, mandate, ingresso e uscita, curve, gruppo, ritardo, note scritte: si accendono una per una, nelle tracce e nel mixer, con le stesse voci. Anche i righelli (parti, accordi, battute, minuti, tempo) e la barra del titolo.
+- **Quattro modi di muovere**: Griglia, Libero, Scorri (gli altri fanno posto), Incastra (a un punto preciso). Il guadagno si disegna sul pezzo; due pezzi che si toccano si incrociano da soli.
+- **Quanto vedi.** Semplice tiene la stessa finestra con le tessere ferme e senza colonne; Avanzata le chiude e le allarga; Pro le sposta, le stacca e le salva.
+
+## Lo spartito, come si comporta
+
+- È una **vista**, mai il modo in cui il programma parla: sta accanto a Note, Passi, Suono, e si apre su una traccia, su più tracce o su tutto il brano.
+- **Scorre**: una riga sola che va con la testina, coi numeri delle battute e gli accordi. **Pagine**: fogli veri con titolo, parti e stampa; la carta resta chiara anche di sera.
+- Sono le stesse note del rullo: scelte in uno, scelte nell'altro. Spostare una nota cambia la musica; arrotondare, scrivere dritto il dondolio, cambiare chiave o strumento cambia solo come si legge.
+- Le parti staccate (voce, chitarra, basso) si ricavano dalla partitura e la seguono. La tablatura è un tipo di rigo.
+
+## Gli accordi, come si comportano
+
+- Una riga sopra le tracce, sempre la stessa: di sola lettura nel rullo e nello spartito, si cambia nel righello.
+- **Semplice**: sei accordi della tonalità e due a sorpresa. **Pro**: si prova un accordo, si vede quali note cambierebbero in ogni traccia, poi si applica.
+- Ogni traccia dice come segue: tutto, solo il basso, no. Le note messe a mano non cambiano senza che si veda prima.
+- Riconoscere gli accordi da un suono dà una proposta da confermare; il motore non separa gli accordi di un audio qualunque.
+
 ## Le note, come si comportano
 
 - **Un rullo solo.** Semplice, Avanzata e Pro sono lo stesso disegno con righe, corsie e scritte in più o in meno (`note()` in `design/banco/diapason.js`).
@@ -262,7 +287,7 @@ Letto per questo blocco: Logic (Step Sequencer), FL Studio (Channel Rack, Graph 
 
 ## Il suono, come si comporta
 
-- **Semplice**: lo strumento da suonare, quattro manopole grandi, quattro varianti. **Pro**: Sorgente, Filtro, Volume, chi li muove, gli strati. Le quattro manopole di Semplice sono le prime quattro «Manopole grandi» di Pro: girarle muove i valori veri.
+- **Semplice**: lo strumento da suonare col suo disegno (scelto da Ivan il 22/12/2026; quelli di altri restano coi riquadri), quattro manopole grandi, quattro varianti. **Pro**: Sorgente, Filtro, Volume, chi li muove, gli strati. Le quattro manopole di Semplice sono le prime quattro «Manopole grandi» di Pro: girarle muove i valori veri.
 - **Manopole grandi**: otto, ognuna ne muove quante si vuole, con la sua corsa. Le decide chi fa il suono.
 - **Chi li muove** (onda lenta, colpo, passi, dito, caso): si trascina la mossa su una manopola e l'arco colorato attorno dice fin dove la porta. Il colore è quello della mossa. Clic sull'arco cambia la quantità, portandolo fuori si stacca.
 - **Strati**: ogni strato è una striscia sopra la tastiera, larga quanto i tasti su cui suona; accanto, con che forza entra. I bordi si trascinano.
@@ -285,8 +310,8 @@ Un blocco solo, scritto nella versione completa; Semplice e Avanzata ne mostrano
 | Pezzo legato | Il motivo ripetuto: ne cambi uno e cambiano tutti | Si propone da solo quando duplichi; si stacca con un clic | Elenco dei motivi | Legato solo nelle note, o solo nel suono |
 | Rullo | Le note, la forza, la scala | Solo le note della scala, col nome; la forza è l'intensità del colore; «A tempo» più o meno | Tutti i tasti, attrezzi, forza a steli, note delle altre tracce in trasparenza, pennelli, più pezzi insieme | A tutta altezza: trasformazioni con anteprima, probabilità, ripetizioni, espressione per nota, articolazioni, elenco eventi |
 | Passi | Ritmi a quadretti | 16 passi | 8, 16, 32 passi, forza, spostamento | Lunghezza diversa per riga, passi che muovono manopole |
-| Spartito | Leggere e stampare | — | Righi, testo, accordi, stampa | Impaginazione e parti staccate |
-| Accordi | Una traccia che guida gli altri strumenti | Otto accordi della tonalità, un tocco | Scrivere, riconoscere da un suono, sostituire | Regole per traccia: segue, segue solo il basso, no |
+| Spartito | Leggere e stampare | Si guarda e scorre col brano | Righi, testo, accordi, stampa | Impaginazione e parti staccate |
+| Accordi | Una traccia che guida gli altri strumenti | Sei accordi della tonalità e due a sorpresa, un tocco | Scrivere, riconoscere da un suono, sostituire | Regole per traccia: segue, segue solo il basso, no |
 | Musicisti | Batterista, bassista, tastierista | Stile, semplice o complesso, piano o forte | Che cosa seguono, rullate, pezzi della batteria | Si aprono come note e diventano tue |
 | Strumento | Le manopole del suono, il campionatore, i pad | Quattro manopole grandi | Tutte le manopole, affettare un giro, una manopola che ne muove molte | Strati in parallelo, modulatori, nodi |
 | Prove | Più registrazioni dello stesso punto | Gira finché canti; poi scegli la prova | Componi strisciando, voti e colori | Prove per gruppo di tracce, versioni nel pezzo |
