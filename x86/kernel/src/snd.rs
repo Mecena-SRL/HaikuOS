@@ -367,4 +367,10 @@ pub fn selftest() {
             e.detach(id);
         }
     });
+    // Le porte si chiudono da sole dopo un po' di riposo: si aspetta, i loro anelli servono alle altre prove.
+    let t = timer::now_us();
+    while timer::now_us() < t + haudio::engine::Engine::REST_US + 100_000 {
+        poll();
+        crate::apic::idle();
+    }
 }
