@@ -1122,6 +1122,14 @@ pub trait App {
     fn autosave(&mut self, _cx: &mut Ctx) -> Option<Id> {
         None
     }
+    /// Nel foglio diviso (`desk/divisa.rs`) si scrive nell'altra metà (`si`), o di nuovo qui: il cursore non si vede.
+    fn dorme(&mut self, _si: bool) {}
+    /// Il documento `f` è cambiato nell'altra metà: entra come una modifica, senza spostarsi da dove si era.
+    fn riprendi(&mut self, _fs: &Fs, _f: Id) {}
+    /// Una seconda app uguale, per l'altra metà, se non basta rifarla (quelle fuori dal kernel sono contate).
+    fn gemella(&self, _fs: &Fs, _f: Option<Id>) -> Option<alloc::boxed::Box<dyn App>> {
+        None
+    }
     /// Zona libera dell'intestazione: al massimo 3 verbi dell'app, che il sistema disegna al centro
     /// dell'intestazione con parola e segno; un clic fa come la stessa voce del ☰ (`menu`).
     fn head(&self) -> Vec<MenuItem> {

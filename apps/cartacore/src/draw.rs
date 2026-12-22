@@ -53,7 +53,7 @@ impl Carta {
         let k = chars(&self.t.fields[0]);
         let find = self.t.finding() && k > 0;
         let qui = if find && self.t.on_hit() { sel.map(|s| s.0) } else { None };
-        let cv = (self.t.focus.is_none() && !self.scrive_nota()).then(|| self.vis_of(self.t.cur));
+        let cv = (self.t.focus.is_none() && !self.t.dorme && !self.scrive_nota()).then(|| self.vis_of(self.t.cur));
         let first = self.vis_at(self.scroll);
         let mut hits = (usize::MAX, Vec::new());
         (self.scelta, self.t.sbaglio) = (None, None);

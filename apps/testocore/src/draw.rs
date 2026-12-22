@@ -770,7 +770,7 @@ impl<S: Side> Testo<S> {
                     run(o, l, (c0, c1), cx(c0), y + ty, fs, Tint::Qui);
                 }
             }
-            if self.focus.is_none() && (r, s) == cv {
+            if self.focus.is_none() && !self.dorme && (r, s) == cv {
                 let x = cx(self.cur.col).max(x0);
                 self.punto = [x, y];
                 if m.cells {
