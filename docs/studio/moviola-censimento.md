@@ -218,19 +218,19 @@ Luce, colore, sorgenti.
 |---|---|---|---|---|---|---|---|---|---|
 | Colore | Una stanza per il colore | tutto quello che serve al colore, il resto si fa da parte | Color Correction, workspace Color | Color, Color Mode | DaVinci: Color page | comune | Disposizioni | unisci | A P |
 | Colore | Luce, contrasto, temperatura | le regolazioni che servono sempre | HSL Controls | Basic Correction | iMovie: Color; Final Cut: Color Adjustments | comune | Luce e colore | tieni | S A P |
-| Colore | Ruote | ombre, mezzi toni e luci, ognuno col suo colore | Hue Offsets | Color Wheels | DaVinci: Lift, Gamma, Gain, Offset; Final Cut: Color Wheels | comune | Luce e colore | tieni | A P |
+| Colore | Ruote | ombre, mezzi toni e luci, ognuno col suo colore | Hue Offsets, tre ruote | Color Wheels; dalla 27 un comando ne muove due | DaVinci: Lift, Gamma, Gain, Offset; Final Cut: Color Wheels | comune | Luce e colore | tieni | A P |
 | Colore | Curve | piegare luce e colori punto per punto | Curves | RGB Curves, Hue Saturation | Final Cut: Color Curves; DaVinci: Curves | comune | Luce e colore | tieni | A P |
 | Colore | Solo questo colore | la pelle, il cielo, una giacca: tocchi quello e basta | correzione secondaria (Symphony) | HSL Secondary | DaVinci: Qualifier; Final Cut: Color Mask | comune | Luce e colore | tieni | A P |
 | Colore | Colore da solo | un tasto e l'immagine è bilanciata | correzione automatica | Auto | iMovie: Auto; Final Cut: Balance Color | comune | Luce e colore | tieni | S A P |
-| Colore | Uguale a quest'altra | due riprese diverse sembrano girate insieme | NaturalMatch | Color Match | iMovie: Match Color; DaVinci: Color Match, Shot Match | comune | Luce e colore | tieni | S A P |
+| Colore | Uguale a quest'altra | due riprese diverse sembrano girate insieme | NaturalMatch; Color Match, con due pipette | Color Match | iMovie: Match Color; Final Cut: Match Color, passandoci sopra; DaVinci: Color Match, Shot Match | comune | Luce e colore | tieni | S A P |
 | Colore | Mescolare i canali, tela dei colori | ritocchi da specialista | — | — | DaVinci: RGB Mixer, Color Warper | solo altri | — | fuori: più avanti: ruote, curve e nodi bastano | P |
 | Colore | Dove vale la correzione | sul pezzo, su tutta la ripresa, su un gruppo, sul film | relational grading | clip, group, sequence | DaVinci: gruppi, nodi della timeline § | comune | Luce e colore | tieni | A P |
 | Colore | Nodi | la strada che fa l'immagine: in fila, in parallelo, a strati | — | — | DaVinci: Node Editor, Fusion | solo altri | Nodi | tieni | P |
-| Stili | LUT e stili pronti | dare un sapore al film, vederlo prima di applicarlo | LUT importate, anche per lo schermo | Look, LUT | DaVinci: LUT Browser; Final Cut: Custom LUT; iMovie: filtri | comune | LUT e stili | tieni | S A P |
-| Stili | Tenere un colore riuscito | salvarlo e rimetterlo su un'altra ripresa | correzione salvata nel bin | preset | DaVinci: Gallery | comune | LUT e stili | tieni | A P |
-| Misure | Oscilloscopi | vedere luce e colore come numeri e disegni | Scopes | Scopes | DaVinci: Video Scopes; Final Cut: Video Scopes | comune | Oscilloscopi | tieni | A P |
+| Stili | LUT e stili pronti | dare un sapore al film, vederlo prima di applicarlo | LUT importate, anche per lo schermo; effetto Color LUT | Look, LUT; dalla 27 Style, più d'uno insieme | DaVinci: LUT Browser, passandoci sopra; Final Cut: Color Presets, Custom LUT; iMovie: filtri | comune | LUT e stili | tieni | S A P |
+| Stili | Tenere un colore riuscito | salvarlo e rimetterlo su un'altra ripresa | correzione salvata nel bin | Save Preset | DaVinci: Gallery | comune | LUT e stili | tieni | A P |
+| Misure | Oscilloscopi | vedere luce e colore come numeri e disegni | Al posto dell'immagine accanto | Lumetri Scopes; dalla 27 anche nell'angolo mentre muovi | DaVinci: Video Scopes, col punto sotto la freccia; Final Cut: Video Scopes, Range Check | comune | Oscilloscopi | tieni | A P |
 | Misure | Striscia dei pezzi | tutte le inquadrature in fila per confrontarle | tre monitor: prima, adesso, dopo | Clip Grid | DaVinci: Thumbnail timeline, Lightbox | comune | Confronto | tieni | A P |
-| Sorgenti | Colori di partenza e d'arrivo | camere diverse, uno spazio solo | Color Management, Source Settings | Color Management, tone mapping | DaVinci: Color Management §; Final Cut: Color Conform | comune | Progetto | tieni | s A P |
+| Sorgenti | Colori di partenza e d'arrivo | camere diverse, uno spazio solo | Color Management, Source Settings | Color Management, tone mapping | DaVinci: Color Management §; Final Cut: Camera LUT, Color Conform | comune | Progetto | tieni | s A P |
 | Sorgenti | Negativo digitale | sviluppare il file grezzo della cinepresa | Source Settings § | Source Settings § | DaVinci: Camera Raw; Final Cut: ProRes RAW | comune | Aspetto | tieni | P |
 | Sorgenti | Luce oltre il bianco (HDR) | schermi più luminosi | spazi colore HDR | HDR | DaVinci: HDR; Final Cut: HDR | comune | Progetto | fuori: più avanti, servono schermi e motore | P |
 | Sorgenti | Inquadrare la ripresa | scegliere la parte da usare di un'immagine più grande | FrameFlex | Scale, Position | iMovie: Crop; DaVinci: Sizing | comune | Visore | tieni | S A P |
@@ -411,10 +411,10 @@ Cinque regole valgono per tutti, ed è quello che tiene insieme le tre modalità
 
 | Blocco | Che cos'è | Semplice | Avanzata | Pro |
 |---|---|---|---|---|
-| Luce e colore | correggere e dare un tono | «Colore da solo», «Uguale a quest'altra», e tre cursori: luce, contrasto, calore | Ruote, curve, «solo questo colore»; vale per il pezzo, per la ripresa o per il film | Ogni strumento in una tessera; ogni correzione è un nodo |
+| Luce e colore | correggere e dare un tono | «Da solo», «Uguale a…», e tre cursori: luce, contrasto, calore | «Da solo» scrive che cosa ha fatto. Ruote col nome del colore, una curva che si tira anche dall'immagine, un colore solo, «Bianco» con un clic. Prima e Dopo divisi da una riga che si tira. Per chi vale è sempre scritto: il pezzo, la ripresa, il film | Ogni strumento in una tessera; ogni correzione è un nodo. Come in Avanzata, mentre muovi un comando lo strumento giusto compare nell'angolo dell'immagine |
 | Nodi | la strada che fa l'immagine, per colore ed effetti | Non si vedono: quello che è stato fatto in Pro è un sigillo con la sua quantità | Correzioni in fila, come fogli uno sull'altro | Il disegno intero: in fila, in parallelo, a strati, con maschere e livelli |
-| LUT e stili | un sapore già pronto | Stili in miniatura sul tuo fotogramma, con la quantità | Le tue LUT in cartelle, le preferite, i colori tenuti da parte | LUT di camera e di consegna; quale file, dove si usa |
-| Oscilloscopi | luce e colore misurati | Non ci sono: un avviso se l'immagine è bruciata | Uno, accanto alle ruote | Da uno a quattro, dove vuoi |
+| LUT e stili | un sapore già pronto | Stili in miniatura sul tuo fotogramma, con la quantità | Passandoci sopra li vedi grandi nel film, con Alt dici quanto, fino a quattro insieme. Cerca capisce parole comuni. Le tue LUT sono una cartella di miniature, un colore riuscito diventa uno stile | La camera in Log si traduce da sola, con un interruttore; la consegna ha la sua. I valori entrano nel film. In quali pezzi è usato ogni stile |
+| Oscilloscopi | luce e colore misurati | Non ci sono: un avviso se il chiaro è bruciato, con accanto «Aggiusta» | Uno, accanto alle ruote: Parata, Onda, Vettori, Istogramma. Passi sull'immagine e un cerchietto dice dove cade; passi sullo strumento e l'immagine dice chi è | Uno, due o quattro, dove vuoi. Com'era prima resta sotto, in grigio |
 
 **Gli effetti**
 
