@@ -383,6 +383,7 @@ name = "haiku-cushion"
 version = "0.2.0"
 dependencies = [
  "haiku-caps",
+ "hdraw",
 ]
 
 [[package]]
@@ -426,6 +427,8 @@ dependencies = [
  "haiku-voce",
  "haiku-wg",
  "haudio",
+ "hdraw",
+ "hvideo",
  "libc",
  "prisma",
  "sha2 0.10.9",
@@ -629,6 +632,13 @@ version = "0.1.0"
 dependencies = [
  "haiku-uac",
  "haiku-usb",
+]
+
+[[package]]
+name = "hdraw"
+version = "0.1.0"
+dependencies = [
+ "hvideo",
 ]
 
 [[package]]

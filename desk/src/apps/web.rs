@@ -1037,8 +1037,9 @@ impl Web {
             // Solo un fotogramma nuovo: il resto della pagina è già lì.
             let draw = if sig == self.sig { Pages::films } else { Pages::page };
             self.sig = sig;
-            self.shot.px.resize((d.w * d.h).max(0) as usize, 0);
-            (self.shot.w, self.shot.h) = (d.w, d.h);
+            if (self.shot.w, self.shot.h) != (d.w, d.h) {
+                self.shot = Bitmap::new(d.w, d.h, 0);
+            }
             let imgs = self.b.tab().current().map(|e| &e.images);
             let zd = z * d.w as f32 / r.w.max(1) as f32;
             draw(&mut self.pages, &mut RgbSurface::new(&mut self.shot.px, d.w, d.h), page, imgs, GRect::new(0, 0, d.w, d.h), &self.b.view(), zd, self.anim.2);
