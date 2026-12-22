@@ -97,7 +97,11 @@ impl Interp {
         match p.st {
             St::Wait => None,
             St::Ok => Some(Ok(p.v.clone())),
-            St::Err => Some(Err(p.v.clone())),
+            St::Err => {
+                let v = p.v.clone();
+                self.rejected.retain(|x| *x != o);
+                Some(Err(v))
+            }
         }
     }
     fn prom(&mut self, o: O) -> Option<&mut Prom> {

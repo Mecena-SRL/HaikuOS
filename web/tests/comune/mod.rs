@@ -39,7 +39,7 @@ pub fn open(html: &str, url: &str, ms: u32, net: &mut dyn FnMut(&str) -> Option<
     for _ in 0..=ms / 5 {
         while let Some(f) = it.next_fetch() {
             let (body, status) = net(&f.url).map_or((String::new(), 404), |b| (b, 200));
-            it.arrived(f.id, Ok(Answer { status, reason: String::new(), url: f.url, headers: vec![], body: body.into_bytes() }));
+            it.arrived(f.id, Ok(Answer { status, reason: String::new(), url: f.url, headers: vec![], body: body.into_bytes(), ..Answer::default() }));
         }
         it.turn(now);
         now += 5.0;

@@ -104,6 +104,16 @@ enum Lazy {
     Js(usize),
 }
 
+/// Una pagina, come la vede un service worker.
+#[derive(Clone)]
+pub struct Seen {
+    pub id: u32,
+    pub url: String,
+    /// È servita da un worker, ed è in vista.
+    pub ruled: bool,
+    pub shown: bool,
+}
+
 #[derive(Default)]
 pub struct Host {
     pub doc: Document,
@@ -206,11 +216,14 @@ pub struct Host {
     pub session: Option<crate::storage::Shared>,
     /// Quando si è aperta, un service worker copriva già la pagina.
     pub ruled: bool,
-    /// Il numero del service worker che gira qui; 0 = una pagina.
+    /// Il numero della pagina, diverso per ognuna, e quello del service worker che gira qui (0 = una pagina).
+    pub page: u32,
     pub worker: u32,
-    /// Lettere da spedire, col numero del worker a cui vanno, e lettere arrivate.
+    /// Per un worker: le pagine aperte del suo sito.
+    pub pages: Vec<Seen>,
+    /// Lettere da spedire e lettere arrivate, col numero di chi le riceve (0 = tutte le pagine) o di chi le manda.
     pub mail: Vec<(u32, String)>,
-    pub inbox: Vec<String>,
+    pub inbox: Vec<(u32, String)>,
     /// Un worker: non vuole aspettare che le pagine lascino quello di prima, e lo script importato che gli manca.
     pub skip: bool,
     pub missing: Option<String>,

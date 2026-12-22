@@ -436,7 +436,7 @@ class Request extends Body {
     const [b, type] = o.body !== undefined ? pack(o.body) : [none || !old ? null : old._twin(), null];
     if (type && !headers.has("content-type")) headers.set("content-type", type);
     super(b);
-    this.#r = { url, method: m, headers, mode: o.mode ?? old?.mode ?? "cors", credentials: o.credentials ?? old?.credentials ?? "same-origin", cache: o.cache ?? old?.cache ?? "default", redirect: o.redirect ?? old?.redirect ?? "follow", referrer: o.referrer ?? "about:client", referrerPolicy: o.referrerPolicy ?? "", integrity: o.integrity ?? "", keepalive: !!o.keepalive, destination: "", ...o._net };
+    this.#r = { url, method: m, headers, mode: o.mode ?? old?.mode ?? "cors", credentials: o.credentials ?? old?.credentials ?? "same-origin", cache: o.cache ?? old?.cache ?? "default", redirect: o.redirect ?? old?.redirect ?? "follow", referrer: o.referrer ?? old?.referrer ?? "about:client", referrerPolicy: o.referrerPolicy ?? "", integrity: o.integrity ?? "", keepalive: !!o.keepalive, destination: "", ...o._net };
     this.#signal = o.signal !== undefined ? o.signal : old?.signal;
   }
   static {
@@ -494,8 +494,8 @@ $.answer = (status, statusText, url, h, b, more = {}) => {
 };
 /** Una risposta di un altro sito che non ha dato il permesso: la pagina può mostrarla o salvarla, non leggerla. */
 $.sealed = (v) => new Response(null, { _net: { status: 0, type: "opaque", real: v } });
-/** Codice, motivo, indirizzo, intestazioni e byte veri, per chi la salva o la passa. */
-$.whole = async (r) => real(r) ?? [r.status, r.statusText, r.url, flat(r.headers), await r.bytes()];
+/** Codice, motivo, indirizzo, intestazioni, byte veri, rimandi e tipo, per chi la salva o la passa. */
+$.whole = async (r) => [...(real(r) ?? [r.status, r.statusText, r.url, flat(r.headers), await r.bytes()]), r.redirected, r.type === "default" ? "" : r.type];
 
 const fetch = async (input, init) => {
   const r = new Request(input, init), signal = init?.signal ?? (input instanceof Request ? input.signal : null);
@@ -503,19 +503,19 @@ const fetch = async (input, init) => {
   const body = r.method === "GET" || r.method === "HEAD" ? null : await r.bytes(), cors = r.mode !== "no-cors", other = $.originOf(r.url) !== location.origin;
   if (other && r.mode === "same-origin") throw new T("Failed to fetch");
   const h = flat(r.headers);
-  if (/^(no-store|no-cache|reload)$/.test(r.cache)) h.push("x-hk-fresh", "1");
+  if (/^(no-store|no-cache|reload)$/.test(r.cache)) h.push("x-hk-fresh", r.cache);
   return new P((ok, no) => {
     const stop = () => {
       $.abort(id);
       no(signal.reason);
     };
-    const id = $.send(r.method, r.url, h, body, cors, r.credentials === "include", (why, status, text, url, headers, bytes) => {
+    const id = $.send(r.method, r.url, h, body, cors, r.credentials === "include", (why, status, text, url, headers, bytes, moved, kind) => {
       signal?.removeEventListener("abort", stop);
       if (why !== null) return no(new T("Failed to fetch"));
-      if (other && !cors) return ok($.sealed([status, text, url, headers, bytes]));
-      const moved = url.split("#")[0] !== r.url.split("#")[0];
+      if (kind ? kind === "opaque" : other && !cors) return ok($.sealed([status, text, url, headers, bytes]));
       if (moved && r.redirect === "error") return no(new T("Failed to fetch"));
-      ok($.answer(status, text, url, headers, [101, 204, 205, 304].includes(status) ? null : bytes, { type: other ? "cors" : "basic", redirected: moved }));
+      if (moved && r.redirect === "manual") return ok(new Response(null, { _net: { status: 0, type: "opaqueredirect", url: r.url } }));
+      ok($.answer(status, text, url, headers, [101, 204, 205, 304].includes(status) ? null : bytes, { type: kind || (other ? "cors" : "basic"), redirected: moved }));
     });
     signal?.addEventListener("abort", stop);
   });

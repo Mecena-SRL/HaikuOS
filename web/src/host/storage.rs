@@ -162,7 +162,8 @@ pub static TOOLS: &[Def] = &[
         Ok(it.new_array(v))
     }),
     // un worker nuovo: indirizzo dello script, ambito, testo, e se è un modulo. Torna l'ambito
-    Def("workerAdd", 4, |it, _, a| {
+    // indirizzo, ambito, testo, è un modulo, cartella permessa, è cambiato qualcosa che importa
+    Def("workerAdd", 6, |it, _, a| {
         let (s, url, text) = (store(it)?, it.arg_str(a, 0)?, it.arg_str(a, 2)?);
         let own = it.host.origin();
         let script = Url::parse(url.as_str()).ok().filter(|u| u.origin() == own && secure_origin(&own));
@@ -170,17 +171,13 @@ pub static TOOLS: &[Def] = &[
         if text.units() > MAX_WORKER {
             return it.dom_error("SecurityError", "Failed to register a ServiceWorker: The script is too large.");
         }
-        // vale solo per gli indirizzi sotto la cartella dello script
-        let path = script.path();
-        let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-        let scope = match arg(a, 1) {
-            Value::Undef => Some(dir.to_string()),
-            v => { let v = it.to_str(v)?; it.host.resolve(v.as_str()).filter(|u| u.origin() == own).map(|u| u.path()) }
-        };
-        let Some(scope) = scope.filter(|s| s.starts_with(dir)) else { return it.dom_error("SecurityError", "Failed to register a ServiceWorker: The path of the provided scope is not under the max scope allowed.") };
+        // vale solo per gli indirizzi sotto la cartella dello script, o sotto quella che dice il server
+        let dir = script.join(it.arg_str(a, 4)?.as_str()).map_or(String::new(), |u| u.path());
+        let scope = Url::parse(it.arg_str(a, 1)?.as_str()).ok().filter(|u| u.origin() == own).map(|u| u.path());
+        let Some(scope) = scope.filter(|s| s.starts_with(&dir)) else { return it.dom_error("SecurityError", "Failed to register a ServiceWorker: The path of the provided scope is not under the max scope allowed.") };
         // quello che risponde adesso resta finché il nuovo non è pronto
         let mut o = s.borrow_mut();
-        if !o.workers.iter().any(|w| w.scope == scope && w.script == text.as_str() && w.url == url.as_str()) {
+        if truthy(arg(a, 5)) || !o.workers.iter().any(|w| w.scope == scope && w.script == text.as_str() && w.url == url.as_str()) {
             o.workers.retain(|w| w.scope != scope || w.state == ACTIVE);
             o.enrol(Worker { scope: scope.clone(), script: text.as_str().into(), url: url.as_str().into(), module: truthy(arg(a, 3)), ..Worker::default() });
         }
@@ -193,6 +190,12 @@ pub static TOOLS: &[Def] = &[
         o.workers.retain(|w| w.scope != scope.as_str());
         Ok((o.workers.len() != had).into())
     }),
+    // gli script che un worker importa: indirizzo e testo
+    Def("workerParts", 1, |it, _, a| {
+        let (s, n) = (store(it)?, it.to_num(arg(a, 0))?);
+        let v = s.borrow().workers.iter().filter(|w| w.id as f64 == n).flat_map(|w| &w.imports).flat_map(|i| [Value::from(&*i.0), Value::from(&*i.1)]).collect();
+        Ok(it.new_array(v))
+    }),
     // ogni worker: numero, ambito, indirizzo, stato, e se è un modulo
     Def("workersNow", 0, |it, _, _| {
         let s = store(it)?;
@@ -200,7 +203,12 @@ pub static TOOLS: &[Def] = &[
         Ok(it.new_array(v))
     }),
     Def("controlled", 0, |it, _, _| Ok(it.host.ruled.into())),
-    // posta: dalla pagina a un worker (il suo numero), o da un worker alle pagine
+    // le pagine aperte del sito, per un worker: numero, indirizzo, se le serve un worker, se sono in vista
+    Def("pages", 0, |it, _, _| {
+        let v = it.host.pages.iter().flat_map(|p| [Value::Int(p.id as i32), Value::from(&*p.url), p.ruled.into(), p.shown.into()]).collect();
+        Ok(it.new_array(v))
+    }),
+    // posta: dalla pagina a un worker, o da un worker a una pagina (il numero di chi la riceve)
     Def("mail", 2, |it, _, a| { let (n, s) = (it.to_num(arg(a, 0))?, it.arg_str(a, 1)?); it.host.mail.push((n as u32, s.as_str().into())); Ok(Value::Undef) }),
     // dentro un worker: chi è, non vuole aspettare, gli script che importa
     Def("me", 0, |it, _, _| Ok(Value::Int(it.host.worker as i32))),

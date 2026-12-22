@@ -10,13 +10,16 @@ use web::http::{Client, Connector, HttpError, Stream};
 use web::layout::ApproxMeasure;
 
 struct Net(Rc<Cell<bool>>);
-struct Tcp(TcpStream);
+struct Tcp(TcpStream, Rc<Cell<bool>>);
 
 fn bad(e: std::io::Error) -> HttpError {
     HttpError::Transport(e.to_string())
 }
 impl Stream for Tcp {
     fn write_all(&mut self, b: &[u8]) -> Result<(), HttpError> {
+        if self.1.get() {
+            return Err(HttpError::Transport("rete spenta".into()));
+        }
         self.0.write_all(b).map_err(bad)
     }
     fn read(&mut self, b: &mut [u8]) -> Result<usize, HttpError> {
@@ -28,7 +31,7 @@ impl Connector for Net {
         if self.0.get() {
             return Err(HttpError::Transport("rete spenta".into()));
         }
-        Ok(Box::new(Tcp(TcpStream::connect((host, port)).map_err(bad)?)))
+        Ok(Box::new(Tcp(TcpStream::connect((host, port)).map_err(bad)?, self.0.clone())))
     }
 }
 

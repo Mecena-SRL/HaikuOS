@@ -89,6 +89,8 @@ class ServiceWorker extends EventTarget {
   }
 }
 ons(ServiceWorker.prototype, "statechange error");
+/** Il worker che risponde alla pagina è cambiato, o ce n'è uno. */
+let told;
 class ServiceWorkerRegistration extends EventTarget {
   installing = null;
   waiting = null;
@@ -107,23 +109,31 @@ class ServiceWorkerRegistration extends EventTarget {
   get updateViaCache() {
     return "imports";
   }
+  /** Un gradino: il posto di chi non serve più resta suo finché l'ha saputo. */
   #step(w, state, quiet) {
-    for (const k of ["installing", "waiting", "active"]) if (this[k] === w) this[k] = null;
+    if (w.state === "redundant" || (state !== "redundant" && STEPS.indexOf(state) !== STEPS.indexOf(w.state) + 1)) return;
+    const leave = () => {
+      for (const k of ["installing", "waiting", "active"]) if (this[k] === w) this[k] = null;
+    };
+    if (state !== "redundant") leave();
     const place = { installing: "installing", installed: "waiting", activating: "active", activated: "active" }[state];
     if (place) this[place] = w;
     w.state = state;
-    if (!quiet) emit(w, "Event", "statechange", null, 0);
+    if (quiet) return;
+    emit(w, "Event", "statechange", null, 0);
+    if (place === "active") told();
+    else if (!place) leave();
   }
-  /** Passa allo stato vero, un gradino alla volta; `quiet` = era già così quando si è guardato. */
+  /** Passa allo stato vero, un gradino per giro; `quiet` = era già così quando si è guardato. */
   _look(quiet) {
-    const mine = now().filter((w) => w.scope === this.#scope);
-    for (const w of [this.installing, this.waiting, this.active]) if (w && !mine.some((m) => made.get(m.id) === w)) this.#step(w, "redundant");
+    const mine = now().filter((w) => w.scope === this.#scope), go = quiet ? (f) => f() : task;
+    for (const w of [this.installing, this.waiting, this.active]) if (w && !mine.some((m) => made.get(m.id) === w)) go(() => this.#step(w, "redundant"));
     for (const m of mine) {
       let w = made.get(m.id);
       const fresh = !w;
       if (fresh) this.#step((w = new ServiceWorker(m.id, m.url)), "installing", true);
       if (fresh && !quiet) task(emit, this, "Event", "updatefound", null, 0);
-      for (let i = STEPS.indexOf(w.state) + 1; i <= [0, 3, 1][m.state]; i++) this.#step(w, STEPS[i], quiet);
+      for (let i = 1; i <= [0, 3, 1][m.state]; i++) go(() => this.#step(w, STEPS[i], quiet));
     }
   }
   async unregister() {
@@ -131,11 +141,13 @@ class ServiceWorkerRegistration extends EventTarget {
     this._look();
     return r;
   }
-  /** Rilegge lo script: se è cambiato, il nuovo si installa accanto a quello che risponde adesso. */
+  /** Rilegge gli script: se sono cambiati, il nuovo si installa accanto a quello che risponde adesso. */
   async update() {
-    const w = now().find((w) => w.scope === this.#scope);
-    if (w) await add(w.url, this.#scope, w.module);
-    return this;
+    const w = now().findLast((w) => w.scope === this.#scope), v = $.workerParts(w?.id ?? 0);
+    if (!w) throw new T("Failed to update a ServiceWorker: the registration was removed.");
+    let old = false;
+    for (let i = 0; i < v.length && !old; i += 2) old = await script(v[i]).then((r) => r.ok && r.text()).then((t) => t !== false && t !== v[i + 1]);
+    return add(w.url, this.scope, w.module, old);
   }
   async showNotification() {
     throw new T("No notification permission has been granted for this origin.");
@@ -148,11 +160,12 @@ ons(ServiceWorkerRegistration.prototype, "updatefound");
 const of = (scope, quiet) => known.get(scope) ?? new ServiceWorkerRegistration(scope, quiet);
 /** Il worker che copre un indirizzo: quello con l'ambito più lungo. */
 const cover = (path) => now().map((w) => w.scope).filter((s) => path.startsWith(s)).sort((a, b) => b.length - a.length)[0];
-const add = async (u, scope, module) => {
-  const r = await fetch(u, { cache: "no-cache", headers: { "x-hk-bypass": "1", "service-worker": "script" } });
-  if (!r.ok) throw new T(`Failed to register a ServiceWorker for scope ('${scope ?? "./"}') with script ('${u}'): A bad HTTP response code (${r.status}) was received when fetching the script.`);
+const script = (u) => fetch(u, { cache: "no-cache", headers: { "x-hk-bypass": "1", "service-worker": "script" } });
+const add = async (u, scope, module, force) => {
+  const r = await script(u);
+  if (!r.ok) throw new T(`Failed to register a ServiceWorker for scope ('${scope}') with script ('${u}'): A bad HTTP response code (${r.status}) was received when fetching the script.`);
   if (!/javascript|ecmascript/.test(r.headers.get("content-type") ?? "")) throw new DOMException(`Failed to register a ServiceWorker: The script has an unsupported MIME type ('${r.headers.get("content-type")}').`, "SecurityError");
-  const reg = of($.workerAdd(u, scope, await r.text(), module));
+  const reg = of($.workerAdd(u, scope, await r.text(), module, r.headers.get("service-worker-allowed") ?? ".", force));
   reg._look();
   return reg;
 };
@@ -163,7 +176,10 @@ class ServiceWorkerContainer extends EventTarget {
     super();
     for (const w of now()) of(w.scope, true);
     this.#was = this.controller;
-    this.#told();
+    task(() => this.#told());
+  }
+  static {
+    told = () => $.workers.#told();
   }
   get controller() {
     const s = cover(location.pathname);
@@ -173,35 +189,40 @@ class ServiceWorkerContainer extends EventTarget {
     return this.#ready.promise;
   }
   async register(src, o) {
-    const u = $.resolve(`${src}`);
+    const u = $.resolve(`${src}`), scope = o?.scope === undefined ? new URL(".", u).href : $.resolve(`${o.scope}`), module = o?.type === "module";
     if ($.originOf(u) !== location.origin) throw new DOMException(`Failed to register a ServiceWorker: The origin of the provided scriptURL ('${$.originOf(u)}') does not match the current origin ('${location.origin}').`, "SecurityError");
-    return add(u, o?.scope === undefined ? undefined : `${o.scope}`, o?.type === "module");
+    // già registrato: se è cambiato lo si scopre aprendo le pagine
+    const w = now().findLast((w) => w.scope === new URL(scope).pathname);
+    return w?.url === u && w.module === module ? of(w.scope) : add(u, scope, module);
   }
   async getRegistration(u = "") {
+    await new P((r) => task(r));
     const s = cover(new URL(u, document.baseURI).pathname);
     return s === undefined ? undefined : of(s);
   }
   async getRegistrations() {
-    return [...new Set(now().map((w) => w.scope))].map(of);
+    await new P((r) => task(r));
+    return [...new Set(now().map((w) => w.scope))].map((s) => of(s));
   }
   startMessages() {}
   #told() {
     const s = cover(location.pathname);
     if (s !== undefined && of(s).active) this.#ready.resolve(of(s));
+    if (this.controller === this.#was) return;
+    this.#was = this.controller;
+    emit(this, "Event", "controllerchange", null, 0);
   }
-  /** Una lettera: `s` = qualche worker ha cambiato stato, `c` = uno ha preso le pagine, se no viene da lui. */
-  _mail(text) {
+  /** Una lettera del worker `id`: `s` = ha cambiato stato, `c` = ha preso le pagine. */
+  _mail(id, text) {
     for (const s of new Set([...known.keys(), ...now().map((w) => w.scope)])) of(s)._look();
-    this.#told();
-    if (this.controller !== this.#was) {
-      this.#was = this.controller;
-      emit(this, "Event", "controllerchange", null, 0);
-    }
-    if (text.length < 2) return;
-    const { g } = JSON.parse(text);
-    if (g) return void (location.href = g);
-    const m = unseal(text, (t) => $.mail(now().find((w) => w.state === 1)?.id ?? 0, t));
-    if (m) emit(this, "MessageEvent", "message", { ...m, origin: location.origin, source: this.controller, lastEventId: "" }, 0);
+    task(() => {
+      told();
+      if (text.length < 2) return;
+      const { g } = JSON.parse(text);
+      if (g) return void (location.href = g);
+      const m = unseal(text, (t) => $.mail(id, t));
+      if (m) emit(this, "MessageEvent", "message", { ...m, origin: location.origin, source: made.get(id) ?? null, lastEventId: "" }, 0);
+    });
   }
 }
 ons(ServiceWorkerContainer.prototype, "controllerchange message messageerror");
@@ -209,6 +230,12 @@ const caches = new CacheStorage(), me = $.me();
 give({ Cache, CacheStorage, ServiceWorker, ServiceWorkerRegistration, ServiceWorkerContainer, caches });
 if (!me) $.workers = new ServiceWorkerContainer();
 $.mine = () => of(now().find((w) => w.id === me)?.scope ?? "/", true);
+/** Il worker che gira qui serve questo indirizzo? */
+$.covers = (u) => now().find((w) => w.id === me)?.scope === cover(new URL(u).pathname);
 
-return { mail: (text) => $.workers?._mail(text) };
+return {
+  mail: (id, text) => $.workers?._mail(id, text),
+  /** La pagina è pronta: chi la serve controlla se è cambiato. */
+  renew: () => setTimeout(() => of(cover(location.pathname) ?? "/", true).update().catch(() => {}), 1000),
+};
 })

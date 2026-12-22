@@ -29,6 +29,15 @@ impl Fetch {
     pub fn get(url: &str, sort: Sort) -> Self {
         Self { id: 0, url: url.into(), method: "GET".into(), headers: Vec::new(), body: Vec::new(), sort, cors: false, creds: true }
     }
+    /// La stessa richiesta dopo un rimando con codice `status`.
+    pub fn follow(&mut self, status: u16, to: &Url) {
+        self.url = to.as_string();
+        if status == 303 && self.method != "HEAD" || status < 303 && self.method == "POST" {
+            self.method = "GET".into();
+            self.body.clear();
+            self.headers.retain(|h| !h.0.to_ascii_lowercase().starts_with("content-"));
+        }
+    }
 }
 #[derive(Default)]
 pub struct Answer {
@@ -38,10 +47,22 @@ pub struct Answer {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Ci si è arrivati con un rimando.
+    pub moved: bool,
+    /// `Response.type`, se la risposta viene da un service worker e ne ha già uno.
+    pub kind: String,
 }
 impl Answer {
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
+    }
+    /// Dove rimanda, se rimanda altrove.
+    pub fn next(&self) -> Option<Url> {
+        let to = self.header("location");
+        if !matches!(self.status, 301 | 302 | 303 | 307 | 308) || to.is_empty() {
+            return None;
+        }
+        Url::parse(&self.url).ok()?.join(to).ok()
     }
     pub fn header(&self, name: &str) -> &str {
         self.headers.iter().find(|h| h.0.eq_ignore_ascii_case(name)).map_or("", |h| &h.1)
@@ -242,7 +263,7 @@ impl Host {
             return None;
         };
         let headers = alloc::vec![("content-type".to_string(), kind), ("content-length".to_string(), body.len().to_string())];
-        Some(Ok(Answer { status: 200, reason: "OK".into(), url: url.into(), headers, body }))
+        Some(Ok(Answer { status: 200, reason: "OK".into(), url: url.into(), headers, body, ..Answer::default() }))
     }
 }
 
@@ -293,14 +314,13 @@ impl Interp {
                         let h = self.new_array(h);
                         self.hold(&h);
                         let b = self.new_view(typed::U8, a.body);
-                        alloc::vec![Value::Null, Value::Int(a.status as i32), a.reason.into(), a.url.into(), h, b]
+                        alloc::vec![Value::Null, Value::Int(a.status as i32), a.reason.into(), a.url.into(), h, b, a.moved.into(), a.kind.into()]
                     }
                 };
                 args.iter().for_each(|v| self.hold(v));
                 if let Err(e) = self.call(&f.into(), &Value::Undef, &args) {
                     self.report(&e);
                 }
-                self.rest();
             }
             What::Script(n) => {
                 let text = good.filter(|a| a.body.len() <= MAX_SCRIPT && !a.header("content-type").starts_with("text/html")).map(|a| a.text());
@@ -357,6 +377,7 @@ impl Interp {
                 self.media_in(n, &u, body);
             }
         }
+        self.rest();
         self.temps.truncate(base);
     }
 
@@ -522,6 +543,9 @@ impl Interp {
                 self.tell_page("Event", "load", 0);
                 self.tell_page("PageTransitionEvent", "pageshow", 0);
                 self.first_target();
+                if self.host.ruled {
+                    drop(self.js(super::window::JS_STORAGE, "renew", &Value::Undef, &[]));
+                }
             }
             _ => return false,
         }

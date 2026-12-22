@@ -3,7 +3,6 @@
 "use strict";
 for (const i of [0, 1, 3]) $.use(i);
 const { give, ons, read, letter, unseal, Promise: P, DOMException } = $, W = globalThis;
-const mail = (text) => $.mail(0, text);
 
 let left, reply;
 class ExtendableEvent extends Event {
@@ -42,37 +41,47 @@ class ExtendableMessageEvent extends ExtendableEvent {
 
 // ── Le pagine ───────────────────────────────────────────────────────────────────────────────────
 
-/** L'indirizzo della pagina che ci ha parlato per ultima: le altre dello stesso sito ricevono le stesse lettere. */
-let page = "";
 class Client {
+  constructor(id, url) {
+    read(this, { id: `${id}`, url, type: "window", frameType: "top-level" });
+  }
   postMessage(data, o) {
+    const mail = (text) => $.mail(+this.id, text);
     mail(letter(data, o, mail));
   }
 }
-read(Client.prototype, { id: "1", type: "window", frameType: "top-level", url: () => page });
 class WindowClient extends Client {
+  constructor(id, url, shown) {
+    super(id, url);
+    read(this, { focused: shown, visibilityState: shown ? "visible" : "hidden" });
+  }
   async focus() {
     return this;
   }
   async navigate(url) {
-    mail(JSON.stringify({ g: $.resolve(`${url}`) }));
+    $.mail(+this.id, JSON.stringify({ g: $.resolve(`${url}`) }));
     return this;
   }
 }
-read(WindowClient.prototype, { focused: true, visibilityState: "visible" });
-const client = new WindowClient();
+/** Le pagine aperte; `all` = anche quelle che nessuno serve. */
+const open = (all) => {
+  const v = $.pages(), r = [];
+  for (let i = 0; i < v.length; i += 4) if (all || (v[i + 2] && $.covers(v[i + 1]))) r.push(new WindowClient(v[i], v[i + 1], v[i + 3]));
+  return r;
+};
+const client = (id) => open(true).find((c) => c.id === `${id}`);
 class Clients {
   async get(id) {
-    return id === client.id && page ? client : undefined;
+    return client(id);
   }
-  async matchAll() {
-    return page ? [client] : [];
+  async matchAll(o) {
+    return /^(window|all)$/.test(o?.type ?? "window") ? open(o?.includeUncontrolled) : [];
   }
   async openWindow() {
     return null;
   }
   async claim() {
-    mail("c");
+    $.mail(0, "c");
   }
 }
 
@@ -103,21 +112,20 @@ return {
   swInstall: () => run(new ExtendableEvent("install")),
   swActivate: () => run(new ExtendableEvent("activate")),
   async swLetter(from, text) {
-    page = from;
-    const m = unseal(text, mail);
-    if (m) await run(new ExtendableMessageEvent("message", { ...m, source: client, origin: location.origin }));
+    const m = unseal(text, (t) => $.mail(from, t));
+    if (m) await run(new ExtendableMessageEvent("message", { ...m, source: client(from), origin: location.origin }));
   },
   async swFetch(from, method, url, h, body, mode, destination, credentials) {
-    page = from;
     const headers = new Headers();
     for (let i = 0; i < h.length; i += 2) headers.append(h[i], h[i + 1]);
-    const e = new FetchEvent("fetch", { request: new Request(url, { method, headers, body, credentials, _net: { mode, destination } }), clientId: mode === "navigate" ? "" : client.id, resultingClientId: mode === "navigate" ? client.id : "", cancelable: true });
+    const cache = headers.get("x-hk-fresh") ?? "default", referrer = (mode !== "navigate" && client(from)?.url) || "about:client";
+    headers.delete("x-hk-fresh");
+    const e = new FetchEvent("fetch", { request: new Request(url, { method, headers, body, credentials, cache, referrer, _net: { mode, destination } }), clientId: mode === "navigate" ? "" : `${from}`, resultingClientId: mode === "navigate" ? `${from}` : "", cancelable: true });
     dispatchEvent(e);
     left(e).catch(() => {});
     const r = await reply(e);
-    if (r === null) return null;
-    if (!(r instanceof Response) || r.type === "error") throw new TypeError("Failed to fetch");
-    return $.whole(r);
+    // `false` = la richiesta fallisce: senza rete, o una risposta sigillata a chi vuole leggerla
+    return r === null ? null : r instanceof Response && r.type !== "error" && (r.type !== "opaque" || mode === "no-cors") && !r.bodyUsed && $.whole(r);
   },
 };
 })

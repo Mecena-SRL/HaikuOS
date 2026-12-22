@@ -94,8 +94,8 @@ fn main() {
                 asked += 1;
                 let p = f.url.strip_prefix("http://prova.test/").map(|p| dir.join(p.split(['?', '#']).next().unwrap()));
                 let r = p.ok_or("rete chiusa".to_string()).map(|p| match std::fs::read(&p) {
-                    Ok(body) => Answer { status: 200, reason: "OK".into(), url: f.url.clone(), headers: vec![("content-type".into(), kind(&f.url).into())], body },
-                    Err(_) => Answer { status: 404, reason: "Not Found".into(), url: f.url.clone(), headers: vec![], body: b"manca".to_vec() },
+                    Ok(body) => Answer { status: 200, reason: "OK".into(), url: f.url.clone(), headers: vec![("content-type".into(), kind(&f.url).into())], body, ..Answer::default() },
+                    Err(_) => Answer { status: 404, reason: "Not Found".into(), url: f.url.clone(), headers: vec![], body: b"manca".to_vec(), ..Answer::default() },
                 });
                 if var("RETE").is_some() {
                     eprintln!("{} {} {}", f.method, f.url, r.as_ref().map_or(0, |r| r.status));

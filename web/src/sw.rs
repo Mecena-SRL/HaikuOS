@@ -4,6 +4,7 @@
 //! (salvare in cache la versione nuova) va avanti un passo alla volta con [`Workers::turn`].
 use crate::adblock::Kind as Sort;
 use crate::host::net::{Answer, Fetch};
+use crate::host::Seen;
 use crate::js::value::O;
 use crate::js::{Interp, Value};
 use crate::storage::{Shared, ACTIVE, NEW, WAITING};
@@ -18,6 +19,10 @@ use core::mem::take;
 pub trait Port {
     fn blank(&mut self) -> Box<Interp>;
     fn send(&mut self, from: &Url, f: Fetch) -> Result<Answer, String>;
+    /// L'ora, in millisecondi dal 1970.
+    fn now(&self) -> f64;
+    /// Le pagine aperte di un'origine.
+    fn pages(&self, store: &Shared) -> Vec<Seen>;
 }
 
 /// Un worker acceso.
@@ -38,11 +43,19 @@ const CALLS: usize = 200;
 const WAIT: f64 = 30_000.0;
 const TRIES: usize = 60;
 
+/// Una lettera per le pagine di un'origine: chi scrive, a chi (0 = tutte), e il testo: `s` = ha cambiato stato, `c` = prende
+/// le pagine aperte, se no quello che riceve chi ascolta.
+pub struct Letter {
+    pub store: Shared,
+    pub from: u32,
+    pub to: u32,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct Workers {
     awake: Vec<Awake>,
-    /// Lettere per le pagine di un'origine: `s` = qualcuno ha cambiato stato, `c` = un worker prende le pagine aperte.
-    post: Vec<(Shared, String)>,
+    post: Vec<Letter>,
     /// La console dei worker.
     pub log: Vec<String>,
 }
@@ -138,7 +151,9 @@ impl Workers {
     fn event<T>(&mut self, port: &mut impl Port, store: &Shared, id: u32, name: &str, args: impl FnOnce(&mut Interp) -> Vec<Value>, out: impl FnOnce(&mut Interp, Value) -> T) -> Option<T> {
         let mut a = self.light(port, store, id)?;
         let base = a.it.temps.len();
+        a.it.set_clock(port.now());
         a.it.fresh();
+        a.it.host.pages = port.pages(store);
         let v = args(&mut a.it);
         let r = a.it.worker_event(name, &v).and_then(|p| a.drive(port, p)).map(|v| out(&mut a.it, v));
         a.it.temps.truncate(base);
@@ -155,7 +170,7 @@ impl Workers {
     /// Posta e console di un worker.
     fn gather(&mut self, a: &mut Awake) {
         self.log.append(&mut a.it.log);
-        self.post.extend(take(&mut a.it.host.mail).into_iter().map(|m| (a.store.clone(), m.1)));
+        self.post.extend(take(&mut a.it.host.mail).into_iter().map(|(to, text)| Letter { store: a.store.clone(), from: a.id, to, text }));
     }
     /// Un giro dei worker di un'origine: i nuovi si installano, quello che aspettava prende il posto del vecchio quando
     /// nessuna pagina lo usa più (`used`) o se non vuole aspettare, e chi ha del lavoro rimasto fa un passo.
@@ -168,7 +183,7 @@ impl Workers {
                 store.borrow_mut().workers.retain(|w| w.id != id);
                 self.awake.retain(|a| !a.is(store, id));
             }
-            self.post.push((store.clone(), "s".into()));
+            self.post.push(Letter { store: store.clone(), from: id, to: 0, text: "s".into() });
         }
         for (id, scope) in list(WAITING) {
             let old: Vec<u32> = store.borrow().workers.iter().filter(|w| w.scope == scope && w.state == ACTIVE).map(|w| w.id).collect();
@@ -177,7 +192,7 @@ impl Workers {
                 let v = &mut store.borrow_mut().workers;
                 v.retain(|w| !old.contains(&w.id));
                 v.iter_mut().filter(|w| w.id == id).for_each(|w| w.state = ACTIVE);
-                self.post.push((store.clone(), "s".into()));
+                self.post.push(Letter { store: store.clone(), from: id, to: 0, text: "s".into() });
             } else {
                 continue;
             }
@@ -189,7 +204,9 @@ impl Workers {
                 return true;
             }
             let base = a.it.temps.len();
+            a.it.set_clock(port.now());
             a.it.fresh();
+            a.it.host.pages = port.pages(store);
             let next = a.it.next_fetch();
             let busy = next.is_some();
             if let Some(f) = next {
@@ -207,30 +224,33 @@ impl Workers {
         self.awake = all;
     }
     /// Chiede al worker di una pagina (o, per aprirne una, a quello che copre l'indirizzo) di rispondere; `None` = non
-    /// c'è, o lascia fare alla rete.
-    pub fn fetch(&mut self, port: &mut impl Port, store: &Shared, page: &Url, f: &Fetch) -> Option<Result<Answer, String>> {
+    /// c'è, o lascia fare alla rete. `from` = il numero della pagina.
+    pub fn fetch(&mut self, port: &mut impl Port, store: &Shared, page: &Url, from: u32, f: &Fetch) -> Option<Result<Answer, String>> {
         let id = store.borrow().worker_for(&page.path())?.id;
-        let from = page.as_string();
         let mut asked = false;
-        let r = self.event(port, store, id, "swFetch", |it| it.worker_request(&from, f), |it, v| {
+        let r = self.event(port, store, id, "swFetch", |it| {
             asked = true;
-            it.worker_answer(&v)
-        });
+            it.worker_request(from, f)
+        }, |it, v| if let Value::Null = v { None } else { Some(it.worker_answer(&v)) });
         match r {
             Some(None) => None,
-            Some(Some(a)) => Some(Ok(a)),
+            Some(Some(Some(mut a))) => {
+                if a.url.is_empty() {
+                    a.url = f.url.clone();
+                }
+                Some(Ok(a))
+            }
             // non si è acceso: come se non ci fosse
-            None if !asked && !self.awake.iter().any(|a| a.is(store, id)) => None,
-            None => Some(Err("Failed to fetch".to_string())),
+            None if !asked => None,
+            _ => Some(Err("Failed to fetch".to_string())),
         }
     }
     /// Una lettera di una pagina.
-    pub fn letter(&mut self, port: &mut impl Port, store: &Shared, id: u32, page: &Url, text: &str) {
-        let from = page.as_string();
-        self.event(port, store, id, "swLetter", |_| alloc::vec![from.into(), text.into()], |_, _| ());
+    pub fn letter(&mut self, port: &mut impl Port, store: &Shared, id: u32, from: u32, text: &str) {
+        self.event(port, store, id, "swLetter", |_| alloc::vec![Value::Int(from as i32), text.into()], |_, _| ());
     }
     /// Le lettere per le pagine.
-    pub fn taken(&mut self) -> Vec<(Shared, String)> {
+    pub fn taken(&mut self) -> Vec<Letter> {
         take(&mut self.post)
     }
 }

@@ -135,9 +135,9 @@ impl Interp {
             it.tell(n, "change", BUBBLES);
         });
     }
-    /// Una lettera di un service worker.
-    pub fn letter(&mut self, text: &str) {
-        self.outside(|it| it.said(window::JS_STORAGE, "mail", &[text.into()]));
+    /// Una lettera di un service worker, col suo numero.
+    pub fn letter(&mut self, id: u32, text: &str) {
+        self.outside(|it| it.said(window::JS_STORAGE, "mail", &[Value::Int(id as i32), text.into()]));
     }
 
     // ── Dentro un worker ──────────────────────────────────────────────────────────────────
@@ -147,6 +147,8 @@ impl Interp {
         let url = self.host.url.clone();
         if module {
             let p = self.module_run(&url, Some(script));
+            // com'è finita lo dice chi la porta in fondo
+            self.promise_state(p);
             self.ask_modules();
             self.rest();
             return Some(p);
@@ -163,12 +165,13 @@ impl Interp {
     /// Manda un evento al worker; torna la promessa che aspetta chi ascolta.
     pub fn worker_event(&mut self, name: &str, args: &[Value]) -> Option<O> {
         args.iter().for_each(|v| self.hold(v));
-        let r = self.js(window::JS_WORKER, name, &Value::Undef, args);
+        let p = self.js(window::JS_WORKER, name, &Value::Undef, args).ok()?.obj()?;
+        self.promise_state(p);
         self.rest();
-        r.ok()?.obj()
+        Some(p)
     }
     /// Gli argomenti di `swFetch`: la richiesta di una pagina.
-    pub fn worker_request(&mut self, page: &str, f: &net::Fetch) -> Vec<Value> {
+    pub fn worker_request(&mut self, page: u32, f: &net::Fetch) -> Vec<Value> {
         use crate::adblock::Kind as Sort;
         let h = f.headers.iter().flat_map(|h| [Value::from(&*h.0), Value::from(&*h.1)]).collect();
         let h = self.new_array(h);
@@ -186,15 +189,15 @@ impl Interp {
                 _ => "",
             }),
         };
-        alloc::vec![page.into(), f.method.as_str().into(), f.url.as_str().into(), h, b, mode.into(), dest.into(), if f.creds { "include" } else { "same-origin" }.into()]
+        alloc::vec![Value::Int(page as i32), f.method.as_str().into(), f.url.as_str().into(), h, b, mode.into(), dest.into(), if f.creds { "include" } else { "same-origin" }.into()]
     }
-    /// La risposta di `swFetch`: codice, motivo, indirizzo, intestazioni a coppie, byte.
+    /// La risposta di `swFetch`: codice, motivo, indirizzo, intestazioni a coppie, byte, rimandi, tipo.
     pub fn worker_answer(&mut self, v: &Value) -> Option<Answer> {
         v.obj()?;
         let v = self.list(v).ok()?;
-        let [status, reason, url, h, body] = &v[..] else { return None };
+        let [status, reason, url, h, body, moved, kind] = &v[..] else { return None };
         let text = |v: &Value| v.str().map_or(String::new(), |s| s.as_str().into());
         let h: Vec<String> = self.list(h).ok()?.iter().map(text).collect();
-        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).unwrap_or_default() })
+        Some(Answer { status: status.as_num()? as u16, reason: text(reason), url: text(url), headers: h.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone())).collect(), body: self.bytes_of(body).unwrap_or_default(), moved: crate::js::truthy(moved), kind: text(kind) })
     }
 }

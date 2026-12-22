@@ -11,9 +11,10 @@ use crate::charset;
 use crate::dom::NodeId;
 use crate::host::input::{Act, Mods};
 use crate::host::media::can_play;
+use crate::host::Seen;
 use crate::host::net::{Answer, Fetch};
 use crate::host::window::Go;
-use crate::http::{Client, Connector, Headers, HttpError, Request, Response};
+use crate::http::{Client, Connector, Headers, HttpError, Request, Response, MAX_REDIRECTS};
 use crate::js::Interp;
 use crate::layout::{Page, TextMeasure, View};
 use crate::net::{Context, CookieJar, HttpCache};
@@ -298,6 +299,8 @@ pub struct Browser {
     /// Ora dell'ultimo giro, in millisecondi.
     pub now: f64,
     workers: Workers,
+    /// Il numero dell'ultima pagina aperta.
+    last: u32,
     /// Permessi avuti da altri siti: richiesta e scadenza.
     passes: Vec<(String, f64)>,
 }
@@ -306,6 +309,8 @@ pub struct Browser {
 struct Wire<'a, C: Connector> {
     b: &'a mut Browser,
     client: &'a mut Client<C>,
+    /// La pagina che lavora adesso, fuori dalla sua scheda.
+    here: Option<(Shared, Seen)>,
 }
 impl<C: Connector> Port for Wire<'_, C> {
     fn blank(&mut self) -> Box<Interp> {
@@ -314,6 +319,18 @@ impl<C: Connector> Port for Wire<'_, C> {
     fn send(&mut self, from: &Url, f: Fetch) -> Result<Answer, String> {
         self.b.send(self.client, from, f)
     }
+    fn now(&self) -> f64 {
+        self.b.now
+    }
+    fn pages(&self, store: &Shared) -> Vec<Seen> {
+        let all = self.b.tabs.iter().filter_map(|t| t.page().and_then(seen));
+        all.chain(self.here.clone()).filter(|p| Rc::ptr_eq(&p.0, store)).map(|p| p.1).collect()
+    }
+}
+/// Una pagina, per i worker del suo sito.
+fn seen(it: &Interp) -> Option<(Shared, Seen)> {
+    let h = &it.host;
+    Some((h.store.clone()?, Seen { id: h.page, url: h.url.clone(), ruled: h.ruled, shown: !h.hidden }))
 }
 
 impl Browser {
@@ -339,6 +356,7 @@ impl Browser {
             setup: None,
             now: 0.0,
             workers: Workers::default(),
+            last: 0,
             passes: Vec::new(),
         }
     }
@@ -400,14 +418,15 @@ impl Browser {
     /// Manifest dell'app della pagina davanti (`<link rel=manifest>`), per offrire «Installa come app».
     pub fn manifest<C: Connector>(&mut self, client: &mut Client<C>) -> Option<Manifest> {
         let i = self.active;
-        let h = &self.tabs[i].current()?.live.as_ref()?.host;
+        let it = self.tabs[i].current()?.live.as_ref()?;
+        let (h, here) = (&it.host, seen(it));
         let base = Url::parse(&h.url).ok()?;
         let href = h.doc.find_all("link").into_iter().filter_map(|n| h.doc.element(n)).find(|e| e.attr("rel").is_some_and(|r| r.split_whitespace().any(|r| r.eq_ignore_ascii_case("manifest"))))?.attr("href")?;
         let url = h.resolve(href).filter(|u| u.origin() == base.origin())?;
         // senza credenziali, come vuole lo standard
         let f = Fetch { cors: true, ..Fetch::get(&url.as_string(), Sort::Other) };
         let jar = client.cookies.take();
-        let a = self.fetch(client, i, &base, true, f);
+        let a = self.fetch(client, i, &base, here, f);
         client.cookies = jar;
         let mut m = crate::host::storage::parse_manifest(&a.ok().filter(|a| a.ok())?.text(), &url)?;
         if m.start_url.is_empty() {
@@ -496,25 +515,37 @@ impl Browser {
             swap(&mut client.cache, &mut self.private_cache);
         }
     }
-    /// Una richiesta della pagina `from`: se c'è un service worker risponde lui, se no la rete.
-    fn fetch<C: Connector>(&mut self, client: &mut Client<C>, i: usize, from: &Url, ruled: bool, f: Fetch) -> Result<Answer, String> {
-        if ruled && !f.headers.iter().any(|h| h.0 == "x-hk-bypass") {
-            if let Some(r) = self.by_worker(client, i, from, &f) {
-                return r;
+    /// Una richiesta della pagina `from`: se la serve un service worker risponde lui, se no la rete.
+    fn fetch<C: Connector>(&mut self, client: &mut Client<C>, i: usize, from: &Url, here: Option<(Shared, Seen)>, mut f: Fetch) -> Result<Answer, String> {
+        accept(&mut f);
+        let mut moved = false;
+        if here.as_ref().is_some_and(|h| h.1.ruled) && !f.headers.iter().any(|h| h.0 == "x-hk-bypass") {
+            for _ in 0..MAX_REDIRECTS {
+                let Some(r) = self.by_worker(client, i, from, here.clone(), &f) else { break };
+                let mut a = r?;
+                let Some(to) = a.next() else {
+                    a.moved |= moved;
+                    return Ok(a);
+                };
+                // il worker rimanda altrove: la richiesta ricomincia da lì
+                f.follow(a.status, &to);
+                moved = true;
             }
         }
-        self.send(client, from, f)
+        let mut a = self.send(client, from, f)?;
+        a.moved |= moved;
+        Ok(a)
     }
-    fn by_worker<C: Connector>(&mut self, client: &mut Client<C>, i: usize, page: &Url, f: &Fetch) -> Option<Result<Answer, String>> {
+    fn by_worker<C: Connector>(&mut self, client: &mut Client<C>, i: usize, page: &Url, here: Option<(Shared, Seen)>, f: &Fetch) -> Option<Result<Answer, String>> {
         let store = self.store(i, &page.origin())?;
         let mut w = take(&mut self.workers);
-        let used = self.used(&store);
-        let mut wire = Wire { b: self, client };
+        let (used, id) = (self.used(&store), here.as_ref().map_or(self.last + 1, |h| h.1.id));
+        let mut wire = Wire { b: self, client, here };
         // chi apre una pagina quando nessun'altra è aperta trova già il worker nuovo
         if f.sort == Sort::Document && !used && store.borrow().workers.iter().any(|w| w.state == WAITING) {
             w.turn(&mut wire, &store, false);
         }
-        let r = w.fetch(&mut wire, &store, page, f);
+        let r = w.fetch(&mut wire, &store, page, id, f);
         self.console.append(&mut w.log);
         self.workers = w;
         r
@@ -526,6 +557,7 @@ impl Browser {
     /// Una richiesta in rete, se le regole la permettono.
     fn send<C: Connector>(&mut self, client: &mut Client<C>, from: &Url, mut f: Fetch) -> Result<Answer, String> {
         let no = |why: &str| Err(String::from(why));
+        accept(&mut f);
         // segni nostri: salta il service worker, non fidarti della cache
         let fresh = f.headers.iter().any(|h| h.0 == "x-hk-fresh");
         f.headers.retain(|h| !h.0.starts_with("x-hk-"));
@@ -546,13 +578,6 @@ impl Browser {
         let here = from.origin();
         let (other, simple) = (url.origin() != here, matches!(f.method.as_str(), "GET" | "HEAD" | "POST") && f.headers.iter().all(plain));
         let mut req = Request { method: f.method, url, headers: Headers(f.headers), body: f.body };
-        if req.headers.get("accept").is_none() {
-            req.headers.set("Accept", match f.sort {
-                Sort::Image => "image/webp,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
-                Sort::Stylesheet => "text/css,*/*;q=0.1",
-                _ => "*/*",
-            });
-        }
         if fresh {
             req.headers.set("Cache-Control", "no-cache");
         }
@@ -581,11 +606,11 @@ impl Browser {
             r.headers = Headers(shown.0.iter().filter(|h| open(&h.0)).cloned().collect());
         }
         r.headers.0.retain(|h| !h.0.to_ascii_lowercase().starts_with("set-cookie"));
-        Ok(Answer { status: r.status, reason: r.reason, url: r.url.as_string(), headers: r.headers.0, body: r.body })
+        Ok(Answer { status: r.status, reason: r.reason, url: r.url.as_string(), headers: r.headers.0, body: r.body, moved: r.redirects > 0, kind: String::new() })
     }
     /// Una richiesta fuori dal comune a un altro sito: prima gli si chiede il permesso.
     fn ask_pass<C: Connector>(&mut self, client: &mut Client<C>, req: &Request, here: &str, creds: bool) -> bool {
-        let mut names: Vec<String> = req.headers.0.iter().filter(|h| !plain(h) && !matches!(h.0.as_str(), "Accept" | "Cache-Control" | "Origin" | "Referer")).map(|h| h.0.to_ascii_lowercase()).collect();
+        let mut names: Vec<String> = req.headers.0.iter().filter(|h| !plain(h) && !matches!(h.0.as_str(), "Cache-Control" | "Origin" | "Referer")).map(|h| h.0.to_ascii_lowercase()).collect();
         names.sort();
         let key = format!("{here} {} {} {creds} {}", req.method, bare(&req.url.as_string()), names.join(","));
         self.passes.retain(|p| p.1 > self.now);
@@ -639,7 +664,7 @@ impl Browser {
     /// Chiede una pagina e la mostra nella scheda `i`. `from` = la pagina che ci ha mandati lì; con `over` prende il
     /// posto di quella di adesso.
     fn load<C: Connector>(&mut self, client: &mut Client<C>, i: usize, mut req: Request, from: Option<Url>, over: bool) {
-        let url = req.url.clone();
+        let mut url = req.url.clone();
         if self.now == 0.0 {
             self.now = client.now as f64 * 1000.0;
         }
@@ -671,12 +696,21 @@ impl Browser {
             }
         }
         self.lend(client, i);
-        let mut get = Fetch { headers: req.headers.0.clone(), ..Fetch::get(&url.as_string(), Sort::Document) };
-        get.headers.push(("Accept".into(), "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into()));
-        let kept = if req.method == "GET" { self.by_worker(client, i, &url, &get) } else { None };
+        let mut kept = None;
+        if req.method == "GET" {
+            let mut get = Fetch { headers: req.headers.0.clone(), ..Fetch::get("", Sort::Document) };
+            get.headers.push(("Accept".into(), "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into()));
+            for _ in 0..MAX_REDIRECTS {
+                get.url = url.as_string();
+                kept = self.by_worker(client, i, &url, None, &get);
+                let Some(Some(u)) = kept.as_ref().map(|r| r.as_ref().ok()?.next().filter(web)) else { break };
+                (req.url, url) = (u.clone(), u);
+            }
+        }
         let r = match kept {
             Some(Ok(a)) => {
-                let to = Url::parse(&a.url).ok().filter(|u| u.origin() == url.origin());
+                // l'indirizzo è quello chiesto, a meno che la rete non abbia rimandato altrove
+                let to = Url::parse(&a.url).ok().filter(|_| a.moved);
                 Ok(ready(a, to.unwrap_or(url.clone())))
             }
             Some(Err(e)) => Err(HttpError::Transport(e)),
@@ -741,7 +775,8 @@ impl Browser {
     fn open(&mut self, i: usize, at: usize, e: &Entry, body: Option<(String, Vec<u8>)>) -> Box<Interp> {
         let mut it = self.blank();
         let h = &mut it.host;
-        (h.show.fonts, h.viewport, h.hidden, h.before) = (self.fonts, self.viewport, i != self.active, at);
+        self.last += 1;
+        (h.page, h.show.fonts, h.viewport, h.hidden, h.before) = (self.last, self.fonts, self.viewport, i != self.active, at);
         h.mute = !self.scripts || e.security.ours();
         let css = &mut h.show.extra;
         if e.security.ours() {
@@ -920,14 +955,14 @@ impl Browser {
             }
             for _ in 0..32 {
                 let Some(f) = it.next_fetch() else { break };
-                let (id, sent, ruled) = (f.id, client.sent, it.host.ruled);
-                let r = self.fetch(client, i, &u, ruled, f);
+                let (id, sent) = (f.id, client.sent);
+                let r = self.fetch(client, i, &u, seen(&it), f);
                 it.arrived(id, r);
                 if client.sent != sent {
                     break;
                 }
             }
-            self.serve(client, &u, &mut it);
+            self.serve(client, &mut it);
         }
         let mut new = it.turn(self.now);
         self.lend(client, i);
@@ -943,26 +978,26 @@ impl Browser {
         new
     }
     /// I service worker del sito fanno un passo, e la posta fra loro e le pagine arriva.
-    fn serve<C: Connector>(&mut self, client: &mut Client<C>, page: &Url, it: &mut Interp) {
+    fn serve<C: Connector>(&mut self, client: &mut Client<C>, it: &mut Interp) {
         let Some(store) = it.host.store.clone().filter(|s| !s.borrow().workers.is_empty() || !it.host.inbox.is_empty()) else { return };
         let used = it.host.ruled || self.used(&store);
         let mut w = take(&mut self.workers);
-        let mut wire = Wire { b: self, client };
+        let mut wire = Wire { b: self, client, here: seen(it) };
         for (id, text) in take(&mut it.host.mail) {
-            w.letter(&mut wire, &store, id, page, &text);
+            w.letter(&mut wire, &store, id, it.host.page, &text);
         }
         w.turn(&mut wire, &store, used);
         self.console.append(&mut w.log);
-        for (s, m) in w.taken() {
+        for l in w.taken() {
             let all = self.tabs.iter_mut().flat_map(|t| &mut t.entries).filter_map(|e| e.live.as_deref_mut());
-            for it in all.chain([&mut *it]).filter(|it| it.host.store.as_ref().is_some_and(|o| Rc::ptr_eq(o, &s))) {
-                it.host.ruled |= m == "c" && Url::parse(&it.host.url).is_ok_and(|u| s.borrow().worker_for(&u.path()).is_some());
-                it.host.inbox.push(m.clone());
+            for it in all.chain([&mut *it]).filter(|it| (l.to == 0 || l.to == it.host.page) && it.host.store.as_ref().is_some_and(|o| Rc::ptr_eq(o, &l.store))) {
+                it.host.ruled |= l.text == "c" && Url::parse(&it.host.url).is_ok_and(|u| l.store.borrow().worker_for(&u.path()).is_some_and(|w| w.id == l.from));
+                it.host.inbox.push((l.from, l.text.clone()));
             }
         }
         self.workers = w;
-        for m in take(&mut it.host.inbox) {
-            it.letter(&m);
+        for (id, m) in take(&mut it.host.inbox) {
+            it.letter(id, &m);
         }
     }
     /// Quello che la scheda mostra della sua pagina: titolo, indirizzo, colore, scorrimento da rimettere, console.
@@ -1098,6 +1133,16 @@ impl Browser {
 }
 
 /// Una risposta che non viene dalla rete.
+/// Cosa si accetta, se chi chiede non lo dice.
+fn accept(f: &mut Fetch) {
+    if !f.headers.iter().any(|h| h.0.eq_ignore_ascii_case("accept")) {
+        f.headers.push(("accept".into(), match f.sort {
+            Sort::Image => "image/webp,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+            Sort::Stylesheet => "text/css,*/*;q=0.1",
+            _ => "*/*",
+        }.into()));
+    }
+}
 fn ready(a: Answer, url: Url) -> Response {
     Response { status: a.status, reason: a.reason, version: (1, 1), headers: Headers(a.headers), body: a.body, secure: url.scheme() != "http", url, downgraded: false, redirects: 0 }
 }
