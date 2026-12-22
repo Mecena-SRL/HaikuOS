@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Un'interfaccia audio USB da studio che non esiste, attaccata a QEMU col protocollo usbredir: USB Audio 2
 high speed, quattro uscite e quattro ingressi a 24 bit col suo orologio (storto quanto si vuole), endpoint
-di ritorno, MIDI in e out. Quello che sente finisce in un WAV; nei suoi ingressi suona un 1 kHz.
+di ritorno, MIDI in e out. Quello che sente finisce in un WAV; nei suoi ingressi suona un 1 kHz, e dal MIDI un La ogni
+secondo e mezzo: misura quanto passa dal tasto al suono.
 
     usb-finta.py presa.sock uscita.wav [--ppm N] [--attacca S] [--stacca S]
     qemu ... -chardev socket,id=f,path=presa.sock -device usb-redir,chardev=f
@@ -119,14 +120,15 @@ def tick():
                 d = b"".join(struct.pack("<i", int(0.25 * 2**31 * math.sin(2 * math.pi * 1000 * (s[2] + i) / hz)) & ~255) * CH for i in range(n))
                 s[2] += n
             send(102, s[1], struct.pack("<BBH", ep, 0, len(d)), d)
-    # Una nota al secondo dai tasti, a chi ha già chiesto; e indietro ciò che arriva.
-    if waits and (notes or t - tick.last > 1):
+    # Un tasto (La, 440 Hz) giù e su, a chi ha già chiesto; e indietro ciò che arriva.
+    if waits and (notes or t - tick.last > (0.5 if tick.down else 1)):
         if not notes:
-            tick.last = t
-            notes.extend([bytes([0x09, 0x90, 60, 100]), bytes([0x08, 0x80, 60, 0])])
+            tick.last, tick.down = t, not tick.down
+            notes.append(bytes([0x09, 0x90, 69, 100]) if tick.down else bytes([0x08, 0x80, 69, 0]))
+            if tick.down and time.monotonic() - tick.loud > 0.3: tick.sent = time.monotonic()
         d = b"".join(notes); notes.clear()
         send(101, waits.pop(0), struct.pack("<BBHIH", MIDI_IN, 0, len(d), 0, 0), d)
-tick.last = 0
+tick.last, tick.down, tick.loud, tick.sent, delays = 0, False, 0, 0, []
 
 def packet(kind, id, b):
     global ready, got
@@ -166,6 +168,10 @@ def packet(kind, id, b):
         # Il primo canale, 16 bit: quanto basta per riascoltare.
         for i in range(0, len(d), 4 * CH): heard.extend(d[i + 2:i + 4])
         got += len(d) // (4 * CH)
+        # Dal tasto al primo suono che esce.
+        if any(abs(v) > 200 for v, in struct.iter_unpack("<h", bytes(heard[-(len(d) // (2 * CH)):]))):
+            if tick.sent: delays.append((time.monotonic() - tick.sent) * 1000)
+            tick.sent, tick.loud = 0, time.monotonic()
         s = streams.get(OUT)
         if s: level.append(got - (now() - s[0]) * hz)
 
@@ -184,6 +190,9 @@ except (BrokenPipeError, ConnectionResetError, KeyboardInterrupt):
     pass
 with wave.open(a.wav, "wb") as w:
     w.setparams((1, 2, hz, 0, "NONE", "")); w.writeframes(bytes(heard))
+if delays:
+    # La prima può aspettare che il pianoforte sia pronto.
+    print(f"[finta] dal tasto al suono: {len(delays)} note, di solito {sorted(delays)[len(delays) // 2]:.1f} ms, la prima {delays[0]:.0f} ms")
 if len(level) > 2000:
     k = len(level) // 4
     print(f"[finta] fotogrammi in pancia: {sum(level[k:2 * k]) / k:.0f} a un quarto, {sum(level[-k:]) / k:.0f} alla fine")

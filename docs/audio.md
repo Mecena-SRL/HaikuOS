@@ -16,12 +16,17 @@
 | USB Audio | `haudio/src/usb.rs`, `uac/` | Cuffie, DAC, microfoni e interfacce da studio, USB Audio 1 e 2. Non sa niente del controller: `usb::Host` è il tratto da realizzare. |
 | USB nel kernel | `x86/kernel/src/usbsnd.rs` | Lo stesso tratto sui controller xHCI, con un anello di eventi tutto suo da leggere nell'interrupt. |
 | Nel kernel | `x86/kernel/src/snd.rs` | Trova le schede sul PCI, fa girare il motore nell'interrupt del timer. `Out` è l'uscita di chi suona e disegna nello stesso ciclo (voce del lettore, Studio). |
+| MIDI | `haudio/src/midi.rs` | I messaggi e i pacchetti USB MIDI. `Engine::listen` li dà a un'app (tubo) o a uno strumento del motore, `Engine::say` li manda. |
+| Sintetizzatore | `haudio/src/synth.rs` | 16 canali General MIDI, 64 voci a campioni, riverbero. Suona dentro il giro, a interi. |
+| Suoni | `haudio/src/gm.rs` (`gm`) | I 128 suoni General MIDI e cinque batterie, calcolati dal sistema: nessuna registrazione, quindi niente da scaricare e nessuna licenza. |
+| File MIDI | `haudio/src/smf.rs` | Legge i `.mid` e li suona al fotogramma esatto (`Player`). |
+| Sintetizzatore nel kernel | `x86/kernel/src/synth.rs` | Lo strumento di casa, e i suoni preparati quando servono su un core libero. |
 | Prova dei driver | `haudio/src/conform.rs`, `soft.rs` | La stessa prova per ogni driver; una scheda finta con l'orologio storto. |
 
 ## 2. Come funziona
 
 - **Un giro ogni millisecondo, dentro l'interrupt del timer.** Un disegno lento o un'app bloccata non fermano il suono.
-- **Solo numeri interi.** Il kernel non usa la virgola mobile. Un campione è a 32 bit e le somme a 64: un suono fino a 32 bit interi esce identico, bit per bit, se è solo e a volume pieno.
+- **Solo numeri interi**, anche ora che il kernel x86 ha la virgola mobile: il risultato è lo stesso su ogni macchina. Un campione è a 32 bit e le somme a 64: un suono fino a 32 bit interi esce identico, bit per bit, se è solo e a volume pieno.
 - **Frequenza del suono.** Se suona una cosa sola, la scheda va alla sua frequenza e non si converte niente. Se sono di più, si ricampiona (errore a -100 dB, banda fino a 20 kHz a 44,1).
 - **La rete non passa davanti.** Il lavoro della rete nello stesso interrupt gira con gli interrupt accesi: il giro del suono lo interrompe.
 - **L'anticipo sulla scheda si regola da solo:** una volta e mezza il salto più lungo visto di recente. Se la macchina balbetta si allarga, poi torna stretto.
@@ -29,6 +34,10 @@
 - **L'uscita segue le prese.** Un suono senza porta scelta (`To::Out`) va dove si sente: cuffie o USB se collegate, se no altoparlanti. Quando cambia, si sposta da solo.
 - **Sospensione:** prima di dormire le schede smettono di toccare la RAM, al risveglio riprendono da dove erano.
 - **Schede USB, l'orologio è il loro.** Una scheda da studio dice quanti fotogrammi vuole (endpoint di ritorno) e si manda quel numero; se non lo dice, si va al passo dei suoi ingressi. Le porte sullo stesso orologio vanno alla stessa frequenza.
+- **Una nota suona nel giro in cui arriva.** Il giro legge prima i tasti e poi mescola: tra il tasto e lo strumento c'è al massimo un millesimo di secondo, più l'anticipo della scheda.
+- **Una tastiera suona da sé.** Appena si collega risponde il pianoforte di casa (`Engine::house`). Se un'app comincia ad ascoltare la tastiera, i tasti vanno solo a lei.
+- **I suoni si calcolano, non si caricano.** Ogni suono è fatto di 3-11 campioni (51 per una batteria), 0,1-2,3 MB, tenuti in memoria finché il computer è acceso. Si prepara solo quello che serve, una zona per volta dal centro della tastiera in fuori; intanto suona il più simile che c'è. Con meno di 24 MB liberi non se ne preparano altri.
+- **Collegare e staccare.** Una scheda staccata non ferma i suoni: vanno su quella che resta, e quando torna ci tornano. Le note rimaste giù si spengono.
 - **Orologi diversi.** Due schede non vanno mai alla stessa velocità. L'ascolto diretto da una all'altra corregge di continuo (`Engine::monitor`).
 - **Riduzione a 16 bit** con rumore triangolare, solo quando ci sono bit da perdere.
 - **Quote** (`Engine::grant`): quanti suoni e quanta memoria per app, decisi dal monolite.
@@ -49,7 +58,12 @@
 | | ascolto diretto tra due schede con orologi diversi, senza perdere un campione | 2,3 ms più il filtro |
 | Un core a 2,1 GHz | costo del giro, un suono alla frequenza della scheda | 0,3 µs |
 | | costo del giro, un suono ricampionato | circa 10 µs |
+| | 64 voci del sintetizzatore insieme | 25 µs per millisecondo di suono |
+| | intonazione del sintetizzatore su tutta la tastiera | entro 0,2 centesimi di semitono |
+| | i 128 suoni, tutti | intonati entro 30 centesimi (vibrato compreso), stesso volume entro 10 dB |
 | QEMU (`x86/scripts/test-audio.sh`) | dal motore alla scheda | 7-10 ms |
+| | dal tasto della tastiera USB al pianoforte che esce dalla scheda USB | 6 ms di solito |
+| | dalla tastiera collegata al pianoforte tutto pronto | 1,4 s (l'emulatore è molto più lento di un PC) |
 | | costo del giro con quattro ingressi e quattro uscite USB aperti | 0,15 ms |
 
 In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, e l'anticipo li copre. Su una scheda vera la posizione avanza di pochi fotogrammi per volta e ci si aspetta il valore della scheda finta. **Da verificare su un PC vero**: la prova è la stessa (`KERNEL_FEATURES=audio-test`), i numeri escono sulla seriale.
@@ -63,8 +77,12 @@ In QEMU il numero lo fa l'emulatore: le sue schede avanzano a scatti di 2-5 ms, 
 | AC97 | un'uscita e un ingresso stereo a 16 bit | QEMU; mai su un PC vero |
 | virtio-sound ARM64 (`arm64/src/vsound.rs`) | solo un tono, da portare sul contratto | QEMU |
 | USB Audio 1 e 2 | uscite e ingressi, fino a 32 canali, 8-32 bit, ogni frequenza della scheda | cuffia e interfaccia da studio finte sull'host; in QEMU `usb-audio` (1.0) e `x86/scripts/usb-finta.py` (2.0, 4 ingressi e 4 uscite, 96 kHz); mai su una scheda vera |
-| USB MIDI | descrittori letti (`uac/`) | |
+| USB MIDI 1.0 | ingressi e uscite, 16 cavi per porta, anche nelle interfacce audio | tastiera finta sull'host, `usb-finta.py` in QEMU; mai con una vera |
 
-**USB, che cosa manca:** hub, schede collegate dopo l'avvio, il microfono delle webcam, USB Audio 3, il mixer interno delle interfacce da studio. Una scheda va attaccata a una porta del computer, prima di accenderlo.
+**Per sentire il sintetizzatore senza avviare niente:** `cargo run --release --features gm --example ascolta -- brano.mid brano.wav` dentro `haudio/`.
+
+**Sintetizzatore, che cosa manca:** SoundFont e SFZ (`prisma` li legge già), chorus, le variazioni GS e XG, la scelta del suono dalla scrivania.
+
+**USB, che cosa manca:** hub (una scheda va attaccata a una porta del computer), il microfono delle webcam, USB Audio 3, MIDI 2.0, il mixer interno delle interfacce da studio.
 
 **HDMI:** la parte audio delle schede video è la stessa Intel HDA e si vede, ma il suono sul cavo parte solo quando la scheda video lo accende: serve il driver della GPU.

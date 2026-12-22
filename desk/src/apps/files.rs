@@ -144,10 +144,7 @@ enum FDrag {
 }
 
 pub struct Files {
-    tabs: Vec<Tab>,
-    cur: usize,
-    /// Schede chiuse (Ctrl+Maiusc+T le riapre).
-    closed: Vec<Tab>,
+    tab: Tab,
     pub sort: Sort,
     pub desc: bool,
     pub group: Group,
@@ -181,15 +178,12 @@ pub struct Files {
     tree_r: Vec<(Rect, Id)>,
     tree_open: Vec<Id>,
     tool: Vec<(Rect, u8)>,
-    tabs_r: Vec<(Rect, usize)>,
-    tabx_r: Vec<(Rect, usize)>,
     header: Vec<(Rect, Sort)>,
     /// Briciole: (rettangolo, cartella, freccia, riquadro).
     crumbs: Vec<(Rect, Id, bool, usize)>,
     sbar: Vec<(Rect, u8)>,
     /// Stato per la riga in fondo del sistema: conteggio e dimensione della scelta.
     status: String,
-    empty_btn: Rect,
     last_key: (u32, String),
     err: Option<(String, u32)>,
     /// Barra del percorso in modifica (Dolphin Ctrl+L, F6).
@@ -245,9 +239,7 @@ impl Files {
             _ => (dir, Vec::new()),
         };
         Files {
-            tabs: vec![Tab { panes: vec![Pane { sel, ..Pane::new(dir) }], active: 0 }],
-            cur: 0,
-            closed: Vec::new(),
+            tab: Tab { panes: vec![Pane { sel, ..Pane::new(dir) }], active: 0 },
             sort: Sort::Name,
             desc: false,
             group: Group::None,
@@ -273,13 +265,10 @@ impl Files {
             tree_r: Vec::new(),
             tree_open: Vec::new(),
             tool: Vec::new(),
-            tabs_r: Vec::new(),
-            tabx_r: Vec::new(),
             header: Vec::new(),
             crumbs: Vec::new(),
             sbar: Vec::new(),
             status: String::new(),
-            empty_btn: Rect::default(),
             last_key: (0, String::new()),
             err: None,
             loc_edit: None,
@@ -317,14 +306,14 @@ impl Files {
     }
 
     fn tab(&self) -> &Tab {
-        &self.tabs[self.cur]
+        &self.tab
     }
     pub fn pane(&self) -> &Pane {
         let t = self.tab();
         &t.panes[t.active]
     }
     fn pane_mut(&mut self) -> &mut Pane {
-        let t = &mut self.tabs[self.cur];
+        let t = &mut self.tab;
         &mut t.panes[t.active]
     }
 
@@ -334,7 +323,7 @@ impl Files {
 
     pub fn toggle_split(&mut self) {
         self.hot = None;
-        let t = &mut self.tabs[self.cur];
+        let t = &mut self.tab;
         if t.panes.len() > 1 {
             t.panes.remove(1 - t.active);
             t.active = 0;
@@ -347,37 +336,15 @@ impl Files {
 
     /// Per le prove e le anteprime: riquadro attivo della vista divisa.
     pub fn focus_pane(&mut self, i: usize) {
-        let t = &mut self.tabs[self.cur];
+        let t = &mut self.tab;
         t.active = i.min(t.panes.len() - 1);
     }
 
-    fn open_tab(&mut self, d: Id) {
-        self.hot = None;
-        let mut p = Pane::new(d);
-        p.view = self.view_of(d).unwrap_or(self.pane().view);
-        self.tabs.push(Tab { panes: vec![p], active: 0 });
-        self.cur = self.tabs.len() - 1;
-    }
-
-    pub fn new_tab(&mut self) {
-        let d = self.pane().dir;
-        self.open_tab(d);
-    }
-
-    pub fn tabs(&self) -> usize {
-        self.tabs.len()
-    }
-
-    fn close_tab(&mut self, i: usize) {
-        if self.tabs.len() > 1 {
-            self.closed.push(self.tabs.remove(i));
-            if self.closed.len() > 8 {
-                self.closed.remove(0);
-            }
-            if i < self.cur || self.cur >= self.tabs.len() {
-                self.cur -= 1;
-            }
-        }
+    /// Una scheda è un altro foglio di File nel fascicolo, su `d`, coi pannelli e la vista di questo.
+    fn open_tab(&self, cx: &mut Ctx, d: Id) {
+        let v = self.view_of(d).unwrap_or(self.pane().view);
+        let k = VIEWS.iter().position(|&x| x == v).unwrap_or(0);
+        cx.reqs.push(Req::Tab(AppKind::Files, format!("{d} {k} {} {} {} {}", self.places as u8, self.info as u8, self.folders as u8, self.icon)));
     }
 
     fn view_of(&self, d: Id) -> Option<View> {
@@ -991,7 +958,6 @@ impl Files {
         let th = *cx.th;
         self.side.clear();
         self.tree_r.clear();
-        let row = th.row_h;
         let cur = self.pane().dir;
         let bottom = if self.folders { r.y + r.h * 11 / 20 } else { r.b() };
         let mut els: Vec<El<Id>> = Vec::new();
@@ -1104,25 +1070,12 @@ impl Files {
 
     fn draw_pane(&mut self, cx: &mut Ctx, p: &mut Painter, r: Rect, pi: usize, active: bool) {
         let th = *cx.th;
-        let pane = self.tabs[self.cur].panes[pi].clone();
+        let pane = self.tab.panes[pi].clone();
         let items = self.items_of(cx.fs, &pane);
         let grouped = self.group != Group::None && matches!(pane.view, View::Icons | View::List);
         let mut cells = Vec::new();
         let old = p.clip_to(r);
-        // Banner del cestino.
-        let mut area = r;
-        if pane.dir == cx.fs.trash {
-            let (b, rest) = r.split_top(th.row_h + 10);
-            p.fill(b, th.toolbar);
-            p.text(b.x + 12, b.y + (b.h - th.fs * 5 / 4) / 2, th.fs, "Cestino", th.text2);
-            let br = Rect::new(b.r() - 140, b.y + 5, 128, b.h - 10);
-            self.empty_btn = Rect::default();
-            if !cx.fs.trash_items().is_empty() {
-                ui::tasto(p, br, "Svuota…", ui::Peso::Grave, false, &th);
-                self.empty_btn = br;
-            }
-            area = rest;
-        }
+        let area = r;
         let scroll = pane.scroll;
         let content_h;
         let hot = |id: Id| self.hot == Some((pi, id));
@@ -1345,8 +1298,12 @@ impl Files {
             }
         }
         if items.is_empty() && pane.view != View::Columns {
-            let msg = if self.searching { "Nessun risultato" } else if pane.dir == cx.fs.trash { "Il Cestino è vuoto" } else { "Cartella vuota" };
-            p.text_center(area, th.fs_title, msg, th.text3, Weight::Regular);
+            let (s, t, f) = match () {
+                _ if self.searching => (Sym::Search, "Nessun risultato", "Prova con meno parole, o cerca in un'altra cartella."),
+                _ if pane.dir == cx.fs.trash => (Sym::Trash, "Il Cestino è vuoto", "Quello che butti resta qui finché non lo svuoti."),
+                _ => (Sym::Folder, "Cartella vuota", "Trascina qui un file, o creane uno col tasto destro."),
+            };
+            ui::vuoto(p, cx.icons, area, s, t, f, None, &th);
         }
         if let Some(b) = self.band.filter(|_| active) {
             p.rrect(b, 2, fade(th.accent, 50));
@@ -1354,7 +1311,7 @@ impl Files {
         }
         ui::scrollbar(p, area.inset(2), content_h, area.h, scroll, &th);
         p.restore(old);
-        let pn = &mut self.tabs[self.cur].panes[pi];
+        let pn = &mut self.tab.panes[pi];
         pn.cells = cells;
         pn.content_h = content_h;
         // La barra disegna un percorso per riquadro allineato a questi: se si spostano, ancora un giro.
@@ -1614,6 +1571,25 @@ impl App for Files {
     fn title(&self, fs: &Fs) -> String {
         Self::dir_name(fs, self.pane().dir)
     }
+    fn qui(&self) -> Option<Id> {
+        Some(self.pane().dir)
+    }
+    fn segno(&self, fs: &Fs) -> Option<Sym> {
+        Some(match self.pane().dir {
+            d if d == fs.home => Sym::Home,
+            d if d == fs.trash => Sym::Trash,
+            RECENTS => Sym::Clock,
+            _ => Sym::Folder,
+        })
+    }
+    /// Una scheda nuova o riaperta: cartella, vista, pannelli, icone (`open_tab`).
+    fn restore(&mut self, saved: &str) {
+        let v: Vec<usize> = saved.split(' ').filter_map(|n| n.parse().ok()).collect();
+        if let &[d, k, places, info, folders, icon] = &v[..] {
+            self.tab.panes = vec![Pane { view: VIEWS.get(k).copied().unwrap_or(View::Icons), ..Pane::new(d) }];
+            (self.places, self.info, self.folders, self.icon) = (places == 1, info == 1, folders == 1, icon as i32);
+        }
+    }
     fn size(&self) -> (i32, i32) {
         (920, 560)
     }
@@ -1652,7 +1628,7 @@ impl App for Files {
         if self.popup.is_some() || self.term_focus {
             return Vec::new();
         }
-        let t = &mut self.tabs[self.cur];
+        let t = &mut self.tab;
         let r = t.panes[t.active].rename.as_mut().map(|r| &mut r.1);
         r.into_iter().chain(&mut self.loc_edit).chain(&mut self.filter).chain(&mut self.brename).chain(&mut self.note).collect()
     }
@@ -1670,12 +1646,10 @@ impl App for Files {
         self.searching |= su;
     }
     /// Tasti di Dolphin prima del sistema: F3 divisa, F4 terminale, F5 ricarica, F6 percorso, F7
-    /// cartelle, F9 luoghi, F10 nuova cartella, F12 anteprime, Ctrl+H nascosti,
-    /// Ctrl+W chiude la scheda.
+    /// cartelle, F9 luoghi, F10 nuova cartella, F12 anteprime, Ctrl+H nascosti.
     fn claims(&self, k: Key, m: Mods) -> bool {
         matches!(k, Key::F(3..=7 | 9 | 10 | 12))
             || (m.ctrl && !m.sup && !m.alt && matches!(k, Key::Char('h' | 'H')))
-            || (m.cmd() && k == Key::Char('w') && self.tabs.len() > 1)
     }
     fn selected(&self) -> Option<Id> {
         self.pane().sel.last().copied()
@@ -1747,6 +1721,15 @@ impl App for Files {
         }
     }
 
+    fn fascia(&self, fs: &Fs) -> Option<Fascia> {
+        (self.pane().dir == fs.trash && !fs.trash_items().is_empty()).then(|| Fascia {
+            sym: Sym::Trash,
+            testo: "Quello che butti resta qui finché non lo svuoti.".into(),
+            avviso: false,
+            verbo: Some(("Svuota il Cestino".into(), 157, ui::Peso::Grave)),
+            chiudi: None,
+        })
+    }
     fn riga(&self, _p: &mut Painter, th: &crate::theme::Theme) -> Option<[i32; 5]> {
         // Come `toolbar`: le viste vengono se restano 300 punti al percorso, Dividi se ne restano 240.
         // Lassù è alta quanto l'intestazione lascia (i pulsanti restano centrati).
@@ -1802,7 +1785,6 @@ impl App for Files {
         self.mark_r = None;
         self.info_id = None;
         // Dolphin: la barra va da bordo a bordo; sotto, la barra laterale di sistema (isola).
-        p.fill(Rect::new(r.x, r.y, r.w, 1), th.sep);
         self.stretto = !crate::stile::lato_a_fianco(r.w);
         self.side_over &= self.stretto;
         // Ispettore (regola di sistema): a fianco se ci sta, se no sopra il contenuto da destra (più sotto).
@@ -1818,37 +1800,6 @@ impl App for Files {
             self.tree_r.clear();
         }
         let mut body = Rect::new(r.x + sb, r.y + 1, r.w - sb, r.h - 1);
-        // Schede (Dolphin): icona, nome e chiusura; doppio clic sul vuoto ne apre una.
-        self.tabs_r.clear();
-        self.tabx_r.clear();
-        if self.tabs.len() > 1 {
-            let (tb, rest) = body.split_top(th.row_h + 6);
-            body = rest;
-            p.fill(tb, th.toolbar);
-            let n = self.tabs.len() as i32;
-            let tw = (tb.w / n).min(240);
-            for i in 0..self.tabs.len() {
-                let rr = Rect::new(tb.x + i as i32 * tw, tb.y, tw, tb.h);
-                let on = i == self.cur;
-                if on {
-                    p.fill(rr, th.window);
-                    p.fill(Rect::new(rr.x, rr.y, rr.w, 2), th.accent);
-                } else if i > 0 && i != self.cur + 1 {
-                    p.fill(Rect::new(rr.x, rr.y + 6, 1, rr.h - 12), th.sep);
-                }
-                let d = { let t = &self.tabs[i]; t.panes[t.active].dir };
-                let k = tb.h - 12;
-                self.place_icon(cx, p, d, Rect::new(rr.x + 8, rr.y + 6, k, k));
-                let name = Self::dir_name(cx.fs, d);
-                p.text_fit(rr.x + k + 14, rr.y + (rr.h - th.fs_small * 5 / 4) / 2, th.fs_small, &name, if on { th.text } else { th.text2 }, rr.w - k - 44, Weight::Regular);
-                let xr = Rect::new(rr.r() - 24, rr.cy() - 8, 16, 16);
-                draw_sym(p, cx.icons, Sym::Close, xr.inset(3), th.text3);
-                self.tabx_r.push((xr, i));
-                self.tabs_r.push((rr, i));
-            }
-            self.tabs_r.push((Rect::new(tb.x + n * tw, tb.y, (tb.w - n * tw).max(0), tb.h), usize::MAX));
-            p.fill(Rect::new(tb.x, tb.b() - 1, tb.w, 1), th.sep);
-        }
         self.sbar.clear();
         if self.searching {
             let (sbr, rest) = body.split_top(th.row_h + 14);
@@ -1967,15 +1918,13 @@ impl App for Files {
             p.shadow(pr, th.radius, 12, 2, rgba(th.shadow, if th.dark { 150 } else { 110 }));
             p.rrect(pr, th.radius, th.window);
             p.stroke(pr, th.radius, 1, th.sep);
-            for (i, (label, a)) in pp.items.iter().enumerate() {
+            for (i, (label, _)) in pp.items.iter().enumerate() {
                 let ir = Rect::new(pr.x + mm, pr.y + mm + i as i32 * rh, pr.w - 2 * mm, rh);
                 let fg = if i == pp.sel { rgb(0xFFFFFF) } else { th.text };
                 if i == pp.sel {
                     p.rrect(ir, rh / 2, th.accent);
                 }
-                if let Act::Go(_) | Act::Send(_) = a {
-                    draw_sym(p, cx.icons, Sym::Folder, Rect::new(ir.x + 10, ir.cy() - 7, 14, 14), if i == pp.sel { fg } else { th.accent });
-                }
+                draw_sym(p, cx.icons, Sym::Folder, Rect::new(ir.x + 10, ir.cy() - 7, 14, 14), if i == pp.sel { fg } else { th.accent });
                 p.text_fit(ir.x + 32, ir.y + (rh - th.fs * 5 / 4) / 2, th.fs, label, fg, ir.w - 44, Weight::Regular);
             }
             pp.r = pr;
@@ -2073,23 +2022,6 @@ impl App for Files {
         }
         if let Some(&(_, id)) = self.side.iter().find(|(r, _)| r.contains(x, y)) {
             self.go(id);
-            return;
-        }
-        if let Some(&(_, i)) = self.tabx_r.iter().find(|(r, _)| r.contains(x, y)) {
-            self.close_tab(i);
-            return;
-        }
-        if let Some(&(_, i)) = self.tabs_r.iter().find(|(r, _)| r.contains(x, y)) {
-            if i != usize::MAX {
-                self.cur = i;
-            } else if clicks >= 2 {
-                self.new_tab();
-            }
-            return;
-        }
-        if self.empty_btn.contains(x, y) && self.pane().dir == cx.fs.trash {
-            let n = cx.fs.empty_trash();
-            cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
             return;
         }
         if let Some(pi) = self.pane_at(x, y) {
@@ -2224,7 +2156,7 @@ impl App for Files {
             return;
         }
         if let Some(pi) = self.pane_at(x, y) {
-            let pn = &mut self.tabs[self.cur].panes[pi];
+            let pn = &mut self.tab.panes[pi];
             let max = (pn.content_h - pn.rect.h).max(0);
             pn.scroll = (pn.scroll - d * 16).clamp(0, max);
         }
@@ -2409,20 +2341,8 @@ impl App for Files {
                     self.undo(cx);
                     true
                 }
-                Key::Char('w') if cmd && self.tabs.len() > 1 => {
-                    self.close_tab(self.cur);
-                    true
-                }
                 Key::Char('t' | 'T') if cmd && m.shift => {
-                    if let Some(t) = self.closed.pop() {
-                        self.tabs.push(t);
-                        self.cur = self.tabs.len() - 1;
-                    }
-                    true
-                }
-                Key::Tab if m.ctrl && self.tabs.len() > 1 => {
-                    let n = self.tabs.len();
-                    self.cur = if m.shift { (self.cur + n - 1) % n } else { (self.cur + 1) % n };
+                    cx.reqs.push(Req::Riapri);
                     true
                 }
                 Key::Home if m.alt => {
@@ -2553,7 +2473,7 @@ impl App for Files {
             }
             Key::Char('N') if cmd => self.create(cx, true),
             Key::Char('n') if cmd && m.shift => self.create(cx, true),
-            Key::Char('t') if cmd => self.new_tab(),
+            Key::Char('t') if cmd => self.open_tab(cx, self.pane().dir),
             Key::Char('f') if cmd => {
                 self.searching = true;
                 cx.reqs.push(Req::Cerca(true));
@@ -2607,7 +2527,7 @@ impl App for Files {
                 vec![
                     MenuItem::new("Nuova finestra", "Ctrl N", 100),
                     MenuItem::new("Nuova scheda", "Ctrl T", 101),
-                    MenuItem::new("Riapri la scheda chiusa", "Ctrl Maiusc T", 167).enabled(!self.closed.is_empty()),
+                    MenuItem::new("Riapri la scheda chiusa", "Ctrl Maiusc T", 167),
                     MenuItem::sep(),
                     MenuItem::new("Nuova cartella…", "F10", 102),
                     MenuItem::new("Nuovo file di testo…", "", 166),
@@ -2670,7 +2590,7 @@ impl App for Files {
         let dir = self.pane().dir;
         match id {
             100 => cx.reqs.push(Req::Launch(AppKind::Files)),
-            101 => self.new_tab(),
+            101 => self.open_tab(cx, self.pane().dir),
             102 | 200 => self.create(cx, true),
             166 => self.create(cx, false),
             168 => self.icon = (self.icon + 16).min(128),
@@ -2717,7 +2637,7 @@ impl App for Files {
             146 => cx.reqs.push(Req::Proprieta(first.unwrap_or(dir))),
             153 | 171 => {
                 if let Some(d) = self.ctx_id.take().or(first) {
-                    self.open_tab(d);
+                    self.open_tab(cx, d);
                 }
             }
             154 => {
@@ -2743,10 +2663,7 @@ impl App for Files {
                 cx.reqs.push(Req::Notify { app: AppKind::Files, title: "Cestino svuotato".into(), body: format!("{} elementi eliminati", n) });
             }
             167 => {
-                if let Some(t) = self.closed.pop() {
-                    self.tabs.push(t);
-                    self.cur = self.tabs.len() - 1;
-                }
+                cx.reqs.push(Req::Riapri);
             }
             140 => self.filter = if self.filter.is_some() { None } else { Some(TextField::default()) },
             141 => self.terminale(cx.fs),

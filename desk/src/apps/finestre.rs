@@ -35,6 +35,8 @@ struct Programma {
     ora: Option<u32>,
     /// Da quando non ha finestre.
     senza: u32,
+    /// La sua finestra col fuoco (0: nessuna).
+    davanti: u32,
     /// Ha finito: se qualcosa non va, che cosa.
     fine: Option<String>,
 }
@@ -52,8 +54,17 @@ impl Programma {
             }
         }
         let Some(r) = &mut self.run else { return };
-        r.screen().size = (cx.screen.0 as u16, cx.screen.1 as u16);
+        let s = r.screen();
+        s.size = (cx.screen.0 as u16, cx.screen.1 as u16);
+        // Gli appunti sono suoi solo mentre è davanti: da dietro non li legge e non li cambia.
+        if self.davanti != 0 && s.clip != *cx.clip {
+            s.clip.clone_from(cx.clip);
+        }
         r.step(cx.fs, 10_000_000);
+        let s = r.screen();
+        if core::mem::take(&mut s.copied) && self.davanti != 0 {
+            cx.clip.clone_from(&s.clip);
+        }
         // Quello che scrive non lo legge nessuno; degli errori si tiene il fondo, per dire com'è finita.
         r.out.clear();
         let via = r.err.len().saturating_sub(2000);
@@ -112,8 +123,9 @@ pub struct Finestra {
     g: Rc<RefCell<Programma>>,
     /// La finestra del programma; 0 finché non ce n'è una.
     id: u32,
-    /// Dove sta il contenuto, dall'ultimo disegno.
+    /// Dove sta il contenuto, dall'ultimo disegno, e lo schermo sotto la barra.
     r: Rect,
+    schermo: Rect,
     /// La misura detta al programma, e quella che aveva all'ultimo giro.
     detta: (i32, i32),
     sua: (i32, i32),
@@ -130,11 +142,11 @@ pub struct Finestra {
 impl Finestra {
     /// Il primo foglio dell'app installata `n`, coi file `dati`: il programma parte al primo giro.
     pub fn app(n: u8, dati: Vec<Id>) -> Finestra {
-        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, fine: None })))
+        Finestra::nuova(Rc::new(RefCell::new(Programma { n, dati, run: None, prese: Vec::new(), ora: None, senza: 0, davanti: 0, fine: None })))
     }
 
     fn nuova(g: Rc<RefCell<Programma>>) -> Finestra {
-        Finestra { g, id: 0, r: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new() }
+        Finestra { g, id: 0, r: Rect::default(), schermo: Rect::default(), detta: (0, 0), sua: (0, 0), fuoco: false, dove: (0, 0, 0), preso: None, visto: 0, chiede: Vec::new() }
     }
 
     fn prendi(&mut self, w: (u32, i32, i32)) {
@@ -142,15 +154,41 @@ impl Finestra {
         self.chiede.push(Chiede::Misura(w.1, w.2, true));
     }
 
+    /// I menu e gli elenchi aperti, dove stanno sulla scrivania: sempre dentro lo schermo, e mai sopra la barra del
+    /// sistema, che nessun programma può coprire o imitare.
+    fn aperti(&self) -> Vec<(u32, Rect)> {
+        let mut v = self.g.borrow_mut().sopra(self.id);
+        for (_, s) in &mut v {
+            s.x = (self.r.x + s.x).min(self.schermo.r() - s.w).max(self.schermo.x);
+            s.y = (self.r.y + s.y).min(self.schermo.b() - s.h).max(self.schermo.y);
+        }
+        v
+    }
+
+    fn fuoco(&mut self, on: bool) {
+        if core::mem::replace(&mut self.fuoco, on) != on {
+            let mut g = self.g.borrow_mut();
+            g.manda(self.id, Event::Focus(on));
+            g.davanti = if on { self.id } else if g.davanti == self.id { 0 } else { g.davanti };
+        }
+    }
+
     /// La finestra del programma in (x, y) della scrivania, col punto visto da lei.
     fn sotto(&self, x: i32, y: i32) -> (u32, i32, i32) {
-        let (x, y) = (x - self.r.x, y - self.r.y);
-        let v = self.g.borrow_mut().sopra(self.id);
+        let v = self.aperti();
         let su = match self.preso {
             Some(p) => v.iter().find(|s| s.0 == p),
             None => v.iter().rev().find(|s| s.1.contains(x, y)),
         };
-        su.map_or((self.id, x, y), |s| (s.0, x - s.1.x, y - s.1.y))
+        su.map_or((self.id, x - self.r.x, y - self.r.y), |s| (s.0, x - s.1.x, y - s.1.y))
+    }
+
+    fn dipingi(&self, p: &mut Painter, id: u32, r: Rect, rad: i32) {
+        if let Some(w) = self.g.borrow_mut().finestra(id) {
+            let b = Bitmap { w: w.w, h: w.h, px: core::mem::take(&mut w.px) };
+            p.image(&b, Rect::new(r.x, r.y, b.w, b.h), rad);
+            w.px = b.px;
+        }
     }
 
     fn muovi(&mut self, x: i32, y: i32) {
@@ -289,17 +327,23 @@ impl App for Finestra {
             self.chiede.push(Chiede::Misura(w.w, w.h, false));
         }
         let visto = visto.wrapping_add(w.shown);
+        if let Some(f) = g.run.as_mut().map(|r| &mut r.screen().front).filter(|f| **f == self.id) {
+            *f = 0;
+            self.chiede.push(Chiede::Davanti);
+        }
+        drop(g);
         // Il puntatore se n'è andato.
-        if self.preso.is_none() && self.dove.0 != 0 && !self.r.contains(cx.mouse.0, cx.mouse.1) {
-            g.manda(self.dove.0, Event::Move { x: -1, y: -1 });
+        let (x, y) = cx.mouse;
+        if self.preso.is_none() && self.dove.0 != 0 && !self.r.contains(x, y) && !self.sopra().iter().any(|s| s.contains(x, y)) {
+            self.g.borrow_mut().manda(self.dove.0, Event::Move { x: -1, y: -1 });
             self.dove = (0, 0, 0);
         }
         core::mem::replace(&mut self.visto, visto) != visto
     }
 
     fn background(&mut self, giu: bool) {
-        if giu && core::mem::take(&mut self.fuoco) {
-            self.g.borrow_mut().manda(self.id, Event::Focus(false));
+        if giu {
+            self.fuoco(false);
         }
     }
 
@@ -315,24 +359,28 @@ impl App for Finestra {
             }
             return;
         }
-        let mut g = self.g.borrow_mut();
-        // In piccolo (si apre, si riduce, anteprime) la misura e il fuoco non contano.
+        // In piccolo (si apre, si riduce, anteprime) il posto, la misura e il fuoco non contano.
         if p.s >= 200 {
-            self.r = r;
-            if core::mem::replace(&mut self.fuoco, focus) != focus {
-                g.manda(self.id, Event::Focus(focus));
+            self.fuoco(focus);
+            self.schermo = Rect::new(0, th.bar_h, cx.screen.0, cx.screen.1 - th.bar_h);
+            let mut g = self.g.borrow_mut();
+            let prima = core::mem::replace(&mut self.r, r);
+            if (prima.x, prima.y) != (r.x, r.y) {
+                g.manda(self.id, Event::Place { x: r.x, y: r.y });
             }
             if self.detta != (r.w, r.h) && g.finestra(self.id).is_some_and(|w| w.sizable) {
                 self.detta = (r.w, r.h);
                 g.manda(self.id, Event::Size { w: r.w, h: r.h });
             }
         }
-        let sopra = g.sopra(self.id);
-        for (id, s) in core::iter::once((self.id, Rect::new(0, 0, self.sua.0, self.sua.1))).chain(sopra) {
-            let Some(w) = g.finestra(id) else { continue };
-            let b = Bitmap { w: w.w, h: w.h, px: core::mem::take(&mut w.px) };
-            p.image(&b, Rect::new(r.x + s.x, r.y + s.y, b.w, b.h), 0);
-            w.px = b.px;
+        self.dipingi(p, self.id, r, 0);
+    }
+    fn sopra(&self) -> Vec<Rect> {
+        self.aperti().into_iter().map(|s| s.1).collect()
+    }
+    fn draw_sopra(&mut self, p: &mut Painter, n: usize, rad: i32) {
+        if let Some(&(id, r)) = self.aperti().get(n) {
+            self.dipingi(p, id, r, rad);
         }
     }
 

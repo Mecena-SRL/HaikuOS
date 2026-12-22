@@ -737,6 +737,86 @@ pub fn biglietto(p: &mut Painter, area: Rect, t: &str, annulla: bool, th: &Theme
     r
 }
 
+/// Alta quanto serve alla fascia, col suo margine.
+pub fn fascia_h(th: &Theme) -> i32 {
+    th.fs * 40 / 13 + 12
+}
+
+/// Fascia sotto il titolo (bibbia, «Fascia»): in `r` meno 6 di margine, angolo 14. Ritorna il pulsante e la ×.
+pub fn fascia(p: &mut Painter, ic: &mut Icons, r: Rect, f: &crate::app::Fascia, th: &Theme) -> [Rect; 2] {
+    let (r, fs) = (r.inset(6), th.fs);
+    p.rrect(r, 14, if f.avviso { mix(th.window, th.yellow, 46) } else { fade(th.accent, if th.dark { 41 } else { 31 }) });
+    let mut fine = r.r() - 8;
+    let mut x = Rect::default();
+    if f.chiudi.is_some() {
+        x = Rect::new(fine - 24, r.cy() - 12, 24, 24);
+        let su = p.tocco(x) as usize;
+        p.circle(x.cx(), x.cy(), 12, [0, th.hover, th.sel_soft][su]);
+        draw_sym(p, ic, Sym::Close, x.inset(7), if su > 0 { th.text } else { th.text2 });
+        fine = x.x - 6;
+    }
+    let mut b = Rect::default();
+    if let Some((v, _, peso)) = &f.verbo {
+        let w = p.text_w(fs, v) + 28;
+        b = Rect::new(fine - w, r.y + 6, w, r.h - 12);
+        tasto(p, b, v, *peso, false, th);
+        fine = b.x - 10;
+    }
+    draw_sym(p, ic, f.sym, Rect::new(r.x + 14, r.cy() - fs * 5 / 8, fs * 5 / 4, fs * 5 / 4), if f.avviso { th.text } else { th.accent });
+    let tx = r.x + 24 + fs * 5 / 4;
+    // Dove è stretto la frase va su due righe piccole, mai fuori dalla fascia.
+    let testo = crate::lang::tr(&f.testo);
+    if p.text_w(fs, testo) <= fine - tx {
+        p.text(tx, r.cy() - fs * 5 / 8, fs, testo, th.text);
+    } else {
+        let righe = a_capo(p, th.fs_small, testo, fine - tx);
+        let (n, lh) = (righe.len().min(2) as i32, th.fs_small * 5 / 4 + 1);
+        for (k, l) in righe.iter().take(2).enumerate() {
+            p.text_fit(tx, r.cy() - n * lh / 2 + k as i32 * lh, th.fs_small, l, th.text, fine - tx, Weight::Regular);
+        }
+    }
+    [b, x]
+}
+
+/// Quando non c'è niente (bibbia, «Vuoto»): il segno in un tondo, che cosa manca, una frase che dice che cosa
+/// succede qui e, se c'è, un tasto solo per cominciare. Dove è basso resta senza segno. Ritorna il tasto.
+pub fn vuoto(p: &mut Painter, ic: &mut Icons, r: Rect, s: Sym, titolo: &str, frase: &str, azione: Option<&str>, th: &Theme) -> Rect {
+    let Some(a) = azione.map(crate::lang::tr) else {
+        vuoto_in(p, Some(ic), r, Some(s), titolo, frase, false, th);
+        return Rect::default();
+    };
+    let bh = th.fs * 32 / 13;
+    let y = vuoto_in(p, Some(ic), Rect::new(r.x, r.y, r.w, r.h - bh - 12), Some(s), titolo, frase, false, th);
+    let w = p.text_w_ex(th.fs, a, crate::text::Face::Ui, Weight::Bold) + 36;
+    let b = Rect::new(r.cx() - w / 2, y + 12, w, bh);
+    tasto(p, b, a, Peso::Principale, false, th);
+    b
+}
+
+/// Segno, titolo e frase del vuoto, in mezzo a `r` o in fondo (`giu`). Torna dove finiscono.
+pub(crate) fn vuoto_in(p: &mut Painter, ic: Option<&mut Icons>, r: Rect, s: Option<Sym>, titolo: &str, frase: &str, giu: bool, th: &Theme) -> i32 {
+    let (fs, fp) = (th.fs, th.fs_small);
+    let righe = if frase.is_empty() { alloc::vec::Vec::new() } else { a_capo(p, fp, crate::lang::tr(frase), (r.w - 32).min(fp * 26)) };
+    let lh = fp * 3 / 2;
+    let testo = fs * 3 / 2 + righe.len() as i32 * lh;
+    let segno = s.zip(ic).filter(|_| r.h >= testo + 90);
+    let alto = testo + if segno.is_some() { fs * 4 + 10 } else { 0 };
+    let mut y = if giu { r.b() - alto } else { r.cy() - alto / 2 };
+    if let Some((s, ic)) = segno {
+        let d = fs * 4;
+        p.circle(r.cx(), y + d / 2, d / 2, 0x1200_0000 | th.text & 0xFF_FFFF); // Un velo: si vede anche su un'isola.
+        draw_sym(p, ic, s, Rect::new(r.cx() - d / 4, y + d / 4, d / 2, d / 2), th.text3);
+        y += d + 10;
+    }
+    p.text_center(Rect::new(r.x, y, r.w, fs * 3 / 2), fs, crate::lang::tr(titolo), th.text, Weight::Bold);
+    y += fs * 3 / 2;
+    for l in &righe {
+        p.text_center(Rect::new(r.x, y, r.w, lh), fp, l, th.text2, Weight::Regular);
+        y += lh;
+    }
+    y
+}
+
 /// Fuoco della tastiera su celle in ordine di lettura (griglie ed elenchi; console e PSP senza
 /// puntatore). La prima freccia lo mostra, le altre lo muovono: su e giù alla riga vicina, nella
 /// colonna più vicina. `None`: tasto non usato; `Some(Some(t))`: Invio su `t`.

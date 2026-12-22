@@ -314,6 +314,8 @@ pub enum Req {
     /// Nuovo foglio dell'app unito al fascicolo di chi lo chiede: le schede di Konsole e dei browser.
     /// Il testo, se c'è, va a `App::restore` (l'indirizzo da aprire).
     Tab(AppKind, String),
+    /// Riapre l'ultima scheda chiusa, nel fascicolo di chi lo chiede (Ctrl+Maiusc+T).
+    Riapri,
     QuickLook(Id),
     Notify { app: AppKind, title: String, body: String },
     CloseMe,
@@ -342,6 +344,8 @@ pub enum Req {
     Proprieta(Id),
     /// La casella di Cerca del titolo (`App::cerca`) prende i tasti (`true`) o li lascia.
     Cerca(bool),
+    /// Luce di un'app: `None` = segue l'ora, se no sempre scura (vero) o sempre chiara.
+    Luce(AppKind, Option<bool>),
     /// App predefinita per un'estensione (`None` = di nuovo quella del sistema).
     Predefinita(String, Option<AppKind>),
 }
@@ -495,6 +499,8 @@ pub struct Ctx<'a> {
     pub reqs: &'a mut Vec<Req>,
     /// App predefinite scelte dalla persona: estensione e app (Impostazioni › App predefinite).
     pub predefinite: &'a [(String, AppKind)],
+    /// App con una luce loro (Impostazioni › Aspetto): sempre scura (vero) o sempre chiara.
+    pub luci: &'a [(AppKind, bool)],
     /// Silenzio acceso: gli avvisi si trattengono nell'elenco senza biglietto (Impostazioni › Avvisi).
     pub silence: bool,
     /// Avvisi nell'elenco.
@@ -632,12 +638,27 @@ pub struct Lavoro {
     pub percento: u8,
 }
 
+/// Una cosa che riguarda tutto il foglio («Il documento è nel Cestino»): segno, frase, un verbo solo e, se
+/// si può lasciar perdere, la ×. Non copre niente e non ferma il lavoro.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fascia {
+    pub sym: Sym,
+    pub testo: String,
+    /// Fondo ambra invece che di luce: c'è da stare attenti.
+    pub avviso: bool,
+    pub verbo: Option<(String, u16, crate::ui::Peso)>,
+    /// La ×: il comando da dare all'app, o 0 se basta toglierla.
+    pub chiudi: Option<u16>,
+}
+
 /// Che cosa un'app può volere per il suo foglio (`App::chiede`).
 pub enum Chiede {
     /// Il contenuto largo e alto così; vero: il foglio resta centrato dov'è.
     Misura(i32, i32, bool),
     /// Un altro foglio.
     Apri(alloc::boxed::Box<dyn App>),
+    /// Davanti agli altri.
+    Davanti,
     Chiudi,
 }
 
@@ -651,7 +672,15 @@ pub trait App {
     fn keep(&self) -> Option<String> {
         None
     }
+    /// La cartella che si guarda (File): il foglio si ritrova lì dopo il riavvio.
+    fn qui(&self) -> Option<Id> {
+        None
+    }
     fn title(&self, fs: &Fs) -> String;
+    /// La fascia sotto il titolo: la disegna il sistema, il suo verbo arriva a `menu`.
+    fn fascia(&self, _fs: &Fs) -> Option<Fascia> {
+        None
+    }
     /// I lavori lunghi in corso: il sistema li mostra nella barra in alto, mai in una finestra che blocca.
     fn lavori(&self) -> Vec<Lavoro> {
         Vec::new()
@@ -674,6 +703,10 @@ pub trait App {
     /// Segno della linguetta al posto dell'icona dell'app: iniziale, fondo e inchiostro (Browser:
     /// la tessera del sito).
     fn tile(&self) -> Option<(String, u32, u32)> {
+        None
+    }
+    /// Segno del foglio fra le schede fissate, al posto dell'icona dell'app (File: la cartella).
+    fn segno(&self, _fs: &Fs) -> Option<crate::icons::Sym> {
         None
     }
     /// Con `head_tool`: l'intestazione si ritira a una striscia sottile (pagina scorsa in giù); un
@@ -763,6 +796,12 @@ pub trait App {
     fn chiudi(&mut self) -> bool {
         true
     }
+    /// I menu e gli elenchi che un programma ospitato tiene aperti: stanno sopra a tutto e possono uscire dal foglio.
+    /// Li disegna `draw_sopra`; lì il puntatore è dell'app.
+    fn sopra(&self) -> alloc::vec::Vec<Rect> {
+        alloc::vec::Vec::new()
+    }
+    fn draw_sopra(&mut self, _p: &mut Painter, _n: usize, _rad: i32) {}
     /// Il foglio non cambia misura.
     fn rigida(&self) -> bool {
         false

@@ -1,7 +1,7 @@
 //! Disegno a comandi e dichiarazione, come `haiku_testo::draw`: l'app dice cosa, la scrivania
 //! disegna con i suoi caratteri e colori.
 use super::*;
-use haiku_testo::draw::{button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_CERCA, button, campo, cerca, item, label, menu, nums, pagina, put_str, rect, scelta, verb, S_CESTINO, S_INVIA, S_MATITA, S_RISPONDI, S_VASSOIO, ACCENT, FIELD, MAX_PAINT, SEP, SIDEBAR, TEXT, TEXT2, TEXT3, WINDOW};
 
 /// Primi `n` byte di `s` senza spezzare una lettera.
 fn cut(s: &str, n: usize) -> &str {
@@ -109,7 +109,8 @@ impl Posta {
         self.vis = ((r[1] + r[3] - y) / rh).max(1) as usize;
         self.top = self.top.min(rows.len().saturating_sub(self.vis));
         if rows.is_empty() {
-            label(o, x, y + 16, w, 0, TEXT3, 0, if find.is_empty() { "Nessun messaggio" } else { "Nessun risultato" });
+            let (k, t, f) = if !find.is_empty() { (S_CERCA, "Nessun risultato", "Prova con un'altra parola.") } else { (S_VASSOIO, "Nessun messaggio", "In questa cartella non c'è niente.") };
+            vuoto(o, &self.m, [x, y, w, r[1] + r[3] - y], k, t, f, "");
         }
         for (k, &(i, re)) in rows.iter().enumerate().skip(self.top).take(self.vis) {
             let m = &self.msgs[i];
@@ -135,7 +136,7 @@ impl Posta {
     fn reader(&mut self, o: &mut Vec<u8>, r: [i32; 4]) {
         let (fs, sm) = (self.m.fs, self.small());
         let Some(m) = self.open.and_then(|i| self.msgs.get(i)) else {
-            label(o, r[0], r[1] + r[3] / 2 - fs, r[2], 0, TEXT3, 0, "Scegli un messaggio");
+            vuoto(o, &self.m, r, 29, "Scegli un messaggio", "", "");
             return;
         };
         let (x, w, dw) = (r[0] + 16, r[2] - 32, fs * 8);

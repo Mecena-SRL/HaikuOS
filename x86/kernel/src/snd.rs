@@ -9,10 +9,11 @@ use alloc::{boxed::Box, format, string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use haudio::ac97::{self, Ac97};
-use haudio::engine::{Engine, Source, To};
+use haudio::engine::{Ear, Engine, Source, To};
 use haudio::fmt::Fmt;
 use haudio::hal::{Bus, Card, Config, Mem};
 use haudio::hda::Hda;
+use haudio::midi::{Heard, Msg};
 use haudio::pipe::Pipe;
 use haiku_gpu::host::{Dma, Host};
 
@@ -22,7 +23,7 @@ use crate::{blkdev, io, pci, timer};
 /// Frequenza di chi suona nel sistema (voce, Studio): il motore la porta a quella della scheda.
 pub const RATE: u32 = 48_000;
 /// Il sistema come app, nelle quote.
-const SYSTEM: u16 = 0;
+pub const SYSTEM: u16 = 0;
 
 static mut ENGINE: Option<Engine> = None;
 /// Schede e loro configurazione PCI (comando, prime due BAR): dopo S3 va riscritta.
@@ -151,9 +152,8 @@ pub fn init() {
             continue;
         };
         introduce(&mut *c);
-        let r = |r| pci::read(d.bus, d.dev, d.func, r);
         // SAFETY: solo qui e in `wake`, sul core 0.
-        unsafe { (*core::ptr::addr_of_mut!(CARDS)).push((d, [r(4) & 0xFFFF, r(0x10), r(0x14)])) };
+        unsafe { (*core::ptr::addr_of_mut!(CARDS)).push((d, pci::save(d))) };
         e.add_card(c);
     }
     if e.ports().next().is_some() {
@@ -167,7 +167,8 @@ pub fn init() {
 
 /// Dice che scheda è, e nelle prove la mette alla prova.
 fn introduce(c: &mut dyn Card) {
-    kprintln!(&format!("[ok] audio {}: {} porte", c.name(), c.ports().len()));
+    let keys = c.keys().iter().filter(|k| **k).count();
+    kprintln!(&format!("[ok] audio {}: {} porte, {keys} ingressi e {} uscite MIDI", c.name(), c.ports().len(), c.keys().len() - keys));
     for p in c.ports() {
         let top = haudio::hal::RATES.iter().enumerate().rfind(|(i, _)| p.rates >> i & 1 != 0).map_or(0, |r| *r.1);
         let bits = Fmt::ALL.iter().filter(|f| p.fmts & f.bit() != 0).map(|f| f.bits()).max().unwrap_or(0);
@@ -198,9 +199,7 @@ pub fn add(mut c: Box<dyn Card>) {
 
 /// Le schede che suonano, per «Informazioni».
 pub fn names() -> Vec<String> {
-    let mut v: Vec<String> = with(|e| e.ports().map(|(_, n, _)| String::from(n)).collect()).unwrap_or_default();
-    v.dedup();
-    v
+    with(|e| e.cards().map(String::from).collect()).unwrap_or_default()
 }
 
 /// Il motore, dal ciclo principale. `None` se non ci sono schede.
@@ -253,12 +252,17 @@ pub fn poll() {
     if now >= NEXT.load(Relaxed) {
         NEXT.store(now + 50_000, Relaxed);
         with(|e| e.rest());
+        crate::synth::poll();
+        if crate::usbhid::sounds() && cfg!(feature = "audio-test") {
+            selftest();
+        }
     }
 }
 
 /// Prima di S3: schede ferme, e il giro aspetta `wake`.
 #[cfg_attr(not(feature = "prova-s3"), allow(dead_code))]
 pub fn sleep() {
+    crate::synth::settle();
     with(|e| e.sleep());
     BUSY.store(true, Relaxed);
 }
@@ -268,9 +272,7 @@ pub fn sleep() {
 pub fn wake() {
     // SAFETY: core 0, come `init`.
     for (d, r) in unsafe { &*core::ptr::addr_of!(CARDS) } {
-        for (reg, v) in [(0x10, r[1]), (0x14, r[2]), (4, r[0])] {
-            pci::write(d.bus, d.dev, d.func, reg, v);
-        }
+        pci::restore(*d, *r);
         if d.sub == 3 {
             coherent(*d);
         }
@@ -357,7 +359,7 @@ impl haudio::engine::Play for Note {
 }
 
 /// Due secondi di nota su ogni uscita e di ascolto da ogni ingresso, tutti insieme, con le misure
-/// del motore.
+/// del motore. Dalle uscite MIDI parte una nota, e si dice che cosa arriva dagli ingressi.
 pub fn selftest() {
     let c = Config::new(RATE, 2, Fmt::S32);
     let open = timer::now_us();
@@ -370,6 +372,12 @@ pub fn selftest() {
                 (d, name, input, e.attach(SYSTEM, To::Port(d), c, src, false), ear)
             })
             .collect::<Vec<_>>()
+    });
+    let keys = Pipe::new(4096);
+    let ear = with(|e| {
+        let out: Vec<_> = e.keys().filter(|k| !k.2).map(|k| k.0).collect();
+        out.into_iter().for_each(|d| _ = e.say(d, Msg::new(&[0x90, 72, 1])));
+        e.listen(SYSTEM, None, Ear::Pipe(keys.clone())).ok().filter(|_| e.keys().any(|k| k.2))
     });
     TURNS.store(0, Relaxed);
     SPENT.store(0, Relaxed);
@@ -392,6 +400,12 @@ pub fn selftest() {
             let way = if *input { "registrati" } else { "suonati" };
             kprintln!(&format!("{ok} audio {name}: {way} {} fotogrammi in 2 s a {} Hz {:?}, anticipo {}, ritardo {} us, vuoti {}, orologio {:?}", s.frames, h.cfg.rate, h.cfg.fmt, h.lead, s.delay_us, h.xruns, h.real_hz));
             e.detach(id);
+        }
+        if let Some(id) = ear.flatten() {
+            e.detach(id);
+            let got: Vec<_> = core::iter::from_fn(|| Heard::take(&keys)).map(|h| h.msg).collect();
+            let ok = if got.is_empty() { "[ERRORE]" } else { "[ok]" };
+            kprintln!(&format!("{ok} audio MIDI: {} messaggi arrivati, {:02x?}", got.len(), got.iter().take(4).map(Msg::bytes).collect::<Vec<_>>()));
         }
     });
     // Le porte si chiudono da sole dopo un po' di riposo: si aspetta, i loro anelli servono alle altre prove.

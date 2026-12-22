@@ -56,13 +56,13 @@ Il kernel traduce i programmi all'avvio, mai nel percorso dei comandi.
 
 ## 4. Il compilatore per la CPU
 
-Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi programmi in fretta. Il kernel è compilato senza virgola mobile né vettori: il codice che esce da qui è l'unico che li usa.
+Un sistema senza GPU riconosciuta, o con una GPU occupata, esegue gli stessi programmi in fretta, con le istruzioni migliori che la CPU ha.
 
 - **4 o 8 fili per volta** (SSE, AVX2). Ciò che è uguale per tutti si conta una volta per lancio, ciò che dipende solo dalla riga di pixel una volta per riga (`plan`).
 - **Rami**: un salto se i fili scelgono insieme, altrimenti si calcola tutto e si scrive solo dove il filo è acceso.
 - **Memoria**: ogni accesso è controllato. Indirizzi in fila, un controllo per vettore; fuori dal buffer si legge zero, non si scrive, e il lancio dà `OutOfBounds`.
 - **Cicli senza uscita**: un contatore li ferma (`Error::Budget`).
-- **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto, restituite con `uncode`); `run` divide i fili tra i core liberi (`smp::each`). Solo dal ciclo principale, mai negli interrupt o dentro una chiamata di sistema.
+- **Nel kernel** (`x86/kernel/src/simd.rs`): `Prog::new` compila e mette il codice in pagine eseguibili in sola lettura (`paging::code`, voce 509 della PML4, 2 MB in tutto, restituite con `uncode`); `run` divide i fili tra i core liberi (`smp::each`). Dal ciclo principale: da un altro core i tratti si fanno uno dopo l'altro.
 
 Misurato sull'host, un core solo:
 

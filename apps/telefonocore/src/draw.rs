@@ -4,7 +4,7 @@
 //! 19), Termina corallo (`distintivo`, 20).
 use super::*;
 use haiku_contatti::draw::{avatar, dot, fit, para};
-use haiku_testo::draw::{cerca, item, label, menu, put_str, rect, scelta, segno, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
+use haiku_testo::draw::{vuoto, S_OROLOGIO, cerca, item, label, menu, put_str, rect, scelta, segno, verb, ACCENT, FIELD, SEP, SIDEBAR, SOFT, TEXT, TEXT2, TEXT3, WINDOW};
 
 const BENE: u8 = 19;
 const DIST: u8 = 20;
@@ -179,7 +179,8 @@ impl Telefono {
             }
         }
         if self.rows.is_empty() {
-            label(o, x, y + 40, w, 0, TEXT3, 0, if self.log.is_empty() { "Nessuna chiamata" } else { "Nessuna chiamata qui" });
+            let (t, f) = if self.log.is_empty() { ("Nessuna chiamata", "Quelle fatte e ricevute stanno qui.") } else { ("Nessuna chiamata qui", "") };
+            vuoto(o, &self.m, [x, y, w, y0 + h - y], S_OROLOGIO, t, f, "");
         }
         let (oggi, bottom) = (self.now / 1440, y0 + h);
         let (mut giorno, mut i) = (None, self.top);

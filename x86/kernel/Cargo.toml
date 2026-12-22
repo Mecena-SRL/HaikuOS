@@ -34,7 +34,7 @@ haiku-trama = { path = "../../trama" }
 haiku-fusion = { path = "../../fusion" }
 haiku-gpu = { path = "../../hgpu" }
 haiku-gpudrv = { path = "../../gpudrv" }
-haudio = { path = "../../haudio" }
+haudio = { path = "../../haudio", features = ["gm"] }
 haiku-uac = { path = "../../uac" }
 wilkanoid = { path = "../../games/wilkanoid" }
 chess = { path = "../../games/chess", default-features = false }
@@ -78,6 +78,8 @@ nas-test = []
 nv-ce = []
 # IOMMU VT-d (q35 + intel-iommu in QEMU): dominio di base e prova di isolamento del DMA AHCI.
 iommu = []
+# Prova dei registri vettoriali: ogni ingresso del kernel li sporca dopo averli salvati (scripts/test-fpu.sh).
+prova-fpu = []
 # Prova di W^X: scrive sul codice del kernel, deve dare un errore di pagina leggibile.
 prova-wx = []
 # Prova in QEMU: due pacchetti `.hpk` firmati con una radice di prova in Download (scripts/test-hpk.sh).

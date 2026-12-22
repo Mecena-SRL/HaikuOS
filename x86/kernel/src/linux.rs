@@ -12,10 +12,11 @@ use core::arch::{asm, global_asm};
 use core::ptr::{addr_of, addr_of_mut};
 use haiku_cushion::files::{Files, Tree, What};
 use haiku_cushion::mem::{Frame, Page, W, X};
-use haiku_cushion::{Cpu, Machine, Session, Trap, World};
+use haiku_cushion::{Cpu, Fpu, Machine, Session, Trap, World};
 
+use crate::fpu::{fpu_load, fpu_poison, fpu_save};
 use crate::unimem::{phys, virt};
-use crate::{idt, paging, user};
+use crate::{idt, paging};
 
 /// Indirizzo della finestra (voce 510 della PML4): codice, GDT e TSS, IDT, dati e stack.
 pub const WIN: u64 = 0xFFFF_FF00_0000_0000;
@@ -56,6 +57,8 @@ global_asm!(
     "mov rsp, [rbx + 8]",
     // RFLAGS pulito: niente direzione, AC (che spegne SMAP) o interruzioni ancora accese.
     "push 2", "popfq",
+    "pop rcx",
+    fpu_save!("rcx"),
     "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
     "ret",
     // Verso il ring 3: r8 = tabelle del programma, rsp = i suoi 20 registri.
@@ -68,20 +71,22 @@ global_asm!(
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
     "iretq",
     ".balign 4096",
-    // linux_enter(registri, cr3): torna alla trappola successiva. Interruzioni spente.
+    // linux_enter(registri, cr3, vettoriali): torna alla trappola successiva. Interruzioni spente.
     ".global linux_enter",
     "linux_enter:",
     "push rbx", "push rbp", "push r12", "push r13", "push r14", "push r15",
+    "push rdx",
     "movabs rbx, {data}",
     "mov [rbx + 8], rsp",
     "mov r8, rsi",
     "mov rsi, rdi",
     "lea rdi, [rbx + 4096 - 160]",
-    "mov rdx, rdi",
+    "mov rsp, rdi",
     "mov ecx, 20",
     "cld",
     "rep movsq",
-    "mov rsp, rdx",
+    "mov rcx, rdx",
+    fpu_load!("rcx"),
     "lea rax, [rip + win_go]",
     "lea rcx, [rip + win_code]",
     "sub rax, rcx",
@@ -94,7 +99,7 @@ global_asm!(
 
 extern "C" {
     static win_code: u8;
-    fn linux_enter(regs: *const u64, cr3: u64);
+    fn linux_enter(regs: *const u64, cr3: u64, fpu: *mut Fpu);
 }
 
 #[repr(C, align(4096))]
@@ -251,12 +256,9 @@ impl Machine for Cpu3 {
             idt::set_rsp0(DATA + 4096);
             crate::unimem::away();
             idt::load_table(TABLE);
-            user::fpu_load(&cpu.fpu);
-            linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64));
+            linux_enter(cpu.regs.as_ptr(), phys(entries(&sp.top) as u64), &mut cpu.fpu);
             let cr2: u64;
             asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack));
-            user::fpu_save(&mut cpu.fpu);
-            user::fpu_load(&user::CLEAN);
             idt::load_idt();
             crate::unimem::back();
             // Il frame della trappola: 15 registri, vettore, errore, poi rip, cs, rflags, rsp, ss.
@@ -287,10 +289,12 @@ impl Machine for Cpu3 {
 }
 
 /// Programmi senza libc (`apps/linux/*.s`): gli stessi file danno lo stesso risultato su Linux. Uscita e stato attesi.
-static PROVE: [(&[u8], &[u8], i32); 3] = [
+static PROVE: [(&[u8], &[u8], i32); 4] = [
     (include_bytes!("../../../apps/bin/linux-ciao-x86_64.elf"), b"ciao da Linux\nENOSYS ok\n", 0),
     // `fork`, memoria copiata alla scrittura, lettura del kernel fermata da SIGSEGV, `wait`.
     (include_bytes!("../../../apps/bin/linux-muro-x86_64.elf"), b"kernel irraggiungibile, memoria del padre intatta\n", 0),
+    // Due processi coi loro valori nei registri vettoriali, attraverso chiamate e turni del timer.
+    (include_bytes!("../../../apps/bin/linux-vettori-x86_64.elf"), b"registri vettoriali intatti\n", 0),
     // `apps/win/ciao.c`, un `.exe`: heap, thread, serrature, file.
     (include_bytes!("../../../apps/bin/win-ciao-x86_64.exe"), b"ciao da Windows\n", 3),
 ];

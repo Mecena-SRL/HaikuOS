@@ -26,7 +26,7 @@ cp pixel/target/x86_64-unknown-none/release/pixel bin/pixel-x86_64.elf
 (cd officina && cargo build -q --release --target x86_64-unknown-linux-musl)
 gzip -9nc officina/target/x86_64-unknown-linux-musl/release/officina > bin/officina-x86_64.gz
 # Programma Linux senza libc (stesso file su Linux e su HaikuOS col cuscinetto): serve binutils.
-for p in "ciao -T linux/linux.ld" muro eco; do
+for p in "ciao -T linux/linux.ld" muro eco vettori; do
     set -- $p
     as "linux/$1.s" -o linux/p.o
     ld $2 $3 --build-id=none -s -z noexecstack linux/p.o -o "bin/linux-$1-x86_64.elf"

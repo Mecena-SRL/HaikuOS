@@ -618,6 +618,21 @@ impl Session {
                 if a[1] == 9 {
                     return Ok(self.screen.size.0 as u64 | (self.screen.size.1 as u64) << 16);
                 }
+                // Gli appunti: 6 un testo del programma, 7 quello che c'è (quanto è lungo, e le sue lettere fino a `b`).
+                // Windows va a capo con due caratteri.
+                if a[1] == 6 {
+                    self.screen.clip = utf16(&self.m(t)?.get(a[2], a[3].min(1 << 20) * 2)?).replace("\r\n", "\n");
+                    self.screen.copied = true;
+                    return Ok(1);
+                }
+                if a[1] == 7 {
+                    let v: Vec<u8> = self.screen.clip.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    let n = v.len().min(a[3].min(1 << 20) as usize * 2);
+                    if n > 0 {
+                        self.m(t)?.write(a[2], &v[..n])?;
+                    }
+                    return Ok(v.len() as u64 / 2);
+                }
                 let title = if a[1] == 2 { utf16(&self.m(t)?.get(a[2], a[3].min(1024) * 2)?) } else { String::new() };
                 let room = self.screen.room(id);
                 let Some(x) = self.screen.get(id).filter(|x| x.pid == pid) else { return Ok(0) };
@@ -633,6 +648,7 @@ impl Session {
                             return Err(Halt::Gone);
                         }
                     }
+                    4 => self.screen.front = id,
                     5 => x.cursor = a[2] as u16,
                     _ => {}
                 }

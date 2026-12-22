@@ -1,7 +1,8 @@
 //! APIC locale: timer periodico a 1000 Hz, così il ciclo della scrivania può fermare la CPU
 //! con `hlt` invece di girare a vuoto (docs/kernel-audit.md, passo 7). Il PIC 8259 resta
 //! mascherato: tastiera e mouse sono ancora in polling, letti a ogni risveglio (≤ 1 ms).
-//! Il gestore fa solo EOI e conta i tick: nessun registro oltre `rax`, niente SSE.
+//! Il gestore fa EOI, conta i tick e chiama `apic_tick_rust` con tutti i registri salvati.
+use crate::fpu::{fpu_in, fpu_load, fpu_out, fpu_poison, fpu_save};
 use crate::io::outb;
 use crate::timer;
 use core::arch::{asm, global_asm};
@@ -48,8 +49,7 @@ global_asm!(
     // Interrotta un'app in ring 3 (CS con RPL 3): decide la prelazione (user.rs).
     "test byte ptr [rsp + 16], 3",
     "jnz user_preempt",
-    // Registri salvati dal chiamante, poi il lavoro in Rust. Pila: 5 parole della CPU + 9 qui
-    // = 112 byte dall'allineamento a 16, quindi allineata per la `call`. Niente zona rossa nel kernel.
+    // Registri che Rust può sporcare, poi il suo lavoro. Niente zona rossa nel kernel.
     "push rcx",
     "push rdx",
     "push rsi",
@@ -58,8 +58,12 @@ global_asm!(
     "push r9",
     "push r10",
     "push r11",
+    "push rbp",
     "cld",
+    fpu_in!(),
     "call apic_tick_rust",
+    fpu_out!(),
+    "pop rbp",
     "pop r11",
     "pop r10",
     "pop r9",

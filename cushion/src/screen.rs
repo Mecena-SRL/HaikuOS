@@ -22,6 +22,8 @@ pub enum Event {
     /// Codice del tasto come lo chiama Windows, carattere che scrive (0: nessuno), Maiusc 1, Ctrl 2, Alt 4.
     Key { code: u8, char: u32, down: bool, mods: u8 },
     Size { w: i32, h: i32 },
+    /// Dove sta sullo schermo.
+    Place { x: i32, y: i32 },
     Close,
     Focus(bool),
     Menu(u16),
@@ -39,6 +41,7 @@ impl Event {
             Event::Close => (6, [0; 4]),
             Event::Focus(on) => (7, [on as i32, 0, 0, 0]),
             Event::Menu(id) => (8, [id as i32, 0, 0, 0]),
+            Event::Place { x, y } => (9, [x, y, 0, 0]),
         };
         [k, id as i32, v[0], v[1], v[2], v[3]]
     }
@@ -91,6 +94,11 @@ pub struct Screen {
     pub windows: Vec<Window>,
     /// Misura dello schermo vero, che la scrivania dice.
     pub size: (u16, u16),
+    /// Il testo negli appunti: quello che c'era per il programma, o quello che ha copiato lui (`copied`).
+    pub clip: String,
+    pub copied: bool,
+    /// La finestra che vuole stare davanti (0: nessuna).
+    pub front: u32,
     /// Eventi non ancora presi, con la finestra, nell'ordine in cui sono successi.
     events: VecDeque<(u32, Event)>,
 }
@@ -109,8 +117,8 @@ impl Screen {
     /// Un evento per la finestra `id`: sveglia il suo programma. Se non li prende, i movimenti si perdono.
     pub fn send(&mut self, id: u32, e: Event) {
         let Some(wake) = self.get(id).map(|w| w.wake.clone()) else { return };
-        // Di due movimenti di fila, o due misure, conta l'ultimo.
-        if matches!(e, Event::Move { .. } | Event::Size { .. }) && self.events.back().is_some_and(|b| b.0 == id && discriminant(&b.1) == discriminant(&e)) {
+        // Di due movimenti di fila, o due misure, o due posti, conta l'ultimo.
+        if matches!(e, Event::Move { .. } | Event::Size { .. } | Event::Place { .. }) && self.events.back().is_some_and(|b| b.0 == id && discriminant(&b.1) == discriminant(&e)) {
             self.events.pop_back();
         }
         let max = if matches!(e, Event::Move { .. } | Event::Wheel { .. }) { EVENTS } else { 2 * EVENTS };
