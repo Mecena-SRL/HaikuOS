@@ -59,7 +59,7 @@ fn intatto_bit_per_bit() {
         let raw = bytes(fmt, &noise(20_000));
         let p = Pipe::new(raw.len());
         p.write(&raw);
-        b.e.attach(1, To::Port(OUT), Config::new(hz, 2, fmt), Source::Pipe(p), false).unwrap();
+        b.e.attach(1, To::Port(OUT), Config::new(hz, 2, fmt), Source::Pipe(p)).unwrap();
         while b.heard.lock().unwrap().len() < raw.len() + 4000 * fmt.bytes() {
             b.tick(1000);
         }
@@ -74,7 +74,7 @@ fn intatto_bit_per_bit() {
 fn latenza_sotto_i_tre_millisecondi() {
     let mut b = Bench::new(0, 16, |_, _| ());
     let p = Pipe::new(4096);
-    b.e.attach(1, To::Port(OUT), Config::new(48_000, 2, Fmt::S16), Source::Pipe(p.clone()), false).unwrap();
+    b.e.attach(1, To::Port(OUT), Config::new(48_000, 2, Fmt::S16), Source::Pipe(p.clone())).unwrap();
     // L'anticipo parte largo e si stringe: si dà il tempo che serve (tempo finto).
     (0..60_000).for_each(|_| b.tick(1000));
     b.heard(Fmt::S16);
@@ -97,7 +97,7 @@ fn dopo_una_pausa_si_allarga() {
             true
         }
     }
-    b.e.attach(1, To::Port(OUT), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Dc)), false).unwrap();
+    b.e.attach(1, To::Port(OUT), Config::new(48_000, 2, Fmt::S32), Source::Live(Box::new(Dc))).unwrap();
     (0..30_000).for_each(|_| b.tick(1000));
     assert_eq!(b.e.health(OUT).unwrap().xruns, 0);
     b.tick(12_000);
@@ -117,7 +117,7 @@ fn un_brano_ha_piu_scorta() {
     let c = Config::new(48_000, 2, Fmt::S32);
     let p = Pipe::new(1 << 20);
     p.write(&bytes(Fmt::S32, &[1 << 28; 48_000 * 2]));
-    let id = b.e.attach(1, To::Port(OUT), c, Source::Pipe(p), false).unwrap();
+    let id = b.e.attach(1, To::Port(OUT), c, Source::Pipe(p)).unwrap();
     b.e.calm(id);
     (0..400).for_each(|_| b.tick(1000));
     assert_eq!(b.e.health(OUT).unwrap().lead, 1200);
@@ -126,7 +126,7 @@ fn un_brano_ha_piu_scorta() {
     (0..50).for_each(|_| b.tick(1000));
     assert_eq!(b.e.health(OUT).unwrap().xruns, 0);
     assert!(b.heard(Fmt::S32).iter().all(|v| *v == 1 << 28));
-    b.e.attach(1, To::Port(OUT), c, Source::Pipe(Pipe::new(4096)), false).unwrap();
+    b.e.attach(1, To::Port(OUT), c, Source::Pipe(Pipe::new(4096))).unwrap();
     (0..30_000).for_each(|_| b.tick(1000));
     assert!(b.e.health(OUT).unwrap().lead < 3 * 48);
 }
@@ -141,11 +141,11 @@ fn mescola_e_instrada() {
         (Config::new(hz, ch, fmt), Source::Pipe(p))
     };
     let (c, s) = dc(1 << 24, 2, Fmt::S32, 48_000);
-    let a = b.e.attach(1, To::Port(OUT), c, s, false).unwrap();
+    let a = b.e.attach(1, To::Port(OUT), c, s).unwrap();
     let (c, s) = dc(1 << 25, 1, Fmt::F32, 44_100);
-    b.e.attach(2, To::Port(OUT), c, s, false).unwrap();
+    b.e.attach(2, To::Port(OUT), c, s).unwrap();
     let (c, s) = dc(1 << 26, 2, Fmt::S16, 48_000);
-    let r = b.e.attach(3, To::Port(OUT), c, s, false).unwrap();
+    let r = b.e.attach(3, To::Port(OUT), c, s).unwrap();
     b.e.volume(a, UNITY / 2);
     b.e.route(r, &[Link { from: 0, to: 1, gain: UNITY }]);
     (0..60).for_each(|_| b.tick(1000));
@@ -165,34 +165,88 @@ fn da_sei_canali_a_due() {
     assert_eq!(links(32, 32).len(), 32);
 }
 
-/// Due schede con orologi diversi (300 milionesimi, 1 secondo ogni ora): l'ascolto diretto non perde
-/// un campione per due minuti (36 ms di scarto, contro 4 di scorta).
+/// Un tono di 1 kHz dall'ingresso, a tutto volume o quasi.
+fn tono(k: u64, f: &mut [u8]) {
+    let v = ((k as f64 * 2.0 * std::f64::consts::PI / 48.0).sin() * 1e9) as i32;
+    f.chunks_exact_mut(4).for_each(|c| c.copy_from_slice(&v.to_le_bytes()));
+}
+
+/// Il salto più grande fra due campioni vicini. Un tono pulito cambia poco: qui 131 milioni.
+fn salto(v: &[i32]) -> i64 {
+    v.windows(3).map(|w| (w[2] as i64 - w[0] as i64).abs()).max().unwrap()
+}
+
+const HIFI: Config = Config::new(48_000, 2, Fmt::S32);
+
+/// Due schede con orologi diversi (300 milionesimi, 1 secondo ogni ora): l'ascolto diretto non fa un vuoto
+/// né uno scatto per due minuti (36 ms di scarto).
 #[test]
 fn due_orologi_diversi() {
     for ppm in [300, -300] {
         let mut b = Bench::new(0, 48, |_, _| ());
-        // La seconda scheda è l'ingresso, con un tono.
-        b.card(ppm, 48, |k, f| {
-            let v = ((k as f64 * 2.0 * std::f64::consts::PI / 48.0).sin() * 1e9) as i32;
-            f.chunks_exact_mut(4).for_each(|c| c.copy_from_slice(&v.to_le_bytes()));
-        });
-        let ids = b.e.monitor(1, Dev { card: 1, port: 1 }, OUT).unwrap();
+        // La seconda scheda è l'ingresso.
+        b.card(ppm, 48, tono);
+        let id = b.e.monitor(1, To::Port(Dev { card: 1, port: 1 }), To::Port(OUT), HIFI, Box::new(Thru)).unwrap();
         (0..60_000).for_each(|_| b.tick(1000));
-        let before = b.e.status(ids[1]).unwrap().starved;
         b.heard(Fmt::S32);
         for _ in 0..120 {
             (0..1000).for_each(|_| b.tick(1000));
             let v = b.heard(Fmt::S32);
-            // Un tono pulito cambia poco da un campione all'altro: un salto è un buco.
-            let step = v.windows(3).map(|w| (w[2] as i64 - w[0] as i64).abs()).max().unwrap();
-            assert!(step < 140_000_000, "salto {step}");
+            assert!(salto(&v) < 140_000_000, "salto {}", salto(&v));
+            assert!(v.chunks(96).all(|w| w.iter().any(|x| *x > 900_000_000)));
         }
-        let (i, o) = (b.e.status(ids[0]).unwrap(), b.e.status(ids[1]).unwrap());
-        assert_eq!((o.starved - before, i.starved), (0, 0));
         let hz = b.e.health(Dev { card: 1, port: 1 }).unwrap().real_hz.unwrap() as i64;
         assert!((hz - 48_000 - ppm * 48 / 1000).abs() <= 1, "{hz}");
-        println!("{ppm} ppm: scheda misurata a {hz} Hz, ritardo {} us", i.delay_us + o.delay_us);
+        println!("{ppm} ppm: scheda misurata a {hz} Hz, ritardo {} us", b.e.status(id).unwrap().delay_us);
     }
+}
+
+/// Chi si ascolta mentre canta: dal campione che entra allo stesso che esce, sulla stessa scheda, con giri di un
+/// millesimo e di un quarto. Il ritardo dichiarato è quello vero.
+#[test]
+fn chi_si_ascolta() {
+    for (burst, us, most) in [(1, 1000, 2.6), (16, 1000, 2.9), (1, 250, 1.0), (16, 250, 1.4)] {
+        // Ogni campione dice il suo numero.
+        let mut b = Bench::new(0, burst, |k, f| f.chunks_exact_mut(4).for_each(|c| c.copy_from_slice(&((k as i32) << 4).to_le_bytes())));
+        let id = b.e.monitor(1, To::In, To::Out, HIFI, Box::new(Thru)).unwrap();
+        (0..60_000_000 / us).for_each(|_| b.tick(us));
+        let v = b.heard(Fmt::S32);
+        let ms = (v.len() as i64 / 2 - (v[v.len() - 1] >> 4) as i64) as f64 / 48.0;
+        let said = b.e.status(id).unwrap().delay_us as f64 / 1000.0;
+        println!("scatti {burst}, giro {us} us: {ms:.2} ms, dichiarati {said:.2}");
+        assert!(ms < most && (ms - said).abs() < us as f64 / 1000.0, "{ms} {said}");
+        // Anche dall'inizio: niente si ripete e niente manca se non pochi campioni per volta.
+        b.e.detach(id);
+        (0..10).for_each(|_| b.tick(us));
+        b.e.rest();
+        assert!(b.e.status(id).is_none());
+        (0..4_000_000 / us).for_each(|_| b.tick(us));
+        b.e.rest();
+        assert!(!b.e.busy(), "l'ingresso si chiude con lei");
+    }
+}
+
+/// Giri che arrivano quando capita e una pausa ogni tanto: chi si ascolta sente al massimo una sbavatura, mai uno scatto.
+#[test]
+fn giri_storti() {
+    let mut b = Bench::new(0, 16, tono);
+    b.e.monitor(1, To::In, To::Out, HIFI, Box::new(Thru)).unwrap();
+    let mut x = 7u32;
+    let mut go = |b: &mut Bench, n: usize| {
+        for _ in 0..n {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            b.tick(150 + (x >> 16) as u64 % 200);
+        }
+    };
+    go(&mut b, 80_000);
+    b.heard(Fmt::S32);
+    for _ in 0..50 {
+        b.tick(450);
+        go(&mut b, 4000);
+        let v = b.heard(Fmt::S32);
+        assert!(salto(&v) < 300_000_000, "salto {}", salto(&v));
+    }
+    assert_eq!(b.e.health(OUT).unwrap().xruns, 0);
 }
 
 /// Registrazione a un'altra frequenza e con altri canali rispetto alla scheda.
@@ -200,9 +254,9 @@ fn due_orologi_diversi() {
 fn registra() {
     let mut b = Bench::new(0, 1, |_, f| f.chunks_exact_mut(f.len()).for_each(|f| f[1] = 0x40));
     let hold = Pipe::new(1 << 16);
-    b.e.attach(1, To::Port(IN), Config::new(48_000, 1, Fmt::S16), Source::Pipe(hold), false).unwrap();
+    b.e.attach(1, To::Port(IN), Config::new(48_000, 1, Fmt::S16), Source::Pipe(hold)).unwrap();
     let p = Pipe::new(1 << 16);
-    b.e.attach(2, To::Port(IN), Config::new(16_000, 2, Fmt::F32), Source::Pipe(p.clone()), false).unwrap();
+    b.e.attach(2, To::Port(IN), Config::new(16_000, 2, Fmt::F32), Source::Pipe(p.clone())).unwrap();
     (0..100).for_each(|_| b.tick(1000));
     let mut raw = vec![0; p.len()];
     p.read(&mut raw);
@@ -218,10 +272,10 @@ fn quote_e_riposo() {
     let mut b = Bench::new(0, 1, |_, _| ());
     b.e.grant(7, Quota { streams: 1, bytes: 4096 });
     let c = Config::new(48_000, 2, Fmt::S16);
-    let id = b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(4096)), false).unwrap();
-    assert_eq!(b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(4096)), false), Err(Error::NoSpace));
+    let id = b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(4096))).unwrap();
+    assert_eq!(b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(4096))), Err(Error::NoSpace));
     b.e.detach(id);
-    assert_eq!(b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(8192)), false), Err(Error::NoSpace));
+    assert_eq!(b.e.attach(7, To::Port(OUT), c, Source::Pipe(Pipe::new(8192))), Err(Error::NoSpace));
     (0..10).for_each(|_| b.tick(1000));
     b.e.rest();
     assert!(b.e.status(id).is_none() && b.e.busy());
@@ -283,7 +337,7 @@ fn segue_le_cuffie_e_il_risveglio() {
     let c = Config::new(48_000, 2, Fmt::S16);
     let p = Pipe::new(1 << 20);
     p.write(&bytes(Fmt::S16, &vec![1 << 29; 2 * 48_000]));
-    let id = b.e.attach(1, To::Out, c, Source::Pipe(p), false).unwrap();
+    let id = b.e.attach(1, To::Out, c, Source::Pipe(p)).unwrap();
     let run = |b: &mut Bench, ms| (0..ms).for_each(|_| b.tick(1000));
     let loud = |b: &Bench| b.heard(Fmt::S16).iter().filter(|x| **x != 0).count();
     run(&mut b, 200);
@@ -309,6 +363,38 @@ fn segue_le_cuffie_e_il_risveglio() {
     assert_eq!(*heard.lock().unwrap(), 0);
 }
 
+/// Dal microfono agli altoparlanti dello stesso computer non si ascolta: fischierebbe. Con le cuffie sì, da sé.
+#[test]
+fn senza_cuffie_non_fischia() {
+    use haudio::hal::Kind::*;
+    let mut b = Bench::new(0, 1, |_, _| ());
+    let on = Arc::new(AtomicBool::new(false));
+    let kinds = |k: [_; 2]| {
+        let s = Soft::new(Arc::default(), 0, 1);
+        let mut p = [s.ports()[0], s.ports()[1]];
+        (p[0].kind, p[1].kind) = (k[0], k[1]);
+        p
+    };
+    let heard = b.heard.clone();
+    let wire = |b: &Bench, loud: bool| {
+        let h = heard.clone();
+        Wired { soft: Soft::new(b.now.clone(), 0, 1), ear: Box::new(move |f| if loud { h.lock().unwrap().extend_from_slice(f) }), mouth: Box::new(tono) }
+    };
+    let (laptop, phones) = (wire(&b, true), wire(&b, true));
+    b.e = Engine::new();
+    b.e.add_card(Box::new(Plug(laptop, Arc::new(AtomicBool::new(true)), kinds([Speaker, Mic]))));
+    let mut p = kinds([Headphones, Mic]);
+    (p[0].plugged, p[1].plugged) = (false, false);
+    b.e.add_card(Box::new(Plug(phones, on.clone(), p)));
+    let id = b.e.monitor(1, To::In, To::Out, HIFI, Box::new(Thru)).unwrap();
+    (0..500).for_each(|_| b.tick(1000));
+    assert!(b.e.howls(id) && b.heard(Fmt::S32).iter().all(|x| *x == 0));
+    on.store(true, Relaxed);
+    b.e.rest();
+    (0..500).for_each(|_| b.tick(1000));
+    assert!(!b.e.howls(id) && b.heard(Fmt::S32).iter().any(|x| *x > 900_000_000));
+}
+
 /// In pausa il suono resta dov'è, la porta riposa, e poi riprende dal campione dopo. Il volume del
 /// computer vale anche per una porta aperta dopo.
 #[test]
@@ -316,7 +402,7 @@ fn pausa_e_volume_del_computer() {
     let mut b = Bench::new(0, 1, |_, _| ());
     let p = Pipe::new(1 << 20);
     p.write(&bytes(Fmt::S32, &vec![1 << 30; 96_000 * 2]));
-    let id = b.e.attach(1, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Pipe(p.clone()), false).unwrap();
+    let id = b.e.attach(1, To::Out, Config::new(48_000, 2, Fmt::S32), Source::Pipe(p.clone())).unwrap();
     (0..100).for_each(|_| b.tick(1000));
     b.e.hold(id, true);
     b.tick(1000);

@@ -248,6 +248,7 @@ pub extern "C" fn kmain() -> ! {
     #[cfg(feature = "audio-test")]
     if cores > 1 {
         snd::cook_selftest();
+        snd::live_selftest();
     }
     // Monolite: quote per app sulle risorse vere. VRAM: quella delle schede col driver o di VBE, se no il framebuffer.
     let vram_kb = match gpus::vram_kb().or_else(fb::vram_kb) {
